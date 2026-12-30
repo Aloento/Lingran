@@ -9,8 +9,8 @@ using System.Text.RegularExpressions;
 namespace TsubasaSharp.L3.Hosts;
 
 /// <summary>
-/// Durable identity of every macOS object this gateway owns (v1): the kernel-assigned/explicit utun, filter and NAT
-/// anchor names, routes/sysctls, PF enable token, and the exact original/applied pf.conf bytes. Recovery only touches
+/// Durable identity of every macOS object this gateway owns (v1): the kernel-assigned/explicit utun, filter, NAT and
+/// scrub (MSS clamp) anchor names, routes/sysctls, PF enable token, and the exact original/applied pf.conf bytes. Recovery only touches
 /// objects recorded here and refuses to overwrite pf.conf if it changed outside this deployment.
 /// </summary>
 internal sealed class L3MacOsGatewayJournal
@@ -124,6 +124,7 @@ internal sealed class L3MacOsGatewayJournal
     }
 
     internal string PfNatAnchorName => PfAnchorName + "_nat";
+    internal string PfScrubAnchorName => PfAnchorName + "_scrub";
 
     private void Validate()
     {
@@ -188,7 +189,7 @@ internal sealed class L3MacOsGatewayJournal
         if (!string.Equals(PfConfOriginalSha256, Sha256Hex(originalBytes), StringComparison.Ordinal)) throw new InvalidOperationException("pf.conf backup hash mismatch.");
         string applied;
         string anchorName = PfAnchorName ?? string.Empty;
-        try { applied = L3MacOsPfPlanBuilder.InjectAnchorHooks(originalText, anchorName, anchorName + "_nat"); }
+        try { applied = L3MacOsPfPlanBuilder.InjectAnchorHooks(originalText, anchorName, anchorName + "_nat", anchorName + "_scrub"); }
         catch (L3GatewayException ex) { throw new InvalidOperationException("Journal pf.conf backup is inconsistent with its anchors: " + ex.Message, ex); }
         if (!string.Equals(PfConfAppliedSha256, Sha256Hex(new UTF8Encoding(false, true).GetBytes(applied)), StringComparison.Ordinal))
             throw new InvalidOperationException("Applied pf.conf hash mismatch.");

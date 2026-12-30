@@ -92,8 +92,11 @@ internal static class L3MacOsSystemProbe
             else if (line.StartsWith("interface:", StringComparison.Ordinal)) iface = line["interface:".Length..].Trim();
             else if (line.StartsWith("gateway:", StringComparison.Ordinal)) gateway = line["gateway:".Length..].Trim();
         }
-        if (destination is null || mask is null) return false;
-        info = new L3MacRouteInfo(destination, mask, iface, gateway);
+        // macOS route(8) prints a "mask:" line for network/default routes but omits it entirely for host
+        // routes (for example "route -n get -inet6 2606:4700:4700::1111"). Destination is the only mandatory
+        // field; exact pool/default checks still validate the mask they need.
+        if (destination is null) return false;
+        info = new L3MacRouteInfo(destination, mask ?? string.Empty, iface, gateway);
         return true;
     }
 

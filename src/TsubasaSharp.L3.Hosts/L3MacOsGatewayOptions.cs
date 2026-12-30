@@ -4,11 +4,12 @@ using System.Text.RegularExpressions;
 namespace TsubasaSharp.L3.Hosts;
 
 /// <summary>
-/// Explicit options for the partial IPv4-only macOS (Darwin) L3 kernel gateway. IPv6/NAT66 is rejected until the
-/// M2-M IPv6, PTB and path-MTU gates can be exercised on a controlled dual-stack host. The deployment owns one utun
-/// interface, one PF filter anchor (with a derived NAT anchor), its pool route and the forwarding sysctl it changes.
-/// PF anchors are hooked into the system pf.conf through a journaled, reversible insertion; no default route or DNS
-/// setting is changed.
+/// Explicit options for the macOS (Darwin) dual-stack L3 kernel gateway. The deployment owns one utun interface, one PF
+/// filter anchor plus derived NAT and scrub (MSS clamp) anchors, its owned pool routes and the forwarding sysctl for
+/// each enabled family. PF anchors are hooked into the system pf.conf through a journaled, reversible insertion; no
+/// default route or DNS setting is changed. Egress traffic is pinned to <see cref="EgressInterface"/> by PF rules and
+/// NAT; the configured egress must have a usable address per enabled family, while default routes are only recorded and
+/// verified unchanged (a routed egress without a default route is valid when scoped routes cover its policy targets).
 /// </summary>
 public sealed record L3MacOsGatewayOptions
 {
@@ -16,7 +17,7 @@ public sealed record L3MacOsGatewayOptions
     public required string EgressInterface { get; init; }
     /// <summary>Either "auto" (the kernel assigns a fresh exclusive utunN) or an explicit canonical utun0..utun65534.</summary>
     public string TunName { get; init; } = "auto";
-    /// <summary>Owned PF filter anchor name; the NAT anchor is this name plus "_nat".</summary>
+    /// <summary>Owned PF filter anchor name; the NAT anchor is this name plus "_nat" and the scrub anchor plus "_scrub".</summary>
     public string PfAnchorName { get; init; } = "tsl3gw";
     public required L3LeaseOptions LeaseOptions { get; init; }
     public required L3PolicyTable Policy { get; init; }
@@ -30,6 +31,7 @@ public sealed record L3MacOsGatewayOptions
     internal bool HasIpv4 => (LeaseOptions.EnabledFamilies & L3AddressFamilies.IPv4) != 0;
     internal bool HasIpv6 => (LeaseOptions.EnabledFamilies & L3AddressFamilies.IPv6) != 0;
     internal string PfNatAnchorName => PfAnchorName + "_nat";
+    internal string PfScrubAnchorName => PfAnchorName + "_scrub";
 
     public void Validate()
     {
@@ -53,8 +55,6 @@ public sealed record L3MacOsGatewayOptions
             throw new ArgumentException("EgressInterface must differ from TunName.", nameof(EgressInterface));
         if (!L3AddressFamilies.IsValidMask(LeaseOptions.EnabledFamilies))
             throw new ArgumentOutOfRangeException(nameof(LeaseOptions), "EnabledFamilies must be a non-empty subset of IPv4|IPv6.");
-        if (HasIpv6)
-            throw new NotSupportedException("L3MacOsGatewayBackend is an explicitly partial IPv4-only backend in this revision. IPv6/NAT66 and the IPv6 Packet Too Big / IPv4 Fragmentation Needed / Time Exceeded real-kernel gates are not proven; configure EnabledFamilies = IPv4 only.");
         _ = new L3LeaseManager(LeaseOptions);
         if (HasIpv4 && (LeaseOptions.Ipv4Pool is null || LeaseOptions.Ipv4Gateway is null))
             throw new ArgumentException("IPv4 pool and gateway are required when IPv4 is enabled.", nameof(LeaseOptions));

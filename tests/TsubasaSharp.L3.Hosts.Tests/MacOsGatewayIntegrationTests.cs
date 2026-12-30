@@ -15,6 +15,7 @@ namespace TsubasaSharp.L3.Hosts.Tests;
 /// unit-test runs need no root/PF/utun privileges. The CI workflow runs these under sudo on a disposable runner with
 /// an external /etc/pf.conf backup, PF-status record and EXIT cleanup; no default route is ever modified.
 /// </summary>
+[Collection("MacOsGatewayRealKernel")]
 public sealed class MacOsGatewayIntegrationTests
 {
     private const string Anchor = "tsl3gate";

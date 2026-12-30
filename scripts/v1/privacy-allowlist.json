@@ -717,6 +717,11 @@
       "reason": "Pre-fix macOS gateway parser unit fixtures assign synthetic numeric PF enable tokens; not credentials"
     },
     {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayDualStackIntegrationTests.cs",
+      "reason": "Synthetic shared-address-space macOS gateway dual-stack real-kernel gate fixtures (dedicated test pool and host routes only); not deployed endpoints"
+    },
+    {
       "rule": "ip.public",
       "path": "scripts/v1/l3-linux-e2e-target.py",
       "reason": "Disposable netns E2E target helper binds synthetic public documentation-test destination addresses on loopback; not deployed endpoints"
