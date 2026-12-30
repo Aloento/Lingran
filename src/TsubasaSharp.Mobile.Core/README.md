@@ -1,6 +1,6 @@
 # TsubasaSharp.Mobile.Core
 
-Platform-neutral building blocks shared by the mobile clients (Android today; iOS can reuse the reusable parts).
+Platform-neutral building blocks shared by the mobile clients (Android and iOS).
 
 - `TsubasaSharp.Mobile.Core.L3.IL3TunClient` is the lifecycle seam between the VPN foreground service and the shared ts1-quic-l3/1 client. `StartAsync` receives a `Func<L3LeaseSnapshot, CancellationToken, ValueTask<IL3TunDevice>>` callback invoked from the real session's `beforeConfirm` hook.
 - `TsubasaSharp.Mobile.Core.L3.L3QuicTunClient` wraps the reviewed `TsubasaSharp.L3.Quic.L3QuicClientSession` from `TsubasaSharp.L3.Quic` (options injected by constructor or factory). It passes a `DeferredTunDevice` placeholder to the session, binds the device returned by the platform callback inside `beforeConfirm` before CONFIRM, and releases session + TUN on start failure, unexpected termination, stop and dispose. `StopAsync`/`DisposeAsync` cancel an in-flight start before waiting for the adapter gate; a late success after Stop is treated as cancellation and cleaned up.

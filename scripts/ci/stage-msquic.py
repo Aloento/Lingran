@@ -4,12 +4,13 @@
 The manifest in native/msquic/manifest.json is the source of truth: every
 archive (or single-file release asset) and every extracted native binary has a
 pinned size and SHA-256. Only explicitly named members are read from the
-archive; no archive paths are extracted to disk. Source-build artifacts (Android)
-have no download URL for a prebuilt binary: build them from the pinned inputs in
-PROVENANCE.md and pass the locally built file with --archive so it is verified
-before staging. --fetch-android-sources downloads and verifies the two pinned
-source tarballs (MsQuic tag archive and OpenSSL commit archive) into the cache
-directory for scripts/ci/build-msquic-android.sh.
+archive; no archive paths are extracted to disk. Source-build artifacts (Android
+and iOS) have no download URL for a prebuilt binary: build them from the pinned
+inputs in PROVENANCE.md and pass the locally built file with --archive so it is
+verified before staging. --fetch-android-sources downloads and verifies the two
+pinned source tarballs (MsQuic tag archive and OpenSSL commit archive) into the
+cache directory for scripts/ci/build-msquic-android.sh; the iOS build script
+downloads and verifies the same sources itself.
 """
 
 from __future__ import annotations
@@ -150,12 +151,26 @@ def load_manifest(path: Path) -> dict[str, Any]:
             build = artifact.get("build")
             if not isinstance(build, dict):
                 raise StageError(f"{where}.build: source-build requires a build object")
-            for key in ("recipe", "ndk", "cmake", "abi"):
-                if not isinstance(build.get(key), str) or not build[key]:
-                    raise StageError(f"{where}.build.{key}: expected a non-empty string")
-            api_level = build.get("androidApiLevel")
-            if isinstance(api_level, bool) or not isinstance(api_level, int) or api_level <= 0:
-                raise StageError(f"{where}.build.androidApiLevel: expected a positive integer")
+            # Android entries predate the explicit platform field; keep them as Android.
+            build_platform = build.get("platform", "android")
+            if build_platform == "android":
+                for key in ("recipe", "ndk", "cmake", "abi"):
+                    if not isinstance(build.get(key), str) or not build[key]:
+                        raise StageError(f"{where}.build.{key}: expected a non-empty string")
+                api_level = build.get("androidApiLevel")
+                if isinstance(api_level, bool) or not isinstance(api_level, int) or api_level <= 0:
+                    raise StageError(f"{where}.build.androidApiLevel: expected a positive integer")
+            elif build_platform == "ios":
+                for key in ("recipe", "script", "sdk", "deploymentTarget", "architecture",
+                            "msquicPlatform", "opensslTarget", "linkage"):
+                    if not isinstance(build.get(key), str) or not build[key]:
+                        raise StageError(f"{where}.build.{key}: expected a non-empty string")
+                if build["linkage"] != "static":
+                    raise StageError(f"{where}.build.linkage: iOS artifacts must be static archives")
+                if build["architecture"] != "arm64":
+                    raise StageError(f"{where}.build.architecture: only arm64 is pinned for iOS")
+            else:
+                raise StageError(f"{where}.build.platform: unsupported source-build platform {build_platform!r}")
             for source_key in ("msquicTarball", "opensslTarball"):
                 source = build.get(source_key)
                 if not isinstance(source, dict):

@@ -74,7 +74,7 @@
 | 路径 | 用途 |
 | :--- | :--- |
 | `TsubasaSharp.slnx` | 含 95 个项目（51 个源码、44 个测试）的桌面解决方案 |
-| `TsubasaSharp.Mobile.slnx` | 含 3 个项目（2 个源码、1 个测试）的移动解决方案：`Mobile.Core`、`Mobile.Android`、`Mobile.Core.Tests`；应用项目需要 Android 工作负载 |
+| `TsubasaSharp.Mobile.slnx` | 含 7 个项目（5 个源码、2 个测试）的移动解决方案：`Mobile.Core`、`Mobile.Android`、`Mobile.iOS`、`Mobile.iOS.Core`、`Mobile.iOS.Tunnel`、`Mobile.Core.Tests` 与 `Mobile.iOS.Tests`；应用项目分别需要 Android 或 iOS 工作负载 |
 | `TsubasaSharp.Core.slnf` | 与树检查保持同步的核心源码/测试筛选器 |
 | `packaging/windows-x64/` | 自包含 Windows x64 参考包构建器与 smoke 测试；[README](../../packaging/windows-x64/README.md) |
 | `scripts/ci/` | 项目树与文档检查、MsQuic 清单/暂存与 macOS dylib 构建脚本 |

@@ -6,6 +6,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../TsubasaSharp.Mobile.Core/TsubasaSharp.Mobile.Core.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Config/TsubasaSharp.Config.csproj" />
+    <ProjectReference Include="../TsubasaSharp.ClientHost/TsubasaSharp.ClientHost.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.Mobile.iOS.Tests" />

@@ -64,6 +64,7 @@ public sealed class IosTunnelSession
 
     private readonly IIosTunnelPlatform _platform;
     private readonly Func<Func<Task>, Task> _scheduleFaultCleanup;
+    private readonly Func<L3LeaseSnapshot, IosTunnelPlan> _planFactory;
     private readonly object _gate = new();
     private readonly SemaphoreSlim _stopGate = new(1, 1);
     private readonly SemaphoreSlim _reassertGate = new(1, 1);
@@ -77,13 +78,25 @@ public sealed class IosTunnelSession
     private Task? _faultCleanupTask;
 
     public IosTunnelSession(IIosTunnelPlatform platform)
-        : this(platform, static work => Task.Run(work))
+        : this(platform, static lease => IosTunnelPlan.Create(lease), static work => Task.Run(work))
+    {
+    }
+
+    /// <summary>Creates a session that builds each tunnel plan from the negotiated lease and operator capture intent.</summary>
+    public IosTunnelSession(IIosTunnelPlatform platform, Func<L3LeaseSnapshot, IosTunnelPlan> planFactory)
+        : this(platform, planFactory, static work => Task.Run(work))
     {
     }
 
     internal IosTunnelSession(IIosTunnelPlatform platform, Func<Func<Task>, Task> scheduleFaultCleanup)
+        : this(platform, static lease => IosTunnelPlan.Create(lease), scheduleFaultCleanup)
+    {
+    }
+
+    internal IosTunnelSession(IIosTunnelPlatform platform, Func<L3LeaseSnapshot, IosTunnelPlan> planFactory, Func<Func<Task>, Task> scheduleFaultCleanup)
     {
         _platform = platform ?? throw new ArgumentNullException(nameof(platform));
+        _planFactory = planFactory ?? throw new ArgumentNullException(nameof(planFactory));
         _scheduleFaultCleanup = scheduleFaultCleanup ?? throw new ArgumentNullException(nameof(scheduleFaultCleanup));
     }
 
@@ -137,7 +150,7 @@ public sealed class IosTunnelSession
             async ValueTask<IL3TunDevice> EstablishTunAsync(L3LeaseSnapshot lease, CancellationToken token)
             {
                 token.ThrowIfCancellationRequested();
-                IosTunnelPlan plan = IosTunnelPlan.Create(lease);
+                IosTunnelPlan plan = _planFactory(lease) ?? throw new InvalidOperationException("The iOS tunnel plan factory returned no plan.");
                 bool stale;
                 lock (_gate)
                 {

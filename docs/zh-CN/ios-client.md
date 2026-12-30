@@ -3,55 +3,81 @@
 [English](../en/ios-client.md) | **简体中文** · [文档索引](index.md)
 
 > [!IMPORTANT]
-> 这是**基础脚手架**，不是完成的 iOS VPN 客户端。未签名模拟器应用可在 CI 构建，托管计划/生命周期测试通过，但数据包隧道尚未在设备上运行，尚未签名或配置 provisioning，也尚未接入共享 L3 服务器配置。请勿把本页当作 Tsubasa-Sharp v1.0.0 或 iOS VPN 已完成的证据。精确边界见[状态与限制](status.md)。
+> 这是**预发布客户端基础**，不是完成或通过资格验证的 iOS VPN 应用。真实 L3 客户端路径已在源码中接通——共享 App Group 配置、`NETunnelProviderManager` 控制、`NEPacketTunnelProvider`、共享 `L3QuicTunClient`/`L3QuicClientSession` 以及静态链接的 iOS MsQuic/OpenSSL 归档——其托管测试与未签名模拟器构建通过。但它**尚未**在 Apple 设备或模拟器上运行，签名、provisioning 与 App Group 容器行为均未验证。请勿把本页当作 Tsubasa-Sharp v1.0.0 或 iOS VPN 已完成的证据。精确边界见[状态与限制](status.md)。
 
-## 分支包含的内容
+## 本分支包含的内容
 
 | 层 | 项目 | 作用 |
 | :--- | :--- | :--- |
-| 纯 C# 规划与生命周期 | `src/TsubasaSharp.Mobile.iOS.Core`（`net11.0`） | `IosTunnelPlan` 根据已协商的 L3 OFFER 生成 NetworkExtension 设置；`IosIpv4Mask` 与 `IosPacketProtocol` 处理 IPv4 掩码与 Darwin 地址族号；`IosTunnelSession`/`IIosTunnelPlatform` 实现启动、停止、重声明、故障清理与启动代次所有权。 |
-| NetworkExtension 数据包隧道扩展 | `src/TsubasaSharp.Mobile.iOS.Tunnel`（`net11.0-ios`，`OutputType=Library`，`IsAppExtension=true`） | `PacketTunnelFlowDevice` 在 `NEPacketTunnelFlow` 上实现 `IL3TunDevice`；`NetworkExtensionTunnelPlatform` 构建并应用 `NEPacketTunnelNetworkSettings`；`TsubasaTunnelProvider : NEPacketTunnelProvider` 通过共享 `L3QuicTunClient` 驱动会话。 |
-| Avalonia.iOS 外壳 | `src/TsubasaSharp.Mobile.iOS`（`net11.0-ios`，`Avalonia.iOS` 12.2.2） | `AppDelegate : AvaloniaAppDelegate<App>` 启动应用；`App` 以 `IosUiDispatcher` 调用 `DesktopShellServices.CreateLocal(...)` 和共享 `MainWindowViewModel`；`IosShellViewModel`/`IosShellView` 在共享外壳上增加 iOS VPN 文案与展示。 |
-| 托管测试 | `tests/TsubasaSharp.Mobile.iOS.Tests`（`net11.0`） | 42 个 xUnit 测试，覆盖计划、路由校验、协议号以及不依赖 NetworkExtension 运行时的生命周期/状态所有权，包括重声明期间停止、陈旧故障清理与启动返回前故障与孤儿客户端释放回归用例。 |
+| 纯 C# 规划、配置与生命周期 | `src/TsubasaSharp.Mobile.iOS.Core`（`net11.0`） | `IosTunnelPlan` 根据已协商的 L3 OFFER 生成完整或分流 NetworkExtension 设置；`IosL3Configuration`/`IosL3ConfigStore` 与 `IosSecretResolver` 校验共享客户端配置、信任根、中继 endpoint 与凭据文件并构建真实 `L3QuicClientOptions`；`IosTunnelSession`/`IIosTunnelPlatform` 实现启动、停止、重声明、故障清理与启动代次所有权。 |
+| NetworkExtension 数据包隧道扩展 | `src/TsubasaSharp.Mobile.iOS.Tunnel`（`net11.0-ios`，`OutputType=Library`，`IsAppExtension=true`） | `TsubasaTunnelProvider : NEPacketTunnelProvider` 加载 App Group 配置，创建真实 `L3QuicTunClient`（`L3QuicClientSession`），在 CONFIRM 之前应用设置，通过 `PacketTunnelFlowDevice : IL3TunDevice` 桥接 `NEPacketTunnelFlow`，并链接固定版本的静态 MsQuic/OpenSSL 归档。 |
+| Avalonia.iOS 外壳与 VPN 控制器 | `src/TsubasaSharp.Mobile.iOS`（`net11.0-ios`，`Avalonia.iOS` 12.2.2） | `AppDelegate : AvaloniaAppDelegate<App>` 启动应用；`App` 以 `IosUiDispatcher` 和共享 `MainWindowViewModel` 调用 `DesktopShellServices.CreateLocal(...)`。`TsubasaVpnHost` 默认使用生产 `IosVpnProviderController`，它先校验 App Group 配置，再通过 `NETunnelProviderManager`/`NETunnelProviderSession` 启停扩展。 |
+| 托管测试 | `tests/TsubasaSharp.Mobile.iOS.Tests`（`net11.0`） | **55** 个 xUnit 测试，覆盖计划、路由校验、协议号、严格配置/密钥加载、完整/分流捕获、Unix 仅属主可读密钥权限，以及不依赖 NetworkExtension 运行时的生命周期/状态所有权（重声明期间停止、陈旧故障清理、启动返回前故障、孤儿客户端释放）。 |
 
-`TsubasaSharp.Mobile.iOS` 与它的 `TsubasaSharp.Mobile.iOS.Tunnel` 扩展均在 `TsubasaSharp.Mobile.slnx` 中；应用以 `IsAppExtension=true` 引用扩展，SDK 将其 `.appex` 内嵌到应用的 `PlugIns` 目录。应用和扩展的 bundle id 分别为 `to.aloen.tsubasasharp` 与 `to.aloen.tsubasasharp.tunnel`。扩展的 `NSExtensionPointIdentifier` 为数据包隧道 provider 的扩展点 `com.apple.networkextension.packet-tunnel`，`NSExtensionPrincipalClass` 为 `TsubasaTunnelProvider`；entitlement 声明 `packet-tunnel-provider` 的 Network Extensions capability。
+`TsubasaSharp.Mobile.iOS` 与 `TsubasaSharp.Mobile.iOS.Tunnel` 均在 `TsubasaSharp.Mobile.slnx` 中；应用以 `IsAppExtension=true` 引用扩展，SDK 将 `.appex` 内嵌到应用的 `PlugIns` 目录。bundle id 为 `to.aloen.tsubasasharp` 与 `to.aloen.tsubasasharp.tunnel`；扩展点是 `com.apple.networkextension.packet-tunnel`，principal class 是 `TsubasaTunnelProvider`；应用和扩展的 entitlement 均声明 `packet-tunnel-provider` 与 App Group `group.to.aloen.tsubasasharp`。
+
+## 共享 L3 配置与凭据
+
+本实现没有发明新的移动端 JSON schema。扩展读取与桌面/CLI 客户端相同的严格客户端配置（`ConfigCodec.ParseClient` → `ClientHostConfigLoader.FromClientConfig`）、一个信任根 PEM 及其节点凭据。生产路径由 `IosL3AppGroup.CreatePaths` 从 App Group 容器根目录派生：
+
+| App Group 相对路径 | 内容 |
+| :--- | :--- |
+| `l3-client.json` | 共享客户端 JSON（`version`、`nodes`、`pools`、`policy`，以及包含 `nodeId`、`port`、`capture`、`requestedMtu` 的 `l3`）。`l3.nodeId` 必须引用已配置节点。 |
+| `trust-roots.pem` | UTF-8 PEM，包含 1–32 个 CA 证书（至多 1 MiB），供共享 L3 会话进行严格 TLS 1.3 服务端校验。 |
+| `secrets/<name>` | 仅属主可读的普通文件，包含节点 bearer token（至多 4096 字节、UTF-8、去除末尾 CR/LF、规范 43 字符 256 位 token）。凭据引用也可以使用 `environment` 类型，但真机扩展进程通常没有操作者设置的环境变量。 |
+
+- `IosSecretResolver` 只接受 `environment` 与 `file` 凭据引用。文件名必须是配置的 secrets 根目录下的单个路径段；符号链接/reparse point、Unix 上同组或其他用户可读的文件、非法 UTF-8、超大文件与不支持的类型都会失败关闭。诊断与异常绝不包含 token 值或密钥文件名。
+- 中继 endpoint 在设备上从节点 endpoint host 解析：IP 字面量直接校验；主机名使用 `Dns.GetHostAddressesAsync`，优先 IPv4，其次 IPv6，并把 IPv4 映射的 IPv6 地址还原为 IPv4。Any 地址、IPv6 组播与不支持的地址族会被拒绝。
+- `IosL3Configuration` 拥有已解析的凭据材料与信任根，在销毁时释放；它构建 `L3QuicClientOptions`，设置 `OfferedFamilies = IPv4|IPv6` 和配置的 `RequestedMtu`。`CreateClient()` 返回真实 `L3QuicTunClient`。代码中不伪造服务器地址、信任锚或 token，仓库也不提交 Team ID、证书、私钥或密钥。
+- 宿主应用与扩展会各自独立加载并校验这些文件。在应用中，`IosVpnProviderController.StartAsync` **先**校验配置，再接触 NetworkExtension；容器缺失、配置无效、密钥缺失或信任根错误会变成脱敏的 `Faulted` 状态且不发出隧道请求。成功后它查找或创建 `to.aloen.tsubasasharp.tunnel` 的 `NETunnelProviderManager`，保存 `NETunnelProviderProtocol`（provider configuration 仅为协议标记 `{"l3":"v1"}`，不是密钥配置），重新加载 preferences 并调用 `NETunnelProviderSession.StartTunnel`；`StopAsync` 重新加载 manager 并调用 `StopTunnel`。`Status` 将 `NEVpnStatus` 映射为应用阶段。
+- **目前没有配置导入/设置 UI。** 需要操作者或未来的管理流程把文件写入 App Group 容器，并安装带 App Groups 与 Network Extensions 能力的 provisioning profile。缺少这些能力时容器不可用，应用与扩展都会失败关闭。
 
 ## 根据真实 L3 OFFER 生成的隧道计划
 
-- 扩展使用共享的 `IL3TunClient`/`IL3TunDevice` 契约，绝不复用 `PosixTunDevice`：iOS 不提供原始 TUN 文件描述符。`L3QuicTunClient` 在 CONFIRM 之前、lease 仍为 Reserved 时以已校验的 `L3LeaseSnapshot` 调用平台的建立回调。
-- IPv4 必需；IPv6-only 或非法地址族 OFFER 会在 CONFIRM 前被拒绝。IPv4 本地接口地址以 /32 安装。
-- IPv6 始终被捕获。若 OFFER 含 IPv6，则安装其单播地址为 /128；否则分配仅本地黑洞 ULA，避免 IPv6 流量泄漏到隧道外。
-- NetworkExtension 的捕获路由为 `0.0.0.0/0` 与 `::/0`。`Validate()` 要求每个地址族恰好有一条完整默认路由（全零目的地址、前缀长度 0），拒绝可能绕过捕获的窄路由、额外路由、地址族不匹配或非零前缀路由。MTU 严格取自协商 OFFER，且必须在 L3 的 1280–1500 范围内。
-- DNS 使用 RFC 5737 文档地址占位，由默认路由捕获后按 L3 策略丢弃（失败关闭；尚无 DNS 代理）。`TunnelRemoteAddress` 是 API 要求的 RFC 5737 虚拟标签，不是真实网关。`Validate()` 还拒绝不安全的地址族、前缀、MTU、DNS、session name 与 IPv6 泄漏覆盖。
+- 扩展使用共享 `IL3TunClient`/`IL3TunDevice` 契约，绝不复用 `PosixTunDevice`：iOS 不提供原始 TUN 文件描述符。`L3QuicTunClient` 在 lease 仍为 Reserved、CONFIRM 之前以已校验的 `L3LeaseSnapshot` 调用平台建立回调。
+- IPv4 必需；仅 IPv6 或非法地址族的 OFFER 会在 CONFIRM 之前被拒绝。本地 IPv4 接口地址以 /32 安装。协商 MTU 必须在共享 L3 的 1280–1500 范围内，并应用到隧道设置与 flow 设备。
+- **完整捕获（默认）：** IPv6 始终被捕获。OFFER 包含 IPv6 时安装其单播 /128 地址；否则分配一个仅本地使用的黑洞 ULA，防止 IPv6 流量泄漏到隧道之外。包含路由为 `0.0.0.0/0` 与 `::/0`；`Validate()` 要求恰好是这两条全零默认路由，拒绝更窄、额外、地址族不匹配或前缀非零的路由。DNS 使用 RFC 5737 文档占位地址，它被默认路由捕获并由 L3 策略丢弃（失败关闭，没有 DNS 代理）。`TunnelRemoteAddress` 是 API 要求的 RFC 5737 虚拟标签，不是可达网关。
+- **显式分流捕获：** `l3.capture.mode = split` 配合规范 CIDR 路由时，只安装操作者配置的 IPv4/IPv6 路由（每地址族至多 512 条，不能带主机位、不能重复、不能为空捕获）。只有协商 OFFER 确实包含 IPv6 时才接受 IPv6 分流路由。分流模式不安装自定义 DNS，系统 DNS 继续生效；这是操作者显式选择的分流隧道行为，不是完整隧道的失败关闭行为。
+- `NetworkExtensionTunnelPlatform` 在分流模式某一地址族没有路由时不设置 `NEIPv4Settings`/`NEIPv6Settings`，且仅在计划带 DNS 服务器（完整模式）时安装 `NEDnsSettings`。
 
 ## 数据包流与生命周期
 
-- `PacketTunnelFlowDevice.ReadPacketAsync` 每次返回恰好一个完整数据包（关闭时为 0）。同一时刻只保留一个未完成的 `NEPacketTunnelFlow.ReadPackets` 回调向有界 64 包 Channel 供包；读泵在容量满时等待以施加背压，大于调用方缓冲区的包会被拒绝，绝不截断。回调协议号（Darwin `AF_INET=2`、`AF_INET6=30`）必须与 IP 头版本一致。
-- `WritePacketAsync` 校验 IP 头、串行化写入、转换为 NSData 并调用 `WritePackets`；返回 `false` 会变成 `IOException`，不会静默当作成功。`ReadPackets` 没有原生取消 API；释放时完成队列、解除读泵等待并忽略迟到回调。
-- `StartTunnel` 创建会话并在后台等待 `StartAsync`。会话应用 `SetTunnelNetworkSettings` 并等待完成回调后，才创建设备并在 CONFIRM 前交回。客户端启动返回后，会话重新读取 `client.Status`，仅对 Running 客户端发布 Running；已经 Faulted 的客户端会被清理而不会发布 Running。未配置客户端工厂时抛出 `NotConfiguredMessage`，provider 用 `NSError`（绝不用 nil）调用 `completionHandler`，清除并释放失败会话（使后续启动不会误报已激活），也不安装路由。
-- `StopTunnel` 同步清除活动会话引用、停止共享客户端、以 `SetTunnelNetworkSettings(nil)` 清除设置、复位 `Reasserting`、释放会话，并等待已退役会话的释放完成后再调用停止完成回调。在途启动会被同步取消，其代次不能再发布 Running；被放弃的启动即使迟到也不能清除更新隧道的设置（有回归测试覆盖）。
-- `ReassertAsync` 仅接受正在 Running 且已有已应用计划的会话。它在停止门控内完成所有权复查、`SetReasserting(true)`、重新应用设置与清除标志；Stop 会串行等待在途应用完成后再清理设置，而在应用前已被取代的重声明不会发出应用。真正的重声明失败在同一门控内拆除。**尚未**实现路径变化监听与自动重声明触发；provider 目前通过应用消息 `"reassert"` 与 `ReassertAsync` 方法暴露重声明。
-- 运行时故障会调度受跟踪的清理任务，在任何停止/清除副作用前检查代次与客户端所有权。Stop 与 Dispose 会等待该清理完成后才返回，因此陈旧清理任务不能清除更新隧道的设置。会话在成功启动后故障时，provider 释放活动引用并调用 `NEPacketTunnelProvider.CancelTunnel(NSError)`，让 NetworkExtension 停止隧道；已终止的退役会话释放时不会再次清除设置。
-- `HandleAppMessage` 还接受 `"status"`。它是小型控制通道，不是配置或密钥通道。
+- `PacketTunnelFlowDevice.ReadPacketAsync` 恰好返回一个完整数据包（关闭时返回 0）。同一时刻只有一个未完成的 `NEPacketTunnelFlow.ReadPackets` 回调向容量为 64 的有界 channel 投递数据包；pump 在容量满时等待以实现背压，超过调用方缓冲区的数据包会被拒绝而不是截断。回调 protocol number（Darwin `AF_INET=2`、`AF_INET6=30`）必须与 IP 头版本一致；`WritePacketAsync` 校验版本、串行化写入并调用 `WritePackets`，返回 `false` 会变成 `IOException`。释放会结束队列、释放 pump 并忽略迟到的回调。
+- `TsubasaTunnelProvider.StartTunnel` 创建 `IosTunnelSession`，其计划工厂绑定到已加载的 `IosL3Configuration`。除非设置了可选的进程内测试钩子 `ConfigureClientFactory`，它会加载 App Group 配置，仅在当前会话仍拥有该启动时采用配置，并以 `configuration.CreateClient` 启动会话。任何加载/启动失败都会以 `NSError` 完成，清理并释放失败的会话与配置，绝不报告成功或留下路由；后续启动不会被误判为已活动。
+- `IosTunnelSession.StartAsync` 应用 `SetTunnelNetworkSettings` 并等待完成回调，然后才创建 flow 设备并在 CONFIRM 之前返回。客户端启动返回后，它会再次读取 `client.Status`，只在客户端为 Running 时发布 Running；已 Faulted 的客户端会被拆除而不是发布 Running。缺少客户端工厂时以 `NotConfiguredMessage` 失败关闭。
+- `StopTunnel` 同步清除活动会话/配置引用，取消进行中的启动，停止共享客户端，以 `SetTunnelNetworkSettings(nil)` 清除设置，重置 `Reasserting`，释放会话与配置，等待任何已退役会话的销毁，然后才调用完成回调。迟到的被放弃启动不能发布 Running，也不能清除较新隧道的设置（有回归测试覆盖）。
+- `ReassertAsync` 只接受已应用计划且处于 Running 的会话。它持有 stop gate 跨越所有权复查、`SetReasserting(true)`、重新应用同一计划并重置标志；Stop 在正在进行的 apply 之后串行执行并清除设置，而 apply 前被取代的 reassert 不会发出 apply。**没有**实现路径变化监控或自动 reassert 触发；reassert 通过 `ReassertAsync` 与 provider 消息 `"reassert"` 暴露。
+- 运行时故障会调度受跟踪的清理任务，在任何停止/清除副作用之前检查代次与客户端所有权；Stop 与 Dispose 会等待该任务，因此陈旧清理不能清除较新隧道的设置。成功启动后 provider 会话故障会释放活动引用，释放退役的会话/配置，并调用 `NEPacketTunnelProvider.CancelTunnel(NSError)` 让 NetworkExtension 停止隧道。`HandleAppMessage` 只接受 `status` 与 `reassert`，不是配置或密钥通道。
 
-## 失败关闭的配置边界
+## 静态 iOS MsQuic/OpenSSL 供给
 
-扩展启动时 `TsubasaTunnelProvider.ConfigureClientFactory == null`，因此无法建立隧道。共享 L3 服务器设置（endpoint、server name、信任根、bearer token、offer 地址族）、iOS 原生 MsQuic 运行库，以及应用侧真实的 `NETunnelProviderManager` 控制器均仍待接入。应用侧 `TsubasaVpnHost` 默认没有 `IIosVpnController`：点击 Start 只显示显式失败关闭状态，不发送 NetworkExtension 请求。仓库不提交 Team ID、证书、密钥或编造的服务器设置。
+- `src/TsubasaSharp.Mobile.iOS` 与 `src/TsubasaSharp.Mobile.iOS.Tunnel` 都链接静态单体 `libmsquic.a`（MsQuic 2.6.5 core/platform 加 OpenSSL 3.5.8-dev `libssl.a`/`libcrypto.a`），因为 iOS 不能加载非系统 dylib，且两个二进制都传递引用 `Meziantou.Framework.MsQuic`。归档由 `MsQuicIosLibrary` 选择（CI 传入 `-p:MsQuicIosLibrary=<绝对路径>`；各项目也会自动探测 `tmp/native-staged/ios/$(RuntimeIdentifier)/libmsquic.a`），以 `NativeReference Kind="Static" ForceLoad="true"` 加入；属性指向不存在的文件时构建失败。**仓库不提交任何原生二进制。**
+- `scripts/ci/build-msquic-ios.sh` 在带 Xcode 的 macOS 上运行，下载并 SHA-256 校验固定的 MsQuic `v2.6.5`（commit `a184457bfdc955bf06591583e8b95e0c84267bcb`）与 OpenSSL commit `453eaaa9e6bb1304730abacfbb73d51868cb6ab9` 源码归档。它使用 OpenSSL 上游 iOS xcrun 目标（`ios64-xcrun`、`iossimulator-arm64-xcrun`；no-shared、no-tests/apps/docs/zlib、固定合成前缀、最低 iOS 15.0）构建 OpenSSL，并用 `cmake/toolchains/ios.cmake`（`PLATFORM=OS64` 或 `SIMULATORARM64`、外部静态 OpenSSL、静态库目标 `msquic_lib`、关闭 tools/tests/perf/logging、部署目标 15.0）构建 MsQuic。暂存前校验只有 `arm64` 架构，且包含 `MsQuicOpenVersion`、`MsQuicClose` 与 `SSL_CTX_new` 符号。
+- `Meziantou.Framework.MsQuic` 检测到 iOS 后通过 `[DllImport("__Internal", EntryPoint="MsQuicOpenVersion")]` 打开 API 表，而不是 `dlopen`；缺少静态归档会产生明确的不可用原因，不会伪造成功。桌面加载代码保持不变。
+- `ios-native-build` CI 任务（xcode-27 runner、Xcode 27.3、CMake 4.5.1）构建两个归档，按 `native/msquic/manifest.json` 校验大小/SHA-256，并作为保留 14 天的 `ios-msquic-2.6.5` artifact 上传；`ios-build` 任务下载该 artifact 以链接模拟器应用与内嵌扩展。清单固定 `ios-arm64` 与 `iossimulator-arm64` 两个 `source-build` 条目（含源码归档、配方、SDK/平台目标与工具链版本）；`scripts/ci/stage-msquic.py` 校验 iOS 构建元数据，`--check-manifest` 覆盖全部十个条目。见 [MsQuic 来源说明](../../native/msquic/PROVENANCE.md#ios-source-build-arm64-device-and-simulator)。
+
+| RID | SDK / MsQuic 平台 | OpenSSL 目标 | `libmsquic.a` 字节数 | SHA-256 |
+| :--- | :--- | :--- | ---: | :--- |
+| `ios-arm64` | `iphoneos` / `OS64` | `ios64-xcrun` | 12,244,456 | `8920697e09fabc5fca11b09a0d33de823295c4f7de0c625ae62f0656f2051f13` |
+| `iossimulator-arm64` | `iphonesimulator` / `SIMULATORARM64` | `iossimulator-arm64-xcrun` | 12,362,656 | `7f3e025a36c836dfee9b889505a4b1a3393e1beb102db386b0880dfcde0ae603` |
 
 ## 已验证证据（2026-12-30）
 
-- **本地 Windows .NET 11.0.101 与 iOS 工作负载 27.3.11109**：`dotnet test tests/TsubasaSharp.Mobile.iOS.Tests/TsubasaSharp.Mobile.iOS.Tests.csproj -c Release` 通过 **42/42**（0 失败、0 跳过）。应用与扩展分别以 `-t:Compile -c Release -p:RuntimeIdentifier=iossimulator-arm64` 编译：`dotnet build src/TsubasaSharp.Mobile.iOS.Tunnel/TsubasaSharp.Mobile.iOS.Tunnel.csproj ...` 与 `dotnet build src/TsubasaSharp.Mobile.iOS/TsubasaSharp.Mobile.iOS.csproj ...`，均为 0 警告 0 错误。Windows 上普通完整构建虽返回 0，但会跳过 Xcode 原生链接/打包，不构成 app bundle 证据。
-- **GitHub Actions `ios-build` 任务通过**：CI run [52717324303](https://github.com/Aloento/Tsubasa-Sharp/actions/runs/52717324303)（job [163154319475](https://github.com/Aloento/Tsubasa-Sharp/actions/jobs/163154319475)），commit `f5ea4ff79a15545b885b244c86ad07af530742b9`（当时将 main `79bdb9de` 合并入 iOS 分支），在 GitHub 托管的 `xcode-27` runner 上显式选择 **Xcode 27.3**。
-- 该任务运行同样的 **42/42** 托管测试，然后以 `dotnet build src/TsubasaSharp.Mobile.iOS/TsubasaSharp.Mobile.iOS.csproj -c Release -p:RuntimeIdentifier=iossimulator-arm64 -p:EnableCodeSigning=false` 构建应用与扩展。结果：**Build succeeded，0 错误，12 条警告**；12 条警告全部来自传递的 `TsubasaSharp.RuleSets.Tool` 主机 apphost/runtimeconfig/deps 文件不进入 app bundle。构建步骤耗时 6 分 56 秒（Time Elapsed 00:06:55.55）；整个任务耗时 8 分 57 秒。
-- 验证步骤断言存在 `.app` bundle、内嵌的 `PlugIns/TsubasaSharp.Mobile.iOS.Tunnel.appex`、两者 `Info.plist` 的 bundle id、扩展点 `com.apple.networkextension.packet-tunnel` 与 principal class `TsubasaTunnelProvider`。产物是**未签名模拟器构建**，未安装、未启动。
-- **工具链发现**：`macos-latest` 当前提供 Xcode 26.6，而工作负载 27.3.11109 要求 Xcode 27.3；`xcode-27` 镜像含 27.3 但默认选中 27.1，直到任务执行 `xcode-select`。iOS 27 SDK 要求 `UIApplicationSceneManifest`（MT7199）；Avalonia.iOS 12.2.2 动态提供场景委托，因此应用 manifest 仅声明单场景，不写静态具名配置。否则模拟器构建还会查找 Apple 签名密钥，所以 CI 显式设置 `EnableCodeSigning=false`；设备/归档构建仍需真实签名。
-- `android-build` 任务直接构建 Android 项目，而不是整个移动解决方案，因为移动解决方案现在也包含 iOS 应用与扩展。本合并分支的仓库检查报告 **102 个项目**（56 个源码、46 个测试：`TsubasaSharp.slnx` 95 个，`TsubasaSharp.Mobile.slnx` 7 个）、**17 对双语文档**、隐私扫描 0 条发现。
+- **本地 Windows .NET SDK 11.0.101 与 iOS 工作负载 27.3.11109：** `dotnet test tests/TsubasaSharp.Mobile.iOS.Tests/TsubasaSharp.Mobile.iOS.Tests.csproj -c Release` 通过 **55/55**（0 失败、0 跳过）。`dotnet build src/TsubasaSharp.Mobile.iOS.Tunnel/TsubasaSharp.Mobile.iOS.Tunnel.csproj -t:Compile -c Release -p:RuntimeIdentifier=iossimulator-arm64` 与针对 `src/TsubasaSharp.Mobile.iOS/TsubasaSharp.Mobile.iOS.csproj` 的同一命令均为 0 警告、0 错误。Windows 上的 `-t:Compile` 只是托管/源码生成证据，不链接原生应用。Unix 仅属主密钥权限测试在 Windows 提前返回，在 macOS CI 上实际执行。
+- **GitHub Actions CI run [`52771984168`](https://github.com/Aloento/Tsubasa-Sharp/actions/runs/52771984168)，commit `9db1e6a4`（iOS L3 切片已合并 main `ced5a8bb`）：** 工作流 **成功**，全部 **12 个**展开任务通过；仓库 `checks` 通过（隐私 0 发现、17 对双语文档、102 个项目、清单有效）。
+- **`ios-native-build` 任务 [`163339073560`](https://github.com/Aloento/Tsubasa-Sharp/actions/jobs/163339073560) 成功：** 在 `xcode-27` runner 与 Xcode 27.3 上从固定源码构建两个静态归档，按清单固定值校验字节与 SHA-256，并上传未提交的归档。上表的两个固定哈希再次由这次独立 CI 构建重现确认。
+- **`ios-build` 任务 [`163341725214`](https://github.com/Aloento/Tsubasa-Sharp/actions/jobs/163341725214) 成功：** 运行同样的 **55/55** 托管测试，然后以 `EnableCodeSigning=false` 和下载的模拟器 `libmsquic.a` 为 `iossimulator-arm64` 构建应用与扩展；构建结果为 **0 错误、12 条警告**（构建耗时 00:06:51.37）。验证了未签名 `.app`、内嵌 `.appex`、bundle id、扩展点、principal class、appex 可执行文件为 `arm64`、不存在动态 `libmsquic` 依赖。appex 导出 `MsQuicOpenVersion`（唯一直接 P/Invoke 入口），其完整符号表包含静态链接的内部符号 `MsQuicClose` 与 `SSL_CTX_new`；主应用可执行文件也导出 `MsQuicOpenVersion`。12 条警告是既有的 `TsubasaSharp.RuleSets.Tool` 宿主文件 `PublishFolderType` 提示，不是 iOS 代码警告。
+- **整个工作流状态：** run `52771984168`（commit `9db1e6a4`）**成功**：全部 12 个展开任务通过，包括桌面/原生套件与两个 iOS 任务。更早的 run `52756280980`（代码提交 `6ed0acf1`）的 `checks`、`ios-native-build` 与 `ios-build` 任务也已成功，但整体仅因无关的桌面 `QuicLook` 测试任务失败；随后合并 main `ced5a8bb` 引入了确定性的 QuicLook 时序修复。该 run 之后分支合并了后续 main `267e82ba`（有界 HARQ 反馈修复，不涉及 iOS 代码）并做纯文档引用更新；最终 tip 的仓库检查另行运行（见[状态与限制](status.md)）。
+- **工具链说明：** .NET 11 iOS 工作负载 27.3 要求 Xcode 27.3；`macos-latest` 提供 Xcode 26.6，`xcode-27` 镜像默认选中 27.1，因此任务显式选择 `/Applications/Xcode_27.3.app`。iOS 27 需要 `UIApplicationSceneManifest`（MT7199）；Avalonia.iOS 12.2.2 动态提供场景委托，因此应用 manifest 只声明单场景，不写静态具名配置。模拟器构建以 `EnableCodeSigning=false` 保持未签名；真机/归档构建仍需要真实签名。
+- **仓库守卫：** 102 个项目（56 源码、46 测试：`TsubasaSharp.slnx` 95 个，`TsubasaSharp.Mobile.slnx` 7 个）、17 对双语文档、隐私扫描 0 条发现。`android-build` 任务直接构建 Android 项目而非整个移动解决方案，因为解决方案现在也包含 iOS 项目。
+- **尚无新的本地完整代码树测试运行：** 本地本切片只运行了受影响的 iOS 托管套件（55 项）与仓库守卫；CI run `52771984168` 覆盖仓库 CI 矩阵，但本分支不声明新的本地完整桌面/移动/原生测试套件快照。
 
-## 尚未验证与下一步所需
+## 尚未验证及后续工作
 
-- 未执行设备或模拟器启动、UI 运行时检查、数据包收发、DNS 行为或 NetworkExtension 系统集成。这里不声明模拟器能运行数据包隧道 provider。provider 的 `CancelTunnel` 路径、失败启动会话释放与停止/退役顺序只有代码评审和编译验证；42 个托管测试以伪实现覆盖平台无关会话，不覆盖 iOS NetworkExtension 运行时。
-- Apple Developer 账号要求：启用 Network Extensions capability 的已注册 App ID、应用与扩展各自的 provisioning profile、签名证书/团队配置，以及正确授权的 archive/IPA。这些均未提交也未验证。
-- 签名后的真机测试必须确认 `setTunnelNetworkSettings` 被接受、`NEPacketTunnelFlow` 读写行为、有界队列背压、隧道权限提示、provider `CancelTunnel` 处理、网络切换时的重声明以及真实 IPv4/IPv6 路由；在此之前必须先接入共享 L3 配置与 iOS 原生 MsQuic 运行库。
-- 不声明 App Store 分发或生产资格验证。本分支仍是基础阶段，不表示 v1.0.0 已完成。
+- **尚未在 Apple 硬件或模拟器上运行任何内容：** 没有应用启动、UI 检查、NetworkExtension provisioning/数据包隧道启动、`setTunnelNetworkSettings` 接受、`NEPacketTunnelFlow` 读写、背压、权限提示、`CancelTunnel`、App Group 容器访问、设备上密钥文件解析，或 IPv4/IPv6 数据包流。静态链接与符号存在是构建证据，不是运行时证据；`MsQuicOpenVersion` 与 TLS/QUIC 握手机制从未在 iOS 上执行。
+- **未提供也未验证签名与 provisioning。** 真实 Apple 开发者账号与团队必须注册带 Network Extensions（`packet-tunnel-provider`）与 App Groups（`group.to.aloen.tsubasasharp`）的 App ID，为应用与扩展创建匹配 provisioning profile，并签名归档。模拟器产物是未签名/ad-hoc 构建；不交付 IPA、TestFlight 或 App Store 包。
+- **配置下发仍是手工且未验证。** 操作者必须填充 App Group 容器（`l3-client.json`、`trust-roots.pem`、仅属主可读的密钥文件）。没有应用内导入、Keychain/Keystore 密钥存储、二维码/配置引导或配置校验 UI；不包含示例生产凭据。
+- **剩余功能缺口：** 自动路径变化监控/reassert、DNS 代理（完整模式使用失败关闭占位地址，分流模式保留系统 DNS）、仅 IPv6 的 OFFER（在 CONFIRM 前拒绝），以及任何 Android 对齐工作。iOS 设备测试未覆盖共享远程 L3 服务端/网关。
+- **不声明设备、运行时、App Store 或生产资格验证，Tsubasa-Sharp v1.0.0 尚未完成。**
 
-Android 客户端基础及其不同的 POSIX fd 设计见 [Android 客户端基础](android-client.md)。
+另请参阅 [Android 客户端基础](android-client.md)（并行的 Android 客户端基础及不同的 POSIX-fd 设计）与 [QUIC-L3/1 宿主显式启用](l3-host.md)（共享 L3 协议与宿主路径）。

@@ -433,7 +433,7 @@ public static class AppLocalizerCatalog
         ["ios.vpn.title"] = new("iOS VPN", "iOS VPN"),
         ["ios.vpn.start"] = new("Start VPN", "启动 VPN"),
         ["ios.vpn.stop"] = new("Stop VPN", "停止 VPN"),
-        ["ios.vpn.note"] = new("The packet-tunnel extension applies NetworkExtension settings from the validated L3 offer, carries IPv4 and IPv6 packets through NEPacketTunnelFlow to the shared ts1-quic-l3/1 client, and clears the settings on stop. Shared L3 server configuration is not wired into the iOS app yet, so starting remains fail-closed.", "数据包隧道扩展会根据已校验的 L3 OFFER 应用 NetworkExtension 设置，通过 NEPacketTunnelFlow 将 IPv4 与 IPv6 数据包交给共享的 ts1-quic-l3/1 客户端，并在停止时清除设置。iOS 应用尚未接入共享 L3 服务器配置，因此启动仍保持失败关闭。"),
+        ["ios.vpn.note"] = new("The packet-tunnel extension loads the operator-supplied L3 profile, trust roots and credential from the shared App Group container, validates them, applies NetworkExtension settings from the negotiated L3 offer, carries IPv4 and IPv6 packets through NEPacketTunnelFlow to the shared ts1-quic-l3/1 client, and clears the settings on stop. Device signing, provisioning and runtime behavior are not yet verified, so this remains a pre-release client foundation.", "数据包隧道扩展从共享 App Group 容器加载操作者提供的 L3 配置、信任根与凭据，校验后根据已协商的 L3 OFFER 应用 NetworkExtension 设置，通过 NEPacketTunnelFlow 将 IPv4 与 IPv6 数据包交给共享的 ts1-quic-l3/1 客户端，并在停止时清除设置。真机签名、provisioning 与运行时行为尚未验证，因此这仍是预发布客户端基础。"),
         ["ios.vpn.phase.stopped"] = new("Stopped", "已停止"),
         ["ios.vpn.phase.starting"] = new("Starting", "正在启动"),
         ["ios.vpn.phase.running"] = new("Running", "运行中"),
