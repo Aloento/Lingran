@@ -49,6 +49,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         internal long LargestReceived = -1;
         internal ulong NextPacketNumber;
         internal bool AckPending;
+        internal int AckElicitingSinceAck;
         internal double LastAckElicitingReceivedMs;
         internal readonly SortedDictionary<ulong, SentPacket> Sent = new();
 
@@ -99,7 +100,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     }
 
     private const int MaximumOutgoingDatagramSize = 1200;
-    private const int MaximumStreamChunkBytes = 1000;
+    private const int MaximumStreamChunkBytes = 1120;
     private const double HandshakePtoMilliseconds = 500;
     private const int PacketLossThreshold = 3;
     private readonly object _gate = new();
@@ -367,8 +368,23 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                 {
                     _lastActivityMs = NowMsLocked();
                     RecordTraceLocked("s2c", datagram);
-                    HandleDatagramLocked(datagram);
-                    FlushLocked();
+                    if (LookProfiler.Enabled)
+                    {
+                        long p0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                        long a0 = GC.GetAllocatedBytesForCurrentThread();
+                        HandleDatagramLocked(datagram);
+                        long p1 = System.Diagnostics.Stopwatch.GetTimestamp();
+                        long a1 = GC.GetAllocatedBytesForCurrentThread();
+                        FlushLocked();
+                        long p2 = System.Diagnostics.Stopwatch.GetTimestamp();
+                        long a2 = GC.GetAllocatedBytesForCurrentThread();
+                        LookProfiler.Receive(p1 - p0, p2 - p1, a2 - a0, a1 - a0, a2 - a1);
+                    }
+                    else
+                    {
+                        HandleDatagramLocked(datagram);
+                        FlushLocked();
+                    }
                 }
                 catch (Exception exception) when (exception is not OutOfMemoryException)
                 {
@@ -520,8 +536,9 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         }
         if (ackEliciting)
         {
-            space.AckPending = true;
             space.LastAckElicitingReceivedMs = NowMsLocked();
+            if (level != PacketLevel.Application) space.AckPending = true;
+            else if (++space.AckElicitingSinceAck >= 2) space.AckPending = true;
         }
     }
 
@@ -759,6 +776,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
             {
                 space.Sent.Remove(pair.Key);
                 _controller.OnPacketAcked(pair.Value.Size, (long)now);
+                if (LookProfiler.Enabled) LookProfiler.Acked();
                 if (pair.Value.AckEliciting && (largestNewlyAckedTimestamp is null || pair.Value.PacketNumber >= ack.LargestAcknowledged))
                 {
                     if (pair.Key == ack.LargestAcknowledged || largestNewlyAckedTimestamp is null) largestNewlyAckedTimestamp = pair.Value.SentTimestampMs;
@@ -778,6 +796,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
             {
                 space.Sent.Remove(pair.Key);
                 _controller.OnPacketLost(pair.Value.Size, (long)now);
+                if (LookProfiler.Enabled) LookProfiler.Loss();
                 RequeueSentPacketLocked(pair.Value);
             }
         }
@@ -1118,7 +1137,10 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
             }
             if (oldest is not null && now - oldest.SentTimestampMs >= pto) PtoResendUnackedLocked();
         }
+        if (_handshakeDone && _appSpace.AckElicitingSinceAck > 0 && !_appSpace.AckPending && _appSpace.LargestReceived >= 0 && now - _appSpace.LastAckElicitingReceivedMs >= 10.0)
+            _appSpace.AckPending = true;
         _controller.OnRecoveryTimer((long)now, (uint)Math.Clamp(_smoothedRttMs, 1, 1000));
+        if (LookProfiler.Enabled) LookProfiler.Print("cwnd=" + _controller.CongestionWindow + " inflight=" + _controller.BytesInFlight + " sent=" + _appSpace.Sent.Count + " rtt=" + _smoothedRttMs.ToString("F1") + " localHi=" + _localConnectionHighestReceived + " peerMtu=" + (_peerTransportParameters?.MaxUdpPayloadSize));
     }
 
     private double PtoMillisecondsLocked()
@@ -1130,6 +1152,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     private void PtoResendUnackedLocked()
     {
         if (_appSpace.Sent.Count == 0) return;
+        if (LookProfiler.Enabled) LookProfiler.Pto();
         // RFC 9002 section 6.2.4: send probes without declaring every outstanding packet lost.
         foreach (var pair in _appSpace.Sent)
         {
@@ -1331,6 +1354,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                 plaintext.AddRange(ack);
                 ackIncluded = true;
                 _appSpace.AckPending = false;
+                _appSpace.AckElicitingSinceAck = 0;
             }
             var controlSent = new List<byte[]>();
             while (plaintext.Count < maxPlaintext && _pendingControlFrames.Count > 0)
@@ -1433,6 +1457,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
             sent.ControlFrames.AddRange(controlSent);
             _appSpace.Sent.Add(nextPacketNumber, sent);
             _controller.OnPacketSent(dataPacket.Length);
+            if (LookProfiler.Enabled) LookProfiler.DataPacket(dataPacket.Length);
             SendDatagramLocked(dataPacket);
             _lastActivityMs = NowMsLocked();
         }
@@ -1446,9 +1471,11 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         int maxPlaintext = _options.MaxUdpPayloadSize - (1 + _serverConnectionId.Length + pnLength + 16);
         byte[] ack = BuildAckFrameForSpaceLocked(_appSpace, maxPlaintext);
         _appSpace.AckPending = false;
+        _appSpace.AckElicitingSinceAck = 0;
         byte[] plaintext = EnsureMinimumPlaintextLength(ack, pnLength);
         byte[] packet = QuicPacketProtection.ProtectShortHeader(_serverConnectionId, packetNumber, pnLength, false, plaintext, _clientApplicationKeys, _suite);
         _appSpace.NextPacketNumber++;
+        if (LookProfiler.Enabled) LookProfiler.AckOnly();
         SendDatagramLocked(packet);
         _lastActivityMs = NowMsLocked();
     }
@@ -1483,7 +1510,9 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     private void SendDatagramLocked(byte[] datagram)
     {
         if (datagram.Length > 65507) throw new QuicProtocolException("QUIC datagram exceeds the UDP payload limit.");
+        long ps0 = LookProfiler.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         int sent = _socket.Send(datagram, 0, datagram.Length, SocketFlags.None);
+        if (LookProfiler.Enabled) LookProfiler.Send(datagram.Length, System.Diagnostics.Stopwatch.GetTimestamp() - ps0);
         if (sent != datagram.Length) throw new IOException("UDP socket sent only " + sent + " of " + datagram.Length + " bytes.");
         RecordTraceLocked("c2s", datagram);
     }
