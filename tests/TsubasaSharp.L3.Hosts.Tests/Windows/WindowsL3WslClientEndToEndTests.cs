@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using TsubasaSharp.Client.Net;
 using TsubasaSharp.L3;
 using TsubasaSharp.L3.Hosts;
 using TsubasaSharp.SplitTun.Addressing;
@@ -300,6 +301,7 @@ public sealed class WindowsL3WslClientEndToEndTests
         Directory.CreateDirectory(clientStateDir);
         var host = new L3WindowsPowerShellSystem("powershell.exe");
         L3TunHost? clientHost = null;
+        ITunDevice? preOpenedTun = null;
         try
         {
             Emit($"WSL_E2E_ACTIVE OS={RuntimeInformation.OSDescription} elevated={Environment.IsPrivilegedProcess} msquic=1 wintun={wintunDll} stateDir={stateDir} dualStack={dualStack}");
@@ -325,6 +327,28 @@ public sealed class WindowsL3WslClientEndToEndTests
                 capturePrefixes.Add(IpPrefix.Parse(AllowedV6 + "/128"));
                 capturePrefixes.Add(IpPrefix.Parse(DeniedV6 + "/128"));
             }
+            // Create the real Wintun adapter ahead of the handshake and let Windows finish its asynchronous adapter/
+            // auto-configuration (link-local/routes) before the platform transaction snapshots the baseline. L3TunHost
+            // remains the owner of the real device through its documented test/embedding seam; no platform code is bypassed.
+            preOpenedTun = TunDeviceFactory.Create(new TunDeviceOptions
+            {
+                InterfaceName = clientTunName,
+                WintunMode = WintunAdapterMode.Create,
+                WintunTunnelType = "TsubasaSharp-L3-Wsl-Client",
+                WintunDllPath = wintunDll,
+            });
+            var settleWait = Stopwatch.StartNew();
+            while (settleWait.Elapsed < TimeSpan.FromSeconds(20))
+            {
+                IReadOnlyList<L3WindowsAdapterInfo> preAdapters = await host.GetAdaptersAsync();
+                L3WindowsAdapterInfo? pre = preAdapters.FirstOrDefault(a => string.Equals(a.Name, clientTunName, StringComparison.OrdinalIgnoreCase));
+                IReadOnlyList<L3WindowsIpInterfaceInfo> preInterfaces = await host.GetIpInterfacesAsync();
+                bool ready4 = pre is not null && preInterfaces.Any(i => i.InterfaceIndex == pre.InterfaceIndex && !i.Ipv6 && string.Equals(i.ConnectionState, "Connected", StringComparison.OrdinalIgnoreCase));
+                bool ready6 = pre is not null && preInterfaces.Any(i => i.InterfaceIndex == pre.InterfaceIndex && i.Ipv6 && string.Equals(i.ConnectionState, "Connected", StringComparison.OrdinalIgnoreCase));
+                if (pre is not null && string.Equals(pre.Status, "Up", StringComparison.OrdinalIgnoreCase) && ready4 && ready6) break;
+                await Task.Delay(200);
+            }
+            await Task.Delay(TimeSpan.FromSeconds(3));
             var clientOptions = new L3TunHostOptions
             {
                 RemoteEndPoint = new IPEndPoint(IPAddress.Parse(wslIp), port),
@@ -337,6 +361,12 @@ public sealed class WindowsL3WslClientEndToEndTests
                 RequestedMtu = L3LeaseOptions.CreateDefault(L3AddressFamilies.All).Mtu,
                 WintunDllPath = wintunDll,
                 WindowsWintunMode = WintunAdapterMode.Create,
+                OpenTunDevice = _ =>
+                {
+                    ITunDevice handoff = preOpenedTun ?? throw new XunitException("The pre-opened real Wintun device was not available for handoff.");
+                    preOpenedTun = null;
+                    return handoff;
+                },
                 HandshakeTimeout = TimeSpan.FromSeconds(20),
                 AuthenticationTimeout = TimeSpan.FromSeconds(20),
                 // The CONTROL window covers the real Windows NetTCPIP snapshot/apply/verify PowerShell work on a shared CI runner.
@@ -560,6 +590,7 @@ public sealed class WindowsL3WslClientEndToEndTests
         }
         finally
         {
+            if (preOpenedTun is not null) { try { await preOpenedTun.DisposeAsync(); } catch (Exception) { } }
             if (clientHost is not null) { try { await clientHost.DisposeAsync(); } catch (Exception) { } }
             try { Directory.Delete(clientStateDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }

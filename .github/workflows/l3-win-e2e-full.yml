@@ -161,6 +161,8 @@ jobs:
             exit 1
           }
           Write-Host 'WSL_GATEWAY_READY'
+          # Let the host vEthernet (WSL) adapter/default-route state settle before the client platform hashes its baseline.
+          Start-Sleep -Seconds 12
           & dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll --filter "FullyQualifiedName~WindowsL3WslClientEndToEndTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath tmp/l3-wsl-e2e-real-gates.log
           $testRc = $LASTEXITCODE
           Write-Host "WINDOWS_WSL_E2E_TEST_EXIT=$testRc"
