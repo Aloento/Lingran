@@ -245,6 +245,11 @@ public sealed class WindowsL3EndToEndTests
             bool v6Connected = await WaitForConnectedAsync(host, index, true, TimeSpan.FromSeconds(10));
             await WaitUntilBindableAsync(host, leaseV4, index, TimeSpan.FromSeconds(10));
             if (v6Connected) await WaitUntilBindableAsync(host, leaseV6, index, TimeSpan.FromSeconds(10));
+            // IP_UNICAST_IF constrains egress to the selected interface, but that interface still needs a route for
+            // the destination. Add a low-priority default route on the client Wintun; the server WAN's connected
+            // 1.0.0.0/24 route remains more specific, so post-NAT traffic still leaves through the WAN TUN.
+            await host.AddRouteAsync(index, new L3IpPrefix(IPAddress.Any, 0), IPAddress.Any, 9999);
+            if (v6Connected) await host.AddRouteAsync(index, new L3IpPrefix(IPAddress.IPv6Any, 0), IPAddress.IPv6Any, 9999);
             Emit($"E2E_SOCKET_IF_PROBE_READY adapter='{adapterName}' index={index} status='{status}' v4Connected=True v6Connected={v6Connected}");
 
             // IPv4 UDP: the physical default route is still the FIB's best match for 1.0.0.2; this packet may only
