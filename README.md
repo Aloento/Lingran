@@ -9,13 +9,13 @@
 **English** | [简体中文](README.zh-CN.md) · [Documentation](docs/en/index.md) · [Quick start](docs/en/quick-start.md)
 
 > [!IMPORTANT]
-> **Source-built pre-release.** At the time of writing there is no tagged v1.0.0 release, installer, package, service, or production qualification. QUIC-STREAM/1 is the only carrier wired into the CLI and ServerHost. The QUIC-L3/1 core and loopback session libraries (L3 M1) are in the tree but not wired into CLI, ServerHost, or Windows TUN; there is no OS TUN, forwarding gateway, Relay runtime, or mobile app. Read [Status and limits](docs/en/status.md) for the exact boundary.
+> **Source-built pre-release.** At the time of writing there is no tagged v1.0.0 release, installer, package, service, or production qualification. QUIC-STREAM/1 is the only carrier wired into the CLI and ServerHost. The QUIC-L3/1 core and loopback session libraries (L3 M1) are in the tree but not wired into CLI, ServerHost, or Windows TUN; no forwarding gateway, Relay runtime, or complete mobile VPN app is delivered. An Android client foundation exists as a build-verified scaffold only: it is not runtime-verified on Android and its VPN Start fails closed. Read [Status and limits](docs/en/status.md) for the exact boundary.
 
 ## What it is
 
 Tsubasa-Sharp carries allowed flows from a loopback HTTP/SOCKS5 proxy to an exit server over QUIC v1 and TLS 1.3. Applications use a standard local proxy; the client selects an exit through policy and pools; the server checks a bearer token and a numeric destination allowlist before connecting to the destination. The default profile is **LegacyV0 QUIC-STREAM/1** with reliable TCP exits.
 
-Optional features are explicit: best-effort UDP DATAGRAM on LegacyV0, an HTTP/3 cover profile for TCP-only exits, and a foreground Windows TUN mode for numeric IPv4 TCP. There is no direct fallback, open relay, or DNS lookup at the exit.
+Optional features are explicit: best-effort UDP DATAGRAM on LegacyV0, an HTTP/3 cover profile for TCP-only exits (with an optional client-only `u2Look` look stack), and a foreground Windows TUN mode for numeric IPv4 TCP. There is no direct fallback, open relay, or DNS lookup at the exit.
 
 ## Features
 
@@ -24,13 +24,15 @@ Optional features are explicit: best-effort UDP DATAGRAM on LegacyV0, an HTTP/3 
 | **QUIC-STREAM/1 TCP exit** | Wired; default | QUIC v1 + TLS 1.3, ALPN `ts1-quic-stream/1`, bearer admission, one TCP flow per client stream, 0-RTT disabled. CLI, ServerHost, and Desktop preview. |
 | **UDP DATAGRAM** | Opt-in on both ends | LegacyV0 only. Best effort without ordering, retransmission, deduplication, FEC, fragmentation, or reliable fallback. Disabled in Desktop; rejected by `http3Exit`. Linux high-throughput use requires operator-set `net.core.rmem_max >= 32 MiB`; the product never changes `net.core.*`. |
 | **HTTP/3 cover profile** | Opt-in on both ends | `http3Exit` shares a public cover listener/port: TCP HTTP/1.1+HTTP/2 and UDP HTTP/3. TCP exits only; no WebTransport, 0-RTT, or HTTP/3 datagrams. Production/anti-detection qualification is not claimed. |
+| **QuicLook U2 client look (M3)** | Opt-in client-only, on `http3Exit` | `lookProfile: u2Look` selects the managed U2 look stack in CLI and Desktop; the server and authentication are unchanged. Rejects conflicting window/buffer/BBR/DATAGRAM tuning; CUBIC only. No performance or final anti-detection qualification. |
 | **Windows TUN** | Opt-in foreground CLI slice | Numeric IPv4 TCP only; same policy and selected exit. All automated tests use injected doubles; no live Wintun or real route mutation is verified. No service or crash auto-restore. |
 | **Platforms and native runtime** | Source build/publish on Windows, Linux, and macOS | Pinned MsQuic 2.6.5 OpenSSL artifacts for win-x64, win-arm64, linux-x64, linux-arm64, osx-arm64, and osx-x64. CI runs native-gated tests on Windows x64, Ubuntu 24.04 x64, and macOS 15 arm64/Intel; ARM64 outputs are cross-built only. The Windows x64 reference bundle is the only packaging slice. |
 | **Loopback proxy entry** | Wired | HTTP CONNECT and SOCKS5 CONNECT; SOCKS5 UDP ASSOCIATE only when DATAGRAM was negotiated. Loopback only; LAN sharing is rejected. |
 | **Custom DNS** | Opt-in in-process path | UDP, TCP, DoH, and DoT upstreams. Encrypted DNS requires `--dns-trust-root`; hostname DoH/DoT upstreams fail closed today — use IP literals. Every resolved address is re-evaluated. No OS-resolver fallback; Fake-IP is rejected by the CLI. |
 | **Policy and rule sets** | Wired | Ordered first-match rules, pools, protection floor, no direct fallback. Embedded catalog `v20261227` with 16 rule sets; feed uses GitHub HTTPS + digests (no offline publisher signature). Updates apply on next start. |
 | **Platform helpers** | Explicit opt-in | Transactional system-proxy commands and Linux `network-tuning` (root + `--consent`; only `net.ipv4.tcp_wmem`/`tcp_rmem` maxima, never `net.core.*`). Real OS proxy mutation and live tuning are not verified. |
-| **QUIC-L3/1 libraries (M1)** | Library and loopback-session slice; not wired | `TsubasaSharp.L3` provides the QUIC-L3/1 protocol core and `TsubasaSharp.L3.Quic` the MsQuic loopback client/server sessions, using a memory-TUN seam only. CLI, ServerHost, and Windows TUN do not compose them; there is no OS TUN, routing, gateway, or forwarding runtime. |
+| **QUIC-L3/1 libraries (M1)** | Library and loopback-session slice; not wired into CLI/ServerHost/Windows TUN | `TsubasaSharp.L3` provides the QUIC-L3/1 protocol core and `TsubasaSharp.L3.Quic` the MsQuic loopback client/server sessions. The Android foundation's `Mobile.Core` wraps sessions in an adapter and fd-backed TUN device, but is not runtime-verified on Android and its VPN Start fails closed. No live L3 OS TUN path, routing, gateway, or forwarding runtime is delivered. |
+| **Android client foundation** | Build-verified scaffold; runtime unverified on Android | Source-built APK/AAB passes recorded build, signature, alignment, manifest, and managed runtime checks; shared mobile core has 64 managed unit tests plus 2 host-side native-gated loopback tests. Not launched on a device or emulator; no Android native `libmsquic.so` load or VPN session; shared L3 configuration is not wired, so VPN Start fails closed. No iOS or OpenWrt app. See [Android client foundation](docs/en/android-client.md). |
 
 ## Quick start
 
@@ -48,6 +50,7 @@ Follow the full [Quick start: server and client](docs/en/quick-start.md). In sho
 | [Documentation index](docs/en/index.md) | Handbook map and path chooser |
 | [Install and runtime requirements](docs/en/install.md) | Bundle, source publish, MsQuic staging, permissions, platform status |
 | [Quick start](docs/en/quick-start.md) | From TLS files and token issuance to first proxied request |
+| [Android client foundation](docs/en/android-client.md) | Build-verified scaffold, L3 adapter, VPN lifecycle, remaining Android gaps |
 | [Server configuration](docs/en/server.md) | Certificates, cover modes, listeners, allowlists, profiles, tokens |
 | [Client configuration](docs/en/client.md) | Proxy, nodes, pools, policy, custom DNS, tuning, commands |
 | [Protocols and features](docs/en/protocols.md) | QUIC-STREAM/1, UDP DATAGRAM, HTTP/3 cover, TUN, platform helpers |
@@ -67,7 +70,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 python scripts/ci/check-docs.py
 ```
 
-On 2026-12-30 this tree contains 90 projects (48 source, 42 test), and `check-docs.py` validates 13 paired pages. The dated snapshot at main `7f16fe6b` recorded **3,754 passed, 12 skipped, 0 failed of 3,766** tests across 41 assemblies in a Windows x64 Release native-gated run with staged MsQuic 2.6.5 OpenSSL (including L3 68/68 and L3.Quic 42/42). See [Status and limits](docs/en/status.md) for the dated snapshot and CI matrix.
+On 2026-12-30 this tree at main `adbc72cc` contains 93 projects (50 source, 43 test: 90 in the desktop solution and 3 in the mobile solution), and `check-docs.py` validates 14 paired pages. A Windows x64 Release desktop-solution build had 0 warnings and 0 errors; its ungated full-suite rerun (no app-local MsQuic staged) recorded **3,699 passed, 133 skipped, 0 failed of 3,832** tests across 42 assemblies. The separate `TsubasaSharp.Mobile.Core.Tests` project recorded **64 passed, 2 skipped, 0 failed of 66**. The prior native-gated snapshot at main `7f16fe6b` (before L3 M1, QuicLook M3, and the Android foundation) recorded 3,754 passed, 12 skipped, 0 failed of 3,766 across 41 assemblies. See [Status and limits](docs/en/status.md) for the dated snapshot and CI matrix.
 
 Build requirements, pinned SDK, staged native runtime, and native-gated test commands are in [Development and testing](docs/en/development.md). A Windows x64 reference bundle (CLI + ServerHost, manifest, SBOM, checksums, smoke test) lives in [packaging/windows-x64](packaging/windows-x64/README.md); it is not an installer or a v1.0.0 release.
 
