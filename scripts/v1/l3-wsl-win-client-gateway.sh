@@ -56,7 +56,8 @@ done
 
 IP_PATH="$(readlink -f "$(command -v ip)")"
 NFT_PATH="$(readlink -f "$(command -v nft)")"
-WSL_IP="$(hostname -I | awk '{print $1}')"
+WSL_CIDR="$(ip -4 -o addr show dev eth0 | awk '{print $4}' | head -n 1)"
+WSL_IP="${WSL_CIDR%%/*}"
 [[ -n "$WSL_IP" ]] || { echo 'could not read WSL eth0 IPv4 address' >&2; exit 1; }
 echo "$WSL_IP" > "$STATE_DIR/wsl-ip.txt"
 echo "L3_WSL_GATEWAY_START wsl_ip=$WSL_IP families=$FAMILIES state=$STATE_DIR"
@@ -93,11 +94,14 @@ ip -n "$TARGET_NS" -6 addr add 2606:4700:4700::1112/128 dev lo nodad
 ip netns exec "$TARGET_NS" sysctl -qw net.ipv4.ip_forward=0 || true
 ip netns exec "$TARGET_NS" sysctl -qw net.ipv6.conf.all.forwarding=0 || true
 
-# Move the WSL vNIC into the gateway namespace. The Windows host reaches the QUIC listener on the
+# Move the WSL vNIC into the gateway namespace. Linux flushes addresses on namespace move, so restore
+# the original WSL IPv4 CIDR in the new namespace. The Windows host reaches the QUIC listener on the
 # same WSL IPv4 address; the Linux gateway preflight still sees the default route via e2e-egress.
 ip link set eth0 netns "$GW_NS"
+ip -n "$GW_NS" -4 addr replace "$WSL_CIDR" dev eth0
 ip -n "$GW_NS" link set eth0 up
 ip -n "$GW_NS" -4 addr show dev eth0 | tee "$STATE_DIR/eth0-in-gateway.txt"
+if ! ip -n "$GW_NS" -4 addr show dev eth0 | grep -q "$WSL_IP/"; then echo "restored eth0 address $WSL_CIDR missing in gateway namespace" >&2; exit 1; fi
 
 rm -f "$STATE_DIR/target-ready.json" "$STATE_DIR/target.jsonl" "$STATE_DIR/ready.json" "$STATE_DIR/gateway-failure.txt" "$STATE_DIR/client-failure.txt"
 ip netns exec "$TARGET_NS" env -u LD_PRELOAD python3 "$ROOT/scripts/v1/l3-linux-e2e-target.py" \
