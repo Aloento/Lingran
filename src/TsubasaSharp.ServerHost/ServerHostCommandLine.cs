@@ -27,13 +27,19 @@ public static class ServerHostCommandLine
         "  --secret-file-root <directory>      Root directory for SecretReference kind=file\n" +
         "  --tls12-compatibility               Enable TLS 1.2 for legacy/test use (not anti-detection eligible)\n" +
         "  --ephemeral-ports-for-testing       Bind every public listener to port 0 (testing only)\n" +
+        "  --quic-fec                          Explicitly enable the opt-in QUIC-FEC/1 ALPN and TCP CDRL profile\n" +
+        "  --no-quic-fec                       Explicitly disable QUIC-FEC/1 even if quicStream.fec.enabled is true\n" +
+        "  QUIC-FEC/1 tuning flags (optional; keep config/default values when omitted):\n" +
+        QuicFecCommandLine.HelpText +
         "  --help, -h                          Show this help\n" +
         "\n" +
         "No ACME issuance is implemented. The host never falls back to plaintext or an upstream site.\n" +
         "A self-signed certificate requires acknowledgeRisk=true and reports HIGH RISK; it is for local development only.\n" +
         "When the server document contains quicStream, serve and check-config validate and use the\n" +
         "QUIC-STREAM/1 TLS 1.3 listener (ALPN ts1-quic-stream/1) beside the cover host.\n" +
-        "--tls12-compatibility is rejected with quicStream.\n";
+        "When it contains l3, they validate and use the explicit QUIC-L3/1 kernel gateway listener\n" +
+        "(ALPN ts1-quic-l3/1) beside the cover host on Linux or macOS 14+; unsupported platforms fail closed.\n" +
+        "--tls12-compatibility is rejected with quicStream or l3.\n";
 
 
     public static async Task<int> RunAsync(
@@ -119,6 +125,32 @@ public static class ServerHostCommandLine
                     LoggerFactory = suppliedOptions.LoggerFactory,
                     Acme = suppliedOptions.Acme,
                     L3GatewayBackendFactory = suppliedOptions.L3GatewayBackendFactory,
+                    L3MacOsGatewayBackendFactory = suppliedOptions.L3MacOsGatewayBackendFactory,
+                };
+            options = suppliedOptions is null
+                ? new ServerHostOptions
+                {
+                    AllowExternalCertificateFiles = parsed.AllowExternalCertificateFiles,
+                    AllowTls12Compatibility = parsed.Tls12Compatibility,
+                    UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting,
+                    EnableQuicFec = parsed.EnableQuicFec,
+                    QuicFec = parsed.QuicFecOverrides,
+                    FileSecretResolver = parsed.SecretFileRoot is null ? null : new FileSecretResolver(parsed.SecretFileRoot),
+                }
+                : new ServerHostOptions
+                {
+                    AllowExternalCertificateFiles = parsed.AllowExternalCertificateFiles || suppliedOptions.AllowExternalCertificateFiles,
+                    AllowTls12Compatibility = parsed.Tls12Compatibility || suppliedOptions.AllowTls12Compatibility,
+                    UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting || suppliedOptions.UseEphemeralPortsForTesting,
+                    EnableQuicFec = parsed.EnableQuicFec ?? suppliedOptions.EnableQuicFec,
+                    QuicFec = parsed.QuicFecOverrides ?? suppliedOptions.QuicFec,
+                    FileSecretResolver = parsed.SecretFileRoot is null ? suppliedOptions.FileSecretResolver : new FileSecretResolver(parsed.SecretFileRoot),
+                    EnvironmentSecretResolver = suppliedOptions.EnvironmentSecretResolver,
+                    CertificateMaterialProvider = suppliedOptions.CertificateMaterialProvider,
+                    LoggerFactory = suppliedOptions.LoggerFactory,
+                    Acme = suppliedOptions.Acme,
+                    L3GatewayBackendFactory = suppliedOptions.L3GatewayBackendFactory,
+                    L3MacOsGatewayBackendFactory = suppliedOptions.L3MacOsGatewayBackendFactory,
                 };
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException or SecurityException)
@@ -187,14 +219,14 @@ public static class ServerHostCommandLine
         WriteCertificateLine(output, result.Certificate!, result.AntiDetectionEligible);
         foreach (var warning in result.Warnings) output.WriteLine("warning: " + SingleLine(warning));
         if (configuration.QuicStream is not null)
-            WriteThinCheckLines(output, configuration.QuicStream);
+            WriteThinCheckLines(output, configuration.QuicStream, options);
         if (configuration.L3 is not null)
             WriteL3CheckLines(output, configuration.L3);
         Flush(output, error);
         return 0;
     }
 
-    private static void WriteThinCheckLines(TextWriter output, ServerQuicStreamConfig configured)
+    private static void WriteThinCheckLines(TextWriter output, ServerQuicStreamConfig configured, ServerHostOptions options)
     {
         bool http3 = configured.Profile == QuicStreamProfile.Http3Exit;
         if (http3) output.WriteLine("profile: http3Exit");
@@ -206,6 +238,7 @@ public static class ServerHostCommandLine
             " allowRules=" + configured.Allow.Length.ToString(CultureInfo.InvariantCulture) +
             " maxConcurrentSessions=" + configured.MaxConcurrentSessions.ToString(CultureInfo.InvariantCulture) +
             " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture));
+        output.WriteLine(QuicFecConfiguration.Describe(configured.Fec, options.EnableQuicFec, options.QuicFec));
     }
 
     private static void WriteL3CheckLines(TextWriter output, ServerL3Config configured)
@@ -361,6 +394,7 @@ public static class ServerHostCommandLine
             " port=" + host.TunnelEndpoint.Port.ToString(CultureInfo.InvariantCulture) +
             " alpn=" + (host.IsHttp3Exit ? "h3" : QuicStreamServerConfiguration.AlpnText) +
             " tls=TLS 1.3");
+        output.WriteLine(QuicFecConfiguration.Describe(configuration.QuicStream!.Fec, options.EnableQuicFec, options.QuicFec));
         output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
         output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());
         WriteCertificateLine(output, status.Certificate, status.AntiDetectionEligible);
@@ -579,9 +613,37 @@ public static class ServerHostCommandLine
                 case "--ephemeral-ports-for-testing":
                     parsed.EphemeralPortsForTesting = true;
                     break;
+                case "--quic-fec":
+                    if (parsed.EnableQuicFec == true)
+                    {
+                        error = "--quic-fec may be specified only once.";
+                        return false;
+                    }
+                    parsed.EnableQuicFec = true;
+                    break;
+                case "--no-quic-fec":
+                    if (parsed.EnableQuicFec == false)
+                    {
+                        error = "--no-quic-fec may be specified only once.";
+                        return false;
+                    }
+                    parsed.EnableQuicFec = false;
+                    break;
                 default:
+                {
+                    QuicFecOverrides? fecOverrides = parsed.QuicFecOverrides;
+                    QuicFecOptionParseResult fecResult = QuicFecCommandLine.TryParse(
+                        argument, args, ref index, ref fecOverrides, parsed.QuicFecSeen, out var fecError);
+                    parsed.QuicFecOverrides = fecOverrides;
+                    if (fecResult == QuicFecOptionParseResult.Parsed) break;
+                    if (fecResult == QuicFecOptionParseResult.Error)
+                    {
+                        error = fecError ?? "invalid QUIC-FEC option.";
+                        return false;
+                    }
                     error = "unknown option.";
                     return false;
+                }
             }
         }
         return true;
@@ -605,6 +667,9 @@ public static class ServerHostCommandLine
         public bool AllowExternalCertificateFiles { get; set; }
         public bool Tls12Compatibility { get; set; }
         public bool EphemeralPortsForTesting { get; set; }
+        public bool? EnableQuicFec { get; set; }
+        public QuicFecOverrides? QuicFecOverrides { get; set; }
+        public HashSet<string> QuicFecSeen { get; } = new(StringComparer.Ordinal);
         public bool HelpRequested { get; set; }
     }
 }

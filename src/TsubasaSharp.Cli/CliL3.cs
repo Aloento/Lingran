@@ -53,7 +53,7 @@ internal static class CliL3
     internal const string RouteInvalidCode = "cli.l3_route_invalid";
     internal const string TrustRootRequiredCode = "cli.l3_trust_root_required";
     internal const string TrustRootInvalidCode = "cli.l3_trust_root_invalid";
-    internal const string TokenInvalidCode = "cli.l3_token_invalid";
+    internal const string AdmissionInvalidCode = "cli.l3_admission_invalid";
     internal const string RelayResolutionFailedCode = "cli.l3_relay_resolution_failed";
     internal const string PlatformUnsupportedCode = "cli.l3_platform_unsupported";
     internal const string HostFailedCode = "cli.l3_host_failed";
@@ -165,13 +165,13 @@ internal static class CliL3
         using ClientHostSecrets secrets = secretResult.Secrets;
         if (!secrets.TryGetCredential(nodeId, out var credential))
         {
-            return (null, [new CliDiagnostic(TokenInvalidCode, "$.l3.nodeId",
+            return (null, [new CliDiagnostic(AdmissionInvalidCode, "$.l3.nodeId",
                 "The configured node has no resolved credential for QUIC-L3/1 admission.")]);
         }
         string token = credential.RevealToken();
         if (!BearerTokenFormat.IsWellFormed(token.AsSpan()))
         {
-            return (null, [new CliDiagnostic(TokenInvalidCode, "$.nodes.credential",
+            return (null, [new CliDiagnostic(AdmissionInvalidCode, "$.nodes.credential",
                 "QUIC-L3/1 requires the node credential to be a canonical 43-character 256-bit bearer token.")]);
         }
         return (token, []);

@@ -118,7 +118,10 @@ public sealed record ServerL3Config
     public ImmutableArray<L3AllowRuleConfig> Allow { get; init; } = [];
     public string EgressInterface { get; init; } = string.Empty;
     public string StateDirectory { get; init; } = string.Empty;
-    public string TunName { get; init; } = "tsl3s0";
+    /// <summary>Optional explicit TUN name: Linux defaults to "tsl3s0", macOS defaults to "auto" (kernel utunN).</summary>
+    public string? TunName { get; init; }
+    /// <summary>macOS-only PF filter anchor (the NAT anchor is this name plus "_nat"); default "tsl3gw".</summary>
+    public string? PfAnchorName { get; init; }
     public string NftTableName { get; init; } = "tsl3";
     public int RouteTable { get; init; } = 4242;
     public int RulePriority { get; init; } = 4240;
@@ -142,6 +145,7 @@ public sealed record ServerL3Config
         && string.Equals(EgressInterface, other.EgressInterface, StringComparison.Ordinal)
         && string.Equals(StateDirectory, other.StateDirectory, StringComparison.Ordinal)
         && string.Equals(TunName, other.TunName, StringComparison.Ordinal)
+        && string.Equals(PfAnchorName, other.PfAnchorName, StringComparison.Ordinal)
         && string.Equals(NftTableName, other.NftTableName, StringComparison.Ordinal)
         && RouteTable == other.RouteTable
         && RulePriority == other.RulePriority
@@ -166,6 +170,7 @@ public sealed record ServerL3Config
         hash.Add(EgressInterface, StringComparer.Ordinal);
         hash.Add(StateDirectory, StringComparer.Ordinal);
         hash.Add(TunName, StringComparer.Ordinal);
+        hash.Add(PfAnchorName, StringComparer.Ordinal);
         hash.Add(NftTableName, StringComparer.Ordinal);
         hash.Add(RouteTable);
         hash.Add(RulePriority);

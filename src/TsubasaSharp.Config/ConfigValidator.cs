@@ -156,7 +156,15 @@ public static class ConfigValidator
             allowIndex++;
         }
         ValidateL3InterfaceToken(l3.EgressInterface, path + ".egressInterface", bag);
-        ValidateL3InterfaceToken(l3.TunName, path + ".tunName", bag);
+        if (l3.TunName is not null) ValidateL3InterfaceToken(l3.TunName, path + ".tunName", bag);
+        if (l3.PfAnchorName is not null
+            && (l3.PfAnchorName.Length > 19 || !l3.PfAnchorName.All(static c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '_')
+                || l3.PfAnchorName[0] is < 'a' or > 'z'))
+            bag.Add(ConfigErrorCodes.InvalidText, path + ".pfAnchorName");
+        // The macOS gateway is IPv4-only in this revision; pfAnchorName selects that platform, so a dual-stack
+        // document is invalid on every platform (Linux rejects pfAnchorName). Fail closed instead of later drift.
+        if (l3.PfAnchorName is not null && l3.IncludeIpv6)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".includeIpv6");
         if (string.IsNullOrEmpty(l3.NftTableName) || l3.NftTableName.Length > 21
             || !l3.NftTableName.All(static c => c is >= 'a' and <= 'z' || c is >= '0' and <= '9' || c == '_')
             || l3.NftTableName[0] is < 'a' or > 'z')
@@ -240,12 +248,25 @@ public static class ConfigValidator
         ValidatePath(quicStream.TokenStoreDirectory, path + ".tokenStoreDirectory", bag);
         ValidateExitAllowlist(quicStream.Allow, path, bag);
         if (quicStream.UdpExit is not null)
+        {
             ValidateExitAllowlist(quicStream.UdpExit.Allow, path + ".udpExit", bag);
+            ValidateBoundedInt(quicStream.UdpExit.SocketReceiveBufferBytes,
+                ConfigLimits.MinUdpExitSocketReceiveBufferBytes, ConfigLimits.MaxUdpExitSocketReceiveBufferBytes,
+                path + ".udpExit.socketReceiveBufferBytes", bag);
+        }
         ValidateQuicStreamReceiveSettings(
             quicStream.StreamReceiveWindowBytes, quicStream.StreamReceiveBufferBytes,
             quicStream.ConnectionFlowControlWindowBytes, quicStream.ReceiveWindowBudgetBytes,
             quicStream.MaxConcurrentSessions, path, bag);
         ValidateQuicStreamCongestion(quicStream.CongestionControl, path + ".congestionControl", bag);
+        ValidateQuicStreamFec(quicStream.Fec, path + ".fec", bag);
+        if (quicStream.Fec.Enabled
+            && quicStream.MaxConcurrentSessions is >= ConfigLimits.MinQuicStreamConcurrentSessions and <= ConfigLimits.MaxQuicStreamConcurrentSessions
+            && quicStream.ReceiveWindowBudgetBytes is >= ConfigLimits.MinQuicStreamReceiveWindowBudgetBytes and <= ConfigLimits.MaxQuicStreamReceiveWindowBudgetBytes
+            && (long)quicStream.MaxConcurrentSessions * quicStream.Fec.ConnectionWindowBytes > quicStream.ReceiveWindowBudgetBytes)
+        {
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".fec.connectionWindowBytes");
+        }
         ValidateBoundedInt(quicStream.MaxConcurrentFlowsPerConnection,
             ConfigLimits.MinQuicStreamFlowsPerConnection, ConfigLimits.MaxQuicStreamFlowsPerConnection,
             path + ".maxConcurrentFlowsPerConnection", bag);
@@ -286,6 +307,30 @@ public static class ConfigValidator
                 maxConcurrentSessions: 1, path, bag);
             ValidateQuicStreamCongestion(quicStream.CongestionControl, path + ".congestionControl", bag);
         }
+        ValidateQuicStreamFec(quicStream.Fec, path + ".fec", bag);
+        if (quicStream.Fec.Enabled && !quicStream.EnableDatagrams)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".enableDatagrams");
+    }
+
+    private static void ValidateQuicStreamFec(QuicStreamFecConfig? fec, string path, DiagnosticBag bag)
+    {
+        if (fec is null)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return;
+        }
+        if (fec.MaxBlockK is < 8 or > 64) bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxBlockK");
+        if (!fec.TcpFec) bag.Add(ConfigErrorCodes.OutOfRange, path + ".tcpFec");
+        if (fec.UdpFec) bag.Add(ConfigErrorCodes.OutOfRange, path + ".udpFec");
+        if (fec.MaxParityR is < 0 or > 96) bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxParityR");
+        if (fec.MaxSymbolBytes is < 64 or > 1400) bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxSymbolBytes");
+        if (fec.BlockFlushMs is < 1 or > 50) bag.Add(ConfigErrorCodes.OutOfRange, path + ".blockFlushMs");
+        if (double.IsNaN(fec.TargetResidual) || fec.TargetResidual is < 0.0001 or > 0.05) bag.Add(ConfigErrorCodes.OutOfRange, path + ".targetResidual");
+        if (double.IsNaN(fec.MaxOverheadRatio) || fec.MaxOverheadRatio is < 0 or > 1.5) bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxOverheadRatio");
+        if (fec.ReportIntervalMs is < 5 or > 100) bag.Add(ConfigErrorCodes.OutOfRange, path + ".reportIntervalMs");
+        if (fec.FlowWindowBytes is < 1 * 1024 * 1024 or > 64 * 1024 * 1024) bag.Add(ConfigErrorCodes.OutOfRange, path + ".flowWindowBytes");
+        if (fec.ConnectionWindowBytes < fec.FlowWindowBytes || fec.ConnectionWindowBytes > 256 * 1024 * 1024) bag.Add(ConfigErrorCodes.OutOfRange, path + ".connectionWindowBytes");
+        if (fec.MaxBlocksAhead is < 1 or > 512) bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxBlocksAhead");
     }
 
     private static void ValidateClientL3(ClientL3Config? l3, HashSet<string> nodeIds, ClientConfig config, DiagnosticBag bag)

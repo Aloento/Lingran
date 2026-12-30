@@ -388,6 +388,10 @@ public sealed class ThinQuicUdpLoopbackTests
             Assert.Equal(flowId, secondFlowId);
             Assert.Equal("after-noise"u8.ToArray(), secondPayload);
             Assert.Equal(2, connection.ReceivedCount);
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(() => harness.Server.Statistics.DatagramIngressDropped >= 8, TimeSpan.FromSeconds(5)));
+            QuicStreamServerStatistics datagramStats = harness.Server.Statistics;
+            Assert.Equal(2, datagramStats.DatagramsReceived);
+            Assert.Equal(0, datagramStats.DatagramQueueDropped);
 
             // The TCP thin path on the same connection is unaffected.
             await using MsQuicStream tcp = await raw.OpenBidiAsync(ct);
@@ -767,6 +771,13 @@ public sealed class ThinQuicUdpLoopbackTests
         Assert.Equal(0, harness.Connector.Calls);
         ScriptedUdpExitConnection connection = Assert.Single(created);
         Assert.Equal(2, connection.ReceivedCount);
+        QuicStreamServerStatistics datagramStats = harness.Server.Statistics;
+        Assert.Equal(2, datagramStats.DatagramsReceived);
+        Assert.Equal(0, datagramStats.DatagramIngressDropped);
+        Assert.Equal(0, datagramStats.DatagramQueueDropped);
+        Assert.Equal(0, datagramStats.DatagramPoolFullDropped);
+        Assert.Equal(0, datagramStats.DatagramTooLargeDropped);
+        Assert.Equal(0, datagramStats.DatagramExitDropped);
 
         // Closing the SOCKS TCP control connection tears down the datagram association on the exit.
         tcp.Close();

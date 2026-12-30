@@ -6,13 +6,13 @@
 
 ## Overview
 
-The schema deliberately stays above transport implementations. It does carry the bounded `quicStream` sections described below (`profile`, client receive-window/congestion-control tuning, and the optional server listener/allowlist/limits); legacy HTTP-lane records were removed. There is no FEC, third-party proxy protocols, cloud identity, sync or telemetry settings, and no raw credentials. A node endpoint and a secret reference are inputs for a host adapter, not a working tunnel by themselves.
+The schema deliberately stays above transport implementations. It does carry the bounded `quicStream` sections described below (`profile`, client receive-window/congestion-control tuning, and the optional server listener/allowlist/limits) and the explicit opt-in `l3` client/server sections described below; legacy HTTP-lane records were removed. There is no FEC, third-party proxy protocols, cloud identity, sync or telemetry settings, and no raw credentials. A node endpoint and a secret reference are inputs for a host adapter, not a working tunnel by themselves.
 
 | Property | Contract |
 | --- | --- |
 | Schema version | `1` only; version `0` is reported as `config.legacy_version` and is never migrated |
-| Server document | Domains, listeners, certificate, cover, and optional QUIC-STREAM/1 `quicStream` thin listener |
-| Client document | Local proxy, nodes, exit pools, policy, DNS, TUN intent, system-proxy intent, LAN sharing, and optional QUIC-STREAM/1 `quicStream` tuning |
+| Server document | Domains, listeners, certificate, cover, optional QUIC-STREAM/1 `quicStream` thin listener, and optional explicit QUIC-L3/1 `l3` listener/gateway |
+| Client document | Local proxy, nodes, exit pools, policy, DNS, TUN intent, system-proxy intent, LAN sharing, optional QUIC-STREAM/1 `quicStream` tuning, and optional explicit QUIC-L3/1 `l3` host settings |
 | I/O | None; parsing, validation, serialization, and path planning are pure functions |
 | Target | `net11.0`, C# 15, nullable enabled, warnings as errors; no runtime package dependencies |
 
@@ -44,7 +44,7 @@ var plan = LocalDataPathPlanner.Plan(ConfigPlatform.Linux, "/home/example");
 
 ## Server document (version 1)
 
-Top-level fields in canonical order: `version`, `domains`, `listeners`, `certificate`, `cover`, and optional `quicStream`. Unknown, duplicate, and missing required fields are errors.
+Top-level fields in canonical order: `version`, `domains`, `listeners`, `certificate`, `cover`, optional `quicStream`, and optional `l3`. Unknown, duplicate, and missing required fields are errors.
 
 | Field | Shape and rules |
 | --- | --- |
@@ -79,13 +79,22 @@ After `cover`, a server document may include an optional `quicStream` section. W
 - `tokenStoreDirectory` — required absolute path to the host-local bearer token store. Config validates syntax only and never reads or creates the directory; ServerHost checks that it exists and is readable when `serve` or `check-config` runs.
 - `allow` — required 1–32 rules, each with a canonical numeric `cidr` (no host bits, not `/0`) and a non-empty list of up to 64 distinct TCP ports in 1–65535. It is explicit and default-deny with no wildcard; only numeric TCP destinations are authorized.
 - `udpExit` — optional object enabling the QUIC-STREAM/1 RFC 9221 DATAGRAM UDP exit. It contains only a required `allow` list (same rule shape and bounds as `allow`, but ports are UDP destination ports 1–65535). Omitting `udpExit` leaves DATAGRAM and UDP exit disabled; the TCP `allow` list never authorizes UDP, and the UDP allowlist never authorizes TCP. `udpExit` is valid only for `legacyV0`; `profile: http3Exit` with `udpExit` fails validation (`config.option_not_allowed` at `$.quicStream.udpExit`).
+- `fec` — optional QUIC-FEC/1 settings inside `quicStream` (default `enabled: false`). `enabled: true` offers ALPN `ts1-quic-fec/1` and makes the listener enable DATAGRAM itself; `tcpFec` defaults `true` and must stay `true`, `udpFec` defaults `false` and must stay `false` (UDP CDF is not implemented). When FEC is enabled, `maxConcurrentSessions × fec.connectionWindowBytes` must not exceed `receiveWindowBudgetBytes`. Other field names and ranges match the client `quicStream.fec` fields listed below; `allowPlainFallback` is client-only. Enabling FEC is rejected with `http3Exit` (which rejects DATAGRAM).
 - Optional `streamReceiveWindowBytes` (default `16777216`; power of two, 1–64 MiB), `streamReceiveBufferBytes` (default `65536`; 4 KiB–1 MiB), `connectionFlowControlWindowBytes` (default `67108864`; power of two, 4 KiB–256 MiB, at least the stream window), `receiveWindowBudgetBytes` (default `268435456`; 64 MiB to `long.MaxValue / 2`; `maxConcurrentSessions × connectionFlowControlWindowBytes` must not exceed it), `congestionControl` (`cubic` default or `bbr`), `maxConcurrentSessions` (default `4`; 1–32), `maxConcurrentFlowsPerConnection` (default `64`; 1–256) and `maxConcurrentFlows` (default `64`; 1–4096).
 
 An absent `quicStream` leaves a cover-only server (no exit listener). Config does not read the token store; `TsubasaSharp.ServerHost` rejects `quicStream` combined with TLS 1.2 compatibility, validates the Http3Exit listener match and runtime availability, and reads/enforces the allowlist when the host runs. The native runtime requirement and listener lifecycle belong to the host and `TsubasaSharp.QuicStreams`.
 
+### Optional QUIC-L3/1 sections (explicit opt-in)
+
+Both documents may include an optional `l3` section after `quicStream`; omission leaves existing proxy paths unchanged. Config validates syntax and cross-field rules only and performs no network, TUN, route, gateway, credential or filesystem operations. See [QUIC-L3/1 host opt-in](../../docs/en/l3-host.md) for the full field tables and evidence boundaries.
+
+- **Server `l3`**: required `bind` (IP literal), `port` (1–65535), `tokenStoreDirectory`, `egressInterface`, `stateDirectory`, canonical `ipv4Pool`/`ipv4Gateway`, and `allow` (1–256 explicit rules with canonical CIDRs, protocols `tcp`/`udp`/`icmp`/`icmpv6`; TCP/UDP rules require `anyPorts: true` XOR non-empty `ports` 1–65535; ICMP rules carry no ports). `includeIpv6` defaults true and then requires canonical `ipv6Pool`/`ipv6Gateway`; false forbids both. Bounds: `maxSessions` 1–32, `mtu` 1280–1500, `ttlSeconds` 1–300. Optional platform fields: `tunName` (nullable; host default: Linux `tsl3s0`, macOS `auto` or canonical `utunN`), `pfAnchorName` (macOS-only IPv4-only gateway selector, 1–19 chars `[a-z][a-z0-9_]*`; `includeIpv6: true` together with `pfAnchorName` is rejected as `OptionNotAllowed` at `$.l3.includeIpv6`), Linux-only `nftTableName`, `routeTable` (not 253/254/255), `rulePriority`, `ipCommandPath`, `nftCommandPath`. `l3` and `quicStream` conflict in one server document.
+- **Client `l3`**: required `nodeId` (must reference a configured node), `port` (1–65535), `capture` (`mode: split` with 1–128 canonical unique `routes`, or `mode: full` with no routes), optional `interfaceName`, `requestedMtu` (1280–1500, default 1500), `captureTable` (1–2,000,000,000 excluding 253/254/255, default 51820), `bypassRuleBasePriority` (default 16000) and `dispatchRulePriority` (default 17000; both 1–32765 and bypass \< dispatch). Client `l3` conflicts with an enabled legacy `tun` section, custom DNS/Fake-IP, and `systemProxy.enabled`.
+- `l3` is platform-neutral in the schema; host adapters apply platform defaults and reject cross-platform overrides (`ServerHost` selects Linux vs macOS backend options; it rejects `includeIpv6: true` for the IPv4-only macOS gateway with `host.l3_options_invalid` at `$.l3.includeIpv6` while Linux keeps IPv4+IPv6 dual-stack). `ServerL3Config.TunName` and `PfAnchorName` are nullable in the parsed model so the platform default is applied by the host, not silently baked into the shared schema.
+
 ## Client document (version 1)
 
-Top-level fields in canonical order: `version`, `localProxy`, `nodes`, `pools`, `policy`, `dns`, `tun`, `systemProxy`, `lanShare`, and optional `quicStream`. `nodes`, `pools`, and `policy` are required on the wire; the other sections use the defaults below when omitted.
+Top-level fields in canonical order: `version`, `localProxy`, `nodes`, `pools`, `policy`, `dns`, `tun`, `systemProxy`, `lanShare`, optional `quicStream`, and optional `l3`. `nodes`, `pools`, and `policy` are required on the wire; the other sections use the defaults below when omitted.
 
 ### Local proxy, nodes, pools, and policy
 
@@ -121,6 +130,7 @@ Top-level fields in canonical order: `version`, `localProxy`, `nodes`, `pools`, 
   - `congestionControl` — `cubic` (default) or `bbr`; BBR is explicit A/B only.
   - `profile` — default `legacyV0`; accepted values `legacyV0` and `http3Exit`. Unknown names fail closed.
   - `enableDatagrams` — default `false`; opt in to RFC 9221 DATAGRAM for the optional LegacyV0 UDP exit. It never enables UDP by itself: both peers must negotiate DATAGRAM and the server must expose `udpExit`. `http3Exit` with `enableDatagrams: true` fails validation (`config.option_not_allowed` at `$.quicStream.enableDatagrams`); HTTP/3 datagrams are not supported.
+  - `fec` — optional QUIC-FEC/1 settings (default `enabled: false`). `enabled: true` opts the client into ALPN `ts1-quic-fec/1` and requires `enableDatagrams: true` and a server with `fec.enabled: true`. `tcpFec` must stay `true` and `udpFec` must stay `false` (rejected otherwise; UDP CDF is not implemented). Bounds: `maxBlockK` 8–64 (default 64), `maxParityR` 0–96 (96), `maxSymbolBytes` 64–1400 (1400), `blockFlushMs` 1–50 (10), `targetResidual` 0.0001–0.05 (0.002), `maxOverheadRatio` 0–1.5 (1.25), `reportIntervalMs` 5–100 (20), `flowWindowBytes` 1–64 MiB (32 MiB), `connectionWindowBytes` at least the flow window and at most 256 MiB (64 MiB), `maxBlocksAhead` 1–512 (512); `harqEnabled` and `directRetransmitEnabled` default `true`. Client-only `allowPlainFallback` (default `false`) retries plain v1 only on ALPN `0x178` before bearer. Enabling FEC is rejected with `http3Exit` (which rejects DATAGRAM).
 
 ### Defaults and limits
 
@@ -184,7 +194,7 @@ dotnet build src/TsubasaSharp.Config/TsubasaSharp.Config.csproj --nologo
 dotnet test tests/TsubasaSharp.Config.Tests/TsubasaSharp.Config.Tests.csproj -c Release --nologo
 ```
 
-The xUnit suite covers required and optional fields, type, range, string, and list boundaries, unknown and duplicate fields, wrong versions, invalid JSON and depth/size limits, certificate and cover variants, DNS, TUN, selector and `quicStream` variants (bounds, budget and allowlist shape), reference and port conflicts, redaction and log-safe `ToString` canaries, diagnostics that do not echo input, canonical round-trips and determinism, and Windows, macOS, and Linux path planning including overrides, traversal, and separator normalization. All tests are pure: no real servers, credentials, or filesystem writes. After the merge, a local Windows x64 Release run recorded **332 passed** Config tests; this is bounded local evidence, not production qualification.
+The xUnit suite covers required and optional fields, type, range, string, and list boundaries, unknown and duplicate fields, wrong versions, invalid JSON and depth/size limits, certificate and cover variants, DNS, TUN, selector and `quicStream` variants (bounds, budget and allowlist shape), strict client/server `l3` variants (capture/protocol/port rules, platform-neutral `tunName`/`pfAnchorName`, cross-field conflicts and unknown fields), reference and port conflicts, redaction and log-safe `ToString` canaries, diagnostics that do not echo input, canonical round-trips and determinism, and Windows, macOS, and Linux path planning including overrides, traversal, and separator normalization. All tests are pure: no real servers, credentials, or filesystem writes. On 2026-12-30 a local Windows x64 Debug full-solution run on this branch recorded **325 passed** Config tests (including 13 `L3ConfigTests`); this is bounded local evidence, not production qualification.
 
 ## Related documentation
 

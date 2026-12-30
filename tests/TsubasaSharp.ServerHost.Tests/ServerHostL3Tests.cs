@@ -8,6 +8,7 @@ using TsubasaSharp.Config;
 using TsubasaSharp.Cover.Certificates;
 using TsubasaSharp.L3;
 using TsubasaSharp.L3.Hosts;
+using TsubasaSharp.L3.Quic;
 using TsubasaSharp.SplitTun.Addressing;
 using TsubasaSharp.SplitTun.Platform;
 using TsubasaSharp.SplitTun.Protection;
@@ -45,6 +46,20 @@ public sealed class ServerHostL3Tests
         return document;
     }
 
+    private static JsonObject WithIpv4OnlyL3(JsonObject document)
+    {
+        JsonObject l3 = (JsonObject)document["l3"]!;
+        l3["includeIpv6"] = false;
+        l3.Remove("ipv6Pool");
+        l3.Remove("ipv6Gateway");
+        var allow = (JsonArray)l3["allow"]!;
+        for (int i = allow.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(allow[i]!["cidr"]!.GetValue<string>(), "::/0", StringComparison.Ordinal)) allow.RemoveAt(i);
+        }
+        return document;
+    }
+
     internal static (JsonObject Document, string Store, string State) CreateDocument(TestDirectory workspace)
     {
         string store = workspace.PathOf("tokens");
@@ -56,6 +71,16 @@ public sealed class ServerHostL3Tests
     internal sealed class FakeGatewayBackend : IL3GatewayBackend
     {
         private readonly L3MemoryTun _tun = new("tsl3s0", 1500);
+        private L3LeaseOptions? _leaseOptions;
+        private L3PolicyTable? _policy;
+        public L3LeaseOptions LeaseOptions => _leaseOptions!;
+        public L3PolicyTable Policy => _policy!;
+        public FakeGatewayBackend Configure(L3LeaseOptions leaseOptions, L3PolicyTable policy)
+        {
+            _leaseOptions = leaseOptions;
+            _policy = policy;
+            return this;
+        }
         public L3GatewayBackendState State { get; private set; } = L3GatewayBackendState.Stopped;
         public string? LastError => null;
         public IL3TunDevice TunDevice => _tun;
@@ -111,24 +136,32 @@ public sealed class ServerHostL3Tests
         public int RollbackCount { get; private set; }
         public int DisposeCount { get; private set; }
         public Exception? RollbackFailure { get; set; }
+        public Exception? ApplyFailure { get; set; }
+        public int RollbackFailuresRemaining { get; set; }
+        public TaskCompletionSource<bool>? RollbackGate { get; set; }
         public ValueTask ApplyAsync(L3LeaseSnapshot lease, PlatformTunPlan plan, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             ApplyCount++;
             AppliedLease = lease;
             AppliedPlan = plan;
-            return ValueTask.CompletedTask;
+            return ApplyFailure is null ? ValueTask.CompletedTask : ValueTask.FromException(ApplyFailure);
         }
-        public ValueTask RollbackAsync(CancellationToken cancellationToken = default)
+        public async ValueTask RollbackAsync(CancellationToken cancellationToken = default)
         {
             RollbackCount++;
+            if (RollbackGate is not null) await RollbackGate.Task.ConfigureAwait(false);
+            if (RollbackFailuresRemaining > 0)
+            {
+                RollbackFailuresRemaining--;
+                throw new IOException("injected rollback failure");
+            }
             if (RollbackFailure is not null)
             {
                 Exception failure = RollbackFailure;
                 RollbackFailure = null;
                 throw failure;
             }
-            return ValueTask.CompletedTask;
         }
         public ValueTask DisposeAsync() { DisposeCount++; return ValueTask.CompletedTask; }
     }
@@ -143,7 +176,7 @@ public sealed class ServerHostL3Tests
         var options = new ServerHostOptions
         {
             UseEphemeralPortsForTesting = true,
-            L3GatewayBackendFactory = _ => { factoryCalls++; return new FakeGatewayBackend(); },
+            L3GatewayBackendFactory = o => { factoryCalls++; return new FakeGatewayBackend().Configure(o.LeaseOptions, o.Policy); },
         };
         using var output = new StringWriter();
         using var error = new StringWriter();
@@ -169,7 +202,7 @@ public sealed class ServerHostL3Tests
         {
             AllowTls12Compatibility = true,
             UseEphemeralPortsForTesting = true,
-            L3GatewayBackendFactory = _ => new FakeGatewayBackend(),
+            L3GatewayBackendFactory = o => new FakeGatewayBackend().Configure(o.LeaseOptions, o.Policy),
         };
         using var output = new StringWriter();
         using var error = new StringWriter();
@@ -191,7 +224,7 @@ public sealed class ServerHostL3Tests
         var options = new ServerHostOptions
         {
             UseEphemeralPortsForTesting = true,
-            L3GatewayBackendFactory = _ => new FakeGatewayBackend(),
+            L3GatewayBackendFactory = o => new FakeGatewayBackend().Configure(o.LeaseOptions, o.Policy),
         };
         using var output = new StringWriter();
         using var error = new StringWriter();
@@ -205,9 +238,9 @@ public sealed class ServerHostL3Tests
     }
 
     [Fact]
-    public async Task L3_server_configuration_fails_closed_on_non_linux_without_factory()
+    public async Task L3_server_configuration_fails_closed_on_unsupported_platform_without_factory()
     {
-        if (OperatingSystem.IsLinux()) return;
+        if (OperatingSystem.IsLinux() || (OperatingSystem.IsMacOS() && OperatingSystem.IsMacOSVersionAtLeast(14))) return;
         using var workspace = new TestDirectory();
         var created = CreateDocument(workspace);
         ServerConfig config = HostConfigJson.Parse(created.Document);
@@ -219,6 +252,151 @@ public sealed class ServerHostL3Tests
         Assert.Equal(HostErrorCodes.L3PlatformUnsupported, diagnostic.Code);
         Assert.Equal("$.l3", diagnostic.Path);
         Assert.Contains("Linux", diagnostic.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task L3_macos_gateway_factory_maps_platform_options_and_check_config_does_not_construct_backend()
+    {
+        using var workspace = new TestDirectory();
+        var created = CreateDocument(workspace);
+        WithIpv4OnlyL3(created.Document);
+        JsonObject l3 = (JsonObject)created.Document["l3"]!;
+        l3["egressInterface"] = "en0";
+        l3["tunName"] = "auto";
+        l3["pfAnchorName"] = "tsl3edge";
+        string path = HostConfigJson.Write(workspace, created.Document);
+        ServerConfig config = HostConfigJson.Parse(created.Document);
+        Assert.Equal("tsl3edge", config.L3!.PfAnchorName);
+        Assert.Equal("auto", config.L3.TunName);
+        int factoryCalls = 0;
+        var options = new ServerHostOptions
+        {
+            UseEphemeralPortsForTesting = true,
+            L3MacOsGatewayBackendFactory = o => { factoryCalls++; return new FakeGatewayBackend().Configure(o.LeaseOptions, o.Policy); },
+        };
+        L3ServerConfiguredOptions mapped = await L3ServerConfiguration.CreateAsync(config, options);
+        Assert.True(mapped.Succeeded, string.Join(" | ", mapped.Diagnostics.Select(d => d.Code + " " + d.Path + " " + d.Message)));
+        Assert.Null(mapped.GatewayOptions);
+        L3MacOsGatewayOptions mac = Assert.IsType<L3MacOsGatewayOptions>(mapped.MacOsGatewayOptions);
+        Assert.Equal("auto", mac.TunName);
+        Assert.Equal("tsl3edge", mac.PfAnchorName);
+        Assert.Equal("en0", mac.EgressInterface);
+        Assert.Equal(created.State, mac.StateDirectory);
+        Assert.Same(mapped.Policy, mac.Policy);
+        Assert.Same(mapped.LeaseOptions, mac.LeaseOptions);
+        Assert.Equal(2, mac.Policy.Rules.Count);
+        Assert.Equal(1500, mac.LeaseOptions.Mtu);
+        Assert.Equal(L3AddressFamilies.IPv4, mac.LeaseOptions.EnabledFamilies);
+        Assert.Null(mac.LeaseOptions.Ipv6Pool);
+        Assert.Null(mac.LeaseOptions.Ipv6Gateway);
+
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        int exit = await ServerHostCommandLine.RunAsync(["check-config", "--config", path], output, error, CancellationToken.None, options);
+        Assert.True(exit == 0, "stdout: " + output + " stderr: " + error);
+        Assert.Equal(string.Empty, error.ToString());
+        Assert.Contains("carrier: QUIC-L3/1", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("quic-l3: bind=127.0.0.1 port=4433 alpn=ts1-quic-l3/1 tls=TLS 1.3 allowRules=2 families=ipv4 mtu=1500 ttlSeconds=60", output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, factoryCalls);
+    }
+
+    [Fact]
+    public async Task L3_macos_gateway_options_default_to_auto_tun_and_default_pf_anchor()
+    {
+        using var workspace = new TestDirectory();
+        var created = CreateDocument(workspace);
+        WithIpv4OnlyL3(created.Document);
+        ServerConfig config = HostConfigJson.Parse(created.Document);
+        var options = new ServerHostOptions { L3MacOsGatewayBackendFactory = o => new FakeGatewayBackend().Configure(o.LeaseOptions, o.Policy) };
+
+        L3ServerConfiguredOptions mapped = await L3ServerConfiguration.CreateAsync(config, options);
+
+        Assert.True(mapped.Succeeded, string.Join(" | ", mapped.Diagnostics.Select(d => d.Code + " " + d.Path + " " + d.Message)));
+        L3MacOsGatewayOptions mac = Assert.IsType<L3MacOsGatewayOptions>(mapped.MacOsGatewayOptions);
+        Assert.Equal("auto", mac.TunName);
+        Assert.Equal("tsl3gw", mac.PfAnchorName);
+        Assert.Equal("100.64.10.0/24", mac.LeaseOptions.Ipv4Pool!.ToString());
+        Assert.Equal(L3AddressFamilies.IPv4, mac.LeaseOptions.EnabledFamilies);
+        Assert.Null(mac.LeaseOptions.Ipv6Pool);
+        Assert.Null(mac.LeaseOptions.Ipv6Gateway);
+    }
+
+    [Fact]
+    public async Task L3_gateway_rejects_both_factories_and_platform_specific_overrides()
+    {
+        using var workspace = new TestDirectory();
+        var created = CreateDocument(workspace);
+        ServerConfig config = HostConfigJson.Parse(created.Document);
+        static void Check(L3ServerConfiguredOptions mapped, string code, string path)
+        {
+            Assert.False(mapped.Succeeded);
+            Assert.Contains(mapped.Diagnostics, d => d.Code == code && d.Path == path);
+        }
+        var both = new ServerHostOptions
+        {
+            L3GatewayBackendFactory = o => new FakeGatewayBackend().Configure(o.LeaseOptions, o.Policy),
+            L3MacOsGatewayBackendFactory = o => new FakeGatewayBackend().Configure(o.LeaseOptions, o.Policy),
+        };
+        Check(await L3ServerConfiguration.CreateAsync(config, both), HostErrorCodes.L3OptionsInvalid, "$.l3");
+
+        var macOnly = new ServerHostOptions { L3MacOsGatewayBackendFactory = o => new FakeGatewayBackend().Configure(o.LeaseOptions, o.Policy) };
+        // A dual-stack document is rejected fail-closed for the IPv4-only macOS gateway, before any backend exists.
+        Check(await L3ServerConfiguration.CreateAsync(config, macOnly), HostErrorCodes.L3OptionsInvalid, "$.l3.includeIpv6");
+        JsonObject ipv4OnlyDocument = WithIpv4OnlyL3(CreateDocument(workspace).Document);
+        ServerConfig ipv4Only = HostConfigJson.Parse(ipv4OnlyDocument);
+        ServerL3Config l3 = ipv4Only.L3!;
+        Check(await L3ServerConfiguration.CreateAsync(ipv4Only with { L3 = l3 with { NftTableName = "custom" } }, macOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+        Check(await L3ServerConfiguration.CreateAsync(ipv4Only with { L3 = l3 with { RouteTable = 4243 } }, macOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+        Check(await L3ServerConfiguration.CreateAsync(ipv4Only with { L3 = l3 with { RulePriority = 4241 } }, macOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+        Check(await L3ServerConfiguration.CreateAsync(ipv4Only with { L3 = l3 with { IpCommandPath = "/usr/sbin/ip" } }, macOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+        Check(await L3ServerConfiguration.CreateAsync(ipv4Only with { L3 = l3 with { NftCommandPath = "/usr/sbin/nft" } }, macOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+        Check(await L3ServerConfiguration.CreateAsync(ipv4Only with { L3 = l3 with { TunName = "tsl3s0" } }, macOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+
+        var linuxOnly = new ServerHostOptions { L3GatewayBackendFactory = o => new FakeGatewayBackend().Configure(o.LeaseOptions, o.Policy) };
+        Check(await L3ServerConfiguration.CreateAsync(config with { L3 = l3 with { PfAnchorName = "tsl3gw" } }, linuxOnly), HostErrorCodes.L3OptionsInvalid, "$.l3.pfAnchorName");
+    }
+
+    [ThinQuicFact]
+    public async Task L3_server_host_composes_injected_macos_gateway_factory_over_real_msquic()
+    {
+        using var workspace = new TestDirectory();
+        var created = CreateDocument(workspace);
+        WithIpv4OnlyL3(created.Document);
+        ServerConfig config = HostConfigJson.Parse(created.Document);
+        using var authority = TestCertificateAuthority.CreateRoot();
+        using var leaf = authority.IssueLeaf([HostConfigJson.Domain]);
+        CertificateLoadResult initial = CertificateLoadResult.Success(
+            leaf.Certificate, new X509Certificate2Collection { authority.Certificate });
+        var source = new ScriptedCertificateSource(CertificateSourceKind.SelfSigned, initial);
+        var provider = new StubCertificateMaterialProvider(_ => CertificateMaterialResult.Success(source));
+        var backend = new FakeGatewayBackend();
+        L3MacOsGatewayOptions? capturedGateway = null;
+        var serverOptions = new ServerHostOptions
+        {
+            UseEphemeralPortsForTesting = true,
+            CertificateMaterialProvider = provider,
+            L3MacOsGatewayBackendFactory = options => { capturedGateway = options; return backend.Configure(options.LeaseOptions, options.Policy); },
+        };
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+
+        L3ServerHost server = await L3ServerHost.StartAsync(config, serverOptions, lifetime.Token);
+        await using (server)
+        {
+            Assert.True(backend.StartCount == 1);
+            Assert.True(server.Host.GetStatus().Running);
+            Assert.Equal(IPAddress.Loopback, server.TunnelEndpoint.Address);
+            Assert.True(server.TunnelEndpoint.Port > 0);
+            Assert.Equal("ts1-quic-l3/1", L3Protocol.Alpn);
+            Assert.NotNull(capturedGateway);
+            Assert.Equal("auto", capturedGateway!.TunName);
+            Assert.Equal("tsl3gw", capturedGateway.PfAnchorName);
+            Assert.Equal(1500, capturedGateway.LeaseOptions.Mtu);
+            Assert.Equal(L3AddressFamilies.IPv4, capturedGateway.LeaseOptions.EnabledFamilies);
+            Assert.Null(capturedGateway.LeaseOptions.Ipv6Gateway);
+        }
+        Assert.Equal(1, backend.RollbackCount);
+        Assert.Equal(1, backend.DisposeCount);
+        Assert.True(source.Disposed);
     }
 
     [ThinQuicFact]
@@ -239,7 +417,7 @@ public sealed class ServerHostL3Tests
         {
             UseEphemeralPortsForTesting = true,
             CertificateMaterialProvider = provider,
-            L3GatewayBackendFactory = options => { capturedGateway = options; return backend; },
+            L3GatewayBackendFactory = options => { capturedGateway = options; return backend.Configure(options.LeaseOptions, options.Policy); },
         };
         var tokens = new BearerTokenService(new JsonFileBearerTokenStore(created.Store));
         using var issued = await tokens.IssueAsync("l3-host-loopback-test", TimeSpan.FromMinutes(5));
@@ -299,16 +477,175 @@ public sealed class ServerHostL3Tests
                 Assert.Equal("ts1-quic-l3/1", L3Protocol.Alpn);
                 Assert.False(client.Completion.IsCompleted);
 
-                await client.StopAsync(CancellationToken.None);
+                // Two concurrent StopAsync callers must both wait for the full close/rollback/dispose, not return
+                // when the session Closed task completes while rollback is still running.
+                var rollbackGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                clientPlatform.RollbackGate = rollbackGate;
+                Task firstStop = client.StopAsync(CancellationToken.None).AsTask();
+                var waitRollback = System.Diagnostics.Stopwatch.StartNew();
+                while (clientPlatform.RollbackCount == 0)
+                {
+                    Assert.True(waitRollback.Elapsed < TimeSpan.FromSeconds(10), "The first StopAsync did not reach platform rollback.");
+                    await Task.Delay(10);
+                }
+                Task secondStop = client.StopAsync(CancellationToken.None).AsTask();
+                await Task.Delay(100);
+                Assert.False(secondStop.IsCompleted, "A concurrent StopAsync returned before rollback completed.");
+                rollbackGate.SetResult(true);
+                await Task.WhenAll(firstStop, secondStop);
                 Assert.Equal(L3TunHostState.Stopped, client.State);
                 Assert.Equal(1, clientPlatform.RollbackCount);
                 Assert.Equal(1, clientPlatform.DisposeCount);
                 Assert.True(clientTun.Disposed);
                 Assert.False(client.PlatformApplied);
             }
-            Assert.Equal(1, backend.ClearLeaseCount);
+        Assert.Equal(1, backend.ClearLeaseCount);
+    }
+    Assert.Equal(1, backend.RollbackCount);
+    Assert.Equal(1, backend.DisposeCount);
+    Assert.True(source.Disposed);
+}
+
+    [ThinQuicFact]
+    public async Task L3_client_host_production_start_exposes_retained_host_after_double_rollback_failure()
+    {
+        using var workspace = new TestDirectory();
+        var created = CreateDocument(workspace);
+        ServerConfig config = HostConfigJson.Parse(created.Document);
+        using var authority = TestCertificateAuthority.CreateRoot();
+        using var leaf = authority.IssueLeaf([HostConfigJson.Domain]);
+        CertificateLoadResult initial = CertificateLoadResult.Success(
+            leaf.Certificate, new X509Certificate2Collection { authority.Certificate });
+        var source = new ScriptedCertificateSource(CertificateSourceKind.SelfSigned, initial);
+        var provider = new StubCertificateMaterialProvider(_ => CertificateMaterialResult.Success(source));
+        var backend = new FakeGatewayBackend();
+        var serverOptions = new ServerHostOptions
+        {
+            UseEphemeralPortsForTesting = true,
+            CertificateMaterialProvider = provider,
+            L3GatewayBackendFactory = options => backend.Configure(options.LeaseOptions, options.Policy),
+        };
+        var tokens = new BearerTokenService(new JsonFileBearerTokenStore(created.Store));
+        using var issued = await tokens.IssueAsync("l3-host-retained-test", TimeSpan.FromMinutes(5));
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        string token = issued.RevealSecret();
+
+        L3ServerHost server = await L3ServerHost.StartAsync(config, serverOptions, lifetime.Token);
+        await using (server)
+        {
+            var clientTun = new FakeClientTun();
+            var clientPlatform = new FakeClientPlatform
+            {
+                ApplyFailure = new IOException("injected partial apply failure"),
+                RollbackFailuresRemaining = 2,
+            };
+            var clientOptions = new L3TunHostOptions
+            {
+                RemoteEndPoint = server.TunnelEndpoint,
+                ServerName = HostConfigJson.Domain,
+                TrustRoots = [authority.Certificate],
+                BearerToken = token,
+                Capture = CaptureConfiguration.FullTunnel,
+                StateDirectory = workspace.PathOf("client-state"),
+                RequestedMtu = 1500,
+                LocalInterfaces = [new LocalInterface(IPAddress.Parse("198.51.100.10"), 24)],
+                OpenTunDevice = _ => clientTun,
+                CreatePlatform = _ => clientPlatform,
+            };
+
+            L3TunHostStartException startFailure = await Assert.ThrowsAsync<L3TunHostStartException>(() =>
+                L3TunHost.StartAsync(clientOptions, lifetime.Token));
+            Assert.Equal("l3.rollback_failed", startFailure.Code);
+            L3TunHost retained = startFailure.RetainedHost;
+            Assert.Equal(L3TunHostState.Faulted, retained.State);
+            Assert.Equal("l3.rollback_failed", retained.LastErrorCode);
+            Assert.True(retained.PlatformApplied);
+            Assert.Equal(1, clientPlatform.ApplyCount);
+            Assert.Equal(2, clientPlatform.RollbackCount);
+            Assert.Equal(0, clientPlatform.DisposeCount);
+            Assert.False(clientTun.Disposed);
+            Assert.IsType<AggregateException>(startFailure.InnerException);
+
+            clientPlatform.RollbackFailuresRemaining = 1;
+            L3TunHostException retryFailure = await Assert.ThrowsAsync<L3TunHostException>(
+                () => retained.StopAsync(lifetime.Token).AsTask());
+            Assert.Equal("l3.rollback_failed", retryFailure.Code);
+            Assert.Equal(3, clientPlatform.RollbackCount);
+            Assert.Equal(L3TunHostState.Faulted, retained.State);
+            Assert.True(retained.PlatformApplied);
+            Assert.Equal(0, clientPlatform.DisposeCount);
+            Assert.False(clientTun.Disposed);
+
+            await retained.StopAsync(lifetime.Token);
+            Assert.Equal(4, clientPlatform.RollbackCount);
+            Assert.Equal(1, clientPlatform.DisposeCount);
+            Assert.True(clientTun.Disposed);
+            Assert.Equal(L3TunHostState.Stopped, retained.State);
+            Assert.False(retained.PlatformApplied);
+            await retained.DisposeAsync();
+            Assert.Equal(1, clientPlatform.DisposeCount);
         }
         Assert.Equal(1, backend.RollbackCount);
+        Assert.Equal(1, backend.DisposeCount);
+        Assert.True(source.Disposed);
+    }
+
+    [Fact]
+    public async Task L3_gateway_host_rejects_backend_lease_or_policy_mismatch_before_starting_backend()
+    {
+        using var workspace = new TestDirectory();
+        var created = CreateDocument(workspace);
+        ServerConfig config = HostConfigJson.Parse(created.Document);
+        L3ServerConfiguredOptions mapped = await L3ServerConfiguration.CreateAsync(config,
+            new ServerHostOptions { L3GatewayBackendFactory = o => new FakeGatewayBackend().Configure(o.LeaseOptions, o.Policy) });
+        Assert.True(mapped.Succeeded, string.Join(" | ", mapped.Diagnostics.Select(d => d.Code + " " + d.Path)));
+        var quicOptions = new L3QuicServerOptions
+        {
+            ListenEndPoint = mapped.ListenEndPoint!,
+            ServerCertificate = null!,
+            Authenticator = mapped.Authenticator!,
+            Policy = mapped.Policy!,
+            LeaseOptions = mapped.LeaseOptions!,
+        };
+
+        var wrongLease = new FakeGatewayBackend().Configure(mapped.LeaseOptions! with { Mtu = 1400 }, mapped.Policy!);
+        await Assert.ThrowsAsync<ArgumentException>(() => L3GatewayHost.StartAsync(wrongLease, quicOptions));
+        Assert.Equal(0, wrongLease.StartCount);
+        Assert.Equal(0, wrongLease.RollbackCount);
+        Assert.Equal(1, wrongLease.DisposeCount);
+
+        var wrongPolicy = new FakeGatewayBackend().Configure(mapped.LeaseOptions!, L3PolicyTable.Create([]));
+        await Assert.ThrowsAsync<ArgumentException>(() => L3GatewayHost.StartAsync(wrongPolicy, quicOptions));
+        Assert.Equal(0, wrongPolicy.StartCount);
+        Assert.Equal(0, wrongPolicy.RollbackCount);
+        Assert.Equal(1, wrongPolicy.DisposeCount);
+    }
+
+    [ThinQuicFact]
+    public async Task L3_server_host_rejects_factory_backend_with_mismatched_lease_before_gateway_start()
+    {
+        using var workspace = new TestDirectory();
+        var created = CreateDocument(workspace);
+        ServerConfig config = HostConfigJson.Parse(created.Document);
+        using var authority = TestCertificateAuthority.CreateRoot();
+        using var leaf = authority.IssueLeaf([HostConfigJson.Domain]);
+        CertificateLoadResult initial = CertificateLoadResult.Success(
+            leaf.Certificate, new X509Certificate2Collection { authority.Certificate });
+        var source = new ScriptedCertificateSource(CertificateSourceKind.SelfSigned, initial);
+        var provider = new StubCertificateMaterialProvider(_ => CertificateMaterialResult.Success(source));
+        var backend = new FakeGatewayBackend();
+        var serverOptions = new ServerHostOptions
+        {
+            UseEphemeralPortsForTesting = true,
+            CertificateMaterialProvider = provider,
+            L3GatewayBackendFactory = options => backend.Configure(options.LeaseOptions with { Mtu = 1400 }, options.Policy),
+        };
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+
+        await Assert.ThrowsAsync<ArgumentException>(() => L3ServerHost.StartAsync(config, serverOptions, lifetime.Token));
+
+        Assert.Equal(0, backend.StartCount);
+        Assert.Equal(0, backend.RollbackCount);
         Assert.Equal(1, backend.DisposeCount);
         Assert.True(source.Disposed);
     }

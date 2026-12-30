@@ -69,17 +69,34 @@ public sealed class L3ServerHost : IAsyncDisposable
             if (!host.CoverServer.TryCopyCurrentServerCertificate(out leaf, out chain, out _) || leaf is null)
                 throw new InvalidOperationException("The cover host has no active server certificate to copy for QUIC-L3/1.");
             var quicOptions = configured.CreateQuicServerOptions(leaf);
-            L3GatewayHost.ValidateMatchingConfiguration(configured.GatewayOptions!, quicOptions);
             IL3GatewayBackend backend;
-            if (hostOptions.L3GatewayBackendFactory is not null)
+            if (configured.MacOsGatewayOptions is not null)
             {
-                backend = hostOptions.L3GatewayBackendFactory(configured.GatewayOptions!);
+                L3GatewayHost.ValidateMatchingConfiguration(configured.MacOsGatewayOptions, quicOptions);
+                if (hostOptions.L3MacOsGatewayBackendFactory is not null)
+                {
+                    backend = hostOptions.L3MacOsGatewayBackendFactory(configured.MacOsGatewayOptions);
+                }
+                else
+                {
+                    if (!OperatingSystem.IsMacOS())
+                        throw new PlatformNotSupportedException("The macOS L3 gateway backend requires macOS.");
+                    backend = new L3MacOsGatewayBackend(configured.MacOsGatewayOptions);
+                }
             }
             else
             {
-                if (!OperatingSystem.IsLinux())
-                    throw new PlatformNotSupportedException("The kernel L3 gateway backend is available only on Linux in this build.");
-                backend = new L3LinuxGatewayBackend(configured.GatewayOptions!);
+                L3GatewayHost.ValidateMatchingConfiguration(configured.GatewayOptions!, quicOptions);
+                if (hostOptions.L3GatewayBackendFactory is not null)
+                {
+                    backend = hostOptions.L3GatewayBackendFactory(configured.GatewayOptions!);
+                }
+                else
+                {
+                    if (!OperatingSystem.IsLinux())
+                        throw new PlatformNotSupportedException("The Linux L3 gateway backend requires Linux.");
+                    backend = new L3LinuxGatewayBackend(configured.GatewayOptions!);
+                }
             }
             gateway = await L3GatewayHost.StartAsync(backend, quicOptions, cancellationToken).ConfigureAwait(false);
             var endpoint = configured.ListenEndPoint!;

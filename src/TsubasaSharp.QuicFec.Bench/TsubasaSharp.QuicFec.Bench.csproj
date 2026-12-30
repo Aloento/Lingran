@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>TsubasaSharp.QuicFec.Bench</RootNamespace>
+    <AssemblyName>TsubasaSharp.QuicFec.Bench</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TsubasaSharp.QuicFec/TsubasaSharp.QuicFec.csproj" />
+  </ItemGroup>
+</Project>
