@@ -9,19 +9,20 @@
 **English** | [简体中文](README.zh-CN.md) · [Documentation](docs/en/index.md) · [Quick start](docs/en/quick-start.md)
 
 > [!IMPORTANT]
-> **Source-built pre-release.** At the time of writing there is no tagged v1.0.0 release, installer, package, service, or production qualification. QUIC-STREAM/1 is the only carrier wired into the CLI and ServerHost. The QUIC-L3/1 core and loopback session libraries (L3 M1) are in the tree but not wired into CLI, ServerHost, or Windows TUN; no forwarding gateway, Relay runtime, or complete mobile VPN app is delivered. An Android client foundation exists as a build-verified scaffold only: it is not runtime-verified on Android and its VPN Start fails closed. Read [Status and limits](docs/en/status.md) for the exact boundary.
+> **Source-built pre-release.** At the time of writing there is no tagged v1.0.0 release, installer, package, service, or production qualification. The QUIC-STREAM/1 family (LegacyV0 and the opt-in QUIC-FEC/1 TCP profile) is the only carrier wired into the CLI and ServerHost. The QUIC-L3/1 core, loopback sessions, and Linux gateway backend (M2) are in the tree, but they are not yet wired into CLI, ServerHost, or a cross-platform TUN host. An Android client foundation exists as a build-verified scaffold only: it is not runtime-verified on Android and its VPN Start fails closed. Read [Status and limits](docs/en/status.md) for the exact boundary.
 
 ## What it is
 
 Tsubasa-Sharp carries allowed flows from a loopback HTTP/SOCKS5 proxy to an exit server over QUIC v1 and TLS 1.3. Applications use a standard local proxy; the client selects an exit through policy and pools; the server checks a bearer token and a numeric destination allowlist before connecting to the destination. The default profile is **LegacyV0 QUIC-STREAM/1** with reliable TCP exits.
 
-Optional features are explicit: best-effort UDP DATAGRAM on LegacyV0, an HTTP/3 cover profile for TCP-only exits (with an optional client-only `u2Look` look stack), and a foreground Windows TUN mode for numeric IPv4 TCP. There is no direct fallback, open relay, or DNS lookup at the exit.
+Optional features are explicit: best-effort UDP DATAGRAM on LegacyV0, a coded FEC/loss-recovery profile (QUIC-FEC/1) for TCP exits, an HTTP/3 cover profile for TCP-only exits (with an optional client-only `u2Look` look stack), and a foreground Windows TUN mode for numeric IPv4 TCP. There is no direct fallback, open relay, or DNS lookup at the exit.
 
 ## Features
 
 | Feature | State | Notes |
 | :--- | :--- | :--- |
 | **QUIC-STREAM/1 TCP exit** | Wired; default | QUIC v1 + TLS 1.3, ALPN `ts1-quic-stream/1`, bearer admission, one TCP flow per client stream, 0-RTT disabled. CLI, ServerHost, and Desktop preview. |
+| **QUIC-FEC/1 TCP loss recovery** | Opt-in on both ends; default off | Separate ALPN `ts1-quic-fec/1` with the same QUIC v1/TLS 1.3 bearer admission; TCP flows only. Systematic Cauchy Reed-Solomon over RFC 9221 DATAGRAM plus a reliable control stream with receiver credit. UDP FEC is not implemented and fails closed. See [QUIC-FEC/1](docs/en/quic-fec.md). |
 | **UDP DATAGRAM** | Opt-in on both ends | LegacyV0 only. Best effort without ordering, retransmission, deduplication, FEC, fragmentation, or reliable fallback. Disabled in Desktop; rejected by `http3Exit`. Linux high-throughput use requires operator-set `net.core.rmem_max >= 32 MiB`; the product never changes `net.core.*`. |
 | **HTTP/3 cover profile** | Opt-in on both ends | `http3Exit` shares a public cover listener/port: TCP HTTP/1.1+HTTP/2 and UDP HTTP/3. TCP exits only; no WebTransport, 0-RTT, or HTTP/3 datagrams. Production/anti-detection qualification is not claimed. |
 | **QuicLook U2 client look (M3)** | Opt-in client-only, on `http3Exit` | `lookProfile: u2Look` selects the managed U2 look stack in CLI and Desktop; the server and authentication are unchanged. Rejects conflicting window/buffer/BBR/DATAGRAM tuning; CUBIC only. No performance or final anti-detection qualification. |
@@ -54,6 +55,7 @@ Follow the full [Quick start: server and client](docs/en/quick-start.md). In sho
 | [Server configuration](docs/en/server.md) | Certificates, cover modes, listeners, allowlists, profiles, tokens |
 | [Client configuration](docs/en/client.md) | Proxy, nodes, pools, policy, custom DNS, tuning, commands |
 | [Protocols and features](docs/en/protocols.md) | QUIC-STREAM/1, UDP DATAGRAM, HTTP/3 cover, TUN, platform helpers |
+| [QUIC-FEC/1 TCP profile](docs/en/quic-fec.md) | Coded loss recovery wire format, credit, validation and limits |
 | [Security and trust](docs/en/security.md) | Trust boundaries, secrets, limits, non-goals |
 | [Troubleshooting](docs/en/troubleshooting.md) | Error codes, certificates, transport, UDP, DNS, TUN and policy issues |
 | [Windows TUN opt-in](docs/en/windows-tun.md) | Requirements, capture/protection, journal, cleanup, gaps |
@@ -70,7 +72,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 python scripts/ci/check-docs.py
 ```
 
-On 2026-12-30 this tree at main `adbc72cc` contains 93 projects (50 source, 43 test: 90 in the desktop solution and 3 in the mobile solution), and `check-docs.py` validates 14 paired pages. A Windows x64 Release desktop-solution build had 0 warnings and 0 errors; its ungated full-suite rerun (no app-local MsQuic staged) recorded **3,699 passed, 133 skipped, 0 failed of 3,832** tests across 42 assemblies. The separate `TsubasaSharp.Mobile.Core.Tests` project recorded **64 passed, 2 skipped, 0 failed of 66**. The prior native-gated snapshot at main `7f16fe6b` (before L3 M1, QuicLook M3, and the Android foundation) recorded 3,754 passed, 12 skipped, 0 failed of 3,766 across 41 assemblies. See [Status and limits](docs/en/status.md) for the dated snapshot and CI matrix.
+On 2026-12-30 this merged tree contains 98 projects across two solutions: 95 in `TsubasaSharp.slnx` (51 source, 44 test) and 3 in `TsubasaSharp.Mobile.slnx` (2 source, 1 test); `check-docs.py` validates 15 paired pages. The most recent full-suite snapshot at main `adbc72cc` (before the L3 Linux gateway and QUIC-FEC/1 merge) recorded **3,699 passed, 133 skipped, 0 failed of 3,832** tests across 42 assemblies, plus **64 passed, 2 skipped, 0 failed of 66** for `TsubasaSharp.Mobile.Core.Tests`. See [Status and limits](docs/en/status.md) for dated snapshots and the CI matrix; QUIC-FEC/1 kernel and loopback evidence is summarized in [QUIC-FEC/1](docs/en/quic-fec.md).
 
 Build requirements, pinned SDK, staged native runtime, and native-gated test commands are in [Development and testing](docs/en/development.md). A Windows x64 reference bundle (CLI + ServerHost, manifest, SBOM, checksums, smoke test) lives in [packaging/windows-x64](packaging/windows-x64/README.md); it is not an installer or a v1.0.0 release.
 

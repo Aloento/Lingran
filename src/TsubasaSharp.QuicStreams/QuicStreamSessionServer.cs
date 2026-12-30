@@ -12,6 +12,7 @@ using TsubasaSharp.Auth;
 using TsubasaSharp.Exit;
 using TsubasaSharp.MsQuic;
 using TsubasaSharp.MsQuic.Hosting;
+using TsubasaSharp.QuicFec;
 
 namespace TsubasaSharp.QuicStreams;
 
@@ -23,7 +24,7 @@ namespace TsubasaSharp.QuicStreams;
 /// payloads travel in sibling DATAGRAM frames. QUIC owns ordering, retransmission, flow control and
 /// congestion control; no TS1 packets, frames, sequence numbers or ACKs are used on this path.
 /// </summary>
-public sealed class QuicStreamSessionServer : IAsyncDisposable
+public sealed partial class QuicStreamSessionServer : IAsyncDisposable
 {
     private sealed class ConnectionState : IDisposable
     {
@@ -45,6 +46,10 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
         internal long CloseCode => Volatile.Read(ref _closeCode);
         internal ConcurrentDictionary<Task, byte> FlowTasks { get; } = new();
         internal ConcurrentDictionary<uint, UdpAssociation> UdpFlows { get; } = new();
+        internal ConcurrentDictionary<uint, QuicFecFlowConnection> FecFlows { get; } = new();
+        internal FecCapabilities FecNegotiated;
+        internal QuicFecSendCredit? FecSendCredit { get; set; }
+        internal FecReceiveCredit? FecReceiveCredit { get; set; }
 
         internal void SetCloseCode(long code)
         {
@@ -145,6 +150,7 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
             ConnectionOptionsCallback = connectionOptions.GetAsync,
         };
         listenerOptions.ApplicationProtocols.Add(QuicStreamProtocol.Alpn);
+        if (options.Fec.Enabled) listenerOptions.ApplicationProtocols.Add(QuicFecProtocol.Alpn);
         MsQuicListener listener = await MsQuicListener.ListenAsync(listenerOptions, cancellationToken).ConfigureAwait(false);
         return new QuicStreamSessionServer(options, listener);
     }
@@ -196,12 +202,14 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
     internal static MsQuicServerConnectionOptions CreateConnectionOptions(
         QuicStreamServerOptions options, X509Certificate2 certificate, SslStreamCertificateContext? certificateContext)
     {
+        List<SslApplicationProtocol> applicationProtocols = [QuicStreamProtocol.Alpn];
+        if (options.Fec.Enabled) applicationProtocols.Add(QuicFecProtocol.Alpn);
         return new MsQuicServerConnectionOptions
         {
             MaxInboundBidirectionalStreams = QuicStreamProtocol.GetServerMaxInboundBidirectionalStreams(options.MaxConcurrentFlowsPerConnection),
             MaxInboundUnidirectionalStreams = QuicStreamProtocol.MaxInboundUnidirectionalStreams,
-            EnableDatagrams = options.EnableDatagrams,
-            ReceivedDatagramQueueCapacity = QuicStreamDatagramProtocol.ReceiveQueueCapacity,
+            EnableDatagrams = options.EnableDatagrams || options.Fec.Enabled,
+            ReceivedDatagramQueueCapacity = options.Fec.Enabled ? QuicFecProtocol.ReceiveQueueCapacity : QuicStreamDatagramProtocol.ReceiveQueueCapacity,
             IdleTimeout = options.IdleTimeout,
             HandshakeTimeout = options.HandshakeTimeout,
             StreamReceiveWindowBytes = options.StreamReceiveWindowBytes,
@@ -216,7 +224,7 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
                 ServerCertificate = certificate,
                 ServerCertificateContext = certificateContext,
                 EnabledSslProtocols = SslProtocols.Tls13,
-                ApplicationProtocols = [QuicStreamProtocol.Alpn],
+                ApplicationProtocols = applicationProtocols,
             },
         };
     }
@@ -442,7 +450,17 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
     private async Task<long> ServeConnectionAsync(ConnectionState state)
     {
         MsQuicConnection connection = state.Connection;
-        if (!string.Equals(connection.NegotiatedApplicationProtocol.ToString(), QuicStreamProtocol.AlpnText, StringComparison.Ordinal))
+        string negotiatedAlpn = connection.NegotiatedApplicationProtocol.ToString();
+        if (string.Equals(negotiatedAlpn, QuicFecProtocol.AlpnText, StringComparison.Ordinal))
+        {
+            if (!_options.Fec.Enabled)
+            {
+                Interlocked.Increment(ref _deniedConnections);
+                return QuicStreamProtocol.ProtocolViolationCloseCode;
+            }
+            return await ServeFecConnectionAsync(state).ConfigureAwait(false);
+        }
+        if (!string.Equals(negotiatedAlpn, QuicStreamProtocol.AlpnText, StringComparison.Ordinal))
         {
             Interlocked.Increment(ref _deniedConnections);
             return QuicStreamProtocol.ProtocolViolationCloseCode;

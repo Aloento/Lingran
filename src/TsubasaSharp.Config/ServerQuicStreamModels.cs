@@ -62,6 +62,9 @@ public sealed record ServerQuicStreamConfig
     /// <summary>Optional UDP exit opt-in and independent authorization allowlist. Null leaves UDP disabled.</summary>
     public ServerQuicStreamUdpExitConfig? UdpExit { get; init; }
 
+    /// <summary>Opt-in QUIC-FEC/1 tuning; disabled by default.</summary>
+    public QuicStreamFecConfig Fec { get; init; } = new();
+
     /// <summary>Per-stream QUIC receive window; power of two in 1..64 MiB. Defaults to 16 MiB.</summary>
     public int StreamReceiveWindowBytes { get; init; } = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
 
@@ -94,6 +97,7 @@ public sealed record ServerQuicStreamConfig
         && string.Equals(TokenStoreDirectory, other.TokenStoreDirectory, StringComparison.Ordinal)
         && ConfigModelEquality.SequenceEqual(Allow, other.Allow)
         && Equals(UdpExit, other.UdpExit)
+        && Equals(Fec, other.Fec)
         && StreamReceiveWindowBytes == other.StreamReceiveWindowBytes
         && StreamReceiveBufferBytes == other.StreamReceiveBufferBytes
         && ConnectionFlowControlWindowBytes == other.ConnectionFlowControlWindowBytes
@@ -112,6 +116,7 @@ public sealed record ServerQuicStreamConfig
         hash.Add(TokenStoreDirectory, StringComparer.Ordinal);
         hash.Add(ConfigModelEquality.SequenceHash(Allow));
         hash.Add(UdpExit);
+        hash.Add(Fec);
         hash.Add(StreamReceiveWindowBytes);
         hash.Add(StreamReceiveBufferBytes);
         hash.Add(ConnectionFlowControlWindowBytes);

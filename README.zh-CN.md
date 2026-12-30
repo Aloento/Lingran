@@ -9,19 +9,20 @@
 **简体中文** | [English](README.md) · [文档](docs/zh-CN/index.md) · [快速开始](docs/zh-CN/quick-start.md)
 
 > [!IMPORTANT]
-> **源码构建的预发布版本。** 撰写时没有带标签的 v1.0.0 发布、安装器、软件包、系统服务或生产资格验证。QUIC-STREAM/1 是唯一接入 CLI 与 ServerHost 的载体。QUIC-L3/1 核心与回环会话库（L3 M1）已在代码树中，但尚未接入 CLI、ServerHost 或 Windows TUN；不交付转发网关、Relay 运行时或完整的移动 VPN 应用。Android 客户端基础仅作为构建已验证的脚手架存在：尚未在 Android 上做运行时验证，其 VPN 启动会失败关闭。精确边界见[状态与限制](docs/zh-CN/status.md)。
+> **源码构建的预发布版本。** 撰写时没有带标签的 v1.0.0 发布、安装器、软件包、系统服务或生产资格验证。QUIC-STREAM/1 家族（LegacyV0 与显式启用的 QUIC-FEC/1 TCP 配置）是唯一接入 CLI 与 ServerHost 的载体。QUIC-L3/1 核心、回环会话与 Linux 网关后端（M2）已在代码树中，但尚未接入 CLI、ServerHost 或跨平台 TUN 宿主。Android 客户端基础仅作为构建已验证的脚手架存在：尚未在 Android 上做运行时验证，其 VPN 启动会失败关闭。精确边界见[状态与限制](docs/zh-CN/status.md)。
 
 ## 它是什么
 
 Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 TLS 1.3 承载到出口服务器。应用使用标准本地代理；客户端通过策略与池选择出口；服务器在连接目标前检查 bearer 令牌与数值目标允许列表。默认配置是 **LegacyV0 QUIC-STREAM/1**，承载可靠 TCP 出口。
 
-可选功能都需要显式启用：LegacyV0 上尽力而为的 UDP DATAGRAM、仅承载 TCP 出口的 HTTP/3 cover 配置（可选仅客户端的 `u2Look` 外观栈），以及仅承载数值 IPv4 TCP 的前台 Windows TUN 模式。没有直连回退、开放中继或出口侧 DNS 解析。
+可选功能都需要显式启用：LegacyV0 上尽力而为的 UDP DATAGRAM；面向 TCP 出口的编码 FEC/丢包恢复配置（QUIC-FEC/1）；仅承载 TCP 出口的 HTTP/3 cover 配置（可选仅客户端的 `u2Look` 外观栈）；以及仅承载数值 IPv4 TCP 的前台 Windows TUN 模式。没有直连回退、开放中继或出口侧 DNS 解析。
 
 ## 功能
 
 | 功能 | 状态 | 说明 |
 | :--- | :--- | :--- |
 | **QUIC-STREAM/1 TCP 出口** | 已接入；默认 | QUIC v1 + TLS 1.3、ALPN `ts1-quic-stream/1`、bearer 准入、每条客户端流承载一条 TCP 流、禁用 0-RTT。CLI、ServerHost 与桌面预览均支持。 |
+| **QUIC-FEC/1 TCP 丢包恢复** | 两端显式启用；默认关闭 | 独立 ALPN `ts1-quic-fec/1`，沿用相同的 QUIC v1/TLS 1.3 bearer 准入；仅支持 TCP 流。基于 RFC 9221 DATAGRAM 的系统 Cauchy Reed-Solomon 与可靠控制流，并带接收端 credit。UDP FEC 未实现且失败关闭。见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。 |
 | **UDP DATAGRAM** | 两端显式启用 | 仅 LegacyV0。尽力而为，不保证排序、重传、去重、FEC、分片，也没有可靠回退。桌面中关闭；`http3Exit` 拒绝。Linux 高吞吐使用需要操作者设置 `net.core.rmem_max >= 32 MiB`；产品绝不修改 `net.core.*`。 |
 | **HTTP/3 cover 配置** | 两端显式启用 | `http3Exit` 共享一个公共 cover 监听器/端口：TCP 提供 HTTP/1.1+HTTP/2，UDP 提供 HTTP/3。仅 TCP 出口；无 WebTransport、0-RTT 或 HTTP/3 数据报。不声明生产/抗检测资格。 |
 | **QuicLook U2 客户端外观（M3）** | 仅客户端显式启用，依赖 `http3Exit` | `lookProfile: u2Look` 在 CLI 与桌面中选择受管的 U2 外观栈；服务端与认证不变。拒绝相互冲突的窗口/缓冲/BBR/DATAGRAM 调优；仅 CUBIC。不声明性能或最终抗检测资格。 |
@@ -54,6 +55,7 @@ Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 T
 | [服务端配置](docs/zh-CN/server.md) | 证书、cover 模式、监听器、允许列表、配置与令牌 |
 | [客户端配置](docs/zh-CN/client.md) | 代理、节点、池、策略、自定义 DNS、调优与命令 |
 | [协议与功能](docs/zh-CN/protocols.md) | QUIC-STREAM/1、UDP DATAGRAM、HTTP/3 cover、TUN 与平台辅助 |
+| [QUIC-FEC/1 TCP 配置](docs/zh-CN/quic-fec.md) | 编码丢包恢复的线格式、credit、校验与限制 |
 | [安全与信任](docs/zh-CN/security.md) | 信任边界、密钥、限制与非目标 |
 | [故障排查](docs/zh-CN/troubleshooting.md) | 错误代码、证书、传输、UDP、DNS、TUN 与策略问题 |
 | [Windows TUN 显式启用](docs/zh-CN/windows-tun.md) | 要求、捕获/保护、日志、清理与缺口 |
@@ -70,7 +72,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 python scripts/ci/check-docs.py
 ```
 
-截至 2026-12-30，主分支 `adbc72cc` 的当前代码树包含 93 个项目（50 个源码、43 个测试：桌面解决方案 90 个，移动解决方案 3 个），`check-docs.py` 校验 14 对双语文档。Windows x64 Release 桌面解决方案以 0 警告、0 错误构建；其未门控完整套件复跑（未暂存应用本地 MsQuic）在 42 个程序集共记录 **3,832 个测试：3,699 通过、133 跳过、0 失败**。单独的 `TsubasaSharp.Mobile.Core.Tests` 项目记录 **66 个测试：64 通过、2 跳过、0 失败**。在主分支 `7f16fe6b`（L3 M1、QuicLook M3 与 Android 基础合并前）的先前原生门控快照中，记录 41 个程序集共 3,766 个测试：3,754 通过、12 跳过、0 失败。日期快照与 CI 矩阵见[状态与限制](docs/zh-CN/status.md)。
+截至 2026-12-30，合并后的代码树包含两个解决方案共 98 个项目：`TsubasaSharp.slnx` 有 95 个（51 个源码、44 个测试），`TsubasaSharp.Mobile.slnx` 有 3 个移动项目（2 个源码、1 个测试）；`check-docs.py` 校验 15 对双语文档。主分支 `adbc72cc` 最近的完整套件快照（在 Linux 网关与 QUIC-FEC/1 合并前）在 42 个程序集记录了 **3,832 个测试：3,699 通过、133 跳过、0 失败**，单独的 `TsubasaSharp.Mobile.Core.Tests` 记录 **66 个测试：64 通过、2 跳过、0 失败**。日期快照与 CI 矩阵见[状态与限制](docs/zh-CN/status.md)；QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。
 
 构建要求、固定 SDK、暂存原生运行时与原生门控测试命令见[开发与测试](docs/zh-CN/development.md)。Windows x64 参考包（CLI + ServerHost、清单、SBOM、校验和与 smoke 测试）位于 [packaging/windows-x64](packaging/windows-x64/README.md)；它不是安装器，也不是 v1.0.0 发布。
 
