@@ -146,6 +146,7 @@ public sealed class MacOsGatewayDualStackIntegrationTests
                 await RunOkAsync("configure egress MTU", "/sbin/ifconfig", h.EgressName, "mtu", egressMtu.ToString(System.Globalization.CultureInfo.InvariantCulture), "up");
                 await RunOkAsync("configure egress IPv4", "/sbin/ifconfig", h.EgressName, "inet", EgressV4 + "/32", EgressV4.ToString(), "up");
                 await RunOkAsync("configure egress IPv6", "/sbin/ifconfig", h.EgressName, "inet6", EgressV6 + "/128", "up");
+                await WaitForEgressIpv6PreferredAsync(h.EgressName);
                 await RunOkAsync("add target IPv4 host route", "/sbin/route", "-n", "add", "-net", TargetV4 + "/32", "-interface", h.EgressName);
                 h.Route4Added = true;
                 await RunOkAsync("add target IPv6 host route", "/sbin/route", "-n", "add", "-inet6", TargetV6 + "/128", "-interface", h.EgressName);
@@ -203,6 +204,23 @@ public sealed class MacOsGatewayDualStackIntegrationTests
                 foreach (string error in CleanupErrors) Console.WriteLine("HARNESS CLEANUP ERROR: " + error);
             }
         }
+    }
+
+    private static async Task WaitForEgressIpv6PreferredAsync(string iface)
+    {
+        // DAD on a fresh utun takes roughly a second; PF's nat66 source selection needs a preferred
+        // (not tentative) egress address, so wait for the kernel to finish DAD before apply.
+        DateTime deadline = DateTime.UtcNow.AddSeconds(8);
+        string output = string.Empty;
+        while (DateTime.UtcNow < deadline)
+        {
+            L3CommandResult result = await RunAsync("/sbin/ifconfig", iface);
+            output = result.StandardOutput;
+            if (result.Succeeded && output.Contains(EgressV6 + " prefixlen 128", StringComparison.Ordinal)
+                && !output.Contains("tentative", StringComparison.OrdinalIgnoreCase)) return;
+            await Task.Delay(100);
+        }
+        throw new Xunit.Sdk.XunitException("Egress IPv6 address did not become preferred: " + output);
     }
 
     private static async Task AssertRouteViaAsync(string destination, bool ipv6, string expectedInterface)

@@ -374,6 +374,12 @@ public sealed class MacOsGatewayUnitTests
         const string routeGet6 = "   route to: fd00:10::2\ndestination: fd00:10::\n       mask: ffff:ffff:ffff:ffff::\n  interface: utun4\n      flags: <UP,DONE,STATIC,PRCLONING>\n";
         Assert.True(L3MacOsSystemProbe.TryParseRouteGet(routeGet6, out L3MacRouteInfo info6));
         Assert.True(L3MacOsSystemProbe.IsExactPoolRoute(info6, new L3IpPrefix(IPAddress.Parse("fd00:10::"), 64)));
+        // Observed on GitHub macOS 26: host routes omit "mask:" in route -n get output.
+        const string hostRoute6 = "   route to: 2606:4700:4700::1111\ndestination: 2606:4700:4700::1111\n  interface: utun4\n      flags: <UP,HOST,DONE,LLINFO,STATIC>\n";
+        Assert.True(L3MacOsSystemProbe.TryParseRouteGet(hostRoute6, out L3MacRouteInfo hostInfo6));
+        Assert.Equal("2606:4700:4700::1111", hostInfo6.Destination);
+        Assert.Equal(string.Empty, hostInfo6.Mask);
+        Assert.Equal("utun4", hostInfo6.Interface);
         Assert.Equal("255.255.255.0", L3MacOsSystemProbe.FormatMask(new L3IpPrefix(IPAddress.Parse("100.64.10.0"), 24)));
         Assert.Equal("ffff:ffff:ffff:ffff::", L3MacOsSystemProbe.FormatMask(new L3IpPrefix(IPAddress.Parse("fd00:10::"), 64)));
         Assert.True(L3MacOsSystemProbe.IsMissingRouteOutput("route: writing to routing socket: not in table"));
