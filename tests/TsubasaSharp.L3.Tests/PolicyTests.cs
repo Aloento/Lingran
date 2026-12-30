@@ -221,6 +221,8 @@ public sealed class PolicyTests
             Rule("8.8.8.0/24", L3TransportProtocols.Tcp | L3TransportProtocols.Icmp),
             Rule("8.8.8.0/24", L3TransportProtocols.Icmp, L3PortRange.Any),
             Rule("8.8.8.0/24", L3TransportProtocols.Icmpv6, new L3PortRange(1, 2)),
+            Rule("8.8.8.0/24", L3TransportProtocols.Icmpv6),
+            Rule("2606:4700:4700::1111/128", L3TransportProtocols.Icmp),
             Rule("8.8.8.0/24", L3TransportProtocols.Tcp, new L3PortRange(443, 80)),
         ];
         foreach (L3PolicyRule rule in invalidShapes)
@@ -233,7 +235,7 @@ public sealed class PolicyTests
             Rule("8.8.8.0/24", L3TransportProtocols.Tcp, L3PortRange.Any),
             Rule("8.8.8.0/24", L3TransportProtocols.Tcp | L3TransportProtocols.Udp, new L3PortRange(53, 53)),
             Rule("8.8.8.0/24", L3TransportProtocols.Tcp | L3TransportProtocols.Icmp, L3PortRange.Any),
-            Rule("8.8.8.0/24", L3TransportProtocols.Icmpv6),
+            Rule("2606:4700:4700::1111/128", L3TransportProtocols.Icmpv6),
         ];
         Assert.Equal(validShapes.Length, L3PolicyTable.Create(validShapes).Rules.Count);
 
@@ -248,17 +250,17 @@ public sealed class PolicyTests
         ];
         foreach (string cidr in specialOnly)
         {
-            L3PolicyRule rule = Rule(cidr, L3TransportProtocols.Icmp);
+            L3PolicyRule rule = Rule(cidr, cidr.Contains(':') ? L3TransportProtocols.Icmpv6 : L3TransportProtocols.Icmp);
             Assert.Throws<ArgumentException>(() => L3PolicyTable.Create([rule]));
         }
 
         L3PolicyRule[] partiallySpecialButAllowed =
         [
             Rule("0.0.0.0/0", L3TransportProtocols.Icmp),
-            Rule("::/0", L3TransportProtocols.Icmp),
+            Rule("::/0", L3TransportProtocols.Icmpv6),
             Rule("8.0.0.0/6", L3TransportProtocols.Icmp),
             Rule("192.0.0.0/23", L3TransportProtocols.Icmp),
-            Rule("fe00::/8", L3TransportProtocols.Icmp),
+            Rule("fe00::/8", L3TransportProtocols.Icmpv6),
         ];
         foreach (L3PolicyRule rule in partiallySpecialButAllowed)
         {

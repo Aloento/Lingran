@@ -103,6 +103,7 @@ public sealed class L3QuicServer : IAsyncDisposable
         internal Task? ExtraStreamWatchPump { get; set; }
         internal int Admitted;
         internal int Active;
+        internal int LeaseActivated;
         internal int LeaseOwned;
         internal long NextPacketId;
         internal long CloseCodeValue => Volatile.Read(ref _rawCloseCode);
@@ -462,7 +463,7 @@ public sealed class L3QuicServer : IAsyncDisposable
             // completed and the platform lease cleaner confirmed removal of related kernel state.
             // A stuck write or failed state cleanup leaves the lease QUARANTINED.
             bool leaseClean = pumpsStopped && tunDrained;
-            if (leaseClean && _leaseCleaner is not null && Volatile.Read(ref state.LeaseOwned) == 1 && state.Lease is { } closingLease)
+            if (leaseClean && _leaseCleaner is not null && Volatile.Read(ref state.LeaseActivated) == 1 && Volatile.Read(ref state.LeaseOwned) == 1 && state.Lease is { } closingLease)
             {
                 try
                 {
@@ -746,6 +747,7 @@ public sealed class L3QuicServer : IAsyncDisposable
             // can send its first post-confirm datagram while the server datagram pump still
             // sees Active == 0 and drops it as an early datagram. Server-originated packets
             // may already queue here; OutboundPump starts below once confirmation is written.
+            Volatile.Write(ref state.LeaseActivated, 1);
             Volatile.Write(ref state.Active, 1);
             try
             {

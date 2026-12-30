@@ -97,6 +97,16 @@ public sealed class L3PolicyTable
                 throw new ArgumentException("A policy rule destination must not be entirely inside a special-purpose range: " + rule.Destination.ToString(), nameof(rules));
             }
 
+            bool ipv6Destination = rule.Destination.Network.AddressFamily == AddressFamily.InterNetworkV6;
+            if ((rule.Protocols & L3TransportProtocols.Icmp) != 0 && ipv6Destination)
+            {
+                throw new ArgumentException("ICMPv4 policy rules require an IPv4 destination; use Icmpv6 for IPv6 destinations.", nameof(rules));
+            }
+            if ((rule.Protocols & L3TransportProtocols.Icmpv6) != 0 && !ipv6Destination)
+            {
+                throw new ArgumentException("ICMPv6 policy rules require an IPv6 destination; use Icmp for IPv4 destinations.", nameof(rules));
+            }
+
             materialized.Add(rule);
         }
 

@@ -581,6 +581,31 @@
       "rule": "ip.cgnat",
       "path": "tests/TsubasaSharp.L3.Hosts.Tests/TestDoubles.cs",
       "reason": "Synthetic L3 host gateway fixtures for the default shared-address-space lease pool and conntrack parser; not deployed endpoints"
+    },
+    {
+      "rule": "ip.public",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/TestDoubles.cs",
+      "reason": "Synthetic L3 host gateway fixtures using documentation-only public test addresses; not deployed endpoints"
+    },
+    {
+      "rule": "ip.public",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/NetlinkAndAdapterTests.cs",
+      "reason": "Synthetic L3 host gateway fixtures using documentation-only public test addresses; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/LinuxGatewayIntegrationTests.cs",
+      "reason": "Synthetic L3 netns kernel gate fixtures for the default shared-address-space lease pool; not deployed endpoints"
+    },
+    {
+      "rule": "ip.private",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/LinuxGatewayIntegrationTests.cs",
+      "reason": "Synthetic L3 netns kernel gate fixtures for private/ULA/mandatory-drop boundary checks; not deployed endpoints"
+    },
+    {
+      "rule": "ip.linklocal",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/LinuxGatewayIntegrationTests.cs",
+      "reason": "Synthetic L3 netns kernel gate fixtures for link-local/metadata mandatory-drop checks; not deployed endpoints"
     }
   ]
 }

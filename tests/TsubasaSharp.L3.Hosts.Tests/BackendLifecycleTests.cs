@@ -17,18 +17,33 @@ public sealed class BackendLifecycleTests : IDisposable
 
     private sealed record Fixture(string Directory, L3LinuxGatewayOptions Options, FakeKernel Kernel, FakeSysctl Sysctl, FakeConntrack Conntrack, FakePlatformTun Tun, L3LinuxGatewayBackend Backend);
 
-    private Fixture NewFixture(string name = "gw", byte families = L3AddressFamilies.All, Action<FakeKernel>? seed = null)
+    private static bool IsPerTunKey(string key) => key.Contains(".conf.tsl3s0.", StringComparison.Ordinal);
+
+    private static void ResetPerTunSysctls(FakeSysctl sysctl)
+    {
+        sysctl.Values["net.ipv4.conf.tsl3s0.rp_filter"] = "1";
+        sysctl.Values["net.ipv6.conf.tsl3s0.accept_ra"] = "1";
+        sysctl.Values["net.ipv6.conf.tsl3s0.autoconf"] = "1";
+        sysctl.Values["net.ipv4.conf.tsl3s0.disable_ipv6"] = "0";
+    }
+
+    private Fixture NewFixture(string name = "gw", byte families = L3AddressFamilies.All)
     {
         string dir = Path.Combine(_root, name);
         Directory.CreateDirectory(dir);
         var kernel = new FakeKernel();
-        seed?.Invoke(kernel);
         var sysctl = HostTestOptions.CreateSysctl(families);
+        sysctl.KeyExists = key => !IsPerTunKey(key) || kernel.TunExists;
         var conntrack = new FakeConntrack();
         var tun = new FakePlatformTun();
         L3LinuxGatewayOptions options = HostTestOptions.Create(dir, families);
         tun.OnDispose = () => kernel.TunExists = false;
-        var backend = new L3LinuxGatewayBackend(options, kernel, sysctl, conntrack, _ => tun, enforceHost: false);
+        var backend = new L3LinuxGatewayBackend(options, kernel, sysctl, conntrack, _ =>
+        {
+            kernel.TunExists = true;
+            ResetPerTunSysctls(sysctl);
+            return tun;
+        }, enforceHost: false);
         return new Fixture(dir, options, kernel, sysctl, conntrack, tun, backend);
     }
 
@@ -202,54 +217,97 @@ public sealed class BackendLifecycleTests : IDisposable
     }
 
     [Fact]
+    public async Task Ipv6_only_start_does_not_touch_ipv4_forwarding_or_disable_ipv6_on_tun()
+    {
+        Fixture f = NewFixture(families: L3AddressFamilies.IPv6);
+        await f.Backend.StartAsync();
+        Assert.Equal("0", f.Sysctl.Values["net.ipv4.ip_forward"]);
+        Assert.Equal("1", f.Sysctl.Values["net.ipv6.conf.all.forwarding"]);
+        Assert.Equal("0", f.Sysctl.Values["net.ipv6.conf.tsl3s0.accept_ra"]);
+        Assert.Equal("0", f.Sysctl.Values["net.ipv6.conf.tsl3s0.autoconf"]);
+        Assert.Equal("0", f.Sysctl.Values["net.ipv4.conf.tsl3s0.disable_ipv6"]);
+        L3GatewayJournal journal = L3GatewayJournal.Deserialize(File.ReadAllText(Journal(f)));
+        Assert.Equal(3, journal.Sysctls.Count);
+        Assert.DoesNotContain(journal.Sysctls, s => s.Key.Contains("disable_ipv6", StringComparison.Ordinal));
+        Assert.Single(f.Kernel.Rules[6]);
+        Assert.Empty(f.Kernel.Rules[4]);
+        Assert.DoesNotContain("ip saddr", f.Kernel.LastNftScript);
+        await f.Backend.RollbackAsync();
+        Assert.Equal("0", f.Sysctl.Values["net.ipv6.conf.all.forwarding"]);
+        Assert.Equal("1", f.Sysctl.Values["net.ipv6.conf.tsl3s0.accept_ra"]);
+        await f.Backend.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Preflight_conflicts_refuse_mutation()
     {
         var conflicts = new (string Name, Action<FakeKernel, FakeSysctl> Seed)[]
         {
             ("egress", (k, _) => k.EgressExists = false),
+            ("egress-down", (k, _) => k.EgressUp = false),
+            ("egress-mtu", (k, _) => k.EgressMtu = 500),
+            ("egress-no-address", (k, _) => k.HasEgressV4 = false),
+            ("egress-no-default-route", (k, _) => k.DefaultRouteV4 = false),
+            ("local-address-in-pool", (k, _) => k.Addresses[4].Add(("eth0", "100.64.10.55/24"))),
+            ("egress-subnet-overlaps-pool", (k, _) => k.Addresses[4] = [("eth0", "100.64.10.2/24")]),
             ("existing-tun", (k, _) => k.TunExists = true),
             ("existing-table", (k, _) => k.Tables.Add("tsl3")),
             ("existing-rule", (k, _) => k.Rules[4].Add((4240, "100.64.10.0/24", 4242))),
+            ("foreign-rule-same-priority", (k, _) => k.Rules[4].Add((4240, "10.0.0.0/8", 99))),
             ("foreign-route", (k, _) => k.Routes[4].Add("100.64.10.0/24 dev eth1 table 4242")),
             ("missing-sysctl", (_, s) => s.Values.Remove("net.ipv4.ip_forward")),
         };
         int index = 0;
         foreach ((string name, Action<FakeKernel, FakeSysctl> seed) in conflicts)
         {
-            Fixture? f = null;
-            f = NewFixture("conflict" + index++, L3AddressFamilies.IPv4, k => { });
-            // Seed sysctl separately before constructing the backend.
-            f.Kernel.Tables.Remove("tsl3");
-            FakeSysctl sysctl = HostTestOptions.CreateSysctl(L3AddressFamilies.IPv4);
-            seed(f.Kernel, sysctl);
+            string dir = Path.Combine(_root, "conflict" + index++);
+            Directory.CreateDirectory(dir);
+            var kernel = new FakeKernel();
+            var sysctl = HostTestOptions.CreateSysctl(L3AddressFamilies.IPv4);
+            var conntrack = new FakeConntrack();
             var tun = new FakePlatformTun();
-            tun.OnDispose = () => f.Kernel.TunExists = false;
-            var backend = new L3LinuxGatewayBackend(f.Options, f.Kernel, sysctl, f.Conntrack, _ => tun, enforceHost: false);
-            await Assert.ThrowsAsync<L3GatewayException>(() => backend.StartAsync().AsTask());
-            Assert.False(tun.Disposed);
+            seed(kernel, sysctl);
+            sysctl.KeyExists = key => !IsPerTunKey(key) || kernel.TunExists;
+            bool wasTunPresent = kernel.TunExists;
+            tun.OnDispose = () => kernel.TunExists = false;
+            L3LinuxGatewayOptions options = HostTestOptions.Create(dir, L3AddressFamilies.IPv4);
+            var backend = new L3LinuxGatewayBackend(options, kernel, sysctl, conntrack, _ =>
+            {
+                kernel.TunExists = true;
+                ResetPerTunSysctls(sysctl);
+                return tun;
+            }, enforceHost: false);
+            L3GatewayException ex = await Assert.ThrowsAsync<L3GatewayException>(() => backend.StartAsync().AsTask());
+            Assert.True(ex.Message.Length > 0);
+            Assert.True(name.Length > 0);
+            Assert.False(tun.Disposed, "conflict " + name);
             Assert.Equal(L3GatewayBackendState.Stopped, backend.State);
-            Assert.False(File.Exists(Path.Combine(f.Directory, f.Options.JournalFileName)));
-            Assert.DoesNotContain(f.Kernel.Invocations, line => line.Contains(" link set ", StringComparison.Ordinal));
-            Assert.DoesNotContain(f.Kernel.Invocations, line => line.Contains(" nft -f ", StringComparison.Ordinal) || line.Contains("-f ", StringComparison.Ordinal));
+            Assert.False(File.Exists(Path.Combine(dir, options.JournalFileName)), "journal " + name);
+            Assert.DoesNotContain(kernel.Invocations, line => line.Contains(" link set ", StringComparison.Ordinal));
+            Assert.DoesNotContain(kernel.Invocations, line => line.Contains("-f ", StringComparison.Ordinal));
+            Assert.Equal(wasTunPresent, kernel.TunExists);
+            Assert.Empty(conntrack.Pools);
             await backend.DisposeAsync();
         }
     }
 
     [Fact]
-    public async Task Orphan_journal_is_recovered_before_fresh_start()
+    public async Task Orphan_journal_is_recovered_before_fresh_start_and_ignores_vanished_per_tun_sysctls()
     {
         string dir = Path.Combine(_root, "recover");
         Directory.CreateDirectory(dir);
         L3LinuxGatewayOptions options = HostTestOptions.Create(dir);
         var kernel = new FakeKernel();
         FakeSysctl sysctl = HostTestOptions.CreateSysctl();
+        sysctl.KeyExists = key => !IsPerTunKey(key) || kernel.TunExists;
         // Simulate the residue of a crashed process: table, rules, routes and applied sysctls survive; no TUN handle.
+        kernel.TunExists = false;
         kernel.Tables.Add("tsl3");
         kernel.Rules[4].Add((4240, "100.64.10.0/24", 4242));
         kernel.Rules[6].Add((4240, "fd00:10::/64", 4242));
         kernel.Routes[4].Add("100.64.10.0/24 dev tsl3s0 table 4242");
         kernel.Routes[6].Add("fd00:10::/64 dev tsl3s0 table 4242");
-        var journal = L3GatewayJournal.Create(options);
+        var journal = L3GatewayJournal.Create(options, 1500);
         (string Key, string Original, string Applied)[] entries =
         [
             ("net.ipv4.ip_forward", "0", "1"),
@@ -264,10 +322,16 @@ public sealed class BackendLifecycleTests : IDisposable
             sysctl.Values[key] = applied;
         }
         File.WriteAllText(Path.Combine(dir, options.JournalFileName), JsonSerializer.Serialize(journal));
+        Assert.Throws<FileNotFoundException>(() => sysctl.ReadAsync("net.ipv6.conf.tsl3s0.accept_ra").AsTask().GetAwaiter().GetResult());
         var conntrack = new FakeConntrack();
         var tun = new FakePlatformTun();
         tun.OnDispose = () => kernel.TunExists = false;
-        var backend = new L3LinuxGatewayBackend(options, kernel, sysctl, conntrack, _ => tun, enforceHost: false);
+        var backend = new L3LinuxGatewayBackend(options, kernel, sysctl, conntrack, _ =>
+        {
+            kernel.TunExists = true;
+            ResetPerTunSysctls(sysctl);
+            return tun;
+        }, enforceHost: false);
         await backend.StartAsync();
         Assert.Equal(L3GatewayBackendState.Running, backend.State);
         Assert.Equal("1", sysctl.Values["net.ipv4.ip_forward"]);
@@ -282,6 +346,7 @@ public sealed class BackendLifecycleTests : IDisposable
         await backend.DisposeAsync();
         Assert.Equal("0", sysctl.Values["net.ipv4.ip_forward"]);
         Assert.Equal("1", sysctl.Values["net.ipv6.conf.tsl3s0.accept_ra"]);
+        Assert.Equal("0", sysctl.Values["net.ipv6.conf.all.forwarding"]);
     }
 
     [Fact]
@@ -290,7 +355,7 @@ public sealed class BackendLifecycleTests : IDisposable
         string dir = Path.Combine(_root, "mismatch");
         Directory.CreateDirectory(dir);
         L3LinuxGatewayOptions options = HostTestOptions.Create(dir);
-        L3GatewayJournal foreign = L3GatewayJournal.Create(options with { NftTableName = "oldtable" });
+        L3GatewayJournal foreign = L3GatewayJournal.Create(options with { NftTableName = "oldtable" }, 1500);
         string journalPath = Path.Combine(dir, options.JournalFileName);
         File.WriteAllText(journalPath, JsonSerializer.Serialize(foreign));
         var kernel = new FakeKernel();
@@ -303,6 +368,89 @@ public sealed class BackendLifecycleTests : IDisposable
         Assert.False(tun.Disposed);
         Assert.Empty(kernel.Invocations);
         await backend.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Verify_readback_mismatch_rolls_back_and_allows_retry()
+    {
+        Fixture f = NewFixture();
+        f.Kernel.OverrideNftReadback = "{\"nftables\":[{\"table\":{\"family\":\"inet\",\"name\":\"tsl3\",\"handle\":1}}]}";
+        await Assert.ThrowsAsync<L3GatewayException>(() => f.Backend.StartAsync().AsTask());
+        Assert.Equal(L3GatewayBackendState.RolledBack, f.Backend.State);
+        Assert.False(File.Exists(Journal(f)));
+        Assert.Equal(["other"], f.Kernel.Tables.OrderBy(x => x).ToArray());
+        Assert.True(f.Tun.Disposed);
+        f.Kernel.OverrideNftReadback = null;
+        await f.Backend.StartAsync();
+        Assert.Equal(L3GatewayBackendState.Running, f.Backend.State);
+        await f.Backend.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Rollback_refuses_to_delete_foreign_route_at_same_prefix_and_retains_journal()
+    {
+        Fixture f = NewFixture();
+        await f.Backend.StartAsync();
+        f.Kernel.Routes[4].RemoveAll(r => r.StartsWith("100.64.10.0/24 ", StringComparison.Ordinal));
+        f.Kernel.Routes[4].Add("100.64.10.0/24 dev eth1 table 4242");
+        Assert.False(await f.Backend.RollbackAsync());
+        Assert.Equal(L3GatewayBackendState.Faulted, f.Backend.State);
+        Assert.True(File.Exists(Journal(f)));
+        Assert.Contains("100.64.10.0/24 dev eth1 table 4242", f.Kernel.Routes[4]);
+
+        // Restore the owned route identity, then retry: no table flush, only the recorded route is removed.
+        f.Kernel.Routes[4].RemoveAll(r => r.StartsWith("100.64.10.0/24 ", StringComparison.Ordinal));
+        f.Kernel.Routes[4].Add("100.64.10.0/24 dev tsl3s0 table 4242");
+        Assert.True(await f.Backend.RollbackAsync());
+        Assert.False(File.Exists(Journal(f)));
+        Assert.Empty(f.Kernel.Routes[4]);
+        await f.Backend.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Tun_dispose_failure_keeps_reference_and_allows_retry_rollback()
+    {
+        Fixture f = NewFixture();
+        await f.Backend.StartAsync();
+        f.Tun.FailDisposeTimes = 1;
+        Assert.False(await f.Backend.RollbackAsync());
+        Assert.Equal(L3GatewayBackendState.Faulted, f.Backend.State);
+        Assert.True(File.Exists(Journal(f)));
+        Assert.Equal(1, f.Tun.DisposeCount);
+        Assert.True(await f.Backend.RollbackAsync());
+        Assert.Equal(L3GatewayBackendState.RolledBack, f.Backend.State);
+        Assert.Equal(2, f.Tun.DisposeCount);
+        Assert.False(File.Exists(Journal(f)));
+        await f.Backend.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Lease_cleaner_uses_only_assigned_families_and_never_reserved_placeholders()
+    {
+        Fixture f = NewFixture();
+        // Stopped backend must fail closed.
+        Assert.False(await f.Backend.ClearLeaseAsync(HostTestOptions.Lease()));
+        await f.Backend.StartAsync();
+        var v4Only = HostTestOptions.Lease(families: L3AddressFamilies.IPv4, v6: IPAddress.IPv6Any);
+        Assert.True(await f.Backend.ClearLeaseAsync(v4Only));
+        Assert.Equal(["100.64.10.2"], f.Conntrack.Addresses);
+
+        var v6Only = HostTestOptions.Lease(families: L3AddressFamilies.IPv6, v4: IPAddress.Any);
+        Assert.True(await f.Backend.ClearLeaseAsync(v6Only));
+        Assert.Equal(["100.64.10.2", "fd00:10::2"], f.Conntrack.Addresses);
+
+        var invalidDual = HostTestOptions.Lease(families: L3AddressFamilies.All, v6: IPAddress.IPv6Any);
+        Assert.False(await f.Backend.ClearLeaseAsync(invalidDual));
+        var invalidV4 = HostTestOptions.Lease(families: L3AddressFamilies.IPv4, v4: IPAddress.Any);
+        Assert.False(await f.Backend.ClearLeaseAsync(invalidV4));
+        var outsidePool = HostTestOptions.Lease(families: L3AddressFamilies.IPv4, v4: IPAddress.Parse("100.64.11.2"));
+        Assert.False(await f.Backend.ClearLeaseAsync(outsidePool));
+        var reserved = HostTestOptions.Lease() with { State = L3LeaseState.Reserved };
+        Assert.True(await f.Backend.ClearLeaseAsync(reserved));
+        var invalidMask = HostTestOptions.Lease() with { FamilyMask = 0 };
+        Assert.False(await f.Backend.ClearLeaseAsync(invalidMask));
+        Assert.Equal(2, f.Conntrack.Addresses.Count);
+        await f.Backend.DisposeAsync();
     }
 
     [Fact]
