@@ -23,11 +23,13 @@ using Xunit.Sdk;
 namespace TsubasaSharp.L3.Hosts.Tests;
 
 /// <summary>
-/// Elevated Windows real end-to-end gates. These tests compose a real Wintun client adapter, the production
-/// TCP/UDP/ICMP socket stack, real MsQuic L3QuicClientSession/L3QuicServer, the WinDivert gateway and a raw peer
-/// on the server WAN Wintun. The single-host test uses IP_UNICAST_IF/IPV6_UNICAST_IF on the client sockets to pick
-/// the client Wintun because the client capture route deliberately targets a non-conflicting documentation prefix;
-/// the server WAN route table remains untouched. Nothing is sent to the public Internet.
+/// Elevated Windows real gates. The probe composes real client Wintun adapters with production UDP/TCP/raw-ICMP sockets
+/// via IP_UNICAST_IF/IPV6_UNICAST_IF. The composition test covers the real client platform, MsQuic, WinDivert gateway,
+/// forward NAT44, policy deny and rollback, and asserts the single-host return blocker: the lease address is local on
+/// the client Wintun, so Windows local delivery shadows the server TUN return. Socket-level echo/TCP/ICMP return is
+/// intentionally NOT claimed; it needs two isolated network stacks (two hosts, or a supported Windows namespace).
+/// The client capture route deliberately targets a non-conflicting documentation prefix; the server WAN route table
+/// remains untouched. Nothing is sent to the public Internet.
 /// </summary>
 [Collection("WindowsWinDivertRealGates")]
 public sealed class WindowsL3EndToEndTests
@@ -354,6 +356,17 @@ public sealed class WindowsL3EndToEndTests
         throw new XunitException($"Peer event '{marker}' did not arrive within {timeout}; events: " + string.Join(" || ", peer.EventsSnapshot()));
     }
 
+    private static async Task WaitForEngineEventAsync(L3WindowsWinDivertEngine engine, string marker, TimeSpan timeout)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < timeout)
+        {
+            if (engine.EventsSnapshot().Any(e => e.Contains(marker, StringComparison.Ordinal))) return;
+            await Task.Delay(50);
+        }
+        throw new XunitException($"Engine event '{marker}' did not arrive within {timeout}; events: " + string.Join(" || ", engine.EventsSnapshot().TakeLast(30)));
+    }
+
     private static async Task<bool> ReceiveRawEchoReplyAsync(Socket raw, bool ipv6, ushort identifier, ushort sequence, byte[] payload, TimeSpan timeout)
     {
         using var cts = new CancellationTokenSource(timeout);
@@ -412,7 +425,7 @@ public sealed class WindowsL3EndToEndTests
     }
 
     [Fact]
-    public async Task RealEndToEnd_ClientWintun_QuicServer_WinDivertGateway_TcpUdpIcmpPolicyCleanup()
+    public async Task RealEndToEnd_ClientWintun_QuicServer_WinDivertGateway_ForwardNatPolicyCleanup()
     {
         if (!GateEnabled) return;
         if (!string.Equals(Environment.GetEnvironmentVariable("TSUBASHARP_MSQUIC_INTEGRATION"), "1", StringComparison.Ordinal))
@@ -422,7 +435,7 @@ public sealed class WindowsL3EndToEndTests
         if (!File.Exists(Path.Combine(dllDirectory, "WinDivert.dll")) || !File.Exists(Path.Combine(dllDirectory, "WinDivert64.sys")))
             throw new InvalidOperationException("TSUBASHARP_L3_WINDIVERT_DLL_DIR must contain WinDivert.dll and WinDivert64.sys.");
         string wintunDll = ResolveWintunDll();
-        Emit($"E2E_FULL_ACTIVE OS={RuntimeInformation.OSDescription} elevated={Environment.IsPrivilegedProcess} msquic=1 wintun={wintunDll} windivert={dllDirectory}");
+        Emit($"E2E_PARTIAL_ACTIVE OS={RuntimeInformation.OSDescription} elevated={Environment.IsPrivilegedProcess} msquic=1 wintun={wintunDll} windivert={dllDirectory}");
         string suffix = Guid.NewGuid().ToString("N")[..8];
         string wanName = "tsl3e2w" + suffix;
         string clientTunName = "tsl3e2c" + suffix;
@@ -564,7 +577,11 @@ public sealed class WindowsL3EndToEndTests
             Assert.Contains(clientRoutes4, r => r.DestinationPrefix == "198.51.100.0/24" && r.InterfaceIndex == clientIndex);
             Emit($"E2E_CLIENT_READY interface='{clientHost.InterfaceName}' index={clientIndex} status='{clientStatus}' leaseV4={leaseV4} mtu={lease.Mtu} platformApplied=True captureV4=198.51.100.0/24 socketForce=IP_UNICAST_IF lowPriorityDefaultMetric=9999 ipv6HostE2E=not_installed_no_physical_v6_default");
 
-            // ================= IPv4 UDP echo through the real client socket + Wintun + QUIC + gateway + raw peer =========
+            // ================= IPv4 UDP forward/NAT44 half through the real client socket + Wintun + QUIC + gateway + peer
+            // The full return leg is blocked on a single Windows host by the shared local-address table: the lease address
+            // 100.64.10.2 is assigned to the client Wintun, so the WinDivert return Send (dst=lease) is local delivery and
+            // never reaches the server Wintun read ring that L3QuicServer pumps. Windows has no user-creatable network
+            // namespace on this runner to separate the stacks. Assert the exact blocked signature instead of faking echo.
             using (var udp4 = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
             {
                 SelectOutgoingInterface(udp4, clientIndex);
@@ -572,60 +589,36 @@ public sealed class WindowsL3EndToEndTests
                 udp4.Connect(new IPEndPoint(peerV4, 9001));
                 byte[] request = Encoding.ASCII.GetBytes("e2e-udp4-request");
                 Assert.Equal(request.Length, udp4.Send(request));
+                await WaitForPeerEventAsync(peer, "UDP4_ECHO_SENT", TimeSpan.FromSeconds(15));
+                await WaitForEngineEventAsync(engine, "FORWARD_UDP", TimeSpan.FromSeconds(5));
+                await WaitForEngineEventAsync(engine, "RETURN_UDP", TimeSpan.FromSeconds(5));
+                using var replyWait = new CancellationTokenSource(TimeSpan.FromMilliseconds(750));
                 byte[] buffer = new byte[256];
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                int read;
-                try { read = await udp4.ReceiveAsync(buffer, SocketFlags.None, timeout.Token); }
+                try
+                {
+                    int unexpected = await udp4.ReceiveAsync(buffer, SocketFlags.None, replyWait.Token);
+                    throw new XunitException($"Unexpected UDP4 echo reached the client socket on the single-host path: len={unexpected} bytes.");
+                }
                 catch (OperationCanceledException)
                 {
-                    throw new XunitException("UDP4 echo timed out. peerEvents=" + string.Join(" || ", peer.EventsSnapshot()) + " engineEvents=" + string.Join(" || ", engine.EventsSnapshot().TakeLast(30)) + " clientStats=" + clientHost.Statistics + " serverStats=" + gatewayHost.Server.Statistics + " serverTunReadsTotal=" + serverTunReads.Count + " serverTunReadsTail=" + string.Join(" || ", serverTunReads.TakeLast(12)) + " leases=" + string.Join(" || ", gatewayHost.Server.GetLeaseSnapshots()));
                 }
-                Assert.Equal("peer-echo:" + Encoding.ASCII.GetString(request), Encoding.ASCII.GetString(buffer, 0, read));
-                await WaitForPeerEventAsync(peer, "UDP4_ECHO_SENT", TimeSpan.FromSeconds(5));
-                Emit($"E2E_UDP4_ECHO_VERIFIED request_len={request.Length} reply_len={read} nat44_return=True");
+                L3QuicServerStatistics serverStats = gatewayHost.Server.Statistics;
+                L3QuicClientStatistics clientStats = clientHost.Statistics;
+                IReadOnlyList<L3WindowsAddressInfo> hostAddresses = await host.GetAddressesAsync();
+                bool leaseLocalOnClient = hostAddresses.Any(a => a.InterfaceIndex == clientIndex && a.Address.Equals(leaseV4));
+                Assert.True(leaseLocalOnClient, "The client lease address is not assigned to the client Wintun; the single-host blocker signature changed.");
+                Assert.True(serverStats.DatagramsReceived >= 1 && serverStats.PacketsToTun >= 1, "The request did not cross QUIC/server into the gateway TUN: " + serverStats);
+                Assert.Equal(0, serverStats.PacketsToClients);
+                Assert.Equal(0, serverStats.DatagramsSent);
+                Assert.Equal(serverStats.PacketsFromTun, serverStats.UnknownLeaseDropped);
+                Assert.Equal(0, clientStats.DatagramsReceived);
+                Assert.Contains(gatewayHost.Server.GetLeaseSnapshots(), l => l.State == L3LeaseState.Active && l.Ipv4Address is not null && l.Ipv4Address.Equals(leaseV4));
+                Assert.DoesNotContain(serverTunReads, r => r.Contains("dst=v4:" + leaseV4, StringComparison.Ordinal));
+                Emit($"E2E_UDP4_FORWARD_NAT44_VERIFIED request_len={request.Length} client_socket_to_wintun=True quic=True server_tun_to_wan=True nat44=True peer_echo_sent=True engine_return_translated=True");
+                Emit($"E2E_RETURN_BLOCKED_SINGLE_HOST_LEASE_LOCAL lease={leaseV4} lease_local_on_client_wintun=True server_packets_from_tun={serverStats.PacketsFromTun} server_packets_to_clients={serverStats.PacketsToClients} server_datagrams_sent={serverStats.DatagramsSent} client_datagrams_received={clientStats.DatagramsReceived} server_tun_saw_lease_return=False missing_isolation=windows_network_namespace");
             }
-
-            // ================= IPv4 TCP connect/data/clean FIN through the full path ==================================
-            using (var tcp4 = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
-            {
-                SelectOutgoingInterface(tcp4, clientIndex);
-                tcp4.Bind(new IPEndPoint(leaseV4, 0));
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-                await tcp4.ConnectAsync(new IPEndPoint(peerV4, 9000), timeout.Token);
-                byte[] request = Encoding.ASCII.GetBytes("e2e-tcp4-request");
-                await tcp4.SendAsync(request, SocketFlags.None, timeout.Token);
-                byte[] echoed = await ReceiveExactAsync(tcp4, request.Length, timeout.Token);
-                Assert.Equal(request, echoed);
-                tcp4.Shutdown(SocketShutdown.Send);
-                byte[] eof = new byte[1];
-                Assert.Equal(0, await tcp4.ReceiveAsync(eof, SocketFlags.None, timeout.Token));
-                await WaitForPeerEventAsync(peer, "TCP4_FIN_ACK_ACKED", TimeSpan.FromSeconds(5));
-                Emit($"E2E_TCP4_ECHO_VERIFIED connect=True data_roundtrip=True bytes={request.Length} clean_fin=True");
-            }
-
-            // ================= IPv4 raw ICMP echo request/reply with kernel checksums =================================
-            using (var raw4 = new Socket(AddressFamily.InterNetwork, SocketType.Raw, ProtocolType.Icmp))
-            {
-                SelectOutgoingInterface(raw4, clientIndex);
-                raw4.Bind(new IPEndPoint(leaseV4, 0));
-                ushort identifier = 0x4567, sequence = 1;
-                byte[] payload = Encoding.ASCII.GetBytes("e2e-icmp4");
-                raw4.SendTo(BuildIcmpv4EchoRequest(identifier, sequence, payload), new IPEndPoint(peerV4, 0));
-                Assert.True(await ReceiveRawEchoReplyAsync(raw4, false, identifier, sequence, payload, TimeSpan.FromSeconds(15)), "IPv4 raw ICMP echo reply did not reach the client socket.");
-                await WaitForPeerEventAsync(peer, "ICMP4_ECHO_REPLY_SENT", TimeSpan.FromSeconds(5));
-                Emit("E2E_ICMP4_ECHO_VERIFIED type=0 raw_socket_reply=True nat44_echo_id_return=True");
-            }
-
-            // ================= IPv4 UDP -> peer ICMP port-unreachable -> translated ICMP -> client socket error ======
-            using (var udpErr4 = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
-            {
-                SelectOutgoingInterface(udpErr4, clientIndex);
-                udpErr4.Bind(new IPEndPoint(leaseV4, 0));
-                udpErr4.Connect(new IPEndPoint(peerV4, 9002));
-                SocketException error = await ReceiveUdpErrorAsync(udpErr4, Encoding.ASCII.GetBytes("e2e-udp4-error"), TimeSpan.FromSeconds(12));
-                await WaitForPeerEventAsync(peer, "ICMP4_UNREACHABLE_SENT", TimeSpan.FromSeconds(5));
-                Emit($"E2E_ICMP4_ERROR_DELIVERED socket_error={error.SocketErrorCode} code={(int)error.SocketErrorCode} peer_unreachable_sent=True nat44_return=True");
-            }
+            // TCP connect/data/FIN, raw ICMP echo and translated ICMP socket-error tests are deliberately not attempted:
+            // they all require the blocked return leg. The StageB elevated tests prove those kernel/NAT paths in isolation.
 
             using (var deniedPort = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
             {
@@ -694,7 +687,7 @@ public sealed class WindowsL3EndToEndTests
             await wan.DisposeAsync();
             wan = null;
             Assert.DoesNotContain(await host.GetAdaptersAsync(), a => string.Equals(a.Name, wanName, StringComparison.OrdinalIgnoreCase));
-            Emit("E2E_FULL_VERIFIED client_tun=True client_platform=True quic=True server_gateway=True nat44=True family=ipv4 tcp4=True udp4=True icmp4_echo=True icmp4_error=True policy_deny=True lease_cleanup=True client_rollback=True server_rollback=True ipv6_host_e2e=not_installed_no_physical_v6_default ipv6_gateway=E2E_STAGE_B_ONLY");
+            Emit("E2E_PARTIAL_VERIFIED client_tun=True client_platform=True quic=True server_gateway=True nat44_forward=True family=ipv4 tcp4=False udp4_echo=False icmp4_echo=False icmp4_error=False policy_deny=True lease_cleanup=True client_rollback=True server_rollback=True ipv6_host_e2e=not_installed_no_physical_v6_default ipv6_gateway=E2E_STAGE_B_ONLY return_blocker=single_host_lease_address_is_local_on_client_wintun");
         }
         finally
         {
