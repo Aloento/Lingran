@@ -73,14 +73,41 @@ firewall or TunPipeline code.
 - No CLI or strict JSON config wiring yet; options are constructed in code. `L3GatewayHost` is the embedding seam.
 - No production client host (`L3TunHost`) yet; QUIC-L3/1 client session exists in `TsubasaSharp.L3.Quic` and can use
   the platform TUN adapter, but client route/protection/journal/lifecycle wiring is the next slice.
-- Windows (Wintun + kernel forwarding + WFP + WinNAT/RRAS) and macOS (utun + PF NAT/state cleanup) gateway backends
-  are not implemented; Linux is the first proof, not v1 completion.
+- Windows has a partial, fail-closed backend (L3WindowsGatewayBackend; see the Windows section below); macOS (utun +
+  PF NAT/state cleanup) is not implemented. Linux is the first full proof, not v1 completion.
 - No OS-level kill switch (D1 open).
 - The real-root Linux netns gate is verified on A1 (Ubuntu aarch64 kernel 7.0.0-1013-oracle, 4 cores, root
   passwordless sudo, iproute2 6.19.0, nftables 1.1.6): `Real_linux_netns_gateway_handles_l3_icmp_nat_policy_mss_conntrack_and_recovery`
   passed (1 passed, 0 failed, ~7 s) on 2026-12-30 against the branch slice. The gate script has not yet been run on
   the Windows workstation itself (no WSL/root there); Linux M2-L only is not v1 server completion because M2-W and
   M2-M remain open.
+
+## Windows gateway backend (partial, fail-closed)
+
+L3WindowsGatewayBackend implements IL3GatewayBackend using Wintun (TunDeviceFactory, Create mode, exclusive preflight
+name check), Windows kernel forwarding, owned pool routes (next hop 0.0.0.0/::), WinNAT and a WFP provider/sublayer with
+deny-only filters, journaled before mutation in a version-1 Windows journal (recovered on startup, rollback verified by
+readback). No user-space NAT or synthetic ICMP. Real elevated windows-latest run (Windows Server 2025, image
+windows-2025-vs2026, High Mandatory Level, 2026-12-30): https://github.com/Aloento/Tsubasa-Sharp/actions/runs/52699088580
+(workflow .github/workflows/l3-win-gateway.yml). IPv4-only start/readback/rollback passed against real Wintun, WFP
+(provider + sublayer + 34 filters), WinNAT and NetTCPIP cmdlets; a non-empty policy failed closed before mutation;
+ClearLeaseAsync returned true for an active lease with no WinNAT session.
+
+OS limits found on that runner (fail closed, not faked):
+- WinNAT rejects IPv6 with "New-NetNat : IPV6 is not supported." Stateful NAT66 and ICMPv6 error/PTB translation are
+  therefore unavailable through WinNAT; dual-stack apply fails and rolls back. The dual-stack end-to-end test was also
+  skipped because the runner had no usable IPv6 egress (no ::/0 route with a global address).
+- Static user-mode WFP filters at FWPM_LAYER_IPFORWARD_V4/V6 expose only address/interface conditions (no L4
+  protocol/port, no stateful match). Any non-empty L3PolicyTable is rejected by L3WindowsPolicyGate with an explanatory
+  error; only an empty (deny-all) policy can be applied. Allowlists and stateful return need a kernel-mode WFP callout.
+- WinNAT has no per-session delete API: ClearLeaseAsync returns false when a WinNAT session still references the lease
+  address, so the server quarantines it instead of reusing it. Journal/recovery/rollback failure paths are covered only
+  by fake-host tests locally.
+
+NAT44 data-plane translation, returned/translated ICMP errors and PMTU, WFP/WinNAT ordering and per-lease cleanup are
+not exercised end-to-end. Local non-elevated tests cover options, PowerShell command building, WFP planning/structs,
+journal, apply/rollback/failure injection and orphan recovery (108 passing). Real gates require an elevated process and
+TSUBASHARP_L3_WINDOWS_GATEWAY_TEST=1; see the workflow for evidence-marker checks and artifacts.
 
 ## Tests
 
