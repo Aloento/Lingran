@@ -7,6 +7,8 @@ param(
     [int]$Count = 6,
     [string]$Configuration = 'Release',
     [string]$Dotnet = 'dotnet',
+    [string]$ReportsDirectory = '',
+    [string]$EvidenceDirectory = '',
     [switch]$NoBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -21,5 +23,10 @@ if (-not (Test-Path -LiteralPath $probeDll)) { throw "Probe assembly not found: 
 if (-not (Test-Path -LiteralPath $RootCertificatePem)) { throw "Trust root PEM not found: $RootCertificatePem" }
 $outFull = [System.IO.Path]::GetFullPath($OutDirectory)
 New-Item -ItemType Directory -Force -Path $outFull | Out-Null
-& $Dotnet $probeDll m2-proof --out $outFull --host $HostAddress --port $Port --root $RootCertificatePem --sni $LookName --count $Count
+if (($ReportsDirectory -and -not $EvidenceDirectory) -or ($EvidenceDirectory -and -not $ReportsDirectory)) { throw 'ReportsDirectory and EvidenceDirectory must be supplied together.' }
+$probeArguments = @($probeDll, 'm2-proof', '--out', $outFull, '--host', $HostAddress, '--port', $Port, '--root', $RootCertificatePem, '--sni', $LookName, '--count', $Count)
+if ($ReportsDirectory) {
+    $probeArguments += @('--reports', [System.IO.Path]::GetFullPath($ReportsDirectory), '--evidence', [System.IO.Path]::GetFullPath($EvidenceDirectory))
+}
+& $Dotnet @probeArguments
 exit $LASTEXITCODE

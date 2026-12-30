@@ -206,6 +206,43 @@ public sealed class QuicHandshakeTests
         Assert.Contains("unsupported cipher suite", cipherError.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public void CertificateValidator_RequiresDigitalSignatureKeyUsageWhenExtensionPresent()
+    {
+        using ECDsa caKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using ECDsa leafKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var caRequest = new CertificateRequest("CN=Tsubasa QuicLook KeyUsage Test Root", caKey, HashAlgorithmName.SHA256);
+        caRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        caRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+        using X509Certificate2 ca = caRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-30), DateTimeOffset.UtcNow.AddDays(30));
+        byte[] serial = [1, 2, 3, 4, 5, 6, 7, 8];
+        X509Certificate2 CreateLeaf(bool includeKeyUsage, X509KeyUsageFlags keyUsage)
+        {
+            var leafRequest = new CertificateRequest("CN=localhost", leafKey, HashAlgorithmName.SHA256);
+            leafRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
+            if (includeKeyUsage) leafRequest.CertificateExtensions.Add(new X509KeyUsageExtension(keyUsage, true));
+            leafRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") }, false));
+            var san = new SubjectAlternativeNameBuilder();
+            san.AddDnsName("localhost");
+            leafRequest.CertificateExtensions.Add(san.Build());
+            return leafRequest.Create(ca, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(10), serial);
+        }
+        var options = new LookCertificateValidationOptions { ExpectedServerName = "localhost" };
+        options.TrustRoots.Add(ca);
+        using (X509Certificate2 enciphermentOnly = CreateLeaf(includeKeyUsage: true, X509KeyUsageFlags.KeyEncipherment))
+        {
+            var presented = new X509Certificate2Collection { enciphermentOnly };
+            LookCertificateValidationException error = Assert.Throws<LookCertificateValidationException>(() => LookCertificateValidator.ValidateServerChain(presented, options));
+            Assert.Contains("digitalSignature", error.Message, StringComparison.Ordinal);
+        }
+        using (X509Certificate2 noKeyUsageExtension = CreateLeaf(includeKeyUsage: false, X509KeyUsageFlags.KeyEncipherment))
+        {
+            var presented = new X509Certificate2Collection { noKeyUsageExtension };
+            X509Certificate2 accepted = LookCertificateValidator.ValidateServerChain(presented, options);
+            Assert.Equal(noKeyUsageExtension.Thumbprint, accepted.Thumbprint);
+        }
+    }
+
     private static byte[] BuildServerHelloForTest(ushort cipherSuite, ushort group, byte[] serverShare, byte[] random)
     {
         static byte[] U16(ushort value) { byte[] data = new byte[2]; BinaryPrimitives.WriteUInt16BigEndian(data, value); return data; }

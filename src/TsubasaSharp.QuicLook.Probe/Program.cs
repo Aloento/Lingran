@@ -210,6 +210,8 @@ static int M1Proof(string[] args, JsonSerializerOptions jsonOptions)
         passed,
         generatedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
         sourceCommit = GetSourceCommit(),
+        sourceDirty = GetSourceDirty(),
+        sourceState = GetSourceState(),
         probeBinaryName,
         probeBinarySha256,
         captureMode = "mock-udp-sink-no-server",
@@ -249,6 +251,8 @@ static int M2Handshake(string[] args, JsonSerializerOptions jsonOptions)
     string? traceOut = TryGetOption(args, "--trace-out", out string? tracePath) ? tracePath : null;
     var (probeName, probeSha) = GetProbeBinaryIdentity();
     string sourceCommit = GetSourceCommit();
+    string sourceDirty = GetSourceDirty();
+    string sourceState = GetSourceState();
     string generatedAt = DateTimeOffset.UtcNow.ToString("O");
     try
     {
@@ -264,6 +268,8 @@ static int M2Handshake(string[] args, JsonSerializerOptions jsonOptions)
             passed,
             generatedAtUtc = generatedAt,
             sourceCommit,
+            sourceDirty,
+            sourceState,
             probeBinaryName = probeName,
             probeBinarySha256 = probeSha,
             captureMode = "real-quic-handshake",
@@ -304,6 +310,8 @@ static int M2Handshake(string[] args, JsonSerializerOptions jsonOptions)
             passed = false,
             generatedAtUtc = generatedAt,
             sourceCommit,
+            sourceDirty,
+            sourceState,
             probeBinaryName = probeName,
             probeBinarySha256 = probeSha,
             captureMode = "real-quic-handshake",
@@ -431,6 +439,8 @@ static int M2Proof(string[] args, JsonSerializerOptions jsonOptions)
         passed,
         generatedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
         sourceCommit = GetSourceCommit(),
+        sourceDirty = GetSourceDirty(),
+        sourceState = GetSourceState(),
         probeBinaryName,
         probeBinarySha256,
         captureMode = "real-quic-handshake",
@@ -471,6 +481,17 @@ static string GetSourceCommit()
     if (!string.IsNullOrEmpty(metadata)) return metadata;
     string? env = Environment.GetEnvironmentVariable("TSUBASHARP_SOURCE_COMMIT")?.Trim();
     return string.IsNullOrEmpty(env) ? "unknown" : env;
+}
+
+static string GetSourceDirty() => GetAssemblyMetadata("SourceDirty", "unknown");
+
+static string GetSourceState() => GetAssemblyMetadata("SourceState", "unknown");
+
+static string GetAssemblyMetadata(string key, string fallback)
+{
+    string? value = Assembly.GetEntryAssembly()?.GetCustomAttributes<AssemblyMetadataAttribute>()
+        .FirstOrDefault(attribute => attribute.Key == key)?.Value?.Trim();
+    return string.IsNullOrEmpty(value) ? fallback : value;
 }
 
 static (string Name, string Sha256) GetProbeBinaryIdentity()

@@ -72,6 +72,14 @@ public static class LookCertificateValidator
             if (element.ChainElementStatus.Length != 0)
                 throw new LookCertificateValidationException("Server certificate chain contains an invalid element: " + string.Join(",", element.ChainElementStatus.Select(s => s.Status)));
         }
+        foreach (X509Extension extension in leaf.Extensions)
+        {
+            if (extension.Oid?.Value != "2.5.29.15") continue;
+            X509KeyUsageExtension keyUsage = extension as X509KeyUsageExtension ?? new X509KeyUsageExtension(extension, extension.Critical);
+            if ((keyUsage.KeyUsages & X509KeyUsageFlags.DigitalSignature) == 0)
+                throw new LookCertificateValidationException("Server certificate KeyUsage does not permit digitalSignature, which RFC 8446 section 4.4.2.2 requires for TLS 1.3 server authentication.");
+            break;
+        }
         return leaf;
     }
 
