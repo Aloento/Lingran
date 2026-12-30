@@ -191,13 +191,13 @@ public sealed class WindowsWinDivertEngineTests
         Directory.CreateDirectory(dir);
         try
         {
-            await Assert.ThrowsAsync<L3GatewayException>(() => L3WinDivertSupply.ValidateAsync("powershell.exe", dir, CancellationToken.None).AsTask());
-            await Assert.ThrowsAsync<L3GatewayException>(() => L3WinDivertSupply.ValidateAsync("powershell.exe", Path.Combine(dir, "missing"), CancellationToken.None).AsTask());
+            await Assert.ThrowsAsync<L3GatewayException>(() => L3WinDivertSupply.ValidateAsync(dir, CancellationToken.None).AsTask());
+            await Assert.ThrowsAsync<L3GatewayException>(() => L3WinDivertSupply.ValidateAsync(Path.Combine(dir, "missing"), CancellationToken.None).AsTask());
             await File.WriteAllBytesAsync(Path.Combine(dir, "WinDivert.dll"), new byte[] { 1, 2, 3, 4 });
-            L3GatewayException ex = await Assert.ThrowsAsync<L3GatewayException>(() => L3WinDivertSupply.ValidateAsync("powershell.exe", dir, CancellationToken.None).AsTask());
+            L3GatewayException ex = await Assert.ThrowsAsync<L3GatewayException>(() => L3WinDivertSupply.ValidateAsync(dir, CancellationToken.None).AsTask());
             Assert.Contains("WinDivert.dll SHA-256 mismatch", ex.Message, StringComparison.Ordinal);
             await File.WriteAllTextAsync(Path.Combine(dir, "WinDivert64.sys"), "tampered");
-            ex = await Assert.ThrowsAsync<L3GatewayException>(() => L3WinDivertSupply.ValidateAsync("powershell.exe", dir, CancellationToken.None).AsTask());
+            ex = await Assert.ThrowsAsync<L3GatewayException>(() => L3WinDivertSupply.ValidateAsync(dir, CancellationToken.None).AsTask());
             Assert.Contains("WinDivert.dll SHA-256 mismatch", ex.Message, StringComparison.Ordinal);
         }
         finally { Directory.Delete(dir, recursive: true); }

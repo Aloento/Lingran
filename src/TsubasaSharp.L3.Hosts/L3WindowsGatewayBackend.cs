@@ -125,7 +125,7 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
         {
             if (string.IsNullOrWhiteSpace(_options.WinDivertDllDirectory))
                 throw new L3GatewayException("WinDivertDllDirectory is required for the WinDivert gateway backend.");
-            await L3WinDivertSupply.ValidateAsync(_options.PowerShellPath, _options.WinDivertDllDirectory, cancellationToken).ConfigureAwait(false);
+            await L3WinDivertSupply.ValidateAsync(_options.WinDivertDllDirectory, cancellationToken).ConfigureAwait(false);
         }
         if (_enforceHost && _options.PowerShellPath.IndexOfAny(['\\', '/']) >= 0 && !File.Exists(_options.PowerShellPath))
             throw new L3GatewayException($"PowerShell executable was not found at '{_options.PowerShellPath}'.");
