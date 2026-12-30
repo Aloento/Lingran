@@ -535,7 +535,7 @@ public sealed class WindowsL3EndToEndTests
                 Capture = CaptureConfiguration.Split(capturePrefixes),
                 StateDirectory = stateDirClient,
                 InterfaceName = clientTunName,
-                RequestedMtu = 1400,
+                RequestedMtu = 1280,
                 WintunDllPath = wintunDll,
                 WindowsWintunMode = WintunAdapterMode.Create,
                 HandshakeTimeout = TimeSpan.FromSeconds(20),
