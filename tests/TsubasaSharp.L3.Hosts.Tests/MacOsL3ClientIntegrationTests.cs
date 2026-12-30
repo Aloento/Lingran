@@ -159,11 +159,23 @@ public sealed class MacOsL3ClientIntegrationTests : IDisposable
             .ToArray();
     }
 
-    /// <summary>Plan prefixes and defaults; used with ifconfig checks to prove exact rollback/compensation. Kernel-managed auto link-local routes on the utun are not owned and disappear when the device closes.</summary>
+    private static readonly IpPrefix IPv6LinkLocal = IpPrefix.Parse("fe80::/10");
+    private static readonly IpPrefix IPv6Multicast = IpPrefix.Parse("ff00::/8");
+
+    /// <summary>Adding an IPv6 address makes the kernel auto-create link-local and multicast routes on the utun; they are kernel state, not transaction ownership.</summary>
+    private static bool IsKernelAutoRoute(MacOsTunPlatformBackend.RouteEntry route, string iface)
+    {
+        return string.Equals(route.Interface, iface, StringComparison.Ordinal)
+            && route.Prefix.IsIPv6
+            && (IPv6LinkLocal.IsSupersetOf(route.Prefix) || IPv6Multicast.IsSupersetOf(route.Prefix));
+    }
+
+    /// <summary>Plan prefixes and defaults; used with ifconfig checks to prove exact rollback/compensation. Kernel-managed auto link-local/multicast routes on the utun are excluded and disappear when the device closes.</summary>
     private static string RelevantRouteKey(
         IReadOnlyList<MacOsTunPlatformBackend.RouteEntry> v4Routes,
         IReadOnlyList<MacOsTunPlatformBackend.RouteEntry> v6Routes,
-        PlatformTunPlan plan)
+        PlatformTunPlan plan,
+        string iface)
     {
         var prefixes = new HashSet<string>(StringComparer.Ordinal) { IpPrefix.IPv4All.ToString(), IpPrefix.IPv6All.ToString() };
         foreach (PlatformRouteRequirement requirement in plan.CaptureRoutes)
@@ -171,7 +183,7 @@ public sealed class MacOsL3ClientIntegrationTests : IDisposable
         foreach (PlatformRouteRequirement requirement in plan.BypassRoutes)
             prefixes.Add(requirement.Prefix.ToString());
         return string.Join("\n", v4Routes.Concat(v6Routes)
-            .Where(route => prefixes.Contains(route.Prefix.ToString()))
+            .Where(route => prefixes.Contains(route.Prefix.ToString()) && !IsKernelAutoRoute(route, iface))
             .Select(static route => route.Prefix + "|" + route.Gateway + "|" + route.Interface)
             .OrderBy(static key => key, StringComparer.Ordinal));
     }
@@ -186,7 +198,9 @@ public sealed class MacOsL3ClientIntegrationTests : IDisposable
         {
             IReadOnlyList<MacOsTunPlatformBackend.RouteEntry> familyRoutes = bypass.Prefix.IsIPv4 ? v4Routes : v6Routes;
             MacOsTunPlatformBackend.RouteEntry[] captured = familyRoutes
-                .Where(route => string.Equals(route.Interface, iface, StringComparison.Ordinal) && route.Prefix.Overlaps(bypass.Prefix))
+                .Where(route => string.Equals(route.Interface, iface, StringComparison.Ordinal)
+                    && route.Prefix.Overlaps(bypass.Prefix)
+                    && !IsKernelAutoRoute(route, iface))
                 .ToArray();
             Assert.True(captured.Length == 0,
                 "Bypass prefix " + bypass.Prefix + " was routed into " + iface + ": " + string.Join(", ", captured.Select(static route => route.Prefix + " via " + route.Gateway)));
@@ -211,39 +225,46 @@ public sealed class MacOsL3ClientIntegrationTests : IDisposable
         string baselineDefaultsV6 = string.Join("|", DefaultRouteKeys(baselineV6));
         PlatformTunPlan plan = Plan(iface);
         Assert.Contains(plan.BypassRoutes, requirement => requirement.Prefix == IpPrefix.Create(RelayV4, 32));
-        string baselineKey = RelevantRouteKey(baselineV4, baselineV6, plan);
+        string baselineKey = RelevantRouteKey(baselineV4, baselineV6, plan, iface);
 
         string journalDirectory = Path.Combine(stateDirectory, "journals");
         await using (IL3ClientTunPlatform platform = L3ClientTunPlatforms.Create(Request(iface, stateDirectory)))
         {
             Assert.IsType<MacOsL3ClientTunPlatform>(platform);
             await platform.ApplyAsync(LeaseFor(plan), plan);
+            string journalFile = string.Empty;
+            try
+            {
+                string appliedIfconfig = await IfconfigAsync(iface);
+                Assert.Equal(1380, ParseMtu(appliedIfconfig));
+                string[] v4Lines = appliedIfconfig.Split('\n').Where(static line => Regex.IsMatch(line, @"\binet\s+203\.0\.113\.2\b")).ToArray();
+                Assert.Single(v4Lines);
+                Assert.Contains("netmask 0xffffffff", v4Lines[0]);
+                string[] v6Lines = appliedIfconfig.Split('\n').Where(static line => Regex.IsMatch(line, @"\binet6\s+2001:db8:99::2\b")).ToArray();
+                Assert.Single(v6Lines);
+                Assert.Contains("prefixlen 128", v6Lines[0]);
 
-            string appliedIfconfig = await IfconfigAsync(iface);
-            Assert.Equal(1380, ParseMtu(appliedIfconfig));
-            string[] v4Lines = appliedIfconfig.Split('\n').Where(static line => Regex.IsMatch(line, @"\binet\s+203\.0\.113\.2\b")).ToArray();
-            Assert.Single(v4Lines);
-            Assert.Contains("netmask 0xffffffff", v4Lines[0]);
-            string[] v6Lines = appliedIfconfig.Split('\n').Where(static line => Regex.IsMatch(line, @"\binet6\s+2001:db8:99::2\b")).ToArray();
-            Assert.Single(v6Lines);
-            Assert.Contains("prefixlen 128", v6Lines[0]);
+                IReadOnlyList<MacOsTunPlatformBackend.RouteEntry> appliedV4 = await ReadRoutesAsync("inet");
+                IReadOnlyList<MacOsTunPlatformBackend.RouteEntry> appliedV6 = await ReadRoutesAsync("inet6");
+                Assert.Contains(appliedV4, route => route.Prefix == CaptureV4 && route.Interface == iface);
+                Assert.Contains(appliedV6, route => route.Prefix == CaptureV6 && route.Interface == iface);
+                Assert.Equal(iface, await RouteGetInterfaceAsync("inet", "198.18.0.5"));
+                Assert.Equal(iface, await RouteGetInterfaceAsync("inet6", "2001:db8:77::5"));
+                Assert.Contains(appliedV4, route => route.Prefix == IpPrefix.Create(RelayV4, 32) && route.Interface != iface);
+                AssertBypassesNotCaptured(appliedV4, appliedV6, plan, iface);
+                Assert.Equal(baselineDefaultsV4, string.Join("|", DefaultRouteKeys(appliedV4)));
+                Assert.Equal(baselineDefaultsV6, string.Join("|", DefaultRouteKeys(appliedV6)));
 
-            IReadOnlyList<MacOsTunPlatformBackend.RouteEntry> appliedV4 = await ReadRoutesAsync("inet");
-            IReadOnlyList<MacOsTunPlatformBackend.RouteEntry> appliedV6 = await ReadRoutesAsync("inet6");
-            Assert.Contains(appliedV4, route => route.Prefix == CaptureV4 && route.Interface == iface);
-            Assert.Contains(appliedV6, route => route.Prefix == CaptureV6 && route.Interface == iface);
-            Assert.Equal(iface, await RouteGetInterfaceAsync("inet", "198.18.0.5"));
-            Assert.Equal(iface, await RouteGetInterfaceAsync("inet6", "2001:db8:77::5"));
-            Assert.Contains(appliedV4, route => route.Prefix == IpPrefix.Create(RelayV4, 32) && route.Interface != iface);
-            AssertBypassesNotCaptured(appliedV4, appliedV6, plan, iface);
-            Assert.Equal(baselineDefaultsV4, string.Join("|", DefaultRouteKeys(appliedV4)));
-            Assert.Equal(baselineDefaultsV6, string.Join("|", DefaultRouteKeys(appliedV6)));
-
-            string[] journalFiles = Directory.GetFiles(journalDirectory, "*.json");
-            string journalFile = Assert.Single(journalFiles);
-            Assert.Contains("\"Status\":\"Applied\"", await File.ReadAllTextAsync(journalFile));
-
-            await platform.RollbackAsync();
+                string[] journalFiles = Directory.GetFiles(journalDirectory, "*.json");
+                journalFile = Assert.Single(journalFiles);
+                Assert.Contains("\"Status\":\"Applied\"", await File.ReadAllTextAsync(journalFile));
+            }
+            finally
+            {
+                // Always remove owned addresses/routes and restore the utun MTU even if a readback assertion fails,
+                // so a failing gate never leaks bypass routes into the following scenario.
+                await platform.RollbackAsync();
+            }
             string rolledIfconfig = await IfconfigAsync(iface);
             Assert.Equal(baselineMtu, ParseMtu(rolledIfconfig));
             Assert.DoesNotContain("203.0.113.2", rolledIfconfig);
@@ -257,7 +278,7 @@ public sealed class MacOsL3ClientIntegrationTests : IDisposable
             Assert.NotEqual(iface, await RouteGetInterfaceAsync("inet6", "2001:db8:77::5"));
             Assert.Equal(baselineDefaultsV4, string.Join("|", DefaultRouteKeys(rolledV4)));
             Assert.Equal(baselineDefaultsV6, string.Join("|", DefaultRouteKeys(rolledV6)));
-            Assert.Equal(baselineKey, RelevantRouteKey(rolledV4, rolledV6, plan));
+            Assert.Equal(baselineKey, RelevantRouteKey(rolledV4, rolledV6, plan, iface));
             Assert.Contains("\"Status\":\"RolledBack\"", await File.ReadAllTextAsync(journalFile));
         }
         RecordGateSuccess("production-apply-rollback", iface);
@@ -284,7 +305,7 @@ public sealed class MacOsL3ClientIntegrationTests : IDisposable
             IReadOnlyList<MacOsTunPlatformBackend.RouteEntry> baselineV6 = await ReadRoutesAsync("inet6");
             Assert.Contains(foreignV4, route => route.Prefix == CollisionPrefix && route.Interface == "lo0");
             PlatformTunPlan plan = Plan(iface, CollisionPrefix);
-            string baselineKey = RelevantRouteKey(foreignV4, baselineV6, plan);
+            string baselineKey = RelevantRouteKey(foreignV4, baselineV6, plan, iface);
             string baselineDefaultsV4 = string.Join("|", DefaultRouteKeys(foreignV4));
             string baselineDefaultsV6 = string.Join("|", DefaultRouteKeys(baselineV6));
 
@@ -301,7 +322,7 @@ public sealed class MacOsL3ClientIntegrationTests : IDisposable
                 IReadOnlyList<MacOsTunPlatformBackend.RouteEntry> afterV6 = await ReadRoutesAsync("inet6");
                 Assert.Contains(afterV4, route => route.Prefix == CollisionPrefix && route.Interface == "lo0");
                 Assert.DoesNotContain(afterV4, route => route.Prefix == CollisionPrefix && route.Interface == iface);
-                Assert.Equal(baselineKey, RelevantRouteKey(afterV4, afterV6, plan));
+                Assert.Equal(baselineKey, RelevantRouteKey(afterV4, afterV6, plan, iface));
                 Assert.Equal(baselineDefaultsV4, string.Join("|", DefaultRouteKeys(afterV4)));
                 Assert.Equal(baselineDefaultsV6, string.Join("|", DefaultRouteKeys(afterV6)));
             }
@@ -333,7 +354,7 @@ public sealed class MacOsL3ClientIntegrationTests : IDisposable
         IReadOnlyList<MacOsTunPlatformBackend.RouteEntry> baselineV4 = await ReadRoutesAsync("inet");
         IReadOnlyList<MacOsTunPlatformBackend.RouteEntry> baselineV6 = await ReadRoutesAsync("inet6");
         PlatformTunPlan plan = Plan(iface);
-        string baselineKey = RelevantRouteKey(baselineV4, baselineV6, plan);
+        string baselineKey = RelevantRouteKey(baselineV4, baselineV6, plan, iface);
         string baselineDefaultsV4 = string.Join("|", DefaultRouteKeys(baselineV4));
         string baselineDefaultsV6 = string.Join("|", DefaultRouteKeys(baselineV6));
 
@@ -356,7 +377,7 @@ public sealed class MacOsL3ClientIntegrationTests : IDisposable
         Assert.DoesNotContain(afterV6, route => route.Prefix == CaptureV6);
         Assert.NotEqual(iface, await RouteGetInterfaceAsync("inet", "198.18.0.5"));
         Assert.NotEqual(iface, await RouteGetInterfaceAsync("inet6", "2001:db8:77::5"));
-        Assert.Equal(baselineKey, RelevantRouteKey(afterV4, afterV6, plan));
+        Assert.Equal(baselineKey, RelevantRouteKey(afterV4, afterV6, plan, iface));
         Assert.Equal(baselineDefaultsV4, string.Join("|", DefaultRouteKeys(afterV4)));
         Assert.Equal(baselineDefaultsV6, string.Join("|", DefaultRouteKeys(afterV6)));
 
