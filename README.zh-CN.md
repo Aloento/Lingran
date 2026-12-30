@@ -22,17 +22,17 @@ Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 T
 | 功能 | 状态 | 说明 |
 | :--- | :--- | :--- |
 | **QUIC-STREAM/1 TCP 出口** | 已接入；默认 | QUIC v1 + TLS 1.3、ALPN `ts1-quic-stream/1`、bearer 准入、每条客户端流承载一条 TCP 流、禁用 0-RTT。CLI、ServerHost 与桌面预览均支持。 |
-| **QUIC-FEC/1 TCP 丢包恢复** | 两端显式启用；默认关闭 | 独立 ALPN `ts1-quic-fec/1`，沿用相同的 QUIC v1/TLS 1.3 bearer 准入；仅支持 TCP 流。基于 RFC 9221 DATAGRAM 的系统 Cauchy Reed-Solomon 与可靠控制流，并带接收端 credit。UDP FEC 未实现且失败关闭。见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。 |
+| **QUIC-FEC/1 TCP 丢包恢复** | 两端显式启用；默认关闭；已接入 CLI 与 ServerHost（未接入 Desktop） | 独立 ALPN `ts1-quic-fec/1`，沿用相同的 QUIC v1/TLS 1.3 bearer 准入；仅支持 TCP 流。基于 RFC 9221 DATAGRAM 的系统 Cauchy Reed-Solomon 与可靠控制流，并带接收端 credit。UDP FEC 未实现且失败关闭。见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。 |
 | **UDP DATAGRAM** | 两端显式启用 | 仅 LegacyV0。尽力而为，不保证排序、重传、去重、FEC、分片，也没有可靠回退。桌面中关闭；`http3Exit` 拒绝。Linux 高吞吐使用需要操作者设置 `net.core.rmem_max >= 32 MiB`；产品绝不修改 `net.core.*`。 |
 | **HTTP/3 cover 配置** | 两端显式启用 | `http3Exit` 共享一个公共 cover 监听器/端口：TCP 提供 HTTP/1.1+HTTP/2，UDP 提供 HTTP/3。仅 TCP 出口；无 WebTransport、0-RTT 或 HTTP/3 数据报。不声明生产/抗检测资格。 |
 | **QuicLook U2 客户端外观（M3）** | 仅客户端显式启用，依赖 `http3Exit` | `lookProfile: u2Look` 在 CLI 与桌面中选择受管的 U2 外观栈；服务端与认证不变。拒绝相互冲突的窗口/缓冲/BBR/DATAGRAM 调优；仅 CUBIC。不声明性能或最终抗检测资格。 |
 | **Windows TUN** | 显式启用的前台 CLI 切片 | 仅数值 IPv4 TCP；复用同一策略与选中出口。所有自动化测试都使用注入替身；未验证真实 Wintun 或真实路由变更。没有系统服务或崩溃自动恢复。 |
-| **平台与原生运行时** | Windows、Linux 与 macOS 源码构建/发布 | 固定 MsQuic 2.6.5 OpenSSL 产物覆盖 win-x64、win-arm64、linux-x64、linux-arm64、osx-arm64 与 osx-x64。CI 在 Windows x64、Ubuntu 24.04 x64 及 macOS 15 arm64/Intel 上运行原生门控测试；ARM64 产物只交叉构建。Windows x64 参考包仍是唯一打包切片，由 CI 的 `packaging-windows-x64` 任务构建并运行完整 smoke 测试。 |
+| **平台与原生运行时** | Windows、Linux 与 macOS 源码构建/发布 | 固定 MsQuic 2.6.5 OpenSSL 产物覆盖 win-x64、win-arm64、linux-x64、linux-arm64、osx-arm64 与 osx-x64。CI 在 Windows x64、Ubuntu 24.04 x64 及 macOS 15 arm64/Intel 上运行原生门控测试；ARM64 产物只交叉构建。工作流有 6 个任务定义，展开后共 10 个任务：仓库检查、三个 `build-test` leg、两个 `macos-native` leg、两个 ARM64 `cross-build` leg、`android-build`（移动端托管测试与 APK 检查；无设备或模拟器）与 `packaging-windows-x64`（唯一打包切片：Windows x64 参考包构建、完整 smoke、清单/旁文件校验与产物上传）。 |
 | **回环代理入口** | 已接入 | HTTP CONNECT 与 SOCKS5 CONNECT；只有协商了 DATAGRAM 才提供 SOCKS5 UDP ASSOCIATE。仅限回环；局域网共享被拒绝。 |
 | **自定义 DNS** | 按需启用的进程内路径 | UDP、TCP、DoH 与 DoT 上游。加密 DNS 需要 `--dns-trust-root`；当前主机名形式的 DoH/DoT 上游会失败关闭——请使用 IP 字面量。每个解析地址都会重新求值。不回退操作系统解析器；CLI 拒绝 Fake-IP。 |
 | **策略与规则集** | 已接入 | 有序首个匹配、池、保护底线、无直连回退。内嵌目录 `v20261227`，含 16 个规则集；订阅使用 GitHub HTTPS + 摘要（没有离线发布者签名）。更新在下次启动生效。 |
 | **平台辅助功能** | 显式启用 | 事务化系统代理命令与 Linux `network-tuning`（root + `--consent`；只改 `net.ipv4.tcp_wmem`/`tcp_rmem` 最大值，绝不碰 `net.core.*`）。尚未验证真实操作系统代理变更或实时调优。 |
-| **QUIC-L3/1 库（M1）** | 仅有库与回环会话切片；尚未接入 CLI/ServerHost/Windows TUN | `TsubasaSharp.L3` 提供 QUIC-L3/1 协议核心，`TsubasaSharp.L3.Quic` 提供基于 MsQuic 的回环客户端/服务端会话。Android 基础的 `Mobile.Core` 以适配器和基于 fd 的 TUN 设备封装会话，但尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。不交付可实际使用的 L3 OS TUN 路径、路由、网关或转发运行时。 |
+| **QUIC-L3/1 库与 Linux 网关后端（M1/M2-L）** | 库切片；已有回环会话与 Linux 网关后端；尚未接入 CLI/ServerHost/Windows TUN/Desktop | `TsubasaSharp.L3` 提供 QUIC-L3/1 协议核心，`TsubasaSharp.L3.Quic` 提供基于 MsQuic 的回环客户端/服务端会话。`TsubasaSharp.L3.Hosts` 增加库级 Linux 网关后端/宿主（M2-L：自有 TUN、nftables 策略/NAT/MSS、带日志的回滚/恢复、netlink conntrack 清理），并已在 A1 Ubuntu aarch64 宿主上记录真实 Linux netns 门禁通过；它没有 CLI 或 JSON 配置接线，也未接入 Android。Android 基础的 `Mobile.Core` 以适配器和基于 fd 的 TUN 设备封装会话，但尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。不交付生产级 L3 客户端宿主、Windows/macOS 网关后端或完整的跨平台网关/IPv6 宿主路径；Relay 未交付。 |
 | **Android 客户端基础** | 构建已验证的脚手架；Android 运行时未验证 | 源码构建的 APK/AAB 通过已记录的构建、签名、对齐、清单与托管运行时检查；共享移动核心有 64 个托管单元测试和 2 个主机侧原生门控回环测试。尚未在设备或模拟器上启动；未在 Android 上加载原生 `libmsquic.so` 或建立 VPN 会话；共享 L3 配置尚未接入，因此 VPN 启动失败关闭。没有 iOS 或 OpenWrt 应用。见 [Android 客户端基础](docs/zh-CN/android-client.md)。 |
 
 ## 快速开始
@@ -54,7 +54,7 @@ Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 T
 | [Android 客户端基础](docs/zh-CN/android-client.md) | 构建已验证的脚手架、L3 适配器、VPN 生命周期与 Android 剩余缺口 |
 | [服务端配置](docs/zh-CN/server.md) | 证书、cover 模式、监听器、允许列表、配置与令牌 |
 | [客户端配置](docs/zh-CN/client.md) | 代理、节点、池、策略、自定义 DNS、调优与命令 |
-| [协议与功能](docs/zh-CN/protocols.md) | QUIC-STREAM/1、UDP DATAGRAM、HTTP/3 cover、TUN 与平台辅助 |
+| [协议与功能](docs/zh-CN/protocols.md) | QUIC-STREAM/1 家族、QUIC-FEC/1、UDP DATAGRAM、HTTP/3 cover、TUN 与平台辅助 |
 | [QUIC-FEC/1 TCP 配置](docs/zh-CN/quic-fec.md) | 编码丢包恢复的线格式、credit、校验与限制 |
 | [安全与信任](docs/zh-CN/security.md) | 信任边界、密钥、限制与非目标 |
 | [故障排查](docs/zh-CN/troubleshooting.md) | 错误代码、证书、传输、UDP、DNS、TUN 与策略问题 |

@@ -2,19 +2,20 @@
 
 **English** | [简体中文](../zh-CN/protocols.md) · [Documentation index](index.md)
 
-Tsubasa-Sharp has two explicit QUIC-STREAM/1 profiles. They never negotiate with each other and never fall back: both client and server must use the same profile. The table gives the delivery boundary first; the sections below add the wire and policy details.
+Tsubasa-Sharp has three explicit profiles in the QUIC-STREAM/1 family: LegacyV0 (default), QUIC-FEC/1 (opt-in TCP profile), and http3Exit (opt-in HTTP/3 cover profile). They do not negotiate with each other and there is no silent fallback: client and server must use the same profile. The only fallback is the explicit client-only QUIC-FEC/1 option `fec.allowPlainFallback`, which retries plain v1 only when the server refuses the FEC ALPN before any bearer bytes are sent. The table gives the delivery boundary first; the sections below add the wire and policy details.
 
 | Capability | Status | Default? | Key condition |
 | :--- | :--- | :--- | :--- |
 | **QUIC-STREAM/1 TCP exit** | Wired in CLI and ServerHost | Yes | TLS 1.3, bearer token, numeric server allowlist |
 | **UDP DATAGRAM exit** | Wired in CLI and ServerHost | No | LegacyV0 only; both sides opt in; names, limits and loss behaviour below |
+| **QUIC-FEC/1 TCP profile** | Wired in CLI and ServerHost (not wired into Desktop) | No | Opt-in on both ends; ALPN `ts1-quic-fec/1`; TCP exits only; client `enableDatagrams: true`; UDP CDF fails closed |
 | **HTTP/3 cover profile** | Wired in CLI, ServerHost, and Desktop | No | Both sides set `http3Exit`; client-only `lookProfile: u2Look` optional; TCP exits only |
 | **Windows TUN** | Wired as an explicit foreground CLI slice | No | Numeric IPv4 TCP only; injected-double tests, no live Wintun validation |
 | **Desktop shell** | Developer preview, unpackaged | n/a | LegacyV0 TCP default; explicit `http3Exit` (`lookProfile: u2Look` optional) |
 
 ## QUIC-STREAM/1 (LegacyV0 default)
 
-The default profile runs QUIC v1 over TLS 1.3 with ALPN `ts1-quic-stream/1` on native MsQuic. The client opens one QUIC connection to the server. Stream 0 carries bearer admission; after admission, each client-initiated bidirectional stream carries one TCP exit flow. There are no server-initiated streams, no direct fallback, and no fallback carrier.
+The default profile runs QUIC v1 over TLS 1.3 with ALPN `ts1-quic-stream/1` on native MsQuic. The client opens one QUIC connection to the server. Stream 0 carries bearer admission; after admission, each client-initiated bidirectional stream carries one TCP exit flow. There are no server-initiated streams and no fallback from LegacyV0 itself; the separate opt-in QUIC-FEC/1 profile has only the explicit pre-bearer ALPN retry described below.
 
 | Aspect | Behaviour |
 | :--- | :--- |
@@ -28,9 +29,15 @@ The default profile runs QUIC v1 over TLS 1.3 with ALPN `ts1-quic-stream/1` on n
 
 Plain `run` always composes this QUIC-STREAM/1 path with the configured profile. There is no protocol selector and no legacy TS1/HTTP-lane fallback.
 
+## QUIC-FEC/1 TCP profile (opt-in)
+
+QUIC-FEC/1 is a separate ALPN (`ts1-quic-fec/1`) and profile inside the QUIC-STREAM/1 family. It is off by default and must be enabled on both ends: client `quicStream.fec.enabled: true` plus `quicStream.enableDatagrams: true`, and server `quicStream.fec.enabled: true`. An FEC-enabled server enables DATAGRAM for its listener itself; the server schema has no `enableDatagrams` field. `tcpFec` must stay `true` and `udpFec` must stay `false`: UDP CDF is not implemented and fails closed. The profile carries TCP exits only.
+
+Each accepted TCP flow keeps a reliable QUIC control stream for admission and feedback while payload and repair symbols travel in RFC 9221 DATAGRAM frames. The codec is a systematic Cauchy Reed-Solomon code over GF(2^8); receive windows and per-connection credit are bounded so loss can pause a flow without corrupting bytes. The `quicStream.fec` section accepts the tuning fields listed in [QUIC-FEC/1](quic-fec.md). An optional client-only `allowPlainFallback` retries plain v1 only when the server refuses the FEC ALPN before any bearer bytes are sent; it is not a silent downgrade. No throughput or anti-detection superiority claim is made.
+
 ## UDP DATAGRAM opt-in
 
-UDP is a best-effort extension of **LegacyV0 only**. It is off unless both sides opt in: the client sets `quicStream.enableDatagrams: true` and the server configures `quicStream.udpExit.allow`. The server UDP allowlist is independent of the TCP `allow` list. If negotiation does not happen, SOCKS5 UDP ASSOCIATE is unavailable and the client fails closed for UDP; TCP remains available.
+UDP is a best-effort extension of **LegacyV0 only**. It is off unless both sides opt in: the client sets `quicStream.enableDatagrams: true` and the server configures `quicStream.udpExit.allow`. The server UDP allowlist is independent of the TCP `allow` list. If negotiation does not happen, SOCKS5 UDP ASSOCIATE is unavailable and the client fails closed for UDP; TCP remains available. QUIC-FEC/1 does not add FEC to this UDP path or enable UDP exits.
 
 A UDP association uses a reliable `0x02`-tagged bidirectional control stream carrying `UdpExitProtocol` open (10 bytes IPv4 / 22 bytes IPv6) and a 3-byte status reply. Data travels as sibling RFC 9221 DATAGRAM frames on the same QUIC connection with a 6-byte header: big-endian `u32 flow_id | u8 version=1 | u8 kind=0x02 | UDP payload`. Datagrams that are malformed, unknown, closed, or not yet established are dropped. FIN or RESET on the control stream ends the association.
 
@@ -107,11 +114,11 @@ Windows TUN is an explicit foreground mode of `run`, not a default client featur
 
 ## Desktop preview
 
-`TsubasaSharp.Desktop` is an unpackaged Avalonia developer preview that shares `Desktop.Runtime`. It defaults to `legacyV0` with TCP exits only and DATAGRAM disabled; it also supports the explicit opt-in `quicStream.profile: http3Exit` (optionally client-only `lookProfile: u2Look`), still with TCP exits only and DATAGRAM disabled. It does not provide TUN, system-proxy control, Fake-IP, LAN sharing, or persistence. Start it from source with `dotnet run --project src/TsubasaSharp.Desktop`.
+`TsubasaSharp.Desktop` is an unpackaged Avalonia developer preview that shares `Desktop.Runtime`. It defaults to `legacyV0` with TCP exits only and DATAGRAM disabled; it also supports the explicit opt-in `quicStream.profile: http3Exit` (optionally client-only `lookProfile: u2Look`), still with TCP exits only and DATAGRAM disabled. QUIC-FEC/1 is not wired into Desktop. It does not provide TUN, system-proxy control, Fake-IP, LAN sharing, or persistence. Start it from source with `dotnet run --project src/TsubasaSharp.Desktop`.
 
 ## Not included
 
-QUIC-L3/1 is not a user-facing protocol in this release. Its M1 protocol core and loopback session libraries (`TsubasaSharp.L3`, `TsubasaSharp.L3.Quic`) are in the source tree, but CLI, ServerHost, and Windows TUN do not wire them. The Android client foundation adds a session adapter and fd-backed POSIX TUN device in `Mobile.Core`, but is not runtime-verified on Android and its VPN Start fails closed. No live L3 OS TUN path, routing, gateway, or forwarding runtime is delivered. Gateway, KernelGateway, Firewall, and Relay projects and tests were removed.
+QUIC-L3/1 is not a user-facing protocol in this release. Its M1 protocol core and loopback session libraries (`TsubasaSharp.L3`, `TsubasaSharp.L3.Quic`) are in the source tree, but CLI, ServerHost, Desktop, and Windows TUN do not wire them. `TsubasaSharp.L3.Hosts` adds the library-level Linux gateway host/backend (M2-L: owned TUN, nftables policy/NAT, journaling, netlink conntrack cleanup) with a recorded real Linux netns gate; it has no CLI or JSON config wiring and is not wired into Android. The Android client foundation adds a session adapter and fd-backed POSIX TUN device in `Mobile.Core`, but is not runtime-verified on Android and its VPN Start fails closed. Windows/macOS gateway backends, a production L3 client host, and a complete cross-platform gateway/IPv6 host path are not delivered; Relay is not delivered. Gateway, KernelGateway, Firewall, and Relay projects and tests were removed (the Linux gateway backend lives in `L3.Hosts`).
 
 ## Platform helpers (explicit opt-in)
 

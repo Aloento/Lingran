@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/modules.md) · [Documentation index](index.md)
 
-This page maps the main projects by role. Project-level READMEs are the engineering notes; the curated user guides explain how to run the system. A project existing in `src/` does not mean a host wires it — check [Status and limits](status.md). Other supporting projects under `src/` without a dedicated README contain helpers, models, or research tools. The legacy TS1/HTTP-lane stack and the unwired Firewall, Gateway, KernelGateway, and Relay projects and tests were removed in v1.
+This page maps the main projects by role. Project-level READMEs are the engineering notes; the curated user guides explain how to run the system. A project existing in `src/` does not mean a host wires it — check [Status and limits](status.md). Other supporting projects under `src/` without a dedicated README contain helpers, models, or research tools. The legacy TS1/HTTP-lane stack and the unwired Firewall, Gateway, KernelGateway, and Relay projects and tests were removed in v1; the library-level Linux gateway backend now lives in `TsubasaSharp.L3.Hosts` (M2-L, not wired into CLI or ServerHost).
 
 ## Hosts and user-facing projects
 
@@ -28,15 +28,17 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 
 | Project | Role | README |
 | :--- | :--- | :--- |
-| **TsubasaSharp.QuicStreams** | LegacyV0 and http3Exit profiles, QUIC-STREAM/1 client/server, optional UDP DATAGRAM | [README](../../src/TsubasaSharp.QuicStreams/README.md) |
+| **TsubasaSharp.QuicStreams** | LegacyV0, opt-in QUIC-FEC/1, and http3Exit profiles, QUIC-STREAM/1 client/server, optional UDP DATAGRAM; FEC flow adapters and CLI/ServerHost overrides (not Desktop) | [README](../../src/TsubasaSharp.QuicStreams/README.md) |
+| **TsubasaSharp.QuicFec** | GF(2^8) systematic Cauchy Reed-Solomon codec, coded DATAGRAM sender/receiver, FEC control frames, loss estimator, and receive credit used by the QUIC-FEC/1 flow adapters; wired into CLI and ServerHost, not Desktop. `TsubasaSharp.QuicFec.Bench` is a development benchmark helper only; no performance claim. | — |
 | **TsubasaSharp.MsQuic / TsubasaSharp.MsQuic.Hosting** | Native runtime loading, certificate validation, host helpers, bearer admission protocol | [MsQuic](../../src/TsubasaSharp.MsQuic/README.md) · [MsQuic.Hosting](../../src/TsubasaSharp.MsQuic.Hosting/README.md) |
 | **TsubasaSharp.QuicLook** | Managed client-only U2 look stack for explicit `http3Exit` + `lookProfile: u2Look`; no silent fallback; CUBIC only | — |
 | **TsubasaSharp.QuicLook.Probe** | Development command-line probe and capture/verification helpers for QuicLook look/transport slices; not a user-facing host | — |
 | **TsubasaSharp.Cover** | HTTPS cover site (welcome, static, mirror), certificate loading/validation | [README](../../src/TsubasaSharp.Cover/README.md) |
 | **TsubasaSharp.Auth** | Bearer token lifecycle and digest-only storage | [README](../../src/TsubasaSharp.Auth/README.md) |
 | **TsubasaSharp.Exit** | Numeric TCP/UDP exit codecs, authorizer/connector contracts, socket connectors | [README](../../src/TsubasaSharp.Exit/README.md) |
-| **TsubasaSharp.L3** | QUIC-L3/1 protocol core: control/data codecs, IPv4/IPv6 validation, leases, reassembly, credit limits, and a memory-TUN test seam; wrapped by `Mobile.Core` for the Android foundation, not wired into CLI, ServerHost, or Windows TUN | [README](../../src/TsubasaSharp.L3/README.md) |
-| **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 M1 loopback client/server sessions; depends on `L3`, `Auth`, `MsQuic`, `MsQuic.Hosting`, and `Meziantou.Framework.MsQuic`; wrapped by `Mobile.Core`'s `L3QuicTunClient` (not runtime-verified on Android); not wired into CLI, ServerHost, or Windows TUN | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
+| **TsubasaSharp.L3** | QUIC-L3/1 protocol core: control/data codecs, IPv4/IPv6 validation, leases, reassembly, credit limits, and a memory-TUN test seam; wrapped by `Mobile.Core` for the Android foundation, not wired into CLI, ServerHost, Desktop, or Windows TUN | [README](../../src/TsubasaSharp.L3/README.md) |
+| **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 M1 loopback client/server sessions; depends on `L3`, `Auth`, `MsQuic`, `MsQuic.Hosting`, and `Meziantou.Framework.MsQuic`; wrapped by `Mobile.Core`'s `L3QuicTunClient` (not runtime-verified on Android); not wired into CLI, ServerHost, Desktop, or Windows TUN | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
+| **TsubasaSharp.L3.Hosts** | Library-level Linux gateway host/backend (M2-L): owned TUN, nftables policy/NAT/MSS, policy routing, journaled rollback/recovery, netlink conntrack cleanup, and server lease-cleanup seam; recorded real Linux netns gate (A1 Ubuntu aarch64). Library-only: no CLI/JSON config wiring, no production L3 client host, and Windows/macOS gateway backends are not implemented. | [README](../../src/TsubasaSharp.L3.Hosts/README.md) |
 
 ## Mobile client foundation
 
@@ -71,7 +73,7 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 
 | Path | Purpose |
 | :--- | :--- |
-| `TsubasaSharp.slnx` | Desktop solution of 90 projects (48 source, 42 test) |
+| `TsubasaSharp.slnx` | Desktop solution of 95 projects (51 source, 44 test) |
 | `TsubasaSharp.Mobile.slnx` | Mobile solution of 3 projects (2 source, 1 test): `Mobile.Core`, `Mobile.Android`, `Mobile.Core.Tests`; the app project needs the Android workload |
 | `TsubasaSharp.Core.slnf` | Core source/test filter kept in sync with the tree check |
 | `packaging/windows-x64/` | Self-contained Windows x64 reference bundle builder and smoke test; [README](../../packaging/windows-x64/README.md) |

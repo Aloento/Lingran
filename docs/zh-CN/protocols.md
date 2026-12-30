@@ -2,19 +2,20 @@
 
 [English](../en/protocols.md) | **简体中文** · [文档索引](index.md)
 
-Tsubasa-Sharp 有两种显式的 QUIC-STREAM/1 配置。它们之间从不协商、也从不回退：客户端与服务端必须使用相同配置。下表先给出交付边界，后续小节补充线路与策略细节。
+Tsubasa-Sharp 在 QUIC-STREAM/1 家族中有三种显式配置：LegacyV0（默认）、QUIC-FEC/1（显式启用的仅 TCP 配置）与 http3Exit（显式启用的 HTTP/3 cover 配置）。它们之间从不协商、也不静默回退：客户端与服务端必须使用相同配置。唯一的回退是显式仅客户端 QUIC-FEC/1 选项 `fec.allowPlainFallback`，只在发送任何 bearer 字节前因服务端拒绝 FEC ALPN 时重试普通 v1。下表先给出交付边界，后续小节补充线路与策略细节。
 
 | 能力 | 状态 | 默认启用？ | 关键条件 |
 | :--- | :--- | :--- | :--- |
 | **QUIC-STREAM/1 TCP 出口** | 已接入 CLI 与 ServerHost | 是 | TLS 1.3、bearer 令牌、服务端数值允许列表 |
 | **UDP DATAGRAM 出口** | 已接入 CLI 与 ServerHost | 否 | 仅 LegacyV0；双方显式启用；名称、上限与丢包行为见下文 |
+| **QUIC-FEC/1 TCP 配置** | 已接入 CLI 与 ServerHost（未接入 Desktop） | 否 | 两端显式启用；ALPN `ts1-quic-fec/1`；仅 TCP 出口；客户端 `enableDatagrams: true`；UDP CDF 失败关闭 |
 | **HTTP/3 cover 配置** | 已接入 CLI、ServerHost 与 Desktop | 否 | 双方设置 `http3Exit`；客户端可选 `lookProfile: u2Look`；仅 TCP 出口 |
 | **Windows TUN** | 已作为显式前台 CLI 切片接入 | 否 | 仅数值 IPv4 TCP；仅注入替身测试，未验证真实 Wintun |
 | **桌面壳** | 开发者预览，未打包 | 不适用 | 默认 LegacyV0 TCP；可显式启用 `http3Exit`（可选 `lookProfile: u2Look`） |
 
 ## QUIC-STREAM/1（LegacyV0 默认）
 
-默认配置在原生 MsQuic 上运行 QUIC v1 + TLS 1.3，ALPN 为 `ts1-quic-stream/1`。客户端与服务器建立一条 QUIC 连接。0 号流进行 bearer 准入；准入后，每条客户端发起的双向流承载一条 TCP 出口流。没有服务器发起的流，没有直连回退，也没有备用承载方式。
+默认配置在原生 MsQuic 上运行 QUIC v1 + TLS 1.3，ALPN 为 `ts1-quic-stream/1`。客户端与服务器建立一条 QUIC 连接。0 号流进行 bearer 准入；准入后，每条客户端发起的双向流承载一条 TCP 出口流。没有服务器发起的流，也没有 LegacyV0 自身的回退或备用承载方式；单独的显式启用 QUIC-FEC/1 配置只有下文所述发送 bearer 前的显式 ALPN 重试。
 
 | 方面 | 行为 |
 | :--- | :--- |
@@ -28,9 +29,15 @@ Tsubasa-Sharp 有两种显式的 QUIC-STREAM/1 配置。它们之间从不协商
 
 普通 `run` 始终按配置组合这条 QUIC-STREAM/1 路径。没有协议选择器，也没有旧 TS1/HTTP 通道回退。
 
+## QUIC-FEC/1 TCP 配置（显式启用）
+
+QUIC-FEC/1 是 QUIC-STREAM/1 家族内使用独立 ALPN（`ts1-quic-fec/1`）的单独配置。它默认关闭，必须两端都启用：客户端设置 `quicStream.fec.enabled: true` 并同时设置 `quicStream.enableDatagrams: true`，服务端设置 `quicStream.fec.enabled: true`。启用 FEC 的服务端会自行对该监听器开启 DATAGRAM；服务端 schema 没有 `enableDatagrams` 字段。`tcpFec` 必须保持 `true`，`udpFec` 必须保持 `false`：UDP CDF 未实现并失败关闭。该配置只承载 TCP 出口。
+
+每条被接受的 TCP 流保留一条可靠 QUIC 控制流用于准入与反馈，载荷和修复符号在 RFC 9221 DATAGRAM 帧中传输。编解码是 GF(2^8) 上的系统 Cauchy Reed-Solomon 码；接收窗口与每连接信用都有界，因此丢包可以让流等待而不会破坏字节。`quicStream.fec` 接受 [QUIC-FEC/1](quic-fec.md) 列出的调优字段。可选的仅客户端 `allowPlainFallback` 只在发送任何 bearer 字节前因服务端拒绝 FEC ALPN 时重试普通 v1；它不是静默降级。不声明吞吐或抗检测优势。
+
 ## UDP DATAGRAM 显式启用
 
-UDP 是**仅限 LegacyV0** 的尽力而为扩展。双方都显式启用前它保持关闭：客户端设置 `quicStream.enableDatagrams: true`，服务端配置 `quicStream.udpExit.allow`。服务端 UDP 允许列表独立于 TCP 的 `allow` 列表。如果未协商成功，SOCKS5 UDP ASSOCIATE 不可用，客户端对 UDP 失败关闭；TCP 仍然可用。
+UDP 是**仅限 LegacyV0** 的尽力而为扩展。双方都显式启用前它保持关闭：客户端设置 `quicStream.enableDatagrams: true`，服务端配置 `quicStream.udpExit.allow`。服务端 UDP 允许列表独立于 TCP 的 `allow` 列表。如果未协商成功，SOCKS5 UDP ASSOCIATE 不可用，客户端对 UDP 失败关闭；TCP 仍然可用。QUIC-FEC/1 不会为这条 UDP 路径增加 FEC，也不会启用 UDP 出口。
 
 UDP 关联使用一条可靠的、带 `0x02` 标签的双向控制流，承载 `UdpExitProtocol` 打开头（IPv4 10 字节 / IPv6 22 字节）和 3 字节状态回复。数据在同一 QUIC 连接上以同级 RFC 9221 DATAGRAM 帧传输，带 6 字节头：大端 `u32 flow_id | u8 version=1 | u8 kind=0x02 | UDP payload`。格式错误、未知、已关闭或尚未建立的流所对应的数据报会被丢弃。控制流上的 FIN 或 RESET 结束关联。
 
@@ -107,11 +114,11 @@ Windows TUN 是 `run` 的显式前台模式，不是默认客户端功能。它�
 
 ## 桌面预览
 
-`TsubasaSharp.Desktop` 是未打包的 Avalonia 开发者预览，共享 `Desktop.Runtime`。它默认使用 `legacyV0`，仅支持 TCP 出口且 DATAGRAM 关闭；也可显式选择 `quicStream.profile: http3Exit`（可选客户端专用的 `lookProfile: u2Look`），仍仅支持 TCP 出口且 DATAGRAM 关闭。它不提供 TUN、系统代理控制、Fake-IP、局域网共享或持久化。从源码启动：`dotnet run --project src/TsubasaSharp.Desktop`。
+`TsubasaSharp.Desktop` 是未打包的 Avalonia 开发者预览，共享 `Desktop.Runtime`。它默认使用 `legacyV0`，仅支持 TCP 出口且 DATAGRAM 关闭；也可显式选择 `quicStream.profile: http3Exit`（可选客户端专用的 `lookProfile: u2Look`），仍仅支持 TCP 出口且 DATAGRAM 关闭。QUIC-FEC/1 未接入 Desktop。它不提供 TUN、系统代理控制、Fake-IP、局域网共享或持久化。从源码启动：`dotnet run --project src/TsubasaSharp.Desktop`。
 
 ## 不包含的内容
 
-QUIC-L3/1 在本版本中不是面向用户的协议。其 M1 协议核心与回环会话库（`TsubasaSharp.L3`、`TsubasaSharp.L3.Quic`）存在于源码树中，但 CLI、ServerHost 与 Windows TUN 均未接入它们。Android 客户端基础在 `Mobile.Core` 中新增会话适配器与基于 fd 的 POSIX TUN 设备，但尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。不交付可实际使用的 L3 OS TUN 路径、路由、网关或转发运行时。Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除。
+QUIC-L3/1 在本版本中不是面向用户的协议。其 M1 协议核心与回环会话库（`TsubasaSharp.L3`、`TsubasaSharp.L3.Quic`）存在于源码树中，但 CLI、ServerHost、Desktop 与 Windows TUN 均未接入它们。`TsubasaSharp.L3.Hosts` 增加库级 Linux 网关宿主/后端（M2-L：自有 TUN、nftables 策略/NAT、日志、netlink conntrack 清理），并有已记录的真实 Linux netns 门禁；它没有 CLI 或 JSON 配置接线，也未接入 Android。Android 客户端基础在 `Mobile.Core` 中新增会话适配器与基于 fd 的 POSIX TUN 设备，但尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。不交付 Windows/macOS 网关后端、生产级 L3 客户端宿主或完整的跨平台网关/IPv6 宿主路径；Relay 未交付。Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除（Linux 网关后端位于 `L3.Hosts`）。
 
 ## 平台辅助功能（显式启用）
 

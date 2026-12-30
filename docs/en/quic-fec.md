@@ -1,6 +1,6 @@
 # QUIC-FEC/1 profile (`ts1-quic-fec/1`)
 
-**Status: experimental, default-off TCP profile.** The TCP coded datagram reliable layer (CDRL) is implemented in `TsubasaSharp.QuicFec` and wired into `TsubasaSharp.QuicStreams`, ServerHost and the CLI behind explicit configuration. UDP CDF is **not implemented**: the profile is TCP-only and UDP associations fail closed. This document records the wire contract implemented in the current tree; it makes no throughput claim and has no sealed A1 benchmark yet.
+**Status: experimental, default-off TCP profile.** The TCP coded datagram reliable layer (CDRL) is implemented in `TsubasaSharp.QuicFec` and wired into `TsubasaSharp.QuicStreams`, ServerHost and the CLI behind explicit configuration (CLI and ServerHost only; not wired into Desktop). UDP CDF is **not implemented**: the profile is TCP-only and UDP associations fail closed. This document records the wire contract implemented in the current tree; it makes no throughput claim and has no sealed A1 benchmark yet.
 
 ## 1. Scope and invariants
 
@@ -124,6 +124,25 @@ The control reader handles partial and concatenated frames. Unknown types, reser
 
 The profile is **off by default** (`quicStream.fec.enabled=false`; programmatic `QuicFecOptions.Enabled=false`). When disabled, the listener does not offer the new ALPN and client behaviour is unchanged. Enabled clients require `quicStream.enableDatagrams=true` at config load and runtime; enabled servers require `fec.enabled=true` with `enableDatagrams` effectively on. `fec.tcpFec` defaults true and `fec.udpFec` defaults false: `fec.udpFec=true` (or `--quic-fec-udp`) and `fec.tcpFec=false` (or `--no-quic-fec-tcp`) are recognized and rejected at validation (`NotSupportedException`; CLI `cli.quic_fec_config_invalid`, ServerHost `host.quic_stream_options_invalid`) because only the TCP CDRL path is implemented and UDP CDF is unavailable.
 
+Minimal enablement fragments (add them to an existing valid client or server document; all required fields still apply):
+
+Client:
+
+```json
+"quicStream": {
+  "enableDatagrams": true,
+  "fec": { "enabled": true }
+}
+```
+
+Server (inside the existing `quicStream` object):
+
+```json
+"fec": { "enabled": true }
+```
+
+The server schema has no `enableDatagrams` field: an FEC-enabled server enables DATAGRAM for its listener itself. `fec.allowPlainFallback` is client-only. Desktop does not wire QUIC-FEC/1.
+
 | Config key (`quicStream.fec.*`) | CLI | Default | Range / notes |
 |---|---|---|---|
 | `enabled` | `--quic-fec` / `--no-quic-fec` | false | Explicit opt-in; no in-band upgrade. |
@@ -154,5 +173,5 @@ The profile is **off by default** (`quicStream.fec.enabled=false`; programmatic 
 
 ## 10. Evidence and open work
 
-- Current verification (worktree branch `v1/agent/thin-fec`, no sealed A1 benchmark): pure kernel tests cover GF/Cauchy codecs, wire codecs, hello negotiation, redundancy tables, CDRL/HARQ loopback and adversarial receiver cases; real MsQuic FEC loopback tests cover clean echo, empty half-close, slow-consumer backpressure, asymmetric capability minima, 3 MiB multi-window echo, shared connection credit, directional loss recovery, raw wrong-bearer ordering, capability mismatch, UDP fail-closed, peer ABORT/malformed control failure, early DATAGRAM-negotiation refusal and FIN retry after a cancelled completion. Native tests require an app-local MsQuic 2.6.5 runtime.
+- Current verification at reviewed tip `7a688e67` (round 6 PASS, before the merge into main `e4ee22e6`; no sealed A1 benchmark): targeted build 0 warnings/0 errors; `QuicStreams.Tests` 98/98 passed in 3/3 runs; `QuicFec.Tests` 67/67; `QuicFecControlQueueTests` 4/4; `Config.Tests` 314/314; `QuicLook.Tests` 58/58. The review noted a rare load-sensitive failure in a filtered 10-run slow-consumer stress batch as a residual test-stability follow-up. Pure kernel tests cover GF/Cauchy codecs, wire codecs, hello negotiation, redundancy tables, CDRL/HARQ loopback and adversarial receiver cases; real MsQuic FEC loopback tests cover clean echo, empty half-close, slow-consumer backpressure, asymmetric capability minima, 3 MiB multi-window echo, shared connection credit, directional loss recovery, raw wrong-bearer ordering, capability mismatch, UDP fail-closed, peer ABORT/malformed control failure, early DATAGRAM-negotiation refusal and FIN retry after a cancelled completion. Native tests require an app-local MsQuic 2.6.5 runtime. This evidence is pre-merge and is not a full merged-tree run. After the platform merge, main `fb2a1bd` CI run `52694720319` passed 9 of 10 jobs, but the macOS native `osx-x64` leg failed 2 of 98 `QuicStreams.Tests` (`Fec_recovers_bulk_echo_under_real_directional_packet_loss` and `Fec_bulk_echo_larger_than_flow_window_waits_for_reports_and_preserves_bytes`); that FEC reliability issue is under active follow-up and is tracked in [Status and limits](status.md).
 - Not yet done / limits: UDP CDF (deliberately unimplemented and fail-closed), ARM64 SIMD acceleration (scalar fallback), cross-platform matrix run, M1 loss/throughput proof (including BBR/CUBIC interaction) and A1 fairness comparison against upstream Tsubasa/VLESS/Hysteria2. No performance claim should be inferred from loopback tests.
