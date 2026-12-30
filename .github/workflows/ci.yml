@@ -691,20 +691,31 @@ jobs:
           echo "appex architecture: $(lipo -archs "$exe")"
           lipo -archs "$exe" | grep -Fx "arm64"
           if otool -L "$exe" | grep -q "libmsquic"; then echo "unexpected dynamic MsQuic dependency in appex" >&2; exit 1; fi
+          # Only MsQuicOpenVersion is P/Invoked directly; MsQuic resolves the rest of its API through
+          # that table, so MsQuicClose and SSL_CTX_new are internal (local) symbols in a Release appex.
           nm -gU "$exe" > tmp/appex-exported-symbols.txt
-          echo "appex exported symbol lines: $(wc -l < tmp/appex-exported-symbols.txt)"
-          for sym in _MsQuicOpenVersion _MsQuicClose _SSL_CTX_new; do
-            if ! grep -q " ${sym}$" tmp/appex-exported-symbols.txt; then
-              echo "missing expected symbol ${sym} in nm -gU output; related lines:" >&2
-              grep -E "MsQuic|SSL_CTX_new|SSL_CTX_free" tmp/appex-exported-symbols.txt | head -40 >&2 || true
-              echo "all nm symbols matching:" >&2
-              nm "$exe" 2>&1 | grep -E "MsQuic|SSL_CTX_new|SSL_CTX_free" | head -40 >&2 || true
-              echo "dyld_info export trie matching:" >&2
-              xcrun dyld_info -exports "$exe" 2>&1 | grep -E "MsQuic|SSL_CTX_new|SSL_CTX_free" | head -40 >&2 || true
+          nm "$exe" > tmp/appex-all-symbols.txt
+          echo "appex exported symbol lines: $(wc -l < tmp/appex-exported-symbols.txt); total symbol lines: $(wc -l < tmp/appex-all-symbols.txt)"
+          if ! grep -q " T _MsQuicOpenVersion$" tmp/appex-exported-symbols.txt; then
+            echo "missing exported _MsQuicOpenVersion in appex" >&2
+            grep -E "MsQuic|SSL_CTX_new|SSL_CTX_free" tmp/appex-exported-symbols.txt | head -40 >&2 || true
+            exit 1
+          fi
+          for sym in _MsQuicClose _SSL_CTX_new; do
+            if ! grep -q " ${sym}$" tmp/appex-all-symbols.txt; then
+              echo "missing expected static symbol ${sym} in appex symbol table" >&2
+              grep -E "MsQuic|SSL_CTX_new|SSL_CTX_free" tmp/appex-all-symbols.txt | head -40 >&2 || true
               exit 1
             fi
           done
-          echo "Simulator bundle built; packet-tunnel extension embedded with packet-tunnel provider point and principal class; static MsQuic/OpenSSL symbols linked into the appex executable (no dynamic libmsquic dependency). Not installed, launched, provisioned, or device-tested."
+          app_exe="$app/TsubasaSharp.Mobile.iOS"
+          test -f "$app_exe"
+          nm -gU "$app_exe" > tmp/app-exported-symbols.txt
+          if ! grep -q " T _MsQuicOpenVersion$" tmp/app-exported-symbols.txt; then
+            echo "missing exported _MsQuicOpenVersion in host app executable" >&2
+            exit 1
+          fi
+          echo "Simulator bundle built; packet-tunnel extension embedded with packet-tunnel provider point and principal class; static MsQuic/OpenSSL symbols linked into the appex executable (exported MsQuicOpenVersion; internal MsQuicClose and SSL_CTX_new; host app also exports MsQuicOpenVersion; no dynamic libmsquic dependency). Not installed, launched, provisioned, or device-tested."
 
   packaging-windows-x64:
     name: Windows x64 reference package
