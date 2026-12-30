@@ -17,7 +17,7 @@ const argv = process.argv.slice(2);
 function opt(name, fallback) { const i = argv.indexOf('--' + name); return i >= 0 ? argv[i + 1] : fallback; }
 function flag(name) { return argv.includes('--' + name); }
 const outDir = opt('out'); const cliExe = opt('cli-exe'); const serverExe = opt('server-exe'); const refsiteExe = opt('refsite-exe');
-const upstreamClientExe = opt('upstream-client-exe'); const upstreamServerExe = opt('upstream-server-exe'); const skipCandidates = opt('skip-candidates', 'false') === 'true';
+const upstreamClientExe = opt('upstream-client-exe'); const upstreamServerExe = opt('upstream-server-exe'); const skipCandidates = flag('skip-candidates') || opt('skip-candidates', 'false') === 'true';
 const probeDll = opt('probe-dll'); const dotnet = opt('dotnet', 'dotnet');
 const handshakeRuns = Number(opt('handshake-runs', '15')); const bulkSeconds = Number(opt('bulk-seconds', '30'));
 const idleSeconds = Number(opt('idle-seconds', '30')); const flowCount = Number(opt('flows', '8')); const flowBytes = Number(opt('flow-bytes', String(1024 * 1024)));
@@ -45,7 +45,7 @@ function start(name, exe, args, envExtra) {
   const rec = { name, p, pid: p.pid, outFd, errFd, outPath, errPath, out: () => readSafe(outPath), err: () => readSafe(errPath), get exitInfo() { return exitInfo; } };
   procs.push(rec); return rec;
 }
-async function stop(rec) { if (!rec || !rec.p) return; try { rec.p.kill(); } catch {} await Promise.race([once(rec.p, 'exit'), sleep(2500)]); try { fs.closeSync(rec.outFd); } catch {} try { fs.closeSync(rec.errFd); } catch {} }
+async function stop(rec) { if (!rec || !rec.p) return; if (!rec.exitInfo) { try { rec.p.kill(); } catch {} if (!rec.exitInfo) await Promise.race([once(rec.p, 'exit'), sleep(2500)]); } try { fs.closeSync(rec.outFd); } catch {} try { fs.closeSync(rec.errFd); } catch {} }
 async function waitFor(fn, ms, step = 10) { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { const v = await fn(); if (v) return v; } catch {} await sleep(step); } return null; }
 const freeTcp = () => new Promise((res, rej) => { const s = net.createServer(); s.once('error', rej); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
 const freeUdp = () => new Promise((res, rej) => { const s = dgram.createSocket('udp4'); s.once('error', rej); s.bind(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
