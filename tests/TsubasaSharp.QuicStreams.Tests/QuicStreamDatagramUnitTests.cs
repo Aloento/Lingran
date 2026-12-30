@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using TsubasaSharp.Auth;
+using TsubasaSharp.Config;
 using TsubasaSharp.Entry;
 using TsubasaSharp.Exit;
 using TsubasaSharp.MsQuic;
@@ -156,6 +157,8 @@ public sealed class QuicStreamDatagramUnitTests
             UdpConnector = new TestUdpExitConnector(),
         };
         server.Validate();
+        Assert.Throws<ArgumentException>(() => (server with { Profile = QuicStreamProfile.Http3Exit }).Validate());
+        (server with { Profile = QuicStreamProfile.Http3Exit, EnableDatagrams = false }).Validate();
         Assert.True(server.EnableDatagrams);
         Assert.False(new QuicStreamServerOptions().EnableDatagrams);
         Assert.False(new QuicStreamClientOptions().EnableDatagrams);
@@ -186,6 +189,8 @@ public sealed class QuicStreamDatagramUnitTests
         var validator = new MsQuicStrictCertificateValidator([certificates.Root], "localhost", TimeProvider.System);
         var clientEnabled = new QuicStreamClientOptions { TrustRoots = [certificates.Root], EnableDatagrams = true };
         clientEnabled.Validate();
+        Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, TrustRoots = [certificates.Root], EnableDatagrams = true }.Validate());
+        new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, TrustRoots = [certificates.Root] }.Validate();
         var remote = new IPEndPoint(IPAddress.Loopback, 4433);
         Meziantou.Framework.MsQuic.MsQuicClientConnectionOptions clientConnection = QuicStreamExitSession.CreateClientConnectionOptions(
             remote, "localhost", clientEnabled, validator);

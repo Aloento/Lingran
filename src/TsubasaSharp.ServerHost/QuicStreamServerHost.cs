@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Security;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Http;
 using TsubasaSharp.Config;
 using TsubasaSharp.Cover;
 using TsubasaSharp.Cover.Certificates;
@@ -24,37 +25,53 @@ namespace TsubasaSharp.QuicStreams;
 /// </summary>
 public sealed class QuicStreamServerHost : IAsyncDisposable
 {
-    private readonly CoverCertificateSource _certificateSource;
+    private readonly CoverCertificateSource? _certificateSource;
+    private readonly Http3ExitTunnelHandler? _http3Handler;
+    private readonly IPEndPoint? _http3TunnelEndpoint;
     private int _disposed;
 
     private QuicStreamServerHost(
-        ServerHostType host, QuicStreamServerOptions suppliedOptions, QuicStreamSessionServer directServer,
-        CoverCertificateSource certificateSource)
+        ServerHostType host, QuicStreamServerOptions suppliedOptions, QuicStreamSessionServer? directServer,
+        CoverCertificateSource? certificateSource, Http3ExitTunnelHandler? http3Handler = null,
+        IPEndPoint? http3TunnelEndpoint = null)
     {
         Host = host;
         SuppliedOptions = suppliedOptions;
         DirectServer = directServer;
         _certificateSource = certificateSource;
+        _http3Handler = http3Handler;
+        _http3TunnelEndpoint = http3TunnelEndpoint;
     }
 
     /// <summary>The real cover-composed server host started by <see cref="StartAsync"/>.</summary>
     public ServerHostType Host { get; }
 
-    /// <summary>The QUIC-STREAM/1 listener and authenticated TCP exit server started beside the cover host.</summary>
-    public QuicStreamSessionServer DirectServer { get; }
+    /// <summary>The legacy dedicated QUIC-STREAM/1 listener, or null in <c>Http3Exit</c> mode where the tunnel runs on the cover Kestrel HTTP/3 listener.</summary>
+    public QuicStreamSessionServer? DirectServer { get; }
 
-    /// <summary>The actual QUIC-STREAM/1 endpoint, including the assigned port for an ephemeral listener.</summary>
-    public IPEndPoint DirectEndPoint => DirectServer.LocalEndPoint;
+    /// <summary>True when this host serves the HTTP/3 exit profile on the public cover listener.</summary>
+    public bool IsHttp3Exit => _http3Handler is not null;
+
+    /// <summary>The actual QUIC exit endpoint: the H3 cover listener or the legacy dedicated listener.</summary>
+    public IPEndPoint TunnelEndpoint => DirectServer?.LocalEndPoint
+        ?? _http3TunnelEndpoint
+        ?? throw new InvalidOperationException("The QUIC exit endpoint is not available before the host starts.");
+
+    /// <summary>Compatibility alias for <see cref="TunnelEndpoint"/>.</summary>
+    public IPEndPoint DirectEndPoint => TunnelEndpoint;
+
+    internal Http3ExitTunnelHandler? Http3Handler => _http3Handler;
 
     /// <summary>The options supplied by the caller; the certificate fields remain unset because the host owns the copy.</summary>
     public QuicStreamServerOptions SuppliedOptions { get; }
 
     /// <summary>Forwards to <see cref="QuicStreamSessionServer.GetConnectionStatisticsSnapshots"/>.</summary>
     public IReadOnlyList<MsQuicConnectionStatisticsSnapshot> GetConnectionStatisticsSnapshots() =>
-        DirectServer.GetConnectionStatisticsSnapshots();
+        DirectServer?.GetConnectionStatisticsSnapshots() ?? [];
 
     /// <summary>Lowercase SHA-256 fingerprint of the certificate currently selected for new QUIC handshakes.</summary>
-    public string? CurrentCertificateFingerprint => _certificateSource.CurrentFingerprint;
+    public string? CurrentCertificateFingerprint =>
+        _certificateSource?.CurrentFingerprint ?? Host.CoverServer.CurrentCertificateSnapshot?.Sha256Fingerprint;
 
     /// <summary>
     /// Reloads the cover host certificate from its configured source. On success the next QUIC handshake
@@ -78,9 +95,22 @@ public sealed class QuicStreamServerHost : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(directOptions);
         directOptions.Validate(requireCertificate: false);
-        MsQuicHostRuntime.EnsureSupported();
+        bool http3 = directOptions.Profile == QuicStreamProfile.Http3Exit;
+        if (http3) Http3NativeRuntime.EnsureSupported();
+        else MsQuicHostRuntime.EnsureSupported();
 
-        ServerHostCreateResult result = await ServerHostType.CreateAsync(configuration, hostOptions, cancellationToken).ConfigureAwait(false);
+        Http3ExitTunnelHandler? http3Handler = null;
+        ServerHostCreateResult result;
+        if (http3)
+        {
+            http3Handler = new Http3ExitTunnelHandler(directOptions);
+            result = await ServerHostType.CreateWithHttp3TunnelAsync(
+                configuration, hostOptions, http3Handler.HandleAsync, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            result = await ServerHostType.CreateAsync(configuration, hostOptions, cancellationToken).ConfigureAwait(false);
+        }
         if (!result.Succeeded)
         {
             throw new InvalidOperationException(
@@ -93,6 +123,15 @@ public sealed class QuicStreamServerHost : IAsyncDisposable
         try
         {
             await host.StartAsync(cancellationToken).ConfigureAwait(false);
+            if (http3)
+            {
+                CoverListenerStatus? h3Listener = host.BoundListeners.FirstOrDefault(
+                    static listener => listener.HttpProtocols.Contains("HTTP/3", StringComparer.Ordinal));
+                if (h3Listener is null)
+                    throw new InvalidOperationException("The cover host did not start the HTTP/3 exit listener.");
+                var endpoint = new IPEndPoint(IPAddress.Parse(h3Listener.ListenAddress), h3Listener.ListenPort);
+                return new QuicStreamServerHost(host, directOptions, null, null, http3Handler, endpoint);
+            }
             certificateSource = new CoverCertificateSource(host.CoverServer);
             _ = await certificateSource.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
             var withCertificateSource = directOptions.WithCertificateSource(certificateSource.GetCurrentAsync);
@@ -122,8 +161,14 @@ public sealed class QuicStreamServerHost : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         var failures = new List<Exception>(3);
-        try { await DirectServer.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
-        try { await _certificateSource.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
+        if (DirectServer is not null)
+        {
+            try { await DirectServer.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
+        }
+        if (_certificateSource is not null)
+        {
+            try { await _certificateSource.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
+        }
         try { await Host.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
         if (failures.Count == 1) ExceptionDispatchInfo.Capture(failures[0]).Throw();
         if (failures.Count > 1) throw new AggregateException("Disposing the QUIC-STREAM/1 server host failed.", failures);

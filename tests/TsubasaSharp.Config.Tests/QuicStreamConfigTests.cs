@@ -62,6 +62,7 @@ public sealed class QuicStreamConfigTests
         Assert.Equal(64 * 1024 * 1024, quic.ConnectionFlowControlWindowBytes);
         Assert.Equal(256L * 1024 * 1024, quic.ReceiveWindowBudgetBytes);
         Assert.Equal(QuicStreamCongestionControl.Cubic, quic.CongestionControl);
+        Assert.Equal(QuicStreamProfile.LegacyV0, quic.Profile);
         Assert.Equal(4, quic.MaxConcurrentSessions);
         Assert.Equal(64, quic.MaxConcurrentFlowsPerConnection);
         Assert.Equal(64, quic.MaxConcurrentFlows);
@@ -403,5 +404,89 @@ public sealed class QuicStreamConfigTests
             ConfigErrorCodes.OutOfRange, "$.quicStream.connectionFlowControlWindowBytes");
         Fixtures.AssertSingle(WithClientQuic(new ClientQuicStreamConfig { CongestionControl = (QuicStreamCongestionControl)99 }),
             ConfigErrorCodes.InvalidEnum, "$.quicStream.congestionControl");
+    }
+
+    [Fact]
+    public void Profile_is_omitted_as_legacy_v0_and_roundtrips_http3_exit_for_server_and_client()
+    {
+        Assert.Contains("\"profile\": \"legacyV0\"", ConfigCodec.Serialize(WithQuic(ServerSection())), StringComparison.Ordinal);
+        var http3Server = WithQuic(ServerSection() with { Port = 443, Profile = QuicStreamProfile.Http3Exit });
+        Fixtures.AssertValid(http3Server);
+        string serverJson = ConfigCodec.Serialize(http3Server);
+        Assert.Contains("\"profile\": \"http3Exit\"", serverJson, StringComparison.Ordinal);
+        var reparsed = Fixtures.Parse(ConfigCodec.ParseServer(serverJson));
+        Assert.Equal(http3Server, reparsed);
+        Assert.Equal(QuicStreamProfile.Http3Exit, reparsed.QuicStream!.Profile);
+        Assert.NotEqual(http3Server, WithQuic(ServerSection() with { Port = 443 }));
+
+        Assert.Contains("\"profile\": \"legacyV0\"", ConfigCodec.Serialize(WithClientQuic(new ClientQuicStreamConfig())), StringComparison.Ordinal);
+        var http3Client = WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit });
+        Fixtures.AssertValid(http3Client);
+        string clientJson = ConfigCodec.Serialize(http3Client);
+        Assert.Contains("\"profile\": \"http3Exit\"", clientJson, StringComparison.Ordinal);
+        var reparsedClient = Fixtures.Parse(ConfigCodec.ParseClient(clientJson));
+        Assert.Equal(http3Client, reparsedClient);
+        Assert.Equal(QuicStreamProfile.Http3Exit, reparsedClient.QuicStream!.Profile);
+        Assert.NotEqual(http3Client, WithClientQuic(new ClientQuicStreamConfig()));
+    }
+
+    [Theory]
+    [InlineData("http3")]
+    [InlineData("http3exit")]
+    [InlineData("LegacyV0")]
+    [InlineData("")]
+    public void Unknown_profile_names_fail_closed(string profile)
+    {
+        string section = """
+            "quicStream": {
+              "profile": "%PROFILE%",
+              "bind": "0.0.0.0",
+              "port": 4433,
+              "tokenStoreDirectory": "/var/lib/tsubasa/example-tokens",
+              "allow": [{ "cidr": "127.0.0.1/32", "ports": [443] }]
+            }
+            """.Replace("%PROFILE%", profile);
+        var parsed = ConfigCodec.ParseServer(Fixtures.WithServerField(Fixtures.ServerJson, section));
+        Assert.Contains(parsed.Diagnostics, d => d.Code == ConfigErrorCodes.InvalidEnum && d.Path == "$.quicStream.profile");
+        string client = "\"quicStream\": { \"profile\": \"" + profile + "\" }";
+        var clientParsed = ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, client));
+        Assert.Contains(clientParsed.Diagnostics, d => d.Code == ConfigErrorCodes.InvalidEnum && d.Path == "$.quicStream.profile");
+    }
+
+    [Fact]
+    public void Http3_exit_server_profile_requires_bind_and_port_of_a_configured_listener()
+    {
+        var valid = WithQuic(ServerSection() with { Bind = "0.0.0.0", Port = 443, Profile = QuicStreamProfile.Http3Exit });
+        Fixtures.AssertValid(valid);
+
+        Fixtures.AssertSingle(
+            WithQuic(ServerSection() with { Bind = "0.0.0.0", Port = 4433, Profile = QuicStreamProfile.Http3Exit }),
+            ConfigErrorCodes.QuicStreamListenerMismatch, "$.quicStream");
+        Fixtures.AssertSingle(
+            WithQuic(ServerSection() with { Bind = "127.0.0.1", Port = 443, Profile = QuicStreamProfile.Http3Exit }),
+            ConfigErrorCodes.QuicStreamListenerMismatch, "$.quicStream");
+        Fixtures.AssertSingle(
+            WithQuic(ServerSection() with { Bind = "0.0.0.0", Port = 443, Profile = (QuicStreamProfile)77 }),
+            ConfigErrorCodes.InvalidEnum, "$.quicStream.profile");
+        Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit }));
+    }
+
+    [Fact]
+    public void Http3_exit_profile_rejects_udp_exit_and_client_datagrams_without_affecting_legacy_v0()
+    {
+        var udpExit = new ServerQuicStreamUdpExitConfig
+        {
+            Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [53, 5353] }],
+        };
+        Fixtures.AssertSingle(
+            WithQuic(ServerSection() with { Port = 443, Profile = QuicStreamProfile.Http3Exit, UdpExit = udpExit }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.udpExit");
+        Fixtures.AssertValid(WithQuic(ServerSection() with { UdpExit = udpExit }));
+
+        Fixtures.AssertSingle(
+            WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit, EnableDatagrams = true }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.enableDatagrams");
+        Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit }));
+        Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { EnableDatagrams = true }));
     }
 }
