@@ -1,0 +1,238 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text;
+using TsubasaSharp.Client.Net;
+using TsubasaSharp.L3;
+using TsubasaSharp.L3.Hosts;
+using TsubasaSharp.Tun.Primitives;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace TsubasaSharp.L3.Hosts.Tests;
+
+/// <summary>Temporary architecture probe: does a NETWORK-layer (OUTBOUND_IPPACKET) WinDivert handle see TUN-forwarded
+/// traffic, and where does Windows evaluate MTU/PTB relative to that layer and outbound reinjection? Gated like stage A/B.</summary>
+[Collection("WindowsWinDivertRealGates")]
+public sealed class WindowsWinDivertIntegrationTestsModelOProbe
+{
+    private const string GateVariable = "TSUBASHARP_L3_WINDOWS_WINDIVERT_TEST";
+    private static readonly object EvidenceGate = new();
+    private readonly ITestOutputHelper _output;
+    public WindowsWinDivertIntegrationTestsModelOProbe(ITestOutputHelper output) => _output = output;
+    private static bool GateEnabled => OperatingSystem.IsWindows() && string.Equals(Environment.GetEnvironmentVariable(GateVariable), "1", StringComparison.Ordinal);
+    private void Emit(string line)
+    {
+        _output.WriteLine(line);
+        string? configured = Environment.GetEnvironmentVariable("TSUBASHARP_L3_WINDOWS_WINDIVERT_EVIDENCE");
+        if (string.IsNullOrEmpty(configured)) return;
+        string full = configured;
+        if (!Path.IsPathFullyQualified(full))
+        {
+            DirectoryInfo? directory = new(AppContext.BaseDirectory);
+            while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "global.json"))) directory = directory.Parent;
+            full = Path.GetFullPath(Path.Combine(directory?.FullName ?? Environment.CurrentDirectory, configured));
+        }
+        string? parent = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+        lock (EvidenceGate) File.AppendAllText(full, line + Environment.NewLine);
+    }
+    private static string ResolveWintunDll()
+    {
+        string? configured = Environment.GetEnvironmentVariable("TSUBASHARP_L3_WINDOWS_WINTUN_DLL");
+        if (!string.IsNullOrEmpty(configured)) return configured;
+        string arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "win-arm64" : "win-x64";
+        foreach (string start in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
+        {
+            DirectoryInfo? d = new(start);
+            while (d is not null) { string c = Path.Combine(d.FullName, "native", arch, "wintun", "wintun.dll"); if (File.Exists(c)) return c; d = d.Parent; }
+        }
+        throw new FileNotFoundException("wintun.dll not found");
+    }
+    private static async Task<(uint Index, string Status)> WaitAdapterAsync(L3WindowsPowerShellSystem host, string name)
+    {
+        for (int i = 0; i < 75; i++)
+        {
+            L3WindowsAdapterInfo? a = (await host.GetAdaptersAsync()).FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (a is not null && a.InterfaceIndex != 0) return (a.InterfaceIndex, a.Status);
+            await Task.Delay(200);
+        }
+        throw new L3GatewayException("adapter did not appear: " + name);
+    }
+    private static async Task WaitConnectedAsync(L3WindowsPowerShellSystem host, uint index)
+    {
+        for (int i = 0; i < 50; i++)
+        {
+            IReadOnlyList<L3WindowsIpInterfaceInfo> rows = await host.GetIpInterfacesAsync();
+            if (rows.Count(x => x.InterfaceIndex == index && x.ConnectionState == "Connected") >= 2) return;
+            await Task.Delay(200);
+        }
+        throw new L3GatewayException("interface did not connect: " + index);
+    }
+    private static byte[] BuildUdpV6(IPAddress source, IPAddress destination, ushort sourcePort, ushort destinationPort, byte[] payload)
+    {
+        byte[] p = new byte[40 + 8 + payload.Length];
+        p[0] = 0x60; BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(4, 2), (ushort)(8 + payload.Length)); p[6] = 17; p[7] = 64;
+        source.GetAddressBytes().CopyTo(p, 8); destination.GetAddressBytes().CopyTo(p, 24);
+        BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(40, 2), sourcePort); BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(42, 2), destinationPort);
+        BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(44, 2), (ushort)(8 + payload.Length)); payload.CopyTo(p, 48);
+        byte[] pseudo = new byte[40]; source.GetAddressBytes().CopyTo(pseudo, 0); destination.GetAddressBytes().CopyTo(pseudo, 16);
+        BinaryPrimitives.WriteUInt32BigEndian(pseudo.AsSpan(32, 4), (uint)(8 + payload.Length)); pseudo[39] = 17;
+        byte[] all = new byte[40 + 8 + payload.Length]; pseudo.CopyTo(all, 0); p.AsSpan(40).CopyTo(all.AsSpan(40));
+        uint sum = 0; for (int i = 0; i < all.Length; i += 2) sum += BinaryPrimitives.ReadUInt16BigEndian(all.AsSpan(i, 2));
+        while ((sum >> 16) != 0) sum = (sum & 0xffff) + (sum >> 16); ushort c = (ushort)~sum; if (c == 0) c = 0xffff;
+        BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(46, 2), c);
+        return p;
+    }
+    private static byte[] BuildUdpV4Df(IPAddress source, IPAddress destination, ushort sourcePort, ushort destinationPort, byte[] payload)
+    {
+        byte[] p = new byte[20 + 8 + payload.Length];
+        p[0] = 0x45; BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(2, 2), (ushort)p.Length); BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(6, 2), 0x4000); p[8] = 64; p[9] = 17;
+        source.GetAddressBytes().CopyTo(p, 12); destination.GetAddressBytes().CopyTo(p, 16);
+        uint h = 0; for (int i = 0; i < 20; i += 2) h += BinaryPrimitives.ReadUInt16BigEndian(p.AsSpan(i, 2)); while ((h >> 16) != 0) h = (h & 0xffff) + (h >> 16);
+        BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(10, 2), (ushort)~h);
+        BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(20, 2), sourcePort); BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(22, 2), destinationPort);
+        BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(24, 2), (ushort)(8 + payload.Length)); payload.CopyTo(p, 28);
+        byte[] pseudo = new byte[12]; source.GetAddressBytes().CopyTo(pseudo, 0); destination.GetAddressBytes().CopyTo(pseudo, 4); pseudo[9] = 17;
+        BinaryPrimitives.WriteUInt16BigEndian(pseudo.AsSpan(10, 2), (ushort)(8 + payload.Length));
+        byte[] all = new byte[12 + 8 + payload.Length]; pseudo.CopyTo(all, 0); p.AsSpan(20).CopyTo(all.AsSpan(12));
+        uint sum = 0; for (int i = 0; i < all.Length; i += 2) sum += BinaryPrimitives.ReadUInt16BigEndian(all.AsSpan(i, 2));
+        while ((sum >> 16) != 0) sum = (sum & 0xffff) + (sum >> 16); ushort c = (ushort)~sum; if (c == 0) c = 0xffff;
+        BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(26, 2), c);
+        return p;
+    }
+    private sealed class Capture
+    {
+        public byte[] Packet = [];
+        public L3WinDivertAddress Address;
+        public int Length;
+        public bool Got;
+        public int Error;
+    }
+    private static Task<Capture> ReceiveOneAsync(L3WinDivert wd) => Task.Run(() =>
+    {
+        var c = new Capture(); byte[] buffer = new byte[16384];
+        if (wd.TryReceive(buffer, out int len, out L3WinDivertAddress addr, out int err))
+        { c.Packet = buffer.AsSpan(0, len).ToArray(); c.Address = addr; c.Length = len; c.Got = true; }
+        else c.Error = err;
+        return c;
+    });
+    private static async Task<byte[]?> ReadUntilAsync(ITunDevice tun, Func<byte[], bool> match, TimeSpan timeout)
+    {
+        using var cts = new CancellationTokenSource(timeout); byte[] buffer = new byte[16384];
+        try { while (true) { int n = await tun.ReadPacketAsync(buffer, cts.Token); byte[] p = buffer.AsSpan(0, n).ToArray(); if (match(p)) return p; } }
+        catch (OperationCanceledException) { return null; }
+    }
+    [Fact]
+    public async Task Probe_OutboundNetworkLayer_SeesForwardedAndReinjectionEmitsKernelPmtu()
+    {
+        if (!GateEnabled) return;
+        if (!Environment.IsPrivilegedProcess) throw new InvalidOperationException("Probe requires elevation.");
+        string dllDirectory = Environment.GetEnvironmentVariable("TSUBASHARP_L3_WINDIVERT_DLL_DIR") ?? string.Empty;
+        string wintunDll = ResolveWintunDll(); string suffix = Guid.NewGuid().ToString("N")[..8];
+        string wanName = "tsl3pww" + suffix, cliName = "tsl3pwc" + suffix;
+        IPAddress wanV4 = IPAddress.Parse("1.0.0.1"), wanV6 = IPAddress.Parse("2606:4700:4700::1");
+        IPAddress peerV4 = IPAddress.Parse("1.0.0.2"), peerV6 = IPAddress.Parse("2606:4700:4700::2");
+        IPAddress leaseV4 = IPAddress.Parse("100.64.10.2"), leaseV6 = IPAddress.Parse("fd00:10::2");
+        var host = new L3WindowsPowerShellSystem("powershell.exe");
+        ITunDevice? wan = null, cli = null;
+        try
+        {
+            Emit($"MODELO_PROBE_ACTIVE OS={RuntimeInformation.OSDescription} elevated={Environment.IsPrivilegedProcess}");
+            wan = TunDeviceFactory.Create(new TunDeviceOptions { InterfaceName = wanName, WintunMode = WintunAdapterMode.Create, WintunTunnelType = "TsubasaSharp-Probe-Wan", WintunDllPath = wintunDll });
+            (uint wanIndex, string wanStatus) = await WaitAdapterAsync(host, wanName);
+            await host.DisableAutoconfigAsync(wanIndex, false); await host.DisableAutoconfigAsync(wanIndex, true);
+            await host.AddAddressAsync(wanIndex, wanV4, 24); await host.AddAddressAsync(wanIndex, wanV6, 64);
+            await WaitConnectedAsync(host, wanIndex);
+            await host.SetMtuAsync(wanIndex, false, 1280); await host.SetMtuAsync(wanIndex, true, 1280);
+            cli = TunDeviceFactory.Create(new TunDeviceOptions { InterfaceName = cliName, WintunMode = WintunAdapterMode.Create, WintunTunnelType = "TsubasaSharp-Probe-Cli", WintunDllPath = wintunDll });
+            (uint cliIndex, _) = await WaitAdapterAsync(host, cliName);
+            await host.DisableAutoconfigAsync(cliIndex, false); await host.DisableAutoconfigAsync(cliIndex, true);
+            await host.AddAddressAsync(cliIndex, IPAddress.Parse("100.64.10.1"), 24); await host.AddAddressAsync(cliIndex, IPAddress.Parse("fd00:10::1"), 64);
+            await WaitConnectedAsync(host, cliIndex);
+            await host.SetForwardingAsync(wanIndex, false, true); await host.SetForwardingAsync(wanIndex, true, true);
+            await host.SetForwardingAsync(cliIndex, false, true); await host.SetForwardingAsync(cliIndex, true, true);
+            IReadOnlyList<L3WindowsIpInterfaceInfo> rows = await host.GetIpInterfacesAsync();
+            Emit($"MODELO_PROBE_NET_READY wan='{wanName}' wanIndex={wanIndex} cliIndex={cliIndex} wanStatus='{wanStatus}' wanMtuV4={rows.Single(x => x.InterfaceIndex == wanIndex && !x.Ipv6).NlMtu} wanMtuV6={rows.Single(x => x.InterfaceIndex == wanIndex && x.Ipv6).NlMtu} cliMtuV4={rows.Single(x => x.InterfaceIndex == cliIndex && !x.Ipv6).NlMtu} cliMtuV6={rows.Single(x => x.InterfaceIndex == cliIndex && x.Ipv6).NlMtu}");
+            string filter = $"outbound and ifIdx == {wanIndex} and ((ip and ip.SrcAddr >= 100.64.10.0 and ip.SrcAddr <= 100.64.10.255) or (ipv6 and ipv6.SrcAddr >= fd00:10:: and ipv6.SrcAddr <= fd00:10::ffff:ffff:ffff:ffff))";
+            Emit("MODELO_PROBE_FILTER " + filter);
+            byte[] payload = Encoding.ASCII.GetBytes("probe-payload");
+            // --- small IPv6 packet ---
+            using (L3WinDivert wd = new(dllDirectory))
+            {
+                wd.Open(filter, L3WinDivert.LayerNetwork, 0, 0);
+                byte[] small = BuildUdpV6(leaseV6, peerV6, 40001, 9001, payload);
+                Task<Capture> recvTask = ReceiveOneAsync(wd);
+                Task<byte[]?> wanTask = ReadUntilAsync(wan, p => p.Length >= 48 && (p[0] >> 4) == 6 && p[6] == 17, TimeSpan.FromMilliseconds(1500));
+                await cli.WritePacketAsync(small);
+                Task completed = await Task.WhenAny(recvTask, Task.Delay(1200));
+                Capture? cap = completed == recvTask ? await recvTask : null;
+                byte[]? wanPacket = await wanTask;
+                if (cap is null) { try { wd.Shutdown(L3WinDivert.ShutdownBoth); } catch { } cap = await recvTask; }
+                Emit($"MODELO_PROBE_SMALL captured_at_outbound={cap.Got} outboundFlag={(cap.Got ? cap.Address.Outbound.ToString() : "n/a")} ifIdx={(cap.Got ? cap.Address.IfIdx : 0)} wan_saw_unblocked={wanPacket is not null} recv_error={cap.Error}");
+                if (cap.Got)
+                {
+                    Task<byte[]?> wanAfterTask = ReadUntilAsync(wan, p => p.Length >= 48 && (p[0] >> 4) == 6 && p[6] == 17, TimeSpan.FromMilliseconds(1500));
+                    bool sent = wd.TrySend(cap.Packet, cap.Length, ref cap.Address, out int sendError);
+                    byte[]? wanAfter = await wanAfterTask;
+                    Emit($"MODELO_PROBE_SMALL_REINJECT outbound_send_ok={sent} send_error={sendError} wan_saw_after=Falsecheck wan_after_len={(wanAfter?.Length ?? 0)}");
+                }
+            }
+            // --- oversized IPv6 ---
+            using (L3WinDivert wd = new(dllDirectory))
+            {
+                wd.Open(filter, L3WinDivert.LayerNetwork, 0, 0);
+                byte[] big = BuildUdpV6(leaseV6, peerV6, 40002, 9001, new byte[1400]);
+                Task<Capture> recvTask = ReceiveOneAsync(wd);
+                Task<byte[]?> ptbTask = ReadUntilAsync(cli, p => p.Length >= 48 && (p[0] >> 4) == 6 && p[6] == 58 && p[40] == 2 && p[41] == 0, TimeSpan.FromMilliseconds(1500));
+                Task<byte[]?> wanTask = ReadUntilAsync(wan, p => p.Length >= 48 && (p[0] >> 4) == 6 && p[6] == 17, TimeSpan.FromMilliseconds(1500));
+                await cli.WritePacketAsync(big);
+                Task completed = await Task.WhenAny(recvTask, Task.Delay(800));
+                Capture? cap = completed == recvTask ? await recvTask : null;
+                byte[]? ptbBefore = await ptbTask; byte[]? wanBefore = await wanTask;
+                if (cap is null) { try { wd.Shutdown(L3WinDivert.ShutdownBoth); } catch { } cap = await recvTask; }
+                Emit($"MODELO_PROBE_BIG_V6 captured_at_outbound={cap.Got} outboundFlag={(cap.Got ? cap.Address.Outbound.ToString() : "n/a")} ifIdx={(cap.Got ? cap.Address.IfIdx : 0)} len={(cap.Got ? cap.Length : 0)} ptb_before_reinject={ptbBefore is not null} wan_before_reinject={wanBefore is not null} recv_error={cap.Error}");
+                if (cap.Got)
+                {
+                    Task<byte[]?> ptbAfterTask = ReadUntilAsync(cli, p => p.Length >= 48 && (p[0] >> 4) == 6 && p[6] == 58 && p[40] == 2 && p[41] == 0, TimeSpan.FromMilliseconds(1500));
+                    Task<byte[]?> wanAfterTask = ReadUntilAsync(wan, p => p.Length >= 48 && (p[0] >> 4) == 6 && p[6] == 17, TimeSpan.FromMilliseconds(1500));
+                    bool sent = wd.TrySend(cap.Packet, cap.Length, ref cap.Address, out int sendError);
+                    byte[]? ptbAfter = await ptbAfterTask; byte[]? wanAfter = await wanAfterTask;
+                    Emit($"MODELO_PROBE_BIG_V6_REINJECT outbound_send_ok={sent} send_error={sendError} ptb_after_unchanged_reinject={ptbAfter is not null} wan_after_unchanged_reinject={wanAfter is not null} wan_after_len={(wanAfter?.Length ?? 0)}");
+                    if (ptbAfter is not null) Emit($"MODELO_PROBE_BIG_V6_PTB mtu={BinaryPrimitives.ReadUInt32BigEndian(ptbAfter.AsSpan(44, 4))} src={new IPAddress(ptbAfter.AsSpan(8, 16))} dst={new IPAddress(ptbAfter.AsSpan(24, 16))}");
+                }
+            }
+            // --- oversized IPv4 DF ---
+            using (L3WinDivert wd = new(dllDirectory))
+            {
+                wd.Open(filter, L3WinDivert.LayerNetwork, 0, 0);
+                byte[] big = BuildUdpV4Df(leaseV4, peerV4, 40003, 9002, new byte[1400]);
+                Task<Capture> recvTask = ReceiveOneAsync(wd);
+                Task<byte[]?> ptbTask = ReadUntilAsync(cli, p => p.Length >= 28 && (p[0] >> 4) == 4 && p[9] == 1 && p[(p[0] & 0x0f) * 4] == 3 && p[(p[0] & 0x0f) * 4 + 1] == 4, TimeSpan.FromMilliseconds(1500));
+                Task<byte[]?> wanTask = ReadUntilAsync(wan, p => p.Length >= 20 && (p[0] >> 4) == 4 && p[9] == 17, TimeSpan.FromMilliseconds(1500));
+                await cli.WritePacketAsync(big);
+                Task completed = await Task.WhenAny(recvTask, Task.Delay(800));
+                Capture? cap = completed == recvTask ? await recvTask : null;
+                byte[]? ptbBefore = await ptbTask; byte[]? wanBefore = await wanTask;
+                if (cap is null) { try { wd.Shutdown(L3WinDivert.ShutdownBoth); } catch { } cap = await recvTask; }
+                Emit($"MODELO_PROBE_BIG_V4DF captured_at_outbound={cap.Got} outboundFlag={(cap.Got ? cap.Address.Outbound.ToString() : "n/a")} len={(cap.Got ? cap.Length : 0)} fragneeded_before_reinject={ptbBefore is not null} wan_before_reinject={wanBefore is not null} recv_error={cap.Error}");
+                if (cap.Got)
+                {
+                    Task<byte[]?> ptbAfterTask = ReadUntilAsync(cli, p => p.Length >= 28 && (p[0] >> 4) == 4 && p[9] == 1 && p[(p[0] & 0x0f) * 4] == 3 && p[(p[0] & 0x0f) * 4 + 1] == 4, TimeSpan.FromMilliseconds(1500));
+                    Task<byte[]?> wanAfterTask = ReadUntilAsync(wan, p => p.Length >= 20 && (p[0] >> 4) == 4 && p[9] == 17, TimeSpan.FromMilliseconds(1500));
+                    bool sent = wd.TrySend(cap.Packet, cap.Length, ref cap.Address, out int sendError);
+                    byte[]? ptbAfter = await ptbAfterTask; byte[]? wanAfter = await wanAfterTask;
+                    Emit($"MODELO_PROBE_BIG_V4DF_REINJECT outbound_send_ok={sent} send_error={sendError} fragneeded_after_unchanged_reinject={ptbAfter is not null} wan_after_unchanged_reinject={wanAfter is not null} wan_after_len={(wanAfter?.Length ?? 0)}");
+                    if (ptbAfter is not null) { int l4 = (ptbAfter[0] & 0x0f) * 4; Emit($"MODELO_PROBE_BIG_V4DF_FRAGNEEDED mtu={BinaryPrimitives.ReadUInt16BigEndian(ptbAfter.AsSpan(l4 + 6, 2))} src={new IPAddress(ptbAfter.AsSpan(12, 4))} dst={new IPAddress(ptbAfter.AsSpan(16, 4))}"); }
+                }
+            }
+            Emit("MODELO_PROBE_DONE");
+        }
+        finally
+        {
+            if (cli is not null) { try { await cli.DisposeAsync(); } catch (Exception) { } }
+            if (wan is not null) { try { await wan.DisposeAsync(); } catch (Exception) { } }
+        }
+    }
+}
