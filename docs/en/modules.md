@@ -38,7 +38,7 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 | **TsubasaSharp.Exit** | Numeric TCP/UDP exit codecs, authorizer/connector contracts, socket connectors | [README](../../src/TsubasaSharp.Exit/README.md) |
 | **TsubasaSharp.L3** | QUIC-L3/1 protocol core: control/data codecs, IPv4/IPv6 validation, leases, reassembly, credit limits, and a memory-TUN test seam; wrapped by `Mobile.Core` for the Android foundation and composed by the explicit opt-in L3 host path | [README](../../src/TsubasaSharp.L3/README.md) |
 | **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 client/server sessions with TLS 1.3, TS1Q admission, DATAGRAM, leases and control; wrapped by `Mobile.Core`'s `L3QuicTunClient` (not runtime-verified on Android) | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
-| **TsubasaSharp.L3.Hosts** | `L3TunHost`, Linux and Windows client route/address platforms, Linux/macOS 14+ kernel gateway backends; composed only by the explicit `l3` opt-in (macOS gateway is partial IPv4-only, not accepted M2-M; macOS client backend absent/fail-closed; Windows server gateway not delivered) | [README](../../src/TsubasaSharp.L3.Hosts/README.md) |
+| **TsubasaSharp.L3.Hosts** | `L3TunHost`, Linux/Windows/macOS client route/address platforms, Linux/macOS 14+ kernel gateway backends; composed only by the explicit `l3` opt-in (macOS gateway is partial IPv4-only, not accepted M2-M; macOS client backend has a real-utun address/route gate, not live `L3TunHost` + QUIC traffic, no signing; Windows server gateway not delivered) | [README](../../src/TsubasaSharp.L3.Hosts/README.md) |
 
 ## Mobile client foundation
 

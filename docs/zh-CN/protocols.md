@@ -127,7 +127,7 @@ Windows TUN 是 `run` 的显式前台模式，不是默认客户端功能。它�
 
 ## QUIC-L3/1 显式启用
 
-QUIC-L3/1 是独立的显式启用原始 IP 宿主路径，默认关闭；配置 `l3` 时客户端必须提供 `--l3 --l3-state-dir <dir>`，且绝不改变既有代理载体。它使用 TLS 1.3、ALPN `ts1-quic-l3/1`、TS1Q bearer 准入、带租约的 QUIC DATAGRAM 原始 IP 传输，以及内核处理的 IPv4/IPv6 转发、NAT 与 ICMP/ICMPv6 差错（无用户态 NAT/ICMP）。ServerHost 组合 Linux 或 macOS 14+ 内核网关；macOS 网关为评审修复已合并的显式局部 IPv4-only 切片（`includeIpv6` 失败关闭拒绝），不接受为 M2-M；Windows 服务端网关未实现。客户端路由/地址后端支持 Linux 与 Windows；Windows Wintun 后端已通过管理员权限下的真实 Wintun 地址/路由事务门禁，但不声明 full-tunnel 路由、IPv6 绕过路由或 `L3TunHost` + QUIC + Wintun 的真实全链运行。macOS 客户端路由后端尚未接入并在打开 TUN 前失败关闭；不声明 L3 宿主栈的真实客户端 OS TUN/路由全链运行。桌面未接入。配置与证据缺口见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
+QUIC-L3/1 是独立的显式启用原始 IP 宿主路径，默认关闭；配置 `l3` 时客户端必须提供 `--l3 --l3-state-dir <dir>`，且绝不改变既有代理载体。它使用 TLS 1.3、ALPN `ts1-quic-l3/1`、TS1Q bearer 准入、带租约的 QUIC DATAGRAM 原始 IP 传输，以及内核处理的 IPv4/IPv6 转发、NAT 与 ICMP/ICMPv6 差错（无用户态 NAT/ICMP）。ServerHost 组合 Linux 或 macOS 14+ 内核网关；macOS 网关为评审修复已合并的显式局部 IPv4-only 切片（`includeIpv6` 失败关闭拒绝），不接受为 M2-M；Windows 服务端网关未实现。客户端路由/地址后端支持 Linux、Windows 与 macOS。Windows Wintun 后端已通过管理员权限下的真实 Wintun 地址/路由事务门禁，macOS 后端已通过特权真实 utun 地址/路由门禁（CI 运行 `52734662828`：157/157 非特权 + 3/3 特权测试；隐私运行 `52734662893`），但不声明 full-tunnel 路由、IPv6 绕过路由或 `L3TunHost` + QUIC 的真实隧道流量运行；macOS 不增加签名，DNS/代理设置从不被触碰。不声明 L3 宿主栈的真实客户端 OS TUN/路由流量全链运行。桌面未接入。配置与证据缺口见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
 
 ## 平台辅助功能（显式启用）
 

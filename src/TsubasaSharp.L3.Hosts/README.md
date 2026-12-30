@@ -3,11 +3,12 @@
 Platform host slice for the self-owned QUIC-L3/1 path. This project contains the **Linux kernel gateway
 backend**, the **partial IPv4-only macOS (Darwin) gateway backend (not M2-M accepted; see its section)**,
 the shared host lifecycle, the reusable platform TUN adapter, the explicit opt-in client host (`L3TunHost`),
-its **Linux and Windows client route/address transaction backends**, and the CLI/ServerHost composition seams.
-CLI and ServerHost compose this project only when `l3` is explicitly configured; see
-[QUIC-L3/1 host opt-in](../../docs/en/l3-host.md). The macOS client route/address backend is not part of
-this merged slice and fails closed before opening a TUN. It does not use any legacy gateway, relay, firewall
-or TunPipeline code.
+its **Linux, Windows and macOS client route/address transaction backends**, and the CLI/ServerHost composition
+seams. CLI and ServerHost compose this project only when `l3` is explicitly configured; see
+[QUIC-L3/1 host opt-in](../../docs/en/l3-host.md). The macOS client backend passed its privileged real-utun
+address/route gate but is not a live `L3TunHost` + QUIC traffic run; full-tunnel and IPv6 bypass routes are
+plan/fake-system coverage only, and it adds no signing or DNS takeover. It does not use any legacy gateway,
+relay, firewall or TunPipeline code.
 
 ## What is implemented (gateway backends and shared host)
 
@@ -75,7 +76,7 @@ or TunPipeline code.
   generic `StartAsync(IL3GatewayBackend, ...)` seam reads `IL3GatewayBackend.LeaseOptions`/`Policy` and rejects a
   mismatched backend before starting it, so an embedding factory cannot drift from the QUIC server.
 
-## Client host, Linux/Windows client platforms and CLI/ServerHost wiring (M2-H)
+## Client host, Linux/Windows/macOS client platforms and CLI/ServerHost wiring (M2-H)
 
 - `L3TunHost` / `L3TunHostOptions`: owns the explicit opt-in client lifecycle. It opens the OS TUN via
   `TunDeviceFactory` (or an injected seam), wraps it in `L3OfferedTunDevice`, and composes the real
@@ -88,17 +89,23 @@ or TunPipeline code.
   traffic cannot silently leak outside the tunnel. `StopAsync` sends BYE/Close, disposes the session, then
   rolls back the platform transaction while the TUN is still open. Rollback failure keeps the journal/TUN
   (`l3.rollback_failed`); an incomplete prior transaction is refused at startup (`l3.recovery_failed`).
-- `IL3ClientTunPlatform`, `LinuxL3ClientTunPlatform`, `WindowsL3ClientTunPlatform` and `L3ClientTunPlatforms`:
-  platform-owned address/route/protection transaction. `L3ClientTunPlatforms` selects Linux or Windows for the
-  current platform, and `L3TunHost` checks support before opening a TUN so unsupported platforms (including
-  macOS, whose client route/address backend is not part of this merged slice) fail closed instead of starting
-  a partial tunnel. The Linux implementation wraps the existing `PlatformTunTransactionManager`,
-  `LinuxTunPlatformBackend` and durable file journal and verifies the journal reaches `RolledBack` before
-  clearing it. The Windows implementation drives the opened Wintun adapter through its address/route
-  transaction with a durable journal, rollback and crash-recovery verification; it passed its elevated
-  real-Wintun gate for that transaction (dual-stack lease addresses, IPv4 capture/bypass routes, rollback and
-  crash recovery; `L3.Hosts` 131/131). Full-tunnel routes and IPv6 bypass routes are plan/fake-system coverage
-  only, and no live `L3TunHost` + QUIC + Wintun run is claimed. DNS and OS proxy settings are deliberately
+- `IL3ClientTunPlatform`, `LinuxL3ClientTunPlatform`, `WindowsL3ClientTunPlatform`,
+  `MacOsL3ClientTunPlatform` and `L3ClientTunPlatforms`: platform-owned address/route/protection transaction.
+  `L3ClientTunPlatforms` selects Linux, Windows or macOS for the current platform, and `L3TunHost` checks
+  support before opening a TUN so unsupported platforms fail closed instead of starting a partial tunnel.
+  The Linux implementation wraps the existing `PlatformTunTransactionManager`, `LinuxTunPlatformBackend` and
+  durable file journal and verifies the journal reaches `RolledBack` before clearing it. The Windows
+  implementation drives the opened Wintun adapter through its address/route transaction with a durable
+  journal, rollback and crash-recovery verification; it passed its elevated real-Wintun gate for that
+  transaction (dual-stack lease addresses, IPv4 capture/bypass routes, rollback and crash recovery;
+  `L3.Hosts` 131/131 in that slice). The macOS implementation drives the opened utun through its
+  MTU/address/bypass/capture route transaction with a durable journal, rollback and crash-recovery
+  verification, without replacing the default route; CI run `52734662828` (job `163212601790`) recorded
+  157/157 unprivileged `L3.Hosts` tests and 3/3 privileged `MacOsL3ClientIntegrationTests` for dual-stack
+  non-default capture prefixes, kernel-reported utun readback, existing-route collision fail-closed and
+  partial-apply compensation/journaled rollback; privacy run `52734662893` succeeded. For both Windows and
+  macOS, full-tunnel routes and IPv6 bypass routes are plan/fake-system coverage only, neither is a live
+  `L3TunHost` + QUIC traffic run, and macOS adds no signing. DNS and OS proxy settings are deliberately
   outside this contract.
 - `L3OfferedTunDevice`: binds the accepted OFFER MTU once before pumps start, checks read lengths and bounds
   writes to the accepted MTU, and surfaces a closed TUN as an I/O error.
@@ -116,7 +123,10 @@ or TunPipeline code.
   `TsubasaSharp.Cli.Tests/CliL3Tests.cs` covers offline checks and gates;
   `TsubasaSharp.Cli.Tests/CliL3EndToEndTests.cs` drives the actual server CLI and client CLI over loopback
   MsQuic with injected gateway/certificate/TUN/platform seams including CLI retry/disposal of a retained host
-  (it does not exercise a real client OS TUN or real kernel NAT/ICMP). See
+  (it does not exercise a real client OS TUN or real kernel NAT/ICMP). `MacOsL3ClientTunPlatformTests` and
+  `L3TunHostMacOsLifetimeTests` cover macOS platform plans, readback, collision/recovery and host lifetime;
+  privileged `MacOsL3ClientIntegrationTests` run only on macOS with `TSUBASA_MACOS_L3_GATE=1` as root. The
+  Windows and macOS gates do not exercise live CLI/QUIC tunnel traffic. See
   [QUIC-L3/1 host opt-in](../../docs/en/l3-host.md) for the evidence boundary.
 
 ## macOS (Darwin) gateway backend — partial IPv4-only slice (NOT M2-M accepted)
@@ -230,16 +240,18 @@ IPv6/NAT66 or M2-M completion from this branch.
 
 ## Explicitly not in this slice / still open
 
-- The macOS **client** route/address/protection backend is not in this merged slice; dedicated macOS
-  client-backend work is integrated separately, and `L3TunHost` fails closed before opening a TUN on macOS.
-  The Windows client route/address backend (`WindowsL3ClientTunPlatform`) is present in this tree.
-- Real privileged full-client runs (`L3TunHost` + QUIC + real OS TUN) have not been executed in this branch on
-  Linux, Windows or macOS; client composition tests use injected TUN/platform doubles with real loopback
-  MsQuic. The Windows backend has a separate real-Wintun address/route transaction gate, not a full tunnel run.
+- The Windows (`WindowsL3ClientTunPlatform`) and macOS (`MacOsL3ClientTunPlatform`) client route/address
+  backends are present in this tree. macOS adds no signing, installer, LaunchDaemon packaging, DNS or OS
+  proxy takeover.
+- No live full-client run (`L3TunHost` + QUIC + real OS TUN traffic) has been executed on Linux, Windows or
+  macOS; client composition tests use injected TUN/platform doubles with real loopback MsQuic. The Windows
+  and macOS backends have separate real-Wintun and privileged real-utun address/route transaction gates, not
+  live tunnel runs. Full-tunnel routes and IPv6 bypass routes are plan/fake-system coverage only.
 - The Windows (Wintun + kernel forwarding + WFP + WinNAT/RRAS) gateway backend is a separate slice and is not
   implemented in this branch. The macOS backend is IPv4-only and not M2-M accepted; IPv6/NAT66 is rejected. Linux
   and partial macOS real gates are not by themselves v1 completion.
-- Desktop UI does not expose or wire `l3`; there is no installer or service manager yet.
+- Desktop UI does not expose or wire `l3`; there is no signing/LaunchDaemon packaging, installer or service
+  manager yet.
 - No OS-level kill switch (D1 open).
 - The real-root Linux netns gate is verified on A1 (Ubuntu aarch64 kernel 7.0.0-1013-oracle, 4 cores, root
   passwordless sudo, iproute2 6.19.0, nftables 1.1.6): `Real_linux_netns_gateway_handles_l3_icmp_nat_policy_mss_conntrack_and_recovery`
@@ -255,11 +267,14 @@ Normal unit tests (cross-platform, no privileges):
 dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release
 ```
 
-The merged host documentation records **131/131** tests across the current suite, including the Windows client
-platform tests (`docs/en/l3-host.md`); the earlier 2026-12-30 local Windows x64 Debug snapshot on the merged
-l3-host tree recorded **95/95** (0 skipped/failed) before the Windows client backend merged. The macOS real-kernel
-gate remains separately gated on macOS (89 unit tests + 3 real tests on the backend branch run `52708919781`);
-the Linux real-kernel gate remains separately gated as described below.
+The Windows client backend slice recorded **131/131** tests; the macOS client slice CI gate (`52734662828`)
+recorded **157/157** unprivileged `L3.Hosts` tests plus **3/3** privileged `MacOsL3ClientIntegrationTests`
+(privacy run `52734662893`; merged as `d666f6e5`, now part of main `650bcc98`). The 2026-12-30 local Windows x64
+Debug snapshot on the merged l3-host tree recorded **95/95** (0 skipped/failed) before the Windows and macOS
+client backends merged. The macOS gateway real-kernel gate remains separately gated on macOS (89 unit tests +
+3 real tests on backend run `52708919781`); the Linux real-kernel gate remains separately gated as described
+below. The macOS client gate covers the address/route transaction only, not live `L3TunHost` + QUIC traffic;
+full-tunnel/IPv6 bypass routing is plan/fake-system coverage only.
 
 They cover nftables script/plan generation (mandatory special drops before accept, conditional MSS at 1280/1400/1500
 and with a smaller TUN MTU, family validation), journal v2 identity/pools/families/sysctl-key validation, ctnetlink
