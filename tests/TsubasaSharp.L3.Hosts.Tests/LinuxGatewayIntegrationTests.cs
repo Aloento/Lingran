@@ -233,14 +233,32 @@ public sealed class LinuxGatewayIntegrationTests
         }
     }
 
+    private static bool IsClientPoolDestination(IPAddress address)
+    {
+        byte[] bytes = address.GetAddressBytes();
+        return address.AddressFamily == AddressFamily.InterNetwork
+            ? bytes[0] == 100 && bytes[1] == 64 && bytes[2] == 10
+            : bytes[0] == 0xfd && bytes[1] == 0x00 && bytes[2] == 0x00 && bytes[3] == 0x10;
+    }
+
     private static async Task AssertSilentAsync(IL3TunDevice tun, int timeoutMs = 650)
     {
         byte[] buffer = new byte[2048];
         using var cts = new CancellationTokenSource(timeoutMs);
         try
         {
-            int read = await tun.ReadPacketAsync(buffer, cts.Token).ConfigureAwait(false);
-            throw new InvalidOperationException("Expected the packet to be dropped, but the TUN device received " + Convert.ToHexString(buffer.AsSpan(0, read)));
+            while (true)
+            {
+                int read = await tun.ReadPacketAsync(buffer, cts.Token).ConfigureAwait(false);
+                // The host kernel legitimately emits IPv6 link-local control reports (MLD/RS/NS) on the gateway TUN
+                // interface itself (multicast ff02::/16, never addressed to a client pool address). Those are not
+                // responses to the denied client packet; L3QuicServer drops them because no lease owns that destination.
+                // Only packets addressed into the client pools would indicate that a denied flow was answered.
+                byte[] packet = buffer.AsSpan(0, read).ToArray();
+                IpView view = ParseIp(packet);
+                if (!IsClientPoolDestination(view.Destination)) continue;
+                throw new InvalidOperationException("Expected the packet to be dropped, but the TUN device received " + Convert.ToHexString(packet));
+            }
         }
         catch (OperationCanceledException) { }
     }
@@ -261,26 +279,24 @@ public sealed class LinuxGatewayIntegrationTests
         await RunCheckedAsync(ip, ["netns", "exec", ns, .. arguments]).ConfigureAwait(false);
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, string description, int timeoutMs = 2500)
+    private static async Task WaitUntilAsync(Func<Task<bool>> condition, string description, int timeoutMs = 2500)
     {
         var stopwatch = Stopwatch.StartNew();
         while (stopwatch.ElapsedMilliseconds < timeoutMs)
         {
-            if (condition()) return;
+            if (await condition().ConfigureAwait(false)) return;
             await Task.Delay(50).ConfigureAwait(false);
         }
         throw new TimeoutException("Timed out waiting for " + description + ".");
     }
 
-    private static string ReadConntrack()
+    // Linux 7.0 no longer exposes /proc/net/nf_conntrack; query the same ctnetlink dump path the production
+    // cleaner uses. A negative result is a netlink failure, never evidence of absence.
+    private static async Task<int> CountConntrackAsync(IPAddress address)
     {
-        const string path = "/proc/net/nf_conntrack";
-        if (!File.Exists(path))
-        {
-            if (File.Exists("/proc/net/ip_conntrack")) return File.ReadAllText("/proc/net/ip_conntrack");
-            throw new FileNotFoundException("nf_conntrack is not available in this network namespace; load nf_conntrack first (" + path + ").");
-        }
-        return File.ReadAllText(path);
+        int count = await new L3NetlinkConntrackCleaner().CountAddressAsync(address).ConfigureAwait(false);
+        if (count < 0) throw new InvalidOperationException("ctnetlink diagnostic dump failed for " + address + ".");
+        return count;
     }
 
     private static L3LeaseSnapshot Lease(byte families, IPAddress? v4, IPAddress? v6) => new()
@@ -557,12 +573,12 @@ while True:
             await tun.WritePacketAsync(BuildEcho(v4Client, IPAddress.Parse("1.1.1.1"), 0x3456, 1, [1]), CancellationToken.None);
             await AssertSilentAsync(tun);
 
-            await WaitUntilAsync(() => ReadConntrack().Contains("src=100.64.10.2", StringComparison.Ordinal), "IPv4 lease conntrack entry");
-            await WaitUntilAsync(() => ReadConntrack().Contains("src=fd00:10::2", StringComparison.Ordinal), "IPv6 lease conntrack entry");
+            await WaitUntilAsync(async () => await CountConntrackAsync(v4Client) > 0, "IPv4 lease conntrack entry");
+            await WaitUntilAsync(async () => await CountConntrackAsync(v6Client) > 0, "IPv6 lease conntrack entry");
             Assert.True(await backend.ClearLeaseAsync(Lease(L3AddressFamilies.IPv4, v4Client, null)), "per-lease IPv4 conntrack cleanup must succeed");
-            await WaitUntilAsync(() => !ReadConntrack().Contains("100.64.10.2", StringComparison.Ordinal), "IPv4 conntrack entries including related ICMP errors to be removed");
+            await WaitUntilAsync(async () => await CountConntrackAsync(v4Client) == 0, "IPv4 conntrack entries including related ICMP errors to be removed");
             Assert.True(await backend.ClearLeaseAsync(Lease(L3AddressFamilies.IPv6, null, v6Client)), "per-lease IPv6 conntrack cleanup must succeed");
-            await WaitUntilAsync(() => !ReadConntrack().Contains("fd00:10::2", StringComparison.Ordinal), "IPv6 conntrack entries including related ICMP errors to be removed");
+            await WaitUntilAsync(async () => await CountConntrackAsync(v6Client) == 0, "IPv6 conntrack entries including related ICMP errors to be removed");
 
             Assert.True(await backend.RollbackAsync());
             await backend.DisposeAsync();

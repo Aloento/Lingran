@@ -266,7 +266,10 @@ public sealed class L3LinuxGatewayBackend : IAsyncDisposable, IL3LeaseCleaner
         if (ContainsPriority(rules.StandardOutput, _options.RulePriority))
             throw new L3GatewayException($"IPv{family} rule priority {_options.RulePriority} is already in use; refusing to collide with a foreign rule.");
         L3CommandResult routes = await RunAsync(_options.IpCommandPath, [$"-{family}", "route", "show", "table", _options.RouteTable.ToString(CultureInfo.InvariantCulture)], cancellationToken).ConfigureAwait(false);
-        if (!routes.Succeeded) throw new L3GatewayException($"Could not read IPv{family} routing table {_options.RouteTable}: {Describe(routes)}");
+        // iproute2 exits 2 with "FIB table does not exist" for a table that has never been created; that is the
+        // normal fresh-host state, not a read failure. Any other non-zero exit must still fail closed.
+        if (!routes.Succeeded && !IsMissingRouteTable(routes))
+            throw new L3GatewayException($"Could not read IPv{family} routing table {_options.RouteTable}: {Describe(routes)}");
         if (!string.IsNullOrWhiteSpace(routes.StandardOutput))
             throw new L3GatewayException($"IPv{family} routing table {_options.RouteTable} is not empty; refusing to reuse a foreign table.");
         _ = pool;
@@ -706,6 +709,12 @@ public sealed class L3LinuxGatewayBackend : IAsyncDisposable, IL3LeaseCleaner
         string text = (result.StandardError + " " + result.StandardOutput).Trim();
         if (text.Length > 512) text = text[..512];
         return $"exit {result.ExitCode}: {text}";
+    }
+
+    private static bool IsMissingRouteTable(L3CommandResult result)
+    {
+        string text = result.StandardError + " " + result.StandardOutput;
+        return text.Contains("FIB table does not exist", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsNumeric(string value) => value.Length is > 0 and <= 16 && value.All(char.IsAsciiDigit);

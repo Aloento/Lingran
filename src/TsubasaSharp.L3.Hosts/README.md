@@ -57,6 +57,9 @@ firewall or TunPipeline code.
   - resolves related entries through `CTA_TUPLE_MASTER` up to 16 hops (cycles/over-deep chains fail closed), deletes
     related entries before masters by exact tuple, requires a per-request ACK (error 0 or -2 ENOENT), then re-dumps
     and requires zero selected residual entries. Any failure/timeout/cancellation returns false.
+  - internal `CountAddressAsync(address)` uses the same ctnetlink dump/selection path as a read-only diagnostic for
+    the real-kernel gate (returns -1 on netlink/parse failure, never a false zero). Linux 7.0 no longer exposes
+    `/proc/net/nf_conntrack`, so the gate reads presence/absence through ctnetlink instead of procfs.
 - `L3GatewayHost`: starts the backend and then `L3QuicServer` on the backend's non-owning TUN adapter with the
   backend as `IL3LeaseCleaner`; shutdown disposes the server first, then rolls back platform state. Lease options
   (pools/gateways/MTU/families) and the `L3PolicyTable` instance must match between gateway and server.
@@ -69,8 +72,11 @@ firewall or TunPipeline code.
 - Windows (Wintun + kernel forwarding + WFP + WinNAT/RRAS) and macOS (utun + PF NAT/state cleanup) gateway backends
   are not implemented; Linux is the first proof, not v1 completion.
 - No OS-level kill switch (D1 open).
-- The real-root Linux netns gate has not yet been executed from this Windows workstation (no WSL, no root, no Linux
-  VM here); it must be run on A1/a Linux VM before Linux M2-L can be called verified.
+- The real-root Linux netns gate is verified on A1 (Ubuntu aarch64 kernel 7.0.0-1013-oracle, 4 cores, root
+  passwordless sudo, iproute2 6.19.0, nftables 1.1.6): `Real_linux_netns_gateway_handles_l3_icmp_nat_policy_mss_conntrack_and_recovery`
+  passed (1 passed, 0 failed, ~7 s) on 2026-12-30 against the branch slice. The gate script has not yet been run on
+  the Windows workstation itself (no WSL/root there); Linux M2-L only is not v1 server completion because M2-W and
+  M2-M remain open.
 
 ## Tests
 
@@ -93,14 +99,25 @@ Real Linux kernel gate (root, disposable Linux VM/host with nftables, conntrack 
 sudo DOTNET=/path/to/dotnet bash scripts/v1/l3-linux-netns-test.sh
 ```
 
-The script creates fresh `tsl3gw` and `tsl3peer` network namespaces (and refuses to touch pre-existing ones), builds
-the test project, and runs `LinuxGatewayIntegrationTests` inside the gateway namespace. The gate executes real
-TUN + nftables + conntrack traffic: IPv4/IPv6 ICMP echo, NAT44/NAT66 (peer has no route to the pool), ICMP/ICMPv6
-port-unreachable error delivery, allowlist denial, mandatory special/pool/local drops even under 0.0.0.0/0 and ::/0,
-per-lease conntrack cleanup with absence readback from `/proc/net/nf_conntrack`, MSS clamp on SYN and SYN-ACK at
-egress MTUs 1280/1400/1500 (raw packet verification on the peer and the returning SYN-ACK), clean rollback, and crash
-recovery from an orphan journal + nft table/rules/global sysctls with no TUN. Unset `TSUBASHARP_L3_LINUX_GATEWAY_TEST`
-makes the test return immediately so regular unit runs need no privileges.
+The script creates fresh `tsl3gw` and `tsl3peer` network namespaces (and refuses to touch pre-existing ones), pins the
+gateway namespace's forwarding baseline to 0 (new namespaces can inherit `1` from the host), builds the test project,
+and runs `LinuxGatewayIntegrationTests` inside the gateway namespace. The gate executes real TUN + nftables +
+conntrack traffic: IPv4/IPv6 ICMP echo, NAT44/NAT66 (peer has no route to the pool), ICMP/ICMPv6 port-unreachable
+error delivery, allowlist denial, mandatory special/pool/local drops even under 0.0.0.0/0 and ::/0, per-lease
+conntrack cleanup with presence and post-delete absence readback through ctnetlink (`CountAddressAsync`, because
+Linux 7.0 ships no `/proc/net/nf_conntrack`), MSS clamp on SYN and SYN-ACK at egress MTUs 1280/1400/1500 (raw packet
+verification on the peer and the returning SYN-ACK), clean rollback, and crash recovery from an orphan journal + nft
+table/rules/global sysctls with no TUN. Unset `TSUBASHARP_L3_LINUX_GATEWAY_TEST` makes the test return immediately
+so regular unit runs need no privileges.
+
+Real-kernel findings fixed after the first A1 run: `ip route show table <N>` exits 2 with `FIB table does not
+exist` for a fresh table (preflight now treats only that exact kernel message as an empty table); Linux 7.0 has no
+`/proc/net/nf_conntrack` (gate diagnostics use ctnetlink); the kernel emits IPv6 multicast/link-local control reports
+(MLD/RS/NS to `ff02::/16`) on the gateway TUN itself, which are not responses to any client packet and are dropped by
+`L3QuicServer` because no lease owns that destination; the gate's silent assertion therefore only fails on packets
+addressed into the client pools. On hosts where an IPv4-only resolver shim is needed to build .NET, run the build
+with the shim but run the gate test process without it: `nft` crashes in `ip6addr_type_parse` when `getaddrinfo`
+returns an IPv4 address for an IPv6 literal.
 
 ## Server lease-cleanup seam
 

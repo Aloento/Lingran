@@ -96,6 +96,35 @@ public sealed class L3NetlinkConntrackCleaner : IL3ConntrackCleaner
         return new ValueTask<bool>(Task.Run(() => Run(expected.AddressFamily, candidate => candidate.Equals(expected), cancellationToken), cancellationToken));
     }
 
+    /// <summary>Diagnostic count of entries selected by the same rules as ClearAddressAsync; -1 on netlink/parse failure.</summary>
+    internal ValueTask<int> CountAddressAsync(IPAddress address, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        if (cancellationToken.IsCancellationRequested) return ValueTask.FromResult(-1);
+        IPAddress expected = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+        return new ValueTask<int>(Task.Run(() => CountRun(expected.AddressFamily, candidate => candidate.Equals(expected), cancellationToken), cancellationToken));
+    }
+
+    private int CountRun(AddressFamily addressFamily, Func<IPAddress, bool> matches, CancellationToken cancellationToken)
+    {
+        if (!BitConverter.IsLittleEndian || cancellationToken.IsCancellationRequested) return -1;
+        int family = addressFamily == AddressFamily.InterNetwork ? 2 : addressFamily == AddressFamily.InterNetworkV6 ? 10 : 0;
+        if (family == 0) return -1;
+        try
+        {
+            using IL3NetlinkTransport? transport = _transportFactory(addressFamily);
+            if (transport is null) return -1;
+            uint seq = 1;
+            if (!TryDump(transport, ref seq, family, cancellationToken, out List<L3ConntrackEntry> entries)) return -1;
+            if (!TrySelectEntries(entries, matches, out List<(L3ConntrackEntry Entry, int Depth)> selected)) return -1;
+            return selected.Count;
+        }
+        catch (Exception)
+        {
+            return -1;
+        }
+    }
+
     private bool Run(AddressFamily addressFamily, Func<IPAddress, bool> matches, CancellationToken cancellationToken)
     {
         if (!BitConverter.IsLittleEndian || cancellationToken.IsCancellationRequested)

@@ -292,6 +292,32 @@ public sealed class BackendLifecycleTests : IDisposable
     }
 
     [Fact]
+    public async Task Preflight_accepts_kernel_missing_fib_table_but_rejects_other_route_read_errors()
+    {
+        Fixture f = NewFixture("missing-table");
+        bool fail = true;
+        f.Kernel.FailWhen = (_, a) => fail && a.Count >= 4 && a[1] == "route" && a[2] == "show" && a[3] == "table";
+        f.Kernel.FailMessage = "Error: ipv4: FIB table does not exist.\nDump terminated";
+        // Make the injected failure affect only the preflight probe, not the later verified readbacks.
+        f.Kernel.FailWhen = (_, a) =>
+        {
+            bool hit = fail && a.Count >= 4 && a[1] == "route" && a[2] == "show" && a[3] == "table";
+            if (hit) fail = false;
+            return hit;
+        };
+        await f.Backend.StartAsync();
+        Assert.Equal(L3GatewayBackendState.Running, f.Backend.State);
+        await f.Backend.DisposeAsync();
+
+        Fixture bad = NewFixture("bad-table-read");
+        bad.Kernel.FailWhen = (_, a) => a.Count >= 4 && a[1] == "route" && a[2] == "show" && a[3] == "table";
+        bad.Kernel.FailMessage = "permission denied";
+        await Assert.ThrowsAsync<L3GatewayException>(() => bad.Backend.StartAsync().AsTask());
+        Assert.Equal(L3GatewayBackendState.Stopped, bad.Backend.State);
+        await bad.Backend.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Orphan_journal_is_recovered_before_fresh_start_and_ignores_vanished_per_tun_sysctls()
     {
         string dir = Path.Combine(_root, "recover");

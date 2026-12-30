@@ -606,6 +606,16 @@
       "rule": "ip.linklocal",
       "path": "tests/TsubasaSharp.L3.Hosts.Tests/LinuxGatewayIntegrationTests.cs",
       "reason": "Synthetic L3 netns kernel gate fixtures for link-local/metadata mandatory-drop checks; not deployed endpoints"
+    },
+    {
+      "rule": "ip.linklocal",
+      "path": "scripts/v1/l3-linux-netns-test.sh",
+      "reason": "Disposable netns gate peer fixture for metadata/link-local mandatory-drop checks; not deployed endpoints"
+    },
+    {
+      "rule": "ip.private",
+      "path": "scripts/v1/l3-linux-netns-test.sh",
+      "reason": "Disposable netns gate peer fixture for private/ULA mandatory-drop checks; not deployed endpoints"
     }
   ]
 }

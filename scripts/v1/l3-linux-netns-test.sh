@@ -35,6 +35,9 @@ ip link add veth-gw type veth peer name veth-peer
 ip link set veth-gw netns "$GW_NS"
 ip link set veth-peer netns "$PEER_NS"
 ip netns exec "$GW_NS" ip link set lo up
+# A new namespace may inherit forwarding=1 from the host; pin the clean baseline the gate asserts it restores.
+ip netns exec "$GW_NS" sysctl -qw net.ipv4.ip_forward=0
+ip netns exec "$GW_NS" sysctl -qw net.ipv6.conf.all.forwarding=0
 ip netns exec "$GW_NS" ip link set veth-gw up
 ip netns exec "$PEER_NS" ip link set lo up
 ip netns exec "$PEER_NS" ip link set veth-peer up

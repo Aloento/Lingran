@@ -286,6 +286,10 @@ public sealed class NetlinkAndAdapterTests
         Assert.Equal(2, v4.Sent.Count); // initial dump + postcondition re-dump even when nothing matched
         var nullFactory = new L3NetlinkConntrackCleaner(_ => null);
         Assert.False(await nullFactory.ClearAddressAsync(IPAddress.Parse("100.64.10.2")));
+        Assert.Equal(-1, await nullFactory.CountAddressAsync(IPAddress.Parse("100.64.10.2")));
+        (L3NetlinkConntrackCleaner diagnostic, ScriptedTransport diagnosticV4, _, _) = ScriptedCleaner(firstDumpHasEntries: false);
+        Assert.Equal(0, await diagnostic.CountAddressAsync(IPAddress.Parse("100.64.10.2")));
+        Assert.Single(diagnosticV4.Sent);
         using var cancellation = new CancellationTokenSource(); cancellation.Cancel();
         Assert.False(await empty.ClearAddressAsync(IPAddress.Parse("100.64.10.2"), cancellation.Token));
     }
