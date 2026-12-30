@@ -398,7 +398,7 @@ public sealed class CliTunTests
         Assert.Contains(preparation.Diagnostics, diagnostic => diagnostic.Code == expectedCode);
     }
 
-    private sealed class CliTestPlatformBackend : ITunPlatformBackend
+    internal sealed class CliTestPlatformBackend : ITunPlatformBackend
     {
         public string PlatformId => "windows-tun";
         public Dictionary<string, string> State { get; } = new(StringComparer.Ordinal);
@@ -450,7 +450,7 @@ public sealed class CliTunTests
         }
     }
 
-    private sealed class CliTestTunDevice : HostTunDevice
+    internal sealed class CliTestTunDevice : HostTunDevice
     {
         private readonly Channel<byte[]> _incoming = Channel.CreateUnbounded<byte[]>();
         private int _disposed;

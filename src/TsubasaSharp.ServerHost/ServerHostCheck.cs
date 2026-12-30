@@ -101,9 +101,10 @@ public static class ServerHostCheck
 
     private static IReadOnlyList<string> DescribeHttpProtocols(CoverListenerOptions listener)
     {
-        var names = new List<string>(2);
+        var names = new List<string>(3);
         if (listener.EnableHttp1) names.Add("HTTP/1.1");
         if (listener.EnableHttp2) names.Add("HTTP/2");
+        if (listener.EnableHttp3) names.Add("HTTP/3");
         return names;
     }
 }

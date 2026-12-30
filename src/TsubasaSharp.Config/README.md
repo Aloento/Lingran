@@ -6,7 +6,7 @@
 
 ## Overview
 
-The schema deliberately stays above transport implementations. It does carry the bounded `quicStream` sections described below (client receive-window/congestion-control tuning and the optional server thin listener with its allowlist and limits); legacy HTTP-lane records were removed. There is no FEC, third-party proxy protocols, cloud identity, sync or telemetry settings, and no raw credentials. A node endpoint and a secret reference are inputs for a host adapter, not a working tunnel by themselves.
+The schema deliberately stays above transport implementations. It does carry the bounded `quicStream` sections described below (`profile`, client receive-window/congestion-control tuning, and the optional server listener/allowlist/limits); legacy HTTP-lane records were removed. There is no FEC, third-party proxy protocols, cloud identity, sync or telemetry settings, and no raw credentials. A node endpoint and a secret reference are inputs for a host adapter, not a working tunnel by themselves.
 
 | Property | Contract |
 | --- | --- |
@@ -17,7 +17,7 @@ The schema deliberately stays above transport implementations. It does carry the
 | Target | `net11.0`, C# 15, nullable enabled, warnings as errors; no runtime package dependencies |
 
 > [!NOTE]
-> The only carrier in the tree is QUIC-STREAM/1 over TLS 1.3 (ALPN `ts1-quic-stream/1`) on native MsQuic, configured through the optional server `quicStream` section (with optional `udpExit`) and optional client `quicStream` tuning and `enableDatagrams` opt-in. There is no protocol selector and no legacy TS1 or HTTP-lane fallback. Legacy HTTP-lane records and branches were removed in v1. HTTP/3 is not implemented, and configuration exposes neither an HTTP/3 option nor a carrier selector.
+> The carrier is selected explicitly by `quicStream.profile`: `legacyV0` (default; frozen QUIC-STREAM/1 over TLS 1.3, ALPN `ts1-quic-stream/1`, on native MsQuic, with optional `udpExit`/`enableDatagrams` UDP DATAGRAM) or `http3Exit` (opt-in HTTP/3 exit profile on a configured public cover listener/port, with `udpExit` and `enableDatagrams` rejected). Omission defaults to LegacyV0 and unknown profile names fail closed. There is no legacy TS1 or HTTP-lane fallback, and old HTTP-lane branches were removed in v1.
 
 ## Usage
 
@@ -80,15 +80,16 @@ After `cover`, a server document may include an optional `httpLane` section. It 
 
 ### Optional QUIC-STREAM/1 thin TCP/UDP listener
 
-After `httpLane`, a server document may include an optional `quicStream` section. When present, its non-tuning members are required:
+After `cover`, a server document may include an optional `quicStream` section. When present, its non-tuning members are required:
 
-- `bind` — required IP literal for the separate QUIC UDP listener; `port` — required integer 1–65535.
+- `profile` — optional `legacyV0` (default; separate native MsQuic listener, ALPN `ts1-quic-stream/1`) or `http3Exit` (opt-in HTTP/3 exit profile on the configured public cover endpoint). In `http3Exit`, `bind` and `port` must match one entry of `listeners[]`; the matching cover listener serves HTTP/1.1+HTTP/2 over TCP and HTTP/3 over UDP on the same port and the separate listener is not started. `udpExit` is rejected under `http3Exit`.
+- `bind` — required IP literal for the separate QUIC UDP listener in LegacyV0, or for the matching cover listener in Http3Exit; `port` — required integer 1–65535.
 - `tokenStoreDirectory` — required absolute path to the host-local bearer token store. Config validates syntax only and never reads or creates the directory; ServerHost checks that it exists and is readable when `serve` or `check-config` runs.
 - `allow` — required 1–32 rules, each with a canonical numeric `cidr` (no host bits, not `/0`) and a non-empty list of up to 64 distinct TCP ports in 1–65535. It is explicit and default-deny with no wildcard; only numeric TCP destinations are authorized.
-- `udpExit` — optional object enabling the QUIC-STREAM/1 RFC 9221 DATAGRAM UDP exit. It contains only a required `allow` list (same rule shape and bounds as `allow`, but ports are UDP destination ports 1–65535). Omitting `udpExit` leaves DATAGRAM and UDP exit disabled; the TCP `allow` list never authorizes UDP, and the UDP allowlist never authorizes TCP.
+- `udpExit` — optional object enabling the QUIC-STREAM/1 RFC 9221 DATAGRAM UDP exit. It contains only a required `allow` list (same rule shape and bounds as `allow`, but ports are UDP destination ports 1–65535). Omitting `udpExit` leaves DATAGRAM and UDP exit disabled; the TCP `allow` list never authorizes UDP, and the UDP allowlist never authorizes TCP. `udpExit` is valid only for `legacyV0`; `profile: http3Exit` with `udpExit` fails validation (`config.option_not_allowed` at `$.quicStream.udpExit`).
 - Optional `streamReceiveWindowBytes` (default `16777216`; power of two, 1–64 MiB), `streamReceiveBufferBytes` (default `65536`; 4 KiB–1 MiB), `connectionFlowControlWindowBytes` (default `67108864`; power of two, 4 KiB–256 MiB, at least the stream window), `receiveWindowBudgetBytes` (default `268435456`; 64 MiB to `long.MaxValue / 2`; `maxConcurrentSessions × connectionFlowControlWindowBytes` must not exceed it), `congestionControl` (`cubic` default or `bbr`), `maxConcurrentSessions` (default `4`; 1–32), `maxConcurrentFlowsPerConnection` (default `64`; 1–256) and `maxConcurrentFlows` (default `64`; 1–4096).
 
-An absent `quicStream` leaves a cover-only server (no exit listener). Config does not enforce runtime conflicts or read the token store; `TsubasaSharp.ServerHost` rejects `quicStream` combined with TLS 1.2 compatibility, and reads/enforces the allowlist when the host runs. The QUIC native runtime requirement and listener lifecycle belong to the host and `TsubasaSharp.QuicStreams`.
+An absent `quicStream` leaves a cover-only server (no exit listener). Config does not read the token store; `TsubasaSharp.ServerHost` rejects `quicStream` combined with TLS 1.2 compatibility, validates the Http3Exit listener match and runtime availability, and reads/enforces the allowlist when the host runs. The native runtime requirement and listener lifecycle belong to the host and `TsubasaSharp.QuicStreams`.
 
 ## Client document (version 1)
 
@@ -121,12 +122,13 @@ Top-level fields in canonical order: `version`, `localProxy`, `nodes`, `pools`, 
 
 ### QUIC-STREAM/1 tuning
 
-- **`quicStream`** — optional tuning for the client QUIC-STREAM/1 carrier (ALPN `ts1-quic-stream/1`). The CLI always composes QUIC-STREAM/1 through `QuicStreamClientHostComposer.CreateHost`; omitting the section or a field keeps the measured defaults. It has no protocol selector and never stores trust anchors: the CLI requires `--trust-root <file>` for `run` and `check-config --check-secrets`.
+- **`quicStream`** — optional carrier selection and tuning for the client. `profile` is `legacyV0` (default; ALPN `ts1-quic-stream/1`, separate MsQuic listener semantics, optional `enableDatagrams`) or `http3Exit` (opt-in standard HTTP/3 with ALPN `h3` and TLS 1.3 over the configured node cover endpoint, no TCP/HTTP fallback, `enableDatagrams` rejected). The CLI composes the selected profile through `QuicStreamClientHostComposer.CreateHost`; omitting the section or a field keeps the defaults. Trust anchors are never stored in config: the CLI requires `--trust-root <file>` for `run` and `check-config --check-secrets`.
   - `streamReceiveWindowBytes` — default `16777216`; power of two in 1–64 MiB.
   - `streamReceiveBufferBytes` — default `65536`; 4 KiB–1 MiB.
   - `connectionFlowControlWindowBytes` — default `67108864`; power of two in 4 KiB–256 MiB and at least `streamReceiveWindowBytes`.
   - `congestionControl` — `cubic` (default) or `bbr`; BBR is explicit A/B only.
-  - `enableDatagrams` — default `false`; opt in to RFC 9221 DATAGRAM for the optional thin UDP exit. It never enables UDP by itself: both peers must negotiate DATAGRAM and the server must expose `udpExit`.
+  - `profile` — default `legacyV0`; accepted values `legacyV0` and `http3Exit`. Unknown names fail closed.
+  - `enableDatagrams` — default `false`; opt in to RFC 9221 DATAGRAM for the optional LegacyV0 UDP exit. It never enables UDP by itself: both peers must negotiate DATAGRAM and the server must expose `udpExit`. `http3Exit` with `enableDatagrams: true` fails validation (`config.option_not_allowed` at `$.quicStream.enableDatagrams`); HTTP/3 datagrams are not supported.
 
 ### Defaults and limits
 

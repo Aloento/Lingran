@@ -1,8 +1,11 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Authentication;
+using Microsoft.AspNetCore.Http;
 using TsubasaSharp.Config;
 using TsubasaSharp.Cover;
 using TsubasaSharp.Cover.Certificates;
+using TsubasaSharp.MsQuic.Hosting;
 
 namespace TsubasaSharp.ServerHost;
 
@@ -21,6 +24,12 @@ internal static class ServerHostPlanBuilder
 {
     public static async Task<ServerHostPlan> BuildAsync(
         ServerConfig configuration, ServerHostOptions? options, CancellationToken cancellationToken = default)
+        => await BuildAsync(configuration, options, http3TunnelHandler: null, cancellationToken).ConfigureAwait(false);
+
+    public static async Task<ServerHostPlan> BuildAsync(
+        ServerConfig configuration, ServerHostOptions? options,
+        Func<HttpContext, CancellationToken, ValueTask<bool>>? http3TunnelHandler,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         options ??= new ServerHostOptions();
@@ -38,10 +47,22 @@ internal static class ServerHostPlanBuilder
             return Failure(new HostDiagnostic(HostErrorCodes.QuicStreamTls12Conflict, "$.quicStream",
                 "QUIC-STREAM/1 requires TLS 1.3; disable AllowTls12Compatibility or omit quicStream."));
         }
+        if (configuration.QuicStream?.Profile == QuicStreamProfile.Http3Exit)
+        {
+            try
+            {
+                Http3NativeRuntime.EnsureSupported();
+            }
+            catch (MsQuicHostRuntimeException exception)
+            {
+                return Failure(new HostDiagnostic(HostErrorCodes.QuicStreamRuntimeUnavailable, "$.quicStream",
+                    "The HTTP/3 exit profile requires the approved app-local MsQuic 2.6.5 OpenSSL runtime (" + exception.Code + ")."));
+            }
+        }
 
         if (configuration.Certificate is AcmeCertificateConfig acmeConfig)
         {
-            return await BuildAcmePlanAsync(configuration, options, acmeConfig, cancellationToken).ConfigureAwait(false);
+            return await BuildAcmePlanAsync(configuration, options, acmeConfig, http3TunnelHandler, cancellationToken).ConfigureAwait(false);
         }
 
         var policy = CertificateMaterialPolicy.CheckExternalFilesAllowed(
@@ -105,7 +126,7 @@ internal static class ServerHostPlanBuilder
         CoverServerOptions coverOptions;
         try
         {
-            coverOptions = CreateCoverOptions(configuration, options, source);
+            coverOptions = CreateCoverOptions(configuration, options, source, http3TunnelHandler);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -123,7 +144,8 @@ internal static class ServerHostPlanBuilder
     }
 
     private static async Task<ServerHostPlan> BuildAcmePlanAsync(
-        ServerConfig configuration, ServerHostOptions options, AcmeCertificateConfig acmeConfig, CancellationToken cancellationToken)
+        ServerConfig configuration, ServerHostOptions options, AcmeCertificateConfig acmeConfig,
+        Func<HttpContext, CancellationToken, ValueTask<bool>>? http3TunnelHandler, CancellationToken cancellationToken)
     {
         AcmeHostCertificateCoordinator coordinator;
         try
@@ -148,7 +170,7 @@ internal static class ServerHostPlanBuilder
 
         try
         {
-            var coverOptions = CreateCoverOptions(configuration, options, coordinator);
+            var coverOptions = CreateCoverOptions(configuration, options, coordinator, http3TunnelHandler);
             return new ServerHostPlan
             {
                 Configuration = configuration,
@@ -207,7 +229,8 @@ internal static class ServerHostPlanBuilder
     }
 
     private static CoverServerOptions CreateCoverOptions(
-        ServerConfig configuration, ServerHostOptions options, ICertificateSource source)
+        ServerConfig configuration, ServerHostOptions options, ICertificateSource source,
+        Func<HttpContext, CancellationToken, ValueTask<bool>>? http3TunnelHandler)
     {
         var mode = configuration.Cover.Mode switch
         {
@@ -254,17 +277,27 @@ internal static class ServerHostPlanBuilder
         }
 
         var listeners = new CoverListenerOptions[configuration.Listeners.Length];
+        bool http3Profile = configuration.QuicStream?.Profile == QuicStreamProfile.Http3Exit;
         for (var index = 0; index < listeners.Length; index++)
         {
             var configured = configuration.Listeners[index];
+            IPAddress bindAddress = IPAddress.Parse(configured.Bind);
+            bool http3Listener = http3Profile && configuration.QuicStream is { } quicStream
+                && quicStream.Port == configured.Port
+                && IPAddress.TryParse(quicStream.Bind, out IPAddress? quicBind)
+                && bindAddress.Equals(quicBind);
+            int listenPort = options.UseEphemeralPortsForTesting
+                ? (http3Listener ? AllocateDualProtocolPort(bindAddress) : 0)
+                : configured.Port;
             listeners[index] = new CoverListenerOptions
             {
                 Id = configured.Id,
-                ListenAddress = IPAddress.Parse(configured.Bind),
-                ListenPort = options.UseEphemeralPortsForTesting ? 0 : configured.Port,
+                ListenAddress = bindAddress,
+                ListenPort = listenPort,
                 Enabled = true,
                 EnableHttp1 = true,
                 EnableHttp2 = true,
+                EnableHttp3 = http3Listener,
                 PublicHostNames = [],
             };
         }
@@ -279,6 +312,7 @@ internal static class ServerHostPlanBuilder
             TlsProtocols = options.AllowTls12Compatibility
                 ? SslProtocols.Tls12 | SslProtocols.Tls13
                 : SslProtocols.Tls13,
+            Http3TunnelHandler = http3Profile ? http3TunnelHandler : null,
             Certificates = new CoverCertificateOptions
             {
                 Source = source,
@@ -287,6 +321,36 @@ internal static class ServerHostPlanBuilder
             },
             ManagementPort = null,
         };
+    }
+
+    private static int AllocateDualProtocolPort(IPAddress address)
+    {
+        for (int attempt = 0; attempt < 64; attempt++)
+        {
+            int port;
+            try
+            {
+                using var tcp = new TcpListener(address, 0);
+                tcp.Start();
+                port = ((IPEndPoint)tcp.LocalEndpoint).Port;
+            }
+            catch (SocketException)
+            {
+                continue;
+            }
+            try
+            {
+                using var udp = new UdpClient(new IPEndPoint(address, port));
+                using var tcpAgain = new TcpListener(address, port);
+                tcpAgain.Start();
+                tcpAgain.Stop();
+                return port;
+            }
+            catch (SocketException)
+            {
+            }
+        }
+        throw new InvalidOperationException("Could not allocate a shared ephemeral TCP/UDP port for HTTP/3.");
     }
 
     internal static async ValueTask DisposeQuietlyAsync(ICertificateSource source)
