@@ -477,7 +477,7 @@ public sealed class WindowsL3EndToEndTests
                 new L3PolicyRule(new L3IpPrefix(peerV6, 128), L3TransportProtocols.Tcp | L3TransportProtocols.Udp, new L3PortRange(9000, 9002)),
                 new L3PolicyRule(new L3IpPrefix(peerV6, 128), L3TransportProtocols.Icmpv6),
             });
-            L3LeaseOptions leaseOptions = L3LeaseOptions.CreateDefault(L3AddressFamilies.All);
+            L3LeaseOptions leaseOptions = L3LeaseOptions.CreateDefault(L3AddressFamilies.All) with { Mtu = 1280 };
             var options = new L3WindowsGatewayOptions
             {
                 StateDirectory = stateDirServer,
