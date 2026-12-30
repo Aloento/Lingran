@@ -256,7 +256,15 @@ internal sealed class FakeMacOsSystem : IL3CommandRunner
         foreach (FakeAddress address in iface.Addresses)
         {
             if (address.Address.AddressFamily == AddressFamily.InterNetwork)
-                builder.AppendLine($"\tinet {address.Address} --> {address.Address} netmask 0xffffffff");
+            {
+                uint mask = address.PrefixLength switch
+                {
+                    0 => 0u,
+                    32 => 0xFFFFFFFFu,
+                    _ => 0xFFFFFFFFu << (32 - address.PrefixLength),
+                };
+                builder.AppendLine($"\tinet {address.Address} --> {address.Address} netmask 0x{mask:x8}");
+            }
             else
                 builder.AppendLine($"\tinet6 {address.Address} prefixlen {address.PrefixLength} scopeid 0x4");
         }

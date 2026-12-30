@@ -44,7 +44,7 @@ public sealed class L3TunHostOptions
     public string? WintunDllPath { get; init; }
     /// <summary>Test/embedding seam; null uses the real platform TUN device from TunDeviceFactory.</summary>
     public Func<TunDeviceOptions, ITunDevice>? OpenTunDevice { get; init; }
-    /// <summary>Test/embedding seam; null uses the Linux route/address backend and fails closed elsewhere.</summary>
+    /// <summary>Test/embedding seam; null uses the platform route/address backend (Linux or macOS) and fails closed elsewhere.</summary>
     public Func<L3ClientPlatformRequest, IL3ClientTunPlatform>? CreatePlatform { get; init; }
 
     public byte OfferedFamilies => GetRequiredFamilies(Capture);

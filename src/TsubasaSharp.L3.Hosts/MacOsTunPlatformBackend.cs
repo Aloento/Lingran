@@ -447,7 +447,7 @@ public sealed class MacOsTunPlatformBackend : ITunPlatformBackend
         {
             if (current.Length == 0)
                 return;
-            if (current.Length != 1 || current[0].ToHostPrefix() != resource.Prefix)
+            if (current.Length != 1 || current[0].ToPrefix() != resource.Prefix)
                 throw BackendFailure("write.address-collision", $"Cannot remove IPv{FamilyNumber(resource.Prefix.Family)} address '{expected}' from '{resource.InterfaceName}': current interface address state '{FormatAddresses(iface, resource.Prefix.Family)}' does not match the journaled resource. Refusing to delete a foreign address.");
             await RunCheckedAsync(_ifconfigPath, BuildAddressCommand(resource, delete: true), "address.delete", cancellationToken).ConfigureAwait(false);
             IfaceSnapshot after = await ReadInterfaceAsync(resource.InterfaceName, cancellationToken).ConfigureAwait(false);
@@ -455,14 +455,14 @@ public sealed class MacOsTunPlatformBackend : ITunPlatformBackend
                 throw BackendFailure("write.address-verify", $"Address readback for '{resource.InterfaceName}' still contains IPv{FamilyNumber(resource.Prefix.Family)} state '{FormatAddresses(after, resource.Prefix.Family)}' after delete.");
             return;
         }
-        if (current.Length == 1 && current[0].ToHostPrefix() == resource.Prefix)
+        if (current.Length == 1 && current[0].ToPrefix() == resource.Prefix)
             return;
         if (current.Length != 0)
             throw BackendFailure("write.address-collision", $"Cannot add IPv{FamilyNumber(resource.Prefix.Family)} address '{expected}' to '{resource.InterfaceName}': current interface address state '{FormatAddresses(iface, resource.Prefix.Family)}' requires manual reconciliation. Refusing to overwrite or share ownership.");
         await RunCheckedAsync(_ifconfigPath, BuildAddressCommand(resource, delete: false), "address.set", cancellationToken).ConfigureAwait(false);
         IfaceSnapshot readback = await ReadInterfaceAsync(resource.InterfaceName, cancellationToken).ConfigureAwait(false);
         IfaceAddress[] afterAdd = readback.Addresses.Where(address => address.Family == resource.Prefix.Family).ToArray();
-        if (afterAdd.Length != 1 || afterAdd[0].ToHostPrefix() != resource.Prefix)
+        if (afterAdd.Length != 1 || afterAdd[0].ToPrefix() != resource.Prefix)
             throw BackendFailure("write.address-verify", $"Address readback for '{resource.InterfaceName}' reported IPv{FamilyNumber(resource.Prefix.Family)} state '{FormatAddresses(readback, resource.Prefix.Family)}', expected '{expected}'.");
     }
 
@@ -536,27 +536,34 @@ public sealed class MacOsTunPlatformBackend : ITunPlatformBackend
 
     internal static IReadOnlyList<RouteEntry> ParseNetstat(string output, AddressFamily family)
     {
+        ArgumentNullException.ThrowIfNull(output);
         var result = new List<RouteEntry>();
+        bool sawTableHeader = false;
         foreach (string rawLine in output.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries))
         {
             string line = rawLine.Trim();
             if (line.Length == 0)
                 continue;
+            if (line is "Routing tables" or "Internet:" or "Internet6:")
+                continue;
             string[] tokens = Regex.Split(line, @"\s+");
+            if (tokens[0] == "Destination")
+            {
+                if (tokens.Length < 4 || tokens[1] != "Gateway" || tokens[2] != "Flags" || tokens[3] != "Netif")
+                    throw BackendFailure("route.snapshot-parse", $"Malformed macOS netstat table header '{line}'.");
+                sawTableHeader = true;
+                continue;
+            }
             if (tokens.Length < 4)
-                continue;
-            if (tokens[0] is "Routing" or "Internet:" or "Internet6:" or "Destination")
-                continue;
-            if (tokens[1] is "Gateway" || tokens[2] is "Flags" or "Netif")
-                continue;
+                throw BackendFailure("route.snapshot-parse", $"Malformed macOS netstat line '{line}': destination, gateway, flags and interface are required.");
             if (!FlagsPattern.IsMatch(tokens[2]))
-                continue;
+                throw BackendFailure("route.snapshot-parse", $"Malformed macOS netstat flags '{tokens[2]}' in line '{line}'.");
             if (!TryParseNetstatDestination(tokens[0], family, out IpPrefix prefix))
                 throw BackendFailure("route.snapshot-parse", $"Could not parse macOS netstat destination '{tokens[0]}' in line '{line}'.");
             string gatewayToken = tokens[1];
             string iface = tokens[3];
-            if (string.IsNullOrWhiteSpace(iface) || iface == "Expire")
-                continue;
+            if (string.IsNullOrWhiteSpace(iface) || iface == "Expire" || iface.Any(static c => char.IsControl(c)))
+                throw BackendFailure("route.snapshot-parse", $"Malformed macOS netstat interface '{iface}' in line '{line}'.");
             // macOS netstat prints link-layer gateways such as "link#7" for Ethernet direct routes, but prints the
             // interface's own name (for example "utun4") as the gateway of a direct utun route. Both forms are direct.
             bool isDirect = gatewayToken.StartsWith("link#", StringComparison.Ordinal)
@@ -573,6 +580,11 @@ public sealed class MacOsTunPlatformBackend : ITunPlatformBackend
                 }
             }
             result.Add(new RouteEntry(prefix, gatewayToken, iface, tokens[2], isDirect, gatewayAddress));
+        }
+        if (!sawTableHeader || result.Count == 0)
+        {
+            throw BackendFailure("route.snapshot-parse",
+                $"macOS netstat returned no usable routing table for {family} (tableHeader={sawTableHeader}, routes={result.Count}).");
         }
         return result;
     }
@@ -820,19 +832,13 @@ public sealed class MacOsTunPlatformBackend : ITunPlatformBackend
 
     private static bool RouteMatchesModel(RouteEntry route, RouteModel model)
     {
-        if (route.Prefix != model.Prefix)
+        if (route.Prefix != model.Prefix || !string.Equals(route.Interface, model.Interface, StringComparison.Ordinal))
             return false;
-        if (model.Role == CaptureRole)
-            return route.IsDirectGateway && string.Equals(route.Interface, model.Interface, StringComparison.Ordinal);
-        if (model.IsDirect)
-            return route.IsDirectGateway && string.Equals(route.Interface, model.Interface, StringComparison.Ordinal);
+        if (model.Role == CaptureRole || model.IsDirect)
+            return route.IsDirectGateway;
         if (route.GatewayAddress is null || model.GatewayAddress is null)
             return false;
-        if (!route.GatewayAddress.Equals(model.GatewayAddress))
-            return false;
-        if (route.GatewayAddress.IsIPv6LinkLocal)
-            return string.Equals(route.Interface, model.Interface, StringComparison.Ordinal);
-        return true;
+        return route.GatewayAddress.Equals(model.GatewayAddress);
     }
 
     private static bool TryParseUtunName(string name)
@@ -884,7 +890,7 @@ public sealed class MacOsTunPlatformBackend : ITunPlatformBackend
     private static int FamilyNumber(AddressFamily family) => family == AddressFamily.InterNetwork ? 4 : 6;
 
     private static string FormatAddresses(IfaceSnapshot iface, AddressFamily family)
-        => string.Join(",", iface.Addresses.Where(address => address.Family == family).Select(static address => address.ToHostPrefix().ToString()).ToArray());
+        => string.Join(",", iface.Addresses.Where(address => address.Family == family).Select(static address => address.ToPrefix().ToString()).ToArray());
 
     private static (int FamilyCode, IpPrefix Prefix, string InterfaceName) ParseAddressKeyCore(PlatformResourceKey key)
     {
@@ -969,7 +975,7 @@ public sealed class MacOsTunPlatformBackend : ITunPlatformBackend
     private sealed record IfaceAddress(IPAddress Address, int PrefixLength)
     {
         public AddressFamily Family => Address.AddressFamily;
-        public IpPrefix ToHostPrefix() => IpPrefix.Create(Address, Family == AddressFamily.InterNetwork ? 32 : 128);
+        public IpPrefix ToPrefix() => IpPrefix.Create(Address, PrefixLength);
     }
 
     private sealed record IfaceSnapshot(string Name, int Mtu, bool IsPointToPoint, IReadOnlyList<IfaceAddress> Addresses);
@@ -991,7 +997,7 @@ public sealed class MacOsTunPlatformBackend : ITunPlatformBackend
         IPAddress? GatewayAddress)
     {
         public AddressFamily Family => Prefix.Family;
-        public string Descriptor => IsDirect ? "direct|" + Interface : "gw|" + GatewayAddress + (GatewayAddress is not null && GatewayAddress.IsIPv6LinkLocal ? "%" + Interface : string.Empty);
+        public string Descriptor => IsDirect ? "direct|" + Interface : "gw|" + GatewayAddress + "|" + Interface;
     }
 
     private sealed record MtuResource(string InterfaceName, int OriginalMtu, int DesiredMtu);

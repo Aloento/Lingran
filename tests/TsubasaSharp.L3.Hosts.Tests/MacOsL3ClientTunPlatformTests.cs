@@ -504,4 +504,158 @@ public sealed class MacOsL3ClientTunPlatformTests : IDisposable
         Assert.Null(route6.GatewayAddress);
         Assert.Equal(CaptureV6, route6.Prefix);
     }
+
+    [Fact]
+    public async Task Platform_ApplyCompensationFailure_RetainsJournal_ThenSamePlatformRollbackRetriesAndRestores()
+    {
+        FakeMacOsSystem system = new();
+        string baseline = system.RouteSnapshotKey();
+        string directory = NewStateDirectory();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.Split(CaptureV4, CaptureV6), WithRelay(), TunnelV4, TunnelV6, 1380);
+        await using MacOsL3ClientTunPlatform platform = MacOsL3ClientTunPlatform.CreateForTesting(
+            Request(directory), system, FakeMacOsSystem.RoutePath, FakeMacOsSystem.IfconfigPath, FakeMacOsSystem.NetstatPath);
+        system.Interceptor = (executable, arguments) =>
+        {
+            if (executable != FakeMacOsSystem.RoutePath) return null;
+            if (arguments.Contains("add") && arguments.Contains(CaptureV4.ToString()))
+                return new L3CommandResult(1, string.Empty, "injected apply failure");
+            if (arguments.Contains("delete"))
+                return new L3CommandResult(1, string.Empty, "injected compensation failure");
+            return null;
+        };
+
+        L3TunHostException failed = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.ApplyAsync(LeaseFor(plan), plan));
+        Assert.Equal("l3.rollback_failed", failed.Code);
+        Assert.NotEqual(baseline, system.RouteSnapshotKey());
+        string journalFile = Assert.Single(Directory.GetFiles(Path.Combine(directory, "journals"), "*.json"));
+        Assert.Contains("\"Status\":\"RollbackFailed\"", await File.ReadAllTextAsync(journalFile));
+
+        // The same platform instance must retry the persisted compensation instead of treating the missing
+        // in-memory Applied journal as a no-op after ApplyAsync failed.
+        system.Interceptor = null;
+        await platform.RollbackAsync();
+        Assert.Equal(baseline, system.RouteSnapshotKey());
+        Assert.Empty(system.Interfaces[FakeMacOsSystem.Iface].Addresses);
+        Assert.Equal(1500, system.Interfaces[FakeMacOsSystem.Iface].Mtu);
+        Assert.Contains("\"Status\":\"RolledBack\"", await File.ReadAllTextAsync(journalFile));
+    }
+
+    [Fact]
+    public async Task Platform_BypassRouteChangedToOtherInterface_IsNotDeletedUntilOwnershipRestored()
+    {
+        FakeMacOsSystem system = new();
+        string baseline = system.RouteSnapshotKey();
+        string directory = NewStateDirectory();
+        IpPrefix relay = IpPrefix.Parse("198.51.100.10/32");
+        PlatformTunPlan plan = Plan(CaptureConfiguration.Split(CaptureV4), WithRelay(), TunnelV4, null, 1380);
+        await using MacOsL3ClientTunPlatform platform = MacOsL3ClientTunPlatform.CreateForTesting(
+            Request(directory), system, FakeMacOsSystem.RoutePath, FakeMacOsSystem.IfconfigPath, FakeMacOsSystem.NetstatPath);
+        await platform.ApplyAsync(LeaseFor(plan), plan);
+        FakeMacOsSystem.FakeRoute owned = system.Routes.Single(route => route.Prefix == relay);
+        Assert.Equal(FakeMacOsSystem.PhysicalIface, owned.Interface);
+        int relayIndex = system.Routes.IndexOf(owned);
+        system.Routes[relayIndex] = owned with { Interface = "en1" };
+        int commandsBeforeRollback = system.Commands.Count;
+
+        L3TunHostException failed = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.RollbackAsync());
+        Assert.Equal("l3.rollback_failed", failed.Code);
+        Assert.Contains(system.Routes, route => route.Prefix == relay && route.Interface == "en1" && route.Gateway == FakeMacOsSystem.PhysicalGatewayV4);
+        Assert.DoesNotContain(system.Commands.Skip(commandsBeforeRollback), command =>
+            command.Executable == FakeMacOsSystem.RoutePath && command.Arguments.Contains("delete") && command.Arguments.Contains(relay.ToString()));
+
+        // A concurrent interface change is foreign state. Once the original owned path is back, retry may remove it.
+        system.Routes[relayIndex] = owned;
+        await platform.RollbackAsync();
+        Assert.Equal(baseline, system.RouteSnapshotKey());
+        Assert.DoesNotContain(system.Routes, route => route.Prefix == relay);
+    }
+
+    [Fact]
+    public async Task Backend_WriteRoute_RejectsSameGatewayOnDifferentInterface_WithoutMutatingForeignRoute()
+    {
+        FakeMacOsSystem system = new();
+        IpPrefix relay = IpPrefix.Parse("198.51.100.10/32");
+        PlatformTunPlan plan = Plan(CaptureConfiguration.Split(CaptureV4), WithRelay(), TunnelV4, null, 1380);
+        MacOsTunPlatformBackend backend = Backend(system);
+        PlatformResourceChange relayChange = Assert.Single(
+            (await backend.PrepareAsync(plan)).Changes,
+            change => change.Key.Name.StartsWith("bypass|198.51.100.10/32|", StringComparison.Ordinal));
+        system.Routes.Add(new FakeMacOsSystem.FakeRoute(relay, FakeMacOsSystem.PhysicalGatewayV4, "en1", "UGSc"));
+        int commandsBeforeWrite = system.Commands.Count;
+
+        MacOsTunPlatformBackendException collision = await Assert.ThrowsAsync<MacOsTunPlatformBackendException>(
+            async () => await backend.WriteAsync(relayChange.Key, relayChange.Value));
+        Assert.Equal("write.route-collision", collision.Operation);
+        Assert.Contains(system.Routes, route => route.Prefix == relay && route.Interface == "en1" && route.Gateway == FakeMacOsSystem.PhysicalGatewayV4);
+        Assert.DoesNotContain(system.Routes, route => route.Prefix == relay && route.Interface == FakeMacOsSystem.PhysicalIface);
+        Assert.DoesNotContain(system.Commands.Skip(commandsBeforeWrite), command =>
+            command.Executable == FakeMacOsSystem.RoutePath && command.Arguments.Contains(relay.ToString()));
+    }
+
+    [Fact]
+    public async Task Prepare_SameGatewayDefaultsOnDifferentInterfaces_AreNotCollapsedIntoOneOriginalPath()
+    {
+        FakeMacOsSystem system = new();
+        system.Routes.Add(new FakeMacOsSystem.FakeRoute(IpPrefix.IPv4All, FakeMacOsSystem.PhysicalGatewayV4, "en1", "UGScg"));
+        PlatformTunPlan plan = Plan(CaptureConfiguration.Split(CaptureV4), WithRelay(), TunnelV4, null, 1380);
+        PlatformChangeSet set = await Backend(system).PrepareAsync(plan);
+        Assert.DoesNotContain(set.Changes, static change => change.Key.Name.StartsWith("bypass|198.51.100.10/32|", StringComparison.Ordinal));
+        Assert.Contains(set.Changes, static change => change.Key.Name == "capture|198.18.0.0/24|utun4");
+    }
+
+    [Fact]
+    public async Task Platform_AddressPrefixLengthChanged_IsNotDeletedAndCanRetryAfterOwnershipRestored()
+    {
+        FakeMacOsSystem system = new();
+        string baseline = system.RouteSnapshotKey();
+        string directory = NewStateDirectory();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.Split(CaptureV4), null, TunnelV4, null, 1380);
+        await using MacOsL3ClientTunPlatform platform = MacOsL3ClientTunPlatform.CreateForTesting(
+            Request(directory), system, FakeMacOsSystem.RoutePath, FakeMacOsSystem.IfconfigPath, FakeMacOsSystem.NetstatPath);
+        await platform.ApplyAsync(LeaseFor(plan), plan);
+        FakeMacOsSystem.FakeAddress owned = system.Interfaces[FakeMacOsSystem.Iface].Addresses.Single(address => address.Address.Equals(TunnelV4));
+        int addressIndex = system.Interfaces[FakeMacOsSystem.Iface].Addresses.IndexOf(owned);
+        system.Interfaces[FakeMacOsSystem.Iface].Addresses[addressIndex] = owned with { PrefixLength = 24 };
+        int commandsBeforeRollback = system.Commands.Count;
+
+        L3TunHostException failed = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.RollbackAsync());
+        Assert.Equal("l3.rollback_failed", failed.Code);
+        Assert.Contains(system.Interfaces[FakeMacOsSystem.Iface].Addresses, address => address.Address.Equals(TunnelV4) && address.PrefixLength == 24);
+        Assert.DoesNotContain(system.Commands.Skip(commandsBeforeRollback), command =>
+            command.Executable == FakeMacOsSystem.IfconfigPath && command.Arguments.Contains("delete") && command.Arguments.Contains(TunnelV4.ToString()));
+
+        system.Interfaces[FakeMacOsSystem.Iface].Addresses[addressIndex] = owned;
+        await platform.RollbackAsync();
+        Assert.Equal(baseline, system.RouteSnapshotKey());
+        Assert.Empty(system.Interfaces[FakeMacOsSystem.Iface].Addresses);
+        Assert.Equal(1500, system.Interfaces[FakeMacOsSystem.Iface].Mtu);
+    }
+
+    [Fact]
+    public void ParseNetstat_FailsClosedOnMalformedOrEmptyOutput_AndAcceptsExpireColumn()
+    {
+        AddressFamily v4 = AddressFamily.InterNetwork;
+        string[] malformed =
+        [
+            string.Empty,
+            "Routing tables\n\nInternet:\nDestination        Gateway            Flags               Netif Expire\n",
+            "Routing tables\n\nInternet:\nDestination        Gateway            Flags               Netif Expire\ngarbled\n",
+            "Routing tables\n\nInternet:\nDestination        Gateway            Flags               Netif Expire\n198.18.0.0/24 192.0.2.1 ??? en0\n",
+            "Routing tables\n\nInternet:\nDestination Gateway Flags\n198.18.0.0/24 192.0.2.1 UGSc en0\n",
+        ];
+        foreach (string output in malformed)
+        {
+            MacOsTunPlatformBackendException exception = Assert.Throws<MacOsTunPlatformBackendException>(
+                () => MacOsTunPlatformBackend.ParseNetstat(output, v4));
+            Assert.Equal("route.snapshot-parse", exception.Operation);
+        }
+
+        const string valid = "Routing tables\n\nInternet:\nDestination        Gateway            Flags               Netif Expire\n" +
+            "default            192.0.2.1          UGScg                 en0\n" +
+            "169.254            link#3             UCa                   en0      !\n" +
+            "198.18.0.0/24      utun4              USc                 utun4\n";
+        IReadOnlyList<MacOsTunPlatformBackend.RouteEntry> parsed = MacOsTunPlatformBackend.ParseNetstat(valid, v4);
+        Assert.Equal(3, parsed.Count);
+        Assert.Contains(parsed, static route => route.Interface == "en0" && route.Prefix == IpPrefix.Parse("169.254.0.0/16"));
+    }
 }

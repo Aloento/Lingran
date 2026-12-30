@@ -65,6 +65,7 @@ public sealed class MacOsL3ClientTunPlatform : IL3ClientTunPlatform
         _store = store;
         _manager = manager;
         _journal = null;
+        PlatformTunTransaction? prepared = null;
         try
         {
             PlatformRecoveryReport recovery = await manager.RecoverAsync(cancellationToken).ConfigureAwait(false);
@@ -73,7 +74,7 @@ public sealed class MacOsL3ClientTunPlatform : IL3ClientTunPlatform
                 throw new L3TunHostException("l3.recovery_failed",
                     "An incomplete macOS client TUN transaction journal could not be recovered; refusing to apply new routes.");
             }
-            PlatformTunTransaction prepared = await manager.PrepareAsync(plan, cancellationToken).ConfigureAwait(false);
+            prepared = await manager.PrepareAsync(plan, cancellationToken).ConfigureAwait(false);
             _journal = await manager.ApplyAsync(prepared, cancellationToken).ConfigureAwait(false);
         }
         catch (L3TunHostException)
@@ -84,8 +85,10 @@ public sealed class MacOsL3ClientTunPlatform : IL3ClientTunPlatform
         }
         catch (PlatformTransactionRollbackException exception)
         {
-            if (_journal is null)
-                await DisposeStoreAsync().ConfigureAwait(false);
+            // The coordinator persisted a non-terminal journal (typically RollbackFailed) before throwing.
+            // Keep the store and manager reachable so RollbackAsync on this same platform retries the
+            // persisted compensation instead of silently returning success while owned state remains installed.
+            _journal = await LoadRetainedJournalAsync(store, prepared, exception.TransactionId).ConfigureAwait(false);
             throw new L3TunHostException("l3.rollback_failed",
                 "The macOS client TUN apply failed and compensation also failed; the durable journal was retained for explicit recovery.",
                 exception);
@@ -159,7 +162,33 @@ public sealed class MacOsL3ClientTunPlatform : IL3ClientTunPlatform
         _store?.Dispose();
         _store = null;
         _manager = null;
+        _journal = null;
         return ValueTask.CompletedTask;
+    }
+
+    private static async ValueTask<PlatformTransactionJournal> LoadRetainedJournalAsync(
+        IPlatformJournalStore store,
+        PlatformTunTransaction? prepared,
+        string transactionId)
+    {
+        try
+        {
+            PlatformTransactionJournal? persisted = await store.LoadAsync(transactionId, CancellationToken.None).ConfigureAwait(false);
+            if (persisted is not null && prepared is not null
+                && string.Equals(persisted.PlatformId, prepared.Journal.PlatformId, StringComparison.Ordinal))
+                return persisted;
+        }
+        catch (Exception)
+        {
+            // Fall through to the in-memory handle: RollbackAsync reloads the authoritative snapshot by id.
+        }
+        if (prepared is null)
+            throw new InvalidOperationException("The macOS client TUN apply failed before a transaction was prepared.");
+        return prepared.Journal with
+        {
+            TransactionId = transactionId,
+            Status = PlatformTransactionStatus.RollbackFailed,
+        };
     }
 
     public async ValueTask DisposeAsync()
