@@ -42,6 +42,8 @@ jobs:
       - name: Record runner identity, elevation and native IPv6 routing/NAT facilities
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
           Write-Host "runner: $env:RUNNER_NAME / $env:RUNNER_IMAGE_OS / $env:RUNNER_IMAGE_VERSION"
           whoami
           whoami /groups | Select-String -Pattern 'S-1-16-12288|S-1-16-16384|Administrators' | ForEach-Object { Write-Host $_.Line.Trim() }
@@ -51,10 +53,12 @@ jobs:
           Get-Service RemoteAccess -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize | Out-String | Write-Host
           Get-WindowsFeature -Name Routing, RemoteAccess -ErrorAction SilentlyContinue | Format-Table Name, InstallState -AutoSize | Out-String | Write-Host
           netsh interface ipv6 show global 2>&1 | ForEach-Object { Write-Host $_ }
+          Write-Host "netsh interface ipv6 show global exit=$LASTEXITCODE"
           netsh routing ipv6 nat show config 2>&1 | ForEach-Object { Write-Host $_ }
           Write-Host "netsh routing ipv6 nat show config exit=$LASTEXITCODE"
           netsh routing ip nat show config 2>&1 | ForEach-Object { Write-Host $_ }
           Write-Host "netsh routing ip nat show config exit=$LASTEXITCODE"
+          exit 0
 
       - name: Build L3 hosts tests (Release)
         run: dotnet build tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --nologo
@@ -89,6 +93,8 @@ jobs:
           TSUBASHARP_L3_WINDIVERT_TEST: "1"
           TSUBASHARP_L3_WINDIVERT_EVIDENCE: ${{ github.workspace }}/tmp/l3-windivert-evidence.txt
         run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
           $env:TSUBASHARP_L3_WINDIVERT_DLL_DIR = (Resolve-Path 'tmp/windivert/WinDivert-2.2.2-A/x64').Path
           New-Item -ItemType Directory -Force -Path tmp | Out-Null
           if (Test-Path tmp/l3-windivert-evidence.txt) { Remove-Item tmp/l3-windivert-evidence.txt -Force }
