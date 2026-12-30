@@ -740,6 +740,11 @@
       "rule": "ip.cgnat",
       "path": "tests/TsubasaSharp.L3.Hosts.Tests/L3LinuxEndToEndIntegrationTests.cs",
       "reason": "Synthetic shared-address-space L3 lease pool fixture for the disposable Linux E2E gate; not a deployed endpoint"
+    },
+    {
+      "rule": "ip.linklocal",
+      "path": "tests/TsubasaSharp.Tun.Tests/LinuxPlatformBackendTests.cs",
+      "reason": "Regression fixture for kernel-managed IPv6 link-local state on Linux TUN link-up; synthetic, not a deployed endpoint"
     }
   ]
 }

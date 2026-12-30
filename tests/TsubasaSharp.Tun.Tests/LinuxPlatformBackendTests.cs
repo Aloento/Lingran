@@ -304,6 +304,68 @@ public sealed class LinuxPlatformBackendTests
     }
 
     [Fact]
+    public async Task KernelIpv6LinkLocalOnLinkUp_IsIgnored_LeaseAddressAppliesAndRollbackRemovesOnlyLeaseAddress()
+    {
+        FakeLinuxIpRunner runner = new() { AutoAssignIpv6LinkLocalOnLinkUp = true };
+        LinuxTunPlatformBackend backend = Backend(runner);
+        PlatformTunPlan plan = Plan();
+        PlatformChangeSet set = await backend.PrepareAsync(plan);
+        Assert.Empty(runner.Addresses(6));
+
+        Dictionary<PlatformResourceKey, string?> originals = new();
+        foreach (PlatformResourceChange change in set.Changes)
+        {
+            originals[change.Key] = await backend.ReadAsync(change.Key);
+            await backend.WriteAsync(change.Key, change.Value);
+        }
+        PlatformResourceKey lease = new("linux.address", "6|ts-tun0|fd00:77::1/128");
+        Assert.True(runner.IsUp);
+        Assert.Equal(["fe80::/64", "fd00:77::1/128"], runner.Addresses(6));
+        Assert.Equal("fd00:77::1/128", await backend.ReadAsync(lease));
+
+        await backend.WriteAsync(lease, null);
+        Assert.True(runner.IsUp);
+        Assert.Equal(["fe80::/64"], runner.Addresses(6));
+
+        foreach (PlatformResourceChange change in set.Changes.Reverse())
+        {
+            if (change.Key == lease)
+            {
+                continue;
+            }
+            await backend.WriteAsync(change.Key, originals[change.Key]);
+        }
+        Assert.False(runner.IsUp);
+        Assert.Equal(1400, runner.LinkMtu);
+        Assert.Empty(runner.Addresses(4));
+        Assert.Empty(runner.Addresses(6));
+        Assert.DoesNotContain(runner.Requests, request => request.Arguments.Contains("fe80::/64"));
+        await backend.PrepareAsync(plan);
+    }
+
+    [Fact]
+    public async Task KernelIpv6LinkLocal_IsIgnoredButForeignGlobalIpv6AndIpv4AddressesStillCollide()
+    {
+        FakeLinuxIpRunner onlyLinkLocal = new() { IsUp = true };
+        onlyLinkLocal.AddAddress(6, "fe80::1234/64");
+        PlatformChangeSet prepared = await Backend(onlyLinkLocal).PrepareAsync(Plan());
+        Assert.Contains(prepared.Changes, change => change.Key == new PlatformResourceKey("linux.address", "6|ts-tun0|fd00:77::1/128"));
+
+        FakeLinuxIpRunner foreign = new() { IsUp = true };
+        foreign.AddAddress(6, "fe80::1234/64");
+        foreign.AddAddress(6, "fd00:99::1/128");
+        LinuxPlatformBackendException sixException = await Assert.ThrowsAsync<LinuxPlatformBackendException>(async () => await Backend(foreign).PrepareAsync(Plan()));
+        Assert.Equal("address.collision", sixException.Operation);
+        Assert.Contains("fd00:99::1/128", sixException.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("fe80::/64", sixException.Message, StringComparison.Ordinal);
+
+        FakeLinuxIpRunner v4LinkLocal = new();
+        v4LinkLocal.AddAddress(4, "169.254.1.1/32");
+        LinuxPlatformBackendException fourException = await Assert.ThrowsAsync<LinuxPlatformBackendException>(async () => await Backend(v4LinkLocal).PrepareAsync(Plan()));
+        Assert.Equal("address.collision", fourException.Operation);
+    }
+
+    [Fact]
     public async Task Write_Address_RouteAndRule_RejectValueMismatchOrForeignCurrentState()
     {
         FakeLinuxIpRunner runner = new();

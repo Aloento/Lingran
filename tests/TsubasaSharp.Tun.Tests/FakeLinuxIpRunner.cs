@@ -9,6 +9,7 @@ namespace TsubasaSharp.Tun.Tests;
 /// It never starts a process and changes only fields owned by this test double.</summary>
 internal sealed class FakeLinuxIpRunner : ICommandRunner
 {
+    private const string KernelIpv6LinkLocalPrefix = "fe80::/64";
     private readonly object _gate = new();
     private readonly Dictionary<(int Family, int Table, string Prefix), string> _routes = new();
     private readonly HashSet<(int Family, int Table)> _allocatedTables = new();
@@ -38,6 +39,8 @@ internal sealed class FakeLinuxIpRunner : ICommandRunner
     public bool IsTunLink { get; set; } = true;
     public int LinkMtu { get; set; } = 1400;
     public bool IsUp { get; set; }
+    /// <summary>When true, bringing the link up creates the kernel's IPv6 link-local prefix and taking it down removes it, as Linux does for a TUN link with IPv6 enabled.</summary>
+    public bool AutoAssignIpv6LinkLocalOnLinkUp { get; set; }
     public Func<CommandRequest, CommandResult?>? Interceptor { get; set; }
 
     public IReadOnlyList<CommandRequest> Requests
@@ -142,8 +145,23 @@ internal sealed class FakeLinuxIpRunner : ICommandRunner
             string name = args[3];
             if (!LinkExists || !string.Equals(name, InterfaceName, StringComparison.Ordinal)) return Error($"Cannot find device \"{name}\".");
             if (args[4] == "mtu" && args.Count >= 6 && int.TryParse(args[5], NumberStyles.None, CultureInfo.InvariantCulture, out int mtu)) LinkMtu = mtu;
-            else if (args[4] == "up") IsUp = true;
-            else if (args[4] == "down") IsUp = false;
+            else if (args[4] == "up")
+            {
+                bool wasUp = IsUp;
+                IsUp = true;
+                if (!wasUp && AutoAssignIpv6LinkLocalOnLinkUp && !_v6Addresses.Contains(KernelIpv6LinkLocalPrefix, StringComparer.Ordinal))
+                {
+                    _v6Addresses.Add(KernelIpv6LinkLocalPrefix);
+                }
+            }
+            else if (args[4] == "down")
+            {
+                IsUp = false;
+                if (AutoAssignIpv6LinkLocalOnLinkUp)
+                {
+                    _v6Addresses.Remove(KernelIpv6LinkLocalPrefix);
+                }
+            }
             else return Error("unsupported link set arguments");
             return Ok("");
         }
@@ -159,7 +177,9 @@ internal sealed class FakeLinuxIpRunner : ICommandRunner
             if (!LinkExists) return Error("Device does not exist.");
             IEnumerable<string> lines = addresses.Select(prefix => family == 4
                 ? $"2: {InterfaceName}    inet {prefix} scope global {InterfaceName}"
-                : $"2: {InterfaceName}    inet6 {prefix} scope global");
+                : IsIpv6LinkLocal(prefix)
+                    ? $"2: {InterfaceName}    inet6 {prefix} scope link"
+                    : $"2: {InterfaceName}    inet6 {prefix} scope global");
             return Ok(string.Join("\n", lines));
         }
         if (args.Count >= 5 && (args[1] == "replace" || args[1] == "del") && args[3] == "dev")
@@ -242,4 +262,7 @@ internal sealed class FakeLinuxIpRunner : ICommandRunner
 
     private static CommandResult Ok(string output) => new(0, output, "");
     private static CommandResult Error(string error) => new(2, "", error);
+
+    private static bool IsIpv6LinkLocal(string prefix)
+        => IpPrefix.TryParse(prefix, out IpPrefix parsed) && parsed.IsIPv6 && parsed.Network.IsIPv6LinkLocal;
 }

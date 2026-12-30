@@ -460,11 +460,21 @@ public sealed class LinuxTunPlatformBackend : ITunPlatformBackend
         {
             if (IpPrefix.TryParse(match.Groups["prefix"].Value, out IpPrefix prefix) && FamilyCode(prefix.Family) == family)
             {
+                // Linux may assign an IPv6 link-local prefix (fe80::/10) automatically when a TUN link comes up.
+                // It is kernel-managed state, not a lease/user address: ignore it for collision checks and never
+                // plan or execute its removal.
+                if (IsKernelManagedIpv6LinkLocal(prefix))
+                {
+                    continue;
+                }
                 values.Add(prefix.ToString());
             }
         }
         return values.Count == 0 ? null : string.Join(",", values);
     }
+
+    private static bool IsKernelManagedIpv6LinkLocal(IpPrefix prefix)
+        => prefix.IsIPv6 && prefix.Network.IsIPv6LinkLocal;
 
     private async ValueTask<string?> ReadRouteValueAsync(RouteResource resource, CancellationToken cancellationToken)
     {
