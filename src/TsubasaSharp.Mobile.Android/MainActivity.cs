@@ -23,6 +23,8 @@ public sealed class MainActivity : AvaloniaMainActivity
     {
         Current = this;
         base.OnCreate(savedInstanceState);
+        // Load shared client v1 configuration + trust roots from the app-private files/l3 directory.
+        AndroidL3ClientRuntime.BeginReload();
     }
 
     protected override void OnDestroy()
@@ -31,11 +33,46 @@ public sealed class MainActivity : AvaloniaMainActivity
         base.OnDestroy();
     }
 
-    /// <summary>Starts the VPN flow from the UI: fail closed while unconfigured, else request system consent.</summary>
+    /// <summary>
+    /// Starts the VPN flow from the UI: reloads the app-private L3 configuration when no client is
+    /// installed (so a newly provisioned client.json is picked up without restarting), then requests
+    /// system VPN consent and starts the foreground service. A missing/invalid configuration or
+    /// unavailable native runtime remains fail-closed with a safe status and never requests consent.
+    /// </summary>
     internal static void RequestVpnStart()
     {
         MainActivity? activity = Current;
         if (activity is null) return;
+        if (TsubasaVpnHost.Client is null)
+        {
+            TsubasaVpnHost.SetStatus(new VpnServiceStatus(VpnPhase.Starting, "Loading L3 configuration…"));
+            _ = ReloadAndThenStartAsync(activity);
+            return;
+        }
+
+        RequestVpnStartCore(activity);
+    }
+
+    private static async Task ReloadAndThenStartAsync(MainActivity activity)
+    {
+        try { await AndroidL3ClientRuntime.ReloadAsync().ConfigureAwait(false); }
+        catch (Exception) { /* ReloadAsync publishes safe diagnostics; re-check status below. */ }
+        activity.RunOnUiThread(() =>
+        {
+            if (!ReferenceEquals(Current, activity)) return;
+            if (TsubasaVpnHost.Client is null)
+            {
+                VpnServiceStatus status = TsubasaVpnHost.Status;
+                if (status.Phase != VpnPhase.Error)
+                    TsubasaVpnHost.SetStatus(new VpnServiceStatus(VpnPhase.Error, TsubasaVpnHost.NotConfiguredMessage));
+                return;
+            }
+            RequestVpnStartCore(activity);
+        });
+    }
+
+    private static void RequestVpnStartCore(MainActivity activity)
+    {
         if (TsubasaVpnHost.Client is null)
         {
             TsubasaVpnHost.SetStatus(new VpnServiceStatus(VpnPhase.Error, TsubasaVpnHost.NotConfiguredMessage));

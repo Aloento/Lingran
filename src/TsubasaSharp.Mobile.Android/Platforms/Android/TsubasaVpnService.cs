@@ -53,7 +53,7 @@ public sealed class TsubasaVpnService : VpnService
     {
         base.OnCreate();
         CreateNotificationChannel();
-        _controller = new VpnServiceController(new AndroidVpnServicePlatform(this));
+        _controller = new VpnServiceController(new AndroidVpnServicePlatform(this), VpnReconnectPolicy.AndroidDefault);
     }
 
     /// <inheritdoc />
@@ -147,7 +147,7 @@ public sealed class TsubasaVpnService : VpnService
         public ValueTask<IL3TunDevice> EstablishTunAsync(L3LeaseSnapshot lease, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            PosixTunDevice device = AndroidTunBinder.Establish(_service, lease, "Tsubasa Sharp");
+            PosixTunDevice device = AndroidTunBinder.Establish(_service, lease, TsubasaVpnHost.CapturePlan, "Tsubasa Sharp");
             return ValueTask.FromResult<IL3TunDevice>(device);
         }
 
