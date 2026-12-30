@@ -489,8 +489,11 @@ jobs:
 
       - name: Build iOS app and packet-tunnel extension for simulator (unsigned)
         run: |
+          # Simulator output is ad-hoc/unsigned and must not look for an Apple signing identity;
+          # device/archive builds with Network Extensions still require provisioning and certificates.
           dotnet build src/TsubasaSharp.Mobile.iOS/TsubasaSharp.Mobile.iOS.csproj -c Release --nologo \
-            -p:RuntimeIdentifier=iossimulator-arm64
+            -p:RuntimeIdentifier=iossimulator-arm64 \
+            -p:EnableCodeSigning=false
 
       - name: Verify simulator app bundle and embedded app extension
         shell: bash
