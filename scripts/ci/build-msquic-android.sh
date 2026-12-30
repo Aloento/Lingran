@@ -183,6 +183,13 @@ for spec in "arm64-v8a:arm64:android-arm64" "x86_64:x86_64:android-x64"; do
   OPENSSL_INCLUDE_NATIVE="$(to_native "$OPENSSL_INCLUDE")"
 
   echo "== MsQuic $MSQUIC_TAG $abi (Release, external OpenSSL, 16 KB pages) =="
+  GLOB_DEFINES="-Dglob(...)=1 -Dglobfree(...)=((void)0)"
+  if [ "$HOST_TAG" != "windows-x86_64" ]; then
+    # Ninja runs compile commands through /bin/sh on Unix. Parentheses in the macro
+    # definitions are shell syntax there, so quote each flag for the shell. cmd.exe on
+    # Windows does not strip single quotes, so it keeps the unquoted form.
+    GLOB_DEFINES="'-Dglob(...)=1' '-Dglobfree(...)=((void)0)'"
+  fi
   "$CMAKE" -G Ninja \
     -S "$MSQUIC_SRC_NATIVE" \
     -B "$MSQUIC_BUILD_NATIVE" \
@@ -194,7 +201,7 @@ for spec in "arm64-v8a:arm64:android-arm64" "x86_64:x86_64:android-x64"; do
     -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH \
     -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
     -DCMAKE_FIND_LIBRARY_SUFFIXES=.a \
-    "-DCMAKE_C_FLAGS=-Dglob(...)=1 -Dglobfree(...)=((void)0) -ffile-prefix-map=$MSQUIC_SRC_NATIVE=/src/msquic-2.6.5" \
+    "-DCMAKE_C_FLAGS=$GLOB_DEFINES -ffile-prefix-map=$MSQUIC_SRC_NATIVE=/src/msquic-2.6.5" \
     -DQUIC_TLS_LIB=openssl \
     -DQUIC_USE_EXTERNAL_OPENSSL=ON \
     -DQUIC_BUILD_SHARED=ON \
