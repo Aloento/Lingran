@@ -341,7 +341,7 @@ public sealed class MacOsGatewayIntegrationTests
         try
         {
             var states = await RunAsync("/sbin/pfctl", "-ss");
-            var verbose = await RunAsync("/sbin/pfctl", "-a", Anchor, "-vs");
+            var verbose = await RunAsync("/sbin/pfctl", "-a", Anchor, "-v", "-sr");
             var route = await RunAsync("/sbin/route", "-n", "get", "100.64.10.2");
             var netstat = await RunAsync("/usr/sbin/netstat", "-rn", "-f", "inet");
             Console.WriteLine($"=== DIAG {tag} pfctl -ss ===\n{states.StandardOutput}\n{states.StandardError}");
@@ -350,6 +350,26 @@ public sealed class MacOsGatewayIntegrationTests
             Console.WriteLine($"=== DIAG {tag} netstat ===\n{netstat.StandardOutput}");
             var ifc = await IfconfigAsync(backend.TunDevice.Name);
             Console.WriteLine($"=== DIAG {tag} ifconfig ===\n{ifc.StandardOutput}");
+            string egress = await GetEgressAsync();
+            using var tcpdump = new Process
+            {
+                StartInfo = new ProcessStartInfo("/usr/sbin/tcpdump", $"-ni {egress} -l -c 8 host 1.1.1.1")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                },
+            };
+            tcpdump.Start();
+            Task<string> dumpOut = tcpdump.StandardOutput.ReadToEndAsync();
+            Task<string> dumpErr = tcpdump.StandardError.ReadToEndAsync();
+            await Task.Delay(400);
+            await backend.TunDevice.WritePacketAsync(RawPackets.Ipv4IcmpEcho(Lease2, Target4, 0x7777, 7, 64));
+            await Task.Delay(1800);
+            if (!tcpdump.HasExited) tcpdump.Kill(entireProcessTree: true);
+            Console.WriteLine($"=== DIAG {tag} tcpdump ===\n{await dumpOut}\n{await dumpErr}");
+            var states2 = await RunAsync("/sbin/pfctl", "-ss");
+            Console.WriteLine($"=== DIAG {tag} pfctl -ss after tcpdump probe ===\n{states2.StandardOutput}");
         }
         catch (Exception ex) { Console.WriteLine("DIAG failed: " + ex); }
     }
