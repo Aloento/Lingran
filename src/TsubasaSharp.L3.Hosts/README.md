@@ -180,9 +180,14 @@ TSUBASHARP_L3_E2E_MSQUIC_DLL=/path/to/libmsquic.so.2 \
   under the shim and then run with `TSUBASHARP_L3_E2E_SKIP_BUILD=1` and the same
   `TSUBASHARP_L3_E2E_MSQUIC_DLL` value. The test facts return immediately unless `TSUBASHARP_L3_E2E_TEST=1`.
 
-**Execution status:** the gate and role tests compile and the unprivileged unit suites pass, but this
-branch has **not yet executed the real Linux E2E gate on a root Linux host** (A1 was reserved for bench
-work); the A1/VM run is still required for acceptance. The existing separate Windows/macOS client and
+  `TsubasaSharp.L3.Hosts.Tests.csproj` imports `eng/MsQuicNative.targets`, so a build with
+  `-p:MsQuicNativeDll=<path>` (as wired from `TSUBASHARP_L3_E2E_MSQUIC_DLL`) places the test assembly and
+  native MsQuic library together in the host RID output directory (`bin/Release/net11.0/<rid>/`).
+
+**Execution status:** a first real Linux attempt on A1 failed before any traffic assertion: the gateway role
+could not load app-local `libmsquic.so.2` because this test project lacked the `MsQuicNative.targets` import.
+That staging gap is fixed and the native copy verified locally, but the gate has **not yet completed a real
+root Linux run**; an A1/VM run is still required for acceptance. The existing separate Windows/macOS client and
 gateway gates do not cover a full real client-TUN -> QUIC -> gateway -> target run either, and the macOS
 gateway remains partial IPv4-only (no NAT66/ICMP errors), so cross-platform full-path acceptance is not
 claimed here.
