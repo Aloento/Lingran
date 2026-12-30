@@ -471,6 +471,30 @@ public sealed class MacOsGatewayDualStackIntegrationTests
         {
             Assert.Equal(L3GatewayBackendState.Running, h.Backend.State);
             var failures = new List<string>();
+            // 0. Kernel-generated IPv4 Time Exceeded: TTL=1 arriving from the tunnel is never forwarded and must be
+            //    answered by the kernel itself with type 11 code 0 quoting the original lease tuple.
+            Dictionary<string, int> countersBeforeTtl1 = await NetstatCounterSnapshotAsync();
+            await h.Backend.TunDevice.WritePacketAsync(RawPackets.Ipv4Udp(Lease2V4, TargetV4, 40900, 33434, Encoding.ASCII.GetBytes("ttl1-v4"), 1));
+            byte[]? localTime4 = await ReadMatchingTunAsync(h.Backend.TunDevice, packet =>
+            {
+                if (!DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info outer) || outer.Protocol != 1 || !outer.Destination.Equals(Lease2V4)) return false;
+                if (outer.Payload.Length < 8 + 20 || outer.Payload[0] != 11 || outer.Payload[1] != 0) return false;
+                if (!DualStackPackets.TryParseIpv4(outer.Payload[8..], out DualStackPackets.Ipv4Info inner) || inner.Protocol != 17 || !inner.Source.Equals(Lease2V4) || !inner.Destination.Equals(TargetV4)) return false;
+                if (inner.Payload.Length < 8) return false;
+                return BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(0)) == 40900 && BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(2)) == 33434;
+            }, TimeSpan.FromSeconds(4));
+            if (localTime4 is null)
+            {
+                string delta = await NetstatDeltaAsync(countersBeforeTtl1);
+                string diag = await GatewayDiagnosticsAsync(h.Backend.TunDevice.Name);
+                Console.WriteLine("DIAG local TTL1 TimeExceeded absent\nNETSTAT DELTA:\n" + delta + "\n" + diag);
+                failures.Add("The macOS kernel did not deliver its local IPv4 Time Exceeded (type 11 code 0) for a TTL=1 forward attempt.\nNETSTAT DELTA:\n" + delta + "\n" + diag);
+            }
+            else
+            {
+                Console.WriteLine("DIAG local TTL1 TimeExceeded delivered: " + DescribePacket(localTime4));
+            }
+
             // 1. Kernel-generated IPv4 Fragmentation Needed: an oversized DF datagram from the lease (TUN MTU 1500)
             //    routed to an egress utun with MTU 1280 must be dropped and an ICMPv4 type 3 code 4 (next-hop MTU
             //    1280) returned to the original lease tuple by the macOS kernel/PF, never forwarded or fragmented.
