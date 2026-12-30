@@ -91,7 +91,7 @@
 | `port` | 必填；1–65535 | LegacyV0 使用独立 UDP 端口；`http3Exit` 下必须与某个 cover 监听器的绑定地址和端口一致。 |
 | `tokenStoreDirectory` | 必填；已存在的绝对目录 | 保存 `bearer-tokens.json` 的目录。它必须在服务端 `check-config` 或 `serve` 之前存在；权限允许时 `token issue` 会创建它。 |
 | `allow` | 必填；1–32 条规则 | 数值 TCP 目标允许列表。每条规则是 `{ "cidr": "<规范数值 CIDR>", "ports": [1..64 个不同端口] }`。拒绝 `/0`。默认拒绝；不支持通配符或主机名。 |
-| `udpExit` | 可选；省略即关闭 | `{ "allow": [ ... ] }`，使用相同规则结构允许 UDP。客户端也显式启用时，它的存在开启尽力而为的 UDP DATAGRAM 出口。`http3Exit` 禁止此项。 |
+| `udpExit` | 可选；省略即关闭 | `{ "allow": [ ... ], "socketReceiveBufferBytes": 4194304 }`。`allow` 使用相同规则结构允许 UDP；可选 `socketReceiveBufferBytes` 是已连接 UDP 出口套接字请求的接收缓冲，范围 64 KiB 到 16 MiB（默认 4 MiB）。客户端也显式启用时，它的存在开启尽力而为的 UDP DATAGRAM 出口。`http3Exit` 禁止此项。 |
 | `profile` | `legacyV0`（默认）或 `http3Exit` | 选择协议配置。两者之间没有协商或回退。 |
 
 ### 允许列表
@@ -125,7 +125,8 @@ QUIC 传输只使用 TLS 1.3，且从不提供 0-RTT。`--tls12-compatibility` �
   "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
   "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ],
   "udpExit": {
-    "allow": [ { "cidr": "1.1.1.1/32", "ports": [53] } ]
+    "allow": [ { "cidr": "1.1.1.1/32", "ports": [53] } ],
+    "socketReceiveBufferBytes": 4194304
   }
 }
 ```
