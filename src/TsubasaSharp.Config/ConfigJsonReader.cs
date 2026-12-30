@@ -605,11 +605,15 @@ internal static class ConfigJsonReader
             return null;
 
         var profile = QuicStreamProfile.LegacyV0;
+        var lookProfile = QuicStreamLookProfile.Default;
         var streamReceiveWindowBytes = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
         var streamReceiveBufferBytes = ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
         var connectionFlowControlWindowBytes = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
         var congestionControl = QuicStreamCongestionControl.Cubic;
         var enableDatagrams = false;
+        var explicitStreamReceiveWindow = false;
+        var explicitStreamReceiveBuffer = false;
+        var explicitConnectionFlowControlWindow = false;
         foreach (var field in fields)
         {
             switch (field.Name)
@@ -617,13 +621,19 @@ internal static class ConfigJsonReader
                 case "profile":
                     profile = ReadQuicStreamProfile(field.Value, field.Path, bag);
                     break;
+                case "lookProfile":
+                    lookProfile = ReadQuicStreamLookProfile(field.Value, field.Path, bag);
+                    break;
                 case "streamReceiveWindowBytes":
+                    explicitStreamReceiveWindow = true;
                     streamReceiveWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
                     break;
                 case "streamReceiveBufferBytes":
+                    explicitStreamReceiveBuffer = true;
                     streamReceiveBufferBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
                     break;
                 case "connectionFlowControlWindowBytes":
+                    explicitConnectionFlowControlWindow = true;
                     connectionFlowControlWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
                     break;
                 case "congestionControl":
@@ -638,9 +648,17 @@ internal static class ConfigJsonReader
             }
         }
 
+        if (lookProfile == QuicStreamLookProfile.U2Look)
+        {
+            if (explicitStreamReceiveWindow) bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".streamReceiveWindowBytes");
+            if (explicitStreamReceiveBuffer) bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".streamReceiveBufferBytes");
+            if (explicitConnectionFlowControlWindow) bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".connectionFlowControlWindowBytes");
+        }
+
         return new ClientQuicStreamConfig
         {
             Profile = profile,
+            LookProfile = lookProfile,
             StreamReceiveWindowBytes = streamReceiveWindowBytes,
             StreamReceiveBufferBytes = streamReceiveBufferBytes,
             ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
@@ -715,6 +733,26 @@ internal static class ConfigJsonReader
         {
             bag.Add(ConfigErrorCodes.InvalidEnum, path);
             return QuicStreamProfile.LegacyV0;
+        }
+        return parsed.Value;
+    }
+
+    private static QuicStreamLookProfile ReadQuicStreamLookProfile(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return QuicStreamLookProfile.Default;
+        }
+        var parsed = value.GetString() switch
+        {
+            "u2Look" => QuicStreamLookProfile.U2Look,
+            _ => (QuicStreamLookProfile?)null,
+        };
+        if (parsed is null)
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, path);
+            return QuicStreamLookProfile.Default;
         }
         return parsed.Value;
     }

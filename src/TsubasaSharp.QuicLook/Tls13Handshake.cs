@@ -63,6 +63,7 @@ public sealed class Tls13Handshake
     public string? CipherSuiteName => _suite?.Name;
     public ushort? KeyShareGroup => _serverHelloReceived ? _keyShareGroup : null;
     public TlsServerCertificateInfo? ServerCertificateInfo => _serverCertificateInfo;
+    public QuicTransportParameters? ServerTransportParameters { get; private set; }
     public QuicPacketProtectionKeys? ClientHandshakeKeys { get; private set; }
     public QuicPacketProtectionKeys? ServerHandshakeKeys { get; private set; }
     public QuicPacketProtectionKeys? ClientApplicationKeys { get; private set; }
@@ -219,7 +220,7 @@ public sealed class Tls13Handshake
                     alpnFound = true;
                     break;
                 case 0x0039:
-                    ParseAndValidateTransportParameters(data);
+                    ServerTransportParameters = ParseAndValidateTransportParameters(data);
                     transportParametersFound = true;
                     break;
                 default:
@@ -389,25 +390,16 @@ public sealed class Tls13Handshake
         return protocols.ToArray();
     }
 
-    private static void ParseAndValidateTransportParameters(byte[] data)
+    private static QuicTransportParameters ParseAndValidateTransportParameters(byte[] data)
     {
         if (data.Length == 0) throw new Tls13HandshakeException("Server QUIC transport parameters are empty.");
-        var seen = new HashSet<ulong>();
-        int offset = 0;
-        while (offset < data.Length)
+        try
         {
-            try
-            {
-                (ulong id, int afterId) = QuicVarInt.Read(data, offset);
-                if (!seen.Add(id)) throw new Tls13HandshakeException("Duplicate server QUIC transport parameter 0x" + id.ToString("x") + ".");
-                (ulong length, int afterLength) = QuicVarInt.Read(data, afterId);
-                if (length > (ulong)(data.Length - afterLength)) throw new Tls13HandshakeException("Truncated server QUIC transport parameter 0x" + id.ToString("x") + ".");
-                offset = checked(afterLength + (int)length);
-            }
-            catch (InvalidDataException ex)
-            {
-                throw new Tls13HandshakeException("Malformed server QUIC transport parameters: " + ex.Message, ex);
-            }
+            return QuicTransportParameters.Parse(data);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or QuicProtocolException)
+        {
+            throw new Tls13HandshakeException("Malformed server QUIC transport parameters: " + ex.Message, ex);
         }
     }
 

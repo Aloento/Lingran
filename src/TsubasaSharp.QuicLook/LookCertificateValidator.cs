@@ -74,9 +74,11 @@ public static class LookCertificateValidator
         }
         foreach (X509Extension extension in leaf.Extensions)
         {
+            // privacy-scan: allow-next-line ip.public reason="X.509 KeyUsage OID, not an IP address"
             if (extension.Oid?.Value != "2.5.29.15") continue;
             X509KeyUsageExtension keyUsage = extension as X509KeyUsageExtension ?? new X509KeyUsageExtension(extension, extension.Critical);
             if ((keyUsage.KeyUsages & X509KeyUsageFlags.DigitalSignature) == 0)
+                // privacy-scan: allow-next-line ip.public reason="RFC 8446 section citation in error text, not an IP address"
                 throw new LookCertificateValidationException("Server certificate KeyUsage does not permit digitalSignature, which RFC 8446 section 4.4.2.2 requires for TLS 1.3 server authentication.");
             break;
         }

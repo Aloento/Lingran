@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../TsubasaSharp.QuicLook/TsubasaSharp.QuicLook.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Exit/TsubasaSharp.Exit.csproj" />
   </ItemGroup>
   <Target Name="WriteSourceCommitMetadata" BeforeTargets="BeforeCompile">
     <Exec Command="git -C &quot;$(MSBuildProjectDirectory)/../..&quot; rev-parse HEAD" ConsoleToMSBuild="true" IgnoreExitCode="true" StandardOutputImportance="low">

@@ -102,9 +102,10 @@ public static class QuicStreamClientHostComposer
     {
         ArgumentNullException.ThrowIfNull(policySnapshot);
         bindings = Bind(plan, secrets, options);
-        if (options.Profile == TsubasaSharp.Config.QuicStreamProfile.Http3Exit)
+        if (options.Profile == TsubasaSharp.Config.QuicStreamProfile.Http3Exit
+            && options.LookProfile != TsubasaSharp.Config.QuicStreamLookProfile.U2Look)
             Http3NativeRuntime.EnsureSupported();
-        else
+        else if (options.Profile != TsubasaSharp.Config.QuicStreamProfile.Http3Exit)
             MsQuicHostRuntime.EnsureSupported();
         return ClientHostType.Create(plan, policySnapshot, ExitsOf(bindings), secrets, hostOptions);
     }
