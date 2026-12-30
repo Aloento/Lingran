@@ -80,4 +80,4 @@ No new mobile JSON schema was invented. The extension reads the same strict clie
 - **Remaining functional gaps:** automatic path-change monitoring/reassert, a DNS proxy (full mode uses the fail-closed placeholder, split mode leaves system DNS), IPv6-only offers (rejected before CONFIRM), and any Android parity work. The shared remote L3 server/gateway is not exercised by an iOS device test.
 - **No device, runtime, App Store or production qualification claim is made, and Tsubasa-Sharp v1.0.0 is not complete.**
 
-See also the [Android client foundation](android-client.md) for the parallel Android scaffold and its distinct POSIX-fd design, and [QUIC-L3/1 host opt-in](l3-host.md) for the shared L3 protocol and host path.
+See also the [Android client foundation](android-client.md) for the parallel Android client foundation and its distinct POSIX-fd design, and [QUIC-L3/1 host opt-in](l3-host.md) for the shared L3 protocol and host path.

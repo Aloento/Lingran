@@ -80,4 +80,4 @@
 - **剩余功能缺口：** 自动路径变化监控/reassert、DNS 代理（完整模式使用失败关闭占位地址，分流模式保留系统 DNS）、仅 IPv6 的 OFFER（在 CONFIRM 前拒绝），以及任何 Android 对齐工作。iOS 设备测试未覆盖共享远程 L3 服务端/网关。
 - **不声明设备、运行时、App Store 或生产资格验证，Tsubasa-Sharp v1.0.0 尚未完成。**
 
-另请参阅 [Android 客户端基础](android-client.md)（并行的 Android 脚手架及不同的 POSIX-fd 设计）与 [QUIC-L3/1 宿主显式启用](l3-host.md)（共享 L3 协议与宿主路径）。
+另请参阅 [Android 客户端基础](android-client.md)（并行的 Android 客户端基础及不同的 POSIX-fd 设计）与 [QUIC-L3/1 宿主显式启用](l3-host.md)（共享 L3 协议与宿主路径）。

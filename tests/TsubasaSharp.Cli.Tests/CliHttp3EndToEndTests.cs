@@ -240,7 +240,9 @@ public sealed class CliHttp3EndToEndTests
         {
             await WaitUntilAsync(
                 () => serverOutput.Text.Contains("profile: http3Exit", StringComparison.Ordinal)
-                      && serverOutput.Text.Contains("serve: listening", StringComparison.Ordinal),
+                      && serverOutput.Text.Contains("serve: listening", StringComparison.Ordinal)
+                      && serverOutput.Text.Contains("carrier: QUIC-STREAM/1", StringComparison.Ordinal)
+                      && serverOutput.Text.Contains("quic-stream:", StringComparison.Ordinal),
                 StartupTimeout,
                 "The server CLI did not start the HTTP/3 exit profile. stdout: " + serverOutput.Text
                 + " stderr: " + serverError.Text);
@@ -348,6 +350,7 @@ public sealed class CliHttp3EndToEndTests
                 clientOutput, clientError, clientCancellation.Token, tunRuntime: tunRuntime);
             await WaitUntilAsync(
                 () => (clientOutput.Text.Contains("run: listening on 127.0.0.1:" + proxyPort.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+                       && clientOutput.Text.Contains("carrier: QUIC-STREAM/1", StringComparison.Ordinal)
                        && clientOutput.Text.Contains("tun: ready adapter=ts-tun-h3", StringComparison.Ordinal))
                       || clientRun.IsCompleted,
                 StartupTimeout,
