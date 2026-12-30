@@ -70,7 +70,7 @@ public sealed class L3TunHostFailedStartTests
         L3AddressFamilies.All,
         L3Protocol.DefaultMtu,
         60,
-        IPAddress.Parse("100.64.0.2"),
+        IPAddress.Parse("203.0.113.2"),
         IPAddress.Parse("fd00::2"),
         TimeSpan.Zero,
         TimeSpan.FromSeconds(60));
