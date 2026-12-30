@@ -15,6 +15,15 @@ public sealed partial class QuicStreamSessionServer
     private async Task<long> ServeFecConnectionAsync(ConnectionState state)
     {
         MsQuicConnection connection = state.Connection;
+        if (!connection.IsDatagramSendEnabled
+            || connection.MaxDatagramSendSize - QuicFecProtocol.DatagramHeaderLength < QuicFecProtocol.MinHelloSymbolBytes)
+        {
+            // Fail closed before reading any admission bearer or hello when the peer omitted
+            // RFC 9221 DATAGRAM transport parameters or cannot fit a minimum FEC symbol.
+            Interlocked.Increment(ref _deniedConnections);
+            state.SetCloseCode(QuicStreamProtocol.ProtocolViolationCloseCode);
+            return QuicStreamProtocol.ProtocolViolationCloseCode;
+        }
         Task datagramPump = PumpFecDatagramsAsync(state);
         state.FlowTasks.TryAdd(datagramPump, 0);
         _ = datagramPump.ContinueWith(
@@ -37,23 +46,8 @@ public sealed partial class QuicStreamSessionServer
                     return QuicStreamProtocol.ProtocolViolationCloseCode;
                 }
                 string token = await MsQuicHostProtocol.ReadAdmissionRequestAsync(admission, admissionCts.Token).ConfigureAwait(false);
-                byte[] helloBytes = new byte[QuicFecProtocol.HelloLength];
-                await ReadExactlyFecAsync(admission, helloBytes, admissionCts.Token).ConfigureAwait(false);
-                byte[] eofProbe = new byte[1];
-                if (await admission.ReadAsync(eofProbe, admissionCts.Token).ConfigureAwait(false) != 0)
-                {
-                    Interlocked.Increment(ref _deniedConnections);
-                    return QuicStreamProtocol.ProtocolViolationCloseCode;
-                }
 
-                bool helloValid = FecCapabilities.TryDecode(helloBytes, out FecCapabilities clientHello, out _);
-                FecCapabilities serverCapabilities = _options.Fec.ToCapabilities();
-                bool negotiatedOk = helloValid
-                    && FecCapabilities.TryNegotiate(clientHello, serverCapabilities, out FecCapabilities negotiated, out _)
-                    && negotiated.SupportsTcp;
-                FecCapabilities negotiatedResult = default;
-                if (negotiatedOk) _ = FecCapabilities.TryNegotiate(clientHello, serverCapabilities, out negotiatedResult, out _);
-
+                // Authenticate the bearer before reading or interpreting any FEC extension bytes.
                 bool authenticated;
                 try
                 {
@@ -75,6 +69,22 @@ public sealed partial class QuicStreamSessionServer
                     await TryWriteAdmissionAsync(admission, MsQuicHostProtocol.Rejected, admissionCts.Token).ConfigureAwait(false);
                     return QuicStreamProtocol.AuthenticationRejectedCloseCode;
                 }
+
+                byte[] helloBytes = new byte[QuicFecProtocol.HelloLength];
+                await ReadExactlyFecAsync(admission, helloBytes, admissionCts.Token).ConfigureAwait(false);
+                byte[] eofProbe = new byte[1];
+                if (await admission.ReadAsync(eofProbe, admissionCts.Token).ConfigureAwait(false) != 0)
+                {
+                    Interlocked.Increment(ref _deniedConnections);
+                    return QuicStreamProtocol.ProtocolViolationCloseCode;
+                }
+
+                bool helloValid = FecCapabilities.TryDecode(helloBytes, out FecCapabilities clientHello, out _);
+                FecCapabilities serverCapabilities = _options.Fec.ToCapabilities();
+                FecCapabilities negotiated = default;
+                bool negotiatedOk = helloValid
+                    && FecCapabilities.TryNegotiate(clientHello, serverCapabilities, out negotiated, out _)
+                    && negotiated.SupportsTcp;
                 if (!negotiatedOk)
                 {
                     byte[] mismatch = [QuicFecProtocol.AdmissionCapabilityMismatch];
@@ -86,13 +96,14 @@ public sealed partial class QuicStreamSessionServer
 
                 byte[] reply = new byte[1 + QuicFecProtocol.HelloLength];
                 reply[0] = MsQuicHostProtocol.Accepted;
-                if (!negotiatedResult.TryEncode(reply.AsSpan(1), out _))
+                if (!negotiated.TryEncode(reply.AsSpan(1), out _))
                 {
                     Interlocked.Increment(ref _deniedConnections);
                     return QuicStreamProtocol.ProtocolViolationCloseCode;
                 }
                 await admission.WriteAsync(reply, completeWrites: true, admissionCts.Token).ConfigureAwait(false);
-                state.FecNegotiated = negotiatedResult;
+                state.FecNegotiated = negotiated;
+                state.FecSendCredit = new QuicFecSendCredit(_options.Fec.ConnectionWindowBytes);
                 Interlocked.Increment(ref _acceptedConnections);
                 Volatile.Write(ref state.Admitted, 1);
             }
@@ -332,8 +343,6 @@ public sealed partial class QuicStreamSessionServer
                 await SendStatusAsync(stream, status, flowCts.Token).ConfigureAwait(false);
                 return;
             }
-            Interlocked.Increment(ref _acceptedFlows);
-
             FecCapabilities negotiated = state.FecNegotiated;
             int maxSymbol = Math.Min(_options.Fec.MaxSymbolBytes, negotiated.MaxSymbolBytes);
             int symbolBytes = Math.Min(maxSymbol, state.Connection.MaxDatagramSendSize - QuicFecProtocol.DatagramHeaderLength);
@@ -343,6 +352,7 @@ public sealed partial class QuicStreamSessionServer
                 Interlocked.Increment(ref _exitIoErrors);
                 return;
             }
+            Interlocked.Increment(ref _acceptedFlows);
             int srtMs = (int)Math.Clamp(Math.Round(state.Connection.GetStatistics().SmoothedRoundTripTime.TotalMilliseconds), 0d, 65535d);
             try
             {
@@ -366,7 +376,7 @@ public sealed partial class QuicStreamSessionServer
             }
 
             fecFlow = new QuicFecFlowConnection(
-                state.Connection, stream, flowId, _options.Fec, negotiated, symbolBytes, srtMs, flowCts.Token);
+                state.Connection, stream, flowId, _options.Fec, negotiated, symbolBytes, srtMs, flowCts.Token, state.FecSendCredit);
             if (!state.FecFlows.TryAdd(flowId, fecFlow))
             {
                 failureCode = QuicStreamProtocol.ExitIoErrorCode;

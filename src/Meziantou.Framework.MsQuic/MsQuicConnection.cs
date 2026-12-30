@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Buffers;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -6,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Threading.Tasks.Sources;
 using System.Threading.Channels;
 using Meziantou.Framework.MsQuic.Interop;
 
@@ -44,6 +46,10 @@ public sealed class MsQuicConnection : IAsyncDisposable
     private volatile MsQuicException? _closeException;
     private volatile bool _datagramSendEnabled;
     private volatile int _maxDatagramSendSize;
+    private const int MaxPooledDatagramOperations = 256;
+    private readonly object _datagramPoolGate = new();
+    private readonly Stack<DatagramSendOperation> _datagramPool = new();
+    private int _datagramPoolDisposed;
     private bool _datagramStateChanged;
     private bool _started;
     private int _closeRequested;
@@ -331,6 +337,19 @@ public sealed class MsQuicConnection : IAsyncDisposable
     /// <exception cref="MsQuicException">Datagrams are not enabled, the datagram is too large, or the connection closed before it was sent.</exception>
     public Task SendDatagramAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken = default)
     {
+        ValueTask operation = SendDatagramPooledAsync(datagram);
+        return operation.AsTask().WaitAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Sends a QUIC datagram using a pooled native send operation and returns a ValueTask that
+    /// must be awaited. The datagram bytes are copied synchronously before this method returns.
+    /// </summary>
+    public ValueTask SendDatagramPooledAsync(ReadOnlyMemory<byte> datagram) => SendDatagramPooledSpanAsync(datagram.Span);
+
+    /// <summary>Span overload of <see cref="SendDatagramPooledAsync(ReadOnlyMemory{byte})"/>.</summary>
+    public ValueTask SendDatagramPooledSpanAsync(ReadOnlySpan<byte> datagram)
+    {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ThrowIfClosed();
         if (!_datagramSendEnabled)
@@ -339,11 +358,21 @@ public sealed class MsQuicConnection : IAsyncDisposable
         if (datagram.Length > _maxDatagramSendSize)
             throw new MsQuicException(MsQuicError.DatagramTooLarge, applicationErrorCode: null, transportErrorCode: null, $"The datagram is {datagram.Length} bytes, more than the maximum of {_maxDatagramSendSize} bytes.");
 
-        var operation = new DatagramSendOperation(datagram.Span);
-        var status = Send(operation);
+        DatagramSendOperation operation = RentDatagramOperation();
+        operation.Prepare(datagram);
+        int status;
+        try
+        {
+            status = Send(operation);
+        }
+        catch
+        {
+            operation.Abandon();
+            throw;
+        }
         if (MsQuicStatus.IsFailure(status))
         {
-            operation.Free();
+            operation.Abandon();
             if (status == MsQuicStatus.InvalidParameter)
                 throw new MsQuicException(MsQuicError.DatagramTooLarge, applicationErrorCode: null, transportErrorCode: null, "The datagram is too large.") { NativeErrorCode = status };
 
@@ -351,21 +380,58 @@ public sealed class MsQuicConnection : IAsyncDisposable
             MsQuicApi.ThrowIfFailure(status, "DatagramSend");
         }
 
-        return operation.Task.WaitAsync(cancellationToken);
+        return new ValueTask(operation, operation.Version);
     }
 
     private int Send(DatagramSendOperation operation)
     {
         using var handle = _handle.Acquire();
         if (!handle.IsOpen)
-        {
-            operation.Free();
             throw new ObjectDisposedException(GetType().FullName);
-        }
 
         unsafe
         {
             return _api.Table->DatagramSend(handle.Value, operation.Buffer, 1, 0, (void*)GCHandle.ToIntPtr(operation.Handle));
+        }
+    }
+
+    private DatagramSendOperation RentDatagramOperation()
+    {
+        lock (_datagramPoolGate)
+        {
+            if (_datagramPool.Count > 0) return _datagramPool.Pop();
+        }
+        return new DatagramSendOperation(this);
+    }
+
+    private void ReturnDatagramOperation(DatagramSendOperation operation)
+    {
+        if (Volatile.Read(ref _datagramPoolDisposed) == 0)
+        {
+            lock (_datagramPoolGate)
+            {
+                if (Volatile.Read(ref _datagramPoolDisposed) == 0 && _datagramPool.Count < MaxPooledDatagramOperations)
+                {
+                    _datagramPool.Push(operation);
+                    return;
+                }
+            }
+        }
+        operation.Free();
+    }
+
+    private void DisposeDatagramPool()
+    {
+        Volatile.Write(ref _datagramPoolDisposed, 1);
+        while (true)
+        {
+            DatagramSendOperation? operation = null;
+            lock (_datagramPoolGate)
+            {
+                if (_datagramPool.Count > 0) operation = _datagramPool.Pop();
+            }
+            if (operation is null) return;
+            operation.Free();
         }
     }
 
@@ -466,6 +532,7 @@ public sealed class MsQuicConnection : IAsyncDisposable
         }
 
         _handle.Dispose();
+        DisposeDatagramPool();
         _configuration?.Dispose();
         _remoteCertificate?.Dispose();
         _closed.TrySetResult(_closeException ?? new MsQuicException(MsQuicError.OperationAborted, applicationErrorCode: null, transportErrorCode: null, "The connection was disposed."));
@@ -727,70 +794,142 @@ public sealed class MsQuicConnection : IAsyncDisposable
         }
     }
 
-    // A datagram being sent: MsQuic reads its buffer until the send state is final, so it is copied to native memory
-    // and freed then.
-    private sealed class DatagramSendOperation
+    // A datagram being sent: MsQuic reads its buffer until the send state is final. Each
+    // pooled operation owns one pinned ArrayPool buffer and one native QUIC_BUFFER header,
+    // both reused across sends; the operation returns to the connection pool only after both
+    // the native final state and the ValueTask consumer are done.
+    private sealed class DatagramSendOperation : IValueTaskSource
     {
-        private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly MsQuicConnection _owner;
+        private readonly GCHandle _contextHandle;
+        private ManualResetValueTaskSourceCore<bool> _completion;
         private nint _block;
+        private byte[]? _array;
+        private GCHandle _arrayHandle;
+        private int _capacity;
+        private int _nativeFinal;
+        private int _consumerDone;
+        private int _released;
+        private int _resultSet;
 
-        public DatagramSendOperation(ReadOnlySpan<byte> payload)
+        public DatagramSendOperation(MsQuicConnection owner)
         {
+            _owner = owner;
+            _completion.RunContinuationsAsynchronously = true;
+            _contextHandle = GCHandle.Alloc(this);
             unsafe
             {
-                var block = (byte*)NativeMemory.Alloc((nuint)(sizeof(QuicBuffer) + payload.Length));
-                var buffer = (QuicBuffer*)block;
-                buffer->Length = (uint)payload.Length;
-                buffer->Buffer = block + sizeof(QuicBuffer);
-                payload.CopyTo(new Span<byte>(buffer->Buffer, payload.Length));
-                _block = (nint)block;
+                _block = (nint)NativeMemory.Alloc((nuint)sizeof(QuicBuffer));
             }
-
-            Handle = GCHandle.Alloc(this);
         }
 
-        public QuicBuffer* Buffer => (QuicBuffer*)_block;
+        public unsafe QuicBuffer* Buffer => (QuicBuffer*)_block;
 
-        public GCHandle Handle { get; }
+        public GCHandle Handle => _contextHandle;
 
-        public Task Task => _completion.Task;
+        public short Version => _completion.Version;
+
+        public void Prepare(ReadOnlySpan<byte> payload)
+        {
+            if (_array is null || _capacity < payload.Length)
+            {
+                if (_array is not null)
+                {
+                    _arrayHandle.Free();
+                    ArrayPool<byte>.Shared.Return(_array);
+                }
+                _array = ArrayPool<byte>.Shared.Rent(payload.Length);
+                _capacity = _array.Length;
+                _arrayHandle = GCHandle.Alloc(_array, GCHandleType.Pinned);
+            }
+            payload.CopyTo(_array.AsSpan());
+            unsafe
+            {
+                QuicBuffer* buffer = Buffer;
+                buffer->Length = (uint)payload.Length;
+                buffer->Buffer = (byte*)_arrayHandle.AddrOfPinnedObject();
+            }
+            _completion.Reset();
+            Volatile.Write(ref _nativeFinal, 0);
+            Volatile.Write(ref _consumerDone, 0);
+            Volatile.Write(ref _released, 0);
+            Volatile.Write(ref _resultSet, 0);
+        }
+
+        public void Abandon()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0) _owner.ReturnDatagramOperation(this);
+        }
 
         public void Free()
         {
             unsafe
             {
-                unsafe
+                if (_block != 0)
                 {
                     NativeMemory.Free((void*)_block);
+                    _block = 0;
                 }
-
-                _block = 0;
-                Handle.Free();
+            }
+            if (_contextHandle.IsAllocated) _contextHandle.Free();
+            if (_array is not null)
+            {
+                _arrayHandle.Free();
+                ArrayPool<byte>.Shared.Return(_array);
+                _array = null;
+                _capacity = 0;
             }
         }
 
         public static void OnStateChanged(void* context, int state, MsQuicConnection connection)
         {
-            unsafe
-            {
-                if (context is null)
-                    return;
+            if (context is null) return;
+            if (GCHandle.FromIntPtr((nint)context).Target is DatagramSendOperation operation)
+                operation.HandleStateChanged(state, connection);
+        }
 
-                var operation = (DatagramSendOperation)GCHandle.FromIntPtr((nint)context).Target!;
+        private void HandleStateChanged(int state, MsQuicConnection connection)
+        {
+            if (state != QuicFlags.DatagramSendUnknown && Interlocked.Exchange(ref _resultSet, 1) == 0)
+            {
                 if (state == QuicFlags.DatagramSendCanceled)
                 {
-                    operation._completion.TrySetException(connection._closeException ?? new MsQuicException(MsQuicError.OperationAborted, applicationErrorCode: null, transportErrorCode: null, "The datagram was not sent."));
-                    _ = operation._completion.Task.Exception;
+                    _completion.SetException(connection._closeException ?? new MsQuicException(MsQuicError.OperationAborted, applicationErrorCode: null, transportErrorCode: null, "The datagram was not sent."));
                 }
-                else if (state != QuicFlags.DatagramSendUnknown)
+                else
                 {
-                    operation._completion.TrySetResult();
+                    _completion.SetResult(true);
                 }
+            }
 
-                if (state >= QuicFlags.DatagramSendLostDiscarded)
-                {
-                    operation.Free();
-                }
+            if (state >= QuicFlags.DatagramSendLostDiscarded)
+            {
+                Volatile.Write(ref _nativeFinal, 1);
+                TryRelease();
+            }
+        }
+
+        private void TryRelease()
+        {
+            if (Volatile.Read(ref _nativeFinal) != 0 && Volatile.Read(ref _consumerDone) != 0 && Interlocked.Exchange(ref _released, 1) == 0)
+                _owner.ReturnDatagramOperation(this);
+        }
+
+        public ValueTaskSourceStatus GetStatus(short token) => _completion.GetStatus(token);
+
+        public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags)
+            => _completion.OnCompleted(continuation, state, token, flags);
+
+        public void GetResult(short token)
+        {
+            try
+            {
+                _completion.GetResult(token);
+            }
+            finally
+            {
+                Volatile.Write(ref _consumerDone, 1);
+                TryRelease();
             }
         }
     }

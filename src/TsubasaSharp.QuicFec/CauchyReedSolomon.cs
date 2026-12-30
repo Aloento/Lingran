@@ -88,14 +88,14 @@ public static class CauchyReedSolomon
         ValidateShape(k, 0, symbolBytes);
         if (dataSymbols.Length < k * symbolBytes)
             throw new ArgumentException("The data buffer is shorter than k * symbolBytes.", nameof(dataSymbols));
-        if (k < 64 && (dataMask >> k) != 0)
-            throw new ArgumentOutOfRangeException(nameof(dataMask), "dataMask contains bits outside the k data symbols.");
         if (parityCount < 0 || parityCount > MaxParityR || parityCount > parityRows.Length)
             throw new ArgumentOutOfRangeException(nameof(parityCount));
         if (paritySymbols.Length < parityCount * symbolBytes)
             throw new ArgumentException("The parity buffer is shorter than parityCount * symbolBytes.", nameof(paritySymbols));
 
         missingRecovered = 0;
+        if (k < 64 && (dataMask >> k) != 0)
+            return false;
         Span<int> missing = stackalloc int[MaxBlockK];
         Span<int> present = stackalloc int[MaxBlockK];
         int missingCount = 0;

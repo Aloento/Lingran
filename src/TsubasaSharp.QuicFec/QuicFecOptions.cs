@@ -13,7 +13,7 @@ public sealed class QuicFecOptions
     /// <summary>Offer TCP CDRL flows when enabled.</summary>
     public bool TcpFec { get; set; } = true;
 
-    /// <summary>Offer UDP CDF associations when enabled. Reserved; the M2 profile is TCP CDRL only.</summary>
+    /// <summary>Offer UDP CDF associations. Reserved and not implemented: runtime validation rejects an enabled UDP FEC profile; UDP associations fail closed under QUIC-FEC/1.</summary>
     public bool UdpFec { get; set; }
 
     /// <summary>Advertised maximum data symbols per block (8..64).</summary>

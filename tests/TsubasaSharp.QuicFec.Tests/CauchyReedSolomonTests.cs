@@ -202,7 +202,8 @@ public sealed class CauchyReedSolomonTests
         Assert.False(CauchyReedSolomon.TryDecode(k, symbolBytes, received, mask, parity, rows, 2, new byte[symbolBytes], out int recovered3));
         Assert.Equal(0, recovered3);
         Assert.Equal(snapshot, received);
-        Assert.Throws<ArgumentOutOfRangeException>(() => CauchyReedSolomon.TryDecode(k, symbolBytes, received, 1UL << k, [], [], 0, workspace, out _));
+        Assert.False(CauchyReedSolomon.TryDecode(k, symbolBytes, received, 1UL << k, [], [], 0, workspace, out int recovered4));
+        Assert.Equal(0, recovered4);
     }
 
     [Fact]

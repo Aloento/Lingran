@@ -147,11 +147,34 @@ public sealed class ServerHostQuicStreamConfigurationTests
         var enabledResult = await RunAsync(workspace, document);
         Assert.Equal(0, enabledResult.ExitCode);
         Assert.Contains(
-            "fec=enabled fecMaxBlockK=32 fecMaxParityR=96 fecMaxSymbolBytes=1200",
+            "quic-fec: enabled=true alpn=ts1-quic-fec/1 tcpFec=true udpFec=false maxBlockK=32 maxParityR=96 maxSymbolBytes=1200 blockFlushMs=10 targetResidual=0.002 maxOverheadRatio=1.25 reportIntervalMs=20 harqEnabled=true directRetransmitEnabled=true flowWindowBytes=33554432 connectionWindowBytes=67108864 maxBlocksAhead=512 allowPlainFallback=false",
             enabledResult.StandardOutput, StringComparison.Ordinal);
         var disabledResult = await RunAsync(workspace, document, "--no-quic-fec");
         Assert.Equal(0, disabledResult.ExitCode);
-        Assert.Contains("fec=disabled", disabledResult.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("quic-fec: enabled=false alpn=none", disabledResult.StandardOutput, StringComparison.Ordinal);
+        var tunedResult = await RunAsync(workspace, document,
+            "--quic-fec-block-k", "16", "--quic-fec-parity-r", "12", "--quic-fec-symbol-bytes", "1000",
+            "--quic-fec-block-flush-ms", "7", "--quic-fec-target-residual", "0.005", "--quic-fec-max-overhead-ratio", "1.1",
+            "--quic-fec-report-interval-ms", "15", "--no-quic-fec-harq", "--no-quic-fec-direct-retransmit",
+            "--quic-fec-flow-window-bytes", "2097152", "--quic-fec-connection-window-bytes", "4194304",
+            "--quic-fec-max-blocks-ahead", "64", "--quic-fec-allow-plain-fallback",
+            "--quic-fec-tcp", "--no-quic-fec-udp");
+        Assert.Equal(0, tunedResult.ExitCode);
+        Assert.Contains(
+            "quic-fec: enabled=true alpn=ts1-quic-fec/1 tcpFec=true udpFec=false maxBlockK=16 maxParityR=12 maxSymbolBytes=1000 blockFlushMs=7 targetResidual=0.005 maxOverheadRatio=1.1 reportIntervalMs=15 harqEnabled=false directRetransmitEnabled=false flowWindowBytes=2097152 connectionWindowBytes=4194304 maxBlocksAhead=64 allowPlainFallback=true",
+            tunedResult.StandardOutput, StringComparison.Ordinal);
+        var badValue = await RunAsync(workspace, document, "--quic-fec-block-k", "65");
+        Assert.Equal(2, badValue.ExitCode);
+        Assert.Contains("--quic-fec-block-k must be an integer between 8 and 64", badValue.StandardError, StringComparison.Ordinal);
+        var duplicate = await RunAsync(workspace, document, "--quic-fec-harq", "--no-quic-fec-harq");
+        Assert.Equal(2, duplicate.ExitCode);
+        Assert.Contains("conflicts with an earlier QUIC-FEC tuning flag", duplicate.StandardError, StringComparison.Ordinal);
+        var udpFlag = await RunAsync(workspace, document, "--quic-fec-udp");
+        Assert.Equal(1, udpFlag.ExitCode);
+        Assert.Contains("udpFec must be false", udpFlag.StandardError, StringComparison.Ordinal);
+        var tcpDisabled = await RunAsync(workspace, document, "--no-quic-fec-tcp");
+        Assert.Equal(1, tcpDisabled.ExitCode);
+        Assert.Contains("tcpFec must be true", tcpDisabled.StandardError, StringComparison.Ordinal);
     }
 
     [Fact]

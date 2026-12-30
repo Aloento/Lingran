@@ -581,6 +581,15 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
                 throw new SessionConnectException(ConnectFailureKind.Security, "The peer did not negotiate the required " + requiredAlpn + " ALPN.");
             if (candidate.RemoteCertificate is null || validator.Accepted == 0)
                 throw new SessionConnectException(ConnectFailureKind.Security, "The QUIC-STREAM/1 peer did not satisfy strict TLS 1.3 server certificate authentication.");
+            if (fecProfile
+                && (!candidate.IsDatagramSendEnabled
+                    || candidate.MaxDatagramSendSize - QuicFecProtocol.DatagramHeaderLength < QuicFecProtocol.MinHelloSymbolBytes))
+            {
+                // Fail closed before opening admission or sending the bearer/hello. QUIC-FEC/1
+                // requires negotiated RFC 9221 DATAGRAM with room for at least one minimum symbol.
+                throw new SessionConnectException(ConnectFailureKind.Unavailable,
+                    "The QUIC-FEC/1 peer did not negotiate RFC 9221 DATAGRAM transport parameters with room for a minimum symbol.");
+            }
 
             FecCapabilities? fecNegotiated = null;
             using (var authTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
@@ -637,6 +646,7 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
             _admissionStream = admission;
             _fecProfile = fecProfile;
             _fecNegotiated = fecNegotiated;
+            _fecSendCredit = fecProfile ? new QuicFecSendCredit(_options.Fec.ConnectionWindowBytes) : null;
             Volatile.Write(ref _connectedRemoteEndPoint, new IPEndPoint(remote.Address, remote.Port));
             candidate = null;
             admission = null;

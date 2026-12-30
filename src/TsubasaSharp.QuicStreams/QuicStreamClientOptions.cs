@@ -82,6 +82,8 @@ public sealed class QuicStreamClientOptions
                 throw new ArgumentException("EnableDatagrams must be true when FEC is enabled.", nameof(EnableDatagrams));
             if (!Fec.TcpFec) throw new NotSupportedException("The M2 QUIC-FEC/1 profile supports TCP FEC only.");
             if (Fec.UdpFec) throw new NotSupportedException("UDP FEC (CDF) is not implemented in this profile.");
+            if ((long)Fec.ConnectionWindowBytes > QuicStreamProtocol.DefaultReceiveWindowBudgetBytes)
+                throw new ArgumentException("FEC ConnectionWindowBytes must not exceed the receive-window budget for one session.", nameof(Fec));
         }
         if (TimeProvider is null)
             throw new ArgumentException("A time provider is required.", nameof(TimeProvider));

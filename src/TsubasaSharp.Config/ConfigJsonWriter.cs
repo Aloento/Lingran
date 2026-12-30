@@ -184,6 +184,8 @@ internal static class ConfigJsonWriter
     {
         writer.WriteStartObject();
         writer.WriteBoolean("enabled", fec.Enabled);
+        writer.WriteBoolean("tcpFec", fec.TcpFec);
+        writer.WriteBoolean("udpFec", fec.UdpFec);
         writer.WriteNumber("maxBlockK", fec.MaxBlockK);
         writer.WriteNumber("maxParityR", fec.MaxParityR);
         writer.WriteNumber("maxSymbolBytes", fec.MaxSymbolBytes);

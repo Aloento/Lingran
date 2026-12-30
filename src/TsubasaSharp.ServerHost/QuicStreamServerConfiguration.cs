@@ -77,7 +77,12 @@ internal static class QuicStreamServerConfiguration
             }
 
             var listenPort = options.UseEphemeralPortsForTesting ? 0 : configured.Port;
-            QuicFecOptions fecOptions = QuicFecConfiguration.FromConfig(configured.Fec, options.EnableQuicFec);
+            QuicFecOptions fecOptions = QuicFecConfiguration.Resolve(configured.Fec, options.EnableQuicFec, options.QuicFec, out string? fecError);
+            if (fecError is not null)
+            {
+                return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid,
+                    "$.quicStream.fec", "The QUIC-FEC/1 options were rejected: " + fecError)]);
+            }
             var thinOptions = new QuicStreamServerOptions
             {
                 ListenEndPoint = new IPEndPoint(address, listenPort),
@@ -107,7 +112,7 @@ internal static class QuicStreamServerConfiguration
         {
             throw;
         }
-        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or NotSupportedException)
         {
             return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid,
                 "$.quicStream", "The QUIC-STREAM/1 options were rejected (" + exception.GetType().Name + ").")]);

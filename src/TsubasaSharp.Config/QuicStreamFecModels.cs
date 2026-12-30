@@ -9,6 +9,12 @@ public sealed record QuicStreamFecConfig
     /// <summary>Enable the QUIC-FEC/1 profile. Default false keeps QUIC-STREAM/1 behavior unchanged.</summary>
     public bool Enabled { get; init; }
 
+    /// <summary>Offer TCP CDRL flows. Default true; this profile requires TCP FEC when enabled.</summary>
+    public bool TcpFec { get; init; } = true;
+
+    /// <summary>Offer UDP CDF associations. Default false; UDP CDF is not implemented, so true is rejected at validation.</summary>
+    public bool UdpFec { get; init; }
+
     /// <summary>Maximum data symbols per block, 8..64. Default 64.</summary>
     public int MaxBlockK { get; init; } = 64;
 

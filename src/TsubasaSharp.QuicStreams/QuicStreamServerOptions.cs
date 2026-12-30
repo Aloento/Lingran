@@ -138,6 +138,8 @@ public sealed record QuicStreamServerOptions
             if (!EnableDatagrams) throw new ArgumentException("EnableDatagrams must be true when FEC is enabled.", nameof(EnableDatagrams));
             if (!Fec.TcpFec) throw new NotSupportedException("The M2 QUIC-FEC/1 profile supports TCP FEC only.");
             if (Fec.UdpFec) throw new NotSupportedException("UDP FEC (CDF) is not implemented in this profile.");
+            if ((long)MaxConcurrentSessions * Fec.ConnectionWindowBytes > ReceiveWindowBudgetBytes)
+                throw new ArgumentException("MaxConcurrentSessions * FEC ConnectionWindowBytes must not exceed ReceiveWindowBudgetBytes.", nameof(ReceiveWindowBudgetBytes));
         }
         QuicStreamProtocol.ValidateReceiveSettings(
             StreamReceiveWindowBytes, StreamReceiveBufferBytes, ConnectionFlowControlWindowBytes,

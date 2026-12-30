@@ -3,12 +3,13 @@ using System.Numerics;
 namespace TsubasaSharp.QuicFec;
 
 /// <summary>
-/// M1 CDRL/HARQ sender kernel for one TCP flow direction. Bytestream Write/CompleteWrite
+/// CDRL/HARQ sender kernel for one TCP flow direction. Bytestream Write/CompleteWrite
 /// calls are split into blocks of k data symbols (immediately sent as DATA), closed by
 /// k/full-block, BlockFlushMs, or EOF, then repaired with adaptive Cauchy parity. REPORT
 /// frames drive additional parity (HARQ) and deadline-driven direct DATA retransmission.
 /// The kernel is synchronous and caller-clocked via Tick(nowMs); it does not own QUIC I/O,
-/// encryption, congestion control, credit gating or a real timer loop.
+/// encryption, congestion control or a real timer loop. Available-send-credit gating and
+/// timers are supplied by the QUIC-FEC/1 flow adapter.
 /// </summary>
 public sealed class CodedDatagramSender
 {
@@ -35,6 +36,8 @@ public sealed class CodedDatagramSender
         public ulong PendingMissingMask;
         public long NextDirectRetransmitAtMs;
         public int DirectAttempts;
+        public int InitialParity;
+        public bool LossObserved;
     }
 
     private readonly uint _flowId;
@@ -53,13 +56,16 @@ public sealed class CodedDatagramSender
     private readonly byte[] _parityScratch;
     private readonly List<SendBlock> _unacked = new();
     private int _pendingCount;
+    private long _pendingSinceMs;
     private uint _nextBlockId;
     private SendBlock? _openBlock;
     private bool _completed;
     private bool _aborted;
     private bool _peerAborted;
     private long _deliveredBytes;
-    private double _lossEstimate;
+    private long _sentAppBytes;
+    private long _ackedDeliveredBytes;
+    private readonly FecLossEstimator _lossEstimator;
     private bool _haveClosedBlock;
     private uint _lastBlockId;
     private ushort _lastSymbolIndex;
@@ -100,11 +106,17 @@ public sealed class CodedDatagramSender
         _pending = new byte[symbolBytes];
         _datagramScratch = new byte[QuicFecProtocol.DatagramHeaderLength + symbolBytes];
         _parityScratch = new byte[symbolBytes];
-        _lossEstimate = initialLossProbability;
+        _lossEstimator = new FecLossEstimator(initialLossProbability);
     }
 
-    /// <summary>Current simplified EWMA loss estimate in [0, 0.6].</summary>
-    public double LossEstimate => _lossEstimate;
+    /// <summary>Current Wilson/burst-guard loss estimate in [0, 0.6].</summary>
+    public double LossEstimate => _lossEstimator.Estimate;
+
+    /// <summary>Unique application bytes sent but not yet acknowledged as delivered by peer REPORT.</summary>
+    public long InFlightBytes => Math.Max(0, _sentAppBytes - _ackedDeliveredBytes);
+
+    /// <summary>Remaining per-flow application send credit in bytes before the peer must acknowledge delivery.</summary>
+    public long AvailableSendCredit => Math.Max(0, _options.FlowWindowBytes - InFlightBytes);
 
     /// <summary>Repair count chosen for the most recently closed block.</summary>
     public int LastPlannedParity { get; private set; }
@@ -152,72 +164,88 @@ public sealed class CodedDatagramSender
     {
         ThrowIfStopped();
         if (data.IsEmpty) return;
+        if (data.Length > AvailableSendCredit)
+            throw new InvalidOperationException("The QUIC-FEC flow window is exhausted; wait for a peer REPORT or use WriteUpTo.");
+        WriteCore(data, nowMs);
+    }
+
+    /// <summary>
+    /// Writes at most the available flow-window credit and returns the number of bytes accepted.
+    /// Returns 0 when the peer REPORT has not released credit yet; callers wait and retry.
+    /// </summary>
+    public int WriteUpTo(ReadOnlySpan<byte> data, long nowMs)
+    {
+        ThrowIfStopped();
+        if (data.IsEmpty) return 0;
+        long credit = AvailableSendCredit;
+        if (credit <= 0) return 0;
+        int allowed = (int)Math.Min(data.Length, Math.Min(credit, int.MaxValue));
+        if (allowed <= 0) return 0;
+        WriteCore(data[..allowed], nowMs);
+        return allowed;
+    }
+
+    private void WriteCore(ReadOnlySpan<byte> data, long nowMs)
+    {
+        _sentAppBytes += data.Length;
+        int w = _symbolBytes;
         while (!data.IsEmpty)
         {
-            SendBlock block = EnsureOpenBlock(nowMs, data.Length);
-            int w = block.W;
-            int symbolIndex = block.KActual;
-            int offset = symbolIndex * w;
-            int filled = 0;
-            if (_pendingCount > 0)
+            if (_pendingCount == 0 && data.Length >= w)
             {
-                _pending.AsSpan(0, _pendingCount).CopyTo(block.Data.AsSpan(offset));
-                filled = _pendingCount;
+                EmitFullSymbol(data[..w], nowMs);
+                data = data[w..];
+                continue;
+            }
+            int need = w - _pendingCount;
+            int take = Math.Min(need, data.Length);
+            if (_pendingCount == 0) _pendingSinceMs = nowMs;
+            data[..take].CopyTo(_pending.AsSpan(_pendingCount));
+            _pendingCount += take;
+            data = data[take..];
+            if (_pendingCount == w)
+            {
+                EmitFullSymbol(_pending.AsSpan(0, w), nowMs);
                 _pendingCount = 0;
             }
-            int take = Math.Min(w - filled, data.Length);
-            data[..take].CopyTo(block.Data.AsSpan(offset + filled));
-            filled += take;
-            data = data[take..];
-            if (filled < w)
-            {
-                block.Data.AsSpan(offset, filled).CopyTo(_pending);
-                _pendingCount = filled;
-                break;
-            }
-            block.DataLengths[symbolIndex] = (ushort)w;
-            block.KActual = symbolIndex + 1;
-            EmitData(block, symbolIndex, (ushort)w, closed: false);
-            if (block.KActual == _kMax) CloseBlock(block, nowMs);
         }
+    }
+
+    private void EmitFullSymbol(ReadOnlySpan<byte> symbol, long nowMs)
+    {
+        if (_openBlock is null) _openBlock = new SendBlock(_nextBlockId++, _symbolBytes, _kMax, nowMs);
+        SendBlock block = _openBlock;
+        int symbolIndex = block.KActual;
+        symbol.CopyTo(block.Data.AsSpan(symbolIndex * _symbolBytes));
+        block.DataLengths[symbolIndex] = (ushort)_symbolBytes;
+        block.KActual = symbolIndex + 1;
+        EmitData(block, symbolIndex, (ushort)_symbolBytes, closed: false);
+        if (block.KActual == _kMax) CloseBlock(block, nowMs);
     }
 
     /// <summary>
     /// Ends the sending direction: flushes any final short symbol, closes the final block,
-    /// sends its BLOCK/parity and then FIN. Duplicate calls are ignored; empty streams are rejected.
+    /// sends its BLOCK/parity and then FIN. Duplicate calls are ignored; an empty stream emits the
+    /// empty-FIN sentinel (LastSymbolIndex=0xFFFF) so both half-close directions can complete.
     /// </summary>
     public void CompleteWrite(long nowMs)
     {
         if (_completed) return;
         if (_aborted) throw new InvalidOperationException("Sender is aborted.");
-        if (_openBlock is { } open)
+        if (_openBlock is not null || _pendingCount > 0)
         {
-            if (open.KActual == 0 && _pendingCount == 0)
-            {
-                _openBlock = null;
-                throw new InvalidOperationException("Cannot complete an empty stream in the M1 CDRL kernel.");
-            }
+            if (_openBlock is null) _openBlock = new SendBlock(_nextBlockId++, _symbolBytes, _kMax, nowMs);
+            SendBlock open = _openBlock;
             if (_pendingCount > 0)
             {
                 int index = open.KActual;
-                _pending.AsSpan(0, _pendingCount).CopyTo(open.Data.AsSpan(index * open.W));
+                _pending.AsSpan(0, _pendingCount).CopyTo(open.Data.AsSpan(index * _symbolBytes));
                 open.DataLengths[index] = (ushort)_pendingCount;
                 open.KActual++;
                 _pendingCount = 0;
                 EmitData(open, index, open.DataLengths[index], closed: false);
             }
             CloseBlock(open, nowMs);
-        }
-        else if (_pendingCount > 0)
-        {
-            int w = _pendingCount;
-            var block = new SendBlock(_nextBlockId++, w, _kMax, nowMs);
-            _pending.AsSpan(0, w).CopyTo(block.Data);
-            block.DataLengths[0] = (ushort)w;
-            block.KActual = 1;
-            _pendingCount = 0;
-            EmitData(block, 0, (ushort)w, closed: false);
-            CloseBlock(block, nowMs);
         }
         if (!_haveClosedBlock)
         {
@@ -235,7 +263,7 @@ public sealed class CodedDatagramSender
         if (_aborted || _peerAborted) return;
         if (_openBlock is { KActual: > 0 } open && nowMs - open.OpenedAtMs >= _blockFlushMs)
             CloseBlock(open, nowMs);
-        if (_pendingCount > 0 && _openBlock is null && !_completed)
+        if (_pendingCount > 0 && _openBlock is null && !_completed && nowMs - _pendingSinceMs >= _blockFlushMs)
         {
             int w = _pendingCount;
             var block = new SendBlock(_nextBlockId++, w, _kMax, nowMs);
@@ -243,8 +271,8 @@ public sealed class CodedDatagramSender
             block.DataLengths[0] = (ushort)w;
             block.KActual = 1;
             _pendingCount = 0;
-            _openBlock = block;
             EmitData(block, 0, (ushort)w, closed: false);
+            CloseBlock(block, nowMs);
         }
         if (!_options.DirectRetransmitEnabled) return;
         for (int i = _unacked.Count - 1; i >= 0; i--)
@@ -290,19 +318,11 @@ public sealed class CodedDatagramSender
         }
     }
 
-    private SendBlock EnsureOpenBlock(long nowMs, int incomingBytes)
-    {
-        if (_openBlock is not null) return _openBlock;
-        int available = _pendingCount + incomingBytes;
-        int w = Math.Min(_symbolBytes, Math.Max(1, available));
-        var block = new SendBlock(_nextBlockId++, w, _kMax, nowMs);
-        _openBlock = block;
-        return block;
-    }
-
     private void HandleReport(FecReportFrame report, long nowMs)
     {
         if ((ulong)_deliveredBytes < report.DeliveredBytes) _deliveredBytes = (long)Math.Min(report.DeliveredBytes, long.MaxValue);
+        long delivered = (long)Math.Min(report.DeliveredBytes, (ulong)Math.Max(0, _sentAppBytes));
+        if (delivered > _ackedDeliveredBytes) _ackedDeliveredBytes = delivered;
         _unacked.RemoveAll(block => block.BlockId < report.CumBlockId);
         foreach (FecReportEntry entry in report.Entries)
         {
@@ -319,11 +339,14 @@ public sealed class CodedDatagramSender
             int missingCount = BitOperations.PopCount(missingMask);
             int paritySent = block.ParitySentHighWater;
             int parityReceived = Math.Min((int)entry.ParityReceivedCount, paritySent);
-            int totalSent = k + paritySent;
-            int totalReceived = BitOperations.PopCount(receivedMask) + parityReceived;
-            int lost = Math.Max(0, totalSent - totalReceived);
-            if (totalSent > 0 && nowMs >= block.CloseTimeMs + _reportIntervalMs)
-                ObserveLoss(lost, totalSent);
+            if (!block.LossObserved && nowMs >= block.CloseTimeMs + _reportIntervalMs)
+            {
+                block.LossObserved = true;
+                int initialParity = block.InitialParity;
+                int totalSent = k + initialParity;
+                int totalReceived = BitOperations.PopCount(receivedMask) + Math.Min(parityReceived, initialParity);
+                ObserveLoss(Math.Max(0, totalSent - totalReceived), totalSent);
+            }
             if (missingCount == 0)
             {
                 _unacked.Remove(block);
@@ -351,10 +374,7 @@ public sealed class CodedDatagramSender
 
     private void ObserveLoss(int lost, int total)
     {
-        double sample = Math.Clamp((double)lost / total, 0.0, 0.6);
-        if (sample > _lossEstimate) _lossEstimate = sample;
-        else _lossEstimate += 0.05 * (sample - _lossEstimate);
-        if (_lossEstimate < 0.001) _lossEstimate = 0;
+        _lossEstimator.ObserveBlock(lost, total);
     }
 
     private void CloseBlock(SendBlock block, long nowMs)
@@ -370,8 +390,9 @@ public sealed class CodedDatagramSender
         _lastSymbolIndex = (ushort)(block.KActual - 1);
         _lastDataLength = block.DataLengths[block.KActual - 1];
         _unacked.Add(block);
-        int repairCount = FecRedundancy.ChooseRepairCount(block.KActual, _lossEstimate, _options.TargetResidual, _rMax, _options.MaxOverheadRatio);
+        int repairCount = FecRedundancy.ChooseRepairCount(block.KActual, _lossEstimator.Estimate, _options.TargetResidual, _rMax, _options.MaxOverheadRatio);
         LastPlannedParity = repairCount;
+        block.InitialParity = repairCount;
         _sendControl(new FecBlockFrame(block.BlockId, (byte)block.KActual, (byte)repairCount));
         for (int paritySeq = 0; paritySeq < repairCount; paritySeq++)
         {

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using TsubasaSharp.Config;
 using TsubasaSharp.Cover.Certificates;
+using TsubasaSharp.QuicStreams;
 
 namespace TsubasaSharp.ServerHost;
 
@@ -18,6 +19,9 @@ public sealed class ServerHostOptions
 
     /// <summary>Optional CLI override for quicStream.fec.enabled (--quic-fec / --no-quic-fec).</summary>
     public bool? EnableQuicFec { get; init; }
+
+    /// <summary>Optional per-knob CLI overrides (--quic-fec-*) applied after the config fec section.</summary>
+    public QuicFecOverrides? QuicFec { get; init; }
 
     /// <summary>Resolver for SecretReferenceKind.Environment. Null reports resolver-not-configured.</summary>
     public IEnvironmentSecretResolver? EnvironmentSecretResolver { get; init; } = new EnvironmentSecretResolver();

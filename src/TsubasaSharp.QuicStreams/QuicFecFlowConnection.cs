@@ -15,7 +15,7 @@ internal sealed class QuicFecFlowConnection
 {
     private const int MaxDatagramQueue = 512;
     private const int MaxControlQueue = 2048;
-    private const int MaxReceivedChunks = 4096;
+    private const int ReceivedChunkOverheadBytes = 32;
     private const int TickIntervalMs = 5;
 
     private readonly MsQuicConnection _connection;
@@ -28,14 +28,18 @@ internal sealed class QuicFecFlowConnection
     private readonly CancellationTokenSource _cts;
     private readonly CodedDatagramSender _sender;
     private readonly CodedDatagramReceiver _receiver;
-    private readonly Channel<byte[]> _datagrams;
+    private readonly QuicFecSendCredit _connectionCredit;
+    private readonly Queue<ValueTask> _startedDatagrams = new();
+    private readonly object _datagramQueueGate = new();
+    private readonly SemaphoreSlim _datagramSignal = new(0, int.MaxValue);
     private readonly SemaphoreSlim _datagramSlots = new(MaxDatagramQueue, MaxDatagramQueue);
-    private readonly Channel<byte[]> _received = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(MaxReceivedChunks)
+    private readonly Channel<byte[]> _received = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions
     {
         SingleReader = true,
         SingleWriter = false,
-        FullMode = BoundedChannelFullMode.Wait,
+        AllowSynchronousContinuations = false,
     });
+    private readonly long _receivedBufferLimit;
     private readonly object _sendGate = new();
     private readonly object _receiveGate = new();
     private readonly SemaphoreSlim _writeGate = new(1, 1);
@@ -49,8 +53,14 @@ internal sealed class QuicFecFlowConnection
     private byte[]? _readLeftover;
     private int _readLeftoverOffset;
     private int _datagramOutstanding;
-    private int _sendCompleted;
+    private int _datagramProducers;
+    private long _accountedInFlight;
+    private long _bufferedReceiveBytes;
+    private long _consumedBytes;
+    private long _creditedBytes;
+    private long _lastCreditReportMs;
     private int _finished;
+    private int _controlEof;
     private int _failureCode;
     private Exception? _failure;
 
@@ -62,7 +72,8 @@ internal sealed class QuicFecFlowConnection
         FecCapabilities negotiated,
         int symbolBytes,
         int srtMs,
-        CancellationToken connectionToken)
+        CancellationToken connectionToken,
+        QuicFecSendCredit? connectionCredit = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(controlStream);
@@ -78,13 +89,9 @@ internal sealed class QuicFecFlowConnection
         _negotiated = negotiated;
         _symbolBytes = symbolBytes;
         _srtMs = Math.Max(0, srtMs);
+        _connectionCredit = connectionCredit ?? new QuicFecSendCredit(options.ConnectionWindowBytes);
+        _receivedBufferLimit = (long)options.FlowWindowBytes + _symbolBytes + 64 * 1024;
         _cts = CancellationTokenSource.CreateLinkedTokenSource(connectionToken);
-        _datagrams = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(MaxDatagramQueue)
-        {
-            SingleReader = true,
-            SingleWriter = false,
-            FullMode = BoundedChannelFullMode.Wait,
-        });
         _sender = new CodedDatagramSender(flowId, options, negotiated, symbolBytes, _srtMs, SendDatagramCallback, SendControlCallback);
         _receiver = new CodedDatagramReceiver(flowId, options, negotiated, _srtMs, ReceiveDataCallback, ReceiveEndCallback, SendControlCallback);
         _pumps =
@@ -116,19 +123,46 @@ internal sealed class QuicFecFlowConnection
 
     private void SendDatagramCallback(ReadOnlySpan<byte> datagram)
     {
-        _datagramSlots.Wait(_cts.Token);
-        byte[] copy = new byte[datagram.Length];
-        datagram.CopyTo(copy);
-        if (!_datagrams.Writer.TryWrite(copy))
+        Interlocked.Increment(ref _datagramProducers);
+        try
         {
-            _datagramSlots.Release();
-            throw new InvalidOperationException("The QUIC-FEC datagram send queue was closed.");
+            _datagramSlots.Wait(_cts.Token);
+            ValueTask pending;
+            try
+            {
+                pending = _connection.SendDatagramPooledSpanAsync(datagram);
+            }
+            catch
+            {
+                _datagramSlots.Release();
+                throw;
+            }
+            lock (_datagramQueueGate)
+            {
+                Interlocked.Increment(ref _datagramOutstanding);
+                _startedDatagrams.Enqueue(pending);
+            }
+            _datagramSignal.Release();
         }
-        Interlocked.Increment(ref _datagramOutstanding);
+        finally
+        {
+            Interlocked.Decrement(ref _datagramProducers);
+        }
     }
 
     private void SendControlCallback(FecControlFrame frame)
     {
+        if (frame is FecReportFrame report)
+        {
+            // Application credit is released only as bytes are consumed by ReadAsync, not when
+            // they merely enter the receive queue. Keep the peer's flow window tied to consumption.
+            long consumed = Interlocked.Read(ref _consumedBytes);
+            ulong credit = consumed > 0 ? (ulong)consumed : 0UL;
+            if (credit < report.DeliveredBytes)
+                report = report with { DeliveredBytes = credit };
+            frame = report;
+            UpdateMax(ref _creditedBytes, (long)Math.Min(report.DeliveredBytes, (ulong)long.MaxValue));
+        }
         byte[] encoded = FecControlFrameCodec.Encode(frame);
         _controlSlots.Wait(_cts.Token);
         lock (_controlGate)
@@ -142,27 +176,55 @@ internal sealed class QuicFecFlowConnection
     private void ReceiveDataCallback(ReadOnlySpan<byte> data)
     {
         if (data.IsEmpty) return;
+        long add = data.Length + ReceivedChunkOverheadBytes;
+        long current = Interlocked.Read(ref _bufferedReceiveBytes);
+        if (current + add > _receivedBufferLimit)
+        {
+            _ = FailAsync(QuicStreamProtocol.ExitIoErrorCode, new IOException("The QUIC-FEC receive buffer exceeded its byte budget; the flow was aborted."));
+            return;
+        }
         byte[] copy = new byte[data.Length];
         data.CopyTo(copy);
+        Interlocked.Add(ref _bufferedReceiveBytes, add);
         if (!_received.Writer.TryWrite(copy))
         {
-            Interlocked.Exchange(ref _failureCode, (int)QuicStreamProtocol.ExitIoErrorCode);
-            Interlocked.CompareExchange(ref _failure, new IOException("The QUIC-FEC receive buffer is full; the flow was aborted."), null);
-            _ = FailCoreAsync();
+            Interlocked.Add(ref _bufferedReceiveBytes, -add);
         }
     }
 
     private void ReceiveEndCallback() => _received.Writer.TryComplete();
 
+    private void ReleaseReceivedBuffer(int payloadBytes, bool chunkCompleted)
+    {
+        long release = payloadBytes + (chunkCompleted ? ReceivedChunkOverheadBytes : 0);
+        if (release > 0) Interlocked.Add(ref _bufferedReceiveBytes, -release);
+    }
+
+    private static void UpdateMax(ref long target, long value)
+    {
+        long current = Interlocked.Read(ref target);
+        while (value > current)
+        {
+            long observed = Interlocked.CompareExchange(ref target, value, current);
+            if (observed == current) return;
+            current = observed;
+        }
+    }
+
     private async Task DatagramSendPumpAsync()
     {
         try
         {
-            while (await _datagrams.Reader.WaitToReadAsync(_cts.Token).ConfigureAwait(false))
+            while (true)
             {
-                while (_datagrams.Reader.TryRead(out byte[]? datagram))
+                await _datagramSignal.WaitAsync(_cts.Token).ConfigureAwait(false);
+                if (!TryDequeueDatagram(out ValueTask pending)) continue;
+                try
                 {
-                    await _connection.SendDatagramAsync(datagram, _cts.Token).ConfigureAwait(false);
+                    await pending.ConfigureAwait(false);
+                }
+                finally
+                {
                     Interlocked.Decrement(ref _datagramOutstanding);
                     _datagramSlots.Release();
                 }
@@ -170,10 +232,46 @@ internal sealed class QuicFecFlowConnection
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
         {
+            await DrainStartedDatagramsAsync().ConfigureAwait(false);
         }
         catch (Exception exception)
         {
+            await DrainStartedDatagramsAsync().ConfigureAwait(false);
             await FailAsync(QuicStreamProtocol.ExitIoErrorCode, exception).ConfigureAwait(false);
+        }
+    }
+
+    private bool TryDequeueDatagram(out ValueTask pending)
+    {
+        lock (_datagramQueueGate)
+        {
+            if (_startedDatagrams.Count == 0)
+            {
+                pending = default;
+                return false;
+            }
+            pending = _startedDatagrams.Dequeue();
+            return true;
+        }
+    }
+
+    private async Task DrainStartedDatagramsAsync()
+    {
+        while (true)
+        {
+            if (TryDequeueDatagram(out ValueTask pending))
+            {
+                try { await pending.ConfigureAwait(false); }
+                catch (Exception) { }
+                finally
+                {
+                    Interlocked.Decrement(ref _datagramOutstanding);
+                    _datagramSlots.Release();
+                }
+                continue;
+            }
+            if (Volatile.Read(ref _datagramProducers) == 0) return;
+            await Task.Yield();
         }
     }
 
@@ -219,7 +317,11 @@ internal sealed class QuicFecFlowConnection
                 int read = await _controlStream.ReadAsync(buffer.AsMemory(count, buffer.Length - count), _cts.Token).ConfigureAwait(false);
                 if (read == 0)
                 {
-                    if (_receiver.EndOfStreamDelivered) return;
+                    if (_receiver.EndOfStreamDelivered)
+                    {
+                        Volatile.Write(ref _controlEof, 1);
+                        return;
+                    }
                     await FailAsync(QuicStreamProtocol.ExitIoErrorCode, new EndOfStreamException("The peer ended the FEC control stream before FIN.")).ConfigureAwait(false);
                     return;
                 }
@@ -262,10 +364,14 @@ internal sealed class QuicFecFlowConnection
         switch (frame)
         {
             case FecReportFrame report:
-                lock (_sendGate) { _sender.OnControlFrame(report, nowMs); }
+                lock (_sendGate)
+                {
+                    _sender.OnControlFrame(report, nowMs);
+                    SyncConnectionCreditLocked();
+                }
                 if (_sender.IsAborted)
                 {
-                    await FailAsync(QuicStreamProtocol.ExitIoErrorCode, new IOException("The QUIC-FEC sender aborted after exhausting direct retransmissions.")).ConfigureAwait(false);
+                    await FailAfterAbortNoticeAsync().ConfigureAwait(false);
                     return false;
                 }
                 return true;
@@ -283,6 +389,12 @@ internal sealed class QuicFecFlowConnection
                 }
                 return true;
             case FecAbortFrame abort:
+                lock (_sendGate)
+                {
+                    _sender.OnControlFrame(abort, nowMs);
+                    SyncConnectionCreditLocked();
+                }
+                lock (_receiveGate) { _receiver.OnControlFrame(abort, nowMs); }
                 await FailAsync((int)abort.ErrorCode, new IOException("The peer aborted the QUIC-FEC flow.")).ConfigureAwait(false);
                 return false;
             default:
@@ -299,13 +411,38 @@ internal sealed class QuicFecFlowConnection
             {
                 await Task.Delay(TickIntervalMs, _cts.Token).ConfigureAwait(false);
                 long now = Environment.TickCount64;
-                lock (_sendGate) { _sender.Tick(now); }
+                lock (_sendGate)
+                {
+                    _sender.Tick(now);
+                    SyncConnectionCreditLocked();
+                }
                 if (_sender.IsAborted)
                 {
-                    await FailAsync(QuicStreamProtocol.ExitIoErrorCode, new IOException("The QUIC-FEC sender aborted after exhausting direct retransmissions.")).ConfigureAwait(false);
+                    await FailAfterAbortNoticeAsync().ConfigureAwait(false);
                     return;
                 }
-                lock (_receiveGate) { _receiver.Tick(now); }
+                uint cumulativeBlockId;
+                bool peerStopped;
+                lock (_receiveGate)
+                {
+                    _receiver.Tick(now);
+                    cumulativeBlockId = _receiver.NextDeliverBlockId;
+                    peerStopped = _receiver.PeerAborted || _receiver.ProtocolViolation || _receiver.EndOfStreamDelivered;
+                }
+                long consumed = Interlocked.Read(ref _consumedBytes);
+                long credited = Interlocked.Read(ref _creditedBytes);
+                if (!peerStopped && consumed > credited && now - _lastCreditReportMs >= _options.ReportIntervalMs)
+                {
+                    // Once every block has been handed to the local application queue there may be
+                    // no pending block left for the kernel to report. Emit a cumulative credit-only
+                    // REPORT when consumption catches up so the sender's window can reopen.
+                    _lastCreditReportMs = now;
+                    SendControlCallback(new FecReportFrame(
+                        (ulong)consumed,
+                        cumulativeBlockId,
+                        (ushort)Math.Clamp(_srtMs, 0, 65535),
+                        Array.Empty<FecReportEntry>()));
+                }
             }
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
@@ -321,12 +458,24 @@ internal sealed class QuicFecFlowConnection
     {
         if (Volatile.Read(ref _finished) != 0) return;
         bool violation;
+        Exception? receiverException = null;
         lock (_receiveGate)
         {
-            _receiver.OnDatagram(datagram, nowMs);
+            try
+            {
+                _receiver.OnDatagram(datagram, nowMs);
+            }
+            catch (Exception exception)
+            {
+                receiverException = exception;
+            }
             violation = _receiver.ProtocolViolation || _receiver.PeerAborted;
         }
-        if (violation)
+        if (receiverException is not null)
+        {
+            _ = FailAsync(QuicStreamProtocol.FlowOpenMalformedCode, new IOException("The QUIC-FEC receiver rejected a malformed datagram.", receiverException));
+        }
+        else if (violation)
         {
             _ = FailAsync(QuicStreamProtocol.FlowOpenMalformedCode, new IOException("The QUIC-FEC receiver detected a protocol violation or peer abort."));
         }
@@ -352,10 +501,43 @@ internal sealed class QuicFecFlowConnection
                 cancellationToken.ThrowIfCancellationRequested();
                 ThrowIfFailed();
                 int take = Math.Min(chunkBytes, data.Length - offset);
+                int writtenNow = 0;
                 try
                 {
-                    long now = Environment.TickCount64;
-                    lock (_sendGate) { _sender.Write(data.Span.Slice(offset, take), now); }
+                    lock (_sendGate)
+                    {
+                        ThrowIfFailed();
+                        long flowCredit = _sender.AvailableSendCredit;
+                        if (flowCredit >= take)
+                        {
+                            int granted = _connectionCredit.TryAcquire(take);
+                            if (granted == take)
+                            {
+                                try
+                                {
+                                    int written = _sender.WriteUpTo(data.Span.Slice(offset, take), Environment.TickCount64);
+                                    if (written < take) _connectionCredit.Release(take - written);
+                                    if (written > 0)
+                                    {
+                                        _accountedInFlight += written;
+                                        writtenNow = written;
+                                    }
+                                    SyncConnectionCreditLocked();
+                                }
+                                catch
+                                {
+                                    _connectionCredit.Release(granted);
+                                    throw;
+                                }
+                            }
+                            else if (granted > 0)
+                            {
+                                // Do not hand a tiny credit fragment to the kernel: doing so would
+                                // create a small-W block and multiply receiver delivery chunks.
+                                _connectionCredit.Release(granted);
+                            }
+                        }
+                    }
                 }
                 catch (OperationCanceledException) when (_cts.IsCancellationRequested)
                 {
@@ -366,7 +548,12 @@ internal sealed class QuicFecFlowConnection
                     await FailAsync(QuicStreamProtocol.ExitIoErrorCode, exception).ConfigureAwait(false);
                     throw FailedException();
                 }
-                offset += take;
+                if (writtenNow == 0)
+                {
+                    await Task.Delay(5, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+                offset += writtenNow;
             }
             ThrowIfFailed();
         }
@@ -378,18 +565,19 @@ internal sealed class QuicFecFlowConnection
 
     internal async ValueTask CompleteSendingAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (Volatile.Read(ref _finished) != 0) throw FailedException();
-        if (Interlocked.Exchange(ref _sendCompleted, 1) != 0) return;
         await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        bool ok = false;
         try
         {
             ThrowIfFailed();
             try
             {
                 long now = Environment.TickCount64;
-                lock (_sendGate) { _sender.CompleteWrite(now); }
-                ok = true;
+                lock (_sendGate)
+                {
+                    if (!_sender.IsCompleted) _sender.CompleteWrite(now);
+                }
             }
             catch (OperationCanceledException) when (_cts.IsCancellationRequested)
             {
@@ -405,17 +593,14 @@ internal sealed class QuicFecFlowConnection
         {
             _writeGate.Release();
         }
-        if (ok)
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cts.Token);
+        try
         {
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cts.Token);
-            try
-            {
-                await WaitControlDrainedAsync(linked.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (_cts.IsCancellationRequested)
-            {
-                throw FailedException();
-            }
+            await WaitControlDrainedAsync(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+            throw FailedException();
         }
         ThrowIfFailed();
     }
@@ -429,22 +614,28 @@ internal sealed class QuicFecFlowConnection
         {
             while (true)
             {
+                ThrowIfFailed();
                 if (_readLeftover is not null)
                 {
                     int available = _readLeftover.Length - _readLeftoverOffset;
                     int take = Math.Min(available, destination.Length);
                     _readLeftover.AsSpan(_readLeftoverOffset, take).CopyTo(destination.Span);
                     _readLeftoverOffset += take;
-                    if (_readLeftoverOffset >= _readLeftover.Length)
+                    bool completed = _readLeftoverOffset >= _readLeftover.Length;
+                    if (completed)
                     {
                         _readLeftover = null;
                         _readLeftoverOffset = 0;
                     }
+                    Interlocked.Add(ref _consumedBytes, take);
+                    ReleaseReceivedBuffer(take, completed);
                     return take;
                 }
                 bool hasData = await _received.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false);
+                ThrowIfFailed();
                 if (!hasData) return 0;
                 if (!_received.Reader.TryRead(out byte[]? chunk)) continue;
+                ThrowIfFailed();
                 int copy = Math.Min(chunk.Length, destination.Length);
                 chunk.AsSpan(0, copy).CopyTo(destination.Span);
                 if (copy < chunk.Length)
@@ -452,10 +643,16 @@ internal sealed class QuicFecFlowConnection
                     _readLeftover = chunk;
                     _readLeftoverOffset = copy;
                 }
+                Interlocked.Add(ref _consumedBytes, copy);
+                ReleaseReceivedBuffer(copy, copy == chunk.Length);
                 return copy;
             }
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+            throw FailedException();
+        }
+        catch (Exception exception) when (exception is not IOException && Volatile.Read(ref _finished) != 0)
         {
             throw FailedException();
         }
@@ -481,7 +678,8 @@ internal sealed class QuicFecFlowConnection
 
     /// <summary>
     /// Waits boundedly for the peer's final REPORT to release all unacked blocks, the datagram
-    /// outbox to drain and the control queue to empty, then half-closes the control stream.
+    /// outbox to drain and the control queue to empty, then half-closes this side of the control
+    /// stream and waits for the peer's half-close so no late REPORT is written into a disposed stream.
     /// Returns false when the flow did not complete in time or has already failed.
     /// </summary>
     internal async ValueTask<bool> TryCompleteGracefullyAsync(CancellationToken cancellationToken = default)
@@ -490,17 +688,24 @@ internal sealed class QuicFecFlowConnection
         if (!_sender.IsCompleted) return false;
         long timeoutMs = Math.Clamp(_srtMs * 8L, 500L, 3000L);
         long deadline = Environment.TickCount64 + timeoutMs;
+        bool sentControlFin = false;
         try
         {
             while (true)
             {
                 bool controlDrained;
                 lock (_controlGate) controlDrained = _controlQueue.Count == 0;
-                if (_sender.UnackedBlockCount == 0
+                bool ownReady = _sender.UnackedBlockCount == 0
                     && Volatile.Read(ref _datagramOutstanding) == 0
                     && controlDrained
                     && _receiver.EndOfStreamDelivered
-                    && !_receiver.FinalReportPending)
+                    && !_receiver.FinalReportPending;
+                if (ownReady && !sentControlFin)
+                {
+                    try { _controlStream.CompleteWrites(); } catch (Exception) { return false; }
+                    sentControlFin = true;
+                }
+                if (ownReady && Volatile.Read(ref _controlEof) != 0)
                 {
                     break;
                 }
@@ -514,49 +719,74 @@ internal sealed class QuicFecFlowConnection
             return false;
         }
         if (Interlocked.Exchange(ref _finished, 1) != 0) return false;
-        try { _controlStream.CompleteWrites(); } catch (Exception) { }
+        lock (_sendGate) { ReleaseAllConnectionCreditLocked(); }
         CancelCore();
         return true;
     }
 
-    internal async ValueTask AbortAsync(uint errorCode, Exception? exception = null)
+    internal ValueTask AbortAsync(uint errorCode, Exception? exception = null)
     {
-        if (Interlocked.Exchange(ref _finished, 1) != 0) return;
-        _failureCode = (int)errorCode;
-        _failure = exception ?? new IOException("The QUIC-FEC flow was aborted (0x" + errorCode.ToString("X") + ").");
-        try { _controlStream.Abort(MsQuicAbortDirection.Both, errorCode == 0 ? QuicStreamProtocol.ExitIoErrorCode : errorCode); } catch (Exception) { }
-        CancelCore();
-        _received.Writer.TryComplete(_failure);
+        int code = (int)(errorCode == 0 ? QuicStreamProtocol.ExitIoErrorCode : errorCode);
+        return FailCoreAsync(code, exception ?? new IOException("The QUIC-FEC flow was aborted (0x" + code.ToString("X") + ")."));
     }
 
     internal ValueTask AbortAsync(long errorCode, Exception? exception = null) => AbortAsync((uint)errorCode, exception);
 
-    private ValueTask FailAsync(int code, Exception? exception = null)
+    /// <summary>Give the peer a brief chance to receive the kernel's ABORT frame before RESET_STREAM tears the flow down.</summary>
+    private async ValueTask FailAfterAbortNoticeAsync()
     {
-        _failureCode = code == 0 ? (int)QuicStreamProtocol.ExitIoErrorCode : code;
-        _failure = exception ?? new IOException("The QUIC-FEC flow failed.");
-        return FailCoreAsync();
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+            timeout.CancelAfter(50);
+            await WaitControlDrainedAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+        }
+        await FailAsync(QuicStreamProtocol.ExitIoErrorCode, new IOException("The QUIC-FEC sender aborted after exhausting direct retransmissions.")).ConfigureAwait(false);
     }
+
+    private ValueTask FailAsync(int code, Exception? exception = null)
+        => FailCoreAsync(code == 0 ? (int)QuicStreamProtocol.ExitIoErrorCode : code, exception ?? new IOException("The QUIC-FEC flow failed."));
 
     private ValueTask FailAsync(long code, Exception? exception = null) => FailAsync((int)code, exception);
 
-    private async ValueTask FailCoreAsync()
+    private async ValueTask FailCoreAsync(int code, Exception failure)
     {
         if (Interlocked.Exchange(ref _finished, 1) != 0) return;
-        int code = Interlocked.Exchange(ref _failureCode, 0);
-        Exception failure = Interlocked.Exchange(ref _failure, null) ?? new IOException("The QUIC-FEC flow failed.");
+        _failureCode = code;
+        _failure = failure;
+        lock (_sendGate) { ReleaseAllConnectionCreditLocked(); }
         try { _controlStream.Abort(MsQuicAbortDirection.Both, code == 0 ? QuicStreamProtocol.ExitIoErrorCode : code); } catch (Exception) { }
-        CancelCore();
+        // Complete the receive channel with the failure before cancelling pumps so a pending or
+        // subsequent ReadAsync observes IOException rather than a clean EOF.
         _received.Writer.TryComplete(failure);
+        CancelCore();
         await Task.CompletedTask.ConfigureAwait(false);
     }
 
     private void CancelCore()
     {
         try { _cts.Cancel(); } catch (Exception) { }
-        _datagrams.Writer.TryComplete();
-        _received.Writer.TryComplete();
         lock (_controlGate) _controlDrained.TrySetResult();
+    }
+
+    private void SyncConnectionCreditLocked()
+    {
+        long inFlight = _sender.InFlightBytes;
+        if (_accountedInFlight > inFlight)
+        {
+            _connectionCredit.Release((int)(_accountedInFlight - inFlight));
+            _accountedInFlight = inFlight;
+        }
+    }
+
+    private void ReleaseAllConnectionCreditLocked()
+    {
+        if (_accountedInFlight <= 0) return;
+        _connectionCredit.Release((int)_accountedInFlight);
+        _accountedInFlight = 0;
     }
 
     private void ThrowIfFailed()

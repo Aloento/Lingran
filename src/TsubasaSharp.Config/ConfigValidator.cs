@@ -114,6 +114,13 @@ public static class ConfigValidator
             quicStream.MaxConcurrentSessions, path, bag);
         ValidateQuicStreamCongestion(quicStream.CongestionControl, path + ".congestionControl", bag);
         ValidateQuicStreamFec(quicStream.Fec, path + ".fec", bag);
+        if (quicStream.Fec.Enabled
+            && quicStream.MaxConcurrentSessions is >= ConfigLimits.MinQuicStreamConcurrentSessions and <= ConfigLimits.MaxQuicStreamConcurrentSessions
+            && quicStream.ReceiveWindowBudgetBytes is >= ConfigLimits.MinQuicStreamReceiveWindowBudgetBytes and <= ConfigLimits.MaxQuicStreamReceiveWindowBudgetBytes
+            && (long)quicStream.MaxConcurrentSessions * quicStream.Fec.ConnectionWindowBytes > quicStream.ReceiveWindowBudgetBytes)
+        {
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".fec.connectionWindowBytes");
+        }
         ValidateBoundedInt(quicStream.MaxConcurrentFlowsPerConnection,
             ConfigLimits.MinQuicStreamFlowsPerConnection, ConfigLimits.MaxQuicStreamFlowsPerConnection,
             path + ".maxConcurrentFlowsPerConnection", bag);
@@ -134,6 +141,8 @@ public static class ConfigValidator
             maxConcurrentSessions: 1, path, bag);
         ValidateQuicStreamCongestion(quicStream.CongestionControl, path + ".congestionControl", bag);
         ValidateQuicStreamFec(quicStream.Fec, path + ".fec", bag);
+        if (quicStream.Fec.Enabled && !quicStream.EnableDatagrams)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".enableDatagrams");
     }
 
     private static void ValidateQuicStreamFec(QuicStreamFecConfig? fec, string path, DiagnosticBag bag)
@@ -144,6 +153,8 @@ public static class ConfigValidator
             return;
         }
         if (fec.MaxBlockK is < 8 or > 64) bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxBlockK");
+        if (!fec.TcpFec) bag.Add(ConfigErrorCodes.OutOfRange, path + ".tcpFec");
+        if (fec.UdpFec) bag.Add(ConfigErrorCodes.OutOfRange, path + ".udpFec");
         if (fec.MaxParityR is < 0 or > 96) bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxParityR");
         if (fec.MaxSymbolBytes is < 64 or > 1400) bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxSymbolBytes");
         if (fec.BlockFlushMs is < 1 or > 50) bag.Add(ConfigErrorCodes.OutOfRange, path + ".blockFlushMs");

@@ -13,7 +13,7 @@
 
 ## 概览
 
-Tsubasa-Sharp 是一个网络传输与路由基础，唯一已接线的载体是原生 MsQuic 上的 **QUIC-STREAM/1**（`ts1-quic-stream/1`，QUIC v1 + TLS 1.3）。围绕它的是策略评估、回环代理入口、数值 TCP/UDP 出口协议以及显式连接器/授权器接缝——每个都是边界清晰的小型库。CLI、`ServerHost` 与桌面运行时组合这条薄 TCP 出口路径，CLI 还可显式启用薄 UDP DATAGRAM 出口。UDP DATAGRAM 默认关闭，需客户端（`quicStream.enableDatagrams: true`）与服务端（`quicStream.udpExit.allow`）同时启用，否则以不可用失败关闭。
+Tsubasa-Sharp 是一个网络传输与路由基础，默认已接线的载体是原生 MsQuic 上的 **QUIC-STREAM/1**（`ts1-quic-stream/1`，QUIC v1 + TLS 1.3），另提供实验性、默认关闭的 **QUIC-FEC/1**（`ts1-quic-fec/1`）TCP profile，须显式配置启用（[规范](docs/zh-CN/quic-fec.md)；UDP CDF 未实现并失败关闭）。围绕它的是策略评估、回环代理入口、数值 TCP/UDP 出口协议以及显式连接器/授权器接缝——每个都是边界清晰的小型库。CLI、`ServerHost` 与桌面运行时组合这条薄 TCP 出口路径，CLI 还可显式启用薄 UDP DATAGRAM 出口。UDP DATAGRAM 默认关闭，需客户端（`quicStream.enableDatagrams: true`）与服务端（`quicStream.udpExit.allow`）同时启用，否则以不可用失败关闭。
 
 ### 一览
 
@@ -21,7 +21,7 @@ Tsubasa-Sharp 是一个网络传输与路由基础，唯一已接线的载体是
 | :--- | :--- |
 | **阶段** | 从零编写的预发布基础；持续开发中 |
 | **发布** | 没有 v1.0.0 标签、已发布的包、安装器或服务 |
-| **载体** | QUIC-STREAM/1（`ts1-quic-stream/1`），QUIC v1 + TLS 1.3；0 号流进行 bearer 准入，之后每条客户端双向流承载一条可靠 TCP 出口流；双方显式启用时可附带尽力而为的 RFC 9221 DATAGRAM UDP 出口。0-RTT 已禁用（v0）。旧 TS1 会话/运行时与 HTTP 通道/HTTP2 载体项目已删除。 |
+| **载体** | QUIC-STREAM/1（`ts1-quic-stream/1`），QUIC v1 + TLS 1.3；0 号流进行 bearer 准入，之后每条客户端双向流承载一条可靠 TCP 出口流；双方显式启用时可附带尽力而为的 RFC 9221 DATAGRAM UDP 出口。实验性、默认关闭的 QUIC-FEC/1（`ts1-quic-fec/1`）profile 为 TCP flow 在 QUIC DATAGRAM 上提供应用层 FEC/可靠层；尚无 benchmark，UDP CDF 未实现。0-RTT 已禁用（v0）。旧 TS1 会话/运行时与 HTTP 通道/HTTP2 载体项目已删除。 |
 | **主机** | `tsubasa` 客户端 CLI、`ServerHost` 开发服务器、由 `Desktop.Runtime` 支撑的 Avalonia 桌面壳——全部只使用薄 QUIC-STREAM/1；CLI 另提供显式启用的 Windows TUN IPv4 TCP 选项 |
 | **运行时要求** | 应用本地原生 MsQuic **2.6.5 OpenSSL** 运行时（Windows 为 `msquic.dll`，Linux 为 `libmsquic.so.2`），由运营者提供或经 `scripts/ci/stage-msquic.py` 从固定官方产物暂存（未提交）；`run` 与 `check-config --check-secrets` 必须提供 `--trust-root` |
 | **许可** | AGPL-3.0-only |
@@ -92,6 +92,8 @@ dotnet run --project src/TsubasaSharp.Desktop
 
 `ServerConfig.quicStream` 在 Cover HTTPS 旁启用单独的 QUIC-STREAM/1 监听器；未配置时仅提供 cover。客户端 `quicStream` 调优与 `enableDatagrams`（默认 `false`）、服务端上限与 `udpExit.allow`（独立数值 UDP 允许列表）均为可选；省略 `udpExit` 时 DATAGRAM 与 UDP 出口关闭。`tsubasa simulate-policy --config client.json --facts flow-facts.json` 离线评估严格合成事实，不打开套接字、不做 DNS、不读取密钥、不修改设置。
 
+> **实验性 QUIC-FEC/1（仅 TCP）：** 设置 `quicStream.fec.enabled=true`（CLI `--quic-fec` / `--no-quic-fec`）显式启用 `ts1-quic-fec/1` TCP profile；客户端还要求 `quicStream.enableDatagrams=true`。不提供 UDP CDF：`fec.udpFec=true` / `--quic-fec-udp` 与 `fec.tcpFec=false` / `--no-quic-fec-tcp` 会被识别但在校验时拒绝，UDP 关联失败关闭。全部调优键/CLI 参数、线格式、校验与限制见 [QUIC-FEC/1 规范](docs/zh-CN/quic-fec.md)。该 profile 默认关闭且仅经回环测试，尚未做性能 benchmark；关闭时 `ts1-quic-stream/1` 行为不变。
+
 ### Windows x64 参考包
 
 [packaging/windows-x64](packaging/windows-x64/README.md) 中提供了一个受跟踪的打包切片，用于生成自包含的 Windows x64 CLI + ServerHost 参考交付物。它会将操作者提供的固定版本 MsQuic 2.6.5 OpenSSL 运行时放到应用本地，复制已入库的 Wintun 0.14.1 DLL，生成 `manifest.json`、CycloneDX SBOM 与 `SHA256SUMS`，并附带覆盖哈希、CLI 帮助/配置及回环 QUIC-STREAM/1 流程的 smoke 脚本：
@@ -130,6 +132,7 @@ sudo tsubasa network-tuning restore --consent
 | [文档索引](docs/zh-CN/index.md) | 手册地图与状态用语 |
 | [架构](docs/zh-CN/architecture.md) | 平面、流与组合规则 |
 | [Windows TUN 宿主切片](docs/zh-CN/windows-tun.md) | 显式启用的 Windows TUN CLI 选项、保护、日志/清理、边界与缺口 |
+| [QUIC-FEC/1 规范（TCP，实验性）](docs/zh-CN/quic-fec.md) | 默认关闭的编码数据报 TCP profile：线格式、协商、FEC/恢复、credit、失败模式、调优与验证限制 |
 | [模块参考](docs/zh-CN/modules.md) | 每个项目的职责与 README 链接 |
 | [安全模型](docs/zh-CN/security.md) | 信任边界与验证限制 |
 | [项目状态](docs/zh-CN/status.md) | 能力矩阵与非目标 |

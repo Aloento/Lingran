@@ -105,6 +105,98 @@ public sealed class QuicFecLoopbackTests
     }
 
     [ThinQuicFact]
+    public async Task Fec_bulk_echo_larger_than_flow_window_waits_for_reports_and_preserves_bytes()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        static QuicFecOptions WindowOptions()
+        {
+            QuicFecOptions options = FecOptions();
+            options.FlowWindowBytes = 1024 * 1024;
+            options.ConnectionWindowBytes = 1024 * 1024;
+            return options;
+        }
+        var connector = new TestConnector();
+        ScriptedExitConnection? exit = null;
+        connector.Handler = (_, _) =>
+        {
+            exit = new ScriptedExitConnection(echo: true);
+            return ValueTask.FromResult<ITcpExitConnection>(exit!);
+        };
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = WindowOptions() }, connector: connector, cancellationToken: ct);
+        QuicStreamClientOptions options = harness.ClientOptions(fec: WindowOptions());
+        await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: options);
+        await session.StartAsync(ct);
+        Assert.Equal(ClientRuntimeState.Connected, session.State);
+
+        IEntryTcpFlow raw = await session.OpenTcpExitAsync(Request(), ct);
+        QuicFecTcpFlow flow = Assert.IsType<QuicFecTcpFlow>(raw);
+        byte[] payload = ThinQuicTestData.Payload(3 * 1024 * 1024 + 123);
+        await WriteChunkedAsync(flow, payload, ct);
+        byte[] echoed = await ReadExactlyFlowAsync(flow, payload.Length, ct);
+        Assert.True(payload.AsSpan().SequenceEqual(echoed), "The FEC echo payload differs from the sent bytes.");
+        Assert.True(flow.Flow.DataSymbolsSent > 0);
+        Assert.True(flow.Flow.BlocksCompleted > 0);
+        Assert.Equal(0, flow.Flow.DirectRetransmits);
+
+        await flow.CompleteWritesAsync(ct);
+        await exit!.ClientFin.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal(0, await flow.ReadAsync(new byte[1], ct));
+        await flow.DisposeAsync();
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => harness.Server.Statistics.ActiveFlows == 0 && harness.Server.Statistics.CompletedFlows == 1, TimeSpan.FromSeconds(10)));
+        QuicStreamServerStatistics stats = harness.Server.Statistics;
+        Assert.Equal(1, stats.AcceptedFlows);
+        Assert.Equal(0, stats.ClientAborts);
+        Assert.Equal(0, stats.ExitIoErrors);
+        await session.CloseAsync();
+    }
+
+    [ThinQuicFact]
+    public async Task Fec_two_flows_share_connection_credit_without_deadlock_or_byte_loss()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        static QuicFecOptions SharedWindowOptions()
+        {
+            QuicFecOptions options = FecOptions();
+            options.FlowWindowBytes = 1024 * 1024;
+            options.ConnectionWindowBytes = 1024 * 1024;
+            return options;
+        }
+        var connector = new TestConnector();
+        connector.Handler = (_, _) => ValueTask.FromResult<ITcpExitConnection>(new ScriptedExitConnection(echo: true));
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = SharedWindowOptions() }, connector: connector, cancellationToken: ct);
+        QuicStreamClientOptions options = harness.ClientOptions(fec: SharedWindowOptions());
+        await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: options);
+        await session.StartAsync(ct);
+
+        IEntryTcpFlow first = await session.OpenTcpExitAsync(Request(), ct);
+        IEntryTcpFlow second = await session.OpenTcpExitAsync(Request(), ct);
+        byte[] firstPayload = ThinQuicTestData.Payload(2 * 1024 * 1024 + 77);
+        byte[] secondPayload = ThinQuicTestData.Payload(2 * 1024 * 1024 + 311);
+        Task writes = Task.WhenAll(WriteChunkedAsync(first, firstPayload, ct), WriteChunkedAsync(second, secondPayload, ct));
+        Task<byte[]> firstRead = ReadExactlyFlowAsync(first, firstPayload.Length, ct);
+        Task<byte[]> secondRead = ReadExactlyFlowAsync(second, secondPayload.Length, ct);
+        await writes;
+        byte[][] echoed = await Task.WhenAll(firstRead, secondRead);
+        Assert.True(firstPayload.AsSpan().SequenceEqual(echoed[0]));
+        Assert.True(secondPayload.AsSpan().SequenceEqual(echoed[1]));
+        await first.CompleteWritesAsync(ct);
+        await second.CompleteWritesAsync(ct);
+        Assert.Equal(0, await first.ReadAsync(new byte[1], ct));
+        Assert.Equal(0, await second.ReadAsync(new byte[1], ct));
+        await first.DisposeAsync();
+        await second.DisposeAsync();
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => harness.Server.Statistics.ActiveFlows == 0 && harness.Server.Statistics.CompletedFlows == 2, TimeSpan.FromSeconds(10)));
+        Assert.Equal(0, harness.Server.Statistics.ExitIoErrors);
+        Assert.Equal(0, harness.Server.Statistics.ClientAborts);
+        await session.CloseAsync();
+    }
+    [ThinQuicFact]
     public async Task Fec_flow_supports_empty_half_close_in_both_directions()
     {
         using var timeout = new CancellationTokenSource(ScenarioTimeout);
@@ -232,6 +324,19 @@ public sealed class QuicFecLoopbackTests
             Assert.Equal(QuicStreamProtocol.AuthenticationRejectedCloseCode, closed.ApplicationErrorCode);
         }
 
+        // Authentication must happen before any FEC hello is read: a bare admission preamble
+        // with a wrong bearer is still rejected as authentication, not as a hello mismatch.
+        await using (RawThinClient wrongBearerNoHello = await harness.ConnectRawAsync(
+            alpn: QuicFecProtocol.AlpnText, enableDatagrams: true, cancellationToken: ct))
+        {
+            MsQuicStream admission = await wrongBearerNoHello.OpenBidiAsync(ct);
+            await MsQuicHostProtocol.WriteAdmissionRequestAsync(admission, ThinQuicTestData.SyntheticToken(78), ct);
+            admission.CompleteWrites();
+            Assert.Equal(MsQuicHostProtocol.Rejected, Assert.Single(await RawIo.ReadExactlyAsync(admission, 1, ct)));
+            MsQuicException closed = await wrongBearerNoHello.WaitClosedAsync(ct);
+            Assert.Equal(QuicStreamProtocol.AuthenticationRejectedCloseCode, closed.ApplicationErrorCode);
+        }
+
         await using (RawThinClient incompatible = await harness.ConnectRawAsync(
             alpn: QuicFecProtocol.AlpnText, enableDatagrams: true, cancellationToken: ct))
         {
@@ -334,6 +439,196 @@ public sealed class QuicFecLoopbackTests
         QuicStreamServerStatistics stats = harness.Server.Statistics;
         Assert.Equal(0, stats.ExitIoErrors);
         Assert.Equal(0, stats.ClientAborts);
+    }
+
+    private sealed class RawFecFlow(RawThinClient client, MsQuicStream admission, MsQuicStream flow) : IAsyncDisposable
+    {
+        internal RawThinClient Client { get; } = client;
+        internal MsQuicStream Admission { get; } = admission;
+        internal MsQuicStream Flow { get; } = flow;
+
+        public async ValueTask DisposeAsync()
+        {
+            try { await Flow.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            try { await Admission.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            await Client.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<RawFecFlow> OpenRawFecFlowAsync(ThinServerHarness harness, QuicFecOptions fec, CancellationToken ct)
+    {
+        RawThinClient client = await harness.ConnectRawAsync(
+            alpn: QuicFecProtocol.AlpnText, enableDatagrams: true, cancellationToken: ct);
+        MsQuicStream admission = await client.OpenBidiAsync(ct);
+        await MsQuicHostProtocol.WriteAdmissionRequestAsync(admission, harness.Token, ct);
+        byte[] hello = new byte[6];
+        Assert.True(fec.ToCapabilities().TryEncode(hello, out _));
+        await admission.WriteAsync(hello, completeWrites: true, ct);
+        Assert.Equal(MsQuicHostProtocol.Accepted, Assert.Single(await RawIo.ReadExactlyAsync(admission, 1, ct)));
+        Assert.Equal(6, (await RawIo.ReadExactlyAsync(admission, 6, ct)).Length);
+        MsQuicStream flow = await client.OpenBidiAsync(ct);
+        await flow.WriteAsync(TcpExitProtocol.EncodeRequest(Request()), ct);
+        Assert.Equal(new byte[] { 1, 0 }, await RawIo.ReadExactlyAsync(flow, 2, ct));
+        return new RawFecFlow(client, admission, flow);
+    }
+
+    [ThinQuicFact]
+    public async Task Fec_peer_abort_and_malformed_control_frames_fail_flows_as_io_errors()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        foreach (bool sendAbort in new[] { true, false })
+        {
+            ScriptedExitConnection? exit = null;
+            var connector = new TestConnector();
+            connector.Handler = (_, _) =>
+            {
+                exit = new ScriptedExitConnection(echo: false);
+                return ValueTask.FromResult<ITcpExitConnection>(exit!);
+            };
+            await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+                new ThinServerSpec { Fec = FecOptions() }, connector: connector, cancellationToken: ct);
+            await using RawFecFlow raw = await OpenRawFecFlowAsync(harness, FecOptions(), ct);
+            await exit!.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+            byte[] frame = sendAbort
+                ? FecControlFrameCodec.Encode(new FecAbortFrame(0x7777))
+                : new byte[] { 0x00, 0x03, 0x03, 0x00, 0x00 };
+            await raw.Flow.WriteAsync(frame, cancellationToken: ct);
+
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(
+                () => harness.Server.Statistics.ExitIoErrors == 1 && harness.Server.Statistics.ActiveFlows == 0,
+                TimeSpan.FromSeconds(15)), "The failed FEC flow did not surface as an exit I/O error.");
+            Assert.Equal(0, harness.Server.Statistics.ExitIoErrors - 1);
+            Assert.False(exit!.ClientFinSeen, "A peer failure must not be converted into a clean client FIN.");
+            Assert.True(exit.Disposed.Task.IsCompleted);
+        }
+    }
+
+    [ThinQuicFact]
+    public async Task Fec_raw_peer_without_datagram_transport_is_closed_before_admission()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = FecOptions() }, cancellationToken: ct);
+        await using RawThinClient client = await RawThinClient.ConnectAsync(
+            harness.EndPoint, ThinServerHarness.Hostname, harness.Certificates.Root,
+            QuicFecProtocol.AlpnText, ct, enableDatagrams: false);
+        MsQuicException closed = await client.WaitClosedAsync(ct);
+        Assert.Equal(QuicStreamProtocol.ProtocolViolationCloseCode, closed.ApplicationErrorCode);
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => harness.Server.Statistics.DeniedConnections >= 1, TimeSpan.FromSeconds(10)));
+        Assert.Equal(0, harness.Server.Statistics.AcceptedConnections);
+        Assert.Equal(0, harness.Server.Statistics.AcceptedFlows);
+    }
+
+    [ThinQuicFact]
+    public async Task Fec_cancelled_complete_writes_does_not_suppress_the_fin_on_retry()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        ScriptedExitConnection? exit = null;
+        var connector = new TestConnector();
+        connector.Handler = (_, _) =>
+        {
+            exit = new ScriptedExitConnection(echo: false);
+            return ValueTask.FromResult<ITcpExitConnection>(exit!);
+        };
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = FecOptions() }, connector: connector, cancellationToken: ct);
+        await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: harness.ClientOptions(fec: FecOptions()));
+        await session.StartAsync(ct);
+        IEntryTcpFlow flow = await session.OpenTcpExitAsync(Request(), ct);
+        await exit!.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        using (var cancelled = new CancellationTokenSource())
+        {
+            cancelled.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await flow.CompleteWritesAsync(cancelled.Token));
+        }
+        Assert.False(exit.ClientFinSeen);
+        await flow.CompleteWritesAsync(ct);
+        await exit.ClientFin.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.True(((QuicFecTcpFlow)flow).Flow.IsSendingCompleted);
+        await flow.DisposeAsync();
+        await session.CloseAsync();
+    }
+
+    [ThinQuicFact]
+    public async Task Fec_slow_consumer_applies_backpressure_without_receive_overflow_or_loss()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        static QuicFecOptions WindowOptions()
+        {
+            QuicFecOptions options = FecOptions();
+            options.FlowWindowBytes = 1024 * 1024;
+            options.ConnectionWindowBytes = 1024 * 1024;
+            return options;
+        }
+        ScriptedExitConnection? exit = null;
+        var connector = new TestConnector();
+        connector.Handler = (_, _) =>
+        {
+            exit = new ScriptedExitConnection(echo: false);
+            return ValueTask.FromResult<ITcpExitConnection>(exit!);
+        };
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = WindowOptions() }, connector: connector, cancellationToken: ct);
+        await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: harness.ClientOptions(fec: WindowOptions()));
+        await session.StartAsync(ct);
+        IEntryTcpFlow flow = await session.OpenTcpExitAsync(Request(), ct);
+        await exit!.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        byte[] payload = ThinQuicTestData.Payload(3 * 1024 * 1024 + 17);
+        exit.EnqueueData(payload);
+        exit.CompleteTargetWrites();
+        await Task.Delay(300, ct);
+        using var ioCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        ioCts.CancelAfter(TimeSpan.FromSeconds(30));
+        byte[] received = await ReadExactlyFlowAsync(flow, payload.Length, ioCts.Token);
+        Assert.True(payload.AsSpan().SequenceEqual(received), "The slow-consumer FEC payload differs from the sent bytes.");
+        Assert.Equal(0, await flow.ReadAsync(new byte[1], ioCts.Token));
+        await flow.CompleteWritesAsync(ioCts.Token);
+        await exit.ClientFin.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        await flow.DisposeAsync();
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => harness.Server.Statistics.CompletedFlows == 1 && harness.Server.Statistics.ActiveFlows == 0,
+            TimeSpan.FromSeconds(15)));
+        Assert.Equal(0, harness.Server.Statistics.ExitIoErrors);
+        Assert.Equal(0, harness.Server.Statistics.ClientAborts);
+    }
+
+    [ThinQuicFact]
+    public async Task Fec_negotiates_asymmetric_capabilities_to_the_smaller_peer_limits()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        var connector = new TestConnector();
+        ScriptedExitConnection? exit = null;
+        connector.Handler = (_, _) =>
+        {
+            exit = new ScriptedExitConnection(echo: true);
+            return ValueTask.FromResult<ITcpExitConnection>(exit!);
+        };
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = FecOptions(maxBlockK: 8, maxSymbolBytes: 1200) }, connector: connector, cancellationToken: ct);
+        await using QuicStreamExitSession session = harness.CreateSession(harness.Token,
+            options: harness.ClientOptions(fec: FecOptions(maxBlockK: 32, maxSymbolBytes: 1400)));
+        await session.StartAsync(ct);
+        Assert.Equal(ClientRuntimeState.Connected, session.State);
+        IEntryTcpFlow raw = await session.OpenTcpExitAsync(Request(), ct);
+        QuicFecTcpFlow flow = Assert.IsType<QuicFecTcpFlow>(raw);
+        byte[] payload = ThinQuicTestData.Payload(150_000 + 9);
+        await WriteChunkedAsync(flow, payload, ct);
+        byte[] echoed = await ReadExactlyFlowAsync(flow, payload.Length, ct);
+        Assert.True(payload.AsSpan().SequenceEqual(echoed));
+        Assert.InRange(flow.Flow.SymbolBytes, 64, 1200);
+        Assert.Equal(0, flow.Flow.DirectRetransmits);
+        await flow.CompleteWritesAsync(ct);
+        await exit!.ClientFin.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal(0, await flow.ReadAsync(new byte[1], ct));
+        await flow.DisposeAsync();
+        await session.CloseAsync();
     }
 }
 

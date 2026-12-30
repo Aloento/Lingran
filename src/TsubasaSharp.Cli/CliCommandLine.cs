@@ -50,7 +50,8 @@ internal sealed record CliOptions(
     bool TunCreate = false,
     string? TunStateDirectory = null,
     string? TunWintunDllPath = null,
-    bool? QuicFec = null);
+    bool? QuicFec = null,
+    QuicFecOverrides? QuicFecOverrides = null);
 
 internal static class CliCommandLine
 {
@@ -145,6 +146,20 @@ Options:
                                using quicStream.fec tuning or its defaults. Requires DATAGRAM.
   --no-quic-fec                (run, check-config) Explicitly disable QUIC-FEC/1 even when the
                                config quicStream.fec.enabled is true.
+  --quic-fec-block-k <8..64>   (run, check-config) Effective FecHello maxBlockK override.
+  --quic-fec-parity-r <0..96>  (run, check-config) Effective FecHello maxParityR override.
+  --quic-fec-symbol-bytes <64..1400> (run, check-config) Effective FecHello maxSymbolBytes override.
+  --quic-fec-block-flush-ms <1..50>  (run, check-config) Partial-block flush timer in milliseconds.
+  --quic-fec-target-residual <f>     (run, check-config) Target residual block failure probability, 0.0001..0.05.
+  --quic-fec-max-overhead-ratio <f>  (run, check-config) Maximum repair/data ratio, 0..1.5.
+  --quic-fec-report-interval-ms <5..100> (run, check-config) REPORT interval in milliseconds.
+  --quic-fec-harq / --no-quic-fec-harq  (run, check-config) Enable or disable feedback-driven extra parity.
+  --quic-fec-direct-retransmit / --no-quic-fec-direct-retransmit (run, check-config) Deadline-driven DATA retransmit.
+  --quic-fec-flow-window-bytes <n>   (run, check-config) Per-direction credit window, 1 MiB..64 MiB.
+  --quic-fec-connection-window-bytes <n> (run, check-config) Per-connection credit window, 1 MiB..256 MiB.
+  --quic-fec-max-blocks-ahead <1..512> (run, check-config) Maximum receiver block states ahead.
+  --quic-fec-allow-plain-fallback / --no-quic-fec-allow-plain-fallback (run, check-config) Retry plain v1 only on ALPN 0x178 before bearer.
+  QUIC-FEC/1 in this build is TCP CDRL only: UDP CDF is not implemented and stays fail-closed (no --quic-fec-udp).
   -h, --help                   Show this help.
 
 Runtime scope: explicit numeric IPv4/IPv6 TCP CONNECT and SOCKS5 UDP ASSOCIATE destinations
@@ -267,7 +282,8 @@ stream buffer, 64 MiB connection window, CUBIC).
         TextWriter error,
         CliSystemProxySession? systemProxy,
         CancellationToken cancellationToken = default,
-        RuleSetFeedScheduler? ruleSetScheduler = null)
+        RuleSetFeedScheduler? ruleSetScheduler = null,
+        string? fecSummary = null)
     {
         ArgumentNullException.ThrowIfNull(host);
         ArgumentNullException.ThrowIfNull(output);
@@ -306,6 +322,7 @@ stream buffer, 64 MiB connection window, CUBIC).
         }
         output.WriteLine($"run: listening on {status.LocalProxyEndPoint}");
         output.WriteLine("carrier: QUIC-STREAM/1");
+        if (fecSummary is not null) output.WriteLine(fecSummary);
         foreach (var exit in status.Exits)
             output.WriteLine($"exit: {exit.NodeId} state={exit.State} carrier={FormatCarrier(exit.CurrentCarrier)} health={exit.Health}");
 
@@ -458,7 +475,15 @@ stream buffer, 64 MiB connection window, CUBIC).
         }
 
         var configured = quicStream ?? new ClientQuicStreamConfig();
-        TsubasaSharp.QuicFec.QuicFecOptions fecOptions = QuicFecConfiguration.FromConfig(configured.Fec, options.QuicFec);
+        TsubasaSharp.QuicFec.QuicFecOptions fecOptions = QuicFecConfiguration.FromConfig(configured.Fec, options.QuicFec, options.QuicFecOverrides);
+        try
+        {
+            fecOptions.Validate();
+        }
+        catch (ArgumentException exception)
+        {
+            return (null, [new CliDiagnostic("cli.quic_fec_config_invalid", "$.quicStream.fec", exception.Message)]);
+        }
         var thinOptions = new QuicStreamClientOptions
         {
             TrustRoots = trustRoots,
@@ -534,6 +559,13 @@ stream buffer, 64 MiB connection window, CUBIC).
         if (gates.Count != 0)
         {
             WriteDiagnostics(error, gates);
+            error.WriteLine("check-config: rejected");
+            return 1;
+        }
+        (string? fecSummary, string? fecError) = DescribeQuicFec(loaded.QuicStream, options);
+        if (fecError is not null)
+        {
+            error.WriteLine("error: cli.quic_fec_config_invalid [$.quicStream.fec]: " + fecError);
             error.WriteLine("check-config: rejected");
             return 1;
         }
@@ -623,6 +655,7 @@ stream buffer, 64 MiB connection window, CUBIC).
                 output.WriteLine("check-config: accepted");
                 WritePlanSummary(output, plan);
                 output.WriteLine("carrier: QUIC-STREAM/1");
+                if (fecSummary is not null) output.WriteLine(fecSummary);
                 if (ruleSetActivation is not null)
                     WriteRuleSetActivation(output, ruleSetActivation);
                 if (systemProxy.Session is not null)
@@ -637,6 +670,7 @@ stream buffer, 64 MiB connection window, CUBIC).
             output.WriteLine("check-config: accepted");
             WritePlanSummary(output, plan);
             output.WriteLine("carrier: QUIC-STREAM/1");
+            if (fecSummary is not null) output.WriteLine(fecSummary);
             if (ruleSetActivation is not null)
                 WriteRuleSetActivation(output, ruleSetActivation);
             if (systemProxy.Session is not null)
@@ -761,6 +795,13 @@ stream buffer, 64 MiB connection window, CUBIC).
             error.WriteLine("run: rejected");
             return 1;
         }
+        (string? fecSummary, string? fecError) = DescribeQuicFec(loaded.QuicStream, options);
+        if (fecError is not null)
+        {
+            error.WriteLine("error: cli.quic_fec_config_invalid [$.quicStream.fec]: " + fecError);
+            error.WriteLine("run: rejected");
+            return 1;
+        }
         CliTunPreparation tunPreparation = new(null, []);
         if (tunOptIn)
         {
@@ -829,7 +870,7 @@ stream buffer, 64 MiB connection window, CUBIC).
         {
             return await RunTunHostAsync(
                 plan, policy, options, loaded, tunPlan, trustRoots?.Certificates, tunRuntime,
-                output, error, cancellationToken).ConfigureAwait(false);
+                output, error, cancellationToken, fecSummary).ConfigureAwait(false);
         }
 
         CliDnsRuntime? dnsRuntime = null;
@@ -862,7 +903,7 @@ stream buffer, 64 MiB connection window, CUBIC).
             await using (host)
             {
                 return await ServeComposedHostAsync(
-                    host, ruleSetActivation, ruleSetRuntime, systemProxy.Session, output, error, cancellationToken).ConfigureAwait(false);
+                    host, ruleSetActivation, ruleSetRuntime, systemProxy.Session, output, error, cancellationToken, fecSummary).ConfigureAwait(false);
             }
         }
     }
@@ -877,7 +918,8 @@ stream buffer, 64 MiB connection window, CUBIC).
         CliTunRuntime tunRuntime,
         TextWriter output,
         TextWriter error,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? fecSummary = null)
     {
         (ClientHostType? host, IReadOnlyList<CliDiagnostic> composeDiagnostics) = await tunRuntime.ComposeHost(
             plan, policy, options, trustRoots, cancellationToken, null, loaded.QuicStream).ConfigureAwait(false);
@@ -923,6 +965,7 @@ stream buffer, 64 MiB connection window, CUBIC).
             }
             output.WriteLine($"run: listening on {hostStatus.LocalProxyEndPoint}");
             output.WriteLine("carrier: QUIC-STREAM/1");
+            if (fecSummary is not null) output.WriteLine(fecSummary);
             foreach (var exit in hostStatus.Exits)
                 output.WriteLine($"exit: {exit.NodeId} state={exit.State} carrier={FormatCarrier(exit.CurrentCarrier)} health={exit.Health}");
 
@@ -1058,7 +1101,8 @@ stream buffer, 64 MiB connection window, CUBIC).
         CliSystemProxySession? systemProxy,
         TextWriter output,
         TextWriter error,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? fecSummary = null)
     {
         RuleSetFeedService? feedService = null;
         RuleSetFeedScheduler? scheduler = null;
@@ -1090,7 +1134,7 @@ stream buffer, 64 MiB connection window, CUBIC).
         try
         {
             return await ServeHostAsync(
-                host, output, error, systemProxy, cancellationToken, scheduler).ConfigureAwait(false);
+                host, output, error, systemProxy, cancellationToken, scheduler, fecSummary).ConfigureAwait(false);
         }
         finally
         {
@@ -1392,6 +1436,8 @@ stream buffer, 64 MiB connection window, CUBIC).
         string? tunStateDirectory = null;
         string? tunWintunDllPath = null;
         bool? quicFecOverride = null;
+        QuicFecOverrides? quicFecOverrides = null;
+        var quicFecSeen = new HashSet<string>(StringComparer.Ordinal);
         for (int index = firstOptionIndex; index < args.Length; index++)
         {
             string argument = args[index];
@@ -1556,7 +1602,16 @@ stream buffer, 64 MiB connection window, CUBIC).
                     quicFecOverride = false;
                     break;
                 default:
+                {
+                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
+                        return UsageError(error, "unknown option.");
+                    QuicFecOptionParseResult fecResult = QuicFecCommandLine.TryParse(
+                        argument, args, ref index, ref quicFecOverrides, quicFecSeen, out string? fecError);
+                    if (fecResult == QuicFecOptionParseResult.Parsed) break;
+                    if (fecResult == QuicFecOptionParseResult.Error)
+                        return UsageError(error, fecError ?? "invalid QUIC-FEC option.");
                     return UsageError(error, "unknown option.");
+                }
             }
         }
 
@@ -1618,8 +1673,16 @@ stream buffer, 64 MiB connection window, CUBIC).
         options = new CliOptions(
             command, configPath, secretFileRoot, checkSecrets, trustRootPath, dnsTrustRootPath,
             systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath,
-            null, factsPath, false, false, tunAdapter, tunCreate, tunStateDirectory, tunWintunDllPath, quicFecOverride);
+            null, factsPath, false, false, tunAdapter, tunCreate, tunStateDirectory, tunWintunDllPath, quicFecOverride, quicFecOverrides);
         return null;
+    }
+
+    private static (string? Summary, string? Error) DescribeQuicFec(ClientQuicStreamConfig? quicStream, CliOptions options)
+    {
+        QuicStreamFecConfig fec = quicStream?.Fec ?? new QuicStreamFecConfig();
+        QuicFecConfiguration.Resolve(fec, options.QuicFec, options.QuicFecOverrides, out string? error);
+        if (error is not null) return (null, error);
+        return (QuicFecConfiguration.Describe(fec, options.QuicFec, options.QuicFecOverrides), null);
     }
 
     private static bool TryReadOptionValue(string[] args, int index, out string? value)

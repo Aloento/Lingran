@@ -15,7 +15,7 @@ internal sealed class QuicFecTcpFlow : IEntryTcpFlow
     private readonly Action<uint>? _onDisposed;
     private readonly uint _flowId;
     private int _disposed;
-    private int _finSent;
+    private readonly SemaphoreSlim _finGate = new(1, 1);
 
     internal QuicFecTcpFlow(QuicFecFlowConnection flow, MsQuicStream controlStream, uint flowId, Action<uint>? onDisposed)
     {
@@ -47,8 +47,16 @@ internal sealed class QuicFecTcpFlow : IEntryTcpFlow
     {
         if (Volatile.Read(ref _disposed) != 0) return;
         cancellationToken.ThrowIfCancellationRequested();
-        if (Interlocked.Exchange(ref _finSent, 1) == 0)
+        await _finGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
             await _flow.CompleteSendingAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _finGate.Release();
+        }
     }
 
     internal void OnDatagram(byte[] datagram, long nowMs) => _flow.OnDatagram(datagram, nowMs);
@@ -62,7 +70,13 @@ internal sealed class QuicFecTcpFlow : IEntryTcpFlow
             try { await _flow.TryCompleteGracefullyAsync().ConfigureAwait(false); }
             catch (Exception) { }
         }
+        if (!_flow.IsFinished)
+        {
+            try { await _flow.AbortAsync(QuicStreamProtocol.ClientAbortCode).ConfigureAwait(false); }
+            catch (Exception) { }
+        }
         await _flow.DisposeAsync().ConfigureAwait(false);
+        try { _finGate.Dispose(); } catch (Exception) { }
         try { await _controlStream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
         catch (Exception)
         {

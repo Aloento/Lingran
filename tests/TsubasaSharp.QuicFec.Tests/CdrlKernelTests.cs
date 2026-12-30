@@ -274,4 +274,36 @@ public sealed class CdrlKernelTests
         sender.CompleteWrite(0);
         Assert.True(sender.IsCompleted);
     }
+
+    [Fact]
+    public void Send_credit_is_bounded_by_flow_window_and_replenished_by_peer_report()
+    {
+        QuicFecOptions options = CreateOptions(maxBlockK: 8, maxParityR: 0, harq: false, direct: false);
+        options.FlowWindowBytes = 1024 * 1024;
+        options.ConnectionWindowBytes = 2 * 1024 * 1024;
+        FecCapabilities negotiated = CreateNegotiated(maxBlockK: 8, maxParityR: 0);
+        int datagrams = 0;
+        var sender = new CodedDatagramSender(7, options, negotiated, 1000, 60, _ => datagrams++, _ => { });
+        byte[] payload = new byte[3 * 1024 * 1024];
+
+        int first = sender.WriteUpTo(payload, 0);
+        Assert.Equal(1024 * 1024, first);
+        Assert.Equal(first, sender.InFlightBytes);
+        Assert.Equal(0, sender.AvailableSendCredit);
+        Assert.Equal(0, sender.WriteUpTo(payload.AsSpan(first), 5));
+        Assert.Throws<InvalidOperationException>(() => sender.Write(payload.AsSpan(first, 10), 10));
+        Assert.True(datagrams > 0);
+
+        const long deliveredFirst = 8000;
+        sender.OnControlFrame(new FecReportFrame(deliveredFirst, 1, 60, []), 100);
+        Assert.Equal(1024 * 1024 - deliveredFirst, sender.InFlightBytes);
+        Assert.Equal(deliveredFirst, sender.AvailableSendCredit);
+        Assert.Equal(deliveredFirst, sender.WriteUpTo(payload.AsSpan(first), 100));
+        Assert.Equal(1024 * 1024, sender.InFlightBytes);
+        Assert.Equal(0, sender.AvailableSendCredit);
+
+        sender.OnControlFrame(new FecReportFrame(ulong.MaxValue, 2, 60, []), 110);
+        Assert.Equal(0, sender.InFlightBytes);
+        Assert.Equal(1024 * 1024, sender.AvailableSendCredit);
+    }
 }

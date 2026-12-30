@@ -685,6 +685,12 @@ internal static class ConfigJsonReader
                 case "enabled":
                     fec = fec with { Enabled = ReadBoolean(field.Value, field.Path, bag) };
                     break;
+                case "tcpFec":
+                    fec = fec with { TcpFec = ReadBoolean(field.Value, field.Path, bag) };
+                    break;
+                case "udpFec":
+                    fec = fec with { UdpFec = ReadBoolean(field.Value, field.Path, bag) };
+                    break;
                 case "maxBlockK":
                     fec = fec with { MaxBlockK = ReadOptionalInt32(field, bag) ?? fec.MaxBlockK };
                     break;
