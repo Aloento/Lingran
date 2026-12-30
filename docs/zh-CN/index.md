@@ -3,7 +3,7 @@
 [English](../en/index.md) | **简体中文** · [README](../../README.zh-CN.md)
 
 > [!NOTE]
-> 本手册描述当前源码树。目前还没有带标签的 v1.0.0 发布、安装器或系统服务，项目也尚未达到生产级验证。QUIC-STREAM/1 是唯一接入 CLI 与 ServerHost 的载体；QUIC-L3/1 核心与回环会话库已在代码树中，但尚未接入这些宿主。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证。精确的交付边界见[状态与限制](status.md)。
+> 本手册描述当前源码树。目前还没有带标签的 v1.0.0 发布、安装器或系统服务，项目也尚未达到生产级验证。QUIC-STREAM/1 是唯一接入 CLI 与 ServerHost 的载体；QUIC-L3/1 核心与回环会话库已在代码树中，但尚未接入这些宿主。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证。iOS 客户端基础以未签名模拟器构建已验证的脚手架形式存在：其数据包隧道扩展尚未做运行时验证，未签名也未配置 provisioning，应用启动保持失败关闭。精确的交付边界见[状态与限制](status.md)。
 
 ## Tsubasa-Sharp 是什么
 
@@ -24,6 +24,7 @@ Tsubasa-Sharp 是一个轻量代理：它把 TCP 连接（以及可选的 UDP �
 | 排查错误或被拒绝的连接 | [故障排查](troubleshooting.md) |
 | 通过 Windows TUN 捕获 IPv4 TCP | [Windows TUN 显式启用](windows-tun.md) |
 | 构建 Android 客户端基础 | [Android 客户端基础](android-client.md) |
+| 构建 iOS 客户端基础 | [iOS 客户端基础](ios-client.md) |
 
 ## 选择一条路径
 

@@ -9,7 +9,7 @@
 **简体中文** | [English](README.md) · [文档](docs/zh-CN/index.md) · [快速开始](docs/zh-CN/quick-start.md)
 
 > [!IMPORTANT]
-> **源码构建的预发布版本。** 撰写时没有带标签的 v1.0.0 发布、安装器、软件包、系统服务或生产资格验证。QUIC-STREAM/1 是唯一接入 CLI 与 ServerHost 的载体。QUIC-L3/1 核心与回环会话库（L3 M1）已在代码树中，但尚未接入 CLI、ServerHost 或 Windows TUN；不交付转发网关、Relay 运行时或完整的移动 VPN 应用。Android 客户端基础仅作为构建已验证的脚手架存在：尚未在 Android 上做运行时验证，其 VPN 启动会失败关闭。精确边界见[状态与限制](docs/zh-CN/status.md)。
+> **源码构建的预发布版本。** 撰写时没有带标签的 v1.0.0 发布、安装器、软件包、系统服务或生产资格验证。QUIC-STREAM/1 是唯一接入 CLI 与 ServerHost 的载体。QUIC-L3/1 核心与回环会话库（L3 M1）已在代码树中，但尚未接入 CLI、ServerHost 或 Windows TUN；不交付转发网关、Relay 运行时或完整的移动 VPN 应用。Android 与 iOS 客户端基础仅作为脚手架存在。Android 构建已验证但尚未做运行时验证，其 VPN 启动失败关闭。iOS 有未签名模拟器构建已验证的应用与内嵌 NetworkExtension `.appex`，37 个托管测试通过；其数据包隧道 provider 尚未在设备上运行，未签名也未配置 provisioning，在共享 L3 配置落地前应用启动失败关闭。精确边界见[状态与限制](docs/zh-CN/status.md)。
 
 ## 它是什么
 
@@ -32,7 +32,8 @@ Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 T
 | **策略与规则集** | 已接入 | 有序首个匹配、池、保护底线、无直连回退。内嵌目录 `v20261227`，含 16 个规则集；订阅使用 GitHub HTTPS + 摘要（没有离线发布者签名）。更新在下次启动生效。 |
 | **平台辅助功能** | 显式启用 | 事务化系统代理命令与 Linux `network-tuning`（root + `--consent`；只改 `net.ipv4.tcp_wmem`/`tcp_rmem` 最大值，绝不碰 `net.core.*`）。尚未验证真实操作系统代理变更或实时调优。 |
 | **QUIC-L3/1 库（M1）** | 仅有库与回环会话切片；尚未接入 CLI/ServerHost/Windows TUN | `TsubasaSharp.L3` 提供 QUIC-L3/1 协议核心，`TsubasaSharp.L3.Quic` 提供基于 MsQuic 的回环客户端/服务端会话。Android 基础的 `Mobile.Core` 以适配器和基于 fd 的 TUN 设备封装会话，但尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。不交付可实际使用的 L3 OS TUN 路径、路由、网关或转发运行时。 |
-| **Android 客户端基础** | 构建已验证的脚手架；Android 运行时未验证 | 源码构建的 APK/AAB 通过已记录的构建、签名、对齐、清单与托管运行时检查；共享移动核心有 64 个托管单元测试和 2 个主机侧原生门控回环测试。尚未在设备或模拟器上启动；未在 Android 上加载原生 `libmsquic.so` 或建立 VPN 会话；共享 L3 配置尚未接入，因此 VPN 启动失败关闭。没有 iOS 或 OpenWrt 应用。见 [Android 客户端基础](docs/zh-CN/android-client.md)。 |
+| **Android 客户端基础** | 构建已验证的脚手架；Android 运行时未验证 | 源码构建的 APK/AAB 通过已记录的构建、签名、对齐、清单与托管运行时检查；共享移动核心有 64 个托管单元测试和 2 个主机侧原生门控回环测试。尚未在设备或模拟器上启动；未在 Android 上加载原生 `libmsquic.so` 或建立 VPN 会话；共享 L3 配置尚未接入，因此 VPN 启动失败关闭。没有 OpenWrt 应用。见 [Android 客户端基础](docs/zh-CN/android-client.md)。 |
+| **iOS 客户端基础** | 未签名模拟器构建；设备运行时未验证 | Avalonia.iOS 外壳与基于 `NEPacketTunnelFlow` 的真实 `NEPacketTunnelProvider` 扩展；37 个托管测试通过；CI run `52701458120` 构建未签名模拟器应用与内嵌 `.appex`，并验证 bundle id 与扩展点。尚未在设备上运行；未签名/未配置 provisioning；缺少共享 L3 配置、iOS 原生 MsQuic 运行库与应用侧 provider-manager 控制器；应用启动失败关闭。见 [iOS 客户端基础](docs/zh-CN/ios-client.md)。 |
 
 ## 快速开始
 
@@ -51,6 +52,7 @@ Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 T
 | [安装与运行时要求](docs/zh-CN/install.md) | 参考包、源码发布、MsQuic 暂存、权限与平台状态 |
 | [快速开始](docs/zh-CN/quick-start.md) | 从 TLS 文件与令牌签发到首次代理请求 |
 | [Android 客户端基础](docs/zh-CN/android-client.md) | 构建已验证的脚手架、L3 适配器、VPN 生命周期与 Android 剩余缺口 |
+| [iOS 客户端基础](docs/zh-CN/ios-client.md) | 未签名模拟器构建、NetworkExtension 数据包隧道脚手架、Apple/设备缺口 |
 | [服务端配置](docs/zh-CN/server.md) | 证书、cover 模式、监听器、允许列表、配置与令牌 |
 | [客户端配置](docs/zh-CN/client.md) | 代理、节点、池、策略、自定义 DNS、调优与命令 |
 | [协议与功能](docs/zh-CN/protocols.md) | QUIC-STREAM/1、UDP DATAGRAM、HTTP/3 cover、TUN 与平台辅助 |
@@ -70,7 +72,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 python scripts/ci/check-docs.py
 ```
 
-截至 2026-12-30，主分支 `adbc72cc` 的当前代码树包含 93 个项目（50 个源码、43 个测试：桌面解决方案 90 个，移动解决方案 3 个），`check-docs.py` 校验 14 对双语文档。Windows x64 Release 桌面解决方案以 0 警告、0 错误构建；其未门控完整套件复跑（未暂存应用本地 MsQuic）在 42 个程序集共记录 **3,832 个测试：3,699 通过、133 跳过、0 失败**。单独的 `TsubasaSharp.Mobile.Core.Tests` 项目记录 **66 个测试：64 通过、2 跳过、0 失败**。在主分支 `7f16fe6b`（L3 M1、QuicLook M3 与 Android 基础合并前）的先前原生门控快照中，记录 41 个程序集共 3,766 个测试：3,754 通过、12 跳过、0 失败。日期快照与 CI 矩阵见[状态与限制](docs/zh-CN/status.md)。
+截至 2026-12-30，本分支（`v1/agent/mobile-ios`，基于 main `5f545cd0`）包含 99 个项目（54 个源码、45 个测试：桌面解决方案 92 个，移动解决方案 7 个），`check-docs.py` 校验 15 对双语文档。分支上的仓库检查还记录 iOS 应用与内嵌扩展在 CI run `52701458120` 中完成未签名模拟器构建，37/37 iOS 托管测试通过。主分支 `adbc72cc` 的桌面快照记录 Windows x64 Release 桌面解决方案以 0 警告、0 错误构建；其未门控完整套件复跑（未暂存应用本地 MsQuic）在 42 个程序集共记录 **3,832 个测试：3,699 通过、133 跳过、0 失败**。单独的 `TsubasaSharp.Mobile.Core.Tests` 项目记录 **66 个测试：64 通过、2 跳过、0 失败**。在主分支 `7f16fe6b`（L3 M1、QuicLook M3 与 Android 基础合并前）的先前原生门控快照中，记录 41 个程序集共 3,766 个测试：3,754 通过、12 跳过、0 失败。日期快照与 CI 矩阵见[状态与限制](docs/zh-CN/status.md)。
 
 构建要求、固定 SDK、暂存原生运行时与原生门控测试命令见[开发与测试](docs/zh-CN/development.md)。Windows x64 参考包（CLI + ServerHost、清单、SBOM、校验和与 smoke 测试）位于 [packaging/windows-x64](packaging/windows-x64/README.md)；它不是安装器，也不是 v1.0.0 发布。
 

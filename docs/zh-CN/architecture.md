@@ -29,11 +29,11 @@ Windows TUN 显式启用：Wintun IPv4 TCP 数据包 → TunPipeline → TCP 终
 | **出口** | `Exit` | 版本 1 数值 TCP/UDP 线格式编解码、授权器/连接器契约与套接字连接器。默认拒绝；无 DNS、NAT 或防火墙；UDP 仅为尽力而为。 |
 | **平台显式启用** | `Tun.Host`、`Tun`、`SplitTun`、`SystemProxy.Host`、`SystemTuning` | 前台 Windows TUN 切片、系统代理事务辅助、Linux TCP 调优命令。全部需要显式参数或同意；都不属于默认代理路径。 |
 | **桌面** | `Desktop`、`Desktop.Runtime`、`Desktop.Core` | 共享进程内运行时的 Avalonia 开发者预览。默认 LegacyV0/TCP，可显式启用 `http3Exit`（可选 `lookProfile: u2Look`）；DATAGRAM 关闭；未打包。 |
-| **移动客户端基础** | `Mobile.Core`、`Mobile.Android` | 构建已验证的 Android 脚手架：基于 `L3QuicClientSession` 的共享 `L3QuicTunClient` 适配器、基于 fd 的 POSIX TUN 设备、VPN 生命周期控制器与 Avalonia.Android 外壳。尚未在 Android 上做运行时验证；共享 L3 配置尚未接入，VPN 启动失败关闭。没有 iOS/OpenWrt 应用。 |
+| **移动客户端基础** | `Mobile.Core`、`Mobile.Android`、`Mobile.iOS`、`Mobile.iOS.Core`、`Mobile.iOS.Tunnel` | Android：构建已验证的脚手架，含共享 `L3QuicTunClient`、基于 fd 的 POSIX TUN 设备、VPN 生命周期控制器与 Avalonia.Android 外壳（尚未做运行时验证；VPN 启动失败关闭）。iOS：Avalonia.iOS 外壳与真实 NetworkExtension 数据包隧道扩展，使用 `NEPacketTunnelFlow`（无原始 TUN fd）、经过校验的计划/生命周期，以及失败关闭的 provider/应用配置。未签名模拟器应用+扩展在 CI 构建成功，37 个托管测试通过；iOS 尚未在设备上运行、未签名/未配置 provisioning，应用启动失败关闭。无 OpenWrt 应用。见 [iOS 客户端基础](ios-client.md)。 |
 | **配置** | `Config` | 严格版本化 JSON 契约、密钥引用、校验与脱敏序列化。解析不读取密钥，也不绑定套接字。 |
 | **QUIC-L3/1 库（尚未接入代理宿主）** | `L3`、`L3.Quic` | 确定性 QUIC-L3/1 协议核心与 MsQuic 回环客户端/服务端会话（M1）。Android 基础的 `Mobile.Core` 以适配器和基于 fd 的 POSIX TUN 设备封装会话，但尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。CLI、ServerHost 与 Windows TUN 均未组合 L3；不交付可实际使用的 L3 OS TUN 路径、路由、网关或转发运行时。 |
 
-QUIC-L3/1 核心与回环会话库（`TsubasaSharp.L3`、`TsubasaSharp.L3.Quic`）作为 M1 库/会话切片存在于代码树中。Android 客户端基础在 `TsubasaSharp.Mobile.Core` 中新增 `L3QuicTunClient` 与基于 fd 的 POSIX TUN 设备，但仅构建已验证，尚未在 Android 上做运行时验证，在共享 L3 配置落地前其 VPN 启动失败关闭。L3 尚未接入代理宿主、Windows TUN 或可部署网关；不交付可实际使用的 L3 OS TUN/转发运行时。旧未接入的 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已被移除。
+QUIC-L3/1 核心与回环会话库（`TsubasaSharp.L3`、`TsubasaSharp.L3.Quic`）作为 M1 库/会话切片存在于代码树中。Android 客户端基础在 `TsubasaSharp.Mobile.Core` 中新增 `L3QuicTunClient` 与基于 fd 的 POSIX TUN 设备，但仅构建已验证，尚未在 Android 上做运行时验证，在共享 L3 配置落地前其 VPN 启动失败关闭。iOS 基础位于 `TsubasaSharp.Mobile.iOS.Core`、`TsubasaSharp.Mobile.iOS.Tunnel` 与 `TsubasaSharp.Mobile.iOS`：其 NetworkExtension provider 通过 `NEPacketTunnelFlow` 而非 TUN fd 交换数据包。未签名模拟器应用与内嵌 `.appex` 在 CI 构建成功，37 个托管测试通过；尚未在设备上运行、未签名/未配置 provisioning，在共享 L3 设置与 iOS 原生 MsQuic 运行库落地前，其 provider/应用配置保持失败关闭。L3 尚未接入代理宿主、Windows TUN 或可部署网关；不交付可实际使用的 L3 OS TUN/转发运行时。旧未接入的 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已被移除。
 
 ## 组合规则
 

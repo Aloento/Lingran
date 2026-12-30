@@ -3,7 +3,7 @@
 [English](../en/status.md) | **简体中文** · [文档索引](index.md)
 
 > [!IMPORTANT]
-> 本文档描述当前源码树。撰写时**没有带标签的 v1.0.0 发布、安装器、MSI/软件包、系统服务或生产资格验证**。项目是从源码构建的预发布版本。QUIC-STREAM/1 是唯一接入 CLI 与 ServerHost 的载体；QUIC-L3/1 核心与回环会话库（M1）已在代码树中，但尚未接入这些宿主或 Windows TUN。Android 客户端基础也已在代码树中，但仅作为构建已验证的脚手架：尚未在 Android 上做运行时验证，在共享 L3 配置落地前其 VPN 启动失败关闭。不承诺兼容旧载体。
+> 本文档描述当前源码树。撰写时**没有带标签的 v1.0.0 发布、安装器、MSI/软件包、系统服务或生产资格验证**。项目是从源码构建的预发布版本。QUIC-STREAM/1 是唯一接入 CLI 与 ServerHost 的载体；QUIC-L3/1 核心与回环会话库（M1）已在代码树中，但尚未接入这些宿主或 Windows TUN。Android 客户端基础也已在代码树中，但仅作为构建已验证的脚手架：尚未在 Android 上做运行时验证，在共享 L3 配置落地前其 VPN 启动失败关闭。iOS 客户端基础也已在代码树中，作为未签名模拟器构建已验证的脚手架：含 NetworkExtension 数据包隧道 provider 与失败关闭的应用，尚未在设备上运行、未签名也未配置 provisioning，且缺少共享 L3 配置和 iOS 原生 MsQuic 运行库。不承诺兼容旧载体。
 
 ## 状态用语
 
@@ -34,7 +34,8 @@
 | **QUIC-L3/1 库（M1）** | 代码树中的库与回环会话切片；尚未接入 CLI/ServerHost/Windows TUN | `TsubasaSharp.L3` 提供确定性 QUIC-L3/1 核心（控制/数据编解码、IPv4/IPv6 校验、租约管理、重组、信用桶）；`TsubasaSharp.L3.Quic` 增加严格 TLS 1.3 的 MsQuic 回环客户端/服务端会话，含 TS1Q 准入、QUIC DATAGRAM、租约与内存 TUN 接缝。Android 基础的 `Mobile.Core` 通过 `L3QuicTunClient` 与基于 fd 的 POSIX TUN 设备封装这些会话，但尚未在 Android 上做运行时验证，在没有共享 L3 配置时其 VPN 启动失败关闭。CLI、ServerHost 与 Windows TUN 均未接入 L3；不交付可实际使用的 L3 OS TUN 路径、路由/NAT/防火墙/转发运行时或可部署网关。 |
 | **网关、Relay 与转发运行时** | 未交付 | 旧 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除；不交付网关、转发或 Relay 运行时或适配器。 |
 | **安装器、发布与服务** | 未交付 | 没有带标签的 v1.0.0 发布、安装器、软件包或系统服务。Windows x64 参考包仅作为打包切片存在。 |
-| **Android 客户端基础** | 未验证（构建已验证的脚手架） | 源码构建的 APK/AAB 可构建并通过已记录的签名、16 KB 对齐、清单与托管运行时检查；共享移动核心有 64 个托管单元测试与 2 个主机侧原生门控回环测试。应用尚未在设备或模拟器上启动，尚未在 Android 上加载原生 `libmsquic.so`，也未在 Android 上建立 VPN 会话。共享 L3 配置尚未接入，因此 VPN 启动失败关闭。没有 iOS 或 OpenWrt 应用。见 [Android 客户端基础](android-client.md)。 |
+| **Android 客户端基础** | 未验证（构建已验证的脚手架） | 源码构建的 APK/AAB 可构建并通过已记录的签名、16 KB 对齐、清单与托管运行时检查；共享移动核心有 64 个托管单元测试与 2 个主机侧原生门控回环测试。应用尚未在设备或模拟器上启动，尚未在 Android 上加载原生 `libmsquic.so`，也未在 Android 上建立 VPN 会话。共享 L3 配置尚未接入，因此 VPN 启动失败关闭。没有 OpenWrt 应用。见 [Android 客户端基础](android-client.md)。 |
+| **iOS 客户端基础** | 设备运行时未验证（仅未签名模拟器构建） | Avalonia.iOS 外壳加基于 `NEPacketTunnelFlow` 的 NetworkExtension 数据包隧道扩展；IPv4 必需、IPv6 始终捕获、默认路由与 MTU 来自 L3 OFFER、DNS 失败关闭；37 个托管测试通过。CI run `52701458120`（xcode-27，Xcode 27.3）构建未签名模拟器 `.app`，内嵌 `.appex`，并验证 bundle id 与扩展点。尚无设备运行、签名/provisioning、共享 L3 配置、iOS 原生 MsQuic 运行库或应用侧 provider-manager 控制器；应用启动失败关闭。见 [iOS 客户端基础](ios-client.md)。 |
 | **macOS 原生运行时** | 通过源码构建与固定 dylib 接入 | macOS arm64/x64 宿主使用固定的 MsQuic 2.6.5 dylib 运行 LegacyV0 QUIC-STREAM/1；CI 覆盖 QuicStreams、CLI 与选中的 ServerHost 原生组。不提供 macOS 应用包或安装器；H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。 |
 | **局域网共享与 Fake-IP** | CLI 不支持 | `lanShare.enabled` 被拒绝；`fakeIp` 仅存在于 schema，并被 `cli.dns_fakeip_unsupported` 拒绝。 |
 
@@ -45,6 +46,7 @@
 - 仓库检查：`check-v1-tree.py` 报告 **93 个项目**（50 个源码、43 个测试：`TsubasaSharp.slnx` 中 90 个，`TsubasaSharp.Mobile.slnx` 中 3 个），且无已移除的旧项目引用；`check-docs.py` 报告 **14 对双语文档**且链接可解析；`privacy-scan.py --tracked` 报告 0 条发现。
 - 当前代码树的本地 Windows x64 Release 测试：`TsubasaSharp.slnx` 还原并构建成功，0 警告、0 错误；其未门控测试运行（未暂存应用本地 MsQuic；原生门控用例跳过）在最近一次完整套件复跑中记录 42 个程序集共 **3,832 个测试：3,699 通过、133 跳过、0 失败**。同一构建的首次运行出现两次短暂的回环超时（DNS DoT 与 QuicLook 握手）；两者单独运行与完整套件复跑均通过。单独的 `TsubasaSharp.Mobile.Core.Tests` 项目记录 **66 个测试：64 通过、2 跳过、0 失败**；不声明在 Android 设备或模拟器上运行过。
 - 历史 CI：平台 M1 的最终运行 `52659208154`（清理前代码树）全部八个任务成功，包括两个 macOS 原生任务（每个架构 195/195 项测试：QuicStreams 72 + CLI 119 + 选中的 ServerHost 原生组 4，且这些组均无跳过）、Windows/Ubuntu 原生任务（清理前套件共 3,802 项：3,790 通过、12 跳过）、macOS 纯托管任务，以及两个 ARM64 交叉构建任务。H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。该次运行早于清理、L3 M1、QuicLook M3 与 Android 基础，因此仅为历史证据，不是当前代码树的 CI 结果。更早的 main `7f16fe6b` 本地原生门控快照（同样早于 QuicLook M3 与 Android）记录 41 个程序集共 3,766 个测试：3,754 通过、12 跳过、0 失败（QuicStreams 72/72、CLI 119/119、Config 310/310、L3 68/68、L3.Quic 42/42、ServerHost 133 通过/1 跳过、Tun.Host 17/17）；不声明当前代码树已完成完整原生门控运行。
+- 当前分支补充（2026-12-30，分支 `v1/agent/mobile-ios`，commit `4ca80cb3`）：仓库检查报告 **99 个项目**（54 个源码、45 个测试：`TsubasaSharp.slnx` 中 92 个，`TsubasaSharp.Mobile.slnx` 中 7 个）与 **15 对双语文档**；隐私扫描 0 条发现。`TsubasaSharp.Mobile.iOS.Tests` 记录 **37 个测试：37 通过、0 跳过、0 失败**。CI run `52701458120` 的 `ios-build` 为未签名模拟器应用及内嵌 `.appex` 构建成功（0 错误；12 条非致命 SDK 打包警告来自传递的 `TsubasaSharp.RuleSets.Tool` 主机文件）。本补充不重跑也不改变上方的桌面测试快照。
 
 ## 如何重新核对本页
 
