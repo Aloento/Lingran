@@ -177,6 +177,7 @@ public sealed class DnsHostRoutingTests
         DnsHostCreateResult created = DnsHost.Create(config, new DnsHostOptions
         {
             TimeProvider = clock,
+            QueryTimeout = TimeSpan.FromSeconds(120),
             TrustRoots = new X509Certificate2Collection(TlsTestMaterial.Instance.TrustedRoot),
             BootstrapAddresses = Bootstrap(("doh.test.invalid", IPAddress.Loopback)),
             PoolOptions = new Dictionary<string, DnsHostPoolOptions>
@@ -185,7 +186,9 @@ public sealed class DnsHostRoutingTests
                 {
                     FailureThreshold = 1,
                     CircuitBreakDuration = TimeSpan.FromMinutes(2),
-                    Timeout = TimeSpan.FromSeconds(2),
+                    // Parallel solution tests can delay a loopback TLS handshake; this is only a
+                    // hang guard, so leave ample budget for the server's HTTP 500 to arrive.
+                    Timeout = TimeSpan.FromSeconds(60),
                 },
             },
             Routing = new DnsHostRoutingOptions
@@ -198,8 +201,9 @@ public sealed class DnsHostRoutingTests
         DnsHostStartResult started = await host.StartAsync();
         Assert.True(started.Succeeded, started.Error?.Message);
         IPEndPoint stub = started.UdpEndPoint!;
+        TimeSpan udpTimeout = TimeSpan.FromSeconds(120);
 
-        var firstFailure = await HostStub.UdpQueryAsync(stub, TestDns.Query("protected.test.invalid", id: 0x1301));
+        var firstFailure = await HostStub.UdpQueryAsync(stub, TestDns.Query("protected.test.invalid", id: 0x1301), timeout: udpTimeout);
         Assert.Equal(DnsRcode.ServerFailure, firstFailure.Response.Rcode);
         Assert.Empty(firstFailure.Response.Answers);
         Assert.Equal(1, doh.RequestCount);
@@ -216,7 +220,7 @@ public sealed class DnsHostRoutingTests
         Assert.Equal(0, localPool.CacheEntries);
         Assert.Equal(0, localPool.UpstreamQueries);
 
-        var openCircuit = await HostStub.UdpQueryAsync(stub, TestDns.Query("still-protected.test.invalid", id: 0x1302));
+        var openCircuit = await HostStub.UdpQueryAsync(stub, TestDns.Query("still-protected.test.invalid", id: 0x1302), timeout: udpTimeout);
         Assert.Equal(DnsRcode.ServerFailure, openCircuit.Response.Rcode);
         Assert.Empty(openCircuit.Response.Answers);
         Assert.Equal(1, doh.RequestCount);
@@ -226,7 +230,7 @@ public sealed class DnsHostRoutingTests
         Assert.True(protectedPool.RejectedCircuitOpen >= 1);
         Assert.Equal(0, protectedPool.CacheEntries);
 
-        var healthyAnswer = await HostStub.UdpQueryAsync(stub, TestDns.Query("healthy.test.invalid", id: 0x1303));
+        var healthyAnswer = await HostStub.UdpQueryAsync(stub, TestDns.Query("healthy.test.invalid", id: 0x1303), timeout: udpTimeout);
         Assert.Equal(DnsRcode.NoError, healthyAnswer.Response.Rcode);
         Assert.Equal(IPAddress.Parse("203.0.113.91"), HostReply.Address(healthyAnswer.Response));
         Assert.Equal(1, healthy.QueryCount);
@@ -239,7 +243,7 @@ public sealed class DnsHostRoutingTests
 
         Volatile.Write(ref failDoh, 0);
         clock.Advance(TimeSpan.FromMinutes(3));
-        var recovered = await HostStub.UdpQueryAsync(stub, TestDns.Query("protected.test.invalid", id: 0x1304));
+        var recovered = await HostStub.UdpQueryAsync(stub, TestDns.Query("protected.test.invalid", id: 0x1304), timeout: udpTimeout);
         Assert.Equal(DnsRcode.NoError, recovered.Response.Rcode);
         Assert.Equal(IPAddress.Parse("203.0.113.90"), HostReply.Address(recovered.Response));
         Assert.Equal(2, doh.RequestCount);
@@ -251,7 +255,7 @@ public sealed class DnsHostRoutingTests
         Assert.Equal(1, protectedPool.CacheEntries);
         Assert.Equal(1, protectedPool.BootstrapCacheEntries);
 
-        var localAgain = await HostStub.UdpQueryAsync(stub, TestDns.Query("healthy.test.invalid", id: 0x1305));
+        var localAgain = await HostStub.UdpQueryAsync(stub, TestDns.Query("healthy.test.invalid", id: 0x1305), timeout: udpTimeout);
         Assert.Equal(IPAddress.Parse("203.0.113.91"), HostReply.Address(localAgain.Response));
         Assert.Equal(1, healthy.QueryCount);
         localPool = host.GetStatus().Pools.Single(pool => pool.PoolId == "local");

@@ -24,7 +24,9 @@ public sealed class UdpAssociateTests
         Socks5UdpReply second = await client.RoundTripAsync(target, secondPayload, ct);
         Assert.Equal(secondPayload, second.Payload);
 
-        byte[] largePayload = TestAssertions.CreatePayload(60_000, 3);
+        // macOS defaults net.inet.udp.maxdgram to 9216 bytes, so a 60,000-byte loopback
+        // datagram fails with EMSGSIZE; keep the large case above 4 KiB within that limit.
+        byte[] largePayload = TestAssertions.CreatePayload(OperatingSystem.IsMacOS() ? 8_192 : 60_000, 3);
         Socks5UdpReply third = await client.RoundTripAsync(target, largePayload, ct);
         Assert.Equal(largePayload, third.Payload);
         Assert.Equal(1, connector.Calls);

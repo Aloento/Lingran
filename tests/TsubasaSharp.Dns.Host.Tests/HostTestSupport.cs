@@ -94,15 +94,19 @@ internal static class HostReply
 
 internal static class HostStub
 {
-    public static async Task<(DnsMessage Response, byte[] Wire)> UdpQueryAsync(IPEndPoint endpoint, DnsMessage query, CancellationToken cancellationToken = default)
+    public static async Task<(DnsMessage Response, byte[] Wire)> UdpQueryAsync(
+        IPEndPoint endpoint,
+        DnsMessage query,
+        CancellationToken cancellationToken = default,
+        TimeSpan? timeout = null)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(timeout ?? TimeSpan.FromSeconds(5));
         IPAddress local = endpoint.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Loopback : IPAddress.Loopback;
         using var client = new UdpClient(new IPEndPoint(local, 0));
         byte[] wire = DnsWireCodec.Encode(query);
-        await client.SendAsync(wire.AsMemory(), endpoint, timeout.Token);
-        UdpReceiveResult received = await client.ReceiveAsync(timeout.Token);
+        await client.SendAsync(wire.AsMemory(), endpoint, timeoutCts.Token);
+        UdpReceiveResult received = await client.ReceiveAsync(timeoutCts.Token);
         return (DnsWireCodec.Decode(received.Buffer), received.Buffer);
     }
 
