@@ -1,3 +1,4 @@
+using TsubasaSharp.L3.Hosts.Windows;
 using TsubasaSharp.L3.Quic;
 using TsubasaSharp.Client.Net;
 using TsubasaSharp.SplitTun.Platform;
@@ -121,15 +122,16 @@ public sealed class LinuxL3ClientTunPlatform : IL3ClientTunPlatform
 /// <summary>Fail-closed platform capability reporting for client L3 network configuration.</summary>
 public static class L3ClientTunPlatforms
 {
-    public static bool IsSupported => OperatingSystem.IsLinux();
+    public static bool IsSupported => OperatingSystem.IsLinux() || OperatingSystem.IsWindows();
 
     public static IL3ClientTunPlatform Create(L3ClientPlatformRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (OperatingSystem.IsLinux()) return new LinuxL3ClientTunPlatform(request);
+        if (OperatingSystem.IsWindows()) return new WindowsL3ClientTunPlatform(request);
         throw new PlatformNotSupportedException(
-            "QUIC-L3/1 client TUN address/route configuration is implemented only on Linux in this build. "
-            + "The TUN packet device exists on Windows/macOS, but no route/protection backend is wired for L3 there; refusing to start with a partial tunnel.");
+            "QUIC-L3/1 client TUN address/route configuration is implemented on Linux and Windows in this build. "
+            + "The TUN packet device exists on macOS, but no L3 route/protection backend is wired there; refusing to start with a partial tunnel.");
     }
 }
 
