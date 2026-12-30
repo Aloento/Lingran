@@ -96,8 +96,10 @@ jobs:
           }
           & wsl.exe -d Ubuntu-24.04 -- true
           if ($LASTEXITCODE -ne 0) { throw "Ubuntu-24.04 did not start: $LASTEXITCODE" }
-          $bootstrap = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u (Join-Path $PWD 'scripts/v1/l3-wsl-win-client-bootstrap.sh') 2>&1 | Out-String).Trim()
+          $bootstrapWin = (Join-Path $PWD 'scripts/v1/l3-wsl-win-client-bootstrap.sh') -replace '\\','/'
+          $bootstrap = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u $bootstrapWin 2>&1 | Out-String).Trim()
           Write-Host "WSL_BOOTSTRAP_SCRIPT=$bootstrap"
+          if ($bootstrap -notmatch '^/') { throw "wslpath failed for bootstrap: $bootstrap" }
           & wsl.exe -d Ubuntu-24.04 -- bash $bootstrap
           if ($LASTEXITCODE -ne 0) { throw "WSL bootstrap failed: $LASTEXITCODE" }
 
@@ -108,10 +110,14 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false
           git archive --format=tar HEAD -o tmp/repo-snapshot.tar
           if ($LASTEXITCODE -ne 0) { throw "git archive failed: $LASTEXITCODE" }
-          $archive = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u (Join-Path $PWD 'tmp/repo-snapshot.tar') 2>&1 | Out-String).Trim()
-          $msquic = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u (Join-Path $PWD 'tmp/native-staged-linux/libmsquic.so.2') 2>&1 | Out-String).Trim()
-          $setup = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u (Join-Path $PWD 'scripts/v1/l3-wsl-win-client-setup.sh') 2>&1 | Out-String).Trim()
+          $archiveWin = (Join-Path $PWD 'tmp/repo-snapshot.tar') -replace '\\','/'
+          $msquicWin = (Join-Path $PWD 'tmp/native-staged-linux/libmsquic.so.2') -replace '\\','/'
+          $setupWin = (Join-Path $PWD 'scripts/v1/l3-wsl-win-client-setup.sh') -replace '\\','/'
+          $archive = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u $archiveWin 2>&1 | Out-String).Trim()
+          $msquic = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u $msquicWin 2>&1 | Out-String).Trim()
+          $setup = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u $setupWin 2>&1 | Out-String).Trim()
           Write-Host "WSL archive=$archive msquic=$msquic setup=$setup"
+          if ($archive -notmatch '^/' -or $msquic -notmatch '^/' -or $setup -notmatch '^/') { throw 'wslpath translation failed for repo snapshot, libmsquic or setup script' }
           & wsl.exe -d Ubuntu-24.04 -- bash $setup --root /opt/tsubasa --archive $archive --msquic $msquic
           if ($LASTEXITCODE -ne 0) { throw "Linux test build failed: $LASTEXITCODE" }
 
@@ -131,8 +137,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
           $evidence = Join-Path $PWD 'tmp/l3-wsl-e2e-evidence.txt'
           if (Test-Path $evidence) { Remove-Item $evidence -Force }
-          $wslState = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u $stateDir 2>&1 | Out-String).Trim()
+          $stateDirWin = $stateDir -replace '\\','/'
+          $wslState = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u $stateDirWin 2>&1 | Out-String).Trim()
           Write-Host "WSL_STATE_DIR=$wslState"
+          if ($wslState -notmatch '^/') { Write-Host 'WSL state directory path translation failed'; exit 1 }
           if (-not $wslState.StartsWith('/')) { Write-Host 'WSL state directory path translation failed'; exit 1 }
           $gwOut = Join-Path $PWD 'tmp/l3-wsl-gateway.out'
           $gwErr = Join-Path $PWD 'tmp/l3-wsl-gateway.err'
