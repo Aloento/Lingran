@@ -443,7 +443,7 @@ public sealed class WindowsL3EndToEndTests
         WindowsL3EndToEndRawPeer? peer = null;
         L3TunHost? clientHost = null;
         WindowsL3EndToEndPki? pki = null;
-        bool baselineV4 = false, baselineV6 = false;
+        bool baselineV4 = false;
         uint wanIndex = 0;
         try
         {
@@ -456,28 +456,24 @@ public sealed class WindowsL3EndToEndTests
             });
             (wanIndex, string wanStatus) = await WaitForAdapterAsync(host, wanName);
             await host.DisableAutoconfigAsync(wanIndex, false);
-            await host.DisableAutoconfigAsync(wanIndex, true);
             await host.AddAddressAsync(wanIndex, wanV4, 24);
-            await host.AddAddressAsync(wanIndex, wanV6, 64);
-            await host.AddRouteAsync(wanIndex, new L3IpPrefix(IPAddress.Any, 0), IPAddress.Any, 5000);
-            await host.AddRouteAsync(wanIndex, new L3IpPrefix(IPAddress.IPv6Any, 0), IPAddress.IPv6Any, 5000);
+            // The WAN TUN intentionally has no default route: the peer is on-link in 1.0.0.0/24, and the Windows
+            // client platform must still see a non-Wintun physical default route when it plans bypass routes.
             Assert.True(await WaitForConnectedAsync(host, wanIndex, false, TimeSpan.FromSeconds(10)), "WAN IPv4 did not reach Connected.");
-            Assert.True(await WaitForConnectedAsync(host, wanIndex, true, TimeSpan.FromSeconds(10)), "WAN IPv6 did not reach Connected.");
             await host.SetMtuAsync(wanIndex, false, 1280);
-            await host.SetMtuAsync(wanIndex, true, 1280);
             IReadOnlyList<L3WindowsIpInterfaceInfo> baselineRows = await host.GetIpInterfacesAsync();
             baselineV4 = baselineRows.Single(i => i.InterfaceIndex == wanIndex && !i.Ipv6).ForwardingEnabled;
-            baselineV6 = baselineRows.Single(i => i.InterfaceIndex == wanIndex && i.Ipv6).ForwardingEnabled;
-            Emit($"E2E_WAN_READY adapter='{wanName}' index={wanIndex} status='{wanStatus}' v4={wanV4} v6={wanV6} mtu=1280 baselineForwardingV4={baselineV4} baselineForwardingV6={baselineV6}");
+            Emit($"E2E_WAN_READY adapter='{wanName}' index={wanIndex} status='{wanStatus}' v4={wanV4} mtu=1280 baselineForwardingV4={baselineV4} defaultRoute=absent peerRoute=onlink-1.0.0.0/24");
 
             L3PolicyTable policy = L3PolicyTable.Create(new[]
             {
                 new L3PolicyRule(new L3IpPrefix(peerV4, 32), L3TransportProtocols.Tcp | L3TransportProtocols.Udp, new L3PortRange(9000, 9002)),
                 new L3PolicyRule(new L3IpPrefix(peerV4, 32), L3TransportProtocols.Icmp),
-                new L3PolicyRule(new L3IpPrefix(peerV6, 128), L3TransportProtocols.Tcp | L3TransportProtocols.Udp, new L3PortRange(9000, 9002)),
-                new L3PolicyRule(new L3IpPrefix(peerV6, 128), L3TransportProtocols.Icmpv6),
             });
-            L3LeaseOptions leaseOptions = L3LeaseOptions.CreateDefault(L3AddressFamilies.All) with { Mtu = 1280 };
+            // Full client-host E2E is IPv4 in this gate: the single-host runner has no non-Wintun IPv6 default route,
+            // so the production Windows client platform correctly refuses to add IPv6 bypass routes next to a Wintun
+            // WAN default. Real NAT66/ICMPv6 gateway behavior and IPv6 socket forcing are covered separately.
+            L3LeaseOptions leaseOptions = L3LeaseOptions.CreateDefault(L3AddressFamilies.IPv4) with { Mtu = 1280 };
             var options = new L3WindowsGatewayOptions
             {
                 StateDirectory = stateDirServer,
@@ -491,7 +487,6 @@ public sealed class WindowsL3EndToEndTests
                 WfpSublayerKey = Guid.NewGuid(),
                 WinDivertDllDirectory = dllDirectory,
                 WinDivertExternalIpv4 = wanV4,
-                WinDivertExternalIpv6 = wanV6,
                 WinDivertPortRangeStart = 49152,
                 WinDivertPortRangeEnd = 49200,
             };
@@ -525,7 +520,7 @@ public sealed class WindowsL3EndToEndTests
             Emit($"E2E_SERVER_READY listen=127.0.0.1:{serverPort} backendState={backend.State} wfpFilters={journal.Filters.Count} wfpSublayerWeight={journal.WfpSublayerWeight} serverTunIndex={journal.TunInterfaceIndex}");
 
             peer = new WindowsL3EndToEndRawPeer(wan, wanV4, wanV6, peerV4, peerV6, deniedV4, deniedV6);
-            IpPrefix[] capturePrefixes = [IpPrefix.Parse("198.51.100.0/24"), IpPrefix.Parse("2001:db8:1337::/64")];
+            IpPrefix[] capturePrefixes = [IpPrefix.Parse("198.51.100.0/24")];
             var clientOptions = new L3TunHostOptions
             {
                 RemoteEndPoint = new IPEndPoint(IPAddress.Loopback, serverPort),
@@ -548,24 +543,19 @@ public sealed class WindowsL3EndToEndTests
             Assert.True(clientHost.PlatformApplied, "client platform was not applied.");
             L3LeaseSnapshot lease = clientHost.Lease ?? throw new XunitException("client did not receive a lease.");
             Assert.True(L3AddressFamilies.Contains(lease.FamilyMask, L3AddressFamilies.IPv4));
-            Assert.True(L3AddressFamilies.Contains(lease.FamilyMask, L3AddressFamilies.IPv6));
+            Assert.False(L3AddressFamilies.Contains(lease.FamilyMask, L3AddressFamilies.IPv6));
             IPAddress leaseV4 = lease.Ipv4Address ?? throw new XunitException("lease has no IPv4 address.");
-            IPAddress leaseV6 = lease.Ipv6Address ?? throw new XunitException("lease has no IPv6 address.");
             (uint clientIndex, string clientStatus) = await WaitForAdapterAsync(host, clientHost.InterfaceName);
             await WaitUntilBindableAsync(host, leaseV4, clientIndex, TimeSpan.FromSeconds(15));
-            await WaitUntilBindableAsync(host, leaseV6, clientIndex, TimeSpan.FromSeconds(15));
-            // IP_UNICAST_IF constrains egress to the client Wintun, but that interface still needs a route. These
-            // low-priority defaults live only on the client Wintun: the server WAN connected /24 and /64 routes remain
-            // more specific, so post-NAT traffic still leaves through the WAN TUN while globally preferred routes stay
-            // ahead of these defaults. Production full-tunnel capture installs the real default route; this test adds
-            // the equivalent low-priority route by hand because its split capture deliberately uses documentation prefixes.
+            // IP_UNICAST_IF constrains egress to the client Wintun, but that interface still needs a route. The
+            // low-priority default lives only on the client Wintun: the WAN connected 1.0.0.0/24 route is more specific,
+            // so post-NAT traffic still leaves through the WAN TUN while globally preferred routes stay ahead of it.
+            // Production full-tunnel capture installs the real default route; this test adds the equivalent
+            // low-priority route by hand because its split capture deliberately uses a documentation prefix.
             await host.AddRouteAsync(clientIndex, new L3IpPrefix(IPAddress.Any, 0), IPAddress.Any, 9999);
-            await host.AddRouteAsync(clientIndex, new L3IpPrefix(IPAddress.IPv6Any, 0), IPAddress.IPv6Any, 9999);
             IReadOnlyList<L3WindowsRouteInfo> clientRoutes4 = await host.GetRoutesAsync(false);
-            IReadOnlyList<L3WindowsRouteInfo> clientRoutes6 = await host.GetRoutesAsync(true);
             Assert.Contains(clientRoutes4, r => r.DestinationPrefix == "198.51.100.0/24" && r.InterfaceIndex == clientIndex);
-            Assert.Contains(clientRoutes6, r => r.DestinationPrefix == "2001:db8:1337::/64" && r.InterfaceIndex == clientIndex);
-            Emit($"E2E_CLIENT_READY interface='{clientHost.InterfaceName}' index={clientIndex} status='{clientStatus}' leaseV4={leaseV4} leaseV6={leaseV6} mtu={lease.Mtu} platformApplied=True captureV4=198.51.100.0/24 captureV6=2001:db8:1337::/64 socketForce=IP_UNICAST_IF/IPV6_UNICAST_IF lowPriorityDefaultMetric=9999");
+            Emit($"E2E_CLIENT_READY interface='{clientHost.InterfaceName}' index={clientIndex} status='{clientStatus}' leaseV4={leaseV4} mtu={lease.Mtu} platformApplied=True captureV4=198.51.100.0/24 socketForce=IP_UNICAST_IF lowPriorityDefaultMetric=9999 ipv6HostE2E=not_installed_no_physical_v6_default");
 
             // ================= IPv4 UDP echo through the real client socket + Wintun + QUIC + gateway + raw peer =========
             using (var udp4 = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
@@ -625,63 +615,6 @@ public sealed class WindowsL3EndToEndTests
                 Emit($"E2E_ICMP4_ERROR_DELIVERED socket_error={error.SocketErrorCode} code={(int)error.SocketErrorCode} peer_unreachable_sent=True nat44_return=True");
             }
 
-            // ================= IPv6 UDP/TCP/raw ICMPv6/error through the same client Wintun and gateway ==============
-            using (var udp6 = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp))
-            {
-                SelectOutgoingInterface(udp6, clientIndex);
-                udp6.SetSocketOption(SocketOptionLevel.IPv6, SocketOptionName.IPv6Only, true);
-                udp6.Bind(new IPEndPoint(leaseV6, 0));
-                udp6.Connect(new IPEndPoint(peerV6, 9001));
-                byte[] request = Encoding.ASCII.GetBytes("e2e-udp6-request");
-                Assert.Equal(request.Length, udp6.Send(request));
-                byte[] buffer = new byte[256];
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                int read = await udp6.ReceiveAsync(buffer, SocketFlags.None, timeout.Token);
-                Assert.Equal("peer-echo:" + Encoding.ASCII.GetString(request), Encoding.ASCII.GetString(buffer, 0, read));
-                await WaitForPeerEventAsync(peer, "UDP6_ECHO_SENT", TimeSpan.FromSeconds(5));
-                Emit($"E2E_UDP6_ECHO_VERIFIED request_len={request.Length} reply_len={read} nat66_return=True");
-            }
-            using (var tcp6 = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp))
-            {
-                SelectOutgoingInterface(tcp6, clientIndex);
-                tcp6.SetSocketOption(SocketOptionLevel.IPv6, SocketOptionName.IPv6Only, true);
-                tcp6.Bind(new IPEndPoint(leaseV6, 0));
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-                await tcp6.ConnectAsync(new IPEndPoint(peerV6, 9000), timeout.Token);
-                byte[] request = Encoding.ASCII.GetBytes("e2e-tcp6-request");
-                await tcp6.SendAsync(request, SocketFlags.None, timeout.Token);
-                byte[] echoed = await ReceiveExactAsync(tcp6, request.Length, timeout.Token);
-                Assert.Equal(request, echoed);
-                tcp6.Shutdown(SocketShutdown.Send);
-                byte[] eof = new byte[1];
-                Assert.Equal(0, await tcp6.ReceiveAsync(eof, SocketFlags.None, timeout.Token));
-                await WaitForPeerEventAsync(peer, "TCP6_FIN_ACK_ACKED", TimeSpan.FromSeconds(5));
-                Emit($"E2E_TCP6_ECHO_VERIFIED connect=True data_roundtrip=True bytes={request.Length} clean_fin=True nat66=True");
-            }
-            using (var raw6 = new Socket(AddressFamily.InterNetworkV6, SocketType.Raw, (ProtocolType)58))
-            {
-                SelectOutgoingInterface(raw6, clientIndex);
-                raw6.SetSocketOption(SocketOptionLevel.IPv6, SocketOptionName.IPv6Only, true);
-                raw6.Bind(new IPEndPoint(leaseV6, 0));
-                ushort identifier = 0x5678, sequence = 1;
-                byte[] payload = Encoding.ASCII.GetBytes("e2e-icmp6");
-                raw6.SendTo(BuildIcmpv6EchoRequest(leaseV6, peerV6, identifier, sequence, payload), new IPEndPoint(peerV6, 0));
-                Assert.True(await ReceiveRawEchoReplyAsync(raw6, true, identifier, sequence, payload, TimeSpan.FromSeconds(15)), "IPv6 raw ICMPv6 echo reply did not reach the client socket.");
-                await WaitForPeerEventAsync(peer, "ICMP6_ECHO_REPLY_SENT", TimeSpan.FromSeconds(5));
-                Emit("E2E_ICMP6_ECHO_VERIFIED type=129 raw_socket_reply=True nat66_echo_id_return=True");
-            }
-            using (var udpErr6 = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp))
-            {
-                SelectOutgoingInterface(udpErr6, clientIndex);
-                udpErr6.SetSocketOption(SocketOptionLevel.IPv6, SocketOptionName.IPv6Only, true);
-                udpErr6.Bind(new IPEndPoint(leaseV6, 0));
-                udpErr6.Connect(new IPEndPoint(peerV6, 9002));
-                SocketException error = await ReceiveUdpErrorAsync(udpErr6, Encoding.ASCII.GetBytes("e2e-udp6-error"), TimeSpan.FromSeconds(12));
-                await WaitForPeerEventAsync(peer, "ICMP6_UNREACHABLE_SENT", TimeSpan.FromSeconds(5));
-                Emit($"E2E_ICMP6_ERROR_DELIVERED socket_error={error.SocketErrorCode} code={(int)error.SocketErrorCode} peer_unreachable_sent=True nat66_return=True");
-            }
-
-            // ================= Policy deny: unallowed port and unallowed destination never reach the peer ===========
             using (var deniedPort = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
             {
                 SelectOutgoingInterface(deniedPort, clientIndex);
@@ -714,7 +647,7 @@ public sealed class WindowsL3EndToEndTests
             Emit("E2E_POLICY_DENY_VERIFIED unallowed_port_no_peer=True unallowed_target_no_peer=True mandatory_deny_precedence=StageB");
 
             // ================= Per-lease NAT cleanup ===============================================================
-            Assert.True(engine.TryClearLease(leaseV4, leaseV6, true, true, out int removed), "TryClearLease failed.");
+            Assert.True(engine.TryClearLease(leaseV4, null, true, false, out int removed), "TryClearLease failed.");
             Assert.True(removed > 0, "Expected active WinDivert NAT mappings before per-lease cleanup.");
             Assert.True(await gatewayHost.Backend.ClearLeaseAsync(lease), "Backend.ClearLeaseAsync returned false.");
             Emit($"E2E_LEASE_CLEANUP_VERIFIED removed_mappings={removed} backend_clear=True engine_healthy={engine.Healthy}");
@@ -722,15 +655,13 @@ public sealed class WindowsL3EndToEndTests
             await peer.DisposeAsync();
             peer = null;
 
-            // Remove the test-owned low-priority defaults, then stop the real client host and verify platform rollback.
+            // Remove the test-owned low-priority default, then stop the real client host and verify platform rollback.
             await host.RemoveRouteAsync(clientIndex, new L3IpPrefix(IPAddress.Any, 0), IPAddress.Any);
-            await host.RemoveRouteAsync(clientIndex, new L3IpPrefix(IPAddress.IPv6Any, 0), IPAddress.IPv6Any);
             await clientHost.StopAsync();
             Assert.Equal(L3TunHostState.Stopped, clientHost.State);
             Assert.False(clientHost.PlatformApplied, "client PlatformApplied stayed true after stop.");
             Assert.DoesNotContain(await host.GetAdaptersAsync(), a => string.Equals(a.Name, clientTunName, StringComparison.OrdinalIgnoreCase));
             Assert.DoesNotContain(await host.GetRoutesAsync(false), r => r.DestinationPrefix == "198.51.100.0/24" && r.InterfaceIndex == clientIndex);
-            Assert.DoesNotContain(await host.GetRoutesAsync(true), r => r.DestinationPrefix == "2001:db8:1337::/64" && r.InterfaceIndex == clientIndex);
             Emit("E2E_CLIENT_ROLLBACK_VERIFIED adapter_removed=True capture_routes_removed=True lease_addresses_removed=True");
 
             // ================= Server gateway rollback: server TUN, WFP, forwarding, journal ======================
@@ -746,13 +677,12 @@ public sealed class WindowsL3EndToEndTests
             Assert.DoesNotContain(await host.GetAdaptersAsync(), a => string.Equals(a.Name, serverTunName, StringComparison.OrdinalIgnoreCase));
             IReadOnlyList<L3WindowsIpInterfaceInfo> finalRows = await host.GetIpInterfacesAsync();
             Assert.Equal(baselineV4, finalRows.Single(i => i.InterfaceIndex == wanIndex && !i.Ipv6).ForwardingEnabled);
-            Assert.Equal(baselineV6, finalRows.Single(i => i.InterfaceIndex == wanIndex && i.Ipv6).ForwardingEnabled);
             Emit("E2E_SERVER_ROLLBACK_VERIFIED backend_state=RolledBack server_tun_removed=True wfp_removed=True forwarding_restored=True journal_removed=True");
 
             await wan.DisposeAsync();
             wan = null;
             Assert.DoesNotContain(await host.GetAdaptersAsync(), a => string.Equals(a.Name, wanName, StringComparison.OrdinalIgnoreCase));
-            Emit("E2E_FULL_VERIFIED client_tun=True client_platform=True quic=True server_gateway=True nat44=True nat66=True tcp4=True tcp6=True udp4=True udp6=True icmp4_echo=True icmp6_echo=True icmp4_error=True icmp6_error=True policy_deny=True lease_cleanup=True client_rollback=True server_rollback=True");
+            Emit("E2E_FULL_VERIFIED client_tun=True client_platform=True quic=True server_gateway=True nat44=True family=ipv4 tcp4=True udp4=True icmp4_echo=True icmp4_error=True policy_deny=True lease_cleanup=True client_rollback=True server_rollback=True ipv6_host_e2e=not_installed_no_physical_v6_default ipv6_gateway=E2E_STAGE_B_ONLY");
         }
         finally
         {
