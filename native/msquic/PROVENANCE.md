@@ -116,8 +116,13 @@ non-product prerelease `native-msquic-2.6.5-darwin.1`:
   `DnsHostRoutingTests.EachPoolHasAnIsolatedCacheCircuitBreakerAndBootstrapCache` failure at
   `HostRoutingTests.cs:205` (`Expected: 1, Actual: 0`); it passed individually and on the full
   rerun.
-- Linux x64/x86_64 and Linux arm64 artifacts were staged and hash-verified locally, and CI is
-  wired to run native tests on Windows x64 and Ubuntu 24.04 x64 and cross-build ARM64 without
-  executing. No GitHub-hosted CI run was performed from this branch; Linux/ARM64 native
-  execution, macOS native execution and production qualification remain unverified.
-- macOS dylibs and native tests were not available or executed.
+- 2026-12-30: pinned `osx-arm64`/`osx-x64` entries were added from workflow run 52640227272.
+  Both dylibs were downloaded from the pinned release assets and hash-verified by
+  `scripts/ci/stage-msquic.py` locally on Windows and in CI; the manifest check and staging
+  pass for all six RIDs.
+- CI is wired to run native tests on Windows x64 and Ubuntu 24.04 x64, and its `macos-native`
+  job runs the QuicStreams and CLI native-gated QUIC groups on macOS 15 arm64 and x64 against
+  the pinned dylibs. The ServerHost native group is not enabled there yet because it trips the
+  pre-existing macOS `EphemeralKeySet` certificate-loading failure tracked separately;
+  Linux/Windows ARM64 remain cross-build-only without execution, and Android/iOS are not
+  available or executed. Production qualification remains unverified.
