@@ -6,9 +6,11 @@ the **partial IPv4-only macOS (Darwin) gateway backend (not M2-M accepted; see i
 the shared host lifecycle, the reusable platform TUN adapter, the explicit opt-in client host (`L3TunHost`),
 its **Linux, Windows and macOS client route/address transaction backends**, and the CLI/ServerHost composition
 seams. CLI and ServerHost compose this project only when `l3` is explicitly configured; see
-[QUIC-L3/1 host opt-in](../../docs/en/l3-host.md). The macOS client backend passed its privileged real-utun
-address/route gate but is not a live `L3TunHost` + QUIC traffic run; full-tunnel and IPv6 bypass routes are
-plan/fake-system coverage only, and it adds no signing or DNS takeover. It does not use any legacy gateway,
+[QUIC-L3/1 host opt-in](../../docs/en/l3-host.md). The Linux client full-path E2E gate (real `/dev/net/tun` + `L3TunHost` + QUIC + kernel gateway + real
+TCP/UDP/ICMP targets) passed at reviewed tip `0b99e044` on 2026-12-30, including clean `StopAsync` rollback.
+The macOS client backend passed its privileged real-utun address/route gate but is not a live `L3TunHost` +
+QUIC traffic run; on macOS (as on Windows) full-tunnel and IPv6 bypass routes are plan/fake-system coverage only,
+and it adds no signing or DNS takeover. It does not use any legacy gateway,
 relay, firewall or TunPipeline code.
 
 ## What is implemented (gateway backends and shared host)
@@ -109,9 +111,10 @@ relay, firewall or TunPipeline code.
   non-default capture prefixes, kernel-reported utun readback, existing-route collision fail-closed and
   partial-apply compensation/journaled rollback; privacy run `52734662893` succeeded. The gate passed again
   on main `650bcc98` in run `52740444092` (157/157 unprivileged tests and all three privileged markers);
-  same-SHA privacy run `52740443994` succeeded. For both Windows and
-  macOS, full-tunnel routes and IPv6 bypass routes are plan/fake-system coverage only, neither is a live
-  `L3TunHost` + QUIC traffic run, and macOS adds no signing. DNS and OS proxy settings are deliberately
+  same-SHA privacy run `52740443994` succeeded. On Linux, the full client-TUN -> QUIC -> kernel gateway -> target path passed at reviewed tip `0b99e044`
+  on 2026-12-30 (see the Linux E2E section below). For Windows and macOS, full-tunnel routes and IPv6 bypass
+  routes are plan/fake-system coverage only, neither is a live `L3TunHost` + QUIC traffic run, and macOS adds
+  no signing. DNS and OS proxy settings are deliberately
   outside this contract.
 - `L3OfferedTunDevice`: binds the accepted OFFER MTU once before pumps start, checks read lengths and bounds
   writes to the accepted MTU, and surfaces a closed TUN as an I/O error.
@@ -184,27 +187,39 @@ TSUBASHARP_L3_E2E_MSQUIC_DLL=/path/to/libmsquic.so.2 \
   `-p:MsQuicNativeDll=<path>` (as wired from `TSUBASHARP_L3_E2E_MSQUIC_DLL`) places the test assembly and
   native MsQuic library together in the host RID output directory (`bin/Release/net11.0/<rid>/`).
 
-**Execution status:** three real Linux attempts have run on A1. The first (`9e86fa9e`) failed before any traffic
+**Execution status:** four real Linux attempts have run on A1. The first (`9e86fa9e`) failed before any traffic
 assertion because the gateway role could not load app-local `libmsquic.so.2` (the test project lacked the
 `MsQuicNative.targets` import; fixed in `579f1a09`). The second (`579f1a09`) reached real client TUN configuration
 and exposed the first real gate finding: Linux auto-assigns IPv6 link-local `fe80::/64` when the TUN link comes
 up, which `LinuxTunPlatformBackend` treated as conflicting lease-address state and rollback then expected the
 lease address instead. That was fixed in `06ba1418` (kernel-managed IPv6 link-local is ignored for managed
 address state and never removed; rollback removes only the exact journaled lease address) with fake-runner
-link-up and rollback regressions. The third attempt (`06ba1418`) passed the real traffic assertions: IPv4/IPv6
+link-up and rollback regressions. The third attempt (`06ba1418`) passed the real traffic assertions (IPv4/IPv6
 ICMP echo including the 1400-byte fragmented packet, TCP and UDP echo through kernel NAT44/NAT66,
 ICMP/ICMPv6 port-unreachable delivery, policy-denied silence, gateway shutdown/cleanup, and the client fault
-blackhole check; the target helper recorded the gateway NAT addresses for both families. It stopped at client
+blackhole check; the target helper recorded the gateway NAT addresses for both families) but stopped at client
 `StopAsync` rollback because `ip rule show` prints host selectors as bare addresses (`255.255.255.255` instead
-of `/32`), which the adapter rejected at priority 16211. That second real finding is fixed in this revision:
+of `/32`), which the adapter rejected at priority 16211. That second real finding was fixed in `0b99e044`:
 rule selectors are normalized to kernel-canonical form for readback and comparison, `ip rule add` keeps CIDR
 syntax, host route destinations in `ip route show` are parsed in both bare and CIDR form, and the fake runner
 prints kernel-style output with deterministic apply/readback/rollback regressions for full-tunnel host bypass
-rules (`255.255.255.255`, `198.51.100.x`, IPv6 hosts) and host capture routes. The gate has **not yet
-completed a full real root Linux run with clean client rollback**, so final acceptance is still pending a fresh
-immutable A1 run. The existing separate Windows/macOS client and gateway gates do not cover a full real
-client-TUN -> QUIC -> gateway -> target run either, and the macOS gateway remains partial IPv4-only (no
-NAT66/ICMP errors), so cross-platform full-path acceptance is not claimed here.
+rules (`255.255.255.255`, `198.51.100.x`, IPv6 hosts) and host capture routes.
+
+**Final result (PASS at reviewed tip `0b99e044`):** the fourth attempt ran once on A1 as a bounded run on
+2026-12-30 19:51:16–19:51:47Z (Ubuntu aarch64 kernel 7.0.0-1013-oracle, 4 cores). The prebuild used the exact
+staged MsQuic path (0 warnings/0 errors, 31.64 s) and the app-local `libmsquic.so.2` hash matched. Both role
+tests passed: `ClientRole_real_client_tun_quic_gateway_traffic_and_blackhole` (26.73 s) and
+`GatewayRole_real_gateway_quic_server_and_target_complete_cleanup` (28.93 s). The target recorded TCP/UDP
+connections for both families with gateway NAT peers `203.0.113.1` and `fd00:300::1`; markers `phase1-done`,
+`gateway-stopped` and `client-done` were present. Client `StopAsync` rolled back cleanly: the journal is
+`RolledBack`, has 265 entries and `needsRecovery=False`; the gateway state directory has no journal after
+cleanup. A post-run check (19:52:33Z) found no owned namespaces, links, nft tables, rules, route entries or
+processes, and the host sysctl baseline was restored. Evidence is retained at
+`C:\Codes\Tsubasa-Sharp\tmp\l3-e2e-0b99e044-evidence` (`notes.md`, `final-summary.md`, `run-gate.log`, both
+role logs, `target.jsonl`, source and state archives). The existing separate Windows/macOS client and gateway
+gates do not cover a full real client-TUN -> QUIC -> gateway -> target run either; the Windows server gateway is
+not delivered and the macOS gateway remains partial IPv4-only (no NAT66/ICMP errors), so cross-platform
+full-path acceptance is not claimed here.
 
 ## macOS (Darwin) gateway backend — partial IPv4-only slice (NOT M2-M accepted)
 
@@ -320,10 +335,12 @@ IPv6/NAT66 or M2-M completion from this branch.
 - The Windows (`WindowsL3ClientTunPlatform`) and macOS (`MacOsL3ClientTunPlatform`) client route/address
   backends are present in this tree. macOS adds no signing, installer, LaunchDaemon packaging, DNS or OS
   proxy takeover.
-- No live full-client run (`L3TunHost` + QUIC + real OS TUN traffic) has been executed on Linux, Windows or
-  macOS; client composition tests use injected TUN/platform doubles with real loopback MsQuic. The Windows
-  and macOS backends have separate real-Wintun and privileged real-utun address/route transaction gates, not
-  live tunnel runs. Full-tunnel routes and IPv6 bypass routes are plan/fake-system coverage only.
+- The Linux full-client run (`L3TunHost` + QUIC + real `/dev/net/tun` + kernel gateway + real targets) passed
+  at reviewed tip `0b99e044` on 2026-12-30, including clean `StopAsync` rollback (see the Linux E2E section
+  above). No live full-client run has been executed on Windows or macOS; client composition tests use injected
+  TUN/platform doubles with real loopback MsQuic. The Windows and macOS backends have separate real-Wintun and
+  privileged real-utun address/route transaction gates, not live tunnel runs. On Windows and macOS, full-tunnel
+  routes and IPv6 bypass routes are plan/fake-system coverage only.
 - The Windows WinDivert Model R2 gateway backend (`L3WindowsWinDivertGatewayBackend`, selected by ServerHost
   when a valid operator-supplied WinDivert directory is configured) is implemented on this branch and has
   elevated windows-latest packet-level NAT44/NAT66 and kernel-PMTU gates; it is not a WFP kernel NAT and the
@@ -392,10 +409,12 @@ recorded **157/157** unprivileged `L3.Hosts` tests plus **3/3** privileged `MacO
 (privacy run `52734662893`; merged as `d666f6e5`, now part of main `650bcc98`), and passed again on main `650bcc98` in
 run `52740444092` (157/157 unprivileged + 3/3 privileged; same-SHA privacy run `52740443994` succeeded). The 2026-12-30 local Windows x64
 Debug snapshot on the merged l3-host tree recorded **95/95** (0 skipped/failed) before the Windows and macOS
-client backends merged. The macOS gateway real-kernel gate remains separately gated on macOS (89 unit tests +
-3 real tests on backend run `52708919781`); the Linux real-kernel gate remains separately gated as described
-below. The macOS client gate covers the address/route transaction only, not live `L3TunHost` + QUIC traffic;
-full-tunnel/IPv6 bypass routing is plan/fake-system coverage only.
+client backends merged. The Linux client full-path E2E gate passed at reviewed tip `0b99e044` on 2026-12-30 (both role tests in
+`L3LinuxEndToEndIntegrationTests`; see above). The macOS gateway real-kernel gate remains separately gated on
+macOS (89 unit tests + 3 real tests on backend run `52708919781`); the Linux real-kernel backend gate remains
+separately gated as described below. The Windows and macOS client gates cover the address/route transaction
+only, not live `L3TunHost` + QUIC traffic; full-tunnel/IPv6 bypass routing is plan/fake-system coverage only on
+those platforms.
 
 They cover nftables script/plan generation (mandatory special drops before accept, conditional MSS at 1280/1400/1500
 and with a smaller TUN MTU, family validation), journal v2 identity/pools/families/sysctl-key validation, ctnetlink
