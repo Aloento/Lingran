@@ -239,8 +239,18 @@ public sealed class ServerHostCommandLineTests
         try
         {
             await HostProcess.WaitUntilAsync(
-                () => output.Text.Contains("certificate:", StringComparison.Ordinal), OutputTimeout,
-                "The host did not print its startup summary.");
+                () =>
+                {
+                    string startup = output.Text;
+                    return startup.Contains("serve: listening", StringComparison.Ordinal)
+                        && startup.Contains("listener:", StringComparison.Ordinal)
+                        && startup.Contains("certificate:", StringComparison.Ordinal)
+                        && startup.Contains("warning: HIGH RISK", StringComparison.Ordinal)
+                        && startup.Contains("tls: TLS 1.3, TLS 1.2", StringComparison.Ordinal)
+                        && startup.Contains("mode: welcome", StringComparison.Ordinal);
+                },
+                OutputTimeout,
+                "The host did not print its complete startup summary.");
             var stdout = output.Text;
             Assert.Contains("serve: listening", stdout, StringComparison.Ordinal);
             Assert.Contains("warning: HIGH RISK", stdout, StringComparison.Ordinal);
