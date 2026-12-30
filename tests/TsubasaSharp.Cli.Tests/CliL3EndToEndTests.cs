@@ -32,6 +32,16 @@ public sealed class CliL3EndToEndTests
     private sealed class FakeGatewayBackend : IL3GatewayBackend
     {
         private readonly L3MemoryTun _tun = new("tsl3s0", 1500);
+        private L3LeaseOptions? _leaseOptions;
+        private L3PolicyTable? _policy;
+        public L3LeaseOptions LeaseOptions => _leaseOptions!;
+        public L3PolicyTable Policy => _policy!;
+        public FakeGatewayBackend Configure(L3LeaseOptions leaseOptions, L3PolicyTable policy)
+        {
+            _leaseOptions = leaseOptions;
+            _policy = policy;
+            return this;
+        }
         public L3GatewayBackendState State { get; private set; } = L3GatewayBackendState.Stopped;
         public string? LastError => null;
         public IL3TunDevice TunDevice => _tun;
@@ -149,6 +159,13 @@ public sealed class CliL3EndToEndTests
         return int.Parse(token["port=".Length..], NumberStyles.None, CultureInfo.InvariantCulture);
     }
 
+    private static int CountOccurrences(string text, string needle)
+    {
+        int count = 0;
+        for (int index = 0; (index = text.IndexOf(needle, index, StringComparison.Ordinal)) >= 0; index += needle.Length) count++;
+        return count;
+    }
+
     [ThinQuicFact]
     public async Task ServerHost_serve_and_client_run_compose_l3_and_keep_tun_until_explicit_stop_after_session_fault()
     {
@@ -198,13 +215,18 @@ public sealed class CliL3EndToEndTests
         var load = CertificateLoadResult.Success(pki.Leaf, new X509Certificate2Collection { pki.Root });
         var source = new StubCertificateSource(load);
         var provider = new StubMaterialProvider(source);
-        var gatewayBackend = new FakeGatewayBackend();
+        FakeGatewayBackend? gatewayBackend = null;
         L3LinuxGatewayOptions? gatewayOptions = null;
         var serverOptions = new ServerHostOptions
         {
             UseEphemeralPortsForTesting = true,
             CertificateMaterialProvider = provider,
-            L3GatewayBackendFactory = options => { gatewayOptions = options; return gatewayBackend; },
+            L3GatewayBackendFactory = options =>
+            {
+                gatewayOptions = options;
+                gatewayBackend = new FakeGatewayBackend().Configure(options.LeaseOptions, options.Policy);
+                return gatewayBackend;
+            },
         };
         using var serverOutput = new PollingTextWriter();
         using var serverError = new PollingTextWriter();
@@ -220,7 +242,8 @@ public sealed class CliL3EndToEndTests
         Assert.Contains("carrier: QUIC-L3/1", serverOutput.Text, StringComparison.Ordinal);
         Assert.Contains("alpn=ts1-quic-l3/1", serverOutput.Text, StringComparison.Ordinal);
         Assert.NotNull(gatewayOptions);
-        Assert.Equal(1, gatewayBackend.StartCount);
+        Assert.NotNull(gatewayBackend);
+        Assert.Equal(1, gatewayBackend!.StartCount);
         Assert.Equal(string.Empty, serverError.Text);
 
         JsonObject clientDocument = CliTestConfig.SingleNode();
@@ -294,6 +317,11 @@ public sealed class CliL3EndToEndTests
         using var stopTimeout = new CancellationTokenSource(StopTimeout);
         await WaitUntilAsync(() => clientError.Text.Contains("cli.l3_session_closed", StringComparison.Ordinal), StopTimeout,
             () => "Client CLI did not report the unexpected session closure. out=" + clientOutput.Text + " err=" + clientError.Text);
+        // The completed session must not be re-awaited in a loop: the fault is reported exactly once and the process
+        // waits for Ctrl+C without busy-spinning or terminating the still-installed tunnel.
+        await Task.Delay(500);
+        Assert.Equal(1, CountOccurrences(clientError.Text, "cli.l3_session_closed"));
+        Assert.DoesNotContain("run: stopping", clientOutput.Text, StringComparison.Ordinal);
         Assert.False(clientTask.IsCompleted);
         Assert.Equal(L3TunHostState.Faulted, host.State);
         Assert.Equal("l3.session_closed", host.LastErrorCode);

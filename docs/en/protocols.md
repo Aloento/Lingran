@@ -113,7 +113,7 @@ WebTransport and an OS-level kill switch are not included. Legacy Gateway, Kerne
 
 ## QUIC-L3/1 opt-in
 
-QUIC-L3/1 is a separate explicit opt-in raw-IP host path, off by default; configuring `l3` requires `--l3 --l3-state-dir <dir>` on the client and never changes the existing proxy carriers. It uses TLS 1.3, ALPN `ts1-quic-l3/1`, TS1Q bearer admission, QUIC DATAGRAM raw-IP transport with leases, and kernel-handled IPv4/IPv6 forwarding, NAT, and ICMP/ICMPv6 errors (no user-space NAT/ICMP). ServerHost composes Linux or macOS 14+ kernel gateways; the merged macOS gateway snapshot is pre-fix and under review (NEEDS-CHANGES), not claimed verified/M2-M. The client route/address backend in this branch is Linux only, and Windows/macOS client route backends fail closed before opening a TUN. Desktop is not wired. See [QUIC-L3/1 host opt-in](l3-host.md) for configuration and evidence gaps.
+QUIC-L3/1 is a separate explicit opt-in raw-IP host path, off by default; configuring `l3` requires `--l3 --l3-state-dir <dir>` on the client and never changes the existing proxy carriers. It uses TLS 1.3, ALPN `ts1-quic-l3/1`, TS1Q bearer admission, QUIC DATAGRAM raw-IP transport with leases, and kernel-handled IPv4/IPv6 forwarding, NAT, and ICMP/ICMPv6 errors (no user-space NAT/ICMP). ServerHost composes Linux or macOS 14+ kernel gateways; the macOS gateway is an explicit partial IPv4-only slice with review fixes merged (`includeIpv6` rejected fail-closed) and is not accepted M2-M. The client route/address backend in this branch is Linux only, and Windows/macOS client route backends fail closed before opening a TUN. Desktop is not wired. See [QUIC-L3/1 host opt-in](l3-host.md) for configuration and evidence gaps.
 
 ## Platform helpers (explicit opt-in)
 

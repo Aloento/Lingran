@@ -1193,20 +1193,19 @@ stream buffer, 64 MiB connection window, CUBIC).
             bool faulted = false;
             try
             {
-                while (true)
+                Task delay = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                Task winner = await Task.WhenAny(delay, host.Completion).ConfigureAwait(false);
+                if (winner == host.Completion && !cancellationToken.IsCancellationRequested)
                 {
-                    Task delay = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-                    Task winner = await Task.WhenAny(delay, host.Completion).ConfigureAwait(false);
-                    if (winner == host.Completion && !cancellationToken.IsCancellationRequested)
-                    {
-                        faulted = true;
-                        string detail = host.LastError ?? "The QUIC-L3/1 session closed unexpectedly; TUN and owned routes remain installed.";
-                        CliOutput.Error(error, "cli." + (host.LastErrorCode ?? "l3_session_closed").Replace('.', '_'), "$", detail);
-                        error.Flush();
-                        continue;
-                    }
-                    break;
+                    // Completion stays completed: report the fault exactly once and wait only for explicit Ctrl+C.
+                    // Re-awaiting host.Completion here would spin at 100% CPU and flood cli.l3_* diagnostics.
+                    faulted = true;
+                    string detail = host.LastError ?? "The QUIC-L3/1 session closed unexpectedly; TUN and owned routes remain installed.";
+                    CliOutput.Error(error, "cli." + (host.LastErrorCode ?? "l3_session_closed").Replace('.', '_'), "$", detail);
+                    error.Flush();
                 }
+                try { await delay.ConfigureAwait(false); }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

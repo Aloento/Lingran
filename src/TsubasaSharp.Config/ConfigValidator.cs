@@ -161,6 +161,10 @@ public static class ConfigValidator
             && (l3.PfAnchorName.Length > 19 || !l3.PfAnchorName.All(static c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '_')
                 || l3.PfAnchorName[0] is < 'a' or > 'z'))
             bag.Add(ConfigErrorCodes.InvalidText, path + ".pfAnchorName");
+        // The macOS gateway is IPv4-only in this revision; pfAnchorName selects that platform, so a dual-stack
+        // document is invalid on every platform (Linux rejects pfAnchorName). Fail closed instead of later drift.
+        if (l3.PfAnchorName is not null && l3.IncludeIpv6)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".includeIpv6");
         if (string.IsNullOrEmpty(l3.NftTableName) || l3.NftTableName.Length > 21
             || !l3.NftTableName.All(static c => c is >= 'a' and <= 'z' || c is >= '0' and <= '9' || c == '_')
             || l3.NftTableName[0] is < 'a' or > 'z')

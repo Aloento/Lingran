@@ -1,3 +1,4 @@
+// privacy-scan: allow-file secret.assignment reason="Strict config fixtures contain the tokenStoreDirectory schema key with synthetic directory paths; no credentials"
 using System.Collections.Immutable;
 using TsubasaSharp.Config;
 
@@ -143,12 +144,17 @@ public sealed class L3ConfigTests
     [Fact]
     public void Server_l3_explicit_tun_and_pf_anchor_roundtrip()
     {
+        // pfAnchorName selects the IPv4-only macOS gateway, so its document must be IPv4-only.
+        string ipv4Only = ServerL3
+            .Replace("\"includeIpv6\": true, \"ipv4Pool\"", "\"includeIpv6\": false, \"ipv4Pool\"", StringComparison.Ordinal)
+            .Replace("\"ipv6Pool\": \"fd00:10::/64\", \"ipv6Gateway\": \"fd00:10::1\"", "\"ipv6Pool\": null, \"ipv6Gateway\": null", StringComparison.Ordinal);
         string json = Fixtures.WithServerField(Fixtures.ServerJson,
-            ServerL3.Replace("\"egressInterface\": \"eth0\",", "\"egressInterface\": \"utun7\", \"tunName\": \"utun7\", \"pfAnchorName\": \"tsl3_edge_1\","));
+            ipv4Only.Replace("\"egressInterface\": \"eth0\",", "\"egressInterface\": \"utun7\", \"tunName\": \"utun7\", \"pfAnchorName\": \"tsl3_edge_1\",", StringComparison.Ordinal));
         ServerConfig server = Fixtures.Parse(ConfigCodec.ParseServer(json));
         Fixtures.AssertValid(server);
         Assert.Equal("utun7", server.L3!.TunName);
         Assert.Equal("tsl3_edge_1", server.L3!.PfAnchorName);
+        Assert.False(server.L3!.IncludeIpv6);
         ServerConfig roundTripped = Fixtures.Parse(ConfigCodec.ParseServer(ConfigCodec.Serialize(server)));
         Assert.Equal(server.L3, roundTripped.L3);
     }
@@ -205,6 +211,7 @@ public sealed class L3ConfigTests
         Check(valid with { L3 = l3 with { TunName = "utun 1" } }, ConfigErrorCodes.InvalidText, "$.l3.tunName");
         Check(valid with { L3 = l3 with { PfAnchorName = "BadAnchor" } }, ConfigErrorCodes.InvalidText, "$.l3.pfAnchorName");
         Check(valid with { L3 = l3 with { PfAnchorName = new string('a', 20) } }, ConfigErrorCodes.InvalidText, "$.l3.pfAnchorName");
+        Check(valid with { L3 = l3 with { IncludeIpv6 = true, PfAnchorName = "tsl3gw", Ipv6Pool = "fd00:10::/64", Ipv6Gateway = "fd00:10::1" } }, ConfigErrorCodes.OptionNotAllowed, "$.l3.includeIpv6");
     }
 
     [Fact]

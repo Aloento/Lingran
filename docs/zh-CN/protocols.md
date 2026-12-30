@@ -113,7 +113,7 @@ Windows TUN 是 `run` 的显式前台模式，不是默认客户端功能。它�
 
 ## QUIC-L3/1 显式启用
 
-QUIC-L3/1 是独立的显式启用原始 IP 宿主路径，默认关闭；配置 `l3` 时客户端必须提供 `--l3 --l3-state-dir <dir>`，且绝不改变既有代理载体。它使用 TLS 1.3、ALPN `ts1-quic-l3/1`、TS1Q bearer 准入、带租约的 QUIC DATAGRAM 原始 IP 传输，以及内核处理的 IPv4/IPv6 转发、NAT 与 ICMP/ICMPv6 差错（无用户态 NAT/ICMP）。ServerHost 组合 Linux 或 macOS 14+ 内核网关；已合并的 macOS 网关快照为修复前版本、评审未通过（NEEDS-CHANGES），不声称已验证或完成 M2-M。本分支客户端路由/地址后端仅支持 Linux，Windows/macOS 客户端路由后端在打开 TUN 前失败关闭。桌面未接入。配置与证据缺口见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
+QUIC-L3/1 是独立的显式启用原始 IP 宿主路径，默认关闭；配置 `l3` 时客户端必须提供 `--l3 --l3-state-dir <dir>`，且绝不改变既有代理载体。它使用 TLS 1.3、ALPN `ts1-quic-l3/1`、TS1Q bearer 准入、带租约的 QUIC DATAGRAM 原始 IP 传输，以及内核处理的 IPv4/IPv6 转发、NAT 与 ICMP/ICMPv6 差错（无用户态 NAT/ICMP）。ServerHost 组合 Linux 或 macOS 14+ 内核网关；macOS 网关为评审修复已合并的显式局部 IPv4-only 切片（`includeIpv6` 失败关闭拒绝），不接受为 M2-M。本分支客户端路由/地址后端仅支持 Linux，Windows/macOS 客户端路由后端在打开 TUN 前失败关闭。桌面未接入。配置与证据缺口见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
 
 ## 平台辅助功能（显式启用）
 

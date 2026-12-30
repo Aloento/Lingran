@@ -116,6 +116,9 @@ internal static class L3ServerConfiguration
                 return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.ipv4Pool", "The IPv4 lease pool must be a canonical CIDR prefix.");
             if (!IPAddress.TryParse(configured.Ipv4Gateway, out IPAddress? ipv4Gateway) || ipv4Gateway is null)
                 return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.ipv4Gateway", "The IPv4 gateway must be an IP address.");
+            if (useMacOs && configured.IncludeIpv6)
+                return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.includeIpv6",
+                    "The macOS L3 gateway is IPv4-only in this build and rejects includeIpv6 fail-closed; use the Linux gateway for dual-stack or set includeIpv6 false for macOS.");
             L3IpPrefix? ipv6Pool = null;
             IPAddress? ipv6Gateway = null;
             if (configured.IncludeIpv6)
@@ -128,7 +131,7 @@ internal static class L3ServerConfiguration
             }
             var lease = new L3LeaseOptions
             {
-                EnabledFamilies = configured.IncludeIpv6 ? L3AddressFamilies.All : L3AddressFamilies.IPv4,
+                EnabledFamilies = !useMacOs && configured.IncludeIpv6 ? L3AddressFamilies.All : L3AddressFamilies.IPv4,
                 Ipv4Pool = new L3IpPrefix(ipv4Network, ipv4Bits),
                 Ipv4Gateway = ipv4Gateway,
                 Ipv6Pool = ipv6Pool,

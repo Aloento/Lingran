@@ -69,7 +69,9 @@ gateway, relay, firewall or TunPipeline code.
     `/proc/net/nf_conntrack`, so the gate reads presence/absence through ctnetlink instead of procfs.
 - `L3GatewayHost`: starts the backend and then `L3QuicServer` on the backend's non-owning TUN adapter with the
   backend as `IL3LeaseCleaner`; shutdown disposes the server first, then rolls back platform state. Lease options
-  (pools/gateways/MTU/families) and the `L3PolicyTable` instance must match between gateway and server.
+  (pools/gateways/MTU/families) and the `L3PolicyTable` instance must match between gateway and server; the
+  generic `StartAsync(IL3GatewayBackend, ...)` seam reads `IL3GatewayBackend.LeaseOptions`/`Policy` and rejects a
+  mismatched backend before starting it, so an embedding factory cannot drift from the QUIC server.
 
 ## Client host, Linux client platform and CLI/ServerHost wiring (M2-H)
 
@@ -97,10 +99,11 @@ gateway, relay, firewall or TunPipeline code.
 - Config/CLI/ServerHost wiring: strict `l3` schema (client/server) and validation live in `TsubasaSharp.Config`;
   `TsubasaSharp.Cli` maps `l3` + `--l3 --l3-state-dir`, trust roots and bearer credentials into `L3TunHost`
   and keeps fatal faults applied until explicit Ctrl+C cleanup; `TsubasaSharp.ServerHost` maps `l3` to the
-  Linux or IPv4-only macOS gateway options (macOS `includeIpv6` is rejected fail-closed; Linux keeps dual-stack),
-  shares one `L3PolicyTable` and lease options with the QUIC server via `L3GatewayHost`, selects the platform
-  backend (or an embedding factory) and rejects both factories or cross-platform overrides. Unsupported
-  platforms fail closed with `host.l3_platform_unsupported`.
+  Linux (dual-stack) or IPv4-only macOS gateway options. macOS rejects `includeIpv6: true` fail-closed at
+  `$.l3.includeIpv6`, and the schema rejects `pfAnchorName` together with `includeIpv6: true`; it shares one
+  `L3PolicyTable` and lease options with the QUIC server via `L3GatewayHost`, selects the platform backend (or
+  an embedding factory) and rejects both factories or cross-platform overrides. Unsupported platforms fail
+  closed with `host.l3_platform_unsupported`.
 - Tests: `TsubasaSharp.ServerHost.Tests/ServerHostL3Tests.cs` covers Linux/macOS option mapping and native-gated
   loopback composition; `TsubasaSharp.Cli.Tests/CliL3Tests.cs` covers offline checks and gates;
   `TsubasaSharp.Cli.Tests/CliL3EndToEndTests.cs` drives the actual server CLI and client CLI over loopback
@@ -213,11 +216,8 @@ IPv6/NAT66 or M2-M completion from this branch.
     not exercised by the gate; earlier TTL=2/TTL=1 UDP probes drew no Time-Exceeded reply on hosted runners and there
     is no controlled path-MTU network. Only ICMPv4 Port Unreachable (type 3 code 3) is proven on the real kernel.
   - TCP MSS clamping is not implemented in the PF plan (PF scrub max-mss is not wired).
-  - Generic `L3GatewayHost` does not validate that backend lease/policy options match the server options; that shared
-    seam is owned by the host slice, and callers must pass matching `L3MacOsGatewayOptions` to the backend and
-    `L3QuicServerOptions` to the server.
   - Recovery in the tiny window between `pfctl -E` returning and its token being journaled fails closed with
-    manual-cleanup guidance. LaunchDaemon packaging/CLI strict-config wiring belongs to host wiring.
+    manual-cleanup guidance. LaunchDaemon packaging remains not included.
 
 ## Explicitly not in this slice / still open
 
@@ -244,6 +244,10 @@ Normal unit tests (cross-platform, no privileges):
 ```
 dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release
 ```
+
+In this merged branch's 2026-12-30 local Windows x64 Debug run, **92/92** tests passed (0 skipped/failed). The
+macOS real-kernel gate remains separately gated on macOS (89 unit tests + 3 real tests on the backend branch run
+`52708919781`); Linux real-kernel gate remains separately gated as described below.
 
 They cover nftables script/plan generation (mandatory special drops before accept, conditional MSS at 1280/1400/1500
 and with a smaller TUN MTU, family validation), journal v2 identity/pools/families/sysctl-key validation, ctnetlink

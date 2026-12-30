@@ -3,7 +3,7 @@
 [English](../en/index.md) | **简体中文** · [README](../../README.zh-CN.md)
 
 > [!NOTE]
-> 本手册描述当前源码树。目前还没有带标签的 v1.0.0 发布、安装器或系统服务，项目也尚未达到生产级验证。QUIC-STREAM/1 仍是 CLI 与 ServerHost 的默认载体；QUIC-L3/1 是显式启用的宿主路径，服务端已有 Linux/macOS 14+ 内核网关（已合并的 macOS 网关为修复前快照，仍在评审中），客户端路由后端目前只有 Linux（Windows/macOS 客户端路由后端尚未接入）。精确的交付边界见[状态与限制](status.md)。
+> 本手册描述当前源码树。目前还没有带标签的 v1.0.0 发布、安装器或系统服务，项目也尚未达到生产级验证。QUIC-STREAM/1 仍是 CLI 与 ServerHost 的默认载体；QUIC-L3/1 是显式启用的宿主路径，服务端已有 Linux/macOS 14+ 内核网关（macOS 为显式局部 IPv4-only 切片，评审修复已合并，不接受为 M2-M），客户端路由后端目前只有 Linux（Windows/macOS 客户端路由后端尚未接入）。精确的交付边界见[状态与限制](status.md)。
 
 ## Tsubasa-Sharp 是什么
 

@@ -633,26 +633,6 @@
       "reason": "L3.Hosts README documents the synthetic shared-address-space test pool used by gateway gates; not deployed endpoints"
     },
     {
-      "rule": "secret.assignment",
-      "path": "docs/en/l3-host.md",
-      "reason": "Documentation example shows the JSON config key tokenStoreDirectory with a directory path; not a credential"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "docs/zh-CN/l3-host.md",
-      "reason": "Documentation example shows the JSON config key tokenStoreDirectory with a directory path; not a credential"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "src/TsubasaSharp.Cli/CliL3.cs",
-      "reason": "Diagnostic code constant name contains Token; the assigned value is an error code, not a credential"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Config.Tests/L3ConfigTests.cs",
-      "reason": "Strict config fixtures use tokenStoreDirectory with synthetic directory paths; no credential values"
-    },
-    {
       "rule": "ip.cgnat",
       "path": "tests/TsubasaSharp.Config.Tests/L3ConfigTests.cs",
       "reason": "Synthetic shared-address-space L3 config fixtures for strict validation/round-trip tests; not deployed endpoints"

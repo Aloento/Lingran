@@ -37,8 +37,8 @@ public sealed class L3TunHost : IAsyncDisposable
     private int _sessionStarted;
     private int _platformApplied;
     private int _explicitStop;
-    private int _stopping;
     private int _disposed;
+    private Task? _stopTask;
     private L3TunHostState _state = L3TunHostState.Running;
     private string? _lastErrorCode;
     private string? _lastError;
@@ -272,15 +272,43 @@ public sealed class L3TunHost : IAsyncDisposable
     /// </summary>
     public async ValueTask StopAsync(CancellationToken cancellationToken = default)
     {
-        if (Volatile.Read(ref _disposed) != 0) return;
-        if (Interlocked.Exchange(ref _stopping, 1) != 0)
+        Task stopTask;
+        lock (_gate)
         {
             if (Volatile.Read(ref _disposed) != 0) return;
-            await Completion.ConfigureAwait(false);
-            return;
+            if (_stopTask is not null && !_stopTask.IsCompleted)
+            {
+                // Every concurrent caller waits for the complete stop (close, rollback and dispose), never only
+                // for the session Closed task, which can complete before routes/addresses have been removed.
+                stopTask = _stopTask;
+            }
+            else
+            {
+                Volatile.Write(ref _explicitStop, 1);
+                _state = L3TunHostState.Stopping;
+                stopTask = StopCoreAsync(cancellationToken);
+                _stopTask = stopTask;
+            }
         }
-        Volatile.Write(ref _explicitStop, 1);
-        lock (_gate) _state = L3TunHostState.Stopping;
+        try
+        {
+            await stopTask.ConfigureAwait(false);
+        }
+        catch
+        {
+            // A failed/cancelled stop may have happened before rollback (for example CloseAsync cancellation).
+            // Clear the in-flight task so the next StopAsync performs the whole close/rollback/dispose again.
+            lock (_gate)
+            {
+                if (ReferenceEquals(_stopTask, stopTask)) _stopTask = null;
+            }
+            throw;
+        }
+    }
+
+    private async Task StopCoreAsync(CancellationToken cancellationToken)
+    {
+        bool rollbackFailed = false;
         try
         {
             if (Volatile.Read(ref _sessionStarted) != 0)
@@ -302,24 +330,35 @@ public sealed class L3TunHost : IAsyncDisposable
             }
             if (!rolledBack)
             {
+                rollbackFailed = true;
                 lock (_gate)
                 {
                     _state = L3TunHostState.Faulted;
                     _lastErrorCode = "l3.rollback_failed";
                     _lastError = "Rolling back the client TUN routes/addresses failed; the TUN and durable journal are retained for recovery.";
                 }
-                Volatile.Write(ref _stopping, 0);
                 throw new L3TunHostException("l3.rollback_failed",
                     "Rolling back the client TUN routes/addresses failed; resources remain open and the durable journal was retained.", rollbackException);
             }
             await _platform.DisposeAsync().ConfigureAwait(false);
             await _tun.DisposeAsync().ConfigureAwait(false);
-            lock (_gate) _state = L3TunHostState.Stopped;
-            Volatile.Write(ref _disposed, 1);
+            lock (_gate)
+            {
+                _state = L3TunHostState.Stopped;
+                Volatile.Write(ref _disposed, 1);
+            }
         }
-        catch
+        catch (Exception exception)
         {
-            if (Volatile.Read(ref _platformApplied) == 0) Volatile.Write(ref _stopping, 0);
+            if (!rollbackFailed)
+            {
+                lock (_gate)
+                {
+                    _state = L3TunHostState.Faulted;
+                    _lastErrorCode = exception is OperationCanceledException ? "l3.stop_cancelled" : "l3.stop_failed";
+                    _lastError = "Stopping the QUIC-L3/1 host failed before rollback completed; the TUN and owned routes remain installed and stop can be retried (" + exception.GetType().Name + ").";
+                }
+            }
             throw;
         }
     }

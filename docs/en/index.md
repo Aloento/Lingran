@@ -3,7 +3,7 @@
 **English** | [简体中文](../zh-CN/index.md) · [README](../../README.md)
 
 > [!NOTE]
-> This handbook describes the current source tree. There is no tagged v1.0.0 release, installer, or service yet, and the project is not production-qualified. QUIC-STREAM/1 remains the default carrier in the CLI and ServerHost; QUIC-L3/1 is an explicit opt-in host path with Linux/macOS 14+ kernel server gateways (the merged macOS gateway snapshot is pre-fix and under review) and a Linux client route backend (Windows/macOS client route backends are not wired yet). For the precise delivery boundary, read [Status and limits](status.md).
+> This handbook describes the current source tree. There is no tagged v1.0.0 release, installer, or service yet, and the project is not production-qualified. QUIC-STREAM/1 remains the default carrier in the CLI and ServerHost; QUIC-L3/1 is an explicit opt-in host path with Linux/macOS 14+ kernel server gateways (the macOS gateway is an explicit partial IPv4-only slice with review fixes merged, not accepted M2-M) and a Linux client route backend (Windows/macOS client route backends are not wired yet). For the precise delivery boundary, read [Status and limits](status.md).
 
 ## What Tsubasa-Sharp is
 

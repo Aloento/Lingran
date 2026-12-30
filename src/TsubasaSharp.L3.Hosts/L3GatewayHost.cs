@@ -39,6 +39,9 @@ public sealed class L3GatewayHost : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(serverOptions);
         try
         {
+            // Validate the selected backend itself, not only the options it was expected to be built from: an
+            // embedding factory must not be able to compose a kernel allowlist/lease pool different from the server.
+            ValidateMatchingConfiguration(backend, serverOptions);
             await backend.StartAsync(cancellationToken).ConfigureAwait(false);
             try
             {
@@ -78,6 +81,15 @@ public sealed class L3GatewayHost : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(gatewayOptions);
         gatewayOptions.Validate();
         ValidateMatchingLeaseAndPolicy(gatewayOptions.LeaseOptions, gatewayOptions.Policy, serverOptions);
+    }
+
+    /// <summary>Validates a selected backend before it is started or disposed by this host.</summary>
+    public static void ValidateMatchingConfiguration(IL3GatewayBackend backend, L3QuicServerOptions serverOptions)
+    {
+        ArgumentNullException.ThrowIfNull(backend);
+        ArgumentNullException.ThrowIfNull(backend.LeaseOptions);
+        ArgumentNullException.ThrowIfNull(backend.Policy);
+        ValidateMatchingLeaseAndPolicy(backend.LeaseOptions, backend.Policy, serverOptions);
     }
 
     private static void ValidateMatchingLeaseAndPolicy(
