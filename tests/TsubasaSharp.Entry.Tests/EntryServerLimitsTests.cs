@@ -64,8 +64,10 @@ public sealed class EntryServerLimitsTests
             HandshakeTimeout = TimeSpan.FromMilliseconds(200),
         };
         await using var harness = await EntryTestHarness.StartAsync(options, new TestDispatcher());
-        using var client = await TestIo.ConnectAsync(harness.Server);
+        // The server starts its handshake timer as soon as it accepts the socket. Measure from
+        // before the connection attempt so a delayed test continuation cannot hide that wait.
         Stopwatch watch = Stopwatch.StartNew();
+        using var client = await TestIo.ConnectAsync(harness.Server);
         Assert.True(await TestIo.WaitForCloseAsync(client.GetStream()));
         watch.Stop();
         Assert.True(watch.Elapsed >= TimeSpan.FromMilliseconds(100),
