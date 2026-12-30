@@ -7,7 +7,7 @@
 - .NET SDK **11.0.101** pinned by `global.json` (target framework `net11.0`). Use the repository-local or installed .NET SDK.
 - Node.js is needed only for repository helper scripts if you run the JavaScript tooling.
 - Python 3.12+ for `scripts/ci/stage-msquic.py` and the repository checks.
-- For native-gated QUIC-STREAM/1 tests: a staged MsQuic **2.6.5 OpenSSL** runtime. The helper supports `win-x64`, `win-arm64`, `linux-x64` and `linux-arm64` from pinned official sources; native binaries are not committed. Linux packages require `libssl3t64` and `libnuma1`. No pinned macOS dylib is available yet; see [MsQuic provenance](../../native/msquic/PROVENANCE.md).
+- For native-gated QUIC-STREAM/1 tests: a staged MsQuic **2.6.5 OpenSSL** runtime. The helper supports `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-arm64` and `osx-x64` from pinned sources; native binaries are not committed. Linux packages require `libssl3t64` and `libnuma1`. macOS dylibs are self-built from pinned MsQuic v2.6.5 and OpenSSL sources by `.github/workflows/build-msquic-darwin.yml` and pinned as release assets; see [MsQuic provenance](../../native/msquic/PROVENANCE.md).
 
 ## Build and test
 
@@ -38,9 +38,19 @@ dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/na
 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
 ```
 
+On macOS, stage the pinned dylib for the host architecture (`osx-arm64` or `osx-x64`) and pass `libmsquic.2.dylib`:
+
+```bash
+python3 scripts/ci/stage-msquic.py --rid osx-arm64 --out-dir tmp/native-staged
+export TSUBASHARP_MSQUIC_INTEGRATION=1
+dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.2.dylib
+dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.2.dylib
+dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.2.dylib
+```
+
 `-p:MsQuicNativeDll` makes only the four native-test projects self-contained for the current host RID (or an explicitly supplied RID) and copies the library beside the test assembly; relative paths resolve from the repository root. Without it the build remains managed-only and native tests stay skipped. The helper verifies every archive and member against `native/msquic/manifest.json` and fails on a missing or mismatched artifact.
 
-Native-gated cases are loopback tests; locally recorded evidence is Windows x64. CI stages pinned runtimes and runs the native-gated suite on Windows x64 and Ubuntu 24.04 x64, runs a managed-only build/test on macOS (no pinned dylib), and cross-builds (without executing) the `win-arm64` and `linux-arm64` CLI/ServerHost outputs with the staged libraries. They do not exercise remote nodes, lossy networks, Android, iOS or OpenWrt.
+Native-gated cases are loopback tests; locally recorded evidence is Windows x64. CI stages pinned runtimes and runs native tests on Windows x64 and Ubuntu 24.04 x64; the `macos-native` job runs the native-gated QUIC groups on macOS arm64 and x64 (`macos-15` and `macos-15-intel`) against the pinned dylibs. The separate `build-test` macOS leg stays managed-only while its managed-test fixes are tracked separately, and that leg's known ServerHost TLS startup failure is excluded from the CLI group in `macos-native`. CI cross-builds (without executing) the `win-arm64` and `linux-arm64` CLI/ServerHost outputs with the staged libraries. These tests do not exercise remote nodes, lossy networks, Android or iOS.
 
 The composed server's local active-probe baseline (frozen v0 observations plus JSON report) is
 repeatable with the native-gated acceptance test; see

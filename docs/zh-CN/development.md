@@ -7,7 +7,7 @@
 - 由 `global.json` 固定的 .NET SDK **11.0.101**（目标框架 `net11.0`）。使用仓库本地或已安装的 .NET SDK。
 - 仅运行 JavaScript 工具脚本时需要 Node.js。
 - `scripts/ci/stage-msquic.py` 与仓库检查需要 Python 3.12+。
-- 原生门控 QUIC-STREAM/1 测试：需要已暂存的 MsQuic **2.6.5 OpenSSL** 运行时。暂存脚本从固定官方来源支持 `win-x64`、`win-arm64`、`linux-x64` 与 `linux-arm64`；原生二进制未入库。Linux 包依赖 `libssl3t64` 与 `libnuma1`。目前尚无固定的 macOS dylib，见 [MsQuic 来源记录](../../native/msquic/PROVENANCE.md)。
+- 原生门控 QUIC-STREAM/1 测试：需要已暂存的 MsQuic **2.6.5 OpenSSL** 运行时。暂存脚本从固定来源支持 `win-x64`、`win-arm64`、`linux-x64`、`linux-arm64`、`osx-arm64` 与 `osx-x64`；原生二进制未入库。Linux 包依赖 `libssl3t64` 与 `libnuma1`。macOS dylib 由 `.github/workflows/build-msquic-darwin.yml` 从固定的 MsQuic v2.6.5 与 OpenSSL 源码自建，并作为固定哈希的发布资产提供；见 [MsQuic 来源记录](../../native/msquic/PROVENANCE.md)。
 
 ## 构建与测试
 
@@ -38,9 +38,19 @@ dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/na
 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
 ```
 
+在 macOS 上按主机架构（`osx-arm64` 或 `osx-x64`）暂存固定 dylib，并传入 `libmsquic.2.dylib`：
+
+```bash
+python3 scripts/ci/stage-msquic.py --rid osx-arm64 --out-dir tmp/native-staged
+export TSUBASHARP_MSQUIC_INTEGRATION=1
+dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.2.dylib
+dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.2.dylib
+dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.2.dylib
+```
+
 `-p:MsQuicNativeDll` 只让四个原生测试项目按当前主机 RID（或显式指定的 RID）自包含构建，并把该库复制到测试程序集旁；相对路径从仓库根目录解析。不提供该属性时仍为纯托管构建，原生测试保持跳过。暂存脚本按 `native/msquic/manifest.json` 校验每个归档与成员，缺失或不匹配即失败。
 
-原生门控用例是回环测试；本机已记录证据为 Windows x64。CI 会暂存固定运行时并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控套件，在 macOS 上仅做纯托管构建/测试（没有固定 dylib），并对 `win-arm64`、`linux-arm64` 的 CLI/ServerHost 输出做交叉构建（不执行），附带已暂存库。它们不覆盖远程节点、丢包网络、Android、iOS 或 OpenWrt。
+原生门控用例是回环测试；本机已记录证据为 Windows x64。CI 会暂存固定运行时，并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生测试；`macos-native` 作业在 macOS arm64 与 x64（`macos-15`、`macos-15-intel`）上用固定 dylib 执行原生门控 QUIC 组。单独的 `build-test` macOS 运行器仍为纯托管构建/测试（其托管测试修复另行跟踪），且 `macos-native` 的 CLI 组排除了该运行器已知的 ServerHost TLS 启动失败用例。CI 还对 `win-arm64`、`linux-arm64` 的 CLI/ServerHost 输出做交叉构建（不执行），附带已暂存库。这些测试不覆盖远程节点、丢包网络、Android 或 iOS。
 
 组合服务端的本地主动探测基线（冻结的 v0 观测与 JSON 报告）可通过原生门控验收测试重复执行；
 设计见 [ADR-0001](../adr/ADR-0001-anti-detect-hardening.md)（英文）：

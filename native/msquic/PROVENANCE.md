@@ -49,7 +49,7 @@ Windows x64 packaging provenance is recorded separately in `PROVENANCE.txt`.
 ## Staging commands
 
 ```bash
-# On Windows (or use --rid win-x64 / win-arm64 / linux-x64 / linux-arm64 explicitly)
+# On Windows (or use --rid win-x64 / win-arm64 / linux-x64 / linux-arm64 / osx-arm64 / osx-x64 explicitly)
 python scripts/ci/stage-msquic.py --rid win-x64 --out-dir tmp/native-staged
 python scripts/ci/stage-msquic.py --check-manifest
 
