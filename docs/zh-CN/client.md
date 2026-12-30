@@ -246,7 +246,7 @@ tsubasa system-proxy-recover  --system-proxy-consent <mode> --system-proxy-app-d
 - 局域网共享：`lanShare.enabled` 会被拒绝。
 - CLI 上的 Fake-IP：schema 有该字段，但会被拒绝。
 - 系统级默认 VPN 或透明代理：默认只运行回环代理；TUN 与系统代理模式均为显式启用。
-- 中继跳、L3/网关转发、移动应用或 macOS 原生应用：见[状态与限制](status.md)。
+- 中继跳、L3 转发与移动应用：见[状态与限制](status.md)。L3 转发是独立的计划协议，本版本尚未接入。
 
 ---
 

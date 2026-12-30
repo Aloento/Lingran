@@ -111,7 +111,6 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
             {
                 PolicyContext = new PolicyEvaluationContext { Sticky = new ExitStickyState() },
                 DomainResolver = dnsRuntime?.Resolver,
-                RuntimeOptions = options.RuntimeOptions ?? new ClientRuntimeOptions(),
             };
 
             try

@@ -90,17 +90,6 @@ internal static class ClientHostTestData
         return result.GetPlanOrThrow();
     }
 
-    public static ClientRuntimeOptions CreateRuntimeOptions() => new()
-    {
-        TickIntervalMs = 10,
-        NoProgressTimeoutMs = 60_000,
-        ConnectTimeoutMs = 5_000,
-        InitialBackoffMs = 100,
-        MaxBackoffMs = 400,
-        MaxConnectRounds = 3,
-        StableConnectionMs = 600_000,
-    };
-
     public static PolicyEvaluationContext HealthyContext() => new()
     {
         Health = new ExitHealthSnapshot([
@@ -115,7 +104,6 @@ internal static class ClientHostTestData
         IClientHostDomainResolver? domainResolver = null) => new()
     {
         PolicyContext = context ?? HealthyContext(),
-        RuntimeOptions = CreateRuntimeOptions(),
         FlowEstablishTimeout = flowEstablishTimeout ?? TimeSpan.FromSeconds(5),
         RelayPollInterval = TimeSpan.FromMilliseconds(5),
         RelayBufferSize = 4096,

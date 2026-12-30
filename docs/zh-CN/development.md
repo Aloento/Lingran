@@ -9,7 +9,7 @@
 - 由 `global.json` 固定的 **.NET SDK 11.0.101**（目标框架 `net11.0`）。
 - **Python 3.12+**，用于 `scripts/ci/stage-msquic.py`、文档检查与打包辅助脚本。
 - **PowerShell 7**（`pwsh`），用于 Windows x64 打包脚本。
-- 原生门控的 QUIC-STREAM/1 测试需要暂存的 **MsQuic 2.6.5 OpenSSL** 运行时。`scripts/ci/stage-msquic.py` 支持从固定官方来源获取 `win-x64`、`win-arm64`、`linux-x64` 和 `linux-arm64`；二进制文件不随仓库提交。Linux 需要 `libssl3t64` 与 `libnuma1`。目前没有固定的 macOS dylib；见 [MsQuic 来源说明](../../native/msquic/PROVENANCE.md)。
+- 原生门控的 QUIC-STREAM/1 测试需要暂存的 **MsQuic 2.6.5 OpenSSL** 运行时。`scripts/ci/stage-msquic.py` 支持从固定来源获取 `win-x64`、`win-arm64`、`linux-x64`、`linux-arm64`、`osx-arm64` 与 `osx-x64`；二进制文件不随仓库提交。Linux 需要 `libssl3t64` 与 `libnuma1`。macOS dylib 由 `.github/workflows/build-msquic-darwin.yml` 从固定的 MsQuic v2.6.5 与 OpenSSL 源码自构建，并作为部署目标为 macOS 13 的发布资产固定下来；见 [MsQuic 来源说明](../../native/msquic/PROVENANCE.md)。
 
 ## 构建与测试
 
@@ -40,9 +40,23 @@ dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/na
 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
 ```
 
+在 macOS 上，为宿主架构暂存固定 dylib（`osx-arm64` 或 `osx-x64`；Apple Silicon 用 `osx-arm64`，Intel 用 `osx-x64`），并传入 `libmsquic.dylib`：
+
+```bash
+python3 scripts/ci/stage-msquic.py --rid osx-arm64 --out-dir tmp/native-staged
+export TSUBASHARP_MSQUIC_INTEGRATION=1
+dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+```
+
+暂存会生成 `libmsquic.dylib`，以及版本别名 `libmsquic.2.dylib` 与 `libmsquic.2.6.5.dylib`。`libmsquic.dylib` 是 `System.Net.Quic` 在 macOS 上加载的名称；`Http3NativeRuntime` 也接受这些暂存的版本别名。
+
 `-p:MsQuicNativeDll` 只让原生测试项目针对当前主机 RID（或显式提供的 RID）自包含，并把库复制到测试程序集旁边。相对路径从仓库根目录解析。不提供该参数时，构建为纯托管模式，原生测试被跳过。辅助脚本按 `native/msquic/manifest.json` 校验每个归档和成员，缺失或不匹配即失败。
 
-原生门控用例是回环测试。CI 会暂存固定运行时，并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控套件；macOS 只运行纯托管构建/测试（没有固定 dylib）；ARM64 的 CLI/ServerHost 只交叉构建、不执行。它们不覆盖远程节点、有损网络、移动平台或 OpenWrt，也不是生产资格验证。
+原生门控用例是回环测试。CI 会暂存固定运行时，并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控套件。`macos-native` 任务在 macOS 15 arm64（`osx-arm64`）与 Intel（`osx-x64`）上使用固定 dylib，完整运行 QuicStreams（72 项）、CLI（119 项）以及选中的 ServerHost 原生组（4 项）：每个架构 195 项测试，并断言选中的测试无跳过。H3 `ServerHostHttp3NativeTests` 组与 Cover HTTP/3 原生测试在 Windows/Ubuntu x64 原生任务上运行，不在 `macos-native` 筛选范围内。`build-test` 的 macOS 任务运行纯托管套件，包括单独的 Network.framework TLS 1.3 显式启用步骤。CI 还会使用暂存库交叉构建 `win-arm64` 与 `linux-arm64` 的 CLI/ServerHost 输出，但不执行它们。这些测试不覆盖远程节点、有损网络、移动平台或 OpenWrt，也不是生产资格验证。
+
+合并后的代码树包含 **83 个项目**（44 个源码、39 个测试）。清理后的 Windows x64 Release 原生门控运行（暂存 MsQuic 2.6.5 OpenSSL）记录 39 个程序集共 **3,656 个测试：3,644 通过、12 跳过、0 失败**（QuicStreams 72/72、CLI 119/119、Config 310/310、ServerHost 133 通过/1 跳过、Tun.Host 17/17）；未门控运行记录 3,564 通过、92 跳过、0 失败，共 3,656 项。日期快照与 CI 证据见[状态与限制](status.md)。
 
 组合服务端的本地主动探测基线可通过 [ADR-0001](../adr/ADR-0001-anti-detect-hardening.md) 所述的原生门控验收测试复现：
 
@@ -55,14 +69,13 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNative
 ```powershell
 python scripts/ci/check-v1-tree.py
 python scripts/ci/check-docs.py
-python scripts/ci/check-privacy.py
 python scripts/ci/stage-msquic.py --check-manifest
 python scripts/v1/privacy-scan.py --tracked
 ```
 
 - `check-v1-tree.py` 校验 `TsubasaSharp.slnx` 与 `TsubasaSharp.Core.slnf` 恰好列出所有受跟踪的 `*.csproj`，且不含退役项目引用或目录。
 - `check-docs.py` 校验中英文页面集合一致、相对链接可解析，并让两个 README 参与链接检查。
-- `check-privacy.py` 与 `privacy-scan.py --tracked` 扫描禁止的私有/密钥内容，必须报告无发现。
+- `privacy-scan.py --tracked` 扫描受跟踪文件中的禁止私有/密钥内容，必须报告无发现。
 - `stage-msquic.py --check-manifest` 在不访问网络的情况下校验固定 MsQuic 产物清单，并打印支持/未提供的 RID。
 
 ## 文档工作流
@@ -89,7 +102,7 @@ pwsh -NoProfile -File packaging/windows-x64/smoke.ps1 `
 | `src/` | 库、CLI、服务端、桌面预览与工具 |
 | `tests/` | 单元、回环与端到端测试项目 |
 | `docs/en/`、`docs/zh-CN/` | 成对的英文与中文文档 |
-| `scripts/ci/` | 仓库检查、清单校验与固定原生运行时暂存 |
+| `scripts/ci/` | 仓库检查、清单校验、固定原生运行时暂存与 macOS dylib 构建脚本 |
 | `scripts/v1/` | 隐私扫描与验收探测脚本 |
 | `packaging/windows-x64/` | Windows x64 参考包构建器与 smoke 测试 |
 | `native/` | 原生二进制来源、许可证文本与固定清单（不提交 MsQuic 二进制文件） |
@@ -99,7 +112,7 @@ pwsh -NoProfile -File packaging/windows-x64/smoke.ps1 `
 
 - 在自己的 worktree 和功能分支上工作；不要编辑其他 worktree。
 - 新增或删除项目时保持解决方案与筛选器同步；项目删除时一并删除其 README。
-- 声明必须有证据：区分为已实现的库切片、已接入路径、显式启用、未接入组件与不支持的功能。不要声称已发布 v1.0.0、存在 L3/网关或 Relay 运行时、移动应用或 macOS 原生载体。
+- 声明必须有证据：区分为已实现的库切片、已接入路径、显式启用、未接入组件与不支持的功能。不要声称已发布 v1.0.0、存在 L3/网关或 Relay 运行时（L3 转发是独立的计划协议且尚未接入；旧未接入项目已移除）、移动应用或生产资格验证。
 - 用户可见改动需同时更新英文和中文文档；示例配置只有在按当前 schema 验证后才能加入。
 - 提交前运行树/文档/隐私/清单检查以及完整的 Release 构建与测试套件。改动涉及传输或平台代码时，使用固定运行时运行原生门控测试。
 - v1 不要求兼容旧载体；不要重新引入 TS1/HTTP 通道宿主、回退 ALPN 或静默降级。

@@ -40,7 +40,7 @@ TsubasaSharp.ServerHost token list --store tokens
 
 ## 传输与运行时
 
-**`cli.quic_stream_runtime_unavailable`** —— 未加载固定版本的 MsQuic 2.6.5 OpenSSL 运行时。Windows 上使用参考包，或自包含发布并把 `msquic.dll` 复制到可执行文件旁边。框架依赖构建可能先从 .NET 共享运行时加载较旧的 `msquic.dll`。Linux 上安装 `libssl3t64` 与 `libnuma1`，并把暂存的 `libmsquic.so.2` 放到可执行文件旁边。macOS 尚无固定 dylib，只做纯托管构建/测试。见[安装](install.md)。
+**`cli.quic_stream_runtime_unavailable`** —— 未加载固定版本的 MsQuic 2.6.5 OpenSSL 运行时。Windows 上使用参考包，或自包含发布并把 `msquic.dll` 复制到可执行文件旁边。框架依赖构建可能先从 .NET 共享运行时加载较旧的 `msquic.dll`。Linux 上安装 `libssl3t64` 与 `libnuma1`，并把暂存的 `libmsquic.so.2` 放到可执行文件旁边。macOS 上暂存匹配的 `osx-arm64` 或 `osx-x64` 固定 dylib，并把 `libmsquic.dylib`（以及版本别名）放到可执行文件旁边。见[安装](install.md)。
 
 **客户端无法连接或握手失败** —— 按顺序检查：两端使用相同的 `quicStream.profile`；LegacyV0 节点 endpoint 使用服务端 `quicStream` UDP 端口（例如 8443），而不是 TCP cover 端口；`http3Exit` endpoint 使用共享的公共 cover 主机与端口；防火墙开放相应 TCP/UDP 端口；客户端 `--trust-root` 匹配服务端证书签发者；endpoint 主机或 `serverName` 匹配证书 SAN。对于 `http3Exit`，客户端必须先通过未认证的 cover GET 探测；其 TLS 与 HTTP/3 路径不会回退到 TCP 或 HTTP/2。
 

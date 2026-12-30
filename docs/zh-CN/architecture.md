@@ -31,6 +31,8 @@ Windows TUN 显式启用：Wintun IPv4 TCP 数据包 → TunPipeline → TCP 终
 | **桌面** | `Desktop`、`Desktop.Runtime`、`Desktop.Core` | 共享进程内运行时的 Avalonia 开发者预览。仅 LegacyV0/TCP；DATAGRAM 关闭；未打包。 |
 | **配置** | `Config` | 严格版本化 JSON 契约、密钥引用、校验与脱敏序列化。解析不读取密钥，也不绑定套接字。 |
 
+L3 转发是独立的计划协议，不属于本架构；旧未接入的 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已被移除。
+
 ## 组合规则
 
 - **一个载体，两种配置：** `legacyV0`（默认）在独立 UDP 监听器/端口上运行 QUIC-STREAM/1；`http3Exit` 使用匹配的公共 cover 监听器/端口，在 TCP 上提供 HTTP/1.1+HTTP/2、在 UDP 上提供 HTTP/3。客户端与服务端必须一致；不存在原地协商或回退。

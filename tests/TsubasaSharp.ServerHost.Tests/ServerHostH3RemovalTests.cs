@@ -6,7 +6,7 @@ namespace TsubasaSharp.ServerHost.Tests;
 public sealed class ServerHostH3RemovalTests
 {
     [Fact]
-    public async Task LoadAsync_legacy_h3_section_fails_closed_as_unknown_field()
+    public async Task LoadAsync_removed_h3_section_fails_closed_as_unknown_field()
     {
         using var directory = new TestDirectory();
         JsonObject document = HostConfigJson.SelfSigned();

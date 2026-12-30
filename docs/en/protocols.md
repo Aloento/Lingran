@@ -97,7 +97,7 @@ Client shape:
 "quicStream": { "profile": "http3Exit" }
 ```
 
-Limits: TCP exit only; `udpExit` and `enableDatagrams` are rejected; `--tls12-compatibility` is rejected; no WebTransport, 0-RTT, or HTTP/3 datagrams. Kestrel transport defaults are used and the thin LegacyV0 tuning does not override HTTP/3 transport settings. Production hardening and anti-detection qualification are not claimed.
+Limits: TCP exit only; `udpExit` and `enableDatagrams` are rejected; `--tls12-compatibility` is rejected; no WebTransport, 0-RTT, or HTTP/3 datagrams. Kestrel transport defaults are used and the thin LegacyV0 tuning does not override HTTP/3 transport settings. Production hardening and anti-detection qualification are not claimed. Native H3 ServerHost and Cover test groups run in CI on Windows and Ubuntu x64 only; the macOS-native job runs the QUIC-STREAM/1 groups listed in [Development](development.md).
 
 ## Windows TUN
 
@@ -106,6 +106,10 @@ Windows TUN is an explicit foreground mode of `run`, not a default client featur
 ## Desktop preview
 
 `TsubasaSharp.Desktop` is an unpackaged Avalonia developer preview that shares `Desktop.Runtime`. It uses `legacyV0` with TCP exits only, with DATAGRAM disabled. It does not provide HTTP/3 cover, TUN, system-proxy control, Fake-IP, LAN sharing, or persistence. Start it from source with `dotnet run --project src/TsubasaSharp.Desktop`.
+
+## Not included
+
+L3 forwarding is a separate planned protocol and is not wired into this release. There is no Gateway, KernelGateway, Firewall, or Relay runtime; those unwired projects and tests were removed.
 
 ## Platform helpers (explicit opt-in)
 

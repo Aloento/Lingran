@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/modules.md) · [Documentation index](index.md)
 
-This page maps the main projects by role. Project-level READMEs are the engineering notes; the curated user guides explain how to run the system. A project existing in `src/` does not mean a host wires it — check [Status and limits](status.md). Other supporting projects under `src/` without a dedicated README contain helpers, models, or research tools.
+This page maps the main projects by role. Project-level READMEs are the engineering notes; the curated user guides explain how to run the system. A project existing in `src/` does not mean a host wires it — check [Status and limits](status.md). Other supporting projects under `src/` without a dedicated README contain helpers, models, or research tools. The legacy TS1/HTTP-lane stack and the unwired Firewall, Gateway, KernelGateway, and Relay projects and tests were removed in v1.
 
 ## Hosts and user-facing projects
 
@@ -54,7 +54,6 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 | **TsubasaSharp.Acme** | ACME library composed by ServerHost's opt-in host-owned lifecycle; no dedicated ACME CLI management | [README](../../src/TsubasaSharp.Acme/README.md) |
 | **TsubasaSharp.Nodes** | Node manifests, local snapshots, share URIs; library only | [README](../../src/TsubasaSharp.Nodes/README.md) |
 | **TsubasaSharp.Policy.Entry** | Entry-facing policy gate; not wired into ClientHost | [README](../../src/TsubasaSharp.Policy.Entry/README.md) |
-| **TsubasaSharp.Relay** | Retained models/helpers; no forwarding runtime is delivered | [README](../../src/TsubasaSharp.Relay/README.md) |
 
 ## Solutions and verification
 
@@ -63,8 +62,9 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 | `TsubasaSharp.slnx` | Full solution of source and test projects |
 | `TsubasaSharp.Core.slnf` | Core source/test filter kept in sync with the tree check |
 | `packaging/windows-x64/` | Self-contained Windows x64 reference bundle builder and smoke test; [README](../../packaging/windows-x64/README.md) |
-| `scripts/ci/` | Tree, documentation, privacy, and MsQuic manifest/staging checks |
-| `tests/` | Unit, loopback, and end-to-end suites; native-gated cases required the pinned MsQuic runtime |
+| `scripts/ci/` | Tree and documentation checks, MsQuic manifest/staging, and the macOS dylib build script |
+| `scripts/v1/` | Privacy scan and acceptance probe scripts |
+| `tests/` | Unit, loopback, and end-to-end suites; native-gated cases require the pinned MsQuic runtime |
 
 ## Related pages
 

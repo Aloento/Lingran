@@ -2,14 +2,14 @@
 
 [English](../en/quick-start.md) | **简体中文** · [文档索引](index.md)
 
-本演练在 Windows x64 上使用默认的 **LegacyV0 TCP** 配置运行一个出口服务器和一个客户端。服务端在 TCP 443 上提供 cover 页面，在 UDP 8443 上接受 QUIC-STREAM/1。客户端在回环地址 `127.0.0.1:7890` 上提供 HTTP/SOCKS5 代理；在本示例中只能经服务端连接 `1.1.1.1:443`。
+本演练在 Windows x64 上使用默认的 **LegacyV0 TCP** 配置运行一个出口服务器和一个客户端。服务端在 TCP 443 上提供 cover 页面，在 UDP 8443 上接受 QUIC-STREAM/1。客户端在回环地址 `127.0.0.1:7890` 上提供 HTTP/SOCKS5 代理；在本示例中只能经服务端连接 `1.1.1.1:443`。同一份 JSON 配置也适用于 Linux 与 macOS，只需改用 POSIX 路径和匹配的固定 MsQuic 运行时。
 
 > [!NOTE]
 > 示例使用占位主机名 `edge.example.com`。请替换为你控制且 DNS 指向该服务器的主机名，或用服务器 IP 作为节点 endpoint 并把 `serverName` 设为证书中的名称。将示例中的 `C:\tsubasa\...` 路径替换为机器上的绝对路径。
 
 ## 开始之前
 
-- 安装 [Windows x64 参考包或自包含二进制文件](install.md)。本演练在类似参考包布局的工作目录 `C:\tsubasa` 中运行：包含 `cli\tsubasa.exe` 与 `server\TsubasaSharp.ServerHost.exe`（各自旁边有对应的原生 DLL），并在根目录加入 `pki\` 和 JSON 文件。如果从源码发布，请把 `out\cli` 与 `out\server` 复制到该目录。在 Linux 上使用 Unix 二进制文件名和 POSIX 绝对路径。
+- 安装 [Windows x64 参考包或自包含二进制文件](install.md)。本演练在类似参考包布局的工作目录 `C:\tsubasa` 中运行：包含 `cli\tsubasa.exe` 与 `server\TsubasaSharp.ServerHost.exe`（各自旁边有对应的原生 DLL），并在根目录加入 `pki\` 和 JSON 文件。如果从源码发布，请把 `out\cli` 与 `out\server` 复制到该目录。在 Linux 或 macOS 上使用 Unix 二进制文件名、POSIX 绝对路径及匹配的暂存运行时（`libmsquic.so.2` 或 `libmsquic.dylib`）。
 - 在 `C:\tsubasa\pki\` 中准备好以下 TLS 文件（创建该目录并限制为你的账户可访问）：
   - `ca.pem` —— 客户端要信任的 CA 证书（或证书包）。
   - `server.pem` —— 为 `edge.example.com` 签发的叶子证书，包含 `subjectAltName=DNS:edge.example.com` 与 `extendedKeyUsage=serverAuth`。

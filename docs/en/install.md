@@ -3,7 +3,7 @@
 **English** | [简体中文](../zh-CN/install.md) · [Documentation index](index.md)
 
 > [!IMPORTANT]
-> There is no tagged v1.0.0 release, installer, MSI, package, or service. At present you run Tsubasa-Sharp from a **Windows x64 reference bundle** or build it from source. The only setup verified for this documentation on Windows x64 was a self-contained publish with the pinned MsQuic DLL.
+> There is no tagged v1.0.0 release, installer, MSI, package, or service. At present you run Tsubasa-Sharp from a **Windows x64 reference bundle**, or build and publish it from source on Windows, Linux, or macOS. The handbook's hands-on Windows x64 setup was verified with a self-contained publish and the pinned MsQuic DLL; macOS native evidence comes from CI.
 
 ## What you need
 
@@ -12,7 +12,7 @@
 | **.NET SDK 11.0.101** | Pinned by `global.json`; projects target `net11.0`. Needed to build or publish from source. |
 | **Python 3.12+** | Used by `scripts/ci/stage-msquic.py`, the documentation check, and packaging helpers. |
 | **PowerShell 7** (`pwsh`) | Needed for the Windows x64 packaging script. |
-| **MsQuic 2.6.5 OpenSSL runtime** | App-local `msquic.dll` on Windows or `libmsquic.so.2` on Linux. Not committed; stage the pinned artifact with `scripts/ci/stage-msquic.py` or supply the official package. Linux also needs `libssl3t64` and `libnuma1`. |
+| **MsQuic 2.6.5 OpenSSL runtime** | App-local `msquic.dll` on Windows, `libmsquic.so.2` on Linux, or `libmsquic.dylib` on macOS. Not committed; stage the pinned artifact with `scripts/ci/stage-msquic.py` or supply the official Windows/Linux package. Linux also needs `libssl3t64` and `libnuma1`. The pinned macOS dylibs are self-built release assets with a macOS 13 deployment target. |
 | **TLS material** | Server certificate and private key, plus a PEM trust-root bundle for clients. See [Server configuration](server.md#certificates). |
 | **Wintun 0.14.1** (optional) | Only for the explicit Windows TUN mode; `wintun.dll` for the process architecture. |
 
@@ -20,9 +20,9 @@
 
 | Platform | Current support |
 | :--- | :--- |
-| **Windows x64** | Runnable client and server; reference bundle and native-gated loopback tests exist. Verification recorded for this handbook is local Windows x64 only. |
-| **Linux x64** | Source build and staged pinned runtime are supported by CI and tests. Linux operational qualification is not claimed. |
-| **macOS** | Managed build/test only. There is no pinned native MsQuic dylib yet, so this is **not** a runnable native client or server target today. |
+| **Windows x64** | Runnable client and server; reference bundle and native-gated loopback tests exist. The handbook's hands-on verification was local Windows x64 only. |
+| **Linux x64** | Source build, publish, and staged pinned runtime are exercised by CI native-gated tests on Ubuntu 24.04 x64. Linux operational qualification is not claimed. |
+| **macOS (arm64 / x64)** | Source build and publish with the matching pinned, self-built MsQuic 2.6.5 dylib (`osx-arm64` or `osx-x64`; macOS 13 deployment target). CI runs native-gated QUIC-STREAM/1 tests on macOS 15 arm64 and Intel: QuicStreams 72, CLI 119, and the selected ServerHost native group 4, totaling 195 tests per architecture with no skips in those groups. H3 ServerHost/Cover native groups run only on Windows/Ubuntu. No macOS app bundle or installer is provided. |
 | **Windows ARM64 / Linux ARM64** | Cross-build only; not executed as part of the native gate. |
 | **Android, iOS, OpenWrt** | No mobile apps, native packages, or router ports are delivered. |
 
@@ -59,7 +59,7 @@ dotnet build src/TsubasaSharp.ServerHost/TsubasaSharp.ServerHost.csproj -c Relea
 
 ### 2. Stage the pinned MsQuic runtime
 
-Pick the runtime identifier for the machine that will execute the binaries (`win-x64`, `linux-x64`, `win-arm64`, or `linux-arm64`). The helper verifies pinned hashes and writes into an ignored directory:
+Pick the runtime identifier for the machine that will execute the binaries (`win-x64`, `linux-x64`, `win-arm64`, `linux-arm64`, `osx-arm64`, or `osx-x64`). The helper verifies pinned hashes and writes into an ignored directory:
 
 ```powershell
 python scripts/ci/stage-msquic.py --rid win-x64 --out-dir tmp/native-staged
@@ -69,6 +69,12 @@ python scripts/ci/stage-msquic.py --rid win-x64 --out-dir tmp/native-staged
 ```bash
 python3 scripts/ci/stage-msquic.py --rid linux-x64 --out-dir tmp/native-staged
 # Linux file: tmp/native-staged/libmsquic.so.2
+```
+
+```bash
+python3 scripts/ci/stage-msquic.py --rid osx-arm64 --out-dir tmp/native-staged
+# macOS files: libmsquic.dylib plus libmsquic.2.dylib and libmsquic.2.6.5.dylib aliases
+# Use --rid osx-x64 on Intel Macs.
 ```
 
 Add `--offline` to use a previously cached package, or `--archive` to supply a local archive. The native files are not committed.
@@ -86,7 +92,7 @@ Copy-Item tmp/native-staged/msquic.dll out/server/msquic.dll -Force
 
 The published executables are `out/cli/tsubasa.exe` and `out/server/TsubasaSharp.ServerHost.exe`. On Windows, a framework-dependent `dotnet run` or apphost may load an older `msquic.dll` from the .NET shared runtime before the app-local copy. Prefer a self-contained publish or the reference bundle so the pinned 2.6.5 runtime is used.
 
-On Linux, publish with `-r linux-x64 --self-contained true` and copy `tmp/native-staged/libmsquic.so.2` beside each executable. Install `libssl3t64` and `libnuma1` first. There is no pinned macOS dylib, so do not expect a published macOS binary to carry traffic.
+On Linux, publish with `-r linux-x64 --self-contained true` and copy `tmp/native-staged/libmsquic.so.2` beside each executable. Install `libssl3t64` and `libnuma1` first. On macOS, publish with `-r osx-arm64` or `-r osx-x64` and `--self-contained true`, staging the same RID, then copy the staged `libmsquic*.dylib` files beside each executable. The pinned macOS dylib has a macOS 13 deployment target.
 
 ## TLS assets and permissions
 

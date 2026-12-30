@@ -48,10 +48,10 @@
 
 ## Known limitations and non-goals
 
-- No independent security audit, fuzzing campaign, production hardening review, or side-channel assessment is claimed. Native QUIC tests are environment-gated loopback tests; remote nodes, lossy networks, production throughput, and anti-detection are unqualified.
+- No independent security audit, fuzzing campaign, production hardening review, or side-channel assessment is claimed. Native QUIC tests are environment-gated loopback tests; CI runs them on Windows x64, Ubuntu 24.04 x64, and selected macOS-native groups (195 tests per architecture), while H3 ServerHost/Cover native groups run on Windows/Ubuntu only. Remote nodes, lossy networks, production throughput, and anti-detection are unqualified.
 - There is no tagged v1.0.0 release, installer, or service. Desktop is an unpackaged developer preview limited to LegacyV0 TCP (DATAGRAM disabled; no HTTP/3, TUN, system proxy, Fake-IP, LAN, or persistence).
-- No mobile apps exist. macOS has no pinned native MsQuic dylib and is managed build/test only. ARM64 builds are cross-compiled without native execution. Linux operational qualification is not claimed.
-- The L3/gateway and Relay runtimes are not delivered; only models or helper slices remain where noted in [Status and limits](status.md). LAN sharing is rejected and the CLI rejects Fake-IP.
+- No mobile apps exist. Native macOS arm64/x64 hosts use a pinned, self-built MsQuic 2.6.5 OpenSSL dylib and are exercised by CI; this handbook's local hands-on verification was Windows x64. ARM64 builds are cross-compiled without native execution. Linux operational qualification is not claimed.
+- L3 forwarding is a separate planned protocol and is not wired in this release. Legacy Gateway, KernelGateway, Firewall, and Relay projects and tests were removed, so no gateway or Relay runtime is delivered. LAN sharing is rejected and the CLI rejects Fake-IP.
 - HTTP/3 production hardening and anti-detection are unqualified. The `http3Exit` profile does not support WebTransport, 0-RTT, or HTTP/3 datagrams.
 
 ## Related pages

@@ -48,10 +48,10 @@
 
 ## 已知限制与非目标
 
-- 不声明独立安全审计、模糊测试、生产加固评审或侧信道评估。原生 QUIC 测试是受环境门控的回环测试；远程节点、有损网络、生产吞吐与抗检测都未经资格验证。
+- 不声明独立安全审计、模糊测试、生产加固评审或侧信道评估。原生 QUIC 测试是受环境门控的回环测试；CI 在 Windows x64、Ubuntu 24.04 x64 与选中的 macOS 原生组（每个架构 195 项测试）上运行它们，而 H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。远程节点、有损网络、生产吞吐与抗检测都未经资格验证。
 - 没有带标签的 v1.0.0 发布、安装器或系统服务。桌面是未打包的开发者预览，仅限 LegacyV0 TCP（DATAGRAM 关闭；无 HTTP/3、TUN、系统代理、Fake-IP、局域网共享或持久化）。
-- 没有移动应用。macOS 没有固定的原生 MsQuic dylib，只做纯托管构建/测试。ARM64 构建只交叉编译、不执行原生测试。不声明 Linux 运维资格验证。
-- L3/网关与 Relay 运行时未交付；仅在[状态与限制](status.md)所述处保留模型或辅助切片。局域网共享被拒绝，CLI 拒绝 Fake-IP。
+- 没有移动应用。原生 macOS arm64/x64 宿主使用固定、自构建的 MsQuic 2.6.5 OpenSSL dylib，并由 CI 执行；本手册的本地手工验证为 Windows x64。ARM64 构建只交叉编译、不执行原生测试。不声明 Linux 运维资格验证。
+- L3 转发是独立的计划协议，本版本尚未接入。旧 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除，因此不交付网关或 Relay 运行时。局域网共享被拒绝，CLI 拒绝 Fake-IP。
 - HTTP/3 生产加固与抗检测未经资格验证。`http3Exit` 不支持 WebTransport、0-RTT 或 HTTP/3 数据报。
 
 ## 相关页面

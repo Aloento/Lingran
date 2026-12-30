@@ -97,7 +97,7 @@ cover 与 QUIC 端点共享证书快照。证书轮换对新握手生效；已�
 "quicStream": { "profile": "http3Exit" }
 ```
 
-限制：仅 TCP 出口；拒绝 `udpExit` 与 `enableDatagrams`；拒绝 `--tls12-compatibility`；不支持 WebTransport、0-RTT 或 HTTP/3 数据报。使用 Kestrel 传输默认值，LegacyV0 的薄调优不会覆盖 HTTP/3 传输设置。不声明已完成生产加固或抗检测资格验证。
+限制：仅 TCP 出口；拒绝 `udpExit` 与 `enableDatagrams`；拒绝 `--tls12-compatibility`；不支持 WebTransport、0-RTT 或 HTTP/3 数据报。使用 Kestrel 传输默认值，LegacyV0 的薄调优不会覆盖 HTTP/3 传输设置。不声明已完成生产加固或抗检测资格验证。原生 H3 ServerHost 与 Cover 测试组只在 Windows 与 Ubuntu x64 CI 上运行；macOS 原生任务运行[开发与测试](development.md)列出的 QUIC-STREAM/1 测试组。
 
 ## Windows TUN
 
@@ -106,6 +106,10 @@ Windows TUN 是 `run` 的显式前台模式，不是默认客户端功能。它�
 ## 桌面预览
 
 `TsubasaSharp.Desktop` 是未打包的 Avalonia 开发者预览，共享 `Desktop.Runtime`。它使用 `legacyV0` 且仅支持 TCP 出口，DATAGRAM 保持关闭。它不提供 HTTP/3 cover、TUN、系统代理控制、Fake-IP、局域网共享或持久化。从源码启动：`dotnet run --project src/TsubasaSharp.Desktop`。
+
+## 不包含的内容
+
+L3 转发是独立的计划协议，本版本尚未接入。没有 Gateway、KernelGateway、Firewall 或 Relay 运行时；这些未接入的项目与测试已被移除。
 
 ## 平台辅助功能（显式启用）
 

@@ -9,7 +9,7 @@
 **简体中文** | [English](README.md) · [文档](docs/zh-CN/index.md) · [快速开始](docs/zh-CN/quick-start.md)
 
 > [!IMPORTANT]
-> **源码构建的预发布版本。** 撰写时没有带标签的 v1.0.0 发布、安装器、软件包、系统服务或生产资格验证。QUIC-STREAM/1 是唯一载体。没有 L3 网关或 Relay 运行时，没有移动应用，也没有 macOS 原生 MsQuic dylib。精确边界见[状态与限制](docs/zh-CN/status.md)。
+> **源码构建的预发布版本。** 撰写时没有带标签的 v1.0.0 发布、安装器、软件包、系统服务或生产资格验证。QUIC-STREAM/1 是唯一载体。L3 转发是独立的计划协议，本版本尚未接入；没有 Relay 运行时，也没有移动应用。精确边界见[状态与限制](docs/zh-CN/status.md)。
 
 ## 它是什么
 
@@ -25,6 +25,7 @@ Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 T
 | **UDP DATAGRAM** | 两端显式启用 | 仅 LegacyV0。尽力而为，不保证排序、重传、去重、FEC、分片，也没有可靠回退。桌面中关闭；`http3Exit` 拒绝。Linux 高吞吐使用需要操作者设置 `net.core.rmem_max >= 32 MiB`；产品绝不修改 `net.core.*`。 |
 | **HTTP/3 cover 配置** | 两端显式启用 | `http3Exit` 共享一个公共 cover 监听器/端口：TCP 提供 HTTP/1.1+HTTP/2，UDP 提供 HTTP/3。仅 TCP 出口；无 WebTransport、0-RTT 或 HTTP/3 数据报。不声明生产/抗检测资格。 |
 | **Windows TUN** | 显式启用的前台 CLI 切片 | 仅数值 IPv4 TCP；复用同一策略与选中出口。所有自动化测试都使用注入替身；未验证真实 Wintun 或真实路由变更。没有系统服务或崩溃自动恢复。 |
+| **平台与原生运行时** | Windows、Linux 与 macOS 源码构建/发布 | 固定 MsQuic 2.6.5 OpenSSL 产物覆盖 win-x64、win-arm64、linux-x64、linux-arm64、osx-arm64 与 osx-x64。CI 在 Windows x64、Ubuntu 24.04 x64 及 macOS 15 arm64/Intel 上运行原生门控测试；ARM64 产物只交叉构建。Windows x64 参考包仍是唯一打包切片。 |
 | **回环代理入口** | 已接入 | HTTP CONNECT 与 SOCKS5 CONNECT；只有协商了 DATAGRAM 才提供 SOCKS5 UDP ASSOCIATE。仅限回环；局域网共享被拒绝。 |
 | **自定义 DNS** | 按需启用的进程内路径 | UDP、TCP、DoH 与 DoT 上游。加密 DNS 需要 `--dns-trust-root`；当前主机名形式的 DoH/DoT 上游会失败关闭——请使用 IP 字面量。每个解析地址都会重新求值。不回退操作系统解析器；CLI 拒绝 Fake-IP。 |
 | **策略与规则集** | 已接入 | 有序首个匹配、池、保护底线、无直连回退。内嵌目录 `v20261227`，含 16 个规则集；订阅使用 GitHub HTTPS + 摘要（没有离线发布者签名）。更新在下次启动生效。 |
@@ -64,6 +65,8 @@ dotnet build TsubasaSharp.slnx -c Release --no-restore
 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 python scripts/ci/check-docs.py
 ```
+
+截至 2026-12-30，合并后的代码树包含 83 个项目（44 个源码、39 个测试），`check-docs.py` 校验 13 对双语文档。清理后的 Windows x64 原生门控运行（暂存 MsQuic）记录 39 个程序集共 **3,656 个测试：3,644 通过、12 跳过、0 失败**（未门控运行为 3,564 通过 / 92 跳过）。日期快照与 CI 矩阵见[状态与限制](docs/zh-CN/status.md)。
 
 构建要求、固定 SDK、暂存原生运行时与原生门控测试命令见[开发与测试](docs/zh-CN/development.md)。Windows x64 参考包（CLI + ServerHost、清单、SBOM、校验和与 smoke 测试）位于 [packaging/windows-x64](packaging/windows-x64/README.md)；它不是安装器，也不是 v1.0.0 发布。
 

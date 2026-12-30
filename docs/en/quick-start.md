@@ -2,14 +2,14 @@
 
 **English** | [简体中文](../zh-CN/quick-start.md) · [Documentation index](index.md)
 
-This walkthrough runs one exit server and one client on Windows x64 using the default **LegacyV0 TCP** profile. The server serves a cover page on TCP 443 and accepts QUIC-STREAM/1 on UDP 8443. The client opens a loopback HTTP/SOCKS5 proxy on `127.0.0.1:7890` and may connect only to `1.1.1.1:443` through this example.
+This walkthrough runs one exit server and one client on Windows x64 using the default **LegacyV0 TCP** profile. The server serves a cover page on TCP 443 and accepts QUIC-STREAM/1 on UDP 8443. The client opens a loopback HTTP/SOCKS5 proxy on `127.0.0.1:7890` and may connect only to `1.1.1.1:443` through this example. The same JSON configurations apply on Linux and macOS with POSIX paths and the matching pinned MsQuic runtime.
 
 > [!NOTE]
 > The example uses a placeholder hostname, `edge.example.com`. Replace it with a hostname you control whose DNS points to the server, or use the server IP as the node endpoint and set `serverName` to the certificate name. Replace all `C:\tsubasa\...` paths with absolute paths on your machine.
 
 ## Before you start
 
-- Install the [Windows x64 reference bundle or self-contained binaries](install.md). This walkthrough runs from a working folder `C:\tsubasa` laid out like the reference bundle: `cli\tsubasa.exe` and `server\TsubasaSharp.ServerHost.exe` (each beside its own native DLLs), with `pki\` and the JSON files added at the root. If you published from source, copy `out\cli` and `out\server` into that folder. On Linux use the Unix binary names and POSIX absolute paths.
+- Install the [Windows x64 reference bundle or self-contained binaries](install.md). This walkthrough runs from a working folder `C:\tsubasa` laid out like the reference bundle: `cli\tsubasa.exe` and `server\TsubasaSharp.ServerHost.exe` (each beside its own native DLLs), with `pki\` and the JSON files added at the root. If you published from source, copy `out\cli` and `out\server` into that folder. On Linux or macOS, use the Unix binary names, POSIX absolute paths, and the matching staged runtime (`libmsquic.so.2` or `libmsquic.dylib`).
 - Have these TLS files ready in `C:\tsubasa\pki\` (create the folder and restrict it to your account):
   - `ca.pem` — the CA certificate (or bundle) the client will trust.
   - `server.pem` — a leaf certificate issued for `edge.example.com`, with `subjectAltName=DNS:edge.example.com` and `extendedKeyUsage=serverAuth`.

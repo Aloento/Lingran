@@ -3,7 +3,7 @@
 [English](../en/status.md) | **简体中文** · [文档索引](index.md)
 
 > [!IMPORTANT]
-> 本文档描述当前源码树。撰写时**没有带标签的 v1.0.0 发布、安装器、MSI/软件包、系统服务或生产资格验证**。项目是从源码构建的预发布版本。QUIC-STREAM/1 是唯一载体；不承诺兼容旧载体。
+> 本文档描述当前源码树。撰写时**没有带标签的 v1.0.0 发布、安装器、MSI/软件包、系统服务或生产资格验证**。项目是从源码构建的预发布版本。QUIC-STREAM/1 是唯一载体；不承诺兼容旧载体。L3 转发是独立的计划协议，本版本尚未接入。
 
 ## 状态用语
 
@@ -19,9 +19,9 @@
 
 | 能力 | 状态 | 证据与边界 |
 | :--- | :--- | :--- |
-| **LegacyV0 QUIC-STREAM/1 TCP 出口** | 已接入 CLI、ServerHost 与桌面预览 | QUIC v1 + TLS 1.3、ALPN `ts1-quic-stream/1`、bearer 准入、数值允许列表、无直连回退。原生测试是受环境门控的回环测试；本地记录的运行证据仅 Windows x64。不声明远程节点、Linux/macOS/ARM64 原生、有损网络或生产资格验证。 |
+| **LegacyV0 QUIC-STREAM/1 TCP 出口** | 已接入 CLI、ServerHost 与桌面预览 | QUIC v1 + TLS 1.3、ALPN `ts1-quic-stream/1`、bearer 准入、数值允许列表、无直连回退。原生测试是受环境门控的回环测试。CI 在 Windows x64、Ubuntu 24.04 x64 与 macOS 15 arm64/Intel 上运行原生门控组；macOS 原生任务选择 QuicStreams 72 项、CLI 119 项与 ServerHost 原生组 4 项（每个架构 195 项测试）。ARM64 只交叉构建、不执行原生测试。不声明远程节点、有损网络或生产资格验证。 |
 | **UDP DATAGRAM 出口** | 已接入，两端显式启用（CLI + ServerHost） | 仅 LegacyV0；客户端 `quicStream.enableDatagrams: true`，服务端 `quicStream.udpExit.allow`。独立 UDP 允许列表。尽力而为，不提供排序、重传、去重、FEC、分片或可靠回退。桌面中关闭；`http3Exit` 拒绝。 |
-| **HTTP/3 cover 配置** | 已接入，两端显式启用（CLI + ServerHost） | 在匹配的公共 cover 监听器/端口上设置 `profile: http3Exit`；仅 TCP 出口；无 WebTransport、0-RTT 或 HTTP/3 数据报；不声明抗检测资格；使用 Kestrel 传输默认值。 |
+| **HTTP/3 cover 配置** | 已接入，两端显式启用（CLI + ServerHost） | 在匹配的公共 cover 监听器/端口上设置 `profile: http3Exit`；仅 TCP 出口；无 WebTransport、0-RTT 或 HTTP/3 数据报；不声明抗检测资格；使用 Kestrel 传输默认值。H3 ServerHost 与 Cover 原生测试组只在 Windows/Ubuntu x64 原生 CI 任务上运行。 |
 | **回环代理入口** | 已接入 | 回环上的 HTTP CONNECT 与 SOCKS5 CONNECT。只有协商了 DATAGRAM 才声明 SOCKS5 UDP ASSOCIATE，否则 UDP 失败关闭。局域网共享被拒绝。 |
 | **自定义 DNS** | 已接入 CLI 进程内路径；默认 `system` 模式 | UDP、TCP、DoH 与 DoT 上游；加密 DNS 需要 `--dns-trust-root`；每个解析出的地址都会重新经过策略求值。基于主机名的 DoH/DoT 上游失败关闭（`bootstrap_required`），因为 CLI schema 没有 bootstrap 字段；请使用 IP 字面量。不回退操作系统解析器，不提供 DNS 监听器。Fake-IP 仅存在于 schema，CLI 会拒绝。 |
 | **策略、池与规则集** | 已接入客户端与 CLI | 有序首个匹配、内置保护底线、默认失败关闭、无直连回退。内嵌目录发布 `v20261227`，含 16 个规则集；支持离线初始化、只读存储选项，以及 GitHub HTTPS + 摘要订阅。采纳的订阅更新在下次启动生效，不支持热重载；没有离线发布者签名或固定签名密钥。 |
@@ -29,21 +29,29 @@
 | **系统代理事务** | 已接入，显式 CLI 命令 | 客户端 `systemProxy.enabled: true` 加按次同意与 app-data 参数；提供 restore/recover 命令。尚未验证真实操作系统代理变更。 |
 | **Linux 网络调优** | 已接入，显式管理员 CLI | 需要 root 与 `--consent`；只修改 `net.ipv4.tcp_wmem`/`tcp_rmem` 最大值（至多 32 MiB）；绝不碰 `net.core.*`；无自动恢复；只使用虚拟文件系统测试。 |
 | **桌面** | 开发者预览，未打包 | 共享 `Desktop.Runtime` 的 Avalonia 壳；仅 LegacyV0/TCP，DATAGRAM 关闭；无 HTTP/3、TUN、系统代理、Fake-IP、局域网共享或持久化。从源码运行。 |
-| **原生运行时与平台** | Windows x64 参考包；Linux x64 源码/CI 支持；macOS 仅纯托管 | 为 win-x64、win-arm64、linux-x64、linux-arm64 暂存固定的 MsQuic 2.6.5 OpenSSL 产物；不存在 macOS 原生 dylib。ARM64 只交叉构建、不执行。见[安装](install.md)与[开发与测试](development.md)。 |
+| **原生运行时与平台** | Windows x64 参考包；Linux x64 与 macOS arm64/x64 源码构建/发布；ARM64 只交叉构建 | 固定 MsQuic 2.6.5 OpenSSL 产物覆盖 win-x64、win-arm64、linux-x64、linux-arm64、osx-arm64 与 osx-x64。macOS dylib 是自构建的固定发布资产，部署目标为 macOS 13。CI 覆盖 Windows x64、Ubuntu 24.04 x64 与 macOS 15 arm64/Intel 原生组；H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。见[安装](install.md)与[开发与测试](development.md)。 |
 | **ACME 生命周期** | ServerHost 中显式接入；未经公共 CA 资格验证 | 配置 `certificate.kind: acme` 及显式同意设置后，ServerHost 组合宿主自持的 ACME 生命周期。公共 CA 签发与实时 DNS 验证尚未经过资格验证；没有专用的 ACME CLI 管理命令。文档中的实用方式是用自行取得的证书配合 `manualPem`/`manualPfx`；`selfSigned` 是临时证书且风险高。 |
-| **L3 网关与 Relay 运行时** | 未交付 | 旧转发运行时与适配器已退役。保留的模型、辅助或测试不构成可部署的 L3 VPN 或 Relay 跳。 |
+| **L3 转发与 Relay 运行时** | 未交付 | L3 转发是独立的计划协议，本版本尚未接入。旧 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除；不保留转发运行时或适配器。 |
 | **安装器、发布与服务** | 未交付 | 没有带标签的 v1.0.0 发布、安装器、软件包或系统服务。Windows x64 参考包仅作为打包切片存在。 |
-| **移动应用 / macOS 原生客户端** | 未交付 | 没有 Android、iOS 或 OpenWrt 应用。macOS 没有固定的原生 MsQuic dylib，只做纯托管构建/测试。 |
+| **移动应用** | 未交付 | 没有 Android、iOS 或 OpenWrt 应用或原生软件包。 |
+| **macOS 原生运行时** | 通过源码构建与固定 dylib 接入 | macOS arm64/x64 宿主使用固定的 MsQuic 2.6.5 dylib 运行 LegacyV0 QUIC-STREAM/1；CI 覆盖 QuicStreams、CLI 与选中的 ServerHost 原生组。不提供 macOS 应用包或安装器；H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。 |
 | **局域网共享与 Fake-IP** | CLI 不支持 | `lanShare.enabled` 被拒绝；`fakeIp` 仅存在于 schema，并被 `cli.dns_fakeip_unsupported` 拒绝。 |
+
+## 当前代码树的验证快照
+
+以下数字是 2026-12-30 在合并后的代码树（main `7a32d28e`，含平台 M1 与未接入项目清理）上的日期快照；后续提交会改变数量。
+
+- 仓库检查：`check-v1-tree.py` 报告 **83 个项目**（44 个源码、39 个测试），且无已移除的旧项目引用；`check-docs.py` 报告 **13 对双语文档**且链接可解析；`privacy-scan.py --tracked` 报告 0 条发现。
+- 清理后的本地 Windows x64 Release 测试：未门控运行（未暂存应用本地 MsQuic）记录 39 个程序集共 **3,656 个测试：3,564 通过、92 跳过、0 失败**。暂存 MsQuic 2.6.5 OpenSSL 的原生门控运行记录 39 个程序集共 **3,656 个测试：3,644 通过、12 跳过、0 失败**；其中 QuicStreams 72/72、CLI 119/119、Config 310/310、ServerHost 133 通过/1 跳过、Tun.Host 17/17。
+- CI：平台 M1 的最终运行 `52659208154`（清理前的代码树）全部八个任务成功，包括两个 macOS 原生任务（每个架构 195/195 项测试：QuicStreams 72 + CLI 119 + 选中的 ServerHost 原生组 4，且这些组均无跳过）、Windows/Ubuntu 原生任务（清理前套件共 3,802 项：3,790 通过、12 跳过）、macOS 纯托管任务，以及两个 ARM64 交叉构建任务。H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。当前套件数量以清理后的测试总计为准。
 
 ## 如何重新核对本页
 
-测试数量会随提交变化，因此这里不写死数字。请在所用修订上重新运行检查：
+请在所用修订上运行以下检查：
 
 ```powershell
 python scripts/ci/check-v1-tree.py
 python scripts/ci/check-docs.py
-python scripts/ci/check-privacy.py
 python scripts/ci/stage-msquic.py --check-manifest
 python scripts/v1/privacy-scan.py --tracked
 dotnet build TsubasaSharp.slnx -c Release --no-restore

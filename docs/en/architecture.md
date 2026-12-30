@@ -31,6 +31,8 @@ Windows TUN opt-in: Wintun IPv4 TCP packet → TunPipeline → TCP terminator
 | **Desktop** | `Desktop`, `Desktop.Runtime`, `Desktop.Core` | Avalonia developer preview sharing an in-process runtime. LegacyV0/TCP only; DATAGRAM disabled; not packaged. |
 | **Configuration** | `Config` | Strict versioned JSON contracts, secret references, validation, and redacted serialization. Parsing does not read secrets or bind sockets. |
 
+L3 forwarding is a separate planned protocol and is not part of this architecture; the legacy unwired Gateway, KernelGateway, Firewall, and Relay projects and tests were removed.
+
 ## Composition rules
 
 - **One carrier, two profiles:** `legacyV0` (default) runs QUIC-STREAM/1 on a separate UDP listener/port; `http3Exit` uses the matching public cover listener/port for HTTP/1.1+HTTP/2 over TCP and HTTP/3 over UDP. Client and server must agree on the profile; there is no in-place negotiation or fallback.

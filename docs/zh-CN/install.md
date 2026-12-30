@@ -3,7 +3,7 @@
 [English](../en/install.md) | **简体中文** · [文档索引](index.md)
 
 > [!IMPORTANT]
-> 目前没有带标签的 v1.0.0 发布、安装器、MSI、软件包或系统服务。当前可以从 **Windows x64 参考包** 运行 Tsubasa-Sharp，或从源码构建。本手册在 Windows x64 上验证过的配置方式是：自包含发布并配以固定版本的 MsQuic DLL。
+> 目前没有带标签的 v1.0.0 发布、安装器、MSI、软件包或系统服务。当前可以从 **Windows x64 参考包** 运行 Tsubasa-Sharp，或在 Windows、Linux 或 macOS 上从源码构建并发布。本手册的 Windows x64 手工验证使用自包含发布与固定版本 MsQuic DLL；macOS 原生证据来自 CI。
 
 ## 你需要什么
 
@@ -12,7 +12,7 @@
 | **.NET SDK 11.0.101** | 由 `global.json` 固定；项目目标框架为 `net11.0`。从源码构建或发布时需要。 |
 | **Python 3.12+** | 用于 `scripts/ci/stage-msquic.py`、文档检查与打包辅助脚本。 |
 | **PowerShell 7**（`pwsh`） | Windows x64 打包脚本需要。 |
-| **MsQuic 2.6.5 OpenSSL 运行时** | Windows 为应用本地 `msquic.dll`，Linux 为 `libmsquic.so.2`。不随仓库提交；用 `scripts/ci/stage-msquic.py` 暂存固定产物，或提供官方包。Linux 还需要 `libssl3t64` 和 `libnuma1`。 |
+| **MsQuic 2.6.5 OpenSSL 运行时** | Windows 为应用本地 `msquic.dll`，Linux 为 `libmsquic.so.2`，macOS 为 `libmsquic.dylib`。不随仓库提交；用 `scripts/ci/stage-msquic.py` 暂存固定产物，或提供官方 Windows/Linux 包。Linux 还需要 `libssl3t64` 和 `libnuma1`。固定的 macOS dylib 是自构建的发布资产，部署目标为 macOS 13。 |
 | **TLS 材料** | 服务端证书和私钥，以及供客户端使用的 PEM 信任根包。见[服务端配置](server.md#证书)。 |
 | **Wintun 0.14.1**（可选） | 仅显式 Windows TUN 模式需要；使用与进程架构匹配的 `wintun.dll`。 |
 
@@ -20,9 +20,9 @@
 
 | 平台 | 当前支持 |
 | :--- | :--- |
-| **Windows x64** | 可运行的客户端和服务端；存在参考包与原生门控回环测试。本手册记录的验证仅为本地 Windows x64。 |
-| **Linux x64** | CI 和测试支持源码构建及暂存固定运行时。不声明已完成 Linux 运维资格验证。 |
-| **macOS** | 仅纯托管构建/测试。尚无固定的原生 MsQuic dylib，因此目前**不是**可运行的本地客户端或服务端目标。 |
+| **Windows x64** | 可运行的客户端和服务端；存在参考包与原生门控回环测试。本手册的手工验证仅为本地 Windows x64。 |
+| **Linux x64** | CI 在 Ubuntu 24.04 x64 上执行源码构建、发布、暂存固定运行时与原生门控测试。不声明已完成 Linux 运维资格验证。 |
+| **macOS（arm64 / x64）** | 使用匹配的固定自构建 MsQuic 2.6.5 dylib 从源码构建并发布（`osx-arm64` 或 `osx-x64`；部署目标 macOS 13）。CI 在 macOS 15 arm64 与 Intel 上运行原生门控 QUIC-STREAM/1 测试：QuicStreams 72 项、CLI 119 项与选中的 ServerHost 原生组 4 项，每个架构共 195 项，且这些组均无跳过。H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。不提供 macOS 应用包或安装器。 |
 | **Windows ARM64 / Linux ARM64** | 仅交叉构建；原生门禁不执行它们。 |
 | **Android、iOS、OpenWrt** | 未交付移动应用、原生软件包或路由器移植。 |
 
@@ -59,7 +59,7 @@ dotnet build src/TsubasaSharp.ServerHost/TsubasaSharp.ServerHost.csproj -c Relea
 
 ### 2. 暂存固定版本的 MsQuic 运行时
 
-选择将执行二进制文件的机器的运行时标识符（`win-x64`、`linux-x64`、`win-arm64` 或 `linux-arm64`）。辅助脚本会校验固定的哈希，并写入被忽略的目录：
+选择将执行二进制文件的机器的运行时标识符（`win-x64`、`linux-x64`、`win-arm64`、`linux-arm64`、`osx-arm64` 或 `osx-x64`）。辅助脚本会校验固定的哈希，并写入被忽略的目录：
 
 ```powershell
 python scripts/ci/stage-msquic.py --rid win-x64 --out-dir tmp/native-staged
@@ -69,6 +69,12 @@ python scripts/ci/stage-msquic.py --rid win-x64 --out-dir tmp/native-staged
 ```bash
 python3 scripts/ci/stage-msquic.py --rid linux-x64 --out-dir tmp/native-staged
 # Linux 文件：tmp/native-staged/libmsquic.so.2
+```
+
+```bash
+python3 scripts/ci/stage-msquic.py --rid osx-arm64 --out-dir tmp/native-staged
+# macOS 文件：libmsquic.dylib，以及 libmsquic.2.dylib 与 libmsquic.2.6.5.dylib 别名
+# Intel Mac 使用 --rid osx-x64。
 ```
 
 加 `--offline` 可使用之前缓存的包，或用 `--archive` 提供本地归档。原生文件不随仓库提交。
@@ -86,7 +92,7 @@ Copy-Item tmp/native-staged/msquic.dll out/server/msquic.dll -Force
 
 发布后的可执行文件是 `out/cli/tsubasa.exe` 和 `out/server/TsubasaSharp.ServerHost.exe`。在 Windows 上，框架依赖的 `dotnet run` 或 apphost 可能先从 .NET 共享运行时加载较旧的 `msquic.dll`，再考虑应用本地副本。优先使用自包含发布或参考包，以确保使用固定的 2.6.5 运行时。
 
-在 Linux 上使用 `-r linux-x64 --self-contained true` 发布，并把 `tmp/native-staged/libmsquic.so.2` 复制到每个可执行文件旁边。请先安装 `libssl3t64` 和 `libnuma1`。目前没有固定的 macOS dylib，因此不要指望发布的 macOS 二进制文件能够承载流量。
+在 Linux 上使用 `-r linux-x64 --self-contained true` 发布，并把 `tmp/native-staged/libmsquic.so.2` 复制到每个可执行文件旁边。请先安装 `libssl3t64` 和 `libnuma1`。在 macOS 上使用 `-r osx-arm64` 或 `-r osx-x64` 加 `--self-contained true` 发布，暂存同一 RID 的运行时，再把暂存的 `libmsquic*.dylib` 文件复制到每个可执行文件旁边。固定 macOS dylib 的部署目标为 macOS 13。
 
 ## TLS 材料与权限
 

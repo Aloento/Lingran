@@ -2,7 +2,7 @@
 
 [English](../en/modules.md) | **简体中文** · [文档索引](index.md)
 
-本页按职责列出主要项目。项目级 README 是工程说明；精选的用户指南说明如何运行系统。`src/` 中存在某个项目，不代表宿主已经接入它——请查看[状态与限制](status.md)。`src/` 下没有独立 README 的其他辅助项目包含工具、模型或研究代码。
+本页按职责列出主要项目。项目级 README 是工程说明；精选的用户指南说明如何运行系统。`src/` 中存在某个项目，不代表宿主已经接入它——请查看[状态与限制](status.md)。`src/` 下没有独立 README 的其他辅助项目包含工具、模型或研究代码。旧 TS1/HTTP 通道栈，以及未接入的 Firewall、Gateway、KernelGateway 与 Relay 项目及测试已在 v1 中移除。
 
 ## 主程序与面向用户的项目
 
@@ -54,7 +54,6 @@
 | **TsubasaSharp.Acme** | 由 ServerHost 的显式宿主自持生命周期组合的 ACME 库；没有专用 ACME CLI 管理 | [README](../../src/TsubasaSharp.Acme/README.md) |
 | **TsubasaSharp.Nodes** | 节点清单、本地快照与分享 URI；仅库 | [README](../../src/TsubasaSharp.Nodes/README.md) |
 | **TsubasaSharp.Policy.Entry** | 面向入口的策略门；未接入 ClientHost | [README](../../src/TsubasaSharp.Policy.Entry/README.md) |
-| **TsubasaSharp.Relay** | 保留模型/辅助；未交付转发运行时 | [README](../../src/TsubasaSharp.Relay/README.md) |
 
 ## 解决方案与验证
 
@@ -63,7 +62,8 @@
 | `TsubasaSharp.slnx` | 全部源码与测试项目的解决方案 |
 | `TsubasaSharp.Core.slnf` | 与树检查保持同步的核心源码/测试筛选器 |
 | `packaging/windows-x64/` | 自包含 Windows x64 参考包构建器与 smoke 测试；[README](../../packaging/windows-x64/README.md) |
-| `scripts/ci/` | 项目树、文档、隐私与 MsQuic 清单/暂存检查 |
+| `scripts/ci/` | 项目树与文档检查、MsQuic 清单/暂存与 macOS dylib 构建脚本 |
+| `scripts/v1/` | 隐私扫描与验收探测脚本 |
 | `tests/` | 单元、回环与端到端测试套件；原生门控用例需要固定 MsQuic 运行时 |
 
 ## 相关页面

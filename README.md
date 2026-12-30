@@ -9,7 +9,7 @@
 **English** | [简体中文](README.zh-CN.md) · [Documentation](docs/en/index.md) · [Quick start](docs/en/quick-start.md)
 
 > [!IMPORTANT]
-> **Source-built pre-release.** At the time of writing there is no tagged v1.0.0 release, installer, package, service, or production qualification. QUIC-STREAM/1 is the only carrier. There is no L3 gateway or Relay runtime, no mobile app, and no macOS native MsQuic dylib. Read [Status and limits](docs/en/status.md) for the exact boundary.
+> **Source-built pre-release.** At the time of writing there is no tagged v1.0.0 release, installer, package, service, or production qualification. QUIC-STREAM/1 is the only carrier. L3 forwarding is a separate planned protocol and is not wired in this release; there is no Relay runtime and no mobile app. Read [Status and limits](docs/en/status.md) for the exact boundary.
 
 ## What it is
 
@@ -25,6 +25,7 @@ Optional features are explicit: best-effort UDP DATAGRAM on LegacyV0, an HTTP/3 
 | **UDP DATAGRAM** | Opt-in on both ends | LegacyV0 only. Best effort without ordering, retransmission, deduplication, FEC, fragmentation, or reliable fallback. Disabled in Desktop; rejected by `http3Exit`. Linux high-throughput use requires operator-set `net.core.rmem_max >= 32 MiB`; the product never changes `net.core.*`. |
 | **HTTP/3 cover profile** | Opt-in on both ends | `http3Exit` shares a public cover listener/port: TCP HTTP/1.1+HTTP/2 and UDP HTTP/3. TCP exits only; no WebTransport, 0-RTT, or HTTP/3 datagrams. Production/anti-detection qualification is not claimed. |
 | **Windows TUN** | Opt-in foreground CLI slice | Numeric IPv4 TCP only; same policy and selected exit. All automated tests use injected doubles; no live Wintun or real route mutation is verified. No service or crash auto-restore. |
+| **Platforms and native runtime** | Source build/publish on Windows, Linux, and macOS | Pinned MsQuic 2.6.5 OpenSSL artifacts for win-x64, win-arm64, linux-x64, linux-arm64, osx-arm64, and osx-x64. CI runs native-gated tests on Windows x64, Ubuntu 24.04 x64, and macOS 15 arm64/Intel; ARM64 outputs are cross-built only. The Windows x64 reference bundle is the only packaging slice. |
 | **Loopback proxy entry** | Wired | HTTP CONNECT and SOCKS5 CONNECT; SOCKS5 UDP ASSOCIATE only when DATAGRAM was negotiated. Loopback only; LAN sharing is rejected. |
 | **Custom DNS** | Opt-in in-process path | UDP, TCP, DoH, and DoT upstreams. Encrypted DNS requires `--dns-trust-root`; hostname DoH/DoT upstreams fail closed today — use IP literals. Every resolved address is re-evaluated. No OS-resolver fallback; Fake-IP is rejected by the CLI. |
 | **Policy and rule sets** | Wired | Ordered first-match rules, pools, protection floor, no direct fallback. Embedded catalog `v20261227` with 16 rule sets; feed uses GitHub HTTPS + digests (no offline publisher signature). Updates apply on next start. |
@@ -64,6 +65,8 @@ dotnet build TsubasaSharp.slnx -c Release --no-restore
 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 python scripts/ci/check-docs.py
 ```
+
+On 2026-12-30 the merged tree contains 83 projects (44 source, 39 test), and `check-docs.py` validates 13 paired pages. A post-cleanup Windows x64 native-gated run with staged MsQuic recorded **3,644 passed, 12 skipped, 0 failed of 3,656** tests across 39 assemblies (3,564 passed / 92 skipped ungated). See [Status and limits](docs/en/status.md) for the dated snapshot and CI matrix.
 
 Build requirements, pinned SDK, staged native runtime, and native-gated test commands are in [Development and testing](docs/en/development.md). A Windows x64 reference bundle (CLI + ServerHost, manifest, SBOM, checksums, smoke test) lives in [packaging/windows-x64](packaging/windows-x64/README.md); it is not an installer or a v1.0.0 release.
 
