@@ -67,6 +67,40 @@ def _try_encrypt(data: bytes, key_hex: str | None, require: bool) -> dict[str, A
     return {"encrypted": True, "scheme": "fernet", "token": token.decode("ascii")}
 
 
+def decrypt_custodian_bundle(sealed: dict[str, Any], key_hex: str | None) -> dict[str, Any]:
+    """Custodian-side in-memory decryption of a Fernet-sealed labels bundle.
+
+    The key is supplied at runtime (for the CLI: environment variable
+    C1_CUSTODIAN_KEY_HEX) and is never written to artifacts or logs. Raises a
+    fail-closed C1Error if cryptography is unavailable, the key is missing/wrong,
+    or the token/scheme is malformed.
+    """
+    if not sealed.get("encrypted"):
+        raise C1Error("custodian bundle is not encrypted")
+    if sealed.get("scheme") != "fernet":
+        raise C1Error(f"unsupported custodian encryption scheme: {sealed.get('scheme')!r}")
+    if not key_hex:
+        raise C1Error("custodian bundle is encrypted; provide key via C1_CUSTODIAN_KEY_HEX (never store key in artifacts)")
+    try:
+        key = bytes.fromhex(key_hex)
+    except ValueError as e:
+        raise C1Error("custodian key must be 32-byte hex") from e
+    if len(key) != 32:
+        raise C1Error("custodian key must be 32-byte hex")
+    try:
+        import cryptography.fernet  # type: ignore
+    except Exception as e:
+        raise C1Error("custodian label decryption requires the cryptography package (pip install -r requirements.txt)") from e
+    try:
+        plaintext = cryptography.fernet.Fernet(base64.urlsafe_b64encode(key)).decrypt(str(sealed["token"]).encode("ascii"))
+        payload = json.loads(plaintext.decode("utf-8"))
+    except Exception as e:
+        raise C1Error("custodian bundle decryption failed (wrong key or corrupted token)") from e
+    if not isinstance(payload, dict) or not isinstance(payload.get("labels"), dict):
+        raise C1Error("decrypted custodian payload missing labels mapping")
+    return payload
+
+
 def build_packages(
     out_dir: Path | str,
     tunnel_schedule: dict[str, Any],

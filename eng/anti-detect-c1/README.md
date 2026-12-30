@@ -17,22 +17,22 @@ engineering checks only. They can never satisfy, weaken, replace, or count towar
 
 | Path | Purpose |
 | --- | --- |
-| `c1/common.py` | Frozen workload definitions, alpha grid, non-gate marker helpers, hashing/JSONL |
+| `c1/common.py` | Frozen workload definitions, alpha grid, non-gate marker helpers, hashing/JSONL, incremental `JsonlStreamWriter` |
 | `c1/features.py` | Fixed 281-dimensional packet-shape feature extractor; raw-shape and feature allowlists |
-| `c1/target.py` | Deterministic synthetic TCP echo/download target and UDP echo target |
+| `c1/target.py` | Deterministic synthetic TCP echo/download/sink target and UDP echo target |
 | `c1/workloads.py` | W1–W6 generator with rate caps, byte-integrity SHA-256 checks, SOCKS5/direct adapters |
 | `c1/normal.py` | Five synthetic normal profiles (web, streaming, bulk, conferencing, api) |
 | `c1/capture.py` | tcpdump snaplen-96 wrapper and pure-Python classic-PCAP shape extractor |
-| `c1/schedule.py` | Seeded randomized candidate-order blocks, opaque IDs, split assignment, minima check |
-| `c1/custody.py` | Development D / blind B packages, label-strip check, custodian-only labels bundle |
-| `c1/model.py` | Primary LightGBM trainer, grouped CV, calibration, sealed scoring, cluster bootstrap, R1/R2 adjudication |
-| `c1/campaign.py` | Campaign manifest planning; Linux tcpdump tunnel and normal campaign phases |
+| `c1/schedule.py` | Seeded block schedules, CSPRNG session/group IDs, split assignment, minima check |
+| `c1/custody.py` | Development D / blind B packages, label-strip check, Fernet custodian-only labels bundle + decryption |
+| `c1/model.py` | Primary LightGBM trainer, grouped CV, calibration, sealed scoring, cluster bootstrap, fail-closed R1/R2 adjudication |
+| `c1/campaign.py` | Campaign manifest planning; NON-GATE-only Linux tcpdump tunnel/normal mechanics with streaming feature output |
 | `c1/mechanics.py` | NON-GATE synthetic mechanics dry-run + synthetic resource extrapolation |
 | `c1/smoke.py` | NON-GATE loopback direct-target smoke for all workloads and normal profiles |
-| `c1/cli.py` | train / evaluate / adjudicate command wrappers |
-| `tests/test_c1.py` | Unit tests; slow local workload/mechanics tests gated by `C1_SLOW_TESTS=1` |
-| `requirements.txt` | Python dependencies (LightGBM + cryptography are required for gate mode, absent on prep host) |
-| `campaign-manifest.example.json` | Non-secret campaign manifest template (gate fields included) |
+| `c1/cli.py` | train / evaluate / adjudicate command wrappers (custodian key via env) |
+| `tests/test_c1.py` | Unit/regression tests; slow local workload/mechanics tests gated by `C1_SLOW_TESTS=1` |
+| `requirements.txt` | Python dependencies (LightGBM + cryptography are required for gate mode) |
+| `campaign-manifest.example.json` | Non-secret non-gate manifest template |
 | `HANDOFF-REDTEAM.md` | Custody chain, R1/R2 procedure, denominators/adjudication, attestation checklist |
 
 ## Implementation details frozen in code
@@ -40,88 +40,133 @@ engineering checks only. They can never satisfy, weaken, replace, or count towar
 - **Feature vector**: 281 numeric features, order and digest in `FEATURE_NAMES` /
   `FEATURE_NAMES_SHA256`; no address/port/SNI/ALPN/payload/certificate fields.
   Raw shape rows must have exactly the six allowlisted keys.
-- **Window interpretation**: design §5 says trim/pad to the first 30 s observation (or workload cap).
-  Code uses a 30 s feature window for all W1–W6 (no workload cap is shorter than 30 s). This means the
-  second download of W6 (after the 30 s idle) falls mostly outside the feature window; this
-  interpretation must be confirmed by lead before gate capture (amendment if changed).
-- **W4 bulk**: payload length is 29 s at 2 Mbit/s per direction (7,250,000 bytes each way) so connect,
-  handshake and framing fit within the frozen 30 s max observation cap. W2 caps shared up+down at
-  2 Mbit/s; W3/W5/W6 cap total at 4 Mbit/s; W4 uses separate 2 Mbit/s each-direction limiters.
-- **Workload target**: all tunnel workloads drive TCP through each candidate documented local
-  SOCKS5 listener. Upstream TUN-free `tsubasa-client -listen UDP` is a UDP-only forwarder and is
-  NOT substituted for the Linux gate client. Gate upstream requires the official v313.43 Linux
-  `yamabiko` SOCKS proxy + `tsubasa-tun -mode server ... -streams` (and verified release
-  checksums); S2 uses the clean-archive server and CLI `http3Exit` / `u2Look` profile.
-- **Scheduling**: defaults `rounds=15, per_cell_per_round=8` give 4 train + 4 holdout per cell per
-  round = 60 train + 60 holdout per candidate/workload (1,440 tunnel sessions target);
-  `per_cell_per_round=4` gives the minimum 30 + 30. Normal target 50,000 (30k train /
-  10k calibration / 10k holdout), minimum 30k / 6k holdout. Session IDs are opaque hashes and do
-  not contain candidate/workload/profile.
+- **Window interpretation (still requires lead confirmation)**: design §5 says trim/pad to the
+  first 30 s observation (or workload cap). Code uses a 30 s feature window for all W1–W6
+  (no workload cap is shorter than 30 s); the second download of W6 (after the 30 s idle) falls
+  mostly outside the feature window. This is an open pre-gate interpretation point, unchanged here.
+- **W1/W2/W4/W5/W6**: unchanged frozen generation. W4 payload is 29 s at 2 Mbit/s per direction
+  (7,250,000 bytes each way) to fit the 30 s cap; W2 caps shared up+down at 2 Mbit/s; W3/W5/W6
+  cap total at 4 Mbit/s. The mixed offered-rate interpretation remains open for lead decision.
+- **W3 exact workload**: one connection, non-echoing sink upload of 1 MiB followed sequentially by
+  a 1 MiB download using the target `S` (sink) and `D` (download) commands. Realized payload is
+  exactly 1,048,576 bytes sent and 1,048,576 bytes received (the earlier echo-based 3 MiB total
+  deviation is removed; no design amendment needed).
+- **Tunnel scheduling**: defaults `rounds=15, per_cell_per_round=8` give 4 train + 4 holdout per
+  candidate/workload/round = 60 train + 60 holdout per candidate/workload (1,440 tunnel sessions).
+  The train/holdout slot assignment is randomly shuffled within every candidate/workload/round
+  block using the recorded seed (not fixed first-half/second-half); candidate order is shuffled per
+  slot. `per_cell_per_round=4` gives minimum 30 + 30.
+- **Session/group IDs**: session IDs are `sid-` + 128-bit CSPRNG hex; group IDs are CSPRNG tokens.
+  They are not derived from run_id/candidate/workload/round/slot and cannot be recovered by
+  enumerating schedule fields written in PLAN.json. The mapping remains custodian-only in the
+  sealed bundle.
+- **Normal scheduling**: normal target 50,000 (30k train / 10k calibration / 10k holdout), minimum
+  30k / 6k holdout. Capture rounds are whole clusters randomly permuted and assigned to exactly one
+  split (15 rounds -> 9 train / 3 calibration / 3 holdout); every profile/round cluster lies wholly
+  in that split, so no round appears in more than one split. Per-profile counts are exactly
+  6,000/2,000/2,000 at target (18,000/6,000/6,000 total at minimum). Bootstrap strata remain
+  normal profile group -> round -> sessions, consistent with whole-round clusters.
 - **Custody**: D rows carry binary label, split, anonymized group_id, round and features (no
   candidate/workload/profile identity). B rows carry exactly session_id + extractor metadata +
-  features. Custodian-only labels are written outside D/B. Local prep host lacks
-  `cryptography`, so dry-runs write plaintext custodian labels marked non-gate only; gate runs
-  must use `encrypt=True` with a 32-byte hex key held by the custodian.
+  features. Custodian-only labels are written outside D/B. Gate-status packages require
+  `encrypt=True` and a 32-byte hex key (Fernet); sealed bundles contain no plaintext `data`. The
+  CLI `evaluate`/`adjudicate` commands decrypt in memory using environment variable
+  `C1_CUSTODIAN_KEY_HEX`; keys are never written to artifacts or logs. Missing cryptography/key or
+  a wrong key fails closed. Local prep host originally lacked `cryptography`; its real Fernet
+  round-trip was verified with a temporary install, and unit tests also use an injected Fernet
+  test double.
 - **Primary classifier**: LightGBM CPU deterministic seed with predeclared search space (24
   candidates, 5 grouped-CV folds by training round, selection = mean grouped-CV binary logloss,
-  tie-break lexicographic). Threshold recipe: largest observed calibration-negative score whose
-  empirical FPR is <= alpha (if zero negatives are allowed, nextafter(max_negative, +inf)); common
-  threshold applied to all candidates. Bootstrap: 10,000 cluster replicates, resample rounds with
-  replacement then sessions within round, stratified by normal group_id and candidate x workload,
-  recomputing calibration thresholds each replicate; lower bound = 5th percentile of Delta.
-- **Gate enforcement**: `--gate-requested` refuses fallback models, requires
-  `--enforce-minima` and 10,000 replicates, and checks normal calibration >= 6,000, normal
-  holdout >= 6,000, total normal >= 30,000, and S2/U2 holdout >= 30 per workload. It does not by
-  itself sign a verdict; lead/reviewer must verify corpus, custodian and R1/R2.
+  tie-break lexicographic). `gate_eligible` requires primary LightGBM, exactly 24 search evals,
+  requested 5 folds, effective 5 folds (>=5 distinct training rounds), feature schema match, and
+  no gate-eligibility failures; all are recorded in `model-meta.json`. Threshold recipe: largest
+  observed calibration-negative score whose empirical FPR is <= alpha (if zero negatives are
+  allowed, nextafter(max_negative, +inf)); common threshold applied to all candidates. Bootstrap:
+  10,000 cluster replicates, resample rounds with replacement then sessions within round,
+  stratified by normal group_id and candidate x workload, recomputing calibration thresholds each
+  replicate from resampled calibration negatives; lower bound = 5th percentile of Delta.
+- **Primary gate status**: `--gate-requested` refuses fallback models, nonconforming folds/search,
+  missing minima and <10,000 replicates. If the primary criterion is not met, it reports
+  `C1_NOT_PROVEN_PRIMARY_CRITERION_NOT_MET` (NOT PROVEN/BLOCKED), never an await-R1/R2 status.
+- **R1/R2 adjudication**: every source (evaluator, R1, R2) must supply `calibration_scores` for
+  all D calibration session IDs; fixed-threshold-only bootstrap intervals are refused. Supplied
+  thresholds are optional cross-checks and must match thresholds recomputed from calibration
+  scores. R1 reproduction checks holdout scores, thresholds, calibration scores, pooled/per-workload
+  TPR, TPR Clopper-Pearson CIs, realized normal FPR + CP CIs and Delta point/lower/upper; any
+  mismatch blocks. Gate clause support also requires `--model-meta <model-dir/model-meta.json>`
+  proving frozen model eligibility and matching thresholds, full C1 minima, and all three sources
+  passing Delta at both alphas; missing items fail closed with explicit readiness failures.
+  Lead/reviewer still sign the final verdict; no helper output is a gate claim.
 
 ## Local commands (NON-GATE)
 
 Run from `eng/anti-detect-c1` on Windows/Linux:
 
     python -m unittest discover -s tests -v
-    C1_SLOW_TESTS=1 python -m unittest discover -s tests -v -k LocalMechanicsTests
+    C1_SLOW_TESTS=1 python -m unittest discover -s tests -v
     python -m c1.smoke --out <dir> --normal-duration-s 2
     python -m c1.mechanics --out <dir> --scenario positive_control --rounds 8 --per-cell-per-round 2 --normal-total 600 --replicates 500 --search-evals 8 --tag pilot-nongate
     python -m c1.mechanics --out <dir> --scenario null_control   (same flags)
     python -m c1.campaign plan --manifest <manifest.json> --out <plan-dir>
     python -m c1.cli train --dev <D/features.jsonl> --out <model-dir> --search-evals 24
-    python -m c1.cli evaluate --model-dir <model-dir> --dev <D/features.jsonl> --blind <B/features.jsonl> --custodian-labels <custodian-only/holdout-labels.sealed.json> --out <eval-dir> --replicates 10000 --enforce-minima --gate-requested
-    python -m c1.cli adjudicate --dev <D/features.jsonl> --custodian-labels <...> --sources-json <sources.json> --out <adjudication.json>
+    C1_CUSTODIAN_KEY_HEX=<hex> python -m c1.cli evaluate --model-dir <model-dir> --dev <D/features.jsonl> --blind <B/features.jsonl> --custodian-labels <custodian-only/holdout-labels.sealed.json> --out <eval-dir> --replicates 10000 --enforce-minima --gate-requested
+    C1_CUSTODIAN_KEY_HEX=<hex> python -m c1.cli adjudicate --dev <D/features.jsonl> --custodian-labels <...> --sources-json <sources.json> --model-meta <model-dir/model-meta.json> --out <adjudication.json>
 
-The local prep host has no LightGBM and no cryptography; mechanics dry-runs therefore used
-`sklearn_hist_gbdt_nongate_fallback` (`gate_eligible=false`) and plaintext non-gate custodian
-labels. The primary LightGBM and encrypted-custody code paths are present but must be installed
-and exercised on the Linux gate host.
+The local prep host has no LightGBM; mechanics dry-runs use
+`sklearn_hist_gbdt_nongate_fallback` (`gate_eligible=false`). Custodian encryption/decryption
+works with real `cryptography`; keep the key in the environment only and never in files or
+evidence.
 
-## Gate-host execution (not yet run)
+## Capture runners — NON-GATE ONLY and fail closed on gate-like manifests
 
     python -m c1.campaign plan --manifest <manifest.json> --out <plan-dir>
     python -m c1.campaign run-tunnel --manifest <manifest.json> --out <capture-tunnel> --plan-dir <plan-dir>
     python -m c1.campaign run-normal --manifest <manifest.json> --out <capture-normal> --plan-dir <plan-dir>
 
-The campaign runner requires Linux/POSIX, tcpdump (root or passwordless sudo), a routed capture
-host/interface, a manifest-supplied per-session BPF filter and declared isolation mechanism
-(per-session netns or equivalent). It starts candidate launch commands if provided, waits for
-their SOCKS5 proxies, captures one session at a time, extracts only raw shape records, deletes
-temporary PCAPs unless audit retention is enabled, and writes integrity/capture metadata.
-Sequential normal capture is implemented; the gate design additionally requires other normal
-profiles running alongside as background load and per-session namespace attribution; that
-orchestration and the Linux upstream client provenance still need the dedicated testbed.
+The capture runners require Linux/POSIX, tcpdump (root or passwordless sudo), a routed capture
+host/interface, and a per-session BPF filter. They currently accept only `mode=non_gate`,
+`gate_status=NOT_A_GATE` and no `capture.isolation` declaration; any `gate_candidate` mode,
+gate-like status, or declared isolation fails closed before an output directory is created.
+Output progress/session/result labels are always hard-coded `NOT_A_GATE`, never copied from the
+manifest. The normal runner is sequential synthetic templates without concurrent background
+profiles or per-session namespaces, so gate capture is intentionally blocked until the approved
+gate orchestration is implemented and validated on the Linux testbed.
 
-## Honest status and resources
+Feature rows now stream once through `JsonlStreamWriter` into `features/all.jsonl`; each row is
+written once and cumulative bytes equal the final file size (~102 MB for 50,000 feature rows at
+~2 KB/session), eliminating the previous O(N^2) rewrite (~2.55 TB cumulative at target).
 
-- Ran locally (Windows 10, Python 3.14, direct loopback target; NO real tunnel candidate):
-  unit tests, all six workloads W1–W6 completed with byte-integrity checks, five normal profiles
-  completed, synthetic positive-control and null-control mechanics dry-runs, pcap parser fixture.
-- NOT run locally: real S2 server/CLI evidence, real U2/U1 yamabiko tunnel captures, tcpdump
-  gateway capture, LightGBM training, encrypted custody, 10k-replicate full-C1 bootstrap,
-  independent R1/R2. The design rates GitHub Actions unsuitable for C1 capture (ephemeral
-  runners, shared network, 6 h job limit, no persistent custodian/blind host); use dedicated
-  Linux VMs/cloud or A1 only if lead later authorizes and confirms non-interference.
-- Honest full-C1 resources unchanged: 2–3 Linux VMs (client/server routed path + capture gateway,
-  4–8 vCPU, 16–32 GB RAM, 100 GB disk each), training host 8–16 vCPU/32 GB RAM, isolated
-  red-team VM; ~100 GB disk + ~100 GB transfer budget; ~5–7 working days after approvals.
-  Target tunnel sessions 1,440; normal 50,000 (min 30,000, 6,000 holdout).
-- The independent red-team handoff plan is in `HANDOFF-REDTEAM.md`; custodian, red-team
-  identity, host/budget, official upstream Linux hashes and S2 archive hash still require lead
-  approval before any gate capture.
+### Corrected resource/time plan (honest)
+
+- Sequential 50,000 normal sessions x 30 s observation = 1,500,000 s = **17.36 days** of
+  observation alone, plus tunnel sessions; the delivered sequential normal runner cannot meet a
+  1–2 day capture budget. The earlier "~5–7 working days total with 1–2 day capture" claim is not
+  supported by the delivered sequential code and is withdrawn until the gate orchestrator exists
+  and is benchmarked.
+- Gate design requires per-session isolated normal namespaces with background load. To fit 24 h
+  of pure observation requires at least ceil(50,000*30 / 86,400) = **18 concurrent normal
+  slots**; a practical design target is **32 concurrent isolated slots** = 46,875 s = **13.02 h**
+  pure observation (plus setup/rotation/overhead; 16 slots = 26.04 h). Tunnel sessions with
+  serialized randomized blocks add roughly ~7 h at local loopback speeds (routed-path timeouts
+  may add more), so overall wall time depends on the concurrent namespace/background orchestrator,
+  which is NOT implemented or validated here.
+- Storage/transfer estimates otherwise unchanged: ~100 GB disk + ~100 GB transfer budget; target
+  1,440 tunnel sessions and 50,000 normal sessions; dedicated Linux x64 routed testbed VMs with
+  4–8 vCPU/16–32 GB RAM capture host and 8–16 vCPU/32 GB training host, isolated red-team VM.
+  A1 has not been contacted and requires separate lead authorization plus capability/non-interference
+  confirmation. GitHub Actions is unsuitable for gate capture (design §10).
+
+## Honest status
+
+- Ran locally (Windows 10, Python 3.14.7, direct loopback target; NO real tunnel candidate):
+  unit/regression tests (26 tests including slow W2/W3/W5 direct-target and synthetic mechanics),
+  W3 exact byte counts with sink target, synthetic positive/null mechanics, real Fernet encrypted
+  custody and CLI loader/evaluate with a temporary cryptography install, gate-like manifest
+  refusal tests, pcap parser fixture. All artifacts are NON-GATE.
+- NOT run locally or anywhere: real S2/U2/U1 tunnel captures, tcpdump gateway capture, LightGBM
+  training (not installed), full 10k-replicate full-size bootstrap, independent R1/R2, or the
+  concurrent isolated normal/background gate orchestrator. C1 remains NOT RUN/BLOCKED; overall
+  anti-detect remains SUPERIOR-ELIGIBLE/NOT PROVEN.
+- Open pre-gate interpretation points for lead/reviewer decision (no gate threshold changes):
+  (1) W6 first-30s feature window vs post-idle download; (2) mixed workload rate caps W2/W3/W4/W5/W6.
+  These are unchanged by this blocker-fix commit and remain pending independent review.

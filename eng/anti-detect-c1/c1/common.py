@@ -117,6 +117,49 @@ def read_jsonl(path: Path | str) -> list[dict[str, Any]]:
     return rows
 
 
+class JsonlStreamWriter:
+    """Append-only streaming JSONL writer for linear-cost campaign feature output.
+
+    Refuses to overwrite/append an existing file so a rerun cannot silently mix
+    captures. Each row is written once; cumulative bytes written equal the final
+    file size (unlike rewriting the whole list on every session).
+    """
+
+    def __init__(self, path: Path | str, flush_every: int = 1) -> None:
+        self.path = Path(path)
+        self.flush_every = max(1, int(flush_every))
+        self.rows = 0
+        self.bytes_written = 0
+        self._f: Any = None
+
+    def __enter__(self) -> "JsonlStreamWriter":
+        if self.path.exists():
+            raise C1Error(f"refusing to overwrite existing JSONL output {self.path}")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._f = open(self.path, "x", encoding="utf-8", newline="\n")
+        return self
+
+    def write(self, row: dict[str, Any]) -> int:
+        if self._f is None:
+            raise C1Error("JsonlStreamWriter must be used as a context manager")
+        line = canonical_json(row) + "\n"
+        self._f.write(line)
+        self.rows += 1
+        n = len(line.encode("utf-8"))
+        self.bytes_written += n
+        if self.rows % self.flush_every == 0:
+            self._f.flush()
+        return n
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self._f is not None:
+            try:
+                self._f.flush()
+            finally:
+                self._f.close()
+                self._f = None
+
+
 def assert_non_gate_marker(obj: dict[str, Any]) -> None:
     """Every pilot/mechanics artifact must explicitly carry the non-gate marker."""
     if obj.get("gate_status") != GATE_STATUS_NONGATE:
@@ -129,4 +172,3 @@ def fail(msg: str) -> "NoReturn":
 
 def eprint(*args: Any) -> None:
     print(*args, file=sys.stderr)
-

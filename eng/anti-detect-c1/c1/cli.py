@@ -3,17 +3,22 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
 from .common import C1Error, DEFAULT_BOOTSTRAP_REPLICATES, DEFAULT_SEED, read_json
+from .custody import decrypt_custodian_bundle
 from .model import adjudicate_redteam, evaluate_model, train_primary
 
 
-def load_custodian_labels(path: Path | str) -> dict:
+def load_custodian_labels(path: Path | str, key_hex: str | None = None) -> dict:
     obj = read_json(path)
     if obj.get("encrypted"):
-        raise C1Error("custodian bundle is encrypted; custodian must decrypt in custody before adjudication (not implemented in this prep CLI)")
+        if key_hex is None:
+            key_hex = os.environ.get("C1_CUSTODIAN_KEY_HEX")
+        payload = decrypt_custodian_bundle(obj, key_hex)
+        return payload["labels"]
     payload = json.loads(obj["data"])
     return payload["labels"]
 
@@ -37,6 +42,7 @@ def main(argv: list[str] | None = None) -> int:
     ad = sub.add_parser("adjudicate", help="compute evaluator/R1/R2 statistics after blind scoring and unblinding")
     ad.add_argument("--dev", required=True); ad.add_argument("--custodian-labels", required=True); ad.add_argument("--sources-json", required=True); ad.add_argument("--out", required=True)
     ad.add_argument("--replicates", type=int, default=DEFAULT_BOOTSTRAP_REPLICATES); ad.add_argument("--seed", type=int, default=DEFAULT_SEED); ad.add_argument("--r1-tolerance", type=float, default=1e-9)
+    ad.add_argument("--model-meta", default=None, help="frozen primary model-meta.json for gate eligibility check")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "train":
@@ -47,8 +53,8 @@ def main(argv: list[str] | None = None) -> int:
             res = evaluate_model(args.model_dir, args.dev, args.blind, labels, args.out, replicates=args.replicates, seed=args.seed, enforce_minima=args.enforce_minima, gate_requested=args.gate_requested)
             print(json.dumps({"gate_status": res["gate_status"], "criterion_lower_gt_zero_both_alphas": res["criterion_lower_gt_zero_both_alphas"], "delta": res["delta_U2_minus_S2"], "thresholds": res["thresholds"]}, indent=2)); return 0
         sources = read_json(args.sources_json)
-        res = adjudicate_redteam(args.dev, labels, sources, args.out, replicates=args.replicates, seed=args.seed, r1_tolerance=args.r1_tolerance)
-        print(json.dumps({"r1_reproduction": res["r1_reproduction"], "all_present_sources_pass": res["all_present_sources_pass"], "criteria": {k: v["criterion_lower_gt_zero_both_alphas"] for k, v in res["sources"].items()}}, indent=2)); return 0
+        res = adjudicate_redteam(args.dev, labels, sources, args.out, replicates=args.replicates, seed=args.seed, r1_tolerance=args.r1_tolerance, model_meta_path=args.model_meta)
+        print(json.dumps({"gate_status": res["gate_status"], "r1_reproduction": res["r1_reproduction"], "primary_model_gate_check": res["primary_model_gate_check"], "gate_minima_failures": res["gate_minima_failures"], "gate_redteam_clause_supported": res["gate_redteam_clause_supported"], "all_present_sources_pass": res["all_present_sources_pass"], "criteria": {k: v["criterion_lower_gt_zero_both_alphas"] for k, v in res["sources"].items()}}, indent=2)); return 0
     except C1Error as e:
         print(f"C1_ERROR: {e}", file=sys.stderr); return 2
 

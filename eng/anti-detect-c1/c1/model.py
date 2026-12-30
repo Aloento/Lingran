@@ -16,6 +16,7 @@ from scipy.stats import beta as beta_dist
 from .common import (
     ALPHA_GRID, C1Error, DEFAULT_BOOTSTRAP_REPLICATES, DEFAULT_SEED, FEATURE_VERSION,
     MIN_HOLDOUT_TUNNEL_PER_CELL, MIN_NORMAL_HOLDOUT, MIN_NORMAL_TOTAL,
+    WORKLOADS,
     read_json, read_jsonl, sha256_file, sha256_text, utc_now, write_json, write_jsonl,
 )
 from .features import FEATURE_NAMES, FEATURE_NAMES_SHA256, validate_feature_row
@@ -145,6 +146,20 @@ def calibrate_threshold(neg_scores: np.ndarray | list[float], alpha: float) -> f
     return float(np.nextafter(np.max(arr), np.inf))
 
 
+def gate_eligibility_failures(model_type: str, search_evals: int, n_folds_requested: int, n_folds_effective: int) -> list[str]:
+    """Frozen primary-model eligibility checks (fail closed on any deviation)."""
+    failures: list[str] = []
+    if model_type != "lightgbm":
+        failures.append(f"model_type={model_type!r} is not primary lightgbm")
+    if int(search_evals) != PRIMARY_SEARCH_EVALS:
+        failures.append(f"search_evals={search_evals} != frozen {PRIMARY_SEARCH_EVALS}")
+    if int(n_folds_requested) != PRIMARY_CV_FOLDS:
+        failures.append(f"n_folds_requested={n_folds_requested} != frozen {PRIMARY_CV_FOLDS}")
+    if int(n_folds_effective) != PRIMARY_CV_FOLDS:
+        failures.append(f"cv_folds_effective={n_folds_effective} != frozen {PRIMARY_CV_FOLDS} (need >=5 distinct training rounds)")
+    return failures
+
+
 def train_primary(
     dev_features_path: Path | str,
     out_dir: Path | str,
@@ -237,18 +252,21 @@ def train_primary(
     X_cal = _matrix(cal_rows)
     cal_scores = _predict_model(final_model, model_type, X_cal)
     thresholds = {alpha_key(a): calibrate_threshold(cal_scores, a) for a in ALPHA_GRID}
-    gate_eligible = (model_type == "lightgbm") and search_evals >= PRIMARY_SEARCH_EVALS and search_evals == PRIMARY_SEARCH_EVALS
+    eligibility_failures = gate_eligibility_failures(model_type, search_evals, n_folds, len(folds))
+    gate_eligible = len(eligibility_failures) == 0
     meta: dict[str, Any] = {
         "model_version": "c1-model-v1", "created_at_utc": utc_now(),
         "gate_eligible": bool(gate_eligible),
         "model_type": model_type,
+        "gate_eligibility_failures": eligibility_failures,
         "model_file": model_file.name, "model_file_sha256": sha256_file(model_file),
         "feature_version": FEATURE_VERSION, "feature_names": FEATURE_NAMES,
         "feature_names_sha256": FEATURE_NAMES_SHA256,
         "hyperparameters": best_params, "best_cv_logloss": best[0],
         "selection_metric": PRIMARY_SELECTION_METRIC,
         "search_space": PRIMARY_SEARCH_SPACE, "search_evals": search_evals,
-        "seed": seed, "cv_folds": len(folds), "cv_records": cv_records,
+        "seed": seed, "cv_folds": len(folds), "cv_folds_requested": int(n_folds),
+        "cv_records": cv_records,
         "thresholds": thresholds, "calibration_negatives": len(cal_rows),
         "calibration_alpha_grid": list(ALPHA_GRID),
         "training_counts": {"normal_train": len(normal_train), "tunnel_train_per_group_min": min_count, "tunnel_groups": len(tunnel_groups), "fit_rows": len(fit_rows)},
@@ -374,6 +392,50 @@ def _tpr_at(scores: np.ndarray, threshold: float) -> float:
     return float(np.mean(scores >= threshold)) if scores.size else float("nan")
 
 
+def gate_minima_failures(dev_rows: list[dict[str, Any]], holdout_meta_by_sid: dict[str, dict[str, Any]]) -> list[str]:
+    """Check frozen C1 sampling minima for gate adjudication (fail closed)."""
+    failures: list[str] = []
+    normal_cal = sum(1 for r in dev_rows if r["label"] == "normal" and r["split"] == "calibration")
+    normal_train = sum(1 for r in dev_rows if r["label"] == "normal" and r["split"] == "train")
+    normal_hold = sum(1 for m in holdout_meta_by_sid.values() if m.get("label") == "normal")
+    if normal_cal < 6000:
+        failures.append(f"calibration negatives {normal_cal} < 6000")
+    if normal_hold < MIN_NORMAL_HOLDOUT:
+        failures.append(f"normal holdout {normal_hold} < {MIN_NORMAL_HOLDOUT}")
+    if normal_cal + normal_train + normal_hold < MIN_NORMAL_TOTAL:
+        failures.append(f"normal total {normal_cal + normal_train + normal_hold} < {MIN_NORMAL_TOTAL}")
+    cells: dict[tuple[str, str], int] = defaultdict(int)
+    for m in holdout_meta_by_sid.values():
+        if m.get("label") == "tunnel":
+            cells[(m.get("candidate"), m.get("workload"))] += 1
+    for cand in ("S2", "U2"):
+        for w in WORKLOADS:
+            n = cells.get((cand, w), 0)
+            if n < MIN_HOLDOUT_TUNNEL_PER_CELL:
+                failures.append(f"{cand}/{w} holdout n={n} < {MIN_HOLDOUT_TUNNEL_PER_CELL}")
+    train_groups: dict[str, int] = defaultdict(int)
+    for r in dev_rows:
+        if r["label"] == "tunnel" and r["split"] == "train":
+            train_groups[str(r["group_id"])] += 1
+    if len(train_groups) < len(WORKLOADS):
+        failures.append(f"tunnel train groups {len(train_groups)} < {len(WORKLOADS)}")
+    for g, n in sorted(train_groups.items()):
+        if n < 2 * MIN_HOLDOUT_TUNNEL_PER_CELL:
+            failures.append(f"tunnel train group {g} n={n} < {2 * MIN_HOLDOUT_TUNNEL_PER_CELL}")
+    return failures
+
+
+def primary_gate_status(gate_requested: bool, gate_ok: bool, supported: bool) -> str:
+    """Status helper: a failed primary criterion must never await R1/R2."""
+    if not gate_requested:
+        return "NOT_A_GATE"
+    if not gate_ok:
+        return "C1_NOT_PROVEN_BLOCKED"
+    if not supported:
+        return "C1_NOT_PROVEN_PRIMARY_CRITERION_NOT_MET"
+    return "C1_PRIMARY_STATISTICS_ONLY_AWAIT_R1_R2"
+
+
 def evaluate_model(
     model_dir: Path | str,
     dev_features_path: Path | str,
@@ -475,22 +537,10 @@ def evaluate_model(
         arr = np.asarray(cand_scores, dtype=np.float64); ya = np.asarray(y, dtype=int)
         aucs[cand] = {"roc_auc": roc_auc_binary(ya, arr), "average_precision": average_precision_binary(ya, arr)}
     # Minima for gate.
-    gate_failures: list[str] = []
     normal_cal_n = len(cal_rows); normal_hold_n = len(normal_hold)
-    if enforce_minima:
-        if normal_cal_n < 6000:
-            gate_failures.append(f"calibration negatives {normal_cal_n} < 6000")
-        if normal_hold_n < MIN_NORMAL_HOLDOUT:
-            gate_failures.append(f"normal holdout {normal_hold_n} < {MIN_NORMAL_HOLDOUT}")
-        if normal_cal_n + len([r for r in dev_rows if r["split"] == "train" and r["label"] == "normal"]) + normal_hold_n < MIN_NORMAL_TOTAL:
-            gate_failures.append(f"normal total < {MIN_NORMAL_TOTAL}")
-        for cand in ("S2", "U2"):
-            for w in ("W1", "W2", "W3", "W4", "W5", "W6"):
-                n = len(tunnel_by_cell.get((cand, w), []))
-                if n < MIN_HOLDOUT_TUNNEL_PER_CELL:
-                    gate_failures.append(f"{cand}/{w} holdout n={n} < {MIN_HOLDOUT_TUNNEL_PER_CELL}")
-        if gate_failures and gate_requested:
-            raise C1Error("C1 minima not met: " + "; ".join(gate_failures[:8]))
+    gate_failures = gate_minima_failures(dev_rows, holdout_meta_by_sid) if enforce_minima else []
+    if gate_failures and gate_requested:
+        raise C1Error("C1 minima not met: " + "; ".join(gate_failures[:8]))
     # Bootstrap structures.
     cal_by_group: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in cal_rows:
@@ -562,8 +612,9 @@ def evaluate_model(
             delta_summary[ak] = {"point": None, "one_sided_95_lower": None, "lower_gt_zero": False, "reason": "S2/U2 missing workload cells"}
     supported = bool(have_primary and all(delta_summary[ak]["lower_gt_zero"] for ak in ("0.001", "0.010")))
     gate_ok = bool(gate_requested and meta.get("gate_eligible") and not gate_failures)
+    status = primary_gate_status(gate_requested, gate_ok, supported)
     result: dict[str, Any] = {
-        "gate_status": "NOT_A_GATE" if not gate_ok else "C1_PRIMARY_STATISTICS_ONLY_AWAIT_R1_R2",
+        "gate_status": status,
         "gate_requested": gate_requested, "enforce_minima": enforce_minima,
         "gate_minima_failures": gate_failures,
         "model_dir": str(model_dir), "model_file_sha256": meta.get("model_file_sha256"),
@@ -583,6 +634,84 @@ def evaluate_model(
     return result
 
 
+def _compare_numeric_trees(a: Any, b: Any, tolerance: float, path: str = "root") -> tuple[float, list[str]]:
+    """Compare nested numeric/bool/list/dict values within absolute tolerance."""
+    max_diff = 0.0
+    mismatches: list[str] = []
+
+    def rec(x: Any, y: Any, p: str) -> None:
+        nonlocal max_diff
+        if isinstance(x, dict) and isinstance(y, dict):
+            if set(x) != set(y):
+                mismatches.append(f"{p}: keys differ")
+                return
+            for k in sorted(set(x)):
+                rec(x[k], y[k], f"{p}.{k}")
+        elif isinstance(x, list) and isinstance(y, list):
+            if len(x) != len(y):
+                mismatches.append(f"{p}: length differs")
+                return
+            for i, (xx, yy) in enumerate(zip(x, y)):
+                rec(xx, yy, f"{p}[{i}]")
+        elif isinstance(x, bool) or isinstance(y, bool):
+            if x is not y:
+                mismatches.append(f"{p}: bool {x!r}!={y!r}")
+        elif isinstance(x, (int, float)) and isinstance(y, (int, float)):
+            fx, fy = float(x), float(y)
+            if not (math.isfinite(fx) and math.isfinite(fy)):
+                if fx != fy:
+                    mismatches.append(f"{p}: nonfinite {x}!={y}")
+            else:
+                d = abs(fx - fy)
+                max_diff = max(max_diff, d)
+                if d > tolerance:
+                    mismatches.append(f"{p}: diff={d:g}")
+        elif x != y:
+            mismatches.append(f"{p}: differs")
+
+    rec(a, b, path)
+    return max_diff, mismatches
+
+
+def _primary_model_check(model_meta_path: Path | str | None, evaluator_thresholds: dict[str, float] | None, tolerance: float) -> dict[str, Any]:
+    res: dict[str, Any] = {"provided": False, "path": str(model_meta_path) if model_meta_path else None, "gate_eligible": False, "failures": []}
+    failures: list[str] = res["failures"]
+    if not model_meta_path:
+        failures.append("primary model metadata not supplied (--model-meta path/to/model-meta.json)")
+        return res
+    try:
+        meta = read_json(Path(model_meta_path))
+    except Exception as e:
+        failures.append(f"primary model metadata unreadable: {e}")
+        return res
+    res["provided"] = True
+    if meta.get("model_type") != "lightgbm":
+        failures.append(f"model_type={meta.get('model_type')!r} is not primary lightgbm")
+    if meta.get("gate_eligible") is not True:
+        failures.append("model gate_eligible is not true")
+    if meta.get("cv_folds") != PRIMARY_CV_FOLDS:
+        failures.append(f"cv_folds={meta.get('cv_folds')} != frozen {PRIMARY_CV_FOLDS}")
+    if meta.get("cv_folds_requested") != PRIMARY_CV_FOLDS:
+        failures.append(f"cv_folds_requested={meta.get('cv_folds_requested')} != frozen {PRIMARY_CV_FOLDS}")
+    if meta.get("search_evals") != PRIMARY_SEARCH_EVALS:
+        failures.append(f"search_evals={meta.get('search_evals')} != frozen {PRIMARY_SEARCH_EVALS}")
+    if meta.get("feature_names_sha256") != FEATURE_NAMES_SHA256:
+        failures.append("primary model feature schema mismatch")
+    if meta.get("gate_eligibility_failures") not in (None, []):
+        failures.append(f"model reports gate_eligibility_failures={meta.get('gate_eligibility_failures')!r}")
+    meta_thr = meta.get("thresholds")
+    if not isinstance(meta_thr, dict):
+        failures.append("primary model metadata missing thresholds")
+    elif evaluator_thresholds is not None:
+        for ak in ("0.001", "0.010"):
+            if ak not in meta_thr:
+                failures.append(f"primary model metadata missing threshold {ak}")
+            elif abs(float(meta_thr[ak]) - float(evaluator_thresholds[ak])) > tolerance:
+                failures.append(f"evaluator threshold {ak} differs from frozen primary model threshold")
+    res["gate_eligible"] = len(failures) == 0
+    return res
+
+
 def adjudicate_redteam(
     dev_features_path: Path | str,
     holdout_meta_by_sid: dict[str, dict[str, Any]],
@@ -591,19 +720,33 @@ def adjudicate_redteam(
     replicates: int = DEFAULT_BOOTSTRAP_REPLICATES,
     seed: int = DEFAULT_SEED,
     r1_tolerance: float = 1e-9,
+    model_meta_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Compute evaluator/R1/R2 metrics from sealed score files after unblinding.
+    """Compute evaluator/R1/R2 metrics after unblinding, failing closed on gaps.
 
-    Each source dict: {"scores": path to holdout score JSONL, "calibration_scores": optional path to
-    score JSONL for dev calibration session_ids (row {session_id, score}); "thresholds": optional
-    {"0.001": float, "0.010": float}}. R1 may omit calibration scores/thresholds only if
-    thresholds are supplied (frozen evaluator thresholds). R2 should supply calibration_scores.
+    Each source must provide holdout scores and calibration_scores for every D
+    calibration session (R1/R2 calibration scores are required so thresholds and
+    bootstrap intervals are recomputed from resampled calibration negatives, matching
+    evaluate_model). Supplied thresholds are optional cross-checks and must agree
+    with thresholds recomputed from calibration_scores.
+
+    Gate clause support additionally requires: primary model metadata proving the
+    frozen LightGBM spec (gate_eligible, 5 CV folds, 24 search evals, feature schema,
+    thresholds), full C1 sampling minima, R1 reproduction of scores + thresholds +
+    calibration scores + TPR/FPR/CI metrics, and all three sources passing Delta at
+    both alpha levels. Lead/reviewer still sign the final verdict.
     """
+    tol = float(r1_tolerance)
     dev_rows = load_dev_rows(dev_features_path)
     cal_rows = [r for r in dev_rows if r["split"] == "calibration" and r["label"] == "normal"]
+    if not cal_rows:
+        raise C1Error("dev package has no normal calibration rows")
     results: dict[str, Any] = {}
     score_maps: dict[str, dict[str, float]] = {}
+    cal_score_maps: dict[str, dict[str, float]] = {}
     for name, cfg in source_dirs.items():
+        if not isinstance(cfg, dict) or not cfg.get("scores"):
+            raise C1Error(f"{name}: source config needs scores path")
         rows = read_jsonl(Path(cfg["scores"]))
         smap = {r["session_id"]: float(r["score"]) for r in rows}
         if len(smap) != len(rows):
@@ -613,16 +756,23 @@ def adjudicate_redteam(
         extra = sorted(set(smap) - set(holdout_meta_by_sid))
         if missing or extra:
             raise C1Error(f"{name}: score/session mismatch missing={missing[:3]} extra={extra[:3]}")
-        if cfg.get("calibration_scores"):
-            crows = read_jsonl(Path(cfg["calibration_scores"]))
-            cmap = {r["session_id"]: float(r["score"]) for r in crows}
-            if set(cmap) != {r["session_id"] for r in cal_rows}:
-                raise C1Error(f"{name}: calibration score IDs do not match dev calibration")
-        elif cfg.get("thresholds"):
-            cmap = None
-        else:
-            raise C1Error(f"{name}: needs calibration_scores or thresholds")
-        thresholds = {ak: calibrate_threshold(np.asarray([cmap[r["session_id"]] for r in cal_rows]), float(ak)) for ak in ("0.001", "0.010")} if cmap is not None else {ak: float(cfg["thresholds"][ak]) for ak in ("0.001", "0.010")}
+        if not cfg.get("calibration_scores"):
+            raise C1Error(f"{name}: calibration_scores is required for gate adjudication; fixed-threshold bootstrap intervals are not gate CI")
+        crows = read_jsonl(Path(cfg["calibration_scores"]))
+        cmap = {r["session_id"]: float(r["score"]) for r in crows}
+        if len(cmap) != len(crows):
+            raise C1Error(f"{name}: duplicate calibration score session_id")
+        if set(cmap) != {r["session_id"] for r in cal_rows}:
+            raise C1Error(f"{name}: calibration score IDs do not match dev calibration")
+        cal_score_maps[name] = cmap
+        thresholds = {ak: calibrate_threshold(np.asarray([cmap[r["session_id"]] for r in cal_rows]), float(ak)) for ak in ("0.001", "0.010")}
+        if cfg.get("thresholds") is not None:
+            supplied = cfg["thresholds"]
+            for ak in ("0.001", "0.010"):
+                if ak not in supplied:
+                    raise C1Error(f"{name}: supplied thresholds missing {ak}")
+                if abs(float(supplied[ak]) - thresholds[ak]) > tol:
+                    raise C1Error(f"{name}: supplied threshold {ak} inconsistent with calibration_scores")
         tunnel_strata: dict[tuple[str, str], dict[int, np.ndarray]] = {}
         tunnel_arrs: dict[tuple[str, str], np.ndarray] = {}
         tmp: dict[tuple[str, str], list[tuple[float, int]]] = defaultdict(list)
@@ -643,35 +793,36 @@ def adjudicate_redteam(
         pooled = {}; per_work = {}; per_ci = {}
         for cand in ("S2", "U2"):
             per_work[cand] = {}
+            per_ci[cand] = {}
             for w in ("W1", "W2", "W3", "W4", "W5", "W6"):
                 arr = tunnel_arrs.get((cand, w), np.array([], dtype=np.float64))
                 per_work[cand][w] = {ak: _tpr_at(arr, thresholds[ak]) for ak in ("0.001", "0.010")}
+                per_ci[cand][w] = {}
+                for ak in ("0.001", "0.010"):
+                    k = int(np.sum(arr >= thresholds[ak])) if arr.size else 0
+                    per_ci[cand][w][ak] = list(clopper_pearson(k, int(arr.size)))
             pooled[cand] = {ak: float(np.mean([per_work[cand][w][ak] for w in ("W1", "W2", "W3", "W4", "W5", "W6")])) for ak in ("0.001", "0.010")}
         fpr = {ak: {"k": int(np.sum(normal_scores >= thresholds[ak])), "n": int(normal_scores.size)} for ak in ("0.001", "0.010")}
         for ak in fpr:
             fpr[ak]["rate"] = fpr[ak]["k"] / fpr[ak]["n"] if fpr[ak]["n"] else None
             fpr[ak]["clopper_pearson_95"] = list(clopper_pearson(fpr[ak]["k"], fpr[ak]["n"]))
-        # Bootstrap delta; calibration strata for this source.
+        # Bootstrap Delta; calibration thresholds are always recomputed inside each replicate.
         cal_strata: dict[str, dict[int, np.ndarray]] = {}
-        if cmap is not None:
-            by_g: dict[str, list[dict[str, Any]]] = defaultdict(list)
-            for r in cal_rows:
-                by_g[r["group_id"]].append(r)
-            for g, rs in by_g.items():
-                by_r: dict[int, list[float]] = defaultdict(list)
-                for r in rs:
-                    by_r[int(r["round"])].append(cmap[r["session_id"]])
-                cal_strata[g] = {k: np.asarray(v, dtype=np.float64) for k, v in sorted(by_r.items())}
+        by_g: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for r in cal_rows:
+            by_g[r["group_id"]].append(r)
+        for g, rs in by_g.items():
+            by_r: dict[int, list[float]] = defaultdict(list)
+            for r in rs:
+                by_r[int(r["round"])].append(cmap[r["session_id"]])
+            cal_strata[g] = {k: np.asarray(v, dtype=np.float64) for k, v in sorted(by_r.items())}
         rng = np.random.default_rng(int(seed))
         reps = int(replicates)
         deltas = {ak: np.empty(reps, dtype=np.float64) for ak in ("0.001", "0.010")}
         have_primary = all((c, w) in tunnel_strata for c in ("S2", "U2") for w in ("W1", "W2", "W3", "W4", "W5", "W6"))
         for b in range(reps):
-            if cmap is not None:
-                cal_res = _resample_strata(cal_strata, rng)
-                thr_res = {ak: calibrate_threshold(cal_res, float(ak)) for ak in ("0.001", "0.010")}
-            else:
-                thr_res = thresholds
+            cal_res = _resample_strata(cal_strata, rng)
+            thr_res = {ak: calibrate_threshold(cal_res, float(ak)) for ak in ("0.001", "0.010")}
             if not have_primary:
                 for ak in ("0.001", "0.010"):
                     deltas[ak][b] = float("nan")
@@ -691,15 +842,74 @@ def adjudicate_redteam(
         for ak in ("0.001", "0.010"):
             pt = pooled["U2"][ak] - pooled["S2"][ak] if have_primary else None
             lo = float(np.percentile(deltas[ak], 5.0)) if have_primary else None
-            ds[ak] = {"point": pt, "one_sided_95_lower": lo, "lower_gt_zero": bool(lo is not None and lo > 0.0)}
-        results[name] = {"thresholds": thresholds, "pooled_tpr_equal_workload_weight": pooled, "per_workload_tpr": per_work, "normal_holdout_fpr": fpr, "delta_U2_minus_S2": ds, "criterion_lower_gt_zero_both_alphas": bool(have_primary and all(ds[ak]["lower_gt_zero"] for ak in ("0.001", "0.010"))), "bootstrap": {"replicates": reps, "seed": seed}}
-    r1_match = None
+            hi = float(np.percentile(deltas[ak], 95.0)) if have_primary else None
+            ds[ak] = {"point": pt, "one_sided_95_lower": lo, "one_sided_95_upper": hi, "lower_gt_zero": bool(lo is not None and lo > 0.0)}
+        results[name] = {
+            "thresholds": thresholds, "pooled_tpr_equal_workload_weight": pooled,
+            "per_workload_tpr": per_work, "per_workload_tpr_ci": per_ci,
+            "normal_holdout_fpr": fpr, "delta_U2_minus_S2": ds,
+            "criterion_lower_gt_zero_both_alphas": bool(have_primary and all(ds[ak]["lower_gt_zero"] for ak in ("0.001", "0.010"))),
+            "bootstrap": {"replicates": reps, "seed": seed, "resample": "cluster bootstrap: rounds with replacement then sessions within round, stratified by normal group_id and candidate x workload; calibration thresholds recomputed per replicate from supplied calibration_scores"},
+        }
+    evaluator_thresholds = results["evaluator"]["thresholds"] if "evaluator" in results else None
+    model_check = _primary_model_check(model_meta_path, evaluator_thresholds, tol)
+    r1_match: dict[str, Any] | None = None
     if "evaluator" in score_maps and "r1" in score_maps:
         common = sorted(set(score_maps["evaluator"]) & set(score_maps["r1"]))
         max_abs = max((abs(score_maps["evaluator"][s] - score_maps["r1"][s]) for s in common), default=float("inf"))
-        r1_match = {"max_abs_diff": max_abs, "tolerance": r1_tolerance, "scores_match": bool(max_abs <= r1_tolerance), "n_common": len(common)}
-    required_present = all(k in results for k in ("evaluator", "r1", "r2"))
-    out = {"gate_status": "C1_REDTEAM_ADJUDICATION", "sources": results, "r1_reproduction": r1_match, "required_sources_for_gate": ["evaluator", "r1", "r2"], "all_required_present": required_present, "all_present_sources_pass": all(v["criterion_lower_gt_zero_both_alphas"] for v in results.values()), "gate_redteam_clause_supported": bool(required_present and r1_match and r1_match.get("scores_match") and all(v["criterion_lower_gt_zero_both_alphas"] for v in results.values())), "note": "C1 gate requires primary evaluator C1 pass plus R1/R2 separation in same direction at both FPR targets; this file records computed statistics, lead/reviewer sign the verdict."}
+        scores_match = bool(len(common) == len(holdout_meta_by_sid) and max_abs <= tol)
+        th_diff, th_mismatch = _compare_numeric_trees(results["evaluator"]["thresholds"], results["r1"]["thresholds"], tol, "thresholds")
+        cal_diff, cal_mismatch = _compare_numeric_trees(cal_score_maps["evaluator"], cal_score_maps["r1"], tol, "calibration_scores")
+        metric_fields = ("pooled_tpr_equal_workload_weight", "per_workload_tpr", "per_workload_tpr_ci", "normal_holdout_fpr", "delta_U2_minus_S2")
+        eval_sub = {k: results["evaluator"][k] for k in metric_fields}
+        r1_sub = {k: results["r1"][k] for k in metric_fields}
+        metric_diff, metric_mismatch = _compare_numeric_trees(eval_sub, r1_sub, tol, "metrics")
+        r1_match = {
+            "max_abs_diff": max_abs, "tolerance": tol, "scores_match": scores_match, "n_common": len(common),
+            "thresholds_evaluator": results["evaluator"]["thresholds"], "thresholds_r1": results["r1"]["thresholds"],
+            "thresholds_max_abs_diff": th_diff, "thresholds_match": len(th_mismatch) == 0,
+            "calibration_max_abs_diff": cal_diff, "calibration_scores_match": len(cal_mismatch) == 0, "n_calibration": len(cal_rows),
+            "metrics_max_abs_diff": metric_diff, "metrics_match": len(metric_mismatch) == 0,
+            "mismatches": (th_mismatch + cal_mismatch + metric_mismatch)[:30],
+            "all_match": bool(scores_match and len(th_mismatch) == 0 and len(cal_mismatch) == 0 and len(metric_mismatch) == 0),
+        }
+    required = ("evaluator", "r1", "r2")
+    required_present = all(k in results for k in required)
+    all_present_sources_pass = bool(results) and all(v["criterion_lower_gt_zero_both_alphas"] for v in results.values())
+    minima_failures = gate_minima_failures(dev_rows, holdout_meta_by_sid)
+    readiness_failures: list[str] = []
+    for k in required:
+        if k not in results:
+            readiness_failures.append(f"missing required source: {k}")
+    for f in model_check.get("failures", []):
+        readiness_failures.append(f"primary_model: {f}")
+    for f in minima_failures:
+        readiness_failures.append(f"minima: {f}")
+    if r1_match is None:
+        readiness_failures.append("R1 reproduction unavailable (evaluator and r1 required)")
+    elif not r1_match["all_match"]:
+        readiness_failures.append("R1 reproduction mismatch (scores/thresholds/calibration/metrics)")
+    for k in required:
+        if k in results and not results[k]["criterion_lower_gt_zero_both_alphas"]:
+            readiness_failures.append(f"{k}: separation criterion not met at both alphas")
+    clause = bool(
+        required_present and model_check["gate_eligible"] and not minima_failures
+        and r1_match is not None and r1_match["all_match"]
+        and all(results[k]["criterion_lower_gt_zero_both_alphas"] for k in required)
+    )
+    out = {
+        "gate_status": "C1_REDTEAM_CLAUSE_SUPPORTED_AWAIT_LEAD_SIGNOFF" if clause else "C1_NOT_PROVEN_BLOCKED",
+        "adjudication_status": "REDTEAM_CLAUSE_SUPPORTED_AWAIT_LEAD_SIGNOFF" if clause else "NOT_PROVEN_BLOCKED",
+        "sources": results,
+        "r1_reproduction": r1_match,
+        "primary_model_gate_check": model_check,
+        "gate_minima_failures": minima_failures,
+        "gate_readiness_failures": readiness_failures,
+        "required_sources_for_gate": list(required),
+        "all_required_present": required_present,
+        "all_present_sources_pass": all_present_sources_pass,
+        "gate_redteam_clause_supported": clause,
+        "note": "Fail-closed computed helper; lead/reviewer sign final verdict. Requires supplied calibration_scores for every source, primary model metadata, full C1 minima, R1 reproduction of scores+thresholds+calibration+TPR/FPR/CI, and all three sources passing Delta at both alphas.",
+    }
     write_json(out_path, out)
     return out
-

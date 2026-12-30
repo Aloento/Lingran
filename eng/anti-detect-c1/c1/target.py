@@ -2,6 +2,7 @@
 Only synthetic, seeded byte patterns cross this service; no plaintext is logged.
 Protocol:
   U + <Q upload_len> + upload_len bytes  -> echo the same bytes immediately (full duplex)
+  S + <Q upload_len> + upload_len bytes  -> sink: read and discard upload bytes (no echo)
   D + <Q download_len> + <Q seed>        -> deterministic pattern bytes
 """
 from __future__ import annotations
@@ -80,6 +81,16 @@ class _TargetHandler(socketserver.BaseRequestHandler):
                         if not data:
                             return
                         sock.sendall(data)
+                        remaining -= len(data)
+                elif op == b"S":
+                    upload_len = struct.unpack("<Q", _recv_exact(sock, 8))[0]
+                    if upload_len > 512 * 1024 * 1024:
+                        return
+                    remaining = upload_len
+                    while remaining > 0:
+                        data = sock.recv(min(65536, remaining))
+                        if not data:
+                            return
                         remaining -= len(data)
                 elif op == b"D":
                     head = _recv_exact(sock, 16)
@@ -174,4 +185,3 @@ if __name__ == "__main__":
                 time.sleep(1)
         except KeyboardInterrupt:
             pass
-

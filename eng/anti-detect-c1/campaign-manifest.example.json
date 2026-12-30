@@ -17,7 +17,7 @@
     "client_ip": "REPLACE-CLIENT-IP",
     "server_ip": "REPLACE-SERVER-IP",
     "bpf_filter": "REPLACE PER-SESSION BPF FILTER e.g. host REPLACE-CLIENT-IP and host REPLACE-SERVER-IP",
-    "isolation": "REPLACE e.g. per_session_netns; required for gate_candidate",
+    "isolation": null,
     "snaplen": 96,
     "keep_audit_pcap": false
   },

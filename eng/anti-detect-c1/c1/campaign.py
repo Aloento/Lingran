@@ -20,8 +20,8 @@ from typing import Any
 
 from .capture import TcpdumpCapturer, shape_records_from_pcap_file
 from .common import (
-    C1Error, DEFAULT_SEED, GATE_STATUS_NONGATE, WORKLOADS, canonical_json, read_json,
-    sha256_file, utc_now, write_json, write_jsonl,
+    C1Error, DEFAULT_SEED, GATE_STATUS_NONGATE, JsonlStreamWriter, WORKLOADS,
+    canonical_json, read_json, sha256_file, utc_now, write_json,
 )
 from .features import FEATURE_NAMES, FEATURE_NAMES_SHA256, FEATURE_VERSION, extract_raw_file, validate_feature_row
 from .normal import run_normal_profile
@@ -115,6 +115,29 @@ def _wait_tcp(host: str, port: int, timeout_s: float) -> None:
     raise C1Error(f"proxy {host}:{port} not ready within {timeout_s}s: {last}")
 
 
+def _require_nongate_capture(man: dict[str, Any]) -> str:
+    """Fail closed for gate-like manifests; capture runners produce NOT_A_GATE only.
+
+    Gate capture requires concurrent isolated normal namespaces/background load and
+    verified per-session attribution, which is not implemented/validated yet. Any
+    gate_candidate mode, non-NOT_A_GATE label, or declared isolation mechanism is
+    refused before output directories are created. Output labels are never copied
+    from caller-supplied manifest fields.
+    """
+    mode = str(man.get("mode", "non_gate"))
+    supplied_status = man.get("gate_status", GATE_STATUS_NONGATE)
+    cap = man.get("capture") if isinstance(man.get("capture"), dict) else {}
+    isolation = cap.get("isolation")
+    isolation_set = isolation not in (None, "", "none", "None", False)
+    if mode != "non_gate" or supplied_status != GATE_STATUS_NONGATE or isolation_set:
+        raise C1Error(
+            "capture runners are NON-GATE sequential mechanics only; gate_candidate/normal "
+            "isolation/background orchestration is not implemented, so mode/gate_status/isolation "
+            "must be non_gate/NOT_A_GATE/absent (refusing before creating output)"
+        )
+    return GATE_STATUS_NONGATE
+
+
 def _capture_one(man: dict[str, Any], out: Path, sid: str, run_fn: Any, tmp_pcap: Path, keep_pcap: bool) -> dict[str, Any]:
     cap = man["capture"]
     filt = cap.get("bpf_filter")
@@ -139,59 +162,62 @@ def _capture_one(man: dict[str, Any], out: Path, sid: str, run_fn: Any, tmp_pcap
 
 
 def run_tunnel_campaign(manifest_path: Path | str, out_dir: Path | str, plan_dir: Path | str | None = None) -> dict[str, Any]:
-    """Execute scheduled tunnel sessions on a provisioned Linux capture host (gate or non-gate)."""
+    """Execute scheduled non-gate tunnel mechanics on a Linux capture host.
+
+    Gate-mode capture is refused fail-closed until the approved gate orchestration is
+    implemented and validated; outputs are always labelled NOT_A_GATE.
+    """
+    man = read_json(manifest_path)
+    _require_nongate_capture(man)
     if os.name != "posix":
         raise C1Error("tunnel campaign capture requires Linux/POSIX; Windows local runs are mechanics only")
-    man = read_json(manifest_path)
     out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
     pdir = Path(plan_dir) if plan_dir else out / "plan"
     if not (pdir / "schedules/tunnel-schedule.json").exists():
         plan_campaign(manifest_path, pdir)
     sched = read_json(pdir / "schedules/tunnel-schedule.json")
     rows = sorted(sched["sessions"], key=lambda r: (int(r["round"]), int(r["order_in_block"])))
-    if man.get("mode") == "gate_candidate":
-        if man.get("gate_status") != "C1_GATE_CANDIDATE":
-            raise C1Error("gate_candidate manifest must set gate_status=C1_GATE_CANDIDATE")
-        if not man.get("capture", {}).get("isolation"):
-            raise C1Error("gate_candidate requires capture.isolation metadata for per-session netns or equivalent")
-        if not man.get("capture", {}).get("bpf_filter"):
-            raise C1Error("gate_candidate requires per-session capture.bpf_filter")
     pgrp = _ProcessGroup()
     session_records: list[dict[str, Any]] = []
-    features: list[dict[str, Any]] = []
     keep_pcap = bool(man.get("capture", {}).get("keep_audit_pcap", False))
     tmp_dir = out / "pcap-temp"; tmp_dir.mkdir(parents=True, exist_ok=True)
+    features_path = out / "features" / "all.jsonl"
     try:
-        for cname, ccfg in man["candidates"].items():
-            pgrp.start(cname, ccfg, out / "logs")
-        for cname, ccfg in man["candidates"].items():
-            _wait_tcp(ccfg["proxy_host"], ccfg["proxy_port"], float(ccfg.get("ready_timeout_s", 30)))
-        target = man["target"]
-        for row in rows:
-            cand = row["candidate"]
-            ccfg = man["candidates"][cand]
-            adapter = Socks5TcpAdapter(ccfg["proxy_host"], ccfg["proxy_port"])
-            sid = row["session_id"]
-            seed = int(row["capture_seed"]) + int(row["order_in_block"]) + 1
-            cap_meta = man.get("capture", {})
-            def run_fn(row=row, adapter=adapter, seed=seed, target=target) -> dict[str, Any]:
-                return run_workload(row["workload"], adapter, target["host"], int(target["port"]), seed=seed)
-            one = _capture_one(man, out, sid, run_fn, tmp_dir / f"{sid}.pcap", keep_pcap)
-            session_records.append({"session_id": sid, "candidate": cand, "workload": row["workload"], "round": row["round"], "split": row["split"], "dev_group": row["dev_group"], "result": one["result"], "capture": one["capture"]})
-            features.append(one["feature"])
-            write_jsonl(out / "features" / "all.jsonl", features)
-            write_json(out / "capture-progress.json", {"gate_status": man.get("gate_status", GATE_STATUS_NONGATE), "completed": len(session_records), "total": len(rows), "updated_at_utc": utc_now()})
+        with JsonlStreamWriter(features_path) as feature_writer:
+            for cname, ccfg in man["candidates"].items():
+                pgrp.start(cname, ccfg, out / "logs")
+            for cname, ccfg in man["candidates"].items():
+                _wait_tcp(ccfg["proxy_host"], ccfg["proxy_port"], float(ccfg.get("ready_timeout_s", 30)))
+            target = man["target"]
+            for row in rows:
+                cand = row["candidate"]
+                ccfg = man["candidates"][cand]
+                adapter = Socks5TcpAdapter(ccfg["proxy_host"], ccfg["proxy_port"])
+                sid = row["session_id"]
+                seed = int(row["capture_seed"]) + int(row["order_in_block"]) + 1
+                def run_fn(row=row, adapter=adapter, seed=seed, target=target) -> dict[str, Any]:
+                    return run_workload(row["workload"], adapter, target["host"], int(target["port"]), seed=seed)
+                one = _capture_one(man, out, sid, run_fn, tmp_dir / f"{sid}.pcap", keep_pcap)
+                session_records.append({"session_id": sid, "candidate": cand, "workload": row["workload"], "round": row["round"], "split": row["split"], "dev_group": row["dev_group"], "result": one["result"], "capture": one["capture"]})
+                feature_writer.write(one["feature"])
+                write_json(out / "capture-progress.json", {"gate_status": GATE_STATUS_NONGATE, "completed": len(session_records), "total": len(rows), "updated_at_utc": utc_now(), "feature_rows_written": feature_writer.rows, "feature_bytes_written": feature_writer.bytes_written})
     finally:
         pgrp.stop()
-    write_json(out / "sessions-tunnel.json", {"gate_status": man.get("gate_status", GATE_STATUS_NONGATE), "sessions": session_records})
-    return {"gate_status": man.get("gate_status", GATE_STATUS_NONGATE), "completed": len(session_records), "total": len(rows), "features_path": str(out / "features/all.jsonl")}
+    write_json(out / "sessions-tunnel.json", {"gate_status": GATE_STATUS_NONGATE, "sessions": session_records})
+    return {"gate_status": GATE_STATUS_NONGATE, "completed": len(session_records), "total": len(rows), "features_path": str(features_path)}
 
 
 def run_normal_campaign(manifest_path: Path | str, out_dir: Path | str, plan_dir: Path | str | None = None) -> dict[str, Any]:
-    """Execute scheduled synthetic normal-profile sessions through tcpdump on a Linux capture host."""
+    """Execute scheduled synthetic normal-profile sessions through tcpdump (non-gate only).
+
+    This sequential runner is NOT gate-eligible: it has no concurrent isolated
+    namespaces/background load. Gate-like manifests are refused before output; all
+    outputs are labelled NOT_A_GATE. Features stream once to disk (linear writes).
+    """
+    man = read_json(manifest_path)
+    _require_nongate_capture(man)
     if os.name != "posix":
         raise C1Error("normal campaign capture requires Linux/POSIX; Windows local runs are mechanics only")
-    man = read_json(manifest_path)
     out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
     pdir = Path(plan_dir) if plan_dir else out / "plan"
     if not (pdir / "schedules/normal-schedule.json").exists():
@@ -202,20 +228,21 @@ def run_normal_campaign(manifest_path: Path | str, out_dir: Path | str, plan_dir
     nor = man.get("normal", {})
     keep_pcap = bool(man.get("capture", {}).get("keep_audit_pcap", False))
     tmp_dir = out / "pcap-temp"; tmp_dir.mkdir(parents=True, exist_ok=True)
-    records: list[dict[str, Any]] = []; features: list[dict[str, Any]] = []
+    records: list[dict[str, Any]] = []
     adapter = DirectTcpAdapter()
-    for row in rows:
-        sid = row["session_id"]
-        seed = int(row["capture_seed"]) + int(row["order_in_block"]) + 1
-        def run_fn(row=row, seed=seed) -> dict[str, Any]:
-            return run_normal_profile(row["profile"], adapter, target["host"], int(target["port"]), seed=seed, duration_s=float(nor.get("observation_s", 30.0)), udp_host=nor.get("udp_host"), udp_port=nor.get("udp_port"))
-        one = _capture_one(man, out, sid, run_fn, tmp_dir / f"{sid}.pcap", keep_pcap)
-        records.append({"session_id": sid, "profile": row["profile"], "round": row["round"], "split": row["split"], "dev_group": row["dev_group"], "result": one["result"], "capture": one["capture"]})
-        features.append(one["feature"])
-        write_jsonl(out / "features" / "all.jsonl", features)
-        write_json(out / "normal-progress.json", {"gate_status": man.get("gate_status", GATE_STATUS_NONGATE), "completed": len(records), "total": len(rows), "updated_at_utc": utc_now()})
-    write_json(out / "sessions-normal.json", {"gate_status": man.get("gate_status", GATE_STATUS_NONGATE), "sessions": records})
-    return {"gate_status": man.get("gate_status", GATE_STATUS_NONGATE), "completed": len(records), "total": len(rows), "features_path": str(out / "features/all.jsonl")}
+    features_path = out / "features" / "all.jsonl"
+    with JsonlStreamWriter(features_path) as feature_writer:
+        for row in rows:
+            sid = row["session_id"]
+            seed = int(row["capture_seed"]) + int(row["order_in_block"]) + 1
+            def run_fn(row=row, seed=seed) -> dict[str, Any]:
+                return run_normal_profile(row["profile"], adapter, target["host"], int(target["port"]), seed=seed, duration_s=float(nor.get("observation_s", 30.0)), udp_host=nor.get("udp_host"), udp_port=nor.get("udp_port"))
+            one = _capture_one(man, out, sid, run_fn, tmp_dir / f"{sid}.pcap", keep_pcap)
+            records.append({"session_id": sid, "profile": row["profile"], "round": row["round"], "split": row["split"], "dev_group": row["dev_group"], "result": one["result"], "capture": one["capture"]})
+            feature_writer.write(one["feature"])
+            write_json(out / "normal-progress.json", {"gate_status": GATE_STATUS_NONGATE, "completed": len(records), "total": len(rows), "updated_at_utc": utc_now(), "feature_rows_written": feature_writer.rows, "feature_bytes_written": feature_writer.bytes_written})
+    write_json(out / "sessions-normal.json", {"gate_status": GATE_STATUS_NONGATE, "sessions": records})
+    return {"gate_status": GATE_STATUS_NONGATE, "completed": len(records), "total": len(rows), "features_path": str(features_path)}
 
 
 def main(argv: list[str] | None = None) -> int:

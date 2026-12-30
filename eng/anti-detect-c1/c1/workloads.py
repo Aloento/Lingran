@@ -261,6 +261,22 @@ def _download(sock: socket.socket, length: int, seed: int, deadline: float, limi
     result.integrity_ok = True
 
 
+def _upload_sink(sock: socket.socket, length: int, seed: int, deadline: float, limiter: RateLimiter | None, result: FlowResult) -> None:
+    """Sequential upload to the sink target (no echo); only upload payload bytes counted."""
+    hdr = b"S" + struct.pack("<Q", length)
+    _send_all(sock, hdr, deadline, limiter, None)
+    off = 0
+    while off < length:
+        n = min(16384, length - off)
+        chunk = pattern_chunk(seed, off, n)
+        _send_all(sock, chunk, deadline, limiter, None)
+        off += n
+    result.bytes_sent += off
+    result.digests["upload_sink_sent_sha256"] = pattern_digest(seed, length)
+    if off != length:
+        raise C1Error(f"upload sink sent mismatch {off}/{length}")
+
+
 def _close(sock: socket.socket | None) -> None:
     if sock is not None:
         try:
@@ -368,8 +384,10 @@ def run_workload(
         ft0 = time.monotonic()
         try:
             sock = _connect(adapter, target_host, target_port, min(connect_timeout_s, max(0.001, deadline - time.monotonic())))
-            stop = threading.Event()
-            _upload_echo(sock, 1024 * 1024, seed + 1, deadline, limiter, limiter, stop, fr)
+            # Frozen design W3: one connection, 1 MiB upload then 1 MiB download
+            # sequentially. Use the non-echoing sink target for the upload phase so
+            # the realized workload is exactly 1 MiB up + 1 MiB down (not 1 up + 2 down).
+            _upload_sink(sock, 1024 * 1024, seed + 1, deadline, limiter, fr)
             _download(sock, 1024 * 1024, seed + 2, deadline, limiter, fr)
             fr.ok = True
         except TimeoutError as e:
@@ -482,4 +500,3 @@ def run_workload(
         "adapter": getattr(adapter, "name", type(adapter).__name__),
         "seed": seed,
     }
-
