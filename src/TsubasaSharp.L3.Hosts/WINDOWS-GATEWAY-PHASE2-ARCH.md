@@ -120,23 +120,50 @@ target because it matches ordinary egress-address NAT deployment.
 
 | Gate | What it proves | Status |
 | --- | --- | --- |
-| G1 WFP coexist/order | WinDivert captures pool packets and reinjects through the kernel forward path while static WFP deny filters are installed at lower sublayer weight; closing the WinDivert engine leaves static WFP blocking pool forwarding (fail closed). | PENDING |
-| G2 Outbound ICMPv4/IPv6 echo NAT44/NAT66 | Lease echo reaches synthetic WAN peer with translated source/identifier and valid checksum; no WinNAT. | PENDING (spike proved only forward-layer v6 without WFP/host services) |
-| G3 Return path | Reply to egress address is captured at NETWORK inbound before local delivery, de-NATed, forward-injected and read from the TUN by the server path. | PENDING |
-| G4 Host services preserved | Local UDP/TCP service bound to egress address/port remains reachable while gateway handles are active; unmatched inbound is re-injected and no self-capture loop occurs. | PENDING |
+| G1 WFP coexist/order | WinDivert captures pool packets and reinjects through the kernel forward path while static WFP deny filters are installed at lower sublayer weight; closing the WinDivert engine leaves static WFP blocking pool forwarding (fail closed). | PROVEN (run 52711997869, in-process engine Dispose; real crash/process-kill recovery remains G12) |
+| G2 Outbound ICMPv4/IPv6 echo NAT44/NAT66 | Lease echo reaches synthetic WAN peer with translated source/identifier and valid checksum; no WinNAT. | PROVEN for ICMP echo, both families (run 52711997869) |
+| G3 Return path | Reply to egress address is captured at NETWORK inbound before local delivery, de-NATed, forward-injected and read from the TUN by the server path. | PROVEN for ICMP echo, both families (run 52711997869) |
+| G4 Host services preserved | Local UDP/TCP service bound to egress address/port remains reachable while gateway handles are active; unmatched inbound is re-injected and no self-capture loop occurs. | PARTIAL: UDP proven both families with a test-only firewall rule and no self-capture loop; TCP host service and firewall-blocked host ICMP replies not yet proven (run 52711997869) |
 | G5 TCP NAT44/NAT66 ports | SYN/data/ACK/close through NAT with port translation, checksum valid, return only for state, unsolicited inbound dropped, timer expiry frees port. | PENDING |
 | G6 UDP NAT44/NAT66 | Same for UDP, including port allocation exhaustion/reuse and checksum zero handling. | PENDING |
 | G7 ICMPv4 echo/errors | ICMP echo request/reply mapped by identifier; Destination Unreachable/Time Exceeded/Frag Needed embedded tuples translated both ways, checksum valid. | PENDING |
 | G8 ICMPv6 errors/PTB/PMTU | Packet Too Big/Time Exceeded/Dest Unreachable embedded tuples translated both ways; oversized client packet produces translated PTB to lease and path works at WAN MTU 1280. | PENDING |
-| G9 Mandatory denies | Special/pool/local/metadata/multicast destinations denied before allowlist both in engine and with static WFP blocks; source outside pool dropped. | PENDING |
-| G10 Fragments/ext headers | Reassembly/re-fragmentation and Hop-by-Hop/Routing/Destination/Fragment parsing verified; ESP/AH dropped; overlap/depth/size limits enforced. | PENDING |
-| G11 Lease cleanup | ClearLease removes all mappings/ports for a lease, residual 0 readback; ClearLease false on fault; quarantine path. | PENDING |
-| G12 Lifecycle/recovery/journal | Apply/readback/rollback, lock, orphan journal recovery, fault rollback and stuck-network fail-closed. | PENDING |
-| G13 No synthetic ICMP | Echo request/reply and error packets in tests originate from WAN peer or kernel; engine only translates/maps, never answers echo itself. | PENDING |
+| G9 Mandatory denies | Special/pool/local/metadata/multicast destinations denied before allowlist both in engine and with static WFP blocks; source outside pool dropped. | PARTIAL: allowlist deny proven E2E on-link for both families; special/local/pool ordering and source-outside-pool covered by unit tests only (run 52711997869) |
+| G10 Fragments/ext headers | Reassembly/re-fragmentation and Hop-by-Hop/Routing/Destination/Fragment parsing verified; ESP/AH dropped; overlap/depth/size limits enforced. | PENDING — stage A drops fragments and extension headers |
+| G11 Lease cleanup | ClearLease removes all mappings/ports for a lease, residual 0 readback; ClearLease false on fault; quarantine path. | PARTIAL: ICMP mapping cleanup, replay blocked and ClearLease false after engine death proven E2E; port/flow tables and server quarantine pending |
+| G12 Lifecycle/recovery/journal | Apply/readback/rollback, lock, orphan journal recovery, fault rollback and stuck-network fail-closed. | PARTIAL: E2E apply/readback/rollback with WFP+TUN+route+forwarding restore proven; lock/orphan-journal/fault rollback covered with fake host unit tests, not yet real E2E |
+| G13 No synthetic ICMP | Echo request/reply and error packets in tests originate from WAN peer or kernel; engine only translates/maps, never answers echo itself. | PROVEN for stage A echo: test-built WAN echoes, engine only rewrites; error/PTB translation pending |
 
 Unit tests (non-elevated) cover packet parsing, checksums, policy order, port allocation, timers, cleanup, fragment
 limits and state transitions. The existing phase-1 WinNAT real gates are superseded on this branch for the production
 backend; no success may be claimed for a row until its CI gate is green and attached.
+
+
+### 4.1 Stage A real-gate evidence (2026-12-30, workflow run 52711997869, commit 788f5f8c)
+
+Branch `v1/agent/l3-win-gateway-phase2`, workflow `.github/workflows/l3-win-windivert-gateway.yml`, elevated
+`windows-latest` (Windows Server 2025, OS 10.0.26100, .NET 11.0.1). Unit tests: 125 passed, 0 failed. The gated
+`WindowsWinDivertIntegrationTests` created two real Wintun adapters (client TUN owned by
+`L3WindowsWinDivertGatewayBackend`, WAN TUN as egress/peer), with 59 WFP deny-only filters at sublayer weight 32768.
+
+- `PHASE2_START_OK state=Running wfpFilters=59 wfpSublayerWeight=32768 tunIndex=20 egressIndex=19`
+- `PHASE2_NAT66_ECHO_REQUEST_TRANSLATED src=2606:4700:4700::1 dst=2606:4700:4700::2 id=0x8000 original_id=0x1234 checksum=valid payload_bytes=30`
+- `PHASE2_NAT66_ECHO_REPLY_DENATTED src=2606:4700:4700::2 dst=fd00:10::2 id=0x1234 external_id=0x8000 checksum=valid`
+- `PHASE2_NAT44_ECHO_REQUEST_TRANSLATED src=1.0.0.1 dst=1.0.0.2 id=0x8001 original_id=0x2345 checksum=valid payload_bytes=30`
+- `PHASE2_NAT44_ECHO_REPLY_DENATTED src=1.0.0.2 dst=100.64.10.2 id=0x2345 external_id=0x8001 checksum=valid`
+- `PHASE2_ALLOWLIST_DENY_VERIFIED v6=True v4=True dropped_forward=2` (both denied destinations were on-link via the WAN TUN)
+- `PHASE2_HOST_UDP_REINJECT_VERIFIED v6=True v4=True capturedInboundDelta=2 reinjectedDelta=2 rejectedDelta=0 stableAfter600ms=True` (Windows Firewall was enabled on all profiles; the test added and removed a temporary UDP 23456-23457 inbound rule as fixture setup)
+- `PHASE2_HOST_ICMP_OBSERVED v6Reply=False v4Reply=False reinjected=4 healthy=True` — re-injection was counted, but the kernel echo reply was not observed because the firewall blocked host ICMP; not claimed as proven
+- `PHASE2_LEASE_CLEANUP_VERIFIED removed=2 remaining=0 replayedReplyBlocked=True reinjectedDelta=1`
+- `PHASE2_ENGINE_DEATH_FAIL_CLOSED_VERIFIED wfp_deny_only_backstop_blocked_v4_and_v6=True` (test disposed the engine handles in-process; WFP blocked both pool packets)
+- `PHASE2_ROLLBACK_VERIFIED owned_wfp_tun_routes_removed=true egress_forwarding_restored=true`
+
+**Stage A scope and honest limits.** The engine currently implements ICMPv4/ICMPv6 echo translation only. All other
+pool-sourced forwarded traffic (TCP, UDP, ICMP errors, fragments, IPv6 extension headers) is counted and DROPPED
+fail-closed; it is not NATed yet. Therefore the user's complete dual-stack server requirement is NOT yet met by this
+branch: G5-G8 and G10 remain open, and G4/G9/G11/G12 are only partially proven. WinDivert is dynamically loaded from an
+operator-supplied directory whose hashes are pinned and whose driver is verified with WinTrust `WinVerifyTrust`
+(WTD_UI_NONE, generic verify v2); `releaseApproved` is still false and no native binary is vendored.
 
 ## 5. Third-party supply and license release gate (explicit)
 
