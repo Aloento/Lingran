@@ -1,7 +1,8 @@
 # TsubasaSharp.L3.Hosts
 
 Platform host slice for the self-owned QUIC-L3/1 path. This project contains the **Linux kernel gateway
-backend**, the **partial IPv4-only macOS (Darwin) gateway backend (not M2-M accepted; see its section)**,
+backend**, the **Windows WinDivert Model R2 gateway backend** (plus the partial phase-1 WFP/WinNAT slice),
+the **partial IPv4-only macOS (Darwin) gateway backend (not M2-M accepted; see its section)**,
 the shared host lifecycle, the reusable platform TUN adapter, the explicit opt-in client host (`L3TunHost`),
 its **Linux, Windows and macOS client route/address transaction backends**, and the CLI/ServerHost composition
 seams. CLI and ServerHost compose this project only when `l3` is explicitly configured; see
@@ -114,11 +115,13 @@ relay, firewall or TunPipeline code.
 - Config/CLI/ServerHost wiring: strict `l3` schema (client/server) and validation live in `TsubasaSharp.Config`;
   `TsubasaSharp.Cli` maps `l3` + `--l3 --l3-state-dir`, trust roots and bearer credentials into `L3TunHost`
   and keeps fatal faults applied until explicit Ctrl+C cleanup; `TsubasaSharp.ServerHost` maps `l3` to the
-  Linux (dual-stack) or IPv4-only macOS gateway options. macOS rejects `includeIpv6: true` fail-closed at
-  `$.l3.includeIpv6`, and the schema rejects `pfAnchorName` together with `includeIpv6: true`; it shares one
-  `L3PolicyTable` and lease options with the QUIC server via `L3GatewayHost`, selects the platform backend (or
-  an embedding factory) and rejects both factories or cross-platform overrides. Unsupported platforms fail
-  closed with `host.l3_platform_unsupported`.
+  Linux (dual-stack), Windows WinDivert gateway (explicit operator-supplied `winDivertDllDirectory`, external
+  IPv4/IPv6 and Windows adapter alias egress; missing/invalid supply fails closed before backend construction) or
+  IPv4-only macOS gateway options. macOS rejects `includeIpv6: true` fail-closed at `$.l3.includeIpv6`, and the
+  schema rejects `pfAnchorName` together with `includeIpv6: true`; it shares one `L3PolicyTable` and lease options
+  with the QUIC server via `L3GatewayHost`, selects the platform backend (or an embedding factory) and rejects
+  multiple factories or cross-platform overrides. Unsupported platforms fail closed with
+  `host.l3_platform_unsupported`.
 - Tests: `TsubasaSharp.ServerHost.Tests/ServerHostL3Tests.cs` covers Linux/macOS option mapping, native-gated
   loopback composition, and the production retained-host start failure path; `L3TunHostFailedStartTests` in
   `TsubasaSharp.L3.Hosts.Tests` covers rollback/dispose retry through `L3TunHostStartException.RetainedHost`;
@@ -249,9 +252,12 @@ IPv6/NAT66 or M2-M completion from this branch.
   macOS; client composition tests use injected TUN/platform doubles with real loopback MsQuic. The Windows
   and macOS backends have separate real-Wintun and privileged real-utun address/route transaction gates, not
   live tunnel runs. Full-tunnel routes and IPv6 bypass routes are plan/fake-system coverage only.
-- The Windows (Wintun + kernel forwarding + WFP + WinNAT/RRAS) gateway backend is a separate slice and is not
-  implemented in this branch. The macOS backend is IPv4-only and not M2-M accepted; IPv6/NAT66 is rejected. Linux
-  and partial macOS real gates are not by themselves v1 completion.
+- The Windows WinDivert Model R2 gateway backend (`L3WindowsWinDivertGatewayBackend`, selected by ServerHost
+  when a valid operator-supplied WinDivert directory is configured) is implemented on this branch and has
+  elevated windows-latest packet-level NAT44/NAT66 and kernel-PMTU gates; it is not a WFP kernel NAT and the
+  phase-1 WFP/WinNAT backend remains partial and fail-closed. Remaining gaps are listed in
+  WINDOWS-GATEWAY-PHASE2-ARCH.md. The macOS gateway backend is IPv4-only and not M2-M accepted; IPv6/NAT66 is
+  rejected. Linux, the packet-level Windows gates and partial macOS gates are not by themselves v1 completion.
 - Desktop UI does not expose or wire `l3`; there is no signing/LaunchDaemon packaging, installer or service
   manager yet.
 - No OS-level kill switch (D1 open).
@@ -260,6 +266,46 @@ IPv6/NAT66 or M2-M completion from this branch.
   passed (1 passed, 0 failed, ~7 s) on 2026-12-30 against the backend slice. The gate script has not yet been run on
   the Windows workstation itself (no WSL/root there); neither the Linux gate nor the partial macOS gate is v1
   server completion.
+
+## Windows gateway backend
+
+### WinDivert Model R2 (branch slice, packet-level gates)
+
+`L3WindowsWinDivertGatewayBackend` is the ServerHost-selected Windows backend when an operator-supplied verified
+WinDivert 2.2.2 directory is configured (not vendored; LGPL/release approval pending). It uses C# + P/Invoke over
+WinDivert/Wintun for dual-stack Wintun, owned pool routes, kernel IPv4/IPv6 forwarding readback, a WFP deny-only
+backstop, stateful TCP/UDP NAT44/NAT66 with timers/port exhaustion/per-lease cleanup, translated ICMP errors with
+8-byte embedded quotes, and stateful capture of kernel-generated IPv4 Fragmentation Needed / IPv6 PTB (no
+synthetic ICMP). Rollback is serialized, keeps WFP+journal when earlier teardown fails, and an engine fault raises
+`Faulted` and stops the QUIC server. Elevated windows-latest run `52770565834` passed 242 unit tests and 4/4 real
+packet-level gates; see `WINDOWS-GATEWAY-PHASE2-ARCH.md` for proven vs unproven details and ADR R3.
+
+### Phase-1 WFP/WinNAT slice (partial, fail-closed)
+
+L3WindowsGatewayBackend implements IL3GatewayBackend using Wintun (TunDeviceFactory, Create mode, exclusive preflight
+name check), Windows kernel forwarding, owned pool routes (next hop 0.0.0.0/::), WinNAT and a WFP provider/sublayer with
+deny-only filters, journaled before mutation in a version-1 Windows journal (recovered on startup, rollback verified by
+readback). No user-space NAT or synthetic ICMP. Real elevated windows-latest run (Windows Server 2025, image
+windows-2025-vs2026, High Mandatory Level, 2026-12-30): https://github.com/Aloento/Tsubasa-Sharp/actions/runs/52699088580
+(workflow .github/workflows/l3-win-gateway.yml). IPv4-only start/readback/rollback passed against real Wintun, WFP
+(provider + sublayer + 34 filters), WinNAT and NetTCPIP cmdlets; a non-empty policy failed closed before mutation;
+ClearLeaseAsync returned true for an active lease with no WinNAT session.
+
+OS limits found on that runner (fail closed, not faked):
+- WinNAT rejects IPv6 with "New-NetNat : IPV6 is not supported." Stateful NAT66 and ICMPv6 error/PTB translation are
+  therefore unavailable through WinNAT; dual-stack apply fails and rolls back. The dual-stack end-to-end test was also
+  skipped because the runner had no usable IPv6 egress (no ::/0 route with a global address).
+- Static user-mode WFP filters at FWPM_LAYER_IPFORWARD_V4/V6 expose only address/interface conditions (no L4
+  protocol/port, no stateful match). Any non-empty L3PolicyTable is rejected by L3WindowsPolicyGate with an explanatory
+  error; only an empty (deny-all) policy can be applied. Allowlists and stateful return need a kernel-mode WFP callout.
+- WinNAT has no per-session delete API: ClearLeaseAsync returns false when a WinNAT session still references the lease
+  address, so the server quarantines it instead of reusing it. Journal/recovery/rollback failure paths are covered only
+  by fake-host tests locally.
+
+NAT44 data-plane translation, returned/translated ICMP errors and PMTU, WFP/WinNAT ordering and per-lease cleanup are
+not exercised end-to-end. Local non-elevated tests cover options, PowerShell command building, WFP planning/structs,
+journal, apply/rollback/failure injection and orphan recovery (108 passing). Real gates require an elevated process and
+TSUBASHARP_L3_WINDOWS_GATEWAY_TEST=1; see the workflow for evidence-marker checks and artifacts.
 
 ## Tests
 

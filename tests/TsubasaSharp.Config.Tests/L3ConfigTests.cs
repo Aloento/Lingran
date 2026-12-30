@@ -191,6 +191,33 @@ public sealed class L3ConfigTests
     }
 
     [Fact]
+    public void Server_l3_windows_gateway_fields_roundtrip_and_adapter_aliases_are_valid()
+    {
+        string windowsFields = "\"egressInterface\": \"Ethernet 3\", \"winDivertDllDirectory\": \"/var/lib/tsubasa/windivert\", "
+            + "\"winDivertExternalIpv4\": \"100.64.10.2\", \"winDivertExternalIpv6\": \"fd00:10::2\", "
+            + "\"winDivertUdpIdleSeconds\": 45, \"winDivertTcpIdleSeconds\": 240, \"winDivertIcmpIdleSeconds\": 30, "
+            + "\"winDivertPortRangeStart\": 40000, \"winDivertPortRangeEnd\": 45000, \"winDivertWfpSublayerWeight\": 30000,";
+        string json = Fixtures.WithServerField(Fixtures.ServerJson,
+            ServerL3.Replace("\"egressInterface\": \"eth0\",", windowsFields, StringComparison.Ordinal));
+        ServerConfig server = Fixtures.Parse(ConfigCodec.ParseServer(json));
+        Fixtures.AssertValid(server);
+        ServerL3Config l3 = server.L3!;
+        Assert.Equal("Ethernet 3", l3.EgressInterface);
+        Assert.Equal("/var/lib/tsubasa/windivert", l3.WinDivertDllDirectory);
+        Assert.Equal("100.64.10.2", l3.WinDivertExternalIpv4);
+        Assert.Equal("fd00:10::2", l3.WinDivertExternalIpv6);
+        Assert.Equal(45, l3.WinDivertUdpIdleSeconds);
+        Assert.Equal(240, l3.WinDivertTcpIdleSeconds);
+        Assert.Equal(30, l3.WinDivertIcmpIdleSeconds);
+        Assert.Equal(40000, l3.WinDivertPortRangeStart);
+        Assert.Equal(45000, l3.WinDivertPortRangeEnd);
+        Assert.Equal(30000, l3.WinDivertWfpSublayerWeight);
+        ServerConfig roundTripped = Fixtures.Parse(ConfigCodec.ParseServer(ConfigCodec.Serialize(server)));
+        Assert.Equal(l3, roundTripped.L3);
+        Assert.Equal(l3.GetHashCode(), roundTripped.L3!.GetHashCode());
+    }
+
+    [Fact]
     public void Invalid_server_l3_field_is_rejected()
     {
         ServerConfig valid = Fixtures.Parse(ConfigCodec.ParseServer(Fixtures.WithServerField(Fixtures.ServerJson, ServerL3)));
@@ -205,7 +232,20 @@ public sealed class L3ConfigTests
         Check(valid with { L3 = l3 with { MaxSessions = 33 } }, ConfigErrorCodes.OutOfRange, "$.l3.maxSessions");
         Check(valid with { L3 = l3 with { Mtu = 1600 } }, ConfigErrorCodes.OutOfRange, "$.l3.mtu");
         Check(valid with { L3 = l3 with { TtlSeconds = 0 } }, ConfigErrorCodes.OutOfRange, "$.l3.ttlSeconds");
-        Check(valid with { L3 = l3 with { EgressInterface = "eth 0" } }, ConfigErrorCodes.InvalidText, "$.l3.egressInterface");
+        Check(valid with { L3 = l3 with { EgressInterface = "eth/0" } }, ConfigErrorCodes.InvalidText, "$.l3.egressInterface");
+        Assert.Empty(ConfigValidator.Validate(valid with { L3 = l3 with { EgressInterface = "Ethernet 3" } }));
+        Assert.Empty(ConfigValidator.Validate(valid with { L3 = l3 with { EgressInterface = "以太网 3" } }));
+        Check(valid with { L3 = l3 with { EgressInterface = "eth0", WinDivertDllDirectory = "relative/windivert" } }, ConfigErrorCodes.PathNotAbsolute, "$.l3.winDivertDllDirectory");
+        Check(valid with { L3 = l3 with { EgressInterface = "eth0", WinDivertDllDirectory = "/var/lib/tsubasa/windivert/", IncludeIpv6 = false, Ipv6Pool = null, Ipv6Gateway = null } }, ConfigErrorCodes.InvalidText, "$.l3.winDivertDllDirectory");
+        Check(valid with { L3 = l3 with { EgressInterface = "eth0", WinDivertDllDirectory = "/var/lib/tsubasa/windivert", PfAnchorName = "tsl3gw", IncludeIpv6 = false, Ipv6Pool = null, Ipv6Gateway = null } }, ConfigErrorCodes.OptionNotAllowed, "$.l3.pfAnchorName");
+        Check(valid with { L3 = l3 with { EgressInterface = "eth0", WinDivertExternalIpv4 = "fd00:10::2" } }, ConfigErrorCodes.InvalidIpAddress, "$.l3.winDivertExternalIpv4");
+        Check(valid with { L3 = l3 with { EgressInterface = "eth0", WinDivertExternalIpv6 = "100.64.10.2", IncludeIpv6 = false, Ipv6Pool = null, Ipv6Gateway = null } }, ConfigErrorCodes.OptionNotAllowed, "$.l3.winDivertExternalIpv6");
+        Check(valid with { L3 = l3 with { EgressInterface = "eth0", WinDivertUdpIdleSeconds = 0 } }, ConfigErrorCodes.OutOfRange, "$.l3.winDivertUdpIdleSeconds");
+        Check(valid with { L3 = l3 with { EgressInterface = "eth0", WinDivertTcpIdleSeconds = 3601 } }, ConfigErrorCodes.OutOfRange, "$.l3.winDivertTcpIdleSeconds");
+        Check(valid with { L3 = l3 with { EgressInterface = "eth0", WinDivertIcmpIdleSeconds = 0 } }, ConfigErrorCodes.OutOfRange, "$.l3.winDivertIcmpIdleSeconds");
+        Check(valid with { L3 = l3 with { EgressInterface = "eth0", WinDivertPortRangeStart = 1023 } }, ConfigErrorCodes.OutOfRange, "$.l3.winDivertPortRangeStart");
+        Check(valid with { L3 = l3 with { EgressInterface = "eth0", WinDivertPortRangeStart = 60000, WinDivertPortRangeEnd = 50000 } }, ConfigErrorCodes.OutOfRange, "$.l3.winDivertPortRangeStart");
+        Check(valid with { L3 = l3 with { EgressInterface = "eth0", WinDivertWfpSublayerWeight = 65535 } }, ConfigErrorCodes.OutOfRange, "$.l3.winDivertWfpSublayerWeight");
         Check(valid with { L3 = l3 with { RouteTable = 255 } }, ConfigErrorCodes.OutOfRange, "$.l3.routeTable");
         Check(valid with { L3 = l3 with { NftTableName = "Bad-Name" } }, ConfigErrorCodes.InvalidText, "$.l3.nftTableName");
         Check(valid with { L3 = l3 with { TunName = "utun 1" } }, ConfigErrorCodes.InvalidText, "$.l3.tunName");
