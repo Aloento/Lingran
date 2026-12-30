@@ -1,65 +1,63 @@
-# 安全模型
+# 安全与信任
 
 [English](../en/security.md) | **简体中文** · [文档索引](index.md)
 
 > [!NOTE]
-> 本文描述设计意图与本仓库测试覆盖的边界，并非独立审计或生产安全声明。v1.0.0 尚未发布。
+> 本页说明本仓库的设计意图与已测试边界。它不是独立审计、认证或生产安全声明。项目仍是从源码构建的预发布版本。
 
 ## 信任边界
 
-| 边界 | 可信侧 | 假设与控制 |
+| 边界 | 信任方 | 控制与假设 |
 | :--- | :--- | :--- |
-| **本地应用 → 回环入口** | 用户自己的回环进程 | `Entry` 在回环上监听 SOCKS5/HTTP CONNECT，且仅当组合的直连出口协商 RFC 9221 DATAGRAM（客户端 `quicStream.enableDatagrams: true`，服务端 `quicStream.udpExit.allow`）时才声明 SOCKS5 UDP ASSOCIATE；否则拒绝/不可用。不是 LAN 共享代理。 |
-| **客户端宿主 → 远程 QUIC-STREAM/1 出口** | 本地客户端配置与显式信任根 | 客户端以 TLS 1.3、ALPN `ts1-quic-stream/1`、SNI/主机名校验且无 0-RTT，按调用方提供的 PEM 锚严格验证服务端证书。信任根来自 `--trust-root`（CLI），绝不存入配置。无旧 ALPN 回退。UDP DATAGRAM 是显式启用项，未协商时以不可用失败关闭。 |
-| **Bearer 准入** | token 存储与服务端配置 | 客户端流 0 承载 `TS1Q` bearer 帧与单字节回复。服务端在准入出口流前按存储校验 token；边界限制入站流数与每连接活动流数。 |
-| **出口授权 → 目标** | 服务端配置允许规则与 OS 套接字 | 每条 TCP 流带数值化 `TcpExitProtocol` 打开头；服务端在通过 `SocketTcpExitConnector` 连接前按数值 TCP 允许规则/端口授权目标。可选 UDP 关联使用带 `0x02` 标签的控制打开与三字节 `UdpExitProtocol` 状态，并由同连接 DATAGRAM 承载 `u32 flow_id | u8 version=1 | u8 kind=0x02 | payload`；服务端在使用 `SocketUdpExitConnector` 前按独立的 `udpExit.allow` 允许列表授权数值 UDP 目标。出口路径不做 DNS 解析。 |
-| **配置 → 运行时** | 本地操作者 | 严格版本 1 JSON 拒绝未知/重复字段。校验模式、大小与跨字段约束；密钥/token 不存放在配置文档中。变更配置需重启。 |
-| **远程认证数据** | 服务端 token 目录 | bearer token 原子存储；预发布阶段密钥静态未加密。生命周期包括签发/列出/吊销/轮换。 |
-| **策略与 DNS** | 编译快照与显式信任 | 策略按匹配的 TCP 或 UDP 传输事实对不可变快照失败关闭评估。域名 TCP 与 UDP 目标按域名准入，再对每个解析的 A/AAAA 地址重新评估。自定义 DNS 使用显式信任根，绝不回退明文或 OS 解析器。正则超时失败关闭。 |
-| **平台变更** | 操作者显式启用 | 系统代理 apply/restore 需每次运行 CLI 同意；`network-tuning` 需有效 root 的 Linux + `--consent` 且只操作 `net.ipv4.tcp_wmem`/`tcp_rmem`；`net.core.*` 属于操作者，产品绝不读取或写入。Windows TUN 切片要求 `run --tun-adapter` 与 `--tun-state-dir` 加有效 `tun` 配置，绝不隐式执行。其后端、设备与流打开回调以注入替身测试；真实 Wintun/路由变更尚未验证。 |
+| **本地应用 → 回环代理** | 同一主机上以你的账户运行的进程 | 客户端只监听回环，提供 HTTP CONNECT 与 SOCKS5 CONNECT。只有当双方都显式启用 DATAGRAM 且协商成功时才提供 SOCKS5 UDP ASSOCIATE。局域网共享被拒绝。 |
+| **客户端 → 服务端 QUIC 传输** | 客户端配置与显式 PEM 信任根 | 仅 TLS 1.3；从不提供或接受 0-RTT。客户端按 `--trust-root`（1–64 个 `CERTIFICATE` 块，至多 1 MiB）校验证书，它会替换平台信任；同时核对 endpoint 主机或 `serverName` 与 `serverAuth` EKU。不存在配置或载体回退。 |
+| **Bearer 准入** | 服务端令牌存储与配置 | 0 号流承载 bearer 准入帧；服务器在准入出口流前检查存储。存储保存摘要而非明文令牌。签发、轮换与吊销都是显式命令。 |
+| **出口授权 → 目标** | 服务端数值允许列表与主机 OS 套接字 | 出口在拨号前按 `allow`（TCP）或 `udpExit.allow`（UDP）授权数值目标与端口。列表默认拒绝，按传输独立，不接受通配符、主机名或 `/0`。出口不运行 DNS 或开放中继。 |
+| **配置 → 运行时** | 本地操作者 | 严格的版本 1 JSON 拒绝未知或重复字段、注释与错误类型。密钥作为引用留在文档之外。修改配置需要重启。 |
+| **策略与 DNS** | 已编译策略快照、显式 DNS 设置与信任根 | 策略按顺序首个匹配，带保护底线且没有直连回退。自定义 DNS 在进程内运行，不回退操作系统解析器；每个解析出的地址都会重新求值。加密 DoH/DoT 需要 `--dns-trust-root`。不提供 DNS 监听器。 |
+| **平台变更** | 操作者显式同意 | 系统代理变更需要按次同意参数；Windows TUN 需要显式 `run` 参数与提升权限；Linux `network-tuning` 需要 root 与 `--consent`。`check-config` 期间都不会运行。 |
 
-## QUIC-STREAM/1 配置
+## 证书、令牌与密钥
 
-- 载体：QUIC v1 over TLS 1.3，原生 MsQuic 2.6.5 OpenSSL 运行时由操作者放在应用本地，或经 `scripts/ci/stage-msquic.py` 从固定工件暂存（未入库）。
-- ALPN：LegacyV0 配置使用 `ts1-quic-stream/1`，显式启用的 `http3Exit` 配置使用 `h3`；两种配置彼此独立，不存在就地协商或相互回退。LegacyV0 客户端绝不回退旧直连 TS1 ALPN；测试断言拒绝仅提供 `ts1-msquic-direct/1` 的服务端。
-- **配置与禁用特性：** `quicStream.profile` 默认 `legacyV0`，`http3Exit` 为显式启用。`http3Exit` 中，配置的公共 cover 监听器在同一地址/端口上以 TCP 提供 HTTP/1.1+HTTP/2、以 UDP 提供 HTTP/3，二者共享同一证书快照（实时重载作用于新的 TCP/UDP 握手；既有连接保留）。未认证或认证无效的 H3 请求原样进入 cover 管线；已认证 H3 POST 流沿用相同的 `TcpExitProtocol` 9/21 字节打开头与 `[1, TcpExitStatus]` 前缀。0-RTT 禁用；HTTP/3 DATAGRAM、WebTransport 与 `http3Exit` 的 UDP 出口均未实现（`udpExit` 与 `enableDatagrams` 在 `http3Exit` 下被拒绝）。RFC 9221 DATAGRAM 仅为 LegacyV0 可选 UDP 出口的显式启用项，默认关闭（客户端 `quicStream.enableDatagrams: false`；服务端省略 `quicStream.udpExit` 即关闭）。不存在向其他载体的迁移。
-- **流 0 与 TCP 流：** 流 0 在任何出口流前完成 bearer 准入（`TS1Q` 帧、单字节回复）。后续客户端发起的双向流承载一条不带标签的 `TcpExitProtocol` 流（数值打开头 IPv4 9 / IPv6 21 字节、两字节 `[1, TcpExitStatus]` 回复，随后原始中继字节），或以 `0x02` 开头后接 `UdpExitProtocol.EncodeOpen`（10/22 字节）的 UDP 控制流及三字节 `UdpExitProtocol` 状态。UDP 状态后的应用字节视为协议失败；可靠控制流仅用于观察 FIN、RESET 或 STOP_SENDING。
-- **边界：** TCP 默认 66 条服务端入站双向流，上限 258（`max(66, MaxConcurrentFlowsPerConnection + 2)`）、每连接 64 条活动流、流接收窗口 16 MiB 与连接接收窗口 64 MiB 且在 256 MiB 预算内、64 KiB 缓冲、5 s 头部超时、10 s 握手/准入/连接超时。支持的客户端调优：流窗口 16 MiB、缓冲 64 KiB、连接窗口 64 MiB、拥塞控制 `cubic`（默认）或 `bbr`。UDP 默认/边界：最大载荷 `min(65507, MaxDatagramSendSize - 6)`，准入前至多 32 条入站数据报排队（接收后丢弃，绝不中继），每流 16 条待处理数据报（丢最旧），打开/认证 5 s、连接 10 s、空闲 60 s、最大生命周期 5 min、清理 5 s，TCP/UDP 共享流并发上限；格式错误打开沿用每连接三次阈值（`0x1003`）、打开超时 `0x2004`、出口套接字错误重置控制流 `0x2002`。
-- **证书处理：** 通过 `MsQuic.Hosting` 保留的 `MsQuicStrictCertificateValidator` 与宿主协议辅助严格校验；服务端监听器在每次新握手时选择 cover 宿主当前的证书快照，并可为新握手实时重载证书（已建立的连接保留其证书）。证书校验失败对该次尝试为终止错误。
-- **UDP DATAGRAM 出口（显式启用）：** 需双方协商 RFC 9221（`EnableDatagrams`、服务端 `udpExit.allow`）。数据报使用大端 `u32 flow_id | u8 version=1 | u8 kind=0x02 | UDP payload`（6 字节头部），其中 `flow_id` 等于可靠控制流 id。无效、未知、已关闭、尚未成功建立或格式错误的数据报静默丢弃，不关闭连接；载荷永不分片。关联为尽力而为：无排序、重传、去重、FEC 或分片，且无可靠流回退；FIN/RESET/STOP_SENDING 关闭关联。未协商时客户端不打开控制流并以 `Unavailable` 失败关闭，服务端对 UDP 控制打开回复 `UdpExitStatus.InvalidRequest` + FIN。
+- **服务端证书：** `manualPem` 与 `manualPfx` 只有在带 `--allow-external-certificate-files` 时才加载外部证书和私钥文件。证书与私钥文件都必须仅所有者可访问。Unix 上清除组和其他用户权限（`chmod 600`）；Windows 上 ACL 只能允许当前用户、`SYSTEM` 与 `Administrators`。`selfSigned` 每次启动生成新的临时证书，不适合固定信任。
+- **ACME：** schema 与 ServerHost 支持在显式配置后启用宿主自持的 ACME 生命周期。它需要账户密钥、HTTPS 目录、私有状态目录、服务条款与签发同意、验证与续期设置。公共 CA 签发与实时 DNS 验证尚未经过资格验证；没有专用的 ACME CLI 管理。文档中的实用方式是手动 PEM/PFX。
+- **信任根：** `--trust-root` 用于 `run` 与 `check-config --check-secrets`；`--dns-trust-root` 独立，加密 DNS 必须提供。两者都是 1–64 个 `CERTIFICATE` 块的 UTF-8 PEM 包，至多 1 MiB，绝不存入配置。
+- **客户端凭据：** CLI 只支持 `environment` 与 `file` 密钥引用，拒绝 `store`。文件密钥需要 `--secret-file-root <dir>`，必须是该根目录下单个、至多 4096 字节且仅所有者可访问的文件，并包含服务端签发的令牌。绝不要把令牌或私钥粘贴到共享配置、问题报告或仓库中。
+- **令牌存储：** `bearer-tokens.json` 保存摘要。`token issue` 只显示一次明文（或用 `--output` 写入新的受保护文件）；丢失后需要重新签发或轮换令牌。存储与配置文件依靠文件权限/ACL 保护，而不是应用层加密。
+- **私钥与证书口令：** 产品依赖主机所有权与 ACL 保护文件，不提供加密保险库。请同样保护 `ca.pem`、`server.pem`、`server-key.pem`、令牌目录及任何密钥文件。
 
-## 客户端宿主保证
+## 传输与出口保证
 
-- 仅当策略允许目标**且**选中允许的出口时才准入流；否则不尝试出口连接。不存在直连回退。
-- 出口健康由运行时出口派生；不健康出口对新流跳过，故障转移仅作用于新流，无流内重路由。
-- 配置自定义 DNS 时，解析留在进程内（`DnsHost`），无 OS 解析器或明文回退；每个解析地址都经策略重新评估。
-- 绑定错误、拒绝状态与健康检查失败映射为显式入口回复或失败状态，不会静默改走其他载体重试。
+- **QUIC-STREAM/1 LegacyV0：** QUIC v1 + TLS 1.3，ALPN `ts1-quic-stream/1`，无 0-RTT。0 号流认证一个 bearer 令牌；之后每条客户端双向流承载一条可靠 TCP 流，服务器绝不向客户端发起流。会话数、每连接流数、总流数、流数量与超时都有上限。
+- **TCP 与 UDP 授权：** `TcpExitProtocol` 与 `UdpExitProtocol` 的目标都是数值。TCP 与 UDP 允许列表相互独立，开启 UDP 不会放宽 TCP 访问。流上限与超时限制资源占用；非法目标失败关闭。
+- **UDP DATAGRAM：** 两端显式启用，且仅限 LegacyV0。它尽力而为，不提供排序、重传、去重、FEC、分片或可靠流回退。格式错误、未知、已关闭或尚未建立的数据报会被丢弃。Linux 高吞吐部署必须设置 `net.core.rmem_max >= 32 MiB`；产品绝不修改 `net.core.*`。
+- **HTTP/3 cover 配置：** 两端在共享的公共 cover 端口上显式启用。服务器用共享证书快照在 TCP 上提供 HTTP/1.1 与 HTTP/2、在 UDP 上提供 HTTP/3；证书轮换对新握手生效。缺失或无效认证会进入普通 cover 管线。客户端使用显式信任根校验服务器名称，只使用 TLS 1.3 与 HTTP/3，不回退到 TCP/HTTP/2。不支持 WebTransport、0-RTT 或 HTTP/3 数据报。仅 TCP 出口；拒绝 `udpExit` 与 `enableDatagrams`。
 
-## 显式启用的 Windows TUN 切片
+## 策略与 DNS
 
-- TUN 抓取仅作用于显式 `run` 选项；普通 `run` 与 `check-config` 仍拒绝配置了 `tun` 的文档。该路径仅支持 IPv4 TCP：DNS 拦截禁用，UDP（含 53 端口）、ICMP、分片、IPv6 与受保护目标被丢弃，不存在域名解析或直连回退。
-- 抓取规划保护实际已连接的中继端点、本地主机地址/广播、隧道 `/32`、环回/链路本地/组播/广播、平台保留前缀，以及显式抓取之外的私有默认网段。抓取会绕开这些排除项拆分；`full` 是显式 `0.0.0.0/0` 抓取并保留相同保护。
-- TUN 选项会在启动前拒绝自定义 DNS、`systemProxy.enabled` 与 `--rule-set-store`。状态目录持有独占锁和原子替换的持久化日志；损坏日志失败关闭。正常停止/取消会在适配器仍打开时回滚路由；回滚失败保留持久化日志并把宿主标为 `Faulted`。没有服务、看门狗或崩溃自动恢复；之后使用同一状态目录的显式启用运行会在适配器存在时尝试恢复。
-- 不声明真实 Wintun 适配器、真实提权路由/MTU/地址变更、驱动安装、真实远程节点 TUN 会话或系统 TUN 抓包已验证。Windows 路由后端仍只有伪运行器测试加只读快照探针。
+- 客户端策略按顺序求值不可变快照。需要缺失事实的规则会被跳过，不会当作匹配。只有策略选中允许的出口时流才会被准入。没有直连回退，也没有流中途改道。
+- 回环、链路本地、组播、广播、本机/源地址和平台保留范围受保护且仅直连。私有范围默认直连，除非更早的显式 RuleBased 路由覆盖它们。CLI 宿主只会把 `route` 决策交给选中出口。
+- 使用 `dns.mode: custom` 时，解析经配置的 UDP、TCP、DoH 或 DoT 上游在进程内完成。没有操作系统解析器回退、DoH/DoT 明文降级或 DNS 监听器。每个 A/AAAA 应答都会重新经过策略求值。基于主机名的 DoH/DoT 上游会失败关闭（`bootstrap_required`），因为 CLI schema 没有 bootstrap 地址字段；请使用 IP 字面量。Fake-IP 仅存在于 schema，CLI 会拒绝。
+- 规则集匹配基于证据。内嵌目录有版本；订阅使用 GitHub HTTPS 与摘要。本发布切片没有离线发布者签名或固定签名密钥。采纳的规则集更新在下次启动生效，不支持热重载。
 
-## 预发布局限
+## 显式启用的平台变更
 
-- 不声明独立安全审计、模糊测试活动、生产加固评审或侧信道评估。
-- 原生 MsQuic 测试用例为环境门控的 Windows x64 回环测试；不构成远程节点、Linux、丢包网络或生产安全评估。原 TS1/Session、HTTP-lane 与旧出口服务安全测试已随运行时移除。
-- Windows TUN 切片只有注入替身测试，不是生产 VPN 边界，也不证明真实机器上的系统级抓包或无泄漏 OS 路由。
-- Desktop、ACME、Relay 与 Gateway 运行时未经生产级验证。ACME 无公共 CA 签发或实时 DNS 验证测试。Relay/Gateway 仅保留模型，无转发运行时。
-- token 存储密钥静态未加密；生产级密钥存储与密钥轮换硬件不在范围内。
-- 不对丢包网络、远程节点、Linux/ARM64 或生产吞吐/抗检测作声明。
-- Linux 高吞吐 thin QUIC DATAGRAM 部署需要操作者设置 `net.core.rmem_max >= 32 MiB`；MsQuic 自行设置 `SO_RCVBUF`，本产品仅文档说明/警告，绝不修改 `net.core.*` sysctl。
+- **Windows TUN：** 只能通过 `run --tun-adapter <name> --tun-state-dir <dir>`，配合 IPv4 `split`/`full`、`includeIpv6: false`、Wintun 与提升权限运行。它拒绝自定义 DNS、`systemProxy.enabled` 与 `--rule-set-store`。仅数值 IPv4 TCP；UDP、DNS、IPv6、分片和受保护目标会被丢弃或拒绝。所有自动化 TUN 测试都使用注入的平台、设备和流替身。未验证真实 Wintun 适配器、提升权限的路由变更、系统捕获或远程节点 TUN 会话。
+- **系统代理：** 只有 `systemProxy.enabled: true` 并带按次同意与 app-data 参数时才运行；macOS 还需要服务名称。日志支持显式恢复。尚未验证真实操作系统代理变更。
+- **Linux 网络调优：** 只有带有效 root 与 `--consent` 的 `network-tuning apply/restore`。它只管理 `net.ipv4.tcp_wmem` 与 `net.ipv4.tcp_rmem` 最大值（至多 32 MiB），绝不碰 `net.core.*`，影响当前网络命名空间中的所有 TCP 套接字，只有 `--persist` 才持久化，也不会安排自动恢复。测试使用虚拟文件系统。
 
-## 相关文档
+## 已知限制与非目标
 
-- [架构](architecture.md) — 组件与流程
-- [项目状态](status.md) — 能力与已验证证据
-- [模块参考](modules.md) — 按角色列出每个项目
-- [开发与测试](development.md) — 构建与测试流程
-- [文档索引](index.md) · [README](../../README.zh-CN.md)
+- 不声明独立安全审计、模糊测试、生产加固评审或侧信道评估。原生 QUIC 测试是受环境门控的回环测试；远程节点、有损网络、生产吞吐与抗检测都未经资格验证。
+- 没有带标签的 v1.0.0 发布、安装器或系统服务。桌面是未打包的开发者预览，仅限 LegacyV0 TCP（DATAGRAM 关闭；无 HTTP/3、TUN、系统代理、Fake-IP、局域网共享或持久化）。
+- 没有移动应用。macOS 没有固定的原生 MsQuic dylib，只做纯托管构建/测试。ARM64 构建只交叉编译、不执行原生测试。不声明 Linux 运维资格验证。
+- L3/网关与 Relay 运行时未交付；仅在[状态与限制](status.md)所述处保留模型或辅助切片。局域网共享被拒绝，CLI 拒绝 Fake-IP。
+- HTTP/3 生产加固与抗检测未经资格验证。`http3Exit` 不支持 WebTransport、0-RTT 或 HTTP/3 数据报。
+
+## 相关页面
+
+[状态与限制](status.md) · [协议与功能](protocols.md) · [服务端配置](server.md) · [客户端配置](client.md) · [故障排查](troubleshooting.md)
 
 ---
 
-[English](../en/security.md) | **简体中文**
+[English](../en/security.md) | **简体中文** · [文档索引](index.md)
