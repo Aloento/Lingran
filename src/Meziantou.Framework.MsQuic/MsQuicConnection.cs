@@ -120,17 +120,20 @@ public sealed class MsQuicConnection : IAsyncDisposable
     public bool IsDatagramSendEnabled => _datagramSendEnabled;
 
     /// <summary>
-    /// Installs a synchronous, zero-copy receive callback for incoming RFC 9221 datagrams, replacing the bounded
+    /// Installs a synchronous receive callback for incoming RFC 9221 datagrams, replacing the bounded
     /// <see cref="ReceiveDatagramAsync"/> queue while installed. Datagrams that arrived before installation and are
-    /// still in the queue are delivered to the handler in arrival order. Pass <see langword="null"/> to return to
-    /// the queued API; datagrams received while a handler is installed are not queued.
+    /// still in the queue are delivered to the handler in arrival order. Payloads are copied when delivery is deferred
+    /// by the queue or an active drain, while callbacks not deferred receive the native payload without copying. Pass
+    /// <see langword="null"/> to return to the queued API; datagrams received while a handler is installed are not
+    /// queued.
     /// MsQuic serializes connection callbacks, and disposal waits for SHUTDOWN_COMPLETE and any active drain of
     /// queued datagrams before clearing the handler, so the handler is never invoked after <see cref="DisposeAsync"/>
     /// completes.
     /// </summary>
     /// <param name="handler">
     /// The callback. Datagrams already queued are delivered synchronously on the calling thread while installing the
-    /// handler; later datagrams are delivered on an MsQuic thread. The payload is valid only during the call.
+    /// handler; later datagrams are delivered on an MsQuic thread. The payload is valid only during the call. The
+    /// handler must not dispose the connection synchronously: disposal waits for an active drain callback to return.
     /// </param>
     public void SetDatagramReceiveHandler(MsQuicDatagramReceivedHandler? handler)
     {
