@@ -624,7 +624,8 @@ internal static class ConfigJsonReader
         ImmutableArray<L3AllowRuleConfig> allow = [];
         var egressInterface = string.Empty;
         var stateDirectory = string.Empty;
-        var tunName = "tsl3s0";
+        string? tunName = null;
+        string? pfAnchorName = null;
         var nftTableName = "tsl3";
         var routeTable = 4242;
         var rulePriority = 4240;
@@ -675,7 +676,10 @@ internal static class ConfigJsonReader
                     stateDirectory = ReadString(field.Value, field.Path, bag);
                     break;
                 case "tunName":
-                    tunName = ReadOptionalString(field, bag) ?? "tsl3s0";
+                    tunName = ReadOptionalString(field, bag);
+                    break;
+                case "pfAnchorName":
+                    pfAnchorName = ReadOptionalString(field, bag);
                     break;
                 case "nftTableName":
                     nftTableName = ReadOptionalString(field, bag) ?? "tsl3";
@@ -740,6 +744,7 @@ internal static class ConfigJsonReader
             EgressInterface = egressInterface,
             StateDirectory = stateDirectory,
             TunName = tunName,
+            PfAnchorName = pfAnchorName,
             NftTableName = nftTableName,
             RouteTable = routeTable,
             RulePriority = rulePriority,

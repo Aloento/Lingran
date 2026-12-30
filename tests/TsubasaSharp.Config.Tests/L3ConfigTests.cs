@@ -128,7 +128,9 @@ public sealed class L3ConfigTests
         Assert.Equal(["tcp"], l3.Allow[0].Protocols.ToArray());
         Assert.Equal([443], l3.Allow[0].Ports.ToArray());
         Assert.True(l3.Allow[1].AnyPorts);
-        Assert.Equal("tsl3s0", l3.TunName);
+        // Platform defaults are applied by the host (Linux: tsl3s0, macOS: auto); the schema stays platform-neutral.
+        Assert.Null(l3.TunName);
+        Assert.Null(l3.PfAnchorName);
         Assert.Equal(4242, l3.RouteTable);
         Assert.Equal(8, l3.MaxSessions);
         Assert.Equal(1500, l3.Mtu);
@@ -136,6 +138,19 @@ public sealed class L3ConfigTests
         ServerConfig roundTripped = Fixtures.Parse(ConfigCodec.ParseServer(ConfigCodec.Serialize(server)));
         Assert.Equal(l3, roundTripped.L3);
         Assert.Equal(l3.GetHashCode(), roundTripped.L3!.GetHashCode());
+    }
+
+    [Fact]
+    public void Server_l3_explicit_tun_and_pf_anchor_roundtrip()
+    {
+        string json = Fixtures.WithServerField(Fixtures.ServerJson,
+            ServerL3.Replace("\"egressInterface\": \"eth0\",", "\"egressInterface\": \"utun7\", \"tunName\": \"utun7\", \"pfAnchorName\": \"tsl3_edge_1\","));
+        ServerConfig server = Fixtures.Parse(ConfigCodec.ParseServer(json));
+        Fixtures.AssertValid(server);
+        Assert.Equal("utun7", server.L3!.TunName);
+        Assert.Equal("tsl3_edge_1", server.L3!.PfAnchorName);
+        ServerConfig roundTripped = Fixtures.Parse(ConfigCodec.ParseServer(ConfigCodec.Serialize(server)));
+        Assert.Equal(server.L3, roundTripped.L3);
     }
 
     [Fact]
@@ -187,6 +202,9 @@ public sealed class L3ConfigTests
         Check(valid with { L3 = l3 with { EgressInterface = "eth 0" } }, ConfigErrorCodes.InvalidText, "$.l3.egressInterface");
         Check(valid with { L3 = l3 with { RouteTable = 255 } }, ConfigErrorCodes.OutOfRange, "$.l3.routeTable");
         Check(valid with { L3 = l3 with { NftTableName = "Bad-Name" } }, ConfigErrorCodes.InvalidText, "$.l3.nftTableName");
+        Check(valid with { L3 = l3 with { TunName = "utun 1" } }, ConfigErrorCodes.InvalidText, "$.l3.tunName");
+        Check(valid with { L3 = l3 with { PfAnchorName = "BadAnchor" } }, ConfigErrorCodes.InvalidText, "$.l3.pfAnchorName");
+        Check(valid with { L3 = l3 with { PfAnchorName = new string('a', 20) } }, ConfigErrorCodes.InvalidText, "$.l3.pfAnchorName");
     }
 
     [Fact]

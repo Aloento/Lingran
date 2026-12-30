@@ -228,7 +228,8 @@ internal static class ConfigJsonWriter
         writer.WriteEndArray();
         writer.WriteString("egressInterface", l3.EgressInterface);
         writer.WriteString("stateDirectory", l3.StateDirectory);
-        writer.WriteString("tunName", l3.TunName);
+        if (l3.TunName is not null) writer.WriteString("tunName", l3.TunName);
+        if (l3.PfAnchorName is not null) writer.WriteString("pfAnchorName", l3.PfAnchorName);
         writer.WriteString("nftTableName", l3.NftTableName);
         writer.WriteNumber("routeTable", l3.RouteTable);
         writer.WriteNumber("rulePriority", l3.RulePriority);

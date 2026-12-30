@@ -205,9 +205,9 @@ public sealed class ServerHostL3Tests
     }
 
     [Fact]
-    public async Task L3_server_configuration_fails_closed_on_non_linux_without_factory()
+    public async Task L3_server_configuration_fails_closed_on_unsupported_platform_without_factory()
     {
-        if (OperatingSystem.IsLinux()) return;
+        if (OperatingSystem.IsLinux() || (OperatingSystem.IsMacOS() && OperatingSystem.IsMacOSVersionAtLeast(14))) return;
         using var workspace = new TestDirectory();
         var created = CreateDocument(workspace);
         ServerConfig config = HostConfigJson.Parse(created.Document);
@@ -219,6 +219,137 @@ public sealed class ServerHostL3Tests
         Assert.Equal(HostErrorCodes.L3PlatformUnsupported, diagnostic.Code);
         Assert.Equal("$.l3", diagnostic.Path);
         Assert.Contains("Linux", diagnostic.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task L3_macos_gateway_factory_maps_platform_options_and_check_config_does_not_construct_backend()
+    {
+        using var workspace = new TestDirectory();
+        var created = CreateDocument(workspace);
+        JsonObject l3 = (JsonObject)created.Document["l3"]!;
+        l3["egressInterface"] = "en0";
+        l3["tunName"] = "auto";
+        l3["pfAnchorName"] = "tsl3edge";
+        string path = HostConfigJson.Write(workspace, created.Document);
+        ServerConfig config = HostConfigJson.Parse(created.Document);
+        Assert.Equal("tsl3edge", config.L3!.PfAnchorName);
+        Assert.Equal("auto", config.L3.TunName);
+        int factoryCalls = 0;
+        var options = new ServerHostOptions
+        {
+            UseEphemeralPortsForTesting = true,
+            L3MacOsGatewayBackendFactory = _ => { factoryCalls++; return new FakeGatewayBackend(); },
+        };
+        L3ServerConfiguredOptions mapped = await L3ServerConfiguration.CreateAsync(config, options);
+        Assert.True(mapped.Succeeded, string.Join(" | ", mapped.Diagnostics.Select(d => d.Code + " " + d.Path + " " + d.Message)));
+        Assert.Null(mapped.GatewayOptions);
+        L3MacOsGatewayOptions mac = Assert.IsType<L3MacOsGatewayOptions>(mapped.MacOsGatewayOptions);
+        Assert.Equal("auto", mac.TunName);
+        Assert.Equal("tsl3edge", mac.PfAnchorName);
+        Assert.Equal("en0", mac.EgressInterface);
+        Assert.Equal(created.State, mac.StateDirectory);
+        Assert.Same(mapped.Policy, mac.Policy);
+        Assert.Same(mapped.LeaseOptions, mac.LeaseOptions);
+        Assert.Equal(3, mac.Policy.Rules.Count);
+        Assert.Equal(1500, mac.LeaseOptions.Mtu);
+
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        int exit = await ServerHostCommandLine.RunAsync(["check-config", "--config", path], output, error, CancellationToken.None, options);
+        Assert.True(exit == 0, "stdout: " + output + " stderr: " + error);
+        Assert.Equal(string.Empty, error.ToString());
+        Assert.Contains("carrier: QUIC-L3/1", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("quic-l3: bind=127.0.0.1 port=4433 alpn=ts1-quic-l3/1 tls=TLS 1.3 allowRules=3 families=ipv4,ipv6 mtu=1500 ttlSeconds=60", output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, factoryCalls);
+    }
+
+    [Fact]
+    public async Task L3_macos_gateway_options_default_to_auto_tun_and_default_pf_anchor()
+    {
+        using var workspace = new TestDirectory();
+        var created = CreateDocument(workspace);
+        ServerConfig config = HostConfigJson.Parse(created.Document);
+        var options = new ServerHostOptions { L3MacOsGatewayBackendFactory = _ => new FakeGatewayBackend() };
+
+        L3ServerConfiguredOptions mapped = await L3ServerConfiguration.CreateAsync(config, options);
+
+        Assert.True(mapped.Succeeded, string.Join(" | ", mapped.Diagnostics.Select(d => d.Code + " " + d.Path + " " + d.Message)));
+        L3MacOsGatewayOptions mac = Assert.IsType<L3MacOsGatewayOptions>(mapped.MacOsGatewayOptions);
+        Assert.Equal("auto", mac.TunName);
+        Assert.Equal("tsl3gw", mac.PfAnchorName);
+        Assert.Equal("100.64.10.0/24", mac.LeaseOptions.Ipv4Pool!.ToString());
+        Assert.Equal("fd00:10::/64", mac.LeaseOptions.Ipv6Pool!.ToString());
+    }
+
+    [Fact]
+    public async Task L3_gateway_rejects_both_factories_and_platform_specific_overrides()
+    {
+        using var workspace = new TestDirectory();
+        var created = CreateDocument(workspace);
+        ServerConfig config = HostConfigJson.Parse(created.Document);
+        static void Check(L3ServerConfiguredOptions mapped, string code, string path)
+        {
+            Assert.False(mapped.Succeeded);
+            Assert.Contains(mapped.Diagnostics, d => d.Code == code && d.Path == path);
+        }
+        var both = new ServerHostOptions
+        {
+            L3GatewayBackendFactory = _ => new FakeGatewayBackend(),
+            L3MacOsGatewayBackendFactory = _ => new FakeGatewayBackend(),
+        };
+        Check(await L3ServerConfiguration.CreateAsync(config, both), HostErrorCodes.L3OptionsInvalid, "$.l3");
+
+        var macOnly = new ServerHostOptions { L3MacOsGatewayBackendFactory = _ => new FakeGatewayBackend() };
+        ServerL3Config l3 = config.L3!;
+        Check(await L3ServerConfiguration.CreateAsync(config with { L3 = l3 with { NftTableName = "custom" } }, macOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+        Check(await L3ServerConfiguration.CreateAsync(config with { L3 = l3 with { RouteTable = 4243 } }, macOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+        Check(await L3ServerConfiguration.CreateAsync(config with { L3 = l3 with { RulePriority = 4241 } }, macOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+        Check(await L3ServerConfiguration.CreateAsync(config with { L3 = l3 with { IpCommandPath = "/usr/sbin/ip" } }, macOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+        Check(await L3ServerConfiguration.CreateAsync(config with { L3 = l3 with { NftCommandPath = "/usr/sbin/nft" } }, macOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+        Check(await L3ServerConfiguration.CreateAsync(config with { L3 = l3 with { TunName = "tsl3s0" } }, macOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+
+        var linuxOnly = new ServerHostOptions { L3GatewayBackendFactory = _ => new FakeGatewayBackend() };
+        Check(await L3ServerConfiguration.CreateAsync(config with { L3 = l3 with { PfAnchorName = "tsl3gw" } }, linuxOnly), HostErrorCodes.L3OptionsInvalid, "$.l3.pfAnchorName");
+    }
+
+    [ThinQuicFact]
+    public async Task L3_server_host_composes_injected_macos_gateway_factory_over_real_msquic()
+    {
+        using var workspace = new TestDirectory();
+        var created = CreateDocument(workspace);
+        ServerConfig config = HostConfigJson.Parse(created.Document);
+        using var authority = TestCertificateAuthority.CreateRoot();
+        using var leaf = authority.IssueLeaf([HostConfigJson.Domain]);
+        CertificateLoadResult initial = CertificateLoadResult.Success(
+            leaf.Certificate, new X509Certificate2Collection { authority.Certificate });
+        var source = new ScriptedCertificateSource(CertificateSourceKind.SelfSigned, initial);
+        var provider = new StubCertificateMaterialProvider(_ => CertificateMaterialResult.Success(source));
+        var backend = new FakeGatewayBackend();
+        L3MacOsGatewayOptions? capturedGateway = null;
+        var serverOptions = new ServerHostOptions
+        {
+            UseEphemeralPortsForTesting = true,
+            CertificateMaterialProvider = provider,
+            L3MacOsGatewayBackendFactory = options => { capturedGateway = options; return backend; },
+        };
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+
+        L3ServerHost server = await L3ServerHost.StartAsync(config, serverOptions, lifetime.Token);
+        await using (server)
+        {
+            Assert.True(backend.StartCount == 1);
+            Assert.True(server.Host.GetStatus().Running);
+            Assert.Equal(IPAddress.Loopback, server.TunnelEndpoint.Address);
+            Assert.True(server.TunnelEndpoint.Port > 0);
+            Assert.Equal("ts1-quic-l3/1", L3Protocol.Alpn);
+            Assert.NotNull(capturedGateway);
+            Assert.Equal("auto", capturedGateway!.TunName);
+            Assert.Equal("tsl3gw", capturedGateway.PfAnchorName);
+            Assert.Equal(1500, capturedGateway.LeaseOptions.Mtu);
+        }
+        Assert.Equal(1, backend.RollbackCount);
+        Assert.Equal(1, backend.DisposeCount);
+        Assert.True(source.Disposed);
     }
 
     [ThinQuicFact]

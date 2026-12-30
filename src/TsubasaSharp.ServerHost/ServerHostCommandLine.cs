@@ -119,6 +119,7 @@ public static class ServerHostCommandLine
                     LoggerFactory = suppliedOptions.LoggerFactory,
                     Acme = suppliedOptions.Acme,
                     L3GatewayBackendFactory = suppliedOptions.L3GatewayBackendFactory,
+                    L3MacOsGatewayBackendFactory = suppliedOptions.L3MacOsGatewayBackendFactory,
                 };
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException or SecurityException)

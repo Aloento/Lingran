@@ -29,7 +29,7 @@ public sealed record L3MacOsGatewayOptions
     internal bool HasIpv6 => (LeaseOptions.EnabledFamilies & L3AddressFamilies.IPv6) != 0;
     internal string PfNatAnchorName => PfAnchorName + "_nat";
 
-    internal void Validate()
+    public void Validate()
     {
         ArgumentNullException.ThrowIfNull(LeaseOptions);
         ArgumentNullException.ThrowIfNull(Policy);

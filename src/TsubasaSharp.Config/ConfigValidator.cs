@@ -156,7 +156,11 @@ public static class ConfigValidator
             allowIndex++;
         }
         ValidateL3InterfaceToken(l3.EgressInterface, path + ".egressInterface", bag);
-        ValidateL3InterfaceToken(l3.TunName, path + ".tunName", bag);
+        if (l3.TunName is not null) ValidateL3InterfaceToken(l3.TunName, path + ".tunName", bag);
+        if (l3.PfAnchorName is not null
+            && (l3.PfAnchorName.Length > 19 || !l3.PfAnchorName.All(static c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '_')
+                || l3.PfAnchorName[0] is < 'a' or > 'z'))
+            bag.Add(ConfigErrorCodes.InvalidText, path + ".pfAnchorName");
         if (string.IsNullOrEmpty(l3.NftTableName) || l3.NftTableName.Length > 21
             || !l3.NftTableName.All(static c => c is >= 'a' and <= 'z' || c is >= '0' and <= '9' || c == '_')
             || l3.NftTableName[0] is < 'a' or > 'z')

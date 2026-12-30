@@ -40,6 +40,12 @@ public sealed class ServerHostOptions
     /// gateway on Linux and fails closed on unsupported platforms. The factory receives validated options.
     /// </summary>
     public Func<L3LinuxGatewayOptions, IL3GatewayBackend>? L3GatewayBackendFactory { get; init; }
+
+    /// <summary>
+    /// Optional embedding/test seam selecting the macOS PF/utun L3 gateway backend. When set (and the Linux factory
+    /// is null), the l3 section is mapped and validated as macOS gateway options regardless of the host OS.
+    /// </summary>
+    public Func<L3MacOsGatewayOptions, IL3GatewayBackend>? L3MacOsGatewayBackendFactory { get; init; }
 }
 
 /// <summary>Input supplied to an <see cref="ICertificateMaterialProvider"/> after config validation.</summary>

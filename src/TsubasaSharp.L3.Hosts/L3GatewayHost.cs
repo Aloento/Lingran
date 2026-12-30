@@ -70,9 +70,23 @@ public sealed class L3GatewayHost : IAsyncDisposable
     public static void ValidateMatchingConfiguration(L3LinuxGatewayOptions gatewayOptions, L3QuicServerOptions serverOptions)
     {
         gatewayOptions.Validate();
+        ValidateMatchingLeaseAndPolicy(gatewayOptions.LeaseOptions, gatewayOptions.Policy, serverOptions);
+    }
+
+    public static void ValidateMatchingConfiguration(L3MacOsGatewayOptions gatewayOptions, L3QuicServerOptions serverOptions)
+    {
+        ArgumentNullException.ThrowIfNull(gatewayOptions);
+        gatewayOptions.Validate();
+        ValidateMatchingLeaseAndPolicy(gatewayOptions.LeaseOptions, gatewayOptions.Policy, serverOptions);
+    }
+
+    private static void ValidateMatchingLeaseAndPolicy(
+        L3LeaseOptions gatewayLease, L3PolicyTable gatewayPolicy, L3QuicServerOptions serverOptions)
+    {
+        ArgumentNullException.ThrowIfNull(serverOptions);
         ArgumentNullException.ThrowIfNull(serverOptions.LeaseOptions);
         ArgumentNullException.ThrowIfNull(serverOptions.Policy);
-        L3LeaseOptions g = gatewayOptions.LeaseOptions;
+        L3LeaseOptions g = gatewayLease;
         L3LeaseOptions s = serverOptions.LeaseOptions;
         if (g.EnabledFamilies != s.EnabledFamilies
             || g.Mtu != s.Mtu
@@ -85,7 +99,7 @@ public sealed class L3GatewayHost : IAsyncDisposable
             || g.Ipv6Pool is null != (s.Ipv6Pool is null)
             || (g.Ipv6Pool is not null && !g.Ipv6Pool.Equals(s.Ipv6Pool)))
             throw new ArgumentException("Gateway lease pool/gateway/MTU/family options must match L3QuicServerOptions.LeaseOptions; one deployment must not route or lease different pools.", nameof(serverOptions));
-        if (!ReferenceEquals(gatewayOptions.Policy, serverOptions.Policy))
+        if (!ReferenceEquals(gatewayPolicy, serverOptions.Policy))
             throw new ArgumentException("Gateway and QUIC server must share the same L3PolicyTable instance so the kernel allowlist and lease policy cannot drift.", nameof(serverOptions));
     }
 
