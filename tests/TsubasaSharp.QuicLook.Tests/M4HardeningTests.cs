@@ -140,6 +140,62 @@ public sealed class M4HardeningTests
     }
 
     [Fact]
+    public async Task Http3FatalError_IsNeverVisibleBeforeConnectionClosed()
+    {
+        using var server = new SyntheticQuicServer(StreamOptions with { Http3Mode = SyntheticHttp3Mode.CloseQpackEncoderStream });
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using LookHttp3Client client = await LookHttp3Client.ConnectAsync(
+            IPAddress.Loopback, server.Port, server.CreateClientOptions(), new LookQuicConnectionOptions { HandshakeTimeout = TimeSpan.FromSeconds(10) }, cts.Token);
+        await using LookHttp3Request request = await client.OpenRequestAsync("GET", "localhost", "/", cancellationToken: cts.Token);
+        Task<(Exception Error, bool WasClosed)> observer = Task.Run(async () =>
+        {
+            while (true)
+            {
+                Exception? fatal = client.FatalError;
+                if (fatal is not null) return (fatal, client.Connection.IsClosed);
+                await Task.Yield();
+            }
+        });
+        Http3Exception error = await Assert.ThrowsAsync<Http3Exception>(() => request.ResponseHeaders.WaitAsync(cts.Token));
+        (Exception observed, bool wasClosed) = await observer.WaitAsync(cts.Token);
+        Assert.IsType<Http3Exception>(observed);
+        Assert.Equal(Http3ErrorCode.ClosedCriticalStream, ((Http3Exception)observed).ErrorCode);
+        Assert.Equal(Http3ErrorCode.ClosedCriticalStream, error.ErrorCode);
+        Assert.True(wasClosed, "A fatal HTTP/3 error must not be observable before the connection is closed.");
+        Assert.True(client.Connection.IsClosed);
+    }
+
+    [Fact]
+    public async Task Http3FatalError_ConcurrentReadersAndCloseDoNotDeadlock()
+    {
+        for (int iteration = 0; iteration < 4; iteration++)
+        {
+            using var server = new SyntheticQuicServer(StreamOptions with { Http3Mode = SyntheticHttp3Mode.CloseQpackEncoderStream });
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await using LookHttp3Client client = await LookHttp3Client.ConnectAsync(
+                IPAddress.Loopback, server.Port, server.CreateClientOptions(), new LookQuicConnectionOptions { HandshakeTimeout = TimeSpan.FromSeconds(10) }, cts.Token);
+            await using LookHttp3Request request = await client.OpenRequestAsync("GET", "localhost", "/", cancellationToken: cts.Token);
+            Task[] readers = Enumerable.Range(0, 4).Select(_ => Task.Run(async () =>
+            {
+                while (!client.Connection.IsClosed)
+                {
+                    if (client.FatalError is not null && !client.Connection.IsClosed)
+                        throw new InvalidOperationException("A fatal HTTP/3 error was visible while the connection was still open.");
+                    await Task.Yield();
+                }
+            })).ToArray();
+            Task closeTask = Task.Run(async () => { try { await client.CloseAsync(); } catch (Exception) { } });
+            Exception? outcome = await Record.ExceptionAsync(async () => await request.ResponseHeaders.WaitAsync(cts.Token));
+            Assert.NotNull(outcome);
+            if (outcome is Http3Exception http3) Assert.Equal(Http3ErrorCode.ClosedCriticalStream, http3.ErrorCode);
+            await Task.WhenAll(readers).WaitAsync(cts.Token);
+            await closeTask.WaitAsync(cts.Token);
+            Assert.True(client.Connection.IsClosed);
+            if (client.FatalError is not null) Assert.True(client.Connection.IsClosed);
+        }
+    }
+
+    [Fact]
     public async Task Http3NormalSyntheticResponse_StillWorksAfterHardening()
     {
         using var server = new SyntheticQuicServer(StreamOptions with { Http3Mode = SyntheticHttp3Mode.Normal });

@@ -333,7 +333,9 @@ public sealed class LookHttp3Request : IAsyncDisposable, IDisposable
         }
         catch (Exception exception)
         {
-            IOException error = exception as IOException ?? new IOException("HTTP/3 response stream failed: " + exception.Message, exception);
+            Exception error = _client.FatalError is Http3Exception fatal
+                ? fatal
+                : exception as IOException ?? new IOException("HTTP/3 response stream failed: " + exception.Message, exception);
             _headers.TrySetException(error);
             _data.Writer.TryComplete(error);
         }
@@ -667,10 +669,15 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
             if (_closed || _fatalError is not null) return;
             _fatalError = error;
             requests = _requests.ToArray();
+            // Close the connection before releasing the gate or faulting requests so observers
+            // of FatalError or ResponseHeaders never see a live connection. Lock order is
+            // client _gate -> connection _gate; the connection never calls back into the HTTP/3
+            // client under its lock, and its wakeups use asynchronous continuations, so this
+            // nesting cannot deadlock (CloseAsync likewise never awaits while holding _gate).
+            _connection.AbortApplication(errorCode, message, error);
         }
         _settingsTcs.TrySetException(error);
         foreach (LookHttp3Request request in requests) request.Fail(error);
-        _connection.AbortApplication(errorCode, message, error);
         try { _lifetime.Cancel(); } catch (Exception) { }
     }
 
