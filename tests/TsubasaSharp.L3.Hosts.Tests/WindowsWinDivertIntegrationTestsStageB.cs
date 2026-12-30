@@ -347,6 +347,24 @@ public sealed class WindowsWinDivertIntegrationTestsStageB
         catch (OperationCanceledException) { return null; }
     }
 
+    private static async Task<List<byte[]>> CollectMatchingAsync(ITunDevice tun, Func<byte[], bool> match, int max, TimeSpan timeout)
+    {
+        var list = new List<byte[]>();
+        using var cts = new CancellationTokenSource(timeout);
+        byte[] buffer = new byte[8192];
+        try
+        {
+            while (list.Count < max)
+            {
+                int read = await tun.ReadPacketAsync(buffer, cts.Token);
+                byte[] packet = buffer.AsSpan(0, read).ToArray();
+                if (match(packet)) list.Add(packet);
+            }
+        }
+        catch (OperationCanceledException) { }
+        return list;
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout, string message)
     {
         var stopwatch = Stopwatch.StartNew();
@@ -780,6 +798,48 @@ public sealed class WindowsWinDivertIntegrationTestsStageB
             Assert.Equal(1, engine.KernelPmtuDelivered - pmtuDeliveredBefore);
             Emit($"STAGEB_KERNEL_PMTU_IPV4_VERIFIED kernel_frag_needed_emitted=True mtu={kernelFragMtu} src={fragOuter.Source} lease={fragOuter.Destination} embedded_sport=40050 embedded_len=1428 engine_mtu_dropped_delta={mtuDropped4} wan_mtu=1280 no_oversize_forwarded=True");
             Emit($"STAGEB_KERNEL_PMTU_VERIFIED ipv6_kernel_ptb=True ipv4_kernel_frag_needed=True ipv6_mtu=1280 ipv4_mtu={kernelFragMtu} engine_mtu_dropped_delta=0 kernel_pmtu_requested=2 kernel_pmtu_delivered=2 wan_mtu=1280 no_oversize_forwarded=True g8_kernel_pmtu_proven=True");
+            // Non-DF oversized IPv4: NAT first (reusing the existing UDPv4 flow), then Windows fragments the translated packet.
+            byte[] nonDfOversize = BuildUdpV4(leaseV4, peerV4, 40001, 9001, new byte[1400], df: false);
+            Task<List<byte[]>> nonDfFragsTask = CollectMatchingAsync(wan, p => p.Length >= 20 && (p[0] >> 4) == 4 && p[9] == 17 && new IPAddress(p.AsSpan(12, 4)).Equals(wanV4) && new IPAddress(p.AsSpan(16, 4)).Equals(peerV4), 2, TimeSpan.FromSeconds(2.5));
+            await backend.TunDevice.WritePacketAsync(nonDfOversize);
+            List<byte[]> nonDfFrags = await nonDfFragsTask;
+            Assert.True(nonDfFrags.Count == 2, $"Expected 2 kernel fragments for oversized IPv4 non-DF UDP, got {nonDfFrags.Count}; events: " + string.Join(" || ", engine.EventsSnapshot()));
+            int nonDfIhl0 = (nonDfFrags[0][0] & 0x0f) * 4, nonDfIhl1 = (nonDfFrags[1][0] & 0x0f) * 4;
+            ushort nonDfFlags0 = BinaryPrimitives.ReadUInt16BigEndian(nonDfFrags[0].AsSpan(6, 2));
+            ushort nonDfFlags1 = BinaryPrimitives.ReadUInt16BigEndian(nonDfFrags[1].AsSpan(6, 2));
+            Assert.Equal(0x2000, nonDfFlags0 & 0x2000);
+            Assert.Equal(0, nonDfFlags0 & 0x1fff);
+            Assert.Equal(0, nonDfFlags1 & 0x2000);
+            int nonDfOffset = (nonDfFlags1 & 0x1fff) * 8;
+            Assert.True(nonDfOffset > 0 && nonDfOffset % 8 == 0);
+            Assert.Equal(1428, nonDfIhl0 + nonDfOffset + (nonDfFrags[1].Length - nonDfIhl1));
+            byte[] reassembledNonDf = new byte[1428];
+            nonDfFrags[0].AsSpan(0, nonDfFrags[0].Length).CopyTo(reassembledNonDf.AsSpan(0));
+            nonDfFrags[1].AsSpan(nonDfIhl1).CopyTo(reassembledNonDf.AsSpan(nonDfIhl0 + nonDfOffset));
+            BinaryPrimitives.WriteUInt16BigEndian(reassembledNonDf.AsSpan(2, 2), (ushort)reassembledNonDf.Length);
+            BinaryPrimitives.WriteUInt16BigEndian(reassembledNonDf.AsSpan(6, 2), 0);
+            L3WinDivertPackets.WriteIpv4HeaderChecksum(reassembledNonDf, 0);
+            L3WinDivertPacketInfo nonDfInfo = Parse(reassembledNonDf);
+            Assert.Equal(1428, nonDfInfo.TotalLength);
+            Assert.Equal(wanV4, nonDfInfo.Source);
+            Assert.Equal(peerV4, nonDfInfo.Destination);
+            Assert.Equal((byte)17, nonDfInfo.Protocol);
+            Assert.True(L3WinDivertPackets.VerifyTcpUdpChecksum(reassembledNonDf, nonDfInfo, 6), "reassembled translated UDP checksum invalid");
+            Assert.Equal((ushort)9001, BinaryPrimitives.ReadUInt16BigEndian(reassembledNonDf.AsSpan(nonDfInfo.L4Offset + 2, 2)));
+            ushort nonDfExternalSport = BinaryPrimitives.ReadUInt16BigEndian(reassembledNonDf.AsSpan(nonDfInfo.L4Offset, 2));
+            Assert.InRange(nonDfExternalSport, (ushort)49152, (ushort)49155);
+            Emit($"STAGEB_NONDF_OVERSIZE_FRAGMENTED_VERIFIED fragments=2 lengths={nonDfFrags[0].Length}+{nonDfFrags[1].Length} offset={nonDfOffset} src={nonDfInfo.Source}:{nonDfExternalSport} dst={nonDfInfo.Destination}:9001 reassembled={reassembledNonDf.Length} checksum=valid mtu=1280");
+
+            // Unsolicited/forged ICMPv6 PTB sent by a WAN peer directly to a lease: captured by the PMTU filter but rejected
+            // because the source is not a local host address and no pending kernel-PMTU request exists; never reaches the TUN.
+            long pmtuRejectedBeforeForge = engine.KernelPmtuRejected;
+            byte[] forgedPtb = BuildIcmpv6Error(peerV6, leaseV6, 2, 0, 1280, BuildUdpV6(leaseV6, peerV6, 40053, 9001, new byte[8]));
+            await wan.WritePacketAsync(forgedPtb);
+            byte[]? forgedDelivered = await ReadMatchingAsync(backend.TunDevice, p => p.Length >= 48 && (p[0] >> 4) == 6 && p[6] == 58 && p[40] == 2, TimeSpan.FromMilliseconds(800));
+            AssertNoWanLeak(forgedDelivered, "Unsolicited ICMPv6 PTB addressed directly to a lease");
+            await WaitUntilAsync(() => engine.KernelPmtuRejected >= pmtuRejectedBeforeForge + 1, TimeSpan.FromSeconds(2), "Unsolicited PMTU error was not counted as rejected; events: " + string.Join(" || ", engine.EventsSnapshot()));
+            Assert.True(engine.Healthy, "engine fault after unsolicited PMTU error: " + engine.LastFault);
+            Emit($"STAGEB_UNSOLICITED_PMTU_REJECTED delivered=False rejected_delta={engine.KernelPmtuRejected - pmtuRejectedBeforeForge} healthy=True");
             _ = pmtuRejectedBefore;
 
             // ================= G9 mandatory deny beats matching allowlist rules on both families (special destinations) =================

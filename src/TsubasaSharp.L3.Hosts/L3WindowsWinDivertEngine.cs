@@ -524,10 +524,42 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
             return;
         }
         byte[] packet = buffer.AsSpan(0, info.TotalLength).ToArray();
-        bool checksumOk = info.Ipv6
-            ? L3WinDivertPackets.VerifyIcmpv6Checksum(packet, l4)
-            : L3WinDivertPackets.VerifyIcmpv4Checksums(packet, l4);
-        if (!checksumOk) { RejectKernelPmtu("BAD_CHECKSUM"); return; }
+        if (info.Ipv6)
+        {
+            if (!L3WinDivertPackets.VerifyIcmpv6Checksum(packet, l4)) { RejectKernelPmtu("BAD_ICMPV6_CHECKSUM"); return; }
+        }
+        else
+        {
+            ushort ipFold = L3WinDivertPackets.Fold(packet.AsSpan(0, l4));
+            ushort icmpFold = packet.Length >= l4 + 8 ? L3WinDivertPackets.Fold(packet.AsSpan(l4)) : (ushort)1;
+            if (ipFold != 0 || icmpFold != 0)
+            {
+                Record($"KERNEL_PMTU_IPV4_CHECKSUM_DEBUG ip_fold=0x{ipFold:x4} icmp_fold=0x{icmpFold:x4} len={packet.Length} ihl={l4} ttl={packet[8]} ip_chk=0x{BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(10, 2)):x4} icmp_chk=0x{BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(l4 + 2, 2)):x4}");
+                int embeddedIhl = packet.Length >= l4 + 8 + 20 ? (packet[l4 + 8] & 0x0f) * 4 : 20;
+                int meaningfulIcmp = 8 + (embeddedIhl >= 20 ? embeddedIhl : 20) + 8;
+                ushort meaningfulFold = packet.Length >= l4 + meaningfulIcmp ? L3WinDivertPackets.Fold(packet.AsSpan(l4, meaningfulIcmp)) : (ushort)1;
+                Record($"KERNEL_PMTU_IPV4_CHECKSUM_DEBUG icmp_meaningful={meaningfulIcmp} icmp_fold_meaningful=0x{meaningfulFold:x4}");
+                if (icmpFold != 0 && meaningfulFold == 0)
+                {
+                    // Windows pads short ICMP error NBLs on Wintun; trailing padding may not be covered by Windows' ICMP
+                    // checksum. Trim only down to the RFC 792 content (ICMP header + embedded IP header + 8 bytes); the
+                    // original length/header checksum are then normalized. No ICMP content is generated or altered.
+                    int trimmedTotal = l4 + meaningfulIcmp;
+                    packet = packet.AsSpan(0, trimmedTotal).ToArray();
+                    BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(2, 2), (ushort)trimmedTotal);
+                    icmpFold = 0;
+                    ipFold = 1;
+                    Record($"KERNEL_PMTU_IPV4_PADDING_TRIMMED from={info.TotalLength} to={trimmedTotal}");
+                }
+                if (icmpFold != 0) { RejectKernelPmtu("BAD_ICMPV4_CHECKSUM"); return; }
+                if (ipFold != 0)
+                {
+                    L3WinDivertPackets.WriteIpv4HeaderChecksum(packet, 0);
+                    Record("KERNEL_PMTU_IPV4_HEADER_CHECKSUM_NORMALIZED");
+                    if (L3WinDivertPackets.Fold(packet.AsSpan(0, l4)) != 0) { RejectKernelPmtu("BAD_ICMPV4_HEADER_CHECKSUM"); return; }
+                }
+            }
+        }
         int embeddedOffset = l4 + 8;
         if (embeddedOffset + 20 > info.TotalLength) { RejectKernelPmtu("EMBEDDED_TRUNCATED"); return; }
         if (!L3WinDivertPackets.TryParse(buffer.AsSpan(embeddedOffset, info.TotalLength - embeddedOffset), out L3WinDivertPacketInfo? embedded, out _, out _, allowTruncated: true) || embedded is null)
