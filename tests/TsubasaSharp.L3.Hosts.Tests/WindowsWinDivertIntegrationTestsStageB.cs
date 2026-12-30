@@ -635,8 +635,10 @@ public sealed class WindowsWinDivertIntegrationTestsStageB
             Assert.True(L3WinDivertPackets.VerifyIcmpv4Checksums(outboundErrorForward, outboundErrorInfo.L4Offset), "translated outbound ICMPv4 error checksum invalid");
             byte[] outboundEmbedded = outboundErrorForward.AsSpan(outboundErrorInfo.L4Offset + 8).ToArray();
             L3WinDivertPacketInfo outboundEmbeddedInfo = Parse(outboundEmbedded);
-            Assert.Equal(wanV4, outboundEmbeddedInfo.Source);
-            Assert.Equal(peerV4, outboundEmbeddedInfo.Destination);
+            // The embedded packet was received by the client from the peer: its source stays the peer, its destination
+            // (the lease address) must be rewritten to the external address and its destination port remapped.
+            Assert.Equal(peerV4, outboundEmbeddedInfo.Source);
+            Assert.Equal(wanV4, outboundEmbeddedInfo.Destination);
             Assert.Equal(udp4ExternalPort, BinaryPrimitives.ReadUInt16BigEndian(outboundEmbedded.AsSpan(outboundEmbeddedInfo.L4Offset + 2, 2)));
             Assert.True(L3WinDivertPackets.VerifyTcpUdpChecksum(outboundEmbedded, outboundEmbeddedInfo, 6), "translated embedded UDP header checksum invalid");
             Emit($"STAGEB_OUTBOUND_ICMPV4_ERROR_TRANSLATED type=3 code=3 embedded_dst={wanV4}:{udp4ExternalPort} embedded_checksum=valid");
