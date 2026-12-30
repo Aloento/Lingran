@@ -6,19 +6,23 @@ using TsubasaSharp.Mobile.Core.Tun;
 namespace TsubasaSharp.Mobile.Android.Platforms.Android;
 
 /// <summary>
-/// Isolated VpnService.Builder integration. Builds and establishes the Android TUN from an
-/// L3 OFFER inside the shared client's beforeConfirm hook. The app's own package is excluded
-/// from the VPN (AddDisallowedApplication) so the QUIC relay UDP socket owned by this process
-/// bypasses the TUN and cannot loop into the default route; the MsQuic socket fd is not exposed
-/// for VpnService.protect(), so self-exclusion is the chosen mechanism and must be verified on
-/// a real device/emulator before shipping.
+/// Isolated VpnService.Builder integration. Builds and establishes the Android TUN from the real
+/// L3 lease snapshot inside the shared session's beforeConfirm hook (while the lease is Reserved
+/// and before CONFIRM). The plan uses /32 IPv4 and /128 IPv6 interface prefixes plus default
+/// routes because L3 pools are arbitrary and the lease carries no prefix or gateway; IPv6 is
+/// always captured (offered address or local fail-closed ULA blackhole). DNS is a reserved
+/// in-tunnel fail-closed placeholder captured by the default route, never an underlying-network
+/// resolver. The app's own package is excluded from the VPN (AddDisallowedApplication) so the
+/// in-process MsQuic relay UDP socket bypasses the TUN and cannot loop into the default route;
+/// MsQuic does not expose its socket fd for VpnService.protect(), so self-exclusion is the chosen
+/// mechanism and must be verified on a real device/emulator before shipping.
 /// </summary>
 internal static class AndroidTunBinder
 {
-    public static IL3TunDevice Establish(VpnService service, VpnTunnelOffer offer, string sessionName)
+    public static PosixTunDevice Establish(VpnService service, L3LeaseSnapshot lease, string sessionName)
     {
         ArgumentNullException.ThrowIfNull(service);
-        VpnTunnelPlan plan = VpnTunnelPlan.Create(offer, sessionName);
+        VpnTunnelPlan plan = VpnTunnelPlan.Create(lease, sessionName);
         var builder = new VpnService.Builder(service);
         builder.SetSession(plan.SessionName);
         builder.SetMtu(plan.Mtu);

@@ -424,13 +424,12 @@ public static class AppLocalizerCatalog
         ["android.vpn.title"] = new("Android VPN", "Android VPN"),
         ["android.vpn.start"] = new("Start VPN", "启动 VPN"),
         ["android.vpn.stop"] = new("Stop VPN", "停止 VPN"),
-        ["android.vpn.note"] = new("The foreground service hands the established TUN fd to the shared ts1-quic-l3/1 client. This build has no L3 client yet, so starting fails closed and never captures traffic.", "前台服务会把建立好的 TUN fd 交给共享的 ts1-quic-l3/1 客户端。当前构建尚未包含 L3 客户端，因此启动会明确失败，不会捕获任何流量。"),
+        ["android.vpn.note"] = new("The foreground service passes the TUN device created from the validated L3 OFFER to the shared ts1-quic-l3/1 client. Shared L3 server settings are not wired into the app yet, so starting remains fail-closed.", "前台服务会把依据已校验 L3 OFFER 建立的 TUN 设备交给共享的 ts1-quic-l3/1 客户端。应用尚未接入共享 L3 服务器设置，因此启动仍保持失败关闭。"),
         ["android.vpn.phase.stopped"] = new("Stopped", "已停止"),
         ["android.vpn.phase.starting"] = new("Starting", "正在启动"),
         ["android.vpn.phase.running"] = new("Running", "运行中"),
         ["android.vpn.phase.error"] = new("Error", "错误"),
-        ["android.vpn.phase.unavailable"] = new("Unavailable", "不可用"),
-        ["android.module.note"] = new("This module is backed by the shared desktop view model. Its full desktop view has not been ported to Android yet.", "该模块已接入共享桌面视图模型；其桌面完整界面尚未移植到 Android。"),
+            ["android.module.note"] = new("This module is backed by the shared desktop view model. Its full desktop view has not been ported to Android yet.", "该模块已接入共享桌面视图模型；其桌面完整界面尚未移植到 Android。"),
     };
 
     private static IReadOnlyDictionary<string, LocalizedText> CreateMerged()

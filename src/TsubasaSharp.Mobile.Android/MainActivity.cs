@@ -5,7 +5,6 @@ using Android.Net;
 using Android.OS;
 using Avalonia.Android;
 using TsubasaSharp.Mobile.Android.Platforms.Android;
-using TsubasaSharp.Mobile.Core.L3;
 
 namespace TsubasaSharp.Mobile.Android;
 
@@ -32,14 +31,14 @@ public sealed class MainActivity : AvaloniaMainActivity
         base.OnDestroy();
     }
 
-    /// <summary>Starts the VPN flow from the UI: fail closed if no L3 client, else request system consent.</summary>
+    /// <summary>Starts the VPN flow from the UI: fail closed while unconfigured, else request system consent.</summary>
     internal static void RequestVpnStart()
     {
         MainActivity? activity = Current;
         if (activity is null) return;
-        if (TsubasaVpnHost.Client.Status.State == L3TunClientState.Unavailable)
+        if (TsubasaVpnHost.Client is null)
         {
-            TsubasaVpnHost.SetStatus(new VpnServiceStatus(VpnPhase.Error, TsubasaVpnHost.Client.Status.Message));
+            TsubasaVpnHost.SetStatus(new VpnServiceStatus(VpnPhase.Error, TsubasaVpnHost.NotConfiguredMessage));
             return;
         }
 

@@ -10,13 +10,16 @@ using TsubasaSharp.Mobile.Core.Tun;
 namespace TsubasaSharp.Mobile.Android.Platforms.Android;
 
 /// <summary>
-/// Android VpnService scaffold. A foreground service starts the shared IL3TunClient; inside the
-/// client's beforeConfirm hook (after OFFER validation, before CONFIRM) AndroidTunBinder builds
-/// the OS tunnel with VpnService.Builder.establish() and wraps the fd in PosixTunDevice, the
-/// local build-compatible IL3TunDevice seam. The service never fabricates tunnel state: when the
-/// installed client is unavailable it stops before establishing a TUN device. DNS and IPv6 are
-/// fail-closed: DNS points inside the tunnel and IPv6 is always captured (offered lease or a
-/// blackhole ULA) so IPv6 cannot leak; the app's own relay sockets are excluded from the VPN.
+/// Android VpnService foreground host. The foreground service starts the registered
+/// <see cref="L3QuicTunClient"/>; inside the real session's beforeConfirm hook (after OFFER
+/// validation, before CONFIRM) AndroidTunBinder builds the OS tunnel from the L3LeaseSnapshot via
+/// VpnService.Builder.establish() and wraps the fd in PosixTunDevice (the shared L3 IL3TunDevice).
+/// The adapter's DeferredTunDevice placeholder binds that device before the session confirms and
+/// starts its pumps. Starting is fail-closed: while TsubasaVpnHost has no configured client the
+/// service stops before establishing a TUN device, and a failed start or unexpected session
+/// termination releases the session/fd, shows Error and stops capturing. DNS and IPv6 are
+/// fail-closed: DNS points at an in-tunnel documentation placeholder and IPv6 is always captured
+/// (offered lease or blackhole ULA); the app's own relay sockets are excluded from the VPN.
 /// </summary>
 [Service(
     Name = "to.aloen.tsubasasharp.TsubasaVpnService",
@@ -33,9 +36,12 @@ public sealed class TsubasaVpnService : VpnService
     private const int NotificationId = 0x7A51;
 
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly object _stateLock = new();
     private PosixTunDevice? _device;
     private CancellationTokenSource? _runCts;
-    private bool _tunnelStarted;
+    private IL3TunClient? _observedClient;
+    private volatile bool _tunnelStarted;
+    private int _startId;
 
     /// <summary>Asks a running service to stop; safe to call from the UI thread.</summary>
     public static void RequestStop(Context context)
@@ -89,20 +95,27 @@ public sealed class TsubasaVpnService : VpnService
         try
         {
             if (_tunnelStarted) return;
-            IL3TunClient client = TsubasaVpnHost.Client;
-            if (client.Status.State == L3TunClientState.Unavailable)
+            IL3TunClient? client = TsubasaVpnHost.Client;
+            if (client is null)
             {
-                await FailAsync(startId, client.Status.Message).ConfigureAwait(false);
+                await FailAsync(startId, TsubasaVpnHost.NotConfiguredMessage).ConfigureAwait(false);
                 return;
             }
 
+            lock (_stateLock) { _startId = startId; }
+            _observedClient = client;
+            client.StatusChanged += OnClientStatusChanged;
             _runCts = new CancellationTokenSource();
-            ValueTask<IL3TunDevice> EstablishTun(VpnTunnelOffer offer, CancellationToken cancellationToken)
+            // Mark ownership before the handshake so a session that terminates immediately after
+            // CONFIRM is observed even if it faults before StartAsync returns to this thread.
+            _tunnelStarted = true;
+
+            ValueTask<IL3TunDevice> EstablishTun(L3LeaseSnapshot lease, CancellationToken cancellationToken)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                IL3TunDevice device = AndroidTunBinder.Establish(this, offer, "Tsubasa Sharp");
-                _device = (PosixTunDevice)device;
-                return ValueTask.FromResult(device);
+                PosixTunDevice device = AndroidTunBinder.Establish(this, lease, "Tsubasa Sharp");
+                lock (_stateLock) { _device = device; }
+                return ValueTask.FromResult<IL3TunDevice>(device);
             }
 
             try
@@ -115,9 +128,31 @@ public sealed class TsubasaVpnService : VpnService
                 return;
             }
 
-            _tunnelStarted = true;
             TsubasaVpnHost.SetStatus(new VpnServiceStatus(VpnPhase.Running, "L3 lease confirmed; the TUN fd is owned by the shared L3 client."));
             Notify("Tsubasa VPN is running.");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private void OnClientStatusChanged(L3TunClientStatus status)
+    {
+        if (status.State is not (L3TunClientState.Faulted or L3TunClientState.Stopped)) return;
+        if (!_tunnelStarted) return;
+        _ = Task.Run(() => HandleClientTerminationAsync(status));
+    }
+
+    private async Task HandleClientTerminationAsync(L3TunClientStatus status)
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (!_tunnelStarted) return;
+            int startId;
+            lock (_stateLock) { startId = _startId; }
+            await FailAsync(startId, "L3 tunnel terminated: " + status.Message).ConfigureAwait(false);
         }
         finally
         {
@@ -129,9 +164,10 @@ public sealed class TsubasaVpnService : VpnService
     {
         await CleanupAsync().ConfigureAwait(false);
         TsubasaVpnHost.SetStatus(new VpnServiceStatus(VpnPhase.Error, message));
-        Notify("Tsubasa VPN could not start: " + message);
+        Notify("Tsubasa VPN: " + message);
         StopForegroundCompat();
-        StopSelf(startId);
+        if (startId >= 0) StopSelf(startId);
+        else StopSelf();
     }
 
     private async Task StopTunnelAsync(string reason, bool stopService)
@@ -153,21 +189,34 @@ public sealed class TsubasaVpnService : VpnService
 
     private async Task CleanupAsync()
     {
+        IL3TunClient? observed = _observedClient;
+        _observedClient = null;
+        if (observed is not null) observed.StatusChanged -= OnClientStatusChanged;
+
         CancellationTokenSource? cts = _runCts;
         _runCts = null;
         if (cts is not null)
         {
             try { cts.Cancel(); } catch (ObjectDisposedException) { }
         }
-        if (_tunnelStarted)
+
+        bool wasStarted = _tunnelStarted;
+        _tunnelStarted = false;
+        if (wasStarted && observed is not null)
         {
-            _tunnelStarted = false;
-            try { await TsubasaVpnHost.Client.StopAsync().ConfigureAwait(false); }
-            catch (Exception) { /* Status is reported by the caller; never mask the cleanup result. */ }
+            try { await observed.StopAsync().ConfigureAwait(false); }
+            catch (Exception) { /* cleanup must still close the fd and stop the service. */ }
         }
         if (cts is not null) cts.Dispose();
-        PosixTunDevice? device = _device;
-        _device = null;
+
+        PosixTunDevice? device;
+        lock (_stateLock)
+        {
+            device = _device;
+            _device = null;
+        }
+        // PosixTunDevice.DisposeAsync is idempotent: the adapter's DeferredTunDevice may already
+        // have disposed it on start failure or fault; this defensive dispose covers early throws.
         if (device is not null) await device.DisposeAsync().ConfigureAwait(false);
     }
 

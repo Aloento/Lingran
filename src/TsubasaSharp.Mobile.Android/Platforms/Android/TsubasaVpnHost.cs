@@ -18,28 +18,28 @@ public sealed record VpnServiceStatus(VpnPhase Phase, string Message)
 }
 
 /// <summary>
-/// Process-local Android VPN control point. It holds the shared IL3TunClient the VpnService
-/// hands the established TUN descriptor to. Until the ts1-quic-l3/1 QUIC session client is
-/// wired by App startup, the explicit UnavailableL3TunClient is installed and the service
-/// refuses to establish a TUN device instead of blackholing device traffic.
+/// Process-local Android VPN control point. It holds the real <see cref="L3QuicTunClient"/>
+/// registered by the app startup/configuration path, or null while no shared L3 server
+/// connection settings are available. A null client is an explicit fail-closed/unconfigured
+/// state: MainActivity refuses to request consent or start the service, and the service never
+/// establishes a TUN device without a configured client.
 /// </summary>
 public static class TsubasaVpnHost
 {
-    private static IL3TunClient _client = UnavailableL3TunClient.Instance;
+    /// <summary>Non-secret message shown when no L3 client configuration has been installed.</summary>
+    public const string NotConfiguredMessage = "No shared L3 server connection settings are configured; the Android VPN is fail-closed.";
+
+    private static IL3TunClient? _client;
     private static VpnServiceStatus _status = VpnServiceStatus.Stopped;
 
-    /// <summary>The installed shared L3 tunnel client.</summary>
-    public static IL3TunClient Client => Volatile.Read(ref _client);
+    /// <summary>The installed shared L3 tunnel client, or null when unconfigured.</summary>
+    public static IL3TunClient? Client => Volatile.Read(ref _client);
 
     /// <summary>The latest Android VPN service status.</summary>
     public static VpnServiceStatus Status => Volatile.Read(ref _status);
 
-    /// <summary>Replaces the L3 tunnel client; the future ts1-quic-l3/1 client registers here.</summary>
-    public static void SetClient(IL3TunClient client)
-    {
-        ArgumentNullException.ThrowIfNull(client);
-        Volatile.Write(ref _client, client);
-    }
+    /// <summary>Registers the configured L3 tunnel client; the future shared config path calls this with an <see cref="L3QuicTunClient"/>.</summary>
+    public static void SetClient(IL3TunClient? client) => Volatile.Write(ref _client, client);
 
     internal static void SetStatus(VpnServiceStatus status) => Volatile.Write(ref _status, status);
 }

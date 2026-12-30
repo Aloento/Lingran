@@ -337,3 +337,88 @@ jobs:
             test -f "$target/${{ matrix.nativeFile }}"
           done
           echo "Cross-build only: ${{ matrix.rid }} CLI and ServerHost were compiled and staged, not executed or tested."
+
+  android-build:
+    name: Android build and APK checks (managed scaffold)
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
+      ANDROID_HOME: ${{ runner.temp }}/android-sdk
+      JAVA_HOME: ${{ runner.temp }}/android-jdk
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET (global.json)
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Directory.Packages.props', '**/*.csproj', 'global.json') }}
+          restore-keys: nuget-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install Android workload
+        run: dotnet workload install android --verbosity normal
+
+      - name: Provision Android SDK and JDK (target SDK 37, JDK 21)
+        shell: bash
+        run: |
+          dotnet build src/TsubasaSharp.Mobile.Android/TsubasaSharp.Mobile.Android.csproj \
+            -t:InstallAndroidDependencies \
+            -p:AndroidSdkDirectory="$ANDROID_SDK_ROOT" \
+            -p:JavaSdkDirectory="$JAVA_HOME" \
+            -p:AcceptAndroidSDKLicenses=True \
+            -p:AndroidInstallJavaDependencies=True \
+            -p:AndroidDependencyInstallationTimeout=25
+
+      - name: Run mobile core managed tests
+        env:
+          TSUBASHARP_MSQUIC_INTEGRATION: ""
+        run: dotnet test tests/TsubasaSharp.Mobile.Core.Tests/TsubasaSharp.Mobile.Core.Tests.csproj -c Release --nologo
+
+      - name: Build mobile solution (Release)
+        shell: bash
+        run: |
+          dotnet build TsubasaSharp.Mobile.slnx -c Release --nologo \
+            -p:AndroidSdkDirectory="$ANDROID_SDK_ROOT" \
+            -p:JavaSdkDirectory="$JAVA_HOME"
+
+      - name: Verify APK signature, 16 KB alignment, and managed scaffold contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="src/TsubasaSharp.Mobile.Android/bin/Release/net11.0-android/to.aloen.tsubasasharp-Signed.apk"
+          test -f "$apk"
+          build_tools="$(find "$ANDROID_SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          test -x "$build_tools/apksigner"
+          test -x "$build_tools/zipalign"
+          java -version
+          "$build_tools/apksigner" verify --verbose --print-certs "$apk"
+          "$build_tools/zipalign" -c -P 16 4 "$apk"
+          "$build_tools/aapt2" dump badging "$apk" | grep -E "package: name='to\\.aloen\\.tsubasasharp'|sdkVersion:'26'|targetSdkVersion:'37'"
+          python - "$apk" <<'PY'
+          import sys, zipfile
+          apk = zipfile.ZipFile(sys.argv[1])
+          names = set(apk.namelist())
+          required = {"lib/arm64-v8a/libcoreclr.so", "lib/x86_64/libcoreclr.so", "lib/arm64-v8a/libmonodroid.so"}
+          missing = sorted(required - names)
+          if missing:
+              raise SystemExit(f"APK is missing required managed runtime entries: {missing}")
+          leaked = sorted(n for n in names if n.endswith(("/libssl.so", "/libcrypto.so")))
+          if leaked:
+              raise SystemExit(f"APK unexpectedly contains TLS libraries: {leaked}")
+          print(f"APK entries: {len(names)}; managed runtime present; no unpinned libssl/libcrypto entries.")
+          PY

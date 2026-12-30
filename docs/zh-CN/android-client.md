@@ -3,7 +3,7 @@
 [English](../en/android-client.md) | **简体中文** · [文档索引](index.md)
 
 > [!NOTE]
-> **状态：构建已验证的脚手架，原生运行时已通过静态验证，尚未做运行时验证。** Release APK/AAB 产物可构建并通过签名/对齐/清单检查，共享移动核心单元测试通过。固定的 MsQuic 2.6.5 OpenSSL 源码构建现已为 arm64-v8a 与 x86_64 产出通过静态验证的 `libmsquic.so`；暂存后会打包进 APK。但应用尚未在设备或模拟器上启动，原生库尚未在运行时加载，尚未在 Android 上建立任何 VPN 会话，且此构建未接入共享 L3 客户端（VPN 启动路径按失败关闭处理）。
+> **状态：构建已验证的基础；原生运行时已通过静态验证；真实 L3 适配器已接入；尚未在 Android 上做运行时验证。** Release APK/AAB 产物可构建并通过签名/对齐/清单检查。共享移动核心同时包含托管单元测试与原生门控的真实 MsQuic 回环测试（在 Windows 构建主机上针对固定的 2.6.5 DLL 运行，并非 Android 运行证据）。`L3QuicTunClient` 封装已评审的 `L3QuicClientSession`，并将 `DeferredTunDevice` 在会话的 `beforeConfirm` 钩子中绑定；旧的不可用客户端与本地 `IL3TunDevice` 镜像均已删除。应用尚未在设备或模拟器上启动，`libmsquic.so` 尚未在 Android 上加载，尚未在 Android 上建立任何 VPN 会话；在共享 L3 连接配置路径落地前 `TsubasaVpnHost.Client` 保持 `null`，因此界面与服务继续保持失败关闭。
 
 ## 工具链锁定（已在构建主机验证）
 
@@ -44,7 +44,9 @@ dotnet test tests/TsubasaSharp.Mobile.Core.Tests/TsubasaSharp.Mobile.Core.Tests.
 dotnet build TsubasaSharp.Mobile.slnx -c Release -p:AndroidSdkDirectory=$sdk -p:JavaSdkDirectory=$jdk
 ```
 
-可选的原生运行时暂存（二进制由固定配方 [native/msquic/PROVENANCE.md](../../native/msquic/PROVENANCE.md#android-source-build) 在本地构建，不提交到仓库；Android 项目会自动拾取 `tmp/native-staged/android/<abi>/libmsquic.so`）：
+移动适配器的真实 MsQuic 回环测试与 L3.Quic 测试一样受门控：暂存 Windows MsQuic 2.6.5 OpenSSL DLL，设置 `TSUBASHARP_MSQUIC_INTEGRATION=1`，并传入 `-p:MsQuicNativeDll=tmp/native-staged/win-x64/msquic.dll`；未设置环境变量时这些测试报告为跳过，而不是通过。
+
+可选的原生 Android 运行时暂存（二进制由固定配方 [native/msquic/PROVENANCE.md](../../native/msquic/PROVENANCE.md#android-source-build) 在本地构建，不提交到仓库；Android 项目会自动拾取 `tmp/native-staged/android/<abi>/libmsquic.so`）：
 
 ```powershell
 python scripts/ci/stage-msquic.py --rid android-arm64 --archive <built-arm64-libmsquic.so> --out-dir tmp/native-staged/android/arm64-v8a
@@ -58,68 +60,74 @@ dotnet build src/TsubasaSharp.Mobile.Android/TsubasaSharp.Mobile.Android.csproj 
 
 | 项目 | 职责 |
 | :--- | :--- |
-| [TsubasaSharp.Mobile.Core](../../src/TsubasaSharp.Mobile.Core/TsubasaSharp.Mobile.Core.csproj) | 平台无关的移动契约与基于 fd 的 TUN 数据包设备：`IL3TunClient`、`UnavailableL3TunClient`、`VpnTunnelOffer`、`VpnTunnelPlan`、`PosixTunDevice`，以及临时的本地 `TsubasaSharp.L3.IL3TunDevice` 接缝。 |
-| [TsubasaSharp.Mobile.Android](../../src/TsubasaSharp.Mobile.Android/TsubasaSharp.Mobile.Android.csproj) | Avalonia.Android 单视图外壳、带 VPN 授权的 `MainActivity`、`TsubasaVpnService` 前台服务、`AndroidTunBinder`（`VpnService.Builder` -> fd）、平台 UI 状态，以及为已暂存 `libmsquic.so` 添加的可选 `AndroidNativeLibrary` 项。 |
-| [TsubasaSharp.Mobile.Core.Tests](../../tests/TsubasaSharp.Mobile.Core.Tests/TsubasaSharp.Mobile.Core.Tests.csproj) | 25 个单元测试，覆盖 offer/plan 校验与失败关闭的客户端。 |
+| [TsubasaSharp.Mobile.Core](../../src/TsubasaSharp.Mobile.Core/TsubasaSharp.Mobile.Core.csproj) | 平台无关的移动契约与基于 fd 的 TUN 数据包设备：`IL3TunClient`、封装真实 `L3QuicClientSession` 的 `L3QuicTunClient` 适配器、`DeferredTunDevice`、基于真实 `L3LeaseSnapshot` 的 `VpnTunnelPlan`、`PosixTunDevice`；引用 `TsubasaSharp.L3` 与 `TsubasaSharp.L3.Quic`。 |
+| [TsubasaSharp.Mobile.Android](../../src/TsubasaSharp.Mobile.Android/TsubasaSharp.Mobile.Android.csproj) | Avalonia.Android 单视图外壳、带 VPN 授权的 `MainActivity`、`TsubasaVpnService` 前台服务、`AndroidTunBinder`（`VpnService.Builder` -> fd）、可空的 `TsubasaVpnHost`、平台 UI 状态，以及为已暂存 `libmsquic.so` 添加的可选 `AndroidNativeLibrary` 项。 |
+| [TsubasaSharp.Mobile.Core.Tests](../../tests/TsubasaSharp.Mobile.Core.Tests/TsubasaSharp.Mobile.Core.Tests.csproj) | 49 个托管单元测试（计划校验、延迟 TUN、使用伪会话/伪 TUN 的适配器生命周期）加 2 个原生门控的真实 MsQuic 回环测试（`L3QuicServer` + `L3QuicTunClient`）。 |
 
-`TsubasaSharp.Mobile.slnx` 包含这三个项目。桌面解决方案 `TsubasaSharp.slnx`（及 `TsubasaSharp.Core.slnf`）保持不变，因为桌面 CI runner 不安装 Android 工作负载；`scripts/ci/check-v1-tree.py` 要求每个受跟踪的 `*.csproj` 恰好列在两个解决方案之一中。目前还没有 CI 作业构建移动解决方案。
+`TsubasaSharp.Mobile.slnx` 包含这三个项目。桌面解决方案 `TsubasaSharp.slnx`（及 `TsubasaSharp.Core.slnf`）不包含移动项目，因为桌面 CI runner 不安装 Android 工作负载；`scripts/ci/check-v1-tree.py` 要求每个受跟踪的 `*.csproj` 恰好列在两个解决方案之一中。`.github/workflows/ci.yml` 新增的 `android-build` 作业（Ubuntu 24.04）会安装 Android 工作负载/SDK/JDK，运行托管移动测试，构建 `TsubasaSharp.Mobile.slnx`，并校验 APK 签名、16 KB 对齐、badging 与托管运行时条目。它尚未从源码构建 Android `libmsquic.so`（没有 NDK/CMake 步骤），也没有模拟器/设备；该工作流在本切片只做了本地语法校验，尚未在 GitHub Actions 上执行。
 
 ## 外壳
 
-`App` 使用 `AndroidUiDispatcher` 调用 `DesktopShellServices.CreateLocal(...)` 创建 `MainWindowViewModel` 与 `AndroidShellViewModel`（复用共享本地化，并在 `AppLocalizerCatalog` 中新增 Android VPN 键），把 `MobileShellView` 设为单视图。外壳展示共享的仪表盘视图模型（连接/断开状态、配置摘要与指标）、共享页面的横向导航、语言与主题切换，以及 Android VPN 卡片。尚未移植桌面视图的页面显示本地化的 `android.module.note` 占位提示，其共享视图模型仍保持加载。
+`App` 使用 `AndroidUiDispatcher` 调用 `DesktopShellServices.CreateLocal(...)` 创建 `MainWindowViewModel` 与 `AndroidShellViewModel`（复用共享本地化，并在 `AppLocalizerCatalog` 中新增 Android VPN 键），把 `MobileShellView` 设为单视图。外壳展示共享的仪表盘视图模型（连接/断开状态、配置摘要与指标）、共享页面的横向导航、语言与主题切换，以及 Android VPN 卡片。尚未移植桌面视图的页面显示本地化的 `android.module.note` 占位提示，其共享视图模型仍保持加载。在共享 L3 服务器设置尚未配置时，VPN 卡片提示与启动操作显式保持失败关闭。
 
-## VPN 服务与 fd 路径
+## VPN 服务、真实 L3 适配器与 fd 路径
 
 ```text
 UI 启动 VPN
   -> MainActivity.RequestVpnStart()
-       客户端不可用? -> TsubasaVpnHost.Status = Error，停止（不请求授权、不启动服务、不建立 TUN）
+       TsubasaVpnHost.Client 为 null? -> 状态 Error（NotConfiguredMessage），停止（不请求授权、不启动服务、不建立 TUN）
        否则 VpnService.Prepare() 授权 -> onActivityResult OK -> StartForegroundService(ActionStart)
   -> TsubasaVpnService（前台服务类型 specialUse）
        StartForegroundCompat + 状态 Starting
-       IL3TunClient.StartAsync(EstablishTun, token)   // 后台任务
-            EstablishTun(offer, ct) 即 beforeConfirm 回调：
-              AndroidTunBinder.Establish(this, offer, "Tsubasa Sharp")
-                VpnTunnelPlan.Create(offer, sessionName)  // 校验 offer 并推导计划
-                VpnService.Builder: SetSession、SetMtu、AddAddress IPv4 /30、AddRoute 0.0.0.0/0、
-                  AddAddress IPv6 /64（协商地址，或本地黑洞 ULA 地址）、
-                  AddRoute ::/0、AddDnsServer（IPv4 /30 的另一个可用主机）、
-                  SetBlocking(true)、AddDisallowedApplication(PackageName)
-                Establish() -> null 则抛异常；DetachFd() -> PosixTunDevice(fd, "tun0", Mtu)
-            返回设备；StartAsync 成功后由客户端拥有该设备
-       成功 -> 状态 Running（"L3 lease confirmed"）、前台通知
-       失败 -> 停止客户端、释放设备（关闭 fd）、状态 Error、停止前台、StopSelf
-UI 停止 VPN / 通知 Stop 操作 -> ActionStop -> client.StopAsync、释放设备、状态 Stopped
+       client = TsubasaVpnHost.Client；订阅 StatusChanged
+       client.StartAsync(EstablishTun, token)             // 后台任务上的 L3QuicTunClient
+            解析 L3QuicClientOptions；创建 DeferredTunDevice + 真实 L3QuicClientSession(options, deferred, beforeConfirm)
+            真实会话：TLS 1.3/ALPN -> TS1Q 准入 -> stream 4 HELLO/OFFER -> 校验 OFFER
+              beforeConfirm(lease Reserved)：
+                EstablishTun(lease, ct)：
+                  AndroidTunBinder.Establish(this, lease, "Tsubasa Sharp")
+                    VpnTunnelPlan.Create(lease, sessionName)   // 必须含 IPv4；/32 + /128；采用协商 MTU；失败关闭 DNS
+                    VpnService.Builder：SetSession、SetMtu、AddAddress IPv4 /32、AddAddress IPv6 /128
+                      （协商地址或本地黑洞 ULA）、AddRoute 0.0.0.0/0、AddRoute ::/0、
+                      AddDnsServer（由默认路由捕获的文档占位地址）、
+                      SetBlocking(true)、AddDisallowedApplication(PackageName)
+                    Establish() -> null 则抛异常；DetachFd() -> PosixTunDevice(fd, "tun0", plan.Mtu)
+                  返回设备 -> deferred.Bind(device)   // 任何失败都在 CONFIRM 前抛出
+              真实会话发送 CONFIRM -> CONFIRMED -> Active -> 在已绑定设备上启动 TUN 读写泵
+       成功 -> 适配器 Running、服务状态 Running、前台通知
+       失败 -> 适配器释放会话与已绑定 TUN 并发布 Faulted；服务停止客户端、
+               释放 fd、状态 Error、停止前台、StopSelf
+       会话意外终止 -> 适配器观察 Closed，释放会话与 TUN，发布 Faulted；
+               服务清理、显示 Error、停止前台/StopSelf
+UI 停止 VPN / 通知 Stop 操作 -> ActionStop -> client.StopAsync（BYE、释放会话、释放 TUN fd），状态 Stopped
 OnRevoke / OnDestroy -> 相同清理路径（仅撤销时 StopSelf）
 ```
 
 细节：
 
-- `VpnTunnelOffer` 镜像 L3 OFFER 字段：`FamilyMask`（`IPv4`，可选 `IPv6`）、`Mtu` 1280..1500、单播 `Ipv4Address`/`Ipv6Address`。`VpnTunnelPlan` 推导 /30 隧道地址与 DNS 服务器，使用协商的 IPv6 地址或黑洞 ULA，并校验所有字段。
-- `PosixTunDevice` 基于拥有的 POSIX fd 实现 `IL3TunDevice`（`Name`、`Mtu`、`ReadPacketAsync`、`WritePacketAsync`、`IAsyncDisposable`），使用 libc `poll`/`read`/`write`/`close`。读取以 100 ms 分片 poll 并响应取消；处理 `EINTR`/`EAGAIN`；释放时只关闭 fd 一次。该代码为 Android/Linux 编译，**尚未**在本切片于任一平台实际执行。
-- `AddDisallowedApplication(service.PackageName!)` 把应用自身排除在 VPN 之外，使未来进程内 MsQuic UDP socket 不会回环进入 TUN。这是目前可用的路由排除方式，因为 MsQuic 不暴露 socket fd 供 `VpnService.protect()` 使用。必须与真实 L3 客户端在设备上重新验证。
-- `TsubasaVpnHost` 是 UI、服务与客户端之间的进程内接缝。本构建唯一的客户端是 `UnavailableL3TunClient.Instance`：其 `StartAsync` 从不调用隧道回调，并以 `L3TunClientUnavailableException` 失败，因此绝不会创建 TUN，也没有任何伪造。
+- `L3QuicTunClient` 接受 `L3QuicClientOptions` 或 `Func<L3QuicClientOptions>` 工厂（供未来共享配置路径使用）。每次 `StartAsync` 都用 `DeferredTunDevice` 占位符与 `beforeConfirm` 钩子创建新的真实 `L3QuicClientSession`，钩子调用平台 `establishTun` 回调并在 CONFIRM 前绑定返回的设备。若回调抛异常、返回 null、绑定失败、CONFIRM/启动失败，或会话在 TUN 未绑定时变为 Active，适配器会释放会话/设备、发布 `Faulted` 并重新抛出。`StopAsync` 通过 `CloseAsync` 发送 BYE，先释放会话再释放 TUN 设备；`DisposeAsync` 幂等；运行中会话 `Closed` 完成视为故障，清理后发布 `Faulted`。
+- `DeferredTunDevice` 实现真实的 `TsubasaSharp.L3.IL3TunDevice`。在 `Bind` 前名称报告为 `tun-pending`、MTU 为 `0`，读写抛出 `InvalidOperationException`，绝不假装搬运流量。`Bind` 只能调用一次；`DisposeAsync` 幂等并只释放已绑定设备一次。
+- `VpnTunnelPlan` 基于真实 `L3LeaseSnapshot` 构建：地址族掩码必须有效且包含 IPv4（纯 IPv6 offer 在 `beforeConfirm` 内被拒绝，不会发送 CONFIRM）；MTU 必须为 1280..1500；租约地址必须是可用单播。L3 地址池是任意的，租约不携带前缀或网关，因此计划使用 `/32` IPv4 与 `/128` IPv6 接口前缀加默认路由，不再使用旧的 `/30` DNS 推导。IPv6 始终被捕获：offer 带 IPv6 时使用租约地址，否则使用本地黑洞 ULA。DNS 服务器为 `192.0.2.53`（RFC 5737 文档地址）：它由默认路由送入隧道，在 L3 服务端策略处被丢弃，因此 DNS 失败关闭且不会回退到底层网络解析器。L3 M1 尚无 DNS 代理。
+- `PosixTunDevice` 基于拥有的 POSIX fd 实现 `TsubasaSharp.L3.IL3TunDevice`（`Name`、`Mtu`、`ReadPacketAsync`、`WritePacketAsync`、`IAsyncDisposable`），使用 libc `poll`/`read`/`write`/`close`。读取以 100 ms 分片 poll 并响应取消；处理 `EINTR`/`EAGAIN`；释放时只关闭 fd 一次。该代码为 Android/Linux 编译，**尚未**在本切片于任一平台实际执行。
+- `AddDisallowedApplication(service.PackageName!)` 把整个应用排除在 VPN 之外，使进程内 MsQuic QUIC 中继 UDP socket 绕过 TUN，不会回环进入默认路由。MsQuic 不暴露 socket fd 供 `VpnService.protect()` 使用，因此采用自排除机制；上线前必须在真实设备/模拟器上配合真实适配器验证。
+- `TsubasaVpnHost` 是 UI、服务与客户端之间的进程内接缝。`Client` 可空；在共享 L3 配置/凭据路径构造 `L3QuicTunClient` 并调用 `TsubasaVpnHost.SetClient` 之前保持 `null`。`null` 是显式的未配置失败关闭状态：`MainActivity` 显示 `NotConfiguredMessage`，不请求授权、不启动服务；服务在无已配置客户端时绝不建立 TUN。不存在移动专用 JSON schema，也不存在伪造的直连回退。
+- 服务在启动/运行期间订阅客户端状态变化，因此意外的 `Faulted`/`Stopped` 转换会触发清理，而不会留下被报告为 Running 的死隧道。清理会解除事件处理器、取消运行令牌、调用 `StopAsync`（幂等），并防御性释放 fd 设备（`DeferredTunDevice` 可能已释放过它；`PosixTunDevice.DisposeAsync` 幂等）。
 - `POST_NOTIFICATIONS` 已在清单中声明，但尚未实现运行时权限请求（Android 13+）。
-- `v1/agent/l3-core` 上正在构建的共享 L3 客户端（`TsubasaSharp.L3.Quic`，带 `beforeConfirm` 回调的 `L3QuicClientSession`）尚未合并到此分支的基线。接入步骤：引用真实 `TsubasaSharp.L3` 项目，删除临时 `src/TsubasaSharp.Mobile.Core/L3/IL3TunDevice.cs` 接缝，实现一个 `IL3TunClient` 适配器调用真实会话的 `StartAsync`，把服务的 `EstablishTun` 回调从真实 offer 类型映射过来，并在应用启动时通过 `TsubasaVpnHost.SetClient` 注册。
 
 ## 构建证据（本切片）
 
-- `dotnet test tests/TsubasaSharp.Mobile.Core.Tests/TsubasaSharp.Mobile.Core.Tests.csproj -c Release`：**25 通过，0 失败，0 跳过**。
-- `dotnet build TsubasaSharp.Mobile.slnx -c Release ...`：**0 警告，0 错误**（2:21.00）。
-- `RuleSets.Tool` 项目改动后的回归检查：`TsubasaSharp.RuleSets.Tool.Tests` **91 通过，0 失败**；`TsubasaSharp.RuleSets.Feed.Tests` **26 通过，0 失败**。
-- `dotnet build src/TsubasaSharp.Mobile.Android/TsubasaSharp.Mobile.Android.csproj -c Release ...`：**0 警告，0 错误**。未暂存原生库时：2:10.64，`to.aloen.tsubasasharp-Signed.apk` 59,133,051 字节，`to.aloen.tsubasasharp-Signed.aab` 59,026,750 字节。暂存两个 MsQuic 库后：3:23.07，APK 64,236,808 字节，已签名 AAB 64,131,050 字节。
-- Android MsQuic 供给（本切片，仅静态检查）：`stage-msquic.py --check-manifest` 将 `android-arm64` 与 `android-x64` 列为 `source-build` 条目。两个剥离后的库均由固定的 MsQuic `v2.6.5` / OpenSSL `3.5.8-dev` 源码构建，经 manifest 校验后暂存；省略 `--archive` 会失败关闭。`dotnet test tests/TsubasaSharp.MsQuic.Tests/TsubasaSharp.MsQuic.Tests.csproj -c Release`：**18 通过，0 失败，0 跳过**（包含两个新增的 Android/Linux 加载器候选测试）。
-- 原生构建验证（两个 ABI）：ELF64 DYN AArch64 / x86-64；SONAME `libmsquic.so`；`DT_NEEDED` 仅 `libdl.so`、`libm.so`、`libc.so`（OpenSSL 静态链接）；每个 LOAD 段 `Align 0x4000`（16 KB）；导出定义符号仅有 `MsQuicOpenVersion@@msquic` 与 `MsQuicClose@@msquic`；无 `EVP_*`/`OPENSSL_*` 导出。详见 [native/msquic/PROVENANCE.md](../../native/msquic/PROVENANCE.md#android-source-build)。
-- 生成的清单：`minSdkVersion 26`、`targetSdkVersion 37`，包名 `to.aloen.tsubasasharp`，versionName `1.0.0`；权限 `INTERNET`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SPECIAL_USE`、`POST_NOTIFICATIONS`；`<application android:allowBackup="false">`；启动 Activity `MainActivity`（exported，`@style/MyTheme.NoActionBar`）；服务 `to.aloen.tsubasasharp.TsubasaVpnService` 带 `android:exported="false"`、`android:foregroundServiceType="specialUse"`、`android:permission="android.permission.BIND_VPN_SERVICE"`、`PROPERTY_SPECIAL_USE_FGS_SUBTYPE` meta-data 与 `android.net.VpnService` intent filter。
-- APK 检查（仅托管脚手架构建）：417 个 zip 条目；`lib/arm64-v8a/` 与 `lib/x86_64/` 各含 `libcoreclr.so`、`libclrjit.so`、`libmonodroid.so`、`libassembly-store.so`、`libSystem.*.Native.so`、`libSkiaSharp.so`、`libHarfBuzzSharp.so` 与 `libxamarin-app.so`（托管程序集打包在 `libassembly-store.so` 中；自包含）。暂存原生运行时后 APK 有 419 个条目，并额外包含 `lib/arm64-v8a/libmsquic.so`（6,069,672 字节，SHA-256 `9bfb9e6a97882c63064d450f3a3c6b52a7c62e7430532d42c24295edc49509c4`）与 `lib/x86_64/libmsquic.so`（6,465,424 字节，SHA-256 `6b7d118a5e0d0d7aedb3ebd40509a6de547611f8bf54c4cbca80d8cae8fc0a75`），解包后哈希不变；OpenSSL 位于 `libmsquic.so` 内部，不存在 `libssl`/`libcrypto` 条目。
-- `apksigner verify --verbose --print-certs`：APK Signature Scheme v2 与 v3 验证通过；签名者 `CN=Android Debug, O=Android, C=US`（默认调试密钥库；尚未配置发布签名）。
-- 对 APK 执行 `zipalign -c -P 16 -v 4`：`Verification successful`（16 KB 页对齐）。
-- 未验证：从 APK 加载原生库与 `MsQuicOpenVersion`/2.6.5 运行时门禁、安装/启动、Android 上的 UI 渲染、VPN 授权对话框、前台服务/通知行为、`VpnService.Builder.establish()`、POSIX TUN 读写、真实 L3 协商。没有可用的模拟器包、系统镜像或已连接设备，且此主机禁用了固件虚拟化（`adb devices` 为空）。
+- `dotnet test tests/TsubasaSharp.Mobile.Core.Tests/TsubasaSharp.Mobile.Core.Tests.csproj -c Release`：**49 通过，0 失败，2 跳过**（未设置环境门控时两个真实 MsQuic 测试被跳过）。设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 并传入 `-p:MsQuicNativeDll=tmp/native-staged/win-x64/msquic.dll`：**51 通过，0 失败，0 跳过**。原生测试在 Windows 构建主机上通过真实 `L3QuicServer`/`L3QuicClientSession` MsQuic 回环运行 `L3QuicTunClient`：回调在 CONFIRM 前观察到 Reserved 租约且服务端 reserved=1/active=0；接受的 MTU 1400 到达计划/TUN；`StopAsync` 释放租约并关闭 TUN；宿主回调失败得到 `L3QuicException`（`TunnelUnavailable`）、适配器 `Faulted` 且服务端预留被释放。
+- `dotnet build TsubasaSharp.Mobile.slnx -c Release ...`：**0 警告，0 错误**（2:05.15）。
+- `dotnet build src/TsubasaSharp.Mobile.Android/TsubasaSharp.Mobile.Android.csproj -c Release ...`：**0 警告，0 错误**（1:24.75），暂存两个 Android MsQuic 库时：`to.aloen.tsubasasharp-Signed.apk` 65,084,680 字节，已签名 AAB 64,976,962 字节，419 个 zip 条目；`lib/arm64-v8a/libmsquic.so` 与 `lib/x86_64/libmsquic.so` 哈希与 manifest 一致，无 `libssl`/`libcrypto` 条目；`apksigner verify` 通过 APK Signature Scheme v2 与 v3（签名者 `CN=Android Debug, O=Android, C=US`）；`zipalign -c -P 16 4` 退出码 0。
+- Android MsQuic 供给（仅静态检查）：`stage-msquic.py --check-manifest` 列出 `android-arm64` 与 `android-x64` 的 `source-build` 条目。两个剥离后的库均由固定的 MsQuic `v2.6.5` / OpenSSL `3.5.8-dev` 源码构建并校验 manifest 后暂存；省略 `--archive` 会失败关闭。原生构建验证（两个 ABI）：ELF64 DYN AArch64 / x86-64；SONAME `libmsquic.so`；`DT_NEEDED` 仅 `libdl.so`、`libm.so`、`libc.so`（OpenSSL 静态链接）；每个 LOAD 段 `Align 0x4000`（16 KB）；导出定义符号仅有 `MsQuicOpenVersion@@msquic` 与 `MsQuicClose@@msquic`；无 `EVP_*`/`OPENSSL_*` 导出。详见 [native/msquic/PROVENANCE.md](../../native/msquic/PROVENANCE.md#android-source-build)。
+- 生成的清单（与上一片相同）：`minSdkVersion 26`、`targetSdkVersion 37`，包名 `to.aloen.tsubasasharp`，versionName `1.0.0`；权限 `INTERNET`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SPECIAL_USE`、`POST_NOTIFICATIONS`；`<application android:allowBackup="false">`；启动 Activity `MainActivity`（exported，`@style/MyTheme.NoActionBar`）；服务 `to.aloen.tsubasasharp.TsubasaVpnService` 带 `android:exported="false"`、`android:foregroundServiceType="specialUse"`、`android:permission="android.permission.BIND_VPN_SERVICE"`、`PROPERTY_SPECIAL_USE_FGS_SUBTYPE` meta-data 与 `android.net.VpnService` intent filter。
+- 仓库检查：`scripts/ci/check-v1-tree.py` 通过（90 个项目，无移除的旧项目引用）；`scripts/ci/check-docs.py` 通过（8 对配对页面，链接可解析）；对所有改动/新增移动文件运行隐私扫描为 0 发现。全仓库 `privacy-scan.py --tracked` 仍报告主线 L3 文件中的既有发现（本切片未修改这些文件）。
+- 未在 Android 上验证：安装/启动 APK、APK 内原生 `libmsquic.so` 加载与 2.6.5 运行时门禁、界面渲染、VPN 授权对话框、前台服务/通知行为、`VpnService.Builder.establish()`、POSIX TUN 读写、Android 上的真实 L3 协商，以及默认路由安装后的应用自排除。没有可用的模拟器包、系统镜像或已连接设备（`adb devices` 为空；固件虚拟化已禁用）。
 
 ## 构建集成说明
 
-- `Desktop.Core` -> `Desktop.Runtime` -> `RuleSets.Feed` -> `RuleSets.Tool`（一个通过 `InternalsVisibleTo` 当作库使用的 `Exe` 项目）先触发 `NETSDK1150`（自包含 Android 应用引用框架依赖可执行文件），随后触发 `NETSDK1047`（RID/SelfContained 流入可执行文件）。`TsubasaSharp.RuleSets.Tool.csproj` 现声明 `<IsRidAgnostic>true</IsRidAgnostic>` 与 `<ShouldBeValidatedAsExecutableReference>false</ShouldBeValidatedAsExecutableReference>` 并附说明注释。工具自身的构建/发布不受影响；已运行 `RuleSets.Tool.Tests` 与 `RuleSets.Feed.Tests` 确认。
-- `TsubasaSharp.Auth` 为服务端处理器携带 ASP.NET Core 共享框架引用；它会传递流入 Android 应用，而 Android 没有 `Microsoft.AspNetCore.App` 运行时包（`NETSDK1082`）。Android 项目含目标 `RemoveServerFrameworkReference`，在 `AddTransitiveFrameworkReferences` 之后、`ResolveFrameworkReferences` 之前移除传递的 `FrameworkReference`。移动端代码不使用 ASP.NET Core 类型。
+- `Desktop.Core` -> `Desktop.Runtime` -> `RuleSets.Feed` -> `RuleSets.Tool`（通过 `InternalsVisibleTo` 当作库使用的 `Exe` 项目）曾触发 `NETSDK1150` 与随后的 `NETSDK1047`。`TsubasaSharp.RuleSets.Tool.csproj` 声明 `<IsRidAgnostic>true</IsRidAgnostic>` 与 `<ShouldBeValidatedAsExecutableReference>false</ShouldBeValidatedAsExecutableReference>` 并附说明注释；上一片已重跑 `RuleSets.Tool.Tests` 与 `RuleSets.Feed.Tests`。
+- `TsubasaSharp.Auth` 为服务端处理器携带 ASP.NET Core 共享框架引用；它会传递流入 Android 应用，而 Android 没有 `Microsoft.AspNetCore.App` 运行时包（`NETSDK1082`）。`TsubasaSharp.Mobile.Android.csproj` 在 `RemoveServerFrameworkReference` 中移除该传递 `FrameworkReference`；移动端路径不使用 ASP.NET Core 类型。`TsubasaSharp.Mobile.Core` 现引用 `TsubasaSharp.L3` 与 `TsubasaSharp.L3.Quic`（后者传递带入 MsQuic、MsQuic.Hosting 与 Auth）。
 - Release APK/AAB 使用自动生成的调试密钥库签名。发布前需配置正式密钥库。
 
 ## Android 上的 MsQuic 2.6.5 OpenSSL：固定原生供给与剩余阻塞
@@ -134,19 +142,19 @@ OnRevoke / OnDestroy -> 相同清理路径（仅撤销时 StopSelf）
 
 剩余阻塞 / 未验证：
 
-1. **无运行时验证**：无可用设备或模拟器（`adb devices` 为空；固件虚拟化关闭）。在 Android 上从 APK 原生库目录加载 `libmsquic.so`、`MsQuicOpenVersion`/API 表打开、2.6.5 运行时门禁、QUIC/TLS 握手及所有 VPN/TUN 行为均未验证。
-2. **供给仅为本地构建**：原生二进制不提交，Android 构建配方尚未接入 CI。未来 CI 作业需安装 NDK `27.2.12479018` + CMake `3.31.6`、构建固定源码（或消费经批准工件库）、通过 `stage-msquic.py` 暂存，再构建移动解决方案并校验 APK。PROVENANCE 中的 Windows Perl 变通仅限主机；Linux CI 无需复制 Perl 模块。
-3. **许可声明**：MsQuic（MIT）与 OpenSSL（Apache-2.0）声明已固定在 `native/msquic/` 下，但 APK 尚未内置许可声明文件或界面。
-4. **路由排除**：QUIC 中继 UDP socket 不得被 VPN 捕获。本切片通过 `VpnService.Builder.AddDisallowedApplication(packageName)` 自排除整个应用，因为 MsQuic 不暴露 socket fd 供 `VpnService.protect()` 使用。接入真实客户端后必须在设备上验证：在默认路由已安装时中继仍能到达服务器。
-5. **真实 L3 客户端尚未接入**：VPN 启动路径仍使用 `UnavailableL3TunClient` 并失败关闭；`L3QuicClientSession` 集成待 `v1/agent/l3-core` 合并。
-
+1. **无 Android 运行时验证**：无可用设备或模拟器（`adb devices` 为空；固件虚拟化关闭）。在 Android 上从 APK 原生库目录加载 `libmsquic.so`、`MsQuicOpenVersion`/API 表打开、2.6.5 运行时门禁、QUIC/TLS 握手、`VpnService.Builder.establish()`、POSIX TUN 读写、VPN 授权/前台通知及真实 Android VPN 会话均未验证。Windows 主机原生回环测试验证了适配器与真实已评审会话的协作，但不是 Android 运行证据。
+2. **共享 L3 配置尚未接入**：`TsubasaVpnHost.Client` 保持 `null`，VPN 启动操作以 `NotConfiguredMessage` 失败关闭。构造 `L3QuicClientOptions` 需要共享的 `RemoteEndPoint`、`ServerName`、信任根与 bearer token；目前尚无通用 L3 配置/凭据路径与 Android Keystore 存储。本切片特意不新增孤立的移动专用 JSON schema，也不提供伪造回退。
+3. **真实网关/DNS/UDP 数据路径**：合并的 L3 M1 是带内存 TUN 测试的会话/重组层；真实服务端网关（路由/NAT/防火墙/DNS 拦截）仍是后续工作。Android DNS 在共享 DNS 设计落地前为失败关闭的隧道内文档占位地址，仅靠 M1 无法端到端验证真实设备隧道。
+4. **原生供给仅为本地构建**：原生二进制不提交，Android MsQuic 源码构建尚未接入 CI（新增的 `android-build` 作业只覆盖托管脚手架/APK 检查）。未来 CI 作业/步骤需安装 NDK `27.2.12479018` + CMake `3.31.6`、构建固定源码（或消费经批准工件库）、通过 `stage-msquic.py` 暂存，再重新构建并校验 APK 原生条目、运行原生门控测试。PROVENANCE 中的 Windows Perl 变通仅限主机；Linux CI 无需复制 Perl 模块。
+5. **许可声明**：MsQuic（MIT）与 OpenSSL（Apache-2.0）声明已固定在 `native/msquic/` 下，但 APK 尚未内置许可声明文件或界面。
+6. **路由排除**：QUIC 中继 UDP socket 不得被 VPN 捕获。本切片通过 `VpnService.Builder.AddDisallowedApplication(packageName)` 自排除整个应用，因为 MsQuic 不暴露 socket fd 供 `VpnService.protect()` 使用。必须在真机上验证：默认路由已安装时中继仍能到达服务器。
 
 ## 下一步可执行切片
 
-1. `v1/agent/l3-core` 合并后，用真实的 `TsubasaSharp.L3` 项目取代临时接缝，并围绕 `L3QuicClientSession` 实现生产 `IL3TunClient` 适配器（offer -> `AndroidTunBinder` 于 `beforeConfirm` 中），通过 `TsubasaVpnHost.SetClient` 注入，并为外壳增加真实的连接配置。
-2. 增加模拟器/设备集成检查：加载 `libmsquic.so` 并核对 2.6.5 OpenSSL 运行时门禁、打开 QUIC/TLS 连接、通过 `adb` 完成 VPN 授权、启动服务、验证 TUN fd 创建与失败关闭错误路径、通知操作，以及应用自身被排除在隧道之外。
-3. 增加移动 CI：安装 Android 工作负载、NDK `27.2.12479018` 与 CMake `3.31.6`，重新构建并暂存固定的 Android MsQuic 库，构建 `TsubasaSharp.Mobile.slnx`，并校验 APK 原生条目、签名与 16 KB 对齐。
-4. 配置发布签名、内置 MsQuic/OpenSSL 许可声明、实现 Android 13+ 通知权限请求；把剩余共享页面移植到 Android 视图。
+1. 待 L3/Config 负责人新增通用字段后接入共享 L3 连接配置：把 bearer token 存入 Android Keystore，从共享设置读取端点/服务器名/信任根，构造 `L3QuicTunClient` 并在应用启动时通过 `TsubasaVpnHost.SetClient` 注册，同时在移动外壳上提供配置/状态。在配置有效之前保持 `null` 失败关闭。
+2. 增加模拟器/设备集成检查（API 26 以及可用的 API 34-37 镜像）：加载已暂存 `libmsquic.so`，核对 2.6.5 OpenSSL 运行时门禁，对可达的服务器/网关打开真实 QUIC-L3/1 会话，通过 `adb` 完成 VPN 授权、启动服务、验证 TUN fd 创建、IPv4/IPv6 默认路由、失败关闭 DNS、停止/撤权/故障清理、通知 Stop 操作，以及应用被排除在隧道之外。
+3. 扩展新增的 `android-build` CI 作业（或新增原生作业）：加入 NDK `27.2.12479018` 与 CMake `3.31.6`，构建并暂存固定的 Android MsQuic 库，在合适主机/模拟器上重跑含原生门控的移动测试，并在现有签名/对齐/托管脚手架检查之外校验 APK 原生条目。
+4. 配置发布签名、内置 MsQuic/OpenSSL 许可声明、实现 Android 13+ 通知权限请求，并把剩余共享页面移植到 Android 视图。
 
 ---
 

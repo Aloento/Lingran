@@ -11,4 +11,5 @@
   <ItemGroup>
     <ProjectReference Include="../../src/TsubasaSharp.Mobile.Core/TsubasaSharp.Mobile.Core.csproj" />
   </ItemGroup>
+  <Import Project="..\..\eng\MsQuicNative.targets" />
 </Project>
