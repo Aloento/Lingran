@@ -4,6 +4,9 @@ using System.Security.Cryptography.X509Certificates;
 using TsubasaSharp.ClientHost;
 using TsubasaSharp.Tun.Host;
 using TsubasaSharp.Tun.Windows;
+using TsubasaSharp.L3.Hosts;
+using TsubasaSharp.L3;
+using TsubasaSharp.SplitTun.Routing;
 using TsubasaSharp.Config;
 using TsubasaSharp.QuicStreams;
 using TsubasaSharp.MsQuic.Hosting;
@@ -49,7 +52,9 @@ internal sealed record CliOptions(
     string? TunAdapter = null,
     bool TunCreate = false,
     string? TunStateDirectory = null,
-    string? TunWintunDllPath = null);
+    string? TunWintunDllPath = null,
+    bool L3 = false,
+    string? L3StateDirectory = null);
 
 internal static class CliCommandLine
 {
@@ -59,6 +64,7 @@ TsubasaSharp v1 client CLI
 Usage:
   tsubasa check-config --config <file> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
       [--dns-trust-root <file>]
+      [--l3 --l3-state-dir <directory>]
       [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
       [--rule-set-store <directory>]
   tsubasa simulate-policy --config <file> --facts <file> [--rule-set-store <directory>]
@@ -67,6 +73,7 @@ Usage:
       [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
       [--rule-set-store <directory>]
       [--tun-adapter <name> --tun-state-dir <directory> [--tun-create] [--tun-wintun-dll <file>]]
+      [--l3 --l3-state-dir <directory>]
   tsubasa system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
       [--system-proxy-service <name>]
   tsubasa system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
@@ -139,6 +146,13 @@ Options:
                                opening an existing adapter. Only valid with --tun-adapter.
   --tun-wintun-dll <file>      Absolute path to the official wintun.dll; omitted loads only the DLL next to
                                the executable. Only valid with --tun-adapter.
+  --l3                         Explicit opt-in to the QUIC-L3/1 raw-IP TUN host for a config with an l3
+                               section. Requires --l3-state-dir and --trust-root. Mutually exclusive with
+                               --tun-* options, legacy tun, systemProxy.enabled, custom DNS and --rule-set-store.
+                               The L3 host never changes OS DNS or proxy settings. Client route/address
+                               configuration is implemented and verified on Linux only in this build.
+  --l3-state-dir <directory>   Absolute, non-reparse state directory for the exclusive L3 client TUN
+                               lock and route-transaction journal. Required with --l3.
   -h, --help                   Show this help.
 
 Runtime scope: explicit numeric IPv4/IPv6 TCP CONNECT and SOCKS5 UDP ASSOCIATE destinations
@@ -204,7 +218,8 @@ stream buffer, 64 MiB connection window, CUBIC).
         CliRuleSetRuntime? ruleSetRuntime = null,
         ICliNetworkTuningRuntime? networkTuningRuntime = null,
         Action? onEntryEnvironmentPrepared = null,
-        CliTunRuntime? tunRuntime = null)
+        CliTunRuntime? tunRuntime = null,
+        CliL3Runtime? l3Runtime = null)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(output);
@@ -221,7 +236,7 @@ stream buffer, 64 MiB connection window, CUBIC).
             {
                 CliCommandKind.CheckConfig => await CheckConfigAsync(options, output, error, cancellationToken, runtime, feedRuntime).ConfigureAwait(false),
                 CliCommandKind.SimulatePolicy => await SimulatePolicyAsync(options, output, error, cancellationToken, feedRuntime).ConfigureAwait(false),
-                CliCommandKind.Run => await RunHostCommandAsync(options, output, error, cancellationToken, runtime, feedRuntime, tunRuntime ?? CliTunRuntime.Live).ConfigureAwait(false),
+                CliCommandKind.Run => await RunHostCommandAsync(options, output, error, cancellationToken, runtime, feedRuntime, tunRuntime ?? CliTunRuntime.Live, l3Runtime ?? CliL3Runtime.Live).ConfigureAwait(false),
                 CliCommandKind.RuleSetsBootstrap => await RunRuleSetBootstrapAsync(options, output, error, cancellationToken, feedRuntime).ConfigureAwait(false),
                 CliCommandKind.SystemProxyRestore => await RunSystemProxyMaintenanceAsync(
                     options, output, error, cancellationToken, runtime).ConfigureAwait(false),
@@ -531,6 +546,17 @@ stream buffer, 64 MiB connection window, CUBIC).
             error.WriteLine("check-config: rejected");
             return 1;
         }
+        CliL3Preparation l3Preparation = new(null, []);
+        if (loaded.L3 is not null || options.L3)
+        {
+            l3Preparation = CliL3.Prepare(options, loaded);
+            if (!l3Preparation.IsValid)
+            {
+                WriteDiagnostics(error, l3Preparation.Diagnostics);
+                error.WriteLine("check-config: rejected");
+                return 1;
+            }
+        }
         CliSystemProxyPreparation systemProxy = CliSystemProxy.ValidateAndPrepare(options, loaded, systemProxyRuntime);
         if (systemProxy.Diagnostics.Count != 0)
         {
@@ -583,6 +609,39 @@ stream buffer, 64 MiB connection window, CUBIC).
             return 1;
         }
         using CliTrustRoots? dnsTrustRoots = dnsTrustRootResult.Roots;
+
+        if (l3Preparation.Plan is { } l3Plan)
+        {
+            if (options.CheckSecrets)
+            {
+                (string? token, IReadOnlyList<CliDiagnostic> tokenDiagnostics) =
+                    await CliL3.ResolveTokenAsync(options, loaded, l3Plan.NodeId, cancellationToken).ConfigureAwait(false);
+                if (token is null)
+                {
+                    WriteDiagnostics(error, tokenDiagnostics);
+                    error.WriteLine("check-config: rejected");
+                    return 1;
+                }
+                (L3TunHostOptions? hostOptions, IReadOnlyList<CliDiagnostic> l3Diagnostics) =
+                    CliL3.ValidateOffline(l3Plan, token, trustRoots?.Certificates);
+                if (hostOptions is null)
+                {
+                    WriteDiagnostics(error, l3Diagnostics);
+                    error.WriteLine("check-config: rejected");
+                    return 1;
+                }
+                output.WriteLine("check-config: accepted");
+                WritePlanSummary(output, plan);
+                WriteL3Summary(output, loaded.L3!, l3Plan);
+                output.WriteLine("secrets: resolved");
+                output.WriteLine("composition: accepted");
+                return 0;
+            }
+            output.WriteLine("check-config: accepted");
+            WritePlanSummary(output, plan);
+            WriteL3Summary(output, loaded.L3!, l3Plan);
+            return 0;
+        }
 
         CliDnsRuntime? dnsRuntime = null;
         if (loaded.HasCustomDns)
@@ -741,7 +800,8 @@ stream buffer, 64 MiB connection window, CUBIC).
         CancellationToken cancellationToken,
         CliSystemProxyRuntime systemProxyRuntime,
         CliRuleSetRuntime ruleSetRuntime,
-        CliTunRuntime tunRuntime)
+        CliTunRuntime tunRuntime,
+        CliL3Runtime l3Runtime)
     {
         bool tunOptIn = options.TunAdapter is not null;
         CliLoadedConfig? loaded = LoadConfig(options.ConfigPath!, error, "run", allowTun: tunOptIn);
@@ -754,6 +814,17 @@ stream buffer, 64 MiB connection window, CUBIC).
             WriteDiagnostics(error, gates);
             error.WriteLine("run: rejected");
             return 1;
+        }
+        CliL3Preparation l3Preparation = new(null, []);
+        if (loaded.L3 is not null || options.L3)
+        {
+            l3Preparation = CliL3.Prepare(options, loaded);
+            if (!l3Preparation.IsValid)
+            {
+                WriteDiagnostics(error, l3Preparation.Diagnostics);
+                error.WriteLine("run: rejected");
+                return 1;
+            }
         }
         CliTunPreparation tunPreparation = new(null, []);
         if (tunOptIn)
@@ -818,6 +889,26 @@ stream buffer, 64 MiB connection window, CUBIC).
             return 1;
         }
         using CliTrustRoots? dnsTrustRoots = dnsTrustRootResult.Roots;
+
+        if (l3Preparation.Plan is { } l3Plan)
+        {
+            if (trustRoots is null || trustRoots.Count == 0)
+            {
+                WriteDiagnostics(error, [new CliDiagnostic(CliL3.TrustRootRequiredCode, "$",
+                    "QUIC-L3/1 requires --trust-root <file> with at least one PEM CA anchor.")]);
+                error.WriteLine("run: rejected");
+                return 1;
+            }
+            (L3TunHostOptions? l3Options, IReadOnlyList<CliDiagnostic> l3Diagnostics) =
+                await CliL3.ResolveHostOptionsAsync(options, loaded, l3Plan, trustRoots.Certificates, l3Runtime, cancellationToken).ConfigureAwait(false);
+            if (l3Options is null)
+            {
+                WriteDiagnostics(error, l3Diagnostics);
+                error.WriteLine("run: rejected");
+                return 1;
+            }
+            return await RunL3HostAsync(l3Options, l3Runtime, output, error, cancellationToken).ConfigureAwait(false);
+        }
 
         if (tunPreparation.Plan is { } tunPlan)
         {
@@ -1038,6 +1129,106 @@ stream buffer, 64 MiB connection window, CUBIC).
         ClientCarrierKind.QuicStream => "QUIC-STREAM/1",
         _ => carrier.Value.ToString(),
     };
+
+    private static void WriteL3Summary(TextWriter output, ClientL3Config configured, CliL3Plan plan)
+    {
+        int routes = configured.Capture.Routes.Length;
+        string capture = configured.Capture.Mode == L3ClientCaptureMode.Full ? "full" : "split";
+        output.WriteLine("carrier: QUIC-L3/1");
+        output.WriteLine(
+            "l3: node=" + plan.NodeId + " port=" + plan.Port.ToString(CultureInfo.InvariantCulture) +
+            " capture=" + capture + " routes=" + routes.ToString(CultureInfo.InvariantCulture) +
+            " requestedMtu=" + configured.RequestedMtu.ToString(CultureInfo.InvariantCulture));
+    }
+
+    private static async Task<int> RunL3HostAsync(
+        L3TunHostOptions hostOptions,
+        CliL3Runtime runtime,
+        TextWriter output,
+        TextWriter error,
+        CancellationToken cancellationToken)
+    {
+        output.WriteLine("run: starting");
+        output.Flush();
+        L3TunHost host;
+        try
+        {
+            host = await runtime.StartHost(hostOptions, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            CliL3.WriteHostFailure(error, exception);
+            error.WriteLine("run: rejected");
+            error.Flush();
+            return 1;
+        }
+        await using (host)
+        {
+            runtime.HostStarted?.Invoke(host);
+            L3LeaseSnapshot? offered = host.Lease;
+            if (offered is not { } lease)
+            {
+                CliOutput.Error(error, CliL3.HostFailedCode, "$.l3", "The QUIC-L3/1 client host started without an accepted lease.");
+                error.WriteLine("run: rejected");
+                error.Flush();
+                return 1;
+            }
+            string captureMode = hostOptions.Capture.Mode == CaptureMode.FullTunnel ? "full" : "split";
+            int routeCount = hostOptions.Capture.IncludedRoutes?.Count ?? 0;
+            output.WriteLine("carrier: QUIC-L3/1");
+            output.WriteLine(
+                "l3: interface=" + host.InterfaceName +
+                " remote=" + hostOptions.RemoteEndPoint +
+                " alpn=ts1-quic-l3/1 capture=" + captureMode +
+                " routes=" + routeCount.ToString(CultureInfo.InvariantCulture) +
+                " mtu=" + lease.Mtu.ToString(CultureInfo.InvariantCulture) +
+                " ttl=" + lease.TtlSeconds.ToString(CultureInfo.InvariantCulture) +
+                " lease=" + lease.LeaseId.ToString(CultureInfo.InvariantCulture));
+            output.WriteLine("run: ready");
+            output.Flush();
+            bool faulted = false;
+            try
+            {
+                while (true)
+                {
+                    Task delay = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                    Task winner = await Task.WhenAny(delay, host.Completion).ConfigureAwait(false);
+                    if (winner == host.Completion && !cancellationToken.IsCancellationRequested)
+                    {
+                        faulted = true;
+                        string detail = host.LastError ?? "The QUIC-L3/1 session closed unexpectedly; TUN and owned routes remain installed.";
+                        CliOutput.Error(error, "cli." + (host.LastErrorCode ?? "l3_session_closed").Replace('.', '_'), "$", detail);
+                        error.Flush();
+                        continue;
+                    }
+                    break;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+            output.WriteLine("run: stopping");
+            output.Flush();
+            try
+            {
+                await host.StopAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                CliL3.WriteHostFailure(error, exception);
+                error.WriteLine("run: faulted");
+                error.Flush();
+                return 1;
+            }
+            output.WriteLine("run: stopped");
+            output.Flush();
+            return faulted ? 1 : 0;
+        }
+    }
 
     /// <summary>
     /// Owns the optional rule-set feed scheduler for one already-composed host: prints the startup
@@ -1385,6 +1576,8 @@ stream buffer, 64 MiB connection window, CUBIC).
         bool tunCreate = false;
         string? tunStateDirectory = null;
         string? tunWintunDllPath = null;
+        bool l3 = false;
+        string? l3StateDirectory = null;
         for (int index = firstOptionIndex; index < args.Length; index++)
         {
             string argument = args[index];
@@ -1534,6 +1727,23 @@ stream buffer, 64 MiB connection window, CUBIC).
                     tunWintunDllPath = tunDllValue;
                     index++;
                     break;
+                case "--l3":
+                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
+                        return UsageError(error, "unknown option.");
+                    if (l3)
+                        return UsageError(error, "--l3 may be specified only once.");
+                    l3 = true;
+                    break;
+                case "--l3-state-dir":
+                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
+                        return UsageError(error, "unknown option.");
+                    if (l3StateDirectory is not null)
+                        return UsageError(error, "--l3-state-dir may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? l3StateValue))
+                        return UsageError(error, "--l3-state-dir requires a non-empty directory path.");
+                    l3StateDirectory = l3StateValue;
+                    index++;
+                    break;
                 default:
                     return UsageError(error, "unknown option.");
             }
@@ -1594,10 +1804,17 @@ stream buffer, 64 MiB connection window, CUBIC).
             return UsageError(error, "--tun-create, --tun-state-dir and --tun-wintun-dll require --tun-adapter <name>.");
         if (tunAdapter is not null && tunStateDirectory is null)
             return UsageError(error, "--tun-adapter requires --tun-state-dir <directory>.");
+        if (l3StateDirectory is not null && !l3)
+            return UsageError(error, "--l3-state-dir requires --l3.");
+        if (l3 && l3StateDirectory is null)
+            return UsageError(error, "--l3 requires --l3-state-dir <directory>.");
+        if (l3 && (tunAdapter is not null || tunCreate || tunStateDirectory is not null || tunWintunDllPath is not null))
+            return UsageError(error, "--l3 cannot be combined with --tun-* options.");
         options = new CliOptions(
             command, configPath, secretFileRoot, checkSecrets, trustRootPath, dnsTrustRootPath,
             systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath,
-            null, factsPath, false, false, tunAdapter, tunCreate, tunStateDirectory, tunWintunDllPath);
+            null, factsPath, false, false, tunAdapter, tunCreate, tunStateDirectory, tunWintunDllPath,
+            l3, l3StateDirectory);
         return null;
     }
 

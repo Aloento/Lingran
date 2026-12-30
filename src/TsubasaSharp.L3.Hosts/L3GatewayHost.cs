@@ -67,7 +67,7 @@ public sealed class L3GatewayHost : IAsyncDisposable
         }
     }
 
-    internal static void ValidateMatchingConfiguration(L3LinuxGatewayOptions gatewayOptions, L3QuicServerOptions serverOptions)
+    public static void ValidateMatchingConfiguration(L3LinuxGatewayOptions gatewayOptions, L3QuicServerOptions serverOptions)
     {
         gatewayOptions.Validate();
         ArgumentNullException.ThrowIfNull(serverOptions.LeaseOptions);

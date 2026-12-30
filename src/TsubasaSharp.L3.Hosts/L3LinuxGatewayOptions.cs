@@ -23,7 +23,7 @@ public sealed record L3LinuxGatewayOptions
     internal bool HasIpv4 => (LeaseOptions.EnabledFamilies & L3AddressFamilies.IPv4) != 0;
     internal bool HasIpv6 => (LeaseOptions.EnabledFamilies & L3AddressFamilies.IPv6) != 0;
 
-    internal void Validate()
+    public void Validate()
     {
         ArgumentNullException.ThrowIfNull(LeaseOptions);
         ArgumentNullException.ThrowIfNull(Policy);

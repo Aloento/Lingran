@@ -73,4 +73,9 @@ public static class ConfigErrorCodes
     public const string LocalProxyBindNotLoopback = "config.local_proxy_bind_not_loopback";
     public const string InvalidSecretName = "config.invalid_secret_name";
     public const string RedactedDocument = "config.redacted_document";
+    public const string L3RoutesRequired = "config.l3_routes_required";
+    public const string L3RoutesNotAllowed = "config.l3_routes_not_allowed";
+    public const string L3ProtocolsRequired = "config.l3_protocols_required";
+    public const string L3PortsRequired = "config.l3_ports_required";
+    public const string L3Conflict = "config.l3_conflict";
 }

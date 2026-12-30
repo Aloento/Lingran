@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using TsubasaSharp.Config;
 using TsubasaSharp.Cover.Certificates;
+using TsubasaSharp.L3.Hosts;
 
 namespace TsubasaSharp.ServerHost;
 
@@ -33,6 +34,12 @@ public sealed class ServerHostOptions
     /// alone (including allowIssuance) opts in; this object never contains credentials.
     /// </summary>
     public ServerHostAcmeOptions? Acme { get; init; }
+
+    /// <summary>
+    /// Optional embedding/test seam selecting the platform L3 gateway backend. Null uses the real Linux kernel
+    /// gateway on Linux and fails closed on unsupported platforms. The factory receives validated options.
+    /// </summary>
+    public Func<L3LinuxGatewayOptions, IL3GatewayBackend>? L3GatewayBackendFactory { get; init; }
 }
 
 /// <summary>Input supplied to an <see cref="ICertificateMaterialProvider"/> after config validation.</summary>

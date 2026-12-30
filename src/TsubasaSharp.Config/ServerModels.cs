@@ -225,6 +225,12 @@ public sealed record ServerConfig
     /// </summary>
     public ServerQuicStreamConfig? QuicStream { get; init; }
 
+    /// <summary>
+    /// Opt-in QUIC-L3/1 raw-IP listener and platform kernel gateway deployment. Null leaves the existing
+    /// cover / QUIC-STREAM host unchanged. Mutually exclusive with <see cref="QuicStream"/>.
+    /// </summary>
+    public ServerL3Config? L3 { get; init; }
+
     /// <summary>Log-safe representation; secret-bearing fields are masked.</summary>
     public override string ToString() => ConfigRedactedText.ForServer(this);
 
@@ -235,7 +241,8 @@ public sealed record ServerConfig
         && ConfigModelEquality.SequenceEqual(Listeners, other.Listeners)
         && Equals(Certificate, other.Certificate)
         && Equals(Cover, other.Cover)
-        && Equals(QuicStream, other.QuicStream);
+        && Equals(QuicStream, other.QuicStream)
+        && Equals(L3, other.L3);
 
     public override int GetHashCode()
     {
@@ -246,6 +253,7 @@ public sealed record ServerConfig
         hash.Add(Certificate);
         hash.Add(Cover);
         hash.Add(QuicStream);
+        hash.Add(L3);
         return hash.ToHashCode();
     }
 }

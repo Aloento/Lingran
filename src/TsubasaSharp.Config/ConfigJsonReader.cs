@@ -332,6 +332,7 @@ internal static class ConfigJsonReader
         CertificateConfig? certificate = null;
         CoverConfig? cover = null;
         ServerQuicStreamConfig? quicStream = null;
+        ServerL3Config? l3 = null;
         var hasDomains = false;
         var hasListeners = false;
         var hasCertificate = false;
@@ -364,6 +365,9 @@ internal static class ConfigJsonReader
                     break;
                 case "quicStream":
                     quicStream = ReadServerQuicStream(field.Value, field.Path, bag);
+                    break;
+                case "l3":
+                    l3 = ReadServerL3(field.Value, field.Path, bag);
                     break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
@@ -399,6 +403,7 @@ internal static class ConfigJsonReader
             Certificate = certificate!,
             Cover = cover!,
             QuicStream = quicStream,
+            L3 = l3,
         };
     }
 
@@ -414,6 +419,7 @@ internal static class ConfigJsonReader
         var systemProxy = new SystemProxyConfig();
         var lanShare = new LanShareConfig();
         ClientQuicStreamConfig? quicStream = null;
+        ClientL3Config? l3 = null;
         var hasNodes = false;
         var hasPools = false;
         var hasPolicy = false;
@@ -457,6 +463,9 @@ internal static class ConfigJsonReader
                 case "quicStream":
                     quicStream = ReadClientQuicStream(field.Value, field.Path, bag);
                     break;
+                case "l3":
+                    l3 = ReadClientL3(field.Value, field.Path, bag);
+                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
@@ -490,7 +499,325 @@ internal static class ConfigJsonReader
             SystemProxy = systemProxy,
             LanShare = lanShare,
             QuicStream = quicStream,
+            L3 = l3,
         };
+    }
+
+    private static ClientL3Config? ReadClientL3(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null) return null;
+        var nodeId = string.Empty;
+        var port = 0;
+        var capture = new L3ClientCaptureConfig();
+        string? interfaceName = null;
+        var requestedMtu = 1500;
+        var captureTable = 51820;
+        var bypassPriorities = 16000;
+        var dispatchPriority = 17000;
+        var hasNodeId = false;
+        var hasPort = false;
+        var hasCapture = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "nodeId":
+                    hasNodeId = true;
+                    nodeId = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "port":
+                    hasPort = true;
+                    port = ReadInt32(field.Value, field.Path, bag);
+                    break;
+                case "capture":
+                    hasCapture = true;
+                    capture = ReadL3ClientCapture(field.Value, field.Path, bag) ?? new L3ClientCaptureConfig();
+                    break;
+                case "interfaceName":
+                    interfaceName = ReadOptionalString(field, bag);
+                    break;
+                case "requestedMtu":
+                    requestedMtu = ReadOptionalInt32(field, bag) ?? 1500;
+                    break;
+                case "captureTable":
+                    captureTable = ReadOptionalInt32(field, bag) ?? 51820;
+                    break;
+                case "bypassRuleBasePriority":
+                    bypassPriorities = ReadOptionalInt32(field, bag) ?? 16000;
+                    break;
+                case "dispatchRulePriority":
+                    dispatchPriority = ReadOptionalInt32(field, bag) ?? 17000;
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+        if (!hasNodeId) bag.Add(ConfigErrorCodes.MissingField, path + ".nodeId");
+        if (!hasPort) bag.Add(ConfigErrorCodes.MissingField, path + ".port");
+        if (!hasCapture) bag.Add(ConfigErrorCodes.MissingField, path + ".capture");
+        return new ClientL3Config
+        {
+            NodeId = nodeId,
+            Port = port,
+            Capture = capture,
+            InterfaceName = interfaceName,
+            RequestedMtu = requestedMtu,
+            CaptureTable = captureTable,
+            BypassRuleBasePriority = bypassPriorities,
+            DispatchRulePriority = dispatchPriority,
+        };
+    }
+
+    private static L3ClientCaptureConfig? ReadL3ClientCapture(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null) return null;
+        var mode = L3ClientCaptureMode.Split;
+        ImmutableArray<string> routes = [];
+        var hasMode = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "mode":
+                    hasMode = true;
+                    mode = ReadL3ClientCaptureMode(field.Value, field.Path, bag);
+                    break;
+                case "routes":
+                    routes = ReadStringArray(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+        if (!hasMode) bag.Add(ConfigErrorCodes.MissingField, path + ".mode");
+        return new L3ClientCaptureConfig { Mode = mode, Routes = routes };
+    }
+
+    private static L3ClientCaptureMode ReadL3ClientCaptureMode(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var text = ReadString(value, path, bag);
+        return text switch
+        {
+            "split" => L3ClientCaptureMode.Split,
+            "full" => L3ClientCaptureMode.Full,
+            _ => AddInvalidEnum<L3ClientCaptureMode>(path, bag),
+        };
+    }
+
+    private static T AddInvalidEnum<T>(string path, DiagnosticBag bag)
+    {
+        bag.Add(ConfigErrorCodes.InvalidEnum, path);
+        return default!;
+    }
+
+    private static ServerL3Config? ReadServerL3(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null) return null;
+        var bind = string.Empty;
+        var port = 0;
+        var tokenStoreDirectory = string.Empty;
+        ImmutableArray<L3AllowRuleConfig> allow = [];
+        var egressInterface = string.Empty;
+        var stateDirectory = string.Empty;
+        var tunName = "tsl3s0";
+        var nftTableName = "tsl3";
+        var routeTable = 4242;
+        var rulePriority = 4240;
+        var includeIpv6 = true;
+        var ipv4Pool = string.Empty;
+        var ipv4Gateway = string.Empty;
+        string? ipv6Pool = null;
+        string? ipv6Gateway = null;
+        var maxSessions = 8;
+        var mtu = 1500;
+        var ttlSeconds = 60;
+        string? ipCommandPath = null;
+        string? nftCommandPath = null;
+        var hasBind = false;
+        var hasPort = false;
+        var hasTokenStore = false;
+        var hasAllow = false;
+        var hasEgress = false;
+        var hasState = false;
+        var hasV4Pool = false;
+        var hasV4Gateway = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "bind":
+                    hasBind = true;
+                    bind = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "port":
+                    hasPort = true;
+                    port = ReadInt32(field.Value, field.Path, bag);
+                    break;
+                case "tokenStoreDirectory":
+                    hasTokenStore = true;
+                    tokenStoreDirectory = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "allow":
+                    hasAllow = true;
+                    allow = ReadL3AllowRules(field.Value, field.Path, bag);
+                    break;
+                case "egressInterface":
+                    hasEgress = true;
+                    egressInterface = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "stateDirectory":
+                    hasState = true;
+                    stateDirectory = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "tunName":
+                    tunName = ReadOptionalString(field, bag) ?? "tsl3s0";
+                    break;
+                case "nftTableName":
+                    nftTableName = ReadOptionalString(field, bag) ?? "tsl3";
+                    break;
+                case "routeTable":
+                    routeTable = ReadOptionalInt32(field, bag) ?? 4242;
+                    break;
+                case "rulePriority":
+                    rulePriority = ReadOptionalInt32(field, bag) ?? 4240;
+                    break;
+                case "includeIpv6":
+                    includeIpv6 = field.Value.ValueKind == JsonValueKind.Null ? true : ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                case "ipv4Pool":
+                    hasV4Pool = true;
+                    ipv4Pool = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "ipv4Gateway":
+                    hasV4Gateway = true;
+                    ipv4Gateway = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "ipv6Pool":
+                    ipv6Pool = ReadOptionalString(field, bag);
+                    break;
+                case "ipv6Gateway":
+                    ipv6Gateway = ReadOptionalString(field, bag);
+                    break;
+                case "maxSessions":
+                    maxSessions = ReadOptionalInt32(field, bag) ?? 8;
+                    break;
+                case "mtu":
+                    mtu = ReadOptionalInt32(field, bag) ?? 1500;
+                    break;
+                case "ttlSeconds":
+                    ttlSeconds = ReadOptionalInt32(field, bag) ?? 60;
+                    break;
+                case "ipCommandPath":
+                    ipCommandPath = ReadOptionalString(field, bag);
+                    break;
+                case "nftCommandPath":
+                    nftCommandPath = ReadOptionalString(field, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+        if (!hasBind) bag.Add(ConfigErrorCodes.MissingField, path + ".bind");
+        if (!hasPort) bag.Add(ConfigErrorCodes.MissingField, path + ".port");
+        if (!hasTokenStore) bag.Add(ConfigErrorCodes.MissingField, path + ".tokenStoreDirectory");
+        if (!hasAllow) bag.Add(ConfigErrorCodes.MissingField, path + ".allow");
+        if (!hasEgress) bag.Add(ConfigErrorCodes.MissingField, path + ".egressInterface");
+        if (!hasState) bag.Add(ConfigErrorCodes.MissingField, path + ".stateDirectory");
+        if (!hasV4Pool) bag.Add(ConfigErrorCodes.MissingField, path + ".ipv4Pool");
+        if (!hasV4Gateway) bag.Add(ConfigErrorCodes.MissingField, path + ".ipv4Gateway");
+        return new ServerL3Config
+        {
+            Bind = bind,
+            Port = port,
+            TokenStoreDirectory = tokenStoreDirectory,
+            Allow = allow,
+            EgressInterface = egressInterface,
+            StateDirectory = stateDirectory,
+            TunName = tunName,
+            NftTableName = nftTableName,
+            RouteTable = routeTable,
+            RulePriority = rulePriority,
+            IncludeIpv6 = includeIpv6,
+            Ipv4Pool = ipv4Pool,
+            Ipv4Gateway = ipv4Gateway,
+            Ipv6Pool = ipv6Pool,
+            Ipv6Gateway = ipv6Gateway,
+            MaxSessions = maxSessions,
+            Mtu = mtu,
+            TtlSeconds = ttlSeconds,
+            IpCommandPath = ipCommandPath,
+            NftCommandPath = nftCommandPath,
+        };
+    }
+
+    private static ImmutableArray<L3AllowRuleConfig> ReadL3AllowRules(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.Array)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return [];
+        }
+        var builder = ImmutableArray.CreateBuilder<L3AllowRuleConfig>();
+        var index = 0;
+        foreach (var item in value.EnumerateArray())
+        {
+            var itemPath = $"{path}[{index}]";
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                bag.Add(ConfigErrorCodes.InvalidType, itemPath);
+            }
+            else
+            {
+                var rule = ReadL3AllowRule(item, itemPath, bag);
+                if (rule is not null) builder.Add(rule);
+            }
+            index++;
+        }
+        return builder.ToImmutable();
+    }
+
+    private static L3AllowRuleConfig? ReadL3AllowRule(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null) return null;
+        var cidr = string.Empty;
+        ImmutableArray<string> protocols = [];
+        ImmutableArray<int> ports = [];
+        var anyPorts = false;
+        var hasCidr = false;
+        var hasProtocols = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "cidr":
+                    hasCidr = true;
+                    cidr = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "protocols":
+                    hasProtocols = true;
+                    protocols = ReadStringArray(field.Value, field.Path, bag);
+                    break;
+                case "ports":
+                    ports = ReadExitAllowPorts(field.Value, field.Path, bag);
+                    break;
+                case "anyPorts":
+                    anyPorts = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+        if (!hasCidr) bag.Add(ConfigErrorCodes.MissingField, path + ".cidr");
+        if (!hasProtocols) bag.Add(ConfigErrorCodes.MissingField, path + ".protocols");
+        return new L3AllowRuleConfig { Cidr = cidr, Protocols = protocols, Ports = ports, AnyPorts = anyPorts };
     }
 
 
