@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Threading.Tasks.Sources;
 
 namespace TsubasaSharp.Exit;
 
@@ -69,7 +70,60 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
 
     private sealed class SocketUdpExitConnection : IUdpExitConnection
     {
+        private sealed class ReceiveSlot : IValueTaskSource<UdpExitReceiveResult>
+        {
+            internal ManualResetValueTaskSourceCore<UdpExitReceiveResult> Source = new();
+            internal ValueTask<int> Pending;
+            internal readonly Action OnCompleted;
+            internal int Busy;
+            private readonly SocketUdpExitConnection _owner;
+
+            internal ReceiveSlot(SocketUdpExitConnection owner)
+            {
+                _owner = owner;
+                OnCompleted = Complete;
+            }
+
+            private void Complete()
+            {
+                try
+                {
+                    UdpExitReceiveResult result;
+                    try
+                    {
+                        result = new UdpExitReceiveResult(Pending.GetAwaiter().GetResult(), false);
+                    }
+                    catch (Exception exception) when (exception is SocketException { SocketErrorCode: SocketError.MessageSize })
+                    {
+                        result = new UdpExitReceiveResult(0, true);
+                    }
+                    catch (Exception exception)
+                    {
+                        // Cancellation and teardown errors are not delivered inline on the socket completion thread.
+                        Source.RunContinuationsAsynchronously = true;
+                        Interlocked.Decrement(ref _owner._pendingReceives);
+                        Source.SetException(exception);
+                        return;
+                    }
+                    Interlocked.Decrement(ref _owner._pendingReceives);
+                    Source.SetResult(result);
+                }
+                finally
+                {
+                    Volatile.Write(ref Busy, 0);
+                }
+            }
+
+            UdpExitReceiveResult IValueTaskSource<UdpExitReceiveResult>.GetResult(short token) => Source.GetResult(token);
+            ValueTaskSourceStatus IValueTaskSource<UdpExitReceiveResult>.GetStatus(short token) => Source.GetStatus(token);
+            void IValueTaskSource<UdpExitReceiveResult>.OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
+                Source.OnCompleted(continuation, state, token, flags);
+        }
+
         private readonly Socket _socket;
+        private readonly List<ReceiveSlot> _receiveSlots = new();
+        private readonly object _slotsGate = new();
+        private int _pendingReceives;
         private int _disposed;
 
         internal SocketUdpExitConnection(Socket socket)
@@ -90,8 +144,100 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
         public ValueTask<UdpExitReceiveResult> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            return ReceiveCoreAsync(buffer, cancellationToken);
+            if (cancellationToken.IsCancellationRequested)
+                return ValueTask.FromCanceled<UdpExitReceiveResult>(cancellationToken);
+            // When a burst has already queued datagrams in the socket buffer, take the synchronous path
+            // instead of registering an overlapped receive and paying an IOCP/ThreadPool hop per datagram.
+            if (Volatile.Read(ref _pendingReceives) == 0)
+            {
+                try
+                {
+                    if (_socket.Available > 0)
+                    {
+                        int availableLength = _socket.Receive(buffer.Span, SocketFlags.None);
+                        return new ValueTask<UdpExitReceiveResult>(new UdpExitReceiveResult(availableLength, false));
+                    }
+                }
+                catch (Exception exception) when (exception is not SocketException { SocketErrorCode: SocketError.WouldBlock or SocketError.TryAgain })
+                {
+                    return FailedOrOversized(exception);
+                }
+                catch (Exception)
+                {
+                    // A concurrent state change emptied the socket between Available and Receive; use the async path.
+                }
+            }
+
+            ReceiveSlot slot = AcquireReceiveSlot();
+            slot.Source.Reset();
+            short version = slot.Source.Version;
+            Interlocked.Increment(ref _pendingReceives);
+            ValueTask<int> pending;
+            try
+            {
+                pending = _socket.ReceiveAsync(buffer, SocketFlags.None, cancellationToken);
+            }
+            catch (Exception exception)
+            {
+                Interlocked.Decrement(ref _pendingReceives);
+                Volatile.Write(ref slot.Busy, 0);
+                return FailedOrOversized(exception);
+            }
+            if (pending.IsCompleted)
+            {
+                try
+                {
+                    return new ValueTask<UdpExitReceiveResult>(new UdpExitReceiveResult(pending.GetAwaiter().GetResult(), false));
+                }
+                catch (Exception exception)
+                {
+                    return FailedOrOversized(exception);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref _pendingReceives);
+                    Volatile.Write(ref slot.Busy, 0);
+                }
+            }
+            slot.Pending = pending;
+            try
+            {
+                pending.GetAwaiter().UnsafeOnCompleted(slot.OnCompleted);
+            }
+            catch (Exception exception)
+            {
+                Interlocked.Decrement(ref _pendingReceives);
+                slot.Pending = default;
+                Volatile.Write(ref slot.Busy, 0);
+                return FailedOrOversized(exception);
+            }
+            return new ValueTask<UdpExitReceiveResult>(slot, version);
         }
+
+        private ReceiveSlot AcquireReceiveSlot()
+        {
+            lock (_slotsGate)
+            {
+                for (int i = 0; i < _receiveSlots.Count; i++)
+                {
+                    ReceiveSlot candidate = _receiveSlots[i];
+                    if (Volatile.Read(ref candidate.Busy) == 0)
+                    {
+                        Volatile.Write(ref candidate.Busy, 1);
+                        return candidate;
+                    }
+                }
+                var slot = new ReceiveSlot(this);
+                Volatile.Write(ref slot.Busy, 1);
+                _receiveSlots.Add(slot);
+                return slot;
+            }
+        }
+
+        private static ValueTask<UdpExitReceiveResult> FailedOrOversized(Exception exception) =>
+            exception is SocketException { SocketErrorCode: SocketError.MessageSize }
+                ? new ValueTask<UdpExitReceiveResult>(new UdpExitReceiveResult(0, true))
+                : ValueTask.FromException<UdpExitReceiveResult>(exception);
 
         /// <inheritdoc />
         public ValueTask DisposeAsync()
@@ -108,17 +254,5 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
                 throw new IOException("The UDP socket did not accept the complete datagram.");
         }
 
-        private async ValueTask<UdpExitReceiveResult> ReceiveCoreAsync(Memory<byte> buffer, CancellationToken cancellationToken)
-        {
-            try
-            {
-                int length = await _socket.ReceiveAsync(buffer, SocketFlags.None, cancellationToken).ConfigureAwait(false);
-                return new UdpExitReceiveResult(length, false);
-            }
-            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.MessageSize)
-            {
-                return new UdpExitReceiveResult(0, true);
-            }
-        }
     }
 }

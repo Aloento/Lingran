@@ -8,9 +8,9 @@ namespace TsubasaSharp.QuicStreams;
 /// <summary>
 /// One established client-side UDP association over QUIC-STREAM/1: a reliable control stream kept
 /// open for association lifetime plus best-effort sibling DATAGRAM frames. Datagrams are queued in
-/// a bounded per-flow channel; overflow datagrams are discarded, never retransmitted or split.
+/// a bounded per-flow queue; overflow datagrams are discarded, never retransmitted or split.
 /// </summary>
-internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
+internal sealed class QuicStreamUdpFlow : IEntryUdpFlow, IEntryUdpFlowInlineReceive
 {
     private readonly MsQuicConnection _connection;
     private readonly MsQuicStream _controlStream;
@@ -18,7 +18,6 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
     private readonly ConcurrentDictionary<uint, QuicStreamUdpFlow> _registry;
     private readonly UdpDatagramQueue _pending;
     private readonly CancellationTokenSource _monitorCts;
-    private byte[]? _deliveredBuffer;
     private int _closed;
     private int _disposed;
 
@@ -137,20 +136,18 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
         }
     }
 
-    public async ValueTask<EntryDatagram?> ReceiveAsync(CancellationToken cancellationToken = default)
+    public ValueTask<EntryDatagram?> ReceiveAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (_deliveredBuffer is { } previous)
-        {
-            _deliveredBuffer = null;
-            UdpDatagramQueue.Return(previous);
-        }
         cancellationToken.ThrowIfCancellationRequested();
-        var item = await _pending.ReceiveAsync(cancellationToken).ConfigureAwait(false);
-        if (item is null) return null;
-        (byte[] buffer, int length) = item.Value;
-        _deliveredBuffer = buffer;
-        return new EntryDatagram(new ReadOnlyMemory<byte>(buffer, 0, length));
+        return _pending.ReceiveAsync(cancellationToken);
+    }
+
+    ValueTask<EntryDatagram?> IEntryUdpFlowInlineReceive.ReceiveInlineAsync(CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        return _pending.ReceiveAsync(cancellationToken, allowInlineContinuation: true);
     }
 
     public async ValueTask DisposeAsync()
@@ -167,12 +164,7 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
         {
             try { _controlStream.Abort(MsQuicAbortDirection.Both, QuicStreamProtocol.ClientAbortCode); } catch (Exception) { }
         }
-        // EntryServer waits for its UDP pump before disposing the flow, so no received buffer is in use here.
-        if (_deliveredBuffer is { } delivered)
-        {
-            _deliveredBuffer = null;
-            UdpDatagramQueue.Return(delivered);
-        }
+        // EntryServer waits for its UDP pump before disposing the flow; draining returns any last delivered buffer.
         CompleteAndDrainPending();
         try { _monitorCts.Dispose(); } catch (Exception) { }
     }

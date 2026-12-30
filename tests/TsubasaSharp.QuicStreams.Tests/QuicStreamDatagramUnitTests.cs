@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using TsubasaSharp.Auth;
 using TsubasaSharp.Config;
@@ -129,16 +130,14 @@ public sealed class QuicStreamDatagramUnitTests
         Assert.True(droppedThird);
         Assert.Equal(1, queue.Dropped);
 
-        (byte[] Buffer, int Length)? first = await queue.ReceiveAsync(CancellationToken.None);
+        EntryDatagram? first = await queue.ReceiveAsync(CancellationToken.None);
         Assert.NotNull(first);
-        Assert.Equal(new byte[] { 2 }, first!.Value.Buffer.AsSpan(0, first.Value.Length).ToArray());
-        UdpDatagramQueue.Return(first.Value.Buffer);
+        Assert.Equal(new byte[] { 2 }, first!.Value.Payload.ToArray());
         queue.Complete();
         Assert.False(queue.TryEnqueue([4]));
-        (byte[] Buffer, int Length)? second = await queue.ReceiveAsync(CancellationToken.None);
+        EntryDatagram? second = await queue.ReceiveAsync(CancellationToken.None);
         Assert.NotNull(second);
-        Assert.Equal(new byte[] { 3 }, second!.Value.Buffer.AsSpan(0, second.Value.Length).ToArray());
-        UdpDatagramQueue.Return(second.Value.Buffer);
+        Assert.Equal(new byte[] { 3 }, second!.Value.Payload.ToArray());
         Assert.Null(await queue.ReceiveAsync(CancellationToken.None));
     }
 
@@ -148,24 +147,141 @@ public sealed class QuicStreamDatagramUnitTests
         var queue = new UdpDatagramQueue(1);
         using (var cancelFirst = new CancellationTokenSource())
         {
-            ValueTask<(byte[] Buffer, int Length)?> canceled = queue.ReceiveAsync(cancelFirst.Token);
+            ValueTask<EntryDatagram?> canceled = queue.ReceiveAsync(cancelFirst.Token);
             Assert.Throws<InvalidOperationException>(() => queue.ReceiveAsync(CancellationToken.None));
             cancelFirst.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await canceled);
         }
 
         using var waitCancel = new CancellationTokenSource();
-        ValueTask<(byte[] Buffer, int Length)?> waiting = queue.ReceiveAsync(waitCancel.Token);
+        ValueTask<EntryDatagram?> waiting = queue.ReceiveAsync(waitCancel.Token);
         Assert.False(waiting.IsCompleted);
         Assert.True(queue.TryEnqueue("wake"u8));
-        (byte[] Buffer, int Length)? item = await waiting;
+        EntryDatagram? item = await waiting;
         Assert.NotNull(item);
-        Assert.Equal("wake"u8.ToArray(), item!.Value.Buffer.AsSpan(0, item.Value.Length).ToArray());
-        UdpDatagramQueue.Return(item.Value.Buffer);
+        Assert.Equal("wake"u8.ToArray(), item!.Value.Payload.ToArray());
 
-        ValueTask<(byte[] Buffer, int Length)?> completedWait = queue.ReceiveAsync(waitCancel.Token);
+        ValueTask<EntryDatagram?> completedWait = queue.ReceiveAsync(waitCancel.Token);
         queue.CompleteAndDrain();
         Assert.Null(await completedWait);
+    }
+
+    [Fact]
+    public async Task Datagram_queue_only_resumes_an_inline_waiter_on_the_enqueuing_thread_when_requested()
+    {
+        var queue = new UdpDatagramQueue(1);
+        SynchronizationContext? previousContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try
+        {
+            ValueTask<EntryDatagram?> inlineWait = queue.ReceiveAsync(CancellationToken.None, allowInlineContinuation: true);
+            int enqueueThread = Environment.CurrentManagedThreadId;
+            Task<int> inlineTask = AwaitAndGetThread(inlineWait);
+            Assert.False(inlineTask.IsCompleted);
+            Assert.True(queue.TryEnqueue("inline"u8));
+            Assert.True(inlineTask.IsCompleted);
+            Assert.Equal(enqueueThread, await inlineTask);
+
+            ValueTask<EntryDatagram?> asyncWait = queue.ReceiveAsync(CancellationToken.None);
+            Task<int> asyncTask = AwaitAndGetThread(asyncWait);
+            Assert.True(queue.TryEnqueue("async"u8));
+            Assert.False(asyncTask.IsCompleted);
+            Assert.NotEqual(enqueueThread, await asyncTask);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    [Fact]
+    public async Task Datagram_queue_returns_the_previous_delivered_buffer_before_waiting_and_cancels_inline_waiters_asynchronously()
+    {
+        var queue = new UdpDatagramQueue(1);
+        Assert.True(queue.TryEnqueue("first"u8));
+        EntryDatagram? first = await queue.ReceiveAsync(CancellationToken.None);
+        Assert.NotNull(first);
+        using var cancellation = new CancellationTokenSource();
+        ValueTask<EntryDatagram?> canceledWait = queue.ReceiveAsync(cancellation.Token, allowInlineContinuation: true);
+        Task canceledTask = AwaitEntry(canceledWait);
+        Assert.False(canceledTask.IsCompleted);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await canceledTask);
+        Assert.True(queue.TryEnqueue("second"u8));
+        EntryDatagram? second = null;
+        for (int attempt = 0; second is null && attempt < 2; attempt++)
+            second = await queue.ReceiveAsync(CancellationToken.None);
+        Assert.NotNull(second);
+        Assert.Equal("second"u8.ToArray(), second!.Value.Payload.ToArray());
+    }
+
+    [Fact]
+    public async Task Socket_udp_exit_connection_receives_bursts_cancels_and_supports_concurrent_pending_receives()
+    {
+        using var peer = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        peer.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        int peerPort = ((IPEndPoint)peer.LocalEndPoint!).Port;
+        await using IUdpExitConnection connection = await new SocketUdpExitConnector().ConnectAsync(
+            new UdpExitRequest(IPAddress.Loopback, peerPort), CancellationToken.None);
+        var exitEndPoint = (IPEndPoint)connection.LocalEndPoint;
+
+        // Two datagrams are already waiting when the first receive starts, exercising the synchronous
+        // drain path; the second receive then starts an asynchronous operation.
+        peer.SendTo("one"u8, SocketFlags.None, exitEndPoint);
+        peer.SendTo("two"u8, SocketFlags.None, exitEndPoint);
+        byte[] buffer = new byte[2048];
+        UdpExitReceiveResult first = await connection.ReceiveAsync(buffer, CancellationToken.None);
+        Assert.False(first.Oversized);
+        byte[] firstPayload = buffer.AsSpan(0, first.Length).ToArray();
+        UdpExitReceiveResult second = await connection.ReceiveAsync(buffer, CancellationToken.None);
+        Assert.False(second.Oversized);
+        byte[] secondPayload = buffer.AsSpan(0, second.Length).ToArray();
+        byte[][] burstPayloads = [.. new[] { firstPayload, secondPayload }.OrderBy(p => p[0])];
+        Assert.Equal("one"u8.ToArray(), burstPayloads[0]);
+        Assert.Equal("two"u8.ToArray(), burstPayloads[1]);
+
+        using (var canceled = new CancellationTokenSource())
+        {
+            canceled.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+                await connection.ReceiveAsync(buffer, canceled.Token));
+        }
+
+        using (var pendingCancel = new CancellationTokenSource())
+        {
+            ValueTask<UdpExitReceiveResult> canceledReceive = connection.ReceiveAsync(buffer, pendingCancel.Token);
+            Assert.False(canceledReceive.IsCompleted);
+            pendingCancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await canceledReceive);
+        }
+
+        byte[] firstConcurrent = new byte[2048];
+        byte[] secondConcurrent = new byte[2048];
+        ValueTask<UdpExitReceiveResult> receiveA = connection.ReceiveAsync(firstConcurrent, CancellationToken.None);
+        ValueTask<UdpExitReceiveResult> receiveB = connection.ReceiveAsync(secondConcurrent, CancellationToken.None);
+        Assert.False(receiveA.IsCompleted);
+        Assert.False(receiveB.IsCompleted);
+        peer.SendTo("alpha"u8, SocketFlags.None, exitEndPoint);
+        peer.SendTo("bravo"u8, SocketFlags.None, exitEndPoint);
+        UdpExitReceiveResult resultA = await receiveA;
+        UdpExitReceiveResult resultB = await receiveB;
+        Assert.False(resultA.Oversized);
+        Assert.False(resultB.Oversized);
+        byte[][] concurrentPayloads = [.. new[] { firstConcurrent.AsSpan(0, resultA.Length).ToArray(), secondConcurrent.AsSpan(0, resultB.Length).ToArray() }.OrderBy(p => p[0])];
+        Assert.Equal("alpha"u8.ToArray(), concurrentPayloads[0]);
+        Assert.Equal("bravo"u8.ToArray(), concurrentPayloads[1]);
+    }
+
+    private static async Task<int> AwaitAndGetThread(ValueTask<EntryDatagram?> wait)
+    {
+        EntryDatagram? item = await wait;
+        Assert.NotNull(item);
+        return Environment.CurrentManagedThreadId;
+    }
+
+    private static async Task AwaitEntry(ValueTask<EntryDatagram?> wait)
+    {
+        _ = await wait;
     }
 
     [Fact]
