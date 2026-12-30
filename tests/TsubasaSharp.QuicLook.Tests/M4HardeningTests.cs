@@ -270,6 +270,76 @@ public sealed class M4HardeningTests
         Assert.Equal(0, client.Connection.ActiveStreamCountForTests);
     }
 
+    [Fact]
+    public async Task RetiredStreamLateFrames_AreCountedInConnectionFlowControlAndEmitMaxData()
+    {
+        using var server = new SyntheticQuicServer(StreamOptions with { InitialMaxStreamsBidi = 100 });
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        await using LookQuicConnection connection = await LookQuicConnection.ConnectAsync(
+            "127.0.0.1", server.Port, server.CreateClientOptions(), cancellationToken: cts.Token);
+        LookQuicStream stream = await connection.OpenBidirectionalStreamAsync(cts.Token);
+        byte[] hello = Encoding.ASCII.GetBytes("hello");
+        server.SendServerStreamData(0, 0, false, hello);
+        byte[] buffer = new byte[16];
+        int read = 0;
+        while (read < hello.Length)
+        {
+            int count = await stream.ReadAsync(buffer.AsMemory(0, hello.Length - read), cts.Token);
+            Assert.True(count > 0);
+            read += count;
+        }
+        Assert.Equal(5UL, connection.LocalConnectionConsumedBytesForTests);
+        await stream.DisposeAsync();
+        Assert.Equal(0, connection.ActiveStreamCountForTests);
+        Assert.Equal(1, connection.RetiredReceiveStateCountForTests);
+        const int lateBytes = 4_000_000;
+        server.SendServerStreamData(0, 5, false, new byte[lateBytes]);
+        ulong expected = 5UL + (ulong)lateBytes;
+        await WaitUntilAsync(() => connection.LocalConnectionHighestReceivedForTests == expected, cts.Token);
+        Assert.Equal(expected, connection.LocalConnectionConsumedBytesForTests);
+        ulong maxData = (ulong)U2LookSpec.InitialMaxData;
+        Assert.InRange(connection.LocalConnectionFlowLimitForTests, expected + maxData - maxData / 4, expected + maxData);
+        Assert.Equal(0, connection.ActiveStreamCountForTests);
+        Assert.Equal(1, connection.RetiredReceiveStateCountForTests);
+        ulong finalSize = expected + 10;
+        server.SendServerOneRttPacket(QuicFrameParser.BuildResetStreamFrame(0, 7, finalSize));
+        await WaitUntilAsync(() => connection.LocalConnectionHighestReceivedForTests == finalSize, cts.Token);
+        Assert.Equal(finalSize, connection.LocalConnectionConsumedBytesForTests);
+        Assert.Equal(0, connection.RetiredReceiveStateCountForTests);
+        Assert.Equal(0, connection.ActiveStreamCountForTests);
+        Assert.False(connection.IsClosed);
+    }
+
+    [Fact]
+    public async Task StoppedActiveStream_LateStreamDataIsAccountedInsteadOfDropped()
+    {
+        using var server = new SyntheticQuicServer(StreamOptions with { InitialMaxStreamsBidi = 100 });
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using LookQuicConnection connection = await LookQuicConnection.ConnectAsync(
+            "127.0.0.1", server.Port, server.CreateClientOptions(), cancellationToken: cts.Token);
+        LookQuicStream stream = await connection.OpenBidirectionalStreamAsync(cts.Token);
+        byte[] hello = Encoding.ASCII.GetBytes("hello");
+        server.SendServerStreamData(0, 0, false, hello);
+        byte[] buffer = new byte[16];
+        int read = 0;
+        while (read < hello.Length)
+        {
+            int count = await stream.ReadAsync(buffer.AsMemory(0, hello.Length - read), cts.Token);
+            Assert.True(count > 0);
+            read += count;
+        }
+        stream.Abort(0x010c);
+        server.SendServerStreamData(0, 5, true, new byte[128]);
+        await WaitUntilAsync(() => connection.LocalConnectionHighestReceivedForTests == 133UL && connection.LocalConnectionConsumedBytesForTests == 133UL, cts.Token);
+        Assert.Equal(1, connection.ActiveStreamCountForTests);
+        Assert.Equal(0, connection.RetiredReceiveStateCountForTests);
+        await stream.DisposeAsync();
+        Assert.Equal(0, connection.ActiveStreamCountForTests);
+        Assert.Equal(133UL, connection.LocalConnectionConsumedBytesForTests);
+        Assert.Equal(0, connection.RetiredReceiveStateCountForTests);
+        Assert.False(connection.IsClosed);
+    }
+
     private static byte[] BuildDatagramFrame(byte[] payload)
     {
         byte[] length = QuicVarInt.Encode((ulong)payload.Length);

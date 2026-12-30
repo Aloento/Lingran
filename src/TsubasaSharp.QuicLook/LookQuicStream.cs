@@ -196,10 +196,20 @@ public sealed class LookQuicStream : IAsyncDisposable
         await ValueTask.CompletedTask.ConfigureAwait(false);
     }
 
+    internal bool HasFinalSizeForFlowControl => _finalSize is not null;
+    internal ulong HighestReceivedForFlowControl => _highestReceivedOffset;
+    internal ulong StreamFlowLimitForFlowControl => StreamFlowLimit;
+
     internal void ReceiveChunkLocked(ulong offset, bool fin, ReadOnlySpan<byte> data)
     {
         if (!CanReceive) throw new QuicProtocolException("STREAM frame received for a send-only stream " + Id + ".");
-        if (Disposed || ReceiveStopped) return;
+        if (Disposed) return;
+        if (ReceiveStopped)
+        {
+            // RFC 9000 section 3.5: data arriving after STOP_SENDING still counts toward stream/connection flow control.
+            AccountDiscardedChunkLocked(offset, fin, data.Length);
+            return;
+        }
         if (SendReset && Id == 0) { }
         if (FinSent && !CanReceive) { }
         ulong end = checked(offset + (ulong)data.Length);
@@ -244,6 +254,31 @@ public sealed class LookQuicStream : IAsyncDisposable
         DrainPendingLocked();
         if (_recvResetError is null && _finalSize is ulong finalSize && _recvBufferEndOffset == finalSize && _recvChunks.Count == 0)
             _finReceived = true;
+    }
+
+    private void AccountDiscardedChunkLocked(ulong offset, bool fin, int length)
+    {
+        ulong end = checked(offset + (ulong)length);
+        if (_finalSize is ulong knownFinal)
+        {
+            if (end > knownFinal) throw new QuicProtocolException("STREAM data exceeds the known final size on stream " + Id + ".");
+            if (fin && end != knownFinal) throw new QuicProtocolException("STREAM FIN conflicts with the known final size on stream " + Id + ".");
+        }
+        else if (fin)
+        {
+            if (end < _highestReceivedOffset) throw new QuicProtocolException("STREAM FIN final size is smaller than received data on stream " + Id + ".");
+            _finalSize = end;
+        }
+        if (end > _highestReceivedOffset)
+        {
+            if (end > StreamFlowLimit) throw new QuicProtocolException("Peer exceeded the stream receive window on stream " + Id + ".");
+            ulong delta = end - _highestReceivedOffset;
+            _connection.AccountConnectionReceiveLocked(this, delta);
+            _highestReceivedOffset = end;
+            ConsumedBytes += delta;
+            _connection.NotifyStreamDiscardedLocked(delta);
+        }
+        if (_finalSize is ulong finalSize && finalSize == _highestReceivedOffset) _finReceived = true;
     }
 
     internal void HandleResetStreamLocked(ulong errorCode, ulong finalSize)

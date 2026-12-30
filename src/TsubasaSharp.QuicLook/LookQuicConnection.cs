@@ -131,7 +131,20 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     // Server-initiated stream IDs are not derivable from local counters; remember a bounded window so late frames after disposal are ignored.
     private readonly HashSet<ulong> _retiredRemoteStreams = new();
     private readonly Queue<ulong> _retiredRemoteStreamOrder = new();
+    private readonly Dictionary<ulong, RetiredReceiveState> _retiredReceiveStates = new();
     private const int MaximumRetiredRemoteStreams = 256;
+
+    // Compact receive-side flow-control state kept after a stream object is reclaimed, until the peer supplies a final size.
+    private sealed class RetiredReceiveState
+    {
+        internal RetiredReceiveState(ulong highestReceived, ulong streamFlowLimit)
+        {
+            HighestReceived = highestReceived;
+            StreamFlowLimit = streamFlowLimit;
+        }
+        internal ulong HighestReceived { get; set; }
+        internal ulong StreamFlowLimit { get; }
+    }
     private readonly Channel<LookQuicStream> _incomingUni = Channel.CreateUnbounded<LookQuicStream>();
     private readonly Channel<LookQuicStream> _incomingBidi = Channel.CreateUnbounded<LookQuicStream>();
     private readonly Channel<byte[]> _incomingDatagrams = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(64)
@@ -212,6 +225,8 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     public ulong DroppedDatagramFrameCount { get { lock (_gate) return _datagramFramesDropped; } }
     internal ulong PeerMaxDataForTests { get { lock (_gate) return _peerMaxData; } }
     internal ulong LocalConnectionConsumedBytesForTests { get { lock (_gate) return _localConnectionConsumed; } }
+    internal ulong LocalConnectionHighestReceivedForTests { get { lock (_gate) return _localConnectionHighestReceived; } }
+    internal int RetiredReceiveStateCountForTests { get { lock (_gate) return _retiredReceiveStates.Count; } }
     internal ulong LocalConnectionFlowLimitForTests { get { lock (_gate) return _localConnectionFlowLimit; } }
     internal bool InitialKeysDiscardedForTests { get { lock (_gate) return _initialKeysDiscarded && _initialClientKeys is null && _initialServerKeys is null; } }
     internal bool HandshakeKeysDiscardedForTests { get { lock (_gate) return _handshakeKeysDiscarded && _clientHandshakeKeys is null && _serverHandshakeKeys is null; } }
@@ -601,7 +616,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
             case QuicResetStreamFrame reset:
             {
                 LookQuicStream? stream = GetExistingOrRetiredStreamLocked(reset.StreamId);
-                if (stream is null) break;
+                if (stream is null) { HandleRetiredResetStreamLocked(reset.StreamId, reset.FinalSize); break; }
                 stream.HandleResetStreamLocked(reset.ErrorCode, reset.FinalSize);
                 SignalLocked();
                 break;
@@ -804,7 +819,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     {
         if (!_streams.TryGetValue(frame.StreamId, out LookQuicStream? stream))
         {
-            if (IsRetiredStreamLocked(frame.StreamId)) return;
+            if (IsRetiredStreamLocked(frame.StreamId)) { HandleRetiredStreamFrameLocked(frame); return; }
             if ((frame.StreamId & 1UL) == 0)
                 throw new QuicProtocolException("Server sent STREAM data for an unknown client-initiated stream " + frame.StreamId + ".");
             stream = GetOrCreateStreamLocked(frame.StreamId);
@@ -835,6 +850,8 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     {
         if (!_streams.TryGetValue(stream.Id, out LookQuicStream? current) || !ReferenceEquals(current, stream)) return;
         _streams.Remove(stream.Id);
+        if (!_closed && stream.CanReceive && !stream.HasFinalSizeForFlowControl)
+            _retiredReceiveStates[stream.Id] = new RetiredReceiveState(stream.HighestReceivedForFlowControl, stream.StreamFlowLimitForFlowControl);
         if ((stream.Id & 1UL) != 0 && _retiredRemoteStreams.Add(stream.Id))
         {
             _retiredRemoteStreamOrder.Enqueue(stream.Id);
@@ -842,6 +859,44 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                 _retiredRemoteStreams.Remove(_retiredRemoteStreamOrder.Dequeue());
         }
         SignalLocked();
+    }
+
+    private void HandleRetiredStreamFrameLocked(QuicStreamFrame frame)
+    {
+        if (!_retiredReceiveStates.TryGetValue(frame.StreamId, out RetiredReceiveState? state)) return;
+        ulong end = checked(frame.Offset + (ulong)frame.Data.Length);
+        if (end > state.HighestReceived)
+        {
+            if (end > state.StreamFlowLimit)
+                throw new QuicProtocolException("Peer exceeded the stream receive window on retired stream " + frame.StreamId + ".");
+            ulong delta = end - state.HighestReceived;
+            AccountConnectionReceiveDeltaLocked(frame.StreamId, delta);
+            state.HighestReceived = end;
+            NotifyStreamDiscardedLocked(delta);
+        }
+        if (frame.Fin)
+        {
+            if (end < state.HighestReceived)
+                throw new QuicProtocolException("STREAM FIN final size is smaller than received data on retired stream " + frame.StreamId + ".");
+            _retiredReceiveStates.Remove(frame.StreamId);
+        }
+    }
+
+    private void HandleRetiredResetStreamLocked(ulong streamId, ulong finalSize)
+    {
+        if (!_retiredReceiveStates.TryGetValue(streamId, out RetiredReceiveState? state)) return;
+        if (finalSize < state.HighestReceived)
+            throw new QuicProtocolException("RESET_STREAM final size is smaller than received data on retired stream " + streamId + ".");
+        if (finalSize > state.StreamFlowLimit)
+            throw new QuicProtocolException("RESET_STREAM final size exceeds the stream receive window on retired stream " + streamId + ".");
+        if (finalSize > state.HighestReceived)
+        {
+            ulong delta = finalSize - state.HighestReceived;
+            AccountConnectionReceiveDeltaLocked(streamId, delta);
+            state.HighestReceived = finalSize;
+            NotifyStreamDiscardedLocked(delta);
+        }
+        _retiredReceiveStates.Remove(streamId);
     }
 
     private LookQuicStream GetOrCreateStreamLocked(ulong streamId)
@@ -865,9 +920,12 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     }
 
     internal void AccountConnectionReceiveLocked(LookQuicStream stream, ulong delta)
+        => AccountConnectionReceiveDeltaLocked(stream.Id, delta);
+
+    private void AccountConnectionReceiveDeltaLocked(ulong streamId, ulong delta)
     {
         if (delta > _localConnectionFlowLimit || _localConnectionHighestReceived > _localConnectionFlowLimit - delta)
-            throw new QuicProtocolException("Peer exceeded the connection receive flow-control window (stream " + stream.Id + ").");
+            throw new QuicProtocolException("Peer exceeded the connection receive flow-control window (stream " + streamId + ").");
         _localConnectionHighestReceived += delta;
     }
 
