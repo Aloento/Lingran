@@ -80,7 +80,7 @@ public sealed class WindowsWinDivertIntegrationTestsModelOProbe
         byte[] pseudo = new byte[40]; source.GetAddressBytes().CopyTo(pseudo, 0); destination.GetAddressBytes().CopyTo(pseudo, 16);
         BinaryPrimitives.WriteUInt32BigEndian(pseudo.AsSpan(32, 4), (uint)(8 + payload.Length)); pseudo[39] = 17;
         byte[] all = new byte[40 + 8 + payload.Length]; pseudo.CopyTo(all, 0); p.AsSpan(40).CopyTo(all.AsSpan(40));
-        uint sum = 0; for (int i = 0; i < all.Length; i += 2) sum += BinaryPrimitives.ReadUInt16BigEndian(all.AsSpan(i, 2));
+        uint sum = 0; for (int i = 0; i < all.Length; i += 2) { if (i + 1 < all.Length) sum += BinaryPrimitives.ReadUInt16BigEndian(all.AsSpan(i, 2)); else sum += (uint)(all[i] << 8); }
         while ((sum >> 16) != 0) sum = (sum & 0xffff) + (sum >> 16); ushort c = (ushort)~sum; if (c == 0) c = 0xffff;
         BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(46, 2), c);
         return p;
@@ -97,7 +97,7 @@ public sealed class WindowsWinDivertIntegrationTestsModelOProbe
         byte[] pseudo = new byte[12]; source.GetAddressBytes().CopyTo(pseudo, 0); destination.GetAddressBytes().CopyTo(pseudo, 4); pseudo[9] = 17;
         BinaryPrimitives.WriteUInt16BigEndian(pseudo.AsSpan(10, 2), (ushort)(8 + payload.Length));
         byte[] all = new byte[12 + 8 + payload.Length]; pseudo.CopyTo(all, 0); p.AsSpan(20).CopyTo(all.AsSpan(12));
-        uint sum = 0; for (int i = 0; i < all.Length; i += 2) sum += BinaryPrimitives.ReadUInt16BigEndian(all.AsSpan(i, 2));
+        uint sum = 0; for (int i = 0; i < all.Length; i += 2) { if (i + 1 < all.Length) sum += BinaryPrimitives.ReadUInt16BigEndian(all.AsSpan(i, 2)); else sum += (uint)(all[i] << 8); }
         while ((sum >> 16) != 0) sum = (sum & 0xffff) + (sum >> 16); ushort c = (ushort)~sum; if (c == 0) c = 0xffff;
         BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(26, 2), c);
         return p;
