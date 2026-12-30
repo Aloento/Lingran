@@ -41,11 +41,11 @@
 ## 已验证证据（2026-12-30）
 
 - **本地 Windows .NET 11.0.101 与 iOS 工作负载 27.3.11109**：`dotnet test tests/TsubasaSharp.Mobile.iOS.Tests/TsubasaSharp.Mobile.iOS.Tests.csproj -c Release` 通过 **42/42**（0 失败、0 跳过）。应用与扩展分别以 `-t:Compile -c Release -p:RuntimeIdentifier=iossimulator-arm64` 编译：`dotnet build src/TsubasaSharp.Mobile.iOS.Tunnel/TsubasaSharp.Mobile.iOS.Tunnel.csproj ...` 与 `dotnet build src/TsubasaSharp.Mobile.iOS/TsubasaSharp.Mobile.iOS.csproj ...`，均为 0 警告 0 错误。Windows 上普通完整构建虽返回 0，但会跳过 Xcode 原生链接/打包，不构成 app bundle 证据。
-- **GitHub Actions `ios-build` 任务通过**：CI run [52717324303](https://github.com/Aloento/Tsubasa-Sharp/actions/runs/52717324303)（job [163154319475](https://github.com/Aloento/Tsubasa-Sharp/actions/jobs/163154319475)），commit `f5ea4ff79a15545b885b244c86ad07af530742b9`（将当前 main `79bdb9de` 合并入 iOS 分支），在 GitHub 托管的 `xcode-27` runner 上显式选择 **Xcode 27.3**。
+- **GitHub Actions `ios-build` 任务通过**：CI run [52717324303](https://github.com/Aloento/Tsubasa-Sharp/actions/runs/52717324303)（job [163154319475](https://github.com/Aloento/Tsubasa-Sharp/actions/jobs/163154319475)），commit `f5ea4ff79a15545b885b244c86ad07af530742b9`（当时将 main `79bdb9de` 合并入 iOS 分支），在 GitHub 托管的 `xcode-27` runner 上显式选择 **Xcode 27.3**。
 - 该任务运行同样的 **42/42** 托管测试，然后以 `dotnet build src/TsubasaSharp.Mobile.iOS/TsubasaSharp.Mobile.iOS.csproj -c Release -p:RuntimeIdentifier=iossimulator-arm64 -p:EnableCodeSigning=false` 构建应用与扩展。结果：**Build succeeded，0 错误，12 条警告**；12 条警告全部来自传递的 `TsubasaSharp.RuleSets.Tool` 主机 apphost/runtimeconfig/deps 文件不进入 app bundle。构建步骤耗时 6 分 56 秒（Time Elapsed 00:06:55.55）；整个任务耗时 8 分 57 秒。
 - 验证步骤断言存在 `.app` bundle、内嵌的 `PlugIns/TsubasaSharp.Mobile.iOS.Tunnel.appex`、两者 `Info.plist` 的 bundle id、扩展点 `com.apple.networkextension.packet-tunnel` 与 principal class `TsubasaTunnelProvider`。产物是**未签名模拟器构建**，未安装、未启动。
 - **工具链发现**：`macos-latest` 当前提供 Xcode 26.6，而工作负载 27.3.11109 要求 Xcode 27.3；`xcode-27` 镜像含 27.3 但默认选中 27.1，直到任务执行 `xcode-select`。iOS 27 SDK 要求 `UIApplicationSceneManifest`（MT7199）；Avalonia.iOS 12.2.2 动态提供场景委托，因此应用 manifest 仅声明单场景，不写静态具名配置。否则模拟器构建还会查找 Apple 签名密钥，所以 CI 显式设置 `EnableCodeSigning=false`；设备/归档构建仍需真实签名。
-- `android-build` 任务直接构建 Android 项目，而不是整个移动解决方案，因为移动解决方案现在也包含 iOS 应用与扩展。本合并分支的仓库检查报告 **102 个项目**（56 个源码、46 个测试：`TsubasaSharp.slnx` 95 个，`TsubasaSharp.Mobile.slnx` 7 个）、**16 对双语文档**、隐私扫描 0 条发现。
+- `android-build` 任务直接构建 Android 项目，而不是整个移动解决方案，因为移动解决方案现在也包含 iOS 应用与扩展。本合并分支的仓库检查报告 **102 个项目**（56 个源码、46 个测试：`TsubasaSharp.slnx` 95 个，`TsubasaSharp.Mobile.slnx` 7 个）、**17 对双语文档**、隐私扫描 0 条发现。
 
 ## 尚未验证与下一步所需
 

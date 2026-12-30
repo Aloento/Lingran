@@ -27,7 +27,7 @@ Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 T
 | **HTTP/3 cover 配置** | 两端显式启用 | `http3Exit` 共享一个公共 cover 监听器/端口：TCP 提供 HTTP/1.1+HTTP/2，UDP 提供 HTTP/3。仅 TCP 出口；无 WebTransport、0-RTT 或 HTTP/3 数据报。不声明生产/抗检测资格。 |
 | **QuicLook U2 客户端外观（M3）** | 仅客户端显式启用，依赖 `http3Exit` | `lookProfile: u2Look` 在 CLI 与桌面中选择受管的 U2 外观栈；服务端与认证不变。拒绝相互冲突的窗口/缓冲/BBR/DATAGRAM 调优；仅 CUBIC。不声明性能或最终抗检测资格。 |
 | **Windows TUN** | 显式启用的前台 CLI 切片 | 仅数值 IPv4 TCP；复用同一策略与选中出口。所有自动化测试都使用注入替身；未验证真实 Wintun 或真实路由变更。没有系统服务或崩溃自动恢复。 |
-| **平台与原生运行时** | Windows、Linux 与 macOS 源码构建/发布 | 固定 MsQuic 2.6.5 OpenSSL 产物覆盖 win-x64、win-arm64、linux-x64、linux-arm64、osx-arm64 与 osx-x64。CI 在 Windows x64、Ubuntu 24.04 x64 及 macOS 15 arm64/Intel 上运行原生门控测试；ARM64 产物只交叉构建。工作流有 6 个任务定义，展开后共 10 个任务：仓库检查、三个 `build-test` leg、两个 `macos-native` leg、两个 ARM64 `cross-build` leg、`android-build`（移动端托管测试与 APK 检查；无设备或模拟器）与 `packaging-windows-x64`（唯一打包切片：Windows x64 参考包构建、完整 smoke、清单/旁文件校验与产物上传）。 |
+| **平台与原生运行时** | Windows、Linux 与 macOS 源码构建/发布 | 固定 MsQuic 2.6.5 OpenSSL 产物覆盖 win-x64、win-arm64、linux-x64、linux-arm64、osx-arm64 与 osx-x64。CI 在 Windows x64、Ubuntu 24.04 x64 及 macOS 15 arm64/Intel 上运行原生门控测试；ARM64 产物只交叉构建。工作流有 7 个任务定义，展开后共 11 个任务：仓库检查、三个 `build-test` leg、两个 `macos-native` leg、两个 ARM64 `cross-build` leg、`android-build`（Android 原生供给、托管与原生门控测试及 APK 检查；无设备或模拟器）、`ios-build`（iOS 托管测试与含内嵌扩展的未签名模拟器应用；无设备、签名或 provisioning）与 `packaging-windows-x64`（唯一打包切片：Windows x64 参考包构建、完整 smoke、清单/旁文件校验与产物上传）。 |
 | **回环代理入口** | 已接入 | HTTP CONNECT 与 SOCKS5 CONNECT；只有协商了 DATAGRAM 才提供 SOCKS5 UDP ASSOCIATE。仅限回环；局域网共享被拒绝。 |
 | **自定义 DNS** | 按需启用的进程内路径 | UDP、TCP、DoH 与 DoT 上游。加密 DNS 需要 `--dns-trust-root`；当前主机名形式的 DoH/DoT 上游会失败关闭——请使用 IP 字面量。每个解析地址都会重新求值。不回退操作系统解析器；CLI 拒绝 Fake-IP。 |
 | **策略与规则集** | 已接入 | 有序首个匹配、池、保护底线、无直连回退。内嵌目录 `v20261227`，含 16 个规则集；订阅使用 GitHub HTTPS + 摘要（没有离线发布者签名）。更新在下次启动生效。 |
@@ -74,7 +74,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 python scripts/ci/check-docs.py
 ```
 
-截至 2026-12-30，本合并代码树（分支 `v1/agent/mobile-ios` 合并 main `79bdb9de`）包含两个解决方案共 **102 个项目**：`TsubasaSharp.slnx` 有 95 个（51 个源码、44 个测试），`TsubasaSharp.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试）；`check-docs.py` 校验 16 对双语文档。`TsubasaSharp.Mobile.iOS.Tests` 记录 **42 个测试：42 通过、0 跳过、0 失败**，CI run `52717324303` 在 Xcode 27.3 上构建未签名模拟器应用及内嵌扩展。主分支 `adbc72cc` 最近的完整套件快照（在 Linux 网关与 QUIC-FEC/1 合并前）在 42 个程序集记录了 **3,832 个测试：3,699 通过、133 跳过、0 失败**，单独的 `TsubasaSharp.Mobile.Core.Tests` 记录 **66 个测试：64 通过、2 跳过、0 失败**。日期快照与 CI 矩阵见[状态与限制](docs/zh-CN/status.md)；QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。
+截至 2026-12-30，本合并代码树（分支 `v1/agent/mobile-ios` 合并 main `5246d0d1`）包含两个解决方案共 **102 个项目**：`TsubasaSharp.slnx` 有 95 个（51 个源码、44 个测试），`TsubasaSharp.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试）；`check-docs.py` 校验 17 对双语文档。`TsubasaSharp.Mobile.iOS.Tests` 记录 **42 个测试：42 通过、0 跳过、0 失败**；CI run `52717324303` 在最新 main 合并前于 Xcode 27.3 上验证了 iOS 测试与含内嵌扩展的未签名模拟器应用（合并后最终 tip 的 CI 证据记录在分支评审记录中）。主分支 `adbc72cc` 最近的完整套件快照（在 Linux 网关与 QUIC-FEC/1 合并前）在 42 个程序集记录了 **3,832 个测试：3,699 通过、133 跳过、0 失败**，单独的 `TsubasaSharp.Mobile.Core.Tests` 记录 **66 个测试：64 通过、2 跳过、0 失败**。日期快照与 CI 矩阵见[状态与限制](docs/zh-CN/status.md)；QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。
 
 构建要求、固定 SDK、暂存原生运行时与原生门控测试命令见[开发与测试](docs/zh-CN/development.md)。Windows x64 参考包（CLI + ServerHost、清单、SBOM、校验和与 smoke 测试）位于 [packaging/windows-x64](packaging/windows-x64/README.md)；由 CI 的 `packaging-windows-x64` 任务构建并运行完整 smoke 测试，它不是安装器，也不是 v1.0.0 发布。
 

@@ -7,7 +7,8 @@ namespace TsubasaSharp.Cli;
 
 /// <summary>A validated client document: the host plan plus the original DNS section.</summary>
 internal sealed record CliLoadedConfig(
-    ClientHostPlan Plan, DnsConfig Dns, bool SystemProxyEnabled = false, ClientQuicStreamConfig? QuicStream = null, TunConfig? Tun = null)
+    ClientHostPlan Plan, DnsConfig Dns, bool SystemProxyEnabled = false, ClientQuicStreamConfig? QuicStream = null, TunConfig? Tun = null,
+    ClientL3Config? L3 = null)
 {
     internal bool HasCustomDns => Dns.Mode == DnsMode.Custom;
 }
@@ -80,7 +81,7 @@ internal static class CliConfigLoader
         }
 
         return new CliConfigLoadResult(new CliLoadedConfig(
-            mapped.GetPlanOrThrow(), config.Dns, config.SystemProxy.Enabled, config.QuicStream, allowTun ? config.Tun : null), []);
+            mapped.GetPlanOrThrow(), config.Dns, config.SystemProxy.Enabled, config.QuicStream, allowTun ? config.Tun : null, config.L3), []);
     }
 
     private static CliConfigLoadResult FromConfigDiagnostics(IReadOnlyList<ConfigDiagnostic> diagnostics) =>

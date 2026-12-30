@@ -190,7 +190,7 @@ See [Protocols and features](protocols.md) for the profile contracts and UDP lim
 
 ## TUN (explicit flags required)
 
-The schema accepts a `tun` section, but plain `run` and `check-config` reject it (`client_host.unsupported_capability`). TUN runs only with explicit `run --tun-adapter <name> --tun-state-dir <dir>` flags, a numeric IPv4 split or full configuration with `includeIpv6: false`, the Wintun DLL, and elevation. TUN rejects custom DNS, `systemProxy.enabled`, and `--rule-set-store`. It carries numeric IPv4 TCP only; see [Windows TUN opt-in](windows-tun.md).
+The schema accepts a `tun` section, but plain `run` and `check-config` reject it (`client_host.unsupported_capability`). TUN runs only with explicit `run --tun-adapter <name> --tun-state-dir <dir>` flags, a numeric IPv4 split or full configuration with `includeIpv6: false`, the Wintun DLL, and elevation. TUN rejects custom DNS, `systemProxy.enabled`, and `--rule-set-store`. It carries numeric IPv4 TCP only; see [Windows TUN opt-in](windows-tun.md). A separate explicit opt-in QUIC-L3/1 raw-IP path uses an `l3` section plus `run --l3 --l3-state-dir <dir>` (not the `tun` section); see [QUIC-L3/1 host opt-in](l3-host.md).
 
 ```json
 "tun": {
@@ -248,7 +248,7 @@ The report lists decisions, selector results, and rule explanations. It uses syn
 - LAN sharing: `lanShare.enabled` is rejected.
 - Fake-IP on the CLI: the schema field exists but is rejected.
 - A system-wide default VPN or transparent proxy: only the loopback proxy runs by default; TUN and system-proxy modes are explicit opt-ins.
-- Relay hops, L3 forwarding, and a complete mobile VPN app: see [Status and limits](status.md). QUIC-L3/1 M1 core and loopback session libraries are in the tree, and `TsubasaSharp.L3.Hosts` contains the library-level Linux gateway backend/host (M2-L) with a recorded real Linux netns gate; they are not wired into the CLI, ServerHost, Desktop, or Windows TUN, and there is no CLI/JSON config wiring or production L3 client host. Windows/macOS gateway backends, a complete cross-platform gateway/IPv6 host path, Relay, and a user-facing L3 forwarding runtime are not delivered. The Android client foundation is build-verified only, runtime-unverified on Android, and its VPN Start fails closed. The iOS client foundation is verified only by an unsigned simulator build and 42 managed tests; its NetworkExtension provider is not signed, provisioned, or device-tested, and its app-side VPN Start fails closed.
+- Relay hops, L3 forwarding, and a complete mobile VPN app: see [Status and limits](status.md). The separate explicit opt-in QUIC-L3/1 raw-IP host path (IPv4/IPv6, kernel-handled ICMP, Linux/macOS 14+ kernel server gateways, Linux client route/address backend) is documented in [QUIC-L3/1 host opt-in](l3-host.md); the macOS gateway is an explicit partial IPv4-only slice (review fixes merged, not accepted M2-M), while Windows/macOS client route backends, the Windows server gateway, and real client OS TUN/route evidence remain gaps. Relay and a user-facing non-opt-in L3 forwarding runtime are not delivered. The Android client foundation is build-verified only, runtime-unverified on Android, and its VPN Start fails closed. The iOS client foundation is verified only by an unsigned simulator build and 42 managed tests; its NetworkExtension provider is not signed, provisioned, or device-tested, and its app-side VPN Start fails closed.
 
 ---
 

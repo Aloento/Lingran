@@ -8,6 +8,9 @@
     <ProjectReference Include="../TsubasaSharp.L3.Quic/TsubasaSharp.L3.Quic.csproj" />
     <ProjectReference Include="../TsubasaSharp.Tun.Primitives/TsubasaSharp.Tun.Primitives.csproj" />
     <ProjectReference Include="../TsubasaSharp.Client.Net/TsubasaSharp.Client.Net.csproj" />
+    <ProjectReference Include="../TsubasaSharp.SplitTun/TsubasaSharp.SplitTun.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Tun/TsubasaSharp.Tun.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Tun.Host/TsubasaSharp.Tun.Host.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.L3.Hosts.Tests" />

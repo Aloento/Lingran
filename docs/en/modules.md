@@ -36,9 +36,9 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 | **TsubasaSharp.Cover** | HTTPS cover site (welcome, static, mirror), certificate loading/validation | [README](../../src/TsubasaSharp.Cover/README.md) |
 | **TsubasaSharp.Auth** | Bearer token lifecycle and digest-only storage | [README](../../src/TsubasaSharp.Auth/README.md) |
 | **TsubasaSharp.Exit** | Numeric TCP/UDP exit codecs, authorizer/connector contracts, socket connectors | [README](../../src/TsubasaSharp.Exit/README.md) |
-| **TsubasaSharp.L3** | QUIC-L3/1 protocol core: control/data codecs, IPv4/IPv6 validation, leases, reassembly, credit limits, and a memory-TUN test seam; wrapped by `Mobile.Core` for the Android foundation, not wired into CLI, ServerHost, Desktop, or Windows TUN | [README](../../src/TsubasaSharp.L3/README.md) |
-| **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 M1 loopback client/server sessions; depends on `L3`, `Auth`, `MsQuic`, `MsQuic.Hosting`, and `Meziantou.Framework.MsQuic`; wrapped by `Mobile.Core`'s `L3QuicTunClient` (not runtime-verified on Android); not wired into CLI, ServerHost, Desktop, or Windows TUN | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
-| **TsubasaSharp.L3.Hosts** | Library-level Linux gateway host/backend (M2-L): owned TUN, nftables policy/NAT/MSS, policy routing, journaled rollback/recovery, netlink conntrack cleanup, and server lease-cleanup seam; recorded real Linux netns gate (A1 Ubuntu aarch64). Library-only: no CLI/JSON config wiring, no production L3 client host, and Windows/macOS gateway backends are not implemented. | [README](../../src/TsubasaSharp.L3.Hosts/README.md) |
+| **TsubasaSharp.L3** | QUIC-L3/1 protocol core: control/data codecs, IPv4/IPv6 validation, leases, reassembly, credit limits, and a memory-TUN test seam; wrapped by `Mobile.Core` for the Android foundation and composed by the explicit opt-in L3 host path | [README](../../src/TsubasaSharp.L3/README.md) |
+| **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 client/server sessions with TLS 1.3, TS1Q admission, DATAGRAM, leases and control; wrapped by `Mobile.Core`'s `L3QuicTunClient` (not runtime-verified on Android) | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
+| **TsubasaSharp.L3.Hosts** | `L3TunHost`, Linux client route/address platform, Linux/macOS 14+ kernel gateway backends; composed only by the explicit `l3` opt-in (macOS gateway is partial IPv4-only, not accepted M2-M) | [README](../../src/TsubasaSharp.L3.Hosts/README.md) |
 
 ## Mobile client foundation
 

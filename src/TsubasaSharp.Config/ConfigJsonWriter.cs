@@ -44,6 +44,11 @@ internal static class ConfigJsonWriter
                 writer.WritePropertyName("quicStream");
                 WriteServerQuicStream(writer, config.QuicStream);
             }
+            if (config.L3 is not null)
+            {
+                writer.WritePropertyName("l3");
+                WriteServerL3(writer, config.L3);
+            }
 
             writer.WriteEndObject();
         }
@@ -95,6 +100,11 @@ internal static class ConfigJsonWriter
             {
                 writer.WritePropertyName("quicStream");
                 WriteClientQuicStream(writer, config.QuicStream);
+            }
+            if (config.L3 is not null)
+            {
+                writer.WritePropertyName("l3");
+                WriteClientL3(writer, config.L3);
             }
             writer.WriteEndObject();
         }
@@ -207,6 +217,65 @@ internal static class ConfigJsonWriter
         writer.WriteNumber("connectionWindowBytes", fec.ConnectionWindowBytes);
         writer.WriteNumber("maxBlocksAhead", fec.MaxBlocksAhead);
         writer.WriteBoolean("allowPlainFallback", fec.AllowPlainFallback);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteClientL3(Utf8JsonWriter writer, ClientL3Config l3)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("nodeId", l3.NodeId);
+        writer.WriteNumber("port", l3.Port);
+        writer.WritePropertyName("capture");
+        writer.WriteStartObject();
+        writer.WriteString("mode", l3.Capture.Mode == L3ClientCaptureMode.Full ? "full" : "split");
+        WriteStringArray(writer, "routes", l3.Capture.Routes);
+        writer.WriteEndObject();
+        if (l3.InterfaceName is not null) writer.WriteString("interfaceName", l3.InterfaceName);
+        writer.WriteNumber("requestedMtu", l3.RequestedMtu);
+        writer.WriteNumber("captureTable", l3.CaptureTable);
+        writer.WriteNumber("bypassRuleBasePriority", l3.BypassRuleBasePriority);
+        writer.WriteNumber("dispatchRulePriority", l3.DispatchRulePriority);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteServerL3(Utf8JsonWriter writer, ServerL3Config l3)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("bind", l3.Bind);
+        writer.WriteNumber("port", l3.Port);
+        writer.WriteString("tokenStoreDirectory", l3.TokenStoreDirectory);
+        writer.WritePropertyName("allow");
+        writer.WriteStartArray();
+        foreach (var rule in Enumerate(l3.Allow))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("cidr", rule.Cidr);
+            WriteStringArray(writer, "protocols", rule.Protocols);
+            writer.WritePropertyName("ports");
+            writer.WriteStartArray();
+            foreach (var port in Enumerate(rule.Ports)) writer.WriteNumberValue(port);
+            writer.WriteEndArray();
+            writer.WriteBoolean("anyPorts", rule.AnyPorts);
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+        writer.WriteString("egressInterface", l3.EgressInterface);
+        writer.WriteString("stateDirectory", l3.StateDirectory);
+        if (l3.TunName is not null) writer.WriteString("tunName", l3.TunName);
+        if (l3.PfAnchorName is not null) writer.WriteString("pfAnchorName", l3.PfAnchorName);
+        writer.WriteString("nftTableName", l3.NftTableName);
+        writer.WriteNumber("routeTable", l3.RouteTable);
+        writer.WriteNumber("rulePriority", l3.RulePriority);
+        writer.WriteBoolean("includeIpv6", l3.IncludeIpv6);
+        writer.WriteString("ipv4Pool", l3.Ipv4Pool);
+        writer.WriteString("ipv4Gateway", l3.Ipv4Gateway);
+        if (l3.Ipv6Pool is not null) writer.WriteString("ipv6Pool", l3.Ipv6Pool);
+        if (l3.Ipv6Gateway is not null) writer.WriteString("ipv6Gateway", l3.Ipv6Gateway);
+        writer.WriteNumber("maxSessions", l3.MaxSessions);
+        writer.WriteNumber("mtu", l3.Mtu);
+        writer.WriteNumber("ttlSeconds", l3.TtlSeconds);
+        if (l3.IpCommandPath is not null) writer.WriteString("ipCommandPath", l3.IpCommandPath);
+        if (l3.NftCommandPath is not null) writer.WriteString("nftCommandPath", l3.NftCommandPath);
         writer.WriteEndObject();
     }
 
