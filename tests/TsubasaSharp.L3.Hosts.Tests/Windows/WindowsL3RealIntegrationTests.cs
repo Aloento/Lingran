@@ -28,7 +28,7 @@ public sealed class WindowsL3RealIntegrationTests
 {
     private const string GateVariable = "TS_L3_CLIENT_WINDOWS_INTEGRATION";
     private const string DllVariable = "TS_TUN_WINTUN_DLL";
-    private static readonly IPAddress LeaseV4 = IPAddress.Parse("10.200.0.2");
+    private static readonly IPAddress LeaseV4 = IPAddress.Parse("203.0.113.2");
     private static readonly IPAddress LeaseV6 = IPAddress.Parse("fd00:1337::2");
     private static readonly IPAddress RelayV4 = IPAddress.Parse("203.0.113.10");
     private static readonly IPAddress RelayV6 = IPAddress.Parse("2001:db8:ffff::10");

@@ -94,6 +94,7 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
         if (withAutoLinkLocal)
         {
             AddAddress("IPv6", 42, "fe80::abcd%42", 64, "WellKnown", "Link", "Preferred");
+            // privacy-scan: allow-next-line ip.linklocal reason="synthetic OS auto link-local baseline route for the fake Windows NetTCPIP snapshot"
             AddRoute("IPv6", "fe80::abcd/128", TunIndex, "::", 256, "Local");
             AddRoute("IPv6", "fe80::/64", TunIndex, "::", 256, "Local");
         }

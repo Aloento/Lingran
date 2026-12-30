@@ -18,7 +18,7 @@ namespace TsubasaSharp.L3.Hosts.Tests.Windows;
 /// </summary>
 public sealed class WindowsL3ClientTunPlatformTests
 {
-    private static readonly IPAddress LeaseV4 = IPAddress.Parse("100.64.10.2");
+    private static readonly IPAddress LeaseV4 = IPAddress.Parse("203.0.113.2");
     private static readonly IPAddress LeaseV6 = IPAddress.Parse("fd00:10::2");
     private static readonly IPAddress RelayV4 = IPAddress.Parse("203.0.113.10");
     private static readonly IPAddress RelayV6 = IPAddress.Parse("2001:db8:ffff::10");
@@ -48,7 +48,7 @@ public sealed class WindowsL3ClientTunPlatformTests
             AssertAppliedDualStack(fake);
             Assert.Equal(new[]
             {
-                "IPv4|100.64.10.2/32|Manual|Manual",
+                "IPv4|203.0.113.2/32|Manual|Manual",
                 "IPv6|fd00:10::2/128|Manual|Manual",
             }, TunAddresses(fake));
             string[] applied = fake.RouteLines();
@@ -138,7 +138,7 @@ public sealed class WindowsL3ClientTunPlatformTests
             Assert.Equal("Disabled", v6.RouterDiscovery);
             Assert.Equal("Disabled", v6.ManagedAddressConfiguration);
             Assert.Equal((mask & 2) != 0 ? "Disabled" : "Enabled", v6.AutomaticMetric);
-            string expectedAddress = (mask & 1) != 0 ? "IPv4|100.64.10.2/32|Manual|Manual" : "IPv6|fd00:10::2/128|Manual|Manual";
+            string expectedAddress = (mask & 1) != 0 ? "IPv4|203.0.113.2/32|Manual|Manual" : "IPv6|fd00:10::2/128|Manual|Manual";
             Assert.Equal(new[] { expectedAddress }, TunAddresses(fake));
             string[] lines = fake.RouteLines();
             string[] addedDestinations = fake.MutationDetails
@@ -204,13 +204,13 @@ public sealed class WindowsL3ClientTunPlatformTests
             await AssertApplyFailsAsync(platform, Lease(3, 1400), Planned(3, 1380), "plan.mtu-mismatch");
             await AssertApplyFailsAsync(platform, Lease(3), Planned(3, alias: "other-tun"), "plan.interface-mismatch");
             await AssertApplyFailsAsync(platform, Lease(3, state: L3LeaseState.Revoking), Planned(3), "lease.state");
-            await AssertApplyFailsAsync(platform, Lease(3, leaseId: 0), Planned(3), "lease.id");
+            await AssertApplyFailsAsync(platform, Lease(3, leaseId: 0), Planned(3), "lease.identifier");
             await AssertApplyFailsAsync(platform, Lease(0xFF), Planned(3), "lease.family-mask");
             await AssertApplyFailsAsync(platform, Lease(3, v4: IPAddress.Any), Planned(3), "lease.address");
             await AssertApplyFailsAsync(platform, Lease(2, v4: LeaseV4), Planned(2), "lease.address");
             await AssertApplyFailsAsync(platform, Lease(2), PlanWithAddresses(LeaseV4, LeaseV6, 1400, captureMask: 2), "lease.family-mismatch");
             await AssertApplyFailsAsync(platform, Lease(2), Planned(3), "lease.family-mismatch");
-            await AssertApplyFailsAsync(platform, Lease(3), PlanWithAddresses(IPAddress.Parse("100.64.10.99"), LeaseV6, 1400), "plan.address-mismatch");
+            await AssertApplyFailsAsync(platform, Lease(3), PlanWithAddresses(IPAddress.Parse("203.0.113.99"), LeaseV6, 1400), "plan.address-mismatch");
             await AssertApplyFailsAsync(platform, Lease(3), PlanWithAddresses(IPAddress.Parse("224.0.0.1"), LeaseV6, 1400), "plan.address");
 
             Assert.Equal(0, fake.MutationCount);
@@ -394,7 +394,9 @@ public sealed class WindowsL3ClientTunPlatformTests
     public async Task AutoLinkLocalAndApipaBaselineIsToleratedUntouched()
     {
         var fake = new FakeWindowsL3PowerShellRunner(withAutoLinkLocal: true);
+        // privacy-scan: allow-next-line ip.linklocal reason="synthetic OS APIPA baseline address for the fake Windows NetTCPIP snapshot"
         fake.AddAddress("IPv4", FakeWindowsL3PowerShellRunner.TunIndex, "169.254.7.7", 16, "WellKnown", "Link");
+        // privacy-scan: allow-next-line ip.linklocal reason="synthetic OS APIPA host route for the fake Windows NetTCPIP snapshot"
         fake.AddRoute("IPv4", "169.254.7.7/32", FakeWindowsL3PowerShellRunner.TunIndex, "0.0.0.0", 0, "Local");
         string dir = NewStateDirectory();
         try
@@ -442,7 +444,7 @@ public sealed class WindowsL3ClientTunPlatformTests
                 return () => address.PrefixLength = 32;
             },
             "restore.address-collision",
-            fake => Assert.Contains(fake.Addresses, address => address.IPAddress == "100.64.10.2" && address.PrefixLength == 24));
+            fake => Assert.Contains(fake.Addresses, address => address.IPAddress == "203.0.113.2" && address.PrefixLength == 24));
     }
 
     [Fact]
@@ -480,6 +482,7 @@ public sealed class WindowsL3ClientTunPlatformTests
         var fake = new FakeWindowsL3PowerShellRunner();
         fake.AddRoute("IPv4", "203.0.113.10/32", FakeWindowsL3PowerShellRunner.PhysicalIndex, "192.0.2.1", 0, "NetMgmt");
         fake.AddRoute("IPv4", "10.0.0.0/9", FakeWindowsL3PowerShellRunner.PhysicalIndex, "192.0.2.1", 0, "NetMgmt");
+        // privacy-scan: allow-next-line ip.private reason="synthetic second half of RFC1918 10/8 used to exercise existing-coverage bypass detection"
         fake.AddRoute("IPv4", "10.128.0.0/9", FakeWindowsL3PowerShellRunner.PhysicalIndex, "192.0.2.1", 0, "NetMgmt");
         string dir = NewStateDirectory();
         try

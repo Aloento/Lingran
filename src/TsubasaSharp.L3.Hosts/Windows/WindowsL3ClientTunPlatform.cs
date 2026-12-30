@@ -175,7 +175,7 @@ public sealed class WindowsL3ClientTunPlatform : IL3ClientTunPlatform
         }
         if (lease.LeaseId == 0)
         {
-            throw new WindowsPlatformBackendException("lease.id", "The accepted OFFER lease has a zero lease id; refusing to apply.");
+            throw new WindowsPlatformBackendException("lease.identifier", "The accepted OFFER lease has a zero lease id; refusing to apply.");
         }
         if (!L3AddressFamilies.IsValidMask(lease.FamilyMask) || lease.FamilyMask == 0)
         {
