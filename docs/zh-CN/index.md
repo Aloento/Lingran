@@ -23,6 +23,7 @@ Tsubasa-Sharp 是一个轻量代理：它把 TCP 连接（以及可选的 UDP �
 | 保护密钥、令牌和信任关系 | [安全与信任](security.md) |
 | 排查错误或被拒绝的连接 | [故障排查](troubleshooting.md) |
 | 通过 Windows TUN 捕获 IPv4 TCP | [Windows TUN 显式启用](windows-tun.md) |
+| 构建 Android 客户端基础 | [Android 客户端基础](android-client.md) |
 
 ## 选择一条路径
 

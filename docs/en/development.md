@@ -10,6 +10,7 @@ This page is for contributors and operators building from source. User-facing se
 - **Python 3.10+** for `scripts/ci/stage-msquic.py`, documentation checks, and packaging helpers.
 - **PowerShell 7** (`pwsh`) for the Windows x64 packaging scripts.
 - For native-gated QUIC-STREAM/1 tests: a staged **MsQuic 2.6.5 OpenSSL** runtime. `scripts/ci/stage-msquic.py` supports `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-arm64`, and `osx-x64` from pinned sources; binaries are not committed. Linux needs `libssl3t64` and `libnuma1`. macOS dylibs are self-built from pinned MsQuic v2.6.5 and OpenSSL sources by `.github/workflows/build-msquic-darwin.yml` and pinned as release assets with a macOS 13 deployment target; see [MsQuic provenance](../../native/msquic/PROVENANCE.md).
+- For the Android build: the Android workload/SDK/JDK toolchain and verification notes are in [Android client foundation](android-client.md). Android `android-arm64`/`android-x64` are `source-build` entries in the MsQuic manifest: build `libmsquic.so` locally from the pinned recipe in [MsQuic provenance](../../native/msquic/PROVENANCE.md#android-source-build) and stage it with `--archive <built file>`; the helper verifies it against the manifest.
 
 ## Build and test
 

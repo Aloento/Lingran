@@ -3,10 +3,12 @@
 `scripts/ci/stage-msquic.py` stages the pinned native runtime used by the native-gated
 QUIC-STREAM/1 tests and cross-builds. Native binaries are **not committed**; the
 manifest (`native/msquic/manifest.json`), this provenance record, and the upstream license
-texts are committed. The helper downloads the pinned archives into the ignored
-`tmp/native-supply-cache/` directory, verifies the archive size and SHA-256, reads only the
-listed archive members, verifies each member's size and SHA-256, and writes the runtime
-plus `stage-metadata.json` into the requested output directory.
+texts are committed. For download artifacts the helper downloads the pinned archives into the
+ignored `tmp/native-supply-cache/` directory, verifies the archive size and SHA-256, reads only
+the listed archive members, verifies each member's size and SHA-256, and writes the runtime plus
+`stage-metadata.json` into the requested output directory. For `source-build` artifacts
+(Android) the operator builds from the pinned sources below and passes the locally built file
+with `--archive`; the helper verifies it against the same pinned size/SHA-256 before staging.
 
 ## Pinned artifacts
 
@@ -104,6 +106,109 @@ non-product prerelease `native-msquic-2.6.5-darwin.1`:
   changing the pinned binaries requires updating the manifest and this record together.
 
 ## Current local verification
+## Android source build (arm64-v8a, x86_64)
+
+Android has no prebuilt Microsoft MsQuic 2.6.5 OpenSSL binary. Two `source-build` manifest entries
+(`android-arm64`, `android-x64`) pin the stripped `libmsquic.so` produced by the recipe below; the
+binaries are **not committed**. `scripts/ci/stage-msquic.py --rid android-arm64 --archive
+<built libmsquic.so> --out-dir tmp/native-staged/android/arm64-v8a` verifies the supplied file
+against the manifest (size and SHA-256) before writing `libmsquic.so` and `stage-metadata.json`.
+Without `--archive` staging a source-build RID fails closed with the recipe path.
+
+### Pinned inputs
+
+- MsQuic `v2.6.5` source tarball `https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz`
+  (8,318,784 bytes, SHA-256 `9ebc4eeca8556cf2a4ea45584abaf6db4b776bb57572ed975cb7065e2f3635e3`;
+  tag commit `a184457bfdc955bf06591583e8b95e0c84267bcb`).
+- OpenSSL commit `453eaaa9e6bb1304730abacfbb73d51868cb6ab9`, the `submodules/openssl` pin of MsQuic
+  `v2.6.5` (`VERSION.dat`: 3.5.8-dev; tarball
+  `https://github.com/openssl/openssl/archive/453eaaa9e6bb1304730abacfbb73d51868cb6ab9.tar.gz`,
+  53,371,152 bytes, SHA-256 `f385ca52efde69c4f0d0e2f8af988c28b302eac8126b3dde861a5a10a7be36f0`).
+- Android NDK `27.2.12479018` (r27c) with its clang 18 and GNU Make 4.3; Android SDK CMake `3.31.6`
+  (with Ninja); `ANDROID_PLATFORM=android-26`; Release. The build host was Windows x64.
+- Host-only Perl workaround for OpenSSL `Configure` on Windows: Git for Windows' Perl was used with
+  pure-Perl modules supplied via `PERL5LIB` (CPAN `Locale::Maketext::Simple` 0.21 and
+  `ExtUtils::MakeMaker`, `Pod::Usage`, `Pod::Text`, `Pod::Simple`, `Pod::Escapes` from Strawberry Perl
+  portable 5.42.3 build 2). Strawberry Perl itself cannot configure OpenSSL on Windows because its
+  `IPC::Cmd::can_run` returns 8.3 backslash paths that do not match OpenSSL's NDK path regex.
+  `PERL5LIB` must be relative when invoked by native `make` (absolute MSYS paths are converted to
+  `C:/...` and split on `:` by Git's cygwin Perl). None of these build tools are committed.
+
+### Build steps
+
+```sh
+# Git Bash; NDK root must be the MSYS-style path for Git Perl's path check.
+export ANDROID_NDK_ROOT=/c/path/to/android-sdk/ndk/27.2.12479018
+export PATH="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/windows-x86_64/bin:$ANDROID_NDK_ROOT/prebuilt/windows-x86_64/bin:$PATH"
+export PERL5LIB=../../perl5lib
+
+# OpenSSL static libraries (-fPIC, no-shared). Configure paths must be Windows-style C:/...
+# so native GNU Make resolves the generated prerequisites. Repeat for android-x86_64.
+cd <work>/build/openssl-arm64
+perl C:/path/to/openssl-src/Configure android-arm64 -D__ANDROID_API__=26 -fPIC \
+  no-shared no-tests no-apps no-docs no-zlib \
+  --prefix=C:/path/to/prefix/openssl-arm64 --openssldir=C:/path/to/prefix/openssl-arm64/ssl
+make -j8 build_libs && make install_dev
+
+# MsQuic 2.6.5 shared library linked against the static OpenSSL archives.
+cmake -G Ninja -S C:/path/to/msquic-2.6.5 -B C:/work/build/msquic-arm64 \
+  -DCMAKE_MAKE_PROGRAM=C:/path/to/cmake-3.31.6/bin/ninja.exe \
+  -DCMAKE_TOOLCHAIN_FILE=C:/path/to/ndk/27.2.12479018/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
+  -DCMAKE_FIND_LIBRARY_SUFFIXES=.a \
+  "-DCMAKE_C_FLAGS=-Dglob(...)=1 -Dglobfree(...)=((void)0)" \
+  -DQUIC_TLS_LIB=openssl -DQUIC_USE_EXTERNAL_OPENSSL=ON -DQUIC_BUILD_SHARED=ON \
+  -DQUIC_BUILD_TOOLS=OFF -DQUIC_BUILD_TEST=OFF -DQUIC_BUILD_PERF=OFF \
+  -DQUIC_ENABLE_LOGGING=OFF -DQUIC_EMBED_GIT_HASH=OFF \
+  -DQUIC_OPENSSL_INCLUDE_DIR=C:/path/to/prefix/openssl-arm64/include \
+  -DQUIC_OPENSSL_LIB_DIR=C:/path/to/prefix/openssl-arm64/lib \
+  "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384"
+ninja -C C:/work/build/msquic-arm64
+llvm-strip --strip-unneeded C:/work/build/msquic-arm64/bin/Release/libmsquic.so
+```
+
+Repeat with `android-x86_64` / `openssl-x86_64` / `msquic-x86_64` and `ANDROID_ABI=x86_64`.
+
+Build notes:
+
+- `CMAKE_FIND_ROOT_PATH_MODE_*=BOTH` and `CMAKE_FIND_LIBRARY_SUFFIXES=.a` are required because
+  only static OpenSSL archives are built: MsQuic's external-OpenSSL block calls `find_library` for
+  `crypto`/`ssl`, and the NDK toolchain otherwise re-roots the search into the sysroot and only
+  considers `.so`. No shared `libssl`/`libcrypto` is shipped; OpenSSL is linked into `libmsquic.so`.
+- `-Dglob(...)=1 -Dglobfree(...)=((void)0)` compiles out the two `glob()` temp-directory probes in
+  `src/platform/selfsign_openssl.c`. Bionic exposes `glob_t` at API 26 but declares and exports
+  `glob`/`globfree` only from API 28. The build has no self-signed-certificate temp-dir probing;
+  the client role never self-signs, and server-side self-signing on Android API < 28 remains
+  unsupported until upstream guards that code or the minimum API becomes 28. No MsQuic source file
+  is modified by this recipe.
+- `-Wl,-z,max-page-size=16384` produces 16 KB-aligned LOAD segments. Do **not** pass
+  `-Wl,--exclude-libs,ALL`: it also makes MsQuic's own static libraries local and the version
+  script then exports nothing. MsQuic's `src/bin/linux/exports.txt` already hides OpenSSL symbols.
+
+### Pinned outputs
+
+| RID | ABI | Stripped `libmsquic.so` bytes | SHA-256 | Unstripped bytes | Unstripped SHA-256 |
+|---|---|---:|---|---:|---|
+| android-arm64 | arm64-v8a | 6,069,672 | `9bfb9e6a97882c63064d450f3a3c6b52a7c62e7430532d42c24295edc49509c4` | 9,692,232 | `843b966dfe0627fab5482aec121b8d40cdce62de803a90e571f7abc20d7b43f4` |
+| android-x64 | x86_64 | 6,465,424 | `6b7d118a5e0d0d7aedb3ebd40509a6de547611f8bf54c4cbca80d8cae8fc0a75` | 9,821,760 | `cd480eb5da93e462c1b33f2a82f96ba2cc9616bb241fa40e568ad0af5f96cb42` |
+
+### Verification performed (static only)
+
+- `llvm-readelf -h -d -l`: ELF64 DYN; AArch64 and Advanced Micro Devices X86-64; SONAME
+  `libmsquic.so`; `DT_NEEDED` only `libdl.so`, `libm.so`, `libc.so`; three LOAD segments each with
+  `Align 0x4000` (16384).
+- `llvm-nm -D`: only `MsQuicOpenVersion@@msquic` and `MsQuicClose@@msquic` are exported defined
+  symbols on both ABIs (174 dynamic entries arm64 / 172 x86_64 including undefined imports and
+  version nodes); no `EVP_*`/`OPENSSL_*` symbols are exported.
+- `stage-msquic.py --check-manifest` lists both Android entries; staging with `--archive` rejects a
+  missing file or wrong hash; outputs land in `tmp/native-staged/android/<abi>/libmsquic.so` and are
+  picked up by the Android project's optional `AndroidNativeLibrary` items.
+- **Not verified on a device or emulator**: `NativeLibrary.TryLoad` loading `libmsquic.so` from the
+  APK native library directory, `MsQuicOpenVersion`/API table open, the 2.6.5 runtime gate, TLS
+  handshake, QUIC connection, or any VPN/TUN behavior. Loader unit tests only assert the candidate
+  names produced for Android/Linux.
+
 
 - 2026-12-29 (after merging main `fbd23631`): the helper's manifest check passed; the pinned
   archives/members for all four supported RIDs were verified on this Windows x64 host.
