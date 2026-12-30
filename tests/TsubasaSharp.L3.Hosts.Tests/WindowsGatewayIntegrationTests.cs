@@ -167,7 +167,10 @@ public sealed class WindowsGatewayIntegrationTests
 
             IReadOnlyList<L3WindowsAdapterInfo> adapters = await host.GetAdaptersAsync();
             L3WindowsAdapterInfo tun = adapters.Single(a => string.Equals(a.Name, options.TunName, StringComparison.OrdinalIgnoreCase));
-            Assert.Contains("Wintun", tun.InterfaceDescription, StringComparison.OrdinalIgnoreCase);
+            // Win10.0.26100 reports '<TunTunnelType> Tunnel' as the description for a Wintun-created adapter.
+            Assert.True(tun.InterfaceDescription.Contains("Wintun", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(tun.InterfaceDescription, options.TunTunnelType + " Tunnel", StringComparison.OrdinalIgnoreCase),
+                $"Unexpected TUN adapter description '{tun.InterfaceDescription}'.");
             IReadOnlyList<L3WindowsIpInterfaceInfo> interfaces = await host.GetIpInterfacesAsync();
             L3WindowsIpInterfaceInfo tunRow = interfaces.Single(i => i.InterfaceIndex == tun.InterfaceIndex && !i.Ipv6);
             Assert.True(tunRow.ForwardingEnabled);

@@ -72,7 +72,7 @@ internal sealed class FakeWindowsHost : IL3WindowsHostSystem
         RoutesV6.RemoveAll(r => tunIndexes.Contains(r.InterfaceIndex));
     }
 
-    public Func<L3WindowsGatewayOptions, ITunDevice> CreateTunOpener()
+    public Func<L3WindowsGatewayOptions, ITunDevice> CreateTunOpener(string description = "Wintun Userspace Tunnel")
     {
         return options =>
         {
@@ -82,7 +82,7 @@ internal sealed class FakeWindowsHost : IL3WindowsHostSystem
             Guid guid = new($"aaaaaaaa-bbbb-cccc-dddd-{index:D12}");
             if (TunAdapterAppears)
             {
-                Adapters.Add(new L3WindowsAdapterInfo(options.TunName, index, ((ulong)index << 48) | 0x1234UL, "Wintun Userspace Tunnel", "Up", guid));
+                Adapters.Add(new L3WindowsAdapterInfo(options.TunName, index, ((ulong)index << 48) | 0x1234UL, description, "Up", guid));
                 Interfaces.Add(new L3WindowsIpInterfaceInfo(index, options.TunName, false, "Connected", "Disabled", "Enabled", null, null, null, 1280));
                 Interfaces.Add(new L3WindowsIpInterfaceInfo(index, options.TunName, true, "Connected", "Disabled", null, "Enabled", "Enabled", "Enabled", 1280));
             }

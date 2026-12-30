@@ -460,13 +460,23 @@ public sealed class L3WindowsGatewayBackend : IL3GatewayBackend
             {
                 if (match.InterfaceIndex == 0) throw new L3GatewayException($"TUN adapter '{_options.TunName}' reports interface index 0.");
                 if (match.NetLuid == 0) throw new L3GatewayException($"TUN adapter '{_options.TunName}' reports interface LUID 0.");
-                if (!match.InterfaceDescription.Contains("Wintun", StringComparison.OrdinalIgnoreCase))
-                    throw new L3GatewayException($"Adapter '{_options.TunName}' is not a Wintun adapter (description '{match.InterfaceDescription}').");
+                if (!IsExpectedTunnelDescription(match.InterfaceDescription))
+                    throw new L3GatewayException($"Adapter '{_options.TunName}' is not the Wintun adapter created for tunnel type '{_options.TunTunnelType}' (description '{match.InterfaceDescription}').");
                 return match;
             }
             await Task.Delay(AdapterPollDelay, cancellationToken).ConfigureAwait(false);
         }
         throw new L3GatewayException($"Wintun adapter '{_options.TunName}' did not appear in the adapter inventory after creation.");
+    }
+
+    // WintunCreateAdapter registers the device with the tunnel type as its description prefix
+    // (observed on a GitHub windows-latest Windows 10.0.26100 runner: '<TunTunnelType> Tunnel');
+    // other Wintun builds report 'Wintun Userspace Tunnel'. Accept both so the identity check does not
+    // depend on the DLL build.
+    private bool IsExpectedTunnelDescription(string description)
+    {
+        return description.Contains("Wintun", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(description, _options.TunTunnelType + " Tunnel", StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task EnsureForwardingAsync(
@@ -528,8 +538,8 @@ public sealed class L3WindowsGatewayBackend : IL3GatewayBackend
         if (tunAdapter is null) throw new L3GatewayException($"TUN adapter verification failed: '{_options.TunName}' (interface {tunIndex}) was not found.");
         if (tunAdapter.NetLuid != tunLuid) throw new L3GatewayException("TUN adapter LUID changed during apply.");
         if (!tunAdapter.IsUp) throw new L3GatewayException($"TUN adapter '{_options.TunName}' is not Up (status '{tunAdapter.Status}').");
-        if (!tunAdapter.InterfaceDescription.Contains("Wintun", StringComparison.OrdinalIgnoreCase))
-            throw new L3GatewayException($"TUN adapter '{_options.TunName}' is not a Wintun adapter (description '{tunAdapter.InterfaceDescription}').");
+        if (!IsExpectedTunnelDescription(tunAdapter.InterfaceDescription))
+            throw new L3GatewayException($"TUN adapter '{_options.TunName}' is not the expected Wintun adapter (description '{tunAdapter.InterfaceDescription}').");
         L3WindowsAdapterInfo? egress = adapters.FirstOrDefault(a => a.InterfaceIndex == egressIndex && string.Equals(a.Name, _options.EgressInterface, StringComparison.OrdinalIgnoreCase));
         if (egress is null) throw new L3GatewayException($"Egress adapter '{_options.EgressInterface}' disappeared during apply.");
 

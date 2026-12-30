@@ -152,6 +152,21 @@ public sealed class WindowsGatewayBackendTests : IDisposable
     }
 
     [Fact]
+    public async Task Start_AcceptsWintunTunnelTypeDescriptionObservedOnRealRunner()
+    {
+        var options = WindowsHostTestOptions.Create(_dir, L3AddressFamilies.IPv4);
+        FakeWindowsHost host = FakeWindowsHost.CreateDefault();
+        var wfp = new FakeWindowsWfpState();
+        var backend = new L3WindowsGatewayBackend(options, host, () => new FakeWindowsWfp(wfp), host.CreateTunOpener(options.TunTunnelType + " Tunnel"), enforceHost: false);
+        await backend.StartAsync();
+        Assert.Equal(L3GatewayBackendState.Running, backend.State);
+        Assert.Equal(options.TunTunnelType + " Tunnel", Assert.Single(host.Adapters, a => a.Name == options.TunName).InterfaceDescription);
+        Assert.True(await backend.RollbackAsync());
+        Assert.Equal(L3GatewayBackendState.RolledBack, backend.State);
+        Assert.DoesNotContain(host.Adapters, a => a.Name == options.TunName);
+    }
+
+    [Fact]
     public async Task DualStack_WithWinNatAcceptingIPv6_AppliesBothFamilies_AndRollsBack()
     {
         var options = WindowsHostTestOptions.Create(_dir, L3AddressFamilies.All);
