@@ -720,6 +720,41 @@
       "rule": "ip.cgnat",
       "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayDualStackIntegrationTests.cs",
       "reason": "Synthetic shared-address-space macOS gateway dual-stack real-kernel gate fixtures (dedicated test pool and host routes only); not deployed endpoints"
+    },
+    {
+      "rule": "ip.public",
+      "path": "scripts/v1/l3-linux-e2e-target.py",
+      "reason": "Disposable netns E2E target helper binds synthetic public documentation-test destination addresses on loopback; not deployed endpoints"
+    },
+    {
+      "rule": "ip.public",
+      "path": "scripts/v1/l3-linux-e2e-test.sh",
+      "reason": "Disposable netns E2E gate topology assigns synthetic public documentation-test destination addresses on target loopback; not deployed endpoints"
+    },
+    {
+      "rule": "ip.public",
+      "path": "src/TsubasaSharp.L3.Hosts/README.md",
+      "reason": "L3.Hosts README documents the disposable Linux E2E gate's synthetic destination/egress addresses; not deployed endpoints"
+    },
+    {
+      "rule": "ip.public",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/L3LinuxEndToEndIntegrationTests.cs",
+      "reason": "Synthetic policy destination/egress fixtures for the disposable Linux L3 E2E gate; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/L3LinuxEndToEndIntegrationTests.cs",
+      "reason": "Synthetic shared-address-space L3 lease pool fixture for the disposable Linux E2E gate; not a deployed endpoint"
+    },
+    {
+      "rule": "ip.linklocal",
+      "path": "tests/TsubasaSharp.Tun.Tests/LinuxPlatformBackendTests.cs",
+      "reason": "Regression fixture for kernel-managed IPv6 link-local state on Linux TUN link-up; synthetic, not a deployed endpoint"
+    },
+    {
+      "rule": "ip.public",
+      "path": "tests/TsubasaSharp.Tun.Tests/LinuxPlatformBackendTests.cs",
+      "reason": "Synthetic IPv6 relay/local host-rule fixtures for canonical kernel selector and host-route formatting regressions; not deployed endpoints"
     }
   ]
 }
