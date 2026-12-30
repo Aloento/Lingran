@@ -268,4 +268,25 @@ public sealed class WindowsWinDivertStageBUnitTests
         ArgumentOutOfRangeException ex = Assert.Throws<ArgumentOutOfRangeException>(() => new L3WindowsWinDivertEngine(options));
         Assert.Contains("Egress MTU", ex.Message, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Parse_TracksDontFragmentAndDeclaredLength_IncludingTruncatedPmtuEmbedding()
+    {
+        byte[] v4 = BuildUdpV4(IPAddress.Parse("100.64.10.2"), IPAddress.Parse("1.0.0.2"), 40000, 9001, new byte[1400]);
+        Assert.True(L3WinDivertPackets.TryParse(v4, out L3WinDivertPacketInfo? info4, out _, out _));
+        Assert.False(info4!.DontFragment);
+        Assert.Equal(v4.Length, info4.DeclaredLength);
+        BinaryPrimitives.WriteUInt16BigEndian(v4.AsSpan(6, 2), 0x4000);
+        Assert.True(L3WinDivertPackets.TryParse(v4, out info4, out _, out _));
+        Assert.True(info4!.DontFragment);
+        byte[] truncated = v4.AsSpan(0, 28).ToArray();
+        Assert.True(L3WinDivertPackets.TryParse(truncated, out L3WinDivertPacketInfo? embedded, out _, out _, allowTruncated: true));
+        Assert.Equal(v4.Length, embedded!.DeclaredLength);
+        Assert.Equal(28, embedded.TotalLength);
+        Assert.Equal(20, embedded.L4Offset);
+        byte[] v6 = BuildUdpV6(IPAddress.Parse("fd00:10::2"), IPAddress.Parse("2606:4700:4700::2"), 40001, 9001, new byte[1400]);
+        Assert.True(L3WinDivertPackets.TryParse(v6, out L3WinDivertPacketInfo? info6, out _, out _));
+        Assert.Equal(v6.Length, info6!.DeclaredLength);
+        Assert.False(info6.DontFragment);
+    }
 }

@@ -289,4 +289,15 @@ public sealed class WindowsWinDivertEngineTests
         }
         finally { Directory.Delete(dir, recursive: true); }
     }
+
+    [Fact]
+    public void ForwardFilter_IncludesKernelPmtuCaptureTermsForTunBoundIcmpErrors()
+    {
+        string filter = L3WindowsWinDivertEngine.BuildForwardFilter(Options());
+        Assert.Contains("ifIdx == 14) and ((ip and ip.SrcAddr >= 100.64.10.0", filter, StringComparison.Ordinal);
+        Assert.Contains("ifIdx == 42", filter, StringComparison.Ordinal);
+        Assert.Contains("icmp.Type == 3 and icmp.Code == 4 and ip.DstAddr >= 100.64.10.0", filter, StringComparison.Ordinal);
+        Assert.Contains("icmpv6.Type == 2 and ipv6.DstAddr >= fd00:10::", filter, StringComparison.Ordinal);
+        Assert.StartsWith("!impostor and ", filter, StringComparison.Ordinal);
+    }
 }

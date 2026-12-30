@@ -14,6 +14,8 @@ internal sealed class L3WinDivertPacketInfo
     public IPAddress Source { get; set; } = IPAddress.None;
     public IPAddress Destination { get; set; } = IPAddress.None;
     public int TotalLength { get; set; }
+    public int DeclaredLength { get; set; }
+    public bool DontFragment { get; set; }
     public int ExtensionHeaderCount { get; set; }
     public int AddressOffset(bool ipv6) => ipv6 ? 8 : 12;
     public int DestinationOffset => Ipv6 ? 24 : 16;
@@ -56,6 +58,8 @@ internal static class L3WinDivertPackets
                 Source = new IPAddress(buffer.Slice(12, 4)),
                 Destination = new IPAddress(buffer.Slice(16, 4)),
                 TotalLength = total,
+                DeclaredLength = declared,
+                DontFragment = (fragment & 0x4000) != 0,
             };
             return true;
         }
@@ -95,6 +99,7 @@ internal static class L3WinDivertPackets
                 Source = new IPAddress(buffer.Slice(8, 16)),
                 Destination = new IPAddress(buffer.Slice(24, 16)),
                 TotalLength = total,
+                DeclaredLength = declared,
                 ExtensionHeaderCount = extensionCount,
             };
             return true;

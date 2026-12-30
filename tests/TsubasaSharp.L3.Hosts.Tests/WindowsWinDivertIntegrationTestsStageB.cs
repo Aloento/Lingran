@@ -721,46 +721,66 @@ public sealed class WindowsWinDivertIntegrationTestsStageB
             Assert.True(engine.Healthy, "engine fault during fragment/extension-header tests: " + engine.LastFault);
             Emit($"STAGEB_FRAGMENT_AND_EXT_FAILCLOSED_VERIFIED v4_fragment_no_leak=True v6_fragment_no_leak=True v6_routing_header_no_leak=True droppedFragmentsDelta={droppedFragmentsDelta} droppedUnsupportedExtensionsDelta={droppedUnsupportedDelta}");
 
-            // ================= G8 kernel PMTU observation at WAN MTU 1280 (fail-closed engine guard; no synthetic ICMP) =================
-            // Under Model R, WinDivert captures at NETWORK_FORWARD before the kernel's MTU handling and forward reinjection can
-            // bypass PTB generation. The test records what the Windows stack actually does and requires fail-closed behavior:
-            // an oversized packet must either produce a genuine kernel ICMP error or be dropped by the engine's MTU guard,
-            // and must never reach the WAN TUN.
+            // ================= G8 kernel PMTU: Windows generates authentic PTB / Fragmentation Needed =================
+            // Oversized IPv6 and IPv4-DF packets are re-injected unchanged at the forwarding layer so the Windows IP stack,
+            // not user-mode code, performs MTU handling: it emits the authentic ICMPv6 PTB / ICMPv4 Fragmentation Needed
+            // to the client lease and drops the oversized packet. The engine captures that kernel error statefully (pending
+            // key from the re-injected original), delivers it to the TUN, and rejects any unsolicited error.
+            long pmtuRequestedBefore = engine.KernelPmtuRequested;
+            long pmtuDeliveredBefore = engine.KernelPmtuDelivered;
+            long pmtuRejectedBefore = engine.KernelPmtuRejected;
             long droppedMtuBefore6 = engine.DroppedMtu;
             byte[] oversize6 = BuildUdpV6(leaseV6, peerV6, 40050, 9001, new byte[1400]);
             await backend.TunDevice.WritePacketAsync(oversize6);
-            byte[]? kernelPtb = await ReadMatchingAsync(backend.TunDevice, p => p.Length >= 48 && (p[0] >> 4) == 6 && p[6] == 58 && p[40] == 2 && p[41] == 0, TimeSpan.FromMilliseconds(1800));
-            bool kernelPtbEmitted = kernelPtb is not null;
-            if (kernelPtb is not null)
-            {
-                Assert.True(L3WinDivertPackets.VerifyIcmpv6Checksum(kernelPtb, 40), "kernel IPv6 PTB checksum invalid");
-                Assert.Equal((uint)1280, BinaryPrimitives.ReadUInt32BigEndian(kernelPtb.AsSpan(44, 4)));
-            }
-            await WaitUntilAsync(() => kernelPtbEmitted || engine.DroppedMtu >= droppedMtuBefore6 + 1, TimeSpan.FromSeconds(3), "Oversized IPv6 packet was neither rejected by the kernel with PTB nor dropped by the engine MTU guard; events: " + string.Join(" || ", engine.EventsSnapshot()));
+            byte[]? kernelPtb = await ReadMatchingAsync(backend.TunDevice, p => p.Length >= 48 && (p[0] >> 4) == 6 && p[6] == 58 && p[40] == 2 && p[41] == 0, TimeSpan.FromMilliseconds(3500));
+            Assert.True(kernelPtb is not null, "Windows kernel did not deliver ICMPv6 PTB to the TUN; events: " + string.Join(" || ", engine.EventsSnapshot()));
+            Assert.True(L3WinDivertPackets.VerifyIcmpv6Checksum(kernelPtb!, 40), "kernel IPv6 PTB checksum invalid");
+            Assert.Equal((uint)1280, BinaryPrimitives.ReadUInt32BigEndian(kernelPtb.AsSpan(44, 4)));
+            L3WinDivertPacketInfo ptbOuter = Parse(kernelPtb!);
+            Assert.Equal(wanV6, ptbOuter.Source);
+            Assert.Equal(leaseV6, ptbOuter.Destination);
+            Assert.True(L3WinDivertPackets.TryParse(kernelPtb.AsSpan(ptbOuter.L4Offset + 8), out L3WinDivertPacketInfo? kernelPtbInner, out _, out _, allowTruncated: true) && kernelPtbInner is not null, "PTB embedded packet did not parse");
+            Assert.Equal(leaseV6, kernelPtbInner!.Source);
+            Assert.Equal(peerV6, kernelPtbInner!.Destination);
+            Assert.Equal((byte)17, kernelPtbInner!.Protocol);
+            Assert.Equal(1448, kernelPtbInner!.DeclaredLength);
+            Assert.Equal((ushort)40050, BinaryPrimitives.ReadUInt16BigEndian(kernelPtb.AsSpan(ptbOuter.L4Offset + 8 + kernelPtbInner!.L4Offset, 2)));
+            Assert.Equal((ushort)9001, BinaryPrimitives.ReadUInt16BigEndian(kernelPtb.AsSpan(ptbOuter.L4Offset + 8 + kernelPtbInner!.L4Offset + 2, 2)));
             byte[]? oversize6Leak = await ReadMatchingAsync(wan, p => Matches(p, true, 17, wanV6, peerV6, destinationPort: 9001) && p.Length > 1280, TimeSpan.FromMilliseconds(800));
             AssertNoWanLeak(oversize6Leak, "IPv6 oversized packet");
             long mtuDropped6 = engine.DroppedMtu - droppedMtuBefore6;
-            Emit($"STAGEB_KERNEL_PMTU_IPV6_OBSERVED kernel_ptb_emitted={kernelPtbEmitted} engine_mtu_dropped_delta={mtuDropped6} wan_mtu=1280 no_oversize_forwarded=True");
+            Assert.Equal(0, mtuDropped6);
+            Assert.Equal(1, engine.KernelPmtuRequested - pmtuRequestedBefore);
+            Assert.Equal(1, engine.KernelPmtuDelivered - pmtuDeliveredBefore);
+            Emit($"STAGEB_KERNEL_PMTU_IPV6_VERIFIED kernel_ptb_emitted=True mtu=1280 src={ptbOuter.Source} lease={ptbOuter.Destination} embedded_sport=40050 embedded_len=1448 engine_mtu_dropped_delta={mtuDropped6} kernel_pmtu_requested=1 kernel_pmtu_delivered=1 wan_mtu=1280 no_oversize_forwarded=True");
 
             long droppedMtuBefore4 = engine.DroppedMtu;
             byte[] oversize4 = BuildUdpV4(leaseV4, peerV4, 40050, 9002, new byte[1400], df: true);
             await backend.TunDevice.WritePacketAsync(oversize4);
-            byte[]? kernelFragNeeded = await ReadMatchingAsync(backend.TunDevice, p => p.Length >= 28 && (p[0] >> 4) == 4 && p[9] == 1 && p[(p[0] & 0x0f) * 4] == 3 && p[(p[0] & 0x0f) * 4 + 1] == 4, TimeSpan.FromMilliseconds(1800));
-            bool kernelFragNeededEmitted = kernelFragNeeded is not null;
-            ushort kernelFragMtu = 0;
-            if (kernelFragNeeded is not null)
-            {
-                L3WinDivertPacketInfo kernelFragInfo = Parse(kernelFragNeeded);
-                Assert.True(L3WinDivertPackets.VerifyIcmpv4Checksums(kernelFragNeeded, kernelFragInfo.L4Offset), "kernel IPv4 Frag Needed checksum invalid");
-                kernelFragMtu = BinaryPrimitives.ReadUInt16BigEndian(kernelFragNeeded.AsSpan(kernelFragInfo.L4Offset + 6, 2));
-                Assert.Equal((ushort)1280, kernelFragMtu);
-            }
-            await WaitUntilAsync(() => kernelFragNeededEmitted || engine.DroppedMtu >= droppedMtuBefore4 + 1, TimeSpan.FromSeconds(3), "Oversized IPv4 DF packet was neither rejected by the kernel with Frag Needed nor dropped by the engine MTU guard; events: " + string.Join(" || ", engine.EventsSnapshot()));
+            byte[]? kernelFragNeeded = await ReadMatchingAsync(backend.TunDevice, p => p.Length >= 28 && (p[0] >> 4) == 4 && p[9] == 1 && p[(p[0] & 0x0f) * 4] == 3 && p[(p[0] & 0x0f) * 4 + 1] == 4, TimeSpan.FromMilliseconds(3500));
+            Assert.True(kernelFragNeeded is not null, "Windows kernel did not deliver ICMPv4 Fragmentation Needed to the TUN; events: " + string.Join(" || ", engine.EventsSnapshot()));
+            L3WinDivertPacketInfo fragOuter = Parse(kernelFragNeeded!);
+            Assert.True(L3WinDivertPackets.VerifyIcmpv4Checksums(kernelFragNeeded!, fragOuter.L4Offset), "kernel IPv4 Frag Needed checksum invalid");
+            ushort kernelFragMtu = BinaryPrimitives.ReadUInt16BigEndian(kernelFragNeeded.AsSpan(fragOuter.L4Offset + 6, 2));
+            Assert.Equal((ushort)1280, kernelFragMtu);
+            Assert.Equal(wanV4, fragOuter.Source);
+            Assert.Equal(leaseV4, fragOuter.Destination);
+            Assert.True(L3WinDivertPackets.TryParse(kernelFragNeeded.AsSpan(fragOuter.L4Offset + 8), out L3WinDivertPacketInfo? kernelFragInner, out _, out _, allowTruncated: true) && kernelFragInner is not null, "Frag Needed embedded packet did not parse");
+            Assert.Equal(leaseV4, kernelFragInner!.Source);
+            Assert.Equal(peerV4, kernelFragInner!.Destination);
+            Assert.Equal((byte)17, kernelFragInner!.Protocol);
+            Assert.Equal(1428, kernelFragInner!.DeclaredLength);
+            Assert.Equal((ushort)40050, BinaryPrimitives.ReadUInt16BigEndian(kernelFragNeeded.AsSpan(fragOuter.L4Offset + 8 + kernelFragInner!.L4Offset, 2)));
+            Assert.Equal((ushort)9002, BinaryPrimitives.ReadUInt16BigEndian(kernelFragNeeded.AsSpan(fragOuter.L4Offset + 8 + kernelFragInner!.L4Offset + 2, 2)));
             byte[]? oversize4Leak = await ReadMatchingAsync(wan, p => Matches(p, false, 17, wanV4, peerV4, destinationPort: 9002) && p.Length > 1280, TimeSpan.FromMilliseconds(800));
             AssertNoWanLeak(oversize4Leak, "IPv4 DF oversized packet");
             long mtuDropped4 = engine.DroppedMtu - droppedMtuBefore4;
-            Emit($"STAGEB_KERNEL_PMTU_IPV4_OBSERVED kernel_frag_needed_emitted={kernelFragNeededEmitted} mtu={(kernelFragNeededEmitted ? kernelFragMtu : 0)} engine_mtu_dropped_delta={mtuDropped4} wan_mtu=1280 no_oversize_forwarded=True");
-            Emit($"STAGEB_KERNEL_PMTU_FAILCLOSED_OBSERVED ipv6_kernel_ptb={kernelPtbEmitted} ipv4_kernel_frag_needed={kernelFragNeededEmitted} engine_mtu_drop_guard=True no_oversize_forwarded=True wan_mtu=1280 g8_kernel_pmtu_proven={kernelPtbEmitted && kernelFragNeededEmitted}");
+            Assert.Equal(0, mtuDropped4);
+            Assert.Equal(1, engine.KernelPmtuRequested - pmtuRequestedBefore);
+            Assert.Equal(1, engine.KernelPmtuDelivered - pmtuDeliveredBefore);
+            Emit($"STAGEB_KERNEL_PMTU_IPV4_VERIFIED kernel_frag_needed_emitted=True mtu={kernelFragMtu} src={fragOuter.Source} lease={fragOuter.Destination} embedded_sport=40050 embedded_len=1428 engine_mtu_dropped_delta={mtuDropped4} wan_mtu=1280 no_oversize_forwarded=True");
+            Emit($"STAGEB_KERNEL_PMTU_VERIFIED ipv6_kernel_ptb=True ipv4_kernel_frag_needed=True ipv6_mtu=1280 ipv4_mtu={kernelFragMtu} engine_mtu_dropped_delta=0 kernel_pmtu_requested=2 kernel_pmtu_delivered=2 wan_mtu=1280 no_oversize_forwarded=True g8_kernel_pmtu_proven=True");
+            _ = pmtuRejectedBefore;
 
             // ================= G9 mandatory deny beats matching allowlist rules on both families (special destinations) =================
             IPAddress specialV4 = IPAddress.Parse("198.18.0.5");
