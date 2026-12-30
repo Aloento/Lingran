@@ -41,7 +41,7 @@ Create `C:\tsubasa\server.json`:
   "quicStream": {
     "bind": "0.0.0.0",
     "port": 8443,
-    "tokenStoreDirectory": "C:\\tsubasa\\tokens",
+    "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
     "allow": [
       { "cidr": "1.1.1.1/32", "ports": [443] }
     ]
@@ -57,7 +57,7 @@ The token store directory must exist before `ServerHost check-config` or `serve`
 
 ```powershell
 .\server\TsubasaSharp.ServerHost.exe token issue `
-  --store C:\tsubasa\tokens --label quickstart
+  --store C:\tsubasa\example-tokens --label quickstart
 ```
 
 The command prints the credential descriptor, the plaintext token once, and a note that it cannot be recovered from the store. Copy the token into an environment variable in the terminal that will run the client (use a real token here, not the placeholder):

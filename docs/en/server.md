@@ -35,7 +35,7 @@ This is the same shape as the [Quick start](quick-start.md), using Windows paths
   "quicStream": {
     "bind": "0.0.0.0",
     "port": 8443,
-    "tokenStoreDirectory": "C:\\tsubasa\\tokens",
+    "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
     "allow": [
       { "cidr": "1.1.1.1/32", "ports": [443] }
     ]
@@ -122,7 +122,7 @@ Add `udpExit` under `quicStream` to allow UDP datagrams. Both peers must opt in:
 "quicStream": {
   "bind": "0.0.0.0",
   "port": 8443,
-  "tokenStoreDirectory": "C:\\tsubasa\\tokens",
+  "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
   "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ],
   "udpExit": {
     "allow": [ { "cidr": "1.1.1.1/32", "ports": [53] } ]
@@ -144,7 +144,7 @@ Set `profile: http3Exit` and make `quicStream.bind` and `quicStream.port` identi
   "bind": "0.0.0.0",
   "port": 443,
   "profile": "http3Exit",
-  "tokenStoreDirectory": "C:\\tsubasa\\tokens",
+  "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
   "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ]
 }
 ```

@@ -35,7 +35,7 @@
   "quicStream": {
     "bind": "0.0.0.0",
     "port": 8443,
-    "tokenStoreDirectory": "C:\\tsubasa\\tokens",
+    "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
     "allow": [
       { "cidr": "1.1.1.1/32", "ports": [443] }
     ]
@@ -122,7 +122,7 @@ QUIC 传输只使用 TLS 1.3，且从不提供 0-RTT。`--tls12-compatibility` �
 "quicStream": {
   "bind": "0.0.0.0",
   "port": 8443,
-  "tokenStoreDirectory": "C:\\tsubasa\\tokens",
+  "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
   "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ],
   "udpExit": {
     "allow": [ { "cidr": "1.1.1.1/32", "ports": [53] } ]
@@ -144,7 +144,7 @@ UDP DATAGRAM 仅在 `legacyV0` 可用，属于尽力而为，不提供排序、�
   "bind": "0.0.0.0",
   "port": 443,
   "profile": "http3Exit",
-  "tokenStoreDirectory": "C:\\tsubasa\\tokens",
+  "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
   "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ]
 }
 ```

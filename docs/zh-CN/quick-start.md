@@ -41,7 +41,7 @@
   "quicStream": {
     "bind": "0.0.0.0",
     "port": 8443,
-    "tokenStoreDirectory": "C:\\tsubasa\\tokens",
+    "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
     "allow": [
       { "cidr": "1.1.1.1/32", "ports": [443] }
     ]
@@ -57,7 +57,7 @@
 
 ```powershell
 .\server\TsubasaSharp.ServerHost.exe token issue `
-  --store C:\tsubasa\tokens --label quickstart
+  --store C:\tsubasa\example-tokens --label quickstart
 ```
 
 命令会打印凭据描述、一次性明文令牌，以及无法从存储中恢复明文的提示。把令牌复制到将运行客户端的终端环境变量中（这里使用真实令牌，而不是占位符）：
