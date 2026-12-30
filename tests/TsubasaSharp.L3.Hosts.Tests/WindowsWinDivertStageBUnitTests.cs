@@ -260,4 +260,12 @@ public sealed class WindowsWinDivertStageBUnitTests
         }
         finally { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
     }
+
+    [Fact]
+    public void Engine_RejectsInvalidEgressMtu_BeforeOpeningWinDivert()
+    {
+        L3WinDivertEngineOptions options = Options() with { EgressMtu = 575 };
+        ArgumentOutOfRangeException ex = Assert.Throws<ArgumentOutOfRangeException>(() => new L3WindowsWinDivertEngine(options));
+        Assert.Contains("Egress MTU", ex.Message, StringComparison.Ordinal);
+    }
 }

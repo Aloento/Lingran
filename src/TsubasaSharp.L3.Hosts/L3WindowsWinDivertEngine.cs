@@ -19,7 +19,8 @@ internal sealed record L3WinDivertEngineOptions(
     TimeSpan? TcpIdle = null,
     TimeSpan? IcmpIdle = null,
     ushort ExternalPortRangeStart = 49152,
-    ushort ExternalPortRangeEnd = 65535);
+    ushort ExternalPortRangeEnd = 65535,
+    uint EgressMtu = 1500);
 
 /// <summary>
 /// Windows WinDivert data-plane engine (Model R). Outbound: captures pool-sourced packets at NETWORK_FORWARD,
@@ -88,6 +89,7 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
     private long _portExhausted;
     private long _droppedFragments;
     private long _droppedUnsupportedExt;
+    private long _droppedMtu;
     private long _forwardedTcp;
     private long _forwardedUdp;
     private long _returnedIcmpErrors;
@@ -109,6 +111,7 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         if (_icmpIdle <= TimeSpan.Zero || _udpIdle <= TimeSpan.Zero || _tcpIdle <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(options), "Engine idle timeouts must be positive.");
         if (options.ExternalPortRangeStart < 1024 || options.ExternalPortRangeEnd > 65535 || options.ExternalPortRangeStart > options.ExternalPortRangeEnd)
             throw new ArgumentOutOfRangeException(nameof(options), "External port range must satisfy 1024 <= start <= end <= 65535.");
+        if (options.EgressMtu < 576) throw new ArgumentOutOfRangeException(nameof(options), "Egress MTU must be at least 576 bytes.");
         _options = options;
         _portStart = options.ExternalPortRangeStart;
         _portEnd = options.ExternalPortRangeEnd;
@@ -159,6 +162,7 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
     public long PortExhausted => Interlocked.Read(ref _portExhausted);
     public long DroppedFragments => Interlocked.Read(ref _droppedFragments);
     public long DroppedUnsupportedExtensions => Interlocked.Read(ref _droppedUnsupportedExt);
+    public long DroppedMtu => Interlocked.Read(ref _droppedMtu);
     public long ForwardedTcp => Interlocked.Read(ref _forwardedTcp);
     public long ForwardedUdp => Interlocked.Read(ref _forwardedUdp);
     public long ReturnedIcmpErrors => Interlocked.Read(ref _returnedIcmpErrors);
@@ -352,6 +356,14 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         if (IsMandatoryDenied(info.Destination)) { DropForward("DENY_MANDATORY dst=" + info.Destination); return; }
         int l4Length = info.TotalLength - info.L4Offset;
         if (l4Length < L3WinDivertPackets.TransportHeaderMinimum(info.Protocol)) { DropForward("MALFORMED_L4 proto=" + info.Protocol); return; }
+        // WinDivert NETWORK_FORWARD interception/reinjection can bypass the kernel's egress MTU handling on Windows.
+        // Fail closed rather than forward an oversized packet; no synthetic ICMP is generated here.
+        if ((uint)info.TotalLength > _options.EgressMtu)
+        {
+            Interlocked.Increment(ref _droppedMtu);
+            DropForward($"MTU_EXCEEDED_PACKET_DROPPED len={info.TotalLength} egress_mtu={_options.EgressMtu}");
+            return;
+        }
         if (info.Protocol == L3WinDivertPackets.ProtocolIcmp && !info.Ipv6) ProcessForwardIcmp(buffer, info, address);
         else if (info.Protocol == L3WinDivertPackets.ProtocolIcmpv6 && info.Ipv6) ProcessForwardIcmp(buffer, info, address);
         else if (info.Protocol is L3WinDivertPackets.ProtocolTcp or L3WinDivertPackets.ProtocolUdp) ProcessForwardTransport(buffer, info, address);

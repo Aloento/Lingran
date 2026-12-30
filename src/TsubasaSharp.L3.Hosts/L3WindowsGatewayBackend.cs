@@ -903,7 +903,7 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
             foreach (L3WindowsAddressInfo address in hostAddresses) deny.Add(address.Address);
             var engineOptions = new L3WinDivertEngineOptions(directory, pools, deny.ToArray(), _winDivertExternalV4, _winDivertExternalV6, egressIndex, tunIndex, _options.Policy,
                 TimeSpan.FromSeconds(_options.WinDivertUdpIdleSeconds), TimeSpan.FromSeconds(_options.WinDivertTcpIdleSeconds), TimeSpan.FromSeconds(_options.WinDivertIcmpIdleSeconds),
-                _options.WinDivertPortRangeStart, _options.WinDivertPortRangeEnd);
+                _options.WinDivertPortRangeStart, _options.WinDivertPortRangeEnd, (uint)_egressMtu);
             var engine = new L3WindowsWinDivertEngine(engineOptions);
             engine.Faulted += OnEngineFaulted;
             Interlocked.Exchange(ref _engine, engine);
