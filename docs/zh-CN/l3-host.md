@@ -128,7 +128,7 @@ tsubasa run --config client.json --l3 --l3-state-dir <directory> --trust-root <p
 
 ## 架构摘要
 
-- **客户端**：`CliCommandLine` → `CliL3` 计划 → `L3TunHost` → 真实 `L3QuicClientSession` + 基于 `TunDeviceFactory` 的 `L3OfferedTunDevice` → `IL3ClientTunPlatform`（本分支为 `LinuxL3ClientTunPlatform`，其他平台失败关闭）。Linux 平台封装现有 `PlatformTunTransactionManager` / `LinuxTunPlatformBackend` / 文件日志；DNS 与 OS 代理不在其契约内。
+- **客户端**：`CliCommandLine` → `CliL3` 计划 → `L3TunHost` → 真实 `L3QuicClientSession` + 基于 `TunDeviceFactory` 的 `L3OfferedTunDevice` → `IL3ClientTunPlatform`（Linux 上为 `LinuxL3ClientTunPlatform`，Windows 上为 `WindowsL3ClientTunPlatform`；其他平台失败关闭，包括缺失的 macOS 后端）。Linux 平台封装现有 `PlatformTunTransactionManager` / `LinuxTunPlatformBackend` / 文件日志；Windows 平台驱动已打开的 Wintun 适配器完成地址/路由事务与持久日志。DNS 与 OS 代理不在其契约内。
 - **服务端**：`ServerHostCommandLine` → `L3ServerConfiguration`（严格映射、macOS IPv4-only 失败关闭检查与共享租约/策略校验）→ `L3ServerHost`（cover 宿主 + 通过 `L3GatewayHost` 的 MsQuic QUIC-L3/1 监听器）→ `IL3GatewayBackend`（Linux 上 `L3LinuxGatewayBackend`，macOS 14+ 上局部 IPv4-only 的 `L3MacOsGatewayBackend`，或嵌入/测试注入工厂；通用宿主在启动前校验后端租约/策略并拒绝不匹配）。
 - **协议**：ALPN `ts1-quic-l3/1`、TLS 1.3、TS1Q bearer 准入、OFFER/ACCEPT/DECLINE/REJECT 租约交换、承载原始 IP 的 RFC 9221 DATAGRAM 与分片/控制、租约/过期，以及内核处理的 IPv4/IPv6 转发、NAT 与 ICMP/ICMPv6 差错。宿主或网关中不存在用户态 NAT 或 ICMP 生成。
 

@@ -111,7 +111,7 @@ cover 与 QUIC 端点共享证书快照。证书轮换对新握手生效；已�
 
 限制：仅 TCP 出口；拒绝 `udpExit` 与 `enableDatagrams`；拒绝 `--tls12-compatibility`；不支持 WebTransport、0-RTT 或 HTTP/3 数据报。使用 Kestrel 传输默认值，LegacyV0 的薄调优不会覆盖 HTTP/3 传输设置。不声明已完成生产加固或抗检测资格验证。原生 H3 ServerHost 与 Cover 测试组只在 Windows 与 Ubuntu x64 CI 上运行；macOS 原生任务运行[开发与测试](development.md)列出的 QUIC-STREAM/1 测试组。
 
-客户端外观配置 `u2Look`（QuicLook M3）是叠加在 `http3Exit` 上的独立显式启用项，仅作用于客户端：在设置 `quicStream.profile: http3Exit` 的同时设置 `quicStream.lookProfile: u2Look`。默认或省略 `lookProfile` 时使用平台 MsQuic HTTP/3 栈；`u2Look` 为 CLI 与桌面选择 `TsubasaSharp.QuicLook` 中的受管 U2 外观栈。服务端 schema、cover/出口语义与隧道认证不变；服务端不解释 `lookProfile`。`u2Look` 要求 `http3Exit`，固定 U2 的接收窗口/流控值，只接受 CUBIC，并拒绝显式非默认的接收窗口/缓冲调优与 DATAGRAM；不会静默回退到平台栈。不声明 M4 性能或最终抗检测资格验证。
+客户端外观配置 `u2Look`（QuicLook M4）是叠加在 `http3Exit` 上的独立显式启用项，仅作用于客户端：在设置 `quicStream.profile: http3Exit` 的同时设置 `quicStream.lookProfile: u2Look`。默认或省略 `lookProfile` 时使用平台 MsQuic HTTP/3 栈；`u2Look` 为 CLI 与桌面选择 `TsubasaSharp.QuicLook` 中的受管 U2 外观栈。服务端 schema、cover/出口语义与隧道认证不变；服务端不解释 `lookProfile`。`u2Look` 要求 `http3Exit`，固定 U2 的接收窗口/流控值，只接受 CUBIC，并拒绝显式非默认的接收窗口/缓冲调优与 DATAGRAM；不会静默回退到平台栈。M4 加固与可行性基准测试已合入。测得回环吞吐在大流量下仍比原生 MsQuic 慢约 2 倍；不声明速度优势或最终抗检测资格，且 u2Look 的抗检测评估尚未通过。
 
 ## Windows TUN
 
@@ -123,11 +123,11 @@ Windows TUN 是 `run` 的显式前台模式，不是默认客户端功能。它�
 
 ## 不包含的内容
 
-不包含 WebTransport 与 OS 级 kill switch。旧 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除；新的 Linux/macOS 14+ L3 内核网关只能通过 [QUIC-L3/1 宿主显式启用](l3-host.md)所述显式 opt-in 使用。
+不包含 WebTransport 与 OS 级 kill switch。旧 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除；新的 Linux/macOS 14+ L3 内核网关只能通过 [QUIC-L3/1 宿主显式启用](l3-host.md)所述显式 opt-in 使用；Relay 与 Windows 服务端网关未交付。
 
 ## QUIC-L3/1 显式启用
 
-QUIC-L3/1 是独立的显式启用原始 IP 宿主路径，默认关闭；配置 `l3` 时客户端必须提供 `--l3 --l3-state-dir <dir>`，且绝不改变既有代理载体。它使用 TLS 1.3、ALPN `ts1-quic-l3/1`、TS1Q bearer 准入、带租约的 QUIC DATAGRAM 原始 IP 传输，以及内核处理的 IPv4/IPv6 转发、NAT 与 ICMP/ICMPv6 差错（无用户态 NAT/ICMP）。ServerHost 组合 Linux 或 macOS 14+ 内核网关；macOS 网关为评审修复已合并的显式局部 IPv4-only 切片（`includeIpv6` 失败关闭拒绝），不接受为 M2-M。本分支客户端路由/地址后端仅支持 Linux，Windows/macOS 客户端路由后端在打开 TUN 前失败关闭。桌面未接入。配置与证据缺口见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
+QUIC-L3/1 是独立的显式启用原始 IP 宿主路径，默认关闭；配置 `l3` 时客户端必须提供 `--l3 --l3-state-dir <dir>`，且绝不改变既有代理载体。它使用 TLS 1.3、ALPN `ts1-quic-l3/1`、TS1Q bearer 准入、带租约的 QUIC DATAGRAM 原始 IP 传输，以及内核处理的 IPv4/IPv6 转发、NAT 与 ICMP/ICMPv6 差错（无用户态 NAT/ICMP）。ServerHost 组合 Linux 或 macOS 14+ 内核网关；macOS 网关为评审修复已合并的显式局部 IPv4-only 切片（`includeIpv6` 失败关闭拒绝），不接受为 M2-M；Windows 服务端网关未实现。客户端路由/地址后端支持 Linux 与 Windows；Windows Wintun 后端已通过管理员权限下的真实 Wintun 地址/路由事务门禁，但不声明 full-tunnel 路由、IPv6 绕过路由或 `L3TunHost` + QUIC + Wintun 的真实全链运行。macOS 客户端路由后端尚未接入并在打开 TUN 前失败关闭；不声明 L3 宿主栈的真实客户端 OS TUN/路由全链运行。桌面未接入。配置与证据缺口见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
 
 ## 平台辅助功能（显式启用）
 
