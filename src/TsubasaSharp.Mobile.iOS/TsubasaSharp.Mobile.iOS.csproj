@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0-ios</TargetFramework>
+    <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
+    <RootNamespace>TsubasaSharp.Mobile.iOS</RootNamespace>
+    <AssemblyName>TsubasaSharp.Mobile.iOS</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <ApplicationId>to.aloen.tsubasasharp</ApplicationId>
+    <ApplicationTitle>Tsubasa Sharp</ApplicationTitle>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>1.0.0</ApplicationDisplayVersion>
+    <CodesignEntitlements>Entitlements.plist</CodesignEntitlements>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia.iOS" />
+    <PackageReference Include="Avalonia" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+    <PackageReference Include="Avalonia.Fonts.Inter" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TsubasaSharp.Desktop.Core\TsubasaSharp.Desktop.Core.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Mobile.iOS.Core\TsubasaSharp.Mobile.iOS.Core.csproj" />
+    <!-- The Network Extension .appex is built separately and copied into the app PlugIns directory. -->
+    <ProjectReference Include="..\TsubasaSharp.Mobile.iOS.Tunnel\TsubasaSharp.Mobile.iOS.Tunnel.csproj">
+      <IsAppExtension>true</IsAppExtension>
+    </ProjectReference>
+  </ItemGroup>
+  <!-- Same rationale as the Android app: drop the transitive ASP.NET Core shared framework, which has no iOS runtime pack. -->
+  <Target Name="RemoveServerFrameworkReference" AfterTargets="AddTransitiveFrameworkReferences" BeforeTargets="ResolveFrameworkReferences">
+    <ItemGroup>
+      <FrameworkReference Remove="Microsoft.AspNetCore.App" />
+    </ItemGroup>
+  </Target>
+</Project>
