@@ -745,10 +745,10 @@ internal sealed class WindowsL3EndToEndObservedTun(IL3TunDevice inner, Concurren
 /// <summary>Diagnostic-only backend wrapper; every lifecycle operation is delegated unchanged to the real backend.</summary>
 internal sealed class WindowsL3EndToEndObservedBackend(IL3GatewayBackend inner, ConcurrentQueue<string> reads) : IL3GatewayBackend
 {
-    private readonly IL3TunDevice _tun = new WindowsL3EndToEndObservedTun(inner.TunDevice, reads);
+    private IL3TunDevice? _tun;
     public L3GatewayBackendState State => inner.State;
     public string? LastError => inner.LastError;
-    public IL3TunDevice TunDevice => _tun;
+    public IL3TunDevice TunDevice => _tun ??= new WindowsL3EndToEndObservedTun(inner.TunDevice, reads);
     public IL3LeaseCleaner LeaseCleaner => inner.LeaseCleaner;
     public L3LeaseOptions LeaseOptions => inner.LeaseOptions;
     public L3PolicyTable Policy => inner.Policy;
