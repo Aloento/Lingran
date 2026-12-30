@@ -37,7 +37,11 @@ public sealed class CodedDatagramSender
         public long NextDirectRetransmitAtMs;
         public int DirectAttempts;
         public int InitialParity;
+        public int ParityBudget;
         public bool LossObserved;
+        public long SettledAtMs;
+        public long NextHarqAtMs;
+        public int HarqRounds;
     }
 
     private readonly uint _flowId;
@@ -51,6 +55,7 @@ public sealed class CodedDatagramSender
     private readonly int _blockFlushMs;
     private readonly int _reportIntervalMs;
     private readonly long _directRetransmitAfterMs;
+    private readonly long _feedbackRoundTripMs;
     private readonly byte[] _pending;
     private readonly byte[] _datagramScratch;
     private readonly byte[] _parityScratch;
@@ -104,6 +109,10 @@ public sealed class CodedDatagramSender
         _blockFlushMs = options.BlockFlushMs;
         _reportIntervalMs = options.ReportIntervalMs;
         _directRetransmitAfterMs = Math.Clamp(4L * srtMs, 150L, 2000L);
+        // A REPORT is actionable only after all symbols sent at block close had time to reach
+        // the peer and a report covering them had time to return. The same interval bounds the
+        // wait between a HARQ round and the first report that can reflect its parity.
+        _feedbackRoundTripMs = Math.Max(20L, (long)srtMs + _reportIntervalMs + 10L);
         _pending = new byte[symbolBytes];
         _datagramScratch = new byte[QuicFecProtocol.DatagramHeaderLength + symbolBytes];
         _parityScratch = new byte[symbolBytes];
@@ -140,6 +149,30 @@ public sealed class CodedDatagramSender
     /// <summary>Number of direct DATA retransmission attempts (diagnostics).</summary>
     public long DirectRetransmits { get; private set; }
 
+    /// <summary>Initial repair symbols emitted at block close (diagnostics).</summary>
+    public long InitialRepairSymbolsSent { get; private set; }
+
+    /// <summary>Feedback-driven additional repair symbols emitted by HARQ (diagnostics).</summary>
+    public long HarqRepairSymbolsSent { get; private set; }
+
+    /// <summary>Number of HARQ rounds that emitted additional repair symbols (diagnostics).</summary>
+    public long HarqRounds { get; private set; }
+
+    /// <summary>Largest total number of repair rows sent for any block so far (diagnostics).</summary>
+    public int MaxParitySentPerBlock { get; private set; }
+
+    /// <summary>Number of direct DATA retransmission rounds performed (diagnostics).</summary>
+    public long DirectRetransmitRounds { get; private set; }
+
+    /// <summary>Number of local ABORT decisions caused by direct retransmission exhaustion (diagnostics).</summary>
+    public long RetransmitExhaustionAborts { get; private set; }
+
+    /// <summary>Number of REPORT control frames processed (diagnostics).</summary>
+    public long ReportsReceived { get; private set; }
+
+    /// <summary>Number of block entries contained in processed REPORT frames (diagnostics).</summary>
+    public long ReportEntriesReceived { get; private set; }
+
     /// <summary>
     /// Upper bound on DATA datagrams the next <see cref="Tick"/> will emit for direct
     /// retransmission. I/O wrappers use it to bound their send queue before calling Tick.
@@ -151,7 +184,7 @@ public sealed class CodedDatagramSender
         for (int i = 0; i < _unacked.Count; i++)
         {
             SendBlock block = _unacked[i];
-            if (block.PendingMissingMask == 0 || nowMs < block.NextDirectRetransmitAtMs || block.DirectAttempts >= MaxDirectRetransmits) continue;
+            if (block.PendingMissingMask == 0 || nowMs < block.NextDirectRetransmitAtMs || nowMs < block.SettledAtMs || nowMs < block.NextHarqAtMs || block.DirectAttempts >= MaxDirectRetransmits) continue;
             int missing = BitOperations.PopCount(block.PendingMissingMask);
             int k = block.KActual;
             if (k < 64) missing &= (1 << k) - 1;
@@ -285,10 +318,11 @@ public sealed class CodedDatagramSender
         for (int i = _unacked.Count - 1; i >= 0; i--)
         {
             SendBlock block = _unacked[i];
-            if (block.PendingMissingMask == 0 || nowMs < block.NextDirectRetransmitAtMs) continue;
+            if (block.PendingMissingMask == 0 || nowMs < block.NextDirectRetransmitAtMs || nowMs < block.SettledAtMs || nowMs < block.NextHarqAtMs) continue;
             if (block.DirectAttempts >= MaxDirectRetransmits)
             {
                 _sendControl(new FecAbortFrame(0x2002));
+                RetransmitExhaustionAborts++;
                 _aborted = true;
                 _unacked.Clear();
                 return;
@@ -303,6 +337,7 @@ public sealed class CodedDatagramSender
                 DirectRetransmits++;
             }
             // MaxDirectRetransmits bounds rounds for the block, not individual symbols in a round.
+            DirectRetransmitRounds++;
             block.DirectAttempts++;
             block.NextDirectRetransmitAtMs = nowMs + _directRetransmitAfterMs * (1L << Math.Min(block.DirectAttempts - 1, 10));
         }
@@ -328,6 +363,8 @@ public sealed class CodedDatagramSender
 
     private void HandleReport(FecReportFrame report, long nowMs)
     {
+        ReportsReceived++;
+        ReportEntriesReceived += report.Entries.Length;
         if ((ulong)_deliveredBytes < report.DeliveredBytes) _deliveredBytes = (long)Math.Min(report.DeliveredBytes, long.MaxValue);
         long delivered = (long)Math.Min(report.DeliveredBytes, (ulong)Math.Max(0, _sentAppBytes));
         if (delivered > _ackedDeliveredBytes) _ackedDeliveredBytes = delivered;
@@ -342,7 +379,7 @@ public sealed class CodedDatagramSender
             {
                 if (block.PendingMissingMask == 0) continue;
                 block.DirectAttempts = 0;
-                block.NextDirectRetransmitAtMs = nowMs + _directRetransmitAfterMs;
+                block.NextDirectRetransmitAtMs = Math.Max(nowMs + _directRetransmitAfterMs, Math.Max(block.SettledAtMs, block.NextHarqAtMs));
             }
         }
         foreach (FecReportEntry entry in report.Entries)
@@ -360,7 +397,17 @@ public sealed class CodedDatagramSender
             int missingCount = BitOperations.PopCount(missingMask);
             int paritySent = block.ParitySentHighWater;
             int parityReceived = Math.Min((int)entry.ParityReceivedCount, paritySent);
-            if (!block.LossObserved && nowMs >= block.CloseTimeMs + _reportIntervalMs)
+            if (missingCount == 0)
+            {
+                _unacked.Remove(block);
+                continue;
+            }
+            // Reports emitted while symbols are still in flight describe a partial snapshot:
+            // unreceived DATA/parity looks lost. Only settled feedback may drive HARQ, direct
+            // retransmission masks or loss estimation; stale reports must not create repair.
+            if (nowMs < block.SettledAtMs) continue;
+            block.PendingMissingMask = missingMask;
+            if (!block.LossObserved)
             {
                 block.LossObserved = true;
                 int initialParity = block.InitialParity;
@@ -368,25 +415,31 @@ public sealed class CodedDatagramSender
                 int totalReceived = BitOperations.PopCount(receivedMask) + Math.Min(parityReceived, initialParity);
                 ObserveLoss(Math.Max(0, totalSent - totalReceived), totalSent);
             }
-            if (missingCount == 0)
-            {
-                _unacked.Remove(block);
-                continue;
-            }
-            block.PendingMissingMask = missingMask;
-            if (_options.HarqEnabled)
+            if (_options.HarqEnabled && nowMs >= block.NextHarqAtMs)
             {
                 int needed = missingCount - parityReceived;
                 if (needed > 0)
                 {
-                    int limitByMax = _rMax - paritySent;
+                    int limitByMax = block.ParityBudget - paritySent;
                     int limitByTotal = CauchyReedSolomon.MaxTotalSymbols - k - paritySent;
                     int newParity = Math.Min(needed, Math.Min(16, Math.Min(limitByMax, limitByTotal)));
-                    for (int n = 0; n < newParity; n++)
+                    if (newParity > 0)
                     {
-                        int paritySeq = block.ParitySentHighWater;
-                        block.ParitySentHighWater++;
-                        EmitRepair(block, paritySeq);
+                        for (int n = 0; n < newParity; n++)
+                        {
+                            int paritySeq = block.ParitySentHighWater;
+                            block.ParitySentHighWater++;
+                            EmitRepair(block, paritySeq);
+                        }
+                        block.HarqRounds++;
+                        HarqRounds++;
+                        HarqRepairSymbolsSent += newParity;
+                        long nextFeedbackMs = nowMs + _feedbackRoundTripMs;
+                        block.NextHarqAtMs = nextFeedbackMs;
+                        // Do not send DATA copies while this dedicated parity round is still
+                        // in flight; if it is lost or insufficient the direct timer still fires.
+                        if (block.NextDirectRetransmitAtMs < nextFeedbackMs)
+                            block.NextDirectRetransmitAtMs = nextFeedbackMs;
                     }
                 }
             }
@@ -404,7 +457,9 @@ public sealed class CodedDatagramSender
         block.Closed = true;
         if (ReferenceEquals(_openBlock, block)) _openBlock = null;
         block.CloseTimeMs = nowMs;
-        block.NextDirectRetransmitAtMs = nowMs + _directRetransmitAfterMs;
+        block.SettledAtMs = nowMs + _feedbackRoundTripMs;
+        block.NextDirectRetransmitAtMs = Math.Max(nowMs + _directRetransmitAfterMs, block.SettledAtMs);
+        block.ParityBudget = GetParityBudget(block.KActual);
         block.PendingMissingMask = block.KActual == 64 ? ulong.MaxValue : (1UL << block.KActual) - 1;
         _haveClosedBlock = true;
         _lastBlockId = block.BlockId;
@@ -414,6 +469,7 @@ public sealed class CodedDatagramSender
         int repairCount = FecRedundancy.ChooseRepairCount(block.KActual, _lossEstimator.Estimate, _options.TargetResidual, _rMax, _options.MaxOverheadRatio);
         LastPlannedParity = repairCount;
         block.InitialParity = repairCount;
+        InitialRepairSymbolsSent += repairCount;
         _sendControl(new FecBlockFrame(block.BlockId, (byte)block.KActual, (byte)repairCount));
         for (int paritySeq = 0; paritySeq < repairCount; paritySeq++)
         {
@@ -466,6 +522,19 @@ public sealed class CodedDatagramSender
         FecDatagramCodec.Encode(header, parity, _datagramScratch);
         _sendDatagram(_datagramScratch.AsSpan(0, header.TotalLength));
         RepairSymbolsSent++;
+        if (block.ParitySentHighWater > MaxParitySentPerBlock) MaxParitySentPerBlock = block.ParitySentHighWater;
+    }
+
+    private int GetParityBudget(int k)
+    {
+        int ratioLimit = (int)Math.Floor(_options.MaxOverheadRatio * k + 1e-9);
+        int budget = Math.Min(_rMax, Math.Min(ratioLimit, CauchyReedSolomon.MaxTotalSymbols - k));
+        // k<4 blocks cap initial parity at one row and rely on HARQ. Their initial ratio
+        // budget would otherwise leave no room for feedback repair (k=1 => floor(1.25)=1).
+        // Grant a small bounded reserve (up to 8 total parity rows) when parity is enabled.
+        if (k < 4 && budget > 0)
+            budget = Math.Min(_rMax, Math.Max(budget, Math.Min(8, CauchyReedSolomon.MaxTotalSymbols - k)));
+        return Math.Max(0, budget);
     }
 
     private void ThrowIfStopped()

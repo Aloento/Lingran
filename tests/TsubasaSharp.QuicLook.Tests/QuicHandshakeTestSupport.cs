@@ -40,6 +40,7 @@ public enum SyntheticHttp3Mode
     OversizedResponseHeaders,
     ServerBidiStream,
     ServerPushStream,
+    WrappedStaticResponseHeaders,
 }
 
 internal sealed record SyntheticServerOutcome(
@@ -82,7 +83,10 @@ internal sealed class SyntheticQuicServer : IDisposable
         _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         _socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         Port = ((IPEndPoint)_socket.LocalEndPoint!).Port;
-        _socket.ReceiveTimeout = options.ExpectClientReject ? 600 : 5000;
+        // Negative-handshake tests stop the server as soon as it has sent its server flight,
+        // so the synthetic server must not impose a short receive timeout that can fire first
+        // when a busy CI runner delays the client.
+        _socket.ReceiveTimeout = options.ExpectClientReject ? 0 : 5000;
         _completion = Task.Run(Run);
     }
 
@@ -354,6 +358,19 @@ internal sealed class SyntheticQuicServer : IDisposable
                 QuicLongHeaderPacketType.Initial, [], _serverCid, [], 0, 1, serverHelloPlaintext, serverInitialKeys, initialSuite);
             _socket.SendTo(serverInitialPacket, remote);
 
+            byte[] handshakeFlight = Concat(encryptedExtensions, certificate, certificateVerify, serverFinished);
+            byte[] handshakeFrame = QuicFrameParser.BuildCryptoFrame(0, handshakeFlight);
+            byte[] serverHandshakePacket = QuicPacketProtection.ProtectLongHeader(
+                QuicLongHeaderPacketType.Handshake, [], _serverCid, [], 0, 1, handshakeFrame, serverHandshakeKeys, chosenSuite);
+            if (_options.ExpectClientReject)
+            {
+                // Send both flights immediately; do not wait for a client ACK or Finished.
+                // The client is expected to reject the handshake, so there is nothing to wait for,
+                // and the outcome must not depend on its ACK arriving before a short server timeout.
+                _socket.SendTo(serverHandshakePacket, remote);
+                return new SyntheticServerOutcome(clientHello.Length, false, false, false, suiteId, _options.KeyShareGroup);
+            }
+
             // Wait for the client's padded Initial ACK, then send the Handshake flight.
             while (!initialAckReceived)
             {
@@ -373,10 +390,6 @@ internal sealed class SyntheticQuicServer : IDisposable
             if (_options.SendForgedInitialBeforeFinished)
                 SendServerInitialPacket(BuildForbiddenFramesPlaintext(1200));
 
-            byte[] handshakeFlight = Concat(encryptedExtensions, certificate, certificateVerify, serverFinished);
-            byte[] handshakeFrame = QuicFrameParser.BuildCryptoFrame(0, handshakeFlight);
-            byte[] serverHandshakePacket = QuicPacketProtection.ProtectLongHeader(
-                QuicLongHeaderPacketType.Handshake, [], _serverCid, [], 0, 1, handshakeFrame, serverHandshakeKeys, chosenSuite);
             _socket.SendTo(serverHandshakePacket, remote);
 
             if (_options.SendForgedHandshakeBeforeFinished)
@@ -509,6 +522,15 @@ internal sealed class SyntheticQuicServer : IDisposable
                                 // Server unidirectional stream type 0x01 without any MAX_PUSH_ID from the client.
                                 SendServerStreamData(15, 0, false, new byte[] { 0x01 });
                                 break;
+                            case SyntheticHttp3Mode.WrappedStaticResponseHeaders:
+                            {
+                                // Static indexed field lines for :status 200 and every RFC 9204 Appendix A
+                                // entry whose value spans multiple lines in the specification table.
+                                byte[] fieldSection = BuildStaticIndexedFieldSection(25, 30, 41, 44, 45, 47, 52, 54, 57, 58, 85);
+                                byte[] headers = Http3Protocol.BuildFrame(Http3Protocol.HeadersFrameType, fieldSection);
+                                SendServerStreamData(0, 0, true, headers);
+                                break;
+                            }
                         }
                     }
                     if (injected && Environment.TickCount64 - lastActivity > 250) return;
@@ -522,6 +544,28 @@ internal sealed class SyntheticQuicServer : IDisposable
         catch (Exception exception) when (exception is SocketException or ObjectDisposedException or QuicProtocolException)
         {
         }
+    }
+
+    private static byte[] BuildStaticIndexedFieldSection(params int[] indexes)
+    {
+        var output = new List<byte> { 0x00, 0x00 };
+        foreach (int index in indexes)
+        {
+            if (index < 63)
+            {
+                output.Add((byte)(0xC0 | index));
+                continue;
+            }
+            output.Add(0xFF);
+            int remainder = index - 63;
+            while (remainder >= 128)
+            {
+                output.Add((byte)((remainder & 0x7f) | 0x80));
+                remainder >>= 7;
+            }
+            output.Add((byte)remainder);
+        }
+        return output.ToArray();
     }
 
     private static (X509Certificate2 Ca, X509Certificate2 Leaf, ECDsa LeafKey) CreateCertificateChain(bool expired)

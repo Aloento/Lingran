@@ -3,7 +3,7 @@
 [English](../en/index.md) | **简体中文** · [README](../../README.zh-CN.md)
 
 > [!NOTE]
-> 本手册描述当前源码树。目前还没有带标签的 v1.0.0 发布、安装器或系统服务，项目也尚未达到生产级验证。QUIC-STREAM/1 家族（LegacyV0 与显式启用的 QUIC-FEC/1 TCP 配置）仍是 CLI 与 ServerHost 的默认载体家族；QUIC-L3/1 是显式启用的原始 IP 宿主路径，服务端已有 Linux/macOS 14+ 内核网关（macOS 为显式局部 IPv4-only 切片，评审修复已合并，不接受为 M2-M），客户端路由后端目前只有 Linux（Windows/macOS 客户端路由后端尚未接入）。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证。iOS 客户端基础也以未签名模拟器构建已验证的脚手架形式存在（42 个托管测试）：其数据包隧道扩展尚未做运行时验证，未签名也未配置 provisioning，应用启动失败关闭。精确的交付边界见[状态与限制](status.md)。
+> 本手册描述当前源码树。目前还没有带标签的 v1.0.0 发布、安装器或系统服务，项目也尚未达到生产级验证。QUIC-STREAM/1 家族（LegacyV0 与显式启用的 QUIC-FEC/1 TCP 配置）仍是 CLI 与 ServerHost 的默认载体家族；QUIC-L3/1 是显式启用的原始 IP 宿主路径，服务端已有 Linux/macOS 14+ 内核网关（macOS 为显式局部 IPv4-only 切片，评审修复已合并，不接受为 M2-M），客户端路由后端支持 Linux、Windows 与 macOS（Windows/macOS 后端有真实 Wintun/utun 地址/路由门禁，但不声明 `L3TunHost` + QUIC 的真实隧道流量运行；full-tunnel/IPv6 绕过路由仅有计划/伪系统覆盖；Windows 服务端网关尚未实现）。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证：它从应用私有 `files/l3` 加载共享客户端 v1 配置，将真实 L3 QUIC 适配器接入带感知捕获的 `VpnService` TUN 路径并支持有界运行时故障重连，配置缺失/无效或原生预检失败时失败关闭。iOS 客户端基础也以未签名模拟器构建已验证的脚手架形式存在（42 个托管测试）：其数据包隧道扩展尚未做运行时验证，未签名也未配置 provisioning，应用启动失败关闭。精确的交付边界见[状态与限制](status.md)。
 
 ## Tsubasa-Sharp 是什么
 
@@ -36,7 +36,7 @@ Tsubasa-Sharp 是一个轻量代理：它把 TCP 连接（以及可选的 UDP �
 | **QUIC-FEC/1 TCP** | 丢包路径上需要编码恢复的 TCP 出口 | 双方设置 `quicStream.fec.enabled: true` 并匹配 FEC 限制；客户端还要设置 `quicStream.enableDatagrams: true`（启用 FEC 的服务端会自行开启 DATAGRAM）；见 [QUIC-FEC/1](quic-fec.md) |
 | **HTTP/3 cover**（`http3Exit`） | 位于支持 HTTP/3 的公共 cover 端点之后的 TCP 出口 | 双方设置 `quicStream.profile: http3Exit`；服务端 QUIC 端口与某个 cover 监听器一致 |
 | **Windows TUN** | Windows 上的前台数值 IPv4 TCP 捕获 | `tun` 配置，加上显式 `run --tun-adapter ... --tun-state-dir ...` 参数与 Wintun |
-| **QUIC-L3/1 宿主** | 显式启用的原始 IP TUN 隧道，内核转发/NAT/ICMP | 双方加入 `l3`；客户端 `run --l3 --l3-state-dir <dir>`；服务端网关为 Linux/macOS 14+，客户端路由后端目前仅 Linux |
+| **QUIC-L3/1 宿主** | 显式启用的原始 IP TUN 隧道，内核转发/NAT/ICMP | 双方加入 `l3`；客户端 `run --l3 --l3-state-dir <dir>`；服务端网关为 Linux/macOS 14+（macOS 为局部 IPv4-only），客户端路由后端支持 Linux/Windows/macOS（仅有真实 Wintun/utun 地址/路由门禁，不是 `L3TunHost` + QUIC 的真实隧道流量运行；Windows 服务端网关未实现） |
 
 ## 项目地图
 
