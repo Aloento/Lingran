@@ -327,7 +327,9 @@ public sealed class MacOsGatewayDualStackIntegrationTests
             Assert.True(wireUdp is not null, "NAT66 UDP datagram was not emitted on the controlled egress; pfctl -ss:\n" + await PfStatesAsync());
             Assert.True(DualStackPackets.TryParseIpv6(wireUdp!, out DualStackPackets.Ipv6Info wireUdpInfo));
             DualStackPackets.UdpInfo wireUdpHeader = DualStackPackets.ParseUdp(wireUdpInfo.Payload);
-            Assert.Equal(40500, wireUdpHeader.SourcePort); // PF NAT66 port preservation in this flow
+            // PF NAT66 may remap the UDP source port; the reply and stateful translation use the wire port.
+            Assert.NotEqual((ushort)0, wireUdpHeader.SourcePort);
+            Assert.Equal((ushort)33434, wireUdpHeader.DestinationPort);
             Assert.False(wireUdpInfo.Source.Equals(Lease2V6));
             Assert.Equal(v6ProbePayload, wireUdpHeader.Payload);
             await h.Egress.WritePacketAsync(DualStackPackets.Ipv6Udp(TargetV6, wireUdpInfo.Source, 33434, wireUdpHeader.SourcePort, Encoding.ASCII.GetBytes("tsl3-v6-reply"), 64));
@@ -366,13 +368,14 @@ public sealed class MacOsGatewayDualStackIntegrationTests
             {
                 if (!DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info info) || info.Protocol != 6 || !info.Destination.Equals(TargetV4) || info.Payload.Length < 20) return false;
                 DualStackPackets.TcpInfo tcp = DualStackPackets.ParseTcp(info.Payload);
-                return tcp.SourcePort == 40700 && tcp.DestinationPort == 443 && (tcp.Flags & 0x02) != 0;
+                return tcp.DestinationPort == 443 && (tcp.Flags & 0x02) != 0;
             }, TimeSpan.FromSeconds(4));
             Assert.True(wireV4Syn is not null, "NAT44 TCP SYN was not emitted on the controlled egress; pfctl -ss:\n" + await PfStatesAsync());
             Assert.True(DualStackPackets.TryParseIpv4(wireV4Syn!, out DualStackPackets.Ipv4Info wireV4SynInfo));
             Assert.Equal(EgressV4, wireV4SynInfo.Source);
-            Assert.Equal((ushort?)1240, DualStackPackets.ParseTcp(wireV4SynInfo.Payload).Mss);
-            await h.Egress.WritePacketAsync(DualStackPackets.Ipv4Tcp(TargetV4, wireV4SynInfo.Source, 443, 40700, 0x66778899, v4ClientSeq + 1, 0x12, 64240, 64, mss: 1440));
+            DualStackPackets.TcpInfo wireV4Transport = DualStackPackets.ParseTcp(wireV4SynInfo.Payload);
+            Assert.Equal((ushort?)1240, wireV4Transport.Mss);
+            await h.Egress.WritePacketAsync(DualStackPackets.Ipv4Tcp(TargetV4, wireV4SynInfo.Source, 443, wireV4Transport.SourcePort, 0x66778899, v4ClientSeq + 1, 0x12, 64240, 64, mss: 1440));
             byte[]? tunV4SynAck = await ReadMatchingTunAsync(h.Backend.TunDevice, packet =>
             {
                 if (!DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info info) || info.Protocol != 6 || !info.Source.Equals(TargetV4) || !info.Destination.Equals(Lease2V4) || info.Payload.Length < 20) return false;
@@ -490,7 +493,8 @@ public sealed class MacOsGatewayDualStackIntegrationTests
                 byte[]? leaked = await ReadMatchingMacTunAsync(h.Egress, packet =>
                 {
                     if (!DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info info) || info.Protocol != 17 || !info.Destination.Equals(TargetV4)) return false;
-                    return BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(0)) == 40901;
+                    if (info.Payload.Length < 8 || BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(2)) != 33434) return false;
+                    return info.Payload.Length - 8 == largeV4Payload.Length && info.Payload.AsSpan(8).SequenceEqual(largeV4Payload);
                 }, TimeSpan.FromMilliseconds(500));
                 string diag = await GatewayDiagnosticsAsync(h.Backend.TunDevice.Name);
                 Console.WriteLine("DIAG FragNeeded absent; egress oversized datagram=" + (leaked is null ? "none" : leaked.Length.ToString()) + "\n" + diag);
@@ -516,7 +520,8 @@ public sealed class MacOsGatewayDualStackIntegrationTests
                 byte[]? leaked = await ReadMatchingMacTunAsync(h.Egress, packet =>
                 {
                     if (!DualStackPackets.TryParseIpv6(packet, out DualStackPackets.Ipv6Info info) || info.NextHeader != 17 || !info.Destination.Equals(TargetV6)) return false;
-                    return BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(0)) == 40902;
+                    if (info.Payload.Length < 8 || BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(2)) != 33434) return false;
+                    return info.Payload.Length - 8 == largeV6Payload.Length && info.Payload.AsSpan(8).SequenceEqual(largeV6Payload);
                 }, TimeSpan.FromMilliseconds(500));
                 string diag = await GatewayDiagnosticsAsync(h.Backend.TunDevice.Name);
                 Console.WriteLine("DIAG PTB absent; egress oversized datagram=" + (leaked is null ? "none" : leaked.Length.ToString()) + "\n" + diag);
@@ -530,7 +535,8 @@ public sealed class MacOsGatewayDualStackIntegrationTests
             byte[]? wireTtl4 = await ReadMatchingMacTunAsync(h.Egress, packet =>
             {
                 if (!DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info info) || info.Protocol != 17 || !info.Destination.Equals(TargetV4) || !info.Source.Equals(EgressV4)) return false;
-                return info.Payload.Length >= 8 && BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(0)) == 40903 && BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(2)) == 33434;
+                return info.Payload.Length >= 16 && BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(2)) == 33434
+                    && Encoding.ASCII.GetString(info.Payload, 8, 8) == "ttl2-v4";
             }, TimeSpan.FromSeconds(4));
             if (wireTtl4 is null)
             {
@@ -557,7 +563,8 @@ public sealed class MacOsGatewayDualStackIntegrationTests
             //    upstream router returns ICMPv6 Time Exceeded, which PF translates back to the lease.
             await h.Backend.TunDevice.WritePacketAsync(DualStackPackets.Ipv6Udp(Lease2V6, TargetV6, 40904, 33434, Encoding.ASCII.GetBytes("hop2-v6"), 2));
             byte[]? wireTtl6 = await ReadMatchingMacTunAsync(h.Egress, packet =>
-                PacketMatchesEgressIpv6(packet, TargetV6, 17, p => p.Length >= 8 && BinaryPrimitives.ReadUInt16BigEndian(p.AsSpan(0)) == 40904 && BinaryPrimitives.ReadUInt16BigEndian(p.AsSpan(2)) == 33434), TimeSpan.FromSeconds(4));
+                PacketMatchesEgressIpv6(packet, TargetV6, 17, p => p.Length >= 16 && BinaryPrimitives.ReadUInt16BigEndian(p.AsSpan(2)) == 33434
+                    && Encoding.ASCII.GetString(p, 8, 8) == "hop2-v6"), TimeSpan.FromSeconds(4));
             if (wireTtl6 is null)
             {
                 failures.Add("IPv6 hop-limit-2 probe was not forwarded to the controlled upstream egress with translated source.\n" + await GatewayDiagnosticsAsync(h.Backend.TunDevice.Name));
@@ -610,6 +617,10 @@ public sealed class MacOsGatewayDualStackIntegrationTests
         sb.AppendLine("pfctl -ss:").AppendLine(await PfStatesAsync());
         L3CommandResult labels = await RunAsync("/sbin/pfctl", "-sl");
         sb.AppendLine("pfctl -sl:").AppendLine((labels.StandardOutput + labels.StandardError).Trim());
+        L3CommandResult filterRules = await RunAsync("/sbin/pfctl", "-a", Anchor, "-sr", "-vv");
+        sb.AppendLine("pfctl -a tsl3gate -sr -vv:").AppendLine((filterRules.StandardOutput + filterRules.StandardError).Trim());
+        L3CommandResult natRules = await RunAsync("/sbin/pfctl", "-a", Anchor + "_nat", "-sn", "-vv");
+        sb.AppendLine("pfctl -a tsl3gate_nat -sn -vv:").AppendLine((natRules.StandardOutput + natRules.StandardError).Trim());
         L3CommandResult states = await RunAsync("/sbin/pfctl", "-si");
         sb.AppendLine("pfctl -si:").AppendLine((states.StandardOutput + states.StandardError).Trim());
         foreach (string family in new[] { "ip", "icmp", "ip6", "icmp6" })

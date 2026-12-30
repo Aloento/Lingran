@@ -67,6 +67,13 @@ public sealed class MacOsGatewayUnitTests
         Assert.Contains("block drop in quick on utun7 from any to any", filter);
         Assert.Contains("block drop in quick on en0 inet from any to 100.64.10.0/24", filter);
         Assert.Contains("block drop out quick inet from 100.64.10.0/24 to any", filter);
+        // Kernel-generated ICMP errors are reflected from the TUN gateway (an address inside the pool prefix) and
+        // leave through the TUN outbound hook without matching an egress if-bound state. They need a narrow stateless
+        // pass ahead of the pool outbound block; arbitrary pool-sourced or non-error traffic is still blocked.
+        int v4PassOutErrors = filter.IndexOf("pass out quick on utun7 inet proto icmp from 100.64.10.1/32 to 100.64.10.0/24 icmp-type 3 no state", StringComparison.Ordinal);
+        int v4PassOutTime = filter.IndexOf("pass out quick on utun7 inet proto icmp from 100.64.10.1/32 to 100.64.10.0/24 icmp-type 11 no state", StringComparison.Ordinal);
+        int v4PoolBlock = filter.IndexOf("block drop out quick inet from 100.64.10.0/24 to any", StringComparison.Ordinal);
+        Assert.True(v4PassOutErrors >= 0 && v4PassOutTime >= 0 && v4PassOutErrors < v4PoolBlock && v4PassOutTime < v4PoolBlock);
         // Every stateful egress rule is explicitly if-bound: a default floating state could match on another
         // interface after a route/egress change and bypass the non-egress block.
         string[] stateful = filter.Split('\n').Where(l => l.Contains("keep state", StringComparison.Ordinal)).ToArray();
@@ -139,6 +146,10 @@ public sealed class MacOsGatewayUnitTests
         Assert.Contains("pass out quick on en0 inet6 proto icmp6 from fd00:10::/64 to ::/0 keep state (if-bound)", plan.FilterRules);
         Assert.Contains("pass out quick on en0 inet6 proto tcp from fd00:10::/64 to ::/0 flags S/SA keep state (if-bound)", plan.FilterRules);
         Assert.Contains("block drop out quick inet6 from fd00:10::/64 to any", plan.FilterRules);
+        int v6PassOutPmtu = plan.FilterRules.IndexOf("pass out quick on utun7 inet6 proto icmp6 from fd00:10::1/128 to fd00:10::/64 icmp6-type 2 no state", StringComparison.Ordinal);
+        int v6PassOutTime = plan.FilterRules.IndexOf("pass out quick on utun7 inet6 proto icmp6 from fd00:10::1/128 to fd00:10::/64 icmp6-type 3 no state", StringComparison.Ordinal);
+        int v6PoolBlock = plan.FilterRules.IndexOf("block drop out quick inet6 from fd00:10::/64 to any", StringComparison.Ordinal);
+        Assert.True(v6PassOutPmtu >= 0 && v6PassOutTime >= 0 && v6PassOutPmtu < v6PoolBlock && v6PassOutTime < v6PoolBlock);
         Assert.Contains("nat on en0 inet from 100.64.10.0/24 to any -> (en0)", plan.NatRules);
         Assert.Contains("nat on en0 inet6 from fd00:10::/64 to any -> (en0)", plan.NatRules);
         Assert.Contains("scrub in on utun7 inet6 proto tcp from any to any max-mss 1440", plan.ScrubRules);

@@ -118,6 +118,29 @@ internal static class L3MacOsPfPlanBuilder
         foreach (L3IpPrefix prefix in MandatoryDropPrefixes(options, ipv6: true))
             Add($"block drop in quick on {tun} inet6 from any to {prefix}");
 
+        // The kernel generates some ICMP errors for forwarded tunnel packets itself (IPv4 Fragmentation Needed,
+        // IPv6 Packet Too Big, TTL/hop-limit exceeded). Those errors are reflected locally off the tunnel interface,
+        // so their outer source is the TUN gateway address (which lies inside the lease pool prefix) and they exit
+        // through the tunnel outbound hook. They do not match an if-bound state created on the egress interface, so
+        // without an explicit stateless pass they hit the pool outbound block below and are silently discarded. Only
+        // error types sourced by our own TUN gateway toward the lease pool are admitted; lease-sourced traffic still
+        // has no outbound path other than the allowlisted egress rules, and inbound tunnel traffic is still filtered by
+        // the mandatory drops above. The kernel already quotes the pre-NAT original tuple in these errors.
+        if (options.HasIpv4)
+        {
+            string gateway4 = options.LeaseOptions.Ipv4Gateway!.ToString();
+            string pool4 = options.LeaseOptions.Ipv4Pool!.ToString();
+            foreach (int icmpType in new[] { 3, 11, 12 })
+                Add($"pass out quick on {tun} inet proto icmp from {gateway4}/32 to {pool4} icmp-type {icmpType} no state");
+        }
+        if (options.HasIpv6)
+        {
+            string gateway6 = options.LeaseOptions.Ipv6Gateway!.ToString();
+            string pool6 = options.LeaseOptions.Ipv6Pool!.ToString();
+            foreach (int icmp6Type in new[] { 1, 2, 3, 4 })
+                Add($"pass out quick on {tun} inet6 proto icmp6 from {gateway6}/128 to {pool6} icmp6-type {icmp6Type} no state");
+        }
+
         foreach (L3PolicyRule rule in options.Policy.Rules)
         {
             bool v4Rule = rule.Destination.Network.AddressFamily == AddressFamily.InterNetwork;
