@@ -350,6 +350,7 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
     private readonly TaskCompletionSource<Http3Settings> _settingsTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task? _serverStreamTask;
     private Task? _serverBidiTask;
+    private readonly HashSet<Task> _serverStreamHandlerTasks = new();
     private LookQuicStream? _controlStream;
     private LookQuicStream? _qpackEncoderStream;
     private LookQuicStream? _qpackDecoderStream;
@@ -511,7 +512,16 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
                 LookQuicStream stream;
                 try { stream = await _connection.IncomingUnidirectionalStreams.ReadAsync(cancellationToken).ConfigureAwait(false); }
                 catch (ChannelClosedException) { break; }
-                _ = Task.Run(() => HandleServerUniStreamAsync(stream, cancellationToken), cancellationToken);
+                Task? handlerTask = null;
+                lock (_gate)
+                {
+                    handlerTask = Task.Run(async () =>
+                    {
+                        try { await HandleServerUniStreamAsync(stream, cancellationToken).ConfigureAwait(false); }
+                        finally { lock (_gate) _serverStreamHandlerTasks.Remove(handlerTask!); }
+                    });
+                    _serverStreamHandlerTasks.Add(handlerTask);
+                }
             }
         }
         catch (OperationCanceledException) { }
@@ -756,6 +766,12 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
         if (_serverBidiTask is not null)
         {
             try { await _serverBidiTask.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch (Exception) { }
+        }
+        Task[] handlerTasks;
+        lock (_gate) handlerTasks = _serverStreamHandlerTasks.ToArray();
+        if (handlerTasks.Length > 0)
+        {
+            try { await Task.WhenAll(handlerTasks).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch (Exception) { }
         }
         _settingsTcs.TrySetException(new ObjectDisposedException(nameof(LookHttp3Client)));
         _controlWriteLock.Dispose();

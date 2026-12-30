@@ -340,6 +340,25 @@ public sealed class M4HardeningTests
         Assert.False(connection.IsClosed);
     }
 
+    [Fact]
+    public async Task RetiredReceiveStates_AreBoundedAndClearedOnConnectionClose()
+    {
+        using var server = new SyntheticQuicServer(StreamOptions with { InitialMaxStreamsBidi = 4096 });
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using LookQuicConnection connection = await LookQuicConnection.ConnectAsync(
+            "127.0.0.1", server.Port, server.CreateClientOptions(), cancellationToken: cts.Token);
+        int cap = connection.RetiredReceiveStateLimitForTests;
+        for (int i = 0; i < cap + 16; i++)
+        {
+            LookQuicStream stream = await connection.OpenBidirectionalStreamAsync(cts.Token);
+            await stream.DisposeAsync();
+        }
+        Assert.Equal(cap, connection.RetiredReceiveStateCountForTests);
+        Assert.Equal(0, connection.ActiveStreamCountForTests);
+        await connection.CloseAsync();
+        Assert.Equal(0, connection.RetiredReceiveStateCountForTests);
+    }
+
     private static byte[] BuildDatagramFrame(byte[] payload)
     {
         byte[] length = QuicVarInt.Encode((ulong)payload.Length);

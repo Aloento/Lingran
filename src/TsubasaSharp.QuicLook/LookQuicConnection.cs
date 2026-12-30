@@ -132,7 +132,9 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     private readonly HashSet<ulong> _retiredRemoteStreams = new();
     private readonly Queue<ulong> _retiredRemoteStreamOrder = new();
     private readonly Dictionary<ulong, RetiredReceiveState> _retiredReceiveStates = new();
+    private readonly LinkedList<ulong> _retiredReceiveStateOrder = new();
     private const int MaximumRetiredRemoteStreams = 256;
+    internal const int MaximumRetiredReceiveStates = 1024;
 
     // Compact receive-side flow-control state kept after a stream object is reclaimed, until the peer supplies a final size.
     private sealed class RetiredReceiveState
@@ -144,6 +146,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         }
         internal ulong HighestReceived { get; set; }
         internal ulong StreamFlowLimit { get; }
+        internal LinkedListNode<ulong>? OrderNode { get; set; }
     }
     private readonly Channel<LookQuicStream> _incomingUni = Channel.CreateUnbounded<LookQuicStream>();
     private readonly Channel<LookQuicStream> _incomingBidi = Channel.CreateUnbounded<LookQuicStream>();
@@ -227,6 +230,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     internal ulong LocalConnectionConsumedBytesForTests { get { lock (_gate) return _localConnectionConsumed; } }
     internal ulong LocalConnectionHighestReceivedForTests { get { lock (_gate) return _localConnectionHighestReceived; } }
     internal int RetiredReceiveStateCountForTests { get { lock (_gate) return _retiredReceiveStates.Count; } }
+    internal int RetiredReceiveStateLimitForTests => MaximumRetiredReceiveStates;
     internal ulong LocalConnectionFlowLimitForTests { get { lock (_gate) return _localConnectionFlowLimit; } }
     internal bool InitialKeysDiscardedForTests { get { lock (_gate) return _initialKeysDiscarded && _initialClientKeys is null && _initialServerKeys is null; } }
     internal bool HandshakeKeysDiscardedForTests { get { lock (_gate) return _handshakeKeysDiscarded && _clientHandshakeKeys is null && _serverHandshakeKeys is null; } }
@@ -851,7 +855,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         if (!_streams.TryGetValue(stream.Id, out LookQuicStream? current) || !ReferenceEquals(current, stream)) return;
         _streams.Remove(stream.Id);
         if (!_closed && stream.CanReceive && !stream.HasFinalSizeForFlowControl)
-            _retiredReceiveStates[stream.Id] = new RetiredReceiveState(stream.HighestReceivedForFlowControl, stream.StreamFlowLimitForFlowControl);
+            AddRetiredReceiveStateLocked(stream);
         if ((stream.Id & 1UL) != 0 && _retiredRemoteStreams.Add(stream.Id))
         {
             _retiredRemoteStreamOrder.Enqueue(stream.Id);
@@ -859,6 +863,36 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                 _retiredRemoteStreams.Remove(_retiredRemoteStreamOrder.Dequeue());
         }
         SignalLocked();
+    }
+
+    private void AddRetiredReceiveStateLocked(LookQuicStream stream)
+    {
+        var state = new RetiredReceiveState(stream.HighestReceivedForFlowControl, stream.StreamFlowLimitForFlowControl);
+        state.OrderNode = _retiredReceiveStateOrder.AddLast(stream.Id);
+        _retiredReceiveStates[stream.Id] = state;
+        while (_retiredReceiveStates.Count > MaximumRetiredReceiveStates)
+        {
+            LinkedListNode<ulong> oldest = _retiredReceiveStateOrder.First!;
+            _retiredReceiveStateOrder.RemoveFirst();
+            if (_retiredReceiveStates.Remove(oldest.Value, out RetiredReceiveState? evicted)) evicted.OrderNode = null;
+        }
+    }
+
+    private void RemoveRetiredReceiveStateLocked(ulong streamId)
+    {
+        if (_retiredReceiveStates.Remove(streamId, out RetiredReceiveState? state) && state.OrderNode is not null)
+        {
+            _retiredReceiveStateOrder.Remove(state.OrderNode);
+            state.OrderNode = null;
+        }
+    }
+
+    private void ClearRetiredStateLocked()
+    {
+        _retiredReceiveStates.Clear();
+        _retiredReceiveStateOrder.Clear();
+        _retiredRemoteStreams.Clear();
+        _retiredRemoteStreamOrder.Clear();
     }
 
     private void HandleRetiredStreamFrameLocked(QuicStreamFrame frame)
@@ -878,7 +912,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         {
             if (end < state.HighestReceived)
                 throw new QuicProtocolException("STREAM FIN final size is smaller than received data on retired stream " + frame.StreamId + ".");
-            _retiredReceiveStates.Remove(frame.StreamId);
+            RemoveRetiredReceiveStateLocked(frame.StreamId);
         }
     }
 
@@ -896,7 +930,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
             state.HighestReceived = finalSize;
             NotifyStreamDiscardedLocked(delta);
         }
-        _retiredReceiveStates.Remove(streamId);
+        RemoveRetiredReceiveStateLocked(streamId);
     }
 
     private LookQuicStream GetOrCreateStreamLocked(ulong streamId)
@@ -1466,6 +1500,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     {
         if (_closed) return;
         _closed = true;
+        ClearRetiredStateLocked();
         LookQuicConnectionException failure = exception as LookQuicConnectionException
             ?? new LookQuicConnectionException(exception.Message, TraceSnapshotLocked(), exception);
         _failure = failure;
@@ -1532,6 +1567,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                 timerTask = _timerTask;
                 try { _loopCts.Cancel(); } catch (Exception) { }
             }
+            ClearRetiredStateLocked();
         }
         try { socket.Close(); } catch (Exception) { }
         Task[] tasks = [.. new[] { receiveTask, timerTask }.Where(static t => t is not null).Cast<Task>()];
