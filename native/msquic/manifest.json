@@ -270,6 +270,118 @@
         "opensslCommit": "453eaaa9e6bb1304730abacfbb73d51868cb6ab9"
       }
     },
+    "ios-arm64": {
+      "kind": "source-build",
+      "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
+      "size": 12244456,
+      "sha256": "804963e6d9866b2f26d7a61b461392eea72557a3e5dc2d782dc72b6c243b4fc9",
+      "members": {
+        "libmsquic.a": {
+          "size": 12244456,
+          "sha256": "804963e6d9866b2f26d7a61b461392eea72557a3e5dc2d782dc72b6c243b4fc9"
+        }
+      },
+      "stage": [
+        {
+          "name": "libmsquic.a",
+          "member": "libmsquic.a"
+        }
+      ],
+      "license": "MIT AND Apache-2.0",
+      "licenseFiles": [
+        "LICENSE.txt",
+        "THIRD-PARTY-NOTICES.txt"
+      ],
+      "build": {
+        "platform": "ios",
+        "recipe": "native/msquic/PROVENANCE.md#ios-source-build-arm64-device-and-simulator",
+        "script": "scripts/ci/build-msquic-ios.sh",
+        "sdk": "iphoneos",
+        "deploymentTarget": "15.0",
+        "architecture": "arm64",
+        "msquicPlatform": "OS64",
+        "opensslTarget": "ios64-xcrun",
+        "linkage": "static",
+        "xcodeTested": "27.3",
+        "cmakeTested": "4.5.1",
+        "opensslPrefix": "/tsubasasharp/ios-ios-arm64",
+        "msquicFilePrefixMap": "/src/msquic-2.6.5",
+        "msquicTarball": {
+          "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
+          "size": 8318784,
+          "sha256": "9ebc4eeca8556cf2a4ea45584abaf6db4b776bb57572ed975cb7065e2f3635e3"
+        },
+        "opensslTarball": {
+          "url": "https://github.com/openssl/openssl/archive/453eaaa9e6bb1304730abacfbb73d51868cb6ab9.tar.gz",
+          "size": 53371152,
+          "sha256": "f385ca52efde69c4f0d0e2f8af988c28b302eac8126b3dde861a5a10a7be36f0"
+        }
+      },
+      "upstream": {
+        "id": "microsoft/msquic",
+        "tag": "v2.6.5",
+        "commit": "a184457bfdc955bf06591583e8b95e0c84267bcb",
+        "tlsProvider": "openssl",
+        "opensslVersion": "3.5.8-dev",
+        "opensslCommit": "453eaaa9e6bb1304730abacfbb73d51868cb6ab9"
+      }
+    },
+    "iossimulator-arm64": {
+      "kind": "source-build",
+      "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
+      "size": 12362656,
+      "sha256": "3fb30f16c9a5080cddb4da2c838c8a9d10ee65c799a5cc8643c25d5de99a30ce",
+      "members": {
+        "libmsquic.a": {
+          "size": 12362656,
+          "sha256": "3fb30f16c9a5080cddb4da2c838c8a9d10ee65c799a5cc8643c25d5de99a30ce"
+        }
+      },
+      "stage": [
+        {
+          "name": "libmsquic.a",
+          "member": "libmsquic.a"
+        }
+      ],
+      "license": "MIT AND Apache-2.0",
+      "licenseFiles": [
+        "LICENSE.txt",
+        "THIRD-PARTY-NOTICES.txt"
+      ],
+      "build": {
+        "platform": "ios",
+        "recipe": "native/msquic/PROVENANCE.md#ios-source-build-arm64-device-and-simulator",
+        "script": "scripts/ci/build-msquic-ios.sh",
+        "sdk": "iphonesimulator",
+        "deploymentTarget": "15.0",
+        "architecture": "arm64",
+        "msquicPlatform": "SIMULATORARM64",
+        "opensslTarget": "iossimulator-arm64-xcrun",
+        "linkage": "static",
+        "xcodeTested": "27.3",
+        "cmakeTested": "4.5.1",
+        "opensslPrefix": "/tsubasasharp/ios-iossimulator-arm64",
+        "msquicFilePrefixMap": "/src/msquic-2.6.5",
+        "msquicTarball": {
+          "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
+          "size": 8318784,
+          "sha256": "9ebc4eeca8556cf2a4ea45584abaf6db4b776bb57572ed975cb7065e2f3635e3"
+        },
+        "opensslTarball": {
+          "url": "https://github.com/openssl/openssl/archive/453eaaa9e6bb1304730abacfbb73d51868cb6ab9.tar.gz",
+          "size": 53371152,
+          "sha256": "f385ca52efde69c4f0d0e2f8af988c28b302eac8126b3dde861a5a10a7be36f0"
+        }
+      },
+      "upstream": {
+        "id": "microsoft/msquic",
+        "tag": "v2.6.5",
+        "commit": "a184457bfdc955bf06591583e8b95e0c84267bcb",
+        "tlsProvider": "openssl",
+        "opensslVersion": "3.5.8-dev",
+        "opensslCommit": "453eaaa9e6bb1304730abacfbb73d51868cb6ab9"
+      }
+    },
     "osx-arm64": {
       "kind": "file",
       "url": "https://github.com/Aloento/Tsubasa-Sharp/releases/download/native-msquic-2.6.5-darwin.1/libmsquic-2.6.5-osx-arm64.dylib",

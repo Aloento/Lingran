@@ -23,7 +23,14 @@ public sealed class IosL3ConfigurationTests : IDisposable
     {
         string secrets = Path.Combine(_root, "secrets");
         Directory.CreateDirectory(secrets);
-        if (token is not null) File.WriteAllText(Path.Combine(secrets, "edge-a.token"), token);
+        if (token is not null)
+        {
+            string secretPath = Path.Combine(secrets, "edge-a.token");
+            File.WriteAllText(secretPath, token);
+            // The resolver requires owner-only permissions on Unix (the iOS device path).
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(secretPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
         string configPath = Path.Combine(_root, "l3-client.json");
         File.WriteAllText(configPath, config ?? DefaultConfig(capture));
         string trustPath = Path.Combine(_root, "trust-roots.pem");
@@ -151,6 +158,18 @@ public sealed class IosL3ConfigurationTests : IDisposable
         IosL3ConfigurationException error = await Assert.ThrowsAsync<IosL3ConfigurationException>(() => IosL3ConfigStore.LoadAsync(paths));
         Assert.Contains("credential", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(malformed, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Load_RejectsGroupOrOtherReadableSecretOnUnix()
+    {
+        IosL3ConfigPaths paths = Prepare(token: Token);
+        if (OperatingSystem.IsWindows()) return;
+        string secretPath = Path.Combine(paths.SecretFileRoot, "edge-a.token");
+        File.SetUnixFileMode(secretPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);
+        IosL3ConfigurationException error = await Assert.ThrowsAsync<IosL3ConfigurationException>(() => IosL3ConfigStore.LoadAsync(paths));
+        Assert.Contains("owner-only", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(Token, error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
