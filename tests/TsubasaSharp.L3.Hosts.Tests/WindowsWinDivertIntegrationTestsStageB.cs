@@ -411,8 +411,6 @@ public sealed class WindowsWinDivertIntegrationTestsStageB
         {
             wan = TunDeviceFactory.Create(new TunDeviceOptions { InterfaceName = wanName, WintunMode = WintunAdapterMode.Create, WintunTunnelType = "TsubasaSharp-L3-Wan-B", WintunDllPath = wintunDll });
             (wanIndex, string wanStatus) = await WaitForAdapterAsync(host, wanName);
-            await host.SetMtuAsync(wanIndex, false, 1280);
-            await host.SetMtuAsync(wanIndex, true, 1280);
             await host.DisableAutoconfigAsync(wanIndex, false);
             await host.DisableAutoconfigAsync(wanIndex, true);
             await host.AddAddressAsync(wanIndex, wanV4, 24);
@@ -424,10 +422,18 @@ public sealed class WindowsWinDivertIntegrationTestsStageB
             await host.AddRouteAsync(wanIndex, new L3IpPrefix(IPAddress.Parse("fd00:abcd::"), 64), IPAddress.IPv6Any, 1);
             await WaitForConnectedAsync(host, wanIndex, ipv6: false);
             await WaitForConnectedAsync(host, wanIndex, ipv6: true);
+            // Set the WAN MTU after the interface and its addresses are connected so the setting cannot be overwritten by
+            // IPv6 initialization, then read it back before the gateway starts.
+            await host.SetMtuAsync(wanIndex, false, 1280);
+            await host.SetMtuAsync(wanIndex, true, 1280);
             IReadOnlyList<L3WindowsIpInterfaceInfo> baselineRows = await host.GetIpInterfacesAsync();
             baselineV4 = baselineRows.Single(i => i.InterfaceIndex == wanIndex && !i.Ipv6).ForwardingEnabled;
             baselineV6 = baselineRows.Single(i => i.InterfaceIndex == wanIndex && i.Ipv6).ForwardingEnabled;
-            Emit($"STAGEB_WAN_READY adapter='{wanName}' index={wanIndex} status='{wanStatus}' v4={wanV4} v6={wanV6} mtu=1280 baselineForwardingV4={baselineV4} baselineForwardingV6={baselineV6}");
+            uint wanMtu4 = baselineRows.Single(i => i.InterfaceIndex == wanIndex && !i.Ipv6).NlMtu;
+            uint wanMtu6 = baselineRows.Single(i => i.InterfaceIndex == wanIndex && i.Ipv6).NlMtu;
+            Assert.Equal(1280u, wanMtu4);
+            Assert.Equal(1280u, wanMtu6);
+            Emit($"STAGEB_WAN_READY adapter='{wanName}' index={wanIndex} status='{wanStatus}' v4={wanV4} v6={wanV6} mtuV4={wanMtu4} mtuV6={wanMtu6} baselineForwardingV4={baselineV4} baselineForwardingV6={baselineV6}");
 
             L3PolicyTable policy = L3PolicyTable.Create(new[]
             {
