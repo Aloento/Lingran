@@ -553,9 +553,51 @@ jobs:
           print(f"APK entries: {len(names)}; managed runtime and pinned MsQuic libraries present; no unpinned libssl/libcrypto entries.")
           PY
 
+  ios-native-build:
+    name: iOS MsQuic/OpenSSL static archives (device arm64 + simulator arm64; unsigned, no runtime test)
+    needs: checks
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 27.3
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d /Applications/Xcode_27.3.app
+          sudo xcode-select -s /Applications/Xcode_27.3.app
+          xcode-select -p
+          xcodebuild -version
+          cmake --version
+          perl --version | head -n 2
+
+      - name: Cache pinned MsQuic/OpenSSL source tarballs
+        uses: actions/cache@v4
+        with:
+          path: tmp/native-supply-cache
+          key: ios-msquic-2.6.5-${{ hashFiles('scripts/ci/build-msquic-ios.sh') }}
+
+      - name: Build iOS static MsQuic/OpenSSL archives from pinned sources
+        shell: bash
+        run: bash scripts/ci/build-msquic-ios.sh
+
+      - name: Upload iOS static archives (CI-built, not committed)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-msquic-2.6.5
+          path: |
+            tmp/native-staged/ios/ios-arm64/libmsquic.a
+            tmp/native-staged/ios/iossimulator-arm64/libmsquic.a
+          if-no-files-found: error
+          retention-days: 14
+
   ios-build:
     name: iOS simulator build and managed tests (no device runtime or Apple signing)
-    needs: checks
+    needs: ios-native-build
     # .NET 11 iOS workload 27.3 requires Xcode 27.3; macos-latest currently ships Xcode 26.6.
     # GitHub's xcode-27 image provides Xcode 27.3 (observed on runs 52698304050 and the image README).
     runs-on: xcode-27
@@ -565,6 +607,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Download CI-built iOS static MsQuic archives
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-msquic-2.6.5
+          path: tmp/native-staged/ios
 
       - name: Setup .NET (global.json)
         uses: actions/setup-dotnet@v4
@@ -608,6 +656,7 @@ jobs:
           # device/archive builds with Network Extensions still require provisioning and certificates.
           dotnet build src/TsubasaSharp.Mobile.iOS/TsubasaSharp.Mobile.iOS.csproj -c Release --nologo \
             -p:RuntimeIdentifier=iossimulator-arm64 \
+            -p:MsQuicIosLibrary="$PWD/tmp/native-staged/ios/iossimulator-arm64/libmsquic.a" \
             -p:EnableCodeSigning=false
 
       - name: Verify simulator app bundle and embedded app extension
@@ -626,7 +675,16 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$appex/Info.plist" | grep -Fx "to.aloen.tsubasasharp.tunnel"
           /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$appex/Info.plist" | grep -Fx "com.apple.networkextension.packet-tunnel"
           /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPrincipalClass" "$appex/Info.plist" | grep -Fx "TsubasaTunnelProvider"
-          echo "Simulator bundle built; packet-tunnel extension embedded with packet-tunnel provider point and principal class. Not installed, launched, provisioned, or device-tested."
+          exe="$appex/TsubasaSharp.Mobile.iOS.Tunnel"
+          test -f "$exe"
+          echo "appex architecture: $(lipo -archs "$exe")"
+          lipo -archs "$exe" | grep -Fx "arm64"
+          if otool -L "$exe" | grep -q "libmsquic"; then echo "unexpected dynamic MsQuic dependency in appex" >&2; exit 1; fi
+          nm -gU "$exe" > tmp/appex-exported-symbols.txt
+          grep -q " _MsQuicOpenVersion$" tmp/appex-exported-symbols.txt
+          grep -q " _MsQuicClose$" tmp/appex-exported-symbols.txt
+          grep -q " _SSL_CTX_new$" tmp/appex-exported-symbols.txt
+          echo "Simulator bundle built; packet-tunnel extension embedded with packet-tunnel provider point and principal class; static MsQuic/OpenSSL symbols linked into the appex executable (no dynamic libmsquic dependency). Not installed, launched, provisioned, or device-tested."
 
   packaging-windows-x64:
     name: Windows x64 reference package

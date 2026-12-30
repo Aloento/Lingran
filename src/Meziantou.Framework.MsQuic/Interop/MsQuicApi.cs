@@ -70,6 +70,12 @@ internal sealed class MsQuicApi
             return null;
         }
 
+        // iOS apps and Network Extension binaries are statically linked (App Store restrictions on
+        // non-system dylibs). The static MsQuic archive is linked into the executable via a
+        // NativeReference and entered through the runtime's __Internal symbol resolution; there is
+        // no dlopen-able libmsquic.dylib in the app bundle to look up with NativeLibrary.TryLoad.
+        if (OperatingSystem.IsIOS()) return CreateFromIosStatic();
+
         if (!TryLoadLibrary(out var library))
         {
             s_notSupportedReason = OperatingSystem.IsWindows()
@@ -95,32 +101,59 @@ internal sealed class MsQuicApi
                 return null;
             }
 
-            var versionParts = stackalloc uint[4];
-            var length = (uint)(sizeof(uint) * 4);
-            var version = MsQuicStatus.IsFailure(table->GetParam(0, QuicParameters.GlobalLibraryVersion, &length, versionParts))
-                ? new Version(0, 0)
-                : new Version((int)versionParts[0], (int)versionParts[1], (int)versionParts[2]);
+            return CreateFromTable(table);
+        }
+    }
 
-            int tlsProvider;
-            length = sizeof(int);
-            var usesSchannel = !MsQuicStatus.IsFailure(table->GetParam(0, QuicParameters.GlobalTlsProvider, &length, &tlsProvider)) && tlsProvider == QuicFlags.TlsProviderSchannel;
+    [DllImport("__Internal", EntryPoint = "MsQuicOpenVersion", ExactSpelling = true)]
+    private static extern unsafe int MsQuicOpenVersionStatic(uint version, QuicApiTable** table);
 
-            var appName = "Meziantou.Framework.MsQuic\0"u8;
-            nint registration;
-            fixed (byte* appNamePointer = appName)
+    private static unsafe MsQuicApi? CreateFromIosStatic()
+    {
+        try
+        {
+            QuicApiTable* table;
+            int status = MsQuicOpenVersionStatic(ApiVersion, &table);
+            if (MsQuicStatus.IsFailure(status))
             {
-                var registrationConfig = new QuicRegistrationConfig { AppName = appNamePointer, ExecutionProfile = 0 }; // QUIC_EXECUTION_PROFILE_LOW_LATENCY
-                status = table->RegistrationOpen(&registrationConfig, &registration);
+                s_notSupportedReason = $"MsQuicOpenVersion({ApiVersion}) failed with status 0x{status:X8}.";
+                return null;
             }
+            return CreateFromTable(table);
+        }
+        catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            s_notSupportedReason = "The statically linked MsQuic archive is missing from this iOS executable; build the pinned iOS libmsquic.a and link it with NativeReference ForceLoad=true.";
+            return null;
+        }
+    }
 
+    private static unsafe MsQuicApi? CreateFromTable(QuicApiTable* table)
+    {
+        var versionParts = stackalloc uint[4];
+        var length = (uint)(sizeof(uint) * 4);
+        var version = MsQuicStatus.IsFailure(table->GetParam(0, QuicParameters.GlobalLibraryVersion, &length, versionParts))
+            ? new Version(0, 0)
+            : new Version((int)versionParts[0], (int)versionParts[1], (int)versionParts[2]);
+
+        int tlsProvider;
+        length = sizeof(int);
+        var usesSchannel = !MsQuicStatus.IsFailure(table->GetParam(0, QuicParameters.GlobalTlsProvider, &length, &tlsProvider)) && tlsProvider == QuicFlags.TlsProviderSchannel;
+
+        var appName = "Meziantou.Framework.MsQuic\0"u8;
+        nint registration;
+        fixed (byte* appNamePointer = appName)
+        {
+            var registrationConfig = new QuicRegistrationConfig { AppName = appNamePointer, ExecutionProfile = 0 }; // QUIC_EXECUTION_PROFILE_LOW_LATENCY
+            int status = table->RegistrationOpen(&registrationConfig, &registration);
             if (MsQuicStatus.IsFailure(status))
             {
                 s_notSupportedReason = $"RegistrationOpen failed with status 0x{status:X8}.";
                 return null;
             }
-
-            return new MsQuicApi(table, registration, version, usesSchannel);
         }
+
+        return new MsQuicApi(table, registration, version, usesSchannel);
     }
 
     private static bool TryLoadLibrary(out nint library)
