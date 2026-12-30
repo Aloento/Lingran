@@ -445,6 +445,17 @@ jobs:
         shell: bash
         run: bash scripts/ci/build-msquic-android.sh
 
+      - name: Upload built Android MsQuic libraries for reproducibility inspection
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-msquic-built-libs
+          path: |
+            tmp/android-native/build/msquic-*/bin/Release/libmsquic.so
+            tmp/android-native/build/openssl-*/crypto/buildinf.h
+          retention-days: 1
+          if-no-files-found: ignore
+
       - name: Stage pinned Linux MsQuic runtime for host mobile tests
         run: python scripts/ci/stage-msquic.py --rid linux-x64 --out-dir tmp/native-staged
 
