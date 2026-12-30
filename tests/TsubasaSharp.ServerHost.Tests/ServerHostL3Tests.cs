@@ -136,6 +136,8 @@ public sealed class ServerHostL3Tests
         public int RollbackCount { get; private set; }
         public int DisposeCount { get; private set; }
         public Exception? RollbackFailure { get; set; }
+        public Exception? ApplyFailure { get; set; }
+        public int RollbackFailuresRemaining { get; set; }
         public TaskCompletionSource<bool>? RollbackGate { get; set; }
         public ValueTask ApplyAsync(L3LeaseSnapshot lease, PlatformTunPlan plan, CancellationToken cancellationToken = default)
         {
@@ -143,12 +145,17 @@ public sealed class ServerHostL3Tests
             ApplyCount++;
             AppliedLease = lease;
             AppliedPlan = plan;
-            return ValueTask.CompletedTask;
+            return ApplyFailure is null ? ValueTask.CompletedTask : ValueTask.FromException(ApplyFailure);
         }
         public async ValueTask RollbackAsync(CancellationToken cancellationToken = default)
         {
             RollbackCount++;
             if (RollbackGate is not null) await RollbackGate.Task.ConfigureAwait(false);
+            if (RollbackFailuresRemaining > 0)
+            {
+                RollbackFailuresRemaining--;
+                throw new IOException("injected rollback failure");
+            }
             if (RollbackFailure is not null)
             {
                 Exception failure = RollbackFailure;
@@ -492,7 +499,91 @@ public sealed class ServerHostL3Tests
                 Assert.True(clientTun.Disposed);
                 Assert.False(client.PlatformApplied);
             }
-            Assert.Equal(1, backend.ClearLeaseCount);
+        Assert.Equal(1, backend.ClearLeaseCount);
+    }
+    Assert.Equal(1, backend.RollbackCount);
+    Assert.Equal(1, backend.DisposeCount);
+    Assert.True(source.Disposed);
+}
+
+    [ThinQuicFact]
+    public async Task L3_client_host_production_start_exposes_retained_host_after_double_rollback_failure()
+    {
+        using var workspace = new TestDirectory();
+        var created = CreateDocument(workspace);
+        ServerConfig config = HostConfigJson.Parse(created.Document);
+        using var authority = TestCertificateAuthority.CreateRoot();
+        using var leaf = authority.IssueLeaf([HostConfigJson.Domain]);
+        CertificateLoadResult initial = CertificateLoadResult.Success(
+            leaf.Certificate, new X509Certificate2Collection { authority.Certificate });
+        var source = new ScriptedCertificateSource(CertificateSourceKind.SelfSigned, initial);
+        var provider = new StubCertificateMaterialProvider(_ => CertificateMaterialResult.Success(source));
+        var backend = new FakeGatewayBackend();
+        var serverOptions = new ServerHostOptions
+        {
+            UseEphemeralPortsForTesting = true,
+            CertificateMaterialProvider = provider,
+            L3GatewayBackendFactory = options => backend.Configure(options.LeaseOptions, options.Policy),
+        };
+        var tokens = new BearerTokenService(new JsonFileBearerTokenStore(created.Store));
+        using var issued = await tokens.IssueAsync("l3-host-retained-test", TimeSpan.FromMinutes(5));
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        string token = issued.RevealSecret();
+
+        L3ServerHost server = await L3ServerHost.StartAsync(config, serverOptions, lifetime.Token);
+        await using (server)
+        {
+            var clientTun = new FakeClientTun();
+            var clientPlatform = new FakeClientPlatform
+            {
+                ApplyFailure = new IOException("injected partial apply failure"),
+                RollbackFailuresRemaining = 2,
+            };
+            var clientOptions = new L3TunHostOptions
+            {
+                RemoteEndPoint = server.TunnelEndpoint,
+                ServerName = HostConfigJson.Domain,
+                TrustRoots = [authority.Certificate],
+                BearerToken = token,
+                Capture = CaptureConfiguration.FullTunnel,
+                StateDirectory = workspace.PathOf("client-state"),
+                RequestedMtu = 1500,
+                LocalInterfaces = [new LocalInterface(IPAddress.Parse("198.51.100.10"), 24)],
+                OpenTunDevice = _ => clientTun,
+                CreatePlatform = _ => clientPlatform,
+            };
+
+            L3TunHostStartException startFailure = await Assert.ThrowsAsync<L3TunHostStartException>(() =>
+                L3TunHost.StartAsync(clientOptions, lifetime.Token));
+            Assert.Equal("l3.rollback_failed", startFailure.Code);
+            L3TunHost retained = startFailure.RetainedHost;
+            Assert.Equal(L3TunHostState.Faulted, retained.State);
+            Assert.Equal("l3.rollback_failed", retained.LastErrorCode);
+            Assert.True(retained.PlatformApplied);
+            Assert.Equal(1, clientPlatform.ApplyCount);
+            Assert.Equal(2, clientPlatform.RollbackCount);
+            Assert.Equal(0, clientPlatform.DisposeCount);
+            Assert.False(clientTun.Disposed);
+            Assert.IsType<AggregateException>(startFailure.InnerException);
+
+            clientPlatform.RollbackFailuresRemaining = 1;
+            L3TunHostException retryFailure = await Assert.ThrowsAsync<L3TunHostException>(
+                () => retained.StopAsync(lifetime.Token).AsTask());
+            Assert.Equal("l3.rollback_failed", retryFailure.Code);
+            Assert.Equal(3, clientPlatform.RollbackCount);
+            Assert.Equal(L3TunHostState.Faulted, retained.State);
+            Assert.True(retained.PlatformApplied);
+            Assert.Equal(0, clientPlatform.DisposeCount);
+            Assert.False(clientTun.Disposed);
+
+            await retained.StopAsync(lifetime.Token);
+            Assert.Equal(4, clientPlatform.RollbackCount);
+            Assert.Equal(1, clientPlatform.DisposeCount);
+            Assert.True(clientTun.Disposed);
+            Assert.Equal(L3TunHostState.Stopped, retained.State);
+            Assert.False(retained.PlatformApplied);
+            await retained.DisposeAsync();
+            Assert.Equal(1, clientPlatform.DisposeCount);
         }
         Assert.Equal(1, backend.RollbackCount);
         Assert.Equal(1, backend.DisposeCount);

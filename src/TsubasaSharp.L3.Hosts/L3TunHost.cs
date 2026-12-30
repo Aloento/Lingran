@@ -70,14 +70,29 @@ public sealed class L3TunHost : IAsyncDisposable
     public L3QuicClientSession Session => _session;
     public bool PlatformApplied => Volatile.Read(ref _platformApplied) != 0;
 
-    public static async Task<L3TunHost> StartAsync(L3TunHostOptions options, CancellationToken cancellationToken = default)
+    public static Task<L3TunHost> StartAsync(L3TunHostOptions options, CancellationToken cancellationToken = default)
+        => StartCoreAsync(options, startSession: null, cancellationToken);
+
+    internal static Task<L3TunHost> StartAsyncForTesting(
+        L3TunHostOptions options,
+        Func<L3TunHost, CancellationToken, Task<L3LeaseSnapshot>> startSession,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(startSession);
+        return StartCoreAsync(options, startSession, cancellationToken);
+    }
+
+    private static async Task<L3TunHost> StartCoreAsync(
+        L3TunHostOptions options,
+        Func<L3TunHost, CancellationToken, Task<L3LeaseSnapshot>>? startSession,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
         if (options.CreatePlatform is null && !L3ClientTunPlatforms.IsSupported)
         {
             throw new PlatformNotSupportedException(
-                "QUIC-L3/1 client TUN address/route configuration is implemented only on Linux in this build. "
+                "QUIC-L3/1 client TUN address/route configuration is not supported on this platform in this build. "
                 + "Refusing to open a partial tunnel without a platform route/protection backend.");
         }
         byte requiredFamilies = options.OfferedFamilies;
@@ -121,19 +136,28 @@ public sealed class L3TunHost : IAsyncDisposable
                 : options.CreatePlatform;
             platform = createPlatform(request);
             host = new L3TunHost(options, tun, platform, requiredFamilies);
-            var hookedSession = new L3QuicClientSession(options.CreateQuicClientOptions(), tun, host.BeforeConfirmAsync);
-            host._session = hookedSession;
             try
             {
-                L3LeaseSnapshot lease = await hookedSession.StartAsync(cancellationToken).ConfigureAwait(false);
-                Volatile.Write(ref host._sessionStarted, 1);
+                L3LeaseSnapshot lease;
+                if (startSession is null)
+                {
+                    var hookedSession = new L3QuicClientSession(options.CreateQuicClientOptions(), tun, host.BeforeConfirmAsync);
+                    host._session = hookedSession;
+                    lease = await hookedSession.StartAsync(cancellationToken).ConfigureAwait(false);
+                    Volatile.Write(ref host._sessionStarted, 1);
+                }
+                else
+                {
+                    // Internal test seam: exercises production OFFER validation/apply/cleanup lifetime without native QUIC.
+                    lease = await startSession(host, cancellationToken).ConfigureAwait(false);
+                }
                 lock (host._gate) host._lease = lease;
-                host._completion = host.ObserveClosedAsync();
+                host._completion = host._session is null ? Task.CompletedTask : host.ObserveClosedAsync();
                 return host;
             }
-            catch
+            catch (Exception startException)
             {
-                await host.CleanupFailedStartAsync().ConfigureAwait(false);
+                await host.CleanupFailedStartAsync(startException).ConfigureAwait(false);
                 throw;
             }
         }
@@ -149,10 +173,14 @@ public sealed class L3TunHost : IAsyncDisposable
         }
     }
 
+    internal Task ConfirmLeaseForTestingAsync(L3LeaseSnapshot lease, CancellationToken cancellationToken = default)
+        => BeforeConfirmAsync(lease, cancellationToken).AsTask();
+
     private async ValueTask BeforeConfirmAsync(L3LeaseSnapshot lease, CancellationToken cancellationToken)
     {
         Exception? appliedFailure = null;
         bool appliedHere = false;
+        bool platformApplyAttempted = false;
         try
         {
             if (lease.FamilyMask != _requiredFamilies)
@@ -183,6 +211,7 @@ public sealed class L3TunHost : IAsyncDisposable
                 ipv4,
                 ipv6,
                 lease.Mtu));
+            platformApplyAttempted = true;
             await _platform.ApplyAsync(lease, plan, cancellationToken).ConfigureAwait(false);
             appliedHere = true;
             Volatile.Write(ref _platformApplied, 1);
@@ -199,7 +228,7 @@ public sealed class L3TunHost : IAsyncDisposable
 
         if (appliedFailure is not null)
         {
-            if (appliedHere || Volatile.Read(ref _platformApplied) != 0)
+            if (appliedHere || platformApplyAttempted || Volatile.Read(ref _platformApplied) != 0)
             {
                 try
                 {
@@ -208,8 +237,12 @@ public sealed class L3TunHost : IAsyncDisposable
                 }
                 catch (Exception rollbackException)
                 {
+                    // ApplyAsync may have partially mutated platform state before its compensation failed.
+                    // Keep the platform marked as owning potential state so StartAsync cleanup retries
+                    // compensation and retains the TUN/platform if rollback is still incomplete.
+                    Volatile.Write(ref _platformApplied, 1);
                     throw new L3TunHostException("l3.rollback_failed",
-                        "Installing the offered TUN configuration failed and rollback also failed; the durable journal was retained.",
+                        "Installing the offered TUN configuration failed and rollback did not complete.",
                         new AggregateException(appliedFailure, rollbackException));
                 }
             }
@@ -248,22 +281,52 @@ public sealed class L3TunHost : IAsyncDisposable
         }
     }
 
-    private async ValueTask CleanupFailedStartAsync()
+    private async ValueTask CleanupFailedStartAsync(Exception startException)
     {
         bool rollbackOk = true;
         Exception? rollbackError = null;
         if (Volatile.Read(ref _platformApplied) != 0)
         {
-            try { await _platform.RollbackAsync(CancellationToken.None).ConfigureAwait(false); Volatile.Write(ref _platformApplied, 0); }
+            try
+            {
+                await _platform.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                Volatile.Write(ref _platformApplied, 0);
+            }
             catch (Exception exception) { rollbackOk = false; rollbackError = exception; }
         }
         // If rollback failed, keep the TUN and platform alive (durable journal retained) rather than closing the
         // captured interface underneath blackholed traffic.
         if (!rollbackOk)
-            throw new L3TunHostException("l3.rollback_failed", "QUIC-L3/1 startup failed and client TUN rollback also failed; resources are retained for recovery.", rollbackError);
-        await _session.DisposeAsync().ConfigureAwait(false);
-        await _platform.DisposeAsync().ConfigureAwait(false);
-        await _tun.DisposeAsync().ConfigureAwait(false);
+        {
+            lock (_gate)
+            {
+                _state = L3TunHostState.Faulted;
+                _lastErrorCode = "l3.rollback_failed";
+                _lastError = "QUIC-L3/1 startup failed and client TUN rollback also failed; resources are retained for recovery.";
+            }
+            throw new L3TunHostStartException("l3.rollback_failed",
+                "QUIC-L3/1 startup failed and client TUN rollback also failed; the retained host keeps the TUN/platform open so StopAsync can retry rollback.",
+                this, new AggregateException(startException, rollbackError!));
+        }
+        try
+        {
+            if (_session is not null)
+                await _session.DisposeAsync().ConfigureAwait(false);
+            await _platform.DisposeAsync().ConfigureAwait(false);
+            await _tun.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception cleanupException)
+        {
+            lock (_gate)
+            {
+                _state = L3TunHostState.Faulted;
+                _lastErrorCode = "l3.start_cleanup_failed";
+                _lastError = "QUIC-L3/1 startup failed and cleanup did not complete; the retained host owns the remaining resources.";
+            }
+            throw new L3TunHostStartException("l3.start_cleanup_failed",
+                "QUIC-L3/1 startup failed and cleanup did not complete; the retained host can be passed to StopAsync to retry disposal.",
+                this, new AggregateException(startException, cleanupException));
+        }
     }
 
     /// <summary>
@@ -318,6 +381,11 @@ public sealed class L3TunHost : IAsyncDisposable
                 if (_session.Closed.IsCompleted)
                     await _session.Closed.ConfigureAwait(false);
                 // Ensure the transport pumps have stopped before removing routes beneath an active TUN.
+                await _session.DisposeAsync().ConfigureAwait(false);
+            }
+            else if (_session is not null)
+            {
+                // Start failed before the session became active; dispose its already failed/partial transport on retry.
                 await _session.DisposeAsync().ConfigureAwait(false);
             }
             bool rolledBack = true;

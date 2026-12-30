@@ -565,8 +565,12 @@
       "rule": "email.address",
       "value": "dev@tsubasa.local",
       "reason": "Synthetic project-local .local worktree identity used by three already-merged QuicLook commits; not a personal mailbox and the .local domain is non-routable."
-    }
-,
+    },
+    {
+      "rule": "email.address",
+      "value": "agent@tsubasa.local",
+      "reason": "Synthetic project-local .local worktree identity used by two already-merged QUIC-FEC commits; not a personal mailbox and the .local domain is non-routable."
+    },
     {
       "rule": "ip.cgnat",
       "path": "tests/TsubasaSharp.L3.Hosts.Tests/BackendLifecycleTests.cs",

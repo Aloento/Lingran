@@ -112,6 +112,7 @@ TsubasaSharp.ServerHost serve --config server.json
 - 进入捕获计划的只有显式 split CIDR，或显式 full 模式的两条默认前缀。`ProtectionPolicy` 在分发规则前为中继端点、本地接口与平台保留前缀加入绕过；自有路由/规则以事务方式应用。不存在隐式 catch-all，也不会接管 DNS/系统代理。
 - TUN 设备先打开，但地址与 MTU 只来自已接受的 OFFER/租约（从不来自本地猜测）。`L3TunHost` 在 CONFIRM 前校验 OFFER 的地址族掩码、单播地址与 MTU 范围，构造平台计划，应用带持久化日志的 TUN/平台事务，之后才绑定 OFFER MTU 并确认。任何校验/应用失败都会先回滚已拥有的状态再报错。
 - 会话意外关闭时宿主进入 `Faulted` 并保留 TUN 与路由，直到显式停止，避免流量静默泄漏到隧道之外。`StopAsync` 先发送 BYE/Close 并释放会话，再在 TUN 仍打开时回滚平台事务。回滚失败会保留日志/TUN 并报 `l3.rollback_failed`；启动时遇到未完成事务会拒绝（`l3.recovery_failed`）。
+- 任何 `ApplyAsync` 失败后都会尝试回滚，因为平台可能在抛错前已部分修改状态。若启动回滚在宿主重试后仍无法完成，`StartAsync` 抛出 `L3TunHostStartException`（`L3TunHostException` 的子类，代码为 `l3.rollback_failed`，内部聚合启动与回滚错误）。其调用方可达的 `RetainedHost` 是仍然存活的 `Faulted` 宿主且 `PlatformApplied == true`；TUN、平台与持久化日志保持打开。调用方可对 `RetainedHost.StopAsync()` 重试回滚与释放。CLI 会处理该异常：重试 `StopAsync(CancellationToken.None)`，成功时输出 `run: cleanup-completed`，仍失败时输出 `run: cleanup-retained`，始终返回退出码 1，不会声称隧道已启动。
 
 CLI 参数（仅接受于 `run` 与 `check-config`）：
 
@@ -123,7 +124,7 @@ tsubasa run --config client.json --l3 --l3-state-dir <directory> --trust-root <p
 - `--l3` 与 `--l3-state-dir` 必须成对提供；配置了 `l3` 却缺少它们会被拒绝（`cli.l3_opt_in_required` / `cli.l3_config_required`），没有 `l3` 段却传 `--l3` 也会被拒绝。它们与旧 `--tun-*` 参数互斥。
 - `--l3-state-dir` 必须是最多 1024 字符、不含控制字符的绝对非根目录路径。宿主在该目录拥有锁与日志；请使用专用目录，不要与旧 TUN 状态混用。
 - `run` 至少需要一个 `--trust-root <file>` PEM CA 锚点（最多 32 个），通过现有 CLI 密钥加载器解析被引用节点的凭据（规范 43 字符 256 位 bearer 令牌），解析节点 endpoint 主机（优先 IPv4，其次 IPv6；仅单播）并启动 `L3TunHost`。`check-config` 离线运行，不打开套接字/TUN；带 `--check-secrets` 时还会解析令牌并校验离线 L3 宿主选项与信任根。
-- `run` 打印 L3 摘要后等待 Ctrl+C 或会话结束。若会话意外关闭，它报告故障并在等待显式 Ctrl+C 期间继续保留已应用的 TUN/路由，随后停止并回滚。干净停止返回 0；启动被拒、会话故障或回滚失败返回 1。没有自动重启或回退。
+- `run` 打印 L3 摘要后等待 Ctrl+C 或会话结束。若会话意外关闭，它报告故障并在等待显式 Ctrl+C 期间继续保留已应用的 TUN/路由，随后停止并回滚。启动遇到 `L3TunHostStartException` 时会报告保留宿主故障、重试 `RetainedHost.StopAsync`，并输出 `run: cleanup-completed` 或 `run: cleanup-retained` 及 `run: rejected`。干净停止返回 0；启动被拒、会话故障或回滚失败返回 1。没有自动重启或回退。
 
 ## 架构摘要
 
@@ -135,12 +136,12 @@ tsubasa run --config client.json --l3 --l3-state-dir <directory> --trust-root <p
 
 ### 本分支自动化测试
 
-- 2026-12-30 本地运行（Windows x64 Debug，设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 并使用暂存 MsQuic 2.6.5 DLL）：43 个程序集的完整解决方案记录 **3,953 通过、12 跳过、0 失败，共 3,965 项**；代表性结果包括 Config **325/325**、CLI **132 通过 / 0 跳过**、L3.Hosts **92/92**、L3.Quic **46/46**、QuicStreams **73/73**、ServerHost **144 通过 / 1 跳过**、Desktop.Tests **84/84**（含新增 L3 配置错误代码的双语翻译）。更早一次全量运行触发了已知的全并行握手超时偶发问题（`L3QuicSmokeTests.Ipv4_icmp_echo_roundtrips_through_memory_tuns`）；紧接的完整重跑以 0 失败通过。12 个跳过项是平台/环境门控的非 L3 检查；跳过不等于通过，这只是有边界的本地证据，不是生产资格证明。
+- 2026-12-30 本地运行（Windows x64 Debug，设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 并使用暂存 MsQuic 2.6.5 DLL，在合并 main `79bdb9de` 并加入保留宿主启动契约之后）：串行（`-m:1`）完整解决方案记录 44 个程序集共 **4,076 个测试：4,064 通过、12 跳过、0 失败**；代表性结果包括 Config **328/328**、CLI **134 通过 / 0 跳过**（13 项 `CliL3Tests` + 2 项原生 `CliL3EndToEndTests`）、L3.Hosts **95/95**、L3.Quic **46/46**、QuicStreams **102/102**、QuicFec **72/72**、ServerHost **146 通过 / 1 跳过**（12/12 原生 `ServerHostL3Tests`）、Desktop.Tests **84/84**。同一代码树的全并行运行遇到了不相关的负载敏感偶发失败（ACME ALPN 握手超时、DNS 宿主 DoH 超时、诊断 TLS 探测超时、ServerHost 固定端口绑定，以及已知的 `L3QuicSmokeTests` 握手超时）；受影响测试在定向/单独重跑中通过，串行全量运行全绿。12 个跳过项是平台/环境门控的非 L3 检查；跳过不等于通过，这只是有边界的本地证据，不是生产资格证明。
 - `tests/TsubasaSharp.Config.Tests/L3ConfigTests.cs`：客户端/服务端 L3 严格解析、默认值、往返、无效规则/跨字段冲突/未知字段、平台中性 `tunName`/`pfAnchorName` 校验。
 - `tests/TsubasaSharp.Cli.Tests/CliL3Tests.cs`：离线 `check-config`、显式启用/状态目录/用法/冲突门禁、密钥与信任根检查，校验过程不打开套接字/TUN。
-- `tests/TsubasaSharp.ServerHost.Tests/ServerHostL3Tests.cs`：Linux（双栈）与 macOS（IPv4-only）网关选项映射、macOS `includeIpv6` 失败关闭拒绝、平台/默认值选择、拒绝同时提供两个工厂与跨平台覆盖、启动前拒绝通用后端租约/策略不匹配（含通过 ServerHost 工厂接缝）、TLS 1.2 与令牌存储失败关闭检查、原生门控的 MsQuic 回环组合测试，以及并发 `StopAsync` 等待完整回滚。
-- `tests/TsubasaSharp.Cli.Tests/CliL3EndToEndTests.cs`：原生门控的真实 CLI/ServerHost 回环 MsQuic 组合。它运行实际 `ServerHostCommandLine serve --ephemeral-ports-for-testing` 与实际 `CliCommandLine run --l3 --l3-state-dir --trust-root`，使用真实配置解析、真实令牌存储、真实 TLS 证书链、真实 `L3ServerHost`/`L3TunHost`/`L3QuicClientSession`，并**注入**网关后端、证书源、TUN 设备与客户端平台。它证明 CLI/ServerHost 组合、OFFER/MTU/地址处理、会话故障时的资源保留与停止/回滚顺序；但**不**证明客户端真实 OS TUN/路由/地址变更，也不证明通过该 CLI 的真实内核 NAT/ICMP。
-- `tests/TsubasaSharp.L3.Hosts.Tests`：Linux/macOS 网关后端与客户端平台校验/恢复路径的跨平台伪内核测试。原生 MsQuic 测试仅在设置 `TSUBASHARP_MSQUIC_INTEGRATION=1`、提供经批准的 MsQuic 2.6.5 DLL 路径并使用 `-p:MsQuicNativeDll=<path>` 构建测试项目时运行；被跳过的原生测试不算通过。
+- `tests/TsubasaSharp.ServerHost.Tests/ServerHostL3Tests.cs`：Linux（双栈）与 macOS（IPv4-only）网关选项映射、macOS `includeIpv6` 失败关闭拒绝、平台/默认值选择、拒绝同时提供两个工厂与跨平台覆盖、启动前拒绝通用后端租约/策略不匹配（含通过 ServerHost 工厂接缝）、TLS 1.2 与令牌存储失败关闭检查、原生门控的 MsQuic 回环组合测试、并发 `StopAsync` 等待完整回滚，以及生产 `L3TunHost.StartAsync` 在部分应用失败和两次回滚失败后通过 `RetainedHost.StopAsync` 重试保留宿主的路径。
+- `tests/TsubasaSharp.Cli.Tests/CliL3EndToEndTests.cs`：原生门控的真实 CLI/ServerHost 回环 MsQuic 组合。它运行实际 `ServerHostCommandLine serve --ephemeral-ports-for-testing` 与实际 `CliCommandLine run --l3 --l3-state-dir --trust-root`，使用真实配置解析、真实令牌存储、真实 TLS 证书链、真实 `L3ServerHost`/`L3TunHost`/`L3QuicClientSession`，并**注入**网关后端、证书源、TUN 设备与客户端平台。它证明 CLI/ServerHost 组合、OFFER/MTU/地址处理、会话故障时的资源保留与停止/回滚顺序，以及 CLI 在连续回滚失败后重试并释放保留宿主（`run: cleanup-completed`）；但**不**证明客户端真实 OS TUN/路由/地址变更，也不证明通过该 CLI 的真实内核 NAT/ICMP。
+- `tests/TsubasaSharp.L3.Hosts.Tests`：Linux/macOS 网关后端与客户端平台校验/恢复路径的跨平台伪内核测试，以及 `L3TunHostFailedStartTests` 对保留宿主异常、回滚重试、清理/释放与 dispose 失败重试的覆盖（通过注入会话接缝走生产 pre-CONFIRM 钩子）。原生 MsQuic 测试仅在设置 `TSUBASHARP_MSQUIC_INTEGRATION=1`、提供经批准的 MsQuic 2.6.5 DLL 路径并使用 `-p:MsQuicNativeDll=<path>` 构建测试项目时运行；被跳过的原生测试不算通过。
 - 在 Windows 开发工作站缺少管理员权限和真实 TUN 的场景下，Linux 客户端端到端/边界测试使用注入的 TUN/平台替身。本分支不声称完成过真实 Wintun、真实 utun 或真实 `/dev/net/tun` 客户端运行。
 
 ### 网关后端负责的内核级证据

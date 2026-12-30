@@ -131,6 +131,7 @@ public sealed class ServerHostQuicStreamNativeTests
 
         Assert.True(source.Disposed);
         HostProcess.WaitUntilPortCanBindAsync(coverPort);
+        HostProcess.WaitUntilUdpPortCanBindAsync(quicPort);
         using var udpProbe = new UdpClient();
         udpProbe.Client.ExclusiveAddressUse = true;
         udpProbe.Client.Bind(new IPEndPoint(IPAddress.Loopback, quicPort));
@@ -180,6 +181,7 @@ public sealed class ServerHostQuicStreamNativeTests
             Assert.Contains("serve: stopped", output.Text, StringComparison.Ordinal);
             Assert.Equal(string.Empty, error.Text);
             HostProcess.WaitUntilPortCanBindAsync(coverPort);
+            HostProcess.WaitUntilUdpPortCanBindAsync(quicPort);
             using var udpProbe = new UdpClient();
             udpProbe.Client.ExclusiveAddressUse = true;
             udpProbe.Client.Bind(new IPEndPoint(IPAddress.Loopback, quicPort));

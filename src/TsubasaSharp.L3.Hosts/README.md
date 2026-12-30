@@ -104,11 +104,14 @@ gateway, relay, firewall or TunPipeline code.
   `L3PolicyTable` and lease options with the QUIC server via `L3GatewayHost`, selects the platform backend (or
   an embedding factory) and rejects both factories or cross-platform overrides. Unsupported platforms fail
   closed with `host.l3_platform_unsupported`.
-- Tests: `TsubasaSharp.ServerHost.Tests/ServerHostL3Tests.cs` covers Linux/macOS option mapping and native-gated
-  loopback composition; `TsubasaSharp.Cli.Tests/CliL3Tests.cs` covers offline checks and gates;
+- Tests: `TsubasaSharp.ServerHost.Tests/ServerHostL3Tests.cs` covers Linux/macOS option mapping, native-gated
+  loopback composition, and the production retained-host start failure path; `L3TunHostFailedStartTests` in
+  `TsubasaSharp.L3.Hosts.Tests` covers rollback/dispose retry through `L3TunHostStartException.RetainedHost`;
+  `TsubasaSharp.Cli.Tests/CliL3Tests.cs` covers offline checks and gates;
   `TsubasaSharp.Cli.Tests/CliL3EndToEndTests.cs` drives the actual server CLI and client CLI over loopback
-  MsQuic with injected gateway/certificate/TUN/platform seams (it does not exercise a real client OS TUN or
-  real kernel NAT/ICMP). See [QUIC-L3/1 host opt-in](../../docs/en/l3-host.md) for the evidence boundary.
+  MsQuic with injected gateway/certificate/TUN/platform seams including CLI retry/disposal of a retained host
+  (it does not exercise a real client OS TUN or real kernel NAT/ICMP). See
+  [QUIC-L3/1 host opt-in](../../docs/en/l3-host.md) for the evidence boundary.
 
 ## macOS (Darwin) gateway backend — partial IPv4-only slice (NOT M2-M accepted)
 
@@ -245,7 +248,7 @@ Normal unit tests (cross-platform, no privileges):
 dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release
 ```
 
-In this merged branch's 2026-12-30 local Windows x64 Debug run, **92/92** tests passed (0 skipped/failed). The
+In this merged branch's 2026-12-30 local Windows x64 Debug run, **95/95** tests passed (0 skipped/failed). The
 macOS real-kernel gate remains separately gated on macOS (89 unit tests + 3 real tests on the backend branch run
 `52708919781`); Linux real-kernel gate remains separately gated as described below.
 

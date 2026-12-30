@@ -95,17 +95,24 @@ public sealed class CliL3EndToEndTests
         public int ApplyCount { get; private set; }
         public int RollbackCount { get; private set; }
         public int DisposeCount { get; private set; }
+        public Exception? ApplyFailure { get; set; }
+        public int RollbackFailuresRemaining { get; set; }
         public ValueTask ApplyAsync(L3LeaseSnapshot lease, PlatformTunPlan plan, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             ApplyCount++;
             AppliedLease = lease;
             AppliedPlan = plan;
-            return ValueTask.CompletedTask;
+            return ApplyFailure is null ? ValueTask.CompletedTask : ValueTask.FromException(ApplyFailure);
         }
         public ValueTask RollbackAsync(CancellationToken cancellationToken = default)
         {
             RollbackCount++;
+            if (RollbackFailuresRemaining > 0)
+            {
+                RollbackFailuresRemaining--;
+                return ValueTask.FromException(new IOException("injected rollback failure"));
+            }
             return ValueTask.CompletedTask;
         }
         public ValueTask DisposeAsync() { DisposeCount++; return ValueTask.CompletedTask; }
@@ -342,6 +349,142 @@ public sealed class CliL3EndToEndTests
         Assert.Equal(0, serverExit);
         Assert.Contains("serve: stopped", serverOutput.Text, StringComparison.Ordinal);
         Assert.Contains("serve: stopping", serverOutput.Text, StringComparison.Ordinal);
+        Assert.Equal(1, gatewayBackend.RollbackCount);
+        Assert.Equal(1, gatewayBackend.DisposeCount);
+        Assert.True(source.Disposed);
+    }
+
+    [ThinQuicFact]
+    public async Task ServerHost_serve_and_client_cli_retry_retained_host_cleanup_after_start_rollback_failures()
+    {
+        using var directory = new CliTempDirectory();
+        using var pki = CliSyntheticPki.Create("localhost", "localhost");
+        string store = Path.Combine(directory.Root, "tokens");
+        _ = new JsonFileBearerTokenStore(store);
+        var tokens = new BearerTokenService(new JsonFileBearerTokenStore(store));
+        using var issued = await tokens.IssueAsync("cli-l3-retained", TimeSpan.FromMinutes(5));
+        string token = issued.RevealSecret();
+        using var environment = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
+        string trustRootPath = directory.WriteText("trust.pem", pki.Root.ExportCertificatePem());
+        string serverState = Path.Combine(directory.Root, "server-l3-state");
+        string clientState = Path.Combine(directory.Root, "client-l3-state");
+        var serverDocument = new JsonObject
+        {
+            ["version"] = 1,
+            ["domains"] = new JsonArray("localhost"),
+            ["listeners"] = new JsonArray { new JsonObject { ["id"] = "primary", ["bind"] = "127.0.0.1", ["port"] = 18443 } },
+            ["certificate"] = new JsonObject { ["kind"] = "selfSigned", ["acknowledgeRisk"] = true },
+            ["cover"] = new JsonObject { ["mode"] = "welcome", ["welcome"] = new JsonObject { ["brandName"] = "L3 CLI retained E2E" } },
+            ["l3"] = new JsonObject
+            {
+                ["bind"] = "127.0.0.1",
+                ["port"] = 4433,
+                ["tokenStoreDirectory"] = store,
+                ["allow"] = new JsonArray
+                {
+                    new JsonObject { ["cidr"] = "0.0.0.0/0", ["protocols"] = new JsonArray("tcp", "udp"), ["anyPorts"] = true },
+                },
+                ["egressInterface"] = "eth0",
+                ["stateDirectory"] = serverState,
+                ["includeIpv6"] = true,
+                ["ipv4Pool"] = "100.64.10.0/24",
+                ["ipv4Gateway"] = "100.64.10.1",
+                ["ipv6Pool"] = "fd00:10::/64",
+                ["ipv6Gateway"] = "fd00:10::1",
+                ["maxSessions"] = 8,
+                ["mtu"] = 1500,
+                ["ttlSeconds"] = 60,
+            },
+        };
+        string serverConfigPath = directory.WriteText("server.json", serverDocument.ToJsonString());
+        var source = new StubCertificateSource(CertificateLoadResult.Success(pki.Leaf, new X509Certificate2Collection { pki.Root }));
+        FakeGatewayBackend? gatewayBackend = null;
+        var serverOptions = new ServerHostOptions
+        {
+            UseEphemeralPortsForTesting = true,
+            CertificateMaterialProvider = new StubMaterialProvider(source),
+            L3GatewayBackendFactory = options =>
+            {
+                gatewayBackend = new FakeGatewayBackend().Configure(options.LeaseOptions, options.Policy);
+                return gatewayBackend;
+            },
+        };
+        using var serverOutput = new PollingTextWriter();
+        using var serverError = new PollingTextWriter();
+        using var serverCts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        Task<int> serverTask = ServerHostCommandLine.RunAsync(
+            ["serve", "--config", serverConfigPath, "--ephemeral-ports-for-testing"],
+            serverOutput, serverError, serverCts.Token, serverOptions);
+        await WaitUntilAsync(() => serverOutput.Text.Contains("quic-l3: ", StringComparison.Ordinal), StartupTimeout,
+            () => "ServerHost L3 listener did not start. out=" + serverOutput.Text + " err=" + serverError.Text);
+        int tunnelPort = ParseTunnelPort(serverOutput.Text);
+        Assert.True(tunnelPort is >= 1 and <= 65535);
+
+        JsonObject clientDocument = CliTestConfig.SingleNode();
+        clientDocument["nodes"]![0]!["endpoint"] = "https://127.0.0.1:" + tunnelPort.ToString(CultureInfo.InvariantCulture) + "/ts1";
+        clientDocument["nodes"]![0]!["serverName"] = "localhost";
+        clientDocument["l3"] = new JsonObject
+        {
+            ["nodeId"] = "edge-a",
+            ["port"] = tunnelPort,
+            ["capture"] = new JsonObject { ["mode"] = "full" },
+            ["requestedMtu"] = 1500,
+        };
+        string clientConfigPath = directory.WriteText("client.json", clientDocument.ToJsonString());
+        var clientTun = new FakeClientTun();
+        var clientPlatform = new FakeClientPlatform
+        {
+            ApplyFailure = new IOException("injected partial apply failure"),
+            RollbackFailuresRemaining = 2,
+        };
+        var runtime = new CliL3Runtime
+        {
+            StartHost = (options, cancellationToken) =>
+            {
+                var injected = new L3TunHostOptions
+                {
+                    RemoteEndPoint = options.RemoteEndPoint,
+                    ServerName = options.ServerName,
+                    TrustRoots = options.TrustRoots,
+                    BearerToken = options.BearerToken,
+                    Capture = options.Capture,
+                    StateDirectory = clientState,
+                    RequestedMtu = options.RequestedMtu,
+                    CaptureTable = options.CaptureTable,
+                    BypassRuleBasePriority = options.BypassRuleBasePriority,
+                    DispatchRulePriority = options.DispatchRulePriority,
+                    LocalInterfaces = [new LocalInterface(IPAddress.Parse("198.51.100.10"), 24)],
+                    OpenTunDevice = _ => clientTun,
+                    CreatePlatform = _ => clientPlatform,
+                };
+                return L3TunHost.StartAsync(injected, cancellationToken);
+            },
+        };
+        using var clientOutput = new PollingTextWriter();
+        using var clientError = new PollingTextWriter();
+        using var clientCts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        int clientExit = await CliCommandLine.RunAsync(
+            ["run", "--config", clientConfigPath, "--l3", "--l3-state-dir", clientState, "--trust-root", trustRootPath],
+            clientOutput, clientError, clientCts.Token, l3Runtime: runtime);
+
+        Assert.Equal(1, clientExit);
+        Assert.Contains("run: starting", clientOutput.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("run: ready", clientOutput.Text, StringComparison.Ordinal);
+        Assert.Contains("cli.l3_rollback_failed", clientError.Text, StringComparison.Ordinal);
+        Assert.Contains("run: cleanup-completed", clientError.Text, StringComparison.Ordinal);
+        Assert.Contains("run: rejected", clientError.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(token, clientOutput.Text + clientError.Text, StringComparison.Ordinal);
+        Assert.Equal(1, clientPlatform.ApplyCount);
+        Assert.Equal(3, clientPlatform.RollbackCount);
+        Assert.Equal(1, clientPlatform.DisposeCount);
+        Assert.True(clientTun.Disposed);
+        Assert.NotNull(gatewayBackend);
+        Assert.Equal(1, gatewayBackend!.StartCount);
+
+        serverCts.Cancel();
+        int serverExit = await serverTask.WaitAsync(StopTimeout);
+        Assert.Equal(0, serverExit);
+        Assert.Contains("serve: stopped", serverOutput.Text, StringComparison.Ordinal);
         Assert.Equal(1, gatewayBackend.RollbackCount);
         Assert.Equal(1, gatewayBackend.DisposeCount);
         Assert.True(source.Disposed);

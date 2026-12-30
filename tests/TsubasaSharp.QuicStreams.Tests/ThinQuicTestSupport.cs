@@ -16,6 +16,7 @@ using TsubasaSharp.Exit;
 using TsubasaSharp.MsQuic.Hosting;
 using TsubasaSharp.Nodes;
 using TsubasaSharp.Policy;
+using TsubasaSharp.QuicFec;
 using ExitSelectorKind = TsubasaSharp.Config.ExitSelectorKind;
 
 namespace TsubasaSharp.QuicStreams.Tests;
@@ -345,6 +346,7 @@ internal sealed class ScriptedExitConnection : ITcpExitConnection
 internal sealed class ThinServerSpec
 {
     public bool EnableDatagrams { get; init; }
+    public QuicFecOptions? Fec { get; init; }
     public QuicStreamUdpOptions UdpOptions { get; init; } = new();
     public int MaxConcurrentSessions { get; init; } = QuicStreamProtocol.DefaultMaxConcurrentSessions;
     public int MaxConcurrentFlowsPerConnection { get; init; } = QuicStreamProtocol.DefaultMaxConcurrentFlowsPerConnection;
@@ -411,7 +413,8 @@ internal sealed class ThinServerHarness : IAsyncDisposable
                 Authenticator = tokens,
                 Authorizer = effectiveAuthorizer,
                 Connector = effectiveConnector,
-                EnableDatagrams = spec.EnableDatagrams,
+                EnableDatagrams = spec.EnableDatagrams || (spec.Fec?.Enabled ?? false),
+                Fec = spec.Fec ?? new QuicFecOptions(),
                 UdpOptions = spec.UdpOptions,
                 UdpAuthorizer = effectiveUdpAuthorizer,
                 UdpConnector = effectiveUdpConnector,
@@ -464,7 +467,8 @@ internal sealed class ThinServerHarness : IAsyncDisposable
         TimeSpan? idleTimeout = null,
         TimeSpan? shutdownTimeout = null,
         bool enableDatagrams = false,
-        QuicStreamUdpOptions? udpOptions = null) => new()
+        QuicStreamUdpOptions? udpOptions = null,
+        QuicFecOptions? fec = null) => new()
     {
         TrustRoots = [Certificates.Root],
         StreamReceiveWindowBytes = streamWindow,
@@ -474,7 +478,8 @@ internal sealed class ThinServerHarness : IAsyncDisposable
         AuthenticationTimeout = authenticationTimeout ?? TimeSpan.FromSeconds(10),
         IdleTimeout = idleTimeout ?? TimeSpan.FromSeconds(30),
         ShutdownTimeout = shutdownTimeout ?? TimeSpan.FromSeconds(5),
-        EnableDatagrams = enableDatagrams,
+        EnableDatagrams = enableDatagrams || (fec?.Enabled ?? false),
+        Fec = fec ?? new QuicFecOptions(),
         UdpOptions = udpOptions ?? new QuicStreamUdpOptions(),
     };
 

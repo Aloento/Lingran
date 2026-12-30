@@ -2,19 +2,20 @@
 
 **English** | [简体中文](../zh-CN/protocols.md) · [Documentation index](index.md)
 
-Tsubasa-Sharp has two explicit QUIC-STREAM/1 profiles. They never negotiate with each other and never fall back: both client and server must use the same profile. The table gives the delivery boundary first; the sections below add the wire and policy details.
+Tsubasa-Sharp has three explicit profiles in the QUIC-STREAM/1 family: LegacyV0 (default), QUIC-FEC/1 (opt-in TCP profile), and http3Exit (opt-in HTTP/3 cover profile). They do not negotiate with each other and there is no silent fallback: client and server must use the same profile. The only fallback is the explicit client-only QUIC-FEC/1 option `fec.allowPlainFallback`, which retries plain v1 only when the server refuses the FEC ALPN before any bearer bytes are sent. The table gives the delivery boundary first; the sections below add the wire and policy details.
 
 | Capability | Status | Default? | Key condition |
 | :--- | :--- | :--- | :--- |
 | **QUIC-STREAM/1 TCP exit** | Wired in CLI and ServerHost | Yes | TLS 1.3, bearer token, numeric server allowlist |
 | **UDP DATAGRAM exit** | Wired in CLI and ServerHost | No | LegacyV0 only; both sides opt in; names, limits and loss behaviour below |
+| **QUIC-FEC/1 TCP profile** | Wired in CLI and ServerHost (not wired into Desktop) | No | Opt-in on both ends; ALPN `ts1-quic-fec/1`; TCP exits only; client `enableDatagrams: true`; UDP CDF fails closed |
 | **HTTP/3 cover profile** | Wired in CLI, ServerHost, and Desktop | No | Both sides set `http3Exit`; client-only `lookProfile: u2Look` optional; TCP exits only |
 | **Windows TUN** | Wired as an explicit foreground CLI slice | No | Numeric IPv4 TCP only; injected-double tests, no live Wintun validation |
 | **Desktop shell** | Developer preview, unpackaged | n/a | LegacyV0 TCP default; explicit `http3Exit` (`lookProfile: u2Look` optional) |
 
 ## QUIC-STREAM/1 (LegacyV0 default)
 
-The default profile runs QUIC v1 over TLS 1.3 with ALPN `ts1-quic-stream/1` on native MsQuic. The client opens one QUIC connection to the server. Stream 0 carries bearer admission; after admission, each client-initiated bidirectional stream carries one TCP exit flow. There are no server-initiated streams, no direct fallback, and no fallback carrier.
+The default profile runs QUIC v1 over TLS 1.3 with ALPN `ts1-quic-stream/1` on native MsQuic. The client opens one QUIC connection to the server. Stream 0 carries bearer admission; after admission, each client-initiated bidirectional stream carries one TCP exit flow. There are no server-initiated streams and no fallback from LegacyV0 itself; the separate opt-in QUIC-FEC/1 profile has only the explicit pre-bearer ALPN retry described below.
 
 | Aspect | Behaviour |
 | :--- | :--- |
@@ -28,9 +29,15 @@ The default profile runs QUIC v1 over TLS 1.3 with ALPN `ts1-quic-stream/1` on n
 
 Plain `run` always composes this QUIC-STREAM/1 path with the configured profile. There is no protocol selector and no legacy TS1/HTTP-lane fallback.
 
+## QUIC-FEC/1 TCP profile (opt-in)
+
+QUIC-FEC/1 is a separate ALPN (`ts1-quic-fec/1`) and profile inside the QUIC-STREAM/1 family. It is off by default and must be enabled on both ends: client `quicStream.fec.enabled: true` plus `quicStream.enableDatagrams: true`, and server `quicStream.fec.enabled: true`. An FEC-enabled server enables DATAGRAM for its listener itself; the server schema has no `enableDatagrams` field. `tcpFec` must stay `true` and `udpFec` must stay `false`: UDP CDF is not implemented and fails closed. The profile carries TCP exits only.
+
+Each accepted TCP flow keeps a reliable QUIC control stream for admission and feedback while payload and repair symbols travel in RFC 9221 DATAGRAM frames. The codec is a systematic Cauchy Reed-Solomon code over GF(2^8); receive windows and per-connection credit are bounded so loss can pause a flow without corrupting bytes. The `quicStream.fec` section accepts the tuning fields listed in [QUIC-FEC/1](quic-fec.md). An optional client-only `allowPlainFallback` retries plain v1 only when the server refuses the FEC ALPN before any bearer bytes are sent; it is not a silent downgrade. No throughput or anti-detection superiority claim is made.
+
 ## UDP DATAGRAM opt-in
 
-UDP is a best-effort extension of **LegacyV0 only**. It is off unless both sides opt in: the client sets `quicStream.enableDatagrams: true` and the server configures `quicStream.udpExit.allow`. The server UDP allowlist is independent of the TCP `allow` list. If negotiation does not happen, SOCKS5 UDP ASSOCIATE is unavailable and the client fails closed for UDP; TCP remains available.
+UDP is a best-effort extension of **LegacyV0 only**. It is off unless both sides opt in: the client sets `quicStream.enableDatagrams: true` and the server configures `quicStream.udpExit.allow`. The server UDP allowlist is independent of the TCP `allow` list. If negotiation does not happen, SOCKS5 UDP ASSOCIATE is unavailable and the client fails closed for UDP; TCP remains available. QUIC-FEC/1 does not add FEC to this UDP path or enable UDP exits.
 
 A UDP association uses a reliable `0x02`-tagged bidirectional control stream carrying `UdpExitProtocol` open (10 bytes IPv4 / 22 bytes IPv6) and a 3-byte status reply. Data travels as sibling RFC 9221 DATAGRAM frames on the same QUIC connection with a 6-byte header: big-endian `u32 flow_id | u8 version=1 | u8 kind=0x02 | UDP payload`. Datagrams that are malformed, unknown, closed, or not yet established are dropped. FIN or RESET on the control stream ends the association.
 
@@ -39,6 +46,8 @@ A UDP association uses a reliable `0x02`-tagged bidirectional control stream car
 | Maximum payload | `min(65507, MaxDatagramSendSize - 6)` bytes; payloads are never fragmented. |
 | Pre-admission queue | 32 datagrams; drained and discarded, never relayed. |
 | Pending datagrams per flow | 16; drop-oldest on overflow. |
+| Connected UDP exit socket receive buffer | 4 MiB requested by default; configurable via `quicStream.udpExit.socketReceiveBufferBytes` from 64 KiB to 16 MiB. Linux may double the request and clamp it to `net.core.rmem_max`. |
+| Server QUIC datagram send pool | Up to 2048 native slots per connection with 2 KiB buffers; product paths use the pool only for framed datagrams up to 2048 bytes and send larger ones through the awaiting path, so pooled memory stays bounded (~4 MiB per connection). When all slots are in use, best-effort sends are dropped and the server briefly pauses draining that exit socket. |
 | Timeouts | Open/auth 5 s; connect 10 s; idle 60 s; maximum flow lifetime 5 min; cleanup 5 s. |
 | Concurrency | Shares the TCP/UDP flow caps with the connection. |
 | Delivery | Best effort: no ordering, retransmission, deduplication, FEC, fragmentation, or reliable-stream fallback. |
@@ -53,11 +62,14 @@ Server fragment (inside `quicStream`):
 
 ```json
 "udpExit": {
-  "allow": [ { "cidr": "1.1.1.1/32", "ports": [53] } ]
+  "allow": [ { "cidr": "1.1.1.1/32", "ports": [53] } ],
+  "socketReceiveBufferBytes": 4194304
 }
 ```
 
 On Linux, high-throughput UDP DATAGRAM deployments need the operator to set `net.core.rmem_max >= 32 MiB`. MsQuic sets its socket receive buffer itself; Tsubasa-Sharp documents this requirement and never changes `net.core.*` sysctls. `network-tuning` manages only TCP memory settings.
+
+`socketReceiveBufferBytes` only bounds the connected UDP exit socket's requested receive buffer; it never changes TCP sockets or kernel sysctls. The server `QuicStreamServerStatistics` snapshot also exposes `DatagramsReceived`, `DatagramIngressDropped`, `DatagramQueueDropped`, `DatagramPoolFullDropped`, `DatagramTooLargeDropped`, and `DatagramExitDropped` so operators can see where best-effort datagrams were shed.
 
 `http3Exit` rejects both `udpExit` and `enableDatagrams`. There is no WebTransport or HTTP/3 datagram support.
 
@@ -99,13 +111,15 @@ Client shape:
 
 Limits: TCP exit only; `udpExit` and `enableDatagrams` are rejected; `--tls12-compatibility` is rejected; no WebTransport, 0-RTT, or HTTP/3 datagrams. Kestrel transport defaults are used and the thin LegacyV0 tuning does not override HTTP/3 transport settings. Production hardening and anti-detection qualification are not claimed. Native H3 ServerHost and Cover test groups run in CI on Windows and Ubuntu x64 only; the macOS-native job runs the QUIC-STREAM/1 groups listed in [Development](development.md).
 
+Client look profile `u2Look` (QuicLook M3) is a separate explicit client-only opt-in layered on `http3Exit`: set `quicStream.lookProfile: u2Look` alongside `quicStream.profile: http3Exit`. Default or omitted `lookProfile` uses the platform MsQuic HTTP/3 stack; `u2Look` selects the managed U2 look stack in `TsubasaSharp.QuicLook` for CLI and Desktop. The server schema, cover/exit semantics, and tunnel authentication are unchanged; the server does not interpret `lookProfile`. `u2Look` requires `http3Exit`, fixes the U2 receive-window/flow-control values, accepts only CUBIC, and rejects explicit non-default receive-window/buffer tuning and DATAGRAM; there is no silent fallback to the platform stack. M4 performance and final anti-detection qualification are not claimed.
+
 ## Windows TUN
 
 Windows TUN is an explicit foreground mode of `run`, not a default client feature. It carries numeric IPv4 TCP only through the same policy and selected exit; IPv6, UDP (including DNS), ICMP, fragments, and protected destinations are dropped or rejected. It requires Windows, Wintun 0.14.1, an elevated terminal, a `tun` configuration, and explicit `--tun-adapter` / `--tun-state-dir` flags. Plain `run` and `check-config` reject a configured `tun` section. All automated TUN tests use injected doubles; no live Wintun or real route mutation is verified. See [Windows TUN opt-in](windows-tun.md).
 
 ## Desktop preview
 
-`TsubasaSharp.Desktop` is an unpackaged Avalonia developer preview that shares `Desktop.Runtime`. It uses `legacyV0` with TCP exits only, with DATAGRAM disabled. It does not provide HTTP/3 cover, TUN, system-proxy control, Fake-IP, LAN sharing, or persistence. Start it from source with `dotnet run --project src/TsubasaSharp.Desktop`.
+`TsubasaSharp.Desktop` is an unpackaged Avalonia developer preview that shares `Desktop.Runtime`. It defaults to `legacyV0` with TCP exits only and DATAGRAM disabled; it also supports the explicit opt-in `quicStream.profile: http3Exit` (optionally client-only `lookProfile: u2Look`), still with TCP exits only and DATAGRAM disabled. QUIC-FEC/1 is not wired into Desktop. It does not provide TUN, system-proxy control, Fake-IP, LAN sharing, or persistence. Start it from source with `dotnet run --project src/TsubasaSharp.Desktop`.
 
 ## Not included
 
