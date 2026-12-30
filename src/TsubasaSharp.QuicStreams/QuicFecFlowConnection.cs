@@ -46,17 +46,14 @@ internal sealed class QuicFecFlowConnection
     private readonly object _receiveBufferGate = new();
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly SemaphoreSlim _readGate = new(1, 1);
-    private readonly object _controlGate = new();
-    private readonly Queue<byte[]> _controlQueue = new();
+    private readonly QuicFecControlQueue _controlQueue = new();
     private readonly SemaphoreSlim _controlSignal = new(0, int.MaxValue);
     private readonly SemaphoreSlim _controlSlots = new(MaxControlQueue, MaxControlQueue);
-    private TaskCompletionSource _controlDrained = NewCompletion();
     private readonly Task[] _pumps;
     private byte[]? _readLeftover;
     private int _readLeftoverOffset;
     private int _datagramOutstanding;
     private int _datagramProducers;
-    private int _controlProducers;
     private long _accountedInFlight;
     private long _bufferedReceiveBytes;
     private bool _receiveBufferClosed;
@@ -173,20 +170,16 @@ internal sealed class QuicFecFlowConnection
             UpdateMax(ref _creditedBytes, (long)Math.Min(report.DeliveredBytes, (ulong)long.MaxValue));
         }
         byte[] encoded = FecControlFrameCodec.Encode(frame);
-        Interlocked.Increment(ref _controlProducers);
+        _controlQueue.BeginProduce();
         try
         {
             _controlSlots.Wait(_cts.Token);
-            lock (_controlGate)
-            {
-                if (_controlQueue.Count == 0) _controlDrained = NewCompletion();
-                _controlQueue.Enqueue(encoded);
-            }
+            _controlQueue.Enqueue(encoded);
             _controlSignal.Release();
         }
         finally
         {
-            Interlocked.Decrement(ref _controlProducers);
+            _controlQueue.EndProduce();
         }
     }
 
@@ -340,19 +333,16 @@ internal sealed class QuicFecFlowConnection
             while (true)
             {
                 await _controlSignal.WaitAsync(_cts.Token).ConfigureAwait(false);
-                byte[] frame;
-                lock (_controlGate)
+                byte[] frame = _controlQueue.Dequeue();
+                try
                 {
-                    frame = _controlQueue.Dequeue();
+                    await _controlStream.WriteAsync(frame, completeWrites: false, _cts.Token).ConfigureAwait(false);
                 }
-                await _controlStream.WriteAsync(frame, completeWrites: false, _cts.Token).ConfigureAwait(false);
-                _controlSlots.Release();
-                TaskCompletionSource? drained = null;
-                lock (_controlGate)
+                finally
                 {
-                    if (_controlQueue.Count == 0) drained = _controlDrained;
+                    _controlSlots.Release();
+                    _controlQueue.CompleteWrite();
                 }
-                drained?.TrySetResult();
             }
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
@@ -729,28 +719,8 @@ internal sealed class QuicFecFlowConnection
         }
     }
 
-    private async ValueTask WaitControlDrainedAsync(CancellationToken cancellationToken)
-    {
-        while (true)
-        {
-            Task? wait = null;
-            lock (_controlGate)
-            {
-                if (_controlQueue.Count == 0)
-                {
-                    if (Volatile.Read(ref _controlProducers) == 0) return;
-                }
-                else
-                {
-                    wait = _controlDrained.Task;
-                }
-            }
-            if (wait is null)
-                await Task.Delay(1, cancellationToken).ConfigureAwait(false);
-            else
-                await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-    }
+    private ValueTask WaitControlDrainedAsync(CancellationToken cancellationToken)
+        => _controlQueue.WaitDrainedAsync(cancellationToken);
 
     /// <summary>
     /// Waits boundedly for the peer's final REPORT to release all unacked blocks, the datagram
@@ -769,8 +739,7 @@ internal sealed class QuicFecFlowConnection
         {
             while (true)
             {
-                bool controlDrained;
-                lock (_controlGate) controlDrained = _controlQueue.Count == 0 && Volatile.Read(ref _controlProducers) == 0;
+                bool controlDrained = _controlQueue.IsDrained;
                 bool ownReady = _sender.UnackedBlockCount == 0
                     && Volatile.Read(ref _datagramOutstanding) == 0
                     && controlDrained
@@ -849,7 +818,7 @@ internal sealed class QuicFecFlowConnection
     private void CancelCore()
     {
         try { _cts.Cancel(); } catch (Exception) { }
-        lock (_controlGate) _controlDrained.TrySetResult();
+        _controlQueue.WakeWaiters();
     }
 
     private void SyncConnectionCreditLocked()
