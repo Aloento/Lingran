@@ -131,6 +131,7 @@ public sealed class ServerHostQuicStreamNativeTests
 
         Assert.True(source.Disposed);
         HostProcess.WaitUntilPortCanBindAsync(coverPort);
+        HostProcess.WaitUntilUdpPortCanBindAsync(quicPort);
         using var udpProbe = new UdpClient();
         udpProbe.Client.ExclusiveAddressUse = true;
         udpProbe.Client.Bind(new IPEndPoint(IPAddress.Loopback, quicPort));
@@ -151,8 +152,14 @@ public sealed class ServerHostQuicStreamNativeTests
         try
         {
             await HostProcess.WaitUntilAsync(
-                () => output.Text.Contains("quic-stream:", StringComparison.Ordinal)
-                      && output.Text.Contains("serve: listening", StringComparison.Ordinal),
+                () =>
+                {
+                    string startup = output.Text;
+                    return startup.Contains("serve: listening", StringComparison.Ordinal)
+                        && startup.Contains("carrier: QUIC-STREAM/1", StringComparison.Ordinal)
+                        && startup.Contains("quic-stream:", StringComparison.Ordinal)
+                        && startup.Contains("mode: welcome", StringComparison.Ordinal);
+                },
                 StartupTimeout,
                 "The thin QUIC serve startup summary was not printed. stderr: " + error.Text);
 
@@ -180,6 +187,7 @@ public sealed class ServerHostQuicStreamNativeTests
             Assert.Contains("serve: stopped", output.Text, StringComparison.Ordinal);
             Assert.Equal(string.Empty, error.Text);
             HostProcess.WaitUntilPortCanBindAsync(coverPort);
+            HostProcess.WaitUntilUdpPortCanBindAsync(quicPort);
             using var udpProbe = new UdpClient();
             udpProbe.Client.ExclusiveAddressUse = true;
             udpProbe.Client.Bind(new IPEndPoint(IPAddress.Loopback, quicPort));

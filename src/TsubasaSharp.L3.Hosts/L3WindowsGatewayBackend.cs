@@ -97,6 +97,8 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
     }
 
     public IL3LeaseCleaner LeaseCleaner => this;
+    public L3LeaseOptions LeaseOptions => _options.LeaseOptions;
+    public L3PolicyTable Policy => _options.Policy;
 
     internal L3WindowsWinDivertEngine? EngineForTest => Volatile.Read(ref _engine);
 

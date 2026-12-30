@@ -18,17 +18,17 @@ public sealed class ServerHostCliProcessTests
     private static async Task WaitUntilAsync(
         Process process,
         ConcurrentQueue<string> lines,
-        Func<string, bool> predicate,
+        Func<IReadOnlyCollection<string>, bool> predicate,
         string failureMessage)
     {
         var watch = Stopwatch.StartNew();
         while (watch.Elapsed < OutputTimeout)
         {
-            if (lines.Any(predicate)) return;
+            if (predicate(lines.ToArray())) return;
             if (process.HasExited)
             {
                 await Task.Delay(200);
-                if (lines.Any(predicate)) return;
+                if (predicate(lines.ToArray())) return;
                 break;
             }
             await Task.Delay(25);
@@ -60,12 +60,14 @@ public sealed class ServerHostCliProcessTests
         {
             await WaitUntilAsync(
                 process, stdout,
-                line => line.StartsWith("listener: id=primary address=127.0.0.1 port=", StringComparison.Ordinal),
-                "The child host did not announce its listener.");
-            await WaitUntilAsync(
-                process, stdout,
-                line => line.StartsWith("certificate:", StringComparison.Ordinal),
-                "The child host did not print its certificate state.");
+                startup => startup.Any(line => line.StartsWith("listener: id=primary address=127.0.0.1 port=", StringComparison.Ordinal))
+                    && startup.Any(line => line.StartsWith("certificate:", StringComparison.Ordinal))
+                    && startup.Any(line => line.StartsWith("warning: HIGH RISK", StringComparison.Ordinal))
+                    && startup.Any(line => line.StartsWith("warning: TLS 1.2 is explicitly enabled", StringComparison.Ordinal))
+                    && startup.Any(line => line == "serve: listening")
+                    && startup.Any(line => line == "mode: welcome")
+                    && startup.Any(line => line == "tls: TLS 1.3, TLS 1.2"),
+                "The child host did not print its complete startup summary.");
             var lines = stdout.ToArray();
             var port = ParseListenerPort(lines);
             Assert.True(port > 0);

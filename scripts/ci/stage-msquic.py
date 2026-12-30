@@ -7,7 +7,9 @@ pinned size and SHA-256. Only explicitly named members are read from the
 archive; no archive paths are extracted to disk. Source-build artifacts (Android)
 have no download URL for a prebuilt binary: build them from the pinned inputs in
 PROVENANCE.md and pass the locally built file with --archive so it is verified
-before staging.
+before staging. --fetch-android-sources downloads and verifies the two pinned
+source tarballs (MsQuic tag archive and OpenSSL commit archive) into the cache
+directory for scripts/ci/build-msquic-android.sh.
 """
 
 from __future__ import annotations
@@ -327,6 +329,30 @@ def ensure_archive(
     return path
 
 
+def fetch_android_sources(
+    manifest: dict[str, Any],
+    cache_dir: Path,
+    offline: bool,
+    timeout: float,
+) -> None:
+    artifacts = manifest["artifacts"]
+    required = ("android-arm64", "android-x64")
+    for rid in required:
+        if rid not in artifacts:
+            raise StageError(f"missing pinned artifact for {rid}")
+        if artifacts[rid]["kind"] != "source-build":
+            raise StageError(f"{rid}: expected a source-build artifact")
+    reference = artifacts[required[0]]["build"]
+    for rid in required[1:]:
+        other = artifacts[rid]["build"]
+        for key in ("msquicTarball", "opensslTarball"):
+            if reference[key] != other[key]:
+                raise StageError(f"{rid}: {key} pin differs from {required[0]}")
+    for key in ("msquicTarball", "opensslTarball"):
+        path = ensure_archive(reference[key], cache_dir, offline, None, timeout)
+        print(f"{key}={path.as_posix()}")
+
+
 def stage(
     manifest: dict[str, Any],
     rid: str,
@@ -441,6 +467,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Validate the manifest and print pinned artifacts without network access or writes",
     )
+    parser.add_argument(
+        "--fetch-android-sources",
+        action="store_true",
+        help="Download and verify the pinned MsQuic and OpenSSL source tarballs for the source-build Android entries",
+    )
     return parser
 
 
@@ -448,6 +479,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         manifest = load_manifest(args.manifest)
+        if args.check_manifest and args.fetch_android_sources:
+            raise StageError("--check-manifest and --fetch-android-sources are mutually exclusive")
         if args.check_manifest:
             print(f"manifest ok: {manifest['component']} {manifest['version']} ({manifest['tlsProvider']})")
             for rid in sorted(manifest["artifacts"]):
@@ -456,6 +489,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {rid}: {artifact['kind']} sha256={artifact['sha256'].lower()} -> {names}")
             for rid, reason in sorted(manifest.get("notSupplied", {}).items()):
                 print(f"  not supplied: {rid}: {reason}")
+            return 0
+        if args.fetch_android_sources:
+            fetch_android_sources(manifest, args.cache_dir, args.offline, args.timeout)
             return 0
         if args.out_dir is None:
             raise StageError("--out-dir is required unless --check-manifest is used")

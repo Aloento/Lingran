@@ -15,8 +15,11 @@
     <ProjectReference Include="..\TsubasaSharp.Acme\TsubasaSharp.Acme.csproj" />
     <ProjectReference Include="..\TsubasaSharp.Acme.Hosting\TsubasaSharp.Acme.Hosting.csproj" />
     <ProjectReference Include="..\TsubasaSharp.QuicStreams\TsubasaSharp.QuicStreams.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.L3.Hosts\TsubasaSharp.L3.Hosts.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.L3.Quic\TsubasaSharp.L3.Quic.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.ServerHost.Tests" />
+    <InternalsVisibleTo Include="TsubasaSharp.Cli.Tests" />
   </ItemGroup>
 </Project>

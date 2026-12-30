@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.QuicFec</RootNamespace>
+    <AssemblyName>TsubasaSharp.QuicFec</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Description>QUIC-FEC/1 (ALPN ts1-quic-fec/1) M0/M1 isolated kernel: self-owned GF(256) Cauchy Reed-Solomon codec, 20-byte DATAGRAM frame codec, control-frame codec and CDRL/HARQ state machine. Not wired into production; default-disabled by design.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.QuicFec.Tests" />
+  </ItemGroup>
+</Project>

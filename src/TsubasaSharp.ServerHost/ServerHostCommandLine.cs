@@ -4,6 +4,8 @@ using TsubasaSharp.Config;
 using TsubasaSharp.Cover.Certificates;
 using TsubasaSharp.MsQuic.Hosting;
 using TsubasaSharp.QuicStreams;
+using TsubasaSharp.L3.Hosts;
+using TsubasaSharp.L3.Quic;
 
 namespace TsubasaSharp.ServerHost;
 
@@ -25,17 +27,32 @@ public static class ServerHostCommandLine
         "  --secret-file-root <directory>      Root directory for SecretReference kind=file\n" +
         "  --tls12-compatibility               Enable TLS 1.2 for legacy/test use (not anti-detection eligible)\n" +
         "  --ephemeral-ports-for-testing       Bind every public listener to port 0 (testing only)\n" +
+        "  --quic-fec                          Explicitly enable the opt-in QUIC-FEC/1 ALPN and TCP CDRL profile\n" +
+        "  --no-quic-fec                       Explicitly disable QUIC-FEC/1 even if quicStream.fec.enabled is true\n" +
+        "  QUIC-FEC/1 tuning flags (optional; keep config/default values when omitted):\n" +
+        QuicFecCommandLine.HelpText +
         "  --help, -h                          Show this help\n" +
         "\n" +
         "No ACME issuance is implemented. The host never falls back to plaintext or an upstream site.\n" +
         "A self-signed certificate requires acknowledgeRisk=true and reports HIGH RISK; it is for local development only.\n" +
         "When the server document contains quicStream, serve and check-config validate and use the\n" +
         "QUIC-STREAM/1 TLS 1.3 listener (ALPN ts1-quic-stream/1) beside the cover host.\n" +
-        "--tls12-compatibility is rejected with quicStream.\n";
+        "When it contains l3, they validate and use the explicit QUIC-L3/1 kernel gateway listener\n" +
+        "(ALPN ts1-quic-l3/1) beside the cover host on Linux or macOS 14+; unsupported platforms fail closed.\n" +
+        "--tls12-compatibility is rejected with quicStream or l3.\n";
 
 
     public static async Task<int> RunAsync(
         string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken = default)
+        => await RunCoreAsync(args, output, error, null, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>Test/embedding overload: CLI flags still apply, while supplied options contribute seams such as L3GatewayBackendFactory.</summary>
+    internal static Task<int> RunAsync(
+        string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken, ServerHostOptions suppliedOptions)
+        => RunCoreAsync(args, output, error, suppliedOptions, cancellationToken);
+
+    private static async Task<int> RunCoreAsync(
+        string[] args, TextWriter output, TextWriter error, ServerHostOptions? suppliedOptions, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(output);
@@ -89,13 +106,52 @@ public static class ServerHostCommandLine
         ServerHostOptions options;
         try
         {
-            options = new ServerHostOptions
-            {
-                AllowExternalCertificateFiles = parsed.AllowExternalCertificateFiles,
-                AllowTls12Compatibility = parsed.Tls12Compatibility,
-                UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting,
-                FileSecretResolver = parsed.SecretFileRoot is null ? null : new FileSecretResolver(parsed.SecretFileRoot),
-            };
+            options = suppliedOptions is null
+                ? new ServerHostOptions
+                {
+                    AllowExternalCertificateFiles = parsed.AllowExternalCertificateFiles,
+                    AllowTls12Compatibility = parsed.Tls12Compatibility,
+                    UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting,
+                    FileSecretResolver = parsed.SecretFileRoot is null ? null : new FileSecretResolver(parsed.SecretFileRoot),
+                }
+                : new ServerHostOptions
+                {
+                    AllowExternalCertificateFiles = parsed.AllowExternalCertificateFiles || suppliedOptions.AllowExternalCertificateFiles,
+                    AllowTls12Compatibility = parsed.Tls12Compatibility || suppliedOptions.AllowTls12Compatibility,
+                    UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting || suppliedOptions.UseEphemeralPortsForTesting,
+                    FileSecretResolver = parsed.SecretFileRoot is null ? suppliedOptions.FileSecretResolver : new FileSecretResolver(parsed.SecretFileRoot),
+                    EnvironmentSecretResolver = suppliedOptions.EnvironmentSecretResolver,
+                    CertificateMaterialProvider = suppliedOptions.CertificateMaterialProvider,
+                    LoggerFactory = suppliedOptions.LoggerFactory,
+                    Acme = suppliedOptions.Acme,
+                    L3GatewayBackendFactory = suppliedOptions.L3GatewayBackendFactory,
+                    L3MacOsGatewayBackendFactory = suppliedOptions.L3MacOsGatewayBackendFactory,
+                };
+            options = suppliedOptions is null
+                ? new ServerHostOptions
+                {
+                    AllowExternalCertificateFiles = parsed.AllowExternalCertificateFiles,
+                    AllowTls12Compatibility = parsed.Tls12Compatibility,
+                    UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting,
+                    EnableQuicFec = parsed.EnableQuicFec,
+                    QuicFec = parsed.QuicFecOverrides,
+                    FileSecretResolver = parsed.SecretFileRoot is null ? null : new FileSecretResolver(parsed.SecretFileRoot),
+                }
+                : new ServerHostOptions
+                {
+                    AllowExternalCertificateFiles = parsed.AllowExternalCertificateFiles || suppliedOptions.AllowExternalCertificateFiles,
+                    AllowTls12Compatibility = parsed.Tls12Compatibility || suppliedOptions.AllowTls12Compatibility,
+                    UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting || suppliedOptions.UseEphemeralPortsForTesting,
+                    EnableQuicFec = parsed.EnableQuicFec ?? suppliedOptions.EnableQuicFec,
+                    QuicFec = parsed.QuicFecOverrides ?? suppliedOptions.QuicFec,
+                    FileSecretResolver = parsed.SecretFileRoot is null ? suppliedOptions.FileSecretResolver : new FileSecretResolver(parsed.SecretFileRoot),
+                    EnvironmentSecretResolver = suppliedOptions.EnvironmentSecretResolver,
+                    CertificateMaterialProvider = suppliedOptions.CertificateMaterialProvider,
+                    LoggerFactory = suppliedOptions.LoggerFactory,
+                    Acme = suppliedOptions.Acme,
+                    L3GatewayBackendFactory = suppliedOptions.L3GatewayBackendFactory,
+                    L3MacOsGatewayBackendFactory = suppliedOptions.L3MacOsGatewayBackendFactory,
+                };
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException or SecurityException)
         {
@@ -140,6 +196,17 @@ public static class ServerHostCommandLine
                 return 1;
             }
         }
+        if (configuration.L3 is not null)
+        {
+            L3ServerConfiguredOptions l3 = await L3ServerConfiguration.CreateAsync(configuration, options, cancellationToken).ConfigureAwait(false);
+            if (!l3.Succeeded)
+            {
+                WriteDiagnostics(error, l3.Diagnostics);
+                output.WriteLine("check-config: rejected");
+                Flush(output, error);
+                return 1;
+            }
+        }
         output.WriteLine("check-config: accepted");
         output.WriteLine("mode: " + (result.Mode?.ToString().ToLowerInvariant() ?? "unknown"));
         output.WriteLine("tls: " + string.Join(", ", result.TlsProtocols));
@@ -152,12 +219,14 @@ public static class ServerHostCommandLine
         WriteCertificateLine(output, result.Certificate!, result.AntiDetectionEligible);
         foreach (var warning in result.Warnings) output.WriteLine("warning: " + SingleLine(warning));
         if (configuration.QuicStream is not null)
-            WriteThinCheckLines(output, configuration.QuicStream);
+            WriteThinCheckLines(output, configuration.QuicStream, options);
+        if (configuration.L3 is not null)
+            WriteL3CheckLines(output, configuration.L3);
         Flush(output, error);
         return 0;
     }
 
-    private static void WriteThinCheckLines(TextWriter output, ServerQuicStreamConfig configured)
+    private static void WriteThinCheckLines(TextWriter output, ServerQuicStreamConfig configured, ServerHostOptions options)
     {
         bool http3 = configured.Profile == QuicStreamProfile.Http3Exit;
         if (http3) output.WriteLine("profile: http3Exit");
@@ -169,6 +238,20 @@ public static class ServerHostCommandLine
             " allowRules=" + configured.Allow.Length.ToString(CultureInfo.InvariantCulture) +
             " maxConcurrentSessions=" + configured.MaxConcurrentSessions.ToString(CultureInfo.InvariantCulture) +
             " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture));
+        output.WriteLine(QuicFecConfiguration.Describe(configured.Fec, options.EnableQuicFec, options.QuicFec));
+    }
+
+    private static void WriteL3CheckLines(TextWriter output, ServerL3Config configured)
+    {
+        output.WriteLine("carrier: " + L3ServerConfiguration.CarrierName);
+        output.WriteLine("quic-l3: bind=" + SingleLine(configured.Bind) +
+            " port=" + configured.Port.ToString(CultureInfo.InvariantCulture) +
+            " alpn=" + L3ServerConfiguration.AlpnText +
+            " tls=TLS 1.3" +
+            " allowRules=" + configured.Allow.Length.ToString(CultureInfo.InvariantCulture) +
+            " families=" + (configured.IncludeIpv6 ? "ipv4,ipv6" : "ipv4") +
+            " mtu=" + configured.Mtu.ToString(CultureInfo.InvariantCulture) +
+            " ttlSeconds=" + configured.TtlSeconds.ToString(CultureInfo.InvariantCulture));
     }
 
     private static async Task<int> RunServeAsync(
@@ -177,6 +260,10 @@ public static class ServerHostCommandLine
         if (configuration.QuicStream is not null)
         {
             return await RunServeThinAsync(configuration, options, output, error, cancellationToken).ConfigureAwait(false);
+        }
+        if (configuration.L3 is not null)
+        {
+            return await RunServeL3Async(configuration, options, output, error, cancellationToken).ConfigureAwait(false);
         }
 
         var created = await ServerHost.CreateAsync(configuration, options, cancellationToken).ConfigureAwait(false);
@@ -307,6 +394,7 @@ public static class ServerHostCommandLine
             " port=" + host.TunnelEndpoint.Port.ToString(CultureInfo.InvariantCulture) +
             " alpn=" + (host.IsHttp3Exit ? "h3" : QuicStreamServerConfiguration.AlpnText) +
             " tls=TLS 1.3");
+        output.WriteLine(QuicFecConfiguration.Describe(configuration.QuicStream!.Fec, options.EnableQuicFec, options.QuicFec));
         output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
         output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());
         WriteCertificateLine(output, status.Certificate, status.AntiDetectionEligible);
@@ -332,6 +420,110 @@ public static class ServerHostCommandLine
             var diagnostic = new HostDiagnostic(HostErrorCodes.StopFailed, "$.quicStream",
                 "The QUIC-STREAM/1 server could not be stopped (" + exception.GetType().Name + ").");
             WriteDiagnostics(error, [diagnostic]);
+            Flush(output, error);
+            return 1;
+        }
+
+        output.WriteLine("serve: stopped");
+        Flush(output, error);
+        return 0;
+    }
+
+    private static async Task<int> RunServeL3Async(
+        ServerConfig configuration, ServerHostOptions options, TextWriter output, TextWriter error, CancellationToken cancellationToken)
+    {
+        L3ServerConfiguredOptions configured = await L3ServerConfiguration.CreateAsync(configuration, options, cancellationToken).ConfigureAwait(false);
+        if (!configured.Succeeded)
+        {
+            WriteDiagnostics(error, configured.Diagnostics);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+
+        L3ServerHost host;
+        try
+        {
+            host = await L3ServerHost.StartAsync(configuration, options, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ServerHostStartException exception)
+        {
+            WriteDiagnostics(error, [exception.Diagnostic]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+        catch (MsQuicHostRuntimeException)
+        {
+            WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.L3RuntimeUnavailable, "$",
+                "The QUIC-L3/1 native MsQuic runtime is unavailable; no listener was started.")]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+        catch (PlatformNotSupportedException)
+        {
+            WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.L3PlatformUnsupported, "$.l3",
+                "The kernel L3 gateway backend is not available on this platform; no listener was started.")]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+        catch (ArgumentException)
+        {
+            WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.L3OptionsInvalid, "$.l3",
+                "The L3 gateway/listener options were rejected; no listener was started.")]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.L3StartFailed, "$",
+                "The QUIC-L3/1 host could not be composed (" + exception.GetType().Name + "); no listener was started.")]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+
+        await using L3ServerHost ownedHost = host;
+        var status = host.Host.GetStatus();
+        output.WriteLine("serve: listening");
+        foreach (var listener in status.Listeners)
+        {
+            output.WriteLine("listener: id=" + listener.Id + " address=" + listener.ListenAddress +
+                " port=" + listener.ListenPort.ToString(CultureInfo.InvariantCulture) +
+                " http=" + string.Join(",", listener.HttpProtocols));
+        }
+        output.WriteLine("carrier: " + L3ServerConfiguration.CarrierName);
+        output.WriteLine("quic-l3: address=" + SingleLine(host.TunnelEndpoint.Address.ToString()) +
+            " port=" + host.TunnelEndpoint.Port.ToString(CultureInfo.InvariantCulture) +
+            " alpn=" + L3ServerConfiguration.AlpnText +
+            " tls=TLS 1.3");
+        output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
+        output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());
+        WriteCertificateLine(output, status.Certificate, status.AntiDetectionEligible);
+        foreach (var warning in status.Warnings) output.WriteLine("warning: " + SingleLine(warning));
+        Flush(output, error);
+
+        try
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            output.WriteLine("serve: stopping");
+            Flush(output, error);
+        }
+
+        try
+        {
+            await host.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.StopFailed, "$.l3",
+                "The QUIC-L3/1 server/gateway could not be stopped cleanly (" + exception.GetType().Name + ").")]);
             Flush(output, error);
             return 1;
         }
@@ -421,9 +613,37 @@ public static class ServerHostCommandLine
                 case "--ephemeral-ports-for-testing":
                     parsed.EphemeralPortsForTesting = true;
                     break;
+                case "--quic-fec":
+                    if (parsed.EnableQuicFec == true)
+                    {
+                        error = "--quic-fec may be specified only once.";
+                        return false;
+                    }
+                    parsed.EnableQuicFec = true;
+                    break;
+                case "--no-quic-fec":
+                    if (parsed.EnableQuicFec == false)
+                    {
+                        error = "--no-quic-fec may be specified only once.";
+                        return false;
+                    }
+                    parsed.EnableQuicFec = false;
+                    break;
                 default:
+                {
+                    QuicFecOverrides? fecOverrides = parsed.QuicFecOverrides;
+                    QuicFecOptionParseResult fecResult = QuicFecCommandLine.TryParse(
+                        argument, args, ref index, ref fecOverrides, parsed.QuicFecSeen, out var fecError);
+                    parsed.QuicFecOverrides = fecOverrides;
+                    if (fecResult == QuicFecOptionParseResult.Parsed) break;
+                    if (fecResult == QuicFecOptionParseResult.Error)
+                    {
+                        error = fecError ?? "invalid QUIC-FEC option.";
+                        return false;
+                    }
                     error = "unknown option.";
                     return false;
+                }
             }
         }
         return true;
@@ -447,6 +667,9 @@ public static class ServerHostCommandLine
         public bool AllowExternalCertificateFiles { get; set; }
         public bool Tls12Compatibility { get; set; }
         public bool EphemeralPortsForTesting { get; set; }
+        public bool? EnableQuicFec { get; set; }
+        public QuicFecOverrides? QuicFecOverrides { get; set; }
+        public HashSet<string> QuicFecSeen { get; } = new(StringComparer.Ordinal);
         public bool HelpRequested { get; set; }
     }
 }
