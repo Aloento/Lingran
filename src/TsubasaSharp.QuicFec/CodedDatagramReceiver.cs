@@ -46,7 +46,9 @@ public sealed class CodedDatagramReceiver : IDisposable
     private readonly int _srtMs;
     private readonly int _maxBlocksAhead;
     private readonly long _receiveBlockBudgetBytes;
+    private readonly long _nextBlockReserveBytes;
     private readonly FecReceiveCredit _connectionCredit;
+    private readonly object _sync = new();
     private readonly byte[] _decodeWorkspace;
     private readonly Dictionary<uint, ReceiveBlock> _blocks = new();
     private uint _nextDeliverBlockId;
@@ -57,6 +59,7 @@ public sealed class CodedDatagramReceiver : IDisposable
     private bool _peerAborted;
     private bool _reportNeeded;
     private bool _eofReportPending;
+    private bool _deliveryBlocked;
     private long _lastReportAtMs = long.MinValue / 4;
     private long _deliveredBytes;
     private long _retainedBlockBytes;
@@ -100,6 +103,13 @@ public sealed class CodedDatagramReceiver : IDisposable
         int byteBound = options.FlowWindowBytes / Math.Max(1, _kMax * _maxSymbolBytes) + 2;
         _maxBlocksAhead = Math.Min(options.MaxBlocksAhead, Math.Max(1, byteBound));
         _decodeWorkspace = new byte[_kMax * _maxSymbolBytes];
+        // Keep enough shared/per-flow block budget free for the in-order block to be
+        // allocated and delivered. Out-of-order blocks may otherwise pin the entire
+        // ledger while the delivery cursor waits for a dropped leading block.
+        _nextBlockReserveBytes = (long)_kMax * _maxSymbolBytes
+            + (long)Math.Min(_rMax, 8) * _maxSymbolBytes
+            + (long)_kMax * sizeof(ushort)
+            + (long)_rMax * sizeof(int);
     }
 
     /// <summary>Total application bytes delivered in order to the callback.</summary>
@@ -164,6 +174,11 @@ public sealed class CodedDatagramReceiver : IDisposable
 
     /// <summary>Processes one RFC 9221 DATAGRAM payload for this flow direction.</summary>
     public void OnDatagram(ReadOnlySpan<byte> datagram, long nowMs)
+    {
+        lock (_sync) OnDatagramCore(datagram, nowMs);
+    }
+
+    private void OnDatagramCore(ReadOnlySpan<byte> datagram, long nowMs)
     {
         if (Volatile.Read(ref _disposed) != 0 || _peerAborted) return;
         if (_eofDelivered) { OutOfWindowDrops++; return; }
@@ -359,6 +374,12 @@ public sealed class CodedDatagramReceiver : IDisposable
         long lengthsBytes = (long)_kMax * sizeof(ushort);
         long rowsBytes = (long)_rMax * sizeof(int);
         long add = dataBytes + lengthsBytes + rowsBytes;
+        if (block.BlockId != _nextDeliverBlockId
+            && (_retainedBlockBytes + add + _nextBlockReserveBytes > _receiveBlockBudgetBytes
+                || _connectionCredit.UsedBytes + add + _nextBlockReserveBytes > _connectionCredit.LimitBytes))
+        {
+            return AllocationResult.BudgetExceeded;
+        }
         if (_retainedBlockBytes + add > _receiveBlockBudgetBytes) return AllocationResult.BudgetExceeded;
         int granted = _connectionCredit.TryAcquire(checked((int)add));
         if (granted != add)
@@ -388,6 +409,12 @@ public sealed class CodedDatagramReceiver : IDisposable
         if (block.ParityCapacity >= required) return true;
         int newCapacity = Math.Min(_rMax, Math.Max(required, Math.Max(4, block.ParityCapacity * 2)));
         long add = (long)(newCapacity - block.ParityCapacity) * block.W;
+        if (block.BlockId != _nextDeliverBlockId
+            && (_retainedBlockBytes + add + _nextBlockReserveBytes > _receiveBlockBudgetBytes
+                || _connectionCredit.UsedBytes + add + _nextBlockReserveBytes > _connectionCredit.LimitBytes))
+        {
+            return false;
+        }
         if (_retainedBlockBytes + add > _receiveBlockBudgetBytes) return false;
         int granted = _connectionCredit.TryAcquire(checked((int)add));
         if (granted != add)
@@ -438,9 +465,13 @@ public sealed class CodedDatagramReceiver : IDisposable
     /// <summary>Releases every retained block allocation back to the shared connection receive ledger.</summary>
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        foreach (ReceiveBlock block in _blocks.Values) ReleaseBlockAllocation(block);
-        _blocks.Clear();
+        lock (_sync)
+        {
+            if (_disposed != 0) return;
+            _disposed = 1;
+            foreach (ReceiveBlock block in _blocks.Values) ReleaseBlockAllocation(block);
+            _blocks.Clear();
+        }
     }
 
     private void AttemptDecode(ReceiveBlock block)
@@ -484,6 +515,11 @@ public sealed class CodedDatagramReceiver : IDisposable
     /// <summary>Processes an incoming BLOCK, FIN or ABORT control frame.</summary>
     public void OnControlFrame(FecControlFrame frame, long nowMs)
     {
+        lock (_sync) OnControlFrameCore(frame, nowMs);
+    }
+
+    private void OnControlFrameCore(FecControlFrame frame, long nowMs)
+    {
         ArgumentNullException.ThrowIfNull(frame);
         if (Volatile.Read(ref _disposed) != 0 || _peerAborted || _fatalProtocolError) return;
         switch (frame)
@@ -495,22 +531,23 @@ public sealed class CodedDatagramReceiver : IDisposable
                 if (blockFrame.BlockK is < 1 or > 64 || blockFrame.BlockK > _kMax || blockFrame.ParityPlanned > _rMax)
                 {
                     _fatalProtocolError = true;
+                    MalformedDrops++;
                     break;
                 }
                 if (blockFrame.BlockId < _nextDeliverBlockId) break;
                 if ((long)blockFrame.BlockId > _nextDeliverBlockId + _maxBlocksAhead - 1) { OutOfWindowDrops++; break; }
                 ReceiveBlock block = GetOrCreateBlock(blockFrame.BlockId);
-                if (LearnK(block, blockFrame.BlockK) != 0) { _fatalProtocolError = true; break; }
-                if (block.KActual < 64 && (block.DataMask >> block.KActual) != 0) { _fatalProtocolError = true; break; }
+                if (LearnK(block, blockFrame.BlockK) != 0) { _fatalProtocolError = true; MalformedDrops++; break; }
+                if (block.KActual < 64 && (block.DataMask >> block.KActual) != 0) { _fatalProtocolError = true; MalformedDrops++; break; }
                 block.ParityPlanned = blockFrame.ParityPlanned;
                 if ((long)blockFrame.BlockId > _highestSeenBlockId) _highestSeenBlockId = blockFrame.BlockId;
                 _reportNeeded = true;
                 break;
             case FecFinFrame fin:
-                if (_fin is not null) { _fatalProtocolError = true; break; }
+                if (_fin is not null) { _fatalProtocolError = true; MalformedDrops++; break; }
                 if (IsEmptyFin(fin))
                 {
-                    if (_highestSeenBlockId >= 0 || _nextDeliverBlockId != 0 || _blocks.Count != 0) { _fatalProtocolError = true; break; }
+                    if (_highestSeenBlockId >= 0 || _nextDeliverBlockId != 0 || _blocks.Count != 0) { _fatalProtocolError = true; MalformedDrops++; break; }
                     _fin = fin;
                     _reportNeeded = true;
                     break;
@@ -518,6 +555,7 @@ public sealed class CodedDatagramReceiver : IDisposable
                 if (fin.LastSymbolIndex >= _kMax || fin.LastDataLen == 0 || fin.LastDataLen > _maxSymbolBytes)
                 {
                     _fatalProtocolError = true;
+                    MalformedDrops++;
                     break;
                 }
                 _fin = fin;
@@ -525,10 +563,10 @@ public sealed class CodedDatagramReceiver : IDisposable
                 if (_blocks.TryGetValue(fin.LastBlockId, out ReceiveBlock? finalBlock))
                 {
                     int expectedK = fin.LastSymbolIndex + 1;
-                    if (expectedK > _kMax || LearnK(finalBlock, expectedK) != 0) { _fatalProtocolError = true; break; }
-                    if (finalBlock.W != 0 && fin.LastDataLen > finalBlock.W) { _fatalProtocolError = true; break; }
+                    if (expectedK > _kMax || LearnK(finalBlock, expectedK) != 0) { _fatalProtocolError = true; MalformedDrops++; break; }
+                    if (finalBlock.W != 0 && fin.LastDataLen > finalBlock.W) { _fatalProtocolError = true; MalformedDrops++; break; }
                     ushort knownLen = finalBlock.DataLengths?[fin.LastSymbolIndex] ?? 0;
-                    if (knownLen != 0 && knownLen != fin.LastDataLen) { _fatalProtocolError = true; break; }
+                    if (knownLen != 0 && knownLen != fin.LastDataLen) { _fatalProtocolError = true; MalformedDrops++; break; }
                 }
                 _reportNeeded = true;
                 break;
@@ -539,8 +577,13 @@ public sealed class CodedDatagramReceiver : IDisposable
     /// <summary>Caller-driven timer: emits periodic or rate-limited REPORT frames while blocks are pending.</summary>
     public void Tick(long nowMs)
     {
+        lock (_sync) TickCore(nowMs);
+    }
+
+    private void TickCore(long nowMs)
+    {
         if (Volatile.Read(ref _disposed) != 0 || _fatalProtocolError || _peerAborted) return;
-        if (_fin is not null && !_eofDelivered) TryDeliver();
+        if (!_eofDelivered && (_fin is not null || _deliveryBlocked)) TryDeliver();
         if (_eofDelivered)
         {
             if (_eofReportPending)
@@ -594,6 +637,7 @@ public sealed class CodedDatagramReceiver : IDisposable
     private void TryDeliver()
     {
         if (_fatalProtocolError || _peerAborted || _eofDelivered) return;
+        _deliveryBlocked = false;
         if (_fin is not null && IsEmptyFin(_fin))
         {
             if (_highestSeenBlockId >= 0 || _nextDeliverBlockId != 0 || _blocks.Count != 0)
@@ -642,7 +686,7 @@ public sealed class CodedDatagramReceiver : IDisposable
                 for (int s = block.NextDeliverSymbol; s < k; s++)
                 {
                     int len = s == k - 1 ? _fin.LastDataLen : block.W;
-                    Deliver(block.Data.AsSpan(s * block.W, len));
+                    if (!Deliver(block.Data.AsSpan(s * block.W, len))) return;
                     block.NextDeliverSymbol = s + 1;
                 }
                 RemoveBlock(block);
@@ -665,7 +709,7 @@ public sealed class CodedDatagramReceiver : IDisposable
             }
             for (int s = block.NextDeliverSymbol; s < k - 1; s++)
             {
-                Deliver(block.Data.AsSpan(s * block.W, block.W));
+                if (!Deliver(block.Data.AsSpan(s * block.W, block.W))) return;
                 block.NextDeliverSymbol = s + 1;
             }
             if (block.NextDeliverSymbol == k - 1)
@@ -677,7 +721,7 @@ public sealed class CodedDatagramReceiver : IDisposable
                 }
                 if (knownNotFinal || lastLength == block.W)
                 {
-                    Deliver(block.Data.AsSpan((k - 1) * block.W, block.W));
+                    if (!Deliver(block.Data.AsSpan((k - 1) * block.W, block.W))) return;
                     block.NextDeliverSymbol = k;
                 }
                 else break;
@@ -703,11 +747,16 @@ public sealed class CodedDatagramReceiver : IDisposable
         _onEndOfStream?.Invoke();
     }
 
-    private void Deliver(ReadOnlySpan<byte> bytes)
+    private bool Deliver(ReadOnlySpan<byte> bytes)
     {
-        if (bytes.IsEmpty) return;
+        if (bytes.IsEmpty) return true;
+        if (!_onData(bytes))
+        {
+            _deliveryBlocked = true;
+            return false;
+        }
         _deliveredBytes += bytes.Length;
-        _onData(bytes);
+        return true;
     }
 
     private static bool IsEmptyFin(FecFinFrame fin) =>

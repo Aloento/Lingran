@@ -54,7 +54,53 @@ public sealed class ReceiverHardeningTests
         delivered = bytes;
         eofCount = () => eofs;
         scopeMarker = 0;
-        return new CodedDatagramReceiver(7, options, negotiated, 60, data => { for (int i = 0; i < data.Length; i++) bytes.Add(data[i]); }, () => eofs++, _ => { }, new FecReceiveCredit(options.ConnectionWindowBytes));
+        return new CodedDatagramReceiver(7, options, negotiated, 60, data => { for (int i = 0; i < data.Length; i++) bytes.Add(data[i]); return true; }, () => eofs++, _ => { }, new FecReceiveCredit(options.ConnectionWindowBytes));
+    }
+
+    [Fact]
+    public void Delivery_backpressure_retains_block_and_retries_on_tick_without_double_delivery()
+    {
+        QuicFecOptions options = Options(maxBlockK: 8, maxParityR: 4);
+        FecCapabilities negotiated = Negotiated(maxBlockK: 8, maxParityR: 4);
+        var credit = new FecReceiveCredit(options.ConnectionWindowBytes);
+        bool accept = false;
+        int callbacks = 0;
+        int eofs = 0;
+        var bytes = new List<byte>();
+        var receiver = new CodedDatagramReceiver(7, options, negotiated, 60, data =>
+        {
+            callbacks++;
+            if (!accept) return false;
+            for (int i = 0; i < data.Length; i++) bytes.Add(data[i]);
+            return true;
+        }, () => eofs++, _ => { }, credit);
+
+        receiver.OnDatagram(Data(blockId: 0, blockK: 1, index: 0, symbolBytes: 64, dataLen: 64), 0);
+        Assert.Empty(bytes);
+        Assert.Equal(0L, receiver.DeliveredBytes);
+        Assert.Equal(0, receiver.BlocksCompleted);
+        Assert.True(receiver.RetainedBlockBytes > 0);
+        Assert.True(credit.UsedBytes > 0);
+
+        receiver.Tick(5);
+        Assert.Empty(bytes);
+        Assert.Equal(2, callbacks);
+        Assert.True(receiver.RetainedBlockBytes > 0);
+
+        accept = true;
+        receiver.Tick(10);
+        Assert.Equal(64, bytes.Count);
+        Assert.Equal(64L, receiver.DeliveredBytes);
+        Assert.Equal(1, receiver.BlocksCompleted);
+        Assert.Equal(0, receiver.RetainedBlockBytes);
+        Assert.Equal(0, credit.UsedBytes);
+        Assert.Equal(0, eofs);
+
+        receiver.Tick(15);
+        Assert.Equal(64, bytes.Count);
+        Assert.Equal(3, callbacks);
+        receiver.Dispose();
+        Assert.Equal(0, credit.UsedBytes);
     }
 
     [Fact]
@@ -136,7 +182,7 @@ public sealed class ReceiverHardeningTests
         FecCapabilities negotiated = Negotiated(maxBlockK: 8, maxParityR: 4);
         var reports = new List<FecControlFrame>();
         int eofs = 0;
-        var receiver = new CodedDatagramReceiver(7, options, negotiated, 60, _ => { }, () => eofs++, frame => reports.Add(frame), new FecReceiveCredit(options.ConnectionWindowBytes));
+        var receiver = new CodedDatagramReceiver(7, options, negotiated, 60, _ => true, () => eofs++, frame => reports.Add(frame), new FecReceiveCredit(options.ConnectionWindowBytes));
 
         receiver.OnControlFrame(new FecFinFrame(0, QuicFecProtocol.EmptyFinSymbolIndex, 0), 0);
         for (long now = 0; now <= 100; now += 5) receiver.Tick(now);
@@ -187,8 +233,8 @@ public sealed class ReceiverHardeningTests
         QuicFecOptions options = Options(maxBlockK: 64, maxParityR: 96, flowWindow: window);
         FecCapabilities negotiated = Negotiated(maxBlockK: 64, maxParityR: 96, maxSymbolBytes: 1400);
         var credit = new FecReceiveCredit(window);
-        var first = new CodedDatagramReceiver(7, options, negotiated, 60, _ => { }, null, _ => { }, credit);
-        var second = new CodedDatagramReceiver(7, options, negotiated, 60, _ => { }, null, _ => { }, credit);
+        var first = new CodedDatagramReceiver(7, options, negotiated, 60, _ => true, null, _ => { }, credit);
+        var second = new CodedDatagramReceiver(7, options, negotiated, 60, _ => true, null, _ => { }, credit);
 
         for (uint blockId = 0; blockId < 13; blockId++)
         {
@@ -240,7 +286,7 @@ public sealed class ReceiverHardeningTests
         for (int iteration = 0; iteration < 64; iteration++)
         {
             var credit = new FecReceiveCredit(window);
-            var receiver = new CodedDatagramReceiver(7, options, negotiated, 60, _ => { }, null, _ => { }, credit);
+            var receiver = new CodedDatagramReceiver(7, options, negotiated, 60, _ => true, null, _ => { }, credit);
             byte[] buffer = new byte[256];
             for (int step = 0; step < 128; step++)
             {
@@ -314,6 +360,72 @@ public sealed class ReceiverHardeningTests
                 Assert.NotNull(frame);
                 Assert.InRange(consumed, 4, length);
             }
+        }
+    }
+
+    [Fact]
+    public async Task Concurrent_dispose_and_datagrams_never_throw_or_leak_shared_credit()
+    {
+        const int ledgerLimit = 128 * 1024 * 1024;
+        var options = new QuicFecOptions
+        {
+            Enabled = true,
+            TcpFec = true,
+            UdpFec = false,
+            MaxBlockK = 64,
+            MaxParityR = 96,
+            MaxSymbolBytes = 1400,
+            BlockFlushMs = 10,
+            TargetResidual = 0.002,
+            MaxOverheadRatio = 1.25,
+            ReportIntervalMs = 20,
+            HarqEnabled = true,
+            DirectRetransmitEnabled = true,
+            FlowWindowBytes = 64 * 1024 * 1024,
+            ConnectionWindowBytes = ledgerLimit,
+            MaxBlocksAhead = 512,
+        };
+        FecCapabilities negotiated = Negotiated(maxBlockK: 64, maxParityR: 96, maxSymbolBytes: 1400);
+        byte[][] prefilled = Enumerable.Range(0, 120)
+            .Select(blockId => Data((uint)blockId, blockK: 64, index: 0, symbolBytes: 1400, dataLen: 1400))
+            .ToArray();
+        byte[][] racedDatagrams = Enumerable.Range(120, 24)
+            .Select(blockId => Data((uint)blockId, blockK: 64, index: 0, symbolBytes: 1400, dataLen: 1400))
+            .ToArray();
+
+        for (int trial = 0; trial < 80; trial++)
+        {
+            var credit = new FecReceiveCredit(ledgerLimit);
+            var receiver = new CodedDatagramReceiver(
+                7, options, negotiated, 60, _ => true, null, _ => { }, credit);
+            foreach (byte[] datagram in prefilled) receiver.OnDatagram(datagram, 0);
+            Assert.True(credit.UsedBytes > 0);
+
+            using var barrier = new Barrier(2);
+            Task<int> worker = Task.Run(() =>
+            {
+                barrier.SignalAndWait();
+                int errors = 0;
+                foreach (byte[] datagram in racedDatagrams)
+                {
+                    try { receiver.OnDatagram(datagram, 1); }
+                    catch (Exception) { errors++; }
+                }
+                return errors;
+            });
+            Task disposer = Task.Run(() =>
+            {
+                barrier.SignalAndWait();
+                receiver.Dispose();
+            });
+            await Task.WhenAll(worker, disposer);
+
+            Assert.Equal(0, await worker);
+            Assert.Equal(0, receiver.RetainedBlockBytes);
+            Assert.Equal(0, credit.UsedBytes);
+            receiver.Dispose();
+            Assert.Equal(0, receiver.RetainedBlockBytes);
+            Assert.Equal(0, credit.UsedBytes);
         }
     }
 }

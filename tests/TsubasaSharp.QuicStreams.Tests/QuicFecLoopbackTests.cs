@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using Meziantou.Framework.MsQuic;
@@ -497,6 +498,200 @@ public sealed class QuicFecLoopbackTests
             () => harness.Server.Statistics.CompletedFlows == 1 && harness.Server.Statistics.ActiveFlows == 0,
             TimeSpan.FromSeconds(10)), "The FEC flow did not complete after malformed datagrams were dropped.");
         Assert.Equal(0, harness.Server.Statistics.ExitIoErrors);
+    }
+
+    [ThinQuicFact]
+    public async Task Fec_two_flows_charge_unread_chunks_to_the_shared_connection_ledger()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        const int flowWindow = 1024 * 1024;
+        const int connectionWindow = 3 * 1024 * 1024;
+        static QuicFecOptions LimitedOptions()
+        {
+            QuicFecOptions options = FecOptions();
+            options.FlowWindowBytes = flowWindow;
+            options.ConnectionWindowBytes = connectionWindow;
+            return options;
+        }
+        var exits = new ConcurrentQueue<ScriptedExitConnection>();
+        var unblockExitWrites = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new TestConnector();
+        connector.Handler = (_, _) =>
+        {
+            var exit = new ScriptedExitConnection(echo: false)
+            {
+                OnWrite = (_, token) => new ValueTask(unblockExitWrites.Task.WaitAsync(token)),
+            };
+            exits.Enqueue(exit);
+            return ValueTask.FromResult<ITcpExitConnection>(exit);
+        };
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = LimitedOptions() }, connector: connector, cancellationToken: ct);
+        await using QuicStreamExitSession session = harness.CreateSession(
+            harness.Token, options: harness.ClientOptions(fec: LimitedOptions()));
+        await session.StartAsync(ct);
+        IEntryTcpFlow first = await session.OpenTcpExitAsync(Request(), ct);
+        IEntryTcpFlow second = await session.OpenTcpExitAsync(Request(), ct);
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(() => exits.Count == 2, TimeSpan.FromSeconds(10)));
+        ScriptedExitConnection[] exitArray = exits.ToArray();
+        byte[] firstPayload = ThinQuicTestData.Payload(900 * 1024 + 17);
+        byte[] secondPayload = ThinQuicTestData.Payload(900 * 1024 + 53);
+        try
+        {
+            Task writes = Task.WhenAll(WriteChunkedAsync(first, firstPayload, ct), WriteChunkedAsync(second, secondPayload, ct));
+            await writes.WaitAsync(TimeSpan.FromSeconds(15), ct);
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(
+                () =>
+                {
+                    QuicStreamSessionServer.FecReceiveDiagnostics current = harness.Server.GetFecReceiveDiagnostics();
+                    return current.FlowsWithQueuedBytes >= 2 && current.QueuedReservedBytes >= 1_700_000;
+                },
+                TimeSpan.FromSeconds(15)), "The two flows did not queue unread application chunks as expected.");
+
+            QuicStreamSessionServer.FecReceiveDiagnostics snapshot = default;
+            bool settled = false;
+            for (int attempt = 0; attempt < 40; attempt++)
+            {
+                QuicStreamSessionServer.FecReceiveDiagnostics current = harness.Server.GetFecReceiveDiagnostics();
+                Assert.True(current.CreditUsed <= connectionWindow, "Shared receive credit exceeded the connection window.");
+                await Task.Delay(50, ct);
+                QuicStreamSessionServer.FecReceiveDiagnostics next = harness.Server.GetFecReceiveDiagnostics();
+                if (next == current)
+                {
+                    snapshot = next;
+                    settled = true;
+                    break;
+                }
+            }
+            Assert.True(settled, "The receive-memory diagnostics did not settle while exit writes were blocked.");
+            Assert.Equal(2, snapshot.FlowCount);
+            Assert.Equal(2, snapshot.FlowsWithQueuedBytes);
+            Assert.True(snapshot.QueuedReservedBytes >= 1_700_000, "Unread chunk reservations were not reported.");
+            Assert.Equal(snapshot.BlockRetainedBytes + snapshot.QueuedReservedBytes, snapshot.CreditUsed);
+            Assert.True(snapshot.CreditUsed <= connectionWindow, "Shared receive credit exceeded the connection window.");
+        }
+        finally
+        {
+            unblockExitWrites.TrySetResult();
+        }
+
+        await first.CompleteWritesAsync(ct);
+        await second.CompleteWritesAsync(ct);
+        foreach (ScriptedExitConnection exit in exitArray)
+            await exit.ClientFin.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => exitArray.Any(exit => exit.ReceivedBytes.AsSpan().SequenceEqual(firstPayload))
+                && exitArray.Any(exit => exit.ReceivedBytes.AsSpan().SequenceEqual(secondPayload)),
+            TimeSpan.FromSeconds(15)), "The target exits did not receive both payloads intact after unblocking reads.");
+        foreach (ScriptedExitConnection exit in exitArray) exit.CompleteTargetWrites();
+        using var eofCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        eofCts.CancelAfter(TimeSpan.FromSeconds(15));
+        Assert.Equal(0, await first.ReadAsync(new byte[1], eofCts.Token));
+        Assert.Equal(0, await second.ReadAsync(new byte[1], eofCts.Token));
+        await first.DisposeAsync();
+        await second.DisposeAsync();
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => harness.Server.Statistics.ActiveFlows == 0 && harness.Server.Statistics.CompletedFlows == 2,
+            TimeSpan.FromSeconds(15)), "The two FEC flows did not complete.");
+        await session.CloseAsync();
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () =>
+            {
+                QuicStreamSessionServer.FecReceiveDiagnostics final = harness.Server.GetFecReceiveDiagnostics();
+                return final.CreditUsed == 0 && final.BlockRetainedBytes == 0 && final.QueuedReservedBytes == 0 && final.FlowCount == 0;
+            },
+            TimeSpan.FromSeconds(15)), "Receive credit was not returned after flow completion.");
+    }
+
+    [ThinQuicFact]
+    public async Task Fec_disposing_flow_races_datagrams_and_returns_credit_for_sibling_flow()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        static QuicFecOptions SharedOptions()
+        {
+            QuicFecOptions options = FecOptions();
+            options.FlowWindowBytes = 1024 * 1024;
+            options.ConnectionWindowBytes = 2 * 1024 * 1024;
+            return options;
+        }
+        var connector = new TestConnector();
+        connector.Handler = (_, _) => ValueTask.FromResult<ITcpExitConnection>(new ScriptedExitConnection(echo: true));
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = SharedOptions() }, connector: connector, cancellationToken: ct);
+        await using QuicStreamExitSession session = harness.CreateSession(
+            harness.Token, options: harness.ClientOptions(fec: SharedOptions()));
+        await session.StartAsync(ct);
+
+        IEntryTcpFlow rawA = await session.OpenTcpExitAsync(Request(), ct);
+        QuicFecTcpFlow flowA = Assert.IsType<QuicFecTcpFlow>(rawA);
+        IEntryTcpFlow sibling = await session.OpenTcpExitAsync(Request(), ct);
+        uint flowId = flowA.FlowId;
+        byte[] payload = new byte[1200];
+        new Random(0x51B1).NextBytes(payload);
+        static byte[] MakeData(uint flowId, uint blockId, byte[] payload)
+        {
+            var header = new FecDatagramHeader(
+                QuicFecProtocol.Version, FecDatagramType.Data, FecDatagramMode.Tcp, 1,
+                flowId, blockId, 0, (ushort)payload.Length, (ushort)payload.Length, 0);
+            byte[] datagram = new byte[header.TotalLength];
+            FecDatagramCodec.Encode(header, payload, datagram);
+            return datagram;
+        }
+        for (uint blockId = 0; blockId < 400; blockId++)
+            flowA.Flow.OnDatagram(MakeData(flowId, blockId, payload), Environment.TickCount64);
+        Assert.True(session.FecReceiveCreditUsed > 200_000, "Direct datagrams did not reserve shared receive credit.");
+        Assert.True(session.FecReceiveCreditUsed <= 2 * 1024 * 1024);
+
+        byte[][] racedDatagrams = Enumerable.Range(400, 48)
+            .Select(blockId => MakeData(flowId, (uint)blockId, payload))
+            .ToArray();
+        using var barrier = new Barrier(2);
+        Task<int> injector = Task.Run(() =>
+        {
+            barrier.SignalAndWait();
+            int errors = 0;
+            foreach (byte[] datagram in racedDatagrams)
+            {
+                try { flowA.Flow.OnDatagram(datagram, Environment.TickCount64); }
+                catch (Exception) { errors++; }
+            }
+            return errors;
+        });
+        Task disposer = Task.Run(async () =>
+        {
+            barrier.SignalAndWait();
+            try { await flowA.DisposeAsync(); }
+            catch (Exception) { }
+        });
+        await Task.WhenAll(injector, disposer);
+
+        Assert.Equal(0, await injector);
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => session.FecReceiveCreditUsed == 0, TimeSpan.FromSeconds(10)),
+            "Disposing the raced flow did not return all of its shared receive credit.");
+
+        byte[] siblingPayload = ThinQuicTestData.Payload(100_000 + 37);
+        await WriteChunkedAsync(sibling, siblingPayload, ct);
+        byte[] echoed = await ReadExactlyFlowAsync(sibling, siblingPayload.Length, ct);
+        Assert.True(siblingPayload.AsSpan().SequenceEqual(echoed), "The sibling FEC flow failed after the raced flow was disposed.");
+        await sibling.CompleteWritesAsync(ct);
+        using var eofCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        eofCts.CancelAfter(TimeSpan.FromSeconds(15));
+        Assert.Equal(0, await sibling.ReadAsync(new byte[1], eofCts.Token));
+        await sibling.DisposeAsync();
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => session.FecReceiveCreditUsed == 0, TimeSpan.FromSeconds(10)),
+            "The sibling flow did not release its shared receive credit after disposal.");
+        await session.CloseAsync();
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => harness.Server.Statistics.ActiveFlows == 0, TimeSpan.FromSeconds(15)),
+            "Server FEC flows remained active after disposal.");
+        QuicStreamSessionServer.FecReceiveDiagnostics final = harness.Server.GetFecReceiveDiagnostics();
+        Assert.Equal(0, final.CreditUsed);
+        Assert.Equal(0, final.BlockRetainedBytes);
+        Assert.Equal(0, final.QueuedReservedBytes);
     }
 
     private sealed class RawFecFlow(RawThinClient client, MsQuicStream admission, MsQuicStream flow) : IAsyncDisposable

@@ -18,6 +18,8 @@ public sealed partial class QuicStreamExitSession
     private FecReceiveCredit? _fecReceiveCredit;
     private bool _fecProfile;
 
+    internal long FecReceiveCreditUsed => _fecReceiveCredit?.UsedBytes ?? 0;
+
     private async ValueTask<FecCapabilities> AdmitFecAsync(MsQuicStream admission, string token, CancellationToken cancellationToken)
     {
         FecCapabilities client = _options.Fec.ToCapabilities();

@@ -59,7 +59,7 @@ public sealed class CdrlKernelTests
             _lossProbability = lossProbability;
             _dropPredicate = dropPredicate;
             Receiver = new CodedDatagramReceiver(7, options, negotiated, srtMs,
-                data => _received.Write(data),
+                data => { _received.Write(data); return true; },
                 () => Eof = true,
                 frame => _controls.Add((Now + 5, frame)),
                 new FecReceiveCredit(options.ConnectionWindowBytes));
@@ -249,7 +249,7 @@ public sealed class CdrlKernelTests
         QuicFecOptions options = CreateOptions(maxBlockK: 8, maxParityR: 96);
         FecCapabilities negotiated = CreateNegotiated(maxBlockK: 8, maxParityR: 96);
         int delivered = 0;
-        var receiver = new CodedDatagramReceiver(7, options, negotiated, 60, data => delivered += data.Length, null, _ => { }, new FecReceiveCredit(options.ConnectionWindowBytes));
+        var receiver = new CodedDatagramReceiver(7, options, negotiated, 60, data => { delivered += data.Length; return true; }, null, _ => { }, new FecReceiveCredit(options.ConnectionWindowBytes));
         byte[] payload = new byte[8];
         var header = new FecDatagramHeader(1, FecDatagramType.Data, FecDatagramMode.Tcp, 8, 7, 0, 0, 8, 8, 0);
         byte[] datagram = new byte[header.TotalLength];
@@ -269,7 +269,7 @@ public sealed class CdrlKernelTests
         Assert.Equal(0, delivered);
 
         var disabled = new QuicFecOptions();
-        Assert.Throws<InvalidOperationException>(() => new CodedDatagramReceiver(7, disabled, negotiated, 60, _ => { }, null, _ => { }, new FecReceiveCredit(disabled.ConnectionWindowBytes)));
+        Assert.Throws<InvalidOperationException>(() => new CodedDatagramReceiver(7, disabled, negotiated, 60, _ => true, null, _ => { }, new FecReceiveCredit(disabled.ConnectionWindowBytes)));
         Assert.Throws<InvalidOperationException>(() => new CodedDatagramSender(7, disabled, negotiated, 64, 60, _ => { }, _ => { }));
         var sender = new CodedDatagramSender(7, options, negotiated, 64, 60, _ => { }, _ => { });
         sender.CompleteWrite(0);

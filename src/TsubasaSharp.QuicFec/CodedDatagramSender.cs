@@ -297,9 +297,10 @@ public sealed class CodedDatagramSender
                 mask &= mask - 1;
                 if (symbolIndex >= block.KActual) continue;
                 EmitData(block, symbolIndex, block.DataLengths[symbolIndex], closed: true);
-                block.DirectAttempts++;
                 DirectRetransmits++;
             }
+            // MaxDirectRetransmits bounds rounds for the block, not individual symbols in a round.
+            block.DirectAttempts++;
             block.NextDirectRetransmitAtMs = nowMs + _directRetransmitAfterMs * (1L << Math.Min(block.DirectAttempts - 1, 10));
         }
     }

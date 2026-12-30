@@ -87,7 +87,11 @@
       "src/TsubasaSharp.QuicStreams/TsubasaSharp.QuicStreams.csproj",
       "tests/TsubasaSharp.QuicStreams.Tests/TsubasaSharp.QuicStreams.Tests.csproj",
       "src/TsubasaSharp.SystemTuning/TsubasaSharp.SystemTuning.csproj",
-      "tests/TsubasaSharp.SystemTuning.Tests/TsubasaSharp.SystemTuning.Tests.csproj"
+      "tests/TsubasaSharp.SystemTuning.Tests/TsubasaSharp.SystemTuning.Tests.csproj",
+      "src/TsubasaSharp.L3/TsubasaSharp.L3.csproj",
+      "tests/TsubasaSharp.L3.Tests/TsubasaSharp.L3.Tests.csproj",
+      "src/TsubasaSharp.L3.Quic/TsubasaSharp.L3.Quic.csproj",
+      "tests/TsubasaSharp.L3.Quic.Tests/TsubasaSharp.L3.Quic.Tests.csproj"
     ]
   }
 }

@@ -43,6 +43,7 @@ internal sealed class QuicFecFlowConnection
     private readonly long _receivedBufferLimit;
     private readonly object _sendGate = new();
     private readonly object _receiveGate = new();
+    private readonly object _receiveBufferGate = new();
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly SemaphoreSlim _readGate = new(1, 1);
     private readonly object _controlGate = new();
@@ -58,6 +59,7 @@ internal sealed class QuicFecFlowConnection
     private int _controlProducers;
     private long _accountedInFlight;
     private long _bufferedReceiveBytes;
+    private bool _receiveBufferClosed;
     private long _consumedBytes;
     private long _creditedBytes;
     private long _lastCreditReportMs;
@@ -122,6 +124,7 @@ internal sealed class QuicFecFlowConnection
     internal long ParitySymbolsReceived => _receiver.ParitySymbolsReceived;
     internal long RetainedReceiveBytes => _receiver.RetainedBlockBytes;
     internal long ReceiveCreditUsed => _receiveCredit.UsedBytes;
+    internal long QueuedReceiveReservedBytes => Interlocked.Read(ref _bufferedReceiveBytes);
     internal double LossEstimate => _sender.LossEstimate;
     internal int UnackedBlocks => _sender.UnackedBlockCount;
 
@@ -187,23 +190,45 @@ internal sealed class QuicFecFlowConnection
         }
     }
 
-    private void ReceiveDataCallback(ReadOnlySpan<byte> data)
+    private bool ReceiveDataCallback(ReadOnlySpan<byte> data)
     {
-        if (data.IsEmpty) return;
-        long add = data.Length + ReceivedChunkOverheadBytes;
-        long current = Interlocked.Read(ref _bufferedReceiveBytes);
-        if (current + add > _receivedBufferLimit)
+        if (data.IsEmpty) return true;
+        int add = data.Length + ReceivedChunkOverheadBytes;
+        bool reserved = false;
+        lock (_receiveBufferGate)
         {
-            _ = FailAsync(QuicStreamProtocol.ExitIoErrorCode, new IOException("The QUIC-FEC receive buffer exceeded its byte budget; the flow was aborted."));
-            return;
+            if (Volatile.Read(ref _finished) == 0 && !_receiveBufferClosed
+                && _bufferedReceiveBytes + add <= _receivedBufferLimit)
+            {
+                int granted = _receiveCredit.TryAcquire(add);
+                if (granted == add)
+                {
+                    _bufferedReceiveBytes += add;
+                    reserved = true;
+                }
+                else if (granted > 0)
+                {
+                    _receiveCredit.Release(granted);
+                }
+            }
         }
-        byte[] copy = new byte[data.Length];
-        data.CopyTo(copy);
-        Interlocked.Add(ref _bufferedReceiveBytes, add);
-        if (!_received.Writer.TryWrite(copy))
+        // The block stays retained (and charged to the same ledger) when the shared queued-chunk
+        // budget cannot currently accept another chunk. Tick retries once ReadAsync frees credit.
+        if (!reserved) return false;
+        bool written;
+        try
         {
-            Interlocked.Add(ref _bufferedReceiveBytes, -add);
+            byte[] copy = new byte[data.Length];
+            data.CopyTo(copy);
+            written = _received.Writer.TryWrite(copy);
         }
+        catch
+        {
+            ReleaseReceivedBuffer(data.Length, chunkCompleted: true);
+            throw;
+        }
+        if (!written) ReleaseReceivedBuffer(data.Length, chunkCompleted: true);
+        return written;
     }
 
     private void ReceiveEndCallback() => _received.Writer.TryComplete();
@@ -211,7 +236,26 @@ internal sealed class QuicFecFlowConnection
     private void ReleaseReceivedBuffer(int payloadBytes, bool chunkCompleted)
     {
         long release = payloadBytes + (chunkCompleted ? ReceivedChunkOverheadBytes : 0);
-        if (release > 0) Interlocked.Add(ref _bufferedReceiveBytes, -release);
+        if (release <= 0) return;
+        lock (_receiveBufferGate)
+        {
+            if (_receiveBufferClosed) return;
+            if (release > _bufferedReceiveBytes) release = _bufferedReceiveBytes;
+            _bufferedReceiveBytes -= release;
+            _receiveCredit.Release((int)release);
+        }
+    }
+
+    private void CloseReceiveBuffer()
+    {
+        lock (_receiveBufferGate)
+        {
+            if (_receiveBufferClosed) return;
+            _receiveBufferClosed = true;
+            long release = _bufferedReceiveBytes;
+            _bufferedReceiveBytes = 0;
+            if (release > 0) _receiveCredit.Release((int)release);
+        }
     }
 
     private static void UpdateMax(ref long target, long value)
@@ -479,11 +523,11 @@ internal sealed class QuicFecFlowConnection
 
     internal void OnDatagram(byte[] datagram, long nowMs)
     {
-        if (Volatile.Read(ref _finished) != 0) return;
         bool violation;
         Exception? receiverException = null;
         lock (_receiveGate)
         {
+            if (Volatile.Read(ref _finished) != 0) return;
             try
             {
                 _receiver.OnDatagram(datagram, nowMs);
@@ -752,6 +796,7 @@ internal sealed class QuicFecFlowConnection
         }
         if (Interlocked.Exchange(ref _finished, 1) != 0) return false;
         lock (_sendGate) { ReleaseAllConnectionCreditLocked(); }
+        CloseReceiveBuffer();
         CancelCore();
         return true;
     }
@@ -791,6 +836,9 @@ internal sealed class QuicFecFlowConnection
         _failure = failure;
         lock (_sendGate) { ReleaseAllConnectionCreditLocked(); }
         try { _controlStream.Abort(MsQuicAbortDirection.Both, code == 0 ? QuicStreamProtocol.ExitIoErrorCode : code); } catch (Exception) { }
+        // Release every queued-chunk reservation before completing the channel so a failure or
+        // abort cannot strand shared receive credit while unread chunks remain queued.
+        CloseReceiveBuffer();
         // Complete the receive channel with the failure before cancelling pumps so a pending or
         // subsequent ReadAsync observes IOException rather than a clean EOF.
         _received.Writer.TryComplete(failure);
@@ -847,7 +895,13 @@ internal sealed class QuicFecFlowConnection
         catch (Exception)
         {
         }
-        try { _receiver.Dispose(); } catch (Exception) { }
+        // OnDatagram and receiver disposal must be mutually exclusive even after the pump wait
+        // times out or a pump has already resolved this flow reference.
+        lock (_receiveGate)
+        {
+            CloseReceiveBuffer();
+            _receiver.Dispose();
+        }
         try { _writeGate.Dispose(); } catch (Exception) { }
         try { _readGate.Dispose(); } catch (Exception) { }
         try { _cts.Dispose(); } catch (Exception) { }

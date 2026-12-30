@@ -15,5 +15,7 @@
     <InternalsVisibleTo Include="TsubasaSharp.QuicStreams" />
     <InternalsVisibleTo Include="TsubasaSharp.QuicStreams.Tests" />
     <InternalsVisibleTo Include="TsubasaSharp.ServerHost" />
+    <InternalsVisibleTo Include="TsubasaSharp.L3.Quic" />
+    <InternalsVisibleTo Include="TsubasaSharp.L3.Quic.Tests" />
   </ItemGroup>
 </Project>

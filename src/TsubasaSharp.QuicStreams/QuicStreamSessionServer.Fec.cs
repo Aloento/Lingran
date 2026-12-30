@@ -12,6 +12,33 @@ namespace TsubasaSharp.QuicStreams;
 /// <summary>Server-side QUIC-FEC/1 admission, DATAGRAM pump and TCP CDRL flow relay.</summary>
 public sealed partial class QuicStreamSessionServer
 {
+    internal readonly record struct FecReceiveDiagnostics(
+        long CreditUsed, long BlockRetainedBytes, long QueuedReservedBytes, int FlowCount, int FlowsWithQueuedBytes);
+
+    /// <summary>Test-only snapshot of receive memory accounted across live FEC connections.</summary>
+    internal FecReceiveDiagnostics GetFecReceiveDiagnostics()
+    {
+        long creditUsed = 0;
+        long blockRetained = 0;
+        long queued = 0;
+        int flows = 0;
+        int flowsWithQueued = 0;
+        foreach (ConnectionState state in _connections.Keys)
+        {
+            FecReceiveCredit? ledger = state.FecReceiveCredit;
+            if (ledger is not null) creditUsed += ledger.UsedBytes;
+            foreach (QuicFecFlowConnection flow in state.FecFlows.Values)
+            {
+                flows++;
+                blockRetained += flow.RetainedReceiveBytes;
+                long flowQueued = flow.QueuedReceiveReservedBytes;
+                queued += flowQueued;
+                if (flowQueued > 0) flowsWithQueued++;
+            }
+        }
+        return new FecReceiveDiagnostics(creditUsed, blockRetained, queued, flows, flowsWithQueued);
+    }
+
     private async Task<long> ServeFecConnectionAsync(ConnectionState state)
     {
         MsQuicConnection connection = state.Connection;
