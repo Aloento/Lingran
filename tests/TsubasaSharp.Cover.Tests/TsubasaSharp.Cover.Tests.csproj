@@ -5,10 +5,6 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(MsQuicNativeDll)' != ''">
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <SelfContained>true</SelfContained>
-  </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
@@ -21,7 +17,5 @@
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
-  <Target Name="CopyMsQuicNativeRuntime" AfterTargets="Build" Condition="'$(MsQuicNativeDll)' != ''">
-    <Copy SourceFiles="$(MsQuicNativeDll)" DestinationFiles="$(OutDir)msquic.dll" OverwriteReadOnlyFiles="true" />
-  </Target>
+  <Import Project="..\..\eng\MsQuicNative.targets" />
 </Project>
