@@ -1,0 +1,103 @@
+name: L3 macOS gateway
+
+# Unit tests run without privileges. The real kernel gate runs only in the guarded sudo step below on a
+# disposable macOS runner: it backs up /etc/pf.conf, records PF/forwarding/default-route baseline, uses the
+# unique test pool 100.64.10.0/24 and PF anchors tsl3gate[_nat], never modifies the default route, and restores
+# the baseline in an EXIT trap. IPv6/NAT66 real gate is opt-in only when a host has global IPv6 egress.
+
+on:
+  push:
+    paths:
+      - 'src/TsubasaSharp.L3.Hosts/**'
+      - 'tests/TsubasaSharp.L3.Hosts.Tests/**'
+      - '.github/workflows/l3-macos-gateway.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-gateway:
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup .NET (global.json)
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Restore L3 host tests
+        run: dotnet restore tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj
+      - name: Build L3 host tests
+        run: dotnet build tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-restore --nologo
+      - name: Unit tests (no privileges)
+        run: dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo --filter "FullyQualifiedName!~MacOsGatewayIntegrationTests" --logger "console;verbosity=normal"
+      - name: Real macOS kernel gate (sudo, guarded harness)
+        shell: bash
+        run: |
+          set -euo pipefail
+          backup="$(mktemp /tmp/tsl3-pf-conf-backup.XXXXXX)"
+          sudo cp /etc/pf.conf "$backup"
+          initial_pf="$(sudo pfctl -si 2>&1 | sed -n 's/.*Status: *\([A-Za-z]*\).*/\1/p' | head -n 1 || true)"
+          initial_fwd4="$(/usr/sbin/sysctl -n net.inet.ip.forwarding 2>/dev/null || echo 0)"
+          initial_fwd6="$(/usr/sbin/sysctl -n net.inet6.ip6.forwarding 2>/dev/null || echo 0)"
+          egress="$(route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}')"
+          echo "initial_pf=${initial_pf:-Unknown} initial_fwd4=$initial_fwd4 initial_fwd6=$initial_fwd6 egress=$egress"
+          echo '--- before default route ---'
+          route -n get default || true
+          echo '--- before pf.conf sha256 ---'
+          shasum -a 256 /etc/pf.conf || true
+          cleanup() {
+            rc=$?
+            set +e
+            echo "=== macOS gateway harness cleanup (test rc=$rc) ==="
+            sudo cp "$backup" /etc/pf.conf
+            sudo pfctl -a tsl3gate -F all >/dev/null 2>&1 || true
+            sudo pfctl -a tsl3gate_nat -F all >/dev/null 2>&1 || true
+            sudo pfctl -f /etc/pf.conf >/dev/null 2>&1 || true
+            if [ "${initial_pf:-}" = "Disabled" ]; then sudo pfctl -d >/dev/null 2>&1 || true; fi
+            /usr/sbin/sysctl -w "net.inet.ip.forwarding=$initial_fwd4" >/dev/null 2>&1 || true
+            /usr/sbin/sysctl -w "net.inet6.ip6.forwarding=$initial_fwd6" >/dev/null 2>&1 || true
+            echo '--- post-cleanup pf status ---'
+            sudo pfctl -si 2>&1 | sed -n '1,4p' || true
+            echo '--- post-cleanup main filter anchors ---'
+            sudo pfctl -sr 2>&1 || true
+            echo '--- post-cleanup main nat anchors ---'
+            sudo pfctl -sn 2>&1 || true
+            echo '--- post-cleanup forwarding ---'
+            /usr/sbin/sysctl net.inet.ip.forwarding net.inet6.ip6.forwarding 2>&1 || true
+            echo '--- post-cleanup default route ---'
+            route -n get default || true
+            echo '--- post-cleanup pf.conf match ---'
+            cmp -s "$backup" /etc/pf.conf && echo PF_CONF_RESTORED || echo PF_CONF_MISMATCH
+            shasum -a 256 /etc/pf.conf || true
+            exit $rc
+          }
+          trap cleanup EXIT
+          DOTNET_BIN="$(command -v dotnet)"
+          DOTNET_ROOT_DIR="$(dirname "$DOTNET_BIN")"
+          sudo -E env \
+            TSUBASHARP_L3_MACOS_GATEWAY_TEST=1 \
+            TSUBASHARP_L3_MACOS_GATEWAY_DEBUG=1 \
+            TSUBASHARP_L3_MACOS_EGRESS="$egress" \
+            DOTNET_ROOT="$DOTNET_ROOT_DIR" \
+            DOTNET_CLI_HOME=/tmp/tsl3-dotnet-root \
+            DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+            DOTNET_NOLOGO=1 \
+            "$DOTNET_BIN" test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj \
+              -c Release --no-build --no-restore --nologo \
+              --filter "FullyQualifiedName~Real_macos_gateway_ipv4_nat_filter_icmp_tcp_and_cleanup|FullyQualifiedName~Real_macos_gateway_translates_kernel_icmp_errors_for_nat44" \
+              --logger "console;verbosity=detailed"
+      - name: Record IPv6 egress availability (IPv6 gate remains opt-in unproven)
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          echo '--- IPv6 addresses ---'
+          ifconfig | awk '/^[A-Za-z0-9]/{iface=$1} /inet6 /{print iface, $0}'
+          echo '--- IPv6 default route ---'
+          route -n get -inet6 default 2>&1
+          echo 'The IPv6/NAT66 test is gated by TSUBASHARP_L3_MACOS_GATEWAY_IPV6_TEST=1 and requires a global IPv6 egress address with a default route via that egress; this job does not claim IPv6 proof.'

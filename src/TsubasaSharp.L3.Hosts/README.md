@@ -1,8 +1,8 @@
 # TsubasaSharp.L3.Hosts
 
-Platform host slice for the self-owned QUIC-L3/1 path. This project currently contains the **Linux kernel gateway
-backend and host lifecycle** plus the reusable platform TUN adapter. It does not use any legacy gateway, relay,
-firewall or TunPipeline code.
+Platform host slice for the self-owned QUIC-L3/1 path. This project contains the **Linux kernel gateway
+backend**, the **macOS (Darwin) kernel gateway backend**, and the shared host lifecycle plus the reusable platform
+TUN adapter. It does not use any legacy gateway, relay, firewall or TunPipeline code.
 
 ## What is implemented (M2-L, review-fixed slice)
 
@@ -68,19 +68,97 @@ firewall or TunPipeline code.
   backend as `IL3LeaseCleaner`; shutdown disposes the server first, then rolls back platform state. Lease options
   (pools/gateways/MTU/families) and the `L3PolicyTable` instance must match between gateway and server.
 
+## macOS (Darwin) server gateway backend (M2-M)
+
+`L3MacOsGatewayBackend` implements `IL3GatewayBackend` for macOS 14+ (root / LaunchDaemon), using only C# and
+macOS OS interfaces (`MacOsUtunDevice`, `/sbin/ifconfig`, `/sbin/route`, `/sbin/pfctl`, Darwin `sysctlbyname`):
+
+- **utun**: opens `MacOsUtunDevice` with `TunName = "auto"` (kernel-assigned exclusive `utunN`) or an explicit canonical
+  `utunN`; refuses an existing interface. Configures MTU 1280..1500, gateway `/32` and `/128` on the utun, and exposes the
+  non-owning `L3PlatformTunDevice` adapter to the QUIC server. The four-byte AF header stays inside `MacOsUtunDevice`.
+- **Routing/forwarding**: adds only the enabled lease-pool prefix route(s) via `route -n add -net ... -interface utunN`
+  (IPv6 `-inet6`); preflight refuses an existing exact pool route or a pool overlapping any host/egress address subnet.
+  It never changes the default route and verifies the recorded default gateway/interface is unchanged after apply.
+  Only `net.inet.ip.forwarding` and `net.inet6.ip6.forwarding` are read, journaled before write, set to 1 and read back;
+  rollback restores only journaled originals after confirming the current value is still ours. The Darwin sysctl reader
+  uses `sysctlbyname`, not shell parsing.
+- **PF filter anchor** (`PfAnchorName`, default `tsl3gw`): mounted by a journaled insertion into the exact system
+  `pf.conf` (`nat-anchor "<name>_nat"` before translation directives, `anchor "<name>"` before filtering directives) and
+  loaded with `pfctl -a <name> -f`. Rules in order: mandatory drops of ICMP redirects (type 5), ICMPv6 RA/redirect
+  (134/137), DHCPv4/v6 ports from the tunnel, every host address (`to self`), all `L3SpecialAddresses` prefixes, the full
+  lease pool and gateway, **before** any allow rule; then the public-only allowlist expressed as stateless inbound pass
+  rules plus stateful `pass out quick on <egress>` rules (`flags S/SA keep state` for TCP, `keep state` for UDP/ICMP).
+  State is deliberately created only on the egress outbound rule so the egress interface is part of flow admission;
+  pool-sourced packets that do not match an egress allow rule are dropped on every interface. Unsolicited
+  egress-to-pool traffic is dropped at the egress inbound hook when it has no PF state (the real gate confirmed via
+  PF rule counters and tcpdump that stateful returns bypass that drop and that macOS PF re-evaluates translated
+  returns at the tunnel outbound hook, so no blanket outbound quick block is installed on the tunnel). Every rule
+  carries a `label "tsl3:v1:f:NNN"` manifest read back from `pfctl -a <name> -sr`; labels are compared in order
+  (distinct first occurrence; PF expands `self` and port lists sharing the label). No user-space packet processing,
+  NAT, forwarding or ICMP synthesis exists in the backend.
+- **PF NAT anchor** (`<name>_nat`): `nat on <egress> inet from <pool4> to any -> (<egress>)` and the inet6 NAT66+
+  equivalent, read back with `pfctl -a <name>_nat -sn` (macOS pfctl rejects labels on nat rules, so readback checks the
+  rule count and normalized `nat on ... -> (...)` signatures). No rdr/binat/full-cone/hairpin rule is installed.
+- **PF enable reference**: uses `pfctl -E` and records the returned token in the journal before continuing; rollback
+  releases only that token with `pfctl -X`, preserving any other PF enable reference. If `-E` fails without a token the
+  flag is cleared; if it was accepted ambiguously without a journaled token, recovery fails closed and requires manual
+  cleanup rather than guessing or globally disabling PF.
+- **Per-lease PF state cleanup** (`L3MacOsPfStateCleaner`): parses `pfctl -ss` for exact lease/pool addresses, runs
+  `pfctl -k <address>` only for residual target addresses, re-reads `pfctl -ss`, and returns false on any timeout,
+  residual or command error so `L3QuicServer` keeps the lease QUARANTINED. Startup clears all residual pool states before
+  the listener binds; rollback flushes only the owned anchors, clears pool states and removes only verified-owned routes.
+- **Journal/recovery**: `L3MacOsGatewayJournal` v1 records requested/actual TUN name, egress, anchor names, pools,
+  families, MTU/TTL/EgressMtu, exact original `pf.conf` bytes + SHA-256, planned applied hash, touched/enable flags, PF
+  token and original/applied forwarding sysctls. Tampered, mismatched or foreign journals fail closed. Recovery flushes
+  anchors, restores `pf.conf` only when its current hash is our applied or original hash (never over a foreign edit),
+  clears states, restores sysctls, removes owned routes, disposes the TUN and releases the token; failures keep the
+  journal and set Faulted for retry.
+- **Preflight**: root/macOS version check, egress existence/UP/RUNNING/MTU/usable address and default route per enabled
+  family, local-address/pool conflicts, no existing exact pool route/TUN/anchor/hook, anchor reads empty, state table
+  readable, `pfctl -n -f` check of the modified complete ruleset and both anchor rule files. No system object is changed
+  before preflight succeeds.
+
+### What is proven vs unproven on macOS
+
+- Unit/fake-kernel tests (cross-platform) cover options, PF plan/order/NAT, hook injection, journal validation,
+  ifconfig/route parsers, PF state parser/cleaner and full apply/rollback/recovery/quarantine state machines with the
+  exact command sequences. These run on Windows and in the CI unit step.
+- The guarded `macos-gateway` CI job runs on GitHub-hosted macOS (`macos-latest`) with passwordless sudo, a backup and
+  EXIT-trap restore of `/etc/pf.conf`, unique test pool `100.64.10.0/24`, anchors `tsl3gate`/`tsl3gate_nat`, and never
+  modifies the default route. **Proven by the real kernel gate on 2026-12-30 (run 52697637427, macOS 26 arm64,
+  tests 2/2 passed; unit tests 83/83):** anchor hook insertion/load/readback, IPv4 forwarding set/readback, owned pool
+  route, kernel ICMPv4 echo request/reply through NAT44 state, raw TCP SYN -> translated SYN-ACK, host-service
+  isolation and mandatory destination drops under an allow-all policy, per-lease PF state removal with residual
+  readback, and rollback restoring `/etc/pf.conf` bytes, forwarding sysctls, initial PF status, default route and
+  removing the TUN/owned route. `Real_macos_gateway_translates_kernel_icmp_errors_for_nat44` proved kernel-generated
+  ICMPv4 Destination Unreachable / Port Unreachable (type 3, code 3 from 1.1.1.1 for a closed UDP port) matched the
+  PF NAT44 state and was translated back to the lease, including the outer destination and quoted inner IPv4/UDP
+  tuple (outer 1.1.1.1 -> 100.64.10.2, inner source egress address:port -> 100.64.10.2:40403, inner destination
+  1.1.1.1:33434).
+- **Remaining unproven/hard gaps to track honestly:** IPv6/NAT66 real-kernel traffic is opt-in
+  (`TSUBASHARP_L3_MACOS_GATEWAY_IPV6_TEST=1`) because GitHub's macOS runners have no global IPv6 egress/default route;
+  the IPv6 test must be run on a dual-stack macOS host (it throws an explicit not-proven message when enabled on the
+  current runner). Deterministic IPv4 Fragmentation Needed (type 3 code 4) / IPv6 Packet Too Big (type 2) / Time
+  Exceeded translation is expected from the same PF stateful NAT path but has not been exercised on a controlled
+  network: hosted runners provide no controlled path MTU, and TTL=2 / TTL=1 UDP probes drew no Time-Exceeded reply
+  on this runner. TCP MSS clamping is not implemented in the PF plan (PF scrub max-mss is not wired; Linux nft covers
+  its baseline). Recovery after a crash in the tiny window between `pfctl -E` returning and its token being journaled
+  fails closed with manual-cleanup guidance. LaunchDaemon packaging/CLI strict-config wiring belongs to host wiring and
+  is not in this project yet.
+
 ## Explicitly not in this slice / still open
 
 - No CLI or strict JSON config wiring yet; options are constructed in code. `L3GatewayHost` is the embedding seam.
 - No production client host (`L3TunHost`) yet; QUIC-L3/1 client session exists in `TsubasaSharp.L3.Quic` and can use
   the platform TUN adapter, but client route/protection/journal/lifecycle wiring is the next slice.
-- Windows (Wintun + kernel forwarding + WFP + WinNAT/RRAS) and macOS (utun + PF NAT/state cleanup) gateway backends
-  are not implemented; Linux is the first proof, not v1 completion.
+- The Windows (Wintun + kernel forwarding + WFP + WinNAT/RRAS) gateway backend is a separate slice and is not
+  implemented in this branch; the macOS (utun + PF NAT/state cleanup) backend is implemented above. Linux and macOS
+  real gates are not by themselves v1 completion.
 - No OS-level kill switch (D1 open).
 - The real-root Linux netns gate is verified on A1 (Ubuntu aarch64 kernel 7.0.0-1013-oracle, 4 cores, root
   passwordless sudo, iproute2 6.19.0, nftables 1.1.6): `Real_linux_netns_gateway_handles_l3_icmp_nat_policy_mss_conntrack_and_recovery`
   passed (1 passed, 0 failed, ~7 s) on 2026-12-30 against the branch slice. The gate script has not yet been run on
-  the Windows workstation itself (no WSL/root there); Linux M2-L only is not v1 server completion because M2-W and
-  M2-M remain open.
+  the Windows workstation itself (no WSL/root there); Linux M2-L only is not v1 server completion.
 
 ## Tests
 
