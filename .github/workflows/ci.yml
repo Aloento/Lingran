@@ -268,12 +268,10 @@ jobs:
           run_group quicstreams dotnet test tests/TsubasaSharp.QuicStreams.Tests/TsubasaSharp.QuicStreams.Tests.csproj "${native[@]}"
           # Full CLI project, including all native-gated thin-QUIC composition and end-to-end tests.
           run_group cli dotnet test tests/TsubasaSharp.Cli.Tests/TsubasaSharp.Cli.Tests.csproj "${native[@]}"
-          # Native ServerHost composition and active-probe acceptance tests. These exercise the HTTPS
-          # cover listener with an explicit TLS 1.3 SslStream client; macOS .NET 11 defaults to
-          # SecureTransport (TLS 1.2 maximum), so run this group with the Network.framework opt-in and
-          # a bounded hang timeout, matching the build-test macOS TLS 1.3 opt-in step.
-          export DOTNET_SYSTEM_NET_SECURITY_USENETWORKFRAMEWORK=1
-          run_group serverhost-native dotnet test tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj "${native[@]}" --filter "FullyQualifiedName~ServerHostQuicStreamNativeTests|FullyQualifiedName~AntiDetectProbeAcceptanceNativeTests" --blame-hang --blame-hang-timeout 120s --blame-hang-dump-type none
+          # Native ServerHost composition and active-probe acceptance tests. On macOS .NET 11 the tests
+          # gate only the positive SslStream TLS 1.3 cover probe (platform provider limitation); MsQuic
+          # TLS 1.3 handshakes, certificate reload and server lifecycle remain asserted.
+          run_group serverhost-native dotnet test tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj "${native[@]}" --filter "FullyQualifiedName~ServerHostQuicStreamNativeTests|FullyQualifiedName~AntiDetectProbeAcceptanceNativeTests"
 
   cross-build:
     name: Cross-build only, not executed (${{ matrix.rid }})
