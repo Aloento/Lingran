@@ -579,6 +579,11 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
             return;
         }
         byte[] packet = buffer.AsSpan(0, info.TotalLength).ToArray();
+        if (!info.Ipv6 && !L3WinDivertPackets.VerifyIpv4HeaderChecksum(packet, l4))
+        {
+            int dbgMeaningful = packet.Length >= l4 + 8 + 20 ? 8 + (packet[l4 + 8] & 0x0f) * 4 + 8 : 28;
+            Record($"KERNEL_PMTU_IPV4_HEADER_DEBUG fold=0x{L3WinDivertPackets.Fold(packet.AsSpan(0, l4)):x4} len={packet.Length} declared={info.DeclaredLength} total={info.TotalLength} ihl={l4} addrFlags=0x{address.Flags:x8} ipflag={address.IpChecksum} header={Convert.ToHexString(packet.AsSpan(0, Math.Min(l4, packet.Length)))} icmpChk=0x{(packet.Length >= l4 + 4 ? BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(l4 + 2, 2)) : 0):x4} icmpFold=0x{L3WinDivertPackets.Fold(packet.AsSpan(l4)):x4} meaningful={dbgMeaningful} meaningfulFold=0x{(packet.Length >= l4 + dbgMeaningful ? L3WinDivertPackets.Fold(packet.AsSpan(l4, dbgMeaningful)) : (ushort)1):x4} meaningfulHeader={Convert.ToHexString(packet.AsSpan(l4, Math.Min(packet.Length - l4, dbgMeaningful)))}");
+        }
         if (info.Ipv6)
         {
             if (!L3WinDivertPackets.VerifyIcmpv6Checksum(packet, l4)) { RejectKernelPmtu("BAD_ICMPV6_CHECKSUM"); return; }

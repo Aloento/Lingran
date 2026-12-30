@@ -963,7 +963,7 @@ public sealed class WindowsWinDivertIntegrationTestsStageB
                 WfpSublayerKey = Guid.NewGuid(),
                 WinDivertDllDirectory = dllDirectory,
                 WinDivertExternalIpv4 = wanV4,
-                WinDivertUdpIdleSeconds = 1,
+                WinDivertUdpIdleSeconds = 4,
                 WinDivertTcpIdleSeconds = 1,
                 WinDivertIcmpIdleSeconds = 1,
                 WinDivertPortRangeStart = 49152,
@@ -974,7 +974,7 @@ public sealed class WindowsWinDivertIntegrationTestsStageB
             Assert.Equal(L3GatewayBackendState.Running, backend.State);
             L3WindowsWinDivertEngine engine = backend.EngineForTest ?? throw new XunitException("WinDivert engine was not created.");
             Assert.True(engine.Healthy, "engine fault: " + engine.LastFault);
-            Emit("STAGEB_IDLE_START_OK port_range=49152-49153 udp_idle=1 tcp_idle=1 icmp_idle=1");
+            Emit("STAGEB_IDLE_START_OK port_range=49152-49153 udp_idle=4 tcp_idle=1 icmp_idle=1");
 
             // Two UDP flows fill the two-port range; a third distinct flow is denied with PORT_EXHAUSTED and no WAN leak.
             byte[] udpAPayload = Encoding.ASCII.GetBytes("idle-udp-a");
@@ -1003,9 +1003,10 @@ public sealed class WindowsWinDivertIntegrationTestsStageB
             Emit($"STAGEB_IDLE_TEST_PORT_EXHAUSTION_VERIFIED port_range=49152-49153 active_flows=2 port_exhausted={engine.PortExhausted} no_wan_leak=True");
 
             // UDP idle expiry removes both mappings; a reply to an expired tuple is reinjected to the host, never returned to TUN.
+            // The 4-second UDP idle timer leaves deterministic headroom for the 1-second negative-WAN read above.
             long expiredBefore = engine.ExpiredMappings;
-            await WaitUntilAsync(() => engine.ActiveFlows == 0 && engine.ExpiredMappings >= expiredBefore + 2, TimeSpan.FromSeconds(6), "UDP flows did not expire on the 1-second idle timer; events: " + string.Join(" || ", engine.EventsSnapshot()));
-            Emit($"STAGEB_IDLE_EXPIRY_VERIFIED udp_idle_seconds=1 expired_mappings_delta={engine.ExpiredMappings - expiredBefore} active_flows=0");
+            await WaitUntilAsync(() => engine.ActiveFlows == 0 && engine.ExpiredMappings >= expiredBefore + 2, TimeSpan.FromSeconds(12), "UDP flows did not expire on the 4-second idle timer; events: " + string.Join(" || ", engine.EventsSnapshot()));
+            Emit($"STAGEB_IDLE_EXPIRY_VERIFIED udp_idle_seconds=4 expired_mappings_delta={engine.ExpiredMappings - expiredBefore} active_flows=0");
             long reinjectedBefore = engine.ReinjectedHost;
             await wan.WritePacketAsync(BuildUdpV4(peerV4, wanV4, 9001, extA, Encoding.ASCII.GetBytes("expired-reply")));
             byte[]? expiredReturn = await ReadMatchingAsync(backend.TunDevice, p => Matches(p, false, 17, peerV4, leaseV4, sourcePort: 9001), TimeSpan.FromMilliseconds(1000));
