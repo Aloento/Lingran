@@ -240,7 +240,7 @@ cover endpoint. Cover-only mode and the default LegacyV0 listener remain unchang
   no fragmentation, and no UDP over TCP streams. Datagram flows share the TCP flow caps; streams
   beyond a cap receive `UdpExitStatus.LimitExceeded`.
 - No SNI-based certificate selection (every server name receives the same cover certificate), no
-  revocation check (`X509RevocationMode.NoCheck`), no Linux/ARM64 or Schannel evidence, no
+  revocation check (`X509RevocationMode.NoCheck`), no Windows/Linux ARM64 native execution or Schannel evidence, no
   congestion-control performance comparison gated, and no production qualification.
 - Anti-detection gaps are recorded in [ADR-0001](../../docs/adr/ADR-0001-anti-detect-hardening.md):
   LegacyV0 still offers only the custom ALPN, lacks real HTTP/3 cover, answers unauthenticated
@@ -323,7 +323,7 @@ recorded **17 passed**, and `TsubasaSharp.ServerHost.Tests` recorded **133 passe
 real-Pebble ACME case), including the certificate-rotation, active-probe, bad-certificate
 fail-closed and H3 UDP fail-closed/connected-endpoint native cases. The full solution native-gated
 run recorded **3,790 passed, 12 skipped, 0 failed of 3,802** across 43 assemblies; an earlier
-ungated Release run recorded **3,703 passed, 67 skipped, 0 failed of 3,770**.
+ungated Release run recorded **3,710 passed, 92 skipped, 0 failed of 3,802**.
 These are bounded local results, not production, remote-node, anti-detection or throughput
 qualification.
 

@@ -49,7 +49,7 @@
 - The Windows TUN slice has injected-double tests only. It is not a production VPN boundary and does not establish system-wide capture or leak-free OS routing on a live machine.
 - Desktop, ACME, Relay and Gateway runtimes are not production-qualified. ACME has no public CA issuance or live DNS verification tests. Relay/Gateway retain models only, not forwarding runtimes.
 - Token storage keys are unencrypted at rest; production secret storage and key rotation hardware are out of scope.
-- No claim is made about lossy networks, remote nodes, Linux/ARM64 or production throughput/anti-detection.
+- No claim is made about lossy networks, remote nodes, Windows/Linux ARM64 native execution or production throughput/anti-detection.
 - Linux high-throughput thin QUIC DATAGRAM deployments require operator-set `net.core.rmem_max >= 32 MiB`; MsQuic sets `SO_RCVBUF` itself and the product only documents/warns, never mutating `net.core.*` sysctls.
 
 ## Related documentation

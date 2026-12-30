@@ -2,9 +2,12 @@ name: CI
 
 # v1.0.0 Phase 0: only the independently rebuilt, currently buildable subset is gated.
 # Product heads listed in the migration ledger are added back as they are rebuilt.
-# Native QUIC-STREAM/1 tests run on Windows x64 and Linux x64 with pinned MsQuic 2.6.5
-# OpenSSL archives staged by scripts/ci/stage-msquic.py. The macOS runner is explicitly
-# managed build/test-only until a pinned macOS dylib is supplied (native/msquic/PROVENANCE.md).
+# Native QUIC tests run on Windows x64, Linux x64, and macOS arm64/x64 with pinned
+# MsQuic 2.6.5 OpenSSL runtimes staged by scripts/ci/stage-msquic.py. The macos-native job runs
+# QuicStreams, the full CLI project and the ServerHost QUIC-STREAM/1 native group on macOS against
+# the pinned dylibs; H3 ServerHost native and Cover HTTP/3 tests run in the Windows/Ubuntu legs.
+# The macos-latest leg in build-test remains the managed build/test leg with its Network.framework
+# TLS 1.3 opt-in step.
 
 on:
   push:
@@ -75,7 +78,7 @@ jobs:
             rid: ""
             nativeFile: ""
             native: false
-            label: managed build/test-only (native artifact not supplied)
+            label: managed build/test (native QUIC groups in macos-native)
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -110,7 +113,7 @@ jobs:
         if: ${{ !matrix.native }}
         shell: bash
         run: |
-          echo "::notice title=Native QUIC tests not run::${RUNNER_OS} is managed build/test-only here: native/msquic/manifest.json has no pinned MsQuic 2.6.5 artifact for this runner. Native QUIC tests remain gated and are reported as skipped, not passed."
+          echo "::notice title=Managed test leg::${RUNNER_OS} runs the managed build/test leg here; the macOS native-gated QUIC groups run in the macos-native job with the pinned MsQuic 2.6.5 dylib. Native QUIC tests remain gated in this leg and are reported as skipped, not passed."
 
       - name: Stage pinned MsQuic native runtime (fail if unavailable or mismatched)
         if: ${{ matrix.native }}
@@ -194,6 +197,83 @@ jobs:
             echo "$failures macOS Network.framework TLS 1.3 test group(s) failed."
             exit 1
           fi
+
+  macos-native:
+    name: macOS native QUIC-STREAM/1 (${{ matrix.rid }})
+    needs: checks
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            rid: osx-arm64
+          - os: macos-15-intel
+            rid: osx-x64
+    env:
+      TSUBASHARP_MSQUIC_INTEGRATION: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET (global.json)
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Stage pinned MsQuic native runtime (fail if unavailable or mismatched)
+        run: python scripts/ci/stage-msquic.py --rid "${{ matrix.rid }}" --out-dir tmp/native-staged
+
+      - name: Restore current v1 solution (native-gated)
+        run: dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+
+      - name: Build current v1 solution (Release, native-gated)
+        run: dotnet build TsubasaSharp.slnx -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+
+      - name: Run native-gated macOS tests (executed, not skipped)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p tmp/native-test-logs
+          run_group() {
+            local name="$1"; shift
+            local log="tmp/native-test-logs/${name}.log"
+            echo "::group::${name}"
+            set +e
+            "$@" 2>&1 | tee "$log"
+            local rc=${PIPESTATUS[0]}
+            set -e
+            echo "::endgroup::"
+            if [ "$rc" -ne 0 ]; then
+              echo "${name}: dotnet test exited with $rc" >&2
+              exit "$rc"
+            fi
+            if ! grep -Eq 'Passed:[[:space:]]+[1-9][0-9]*' "$log"; then
+              echo "${name}: no passing tests were reported" >&2
+              exit 1
+            fi
+            if grep -Eq 'Skipped:[[:space:]]+[1-9][0-9]*' "$log"; then
+              echo "${name}: tests were skipped; the native runtime gate must execute all selected tests" >&2
+              exit 1
+            fi
+          }
+          native=(-c Release --no-build --no-restore --nologo --logger "console;verbosity=normal" -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib)
+          # Direct MsQuic loopback contract tests (unit + native): all 72 execute on macOS with the pinned dylib.
+          run_group quicstreams dotnet test tests/TsubasaSharp.QuicStreams.Tests/TsubasaSharp.QuicStreams.Tests.csproj "${native[@]}"
+          # Full CLI project, including all native-gated thin-QUIC composition and end-to-end tests.
+          run_group cli dotnet test tests/TsubasaSharp.Cli.Tests/TsubasaSharp.Cli.Tests.csproj "${native[@]}"
+          # Native ServerHost composition and active-probe acceptance tests. On macOS .NET 11 the tests
+          # gate only the positive SslStream TLS 1.3 cover probe (platform provider limitation); MsQuic
+          # TLS 1.3 handshakes, certificate reload and server lifecycle remain asserted.
+          run_group serverhost-native dotnet test tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj "${native[@]}" --filter "FullyQualifiedName~ServerHostQuicStreamNativeTests|FullyQualifiedName~AntiDetectProbeAcceptanceNativeTests"
 
   cross-build:
     name: Cross-build only, not executed (${{ matrix.rid }})
