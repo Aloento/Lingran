@@ -1,0 +1,690 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using TsubasaSharp.QuicFec;
+
+namespace TsubasaSharp.QuicFec.Tests;
+
+public sealed class UdpFecBlockTests
+{
+    private sealed class DatagramSink
+    {
+        public List<byte[]> Datagrams { get; } = new();
+        public void Send(ReadOnlySpan<byte> first, ReadOnlySpan<byte> second)
+        {
+            byte[] datagram = new byte[first.Length + second.Length];
+            first.CopyTo(datagram);
+            second.CopyTo(datagram.AsSpan(first.Length));
+            Datagrams.Add(datagram);
+        }
+    }
+
+    private static byte[] Payload(byte seed, int length)
+    {
+        byte[] payload = new byte[length];
+        for (int i = 0; i < length; i++) payload[i] = (byte)(seed + i * 7);
+        return payload;
+    }
+
+    private static UdpFecOptions Options(UdpFecMode mode = UdpFecMode.Block, int k = 8, int r = 96,
+        int symbolBytes = 600, int flushMs = 5, double overhead = 1.25, double initialLoss = 0.05,
+        int smallBytes = 128, int maxBlocksAhead = 8, int flowWindowBytes = 1024 * 1024,
+        int connectionWindowBytes = 8 * 1024 * 1024, double tailMinLoss = 0.005)
+        => new()
+        {
+            Mode = mode,
+            MaxBlockK = k,
+            MaxParityR = r,
+            MaxSymbolBytes = symbolBytes,
+            BlockFlushMs = flushMs,
+            MaxOverheadRatio = overhead,
+            TargetResidual = 0.002,
+            SmallDatagramBytes = smallBytes,
+            TailMinLoss = tailMinLoss,
+            MaxBlocksAhead = maxBlocksAhead,
+            FlowWindowBytes = flowWindowBytes,
+            ConnectionWindowBytes = connectionWindowBytes,
+        };
+
+    private static UdpFecSender NewSender(UdpFecOptions options, double initialLoss = 0.05, uint tag = 0x010203)
+        => new(tag, options, options.ToCapabilities(), 1168, initialLoss);
+
+    private static UdpFecReceiver NewReceiver(UdpFecOptions options, List<byte[]> delivered,
+        FecReceiveCredit? credit = null, int srtMs = 120, int maxDatagrams = 1024, uint tag = 0x010203)
+        => new(tag, options, options.ToCapabilities(), srtMs, credit ?? new FecReceiveCredit(options.ConnectionWindowBytes),
+            payload =>
+            {
+                if (delivered.Count < maxDatagrams) delivered.Add(payload.ToArray());
+            });
+
+    private static List<UdpFecDatagramHeader> Headers(DatagramSink sink, out int dataCount, out int repairCount)
+    {
+        var headers = new List<UdpFecDatagramHeader>();
+        dataCount = 0; repairCount = 0;
+        foreach (byte[] datagram in sink.Datagrams)
+        {
+            Assert.True(UdpFecDatagramCodec.TryDecode(datagram, out UdpFecDatagramHeader header, out _, out _));
+            headers.Add(header);
+            if (header.Kind == 1) dataCount++;
+            else if (header.Kind == 2) repairCount++;
+        }
+        return headers;
+    }
+
+    [Fact]
+    public void Block_sender_emits_each_data_immediately_then_flushes_parity_at_full_k()
+    {
+        UdpFecOptions options = Options();
+        UdpFecSender sender = NewSender(options);
+        DatagramSink sink = new();
+        byte[][] payloads = Enumerable.Range(0, 8).Select(i => Payload((byte)(10 + i), 100)).ToArray();
+        for (int i = 0; i < payloads.Length; i++)
+        {
+            Assert.True(sender.Send(payloads[i], 1000, sink.Send));
+            if (i < payloads.Length - 1) Assert.Equal(i + 1, sink.Datagrams.Count);
+            else Assert.True(sink.Datagrams.Count > payloads.Length);
+            Assert.True(UdpFecDatagramCodec.TryDecode(sink.Datagrams[i], out UdpFecDatagramHeader header, out int offset, out _));
+            Assert.Equal(1, header.Kind);
+            Assert.Equal(0, header.BlockK);
+            Assert.Equal(0, header.BlockW);
+            Assert.Equal((byte)i, header.SymbolIndex);
+            Assert.Equal(100, header.InnerLength);
+            Assert.Equal(payloads[i], sink.Datagrams[i].AsSpan(offset, 100).ToArray());
+            Assert.True(header.BlockId == 0);
+        }
+        List<UdpFecDatagramHeader> headers = Headers(sink, out int dataCount, out int repairCount);
+        int expectedRepair = FecRedundancy.ChooseRepairCount(8, sender.LossEstimate, options.TargetResidual,
+            sender.EffectiveMaxParityR, options.MaxOverheadRatio);
+        Assert.Equal(8, dataCount);
+        Assert.Equal(expectedRepair, repairCount);
+        Assert.InRange(expectedRepair, 1, Math.Min(10, sender.EffectiveMaxParityR));
+        Assert.Equal(0, sender.PlainSent);
+        Assert.Equal(8, sender.BlockEncoded);
+        Assert.Equal(1, sender.BlocksClosed);
+        Assert.Equal(0, sender.BlocksClosedByFlush);
+        Assert.Equal(expectedRepair, sender.RepairSymbolsSent);
+        Assert.Equal(expectedRepair, sender.BlockParitySymbolsSent);
+        Assert.Equal(expectedRepair, sender.MaxParitySentInBlock);
+        var rows = new HashSet<byte>();
+        foreach (UdpFecDatagramHeader repair in headers.Where(h => h.Kind == 2))
+        {
+            Assert.Equal((byte)8, repair.BlockK);
+            Assert.Equal((ushort)102, repair.BlockW);
+            Assert.True(rows.Add(repair.SymbolIndex));
+            Assert.True(repair.SymbolIndex < expectedRepair);
+        }
+        int beforeTick = sink.Datagrams.Count;
+        sender.Tick(5000, sink.Send);
+        Assert.Equal(beforeTick, sink.Datagrams.Count);
+        Assert.Equal(1, sender.BlocksClosed);
+    }
+
+    [Fact]
+    public void Block_loss_recovery_delivers_every_payload_once_without_retransmission()
+    {
+        UdpFecOptions options = Options();
+        UdpFecSender sender = NewSender(options);
+        DatagramSink sink = new();
+        byte[][] payloads = Enumerable.Range(0, 8).Select(i => Payload((byte)(20 + i), 110 + i)).ToArray();
+        foreach (byte[] payload in payloads) Assert.True(sender.Send(payload, 1000, sink.Send));
+        Assert.True(sender.RepairSymbolsSent > 0);
+        int dataSeen = 0;
+        var delivered = new List<byte[]>();
+        var receiver = NewReceiver(options, delivered, srtMs: 120);
+        // Reordered DATA arrival with the third DATA symbol dropped, then parity last.
+        int[] dataOrder = [7, 6, 5, 4, 3, 1, 0];
+        foreach (int index in dataOrder)
+        {
+            receiver.OnDatagram(sink.Datagrams[index], 1010);
+            dataSeen++;
+        }
+        dataSeen++; // dropped symbol 2
+        for (int i = 8; i < sink.Datagrams.Count; i++) receiver.OnDatagram(sink.Datagrams[i], 1010);
+        Assert.Equal(8, dataSeen);
+        Assert.Equal(8, delivered.Count);
+        Assert.Equal(payloads.Select(p => Convert.ToHexString(p)).OrderBy(x => x), delivered.Select(p => Convert.ToHexString(p)).OrderBy(x => x));
+        Assert.Equal(7, receiver.DirectDelivered);
+        Assert.Equal(1, receiver.RecoveredDelivered);
+        Assert.Equal(1, receiver.BlocksDecoded);
+        Assert.Equal(1, receiver.BlocksCompleted);
+        Assert.Equal(0, receiver.ActiveBlockCount);
+        Assert.Equal(0, receiver.MalformedDrops);
+        Assert.True(receiver.DuplicateDrops <= sink.Datagrams.Count - 8);
+        Assert.Equal(32, receiver.RetainedBytes);
+        int totalDatagrams = sink.Datagrams.Count;
+        sender.Tick(2000, sink.Send);
+        Assert.Equal(totalDatagrams, sink.Datagrams.Count);
+        receiver.Tick(1010 + UdpFecProtocol.GetBlockDeadlineMs(120, 5) + 1);
+        Assert.Equal(0, receiver.RetainedBytes);
+        Assert.Equal(1, receiver.TombstonesExpired);
+        receiver.Dispose();
+        Assert.Equal(0, receiver.ConnectionCreditUsed);
+    }
+
+    [Fact]
+    public void Partial_and_single_symbol_blocks_flush_by_deadline_and_recover()
+    {
+        UdpFecOptions options = Options(k: 8, symbolBytes: 600);
+        UdpFecSender sender = NewSender(options);
+        DatagramSink sink = new();
+        byte[][] payloads = Enumerable.Range(0, 3).Select(i => Payload((byte)(40 + i), 70 + i)).ToArray();
+        foreach (byte[] payload in payloads) Assert.True(sender.Send(payload, 1000, sink.Send));
+        Assert.Equal(3, sink.Datagrams.Count);
+        sender.Tick(1004, sink.Send);
+        Assert.Equal(3, sink.Datagrams.Count);
+        Assert.Equal(0, sender.BlocksClosed);
+        sender.Tick(1005, sink.Send);
+        Headers(sink, out _, out int repairCount);
+        Assert.True(repairCount > 0);
+        Assert.Equal(3, sender.BlockEncoded);
+        Assert.Equal(1, sender.BlocksClosedByFlush);
+        Assert.True(sink.Datagrams.Skip(3).All(d =>
+        {
+            Assert.True(UdpFecDatagramCodec.TryDecode(d, out UdpFecDatagramHeader h, out _, out _));
+            return h.Kind == 2 && h.BlockK == 3 && h.BlockW == 74;
+        }));
+        var delivered = new List<byte[]>();
+        var receiver = NewReceiver(options, delivered);
+        for (int i = 0; i < sink.Datagrams.Count; i++)
+        {
+            Assert.True(UdpFecDatagramCodec.TryDecode(sink.Datagrams[i], out UdpFecDatagramHeader h, out _, out _));
+            if (h.Kind == 1 && h.SymbolIndex == 1) continue;
+            receiver.OnDatagram(sink.Datagrams[i], 1005);
+        }
+        Assert.Equal(3, delivered.Count);
+        Assert.Equal(2, receiver.DirectDelivered);
+        Assert.Equal(1, receiver.RecoveredDelivered);
+        Assert.Equal(1, receiver.BlocksDecoded);
+        receiver.Dispose();
+        Assert.Equal(0, receiver.ConnectionCreditUsed);
+
+        // One DATA symbol flushed immediately as a k=1 block: DATA first, then its k=1 REPAIR.
+        UdpFecSender single = NewSender(options);
+        DatagramSink singleSink = new();
+        byte[] one = Payload(99, 63);
+        Assert.True(single.Send(one, 2000, singleSink.Send));
+        single.Tick(2005, singleSink.Send);
+        Assert.Equal(2, singleSink.Datagrams.Count);
+        var singleHeaders = Headers(singleSink, out int singleData, out int singleRepair);
+        Assert.Equal(1, singleData);
+        Assert.Equal(1, singleRepair);
+        Assert.Equal(0, singleHeaders[0].BlockK);
+        Assert.Equal(0, singleHeaders[0].BlockW);
+        Assert.Equal((byte)1, singleHeaders[1].BlockK);
+        Assert.Equal((ushort)65, singleHeaders[1].BlockW);
+        Assert.Equal((byte)0, singleHeaders[1].SymbolIndex);
+        var deliveredBoth = new List<byte[]>();
+        var receiverBoth = NewReceiver(options, deliveredBoth);
+        receiverBoth.OnDatagram(singleSink.Datagrams[0], 2006);
+        receiverBoth.OnDatagram(singleSink.Datagrams[1], 2006);
+        Assert.Single(deliveredBoth);
+        Assert.Equal(one, deliveredBoth[0]);
+        Assert.Equal(1, receiverBoth.DirectDelivered);
+        Assert.Equal(0, receiverBoth.RecoveredDelivered);
+        Assert.Equal(1, receiverBoth.DuplicateDrops);
+        Assert.Equal(0, receiverBoth.ActiveBlockCount);
+        Assert.Equal(32, receiverBoth.RetainedBytes);
+        receiverBoth.Dispose();
+
+        var deliveredRepairOnly = new List<byte[]>();
+        var receiverRepairOnly = NewReceiver(options, deliveredRepairOnly);
+        receiverRepairOnly.OnDatagram(singleSink.Datagrams[1], 2006);
+        Assert.Single(deliveredRepairOnly);
+        Assert.Equal(one, deliveredRepairOnly[0]);
+        Assert.Equal(1, receiverRepairOnly.RecoveredDelivered);
+        receiverRepairOnly.OnDatagram(singleSink.Datagrams[0], 2007);
+        Assert.Single(deliveredRepairOnly);
+        Assert.Equal(1, receiverRepairOnly.DuplicateDrops);
+        receiverRepairOnly.Dispose();
+        Assert.Equal(0, receiverRepairOnly.ConnectionCreditUsed);
+    }
+
+    [Fact]
+    public void Clean_link_block_mode_emits_only_plain_frames()
+    {
+        UdpFecOptions options = Options(initialLoss: 0.0);
+        UdpFecSender sender = new(0x010203, options, options.ToCapabilities(), 1168, initialLossProbability: 0.0);
+        DatagramSink sink = new();
+        var delivered = new List<byte[]>();
+        var receiver = NewReceiver(options, delivered, srtMs: 120);
+        for (int i = 0; i < 20; i++)
+        {
+            byte[] payload = Payload((byte)i, 64 + i * 50);
+            Assert.False(sender.Send(payload, 1000 + i, sink.Send));
+            receiver.OnDatagram(sink.Datagrams[i], 1000 + i);
+        }
+        Assert.Equal(20, sink.Datagrams.Count);
+        Assert.All(sink.Datagrams, d => Assert.Equal(0, d[0]));
+        Assert.Equal(20, sender.PlainSent);
+        Assert.Equal(0, sender.BlockEncoded);
+        Assert.Equal(0, sender.DataSymbolsSent);
+        Assert.Equal(0, sender.RepairSymbolsSent);
+        Assert.Equal(20, receiver.PlainDelivered);
+        Assert.Equal(0, receiver.DirectDelivered + receiver.RecoveredDelivered);
+        Assert.Equal(0, receiver.RetainedBytes);
+        receiver.Dispose();
+        Assert.Equal(0, receiver.ConnectionCreditUsed);
+    }
+
+    [Fact]
+    public void Both_mode_uses_tail_for_small_and_blocks_for_large_with_shared_block_ids()
+    {
+        UdpFecOptions options = Options(mode: UdpFecMode.Both, smallBytes: 64);
+        UdpFecSender sender = NewSender(options);
+        DatagramSink sink = new();
+        byte[] small = Payload(1, 64);
+        byte[] large = Payload(2, 200);
+        Assert.True(sender.Send(small, 1000, sink.Send));
+        Assert.Equal(2, sink.Datagrams.Count);
+        Assert.Equal(1, sender.TailEncoded);
+        Assert.Equal(0, sender.PlainSent);
+        Assert.True(UdpFecDatagramCodec.TryDecode(sink.Datagrams[0], out UdpFecDatagramHeader smallData, out _, out _));
+        Assert.Equal(1, smallData.BlockK);
+        Assert.Equal(0u, smallData.BlockId);
+        Assert.True(UdpFecDatagramCodec.TryDecode(sink.Datagrams[1], out UdpFecDatagramHeader smallRepair, out _, out _));
+        Assert.Equal(2, smallRepair.Kind);
+        Assert.Equal(0u, smallRepair.BlockId);
+        Assert.True(sender.Send(large, 1002, sink.Send));
+        Assert.Equal(3, sink.Datagrams.Count);
+        Assert.Equal(1, sender.BlockEncoded);
+        Assert.True(UdpFecDatagramCodec.TryDecode(sink.Datagrams[2], out UdpFecDatagramHeader largeData, out _, out _));
+        Assert.Equal(1, largeData.Kind);
+        Assert.Equal(0, largeData.BlockK);
+        Assert.Equal(1u, largeData.BlockId);
+        sender.Tick(1007, sink.Send);
+        Headers(sink, out _, out int repairs);
+        Assert.True(repairs >= 2);
+        Assert.Contains(sink.Datagrams.Skip(3), d =>
+        {
+            Assert.True(UdpFecDatagramCodec.TryDecode(d, out UdpFecDatagramHeader h, out _, out _));
+            return h.Kind == 2 && h.BlockId == 1 && h.BlockK == 1;
+        });
+        var delivered = new List<byte[]>();
+        var receiver = NewReceiver(options, delivered);
+        foreach (byte[] datagram in sink.Datagrams) receiver.OnDatagram(datagram, 1007);
+        Assert.Equal(2, delivered.Count);
+        Assert.Contains(delivered, p => p.SequenceEqual(small));
+        Assert.Contains(delivered, p => p.SequenceEqual(large));
+        Assert.Equal(2, receiver.DuplicateDrops);
+        Assert.Equal(0, receiver.MalformedDrops);
+        receiver.Dispose();
+    }
+
+    [Fact]
+    public void Adaptive_redundancy_is_measurable_and_bounded_by_config_and_capabilities()
+    {
+        UdpFecOptions lowRatio = Options(k: 8, overhead: 0.25, initialLoss: 0.05);
+        UdpFecSender bounded = NewSender(lowRatio);
+        DatagramSink sink = new();
+        for (int i = 0; i < 8; i++) bounded.Send(Payload((byte)i, 50), 1000, sink.Send);
+        Headers(sink, out _, out int rLow);
+        Assert.Equal(FecRedundancy.ChooseRepairCount(8, bounded.LossEstimate, lowRatio.TargetResidual,
+            bounded.EffectiveMaxParityR, lowRatio.MaxOverheadRatio), rLow);
+        Assert.InRange(rLow, 1, 2);
+
+        UdpFecOptions highRatio = Options(k: 8, overhead: 1.25, initialLoss: 0.20);
+        UdpFecSender high = NewSender(highRatio, 0.20);
+        DatagramSink highSink = new();
+        for (int i = 0; i < 8; i++) high.Send(Payload((byte)i, 50), 1000, highSink.Send);
+        Headers(highSink, out _, out int rHigh);
+        Assert.True(rHigh > rLow);
+        Assert.InRange(rHigh, 1, 10);
+        Assert.Equal(FecRedundancy.ChooseRepairCount(8, high.LossEstimate, highRatio.TargetResidual,
+            high.EffectiveMaxParityR, highRatio.MaxOverheadRatio), rHigh);
+
+        UdpFecOptions capped = Options(k: 8, r: 2, overhead: 1.25, initialLoss: 0.20);
+        UdpFecSender capSender = NewSender(capped, 0.20);
+        DatagramSink cappedSink = new();
+        for (int i = 0; i < 8; i++) capSender.Send(Payload((byte)i, 50), 1000, cappedSink.Send);
+        Headers(cappedSink, out _, out int rCapped);
+        Assert.InRange(rCapped, 1, 2);
+        UdpFecOptions cap=Options(k: 8, symbolBytes: 64);
+        FecCapabilities smaller = cap.ToCapabilities() with { MaxBlockK = 8, MaxParityR = 1, MaxSymbolBytes = 64 };
+        UdpFecSender negotiated = new(1, Options(k: 16, r: 96, symbolBytes: 600, initialLoss: 0.2), smaller, 1168, 0.2);
+        Assert.Equal(8, negotiated.EffectiveMaxBlockK);
+        Assert.Equal(1, negotiated.EffectiveMaxParityR);
+        Assert.Equal(64, negotiated.EffectiveMaxSymbolBytes);
+        DatagramSink smallSink = new();
+        for (int i = 0; i < 8; i++) negotiated.Send(Payload((byte)i, 30), 1000, smallSink.Send);
+        Headers(smallSink, out _, out int rNegotiated);
+        Assert.Equal(1, rNegotiated);
+
+        UdpFecOptions noParity = Options(k: 8, r: 0, overhead: 1.25, initialLoss: 0.20);
+        UdpFecSender zero = NewSender(noParity, 0.20);
+        DatagramSink zeroSink = new();
+        for (int i = 0; i < 8; i++) zero.Send(Payload((byte)i, 50), 1000, zeroSink.Send);
+        Headers(zeroSink, out int zeroData, out int zeroRepair);
+        Assert.Equal(8, zeroData);
+        Assert.Equal(0, zeroRepair);
+
+        UdpFecOptions adaptive = Options(k: 16, overhead: 1.25, initialLoss: 0.0);
+        UdpFecSender observer = NewSender(adaptive, 0.0);
+        Assert.Equal(0.0, observer.LossEstimate);
+        observer.ObserveLossBlock(20, 100);
+        double after = observer.LossEstimate;
+        Assert.True(after > 0.05);
+        DatagramSink afterSink = new();
+        for (int i = 0; i < 16; i++) observer.Send(Payload((byte)i, 50), 2000, afterSink.Send);
+        Headers(afterSink, out _, out int rAfter);
+        Assert.Equal(FecRedundancy.ChooseRepairCount(16, after, adaptive.TargetResidual,
+            observer.EffectiveMaxParityR, adaptive.MaxOverheadRatio), rAfter);
+        Assert.InRange(rAfter, 1, 20);
+        observer.ObserveLossBlock(0, 0);
+        Assert.Equal(after, observer.LossEstimate);
+        Assert.Throws<ArgumentOutOfRangeException>(() => observer.ObserveLossBlock(2, 1));
+    }
+
+    [Fact]
+    public void Failed_block_expires_without_retransmission_or_abort()
+    {
+        UdpFecOptions options = Options(k: 8, r: 96, overhead: 0.25, initialLoss: 0.05);
+        UdpFecSender sender = NewSender(options);
+        DatagramSink sink = new();
+        byte[][] payloads = Enumerable.Range(0, 8).Select(i => Payload((byte)i, 80)).ToArray();
+        foreach (byte[] payload in payloads) sender.Send(payload, 1000, sink.Send);
+        Assert.True(sender.RepairSymbolsSent >= 1);
+        int emitted = sink.Datagrams.Count;
+        var delivered = new List<byte[]>();
+        var receiver = NewReceiver(options, delivered);
+        for (int i = 0; i < 8; i++)
+        {
+            if (i >= 6) continue;
+            receiver.OnDatagram(sink.Datagrams[i], 1000);
+        }
+        Assert.Equal(6, delivered.Count);
+        Assert.Equal(1, receiver.ActiveBlockCount);
+        Assert.True(receiver.RetainedBytes > 0);
+        int deadline = 1000 + UdpFecProtocol.GetBlockDeadlineMs(120, 5);
+        receiver.Tick(deadline - 1);
+        Assert.Equal(1, receiver.ActiveBlockCount);
+        receiver.Tick(deadline);
+        Assert.Equal(0, receiver.ActiveBlockCount);
+        Assert.Equal(1, receiver.BlocksExpired);
+        Assert.Equal(0, receiver.BlocksDecoded);
+        Assert.Equal(0, receiver.RetainedBytes);
+        Assert.Equal(6, delivered.Count);
+        sender.Tick(deadline + 1000, sink.Send);
+        Assert.Equal(emitted, sink.Datagrams.Count);
+        // DATA that was lost and never recovered may arrive late: best-effort direct delivery only.
+        foreach (byte[] datagram in sink.Datagrams.Skip(6).Take(2)) receiver.OnDatagram(datagram, deadline + 1000);
+        Assert.Equal(8, delivered.Count);
+        Assert.Equal(0, receiver.RecoveredDelivered);
+        receiver.Dispose();
+        Assert.Equal(0, receiver.ConnectionCreditUsed);
+    }
+
+    [Fact]
+    public void Parity_first_reordered_arrival_recovers_missing_and_duplicates_are_suppressed()
+    {
+        UdpFecOptions options = Options(k: 8, symbolBytes: 500);
+        UdpFecSender sender = NewSender(options);
+        DatagramSink sink = new();
+        byte[][] payloads = Enumerable.Range(0, 8).Select(i => Payload((byte)(70 + i), 90 + i * 3)).ToArray();
+        foreach (byte[] payload in payloads) sender.Send(payload, 3000, sink.Send);
+        List<UdpFecDatagramHeader> headers = Headers(sink, out _, out int repairs);
+        Assert.True(repairs > 0);
+        var delivered = new List<byte[]>();
+        var receiver = NewReceiver(options, delivered);
+        for (int i = 8; i < sink.Datagrams.Count; i++) receiver.OnDatagram(sink.Datagrams[i], 3001);
+        Assert.Empty(delivered);
+        for (int i = 0; i < 8; i++)
+        {
+            if (i == 4) continue;
+            receiver.OnDatagram(sink.Datagrams[i], 3002);
+        }
+        Assert.Equal(8, delivered.Count);
+        Assert.Equal(8, receiver.DirectDelivered + receiver.RecoveredDelivered);
+        Assert.True(receiver.RecoveredDelivered >= 1);
+        Assert.Equal(1, receiver.BlocksDecoded);
+        Assert.Equal(0, receiver.MalformedDrops);
+        Assert.Equal(payloads.Select(p => Convert.ToHexString(p)).OrderBy(x => x), delivered.Select(p => Convert.ToHexString(p)).OrderBy(x => x));
+        int duplicateBefore = (int)receiver.DuplicateDrops;
+        receiver.OnDatagram(sink.Datagrams[8], 3003);
+        receiver.OnDatagram(sink.Datagrams[0], 3003);
+        Assert.Equal(8, delivered.Count);
+        Assert.True(receiver.DuplicateDrops >= duplicateBefore + 2);
+        Assert.Equal(0, receiver.ActiveBlockCount);
+        receiver.Dispose();
+    }
+
+    [Fact]
+    public void Shared_connection_ledger_bounds_and_release_on_dispose_and_expiry()
+    {
+        UdpFecOptions options = Options(k: 64, symbolBytes: 1400);
+        var credit = new FecReceiveCredit(4096);
+        var delivered1 = new List<byte[]>();
+        var delivered2 = new List<byte[]>();
+        var receiver1 = NewReceiver(options, delivered1, credit);
+        var receiver2 = NewReceiver(options, delivered2, credit, tag: 0x010203);
+        byte[] parity = Payload(5, 600);
+        byte[] repair0 = new byte[UdpFecProtocol.CodedHeaderLength + parity.Length];
+        UdpFecDatagramCodec.EncodeRepair(0x010203, 10, 0, 64, 600, parity, repair0);
+        byte[] repair1 = new byte[repair0.Length];
+        UdpFecDatagramCodec.EncodeRepair(0x010203, 10, 1, 64, 600, parity, repair1);
+        byte[] repair2 = new byte[repair0.Length];
+        UdpFecDatagramCodec.EncodeRepair(0x010203, 10, 2, 64, 600, parity, repair2);
+        receiver1.OnDatagram(repair0, 1000);
+        receiver2.OnDatagram(repair0, 1000);
+        Assert.Equal(1024 + 600 + 32, receiver1.RetainedBytes);
+        Assert.Equal(receiver1.RetainedBytes + receiver2.RetainedBytes, credit.UsedBytes);
+        receiver1.OnDatagram(repair1, 1000);
+        Assert.Equal(1024 + 2 * (600 + 32), receiver1.RetainedBytes);
+        receiver1.OnDatagram(repair2, 1000);
+        Assert.True(receiver1.MemoryDrops >= 1);
+        Assert.True(receiver1.RetainedBytes + receiver2.RetainedBytes <= credit.LimitBytes);
+        Assert.Equal(receiver1.RetainedBytes + receiver2.RetainedBytes, credit.UsedBytes);
+        Assert.Equal(0, delivered1.Count + delivered2.Count);
+        receiver1.Dispose();
+        Assert.Equal(receiver2.RetainedBytes, credit.UsedBytes);
+        receiver2.Dispose();
+        Assert.Equal(0, credit.UsedBytes);
+        Assert.Equal(0, receiver2.RetainedBytes);
+
+        var expiryCredit = new FecReceiveCredit(8 * 1024 * 1024);
+        var deliveredExpiry = new List<byte[]>();
+        var expiring = NewReceiver(options, deliveredExpiry, expiryCredit, srtMs: 120);
+        expiring.OnDatagram(repair0, 1000);
+        Assert.True(expiring.RetainedBytes > 0);
+        Assert.Equal(expiring.RetainedBytes, expiryCredit.UsedBytes);
+        expiring.Tick(1000 + UdpFecProtocol.GetBlockDeadlineMs(120, 5));
+        Assert.Equal(0, expiring.RetainedBytes);
+        Assert.Equal(0, expiryCredit.UsedBytes);
+        Assert.Equal(1, expiring.BlocksExpired);
+        expiring.OnDatagram(repair0, 2000);
+        Assert.Equal(0, expiring.ActiveBlockCount);
+        Assert.Equal(0, expiring.RetainedBytes);
+        expiring.Dispose();
+        Assert.Equal(0, expiryCredit.UsedBytes);
+    }
+
+    [Fact]
+    public void Per_flow_window_and_block_window_are_hard_bounds()
+    {
+        UdpFecOptions options = Options(k: 64, symbolBytes: 1400, maxBlocksAhead: 8, flowWindowBytes: 256 * 1024);
+        var credit = new FecReceiveCredit(8 * 1024 * 1024);
+        var delivered = new List<byte[]>();
+        var receiver = NewReceiver(options, delivered, credit, srtMs: 120);
+        byte[] payload = Payload(9, 600);
+        byte[] datagram = new byte[UdpFecProtocol.CodedHeaderLength + payload.Length];
+        for (uint blockId = 0; blockId < 8; blockId++)
+        {
+            for (int row = 0; row < 60; row++)
+            {
+                UdpFecDatagramCodec.EncodeRepair(0x010203, blockId, (byte)row, 64, 600, payload, datagram);
+                receiver.OnDatagram(datagram, 1000);
+            }
+        }
+        Assert.True(receiver.MemoryDrops > 0);
+        Assert.True(receiver.RetainedBytes <= 256 * 1024);
+        Assert.Equal(receiver.RetainedBytes, credit.UsedBytes);
+        Assert.True(receiver.ActiveBlockCount <= 8);
+        // Capacity bound with MaxBlocksAhead=1 accepts one block and drops a second coded block.
+        UdpFecOptions one = Options(k: 8, symbolBytes: 600, maxBlocksAhead: 1, initialLoss: 0.05);
+        var oneDelivered = new List<byte[]>();
+        var small = NewReceiver(one, oneDelivered);
+        byte[] repairPayload = Payload(6, 100);
+        byte[] repair = new byte[UdpFecProtocol.CodedHeaderLength + 100];
+        UdpFecDatagramCodec.EncodeRepair(0x010203, 0, 0, 8, 100, repairPayload, repair);
+        small.OnDatagram(repair, 1000);
+        UdpFecDatagramCodec.EncodeRepair(0x010203, 1, 0, 8, 100, repairPayload, repair);
+        small.OnDatagram(repair, 1000);
+        Assert.Equal(1, small.ActiveBlockCount);
+        Assert.True(small.CapacityDrops >= 1);
+        small.Dispose();
+        receiver.Dispose();
+        Assert.Equal(0, credit.UsedBytes);
+    }
+
+    [Fact]
+    public void Malformed_unknown_conflicting_and_random_inputs_fail_closed_without_throwing()
+    {
+        UdpFecOptions options = Options(k: 8, symbolBytes: 80);
+        var credit = new FecReceiveCredit(1024 * 1024);
+        var delivered = new List<byte[]>();
+        var receiver = NewReceiver(options, delivered, credit, maxDatagrams: 4096);
+        byte[] validPayload = Payload(3, 40);
+        byte[] repair = new byte[UdpFecProtocol.CodedHeaderLength + 80];
+        UdpFecDatagramCodec.EncodeRepair(0x010203, 0, 0, 8, 80, new byte[80], repair);
+        receiver.OnDatagram(repair, 1000);
+        long malformed = receiver.MalformedDrops;
+        byte[] conflict = new byte[repair.Length];
+        UdpFecDatagramCodec.EncodeRepair(0x010203, 0, 0, 4, 80, new byte[80], conflict);
+        receiver.OnDatagram(conflict, 1000);
+        receiver.OnDatagram(repair, 1000);
+        Assert.True(receiver.MalformedDrops >= malformed + 1);
+        Assert.True(receiver.DuplicateDrops >= 1);
+        byte[] foreign = new byte[repair.Length];
+        UdpFecDatagramCodec.EncodeRepair(0x010204, 1, 0, 8, 80, new byte[80], foreign);
+        long foreignBefore = receiver.ForeignFlowTagDrops;
+        receiver.OnDatagram(foreign, 1000);
+        Assert.Equal(foreignBefore + 1, receiver.ForeignFlowTagDrops);
+        byte[] oversizeK = new byte[UdpFecProtocol.CodedHeaderLength + 80];
+        UdpFecDatagramCodec.EncodeRepair(0x010203, 2, 0, 16, 80, new byte[80], oversizeK);
+        long unsupportedBefore = receiver.UnsupportedBlockDrops;
+        receiver.OnDatagram(oversizeK, 1000);
+        Assert.Equal(unsupportedBefore + 1, receiver.UnsupportedBlockDrops);
+        byte[] oversizeW = new byte[UdpFecProtocol.CodedHeaderLength + 100];
+        UdpFecDatagramCodec.EncodeRepair(0x010203, 3, 0, 8, 100, new byte[100], oversizeW);
+        long malformedBeforeW = receiver.MalformedDrops;
+        receiver.OnDatagram(oversizeW, 1000);
+        Assert.Equal(malformedBeforeW + 1, receiver.MalformedDrops);
+        byte[] conflictingK = new byte[80];
+        byte[] dataK0 = new byte[UdpFecProtocol.DataHeaderLength + 10];
+        UdpFecDatagramCodec.EncodeData(0x010203, 5, 7, 0, 0, validPayload.AsSpan(0, 10), dataK0);
+        receiver.OnDatagram(dataK0, 1000);
+        byte[] repairSmallK = new byte[UdpFecProtocol.CodedHeaderLength + 40];
+        UdpFecDatagramCodec.EncodeRepair(0x010203, 5, 0, 4, 40, new byte[40], repairSmallK);
+        receiver.OnDatagram(repairSmallK, 1000);
+        Assert.True(receiver.BlockConflicts >= 1);
+        Assert.True(receiver.MalformedDrops >= 1);
+        foreach (byte[] bad in new[] { Array.Empty<byte>(), new byte[] { 3 }, new byte[] { 1, 0 }, new byte[] { 2, 1, 2, 3 }, validPayload })
+            receiver.OnDatagram(bad, 1000);
+        Random random = new(20261230);
+        for (int i = 0; i < 1500; i++)
+        {
+            byte[] noise = new byte[random.Next(0, 220)];
+            random.NextBytes(noise);
+            if (noise.Length > 0 && i % 3 == 0) noise[0] = (byte)random.Next(0, 4);
+            receiver.OnDatagram(noise, 1000);
+        }
+        receiver.Tick(3000);
+        receiver.Dispose();
+        Assert.Equal(0, receiver.RetainedBytes);
+        Assert.Equal(0, credit.UsedBytes);
+        Assert.True(receiver.MalformedDrops + receiver.OutOfWindowDrops > 10);
+    }
+
+    [Fact]
+    public void Block_deadline_formula_updates_only_new_blocks()
+    {
+        Assert.Equal(80, UdpFecProtocol.GetBlockDeadlineMs(0, 5));
+        Assert.Equal(125, UdpFecProtocol.GetBlockDeadlineMs(60, 5));
+        Assert.Equal(245, UdpFecProtocol.GetBlockDeadlineMs(120, 5));
+        Assert.Equal(465, UdpFecProtocol.GetBlockDeadlineMs(230, 5));
+        Assert.Equal(500, UdpFecProtocol.GetBlockDeadlineMs(300, 5));
+        Assert.Equal(80, UdpFecProtocol.GetBlockDeadlineMs(10, 20));
+        Assert.Throws<ArgumentOutOfRangeException>(() => UdpFecProtocol.GetBlockDeadlineMs(60, 0));
+        UdpFecOptions options = Options(k: 8, symbolBytes: 600);
+        var delivered = new List<byte[]>();
+        var receiver = NewReceiver(options, delivered, srtMs: 60);
+        byte[] payload = Payload(11, 50);
+        byte[] repair = new byte[UdpFecProtocol.CodedHeaderLength + 52];
+        byte[] parity = new byte[52];
+        UdpFecDatagramCodec.EncodeRepair(0x010203, 0, 0, 8, 52, parity, repair);
+        receiver.OnDatagram(repair, 1000);
+        receiver.Tick(1124);
+        Assert.Equal(1, receiver.ActiveBlockCount);
+        receiver.Tick(1125);
+        Assert.Equal(0, receiver.ActiveBlockCount);
+        Assert.Equal(1, receiver.BlocksExpired);
+        receiver.UpdateSmoothedRtt(230);
+        UdpFecDatagramCodec.EncodeRepair(0x010203, 1, 0, 8, 52, parity, repair);
+        receiver.OnDatagram(repair, 2000);
+        receiver.Tick(2464);
+        Assert.Equal(1, receiver.ActiveBlockCount);
+        receiver.Tick(2465);
+        Assert.Equal(0, receiver.ActiveBlockCount);
+        Assert.Equal(2, receiver.BlocksExpired);
+        receiver.Dispose();
+    }
+
+    [Fact]
+    public async Task Concurrent_dispose_with_incoming_symbols_never_throws_or_leaks_credit()
+    {
+        UdpFecOptions options = Options(k: 64, symbolBytes: 600);
+        for (int trial = 0; trial < 20; trial++)
+        {
+            var credit = new FecReceiveCredit(4096);
+            var delivered = new ConcurrentBag<byte[]>();
+            var receiver = NewReceiver(options, new List<byte[]>(), credit, srtMs: 120);
+            byte[] payload = Payload(1, 600);
+            byte[][] datagrams = new byte[40][];
+            for (int row = 0; row < datagrams.Length; row++)
+            {
+                datagrams[row] = new byte[UdpFecProtocol.CodedHeaderLength + 600];
+                UdpFecDatagramCodec.EncodeRepair(0x010203, (uint)(row % 4), (byte)(row % 40), 64, 600, payload, datagrams[row]);
+            }
+            using var barrier = new Barrier(2);
+            Task worker = Task.Run(() =>
+            {
+                barrier.SignalAndWait();
+                foreach (byte[] datagram in datagrams) receiver.OnDatagram(datagram, 1000);
+            });
+            barrier.SignalAndWait();
+            receiver.Dispose();
+            await worker;
+            Assert.Equal(0, receiver.RetainedBytes);
+            Assert.Equal(0, credit.UsedBytes);
+            Assert.Empty(delivered);
+        }
+    }
+
+    [Fact]
+    public void Sender_and_receiver_validate_options_caps_flows_and_plain_capacity()
+    {
+        UdpFecOptions options = Options(k: 8, symbolBytes: 64);
+        FecCapabilities flags = options.ToCapabilities();
+        Assert.Throws<ArgumentNullException>(() => new UdpFecSender(1, null!, flags, 1168));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecSender(0x01000000, options, flags, 1168));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecSender(1, options, flags, 75));
+        Assert.Throws<ArgumentException>(() => new UdpFecSender(1, options, flags with { Flags = FecCapabilityFlags.TcpFec }, 1168));
+        Assert.Throws<ArgumentNullException>(() => new UdpFecReceiver(1, options, flags, 120, null!, _ => { }));
+        Assert.Throws<ArgumentNullException>(() => new UdpFecReceiver(1, options, flags, 120, new FecReceiveCredit(1024), null!));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecReceiver(1, options, flags, 70000, new FecReceiveCredit(1024), _ => { }));
+        Assert.Throws<ArgumentException>(() => new UdpFecReceiver(1, options, flags with { MaxBlockK = 4 }, 120, new FecReceiveCredit(1024), _ => { }).Dispose());
+        UdpFecSender sender = NewSender(options);
+        DatagramSink sink = new();
+        byte[] tooLarge = new byte[sender.MaxPlainPayload + 1];
+        Assert.Throws<ArgumentOutOfRangeException>(() => sender.Send(tooLarge, 1000, sink.Send));
+        Assert.Equal(1164, sender.MaxPlainPayload);
+        Assert.Equal(62, sender.MaxCodedPayload);
+        Assert.Throws<ArgumentOutOfRangeException>(() => sender.ObserveLossBlock(2, 1));
+        Assert.Throws<ArgumentNullException>(() => sender.Send(ReadOnlySpan<byte>.Empty, 1000, null!));
+        Assert.Throws<ArgumentNullException>(() => sender.Tick(1000, null!));
+        var receiver = NewReceiver(options, new List<byte[]>());
+        receiver.UpdateSmoothedRtt(60);
+        Assert.Equal(85, receiver.RecoveryWindowMs);
+        Assert.Throws<ArgumentOutOfRangeException>(() => receiver.UpdateSmoothedRtt(70000));
+        receiver.Dispose();
+        receiver.Dispose();
+    }
+}

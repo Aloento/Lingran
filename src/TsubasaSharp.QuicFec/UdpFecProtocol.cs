@@ -49,12 +49,44 @@ public static class UdpFecProtocol
     public const byte TailParityRow = 0;
     /// <summary>Tail block parity count (r=1).</summary>
     public const byte TailParityCount = 1;
+    /// <summary>Default maximum data symbols in an opt-in UDP-FEC block.</summary>
+    public const int DefaultMaxBlockK = 64;
+    /// <summary>Default maximum repair symbols in an opt-in UDP-FEC block.</summary>
+    public const int DefaultMaxParityR = 96;
+    /// <summary>Default maximum symbol width in bytes.</summary>
+    public const int DefaultMaxSymbolBytes = 1400;
+    /// <summary>Default block flush delay from the first DATA symbol in milliseconds.</summary>
+    public const int DefaultBlockFlushMs = 5;
+    /// <summary>Default target residual block failure probability for block parity selection.</summary>
+    public const double DefaultTargetResidual = 0.002;
+    /// <summary>Default maximum repair-to-data overhead ratio for UDP-FEC blocks.</summary>
+    public const double DefaultMaxOverheadRatio = 0.25;
+    /// <summary>Default reserved report interval in milliseconds (UDP_FEC_REPORT is not emitted yet).</summary>
+    public const int DefaultReportIntervalMs = 50;
+    /// <summary>Default per-flow per-direction receive memory window in bytes.</summary>
+    public const int DefaultFlowWindowBytes = 1024 * 1024;
+    /// <summary>Default per-connection shared receive memory window in bytes.</summary>
+    public const int DefaultConnectionWindowBytes = 8 * 1024 * 1024;
+    /// <summary>Default maximum active or ahead-of-window coded blocks retained by a receiver.</summary>
+    public const int DefaultMaxBlocksAhead = 8;
+    /// <summary>Minimum block receive deadline in milliseconds.</summary>
+    public const int MinBlockDeadlineMs = 80;
+    /// <summary>Maximum block receive deadline in milliseconds.</summary>
+    public const int MaxBlockDeadlineMs = 500;
 
     /// <summary>Computes the tail deduplication window <c>clamp(srttMs + 25, 50, 300)</c>.</summary>
     public static int GetTailDeadlineMs(int srttMs)
     {
         long value = (long)Math.Clamp(srttMs, 0, 65535) + 25;
         return (int)Math.Clamp(value, MinTailDeadlineMs, MaxTailDeadlineMs);
+    }
+
+    /// <summary>Computes the best-effort block deadline <c>clamp(2 * srttMs + blockFlushMs, 80, 500)</c>.</summary>
+    public static int GetBlockDeadlineMs(int srttMs, int blockFlushMs)
+    {
+        if (blockFlushMs is < 1 or > 20) throw new ArgumentOutOfRangeException(nameof(blockFlushMs), "BlockFlushMs must be in 1..20.");
+        long value = 2L * Math.Clamp(srttMs, 0, 65535) + blockFlushMs;
+        return (int)Math.Clamp(value, MinBlockDeadlineMs, MaxBlockDeadlineMs);
     }
 
     /// <summary>Computes the flow-tag quarantine <c>clamp(2 * T_small, 100, 1000)</c> milliseconds.</summary>

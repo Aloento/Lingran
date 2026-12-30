@@ -25,7 +25,7 @@ public sealed class UdpFecTailTests
     }
 
     [Fact]
-    public void Options_default_disabled_and_reject_block_modes()
+    public void Options_default_disabled_and_validate_ranges_and_block_modes()
     {
         UdpFecOptions options = new();
         Assert.False(options.Enabled);
@@ -39,8 +39,31 @@ public sealed class UdpFecTailTests
         Assert.Equal(FecCapabilityFlags.UdpFec, caps.Flags);
         Assert.True(caps.SupportsUdp);
         Assert.False(caps.SupportsTcp);
-        Assert.Throws<NotSupportedException>(() => new UdpFecOptions { Mode = UdpFecMode.Block }.Validate());
-        Assert.Throws<NotSupportedException>(() => new UdpFecOptions { Mode = UdpFecMode.Both }.Validate());
+        Assert.Equal(64, options.MaxBlockK);
+        Assert.Equal(96, options.MaxParityR);
+        Assert.Equal(1400, options.MaxSymbolBytes);
+        Assert.Equal(5, options.BlockFlushMs);
+        Assert.Equal(0.002, options.TargetResidual);
+        Assert.Equal(0.25, options.MaxOverheadRatio);
+        Assert.Equal(50, options.ReportIntervalMs);
+        Assert.Equal(1024 * 1024, options.FlowWindowBytes);
+        Assert.Equal(8 * 1024 * 1024, options.ConnectionWindowBytes);
+        Assert.Equal(8, options.MaxBlocksAhead);
+        new UdpFecOptions { Mode = UdpFecMode.Block }.Validate();
+        new UdpFecOptions { Mode = UdpFecMode.Both }.Validate();
+        Assert.Equal(16, new UdpFecOptions { MaxBlockK = 16, MaxParityR = 12, MaxSymbolBytes = 1000 }.ToCapabilities().MaxBlockK);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecOptions { MaxBlockK = 7 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecOptions { MaxBlockK = 65 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecOptions { MaxParityR = 97 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecOptions { MaxSymbolBytes = 63 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecOptions { BlockFlushMs = 21 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecOptions { TargetResidual = 0 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecOptions { MaxOverheadRatio = 1.26 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecOptions { ReportIntervalMs = 19 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecOptions { FlowWindowBytes = 1024 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecOptions { ConnectionWindowBytes = 512 * 1024, FlowWindowBytes = 256 * 1024 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecOptions { FlowWindowBytes = 2 * 1024 * 1024, ConnectionWindowBytes = 1024 * 1024 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecOptions { MaxBlocksAhead = 33 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecOptions { SmallDatagramBytes = 1401 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecOptions { SmallMaxPacketsPerSecond = 0 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new UdpFecOptions { TailMinLoss = 0.21 }.Validate());
