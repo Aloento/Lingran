@@ -117,7 +117,7 @@ Android has no prebuilt Microsoft MsQuic 2.6.5 OpenSSL binary. Two `source-build
    which downloads and SHA-256 verifies both pinned source tarballs;
 2. builds static `-fPIC` OpenSSL and MsQuic 2.6.5 for both ABIs with NDK `27.2.12479018` and SDK
    CMake `3.31.6` (Ninja);
-3. strips each `libmsquic.so` with NDK `llvm-strip --strip-unneeded`;
+3. strips each `libmsquic.so` with NDK `llvm-strip --strip-unneeded --remove-section=.comment`;
 4. runs `stage-msquic.py --rid android-arm64|android-x64 --archive <built libmsquic.so> --out-dir
    tmp/native-staged/android/<abi>`, which verifies the built file's size and SHA-256 against the
    manifest before writing `libmsquic.so` and `stage-metadata.json`; and
@@ -187,7 +187,7 @@ cmake -G Ninja -S <work>/src/msquic-2.6.5 -B <work>/build/msquic-arm64 \
   "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384 -Wl,--build-id=none"
 ninja -C <work>/build/msquic-arm64
 <android-sdk>/ndk/27.2.12479018/toolchains/llvm/prebuilt/<host>/bin/llvm-strip \
-  --strip-unneeded <work>/build/msquic-arm64/bin/Release/libmsquic.so
+  --strip-unneeded --remove-section=.comment <work>/build/msquic-arm64/bin/Release/libmsquic.so
 ```
 
 Build notes:
@@ -208,6 +208,17 @@ Build notes:
   across workspace paths even though every other section matched.
   Changing these flags requires rebuilding both ABIs and updating every pinned hash here
   and in `manifest.json` together.
+  - **Cross-host normalization**: OpenSSL's `Configure` probes the compiler for `__clang__` and
+    appends `-Wa,--noexecstack -Qunused-arguments` on Linux. On Git Bash the probe cannot open
+    `/dev/null` with the native `clang.exe` (`MSYS2_ARG_CONV_EXCL` keeps it literal), so the
+    Windows build omitted those flags, embedded a different `compiler:` string in `buildinfo.h`,
+    and shifted `.rodata`, `.rela.dyn` and `.text` references. The script removes those two
+    probe-added flags from `CNF_CFLAGS` in the generated `Makefile` on non-Windows hosts and
+    deletes `crypto/buildinf.h`, so `make` regenerates it with the same flags as Windows. The
+    final strip also passes `--remove-section=.comment`, because the Linux and Windows NDK clang
+    drivers emit different compiler-identification comments in that section; the manifest pins
+    the result without that section. Both hosts therefore compile with the same effective flags
+    and strip to the same machine code and string data.
 - `CMAKE_FIND_ROOT_PATH_MODE_*=BOTH` and `CMAKE_FIND_LIBRARY_SUFFIXES=.a` are required because
   only static OpenSSL archives are built: MsQuic's external-OpenSSL block calls `find_library` for
   `crypto`/`ssl`, and the NDK toolchain otherwise re-roots the search into the sysroot and only
@@ -227,8 +238,8 @@ Build notes:
 
 | RID | ABI | Stripped `libmsquic.so` bytes | SHA-256 | Unstripped bytes | Unstripped SHA-256 |
 |---|---|---:|---|---:|---|
-| android-arm64 | arm64-v8a | 6,065,488 | `18ce0941a41ac28ce84556d81de770b6f277ee4956519db439652e254e149656` | 9,639,144 | `4b1b421b696c94fbb9f1cb47acadee6ba086e9100b1e95a1f8eab0f272799846` |
-| android-x64 | x86_64 | 6,465,344 | `8104b908735f849d421a06bed6b77249bed3f67154131e010042bc72f02acd9b` | 9,772,752 | `68a8bdeaa94a0e15dbaf9f05601e37d2ec910f8ddfd76c0e769f0fe25e08f255` |
+| android-arm64 | arm64-v8a | 6,065,056 | `808c8902426a819b436741804a2000c774fcab8daea750937aadc53b3b1ef3cf` | 9,639,144 | `4b1b421b696c94fbb9f1cb47acadee6ba086e9100b1e95a1f8eab0f272799846` |
+| android-x64 | x86_64 | 6,464,912 | `ea0106cf13812df679c3e5a1cccf8dfef9a2f5e02c19754bdbd38f4a5c11d53f` | 9,772,752 | `68a8bdeaa94a0e15dbaf9f05601e37d2ec910f8ddfd76c0e769f0fe25e08f255` |
 
 Only the stripped columns are pinned in `manifest.json`. The unstripped values record the first
 Windows workspace's debug build: DWARF compilation-directory metadata still contains the checkout

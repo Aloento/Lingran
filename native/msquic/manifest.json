@@ -155,12 +155,12 @@
     "android-arm64": {
       "kind": "source-build",
       "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
-      "size": 6065488,
-      "sha256": "18ce0941a41ac28ce84556d81de770b6f277ee4956519db439652e254e149656",
+      "size": 6065056,
+      "sha256": "808c8902426a819b436741804a2000c774fcab8daea750937aadc53b3b1ef3cf",
       "members": {
         "libmsquic.so": {
-          "size": 6065488,
-          "sha256": "18ce0941a41ac28ce84556d81de770b6f277ee4956519db439652e254e149656"
+          "size": 6065056,
+          "sha256": "808c8902426a819b436741804a2000c774fcab8daea750937aadc53b3b1ef3cf"
         }
       },
       "stage": [
@@ -214,12 +214,12 @@
     "android-x64": {
       "kind": "source-build",
       "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
-      "size": 6465344,
-      "sha256": "8104b908735f849d421a06bed6b77249bed3f67154131e010042bc72f02acd9b",
+      "size": 6464912,
+      "sha256": "ea0106cf13812df679c3e5a1cccf8dfef9a2f5e02c19754bdbd38f4a5c11d53f",
       "members": {
         "libmsquic.so": {
-          "size": 6465344,
-          "sha256": "8104b908735f849d421a06bed6b77249bed3f67154131e010042bc72f02acd9b"
+          "size": 6464912,
+          "sha256": "ea0106cf13812df679c3e5a1cccf8dfef9a2f5e02c19754bdbd38f4a5c11d53f"
         }
       },
       "stage": [

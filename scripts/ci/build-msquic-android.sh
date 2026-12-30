@@ -168,6 +168,36 @@ for spec in "arm64-v8a:arm64:android-arm64" "x86_64:x86_64:android-x64"; do
       -D__ANDROID_API__=26 -fPIC \
       no-shared no-tests no-apps no-docs no-zlib \
       --prefix=/tsubasasharp/openssl --openssldir=/tsubasasharp/openssl/ssl
+    if [ "$HOST_TAG" != "windows-x86_64" ]; then
+      # OpenSSL's Configure probes the compiler and appends these clang flags on
+      # Unix. On Git Bash the probe cannot open /dev/null in native clang.exe
+      # (MSYS2_ARG_CONV_EXCL keeps it literal), so the Windows build omits them.
+      # Normalize both hosts to the same flags before make generates buildinfo.h
+      # and compiles; otherwise the embedded compiler flags differ by host.
+      "$PYTHON_BIN" - "$OPENSSL_BUILD/Makefile" <<'PY'
+import re
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+out = []
+changed = False
+removed = False
+for line in path.read_text(encoding="utf-8").splitlines(keepends=True):
+    if line.startswith("CNF_CFLAGS="):
+        changed = True
+        for flag in ("-Wa,--noexecstack", "-Qunused-arguments"):
+            if flag in line:
+                removed = True
+                line = re.sub(r"\s+" + re.escape(flag) + r"(?=\s|$)", "", line)
+    out.append(line)
+if not changed:
+    raise SystemExit("OpenSSL Makefile has no CNF_CFLAGS line")
+path.write_text("".join(out), encoding="utf-8")
+print(f"normalized OpenSSL CNF_CFLAGS (removed probe flags: {removed})")
+PY
+      # buildinf.h bakes LIB_CFLAGS/CNF_CFLAGS into OpenSSL_info(); regenerate it.
+      rm -f "$OPENSSL_BUILD/crypto/buildinf.h"
+    fi
     "$MAKE_BIN" -j"$JOBS" build_libs
   )
   [ -f "$OPENSSL_BUILD/libcrypto.a" ] && [ -f "$OPENSSL_BUILD/libssl.a" ] \
@@ -220,7 +250,10 @@ for spec in "arm64-v8a:arm64:android-arm64" "x86_64:x86_64:android-x64"; do
   UNSTRIPPED_BYTES="$(wc -c < "$BUILT_SO" | tr -d '[:space:]')"
   UNSTRIPPED_SHA="$(sha256sum "$BUILT_SO" | awk '{print $1}')"
   echo "unstripped $abi: bytes=$UNSTRIPPED_BYTES sha256=$UNSTRIPPED_SHA"
-  "$LLVM_STRIP" --strip-unneeded "$BUILT_SO"
+  # --remove-section=.comment keeps the file independent of which clang driver
+  # host built it (the Linux and Windows NDK drivers emit different .comment
+  # identification strings); compiler build metadata is recorded in PROVENANCE.
+  "$LLVM_STRIP" --strip-unneeded --remove-section=.comment "$BUILT_SO"
   STRIPPED_BYTES="$(wc -c < "$BUILT_SO" | tr -d '[:space:]')"
   STRIPPED_SHA="$(sha256sum "$BUILT_SO" | awk '{print $1}')"
   echo "stripped $abi: bytes=$STRIPPED_BYTES sha256=$STRIPPED_SHA"
