@@ -174,15 +174,35 @@ internal static class HostProcess
 
     public static void WaitUntilPortCanBindAsync(int port, TimeSpan? timeout = null)
     {
+        WaitUntilCanBind(() =>
+        {
+            using var probe = new TcpListener(IPAddress.Loopback, port);
+            probe.Start();
+            probe.Stop();
+        }, timeout);
+    }
+
+    public static void WaitUntilUdpPortCanBindAsync(int port, TimeSpan? timeout = null)
+    {
+        // Linux MsQuic signals listener stop before the epoll datapath processes the queued
+        // socket shutdown, so a disposed host's UDP port can remain briefly bound.
+        WaitUntilCanBind(() =>
+        {
+            using var probe = new UdpClient();
+            probe.Client.ExclusiveAddressUse = true;
+            probe.Client.Bind(new IPEndPoint(IPAddress.Loopback, port));
+        }, timeout);
+    }
+
+    private static void WaitUntilCanBind(Action bind, TimeSpan? timeout)
+    {
         var limit = timeout ?? TimeSpan.FromSeconds(10);
         var watch = Stopwatch.StartNew();
         while (true)
         {
             try
             {
-                using var probe = new TcpListener(IPAddress.Loopback, port);
-                probe.Start();
-                probe.Stop();
+                bind();
                 return;
             }
             catch (SocketException) when (watch.Elapsed < limit)
