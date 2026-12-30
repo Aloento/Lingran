@@ -289,14 +289,15 @@ public sealed class MacOsGatewayIntegrationTests
         try
         {
             await backend.StartAsync();
-            // UDP with a small TTL makes an on-path router or the first hop return a kernel Time Exceeded error.
+            // UDP probes: TTL=2 asks an on-path router or the first hop for Time Exceeded; TTL=1 asks the local
+            // forwarding path for Time Exceeded; normal-TTL UDP to closed UDP ports asks a public host for Port Unreachable.
             // The ICMP error must be matched to the PF state, have its outer destination translated back to the
             // lease, and have its quoted inner IPv4/UDP source translated back to the lease.
             byte[]? matchedError = null;
             string lastState = string.Empty;
             using var tcpdump = new Process
             {
-                StartInfo = new ProcessStartInfo("/usr/sbin/tcpdump", $"-ni {egress} -l -c 16 (udp port 33434 or icmp)")
+                StartInfo = new ProcessStartInfo("/usr/sbin/tcpdump", $"-ni {egress} -l -c 32 udp port 33434 or icmp")
                 {
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
@@ -306,25 +307,31 @@ public sealed class MacOsGatewayIntegrationTests
             tcpdump.Start();
             Task<string> dumpOut = tcpdump.StandardOutput.ReadToEndAsync();
             Task<string> dumpErr = tcpdump.StandardError.ReadToEndAsync();
-            ushort[] ports = [40401, 40402];
-            byte[] ttls = [2, 1];
-            for (int attempt = 0; attempt < ports.Length && matchedError is null; attempt++)
+            await Task.Delay(600);
+            (ushort SourcePort, byte Ttl, IPAddress Target, int WaitMs)[] probes =
+            [
+                (40401, 2, Target4, 2500),
+                (40402, 1, Target4, 2500),
+                (40403, 64, Target4, 3500),
+                (40404, 64, IPAddress.Parse("8.8.8.8"), 3500),
+            ];
+            foreach (var probe in probes)
             {
-                ushort sourcePort = ports[attempt];
-                byte ttl = ttls[attempt];
-                await backend.TunDevice.WritePacketAsync(RawPackets.Ipv4Udp(Lease2, Target4, sourcePort, 33434, Encoding.ASCII.GetBytes("tsl3-icmp-error-probe"), ttl));
-                matchedError = await ReadMatchingAsync(backend.TunDevice, packet =>
+                await backend.TunDevice.WritePacketAsync(RawPackets.Ipv4Udp(Lease2, probe.Target, probe.SourcePort, 33434, Encoding.ASCII.GetBytes("tsl3-icmp-error-probe"), probe.Ttl));
+                byte[]? error = await ReadMatchingAsync(backend.TunDevice, packet =>
                 {
                     if (!RawPackets.TryParseIpv4(packet, out RawPackets.Ipv4Info outer) || outer.Protocol != 1 || !outer.Destination.Equals(Lease2)) return false;
                     if (outer.Payload.Length < 8 + 20) return false;
                     if (outer.Payload[0] is not (3 or 11)) return false;
                     if (!RawPackets.TryParseIpv4(outer.Payload[8..], out RawPackets.Ipv4Info inner)) return false;
-                    if (inner.Protocol != 17 || !inner.Source.Equals(Lease2) || !inner.Destination.Equals(Target4)) return false;
+                    if (inner.Protocol != 17 || !inner.Source.Equals(Lease2) || !inner.Destination.Equals(probe.Target)) return false;
                     if (inner.Payload.Length < 8) return false;
-                    return BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(0)) == sourcePort
+                    return BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(0)) == probe.SourcePort
                         && BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(2)) == 33434;
-                }, TimeSpan.FromSeconds(5));
+                }, TimeSpan.FromMilliseconds(probe.WaitMs));
+                matchedError ??= error;
                 lastState = await PfStatesAsync();
+                Console.WriteLine($"=== DIAG icmp-error probe port={probe.SourcePort} ttl={probe.Ttl} target={probe.Target} matched={error is not null} ===\n{lastState}");
             }
             await Task.Delay(300);
             if (!tcpdump.HasExited) tcpdump.Kill(entireProcessTree: true);
