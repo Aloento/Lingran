@@ -253,6 +253,13 @@ internal static class WindowsL3ClientTunPlanner
             {
                 if (route.Prefix == bypass)
                 {
+                    // Windows automatically creates Protocol Local routes for multicast, broadcast and link-local
+                    // destinations on every active adapter. For local-special bypass prefixes those OS routes are the
+                    // intended non-tunnel handling and were tolerated as baseline above; never reject or delete them.
+                    if (IsLocalSpecial(bypass) && string.Equals(route.Protocol, "Local", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
                     throw new WindowsPlatformBackendException("route.collision", $"The owned Wintun interface '{adapter.Name}' already has route {route.Prefix} (next hop {CanonicalAddress(route.NextHop)}, metric {route.RouteMetric}, protocol {route.Protocol}), which occupies bypass prefix {bypass}. Refusing to share or replace foreign TUN routing state.");
                 }
                 if (route.Prefix.IsIPv4 == bypass.IsIPv4

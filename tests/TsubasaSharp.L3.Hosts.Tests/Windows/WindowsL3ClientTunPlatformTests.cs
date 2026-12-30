@@ -797,7 +797,7 @@ public sealed class WindowsL3ClientTunPlatformTests
     {
         AssertBaselineTun(fake);
         Assert.Empty(fake.TunAddresses);
-        Assert.DoesNotContain(fake.Routes, route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex);
+        Assert.DoesNotContain(fake.Routes, route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex && route.Protocol != "Local");
     }
 
     private static void AssertBaseBaselineWithAuto(FakeWindowsL3PowerShellRunner fake, string[] baselineRoutes, string[] baselineAddresses)

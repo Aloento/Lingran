@@ -86,9 +86,15 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
         AddRoute("IPv6", "::/0", PhysicalIndex, "fe80::1", 0, "NetMgmt");
         AddRoute("IPv4", "192.0.2.0/24", PhysicalIndex, "0.0.0.0", 0, "Local");
         AddRoute("IPv6", "fe80::/64", PhysicalIndex, "::", 256, "Local");
+        // Fresh Windows Wintun adapters carry OS-created Protocol Local routes for multicast, broadcast and
+        // link-local handling (observed on windows-latest). Keep the fake baseline realistic for preflight tests.
+        AddRoute("IPv4", "255.255.255.255/32", TunIndex, "0.0.0.0", 256, "Local");
+        AddRoute("IPv4", "224.0.0.0/4", TunIndex, "0.0.0.0", 256, "Local");
+        AddRoute("IPv6", "ff00::/8", TunIndex, "::", 256, "Local");
         if (withAutoLinkLocal)
         {
             AddAddress("IPv6", 42, "fe80::abcd%42", 64, "WellKnown", "Link", "Preferred");
+            AddRoute("IPv6", "fe80::abcd/128", TunIndex, "::", 256, "Local");
             AddRoute("IPv6", "fe80::/64", TunIndex, "::", 256, "Local");
         }
     }
