@@ -1,8 +1,9 @@
-name: Windows L3 full end-to-end topology probe
+name: Windows L3 full host end-to-end (WSL2 second stack)
 
-# Branch-scoped elevated windows-latest probe for a real second network stack/peer topology.
-# Investigate WSL2, Docker/Windows containers, Hyper-V and Windows network compartments before
-# claiming any full Windows L3 host end-to-end gate.
+# Branch-scoped elevated windows-latest gate. Real Windows client Wintun + L3TunHost + Windows client TUN
+# platform + MsQuic QUIC-L3/1 -> WSL2 Linux kernel gateway (netns + TUN + nftables NAT44/NAT66 + L3QuicServer)
+# -> Linux target namespace. The WSL2 kernel is the second stack: it is NOT the Windows WinDivert/Wintun server
+# gateway (that gateway has separate packet-level Stage B gates, and containers reject Wintun/WinDivert drivers).
 
 on:
   push:
@@ -25,17 +26,27 @@ env:
   WSL_UTF8: "1"
 
 jobs:
-  facilities:
-    name: Probe Windows runner network-stack isolation facilities
+  windows-wsl-full:
+    name: Windows client TUN/QUIC -> WSL2 Linux kernel gateway -> target (real sockets)
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Record runner, virtualization, WSL, Docker and compartment facilities
+      - name: Setup .NET (global.json)
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Record runner, elevation, WSL and network facilities
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
@@ -44,199 +55,154 @@ jobs:
           Write-Host "os: $([System.Environment]::OSVersion.VersionString)"
           whoami
           whoami /groups | Select-String -Pattern 'S-1-16-12288|S-1-16-16384|Administrators' | ForEach-Object { Write-Host $_.Line.Trim() }
-          Write-Host '--- cpu/computer'
-          Get-CimInstance Win32_Processor | Select-Object Name,NumberofCores,VirtualizationFirmwareEnabled,SecondLevelAddressTranslationExtensions,VMMonitorModeExtensions | Format-List | Out-String | Write-Host
-          Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer,Model,HypervisorPresent,TotalPhysicalMemory | Format-List | Out-String | Write-Host
-          Write-Host '--- optional features'
-          foreach ($name in @('Microsoft-Hyper-V-All','VirtualMachinePlatform','Microsoft-Windows-Subsystem-Linux','Containers')) {
-            $f = Get-WindowsOptionalFeature -Online -FeatureName $name -ErrorAction SilentlyContinue
-            if ($f) { Write-Host "$name = $($f.State)" } else { Write-Host "$name = unavailable" }
-          }
-          Write-Host '--- services'
-          Get-Service hns,vmcompute,vmms,LxssManager,docker,com.docker.service -ErrorAction SilentlyContinue | Format-Table Name,Status,StartType -AutoSize | Out-String | Write-Host
-          Write-Host '--- commands'
-          Get-Command wsl,docker,New-NetCompartment,Get-NetCompartment,New-VM,Get-VM,hnsdiag,hcsdiag -ErrorAction SilentlyContinue | Format-Table Name,Source -AutoSize | Out-String | Write-Host
-          Write-Host '--- wsl version/status/list'
-          wsl --version 2>&1 | Out-String | Write-Host
-          wsl --status 2>&1 | Out-String | Write-Host
-          wsl --list --verbose 2>&1 | Out-String | Write-Host
-          Write-Host '--- Lxss registry'
-          Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue | ForEach-Object { $p = Get-ItemProperty $_.PSPath; Write-Host "$($_.PSChildName) DistributionName=$($p.DistributionName) BasePath=$($p.BasePath) Version=$($p.Version)" }
-          Write-Host '--- docker'
-          docker version 2>&1 | Out-String | Write-Host
-          docker info 2>&1 | Out-String | Write-Host
-          docker images 2>&1 | Out-String | Write-Host
-          Write-Host '--- network compartments'
-          Get-NetCompartment -ErrorAction SilentlyContinue | Format-Table -AutoSize | Out-String | Write-Host
-          Write-Host '--- adapters/routes'
-          Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Format-Table Name,ifIndex,InterfaceDescription,Status -AutoSize | Out-String | Write-Host
-          Get-NetIPConfiguration -ErrorAction SilentlyContinue | Format-List | Out-String | Write-Host
+          Get-NetAdapter -ErrorAction SilentlyContinue | Format-Table Name,ifIndex,InterfaceDescription,Status -AutoSize | Out-String | Write-Host
+          Get-NetRoute -AddressFamily IPv6 -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -eq '::/0' } | Format-Table ifIndex,NextHop,RouteMetric -AutoSize | Out-String | Write-Host
+          wsl.exe --status 2>&1 | Out-String | Write-Host
+          docker info --format '{{.OSType}} {{.Isolation}}' 2>&1 | Out-String | Write-Host
           exit 0
 
-      - name: Attempt WSL2 Ubuntu install and launch (time-boxed)
-        id: wsl
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $PSNativeCommandUseErrorActionPreference = $false
-          Write-Host '--- existing distros'; $existing = & wsl --list --quiet 2>&1 | Out-String; Write-Host $existing
-          $distro = 'Ubuntu-24.04'
-          $outFile = Join-Path $PWD 'tmp-wsl-install.out'
-          $errFile = Join-Path $PWD 'tmp-wsl-install.err'
-          $p = Start-Process -FilePath 'wsl.exe' -ArgumentList @('--install','-d',$distro,'--no-launch') -PassThru -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile
-          $finished = $p.WaitForExit(300000)
-          if (-not $finished) { try { $p.Kill() } catch {} ; Write-Host 'WSL_INSTALL_TIMEOUT=300s' }
-          Write-Host "WSL_INSTALL_EXIT=$($p.ExitCode) finished=$finished"
-          Write-Host '--- install stdout'; Get-Content $outFile -ErrorAction SilentlyContinue | Out-String | Write-Host
-          Write-Host '--- install stderr'; Get-Content $errFile -ErrorAction SilentlyContinue | Out-String | Write-Host
-          Write-Host '--- list after install'; wsl --list --verbose 2>&1 | Out-String | Write-Host
-          Write-Host '--- launch probe'; wsl -d $distro -- sh -c 'uname -a; id; cat /proc/sys/kernel/osrelease; ip -br link 2>&1 || true; cat /etc/os-release | head -5' 2>&1 | Out-String | Write-Host
-          Write-Host "WSL_LAUNCH_EXIT=$LASTEXITCODE"
-          exit 0
-
-      - name: Attempt Docker engine / Windows container probe (time-boxed)
-        id: docker
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $PSNativeCommandUseErrorActionPreference = $false
-          Write-Host '--- docker info'; docker info 2>&1 | Out-String | Write-Host
-          $osType = ''
-          try { $osType = (& docker info --format '{{.OSType}}' 2>&1 | Out-String).Trim() } catch {}
-          Write-Host "DOCKER_OSTYPE=$osType"
-          if ($osType -eq 'windows') {
-            $image = 'mcr.microsoft.com/windows/nanoserver:ltsc2025'
-            $outFile = Join-Path $PWD 'tmp-docker-run.out'; $errFile = Join-Path $PWD 'tmp-docker-run.err'
-            $p = Start-Process -FilePath 'docker.exe' -ArgumentList @('run','--rm',$image,'cmd','/c','ver') -PassThru -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile
-            $finished = $p.WaitForExit(240000); if (-not $finished) { try { $p.Kill() } catch {}; Write-Host 'DOCKER_RUN_TIMEOUT=240s' }
-            Write-Host "DOCKER_RUN_EXIT=$($p.ExitCode) finished=$finished"
-            Get-Content $outFile -ErrorAction SilentlyContinue | Out-String | Write-Host
-            Get-Content $errFile -ErrorAction SilentlyContinue | Out-String | Write-Host
-          } else { Write-Host 'DOCKER_SKIPPED_NO_WINDOWS_DAEMON' }
-          Write-Host "DOCKER_DAEMON_PROCESSES"; Get-Process dockerd,com.docker.backend,moby -ErrorAction SilentlyContinue | Format-Table Id,ProcessName,StartTime -AutoSize | Out-String | Write-Host
-          exit 0
-
-      - name: Record virtualization capabilities and bcdedit
+      - name: Stage pinned MsQuic 2.6.5 runtimes (win-x64 and linux-x64)
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Continue'
+          $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
-          systeminfo 2>&1 | Select-String -Pattern 'Hyper-V|Virtualization|OS Name|OS Version|System Model' | ForEach-Object { Write-Host $_.Line.Trim() }
-          bcdedit /enum '{current}' 2>&1 | Out-String | Write-Host
-          Get-ComputerInfo -Property HyperV* -ErrorAction SilentlyContinue | Format-List | Out-String | Write-Host
-          exit 0
+          python scripts/ci/stage-msquic.py --rid win-x64 --out-dir tmp/native-staged
+          if ($LASTEXITCODE -ne 0) { throw "win-x64 MsQuic staging failed: $LASTEXITCODE" }
+          python scripts/ci/stage-msquic.py --rid linux-x64 --out-dir tmp/native-staged-linux
+          if ($LASTEXITCODE -ne 0) { throw "linux-x64 MsQuic staging failed: $LASTEXITCODE" }
+          if (-not (Test-Path tmp/native-staged/msquic.dll)) { throw 'msquic.dll was not staged' }
+          if (-not (Test-Path tmp/native-staged-linux/libmsquic.so.2)) { throw 'libmsquic.so.2 was not staged' }
+          Get-FileHash tmp/native-staged/msquic.dll,tmp/native-staged-linux/libmsquic.so.2 -Algorithm SHA256 | Format-Table Path,Hash -AutoSize | Out-String | Write-Host
 
-      - name: Upload probe logs
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: l3-win-e2e-full-facility-probe
-          path: |
-            tmp-wsl-*
-            tmp-docker-*
-          if-no-files-found: warn
-
-  wsl-capabilities:
-    name: Probe WSL2 TUN, namespaces, nftables NAT and host reachability
-    runs-on: windows-latest
-    timeout-minutes: 25
-    steps:
-      - name: Install WSL2 Ubuntu-24.04 if absent
+      - name: Build Windows L3 hosts tests with native MsQuic
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Continue'
+          $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
-          if (-not ((& wsl.exe --list --quiet 2>&1 | Out-String) -match 'Ubuntu-24\.04')) {
+          dotnet restore tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
+          if ($LASTEXITCODE -ne 0) { throw "Windows restore failed: $LASTEXITCODE" }
+          dotnet build tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
+          if ($LASTEXITCODE -ne 0) { throw "Windows build failed: $LASTEXITCODE" }
+
+      - name: Install WSL2 Ubuntu-24.04, Linux tools and .NET SDK 11.0.101
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $existing = (& wsl.exe --list --quiet 2>&1 | Out-String)
+          if ($existing -notmatch 'Ubuntu-24\.04') {
             & wsl.exe --install -d Ubuntu-24.04 --no-launch
+            if ($LASTEXITCODE -ne 0) { throw "wsl --install failed: $LASTEXITCODE" }
           }
-          wsl.exe --list --verbose 2>&1 | Out-String | Write-Host
-          exit 0
+          & wsl.exe -d Ubuntu-24.04 -- true
+          if ($LASTEXITCODE -ne 0) { throw "Ubuntu-24.04 did not start: $LASTEXITCODE" }
+          $bootstrap = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u (Join-Path $PWD 'scripts/v1/l3-wsl-win-client-bootstrap.sh') 2>&1 | Out-String).Trim()
+          Write-Host "WSL_BOOTSTRAP_SCRIPT=$bootstrap"
+          & wsl.exe -d Ubuntu-24.04 -- bash $bootstrap
+          if ($LASTEXITCODE -ne 0) { throw "WSL bootstrap failed: $LASTEXITCODE" }
 
-      - name: Probe WSL2 kernel networking facilities
+      - name: Snapshot tracked repository into WSL and build Linux gateway test role
         shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          git archive --format=tar HEAD -o tmp/repo-snapshot.tar
+          if ($LASTEXITCODE -ne 0) { throw "git archive failed: $LASTEXITCODE" }
+          $archive = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u (Join-Path $PWD 'tmp/repo-snapshot.tar') 2>&1 | Out-String).Trim()
+          $msquic = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u (Join-Path $PWD 'tmp/native-staged-linux/libmsquic.so.2') 2>&1 | Out-String).Trim()
+          $setup = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u (Join-Path $PWD 'scripts/v1/l3-wsl-win-client-setup.sh') 2>&1 | Out-String).Trim()
+          Write-Host "WSL archive=$archive msquic=$msquic setup=$setup"
+          & wsl.exe -d Ubuntu-24.04 -- bash $setup --root /opt/tsubasa --archive $archive --msquic $msquic
+          if ($LASTEXITCODE -ne 0) { throw "Linux test build failed: $LASTEXITCODE" }
+
+      - name: Run Windows client socket E2E against WSL2 Linux kernel gateway
+        shell: pwsh
+        env:
+          TSUBASHARP_L3_WINDOWS_WSL_E2E: "1"
+          TSUBASHARP_MSQUIC_INTEGRATION: "1"
+          TSUBASHARP_L3_WINDOWS_WINTUN_DLL: ${{ github.workspace }}/native/win-x64/wintun/wintun.dll
+          TSUBASHARP_L3_WINDOWS_WSL_STATE_DIR: ${{ github.workspace }}/tmp/l3-wsl-e2e-state
+          TSUBASHARP_L3_WINDOWS_E2E_EVIDENCE: ${{ github.workspace }}/tmp/l3-wsl-e2e-evidence.txt
         run: |
           $ErrorActionPreference = 'Continue'
           $PSNativeCommandUseErrorActionPreference = $false
-          $lines = @(
-            'set +e',
-            'echo WSL_PROBE_START',
-            'uname -a',
-            'id',
-            'echo WSL_TUN_DEVICE; ls -l /dev/net/tun',
-            'grep -E "^Cap(Eff|Prm|Bnd)" /proc/self/status',
-            'echo WSL_LINKS; ip -br link',
-            'echo WSL_ROUTES; ip route; ip -6 route',
-            'echo WSL_TOOLS; command -v nft ip modprobe lsmod',
-            'echo WSL_CONFIG',
-            'zcat /proc/config.gz 2>/dev/null | grep -E "CONFIG_(TUN|VETH|NET_NS|NF_TABLES|NFT_|NF_CONNTRACK|NF_NAT|NETFILTER_XT)" | head -60',
-            'echo WSL_APT',
-            'export DEBIAN_FRONTEND=noninteractive',
-            'apt-get update -qq >/tmp/apt.log 2>&1; echo apt_update_exit=$?',
-            'apt-get install -y -qq nftables iproute2 kmod >>/tmp/apt.log 2>&1; echo apt_install_exit=$?; tail -5 /tmp/apt.log',
-            'command -v nft; nft --version',
-            'echo WSL_NETNS',
-            'ip netns add tsl3probe; echo netns_add_exit=$?',
-            'ip link add vp0 type veth peer name vp1; echo veth_add_exit=$?',
-            'ip link set vp1 netns tsl3probe; echo veth_move_exit=$?',
-            'ip netns exec tsl3probe ip -br link; ip netns del tsl3probe; ip link del vp0 2>/dev/null',
-            'echo WSL_TUNTAP',
-            'ip tuntap add dev tsl3probe0 mode tun; echo tun_add_exit=$?; ip link set tsl3probe0 up; ip -br link show tsl3probe0; ip tuntap del dev tsl3probe0 mode tun',
-            'echo WSL_NFT',
-            'nft add table ip tsl3probe; echo nft_table_exit=$?',
-            'nft "add chain ip tsl3probe fwd { type filter hook forward priority 0; policy accept; } ; add chain ip tsl3probe out { type filter hook output priority 0; policy accept; }"; echo nft_chain_forward_exit=$?',
-            'nft "add table ip tsl3probe_nat; add chain ip tsl3probe_nat post { type nat hook postrouting priority srcnat; policy accept; } ; add rule ip tsl3probe_nat post oifname \"lo\" snat to 127.0.0.1"; echo nft_nat_exit=$?',
-            'nft list tables; nft list chain ip tsl3probe_nat post 2>&1 | head -10',
-            'nft delete table ip tsl3probe; nft delete table ip tsl3probe_nat',
-            'nft "add table ip6 tsl3probe6; add chain ip6 tsl3probe6 out { type filter hook output priority 0; policy accept; } ; add chain ip6 tsl3probe6 post { type nat hook postrouting priority srcnat; policy accept; }; add rule ip6 tsl3probe6 post oifname \"lo\" snat to ::1"; echo nft6_nat_exit=$?',
-            'nft delete table ip6 tsl3probe6 2>/dev/null',
-            'echo WSL_KERNEL_LOG; dmesg 2>/dev/null | tail -15',
-            'echo WSL_PROBE_DONE'
+          $stateDir = Join-Path $PWD 'tmp/l3-wsl-e2e-state'
+          if (Test-Path $stateDir) { Remove-Item -Recurse -Force $stateDir }
+          New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+          $evidence = Join-Path $PWD 'tmp/l3-wsl-e2e-evidence.txt'
+          if (Test-Path $evidence) { Remove-Item $evidence -Force }
+          $wslState = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u $stateDir 2>&1 | Out-String).Trim()
+          Write-Host "WSL_STATE_DIR=$wslState"
+          if (-not $wslState.StartsWith('/')) { Write-Host 'WSL state directory path translation failed'; exit 1 }
+          $gwOut = Join-Path $PWD 'tmp/l3-wsl-gateway.out'
+          $gwErr = Join-Path $PWD 'tmp/l3-wsl-gateway.err'
+          $gwArgs = @('-d','Ubuntu-24.04','--','bash','/opt/tsubasa/scripts/v1/l3-wsl-win-client-gateway.sh','--root','/opt/tsubasa','--state',$wslState,'--families','ipv4','--msquic','/opt/tsubasa/tmp/native-staged/libmsquic.so.2')
+          $gw = Start-Process -FilePath 'wsl.exe' -ArgumentList $gwArgs -PassThru -NoNewWindow -RedirectStandardOutput $gwOut -RedirectStandardError $gwErr
+          $ready = Join-Path $stateDir 'ready.json'
+          $gatewayFailure = Join-Path $stateDir 'gateway-failure.txt'
+          $deadline = [DateTime]::UtcNow.AddSeconds(180)
+          while ([DateTime]::UtcNow -lt $deadline -and -not (Test-Path $ready) -and -not (Test-Path $gatewayFailure) -and -not $gw.HasExited) { Start-Sleep -Milliseconds 250 }
+          if (-not (Test-Path $ready)) {
+            Write-Host 'WSL gateway did not become ready'
+            Get-Content $gwOut -ErrorAction SilentlyContinue | Out-String | Write-Host
+            Get-Content $gwErr -ErrorAction SilentlyContinue | Out-String | Write-Host
+            if (Test-Path $gatewayFailure) { Get-Content $gatewayFailure | Out-String | Write-Host }
+            if (Test-Path (Join-Path $stateDir 'gateway-test.log')) { Get-Content (Join-Path $stateDir 'gateway-test.log') -ErrorAction SilentlyContinue | Select-Object -Last 100 | Out-String | Write-Host }
+            try { if (-not $gw.HasExited) { $gw.Kill() } } catch {}
+            try { & wsl.exe --terminate Ubuntu-24.04 | Out-Null } catch {}
+            exit 1
+          }
+          Write-Host 'WSL_GATEWAY_READY'
+          & dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll --filter "FullyQualifiedName~WindowsL3WslClientEndToEndTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath tmp/l3-wsl-e2e-real-gates.log
+          $testRc = $LASTEXITCODE
+          Write-Host "WINDOWS_WSL_E2E_TEST_EXIT=$testRc"
+          $waitMs = if ($testRc -eq 0) { 120000 } else { 15000 }
+          $gwExited = $gw.WaitForExit($waitMs)
+          if (-not $gwExited) {
+            Write-Host 'WSL gateway did not exit in time; terminating the distro session'
+            try { if (-not $gw.HasExited) { $gw.Kill() } } catch {}
+            try { & wsl.exe --terminate Ubuntu-24.04 | Out-Null } catch {}
+            $gwExited = $gw.WaitForExit(15000)
+          }
+          $gwRc = if ($gw.HasExited) { $gw.ExitCode } else { -999 }
+          Write-Host "WSL_GATEWAY_EXIT_CODE=$gwRc"
+          Write-Host '--- WSL gateway stdout ---'
+          Get-Content $gwOut -ErrorAction SilentlyContinue | Out-String | Write-Host
+          Write-Host '--- WSL gateway stderr ---'
+          Get-Content $gwErr -ErrorAction SilentlyContinue | Out-String | Write-Host
+          Write-Host '--- gateway-test.log (tail) ---'
+          if (Test-Path (Join-Path $stateDir 'gateway-test.log')) { Get-Content (Join-Path $stateDir 'gateway-test.log') -ErrorAction SilentlyContinue | Select-Object -Last 120 | Out-String | Write-Host }
+          if (Test-Path $evidence) {
+            Write-Host '===== evidence markers ====='
+            Get-Content $evidence | Write-Host
+          }
+          if ($testRc -ne 0) { Write-Host "Windows client test failed with exit code $testRc"; exit $testRc }
+          if ($gwRc -ne 0) { Write-Host "WSL gateway role failed with exit code $gwRc"; exit 1 }
+          if (-not (Test-Path $evidence)) { Write-Host 'L3 WSL E2E evidence file missing'; exit 1 }
+          $evidenceText = Get-Content $evidence -Raw
+          $markers = @(
+            'WSL_E2E_ACTIVE', 'WSL_E2E_CLIENT_READY',
+            'WSL_E2E_UDP4_ECHO_VERIFIED', 'WSL_E2E_TCP4_ECHO_VERIFIED',
+            'WSL_E2E_ICMP4_ECHO_VERIFIED', 'WSL_E2E_ICMP4_ERROR_VERIFIED',
+            'WSL_E2E_POLICY_DENY_VERIFIED', 'WSL_E2E_TARGET_LOG_VERIFIED',
+            'WSL_E2E_BLACKHOLE_AFTER_SERVER_SHUTDOWN', 'WSL_E2E_CLIENT_ROLLBACK_VERIFIED',
+            'WSL_E2E_FULL_VERIFIED'
           )
-          $script = ($lines -join "`n") + "`n"
-          Set-Content -Path tmp-wsl-probe.sh -Value $script -Encoding ascii -NoNewline
-          $out = & wsl.exe -d Ubuntu-24.04 -- bash /mnt/$(($env:GITHUB_WORKSPACE.Substring(0,1)).ToLower())/tmp-wsl-probe.sh 2>&1 | Out-String
-          Write-Host $out
-          Write-Host '--- fallback stdin pipe if above showed No such file'
-          if ($out -match 'No such file') { cmd /c "wsl.exe -d Ubuntu-24.04 -- bash < tmp-wsl-probe.sh" 2>&1 | Out-String | Write-Host }
-          exit 0
-
-      - name: Probe Windows host to WSL2 UDP datagram reachability
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $PSNativeCommandUseErrorActionPreference = $false
-          $wslIp = ((& wsl.exe -d Ubuntu-24.04 -- hostname -I 2>&1 | Out-String).Trim() -split '\s+')[0]
-          Write-Host "WSL_IP=$wslIp"
-          $py = 'import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(("0.0.0.0",45871)); s.settimeout(15); d,a=s.recvfrom(256); print("WSL_UDP_RECV",d.decode(),flush=True); s.sendto(b"echo:"+d,a); print("WSL_UDP_SENT",flush=True)'
-          $pyB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($py))
-          $srvOut = Join-Path $PWD 'tmp-wsl-udp.out'; $srvErr = Join-Path $PWD 'tmp-wsl-udp.err'
-          $p = Start-Process -FilePath 'wsl.exe' -ArgumentList @('-d','Ubuntu-24.04','--','python3','-c',"import base64;exec(base64.b64decode('$pyB64'))") -PassThru -NoNewWindow -RedirectStandardOutput $srvOut -RedirectStandardError $srvErr
-          Start-Sleep -Seconds 2
-          if ($wslIp) {
-            try {
-              $udp = [System.Net.Sockets.UdpClient]::new()
-              $udp.Client.ReceiveTimeout = 6000
-              $bytes = [Text.Encoding]::ASCII.GetBytes('win-to-wsl-probe')
-              [void]$udp.Send($bytes, $bytes.Length, $wslIp, 45871)
-              $ep = [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Any, 0)
-              $reply = $udp.Receive([ref]$ep)
-              Write-Host ("HOST_UDP_REPLY=" + [Text.Encoding]::ASCII.GetString($reply))
-              $udp.Dispose()
-            } catch { Write-Host ("HOST_UDP_ERROR=" + $_.Exception.Message) }
+          foreach ($marker in $markers) {
+            if ($evidenceText -notmatch [regex]::Escape($marker)) { Write-Host "Missing WSL E2E evidence marker: $marker"; exit 1 }
           }
-          if (-not $p.WaitForExit(8000)) { try { $p.Kill() } catch {} ; Write-Host 'WSL_UDP_SERVER_TIMEOUT' }
-          Write-Host ("WSL_UDP_SERVER_EXIT=" + $p.ExitCode)
-          Get-Content $srvOut -ErrorAction SilentlyContinue | Out-String | Write-Host
-          Get-Content $srvErr -ErrorAction SilentlyContinue | Out-String | Write-Host
-          exit 0
+          if (-not (Test-Path (Join-Path $stateDir 'gateway-stopped'))) { Write-Host 'gateway-stopped marker missing'; exit 1 }
+          $gwLog = Get-Content (Join-Path $stateDir 'gateway-test.log') -Raw -ErrorAction SilentlyContinue
+          if ($gwLog -notmatch 'Passed!') { Write-Host 'gateway-test.log does not report a passed gateway role test'; exit 1 }
+          Write-Host 'WSL2_LINUX_GATEWAY_ROLE_VERIFIED target_log_nat44=True gateway_cleanup_rollback=True'
+          Write-Host 'All required Windows-client -> WSL2 Linux kernel gateway socket-level E2E markers present.'
 
-      - name: Upload WSL probe logs
+      - name: Upload Windows/WSL E2E logs, evidence and gateway state
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: l3-win-e2e-full-wsl-probe
+          name: l3-win-wsl-full-e2e
           path: |
-            tmp-wsl-*
+            tmp/l3-wsl-*
+            tmp/l3-wsl-e2e-state/**
           if-no-files-found: warn

@@ -26,6 +26,7 @@ public sealed class L3LinuxEndToEndIntegrationTests
     private const string StateDirVariable = "TSUBASHARP_L3_E2E_STATE_DIR";
     private const string IpVariable = "TSUBASHARP_L3_E2E_IP";
     private const string NftVariable = "TSUBASHARP_L3_E2E_NFT";
+    private const string FamiliesVariable = "TSUBASHARP_L3_E2E_FAMILIES";
 
     private const string Hostname = "l3-e2e.test";
     private const string ReadyFileName = "ready.json";
@@ -88,8 +89,9 @@ public sealed class L3LinuxEndToEndIntegrationTests
         WriteAtomic(rootPemPath, certificate.Root.ExportCertificatePem());
         var store = new InMemoryBearerTokenStore();
         var tokens = new BearerTokenService(store);
-        L3PolicyTable policy = CreatePolicy();
-        L3LeaseOptions leaseOptions = L3LeaseOptions.CreateDefault(L3AddressFamilies.All);
+        byte families = ExpectedFamilies();
+        L3PolicyTable policy = CreatePolicy(families);
+        L3LeaseOptions leaseOptions = L3LeaseOptions.CreateDefault(families);
         L3LinuxGatewayOptions gatewayOptions = CreateGatewayOptions(stateDir, policy, leaseOptions, ipPath, nftPath);
         string tokenSecret;
         using (IssuedBearerToken issued = await tokens.IssueAsync("l3-e2e", TimeSpan.FromMinutes(15)))
@@ -144,7 +146,7 @@ public sealed class L3LinuxEndToEndIntegrationTests
             string clientResult = await WaitForFirstFileAsync([clientDonePath, clientFailurePath], "client fault/blackhole/cleanup marker", 120_000);
             if (clientResult == clientFailurePath)
                 Assert.Fail("Client role failed after gateway shutdown:\n" + await ReadTextBoundedAsync(clientFailurePath));
-            await AssertTargetLogAsync(Path.Combine(stateDir, TargetLogFileName));
+            await AssertTargetLogAsync(Path.Combine(stateDir, TargetLogFileName), L3AddressFamilies.Contains(families, L3AddressFamilies.IPv6));
         }
         catch (Exception exception)
         {
@@ -296,16 +298,32 @@ public sealed class L3LinuxEndToEndIntegrationTests
         return File.Exists("/usr/sbin/nft") ? "/usr/sbin/nft" : "/sbin/nft";
     }
 
-    private static L3PolicyTable CreatePolicy() => L3PolicyTable.Create([
-        new L3PolicyRule(new L3IpPrefix(IPAddress.Parse(AllowedV4), 32), L3TransportProtocols.Icmp),
-        new L3PolicyRule(new L3IpPrefix(IPAddress.Parse(AllowedV4), 32), L3TransportProtocols.Tcp, new L3PortRange(TcpPort, TcpPort)),
-        new L3PolicyRule(new L3IpPrefix(IPAddress.Parse(AllowedV4), 32), L3TransportProtocols.Udp, new L3PortRange(UdpEchoPort, UdpEchoPort)),
-        new L3PolicyRule(new L3IpPrefix(IPAddress.Parse(AllowedV4), 32), L3TransportProtocols.Udp, new L3PortRange(UdpClosedPort, UdpClosedPort)),
-        new L3PolicyRule(new L3IpPrefix(IPAddress.Parse(AllowedV6), 128), L3TransportProtocols.Icmpv6),
-        new L3PolicyRule(new L3IpPrefix(IPAddress.Parse(AllowedV6), 128), L3TransportProtocols.Tcp, new L3PortRange(TcpPort, TcpPort)),
-        new L3PolicyRule(new L3IpPrefix(IPAddress.Parse(AllowedV6), 128), L3TransportProtocols.Udp, new L3PortRange(UdpEchoPort, UdpEchoPort)),
-        new L3PolicyRule(new L3IpPrefix(IPAddress.Parse(AllowedV6), 128), L3TransportProtocols.Udp, new L3PortRange(UdpClosedPort, UdpClosedPort)),
-    ]);
+    private static byte ExpectedFamilies()
+    {
+        string? value = Environment.GetEnvironmentVariable(FamiliesVariable);
+        if (string.IsNullOrEmpty(value) || string.Equals(value, "all", StringComparison.OrdinalIgnoreCase)) return L3AddressFamilies.All;
+        if (string.Equals(value, "ipv4", StringComparison.OrdinalIgnoreCase)) return L3AddressFamilies.IPv4;
+        throw new InvalidOperationException(FamiliesVariable + " must be 'all' or 'ipv4'.");
+    }
+
+    private static L3PolicyTable CreatePolicy(byte families)
+    {
+        var rules = new List<L3PolicyRule>
+        {
+            new(new L3IpPrefix(IPAddress.Parse(AllowedV4), 32), L3TransportProtocols.Icmp),
+            new(new L3IpPrefix(IPAddress.Parse(AllowedV4), 32), L3TransportProtocols.Tcp, new L3PortRange(TcpPort, TcpPort)),
+            new(new L3IpPrefix(IPAddress.Parse(AllowedV4), 32), L3TransportProtocols.Udp, new L3PortRange(UdpEchoPort, UdpEchoPort)),
+            new(new L3IpPrefix(IPAddress.Parse(AllowedV4), 32), L3TransportProtocols.Udp, new L3PortRange(UdpClosedPort, UdpClosedPort)),
+        };
+        if (L3AddressFamilies.Contains(families, L3AddressFamilies.IPv6))
+        {
+            rules.Add(new L3PolicyRule(new L3IpPrefix(IPAddress.Parse(AllowedV6), 128), L3TransportProtocols.Icmpv6));
+            rules.Add(new L3PolicyRule(new L3IpPrefix(IPAddress.Parse(AllowedV6), 128), L3TransportProtocols.Tcp, new L3PortRange(TcpPort, TcpPort)));
+            rules.Add(new L3PolicyRule(new L3IpPrefix(IPAddress.Parse(AllowedV6), 128), L3TransportProtocols.Udp, new L3PortRange(UdpEchoPort, UdpEchoPort)));
+            rules.Add(new L3PolicyRule(new L3IpPrefix(IPAddress.Parse(AllowedV6), 128), L3TransportProtocols.Udp, new L3PortRange(UdpClosedPort, UdpClosedPort)));
+        }
+        return L3PolicyTable.Create(rules);
+    }
 
     private static L3LinuxGatewayOptions CreateGatewayOptions(
         string stateDir, L3PolicyTable policy, L3LeaseOptions leaseOptions, string ipPath, string nftPath) => new()
@@ -607,7 +625,7 @@ public sealed class L3LinuxEndToEndIntegrationTests
             "route table " + table.ToString(System.Globalization.CultureInfo.InvariantCulture) + " must be empty: " + routes.StandardOutput);
     }
 
-    private static async Task AssertTargetLogAsync(string logPath)
+    private static async Task AssertTargetLogAsync(string logPath, bool expectIpv6)
     {
         await WaitUntilAsync(() =>
         {
@@ -628,9 +646,12 @@ public sealed class L3LinuxEndToEndIntegrationTests
                 root.GetProperty("peer").GetString() ?? string.Empty));
         }
         Assert.Contains(events, item => item.Kind == "tcp" && item.Family == 4 && item.Local == AllowedV4 && item.Peer == GatewayEgressV4);
-        Assert.Contains(events, item => item.Kind == "tcp" && item.Family == 6 && item.Local == AllowedV6 && item.Peer == GatewayEgressV6);
         Assert.Contains(events, item => item.Kind == "udp" && item.Family == 4 && item.Local == AllowedV4 && item.Peer == GatewayEgressV4);
-        Assert.Contains(events, item => item.Kind == "udp" && item.Family == 6 && item.Local == AllowedV6 && item.Peer == GatewayEgressV6);
+        if (expectIpv6)
+        {
+            Assert.Contains(events, item => item.Kind == "tcp" && item.Family == 6 && item.Local == AllowedV6 && item.Peer == GatewayEgressV6);
+            Assert.Contains(events, item => item.Kind == "udp" && item.Family == 6 && item.Local == AllowedV6 && item.Peer == GatewayEgressV6);
+        }
         Assert.DoesNotContain(events, item => item.Kind.StartsWith("denied", StringComparison.Ordinal));
         Assert.DoesNotContain(events, item => item.Peer.StartsWith("100.64.10.", StringComparison.Ordinal) || item.Peer.StartsWith("fd00:10:", StringComparison.Ordinal));
     }

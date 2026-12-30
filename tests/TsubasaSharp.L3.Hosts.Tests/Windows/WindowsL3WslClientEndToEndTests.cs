@@ -1,0 +1,566 @@
+// privacy-scan: allow-file ip.cgnat,ip.linklocal,ip.public reason="Synthetic Windows-client to WSL2 Linux-gateway L3 end-to-end test-fixture IP literals; not deployed hosts and never sent to the public Internet"
+using System.Diagnostics;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using TsubasaSharp.L3;
+using TsubasaSharp.L3.Hosts;
+using TsubasaSharp.SplitTun.Addressing;
+using TsubasaSharp.SplitTun.Routing;
+using TsubasaSharp.Tun.Primitives;
+using Xunit;
+using Xunit.Abstractions;
+using Xunit.Sdk;
+
+namespace TsubasaSharp.L3.Hosts.Tests;
+
+/// <summary>
+/// Full Windows-client socket-level gate with a real second network stack. The Windows client uses the production
+/// L3TunHost, Wintun adapter, Windows client TUN platform (addresses/capture routes/bypass routes/journal) and real
+/// MsQuic L3QuicClientSession. The server is the existing Linux E2E gateway role running inside WSL2 (separate Linux
+/// kernel and network namespace, real TUN + nftables NAT44/NAT66 + L3QuicServer) with the Linux target helper in its
+/// own namespace. Moving the WSL vNIC into the gateway namespace makes the listener reachable from Windows while the
+/// client lease address is not local to the Linux stack, so de-NATted returns reach the server TUN and the client
+/// Wintun; the single-host Windows Wintun/WinDivert topology remains covered separately (and its local-address shadow
+/// blocker is documented in WindowsL3EndToEndTests). The client split capture covers only the target/denied /32 and
+/// /128 fixtures, so normal Windows sockets and ICMP use the production capture routes with no socket forcing.
+/// Nothing leaves the runner: the Linux target namespace owns the destination addresses on loopback.
+/// </summary>
+[Collection("WindowsWinDivertRealGates")]
+public sealed class WindowsL3WslClientEndToEndTests
+{
+    private const string GateVariable = "TSUBASHARP_L3_WINDOWS_WSL_E2E";
+    private const string StateDirVariable = "TSUBASHARP_L3_WINDOWS_WSL_STATE_DIR";
+    private const string EvidenceVariable = "TSUBASHARP_L3_WINDOWS_E2E_EVIDENCE";
+    private const string Ipv6Variable = "TSUBASHARP_L3_WINDOWS_WSL_E2E_IPV6";
+    private const string AllowedV4 = "8.8.8.8";
+    private const string AllowedV6 = "2606:4700:4700::1111";
+    private const string DeniedV4 = "1.1.1.1";
+    private const string DeniedV6 = "2606:4700:4700::1112";
+    private const int TcpPort = 8080;
+    private const int UdpEchoPort = 5353;
+    private const int UdpClosedPort = 9;
+    private const int UdpPolicyDeniedPort = 5354;
+    private const int TcpPolicyDeniedPort = 8081;
+    private readonly ITestOutputHelper _output;
+
+    public WindowsL3WslClientEndToEndTests(ITestOutputHelper output) => _output = output;
+
+    private static bool GateEnabled => OperatingSystem.IsWindows()
+        && string.Equals(Environment.GetEnvironmentVariable(GateVariable), "1", StringComparison.Ordinal);
+
+    private void Emit(string line)
+    {
+        _output.WriteLine(line);
+        string? configured = Environment.GetEnvironmentVariable(EvidenceVariable);
+        if (string.IsNullOrEmpty(configured)) return;
+        string full = configured;
+        if (!Path.IsPathFullyQualified(full))
+        {
+            DirectoryInfo? directory = new(AppContext.BaseDirectory);
+            while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "global.json"))) directory = directory.Parent;
+            full = Path.GetFullPath(Path.Combine(directory?.FullName ?? Environment.CurrentDirectory, configured));
+        }
+        string? parent = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+        File.AppendAllText(full, line + Environment.NewLine);
+    }
+
+    private static string ResolveWintunDll()
+    {
+        string? configured = Environment.GetEnvironmentVariable("TSUBASHARP_L3_WINDOWS_WINTUN_DLL");
+        if (!string.IsNullOrEmpty(configured)) return configured;
+        string arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "win-arm64" : "win-x64";
+        foreach (string start in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
+        {
+            DirectoryInfo? directory = new(start);
+            while (directory is not null)
+            {
+                string candidate = Path.Combine(directory.FullName, "native", arch, "wintun", "wintun.dll");
+                if (File.Exists(candidate)) return candidate;
+                directory = directory.Parent;
+            }
+        }
+        throw new FileNotFoundException("wintun.dll was not found under native/" + arch + "/wintun; set TSUBASHARP_L3_WINDOWS_WINTUN_DLL.");
+    }
+
+    private static async Task<(uint Index, string Status)> WaitForAdapterAsync(L3WindowsPowerShellSystem host, string name)
+    {
+        for (int attempt = 0; attempt < 75; attempt++)
+        {
+            IReadOnlyList<L3WindowsAdapterInfo> adapters = await host.GetAdaptersAsync();
+            L3WindowsAdapterInfo? adapter = adapters.FirstOrDefault(a => string.Equals(a.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (adapter is not null && adapter.InterfaceIndex != 0) return (adapter.InterfaceIndex, adapter.Status);
+            await Task.Delay(200);
+        }
+        throw new L3GatewayException($"Wintun adapter '{name}' did not appear in Get-NetAdapter.");
+    }
+
+    private static async Task WaitUntilBindableAsync(L3WindowsPowerShellSystem host, IPAddress address, uint interfaceIndex, TimeSpan timeout)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        SocketException? last = null;
+        while (stopwatch.Elapsed < timeout)
+        {
+            try
+            {
+                using var probe = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                probe.Bind(new IPEndPoint(address, 0));
+                return;
+            }
+            catch (SocketException exception) { last = exception; }
+            await Task.Delay(100);
+        }
+        IReadOnlyList<L3WindowsAddressInfo> addresses = await host.GetAddressesAsync();
+        string observed = string.Join(",", addresses.Where(a => a.InterfaceIndex == interfaceIndex).Select(a => a.Address + "/" + a.PrefixLength));
+        throw new XunitException($"Lease address {address} on interface {interfaceIndex} did not become bindable within {timeout}: {last?.SocketErrorCode}; observed addresses=[{observed}]");
+    }
+
+    private static string ReadWslIp(string stateDir)
+    {
+        string path = Path.Combine(stateDir, "wsl-ip.txt");
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            if (File.Exists(path))
+            {
+                string text = File.ReadAllText(path).Trim();
+                if (IPAddress.TryParse(text, out IPAddress? parsed) && parsed.AddressFamily == AddressFamily.InterNetwork) return text;
+            }
+            Thread.Sleep(100);
+        }
+        throw new XunitException("WSL gateway did not publish wsl-ip.txt in " + stateDir + ".");
+    }
+
+    private static async Task WaitForFileAsync(string path, string description, TimeSpan timeout)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < timeout)
+        {
+            if (File.Exists(path)) return;
+            await Task.Delay(100);
+        }
+        throw new TimeoutException($"Timed out waiting for {description} ({path}).");
+    }
+
+    private static async Task<string> ReadLineAsync(NetworkStream stream, TimeSpan timeout)
+    {
+        using var cts = new CancellationTokenSource(timeout);
+        var builder = new StringBuilder();
+        byte[] one = new byte[1];
+        try
+        {
+            while (true)
+            {
+                int read = await stream.ReadAsync(one.AsMemory(0, 1), cts.Token);
+                if (read == 0) break;
+                if (one[0] == (byte)'\n') break;
+                if (one[0] != (byte)'\r') builder.Append((char)one[0]);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw new XunitException("Timed out reading a line from the Linux target through the Windows client tunnel.");
+        }
+        return builder.ToString();
+    }
+
+    private static void WriteMarker(string stateDir, string name, string content)
+    {
+        string path = Path.Combine(stateDir, name);
+        string temp = path + ".tmp." + Environment.ProcessId;
+        File.WriteAllText(temp, content);
+        File.Move(temp, path, overwrite: true);
+    }
+
+    private static async Task<int> SendUdpExpectReplyAsync(IPAddress lease, IPAddress target, int port, byte[] request, TimeSpan timeout, string context)
+    {
+        using var socket = new Socket(target.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+        socket.Bind(new IPEndPoint(lease, 0));
+        socket.Connect(new IPEndPoint(target, port));
+        await socket.SendAsync(request, SocketFlags.None);
+        byte[] buffer = new byte[2048];
+        using var cts = new CancellationTokenSource(timeout);
+        try { return await socket.ReceiveAsync(buffer, SocketFlags.None, cts.Token); }
+        catch (OperationCanceledException) { throw new XunitException("Timed out waiting for UDP echo from " + target + ":" + port + " (" + context + ")."); }
+    }
+
+    private static async Task<byte[]> ReceiveUdpAsync(IPAddress lease, IPAddress target, int port, byte[] request, TimeSpan timeout)
+    {
+        using var socket = new Socket(target.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+        socket.Bind(new IPEndPoint(lease, 0));
+        socket.Connect(new IPEndPoint(target, port));
+        await socket.SendAsync(request, SocketFlags.None);
+        byte[] buffer = new byte[2048];
+        using var cts = new CancellationTokenSource(timeout);
+        try
+        {
+            int read = await socket.ReceiveAsync(buffer, SocketFlags.None, cts.Token);
+            return buffer.AsSpan(0, read).ToArray();
+        }
+        catch (OperationCanceledException) { throw new XunitException("Timed out waiting for UDP reply from " + target + ":" + port + "."); }
+    }
+
+    private static async Task AssertUdpSilentAsync(IPAddress lease, IPAddress target, int port, int timeoutMs)
+    {
+        using var socket = new Socket(target.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+        socket.Bind(new IPEndPoint(lease, 0));
+        socket.Connect(new IPEndPoint(target, port));
+        byte[] request = Encoding.UTF8.GetBytes("win-wsl-denied-udp");
+        await socket.SendAsync(request, SocketFlags.None);
+        byte[] buffer = new byte[256];
+        using var cts = new CancellationTokenSource(timeoutMs);
+        try
+        {
+            int read = await socket.ReceiveAsync(buffer, SocketFlags.None, cts.Token);
+            throw new XunitException($"Denied UDP {target}:{port} unexpectedly returned {read} bytes.");
+        }
+        catch (OperationCanceledException) { }
+        catch (SocketException exception)
+        {
+            throw new XunitException($"Denied UDP {target}:{port} produced a socket error instead of a silent drop: {exception.SocketErrorCode}.");
+        }
+    }
+
+    private static async Task AssertTcpDeniedAsync(IPAddress lease, IPAddress target, int port, int timeoutMs)
+    {
+        using var socket = new Socket(target.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        socket.Bind(new IPEndPoint(lease, 0));
+        using var cts = new CancellationTokenSource(timeoutMs);
+        try
+        {
+            await socket.ConnectAsync(new IPEndPoint(target, port), cts.Token);
+            throw new XunitException($"Denied TCP {target}:{port} unexpectedly connected.");
+        }
+        catch (OperationCanceledException) { }
+        catch (SocketException)
+        {
+            // A TCP RST would also mean the gateway allowed the flow to reach the target; wait, an RST from the
+            // gateway is not expected because policy drops are silent. Treat any immediate error as suspicious only
+            // if it is not the local timeout; SocketException from ConnectAsync on Windows is usually WSAECONNREFUSED
+            // which would indicate a real refusal. Do not accept it as a silent drop.
+            throw;
+        }
+    }
+
+    private static async Task<string> ReadTargetLogAsync(string path, bool expectIpv6)
+    {
+        await WaitForFileAsync(path, "target helper log", TimeSpan.FromSeconds(10));
+        var kinds = new List<(string Kind, int Family, string Local, string Peer)>();
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            kinds.Clear();
+            foreach (string line in await File.ReadAllLinesAsync(path))
+            {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                using JsonDocument document = JsonDocument.Parse(line);
+                JsonElement root = document.RootElement;
+                kinds.Add((root.GetProperty("kind").GetString() ?? string.Empty, root.GetProperty("family").GetInt32(),
+                    root.GetProperty("local").GetString() ?? string.Empty, root.GetProperty("peer").GetString() ?? string.Empty));
+            }
+            bool v4Tcp = kinds.Any(e => e.Kind == "tcp" && e.Family == 4 && e.Local == AllowedV4 && e.Peer == "203.0.113.1");
+            bool v4Udp = kinds.Any(e => e.Kind == "udp" && e.Family == 4 && e.Local == AllowedV4 && e.Peer == "203.0.113.1");
+            bool v6Tcp = kinds.Any(e => e.Kind == "tcp" && e.Family == 6 && e.Local == AllowedV6 && e.Peer == "fd00:300::1");
+            bool v6Udp = kinds.Any(e => e.Kind == "udp" && e.Family == 6 && e.Local == AllowedV6 && e.Peer == "fd00:300::1");
+            if (v4Tcp && v4Udp && (!expectIpv6 || (v6Tcp && v6Udp))) break;
+            await Task.Delay(100);
+        }
+        Assert.Contains(kinds, e => e.Kind == "tcp" && e.Family == 4 && e.Local == AllowedV4 && e.Peer == "203.0.113.1");
+        Assert.Contains(kinds, e => e.Kind == "udp" && e.Family == 4 && e.Local == AllowedV4 && e.Peer == "203.0.113.1");
+        if (expectIpv6)
+        {
+            Assert.Contains(kinds, e => e.Kind == "tcp" && e.Family == 6 && e.Local == AllowedV6 && e.Peer == "fd00:300::1");
+            Assert.Contains(kinds, e => e.Kind == "udp" && e.Family == 6 && e.Local == AllowedV6 && e.Peer == "fd00:300::1");
+        }
+        Assert.DoesNotContain(kinds, e => e.Kind.StartsWith("denied", StringComparison.Ordinal));
+        Assert.DoesNotContain(kinds, e => e.Peer.StartsWith("100.64.10.", StringComparison.Ordinal) || e.Peer.StartsWith("fd00:10:", StringComparison.Ordinal));
+        return string.Join(" | ", kinds.Select(e => $"{e.Kind}/v{e.Family}/{e.Local}<-{e.Peer}"));
+    }
+
+    [Fact]
+    public async Task RealEndToEnd_WindowsClientWintun_To_WslLinuxGateway_TcpUdpIcmp()
+    {
+        if (!GateEnabled) return;
+        if (!string.Equals(Environment.GetEnvironmentVariable("TSUBASHARP_MSQUIC_INTEGRATION"), "1", StringComparison.Ordinal))
+            throw new InvalidOperationException(GateVariable + "=1 requires TSUBASHARP_MSQUIC_INTEGRATION=1 and a build with -p:MsQuicNativeDll=<staged msquic.dll>.");
+        if (!Environment.IsPrivilegedProcess) throw new InvalidOperationException(GateVariable + "=1 requires an elevated Administrator process (Wintun adapter creation and routes).");
+        string stateDir = Environment.GetEnvironmentVariable(StateDirVariable) ?? throw new InvalidOperationException(StateDirVariable + " must name the shared host state directory.");
+        if (!Path.IsPathFullyQualified(stateDir)) throw new InvalidOperationException(StateDirVariable + " must be an absolute Windows path.");
+        Directory.CreateDirectory(stateDir);
+        bool dualStack = string.Equals(Environment.GetEnvironmentVariable(Ipv6Variable), "1", StringComparison.Ordinal);
+        string wintunDll = ResolveWintunDll();
+        string suffix = Guid.NewGuid().ToString("N")[..8];
+        string clientTunName = "tsl3wslc" + suffix;
+        string clientStateDir = Path.Combine(Path.GetTempPath(), "tsl3-win-wsl-client-" + suffix);
+        Directory.CreateDirectory(clientStateDir);
+        var host = new L3WindowsPowerShellSystem("powershell.exe");
+        L3TunHost? clientHost = null;
+        try
+        {
+            Emit($"WSL_E2E_ACTIVE OS={RuntimeInformation.OSDescription} elevated={Environment.IsPrivilegedProcess} msquic=1 wintun={wintunDll} stateDir={stateDir} dualStack={dualStack}");
+            string readyPath = Path.Combine(stateDir, "ready.json");
+            string failurePath = Path.Combine(stateDir, "gateway-failure.txt");
+            var readyWait = Stopwatch.StartNew();
+            while (readyWait.Elapsed < TimeSpan.FromSeconds(150))
+            {
+                if (File.Exists(failurePath)) throw new XunitException("WSL Linux gateway failed before readiness:\n" + await File.ReadAllTextAsync(failurePath));
+                if (File.Exists(readyPath)) break;
+                await Task.Delay(150);
+            }
+            if (!File.Exists(readyPath)) throw new XunitException("WSL Linux gateway did not publish ready.json within 150s.");
+            string wslIp = ReadWslIp(stateDir);
+            using JsonDocument ready = JsonDocument.Parse(await File.ReadAllTextAsync(readyPath));
+            int port = ready.RootElement.GetProperty("port").GetInt32();
+            string serverName = ready.RootElement.GetProperty("serverName").GetString() ?? throw new XunitException("ready.json has no serverName.");
+            string bearerToken = ready.RootElement.GetProperty("bearerToken").GetString() ?? throw new XunitException("ready.json has no bearerToken.");
+            using X509Certificate2 trustRoot = X509Certificate2.CreateFromPem(await File.ReadAllTextAsync(Path.Combine(stateDir, "root.pem")));
+            var capturePrefixes = new List<IpPrefix> { IpPrefix.Parse(AllowedV4 + "/32"), IpPrefix.Parse(DeniedV4 + "/32") };
+            if (dualStack)
+            {
+                capturePrefixes.Add(IpPrefix.Parse(AllowedV6 + "/128"));
+                capturePrefixes.Add(IpPrefix.Parse(DeniedV6 + "/128"));
+            }
+            var clientOptions = new L3TunHostOptions
+            {
+                RemoteEndPoint = new IPEndPoint(IPAddress.Parse(wslIp), port),
+                ServerName = serverName,
+                TrustRoots = [trustRoot],
+                BearerToken = bearerToken,
+                Capture = CaptureConfiguration.Split(capturePrefixes.ToArray()),
+                StateDirectory = clientStateDir,
+                InterfaceName = clientTunName,
+                RequestedMtu = L3LeaseOptions.CreateDefault(L3AddressFamilies.All).Mtu,
+                WintunDllPath = wintunDll,
+                WindowsWintunMode = WintunAdapterMode.Create,
+                HandshakeTimeout = TimeSpan.FromSeconds(20),
+                AuthenticationTimeout = TimeSpan.FromSeconds(20),
+                ControlTimeout = TimeSpan.FromSeconds(20),
+                IdleTimeout = TimeSpan.FromMinutes(2),
+            };
+            using var startTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            clientHost = await L3TunHost.StartAsync(clientOptions, startTimeout.Token);
+            Assert.Equal(L3TunHostState.Running, clientHost.State);
+            Assert.True(clientHost.PlatformApplied, "client platform was not applied.");
+            L3LeaseSnapshot lease = clientHost.Lease ?? throw new XunitException("client did not receive a lease.");
+            Assert.True(L3AddressFamilies.Contains(lease.FamilyMask, L3AddressFamilies.IPv4), "lease has no IPv4 family.");
+            IPAddress leaseV4 = lease.Ipv4Address ?? throw new XunitException("lease has no IPv4 address.");
+            byte[] leaseOctets = leaseV4.GetAddressBytes();
+            Assert.True(leaseOctets[0] == 100 && leaseOctets[1] == 64 && leaseOctets[2] == 10 && leaseOctets[3] > 1 && leaseOctets[3] < 255, "lease IPv4 is outside the 100.64.10.0/24 client pool: " + leaseV4);
+            IPAddress? leaseV6 = lease.Ipv6Address;
+            if (dualStack)
+            {
+                Assert.True(L3AddressFamilies.Contains(lease.FamilyMask, L3AddressFamilies.IPv6), "lease has no IPv6 family.");
+                Assert.NotNull(leaseV6);
+            }
+            (uint clientIndex, string clientStatus) = await WaitForAdapterAsync(host, clientHost.InterfaceName);
+            await WaitUntilBindableAsync(host, leaseV4, clientIndex, TimeSpan.FromSeconds(15));
+            IReadOnlyList<L3WindowsRouteInfo> routes4 = await host.GetRoutesAsync(false);
+            Assert.Contains(routes4, r => r.DestinationPrefix == AllowedV4 + "/32" && r.InterfaceIndex == clientIndex);
+            Assert.Contains(routes4, r => r.DestinationPrefix == DeniedV4 + "/32" && r.InterfaceIndex == clientIndex);
+            if (dualStack && leaseV6 is not null)
+            {
+                await WaitUntilBindableAsync(host, leaseV6, clientIndex, TimeSpan.FromSeconds(15));
+                IReadOnlyList<L3WindowsRouteInfo> routes6 = await host.GetRoutesAsync(true);
+                Assert.Contains(routes6, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix.StartsWith("2606:4700:4700::1111", StringComparison.OrdinalIgnoreCase));
+                Assert.Contains(routes6, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix.StartsWith("2606:4700:4700::1112", StringComparison.OrdinalIgnoreCase));
+            }
+            Emit($"WSL_E2E_CLIENT_READY interface='{clientHost.InterfaceName}' index={clientIndex} status='{clientStatus}' leaseV4={leaseV4} leaseV6={leaseV6} mtu={lease.Mtu} platformApplied=True server={wslIp}:{port} capture=target-and-denied-split");
+
+            // ================= IPv4 UDP echo: normal Windows socket -> production capture route -> client Wintun -> QUIC -> WSL Linux gateway -> target
+            byte[] udpRequest = Encoding.UTF8.GetBytes("win-wsl-udp4");
+            byte[] udpReplyBytes = await ReceiveUdpAsync(leaseV4, IPAddress.Parse(AllowedV4), UdpEchoPort, udpRequest, TimeSpan.FromSeconds(15));
+            string udpReply = Encoding.UTF8.GetString(udpReplyBytes);
+            Assert.Contains("udp peer=203.0.113.1 data=win-wsl-udp4", udpReply);
+            Assert.DoesNotContain(leaseV4.ToString(), udpReply);
+            Emit($"WSL_E2E_UDP4_ECHO_VERIFIED reply_len={udpReplyBytes.Length} nat_peer=203.0.113.1 lease_source_translated=True");
+
+            // ================= IPv4 TCP connect, greeting, data echo, FIN close
+            using (var tcp = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+            {
+                tcp.Bind(new IPEndPoint(leaseV4, 0));
+                using (var connectCts = new CancellationTokenSource(TimeSpan.FromSeconds(15))) await tcp.ConnectAsync(new IPEndPoint(IPAddress.Parse(AllowedV4), TcpPort), connectCts.Token);
+                using var stream = new NetworkStream(tcp, ownsSocket: false);
+                string greeting = await ReadLineAsync(stream, TimeSpan.FromSeconds(15));
+                Assert.Contains("local=8.8.8.8", greeting);
+                Assert.Contains("peer=203.0.113.1", greeting);
+                Assert.DoesNotContain(leaseV4.ToString(), greeting);
+                byte[] tcpRequest = Encoding.UTF8.GetBytes("win-wsl-tcp4\n");
+                await stream.WriteAsync(tcpRequest);
+                string echo = await ReadLineAsync(stream, TimeSpan.FromSeconds(15));
+                Assert.Equal("win-wsl-tcp4", echo);
+                tcp.Shutdown(SocketShutdown.Send);
+                byte[] tail = new byte[64];
+                using var eofCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                int eof = await stream.ReadAsync(tail, eofCts.Token);
+                Assert.Equal(0, eof);
+                Emit("WSL_E2E_TCP4_ECHO_VERIFIED connect=True greeting_nat_peer=203.0.113.1 data_echo=True fin_close_eof=True");
+            }
+
+            // ================= IPv4 ICMP echo (production Ping/ICMP stack, lease source through client capture route)
+            using (var ping = new Ping())
+            {
+                byte[] pingPayload = new byte[56];
+                Random.Shared.NextBytes(pingPayload);
+                PingReply pingReply = await ping.SendPingAsync(IPAddress.Parse(AllowedV4), 10000, pingPayload);
+                if (pingReply.Status != IPStatus.Success) throw new XunitException($"ICMPv4 echo through the Windows client tunnel failed: {pingReply.Status} (roundtrip={pingReply.RoundtripTime}ms).");
+                Emit($"WSL_E2E_ICMP4_ECHO_VERIFIED payload=56 status={pingReply.Status} roundtrip_ms={pingReply.RoundtripTime}");
+            }
+
+            // ================= Translated ICMPv4 port-unreachable for connected UDP (closed port 9 is allowed by policy)
+            bool icmpErrorDelivered = false;
+            using (var errorSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
+            {
+                errorSocket.Bind(new IPEndPoint(leaseV4, 0));
+                errorSocket.Connect(new IPEndPoint(IPAddress.Parse(AllowedV4), UdpClosedPort));
+                byte[] buffer = new byte[128];
+                try
+                {
+                    await errorSocket.SendAsync(Encoding.UTF8.GetBytes("win-wsl-closed-port"), SocketFlags.None);
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    _ = await errorSocket.ReceiveAsync(buffer, SocketFlags.None, cts.Token);
+                }
+                catch (SocketException exception) when (exception.SocketErrorCode == SocketError.ConnectionReset)
+                {
+                    icmpErrorDelivered = true;
+                }
+                catch (OperationCanceledException)
+                {
+                    throw new XunitException("Connected UDP socket did not receive the translated ICMPv4 port-unreachable within 10s.");
+                }
+            }
+            Assert.True(icmpErrorDelivered, "Translated ICMPv4 port-unreachable was not surfaced to the Windows UDP socket as WSAECONNRESET.");
+            Emit("WSL_E2E_ICMP4_ERROR_VERIFIED socket_error=WSAECONNRESET closed_port=9 translation=nat44");
+
+            // ================= Policy deny: unallowed port and unallowed destination must be silently dropped before target
+            await AssertUdpSilentAsync(leaseV4, IPAddress.Parse(AllowedV4), UdpPolicyDeniedPort, 2000);
+            await AssertUdpSilentAsync(leaseV4, IPAddress.Parse(DeniedV4), UdpEchoPort, 2000);
+            await AssertTcpDeniedAsync(leaseV4, IPAddress.Parse(AllowedV4), TcpPolicyDeniedPort, 2500);
+            await AssertTcpDeniedAsync(leaseV4, IPAddress.Parse(DeniedV4), TcpPort, 2500);
+            using (var ping = new Ping())
+            {
+                PingReply deniedPing = await ping.SendPingAsync(IPAddress.Parse(DeniedV4), 2000, new byte[56]);
+                Assert.NotEqual(IPStatus.Success, deniedPing.Status);
+            }
+            Emit("WSL_E2E_POLICY_DENY_VERIFIED denied_port_udp=True denied_target_udp=True denied_port_tcp=True denied_target_tcp=True denied_target_icmp4=True");
+
+            // ================= Optional IPv6 host path (only when the runner exposes a non-Wintun IPv6 default path)
+            if (dualStack && leaseV6 is not null)
+            {
+                byte[] udp6Request = Encoding.UTF8.GetBytes("win-wsl-udp6");
+                byte[] udp6ReplyBytes = await ReceiveUdpAsync(leaseV6, IPAddress.Parse(AllowedV6), UdpEchoPort, udp6Request, TimeSpan.FromSeconds(15));
+                string udp6Reply = Encoding.UTF8.GetString(udp6ReplyBytes);
+                Assert.Contains("udp peer=fd00:300::1 data=win-wsl-udp6", udp6Reply);
+                Assert.DoesNotContain(leaseV6.ToString(), udp6Reply);
+                Emit($"WSL_E2E_UDP6_ECHO_VERIFIED reply_len={udp6ReplyBytes.Length} nat_peer=fd00:300::1 lease_source_translated=True");
+                using (var tcp6 = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp))
+                {
+                    tcp6.Bind(new IPEndPoint(leaseV6, 0));
+                    using (var connectCts = new CancellationTokenSource(TimeSpan.FromSeconds(15))) await tcp6.ConnectAsync(new IPEndPoint(IPAddress.Parse(AllowedV6), TcpPort), connectCts.Token);
+                    using var stream6 = new NetworkStream(tcp6, ownsSocket: false);
+                    string greeting6 = await ReadLineAsync(stream6, TimeSpan.FromSeconds(15));
+                    Assert.Contains("local=2606:4700:4700::1111", greeting6);
+                    Assert.Contains("peer=fd00:300::1", greeting6);
+                    Assert.DoesNotContain(leaseV6.ToString(), greeting6);
+                    await stream6.WriteAsync(Encoding.UTF8.GetBytes("win-wsl-tcp6\n"));
+                    Assert.Equal("win-wsl-tcp6", await ReadLineAsync(stream6, TimeSpan.FromSeconds(15)));
+                    tcp6.Shutdown(SocketShutdown.Send);
+                    byte[] tail6 = new byte[64];
+                    using var eofCts6 = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    Assert.Equal(0, await stream6.ReadAsync(tail6, eofCts6.Token));
+                    Emit("WSL_E2E_TCP6_ECHO_VERIFIED connect=True greeting_nat_peer=fd00:300::1 data_echo=True fin_close_eof=True");
+                }
+                using (var ping6 = new Ping())
+                {
+                    PingReply pingReply6 = await ping6.SendPingAsync(IPAddress.Parse(AllowedV6), 10000, new byte[56]);
+                    if (pingReply6.Status != IPStatus.Success) throw new XunitException($"ICMPv6 echo through the Windows client tunnel failed: {pingReply6.Status}.");
+                    Emit($"WSL_E2E_ICMP6_ECHO_VERIFIED payload=56 status={pingReply6.Status} roundtrip_ms={pingReply6.RoundtripTime}");
+                }
+                bool icmpv6ErrorDelivered = false;
+                using (var errorSocket6 = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp))
+                {
+                    errorSocket6.Bind(new IPEndPoint(leaseV6, 0));
+                    errorSocket6.Connect(new IPEndPoint(IPAddress.Parse(AllowedV6), UdpClosedPort));
+                    byte[] buffer6 = new byte[128];
+                    try
+                    {
+                        await errorSocket6.SendAsync(Encoding.UTF8.GetBytes("win-wsl-closed-port-v6"), SocketFlags.None);
+                        using var cts6 = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                        _ = await errorSocket6.ReceiveAsync(buffer6, SocketFlags.None, cts6.Token);
+                    }
+                    catch (SocketException exception) when (exception.SocketErrorCode == SocketError.ConnectionReset)
+                    {
+                        icmpv6ErrorDelivered = true;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw new XunitException("Connected IPv6 UDP socket did not receive the translated ICMPv6 port-unreachable within 10s.");
+                    }
+                }
+                Assert.True(icmpv6ErrorDelivered, "Translated ICMPv6 port-unreachable was not surfaced to the Windows UDP socket as WSAECONNRESET.");
+                Emit("WSL_E2E_ICMP6_ERROR_VERIFIED socket_error=WSAECONNRESET closed_port=9 translation=nat66");
+                await AssertUdpSilentAsync(leaseV6, IPAddress.Parse(AllowedV6), UdpPolicyDeniedPort, 2000);
+                await AssertUdpSilentAsync(leaseV6, IPAddress.Parse(DeniedV6), UdpEchoPort, 2000);
+                await AssertTcpDeniedAsync(leaseV6, IPAddress.Parse(AllowedV6), TcpPolicyDeniedPort, 2500);
+                await AssertTcpDeniedAsync(leaseV6, IPAddress.Parse(DeniedV6), TcpPort, 2500);
+                using (var ping6 = new Ping())
+                {
+                    PingReply deniedPing6 = await ping6.SendPingAsync(IPAddress.Parse(DeniedV6), 2000, new byte[56]);
+                    Assert.NotEqual(IPStatus.Success, deniedPing6.Status);
+                }
+                Emit("WSL_E2E_POLICY_DENY_V6_VERIFIED denied_port_udp=True denied_target_udp=True denied_port_tcp=True denied_target_tcp=True denied_target_icmp6=True");
+            }
+
+            string targetSummary = await ReadTargetLogAsync(Path.Combine(stateDir, "target.jsonl"), dualStack);
+            Emit($"WSL_E2E_TARGET_LOG_VERIFIED {targetSummary}");
+
+            // ================= Gateway shutdown, client fault/blackhole, explicit client rollback
+            WriteMarker(stateDir, "phase1-done", "phase1-done");
+            string stoppedPath = Path.Combine(stateDir, "gateway-stopped");
+            string gatewayFailurePath = Path.Combine(stateDir, "gateway-failure.txt");
+            var stopWait = Stopwatch.StartNew();
+            while (stopWait.Elapsed < TimeSpan.FromSeconds(90))
+            {
+                if (File.Exists(gatewayFailurePath)) throw new XunitException("WSL Linux gateway failed during shutdown/cleanup:\n" + await File.ReadAllTextAsync(gatewayFailurePath));
+                if (File.Exists(stoppedPath)) break;
+                await Task.Delay(150);
+            }
+            if (!File.Exists(stoppedPath)) throw new XunitException("WSL Linux gateway did not publish gateway-stopped within 90s.");
+            using (var completionWait = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+            {
+                await clientHost.Completion.WaitAsync(completionWait.Token);
+            }
+            Assert.Equal(L3TunHostState.Faulted, clientHost.State);
+            Assert.True(clientHost.PlatformApplied, "unexpected session loss must keep the client TUN/capture routes in place until explicit stop.");
+            Assert.Equal("l3.session_closed", clientHost.LastErrorCode);
+            Emit("WSL_E2E_BLACKHOLE_AFTER_SERVER_SHUTDOWN client_state=Faulted platform_kept=True last_error=l3.session_closed");
+
+            L3TunHost stopping = clientHost;
+            await stopping.StopAsync();
+            clientHost = null;
+            Assert.Equal(L3TunHostState.Stopped, stopping.State);
+            Assert.False(stopping.PlatformApplied, "explicit stop must clear the applied client platform transaction.");
+            Assert.DoesNotContain(await host.GetAdaptersAsync(), a => string.Equals(a.Name, clientTunName, StringComparison.OrdinalIgnoreCase));
+            IReadOnlyList<L3WindowsRouteInfo> finalRoutes4 = await host.GetRoutesAsync(false);
+            Assert.DoesNotContain(finalRoutes4, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == AllowedV4 + "/32");
+            Assert.DoesNotContain(finalRoutes4, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == DeniedV4 + "/32");
+            Emit("WSL_E2E_CLIENT_ROLLBACK_VERIFIED adapter_removed=True capture_routes_removed=True lease_addresses_removed=True");
+            WriteMarker(stateDir, "client-done", "client-done");
+            Emit($"WSL_E2E_FULL_VERIFIED client_tun=True client_platform=True quic=True server_stack=wsl2_linux_kernel gateway_linux=True nat44=True tcp4_echo=True udp4_echo=True icmp4_echo=True icmp4_error=True policy_deny4=True client_rollback=True ipv6_host_e2e={dualStack} ipv6_gateway_wsl={dualStack} windows_windivert_gateway_host_path=E2E_STAGE_B_ONLY windows_server_same_topology=blocked_container_driver_install_single_host_lease_local");
+        }
+        catch (Exception exception)
+        {
+            try { WriteMarker(stateDir, "client-failure.txt", exception.ToString()); } catch (Exception) { }
+            throw;
+        }
+        finally
+        {
+            if (clientHost is not null) { try { await clientHost.DisposeAsync(); } catch (Exception) { } }
+            try { Directory.Delete(clientStateDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+}
