@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -257,6 +258,17 @@ public sealed class WindowsWinDivertIntegrationTests
         catch (OperationCanceledException) { return false; }
     }
 
+    private static async Task<(int ExitCode, string Output)> RunNetshAsync(params string[] arguments)
+    {
+        var startInfo = new ProcessStartInfo("netsh.exe") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        foreach (string argument in arguments) startInfo.ArgumentList.Add(argument);
+        using Process process = Process.Start(startInfo) ?? throw new InvalidOperationException("netsh.exe could not be started.");
+        string stdout = await process.StandardOutput.ReadToEndAsync();
+        string stderr = await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        return (process.ExitCode, stdout + stderr);
+    }
+
     [Fact]
     public async Task RealGateway_DualStack_ModelR_IcmpEcho_Deny_HostReinject_Cleanup_EngineDeath_Rollback()
     {
@@ -284,6 +296,8 @@ public sealed class WindowsWinDivertIntegrationTests
         L3WindowsWinDivertGatewayBackend? backend = null;
         uint wanIndex = 0;
         bool baselineV4 = false, baselineV6 = false;
+        string firewallRuleName = "TsubasaL3Phase2Test-" + suffix;
+        bool firewallRuleAdded = false;
         try
         {
             wan = TunDeviceFactory.Create(new TunDeviceOptions { InterfaceName = wanName, WintunMode = WintunAdapterMode.Create, WintunTunnelType = "TsubasaSharp-L3-Wan", WintunDllPath = wintunDll });
@@ -331,7 +345,8 @@ public sealed class WindowsWinDivertIntegrationTests
             L3WindowsGatewayJournal journal = L3WindowsGatewayJournal.Deserialize(await File.ReadAllTextAsync(Path.Combine(stateDir, options.JournalFileName)));
             Assert.Empty(journal.Nats);
             Assert.NotEmpty(journal.Filters);
-            Emit($"PHASE2_START_OK state={backend.State} wfpFilters={journal.Filters.Count} wfpSublayerWeight={options.WfpSublayerWeight} tunIndex={journal.TunInterfaceIndex} egressIndex={wanIndex}");
+            Assert.Equal(32768, journal.WfpSublayerWeight);
+            Emit($"PHASE2_START_OK state={backend.State} wfpFilters={journal.Filters.Count} wfpSublayerWeight={journal.WfpSublayerWeight} tunIndex={journal.TunInterfaceIndex} egressIndex={wanIndex}");
             Emit("PHASE2_ENGINE_EVENTS_AT_START: " + string.Join(" || ", engine.EventsSnapshot()));
 
             byte[] payload = Encoding.ASCII.GetBytes("tsubasa-l3-phase2-model-r-echo");
@@ -403,6 +418,12 @@ public sealed class WindowsWinDivertIntegrationTests
             Emit($"PHASE2_ALLOWLIST_DENY_VERIFIED v6=True v4=True dropped_forward={engine.DroppedForward}");
 
             // ---- G4: unmatched inbound packets to the external addresses are re-injected unchanged so host services keep working ----
+            // The runner's Windows Firewall is enabled on all profiles; allow only the two test UDP host-service ports as
+            // test-fixture setup, and remove the rule in finally. The gateway itself never modifies the firewall.
+            (int addRuleExit, string addRuleOutput) = await RunNetshAsync("advfirewall", "firewall", "add", "rule", "name=" + firewallRuleName, "dir=in", "action=allow", "protocol=UDP", "localport=23456-23457");
+            Assert.True(addRuleExit == 0, "Could not add the test-only inbound UDP firewall rule: " + addRuleOutput);
+            firewallRuleAdded = true;
+            Emit($"PHASE2_TEST_FIREWALL_RULE_ADDED name={firewallRuleName} protocol=UDP localport=23456-23457 fixture_only=True");
             long capturedInboundBefore = engine.CapturedInbound;
             long reinjectedBefore = engine.ReinjectedHost;
             long rejectedBefore = engine.RejectedInbound;
@@ -488,6 +509,15 @@ public sealed class WindowsWinDivertIntegrationTests
         {
             if (backend is not null) { try { await backend.DisposeAsync(); } catch (Exception) { } }
             if (wan is not null) { try { await wan.DisposeAsync(); } catch (Exception) { } }
+            if (firewallRuleAdded)
+            {
+                try
+                {
+                    (int deleteExit, string deleteOutput) = await RunNetshAsync("advfirewall", "firewall", "delete", "rule", "name=" + firewallRuleName);
+                    Emit($"PHASE2_TEST_FIREWALL_RULE_REMOVED rc={deleteExit}" + (deleteExit == 0 ? string.Empty : " output=" + deleteOutput.Trim()));
+                }
+                catch (Exception ex) { Emit("PHASE2_TEST_FIREWALL_RULE_REMOVE_ERROR " + ex.Message); }
+            }
             try { Directory.Delete(stateDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
