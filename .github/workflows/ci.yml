@@ -339,10 +339,10 @@ jobs:
           echo "Cross-build only: ${{ matrix.rid }} CLI and ServerHost were compiled and staged, not executed or tested."
 
   android-build:
-    name: Android build and APK checks (managed scaffold)
+    name: Android build and APK checks (native MsQuic 2.6.5)
     needs: checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -366,6 +366,12 @@ jobs:
           key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Directory.Packages.props', '**/*.csproj', 'global.json') }}
           restore-keys: nuget-${{ runner.os }}-${{ runner.arch }}-
 
+      - name: Cache pinned MsQuic source archives
+        uses: actions/cache@v4
+        with:
+          path: tmp/native-supply-cache
+          key: msquic-2.6.5-android-sources-${{ hashFiles('native/msquic/manifest.json') }}
+
       - name: Install Android workload
         run: dotnet workload install android --verbosity normal
 
@@ -384,10 +390,89 @@ jobs:
             -p:AndroidInstallJavaDependencies=True \
             -p:AndroidDependencyInstallationTimeout=25
 
+      - name: Install pinned Android NDK 27.2.12479018 and SDK CMake 3.31.6
+        env:
+          ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
+          ANDROID_HOME: ${{ runner.temp }}/android-sdk
+          JAVA_HOME: ${{ runner.temp }}/android-jdk
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager="$(find "$ANDROID_SDK_ROOT" -type f -name sdkmanager -print -quit)"
+          if [ -z "$sdkmanager" ]; then
+            echo "sdkmanager was not provisioned under $ANDROID_SDK_ROOT" >&2
+            exit 1
+          fi
+          chmod +x "$sdkmanager"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          yes | "$sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" --licenses >/dev/null || true
+          "$sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" "ndk;27.2.12479018" "cmake;3.31.6"
+          test -f "$ANDROID_SDK_ROOT/ndk/27.2.12479018/source.properties"
+          test -x "$ANDROID_SDK_ROOT/cmake/3.31.6/bin/cmake"
+          "$ANDROID_SDK_ROOT/cmake/3.31.6/bin/cmake" --version | head -n 1
+
       - name: Run mobile core managed tests
         env:
           TSUBASHARP_MSQUIC_INTEGRATION: ""
         run: dotnet test tests/TsubasaSharp.Mobile.Core.Tests/TsubasaSharp.Mobile.Core.Tests.csproj -c Release --nologo
+
+      - name: Ensure native source-build prerequisites (Perl, GNU make, locale module)
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages=()
+          command -v perl >/dev/null 2>&1 || packages+=(perl)
+          command -v make >/dev/null 2>&1 || packages+=(make)
+          if ! perl -MLocale::Maketext::Simple -e 1 >/dev/null 2>&1; then
+            packages+=(liblocale-maketext-simple-perl)
+          fi
+          if [ ${#packages[@]} -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          fi
+          command -v perl
+          command -v make
+          perl -MLocale::Maketext::Simple -e 1
+
+      - name: Build and stage pinned Android MsQuic 2.6.5 OpenSSL libraries
+        env:
+          ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
+          ANDROID_HOME: ${{ runner.temp }}/android-sdk
+          JAVA_HOME: ${{ runner.temp }}/android-jdk
+          ANDROID_NDK_ROOT: ${{ runner.temp }}/android-sdk/ndk/27.2.12479018
+        shell: bash
+        run: bash scripts/ci/build-msquic-android.sh
+
+      - name: Stage pinned Linux MsQuic runtime for host mobile tests
+        run: python scripts/ci/stage-msquic.py --rid linux-x64 --out-dir tmp/native-staged
+
+      - name: Ensure Linux MsQuic runtime dependencies
+        shell: bash
+        run: |
+          missing=()
+          for package in libssl3t64 libnuma1; do
+            dpkg -s "$package" >/dev/null 2>&1 || missing+=("$package")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
+
+      - name: Run mobile core native-gated tests (real L3 loopback)
+        env:
+          TSUBASHARP_MSQUIC_INTEGRATION: "1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="tmp/mobile-native-tests.log"
+          mkdir -p tmp
+          dotnet test tests/TsubasaSharp.Mobile.Core.Tests/TsubasaSharp.Mobile.Core.Tests.csproj \
+            -c Release --nologo -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2 2>&1 | tee "$log"
+          grep -Eq 'Passed:[[:space:]]+[1-9][0-9]*' "$log"
+          if grep -Eq 'Skipped:[[:space:]]+[1-9][0-9]*' "$log"; then
+            echo "native-gated mobile tests reported skipped tests; expected all selected tests to execute" >&2
+            exit 1
+          fi
 
       - name: Build mobile solution (Release)
         env:
@@ -400,7 +485,7 @@ jobs:
             -p:AndroidSdkDirectory="$ANDROID_SDK_ROOT" \
             -p:JavaSdkDirectory="$JAVA_HOME"
 
-      - name: Verify APK signature, 16 KB alignment, and managed scaffold contents
+      - name: Verify APK signature, 16 KB alignment, and pinned native/managed contents
         env:
           ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
           ANDROID_HOME: ${{ runner.temp }}/android-sdk
@@ -422,15 +507,32 @@ jobs:
           grep -Fqx "minSdkVersion:'26'" <<< "$badging"
           grep -Fqx "targetSdkVersion:'37'" <<< "$badging"
           python - "$apk" <<'PY'
-          import sys, zipfile
+          import hashlib, json, sys, zipfile
+          from pathlib import Path
           apk = zipfile.ZipFile(sys.argv[1])
           names = set(apk.namelist())
-          required = {"lib/arm64-v8a/libcoreclr.so", "lib/x86_64/libcoreclr.so", "lib/arm64-v8a/libmonodroid.so"}
+          required = {
+              "lib/arm64-v8a/libcoreclr.so",
+              "lib/x86_64/libcoreclr.so",
+              "lib/arm64-v8a/libmonodroid.so",
+              "lib/arm64-v8a/libmsquic.so",
+              "lib/x86_64/libmsquic.so",
+          }
           missing = sorted(required - names)
           if missing:
-              raise SystemExit(f"APK is missing required managed runtime entries: {missing}")
+              raise SystemExit(f"APK is missing required managed/native runtime entries: {missing}")
           leaked = sorted(n for n in names if n.endswith(("/libssl.so", "/libcrypto.so")))
           if leaked:
-              raise SystemExit(f"APK unexpectedly contains TLS libraries: {leaked}")
-          print(f"APK entries: {len(names)}; managed runtime present; no unpinned libssl/libcrypto entries.")
+              raise SystemExit(f"APK unexpectedly contains unpinned TLS libraries: {leaked}")
+          manifest = json.loads(Path("native/msquic/manifest.json").read_text(encoding="utf-8"))
+          for entry, rid in (("lib/arm64-v8a/libmsquic.so", "android-arm64"), ("lib/x86_64/libmsquic.so", "android-x64")):
+              data = apk.read(entry)
+              expected = manifest["artifacts"][rid]
+              if len(data) != expected["size"]:
+                  raise SystemExit(f"{entry}: size mismatch: got {len(data)}, expected {expected['size']}")
+              digest = hashlib.sha256(data).hexdigest()
+              if digest != expected["sha256"].lower():
+                  raise SystemExit(f"{entry}: SHA-256 mismatch: got {digest}, expected {expected['sha256'].lower()}")
+              print(f"{entry}: {len(data)} bytes sha256={digest} (matches {rid} manifest pin)")
+          print(f"APK entries: {len(names)}; managed runtime and pinned MsQuic libraries present; no unpinned libssl/libcrypto entries.")
           PY
