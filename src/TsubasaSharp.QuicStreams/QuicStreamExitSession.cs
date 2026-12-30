@@ -95,7 +95,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
     public ClientCarrierKind CarrierKind => ClientCarrierKind.QuicStream;
 
     /// <inheritdoc />
-    public bool IsUdpEnabled => _options.EnableDatagrams;
+    public bool IsUdpEnabled => _options.Profile != QuicStreamProfile.Http3Exit && _options.EnableDatagrams;
 
     /// <inheritdoc />
     public ClientRuntimeState State => (ClientRuntimeState)Volatile.Read(ref _state);
@@ -126,6 +126,8 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
         {
             _http3 = new Http3ExitClient(_endpoint, _serverName, _credential, _options, _trustRoots, StateSet);
             await _http3.StartAsync(cancellationToken).ConfigureAwait(false);
+            if (State == ClientRuntimeState.Connected)
+                Volatile.Write(ref _connectedRemoteEndPoint, _http3.ConnectedRemoteEndPoint);
             return;
         }
         MsQuicHostRuntime.EnsureSupported();
@@ -308,6 +310,8 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
         ArgumentNullException.ThrowIfNull(request);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
+        if (_options.Profile == QuicStreamProfile.Http3Exit)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The HTTP/3 exit profile does not support UDP exit associations.");
         MsQuicConnection? connection = _connection;
         if (connection is null || State != ClientRuntimeState.Connected)
         {

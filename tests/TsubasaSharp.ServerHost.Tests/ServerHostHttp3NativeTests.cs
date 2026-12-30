@@ -430,6 +430,41 @@ public sealed class ServerHostHttp3NativeTests
     }
 
     [ThinQuicFact]
+    public async Task Http3_session_fails_closed_on_udp_without_losing_state_and_reports_connected_endpoint()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        CancellationToken ct = timeout.Token;
+        await using EchoTarget echo = EchoTarget.Start();
+        await using Fixture fixture = await Fixture.StartAsync([echo.Port], ct: ct);
+
+        await using var session = fixture.CreateSession(fixture.Token);
+        Assert.False(session.IsUdpEnabled);
+        Assert.Null(session.ConnectedRemoteEndPoint);
+        await session.StartAsync(ct);
+        Assert.Equal(ClientRuntimeState.Connected, session.State);
+        Assert.False(session.IsUdpEnabled);
+        Assert.Equal(fixture.Endpoint, Assert.IsType<IPEndPoint>(session.ConnectedRemoteEndPoint));
+
+        EntryFlowDispatchException udpFailure = await Assert.ThrowsAsync<EntryFlowDispatchException>(async () =>
+            await session.OpenUdpExitAsync(new UdpExitRequest(IPAddress.Loopback, 53), ct));
+        Assert.Equal(EntryFlowFailure.Unavailable, udpFailure.Failure);
+        Assert.Equal(ClientRuntimeState.Connected, session.State);
+        Assert.Equal(fixture.Endpoint, session.ConnectedRemoteEndPoint);
+
+        IEntryTcpFlow flow = await session.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, echo.Port), ct);
+        byte[] payload = Encoding.ASCII.GetBytes("h3-after-udp-rejection");
+        await flow.WriteAsync(payload, ct);
+        await flow.CompleteWritesAsync(ct);
+        Assert.Equal(payload, await ReadToEndAsync(flow, ct));
+        await flow.DisposeAsync();
+        Assert.Equal(ClientRuntimeState.Connected, session.State);
+
+        await session.CloseAsync();
+        Assert.Equal(ClientRuntimeState.Closed, session.State);
+        Assert.Null(session.ConnectedRemoteEndPoint);
+    }
+
+    [ThinQuicFact]
     public async Task Http3_cover_reports_version_three_alt_svc_and_remains_available_after_flows()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));

@@ -470,4 +470,23 @@ public sealed class QuicStreamConfigTests
             ConfigErrorCodes.InvalidEnum, "$.quicStream.profile");
         Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit }));
     }
+
+    [Fact]
+    public void Http3_exit_profile_rejects_udp_exit_and_client_datagrams_without_affecting_legacy_v0()
+    {
+        var udpExit = new ServerQuicStreamUdpExitConfig
+        {
+            Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [53, 5353] }],
+        };
+        Fixtures.AssertSingle(
+            WithQuic(ServerSection() with { Port = 443, Profile = QuicStreamProfile.Http3Exit, UdpExit = udpExit }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.udpExit");
+        Fixtures.AssertValid(WithQuic(ServerSection() with { UdpExit = udpExit }));
+
+        Fixtures.AssertSingle(
+            WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit, EnableDatagrams = true }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.enableDatagrams");
+        Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit }));
+        Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { EnableDatagrams = true }));
+    }
 }

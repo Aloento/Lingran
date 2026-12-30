@@ -63,6 +63,8 @@ public sealed class QuicStreamClientOptions
     {
         if (!Enum.IsDefined(Profile))
             throw new ArgumentOutOfRangeException(nameof(Profile), Profile, "Profile must be LegacyV0 or Http3Exit.");
+        if (Profile == QuicStreamProfile.Http3Exit && EnableDatagrams)
+            throw new ArgumentException("EnableDatagrams is not supported with the Http3Exit profile.", nameof(EnableDatagrams));
         QuicStreamProtocol.ValidateReceiveSettings(
             StreamReceiveWindowBytes, StreamReceiveBufferBytes, ConnectionFlowControlWindowBytes,
             maxConcurrentSessions: 1, receiveWindowBudgetBytes: QuicStreamProtocol.DefaultReceiveWindowBudgetBytes);

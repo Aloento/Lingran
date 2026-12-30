@@ -1,18 +1,6 @@
-# TsubasaSharp.QuicStreams — QUIC-STREAM/1 thin TCP-exit profile with optional UDP DATAGRAM exit
+# TsubasaSharp.QuicStreams — QUIC-STREAM/1 and HTTP/3 exit profiles
 
-This project implements the QUIC-STREAM/1 profile (ALPN `ts1-quic-stream/1`) as the thin
-host path for TCP exit over native QUIC. It is pure C# on top of the managed
-`Meziantou.Framework.MsQuic` binding, reuses the existing certificate validation, bearer
-authentication, `TcpExitProtocol`, `ITcpExitAuthorizer` and exit connectors, and is composed
-into real `ClientHost` and `ServerHost` instances. It is the only carrier supported by the CLI
-and Desktop: `tsubasa run` and the Desktop runtime compose it through
-`QuicStreamClientHostComposer`, with a required trust root and no protocol selector or legacy
-TS1 fallback, and `check-config --check-secrets` composes and disposes the same host. The server
-`ServerConfig.quicStream` section wires the optional listener (`check-config` validates
-without binding; `serve` uses `QuicStreamServerHost` with the real cover host, a live-reloadable
-cover certificate and cleanup). Client `ClientConfig.quicStream` is optional tuning and UDP DATAGRAM opt-in (`enableDatagrams`). The legacy
-HTTP-lane and TS1 carrier projects have been removed. Nothing here is a production security or
-performance qualification, and no native binaries are committed.
+This project implements two explicit exit profiles selected by `QuicStreamProfile` / `quicStream.profile`: default **LegacyV0** `ts1-quic-stream/1` (thin TCP exit with optional RFC 9221 UDP DATAGRAM) and opt-in **Http3Exit** (standard HTTP/3 cover/tunnel on the public cover endpoint). It is pure C# on top of the managed `Meziantou.Framework.MsQuic` binding and .NET/Kestrel HTTP/3 (app-local native MsQuic 2.6.5 OpenSSL), reuses the existing certificate validation, bearer authentication, `TcpExitProtocol`, `ITcpExitAuthorizer` and exit connectors, and composes into real `ClientHost` and `ServerHost` instances. The CLI selects the profile through `quicStream.profile` and composes through `QuicStreamClientHostComposer` with a required trust root and no fallback between profiles; Desktop runtime remains LegacyV0/TCP-only. The server `ServerConfig.quicStream` section wires the profile (`check-config` validates without binding; `serve` uses `QuicStreamServerHost` with the real cover host, a live-reloadable certificate snapshot and cleanup). Client `ClientConfig.quicStream` is carrier selection, LegacyV0 tuning and UDP DATAGRAM opt-in (`enableDatagrams`; rejected with `http3Exit`). The legacy HTTP-lane and TS1 carrier projects have been removed. Nothing here is a production security or anti-detection qualification, and no native binaries are committed.
 
 The profile does not carry TS1 sessions, `TS1_PACKET` frames, WDRR, acknowledgements or
 sequence numbers. QUIC owns ordering, retransmission, flow control and congestion control;
@@ -181,19 +169,68 @@ session to `Unavailable` and refuses new flows.
 
 ## Configuration
 
-Server `ServerConfig.quicStream` accepts an optional `udpExit` object with a required `allow`
-array of the same exit allow rules used by TCP. Omitting `udpExit` leaves DATAGRAM and UDP exit
-disabled. Client `ClientConfig.quicStream` accepts optional `enableDatagrams: true` (default
-`false`). In the library, set `QuicStreamServerOptions.EnableDatagrams`,
+Server `ServerConfig.quicStream` accepts `profile` (`legacyV0` default, `http3Exit` opt-in) and, for
+LegacyV0, an optional `udpExit` object with a required `allow` array of the same exit allow rules
+used by TCP. Omitting `udpExit` leaves DATAGRAM and UDP exit disabled; `http3Exit` rejects `udpExit`
+and requires `bind`/`port` to match a configured cover listener. Client `ClientConfig.quicStream`
+accepts optional `profile` (`legacyV0` default, `http3Exit` opt-in) and, for LegacyV0, optional
+`enableDatagrams: true` (default `false`; rejected with `http3Exit`). In the library, set
+`QuicStreamServerOptions.EnableDatagrams`,
 `QuicStreamServerOptions.UdpAuthorizer`, `QuicStreamServerOptions.UdpConnector` and
 `QuicStreamServerOptions.UdpOptions`; set `QuicStreamClientOptions.EnableDatagrams` and
 `QuicStreamClientOptions.UdpOptions` on the client. Unknown config fields remain rejected.
 
+## HTTP/3 exit profile (`profile: http3Exit`)
+
+`QuicStreamProfile.Http3Exit` (JSON `quicStream.profile: "http3Exit"`) is an explicit opt-in on both
+client and server; omitting `profile` keeps `LegacyV0`. On the server, `quicStream.bind`/`port` must
+match one configured `listeners[]` entry. `QuicStreamServerHost` enables `CoverServerOptions.EnableHttp3`
+on that cover listener/port instead of starting the separate MsQuic listener: TCP serves HTTP/1.1 and
+HTTP/2 while UDP serves HTTP/3, using one shared certificate snapshot for each new handshake
+(`ReloadCertificateAsync` rotates new TCP and UDP handshakes; existing connections survive; failed
+reload keeps the previous certificate). `DirectServer` is null and `TunnelEndpoint` reports the bound
+cover endpoint. Cover-only mode and the default LegacyV0 listener remain unchanged.
+
+- **Cover parity and fallback.** Welcome, static and mirror H3 responses come from the same cover
+  pipeline as TCP HTTPS, with the same status/content/body and cover-specific headers (ignoring
+  dynamic Date/Alt-Svc framing). The tunnel path is handled only for HTTP/3 requests that present
+  the exact tunnel headers, `Content-Type: application/x-ts1-exit`, `x-tsubasa-exit: 1` and an
+  Bearer-scheme authorization header that the existing `BearerTokenService` accepts against the
+  configured token store. Missing, wrong-length, wrong, revoked, expired or malformed-auth requests (and a
+  malformed body on an unauthenticated request) call the cover pipeline literally (`next(context)`),
+  so no tunnel status/header/body or QUIC close code is exposed and no exit dial or flow slot occurs.
+- **Authenticated flow.** Each H3 `POST` request is one TCP exit flow. The request body starts with
+  the existing 9/21-byte `TcpExitProtocol` open header (pipelined payload is buffered only after
+  authentication and forwarded only after the exit connects). The response is `200`,
+  `Content-Type: application/octet-stream`, `Cache-Control: no-store`, body `[1, TcpExitStatus]`
+  followed by raw relay bytes; non-success statuses return exactly `[1, TcpExitStatus]` and cancel
+  the request-body pump. Client FIN calls `Shutdown(SocketShutdown.Send)` on the exit socket; target
+  EOF completes the response; client abort cancels/resets the H3 request and exit I/O errors reset
+  the response stream so the client observes failure rather than clean EOF. Authenticated malformed
+  opens use standard HTTP `400` or stream abort (no custom connection close code or tunnel timer).
+  `Http3ExitTunnelHandler` enforces `MaxConcurrentFlowsPerConnection` per H3 connection,
+  `MaxConcurrentFlows` globally and `MaxConcurrentSessions` for H3 connections with at least one
+  authenticated flow; authenticated capacity exhaustion returns HTTP `200` with `[1, LimitExceeded]`.
+- **Transport and client.** Kestrel's QUIC transport defaults are used for H3 (the thin profile's
+  custom receive windows/tuning do not override them); 0-RTT is disabled and WebTransport/HTTP/3
+  datagrams are not enabled. Alt-Svc is emitted on TCP HTTPS responses as
+  `Alt-Svc: h3=":<port>"; ma=86400` only when that cover listener serves HTTP/3. The client uses
+  `HttpClient`, `HttpVersion.Version30`, `RequestVersionExact`, TLS 1.3, explicit trust roots and
+  server-name/SNI validation, no TCP or HTTP/1.1/HTTP/2 fallback (no `ConnectCallback` fallback), an
+  initial unauthenticated cover GET handshake probe before any bearer is sent, and one authenticated
+  POST per flow over the pooled HTTP/3 connection. `QuicStreamExitSession.ConnectedRemoteEndPoint`
+  reports the resolved remote IP endpoint of the connected H3 session (used by TUN relay protection).
+- **No UDP under H3.** The H3 profile is TCP-exit only: `udpExit` on the server config,
+  `enableDatagrams: true` on the client config, and `EnableDatagrams` on both option types are
+  rejected as `config.option_not_allowed`/`ArgumentException`; the session reports `IsUdpEnabled`
+  false and refuses `OpenUdpExitAsync` as `Unavailable` without changing its Connected state. H3
+  DATAGRAM, WebTransport and UDP exit remain unsupported; they remain LegacyV0-only.
+
 ## Limitations and gaps
 
-- v0 profile, wired into the CLI (TCP and opt-in UDP DATAGRAM), the Desktop runtime (`Desktop.Runtime`, TCP only; it leaves DATAGRAM disabled) and the optional server `quicStream` section. Wiring is the `QuicStreamServerHost` listener and the `QuicStreamClientHostComposer` client composition; there is no protocol selector, and client configuration exposes tuning plus `enableDatagrams`, never trust anchors. No remote or production
-  performance, anti-detection or A1 claim is recorded for this profile.
-- No TS1 packets, TS1 sessions, HTTP/3, WebTransport or HTTP/3 cover on this path.
+- LegacyV0 profile (default), wired into the CLI (TCP and opt-in UDP DATAGRAM), the Desktop runtime (`Desktop.Runtime`, LegacyV0 TCP only; it leaves DATAGRAM disabled) and the optional server `quicStream` section. The opt-in Http3Exit profile is wired through the same `QuicStreamServerHost`/`QuicStreamClientHostComposer` composition (server cover Kestrel HTTP/3 listener + tunnel middleware; client `HttpClient` HTTP/3). Client configuration exposes `profile`, LegacyV0 tuning plus `enableDatagrams`, never trust anchors. No remote or production
+  performance, anti-detection or A1 claim is recorded for either profile.
+- LegacyV0 carries no TS1 packets, TS1 sessions, WebTransport or HTTP/3 cover. The opt-in Http3Exit profile implements standard HTTP/3 cover/tunnel on the public cover endpoint; WebTransport and HTTP/3 datagrams remain unsupported.
 - UDP is best-effort only: no reliable UDP fallback, no ordering/dedup/retransmit, no FEC in v0,
   no fragmentation, and no UDP over TCP streams. Datagram flows share the TCP flow caps; streams
   beyond a cap receive `UdpExitStatus.LimitExceeded`.
@@ -201,11 +238,13 @@ disabled. Client `ClientConfig.quicStream` accepts optional `enableDatagrams: tr
   revocation check (`X509RevocationMode.NoCheck`), no Linux/ARM64 or Schannel evidence, no
   congestion-control performance comparison gated, and no production qualification.
 - Anti-detection gaps are recorded in [ADR-0001](../../docs/adr/ADR-0001-anti-detect-hardening.md):
-  the v0 public listener still offers only the custom ALPN, lacks real HTTP/3 cover, answers
-  unauthenticated admission with distinct bytes/close codes/timers and has library-level
-  fingerprint differences. The implemented slice covers wire-neutral live certificate rotation
-  and a repeatable local active-probe acceptance check; the HTTP/3 cover profile is proposed but
-  not implemented.
+  LegacyV0 still offers only the custom ALPN, lacks real HTTP/3 cover, answers unauthenticated
+  admission with distinct bytes/close codes/timers and has library-level fingerprint differences.
+  Implemented are wire-neutral live certificate rotation with a repeatable local active-probe
+  acceptance check (Slice A), and the opt-in HTTP/3 exit profile (`profile: http3Exit`, Slices B–C)
+  with cover/tunnel parity, auth fallback, shared TCP/UDP certificate rotation and bounds tests.
+  H3 remains opt-in; promotion, speed-gate evidence and independent anti-detection qualification
+  are open.
 
 ## Runtime requirement
 
@@ -270,16 +309,16 @@ shared framework's older runtime. These are same-process local Windows loopback 
 Linux, ARM64, lossy networks, hostile non-ACK peers and production load are not verified, and
 no throughput, fairness or anti-detection threshold is claimed.
 
-On the same local native-gated run after merging main (including the Windows TUN host slice),
-`TsubasaSharp.Cli.Tests` recorded **117 passed** (including six `ThinQuicFact` cases covering
-`check-config --check-secrets` thin composition, multi-node/default-pool reporting, custom DNS,
-trust-root handling and the compiled `ServerHost serve` + `Cli run`
-SOCKS5→QUIC-STREAM/1→TCP-exit end-to-end case, plus seven injected-double TUN CLI tests),
-`TsubasaSharp.Config.Tests` recorded **303 passed**, `TsubasaSharp.Tun.Host.Tests` recorded
-**17 passed**, and `TsubasaSharp.ServerHost.Tests` recorded **115 passed, 1 skipped** (the
-real-Pebble ACME case), including the certificate-rotation and active-probe native cases. The
-full solution native-gated run recorded **3,758 passed, 12 skipped, 0 failed of 3,770** across 43
-assemblies; the ungated Release run recorded **3,703 passed, 67 skipped, 0 failed of 3,770**.
+On the current local native-gated run after merging main (including the Windows TUN host slice)
+and adding the Http3Exit UDP fail-closed and H3+TUN endpoint coverage, `TsubasaSharp.Cli.Tests`
+recorded **118 passed** (including the thin HTTP/3 end-to-end case with TUN relay wiring/cleanup
+and SOCKS5 UDP refusal, plus injected-double TUN CLI tests), `TsubasaSharp.Config.Tests` recorded
+**310 passed**, `TsubasaSharp.Tun.Host.Tests` recorded **17 passed**, and
+`TsubasaSharp.ServerHost.Tests` recorded **133 passed, 1 skipped** (the real-Pebble ACME case),
+including the certificate-rotation, active-probe and H3 UDP fail-closed/connected-endpoint native
+cases. The full solution native-gated run recorded **3,789 passed, 12 skipped, 0 failed of 3,801**
+across 43 assemblies; an earlier ungated Release run recorded **3,703 passed, 67 skipped, 0 failed
+of 3,770**.
 These are bounded local results, not production, remote-node, anti-detection or throughput
 qualification.
 
@@ -288,8 +327,8 @@ The composed server's active-probe baseline is repeatable through
 `TSUBASHARP_ANTI_DETECT_PROBE_REPORT` to a file path (or run
 `scripts/v1/anti-detect-probe.ps1 -MsQuicNativeDll <path>`) to write the JSON report while the test
 asserts the frozen v0 observations. See
-[ADR-0001](../../docs/adr/ADR-0001-anti-detect-hardening.md) for the baseline, the proposed HTTP/3
-cover profile and the remaining gaps.
+[ADR-0001](../../docs/adr/ADR-0001-anti-detect-hardening.md) for the baseline, the implemented opt-in
+HTTP/3 cover profile (`profile: http3Exit`) and the remaining gaps.
 
 ## Attribution and licenses
 

@@ -95,6 +95,8 @@ public static class ConfigValidator
     {
         const string path = "$.quicStream";
         ValidateQuicStreamProfile(quicStream.Profile, path + ".profile", bag);
+        if (quicStream.Profile == QuicStreamProfile.Http3Exit && quicStream.UdpExit is not null)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".udpExit");
         if (quicStream.Profile == QuicStreamProfile.Http3Exit)
         {
             bool matched = false;
@@ -149,6 +151,8 @@ public static class ConfigValidator
 
         const string path = "$.quicStream";
         ValidateQuicStreamProfile(quicStream.Profile, path + ".profile", bag);
+        if (quicStream.Profile == QuicStreamProfile.Http3Exit && quicStream.EnableDatagrams)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".enableDatagrams");
         ValidateQuicStreamReceiveSettings(
             quicStream.StreamReceiveWindowBytes, quicStream.StreamReceiveBufferBytes,
             quicStream.ConnectionFlowControlWindowBytes, ConfigDefaults.QuicStreamReceiveWindowBudgetBytes,

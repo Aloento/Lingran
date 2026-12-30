@@ -7,6 +7,9 @@ using System.Text.Json.Nodes;
 using TsubasaSharp.Auth;
 using TsubasaSharp.ClientHost.Tests;
 using TsubasaSharp.ServerHost;
+using TsubasaSharp.TcpStack;
+using TsubasaSharp.Tun.Host;
+using TsubasaSharp.Tun.Windows;
 
 namespace TsubasaSharp.Cli.Tests;
 
@@ -237,6 +240,7 @@ public sealed class CliHttp3EndToEndTests
             Assert.False(serverRun.IsCompleted, "Server serve exited before any flow. stderr: " + serverError.Text);
 
             int proxyPort = FindFreeLoopbackPort();
+            string tunStateDirectory = Path.Combine(temp.Root, "h3-tun-state");
             var clientDocument = new JsonObject
             {
                 ["version"] = 1,
@@ -293,15 +297,42 @@ public sealed class CliHttp3EndToEndTests
                     ["connectionFlowControlWindowBytes"] = 67108864,
                     ["congestionControl"] = "cubic",
                 },
+                ["tun"] = new JsonObject
+                {
+                    ["mode"] = "split",
+                    ["includeIpv6"] = false,
+                    ["routes"] = new JsonArray("203.0.113.0/24"),
+                },
             };
             string clientConfigPath = temp.WriteText("client.json", clientDocument.ToJsonString());
 
+            var tunBackend = new CliTunTests.CliTestPlatformBackend();
+            var tunDevice = new CliTunTests.CliTestTunDevice("ts-tun-h3", 1500);
+            WindowsTunHostOptions? createdTunOptions = null;
+            WindowsTunHost? createdTunHost = null;
+            var tunRuntime = new CliTunRuntime
+            {
+                CreateHost = options =>
+                {
+                    createdTunOptions = options;
+                    createdTunHost = new WindowsTunHost(options with
+                    {
+                        Backend = tunBackend,
+                        OpenDevice = _ => tunDevice,
+                        TcpOptions = new VpnHoodTcpTerminatorOptions { HandlerTimeout = TimeSpan.FromSeconds(5) },
+                    });
+                    return createdTunHost;
+                },
+            };
+
             using var environment = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, secret);
             clientRun = CliCommandLine.RunAsync(
-                ["run", "--config", clientConfigPath, "--trust-root", trustRootPath],
-                clientOutput, clientError, clientCancellation.Token);
+                ["run", "--config", clientConfigPath, "--trust-root", trustRootPath,
+                 "--tun-adapter", "ts-tun-h3", "--tun-state-dir", tunStateDirectory, "--tun-create"],
+                clientOutput, clientError, clientCancellation.Token, tunRuntime: tunRuntime);
             await WaitUntilAsync(
-                () => clientOutput.Text.Contains("run: listening on 127.0.0.1:" + proxyPort.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+                () => (clientOutput.Text.Contains("run: listening on 127.0.0.1:" + proxyPort.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+                       && clientOutput.Text.Contains("tun: ready adapter=ts-tun-h3", StringComparison.Ordinal))
                       || clientRun.IsCompleted,
                 StartupTimeout,
                 "The client CLI did not start its loopback listener. stdout: " + clientOutput.Text
@@ -319,6 +350,18 @@ public sealed class CliHttp3EndToEndTests
             Assert.False(clientRun.IsCompleted,
                 "Client run exited before connecting its HTTP/3 exit session. stdout: " + clientOutput.Text
                 + " stderr: " + clientError.Text);
+
+            Assert.Contains("tun: starting adapter=ts-tun-h3 mode=create", clientOutput.Text, StringComparison.Ordinal);
+            Assert.Contains("tun: ready adapter=ts-tun-h3", clientOutput.Text, StringComparison.Ordinal);
+            WindowsTunHostOptions selectedTun = Assert.IsType<WindowsTunHostOptions>(createdTunOptions);
+            Assert.NotNull(createdTunHost);
+            Assert.Equal(["127.0.0.1"], selectedTun.RelayEndpoints.Select(static address => address.ToString()).ToArray());
+
+            // H3 has no UDP exit: the entry must not advertise UDP and must leave the session usable.
+            (TcpClient udpAssociateClient, byte udpAssociateReply) = await ClientHostWireClient.Socks5Async(
+                proxyPort, targetAddress, destinationPort: echoPort, command: 3, cancellationToken: lifetime.Token);
+            using (udpAssociateClient)
+                Assert.Equal(7, udpAssociateReply);
 
             // Flow 1: SOCKS5 CONNECT through the ClientHost entry to the H3 exit relay.
             byte[] socksPayload = ClientHostWireClient.CreatePayload(8193);
@@ -370,6 +413,9 @@ public sealed class CliHttp3EndToEndTests
             Assert.Contains("run: stopped", clientFinal, StringComparison.Ordinal);
             Assert.DoesNotContain(secret, clientFinal + clientError.Text, StringComparison.Ordinal);
             Assert.Equal(string.Empty, clientError.Text);
+            Assert.True(tunDevice.Disposed);
+            Assert.Empty(tunBackend.State);
+            Assert.Equal(WindowsTunHostState.Stopped, createdTunHost.Status.State);
 
             serverCancellation.Cancel();
             int serverExit = await serverRun.WaitAsync(StopTimeout);

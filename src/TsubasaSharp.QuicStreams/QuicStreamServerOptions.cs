@@ -122,6 +122,8 @@ public sealed record QuicStreamServerOptions
         ArgumentNullException.ThrowIfNull(ListenEndPoint);
         if (!Enum.IsDefined(Profile))
             throw new ArgumentOutOfRangeException(nameof(Profile), Profile, "Profile must be LegacyV0 or Http3Exit.");
+        if (Profile == QuicStreamProfile.Http3Exit && EnableDatagrams)
+            throw new ArgumentException("UDP datagrams are not supported with the Http3Exit profile.", nameof(EnableDatagrams));
         if (Authenticator is null) throw new ArgumentException("A real BearerTokenService authenticator is required.", nameof(Authenticator));
         if (Authorizer is null) throw new ArgumentException("A TCP exit authorizer is required.", nameof(Authorizer));
         if (Connector is null) throw new ArgumentException("A TCP exit connector is required.", nameof(Connector));

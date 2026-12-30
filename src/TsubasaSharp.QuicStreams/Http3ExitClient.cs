@@ -1,9 +1,11 @@
 using System.Buffers;
+using System.Globalization;
 using System.IO.Pipelines;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Security;
+using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using TsubasaSharp.Auth;
@@ -33,6 +35,8 @@ internal sealed class Http3ExitClient : IAsyncDisposable
     private readonly object _gate = new();
     private readonly HashSet<Http3ExitTcpFlow> _flows = new();
     private HttpClient? _client;
+    private IPAddress? _connectAddress;
+    private IPEndPoint? _connectedRemoteEndPoint;
     private int _closed;
 
     internal Http3ExitClient(
@@ -51,28 +55,32 @@ internal sealed class Http3ExitClient : IAsyncDisposable
         _setState = setState;
     }
 
-    private Uri AuthorityUri()
+    internal IPEndPoint? ConnectedRemoteEndPoint => Volatile.Read(ref _connectedRemoteEndPoint);
+
+    private Uri AuthorityUri() => BuildAuthorityUri(_endpoint, Volatile.Read(ref _connectAddress));
+
+    private Uri BuildAuthorityUri(Uri endpoint, IPAddress? address)
     {
-        string authority = _endpoint.GetLeftPart(UriPartial.Authority);
+        string authority = endpoint.GetLeftPart(UriPartial.Authority);
+        if (address is not null)
+        {
+            string host = address.AddressFamily == AddressFamily.InterNetworkV6
+                ? "[" + address + "]"
+                : address.ToString();
+            authority = "https://" + host + ":" + endpoint.Port.ToString(CultureInfo.InvariantCulture);
+        }
         return new Uri(authority + Http3ExitTunnelHandler.TunnelPath, UriKind.Absolute);
     }
 
-    internal async ValueTask StartAsync(CancellationToken cancellationToken)
+    private async ValueTask<IPAddress[]> ResolveAddressesAsync(CancellationToken cancellationToken)
     {
-        Http3NativeRuntime.EnsureSupported();
-        if (_trustRoots.Length == 0 || _trustRoots.Any(static root => root is null))
-        {
-            throw new MsQuicHostBindingException(
-                MsQuicHostBindingErrorCodes.TrustRootsInvalid,
-                "At least one caller-supplied trust root certificate is required for the HTTP/3 exit client.");
-        }
-        if (_credential.IsDisposed || _credential.IsExpired(_options.TimeProvider.GetUtcNow()))
-        {
-            _setState(ClientRuntimeState.Faulted);
-            return;
-        }
+        string host = _endpoint.DnsSafeHost;
+        if (IPAddress.TryParse(host, out IPAddress? literal)) return [literal];
+        return await System.Net.Dns.GetHostAddressesAsync(host, cancellationToken).ConfigureAwait(false);
+    }
 
-        var validator = new MsQuicStrictCertificateValidator(_trustRoots, _serverName, _options.TimeProvider);
+    private HttpClient CreateClient(MsQuicStrictCertificateValidator validator)
+    {
         var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
@@ -91,50 +99,99 @@ internal sealed class Http3ExitClient : IAsyncDisposable
                 RemoteCertificateValidationCallback = validator.Callback,
             },
         };
-        var client = new HttpClient(handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
-        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        probeCts.CancelAfter(_options.HandshakeTimeout);
+        return new HttpClient(handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
+    }
+
+    internal async ValueTask StartAsync(CancellationToken cancellationToken)
+    {
+        Http3NativeRuntime.EnsureSupported();
+        if (_trustRoots.Length == 0 || _trustRoots.Any(static root => root is null))
+        {
+            throw new MsQuicHostBindingException(
+                MsQuicHostBindingErrorCodes.TrustRootsInvalid,
+                "At least one caller-supplied trust root certificate is required for the HTTP/3 exit client.");
+        }
+        if (_credential.IsDisposed || _credential.IsExpired(_options.TimeProvider.GetUtcNow()))
+        {
+            _setState(ClientRuntimeState.Faulted);
+            return;
+        }
+
+        IPAddress[] addresses;
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, AuthorityUri())
-            {
-                Version = HttpVersion.Version30,
-                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
-            };
-            request.Headers.Host = _serverName;
-            using HttpResponseMessage response = await client
-                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, probeCts.Token).ConfigureAwait(false);
-            if (response.Version.Major != 3)
-            {
-                client.Dispose();
-                _setState(ClientRuntimeState.Unavailable);
-                return;
-            }
-            if (Volatile.Read(ref _closed) != 0)
-            {
-                client.Dispose();
-                return;
-            }
-            lock (_gate) _client = client;
-            _setState(ClientRuntimeState.Connected);
+            addresses = await ResolveAddressesAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            client.Dispose();
             _setState(ClientRuntimeState.Closed);
             throw;
         }
-        catch (OperationCanceledException)
+        catch (Exception)
         {
-            client.Dispose();
             _setState(ClientRuntimeState.Unavailable);
+            return;
         }
-        catch (Exception exception)
+        if (addresses.Length == 0)
         {
-            client.Dispose();
-            bool securityFailure = validator.Calls > 0 && validator.Accepted == 0 || ContainsAuthenticationFailure(exception);
-            _setState(securityFailure ? ClientRuntimeState.Faulted : ClientRuntimeState.Unavailable);
+            _setState(ClientRuntimeState.Unavailable);
+            return;
         }
+
+        foreach (IPAddress address in addresses)
+        {
+            var validator = new MsQuicStrictCertificateValidator(_trustRoots, _serverName, _options.TimeProvider);
+            HttpClient client = CreateClient(validator);
+            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            probeCts.CancelAfter(_options.HandshakeTimeout);
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, BuildAuthorityUri(_endpoint, address))
+                {
+                    Version = HttpVersion.Version30,
+                    VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                };
+                request.Headers.Host = _serverName;
+                using HttpResponseMessage response = await client
+                    .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, probeCts.Token).ConfigureAwait(false);
+                if (response.Version.Major != 3)
+                {
+                    client.Dispose();
+                    _setState(ClientRuntimeState.Unavailable);
+                    return;
+                }
+                if (Volatile.Read(ref _closed) != 0)
+                {
+                    client.Dispose();
+                    return;
+                }
+                lock (_gate)
+                {
+                    _client = client;
+                    Volatile.Write(ref _connectAddress, address);
+                    Volatile.Write(ref _connectedRemoteEndPoint, new IPEndPoint(address, _endpoint.Port));
+                }
+                _setState(ClientRuntimeState.Connected);
+                return;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                client.Dispose();
+                _setState(ClientRuntimeState.Closed);
+                throw;
+            }
+            catch (Exception exception)
+            {
+                client.Dispose();
+                bool securityFailure = validator.Calls > 0 && validator.Accepted == 0 || ContainsAuthenticationFailure(exception);
+                if (securityFailure)
+                {
+                    _setState(ClientRuntimeState.Faulted);
+                    return;
+                }
+            }
+        }
+        _setState(ClientRuntimeState.Unavailable);
     }
 
     internal async ValueTask<IEntryTcpFlow> OpenTcpExitAsync(TcpExitRequest request, CancellationToken cancellationToken)
@@ -299,6 +356,8 @@ internal sealed class Http3ExitClient : IAsyncDisposable
             _flows.Clear();
             client = _client;
             _client = null;
+            Volatile.Write(ref _connectAddress, null);
+            Volatile.Write(ref _connectedRemoteEndPoint, null);
         }
         foreach (Http3ExitTcpFlow flow in flows)
         {
