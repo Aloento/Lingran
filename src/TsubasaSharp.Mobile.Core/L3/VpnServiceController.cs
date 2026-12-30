@@ -4,12 +4,15 @@ namespace TsubasaSharp.Mobile.Core.L3;
 
 /// <summary>
 /// Serializes the foreground VPN service lifecycle without holding a lock across network waits.
-/// Start commands are coalesced atomically: a duplicate while Starting, Running or Stopping never
-/// starts a second session or resets status/notification, but every command advances the latest
-/// start id used by StopSelf so a later fault or Stop still stops the service. Stop/revoke/destroy
-/// cancel the in-flight start token synchronously before their queued cleanup runs, so a stalled
-/// L3 handshake cannot delay cancellation. Client calls are serialized on a tail queue; all state
-/// and foreground/start-id bookkeeping transitions happen under a short lock.
+/// Every OnStartCommand delivery (ActionStart and ActionStop) records its delivered start id before
+/// any state change: Start commands are coalesced atomically (a duplicate while Starting, Running or
+/// Stopping never starts a second session or resets status/notification) while still advancing the
+/// latest start id used by StopSelf, so a later fault, user Stop or ActionStop with a fresh start id
+/// stops the service with the id Android last delivered. Lifecycle callbacks without a delivered id
+/// (OnRevoke/OnDestroy) keep the recorded id and fall back to StopSelf() when none exists. Stop/revoke/
+/// destroy cancel the in-flight start token synchronously before queued cleanup, so a stalled L3
+/// handshake cannot delay cancellation. Client calls are serialized on a tail queue; all state and
+/// foreground/start-id bookkeeping transitions happen under a short lock.
 /// </summary>
 public sealed class VpnServiceController
 {
@@ -84,16 +87,34 @@ public sealed class VpnServiceController
     }
 
     /// <summary>
-    /// Requests stop/revoke/destroy. Cancellation of an in-flight start is signaled synchronously
-    /// before returning; cleanup, Stopped publication, foreground removal and StopService (using the
-    /// latest Start command's id) run asynchronously on the serialized lifecycle queue.
+    /// Handles an ActionStop intent delivered to OnStartCommand: records <paramref name="startId"/> as
+    /// the latest delivered start id before cleanup so StopSelf uses the ActionStop id. Android delivers
+    /// RequestStop/notification-stop intents via StartService/PendingIntent.GetService with a new start
+    /// id, and rejects StopSelf(id) unless id equals the latest delivered start id.
     /// </summary>
-    public Task StopAsync(string reason, bool stopService)
+    public Task StopAsync(int startId, string reason, bool stopService) =>
+        StopCoreAsync(deliveredStartId: startId, reason, stopService);
+
+    /// <summary>
+    /// Handles lifecycle callbacks without a newly delivered start id (OnRevoke, OnDestroy). Keeps the
+    /// latest recorded start id and uses StopSelf() when no start command id was ever delivered.
+    /// Cancellation of an in-flight start is signaled synchronously before returning; cleanup, Stopped
+    /// publication, foreground removal and StopService run asynchronously on the serialized lifecycle queue.
+    /// </summary>
+    public Task StopAsync(string reason, bool stopService) =>
+        StopCoreAsync(deliveredStartId: null, reason, stopService);
+
+    private Task StopCoreAsync(int? deliveredStartId, string reason, bool stopService)
     {
         CancellationTokenSource? cts;
         Task operation;
         lock (_gate)
         {
+            if (deliveredStartId is int startId)
+            {
+                _latestStartId = startId;
+                _hasStartCommand = true;
+            }
             cts = _runCts;
             if (_phase is Phase.Starting or Phase.Running)
             {
@@ -175,7 +196,7 @@ public sealed class VpnServiceController
                 _platform.PublishStatus(VpnControllerPhase.Error, message);
                 _platform.Notify("Tsubasa VPN: " + message);
                 _platform.StopForeground();
-                if (_hasStartCommand) _platform.StopService(_latestStartId);
+                StopServiceLocked();
             }
             cts.Dispose();
             return;
@@ -218,7 +239,7 @@ public sealed class VpnServiceController
             _platform.PublishStatus(VpnControllerPhase.Error, message);
             _platform.Notify("Tsubasa VPN: " + message);
             _platform.StopForeground();
-            if (_hasStartCommand) _platform.StopService(_latestStartId);
+            StopServiceLocked();
         }
         cts.Dispose();
     }
@@ -233,7 +254,7 @@ public sealed class VpnServiceController
             {
                 if (_phase != Phase.Stopped) return;
                 _platform.StopForeground();
-                if (stopService && _hasStartCommand) _platform.StopService(_latestStartId);
+                if (stopService) StopServiceLocked();
             }
             return;
         }
@@ -255,7 +276,7 @@ public sealed class VpnServiceController
             if (_phase == Phase.Stopping) _phase = Phase.Stopped;
             _platform.PublishStatus(VpnControllerPhase.Stopped, reason);
             _platform.StopForeground();
-            if (stopService && _hasStartCommand) _platform.StopService(_latestStartId);
+            if (stopService) StopServiceLocked();
         }
         cts?.Dispose();
     }
@@ -283,7 +304,7 @@ public sealed class VpnServiceController
             _platform.PublishStatus(VpnControllerPhase.Error, detail);
             _platform.Notify("Tsubasa VPN: " + detail);
             _platform.StopForeground();
-            if (_hasStartCommand) _platform.StopService(_latestStartId);
+            StopServiceLocked();
         }
         cts?.Dispose();
     }
@@ -309,6 +330,8 @@ public sealed class VpnServiceController
             _tail = next;
         }
     }
+
+    private void StopServiceLocked() => _platform.StopService(_hasStartCommand ? _latestStartId : null);
 
     private void UnsubscribeLocked(IL3TunClient? client)
     {

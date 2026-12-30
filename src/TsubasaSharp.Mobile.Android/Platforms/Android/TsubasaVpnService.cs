@@ -63,7 +63,9 @@ public sealed class TsubasaVpnService : VpnService
         if (controller is null) return StartCommandResult.NotSticky;
         if (string.Equals(intent?.Action, ActionStop, StringComparison.Ordinal))
         {
-            _ = controller.StopAsync("Stopped by user.", stopService: true);
+            // ActionStop is a real startService()/PendingIntent delivery with its own latest start id;
+            // record it before cleanup so StopSelf(startId) is accepted by Android.
+            _ = controller.StopAsync(startId, "Stopped by user.", stopService: true);
             return StartCommandResult.NotSticky;
         }
 
@@ -155,7 +157,11 @@ public sealed class TsubasaVpnService : VpnService
 
         public void Notify(string text) => _service.NotifyCompat(text);
 
-        public void StopService(int startId) => _service.StopSelf(startId);
+        public void StopService(int? startId)
+        {
+            if (startId is int id) _service.StopSelf(id);
+            else _service.StopSelf();
+        }
 
         public void PublishStatus(VpnControllerPhase phase, string message)
         {

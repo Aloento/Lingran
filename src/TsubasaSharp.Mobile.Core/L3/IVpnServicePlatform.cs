@@ -33,8 +33,12 @@ public interface IVpnServicePlatform
     /// <summary>Updates the foreground notification text.</summary>
     void Notify(string text);
 
-    /// <summary>Stops the service using the latest delivered start id.</summary>
-    void StopService(int startId);
+    /// <summary>
+    /// Stops the service: with <paramref name="startId"/> calls StopSelf(startId) (Android accepts it
+    /// only when it is the latest start id delivered to OnStartCommand); with null calls StopSelf()
+    /// for lifecycle callbacks that did not deliver a new start id.
+    /// </summary>
+    void StopService(int? startId);
 
     /// <summary>Publishes the service phase for the UI.</summary>
     void PublishStatus(VpnControllerPhase phase, string message);
