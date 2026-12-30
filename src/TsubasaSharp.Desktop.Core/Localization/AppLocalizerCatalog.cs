@@ -424,7 +424,7 @@ public static class AppLocalizerCatalog
         ["android.vpn.title"] = new("Android VPN", "Android VPN"),
         ["android.vpn.start"] = new("Start VPN", "启动 VPN"),
         ["android.vpn.stop"] = new("Stop VPN", "停止 VPN"),
-        ["android.vpn.note"] = new("The foreground service passes the TUN device created from the validated L3 OFFER to the shared ts1-quic-l3/1 client. Shared L3 server settings are not wired into the app yet, so starting remains fail-closed.", "前台服务会把依据已校验 L3 OFFER 建立的 TUN 设备交给共享的 ts1-quic-l3/1 客户端。应用尚未接入共享 L3 服务器设置，因此启动仍保持失败关闭。"),
+        ["android.vpn.note"] = new("Loads the shared client v1 document from app-private files/l3/client.json, trust-roots.pem and optional secrets/<name> files, then starts the shared ts1-quic-l3/1 client. Full capture uses fail-closed in-tunnel DNS; split capture leaves system DNS untouched. Missing or invalid configuration stays fail-closed; runtime faults reconnect a bounded number of times.", "从应用私有目录 files/l3/client.json、trust-roots.pem 与可选的 secrets/<name> 文件读取共享客户端 v1 配置，随后启动共享 ts1-quic-l3/1 客户端。完整捕获使用隧道内失败关闭 DNS；拆分捕获不改动系统 DNS。配置缺失或无效时保持失败关闭；运行时故障会进行有界次数的自动重连。"),
         ["android.vpn.phase.stopped"] = new("Stopped", "已停止"),
         ["android.vpn.phase.starting"] = new("Starting", "正在启动"),
         ["android.vpn.phase.running"] = new("Running", "运行中"),

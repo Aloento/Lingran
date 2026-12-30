@@ -18,6 +18,7 @@ public sealed class VpnServiceController
 {
     public const string StartingNotification = "Starting Tsubasa VPN\u2026";
     public const string RunningNotification = "Tsubasa VPN is running.";
+    public const string ReconnectingNotification = "Reconnecting Tsubasa VPN\u2026";
     public const string StartingStatusMessage = "Negotiating the L3 lease; TUN is established only before CONFIRM.";
     public const string RunningStatusMessage = "L3 lease confirmed; the TUN fd is owned by the shared L3 client.";
     public const string NotConfiguredMessage = "No shared L3 server connection settings are configured; the Android VPN is fail-closed.";
@@ -31,6 +32,8 @@ public sealed class VpnServiceController
     }
 
     private readonly IVpnServicePlatform _platform;
+    private readonly VpnReconnectPolicy _reconnectPolicy;
+    private readonly Func<TimeSpan, CancellationToken, Task> _reconnectDelay;
     private readonly object _gate = new();
     private Task _tail = Task.CompletedTask;
     private Phase _phase = Phase.Stopped;
@@ -43,9 +46,24 @@ public sealed class VpnServiceController
     private bool _stopRequested;
 
     public VpnServiceController(IVpnServicePlatform platform)
+        : this(platform, reconnectPolicy: null, reconnectDelay: null)
+    {
+    }
+
+    /// <summary>
+    /// Creates a controller with an explicit runtime reconnect policy. A policy with MaxAttempts=0
+    /// preserves the original fail-closed behavior (a runtime fault goes directly to Error and stops
+    /// the service). <paramref name="reconnectDelay"/> is an optional test seam for the backoff wait.
+    /// </summary>
+    public VpnServiceController(
+        IVpnServicePlatform platform,
+        VpnReconnectPolicy? reconnectPolicy,
+        Func<TimeSpan, CancellationToken, Task>? reconnectDelay = null)
     {
         ArgumentNullException.ThrowIfNull(platform);
         _platform = platform;
+        _reconnectPolicy = (reconnectPolicy ?? VpnReconnectPolicy.Disabled).Validate();
+        _reconnectDelay = reconnectDelay ?? ((delay, cancellationToken) => Task.Delay(delay, cancellationToken));
     }
 
     /// <summary>
@@ -312,12 +330,23 @@ public sealed class VpnServiceController
     private void OnClientStatusChanged(L3TunClientStatus status)
     {
         if (status.State != L3TunClientState.Faulted) return;
+        bool reconnect;
         lock (_gate)
         {
-            // Start-time faults are classified by RunStartAsync; stop-time events are ignored.
+            // Start-time faults are classified by RunStartAsync/reconnect; stop-time events are ignored.
             if (_phase != Phase.Running) return;
-            _stopRequested = true;
-            _phase = Phase.Stopping;
+            reconnect = _reconnectPolicy.MaxAttempts > 0;
+            if (reconnect)
+            {
+                // Remain in Starting while retrying so duplicate Start commands coalesce and a user
+                // Stop/revoke/destroy cancels the in-flight retry token through the normal path.
+                _phase = Phase.Starting;
+            }
+            else
+            {
+                _stopRequested = true;
+                _phase = Phase.Stopping;
+            }
             // The adapter raises StatusChanged while holding its own gate, so cleanup must not run
             // inline (StopAsync would wait for that gate on the same thread). Schedule it after the
             // publisher returns and chain it behind any already queued lifecycle operation.
@@ -325,10 +354,114 @@ public sealed class VpnServiceController
             Task next = Task.Run(async () =>
             {
                 try { await previous.ConfigureAwait(false); } catch (Exception) { }
-                try { await RunRuntimeFaultAsync(status.Message).ConfigureAwait(false); } catch (Exception) { }
+                try
+                {
+                    if (reconnect) await RunRuntimeFaultReconnectAsync(status.Message).ConfigureAwait(false);
+                    else await RunRuntimeFaultAsync(status.Message).ConfigureAwait(false);
+                }
+                catch (Exception) { }
             });
             _tail = next;
         }
+    }
+
+    private async Task RunRuntimeFaultReconnectAsync(string initialMessage)
+    {
+        IL3TunClient? client;
+        CancellationTokenSource? runCts;
+        lock (_gate)
+        {
+            client = _client;
+            runCts = _runCts;
+        }
+        if (client is null || runCts is null) return;
+        try { await client.StopAsync().ConfigureAwait(false); } catch (Exception) { }
+
+        string lastMessage = initialMessage;
+        int attempts = _reconnectPolicy.MaxAttempts;
+        for (int attempt = 1; attempt <= attempts; attempt++)
+        {
+            lock (_gate)
+            {
+                if (_phase != Phase.Starting || _stopRequested || runCts.IsCancellationRequested) return;
+                string statusMessage = $"Reconnecting the L3 tunnel after a fault (attempt {attempt}/{attempts}): {initialMessage}";
+                _foregroundText = ReconnectingNotification;
+                _platform.PublishStatus(VpnControllerPhase.Starting, statusMessage);
+                _platform.Notify("Tsubasa VPN: reconnecting (attempt " + attempt + "/" + attempts + ").");
+            }
+
+            try
+            {
+                await _reconnectDelay(_reconnectPolicy.DelayForAttempt(attempt), runCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (runCts.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception) when (!runCts.IsCancellationRequested)
+            {
+                // A failing delay seam is treated like a failed attempt rather than crashing cleanup.
+            }
+
+            lock (_gate)
+            {
+                if (_phase != Phase.Starting || _stopRequested || runCts.IsCancellationRequested) return;
+            }
+
+            bool started = false;
+            try
+            {
+                await client.StartAsync(_platform.EstablishTunAsync, runCts.Token).ConfigureAwait(false);
+                if (runCts.IsCancellationRequested) return;
+                lock (_gate)
+                {
+                    if (_phase != Phase.Starting || _stopRequested) return;
+                    L3TunClientStatus clientStatus = client.Status;
+                    if (clientStatus.State == L3TunClientState.Running)
+                    {
+                        _phase = Phase.Running;
+                        _foregroundText = RunningNotification;
+                        _platform.PublishStatus(VpnControllerPhase.Running, RunningStatusMessage);
+                        _platform.Notify(RunningNotification);
+                        started = true;
+                    }
+                    else
+                    {
+                        lastMessage = clientStatus.Message;
+                    }
+                }
+                if (started) return;
+            }
+            catch (OperationCanceledException) when (runCts.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                if (runCts.IsCancellationRequested) return;
+                lastMessage = exception.Message;
+            }
+            try { await client.StopAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
+
+        CancellationTokenSource? cts;
+        lock (_gate)
+        {
+            if (_phase != Phase.Starting || _stopRequested || runCts.IsCancellationRequested) return;
+            cts = _runCts;
+            _runCts = null;
+            _client = null;
+            _foregroundText = string.Empty;
+            _stopRequested = false;
+            UnsubscribeLocked(_observedClient);
+            _phase = Phase.Stopped;
+            string detail = "L3 tunnel terminated after " + attempts + " reconnect attempt(s): " + lastMessage;
+            _platform.PublishStatus(VpnControllerPhase.Error, detail);
+            _platform.Notify("Tsubasa VPN: " + detail);
+            _platform.StopForeground();
+            StopServiceLocked();
+        }
+        cts?.Dispose();
     }
 
     private void StopServiceLocked() => _platform.StopService(_hasStartCommand ? _latestStartId : null);

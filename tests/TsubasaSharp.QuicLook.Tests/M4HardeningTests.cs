@@ -307,18 +307,32 @@ public sealed class M4HardeningTests
     public async Task DisposingHttp3Request_ReclaimsRequestStream()
     {
         using var server = new SyntheticQuicServer(StreamOptions with { Http3Mode = SyntheticHttp3Mode.Normal });
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var cts = new CancellationTokenSource();
+        cts.CancelAfter(TimeSpan.FromSeconds(15));
         var client = await LookHttp3Client.ConnectAsync(
             IPAddress.Loopback, server.Port, server.CreateClientOptions(), new LookQuicConnectionOptions { HandshakeTimeout = TimeSpan.FromSeconds(10) }, cts.Token);
         try
         {
+            // ConnectAsync returns once SETTINGS arrives, which can be before the server's QPACK
+            // unidirectional streams (7 and 11) are registered. Wait for all three client-initiated
+            // and three server-initiated H3 unidirectional streams before taking the idle baseline,
+            // otherwise the baseline can grow later and a correctly reclaimed request stream can
+            // never make the count equal the stale baseline.
+            const int expectedIdleStreams = 6;
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
+            await WaitUntilAsync(() => client.Connection.ActiveStreamCountForTests == expectedIdleStreams, cts.Token);
             int baseline = client.Connection.ActiveStreamCountForTests;
+            Assert.Equal(expectedIdleStreams, baseline);
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
             LookHttp3Request request = await client.OpenRequestAsync("GET", "localhost", "/", cancellationToken: cts.Token);
             Assert.Equal(baseline + 1, client.Connection.ActiveStreamCountForTests);
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
             Assert.Equal(200, (await request.ResponseHeaders.WaitAsync(cts.Token)).StatusCode);
             byte[] buffer = new byte[16];
             while (await request.ReadDataAsync(buffer, cts.Token) > 0) { }
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
             await request.DisposeAsync();
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
             await WaitUntilAsync(() => client.Connection.ActiveStreamCountForTests == baseline, cts.Token);
             Assert.Equal(baseline, client.Connection.ActiveStreamCountForTests);
         }
@@ -349,9 +363,26 @@ public sealed class M4HardeningTests
         Assert.Equal(0, connection.ActiveStreamCountForTests);
         Assert.Equal(1, connection.RetiredReceiveStateCountForTests);
         const int lateBytes = 4_000_000;
-        server.SendServerStreamData(0, 5, false, new byte[lateBytes]);
         ulong expected = 5UL + (ulong)lateBytes;
-        await WaitUntilAsync(() => connection.LocalConnectionHighestReceivedForTests == expected, cts.Token);
+        // The synthetic server sends UDP without retransmission. A single 4 MB burst can overflow
+        // a small OS receive queue (for example when Linux clamps SO_RCVBUF) and silently drop
+        // the final datagram, leaving the highest-offset wait stuck forever. Send small batches and
+        // wait for each batch to be accounted before sending the next; a batch is only ~29 KB, well
+        // below even a clamped socket receive queue, so this exercises flow control deterministically.
+        byte[] lateData = new byte[lateBytes];
+        const int packetsPerBatch = 32;
+        const int streamChunkBytes = 900; // matches SyntheticQuicServer.SendServerStreamData
+        const int batchBytes = packetsPerBatch * streamChunkBytes;
+        for (int sent = 0; sent < lateBytes;)
+        {
+            int take = Math.Min(batchBytes, lateBytes - sent);
+            server.SendServerStreamData(0, 5UL + (ulong)sent, false, lateData.AsSpan(sent, take).ToArray());
+            sent += take;
+            ulong batchEnd = 5UL + (ulong)sent;
+            await WaitUntilAsync(() => connection.IsClosed || connection.LocalConnectionHighestReceivedForTests >= batchEnd, cts.Token);
+            Assert.False(connection.IsClosed, "Connection closed while accounting late retired-stream data.");
+        }
+        Assert.Equal(expected, connection.LocalConnectionHighestReceivedForTests);
         Assert.Equal(expected, connection.LocalConnectionConsumedBytesForTests);
         ulong maxData = (ulong)U2LookSpec.InitialMaxData;
         Assert.InRange(connection.LocalConnectionFlowLimitForTests, expected + maxData - maxData / 4, expected + maxData);
