@@ -41,6 +41,9 @@ public sealed class QuicStreamClientTests
         Assert.Equal(ClientRuntimeState.Connected, session.State);
         Assert.Equal(ClientCarrierKind.QuicStream, session.CarrierKind);
         Assert.NotEmpty(session.GetConnectionStatisticsSnapshots());
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => harness.Server.Statistics.AcceptedConnections == 1, TimeSpan.FromSeconds(5)),
+            "The server did not account for the admitted connection.");
         Assert.Equal(1, harness.Server.Statistics.AcceptedConnections);
         Assert.Equal(0, harness.Authorizer.Calls);
         Assert.Equal(0, harness.Connector.Calls);
