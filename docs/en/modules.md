@@ -36,7 +36,7 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 | **TsubasaSharp.Cover** | HTTPS cover site (welcome, static, mirror), certificate loading/validation | [README](../../src/TsubasaSharp.Cover/README.md) |
 | **TsubasaSharp.Auth** | Bearer token lifecycle and digest-only storage | [README](../../src/TsubasaSharp.Auth/README.md) |
 | **TsubasaSharp.Exit** | Numeric TCP/UDP exit codecs, authorizer/connector contracts, socket connectors | [README](../../src/TsubasaSharp.Exit/README.md) |
-| **TsubasaSharp.L3** | QUIC-L3/1 protocol core: control/data codecs, IPv4/IPv6 validation, leases, reassembly, credit limits, and a memory-TUN test seam; wrapped by `Mobile.Core` for the Android foundation and composed by the explicit opt-in L3 host path | [README](../../src/TsubasaSharp.L3/README.md) |
+| **TsubasaSharp.L3** | QUIC-L3/1 protocol core: control/data codecs, IPv4/IPv6 validation, leases, reassembly, credit limits, and a memory-TUN test seam; wrapped by `Mobile.Core` for the Android client and composed by the explicit opt-in L3 host path | [README](../../src/TsubasaSharp.L3/README.md) |
 | **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 client/server sessions with TLS 1.3, TS1Q admission, DATAGRAM, leases and control; wrapped by `Mobile.Core`'s `L3QuicTunClient` (not runtime-verified on Android) | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
 | **TsubasaSharp.L3.Hosts** | `L3TunHost`, Linux/Windows/macOS client route/address platforms, Linux/macOS 14+ kernel gateway backends; composed only by the explicit `l3` opt-in (macOS gateway is partial IPv4-only, not accepted M2-M; macOS client backend has a real-utun address/route gate, not live `L3TunHost` + QUIC traffic, no signing; Windows server gateway not delivered) | [README](../../src/TsubasaSharp.L3.Hosts/README.md) |
 
@@ -44,9 +44,9 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 
 | Project | Role | README |
 | :--- | :--- | :--- |
-| **TsubasaSharp.Mobile.Core** | Platform-neutral mobile contracts, real `L3QuicTunClient` adapter over `L3QuicClientSession`, fd-backed POSIX TUN device, and `VpnServiceController` lifecycle | [README](../../src/TsubasaSharp.Mobile.Core/README.md) |
-| **TsubasaSharp.Mobile.Android** | Avalonia.Android shell, VPN consent `MainActivity`, foreground `TsubasaVpnService`, and `AndroidTunBinder`; build-verified scaffold, runtime-unverified on Android, VPN Start fails closed | [README](../../src/TsubasaSharp.Mobile.Android/README.md) |
-| **TsubasaSharp.Mobile.Core.Tests** | 64 managed tests and 2 native-gated Windows-host loopback tests for the mobile core | — |
+| **TsubasaSharp.Mobile.Core** | Platform-neutral mobile contracts, shared client-v1 configuration loader, capture-aware TUN planning, real `L3QuicTunClient` adapter over `L3QuicClientSession`, fd-backed POSIX TUN device, reconnect policy and `VpnServiceController` lifecycle | [README](../../src/TsubasaSharp.Mobile.Core/README.md) |
+| **TsubasaSharp.Mobile.Android** | Avalonia.Android shell, app-private `files/l3` configuration runtime, VPN consent `MainActivity`, foreground `TsubasaVpnService` with bounded reconnect, and capture-aware `AndroidTunBinder`; build-verified client, runtime-unverified on Android; missing/invalid config or failed native preflight fails closed | [README](../../src/TsubasaSharp.Mobile.Android/README.md) |
+| **TsubasaSharp.Mobile.Core.Tests** | 106 managed tests and 4 native-gated host loopback tests for the mobile core (110 total) | — |
 
 ## Rule sets
 

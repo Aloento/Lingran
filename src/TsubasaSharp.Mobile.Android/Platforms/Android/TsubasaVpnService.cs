@@ -19,9 +19,11 @@ namespace TsubasaSharp.Mobile.Android.Platforms.Android;
 /// and wraps the fd in PosixTunDevice (the shared L3 IL3TunDevice). Starting is fail-closed: while
 /// TsubasaVpnHost has no configured client the controller stops before establishing a TUN device,
 /// and a failed start or unexpected session termination releases the session/fd, shows Error and
-/// stops capturing. DNS and IPv6 are fail-closed: DNS points at an in-tunnel documentation
-/// placeholder and IPv6 is always captured (offered lease or blackhole ULA); the app's own relay
-/// sockets are excluded from the VPN.
+/// stops capturing. Capture is driven by the installed capture plan: full capture installs
+/// IPv4+IPv6 default routes plus an in-tunnel fail-closed DNS placeholder (192.0.2.53); split
+/// capture installs only configured non-default routes, captures only route families (which may
+/// omit IPv6), and configures no VPN DNS server. The lease family mask must equal the plan's
+/// required families before CONFIRM. The app's own relay sockets are excluded from the VPN.
 /// </summary>
 [Service(
     Name = "to.aloen.tsubasasharp.TsubasaVpnService",
@@ -53,7 +55,7 @@ public sealed class TsubasaVpnService : VpnService
     {
         base.OnCreate();
         CreateNotificationChannel();
-        _controller = new VpnServiceController(new AndroidVpnServicePlatform(this));
+        _controller = new VpnServiceController(new AndroidVpnServicePlatform(this), VpnReconnectPolicy.AndroidDefault);
     }
 
     /// <inheritdoc />
@@ -147,7 +149,7 @@ public sealed class TsubasaVpnService : VpnService
         public ValueTask<IL3TunDevice> EstablishTunAsync(L3LeaseSnapshot lease, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            PosixTunDevice device = AndroidTunBinder.Establish(_service, lease, "Tsubasa Sharp");
+            PosixTunDevice device = AndroidTunBinder.Establish(_service, lease, TsubasaVpnHost.CapturePlan, "Tsubasa Sharp");
             return ValueTask.FromResult<IL3TunDevice>(device);
         }
 

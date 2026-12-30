@@ -36,7 +36,7 @@
 | **TsubasaSharp.Cover** | HTTPS cover 站点（welcome、static、mirror）与证书加载/校验 | [README](../../src/TsubasaSharp.Cover/README.md) |
 | **TsubasaSharp.Auth** | bearer 令牌生命周期与仅摘要存储 | [README](../../src/TsubasaSharp.Auth/README.md) |
 | **TsubasaSharp.Exit** | 数值 TCP/UDP 出口编解码、授权器/连接器契约与套接字连接器 | [README](../../src/TsubasaSharp.Exit/README.md) |
-| **TsubasaSharp.L3** | QUIC-L3/1 协议核心：控制/数据编解码、IPv4/IPv6 校验、租约、重组、信用限制与内存 TUN 测试接缝；在 Android 基础中由 `Mobile.Core` 封装，并由显式 opt-in L3 宿主路径组合 | [README](../../src/TsubasaSharp.L3/README.md) |
+| **TsubasaSharp.L3** | QUIC-L3/1 协议核心：控制/数据编解码、IPv4/IPv6 校验、租约、重组、信用限制与内存 TUN 测试接缝；在 Android 客户端中由 `Mobile.Core` 封装，并由显式 opt-in L3 宿主路径组合 | [README](../../src/TsubasaSharp.L3/README.md) |
 | **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 客户端/服务端会话，含 TLS 1.3、TS1Q 准入、DATAGRAM、租约与控制；由 `Mobile.Core` 的 `L3QuicTunClient` 封装（尚未在 Android 上做运行时验证） | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
 | **TsubasaSharp.L3.Hosts** | `L3TunHost`、Linux/Windows/macOS 客户端路由/地址平台、Linux/macOS 14+ 内核网关后端；仅由显式 `l3` opt-in 组合（macOS 网关为局部 IPv4-only，不接受为 M2-M；macOS 客户端后端有真实 utun 地址/路由门禁，不是 `L3TunHost` + QUIC 的真实流量运行，不增加签名；Windows 服务端网关未交付） | [README](../../src/TsubasaSharp.L3.Hosts/README.md) |
 
@@ -44,9 +44,9 @@
 
 | 项目 | 职责 | README |
 | :--- | :--- | :--- |
-| **TsubasaSharp.Mobile.Core** | 平台无关移动契约、基于 `L3QuicClientSession` 的真实 `L3QuicTunClient` 适配器、基于 fd 的 POSIX TUN 设备与 `VpnServiceController` 生命周期 | [README](../../src/TsubasaSharp.Mobile.Core/README.md) |
-| **TsubasaSharp.Mobile.Android** | Avalonia.Android 外壳、VPN 授权 `MainActivity`、前台 `TsubasaVpnService` 与 `AndroidTunBinder`；构建已验证的脚手架，Android 运行时未验证，VPN 启动失败关闭 | [README](../../src/TsubasaSharp.Mobile.Android/README.md) |
-| **TsubasaSharp.Mobile.Core.Tests** | 移动核心的 64 个托管测试与 2 个原生门控 Windows 主机回环测试 | — |
+| **TsubasaSharp.Mobile.Core** | 平台无关移动契约、共享客户端 v1 配置加载、感知捕获的 TUN 计划、基于 `L3QuicClientSession` 的真实 `L3QuicTunClient` 适配器、基于 fd 的 POSIX TUN 设备、重连策略与 `VpnServiceController` 生命周期 | [README](../../src/TsubasaSharp.Mobile.Core/README.md) |
+| **TsubasaSharp.Mobile.Android** | Avalonia.Android 外壳、应用私有 `files/l3` 配置运行时、VPN 授权 `MainActivity`、带重连的前台 `TsubasaVpnService` 与感知捕获的 `AndroidTunBinder`；构建已验证的客户端，Android 运行时未验证；配置缺失/无效或原生预检失败时失败关闭 | [README](../../src/TsubasaSharp.Mobile.Android/README.md) |
+| **TsubasaSharp.Mobile.Core.Tests** | 移动核心的 106 个托管测试与 4 个原生门控主机回环测试（共 110 个） | — |
 
 ## 规则集
 
