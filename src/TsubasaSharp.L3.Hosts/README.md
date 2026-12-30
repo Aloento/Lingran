@@ -103,7 +103,9 @@ relay, firewall or TunPipeline code.
   verification, without replacing the default route; CI run `52734662828` (job `163212601790`) recorded
   157/157 unprivileged `L3.Hosts` tests and 3/3 privileged `MacOsL3ClientIntegrationTests` for dual-stack
   non-default capture prefixes, kernel-reported utun readback, existing-route collision fail-closed and
-  partial-apply compensation/journaled rollback; privacy run `52734662893` succeeded. For both Windows and
+  partial-apply compensation/journaled rollback; privacy run `52734662893` succeeded. The gate passed again
+  on main `650bcc98` in run `52740444092` (157/157 unprivileged tests and all three privileged markers);
+  same-SHA privacy run `52740443994` succeeded. For both Windows and
   macOS, full-tunnel routes and IPv6 bypass routes are plan/fake-system coverage only, neither is a live
   `L3TunHost` + QUIC traffic run, and macOS adds no signing. DNS and OS proxy settings are deliberately
   outside this contract.
@@ -208,7 +210,7 @@ IPv6/NAT66 or M2-M completion from this branch.
 - The guarded `macos-gateway` CI job runs on GitHub-hosted macOS (`macos-latest`, macOS 26 arm64) with passwordless sudo,
   a backup and EXIT-trap restore of `/etc/pf.conf`, unique test pool `100.64.10.0/24`, anchors
   `tsl3gate`/`tsl3gate_nat`, and never modifies the default route. **Real gate run `52708919781` (2026-12-30): unit
-  89/89, real kernel tests 3/3 passed.**
+  89/89, real kernel tests 3/3 passed.** The same workflow passed again on main `650bcc98` in run `52740443989`.
   - `Real_macos_gateway_ipv4_nat_filter_icmp_tcp_and_cleanup` [3 s]: utun open/config, PF hook insertion/load/readback
     including `(if-bound)`, IPv4 forwarding set/readback, owned pool route, kernel ICMPv4 echo request/reply through
     NAT44 state, raw TCP SYN -> translated SYN-ACK, host-service isolation and mandatory destination drops under an
@@ -269,7 +271,8 @@ dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj
 
 The Windows client backend slice recorded **131/131** tests; the macOS client slice CI gate (`52734662828`)
 recorded **157/157** unprivileged `L3.Hosts` tests plus **3/3** privileged `MacOsL3ClientIntegrationTests`
-(privacy run `52734662893`; merged as `d666f6e5`, now part of main `650bcc98`). The 2026-12-30 local Windows x64
+(privacy run `52734662893`; merged as `d666f6e5`, now part of main `650bcc98`), and passed again on main `650bcc98` in
+run `52740444092` (157/157 unprivileged + 3/3 privileged; same-SHA privacy run `52740443994` succeeded). The 2026-12-30 local Windows x64
 Debug snapshot on the merged l3-host tree recorded **95/95** (0 skipped/failed) before the Windows and macOS
 client backends merged. The macOS gateway real-kernel gate remains separately gated on macOS (89 unit tests +
 3 real tests on backend run `52708919781`); the Linux real-kernel gate remains separately gated as described
