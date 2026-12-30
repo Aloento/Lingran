@@ -3,13 +3,13 @@
 [English](../en/index.md) | **简体中文** · [README](../../README.zh-CN.md)
 
 > [!NOTE]
-> 本手册描述当前源码树。目前还没有带标签的 v1.0.0 发布、安装器或系统服务，项目也尚未达到生产级验证。QUIC-STREAM/1 是唯一接入 CLI 与 ServerHost 的载体；QUIC-L3/1 核心与回环会话库已在代码树中，但尚未接入这些宿主。精确的交付边界见[状态与限制](status.md)。
+> 本手册描述当前源码树。目前还没有带标签的 v1.0.0 发布、安装器或系统服务，项目也尚未达到生产级验证。QUIC-STREAM/1 是唯一接入 CLI 与 ServerHost 的载体；QUIC-L3/1 核心与回环会话库已在代码树中，但尚未接入这些宿主。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证。精确的交付边界见[状态与限制](status.md)。
 
 ## Tsubasa-Sharp 是什么
 
 Tsubasa-Sharp 是一个轻量代理：它把 TCP 连接（以及可选的 UDP 数据报）从本地代理端口经 QUIC 送到出口服务器。应用连接本机回环上的 SOCKS5 或 HTTP CONNECT 代理；客户端把每条被允许的流经 QUIC v1 + TLS 1.3 发往服务器；服务器检查 bearer 令牌和数值目标允许列表，再连接目标。
 
-默认配置是 **LegacyV0 QUIC-STREAM/1**，承载 TCP 出口。两项功能需要显式启用：LegacyV0 上尽力而为的 UDP DATAGRAM，以及仅承载 TCP 出口的 HTTP/3 cover 配置。Windows TUN 是另一项显式启用的前台功能，仅承载数值 IPv4 TCP。默认客户端路径是回环代理，不是系统级 VPN。
+默认配置是 **LegacyV0 QUIC-STREAM/1**，承载 TCP 出口。两项功能需要显式启用：LegacyV0 上尽力而为的 UDP DATAGRAM，以及仅承载 TCP 出口的 HTTP/3 cover 配置（后者还可选仅客户端的 `u2Look` 外观配置）。Windows TUN 是另一项显式启用的前台功能，仅承载数值 IPv4 TCP。默认客户端路径是回环代理，不是系统级 VPN。
 
 ## 从这里开始
 
@@ -23,6 +23,7 @@ Tsubasa-Sharp 是一个轻量代理：它把 TCP 连接（以及可选的 UDP �
 | 保护密钥、令牌和信任关系 | [安全与信任](security.md) |
 | 排查错误或被拒绝的连接 | [故障排查](troubleshooting.md) |
 | 通过 Windows TUN 捕获 IPv4 TCP | [Windows TUN 显式启用](windows-tun.md) |
+| 构建 Android 客户端基础 | [Android 客户端基础](android-client.md) |
 
 ## 选择一条路径
 

@@ -24,7 +24,7 @@
 | **Linux x64** | CI 在 Ubuntu 24.04 x64 上执行源码构建、发布、暂存固定运行时与原生门控测试。不声明已完成 Linux 运维资格验证。 |
 | **macOS（arm64 / x64）** | 使用匹配的固定自构建 MsQuic 2.6.5 dylib 从源码构建并发布（`osx-arm64` 或 `osx-x64`；部署目标 macOS 13）。CI 在 macOS 15 arm64 与 Intel 上运行原生门控 QUIC-STREAM/1 测试：QuicStreams 73 项、CLI 119 项与选中的 ServerHost 原生组 4 项，每个架构共 196 项，且这些组均无跳过。H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。不提供 macOS 应用包或安装器。 |
 | **Windows ARM64 / Linux ARM64** | 仅交叉构建；原生门禁不执行它们。 |
-| **Android、iOS、OpenWrt** | 未交付移动应用、原生软件包或路由器移植。 |
+| **Android、iOS、OpenWrt** | Android 有构建已验证的客户端基础（源码构建的 APK/AAB 与已记录的签名、对齐、清单及托管运行时检查），但尚未在设备或模拟器上做运行时验证；共享 L3 配置尚未接入，因此 VPN 启动失败关闭。不交付完整的移动 VPN 应用、iOS/OpenWrt 应用、原生软件包或路由器移植。见 [Android 客户端基础](android-client.md)。 |
 
 ## 方式 A：Windows x64 参考包
 

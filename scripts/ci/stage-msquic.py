@@ -4,7 +4,10 @@
 The manifest in native/msquic/manifest.json is the source of truth: every
 archive (or single-file release asset) and every extracted native binary has a
 pinned size and SHA-256. Only explicitly named members are read from the
-archive; no archive paths are extracted to disk.
+archive; no archive paths are extracted to disk. Source-build artifacts (Android)
+have no download URL for a prebuilt binary: build them from the pinned inputs in
+PROVENANCE.md and pass the locally built file with --archive so it is verified
+before staging.
 """
 
 from __future__ import annotations
@@ -85,8 +88,8 @@ def load_manifest(path: Path) -> dict[str, Any]:
         where = f"{path}: artifacts.{rid}"
         if not isinstance(artifact, dict):
             raise StageError(f"{where}: expected an object")
-        if artifact.get("kind") not in ("nuget", "deb", "file"):
-            raise StageError(f"{where}.kind: expected nuget, deb, or file")
+        if artifact.get("kind") not in ("nuget", "deb", "file", "source-build"):
+            raise StageError(f"{where}.kind: expected nuget, deb, file or source-build")
         url = artifact.get("url")
         if not isinstance(url, str):
             raise StageError(f"{where}.url: expected a string")
@@ -139,6 +142,28 @@ def load_manifest(path: Path) -> dict[str, Any]:
             seen.add(name)
             if entry.get("member") not in members:
                 raise StageError(f"{where}.stage[{index}].member: not present in members")
+        if artifact["kind"] == "source-build":
+            if len(stage) != 1 or stage[0]["name"] != stage[0]["member"]:
+                raise StageError(f"{where}.stage: source-build requires one stage entry whose name equals its member")
+            build = artifact.get("build")
+            if not isinstance(build, dict):
+                raise StageError(f"{where}.build: source-build requires a build object")
+            for key in ("recipe", "ndk", "cmake", "abi"):
+                if not isinstance(build.get(key), str) or not build[key]:
+                    raise StageError(f"{where}.build.{key}: expected a non-empty string")
+            api_level = build.get("androidApiLevel")
+            if isinstance(api_level, bool) or not isinstance(api_level, int) or api_level <= 0:
+                raise StageError(f"{where}.build.androidApiLevel: expected a positive integer")
+            for source_key in ("msquicTarball", "opensslTarball"):
+                source = build.get(source_key)
+                if not isinstance(source, dict):
+                    raise StageError(f"{where}.build.{source_key}: expected an object")
+                source_url = source.get("url")
+                parsed_source = urllib.parse.urlparse(source_url) if isinstance(source_url, str) else None
+                if parsed_source is None or parsed_source.scheme != "https" or not parsed_source.netloc:
+                    raise StageError(f"{where}.build.{source_key}.url: expected an https URL")
+                require_size(source.get("size"), f"{where}.build.{source_key}.size")
+                require_sha(source.get("sha256"), f"{where}.build.{source_key}.sha256")
     return manifest
 
 
@@ -312,10 +337,20 @@ def stage(
     timeout: float,
 ) -> int:
     artifact = manifest["artifacts"][rid]
-    archive_path = ensure_archive(artifact, cache_dir, offline, archive_override, timeout)
     members = artifact["members"]
     needed = sorted({entry["member"] for entry in artifact["stage"]})
-    member_bytes = read_members(artifact["kind"], archive_path, needed)
+    if artifact["kind"] == "source-build":
+        if not archive_override:
+            raise StageError(
+                f"{rid}: source-build artifact {artifact['stage'][0]['name']} has no prebuilt download; "
+                f"build it from the pinned sources using {artifact['build']['recipe']} and pass --archive <built file>"
+            )
+        built_path = Path(archive_override).expanduser().resolve()
+        verify_archive(built_path, artifact, "supplied source-build artifact")
+        member_bytes = {needed[0]: built_path.read_bytes()}
+    else:
+        archive_path = ensure_archive(artifact, cache_dir, offline, archive_override, timeout)
+        member_bytes = read_members(artifact["kind"], archive_path, needed)
     verified: dict[str, bytes] = {}
     for member in needed:
         data = member_bytes[member]
@@ -366,10 +401,16 @@ def stage(
         "upstream": artifact.get("upstream", {}),
         "staged": staged_records,
     }
+    if artifact["kind"] == "source-build":
+        metadata["build"] = artifact["build"]
     metadata_path = out_dir / "stage-metadata.json"
     metadata_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     print(f"MsQuic {manifest['version']} {manifest['tlsProvider']} runtime staged for {rid}")
-    print(f"source: {artifact['url']} (sha256={artifact['sha256'].lower()}, bytes={artifact['size']})")
+    if artifact["kind"] == "source-build":
+        print(f"source-build: {artifact['url']} (pinned sources; recipe={artifact['build']['recipe']})")
+        print(f"artifact: sha256={artifact['sha256'].lower()}, bytes={artifact['size']} (verified locally built file)")
+    else:
+        print(f"source: {artifact['url']} (sha256={artifact['sha256'].lower()}, bytes={artifact['size']})")
     for record in staged_records:
         print(f"staged: {out_dir / record['name']} (sha256={record['sha256']}, bytes={record['size']})")
     print(f"metadata: {metadata_path}")
@@ -390,7 +431,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out-dir", type=Path, help="Directory for staged native files and stage-metadata.json")
     parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE)
     parser.add_argument("--offline", action="store_true", help="Use only a verified cached or supplied archive")
-    parser.add_argument("--archive", help="Use a pre-downloaded archive (still verified against pinned SHA-256)")
+    parser.add_argument(
+        "--archive",
+        help="Use a pre-downloaded archive, or for a source-build RID the locally built file (still verified against pinned SHA-256)",
+    )
     parser.add_argument("--timeout", type=float, default=120.0, help="Download timeout in seconds")
     parser.add_argument(
         "--check-manifest",

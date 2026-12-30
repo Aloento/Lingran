@@ -99,17 +99,19 @@ cover 与 QUIC 端点共享证书快照。证书轮换对新握手生效；已�
 
 限制：仅 TCP 出口；拒绝 `udpExit` 与 `enableDatagrams`；拒绝 `--tls12-compatibility`；不支持 WebTransport、0-RTT 或 HTTP/3 数据报。使用 Kestrel 传输默认值，LegacyV0 的薄调优不会覆盖 HTTP/3 传输设置。不声明已完成生产加固或抗检测资格验证。原生 H3 ServerHost 与 Cover 测试组只在 Windows 与 Ubuntu x64 CI 上运行；macOS 原生任务运行[开发与测试](development.md)列出的 QUIC-STREAM/1 测试组。
 
+客户端外观配置 `u2Look`（QuicLook M3）是叠加在 `http3Exit` 上的独立显式启用项，仅作用于客户端：在设置 `quicStream.profile: http3Exit` 的同时设置 `quicStream.lookProfile: u2Look`。默认或省略 `lookProfile` 时使用平台 MsQuic HTTP/3 栈；`u2Look` 为 CLI 与桌面选择 `TsubasaSharp.QuicLook` 中的受管 U2 外观栈。服务端 schema、cover/出口语义与隧道认证不变；服务端不解释 `lookProfile`。`u2Look` 要求 `http3Exit`，固定 U2 的接收窗口/流控值，只接受 CUBIC，并拒绝显式非默认的接收窗口/缓冲调优与 DATAGRAM；不会静默回退到平台栈。不声明 M4 性能或最终抗检测资格验证。
+
 ## Windows TUN
 
 Windows TUN 是 `run` 的显式前台模式，不是默认客户端功能。它只通过同一策略与选中出口承载数值 IPv4 TCP；IPv6、UDP（包括 DNS）、ICMP、分片和受保护目标会被丢弃或拒绝。它需要 Windows、Wintun 0.14.1、提升权限的终端、`tun` 配置，以及显式 `--tun-adapter` / `--tun-state-dir` 参数。普通 `run` 与 `check-config` 拒绝配置了 `tun` 的文档。所有自动化 TUN 测试都使用注入替身；未验证真实 Wintun 或真实路由变更。见 [Windows TUN 显式启用](windows-tun.md)。
 
 ## 桌面预览
 
-`TsubasaSharp.Desktop` 是未打包的 Avalonia 开发者预览，共享 `Desktop.Runtime`。它使用 `legacyV0` 且仅支持 TCP 出口，DATAGRAM 保持关闭。它不提供 HTTP/3 cover、TUN、系统代理控制、Fake-IP、局域网共享或持久化。从源码启动：`dotnet run --project src/TsubasaSharp.Desktop`。
+`TsubasaSharp.Desktop` 是未打包的 Avalonia 开发者预览，共享 `Desktop.Runtime`。它默认使用 `legacyV0`，仅支持 TCP 出口且 DATAGRAM 关闭；也可显式选择 `quicStream.profile: http3Exit`（可选客户端专用的 `lookProfile: u2Look`），仍仅支持 TCP 出口且 DATAGRAM 关闭。它不提供 TUN、系统代理控制、Fake-IP、局域网共享或持久化。从源码启动：`dotnet run --project src/TsubasaSharp.Desktop`。
 
 ## 不包含的内容
 
-QUIC-L3/1 在本版本中不是面向用户的协议。其 M1 协议核心与回环会话库（`TsubasaSharp.L3`、`TsubasaSharp.L3.Quic`）存在于源码树中，但 CLI、ServerHost 与 Windows TUN 均未接入它们；没有操作系统 TUN、路由、网关或转发运行时。Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除。
+QUIC-L3/1 在本版本中不是面向用户的协议。其 M1 协议核心与回环会话库（`TsubasaSharp.L3`、`TsubasaSharp.L3.Quic`）存在于源码树中，但 CLI、ServerHost 与 Windows TUN 均未接入它们。Android 客户端基础在 `Mobile.Core` 中新增会话适配器与基于 fd 的 POSIX TUN 设备，但尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。不交付可实际使用的 L3 OS TUN 路径、路由、网关或转发运行时。Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除。
 
 ## 平台辅助功能（显式启用）
 
