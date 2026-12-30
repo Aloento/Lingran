@@ -21,6 +21,22 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 35
     steps:
+      - name: Probe PF if-bound syntax
+        shell: bash
+        run: |
+          set +e
+          echo '=== man pf.conf if-bound/state-policy ==='
+          man pf.conf 2>/dev/null | col -b | grep -n -i -A6 -B6 -E 'if-bound|state-policy' | head -n 160
+          echo '=== pfctl -h ==='
+          pfctl -h 2>&1 | head -n 30
+          try() { name="$1"; shift; printf '%s\n' "$@" > "/tmp/pfprobe-$name.conf"; echo "--- $name ---"; pfctl -n -f "/tmp/pfprobe-$name.conf" 2>&1; echo "rc=$?"; }
+          try rule_paren 'pass out on en0 inet proto udp from 100.64.10.0/24 to any keep state (if-bound)'
+          try rule_plain 'pass out on en0 inet proto udp from 100.64.10.0/24 to any keep state if-bound'
+          try rule_word 'pass out if-bound on en0 inet proto udp from 100.64.10.0/24 to any keep state'
+          try rule_after 'pass out on en0 inet proto udp from 100.64.10.0/24 to any if-bound keep state'
+          try policy 'set state-policy if-bound'
+          try policy_plus 'set state-policy if-bound' 'pass out on en0 inet proto udp from 100.64.10.0/24 to any keep state'
+          try policy_floating 'set state-policy floating'
       - name: Checkout
         uses: actions/checkout@v4
         with:
