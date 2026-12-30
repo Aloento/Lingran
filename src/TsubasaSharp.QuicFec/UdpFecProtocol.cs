@@ -1,0 +1,66 @@
+using System.Net.Security;
+
+namespace TsubasaSharp.QuicFec;
+
+/// <summary>
+/// Constants of the QUIC-UDP-FEC/1 profile (ALPN <c>ts1-quic-udp-fec/1</c>).
+/// The profile carries best-effort UDP exit datagrams over RFC 9221 DATAGRAM frames
+/// and never replaces QUIC reliability, TLS or congestion control.
+/// </summary>
+public static class UdpFecProtocol
+{
+    /// <summary>ALPN token of the UDP-only best-effort FEC profile.</summary>
+    public const string AlpnText = "ts1-quic-udp-fec/1";
+    /// <summary>ALPN identifier of the UDP-only best-effort FEC profile.</summary>
+    public static SslApplicationProtocol Alpn { get; } = new(AlpnText);
+    /// <summary>Wire and capability version of this profile.</summary>
+    public const byte Version = 1;
+    /// <summary>Size in bytes of a PLAIN header (<c>kind | flowTag24</c>).</summary>
+    public const int PlainHeaderLength = 4;
+    /// <summary>Size in bytes of a DATA or REPAIR header before any symbol bytes.</summary>
+    public const int CodedHeaderLength = 12;
+    /// <summary>Size in bytes of the DATA header including the 2-byte inner length.</summary>
+    public const int DataHeaderLength = 14;
+    /// <summary>Largest encodable 24-bit flow tag.</summary>
+    public const uint MaxFlowTag = 0x00FFFFFF;
+    /// <summary>Connection DATAGRAM receive queue capacity used by this profile.</summary>
+    public const int ReceiveQueueCapacity = 256;
+    /// <summary>Minimum QUIC <c>MaxDatagramSendSize</c> accepted before sending bearer or opening flows.</summary>
+    public const int MinDatagramSendSize = 76;
+    /// <summary>Largest UDP payload carried by one PLAIN datagram.</summary>
+    public const int MaxPlainPayloadBytes = 65507;
+    /// <summary>Default threshold of small datagrams eligible for tail repetition.</summary>
+    public const int DefaultSmallDatagramBytes = 128;
+    /// <summary>Default per-flow tail repetition quota in packets per second.</summary>
+    public const int DefaultSmallMaxPacketsPerSecond = 200;
+    /// <summary>Default minimum estimated loss probability that enables tail repetition.</summary>
+    public const double DefaultTailMinLoss = 0.005;
+    /// <summary>Default maximum number of tail deduplication tombstones retained per receiver.</summary>
+    public const int MaxTailTombstones = 256;
+    /// <summary>Upper bound in milliseconds for the tail deduplication window.</summary>
+    public const int MaxTailDeadlineMs = 300;
+    /// <summary>Minimum in milliseconds of the tail deduplication window.</summary>
+    public const int MinTailDeadlineMs = 50;
+    /// <summary>Upper bound in milliseconds for flow-tag quarantine after a flow closes.</summary>
+    public const int MaxFlowTagQuarantineMs = 1000;
+    /// <summary>Tail block data symbol count (systematic repetition, k=1).</summary>
+    public const byte TailBlockK = 1;
+    /// <summary>Tail block parity row (Cauchy row 0 coefficient is 1).</summary>
+    public const byte TailParityRow = 0;
+    /// <summary>Tail block parity count (r=1).</summary>
+    public const byte TailParityCount = 1;
+
+    /// <summary>Computes the tail deduplication window <c>clamp(srttMs + 25, 50, 300)</c>.</summary>
+    public static int GetTailDeadlineMs(int srttMs)
+    {
+        long value = (long)Math.Clamp(srttMs, 0, 65535) + 25;
+        return (int)Math.Clamp(value, MinTailDeadlineMs, MaxTailDeadlineMs);
+    }
+
+    /// <summary>Computes the flow-tag quarantine <c>clamp(2 * T_small, 100, 1000)</c> milliseconds.</summary>
+    public static int GetFlowTagQuarantineMs(int srttMs)
+    {
+        long value = 2L * GetTailDeadlineMs(srttMs);
+        return (int)Math.Clamp(value, 100, MaxFlowTagQuarantineMs);
+    }
+}
