@@ -923,7 +923,7 @@ public sealed class WindowsL3ClientTunPlatformTests
     [Fact]
     public async Task FactorySelectsWindowsImplementationOnWindowsAndExposesSupportPredicate()
     {
-        Assert.True(L3ClientTunPlatforms.IsSupported);
+        Assert.Equal(OperatingSystem.IsLinux() || OperatingSystem.IsWindows(), L3ClientTunPlatforms.IsSupported);
         if (!OperatingSystem.IsWindows()) return;
         string dir = NewStateDirectory();
         try
