@@ -125,28 +125,40 @@ macOS OS interfaces (`MacOsUtunDevice`, `/sbin/ifconfig`, `/sbin/route`, `/sbin/
   exact command sequences. These run on Windows and in the CI unit step.
 - The guarded `macos-gateway` CI job runs on GitHub-hosted macOS (`macos-latest`) with passwordless sudo, a backup and
   EXIT-trap restore of `/etc/pf.conf`, unique test pool `100.64.10.0/24`, anchors `tsl3gate`/`tsl3gate_nat`, and never
-  modifies the default route. See run results on the branch/PR for what actually passed.
+  modifies the default route. **Proven by the real kernel gate on 2026-12-30 (run 52697637427, macOS 26 arm64,
+  tests 2/2 passed; unit tests 83/83):** anchor hook insertion/load/readback, IPv4 forwarding set/readback, owned pool
+  route, kernel ICMPv4 echo request/reply through NAT44 state, raw TCP SYN -> translated SYN-ACK, host-service
+  isolation and mandatory destination drops under an allow-all policy, per-lease PF state removal with residual
+  readback, and rollback restoring `/etc/pf.conf` bytes, forwarding sysctls, initial PF status, default route and
+  removing the TUN/owned route. `Real_macos_gateway_translates_kernel_icmp_errors_for_nat44` proved kernel-generated
+  ICMPv4 Destination Unreachable / Port Unreachable (type 3, code 3 from 1.1.1.1 for a closed UDP port) matched the
+  PF NAT44 state and was translated back to the lease, including the outer destination and quoted inner IPv4/UDP
+  tuple (outer 1.1.1.1 -> 100.64.10.2, inner source egress address:port -> 100.64.10.2:40403, inner destination
+  1.1.1.1:33434).
 - **Remaining unproven/hard gaps to track honestly:** IPv6/NAT66 real-kernel traffic is opt-in
   (`TSUBASHARP_L3_MACOS_GATEWAY_IPV6_TEST=1`) because GitHub's macOS runners have no global IPv6 egress/default route;
-  the IPv6 test must be run on a dual-stack macOS host. Deterministic IPv4 Fragmentation Needed / IPv6 Packet Too Big
-  translation needs a controlled-path-MTU network (not available on hosted runners), and TCP MSS clamping is not
-  implemented in the PF plan (PF scrub max-mss is not wired; Linux nft covers its baseline). Recovery after a crash in
-  the tiny window between `pfctl -E` returning and its token being journaled fails closed with manual-cleanup guidance.
-  LaunchDaemon packaging/CLI strict-config wiring belongs to host wiring and is not in this project yet.
+  the IPv6 test must be run on a dual-stack macOS host (it throws an explicit not-proven message when enabled on the
+  current runner). Deterministic IPv4 Fragmentation Needed (type 3 code 4) / IPv6 Packet Too Big (type 2) / Time
+  Exceeded translation is expected from the same PF stateful NAT path but has not been exercised on a controlled
+  network: hosted runners provide no controlled path MTU, and TTL=2 / TTL=1 UDP probes drew no Time-Exceeded reply
+  on this runner. TCP MSS clamping is not implemented in the PF plan (PF scrub max-mss is not wired; Linux nft covers
+  its baseline). Recovery after a crash in the tiny window between `pfctl -E` returning and its token being journaled
+  fails closed with manual-cleanup guidance. LaunchDaemon packaging/CLI strict-config wiring belongs to host wiring and
+  is not in this project yet.
 
 ## Explicitly not in this slice / still open
 
 - No CLI or strict JSON config wiring yet; options are constructed in code. `L3GatewayHost` is the embedding seam.
 - No production client host (`L3TunHost`) yet; QUIC-L3/1 client session exists in `TsubasaSharp.L3.Quic` and can use
   the platform TUN adapter, but client route/protection/journal/lifecycle wiring is the next slice.
-- Windows (Wintun + kernel forwarding + WFP + WinNAT/RRAS) and macOS (utun + PF NAT/state cleanup) gateway backends
-  are not implemented; Linux is the first proof, not v1 completion.
+- The Windows (Wintun + kernel forwarding + WFP + WinNAT/RRAS) gateway backend is a separate slice and is not
+  implemented in this branch; the macOS (utun + PF NAT/state cleanup) backend is implemented above. Linux and macOS
+  real gates are not by themselves v1 completion.
 - No OS-level kill switch (D1 open).
 - The real-root Linux netns gate is verified on A1 (Ubuntu aarch64 kernel 7.0.0-1013-oracle, 4 cores, root
   passwordless sudo, iproute2 6.19.0, nftables 1.1.6): `Real_linux_netns_gateway_handles_l3_icmp_nat_policy_mss_conntrack_and_recovery`
   passed (1 passed, 0 failed, ~7 s) on 2026-12-30 against the branch slice. The gate script has not yet been run on
-  the Windows workstation itself (no WSL/root there); Linux M2-L only is not v1 server completion because M2-W and
-  M2-M remain open.
+  the Windows workstation itself (no WSL/root there); Linux M2-L only is not v1 server completion.
 
 ## Tests
 

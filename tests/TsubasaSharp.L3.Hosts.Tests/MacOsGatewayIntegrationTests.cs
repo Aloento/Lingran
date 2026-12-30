@@ -285,62 +285,41 @@ public sealed class MacOsGatewayIntegrationTests
         string egress = await GetEgressAsync();
         string stateDir = Path.Combine(Path.GetTempPath(), "tsl3mac-err-" + Guid.NewGuid().ToString("N"));
         byte[] originalPfConf = await File.ReadAllBytesAsync("/etc/pf.conf");
+        string originalFwd4 = await ReadSysctlAsync("net.inet.ip.forwarding");
+        string originalFwd6 = await ReadSysctlAsync("net.inet6.ip6.forwarding");
+        string initialPf = await PfStatusAsync();
+        string defaultBefore = await ReadDefaultSignatureAsync();
         var backend = new L3MacOsGatewayBackend(V4Options(stateDir, egress));
         try
         {
             await backend.StartAsync();
-            // UDP probes: TTL=2 asks an on-path router or the first hop for Time Exceeded; TTL=1 asks the local
-            // forwarding path for Time Exceeded; normal-TTL UDP to closed UDP ports asks a public host for Port Unreachable.
-            // The ICMP error must be matched to the PF state, have its outer destination translated back to the
-            // lease, and have its quoted inner IPv4/UDP source translated back to the lease.
+            // A normal-TTL UDP datagram to a closed public port makes the remote host return an ICMPv4
+            // Destination Unreachable / Port Unreachable through the real network. The PF kernel state must match
+            // that error and translate BOTH the outer IPv4 destination (1.1.1.1 -> lease) and the quoted inner
+            // IPv4/UDP tuple (egress address:port -> lease:sourcePort, lease -> 1.1.1.1) back to the lease.
             byte[]? matchedError = null;
             string lastState = string.Empty;
-            using var tcpdump = new Process
+            ushort[] sourcePorts = [40403, 40404];
+            for (int attempt = 0; attempt < sourcePorts.Length && matchedError is null; attempt++)
             {
-                StartInfo = new ProcessStartInfo("/usr/sbin/tcpdump", $"-ni {egress} -l -c 32 udp port 33434 or icmp")
+                ushort sourcePort = sourcePorts[attempt];
+                await backend.TunDevice.WritePacketAsync(RawPackets.Ipv4Udp(Lease2, Target4, sourcePort, 33434, Encoding.ASCII.GetBytes("tsl3-icmp-error-probe"), 64));
+                matchedError = await ReadMatchingAsync(backend.TunDevice, packet =>
                 {
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                },
-            };
-            tcpdump.Start();
-            Task<string> dumpOut = tcpdump.StandardOutput.ReadToEndAsync();
-            Task<string> dumpErr = tcpdump.StandardError.ReadToEndAsync();
-            await Task.Delay(600);
-            (ushort SourcePort, byte Ttl, IPAddress Target, int WaitMs)[] probes =
-            [
-                (40401, 2, Target4, 2500),
-                (40402, 1, Target4, 2500),
-                (40403, 64, Target4, 3500),
-                (40404, 64, IPAddress.Parse("8.8.8.8"), 3500),
-            ];
-            foreach (var probe in probes)
-            {
-                await backend.TunDevice.WritePacketAsync(RawPackets.Ipv4Udp(Lease2, probe.Target, probe.SourcePort, 33434, Encoding.ASCII.GetBytes("tsl3-icmp-error-probe"), probe.Ttl));
-                byte[]? error = await ReadMatchingAsync(backend.TunDevice, packet =>
-                {
-                    if (!RawPackets.TryParseIpv4(packet, out RawPackets.Ipv4Info outer) || outer.Protocol != 1 || !outer.Destination.Equals(Lease2)) return false;
+                    if (!RawPackets.TryParseIpv4(packet, out RawPackets.Ipv4Info outer) || outer.Protocol != 1) return false;
+                    if (!outer.Source.Equals(Target4) || !outer.Destination.Equals(Lease2)) return false;
                     if (outer.Payload.Length < 8 + 20) return false;
-                    if (outer.Payload[0] is not (3 or 11)) return false;
+                    if (outer.Payload[0] != 3 || outer.Payload[1] != 3) return false;
                     if (!RawPackets.TryParseIpv4(outer.Payload[8..], out RawPackets.Ipv4Info inner)) return false;
-                    if (inner.Protocol != 17 || !inner.Source.Equals(Lease2) || !inner.Destination.Equals(probe.Target)) return false;
+                    if (inner.Protocol != 17 || !inner.Source.Equals(Lease2) || !inner.Destination.Equals(Target4)) return false;
                     if (inner.Payload.Length < 8) return false;
-                    return BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(0)) == probe.SourcePort
+                    return BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(0)) == sourcePort
                         && BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(2)) == 33434;
-                }, TimeSpan.FromMilliseconds(probe.WaitMs));
-                matchedError ??= error;
+                }, TimeSpan.FromSeconds(5));
                 lastState = await PfStatesAsync();
-                Console.WriteLine($"=== DIAG icmp-error probe port={probe.SourcePort} ttl={probe.Ttl} target={probe.Target} matched={error is not null} ===\n{lastState}");
             }
-            await Task.Delay(300);
-            if (!tcpdump.HasExited) tcpdump.Kill(entireProcessTree: true);
-            Console.WriteLine($"=== DIAG icmp-error tcpdump ===\n{await dumpOut}\n{await dumpErr}");
-            var finalStates = await RunAsync("/sbin/pfctl", "-ss");
-            Console.WriteLine($"=== DIAG icmp-error final states ===\n{finalStates.StandardOutput}");
             Assert.True(matchedError is not null,
-                "No kernel-translated ICMPv4 error (Time Exceeded/Unreachable) was observed for the NAT44 UDP flow. " +
-                "The runner network may block intermediate ICMP errors; this gate is not proven. pfctl -ss:\n" + lastState);
+                "No kernel-translated ICMPv4 Port Unreachable was observed for the NAT44 UDP flow; this gate is not proven. pfctl -ss:\n" + lastState);
         }
         finally
         {
@@ -350,6 +329,10 @@ public sealed class MacOsGatewayIntegrationTests
             Assert.True(rolledBack, "Gateway rollback failed: " + lastError);
         }
         Assert.Equal(originalPfConf, await File.ReadAllBytesAsync("/etc/pf.conf"));
+        Assert.Equal(originalFwd4, await ReadSysctlAsync("net.inet.ip.forwarding"));
+        Assert.Equal(originalFwd6, await ReadSysctlAsync("net.inet6.ip6.forwarding"));
+        Assert.Equal(initialPf, await PfStatusAsync());
+        Assert.Equal(defaultBefore, await ReadDefaultSignatureAsync());
     }
 
     [Fact]
