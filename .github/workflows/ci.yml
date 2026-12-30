@@ -692,9 +692,18 @@ jobs:
           lipo -archs "$exe" | grep -Fx "arm64"
           if otool -L "$exe" | grep -q "libmsquic"; then echo "unexpected dynamic MsQuic dependency in appex" >&2; exit 1; fi
           nm -gU "$exe" > tmp/appex-exported-symbols.txt
-          grep -q " _MsQuicOpenVersion$" tmp/appex-exported-symbols.txt
-          grep -q " _MsQuicClose$" tmp/appex-exported-symbols.txt
-          grep -q " _SSL_CTX_new$" tmp/appex-exported-symbols.txt
+          echo "appex exported symbol lines: $(wc -l < tmp/appex-exported-symbols.txt)"
+          for sym in _MsQuicOpenVersion _MsQuicClose _SSL_CTX_new; do
+            if ! grep -q " ${sym}$" tmp/appex-exported-symbols.txt; then
+              echo "missing expected symbol ${sym} in nm -gU output; related lines:" >&2
+              grep -E "MsQuic|SSL_CTX_new|SSL_CTX_free" tmp/appex-exported-symbols.txt | head -40 >&2 || true
+              echo "all nm symbols matching:" >&2
+              nm "$exe" 2>&1 | grep -E "MsQuic|SSL_CTX_new|SSL_CTX_free" | head -40 >&2 || true
+              echo "dyld_info export trie matching:" >&2
+              xcrun dyld_info -exports "$exe" 2>&1 | grep -E "MsQuic|SSL_CTX_new|SSL_CTX_free" | head -40 >&2 || true
+              exit 1
+            fi
+          done
           echo "Simulator bundle built; packet-tunnel extension embedded with packet-tunnel provider point and principal class; static MsQuic/OpenSSL symbols linked into the appex executable (no dynamic libmsquic dependency). Not installed, launched, provisioned, or device-tested."
 
   packaging-windows-x64:
