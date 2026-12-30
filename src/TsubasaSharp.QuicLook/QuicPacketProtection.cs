@@ -71,14 +71,14 @@ public static class QuicPacketProtection
         for (int i = 0; i < packetNumberLength; i++) packet[pnOffset + packetNumberLength - 1 - i] = (byte)(packetNumber >> (8 * i));
         if (pnOffset + 4 + 16 > packet.Length)
             throw new ArgumentException("QUIC packet is too short for header protection sample; add PADDING to plaintext.", nameof(plaintext));
-        byte[] aad = packet.AsSpan(0, pnOffset + packetNumberLength).ToArray();
-        byte[] nonce = BuildNonce(keys.Iv, packetNumber);
-        byte[] ciphertext = new byte[plaintext.Length];
-        byte[] tag = new byte[16];
-        EncryptAead(suite, keys.Key, nonce, plaintext, aad, ciphertext, tag);
-        ciphertext.CopyTo(packet, pnOffset + packetNumberLength);
-        tag.CopyTo(packet, pnOffset + packetNumberLength + ciphertext.Length);
-        byte[] mask = HeaderProtectionMask(suite, keys.HeaderProtectionKey, packet.AsSpan(pnOffset + 4, 16));
+        Span<byte> nonce = stackalloc byte[12];
+        BuildNonce(keys.Iv, packetNumber, nonce);
+        ReadOnlySpan<byte> aad = packet.AsSpan(0, pnOffset + packetNumberLength);
+        Span<byte> ciphertext = packet.AsSpan(pnOffset + packetNumberLength, plaintext.Length);
+        Span<byte> tag = packet.AsSpan(pnOffset + packetNumberLength + plaintext.Length, 16);
+        EncryptAead(suite, keys, nonce, plaintext, aad, ciphertext, tag);
+        Span<byte> mask = stackalloc byte[16];
+        HeaderProtectionMask(suite, keys, packet.AsSpan(pnOffset + 4, 16), mask);
         packet[0] ^= (byte)(mask[0] & 0x0f);
         for (int i = 0; i < packetNumberLength; i++) packet[pnOffset + i] ^= mask[1 + i];
         return packet;
@@ -108,14 +108,14 @@ public static class QuicPacketProtection
         for (int i = 0; i < packetNumberLength; i++) packet[pnOffset + packetNumberLength - 1 - i] = (byte)(packetNumber >> (8 * i));
         if (pnOffset + 4 + 16 > packet.Length)
             throw new ArgumentException("QUIC packet is too short for header protection sample; add PADDING to plaintext.", nameof(plaintext));
-        byte[] aad = packet.AsSpan(0, pnOffset + packetNumberLength).ToArray();
-        byte[] nonce = BuildNonce(keys.Iv, packetNumber);
-        byte[] ciphertext = new byte[plaintext.Length];
-        byte[] tag = new byte[16];
-        EncryptAead(suite, keys.Key, nonce, plaintext, aad, ciphertext, tag);
-        ciphertext.CopyTo(packet, pnOffset + packetNumberLength);
-        tag.CopyTo(packet, pnOffset + packetNumberLength + ciphertext.Length);
-        byte[] mask = HeaderProtectionMask(suite, keys.HeaderProtectionKey, packet.AsSpan(pnOffset + 4, 16));
+        Span<byte> nonce = stackalloc byte[12];
+        BuildNonce(keys.Iv, packetNumber, nonce);
+        ReadOnlySpan<byte> aad = packet.AsSpan(0, pnOffset + packetNumberLength);
+        Span<byte> ciphertext = packet.AsSpan(pnOffset + packetNumberLength, plaintext.Length);
+        Span<byte> tag = packet.AsSpan(pnOffset + packetNumberLength + plaintext.Length, 16);
+        EncryptAead(suite, keys, nonce, plaintext, aad, ciphertext, tag);
+        Span<byte> mask = stackalloc byte[16];
+        HeaderProtectionMask(suite, keys, packet.AsSpan(pnOffset + 4, 16), mask);
         packet[0] ^= (byte)(mask[0] & 0x1f);
         for (int i = 0; i < packetNumberLength; i++) packet[pnOffset + i] ^= mask[1 + i];
         return packet;
@@ -164,13 +164,14 @@ public static class QuicPacketProtection
         int packetLength = checked(pnOffset + (int)lengthValue);
         if (datagram.Length < packetLength) throw new QuicProtocolException("Truncated QUIC long header packet.");
         if (pnOffset + 4 + 16 > packetLength) throw new QuicProtocolException("QUIC long header packet is too short for header protection sample.");
-        byte[] packet = datagram.Slice(0, packetLength).ToArray();
-        byte[] mask = HeaderProtectionMask(suite, keys.HeaderProtectionKey, packet.AsSpan(pnOffset + 4, 16));
+        ReadOnlySpan<byte> packet = datagram.Slice(0, packetLength);
+        Span<byte> mask = stackalloc byte[16];
+        HeaderProtectionMask(suite, keys, packet.Slice(pnOffset + 4, 16), mask);
         byte firstUnmasked = (byte)(packet[0] ^ (mask[0] & 0x0f));
         if ((firstUnmasked & 0x0c) != 0) throw new QuicProtocolException("Server QUIC long header reserved bits are non-zero.");
         int pnLength = (firstUnmasked & 0x03) + 1;
         if (pnOffset + pnLength + 16 > packetLength) throw new QuicProtocolException("Truncated QUIC packet number or tag.");
-        byte[] header = packet.AsSpan(0, pnOffset + pnLength).ToArray();
+        byte[] header = packet.Slice(0, pnOffset + pnLength).ToArray();
         header[0] = firstUnmasked;
         ulong truncatedPacketNumber = 0;
         for (int i = 0; i < pnLength; i++)
@@ -180,9 +181,11 @@ public static class QuicPacketProtection
             truncatedPacketNumber = (truncatedPacketNumber << 8) | pnByte;
         }
         ulong packetNumber = DecodePacketNumber(largestReceivedPacketNumber, truncatedPacketNumber, pnLength);
-        byte[] ciphertext = packet.AsSpan(pnOffset + pnLength, packetLength - (pnOffset + pnLength) - 16).ToArray();
-        byte[] tag = packet.AsSpan(packetLength - 16, 16).ToArray();
-        byte[] plaintext = DecryptAead(suite, keys.Key, BuildNonce(keys.Iv, packetNumber), ciphertext, tag, header);
+        ReadOnlySpan<byte> ciphertext = packet.Slice(pnOffset + pnLength, packetLength - (pnOffset + pnLength) - 16);
+        ReadOnlySpan<byte> tag = packet.Slice(packetLength - 16, 16);
+        Span<byte> nonce = stackalloc byte[12];
+        BuildNonce(keys.Iv, packetNumber, nonce);
+        byte[] plaintext = DecryptAead(suite, keys, nonce, ciphertext, tag, header);
         return new QuicDecryptedLongHeaderPacket(packetType, version, dcid, scid, token, packetNumber, plaintext, packetLength);
     }
 
@@ -202,7 +205,8 @@ public static class QuicPacketProtection
         if ((first & 0x40) == 0) throw new QuicProtocolException("QUIC short header fixed bit is zero.");
         int pnOffset = 1 + destinationConnectionIdLength;
         if (pnOffset + 4 + 16 > packet.Length) throw new QuicProtocolException("QUIC short header packet is too short for header protection sample.");
-        byte[] mask = HeaderProtectionMask(suite, keys.HeaderProtectionKey, packet.Slice(pnOffset + 4, 16));
+        Span<byte> mask = stackalloc byte[16];
+        HeaderProtectionMask(suite, keys, packet.Slice(pnOffset + 4, 16), mask);
         byte firstUnmasked = (byte)(packet[0] ^ (mask[0] & 0x1f));
         if ((firstUnmasked & 0x18) != 0) throw new QuicProtocolException("Server QUIC short header reserved bits are non-zero.");
         int pnLength = (firstUnmasked & 0x03) + 1;
@@ -218,9 +222,11 @@ public static class QuicPacketProtection
         }
         if ((firstUnmasked & 0x04) != 0) throw new QuicProtocolException("Server 1-RTT key phase update is not supported.");
         ulong packetNumber = DecodePacketNumber(largestReceivedPacketNumber, truncatedPacketNumber, pnLength);
-        byte[] ciphertext = packet.Slice(pnOffset + pnLength, packet.Length - (pnOffset + pnLength) - 16).ToArray();
-        byte[] tag = packet.Slice(packet.Length - 16, 16).ToArray();
-        byte[] plaintext = DecryptAead(suite, keys.Key, BuildNonce(keys.Iv, packetNumber), ciphertext, tag, header);
+        ReadOnlySpan<byte> ciphertext = packet.Slice(pnOffset + pnLength, packet.Length - (pnOffset + pnLength) - 16);
+        ReadOnlySpan<byte> tag = packet.Slice(packet.Length - 16, 16);
+        Span<byte> nonce = stackalloc byte[12];
+        BuildNonce(keys.Iv, packetNumber, nonce);
+        byte[] plaintext = DecryptAead(suite, keys, nonce, ciphertext, tag, header);
         return new QuicDecryptedShortHeaderPacket(packetNumber, plaintext);
     }
 
@@ -247,46 +253,44 @@ public static class QuicPacketProtection
         catch (InvalidDataException ex) { throw new QuicProtocolException("Malformed QUIC " + field + ": " + ex.Message, ex); }
     }
 
-    private static byte[] BuildNonce(byte[] iv, ulong packetNumber)
+    private static void BuildNonce(byte[] iv, ulong packetNumber, Span<byte> nonce)
     {
-        if (iv.Length != 12) throw new ArgumentException("QUIC packet IV must be 12 bytes.", nameof(iv));
-        byte[] nonce = iv.ToArray();
+        if (iv.Length != 12 || nonce.Length < 12) throw new ArgumentException("QUIC packet nonce requires a 12-byte IV.", nameof(iv));
+        iv.AsSpan(0, 12).CopyTo(nonce);
         Span<byte> pnBytes = stackalloc byte[8];
         BinaryPrimitives.WriteUInt64BigEndian(pnBytes, packetNumber);
         for (int i = 0; i < 8; i++) nonce[4 + i] ^= pnBytes[i];
-        return nonce;
     }
 
-    private static void EncryptAead(Tls13CipherSuiteInfo suite, byte[] key, byte[] nonce, ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> aad, Span<byte> ciphertext, Span<byte> tag)
+    private static void EncryptAead(Tls13CipherSuiteInfo suite, QuicPacketProtectionKeys keys, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> aad, Span<byte> ciphertext, Span<byte> tag)
     {
-        if (key.Length != suite.AeadKeyLength) throw new ArgumentException("QUIC AEAD key length does not match cipher suite.", nameof(key));
-        if (suite.IsChaCha20Poly1305)
+        if (keys.Key.Length != suite.AeadKeyLength) throw new ArgumentException("QUIC AEAD key length does not match cipher suite.", nameof(keys));
+        if (!suite.IsChaCha20Poly1305)
         {
-            var chacha = new Org.BouncyCastle.Crypto.Modes.ChaCha20Poly1305();
-            chacha.Init(true, new Org.BouncyCastle.Crypto.Parameters.AeadParameters(new Org.BouncyCastle.Crypto.Parameters.KeyParameter(key), 128, nonce, aad.ToArray()));
-            byte[] input = plaintext.ToArray();
-            byte[] output = new byte[chacha.GetOutputSize(input.Length)];
-            int length = chacha.ProcessBytes(input, 0, input.Length, output, 0);
-            length += chacha.DoFinal(output, length);
-            if (length != plaintext.Length + 16) throw new CryptographicException("ChaCha20-Poly1305 produced an unexpected output length.");
-            output.AsSpan(0, plaintext.Length).CopyTo(ciphertext);
-            output.AsSpan(plaintext.Length, 16).CopyTo(tag);
+            keys.EncryptGcm(nonce, plaintext, aad, ciphertext, tag);
             return;
         }
-        using var gcm = new AesGcm(key, 16);
-        gcm.Encrypt(nonce, plaintext, ciphertext, tag, aad);
+        var chacha = new Org.BouncyCastle.Crypto.Modes.ChaCha20Poly1305();
+        chacha.Init(true, new Org.BouncyCastle.Crypto.Parameters.AeadParameters(new Org.BouncyCastle.Crypto.Parameters.KeyParameter(keys.Key), 128, nonce.ToArray(), aad.ToArray()));
+        byte[] input = plaintext.ToArray();
+        byte[] output = new byte[chacha.GetOutputSize(input.Length)];
+        int length = chacha.ProcessBytes(input, 0, input.Length, output, 0);
+        length += chacha.DoFinal(output, length);
+        if (length != plaintext.Length + 16) throw new CryptographicException("ChaCha20-Poly1305 produced an unexpected output length.");
+        output.AsSpan(0, plaintext.Length).CopyTo(ciphertext);
+        output.AsSpan(plaintext.Length, 16).CopyTo(tag);
     }
 
-    private static byte[] DecryptAead(Tls13CipherSuiteInfo suite, byte[] key, byte[] nonce, ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> tag, ReadOnlySpan<byte> aad)
+    private static byte[] DecryptAead(Tls13CipherSuiteInfo suite, QuicPacketProtectionKeys keys, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> tag, ReadOnlySpan<byte> aad)
     {
-        if (key.Length != suite.AeadKeyLength) throw new ArgumentException("QUIC AEAD key length does not match cipher suite.", nameof(key));
+        if (keys.Key.Length != suite.AeadKeyLength) throw new ArgumentException("QUIC AEAD key length does not match cipher suite.", nameof(keys));
         byte[] plaintext = new byte[ciphertext.Length];
         try
         {
             if (suite.IsChaCha20Poly1305)
             {
                 var chacha = new Org.BouncyCastle.Crypto.Modes.ChaCha20Poly1305();
-                chacha.Init(false, new Org.BouncyCastle.Crypto.Parameters.AeadParameters(new Org.BouncyCastle.Crypto.Parameters.KeyParameter(key), 128, nonce, aad.ToArray()));
+                chacha.Init(false, new Org.BouncyCastle.Crypto.Parameters.AeadParameters(new Org.BouncyCastle.Crypto.Parameters.KeyParameter(keys.Key), 128, nonce.ToArray(), aad.ToArray()));
                 byte[] input = new byte[ciphertext.Length + tag.Length];
                 ciphertext.CopyTo(input.AsSpan(0));
                 tag.CopyTo(input.AsSpan(ciphertext.Length));
@@ -297,8 +301,7 @@ public static class QuicPacketProtection
                 output.AsSpan(0, length).CopyTo(plaintext);
                 return plaintext;
             }
-            using var gcm = new AesGcm(key, 16);
-            gcm.Decrypt(nonce, ciphertext, tag, plaintext, aad);
+            keys.DecryptGcm(nonce, ciphertext, tag, aad, plaintext);
         }
         catch (CryptographicException ex)
         {
@@ -311,21 +314,13 @@ public static class QuicPacketProtection
         return plaintext;
     }
 
-    private static byte[] HeaderProtectionMask(Tls13CipherSuiteInfo suite, byte[] headerProtectionKey, ReadOnlySpan<byte> sample)
+    private static void HeaderProtectionMask(Tls13CipherSuiteInfo suite, QuicPacketProtectionKeys keys, ReadOnlySpan<byte> sample, Span<byte> mask)
     {
-        if (suite.IsChaCha20Poly1305) return ChaCha20HeaderProtectionMask(headerProtectionKey, sample);
-        byte[] input = sample.ToArray();
-        byte[] output = new byte[16];
-        using Aes aes = Aes.Create();
-        aes.Key = headerProtectionKey;
-        aes.Mode = CipherMode.ECB;
-        aes.Padding = PaddingMode.None;
-        using ICryptoTransform transform = aes.CreateEncryptor();
-        transform.TransformBlock(input, 0, 16, output, 0);
-        return output;
+        if (suite.IsChaCha20Poly1305) { ChaCha20HeaderProtectionMask(keys.HeaderProtectionKey, sample, mask); return; }
+        keys.AesEcb(sample, mask.Slice(0, 16));
     }
 
-    private static byte[] ChaCha20HeaderProtectionMask(byte[] key, ReadOnlySpan<byte> sample)
+    private static void ChaCha20HeaderProtectionMask(byte[] key, ReadOnlySpan<byte> sample, Span<byte> mask)
     {
         if (key.Length != 32) throw new ArgumentException("ChaCha20 header protection key must be 32 bytes.", nameof(key));
         Span<uint> state = stackalloc uint[16];
@@ -342,9 +337,7 @@ public static class QuicPacketProtection
             QuarterRound(working, 0, 4, 8, 12); QuarterRound(working, 1, 5, 9, 13); QuarterRound(working, 2, 6, 10, 14); QuarterRound(working, 3, 7, 11, 15);
             QuarterRound(working, 0, 5, 10, 15); QuarterRound(working, 1, 6, 11, 12); QuarterRound(working, 2, 7, 8, 13); QuarterRound(working, 3, 4, 9, 14);
         }
-        byte[] mask = new byte[16];
-        for (int i = 0; i < 4; i++) BinaryPrimitives.WriteUInt32LittleEndian(mask.AsSpan(i * 4, 4), unchecked(working[i] + state[i]));
-        return mask;
+        for (int i = 0; i < 4; i++) BinaryPrimitives.WriteUInt32LittleEndian(mask.Slice(i * 4, 4), unchecked(working[i] + state[i]));
     }
 
     private static void QuarterRound(Span<uint> state, int a, int b, int c, int d)

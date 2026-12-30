@@ -487,14 +487,17 @@ jobs:
             exit 1
           fi
 
-      - name: Build mobile solution (Release)
+      - name: Build Android project (Release)
         env:
           ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
           ANDROID_HOME: ${{ runner.temp }}/android-sdk
           JAVA_HOME: ${{ runner.temp }}/android-jdk
         shell: bash
         run: |
-          dotnet build TsubasaSharp.Mobile.slnx -c Release --nologo \
+          # TsubasaSharp.Mobile.slnx also contains the iOS app and extension, which need the iOS
+          # workload and Xcode. The Android leg builds its own app project; the ios-build job
+          # builds the iOS projects and runs the iOS managed tests on macOS.
+          dotnet build src/TsubasaSharp.Mobile.Android/TsubasaSharp.Mobile.Android.csproj -c Release --nologo \
             -p:AndroidSdkDirectory="$ANDROID_SDK_ROOT" \
             -p:JavaSdkDirectory="$JAVA_HOME"
 
@@ -549,6 +552,81 @@ jobs:
               print(f"{entry}: {len(data)} bytes sha256={digest} (matches {rid} manifest pin)")
           print(f"APK entries: {len(names)}; managed runtime and pinned MsQuic libraries present; no unpinned libssl/libcrypto entries.")
           PY
+
+  ios-build:
+    name: iOS simulator build and managed tests (no device runtime or Apple signing)
+    needs: checks
+    # .NET 11 iOS workload 27.3 requires Xcode 27.3; macos-latest currently ships Xcode 26.6.
+    # GitHub's xcode-27 image provides Xcode 27.3 (observed on runs 52698304050 and the image README).
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET (global.json)
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ runner.arch }}-ios-${{ hashFiles('Directory.Packages.props', '**/*.csproj', 'global.json') }}
+          restore-keys: nuget-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Show Xcode and SDK versions
+        shell: bash
+        run: |
+          dotnet --info
+
+      - name: Select Xcode 27.3 (required by .NET 11 iOS workload 27.3)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The xcode-27 image includes Xcode 27.3, but its default xcode-select was Xcode 27.1
+          # when this job first ran. The .NET 11 iOS workload 27.3.11109 requires Xcode 27.3.
+          test -d /Applications/Xcode_27.3.app
+          sudo xcode-select -s /Applications/Xcode_27.3.app
+          xcode-select -p
+          xcodebuild -version
+
+      - name: Install iOS workload
+        run: dotnet workload install ios --verbosity normal
+
+      - name: Run iOS managed tests (plan and lifecycle, no NetworkExtension runtime)
+        env:
+          TSUBASHARP_MSQUIC_INTEGRATION: ""
+        run: dotnet test tests/TsubasaSharp.Mobile.iOS.Tests/TsubasaSharp.Mobile.iOS.Tests.csproj -c Release --nologo --logger "console;verbosity=normal"
+
+      - name: Build iOS app and packet-tunnel extension for simulator (unsigned)
+        run: |
+          # Simulator output is ad-hoc/unsigned and must not look for an Apple signing identity;
+          # device/archive builds with Network Extensions still require provisioning and certificates.
+          dotnet build src/TsubasaSharp.Mobile.iOS/TsubasaSharp.Mobile.iOS.csproj -c Release --nologo \
+            -p:RuntimeIdentifier=iossimulator-arm64 \
+            -p:EnableCodeSigning=false
+
+      - name: Verify simulator app bundle and embedded app extension
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="src/TsubasaSharp.Mobile.iOS/bin/Release/net11.0-ios/iossimulator-arm64"
+          app="$(find "$out" -maxdepth 1 -type d -name '*.app' | head -n 1)"
+          test -n "$app"
+          echo "app bundle: $app"
+          appex="$app/PlugIns/TsubasaSharp.Mobile.iOS.Tunnel.appex"
+          test -d "$appex"
+          test -f "$app/Info.plist"
+          test -f "$appex/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app/Info.plist" | grep -Fx "to.aloen.tsubasasharp"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$appex/Info.plist" | grep -Fx "to.aloen.tsubasasharp.tunnel"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$appex/Info.plist" | grep -Fx "com.apple.networkextension.packet-tunnel"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPrincipalClass" "$appex/Info.plist" | grep -Fx "TsubasaTunnelProvider"
+          echo "Simulator bundle built; packet-tunnel extension embedded with packet-tunnel provider point and principal class. Not installed, launched, provisioned, or device-tested."
 
   packaging-windows-x64:
     name: Windows x64 reference package

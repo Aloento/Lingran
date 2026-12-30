@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0-ios</TargetFramework>
+    <OutputType>Library</OutputType>
+    <IsAppExtension>true</IsAppExtension>
+    <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
+    <RootNamespace>TsubasaSharp.Mobile.iOS.Tunnel</RootNamespace>
+    <AssemblyName>TsubasaSharp.Mobile.iOS.Tunnel</AssemblyName>
+    <ApplicationId>to.aloen.tsubasasharp.tunnel</ApplicationId>
+    <IsPackable>false</IsPackable>
+    <CodesignEntitlements>Entitlements.plist</CodesignEntitlements>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TsubasaSharp.Mobile.iOS.Core\TsubasaSharp.Mobile.iOS.Core.csproj" />
+  </ItemGroup>
+  <!--
+    Mobile.Core reaches TsubasaSharp.Auth, which carries an ASP.NET Core shared-framework reference
+    that has no iOS runtime pack. Nothing on the packet-tunnel path uses the server-side auth handlers,
+    so drop the transitive framework reference for this project only (same as the Android app).
+  -->
+  <Target Name="RemoveServerFrameworkReference" AfterTargets="AddTransitiveFrameworkReferences" BeforeTargets="ResolveFrameworkReferences">
+    <ItemGroup>
+      <FrameworkReference Remove="Microsoft.AspNetCore.App" />
+    </ItemGroup>
+  </Target>
+</Project>

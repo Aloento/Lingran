@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
+using System.Text;
 using System.Threading.Channels;
 using TsubasaSharp.QuicLook.Probe;
 
@@ -23,14 +24,31 @@ internal static class Http3Protocol
 {
     internal const ulong DataFrameType = 0x00;
     internal const ulong HeadersFrameType = 0x01;
+    internal const ulong CancelPushFrameType = 0x03;
     internal const ulong SettingsFrameType = 0x04;
+    internal const ulong PushPromiseFrameType = 0x05;
     internal const ulong GoAwayFrameType = 0x07;
+    internal const ulong MaxPushIdFrameType = 0x0d;
+    internal const ulong DuplicatePushFrameType = 0x0e;
     internal const ulong ControlStreamType = 0x00;
+    internal const ulong PushStreamType = 0x01;
     internal const ulong QpackEncoderStreamType = 0x02;
     internal const ulong QpackDecoderStreamType = 0x03;
     internal const ulong SettingQpackMaxTableCapacity = 0x01;
     internal const ulong SettingMaxFieldSectionSize = 0x06;
     internal const ulong SettingQpackBlockedStreams = 0x07;
+    internal const int MaximumFieldSectionSize = 65536;
+
+    internal static void ValidateFieldSectionSize(IReadOnlyList<KeyValuePair<string, string>> fields, int limit, string context)
+    {
+        long size = 0;
+        foreach (var field in fields)
+        {
+            size += Encoding.UTF8.GetByteCount(field.Key) + Encoding.UTF8.GetByteCount(field.Value) + 32;
+            if (size > limit)
+                throw new Http3Exception(Http3ErrorCode.ExcessiveLoad, "HTTP/3 " + context + " field section exceeds the 65536-byte limit.");
+        }
+    }
 
     internal static byte[] BuildFrame(ulong type, ReadOnlySpan<byte> payload)
     {
@@ -218,6 +236,12 @@ public sealed class LookHttp3Request : IAsyncDisposable, IDisposable
         _data.Writer.TryComplete(new IOException("HTTP/3 request was aborted."));
     }
 
+    internal void Fail(Exception error)
+    {
+        _headers.TrySetException(error);
+        _data.Writer.TryComplete(error);
+    }
+
     public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
 
     public async ValueTask DisposeAsync()
@@ -233,6 +257,7 @@ public sealed class LookHttp3Request : IAsyncDisposable, IDisposable
         _data.Writer.TryComplete(new ObjectDisposedException(nameof(LookHttp3Request)));
         try { await _readerTask.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch (Exception) { }
         _client.UnregisterRequest(this);
+        try { await _stream.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
         _writeLock.Dispose();
         _readLock.Dispose();
         _lifetime.Dispose();
@@ -251,14 +276,17 @@ public sealed class LookHttp3Request : IAsyncDisposable, IDisposable
                 (ulong type, ulong length) = header.Value;
                 if (!receivedHeaders)
                 {
-                    if (type != Http3Protocol.HeadersFrameType) throw new IOException("HTTP/3 response did not begin with a HEADERS frame.");
-                    if (length > 2 * 1024 * 1024) throw new IOException("HTTP/3 response header section is too large.");
+                    if (type != Http3Protocol.HeadersFrameType)
+                        throw new Http3Exception(Http3ErrorCode.FrameUnexpected, "HTTP/3 response did not begin with a HEADERS frame.");
+                    if (length > Http3Protocol.MaximumFieldSectionSize)
+                        throw new Http3Exception(Http3ErrorCode.ExcessiveLoad, "HTTP/3 response header section exceeds 65536 bytes.");
                     byte[] payload = await Http3Protocol.ReadExactAsync(_stream, (int)length, cancellationToken).ConfigureAwait(false);
                     List<KeyValuePair<string, string>> fields = QpackCodec.DecodeFieldSection(payload);
+                    Http3Protocol.ValidateFieldSectionSize(fields, Http3Protocol.MaximumFieldSectionSize, "response");
                     string? statusText = null;
                     foreach (var field in fields) if (field.Key == ":status") statusText = field.Value;
                     if (statusText is null || statusText.Length != 3 || !int.TryParse(statusText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int status) || status < 100 || status > 599)
-                        throw new IOException("HTTP/3 response has no valid :status pseudo-header.");
+                        throw new Http3Exception(Http3ErrorCode.MessageError, "HTTP/3 response has no valid :status pseudo-header.");
                     if (status < 200) continue;
                     receivedHeaders = true;
                     _headers.TrySetResult(new LookHttp3ResponseHeaders(status, fields));
@@ -278,11 +306,18 @@ public sealed class LookHttp3Request : IAsyncDisposable, IDisposable
                 }
                 if (type == Http3Protocol.HeadersFrameType)
                 {
-                    if (length > 2 * 1024 * 1024) throw new IOException("HTTP/3 trailer section is too large.");
+                    if (length > Http3Protocol.MaximumFieldSectionSize)
+                        throw new Http3Exception(Http3ErrorCode.ExcessiveLoad, "HTTP/3 trailer section exceeds 65536 bytes.");
                     byte[] payload = await Http3Protocol.ReadExactAsync(_stream, (int)length, cancellationToken).ConfigureAwait(false);
-                    _ = QpackCodec.DecodeFieldSection(payload);
+                    List<KeyValuePair<string, string>> trailers = QpackCodec.DecodeFieldSection(payload);
+                    Http3Protocol.ValidateFieldSectionSize(trailers, Http3Protocol.MaximumFieldSectionSize, "trailer");
                     continue;
                 }
+                if (type is Http3Protocol.SettingsFrameType or Http3Protocol.GoAwayFrameType or Http3Protocol.CancelPushFrameType
+                    or Http3Protocol.MaxPushIdFrameType or Http3Protocol.DuplicatePushFrameType)
+                    throw new Http3Exception(Http3ErrorCode.FrameUnexpected, "HTTP/3 control frame " + type + " is not allowed on a request stream.");
+                if (type == Http3Protocol.PushPromiseFrameType)
+                    throw new Http3Exception(Http3ErrorCode.IdError, "Server sent PUSH_PROMISE without an authorized push ID.");
                 await Http3Protocol.SkipAsync(_stream, length, cancellationToken).ConfigureAwait(false);
             }
             if (!receivedHeaders) throw new IOException("HTTP/3 response ended before a final HEADERS frame.");
@@ -290,6 +325,12 @@ public sealed class LookHttp3Request : IAsyncDisposable, IDisposable
             _data.Writer.TryComplete();
         }
         catch (OperationCanceledException) when (_disposed) { _data.Writer.TryComplete(); }
+        catch (Http3Exception error)
+        {
+            _client.FailFatal(error.ErrorCode, error.Message, error);
+            _headers.TrySetException(error);
+            _data.Writer.TryComplete(error);
+        }
         catch (Exception exception)
         {
             IOException error = exception as IOException ?? new IOException("HTTP/3 response stream failed: " + exception.Message, exception);
@@ -308,12 +349,18 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
     private readonly HashSet<LookHttp3Request> _requests = new();
     private readonly TaskCompletionSource<Http3Settings> _settingsTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task? _serverStreamTask;
+    private Task? _serverBidiTask;
+    private readonly HashSet<Task> _serverStreamHandlerTasks = new();
     private LookQuicStream? _controlStream;
     private LookQuicStream? _qpackEncoderStream;
     private LookQuicStream? _qpackDecoderStream;
     private Http3Settings? _serverSettings;
     private ulong? _serverGoAwayId;
     private bool _closed;
+    private bool _serverControlClaimed;
+    private bool _serverQpackEncoderClaimed;
+    private bool _serverQpackDecoderClaimed;
+    private Http3Exception? _fatalError;
 
     private LookHttp3Client(LookQuicConnection connection)
     {
@@ -324,6 +371,7 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
     public Http3Settings? ServerSettings { get { lock (_gate) return _serverSettings; } }
     public Task<Http3Settings> ServerSettingsTask => _settingsTcs.Task;
     public ulong? ServerGoAwayId { get { lock (_gate) return _serverGoAwayId; } }
+    public Exception? FatalError { get { lock (_gate) return _fatalError; } }
 
     public static async Task<LookHttp3Client> ConnectAsync(
         IPAddress address, int port, LookCertificateValidationOptions validationOptions,
@@ -369,6 +417,7 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
         catch (OperationCanceledException) { throw; }
         catch (Exception) { /* QPACK uni streams are optional when the dynamic table capacity is zero. */ }
         _serverStreamTask = Task.Run(ServerStreamLoopAsync);
+        _serverBidiTask = Task.Run(ServerBidiLoopAsync);
         using var settingsTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         settingsTimeout.CancelAfter(TimeSpan.FromSeconds(5));
         try
@@ -389,7 +438,12 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(authority);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (!path.StartsWith('/')) throw new ArgumentException("HTTP/3 path must start with '/'.", nameof(path));
-        lock (_gate) { ObjectDisposedException.ThrowIf(_closed, this); if (_serverGoAwayId is not null) throw new IOException("HTTP/3 server sent GOAWAY."); }
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            if (_fatalError is not null) throw new Http3Exception(_fatalError.ErrorCode, "HTTP/3 client is faulted: " + _fatalError.Message, _fatalError);
+            if (_serverGoAwayId is not null) throw new IOException("HTTP/3 server sent GOAWAY.");
+        }
         var fields = new List<KeyValuePair<string, string>>(4)
         {
             new(":method", method),
@@ -406,6 +460,12 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
             }
         }
         byte[] fieldSection = QpackCodec.EncodeFieldSection(fields);
+        lock (_gate)
+        {
+            if (_serverSettings?.Get(Http3Protocol.SettingMaxFieldSectionSize) is ulong peerLimit && peerLimit < int.MaxValue
+                && (ulong)fieldSection.Length > peerLimit)
+                throw new Http3Exception(Http3ErrorCode.MessageError, "HTTP/3 request header section exceeds the server's advertised SETTINGS_MAX_FIELD_SECTION_SIZE.");
+        }
         byte[] headerFrame = Http3Protocol.BuildFrame(Http3Protocol.HeadersFrameType, fieldSection);
         LookQuicStream stream = await _connection.OpenBidirectionalStreamAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -419,10 +479,20 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
         }
         var requestLifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var request = new LookHttp3Request(this, stream, requestLifetime);
+        bool closedWhileOpening = false;
         lock (_gate)
         {
-            if (_closed) { request.Abort(); throw new ObjectDisposedException(nameof(LookHttp3Client)); }
-            _requests.Add(request);
+            if (_closed)
+            {
+                request.Abort();
+                closedWhileOpening = true;
+            }
+            else _requests.Add(request);
+        }
+        if (closedWhileOpening)
+        {
+            await request.DisposeAsync().ConfigureAwait(false);
+            throw new ObjectDisposedException(nameof(LookHttp3Client));
         }
         return request;
     }
@@ -442,7 +512,16 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
                 LookQuicStream stream;
                 try { stream = await _connection.IncomingUnidirectionalStreams.ReadAsync(cancellationToken).ConfigureAwait(false); }
                 catch (ChannelClosedException) { break; }
-                _ = Task.Run(() => HandleServerUniStreamAsync(stream, cancellationToken), cancellationToken);
+                Task? handlerTask = null;
+                lock (_gate)
+                {
+                    handlerTask = Task.Run(async () =>
+                    {
+                        try { await HandleServerUniStreamAsync(stream, cancellationToken).ConfigureAwait(false); }
+                        finally { lock (_gate) _serverStreamHandlerTasks.Remove(handlerTask!); }
+                    });
+                    _serverStreamHandlerTasks.Add(handlerTask);
+                }
             }
         }
         catch (OperationCanceledException) { }
@@ -450,6 +529,7 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
 
     private async Task HandleServerUniStreamAsync(LookQuicStream stream, CancellationToken cancellationToken)
     {
+        bool critical = false;
         try
         {
             ulong? streamType = await Http3Protocol.ReadVarIntAsync(stream, cancellationToken).ConfigureAwait(false);
@@ -457,32 +537,141 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
             switch (streamType.Value)
             {
                 case Http3Protocol.ControlStreamType:
+                    if (!ClaimServerCriticalStream(0))
+                    {
+                        FailFatal(Http3ErrorCode.StreamCreationError, "Server opened more than one HTTP/3 control stream.");
+                        return;
+                    }
+                    critical = true;
                     await ReadServerControlStreamAsync(stream, cancellationToken).ConfigureAwait(false);
-                    break;
+                    throw new Http3Exception(Http3ErrorCode.ClosedCriticalStream, "Server HTTP/3 control stream was closed.");
                 case Http3Protocol.QpackEncoderStreamType:
+                    if (!ClaimServerCriticalStream(1))
+                    {
+                        FailFatal(Http3ErrorCode.StreamCreationError, "Server opened more than one HTTP/3 QPACK encoder stream.");
+                        return;
+                    }
+                    critical = true;
+                    await DrainCriticalServerStreamAsync(stream, "QPACK encoder", cancellationToken).ConfigureAwait(false);
+                    break;
                 case Http3Protocol.QpackDecoderStreamType:
-                    await DrainStreamAsync(stream, cancellationToken).ConfigureAwait(false);
+                    if (!ClaimServerCriticalStream(2))
+                    {
+                        FailFatal(Http3ErrorCode.StreamCreationError, "Server opened more than one HTTP/3 QPACK decoder stream.");
+                        return;
+                    }
+                    critical = true;
+                    await DrainCriticalServerStreamAsync(stream, "QPACK decoder", cancellationToken).ConfigureAwait(false);
                     break;
+                case Http3Protocol.PushStreamType:
+                    // RFC 9114 section 4.6: no MAX_PUSH_ID was sent, so any server push stream is H3_ID_ERROR.
+                    FailFatal(Http3ErrorCode.IdError, "Server opened an HTTP/3 push stream without an authorized push ID.");
+                    return;
                 default:
-                    await DrainStreamAsync(stream, cancellationToken).ConfigureAwait(false);
-                    break;
+                    await DrainUnknownServerStreamAsync(stream, cancellationToken).ConfigureAwait(false);
+                    return;
             }
         }
         catch (OperationCanceledException) { }
+        catch (Http3Exception exception)
+        {
+            FailFatal(exception.ErrorCode, exception.Message, exception);
+        }
+        catch (Exception exception) when (critical)
+        {
+            FailFatal(Http3ErrorCode.ClosedCriticalStream, "Server HTTP/3 critical stream failed before the connection was closed: " + exception.Message, exception);
+        }
+        catch (Exception exception) when (exception is IOException or QuicStreamException)
+        {
+            // Unknown unidirectional stream types may be reset or truncated without affecting HTTP/3.
+        }
         catch (Exception exception)
         {
-            _settingsTcs.TrySetException(exception);
+            FailFatal(Http3ErrorCode.GeneralProtocolError, "Server HTTP/3 unidirectional stream failed: " + exception.Message, exception);
+        }
+        finally
+        {
+            try { await stream.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
         }
     }
 
-    private static async Task DrainStreamAsync(LookQuicStream stream, CancellationToken cancellationToken)
+    private static async Task DrainCriticalServerStreamAsync(LookQuicStream stream, string name, CancellationToken cancellationToken)
     {
         byte[] buffer = new byte[4096];
         while (true)
         {
             int read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-            if (read == 0) return;
+            if (read == 0)
+                throw new Http3Exception(Http3ErrorCode.ClosedCriticalStream, "Server HTTP/3 " + name + " stream was closed.");
         }
+    }
+
+    private static async Task DrainUnknownServerStreamAsync(LookQuicStream stream, CancellationToken cancellationToken)
+    {
+        byte[] buffer = new byte[4096];
+        try
+        {
+            while (true)
+            {
+                int read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+                if (read == 0) return;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or QuicStreamException)
+        {
+        }
+    }
+
+    private bool ClaimServerCriticalStream(int kind)
+    {
+        lock (_gate)
+        {
+            if (_closed || _fatalError is not null) return false;
+            switch (kind)
+            {
+                case 0:
+                    if (_serverControlClaimed) return false;
+                    _serverControlClaimed = true;
+                    return true;
+                case 1:
+                    if (_serverQpackEncoderClaimed) return false;
+                    _serverQpackEncoderClaimed = true;
+                    return true;
+                default:
+                    if (_serverQpackDecoderClaimed) return false;
+                    _serverQpackDecoderClaimed = true;
+                    return true;
+            }
+        }
+    }
+
+    private async Task ServerBidiLoopAsync()
+    {
+        try
+        {
+            LookQuicStream stream = await _connection.IncomingBidirectionalStreams.ReadAsync(_lifetime.Token).ConfigureAwait(false);
+            try { stream.Abort(Http3ErrorCode.StreamCreationError); } catch (Exception) { }
+            FailFatal(Http3ErrorCode.StreamCreationError, "Server opened a bidirectional stream; RFC 9114 section 6.1 forbids server-initiated bidirectional streams.");
+            try { await stream.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
+        catch (OperationCanceledException) { }
+        catch (ChannelClosedException) { }
+    }
+
+    internal void FailFatal(ulong errorCode, string message, Exception? innerException = null)
+    {
+        var error = new Http3Exception(errorCode, message, innerException);
+        LookHttp3Request[] requests;
+        lock (_gate)
+        {
+            if (_closed || _fatalError is not null) return;
+            _fatalError = error;
+            requests = _requests.ToArray();
+        }
+        _settingsTcs.TrySetException(error);
+        foreach (LookHttp3Request request in requests) request.Fail(error);
+        _connection.AbortApplication(errorCode, message, error);
+        try { _lifetime.Cancel(); } catch (Exception) { }
     }
 
     private async Task ReadServerControlStreamAsync(LookQuicStream stream, CancellationToken cancellationToken)
@@ -491,14 +680,15 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
         while (true)
         {
             var header = await Http3Protocol.ReadFrameHeaderAsync(stream, cancellationToken).ConfigureAwait(false);
-            if (header is null) break;
+            if (header is null)
+                throw new Http3Exception(Http3ErrorCode.ClosedCriticalStream, "Server HTTP/3 control stream was closed.");
             (ulong type, ulong length) = header.Value;
             if (!receivedSettings && type != Http3Protocol.SettingsFrameType)
-                throw new IOException("Server HTTP/3 control stream did not begin with SETTINGS.");
+                throw new Http3Exception(Http3ErrorCode.MissingSettings, "Server HTTP/3 control stream did not begin with SETTINGS.");
             if (type == Http3Protocol.SettingsFrameType)
             {
-                if (receivedSettings) throw new IOException("Duplicate HTTP/3 SETTINGS frame from server.");
-                if (length > 1024 * 1024) throw new IOException("HTTP/3 SETTINGS frame is too large.");
+                if (receivedSettings) throw new Http3Exception(Http3ErrorCode.FrameUnexpected, "Duplicate HTTP/3 SETTINGS frame from server.");
+                if (length > 1024 * 1024) throw new Http3Exception(Http3ErrorCode.ExcessiveLoad, "HTTP/3 SETTINGS frame is too large.");
                 byte[] payload = await Http3Protocol.ReadExactAsync(stream, (int)length, cancellationToken).ConfigureAwait(false);
                 var settings = ParseSettings(payload);
                 lock (_gate) _serverSettings = settings;
@@ -508,15 +698,22 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
             }
             if (type == Http3Protocol.GoAwayFrameType)
             {
-                if (length > 8) throw new IOException("Invalid HTTP/3 GOAWAY frame length.");
+                if (length > 8) throw new Http3Exception(Http3ErrorCode.FrameError, "Invalid HTTP/3 GOAWAY frame length.");
                 byte[] payload = await Http3Protocol.ReadExactAsync(stream, (int)length, cancellationToken).ConfigureAwait(false);
-                if (!TryReadSingleVarInt(payload, out ulong goAwayId)) throw new IOException("Malformed HTTP/3 GOAWAY frame.");
-                lock (_gate) _serverGoAwayId = goAwayId;
+                if (!TryReadSingleVarInt(payload, out ulong goAwayId)) throw new Http3Exception(Http3ErrorCode.FrameError, "Malformed HTTP/3 GOAWAY frame.");
+                if ((goAwayId & 0x3UL) != 0) throw new Http3Exception(Http3ErrorCode.IdError, "Server HTTP/3 GOAWAY contains an invalid stream ID.");
+                lock (_gate)
+                {
+                    if (_serverGoAwayId is ulong previous && goAwayId > previous)
+                        throw new Http3Exception(Http3ErrorCode.IdError, "Server increased its HTTP/3 GOAWAY stream ID.");
+                    _serverGoAwayId = goAwayId;
+                }
                 continue;
             }
+            if (type is Http3Protocol.DataFrameType or Http3Protocol.HeadersFrameType or Http3Protocol.PushPromiseFrameType)
+                throw new Http3Exception(Http3ErrorCode.FrameUnexpected, "HTTP/3 request/push frame " + type + " is not allowed on the control stream.");
             await Http3Protocol.SkipAsync(stream, length, cancellationToken).ConfigureAwait(false);
         }
-        if (!receivedSettings) throw new IOException("Server HTTP/3 control stream closed before SETTINGS.");
     }
 
     private static Http3Settings ParseSettings(ReadOnlySpan<byte> payload)
@@ -526,7 +723,9 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
         while (offset < payload.Length)
         {
             (ulong id, int afterId) = QuicVarInt.Read(payload, offset);
-            if (values.ContainsKey(id)) throw new IOException("Duplicate HTTP/3 setting " + id + ".");
+            if (id is 0x02UL or 0x03UL or 0x04UL or 0x05UL)
+                throw new Http3Exception(Http3ErrorCode.SettingsError, "Server used reserved HTTP/2 setting ID " + id + ".");
+            if (values.ContainsKey(id)) throw new Http3Exception(Http3ErrorCode.SettingsError, "Duplicate HTTP/3 setting " + id + ".");
             (ulong value, int afterValue) = QuicVarInt.Read(payload, afterId);
             values.Add(id, value);
             offset = afterValue;
@@ -554,10 +753,25 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
         }
         try { _lifetime.Cancel(); } catch (Exception) { }
         foreach (LookHttp3Request request in requests) { try { await request.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
+        foreach (LookQuicStream? localStream in new[] { _controlStream, _qpackEncoderStream, _qpackDecoderStream })
+        {
+            if (localStream is not null) { try { await localStream.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
+        }
+        _controlStream = null; _qpackEncoderStream = null; _qpackDecoderStream = null;
         await _connection.CloseAsync(0x0100, "HTTP/3 client closing").ConfigureAwait(false);
         if (_serverStreamTask is not null)
         {
             try { await _serverStreamTask.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch (Exception) { }
+        }
+        if (_serverBidiTask is not null)
+        {
+            try { await _serverBidiTask.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch (Exception) { }
+        }
+        Task[] handlerTasks;
+        lock (_gate) handlerTasks = _serverStreamHandlerTasks.ToArray();
+        if (handlerTasks.Length > 0)
+        {
+            try { await Task.WhenAll(handlerTasks).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch (Exception) { }
         }
         _settingsTcs.TrySetException(new ObjectDisposedException(nameof(LookHttp3Client)));
         _controlWriteLock.Dispose();

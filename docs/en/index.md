@@ -3,7 +3,7 @@
 **English** | [简体中文](../zh-CN/index.md) · [README](../../README.md)
 
 > [!NOTE]
-> This handbook describes the current source tree. There is no tagged v1.0.0 release, installer, or service yet, and the project is not production-qualified. The QUIC-STREAM/1 family (LegacyV0 and the opt-in QUIC-FEC/1 TCP profile) remains the default carrier family in the CLI and ServerHost; QUIC-L3/1 is an explicit opt-in raw-IP host path with Linux/macOS 14+ kernel server gateways (the macOS gateway is an explicit partial IPv4-only slice with review fixes merged, not accepted M2-M) and a Linux client route backend (Windows/macOS client route backends are not wired yet). An Android client foundation is build-verified only and runtime-unverified on Android. For the precise delivery boundary, read [Status and limits](status.md).
+> This handbook describes the current source tree. There is no tagged v1.0.0 release, installer, or service yet, and the project is not production-qualified. The QUIC-STREAM/1 family (LegacyV0 and the opt-in QUIC-FEC/1 TCP profile) remains the default carrier family in the CLI and ServerHost; QUIC-L3/1 is an explicit opt-in raw-IP host path with Linux/macOS 14+ kernel server gateways (the macOS gateway is an explicit partial IPv4-only slice with review fixes merged, not accepted M2-M) and a Linux client route backend (Windows/macOS client route backends are not wired yet). An Android client foundation is build-verified only and runtime-unverified on Android. An iOS client foundation is present as an unsigned simulator-build-verified scaffold (42 managed tests): its packet-tunnel extension is not runtime-verified, it is not signed or provisioned, and its app Start fails closed. For the precise delivery boundary, read [Status and limits](status.md).
 
 ## What Tsubasa-Sharp is
 
@@ -25,6 +25,7 @@ The default profile is **LegacyV0 QUIC-STREAM/1** with TCP exits. Explicit opt-i
 | Capture IPv4 TCP through Windows TUN | [Windows TUN opt-in](windows-tun.md) |
 | Run the explicit QUIC-L3/1 IPv4/IPv6 host path | [QUIC-L3/1 host opt-in](l3-host.md) |
 | Build the Android client foundation | [Android client foundation](android-client.md) |
+| Build the iOS client foundation | [iOS client foundation](ios-client.md) |
 
 ## Choose a path
 

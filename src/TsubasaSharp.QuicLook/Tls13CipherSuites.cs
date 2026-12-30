@@ -2,7 +2,52 @@ using System.Security.Cryptography;
 
 namespace TsubasaSharp.QuicLook;
 
-public sealed record QuicPacketProtectionKeys(byte[] Key, byte[] Iv, byte[] HeaderProtectionKey);
+public sealed class QuicPacketProtectionKeys
+{
+    private readonly object _sync = new();
+    private AesGcm? _gcm;
+    private Aes? _headerAes;
+
+    public QuicPacketProtectionKeys(byte[] key, byte[] iv, byte[] headerProtectionKey)
+    {
+        Key = key; Iv = iv; HeaderProtectionKey = headerProtectionKey;
+    }
+
+    public byte[] Key { get; }
+    public byte[] Iv { get; }
+    public byte[] HeaderProtectionKey { get; }
+
+    internal void EncryptGcm(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> aad, Span<byte> ciphertext, Span<byte> tag)
+    {
+        lock (_sync) { (_gcm ??= new AesGcm(Key, 16)).Encrypt(nonce, plaintext, ciphertext, tag, aad); }
+    }
+
+    internal void DecryptGcm(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> tag, ReadOnlySpan<byte> aad, Span<byte> plaintext)
+    {
+        lock (_sync) { (_gcm ??= new AesGcm(Key, 16)).Decrypt(nonce, ciphertext, tag, plaintext, aad); }
+    }
+
+    internal void AesEcb(ReadOnlySpan<byte> input, Span<byte> output)
+    {
+        lock (_sync)
+        {
+            if (_headerAes is null) { _headerAes = Aes.Create(); _headerAes.Key = HeaderProtectionKey; }
+            _headerAes.EncryptEcb(input, output, PaddingMode.None);
+        }
+    }
+
+    internal void Clear()
+    {
+        lock (_sync)
+        {
+            _gcm?.Dispose(); _gcm = null;
+            _headerAes?.Dispose(); _headerAes = null;
+            CryptographicOperations.ZeroMemory(Key);
+            CryptographicOperations.ZeroMemory(Iv);
+            CryptographicOperations.ZeroMemory(HeaderProtectionKey);
+        }
+    }
+}
 
 public sealed record QuicInitialProtectionKeys(QuicPacketProtectionKeys Client, QuicPacketProtectionKeys Server);
 

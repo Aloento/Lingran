@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.Mobile.iOS.Core</RootNamespace>
+    <AssemblyName>TsubasaSharp.Mobile.iOS.Core</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TsubasaSharp.Mobile.Core/TsubasaSharp.Mobile.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.Mobile.iOS.Tests" />
+  </ItemGroup>
+</Project>

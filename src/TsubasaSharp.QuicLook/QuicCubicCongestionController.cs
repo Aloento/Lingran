@@ -6,6 +6,8 @@ public sealed class QuicCubicCongestionController
     private const double Beta = 0.7;
     private const double CubicC = 0.4;
     private const int MaximumDatagramSize = 1200;
+    // Loopback and LAN links can otherwise grow the window without bound and flood peer receive buffers.
+    internal const ulong MaximumCongestionWindow = 4 * 1024 * 1024;
     private readonly double _mss;
     private long _recoveryStartMs = -1;
     private double _wMaxSegments;
@@ -42,7 +44,7 @@ public sealed class QuicCubicCongestionController
         if (InRecovery) return;
         if (CongestionWindow < SlowStartThreshold)
         {
-            CongestionWindow += (ulong)Math.Min(packetBytes, 64 * 1024);
+            CongestionWindow = Math.Min(MaximumCongestionWindow, CongestionWindow + (ulong)Math.Min(packetBytes, 64 * 1024));
             return;
         }
         double nowSeconds = (nowMs - _epochStartMs) / 1000.0;
@@ -54,8 +56,22 @@ public sealed class QuicCubicCongestionController
         if (targetBytes > CongestionWindow)
         {
             double increase = Math.Min(targetBytes - CongestionWindow, (double)packetBytes * 4.0);
-            CongestionWindow += (ulong)Math.Max(1, increase);
+            CongestionWindow = Math.Min(MaximumCongestionWindow, CongestionWindow + (ulong)Math.Max(1, increase));
         }
+    }
+
+    /// <summary>Applies the RFC 9002 retransmission-timeout response: probe one packet, collapse the window, restart slow start.</summary>
+    public void OnTimeout(long nowMs)
+    {
+        ulong previousWindow = CongestionWindow;
+        SlowStartThreshold = (ulong)Math.Max((double)(2 * MaximumDatagramSize), previousWindow * Beta);
+        CongestionWindow = 2 * (ulong)MaximumDatagramSize;
+        InRecovery = true;
+        _recoveryStartMs = nowMs;
+        _wMaxSegments = previousWindow / _mss;
+        _kSeconds = Math.Cbrt(_wMaxSegments * (1.0 - Beta) / CubicC);
+        _epochStartMs = nowMs;
+        _windowAtEpoch = CongestionWindow;
     }
 
     public void OnPacketLost(int packetBytes, long nowMs)

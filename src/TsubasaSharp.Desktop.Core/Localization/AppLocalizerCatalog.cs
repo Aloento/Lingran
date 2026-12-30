@@ -430,6 +430,17 @@ public static class AppLocalizerCatalog
         ["android.vpn.phase.running"] = new("Running", "运行中"),
         ["android.vpn.phase.error"] = new("Error", "错误"),
             ["android.module.note"] = new("This module is backed by the shared desktop view model. Its full desktop view has not been ported to Android yet.", "该模块已接入共享桌面视图模型；其桌面完整界面尚未移植到 Android。"),
+        ["ios.vpn.title"] = new("iOS VPN", "iOS VPN"),
+        ["ios.vpn.start"] = new("Start VPN", "启动 VPN"),
+        ["ios.vpn.stop"] = new("Stop VPN", "停止 VPN"),
+        ["ios.vpn.note"] = new("The packet-tunnel extension applies NetworkExtension settings from the validated L3 offer, carries IPv4 and IPv6 packets through NEPacketTunnelFlow to the shared ts1-quic-l3/1 client, and clears the settings on stop. Shared L3 server configuration is not wired into the iOS app yet, so starting remains fail-closed.", "数据包隧道扩展会根据已校验的 L3 OFFER 应用 NetworkExtension 设置，通过 NEPacketTunnelFlow 将 IPv4 与 IPv6 数据包交给共享的 ts1-quic-l3/1 客户端，并在停止时清除设置。iOS 应用尚未接入共享 L3 服务器配置，因此启动仍保持失败关闭。"),
+        ["ios.vpn.phase.stopped"] = new("Stopped", "已停止"),
+        ["ios.vpn.phase.starting"] = new("Starting", "正在启动"),
+        ["ios.vpn.phase.running"] = new("Running", "运行中"),
+        ["ios.vpn.phase.reasserting"] = new("Reasserting", "正在重新声明"),
+        ["ios.vpn.phase.stopping"] = new("Stopping", "正在停止"),
+        ["ios.vpn.phase.faulted"] = new("Error", "错误"),
+        ["ios.module.note"] = new("This module is backed by the shared desktop view model. Its full desktop view has not been ported to iOS yet.", "该模块已接入共享桌面视图模型；其桌面完整界面尚未移植到 iOS。"),
     };
 
     private static IReadOnlyDictionary<string, LocalizedText> CreateMerged()
