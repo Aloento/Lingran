@@ -1,5 +1,8 @@
 name: L3 macOS gateway probe
 on:
+  push:
+    paths:
+      - '.github/workflows/l3-macos-gateway.yml'
   workflow_dispatch:
 permissions:
   contents: read
