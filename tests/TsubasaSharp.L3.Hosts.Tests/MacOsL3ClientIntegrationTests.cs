@@ -127,7 +127,7 @@ public sealed class MacOsL3ClientIntegrationTests : IDisposable
 
     private static int ParseMtu(string ifconfigOutput)
     {
-        Match match = Regex.Match(ifconfigOutput, @"mtus+(d+)");
+        Match match = Regex.Match(ifconfigOutput, @"\bmtu\s+(\d+)\b");
         Assert.True(match.Success, "ifconfig output did not contain an MTU: " + ifconfigOutput);
         return int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
     }
@@ -146,7 +146,7 @@ public sealed class MacOsL3ClientIntegrationTests : IDisposable
             ? await ToolAsync(RoutePath, "-n", "get", "-inet6", destination)
             : await ToolAsync(RoutePath, "-n", "get", destination);
         if (result.ExitCode != 0) return null;
-        Match match = Regex.Match(result.StandardOutput, @"^s*interface:s*(S+)", RegexOptions.Multiline);
+        Match match = Regex.Match(result.StandardOutput, @"^\s*interface:\s*(\S+)", RegexOptions.Multiline);
         return match.Success ? match.Groups[1].Value : null;
     }
 
