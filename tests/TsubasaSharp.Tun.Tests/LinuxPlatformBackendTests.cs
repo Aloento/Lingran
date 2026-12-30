@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using TsubasaSharp.SplitTun.Platform;
 using TsubasaSharp.SplitTun.Protection;
@@ -391,6 +392,47 @@ public sealed class LinuxPlatformBackendTests
         Assert.Throws<ArgumentOutOfRangeException>(() => LinuxTunPlatformBackend.CreateForTesting(runner, IpPath, new LinuxPlatformOptions { BypassRuleBasePriority = 17000, DispatchRulePriority = 17000 }));
         Assert.Throws<ArgumentOutOfRangeException>(() => LinuxTunPlatformBackend.CreateForTesting(runner, IpPath, new LinuxPlatformOptions { DispatchRulePriority = 32766 }));
         Assert.Empty(runner.Requests);
+    }
+
+    [Fact]
+    public async Task Prepare_FreshMissingFibTable_IsTreatedAsEmptyAndFirstApplyAllocatesIt()
+    {
+        FakeLinuxIpRunner runner = new();
+        LinuxTunPlatformBackend backend = Backend(runner);
+        PlatformTunPlan plan = Plan();
+        PlatformChangeSet set = await backend.PrepareAsync(plan);
+        Assert.NotEmpty(set.Changes);
+        Assert.False(runner.IsRouteTableAllocated(4, 51820));
+        Assert.False(runner.IsRouteTableAllocated(6, 51820));
+        Assert.All(runner.Requests, request => Assert.Contains("show", request.Arguments));
+
+        // The first route write reads the still-missing table, then allocates it; later writes and
+        // explicit rollback/removal see an allocated (or empty) table without failing.
+        PlatformResourceChange firstRoute = set.Changes.First(change => change.Key.Area == "linux.route");
+        await backend.WriteAsync(firstRoute.Key, firstRoute.Value);
+        Assert.True(runner.IsRouteTableAllocated(int.Parse(firstRoute.Key.Name.Split('|')[0], CultureInfo.InvariantCulture), 51820));
+        await backend.WriteAsync(firstRoute.Key, null);
+        Assert.True(runner.IsRouteTableAllocated(int.Parse(firstRoute.Key.Name.Split('|')[0], CultureInfo.InvariantCulture), 51820));
+        Assert.Equal(firstRoute.Value, (await backend.PrepareAsync(plan)).Changes.Single(change => change.Key == firstRoute.Key).Value);
+    }
+
+    [Fact]
+    public async Task ReadFreshRouteKey_ReturnsNull_ButOtherRouteReadErrorsStillFail()
+    {
+        FakeLinuxIpRunner runner = new();
+        LinuxTunPlatformBackend backend = Backend(runner);
+        PlatformResourceKey route = new("linux.route", "4|51820|203.0.113.0/24|ts-tun0");
+        Assert.Null(await backend.ReadAsync(route));
+        await backend.WriteAsync(route, null);
+        Assert.DoesNotContain(runner.Requests, request => request.Arguments.Contains("replace") || request.Arguments.Contains("del"));
+
+        runner.Interceptor = request => request.Arguments.Contains("show") && request.Arguments.Contains("51820")
+            ? new CommandResult(2, "", "RTNETLINK answers: Permission denied")
+            : null;
+        LinuxPlatformBackendException readError = await Assert.ThrowsAsync<LinuxPlatformBackendException>(async () => await backend.ReadAsync(route));
+        Assert.Equal("route.inspect", readError.Operation);
+        LinuxPlatformBackendException prepareError = await Assert.ThrowsAsync<LinuxPlatformBackendException>(async () => await backend.PrepareAsync(Plan()));
+        Assert.Equal("route.inspect", prepareError.Operation);
     }
 
     [Fact]

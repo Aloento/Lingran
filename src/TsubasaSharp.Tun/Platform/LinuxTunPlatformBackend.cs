@@ -122,7 +122,22 @@ public sealed class LinuxTunPlatformBackend : ITunPlatformBackend
             {
                 throw new ArgumentException("CaptureRoutes contains duplicate prefixes for one address family.", nameof(plan));
             }
-            string existingTable = await RunIpCheckedAsync(family, new[] { "-o", "route", "show", "table", TableText }, "route.inspect", cancellationToken).ConfigureAwait(false);
+            // A freshly created network namespace has no capture FIB table yet. Linux returns exit code 2
+            // with the exact "FIB table does not exist" diagnostic for that read; treat only that exact
+            // missing-table result as empty so a first apply can create the table. Every other ip failure
+            // (permission, parse, netlink error) still fails closed.
+            CommandResult existingTableResult = await RunIpRawAsync(family, new[] { "-o", "route", "show", "table", TableText }, cancellationToken).ConfigureAwait(false);
+            string existingTable;
+            if (existingTableResult.ExitCode != 0)
+            {
+                if (!IsMissingFibTableMessage(existingTableResult))
+                    throw CommandFailure("route.inspect", existingTableResult);
+                existingTable = string.Empty;
+            }
+            else
+            {
+                existingTable = existingTableResult.StandardOutput;
+            }
             if (!string.IsNullOrWhiteSpace(existingTable))
             {
                 throw new LinuxPlatformBackendException("route.collision", $"The dedicated capture table {TableText} is not empty. Refusing to reuse foreign or unrecovered routes.");
@@ -453,7 +468,18 @@ public sealed class LinuxTunPlatformBackend : ITunPlatformBackend
 
     private async ValueTask<string?> ReadRouteValueAsync(RouteResource resource, CancellationToken cancellationToken)
     {
-        string output = await RunIpCheckedAsync(resource.Family, new[] { "-o", "route", "show", "table", resource.Table.ToString(CultureInfo.InvariantCulture) }, "route.inspect", cancellationToken).ConfigureAwait(false);
+        CommandResult result = await RunIpRawAsync(resource.Family, new[] { "-o", "route", "show", "table", resource.Table.ToString(CultureInfo.InvariantCulture) }, cancellationToken).ConfigureAwait(false);
+        string output;
+        if (result.ExitCode != 0)
+        {
+            if (!IsMissingFibTableMessage(result))
+                throw CommandFailure("route.inspect", result);
+            output = string.Empty;
+        }
+        else
+        {
+            output = result.StandardOutput;
+        }
         List<string> matching = new();
         foreach (string line in SplitLines(output))
         {
@@ -544,6 +570,12 @@ public sealed class LinuxTunPlatformBackend : ITunPlatformBackend
         return stderr.Contains("does not exist", StringComparison.OrdinalIgnoreCase)
             || stderr.Contains("Cannot find device", StringComparison.OrdinalIgnoreCase)
             || stderr.Contains("No such device", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsMissingFibTableMessage(CommandResult result)
+    {
+        string combined = result.StandardError + "\n" + result.StandardOutput;
+        return combined.Contains("FIB table does not exist", StringComparison.OrdinalIgnoreCase);
     }
 
     private static IReadOnlyList<PolicyRule> ParseRules(string output)

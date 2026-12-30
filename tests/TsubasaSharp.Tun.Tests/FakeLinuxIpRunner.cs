@@ -11,6 +11,7 @@ internal sealed class FakeLinuxIpRunner : ICommandRunner
 {
     private readonly object _gate = new();
     private readonly Dictionary<(int Family, int Table, string Prefix), string> _routes = new();
+    private readonly HashSet<(int Family, int Table)> _allocatedTables = new();
     private readonly Dictionary<int, List<(int Priority, string Body)>> _rules = new();
     private readonly List<string> _mainRoutesV4 = new() { "default via 192.0.2.1 dev eth0" };
     private readonly List<string> _mainRoutesV6 = new() { "default via 2001:db8:ffff::1 dev eth0" };
@@ -80,7 +81,16 @@ internal sealed class FakeLinuxIpRunner : ICommandRunner
 
     public void AddRoute(int family, int table, string prefix, string iface)
     {
-        lock (_gate) _routes[(family, table, IpPrefix.Parse(prefix).ToString())] = iface;
+        lock (_gate)
+        {
+            _allocatedTables.Add((family, table));
+            _routes[(family, table, IpPrefix.Parse(prefix).ToString())] = iface;
+        }
+    }
+
+    public bool IsRouteTableAllocated(int family, int table)
+    {
+        lock (_gate) return _allocatedTables.Contains((family, table));
     }
 
     public ValueTask<CommandResult> RunAsync(CommandRequest request, CancellationToken cancellationToken = default)
@@ -174,6 +184,10 @@ internal sealed class FakeLinuxIpRunner : ICommandRunner
         {
             if (args[3] == "main") return Ok(string.Join("\n", family == 4 ? _mainRoutesV4 : _mainRoutesV6));
             if (!int.TryParse(args[3], NumberStyles.None, CultureInfo.InvariantCulture, out int table)) return Error("invalid table");
+            // Like Linux, a table that was never allocated in this namespace reports the exact missing-FIB
+            // diagnostic; once allocated (first route replace) it stays allocated after the last route deletion.
+            if (!_allocatedTables.Contains((family, table)) && !_routes.Keys.Any(key => key.Family == family && key.Table == table))
+                return Error($"Error: ipv{family}: FIB table does not exist.\nDump terminated");
             IEnumerable<string> lines = _routes.Where(route => route.Key.Family == family && route.Key.Table == table)
                 .OrderBy(route => route.Key.Prefix, StringComparer.Ordinal)
                 .Select(route => $"{(route.Key.Prefix is "0.0.0.0/0" or "::/0" ? "default" : route.Key.Prefix)} dev {route.Value} table {table}");
@@ -186,7 +200,7 @@ internal sealed class FakeLinuxIpRunner : ICommandRunner
             string prefix = IpPrefix.Parse(args[2]).ToString();
             string iface = args[4];
             var key = (family, table, prefix);
-            if (args[1] == "replace") { _routes[key] = iface; return Ok(""); }
+            if (args[1] == "replace") { _allocatedTables.Add((family, table)); _routes[key] = iface; return Ok(""); }
             if (!_routes.TryGetValue(key, out string? current) || current != iface) return Error("No such process");
             _routes.Remove(key);
             return Ok("");
