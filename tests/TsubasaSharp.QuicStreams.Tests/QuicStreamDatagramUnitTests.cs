@@ -116,6 +116,22 @@ public sealed class QuicStreamDatagramUnitTests
     }
 
     [Fact]
+    public async Task Socket_udp_exit_connector_defaults_to_explicit_4mib_and_validates_buffer_bounds()
+    {
+        var defaults = new SocketUdpExitConnector();
+        Assert.Equal(4 * 1024 * 1024, defaults.SocketReceiveBufferBytes);
+        var explicitConnector = new SocketUdpExitConnector(256 * 1024);
+        Assert.Equal(256 * 1024, explicitConnector.SocketReceiveBufferBytes);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SocketUdpExitConnector(64 * 1024 - 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SocketUdpExitConnector(16 * 1024 * 1024 + 1));
+
+        await using IUdpExitConnection connection = await explicitConnector.ConnectAsync(
+            new UdpExitRequest(IPAddress.Loopback, 9), CancellationToken.None);
+        Assert.IsType<IPEndPoint>(connection.LocalEndPoint);
+        await connection.DisposeAsync();
+    }
+
+    [Fact]
     public void Udp_options_defaults_match_retired_udp_exit_service_options_and_validate_bounds()
     {
         var options = new QuicStreamUdpOptions();

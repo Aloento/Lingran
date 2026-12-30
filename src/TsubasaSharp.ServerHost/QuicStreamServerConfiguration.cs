@@ -87,7 +87,8 @@ internal static class QuicStreamServerConfiguration
                 UdpAuthorizer = configured.UdpExit is null
                     ? DenyAllUdpExitAuthorizer.Instance
                     : new UdpExitAllowlistAuthorizer(configured.UdpExit.Allow),
-                UdpConnector = new SocketUdpExitConnector(),
+                UdpConnector = new SocketUdpExitConnector(configured.UdpExit?.SocketReceiveBufferBytes
+                    ?? SocketUdpExitConnector.DefaultSocketReceiveBufferBytes),
                 StreamReceiveWindowBytes = configured.StreamReceiveWindowBytes,
                 StreamReceiveBufferBytes = configured.StreamReceiveBufferBytes,
                 ConnectionFlowControlWindowBytes = configured.ConnectionFlowControlWindowBytes,

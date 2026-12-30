@@ -674,6 +674,7 @@ internal static class ConfigJsonReader
             return null;
 
         var allow = ImmutableArray<ExitAllowRuleConfig>.Empty;
+        var socketReceiveBufferBytes = ConfigDefaults.UdpExitSocketReceiveBufferBytes;
         var hasAllow = false;
         foreach (var field in fields)
         {
@@ -682,6 +683,9 @@ internal static class ConfigJsonReader
                 case "allow":
                     hasAllow = true;
                     allow = ReadExitAllowRules(field.Value, field.Path, bag);
+                    break;
+                case "socketReceiveBufferBytes":
+                    socketReceiveBufferBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.UdpExitSocketReceiveBufferBytes;
                     break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
@@ -692,7 +696,7 @@ internal static class ConfigJsonReader
         if (!hasAllow)
             bag.Add(ConfigErrorCodes.MissingField, path + ".allow");
 
-        return new ServerQuicStreamUdpExitConfig { Allow = allow };
+        return new ServerQuicStreamUdpExitConfig { Allow = allow, SocketReceiveBufferBytes = socketReceiveBufferBytes };
     }
 
     private static QuicStreamCongestionControl ReadCongestionControl(JsonElement value, string path, DiagnosticBag bag)

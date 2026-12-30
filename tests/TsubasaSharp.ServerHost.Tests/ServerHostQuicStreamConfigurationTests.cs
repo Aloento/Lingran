@@ -95,6 +95,7 @@ public sealed class ServerHostQuicStreamConfigurationTests
         Assert.True(udp.Options!.EnableDatagrams);
         Assert.IsType<UdpExitAllowlistAuthorizer>(udp.Options.UdpAuthorizer);
         Assert.IsType<SocketUdpExitConnector>(udp.Options.UdpConnector);
+        Assert.Equal(4 * 1024 * 1024, Assert.IsType<SocketUdpExitConnector>(udp.Options.UdpConnector).SocketReceiveBufferBytes);
         Assert.True(await udp.Options.UdpAuthorizer.AuthorizeAsync(
             new UdpExitAuthorizationContext(4u, new UdpExitRequest(IPAddress.Loopback, 5353)), CancellationToken.None));
         Assert.False(await udp.Options.UdpAuthorizer.AuthorizeAsync(
