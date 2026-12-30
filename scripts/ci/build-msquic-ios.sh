@@ -34,6 +34,8 @@ JOBS="${IOS_MSQUIC_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
 # Fix OpenSSL buildinfo timestamps (honors SOURCE_DATE_EPOCH); byte-for-byte archive
 # reproducibility across runners is checked and recorded with the manifest pins.
 export SOURCE_DATE_EPOCH=1735689600
+# Ask Apple ar/ranlib/libtool to omit timestamps in their intermediate archives.
+export ZERO_AR_DATE=1
 
 fail() { echo "error: $*" >&2; exit 1; }
 
@@ -125,6 +127,41 @@ build_one() {
 
   local built="$msquic_build/bin/Release/libmsquic.a"
   [ -f "$built" ] || fail "MsQuic static archive was not produced for $rid ($built)"
+  # libtool records build-time mtimes and builder uid/gid in each BSD ar header,
+  # which made otherwise identical archives hash differently per CI run. Normalize
+  # only those header fields; member contents and the sorted __.SYMDEF are untouched.
+  python3 - "$built" <<'PY'
+import os, sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+if data[:8] != b"!<arch>\n":
+    raise SystemExit(f"{path}: not an ar archive")
+position = 8
+members = 0
+while position < len(data):
+    if position + 60 > len(data):
+        raise SystemExit(f"{path}: truncated archive header at {position}")
+    header = data[position:position + 60]
+    if header[58:60] != b"`\n":
+        raise SystemExit(f"{path}: unexpected archive header magic at {position}")
+    size_text = bytes(header[48:58]).decode("ascii").strip()
+    if not size_text.isdigit():
+        raise SystemExit(f"{path}: invalid archive member size at {position}")
+    size = int(size_text)
+    body = position + 60
+    if body + size > len(data):
+        raise SystemExit(f"{path}: truncated archive member at {position}")
+    data[position + 16:position + 28] = b"0".ljust(12)
+    data[position + 28:position + 34] = b"0".ljust(6)
+    data[position + 34:position + 40] = b"0".ljust(6)
+    position = body + size + (size & 1)
+    members += 1
+if position != len(data) or members == 0:
+    raise SystemExit(f"{path}: inconsistent archive length")
+with open(path, "wb") as handle:
+    handle.write(data)
+print(f"normalized {members} archive member headers for {os.path.basename(path)}")
+PY
   # Verify the Mach-O slice and required statically linked exports before staging.
   local actual_archs
   actual_archs="$(lipo -archs "$built")"
