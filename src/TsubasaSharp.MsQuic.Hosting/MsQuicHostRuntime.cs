@@ -56,7 +56,7 @@ public static class MsQuicHostRuntime
         {
             throw new MsQuicHostRuntimeException(
                 UnavailableCode,
-                "The native MsQuic runtime could not be loaded. Place the official MsQuic 2.6.5 OpenSSL native library app-local (msquic.dll on Windows or libmsquic.so on Linux); no other runtime or carrier will be substituted.",
+                "The native MsQuic runtime could not be loaded. Place the official MsQuic 2.6.5 OpenSSL native library app-local (msquic.dll on Windows, libmsquic.so.2 or libmsquic.so on Linux, or libmsquic.dylib on macOS); no other runtime or carrier will be substituted.",
                 exception);
         }
 
@@ -84,7 +84,7 @@ public static class MsQuicHostRuntime
 
         if (!string.Equals(version, RequiredVersion, StringComparison.Ordinal))
         {
-            return new(false, UnsupportedCode, "The loaded MsQuic runtime version is " + (version ?? "unknown") + "; only the approved 2.6.5 OpenSSL runtime is accepted. Place the official 2.6.5 OpenSSL native library app-local (msquic.dll on Windows or libmsquic.so on Linux).");
+            return new(false, UnsupportedCode, "The loaded MsQuic runtime version is " + (version ?? "unknown") + "; only the approved 2.6.5 OpenSSL runtime is accepted. Place the official 2.6.5 OpenSSL native library app-local (msquic.dll on Windows, libmsquic.so.2 or libmsquic.so on Linux, or libmsquic.dylib on macOS).");
         }
 
         return new(true, null, null);
