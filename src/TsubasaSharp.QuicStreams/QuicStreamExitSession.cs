@@ -424,7 +424,9 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
             var flow = new QuicStreamUdpFlow(
                 connection, stream, flowId, _options, _udpFlows, _lifetimeCts.Token,
                 _udpFecProfile ? _options.UdpFec : null, srtMs,
-                _udpFecProfile ? OnUdpFecPayloadQueued : null);
+                _udpFecProfile ? OnUdpFecPayloadQueued : null,
+                _udpFecProfile ? _udpFecNegotiated!.Value : default,
+                _udpFecProfile ? _udpFecReceiveCredit : null);
             stream = null;
             if (_udpFecProfile)
             {
@@ -797,6 +799,7 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
             _udpFecNegotiated = udpFecNegotiated;
             _fecSendCredit = fecProfile ? new QuicFecSendCredit(_options.Fec.ConnectionWindowBytes) : null;
             _fecReceiveCredit = fecProfile ? new FecReceiveCredit(_options.Fec.ConnectionWindowBytes) : null;
+            _udpFecReceiveCredit = udpFecProfile ? new FecReceiveCredit(_options.UdpFec.ConnectionWindowBytes) : null;
             Volatile.Write(ref _connectedRemoteEndPoint, new IPEndPoint(remote.Address, remote.Port));
             candidate = null;
             admission = null;

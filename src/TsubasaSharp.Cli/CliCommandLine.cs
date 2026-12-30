@@ -177,13 +177,23 @@ Options:
   --quic-fec-allow-plain-fallback / --no-quic-fec-allow-plain-fallback (run, check-config) Retry plain v1 only on ALPN 0x178 before bearer.
   QUIC-FEC/1 in this build is TCP CDRL only: UDP CDF is not implemented and stays fail-closed (no --quic-fec-udp).
   --quic-udp-fec / --no-quic-udp-fec (run, check-config) Explicitly enable/disable QUIC-UDP-FEC/1
-                               (ALPN ts1-quic-udp-fec/1, UDP-only tail repetition k=1, r=1).
+                               (ALPN ts1-quic-udp-fec/1, UDP-only best-effort tail/block protection).
                                Requires quicStream.enableDatagrams=true in the client config.
-  --quic-udp-fec-mode <tail|block|both> (run, check-config) UDP-FEC mode; M1 implements tail only.
+  --quic-udp-fec-mode <tail|block|both> (run, check-config) UDP-FEC mode: tail repetition, adaptive block parity, or both.
   --quic-udp-fec-small-bytes <0..1400> (run, check-config) Largest payload eligible for tail repetition; 0 disables it.
   --quic-udp-fec-small-pps <1..10000>  (run, check-config) Per-flow tail repetition token bucket in packets per second.
-  --quic-udp-fec-tail-min-loss <0..0.2> (run, check-config) Minimum loss estimate that enables tail repetition.
+  --quic-udp-fec-tail-min-loss <0..0.2> (run, check-config) Minimum loss estimate that enables tail/block protection.
   --quic-udp-fec-allow-plain-fallback / --no-quic-udp-fec-allow-plain-fallback (run, check-config) Retry plain v1 UDP only on ALPN 0x178 before bearer.
+  --quic-udp-fec-block-k <8..64> (run, check-config) Maximum data symbols per block.
+  --quic-udp-fec-parity-r <0..96> (run, check-config) Maximum repair symbols per block.
+  --quic-udp-fec-symbol-bytes <64..1400> (run, check-config) Maximum symbol width in bytes.
+  --quic-udp-fec-block-flush-ms <1..20> (run, check-config) Block flush delay from first DATA symbol.
+  --quic-udp-fec-target-residual <0.0001..0.05> (run, check-config) Target residual block failure probability.
+  --quic-udp-fec-max-overhead-ratio <0..1.25> (run, check-config) Maximum repair/data ratio per block (default 0.25).
+  --quic-udp-fec-report-interval-ms <20..200> (run, check-config) Reserved UDP_FEC_REPORT interval (no report frames yet).
+  --quic-udp-fec-flow-window-bytes <262144..16777216> (run, check-config) Per-flow per-direction receive memory window.
+  --quic-udp-fec-connection-window-bytes <1048576..67108864> (run, check-config) Per-connection shared receive memory window.
+  --quic-udp-fec-max-blocks-ahead <1..32> (run, check-config) Maximum active/ahead coded blocks per receiver.
   -h, --help                   Show this help.
 
 Runtime scope: explicit numeric IPv4/IPv6 TCP CONNECT and SOCKS5 UDP ASSOCIATE destinations

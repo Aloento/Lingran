@@ -51,6 +51,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
         internal FecReceiveCredit? FecReceiveCredit { get; set; }
         internal int UdpFecProfile;
         internal FecCapabilities UdpFecNegotiated;
+        internal FecReceiveCredit? UdpFecReceiveCredit;
         internal object UdpFecTagGate { get; } = new();
         internal HashSet<uint> UdpFecPendingTags { get; } = new();
         internal Dictionary<uint, long> UdpFecQuarantine { get; } = new();
@@ -76,8 +77,8 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
             MsQuicStream stream,
             IUdpExitConnection connection,
             UdpDatagramQueue pending,
-            UdpFecTailSender? fecSender = null,
-            UdpFecTailReceiver? fecReceiver = null)
+            UdpFecSender? fecSender = null,
+            UdpFecReceiver? fecReceiver = null)
         {
             FlowId = flowId;
             Stream = stream;
@@ -93,8 +94,8 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
         internal MsQuicStream Stream { get; }
         internal IUdpExitConnection Connection { get; }
         internal UdpDatagramQueue Pending { get; }
-        internal UdpFecTailSender? FecSender { get; }
-        internal UdpFecTailReceiver? FecReceiver { get; }
+        internal UdpFecSender? FecSender { get; }
+        internal UdpFecReceiver? FecReceiver { get; }
         internal long CreatedAtTicks { get; }
         internal long LastActivityTicks;
         internal int Closed;
@@ -1016,13 +1017,16 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
             Interlocked.Increment(ref _acceptedFlows);
 
             var pending = new UdpDatagramQueue(_options.UdpOptions.MaxPendingDatagramsPerFlow);
-            UdpFecTailSender? fecSender = null;
-            UdpFecTailReceiver? fecReceiver = null;
+            UdpFecSender? fecSender = null;
+            UdpFecReceiver? fecReceiver = null;
             if (udpFec)
             {
                 int srtMs = QuicUdpFecSupport.GetSrtMs(state.Connection);
-                fecSender = new UdpFecTailSender(flowId, _options.UdpFec, state.Connection.MaxDatagramSendSize, 0.0, 8);
-                fecReceiver = new UdpFecTailReceiver(flowId, srtMs, payload =>
+                FecCapabilities negotiated = state.UdpFecNegotiated;
+                FecReceiveCredit receiveCredit = state.UdpFecReceiveCredit
+                    ?? throw new InvalidOperationException("The UDP-FEC shared receive ledger is unavailable.");
+                fecSender = new UdpFecSender(flowId, _options.UdpFec, negotiated, state.Connection.MaxDatagramSendSize, 0.0, 8);
+                fecReceiver = new UdpFecReceiver(flowId, _options.UdpFec, negotiated, srtMs, receiveCredit, payload =>
                 {
                     UdpAssociation? current = association;
                     if (current is null || Volatile.Read(ref current.Closed) != 0) return;
@@ -1100,6 +1104,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
                 state.UdpFlows.TryRemove(flowId, out _);
                 if (udpFec) RecordUdpFecTagClosed(state, flowId);
                 association.Pending.CompleteAndDrain();
+                association.FecReceiver?.Dispose();
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -1132,6 +1137,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
                 state.UdpFlows.TryRemove(flowId, out _);
                 if (udpFec) RecordUdpFecTagClosed(state, flowId);
                 association.Pending.CompleteAndDrain();
+                association.FecReceiver?.Dispose();
             }
             if (failureCode != 0)
             {

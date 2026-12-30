@@ -11,7 +11,13 @@ public sealed partial class QuicStreamSessionServer
 {
     internal readonly record struct UdpFecFlowDiagnostics(
         long PlainSent, long TailEncoded, long DataSymbolsSent, long RepairSymbolsSent,
-        long PlainDelivered, long DirectDelivered, long RecoveredDelivered, long DuplicateDrops, long MalformedDrops);
+        long PlainDelivered, long DirectDelivered, long RecoveredDelivered, long DuplicateDrops, long MalformedDrops,
+        long BlockEncoded = 0, long BlocksClosed = 0, long BlockParitySymbolsSent = 0, long MaxParitySentInBlock = 0,
+        long BlocksCompleted = 0, long BlocksDecoded = 0, long BlocksExpired = 0, long BlocksFailed = 0,
+        long CapacityDrops = 0, long MemoryDrops = 0, long RetainedBytes = 0, long DataSymbolsReceived = 0,
+        long ParitySymbolsReceived = 0, long DecodeFailures = 0, long BlockConflicts = 0,
+        long ForeignFlowTagDrops = 0, long UnsupportedBlockDrops = 0, long TombstonesExpired = 0,
+        long OutOfWindowDrops = 0, int ActiveBlocks = 0);
 
     /// <summary>Test-only hook to seed the connection loss estimate of a live UDP-FEC flow sender.</summary>
     internal bool ObserveUdpFecLossForTesting(uint flowTag, int lost, int total)
@@ -34,12 +40,18 @@ public sealed partial class QuicStreamSessionServer
         {
             if (!state.UdpFlows.TryGetValue(flowTag, out UdpAssociation? association) || association.FecSender is null || association.FecReceiver is null)
                 continue;
-            UdpFecTailSender sender = association.FecSender;
-            UdpFecTailReceiver receiver = association.FecReceiver;
+            UdpFecSender sender = association.FecSender;
+            UdpFecReceiver receiver = association.FecReceiver;
             return new UdpFecFlowDiagnostics(
                 sender.PlainSent, sender.TailEncoded, sender.DataSymbolsSent, sender.RepairSymbolsSent,
                 receiver.PlainDelivered, receiver.DirectDelivered, receiver.RecoveredDelivered,
-                receiver.DuplicateDrops, receiver.MalformedDrops);
+                receiver.DuplicateDrops, receiver.MalformedDrops,
+                sender.BlockEncoded, sender.BlocksClosed, sender.BlockParitySymbolsSent, sender.MaxParitySentInBlock,
+                receiver.BlocksCompleted, receiver.BlocksDecoded, receiver.BlocksExpired, receiver.BlocksFailed,
+                receiver.CapacityDrops, receiver.MemoryDrops, receiver.RetainedBytes, receiver.DataSymbolsReceived,
+                receiver.ParitySymbolsReceived, receiver.DecodeFailures, receiver.BlockConflicts,
+                receiver.ForeignFlowTagDrops, receiver.UnsupportedBlockDrops, receiver.TombstonesExpired,
+                receiver.OutOfWindowDrops, receiver.ActiveBlockCount);
         }
         return null;
     }
@@ -171,6 +183,7 @@ public sealed partial class QuicStreamSessionServer
                 }
                 await admission.WriteAsync(reply, completeWrites: true, admissionCts.Token).ConfigureAwait(false);
                 state.UdpFecNegotiated = negotiated;
+                state.UdpFecReceiveCredit = new FecReceiveCredit(_options.UdpFec.ConnectionWindowBytes);
                 Volatile.Write(ref state.UdpFecProfile, 1);
                 Interlocked.Increment(ref _acceptedConnections);
                 Volatile.Write(ref state.Admitted, 1);
@@ -297,11 +310,29 @@ public sealed partial class QuicStreamSessionServer
         {
             return;
         }
+        long lastSampleMs = Environment.TickCount64;
         try
         {
             while (!state.Cts.IsCancellationRequested)
             {
-                await Task.Delay(250, state.Cts.Token).ConfigureAwait(false);
+                await Task.Delay(5, state.Cts.Token).ConfigureAwait(false);
+                long nowMs = Environment.TickCount64;
+                foreach (UdpAssociation association in state.UdpFlows.Values)
+                {
+                    if (Volatile.Read(ref association.Closed) != 0) continue;
+                    try { association.FecReceiver?.Tick(nowMs); } catch (Exception) { }
+                    try
+                    {
+                        association.FecSender?.Tick(nowMs, (first, second) =>
+                        {
+                            if (!connection.TrySendDatagram(first, second))
+                                Interlocked.Increment(ref _datagramPoolFullDropped);
+                        });
+                    }
+                    catch (Exception) { }
+                }
+                if (nowMs - lastSampleMs < 250) continue;
+                lastSampleMs = nowMs;
                 long sent;
                 long lost;
                 int srt;

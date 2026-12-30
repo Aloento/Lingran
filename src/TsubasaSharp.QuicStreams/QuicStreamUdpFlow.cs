@@ -19,8 +19,8 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
     private readonly ConcurrentDictionary<uint, QuicStreamUdpFlow> _registry;
     private readonly UdpDatagramQueue _pending;
     private readonly CancellationTokenSource _monitorCts;
-    private readonly UdpFecTailSender? _fecSender;
-    private readonly UdpFecTailReceiver? _fecReceiver;
+    private readonly UdpFecSender? _fecSender;
+    private readonly UdpFecReceiver? _fecReceiver;
     private byte[]? _deliveredBuffer;
     private int _closed;
     private int _disposed;
@@ -34,7 +34,9 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
         CancellationToken lifetimeToken,
         UdpFecOptions? udpFec = null,
         int srtMs = 0,
-        Action<bool>? fecEnqueued = null)
+        Action<bool>? fecEnqueued = null,
+        FecCapabilities negotiated = default,
+        FecReceiveCredit? udpReceiveCredit = null)
     {
         _connection = connection;
         _controlStream = controlStream;
@@ -45,8 +47,9 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
         _monitorCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken);
         if (udpFec is not null)
         {
-            _fecSender = new UdpFecTailSender(flowId, udpFec, connection.MaxDatagramSendSize, initialLossProbability: 0.0, lossWindowBlocks: 8);
-            _fecReceiver = new UdpFecTailReceiver(flowId, srtMs, payload =>
+            FecReceiveCredit credit = udpReceiveCredit ?? new FecReceiveCredit(udpFec.ConnectionWindowBytes);
+            _fecSender = new UdpFecSender(flowId, udpFec, negotiated, connection.MaxDatagramSendSize, initialLossProbability: 0.0, lossWindowBlocks: 8);
+            _fecReceiver = new UdpFecReceiver(flowId, udpFec, negotiated, srtMs, credit, payload =>
             {
                 if (Volatile.Read(ref _closed) != 0 || Volatile.Read(ref _disposed) != 0) return;
                 if (payload.Length > _options.UdpOptions.MaxDatagramPayloadBytes) return;
@@ -61,9 +64,9 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
 
     internal CancellationToken MonitorToken => _monitorCts.Token;
 
-    internal UdpFecTailSender? UdpFecSender => _fecSender;
+    internal UdpFecSender? UdpFecSender => _fecSender;
 
-    internal UdpFecTailReceiver? UdpFecReceiver => _fecReceiver;
+    internal UdpFecReceiver? UdpFecReceiver => _fecReceiver;
 
     internal bool OnDatagram(ReadOnlySpan<byte> payload, out bool droppedOldest)
     {
@@ -87,10 +90,18 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
         _fecReceiver?.UpdateSmoothedRtt(srtMs);
     }
 
+    internal void TickUdpFec(long nowMs)
+    {
+        if (Volatile.Read(ref _closed) != 0 || Volatile.Read(ref _disposed) != 0) return;
+        _fecReceiver?.Tick(nowMs);
+        _fecSender?.Tick(nowMs, SendUdpFecSegments);
+    }
+
     internal void MarkClosed(bool removeFromRegistry = false)
     {
         Interlocked.Exchange(ref _closed, 1);
         _pending.Complete();
+        _fecReceiver?.Dispose();
         if (removeFromRegistry
             && _registry.TryGetValue(FlowId, out QuicStreamUdpFlow? existing)
             && ReferenceEquals(existing, this))

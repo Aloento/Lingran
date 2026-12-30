@@ -245,6 +245,16 @@ internal static class ConfigJsonWriter
         writer.WriteNumber("smallMaxPacketsPerSecond", udpFec.SmallMaxPacketsPerSecond);
         writer.WriteNumber("tailMinLoss", udpFec.TailMinLoss);
         writer.WriteBoolean("allowPlainFallback", udpFec.AllowPlainFallback);
+        writer.WriteNumber("maxBlockK", udpFec.MaxBlockK);
+        writer.WriteNumber("maxParityR", udpFec.MaxParityR);
+        writer.WriteNumber("maxSymbolBytes", udpFec.MaxSymbolBytes);
+        writer.WriteNumber("blockFlushMs", udpFec.BlockFlushMs);
+        writer.WriteNumber("targetResidual", udpFec.TargetResidual);
+        writer.WriteNumber("maxOverheadRatio", udpFec.MaxOverheadRatio);
+        writer.WriteNumber("reportIntervalMs", udpFec.ReportIntervalMs);
+        writer.WriteNumber("flowWindowBytes", udpFec.FlowWindowBytes);
+        writer.WriteNumber("connectionWindowBytes", udpFec.ConnectionWindowBytes);
+        writer.WriteNumber("maxBlocksAhead", udpFec.MaxBlocksAhead);
         writer.WriteEndObject();
     }
 

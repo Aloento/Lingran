@@ -127,6 +127,8 @@ public sealed class QuicStreamClientOptions
                 throw new ArgumentException("UDP FEC is not supported with the Http3Exit profile.", nameof(UdpFec));
             if (Fec.Enabled)
                 throw new ArgumentException("The QUIC-FEC/1 and QUIC-UDP-FEC/1 profiles cannot both be enabled on one client session.", nameof(UdpFec));
+            if ((long)UdpFec.ConnectionWindowBytes > QuicStreamProtocol.DefaultReceiveWindowBudgetBytes)
+                throw new ArgumentException("UDP FEC ConnectionWindowBytes must not exceed the receive-window budget for one session.", nameof(UdpFec));
         }
         if (TimeProvider is null)
             throw new ArgumentException("A time provider is required.", nameof(TimeProvider));

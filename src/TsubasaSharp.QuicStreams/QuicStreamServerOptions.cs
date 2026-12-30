@@ -166,6 +166,8 @@ public sealed record QuicStreamServerOptions
                 throw new ArgumentException("UDP FEC is not supported with the Http3Exit profile.", nameof(UdpFec));
             if (Fec.Enabled)
                 throw new ArgumentException("The QUIC-FEC/1 and QUIC-UDP-FEC/1 profiles cannot both be enabled on one server.", nameof(UdpFec));
+            if ((long)MaxConcurrentSessions * UdpFec.ConnectionWindowBytes > ReceiveWindowBudgetBytes)
+                throw new ArgumentException("MaxConcurrentSessions * UDP FEC ConnectionWindowBytes must not exceed ReceiveWindowBudgetBytes.", nameof(ReceiveWindowBudgetBytes));
         }
         QuicStreamProtocol.ValidateReceiveSettings(
             StreamReceiveWindowBytes, StreamReceiveBufferBytes, ConnectionFlowControlWindowBytes,

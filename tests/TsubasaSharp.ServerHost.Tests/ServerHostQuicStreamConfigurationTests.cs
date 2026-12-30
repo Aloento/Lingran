@@ -238,7 +238,7 @@ public sealed class ServerHostQuicStreamConfigurationTests
         var enabledResult = await RunAsync(workspace, document);
         Assert.Equal(0, enabledResult.ExitCode);
         Assert.Contains(
-            "quic-udp-fec: enabled=true mode=tail smallDatagramBytes=100 smallMaxPacketsPerSecond=75 tailMinLoss=0.02 allowPlainFallback=false",
+            "quic-udp-fec: enabled=true mode=tail smallDatagramBytes=100 smallMaxPacketsPerSecond=75 tailMinLoss=0.02 maxBlockK=64 maxParityR=96 maxSymbolBytes=1400 blockFlushMs=5 targetResidual=0.002 maxOverheadRatio=0.25 reportIntervalMs=50 flowWindowBytes=1048576 connectionWindowBytes=8388608 maxBlocksAhead=8 allowPlainFallback=false",
             enabledResult.StandardOutput, StringComparison.Ordinal);
         var disabledResult = await RunAsync(workspace, document, "--no-quic-udp-fec");
         Assert.Equal(0, disabledResult.ExitCode);
@@ -248,22 +248,31 @@ public sealed class ServerHostQuicStreamConfigurationTests
         var defaultsResult = await RunAsync(workspace, defaultsDocument);
         Assert.Equal(0, defaultsResult.ExitCode);
         Assert.Contains(
-            "quic-udp-fec: enabled=false mode=tail smallDatagramBytes=128 smallMaxPacketsPerSecond=200 tailMinLoss=0.005 allowPlainFallback=false",
+            "quic-udp-fec: enabled=false mode=tail smallDatagramBytes=128 smallMaxPacketsPerSecond=200 tailMinLoss=0.005 maxBlockK=64 maxParityR=96 maxSymbolBytes=1400 blockFlushMs=5 targetResidual=0.002 maxOverheadRatio=0.25 reportIntervalMs=50 flowWindowBytes=1048576 connectionWindowBytes=8388608 maxBlocksAhead=8 allowPlainFallback=false",
             defaultsResult.StandardOutput, StringComparison.Ordinal);
 
         var tunedResult = await RunAsync(workspace, defaultsDocument,
-            "--quic-udp-fec", "--quic-udp-fec-mode", "tail", "--quic-udp-fec-small-bytes", "64",
+            "--quic-udp-fec", "--quic-udp-fec-mode", "both", "--quic-udp-fec-small-bytes", "64",
             "--quic-udp-fec-small-pps", "50", "--quic-udp-fec-tail-min-loss", "0.01",
+            "--quic-udp-fec-block-k", "16", "--quic-udp-fec-parity-r", "12",
+            "--quic-udp-fec-symbol-bytes", "1000", "--quic-udp-fec-block-flush-ms", "7",
+            "--quic-udp-fec-target-residual", "0.005", "--quic-udp-fec-max-overhead-ratio", "1.1",
+            "--quic-udp-fec-report-interval-ms", "25", "--quic-udp-fec-flow-window-bytes", "524288",
+            "--quic-udp-fec-connection-window-bytes", "2097152", "--quic-udp-fec-max-blocks-ahead", "4",
             "--quic-udp-fec-allow-plain-fallback");
         Assert.Equal(0, tunedResult.ExitCode);
         Assert.Contains(
-            "quic-udp-fec: enabled=true mode=tail smallDatagramBytes=64 smallMaxPacketsPerSecond=50 tailMinLoss=0.01 allowPlainFallback=true",
+            "quic-udp-fec: enabled=true mode=both smallDatagramBytes=64 smallMaxPacketsPerSecond=50 tailMinLoss=0.01 maxBlockK=16 maxParityR=12 maxSymbolBytes=1000 blockFlushMs=7 targetResidual=0.005 maxOverheadRatio=1.1 reportIntervalMs=25 flowWindowBytes=524288 connectionWindowBytes=2097152 maxBlocksAhead=4 allowPlainFallback=true",
             tunedResult.StandardOutput, StringComparison.Ordinal);
 
         var blockMode = await RunAsync(workspace, defaultsDocument, "--quic-udp-fec-mode", "block");
-        Assert.Equal(1, blockMode.ExitCode);
-        Assert.Contains("$.quicStream.udpFec", blockMode.StandardError, StringComparison.Ordinal);
-        Assert.Contains("mode=tail", blockMode.StandardError, StringComparison.Ordinal);
+        Assert.Equal(0, blockMode.ExitCode);
+        Assert.Contains("quic-udp-fec: enabled=false mode=block", blockMode.StandardOutput, StringComparison.Ordinal);
+
+        var badFlowWindow = await RunAsync(workspace, defaultsDocument, "--quic-udp-fec",
+            "--quic-udp-fec-flow-window-bytes", "2097152", "--quic-udp-fec-connection-window-bytes", "1048576");
+        Assert.Equal(1, badFlowWindow.ExitCode);
+        Assert.Contains("$.quicStream.udpFec", badFlowWindow.StandardError, StringComparison.Ordinal);
         var bothProfiles = await RunAsync(workspace, defaultsDocument, "--quic-fec", "--quic-udp-fec");
         Assert.Equal(1, bothProfiles.ExitCode);
         Assert.Contains("cannot be enabled together", bothProfiles.StandardError, StringComparison.Ordinal);

@@ -4,7 +4,7 @@ using TsubasaSharp.QuicFec;
 
 namespace TsubasaSharp.QuicStreams;
 
-/// <summary>Maps the <see cref="QuicStreamUdpFecConfig"/> section plus explicit CLI overrides to runtime QUIC-UDP-FEC/1 tail options.</summary>
+/// <summary>Maps the <see cref="QuicStreamUdpFecConfig"/> section plus explicit CLI overrides to runtime QUIC-UDP-FEC/1 options.</summary>
 public static class UdpFecConfiguration
 {
     /// <summary>Applies CLI tuning overrides without mutating the configured record.</summary>
@@ -20,6 +20,16 @@ public static class UdpFecConfiguration
             SmallMaxPacketsPerSecond = overrides.SmallMaxPacketsPerSecond ?? config.SmallMaxPacketsPerSecond,
             TailMinLoss = overrides.TailMinLoss ?? config.TailMinLoss,
             AllowPlainFallback = overrides.AllowPlainFallback ?? config.AllowPlainFallback,
+            MaxBlockK = overrides.MaxBlockK ?? config.MaxBlockK,
+            MaxParityR = overrides.MaxParityR ?? config.MaxParityR,
+            MaxSymbolBytes = overrides.MaxSymbolBytes ?? config.MaxSymbolBytes,
+            BlockFlushMs = overrides.BlockFlushMs ?? config.BlockFlushMs,
+            TargetResidual = overrides.TargetResidual ?? config.TargetResidual,
+            MaxOverheadRatio = overrides.MaxOverheadRatio ?? config.MaxOverheadRatio,
+            ReportIntervalMs = overrides.ReportIntervalMs ?? config.ReportIntervalMs,
+            FlowWindowBytes = overrides.FlowWindowBytes ?? config.FlowWindowBytes,
+            ConnectionWindowBytes = overrides.ConnectionWindowBytes ?? config.ConnectionWindowBytes,
+            MaxBlocksAhead = overrides.MaxBlocksAhead ?? config.MaxBlocksAhead,
         };
     }
 
@@ -42,6 +52,16 @@ public static class UdpFecConfiguration
             SmallMaxPacketsPerSecond = effective.SmallMaxPacketsPerSecond,
             TailMinLoss = effective.TailMinLoss,
             AllowPlainFallback = effective.AllowPlainFallback,
+            MaxBlockK = effective.MaxBlockK,
+            MaxParityR = effective.MaxParityR,
+            MaxSymbolBytes = effective.MaxSymbolBytes,
+            BlockFlushMs = effective.BlockFlushMs,
+            TargetResidual = effective.TargetResidual,
+            MaxOverheadRatio = effective.MaxOverheadRatio,
+            ReportIntervalMs = effective.ReportIntervalMs,
+            FlowWindowBytes = effective.FlowWindowBytes,
+            ConnectionWindowBytes = effective.ConnectionWindowBytes,
+            MaxBlocksAhead = effective.MaxBlocksAhead,
         };
     }
 
@@ -51,11 +71,9 @@ public static class UdpFecConfiguration
         UdpFecOverrides? overrides,
         out string? error)
     {
-        UdpFecOptions options = FromConfig(config, overrides);
         try
         {
-            if (options.Mode != UdpFecMode.Tail)
-                throw new NotSupportedException("QUIC-UDP-FEC/1 in this build implements only udpFec.mode=tail; block and both are not supported.");
+            UdpFecOptions options = FromConfig(config, overrides);
             options.Validate();
             error = null;
             return options;
@@ -63,11 +81,11 @@ public static class UdpFecConfiguration
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException)
         {
             error = exception.Message;
-            return options;
+            return new UdpFecOptions();
         }
     }
 
-    /// <summary>One-line effective-value echo containing every M1 UDP-FEC knob; printed at startup and check-config.</summary>
+    /// <summary>One-line effective-value echo containing every QUIC-UDP-FEC/1 knob; printed at startup and check-config.</summary>
     public static string Describe(QuicStreamUdpFecConfig config, UdpFecOverrides? overrides = null)
     {
         ArgumentNullException.ThrowIfNull(config);
@@ -77,6 +95,16 @@ public static class UdpFecConfiguration
             " smallDatagramBytes=" + o.SmallDatagramBytes.ToString(CultureInfo.InvariantCulture) +
             " smallMaxPacketsPerSecond=" + o.SmallMaxPacketsPerSecond.ToString(CultureInfo.InvariantCulture) +
             " tailMinLoss=" + o.TailMinLoss.ToString("R", CultureInfo.InvariantCulture) +
+            " maxBlockK=" + o.MaxBlockK.ToString(CultureInfo.InvariantCulture) +
+            " maxParityR=" + o.MaxParityR.ToString(CultureInfo.InvariantCulture) +
+            " maxSymbolBytes=" + o.MaxSymbolBytes.ToString(CultureInfo.InvariantCulture) +
+            " blockFlushMs=" + o.BlockFlushMs.ToString(CultureInfo.InvariantCulture) +
+            " targetResidual=" + o.TargetResidual.ToString("R", CultureInfo.InvariantCulture) +
+            " maxOverheadRatio=" + o.MaxOverheadRatio.ToString("R", CultureInfo.InvariantCulture) +
+            " reportIntervalMs=" + o.ReportIntervalMs.ToString(CultureInfo.InvariantCulture) +
+            " flowWindowBytes=" + o.FlowWindowBytes.ToString(CultureInfo.InvariantCulture) +
+            " connectionWindowBytes=" + o.ConnectionWindowBytes.ToString(CultureInfo.InvariantCulture) +
+            " maxBlocksAhead=" + o.MaxBlocksAhead.ToString(CultureInfo.InvariantCulture) +
             " allowPlainFallback=" + (o.AllowPlainFallback ? "true" : "false");
     }
 }

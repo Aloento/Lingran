@@ -10,11 +10,14 @@ public sealed partial class QuicStreamExitSession
 {
     private bool _udpFecProfile;
     private FecCapabilities? _udpFecNegotiated;
+    private FecReceiveCredit? _udpFecReceiveCredit;
     private readonly object _udpFecTagGate = new();
     private readonly HashSet<uint> _udpFecPendingTags = new();
     private readonly Dictionary<uint, long> _udpFecQuarantine = new();
 
     internal bool IsUdpFecProfile => _udpFecProfile;
+
+    internal long FecUdpReceiveCreditUsed => _udpFecReceiveCredit?.UsedBytes ?? 0;
 
     internal bool TryGetUdpFecFlowForTesting(uint flowTag, out QuicStreamUdpFlow? flow)
         => _udpFlows.TryGetValue(flowTag, out flow);
@@ -126,11 +129,20 @@ public sealed partial class QuicStreamExitSession
         {
             return;
         }
+        long lastSampleMs = Environment.TickCount64;
         try
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(5, cancellationToken).ConfigureAwait(false);
+                long nowMs = Environment.TickCount64;
+                foreach (QuicStreamUdpFlow flow in _udpFlows.Values)
+                {
+                    try { flow.TickUdpFec(nowMs); }
+                    catch (Exception) { }
+                }
+                if (nowMs - lastSampleMs < 250) continue;
+                lastSampleMs = nowMs;
                 long sent;
                 long lost;
                 int srt;

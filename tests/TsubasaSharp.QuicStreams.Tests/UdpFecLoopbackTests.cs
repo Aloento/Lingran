@@ -284,22 +284,163 @@ public sealed class UdpFecLoopbackTests
         }
     }
 
+    [ThinQuicFact]
+    public async Task Udp_fec_block_mode_sends_cauchy_parity_and_completes_blocks_over_real_datagrams()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        var created = new ConcurrentQueue<ScriptedUdpExitConnection>();
+        var blockOptions = new UdpFecOptions
+        {
+            Enabled = true,
+            Mode = UdpFecMode.Block,
+            MaxBlockK = 8,
+            MaxParityR = 12,
+            MaxSymbolBytes = 1000,
+            BlockFlushMs = 20,
+            TargetResidual = 0.002,
+            MaxOverheadRatio = 0.25,
+        };
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { EnableDatagrams = true, UdpFec = blockOptions, UdpOptions = FastUdp() },
+            udpConnector: EchoConnector(created), cancellationToken: ct);
+        var options = harness.ClientOptions(enableDatagrams: true, udpOptions: FastUdp(), udpFec: blockOptions);
+        await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: options);
+        await session.StartAsync(ct);
+        Assert.Equal(ClientRuntimeState.Connected, session.State);
+        await using IEntryUdpFlow flow = await session.OpenUdpExitAsync(LoopbackRequest(), ct);
+        UdpExitAuthorizationContext context = Assert.Single(harness.UdpAuthorizer.Contexts);
+        uint flowTag = context.FlowId;
+        Assert.True(session.TryGetUdpFecFlowForTesting(flowTag, out QuicStreamUdpFlow? internalFlow));
+
+        // Arm the sender's upper-bound loss estimator so block mode is eligible. Eight payloads fill
+        // k=8 synchronously and close the block with systematic Cauchy parity rows.
+        internalFlow!.UdpFecSender!.ObserveLossBlock(5, 100);
+        byte[][] payloads = Enumerable.Range(0, 8).Select(i => ThinQuicTestData.Payload(400 + i)).ToArray();
+        foreach (byte[] payload in payloads) await flow.SendAsync(payload, ct);
+        for (int i = 0; i < payloads.Length; i++)
+        {
+            EntryDatagram? reply = await flow.ReceiveAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.NotNull(reply);
+            Assert.Equal(payloads[i], reply!.Value.Payload.ToArray());
+        }
+
+        Assert.Equal(0, internalFlow.UdpFecSender.PlainSent);
+        Assert.Equal(8, internalFlow.UdpFecSender.BlockEncoded);
+        Assert.Equal(1, internalFlow.UdpFecSender.BlocksClosed);
+        Assert.Equal(8, internalFlow.UdpFecSender.DataSymbolsSent);
+        Assert.True(internalFlow.UdpFecSender.RepairSymbolsSent >= 1);
+        Assert.True(internalFlow.UdpFecSender.BlockParitySymbolsSent >= 1);
+        Assert.True(internalFlow.UdpFecSender.MaxParitySentInBlock >= 1);
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(() =>
+        {
+            QuicStreamSessionServer.UdpFecFlowDiagnostics? d = harness.Server.GetUdpFecDiagnosticsForTesting(flowTag);
+            return d is { BlocksCompleted: >= 1, ParitySymbolsReceived: >= 1, RetainedBytes: 0 } && d.Value.MalformedDrops == 0;
+        }, TimeSpan.FromSeconds(10)));
+        QuicStreamSessionServer.UdpFecFlowDiagnostics server = harness.Server.GetUdpFecDiagnosticsForTesting(flowTag)!.Value;
+        Assert.Equal(8, server.DataSymbolsReceived);
+        Assert.True(server.ParitySymbolsReceived >= 1);
+        Assert.Equal(1, server.BlocksCompleted);
+        // All eight DATA symbols arrive directly on clean loopback: no erasure decode is needed.
+        Assert.Equal(0, server.BlocksDecoded);
+        Assert.Equal(0, server.MalformedDrops);
+        Assert.Equal(0, server.BlockConflicts);
+        Assert.Equal(0, server.MemoryDrops);
+        Assert.Equal(0, session.FecUdpReceiveCreditUsed);
+
+        await flow.DisposeAsync();
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => harness.Server.Statistics.ActiveFlows == 0 && harness.Server.Statistics.CompletedFlows == 1, TimeSpan.FromSeconds(10)));
+    }
+
+    [ThinQuicFact]
+    public async Task Udp_fec_negotiates_the_minimum_block_capabilities_and_uses_them_end_to_end()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        var created = new ConcurrentQueue<ScriptedUdpExitConnection>();
+        var serverOptions = new UdpFecOptions
+        {
+            Enabled = true,
+            Mode = UdpFecMode.Block,
+            MaxBlockK = 8,
+            MaxParityR = 5,
+            MaxSymbolBytes = 800,
+            BlockFlushMs = 20,
+        };
+        var clientOptions = new UdpFecOptions
+        {
+            Enabled = true,
+            Mode = UdpFecMode.Block,
+            MaxBlockK = 16,
+            MaxParityR = 12,
+            MaxSymbolBytes = 1000,
+            BlockFlushMs = 20,
+        };
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { EnableDatagrams = true, UdpFec = serverOptions, UdpOptions = FastUdp() },
+            udpConnector: EchoConnector(created), cancellationToken: ct);
+        var options = harness.ClientOptions(enableDatagrams: true, udpOptions: FastUdp(), udpFec: clientOptions);
+        await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: options);
+        await session.StartAsync(ct);
+        Assert.Equal(ClientRuntimeState.Connected, session.State);
+        await using IEntryUdpFlow flow = await session.OpenUdpExitAsync(LoopbackRequest(), ct);
+        UdpExitAuthorizationContext context = Assert.Single(harness.UdpAuthorizer.Contexts);
+        uint flowTag = context.FlowId;
+        Assert.True(session.TryGetUdpFecFlowForTesting(flowTag, out QuicStreamUdpFlow? internalFlow));
+        UdpFecSender sender = internalFlow!.UdpFecSender!;
+        Assert.Equal(8, sender.EffectiveMaxBlockK);
+        Assert.Equal(5, sender.EffectiveMaxParityR);
+        Assert.Equal(800, sender.EffectiveMaxSymbolBytes);
+
+        // Eight 300-byte payloads fill the negotiated k=8 block; the smaller peer limits apply.
+        sender.ObserveLossBlock(5, 100);
+        byte[][] payloads = Enumerable.Range(0, 8).Select(i => ThinQuicTestData.Payload(300 + i)).ToArray();
+        foreach (byte[] payload in payloads) await flow.SendAsync(payload, ct);
+        for (int i = 0; i < payloads.Length; i++)
+        {
+            EntryDatagram? reply = await flow.ReceiveAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.NotNull(reply);
+            Assert.Equal(payloads[i], reply!.Value.Payload.ToArray());
+        }
+        Assert.Equal(1, sender.BlocksClosed);
+        Assert.Equal(0, sender.PlainSent);
+        Assert.InRange(sender.MaxParitySentInBlock, 1, 5);
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(() =>
+        {
+            QuicStreamSessionServer.UdpFecFlowDiagnostics? d = harness.Server.GetUdpFecDiagnosticsForTesting(flowTag);
+            return d is { BlocksCompleted: 1, RetainedBytes: 0 };
+        }, TimeSpan.FromSeconds(10)));
+        QuicStreamSessionServer.UdpFecFlowDiagnostics server = harness.Server.GetUdpFecDiagnosticsForTesting(flowTag)!.Value;
+        Assert.Equal(0, server.MalformedDrops);
+        Assert.Equal(0, server.MemoryDrops);
+        Assert.Equal(0, server.CapacityDrops);
+        Assert.Equal(0, server.BlockConflicts);
+        await flow.DisposeAsync();
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => harness.Server.Statistics.ActiveFlows == 0 && harness.Server.Statistics.CompletedFlows == 1, TimeSpan.FromSeconds(10)));
+    }
+
+
     [Fact]
-    public void Udp_fec_runtime_options_require_explicit_datagrams_and_m1_tail_only()
+    public void Udp_fec_runtime_options_require_explicit_datagrams_and_validate_m2_modes_and_budgets()
     {
         QuicStreamClientOptions BaseClient() => new() { TrustRoots = [], EnableDatagrams = true };
         BaseClient().Validate();
         Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { UdpFec = TailOptions() }.Validate());
         Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { EnableDatagrams = true, Fec = new QuicFecOptions { Enabled = true }, UdpFec = TailOptions() }.Validate());
         Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { EnableDatagrams = true, Profile = QuicStreamProfile.Http3Exit, UdpFec = TailOptions() }.Validate());
-        Assert.Throws<NotSupportedException>(() => new QuicStreamClientOptions { EnableDatagrams = true, UdpFec = new UdpFecOptions { Enabled = true, Mode = UdpFecMode.Block } }.Validate());
+        new QuicStreamClientOptions { EnableDatagrams = true, UdpFec = new UdpFecOptions { Enabled = true, Mode = UdpFecMode.Block } }.Validate();
+        new QuicStreamClientOptions { EnableDatagrams = true, UdpFec = new UdpFecOptions { Enabled = true, Mode = UdpFecMode.Both } }.Validate();
+        Assert.ThrowsAny<ArgumentException>(() => new QuicStreamClientOptions { EnableDatagrams = true, UdpFec = new UdpFecOptions { Enabled = true, FlowWindowBytes = 2 * 1024 * 1024, ConnectionWindowBytes = 1024 * 1024 } }.Validate());
         Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { UdpFec = null! }.Validate());
         BearerTokenService tokens = new(new InMemoryBearerTokenStore());
         Assert.Throws<ArgumentException>(() => new QuicStreamServerOptions { Authenticator = tokens, UdpFec = TailOptions() }.Validate(requireCertificate: false));
         new QuicStreamServerOptions { Authenticator = tokens, EnableDatagrams = true, UdpFec = TailOptions() }.Validate(requireCertificate: false);
         Assert.Throws<ArgumentException>(() => new QuicStreamServerOptions { Authenticator = tokens, EnableDatagrams = true, Profile = QuicStreamProfile.Http3Exit, UdpFec = TailOptions() }.Validate(requireCertificate: false));
         Assert.Throws<ArgumentException>(() => new QuicStreamServerOptions { Authenticator = tokens, EnableDatagrams = true, Fec = new QuicFecOptions { Enabled = true }, UdpFec = TailOptions() }.Validate(requireCertificate: false));
-        Assert.Throws<NotSupportedException>(() => new QuicStreamServerOptions { Authenticator = tokens, EnableDatagrams = true, UdpFec = new UdpFecOptions { Enabled = true, Mode = UdpFecMode.Both } }.Validate(requireCertificate: false));
+        new QuicStreamServerOptions { Authenticator = tokens, EnableDatagrams = true, UdpFec = new UdpFecOptions { Enabled = true, Mode = UdpFecMode.Both } }.Validate(requireCertificate: false);
+        Assert.Throws<ArgumentException>(() => new QuicStreamServerOptions { Authenticator = tokens, EnableDatagrams = true, MaxConcurrentSessions = 64, UdpFec = TailOptions() }.Validate(requireCertificate: false));
 
         // UDP FEC options are independent from the reserved TCP FEC UDP flag.
         Assert.False(new UdpFecOptions().Enabled);

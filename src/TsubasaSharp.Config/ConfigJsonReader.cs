@@ -1182,6 +1182,36 @@ internal static class ConfigJsonReader
                 case "allowPlainFallback":
                     udpFec = udpFec with { AllowPlainFallback = ReadBoolean(field.Value, field.Path, bag) };
                     break;
+                case "maxBlockK":
+                    udpFec = udpFec with { MaxBlockK = ReadOptionalInt32(field, bag) ?? udpFec.MaxBlockK };
+                    break;
+                case "maxParityR":
+                    udpFec = udpFec with { MaxParityR = ReadOptionalInt32(field, bag) ?? udpFec.MaxParityR };
+                    break;
+                case "maxSymbolBytes":
+                    udpFec = udpFec with { MaxSymbolBytes = ReadOptionalInt32(field, bag) ?? udpFec.MaxSymbolBytes };
+                    break;
+                case "blockFlushMs":
+                    udpFec = udpFec with { BlockFlushMs = ReadOptionalInt32(field, bag) ?? udpFec.BlockFlushMs };
+                    break;
+                case "targetResidual":
+                    udpFec = udpFec with { TargetResidual = ReadOptionalDouble(field, bag) ?? udpFec.TargetResidual };
+                    break;
+                case "maxOverheadRatio":
+                    udpFec = udpFec with { MaxOverheadRatio = ReadOptionalDouble(field, bag) ?? udpFec.MaxOverheadRatio };
+                    break;
+                case "reportIntervalMs":
+                    udpFec = udpFec with { ReportIntervalMs = ReadOptionalInt32(field, bag) ?? udpFec.ReportIntervalMs };
+                    break;
+                case "flowWindowBytes":
+                    udpFec = udpFec with { FlowWindowBytes = ReadOptionalInt32(field, bag) ?? udpFec.FlowWindowBytes };
+                    break;
+                case "connectionWindowBytes":
+                    udpFec = udpFec with { ConnectionWindowBytes = ReadOptionalInt32(field, bag) ?? udpFec.ConnectionWindowBytes };
+                    break;
+                case "maxBlocksAhead":
+                    udpFec = udpFec with { MaxBlocksAhead = ReadOptionalInt32(field, bag) ?? udpFec.MaxBlocksAhead };
+                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;

@@ -34,7 +34,7 @@ Tsubasa-Sharp 是一个轻量代理：它把 TCP 连接（以及可选的 UDP �
 | **LegacyV0 TCP**（默认） | 大多数需要可靠 TCP 代理的部署 | 服务端 cover 监听器加独立的 `quicStream` UDP 端口；客户端节点 endpoint 使用该 QUIC 端口 |
 | **LegacyV0 TCP + UDP DATAGRAM** | 能容忍丢包的 UDP 应用 | 双方显式启用：客户端 `quicStream.enableDatagrams: true`，服务端 `quicStream.udpExit.allow` |
 | **QUIC-FEC/1 TCP** | 丢包路径上需要编码恢复的 TCP 出口 | 双方设置 `quicStream.fec.enabled: true` 并匹配 FEC 限制；客户端还要设置 `quicStream.enableDatagrams: true`（启用 FEC 的服务端会自行开启 DATAGRAM）；见 [QUIC-FEC/1](quic-fec.md) |
-| **QUIC-UDP-FEC/1 tail（M1）** | 需要可选尾部/突发丢包保护的尽力而为 UDP 数据报 | 仅 UDP、实验性、默认关闭：服务端 `quicStream.udpFec.enabled: true`；客户端还需 `quicStream.enableDatagrams: true`；只实现 `mode=tail` 的 k=1 重复；见 [QUIC-UDP-FEC/1](quic-udp-fec.md) |
+| **QUIC-UDP-FEC/1（M2）** | 需要可选尾部/突发丢包保护的尽力而为 UDP 数据报 | 仅 UDP、实验性、默认关闭：服务端 `quicStream.udpFec.enabled: true`；客户端还需 `quicStream.enableDatagrams: true`；支持 `mode=tail`、`block`、`both` 与有界 Cauchy GF(256) 校验；见 [QUIC-UDP-FEC/1](quic-udp-fec.md) |
 | **HTTP/3 cover**（`http3Exit`） | 位于支持 HTTP/3 的公共 cover 端点之后的 TCP 出口 | 双方设置 `quicStream.profile: http3Exit`；服务端 QUIC 端口与某个 cover 监听器一致 |
 | **Windows TUN** | Windows 上的前台数值 IPv4 TCP 捕获 | `tun` 配置，加上显式 `run --tun-adapter ... --tun-state-dir ...` 参数与 Wintun |
 | **QUIC-L3/1 宿主** | 显式启用的原始 IP TUN 隧道，内核转发/NAT/ICMP | 双方加入 `l3`；客户端 `run --l3 --l3-state-dir <dir>`；服务端网关为 Linux/macOS 14+（macOS 为局部 IPv4-only），客户端路由后端支持 Linux/Windows/macOS（仅有真实 Wintun/utun 地址/路由门禁，不是 `L3TunHost` + QUIC 的真实隧道流量运行；Windows 服务端网关未实现） |
@@ -45,7 +45,7 @@ Tsubasa-Sharp 是一个轻量代理：它把 TCP 连接（以及可选的 UDP �
 - [模块地图](modules.md) —— 按职责列出的主要项目及其工程说明链接。
 - [开发与测试](development.md) —— 构建、测试、打包与仓库检查。
 - [QUIC-FEC/1 TCP 配置](quic-fec.md) —— 编码丢包恢复的线格式、接收 credit、校验与限制。
-- [QUIC-UDP-FEC/1 tail 配置](quic-udp-fec.md) —— 仅 UDP 的尾部重复线格式、丢包采样、配置与 M1 限制。
+- [QUIC-UDP-FEC/1 配置](quic-udp-fec.md) —— 仅 UDP 的 tail 重复与自适应 block Cauchy 校验线格式、内存上限、丢包采样、配置与 M2 限制。
 - [状态与限制](status.md) —— 哪些已接入、哪些按需启用、哪些未验证或未交付。
 - [根 README](../../README.zh-CN.md) · [许可证](../../LICENSE) · [第三方声明](../../THIRD-PARTY-NOTICES.md)
 
