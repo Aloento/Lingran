@@ -126,20 +126,33 @@ public sealed class WindowsL3RealIntegrationTests
             Assert.Equal(before4.DadTransmits, after4.DadTransmits);
             Assert.Equal(before6.DadTransmits, after6.DadTransmits);
 
+            // Windows removes auto-configured IPv4 APIPA and its kernel Local routes when a manual lease address is
+            // assigned. That OS-owned state is volatile; every other baseline address must remain, and no address
+            // outside baseline plus the accepted lease may appear. The platform never deletes or invents APIPA itself.
             HashSet<string> baselineTunAddresses = ready.Addresses.Where(address => address.InterfaceIndex == target.InterfaceIndex).Select(AddressKey).ToHashSet(StringComparer.Ordinal);
+            HashSet<string> volatileBaselineAddresses = ready.Addresses.Where(address => address.InterfaceIndex == target.InterfaceIndex && IsVolatileAutoAddress(address)).Select(AddressKey).ToHashSet(StringComparer.Ordinal);
             HashSet<string> afterTunAddresses = after.Addresses.Where(address => address.InterfaceIndex == target.InterfaceIndex).Select(AddressKey).ToHashSet(StringComparer.Ordinal);
             var expectedTunAddresses = new HashSet<string>(baselineTunAddresses, StringComparer.Ordinal);
+            expectedTunAddresses.ExceptWith(volatileBaselineAddresses);
             foreach (WindowsL3OwnedAddress address in decision.Desired.Addresses)
             {
                 string key = AddressKey(target.InterfaceIndex, address.AddressFamily, IPAddress.Parse(address.IpAddress), address.PrefixLength);
                 Assert.Contains(key, afterTunAddresses);
                 expectedTunAddresses.Add(key);
             }
-            Assert.Equal(expectedTunAddresses.OrderBy(value => value, StringComparer.Ordinal), afterTunAddresses.OrderBy(value => value, StringComparer.Ordinal));
+            Assert.All(expectedTunAddresses, key => Assert.Contains(key, afterTunAddresses));
+            foreach (WindowsL3Address actual in after.Addresses.Where(address => address.InterfaceIndex == target.InterfaceIndex))
+            {
+                string key = AddressKey(actual);
+                Assert.True(expectedTunAddresses.Contains(key) || volatileBaselineAddresses.Contains(key) || IsVolatileAutoAddress(actual),
+                    "Apply produced an unexpected TUN address that is neither stable baseline, accepted lease, nor OS-managed auto-configuration: " + key);
+            }
             Assert.Contains(after.Addresses, address => address.InterfaceIndex == target.InterfaceIndex && address.AddressFamily == "IPv4" && address.PrefixLength == 32 && Canonical(address.Address) == Canonical(LeaseV4));
             Assert.Contains(after.Addresses, address => address.InterfaceIndex == target.InterfaceIndex && address.AddressFamily == "IPv6" && address.PrefixLength == 128 && Canonical(address.Address) == Canonical(LeaseV6));
 
             HashSet<string> baselineRoutes = ready.Routes.Select(RouteKey).ToHashSet(StringComparer.Ordinal);
+            HashSet<string> volatileBaselineRoutes = ready.Routes.Where(route => IsVolatileAutoRoute(route, target.InterfaceIndex)).Select(RouteKey).ToHashSet(StringComparer.Ordinal);
+            HashSet<string> stableBaselineRoutes = baselineRoutes.Where(route => !volatileBaselineRoutes.Contains(route)).ToHashSet(StringComparer.Ordinal);
             HashSet<string> afterRoutes = after.Routes.Select(RouteKey).ToHashSet(StringComparer.Ordinal);
             var expectedAddedRoutes = new HashSet<string>(StringComparer.Ordinal);
             foreach (WindowsL3OwnedRoute capture in decision.Desired.CaptureRoutes)
@@ -154,7 +167,7 @@ public sealed class WindowsL3RealIntegrationTests
                 Assert.Contains(key, afterRoutes);
                 expectedAddedRoutes.Add(key);
             }
-            Assert.All(baselineRoutes, route => Assert.Contains(route, afterRoutes));
+            Assert.All(stableBaselineRoutes, route => Assert.Contains(route, afterRoutes));
             foreach (string added in afterRoutes.Where(route => !baselineRoutes.Contains(route)))
             {
                 if (expectedAddedRoutes.Contains(added)) continue;
@@ -179,9 +192,24 @@ public sealed class WindowsL3RealIntegrationTests
             Assert.Equal(NormalizeGuid(target.Guid), NormalizeGuid(restoredAdapter.Guid));
             AssertIpInterfaceEqual(before4, restored.IpInterfaces.Single(row => row.InterfaceIndex == target.InterfaceIndex && row.AddressFamily == "IPv4"));
             AssertIpInterfaceEqual(before6, restored.IpInterfaces.Single(row => row.InterfaceIndex == target.InterfaceIndex && row.AddressFamily == "IPv6"));
-            Assert.Equal(AddressKeys(ready, target.InterfaceIndex), AddressKeys(restored, target.InterfaceIndex));
-            Assert.Equal(RouteKeys(ready, target.InterfaceIndex), RouteKeys(restored, target.InterfaceIndex));
-            Assert.Equal(ready.Routes.Select(RouteKey).OrderBy(value => value, StringComparer.Ordinal), restored.Routes.Select(RouteKey).OrderBy(value => value, StringComparer.Ordinal));
+            // The platform removes only owned lease addresses and routes. Windows may or may not re-acquire IPv4
+            // APIPA after the manual lease is removed, so compare all stable baseline state and permit only a subset of
+            // baseline OS APIPA addresses/routes to reappear; nothing outside the baseline may remain.
+            Assert.Equal(StableAddressKeys(ready, target.InterfaceIndex), StableAddressKeys(restored, target.InterfaceIndex));
+            Assert.Equal(StableRouteKeys(ready, target.InterfaceIndex), StableRouteKeys(restored, target.InterfaceIndex));
+            HashSet<string> baselineAllAddresses = ready.Addresses.Where(address => address.InterfaceIndex == target.InterfaceIndex).Select(AddressKey).ToHashSet(StringComparer.Ordinal);
+            foreach (WindowsL3Address address in restored.Addresses.Where(address => address.InterfaceIndex == target.InterfaceIndex))
+            {
+                Assert.True(baselineAllAddresses.Contains(AddressKey(address)) || IsVolatileAutoAddress(address),
+                    "Rollback left an unexpected TUN address: " + AddressKey(address));
+            }
+            HashSet<string> desiredAddressKeys = decision.Desired.Addresses.Select(address => AddressKey(target.InterfaceIndex, address.AddressFamily, IPAddress.Parse(address.IpAddress), address.PrefixLength)).ToHashSet(StringComparer.Ordinal);
+            Assert.All(desiredAddressKeys, key => Assert.DoesNotContain(key, restored.Addresses.Where(address => address.InterfaceIndex == target.InterfaceIndex).Select(AddressKey)));
+            HashSet<string> baselineAllRoutes = ready.Routes.Select(RouteKey).ToHashSet(StringComparer.Ordinal);
+            Assert.All(restored.Routes, route => Assert.True(baselineAllRoutes.Contains(RouteKey(route)) || IsVolatileAutoRoute(route, target.InterfaceIndex),
+                "Rollback left an unexpected route: " + RouteKey(route)));
+            var ownedRouteKeys = decision.Desired.CaptureRoutes.Concat(decision.Desired.BypassRoutes).Select(RouteKey).ToHashSet(StringComparer.Ordinal);
+            Assert.All(ownedRouteKeys, key => Assert.DoesNotContain(key, restored.Routes.Select(RouteKey)));
             Assert.Equal(dnsProxyBefore, await CaptureDnsProxyAsync());
             Assert.Equal(new[] { "RolledBack" }, JournalStatuses(stateDir));
             Console.WriteLine("[l3-real] rolled-back snapshot:" + Environment.NewLine + DescribeSnapshot(restored, adapterName));
@@ -290,6 +318,29 @@ public sealed class WindowsL3RealIntegrationTests
 
     private static string[] AddressKeys(WindowsL3Snapshot snapshot, int interfaceIndex)
         => snapshot.Addresses.Where(address => address.InterfaceIndex == interfaceIndex).Select(AddressKey).OrderBy(value => value, StringComparer.Ordinal).ToArray();
+
+    private static bool IsIPv4LinkLocal(IPAddress address)
+    {
+        byte[] bytes = address.GetAddressBytes();
+        return bytes.Length == 4 && bytes[0] == 169 && bytes[1] == 254;
+    }
+
+    private static bool IsVolatileAutoAddress(WindowsL3Address address)
+        => address.AddressFamily == "IPv4" && address.PrefixLength == 16 && IsIPv4LinkLocal(address.Address)
+            && string.Equals(address.PrefixOrigin, "WellKnown", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(address.SuffixOrigin, "Link", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsVolatileAutoRoute(WindowsL3Route route, int interfaceIndex)
+        => route.InterfaceIndex == interfaceIndex && route.AddressFamily == "IPv4" && route.Prefix.IsIPv4
+            && IsIPv4LinkLocal(route.Prefix.Network) && string.Equals(route.Protocol, "Local", StringComparison.OrdinalIgnoreCase);
+
+    private static string[] StableAddressKeys(WindowsL3Snapshot snapshot, int interfaceIndex)
+        => snapshot.Addresses.Where(address => address.InterfaceIndex == interfaceIndex && !IsVolatileAutoAddress(address))
+            .Select(AddressKey).OrderBy(value => value, StringComparer.Ordinal).ToArray();
+
+    private static string[] StableRouteKeys(WindowsL3Snapshot snapshot, int interfaceIndex)
+        => snapshot.Routes.Where(route => !IsVolatileAutoRoute(route, interfaceIndex))
+            .Select(RouteKey).OrderBy(value => value, StringComparer.Ordinal).ToArray();
 
     private static string AddressKey(WindowsL3Address address)
         => $"{address.InterfaceIndex}|{address.AddressFamily}|{Canonical(address.Address)}/{address.PrefixLength}|{address.PrefixOrigin}|{address.SuffixOrigin}";
