@@ -168,8 +168,12 @@ public static class FecControlFrameCodec
                 ushort lastDataLen = BinaryPrimitives.ReadUInt16BigEndian(body[6..8]);
                 ushort finReserved = BinaryPrimitives.ReadUInt16BigEndian(body[8..10]);
                 if (finReserved != 0) { error = FecProtocolError.ReservedNonZero; break; }
-                if (lastSymbolIndex >= CauchyReedSolomon.MaxBlockK) { error = FecProtocolError.InvalidSymbolIndex; break; }
-                if (lastDataLen is < 1 or > CauchyReedSolomon.MaxSymbolBytes) { error = FecProtocolError.InvalidDataLength; break; }
+                bool emptyFin = lastBlockId == 0 && lastSymbolIndex == QuicFecProtocol.EmptyFinSymbolIndex && lastDataLen == 0;
+                if (!emptyFin)
+                {
+                    if (lastSymbolIndex >= CauchyReedSolomon.MaxBlockK) { error = FecProtocolError.InvalidSymbolIndex; break; }
+                    if (lastDataLen is < 1 or > CauchyReedSolomon.MaxSymbolBytes) { error = FecProtocolError.InvalidDataLength; break; }
+                }
                 frame = new FecFinFrame(lastBlockId, lastSymbolIndex, lastDataLen, finReserved);
                 break;
             case FecControlFrameType.Abort:
@@ -257,6 +261,8 @@ public static class FecControlFrameCodec
         {
             case FecFinFrame fin:
                 if (fin.Reserved != 0) return FecProtocolError.ReservedNonZero;
+                if (fin.LastBlockId == 0 && fin.LastSymbolIndex == QuicFecProtocol.EmptyFinSymbolIndex && fin.LastDataLen == 0)
+                    return FecProtocolError.None;
                 if (fin.LastSymbolIndex >= CauchyReedSolomon.MaxBlockK) return FecProtocolError.InvalidSymbolIndex;
                 if (fin.LastDataLen is < 1 or > CauchyReedSolomon.MaxSymbolBytes) return FecProtocolError.InvalidDataLength;
                 return FecProtocolError.None;

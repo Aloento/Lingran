@@ -25,6 +25,8 @@ public static class ServerHostCommandLine
         "  --secret-file-root <directory>      Root directory for SecretReference kind=file\n" +
         "  --tls12-compatibility               Enable TLS 1.2 for legacy/test use (not anti-detection eligible)\n" +
         "  --ephemeral-ports-for-testing       Bind every public listener to port 0 (testing only)\n" +
+        "  --quic-fec                          Explicitly enable the opt-in QUIC-FEC/1 ALPN and TCP CDRL profile\n" +
+        "  --no-quic-fec                       Explicitly disable QUIC-FEC/1 even if quicStream.fec.enabled is true\n" +
         "  --help, -h                          Show this help\n" +
         "\n" +
         "No ACME issuance is implemented. The host never falls back to plaintext or an upstream site.\n" +
@@ -94,6 +96,7 @@ public static class ServerHostCommandLine
                 AllowExternalCertificateFiles = parsed.AllowExternalCertificateFiles,
                 AllowTls12Compatibility = parsed.Tls12Compatibility,
                 UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting,
+                EnableQuicFec = parsed.EnableQuicFec,
                 FileSecretResolver = parsed.SecretFileRoot is null ? null : new FileSecretResolver(parsed.SecretFileRoot),
             };
         }
@@ -152,13 +155,14 @@ public static class ServerHostCommandLine
         WriteCertificateLine(output, result.Certificate!, result.AntiDetectionEligible);
         foreach (var warning in result.Warnings) output.WriteLine("warning: " + SingleLine(warning));
         if (configuration.QuicStream is not null)
-            WriteThinCheckLines(output, configuration.QuicStream);
+            WriteThinCheckLines(output, configuration.QuicStream, options);
         Flush(output, error);
         return 0;
     }
 
-    private static void WriteThinCheckLines(TextWriter output, ServerQuicStreamConfig configured)
+    private static void WriteThinCheckLines(TextWriter output, ServerQuicStreamConfig configured, ServerHostOptions options)
     {
+        bool fecEnabled = options.EnableQuicFec ?? configured.Fec.Enabled;
         output.WriteLine("carrier: " + QuicStreamServerConfiguration.CarrierName);
         output.WriteLine("quic-stream: bind=" + SingleLine(configured.Bind) +
             " port=" + configured.Port.ToString(CultureInfo.InvariantCulture) +
@@ -166,7 +170,11 @@ public static class ServerHostCommandLine
             " tls=TLS 1.3" +
             " allowRules=" + configured.Allow.Length.ToString(CultureInfo.InvariantCulture) +
             " maxConcurrentSessions=" + configured.MaxConcurrentSessions.ToString(CultureInfo.InvariantCulture) +
-            " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture));
+            " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture) +
+            " fec=" + (fecEnabled ? "enabled" : "disabled") +
+            " fecMaxBlockK=" + configured.Fec.MaxBlockK.ToString(CultureInfo.InvariantCulture) +
+            " fecMaxParityR=" + configured.Fec.MaxParityR.ToString(CultureInfo.InvariantCulture) +
+            " fecMaxSymbolBytes=" + configured.Fec.MaxSymbolBytes.ToString(CultureInfo.InvariantCulture));
     }
 
     private static async Task<int> RunServeAsync(
@@ -418,6 +426,22 @@ public static class ServerHostCommandLine
                 case "--ephemeral-ports-for-testing":
                     parsed.EphemeralPortsForTesting = true;
                     break;
+                case "--quic-fec":
+                    if (parsed.EnableQuicFec == true)
+                    {
+                        error = "--quic-fec may be specified only once.";
+                        return false;
+                    }
+                    parsed.EnableQuicFec = true;
+                    break;
+                case "--no-quic-fec":
+                    if (parsed.EnableQuicFec == false)
+                    {
+                        error = "--no-quic-fec may be specified only once.";
+                        return false;
+                    }
+                    parsed.EnableQuicFec = false;
+                    break;
                 default:
                     error = "unknown option.";
                     return false;
@@ -444,6 +468,7 @@ public static class ServerHostCommandLine
         public bool AllowExternalCertificateFiles { get; set; }
         public bool Tls12Compatibility { get; set; }
         public bool EphemeralPortsForTesting { get; set; }
+        public bool? EnableQuicFec { get; set; }
         public bool HelpRequested { get; set; }
     }
 }

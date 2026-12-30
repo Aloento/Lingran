@@ -1,9 +1,9 @@
 namespace TsubasaSharp.QuicFec;
 
 /// <summary>
-/// Default-disabled configuration surface for the isolated QUIC-FEC/1 kernel.
-/// Production code does not reference this project yet: M0/M1 stays behind a
-/// disabled option until BBR/P4 results and root review. Enabled defaults to false.
+/// Default-disabled configuration surface for the QUIC-FEC/1 profile. Production
+/// QUIC-STREAM/1 behavior stays untouched unless Enabled is explicitly opted in.
+/// Enabled defaults to false; UdpFec defaults to false until the CDF kernel exists.
 /// </summary>
 public sealed class QuicFecOptions
 {
@@ -13,8 +13,8 @@ public sealed class QuicFecOptions
     /// <summary>Offer TCP CDRL flows when enabled.</summary>
     public bool TcpFec { get; set; } = true;
 
-    /// <summary>Offer UDP CDF associations when enabled.</summary>
-    public bool UdpFec { get; set; } = true;
+    /// <summary>Offer UDP CDF associations when enabled. Reserved; the M2 profile is TCP CDRL only.</summary>
+    public bool UdpFec { get; set; }
 
     /// <summary>Advertised maximum data symbols per block (8..64).</summary>
     public byte MaxBlockK { get; set; } = QuicFecProtocol.DefaultMaxBlockK;

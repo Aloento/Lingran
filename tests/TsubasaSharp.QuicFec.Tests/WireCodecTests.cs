@@ -29,7 +29,7 @@ public sealed class WireCodecTests
         Assert.False(options.Enabled);
         Assert.False(options.AllowPlainFallback);
         Assert.True(options.TcpFec);
-        Assert.True(options.UdpFec);
+        Assert.False(options.UdpFec);
         Assert.Equal(64, options.MaxBlockK);
         Assert.Equal(96, options.MaxParityR);
         Assert.Equal(1400, options.MaxSymbolBytes);
@@ -46,7 +46,7 @@ public sealed class WireCodecTests
         FecCapabilities capabilities = options.ToCapabilities();
         Assert.Equal(QuicFecProtocol.Version, capabilities.Version);
         Assert.True(capabilities.SupportsTcp);
-        Assert.True(capabilities.SupportsUdp);
+        Assert.False(capabilities.SupportsUdp);
         Assert.Throws<ArgumentOutOfRangeException>(() => new QuicFecOptions { BlockFlushMs = 0 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new QuicFecOptions { TargetResidual = 0.1 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new QuicFecOptions { MaxOverheadRatio = 2 }.Validate());

@@ -20,6 +20,15 @@ public static class QuicFecProtocol
     /// <summary>Fixed FecHello record length (client and server capability records).</summary>
     public const int HelloLength = 6;
 
+    /// <summary>FIN marker used for an empty sending direction: LastBlockId=0, LastSymbolIndex=0xFFFF, LastDataLen=0.</summary>
+    public const ushort EmptyFinSymbolIndex = 0xFFFF;
+
+    /// <summary>Bounded MsQuic receive queue used while QUIC-FEC/1 DATAGRAM negotiation is active.</summary>
+    public const int ReceiveQueueCapacity = 1024;
+
+    /// <summary>FEC admission response byte: capability negotiation failed after valid authentication.</summary>
+    public const byte AdmissionCapabilityMismatch = 2;
+
     /// <summary>Capability flag bit for TCP CDRL flows.</summary>
     public const byte TcpFecFlag = 0x01;
 

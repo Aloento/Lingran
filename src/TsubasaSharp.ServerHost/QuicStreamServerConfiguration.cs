@@ -3,6 +3,7 @@ using TsubasaSharp.Auth;
 using TsubasaSharp.Config;
 using TsubasaSharp.Exit;
 using TsubasaSharp.QuicStreams;
+using TsubasaSharp.QuicFec;
 using MsQuicAlgorithm = Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm;
 
 namespace TsubasaSharp.ServerHost;
@@ -76,13 +77,15 @@ internal static class QuicStreamServerConfiguration
             }
 
             var listenPort = options.UseEphemeralPortsForTesting ? 0 : configured.Port;
+            QuicFecOptions fecOptions = QuicFecConfiguration.FromConfig(configured.Fec, options.EnableQuicFec);
             var thinOptions = new QuicStreamServerOptions
             {
                 ListenEndPoint = new IPEndPoint(address, listenPort),
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
                 Connector = new SocketTcpExitConnector(),
-                EnableDatagrams = configured.UdpExit is not null,
+                EnableDatagrams = configured.UdpExit is not null || fecOptions.Enabled,
+                Fec = fecOptions,
                 UdpAuthorizer = configured.UdpExit is null
                     ? DenyAllUdpExitAuthorizer.Instance
                     : new UdpExitAllowlistAuthorizer(configured.UdpExit.Allow),

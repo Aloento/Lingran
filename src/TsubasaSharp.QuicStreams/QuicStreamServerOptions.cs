@@ -5,6 +5,7 @@ using Meziantou.Framework.MsQuic;
 using TsubasaSharp.Auth;
 using TsubasaSharp.Exit;
 using TsubasaSharp.MsQuic.Hosting;
+using TsubasaSharp.QuicFec;
 
 namespace TsubasaSharp.QuicStreams;
 
@@ -45,6 +46,13 @@ public sealed record QuicStreamServerOptions
     /// <see cref="UdpExitStatus.InvalidRequest"/> and FIN.
     /// </summary>
     public bool EnableDatagrams { get; init; }
+
+    /// <summary>
+    /// Opt-in QUIC-FEC/1 profile. Default disabled. When enabled the listener additionally accepts
+    /// <c>ts1-quic-fec/1</c> (with QUIC DATAGRAM) for TCP CDRL flows; the existing QUIC-STREAM/1
+    /// ALPN and behavior remain unchanged. UdpFec is reserved and rejected in the M2 profile.
+    /// </summary>
+    public QuicFecOptions Fec { get; init; } = new();
 
     /// <summary>Deadlines and queue bounds for UDP associations. Defaults follow the retired UdpExitServiceOptions.</summary>
     public QuicStreamUdpOptions UdpOptions { get; init; } = new();
@@ -123,6 +131,14 @@ public sealed record QuicStreamServerOptions
         if (UdpConnector is null) throw new ArgumentException("A UDP exit connector is required.", nameof(UdpConnector));
         if (UdpOptions is null) throw new ArgumentException("UDP exit options are required.", nameof(UdpOptions));
         UdpOptions.Validate();
+        if (Fec is null) throw new ArgumentException("FEC options are required.", nameof(Fec));
+        Fec.Validate();
+        if (Fec.Enabled)
+        {
+            if (!EnableDatagrams) throw new ArgumentException("EnableDatagrams must be true when FEC is enabled.", nameof(EnableDatagrams));
+            if (!Fec.TcpFec) throw new NotSupportedException("The M2 QUIC-FEC/1 profile supports TCP FEC only.");
+            if (Fec.UdpFec) throw new NotSupportedException("UDP FEC (CDF) is not implemented in this profile.");
+        }
         QuicStreamProtocol.ValidateReceiveSettings(
             StreamReceiveWindowBytes, StreamReceiveBufferBytes, ConnectionFlowControlWindowBytes,
             MaxConcurrentSessions, ReceiveWindowBudgetBytes);
@@ -163,6 +179,7 @@ public sealed record QuicStreamServerOptions
             Authorizer = Authorizer,
             Connector = Connector,
             EnableDatagrams = EnableDatagrams,
+            Fec = Fec,
             UdpOptions = UdpOptions,
             UdpAuthorizer = UdpAuthorizer,
             UdpConnector = UdpConnector,
@@ -198,6 +215,7 @@ public sealed record QuicStreamServerOptions
             Authorizer = Authorizer,
             Connector = Connector,
             EnableDatagrams = EnableDatagrams,
+            Fec = Fec,
             UdpOptions = UdpOptions,
             UdpAuthorizer = UdpAuthorizer,
             UdpConnector = UdpConnector,

@@ -45,6 +45,8 @@ public sealed class CliCommandLineTests
             (["check-config", "--config", "client.json", "--secret-file-root"], "--secret-file-root requires a non-empty directory path."),
             (["check-config", "--config", "client.json", "--secret-file-root", "a", "--secret-file-root", "b"], "--secret-file-root may be specified only once."),
             (["check-config", "--config", "client.json", "--check-secrets", "--check-secrets"], "--check-secrets may be specified only once."),
+            (["check-config", "--config", "client.json", "--quic-fec", "--quic-fec"], "--quic-fec may be specified only once."),
+            (["check-config", "--config", "client.json", "--no-quic-fec", "--no-quic-fec"], "--no-quic-fec may be specified only once."),
             (["run", "--config", "client.json", "--check-secrets"], "unknown option."),
         };
 

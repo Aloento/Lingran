@@ -23,13 +23,17 @@ public sealed record ClientQuicStreamConfig
     /// <summary>Opt-in RFC 9221 QUIC DATAGRAM offer for the optional UDP exit. Default false.</summary>
     public bool EnableDatagrams { get; init; }
 
+    /// <summary>Opt-in QUIC-FEC/1 tuning; disabled by default.</summary>
+    public QuicStreamFecConfig Fec { get; init; } = new();
+
     public bool Equals(ClientQuicStreamConfig? other) =>
         other is not null
         && StreamReceiveWindowBytes == other.StreamReceiveWindowBytes
         && StreamReceiveBufferBytes == other.StreamReceiveBufferBytes
         && ConnectionFlowControlWindowBytes == other.ConnectionFlowControlWindowBytes
         && CongestionControl == other.CongestionControl
-        && EnableDatagrams == other.EnableDatagrams;
+        && EnableDatagrams == other.EnableDatagrams
+        && Equals(Fec, other.Fec);
 
     public override int GetHashCode()
     {
@@ -39,6 +43,7 @@ public sealed record ClientQuicStreamConfig
         hash.Add(ConnectionFlowControlWindowBytes);
         hash.Add(CongestionControl);
         hash.Add(EnableDatagrams);
+        hash.Add(Fec);
         return hash.ToHashCode();
     }
 }

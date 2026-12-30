@@ -1,5 +1,6 @@
 using System.Security.Cryptography.X509Certificates;
 using Meziantou.Framework.MsQuic;
+using TsubasaSharp.QuicFec;
 
 namespace TsubasaSharp.QuicStreams;
 
@@ -36,6 +37,13 @@ public sealed class QuicStreamClientOptions
     /// </summary>
     public bool EnableDatagrams { get; init; }
 
+    /// <summary>
+    /// Opt-in QUIC-FEC/1 profile. Default disabled. When enabled the session offers only the
+    /// <c>ts1-quic-fec/1</c> ALPN, requires QUIC DATAGRAM, and carries TCP exit flows as coded
+    /// DATAGRAM symbols. The M2 profile supports TCP CDRL only (UdpFec is reserved and rejected).
+    /// </summary>
+    public QuicFecOptions Fec { get; init; } = new();
+
     /// <summary>Per-flow queue and payload bounds used by established UDP associations.</summary>
     public QuicStreamUdpOptions UdpOptions { get; init; } = new();
 
@@ -65,6 +73,16 @@ public sealed class QuicStreamClientOptions
         if (UdpOptions is null)
             throw new ArgumentException("UDP options are required.", nameof(UdpOptions));
         UdpOptions.Validate();
+        if (Fec is null)
+            throw new ArgumentException("FEC options are required.", nameof(Fec));
+        Fec.Validate();
+        if (Fec.Enabled)
+        {
+            if (!EnableDatagrams)
+                throw new ArgumentException("EnableDatagrams must be true when FEC is enabled.", nameof(EnableDatagrams));
+            if (!Fec.TcpFec) throw new NotSupportedException("The M2 QUIC-FEC/1 profile supports TCP FEC only.");
+            if (Fec.UdpFec) throw new NotSupportedException("UDP FEC (CDF) is not implemented in this profile.");
+        }
         if (TimeProvider is null)
             throw new ArgumentException("A time provider is required.", nameof(TimeProvider));
         TsubasaSharp.MsQuic.Hosting.MsQuicHostTimeouts.RequireBoundedPositive(HandshakeTimeout, nameof(HandshakeTimeout));

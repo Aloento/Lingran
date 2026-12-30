@@ -109,6 +109,52 @@ public sealed class ServerHostQuicStreamConfigurationTests
     }
 
     [Fact]
+    public async Task Quic_stream_fec_opt_in_is_explicit_and_cli_override_controls_the_profile()
+    {
+        using var workspace = new TestDirectory();
+        var store = CreateStoreDirectory(workspace);
+        JsonObject document = WithQuicStream(HostConfigJson.SelfSigned(port: 18443), store, port: 4443);
+        document["quicStream"]!.AsObject()["fec"] = new JsonObject
+        {
+            ["enabled"] = true,
+            ["maxBlockK"] = 32,
+            ["maxSymbolBytes"] = 1200,
+        };
+        ServerConfig config = HostConfigJson.Parse(document);
+
+        QuicStreamConfiguredOptions enabled = await QuicStreamServerConfiguration.CreateAsync(
+            config, new ServerHostOptions(), CancellationToken.None);
+        Assert.True(enabled.Succeeded, HostConfigJson.Describe(enabled.Diagnostics));
+        Assert.True(enabled.Options!.Fec.Enabled);
+        Assert.Equal(32, enabled.Options.Fec.MaxBlockK);
+        Assert.Equal(1200, enabled.Options.Fec.MaxSymbolBytes);
+        Assert.True(enabled.Options.EnableDatagrams);
+        Assert.False(enabled.Options.Fec.UdpFec);
+
+        QuicStreamConfiguredOptions disabled = await QuicStreamServerConfiguration.CreateAsync(
+            config, new ServerHostOptions { EnableQuicFec = false }, CancellationToken.None);
+        Assert.True(disabled.Succeeded, HostConfigJson.Describe(disabled.Diagnostics));
+        Assert.False(disabled.Options!.Fec.Enabled);
+        Assert.False(disabled.Options.EnableDatagrams);
+
+        QuicStreamConfiguredOptions forced = await QuicStreamServerConfiguration.CreateAsync(
+            HostConfigJson.Parse(WithQuicStream(HostConfigJson.SelfSigned(port: 18445), store, port: 4445)),
+            new ServerHostOptions { EnableQuicFec = true }, CancellationToken.None);
+        Assert.True(forced.Succeeded, HostConfigJson.Describe(forced.Diagnostics));
+        Assert.True(forced.Options!.Fec.Enabled);
+        Assert.True(forced.Options.EnableDatagrams);
+
+        var enabledResult = await RunAsync(workspace, document);
+        Assert.Equal(0, enabledResult.ExitCode);
+        Assert.Contains(
+            "fec=enabled fecMaxBlockK=32 fecMaxParityR=96 fecMaxSymbolBytes=1200",
+            enabledResult.StandardOutput, StringComparison.Ordinal);
+        var disabledResult = await RunAsync(workspace, document, "--no-quic-fec");
+        Assert.Equal(0, disabledResult.ExitCode);
+        Assert.Contains("fec=disabled", disabledResult.StandardOutput, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Check_config_quic_stream_does_not_bind_its_udp_port()
     {
         using var workspace = new TestDirectory();

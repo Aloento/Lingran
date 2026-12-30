@@ -49,7 +49,8 @@ internal sealed record CliOptions(
     string? TunAdapter = null,
     bool TunCreate = false,
     string? TunStateDirectory = null,
-    string? TunWintunDllPath = null);
+    string? TunWintunDllPath = null,
+    bool? QuicFec = null);
 
 internal static class CliCommandLine
 {
@@ -139,6 +140,11 @@ Options:
                                opening an existing adapter. Only valid with --tun-adapter.
   --tun-wintun-dll <file>      Absolute path to the official wintun.dll; omitted loads only the DLL next to
                                the executable. Only valid with --tun-adapter.
+  --quic-fec                   (run, check-config) Explicitly opt in to the QUIC-FEC/1 profile
+                               (ALPN ts1-quic-fec/1, TCP CDRL over QUIC DATAGRAM) for this run,
+                               using quicStream.fec tuning or its defaults. Requires DATAGRAM.
+  --no-quic-fec                (run, check-config) Explicitly disable QUIC-FEC/1 even when the
+                               config quicStream.fec.enabled is true.
   -h, --help                   Show this help.
 
 Runtime scope: explicit numeric IPv4/IPv6 TCP CONNECT and SOCKS5 UDP ASSOCIATE destinations
@@ -452,6 +458,7 @@ stream buffer, 64 MiB connection window, CUBIC).
         }
 
         var configured = quicStream ?? new ClientQuicStreamConfig();
+        TsubasaSharp.QuicFec.QuicFecOptions fecOptions = QuicFecConfiguration.FromConfig(configured.Fec, options.QuicFec);
         var thinOptions = new QuicStreamClientOptions
         {
             TrustRoots = trustRoots,
@@ -461,7 +468,8 @@ stream buffer, 64 MiB connection window, CUBIC).
             CongestionControlAlgorithm = configured.CongestionControl == QuicStreamCongestionControl.Bbr
                 ? Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr
                 : Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic,
-            EnableDatagrams = configured.EnableDatagrams,
+            EnableDatagrams = configured.EnableDatagrams || fecOptions.Enabled,
+            Fec = fecOptions,
         };
 
         using CliSecretResolver resolver = await CliSecretResolver.PrepareAsync(plan, options.SecretFileRoot, cancellationToken).ConfigureAwait(false);
@@ -1383,6 +1391,7 @@ stream buffer, 64 MiB connection window, CUBIC).
         bool tunCreate = false;
         string? tunStateDirectory = null;
         string? tunWintunDllPath = null;
+        bool? quicFecOverride = null;
         for (int index = firstOptionIndex; index < args.Length; index++)
         {
             string argument = args[index];
@@ -1532,6 +1541,20 @@ stream buffer, 64 MiB connection window, CUBIC).
                     tunWintunDllPath = tunDllValue;
                     index++;
                     break;
+                case "--quic-fec":
+                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
+                        return UsageError(error, "unknown option.");
+                    if (quicFecOverride == true)
+                        return UsageError(error, "--quic-fec may be specified only once.");
+                    quicFecOverride = true;
+                    break;
+                case "--no-quic-fec":
+                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
+                        return UsageError(error, "unknown option.");
+                    if (quicFecOverride == false)
+                        return UsageError(error, "--no-quic-fec may be specified only once.");
+                    quicFecOverride = false;
+                    break;
                 default:
                     return UsageError(error, "unknown option.");
             }
@@ -1595,7 +1618,7 @@ stream buffer, 64 MiB connection window, CUBIC).
         options = new CliOptions(
             command, configPath, secretFileRoot, checkSecrets, trustRootPath, dnsTrustRootPath,
             systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath,
-            null, factsPath, false, false, tunAdapter, tunCreate, tunStateDirectory, tunWintunDllPath);
+            null, factsPath, false, false, tunAdapter, tunCreate, tunStateDirectory, tunWintunDllPath, quicFecOverride);
         return null;
     }
 

@@ -16,6 +16,9 @@ public sealed class ServerHostOptions
     /// <summary>Testing only: force every configured listener to port 0.</summary>
     public bool UseEphemeralPortsForTesting { get; init; }
 
+    /// <summary>Optional CLI override for quicStream.fec.enabled (--quic-fec / --no-quic-fec).</summary>
+    public bool? EnableQuicFec { get; init; }
+
     /// <summary>Resolver for SecretReferenceKind.Environment. Null reports resolver-not-configured.</summary>
     public IEnvironmentSecretResolver? EnvironmentSecretResolver { get; init; } = new EnvironmentSecretResolver();
 

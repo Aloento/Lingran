@@ -213,6 +213,28 @@ internal static class ConfigJsonReader
         return number;
     }
 
+    private static double? ReadOptionalDouble(JsonField field, DiagnosticBag bag)
+    {
+        if (field.Value.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (field.Value.ValueKind != JsonValueKind.Number)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, field.Path);
+            return null;
+        }
+
+        if (!field.Value.TryGetDouble(out var number) || double.IsNaN(number) || double.IsInfinity(number))
+        {
+            bag.Add(ConfigErrorCodes.OutOfRange, field.Path);
+            return null;
+        }
+
+        return number;
+    }
+
     private static bool ReadBoolean(JsonElement value, string path, DiagnosticBag bag)
     {
         if (value.ValueKind is JsonValueKind.True or JsonValueKind.False)
@@ -505,6 +527,7 @@ internal static class ConfigJsonReader
         var tokenStoreDirectory = string.Empty;
         var allow = ImmutableArray<ExitAllowRuleConfig>.Empty;
         ServerQuicStreamUdpExitConfig? udpExit = null;
+        var fec = new QuicStreamFecConfig();
         var hasBind = false;
         var hasPort = false;
         var hasTokenStoreDirectory = false;
@@ -539,6 +562,9 @@ internal static class ConfigJsonReader
                     break;
                 case "udpExit":
                     udpExit = ReadServerQuicStreamUdpExit(field.Value, field.Path, bag);
+                    break;
+                case "fec":
+                    fec = ReadQuicStreamFec(field.Value, field.Path, bag) ?? fec;
                     break;
                 case "streamReceiveWindowBytes":
                     streamReceiveWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
@@ -582,6 +608,7 @@ internal static class ConfigJsonReader
             TokenStoreDirectory = tokenStoreDirectory,
             Allow = allow,
             UdpExit = udpExit,
+            Fec = fec,
             StreamReceiveWindowBytes = streamReceiveWindowBytes,
             StreamReceiveBufferBytes = streamReceiveBufferBytes,
             ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
@@ -604,6 +631,7 @@ internal static class ConfigJsonReader
         var connectionFlowControlWindowBytes = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
         var congestionControl = QuicStreamCongestionControl.Cubic;
         var enableDatagrams = false;
+        var fec = new QuicStreamFecConfig();
         foreach (var field in fields)
         {
             switch (field.Name)
@@ -623,6 +651,9 @@ internal static class ConfigJsonReader
                 case "enableDatagrams":
                     enableDatagrams = ReadBoolean(field.Value, field.Path, bag);
                     break;
+                case "fec":
+                    fec = ReadQuicStreamFec(field.Value, field.Path, bag) ?? fec;
+                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
@@ -636,7 +667,69 @@ internal static class ConfigJsonReader
             ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
             CongestionControl = congestionControl,
             EnableDatagrams = enableDatagrams,
+            Fec = fec,
         };
+    }
+
+    private static QuicStreamFecConfig? ReadQuicStreamFec(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+            return null;
+
+        var fec = new QuicStreamFecConfig();
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "enabled":
+                    fec = fec with { Enabled = ReadBoolean(field.Value, field.Path, bag) };
+                    break;
+                case "maxBlockK":
+                    fec = fec with { MaxBlockK = ReadOptionalInt32(field, bag) ?? fec.MaxBlockK };
+                    break;
+                case "maxParityR":
+                    fec = fec with { MaxParityR = ReadOptionalInt32(field, bag) ?? fec.MaxParityR };
+                    break;
+                case "maxSymbolBytes":
+                    fec = fec with { MaxSymbolBytes = ReadOptionalInt32(field, bag) ?? fec.MaxSymbolBytes };
+                    break;
+                case "blockFlushMs":
+                    fec = fec with { BlockFlushMs = ReadOptionalInt32(field, bag) ?? fec.BlockFlushMs };
+                    break;
+                case "targetResidual":
+                    fec = fec with { TargetResidual = ReadOptionalDouble(field, bag) ?? fec.TargetResidual };
+                    break;
+                case "maxOverheadRatio":
+                    fec = fec with { MaxOverheadRatio = ReadOptionalDouble(field, bag) ?? fec.MaxOverheadRatio };
+                    break;
+                case "reportIntervalMs":
+                    fec = fec with { ReportIntervalMs = ReadOptionalInt32(field, bag) ?? fec.ReportIntervalMs };
+                    break;
+                case "harqEnabled":
+                    fec = fec with { HarqEnabled = ReadBoolean(field.Value, field.Path, bag) };
+                    break;
+                case "directRetransmitEnabled":
+                    fec = fec with { DirectRetransmitEnabled = ReadBoolean(field.Value, field.Path, bag) };
+                    break;
+                case "flowWindowBytes":
+                    fec = fec with { FlowWindowBytes = ReadOptionalInt32(field, bag) ?? fec.FlowWindowBytes };
+                    break;
+                case "connectionWindowBytes":
+                    fec = fec with { ConnectionWindowBytes = ReadOptionalInt32(field, bag) ?? fec.ConnectionWindowBytes };
+                    break;
+                case "maxBlocksAhead":
+                    fec = fec with { MaxBlocksAhead = ReadOptionalInt32(field, bag) ?? fec.MaxBlocksAhead };
+                    break;
+                case "allowPlainFallback":
+                    fec = fec with { AllowPlainFallback = ReadBoolean(field.Value, field.Path, bag) };
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+        return fec;
     }
 
     private static ServerQuicStreamUdpExitConfig? ReadServerQuicStreamUdpExit(JsonElement value, string path, DiagnosticBag bag)

@@ -11,6 +11,7 @@ using TsubasaSharp.Exit;
 using TsubasaSharp.MsQuic;
 using TsubasaSharp.MsQuic.Hosting;
 using TsubasaSharp.Nodes;
+using TsubasaSharp.QuicFec;
 
 namespace TsubasaSharp.QuicStreams;
 
@@ -23,7 +24,7 @@ namespace TsubasaSharp.QuicStreams;
 /// RFC 9221 DATAGRAM, it also opens optional UDP associations via <see cref="OpenUdpExitAsync"/>.
 /// It advertises zero inbound streams, has no 0-RTT and has no polling path.
 /// </summary>
-public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint, IClientHostDirectUdpExit
+public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint, IClientHostDirectUdpExit
 {
     private enum ConnectFailureKind
     {
@@ -74,6 +75,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
         _serverName = serverName;
         _credential = credential;
         _options = options;
+        _fecProfile = options.Fec.Enabled;
         _trustRoots = options.TrustRoots is null ? [] : options.TrustRoots.ToArray();
     }
 
@@ -93,7 +95,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
     public ClientCarrierKind CarrierKind => ClientCarrierKind.QuicStream;
 
     /// <inheritdoc />
-    public bool IsUdpEnabled => _options.EnableDatagrams;
+    public bool IsUdpEnabled => _options.EnableDatagrams && !_fecProfile;
 
     /// <inheritdoc />
     public ClientRuntimeState State => (ClientRuntimeState)Volatile.Read(ref _state);
@@ -211,6 +213,8 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
             StateSet(ClientRuntimeState.Faulted);
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The QUIC-STREAM/1 session credential is no longer valid.");
         }
+        if (_fecProfile)
+            return await OpenFecTcpExitAsync(request, cancellationToken).ConfigureAwait(false);
 
         byte[] open;
         try
@@ -301,6 +305,8 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
             StateSet(ClientRuntimeState.Faulted);
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The QUIC-STREAM/1 session credential is no longer valid.");
         }
+        if (_fecProfile)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The QUIC-FEC/1 profile does not support UDP associations.");
         if (!_options.EnableDatagrams)
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "UDP datagrams are not enabled for this QUIC-STREAM/1 session.");
         if (!connection.IsDatagramSendEnabled || connection.MaxDatagramSendSize <= QuicStreamDatagramProtocol.DatagramHeaderLength)
@@ -428,6 +434,11 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
     {
         if (Interlocked.Exchange(ref _closing, 1) != 0) return;
         try { _lifetimeCts.Cancel(); } catch (Exception) { }
+        foreach (QuicFecTcpFlow fecFlow in _fecFlows.Values)
+        {
+            try { await fecFlow.AbortAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
+        _fecFlows.Clear();
         foreach (QuicStreamUdpFlow flow in _udpFlows.Values)
         {
             flow.MarkClosed();
@@ -466,14 +477,22 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
         string serverName,
         QuicStreamClientOptions options,
         MsQuicStrictCertificateValidator validator)
+        => CreateClientConnectionOptions(remote, serverName, options, validator, options.Fec.Enabled);
+
+    internal static MsQuicClientConnectionOptions CreateClientConnectionOptions(
+        IPEndPoint remote,
+        string serverName,
+        QuicStreamClientOptions options,
+        MsQuicStrictCertificateValidator validator,
+        bool fecEnabled)
     {
         return new MsQuicClientConnectionOptions
         {
             RemoteEndPoint = remote,
             MaxInboundBidirectionalStreams = QuicStreamProtocol.ClientMaxInboundBidirectionalStreams,
             MaxInboundUnidirectionalStreams = QuicStreamProtocol.MaxInboundUnidirectionalStreams,
-            EnableDatagrams = options.EnableDatagrams,
-            ReceivedDatagramQueueCapacity = QuicStreamDatagramProtocol.ReceiveQueueCapacity,
+            EnableDatagrams = fecEnabled || options.EnableDatagrams,
+            ReceivedDatagramQueueCapacity = fecEnabled ? QuicFecProtocol.ReceiveQueueCapacity : QuicStreamDatagramProtocol.ReceiveQueueCapacity,
             IdleTimeout = options.IdleTimeout,
             HandshakeTimeout = options.HandshakeTimeout,
             StreamReceiveWindowBytes = options.StreamReceiveWindowBytes,
@@ -487,7 +506,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
             {
                 TargetHost = serverName,
                 EnabledSslProtocols = SslProtocols.Tls13,
-                ApplicationProtocols = [QuicStreamProtocol.Alpn],
+                ApplicationProtocols = fecEnabled ? [QuicFecProtocol.Alpn] : [QuicStreamProtocol.Alpn],
                 RemoteCertificateValidationCallback = validator.Callback,
             },
         };
@@ -502,12 +521,27 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
 
     private async ValueTask ConnectAddressAsync(IPEndPoint remote, string token, CancellationToken cancellationToken)
     {
+        try
+        {
+            await ConnectAddressCoreAsync(remote, token, _options.Fec.Enabled, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SessionConnectException exception) when (_options.Fec.Enabled && _options.Fec.AllowPlainFallback
+            && exception.Kind == ConnectFailureKind.AlpnUnsupported)
+        {
+            // Explicit fallback only before any TLS/bearer exchange: the peer refused ts1-quic-fec/1
+            // with no_application_protocol (0x178). Retry once with the unchanged QUIC-STREAM/1 profile.
+            await ConnectAddressCoreAsync(remote, token, fecProfile: false, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask ConnectAddressCoreAsync(IPEndPoint remote, string token, bool fecProfile, CancellationToken cancellationToken)
+    {
         var validator = new MsQuicStrictCertificateValidator(_trustRoots, _serverName, _options.TimeProvider);
         MsQuicConnection? candidate = null;
         MsQuicStream? admission = null;
         try
         {
-            MsQuicClientConnectionOptions clientOptions = CreateClientConnectionOptions(remote, _serverName, _options, validator);
+            MsQuicClientConnectionOptions clientOptions = CreateClientConnectionOptions(remote, _serverName, _options, validator, fecProfile);
             using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
                 handshake.CancelAfter(_options.HandshakeTimeout);
@@ -542,11 +576,13 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
                     throw new SessionConnectException(ConnectFailureKind.Unavailable, "The QUIC-STREAM/1 connection failed: " + exception.Message, exception);
                 }
             }
-            if (!string.Equals(candidate.NegotiatedApplicationProtocol.ToString(), QuicStreamProtocol.AlpnText, StringComparison.Ordinal))
-                throw new SessionConnectException(ConnectFailureKind.Security, "The QUIC-STREAM/1 peer did not negotiate the required ts1-quic-stream/1 ALPN.");
+            string requiredAlpn = fecProfile ? QuicFecProtocol.AlpnText : QuicStreamProtocol.AlpnText;
+            if (!string.Equals(candidate.NegotiatedApplicationProtocol.ToString(), requiredAlpn, StringComparison.Ordinal))
+                throw new SessionConnectException(ConnectFailureKind.Security, "The peer did not negotiate the required " + requiredAlpn + " ALPN.");
             if (candidate.RemoteCertificate is null || validator.Accepted == 0)
                 throw new SessionConnectException(ConnectFailureKind.Security, "The QUIC-STREAM/1 peer did not satisfy strict TLS 1.3 server certificate authentication.");
 
+            FecCapabilities? fecNegotiated = null;
             using (var authTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
                 authTimeout.CancelAfter(_options.AuthenticationTimeout);
@@ -556,13 +592,20 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
                     admission = await candidate.OpenOutboundStreamAsync(MsQuicStreamType.Bidirectional, authToken).ConfigureAwait(false);
                     if (admission.Id != QuicStreamProtocol.AdmissionStreamId || admission.Type != MsQuicStreamType.Bidirectional)
                         throw new SessionConnectException(ConnectFailureKind.Security, "The client admission stream was not bidirectional stream 0.");
-                    await MsQuicHostProtocol.WriteAdmissionRequestAsync(admission, token, authToken).ConfigureAwait(false);
-                    byte response = await MsQuicHostProtocol.ReadAdmissionResponseAsync(admission, authToken).ConfigureAwait(false);
-                    if (response == MsQuicHostProtocol.Rejected)
-                        throw new SessionConnectException(ConnectFailureKind.AuthenticationRejected, "The QUIC-STREAM/1 peer rejected the bearer credential; no session was admitted.");
-                    if (response != MsQuicHostProtocol.Accepted)
-                        throw new SessionConnectException(ConnectFailureKind.Security, "The QUIC-STREAM/1 peer returned an invalid admission response.");
-                    admission.CompleteWrites();
+                    if (fecProfile)
+                    {
+                        fecNegotiated = await AdmitFecAsync(admission, token, authToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await MsQuicHostProtocol.WriteAdmissionRequestAsync(admission, token, authToken).ConfigureAwait(false);
+                        byte response = await MsQuicHostProtocol.ReadAdmissionResponseAsync(admission, authToken).ConfigureAwait(false);
+                        if (response == MsQuicHostProtocol.Rejected)
+                            throw new SessionConnectException(ConnectFailureKind.AuthenticationRejected, "The QUIC-STREAM/1 peer rejected the bearer credential; no session was admitted.");
+                        if (response != MsQuicHostProtocol.Accepted)
+                            throw new SessionConnectException(ConnectFailureKind.Security, "The QUIC-STREAM/1 peer returned an invalid admission response.");
+                        admission.CompleteWrites();
+                    }
                 }
                 catch (SessionConnectException)
                 {
@@ -592,13 +635,17 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
 
             _connection = candidate;
             _admissionStream = admission;
+            _fecProfile = fecProfile;
+            _fecNegotiated = fecNegotiated;
             Volatile.Write(ref _connectedRemoteEndPoint, new IPEndPoint(remote.Address, remote.Port));
             candidate = null;
             admission = null;
             StateSet(ClientRuntimeState.Connected);
             MsQuicConnection connected = _connection;
             _ = ObserveConnectionClosedAsync(connected);
-            if (_options.EnableDatagrams)
+            if (fecProfile)
+                _ = PumpFecDatagramsAsync(connected, _lifetimeCts.Token);
+            else if (_options.EnableDatagrams)
                 _ = PumpDatagramsAsync(connected, _lifetimeCts.Token);
         }
         finally

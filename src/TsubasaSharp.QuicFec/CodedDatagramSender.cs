@@ -127,6 +127,26 @@ public sealed class CodedDatagramSender
     /// <summary>Number of direct DATA retransmission attempts (diagnostics).</summary>
     public long DirectRetransmits { get; private set; }
 
+    /// <summary>
+    /// Upper bound on DATA datagrams the next <see cref="Tick"/> will emit for direct
+    /// retransmission. I/O wrappers use it to bound their send queue before calling Tick.
+    /// </summary>
+    public int GetDueDirectRetransmitCount(long nowMs)
+    {
+        if (_aborted || _peerAborted || !_options.DirectRetransmitEnabled) return 0;
+        int count = 0;
+        for (int i = 0; i < _unacked.Count; i++)
+        {
+            SendBlock block = _unacked[i];
+            if (block.PendingMissingMask == 0 || nowMs < block.NextDirectRetransmitAtMs || block.DirectAttempts >= MaxDirectRetransmits) continue;
+            int missing = BitOperations.PopCount(block.PendingMissingMask);
+            int k = block.KActual;
+            if (k < 64) missing &= (1 << k) - 1;
+            count += missing;
+        }
+        return count;
+    }
+
     /// <summary>Writes TCP bytes, immediately emitting every full DATA symbol and closing full blocks.</summary>
     public void Write(ReadOnlySpan<byte> data, long nowMs)
     {
@@ -199,7 +219,12 @@ public sealed class CodedDatagramSender
             EmitData(block, 0, (ushort)w, closed: false);
             CloseBlock(block, nowMs);
         }
-        if (!_haveClosedBlock) throw new InvalidOperationException("Cannot complete an empty stream in the M1 CDRL kernel.");
+        if (!_haveClosedBlock)
+        {
+            _sendControl(new FecFinFrame(0, QuicFecProtocol.EmptyFinSymbolIndex, 0));
+            _completed = true;
+            return;
+        }
         _sendControl(new FecFinFrame(_lastBlockId, _lastSymbolIndex, _lastDataLength));
         _completed = true;
     }

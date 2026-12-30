@@ -91,6 +91,9 @@ public sealed class CodedDatagramReceiver
     /// <summary>True after the final block was delivered and the EOF callback fired.</summary>
     public bool EndOfStreamDelivered => _eofDelivered;
 
+    /// <summary>True while the final REPORT acknowledging EOF has not yet been emitted.</summary>
+    public bool FinalReportPending => _eofReportPending;
+
     /// <summary>True when peer ABORT was received.</summary>
     public bool PeerAborted => _peerAborted;
 
@@ -128,6 +131,7 @@ public sealed class CodedDatagramReceiver
     public void OnDatagram(ReadOnlySpan<byte> datagram, long nowMs)
     {
         if (_peerAborted) return;
+        if (_eofDelivered) { OutOfWindowDrops++; return; }
         if (!FecDatagramCodec.TryDecode(datagram, out FecDatagramHeader header, out _))
         {
             MalformedDrops++;
@@ -319,6 +323,13 @@ public sealed class CodedDatagramReceiver
                 break;
             case FecFinFrame fin:
                 if (_fin is not null) { _fatalProtocolError = true; break; }
+                if (IsEmptyFin(fin))
+                {
+                    if (_highestSeenBlockId >= 0 || _nextDeliverBlockId != 0) { _fatalProtocolError = true; break; }
+                    _fin = fin;
+                    _reportNeeded = true;
+                    break;
+                }
                 _fin = fin;
                 if ((long)fin.LastBlockId > _highestSeenBlockId) _highestSeenBlockId = fin.LastBlockId;
                 if (_blocks.TryGetValue(fin.LastBlockId, out ReceiveBlock? finalBlock))
@@ -393,6 +404,18 @@ public sealed class CodedDatagramReceiver
     private void TryDeliver()
     {
         if (_fatalProtocolError || _peerAborted) return;
+        if (_fin is not null && IsEmptyFin(_fin))
+        {
+            if (_highestSeenBlockId >= 0 || _nextDeliverBlockId != 0 || _blocks.Count != 0)
+            {
+                _fatalProtocolError = true;
+                return;
+            }
+            _eofDelivered = true;
+            _eofReportPending = true;
+            _onEndOfStream?.Invoke();
+            return;
+        }
         while (true)
         {
             if (_fin is not null && !_eofDelivered && _fin.LastBlockId < _nextDeliverBlockId)
@@ -478,4 +501,7 @@ public sealed class CodedDatagramReceiver
         _deliveredBytes += bytes.Length;
         _onData(bytes);
     }
+
+    private static bool IsEmptyFin(FecFinFrame fin) =>
+        fin.LastBlockId == 0 && fin.LastSymbolIndex == QuicFecProtocol.EmptyFinSymbolIndex && fin.LastDataLen == 0 && fin.Reserved == 0;
 }

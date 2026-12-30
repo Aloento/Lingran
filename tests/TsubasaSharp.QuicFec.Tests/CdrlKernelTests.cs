@@ -271,6 +271,7 @@ public sealed class CdrlKernelTests
         Assert.Throws<InvalidOperationException>(() => new CodedDatagramReceiver(7, disabled, negotiated, 60, _ => { }, null, _ => { }));
         Assert.Throws<InvalidOperationException>(() => new CodedDatagramSender(7, disabled, negotiated, 64, 60, _ => { }, _ => { }));
         var sender = new CodedDatagramSender(7, options, negotiated, 64, 60, _ => { }, _ => { });
-        Assert.Throws<InvalidOperationException>(() => sender.CompleteWrite(0));
+        sender.CompleteWrite(0);
+        Assert.True(sender.IsCompleted);
     }
 }

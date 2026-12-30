@@ -113,6 +113,7 @@ public static class ConfigValidator
             quicStream.ConnectionFlowControlWindowBytes, quicStream.ReceiveWindowBudgetBytes,
             quicStream.MaxConcurrentSessions, path, bag);
         ValidateQuicStreamCongestion(quicStream.CongestionControl, path + ".congestionControl", bag);
+        ValidateQuicStreamFec(quicStream.Fec, path + ".fec", bag);
         ValidateBoundedInt(quicStream.MaxConcurrentFlowsPerConnection,
             ConfigLimits.MinQuicStreamFlowsPerConnection, ConfigLimits.MaxQuicStreamFlowsPerConnection,
             path + ".maxConcurrentFlowsPerConnection", bag);
@@ -132,6 +133,26 @@ public static class ConfigValidator
             quicStream.ConnectionFlowControlWindowBytes, ConfigDefaults.QuicStreamReceiveWindowBudgetBytes,
             maxConcurrentSessions: 1, path, bag);
         ValidateQuicStreamCongestion(quicStream.CongestionControl, path + ".congestionControl", bag);
+        ValidateQuicStreamFec(quicStream.Fec, path + ".fec", bag);
+    }
+
+    private static void ValidateQuicStreamFec(QuicStreamFecConfig? fec, string path, DiagnosticBag bag)
+    {
+        if (fec is null)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return;
+        }
+        if (fec.MaxBlockK is < 8 or > 64) bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxBlockK");
+        if (fec.MaxParityR is < 0 or > 96) bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxParityR");
+        if (fec.MaxSymbolBytes is < 64 or > 1400) bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxSymbolBytes");
+        if (fec.BlockFlushMs is < 1 or > 50) bag.Add(ConfigErrorCodes.OutOfRange, path + ".blockFlushMs");
+        if (double.IsNaN(fec.TargetResidual) || fec.TargetResidual is < 0.0001 or > 0.05) bag.Add(ConfigErrorCodes.OutOfRange, path + ".targetResidual");
+        if (double.IsNaN(fec.MaxOverheadRatio) || fec.MaxOverheadRatio is < 0 or > 1.5) bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxOverheadRatio");
+        if (fec.ReportIntervalMs is < 5 or > 100) bag.Add(ConfigErrorCodes.OutOfRange, path + ".reportIntervalMs");
+        if (fec.FlowWindowBytes is < 1 * 1024 * 1024 or > 64 * 1024 * 1024) bag.Add(ConfigErrorCodes.OutOfRange, path + ".flowWindowBytes");
+        if (fec.ConnectionWindowBytes < fec.FlowWindowBytes || fec.ConnectionWindowBytes > 256 * 1024 * 1024) bag.Add(ConfigErrorCodes.OutOfRange, path + ".connectionWindowBytes");
+        if (fec.MaxBlocksAhead is < 1 or > 512) bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxBlocksAhead");
     }
 
     private static void ValidateQuicStreamReceiveSettings(
