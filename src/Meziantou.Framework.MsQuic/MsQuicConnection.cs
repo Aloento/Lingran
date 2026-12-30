@@ -114,6 +114,8 @@ public sealed class MsQuicConnection : IAsyncDisposable
     /// Installs a synchronous, zero-copy receive callback for incoming RFC 9221 datagrams, replacing the bounded
     /// <see cref="ReceiveDatagramAsync"/> queue while installed. Install it before the peer can send datagrams. Pass
     /// <see langword="null"/> to return to the queued API; datagrams received while a handler is installed are not queued.
+    /// MsQuic serializes connection callbacks, and disposal clears the handler after waiting for SHUTDOWN_COMPLETE,
+    /// so the handler is never invoked after <see cref="DisposeAsync"/> completes.
     /// </summary>
     /// <param name="handler">The callback, invoked on an MsQuic thread with a span valid only during the call.</param>
     public void SetDatagramReceiveHandler(MsQuicDatagramReceivedHandler? handler)
@@ -560,6 +562,7 @@ public sealed class MsQuicConnection : IAsyncDisposable
             Shutdown(_options?.DefaultCloseErrorCode ?? 0);
             await _shutdownComplete.Task.ConfigureAwait(false);
         }
+        Volatile.Write(ref _datagramReceiveHandler, null);
 
         // Streams the application did not accept
         _inboundStreams.Writer.TryComplete();
