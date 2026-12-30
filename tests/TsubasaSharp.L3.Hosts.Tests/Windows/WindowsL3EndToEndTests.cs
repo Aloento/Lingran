@@ -571,7 +571,12 @@ public sealed class WindowsL3EndToEndTests
                 Assert.Equal(request.Length, udp4.Send(request));
                 byte[] buffer = new byte[256];
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                int read = await udp4.ReceiveAsync(buffer, SocketFlags.None, timeout.Token);
+                int read;
+                try { read = await udp4.ReceiveAsync(buffer, SocketFlags.None, timeout.Token); }
+                catch (OperationCanceledException)
+                {
+                    throw new XunitException("UDP4 echo timed out. peerEvents=" + string.Join(" || ", peer.EventsSnapshot()) + " engineEvents=" + string.Join(" || ", engine.EventsSnapshot().TakeLast(30)) + " clientStats=" + clientHost.Statistics);
+                }
                 Assert.Equal("peer-echo:" + Encoding.ASCII.GetString(request), Encoding.ASCII.GetString(buffer, 0, read));
                 await WaitForPeerEventAsync(peer, "UDP4_ECHO_SENT", TimeSpan.FromSeconds(5));
                 Emit($"E2E_UDP4_ECHO_VERIFIED request_len={request.Length} reply_len={read} nat44_return=True");
