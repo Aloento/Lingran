@@ -184,7 +184,7 @@ public sealed class CodedDatagramSender
         for (int i = 0; i < _unacked.Count; i++)
         {
             SendBlock block = _unacked[i];
-            if (block.PendingMissingMask == 0 || nowMs < block.NextDirectRetransmitAtMs || block.DirectAttempts >= MaxDirectRetransmits) continue;
+            if (block.PendingMissingMask == 0 || nowMs < block.NextDirectRetransmitAtMs || nowMs < block.SettledAtMs || nowMs < block.NextHarqAtMs || block.DirectAttempts >= MaxDirectRetransmits) continue;
             int missing = BitOperations.PopCount(block.PendingMissingMask);
             int k = block.KActual;
             if (k < 64) missing &= (1 << k) - 1;
@@ -318,7 +318,7 @@ public sealed class CodedDatagramSender
         for (int i = _unacked.Count - 1; i >= 0; i--)
         {
             SendBlock block = _unacked[i];
-            if (block.PendingMissingMask == 0 || nowMs < block.NextDirectRetransmitAtMs) continue;
+            if (block.PendingMissingMask == 0 || nowMs < block.NextDirectRetransmitAtMs || nowMs < block.SettledAtMs || nowMs < block.NextHarqAtMs) continue;
             if (block.DirectAttempts >= MaxDirectRetransmits)
             {
                 _sendControl(new FecAbortFrame(0x2002));
@@ -379,7 +379,7 @@ public sealed class CodedDatagramSender
             {
                 if (block.PendingMissingMask == 0) continue;
                 block.DirectAttempts = 0;
-                block.NextDirectRetransmitAtMs = nowMs + _directRetransmitAfterMs;
+                block.NextDirectRetransmitAtMs = Math.Max(nowMs + _directRetransmitAfterMs, Math.Max(block.SettledAtMs, block.NextHarqAtMs));
             }
         }
         foreach (FecReportEntry entry in report.Entries)
@@ -458,7 +458,7 @@ public sealed class CodedDatagramSender
         if (ReferenceEquals(_openBlock, block)) _openBlock = null;
         block.CloseTimeMs = nowMs;
         block.SettledAtMs = nowMs + _feedbackRoundTripMs;
-        block.NextDirectRetransmitAtMs = nowMs + _directRetransmitAfterMs;
+        block.NextDirectRetransmitAtMs = Math.Max(nowMs + _directRetransmitAfterMs, block.SettledAtMs);
         block.ParityBudget = GetParityBudget(block.KActual);
         block.PendingMissingMask = block.KActual == 64 ? ulong.MaxValue : (1UL << block.KActual) - 1;
         _haveClosedBlock = true;

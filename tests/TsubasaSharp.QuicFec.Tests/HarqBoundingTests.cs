@@ -163,4 +163,43 @@ public sealed class HarqBoundingTests
         Assert.Equal(0L, sender.DirectRetransmits);
         Assert.False(sender.IsAborted);
     }
+
+    [Fact]
+    public void Direct_retransmit_waits_for_settled_feedback_at_high_srt()
+    {
+        var negotiated = new FecCapabilities(1, FecCapabilityFlags.TcpFec, 8, 96, 64);
+        QuicFecOptions options = Options(maxBlockK: 8, direct: true);
+        var sender = new CodedDatagramSender(7, options, negotiated, 64, 6000, _ => { }, _ => { }, initialLossProbability: 0.0);
+        sender.Write(new byte[8 * 64], 0);
+        // SRT 6000: feedbackRoundTrip = 6000 + 20 + 10 = 6030 ms, while the clamp(4*SRT,150,2000)
+        // direct value is only 2000 ms. Direct retry must wait for the settled instant.
+        Assert.Equal(0, sender.GetDueDirectRetransmitCount(2000));
+        Assert.Equal(0, sender.GetDueDirectRetransmitCount(6029));
+        sender.Tick(2000);
+        sender.Tick(6029);
+        Assert.Equal(0, sender.DirectRetransmits);
+        Assert.Equal(8, sender.GetDueDirectRetransmitCount(6030));
+        sender.Tick(6030);
+        Assert.Equal(8, sender.DirectRetransmits);
+        Assert.Equal(1, sender.DirectRetransmitRounds);
+        Assert.False(sender.IsAborted);
+
+        // A cumulative-progress reset must not pull a block's direct retry in front of its
+        // in-flight HARQ feedback gate either. Two k=8 blocks close at 0; the settled report
+        // advances cumBlockId past block 0 and triggers HARQ for incomplete block 1.
+        QuicFecOptions harqOptions = Options(maxBlockK: 8, direct: true);
+        var harqSender = new CodedDatagramSender(8, harqOptions, negotiated, 64, 6000, _ => { }, _ => { }, initialLossProbability: 0.05);
+        harqSender.Write(new byte[16 * 64], 0);
+        ulong oneMissing = ((1UL << 8) - 1) & ~(1UL << 3);
+        harqSender.OnControlFrame(new FecReportFrame(0, 1, 6000, [new FecReportEntry(1, oneMissing, 0)]), 6030);
+        Assert.Equal(1L, harqSender.HarqRounds);
+        Assert.Equal(0L, harqSender.DirectRetransmits);
+        harqSender.Tick(8030);
+        harqSender.Tick(12059);
+        Assert.Equal(0L, harqSender.DirectRetransmits);
+        harqSender.Tick(12060);
+        Assert.Equal(1L, harqSender.DirectRetransmits);
+        Assert.Equal(1L, harqSender.DirectRetransmitRounds);
+        Assert.False(harqSender.IsAborted);
+    }
 }
