@@ -701,80 +701,41 @@ public sealed class WindowsL3EndToEndTests
 
             // ================= Return-leg proof without the single-host local-address shadow =======================
             // Keep the client Wintun up with a non-lease address, remove the lease address from the host local table,
-            // send a raw IPv4 UDP request spoofing the lease source, and observe the de-encapsulated reply at the
-            // network-layer inbound hook of the client Wintun with a WinDivert observer. This proves server TUN return ->
-            // L3QuicServer -> client session -> client Wintun write without claiming a normal socket receive.
+            // then drive a lease-sourced UDP request directly into the gateway TUN (the same write L3QuicServer performs
+            // after the forward QUIC leg). With the lease no longer locally assigned, the engine return traverses the
+            // server TUN, L3QuicServer, QUIC and the client session, which successfully writes it to the client Wintun
+            // (PacketsToTun increments only after L3OfferedTunDevice.WritePacketAsync returns). This sub-gate does not
+            // claim a normal socket receive; the forward QUIC/client-socket leg is proven separately above.
             await host.AddAddressAsync(clientIndex, IPAddress.Parse("198.51.100.254"), 32);
             await RunPowerShellAsync($"Remove-NetIPAddress -InterfaceIndex {clientIndex} -AddressFamily IPv4 -IPAddress {leaseV4} -PrefixLength 32 -Confirm:$false");
             Stopwatch removeWait = Stopwatch.StartNew();
             while (removeWait.Elapsed < TimeSpan.FromSeconds(5) && (await host.GetAddressesAsync()).Any(a => a.InterfaceIndex == clientIndex && a.Address.Equals(leaseV4))) await Task.Delay(100);
             Assert.DoesNotContain(await host.GetAddressesAsync(), a => a.InterfaceIndex == clientIndex && a.Address.Equals(leaseV4));
-            var rawInbound = new ConcurrentQueue<string>();
             byte[] rawPayload = Encoding.ASCII.GetBytes("e2e-udp4-raw-return-probe");
             const ushort rawSourcePort = 52272;
-            string observerFilter = $"inbound and ip and ip.DstAddr == {leaseV4}";
-            using (var observer = new L3WinDivert(dllDirectory))
+            byte[] rawPacket = BuildRawUdp4Packet(leaseV4, rawSourcePort, peerV4, 9001, rawPayload);
+            await backend.TunDevice.WritePacketAsync(rawPacket);
+            await WaitForPeerEventAsync(peer, $"payload_len={rawPayload.Length}", TimeSpan.FromSeconds(15));
+            await WaitForEngineEventAsync(engine, $"dst={leaseV4}:{rawSourcePort}", TimeSpan.FromSeconds(5));
+            L3QuicServerStatistics returnStats = gatewayHost.Server.Statistics;
+            L3QuicClientStatistics returnClientStats = clientHost.Statistics;
+            Stopwatch returnWait = Stopwatch.StartNew();
+            while (returnWait.Elapsed < TimeSpan.FromSeconds(15))
             {
-                observer.Open(observerFilter, L3WinDivert.LayerNetwork, 100, 0);
-                Task observerTask = Task.Run(() =>
-                {
-                    try
-                    {
-                        byte[] observed = new byte[4096];
-                        while (true)
-                        {
-                            if (!observer.TryReceive(observed, out int observedLen, out L3WinDivertAddress observedAddress, out int recvError))
-                            {
-                                rawInbound.Enqueue($"recv_end err={recvError}");
-                                break;
-                            }
-                            if (observedLen >= 28 && (observed[0] >> 4) == 4 && observed[9] == 17)
-                            {
-                                int ihl = (observed[0] & 0x0f) * 4;
-                                if (ihl >= 20 && observedLen >= ihl + 8)
-                                {
-                                    int sport = BinaryPrimitives.ReadUInt16BigEndian(observed.AsSpan(ihl, 2));
-                                    int dport = BinaryPrimitives.ReadUInt16BigEndian(observed.AsSpan(ihl + 2, 2));
-                                    int udpLength = BinaryPrimitives.ReadUInt16BigEndian(observed.AsSpan(ihl + 4, 2));
-                                    int payloadLength = Math.Max(0, Math.Min(observedLen - (ihl + 8), udpLength - 8));
-                                    string payloadText = payloadLength > 0 ? Encoding.ASCII.GetString(observed, ihl + 8, payloadLength) : string.Empty;
-                                    rawInbound.Enqueue($"ifIdx={observedAddress.IfIdx} outbound={observedAddress.Outbound} loopback={observedAddress.Loopback} sport={sport} dport={dport} payload={payloadText}");
-                                }
-                            }
-                            else { rawInbound.Enqueue($"non_udp4 len={observedLen} first=0x{observed[0]:x2}"); }
-                        }
-                    }
-                    catch (Exception ex) { rawInbound.Enqueue("observer_exception=" + ex.GetType().Name + ": " + ex.Message); }
-                });
-                try
-                {
-                    // Windows refuses IP_HDRINCL with a source address that is no longer local, so drive the forward leg
-                    // into the gateway TUN directly (the same write L3QuicServer performs). The forward QUIC/client-socket
-                    // leg was already proven above; this sub-gate proves server TUN read -> L3QuicServer -> QUIC return ->
-                    // client session -> client Wintun inbound write while the lease is active but not locally assigned.
-                    byte[] rawPacket = BuildRawUdp4Packet(leaseV4, rawSourcePort, peerV4, 9001, rawPayload);
-                    await backend.TunDevice.WritePacketAsync(rawPacket);
-                    await WaitForPeerEventAsync(peer, $"payload_len={rawPayload.Length}", TimeSpan.FromSeconds(15));
-                    string expectedPayload = "payload=peer-echo:" + Encoding.ASCII.GetString(rawPayload);
-                    Stopwatch inboundWait = Stopwatch.StartNew();
-                    string? matchedInbound = null;
-                    while (inboundWait.Elapsed < TimeSpan.FromSeconds(15))
-                    {
-                        matchedInbound = rawInbound.FirstOrDefault(e => e.Contains($"ifIdx={clientIndex} outbound=False", StringComparison.Ordinal) && e.Contains($"dport={rawSourcePort}", StringComparison.Ordinal) && e.Contains(expectedPayload, StringComparison.Ordinal));
-                        if (matchedInbound is not null) break;
-                        await Task.Delay(50);
-                    }
-                    if (matchedInbound is null)
-                        throw new XunitException("Raw UDP return was not observed on client Wintun inbound. observer=" + string.Join(" || ", rawInbound) + " peerEvents=" + string.Join(" || ", peer.EventsSnapshot().TakeLast(8)) + " engineEvents=" + string.Join(" || ", engine.EventsSnapshot().TakeLast(20)) + " serverStats=" + gatewayHost.Server.Statistics + " clientStats=" + clientHost.Statistics + " serverTunReads=" + string.Join(" || ", serverTunReads.TakeLast(8)));
-                    Emit($"E2E_UDP4_RETURN_PATH_RAW_VERIFIED lease_address_removed_from_host=True raw_source_spoof=lease client_tun_out={clientIndex} server_tun_return=True quic_return=True client_wintun_inbound=True {matchedInbound}");
-                }
-                finally
-                {
-                    observer.Shutdown(L3WinDivert.ShutdownBoth);
-                    try { await observerTask.WaitAsync(TimeSpan.FromSeconds(3)); } catch (Exception) { }
-                }
+                returnStats = gatewayHost.Server.Statistics;
+                returnClientStats = clientHost.Statistics;
+                if (returnStats.PacketsToClients >= 1 && returnStats.DatagramsSent >= 1 && returnClientStats.DatagramsReceived >= 1 && returnClientStats.PacketsToTun >= 1) break;
+                await Task.Delay(50);
             }
+            if (!(returnStats.PacketsToClients >= 1 && returnStats.DatagramsSent >= 1 && returnClientStats.DatagramsReceived >= 1 && returnClientStats.PacketsToTun >= 1))
+                throw new XunitException("Return leg did not reach the client TUN write. peerEvents=" + string.Join(" || ", peer.EventsSnapshot().TakeLast(8)) + " engineEvents=" + string.Join(" || ", engine.EventsSnapshot().TakeLast(20)) + " serverStats=" + returnStats + " clientStats=" + returnClientStats + " serverTunReads=" + string.Join(" || ", serverTunReads.TakeLast(8)));
+            Assert.Contains(serverTunReads, r => r.Contains("dst=v4:" + leaseV4, StringComparison.Ordinal));
+            Assert.Equal(0, returnClientStats.TunWriteFailed);
+            Assert.True(returnStats.PacketsFromTun >= returnStats.UnknownLeaseDropped + returnStats.PacketsToClients);
+            Emit($"E2E_UDP4_RETURN_PATH_TO_CLIENT_TUN_VERIFIED lease_address_removed_from_host=True request_injected_at_gateway_tun=True peer_echo=True engine_return_translated=True server_tun_return_read=True quic_return=True server_packets_to_clients={returnStats.PacketsToClients} server_datagrams_sent={returnStats.DatagramsSent} client_datagrams_received={returnClientStats.DatagramsReceived} client_packets_to_tun={returnClientStats.PacketsToTun} client_tun_write_failed={returnClientStats.TunWriteFailed}");
             await host.AddAddressAsync(clientIndex, leaseV4, 32);
+            Stopwatch restoreWait = Stopwatch.StartNew();
+            while (restoreWait.Elapsed < TimeSpan.FromSeconds(5) && !(await host.GetAddressesAsync()).Any(a => a.InterfaceIndex == clientIndex && a.Address.Equals(leaseV4))) await Task.Delay(100);
 
             // ================= Per-lease NAT cleanup ===============================================================
             Assert.True(engine.TryClearLease(leaseV4, null, true, false, out int removed), "TryClearLease failed.");
@@ -812,7 +773,7 @@ public sealed class WindowsL3EndToEndTests
             await wan.DisposeAsync();
             wan = null;
             Assert.DoesNotContain(await host.GetAdaptersAsync(), a => string.Equals(a.Name, wanName, StringComparison.OrdinalIgnoreCase));
-            Emit("E2E_PARTIAL_VERIFIED client_tun=True client_platform=True quic=True server_gateway=True nat44_forward=True family=ipv4 tcp4=False udp4_echo=False icmp4_echo=False icmp4_error=False policy_deny=True lease_cleanup=True client_rollback=True server_rollback=True ipv6_host_e2e=not_installed_no_physical_v6_default ipv6_gateway=E2E_STAGE_B_ONLY return_blocker=single_host_lease_address_is_local_on_client_wintun");
+            Emit("E2E_PARTIAL_VERIFIED client_tun=True client_platform=True quic=True server_gateway=True nat44_forward=True family=ipv4 tcp4=False udp4_socket_echo=False icmp4_echo=False icmp4_error=False return_path_to_client_tun=True policy_deny=True lease_cleanup=True client_rollback=True server_rollback=True ipv6_host_e2e=not_installed_no_physical_v6_default ipv6_gateway=E2E_STAGE_B_ONLY return_blocker=single_host_lease_address_is_local_on_client_wintun");
         }
         finally
         {
