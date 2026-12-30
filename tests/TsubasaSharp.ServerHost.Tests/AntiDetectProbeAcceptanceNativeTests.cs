@@ -89,36 +89,25 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
         }
     }
 
-    private static async Task<bool> TcpListenerAcceptsAsync(int port)
-    {
-        try
-        {
-            using var tcp = new TcpClient();
-            await tcp.ConnectAsync(IPAddress.Loopback, port).WaitAsync(TimeSpan.FromSeconds(1));
-            return true;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-    }
-
-    // Ephemeral TCP and UDP port namespaces are independent. The host itself draws both ports
-    // atomically, but under a parallel solution run another test assembly can transiently own a TCP
-    // listener on the number MsQuic picked for UDP. That would make the negative TCP-on-QUIC-port probe
-    // observe a foreign listener rather than this host. Retry with a fresh host before asserting; the
-    // final host still goes through the unchanged assertion.
-    private static async Task<QuicStreamServerHost> StartHostWithoutForeignTcpListenerAsync(
+    // Ephemeral TCP and UDP port namespaces are independent. The host chooses a UDP port via MsQuic,
+    // and another test assembly can claim the same numeric port for a TCP listener after a one-shot
+    // preflight check. Bind an exclusive, non-listening IPv4 wildcard TCP socket on that port and hold
+    // it for the whole probe. Acquisition failing means a TCP listener already owned the port (foreign
+    // or a shared-port host regression), so start a fresh host with a different UDP port.
+    private static async Task<(QuicStreamServerHost Host, TcpPortReservation? Reservation)>
+        StartHostWithExclusiveTcpPortAsync(
         ServerConfig config, QuicStreamServerOptions options, ServerHostOptions hostOptions, JsonObject report)
     {
         const int maxAttempts = 5;
         for (int attempt = 1; ; attempt++)
         {
             QuicStreamServerHost host = await QuicStreamServerHost.StartAsync(config, options, hostOptions);
-            if (attempt == maxAttempts || !await TcpListenerAcceptsAsync(host.DirectEndPoint.Port))
+            TcpPortReservation? reservation = TcpPortReservation.TryAcquire(host.DirectEndPoint.Port);
+            if (attempt == maxAttempts || reservation is not null)
             {
                 report["hostStartAttempts"] = attempt;
-                return host;
+                report["tcpPortReservationHeld"] = reservation is not null;
+                return (host, reservation);
             }
             await host.DisposeAsync();
         }
@@ -196,7 +185,10 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             ["recordedAtUtc"] = DateTimeOffset.UtcNow.ToString("O"),
             ["certFingerprint"] = certFingerprint,
         };
-        QuicStreamServerHost host = await StartHostWithoutForeignTcpListenerAsync(config, created.Options!, hostOptions, report);
+        (QuicStreamServerHost host, TcpPortReservation? tcpPortReservation) =
+            await StartHostWithExclusiveTcpPortAsync(config, created.Options!, hostOptions, report);
+        Assert.True(report["tcpPortReservationHeld"]!.GetValue<bool>(),
+            "The probe could not reserve the TCP namespace for the QUIC UDP port; a TCP listener already owns that numeric port.");
         report["quicPort"] = host.DirectEndPoint.Port;
         report["coverPort"] = host.Host.BoundPort;
         string stage = "setup";
@@ -434,17 +426,24 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
         {
             try
             {
-                await host.DisposeAsync();
-            }
-            catch (Exception disposeException)
-            {
-                report["disposeFailure"] = disposeException.ToString();
-                _output.WriteLine("Probe host dispose failed: " + disposeException);
-                if (bodySucceeded)
+                try
                 {
-                    WriteProbeReport(report, _output, writeFailureCopy: true);
-                    throw;
+                    await host.DisposeAsync();
                 }
+                catch (Exception disposeException)
+                {
+                    report["disposeFailure"] = disposeException.ToString();
+                    _output.WriteLine("Probe host dispose failed: " + disposeException);
+                    if (bodySucceeded)
+                    {
+                        WriteProbeReport(report, _output, writeFailureCopy: true);
+                        throw;
+                    }
+                }
+            }
+            finally
+            {
+                tcpPortReservation?.Dispose();
             }
         }
     }
