@@ -2,12 +2,7 @@ using TsubasaSharp.Mobile.iOS.Core;
 
 namespace TsubasaSharp.Mobile.iOS.Platforms.Ios;
 
-/// <summary>
-/// App-side control seam for the packet tunnel. A future shared-config path installs a real
-/// NETunnelProviderManager implementation; with no controller the app refuses to start and shows a
-/// fail-closed status instead of pretending a tunnel exists. The tunnel itself runs in the separate
-/// NetworkExtension process, not in this Avalonia app process.
-/// </summary>
+/// <summary>App-side control seam for the packet tunnel. The production implementation uses NETunnelProviderManager; tests may inject a fake.</summary>
 public interface IIosVpnController
 {
     /// <summary>Starts the configured packet tunnel and returns when NetworkExtension accepted the request.</summary>
@@ -21,36 +16,33 @@ public interface IIosVpnController
 }
 
 /// <summary>
-/// Process-local app-side VPN control point, the iOS counterpart of the Android TsubasaVpnHost. The
-/// controller is null until shared L3 server/provider configuration exists. A null controller keeps
-/// start fail-closed: no NetworkExtension request is sent, no tunnel is reported as running, and the
-/// shell shows the explicit NotConfiguredMessage. This project never fabricates server settings or
-/// signing credentials.
+/// Process-local app-side VPN control point, the iOS counterpart of the Android TsubasaVpnHost.
+/// The production path is <see cref="IosVpnProviderController"/>: it validates the shared App Group
+/// L3 configuration and starts/stops the packet-tunnel extension through NETunnelProviderManager.
+/// Configure(null) restores that real production controller; it does not enable a fake success path.
+/// Missing or invalid configuration fails closed with a sanitized error status before NetworkExtension
+/// is asked to start anything.
 /// </summary>
 public static class TsubasaVpnHost
 {
+    private static readonly Lazy<IIosVpnController> DefaultController = new(static () => new IosVpnProviderController());
     private static IIosVpnController? _controller;
     private static IosTunnelStatus _status = new(IosTunnelPhase.Stopped, IosTunnelSession.StoppedMessage);
 
     /// <summary>The latest non-secret app-side VPN status.</summary>
     public static IosTunnelStatus Status => Volatile.Read(ref _status);
 
-    /// <summary>Installs a real provider-manager controller from the future shared configuration path.</summary>
+    /// <summary>Installs a test controller, or restores the default NETunnelProviderManager controller when null.</summary>
     public static void Configure(IIosVpnController? controller)
     {
         Volatile.Write(ref _controller, controller);
         Volatile.Write(ref _status, new IosTunnelStatus(IosTunnelPhase.Stopped, IosTunnelSession.StoppedMessage));
     }
 
-    /// <summary>Starts the configured tunnel, or records the explicit fail-closed status when unconfigured.</summary>
+    /// <summary>Starts the configured tunnel through the production controller, or records a sanitized failure status.</summary>
     public static async Task RequestStartAsync()
     {
-        IIosVpnController? controller = Volatile.Read(ref _controller);
-        if (controller is null)
-        {
-            Volatile.Write(ref _status, new IosTunnelStatus(IosTunnelPhase.Faulted, IosTunnelSession.NotConfiguredMessage));
-            return;
-        }
+        IIosVpnController controller = Volatile.Read(ref _controller) ?? DefaultController.Value;
         Volatile.Write(ref _status, new IosTunnelStatus(IosTunnelPhase.Starting, "Requesting the iOS packet tunnel from NetworkExtension."));
         try
         {
@@ -63,15 +55,10 @@ public static class TsubasaVpnHost
         }
     }
 
-    /// <summary>Stops the configured tunnel, or records the stopped fail-closed status when unconfigured.</summary>
+    /// <summary>Stops the configured tunnel through the production controller, or records a sanitized failure status.</summary>
     public static async Task RequestStopAsync()
     {
-        IIosVpnController? controller = Volatile.Read(ref _controller);
-        if (controller is null)
-        {
-            Volatile.Write(ref _status, new IosTunnelStatus(IosTunnelPhase.Stopped, IosTunnelSession.StoppedMessage));
-            return;
-        }
+        IIosVpnController controller = Volatile.Read(ref _controller) ?? DefaultController.Value;
         Volatile.Write(ref _status, new IosTunnelStatus(IosTunnelPhase.Stopping, "Stopping the iOS packet tunnel."));
         try
         {

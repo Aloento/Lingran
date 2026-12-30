@@ -74,7 +74,7 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 | Path | Purpose |
 | :--- | :--- |
 | `TsubasaSharp.slnx` | Desktop solution of 95 projects (51 source, 44 test) |
-| `TsubasaSharp.Mobile.slnx` | Mobile solution of 3 projects (2 source, 1 test): `Mobile.Core`, `Mobile.Android`, `Mobile.Core.Tests`; the app project needs the Android workload |
+| `TsubasaSharp.Mobile.slnx` | Mobile solution of 7 projects (5 source, 2 test): `Mobile.Core`, `Mobile.Android`, `Mobile.iOS`, `Mobile.iOS.Core`, `Mobile.iOS.Tunnel`, `Mobile.Core.Tests` and `Mobile.iOS.Tests`; the app projects need the Android or iOS workload respectively |
 | `TsubasaSharp.Core.slnf` | Core source/test filter kept in sync with the tree check |
 | `packaging/windows-x64/` | Self-contained Windows x64 reference bundle builder and smoke test; [README](../../packaging/windows-x64/README.md) |
 | `scripts/ci/` | Tree and documentation checks, MsQuic manifest/staging, and the macOS dylib build script |

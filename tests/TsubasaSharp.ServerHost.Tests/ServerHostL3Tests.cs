@@ -85,6 +85,8 @@ public sealed class ServerHostL3Tests
         public string? LastError => null;
         public IL3TunDevice TunDevice => _tun;
         public IL3LeaseCleaner LeaseCleaner => this;
+        public event Action<string>? Faulted;
+        public void RaiseFault(string reason) => Faulted?.Invoke(reason);
         public int StartCount { get; private set; }
         public int RollbackCount { get; private set; }
         public int DisposeCount { get; private set; }
@@ -240,7 +242,8 @@ public sealed class ServerHostL3Tests
     [Fact]
     public async Task L3_server_configuration_fails_closed_on_unsupported_platform_without_factory()
     {
-        if (OperatingSystem.IsLinux() || (OperatingSystem.IsMacOS() && OperatingSystem.IsMacOSVersionAtLeast(14))) return;
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsWindows()
+            || (OperatingSystem.IsMacOS() && OperatingSystem.IsMacOSVersionAtLeast(14))) return;
         using var workspace = new TestDirectory();
         var created = CreateDocument(workspace);
         ServerConfig config = HostConfigJson.Parse(created.Document);
@@ -301,6 +304,60 @@ public sealed class ServerHostL3Tests
     }
 
     [Fact]
+    public async Task L3_windows_gateway_factory_maps_options_and_check_config_does_not_construct_backend()
+    {
+        using var workspace = new TestDirectory();
+        var created = CreateDocument(workspace);
+        JsonObject l3 = (JsonObject)created.Document["l3"]!;
+        string dllDirectory = workspace.PathOf("windivert");
+        l3["egressInterface"] = "Ethernet 3";
+        l3["winDivertDllDirectory"] = dllDirectory;
+        l3["winDivertExternalIpv4"] = "100.64.10.2";
+        l3["winDivertExternalIpv6"] = "fd00:10::2";
+        string path = HostConfigJson.Write(workspace, created.Document);
+        ServerConfig config = HostConfigJson.Parse(created.Document);
+        Assert.Equal("Ethernet 3", config.L3!.EgressInterface);
+        Assert.Equal(dllDirectory, config.L3.WinDivertDllDirectory);
+        int factoryCalls = 0;
+        var options = new ServerHostOptions
+        {
+            UseEphemeralPortsForTesting = true,
+            L3WindowsGatewayBackendFactory = o => { factoryCalls++; return new FakeGatewayBackend().Configure(o.LeaseOptions, o.Policy); },
+        };
+        L3ServerConfiguredOptions mapped = await L3ServerConfiguration.CreateAsync(config, options);
+        Assert.True(mapped.Succeeded, string.Join(" | ", mapped.Diagnostics.Select(d => d.Code + " " + d.Path + " " + d.Message)));
+        Assert.Null(mapped.GatewayOptions);
+        Assert.Null(mapped.MacOsGatewayOptions);
+        L3WindowsGatewayOptions win = Assert.IsType<L3WindowsGatewayOptions>(mapped.WindowsGatewayOptions);
+        Assert.Equal("tsl3s0", win.TunName);
+        Assert.Equal("Ethernet 3", win.EgressInterface);
+        Assert.Equal(dllDirectory, win.WinDivertDllDirectory);
+        Assert.Equal(IPAddress.Parse("100.64.10.2"), win.WinDivertExternalIpv4);
+        Assert.Equal(IPAddress.Parse("fd00:10::2"), win.WinDivertExternalIpv6);
+        Assert.Equal((ushort)32768, win.WinDivertWfpSublayerWeight);
+        Assert.Equal(60, win.WinDivertUdpIdleSeconds);
+        Assert.Equal(300, win.WinDivertTcpIdleSeconds);
+        Assert.Equal(60, win.WinDivertIcmpIdleSeconds);
+        Assert.Equal((ushort)49152, win.WinDivertPortRangeStart);
+        Assert.Equal((ushort)65535, win.WinDivertPortRangeEnd);
+        Assert.Equal(created.State, win.StateDirectory);
+        Assert.Same(mapped.Policy, win.Policy);
+        Assert.Same(mapped.LeaseOptions, win.LeaseOptions);
+        Assert.Equal(L3AddressFamilies.All, win.LeaseOptions.EnabledFamilies);
+        Assert.Equal(3, win.Policy.Rules.Count);
+        Assert.Equal(1500, win.LeaseOptions.Mtu);
+
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        int exit = await ServerHostCommandLine.RunAsync(["check-config", "--config", path], output, error, CancellationToken.None, options);
+        Assert.True(exit == 0, "stdout: " + output + " stderr: " + error);
+        Assert.Equal(string.Empty, error.ToString());
+        Assert.Contains("carrier: QUIC-L3/1", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("quic-l3: bind=127.0.0.1 port=4433 alpn=ts1-quic-l3/1 tls=TLS 1.3 allowRules=3 families=ipv4,ipv6 mtu=1500 ttlSeconds=60", output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, factoryCalls);
+    }
+
+    [Fact]
     public async Task L3_macos_gateway_options_default_to_auto_tun_and_default_pf_anchor()
     {
         using var workspace = new TestDirectory();
@@ -354,6 +411,26 @@ public sealed class ServerHostL3Tests
 
         var linuxOnly = new ServerHostOptions { L3GatewayBackendFactory = o => new FakeGatewayBackend().Configure(o.LeaseOptions, o.Policy) };
         Check(await L3ServerConfiguration.CreateAsync(config with { L3 = l3 with { PfAnchorName = "tsl3gw" } }, linuxOnly), HostErrorCodes.L3OptionsInvalid, "$.l3.pfAnchorName");
+
+        var windowsOnly = new ServerHostOptions { L3WindowsGatewayBackendFactory = o => new FakeGatewayBackend().Configure(o.LeaseOptions, o.Policy) };
+        Check(await L3ServerConfiguration.CreateAsync(config, windowsOnly), HostErrorCodes.L3OptionsInvalid, "$.l3.winDivertDllDirectory");
+        var bothWindowsLinux = new ServerHostOptions
+        {
+            L3GatewayBackendFactory = o => new FakeGatewayBackend().Configure(o.LeaseOptions, o.Policy),
+            L3WindowsGatewayBackendFactory = o => new FakeGatewayBackend().Configure(o.LeaseOptions, o.Policy),
+        };
+        Check(await L3ServerConfiguration.CreateAsync(config, bothWindowsLinux), HostErrorCodes.L3OptionsInvalid, "$.l3");
+        string dllDirectory = workspace.PathOf("windivert");
+        ServerConfig windows = ipv4Only with { L3 = l3 with { EgressInterface = "Ethernet 3", WinDivertDllDirectory = dllDirectory } };
+        Check(await L3ServerConfiguration.CreateAsync(windows with { L3 = windows.L3! with { PfAnchorName = "tsl3gw" } }, windowsOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+        Check(await L3ServerConfiguration.CreateAsync(windows with { L3 = windows.L3! with { NftTableName = "custom" } }, windowsOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+        Check(await L3ServerConfiguration.CreateAsync(windows with { L3 = windows.L3! with { RouteTable = 4243 } }, windowsOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+        Check(await L3ServerConfiguration.CreateAsync(windows with { L3 = windows.L3! with { RulePriority = 4241 } }, windowsOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+        Check(await L3ServerConfiguration.CreateAsync(windows with { L3 = windows.L3! with { IpCommandPath = "/usr/sbin/ip" } }, windowsOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+        Check(await L3ServerConfiguration.CreateAsync(windows with { L3 = windows.L3! with { WinDivertExternalIpv6 = "fd00:10::2" } }, windowsOnly), HostErrorCodes.L3OptionsInvalid, "$.l3.winDivertExternalIpv6");
+        Check(await L3ServerConfiguration.CreateAsync(windows with { L3 = windows.L3! with { WinDivertExternalIpv4 = "fd00:10::2" } }, windowsOnly), HostErrorCodes.L3OptionsInvalid, "$.l3.winDivertExternalIpv4");
+        Check(await L3ServerConfiguration.CreateAsync(windows, linuxOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
+        Check(await L3ServerConfiguration.CreateAsync(windows, macOnly), HostErrorCodes.L3OptionsInvalid, "$.l3");
     }
 
     [ThinQuicFact]
@@ -393,6 +470,50 @@ public sealed class ServerHostL3Tests
             Assert.Equal(1500, capturedGateway.LeaseOptions.Mtu);
             Assert.Equal(L3AddressFamilies.IPv4, capturedGateway.LeaseOptions.EnabledFamilies);
             Assert.Null(capturedGateway.LeaseOptions.Ipv6Gateway);
+        }
+        Assert.Equal(1, backend.RollbackCount);
+        Assert.Equal(1, backend.DisposeCount);
+        Assert.True(source.Disposed);
+    }
+
+    [ThinQuicFact]
+    public async Task L3_windows_gateway_fault_stops_quic_l3_server_until_host_dispose()
+    {
+        using var workspace = new TestDirectory();
+        var created = CreateDocument(workspace);
+        JsonObject l3 = (JsonObject)created.Document["l3"]!;
+        l3["egressInterface"] = "Ethernet 3";
+        l3["winDivertDllDirectory"] = workspace.PathOf("windivert");
+        ServerConfig config = HostConfigJson.Parse(created.Document);
+        using var authority = TestCertificateAuthority.CreateRoot();
+        using var leaf = authority.IssueLeaf([HostConfigJson.Domain]);
+        CertificateLoadResult initial = CertificateLoadResult.Success(
+            leaf.Certificate, new X509Certificate2Collection { authority.Certificate });
+        var source = new ScriptedCertificateSource(CertificateSourceKind.SelfSigned, initial);
+        var provider = new StubCertificateMaterialProvider(_ => CertificateMaterialResult.Success(source));
+        var backend = new FakeGatewayBackend();
+        var serverOptions = new ServerHostOptions
+        {
+            UseEphemeralPortsForTesting = true,
+            CertificateMaterialProvider = provider,
+            L3WindowsGatewayBackendFactory = options => backend.Configure(options.LeaseOptions, options.Policy),
+        };
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+
+        L3ServerHost server = await L3ServerHost.StartAsync(config, serverOptions, lifetime.Token);
+        await using (server)
+        {
+            Assert.True(server.Host.GetStatus().Running);
+            Assert.False(server.Gateway.BackendFaulted);
+            Assert.False(server.Server.ShutdownRequested);
+
+            backend.RaiseFault("injected post-start engine fault");
+
+            for (int i = 0; i < 200 && !(server.Gateway.BackendFaulted && server.Server.ShutdownRequested); i++)
+                await Task.Delay(25);
+            Assert.True(server.Gateway.BackendFaulted);
+            Assert.Equal("injected post-start engine fault", server.Gateway.BackendFaultReason);
+            Assert.True(server.Server.ShutdownRequested);
         }
         Assert.Equal(1, backend.RollbackCount);
         Assert.Equal(1, backend.DisposeCount);

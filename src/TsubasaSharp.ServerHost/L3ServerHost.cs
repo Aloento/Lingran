@@ -11,8 +11,8 @@ namespace TsubasaSharp.ServerHost;
 
 /// <summary>
 /// Config-driven QUIC-L3/1 server composition: starts the real cover host, copies its active certificate leaf,
-/// starts the selected platform kernel gateway backend (Linux by default, fail-closed elsewhere) and runs the real
-/// QUIC-L3/1 listener on the backend's TUN. Disposal closes the L3 server, rolls back the gateway, releases the
+/// starts the selected platform kernel gateway backend (Linux by default, macOS, or the Windows WinDivert/Wintun
+/// backend; fail-closed elsewhere) and runs the real QUIC-L3/1 listener on the backend's TUN. Disposal closes the L3 server, rolls back the gateway, releases the
 /// cloned certificate, then stops the cover host.
 /// </summary>
 public sealed class L3ServerHost : IAsyncDisposable
@@ -82,6 +82,20 @@ public sealed class L3ServerHost : IAsyncDisposable
                     if (!OperatingSystem.IsMacOS())
                         throw new PlatformNotSupportedException("The macOS L3 gateway backend requires macOS.");
                     backend = new L3MacOsGatewayBackend(configured.MacOsGatewayOptions);
+                }
+            }
+            else if (configured.WindowsGatewayOptions is not null)
+            {
+                L3GatewayHost.ValidateMatchingConfiguration(configured.WindowsGatewayOptions, quicOptions);
+                if (hostOptions.L3WindowsGatewayBackendFactory is not null)
+                {
+                    backend = hostOptions.L3WindowsGatewayBackendFactory(configured.WindowsGatewayOptions);
+                }
+                else
+                {
+                    if (!OperatingSystem.IsWindows())
+                        throw new PlatformNotSupportedException("The Windows L3 gateway backend requires Windows.");
+                    backend = new L3WindowsWinDivertGatewayBackend(configured.WindowsGatewayOptions);
                 }
             }
             else

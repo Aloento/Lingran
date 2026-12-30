@@ -147,6 +147,36 @@ public sealed class IosTunnelPlanTests
     }
 
     [Fact]
+    public void Create_SplitCapture_InstallsOnlyConfiguredCanonicalRoutesAndNoDnsOverride()
+    {
+        var capture = new IosTunnelCapture(IosTunnelCaptureMode.Split, [new("203.0.113.0", 24), new("2001:db8:1::", 48)]);
+        IosTunnelPlan plan = IosTunnelPlan.Create(Lease(), capture);
+        Assert.Equal(IosTunnelCaptureMode.Split, plan.CaptureMode);
+        Assert.Null(plan.DnsServer);
+        Assert.Equal(new IosTunnelRoute("203.0.113.0", 24), Assert.Single(plan.IPv4IncludedRoutes));
+        Assert.Equal(new IosTunnelRoute("2001:db8:1::", 48), Assert.Single(plan.IPv6IncludedRoutes));
+    }
+
+    [Fact]
+    public void Create_SplitCapture_RejectsNonCanonicalDuplicateAndUnnegotiatedFamilyRoutes()
+    {
+        Assert.Throws<ArgumentException>(() => IosTunnelPlan.Create(Lease(), new IosTunnelCapture(IosTunnelCaptureMode.Split, [new("203.0.113.7", 24)])));
+        Assert.Throws<ArgumentException>(() => IosTunnelPlan.Create(Lease(), new IosTunnelCapture(IosTunnelCaptureMode.Split, [new("203.0.113.0", 24), new("203.0.113.0", 24)])));
+        Assert.Throws<ArgumentException>(() => IosTunnelPlan.Create(Lease(L3AddressFamilies.IPv4), new IosTunnelCapture(IosTunnelCaptureMode.Split, [new("2001:db8:1::", 48)])));
+        Assert.Throws<ArgumentException>(() => IosTunnelPlan.Create(Lease(), new IosTunnelCapture(IosTunnelCaptureMode.Split, [])));
+    }
+
+    [Fact]
+    public void Validate_SplitPlan_RejectsEmptyFamiliesWhenAllEmptyAndRejectsRouteForUnofferedIpv6()
+    {
+        IosTunnelPlan splitV4Only = IosTunnelPlan.Create(Lease(), new IosTunnelCapture(IosTunnelCaptureMode.Split, [new("203.0.113.0", 24)]));
+        Assert.Empty(splitV4Only.IPv6IncludedRoutes);
+        Assert.Throws<ArgumentException>(() => (splitV4Only with { IPv4IncludedRoutes = [], IPv6IncludedRoutes = [] }).Validate());
+        IosTunnelPlan v4OnlyLease = IosTunnelPlan.Create(Lease(L3AddressFamilies.IPv4), IosTunnelCapture.Full);
+        Assert.Throws<ArgumentException>(() => (v4OnlyLease with { CaptureMode = IosTunnelCaptureMode.Split, IPv6IncludedRoutes = [new("2001:db8::", 32)] }).Validate());
+    }
+
+    [Fact]
     public void PacketProtocol_UsesDarwinAddressFamilyNumbers()
     {
         Assert.Equal(2, IosPacketProtocol.GetDarwinAddressFamily(new byte[] { 0x45, 0, 0, 0 }));

@@ -135,6 +135,18 @@ public sealed record ServerL3Config
     public int TtlSeconds { get; init; } = 60;
     public string? IpCommandPath { get; init; }
     public string? NftCommandPath { get; init; }
+    /// <summary>Windows WinDivert gateway: absolute directory holding the operator-supplied pinned WinDivert 2.2.2 x64 binaries (required on Windows; fail-closed when absent).</summary>
+    public string? WinDivertDllDirectory { get; init; }
+    /// <summary>Windows gateway: optional explicit external NAT IPv4 address on the egress interface (null = first usable egress address).</summary>
+    public string? WinDivertExternalIpv4 { get; init; }
+    /// <summary>Windows gateway: optional explicit external NAT IPv6 address on the egress interface (null = first usable egress address).</summary>
+    public string? WinDivertExternalIpv6 { get; init; }
+    public int WinDivertUdpIdleSeconds { get; init; } = 60;
+    public int WinDivertTcpIdleSeconds { get; init; } = 300;
+    public int WinDivertIcmpIdleSeconds { get; init; } = 60;
+    public int WinDivertPortRangeStart { get; init; } = 49152;
+    public int WinDivertPortRangeEnd { get; init; } = 65535;
+    public int WinDivertWfpSublayerWeight { get; init; } = 32768;
 
     public bool Equals(ServerL3Config? other) =>
         other is not null
@@ -158,7 +170,16 @@ public sealed record ServerL3Config
         && Mtu == other.Mtu
         && TtlSeconds == other.TtlSeconds
         && string.Equals(IpCommandPath, other.IpCommandPath, StringComparison.Ordinal)
-        && string.Equals(NftCommandPath, other.NftCommandPath, StringComparison.Ordinal);
+        && string.Equals(NftCommandPath, other.NftCommandPath, StringComparison.Ordinal)
+        && string.Equals(WinDivertDllDirectory, other.WinDivertDllDirectory, StringComparison.Ordinal)
+        && string.Equals(WinDivertExternalIpv4, other.WinDivertExternalIpv4, StringComparison.Ordinal)
+        && string.Equals(WinDivertExternalIpv6, other.WinDivertExternalIpv6, StringComparison.Ordinal)
+        && WinDivertUdpIdleSeconds == other.WinDivertUdpIdleSeconds
+        && WinDivertTcpIdleSeconds == other.WinDivertTcpIdleSeconds
+        && WinDivertIcmpIdleSeconds == other.WinDivertIcmpIdleSeconds
+        && WinDivertPortRangeStart == other.WinDivertPortRangeStart
+        && WinDivertPortRangeEnd == other.WinDivertPortRangeEnd
+        && WinDivertWfpSublayerWeight == other.WinDivertWfpSublayerWeight;
 
     public override int GetHashCode()
     {
@@ -184,6 +205,15 @@ public sealed record ServerL3Config
         hash.Add(TtlSeconds);
         hash.Add(IpCommandPath, StringComparer.Ordinal);
         hash.Add(NftCommandPath, StringComparer.Ordinal);
+        hash.Add(WinDivertDllDirectory, StringComparer.Ordinal);
+        hash.Add(WinDivertExternalIpv4, StringComparer.Ordinal);
+        hash.Add(WinDivertExternalIpv6, StringComparer.Ordinal);
+        hash.Add(WinDivertUdpIdleSeconds);
+        hash.Add(WinDivertTcpIdleSeconds);
+        hash.Add(WinDivertIcmpIdleSeconds);
+        hash.Add(WinDivertPortRangeStart);
+        hash.Add(WinDivertPortRangeEnd);
+        hash.Add(WinDivertWfpSublayerWeight);
         return hash.ToHashCode();
     }
 }

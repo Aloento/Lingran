@@ -3,7 +3,7 @@
 [English](../en/index.md) | **简体中文** · [README](../../README.zh-CN.md)
 
 > [!NOTE]
-> 本手册描述当前源码树。目前还没有带标签的 v1.0.0 发布、安装器或系统服务，项目也尚未达到生产级验证。QUIC-STREAM/1 家族（LegacyV0 与显式启用的 QUIC-FEC/1 TCP 配置）仍是 CLI 与 ServerHost 的默认载体家族；QUIC-L3/1 是显式启用的原始 IP 宿主路径，服务端已有 Linux/macOS 14+ 内核网关（macOS 为显式局部 IPv4-only 切片，评审修复已合并，不接受为 M2-M），客户端路由后端支持 Linux、Windows 与 macOS（Windows/macOS 后端有真实 Wintun/utun 地址/路由门禁，但不声明 `L3TunHost` + QUIC 的真实隧道流量运行；full-tunnel/IPv6 绕过路由仅有计划/伪系统覆盖；Windows 服务端网关尚未实现）。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证：它从应用私有 `files/l3` 加载共享客户端 v1 配置，将真实 L3 QUIC 适配器接入带感知捕获的 `VpnService` TUN 路径并支持有界运行时故障重连，配置缺失/无效或原生预检失败时失败关闭。iOS 客户端基础也以未签名模拟器构建已验证的脚手架形式存在（42 个托管测试）：其数据包隧道扩展尚未做运行时验证，未签名也未配置 provisioning，应用启动失败关闭。精确的交付边界见[状态与限制](status.md)。
+> 本手册描述当前源码树。目前还没有带标签的 v1.0.0 发布、安装器或系统服务，项目也尚未达到生产级验证。QUIC-STREAM/1 家族（LegacyV0 与显式启用的 QUIC-FEC/1 TCP 配置）仍是 CLI 与 ServerHost 的默认载体家族；QUIC-L3/1 是显式启用的原始 IP 宿主路径，服务端已有 Linux/macOS 14+ 内核网关（macOS 为显式局部 IPv4-only 切片，评审修复已合并，不接受为 M2-M），客户端路由后端支持 Linux、Windows 与 macOS（Windows/macOS 后端有真实 Wintun/utun 地址/路由门禁，但不声明 `L3TunHost` + QUIC 的真实隧道流量运行；full-tunnel/IPv6 绕过路由仅有计划/伪系统覆盖；Windows 服务端网关尚未实现）。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证：它从应用私有 `files/l3` 加载共享客户端 v1 配置，将真实 L3 QUIC 适配器接入带感知捕获的 `VpnService` TUN 路径并支持有界运行时故障重连，配置缺失/无效或原生预检失败时失败关闭。iOS 客户端基础也已存在于代码树中（55 个托管测试，未签名模拟器构建）：它把 App Group 的共享配置、信任根与仅属主可读的密钥文件加载到真实 `L3QuicTunClient`/`L3QuicClientSession`，驱动生产 `NETunnelProviderManager` 控制器与基于 `NEPacketTunnelFlow` 的 `NEPacketTunnelProvider`，并链接 CI 构建的固定静态 MsQuic/OpenSSL 归档。它尚未在设备或模拟器上做运行时验证，未签名也未配置 provisioning，且没有配置导入 UI（配置缺失或无效时失败关闭）。精确的交付边界见[状态与限制](status.md)。
 
 ## Tsubasa-Sharp 是什么
 
