@@ -375,4 +375,178 @@ public sealed class WindowsWinDivertIntegrationTestsModelOProbe
             if (wan is not null) { try { await wan.DisposeAsync(); } catch (Exception) { } }
         }
     }
+
+    private static string DescribePacket(byte[] p)
+    {
+        if (p.Length == 0) return "empty";
+        int version = p[0] >> 4;
+        if (version == 4 && p.Length >= 20)
+        {
+            int ihl = (p[0] & 0x0f) * 4; byte proto = p[9];
+            string src = new IPAddress(p.AsSpan(12, 4)).ToString(), dst = new IPAddress(p.AsSpan(16, 4)).ToString();
+            string extra = proto switch
+            {
+                1 when p.Length >= ihl + 2 => "icmpType=" + p[ihl] + " code=" + p[ihl + 1],
+                6 or 17 when p.Length >= ihl + 4 => "sport=" + BinaryPrimitives.ReadUInt16BigEndian(p.AsSpan(ihl, 2)) + " dport=" + BinaryPrimitives.ReadUInt16BigEndian(p.AsSpan(ihl + 2, 2)),
+                _ => "",
+            };
+            return "v4 len=" + p.Length + " ihl=" + ihl + " proto=" + proto + " src=" + src + " dst=" + dst + " " + extra;
+        }
+        if (version == 6 && p.Length >= 40)
+        {
+            byte proto = p[6]; string src = new IPAddress(p.AsSpan(8, 16)).ToString(), dst = new IPAddress(p.AsSpan(24, 16)).ToString();
+            string extra = proto switch
+            {
+                58 when p.Length >= 42 => "icmpv6Type=" + p[40] + " code=" + p[41],
+                6 or 17 when p.Length >= 44 => "sport=" + BinaryPrimitives.ReadUInt16BigEndian(p.AsSpan(40, 2)) + " dport=" + BinaryPrimitives.ReadUInt16BigEndian(p.AsSpan(42, 2)),
+                _ => "",
+            };
+            return "v6 len=" + p.Length + " next=" + proto + " src=" + src + " dst=" + dst + " " + extra;
+        }
+        return "unknown len=" + p.Length + " first=0x" + p[0].ToString("x2");
+    }
+    private static async Task<List<Capture>> ReceiveAvailableAsync(L3WinDivert wd, int max, int totalMs)
+    {
+        var list = new List<Capture>(); long start = Environment.TickCount64;
+        while (list.Count < max)
+        {
+            int remain = totalMs - (int)(Environment.TickCount64 - start);
+            if (remain <= 0) break;
+            Task<Capture> recv = ReceiveOneAsync(wd);
+            Capture? c = await Task.WhenAny(recv, Task.Delay(remain)) == recv ? await recv : null;
+            if (c is null) { try { wd.Shutdown(L3WinDivert.ShutdownBoth); } catch { } c = await recv; break; }
+            if (!c.Got) break;
+            list.Add(c);
+        }
+        return list;
+    }
+    [Fact]
+    public async Task Probe3_ForwardInjectionMtu_NetworkInjectionIpv6_AndSniffDecode()
+    {
+        if (!GateEnabled) return;
+        if (!Environment.IsPrivilegedProcess) throw new InvalidOperationException("Probe requires elevation.");
+        string dllDirectory = Environment.GetEnvironmentVariable("TSUBASHARP_L3_WINDIVERT_DLL_DIR") ?? string.Empty;
+        string wintunDll = ResolveWintunDll(); string suffix = Guid.NewGuid().ToString("N")[..8];
+        string wanName = "tsl3p3w" + suffix, cliName = "tsl3p3c" + suffix;
+        IPAddress wanV4 = IPAddress.Parse("1.0.0.1"), wanV6 = IPAddress.Parse("2606:4700:4700::1");
+        IPAddress peerV4 = IPAddress.Parse("1.0.0.2"), peerV6 = IPAddress.Parse("2606:4700:4700::2");
+        IPAddress leaseV4 = IPAddress.Parse("100.64.10.2"), leaseV6 = IPAddress.Parse("fd00:10::2");
+        var host = new L3WindowsPowerShellSystem("powershell.exe");
+        ITunDevice? wan = null, cli = null;
+        try
+        {
+            Emit($"MODELO3_PROBE_ACTIVE OS={RuntimeInformation.OSDescription} elevated={Environment.IsPrivilegedProcess}");
+            wan = TunDeviceFactory.Create(new TunDeviceOptions { InterfaceName = wanName, WintunMode = WintunAdapterMode.Create, WintunTunnelType = "TsubasaSharp-Probe3-Wan", WintunDllPath = wintunDll });
+            (uint wanIndex, _) = await WaitAdapterAsync(host, wanName);
+            await host.DisableAutoconfigAsync(wanIndex, false); await host.DisableAutoconfigAsync(wanIndex, true);
+            await host.AddAddressAsync(wanIndex, wanV4, 24); await host.AddAddressAsync(wanIndex, wanV6, 64);
+            await WaitConnectedAsync(host, wanIndex);
+            await host.SetMtuAsync(wanIndex, false, 1280); await host.SetMtuAsync(wanIndex, true, 1280);
+            cli = TunDeviceFactory.Create(new TunDeviceOptions { InterfaceName = cliName, WintunMode = WintunAdapterMode.Create, WintunTunnelType = "TsubasaSharp-Probe3-Cli", WintunDllPath = wintunDll });
+            (uint cliIndex, _) = await WaitAdapterAsync(host, cliName);
+            await host.DisableAutoconfigAsync(cliIndex, false); await host.DisableAutoconfigAsync(cliIndex, true);
+            await host.AddAddressAsync(cliIndex, IPAddress.Parse("100.64.10.1"), 24); await host.AddAddressAsync(cliIndex, IPAddress.Parse("fd00:10::1"), 64);
+            await WaitConnectedAsync(host, cliIndex);
+            await host.SetMtuAsync(cliIndex, false, 1500); await host.SetMtuAsync(cliIndex, true, 1500);
+            await host.SetForwardingAsync(wanIndex, false, true); await host.SetForwardingAsync(wanIndex, true, true);
+            await host.SetForwardingAsync(cliIndex, false, true); await host.SetForwardingAsync(cliIndex, true, true);
+            Emit($"MODELO3_NET_READY wanIndex={wanIndex} cliIndex={cliIndex}");
+            byte[] payload = Encoding.ASCII.GetBytes("probe3-payload");
+            await DrainTunAsync(wan, 150); await DrainTunAsync(cli, 150);
+            // A) Decode what NETWORK-layer sniff handles see for lease-sourced traffic and gateway/lease ND.
+            using (L3WinDivert sniffNd = new(dllDirectory))
+            {
+                sniffNd.Open("ipv6 and (ipv6.SrcAddr == fd00:10::2 or ipv6.DstAddr == fd00:10::2 or ipv6.SrcAddr == fd00:10::1 or ipv6.DstAddr == fd00:10::1)", L3WinDivert.LayerNetwork, 0, 1);
+                await cli.WritePacketAsync(BuildUdpV6(leaseV6, peerV6, 40031, 9001, payload));
+                List<Capture> caps = await ReceiveAvailableAsync(sniffNd, 12, 900);
+                Emit($"MODELO3_NETWORK_SNIFF_LEASE_ND count={caps.Count}");
+                int idx = 0; foreach (Capture c in caps) Emit($"MODELO3_NETWORK_SNIFF_LEASE_ND[{idx++}] outbound={c.Address.Outbound} ifIdx={c.Address.IfIdx} pkt={DescribePacket(c.Packet)}");
+            }
+            await DrainTunAsync(wan, 150);
+            using (L3WinDivert sniffLease = new(dllDirectory))
+            {
+                sniffLease.Open("ip.SrcAddr == 100.64.10.2 or ipv6.SrcAddr == fd00:10::2", L3WinDivert.LayerNetwork, 0, 1);
+                await cli.WritePacketAsync(BuildUdpV4Df(leaseV4, peerV4, 40032, 9002, payload));
+                await cli.WritePacketAsync(BuildUdpV6(leaseV6, peerV6, 40033, 9001, payload));
+                List<Capture> caps = await ReceiveAvailableAsync(sniffLease, 8, 900);
+                Emit($"MODELO3_NETWORK_SNIFF_LEASE_SRC count={caps.Count}");
+                int idx = 0; foreach (Capture c in caps) Emit($"MODELO3_NETWORK_SNIFF_LEASE_SRC[{idx++}] outbound={c.Address.Outbound} ifIdx={c.Address.IfIdx} pkt={DescribePacket(c.Packet)}");
+            }
+            await DrainTunAsync(wan, 150);
+            // B) FORWARD-layer injection with original lease source: does kernel generate PTB/FragNeeded and does WAN see the packet?
+            using (L3WinDivert fwd = new(dllDirectory))
+            {
+                fwd.Open("false", L3WinDivert.LayerNetworkForward, 10, 8);
+                L3WinDivertAddress fwdV6 = new() { Flags = (1u << 17) | (1u << 20), IfIdx = wanIndex };
+                Task<byte[]?> wanSmall6 = ReadUntilAsync(wan, p => IsUdpV6From(p, 40041), TimeSpan.FromMilliseconds(1500));
+                byte[] pSmall6 = BuildUdpV6(leaseV6, peerV6, 40041, 9001, payload);
+                bool s6ok = fwd.TrySend(pSmall6, pSmall6.Length, ref fwdV6, out int s6err);
+                byte[]? wSmall6 = await wanSmall6;
+                Emit($"MODELO3_FWD_INJECT_SMALL_V6 send_ok={s6ok} error={s6err} wan_saw={wSmall6 is not null} pkt={(wSmall6 is not null ? DescribePacket(wSmall6) : "n/a")}");
+                Task<byte[]?> ptbTask = ReadUntilAsync(cli, IsIcmpv6Ptb, TimeSpan.FromMilliseconds(1800));
+                Task<byte[]?> wanBig6Task = ReadUntilAsync(wan, p => IsUdpV6From(p, 40042), TimeSpan.FromMilliseconds(1800));
+                byte[] pBig6 = BuildUdpV6(leaseV6, peerV6, 40042, 9001, new byte[1400]);
+                fwd.TrySend(pBig6, pBig6.Length, ref fwdV6, out int b6err);
+                byte[]? ptb = await ptbTask; byte[]? wBig6 = await wanBig6Task;
+                Emit($"MODELO3_FWD_INJECT_BIG_V6 send_error={b6err} ptb_received={ptb is not null} ptb_pkt={(ptb is not null ? DescribePacket(ptb) : "n/a")} ptb_mtu={(ptb is not null && ptb.Length >= 48 ? BinaryPrimitives.ReadUInt32BigEndian(ptb.AsSpan(44, 4)) : 0)} ptb_dst_is_lease={(ptb is not null && ptb.Length >= 48 && new IPAddress(ptb.AsSpan(24, 16)).Equals(leaseV6))} wan_saw={wBig6 is not null} pkt={(wBig6 is not null ? DescribePacket(wBig6) : "n/a")}");
+                await DrainTunAsync(cli, 100);
+                L3WinDivertAddress fwdV4 = new() { Flags = (1u << 17), IfIdx = wanIndex };
+                Task<byte[]?> fnTask = ReadUntilAsync(cli, IsFragNeededV4, TimeSpan.FromMilliseconds(1800));
+                Task<byte[]?> wanBig4Task = ReadUntilAsync(wan, p => IsUdpV4From(p, 40043), TimeSpan.FromMilliseconds(1800));
+                byte[] pBig4 = BuildUdpV4Df(leaseV4, peerV4, 40043, 9002, new byte[1400]);
+                fwd.TrySend(pBig4, pBig4.Length, ref fwdV4, out int b4err);
+                byte[]? fn = await fnTask; byte[]? wBig4 = await wanBig4Task;
+                int fnL4 = fn is not null && fn.Length >= 28 ? (fn[0] & 0x0f) * 4 : 0;
+                Emit($"MODELO3_FWD_INJECT_BIG_V4DF send_error={b4err} fragneeded_received={fn is not null} fn_pkt={(fn is not null ? DescribePacket(fn) : "n/a")} fn_mtu={(fn is not null && fn.Length >= fnL4 + 8 ? BinaryPrimitives.ReadUInt16BigEndian(fn.AsSpan(fnL4 + 6, 2)) : 0)} fn_dst_is_lease={(fn is not null && fn.Length >= 20 && new IPAddress(fn.AsSpan(16, 4)).Equals(leaseV4))} wan_saw={wBig4 is not null} pkt={(wBig4 is not null ? DescribePacket(wBig4) : "n/a")}");
+                await DrainTunAsync(cli, 100);
+                Task<byte[]?> wanSmall4Task = ReadUntilAsync(wan, p => IsUdpV4From(p, 40044), TimeSpan.FromMilliseconds(1500));
+                byte[] pSmall4 = BuildUdpV4Df(leaseV4, peerV4, 40044, 9002, payload);
+                fwd.TrySend(pSmall4, pSmall4.Length, ref fwdV4, out int s4err);
+                byte[]? wSmall4 = await wanSmall4Task;
+                Emit($"MODELO3_FWD_INJECT_SMALL_V4 send_error={s4err} wan_saw={wSmall4 is not null} pkt={(wSmall4 is not null ? DescribePacket(wSmall4) : "n/a")}");
+            }
+            await DrainTunAsync(wan, 150); await DrainTunAsync(cli, 150);
+            // C) NETWORK outbound injection diagnostics.
+            using (L3WinDivert sniffV6 = new(dllDirectory))
+            using (L3WinDivert send = new(dllDirectory))
+            {
+                sniffV6.Open("(ip and ip.SrcAddr == 100.64.10.2) or (ip and ip.SrcAddr == 1.0.0.1) or (ipv6 and ipv6.SrcAddr == fd00:10::2) or (ipv6 and ipv6.SrcAddr == 2606:4700:4700::1)", L3WinDivert.LayerNetwork, 0, 1);
+                send.Open("false", L3WinDivert.LayerNetwork, 10, 8);
+                L3WinDivertAddress v6Addr = new() { Flags = (1u << 17) | (1u << 20) };
+                Task<byte[]?> wan51 = ReadUntilAsync(wan, p => IsUdpV6From(p, 40051), TimeSpan.FromMilliseconds(1200));
+                byte[] p51 = BuildUdpV6(leaseV6, peerV6, 40051, 9001, payload);
+                send.TrySend(p51, p51.Length, ref v6Addr, out int e51);
+                byte[]? w51 = await wan51;
+                List<Capture> caps = await ReceiveAvailableAsync(sniffV6, 16, 700);
+                Emit($"MODELO3_NET_INJECT_V6_LEASE_SRC send_error={e51} wan_saw={w51 is not null} pkt={(w51 is not null ? DescribePacket(w51) : "n/a")} sniff_count={caps.Count}");
+                int idx = 0; foreach (Capture c in caps) Emit($"MODELO3_NET_INJECT_V6_SNIFF[{idx++}] outbound={c.Address.Outbound} ifIdx={c.Address.IfIdx} pkt={DescribePacket(c.Packet)}");
+                await DrainTunAsync(wan, 100);
+                Task<byte[]?> wan52 = ReadUntilAsync(wan, p => IsUdpV6From(p, 40052), TimeSpan.FromMilliseconds(1200));
+                byte[] p52 = BuildUdpV6(wanV6, peerV6, 40052, 9001, payload);
+                send.TrySend(p52, p52.Length, ref v6Addr, out int e52);
+                byte[]? w52 = await wan52;
+                Emit($"MODELO3_NET_INJECT_V6_LOCAL_SRC send_error={e52} wan_saw={w52 is not null} pkt={(w52 is not null ? DescribePacket(w52) : "n/a")}");
+                await DrainTunAsync(wan, 100);
+                L3WinDivertAddress v6If = new() { Flags = (1u << 17) | (1u << 20), IfIdx = wanIndex };
+                Task<byte[]?> wan54 = ReadUntilAsync(wan, p => IsUdpV6From(p, 40054), TimeSpan.FromMilliseconds(1200));
+                byte[] p54 = BuildUdpV6(leaseV6, peerV6, 40054, 9001, payload);
+                send.TrySend(p54, p54.Length, ref v6If, out int e54);
+                byte[]? w54 = await wan54;
+                Emit($"MODELO3_NET_INJECT_V6_LEASE_SRC_IFIDX send_error={e54} wan_saw={w54 is not null} pkt={(w54 is not null ? DescribePacket(w54) : "n/a")}");
+                await DrainTunAsync(wan, 100);
+                L3WinDivertAddress v4Addr = new() { Flags = (1u << 17) };
+                Task<byte[]?> wan53 = ReadUntilAsync(wan, p => IsUdpV4From(p, 40053), TimeSpan.FromMilliseconds(1200));
+                byte[] p53 = BuildUdpV4Df(leaseV4, peerV4, 40053, 9002, payload);
+                send.TrySend(p53, p53.Length, ref v4Addr, out int e53);
+                byte[]? w53 = await wan53;
+                Emit($"MODELO3_NET_INJECT_V4_LEASE_SRC send_error={e53} wan_saw={w53 is not null} pkt={(w53 is not null ? DescribePacket(w53) : "n/a")}");
+            }
+            Emit("MODELO3_PROBE_DONE");
+        }
+        finally
+        {
+            if (cli is not null) { try { await cli.DisposeAsync(); } catch (Exception) { } }
+            if (wan is not null) { try { await wan.DisposeAsync(); } catch (Exception) { } }
+        }
+    }
 }
