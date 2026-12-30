@@ -1,7 +1,9 @@
+// privacy-scan: allow-file ip.cgnat,ip.linklocal,ip.public reason="Synthetic Windows L3 tunnel test-fixture IP literals; not deployed hosts"
 using System.Buffers.Binary;
 using System.Net;
 using TsubasaSharp.L3;
 using TsubasaSharp.L3.Hosts;
+using TsubasaSharp.L3.Quic;
 using Xunit;
 
 namespace TsubasaSharp.L3.Hosts.Tests;
@@ -267,6 +269,172 @@ public sealed class WindowsWinDivertStageBUnitTests
         L3WinDivertEngineOptions options = Options() with { EgressMtu = 575 };
         ArgumentOutOfRangeException ex = Assert.Throws<ArgumentOutOfRangeException>(() => new L3WindowsWinDivertEngine(options));
         Assert.Contains("Egress MTU", ex.Message, StringComparison.Ordinal);
+    }
+
+    private static byte[] BuildIcmpErrorForTest(IPAddress source, IPAddress destination, bool ipv6, byte type, byte code, uint rest, byte[] embedded)
+    {
+        byte[] packet;
+        if (ipv6)
+        {
+            packet = new byte[40 + 8 + embedded.Length];
+            packet[0] = 0x60;
+            BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(4, 2), (ushort)(8 + embedded.Length));
+            packet[6] = 58;
+            packet[7] = 64;
+            source.GetAddressBytes().CopyTo(packet, 8);
+            destination.GetAddressBytes().CopyTo(packet, 24);
+            packet[40] = type;
+            packet[41] = code;
+            BinaryPrimitives.WriteUInt32BigEndian(packet.AsSpan(44, 4), rest);
+            embedded.CopyTo(packet, 48);
+            Assert.True(L3WinDivertPackets.TryParse(packet, out L3WinDivertPacketInfo? info6, out _, out _));
+            L3WinDivertPackets.WriteIcmpv6Checksum(packet, 40);
+            Assert.True(L3WinDivertPackets.VerifyIcmpv6Checksum(packet, 40));
+            _ = info6;
+        }
+        else
+        {
+            packet = new byte[20 + 8 + embedded.Length];
+            packet[0] = 0x45;
+            BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(2, 2), (ushort)packet.Length);
+            BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(4, 2), 0x4646);
+            packet[8] = 64;
+            packet[9] = 1;
+            source.GetAddressBytes().CopyTo(packet, 12);
+            destination.GetAddressBytes().CopyTo(packet, 16);
+            packet[20] = type;
+            packet[21] = code;
+            BinaryPrimitives.WriteUInt32BigEndian(packet.AsSpan(24, 4), rest);
+            embedded.CopyTo(packet, 28);
+            Assert.True(L3WinDivertPackets.TryParse(packet, out L3WinDivertPacketInfo? info4, out _, out _));
+            L3WinDivertPackets.WriteIcmpv4PacketChecksums(packet, info4!);
+            Assert.True(L3WinDivertPackets.VerifyIcmpv4Checksums(packet, 20));
+        }
+        return packet;
+    }
+
+    [Fact]
+    public void EmbeddedTransportMinimum_AllowsEightByteTcpUdpQuotes_AndRejectsShortQuotes()
+    {
+        Assert.Equal(20, L3WinDivertPackets.TransportHeaderMinimum(L3WinDivertPackets.ProtocolTcp));
+        Assert.Equal(8, L3WinDivertPackets.EmbeddedTransportMinimum(L3WinDivertPackets.ProtocolTcp));
+        Assert.Equal(8, L3WinDivertPackets.EmbeddedTransportMinimum(L3WinDivertPackets.ProtocolUdp));
+        Assert.Equal(8, L3WinDivertPackets.EmbeddedTransportMinimum(L3WinDivertPackets.ProtocolIcmp));
+        Assert.Equal(8, L3WinDivertPackets.EmbeddedTransportMinimum(L3WinDivertPackets.ProtocolIcmpv6));
+        byte[] tcp = BuildTcpV4(IPAddress.Parse("100.64.10.2"), IPAddress.Parse("1.0.0.2"), 40000, 9000, 0x02, []);
+        byte[] quote8 = tcp.AsSpan(0, 28).ToArray();
+        BinaryPrimitives.WriteUInt16BigEndian(quote8.AsSpan(2, 2), 28); // embedded IPv4 total length covers only 8 TCP bytes
+        L3WinDivertPackets.WriteIpv4HeaderChecksum(quote8, 0);
+        Assert.True(L3WinDivertPackets.TryParse(quote8, out L3WinDivertPacketInfo? embedded, out _, out _, allowTruncated: true));
+        Assert.Equal(8, embedded!.TotalLength - embedded.L4Offset);
+        Assert.True(embedded.TotalLength >= embedded.L4Offset + L3WinDivertPackets.EmbeddedTransportMinimum(embedded.Protocol));
+        byte[] quote7 = quote8.AsSpan(0, 27).ToArray();
+        BinaryPrimitives.WriteUInt16BigEndian(quote7.AsSpan(2, 2), 27);
+        L3WinDivertPackets.WriteIpv4HeaderChecksum(quote7, 0);
+        Assert.True(L3WinDivertPackets.TryParse(quote7, out L3WinDivertPacketInfo? shortEmbedded, out _, out _, allowTruncated: true));
+        Assert.True(shortEmbedded!.TotalLength - shortEmbedded.L4Offset < L3WinDivertPackets.EmbeddedTransportMinimum(shortEmbedded.Protocol));
+        // Verify that an ICMPv4 error quoting exactly 8 TCP header bytes passes the outer checksum and quote predicate.
+        byte[] error = BuildIcmpErrorForTest(IPAddress.Parse("1.0.0.2"), IPAddress.Parse("1.0.0.1"), false, 3, 3, 0, quote8);
+        Assert.True(L3WinDivertPackets.TryParse(error, out _, out _, out _));
+    }
+
+    [Fact]
+    public void InputChecksumValidation_RejectsCorruptClaimedChecksums_RespectsOffload_AndEnforcesStrictUdpLength()
+    {
+        // Valid flags indicate the captured bytes claim valid checksums.
+        var claimed = new L3WinDivertAddress { Flags = (1u << 21) | (1u << 22) | (1u << 23) };
+        var offloaded = new L3WinDivertAddress();
+
+        byte[] udp = BuildUdpV4(IPAddress.Parse("100.64.10.2"), IPAddress.Parse("1.0.0.2"), 40000, 53, [1, 2, 3, 4]);
+        Assert.True(L3WinDivertPackets.TryParse(udp, out L3WinDivertPacketInfo? udpInfo, out _, out _));
+        int udpL4 = udpInfo!.TotalLength - udpInfo.L4Offset;
+        Assert.True(L3WindowsWinDivertEngine.ValidateInputChecksums(udp, udpInfo, udpL4, claimed, out _));
+        udp[26] ^= 0x01; if (udp[26] == 0 && udp[27] == 0) udp[27] ^= 0x01;
+        Assert.False(L3WindowsWinDivertEngine.ValidateInputChecksums(udp, udpInfo, udpL4, claimed, out string reason));
+        Assert.Equal("UDP", reason);
+        Assert.True(L3WindowsWinDivertEngine.ValidateInputChecksums(udp, udpInfo, udpL4, offloaded, out _));
+
+        byte[] udpLen = BuildUdpV4(IPAddress.Parse("100.64.10.2"), IPAddress.Parse("1.0.0.2"), 40000, 53, [1, 2, 3, 4]);
+        BinaryPrimitives.WriteUInt16BigEndian(udpLen.AsSpan(24, 2), 10);
+        Assert.True(L3WinDivertPackets.TryParse(udpLen, out L3WinDivertPacketInfo? lenInfo, out _, out _));
+        Assert.False(L3WindowsWinDivertEngine.ValidateInputChecksums(udpLen, lenInfo!, lenInfo!.TotalLength - lenInfo.L4Offset, offloaded, out reason));
+        Assert.Equal("UDP_LENGTH", reason);
+        BinaryPrimitives.WriteUInt16BigEndian(udpLen.AsSpan(24, 2), 14);
+        Assert.False(L3WindowsWinDivertEngine.ValidateInputChecksums(udpLen, lenInfo!, lenInfo!.TotalLength - lenInfo.L4Offset, claimed, out reason));
+        Assert.Equal("UDP_LENGTH", reason);
+
+        byte[] tcp = BuildTcpV4(IPAddress.Parse("100.64.10.2"), IPAddress.Parse("1.0.0.2"), 40000, 443, 0x02, [5, 6, 7]);
+        Assert.True(L3WinDivertPackets.TryParse(tcp, out L3WinDivertPacketInfo? tcpInfo, out _, out _));
+        int tcpL4 = tcpInfo!.TotalLength - tcpInfo.L4Offset;
+        Assert.True(L3WindowsWinDivertEngine.ValidateInputChecksums(tcp, tcpInfo, tcpL4, claimed, out _));
+        tcp[36] ^= 0x01; if (tcp[36] == 0 && tcp[37] == 0) tcp[37] ^= 0x01;
+        Assert.False(L3WindowsWinDivertEngine.ValidateInputChecksums(tcp, tcpInfo, tcpL4, claimed, out reason));
+        Assert.Equal("TCP", reason);
+        Assert.True(L3WindowsWinDivertEngine.ValidateInputChecksums(tcp, tcpInfo, tcpL4, offloaded, out _));
+
+        byte[] badIp = BuildUdpV4(IPAddress.Parse("100.64.10.2"), IPAddress.Parse("1.0.0.2"), 40000, 53, [1, 2, 3]);
+        Assert.True(L3WinDivertPackets.TryParse(badIp, out L3WinDivertPacketInfo? ipInfo, out _, out _));
+        badIp[10] ^= 0xFF;
+        Assert.False(L3WindowsWinDivertEngine.ValidateInputChecksums(badIp, ipInfo!, ipInfo!.TotalLength - ipInfo.L4Offset, claimed, out reason));
+        Assert.Equal("IPV4_HEADER", reason);
+        Assert.True(L3WindowsWinDivertEngine.ValidateInputChecksums(badIp, ipInfo!, ipInfo!.TotalLength - ipInfo.L4Offset, offloaded, out _));
+
+        byte[] icmp = BuildIcmpErrorForTest(IPAddress.Parse("1.0.0.2"), IPAddress.Parse("100.64.10.2"), false, 8, 0, 0x1234, [9, 8, 7, 6]);
+        Assert.True(L3WinDivertPackets.TryParse(icmp, out L3WinDivertPacketInfo? icmpInfo, out _, out _));
+        int icmpL4 = icmpInfo!.TotalLength - icmpInfo.L4Offset;
+        Assert.True(L3WindowsWinDivertEngine.ValidateInputChecksums(icmp, icmpInfo, icmpL4, claimed, out _));
+        icmp[22] ^= 0x01; if (icmp[22] == 0 && icmp[23] == 0) icmp[23] ^= 0x01;
+        Assert.False(L3WindowsWinDivertEngine.ValidateInputChecksums(icmp, icmpInfo, icmpL4, offloaded, out reason));
+        Assert.Equal("ICMPV4", reason);
+
+        byte[] icmp6 = BuildIcmpErrorForTest(IPAddress.Parse("2606:4700:4700::2"), IPAddress.Parse("fd00:10::2"), true, 128, 0, 0x1234, [9, 8, 7, 6]);
+        Assert.True(L3WinDivertPackets.TryParse(icmp6, out L3WinDivertPacketInfo? icmp6Info, out _, out _));
+        int icmp6L4 = icmp6Info!.TotalLength - icmp6Info.L4Offset;
+        Assert.True(L3WindowsWinDivertEngine.ValidateInputChecksums(icmp6, icmp6Info, icmp6L4, offloaded, out _));
+        icmp6[42] ^= 0x01; if (icmp6[42] == 0 && icmp6[43] == 0) icmp6[43] ^= 0x01;
+        Assert.False(L3WindowsWinDivertEngine.ValidateInputChecksums(icmp6, icmp6Info, icmp6L4, offloaded, out reason));
+        Assert.Equal("ICMPV6", reason);
+    }
+
+    [Fact]
+    public void InboundIcmpErrorSpecialOrPoolOuterSource_IsRewrittenToExternal_AndPassesQuicLeaseValidation()
+    {
+        IPAddress leaseV4 = IPAddress.Parse("100.64.10.2"), leaseV6 = IPAddress.Parse("fd00:10::2");
+        IPAddress externalV4 = IPAddress.Parse("1.0.0.1"), externalV6 = IPAddress.Parse("2606:4700:4700::1");
+        IPAddress peerV4 = IPAddress.Parse("1.0.0.2"), peerV6 = IPAddress.Parse("2606:4700:4700::2");
+        var pools = new[] { new L3IpPrefix(IPAddress.Parse("100.64.10.0"), 24), new L3IpPrefix(IPAddress.Parse("fd00:10::"), 64) };
+        var lease = new L3LeaseSnapshot(1, L3LeaseState.Active, L3AddressFamilies.All, 1500, 60, leaseV4, leaseV6, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+
+        byte[] quoted4 = BuildUdpV4(leaseV4, peerV4, 40000, 9001, [1, 2, 3, 4]);
+        byte[] error4 = BuildIcmpErrorForTest(IPAddress.Parse("169.254.10.1"), externalV4, false, 3, 4, 1280, quoted4);
+        Assert.True(L3WinDivertPackets.TryParse(error4, out L3WinDivertPacketInfo? info4, out _, out _));
+        Assert.True(L3SpecialAddresses.IsSpecial(info4!.Source));
+        IPAddress source4 = L3WindowsWinDivertEngine.NormalizeInboundIcmpErrorOuterSource(error4, info4, externalV4, pools);
+        Assert.Equal(externalV4, source4);
+        leaseV4.GetAddressBytes().CopyTo(error4, 16); // engine also rewrites outer destination to the lease
+        L3WinDivertPackets.WriteIcmpv4PacketChecksums(error4, info4); // engine recomputes outer IPv4+ICMP checksums after rewriting
+        Assert.True(L3WinDivertPackets.VerifyIcmpv4Checksums(error4, info4.L4Offset));
+        Assert.True(L3WinDivertPackets.TryParse(error4, out L3WinDivertPacketInfo? rewritten4, out _, out _));
+        Assert.Equal(externalV4, rewritten4!.Source);
+        Assert.False(L3SpecialAddresses.IsSpecial(rewritten4.Source));
+        Assert.DoesNotContain(pools, p => p.Contains(rewritten4.Source));
+        Assert.True(L3QuicPacketValidation.TryValidate(error4, lease, requireSourceIsLease: false, requireDestinationIsLease: true, out _, out L3IpPacketError error));
+        Assert.Equal(L3IpPacketError.None, error);
+
+        byte[] quoted6 = BuildUdpV6(leaseV6, peerV6, 40001, 9001, [5, 6, 7, 8]);
+        byte[] error6 = BuildIcmpErrorForTest(IPAddress.Parse("fe80::1"), externalV6, true, 2, 0, 1280, quoted6);
+        Assert.True(L3WinDivertPackets.TryParse(error6, out L3WinDivertPacketInfo? info6, out _, out _));
+        Assert.True(L3SpecialAddresses.IsSpecial(info6!.Source));
+        IPAddress source6 = L3WindowsWinDivertEngine.NormalizeInboundIcmpErrorOuterSource(error6, info6, externalV6, pools);
+        Assert.Equal(externalV6, source6);
+        leaseV6.GetAddressBytes().CopyTo(error6, 24); // engine also rewrites outer destination to the lease
+        L3WinDivertPackets.WriteIcmpv6Checksum(error6, info6.L4Offset);
+        Assert.True(L3WinDivertPackets.TryParse(error6, out L3WinDivertPacketInfo? rewritten6, out _, out _));
+        Assert.Equal(externalV6, rewritten6!.Source);
+        Assert.False(L3SpecialAddresses.IsSpecial(rewritten6.Source));
+        Assert.DoesNotContain(pools, p => p.Contains(rewritten6.Source));
+        Assert.True(L3QuicPacketValidation.TryValidate(error6, lease, requireSourceIsLease: false, requireDestinationIsLease: true, out _, out error));
+        Assert.Equal(L3IpPacketError.None, error);
     }
 
     [Fact]

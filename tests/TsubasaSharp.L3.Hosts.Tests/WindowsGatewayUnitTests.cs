@@ -1,3 +1,4 @@
+// privacy-scan: allow-file ip.cgnat,ip.linklocal,ip.public reason="Synthetic Windows L3 tunnel test-fixture IP literals; not deployed hosts"
 using System.Net;
 using System.Net.Sockets;
 using System.Buffers.Binary;

@@ -27,6 +27,9 @@ internal struct L3WinDivertAddress
     public bool Loopback => ((Flags >> 18) & 1) != 0;
     public bool Impostor => ((Flags >> 19) & 1) != 0;
     public bool IPv6 => ((Flags >> 20) & 1) != 0;
+    public bool IpChecksum => ((Flags >> 21) & 1) != 0;
+    public bool TcpChecksum => ((Flags >> 22) & 1) != 0;
+    public bool UdpChecksum => ((Flags >> 23) & 1) != 0;
 }
 
 /// <summary>

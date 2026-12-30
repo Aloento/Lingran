@@ -1,3 +1,4 @@
+<!-- privacy-scan: allow-file ip.cgnat,ip.public reason="Synthetic Windows L3 NAT/PMTU documentation IP literals; not deployed hosts" -->
 # Windows L3 gateway phase 2 — architecture decision (WinDivert data plane)
 
 Status: ACCEPTED DIRECTION for implementation on branch `v1/agent/l3-win-gateway-phase2`; every gate marked PENDING below
@@ -9,6 +10,43 @@ for forwarded TUN traffic (the earlier section 4.4 idea), the FORWARD-layer Mode
 Kernel-correct PMTU is now obtained by re-injecting oversized original packets unchanged so Windows itself emits the
 authentic ICMPv6 PTB / ICMPv4 Fragmentation Needed, with stateful capture/delivery of those kernel errors (section 1.1
 step 9, section 4.5, evidence section 4.6). No synthetic ICMP is generated.
+
+Revision R3 (2026-12-30, independent-review fixes):
+- B1: files under the privacy gate carry narrow inline privacy-scan allow-file annotations for synthetic test/doc
+  IP literals only; no production credential or host value was added.
+- B2: rollback stops the WinDivert engine, closes the TUN/verifies adapter absence, removes owned pool routes, restores
+  journaled forwarding, removes WinNAT (if any) and deletes WFP deny objects LAST. If any earlier step fails the static
+  WFP deny backstop and journal are retained for retry. Lifecycle apply/rollback/dispose are serialized; an engine fault
+  raises the backend `Faulted` event, marks the backend faulted even if it occurs before `Running`, schedules rollback,
+  and makes `L3GatewayHost` dispose the QUIC-L3/1 server/listener. A reader thread that does not stop within 3 seconds
+  keeps native handles/libraries referenced and throws fail-closed (Unit-tested; real fault E2E remains a gate).
+- B3: ICMP error quotes require only the RFC 792/4443 minimum 8 embedded L4 bytes for TCP/UDP/ICMP (the general TCP
+  parser minimum remains 20); embedded IPv4 header checksums are still verified. Both translation directions allow it.
+- B4: input IPv4 header/TCP/UDP checksums are verified BEFORE translation only when the WinDivert address flag says
+  the captured checksum is valid; when an offload flag is clear the bytes may be arbitrary at capture and are not
+  rejected (NAT rewrite recomputes software checksums). ICMP/ICMPv6 checksums have no offload flag and are always
+  verified. UDP length must equal the IPv4 payload length; malformed/truncated inputs are dropped with dedicated
+  counters (`DroppedBadChecksumForward`, `DroppedBadChecksumInbound`) and events. Kernel-PMTU capture verifies original
+  IPv4 header before any padding trim and rejects a forged/invalid embedded IPv4 header checksum; trimmed-then-repaired
+  headers are never accepted. Real elevated negative probes are in the review-regression Stage B test.
+- B5: translated inbound ICMP errors whose outer source is link-local/special or inside a lease pool are emitted with
+  the configured external NAT address as outer source (checksum recomputed), so L3QuicServer's destination-lease and
+  source-not-special/pool admission accepts them. Unit-tested through the real `L3QuicPacketValidation.TryValidate`.
+- Non-blocking: pending kernel-PMTU requests are FIFO per key, expire after 5 s, prune on lookup/sweep, and preserve
+  duplicates; kernel-PMTU capture requires exact external source; outbound ICMP errors may quote echo replies; UDP
+  padded/truncated lengths are rejected; return packets above TUN MTU are dropped with a counter; the WinDivert engine
+  receives the lease MTU as TUN MTU. Active-lease validity remains enforced by L3QuicServer as the only TUN writer and
+  ClearLease removes all per-lease engine state.
+- Wiring (same branch): `ServerL3Config` parses/writes/validates optional `winDivertDllDirectory`, external IPv4/IPv6,
+  timers, port range and WFP weight; Windows egress accepts real adapter aliases (Unicode/spaces). `L3ServerConfiguration`
+  selects/maps `L3WindowsGatewayOptions` (requiring an explicit absolute, non-trailing-separator operator supply
+  directory before any socket/adapter work), `L3ServerHost` selects `L3WindowsWinDivertGatewayBackend` (or the new
+  `L3WindowsGatewayBackendFactory` embedding/test seam), and `check-config` reports the carrier without constructing
+  a backend. Missing WinDivert supply fails closed; nothing is vendored or downloaded implicitly.
+- As-built limitations are unchanged and not weakened by R3: this is a C#/P/Invoke WinDivert/Wintun data plane, not a
+  WFP kernel NAT; WinNAT `New-NetNat` rejects IPv6 on Windows (phase-1 evidence), there is no inbound reassembly or
+  general fragment forwarding, and WinDivert release/LGPL approval remains pending. R3's new real elevated gate is the
+  Stage B `REVIEW_REGRESSIONS` test; its result is recorded in the run report referenced by the lead.
 
 ## 1. Decision
 

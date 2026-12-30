@@ -1,3 +1,4 @@
+// privacy-scan: allow-file ip.cgnat reason="Synthetic Windows L3 tunnel test-fixture IP literals; not deployed hosts"
 using System.Net;
 using TsubasaSharp.L3.Hosts;
 

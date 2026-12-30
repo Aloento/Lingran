@@ -1,3 +1,4 @@
+// privacy-scan: allow-file ip.public reason="Synthetic Windows L3 tunnel test-fixture IP literals; not deployed hosts"
 using System.Net;
 using TsubasaSharp.Client.Net;
 using TsubasaSharp.L3.Hosts;

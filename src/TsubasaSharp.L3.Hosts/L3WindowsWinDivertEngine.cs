@@ -20,7 +20,8 @@ internal sealed record L3WinDivertEngineOptions(
     TimeSpan? IcmpIdle = null,
     ushort ExternalPortRangeStart = 49152,
     ushort ExternalPortRangeEnd = 65535,
-    uint EgressMtu = 1500);
+    uint EgressMtu = 1500,
+    uint TunMtu = 1500);
 
 /// <summary>
 /// Windows WinDivert data-plane engine (Model R). Outbound: captures pool-sourced packets at NETWORK_FORWARD,
@@ -76,7 +77,8 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
     private readonly Dictionary<(bool Ipv6, ushort ExternalId), IcmpMapping> _byExternal = new();
     private readonly Dictionary<(IPAddress Lease, bool Ipv6, byte Protocol, ushort OriginalPort, IPAddress Destination, ushort DestinationPort), FlowMapping> _flowsByLease = new();
     private readonly Dictionary<(bool Ipv6, byte Protocol, ushort ExternalPort), FlowMapping> _flowsByExternal = new();
-    private readonly Dictionary<string, PendingPmtu> _pendingPmtu = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Queue<PendingPmtu>> _pendingPmtu = new(StringComparer.Ordinal);
+    private int _pendingPmtuCount;
     private const int MaxPendingPmtu = 512;
     private static readonly TimeSpan PmtuPendingTtl = TimeSpan.FromSeconds(5);
     private readonly ConcurrentQueue<string> _events = new();
@@ -110,6 +112,9 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
     private long _kernelPmtuRequested;
     private long _kernelPmtuDelivered;
     private long _kernelPmtuRejected;
+    private long _droppedBadChecksumForward;
+    private long _droppedBadChecksumInbound;
+    private long _returnMtuDropped;
 
     public event Action<string>? Faulted;
 
@@ -129,6 +134,7 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         if (options.ExternalPortRangeStart < 1024 || options.ExternalPortRangeEnd > 65535 || options.ExternalPortRangeStart > options.ExternalPortRangeEnd)
             throw new ArgumentOutOfRangeException(nameof(options), "External port range must satisfy 1024 <= start <= end <= 65535.");
         if (options.EgressMtu < 576) throw new ArgumentOutOfRangeException(nameof(options), "Egress MTU must be at least 576 bytes.");
+        if (options.TunMtu < 1280) throw new ArgumentOutOfRangeException(nameof(options), "TUN MTU must be at least 1280 bytes.");
         _options = options;
         _portStart = options.ExternalPortRangeStart;
         _portEnd = options.ExternalPortRangeEnd;
@@ -186,6 +192,9 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
     public long KernelPmtuRequested => Interlocked.Read(ref _kernelPmtuRequested);
     public long KernelPmtuDelivered => Interlocked.Read(ref _kernelPmtuDelivered);
     public long KernelPmtuRejected => Interlocked.Read(ref _kernelPmtuRejected);
+    public long DroppedBadChecksumForward => Interlocked.Read(ref _droppedBadChecksumForward);
+    public long DroppedBadChecksumInbound => Interlocked.Read(ref _droppedBadChecksumInbound);
+    public long ReturnMtuDropped => Interlocked.Read(ref _returnMtuDropped);
 
     public int ActiveMappings
     {
@@ -291,15 +300,32 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
                 removed += flowKeys.Count;
             }
             List<string>? pmtuKeys = null;
-            foreach (KeyValuePair<string, PendingPmtu> pair in _pendingPmtu)
+            foreach (KeyValuePair<string, Queue<PendingPmtu>> pair in _pendingPmtu)
             {
-                bool match = (hasV4 && !pair.Value.Ipv6 && ipv4 is not null && pair.Value.Lease.Equals(ipv4))
-                    || (hasV6 && pair.Value.Ipv6 && ipv6 is not null && pair.Value.Lease.Equals(ipv6));
+                bool match = pair.Value.Any(p => (hasV4 && !p.Ipv6 && ipv4 is not null && p.Lease.Equals(ipv4))
+                    || (hasV6 && p.Ipv6 && ipv6 is not null && p.Lease.Equals(ipv6)));
                 if (match) (pmtuKeys ??= []).Add(pair.Key);
             }
-            if (pmtuKeys is not null) foreach (string key in pmtuKeys) _pendingPmtu.Remove(key);
+            if (pmtuKeys is not null)
+            {
+                foreach (string key in pmtuKeys)
+                {
+                    Queue<PendingPmtu> queue = _pendingPmtu[key];
+                    var remaining = new Queue<PendingPmtu>();
+                    foreach (PendingPmtu pending in queue)
+                    {
+                        bool match = (hasV4 && !pending.Ipv6 && ipv4 is not null && pending.Lease.Equals(ipv4))
+                            || (hasV6 && pending.Ipv6 && ipv6 is not null && pending.Lease.Equals(ipv6));
+                        if (match) _pendingPmtuCount--;
+                        else remaining.Enqueue(pending);
+                    }
+                    if (remaining.Count == 0) _pendingPmtu.Remove(key);
+                    else _pendingPmtu[key] = remaining;
+                }
+            }
             return _byLease.Keys.All(k => !((hasV4 && !k.Ipv6 && ipv4 is not null && k.Lease.Equals(ipv4)) || (hasV6 && k.Ipv6 && ipv6 is not null && k.Lease.Equals(ipv6))))
-                && _flowsByLease.Keys.All(k => !((hasV4 && !k.Ipv6 && ipv4 is not null && k.Lease.Equals(ipv4)) || (hasV6 && k.Ipv6 && ipv6 is not null && k.Lease.Equals(ipv6))));
+                && _flowsByLease.Keys.All(k => !((hasV4 && !k.Ipv6 && ipv4 is not null && k.Lease.Equals(ipv4)) || (hasV6 && k.Ipv6 && ipv6 is not null && k.Lease.Equals(ipv6))))
+                && _pendingPmtu.Values.All(q => q.All(p => !((hasV4 && !p.Ipv6 && ipv4 is not null && p.Lease.Equals(ipv4)) || (hasV6 && p.Ipv6 && ipv6 is not null && p.Lease.Equals(ipv6)))));
         }
     }
 
@@ -376,16 +402,7 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
             }
         }
         if (expiredCount > 0) { Interlocked.Add(ref _expired, expiredCount); Record($"EXPIRED mappings={expiredCount}"); }
-        lock (_gate)
-        {
-            long nowPmtu = Environment.TickCount64;
-            List<string>? expiredPmtu = null;
-            foreach (KeyValuePair<string, PendingPmtu> pair in _pendingPmtu)
-            {
-                if (nowPmtu - pair.Value.CreatedTicks > (long)PmtuPendingTtl.TotalMilliseconds) (expiredPmtu ??= []).Add(pair.Key);
-            }
-            if (expiredPmtu is not null) foreach (string key in expiredPmtu) _pendingPmtu.Remove(key);
-        }
+        lock (_gate) PrunePendingPmtuLocked(Environment.TickCount64, 0);
     }
 
     private void ProcessForward(byte[] buffer, int length, L3WinDivertAddress address)
@@ -414,6 +431,12 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         if (IsMandatoryDenied(info.Destination)) { DropForward("DENY_MANDATORY dst=" + info.Destination); return; }
         int l4Length = info.TotalLength - info.L4Offset;
         if (l4Length < L3WinDivertPackets.TransportHeaderMinimum(info.Protocol)) { DropForward("MALFORMED_L4 proto=" + info.Protocol); return; }
+        if (!ValidateInputChecksums(buffer, info, l4Length, address, out string badReason))
+        {
+            if (badReason is "UDP_LENGTH" or "TCP_HEADER_LENGTH") DropForward($"MALFORMED_{badReason} proto={info.Protocol} len={l4Length}");
+            else DropBadChecksumForward($"{badReason} proto={info.Protocol} src={info.Source} dst={info.Destination}");
+            return;
+        }
         // WinDivert interception at the forwarding layer bypasses the kernel's egress MTU handling. Rather than drop
         // silently or synthesize an ICMP error, re-inject the original packet unchanged so Windows itself evaluates
         // the MTU, emits the authentic PTB/Fragmentation-Needed and drops the oversized packet. IPv4 non-DF
@@ -472,18 +495,13 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         long now = Environment.TickCount64;
         lock (_gate)
         {
-            List<string>? expired = null;
-            foreach (KeyValuePair<string, PendingPmtu> pair in _pendingPmtu)
+            PrunePendingPmtuLocked(now, 1);
+            if (!_pendingPmtu.TryGetValue(key, out Queue<PendingPmtu>? queue))
             {
-                if (now - pair.Value.CreatedTicks > (long)PmtuPendingTtl.TotalMilliseconds) (expired ??= []).Add(pair.Key);
+                queue = new Queue<PendingPmtu>();
+                _pendingPmtu.Add(key, queue);
             }
-            if (expired is not null) foreach (string stale in expired) _pendingPmtu.Remove(stale);
-            while (_pendingPmtu.Count >= MaxPendingPmtu)
-            {
-                string first = _pendingPmtu.Keys.First();
-                _pendingPmtu.Remove(first);
-            }
-            _pendingPmtu[key] = new PendingPmtu
+            queue.Enqueue(new PendingPmtu
             {
                 Lease = info.Source,
                 Ipv6 = info.Ipv6,
@@ -492,7 +510,8 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
                 DeclaredLength = info.DeclaredLength,
                 L4PrefixHex = Convert.ToHexString(original.AsSpan(l4, prefixLength)),
                 CreatedTicks = now,
-            };
+            });
+            _pendingPmtuCount++;
         }
         if (_forward.TrySend(original, original.Length, ref address, out int error))
         {
@@ -507,6 +526,41 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         return true;
     }
 
+    private void PrunePendingPmtuLocked(long now, int reserve)
+    {
+        List<string>? emptyKeys = null;
+        List<string> keys = new(_pendingPmtu.Keys);
+        foreach (string k in keys)
+        {
+            Queue<PendingPmtu> q = _pendingPmtu[k];
+            while (q.Count > 0 && now - q.Peek().CreatedTicks > (long)PmtuPendingTtl.TotalMilliseconds)
+            {
+                q.Dequeue();
+                _pendingPmtuCount--;
+            }
+            if (q.Count == 0) (emptyKeys ??= []).Add(k);
+        }
+        if (emptyKeys is not null) foreach (string k in emptyKeys) _pendingPmtu.Remove(k);
+        while (_pendingPmtuCount + reserve > MaxPendingPmtu && _pendingPmtu.Count > 0)
+        {
+            string oldestKey = string.Empty;
+            long oldestTicks = long.MaxValue;
+            foreach (KeyValuePair<string, Queue<PendingPmtu>> pair in _pendingPmtu)
+            {
+                if (pair.Value.Count > 0 && pair.Value.Peek().CreatedTicks < oldestTicks)
+                {
+                    oldestTicks = pair.Value.Peek().CreatedTicks;
+                    oldestKey = pair.Key;
+                }
+            }
+            if (oldestKey.Length == 0) break;
+            Queue<PendingPmtu> q = _pendingPmtu[oldestKey];
+            q.Dequeue();
+            _pendingPmtuCount--;
+            if (q.Count == 0) _pendingPmtu.Remove(oldestKey);
+        }
+    }
+
     private static string BuildPmtuKey(IPAddress lease, bool ipv6, IPAddress destination, byte protocol, int declaredLength, ReadOnlySpan<byte> l4Prefix) =>
         lease + "|" + (ipv6 ? "6" : "4") + "|" + destination + "|" + protocol + "|" + declaredLength + "|" + Convert.ToHexString(l4Prefix);
 
@@ -518,9 +572,10 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
             ? info.Protocol == L3WinDivertPackets.ProtocolIcmpv6 && buffer[l4] == 2 && buffer[l4 + 1] == 0
             : info.Protocol == L3WinDivertPackets.ProtocolIcmp && buffer[l4] == 3 && buffer[l4 + 1] == 4;
         if (!validType) { RejectKernelPmtu("UNEXPECTED_TYPE proto=" + info.Protocol); return; }
-        if (!_options.MandatoryDenyDestinations.Any(a => a.Equals(info.Source)) || IsPoolSource(info.Source))
+        IPAddress? expectedLocal = info.Ipv6 ? _options.ExternalV6 : _options.ExternalV4;
+        if (expectedLocal is null || !info.Source.Equals(expectedLocal))
         {
-            RejectKernelPmtu("SOURCE_NOT_LOCAL " + info.Source);
+            RejectKernelPmtu("SOURCE_NOT_EXTERNAL " + info.Source);
             return;
         }
         byte[] packet = buffer.AsSpan(0, info.TotalLength).ToArray();
@@ -530,41 +585,41 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         }
         else
         {
-            ushort ipFold = L3WinDivertPackets.Fold(packet.AsSpan(0, l4));
-            ushort icmpFold = packet.Length >= l4 + 8 ? L3WinDivertPackets.Fold(packet.AsSpan(l4)) : (ushort)1;
-            if (ipFold != 0 || icmpFold != 0)
+            // The original IPv4 header checksum must already be valid. The only permitted rewrite is the outer total
+            // length field after trimming Windows/Wintun trailing padding back to the RFC 792 content, followed by
+            // recomputing that header checksum for the new length. A forged/invalid input header is rejected, never
+            // repaired into validity.
+            if (!L3WinDivertPackets.VerifyIpv4HeaderChecksum(packet, l4)) { RejectKernelPmtu("BAD_ICMPV4_HEADER_CHECKSUM"); return; }
+            ushort icmpFold = L3WinDivertPackets.Fold(packet.AsSpan(l4));
+            if (icmpFold != 0)
             {
-                Record($"KERNEL_PMTU_IPV4_CHECKSUM_DEBUG ip_fold=0x{ipFold:x4} icmp_fold=0x{icmpFold:x4} len={packet.Length} ihl={l4} ttl={packet[8]} ip_chk=0x{BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(10, 2)):x4} icmp_chk=0x{BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(l4 + 2, 2)):x4}");
                 int embeddedIhl = packet.Length >= l4 + 8 + 20 ? (packet[l4 + 8] & 0x0f) * 4 : 20;
                 int meaningfulIcmp = 8 + (embeddedIhl >= 20 ? embeddedIhl : 20) + 8;
                 ushort meaningfulFold = packet.Length >= l4 + meaningfulIcmp ? L3WinDivertPackets.Fold(packet.AsSpan(l4, meaningfulIcmp)) : (ushort)1;
-                Record($"KERNEL_PMTU_IPV4_CHECKSUM_DEBUG icmp_meaningful={meaningfulIcmp} icmp_fold_meaningful=0x{meaningfulFold:x4}");
-                if (icmpFold != 0 && meaningfulFold == 0)
-                {
-                    // Windows pads short ICMP error NBLs on Wintun; trailing padding may not be covered by Windows' ICMP
-                    // checksum. Trim only down to the RFC 792 content (ICMP header + embedded IP header + 8 bytes); the
-                    // original length/header checksum are then normalized. No ICMP content is generated or altered.
-                    int trimmedTotal = l4 + meaningfulIcmp;
-                    packet = packet.AsSpan(0, trimmedTotal).ToArray();
-                    BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(2, 2), (ushort)trimmedTotal);
-                    icmpFold = 0;
-                    ipFold = 1;
-                    Record($"KERNEL_PMTU_IPV4_PADDING_TRIMMED from={info.TotalLength} to={trimmedTotal}");
-                }
-                if (icmpFold != 0) { RejectKernelPmtu("BAD_ICMPV4_CHECKSUM"); return; }
-                if (ipFold != 0)
-                {
-                    L3WinDivertPackets.WriteIpv4HeaderChecksum(packet, 0);
-                    Record("KERNEL_PMTU_IPV4_HEADER_CHECKSUM_NORMALIZED");
-                    if (L3WinDivertPackets.Fold(packet.AsSpan(0, l4)) != 0) { RejectKernelPmtu("BAD_ICMPV4_HEADER_CHECKSUM"); return; }
-                }
+                Record($"KERNEL_PMTU_IPV4_PADDING_DEBUG len={packet.Length} icmp_fold=0x{icmpFold:x4} meaningful={meaningfulIcmp} meaningful_fold=0x{meaningfulFold:x4}");
+                if (meaningfulFold != 0) { RejectKernelPmtu("BAD_ICMPV4_CHECKSUM"); return; }
+                // Windows pads short ICMP error NBLs on Wintun; trailing padding is not covered by Windows' ICMP checksum.
+                // Trim only down to RFC 792 content (ICMP header + embedded IP header + 8 bytes) and fix the outer length
+                // and header checksum accordingly. No ICMP content/type/code/MTU is generated or altered.
+                int trimmedTotal = l4 + meaningfulIcmp;
+                byte[] trimmed = packet.AsSpan(0, trimmedTotal).ToArray();
+                BinaryPrimitives.WriteUInt16BigEndian(trimmed.AsSpan(2, 2), (ushort)trimmedTotal);
+                L3WinDivertPackets.WriteIpv4HeaderChecksum(trimmed, 0);
+                if (L3WinDivertPackets.Fold(trimmed.AsSpan(0, l4)) != 0) { RejectKernelPmtu("BAD_ICMPV4_HEADER_CHECKSUM"); return; }
+                Record($"KERNEL_PMTU_IPV4_PADDING_TRIMMED from={packet.Length} to={trimmedTotal}");
+                packet = trimmed;
             }
         }
         int embeddedOffset = l4 + 8;
-        if (embeddedOffset + 20 > info.TotalLength) { RejectKernelPmtu("EMBEDDED_TRUNCATED"); return; }
-        if (!L3WinDivertPackets.TryParse(buffer.AsSpan(embeddedOffset, info.TotalLength - embeddedOffset), out L3WinDivertPacketInfo? embedded, out _, out _, allowTruncated: true) || embedded is null)
+        if (embeddedOffset + 20 > packet.Length) { RejectKernelPmtu("EMBEDDED_TRUNCATED"); return; }
+        if (!L3WinDivertPackets.TryParse(packet.AsSpan(embeddedOffset, packet.Length - embeddedOffset), out L3WinDivertPacketInfo? embedded, out _, out _, allowTruncated: true) || embedded is null)
         {
             RejectKernelPmtu("EMBEDDED_MALFORMED");
+            return;
+        }
+        if (!embedded.Ipv6 && !L3WinDivertPackets.VerifyIpv4HeaderChecksum(packet.AsSpan(embeddedOffset), embedded.IpHeaderLength))
+        {
+            RejectKernelPmtu("EMBEDDED_BAD_IPV4_HEADER_CHECKSUM");
             return;
         }
         if (embedded.Ipv6 != info.Ipv6 || !embedded.Source.Equals(info.Destination))
@@ -572,16 +627,25 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
             RejectKernelPmtu("EMBEDDED_MISMATCH");
             return;
         }
-        int available = info.TotalLength - embeddedOffset - embedded.L4Offset;
+        int available = packet.Length - embeddedOffset - embedded.L4Offset;
         if (available <= 0) { RejectKernelPmtu("EMBEDDED_L4_TRUNCATED"); return; }
         int prefixLength = Math.Min(8, available);
-        string key = BuildPmtuKey(embedded.Source, embedded.Ipv6, embedded.Destination, embedded.Protocol, embedded.DeclaredLength, buffer.AsSpan(embeddedOffset + embedded.L4Offset, prefixLength));
-        bool matched;
+        string key = BuildPmtuKey(embedded.Source, embedded.Ipv6, embedded.Destination, embedded.Protocol, embedded.DeclaredLength, packet.AsSpan(embeddedOffset + embedded.L4Offset, prefixLength));
+        bool matched = false;
         long now = Environment.TickCount64;
         lock (_gate)
         {
-            matched = _pendingPmtu.TryGetValue(key, out PendingPmtu? pending) && now - pending.CreatedTicks <= (long)PmtuPendingTtl.TotalMilliseconds;
-            if (matched) _pendingPmtu.Remove(key);
+            PrunePendingPmtuLocked(now, 0);
+            if (_pendingPmtu.TryGetValue(key, out Queue<PendingPmtu>? queue))
+            {
+                if (queue.Count > 0)
+                {
+                    queue.Dequeue();
+                    _pendingPmtuCount--;
+                    matched = true;
+                }
+                if (queue.Count == 0) _pendingPmtu.Remove(key);
+            }
         }
         if (!matched)
         {
@@ -589,8 +653,8 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
             return;
         }
         uint mtu = info.Ipv6
-            ? BinaryPrimitives.ReadUInt32BigEndian(buffer.AsSpan(l4 + 4, 4))
-            : BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(l4 + 6, 2));
+            ? BinaryPrimitives.ReadUInt32BigEndian(packet.AsSpan(l4 + 4, 4))
+            : BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(l4 + 6, 2));
         L3WinDivertAddress toTun = ForwardSendAddress(_options.TunInterfaceIndex, info.Ipv6);
         if (_forward.TrySend(packet, packet.Length, ref toTun, out int error))
         {
@@ -608,6 +672,59 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
     {
         Interlocked.Increment(ref _kernelPmtuRejected);
         Record("KERNEL_PMTU_REJECTED " + reason);
+    }
+
+    /// <summary>
+    /// Validates captured input before any translation. Length/consistency checks always run. L3/L4 checksum bytes are
+    /// verified only when the WinDivert address reports that checksum as valid (IPChecksum/TCPChecksum/UDPChecksum);
+    /// when a checksum was offloaded to the NIC (flag clear), bytes may be arbitrary at capture time and are not
+    /// treated as a failed checksum. ICMP/ICMPv6 checksums have no offload flag and are always verified. Every NAT
+    /// rewrite recomputes the affected software checksums, so an offloaded input never produces a bad output checksum.
+    /// </summary>
+    internal static bool ValidateInputChecksums(byte[] buffer, L3WinDivertPacketInfo info, int l4Length, L3WinDivertAddress address, out string reason)
+    {
+        reason = string.Empty;
+        if (!info.Ipv6 && address.IpChecksum && !L3WinDivertPackets.VerifyIpv4HeaderChecksum(buffer, info.IpHeaderLength))
+        {
+            reason = "IPV4_HEADER";
+            return false;
+        }
+        int l4 = info.L4Offset;
+        if (info.Protocol == L3WinDivertPackets.ProtocolTcp)
+        {
+            int headerLength = (buffer[l4 + 12] >> 4) * 4;
+            if (headerLength < 20 || headerLength > l4Length) { reason = "TCP_HEADER_LENGTH"; return false; }
+            if (address.TcpChecksum && !L3WinDivertPackets.VerifyTcpUdpChecksum(buffer, info, 16)) { reason = "TCP"; return false; }
+        }
+        else if (info.Protocol == L3WinDivertPackets.ProtocolUdp)
+        {
+            int udpLength = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(l4 + 4, 2));
+            if (udpLength < 8 || udpLength != l4Length) { reason = "UDP_LENGTH"; return false; }
+            if (address.UdpChecksum && !L3WinDivertPackets.VerifyTcpUdpChecksum(buffer, info, 6)) { reason = "UDP"; return false; }
+        }
+        else if (info.Protocol == L3WinDivertPackets.ProtocolIcmp && !info.Ipv6)
+        {
+            if (!L3WinDivertPackets.VerifyIcmpv4Checksums(buffer, l4)) { reason = "ICMPV4"; return false; }
+        }
+        else if (info.Protocol == L3WinDivertPackets.ProtocolIcmpv6 && info.Ipv6)
+        {
+            if (!L3WinDivertPackets.VerifyIcmpv6Checksum(buffer, l4)) { reason = "ICMPV6"; return false; }
+        }
+        return true;
+    }
+
+    private void DropBadChecksumForward(string reason)
+    {
+        Interlocked.Increment(ref _droppedForward);
+        Interlocked.Increment(ref _droppedBadChecksumForward);
+        Record("DROPPED_FORWARD BAD_CHECKSUM " + reason);
+    }
+
+    private void DropBadChecksumInbound(string reason)
+    {
+        Interlocked.Increment(ref _rejectedInbound);
+        Interlocked.Increment(ref _droppedBadChecksumInbound);
+        Record("DROPPED_INBOUND BAD_CHECKSUM " + reason);
     }
 
     private void ProcessForwardTransport(byte[] buffer, L3WinDivertPacketInfo info, L3WinDivertAddress address)
@@ -735,9 +852,11 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
             return;
         }
         if (e.Ipv6 != info.Ipv6) { DropForward("ICMP_ERROR_EMBEDDED_FAMILY_MISMATCH"); return; }
+        if (!e.Ipv6 && !L3WinDivertPackets.VerifyIpv4HeaderChecksum(embedded, e.IpHeaderLength)) { DropBadChecksumForward("ICMP_ERROR_EMBEDDED_IPV4_HEADER"); return; }
         int eL4 = e.L4Offset;
         int eLength = e.TotalLength - eL4;
-        if (eLength < L3WinDivertPackets.TransportHeaderMinimum(e.Protocol)) { DropForward("ICMP_ERROR_EMBEDDED_TRUNCATED_L4"); return; }
+        int minEmbedded = L3WinDivertPackets.EmbeddedTransportMinimum(e.Protocol);
+        if (minEmbedded == 0 || eLength < minEmbedded) { DropForward("ICMP_ERROR_EMBEDDED_TRUNCATED_L4"); return; }
         IPAddress? external = info.Ipv6 ? _options.ExternalV6 : _options.ExternalV4;
         if (external is null) { DropForward("NO_EXTERNAL_ADDRESS"); return; }
         long now = Environment.TickCount64;
@@ -773,7 +892,7 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         else if ((e.Protocol == L3WinDivertPackets.ProtocolIcmp && !e.Ipv6) || (e.Protocol == L3WinDivertPackets.ProtocolIcmpv6 && e.Ipv6))
         {
             byte embeddedType = embedded[eL4];
-            if (!IsIcmpEchoRequest(embeddedType, e.Ipv6)) { DropForward($"ICMP_ERROR_EMBEDDED_NOT_ECHO type={embeddedType}"); return; }
+            if (!IsIcmpEcho(embeddedType, e.Ipv6)) { DropForward($"ICMP_ERROR_EMBEDDED_NOT_ECHO type={embeddedType}"); return; }
             ushort embeddedId = BinaryPrimitives.ReadUInt16BigEndian(embedded.AsSpan(eL4 + 4, 2));
             IcmpMapping? mapping;
             lock (_gate)
@@ -824,7 +943,13 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         if (external is null || !info.Destination.Equals(external)) { ReinjectInboundUnchanged(buffer, length, address, "NON_EXTERNAL_DST"); return; }
         int l4 = info.L4Offset;
         int l4Length = info.TotalLength - l4;
-        if (l4Length < L3WinDivertPackets.TransportHeaderMinimum(info.Protocol)) { ReinjectInboundUnchanged(buffer, length, address, "TRUNCATED_L4"); return; }
+        if (l4Length < L3WinDivertPackets.TransportHeaderMinimum(info.Protocol)) { DropBadChecksumInbound($"TRUNCATED_L4 proto={info.Protocol} len={l4Length}"); return; }
+        if (info.TotalLength != info.DeclaredLength) { DropBadChecksumInbound($"TRUNCATED_IP proto={info.Protocol} actual={info.TotalLength} declared={info.DeclaredLength}"); return; }
+        if (!ValidateInputChecksums(buffer, info, l4Length, address, out string badReason))
+        {
+            DropBadChecksumInbound($"{badReason} proto={info.Protocol} src={info.Source} dst={info.Destination}");
+            return;
+        }
         if (info.Protocol is L3WinDivertPackets.ProtocolTcp or L3WinDivertPackets.ProtocolUdp) ProcessInboundTransport(buffer, length, info, address, external);
         else if ((info.Protocol == L3WinDivertPackets.ProtocolIcmp && !info.Ipv6) || (info.Protocol == L3WinDivertPackets.ProtocolIcmpv6 && info.Ipv6))
             ProcessInboundIcmp(buffer, length, info, address, external);
@@ -844,8 +969,7 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         else
         {
             ushort udpLength = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(l4 + 4, 2));
-            if (udpLength < 8 || udpLength > l4Length) { ReinjectInboundUnchanged(buffer, length, address, "MALFORMED_UDP_HOST"); return; }
-            info.TotalLength = l4 + udpLength;
+            if (udpLength < 8 || udpLength != l4Length) { DropBadChecksumInbound($"UDP_LENGTH_HOST len={udpLength} payload={l4Length}"); return; }
         }
         ushort sourcePort = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(l4, 2));
         ushort destinationPort = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(l4 + 2, 2));
@@ -920,9 +1044,11 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
             return;
         }
         if (e.Ipv6 != info.Ipv6) { ReinjectInboundUnchanged(buffer, length, address, "ERROR_EMBEDDED_FAMILY_MISMATCH_HOST"); return; }
+        if (!e.Ipv6 && !L3WinDivertPackets.VerifyIpv4HeaderChecksum(embedded, e.IpHeaderLength)) { DropBadChecksumInbound("ERROR_EMBEDDED_IPV4_HEADER"); return; }
         int eL4 = e.L4Offset;
         int eLength = e.TotalLength - eL4;
-        if (eLength < L3WinDivertPackets.TransportHeaderMinimum(e.Protocol)) { ReinjectInboundUnchanged(buffer, length, address, "ERROR_EMBEDDED_TRUNCATED_HOST"); return; }
+        int minEmbedded = L3WinDivertPackets.EmbeddedTransportMinimum(e.Protocol);
+        if (minEmbedded == 0 || eLength < minEmbedded) { ReinjectInboundUnchanged(buffer, length, address, "ERROR_EMBEDDED_TRUNCATED_HOST"); return; }
         byte[] oldSource = e.Source.GetAddressBytes();
         long now = Environment.TickCount64;
         string detail;
@@ -993,13 +1119,33 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         byte[] packet = buffer.AsSpan(0, info.TotalLength).ToArray();
         embedded.CopyTo(packet, embeddedOffset);
         lease.GetAddressBytes().CopyTo(packet, info.Ipv6 ? 24 : 16);
+        IPAddress outerSource = NormalizeInboundIcmpErrorOuterSource(packet, info, external, _options.PoolPrefixes);
         if (info.Ipv6) L3WinDivertPackets.WriteIcmpv6Checksum(packet, l4);
         else L3WinDivertPackets.WriteIcmpv4PacketChecksums(packet, info);
         Interlocked.Increment(ref _returnedIcmpErrors);
-        SendReturnToTun(packet, info, $"RETURN_ICMP_ERROR type={packet[l4]} code={packet[l4 + 1]} src={info.Source} dst={lease} {detail}");
+        SendReturnToTun(packet, info, $"RETURN_ICMP_ERROR type={packet[l4]} code={packet[l4 + 1]} src={outerSource} dst={lease} {detail}");
+    }
+
+    /// <summary>
+    /// Router-generated ICMP errors on the WAN often carry a link-local/special or pool outer source. L3QuicServer
+    /// rejects special and pool sources on its TUN read path, so a translated error is emitted as coming from the
+    /// external NAT address (the outer checksum callers recompute immediately afterwards).
+    /// </summary>
+    internal static IPAddress NormalizeInboundIcmpErrorOuterSource(
+        byte[] packet, L3WinDivertPacketInfo info, IPAddress external, IReadOnlyList<L3IpPrefix> poolPrefixes)
+    {
+        IPAddress outerSource = info.Source;
+        bool inPool = poolPrefixes.Any(p => p.Network.AddressFamily == outerSource.AddressFamily && p.Contains(outerSource));
+        if (L3SpecialAddresses.IsSpecial(outerSource) || inPool)
+        {
+            external.GetAddressBytes().CopyTo(packet, info.Ipv6 ? 8 : 12);
+            return external;
+        }
+        return outerSource;
     }
 
     private static bool IsIcmpEchoRequest(byte type, bool ipv6) => ipv6 ? type == 128 : type == 8;
+    private static bool IsIcmpEcho(byte type, bool ipv6) => ipv6 ? type is 128 or 129 : type is 8 or 0;
 
     private static bool IsIcmpErrorType(byte type, bool ipv6) => ipv6 ? type is 1 or 2 or 3 or 4 : type is 3 or 11 or 12;
 
@@ -1018,6 +1164,13 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
 
     private void SendReturnToTun(byte[] packet, L3WinDivertPacketInfo info, string detail)
     {
+        if ((uint)packet.Length > _options.TunMtu)
+        {
+            Interlocked.Increment(ref _rejectedInbound);
+            Interlocked.Increment(ref _returnMtuDropped);
+            Record($"RETURN_EXCEEDS_TUN_MTU len={packet.Length} tun_mtu={_options.TunMtu} {detail}");
+            return;
+        }
         L3WinDivertAddress forwardAddress = ForwardSendAddress(_options.TunInterfaceIndex, info.Ipv6);
         if (_forward.TrySend(packet, packet.Length, ref forwardAddress, out int error))
         {
@@ -1111,15 +1264,30 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         try { Faulted?.Invoke(message); } catch (Exception) { }
     }
 
+    internal void InjectFaultForTest(string reason) => SetFault(reason);
+
+    private int _disposeState; // 0 = not disposed, 1 = disposing/disposed cleanly, 2 = reader thread stuck (native handles retained)
+
     public void Dispose()
     {
-        if (_stopping) return;
+        int prior = Interlocked.CompareExchange(ref _disposeState, 1, 0);
+        if (prior == 2)
+            throw new L3GatewayException("WinDivert engine reader thread did not stop within 3 seconds; native handles are retained (fail-closed).");
+        if (prior != 0) return;
         _stopping = true;
         _sweepTimer.Dispose();
         try { _forward.Shutdown(L3WinDivert.ShutdownBoth); } catch (Exception) { }
         try { _inbound.Shutdown(L3WinDivert.ShutdownBoth); } catch (Exception) { }
-        _forwardThread.Join(TimeSpan.FromSeconds(3));
-        _inboundThread.Join(TimeSpan.FromSeconds(3));
+        bool forwardStopped = _forwardThread.Join(TimeSpan.FromSeconds(3));
+        bool inboundStopped = Thread.CurrentThread != _inboundThread ? _inboundThread.Join(TimeSpan.FromSeconds(3)) : !_inboundThread.IsAlive;
+        if (!forwardStopped || !inboundStopped)
+        {
+            Volatile.Write(ref _disposeState, 2);
+            Record($"READER_THREAD_STUCK forward_stopped={forwardStopped} inbound_stopped={inboundStopped}");
+            throw new L3GatewayException("WinDivert engine reader thread did not stop within 3 seconds; native handles are retained (fail-closed).");
+        }
+        // Only free native libraries once both reader threads are confirmed stopped; never unload while a native
+        // WinDivertRecv call may still be executing.
         _forward.Dispose();
         _inbound.Dispose();
     }

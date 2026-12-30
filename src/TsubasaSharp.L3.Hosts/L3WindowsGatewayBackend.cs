@@ -34,6 +34,8 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
     private readonly bool _enforceHost;
     private readonly bool _useWinDivert;
     private readonly object _stateGate = new();
+    private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
+    private string? _engineFault;
     private FileStream? _lockStream;
     private ITunDevice? _ownedTun;
     private L3PlatformTunDevice? _serverTun;
@@ -83,6 +85,8 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
         _useWinDivert = useWinDivert;
     }
 
+    public event Action<string>? Faulted;
+
     public L3WindowsGatewayOptions Options => _options;
     public L3GatewayBackendState State { get { lock (_stateGate) return _state; } }
     public string? LastError { get { lock (_stateGate) return _lastError; } }
@@ -115,10 +119,18 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
 
     public async ValueTask StartAsync(CancellationToken cancellationToken = default)
     {
+        await _lifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try { await StartCoreAsync(cancellationToken).ConfigureAwait(false); }
+        finally { _lifecycleGate.Release(); }
+    }
+
+    private async ValueTask StartCoreAsync(CancellationToken cancellationToken)
+    {
         lock (_stateGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_state is not (L3GatewayBackendState.Stopped or L3GatewayBackendState.RolledBack)) throw new InvalidOperationException($"The gateway backend is {_state}.");
+            _engineFault = null;
         }
         _options.Validate();
         if (_options.WintunDllPath is not null && !File.Exists(_options.WintunDllPath))
@@ -457,13 +469,22 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
             // 6. Startup hygiene and full readback verification.
             if (!_useWinDivert) await VerifyNoPoolNatSessionsAsync(cancellationToken).ConfigureAwait(false);
             await VerifyAppliedAsync(journal, plan, adapter.InterfaceIndex, adapter.NetLuid, egress.InterfaceIndex, cancellationToken).ConfigureAwait(false);
-            if (_useWinDivert) StartWinDivertEngine(adapter.InterfaceIndex, egress.InterfaceIndex, hostAddresses);
             if (_useWinDivert)
             {
-                L3WindowsWinDivertEngine? started = Volatile.Read(ref _engine);
-                if (started is null || !started.Healthy) throw new L3GatewayException("WinDivert engine became unhealthy during apply: " + started?.LastFault);
+                StartWinDivertEngine(adapter.InterfaceIndex, egress.InterfaceIndex, hostAddresses);
+                lock (_stateGate)
+                {
+                    L3WindowsWinDivertEngine? started = Volatile.Read(ref _engine);
+                    if (_engineFault is not null || started is null || !started.Healthy)
+                        throw new L3GatewayException("WinDivert engine became unhealthy during apply: " + (_engineFault ?? started?.LastFault));
+                    _state = L3GatewayBackendState.Running;
+                    _lastError = null;
+                }
             }
-            lock (_stateGate) { _state = L3GatewayBackendState.Running; _lastError = null; }
+            else
+            {
+                lock (_stateGate) { _state = L3GatewayBackendState.Running; _lastError = null; }
+            }
         }
         catch (Exception ex)
         {
@@ -633,6 +654,13 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
     /// <summary>Stops the gateway and removes all owned kernel state. Returns false if rollback failed; the journal then stays for recovery.</summary>
     public async ValueTask<bool> RollbackAsync(CancellationToken cancellationToken = default)
     {
+        await _lifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try { return await RollbackCoreAsync(cancellationToken).ConfigureAwait(false); }
+        finally { _lifecycleGate.Release(); }
+    }
+
+    private async ValueTask<bool> RollbackCoreAsync(CancellationToken cancellationToken)
+    {
         L3WindowsGatewayJournal? journal;
         lock (_stateGate)
         {
@@ -645,7 +673,7 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
         {
             await RollbackOwnedAsync(journal, cancellationToken).ConfigureAwait(false);
             DeleteJournal();
-            lock (_stateGate) { _journal = null; _state = L3GatewayBackendState.RolledBack; _lastError = null; }
+            lock (_stateGate) { _journal = null; _state = L3GatewayBackendState.RolledBack; _lastError = null; _engineFault = null; }
             return true;
         }
         catch (Exception ex)
@@ -664,11 +692,125 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested) { failures.Add(what + ": " + ex.Message); }
         }
 
-        // 1. WFP: delete only journaled filter ids, then own sublayer and provider; verify each removal.
-        // 0. Stop the WinDivert data-plane engine first so nothing is translated while kernel state is removed.
+        // 0. Stop the WinDivert data-plane engine first so nothing is translated while kernel state is removed. The
+        //    static WFP deny backstop is deliberately retained until the routing/forwarding/TUN path is gone.
         try { DisposeWinDivertEngine(); }
         catch (Exception ex) { failures.Add("WinDivert engine: " + ex.Message); }
 
+        // 1. Close the TUN device and verify the Wintun adapter is gone. After a process-start crash recovery no
+        //    _ownedTun exists, but journaled adapter absence is still re-verified.
+        bool adapterExpected = _ownedTun is not null || journal.TunInterfaceIndex is not null;
+        ITunDevice? tun = _ownedTun;
+        if (tun is not null)
+        {
+            await TryAsync("TUN close", async () =>
+            {
+                await tun.DisposeAsync().ConfigureAwait(false);
+                _ownedTun = null;
+                lock (_stateGate) _serverTun = null;
+            }).ConfigureAwait(false);
+        }
+        if (adapterExpected)
+        {
+            await TryAsync("TUN adapter absence", async () =>
+            {
+                for (int attempt = 0; attempt < AdapterAbsenceWaitAttempts; attempt++)
+                {
+                    IReadOnlyList<L3WindowsAdapterInfo> adapters = await _host.GetAdaptersAsync(cancellationToken).ConfigureAwait(false);
+                    if (!adapters.Any(a => string.Equals(a.Name, journal.TunName, StringComparison.OrdinalIgnoreCase))) return;
+                    await Task.Delay(AdapterPollDelay, cancellationToken).ConfigureAwait(false);
+                }
+                throw new L3GatewayException($"Wintun adapter '{journal.TunName}' is still present after closing the TUN device.");
+            }).ConfigureAwait(false);
+        }
+
+        // 2. Owned pool routes on any still-existing TUN adapter (if the TUN closed, its routes vanished with it).
+        await TryAsync("routes", async () =>
+        {
+            if (journal.TunInterfaceIndex is null) return;
+            IReadOnlyList<L3WindowsAdapterInfo> adapters = await _host.GetAdaptersAsync(cancellationToken).ConfigureAwait(false);
+            L3WindowsAdapterInfo? tunAdapter = adapters.FirstOrDefault(a => string.Equals(a.Name, journal.TunName, StringComparison.OrdinalIgnoreCase));
+            if (tunAdapter is null) return;
+            if (journal.TunAdapterGuid is { } recordedGuid && tunAdapter.InterfaceGuid != recordedGuid)
+                throw new L3GatewayException($"Adapter '{journal.TunName}' exists with a different GUID than the journal; refusing to touch routes on a foreign adapter.");
+            if (tunAdapter.InterfaceIndex != journal.TunInterfaceIndex.Value)
+                throw new L3GatewayException($"Adapter '{journal.TunName}' exists with a different interface index than the journal; refusing to touch routes on a foreign adapter.");
+            uint tunIndex = journal.TunInterfaceIndex.Value;
+            foreach ((bool enabled, bool ipv6) in EnabledFamilies())
+            {
+                if (!enabled) continue;
+                L3IpPrefix pool = ipv6 ? _options.LeaseOptions.Ipv6Pool! : _options.LeaseOptions.Ipv4Pool!;
+                IPAddress zero = ipv6 ? IPAddress.IPv6Any : IPAddress.Any;
+                IReadOnlyList<L3WindowsRouteInfo> routes = await _host.GetRoutesAsync(ipv6, cancellationToken).ConfigureAwait(false);
+                List<L3WindowsRouteInfo> matching = routes.Where(r => r.InterfaceIndex == tunIndex && PrefixTextEquals(r.DestinationPrefix, pool.ToString())).ToList();
+                if (matching.Count == 0) continue;
+                if (matching.Any(r => !r.NextHop.Equals(zero)))
+                    throw new L3GatewayException($"A route for {pool} via TUN interface {tunIndex} has a foreign next hop; refusing to delete it.");
+                await _host.RemoveRouteAsync(tunIndex, pool, zero, cancellationToken).ConfigureAwait(false);
+                IReadOnlyList<L3WindowsRouteInfo> after = await _host.GetRoutesAsync(ipv6, cancellationToken).ConfigureAwait(false);
+                if (after.Any(r => r.InterfaceIndex == tunIndex && PrefixTextEquals(r.DestinationPrefix, pool.ToString())))
+                    throw new L3GatewayException($"Pool route {pool} via TUN interface {tunIndex} still exists after delete.");
+            }
+        }).ConfigureAwait(false);
+
+        // 3. Restore only forwarding switches recorded in the journal. A vanished TUN row is already gone with the
+        //    adapter; egress rows must still exist and be restored with readback.
+        foreach (L3WindowsJournalInterfaceEntry entry in journal.Interfaces)
+        {
+            await TryAsync("forwarding " + entry.InterfaceAlias + "/" + entry.AddressFamily, async () =>
+            {
+                bool ipv6 = string.Equals(entry.AddressFamily, "IPv6", StringComparison.Ordinal);
+                IReadOnlyList<L3WindowsIpInterfaceInfo> interfaces = await _host.GetIpInterfacesAsync(cancellationToken).ConfigureAwait(false);
+                L3WindowsIpInterfaceInfo? row = interfaces.FirstOrDefault(i => i.InterfaceIndex == entry.InterfaceIndex && i.Ipv6 == ipv6);
+                if (row is null)
+                {
+                    if (string.Equals(entry.InterfaceAlias, _options.TunName, StringComparison.OrdinalIgnoreCase)) return;
+                    throw new L3GatewayException($"Interface {entry.InterfaceAlias} ({entry.AddressFamily}) was not found while restoring forwarding.");
+                }
+                if (row.ForwardingEnabled == entry.OriginalForwarding) return;
+                if (row.ForwardingEnabled != entry.AppliedForwarding)
+                    throw new L3GatewayException($"current forwarding state is neither the original '{entry.OriginalForwarding}' nor the applied '{entry.AppliedForwarding}'");
+                await _host.SetForwardingAsync(entry.InterfaceIndex, ipv6, entry.OriginalForwarding, cancellationToken).ConfigureAwait(false);
+                IReadOnlyList<L3WindowsIpInterfaceInfo> after = await _host.GetIpInterfacesAsync(cancellationToken).ConfigureAwait(false);
+                L3WindowsIpInterfaceInfo? restored = after.FirstOrDefault(i => i.InterfaceIndex == entry.InterfaceIndex && i.Ipv6 == ipv6);
+                if (restored is null || restored.ForwardingEnabled != entry.OriginalForwarding)
+                    throw new L3GatewayException($"restore readback did not equal original '{entry.OriginalForwarding}'");
+            }).ConfigureAwait(false);
+        }
+
+        // 4. WinNAT: remove instances with the journaled names (preflight proved they were absent before apply) and
+        //    verify no instance with those names remains. WinDivert journals own no WinNAT state.
+        if (journal.Nats.Count > 0) await TryAsync("WinNAT", async () =>
+        {
+            IReadOnlyList<L3WindowsNatInfo> nats = await _host.GetNatsAsync(cancellationToken).ConfigureAwait(false);
+            var problems = new List<string>();
+            foreach (L3WindowsJournalNatEntry entry in journal.Nats)
+            {
+                if (!nats.Any(n => string.Equals(n.Name, entry.Name, StringComparison.OrdinalIgnoreCase))) continue;
+                try { await _host.RemoveNatAsync(entry.Name, cancellationToken).ConfigureAwait(false); }
+                catch (Exception ex) { problems.Add($"remove '{entry.Name}' failed: {ex.Message}"); }
+            }
+            if (problems.Count == 0)
+            {
+                IReadOnlyList<L3WindowsNatInfo> after = await _host.GetNatsAsync(cancellationToken).ConfigureAwait(false);
+                foreach (L3WindowsJournalNatEntry entry in journal.Nats)
+                {
+                    if (after.Any(n => string.Equals(n.Name, entry.Name, StringComparison.OrdinalIgnoreCase)))
+                        problems.Add($"NAT instance '{entry.Name}' still exists after delete");
+                }
+            }
+            if (problems.Count > 0) throw new L3GatewayException(string.Join("; ", problems));
+        }).ConfigureAwait(false);
+
+        // 5. WFP deny backstop LAST: delete it only after engine stop, TUN/adapter absence, pool routes, forwarding
+        //    restore and WinNAT removal all succeeded. If any earlier step failed, keep the deny-only WFP filters in
+        //    place so an intact pool route/forwarding/TUN path can never leak untranslated pool traffic; the journal
+        //    stays for a retry. This closes the previous teardown window where WFP was removed first.
+        if (failures.Count > 0)
+        {
+            failures.Add("WFP deny backstop retained because earlier teardown steps failed");
+            throw new L3GatewayException("Rollback failed; journal retained. " + string.Join(" | ", failures));
+        }
         await TryAsync("WFP", () =>
         {
             using IL3WindowsWfp wfp = _openWfp();
@@ -709,112 +851,6 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
             if (problems.Count > 0) throw new L3GatewayException(string.Join("; ", problems));
             return Task.CompletedTask;
         }).ConfigureAwait(false);
-
-        // 2. WinNAT: remove instances with the journaled names (preflight proved they were absent before apply) and
-        //    verify no instance with those names remains. WinDivert journals own no WinNAT state.
-        if (journal.Nats.Count > 0) await TryAsync("WinNAT", async () =>
-        {
-            IReadOnlyList<L3WindowsNatInfo> nats = await _host.GetNatsAsync(cancellationToken).ConfigureAwait(false);
-            var problems = new List<string>();
-            foreach (L3WindowsJournalNatEntry entry in journal.Nats)
-            {
-                if (!nats.Any(n => string.Equals(n.Name, entry.Name, StringComparison.OrdinalIgnoreCase))) continue;
-                try { await _host.RemoveNatAsync(entry.Name, cancellationToken).ConfigureAwait(false); }
-                catch (Exception ex) { problems.Add($"remove '{entry.Name}' failed: {ex.Message}"); }
-            }
-            if (problems.Count == 0)
-            {
-                IReadOnlyList<L3WindowsNatInfo> after = await _host.GetNatsAsync(cancellationToken).ConfigureAwait(false);
-                foreach (L3WindowsJournalNatEntry entry in journal.Nats)
-                {
-                    if (after.Any(n => string.Equals(n.Name, entry.Name, StringComparison.OrdinalIgnoreCase)))
-                        problems.Add($"NAT instance '{entry.Name}' still exists after delete");
-                }
-            }
-            if (problems.Count > 0) throw new L3GatewayException(string.Join("; ", problems));
-        }).ConfigureAwait(false);
-
-        // 3. Owned pool routes on the still-existing TUN adapter (routes vanish with the adapter on crash).
-        await TryAsync("routes", async () =>
-        {
-            if (journal.TunInterfaceIndex is null) return;
-            IReadOnlyList<L3WindowsAdapterInfo> adapters = await _host.GetAdaptersAsync(cancellationToken).ConfigureAwait(false);
-            L3WindowsAdapterInfo? tunAdapter = adapters.FirstOrDefault(a => string.Equals(a.Name, journal.TunName, StringComparison.OrdinalIgnoreCase));
-            if (tunAdapter is null) return;
-            if (journal.TunAdapterGuid is { } recordedGuid && tunAdapter.InterfaceGuid != recordedGuid)
-                throw new L3GatewayException($"Adapter '{journal.TunName}' exists with a different GUID than the journal; refusing to touch routes on a foreign adapter.");
-            if (tunAdapter.InterfaceIndex != journal.TunInterfaceIndex.Value)
-                throw new L3GatewayException($"Adapter '{journal.TunName}' exists with a different interface index than the journal; refusing to touch routes on a foreign adapter.");
-            uint tunIndex = journal.TunInterfaceIndex.Value;
-            foreach ((bool enabled, bool ipv6) in EnabledFamilies())
-            {
-                if (!enabled) continue;
-                L3IpPrefix pool = ipv6 ? _options.LeaseOptions.Ipv6Pool! : _options.LeaseOptions.Ipv4Pool!;
-                IPAddress zero = ipv6 ? IPAddress.IPv6Any : IPAddress.Any;
-                IReadOnlyList<L3WindowsRouteInfo> routes = await _host.GetRoutesAsync(ipv6, cancellationToken).ConfigureAwait(false);
-                List<L3WindowsRouteInfo> matching = routes.Where(r => r.InterfaceIndex == tunIndex && PrefixTextEquals(r.DestinationPrefix, pool.ToString())).ToList();
-                if (matching.Count == 0) continue;
-                if (matching.Any(r => !r.NextHop.Equals(zero)))
-                    throw new L3GatewayException($"A route for {pool} via TUN interface {tunIndex} has a foreign next hop; refusing to delete it.");
-                await _host.RemoveRouteAsync(tunIndex, pool, zero, cancellationToken).ConfigureAwait(false);
-                IReadOnlyList<L3WindowsRouteInfo> after = await _host.GetRoutesAsync(ipv6, cancellationToken).ConfigureAwait(false);
-                if (after.Any(r => r.InterfaceIndex == tunIndex && PrefixTextEquals(r.DestinationPrefix, pool.ToString())))
-                    throw new L3GatewayException($"Pool route {pool} via TUN interface {tunIndex} still exists after delete.");
-            }
-        }).ConfigureAwait(false);
-
-        // 4. Restore only forwarding switches recorded in the journal. A vanished TUN row is already gone with the
-        //    adapter; egress rows must still exist and be restored with readback.
-        foreach (L3WindowsJournalInterfaceEntry entry in journal.Interfaces)
-        {
-            await TryAsync("forwarding " + entry.InterfaceAlias + "/" + entry.AddressFamily, async () =>
-            {
-                bool ipv6 = string.Equals(entry.AddressFamily, "IPv6", StringComparison.Ordinal);
-                IReadOnlyList<L3WindowsIpInterfaceInfo> interfaces = await _host.GetIpInterfacesAsync(cancellationToken).ConfigureAwait(false);
-                L3WindowsIpInterfaceInfo? row = interfaces.FirstOrDefault(i => i.InterfaceIndex == entry.InterfaceIndex && i.Ipv6 == ipv6);
-                if (row is null)
-                {
-                    if (string.Equals(entry.InterfaceAlias, _options.TunName, StringComparison.OrdinalIgnoreCase)) return;
-                    throw new L3GatewayException($"Interface {entry.InterfaceAlias} ({entry.AddressFamily}) was not found while restoring forwarding.");
-                }
-                if (row.ForwardingEnabled == entry.OriginalForwarding) return;
-                if (row.ForwardingEnabled != entry.AppliedForwarding)
-                    throw new L3GatewayException($"current forwarding state is neither the original '{entry.OriginalForwarding}' nor the applied '{entry.AppliedForwarding}'");
-                await _host.SetForwardingAsync(entry.InterfaceIndex, ipv6, entry.OriginalForwarding, cancellationToken).ConfigureAwait(false);
-                IReadOnlyList<L3WindowsIpInterfaceInfo> after = await _host.GetIpInterfacesAsync(cancellationToken).ConfigureAwait(false);
-                L3WindowsIpInterfaceInfo? restored = after.FirstOrDefault(i => i.InterfaceIndex == entry.InterfaceIndex && i.Ipv6 == ipv6);
-                if (restored is null || restored.ForwardingEnabled != entry.OriginalForwarding)
-                    throw new L3GatewayException($"restore readback did not equal original '{entry.OriginalForwarding}'");
-            }).ConfigureAwait(false);
-        }
-
-        // 5. Close the TUN device and verify the Wintun adapter is gone. If the device was closed before (or the
-        //    adapter was resolved), absence is still re-verified so a failed earlier rollback cannot be bypassed.
-        bool adapterExpected = _ownedTun is not null || journal.TunInterfaceIndex is not null;
-        ITunDevice? tun = _ownedTun;
-        if (tun is not null)
-        {
-            await TryAsync("TUN close", async () =>
-            {
-                await tun.DisposeAsync().ConfigureAwait(false);
-                _ownedTun = null;
-                lock (_stateGate) _serverTun = null;
-            }).ConfigureAwait(false);
-        }
-        if (adapterExpected)
-        {
-            await TryAsync("TUN adapter absence", async () =>
-            {
-                for (int attempt = 0; attempt < AdapterAbsenceWaitAttempts; attempt++)
-                {
-                    IReadOnlyList<L3WindowsAdapterInfo> adapters = await _host.GetAdaptersAsync(cancellationToken).ConfigureAwait(false);
-                    if (!adapters.Any(a => string.Equals(a.Name, journal.TunName, StringComparison.OrdinalIgnoreCase))) return;
-                    await Task.Delay(AdapterPollDelay, cancellationToken).ConfigureAwait(false);
-                }
-                throw new L3GatewayException($"Wintun adapter '{journal.TunName}' is still present after closing the TUN device.");
-            }).ConfigureAwait(false);
-        }
-
         if (failures.Count > 0) throw new L3GatewayException("Rollback failed; journal retained. " + string.Join(" | ", failures));
     }
 
@@ -905,7 +941,7 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
             foreach (L3WindowsAddressInfo address in hostAddresses) deny.Add(address.Address);
             var engineOptions = new L3WinDivertEngineOptions(directory, pools, deny.ToArray(), _winDivertExternalV4, _winDivertExternalV6, egressIndex, tunIndex, _options.Policy,
                 TimeSpan.FromSeconds(_options.WinDivertUdpIdleSeconds), TimeSpan.FromSeconds(_options.WinDivertTcpIdleSeconds), TimeSpan.FromSeconds(_options.WinDivertIcmpIdleSeconds),
-                _options.WinDivertPortRangeStart, _options.WinDivertPortRangeEnd, (uint)_egressMtu);
+                _options.WinDivertPortRangeStart, _options.WinDivertPortRangeEnd, (uint)_egressMtu, _options.LeaseOptions.Mtu);
             var engine = new L3WindowsWinDivertEngine(engineOptions);
             engine.Faulted += OnEngineFaulted;
             Interlocked.Exchange(ref _engine, engine);
@@ -917,7 +953,17 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
             L3WindowsWinDivertEngine? engine = Interlocked.Exchange(ref _engine, null);
             if (engine is null) return;
             engine.Faulted -= OnEngineFaulted;
-            engine.Dispose();
+            try
+            {
+                engine.Dispose();
+            }
+            catch
+            {
+                // Keep the engine referenced after a stuck-reader disposal failure so every retry still fails closed
+                // (WFP is retained because teardown did not complete).
+                Volatile.Write(ref _engine, engine);
+                throw;
+            }
         }
     
         private void OnEngineFaulted(string reason)
@@ -926,13 +972,21 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
             lock (_stateGate)
             {
                 if (_disposed) return;
+                // Record the fault even before the state transitions to Running: StartAsync re-checks this under the
+                // same state lock before publishing Running, so a fault between health check and Running cannot be lost.
+                _engineFault ??= reason;
                 if (_state == L3GatewayBackendState.Running)
                 {
                     _state = L3GatewayBackendState.Faulted;
                     _lastError = "WinDivert engine fault: " + reason;
                     schedule = true;
                 }
+                else if (_state == L3GatewayBackendState.Faulted && _journal is not null)
+                {
+                    schedule = true;
+                }
             }
+            try { Faulted?.Invoke(reason); } catch (Exception) { }
             if (schedule)
             {
                 _ = Task.Run(async () =>
@@ -942,6 +996,9 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
                 });
             }
         }
+
+        /// <summary>Test seam: inject the same engine fault transition the WinDivert reader raises.</summary>
+        internal void InjectEngineFaultForTest(string reason) => OnEngineFaulted(reason);
     
     private static bool IsUsableEgressAddress(IPAddress address)
     {
@@ -1038,19 +1095,33 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed) return;
-        _disposed = true;
-        if (State is L3GatewayBackendState.Running or L3GatewayBackendState.Faulted)
+        await _lifecycleGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            await RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            bool needRollback;
+            lock (_stateGate)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                needRollback = _state is L3GatewayBackendState.Running or L3GatewayBackendState.Faulted
+                    || _journal is not null || _ownedTun is not null || _serverTun is not null;
+            }
+            if (needRollback)
+            {
+                await RollbackCoreAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            ITunDevice? tun = Interlocked.Exchange(ref _ownedTun, null);
+            if (tun is not null)
+            {
+                try { await tun.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+            _lockStream?.Dispose();
+            _lockStream = null;
+            lock (_stateGate) _serverTun = null;
         }
-        ITunDevice? tun = Interlocked.Exchange(ref _ownedTun, null);
-        if (tun is not null)
+        finally
         {
-            try { await tun.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            _lifecycleGate.Release();
         }
-        _lockStream?.Dispose();
-        _lockStream = null;
-        _serverTun = null;
     }
 }

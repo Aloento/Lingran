@@ -1,3 +1,4 @@
+// privacy-scan: allow-file ip.cgnat reason="Synthetic Windows L3 tunnel test-fixture IP literals; not deployed hosts"
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -59,9 +60,21 @@ public sealed class WindowsGatewayFailureTests : IDisposable
         var options = WindowsHostTestOptions.Create(_dir, L3AddressFamilies.IPv4);
         FakeWindowsHost host = FakeWindowsHost.CreateDefault();
         bool failing = true;
-        host.FailWhen = op => failing && (op.StartsWith("AddNat:", StringComparison.Ordinal) || op.StartsWith("RemoveRoute:", StringComparison.Ordinal))
-            ? new IOException("injected failure " + op)
-            : null;
+        bool natAttempted = false;
+        host.FailWhen = op =>
+        {
+            if (!failing) return null;
+            if (op.StartsWith("AddNat:", StringComparison.Ordinal))
+            {
+                natAttempted = true;
+                return new IOException("injected failure " + op);
+            }
+            // Fail the forwarding restore after apply has failed, leaving the egress switch enabled. The WFP deny
+            // backstop must remain until a retry actually restores forwarding and removes it last.
+            if (natAttempted && op == "SetForwarding:" + FakeWindowsHost.EgressIndex + ":v4:Disabled")
+                return new IOException("injected failure " + op);
+            return null;
+        };
         var wfp = new FakeWindowsWfpState();
         var backend = NewBackend(options, host, wfp);
 
@@ -71,18 +84,23 @@ public sealed class WindowsGatewayFailureTests : IDisposable
         Assert.Equal(L3GatewayBackendState.Faulted, backend.State);
         Assert.Contains("rollback failed", backend.LastError, StringComparison.Ordinal);
         Assert.True(File.Exists(JournalPath(options)));
-        Assert.Empty(wfp.Providers);
-        Assert.Empty(wfp.Sublayers);
-        Assert.Empty(wfp.Filters);
+        // Fail-closed: WFP deny filters stay as the backstop while the route removal failed.
+        Assert.Single(wfp.Providers);
+        Assert.Single(wfp.Sublayers);
+        Assert.NotEmpty(wfp.Filters);
         Assert.Empty(host.Nats);
         Assert.DoesNotContain(host.Adapters, a => a.Name == "tsl3s0");
-        Assert.False(Assert.Single(host.Interfaces, i => i.InterfaceIndex == FakeWindowsHost.EgressIndex && !i.Ipv6).ForwardingEnabled);
+        Assert.True(Assert.Single(host.Interfaces, i => i.InterfaceIndex == FakeWindowsHost.EgressIndex && !i.Ipv6).ForwardingEnabled);
 
         failing = false;
         Assert.True(await backend.RollbackAsync());
         Assert.Equal(L3GatewayBackendState.RolledBack, backend.State);
         Assert.Null(backend.LastError);
         Assert.False(File.Exists(JournalPath(options)));
+        Assert.Empty(wfp.Providers);
+        Assert.Empty(wfp.Sublayers);
+        Assert.Empty(wfp.Filters);
+        Assert.False(Assert.Single(host.Interfaces, i => i.InterfaceIndex == FakeWindowsHost.EgressIndex && !i.Ipv6).ForwardingEnabled);
         await backend.DisposeAsync();
     }
 
@@ -102,8 +120,9 @@ public sealed class WindowsGatewayFailureTests : IDisposable
         Assert.Contains("injected NAT delete failure", backend.LastError, StringComparison.Ordinal);
         Assert.True(File.Exists(JournalPath(options)));
         Assert.Single(host.Nats);
-        Assert.Empty(wfp.Providers);
-        Assert.Empty(wfp.Filters);
+        // Fail-closed: WFP deny filters are retained until the NAT removal retry also succeeds.
+        Assert.Single(wfp.Providers);
+        Assert.NotEmpty(wfp.Filters);
 
         host.FailWhen = null;
         Assert.True(await backend.RollbackAsync());
@@ -111,6 +130,8 @@ public sealed class WindowsGatewayFailureTests : IDisposable
         Assert.Null(backend.LastError);
         Assert.False(File.Exists(JournalPath(options)));
         Assert.Empty(host.Nats);
+        Assert.Empty(wfp.Providers);
+        Assert.Empty(wfp.Filters);
         Assert.Empty(wfp.Sublayers);
         Assert.DoesNotContain(host.Adapters, a => a.Name == "tsl3s0");
         await backend.DisposeAsync();
@@ -177,6 +198,70 @@ public sealed class WindowsGatewayFailureTests : IDisposable
         Assert.Empty(wfp.Sublayers);
         Assert.Empty(wfp.Filters);
         Assert.Empty(host.Nats);
+        Assert.False(Assert.Single(host.Interfaces, i => i.InterfaceIndex == FakeWindowsHost.EgressIndex && !i.Ipv6).ForwardingEnabled);
+        await backend.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task EngineFault_RunningBackend_RaisesFaulted_StopsServing_AndAutoRollsBackEverything()
+    {
+        var options = WindowsHostTestOptions.Create(_dir, L3AddressFamilies.IPv4);
+        FakeWindowsHost host = FakeWindowsHost.CreateDefault();
+        var wfp = new FakeWindowsWfpState();
+        await using var backend = NewBackend(options, host, wfp);
+        await backend.StartAsync();
+        Assert.Equal(L3GatewayBackendState.Running, backend.State);
+        Assert.NotNull(backend.TunDevice);
+        string? observed = null;
+        backend.Faulted += reason => observed = reason;
+
+        backend.InjectEngineFaultForTest("injected WinDivert reader failure");
+
+        Assert.Equal("injected WinDivert reader failure", observed);
+        for (int i = 0; i < 200 && backend.State != L3GatewayBackendState.RolledBack; i++) await Task.Delay(25);
+        Assert.Equal(L3GatewayBackendState.RolledBack, backend.State);
+        Assert.Null(backend.LastError);
+        Assert.False(File.Exists(JournalPath(options)));
+        Assert.Empty(host.Nats);
+        Assert.Empty(wfp.Providers);
+        Assert.Empty(wfp.Sublayers);
+        Assert.Empty(wfp.Filters);
+        Assert.DoesNotContain(host.Adapters, a => a.Name == "tsl3s0");
+        Assert.False(Assert.Single(host.Interfaces, i => i.InterfaceIndex == FakeWindowsHost.EgressIndex && !i.Ipv6).ForwardingEnabled);
+        Assert.Throws<InvalidOperationException>(() => backend.TunDevice);
+        await backend.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task FailedRollback_SerializeWithDispose_RetainsWfpAndJournal_UntilRetrySucceeds()
+    {
+        var options = WindowsHostTestOptions.Create(_dir, L3AddressFamilies.IPv4);
+        FakeWindowsHost host = FakeWindowsHost.CreateDefault();
+        var wfp = new FakeWindowsWfpState();
+        var backend = NewBackend(options, host, wfp);
+        await backend.StartAsync();
+        host.FailWhen = op => op.StartsWith("RemoveNat:", StringComparison.Ordinal) ? new IOException("injected NAT delete failure") : null;
+
+        Task<bool> rollback = backend.RollbackAsync().AsTask();
+        Task dispose = backend.DisposeAsync().AsTask();
+        await Task.WhenAll(rollback, dispose);
+
+        Assert.False(await rollback);
+        Assert.Single(host.Nats);
+        Assert.True(File.Exists(JournalPath(options)));
+        Assert.Single(wfp.Providers);
+        Assert.NotEmpty(wfp.Filters);
+
+        host.FailWhen = null;
+        Assert.True(await backend.RollbackAsync());
+        Assert.Equal(L3GatewayBackendState.RolledBack, backend.State);
+        Assert.Null(backend.LastError);
+        Assert.False(File.Exists(JournalPath(options)));
+        Assert.Empty(host.Nats);
+        Assert.Empty(wfp.Providers);
+        Assert.Empty(wfp.Sublayers);
+        Assert.Empty(wfp.Filters);
+        Assert.DoesNotContain(host.Adapters, a => a.Name == "tsl3s0");
         Assert.False(Assert.Single(host.Interfaces, i => i.InterfaceIndex == FakeWindowsHost.EgressIndex && !i.Ipv6).ForwardingEnabled);
         await backend.DisposeAsync();
     }

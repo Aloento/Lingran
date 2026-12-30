@@ -16,6 +16,13 @@ public interface IL3GatewayBackend : IL3LeaseCleaner, IAsyncDisposable
     IL3LeaseCleaner LeaseCleaner { get; }
     L3LeaseOptions LeaseOptions { get; }
     L3PolicyTable Policy { get; }
+
+    /// <summary>
+    /// Raised after a running backend fails closed (for example a WinDivert engine reader fault). The owner must stop
+    /// exposing the tunnel/server; the backend schedules its own rollback. Implementations without a post-start fault
+    /// source may leave the default no-op implementation.
+    /// </summary>
+    event Action<string>? Faulted { add { } remove { } }
     ValueTask StartAsync(CancellationToken cancellationToken = default);
     ValueTask<bool> RollbackAsync(CancellationToken cancellationToken = default);
     // ClearLeaseAsync is inherited from IL3LeaseCleaner.

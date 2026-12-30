@@ -1,3 +1,4 @@
+// privacy-scan: allow-file ip.cgnat,ip.linklocal,ip.public reason="Synthetic Windows L3 tunnel test-fixture IP literals; not deployed hosts"
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
@@ -6,6 +7,7 @@ using System.Text;
 using TsubasaSharp.Client.Net;
 using TsubasaSharp.L3;
 using TsubasaSharp.L3.Hosts;
+using TsubasaSharp.L3.Quic;
 using TsubasaSharp.Tun.Primitives;
 using Xunit;
 using Xunit.Abstractions;
@@ -1062,7 +1064,200 @@ public sealed class WindowsWinDivertIntegrationTestsStageB
             try { Directory.Delete(stateDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
+
+    private static byte[] TruncateIpv4TcpQuote(byte[] tcpPacket)
+    {
+        byte[] quote = tcpPacket.AsSpan(0, 28).ToArray();
+        BinaryPrimitives.WriteUInt16BigEndian(quote.AsSpan(2, 2), 28);
+        L3WinDivertPackets.WriteIpv4HeaderChecksum(quote, 0);
+        return quote;
+    }
+
+    [Fact]
+    public async Task RealGateway_StageB_ReviewRegressions_ShortTcpQuote_Checksum_Offload_SpecialSource_ForgedPmtu()
+    {
+        if (!GateEnabled) return;
+        if (!Environment.IsPrivilegedProcess) throw new InvalidOperationException("TSUBASHARP_L3_WINDOWS_WINDIVERT_TEST=1 requires an elevated Administrator process.");
+        string dllDirectory = Environment.GetEnvironmentVariable("TSUBASHARP_L3_WINDIVERT_DLL_DIR") ?? string.Empty;
+        if (!File.Exists(Path.Combine(dllDirectory, "WinDivert.dll")) || !File.Exists(Path.Combine(dllDirectory, "WinDivert64.sys")))
+            throw new InvalidOperationException("TSUBASHARP_L3_WINDIVERT_DLL_DIR must contain WinDivert.dll and WinDivert64.sys.");
+        Emit($"STAGEB_REVIEW_REGRESSIONS_ACTIVE OS={RuntimeInformation.OSDescription} elevated={Environment.IsPrivilegedProcess}");
+        string wintunDll = ResolveWintunDll();
+        string suffix = Guid.NewGuid().ToString("N")[..8];
+        string wanName = "tsl3rvw" + suffix;
+        string tunName = "tsl3rvc" + suffix;
+        string stateDir = Path.Combine(Path.GetTempPath(), "tsl3-win-review-" + suffix);
+        IPAddress wanV4 = IPAddress.Parse("1.0.0.1");
+        IPAddress peerV4 = IPAddress.Parse("1.0.0.2");
+        IPAddress leaseV4 = IPAddress.Parse("100.64.10.2");
+        var host = new L3WindowsPowerShellSystem("powershell.exe");
+        ITunDevice? wan = null;
+        L3WindowsWinDivertGatewayBackend? backend = null;
+        uint wanIndex = 0;
+        bool baselineV4 = false;
+        try
+        {
+            wan = TunDeviceFactory.Create(new TunDeviceOptions { InterfaceName = wanName, WintunMode = WintunAdapterMode.Create, WintunTunnelType = "TsubasaSharp-L3-Wan-Review", WintunDllPath = wintunDll });
+            (wanIndex, string wanStatus) = await WaitForAdapterAsync(host, wanName);
+            await host.DisableAutoconfigAsync(wanIndex, false);
+            await host.AddAddressAsync(wanIndex, wanV4, 24);
+            await host.AddRouteAsync(wanIndex, new L3IpPrefix(IPAddress.Any, 0), IPAddress.Any, 5000);
+            await host.AddRouteAsync(wanIndex, new L3IpPrefix(IPAddress.Parse("198.18.0.0"), 15), IPAddress.Any, 1);
+            await WaitForConnectedAsync(host, wanIndex, ipv6: false);
+            await host.SetMtuAsync(wanIndex, false, 1280);
+            IReadOnlyList<L3WindowsIpInterfaceInfo> baselineRows = await host.GetIpInterfacesAsync();
+            baselineV4 = baselineRows.Single(i => i.InterfaceIndex == wanIndex && !i.Ipv6).ForwardingEnabled;
+            Emit($"STAGEB_REVIEW_WAN_READY adapter='{wanName}' index={wanIndex} status='{wanStatus}' v4={wanV4} baselineForwardingV4={baselineV4}");
+
+            L3PolicyTable policy = L3PolicyTable.Create(new[]
+            {
+                new L3PolicyRule(new L3IpPrefix(peerV4, 32), L3TransportProtocols.Tcp | L3TransportProtocols.Udp, new L3PortRange(9000, 9002)),
+                new L3PolicyRule(new L3IpPrefix(peerV4, 32), L3TransportProtocols.Icmp),
+            });
+            var options = new L3WindowsGatewayOptions
+            {
+                StateDirectory = stateDir,
+                EgressInterface = wanName,
+                TunName = tunName,
+                WintunDllPath = wintunDll,
+                LeaseOptions = L3LeaseOptions.CreateDefault(L3AddressFamilies.IPv4),
+                Policy = policy,
+                NatName = "Tsl3review-unused-" + suffix,
+                WfpProviderKey = Guid.NewGuid(),
+                WfpSublayerKey = Guid.NewGuid(),
+                WinDivertDllDirectory = dllDirectory,
+                WinDivertExternalIpv4 = wanV4,
+                WinDivertPortRangeStart = 49152,
+                WinDivertPortRangeEnd = 49155,
+            };
+            backend = new L3WindowsWinDivertGatewayBackend(options);
+            await backend.StartAsync();
+            Assert.Equal(L3GatewayBackendState.Running, backend.State);
+            L3WindowsWinDivertEngine engine = backend.EngineForTest ?? throw new XunitException("WinDivert engine was not created.");
+            Assert.True(engine.Healthy, "engine fault: " + engine.LastFault);
+            L3LeaseSnapshot lease = WindowsHostTestOptions.Lease(leaseV4, null, L3AddressFamilies.IPv4);
+
+            // B4 forward: a pool-source UDP packet with a bad checksum must be dropped with a counter and never translated.
+            long badForwardBefore = engine.DroppedBadChecksumForward;
+            byte[] badUdp = BuildUdpV4(leaseV4, peerV4, 40001, 9001, Encoding.ASCII.GetBytes("bad-checksum-must-drop"));
+            badUdp[26] ^= 0x01; if (badUdp[26] == 0 && badUdp[27] == 0) badUdp[27] ^= 0x01;
+            await backend.TunDevice.WritePacketAsync(badUdp);
+            byte[]? badLeak = await ReadMatchingAsync(wan, p => Matches(p, false, 17, wanV4, peerV4, destinationPort: 9001), TimeSpan.FromMilliseconds(1000));
+            AssertNoWanLeak(badLeak, "UDP with bad checksum from the lease");
+            await WaitUntilAsync(() => engine.DroppedBadChecksumForward >= badForwardBefore + 1, TimeSpan.FromSeconds(3), "Forward bad UDP checksum was not counted; events: " + string.Join(" || ", engine.EventsSnapshot()));
+            Assert.True(engine.Healthy, "engine fault after bad forward checksum: " + engine.LastFault);
+            Emit($"STAGEB_REVIEW_FORWARD_BAD_CHECKSUM_REJECTED dropped_bad_forward_delta={engine.DroppedBadChecksumForward - badForwardBefore} no_wan_leak=True healthy=True");
+
+            // B5: UDP NAT44 flow + an inbound ICMPv4 error whose outer source is link-local/special.
+            byte[] udpPayload = Encoding.ASCII.GetBytes("review-udp");
+            await backend.TunDevice.WritePacketAsync(BuildUdpV4(leaseV4, peerV4, 40001, 9001, udpPayload));
+            byte[]? udpForward = await ReadMatchingAsync(wan, p => Matches(p, false, 17, wanV4, peerV4, destinationPort: 9001), TimeSpan.FromSeconds(10));
+            if (udpForward is null) throw new XunitException("Review UDP flow was not translated; events: " + string.Join(" || ", engine.EventsSnapshot()));
+            L3WinDivertPacketInfo udpForwardInfo = Parse(udpForward);
+            Assert.True(L3WinDivertPackets.VerifyTcpUdpChecksum(udpForward, udpForwardInfo, 6));
+            ushort udpExternalPort = BinaryPrimitives.ReadUInt16BigEndian(udpForward.AsSpan(udpForwardInfo.L4Offset, 2));
+            Assert.InRange(udpExternalPort, (ushort)49152, (ushort)49155);
+            byte[] specialSourceError = BuildIcmpv4Error(IPAddress.Parse("169.254.10.1"), wanV4, 3, 3, 0, udpForward);
+            await wan.WritePacketAsync(specialSourceError);
+            byte[]? specialReturn = await ReadMatchingAsync(backend.TunDevice, p =>
+            {
+                if (p.Length < 20 + 8 + 20 || (p[0] >> 4) != 4 || p[9] != 1) return false;
+                if (!new IPAddress(p.AsSpan(12, 4)).Equals(wanV4) || !new IPAddress(p.AsSpan(16, 4)).Equals(leaseV4)) return false;
+                return true;
+            }, TimeSpan.FromSeconds(5));
+            if (specialReturn is null) throw new XunitException("Inbound ICMPv4 error with special outer source was not rewritten to the TUN; events: " + string.Join(" || ", engine.EventsSnapshot()));
+            L3WinDivertPacketInfo specialOuter = Parse(specialReturn);
+            Assert.Equal(wanV4, specialOuter.Source);
+            Assert.Equal(leaseV4, specialOuter.Destination);
+            Assert.True(L3WinDivertPackets.VerifyIcmpv4Checksums(specialReturn, specialOuter.L4Offset), "rewritten special-source ICMPv4 outer checksum invalid");
+            Assert.True(L3WinDivertPackets.TryParse(specialReturn.AsSpan(specialOuter.L4Offset + 8), out L3WinDivertPacketInfo? specialEmbedded, out _, out _, allowTruncated: true) && specialEmbedded is not null, "rewritten ICMPv4 embedded packet did not parse");
+            Assert.Equal(leaseV4, specialEmbedded!.Source);
+            Assert.Equal(peerV4, specialEmbedded.Destination);
+            Assert.Equal((ushort)40001, BinaryPrimitives.ReadUInt16BigEndian(specialReturn.AsSpan(specialOuter.L4Offset + 8 + specialEmbedded.L4Offset, 2)));
+            Assert.Equal((ushort)9001, BinaryPrimitives.ReadUInt16BigEndian(specialReturn.AsSpan(specialOuter.L4Offset + 8 + specialEmbedded.L4Offset + 2, 2)));
+            Assert.True(L3QuicPacketValidation.TryValidate(specialReturn, lease, requireSourceIsLease: false, requireDestinationIsLease: true, out _, out L3IpPacketError quicError), "rewritten special-source ICMPv4 error failed L3Quic lease validation: " + quicError);
+            Assert.False(L3SpecialAddresses.IsSpecial(specialOuter.Source));
+            Emit($"STAGEB_REVIEW_SPECIAL_SOURCE_REWRITTEN outer_src={specialOuter.Source} outer_dst={specialOuter.Destination} embedded_src={specialEmbedded.Source} embedded_dst={specialEmbedded.Destination} lease_validation=ok checksum=valid");
+
+            // B3: establish TCP NAT44, then quote only 8 TCP bytes in outbound and inbound ICMPv4 errors.
+            await backend.TunDevice.WritePacketAsync(BuildTcp(leaseV4, peerV4, 40010, 9000, 1000, 0, 0x02, [], ipv6: false));
+            byte[]? tcpSynWan = await ReadMatchingAsync(wan, p => Matches(p, false, 6, wanV4, peerV4, destinationPort: 9000), TimeSpan.FromSeconds(10));
+            if (tcpSynWan is null) throw new XunitException("Review TCP SYN was not translated; events: " + string.Join(" || ", engine.EventsSnapshot()));
+            L3WinDivertPacketInfo tcpSynInfo = Parse(tcpSynWan);
+            Assert.True(L3WinDivertPackets.VerifyTcpUdpChecksum(tcpSynWan, tcpSynInfo, 16));
+            ushort tcpExternalPort = BinaryPrimitives.ReadUInt16BigEndian(tcpSynWan.AsSpan(tcpSynInfo.L4Offset, 2));
+            Assert.InRange(tcpExternalPort, (ushort)49152, (ushort)49155);
+            Assert.NotEqual(udpExternalPort, tcpExternalPort);
+
+            byte[] outboundQuote = TruncateIpv4TcpQuote(BuildTcp(peerV4, leaseV4, 9000, 40010, 5000, 1001, 0x12, [], ipv6: false));
+            byte[] outboundShortError = BuildIcmpv4Error(leaseV4, peerV4, 3, 3, 0, outboundQuote);
+            await backend.TunDevice.WritePacketAsync(outboundShortError);
+            byte[]? outboundShortWan = await ReadMatchingAsync(wan, p =>
+            {
+                if (p.Length < 20 + 8 + 28 || (p[0] >> 4) != 4 || p[9] != 1 || p[20] != 3 || p[21] != 3) return false;
+                return new IPAddress(p.AsSpan(12, 4)).Equals(wanV4) && new IPAddress(p.AsSpan(16, 4)).Equals(peerV4);
+            }, TimeSpan.FromSeconds(5));
+            if (outboundShortWan is null) throw new XunitException("Outbound ICMPv4 error with 8-byte TCP quote was not translated; events: " + string.Join(" || ", engine.EventsSnapshot()));
+            L3WinDivertPacketInfo outboundShortOuter = Parse(outboundShortWan);
+            Assert.True(L3WinDivertPackets.VerifyIcmpv4Checksums(outboundShortWan, outboundShortOuter.L4Offset));
+            Assert.True(L3WinDivertPackets.TryParse(outboundShortWan.AsSpan(outboundShortOuter.L4Offset + 8), out L3WinDivertPacketInfo? outboundShortEmbedded, out _, out _, allowTruncated: true) && outboundShortEmbedded is not null);
+            Assert.Equal(peerV4, outboundShortEmbedded!.Source);
+            Assert.Equal(wanV4, outboundShortEmbedded.Destination);
+            Assert.Equal(28, outboundShortEmbedded.TotalLength);
+            Assert.Equal((ushort)9000, BinaryPrimitives.ReadUInt16BigEndian(outboundShortWan.AsSpan(outboundShortOuter.L4Offset + 8 + outboundShortEmbedded.L4Offset, 2)));
+            Assert.Equal(tcpExternalPort, BinaryPrimitives.ReadUInt16BigEndian(outboundShortWan.AsSpan(outboundShortOuter.L4Offset + 8 + outboundShortEmbedded.L4Offset + 2, 2)));
+            Emit($"STAGEB_REVIEW_SHORT_TCP_QUOTE_OUTBOUND_TRANSLATED embedded_len=28 sport=9000 dport={tcpExternalPort} checksum=valid");
+
+            byte[] inboundQuote = TruncateIpv4TcpQuote(tcpSynWan);
+            byte[] inboundShortError = BuildIcmpv4Error(peerV4, wanV4, 3, 3, 0, inboundQuote);
+            await wan.WritePacketAsync(inboundShortError);
+            byte[]? inboundShortTun = await ReadMatchingAsync(backend.TunDevice, p =>
+            {
+                if (p.Length < 20 + 8 + 28 || (p[0] >> 4) != 4 || p[9] != 1 || p[20] != 3 || p[21] != 3) return false;
+                return new IPAddress(p.AsSpan(12, 4)).Equals(peerV4) && new IPAddress(p.AsSpan(16, 4)).Equals(leaseV4);
+            }, TimeSpan.FromSeconds(5));
+            if (inboundShortTun is null) throw new XunitException("Inbound ICMPv4 error with 8-byte TCP quote was not translated; events: " + string.Join(" || ", engine.EventsSnapshot()));
+            L3WinDivertPacketInfo inboundShortOuter = Parse(inboundShortTun);
+            Assert.True(L3WinDivertPackets.VerifyIcmpv4Checksums(inboundShortTun, inboundShortOuter.L4Offset));
+            Assert.True(L3WinDivertPackets.TryParse(inboundShortTun.AsSpan(inboundShortOuter.L4Offset + 8), out L3WinDivertPacketInfo? inboundShortEmbedded, out _, out _, allowTruncated: true) && inboundShortEmbedded is not null);
+            Assert.Equal(leaseV4, inboundShortEmbedded!.Source);
+            Assert.Equal(peerV4, inboundShortEmbedded.Destination);
+            Assert.Equal(28, inboundShortEmbedded.TotalLength);
+            Assert.Equal((ushort)40010, BinaryPrimitives.ReadUInt16BigEndian(inboundShortTun.AsSpan(inboundShortOuter.L4Offset + 8 + inboundShortEmbedded.L4Offset, 2)));
+            Assert.Equal((ushort)9000, BinaryPrimitives.ReadUInt16BigEndian(inboundShortTun.AsSpan(inboundShortOuter.L4Offset + 8 + inboundShortEmbedded.L4Offset + 2, 2)));
+            Assert.True(L3QuicPacketValidation.TryValidate(inboundShortTun, lease, requireSourceIsLease: false, requireDestinationIsLease: true, out _, out L3IpPacketError shortError), "translated short-quote ICMP error failed L3Quic validation: " + shortError);
+            Emit($"STAGEB_REVIEW_SHORT_TCP_QUOTE_INBOUND_TRANSLATED embedded_len=28 sport=40010 dport=9000 checksum=valid lease_validation=ok");
+
+            // B4 negative: forged IPv4 kernel-PMTU error with a corrupted embedded IPv4 header must be rejected, never delivered.
+            long pmtuRejectedBefore = engine.KernelPmtuRejected;
+            byte[] badEmbeddedQuote = (byte[])udpForward.Clone();
+            badEmbeddedQuote[10] ^= 0xFF; // invalid embedded IPv4 header checksum; outer packet is otherwise valid
+            byte[] forgedV4Pmtu = BuildIcmpv4Error(wanV4, leaseV4, 3, 4, 1280, badEmbeddedQuote);
+            await backend.TunDevice.WritePacketAsync(forgedV4Pmtu);
+            byte[]? forgedDelivered = await ReadMatchingAsync(backend.TunDevice, p => p.Length >= 28 && (p[0] >> 4) == 4 && p[9] == 1 && p[20] == 3 && p[21] == 4, TimeSpan.FromMilliseconds(800));
+            AssertNoWanLeak(forgedDelivered, "Forged IPv4 Fragmentation Needed with bad embedded header checksum");
+            await WaitUntilAsync(() => engine.KernelPmtuRejected >= pmtuRejectedBefore + 1, TimeSpan.FromSeconds(3), "Forged IPv4 PMTU packet was not rejected; events: " + string.Join(" || ", engine.EventsSnapshot()));
+            Assert.Contains(engine.EventsSnapshot(), e => e.Contains("KERNEL_PMTU_REJECTED EMBEDDED_BAD_IPV4_HEADER_CHECKSUM", StringComparison.Ordinal));
+            Assert.True(engine.Healthy, "engine fault after forged IPv4 PMTU: " + engine.LastFault);
+            Emit($"STAGEB_REVIEW_FORGED_IPV4_PMTU_REJECTED rejected_delta={engine.KernelPmtuRejected - pmtuRejectedBefore} delivered=False reason=EMBEDDED_BAD_IPV4_HEADER_CHECKSUM healthy=True");
+
+            Assert.True(await backend.RollbackAsync());
+            Assert.Equal(L3GatewayBackendState.RolledBack, backend.State);
+            Assert.False(File.Exists(Path.Combine(stateDir, options.JournalFileName)));
+            Assert.DoesNotContain(await host.GetAdaptersAsync(), a => string.Equals(a.Name, tunName, StringComparison.OrdinalIgnoreCase));
+            IReadOnlyList<L3WindowsIpInterfaceInfo> finalRows = await host.GetIpInterfacesAsync();
+            Assert.Equal(baselineV4, finalRows.Single(i => i.InterfaceIndex == wanIndex && !i.Ipv6).ForwardingEnabled);
+            Emit("STAGEB_REVIEW_ROLLBACK_VERIFIED owned_objects_removed=True egress_forwarding_restored=True");
+        }
+        finally
+        {
+            if (backend is not null) { try { await backend.DisposeAsync(); } catch (Exception) { } }
+            if (wan is not null) { try { await wan.DisposeAsync(); } catch (Exception) { } }
+            try { Directory.Delete(stateDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
 }
+
 
 
 

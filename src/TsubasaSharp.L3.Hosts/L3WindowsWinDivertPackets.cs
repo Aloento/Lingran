@@ -115,6 +115,20 @@ internal static class L3WinDivertPackets
         _ => 0,
     };
 
+    /// <summary>Minimum embedded L4 bytes required inside an ICMP error (RFC 792/4443: 8 bytes of transport header).</summary>
+    public static int EmbeddedTransportMinimum(byte protocol) => protocol switch
+    {
+        ProtocolTcp or ProtocolUdp => 8,
+        ProtocolIcmp or ProtocolIcmpv6 => 8,
+        _ => 0,
+    };
+
+    public static bool VerifyIpv4HeaderChecksum(ReadOnlySpan<byte> packet, int ipHeaderLength)
+    {
+        if (ipHeaderLength < 20 || packet.Length < ipHeaderLength) return false;
+        return Fold(packet.Slice(0, ipHeaderLength)) == 0;
+    }
+
     public static void WriteIpv4HeaderChecksum(byte[] packet, int ipOffset)
     {
         int ihl = (packet[ipOffset] & 0x0f) * 4;
@@ -145,6 +159,7 @@ internal static class L3WinDivertPackets
 
     public static void WriteIcmpv6Checksum(byte[] packet, int icmpOffset)
     {
+        if (packet.Length < 40 || icmpOffset + 8 > packet.Length) return;
         int total = 40 + BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(4, 2));
         if (total > packet.Length || total < icmpOffset + 8) return;
         int l4Length = total - icmpOffset;
@@ -213,7 +228,9 @@ internal static class L3WinDivertPackets
 
     public static bool VerifyIcmpv6Checksum(byte[] packet, int icmpOffset)
     {
+        if (packet.Length < 40 || icmpOffset + 8 > packet.Length) return false;
         int total = 40 + BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(4, 2));
+        if (total > packet.Length || total < icmpOffset + 8) return false;
         int l4Length = total - icmpOffset;
         uint sum = 0;
         AddWords(packet.AsSpan(8, 32), ref sum);
@@ -226,8 +243,10 @@ internal static class L3WinDivertPackets
 
     public static bool VerifyIcmpv4Checksums(byte[] packet, int icmpOffset)
     {
+        if (packet.Length < 20 || icmpOffset < 20 || icmpOffset + 8 > packet.Length) return false;
         if (Fold(packet.AsSpan(0, icmpOffset)) != 0) return false;
         int total = BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(2, 2));
+        if (total < icmpOffset + 8 || total > packet.Length) return false;
         return Fold(packet.AsSpan(icmpOffset, total - icmpOffset)) == 0;
     }
 

@@ -305,6 +305,9 @@ public sealed class L3QuicServer : IAsyncDisposable
     /// <summary>The actual listener endpoint (including an assigned port for port 0).</summary>
     public IPEndPoint LocalEndPoint => _listener.LocalEndPoint;
 
+    /// <summary>True once shutdown has been requested (DisposeAsync/lifecycle owner stop).</summary>
+    public bool ShutdownRequested => _cts.IsCancellationRequested;
+
     /// <summary>In-memory exit TUN used by M1 when the server was started through <see cref="StartAsync"/>.</summary>
     public L3MemoryTun Tun => _tun as L3MemoryTun ?? throw new InvalidOperationException("This server uses a custom TUN device.");
 

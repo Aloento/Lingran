@@ -61,7 +61,8 @@ public sealed record L3WindowsGatewayOptions
 
     internal string NatNameFor(bool ipv6) => NatName + (ipv6 ? "-v6" : "-v4");
 
-    internal void Validate()
+    /// <summary>Validates every option invariant without touching kernel state or creating directories/adapters.</summary>
+    public void Validate()
     {
         ArgumentNullException.ThrowIfNull(LeaseOptions);
         ArgumentNullException.ThrowIfNull(Policy);

@@ -1,3 +1,4 @@
+<!-- privacy-scan: allow-file ip.public reason="Synthetic Windows L3 NAT/PMTU documentation IP literals; not deployed hosts" -->
 # Windows L3 gateway: NAT66 and stateful allowlist feasibility memo
 
 Date: 2026-12-30. Branch: `v1/agent/l3-win-gateway-spike` (based on phase-1 tip `91a106b8`).
