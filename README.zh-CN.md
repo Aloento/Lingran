@@ -34,7 +34,7 @@ Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 T
 | **平台辅助功能** | 显式启用 | 事务化系统代理命令与 Linux `network-tuning`（root + `--consent`；只改 `net.ipv4.tcp_wmem`/`tcp_rmem` 最大值，绝不碰 `net.core.*`）。尚未验证真实操作系统代理变更或实时调优。 |
 | **QUIC-L3/1 库与 Linux 网关后端（M1/M2-L）** | 库切片；已有回环会话与 Linux 网关后端；尚未接入 CLI/ServerHost/Windows TUN/Desktop | `TsubasaSharp.L3` 提供 QUIC-L3/1 协议核心，`TsubasaSharp.L3.Quic` 提供基于 MsQuic 的回环客户端/服务端会话。`TsubasaSharp.L3.Hosts` 增加库级 Linux 网关后端/宿主（M2-L：自有 TUN、nftables 策略/NAT/MSS、带日志的回滚/恢复、netlink conntrack 清理），并已在 A1 Ubuntu aarch64 宿主上记录真实 Linux netns 门禁通过；它没有 CLI 或 JSON 配置接线，也未接入 Android。Android 基础的 `Mobile.Core` 以适配器和基于 fd 的 TUN 设备封装会话，但尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。不交付生产级 L3 客户端宿主、Windows/macOS 网关后端或完整的跨平台网关/IPv6 宿主路径；Relay 未交付。 |
 | **Android 客户端基础** | 构建已验证的脚手架；Android 运行时未验证 | 源码构建的 APK/AAB 通过已记录的构建、签名、对齐、清单与托管运行时检查；共享移动核心有 64 个托管单元测试和 2 个主机侧原生门控回环测试。尚未在设备或模拟器上启动；未在 Android 上加载原生 `libmsquic.so` 或建立 VPN 会话；共享 L3 配置尚未接入，因此 VPN 启动失败关闭。没有 OpenWrt 应用。见 [Android 客户端基础](docs/zh-CN/android-client.md)。 |
-| **iOS 客户端基础** | 未签名模拟器构建；设备运行时未验证 | Avalonia.iOS 外壳与基于 `NEPacketTunnelFlow` 的真实 `NEPacketTunnelProvider` 扩展（扩展点 `com.apple.networkextension.packet-tunnel`）；42 个托管测试通过；CI run `RUN_ID_TBD` 构建未签名模拟器应用与内嵌 `.appex`，并验证 bundle id、扩展点与 principal class。尚未在设备上运行；未签名/未配置 provisioning；缺少共享 L3 配置、iOS 原生 MsQuic 运行库与应用侧 provider-manager 控制器；应用启动失败关闭。见 [iOS 客户端基础](docs/zh-CN/ios-client.md)。 |
+| **iOS 客户端基础** | 未签名模拟器构建；设备运行时未验证 | Avalonia.iOS 外壳与基于 `NEPacketTunnelFlow` 的真实 `NEPacketTunnelProvider` 扩展（扩展点 `com.apple.networkextension.packet-tunnel`）；42 个托管测试通过；CI run `52717324303` 构建未签名模拟器应用与内嵌 `.appex`，并验证 bundle id、扩展点与 principal class。尚未在设备上运行；未签名/未配置 provisioning；缺少共享 L3 配置、iOS 原生 MsQuic 运行库与应用侧 provider-manager 控制器；应用启动失败关闭。见 [iOS 客户端基础](docs/zh-CN/ios-client.md)。 |
 
 ## 快速开始
 
@@ -74,7 +74,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 python scripts/ci/check-docs.py
 ```
 
-截至 2026-12-30，本合并代码树（分支 `v1/agent/mobile-ios` 合并 main `79bdb9de`）包含两个解决方案共 **102 个项目**：`TsubasaSharp.slnx` 有 95 个（51 个源码、44 个测试），`TsubasaSharp.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试）；`check-docs.py` 校验 16 对双语文档。`TsubasaSharp.Mobile.iOS.Tests` 记录 **42 个测试：42 通过、0 跳过、0 失败**，CI run `RUN_ID_TBD` 在 Xcode 27.3 上构建未签名模拟器应用及内嵌扩展。主分支 `adbc72cc` 最近的完整套件快照（在 Linux 网关与 QUIC-FEC/1 合并前）在 42 个程序集记录了 **3,832 个测试：3,699 通过、133 跳过、0 失败**，单独的 `TsubasaSharp.Mobile.Core.Tests` 记录 **66 个测试：64 通过、2 跳过、0 失败**。日期快照与 CI 矩阵见[状态与限制](docs/zh-CN/status.md)；QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。
+截至 2026-12-30，本合并代码树（分支 `v1/agent/mobile-ios` 合并 main `79bdb9de`）包含两个解决方案共 **102 个项目**：`TsubasaSharp.slnx` 有 95 个（51 个源码、44 个测试），`TsubasaSharp.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试）；`check-docs.py` 校验 16 对双语文档。`TsubasaSharp.Mobile.iOS.Tests` 记录 **42 个测试：42 通过、0 跳过、0 失败**，CI run `52717324303` 在 Xcode 27.3 上构建未签名模拟器应用及内嵌扩展。主分支 `adbc72cc` 最近的完整套件快照（在 Linux 网关与 QUIC-FEC/1 合并前）在 42 个程序集记录了 **3,832 个测试：3,699 通过、133 跳过、0 失败**，单独的 `TsubasaSharp.Mobile.Core.Tests` 记录 **66 个测试：64 通过、2 跳过、0 失败**。日期快照与 CI 矩阵见[状态与限制](docs/zh-CN/status.md)；QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。
 
 构建要求、固定 SDK、暂存原生运行时与原生门控测试命令见[开发与测试](docs/zh-CN/development.md)。Windows x64 参考包（CLI + ServerHost、清单、SBOM、校验和与 smoke 测试）位于 [packaging/windows-x64](packaging/windows-x64/README.md)；由 CI 的 `packaging-windows-x64` 任务构建并运行完整 smoke 测试，它不是安装器，也不是 v1.0.0 发布。
 
