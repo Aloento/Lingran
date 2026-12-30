@@ -242,6 +242,29 @@ public sealed class WindowsWinDivertEngineTests
     }
 
     [Fact]
+    public void Journal_WinDivertMode_HasNoNatEntries_AndRoundTrips()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "tsl3-wdjournal-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            L3WindowsGatewayOptions options = WindowsHostTestOptions.Create(dir, L3AddressFamilies.All);
+            L3WindowsGatewayJournal legacy = L3WindowsGatewayJournal.Create(options, 1500);
+            Assert.False(legacy.WinDivert);
+            Assert.Equal(2, legacy.Nats.Count);
+            L3WindowsGatewayJournal journal = L3WindowsGatewayJournal.Create(options, 1500, winDivert: true);
+            Assert.True(journal.WinDivert);
+            Assert.Empty(journal.Nats);
+            L3WindowsGatewayJournal roundTrip = L3WindowsGatewayJournal.Deserialize(JsonSerializer.Serialize(journal));
+            Assert.True(roundTrip.WinDivert);
+            Assert.Empty(roundTrip.Nats);
+            journal.Nats.Add(legacy.Nats[0]);
+            Assert.False(journal.TryValidate(out string? error));
+            Assert.Contains("WinDivert journal", error ?? string.Empty, StringComparison.Ordinal);
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
     public void Options_WinDivertFields_AreValidated()
     {
         string dir = Path.Combine(Path.GetTempPath(), "tsl3-win-wdopts-" + Guid.NewGuid().ToString("N"));

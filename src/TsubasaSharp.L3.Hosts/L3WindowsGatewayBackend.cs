@@ -196,6 +196,8 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
         L3WindowsGatewayJournal journal = L3WindowsGatewayJournal.Deserialize(json);
         if (!journal.Matches(_options))
             throw new L3GatewayException("An existing Windows gateway journal belongs to different gateway options; restore the original configuration to recover it before changing settings.");
+        if (journal.WinDivert != _useWinDivert)
+            throw new L3GatewayException("An existing Windows gateway journal belongs to the other Windows gateway mode (WinNAT vs WinDivert); restore the original configuration to recover it before changing modes.");
         _journal = journal;
         await RollbackOwnedAsync(journal, cancellationToken).ConfigureAwait(false);
         DeleteJournal();
@@ -342,7 +344,7 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
 
     private async Task ApplyAsync(CancellationToken cancellationToken)
     {
-        L3WindowsGatewayJournal journal = L3WindowsGatewayJournal.Create(_options, _egressMtu);
+        L3WindowsGatewayJournal journal = L3WindowsGatewayJournal.Create(_options, _egressMtu, _useWinDivert);
         _journal = journal;
         SaveJournal(journal);
         try
@@ -707,8 +709,8 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
         }).ConfigureAwait(false);
 
         // 2. WinNAT: remove instances with the journaled names (preflight proved they were absent before apply) and
-        //    verify no instance with those names remains.
-        await TryAsync("WinNAT", async () =>
+        //    verify no instance with those names remains. WinDivert journals own no WinNAT state.
+        if (journal.Nats.Count > 0) await TryAsync("WinNAT", async () =>
         {
             IReadOnlyList<L3WindowsNatInfo> nats = await _host.GetNatsAsync(cancellationToken).ConfigureAwait(false);
             var problems = new List<string>();

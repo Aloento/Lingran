@@ -37,6 +37,8 @@ internal sealed class L3WindowsGatewayJournal
     public Guid WfpSublayerKey { get; set; }
     public ushort WfpSublayerWeight { get; set; }
     public string NatName { get; set; } = string.Empty;
+    /// <summary>True when the WinDivert data-plane backend owns translation and no WinNAT instances are created.</summary>
+    public bool WinDivert { get; set; }
     public int RouteMetric { get; set; }
     public uint? TunInterfaceIndex { get; set; }
     public ulong? TunNetLuid { get; set; }
@@ -47,7 +49,7 @@ internal sealed class L3WindowsGatewayJournal
     public DateTimeOffset CreatedAtUtc { get; set; }
     public DateTimeOffset UpdatedAtUtc { get; set; }
 
-    public static L3WindowsGatewayJournal Create(L3WindowsGatewayOptions options, int egressMtu)
+    public static L3WindowsGatewayJournal Create(L3WindowsGatewayOptions options, int egressMtu, bool winDivert = false)
     {
         ArgumentNullException.ThrowIfNull(options);
         bool hasV4 = options.HasIpv4;
@@ -74,13 +76,18 @@ internal sealed class L3WindowsGatewayJournal
             WfpSublayerKey = options.WfpSublayerKey,
             WfpSublayerWeight = options.WfpSublayerWeight,
             NatName = options.NatName,
+            WinDivert = winDivert,
             RouteMetric = options.RouteMetric,
             CreatedAtUtc = DateTimeOffset.UtcNow,
             UpdatedAtUtc = DateTimeOffset.UtcNow,
         };
         // Pre-populate planned NAT identities so a crash between New-NetNat and the next journal write is recoverable.
-        if (hasV4) journal.Nats.Add(new L3WindowsJournalNatEntry { Name = options.NatNameFor(false), InternalPrefix = options.LeaseOptions.Ipv4Pool!.ToString(), AddressFamily = "IPv4" });
-        if (hasV6) journal.Nats.Add(new L3WindowsJournalNatEntry { Name = options.NatNameFor(true), InternalPrefix = options.LeaseOptions.Ipv6Pool!.ToString(), AddressFamily = "IPv6" });
+        // The WinDivert backend never creates WinNAT instances, so its journal records no NAT ownership at all.
+        if (!winDivert)
+        {
+            if (hasV4) journal.Nats.Add(new L3WindowsJournalNatEntry { Name = options.NatNameFor(false), InternalPrefix = options.LeaseOptions.Ipv4Pool!.ToString(), AddressFamily = "IPv4" });
+            if (hasV6) journal.Nats.Add(new L3WindowsJournalNatEntry { Name = options.NatNameFor(true), InternalPrefix = options.LeaseOptions.Ipv6Pool!.ToString(), AddressFamily = "IPv6" });
+        }
         return journal;
     }
 
@@ -202,7 +209,11 @@ internal sealed class L3WindowsGatewayJournal
                 throw new InvalidOperationException("Journal interface is neither the TUN nor the egress interface.");
             if (!interfaceKeys.Add(entry.InterfaceAlias + "|" + entry.AddressFamily)) throw new InvalidOperationException("Duplicate journal interface entry.");
         }
-        if (Nats.Count != (hasV4 ? 1 : 0) + (hasV6 ? 1 : 0)) throw new InvalidOperationException("Journal NAT entries do not match enabled families.");
+        if (WinDivert)
+        {
+            if (Nats.Count != 0) throw new InvalidOperationException("A WinDivert journal must not contain WinNAT entries.");
+        }
+        else if (Nats.Count != (hasV4 ? 1 : 0) + (hasV6 ? 1 : 0)) throw new InvalidOperationException("Journal NAT entries do not match enabled families.");
         var natNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (L3WindowsJournalNatEntry entry in Nats)
         {
