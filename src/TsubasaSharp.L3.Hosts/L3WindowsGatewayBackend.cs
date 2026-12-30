@@ -21,7 +21,7 @@ namespace TsubasaSharp.L3.Hosts;
 /// NAT fails startup and is rolled back.
 /// </para>
 /// </summary>
-public sealed class L3WindowsGatewayBackend : IL3GatewayBackend
+public class L3WindowsGatewayBackend : IL3GatewayBackend
 {
     private const int TunAdapterWaitAttempts = 50;
     private const int AdapterAbsenceWaitAttempts = 30;
@@ -32,6 +32,7 @@ public sealed class L3WindowsGatewayBackend : IL3GatewayBackend
     private readonly Func<IL3WindowsWfp> _openWfp;
     private readonly Func<L3WindowsGatewayOptions, ITunDevice> _openTun;
     private readonly bool _enforceHost;
+    private readonly bool _useWinDivert;
     private readonly object _stateGate = new();
     private FileStream? _lockStream;
     private ITunDevice? _ownedTun;
@@ -41,9 +42,16 @@ public sealed class L3WindowsGatewayBackend : IL3GatewayBackend
     private string? _lastError;
     private bool _disposed;
     private int _egressMtu;
+    private IPAddress? _winDivertExternalV4;
+    private IPAddress? _winDivertExternalV6;
+    private IReadOnlyList<IPAddress> _winDivertDenyDestinations = [];
+    private L3WindowsWinDivertEngine? _engine;
 
     public L3WindowsGatewayBackend(L3WindowsGatewayOptions options)
         : this(options, CreateDefaultHost(options), openWfp: null, openTun: null, enforceHost: true) { }
+
+    protected L3WindowsGatewayBackend(L3WindowsGatewayOptions options, bool useWinDivert)
+        : this(options, CreateDefaultHost(options), openWfp: null, openTun: null, enforceHost: true, useWinDivert) { }
 
     private static IL3WindowsHostSystem CreateDefaultHost(L3WindowsGatewayOptions options)
     {
@@ -56,7 +64,8 @@ public sealed class L3WindowsGatewayBackend : IL3GatewayBackend
         IL3WindowsHostSystem host,
         Func<IL3WindowsWfp>? openWfp,
         Func<L3WindowsGatewayOptions, ITunDevice>? openTun,
-        bool enforceHost)
+        bool enforceHost,
+        bool useWinDivert = false)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(host);
@@ -71,6 +80,7 @@ public sealed class L3WindowsGatewayBackend : IL3GatewayBackend
         _openWfp = openWfp ?? L3WindowsWfpNative.Open;
         _openTun = openTun ?? CreateWintunDevice;
         _enforceHost = enforceHost;
+        _useWinDivert = useWinDivert;
     }
 
     public L3WindowsGatewayOptions Options => _options;
@@ -87,6 +97,8 @@ public sealed class L3WindowsGatewayBackend : IL3GatewayBackend
     }
 
     public IL3LeaseCleaner LeaseCleaner => this;
+
+    internal L3WindowsWinDivertEngine? EngineForTest => Volatile.Read(ref _engine);
 
     private static ITunDevice CreateWintunDevice(L3WindowsGatewayOptions options)
     {
@@ -109,6 +121,12 @@ public sealed class L3WindowsGatewayBackend : IL3GatewayBackend
         _options.Validate();
         if (_options.WintunDllPath is not null && !File.Exists(_options.WintunDllPath))
             throw new L3GatewayException($"wintun.dll was not found at '{_options.WintunDllPath}'.");
+        if (_useWinDivert)
+        {
+            if (string.IsNullOrWhiteSpace(_options.WinDivertDllDirectory))
+                throw new L3GatewayException("WinDivertDllDirectory is required for the WinDivert gateway backend.");
+            await L3WinDivertSupply.ValidateAsync(_options.PowerShellPath, _options.WinDivertDllDirectory, cancellationToken).ConfigureAwait(false);
+        }
         if (_enforceHost && _options.PowerShellPath.IndexOfAny(['\\', '/']) >= 0 && !File.Exists(_options.PowerShellPath))
             throw new L3GatewayException($"PowerShell executable was not found at '{_options.PowerShellPath}'.");
         Directory.CreateDirectory(_options.StateDirectory);
@@ -188,7 +206,7 @@ public sealed class L3WindowsGatewayBackend : IL3GatewayBackend
     private async Task PreflightAsync(CancellationToken cancellationToken)
     {
         // Policy enforceability is checked before any OS mutation or mutation-capable command.
-        L3WindowsPolicyGate.EnsureEnforceable(_options.Policy);
+        if (!_useWinDivert) L3WindowsPolicyGate.EnsureEnforceable(_options.Policy);
 
         // --- Adapters: egress present/up, TUN name absent (exclusive adapter naming). ---
         IReadOnlyList<L3WindowsAdapterInfo> adapters = await _host.GetAdaptersAsync(cancellationToken).ConfigureAwait(false);
@@ -240,6 +258,7 @@ public sealed class L3WindowsGatewayBackend : IL3GatewayBackend
                     throw new L3GatewayException($"Lease pool {pool} overlaps the egress subnet {subnet}; routing/NAT would be ambiguous.");
             }
         }
+        if (_useWinDivert) PreflightWinDivert(egress, addresses);
 
         // --- Routes: default route via egress per enabled family; no foreign route overlaps the pool. ---
         foreach ((bool enabled, bool ipv6) in EnabledFamilies())
@@ -267,14 +286,17 @@ public sealed class L3WindowsGatewayBackend : IL3GatewayBackend
         }
 
         // --- WinNAT: own names must be absent; no pre-existing NAT session may reference any pool address. ---
-        IReadOnlyList<L3WindowsNatInfo> nats = await _host.GetNatsAsync(cancellationToken).ConfigureAwait(false);
-        foreach (L3WindowsJournalNatEntry planned in PlannedNats())
+        if (!_useWinDivert)
         {
-            L3WindowsNatInfo? existing = nats.FirstOrDefault(n => string.Equals(n.Name, planned.Name, StringComparison.OrdinalIgnoreCase));
-            if (existing is not null)
-                throw new L3GatewayException($"A WinNAT instance named '{existing.Name}' already exists; refusing to modify or delete a NAT instance this deployment did not journal.");
+            IReadOnlyList<L3WindowsNatInfo> nats = await _host.GetNatsAsync(cancellationToken).ConfigureAwait(false);
+            foreach (L3WindowsJournalNatEntry planned in PlannedNats())
+            {
+                L3WindowsNatInfo? existing = nats.FirstOrDefault(n => string.Equals(n.Name, planned.Name, StringComparison.OrdinalIgnoreCase));
+                if (existing is not null)
+                    throw new L3GatewayException($"A WinNAT instance named '{existing.Name}' already exists; refusing to modify or delete a NAT instance this deployment did not journal.");
+            }
+            await VerifyNoPoolNatSessionsAsync(cancellationToken).ConfigureAwait(false);
         }
-        await VerifyNoPoolNatSessionsAsync(cancellationToken).ConfigureAwait(false);
 
         // --- WFP: own provider/sublayer keys must be free; opening the engine also proves BFE access. ---
         using (IL3WindowsWfp wfp = _openWfp())
@@ -405,29 +427,38 @@ public sealed class L3WindowsGatewayBackend : IL3GatewayBackend
             }
 
             // 5. WinNAT per enabled family. IPv6 is a real probe: if WinNAT rejects NAT66 the whole start rolls back.
-            foreach ((bool enabled, bool ipv6) in EnabledFamilies())
+            if (!_useWinDivert)
             {
-                if (!enabled) continue;
-                L3IpPrefix pool = ipv6 ? _options.LeaseOptions.Ipv6Pool! : _options.LeaseOptions.Ipv4Pool!;
-                string name = _options.NatNameFor(ipv6);
-                try
+                foreach ((bool enabled, bool ipv6) in EnabledFamilies())
                 {
-                    await _host.AddNatAsync(name, pool.ToString(), cancellationToken).ConfigureAwait(false);
+                    if (!enabled) continue;
+                    L3IpPrefix pool = ipv6 ? _options.LeaseOptions.Ipv6Pool! : _options.LeaseOptions.Ipv4Pool!;
+                    string name = _options.NatNameFor(ipv6);
+                    try
+                    {
+                        await _host.AddNatAsync(name, pool.ToString(), cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                    {
+                        throw new L3GatewayException($"WinNAT could not create the {(ipv6 ? "IPv6 (NAT66)" : "IPv4 (NAT44)")} instance '{name}' for {pool}: {ex.Message}", ex);
+                    }
+                    IReadOnlyList<L3WindowsNatInfo> nats = await _host.GetNatsAsync(cancellationToken).ConfigureAwait(false);
+                    L3WindowsNatInfo? nat = nats.FirstOrDefault(n => string.Equals(n.Name, name, StringComparison.OrdinalIgnoreCase));
+                    if (nat is null) throw new L3GatewayException($"WinNAT readback failed: instance '{name}' was not found after creation.");
+                    if (!PrefixTextEquals(nat.InternalIPInterfaceAddressPrefix, pool.ToString()))
+                        throw new L3GatewayException($"WinNAT readback mismatch for '{name}': internal prefix '{nat.InternalIPInterfaceAddressPrefix}', expected '{pool}'.");
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-                {
-                    throw new L3GatewayException($"WinNAT could not create the {(ipv6 ? "IPv6 (NAT66)" : "IPv4 (NAT44)")} instance '{name}' for {pool}: {ex.Message}", ex);
-                }
-                IReadOnlyList<L3WindowsNatInfo> nats = await _host.GetNatsAsync(cancellationToken).ConfigureAwait(false);
-                L3WindowsNatInfo? nat = nats.FirstOrDefault(n => string.Equals(n.Name, name, StringComparison.OrdinalIgnoreCase));
-                if (nat is null) throw new L3GatewayException($"WinNAT readback failed: instance '{name}' was not found after creation.");
-                if (!PrefixTextEquals(nat.InternalIPInterfaceAddressPrefix, pool.ToString()))
-                    throw new L3GatewayException($"WinNAT readback mismatch for '{name}': internal prefix '{nat.InternalIPInterfaceAddressPrefix}', expected '{pool}'.");
             }
 
             // 6. Startup hygiene and full readback verification.
-            await VerifyNoPoolNatSessionsAsync(cancellationToken).ConfigureAwait(false);
+            if (!_useWinDivert) await VerifyNoPoolNatSessionsAsync(cancellationToken).ConfigureAwait(false);
             await VerifyAppliedAsync(journal, plan, adapter.InterfaceIndex, adapter.NetLuid, egress.InterfaceIndex, cancellationToken).ConfigureAwait(false);
+            if (_useWinDivert) StartWinDivertEngine(adapter.InterfaceIndex, egress.InterfaceIndex, hostAddresses);
+            if (_useWinDivert)
+            {
+                L3WindowsWinDivertEngine? started = Volatile.Read(ref _engine);
+                if (started is null || !started.Healthy) throw new L3GatewayException("WinDivert engine became unhealthy during apply: " + started?.LastFault);
+            }
             lock (_stateGate) { _state = L3GatewayBackendState.Running; _lastError = null; }
         }
         catch (Exception ex)
@@ -580,13 +611,16 @@ public sealed class L3WindowsGatewayBackend : IL3GatewayBackend
             if (row is null) throw new L3GatewayException($"Interface record {entry.InterfaceAlias} ({entry.AddressFamily}) disappeared during verification.");
             if (!row.ForwardingEnabled) throw new L3GatewayException($"Forwarding verification failed for {entry.InterfaceAlias} ({entry.AddressFamily}).");
         }
-        IReadOnlyList<L3WindowsNatInfo> nats = await _host.GetNatsAsync(cancellationToken).ConfigureAwait(false);
-        foreach (L3WindowsJournalNatEntry entry in journal.Nats)
+        if (journal.Nats.Count > 0)
         {
-            L3WindowsNatInfo? nat = nats.FirstOrDefault(n => string.Equals(n.Name, entry.Name, StringComparison.OrdinalIgnoreCase));
-            if (nat is null) throw new L3GatewayException($"WinNAT instance '{entry.Name}' is missing on readback.");
-            if (!PrefixTextEquals(nat.InternalIPInterfaceAddressPrefix, entry.InternalPrefix))
-                throw new L3GatewayException($"WinNAT instance '{entry.Name}' internal prefix '{nat.InternalIPInterfaceAddressPrefix}' does not match '{entry.InternalPrefix}'.");
+            IReadOnlyList<L3WindowsNatInfo> nats = await _host.GetNatsAsync(cancellationToken).ConfigureAwait(false);
+            foreach (L3WindowsJournalNatEntry entry in journal.Nats)
+            {
+                L3WindowsNatInfo? nat = nats.FirstOrDefault(n => string.Equals(n.Name, entry.Name, StringComparison.OrdinalIgnoreCase));
+                if (nat is null) throw new L3GatewayException($"WinNAT instance '{entry.Name}' is missing on readback.");
+                if (!PrefixTextEquals(nat.InternalIPInterfaceAddressPrefix, entry.InternalPrefix))
+                    throw new L3GatewayException($"WinNAT instance '{entry.Name}' internal prefix '{nat.InternalIPInterfaceAddressPrefix}' does not match '{entry.InternalPrefix}'.");
+            }
         }
         using IL3WindowsWfp wfp = _openWfp();
         VerifyWfp(wfp, plan, journal);
@@ -627,6 +661,10 @@ public sealed class L3WindowsGatewayBackend : IL3GatewayBackend
         }
 
         // 1. WFP: delete only journaled filter ids, then own sublayer and provider; verify each removal.
+        // 0. Stop the WinDivert data-plane engine first so nothing is translated while kernel state is removed.
+        try { DisposeWinDivertEngine(); }
+        catch (Exception ex) { failures.Add("WinDivert engine: " + ex.Message); }
+
         await TryAsync("WFP", () =>
         {
             using IL3WindowsWfp wfp = _openWfp();
@@ -794,6 +832,19 @@ public sealed class L3WindowsGatewayBackend : IL3GatewayBackend
         // Validate every enabled family before querying, so a malformed dual-stack snapshot cannot partially clear.
         if (hasV4 && (lease.Ipv4Address is null || lease.Ipv4Address.AddressFamily != AddressFamily.InterNetwork || lease.Ipv4Address.Equals(IPAddress.Any) || !_options.LeaseOptions.Ipv4Pool!.Contains(lease.Ipv4Address))) return false;
         if (hasV6 && (lease.Ipv6Address is null || lease.Ipv6Address.AddressFamily != AddressFamily.InterNetworkV6 || lease.Ipv6Address.Equals(IPAddress.IPv6Any) || !_options.LeaseOptions.Ipv6Pool!.Contains(lease.Ipv6Address))) return false;
+        if (_useWinDivert)
+        {
+            L3WindowsWinDivertEngine? engine = Volatile.Read(ref _engine);
+            if (engine is null || !engine.Healthy) return false;
+            try
+            {
+                return engine.TryClearLease(lease.Ipv4Address, lease.Ipv6Address, hasV4, hasV6, out _) && engine.Healthy;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                return false;
+            }
+        }
         IReadOnlyList<L3WindowsNatSessionInfo> sessions;
         try
         {
@@ -812,6 +863,80 @@ public sealed class L3WindowsGatewayBackend : IL3GatewayBackend
         return true;
     }
 
+        private void PreflightWinDivert(L3WindowsAdapterInfo egress, IReadOnlyList<L3WindowsAddressInfo> addresses)
+        {
+            if (string.IsNullOrWhiteSpace(_options.WinDivertDllDirectory))
+                throw new L3GatewayException("WinDivertDllDirectory is required for the WinDivert gateway backend.");
+            List<IPAddress> usableV4 = addresses.Where(a => a.InterfaceIndex == egress.InterfaceIndex && a.Address.AddressFamily == AddressFamily.InterNetwork && IsUsableEgressAddress(a.Address)).Select(a => a.Address).ToList();
+            List<IPAddress> usableV6 = addresses.Where(a => a.InterfaceIndex == egress.InterfaceIndex && a.Address.AddressFamily == AddressFamily.InterNetworkV6 && IsUsableEgressAddress(a.Address)).Select(a => a.Address).ToList();
+            IPAddress? externalV4 = _options.HasIpv4 ? (_options.WinDivertExternalIpv4 ?? usableV4.FirstOrDefault()) : null;
+            if (_options.HasIpv4 && (externalV4 is null || !usableV4.Contains(externalV4)))
+                throw new L3GatewayException($"WinDivert external IPv4 address '{_options.WinDivertExternalIpv4}' is not a usable unicast address of egress adapter '{_options.EgressInterface}'.");
+            IPAddress? externalV6 = _options.HasIpv6 ? (_options.WinDivertExternalIpv6 ?? usableV6.FirstOrDefault()) : null;
+            if (_options.HasIpv6 && (externalV6 is null || !usableV6.Contains(externalV6)))
+                throw new L3GatewayException($"WinDivert external IPv6 address '{_options.WinDivertExternalIpv6}' is not a usable unicast address of egress adapter '{_options.EgressInterface}'.");
+            _winDivertExternalV4 = externalV4;
+            _winDivertExternalV6 = externalV6;
+            var deny = new HashSet<IPAddress>(addresses.Select(a => a.Address));
+            if (_options.HasIpv4)
+            {
+                deny.Add(_options.LeaseOptions.Ipv4Gateway!);
+                deny.Add(externalV4!);
+            }
+            if (_options.HasIpv6)
+            {
+                deny.Add(_options.LeaseOptions.Ipv6Gateway!);
+                deny.Add(externalV6!);
+            }
+            _winDivertDenyDestinations = deny.ToArray();
+        }
+    
+        private void StartWinDivertEngine(uint tunIndex, uint egressIndex, IReadOnlyList<L3WindowsAddressInfo> hostAddresses)
+        {
+            string directory = _options.WinDivertDllDirectory ?? throw new L3GatewayException("WinDivertDllDirectory is required for the WinDivert gateway backend.");
+            var pools = new List<L3IpPrefix>();
+            if (_options.HasIpv4) pools.Add(_options.LeaseOptions.Ipv4Pool!);
+            if (_options.HasIpv6) pools.Add(_options.LeaseOptions.Ipv6Pool!);
+            var deny = new HashSet<IPAddress>(_winDivertDenyDestinations);
+            foreach (L3WindowsAddressInfo address in hostAddresses) deny.Add(address.Address);
+            var engineOptions = new L3WinDivertEngineOptions(directory, pools, deny.ToArray(), _winDivertExternalV4, _winDivertExternalV6, egressIndex, tunIndex, _options.Policy);
+            var engine = new L3WindowsWinDivertEngine(engineOptions);
+            engine.Faulted += OnEngineFaulted;
+            Interlocked.Exchange(ref _engine, engine);
+            if (!engine.Healthy) throw new L3GatewayException("WinDivert engine is not healthy after start: " + engine.LastFault);
+        }
+    
+        private void DisposeWinDivertEngine()
+        {
+            L3WindowsWinDivertEngine? engine = Interlocked.Exchange(ref _engine, null);
+            if (engine is null) return;
+            engine.Faulted -= OnEngineFaulted;
+            engine.Dispose();
+        }
+    
+        private void OnEngineFaulted(string reason)
+        {
+            bool schedule = false;
+            lock (_stateGate)
+            {
+                if (_disposed) return;
+                if (_state == L3GatewayBackendState.Running)
+                {
+                    _state = L3GatewayBackendState.Faulted;
+                    _lastError = "WinDivert engine fault: " + reason;
+                    schedule = true;
+                }
+            }
+            if (schedule)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try { await RollbackAsync(CancellationToken.None).ConfigureAwait(false); }
+                    catch (Exception) { }
+                });
+            }
+        }
+    
     private static bool IsUsableEgressAddress(IPAddress address)
     {
         if (address.AddressFamily == AddressFamily.InterNetwork)

@@ -22,6 +22,14 @@ public sealed record L3WindowsGatewayOptions
     public string TunTunnelType { get; init; } = "TsubasaSharp-L3-Gateway";
     /// <summary>Optional absolute path to the official wintun.dll; null loads only the DLL next to the application.</summary>
     public string? WintunDllPath { get; init; }
+    /// <summary>Phase-2 WinDivert backend only: absolute directory holding the pinned official WinDivert.dll and WinDivert64.sys.</summary>
+    public string? WinDivertDllDirectory { get; init; }
+    /// <summary>Phase-2 WinDivert backend only: optional explicit external NAT IPv4 address on the egress interface (null = first usable egress address).</summary>
+    public IPAddress? WinDivertExternalIpv4 { get; init; }
+    /// <summary>Phase-2 WinDivert backend only: optional explicit external NAT IPv6 address on the egress interface (null = first usable egress address).</summary>
+    public IPAddress? WinDivertExternalIpv6 { get; init; }
+    /// <summary>WFP sublayer weight used by the WinDivert backend (must stay below WinDivert's fixed UINT16_MAX sublayer weight).</summary>
+    public ushort WinDivertWfpSublayerWeight { get; init; } = 32768;
     public required L3LeaseOptions LeaseOptions { get; init; }
     public required L3PolicyTable Policy { get; init; }
     public string WfpProviderName { get; init; } = "TsubasaSharp L3 Gateway";
@@ -78,6 +86,18 @@ public sealed record L3WindowsGatewayOptions
             if (WintunDllPath.EndsWith(Path.DirectorySeparatorChar) || WintunDllPath.EndsWith(Path.AltDirectorySeparatorChar))
                 throw new ArgumentException("WintunDllPath must name a file, not a directory.", nameof(WintunDllPath));
         }
+        if (WinDivertDllDirectory is not null)
+        {
+            ValidateAbsolutePath(WinDivertDllDirectory, nameof(WinDivertDllDirectory));
+            if (WinDivertDllDirectory.EndsWith(Path.DirectorySeparatorChar) || WinDivertDllDirectory.EndsWith(Path.AltDirectorySeparatorChar))
+                throw new ArgumentException("WinDivertDllDirectory must name a directory path without a trailing separator.", nameof(WinDivertDllDirectory));
+        }
+        if (WinDivertExternalIpv4 is not null && (WinDivertExternalIpv4.AddressFamily != AddressFamily.InterNetwork || WinDivertExternalIpv4.Equals(IPAddress.Any) || IPAddress.IsLoopback(WinDivertExternalIpv4)))
+            throw new ArgumentException("WinDivertExternalIpv4 must be a non-loopback IPv4 unicast address.", nameof(WinDivertExternalIpv4));
+        if (WinDivertExternalIpv6 is not null && (WinDivertExternalIpv6.AddressFamily != AddressFamily.InterNetworkV6 || WinDivertExternalIpv6.Equals(IPAddress.IPv6Any) || IPAddress.IsLoopback(WinDivertExternalIpv6) || WinDivertExternalIpv6.IsIPv6LinkLocal || WinDivertExternalIpv6.IsIPv6Multicast))
+            throw new ArgumentException("WinDivertExternalIpv6 must be a non-loopback, non-link-local, non-multicast IPv6 unicast address.", nameof(WinDivertExternalIpv6));
+        if (WinDivertWfpSublayerWeight is 0 or 65535)
+            throw new ArgumentOutOfRangeException(nameof(WinDivertWfpSublayerWeight), "WinDivertWfpSublayerWeight must be 1..65534 so the WinDivert callout sublayer (65535) is evaluated first.");
         if (!L3AddressFamilies.IsValidMask(LeaseOptions.EnabledFamilies))
             throw new ArgumentOutOfRangeException(nameof(LeaseOptions), "EnabledFamilies must be a non-empty subset of IPv4|IPv6.");
         _ = new L3LeaseManager(LeaseOptions);

@@ -36,6 +36,7 @@ internal struct L3WinDivertAddress
 /// </summary>
 internal sealed class L3WinDivert : IDisposable
 {
+    public const int LayerNetwork = 0;
     public const int LayerNetworkForward = 1;
     public const int ShutdownReceive = 1;
     public const int ShutdownSend = 2;
