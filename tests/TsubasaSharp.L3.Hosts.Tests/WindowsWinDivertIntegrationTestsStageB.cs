@@ -794,8 +794,8 @@ public sealed class WindowsWinDivertIntegrationTestsStageB
             AssertNoWanLeak(oversize4Leak, "IPv4 DF oversized packet");
             long mtuDropped4 = engine.DroppedMtu - droppedMtuBefore4;
             Assert.Equal(0, mtuDropped4);
-            Assert.Equal(1, engine.KernelPmtuRequested - pmtuRequestedBefore);
-            Assert.Equal(1, engine.KernelPmtuDelivered - pmtuDeliveredBefore);
+            Assert.Equal(2, engine.KernelPmtuRequested - pmtuRequestedBefore);
+            Assert.Equal(2, engine.KernelPmtuDelivered - pmtuDeliveredBefore);
             Emit($"STAGEB_KERNEL_PMTU_IPV4_VERIFIED kernel_frag_needed_emitted=True mtu={kernelFragMtu} src={fragOuter.Source} lease={fragOuter.Destination} embedded_sport=40050 embedded_len=1428 engine_mtu_dropped_delta={mtuDropped4} wan_mtu=1280 no_oversize_forwarded=True");
             Emit($"STAGEB_KERNEL_PMTU_VERIFIED ipv6_kernel_ptb=True ipv4_kernel_frag_needed=True ipv6_mtu=1280 ipv4_mtu={kernelFragMtu} engine_mtu_dropped_delta=0 kernel_pmtu_requested=2 kernel_pmtu_delivered=2 wan_mtu=1280 no_oversize_forwarded=True g8_kernel_pmtu_proven=True");
             // Non-DF oversized IPv4: NAT first (reusing the existing UDPv4 flow), then Windows fragments the translated packet.
