@@ -2,16 +2,18 @@
 
 **English** | [简体中文](../zh-CN/development.md) · [Documentation index](index.md)
 
+This page is for contributors and operators building from source. User-facing setup lives in [Install](install.md) and [Quick start](quick-start.md).
+
 ## Prerequisites
 
-- .NET SDK **11.0.101** pinned by `global.json` (target framework `net11.0`). Use the repository-local or installed .NET SDK.
-- Node.js is needed only for repository helper scripts if you run the JavaScript tooling.
-- Python 3.12+ for `scripts/ci/stage-msquic.py` and the repository checks.
-- For native-gated QUIC-STREAM/1 tests: a staged MsQuic **2.6.5 OpenSSL** runtime. The helper supports `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-arm64` and `osx-x64` from pinned sources; native binaries are not committed. Linux packages require `libssl3t64` and `libnuma1`. macOS dylibs are self-built from pinned MsQuic v2.6.5 and OpenSSL sources by `.github/workflows/build-msquic-darwin.yml` and pinned as release assets; see [MsQuic provenance](../../native/msquic/PROVENANCE.md).
+- **.NET SDK 11.0.101** pinned by `global.json` (target framework `net11.0`).
+- **Python 3.10+** for `scripts/ci/stage-msquic.py`, documentation checks, and packaging helpers.
+- **PowerShell 7** (`pwsh`) for the Windows x64 packaging scripts.
+- For native-gated QUIC-STREAM/1 tests: a staged **MsQuic 2.6.5 OpenSSL** runtime. `scripts/ci/stage-msquic.py` supports `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-arm64`, and `osx-x64` from pinned sources; binaries are not committed. Linux needs `libssl3t64` and `libnuma1`. macOS dylibs are self-built from pinned MsQuic v2.6.5 and OpenSSL sources by `.github/workflows/build-msquic-darwin.yml` and pinned as release assets with a macOS 13 deployment target; see [MsQuic provenance](../../native/msquic/PROVENANCE.md).
 
 ## Build and test
 
-Stage the pinned runtime and verify its archive/member hashes (offline cache supported with `--offline`):
+Stage the pinned runtime and verify archive/member hashes (`--offline` supports a cache):
 
 ```powershell
 python scripts/ci/stage-msquic.py --rid win-x64 --out-dir tmp/native-staged
@@ -21,7 +23,7 @@ dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=$msqui
 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=$msquic
 ```
 
-Native integration cases are environment-gated. To include them:
+Native integration cases are environment-gated. Include them with:
 
 ```powershell
 $env:TSUBASHARP_MSQUIC_INTEGRATION = '1'
@@ -38,7 +40,7 @@ dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/na
 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
 ```
 
-On macOS, stage the pinned dylib for the host architecture (`osx-arm64` or `osx-x64`) and pass `libmsquic.dylib` (the staged aliases share identical bytes; `libmsquic.dylib` is the name `System.Net.Quic` loads on macOS, while `Http3NativeRuntime` also accepts the versioned `libmsquic.2.dylib`/`libmsquic.2.6.5.dylib` staging names):
+On macOS, stage the pinned dylib for the host architecture (`osx-arm64` or `osx-x64`; use `osx-arm64` on Apple Silicon and `osx-x64` on Intel) and pass `libmsquic.dylib`:
 
 ```bash
 python3 scripts/ci/stage-msquic.py --rid osx-arm64 --out-dir tmp/native-staged
@@ -48,13 +50,15 @@ dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/na
 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
 ```
 
-`-p:MsQuicNativeDll` makes only the four native-test projects self-contained for the current host RID (or an explicitly supplied RID) and copies the library beside the test assembly; relative paths resolve from the repository root. Without it the build remains managed-only and native tests stay skipped. The helper verifies every archive and member against `native/msquic/manifest.json` and fails on a missing or mismatched artifact.
+Staging creates `libmsquic.dylib` plus the versioned aliases `libmsquic.2.dylib` and `libmsquic.2.6.5.dylib`. `libmsquic.dylib` is the name `System.Net.Quic` loads on macOS; `Http3NativeRuntime` accepts the staged versioned aliases as well.
 
-Native-gated cases are loopback tests; locally recorded evidence is Windows x64. CI stages pinned runtimes and runs native tests on Windows x64 and Ubuntu 24.04 x64; the `macos-native` job runs the QuicStreams (72), CLI (119) and the ServerHost native group (4) on macOS arm64 and x64 (`macos-15` and `macos-15-intel`) against the pinned dylibs, with assertions that no selected test is skipped. The H3 `ServerHostHttp3NativeTests` group (18 tests) and Cover HTTP/3 native tests run on the Windows/Ubuntu x64 native legs but are not in the `macos-native` filter. On macOS .NET 11, two ServerHost native tests gate only their positive `SslStream` TLS 1.3 cover probe (`Tls13Platform.CanAssertSslStreamTls13Client`), because SecureTransport cannot negotiate TLS 1.3 and the optional Network.framework provider has the in-process handshake bug tracked by dotnet/runtime#138774; their MsQuic TLS 1.3 handshakes, certificate reload and server lifecycle assertions still run. The `build-test` macOS leg runs the managed test suite, including the separate Network.framework TLS 1.3 opt-in step. CI cross-builds (without executing) the `win-arm64` and `linux-arm64` CLI/ServerHost outputs with the staged libraries. These tests do not exercise remote nodes, lossy networks, Android or iOS.
+`-p:MsQuicNativeDll` makes only the native-test projects self-contained for the current host RID (or an explicitly supplied RID) and copies the library beside the test assembly. Relative paths resolve from the repository root. Without it, the build is managed-only and native tests are skipped. The helper verifies every archive and member against `native/msquic/manifest.json` and fails on a missing or mismatched artifact.
 
-The composed server's local active-probe baseline (frozen v0 observations plus JSON report) is
-repeatable with the native-gated acceptance test; see
-[ADR-0001](../adr/ADR-0001-anti-detect-hardening.md):
+Native-gated cases are loopback tests. CI stages pinned runtimes and runs the native-gated suite on Windows x64 and Ubuntu 24.04 x64. The `macos-native` job runs QuicStreams (72) and CLI (119) in full, plus the selected ServerHost native group (4), on macOS 15 arm64 (`osx-arm64`) and Intel (`osx-x64`) against the pinned dylibs: 195 tests per architecture, with assertions that no selected test is skipped. The H3 `ServerHostHttp3NativeTests` group and Cover HTTP/3 native tests run on the Windows/Ubuntu x64 native legs but are not in the `macos-native` filter. The `build-test` macOS leg runs the managed suite, including the separate Network.framework TLS 1.3 opt-in step. CI cross-builds the `win-arm64` and `linux-arm64` CLI/ServerHost outputs with staged libraries without executing them. These tests do not exercise remote nodes, lossy networks, mobile platforms, or OpenWrt, and they are not production qualification.
+
+The merged tree has **87 projects** (46 source, 41 test). A Windows x64 Release native-gated run of the merged tree with staged MsQuic 2.6.5 OpenSSL recorded **3,754 passed, 12 skipped, 0 failed of 3,766** across 41 assemblies (QuicStreams 72/72, CLI 119/119, Config 310/310, L3 68/68, L3.Quic 42/42, ServerHost 133 passed/1 skipped, Tun.Host 17/17). The earlier pre-L3 post-cleanup ungated run recorded 3,564 passed, 92 skipped, 0 failed of 3,656 across 39 assemblies. See [Status and limits](status.md) for the dated snapshot and CI evidence.
+
+The composed server's local active-probe baseline can be reproduced with the native-gated acceptance test described in [ADR-0001](../adr/ADR-0001-anti-detect-hardening.md):
 
 ```powershell
 ./scripts/v1/anti-detect-probe.ps1 -MsQuicNativeDll $msquic -ReportPath tmp/anti-detect/probe-report.json
@@ -69,51 +73,54 @@ python scripts/ci/stage-msquic.py --check-manifest
 python scripts/v1/privacy-scan.py --tracked
 ```
 
-- `check-v1-tree.py` — verifies that `TsubasaSharp.slnx` and `TsubasaSharp.Core.slnf` list exactly the tracked `*.csproj` files and no retired project references/directories.
-- `check-docs.py` — verifies paired English/Chinese doc pages, resolvable relative links and doc-set parity.
-- `stage-msquic.py --check-manifest` — validates the pinned MsQuic artifact manifest and prints the supported/unsupplied RIDs without network access.
-- `privacy-scan.py --tracked` — scans tracked files for forbidden private/secret content; must report 0 findings.
+- `check-v1-tree.py` verifies that `TsubasaSharp.slnx` and `TsubasaSharp.Core.slnf` list exactly the tracked `*.csproj` files and no retired project references or directories.
+- `check-docs.py` verifies that English and Chinese page sets match, relative links resolve, and both README files participate in the link check.
+- `privacy-scan.py --tracked` scans tracked files for forbidden private/secret content; it must report no findings.
+- `stage-msquic.py --check-manifest` validates the pinned MsQuic artifact manifest and prints supported/unsupplied RIDs without network access.
+
+## Documentation workflow
+
+User documentation lives in paired pages under `docs/en/` and `docs/zh-CN/`, with matching relative paths. When you add or rename a page, add or rename its counterpart, update the navigation links in [index.md](index.md), and run `python scripts/ci/check-docs.py`. Keep English and Chinese content aligned; commands, JSON field names, error codes, and limits must stay identical. Put unresolved design notes in internal issue trackers, not in public instructions.
 
 ## Windows x64 reference packaging
 
-The Windows x64 reference bundle is produced by `packaging/windows-x64/build.ps1` from a clean tracked tree; see [packaging/windows-x64/README.md](../../packaging/windows-x64/README.md) for requirements, deployment layout, verification and known gaps. It needs PowerShell 7, Python 3.10+, the pinned .NET SDK (11.0.101), and the operator-supplied MsQuic 2.6.5 OpenSSL x64 input (the official NuGet package or an identical `msquic.dll`; the DLL is not committed). Build and smoke:
+The tracked reference slice under `packaging/windows-x64/` requires PowerShell 7, Python 3.10+, the pinned SDK, and an operator-supplied MsQuic 2.6.5 OpenSSL x64 input (the official NuGet package or an identical `msquic.dll`; the DLL is not committed). Build and smoke:
 
 ```powershell
-pwsh -NoProfile -File packaging/windows-x64/build.ps1 -MsQuicPackage <path-to-Microsoft.Native.Quic.MsQuic.OpenSSL.2.6.5.nupkg>
-pwsh -NoProfile -File packaging/windows-x64/smoke.ps1 -Bundle .\artifacts\windows-x64\tsubasa-sharp-0.7.0-win-x64
+pwsh -NoProfile -File packaging/windows-x64/build.ps1 `
+  -MsQuicPackage <path-to-Microsoft.Native.Quic.MsQuic.OpenSSL.2.6.5.nupkg>
+pwsh -NoProfile -File packaging/windows-x64/smoke.ps1 `
+  -Bundle .\artifacts\windows-x64\tsubasa-sharp-<version>-win-x64
 ```
 
-Outputs are generated under `artifacts/windows-x64/` (bundle directory, ZIP and `.sha256` sidecar) and are not committed. The script emits `manifest.json`, `sbom.cdx.json` and `SHA256SUMS`; the smoke script covers hash/pin verification, CLI help, `check-config` and a loopback QUIC-STREAM/1 TCP echo flow. It is a single-platform reference slice, not a six-platform release or CI job.
+Outputs are generated under `artifacts/windows-x64/` (bundle directory, ZIP, and `.sha256` sidecar) and are ignored by git. The script emits `manifest.json`, `sbom.cdx.json`, and `SHA256SUMS`. The smoke script covers hash/pin verification, CLI help, `check-config`, and a loopback QUIC-STREAM/1 TCP echo flow. This is a single-platform reference slice, not an installer, a six-platform gate, or a CI packaging job. See [packaging/windows-x64/README.md](../../packaging/windows-x64/README.md).
 
 ## Repository layout
 
 | Directory | Purpose |
 | :--- | :--- |
-| `src/` | 48 library, CLI, server, desktop and tool projects |
-| `tests/` | 42 test projects (unit, loopback and end-to-end) |
-| `docs/en/`, `docs/zh-CN/` | Bilingual documentation (7 paired pages) |
-| `scripts/ci/`, `scripts/v1/` | Repository checks, pinned native staging and privacy scan |
-| `native/` | Native-binary provenance, license texts and the pinned MsQuic manifest (no MsQuic binaries committed) |
+| `src/` | Libraries, CLI, server, desktop preview, and tools |
+| `tests/` | Unit, loopback, and end-to-end test projects |
+| `docs/en/`, `docs/zh-CN/` | Paired English and Chinese documentation |
+| `scripts/ci/` | Repository checks, manifest validation, pinned native staging, and the macOS dylib build script |
+| `scripts/v1/` | Privacy scan and acceptance probe scripts |
+| `packaging/windows-x64/` | Reference Windows x64 bundle builder and smoke test |
+| `native/` | Native-binary provenance, license texts, and pinned manifest (no MsQuic binaries committed) |
 | `tools/` | Desktop/app assets and helper tooling |
 
 ## Contribution rules
 
-- Build and test from your own worktree on a feature branch; never edit another worktree.
-- Keep the solution and filter in sync when adding/removing projects; delete project READMEs with their project.
-- Keep claims evidence-based: distinguish implemented library slices, wired paths, explicit opt-ins, not-wired components and disabled features. Do not claim v1.0.0 is released.
-- Run tree/docs/privacy/manifest checks plus the full Release build and test suite before committing.
-- No legacy-carrier compatibility is required for v1; do not reintroduce TS1/HTTP-lane hosts or fallback ALPNs.
+- Work from your own worktree on a feature branch; do not edit another worktree.
+- Keep the solution and filter in sync when adding or removing projects; delete project READMEs with their project.
+- Keep claims evidence-based: distinguish implemented library slices, wired paths, explicit opt-ins, not-wired components, and unsupported features. Do not claim a v1.0.0 release, an OS TUN/gateway or Relay runtime, mobile apps, or production qualification. The QUIC-L3/1 core and loopback session libraries (L3 M1) are in the tree but not wired to CLI, ServerHost, or Windows TUN; the legacy unwired Gateway, KernelGateway, Firewall, and Relay projects were removed.
+- Update both English and Chinese documentation with user-visible changes, and include example configuration changes only after validating them against the current schema.
+- Run the tree/docs/privacy/manifest checks plus the full Release build and test suite before committing. Run native-gated tests with the pinned runtime when your change touches transport or platform code.
+- v1 has no legacy-carrier compatibility requirement; do not reintroduce TS1/HTTP-lane hosts, fallback ALPNs, or silent downgrades.
 
-## Related documentation
+## Related pages
 
-- [Architecture](architecture.md) — components and flow
-- [Project status](status.md) — capabilities and evidence
-- [Security model](security.md) — trust boundaries and limits
-- [Module reference](modules.md) — every project by role
-- [Documentation index](index.md) · [README](../../README.md)
-- [ADR-0001: Anti-detection hardening of QUIC-STREAM/1](../adr/ADR-0001-anti-detect-hardening.md)
-- [MsQuic 2.6.5 runtime provenance](../../native/msquic/PROVENANCE.md)
+[Architecture](architecture.md) · [Module map](modules.md) · [Security and trust](security.md) · [Status and limits](status.md) · [Documentation index](index.md)
 
 ---
 
-**English** | [简体中文](../zh-CN/development.md)
+**English** | [简体中文](../zh-CN/development.md) · [Documentation index](index.md)
