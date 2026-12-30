@@ -39,7 +39,7 @@ Tsubasa-Sharp 是一个网络传输与路由基础，唯一已接线的载体是
 | **DNS** | DoH、DoT、UDP/TCP 上游、按池缓存、Fake-IP 与回环监听器。 | 库；CLI 只使用进程内自定义 DNS 路径处理域名 TCP 目标。 |
 | **平台集成** | 分流 TUN 规划器、Linux TUN 路由后端、Windows Wintun 设备与有界 IPv4 路由事务后端、显式启用的前台 Windows TUN 宿主切片（`TsubasaSharp.Tun.Host`，含持久化文件日志与真实 `TunPipeline`/TCP 栈）、系统代理计划/适配器、Linux TCP 自动调优命令。 | Windows TUN 宿主仅经 `run --tun-adapter <name> --tun-state-dir <dir>` 接入，仅承载数值 IPv4 TCP（丢弃/拒绝 UDP/DNS/IPv6，保护中继/本地/私有默认路由，清理/回滚）。仅以注入替身测试；不声明真实 Wintun/路由变更已验证。默认 CLI/Desktop 路径仍仅代理/回环。Linux 自动调优要求显式 root + `--consent`，只用注入文件系统测试。 |
 | **诊断** | 25 项检查目录、证据分类、脱敏报告与可选主机探针适配器。 | CLI 不运行探针；桌面 Tools 只运行配置派生检查。 |
-| **v1 中退役** | `TsubasaSharp.TS1`、`TsubasaSharp.Session`、`HttpLane`、`HttpLane.Hosting`、`HttpLane.Bond`、`ClientHost.Http2`、`Exit.Hosting`、旧 MsQuic 载体/主机 API、Relay 逐跳运行时/端点、Gateway L3 适配器及其测试。 | 已删除。保留的 schema/契约名称（`Ts1Credential`、`TcpExitProtocol`、Config `quicStream` 模型、严格证书/主机辅助器）是有意保留的。 |
+| **v1 中退役** | `TsubasaSharp.TS1`、`TsubasaSharp.Session`、`HttpLane`、`HttpLane.Hosting`、`HttpLane.Bond`、`ClientHost.Http2`、`Exit.Hosting`、旧 MsQuic 载体/主机 API、未接入的 `TsubasaSharp.Firewall`、`TsubasaSharp.Gateway`、`TsubasaSharp.KernelGateway` 与 `TsubasaSharp.Relay` 项目及其测试。 | 已删除。保留的 schema/契约名称（`Ts1Credential`、`TcpExitProtocol`、Config `quicStream` 模型、严格证书/主机辅助器）是有意保留的。 |
 
 详见[能力矩阵](docs/zh-CN/status.md)与[模块参考](docs/zh-CN/modules.md)。
 
@@ -117,11 +117,11 @@ sudo tsubasa network-tuning restore --consent
 
 ## 验证与边界
 
-- **当前树：** 91 个项目（48 源代码、43 测试）。解决方案构建 0 警告、0 错误。本机 Windows x64 Release 运行记录：此前一次非门控运行为 **3,703 通过、67 跳过、0 失败，共 3,770 项**（43 个程序集）；当前一次设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 并通过 `-p:MsQuicNativeDll=<path>` 提供运营者自备 MsQuic 2.6.5 OpenSSL x64 DLL 的原生门控运行记录为 **3,790 通过、12 跳过、0 失败，共 3,802 项**（43 个程序集；QuicStreams 72/72、CLI 119/119、Config 310/310、ServerHost 133 通过/1 跳过、Tun.Host 17/17）。`check-v1-tree.py` 通过，`check-docs.py` 校验七个配对页面与链接，`check-privacy.py` 通过，`privacy-scan.py --tracked` 报告 0 项发现。
+- **当前树：** 83 个项目（44 源代码、39 测试）。解决方案构建 0 警告、0 错误。2026-12-30 本机 Windows x64 Release 非门控运行（未暂存应用本地 MsQuic DLL）在 39 个程序集上记录 **3,564 通过、92 跳过、0 失败，共 3,656 项**。删除四个未接入项目之前的一次原生门控运行在 43 个程序集上记录 **3,790 通过、12 跳过、0 失败，共 3,802 项**（QuicStreams 72/72、CLI 119/119、Config 310/310、ServerHost 133 通过/1 跳过、Tun.Host 17/17）；删除后尚未重跑原生门控套件。`check-v1-tree.py` 通过，`check-docs.py` 校验七个配对页面与链接，`privacy-scan.py --tracked` 报告 0 项发现。
 - **原生证据：** 薄 QUIC-STREAM/1 回环测试是环境门控测试，需要应用本地的 MsQuic 2.6.5 OpenSSL 运行时。`scripts/ci/stage-msquic.py` 为 win-x64/win-arm64/linux-x64/linux-arm64 暂存固定官方产物；CI 在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控测试，macOS 仅运行纯托管构建/测试（尚无固定 dylib），并对 ARM64 做不执行的交叉构建。本机执行证据仅 Windows x64；生产、远程节点、Linux/macOS/ARM64 原生执行、有损网络及吞吐/抗检测资格均未验证。
 - **失败关闭。** 只有显式有序规则放行流量；保护底线生效；没有直连回退。UDP DATAGRAM 需双方显式启用，且没有可靠流回退。TLS 1.3、精确主机名与 serverAuth EKU 按提供的根校验证；不使用 0-RTT。
 - **密钥留在本地。** 令牌存储只保存摘要而非明文；配置凭据引用为环境变量或仅所有者可读文件。ACME 与身份密钥在磁盘上未加密，依赖主机文件权限。
-- **不是 VPN。** 默认路径未接入 TUN 抓取；显式启用的前台 Windows TUN CLI 切片仅承载数值 IPv4 TCP，且只有注入替身测试，没有真实 Wintun/路由/系统抓包验证。中继跳、网关 L3 适配器与网络/操作系统诊断探针未端到端接线。不再保留旧 TS1/HTTP 通道兼容路径。LegacyV0 的薄 UDP 出口是尽力而为的 DATAGRAM 扩展，不提供 FEC、分片、排序或重传保证。显式启用的 `quicStream.profile: http3Exit` 是在公共 cover 端点上的标准 HTTP/3 cover/隧道出口配置；仍不支持 WebTransport、0-RTT 或 HTTP/3 DATAGRAM。
+- **不是 VPN。** 默认路径未接入 TUN 抓取；显式启用的前台 Windows TUN CLI 切片仅承载数值 IPv4 TCP，且只有注入替身测试，没有真实 Wintun/路由/系统抓包验证。网络/操作系统诊断探针未端到端接线。不再保留旧 TS1/HTTP 通道兼容路径。LegacyV0 的薄 UDP 出口是尽力而为的 DATAGRAM 扩展，不提供 FEC、分片、排序或重传保证。显式启用的 `quicStream.profile: http3Exit` 是在公共 cover 端点上的标准 HTTP/3 cover/隧道出口配置；仍不支持 WebTransport、0-RTT 或 HTTP/3 DATAGRAM。
 
 ## 相关文档
 

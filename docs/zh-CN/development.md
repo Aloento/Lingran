@@ -78,8 +78,8 @@ pwsh -NoProfile -File packaging/windows-x64/smoke.ps1 -Bundle .\artifacts\window
 
 | 目录 | 用途 |
 | :--- | :--- |
-| `src/` | 48 个库、CLI、服务端、桌面与工具项目 |
-| `tests/` | 43 个测试项目（单元、回环与端到端） |
+| `src/` | 44 个库、CLI、服务端、桌面与工具项目 |
+| `tests/` | 39 个测试项目（单元、回环与端到端） |
 | `docs/en/`、`docs/zh-CN/` | 双语文档（7 个配对页面） |
 | `scripts/ci/`、`scripts/v1/` | 仓库检查、固定原生运行时暂存与隐私扫描 |
 | `native/` | 原生二进制来源、许可证文本与固定的 MsQuic 清单（未提交 MsQuic 二进制） |

@@ -61,11 +61,11 @@ The TUN/L3 path and WebTransport are not implemented. `quicStream.profile` defau
 
 - Bounded development host: not an installer, service manager, admin UI or production-qualified server.
 - Not an independent security audit, remote-node qualification or throughput/anti-detection claim.
-- No TUN, system-proxy, Relay hop or Gateway forwarding runtime is composed here.
+- No TUN or system-proxy runtime is composed here.
 
 ## Tests
 
-`tests/TsubasaSharp.ServerHost.Tests` covers configuration and plan validation, `quicStream` composition/conflict rules (including optional `udpExit` mapping to DATAGRAM and the independent UDP allowlist), listener binding and cleanup scenarios, token lifecycle and cover/ACME hosting with fakes and loopback sockets, live certificate rotation, and the repeatable local active-probe baseline. Local Windows x64 results with the native gate enabled: 115 passed, 1 skipped (a real-Pebble ACME test); without the native gate: 111 passed, 5 skipped (the thin QUIC native cases are skipped). The former HTTP-lane server tests were removed with the runtime.
+`tests/TsubasaSharp.ServerHost.Tests` covers configuration and plan validation, `quicStream` composition/conflict rules (including optional `udpExit` mapping to DATAGRAM and the independent UDP allowlist), listener binding and cleanup scenarios, token lifecycle and cover/ACME hosting with fakes and loopback sockets, live certificate rotation, and the repeatable local active-probe baseline. On the post-cleanup ungated Windows x64 Release run (2026-12-30): 111 passed, 23 skipped (the environment-gated native QUIC/HTTP/3 and real-Pebble checks are skipped). A pre-cleanup native-gated run on main `073d0081` recorded 133 passed, 1 skipped (the real-Pebble ACME test); it has not been re-run since the cleanup. The former HTTP-lane server tests were removed with the runtime.
 
 ## Related documentation
 

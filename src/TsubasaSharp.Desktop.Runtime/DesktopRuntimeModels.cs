@@ -228,15 +228,12 @@ public sealed record DesktopRuntimeLoadOptions
     public string? RuleSetStorePath { get; init; }
     /// <summary>Explicit environment for credential lookups. Null uses the process environment. The dictionary values are secrets and never appear in ToString.</summary>
     public IReadOnlyDictionary<string, string?>? SecretEnvironment { get; init; }
-    /// <summary>Optional caller tuning of the carrier-neutral client runtime options. Null uses the product defaults; carriers and policy composition cannot be replaced.</summary>
-    public ClientRuntimeOptions? RuntimeOptions { get; init; }
 
     public override string ToString() => "DesktopRuntimeLoadOptions { TrustRootPath = " + (TrustRootPath is null ? "none" : "set")
         + ", DnsTrustRootPath = " + (DnsTrustRootPath is null ? "none" : "set")
         + ", SecretFileRoot = " + (SecretFileRoot is null ? "none" : "set")
         + ", RuleSetStorePath = " + (RuleSetStorePath is null ? "none" : "set")
-        + ", SecretEnvironment = " + (SecretEnvironment is null ? "process" : "explicit-redacted")
-        + ", RuntimeOptions = " + (RuntimeOptions is null ? "default" : "explicit") + " }";
+        + ", SecretEnvironment = " + (SecretEnvironment is null ? "process" : "explicit-redacted") + " }";
 }
 
 /// <summary>Result of a non-connecting full preflight of the loaded configuration. Nothing is bound and no network request is sent.</summary>

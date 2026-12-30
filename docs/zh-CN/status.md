@@ -7,14 +7,14 @@
 
 ## 概览
 
-仓库包含经测试的库、范围受限的客户端 CLI 与开发服务器，以及由进程内运行时支撑的 Avalonia 桌面外壳。三者都组合 thin **QUIC-STREAM/1** TCP 出口配置（默认 LegacyV0，原生 MsQuic）；CLI 还可显式启用公共 cover 端点上的 **Http3Exit** 配置，且 CLI 与共享的 `ClientHost` 库在 LegacyV0 下可在双方启用 RFC 9221 时承载可选的 thin **UDP DATAGRAM** 出口。TS1 会话/运行时、HTTP-lane 传输层、旧直连 TS1 MsQuic 载体/宿主 API、Relay 跳点运行时与 Gateway L3 适配器已在 v1 中移除；不存在旧传输层选择器或兼容承诺。
+仓库包含经测试的库、范围受限的客户端 CLI 与开发服务器，以及由进程内运行时支撑的 Avalonia 桌面外壳。三者都组合 thin **QUIC-STREAM/1** TCP 出口配置（默认 LegacyV0，原生 MsQuic）；CLI 还可显式启用公共 cover 端点上的 **Http3Exit** 配置，且 CLI 与共享的 `ClientHost` 库在 LegacyV0 下可在双方启用 RFC 9221 时承载可选的 thin **UDP DATAGRAM** 出口。TS1 会话/运行时、HTTP-lane 传输层、旧直连 TS1 MsQuic 载体/宿主 API，以及未接入的 Relay、Gateway、KernelGateway 与 Firewall 项目已在 v1 中移除；不存在旧传输层选择器或兼容承诺。
 
 | 问题 | 回答 |
 | :--- | :--- |
 | v1.0.0 是否发布？ | 否。没有 v1.0.0 tag、已发布的包、安装器、服务或完整可部署宿主。 |
 | 基础是什么？ | 基于 QUIC v1 + TLS 1.3 的 QUIC-STREAM/1 thin TCP 出口配置（`ts1-quic-stream/1`）与显式启用的 Http3Exit 配置（配置的公共 cover 监听器/端口上的标准 HTTP/3 cover/隧道）；二者与 `ClientHost`、`Entry`、`ServerHost` 和 `TcpExitProtocol` 组合。LegacyV0 另通过 `UdpExitProtocol`/`IUdpExitConnector` 提供可选的尽力而为 RFC 9221 DATAGRAM UDP 出口；以及策略、规则集、DNS、Config、Auth/ACME、Nodes 与平台库。 |
 | 从源码可实际运行什么？ | `tsubasa` CLI 与 `ServerHost`：回环 SOCKS5/HTTP CONNECT、经 QUIC-STREAM/1（LegacyV0）或显式启用的 Http3Exit 配置（公共 cover 端点上的 HTTP/3 cover/隧道，含 H3+TUN 中继端点）的数值化 TCP 出口、域名目标的显式自定义 DNS、在客户端 `quicStream.enableDatagrams: true` 与服务端 `quicStream.udpExit.allow` 同时启用时经 QUIC-STREAM/1 DATAGRAM 的可选 SOCKS5 UDP ASSOCIATE、策略/规则集流程、离线 `simulate-policy`；Desktop 的检视与生命周期控制走同一 thin 路径（仅 TCP；DATAGRAM 保持关闭）。在 Windows 上，`run --tun-adapter <name> --tun-state-dir <dir>` 是显式启用的前台 TUN 选项，仅承载数值 IPv4 TCP，且仅由注入替身测试覆盖。 |
-| 什么被禁用或未验证？ | UDP 默认关闭，未显式启用并完成 RFC 9221 协商时以不可用失败关闭；无可靠 UDP 回退与 FEC。另未支持或未验证：HTTP/3 生产级或抗检测资格、WebTransport、0-RTT，以及 Http3Exit 下的 HTTP/3 DATAGRAM/UDP 出口；真实/系统 TUN 抓包（显式启用的 Windows TUN CLI 切片仅有注入替身测试覆盖）、网关 L3 转发、中继跳点、远程节点与生产级验证、Linux/ARM64。原生 MsQuic 测试用例有环境门控，需应用本地的 2.6.5 OpenSSL 运行时，由操作者提供或通过 `scripts/ci/stage-msquic.py` 从固定产物暂存；Windows x64 打包脚本可将固定的 DLL 放到其生成包的应用本地，目前尚无固定的 macOS dylib。 |
+| 什么被禁用或未验证？ | UDP 默认关闭，未显式启用并完成 RFC 9221 协商时以不可用失败关闭；无可靠 UDP 回退与 FEC。另未支持或未验证：HTTP/3 生产级或抗检测资格、WebTransport、0-RTT，以及 Http3Exit 下的 HTTP/3 DATAGRAM/UDP 出口；真实/系统 TUN 抓包（显式启用的 Windows TUN CLI 切片仅有注入替身测试覆盖）、远程节点与生产级验证、Linux/ARM64。原生 MsQuic 测试用例有环境门控，需应用本地的 2.6.5 OpenSSL 运行时，由操作者提供或通过 `scripts/ci/stage-msquic.py` 从固定产物暂存；Windows x64 打包脚本可将固定的 DLL 放到其生成包的应用本地，目前尚无固定的 macOS dylib。 |
 | 不作哪些声明？ | 生产就绪、独立安全审计、性能/公平性/抗检测阈值、丢包网络或跨平台验证，或完整 VPN。 |
 
 ## 能力矩阵
@@ -31,13 +31,13 @@
 | **Desktop** | Fluent 2 浅色/深色 Avalonia 外壳，七个页面与进程内 `Desktop.Runtime` 控制器。 | 严格配置加载、连接/取消/断开/重试：一个回环 SOCKS5/HTTP TCP 入口，经真实 QUIC-STREAM/1 `ClientHost`。Nodes 仅对已验证连接的出口显示实时 thin 出口状态与 carrier/health；Policy 显示编译快照；Tools 仅运行配置派生诊断并如实列出全部 25 项；Settings 区分模式合法性与运行时接受。 | 未打包。无 HTTP/3、Desktop UDP/DATAGRAM 显式启用（Desktop.Runtime 保持 DATAGRAM 关闭）、TUN、系统代理变更、Fake-IP、LAN 共享、流量指标、网络/OS 诊断、强制实施或持久化设置。GUI 信任根/规则集存储选项与窗口退出等待清理仍待完成。未声明在 Windows 10 上成功建立真实远程/出站 QUIC-STREAM/1 连接。 |
 | **平台集成** | TUN 规划/后端、Windows Wintun 设备与有界 IPv4 路由事务、显式启用的前台 Windows TUN 宿主切片（`TsubasaSharp.Tun.Host`，含真实 `TunPipeline`/TCP 栈与独占锁持久化文件日志）、事务化系统代理适配器、Linux `SystemTuning`。 | Windows TUN 宿主仅接入 `run --tun-adapter ... --tun-state-dir ...`（仅 IPv4 TCP；UDP/DNS/IPv6 被丢弃或拒绝；保护与清理/回滚同上）；系统代理 apply/restore 为每次运行显式同意的 CLI 选项；`network-tuning` 命令需显式管理员权限。 | TUN 宿主测试注入后端/设备/流替身：不声明真实 Wintun 适配器、路由/MTU/地址变更、系统 TUN 抓包、Desktop/ServerHost/服务集成或远程 TUN 会话已验证。其他 TUN 路径均未接入宿主；Windows 路由变更仍只有伪运行器测试加只读快照探测；真实 OS 代理变更未验证；Linux 自动调优仅有假文件系统测试。 |
 | **诊断** | 25 项检查目录、证据分类、双语报告与显式启用的宿主探测适配器。 | CLI 不运行探测。Desktop Tools 仅显式运行配置派生检查（含规则集快照）；列出全部结果，不可用/不确定状态保持显式。 | 最多八项检查可带探测；结果不证明强制执行或连通性。无自动扫描或修复执行器。 |
-| **身份、Relay、Gateway、MsQuic 辅助** | P-256 身份、签名成员资格归约器、共享授权账本；Relay 信封/拓扑/标识符/共享授权；传输层中立的 Gateway L3 策略/流模型与监听声明；`MsQuicConnectionStatisticsSnapshot` 与五个共享 MsQuic 宿主辅助。 | 无（MsQuic 辅助由 QuicStreams/ServerHost 组合）。 | 未端到端接入，也不是账号系统。Relay 跳点运行时/端点与 Gateway L3 适配器已移除；无可运行的 relay 跳点或数据包转发网关运行时。除快照外的 MsQuic 包装/载体 API 已移除。 |
+| **身份与 MsQuic 辅助** | P-256 身份、签名成员资格归约器、共享授权账本；`MsQuicConnectionStatisticsSnapshot` 与五个共享 MsQuic 宿主辅助。 | 无（MsQuic 辅助由 QuicStreams/ServerHost 组合）。 | 未端到端接入，也不是账号系统。除快照外的 MsQuic 包装/载体 API 已移除。 |
 
 ## 本树已验证
 
-- 仓库检查通过：`check-v1-tree.py`（91 个项目，48 源码、43 测试，无已退役旧项目引用）、`check-docs.py`（七个配对页面，链接可解析）、`check-privacy.py` 与 `privacy-scan.py --tracked`（0 发现）。
-- 本地 Windows x64 Release 构建与运行成功，0 警告、0 错误。非门控运行通过：43 个测试程序集共 3,770 项，3,703 通过、67 跳过、0 失败。设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 并通过 `-p:MsQuicNativeDll=<path>` 提供运营者自备的 MsQuic 2.6.5 OpenSSL x64 DLL 时，原生门控运行也通过：共 3,770 项，3,758 通过、12 跳过、0 失败（QuicStreams 72/72、CLI 117/117、ServerHost 115 通过/1 跳过、Tun.Host 17/17）。
-- 测试套件覆盖严格配置校验、回环 SOCKS5/HTTP CONNECT、经 QUIC-STREAM/1 的数值化 TCP 出口、TCP 的显式自定义 DNS、策略/规则集流程、auth/ACME、Cover 默认值、桌面运行时检视/生命周期、平台规划器以及注入的系统代理/TUN 后端，还覆盖可选 UDP DATAGRAM 回环用例（带标签控制流、同连接数据报、未协商失败关闭、共享并发上限、准入前/未知流/格式错误数据报丢弃、控制流 FIN/RESET 退役、空闲/生命周期到期、载荷边界、上游重置 `0x2002`，以及真实 `ClientHost` + `EntryServer` SOCKS5 UDP ASSOCIATE 中继）。它还覆盖显式启用的 Windows TUN 宿主切片（真实宿主、规划、持久化文件日志、`TunPipeline` 与 `VpnHoodTcpTerminator` 配合注入后端/设备/流替身，另有 CLI 与 `ClientHost` 接线测试）。原 TS1/Session、HTTP-lane、旧出口服务、Relay 跳点/节点与 Gateway L3 适配器测试已随对应运行时移除。
+- 仓库检查通过：`check-v1-tree.py`（83 个项目，44 源码、39 测试，无已退役旧项目引用）、`check-docs.py`（七个配对页面，链接可解析）、`privacy-scan.py --tracked`（0 发现）。
+- 本地 Windows x64 Release 构建与运行成功，0 警告、0 错误。2026-12-30 清理后的非门控运行（未暂存应用本地 MsQuic DLL）通过：39 个程序集共 3,656 项，3,564 通过、92 跳过、0 失败。删除四个未接入项目之前，设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 并通过 `-p:MsQuicNativeDll=<path>` 提供运营者自备的 MsQuic 2.6.5 OpenSSL x64 DLL 的原生门控运行记录为 43 个程序集共 3,802 项，3,790 通过、12 跳过、0 失败（QuicStreams 72/72、CLI 119/119、Config 310/310、ServerHost 133 通过/1 跳过、Tun.Host 17/17）；删除后尚未重跑。
+- 测试套件覆盖严格配置校验、回环 SOCKS5/HTTP CONNECT、经 QUIC-STREAM/1 的数值化 TCP 出口、TCP 的显式自定义 DNS、策略/规则集流程、auth/ACME、Cover 默认值、桌面运行时检视/生命周期、平台规划器以及注入的系统代理/TUN 后端，还覆盖可选 UDP DATAGRAM 回环用例（带标签控制流、同连接数据报、未协商失败关闭、共享并发上限、准入前/未知流/格式错误数据报丢弃、控制流 FIN/RESET 退役、空闲/生命周期到期、载荷边界、上游重置 `0x2002`，以及真实 `ClientHost` + `EntryServer` SOCKS5 UDP ASSOCIATE 中继）。它还覆盖显式启用的 Windows TUN 宿主切片（真实宿主、规划、持久化文件日志、`TunPipeline` 与 `VpnHoodTcpTerminator` 配合注入后端/设备/流替身，另有 CLI 与 `ClientHost` 接线测试）。原 TS1/Session、HTTP-lane、旧出口服务、Relay 跳点/节点、Gateway L3 适配器，以及未接入的 Firewall/Gateway/KernelGateway/Relay 项目与测试均已移除。
 - 原生 QUIC-STREAM/1 测试用例为受环境门控的回环测试；本机记录证据为 Windows x64。CI 暂存固定的 2.6.5 OpenSSL 运行时，并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控套件；由于没有固定 dylib，macOS 运行器仅做纯托管构建/测试；ARM64 库仅暂存并交叉构建，不执行。此前记录的原生证据不构成对远程节点、丢包网络、Linux/macOS/ARM64 原生执行或生产的声明。
 - Linux 高吞吐 thin QUIC DATAGRAM 部署需要操作者设置 `net.core.rmem_max >= 32 MiB`；MsQuic 自行设置 `SO_RCVBUF`。本产品仅记录这一要求，绝不修改 `net.core.*` sysctl。
 - Windows x64 参考打包切片：`packaging/windows-x64/build.ps1` 发布自包含 CLI 与 ServerHost，将固定的 MsQuic 2.6.5 OpenSSL 与 Wintun 0.14.1 DLL 放到应用本地，并在 `artifacts/windows-x64/` 下生成 `manifest.json`、CycloneDX 1.5 SBOM、`SHA256SUMS` 与确定性 ZIP。`smoke.ps1` 在验证主机上校验了包内哈希、CLI 帮助、`check-config` / `--check-secrets` 宿主组合，以及打包后的回环 SOCKS5 -> QUIC-STREAM/1 -> TCP 回显流程。这只是单个平台切片，不是六平台交付物、发布产物或安装器；MsQuic DLL 仍未提交，打包产物本身未接入 CI（固定的 MsQuic 清单校验与原生门控测试另行接入 `.github/workflows/ci.yml`）。
@@ -48,7 +48,7 @@
 - 生产级传输验证、独立安全审计或认证。
 - 生产吞吐、公平性、抗检测或六平台声明；完整无障碍审计；已打包桌面构建；在 Windows 10 上成功的真实出站 Desktop 连接。
 - 公共 ACME 签发、实时 DNS 验证、真实 OS 系统代理变更、真实 Wintun 适配器/会话、真实 Windows 路由/MTU/地址变更、实时 Linux sysctl 验证，或 CLI 对真实远程节点的运行（包括经 TUN）。
-- HTTP/3 生产级或抗检测资格、HTTP/3 DATAGRAM/UDP 出口、WebTransport、Desktop UDP/DATAGRAM 显式启用（Desktop.Runtime 保持仅 LegacyV0/TCP 且 DATAGRAM 关闭）、FEC 或可靠 UDP 回退，或 Relay/Gateway 转发运行时。
+- HTTP/3 生产级或抗检测资格、HTTP/3 DATAGRAM/UDP 出口、WebTransport、Desktop UDP/DATAGRAM 显式启用（Desktop.Runtime 保持仅 LegacyV0/TCP 且 DATAGRAM 关闭）、FEC 或可靠 UDP 回退。
 
 ## 兼容性
 

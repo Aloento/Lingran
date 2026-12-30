@@ -7,7 +7,7 @@
 
 ## 概览
 
-Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和测试。下表沿着流的路径展开：传输与会话、客户端入口、服务器边缘、策略与规则数据、DNS、配置与身份、平台集成、诊断与桌面壳。支持性库放在最后。 解决方案包含 91 个项目：48 个源代码项目与 43 个测试项目。
+Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和测试。下表沿着流的路径展开：传输与会话、客户端入口、服务器边缘、策略与规则数据、DNS、配置与身份、平台集成、诊断与桌面壳。支持性库放在最后。 解决方案包含 83 个项目：44 个源代码项目与 39 个测试项目。
 
 ### 传输与会话
 
@@ -74,10 +74,6 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 | [TsubasaSharp.SplitTun](../../src/TsubasaSharp.SplitTun/README.md) | 完整与分流 TUN 的抓取规划、保护排除、Fake-IP 覆盖，以及事务日志状态机。 | 库的默认日志存储在内存中；`TsubasaSharp.Tun.Host` 提供独占锁的持久化文件存储，并且是唯一组合该规划器的宿主（Windows CLI 显式启用路径）。其他宿主与 Desktop 路径均未组合。 |
 | [TsubasaSharp.SystemProxy.Host](../../src/TsubasaSharp.SystemProxy.Host/README.md) | 校验系统代理计划、记录原始值，并在 Windows、GNOME、macOS 与子进程环境覆盖层上以事务方式应用、还原或恢复设置。 | 需要显式同意；只有注入后端，真实操作系统行为未验证。没有看门狗、管理员范围、WinINet/WPAD/PAC。 |
 | [TsubasaSharp.SystemTuning](../../src/TsubasaSharp.SystemTuning/README.md) | 仅 Linux 的显式管理员 TCP 自动调优，位于 `tsubasa network-tuning` 背后：只把 `net.ipv4.tcp_wmem`/`tcp_rmem` 最大值提高至至多 32 MiB，保留最小值与默认值，写入带 SHA-256 封条的日志并读回校验与回滚，可选安装自有的 `/etc/sysctl.d/90-tsubasa-tcp-autotune.conf` drop-in。 | 要求有效 root 与同意，作用于当前网络命名空间（在该空间内为宿主全局），绝不改动 `net.core.*`；没有自动还原、守护进程、看门狗、跨进程锁或命名空间切换。测试只用注入文件系统；真实 Linux 适配器尚未经实机验证。 |
-| [TsubasaSharp.Firewall](../../src/TsubasaSharp.Firewall/) | Linux nftables 泛洪防护辅助。 | 只是辅助库；尚未接入。 |
-| [TsubasaSharp.Gateway](../../src/TsubasaSharp.Gateway/) | 不依赖载体的 L3 策略、五元组/流绑定模型、IP 包处理、流挂接与监听防火墙声明。 | 尚未接入；绑定 TS1 的 L3 适配器已删除，不再有数据包转发网关运行时。只在内存中测试。 |
-| [TsubasaSharp.KernelGateway](../../src/TsubasaSharp.KernelGateway/) | 部分的 Linux 内核网关 TUN、路由与防火墙辅助，带日志。 | 尚未接入；没有特权端到端验证。 |
-| [TsubasaSharp.Relay](../../src/TsubasaSharp.Relay/README.md) | 中继路由封套、拓扑、标识符与分享授权模型。 | 不再有逐跳运行时、端点或载体接线：`RelayHopNode` 与 TS1 对端认证接缝已删除。尚未接入；失败关闭。 |
 
 ### 诊断与桌面
 

@@ -121,10 +121,9 @@ or replay onto a new connection.
   gate or fallback. An explicit `no_application_protocol` (transport error `0x178`) handshake
   refusal leaves `QuicStreamExitSession` `Unavailable`, so `ClientHost.StartAsync` fails cleanly
   with `client_host.no_eligible_carrier` without opening a local proxy, and sends zero bearer bytes
-  and creates zero legacy connections or authentication attempts. Certificate, hostname and every
-  other handshake or admission failure remain fatal or unavailable as before; nothing retries on an
-  old ALPN. The legacy direct-TS1 MsQuic carrier, host and their tests were removed; only the
-  refusal ALPN constant in `MsQuicHostProtocol` remains.
+  and creates zero fallback connections or authentication attempts. Certificate, hostname and every
+  other handshake or admission failure remain fatal or unavailable as before; there is no ALPN
+  fallback. The legacy direct-TS1 MsQuic carrier, host and their tests were removed.
 
 ## Defaults, bounds and timeouts
 
@@ -267,7 +266,7 @@ requirement only and never modifies `net.core.*` sysctls.
 `tests/TsubasaSharp.QuicStreams.Tests` contains 72 tests: 27 ungated unit tests (wire constants,
 defaults and bounds, receive-window budget validation, client/server connection options, admission,
 `TcpExitProtocol` wire vectors, UDP DATAGRAM/control-tag wire vectors, UDP exit status mapping,
-retained `ClientCarrierKind` numeric values, composer validation, certificate source validation and
+the thin-only `ClientCarrierKind` enum, composer validation, certificate source validation and
 fingerprint stability) and 45 environment-gated Windows x64 native tests (27 raw MsQuic loopback
 contract tests, 7 `QuicStreamExitSession` / real `ClientHost` / composer tests, including live
 certificate rotation, and 11 UDP DATAGRAM cases: tagged control stream + sibling echo, fail-closed
@@ -289,7 +288,7 @@ client abort, exit I/O error reset and write-failure reset; one outstanding rela
 backpressure in both client-to-exit and exit-to-client directions; a failed `Success`-status
 write counting the abort and releasing the only flow slot; and server shutdown `0x1004`. The
 client tests cover direct session relay and half-close; faulted state on rejected token, wrong
-server name and unknown root; ALPN refusal reported as unavailable without bearer or legacy
+server name and unknown root; ALPN refusal reported as unavailable without bearer or fallback
 activity; composed `ClientHost` SOCKS5 TCP exit; thin-only host startup failure with no proxy
 bound or fallback; startup failure with a bad bearer not binding the proxy; and server shutdown
 moving a connected session to `Unavailable`.
@@ -314,16 +313,21 @@ shared framework's older runtime. These are same-process local Windows loopback 
 Linux, ARM64, lossy networks, hostile non-ACK peers and production load are not verified, and
 no throughput, fairness or anti-detection threshold is claimed.
 
-On the current local native-gated run after merging main (including the Windows TUN host slice)
-and adding the Http3Exit UDP fail-closed, H3+TUN endpoint and localhost multi-address fallback
-coverage, `TsubasaSharp.Cli.Tests` recorded **119 passed** (including literal-IP and localhost
-HTTP/3 end-to-end cases with TUN relay wiring/cleanup and SOCKS5 UDP refusal, plus injected-double
-TUN CLI tests), `TsubasaSharp.Config.Tests` recorded **310 passed**, `TsubasaSharp.Tun.Host.Tests`
-recorded **17 passed**, and `TsubasaSharp.ServerHost.Tests` recorded **133 passed, 1 skipped** (the
-real-Pebble ACME case), including the certificate-rotation, active-probe, bad-certificate
-fail-closed and H3 UDP fail-closed/connected-endpoint native cases. The full solution native-gated
-run recorded **3,790 passed, 12 skipped, 0 failed of 3,802** across 43 assemblies; an earlier
-ungated Release run recorded **3,703 passed, 67 skipped, 0 failed of 3,770**.
+On the pre-cleanup 43-assembly tree (main `073d0081`), the native-gated run after merging main
+(including the Windows TUN host slice) and adding the Http3Exit UDP fail-closed, H3+TUN endpoint
+and localhost multi-address fallback coverage recorded **119 passed** for `TsubasaSharp.Cli.Tests`
+(including literal-IP and localhost HTTP/3 end-to-end cases with TUN relay wiring/cleanup and
+SOCKS5 UDP refusal, plus injected-double TUN CLI tests), **310 passed** for
+`TsubasaSharp.Config.Tests`, **17 passed** for `TsubasaSharp.Tun.Host.Tests`, and **133 passed,
+1 skipped** for `TsubasaSharp.ServerHost.Tests` (the real-Pebble ACME case), including the
+certificate-rotation, active-probe, bad-certificate fail-closed and H3 UDP
+fail-closed/connected-endpoint native cases. The full solution native-gated run recorded
+**3,790 passed, 12 skipped, 0 failed of 3,802**; an earlier ungated Release run recorded
+**3,703 passed, 67 skipped, 0 failed of 3,770**.
+After removing the four unwired Firewall/Gateway/KernelGateway/Relay projects and their 146 tests,
+a post-cleanup Windows x64 Release ungated run (no app-local MsQuic DLL staged) on 2026-12-30
+recorded **3,564 passed, 92 skipped, 0 failed of 3,656** across 39 assemblies. The native-gated
+suite was not re-run after that deletion.
 These are bounded local results, not production, remote-node, anti-detection or throughput
 qualification.
 
