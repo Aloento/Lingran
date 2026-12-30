@@ -30,6 +30,16 @@ public sealed record L3WindowsGatewayOptions
     public IPAddress? WinDivertExternalIpv6 { get; init; }
     /// <summary>WFP sublayer weight used by the WinDivert backend (must stay below WinDivert's fixed UINT16_MAX sublayer weight).</summary>
     public ushort WinDivertWfpSublayerWeight { get; init; } = 32768;
+    /// <summary>WinDivert engine: idle timeout in seconds for UDP flow mappings (1..3600; default 60).</summary>
+    public int WinDivertUdpIdleSeconds { get; init; } = 60;
+    /// <summary>WinDivert engine: idle timeout in seconds for TCP flow mappings (1..3600; default 300).</summary>
+    public int WinDivertTcpIdleSeconds { get; init; } = 300;
+    /// <summary>WinDivert engine: idle timeout in seconds for ICMP echo identifier mappings (1..3600; default 60).</summary>
+    public int WinDivertIcmpIdleSeconds { get; init; } = 60;
+    /// <summary>WinDivert engine: inclusive first external port for stateful TCP/UDP mappings (1024..65535; default 49152).</summary>
+    public ushort WinDivertPortRangeStart { get; init; } = 49152;
+    /// <summary>WinDivert engine: inclusive last external port for stateful TCP/UDP mappings (winDivertPortRangeStart..65535; default 65535).</summary>
+    public ushort WinDivertPortRangeEnd { get; init; } = 65535;
     public required L3LeaseOptions LeaseOptions { get; init; }
     public required L3PolicyTable Policy { get; init; }
     public string WfpProviderName { get; init; } = "TsubasaSharp L3 Gateway";
@@ -98,6 +108,11 @@ public sealed record L3WindowsGatewayOptions
             throw new ArgumentException("WinDivertExternalIpv6 must be a non-loopback, non-link-local, non-multicast IPv6 unicast address.", nameof(WinDivertExternalIpv6));
         if (WinDivertWfpSublayerWeight is 0 or 65535)
             throw new ArgumentOutOfRangeException(nameof(WinDivertWfpSublayerWeight), "WinDivertWfpSublayerWeight must be 1..65534 so the WinDivert callout sublayer (65535) is evaluated first.");
+        if (WinDivertUdpIdleSeconds is < 1 or > 3600) throw new ArgumentOutOfRangeException(nameof(WinDivertUdpIdleSeconds), "WinDivertUdpIdleSeconds must be 1..3600.");
+        if (WinDivertTcpIdleSeconds is < 1 or > 3600) throw new ArgumentOutOfRangeException(nameof(WinDivertTcpIdleSeconds), "WinDivertTcpIdleSeconds must be 1..3600.");
+        if (WinDivertIcmpIdleSeconds is < 1 or > 3600) throw new ArgumentOutOfRangeException(nameof(WinDivertIcmpIdleSeconds), "WinDivertIcmpIdleSeconds must be 1..3600.");
+        if (WinDivertPortRangeStart < 1024 || WinDivertPortRangeEnd > 65535 || WinDivertPortRangeStart > WinDivertPortRangeEnd)
+            throw new ArgumentOutOfRangeException(nameof(WinDivertPortRangeStart), "WinDivertPortRangeStart/End must satisfy 1024 <= start <= end <= 65535.");
         if (!L3AddressFamilies.IsValidMask(LeaseOptions.EnabledFamilies))
             throw new ArgumentOutOfRangeException(nameof(LeaseOptions), "EnabledFamilies must be a non-empty subset of IPv4|IPv6.");
         _ = new L3LeaseManager(LeaseOptions);

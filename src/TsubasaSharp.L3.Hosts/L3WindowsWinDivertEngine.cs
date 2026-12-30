@@ -14,16 +14,21 @@ internal sealed record L3WinDivertEngineOptions(
     IPAddress? ExternalV6,
     uint EgressInterfaceIndex,
     uint TunInterfaceIndex,
-    L3PolicyTable Policy);
+    L3PolicyTable Policy,
+    TimeSpan? UdpIdle = null,
+    TimeSpan? TcpIdle = null,
+    TimeSpan? IcmpIdle = null,
+    ushort ExternalPortRangeStart = 49152,
+    ushort ExternalPortRangeEnd = 65535);
 
 /// <summary>
-/// Phase-2 stage A WinDivert data-plane engine. Outbound: captures pool-sourced packets at NETWORK_FORWARD, enforces
-/// mandatory destination denies and the destination allowlist, translates ICMPv4/ICMPv6 echo source + identifier,
-/// recomputes checksums and reinjects at the forward layer. Return: captures inbound packets to the external NAT
-/// address(es) at NETWORK (before local delivery), de-translates established echo replies and forward-injects them
-/// toward the TUN; unmatched inbound packets are re-injected unchanged so host services remain reachable.
-/// Stage A handles ICMPv4/ICMPv6 echo only; TCP/UDP/ICMP errors/fragments/extensions are counted and dropped (pending
-/// later stages) so they never leak untranslated. Must be started in an elevated process.
+/// Windows WinDivert data-plane engine (Model R). Outbound: captures pool-sourced packets at NETWORK_FORWARD,
+/// enforces mandatory destination denies and the destination/protocol/port allowlist, performs stateful NAT44/NAT66 for
+/// ICMPv4/v6 echo identifiers, TCP and UDP port mappings, and translated ICMP errors/PTB, then reinjects at the forward
+/// layer. Return: captures inbound packets addressed to the external NAT address(es) at NETWORK before local delivery;
+/// only established mappings are de-translated and forward-injected toward the TUN. Unmatched inbound traffic is
+/// re-injected unchanged so host services remain reachable. Fragments, ESP/AH/Routing headers and unsupported
+/// protocols are dropped fail-closed for NAT (inbound ones still reach the host unchanged). Must run elevated.
 /// </summary>
 internal sealed class L3WindowsWinDivertEngine : IDisposable
 {
@@ -37,6 +42,18 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         public long LastSeenTicks;
     }
 
+    private sealed class FlowMapping
+    {
+        public required IPAddress Lease { get; init; }
+        public required bool Ipv6 { get; init; }
+        public required byte Protocol { get; init; }
+        public required ushort OriginalPort { get; init; }
+        public required IPAddress Destination { get; init; }
+        public required ushort DestinationPort { get; init; }
+        public required ushort ExternalPort { get; init; }
+        public long LastSeenTicks;
+    }
+
     private readonly L3WinDivertEngineOptions _options;
     private readonly L3WinDivert _forward;
     private readonly L3WinDivert _inbound;
@@ -45,12 +62,19 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
     private readonly object _gate = new();
     private readonly Dictionary<(IPAddress Lease, bool Ipv6, ushort OriginalId, IPAddress Destination), IcmpMapping> _byLease = new();
     private readonly Dictionary<(bool Ipv6, ushort ExternalId), IcmpMapping> _byExternal = new();
+    private readonly Dictionary<(IPAddress Lease, bool Ipv6, byte Protocol, ushort OriginalPort, IPAddress Destination, ushort DestinationPort), FlowMapping> _flowsByLease = new();
+    private readonly Dictionary<(bool Ipv6, byte Protocol, ushort ExternalPort), FlowMapping> _flowsByExternal = new();
     private readonly ConcurrentQueue<string> _events = new();
     private readonly Timer _sweepTimer;
-    private readonly TimeSpan _icmpIdle = TimeSpan.FromSeconds(60);
+    private readonly TimeSpan _icmpIdle;
+    private readonly TimeSpan _udpIdle;
+    private readonly TimeSpan _tcpIdle;
+    private readonly int _portStart;
+    private readonly int _portEnd;
     private readonly byte[] _forwardBuffer = new byte[65535];
     private readonly byte[] _inboundBuffer = new byte[65535];
     private int _nextExternalId = 0x8000;
+    private int _nextExternalPort;
     private volatile bool _stopping;
     private string? _fault;
     private long _capturedForward;
@@ -61,6 +85,12 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
     private long _rejectedInbound;
     private long _reinjectedHost;
     private long _expired;
+    private long _portExhausted;
+    private long _droppedFragments;
+    private long _droppedUnsupportedExt;
+    private long _forwardedTcp;
+    private long _forwardedUdp;
+    private long _returnedIcmpErrors;
 
     public event Action<string>? Faulted;
 
@@ -73,7 +103,16 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
             throw new ArgumentException("IPv4 pool configured without an external IPv4 address.");
         if (options.ExternalV4 is not null && options.ExternalV4.AddressFamily != AddressFamily.InterNetwork) throw new ArgumentException("ExternalV4 must be IPv4.");
         if (options.ExternalV6 is not null && options.ExternalV6.AddressFamily != AddressFamily.InterNetworkV6) throw new ArgumentException("ExternalV6 must be IPv6.");
+        _icmpIdle = options.IcmpIdle ?? TimeSpan.FromSeconds(60);
+        _udpIdle = options.UdpIdle ?? TimeSpan.FromSeconds(60);
+        _tcpIdle = options.TcpIdle ?? TimeSpan.FromSeconds(300);
+        if (_icmpIdle <= TimeSpan.Zero || _udpIdle <= TimeSpan.Zero || _tcpIdle <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(options), "Engine idle timeouts must be positive.");
+        if (options.ExternalPortRangeStart < 1024 || options.ExternalPortRangeEnd > 65535 || options.ExternalPortRangeStart > options.ExternalPortRangeEnd)
+            throw new ArgumentOutOfRangeException(nameof(options), "External port range must satisfy 1024 <= start <= end <= 65535.");
         _options = options;
+        _portStart = options.ExternalPortRangeStart;
+        _portEnd = options.ExternalPortRangeEnd;
+        _nextExternalPort = _portStart;
         string forwardFilter = BuildForwardFilter(options);
         string inboundFilter = BuildInboundFilter(options);
         _forward = new L3WinDivert(options.WinDivertDllDirectory);
@@ -97,12 +136,14 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
             _forward.Dispose();
             throw;
         }
-        Record($"ENGINE_OPEN forward_filter='{forwardFilter}' inbound_filter='{inboundFilter}'");
+        double shortestIdleMs = Math.Min(_icmpIdle.TotalMilliseconds, Math.Min(_udpIdle.TotalMilliseconds, _tcpIdle.TotalMilliseconds));
+        double sweepMs = Math.Clamp(shortestIdleMs / 4, 100, 1000);
+        Record($"ENGINE_OPEN forward_filter='{forwardFilter}' inbound_filter='{inboundFilter}' icmp_idle={_icmpIdle.TotalSeconds}s udp_idle={_udpIdle.TotalSeconds}s tcp_idle={_tcpIdle.TotalSeconds}s port_range={_portStart}-{_portEnd} sweep_ms={sweepMs}");
         _forwardThread = new Thread(ForwardLoop) { IsBackground = true, Name = "tsl3-windivert-forward" };
         _inboundThread = new Thread(InboundLoop) { IsBackground = true, Name = "tsl3-windivert-inbound" };
         _forwardThread.Start();
         _inboundThread.Start();
-        _sweepTimer = new Timer(_ => Sweep(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+        _sweepTimer = new Timer(_ => Sweep(), null, TimeSpan.FromMilliseconds(sweepMs), TimeSpan.FromMilliseconds(sweepMs));
     }
 
     public bool Healthy => Volatile.Read(ref _fault) is null && !_stopping;
@@ -115,8 +156,24 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
     public long RejectedInbound => Interlocked.Read(ref _rejectedInbound);
     public long ReinjectedHost => Interlocked.Read(ref _reinjectedHost);
     public long ExpiredMappings => Interlocked.Read(ref _expired);
+    public long PortExhausted => Interlocked.Read(ref _portExhausted);
+    public long DroppedFragments => Interlocked.Read(ref _droppedFragments);
+    public long DroppedUnsupportedExtensions => Interlocked.Read(ref _droppedUnsupportedExt);
+    public long ForwardedTcp => Interlocked.Read(ref _forwardedTcp);
+    public long ForwardedUdp => Interlocked.Read(ref _forwardedUdp);
+    public long ReturnedIcmpErrors => Interlocked.Read(ref _returnedIcmpErrors);
 
     public int ActiveMappings
+    {
+        get { lock (_gate) return _byLease.Count + _flowsByLease.Count; }
+    }
+
+    public int ActiveFlows
+    {
+        get { lock (_gate) return _flowsByLease.Count; }
+    }
+
+    public int ActiveIcmpMappings
     {
         get { lock (_gate) return _byLease.Count; }
     }
@@ -166,21 +223,38 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         if (!Healthy) return false;
         lock (_gate)
         {
-            List<(IPAddress Lease, bool Ipv6, ushort OriginalId, IPAddress Destination)>? keys = null;
+            List<(IPAddress Lease, bool Ipv6, ushort OriginalId, IPAddress Destination)>? icmpKeys = null;
             foreach (var key in _byLease.Keys)
             {
                 bool match = (hasV4 && !key.Ipv6 && ipv4 is not null && key.Lease.Equals(ipv4))
                     || (hasV6 && key.Ipv6 && ipv6 is not null && key.Lease.Equals(ipv6));
-                if (match) (keys ??= []).Add(key);
+                if (match) (icmpKeys ??= []).Add(key);
             }
-            if (keys is null) return true;
-            foreach (var key in keys)
+            if (icmpKeys is not null)
             {
-                if (_byLease.Remove(key, out IcmpMapping? mapping)) _byExternal.Remove((mapping.Ipv6, mapping.ExternalId));
+                foreach (var key in icmpKeys)
+                {
+                    if (_byLease.Remove(key, out IcmpMapping? mapping)) _byExternal.Remove((mapping.Ipv6, mapping.ExternalId));
+                }
+                removed += icmpKeys.Count;
             }
-            removed = keys.Count;
-            return _byLease.Keys.All(k => !((hasV4 && !k.Ipv6 && ipv4 is not null && k.Lease.Equals(ipv4))
-                || (hasV6 && k.Ipv6 && ipv6 is not null && k.Lease.Equals(ipv6))));
+            List<(IPAddress Lease, bool Ipv6, byte Protocol, ushort OriginalPort, IPAddress Destination, ushort DestinationPort)>? flowKeys = null;
+            foreach (var key in _flowsByLease.Keys)
+            {
+                bool match = (hasV4 && !key.Ipv6 && ipv4 is not null && key.Lease.Equals(ipv4))
+                    || (hasV6 && key.Ipv6 && ipv6 is not null && key.Lease.Equals(ipv6));
+                if (match) (flowKeys ??= []).Add(key);
+            }
+            if (flowKeys is not null)
+            {
+                foreach (var key in flowKeys)
+                {
+                    if (_flowsByLease.Remove(key, out FlowMapping? flow)) _flowsByExternal.Remove((flow.Ipv6, flow.Protocol, flow.ExternalPort));
+                }
+                removed += flowKeys.Count;
+            }
+            return _byLease.Keys.All(k => !((hasV4 && !k.Ipv6 && ipv4 is not null && k.Lease.Equals(ipv4)) || (hasV6 && k.Ipv6 && ipv6 is not null && k.Lease.Equals(ipv6))))
+                && _flowsByLease.Keys.All(k => !((hasV4 && !k.Ipv6 && ipv4 is not null && k.Lease.Equals(ipv4)) || (hasV6 && k.Ipv6 && ipv6 is not null && k.Lease.Equals(ipv6))));
         }
     }
 
@@ -224,6 +298,41 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         }
     }
 
+    private void Sweep()
+    {
+        long now = Environment.TickCount64;
+        int expiredCount = 0;
+        lock (_gate)
+        {
+            List<(IPAddress Lease, bool Ipv6, ushort OriginalId, IPAddress Destination)>? expiredIcmp = null;
+            foreach (var pair in _byLease)
+            {
+                if (now - pair.Value.LastSeenTicks > (long)_icmpIdle.TotalMilliseconds) (expiredIcmp ??= []).Add(pair.Key);
+            }
+            if (expiredIcmp is not null)
+            {
+                foreach (var key in expiredIcmp)
+                {
+                    if (_byLease.Remove(key, out IcmpMapping? mapping)) { _byExternal.Remove((mapping.Ipv6, mapping.ExternalId)); expiredCount++; }
+                }
+            }
+            List<(IPAddress Lease, bool Ipv6, byte Protocol, ushort OriginalPort, IPAddress Destination, ushort DestinationPort)>? expiredFlows = null;
+            foreach (var pair in _flowsByLease)
+            {
+                long idleMs = (long)(pair.Value.Protocol == L3WinDivertPackets.ProtocolTcp ? _tcpIdle : _udpIdle).TotalMilliseconds;
+                if (now - pair.Value.LastSeenTicks > idleMs) (expiredFlows ??= []).Add(pair.Key);
+            }
+            if (expiredFlows is not null)
+            {
+                foreach (var key in expiredFlows)
+                {
+                    if (_flowsByLease.Remove(key, out FlowMapping? flow)) { _flowsByExternal.Remove((flow.Ipv6, flow.Protocol, flow.ExternalPort)); expiredCount++; }
+                }
+            }
+        }
+        if (expiredCount > 0) { Interlocked.Add(ref _expired, expiredCount); Record($"EXPIRED mappings={expiredCount}"); }
+    }
+
     private void ProcessForward(byte[] buffer, int length, L3WinDivertAddress address)
     {
         if (address.Impostor)
@@ -232,53 +341,218 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
             SetFault("Self-capture detected on the WinDivert forward handle (impostor packet).");
             return;
         }
-        if (!TryParseIcmp(buffer, length, out bool ipv6, out IPAddress source, out IPAddress destination, out int icmpOffset, out byte icmpType, out ushort icmpId))
+        if (!L3WinDivertPackets.TryParse(buffer.AsSpan(0, length), out L3WinDivertPacketInfo? info, out bool fragment, out bool unsupportedExtension) || info is null)
         {
-            DropForward("UNSUPPORTED_OR_MALFORMED_OR_FRAGMENT " + length);
+            if (fragment) { Interlocked.Increment(ref _droppedFragments); DropForward("FRAGMENT_DROPPED " + length); }
+            else if (unsupportedExtension) { Interlocked.Increment(ref _droppedUnsupportedExt); DropForward("UNSUPPORTED_EXTENSION_HEADER " + length); }
+            else DropForward("MALFORMED " + length);
             return;
         }
-        if (!_options.PoolPrefixes.Any(p => p.Network.AddressFamily == source.AddressFamily && p.Contains(source)))
+        if (!IsPoolSource(info.Source)) { DropForward("SOURCE_NOT_IN_POOL " + info.Source); return; }
+        if (IsMandatoryDenied(info.Destination)) { DropForward("DENY_MANDATORY dst=" + info.Destination); return; }
+        int l4Length = info.TotalLength - info.L4Offset;
+        if (l4Length < L3WinDivertPackets.TransportHeaderMinimum(info.Protocol)) { DropForward("MALFORMED_L4 proto=" + info.Protocol); return; }
+        if (info.Protocol == L3WinDivertPackets.ProtocolIcmp && !info.Ipv6) ProcessForwardIcmp(buffer, info, address);
+        else if (info.Protocol == L3WinDivertPackets.ProtocolIcmpv6 && info.Ipv6) ProcessForwardIcmp(buffer, info, address);
+        else if (info.Protocol is L3WinDivertPackets.ProtocolTcp or L3WinDivertPackets.ProtocolUdp) ProcessForwardTransport(buffer, info, address);
+        else DropForward("UNSUPPORTED_PROTOCOL " + info.Protocol);
+    }
+
+    private void ProcessForwardTransport(byte[] buffer, L3WinDivertPacketInfo info, L3WinDivertAddress address)
+    {
+        byte proto = info.Protocol;
+        int l4 = info.L4Offset;
+        int l4Length = info.TotalLength - l4;
+        ushort sourcePort = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(l4, 2));
+        ushort destinationPort = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(l4 + 2, 2));
+        if (proto == L3WinDivertPackets.ProtocolTcp)
         {
-            DropForward($"SOURCE_NOT_IN_POOL {source}");
-            return;
-        }
-        if (IsMandatoryDenied(destination))
-        {
-            DropForward($"DENY_MANDATORY dst={destination}");
-            return;
-        }
-        if (!PolicyAllowsIcmp(destination, ipv6))
-        {
-            DropForward($"DENY_ALLOWLIST dst={destination}");
-            return;
-        }
-        bool request = ipv6 ? icmpType == 128 : icmpType == 8;
-        if (!request)
-        {
-            DropForward($"ICMP_TYPE_NOT_ECHO_REQUEST type={icmpType}");
-            return;
-        }
-        IPAddress? external = ipv6 ? _options.ExternalV6 : _options.ExternalV4;
-        if (external is null)
-        {
-            DropForward($"NO_EXTERNAL_ADDRESS ipv6={ipv6}");
-            return;
-        }
-        IcmpMapping mapping = GetOrCreate(source, ipv6, icmpId, destination);
-        byte[] packet = buffer.AsSpan(0, length).ToArray();
-        external.GetAddressBytes().CopyTo(packet, ipv6 ? 8 : 12);
-        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(icmpOffset + 4, 2), mapping.ExternalId);
-        if (ipv6) WriteIcmpv6Checksum(packet, icmpOffset);
-        else WriteIcmpv4Checksums(packet, icmpOffset);
-        if (_forward.TrySend(packet, packet.Length, ref address, out int sendError))
-        {
-            Interlocked.Increment(ref _sentForward);
-            Record($"FORWARD_TRANSLATED src={external} dst={destination} id=0x{mapping.ExternalId:x4} lease={source} original_id=0x{icmpId:x4}");
+            int tcpHeaderLength = (buffer[l4 + 12] >> 4) * 4;
+            if (tcpHeaderLength < 20 || l4Length < tcpHeaderLength) { DropForward("MALFORMED_TCP"); return; }
         }
         else
         {
-            DropForward($"SEND_FAIL err={sendError} src={source} dst={destination}");
+            ushort udpLength = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(l4 + 4, 2));
+            if (udpLength < 8 || udpLength > l4Length) { DropForward("MALFORMED_UDP"); return; }
+            info.TotalLength = l4 + udpLength;
         }
+        L3TransportProtocols policyProtocol = proto == L3WinDivertPackets.ProtocolTcp ? L3TransportProtocols.Tcp : L3TransportProtocols.Udp;
+        if (!PolicyAllows(_options, info.Destination, policyProtocol, destinationPort))
+        {
+            DropForward($"DENY_ALLOWLIST proto={proto} dst={info.Destination} dport={destinationPort}");
+            return;
+        }
+        IPAddress? external = info.Ipv6 ? _options.ExternalV6 : _options.ExternalV4;
+        if (external is null) { DropForward("NO_EXTERNAL_ADDRESS"); return; }
+        FlowMapping? flow = null;
+        bool exhausted = false;
+        long now = Environment.TickCount64;
+        lock (_gate)
+        {
+            var key = (info.Source, info.Ipv6, proto, sourcePort, info.Destination, destinationPort);
+            if (_flowsByLease.TryGetValue(key, out flow)) flow.LastSeenTicks = now;
+            else
+            {
+                ushort? allocated = AllocatePortLocked(info.Ipv6, proto);
+                if (allocated is null) exhausted = true;
+                else
+                {
+                    flow = new FlowMapping
+                    {
+                        Lease = info.Source,
+                        Ipv6 = info.Ipv6,
+                        Protocol = proto,
+                        OriginalPort = sourcePort,
+                        Destination = info.Destination,
+                        DestinationPort = destinationPort,
+                        ExternalPort = allocated.Value,
+                        LastSeenTicks = now,
+                    };
+                    _flowsByLease.Add(key, flow);
+                    _flowsByExternal.Add((info.Ipv6, proto, allocated.Value), flow);
+                }
+            }
+        }
+        if (exhausted || flow is null)
+        {
+            Interlocked.Increment(ref _portExhausted);
+            DropForward($"PORT_EXHAUSTED proto={proto} lease={info.Source}:{sourcePort}");
+            return;
+        }
+        byte[] packet = buffer.AsSpan(0, info.TotalLength).ToArray();
+        external.GetAddressBytes().CopyTo(packet, info.Ipv6 ? 8 : 12);
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(l4, 2), flow.ExternalPort);
+        if (proto == L3WinDivertPackets.ProtocolTcp)
+        {
+            L3WinDivertPackets.WriteTcpUdpChecksum(packet, info, 16);
+            Interlocked.Increment(ref _forwardedTcp);
+            if (!info.Ipv6) L3WinDivertPackets.WriteIpv4HeaderChecksum(packet, 0);
+            string flags = packet.Length > l4 + 13 ? $" flags=0x{packet[l4 + 13]:x2}" : string.Empty;
+            SendForwardTranslated(packet, ref address, "FORWARD_TCP", $"src={external}:{flow.ExternalPort} dst={info.Destination}:{destinationPort} lease={info.Source}:{sourcePort}{flags}");
+        }
+        else
+        {
+            L3WinDivertPackets.WriteTcpUdpChecksum(packet, info, 6, preserveZeroUdp: true);
+            Interlocked.Increment(ref _forwardedUdp);
+            if (!info.Ipv6) L3WinDivertPackets.WriteIpv4HeaderChecksum(packet, 0);
+            SendForwardTranslated(packet, ref address, "FORWARD_UDP", $"src={external}:{flow.ExternalPort} dst={info.Destination}:{destinationPort} lease={info.Source}:{sourcePort}");
+        }
+    }
+
+    private void ProcessForwardIcmp(byte[] buffer, L3WinDivertPacketInfo info, L3WinDivertAddress address)
+    {
+        int l4 = info.L4Offset;
+        byte type = buffer[l4];
+        if ((!info.Ipv6 && type == 8) || (info.Ipv6 && type == 128))
+        {
+            if (!PolicyAllows(_options, info.Destination, info.Ipv6 ? L3TransportProtocols.Icmpv6 : L3TransportProtocols.Icmp, 0))
+            {
+                DropForward($"DENY_ALLOWLIST icmp dst={info.Destination}");
+                return;
+            }
+            IPAddress? external = info.Ipv6 ? _options.ExternalV6 : _options.ExternalV4;
+            if (external is null) { DropForward($"NO_EXTERNAL_ADDRESS ipv6={info.Ipv6}"); return; }
+            ushort originalId = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(l4 + 4, 2));
+            IcmpMapping mapping = GetOrCreateIcmp(info.Source, info.Ipv6, originalId, info.Destination);
+            byte[] packet = buffer.AsSpan(0, info.TotalLength).ToArray();
+            external.GetAddressBytes().CopyTo(packet, info.Ipv6 ? 8 : 12);
+            BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(l4 + 4, 2), mapping.ExternalId);
+            if (info.Ipv6) L3WinDivertPackets.WriteIcmpv6Checksum(packet, l4);
+            else L3WinDivertPackets.WriteIcmpv4Checksums(packet, l4);
+            SendForwardTranslated(packet, ref address, "FORWARD_TRANSLATED", $"src={external} dst={info.Destination} id=0x{mapping.ExternalId:x4} lease={info.Source} original_id=0x{originalId:x4}");
+            return;
+        }
+        if (IsIcmpErrorType(type, info.Ipv6)) { ProcessForwardIcmpError(buffer, info, address); return; }
+        DropForward($"ICMP_TYPE_NOT_FORWARDABLE type={type}");
+    }
+
+    private void ProcessForwardIcmpError(byte[] buffer, L3WinDivertPacketInfo info, L3WinDivertAddress address)
+    {
+        if (!PolicyAllows(_options, info.Destination, info.Ipv6 ? L3TransportProtocols.Icmpv6 : L3TransportProtocols.Icmp, 0))
+        {
+            DropForward($"DENY_ALLOWLIST icmp-error dst={info.Destination}");
+            return;
+        }
+        int l4 = info.L4Offset;
+        int embeddedOffset = l4 + 8;
+        if (embeddedOffset + 20 > info.TotalLength) { DropForward("ICMP_ERROR_TRUNCATED"); return; }
+        byte[] embedded = buffer.AsSpan(embeddedOffset, info.TotalLength - embeddedOffset).ToArray();
+        if (!L3WinDivertPackets.TryParse(embedded, out L3WinDivertPacketInfo? e, out bool efrag, out bool eext, allowTruncated: true) || e is null)
+        {
+            DropForward(efrag ? "ICMP_ERROR_EMBEDDED_FRAGMENT" : eext ? "ICMP_ERROR_EMBEDDED_EXT" : "ICMP_ERROR_EMBEDDED_MALFORMED");
+            return;
+        }
+        if (e.Ipv6 != info.Ipv6) { DropForward("ICMP_ERROR_EMBEDDED_FAMILY_MISMATCH"); return; }
+        int eL4 = e.L4Offset;
+        int eLength = e.TotalLength - eL4;
+        if (eLength < L3WinDivertPackets.TransportHeaderMinimum(e.Protocol)) { DropForward("ICMP_ERROR_EMBEDDED_TRUNCATED_L4"); return; }
+        IPAddress? external = info.Ipv6 ? _options.ExternalV6 : _options.ExternalV4;
+        if (external is null) { DropForward("NO_EXTERNAL_ADDRESS"); return; }
+        long now = Environment.TickCount64;
+        string detail;
+        if (e.Protocol is L3WinDivertPackets.ProtocolTcp or L3WinDivertPackets.ProtocolUdp)
+        {
+            ushort embeddedSourcePort = BinaryPrimitives.ReadUInt16BigEndian(embedded.AsSpan(eL4, 2));
+            ushort embeddedDestinationPort = BinaryPrimitives.ReadUInt16BigEndian(embedded.AsSpan(eL4 + 2, 2));
+            FlowMapping? flow;
+            lock (_gate)
+            {
+                _flowsByLease.TryGetValue((e.Destination, e.Ipv6, e.Protocol, embeddedDestinationPort, e.Source, embeddedSourcePort), out flow);
+                if (flow is not null) flow.LastSeenTicks = now;
+            }
+            if (flow is null) { DropForward($"ICMP_ERROR_NO_FLOW proto={e.Protocol} embedded={e.Source}:{embeddedSourcePort}->{e.Destination}:{embeddedDestinationPort}"); return; }
+            byte[] oldDestination = e.Destination.GetAddressBytes();
+            byte[] newDestination = external.GetAddressBytes();
+            newDestination.CopyTo(embedded, e.DestinationOffset);
+            BinaryPrimitives.WriteUInt16BigEndian(embedded.AsSpan(eL4 + 2, 2), flow.ExternalPort);
+            int checksumOffset = eL4 + (e.Protocol == L3WinDivertPackets.ProtocolTcp ? 16 : 6);
+            if (checksumOffset + 2 <= e.TotalLength)
+            {
+                ushort checksum = BinaryPrimitives.ReadUInt16BigEndian(embedded.AsSpan(checksumOffset, 2));
+                checksum = L3WinDivertPackets.IncrementalChecksum(checksum, oldDestination, newDestination);
+                byte[] oldPort = [(byte)(embeddedDestinationPort >> 8), (byte)embeddedDestinationPort];
+                byte[] newPort = [(byte)(flow.ExternalPort >> 8), (byte)flow.ExternalPort];
+                checksum = L3WinDivertPackets.IncrementalChecksum(checksum, oldPort, newPort);
+                BinaryPrimitives.WriteUInt16BigEndian(embedded.AsSpan(checksumOffset, 2), checksum);
+            }
+            if (!e.Ipv6) L3WinDivertPackets.WriteIpv4HeaderChecksum(embedded, 0);
+            detail = $"embedded_proto={e.Protocol} dst={e.Destination}:{embeddedDestinationPort}->{external}:{flow.ExternalPort}";
+        }
+        else if ((e.Protocol == L3WinDivertPackets.ProtocolIcmp && !e.Ipv6) || (e.Protocol == L3WinDivertPackets.ProtocolIcmpv6 && e.Ipv6))
+        {
+            byte embeddedType = embedded[eL4];
+            if (!IsIcmpEchoRequest(embeddedType, e.Ipv6)) { DropForward($"ICMP_ERROR_EMBEDDED_NOT_ECHO type={embeddedType}"); return; }
+            ushort embeddedId = BinaryPrimitives.ReadUInt16BigEndian(embedded.AsSpan(eL4 + 4, 2));
+            IcmpMapping? mapping;
+            lock (_gate)
+            {
+                _byLease.TryGetValue((e.Destination, e.Ipv6, embeddedId, e.Source), out mapping);
+                if (mapping is not null) mapping.LastSeenTicks = now;
+            }
+            if (mapping is null) { DropForward($"ICMP_ERROR_NO_FLOW echo={e.Source}->{e.Destination} id=0x{embeddedId:x4}"); return; }
+            byte[] oldDestination = e.Destination.GetAddressBytes();
+            byte[] newDestination = external.GetAddressBytes();
+            newDestination.CopyTo(embedded, e.DestinationOffset);
+            BinaryPrimitives.WriteUInt16BigEndian(embedded.AsSpan(eL4 + 4, 2), mapping.ExternalId);
+            if (eL4 + 4 <= e.TotalLength)
+            {
+                ushort checksum = BinaryPrimitives.ReadUInt16BigEndian(embedded.AsSpan(eL4 + 2, 2));
+                byte[] oldId = [(byte)(embeddedId >> 8), (byte)embeddedId];
+                byte[] newId = [(byte)(mapping.ExternalId >> 8), (byte)mapping.ExternalId];
+                checksum = L3WinDivertPackets.IncrementalChecksum(checksum, oldId, newId);
+                if (e.Ipv6) checksum = L3WinDivertPackets.IncrementalChecksum(checksum, oldDestination, newDestination);
+                BinaryPrimitives.WriteUInt16BigEndian(embedded.AsSpan(eL4 + 2, 2), checksum);
+            }
+            if (!e.Ipv6) L3WinDivertPackets.WriteIpv4HeaderChecksum(embedded, 0);
+            detail = $"embedded_echo dst={e.Destination}->{external} id=0x{embeddedId:x4}->0x{mapping.ExternalId:x4}";
+        }
+        else { DropForward($"ICMP_ERROR_EMBEDDED_PROTOCOL {e.Protocol}"); return; }
+        byte[] packet = buffer.AsSpan(0, info.TotalLength).ToArray();
+        embedded.CopyTo(packet, embeddedOffset);
+        external.GetAddressBytes().CopyTo(packet, info.Ipv6 ? 8 : 12);
+        if (info.Ipv6) L3WinDivertPackets.WriteIcmpv6Checksum(packet, l4);
+        else L3WinDivertPackets.WriteIcmpv4PacketChecksums(packet, info);
+        SendForwardTranslated(packet, ref address, "FORWARD_ICMP_ERROR", $"type={packet[l4]} code={packet[l4 + 1]} src={external} dst={info.Destination} {detail}");
     }
 
     private void ProcessInbound(byte[] buffer, int length, L3WinDivertAddress address)
@@ -289,40 +563,219 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
             SetFault("Self-capture detected on the WinDivert inbound handle (impostor packet).");
             return;
         }
-        if (!TryParseIcmp(buffer, length, out bool ipv6, out IPAddress source, out IPAddress destination, out int icmpOffset, out byte icmpType, out ushort icmpId))
+        if (!L3WinDivertPackets.TryParse(buffer.AsSpan(0, length), out L3WinDivertPacketInfo? info, out bool fragment, out bool unsupportedExtension, allowTruncated: true) || info is null)
         {
-            ReinjectInboundUnchanged(buffer, length, address, "NOT_ICMP");
+            ReinjectInboundUnchanged(buffer, length, address, fragment ? "FRAGMENT_OR_UNSUPPORTED_HOST" : unsupportedExtension ? "UNSUPPORTED_EXT_HOST" : "MALFORMED_HOST");
             return;
         }
-        IPAddress? external = ipv6 ? _options.ExternalV6 : _options.ExternalV4;
-        bool reply = ipv6 ? icmpType == 129 : icmpType == 0;
-        IcmpMapping? mapping = null;
-        if (external is not null && destination.Equals(external) && reply)
+        IPAddress? external = info.Ipv6 ? _options.ExternalV6 : _options.ExternalV4;
+        if (external is null || !info.Destination.Equals(external)) { ReinjectInboundUnchanged(buffer, length, address, "NON_EXTERNAL_DST"); return; }
+        int l4 = info.L4Offset;
+        int l4Length = info.TotalLength - l4;
+        if (l4Length < L3WinDivertPackets.TransportHeaderMinimum(info.Protocol)) { ReinjectInboundUnchanged(buffer, length, address, "TRUNCATED_L4"); return; }
+        if (info.Protocol is L3WinDivertPackets.ProtocolTcp or L3WinDivertPackets.ProtocolUdp) ProcessInboundTransport(buffer, length, info, address, external);
+        else if ((info.Protocol == L3WinDivertPackets.ProtocolIcmp && !info.Ipv6) || (info.Protocol == L3WinDivertPackets.ProtocolIcmpv6 && info.Ipv6))
+            ProcessInboundIcmp(buffer, length, info, address, external);
+        else ReinjectInboundUnchanged(buffer, length, address, "UNSUPPORTED_PROTOCOL_HOST");
+    }
+
+    private void ProcessInboundTransport(byte[] buffer, int length, L3WinDivertPacketInfo info, L3WinDivertAddress address, IPAddress external)
+    {
+        byte proto = info.Protocol;
+        int l4 = info.L4Offset;
+        int l4Length = info.TotalLength - l4;
+        if (proto == L3WinDivertPackets.ProtocolTcp)
         {
-            lock (_gate) _byExternal.TryGetValue((ipv6, icmpId), out mapping);
+            int tcpHeaderLength = (buffer[l4 + 12] >> 4) * 4;
+            if (tcpHeaderLength < 20 || l4Length < tcpHeaderLength) { ReinjectInboundUnchanged(buffer, length, address, "MALFORMED_TCP_HOST"); return; }
         }
-        if (mapping is null || !mapping.Ipv6.Equals(ipv6) || !mapping.Destination.Equals(source))
+        else
         {
-            // Unmatched inbound traffic (including TCP/UDP and ICMP to host services) must still reach the local stack.
-            ReinjectInboundUnchanged(buffer, length, address, reply ? "NO_NAT_MATCH" : $"HOST_TRAFFIC type={icmpType}");
+            ushort udpLength = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(l4 + 4, 2));
+            if (udpLength < 8 || udpLength > l4Length) { ReinjectInboundUnchanged(buffer, length, address, "MALFORMED_UDP_HOST"); return; }
+            info.TotalLength = l4 + udpLength;
+        }
+        ushort sourcePort = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(l4, 2));
+        ushort destinationPort = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(l4 + 2, 2));
+        FlowMapping? flow;
+        lock (_gate)
+        {
+            _flowsByExternal.TryGetValue((info.Ipv6, proto, destinationPort), out flow);
+            if (flow is null || !flow.Destination.Equals(info.Source) || flow.DestinationPort != sourcePort)
+            {
+                ReinjectInboundUnchanged(buffer, length, address, $"NO_NAT_FLOW proto={proto} dstPort={destinationPort} src={info.Source}:{sourcePort}");
+                return;
+            }
+            flow.LastSeenTicks = Environment.TickCount64;
+        }
+        byte[] packet = buffer.AsSpan(0, info.TotalLength).ToArray();
+        flow.Lease.GetAddressBytes().CopyTo(packet, info.Ipv6 ? 24 : 16);
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(l4 + 2, 2), flow.OriginalPort);
+        if (proto == L3WinDivertPackets.ProtocolTcp)
+        {
+            L3WinDivertPackets.WriteTcpUdpChecksum(packet, info, 16);
+            if (!info.Ipv6) L3WinDivertPackets.WriteIpv4HeaderChecksum(packet, 0);
+            string flags = packet.Length > l4 + 13 ? $" flags=0x{packet[l4 + 13]:x2}" : string.Empty;
+            SendReturnToTun(packet, info, $"RETURN_TCP src={info.Source}:{sourcePort} dst={flow.Lease}:{flow.OriginalPort} external_port={destinationPort}{flags}");
+        }
+        else
+        {
+            L3WinDivertPackets.WriteTcpUdpChecksum(packet, info, 6, preserveZeroUdp: true);
+            if (!info.Ipv6) L3WinDivertPackets.WriteIpv4HeaderChecksum(packet, 0);
+            SendReturnToTun(packet, info, $"RETURN_UDP src={info.Source}:{sourcePort} dst={flow.Lease}:{flow.OriginalPort} external_port={destinationPort}");
+        }
+    }
+
+    private void ProcessInboundIcmp(byte[] buffer, int length, L3WinDivertPacketInfo info, L3WinDivertAddress address, IPAddress external)
+    {
+        int l4 = info.L4Offset;
+        byte type = buffer[l4];
+        bool echoReply = (!info.Ipv6 && type == 0) || (info.Ipv6 && type == 129);
+        if (echoReply)
+        {
+            ushort externalId = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(l4 + 4, 2));
+            IcmpMapping? mapping = null;
+            lock (_gate)
+            {
+                if (_byExternal.TryGetValue((info.Ipv6, externalId), out mapping))
+                {
+                    if (!mapping.Destination.Equals(info.Source)) mapping = null;
+                    else mapping.LastSeenTicks = Environment.TickCount64;
+                }
+            }
+            if (mapping is null) { ReinjectInboundUnchanged(buffer, length, address, $"NO_NAT_ICMP id=0x{externalId:x4}"); return; }
+            byte[] packet = buffer.AsSpan(0, info.TotalLength).ToArray();
+            mapping.Lease.GetAddressBytes().CopyTo(packet, info.Ipv6 ? 24 : 16);
+            BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(l4 + 4, 2), mapping.OriginalId);
+            if (info.Ipv6) L3WinDivertPackets.WriteIcmpv6Checksum(packet, l4);
+            else L3WinDivertPackets.WriteIcmpv4PacketChecksums(packet, info);
+            SendReturnToTun(packet, info, $"RETURN_TRANSLATED src={info.Source} dst={mapping.Lease} id=0x{mapping.OriginalId:x4} external_id=0x{externalId:x4}");
             return;
         }
-        byte[] packet = buffer.AsSpan(0, length).ToArray();
-        mapping.Lease.GetAddressBytes().CopyTo(packet, ipv6 ? 24 : 16);
-        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(icmpOffset + 4, 2), mapping.OriginalId);
-        if (ipv6) WriteIcmpv6Checksum(packet, icmpOffset);
-        else WriteIcmpv4Checksums(packet, icmpOffset);
-        L3WinDivertAddress forwardAddress = ForwardSendAddress(_options.TunInterfaceIndex, ipv6);
-        if (_forward.TrySend(packet, packet.Length, ref forwardAddress, out int sendError))
+        if (IsIcmpErrorType(type, info.Ipv6)) { ProcessInboundIcmpError(buffer, length, info, address, external); return; }
+        ReinjectInboundUnchanged(buffer, length, address, $"HOST_TRAFFIC type={type}");
+    }
+
+    private void ProcessInboundIcmpError(byte[] buffer, int length, L3WinDivertPacketInfo info, L3WinDivertAddress address, IPAddress external)
+    {
+        int l4 = info.L4Offset;
+        int embeddedOffset = l4 + 8;
+        if (embeddedOffset + 20 > info.TotalLength) { ReinjectInboundUnchanged(buffer, length, address, "ERROR_TRUNCATED_HOST"); return; }
+        byte[] embedded = buffer.AsSpan(embeddedOffset, info.TotalLength - embeddedOffset).ToArray();
+        if (!L3WinDivertPackets.TryParse(embedded, out L3WinDivertPacketInfo? e, out bool efrag, out bool eext, allowTruncated: true) || e is null)
+        {
+            ReinjectInboundUnchanged(buffer, length, address, efrag ? "ERROR_EMBEDDED_FRAGMENT_HOST" : eext ? "ERROR_EMBEDDED_EXT_HOST" : "ERROR_EMBEDDED_MALFORMED_HOST");
+            return;
+        }
+        if (e.Ipv6 != info.Ipv6) { ReinjectInboundUnchanged(buffer, length, address, "ERROR_EMBEDDED_FAMILY_MISMATCH_HOST"); return; }
+        int eL4 = e.L4Offset;
+        int eLength = e.TotalLength - eL4;
+        if (eLength < L3WinDivertPackets.TransportHeaderMinimum(e.Protocol)) { ReinjectInboundUnchanged(buffer, length, address, "ERROR_EMBEDDED_TRUNCATED_HOST"); return; }
+        byte[] oldSource = e.Source.GetAddressBytes();
+        long now = Environment.TickCount64;
+        string detail;
+        IPAddress lease;
+        if (e.Protocol is L3WinDivertPackets.ProtocolTcp or L3WinDivertPackets.ProtocolUdp)
+        {
+            ushort embeddedSourcePort = BinaryPrimitives.ReadUInt16BigEndian(embedded.AsSpan(eL4, 2));
+            ushort embeddedDestinationPort = BinaryPrimitives.ReadUInt16BigEndian(embedded.AsSpan(eL4 + 2, 2));
+            FlowMapping? flow = null;
+            lock (_gate)
+            {
+                if (external.Equals(e.Source) && _flowsByExternal.TryGetValue((e.Ipv6, e.Protocol, embeddedSourcePort), out flow))
+                {
+                    if (!flow.Destination.Equals(e.Destination) || flow.DestinationPort != embeddedDestinationPort) flow = null;
+                    else flow.LastSeenTicks = now;
+                }
+            }
+            if (flow is null) { ReinjectInboundUnchanged(buffer, length, address, $"NO_NAT_FLOW_ERROR proto={e.Protocol} embedded={e.Source}:{embeddedSourcePort}->{e.Destination}:{embeddedDestinationPort}"); return; }
+            lease = flow.Lease;
+            byte[] newSource = flow.Lease.GetAddressBytes();
+            newSource.CopyTo(embedded, e.Ipv6 ? 8 : 12);
+            BinaryPrimitives.WriteUInt16BigEndian(embedded.AsSpan(eL4, 2), flow.OriginalPort);
+            int checksumOffset = eL4 + (e.Protocol == L3WinDivertPackets.ProtocolTcp ? 16 : 6);
+            if (checksumOffset + 2 <= e.TotalLength)
+            {
+                ushort checksum = BinaryPrimitives.ReadUInt16BigEndian(embedded.AsSpan(checksumOffset, 2));
+                checksum = L3WinDivertPackets.IncrementalChecksum(checksum, oldSource, newSource);
+                byte[] oldPort = [(byte)(embeddedSourcePort >> 8), (byte)embeddedSourcePort];
+                byte[] newPort = [(byte)(flow.OriginalPort >> 8), (byte)flow.OriginalPort];
+                checksum = L3WinDivertPackets.IncrementalChecksum(checksum, oldPort, newPort);
+                BinaryPrimitives.WriteUInt16BigEndian(embedded.AsSpan(checksumOffset, 2), checksum);
+            }
+            if (!e.Ipv6) L3WinDivertPackets.WriteIpv4HeaderChecksum(embedded, 0);
+            detail = $"embedded_proto={e.Protocol} src={external}:{embeddedSourcePort}->{flow.Lease}:{flow.OriginalPort} peer={e.Destination}:{embeddedDestinationPort}";
+        }
+        else if ((e.Protocol == L3WinDivertPackets.ProtocolIcmp && !e.Ipv6) || (e.Protocol == L3WinDivertPackets.ProtocolIcmpv6 && e.Ipv6))
+        {
+            byte embeddedType = embedded[eL4];
+            if (!IsIcmpEchoRequest(embeddedType, e.Ipv6) || !external.Equals(e.Source)) { ReinjectInboundUnchanged(buffer, length, address, "ERROR_EMBEDDED_NOT_NAT_HOST"); return; }
+            ushort externalId = BinaryPrimitives.ReadUInt16BigEndian(embedded.AsSpan(eL4 + 4, 2));
+            IcmpMapping? mapping = null;
+            lock (_gate)
+            {
+                if (_byExternal.TryGetValue((e.Ipv6, externalId), out mapping))
+                {
+                    if (!mapping.Destination.Equals(e.Destination)) mapping = null;
+                    else mapping.LastSeenTicks = now;
+                }
+            }
+            if (mapping is null) { ReinjectInboundUnchanged(buffer, length, address, $"NO_NAT_ICMP_ERROR id=0x{externalId:x4}"); return; }
+            lease = mapping.Lease;
+            byte[] newSource = mapping.Lease.GetAddressBytes();
+            newSource.CopyTo(embedded, e.Ipv6 ? 8 : 12);
+            BinaryPrimitives.WriteUInt16BigEndian(embedded.AsSpan(eL4 + 4, 2), mapping.OriginalId);
+            if (eL4 + 4 <= e.TotalLength)
+            {
+                ushort checksum = BinaryPrimitives.ReadUInt16BigEndian(embedded.AsSpan(eL4 + 2, 2));
+                byte[] oldId = [(byte)(externalId >> 8), (byte)externalId];
+                byte[] newId = [(byte)(mapping.OriginalId >> 8), (byte)mapping.OriginalId];
+                checksum = L3WinDivertPackets.IncrementalChecksum(checksum, oldId, newId);
+                if (e.Ipv6) checksum = L3WinDivertPackets.IncrementalChecksum(checksum, oldSource, newSource);
+                BinaryPrimitives.WriteUInt16BigEndian(embedded.AsSpan(eL4 + 2, 2), checksum);
+            }
+            if (!e.Ipv6) L3WinDivertPackets.WriteIpv4HeaderChecksum(embedded, 0);
+            detail = $"embedded_echo src={external}->{mapping.Lease} peer={e.Destination} id=0x{mapping.OriginalId:x4}";
+        }
+        else { ReinjectInboundUnchanged(buffer, length, address, $"ERROR_EMBEDDED_PROTOCOL_HOST {e.Protocol}"); return; }
+        byte[] packet = buffer.AsSpan(0, info.TotalLength).ToArray();
+        embedded.CopyTo(packet, embeddedOffset);
+        lease.GetAddressBytes().CopyTo(packet, info.Ipv6 ? 24 : 16);
+        if (info.Ipv6) L3WinDivertPackets.WriteIcmpv6Checksum(packet, l4);
+        else L3WinDivertPackets.WriteIcmpv4PacketChecksums(packet, info);
+        Interlocked.Increment(ref _returnedIcmpErrors);
+        SendReturnToTun(packet, info, $"RETURN_ICMP_ERROR type={packet[l4]} code={packet[l4 + 1]} src={info.Source} dst={lease} {detail}");
+    }
+
+    private static bool IsIcmpEchoRequest(byte type, bool ipv6) => ipv6 ? type == 128 : type == 8;
+
+    private static bool IsIcmpErrorType(byte type, bool ipv6) => ipv6 ? type is 1 or 2 or 3 or 4 : type is 3 or 11 or 12;
+
+    private void SendForwardTranslated(byte[] packet, ref L3WinDivertAddress address, string kind, string detail)
+    {
+        if (_forward.TrySend(packet, packet.Length, ref address, out int error))
+        {
+            Interlocked.Increment(ref _sentForward);
+            Record(kind + " " + detail);
+        }
+        else
+        {
+            DropForward($"SEND_FAIL err={error} {kind} {detail}");
+        }
+    }
+
+    private void SendReturnToTun(byte[] packet, L3WinDivertPacketInfo info, string detail)
+    {
+        L3WinDivertAddress forwardAddress = ForwardSendAddress(_options.TunInterfaceIndex, info.Ipv6);
+        if (_forward.TrySend(packet, packet.Length, ref forwardAddress, out int error))
         {
             Interlocked.Increment(ref _returnedToTun);
-            lock (_gate) mapping.LastSeenTicks = Environment.TickCount64;
-            Record($"RETURN_TRANSLATED src={source} dst={mapping.Lease} id=0x{mapping.OriginalId:x4} external_id=0x{icmpId:x4}");
+            Record(detail);
         }
         else
         {
             Interlocked.Increment(ref _rejectedInbound);
-            Record($"RETURN_SEND_FAIL err={sendError} src={source} dst={mapping.Lease}");
+            Record($"RETURN_SEND_FAIL err={error} {detail}");
         }
     }
 
@@ -341,35 +794,25 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         }
     }
 
-    internal static L3WinDivertAddress ForwardSendAddress(uint tunIndex, bool ipv6)
+    private ushort? AllocatePortLocked(bool ipv6, byte protocol)
     {
-        uint flags = (1u << 17);
-        if (ipv6) flags |= 1u << 20;
-        return new L3WinDivertAddress { Flags = flags, IfIdx = tunIndex, SubIfIdx = 0 };
-    }
-
-    private bool IsMandatoryDenied(IPAddress destination) => IsMandatoryDeniedCore(_options, destination);
-
-    private bool PolicyAllowsIcmp(IPAddress destination, bool ipv6) => PolicyAllowsIcmpCore(_options, destination, ipv6);
-
-    internal static bool IsMandatoryDeniedCore(L3WinDivertEngineOptions options, IPAddress destination)
-    {
-        if (L3SpecialAddresses.IsSpecial(destination)) return true;
-        if (options.PoolPrefixes.Any(p => p.Contains(destination))) return true;
-        return options.MandatoryDenyDestinations.Contains(destination);
-    }
-
-    internal static bool PolicyAllowsIcmpCore(L3WinDivertEngineOptions options, IPAddress destination, bool ipv6)
-    {
-        L3TransportProtocols protocol = ipv6 ? L3TransportProtocols.Icmpv6 : L3TransportProtocols.Icmp;
-        foreach (L3PolicyRule rule in options.Policy.Rules)
+        int range = _portEnd - _portStart + 1;
+        for (int i = 0; i < range; i++)
         {
-            if (rule.Destination.Contains(destination) && (rule.Protocols & protocol) != 0) return true;
+            int candidate = _portStart + ((_nextExternalPort - _portStart + i) % range);
+            if (!_flowsByExternal.ContainsKey((ipv6, protocol, (ushort)candidate)))
+            {
+                _nextExternalPort = _portStart + ((candidate - _portStart + 1) % range);
+                return (ushort)candidate;
+            }
         }
-        return false;
+        return null;
     }
 
-    private IcmpMapping GetOrCreate(IPAddress lease, bool ipv6, ushort originalId, IPAddress destination)
+    private bool IsPoolSource(IPAddress source) =>
+        _options.PoolPrefixes.Any(p => p.Network.AddressFamily == source.AddressFamily && p.Contains(source));
+
+    private IcmpMapping GetOrCreateIcmp(IPAddress lease, bool ipv6, ushort originalId, IPAddress destination)
     {
         lock (_gate)
         {
@@ -391,26 +834,6 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
             _byLease.Add(key, mapping);
             _byExternal.Add((ipv6, externalId), mapping);
             return mapping;
-        }
-    }
-
-    private void Sweep()
-    {
-        long now = Environment.TickCount64;
-        long idleMs = (long)_icmpIdle.TotalMilliseconds;
-        lock (_gate)
-        {
-            List<(IPAddress Lease, bool Ipv6, ushort OriginalId, IPAddress Destination)>? expired = null;
-            foreach (var pair in _byLease)
-            {
-                if (now - pair.Value.LastSeenTicks > idleMs) (expired ??= []).Add(pair.Key);
-            }
-            if (expired is null) return;
-            foreach (var key in expired)
-            {
-                if (_byLease.Remove(key, out IcmpMapping? mapping)) _byExternal.Remove((mapping.Ipv6, mapping.ExternalId));
-            }
-            Interlocked.Add(ref _expired, expired.Count);
         }
     }
 
@@ -446,109 +869,66 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         _inbound.Dispose();
     }
 
-    internal static bool TryParseIcmp(byte[] buffer, int length, out bool ipv6, out IPAddress source, out IPAddress destination, out int icmpOffset, out byte icmpType, out ushort icmpId)
+    internal static L3WinDivertAddress ForwardSendAddress(uint tunIndex, bool ipv6)
     {
-        ipv6 = false; source = IPAddress.None; destination = IPAddress.None; icmpOffset = 0; icmpType = 0; icmpId = 0;
-        if (length < 28) return false;
-        int version = buffer[0] >> 4;
-        if (version == 4)
+        uint flags = (1u << 17);
+        if (ipv6) flags |= 1u << 20;
+        return new L3WinDivertAddress { Flags = flags, IfIdx = tunIndex, SubIfIdx = 0 };
+    }
+
+    private bool IsMandatoryDenied(IPAddress destination) => IsMandatoryDeniedCore(_options, destination);
+
+    internal static bool IsMandatoryDeniedCore(L3WinDivertEngineOptions options, IPAddress destination)
+    {
+        if (L3SpecialAddresses.IsSpecial(destination)) return true;
+        if (options.PoolPrefixes.Any(p => p.Contains(destination))) return true;
+        return options.MandatoryDenyDestinations.Contains(destination);
+    }
+
+    internal static bool PolicyAllowsIcmpCore(L3WinDivertEngineOptions options, IPAddress destination, bool ipv6) =>
+        PolicyAllows(options, destination, ipv6 ? L3TransportProtocols.Icmpv6 : L3TransportProtocols.Icmp, 0);
+
+    internal static bool PolicyAllows(L3WinDivertEngineOptions options, IPAddress destination, L3TransportProtocols protocol, ushort destinationPort)
+    {
+        foreach (L3PolicyRule rule in options.Policy.Rules)
         {
-            int ihl = (buffer[0] & 0x0f) * 4;
-            if (ihl < 20 || length < ihl + 8) return false;
-            int total = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(2, 2));
-            if (total < ihl + 8 || total > length) return false;
-            ushort frag = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(6, 2));
-            if ((frag & 0x3fff) != 0) return false; // MF or fragment offset: stage A drops fragments
-            if (buffer[9] != 1) return false;
-            if (buffer[ihl] != 8 && buffer[ihl] != 0) return false;
-            source = new IPAddress(buffer.AsSpan(12, 4));
-            destination = new IPAddress(buffer.AsSpan(16, 4));
-            icmpOffset = ihl;
-            icmpType = buffer[ihl];
-            icmpId = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(ihl + 4, 2));
-            return true;
-        }
-        if (version == 6)
-        {
-            if (length < 48) return false;
-            int payloadLength = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(4, 2));
-            if (payloadLength + 40 > length || payloadLength < 8) return false;
-            if (buffer[6] != 58) return false; // stage A: no extension headers
-            if (buffer[40] != 128 && buffer[40] != 129) return false;
-            ipv6 = true;
-            source = new IPAddress(buffer.AsSpan(8, 16));
-            destination = new IPAddress(buffer.AsSpan(24, 16));
-            icmpOffset = 40;
-            icmpType = buffer[40];
-            icmpId = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(44, 2));
+            if (!rule.Destination.Contains(destination) || (rule.Protocols & protocol) == 0) continue;
+            if (protocol is L3TransportProtocols.Tcp or L3TransportProtocols.Udp)
+            {
+                if (rule.Ports is not { } ports || !ports.Contains(destinationPort)) continue;
+            }
             return true;
         }
         return false;
     }
 
-    internal static void WriteIcmpv4Checksums(byte[] packet, int icmpOffset)
+    internal static bool TryParseIcmp(byte[] buffer, int length, out bool ipv6, out IPAddress source, out IPAddress destination, out int icmpOffset, out byte icmpType, out ushort icmpId)
     {
-        int ihl = icmpOffset;
-        packet[10] = 0; packet[11] = 0;
-        ushort headerChecksum = Fold(packet.AsSpan(0, ihl));
-        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(10, 2), headerChecksum);
-        int total = BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(2, 2));
-        packet[icmpOffset + 2] = 0; packet[icmpOffset + 3] = 0;
-        ushort icmpChecksum = Fold(packet.AsSpan(icmpOffset, total - icmpOffset));
-        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(icmpOffset + 2, 2), icmpChecksum);
+        ipv6 = false; source = IPAddress.None; destination = IPAddress.None; icmpOffset = 0; icmpType = 0; icmpId = 0;
+        if (length > buffer.Length || !L3WinDivertPackets.TryParse(buffer.AsSpan(0, length), out L3WinDivertPacketInfo? info, out _, out _) || info is null) return false;
+        int l4 = info.L4Offset;
+        if (info.TotalLength - l4 < 8) return false;
+        if (info.Ipv6)
+        {
+            if (info.Protocol != L3WinDivertPackets.ProtocolIcmpv6 || l4 != 40) return false;
+            if (buffer[l4] != 128 && buffer[l4] != 129) return false;
+        }
+        else
+        {
+            if (info.Protocol != L3WinDivertPackets.ProtocolIcmp) return false;
+            if (buffer[l4] != 8 && buffer[l4] != 0) return false;
+        }
+        ipv6 = info.Ipv6;
+        source = info.Source;
+        destination = info.Destination;
+        icmpOffset = l4;
+        icmpType = buffer[l4];
+        icmpId = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(l4 + 4, 2));
+        return true;
     }
 
-    internal static void WriteIcmpv6Checksum(byte[] packet, int icmpOffset)
-    {
-        int total = 40 + BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(4, 2));
-        packet[icmpOffset + 2] = 0; packet[icmpOffset + 3] = 0;
-        uint sum = 0;
-        AddWords(packet.AsSpan(8, 32), ref sum);
-        AddUInt32((uint)(total - 40), ref sum);
-        AddUInt32(58, ref sum);
-        AddWords(packet.AsSpan(icmpOffset, total - icmpOffset), ref sum);
-        while ((sum >> 16) != 0) sum = (sum & 0xffff) + (sum >> 16);
-        ushort checksum = (ushort)~sum;
-        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(icmpOffset + 2, 2), checksum);
-    }
-
-    internal static bool VerifyIcmpv6Checksum(byte[] packet, int icmpOffset)
-    {
-        int total = 40 + BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(4, 2));
-        uint sum = 0;
-        AddWords(packet.AsSpan(8, 32), ref sum);
-        AddUInt32((uint)(total - 40), ref sum);
-        AddUInt32(58, ref sum);
-        AddWords(packet.AsSpan(icmpOffset, total - icmpOffset), ref sum);
-        while ((sum >> 16) != 0) sum = (sum & 0xffff) + (sum >> 16);
-        return (ushort)sum == 0xffff;
-    }
-
-    internal static bool VerifyIcmpv4Checksums(byte[] packet, int icmpOffset)
-    {
-        if (Fold(packet.AsSpan(0, icmpOffset)) != 0) return false;
-        int total = BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(2, 2));
-        return Fold(packet.AsSpan(icmpOffset, total - icmpOffset)) == 0;
-    }
-
-    private static ushort Fold(ReadOnlySpan<byte> data)
-    {
-        uint sum = 0;
-        AddWords(data, ref sum);
-        while ((sum >> 16) != 0) sum = (sum & 0xffff) + (sum >> 16);
-        return (ushort)~sum;
-    }
-
-    private static void AddWords(ReadOnlySpan<byte> data, ref uint sum)
-    {
-        int i = 0;
-        for (; i + 1 < data.Length; i += 2) sum += BinaryPrimitives.ReadUInt16BigEndian(data.Slice(i, 2));
-        if (i < data.Length) sum += (uint)data[i] << 8;
-    }
-
-    private static void AddUInt32(uint value, ref uint sum)
-    {
-        sum += value >> 16;
-        sum += value & 0xffff;
-    }
+    internal static void WriteIcmpv4Checksums(byte[] packet, int icmpOffset) => L3WinDivertPackets.WriteIcmpv4Checksums(packet, icmpOffset);
+    internal static void WriteIcmpv6Checksum(byte[] packet, int icmpOffset) => L3WinDivertPackets.WriteIcmpv6Checksum(packet, icmpOffset);
+    internal static bool VerifyIcmpv6Checksum(byte[] packet, int icmpOffset) => L3WinDivertPackets.VerifyIcmpv6Checksum(packet, icmpOffset);
+    internal static bool VerifyIcmpv4Checksums(byte[] packet, int icmpOffset) => L3WinDivertPackets.VerifyIcmpv4Checksums(packet, icmpOffset);
 }
