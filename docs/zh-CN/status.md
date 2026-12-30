@@ -3,7 +3,7 @@
 [English](../en/status.md) | **简体中文** · [文档索引](index.md)
 
 > [!IMPORTANT]
-> 本文档描述当前源码树。撰写时**没有带标签的 v1.0.0 发布、安装器、MSI/软件包、系统服务或生产资格验证**。项目是从源码构建的预发布版本。QUIC-STREAM/1 家族（LegacyV0 与显式启用的 QUIC-FEC/1 TCP 配置）是唯一接入 CLI 与 ServerHost 的载体。QUIC-L3/1 核心、MsQuic 回环会话与库级 Linux 网关后端（M2）已在代码树中，但尚未接入 CLI、ServerHost、Windows TUN 或跨平台 TUN 宿主；不交付完整的跨平台网关或 IPv6 宿主路径。Android 客户端基础也已在代码树中，但仅作为构建已验证的脚手架：尚未在 Android 上做运行时验证，在共享 L3 配置落地前其 VPN 启动失败关闭。不承诺兼容旧载体。
+> 本文档描述当前源码树。撰写时**没有带标签的 v1.0.0 发布、安装器、MSI/软件包、系统服务或生产资格验证**。项目是从源码构建的预发布版本。QUIC-STREAM/1 家族（LegacyV0、显式启用的 http3Exit HTTP/3 cover 配置与显式启用的 QUIC-FEC/1 TCP 配置）是唯一接入 CLI 与 ServerHost 的载体。QUIC-L3/1 核心、MsQuic 回环会话与库级 Linux 网关后端（M2）已在代码树中，但尚未接入 CLI、ServerHost、Windows TUN 或跨平台 TUN 宿主；不交付完整的跨平台网关或 IPv6 宿主路径。Android 客户端基础也已在代码树中，但仅作为构建已验证的脚手架：尚未在 Android 上做运行时验证，在共享 L3 配置落地前其 VPN 启动失败关闭。不承诺兼容旧载体。
 
 ## 状态用语
 
