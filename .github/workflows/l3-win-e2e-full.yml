@@ -1,0 +1,139 @@
+name: Windows L3 full end-to-end topology probe
+
+# Branch-scoped elevated windows-latest probe for a real second network stack/peer topology.
+# Investigate WSL2, Docker/Windows containers, Hyper-V and Windows network compartments before
+# claiming any full Windows L3 host end-to-end gate.
+
+on:
+  push:
+    branches:
+      - v1/agent/l3-win-e2e-full
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: l3-win-e2e-full-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+  DOTNET_CLI_UI_LANGUAGE: "en"
+  WSL_UTF8: "1"
+
+jobs:
+  facilities:
+    name: Probe Windows runner network-stack isolation facilities
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Record runner, virtualization, WSL, Docker and compartment facilities
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          Write-Host "runner: $env:RUNNER_NAME / $env:RUNNER_IMAGE_OS / $env:RUNNER_IMAGE_VERSION"
+          Write-Host "os: $([System.Environment]::OSVersion.VersionString)"
+          whoami
+          whoami /groups | Select-String -Pattern 'S-1-16-12288|S-1-16-16384|Administrators' | ForEach-Object { Write-Host $_.Line.Trim() }
+          Write-Host '--- cpu/computer'
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberofCores,VirtualizationFirmwareEnabled,SecondLevelAddressTranslationExtensions,VMMonitorModeExtensions | Format-List | Out-String | Write-Host
+          Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer,Model,HypervisorPresent,TotalPhysicalMemory | Format-List | Out-String | Write-Host
+          Write-Host '--- optional features'
+          foreach ($name in @('Microsoft-Hyper-V-All','VirtualMachinePlatform','Microsoft-Windows-Subsystem-Linux','Containers')) {
+            $f = Get-WindowsOptionalFeature -Online -FeatureName $name -ErrorAction SilentlyContinue
+            if ($f) { Write-Host "$name = $($f.State)" } else { Write-Host "$name = unavailable" }
+          }
+          Write-Host '--- services'
+          Get-Service hns,vmcompute,vmms,LxssManager,docker,com.docker.service -ErrorAction SilentlyContinue | Format-Table Name,Status,StartType -AutoSize | Out-String | Write-Host
+          Write-Host '--- commands'
+          Get-Command wsl,docker,New-NetCompartment,Get-NetCompartment,New-VM,Get-VM,hnsdiag,hcsdiag -ErrorAction SilentlyContinue | Format-Table Name,Source -AutoSize | Out-String | Write-Host
+          Write-Host '--- wsl version/status/list'
+          wsl --version 2>&1 | Out-String | Write-Host
+          wsl --status 2>&1 | Out-String | Write-Host
+          wsl --list --verbose 2>&1 | Out-String | Write-Host
+          Write-Host '--- Lxss registry'
+          Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue | ForEach-Object { $p = Get-ItemProperty $_.PSPath; Write-Host "$($_.PSChildName) DistributionName=$($p.DistributionName) BasePath=$($p.BasePath) Version=$($p.Version)" }
+          Write-Host '--- docker'
+          docker version 2>&1 | Out-String | Write-Host
+          docker info 2>&1 | Out-String | Write-Host
+          docker images 2>&1 | Out-String | Write-Host
+          Write-Host '--- network compartments'
+          Get-NetCompartment -ErrorAction SilentlyContinue | Format-Table -AutoSize | Out-String | Write-Host
+          Write-Host '--- adapters/routes'
+          Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Format-Table Name,ifIndex,InterfaceDescription,Status -AutoSize | Out-String | Write-Host
+          Get-NetIPConfiguration -ErrorAction SilentlyContinue | Format-List | Out-String | Write-Host
+          exit 0
+
+      - name: Attempt WSL2 Ubuntu install and launch (time-boxed)
+        id: wsl
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          Write-Host '--- existing distros'; $existing = & wsl --list --quiet 2>&1 | Out-String; Write-Host $existing
+          $distro = 'Ubuntu-24.04'
+          $outFile = Join-Path $PWD 'tmp-wsl-install.out'
+          $errFile = Join-Path $PWD 'tmp-wsl-install.err'
+          $p = Start-Process -FilePath 'wsl.exe' -ArgumentList @('--install','-d',$distro,'--no-launch') -PassThru -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+          $finished = $p.WaitForExit(300000)
+          if (-not $finished) { try { $p.Kill() } catch {} ; Write-Host 'WSL_INSTALL_TIMEOUT=300s' }
+          Write-Host "WSL_INSTALL_EXIT=$($p.ExitCode) finished=$finished"
+          Write-Host '--- install stdout'; Get-Content $outFile -ErrorAction SilentlyContinue | Out-String | Write-Host
+          Write-Host '--- install stderr'; Get-Content $errFile -ErrorAction SilentlyContinue | Out-String | Write-Host
+          Write-Host '--- list after install'; wsl --list --verbose 2>&1 | Out-String | Write-Host
+          Write-Host '--- launch probe'; wsl -d $distro -- sh -c 'uname -a; id; cat /proc/sys/kernel/osrelease; ip -br link 2>&1 || true; cat /etc/os-release | head -5' 2>&1 | Out-String | Write-Host
+          Write-Host "WSL_LAUNCH_EXIT=$LASTEXITCODE"
+          exit 0
+
+      - name: Attempt Docker engine / Windows container probe (time-boxed)
+        id: docker
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          Write-Host '--- docker info'; docker info 2>&1 | Out-String | Write-Host
+          $osType = ''
+          try { $osType = (& docker info --format '{{.OSType}}' 2>&1 | Out-String).Trim() } catch {}
+          Write-Host "DOCKER_OSTYPE=$osType"
+          if ($osType -eq 'windows') {
+            $image = 'mcr.microsoft.com/windows/nanoserver:ltsc2025'
+            $outFile = Join-Path $PWD 'tmp-docker-run.out'; $errFile = Join-Path $PWD 'tmp-docker-run.err'
+            $p = Start-Process -FilePath 'docker.exe' -ArgumentList @('run','--rm',$image,'cmd','/c','ver') -PassThru -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+            $finished = $p.WaitForExit(240000); if (-not $finished) { try { $p.Kill() } catch {}; Write-Host 'DOCKER_RUN_TIMEOUT=240s' }
+            Write-Host "DOCKER_RUN_EXIT=$($p.ExitCode) finished=$finished"
+            Get-Content $outFile -ErrorAction SilentlyContinue | Out-String | Write-Host
+            Get-Content $errFile -ErrorAction SilentlyContinue | Out-String | Write-Host
+          } else { Write-Host 'DOCKER_SKIPPED_NO_WINDOWS_DAEMON' }
+          Write-Host "DOCKER_DAEMON_PROCESSES"; Get-Process dockerd,com.docker.backend,moby -ErrorAction SilentlyContinue | Format-Table Id,ProcessName,StartTime -AutoSize | Out-String | Write-Host
+          exit 0
+
+      - name: Record virtualization capabilities and bcdedit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          systeminfo 2>&1 | Select-String -Pattern 'Hyper-V|Virtualization|OS Name|OS Version|System Model' | ForEach-Object { Write-Host $_.Line.Trim() }
+          bcdedit /enum '{current}' 2>&1 | Out-String | Write-Host
+          Get-ComputerInfo -Property HyperV* -ErrorAction SilentlyContinue | Format-List | Out-String | Write-Host
+          exit 0
+
+      - name: Upload probe logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: l3-win-e2e-full-facility-probe
+          path: |
+            tmp-wsl-*
+            tmp-docker-*
+          if-no-files-found: warn
