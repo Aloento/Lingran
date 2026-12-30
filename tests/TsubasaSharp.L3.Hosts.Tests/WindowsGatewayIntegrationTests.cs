@@ -26,11 +26,29 @@ public sealed class WindowsGatewayIntegrationTests
     private void Emit(string line)
     {
         _output.WriteLine(line);
-        string? path = Environment.GetEnvironmentVariable("TSUBASHARP_L3_WINDOWS_GATEWAY_EVIDENCE");
+        string? path = ResolveEvidencePath();
         if (!string.IsNullOrEmpty(path))
         {
             lock (EvidenceGate) File.AppendAllText(path, line + Environment.NewLine);
         }
+    }
+
+    // dotnet test runs with the working directory set to the bin folder; relative evidence paths are
+    // resolved against the repository root (the directory holding global.json) and their directory is created.
+    private static string? ResolveEvidencePath()
+    {
+        string? configured = Environment.GetEnvironmentVariable("TSUBASHARP_L3_WINDOWS_GATEWAY_EVIDENCE");
+        if (string.IsNullOrEmpty(configured)) return null;
+        string full = configured;
+        if (!Path.IsPathFullyQualified(full))
+        {
+            DirectoryInfo? directory = new(AppContext.BaseDirectory);
+            while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "global.json"))) directory = directory.Parent;
+            full = Path.GetFullPath(Path.Combine(directory?.FullName ?? Environment.CurrentDirectory, configured));
+        }
+        string? parent = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+        return full;
     }
 
     private static string NewSuffix() => Guid.NewGuid().ToString("N")[..8];

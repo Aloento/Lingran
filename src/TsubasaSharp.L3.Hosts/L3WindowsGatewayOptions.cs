@@ -55,8 +55,11 @@ public sealed record L3WindowsGatewayOptions
             throw new ArgumentException("TunName must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ (a Windows adapter alias without spaces or quotes).", nameof(TunName));
         if (!Regex.IsMatch(TunTunnelType, "^[A-Za-z0-9][A-Za-z0-9 _().-]{0,63}$", RegexOptions.CultureInvariant))
             throw new ArgumentException("TunTunnelType must match ^[A-Za-z0-9][A-Za-z0-9 _().-]{0,63}$.", nameof(TunTunnelType));
-        if (!Regex.IsMatch(EgressInterface, "^[A-Za-z0-9][A-Za-z0-9 _().-]{0,127}$", RegexOptions.CultureInvariant))
-            throw new ArgumentException("EgressInterface must be a valid Windows adapter alias (letters, digits, space, '_', '(', ')', '.', '-').", nameof(EgressInterface));
+        // Adapter aliases are user-controlled and localized on non-English Windows (for example '以太网');
+        // the host scripts only ever address interfaces by InterfaceIndex, never by alias.
+        if (string.IsNullOrWhiteSpace(EgressInterface) || EgressInterface.Length > 128 || EgressInterface.Any(char.IsControl)
+            || !Regex.IsMatch(EgressInterface, "^[\\p{L}\\p{N}][\\p{L}\\p{N} _().#+@&*,-]{0,127}$", RegexOptions.CultureInvariant))
+            throw new ArgumentException("EgressInterface must be a single-line Windows adapter alias: 1..128 letters/digits (Unicode), space, '_', '(', ')', '.', '#', '+', '@', '&', '*', ',' or '-', starting with a letter or digit.", nameof(EgressInterface));
         if (string.Equals(EgressInterface, TunName, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("EgressInterface must differ from TunName.", nameof(EgressInterface));
         ValidateDisplayName(WfpProviderName, nameof(WfpProviderName));

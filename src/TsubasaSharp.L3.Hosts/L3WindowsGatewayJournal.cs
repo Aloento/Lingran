@@ -133,7 +133,8 @@ internal sealed class L3WindowsGatewayJournal
         if (!string.Equals(Platform, PlatformName, StringComparison.Ordinal)) throw new InvalidOperationException("Gateway journal was not written by the Windows backend.");
         if (!Regex.IsMatch(TunName ?? string.Empty, "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$", RegexOptions.CultureInvariant)) throw new InvalidOperationException("Invalid TUN name.");
         if (!Regex.IsMatch(TunTunnelType ?? string.Empty, "^[A-Za-z0-9][A-Za-z0-9 _().-]{0,63}$", RegexOptions.CultureInvariant)) throw new InvalidOperationException("Invalid TUN tunnel type.");
-        if (!Regex.IsMatch(EgressInterface ?? string.Empty, "^[A-Za-z0-9][A-Za-z0-9 _().-]{0,127}$", RegexOptions.CultureInvariant)) throw new InvalidOperationException("Invalid egress interface name.");
+        if (string.IsNullOrWhiteSpace(EgressInterface) || EgressInterface.Length > 128 || EgressInterface.Any(char.IsControl)
+            || !Regex.IsMatch(EgressInterface, "^[\\p{L}\\p{N}][\\p{L}\\p{N} _().#+@&*,-]{0,127}$", RegexOptions.CultureInvariant)) throw new InvalidOperationException("Invalid egress interface name.");
         if (string.Equals(EgressInterface, TunName, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Egress interface equals TUN.");
         if (!L3AddressFamilies.IsValidMask(EnabledFamilies)) throw new InvalidOperationException("Invalid enabled family mask.");
         bool hasV4 = (EnabledFamilies & L3AddressFamilies.IPv4) != 0;

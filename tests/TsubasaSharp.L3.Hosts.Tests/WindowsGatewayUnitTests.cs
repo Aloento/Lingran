@@ -59,6 +59,31 @@ public sealed class WindowsGatewayUnitTests
     }
 
     [Theory]
+    [InlineData("Ethernet 3")]
+    [InlineData("vEthernet (WSL (Hyper-V firewall))")]
+    [InlineData("Local Area Connection* 8")]
+    [InlineData("以太网")]
+    public void Options_EgressInterface_AcceptsRealWindowsAliases(string value)
+    {
+        var options = WindowsHostTestOptions.Create(Path.GetTempPath()) with { EgressInterface = value };
+        options.Validate();
+        var journal = L3WindowsGatewayJournal.Create(options, 1500);
+        Assert.True(journal.Matches(options));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("bad\nname")]
+    [InlineData("bad'name")]
+    [InlineData(" leading")]
+    public void Options_EgressInterface_RejectsUnsafeAliases(string value)
+    {
+        var options = WindowsHostTestOptions.Create(Path.GetTempPath()) with { EgressInterface = value };
+        Assert.Throws<ArgumentException>(() => options.Validate());
+    }
+
+    [Theory]
     [InlineData("wintun.dll")]
     [InlineData("native\\wintun.dll")]
     public void Options_WintunDllPath_MustBeAbsolute(string value)

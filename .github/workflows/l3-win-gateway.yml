@@ -65,7 +65,7 @@ jobs:
         shell: pwsh
         env:
           TSUBASHARP_L3_WINDOWS_GATEWAY_TEST: "1"
-          TSUBASHARP_L3_WINDOWS_GATEWAY_EVIDENCE: tmp/l3-win-gateway-evidence.txt
+          TSUBASHARP_L3_WINDOWS_GATEWAY_EVIDENCE: ${{ github.workspace }}/tmp/l3-win-gateway-evidence.txt
         run: |
           New-Item -ItemType Directory -Force -Path tmp | Out-Null
           if (Test-Path tmp/l3-win-gateway-evidence.txt) { Remove-Item tmp/l3-win-gateway-evidence.txt -Force }
