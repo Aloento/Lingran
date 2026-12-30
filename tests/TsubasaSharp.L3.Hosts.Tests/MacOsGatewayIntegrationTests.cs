@@ -209,6 +209,10 @@ public sealed class MacOsGatewayIntegrationTests
                 if (info.Payload.Length < 8 || info.Payload[0] != 0 || info.Payload[1] != 0) return false;
                 return BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(4)) == icmpId && BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(6)) == icmpSeq;
             }, TimeSpan.FromSeconds(8));
+            if (echoReply is null)
+            {
+                await DumpDiagnosticsAsync(backend, "echo");
+            }
             Assert.True(echoReply is not null, "No ICMP echo reply was returned to the lease through NAT44/PF state.");
 
             // 3. Kernel TCP state: raw SYN from the lease receives a translated SYN-ACK from the real Internet target.
@@ -332,10 +336,29 @@ public sealed class MacOsGatewayIntegrationTests
         throw new Xunit.Sdk.XunitException("IPv6 real gate requires a host with an IPv6 egress address and default route; this runner has no IPv6 Internet egress. The IPv6 PF/NAT66 path remains gated and unproven until run on such a host.");
     }
 
+    private static async Task DumpDiagnosticsAsync(L3MacOsGatewayBackend backend, string tag)
+    {
+        try
+        {
+            var states = await RunAsync("/sbin/pfctl", "-ss");
+            var verbose = await RunAsync("/sbin/pfctl", "-a", Anchor, "-vs");
+            var route = await RunAsync("/sbin/route", "-n", "get", "100.64.10.2");
+            var netstat = await RunAsync("/usr/sbin/netstat", "-rn", "-f", "inet");
+            Console.WriteLine($"=== DIAG {tag} pfctl -ss ===\n{states.StandardOutput}\n{states.StandardError}");
+            Console.WriteLine($"=== DIAG {tag} pfctl -vs ===\n{verbose.StandardOutput}\n{verbose.StandardError}");
+            Console.WriteLine($"=== DIAG {tag} route get ===\n{route.StandardOutput}\n{route.StandardError}");
+            Console.WriteLine($"=== DIAG {tag} netstat ===\n{netstat.StandardOutput}");
+            var ifc = await IfconfigAsync(backend.TunDevice.Name);
+            Console.WriteLine($"=== DIAG {tag} ifconfig ===\n{ifc.StandardOutput}");
+        }
+        catch (Exception ex) { Console.WriteLine("DIAG failed: " + ex); }
+    }
+
     private static async Task<byte[]?> ReadMatchingAsync(IL3TunDevice tun, Func<byte[], bool> predicate, TimeSpan timeout)
     {
         using var cts = new CancellationTokenSource(timeout);
         byte[] buffer = new byte[4096];
+        bool debug = Environment.GetEnvironmentVariable("TSUBASHARP_L3_MACOS_GATEWAY_DEBUG") == "1";
         try
         {
             while (!cts.IsCancellationRequested)
@@ -343,6 +366,13 @@ public sealed class MacOsGatewayIntegrationTests
                 int count = await tun.ReadPacketAsync(buffer, cts.Token);
                 if (count <= 0) return null;
                 byte[] packet = buffer.AsSpan(0, count).ToArray();
+                if (debug)
+                {
+                    string summary = $"len={count} ver={packet[0] >> 4}";
+                    if (RawPackets.TryParseIpv4(packet, out RawPackets.Ipv4Info diag))
+                        summary += $" ipv4 {diag.Source}->{diag.Destination} proto={diag.Protocol} ttl={diag.Ttl} payload0={(diag.Payload.Length > 0 ? diag.Payload[0] : -1)}";
+                    Console.WriteLine("TUN RX " + summary);
+                }
                 if (predicate(packet)) return packet;
             }
         }
