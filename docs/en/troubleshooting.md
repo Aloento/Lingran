@@ -20,7 +20,7 @@ Plain `check-config` checks the document, not the live TLS connection. `--check-
 
 - **Unknown, duplicate, or malformed field:** the message includes `[$.path.to.field]`. Compare it with [Server configuration](server.md) or [Client configuration](client.md). JSON must be UTF-8, version 1, with no comments, trailing commas, wrong-case names, or raw secrets. The limit is 262,144 bytes and depth 32.
 - **A path is rejected:** paths must be absolute, and certificate/key files must pass the owner-only check.
-- **A flag is rejected:** `--tls12-compatibility` is cover-only and conflicts with `quicStream`; `--ephemeral-ports-for-testing` is not for deployment. The server needs `--allow-external-certificate-files` for `manualPem` and `manualPfx`.
+- **A flag is rejected:** `--tls12-compatibility` is cover-only and conflicts with `quicStream`; `--ephemeral-ports-for-testing` is not for deployment. The server needs `--allow-external-certificate-files` for `manualPem` and `manualPfx`. FEC switches that request unsupported modes (`tcpFec: false`/`--no-quic-fec-tcp` or `udpFec: true`/`--quic-fec-udp`) are rejected at validation.
 
 ## Certificates and tokens
 
@@ -43,6 +43,8 @@ Plain `check-config` checks the document, not the live TLS connection. `--check-
 **`cli.quic_stream_runtime_unavailable`** — the pinned MsQuic 2.6.5 OpenSSL runtime was not loaded. On Windows use the reference bundle or a self-contained publish with `msquic.dll` copied beside the executable. A framework-dependent build may load an older `msquic.dll` from the .NET shared runtime before the app-local copy. On Linux install `libssl3t64` and `libnuma1` and place the staged `libmsquic.so.2` beside the executable. On macOS stage the matching `osx-arm64` or `osx-x64` pinned dylibs and place `libmsquic.dylib` (plus its versioned aliases) beside the executable. See [Install](install.md).
 
 **Client cannot connect or handshake fails** — check, in order: both sides use the same `quicStream.profile`; the LegacyV0 node endpoint uses the server `quicStream` UDP port (for example 8443), not the TCP cover port; the `http3Exit` endpoint uses the shared public cover host and port; TCP/UDP ports are open on the firewall; the client `--trust-root` matches the server certificate issuer; and the endpoint host or `serverName` matches the certificate SAN. For `http3Exit`, the client must first pass an unauthenticated cover GET probe; its TLS and HTTP/3 path has no fallback to TCP or HTTP/2.
+
+**QUIC-FEC/1 connection fails or a flow stalls** — both sides must opt in (`quicStream.fec.enabled: true` or `--quic-fec`), and the client must also set `quicStream.enableDatagrams: true`. The handshake must negotiate DATAGRAM with `MaxDatagramSendSize - 20 >= 64`; otherwise the connection fails closed before any bearer is sent. `tcpFec` must stay `true` and `udpFec` must stay `false` — UDP FEC is rejected at validation and UDP associations fail closed. `allowPlainFallback` retries plain v1 only when explicitly enabled and only on ALPN `0x178` before bearer. If both sides are configured and bulk flows still stall or fail, check the FEC reliability follow-up in [Status and limits](status.md) and see [QUIC-FEC/1](quic-fec.md).
 
 **`cli.dns_trust_root_required`** — encrypted DNS (`doh` or `dot`) needs `--dns-trust-root <file>`. The DNS trust root is separate from the QUIC `--trust-root`.
 

@@ -61,6 +61,7 @@ public sealed class CodedDatagramReceiver : IDisposable
     private bool _eofReportPending;
     private bool _deliveryBlocked;
     private long _lastReportAtMs = long.MinValue / 4;
+    private uint _lastReportedCumBlockId;
     private long _deliveredBytes;
     private long _retainedBlockBytes;
     private int _disposed;
@@ -106,8 +107,7 @@ public sealed class CodedDatagramReceiver : IDisposable
         // Keep enough shared/per-flow block budget free for the in-order block to be
         // allocated and delivered. Out-of-order blocks may otherwise pin the entire
         // ledger while the delivery cursor waits for a dropped leading block.
-        _nextBlockReserveBytes = (long)_kMax * _maxSymbolBytes
-            + (long)Math.Min(_rMax, 8) * _maxSymbolBytes
+        _nextBlockReserveBytes = ((long)_kMax + _rMax) * _maxSymbolBytes
             + (long)_kMax * sizeof(ushort)
             + (long)_rMax * sizeof(int);
     }
@@ -603,7 +603,7 @@ public sealed class CodedDatagramReceiver : IDisposable
                 break;
             }
         }
-        if (!pending) return;
+        if (!pending && _nextDeliverBlockId == _lastReportedCumBlockId) return;
         long elapsed = nowMs - _lastReportAtMs;
         if (elapsed >= _reportIntervalMs || (_reportNeeded && elapsed >= 5))
         {
@@ -616,6 +616,7 @@ public sealed class CodedDatagramReceiver : IDisposable
     private void SendReport(long nowMs)
     {
         _ = nowMs;
+        _lastReportedCumBlockId = _nextDeliverBlockId;
         var candidates = new List<ReceiveBlock>();
         foreach (ReceiveBlock block in _blocks.Values)
         {
@@ -699,6 +700,24 @@ public sealed class CodedDatagramReceiver : IDisposable
             {
                 _fatalProtocolError = true;
                 break;
+            }
+            if (k == 1)
+            {
+                // Every closed one-symbol block carries exactly W bytes. A short single
+                // symbol is emitted with block-local W equal to its length (timer flush or
+                // a single-symbol EOF write), so a recovered symbol can be delivered
+                // without waiting for FIN or a later block.
+                ushort soleLength = block.DataLengths[0];
+                if (soleLength != 0 && soleLength != block.W)
+                {
+                    _fatalProtocolError = true;
+                    return;
+                }
+                if (!Deliver(block.Data.AsSpan(0, block.W))) return;
+                RemoveBlock(block);
+                _nextDeliverBlockId++;
+                BlocksCompleted++;
+                continue;
             }
             bool knownNotFinal = (_fin is not null && _fin.LastBlockId > block.BlockId) || _highestSeenBlockId > block.BlockId;
             ushort lastLength = block.DataLengths[k - 1];

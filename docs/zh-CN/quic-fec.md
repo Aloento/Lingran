@@ -1,6 +1,6 @@
 # QUIC-FEC/1 profile（`ts1-quic-fec/1`）
 
-**状态：实验性、默认关闭的 TCP profile。** TCP 编码数据报可靠层（CDRL）已在 `TsubasaSharp.QuicFec` 实现，并通过显式配置接入 `TsubasaSharp.QuicStreams`、ServerHost 与 CLI。UDP CDF **未实现**：本 profile 仅支持 TCP，UDP 关联失败关闭。本文记录当前代码实现的线格式契约，不作吞吐声明，也尚未有封存的 A1 基准。
+**状态：实验性、默认关闭的 TCP profile。** TCP 编码数据报可靠层（CDRL）已在 `TsubasaSharp.QuicFec` 实现，并通过显式配置接入 `TsubasaSharp.QuicStreams`、ServerHost 与 CLI（仅 CLI 与 ServerHost；未接入 Desktop）。UDP CDF **未实现**：本 profile 仅支持 TCP，UDP 关联失败关闭。本文记录当前代码实现的线格式契约，不作吞吐声明，也尚未有封存的 A1 基准。
 
 ## 1. 范围与不变量
 
@@ -43,7 +43,7 @@
 
 - Accepted 后，后续每条客户端双向 stream 仍以不变的 flow open 开头：TCP `TcpExitProtocol.EncodeRequest`（9 或 21 字节），服务端回复既有 2 字节状态（`[1, status]`）。失败时发送正常失败状态且不创建 FEC flow。
 - 成功 TCP flow 的 `flowId = 控制流 QUIC stream ID 低 32 位`。服务端在 FEC profile 下直接以 `InvalidRequest`/不可用拒绝 UDP open，不调用 authorizer 或出口 connector；客户端也拒绝打开 UDP 关联并返回 `Unavailable`，不调用自身 authorizer。
-- `flowId` 在单连接内唯一；未知/已关闭/方向不符的 DATAGRAM 丢弃。flow 的配置符号大小在生命周期内固定为 `min(本地 MaxSymbolBytes, 协商 MaxSymbolBytes, MsQuic MaxDatagramSendSize - 20)`，且至少 64 字节。所有 flow 尺寸的块及其 REPAIR 符号使用该 W。唯一例外是计时器触发的纯部分块（只有一个短数据符号、尚无完整符号）：该块及其 REPAIR 符号使用等于其数据长度的块内 W（1..flow W）；W 始终在每条 DATAGRAM 头中携带，且同一块内必须一致。
+- `flowId` 在单连接内唯一；未知/已关闭/方向不符的 DATAGRAM 丢弃。flow 的配置符号大小在生命周期内固定为 `min(本地 MaxSymbolBytes, 协商 MaxSymbolBytes, MsQuic MaxDatagramSendSize - 20)`，且至少 64 字节。所有 flow 尺寸的块及其 REPAIR 符号使用该 W。唯一例外是单短符号块：计时器触发的纯部分块（只有一个短数据符号、尚无完整符号），或写完成时没有打开块且只剩待发部分字节所形成的单符号末块。该块及其 REPAIR 符号使用等于其数据长度的块内 W（1..flow W），其唯一数据符号长度为完整 W；W 始终在每条 DATAGRAM 头中携带，且同一块内必须一致。
 
 ## 5. 线格式
 
@@ -63,7 +63,7 @@
 | 18..19 | reserved | u16 | 必须为 0。 |
 
 - 总长必须等于 `20 + (DATA ? dataLen : symbolBytes)`。
-- DATA 参与编码时零填充到 W；在 flow 尺寸的块中，只有发送方向的最后一个符号可短于 W；k 已知时非末尾 DATA 必须 `dataLen == W`。在计时器触发的纯部分块中，其唯一数据符号和 REPAIR 符号都使用块内 W，且 `dataLen == W`。完全没有数据的发送方向使用下方空 FIN 哨兵，不产生块。
+- DATA 参与编码时零填充到 W；在 flow 尺寸的块中，只有发送方向的最后一个符号可短于 W；k 已知时非末尾 DATA 必须 `dataLen == W`。在单短符号块（k=1）中，其唯一数据符号和 REPAIR 符号都使用块内 W，且 `dataLen == W`；因此每个已关闭的 k=1 块都恰好携带一个 W 字节完整符号。完全没有数据的发送方向使用下方空 FIN 哨兵，不产生块。
 - REPAIR 载荷为 W 字节奇偶符号。未知/保留字段非零、长度不符、索引/W/blockK 冲突、重复 parity 行、超出 k、块交付后再现状态等，按丢弃计数或 flow 失败处理，不得以异常打崩 MsQuic pump。
 - 块 k 由首个非零 DATA blockK 或 BLOCK/REPAIR 元数据确定，之后不得改变；出现 >=k 的 data/parity 位即协议违规。所有块处理均有边界防御，畸形输入不能越界访问分配数组。
 
@@ -99,17 +99,17 @@ body[frameLen - 2]
 
 ### 6.2 发送端块与修复
 
-- 每个方向把 TCP 字节流切为最多 kMax 个数据符号的块（kMax = options 与对端 hello 的较小值，默认 64）。DATA 填满 W 字节即立即发送。块在达到 kMax、`BlockFlushMs`（默认 10 ms，1..50）到期或写完成时关闭；关闭确定 k、发送 BLOCK 并发送 r 个修复行。至少含一个完整符号的块使用 flow 固定的 W；若它是发送方向的最后一块，写完成时把待发字节追加为末尾 DATA 符号，`dataLen < W`，由 FIN.LastDataLen 确认长度。计时器到期时若无打开块且只剩待发部分字节，则把这些字节作为自包含的纯部分块（k=1）发出：块内 W 等于待发长度且 `dataLen == W`，因此其末尾符号是完整的，可像普通非末尾块一样直接交付或由 parity 恢复。完全空的发送方向改发空 FIN 哨兵，不产生块。
+- 每个方向把 TCP 字节流切为最多 kMax 个数据符号的块（kMax = options 与对端 hello 的较小值，默认 64）。DATA 填满 W 字节即立即发送。块在达到 kMax、`BlockFlushMs`（默认 10 ms，1..50）到期或写完成时关闭；关闭确定 k、发送 BLOCK 并发送 r 个修复行。至少含一个完整符号的块使用 flow 固定的 W；若它仍是发送方向最后一块，写完成时把待发字节追加为末尾 DATA 符号，`dataLen < W`（此时 k>=2），由 FIN.LastDataLen 确认长度。计时器到期时若无打开块且只剩待发部分字节，或写完成时方向没有打开块且只剩待发部分字节，则把这些字节作为自包含的单符号块（k=1）发出：块内 W 等于待发长度且 `dataLen == W`，FIN.LastDataLen 也等于该 W。因此每个已关闭的 k=1 块都有长度为完整 W 的唯一符号，可直接交付或由 parity 恢复，无需等待 FIN 或后续块。完全空的发送方向改发空 FIN 哨兵，不产生块。
 - 每块修复数 r 取 `[0, min(maxParityR, floor(maxOverheadRatio*k), 255-k)]` 中满足 `P(Binomial(k+r, p) > r) <= TargetResidual` 的最小值，p 为当前丢包估计。k<4 且 p>0 时上限为 1，依赖 HARQ/重传。默认 `TargetResidual=0.002`、`MaxOverheadRatio=1.25`：k=64、p=5% 时 r=10，p=40% 时 r=70（二项尾概率已包含 parity 自身丢失）。
 - 丢包估计（`FecLossEstimator`）：最近至多 64 个块观测，95% Wilson 置信区间上界（z=1.96），单块丢包 >=20% 时触发按 0.85 衰减的突发保护，估计截断到 0.6；无样本时用构造参数给出的初始概率（生产为 0）。块在 `ReportIntervalMs` 后由其 REPORT 采样。零丢包窗口估计为 0，不付 parity。
-- REPORT 中缺失位条目相当于 NACK：处理时移除 `blockId < cumBlockId` 的块或数据已齐的块；对未完成块每次报告最多追加 16 个 HARQ parity 行（受协商 rMax 与 `255-k` 限制）。截止后直接重传缺失 DATA：延迟 `clamp(4 * SRT, 150 ms, 2000 ms)`，最多 6 轮指数退避；一轮按块计数一次，与这一轮重传多少符号无关；耗尽后以 `0x2002` 中止 flow。RTT 取创建 flow 时的 MsQuic SRTT 并截断到 u16 ms。
+- REPORT 中缺失位条目相当于 NACK：处理时移除 `blockId < cumBlockId` 的块或数据已齐的块；对未完成块每次报告最多追加 16 个 HARQ parity 行（受协商 rMax 与 `255-k` 限制）。截止后直接重传缺失 DATA：延迟 `clamp(4 * SRT, 150 ms, 2000 ms)`，最多 6 轮指数退避；一轮按块计数一次，与这一轮重传多少符号无关。当 REPORT 的 `cumBlockId` 超过此前报告的游标时，其余未确认块获得新的 6 轮预算（下次重试截止重置为 `now + clamp(4 * SRT, 150 ms, 2000 ms)`）；没有累计进展时，6 轮耗尽仍以 `0x2002` 中止 flow。RTT 取创建 flow 时的 MsQuic SRTT 并截断到 u16 ms。
 - 发送端受 `sentBytes - REPORT.deliveredBytes <= FlowWindowBytes` 及连接级共享 credit 池约束。适配器把 REPORT 的 deliveredBytes 改写为应用实际 `ReadAsync` 消费的字节数，并在消费前进且没有待发块报告时合成仅含 credit 的 REPORT。
 
 ### 6.3 接收端交付与报告
 
-- 接收窗口内跟踪块：`maxBlocksAhead = min(options.MaxBlocksAhead, FlowWindowBytes / (kMax * maxSymbolBytes) + 2)`。每个接收端在分配前把保留的块缓冲（包括 DATA 数组、长度数组、按需增长的 parity 容量与元数据）同时计入其每 flow 预算 `min(FlowWindowBytes, ConnectionWindowBytes)` 和每连接共享接收账本 `ConnectionWindowBytes`；同一连接全部 flow 的保留总和绝不超过连接窗口。乱序块分配会为交付游标保留一个最大块的余额，避免后续块在首块等待恢复时占满整个账本。超限丢弃并计 `MemoryDrops`，不分配；释放或 Dispose flow 时把其保留字节归还账本。窗口外/重复符号丢弃计数。
-- 收齐全部 k 个 DATA 符号（直接或重建）即可交付；最后数据符号仅在 FIN 确认后用 `FIN.LastDataLen` 交付，由 parity 恢复的末尾符号等待 FIN。非末尾直接符号长度必须为 W；短的非末尾符号绝不被零填充交付。块严格按 blockId 顺序交付，绝不越过缺口交付后续块。数据回调可因临时背压返回 false；接收端此时保留该块、不推进交付游标，并在 `Tick` 中重试，已接受字节绝不重复交付，块在账本中的计费也不释放。最后一帧块 + FIN 后只触发一次 EOF；空方向空 FIN 同样只触发一次。
-- 每 `ReportIntervalMs`（默认 20 ms，5..100）、需要报告的路径（最快 5 ms 一次）以及方向内曾存在编码块时的 EOF，接收端发送 REPORT：累计已交付字节/块游标与至多 64 条 entry。空方向不发最终 REPORT；最终报告最多一次；重复空 FIN 属协议违规。
+- 接收窗口内跟踪块：`maxBlocksAhead = min(options.MaxBlocksAhead, FlowWindowBytes / (kMax * maxSymbolBytes) + 2)`。每个接收端在分配前把保留的块缓冲（包括 DATA 数组、长度数组、按需增长的 parity 容量与元数据）同时计入其每 flow 预算 `min(FlowWindowBytes, ConnectionWindowBytes)` 和每连接共享接收账本 `ConnectionWindowBytes`；同一连接全部 flow 的保留总和绝不超过连接窗口。乱序块分配为交付游标处的块保留完整最坏情况分配的余额——`(kMax + rMax) * maxSymbolBytes + kMax * sizeof(ushort) + rMax * sizeof(int)` 字节（覆盖全部 DATA 槽位、完整 parity 容量与元数据）——避免后续块在首块等待恢复时占满整个账本。超限丢弃并计 `MemoryDrops`，不分配；释放或 Dispose flow 时把其保留字节归还账本。窗口外/重复符号丢弃计数。
+- 收齐全部 k 个 DATA 符号（直接或重建）即可交付；k>=2 时最后数据符号仅在 FIN 确认后用 `FIN.LastDataLen` 交付，由 parity 恢复的末尾符号等待 FIN。每个已关闭的 k=1 块只有一个长度为完整 W 的数据符号，收齐（无论是直接收到还是由 parity 恢复）后即可交付，不等待 FIN 或后续块。非末尾直接符号长度必须为 W；短的非末尾符号绝不被零填充交付。块严格按 blockId 顺序交付，绝不越过缺口交付后续块。数据回调可因临时背压返回 false；接收端此时保留该块、不推进交付游标，并在 `Tick` 中重试，已接受字节绝不重复交付，块在账本中的计费也不释放。最后一帧块 + FIN 后只触发一次 EOF；空方向空 FIN 同样只触发一次。
+- 每 `ReportIntervalMs`（默认 20 ms，5..100）、需要报告的路径（最快 5 ms 一次）以及方向内曾存在编码块时的 EOF，接收端发送 REPORT：累计已交付字节/块游标与至多 64 条 entry。当块已交付进适配器队列、没有待报告的候选块且应用消费尚未前进时，也会发送带更新 `cumBlockId` 的 REPORT 向发送端确认交付，使其在应用背压期间停止直接重传。空方向不发最终 REPORT；最终报告最多一次；重复空 FIN 属协议违规。
 - 报告候选包括游标以上任何已有 data/parity/已学 k 的块。EOF 时若仍有非末尾缺口则失败，绝不交付零填充。EOF 后的数据、重复或冲突元数据拒绝/判致命。
 
 ## 7. 流控、内存与生命周期
@@ -123,6 +123,25 @@ body[frameLen - 2]
 ## 8. 配置与 CLI
 
 本 profile **默认关闭**（`quicStream.fec.enabled=false`；代码 `QuicFecOptions.Enabled=false`）。关闭时监听不提供新 ALPN，客户端行为不变。启用 FEC 的客户端在配置加载和运行期都要求 `quicStream.enableDatagrams=true`；启用 FEC 的服务端有效开启 DATAGRAM。`fec.tcpFec` 默认 true、`fec.udpFec` 默认 false：`fec.udpFec=true`（或 `--quic-fec-udp`）以及 `fec.tcpFec=false`（或 `--no-quic-fec-tcp`）都会被识别但在校验时拒绝（`NotSupportedException`；CLI `cli.quic_fec_config_invalid`，ServerHost `host.quic_stream_options_invalid`），因为仅实现 TCP CDRL，UDP CDF 不可用。
+
+最小启用片段（加入已有合法客户端或服务端文档；所有必填字段仍然适用）：
+
+客户端：
+
+```json
+"quicStream": {
+  "enableDatagrams": true,
+  "fec": { "enabled": true }
+}
+```
+
+服务端（位于已有的 `quicStream` 对象内）：
+
+```json
+"fec": { "enabled": true }
+```
+
+服务端 schema 没有 `enableDatagrams` 字段：启用 FEC 的服务端会自行对该监听器开启 DATAGRAM。`fec.allowPlainFallback` 仅限客户端。Desktop 未接入 QUIC-FEC/1。
 
 | 配置键（`quicStream.fec.*`） | CLI | 默认 | 范围/备注 |
 |---|---|---|---|
@@ -154,5 +173,5 @@ body[frameLen - 2]
 
 ## 10. 验证证据与未完成工作
 
-- 当前验证（worktree 分支 `v1/agent/thin-fec`，未封存 A1 基准）：纯内核测试覆盖 GF/Cauchy 编解码、线格式、hello 协商、冗余表、CDRL/HARQ 回环与恶意接收端用例；真实 MsQuic FEC 回环覆盖干净 echo、空半关闭、慢消费者背压、非对称能力最小值、3 MiB 跨窗口 echo、共享连接 credit、单向丢包恢复、原始错误 bearer 顺序、能力不匹配、UDP 失败关闭、对端 ABORT/畸形控制帧 I/O 失败、早期 DATAGRAM 协商拒绝，以及取消后的 FIN 重试。原生测试需要应用本地 MsQuic 2.6.5 运行时。
+- 评审 tip `7a688e67` 的当前验证（第 6 轮通过，合并入 main `e4ee22e6` 之前；未封存 A1 基准）：目标构建 0 警告/0 错误；`QuicStreams.Tests` 98/98 连续 3/3 次通过；`QuicFec.Tests` 67/67；`QuicFecControlQueueTests` 4/4；`Config.Tests` 314/314；`QuicLook.Tests` 58/58。评审指出一个过滤后的 10 次慢消费者压力批次中出现过罕见的负载敏感失败，属于遗留测试稳定性跟进项。纯内核测试覆盖 GF/Cauchy 编解码、线格式、hello 协商、冗余表、CDRL/HARQ 回环与恶意接收端用例；真实 MsQuic FEC 回环覆盖干净 echo、空半关闭、慢消费者背压、非对称能力最小值、3 MiB 跨窗口 echo、共享连接 credit、单向丢包恢复、原始错误 bearer 顺序、能力不匹配、UDP 失败关闭、对端 ABORT/畸形控制帧 I/O 失败、早期 DATAGRAM 协商拒绝，以及取消后的 FIN 重试。原生测试需要应用本地 MsQuic 2.6.5 运行时。该证据为合并前快照，不是合并后代码树的完整运行。平台合并之后，main `fb2a1bd` 的 CI 运行 `52694720319` 通过了 10 个任务中的 9 个，但 macOS 原生 `osx-x64` leg 的 `QuicStreams.Tests` 98 项中有 2 项失败（`Fec_recovers_bulk_echo_under_real_directional_packet_loss` 与 `Fec_bulk_echo_larger_than_flow_window_waits_for_reports_and_preserves_bytes`）；该 FEC 可靠性问题正在跟进修复，并记录在[状态与限制](status.md)。
 - 尚未完成/限制：UDP CDF（明确未实现且失败关闭）、ARM64 SIMD 加速（当前标量回退）、跨平台矩阵运行、M1 丢包吞吐证明（含 BBR/CUBIC 交互）以及与上游 Tsubasa/VLESS/Hysteria2 的 A1 公平对比。回环测试不能推导任何性能结论。

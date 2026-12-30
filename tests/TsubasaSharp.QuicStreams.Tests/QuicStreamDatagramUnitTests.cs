@@ -104,6 +104,71 @@ public sealed class QuicStreamDatagramUnitTests
     }
 
     [Fact]
+    public void Datagram_header_writer_matches_the_encoder_without_allocating()
+    {
+        byte[] encoded = QuicStreamDatagramProtocol.EncodeDatagram(0xA1B2C3D4u, "payload"u8.ToArray());
+        Span<byte> header = stackalloc byte[QuicStreamDatagramProtocol.DatagramHeaderLength];
+        QuicStreamDatagramProtocol.WriteDatagramHeader(0xA1B2C3D4u, header);
+        Assert.Equal(encoded[..6], header.ToArray());
+        Assert.Throws<ArgumentException>(() =>
+        {
+            Span<byte> tooSmall = stackalloc byte[5];
+            QuicStreamDatagramProtocol.WriteDatagramHeader(1, tooSmall);
+        });
+    }
+
+    [Fact]
+    public async Task Datagram_queue_bounds_drop_oldest_and_drains_after_completion()
+    {
+        var queue = new UdpDatagramQueue(2);
+        Assert.True(queue.TryEnqueue([1], out bool droppedFirst));
+        Assert.False(droppedFirst);
+        Assert.True(queue.TryEnqueue([2], out bool droppedSecond));
+        Assert.False(droppedSecond);
+        Assert.True(queue.TryEnqueue([3], out bool droppedThird));
+        Assert.True(droppedThird);
+        Assert.Equal(1, queue.Dropped);
+
+        (byte[] Buffer, int Length)? first = await queue.ReceiveAsync(CancellationToken.None);
+        Assert.NotNull(first);
+        Assert.Equal(new byte[] { 2 }, first!.Value.Buffer.AsSpan(0, first.Value.Length).ToArray());
+        UdpDatagramQueue.Return(first.Value.Buffer);
+        queue.Complete();
+        Assert.False(queue.TryEnqueue([4]));
+        (byte[] Buffer, int Length)? second = await queue.ReceiveAsync(CancellationToken.None);
+        Assert.NotNull(second);
+        Assert.Equal(new byte[] { 3 }, second!.Value.Buffer.AsSpan(0, second.Value.Length).ToArray());
+        UdpDatagramQueue.Return(second.Value.Buffer);
+        Assert.Null(await queue.ReceiveAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Datagram_queue_wakes_waiter_handles_cancellation_and_rejects_second_waiter()
+    {
+        var queue = new UdpDatagramQueue(1);
+        using (var cancelFirst = new CancellationTokenSource())
+        {
+            ValueTask<(byte[] Buffer, int Length)?> canceled = queue.ReceiveAsync(cancelFirst.Token);
+            Assert.Throws<InvalidOperationException>(() => queue.ReceiveAsync(CancellationToken.None));
+            cancelFirst.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await canceled);
+        }
+
+        using var waitCancel = new CancellationTokenSource();
+        ValueTask<(byte[] Buffer, int Length)?> waiting = queue.ReceiveAsync(waitCancel.Token);
+        Assert.False(waiting.IsCompleted);
+        Assert.True(queue.TryEnqueue("wake"u8));
+        (byte[] Buffer, int Length)? item = await waiting;
+        Assert.NotNull(item);
+        Assert.Equal("wake"u8.ToArray(), item!.Value.Buffer.AsSpan(0, item.Value.Length).ToArray());
+        UdpDatagramQueue.Return(item.Value.Buffer);
+
+        ValueTask<(byte[] Buffer, int Length)?> completedWait = queue.ReceiveAsync(waitCancel.Token);
+        queue.CompleteAndDrain();
+        Assert.Null(await completedWait);
+    }
+
+    [Fact]
     public void Maximum_udp_payload_accounts_for_the_six_byte_header_and_65507_cap()
     {
         Assert.Equal(0, QuicStreamDatagramProtocol.GetMaxUdpPayload(0));
@@ -113,6 +178,22 @@ public sealed class QuicStreamDatagramUnitTests
         Assert.Equal(65507, QuicStreamDatagramProtocol.GetMaxUdpPayload(65513));
         Assert.Equal(65507, QuicStreamDatagramProtocol.GetMaxUdpPayload(65514));
         Assert.Equal(65507, QuicStreamDatagramProtocol.GetMaxUdpPayload(int.MaxValue));
+    }
+
+    [Fact]
+    public async Task Socket_udp_exit_connector_defaults_to_explicit_4mib_and_validates_buffer_bounds()
+    {
+        var defaults = new SocketUdpExitConnector();
+        Assert.Equal(4 * 1024 * 1024, defaults.SocketReceiveBufferBytes);
+        var explicitConnector = new SocketUdpExitConnector(256 * 1024);
+        Assert.Equal(256 * 1024, explicitConnector.SocketReceiveBufferBytes);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SocketUdpExitConnector(64 * 1024 - 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SocketUdpExitConnector(16 * 1024 * 1024 + 1));
+
+        await using IUdpExitConnection connection = await explicitConnector.ConnectAsync(
+            new UdpExitRequest(IPAddress.Loopback, 9), CancellationToken.None);
+        Assert.IsType<IPEndPoint>(connection.LocalEndPoint);
+        await connection.DisposeAsync();
     }
 
     [Fact]

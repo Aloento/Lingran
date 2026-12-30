@@ -428,4 +428,81 @@ public sealed class ReceiverHardeningTests
             Assert.Equal(0, credit.UsedBytes);
         }
     }
+
+    [Fact]
+    public void Out_of_order_blocks_leave_full_in_order_harq_parity_headroom()
+    {
+        const int window = 1024 * 1024;
+        QuicFecOptions options = Options(maxBlockK: 16, maxParityR: 96, flowWindow: window);
+        options.MaxSymbolBytes = 1200;
+        FecCapabilities negotiated = Negotiated(maxBlockK: 16, maxParityR: 96, maxSymbolBytes: 1200);
+        var credit = new FecReceiveCredit(window);
+        long deliveredBytes = 0;
+        var receiver = new CodedDatagramReceiver(
+            7, options, negotiated, 60, data => { deliveredBytes += data.Length; return true; }, null, _ => { }, credit);
+
+        uint accepted = 1;
+        for (; accepted < 80; accepted++)
+        {
+            long dropsBefore = receiver.MemoryDrops;
+            for (int symbol = 0; symbol < 16; symbol++)
+            {
+                receiver.OnDatagram(Data(accepted, blockK: 16, index: (ushort)symbol, symbolBytes: 1200, dataLen: 1200), 0);
+            }
+            if (receiver.MemoryDrops > dropsBefore) break;
+        }
+        Assert.True(receiver.MemoryDrops > 0, "Out-of-order blocks should have reached the per-flow receive budget.");
+        Assert.True(accepted > 20);
+        long retainedBefore = receiver.RetainedBlockBytes;
+        Assert.True(retainedBefore > 0);
+
+        // Block 0 is the in-order block. All of its data is missing and it needs a full block of
+        // HARQ parity to decode; the out-of-order blocks must have left enough ledger headroom.
+        receiver.OnControlFrame(new FecBlockFrame(0, 16, 16), 0);
+        for (int seq = 0; seq < 16; seq++)
+        {
+            receiver.OnDatagram(Repair(blockId: 0, blockK: 16, index: (ushort)(16 + seq), symbolBytes: 1200), 0);
+        }
+        receiver.Tick(1);
+
+        Assert.False(receiver.ProtocolViolation);
+        Assert.Equal(1, receiver.BlocksDecoded);
+        Assert.Equal(accepted, receiver.NextDeliverBlockId);
+        Assert.Equal(deliveredBytes, (long)accepted * 16 * 1200);
+        Assert.Equal(0, receiver.RetainedBlockBytes);
+        Assert.Equal(receiver.RetainedBlockBytes, credit.UsedBytes);
+        receiver.Dispose();
+        Assert.Equal(0, credit.UsedBytes);
+    }
+
+    [Fact]
+    public void Receiver_emits_ack_report_when_delivered_blocks_leave_no_pending_candidates()
+    {
+        QuicFecOptions options = Options(maxBlockK: 8, maxParityR: 4);
+        FecCapabilities negotiated = Negotiated(maxBlockK: 8, maxParityR: 4);
+        var credit = new FecReceiveCredit(options.ConnectionWindowBytes);
+        var reports = new List<FecReportFrame>();
+        long deliveredBytes = 0;
+        var receiver = new CodedDatagramReceiver(
+            7, options, negotiated, 60,
+            data => { deliveredBytes += data.Length; return true; },
+            null,
+            frame => { if (frame is FecReportFrame report) reports.Add(report); },
+            credit);
+
+        receiver.OnDatagram(Data(blockId: 0, blockK: 1, index: 0, symbolBytes: 64, dataLen: 64), 0);
+        receiver.OnDatagram(Data(blockId: 1, blockK: 1, index: 0, symbolBytes: 64, dataLen: 64), 1);
+        Assert.Equal(128, deliveredBytes);
+        Assert.Equal(0, receiver.RetainedBlockBytes);
+        receiver.Tick(10);
+
+        FecReportFrame ack = Assert.Single(reports);
+        Assert.Equal(2u, ack.CumBlockId);
+        Assert.Empty(ack.Entries);
+        Assert.Equal(128UL, ack.DeliveredBytes);
+        receiver.Tick(40);
+        Assert.Single(reports);
+        receiver.Dispose();
+        Assert.Equal(0, credit.UsedBytes);
+    }
 }

@@ -31,10 +31,12 @@ public sealed class QuicStreamDatagramConfigTests
         ExitAllowRuleConfig rule = Assert.Single(udp.Allow);
         Assert.Equal("127.0.0.1/32", rule.Cidr);
         Assert.Equal([53, 5353], rule.Ports.ToArray());
+        Assert.Equal(ConfigDefaults.UdpExitSocketReceiveBufferBytes, udp.SocketReceiveBufferBytes);
         Assert.Equal([443], Assert.Single(quic.Allow).Ports.ToArray());
 
         string json = ConfigCodec.Serialize(server);
         Assert.Contains("\"udpExit\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"socketReceiveBufferBytes\": 4194304", json, StringComparison.Ordinal);
         ServerConfig reparsed = Fixtures.Parse(ConfigCodec.ParseServer(json));
         Assert.Equal(server, reparsed);
         Assert.Equal(server.GetHashCode(), reparsed.GetHashCode());
@@ -47,6 +49,7 @@ public sealed class QuicStreamDatagramConfigTests
             Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [54] }],
         };
         Assert.NotEqual(quic.UdpExit, changed);
+        Assert.NotEqual(quic.UdpExit, quic.UdpExit with { SocketReceiveBufferBytes = 1024 * 1024 });
         Assert.NotEqual(server, server with
         {
             QuicStream = quic with { UdpExit = changed },
@@ -59,6 +62,53 @@ public sealed class QuicStreamDatagramConfigTests
         {
             QuicStream = quic with { Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [53] }] },
         });
+    }
+
+    [Fact]
+    public void Server_udp_exit_socket_receive_buffer_roundtrips_and_enforces_bounds()
+    {
+        string explicitBuffer = Fixtures.WithServerField(Fixtures.ServerJson, """
+          "quicStream": {
+            "bind": "0.0.0.0", "port": 4433, "tokenStoreDirectory": "/var/lib/tsubasa/example-tokens",
+            "allow": [{ "cidr": "127.0.0.1/32", "ports": [443] }],
+            "udpExit": { "allow": [{ "cidr": "127.0.0.1/32", "ports": [53] }], "socketReceiveBufferBytes": 1048576 }
+          }
+          """);
+        ServerConfig parsed = Fixtures.Parse(ConfigCodec.ParseServer(explicitBuffer));
+        ServerQuicStreamConfig quic = Assert.IsType<ServerQuicStreamConfig>(parsed.QuicStream);
+        Assert.Equal(1024 * 1024, Assert.IsType<ServerQuicStreamUdpExitConfig>(quic.UdpExit).SocketReceiveBufferBytes);
+        string json = ConfigCodec.Serialize(parsed);
+        Assert.Contains("\"socketReceiveBufferBytes\": 1048576", json, StringComparison.Ordinal);
+        ServerConfig reparsed = Fixtures.Parse(ConfigCodec.ParseServer(json));
+        Assert.Equal(parsed, reparsed);
+        Assert.Equal(parsed.GetHashCode(), reparsed.GetHashCode());
+
+        string tooSmall = Fixtures.WithServerField(Fixtures.ServerJson, """
+          "quicStream": {
+            "bind": "0.0.0.0", "port": 4433, "tokenStoreDirectory": "/var/lib/tsubasa/example-tokens",
+            "allow": [{ "cidr": "127.0.0.1/32", "ports": [443] }],
+            "udpExit": { "allow": [{ "cidr": "127.0.0.1/32", "ports": [53] }], "socketReceiveBufferBytes": 65535 }
+          }
+          """);
+        AssertDiagnostic(ConfigCodec.ParseServer(tooSmall), ConfigErrorCodes.OutOfRange, "$.quicStream.udpExit.socketReceiveBufferBytes");
+
+        string tooLarge = Fixtures.WithServerField(Fixtures.ServerJson, """
+          "quicStream": {
+            "bind": "0.0.0.0", "port": 4433, "tokenStoreDirectory": "/var/lib/tsubasa/example-tokens",
+            "allow": [{ "cidr": "127.0.0.1/32", "ports": [443] }],
+            "udpExit": { "allow": [{ "cidr": "127.0.0.1/32", "ports": [53] }], "socketReceiveBufferBytes": 16777217 }
+          }
+          """);
+        AssertDiagnostic(ConfigCodec.ParseServer(tooLarge), ConfigErrorCodes.OutOfRange, "$.quicStream.udpExit.socketReceiveBufferBytes");
+
+        string wrongType = Fixtures.WithServerField(Fixtures.ServerJson, """
+          "quicStream": {
+            "bind": "0.0.0.0", "port": 4433, "tokenStoreDirectory": "/var/lib/tsubasa/example-tokens",
+            "allow": [{ "cidr": "127.0.0.1/32", "ports": [443] }],
+            "udpExit": { "allow": [{ "cidr": "127.0.0.1/32", "ports": [53] }], "socketReceiveBufferBytes": "1048576" }
+          }
+          """);
+        AssertDiagnostic(ConfigCodec.ParseServer(wrongType), ConfigErrorCodes.InvalidType, "$.quicStream.udpExit.socketReceiveBufferBytes");
     }
 
     [Fact]

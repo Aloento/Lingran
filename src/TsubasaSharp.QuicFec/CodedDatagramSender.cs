@@ -70,6 +70,7 @@ public sealed class CodedDatagramSender
     private uint _lastBlockId;
     private ushort _lastSymbolIndex;
     private ushort _lastDataLength;
+    private uint _cumulativeDeliveredBlockId;
 
     /// <summary>Creates a sender for one flow direction. Requires options.Enabled and negotiated TCP capability.</summary>
     public CodedDatagramSender(
@@ -234,7 +235,9 @@ public sealed class CodedDatagramSender
         if (_aborted) throw new InvalidOperationException("Sender is aborted.");
         if (_openBlock is not null || _pendingCount > 0)
         {
-            if (_openBlock is null) _openBlock = new SendBlock(_nextBlockId++, _symbolBytes, _kMax, nowMs);
+            // A lone final short symbol uses block-local W equal to its length, matching the
+            // timer-flushed single-symbol rule. This makes every closed k=1 block self-describing.
+            if (_openBlock is null) _openBlock = new SendBlock(_nextBlockId++, _pendingCount, _kMax, nowMs);
             SendBlock open = _openBlock;
             if (_pendingCount > 0)
             {
@@ -329,6 +332,19 @@ public sealed class CodedDatagramSender
         long delivered = (long)Math.Min(report.DeliveredBytes, (ulong)Math.Max(0, _sentAppBytes));
         if (delivered > _ackedDeliveredBytes) _ackedDeliveredBytes = delivered;
         _unacked.RemoveAll(block => block.BlockId < report.CumBlockId);
+        if (report.CumBlockId > _cumulativeDeliveredBlockId)
+        {
+            _cumulativeDeliveredBlockId = report.CumBlockId;
+            // Delivery-cursor progress means the receiver is making room for blocks it may
+            // previously have dropped while they were out of order. Give those blocks a fresh
+            // bounded retry budget; a peer that stops reporting progress still hits the cap.
+            foreach (SendBlock block in _unacked)
+            {
+                if (block.PendingMissingMask == 0) continue;
+                block.DirectAttempts = 0;
+                block.NextDirectRetransmitAtMs = nowMs + _directRetransmitAfterMs;
+            }
+        }
         foreach (FecReportEntry entry in report.Entries)
         {
             SendBlock? block = null;

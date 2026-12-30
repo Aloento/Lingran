@@ -140,9 +140,9 @@ staging a source-build RID fails closed.
   `https://github.com/openssl/openssl/archive/453eaaa9e6bb1304730abacfbb73d51868cb6ab9.tar.gz`,
   53,371,152 bytes, SHA-256 `f385ca52efde69c4f0d0e2f8af988c28b302eac8126b3dde861a5a10a7be36f0`).
 - Android NDK `27.2.12479018` (r27c) with its clang 18 and GNU Make 4.3; Android SDK CMake `3.31.6`
-  (with Ninja); `ANDROID_PLATFORM=android-26`; Release. Verified on a Windows x64 build host from Git
-  for Windows Bash; the same script targets Ubuntu 24.04 CI, which has not yet been exercised by this
-  slice on a Linux host.
+  (with Ninja); `ANDROID_PLATFORM=android-26`; Release. Verified on both a Windows x64 build host
+  from Git for Windows Bash and the Ubuntu 24.04 GitHub Actions `android-build` job (run
+  52703543177, job 163108625934, head `b6e9468c`), where both ABIs matched the same pinned bytes.
 - Host-only Perl workaround for OpenSSL `Configure` on Windows: Git for Windows' Perl was used with
   pure-Perl modules supplied via `PERL5LIB` (CPAN `Locale::Maketext::Simple` 0.21 and
   `ExtUtils::MakeMaker`, `Pod::Usage`, `Pod::Text`, `Pod::Simple`, `Pod::Escapes` from Strawberry Perl
@@ -241,19 +241,22 @@ Build notes:
 | android-arm64 | arm64-v8a | 6,065,056 | `808c8902426a819b436741804a2000c774fcab8daea750937aadc53b3b1ef3cf` | 9,639,144 | `4b1b421b696c94fbb9f1cb47acadee6ba086e9100b1e95a1f8eab0f272799846` |
 | android-x64 | x86_64 | 6,464,912 | `ea0106cf13812df679c3e5a1cccf8dfef9a2f5e02c19754bdbd38f4a5c11d53f` | 9,772,752 | `68a8bdeaa94a0e15dbaf9f05601e37d2ec910f8ddfd76c0e769f0fe25e08f255` |
 
-Only the stripped columns are pinned in `manifest.json`. The unstripped values record the first
-Windows workspace's debug build: DWARF compilation-directory metadata still contains the checkout
-path, so unstripped bytes and hashes differ between workspace paths. The stripped outputs are the
-deliverables and were byte-identical when rebuilt from two different workspace directories.
+Only the stripped columns are pinned in `manifest.json`. The unstripped values record the Windows
+workspace's debug build: DWARF compilation-directory metadata still contains the checkout path and
+differs between hosts, so unstripped bytes and hashes vary. The stripped outputs are the pinned
+deliverables and were byte-identical between the Windows x64 build host and the Ubuntu 24.04
+GitHub Actions `android-build` job (run 52703543177, job 163108625934, head `b6e9468c`).
 
-### Verification performed (static only)
+### Verification performed (static checks and CI build)
 
 - `scripts/ci/build-msquic-android.sh` completed on the Windows x64 build host (Git Bash, NDK
-  `27.2.12479018`, CMake `3.31.6`): both ABIs were built from freshly extracted, SHA-256-verified
-  tarballs, matched the manifest pins above, staged into `tmp/native-staged/android/<abi>/`, and
-  passed `scripts/ci/verify-android-msquic.py ... --forbid <work> --forbid <sdk>`. A second full
-  build from a different workspace directory produced the same stripped byte size and SHA-256 for
-  both ABIs and also passed the staged verification.
+  `27.2.12479018`, CMake `3.31.6`) and in GitHub Actions run 52703543177 (Ubuntu 24.04, job
+  163108625934): both hosts built both ABIs from freshly extracted, SHA-256-verified tarballs,
+  matched the same manifest pins above, staged into `tmp/native-staged/android/<abi>/`, and passed
+  `scripts/ci/verify-android-msquic.py ... --forbid <work> --forbid <sdk>`. The CI job also ran the
+  managed mobile tests (64 passed, 2 skipped) and the native-gated Linux-host tests (66 passed, 0
+  failed, 0 skipped), built the Release mobile solution and verified both APK `libmsquic.so` entries
+  against the manifest pins.
 - `llvm-readelf -h -d -l`: ELF64 DYN; AArch64 and Advanced Micro Devices X86-64; SONAME
   `libmsquic.so`; `DT_NEEDED` only `libdl.so`, `libm.so`, `libc.so`; three LOAD segments each with
   `Align 0x4000` (16384).
@@ -266,9 +269,10 @@ deliverables and were byte-identical when rebuilt from two different workspace d
 - **Not verified on a device or emulator**: `NativeLibrary.TryLoad` loading `libmsquic.so` from the
   APK native library directory, `MsQuicOpenVersion`/API table open, the 2.6.5 runtime gate, TLS
   handshake, QUIC connection, or any VPN/TUN behavior. Loader unit tests only assert the candidate
-  names produced for Android/Linux. The updated `android-build` CI workflow (Ubuntu 24.04) was
-  YAML-parsed locally but not executed on GitHub Actions in this slice; a Linux-host build of this
-  script is therefore not yet observed.
+  names produced for Android/Linux. The `android-build` CI workflow (Ubuntu 24.04) executed on
+  GitHub Actions in run 52703543177 (job 163108625934, head `b6e9468c`) and succeeded, including the
+  Linux-host build, native-gated tests and APK pin checks. No emulator or device job runs, so
+  on-device loading and VPN/TUN behaviour remain unverified.
 
 ## Current local verification
 - 2026-12-29 (after merging main `fbd23631`): the helper's manifest check passed; the pinned

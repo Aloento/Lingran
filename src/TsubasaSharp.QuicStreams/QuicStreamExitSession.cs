@@ -449,26 +449,44 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
         }
     }
 
-    private async Task PumpDatagramsAsync(MsQuicConnection connection, CancellationToken cancellationToken)
+    private void HandleDatagram(ReadOnlySpan<byte> datagram)
     {
-        try
+        if (!QuicStreamDatagramProtocol.TryDecodeDatagram(datagram, out uint flowId, out int payloadOffset))
         {
-            while (!cancellationToken.IsCancellationRequested)
+            Interlocked.Increment(ref _datagramIngressDropped);
+            return;
+        }
+        ReadOnlySpan<byte> payload = datagram[payloadOffset..];
+        if (payload.Length > _options.UdpOptions.MaxDatagramPayloadBytes)
+        {
+            Interlocked.Increment(ref _datagramIngressDropped);
+            return;
+        }
+        if (_udpFlows.TryGetValue(flowId, out QuicStreamUdpFlow? flow))
+        {
+            if (flow.OnDatagram(payload, out bool droppedOldest))
             {
-                byte[] datagram = await connection.ReceiveDatagramAsync(cancellationToken).ConfigureAwait(false);
-                if (!QuicStreamDatagramProtocol.TryDecodeDatagram(datagram, out uint flowId, out int payloadOffset))
-                    continue;
-                ReadOnlyMemory<byte> payload = datagram.AsMemory(payloadOffset);
-                if (payload.Length > _options.UdpOptions.MaxDatagramPayloadBytes)
-                    continue;
-                if (_udpFlows.TryGetValue(flowId, out QuicStreamUdpFlow? flow))
-                    flow.OnDatagram(payload);
+                if (droppedOldest) Interlocked.Increment(ref _datagramQueueDropped);
+                Interlocked.Increment(ref _datagramReceived);
+            }
+            else
+            {
+                Interlocked.Increment(ref _datagramIngressDropped);
             }
         }
-        catch (Exception)
+        else
         {
+            Interlocked.Increment(ref _datagramIngressDropped);
         }
     }
+
+    private long _datagramReceived;
+    private long _datagramIngressDropped;
+    private long _datagramQueueDropped;
+
+    internal long DatagramReceivedCount => Interlocked.Read(ref _datagramReceived);
+    internal long DatagramIngressDroppedCount => Interlocked.Read(ref _datagramIngressDropped);
+    internal long DatagramQueueDroppedCount => Interlocked.Read(ref _datagramQueueDropped);
 
     /// <summary>Closes the QUIC connection and releases admission state within ShutdownTimeout.</summary>
     public async ValueTask CloseAsync()
@@ -706,11 +724,11 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
             admission = null;
             StateSet(ClientRuntimeState.Connected);
             MsQuicConnection connected = _connection;
+            if (!fecProfile && _options.EnableDatagrams)
+                connected.SetDatagramReceiveHandler(HandleDatagram);
             _ = ObserveConnectionClosedAsync(connected);
             if (fecProfile)
                 _ = PumpFecDatagramsAsync(connected, _lifetimeCts.Token);
-            else if (_options.EnableDatagrams)
-                _ = PumpDatagramsAsync(connected, _lifetimeCts.Token);
         }
         finally
         {

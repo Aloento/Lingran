@@ -147,6 +147,7 @@ internal static class ConfigJsonWriter
             writer.WriteStartObject();
             writer.WritePropertyName("allow");
             WriteAllowRules(writer, quicStream.UdpExit.Allow);
+            writer.WriteNumber("socketReceiveBufferBytes", quicStream.UdpExit.SocketReceiveBufferBytes);
             writer.WriteEndObject();
         }
         writer.WriteNumber("streamReceiveWindowBytes", quicStream.StreamReceiveWindowBytes);

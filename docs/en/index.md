@@ -19,7 +19,7 @@ The default profile is **LegacyV0 QUIC-STREAM/1** with TCP exits. Explicit opt-i
 | Run a server and client from scratch | [Quick start](quick-start.md) |
 | Configure the exit server, certificates, and tokens | [Server configuration](server.md) |
 | Configure the local proxy, nodes, policy, and DNS | [Client configuration](client.md) |
-| Understand QUIC-STREAM/1, UDP DATAGRAM, and HTTP/3 cover | [Protocols and features](protocols.md) |
+| Understand QUIC-STREAM/1, QUIC-FEC/1, UDP DATAGRAM, and HTTP/3 cover | [Protocols and features](protocols.md) |
 | Protect keys, tokens, and trust | [Security and trust](security.md) |
 | Fix an error or a refused connection | [Troubleshooting](troubleshooting.md) |
 | Capture IPv4 TCP through Windows TUN | [Windows TUN opt-in](windows-tun.md) |
@@ -31,7 +31,7 @@ The default profile is **LegacyV0 QUIC-STREAM/1** with TCP exits. Explicit opt-i
 | :--- | :--- | :--- |
 | **LegacyV0 TCP** (default) | Most deployments that need a reliable TCP proxy | Server cover listener plus separate `quicStream` UDP port; client node endpoint uses that QUIC port |
 | **LegacyV0 TCP + UDP DATAGRAM** | UDP applications that can tolerate loss | Both sides opt in: client `quicStream.enableDatagrams: true`, server `quicStream.udpExit.allow` |
-| **QUIC-FEC/1 TCP** | TCP exits that need coded loss recovery on lossy paths | Both sides set `quicStream.fec.enabled: true`, `quicStream.enableDatagrams: true`, and matching FEC capability limits; see [QUIC-FEC/1](quic-fec.md) |
+| **QUIC-FEC/1 TCP** | TCP exits that need coded loss recovery on lossy paths | Both sides set `quicStream.fec.enabled: true` and matching FEC limits; the client also sets `quicStream.enableDatagrams: true` (an FEC-enabled server enables DATAGRAM itself); see [QUIC-FEC/1](quic-fec.md) |
 | **HTTP/3 cover** (`http3Exit`) | TCP exits behind an HTTP/3-capable public cover endpoint | Both sides set `quicStream.profile: http3Exit`; server QUIC port matches a cover listener |
 | **Windows TUN** | Foreground numeric IPv4 TCP capture on Windows | `tun` config plus explicit `run --tun-adapter ... --tun-state-dir ...` flags and Wintun |
 

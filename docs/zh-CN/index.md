@@ -19,7 +19,7 @@ Tsubasa-Sharp 是一个轻量代理：它把 TCP 连接（以及可选的 UDP �
 | 从零运行服务端和客户端 | [快速开始](quick-start.md) |
 | 配置出口服务器、证书和令牌 | [服务端配置](server.md) |
 | 配置本地代理、节点、策略和 DNS | [客户端配置](client.md) |
-| 了解 QUIC-STREAM/1、UDP DATAGRAM 和 HTTP/3 cover | [协议与功能](protocols.md) |
+| 了解 QUIC-STREAM/1、QUIC-FEC/1、UDP DATAGRAM 和 HTTP/3 cover | [协议与功能](protocols.md) |
 | 保护密钥、令牌和信任关系 | [安全与信任](security.md) |
 | 排查错误或被拒绝的连接 | [故障排查](troubleshooting.md) |
 | 通过 Windows TUN 捕获 IPv4 TCP | [Windows TUN 显式启用](windows-tun.md) |
@@ -31,7 +31,7 @@ Tsubasa-Sharp 是一个轻量代理：它把 TCP 连接（以及可选的 UDP �
 | :--- | :--- | :--- |
 | **LegacyV0 TCP**（默认） | 大多数需要可靠 TCP 代理的部署 | 服务端 cover 监听器加独立的 `quicStream` UDP 端口；客户端节点 endpoint 使用该 QUIC 端口 |
 | **LegacyV0 TCP + UDP DATAGRAM** | 能容忍丢包的 UDP 应用 | 双方显式启用：客户端 `quicStream.enableDatagrams: true`，服务端 `quicStream.udpExit.allow` |
-| **QUIC-FEC/1 TCP** | 丢包路径上需要编码恢复的 TCP 出口 | 双方设置 `quicStream.fec.enabled: true`、`quicStream.enableDatagrams: true` 并匹配 FEC 能力上限；见 [QUIC-FEC/1](quic-fec.md) |
+| **QUIC-FEC/1 TCP** | 丢包路径上需要编码恢复的 TCP 出口 | 双方设置 `quicStream.fec.enabled: true` 并匹配 FEC 限制；客户端还要设置 `quicStream.enableDatagrams: true`（启用 FEC 的服务端会自行开启 DATAGRAM）；见 [QUIC-FEC/1](quic-fec.md) |
 | **HTTP/3 cover**（`http3Exit`） | 位于支持 HTTP/3 的公共 cover 端点之后的 TCP 出口 | 双方设置 `quicStream.profile: http3Exit`；服务端 QUIC 端口与某个 cover 监听器一致 |
 | **Windows TUN** | Windows 上的前台数值 IPv4 TCP 捕获 | `tun` 配置，加上显式 `run --tun-adapter ... --tun-state-dir ...` 参数与 Wintun |
 
