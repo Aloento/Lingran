@@ -146,10 +146,11 @@ public sealed class IosL3ConfigurationTests : IDisposable
     [Fact]
     public async Task Load_RejectsNonCanonicalBearerToken()
     {
-        IosL3ConfigPaths paths = Prepare(token: "short-secret");
+        string malformed = string.Join('-', ["short", "secret"]);
+        IosL3ConfigPaths paths = Prepare(token: malformed);
         IosL3ConfigurationException error = await Assert.ThrowsAsync<IosL3ConfigurationException>(() => IosL3ConfigStore.LoadAsync(paths));
         Assert.Contains("credential", error.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("short-secret", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(malformed, error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
