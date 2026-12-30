@@ -20,6 +20,7 @@ try
     return args[0] switch
     {
         "verify-u2" => VerifyU2(args, jsonOptions),
+        "provenance" => Provenance(jsonOptions, args),
         "decode" => DecodeCapture(args, jsonOptions),
         "check-captures" => CheckCaptures(args, jsonOptions),
         "m1-proof" => M1Proof(args, jsonOptions),
@@ -48,6 +49,23 @@ static int VerifyU2(string[] args, JsonSerializerOptions jsonOptions)
     ReferenceEvidenceReport report = ReferenceEvidenceVerifier.Verify(reports, evidence);
     WriteJsonOutput(JsonSerializer.Serialize(report, jsonOptions), args);
     return report.Passed ? 0 : 1;
+}
+
+static int Provenance(JsonSerializerOptions jsonOptions, string[] args)
+{
+    var (name, sha256) = GetProbeBinaryIdentity();
+    string quicLookAssembly = Path.Combine(Path.GetDirectoryName(Assembly.GetEntryAssembly()!.Location)!, "TsubasaSharp.QuicLook.dll");
+    var report = new
+    {
+        sourceCommit = GetSourceCommit(),
+        sourceDirty = GetSourceDirty(),
+        sourceState = GetSourceState(),
+        probeBinaryName = name,
+        probeBinarySha256 = sha256,
+        quicLookBinarySha256 = File.Exists(quicLookAssembly) ? ComputeFileSha256(quicLookAssembly) : null,
+    };
+    WriteJsonOutput(JsonSerializer.Serialize(report, jsonOptions), args);
+    return 0;
 }
 
 static int DecodeCapture(string[] args, JsonSerializerOptions jsonOptions)
@@ -962,6 +980,7 @@ static void PrintUsage()
 {
     Console.WriteLine("TsubasaSharp.QuicLook.Probe");
     Console.WriteLine("  verify-u2 --reports <reports-dir> --evidence <u2-invariants-run-dir> [--json-out <file>]");
+    Console.WriteLine("  provenance [--json-out <file>]");
     Console.WriteLine("  decode <capture.jsonl> [--sni <look-name>] [--require-pass] [--json-out <file>]");
     Console.WriteLine("  check-captures --dir <captures-dir> [--sni <look-name>] [--json-out <file>]");
     Console.WriteLine("  m1-proof --out <output-dir> [--count 6] [--sni <look-name>] [--reports <reports-dir> --evidence <u2-invariants-run-dir>]");

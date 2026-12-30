@@ -266,6 +266,29 @@ public static class QuicFrameParser
         return stream.ToArray();
     }
 
+    public static byte[] BuildBoundedAckFrame(IReadOnlyList<QuicAckRange> rangesLargestFirst, int maxFrameBytes, ulong ackDelay = 0)
+    {
+        ArgumentNullException.ThrowIfNull(rangesLargestFirst);
+        if (rangesLargestFirst.Count == 0) throw new ArgumentException("At least one ACK range is required.", nameof(rangesLargestFirst));
+        if (maxFrameBytes < 32) throw new ArgumentOutOfRangeException(nameof(maxFrameBytes));
+        QuicAckRange first = rangesLargestFirst[0];
+        if (first.Smallest > first.Largest) throw new ArgumentException("Invalid ACK range.", nameof(rangesLargestFirst));
+        int budget = maxFrameBytes - (1 + QuicVarInt.GetLength(first.Largest) + QuicVarInt.GetLength(ackDelay) + 8 + QuicVarInt.GetLength(first.Largest - first.Smallest));
+        var selected = new List<QuicAckRange>(Math.Min(rangesLargestFirst.Count, 64)) { first };
+        ulong previousSmallest = first.Smallest;
+        for (int i = 1; i < rangesLargestFirst.Count; i++)
+        {
+            QuicAckRange range = rangesLargestFirst[i];
+            if (range.Smallest > range.Largest || range.Largest >= previousSmallest || range.Largest + 2 > previousSmallest) break;
+            int cost = QuicVarInt.GetLength(previousSmallest - range.Largest - 2) + QuicVarInt.GetLength(range.Largest - range.Smallest);
+            if (cost > budget) break;
+            selected.Add(range);
+            budget -= cost;
+            previousSmallest = range.Smallest;
+        }
+        return BuildAckFrame(selected, ackDelay);
+    }
+
     public static byte[] BuildAckFrame(IReadOnlyList<QuicAckRange> rangesLargestFirst, ulong ackDelay = 0)
     {
         ArgumentNullException.ThrowIfNull(rangesLargestFirst);
