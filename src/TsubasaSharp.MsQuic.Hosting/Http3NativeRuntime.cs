@@ -49,14 +49,23 @@ public static class Http3NativeRuntime
     /// <summary>
     /// Returns the loaded Windows msquic.dll path and SHA-256 (lowercase hex). Throws when the
     /// loaded module is not the application-local file. On non-Windows returns the app-local path
-    /// and its digest without OS module enumeration; no Linux HTTP/3 claim is made by this gate.
+    /// and its digest without OS module enumeration. Linux accepts the staged SONAME filename
+    /// (libmsquic.so.2) because the shared native staging target preserves the source file name.
     /// </summary>
     public static (string Path, string Sha256) DescribeLoadedModule()
     {
-        string fileName = OperatingSystem.IsWindows() ? "msquic.dll"
-            : OperatingSystem.IsMacOS() ? "libmsquic.dylib"
-            : "libmsquic.so";
-        string expected = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, fileName));
+        string[] candidates = OperatingSystem.IsWindows() ? ["msquic.dll"]
+            : OperatingSystem.IsMacOS() ? ["libmsquic.dylib"]
+            : ["libmsquic.so.2", "libmsquic.so", "libmsquic.so.2.6.5"];
+        string? expected = null;
+        foreach (string candidate in candidates)
+        {
+            string path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, candidate));
+            if (File.Exists(path)) { expected = path; break; }
+        }
+        if (expected is null)
+            throw new MsQuicHostRuntimeException(
+                UnavailableCode, "The application-local " + string.Join(" or ", candidates) + " was not found.");
         if (OperatingSystem.IsWindows())
         {
             List<string> loaded = [];
@@ -75,8 +84,6 @@ public static class Http3NativeRuntime
                         "System.Net.Quic loaded msquic.dll from outside the application directory; the operator-supplied runtime must be app-local.");
             }
         }
-        if (!File.Exists(expected))
-            throw new MsQuicHostRuntimeException(UnavailableCode, "The application-local " + fileName + " was not found.");
         using FileStream stream = File.OpenRead(expected);
         string hash = Convert.ToHexStringLower(SHA256.HashData(stream));
         return (expected, hash);
