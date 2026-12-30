@@ -155,7 +155,7 @@ public static class QuicInitialCaptureDecoder
             switch (frameType)
             {
                 case 0:
-                    byte count = 1;
+                    int count = 1;
                     while (framePos < plaintext.Length && plaintext[framePos] == 0) { count++; framePos++; }
                     frames.Add("PADDING(" + count + ")");
                     break;

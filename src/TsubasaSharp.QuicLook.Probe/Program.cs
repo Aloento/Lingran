@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using TsubasaSharp.QuicLook;
 using TsubasaSharp.QuicLook.Probe;
@@ -19,6 +22,8 @@ try
         "decode" => DecodeCapture(args, jsonOptions),
         "check-captures" => CheckCaptures(args, jsonOptions),
         "m1-proof" => M1Proof(args, jsonOptions),
+        "m2-handshake" => M2Handshake(args, jsonOptions),
+        "m2-proof" => M2Proof(args, jsonOptions),
         _ => UnknownCommand(args[0]),
     };
 }
@@ -193,13 +198,27 @@ static int M1Proof(string[] args, JsonSerializerOptions jsonOptions)
         loopbackSinkPackets = count * 2,
     };
     bool passed = candidate.Passed && (u2 is null || u2.Passed);
+    var rawCaptures = files.Select(path => new
+    {
+        file = Path.GetFileName(path),
+        bytes = new FileInfo(path).Length,
+        sha256 = ComputeFileSha256(path),
+    }).ToArray();
+    var (probeBinaryName, probeBinarySha256) = GetProbeBinaryIdentity();
     var report = new
     {
         passed,
         generatedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
+        sourceCommit = GetSourceCommit(),
+        probeBinaryName,
+        probeBinarySha256,
+        captureMode = "mock-udp-sink-no-server",
+        realQuicHandshake = false,
+        captureScope = "Synthetic loopback UDP sink only: verifies ClientHello/QUIC Initial structural H3/H4 invariants (and pinned U2 reference when requested); no QUIC/TLS server, no handshake, no server acceptance.",
         sni,
         sampleCount = count,
         rawDirectory = Path.GetFullPath(rawDirectory),
+        rawCaptures,
         captureTiming = timing,
         candidateCaptures = candidate,
         u2Reference = u2,
@@ -211,7 +230,260 @@ static int M1Proof(string[] args, JsonSerializerOptions jsonOptions)
     return passed ? 0 : 1;
 }
 
+static int M2Handshake(string[] args, JsonSerializerOptions jsonOptions)
+{
+    if (!TryGetOption(args, "--port", out string? portText) || !int.TryParse(portText, out int port) || port <= 0 || port > 65535 ||
+        !TryGetOption(args, "--root", out string? rootPath))
+    {
+        Console.Error.WriteLine("usage: m2-handshake --port <udp-port> --root <trust-root.pem> [--host 127.0.0.1] [--sni localhost] [--timeout-ms 15000] [--trace-out <trace.jsonl>] [--json-out <file>]");
+        return 2;
+    }
+    string host = TryGetOption(args, "--host", out string? hostOption) ? hostOption : "127.0.0.1";
+    string sni = GetSni(args);
+    int timeoutMs = 15000;
+    if (TryGetOption(args, "--timeout-ms", out string? timeoutText) && (!int.TryParse(timeoutText, out timeoutMs) || timeoutMs < 1000))
+    {
+        Console.Error.WriteLine("error: --timeout-ms must be an integer >= 1000");
+        return 2;
+    }
+    string? traceOut = TryGetOption(args, "--trace-out", out string? tracePath) ? tracePath : null;
+    var (probeName, probeSha) = GetProbeBinaryIdentity();
+    string sourceCommit = GetSourceCommit();
+    string generatedAt = DateTimeOffset.UtcNow.ToString("O");
+    try
+    {
+        X509Certificate2Collection roots = LookCertificateValidator.LoadTrustRootsFromPemFile(rootPath);
+        var options = new LookCertificateValidationOptions { TrustRoots = roots, ExpectedServerName = sni };
+        QuicHandshakeResult result = QuicHandshakeClient.Connect(host, port, options, timeoutMs);
+        DecodedFirstFlight decoded = QuicInitialCaptureDecoder.Decode(result.FirstFlightCapture);
+        LookSampleEvaluation sampleEvaluation = LookInvariantOracle.EvaluateSample(decoded, sni);
+        if (traceOut is not null) { EnsureParentDirectory(traceOut); CaptureFile.Save(traceOut, result.Trace.ToList()); }
+        bool passed = result.HandshakeDoneReceived && result.ClientFinishedSent && result.ClientInitialAcknowledged && sampleEvaluation.Pass;
+        var report = new
+        {
+            passed,
+            generatedAtUtc = generatedAt,
+            sourceCommit,
+            probeBinaryName = probeName,
+            probeBinarySha256 = probeSha,
+            captureMode = "real-quic-handshake",
+            realQuicHandshake = true,
+            host,
+            port,
+            sni,
+            timeoutMilliseconds = timeoutMs,
+            handshakeMilliseconds = result.HandshakeMilliseconds,
+            cipherSuite = "0x" + result.CipherSuiteId.ToString("x4"),
+            cipherSuiteName = result.CipherSuiteName,
+            keyShareGroup = "0x" + result.KeyShareGroup.ToString("x4"),
+            serverCertificate = result.ServerCertificate,
+            destinationConnectionId = Convert.ToHexString(result.DestinationConnectionId).ToLowerInvariant(),
+            serverConnectionId = Convert.ToHexString(result.ServerConnectionId).ToLowerInvariant(),
+            serverInitialPackets = result.ServerInitialPackets,
+            serverHandshakePackets = result.ServerHandshakePackets,
+            serverApplicationPackets = result.ServerApplicationPackets,
+            clientInitialPackets = result.ClientInitialPackets,
+            clientHandshakePackets = result.ClientHandshakePackets,
+            clientInitialAcknowledged = result.ClientInitialAcknowledged,
+            clientFinishedSent = result.ClientFinishedSent,
+            handshakeDoneReceived = result.HandshakeDoneReceived,
+            firstFlightDatagramLengths = result.FirstFlightDatagrams.Select(datagram => datagram.Length).ToArray(),
+            firstFlightEvaluation = sampleEvaluation,
+            traceDatagramCount = result.Trace.Count,
+            traceOut = traceOut is null ? null : Path.GetFullPath(traceOut),
+        };
+        WriteJsonOutput(JsonSerializer.Serialize(report, jsonOptions), args);
+        return passed ? 0 : 1;
+    }
+    catch (Exception ex) when (ex is not OutOfMemoryException)
+    {
+        IReadOnlyList<CaptureDatagram>? trace = ex is QuicHandshakeException handshakeException ? handshakeException.Trace : null;
+        if (traceOut is not null && trace is not null) { EnsureParentDirectory(traceOut); CaptureFile.Save(traceOut, trace.ToList()); }
+        var report = new
+        {
+            passed = false,
+            generatedAtUtc = generatedAt,
+            sourceCommit,
+            probeBinaryName = probeName,
+            probeBinarySha256 = probeSha,
+            captureMode = "real-quic-handshake",
+            realQuicHandshake = true,
+            host,
+            port,
+            sni,
+            timeoutMilliseconds = timeoutMs,
+            error = ex.Message,
+            errorType = ex.GetType().Name,
+            innerError = ex.InnerException?.Message,
+            traceDatagramCount = trace?.Count ?? 0,
+            traceOut = traceOut is null ? null : Path.GetFullPath(traceOut),
+        };
+        WriteJsonOutput(JsonSerializer.Serialize(report, jsonOptions), args);
+        return 1;
+    }
+}
+
+static int M2Proof(string[] args, JsonSerializerOptions jsonOptions)
+{
+    if (!TryGetOption(args, "--out", out string? outDirectory) ||
+        !TryGetOption(args, "--port", out string? portText) || !int.TryParse(portText, out int port) || port <= 0 || port > 65535 ||
+        !TryGetOption(args, "--root", out string? rootPath))
+    {
+        Console.Error.WriteLine("usage: m2-proof --out <output-dir> --port <udp-port> --root <trust-root.pem> [--host 127.0.0.1] [--sni localhost] [--count 6] [--timeout-ms 15000] [--reports <reports-dir> --evidence <u2-invariants-run-dir>]");
+        return 2;
+    }
+    string host = TryGetOption(args, "--host", out string? hostOption) ? hostOption : "127.0.0.1";
+    string sni = GetSni(args);
+    int count = 6;
+    if (TryGetOption(args, "--count", out string? countText) && (!int.TryParse(countText, out count) || count < U2LookSpec.MinimumSamples))
+    {
+        Console.Error.WriteLine("error: --count must be an integer >= 5");
+        return 2;
+    }
+    int timeoutMs = 15000;
+    if (TryGetOption(args, "--timeout-ms", out string? timeoutText) && (!int.TryParse(timeoutText, out timeoutMs) || timeoutMs < 1000))
+    {
+        Console.Error.WriteLine("error: --timeout-ms must be an integer >= 1000");
+        return 2;
+    }
+    bool hasReports = TryGetOption(args, "--reports", out string? reports);
+    bool hasEvidence = TryGetOption(args, "--evidence", out string? evidence);
+    if (hasReports != hasEvidence)
+    {
+        Console.Error.WriteLine("error: --reports and --evidence must be supplied together");
+        return 2;
+    }
+    X509Certificate2Collection roots = LookCertificateValidator.LoadTrustRootsFromPemFile(rootPath);
+    var options = new LookCertificateValidationOptions { TrustRoots = roots, ExpectedServerName = sni };
+    Directory.CreateDirectory(outDirectory);
+    string rawDirectory = Path.Combine(outDirectory, "raw");
+    string traceDirectory = Path.Combine(outDirectory, "traces");
+    Directory.CreateDirectory(rawDirectory);
+    Directory.CreateDirectory(traceDirectory);
+    var files = new List<string>();
+    var handshakes = new List<object>();
+    var failures = new List<object>();
+    for (int i = 0; i < count; i++)
+    {
+        try
+        {
+            QuicHandshakeResult result = QuicHandshakeClient.Connect(host, port, options, timeoutMs);
+            string rawFile = Path.Combine(rawDirectory, "candidate-" + i + ".jsonl");
+            CaptureFile.Save(rawFile, result.FirstFlightCapture.ToList());
+            string traceFile = Path.Combine(traceDirectory, "trace-" + i + ".jsonl");
+            CaptureFile.Save(traceFile, result.Trace.ToList());
+            files.Add(rawFile);
+            DecodedFirstFlight decoded = QuicInitialCaptureDecoder.Decode(result.FirstFlightCapture);
+            LookSampleEvaluation sampleEvaluation = LookInvariantOracle.EvaluateSample(decoded, sni);
+            handshakes.Add(new
+            {
+                index = i,
+                rawFile = Path.GetFileName(rawFile),
+                traceFile = Path.GetFileName(traceFile),
+                rawSha256 = ComputeFileSha256(rawFile),
+                handshakeMilliseconds = result.HandshakeMilliseconds,
+                cipherSuite = "0x" + result.CipherSuiteId.ToString("x4"),
+                cipherSuiteName = result.CipherSuiteName,
+                keyShareGroup = "0x" + result.KeyShareGroup.ToString("x4"),
+                serverCertificate = result.ServerCertificate,
+                destinationConnectionId = Convert.ToHexString(result.DestinationConnectionId).ToLowerInvariant(),
+                serverConnectionId = Convert.ToHexString(result.ServerConnectionId).ToLowerInvariant(),
+                serverInitialPackets = result.ServerInitialPackets,
+                serverHandshakePackets = result.ServerHandshakePackets,
+                serverApplicationPackets = result.ServerApplicationPackets,
+                clientInitialPackets = result.ClientInitialPackets,
+                clientHandshakePackets = result.ClientHandshakePackets,
+                clientInitialAcknowledged = result.ClientInitialAcknowledged,
+                clientFinishedSent = result.ClientFinishedSent,
+                handshakeDoneReceived = result.HandshakeDoneReceived,
+                firstFlightDatagramLengths = result.FirstFlightDatagrams.Select(datagram => datagram.Length).ToArray(),
+                firstFlightEvaluation = sampleEvaluation,
+                traceDatagramCount = result.Trace.Count,
+            });
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            IReadOnlyList<CaptureDatagram>? trace = ex is QuicHandshakeException handshakeException ? handshakeException.Trace : null;
+            string? failureTraceFile = null;
+            if (trace is not null)
+            {
+                failureTraceFile = Path.Combine(traceDirectory, "failure-" + i + ".jsonl");
+                CaptureFile.Save(failureTraceFile, trace.ToList());
+            }
+            failures.Add(new
+            {
+                index = i,
+                error = ex.Message,
+                errorType = ex.GetType().Name,
+                innerError = ex.InnerException?.Message,
+                traceFile = failureTraceFile is null ? null : Path.GetFileName(failureTraceFile),
+                traceDatagramCount = trace?.Count ?? 0,
+            });
+        }
+    }
+    LookCaptureEvaluationReport candidate = LookCaptureEvaluator.CheckFiles(files, sni);
+    ReferenceEvidenceReport? u2 = hasReports ? ReferenceEvidenceVerifier.Verify(reports!, evidence!) : null;
+    var rawCaptures = files.Select(path => new { file = Path.GetFileName(path), bytes = new FileInfo(path).Length, sha256 = ComputeFileSha256(path) }).ToArray();
+    var (probeBinaryName, probeBinarySha256) = GetProbeBinaryIdentity();
+    bool passed = failures.Count == 0 && candidate.Passed && (u2 is null || u2.Passed);
+    var report = new
+    {
+        passed,
+        generatedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
+        sourceCommit = GetSourceCommit(),
+        probeBinaryName,
+        probeBinarySha256,
+        captureMode = "real-quic-handshake",
+        realQuicHandshake = true,
+        host,
+        port,
+        sni,
+        timeoutMilliseconds = timeoutMs,
+        sampleCount = count,
+        completedHandshakes = handshakes.Count,
+        rawDirectory = Path.GetFullPath(rawDirectory),
+        traceDirectory = Path.GetFullPath(traceDirectory),
+        rawCaptures,
+        candidateCaptures = candidate,
+        u2Reference = u2,
+        u2ReferenceChecked = u2 is not null,
+        handshakes = handshakes.ToArray(),
+        failures = failures.ToArray(),
+    };
+    string json = JsonSerializer.Serialize(report, jsonOptions);
+    File.WriteAllText(Path.Combine(outDirectory, "handshake-proof.json"), json);
+    WriteJsonOutput(json, args);
+    return passed ? 0 : 1;
+}
+
+static void EnsureParentDirectory(string path)
+{
+    string? directory = Path.GetDirectoryName(Path.GetFullPath(path));
+    if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+}
+
 static string GetSni(string[] args) => TryGetOption(args, "--sni", out string? sni) ? sni : "localhost";
+
+static string GetSourceCommit()
+{
+    string? metadata = Assembly.GetEntryAssembly()?.GetCustomAttributes<AssemblyMetadataAttribute>()
+        .FirstOrDefault(attribute => attribute.Key == "SourceCommit")?.Value?.Trim();
+    if (!string.IsNullOrEmpty(metadata)) return metadata;
+    string? env = Environment.GetEnvironmentVariable("TSUBASHARP_SOURCE_COMMIT")?.Trim();
+    return string.IsNullOrEmpty(env) ? "unknown" : env;
+}
+
+static (string Name, string Sha256) GetProbeBinaryIdentity()
+{
+    string location = Assembly.GetEntryAssembly()!.Location;
+    return (Path.GetFileName(location), ComputeFileSha256(location));
+}
+
+static string ComputeFileSha256(string path)
+{
+    using FileStream stream = File.OpenRead(path);
+    return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+}
 
 static void WriteJsonOutput(string json, string[] args)
 {
@@ -238,6 +510,8 @@ static void PrintUsage()
     Console.WriteLine("  decode <capture.jsonl> [--sni <look-name>] [--require-pass] [--json-out <file>]");
     Console.WriteLine("  check-captures --dir <captures-dir> [--sni <look-name>] [--json-out <file>]");
     Console.WriteLine("  m1-proof --out <output-dir> [--count 6] [--sni <look-name>] [--reports <reports-dir> --evidence <u2-invariants-run-dir>]");
+    Console.WriteLine("  m2-handshake --port <udp-port> --root <trust-root.pem> [--host 127.0.0.1] [--sni <look-name>] [--timeout-ms 15000] [--trace-out <trace.jsonl>] [--json-out <file>]");
+    Console.WriteLine("  m2-proof --out <output-dir> --port <udp-port> --root <trust-root.pem> [--host 127.0.0.1] [--sni <look-name>] [--count 6] [--timeout-ms 15000] [--reports <reports-dir> --evidence <u2-invariants-run-dir>]");
 }
 
 static bool TryGetOption(string[] args, string name, out string value)

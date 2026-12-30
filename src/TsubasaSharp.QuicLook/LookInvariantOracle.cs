@@ -186,7 +186,9 @@ public static class LookInvariantOracle
                 h4.Add("fixed transport parameter 0x" + id.ToString("x") + " value " + Convert.ToHexString(matches[0].Value) + " differs from " + valueHex);
         }
         DecodedTransportParameter[] versions = tps.Where(t => t.Id == U2LookSpec.VersionInformationTransportParameterId).ToArray();
-        if (versions.Length == 1 && !TryParseVersionInformation(versions[0].Value, out _))
+        if (versions.Length != 1)
+            h4.Add("version_information transport parameter 0x11 expected exactly once, got " + versions.Length);
+        else if (!TryParseVersionInformation(versions[0].Value, out _))
             h4.Add("version_information is not 00000001 + {00000001, 4-byte GREASE} in either order");
         DecodedTransportParameter[] unknown = tps.Where(t => !U2LookSpec.IsFixedTransportParameterId(t.Id)).ToArray();
         if (unknown.Length != 1) h4.Add("expected exactly one unknown random transport parameter, got " + unknown.Length);

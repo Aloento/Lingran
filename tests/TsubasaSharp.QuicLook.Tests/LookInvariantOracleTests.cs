@@ -80,6 +80,8 @@ public sealed class LookInvariantOracleTests
             ("unknown value empty", b => b.TransportParameters = b.TransportParameters.Select(t => t.Id == b.UnknownId ? new DecodedTransportParameter(t.Id, [], t.EncodedIdLength) : t).ToList()),
             ("missing fixed parameter", b => b.TransportParameters.RemoveAll(t => t.Id == 0x20)),
             ("duplicate fixed parameter", b => b.TransportParameters.Add(b.TransportParameters.First(t => t.Id == 0x8))),
+            ("missing version_information", b => b.TransportParameters.RemoveAll(t => t.Id == 0x11)),
+            ("duplicate version_information", b => b.TransportParameters.Add(new DecodedTransportParameter(0x11, b.TransportParameters.First(t => t.Id == 0x11).Value, 1))),
         };
         foreach ((string name, Action<SampleBuilder> mutate) in cases)
         {

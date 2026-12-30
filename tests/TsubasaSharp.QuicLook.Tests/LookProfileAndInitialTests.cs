@@ -42,6 +42,7 @@ public sealed class LookProfileAndInitialTests
     {
         var samples = new List<DecodedFirstFlight>();
         var materials = new List<LookProfileMaterial>();
+        var paddingCounts = new List<int>();
         for (int seed = 1; seed <= 8; seed++)
         {
             var profile = new LookProfile("localhost", new SeededLookRandomSource((ulong)seed));
@@ -66,7 +67,14 @@ public sealed class LookProfileAndInitialTests
             Assert.Contains("PING", decoded.Packets[0].Frames);
             Assert.Contains("PING", decoded.Packets[1].Frames);
             Assert.Contains(decoded.Packets[0].Frames, f => f.StartsWith("PADDING", StringComparison.Ordinal));
+            foreach (string frame in decoded.Packets.SelectMany(p => p.Frames).Where(f => f.StartsWith("PADDING(", StringComparison.Ordinal)))
+            {
+                int open = frame.IndexOf('(');
+                int close = frame.IndexOf(')');
+                paddingCounts.Add(int.Parse(frame.AsSpan(open + 1, close - open - 1), System.Globalization.CultureInfo.InvariantCulture));
+            }
         }
+        Assert.Contains(paddingCounts, count => count > 255);
         LookSetEvaluation oracle = LookInvariantOracle.EvaluateSet(samples, "localhost");
         Assert.True(oracle.Pass, string.Join(Environment.NewLine, oracle.H3Violations.Concat(oracle.H4Violations)));
         Assert.Equal(8, oracle.SampleCount);
@@ -185,6 +193,25 @@ public sealed class LookProfileAndInitialTests
         Assert.Equal(1200, packet.Length);
         Assert.Equal(Convert.FromHexString("c000000001088394c8f03e5157080000449e7b9aec34"), packet.AsSpan(0, 22).ToArray());
         Assert.Equal(expected, packet);
+    }
+
+    [Fact]
+    public void UnknownTransportParameterIds_CoverObserved15And16HexDigits()
+    {
+        var ids = new List<ulong>();
+        for (ulong seed = 1; seed <= 128; seed++)
+        {
+            LookProfileMaterial material = new LookProfile("localhost", new SeededLookRandomSource(seed)).Generate();
+            LookTransportParameter unknown = Assert.Single(material.TransportParameters, t => !U2LookSpec.IsFixedTransportParameterId(t.Id));
+            ids.Add(unknown.Id);
+        }
+        Assert.Contains(ids, id => id.ToString("x").Length == 15);
+        Assert.Contains(ids, id => id.ToString("x").Length == 16);
+        Assert.All(ids, id =>
+        {
+            Assert.InRange(id, 0x0100000000000000UL, 0x3FFFFFFFFFFFFFFFUL);
+            Assert.Contains(id.ToString("x").Length, new[] { 15, 16 });
+        });
     }
 
     [Fact]

@@ -8,4 +8,17 @@
   <ItemGroup>
     <ProjectReference Include="../TsubasaSharp.QuicLook/TsubasaSharp.QuicLook.csproj" />
   </ItemGroup>
+  <Target Name="WriteSourceCommitMetadata" BeforeTargets="BeforeCompile">
+    <Exec Command="git -C &quot;$(MSBuildProjectDirectory)/../..&quot; rev-parse HEAD" ConsoleToMSBuild="true" IgnoreExitCode="true" StandardOutputImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_QuicLookSourceCommit" />
+    </Exec>
+    <PropertyGroup>
+      <_QuicLookSourceCommit>$(_QuicLookSourceCommit.Trim())</_QuicLookSourceCommit>
+      <_QuicLookSourceCommit Condition="'$(_QuicLookSourceCommit)' == ''">unknown</_QuicLookSourceCommit>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(IntermediateOutputPath)SourceCommit.g.cs" Lines="[assembly: System.Reflection.AssemblyMetadataAttribute(&quot;SourceCommit&quot;, &quot;$(_QuicLookSourceCommit)&quot;)]" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)SourceCommit.g.cs" />
+    </ItemGroup>
+  </Target>
 </Project>

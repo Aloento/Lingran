@@ -152,12 +152,16 @@ public sealed class LookProfile
 
     private ulong NextUnknownTransportParameterId()
     {
+        // U2 reference samples use 15/16-hex-digit 62-bit IDs. Sample uniformly from that exact
+        // support [0x0100_0000_0000_0000 (2^56, 15 hex digits), 0x3fff_ffff_ffff_ffff] instead of forcing one leading bit.
+        const ulong MinimumObservedHexId = 0x0100000000000000UL;
+        const ulong Maximum62BitId = 0x3FFFFFFFFFFFFFFFUL;
         while (true)
         {
             Span<byte> bytes = stackalloc byte[8];
             _random.Fill(bytes);
-            ulong id = BinaryPrimitives.ReadUInt64BigEndian(bytes) & 0x3FFFFFFFFFFFFFFFUL;
-            if ((id & 0x1000000000000000UL) == 0) id |= 0x0100000000000000UL;
+            ulong id = BinaryPrimitives.ReadUInt64BigEndian(bytes) & Maximum62BitId;
+            if (id < MinimumObservedHexId) continue;
             if (U2LookSpec.IsFixedTransportParameterId(id)) continue;
             if (U2LookSpec.DisallowedUnknownTransportParameterIds.IndexOf(id) >= 0) continue;
             return id;
