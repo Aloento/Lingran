@@ -294,6 +294,18 @@ public sealed class MacOsGatewayIntegrationTests
             // lease, and have its quoted inner IPv4/UDP source translated back to the lease.
             byte[]? matchedError = null;
             string lastState = string.Empty;
+            using var tcpdump = new Process
+            {
+                StartInfo = new ProcessStartInfo("/usr/sbin/tcpdump", $"-ni {egress} -l -c 16 (udp port 33434 or icmp)")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                },
+            };
+            tcpdump.Start();
+            Task<string> dumpOut = tcpdump.StandardOutput.ReadToEndAsync();
+            Task<string> dumpErr = tcpdump.StandardError.ReadToEndAsync();
             ushort[] ports = [40401, 40402];
             byte[] ttls = [2, 1];
             for (int attempt = 0; attempt < ports.Length && matchedError is null; attempt++)
@@ -314,6 +326,11 @@ public sealed class MacOsGatewayIntegrationTests
                 }, TimeSpan.FromSeconds(5));
                 lastState = await PfStatesAsync();
             }
+            await Task.Delay(300);
+            if (!tcpdump.HasExited) tcpdump.Kill(entireProcessTree: true);
+            Console.WriteLine($"=== DIAG icmp-error tcpdump ===\n{await dumpOut}\n{await dumpErr}");
+            var finalStates = await RunAsync("/sbin/pfctl", "-ss");
+            Console.WriteLine($"=== DIAG icmp-error final states ===\n{finalStates.StandardOutput}");
             Assert.True(matchedError is not null,
                 "No kernel-translated ICMPv4 error (Time Exceeded/Unreachable) was observed for the NAT44 UDP flow. " +
                 "The runner network may block intermediate ICMP errors; this gate is not proven. pfctl -ss:\n" + lastState);
