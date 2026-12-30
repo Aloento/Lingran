@@ -10,7 +10,7 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 | :--- | :--- | :--- |
 | **TsubasaSharp.Cli** | `tsubasa` foreground client: check-config, run, offline policy simulation, rule-set bootstrap, system-proxy restore/recover, Linux network tuning, help | [README](../../src/TsubasaSharp.Cli/README.md) |
 | **TsubasaSharp.ServerHost** | Exit/cover server host: serve, check-config, token issue/list/revoke/rotate | [README](../../src/TsubasaSharp.ServerHost/README.md) |
-| **TsubasaSharp.Desktop** | Avalonia developer preview shell (unpackaged, LegacyV0 TCP only) | [README](../../src/TsubasaSharp.Desktop/README.md) |
+| **TsubasaSharp.Desktop** | Avalonia developer preview shell (unpackaged; LegacyV0 TCP default, explicit http3Exit/u2Look) | [README](../../src/TsubasaSharp.Desktop/README.md) |
 | **TsubasaSharp.Desktop.Runtime** | Shared in-process runtime for the desktop preview | [README](../../src/TsubasaSharp.Desktop.Runtime/README.md) |
 
 ## Client, configuration, and policy

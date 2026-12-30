@@ -69,7 +69,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 python scripts/ci/check-docs.py
 ```
 
-On 2026-12-30 the merged user-docs snapshot contained 87 projects (46 source, 41 test), and `check-docs.py` validated 13 paired pages. This branch adds the three QUIC-FEC projects (90 projects total, 14 paired pages). A Windows x64 Release native-gated run of the 87-project tree with staged MsQuic 2.6.5 OpenSSL recorded **3,754 passed, 12 skipped, 0 failed of 3,766** tests across 41 assemblies (including L3 68/68 and L3.Quic 42/42). See [Status and limits](docs/en/status.md) for the dated snapshot and CI matrix; the QUIC-FEC/1 loopback and kernel evidence is summarized in [QUIC-FEC/1](docs/en/quic-fec.md).
+On 2026-12-30 this tree contains 93 projects (50 source, 43 test), and `check-docs.py` validates 15 paired pages. The dated snapshot at main `7f16fe6b` recorded **3,754 passed, 12 skipped, 0 failed of 3,766** tests across 41 assemblies in a Windows x64 Release native-gated run with staged MsQuic 2.6.5 OpenSSL (including L3 68/68 and L3.Quic 42/42). See [Status and limits](docs/en/status.md) for the dated snapshot and CI matrix; the QUIC-FEC/1 kernel and loopback evidence is summarized in [QUIC-FEC/1](docs/en/quic-fec.md).
 
 Build requirements, pinned SDK, staged native runtime, and native-gated test commands are in [Development and testing](docs/en/development.md). A Windows x64 reference bundle (CLI + ServerHost, manifest, SBOM, checksums, smoke test) lives in [packaging/windows-x64](packaging/windows-x64/README.md); it is not an installer or a v1.0.0 release.
 

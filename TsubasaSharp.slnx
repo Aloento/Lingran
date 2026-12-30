@@ -83,6 +83,9 @@
   <Project Path="src/TsubasaSharp.QuicFec/TsubasaSharp.QuicFec.csproj" />
   <Project Path="tests/TsubasaSharp.QuicFec.Tests/TsubasaSharp.QuicFec.Tests.csproj" />
   <Project Path="src/TsubasaSharp.QuicFec.Bench/TsubasaSharp.QuicFec.Bench.csproj" />
+  <Project Path="src/TsubasaSharp.QuicLook/TsubasaSharp.QuicLook.csproj" />
+  <Project Path="src/TsubasaSharp.QuicLook.Probe/TsubasaSharp.QuicLook.Probe.csproj" />
+  <Project Path="tests/TsubasaSharp.QuicLook.Tests/TsubasaSharp.QuicLook.Tests.csproj" />
   <Project Path="src/TsubasaSharp.SystemTuning/TsubasaSharp.SystemTuning.csproj" />
   <Project Path="tests/TsubasaSharp.SystemTuning.Tests/TsubasaSharp.SystemTuning.Tests.csproj" />
   <Project Path="src/TsubasaSharp.L3/TsubasaSharp.L3.csproj" />

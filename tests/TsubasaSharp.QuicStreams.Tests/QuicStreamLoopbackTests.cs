@@ -289,6 +289,9 @@ public sealed class QuicStreamLoopbackTests
         await RawIo.WriteAsync(flow, payload, completeWrites: true, cancellationToken: ct);
         Assert.Equal(payload, await RawIo.ReadToEndAsync(flow, ct));
 
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => harness.Server.Statistics.CompletedFlows == 1 && harness.Server.Statistics.ActiveFlows == 0,
+            TimeSpan.FromSeconds(5)), "The plain QUIC-STREAM/1 flow did not finish completing on the server.");
         QuicStreamServerStatistics stats = harness.Server.Statistics;
         Assert.Equal(1, stats.AcceptedConnections);
         Assert.Equal(0, stats.DeniedConnections);

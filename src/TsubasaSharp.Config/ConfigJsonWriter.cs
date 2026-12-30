@@ -169,9 +169,14 @@ internal static class ConfigJsonWriter
     {
         writer.WriteStartObject();
         writer.WriteString("profile", WriteQuicStreamProfile(quicStream.Profile));
-        writer.WriteNumber("streamReceiveWindowBytes", quicStream.StreamReceiveWindowBytes);
-        writer.WriteNumber("streamReceiveBufferBytes", quicStream.StreamReceiveBufferBytes);
-        writer.WriteNumber("connectionFlowControlWindowBytes", quicStream.ConnectionFlowControlWindowBytes);
+        if (quicStream.LookProfile != QuicStreamLookProfile.Default)
+            writer.WriteString("lookProfile", WriteQuicStreamLookProfile(quicStream.LookProfile));
+        if (quicStream.LookProfile != QuicStreamLookProfile.U2Look)
+        {
+            writer.WriteNumber("streamReceiveWindowBytes", quicStream.StreamReceiveWindowBytes);
+            writer.WriteNumber("streamReceiveBufferBytes", quicStream.StreamReceiveBufferBytes);
+            writer.WriteNumber("connectionFlowControlWindowBytes", quicStream.ConnectionFlowControlWindowBytes);
+        }
         writer.WriteString("congestionControl", WriteCongestionControl(quicStream.CongestionControl));
         writer.WriteBoolean("enableDatagrams", quicStream.EnableDatagrams);
         if (!quicStream.Fec.Equals(new QuicStreamFecConfig()))
@@ -216,6 +221,12 @@ internal static class ConfigJsonWriter
         QuicStreamProfile.LegacyV0 => "legacyV0",
         QuicStreamProfile.Http3Exit => "http3Exit",
         _ => profile.ToString(),
+    };
+
+    private static string WriteQuicStreamLookProfile(QuicStreamLookProfile lookProfile) => lookProfile switch
+    {
+        QuicStreamLookProfile.U2Look => "u2Look",
+        _ => lookProfile.ToString(),
     };
 
     private static void WriteAllowRules(Utf8JsonWriter writer, ImmutableArray<ExitAllowRuleConfig> allow)

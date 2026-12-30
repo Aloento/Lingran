@@ -8,9 +8,9 @@ Tsubasa-Sharp has two explicit QUIC-STREAM/1 profiles. They never negotiate with
 | :--- | :--- | :--- | :--- |
 | **QUIC-STREAM/1 TCP exit** | Wired in CLI and ServerHost | Yes | TLS 1.3, bearer token, numeric server allowlist |
 | **UDP DATAGRAM exit** | Wired in CLI and ServerHost | No | LegacyV0 only; both sides opt in; names, limits and loss behaviour below |
-| **HTTP/3 cover profile** | Wired in CLI and ServerHost | No | Both sides set `http3Exit`; TCP exits only |
+| **HTTP/3 cover profile** | Wired in CLI, ServerHost, and Desktop | No | Both sides set `http3Exit`; client-only `lookProfile: u2Look` optional; TCP exits only |
 | **Windows TUN** | Wired as an explicit foreground CLI slice | No | Numeric IPv4 TCP only; injected-double tests, no live Wintun validation |
-| **Desktop shell** | Developer preview, unpackaged | n/a | LegacyV0 TCP only |
+| **Desktop shell** | Developer preview, unpackaged | n/a | LegacyV0 TCP default; explicit `http3Exit` (`lookProfile: u2Look` optional) |
 
 ## QUIC-STREAM/1 (LegacyV0 default)
 

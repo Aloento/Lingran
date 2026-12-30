@@ -158,14 +158,32 @@ public static class ConfigValidator
             return;
 
         const string path = "$.quicStream";
+        if (!Enum.IsDefined(quicStream.LookProfile))
+            bag.Add(ConfigErrorCodes.InvalidEnum, path + ".lookProfile");
         ValidateQuicStreamProfile(quicStream.Profile, path + ".profile", bag);
         if (quicStream.Profile == QuicStreamProfile.Http3Exit && quicStream.EnableDatagrams)
             bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".enableDatagrams");
-        ValidateQuicStreamReceiveSettings(
-            quicStream.StreamReceiveWindowBytes, quicStream.StreamReceiveBufferBytes,
-            quicStream.ConnectionFlowControlWindowBytes, ConfigDefaults.QuicStreamReceiveWindowBudgetBytes,
-            maxConcurrentSessions: 1, path, bag);
-        ValidateQuicStreamCongestion(quicStream.CongestionControl, path + ".congestionControl", bag);
+        if (quicStream.LookProfile == QuicStreamLookProfile.U2Look)
+        {
+            if (quicStream.Profile != QuicStreamProfile.Http3Exit)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".lookProfile");
+            if (quicStream.StreamReceiveWindowBytes != ConfigDefaults.QuicStreamStreamReceiveWindowBytes)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".streamReceiveWindowBytes");
+            if (quicStream.StreamReceiveBufferBytes != ConfigDefaults.QuicStreamStreamReceiveBufferBytes)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".streamReceiveBufferBytes");
+            if (quicStream.ConnectionFlowControlWindowBytes != ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".connectionFlowControlWindowBytes");
+            if (quicStream.CongestionControl != QuicStreamCongestionControl.Cubic)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".congestionControl");
+        }
+        else
+        {
+            ValidateQuicStreamReceiveSettings(
+                quicStream.StreamReceiveWindowBytes, quicStream.StreamReceiveBufferBytes,
+                quicStream.ConnectionFlowControlWindowBytes, ConfigDefaults.QuicStreamReceiveWindowBudgetBytes,
+                maxConcurrentSessions: 1, path, bag);
+            ValidateQuicStreamCongestion(quicStream.CongestionControl, path + ".congestionControl", bag);
+        }
         ValidateQuicStreamFec(quicStream.Fec, path + ".fec", bag);
         if (quicStream.Fec.Enabled && !quicStream.EnableDatagrams)
             bag.Add(ConfigErrorCodes.OutOfRange, path + ".enableDatagrams");

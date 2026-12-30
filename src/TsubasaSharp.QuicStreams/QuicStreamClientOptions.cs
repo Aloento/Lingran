@@ -16,6 +16,9 @@ public sealed class QuicStreamClientOptions
     /// <summary>Wire profile. Defaults to the frozen <see cref="QuicStreamProfile.LegacyV0"/>; HTTP/3 is explicit opt-in.</summary>
     public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.LegacyV0;
 
+    /// <summary>Client-only wire-look profile. Default keeps the platform HTTP/3 stack; <see cref="QuicStreamLookProfile.U2Look"/> selects the managed look client and requires <see cref="QuicStreamProfile.Http3Exit"/>.</summary>
+    public QuicStreamLookProfile LookProfile { get; init; } = QuicStreamLookProfile.Default;
+
     /// <summary>Maximum number of caller-supplied trust-root certificates in one bundle.</summary>
     public const int MaxTrustRoots = 64;
 
@@ -71,8 +74,21 @@ public sealed class QuicStreamClientOptions
     {
         if (!Enum.IsDefined(Profile))
             throw new ArgumentOutOfRangeException(nameof(Profile), Profile, "Profile must be LegacyV0 or Http3Exit.");
+        if (!Enum.IsDefined(LookProfile))
+            throw new ArgumentOutOfRangeException(nameof(LookProfile), LookProfile, "LookProfile must be Default or U2Look.");
         if (Profile == QuicStreamProfile.Http3Exit && EnableDatagrams)
             throw new ArgumentException("EnableDatagrams is not supported with the Http3Exit profile.", nameof(EnableDatagrams));
+        if (LookProfile == QuicStreamLookProfile.U2Look)
+        {
+            if (Profile != QuicStreamProfile.Http3Exit)
+                throw new ArgumentException("The u2Look profile requires the Http3Exit carrier profile.", nameof(LookProfile));
+            if (StreamReceiveWindowBytes != QuicStreamProtocol.DefaultStreamReceiveWindowBytes
+                || StreamReceiveBufferBytes != QuicStreamProtocol.DefaultStreamReceiveBufferBytes
+                || ConnectionFlowControlWindowBytes != QuicStreamProtocol.DefaultConnectionFlowControlWindowBytes)
+                throw new ArgumentException("The u2Look profile fixes the U2 wire flow-control transport parameters; explicit window tuning is rejected.", nameof(LookProfile));
+            if (CongestionControlAlgorithm == MsQuicCongestionControlAlgorithm.Bbr)
+                throw new ArgumentException("BBR is not implemented for the managed u2Look client.", nameof(CongestionControlAlgorithm));
+        }
         QuicStreamProtocol.ValidateReceiveSettings(
             StreamReceiveWindowBytes, StreamReceiveBufferBytes, ConnectionFlowControlWindowBytes,
             maxConcurrentSessions: 1, receiveWindowBudgetBytes: QuicStreamProtocol.DefaultReceiveWindowBudgetBytes);

@@ -1,6 +1,9 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using TsubasaSharp.Config;
 using TsubasaSharp.Desktop.Runtime;
+using TsubasaSharp.QuicStreams;
 
 namespace TsubasaSharp.Desktop.Runtime.Tests;
 
@@ -45,7 +48,7 @@ public sealed class RuntimeConfigurationTests
         Assert.Equal(DesktopRuntimeCapabilities.All, snapshot.Features);
         Assert.Contains(snapshot.Features, feature => feature.Id == "transport.quic-stream-tls13" && feature.Available);
         Assert.Contains(snapshot.Features, feature => feature.Id == "system-proxy" && !feature.Available);
-        Assert.Contains(snapshot.Features, feature => feature.Id == "http3" && !feature.Available);
+        Assert.Contains(snapshot.Features, feature => feature.Id == "http3" && feature.Available);
         Assert.NotEmpty(snapshot.LogEntries);
         Assert.Equal("desktop_runtime.config_loaded", snapshot.LogEntries[^1].Code);
         Assert.True(snapshot.LogEntries.Zip(snapshot.LogEntries.Skip(1), static (a, b) => a.Sequence < b.Sequence).All(static increasing => increasing));
@@ -230,5 +233,60 @@ public sealed class RuntimeConfigurationTests
         Assert.Equal(DesktopRuntimeErrorKind.Validation, nullJson.Error?.Kind);
         Assert.Equal("desktop_runtime.invalid_argument", blankPath.Error?.Code);
         Assert.Equal(DesktopRuntimeState.Idle, runtime.Snapshot.State);
+    }
+
+    [Fact]
+    public async Task LoadAsync_Http3U2LookConfiguration_PreservesProfileInDesktopQuicOptions()
+    {
+        JsonObject document = RuntimeTestData.SingleNode();
+        document["quicStream"] = new JsonObject
+        {
+            ["profile"] = "http3Exit",
+            ["lookProfile"] = "u2Look",
+        };
+        string json = document.ToJsonString();
+        DesktopConfigLoadResult loaded = await DesktopRuntimeConfigLoader.LoadUtf8Async(
+            Encoding.UTF8.GetBytes(json), RuntimeTestData.ExplicitSecrets(), CancellationToken.None);
+        Assert.True(loaded.IsValid, string.Join(Environment.NewLine, loaded.Diagnostics));
+        Assert.NotNull(loaded.Config);
+        QuicStreamClientOptions quicOptions = DesktopRuntimeComposition.BuildQuicOptions(loaded.Config!.Config, []);
+        Assert.Equal(QuicStreamProfile.Http3Exit, quicOptions.Profile);
+        Assert.Equal(QuicStreamLookProfile.U2Look, quicOptions.LookProfile);
+        quicOptions.Validate();
+
+        await using var runtime = new DesktopClientRuntime();
+        DesktopRuntimeOperationResult load = await runtime.LoadAsync(json, RuntimeTestData.ExplicitSecrets());
+        Assert.True(load.Succeeded, load.ToString());
+        DesktopRuntimeValidationReport report = await runtime.ValidateAsync();
+        Assert.True(report.IsValid, report.ToString());
+    }
+
+    [Fact]
+    public async Task LoadAsync_Http3U2LookWithExplicitWindowTuning_IsRejected()
+    {
+        JsonObject document = RuntimeTestData.SingleNode();
+        document["quicStream"] = new JsonObject
+        {
+            ["profile"] = "http3Exit",
+            ["lookProfile"] = "u2Look",
+            ["streamReceiveWindowBytes"] = 8_388_608,
+        };
+        DesktopConfigLoadResult loaded = await DesktopRuntimeConfigLoader.LoadUtf8Async(
+            Encoding.UTF8.GetBytes(document.ToJsonString()), RuntimeTestData.ExplicitSecrets(), CancellationToken.None);
+        Assert.False(loaded.IsValid);
+        Assert.Contains(loaded.Diagnostics, diagnostic => diagnostic.Path == "$.quicStream.streamReceiveWindowBytes");
+    }
+
+    [Fact]
+    public async Task LoadAsync_DesktopRejectsEnableDatagrams()
+    {
+        JsonObject document = RuntimeTestData.SingleNode();
+        document["quicStream"] = new JsonObject { ["enableDatagrams"] = true };
+        DesktopConfigLoadResult loaded = await DesktopRuntimeConfigLoader.LoadUtf8Async(
+            Encoding.UTF8.GetBytes(document.ToJsonString()), RuntimeTestData.ExplicitSecrets(), CancellationToken.None);
+        Assert.False(loaded.IsValid);
+        Assert.Contains(loaded.Diagnostics, diagnostic =>
+            diagnostic.Code == DesktopRuntimeConfigLoader.UnsupportedCode &&
+            diagnostic.Path == "$.quicStream.enableDatagrams");
     }
 }

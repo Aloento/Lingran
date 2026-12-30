@@ -69,7 +69,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 python scripts/ci/check-docs.py
 ```
 
-截至 2026-12-30，用户文档合并快照包含 87 个项目（46 个源码、41 个测试），`check-docs.py` 校验 13 对双语文档。本分支新增三个 QUIC-FEC 项目（合计 90 个项目、14 对双语文档）。在该 87 项目代码树上运行的 Windows x64 Release 原生门控测试（暂存 MsQuic 2.6.5 OpenSSL）记录 41 个程序集共 **3,766 个测试：3,754 通过、12 跳过、0 失败**（含 L3 68/68 与 L3.Quic 42/42）。日期快照与 CI 矩阵见[状态与限制](docs/zh-CN/status.md)；QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。
+截至 2026-12-30，当前代码树包含 93 个项目（50 个源码、43 个测试），`check-docs.py` 校验 15 对双语文档。在主分支 `7f16fe6b` 的日期快照中，Windows x64 Release 原生门控测试（暂存 MsQuic 2.6.5 OpenSSL）记录 41 个程序集共 **3,766 个测试：3,754 通过、12 跳过、0 失败**（含 L3 68/68 与 L3.Quic 42/42）。日期快照与 CI 矩阵见[状态与限制](docs/zh-CN/status.md)；QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。
 
 构建要求、固定 SDK、暂存原生运行时与原生门控测试命令见[开发与测试](docs/zh-CN/development.md)。Windows x64 参考包（CLI + ServerHost、清单、SBOM、校验和与 smoke 测试）位于 [packaging/windows-x64](packaging/windows-x64/README.md)；它不是安装器，也不是 v1.0.0 发布。
 

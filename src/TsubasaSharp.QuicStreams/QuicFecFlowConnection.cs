@@ -732,7 +732,9 @@ internal sealed class QuicFecFlowConnection
     {
         if (Volatile.Read(ref _finished) != 0) return false;
         if (!_sender.IsCompleted) return false;
-        long timeoutMs = Math.Clamp(_srtMs * 8L, 500L, 3000L);
+        // Keep enough grace for CPU-starved hosts to exchange the final REPORT and control EOF;
+        // a loopback SRTT near zero must not turn a healthy close into an ExitIoErrors abort.
+        long timeoutMs = Math.Clamp(_srtMs * 8L, 1500L, 3000L);
         long deadline = Environment.TickCount64 + timeoutMs;
         bool sentControlFin = false;
         try

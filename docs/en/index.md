@@ -23,6 +23,7 @@ The default profile is **LegacyV0 QUIC-STREAM/1** with TCP exits. Explicit opt-i
 | Protect keys, tokens, and trust | [Security and trust](security.md) |
 | Fix an error or a refused connection | [Troubleshooting](troubleshooting.md) |
 | Capture IPv4 TCP through Windows TUN | [Windows TUN opt-in](windows-tun.md) |
+| Build the Android client foundation | [Android client foundation](android-client.md) |
 
 ## Choose a path
 

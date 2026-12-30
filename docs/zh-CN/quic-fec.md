@@ -118,7 +118,7 @@ body[frameLen - 2]
 - 复制交付 chunk 前，适配器先把载荷加每 chunk 开销（`ReceivedChunkOverheadBytes = 32`）从与保留块共享的 `FecReceiveCredit` 连接账本中预留，并受每 flow 缓冲上限 `FlowWindowBytes + symbolBytes + 64 KiB` 约束。预留随 `ReadAsync` 消费载荷按字节释放，chunk 开销在该 chunk 最后一个字节被消费时释放；flow 失败/完成/Dispose 丢弃未读 chunk 时也一并归还。共享账本当前无法预留时，回调返回 false（交付背压，不分配新内存也不使 flow 失败），接收端保留仍计入账本的块，并在 5 ms tick 中待应用释放 credit 后重试。接收端 Dispose 与 DATAGRAM 摄入在同一锁下串行且幂等，归还全部块与排队 chunk 的 credit。
 - 适配器队列有界：512 个出站 DATAGRAM permit（回调阻塞等待 permit，施加背压而不是丢弃）、2048 个控制帧槽位、单个有序控制写泵。DATAGRAM 使用 MsQuic pooled-span 发送路径，由单一泵 await 完成；控制帧走可靠 QUIC stream。
 - 内核发送端保留未确认块直至报告或中止；credit 限制每 flow 和每连接的保留量。接收侧块与排队 chunk 共享连接账本，因此同一连接上所有 flow 的保留块分配、parity 数组、排队 chunk 载荷再加每 chunk 开销之和绝不超过 `ConnectionWindowBytes`；每 flow 的块预算与排队 chunk 上限是额外的 flow 级封顶。失败路径（对端 ABORT、畸形控制/DATAGRAM、RESET、本地发送错误、接收协议违规）以 IOException 报告，服务端计入 exit I/O 错误并销毁出口连接，绝不转成干净 EOF。
-- 优雅关闭：一侧已完成发送、无未确认块、无未完成 datagram、控制队列空、接收端 EOF 且无待发最终报告后，先对控制流 CompleteWrites，再有界等待对端控制流 EOF（默认超时 `clamp(8 * SRT, 500 ms, 3000 ms)`）再收尾；超时或失败则中止。只要已收到有效的 FIN 帧，对端控制流 EOF 即被接受，即使 DATAGRAM 仍在交付；收尾仍等待接收端 EOF。客户端本地 abort 码 `0x2001`，出口 I/O 失败 `0x2002`，flow 协议畸形 `0x2003`；连接级准入/能力失败沿用 `0x1001`/`0x1003`。
+- 优雅关闭：一侧已完成发送、无未确认块、无未完成 datagram、控制队列空、接收端 EOF 且无待发最终报告后，先对控制流 CompleteWrites，再有界等待对端控制流 EOF（默认超时 `clamp(8 * SRT, 1500 ms, 3000 ms)`）再收尾；超时或失败则中止。只要已收到有效的 FIN 帧，对端控制流 EOF 即被接受，即使 DATAGRAM 仍在交付；收尾仍等待接收端 EOF。客户端本地 abort 码 `0x2001`，出口 I/O 失败 `0x2002`，flow 协议畸形 `0x2003`；连接级准入/能力失败沿用 `0x1001`/`0x1003`。
 
 ## 8. 配置与 CLI
 

@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:app="using:TsubasaSharp.Mobile.Android"
+             xmlns:corevm="using:TsubasaSharp.Desktop.Core.ViewModels"
+             xmlns:pres="using:TsubasaSharp.Desktop.Core.Presentation"
+             xmlns:conv="using:TsubasaSharp.Mobile.Android.Converters"
+             x:Class="TsubasaSharp.Mobile.Android.Views.MobileShellView"
+             x:DataType="app:AndroidShellViewModel">
+    <UserControl.Resources>
+        <conv:EnumEqualsConverter x:Key="EnumEquals" />
+    </UserControl.Resources>
+    <Grid RowDefinitions="Auto,Auto,*,Auto" Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}">
+        <Border Grid.Row="0" Padding="16,12" Background="{DynamicResource SystemControlBackgroundAltHighBrush}">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                <StackPanel Spacing="1">
+                    <TextBlock Classes="title" Text="{Binding Shell.AppName}" />
+                    <TextBlock Classes="caption" Text="{Binding Shell.Runtime.StateText}" />
+                </StackPanel>
+                <Button Grid.Column="1" Content="{Binding Shell.LanguageToggleText}" Command="{Binding Shell.ToggleLanguageCommand}" VerticalAlignment="Center" />
+                <Button Grid.Column="2" Content="&#x25D0;" ToolTip.Tip="{Binding Shell.AppearanceLabel}" Click="OnCycleThemeClick" VerticalAlignment="Center" />
+            </Grid>
+        </Border>
+
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Background="{DynamicResource SystemControlBackgroundAltHighBrush}">
+            <ListBox ItemsSource="{Binding Shell.NavigationItems}"
+                     SelectedItem="{Binding Shell.SelectedItem, Mode=TwoWay}"
+                     Background="Transparent" BorderThickness="0" Padding="8,4">
+                <ListBox.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Orientation="Horizontal" Spacing="2" />
+                    </ItemsPanelTemplate>
+                </ListBox.ItemsPanel>
+                <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="corevm:NavigationItemViewModel">
+                        <StackPanel Orientation="Horizontal" Spacing="4" Margin="4,4">
+                            <TextBlock Classes="caption" Text="{Binding Index}" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding Title}" FontSize="13" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </ScrollViewer>
+
+        <ScrollViewer Grid.Row="2">
+            <StackPanel Margin="16,12,16,20" Spacing="12">
+                <StackPanel Spacing="2">
+                    <TextBlock Classes="sectionTitle" Text="{Binding Shell.CurrentTitle}" />
+                    <TextBlock Classes="caption" Text="{Binding Shell.CurrentPageDescription}" TextWrapping="Wrap" />
+                </StackPanel>
+
+                <Border Classes="card" IsVisible="{Binding Shell.SelectedItem.Section, Converter={StaticResource EnumEquals}, ConverterParameter=Dashboard}">
+                    <StackPanel Spacing="10">
+                        <TextBlock Classes="caption" Text="{Binding Shell.Dashboard.ConnectionEyebrow}" />
+                        <TextBlock FontSize="26" FontWeight="SemiBold" Text="{Binding Shell.Dashboard.ConnectionState}" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding Shell.Dashboard.ConnectionDetail}" TextWrapping="Wrap" />
+                        <Border Background="{DynamicResource SystemControlBackgroundBaseLowBrush}" CornerRadius="8" Padding="10,6" HorizontalAlignment="Left"
+                                IsVisible="{Binding Shell.Dashboard.HasRuntimeConfigurationText}">
+                            <TextBlock Classes="caption" Text="{Binding Shell.Dashboard.RuntimeConfigurationText}" />
+                        </Border>
+                        <WrapPanel>
+                            <Button Classes="accent" Margin="0,0,8,6" Content="{Binding Shell.Dashboard.ConnectText}" Command="{Binding Shell.Runtime.ConnectCommand}" IsVisible="{Binding Shell.Dashboard.CanConnect}" />
+                            <Button Margin="0,0,8,6" Content="{Binding Shell.Dashboard.DisconnectText}" Command="{Binding Shell.Runtime.DisconnectCommand}" IsVisible="{Binding Shell.Dashboard.CanDisconnect}" />
+                            <Button Margin="0,0,8,6" Content="{Binding Shell.Dashboard.CancelText}" Command="{Binding Shell.Runtime.CancelCommand}" IsVisible="{Binding Shell.Dashboard.CanCancel}" />
+                        </WrapPanel>
+                        <Border Classes="errorCard" IsVisible="{Binding Shell.Dashboard.HasRuntimeError}">
+                            <StackPanel Spacing="4">
+                                <TextBlock FontWeight="SemiBold" Text="{Binding Shell.Dashboard.RuntimeErrorTitle}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding Shell.Dashboard.RuntimeErrorDetail}" TextWrapping="Wrap" />
+                                <TextBlock Classes="caption" Text="{Binding Shell.Dashboard.RuntimeErrorReference}" TextWrapping="Wrap" IsVisible="{Binding Shell.Dashboard.HasRuntimeErrorReference}" />
+                            </StackPanel>
+                        </Border>
+                        <StackPanel Spacing="4">
+                            <TextBlock FontWeight="SemiBold" Text="{Binding Shell.Dashboard.MetricsTitle}" />
+                            <TextBlock Classes="caption" Text="{Binding Shell.Dashboard.MetricsNote}" TextWrapping="Wrap" />
+                            <ItemsControl ItemsSource="{Binding Shell.Dashboard.Metrics}" Margin="0,4,0,0">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <UniformGrid Columns="2" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="pres:MetricItem">
+                                        <Border Margin="0,0,8,8" Padding="12,10" CornerRadius="8" Background="{DynamicResource SystemControlBackgroundBaseLowBrush}">
+                                            <StackPanel Spacing="3">
+                                                <TextBlock Classes="caption" Text="{Binding Label}" TextWrapping="Wrap" />
+                                                <TextBlock FontSize="16" FontWeight="SemiBold" Text="{Binding Value}" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border Classes="card" IsVisible="{Binding Shell.SelectedItem.Section, Converter={StaticResource EnumEquals}, ConverterParameter=!Dashboard}">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="{Binding Shell.CurrentDescription}" TextWrapping="Wrap" />
+                        <TextBlock Classes="caption" Text="{Binding ModuleNote}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+
+                <Border Classes="card">
+                    <StackPanel Spacing="10">
+                        <TextBlock Classes="sectionTitle" Text="{Binding VpnTitle}" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Ellipse x:Name="VpnDot" Width="10" Height="10" Fill="#8A8A8A" VerticalAlignment="Center" />
+                            <TextBlock x:Name="VpnStatusText" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <WrapPanel>
+                            <Button Classes="accent" Margin="0,0,8,6" Content="{Binding VpnStartText}" Click="OnStartVpnClick" />
+                            <Button Margin="0,0,8,6" Content="{Binding VpnStopText}" Click="OnStopVpnClick" />
+                        </WrapPanel>
+                        <TextBlock Classes="caption" Text="{Binding VpnNote}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <Border Grid.Row="3" Padding="16,10" BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}" BorderThickness="0,1,0,0" Background="{DynamicResource SystemControlBackgroundAltHighBrush}">
+            <StackPanel Spacing="6">
+                <TextBlock Classes="caption" Text="{Binding Shell.Runtime.StateDetail}" TextWrapping="Wrap" />
+                <WrapPanel>
+                    <Button Classes="accent" Margin="0,0,8,6" Content="{Binding Shell.Runtime.ConnectText}" Command="{Binding Shell.Runtime.ConnectCommand}" IsVisible="{Binding Shell.Runtime.CanConnect}" />
+                    <Button Margin="0,0,8,6" Content="{Binding Shell.Runtime.DisconnectText}" Command="{Binding Shell.Runtime.DisconnectCommand}" IsVisible="{Binding Shell.Runtime.CanDisconnect}" />
+                    <Button Margin="0,0,8,6" Content="{Binding Shell.Runtime.CancelText}" Command="{Binding Shell.Runtime.CancelCommand}" IsVisible="{Binding Shell.Runtime.CanCancel}" />
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>

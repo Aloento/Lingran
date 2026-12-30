@@ -178,6 +178,7 @@ Example custom DNS using an IP-literal DoT upstream. Pass a separate PEM trust b
 | Field | Default | Allowed values |
 | :--- | :--- | :--- |
 | `profile` | `legacyV0` | `legacyV0`, `http3Exit`. Must match the server profile; there is no fallback. |
+| `lookProfile` | omitted (platform MsQuic look) | `u2Look` is accepted only with `profile: http3Exit`; it selects the managed client-only QUIC look stack with no silent fallback. It rejects explicit receive-window/buffer tuning, `congestionControl: bbr`, and `enableDatagrams`. |
 | `enableDatagrams` | `false` | `true` enables the LegacyV0 UDP DATAGRAM opt-in. Rejected with `http3Exit`. |
 | `streamReceiveWindowBytes` | 16777216 | Power of two from 1 MiB to 64 MiB. |
 | `streamReceiveBufferBytes` | 65536 | 4 KiB to 1 MiB. |

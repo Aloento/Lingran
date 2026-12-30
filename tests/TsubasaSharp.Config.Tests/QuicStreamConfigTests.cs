@@ -489,4 +489,44 @@ public sealed class QuicStreamConfigTests
         Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit }));
         Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { EnableDatagrams = true }));
     }
+
+    [Fact]
+    public void Client_u2look_profile_requires_http3_and_rejects_wire_tuning_and_bbr()
+    {
+        var u2 = new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit, LookProfile = QuicStreamLookProfile.U2Look };
+        Fixtures.AssertValid(WithClientQuic(u2));
+        string json = ConfigCodec.Serialize(WithClientQuic(u2));
+        Assert.Contains("\"lookProfile\": \"u2Look\"", json, StringComparison.Ordinal);
+        Assert.Equal(WithClientQuic(u2), Fixtures.Parse(ConfigCodec.ParseClient(json)));
+
+        Fixtures.AssertSingle(WithClientQuic(new ClientQuicStreamConfig { LookProfile = QuicStreamLookProfile.U2Look }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.lookProfile");
+        Fixtures.AssertSingle(WithClientQuic(u2 with { StreamReceiveWindowBytes = 1024 * 1024 }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.streamReceiveWindowBytes");
+        Fixtures.AssertSingle(WithClientQuic(u2 with { StreamReceiveBufferBytes = 4096 }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.streamReceiveBufferBytes");
+        Fixtures.AssertSingle(WithClientQuic(u2 with { ConnectionFlowControlWindowBytes = 256 * 1024 * 1024 }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.connectionFlowControlWindowBytes");
+        Fixtures.AssertSingle(WithClientQuic(u2 with { CongestionControl = QuicStreamCongestionControl.Bbr }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.congestionControl");
+
+        string explicitWindow = "\"quicStream\": { \"profile\": \"http3Exit\", \"lookProfile\": \"u2Look\", \"streamReceiveWindowBytes\": 16777216 }";
+        var parsedWindow = ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, explicitWindow));
+        Assert.Contains(parsedWindow.Diagnostics, d => d.Code == ConfigErrorCodes.OptionNotAllowed && d.Path == "$.quicStream.streamReceiveWindowBytes");
+        string explicitBuffer = "\"quicStream\": { \"profile\": \"http3Exit\", \"lookProfile\": \"u2Look\", \"streamReceiveBufferBytes\": 65536 }";
+        var parsedBuffer = ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, explicitBuffer));
+        Assert.Contains(parsedBuffer.Diagnostics, d => d.Code == ConfigErrorCodes.OptionNotAllowed && d.Path == "$.quicStream.streamReceiveBufferBytes");
+
+        string invalidLook = "\"quicStream\": { \"profile\": \"http3Exit\", \"lookProfile\": \"chrome\" }";
+        var parsedInvalid = ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, invalidLook));
+        Assert.Contains(parsedInvalid.Diagnostics, d => d.Code == ConfigErrorCodes.InvalidEnum && d.Path == "$.quicStream.lookProfile");
+    }
+
+    [Fact]
+    public void Server_schema_does_not_accept_client_look_profile()
+    {
+        string section = "\"quicStream\": { \"profile\": \"http3Exit\", \"bind\": \"0.0.0.0\", \"port\": 4433, \"tokenStoreDirectory\": \"/var/lib/tsubasa/example-tokens\", \"allow\": [{ \"cidr\": \"127.0.0.1/32\", \"ports\": [443] }], \"lookProfile\": \"u2Look\" }";
+        var parsed = ConfigCodec.ParseServer(Fixtures.WithServerField(Fixtures.ServerJson, section));
+        Assert.Contains(parsed.Diagnostics, d => d.Code == ConfigErrorCodes.UnknownField && d.Path == "$.quicStream.lookProfile");
+    }
 }

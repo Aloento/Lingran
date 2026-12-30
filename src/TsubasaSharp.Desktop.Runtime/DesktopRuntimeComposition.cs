@@ -24,15 +24,37 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
     private DesktopTrustRootStore? _dnsTrust;
     private int _disposed;
 
-    private DesktopRuntimeComposition(global::TsubasaSharp.ClientHost.ClientHost host, DesktopDnsRuntime? dns, DesktopTrustRootStore? httpTrust, DesktopTrustRootStore? dnsTrust)
+    private DesktopRuntimeComposition(global::TsubasaSharp.ClientHost.ClientHost host, DesktopDnsRuntime? dns, DesktopTrustRootStore? httpTrust, DesktopTrustRootStore? dnsTrust, QuicStreamClientOptions quicOptions)
     {
         _host = host;
         _dns = dns;
         _httpTrust = httpTrust;
         _dnsTrust = dnsTrust;
+        QuicOptions = quicOptions;
     }
 
     internal global::TsubasaSharp.ClientHost.ClientHost Host => _host ?? throw new ObjectDisposedException(nameof(DesktopRuntimeComposition));
+    internal QuicStreamClientOptions QuicOptions { get; }
+
+    internal static QuicStreamClientOptions BuildQuicOptions(ClientConfig config, IReadOnlyList<System.Security.Cryptography.X509Certificates.X509Certificate2> trustRoots)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(trustRoots);
+        ClientQuicStreamConfig configured = config.QuicStream ?? new ClientQuicStreamConfig();
+        return new QuicStreamClientOptions
+        {
+            Profile = configured.Profile,
+            LookProfile = configured.LookProfile,
+            TrustRoots = trustRoots,
+            StreamReceiveWindowBytes = configured.StreamReceiveWindowBytes,
+            StreamReceiveBufferBytes = configured.StreamReceiveBufferBytes,
+            ConnectionFlowControlWindowBytes = configured.ConnectionFlowControlWindowBytes,
+            CongestionControlAlgorithm = configured.CongestionControl == QuicStreamCongestionControl.Bbr
+                ? Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr
+                : Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic,
+            EnableDatagrams = configured.EnableDatagrams,
+        };
+    }
 
     internal static async ValueTask<DesktopCompositionResult> CreateAsync(DesktopLoadedConfig loaded, CancellationToken cancellationToken)
     {
@@ -103,10 +125,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            var quicOptions = new QuicStreamClientOptions
-            {
-                TrustRoots = httpTrust?.Certificates ?? [],
-            };
+            QuicStreamClientOptions quicOptions = BuildQuicOptions(loaded.Config, httpTrust?.Certificates ?? []);
             var hostOptions = new ClientHostOptions
             {
                 PolicyContext = new PolicyEvaluationContext { Sticky = new ExitStickyState() },
@@ -144,7 +163,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                     "desktop_runtime.host_composition_failed", "$", "The QUIC-STREAM/1 host could not be composed.")]);
             }
 
-            var composition = new DesktopRuntimeComposition(host, dnsRuntime, httpTrust, dnsTrust);
+            var composition = new DesktopRuntimeComposition(host, dnsRuntime, httpTrust, dnsTrust, quicOptions);
             transferred = true;
             return new DesktopCompositionResult(composition, []);
         }

@@ -560,6 +560,11 @@
       "rule": "ip.cgnat",
       "path": "tests/TsubasaSharp.L3.Tests/TestHelpers.cs",
       "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
+    },
+    {
+      "rule": "email.address",
+      "value": "dev@tsubasa.local",
+      "reason": "Synthetic project-local .local worktree identity used by three already-merged QuicLook commits; not a personal mailbox and the .local domain is non-routable."
     }
   ]
 }
