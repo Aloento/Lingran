@@ -38,14 +38,14 @@ dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/na
 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
 ```
 
-在 macOS 上按主机架构（`osx-arm64` 或 `osx-x64`）暂存固定 dylib，并传入 `libmsquic.2.dylib`：
+在 macOS 上按主机架构（`osx-arm64` 或 `osx-x64`）暂存固定 dylib，并传入 `libmsquic.dylib`（暂存别名内容完全相同；`libmsquic.dylib` 是 macOS 上 `System.Net.Quic` 加载的文件名，`Http3NativeRuntime` 同时接受版本化暂存名 `libmsquic.2.dylib`/`libmsquic.2.6.5.dylib`）：
 
 ```bash
 python3 scripts/ci/stage-msquic.py --rid osx-arm64 --out-dir tmp/native-staged
 export TSUBASHARP_MSQUIC_INTEGRATION=1
-dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.2.dylib
-dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.2.dylib
-dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.2.dylib
+dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
 ```
 
 `-p:MsQuicNativeDll` 只让四个原生测试项目按当前主机 RID（或显式指定的 RID）自包含构建，并把该库复制到测试程序集旁；相对路径从仓库根目录解析。不提供该属性时仍为纯托管构建，原生测试保持跳过。暂存脚本按 `native/msquic/manifest.json` 校验每个归档与成员，缺失或不匹配即失败。

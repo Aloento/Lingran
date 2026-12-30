@@ -50,12 +50,14 @@ public static class Http3NativeRuntime
     /// Returns the loaded Windows msquic.dll path and SHA-256 (lowercase hex). Throws when the
     /// loaded module is not the application-local file. On non-Windows returns the app-local path
     /// and its digest without OS module enumeration. Linux accepts the staged SONAME filename
-    /// (libmsquic.so.2) because the shared native staging target preserves the source file name.
+    /// (libmsquic.so.2) and macOS accepts the staged versioned/SONAME filenames
+    /// (libmsquic.2.dylib and libmsquic.2.6.5.dylib) because the shared native staging target
+    /// preserves the source file name beside the test/CLI assembly.
     /// </summary>
     public static (string Path, string Sha256) DescribeLoadedModule()
     {
         string[] candidates = OperatingSystem.IsWindows() ? ["msquic.dll"]
-            : OperatingSystem.IsMacOS() ? ["libmsquic.dylib"]
+            : OperatingSystem.IsMacOS() ? ["libmsquic.2.dylib", "libmsquic.dylib", "libmsquic.2.6.5.dylib"]
             : ["libmsquic.so.2", "libmsquic.so", "libmsquic.so.2.6.5"];
         string? expected = null;
         foreach (string candidate in candidates)

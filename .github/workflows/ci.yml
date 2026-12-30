@@ -233,10 +233,10 @@ jobs:
         run: python scripts/ci/stage-msquic.py --rid "${{ matrix.rid }}" --out-dir tmp/native-staged
 
       - name: Restore current v1 solution (native-gated)
-        run: dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.2.dylib
+        run: dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
 
       - name: Build current v1 solution (Release, native-gated)
-        run: dotnet build TsubasaSharp.slnx -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/libmsquic.2.dylib
+        run: dotnet build TsubasaSharp.slnx -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
 
       - name: Run native-gated macOS tests (executed, not skipped)
         shell: bash
@@ -265,7 +265,7 @@ jobs:
               exit 1
             fi
           }
-          native=(-c Release --no-build --no-restore --nologo --logger "console;verbosity=normal" -p:MsQuicNativeDll=tmp/native-staged/libmsquic.2.dylib)
+          native=(-c Release --no-build --no-restore --nologo --logger "console;verbosity=normal" -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib)
           # Direct MsQuic loopback contract tests (unit + native): all 72 execute on macOS with the pinned dylib.
           run_group quicstreams dotnet test tests/TsubasaSharp.QuicStreams.Tests/TsubasaSharp.QuicStreams.Tests.csproj "${native[@]}"
           # Full CLI project, including all native-gated thin-QUIC composition and end-to-end tests.

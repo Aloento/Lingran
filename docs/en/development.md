@@ -38,14 +38,14 @@ dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/na
 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
 ```
 
-On macOS, stage the pinned dylib for the host architecture (`osx-arm64` or `osx-x64`) and pass `libmsquic.2.dylib`:
+On macOS, stage the pinned dylib for the host architecture (`osx-arm64` or `osx-x64`) and pass `libmsquic.dylib` (the staged aliases share identical bytes; `libmsquic.dylib` is the name `System.Net.Quic` loads on macOS, while `Http3NativeRuntime` also accepts the versioned `libmsquic.2.dylib`/`libmsquic.2.6.5.dylib` staging names):
 
 ```bash
 python3 scripts/ci/stage-msquic.py --rid osx-arm64 --out-dir tmp/native-staged
 export TSUBASHARP_MSQUIC_INTEGRATION=1
-dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.2.dylib
-dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.2.dylib
-dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.2.dylib
+dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
 ```
 
 `-p:MsQuicNativeDll` makes only the four native-test projects self-contained for the current host RID (or an explicitly supplied RID) and copies the library beside the test assembly; relative paths resolve from the repository root. Without it the build remains managed-only and native tests stay skipped. The helper verifies every archive and member against `native/msquic/manifest.json` and fails on a missing or mismatched artifact.

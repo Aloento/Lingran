@@ -121,7 +121,11 @@ non-product prerelease `native-msquic-2.6.5-darwin.1`:
   `scripts/ci/stage-msquic.py` locally on Windows and in CI; the manifest check and staging
   pass for all six RIDs.
 - CI runs native tests on Windows x64 and Ubuntu 24.04 x64, and its `macos-native` job runs
-  the QuicStreams (72), CLI (117) and ServerHost native (4) groups on macOS 15 arm64 and x64
-  against the pinned dylibs with zero-skip assertions. Linux/Windows ARM64 remain
-  cross-build-only without execution, and Android/iOS are not available or executed.
+  the QuicStreams (72), CLI (119) and ServerHost QUIC-STREAM/1 native group (4) on macOS 15
+  arm64 and x64 against the pinned dylibs with zero-skip assertions. The staged macOS dylib is
+  passed as `libmsquic.dylib` (the name `System.Net.Quic` loads on macOS; `Http3NativeRuntime`
+  also accepts the versioned `libmsquic.2.dylib`/`libmsquic.2.6.5.dylib` staging aliases). The
+  H3 `ServerHostHttp3NativeTests` group (18 tests) and Cover HTTP/3 native tests run on the
+  Windows/Ubuntu x64 native legs and are not in the `macos-native` filter. Linux/Windows ARM64
+  remain cross-build-only without execution, and Android/iOS are not available or executed.
   Production qualification remains unverified.
