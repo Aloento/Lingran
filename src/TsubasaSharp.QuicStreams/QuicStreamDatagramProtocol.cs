@@ -87,14 +87,24 @@ public static class QuicStreamDatagramProtocol
         if (payload.Length > UdpExitProtocol.MaxDatagramPayloadBytes)
             throw new ArgumentOutOfRangeException(nameof(payload), "A UDP payload cannot exceed 65507 bytes.");
         byte[] encoded = new byte[DatagramHeaderLength + payload.Length];
-        encoded[0] = (byte)(flowId >> 24);
-        encoded[1] = (byte)(flowId >> 16);
-        encoded[2] = (byte)(flowId >> 8);
-        encoded[3] = (byte)flowId;
-        encoded[4] = Version;
-        encoded[5] = DataKind;
+        WriteDatagramHeader(flowId, encoded);
         payload.CopyTo(encoded.AsSpan(DatagramHeaderLength));
         return encoded;
+    }
+
+    /// <summary>Writes the six-byte flow id/version/kind DATAGRAM header into an existing buffer without allocating.</summary>
+    /// <param name="flowId">The association's control-stream QUIC stream id.</param>
+    /// <param name="destination">A span of at least <see cref="DatagramHeaderLength"/> bytes.</param>
+    public static void WriteDatagramHeader(uint flowId, Span<byte> destination)
+    {
+        if (destination.Length < DatagramHeaderLength)
+            throw new ArgumentException("A DATAGRAM header needs six bytes.", nameof(destination));
+        destination[0] = (byte)(flowId >> 24);
+        destination[1] = (byte)(flowId >> 16);
+        destination[2] = (byte)(flowId >> 8);
+        destination[3] = (byte)flowId;
+        destination[4] = Version;
+        destination[5] = DataKind;
     }
 
     /// <summary>Decodes the fixed DATAGRAM header, leaving unknown-flow and lifecycle checks to the owner.</summary>

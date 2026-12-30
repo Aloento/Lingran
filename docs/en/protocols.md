@@ -46,6 +46,8 @@ A UDP association uses a reliable `0x02`-tagged bidirectional control stream car
 | Maximum payload | `min(65507, MaxDatagramSendSize - 6)` bytes; payloads are never fragmented. |
 | Pre-admission queue | 32 datagrams; drained and discarded, never relayed. |
 | Pending datagrams per flow | 16; drop-oldest on overflow. |
+| Connected UDP exit socket receive buffer | 4 MiB requested by default; configurable via `quicStream.udpExit.socketReceiveBufferBytes` from 64 KiB to 16 MiB. Linux may double the request and clamp it to `net.core.rmem_max`. |
+| Server QUIC datagram send pool | Up to 2048 native slots per connection with 2 KiB buffers; product paths use the pool only for framed datagrams up to 2048 bytes and send larger ones through the awaiting path, so pooled memory stays bounded (~4 MiB per connection). When all slots are in use, best-effort sends are dropped and the server briefly pauses draining that exit socket. |
 | Timeouts | Open/auth 5 s; connect 10 s; idle 60 s; maximum flow lifetime 5 min; cleanup 5 s. |
 | Concurrency | Shares the TCP/UDP flow caps with the connection. |
 | Delivery | Best effort: no ordering, retransmission, deduplication, FEC, fragmentation, or reliable-stream fallback. |
@@ -60,11 +62,14 @@ Server fragment (inside `quicStream`):
 
 ```json
 "udpExit": {
-  "allow": [ { "cidr": "1.1.1.1/32", "ports": [53] } ]
+  "allow": [ { "cidr": "1.1.1.1/32", "ports": [53] } ],
+  "socketReceiveBufferBytes": 4194304
 }
 ```
 
 On Linux, high-throughput UDP DATAGRAM deployments need the operator to set `net.core.rmem_max >= 32 MiB`. MsQuic sets its socket receive buffer itself; Tsubasa-Sharp documents this requirement and never changes `net.core.*` sysctls. `network-tuning` manages only TCP memory settings.
+
+`socketReceiveBufferBytes` only bounds the connected UDP exit socket's requested receive buffer; it never changes TCP sockets or kernel sysctls. The server `QuicStreamServerStatistics` snapshot also exposes `DatagramsReceived`, `DatagramIngressDropped`, `DatagramQueueDropped`, `DatagramPoolFullDropped`, `DatagramTooLargeDropped`, and `DatagramExitDropped` so operators can see where best-effort datagrams were shed.
 
 `http3Exit` rejects both `udpExit` and `enableDatagrams`. There is no WebTransport or HTTP/3 datagram support.
 

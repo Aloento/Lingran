@@ -91,7 +91,7 @@ Only the object matching `mode` is allowed. The cover is served on every `listen
 | `port` | Required; 1–65535 | Separate UDP port for LegacyV0. With `http3Exit`, must match a cover listener's bind and port. |
 | `tokenStoreDirectory` | Required; absolute existing directory | Directory holding `bearer-tokens.json`. It must exist before server `check-config` or `serve`; `token issue` creates it when permissions allow. |
 | `allow` | Required; 1–32 rules | Numeric TCP destination allowlist. Each rule is `{ "cidr": "<canonical numeric CIDR>", "ports": [1..64 distinct ports] }`. `/0` is rejected. Default-deny; no wildcard or hostname. |
-| `udpExit` | Optional; omitted = off | `{ "allow": [ ... ] }` with the same rule shape for UDP. Its presence enables the best-effort UDP DATAGRAM exit when the client also opts in. Forbidden with `http3Exit`. |
+| `udpExit` | Optional; omitted = off | `{ "allow": [ ... ], "socketReceiveBufferBytes": 4194304 }`. `allow` uses the same rule shape for UDP; optional `socketReceiveBufferBytes` is the connected UDP exit socket's requested receive buffer, bounded from 64 KiB to 16 MiB (default 4 MiB). Its presence enables the best-effort UDP DATAGRAM exit when the client also opts in. Forbidden with `http3Exit`. |
 | `fec` | Optional; omitted = off | QUIC-FEC/1 settings. `{ "enabled": true }` opts this listener into the separate TCP-only `ts1-quic-fec/1` profile and automatically enables DATAGRAM for it. `tcpFec` must stay `true`; `udpFec` must stay `false` (UDP CDF is not implemented). Tuning fields and ranges: [QUIC-FEC/1](quic-fec.md). Enabling FEC is rejected with `http3Exit` (which also rejects DATAGRAM). |
 | `profile` | `legacyV0` (default) or `http3Exit` | Selects the protocol profile. There is no negotiation or fallback between them. |
 
@@ -126,7 +126,8 @@ Add `udpExit` under `quicStream` to allow UDP datagrams. Both peers must opt in:
   "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
   "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ],
   "udpExit": {
-    "allow": [ { "cidr": "1.1.1.1/32", "ports": [53] } ]
+    "allow": [ { "cidr": "1.1.1.1/32", "ports": [53] } ],
+    "socketReceiveBufferBytes": 4194304
   }
 }
 ```

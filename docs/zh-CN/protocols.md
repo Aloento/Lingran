@@ -46,6 +46,8 @@ UDP 关联使用一条可靠的、带 `0x02` 标签的双向控制流，承载 `
 | 最大载荷 | `min(65507, MaxDatagramSendSize - 6)` 字节；绝不分片。 |
 | 准入前队列 | 32 个数据报；排空并丢弃，绝不转发。 |
 | 每流待处理数据报 | 16 个；溢出时丢弃最旧的。 |
+| 已连接 UDP 出口套接字接收缓冲 | 默认请求 4 MiB；可通过 `quicStream.udpExit.socketReceiveBufferBytes` 配置为 64 KiB 到 16 MiB。Linux 可能将请求翻倍并按 `net.core.rmem_max` 截断。 |
+| 服务端 QUIC 数据报发送池 | 每个连接最多 2048 个原生槽位，缓冲为 2 KiB；产品路径仅对不超过 2048 字节的完整数据报使用发送池，更大的数据报走等待式路径，因此池内存保持有界（每连接约 4 MiB）。全部槽位占用时丢弃尽力而为的数据报，并短暂暂停排空该出口套接字。 |
 | 超时 | 打开/认证 5 s；连接 10 s；空闲 60 s；最大流生命周期 5 min；清理 5 s。 |
 | 并发 | 与连接共享 TCP/UDP 流上限。 |
 | 投递 | 尽力而为：不保证排序、重传、去重、FEC、分片，也没有可靠流回退。 |
@@ -60,11 +62,14 @@ UDP 关联使用一条可靠的、带 `0x02` 标签的双向控制流，承载 `
 
 ```json
 "udpExit": {
-  "allow": [ { "cidr": "1.1.1.1/32", "ports": [53] } ]
+  "allow": [ { "cidr": "1.1.1.1/32", "ports": [53] } ],
+  "socketReceiveBufferBytes": 4194304
 }
 ```
 
 在 Linux 上，高吞吐 UDP DATAGRAM 部署需要操作者设置 `net.core.rmem_max >= 32 MiB`。MsQuic 会自行设置套接字接收缓冲；Tsubasa-Sharp 只记录这一要求，绝不修改 `net.core.*` sysctl。`network-tuning` 只管理 TCP 内存设置。
+
+`socketReceiveBufferBytes` 只限制已连接 UDP 出口套接字请求的接收缓冲，绝不修改 TCP 套接字或内核 sysctl。服务端的 `QuicStreamServerStatistics` 快照还提供 `DatagramsReceived`、`DatagramIngressDropped`、`DatagramQueueDropped`、`DatagramPoolFullDropped`、`DatagramTooLargeDropped` 和 `DatagramExitDropped`，便于定位尽力而为数据报在何处被丢弃。
 
 `http3Exit` 拒绝 `udpExit` 与 `enableDatagrams`。不支持 WebTransport 或 HTTP/3 数据报。
 
