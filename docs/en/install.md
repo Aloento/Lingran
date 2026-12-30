@@ -1,0 +1,127 @@
+# Install and runtime requirements
+
+**English** | [简体中文](../zh-CN/install.md) · [Documentation index](index.md)
+
+> [!IMPORTANT]
+> There is no tagged v1.0.0 release, installer, MSI, package, or service. At present you run Tsubasa-Sharp from a **Windows x64 reference bundle** or build it from source. The only setup verified for this documentation on Windows x64 was a self-contained publish with the pinned MsQuic DLL.
+
+## What you need
+
+| Requirement | Notes |
+| :--- | :--- |
+| **.NET SDK 11.0.101** | Pinned by `global.json`; projects target `net11.0`. Needed to build or publish from source. |
+| **Python 3.12+** | Used by `scripts/ci/stage-msquic.py`, the documentation check, and packaging helpers. |
+| **PowerShell 7** (`pwsh`) | Needed for the Windows x64 packaging script. |
+| **MsQuic 2.6.5 OpenSSL runtime** | App-local `msquic.dll` on Windows or `libmsquic.so.2` on Linux. Not committed; stage the pinned artifact with `scripts/ci/stage-msquic.py` or supply the official package. Linux also needs `libssl3t64` and `libnuma1`. |
+| **TLS material** | Server certificate and private key, plus a PEM trust-root bundle for clients. See [Server configuration](server.md#certificates). |
+| **Wintun 0.14.1** (optional) | Only for the explicit Windows TUN mode; `wintun.dll` for the process architecture. |
+
+### Platform status
+
+| Platform | Current support |
+| :--- | :--- |
+| **Windows x64** | Runnable client and server; reference bundle and native-gated loopback tests exist. Verification recorded for this handbook is local Windows x64 only. |
+| **Linux x64** | Source build and staged pinned runtime are supported by CI and tests. Linux operational qualification is not claimed. |
+| **macOS** | Managed build/test only. There is no pinned native MsQuic dylib yet, so this is **not** a runnable native client or server target today. |
+| **Windows ARM64 / Linux ARM64** | Cross-build only; not executed as part of the native gate. |
+| **Android, iOS, OpenWrt** | No mobile apps, native packages, or router ports are delivered. |
+
+## Option A: Windows x64 reference bundle
+
+The repository includes one tracked packaging slice that builds a self-contained CLI and ServerHost directory, stages pinned MsQuic and Wintun beside them, and emits a ZIP, manifest, SBOM, and checksums. It is a reference deliverable, not an installer or release gate.
+
+From a clean tracked tree with PowerShell 7, Python 3.10+, and the pinned SDK:
+
+```powershell
+pwsh -NoProfile -File packaging/windows-x64/build.ps1 `
+  -MsQuicPackage C:\path\to\Microsoft.Native.Quic.MsQuic.OpenSSL.2.6.5.nupkg
+pwsh -NoProfile -File packaging/windows-x64/smoke.ps1 `
+  -Bundle .\artifacts\windows-x64\tsubasa-sharp-<version>-win-x64
+```
+
+You can pass `-MsQuicPath <msquic.dll>` instead of the NuGet package. Unzipping produces one top-level folder with `manifest.json`, `sbom.cdx.json`, `SHA256SUMS`, `licenses/`, `cli/`, and `server/`. `cli/` contains `tsubasa.exe`; `server/` contains `TsubasaSharp.ServerHost.exe`. Each application folder also holds its own `msquic.dll` (pinned 2.6.5 OpenSSL) and `wintun.dll` (0.14.1, staged but not exercised by the smoke script), plus the self-contained .NET runtime files. Neither application needs a separate .NET runtime install. The builder uses the repository's current version for the bundle name; there is no v1.0.0 tag. See [the packaging README](../../packaging/windows-x64/README.md) for inputs, layout, and limits.
+
+## Option B: Build and publish from source
+
+### 1. Build the binaries
+
+```powershell
+dotnet restore TsubasaSharp.slnx
+dotnet build TsubasaSharp.slnx -c Release --no-restore
+```
+
+To build only the user-facing hosts:
+
+```powershell
+dotnet build src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj -c Release
+dotnet build src/TsubasaSharp.ServerHost/TsubasaSharp.ServerHost.csproj -c Release
+```
+
+### 2. Stage the pinned MsQuic runtime
+
+Pick the runtime identifier for the machine that will execute the binaries (`win-x64`, `linux-x64`, `win-arm64`, or `linux-arm64`). The helper verifies pinned hashes and writes into an ignored directory:
+
+```powershell
+python scripts/ci/stage-msquic.py --rid win-x64 --out-dir tmp/native-staged
+# Windows file: tmp/native-staged/msquic.dll
+```
+
+```bash
+python3 scripts/ci/stage-msquic.py --rid linux-x64 --out-dir tmp/native-staged
+# Linux file: tmp/native-staged/libmsquic.so.2
+```
+
+Add `--offline` to use a previously cached package, or `--archive` to supply a local archive. The native files are not committed.
+
+### 3. Publish runnable hosts
+
+For a self-contained Windows x64 CLI and server:
+
+```powershell
+dotnet publish src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj -c Release -r win-x64 --self-contained true -o out/cli -p:PublishReadyToRun=false -p:ErrorOnDuplicatePublishOutputFiles=false
+dotnet publish src/TsubasaSharp.ServerHost/TsubasaSharp.ServerHost.csproj -c Release -r win-x64 --self-contained true -o out/server -p:PublishReadyToRun=false -p:ErrorOnDuplicatePublishOutputFiles=false
+Copy-Item tmp/native-staged/msquic.dll out/cli/msquic.dll -Force
+Copy-Item tmp/native-staged/msquic.dll out/server/msquic.dll -Force
+```
+
+The published executables are `out/cli/tsubasa.exe` and `out/server/TsubasaSharp.ServerHost.exe`. On Windows, a framework-dependent `dotnet run` or apphost may load an older `msquic.dll` from the .NET shared runtime before the app-local copy. Prefer a self-contained publish or the reference bundle so the pinned 2.6.5 runtime is used.
+
+On Linux, publish with `-r linux-x64 --self-contained true` and copy `tmp/native-staged/libmsquic.so.2` beside each executable. Install `libssl3t64` and `libnuma1` first. There is no pinned macOS dylib, so do not expect a published macOS binary to carry traffic.
+
+## TLS assets and permissions
+
+Before the quick start, prepare:
+
+| File | Purpose | Permissions |
+| :--- | :--- | :--- |
+| `ca.pem` | Trust root bundle passed to clients as `--trust-root` (or `--dns-trust-root` for encrypted DNS). UTF-8 PEM with 1–64 `CERTIFICATE` blocks, at most 1 MiB. | Protect according to your environment. |
+| `server.pem` | Leaf certificate for the hostname clients connect to, including a matching SAN and `serverAuth` EKU, issued by a CA the client trusts. | Owner-only. |
+| `server-key.pem` | Private key for `server.pem`. | Owner-only. |
+| Token store directory | Holds digest-only `bearer-tokens.json`. | Owner-only directory. |
+
+On Unix set `chmod 600 server.pem server-key.pem` and `chmod 700 tokens`. On Windows restrict the certificate, key, and token-store ACLs to the current user, `SYSTEM`, and `Administrators`. ServerHost checks the permissions of both the certificate and key before loading them, and refuses broad ACLs.
+
+Obtain a certificate from your own CA or a public CA for this walkthrough (manual PEM files). The schema also supports `acme`, and ServerHost composes an opt-in host-owned ACME lifecycle with explicit consent settings, but public-CA issuance and live DNS verification are not qualified and there is no dedicated ACME CLI management. See [Server configuration](server.md#certificates).
+
+## Verify the binaries
+
+```powershell
+.\tsubasa.exe help
+.\TsubasaSharp.ServerHost.exe --help
+```
+
+`tsubasa` exits `0` on success or clean shutdown, `1` when configuration or runtime checks fail, and `2` for usage errors. Errors are written to stderr as `error: <code> [<json-path>]: <message>`.
+
+## Optional extras
+
+- **Windows TUN:** place `wintun.dll` (0.14.1) next to the executable or pass `--tun-wintun-dll` with an absolute path; run from an elevated terminal. The product does not install a driver. See [Windows TUN opt-in](windows-tun.md).
+- **System proxy:** no extra binary is needed; configuration and per-run consent flags are required. Real OS proxy mutation is not verified.
+- **Linux network tuning:** root plus `--consent` is required for `network-tuning apply/restore`; see [Protocols and platform helpers](protocols.md#platform-helpers-explicit-opt-in).
+
+## Next steps
+
+Continue with the [Quick start](quick-start.md), or read the [Server configuration](server.md) and [Client configuration](client.md) references.
+
+---
+
+**English** | [简体中文](../zh-CN/install.md) · [Documentation index](index.md)
