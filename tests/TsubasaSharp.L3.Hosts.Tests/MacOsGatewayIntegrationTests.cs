@@ -402,8 +402,10 @@ public sealed class MacOsGatewayIntegrationTests
             secondName = second.InterfaceName;
             Assert.False(string.Equals(secondName, backend.TunDevice.Name, StringComparison.Ordinal));
             Assert.False(string.Equals(secondName, egress, StringComparison.Ordinal));
-            L3CommandResult configured = await IfconfigAsync(secondName, "mtu", "1500", "up", "inet", "100.64.20.1/32", "100.64.20.1");
-            Assert.True(configured.Succeeded, "Could not configure second probe utun: " + configured.StandardError);
+            L3CommandResult configured = await IfconfigAsync(secondName, "mtu", "1500", "up");
+            Assert.True(configured.Succeeded, "Could not bring up second probe utun: " + configured.StandardError);
+            configured = await IfconfigAsync(secondName, "inet", "100.64.20.1/32", "100.64.20.1", "up");
+            Assert.True(configured.Succeeded, "Could not assign an address to second probe utun: " + configured.StandardError);
             L3CommandResult added = await RunAsync("/sbin/route", "-n", "add", "-net", Target4 + "/32", "-interface", secondName);
             Assert.True(added.Succeeded, "Could not add host route via second probe utun: " + added.StandardError);
             secondRouteAdded = true;
