@@ -34,7 +34,8 @@ jobs:
           echo '--- man max-mss ---'
           man pf.conf 2>/dev/null | col -b | grep -i -B4 -A10 'max-mss' | head -n 80
           echo '--- man scrub-anchor ---'
-          man pf.conf 2>/dev/null | col -b | grep -i -B3 -A8 'scrub-anchor' | head -n 50
+          man pf.conf 2>/dev/null | col -b | grep -i -B3 -A8 'scrub-anchor' | head -n 50 || true
+          true
       - name: PF syntax probes (no main ruleset changes)
         shell: bash
         run: |
