@@ -3,13 +3,13 @@
 [English](../en/index.md) | **简体中文** · [README](../../README.zh-CN.md)
 
 > [!NOTE]
-> 本手册描述当前源码树。目前还没有带标签的 v1.0.0 发布、安装器或系统服务，项目也尚未达到生产级验证。QUIC-STREAM/1 是唯一接入 CLI 与 ServerHost 的载体；QUIC-L3/1 核心与回环会话库已在代码树中，但尚未接入这些宿主。精确的交付边界见[状态与限制](status.md)。
+> 本手册描述当前源码树。目前还没有带标签的 v1.0.0 发布、安装器或系统服务，项目也尚未达到生产级验证。QUIC-STREAM/1 家族（LegacyV0 与显式启用的 QUIC-FEC/1 TCP 配置）是唯一接入 CLI 与 ServerHost 的载体；QUIC-L3/1 核心、回环会话与 Linux 网关后端（M2）已在代码树中，但尚未接入这些宿主。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证。精确的交付边界见[状态与限制](status.md)。
 
 ## Tsubasa-Sharp 是什么
 
 Tsubasa-Sharp 是一个轻量代理：它把 TCP 连接（以及可选的 UDP 数据报）从本地代理端口经 QUIC 送到出口服务器。应用连接本机回环上的 SOCKS5 或 HTTP CONNECT 代理；客户端把每条被允许的流经 QUIC v1 + TLS 1.3 发往服务器；服务器检查 bearer 令牌和数值目标允许列表，再连接目标。
 
-默认配置是 **LegacyV0 QUIC-STREAM/1**，承载 TCP 出口。两项功能需要显式启用：LegacyV0 上尽力而为的 UDP DATAGRAM，以及仅承载 TCP 出口的 HTTP/3 cover 配置。Windows TUN 是另一项显式启用的前台功能，仅承载数值 IPv4 TCP。默认客户端路径是回环代理，不是系统级 VPN。
+默认配置是 **LegacyV0 QUIC-STREAM/1**，承载 TCP 出口。以下功能需要显式启用：LegacyV0 上尽力而为的 UDP DATAGRAM、面向 TCP 出口的 QUIC-FEC/1 编码丢包恢复配置，以及仅承载 TCP 出口的 HTTP/3 cover 配置（后者还可选仅客户端的 `u2Look` 外观配置）。Windows TUN 是另一项显式启用的前台功能，仅承载数值 IPv4 TCP。默认客户端路径是回环代理，不是系统级 VPN。
 
 ## 从这里开始
 
@@ -19,10 +19,11 @@ Tsubasa-Sharp 是一个轻量代理：它把 TCP 连接（以及可选的 UDP �
 | 从零运行服务端和客户端 | [快速开始](quick-start.md) |
 | 配置出口服务器、证书和令牌 | [服务端配置](server.md) |
 | 配置本地代理、节点、策略和 DNS | [客户端配置](client.md) |
-| 了解 QUIC-STREAM/1、UDP DATAGRAM 和 HTTP/3 cover | [协议与功能](protocols.md) |
+| 了解 QUIC-STREAM/1、QUIC-FEC/1、UDP DATAGRAM 和 HTTP/3 cover | [协议与功能](protocols.md) |
 | 保护密钥、令牌和信任关系 | [安全与信任](security.md) |
 | 排查错误或被拒绝的连接 | [故障排查](troubleshooting.md) |
 | 通过 Windows TUN 捕获 IPv4 TCP | [Windows TUN 显式启用](windows-tun.md) |
+| 构建 Android 客户端基础 | [Android 客户端基础](android-client.md) |
 
 ## 选择一条路径
 
@@ -30,6 +31,7 @@ Tsubasa-Sharp 是一个轻量代理：它把 TCP 连接（以及可选的 UDP �
 | :--- | :--- | :--- |
 | **LegacyV0 TCP**（默认） | 大多数需要可靠 TCP 代理的部署 | 服务端 cover 监听器加独立的 `quicStream` UDP 端口；客户端节点 endpoint 使用该 QUIC 端口 |
 | **LegacyV0 TCP + UDP DATAGRAM** | 能容忍丢包的 UDP 应用 | 双方显式启用：客户端 `quicStream.enableDatagrams: true`，服务端 `quicStream.udpExit.allow` |
+| **QUIC-FEC/1 TCP** | 丢包路径上需要编码恢复的 TCP 出口 | 双方设置 `quicStream.fec.enabled: true` 并匹配 FEC 限制；客户端还要设置 `quicStream.enableDatagrams: true`（启用 FEC 的服务端会自行开启 DATAGRAM）；见 [QUIC-FEC/1](quic-fec.md) |
 | **HTTP/3 cover**（`http3Exit`） | 位于支持 HTTP/3 的公共 cover 端点之后的 TCP 出口 | 双方设置 `quicStream.profile: http3Exit`；服务端 QUIC 端口与某个 cover 监听器一致 |
 | **Windows TUN** | Windows 上的前台数值 IPv4 TCP 捕获 | `tun` 配置，加上显式 `run --tun-adapter ... --tun-state-dir ...` 参数与 Wintun |
 
@@ -38,6 +40,7 @@ Tsubasa-Sharp 是一个轻量代理：它把 TCP 连接（以及可选的 UDP �
 - [架构](architecture.md) —— 入口、策略、传输和出口如何组合。
 - [模块地图](modules.md) —— 按职责列出的主要项目及其工程说明链接。
 - [开发与测试](development.md) —— 构建、测试、打包与仓库检查。
+- [QUIC-FEC/1 TCP 配置](quic-fec.md) —— 编码丢包恢复的线格式、接收 credit、校验与限制。
 - [状态与限制](status.md) —— 哪些已接入、哪些按需启用、哪些未验证或未交付。
 - [根 README](../../README.zh-CN.md) · [许可证](../../LICENSE) · [第三方声明](../../THIRD-PARTY-NOTICES.md)
 

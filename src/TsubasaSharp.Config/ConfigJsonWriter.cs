@@ -147,6 +147,7 @@ internal static class ConfigJsonWriter
             writer.WriteStartObject();
             writer.WritePropertyName("allow");
             WriteAllowRules(writer, quicStream.UdpExit.Allow);
+            writer.WriteNumber("socketReceiveBufferBytes", quicStream.UdpExit.SocketReceiveBufferBytes);
             writer.WriteEndObject();
         }
         writer.WriteNumber("streamReceiveWindowBytes", quicStream.StreamReceiveWindowBytes);
@@ -157,6 +158,11 @@ internal static class ConfigJsonWriter
         writer.WriteNumber("maxConcurrentSessions", quicStream.MaxConcurrentSessions);
         writer.WriteNumber("maxConcurrentFlowsPerConnection", quicStream.MaxConcurrentFlowsPerConnection);
         writer.WriteNumber("maxConcurrentFlows", quicStream.MaxConcurrentFlows);
+        if (!quicStream.Fec.Equals(new QuicStreamFecConfig()))
+        {
+            writer.WritePropertyName("fec");
+            WriteQuicStreamFec(writer, quicStream.Fec);
+        }
         writer.WriteEndObject();
     }
 
@@ -174,6 +180,33 @@ internal static class ConfigJsonWriter
         }
         writer.WriteString("congestionControl", WriteCongestionControl(quicStream.CongestionControl));
         writer.WriteBoolean("enableDatagrams", quicStream.EnableDatagrams);
+        if (!quicStream.Fec.Equals(new QuicStreamFecConfig()))
+        {
+            writer.WritePropertyName("fec");
+            WriteQuicStreamFec(writer, quicStream.Fec);
+        }
+        writer.WriteEndObject();
+    }
+
+    private static void WriteQuicStreamFec(Utf8JsonWriter writer, QuicStreamFecConfig fec)
+    {
+        writer.WriteStartObject();
+        writer.WriteBoolean("enabled", fec.Enabled);
+        writer.WriteBoolean("tcpFec", fec.TcpFec);
+        writer.WriteBoolean("udpFec", fec.UdpFec);
+        writer.WriteNumber("maxBlockK", fec.MaxBlockK);
+        writer.WriteNumber("maxParityR", fec.MaxParityR);
+        writer.WriteNumber("maxSymbolBytes", fec.MaxSymbolBytes);
+        writer.WriteNumber("blockFlushMs", fec.BlockFlushMs);
+        writer.WriteNumber("targetResidual", fec.TargetResidual);
+        writer.WriteNumber("maxOverheadRatio", fec.MaxOverheadRatio);
+        writer.WriteNumber("reportIntervalMs", fec.ReportIntervalMs);
+        writer.WriteBoolean("harqEnabled", fec.HarqEnabled);
+        writer.WriteBoolean("directRetransmitEnabled", fec.DirectRetransmitEnabled);
+        writer.WriteNumber("flowWindowBytes", fec.FlowWindowBytes);
+        writer.WriteNumber("connectionWindowBytes", fec.ConnectionWindowBytes);
+        writer.WriteNumber("maxBlocksAhead", fec.MaxBlocksAhead);
+        writer.WriteBoolean("allowPlainFallback", fec.AllowPlainFallback);
         writer.WriteEndObject();
     }
 

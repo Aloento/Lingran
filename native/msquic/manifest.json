@@ -6,7 +6,10 @@
   "runtimeGate": {
     "requiresExactVersion": "2.6.5",
     "rejectsSchannel": true,
-    "supportedArchitectures": ["x64", "arm64"],
+    "supportedArchitectures": [
+      "x64",
+      "arm64"
+    ],
     "reference": "src/TsubasaSharp.MsQuic.Hosting/MsQuicHostRuntime.cs"
   },
   "provenance": "native/msquic/PROVENANCE.md",
@@ -23,10 +26,16 @@
         }
       },
       "stage": [
-        { "name": "msquic.dll", "member": "build/native/bin/x64/msquic.dll" }
+        {
+          "name": "msquic.dll",
+          "member": "build/native/bin/x64/msquic.dll"
+        }
       ],
       "license": "MIT AND Apache-2.0",
-      "licenseFiles": ["LICENSE.txt", "THIRD-PARTY-NOTICES.txt"],
+      "licenseFiles": [
+        "LICENSE.txt",
+        "THIRD-PARTY-NOTICES.txt"
+      ],
       "upstream": {
         "id": "Microsoft.Native.Quic.MsQuic.OpenSSL",
         "version": "2.6.5+166621238",
@@ -45,10 +54,16 @@
         }
       },
       "stage": [
-        { "name": "msquic.dll", "member": "build/native/bin/arm64/msquic.dll" }
+        {
+          "name": "msquic.dll",
+          "member": "build/native/bin/arm64/msquic.dll"
+        }
       ],
       "license": "MIT AND Apache-2.0",
-      "licenseFiles": ["LICENSE.txt", "THIRD-PARTY-NOTICES.txt"],
+      "licenseFiles": [
+        "LICENSE.txt",
+        "THIRD-PARTY-NOTICES.txt"
+      ],
       "upstream": {
         "id": "Microsoft.Native.Quic.MsQuic.OpenSSL",
         "version": "2.6.5+166621238",
@@ -67,13 +82,28 @@
         }
       },
       "stage": [
-        { "name": "libmsquic.so.2.6.5", "member": "usr/lib/x86_64-linux-gnu/libmsquic.so.2.6.5" },
-        { "name": "libmsquic.so.2", "member": "usr/lib/x86_64-linux-gnu/libmsquic.so.2.6.5" },
-        { "name": "libmsquic.so", "member": "usr/lib/x86_64-linux-gnu/libmsquic.so.2.6.5" }
+        {
+          "name": "libmsquic.so.2.6.5",
+          "member": "usr/lib/x86_64-linux-gnu/libmsquic.so.2.6.5"
+        },
+        {
+          "name": "libmsquic.so.2",
+          "member": "usr/lib/x86_64-linux-gnu/libmsquic.so.2.6.5"
+        },
+        {
+          "name": "libmsquic.so",
+          "member": "usr/lib/x86_64-linux-gnu/libmsquic.so.2.6.5"
+        }
       ],
       "license": "MIT (Ubuntu 24.04 package; links system libssl3t64 and libnuma1)",
-      "licenseFiles": ["LICENSE.txt", "THIRD-PARTY-NOTICES.txt"],
-      "runtimeDependencies": ["libssl3t64", "libnuma1"],
+      "licenseFiles": [
+        "LICENSE.txt",
+        "THIRD-PARTY-NOTICES.txt"
+      ],
+      "runtimeDependencies": [
+        "libssl3t64",
+        "libnuma1"
+      ],
       "upstream": {
         "package": "libmsquic",
         "version": "2.6.5",
@@ -93,18 +123,143 @@
         }
       },
       "stage": [
-        { "name": "libmsquic.so.2.6.5", "member": "usr/lib/aarch64-linux-gnu/libmsquic.so.2.6.5" },
-        { "name": "libmsquic.so.2", "member": "usr/lib/aarch64-linux-gnu/libmsquic.so.2.6.5" },
-        { "name": "libmsquic.so", "member": "usr/lib/aarch64-linux-gnu/libmsquic.so.2.6.5" }
+        {
+          "name": "libmsquic.so.2.6.5",
+          "member": "usr/lib/aarch64-linux-gnu/libmsquic.so.2.6.5"
+        },
+        {
+          "name": "libmsquic.so.2",
+          "member": "usr/lib/aarch64-linux-gnu/libmsquic.so.2.6.5"
+        },
+        {
+          "name": "libmsquic.so",
+          "member": "usr/lib/aarch64-linux-gnu/libmsquic.so.2.6.5"
+        }
       ],
       "license": "MIT (Ubuntu 24.04 package; links system libssl3t64 and libnuma1)",
-      "licenseFiles": ["LICENSE.txt", "THIRD-PARTY-NOTICES.txt"],
-      "runtimeDependencies": ["libssl3t64", "libnuma1"],
+      "licenseFiles": [
+        "LICENSE.txt",
+        "THIRD-PARTY-NOTICES.txt"
+      ],
+      "runtimeDependencies": [
+        "libssl3t64",
+        "libnuma1"
+      ],
       "upstream": {
         "package": "libmsquic",
         "version": "2.6.5",
         "architecture": "arm64",
         "feed": "https://packages.microsoft.com/ubuntu/24.04/prod"
+      }
+    },
+    "android-arm64": {
+      "kind": "source-build",
+      "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
+      "size": 6069672,
+      "sha256": "9bfb9e6a97882c63064d450f3a3c6b52a7c62e7430532d42c24295edc49509c4",
+      "members": {
+        "libmsquic.so": {
+          "size": 6069672,
+          "sha256": "9bfb9e6a97882c63064d450f3a3c6b52a7c62e7430532d42c24295edc49509c4"
+        }
+      },
+      "stage": [
+        {
+          "name": "libmsquic.so",
+          "member": "libmsquic.so"
+        }
+      ],
+      "license": "MIT AND Apache-2.0",
+      "licenseFiles": [
+        "LICENSE.txt",
+        "THIRD-PARTY-NOTICES.txt"
+      ],
+      "runtimeDependencies": [
+        "libdl.so",
+        "libm.so",
+        "libc.so"
+      ],
+      "build": {
+        "recipe": "native/msquic/PROVENANCE.md#android-source-build-arm64-v8a-x86_64",
+        "ndk": "27.2.12479018",
+        "cmake": "3.31.6",
+        "abi": "arm64-v8a",
+        "androidApiLevel": 26,
+        "pageSize": 16384,
+        "stripped": true,
+        "msquicTarball": {
+          "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
+          "size": 8318784,
+          "sha256": "9ebc4eeca8556cf2a4ea45584abaf6db4b776bb57572ed975cb7065e2f3635e3"
+        },
+        "opensslTarball": {
+          "url": "https://github.com/openssl/openssl/archive/453eaaa9e6bb1304730abacfbb73d51868cb6ab9.tar.gz",
+          "size": 53371152,
+          "sha256": "f385ca52efde69c4f0d0e2f8af988c28b302eac8126b3dde861a5a10a7be36f0"
+        }
+      },
+      "upstream": {
+        "id": "microsoft/msquic",
+        "tag": "v2.6.5",
+        "commit": "a184457bfdc955bf06591583e8b95e0c84267bcb",
+        "tlsProvider": "openssl",
+        "opensslVersion": "3.5.8-dev",
+        "opensslCommit": "453eaaa9e6bb1304730abacfbb73d51868cb6ab9"
+      }
+    },
+    "android-x64": {
+      "kind": "source-build",
+      "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
+      "size": 6465424,
+      "sha256": "6b7d118a5e0d0d7aedb3ebd40509a6de547611f8bf54c4cbca80d8cae8fc0a75",
+      "members": {
+        "libmsquic.so": {
+          "size": 6465424,
+          "sha256": "6b7d118a5e0d0d7aedb3ebd40509a6de547611f8bf54c4cbca80d8cae8fc0a75"
+        }
+      },
+      "stage": [
+        {
+          "name": "libmsquic.so",
+          "member": "libmsquic.so"
+        }
+      ],
+      "license": "MIT AND Apache-2.0",
+      "licenseFiles": [
+        "LICENSE.txt",
+        "THIRD-PARTY-NOTICES.txt"
+      ],
+      "runtimeDependencies": [
+        "libdl.so",
+        "libm.so",
+        "libc.so"
+      ],
+      "build": {
+        "recipe": "native/msquic/PROVENANCE.md#android-source-build-arm64-v8a-x86_64",
+        "ndk": "27.2.12479018",
+        "cmake": "3.31.6",
+        "abi": "x86_64",
+        "androidApiLevel": 26,
+        "pageSize": 16384,
+        "stripped": true,
+        "msquicTarball": {
+          "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
+          "size": 8318784,
+          "sha256": "9ebc4eeca8556cf2a4ea45584abaf6db4b776bb57572ed975cb7065e2f3635e3"
+        },
+        "opensslTarball": {
+          "url": "https://github.com/openssl/openssl/archive/453eaaa9e6bb1304730abacfbb73d51868cb6ab9.tar.gz",
+          "size": 53371152,
+          "sha256": "f385ca52efde69c4f0d0e2f8af988c28b302eac8126b3dde861a5a10a7be36f0"
+        }
+      },
+      "upstream": {
+        "id": "microsoft/msquic",
+        "tag": "v2.6.5",
+        "commit": "a184457bfdc955bf06591583e8b95e0c84267bcb",
+        "tlsProvider": "openssl",
+        "opensslVersion": "3.5.8-dev",
+        "opensslCommit": "453eaaa9e6bb1304730abacfbb73d51868cb6ab9"
       }
     },
     "osx-arm64": {
@@ -119,12 +274,25 @@
         }
       },
       "stage": [
-        { "name": "libmsquic.2.6.5.dylib", "member": "libmsquic-2.6.5-osx-arm64.dylib" },
-        { "name": "libmsquic.2.dylib", "member": "libmsquic-2.6.5-osx-arm64.dylib" },
-        { "name": "libmsquic.dylib", "member": "libmsquic-2.6.5-osx-arm64.dylib" }
+        {
+          "name": "libmsquic.2.6.5.dylib",
+          "member": "libmsquic-2.6.5-osx-arm64.dylib"
+        },
+        {
+          "name": "libmsquic.2.dylib",
+          "member": "libmsquic-2.6.5-osx-arm64.dylib"
+        },
+        {
+          "name": "libmsquic.dylib",
+          "member": "libmsquic-2.6.5-osx-arm64.dylib"
+        }
       ],
       "license": "MIT AND Apache-2.0",
-      "licenseFiles": ["LICENSE.txt", "OPENSSL-LICENSE.txt", "THIRD-PARTY-NOTICES.txt"],
+      "licenseFiles": [
+        "LICENSE.txt",
+        "OPENSSL-LICENSE.txt",
+        "THIRD-PARTY-NOTICES.txt"
+      ],
       "upstream": {
         "id": "MsQuic 2.6.5 OpenSSL (self-built from pinned source)",
         "version": "2.6.5",
@@ -152,12 +320,25 @@
         }
       },
       "stage": [
-        { "name": "libmsquic.2.6.5.dylib", "member": "libmsquic-2.6.5-osx-x64.dylib" },
-        { "name": "libmsquic.2.dylib", "member": "libmsquic-2.6.5-osx-x64.dylib" },
-        { "name": "libmsquic.dylib", "member": "libmsquic-2.6.5-osx-x64.dylib" }
+        {
+          "name": "libmsquic.2.6.5.dylib",
+          "member": "libmsquic-2.6.5-osx-x64.dylib"
+        },
+        {
+          "name": "libmsquic.2.dylib",
+          "member": "libmsquic-2.6.5-osx-x64.dylib"
+        },
+        {
+          "name": "libmsquic.dylib",
+          "member": "libmsquic-2.6.5-osx-x64.dylib"
+        }
       ],
       "license": "MIT AND Apache-2.0",
-      "licenseFiles": ["LICENSE.txt", "OPENSSL-LICENSE.txt", "THIRD-PARTY-NOTICES.txt"],
+      "licenseFiles": [
+        "LICENSE.txt",
+        "OPENSSL-LICENSE.txt",
+        "THIRD-PARTY-NOTICES.txt"
+      ],
       "upstream": {
         "id": "MsQuic 2.6.5 OpenSSL (self-built from pinned source)",
         "version": "2.6.5",

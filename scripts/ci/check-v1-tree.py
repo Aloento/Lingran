@@ -92,6 +92,7 @@ def iter_files(root: Path, suffix: str):
 def main() -> int:
     slnx = ROOT / "TsubasaSharp.slnx"
     slnf = ROOT / "TsubasaSharp.Core.slnf"
+    mobile_slnx = ROOT / "TsubasaSharp.Mobile.slnx"
     solution_projects = [node.attrib["Path"] for node in ET.parse(slnx).getroot().findall("Project")]
     filter_projects = json.loads(slnf.read_text(encoding="utf-8"))["solution"]["projects"]
     if len(solution_projects) != len(set(solution_projects)):
@@ -100,10 +101,19 @@ def main() -> int:
         return fail("TsubasaSharp.Core.slnf must contain exactly the current TsubasaSharp.slnx projects")
     if not solution_projects:
         return fail("solution has no projects")
+    # The Android/iOS clients target workloads that desktop CI runners do not install,
+    # so they live in a separate solution. Every tracked project must belong to exactly
+    # one of the two solutions.
+    mobile_projects = [node.attrib["Path"] for node in ET.parse(mobile_slnx).getroot().findall("Project")]
+    if len(mobile_projects) != len(set(mobile_projects)):
+        return fail("duplicate project in TsubasaSharp.Mobile.slnx")
+    if set(mobile_projects) & set(solution_projects):
+        return fail("a project is listed in both TsubasaSharp.slnx and TsubasaSharp.Mobile.slnx")
+    solution_projects = solution_projects + mobile_projects
     tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "*.csproj"],
                              capture_output=True, text=True, check=True).stdout.splitlines()
     if {path.replace("\\", "/") for path in tracked} != set(solution_projects):
-        return fail("tracked csproj files must equal the current TsubasaSharp.slnx projects")
+        return fail("tracked csproj files must equal the TsubasaSharp.slnx plus TsubasaSharp.Mobile.slnx projects")
     for relative in REMOVED_DIRECTORIES:
         legacy_dir = ROOT / relative
         if next(iter_files(legacy_dir, ".cs"), None) or next(iter_files(legacy_dir, ".csproj"), None):

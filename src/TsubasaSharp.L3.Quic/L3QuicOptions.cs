@@ -60,6 +60,7 @@ public enum L3QuicClientState
 /// <summary>Terminal state of a started client session; the close code is the peer/local QUIC application code.</summary>
 public sealed record L3QuicTermination(ushort CloseCode, L3QuicFailureKind Kind, ushort? ErrorCode, string Message);
 
+/// <summary>Point-in-time server counters. Delivery counters are updated after the awaited TUN write or QUIC send completes, so a peer can observe a delivered packet slightly before the sender's counter becomes visible; tests should poll for settlement. Snapshots may combine values from adjacent instants.</summary>
 public sealed record L3QuicServerStatistics(
     long AcceptedConnections,
     long RejectedConnections,
@@ -88,6 +89,7 @@ public sealed record L3QuicServerStatistics(
     long CompletedSessions,
     long TunWriteFailures);
 
+/// <summary>Point-in-time client counters. Delivery counters are updated after the awaited TUN write or QUIC send completes, so a peer can observe a delivered packet slightly before the sender's counter becomes visible; tests should poll for settlement. Snapshots may combine values from adjacent instants.</summary>
 public sealed record L3QuicClientStatistics(
     long DatagramsReceived,
     long DatagramsSent,
@@ -136,6 +138,8 @@ public sealed class L3QuicServerOptions
     /// <summary>MsQuic's bounded datagram receive queue; pre-admission datagrams are drained and discarded from it.</summary>
     public int ReceivedDatagramQueueCapacity { get; init; } = 32;
     internal int EffectiveMaxConnections => MaxConcurrentConnections == 0 ? Math.Min(64, LeaseOptions.MaxSessions + 4) : MaxConcurrentConnections;
+    /// <summary>Test-only seam invoked after CONFIRMED is written and before the outbound pump starts.</summary>
+    internal Func<Task>? AfterConfirmedWritten { get; init; }
 
     internal void Validate()
     {

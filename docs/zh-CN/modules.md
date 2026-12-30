@@ -2,7 +2,7 @@
 
 [English](../en/modules.md) | **简体中文** · [文档索引](index.md)
 
-本页按职责列出主要项目。项目级 README 是工程说明；精选的用户指南说明如何运行系统。`src/` 中存在某个项目，不代表宿主已经接入它——请查看[状态与限制](status.md)。`src/` 下没有独立 README 的其他辅助项目包含工具、模型或研究代码。旧 TS1/HTTP 通道栈，以及未接入的 Firewall、Gateway、KernelGateway 与 Relay 项目及测试已在 v1 中移除。
+本页按职责列出主要项目。项目级 README 是工程说明；精选的用户指南说明如何运行系统。`src/` 中存在某个项目，不代表宿主已经接入它——请查看[状态与限制](status.md)。`src/` 下没有独立 README 的其他辅助项目包含工具、模型或研究代码。旧 TS1/HTTP 通道栈，以及未接入的 Firewall、Gateway、KernelGateway 与 Relay 项目及测试已在 v1 中移除；库级 Linux 网关后端现位于 `TsubasaSharp.L3.Hosts`（M2-L，尚未接入 CLI 或 ServerHost）。
 
 ## 主程序与面向用户的项目
 
@@ -28,13 +28,25 @@
 
 | 项目 | 职责 | README |
 | :--- | :--- | :--- |
-| **TsubasaSharp.QuicStreams** | LegacyV0 与 http3Exit 配置、QUIC-STREAM/1 客户端/服务端、可选 UDP DATAGRAM | [README](../../src/TsubasaSharp.QuicStreams/README.md) |
+| **TsubasaSharp.QuicStreams** | LegacyV0、显式启用的 QUIC-FEC/1 与 http3Exit 配置、QUIC-STREAM/1 客户端/服务端、可选 UDP DATAGRAM；FEC 流适配器与 CLI/ServerHost 覆盖项（不含 Desktop） | [README](../../src/TsubasaSharp.QuicStreams/README.md) |
+| **TsubasaSharp.QuicFec** | GF(2^8) 系统 Cauchy Reed-Solomon 编解码、编码 DATAGRAM 发送/接收、FEC 控制帧、丢包估计器与接收信用，供 QUIC-FEC/1 流适配器使用；已接入 CLI 与 ServerHost，未接入 Desktop。`TsubasaSharp.QuicFec.Bench` 仅是开发用基准辅助；不声明性能优势。 | — |
 | **TsubasaSharp.MsQuic / TsubasaSharp.MsQuic.Hosting** | 原生运行时加载、证书校验、宿主辅助与 bearer 准入协议 | [MsQuic](../../src/TsubasaSharp.MsQuic/README.md) · [MsQuic.Hosting](../../src/TsubasaSharp.MsQuic.Hosting/README.md) |
+| **TsubasaSharp.QuicLook** | 为显式 `http3Exit` + `lookProfile: u2Look` 提供的受管、仅客户端 U2 外观栈；无静默回退；仅 CUBIC | — |
+| **TsubasaSharp.QuicLook.Probe** | QuicLook 外观/传输切片的开发用命令行探测与抓包/校验辅助；不是面向用户的宿主 | — |
 | **TsubasaSharp.Cover** | HTTPS cover 站点（welcome、static、mirror）与证书加载/校验 | [README](../../src/TsubasaSharp.Cover/README.md) |
 | **TsubasaSharp.Auth** | bearer 令牌生命周期与仅摘要存储 | [README](../../src/TsubasaSharp.Auth/README.md) |
 | **TsubasaSharp.Exit** | 数值 TCP/UDP 出口编解码、授权器/连接器契约与套接字连接器 | [README](../../src/TsubasaSharp.Exit/README.md) |
-| **TsubasaSharp.L3** | QUIC-L3/1 协议核心：控制/数据编解码、IPv4/IPv6 校验、租约、重组、信用限制与内存 TUN 测试接缝；仅库，未接入宿主 | [README](../../src/TsubasaSharp.L3/README.md) |
-| **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 M1 回环客户端/服务端会话；依赖 `L3`、`Auth`、`MsQuic`、`MsQuic.Hosting` 与 `Meziantou.Framework.MsQuic`；仅内存 TUN，未接入 CLI、ServerHost 或 Windows TUN | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
+| **TsubasaSharp.L3** | QUIC-L3/1 协议核心：控制/数据编解码、IPv4/IPv6 校验、租约、重组、信用限制与内存 TUN 测试接缝；在 Android 基础中由 `Mobile.Core` 封装，未接入 CLI、ServerHost、Desktop 或 Windows TUN | [README](../../src/TsubasaSharp.L3/README.md) |
+| **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 M1 回环客户端/服务端会话；依赖 `L3`、`Auth`、`MsQuic`、`MsQuic.Hosting` 与 `Meziantou.Framework.MsQuic`；由 `Mobile.Core` 的 `L3QuicTunClient` 封装（尚未在 Android 上做运行时验证）；未接入 CLI、ServerHost、Desktop 或 Windows TUN | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
+| **TsubasaSharp.L3.Hosts** | 库级 Linux 网关宿主/后端（M2-L）：自有 TUN、nftables 策略/NAT/MSS、策略路由、带日志的回滚/恢复、netlink conntrack 清理与服务端租约清理接缝；有已记录的真实 Linux netns 门禁（A1 Ubuntu aarch64）。仅库：无 CLI/JSON 配置接线、无生产级 L3 客户端宿主，Windows/macOS 网关后端未实现。 | [README](../../src/TsubasaSharp.L3.Hosts/README.md) |
+
+## 移动客户端基础
+
+| 项目 | 职责 | README |
+| :--- | :--- | :--- |
+| **TsubasaSharp.Mobile.Core** | 平台无关移动契约、基于 `L3QuicClientSession` 的真实 `L3QuicTunClient` 适配器、基于 fd 的 POSIX TUN 设备与 `VpnServiceController` 生命周期 | [README](../../src/TsubasaSharp.Mobile.Core/README.md) |
+| **TsubasaSharp.Mobile.Android** | Avalonia.Android 外壳、VPN 授权 `MainActivity`、前台 `TsubasaVpnService` 与 `AndroidTunBinder`；构建已验证的脚手架，Android 运行时未验证，VPN 启动失败关闭 | [README](../../src/TsubasaSharp.Mobile.Android/README.md) |
+| **TsubasaSharp.Mobile.Core.Tests** | 移动核心的 64 个托管测试与 2 个原生门控 Windows 主机回环测试 | — |
 
 ## 规则集
 
@@ -61,7 +73,8 @@
 
 | 路径 | 用途 |
 | :--- | :--- |
-| `TsubasaSharp.slnx` | 全部源码与测试项目的解决方案 |
+| `TsubasaSharp.slnx` | 含 95 个项目（51 个源码、44 个测试）的桌面解决方案 |
+| `TsubasaSharp.Mobile.slnx` | 含 3 个项目（2 个源码、1 个测试）的移动解决方案：`Mobile.Core`、`Mobile.Android`、`Mobile.Core.Tests`；应用项目需要 Android 工作负载 |
 | `TsubasaSharp.Core.slnf` | 与树检查保持同步的核心源码/测试筛选器 |
 | `packaging/windows-x64/` | 自包含 Windows x64 参考包构建器与 smoke 测试；[README](../../packaging/windows-x64/README.md) |
 | `scripts/ci/` | 项目树与文档检查、MsQuic 清单/暂存与 macOS dylib 构建脚本 |
