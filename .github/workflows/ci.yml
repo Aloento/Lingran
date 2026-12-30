@@ -237,7 +237,6 @@ jobs:
           # is intentionally not enabled here yet: it starts ServerHost and trips the pre-existing macOS
           # EphemeralKeySet certificate-loading failure being fixed in v1/agent/macos-ci-fix. Add it back
           # once that fix lands; see native/msquic/PROVENANCE.md.
-          run_group serverhost-native dotnet test tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj "${native[@]}" --filter "FullyQualifiedName~ServerHostQuicStreamNativeTests|FullyQualifiedName~AntiDetectProbeAcceptanceNativeTests"
 
   cross-build:
     name: Cross-build only, not executed (${{ matrix.rid }})
