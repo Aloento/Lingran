@@ -216,10 +216,12 @@ public sealed class WindowsL3RealIntegrationTests
 
     private static async Task<WindowsL3Snapshot> WaitForAdapterReadyAsync(WindowsL3ClientTunBackend backend, string adapterName)
     {
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(45);
         WindowsL3Snapshot? lastSnapshot = null;
         Exception? lastError = null;
         string? lastSignature = null;
+        int stableReads = 0;
+        DateTime? readySince = null;
         while (DateTime.UtcNow < deadline)
         {
             try
@@ -233,11 +235,29 @@ public sealed class WindowsL3RealIntegrationTests
                     bool v6 = snapshot.IpInterfaces.Any(row => row.InterfaceIndex == adapter.InterfaceIndex && row.AddressFamily == "IPv6" && string.Equals(row.ConnectionState, "Connected", StringComparison.OrdinalIgnoreCase));
                     if (v4 && v6)
                     {
-                        // Let asynchronous Wintun/NetTCPIP auto-configuration settle, then require two identical reads.
+                        // Fresh Wintun adapters may start APIPA/DHCP auto-configuration seconds after creation. Wait at
+                        // least 10 seconds, reject tentative addresses, and require several identical reads before Apply so
+                        // a late OS address does not race the fail-closed baseline journal check.
+                        readySince ??= DateTime.UtcNow;
+                        bool tentative = snapshot.Addresses.Any(address => address.InterfaceIndex == adapter.InterfaceIndex
+                            && string.Equals(address.AddressState, "Tentative", StringComparison.OrdinalIgnoreCase));
                         string signature = StateSignature(snapshot, adapter.InterfaceIndex);
-                        if (lastSignature is not null && string.Equals(lastSignature, signature, StringComparison.Ordinal)) return snapshot;
-                        lastSignature = signature;
-                        await Task.Delay(750);
+                        if (tentative)
+                        {
+                            stableReads = 0;
+                            lastSignature = null;
+                        }
+                        else if (lastSignature is not null && string.Equals(lastSignature, signature, StringComparison.Ordinal))
+                        {
+                            stableReads++;
+                        }
+                        else
+                        {
+                            lastSignature = signature;
+                            stableReads = 1;
+                        }
+                        if (stableReads >= 4 && DateTime.UtcNow - readySince.Value >= TimeSpan.FromSeconds(10)) return snapshot;
+                        await Task.Delay(500);
                         continue;
                     }
                 }
@@ -249,7 +269,7 @@ public sealed class WindowsL3RealIntegrationTests
             await Task.Delay(500);
         }
         string detail = lastSnapshot is null ? "no snapshot was captured" : DescribeSnapshot(lastSnapshot, adapterName);
-        throw new InvalidOperationException("The created Wintun adapter did not become Up/Connected for IPv4 and IPv6 with a stable snapshot within 30 seconds. Last error: " + lastError + Environment.NewLine + detail);
+        throw new InvalidOperationException("The created Wintun adapter did not become Up/Connected for IPv4 and IPv6 with a stable snapshot within 45 seconds. Last error: " + lastError + Environment.NewLine + detail);
     }
 
     private static string StateSignature(WindowsL3Snapshot snapshot, int interfaceIndex)
@@ -259,7 +279,11 @@ public sealed class WindowsL3RealIntegrationTests
         {
             builder.Append("I|").Append(row.InterfaceIndex).Append('|').Append(row.AddressFamily).Append('|').Append(row.Mtu).Append('|').Append(row.Metric).Append('|').Append(row.ConnectionState).Append('|').Append(row.Dhcp).Append('|').Append(row.AutomaticMetric).Append('\n');
         }
-        foreach (string address in AddressKeys(snapshot, interfaceIndex)) builder.Append("A|").Append(address).Append('\n');
+        foreach (WindowsL3Address address in snapshot.Addresses.Where(address => address.InterfaceIndex == interfaceIndex)
+            .OrderBy(address => AddressKey(address), StringComparer.Ordinal))
+        {
+            builder.Append("A|").Append(AddressKey(address)).Append('|').Append(address.AddressState).Append('\n');
+        }
         foreach (string route in RouteKeys(snapshot, interfaceIndex)) builder.Append("R|").Append(route).Append('\n');
         return builder.ToString();
     }
