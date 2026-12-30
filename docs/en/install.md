@@ -24,7 +24,7 @@
 | **Linux x64** | Source build, publish, and staged pinned runtime are exercised by CI native-gated tests on Ubuntu 24.04 x64. Linux operational qualification is not claimed. |
 | **macOS (arm64 / x64)** | Source build and publish with the matching pinned, self-built MsQuic 2.6.5 dylib (`osx-arm64` or `osx-x64`; macOS 13 deployment target). CI runs native-gated QUIC-STREAM/1 tests on macOS 15 arm64 and Intel: QuicStreams 72, CLI 119, and the selected ServerHost native group 4, totaling 195 tests per architecture with no skips in those groups. H3 ServerHost/Cover native groups run only on Windows/Ubuntu. No macOS app bundle or installer is provided. |
 | **Windows ARM64 / Linux ARM64** | Cross-build only; not executed as part of the native gate. |
-| **Android, iOS, OpenWrt** | No mobile apps, native packages, or router ports are delivered. |
+| **Android, iOS, OpenWrt** | Android has a build-verified client foundation (source-built APK/AAB and recorded signature, alignment, manifest, and managed runtime checks) that is not runtime-verified on a device or emulator; shared L3 configuration is not wired, so VPN Start fails closed. No complete mobile VPN app, iOS/OpenWrt app, native package, or router port is delivered. See [Android client foundation](android-client.md). |
 
 ## Option A: Windows x64 reference bundle
 
