@@ -136,6 +136,8 @@ public sealed class L3QuicServerOptions
     /// <summary>MsQuic's bounded datagram receive queue; pre-admission datagrams are drained and discarded from it.</summary>
     public int ReceivedDatagramQueueCapacity { get; init; } = 32;
     internal int EffectiveMaxConnections => MaxConcurrentConnections == 0 ? Math.Min(64, LeaseOptions.MaxSessions + 4) : MaxConcurrentConnections;
+    /// <summary>Test-only seam invoked after CONFIRMED is written and before the outbound pump starts.</summary>
+    internal Func<Task>? AfterConfirmedWritten { get; init; }
 
     internal void Validate()
     {

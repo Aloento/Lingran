@@ -226,14 +226,29 @@ public sealed class L3QuicLifecycleTests
             await using (session)
             await using (tun)
             {
-                string v6 = session.Lease!.Value.Ipv6Address.ToString();
-                byte[] request = L3TestPackets.Ipv6IcmpEcho(v6, L3TestPackets.PublicV6, 56, (ushort)(0x7000 + i), (ushort)i);
-                Assert.True(tun.EnqueueInbound(request));
-                Assert.Equal(request, await L3TestPackets.ReadWithTimeoutAsync(harness.Server.Tun, IoTimeout, timeout.Token));
-                byte[] reply = L3TestPackets.Ipv6IcmpEcho(L3TestPackets.PublicV6, v6, 56, (ushort)(0x7000 + i), (ushort)i, reply: true);
-                Assert.True(harness.Server.Tun.EnqueueInbound(reply));
-                Assert.Equal(reply, await L3TestPackets.ReadWithTimeoutAsync(tun, IoTimeout, timeout.Token));
-                await session.CloseAsync(timeout.Token);
+                try
+                {
+                    string v6 = session.Lease!.Value.Ipv6Address.ToString();
+                    byte[] request = L3TestPackets.Ipv6IcmpEcho(v6, L3TestPackets.PublicV6, 56, (ushort)(0x7000 + i), (ushort)i);
+                    Assert.True(tun.EnqueueInbound(request), $"cycle {i}: client TUN rejected the request packet");
+                    Assert.Equal(request, await L3TestPackets.ReadWithTimeoutAsync(harness.Server.Tun, IoTimeout, timeout.Token));
+                    byte[] reply = L3TestPackets.Ipv6IcmpEcho(L3TestPackets.PublicV6, v6, 56, (ushort)(0x7000 + i), (ushort)i, reply: true);
+                    Assert.True(harness.Server.Tun.EnqueueInbound(reply), $"cycle {i}: server TUN rejected the reply packet");
+                    Assert.Equal(reply, await L3TestPackets.ReadWithTimeoutAsync(tun, IoTimeout, timeout.Token));
+                    // The client has the reply, but the server increments its outbound counters after
+                    // SendDatagramAsync completes. If the client closes immediately, teardown can
+                    // cancel that continuation after delivery and leave the counters one short.
+                    // Let the server observe the completed send before closing so exact counters are stable.
+                    Assert.True(await L3TestPackets.WaitUntilAsync(
+                        () => harness.Server.Statistics.PacketsToClients >= i + 1 && harness.Server.Statistics.DatagramsSent >= i + 1,
+                        TimeSpan.FromSeconds(5), timeout.Token),
+                        $"cycle {i}: server outbound counters did not account for the delivered reply. Server: {harness.Server.Statistics}.");
+                    await session.CloseAsync(timeout.Token);
+                }
+                catch (OperationCanceledException exception)
+                {
+                    throw new TimeoutException($"cycle {i} (of {TotalCycles}) stalled before completing bidirectional traffic/close. Server: {harness.Server.Statistics}; Client: {session.Statistics}; Lease: {session.Lease}.", exception);
+                }
             }
             Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.ActiveLeaseCount == 0 && harness.Server.LeaseCount == 0 && harness.Server.Statistics.ActiveConnections == 0, TimeSpan.FromSeconds(5), timeout.Token), "cycle " + i + " leaked a session or lease");
             if (i == WarmupCycles - 1)
@@ -253,7 +268,7 @@ public sealed class L3QuicLifecycleTests
                    current.PacketsFromTun == TotalCycles && current.PacketsToTun == TotalCycles &&
                    current.PacketsFromClients == TotalCycles && current.PacketsToClients == TotalCycles &&
                    harness.Server.ActiveLeaseCount == 0 && harness.Server.LeaseCount == 0;
-        }, TimeSpan.FromSeconds(5), timeout.Token), "final statistics did not settle after " + TotalCycles + " cycles");
+        }, TimeSpan.FromSeconds(5), timeout.Token), $"final statistics did not settle after {TotalCycles} cycles. Server: {harness.Server.Statistics}; server TUN pending inbound={harness.Server.Tun.PendingInbound} outbound={harness.Server.Tun.PendingOutbound}; leases={harness.Server.ActiveLeaseCount}/{harness.Server.LeaseCount}.");
         L3QuicServerStatistics stats = harness.Server.Statistics;
         Assert.True(stats.CompletedSessions >= TotalCycles, "completed sessions: " + stats.CompletedSessions);
         Assert.Equal(0, stats.ActiveConnections);
@@ -271,6 +286,51 @@ public sealed class L3QuicLifecycleTests
         int handlesAfter = Process.GetCurrentProcess().HandleCount;
         int threadsAfter = Process.GetCurrentProcess().Threads.Count;
         Assert.True(handlesAfter - handlesBefore <= 128, $"Process handle count grew from {handlesBefore} to {handlesAfter} across {MeasuredCycles} measured connect/close cycles after {WarmupCycles} warmup; threads {threadsBefore} to {threadsAfter}.");
+    }
+
+
+    [L3QuicFact]
+    public async Task First_datagram_after_confirmed_is_forwarded_before_confirmation_handler_returns()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var confirmedWritten = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseConfirmHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using L3ServerHarness harness = await L3ServerHarness.StartAsync(new L3ServerSpec
+        {
+            AfterConfirmedWritten = async () =>
+            {
+                confirmedWritten.TrySetResult();
+                await releaseConfirmHandler.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
+            },
+        }, cancellationToken: timeout.Token);
+        try
+        {
+            Task<(L3QuicClientSession Session, L3MemoryTun Tun)> connecting = harness.ConnectAsync(cancellationToken: timeout.Token);
+            await confirmedWritten.Task.WaitAsync(timeout.Token);
+            var (session, tun) = await connecting.WaitAsync(timeout.Token);
+            await using (session)
+            await using (tun)
+            {
+                string v6 = session.Lease!.Value.Ipv6Address.ToString();
+                byte[] request = L3TestPackets.Ipv6IcmpEcho(v6, L3TestPackets.PublicV6, 56, 0x7100, 1);
+                Assert.True(tun.EnqueueInbound(request), "client TUN rejected the request packet");
+                // This read only succeeds if the server accepted the first post-CONFIRMED datagram
+                // while the confirmation writer is still parked inside the test barrier.
+                byte[] forwarded = await L3TestPackets.ReadWithTimeoutAsync(harness.Server.Tun, TimeSpan.FromSeconds(5), timeout.Token);
+                Assert.Equal(request, forwarded);
+                Assert.Equal(0, harness.Server.Statistics.EarlyDatagramsDropped);
+                releaseConfirmHandler.TrySetResult();
+                byte[] reply = L3TestPackets.Ipv6IcmpEcho(L3TestPackets.PublicV6, v6, 56, 0x7100, 1, reply: true);
+                Assert.True(harness.Server.Tun.EnqueueInbound(reply), "server TUN rejected the reply packet");
+                Assert.Equal(reply, await L3TestPackets.ReadWithTimeoutAsync(tun, IoTimeout, timeout.Token));
+                Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.Statistics.PacketsToClients == 1, TimeSpan.FromSeconds(5), timeout.Token));
+                await session.CloseAsync(timeout.Token);
+            }
+        }
+        finally
+        {
+            releaseConfirmHandler.TrySetResult();
+        }
     }
 
     [L3QuicFact]

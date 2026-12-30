@@ -742,17 +742,23 @@ public sealed class L3QuicServer : IAsyncDisposable
                 return await HandleLeaseFailureAsync(state, writer, control, confirmError).ConfigureAwait(false);
             active = activeResult.Value;
             state.Lease = active;
+            // Arm forwarding before the client can observe CONFIRMED. Otherwise a fast client
+            // can send its first post-confirm datagram while the server datagram pump still
+            // sees Active == 0 and drops it as an early datagram. Server-originated packets
+            // may already queue here; OutboundPump starts below once confirmation is written.
+            Volatile.Write(ref state.Active, 1);
             try
             {
                 await writer.WriteAsync(control, new L3Confirmed(active.LeaseId), confirmCts.Token).ConfigureAwait(false);
+                if (_options.AfterConfirmedWritten is { } afterConfirmedWritten) await afterConfirmedWritten().ConfigureAwait(false);
             }
             catch (Exception)
             {
+                Volatile.Write(ref state.Active, 0);
                 return state.Cts.IsCancellationRequested && _cts.IsCancellationRequested ? L3CloseCodes.ServerShutdown : L3CloseCodes.HandlerFailure;
             }
         }
 
-        Volatile.Write(ref state.Active, 1);
         state.OutboundPump = Task.Run(() => PumpOutboundAsync(state));
 
         while (!state.Cts.IsCancellationRequested)

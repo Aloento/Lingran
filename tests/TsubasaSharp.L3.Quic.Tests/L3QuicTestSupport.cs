@@ -218,6 +218,8 @@ internal sealed class L3ServerSpec
     public Func<IL3TunDevice>? TunFactory { get; init; }
     /// <summary>Optional platform lease-cleanup hook used with TunFactory.</summary>
     public IL3LeaseCleaner? LeaseCleaner { get; init; }
+    /// <summary>Test-only barrier invoked by the server after writing CONFIRMED.</summary>
+    internal Func<Task>? AfterConfirmedWritten { get; init; }
 
     public static L3PolicyTable DefaultPolicy() => L3PolicyTable.Create(
     [
@@ -268,6 +270,7 @@ internal sealed class L3ServerHarness : IAsyncDisposable
                 PerSessionQueueCapacity = spec.PerSessionQueueCapacity,
                 TunWriteQueueCapacity = spec.TunWriteQueueCapacity,
                 TunWriteByteBudget = spec.TunWriteByteBudget,
+                AfterConfirmedWritten = spec.AfterConfirmedWritten,
             };
             L3QuicServer server = spec.TunFactory is { } tunFactory
                 ? await L3QuicServer.StartWithTunAsync(serverOptions, tunFactory(), spec.LeaseCleaner, cancellationToken).ConfigureAwait(false)
