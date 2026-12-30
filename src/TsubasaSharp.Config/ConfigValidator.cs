@@ -87,13 +87,36 @@ public static class ConfigValidator
 
         if (config.QuicStream is not null)
         {
-            ValidateQuicStream(config.QuicStream, bag);
+            ValidateQuicStream(config.QuicStream, config.Listeners, bag);
         }
     }
 
-    private static void ValidateQuicStream(ServerQuicStreamConfig quicStream, DiagnosticBag bag)
+    private static void ValidateQuicStream(ServerQuicStreamConfig quicStream, ImmutableArray<ListenerConfig> listeners, DiagnosticBag bag)
     {
         const string path = "$.quicStream";
+        ValidateQuicStreamProfile(quicStream.Profile, path + ".profile", bag);
+        if (quicStream.Profile == QuicStreamProfile.Http3Exit && quicStream.UdpExit is not null)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".udpExit");
+        if (quicStream.Profile == QuicStreamProfile.Http3Exit)
+        {
+            bool matched = false;
+            if (ConfigRules.TryParseIp(quicStream.Bind, out IPAddress? bindAddress) && bindAddress is not null)
+            {
+                foreach (ListenerConfig listener in Enumerate(listeners))
+                {
+                    if (listener.Port == quicStream.Port
+                        && ConfigRules.TryParseIp(listener.Bind, out IPAddress? listenerAddress)
+                        && listenerAddress is not null
+                        && bindAddress.Equals(listenerAddress))
+                    {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (!matched)
+                bag.Add(ConfigErrorCodes.QuicStreamListenerMismatch, path);
+        }
         if (!ConfigRules.TryParseIp(quicStream.Bind, out _))
         {
             bag.Add(ConfigErrorCodes.InvalidIpAddress, path + ".bind");
@@ -135,6 +158,9 @@ public static class ConfigValidator
             return;
 
         const string path = "$.quicStream";
+        ValidateQuicStreamProfile(quicStream.Profile, path + ".profile", bag);
+        if (quicStream.Profile == QuicStreamProfile.Http3Exit && quicStream.EnableDatagrams)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".enableDatagrams");
         ValidateQuicStreamReceiveSettings(
             quicStream.StreamReceiveWindowBytes, quicStream.StreamReceiveBufferBytes,
             quicStream.ConnectionFlowControlWindowBytes, ConfigDefaults.QuicStreamReceiveWindowBudgetBytes,
@@ -215,6 +241,14 @@ public static class ConfigValidator
     private static void ValidateQuicStreamCongestion(QuicStreamCongestionControl algorithm, string path, DiagnosticBag bag)
     {
         if (!Enum.IsDefined(algorithm))
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, path);
+        }
+    }
+
+    private static void ValidateQuicStreamProfile(QuicStreamProfile profile, string path, DiagnosticBag bag)
+    {
+        if (!Enum.IsDefined(profile))
         {
             bag.Add(ConfigErrorCodes.InvalidEnum, path);
         }

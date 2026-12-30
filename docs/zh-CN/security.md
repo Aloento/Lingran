@@ -21,8 +21,8 @@
 ## QUIC-STREAM/1 配置
 
 - 载体：QUIC v1 over TLS 1.3，原生 MsQuic 2.6.5 OpenSSL 运行时由操作者放在应用本地，或经 `scripts/ci/stage-msquic.py` 从固定工件暂存（未入库）。
-- ALPN：本配置仅 `ts1-quic-stream/1`。客户端绝不回退旧直连 TS1 ALPN；测试断言拒绝仅提供 `ts1-msquic-direct/1` 的服务端。
-- **禁用或可选特性：** 0-RTT 禁用，未实现 HTTP/3。RFC 9221 DATAGRAM 为可选 UDP 出口的显式启用项，默认关闭（客户端 `quicStream.enableDatagrams: false`；服务端省略 `quicStream.udpExit` 即关闭）。不存在向其他载体的迁移。
+- ALPN：LegacyV0 配置使用 `ts1-quic-stream/1`，显式启用的 `http3Exit` 配置使用 `h3`；两种配置彼此独立，不存在就地协商或相互回退。LegacyV0 客户端绝不回退旧直连 TS1 ALPN；测试断言拒绝仅提供 `ts1-msquic-direct/1` 的服务端。
+- **配置与禁用特性：** `quicStream.profile` 默认 `legacyV0`，`http3Exit` 为显式启用。`http3Exit` 中，配置的公共 cover 监听器在同一地址/端口上以 TCP 提供 HTTP/1.1+HTTP/2、以 UDP 提供 HTTP/3，二者共享同一证书快照（实时重载作用于新的 TCP/UDP 握手；既有连接保留）。未认证或认证无效的 H3 请求原样进入 cover 管线；已认证 H3 POST 流沿用相同的 `TcpExitProtocol` 9/21 字节打开头与 `[1, TcpExitStatus]` 前缀。0-RTT 禁用；HTTP/3 DATAGRAM、WebTransport 与 `http3Exit` 的 UDP 出口均未实现（`udpExit` 与 `enableDatagrams` 在 `http3Exit` 下被拒绝）。RFC 9221 DATAGRAM 仅为 LegacyV0 可选 UDP 出口的显式启用项，默认关闭（客户端 `quicStream.enableDatagrams: false`；服务端省略 `quicStream.udpExit` 即关闭）。不存在向其他载体的迁移。
 - **流 0 与 TCP 流：** 流 0 在任何出口流前完成 bearer 准入（`TS1Q` 帧、单字节回复）。后续客户端发起的双向流承载一条不带标签的 `TcpExitProtocol` 流（数值打开头 IPv4 9 / IPv6 21 字节、两字节 `[1, TcpExitStatus]` 回复，随后原始中继字节），或以 `0x02` 开头后接 `UdpExitProtocol.EncodeOpen`（10/22 字节）的 UDP 控制流及三字节 `UdpExitProtocol` 状态。UDP 状态后的应用字节视为协议失败；可靠控制流仅用于观察 FIN、RESET 或 STOP_SENDING。
 - **边界：** TCP 默认 66 条服务端入站双向流，上限 258（`max(66, MaxConcurrentFlowsPerConnection + 2)`）、每连接 64 条活动流、流接收窗口 16 MiB 与连接接收窗口 64 MiB 且在 256 MiB 预算内、64 KiB 缓冲、5 s 头部超时、10 s 握手/准入/连接超时。支持的客户端调优：流窗口 16 MiB、缓冲 64 KiB、连接窗口 64 MiB、拥塞控制 `cubic`（默认）或 `bbr`。UDP 默认/边界：最大载荷 `min(65507, MaxDatagramSendSize - 6)`，准入前至多 32 条入站数据报排队（接收后丢弃，绝不中继），每流 16 条待处理数据报（丢最旧），打开/认证 5 s、连接 10 s、空闲 60 s、最大生命周期 5 min、清理 5 s，TCP/UDP 共享流并发上限；格式错误打开沿用每连接三次阈值（`0x1003`）、打开超时 `0x2004`、出口套接字错误重置控制流 `0x2002`。
 - **证书处理：** 通过 `MsQuic.Hosting` 保留的 `MsQuicStrictCertificateValidator` 与宿主协议辅助严格校验；服务端监听器在每次新握手时选择 cover 宿主当前的证书快照，并可为新握手实时重载证书（已建立的连接保留其证书）。证书校验失败对该次尝试为终止错误。
@@ -47,9 +47,9 @@
 - 不声明独立安全审计、模糊测试活动、生产加固评审或侧信道评估。
 - 原生 MsQuic 测试用例为环境门控的 Windows x64 回环测试；不构成远程节点、Linux、丢包网络或生产安全评估。原 TS1/Session、HTTP-lane 与旧出口服务安全测试已随运行时移除。
 - Windows TUN 切片只有注入替身测试，不是生产 VPN 边界，也不证明真实机器上的系统级抓包或无泄漏 OS 路由。
-- Desktop、ACME、Relay 与 Gateway 运行时未经生产级验证。ACME 无公共 CA 签发或实时 DNS 验证测试。Relay/Gateway 仅保留模型，无转发运行时。
+- Desktop 与 ACME 未经生产级验证。ACME 无公共 CA 签发或实时 DNS 验证测试。
 - token 存储密钥静态未加密；生产级密钥存储与密钥轮换硬件不在范围内。
-- 不对丢包网络、远程节点、Linux/ARM64 或生产吞吐/抗检测作声明。
+- 不对丢包网络、远程节点、Windows/Linux ARM64 原生执行或生产吞吐/抗检测作声明。
 - Linux 高吞吐 thin QUIC DATAGRAM 部署需要操作者设置 `net.core.rmem_max >= 32 MiB`；MsQuic 自行设置 `SO_RCVBUF`，本产品仅文档说明/警告，绝不修改 `net.core.*` sysctl。
 
 ## 相关文档

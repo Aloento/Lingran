@@ -10,6 +10,9 @@
     <InternalsVisibleTo Include="TsubasaSharp.ServerHost" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="../TsubasaSharp.MsQuic.Hosting/TsubasaSharp.MsQuic.Hosting.csproj" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- Pinned locally with VersionOverride so this library can adopt YARP without editing the shared central package file. -->
     <PackageReference Include="Yarp.ReverseProxy" VersionOverride="2.3.0" />
   </ItemGroup>

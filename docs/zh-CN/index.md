@@ -35,7 +35,7 @@ Tsubasa-Sharp 是一个净室实现的网络传输与路由基础。当前唯一
 | **平台集成** | 分流 TUN 规划/路由后端与显式启用的 Windows TUN 宿主切片（`TsubasaSharp.Tun.Host`，经 CLI 接入，仅注入测试覆盖）；事务化系统代理适配器；Linux `network-tuning`。TUN、系统代理与调优变更都需显式启用；真实 Wintun/OS 变更或系统 TUN 抓包尚未验证。Linux 高吞吐 thin QUIC DATAGRAM 部署需要操作者设置 `net.core.rmem_max >= 32 MiB`；MsQuic 自行设置 `SO_RCVBUF`，本产品仅记录这一要求，`network-tuning` 绝不修改 `net.core.*` sysctl。 |
 | **出口库** | 版本 1 数值化 TCP/UDP 线协议编解码、授权器/连接器契约与套接字连接器。TCP 与可选 UDP DATAGRAM 出口已通过 QUIC-STREAM/1 接入；旧 TS1 出口服务已移除，UDP 在双方未协商 RFC 9221 时保持失败关闭（尽力而为，无 FEC 或可靠回退）。 |
 | **QUIC-FEC/1 profile（实验性，默认关闭）** | `TsubasaSharp.QuicFec` + `TsubasaSharp.QuicStreams` 在真实 QUIC v1/TLS 1.3 上增加可选 `ts1-quic-fec/1` TCP profile：DATAGRAM 编码符号（GF(256) 系统化 Cauchy Reed-Solomon）、flow 控制流上的报告/HARQ/直接重传、有界 credit 与失败关闭校验。通过 `quicStream.fec.enabled=true` / `--quic-fec` 启用（客户端还需 `enableDatagrams=true`），默认关闭。仅 TCP：UDP CDF 未实现且失败关闭；`fec.udpFec=true` / `--quic-fec-udp` 与 `fec.tcpFec=false` 会在校验时拒绝。详见 [QUIC-FEC/1 规范](quic-fec.md)。仅回环测试，尚无吞吐 benchmark。 |
-| **仅保留为模型/测试** | Relay 信封/拓扑/共享授权、Gateway L3 策略/流模型、MsQuic 统计快照与共享宿主辅助。旧运行时/适配器已移除。 |
+| **保留的 MsQuic 辅助** | MsQuic 统计快照与共享宿主辅助。旧直连 TS1 载体/宿主 API 已移除。 |
 
 ## 如何理解状态用语
 

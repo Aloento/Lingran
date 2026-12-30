@@ -26,6 +26,13 @@ public sealed class CoverListenerOptions
     public bool EnableHttp2 { get; init; } = true;
 
     /// <summary>
+    /// Opt in to HTTP/3 on the same address and port as TCP HTTP/1.1 + HTTP/2. Requires
+    /// <see cref="EnableHttp1"/>, <see cref="EnableHttp2"/> and a concrete (non-zero) port; the
+    /// server fails closed if the approved app-local MsQuic runtime is unavailable.
+    /// </summary>
+    public bool EnableHttp3 { get; init; }
+
+    /// <summary>
     /// Public DNS names declared for this listener's reachability and certificate planning. These
     /// names are descriptive metadata: requests are never routed or authorized by the Host header.
     /// </summary>

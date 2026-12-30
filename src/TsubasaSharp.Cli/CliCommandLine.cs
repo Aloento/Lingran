@@ -486,6 +486,7 @@ stream buffer, 64 MiB connection window, CUBIC).
         }
         var thinOptions = new QuicStreamClientOptions
         {
+            Profile = configured.Profile,
             TrustRoots = trustRoots,
             StreamReceiveWindowBytes = configured.StreamReceiveWindowBytes,
             StreamReceiveBufferBytes = configured.StreamReceiveBufferBytes,

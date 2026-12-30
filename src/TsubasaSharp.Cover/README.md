@@ -12,8 +12,8 @@
 | | |
 | --- | --- |
 | Modes | Welcome, Static, Mirror |
-| Public transport | HTTPS with TLS 1.3 only by default; HTTP/1.1 and HTTP/2 |
-| HTTP/3 | Not enabled |
+| Public transport | HTTPS with TLS 1.3 only by default; HTTP/1.1 and HTTP/2 over TCP; opt-in HTTP/3 over UDP on the same listener/port |
+| HTTP/3 | Disabled by default; opt-in via `EnableHttp3` |
 | Certificate input | Operator-supplied PEM/PFX via `ICertificateSource`; explicit development-only self-signed mode |
 | Management surface | Optional plain-HTTP loopback listener on `127.0.0.1` |
 | Request hook | `Preprocessor` for host-owned routes; not reachable through the mirror or management listener |
@@ -30,7 +30,7 @@ The default Welcome copy uses reserved placeholder names such as `Example Studio
 
 ## Transport and listeners
 
-Public transport defaults to **TLS 1.3 only** with HTTP/1.1 and HTTP/2. It requires an operating-system TLS stack with TLS 1.3 support; older stacks refuse the handshake rather than falling back. HTTP/3 is not enabled.
+Public transport defaults to **TLS 1.3 only** with HTTP/1.1 and HTTP/2. It requires an operating-system TLS stack with TLS 1.3 support; older stacks refuse the handshake rather than falling back. HTTP/3 is disabled by default and explicit opt-in via `CoverServerOptions.EnableHttp3` or a listener's `CoverListenerOptions.EnableHttp3`; it binds UDP on the same address/port as the TCP HTTPS listener, requires TLS 1.3 and the app-local approved MsQuic 2.6.5 OpenSSL runtime, uses the current certificate snapshot for new TCP and UDP handshakes (live reload rotates both; existing connections survive), and sends `Alt-Svc: h3=":<port>"; ma=86400` on TCP responses only for H3-enabled ports. H3 listener options disable 0-RTT and do not enable WebTransport or HTTP/3 datagrams. `CoverServerStatus` reports `HTTP/3` alongside HTTP/1.1 and HTTP/2.
 
 TLS 1.2 is available only by explicitly setting `CoverServerOptions.TlsProtocols` to include it, for legacy interoperability or local tests. Such a configuration repeatedly reports a warning through status and logs, and sets `AntiDetectionEligible` to `false`. It is not a conforming public transport.
 
@@ -124,9 +124,9 @@ The listener is plain HTTP with no TLS handshake or SNI, and is an anonymous loo
 ## Current limits
 
 - No standalone executable, CLI, configuration-file schema, TCP/UDP tunnel integration or certificate issuance. `TsubasaSharp.ServerHost` is the separate bounded host slice.
-- Mirror upstream requests use HTTP/1.1. WebSocket proxying is verified for HTTP/1.1 on both sides. HTTP/2 extended-CONNECT WebSockets, HTTP/3 and forward-proxy mode are not implemented. Public clients still negotiate HTTP/2 with the cover listener.
+- Mirror upstream requests use HTTP/1.1. WebSocket proxying is verified for HTTP/1.1 on both sides. HTTP/2 extended-CONNECT WebSockets, HTTP/3 WebSockets/upstream HTTP/3 and forward-proxy mode are not implemented. Public cover clients negotiate HTTP/1.1, HTTP/2, or opt-in HTTP/3 when the listener enables it.
 - No authentication is bundled. `Preprocessor` is a hook for host-owned auth or control routes and is not part of mirror or management access.
-- HTTP/3 and QUIC are not enabled; the library does not disable TLS/QUIC 0-RTT on other listeners a host may compose.
+- HTTP/3 is opt-in and disabled by default. When enabled, the listener disables 0-RTT, does not enable WebTransport or HTTP/3 datagrams, and requires TLS 1.3; cover-only mode remains HTTP/1.1 and HTTP/2. A host-owned `Http3TunnelHandler` hook is invoked only for HTTP/3 requests on an enabled listener port before the cover pipeline.
 
 ## Verification
 

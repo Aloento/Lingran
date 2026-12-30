@@ -6,6 +6,7 @@ using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using Meziantou.Framework.MsQuic;
 using TsubasaSharp.ClientHost;
+using TsubasaSharp.Config;
 using TsubasaSharp.Entry;
 using TsubasaSharp.Exit;
 using TsubasaSharp.MsQuic;
@@ -57,6 +58,7 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
     private int _closing;
     private MsQuicConnection? _connection;
     private MsQuicStream? _admissionStream;
+    private Http3ExitClient? _http3;
     private IPEndPoint? _connectedRemoteEndPoint;
     private readonly ConcurrentDictionary<uint, QuicStreamUdpFlow> _udpFlows = new();
     private readonly CancellationTokenSource _lifetimeCts = new();
@@ -95,7 +97,7 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
     public ClientCarrierKind CarrierKind => ClientCarrierKind.QuicStream;
 
     /// <inheritdoc />
-    public bool IsUdpEnabled => _options.EnableDatagrams && !_fecProfile;
+    public bool IsUdpEnabled => _options.Profile != QuicStreamProfile.Http3Exit && _options.EnableDatagrams && !_fecProfile;
 
     /// <inheritdoc />
     public ClientRuntimeState State => (ClientRuntimeState)Volatile.Read(ref _state);
@@ -122,6 +124,14 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
         if (Interlocked.Exchange(ref _started, 1) != 0)
             throw new InvalidOperationException("The QUIC-STREAM/1 session can only be started once.");
         StateSet(ClientRuntimeState.Connecting);
+        if (_options.Profile == QuicStreamProfile.Http3Exit)
+        {
+            _http3 = new Http3ExitClient(_endpoint, _serverName, _credential, _options, _trustRoots, StateSet);
+            await _http3.StartAsync(cancellationToken).ConfigureAwait(false);
+            if (State == ClientRuntimeState.Connected)
+                Volatile.Write(ref _connectedRemoteEndPoint, _http3.ConnectedRemoteEndPoint);
+            return;
+        }
         MsQuicHostRuntime.EnsureSupported();
 
         if (_trustRoots.Length == 0 || _trustRoots.Any(static root => root is null))
@@ -202,6 +212,16 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
         ArgumentNullException.ThrowIfNull(request);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
+        if (_options.Profile == QuicStreamProfile.Http3Exit)
+        {
+            Http3ExitClient? http3 = _http3;
+            if (http3 is null || State != ClientRuntimeState.Connected)
+            {
+                if (State == ClientRuntimeState.Connected) StateSet(ClientRuntimeState.Unavailable);
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The HTTP/3 exit session is not connected.");
+            }
+            return await http3.OpenTcpExitAsync(request, cancellationToken).ConfigureAwait(false);
+        }
         MsQuicConnection? connection = _connection;
         if (connection is null || State != ClientRuntimeState.Connected)
         {
@@ -294,6 +314,8 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
         ArgumentNullException.ThrowIfNull(request);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
+        if (_options.Profile == QuicStreamProfile.Http3Exit)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The HTTP/3 exit profile does not support UDP exit associations.");
         MsQuicConnection? connection = _connection;
         if (connection is null || State != ClientRuntimeState.Connected)
         {
@@ -447,8 +469,14 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
         _udpFlows.Clear();
         MsQuicConnection? connection = Interlocked.Exchange(ref _connection, null);
         MsQuicStream? admission = Interlocked.Exchange(ref _admissionStream, null);
+        Http3ExitClient? http3 = _http3;
+        _http3 = null;
         Volatile.Write(ref _state, (int)ClientRuntimeState.Closed);
         Volatile.Write(ref _connectedRemoteEndPoint, null);
+        if (http3 is not null)
+        {
+            try { await http3.CloseAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
         if (admission is not null)
         {
             try { await admission.DisposeAsync().AsTask().WaitAsync(_options.ShutdownTimeout).ConfigureAwait(false); }

@@ -804,23 +804,35 @@ public sealed class MirrorProxyTests
     public async Task Mirror_RequestTimeoutWaitingForResponseHeaders_ReturnsGatewayTimeout()
     {
         var requests = new ConcurrentQueue<TestUpstreamRequest>();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var upstream = TestUpstreamServer.Start(async (request, response, cancellationToken) =>
         {
             requests.Enqueue(request);
-            await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+            entered.TrySetResult();
+            await release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             await response.SendTextAsync(200, "late", cancellationToken: cancellationToken).ConfigureAwait(false);
         });
-        using var handler = new MirrorProxyHandler(Options("http://upstream.example/", SingleAnswer(PublicAddress), Loopback(upstream), requestTimeout: TimeSpan.FromMilliseconds(150), idleReadTimeout: TimeSpan.FromSeconds(5)));
+        using var handler = new MirrorProxyHandler(Options("http://upstream.example/", SingleAnswer(PublicAddress), Loopback(upstream), requestTimeout: TimeSpan.FromSeconds(2), idleReadTimeout: TimeSpan.FromSeconds(5)));
 
-        var stopwatch = Stopwatch.StartNew();
-        var context = await HandleAsync(handler, "GET", "/slow-headers");
-        stopwatch.Stop();
-
-        Assert.Equal(504, context.Response.StatusCode);
-        Assert.Equal("The upstream did not respond in time.", HttpContextFactory.ReadBody(context));
-        Assert.Equal("no-store", context.Response.Headers["Cache-Control"].ToString());
-        Assert.Single(requests);
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(1.5), "Request timeout was not enforced.");
+        // Wait until the upstream has actually received the request, then keep it blocked on a
+        // release gate. The 504 must arrive while that gate is still closed, so the assertion
+        // does not depend on runner dispatch latency or a tight wall-clock margin.
+        var handling = HandleAsync(handler, "GET", "/slow-headers");
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        try
+        {
+            Assert.Single(requests);
+            var context = await handling.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(release.Task.IsCompleted, "The upstream was released before the timeout response.");
+            Assert.Equal(504, context.Response.StatusCode);
+            Assert.Equal("The upstream did not respond in time.", HttpContextFactory.ReadBody(context));
+            Assert.Equal("no-store", context.Response.Headers["Cache-Control"].ToString());
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
     }
 
     [Fact]

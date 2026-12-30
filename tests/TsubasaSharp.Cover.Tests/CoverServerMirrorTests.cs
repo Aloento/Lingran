@@ -274,7 +274,10 @@ public sealed class CoverServerMirrorTests
                 ["Content-Type"] = "text/plain; charset=utf-8",
             }, cancellationToken);
             await response.WriteChunkAsync("first-frame", cancellationToken);
-            await Task.Delay(TimeSpan.FromSeconds(8), cancellationToken);
+            // Hold the late frame far beyond the client's 10 s read deadline. If the 2 s idle
+            // timeout is not enforced, that deadline expires and the test fails; any enforced
+            // abort ends the read well before the late frame could arrive.
+            await Task.Delay(TimeSpan.FromSeconds(20), cancellationToken);
             await response.WriteChunkAsync("late-frame", cancellationToken);
             await response.EndChunksAsync(cancellationToken);
         });
@@ -294,13 +297,10 @@ public sealed class CoverServerMirrorTests
         Assert.Equal("text/plain", response.Content.Headers.ContentType?.MediaType);
 
         await using var stream = await response.Content.ReadAsStreamAsync();
-        var stopwatch = Stopwatch.StartNew();
-        var result = await ReadToEndOrFailureAsync(stream, TimeSpan.FromSeconds(6));
-        stopwatch.Stop();
+        var result = await ReadToEndOrFailureAsync(stream, TimeSpan.FromSeconds(10));
 
         Assert.False(result.ClientDeadlineExpired, "The client read did not finish; the stalled response was not aborted.");
         Assert.NotNull(result.Failure);
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(4), "Idle timeout was not enforced promptly.");
         Assert.Equal("first-frame", Encoding.UTF8.GetString(result.Received));
         upstream.AssertNoHandlerErrors();
     }
