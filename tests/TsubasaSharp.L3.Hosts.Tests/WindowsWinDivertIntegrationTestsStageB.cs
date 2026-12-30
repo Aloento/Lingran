@@ -19,6 +19,7 @@ namespace TsubasaSharp.L3.Hosts.Tests;
 /// kernel PMTU at WAN MTU 1280, flow idle expiry, lease cleanup and rollback. Real Wintun TUNs + WinDivert on an
 /// elevated windows-latest runner; peers are raw packets written into the WAN TUN so nothing leaves the runner.
 /// </summary>
+[Collection("WindowsWinDivertRealGates")]
 public sealed class WindowsWinDivertIntegrationTestsStageB
 {
     private const string GateVariable = "TSUBASHARP_L3_WINDOWS_WINDIVERT_TEST";
@@ -617,15 +618,11 @@ public sealed class WindowsWinDivertIntegrationTestsStageB
             Assert.True(L3WinDivertPackets.VerifyTcpUdpChecksum(tcp6LastAck, Parse(tcp6LastAck), 16));
             Emit($"STAGEB_NAT66_TCP_HANDSHAKE_VERIFIED external_port={tcp6ExternalPort} segments=6 seq_ack_preserved=True tuple_stable=True checksum=valid");
 
-            // ================= G5 port exhaustion (the 4-port range is fully allocated by the 4 flows above) =================
+            // G5 port exhaustion is proven in RealGateway_StageB_UdpAndTcpIdleExpiry_PortExhaustion_Reuse_And_Rollback with
+            // a two-port range; external ports are namespaced by (family, protocol) as in any NAT, so the four flows above
+            // hold four distinct external ports and stay stateful until cleanup.
             Assert.Equal(4, engine.ActiveFlows);
-            long portExhaustedBefore = engine.PortExhausted;
-            await backend.TunDevice.WritePacketAsync(BuildTcp(leaseV4, peerV4, 40011, 9000, 3000, 0, 0x02, [], ipv6: false));
-            await WaitUntilAsync(() => engine.PortExhausted >= portExhaustedBefore + 1, TimeSpan.FromSeconds(5), "Fifth flow was not counted as PORT_EXHAUSTED; events: " + string.Join(" || ", engine.EventsSnapshot()));
-            byte[]? exhaustedLeak = await ReadMatchingAsync(wan, p => Matches(p, false, 6, wanV4, peerV4, sourcePort: null, destinationPort: 9000), TimeSpan.FromMilliseconds(1200));
-            AssertNoWanLeak(exhaustedLeak, "Port-exhausted TCP SYN");
-            Assert.Equal(4, engine.ActiveFlows);
-            Emit($"STAGEB_PORT_EXHAUSTION_DENIED port_range=49152-49155 active_flows=4 port_exhausted={engine.PortExhausted} no_wan_leak=True");
+            Assert.Equal(4, new[] { udp4ExternalPort, udp6ExternalPort, tcp4ExternalPort, tcp6ExternalPort }.Distinct().Count());
 
             // ================= G7 outbound ICMPv4 error from client: embedded reply header is translated =================
             byte[] outboundError = BuildIcmpv4Error(leaseV4, peerV4, 3, 3, 0, udp4Return);

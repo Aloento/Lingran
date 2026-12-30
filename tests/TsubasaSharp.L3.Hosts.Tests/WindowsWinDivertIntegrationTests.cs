@@ -20,6 +20,7 @@ namespace TsubasaSharp.L3.Hosts.Tests;
 /// process is elevated. The WAN side is a second Wintun adapter configured as the gateway egress with on-link peers;
 /// replies are written into the WAN TUN as inbound traffic so nothing leaves the runner.
 /// </summary>
+[Collection("WindowsWinDivertRealGates")]
 public sealed class WindowsWinDivertIntegrationTests
 {
     private const string GateVariable = "TSUBASHARP_L3_WINDOWS_WINDIVERT_TEST";
