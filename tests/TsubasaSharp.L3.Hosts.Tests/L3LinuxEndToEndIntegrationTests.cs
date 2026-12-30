@@ -92,7 +92,7 @@ public sealed class L3LinuxEndToEndIntegrationTests
         L3LeaseOptions leaseOptions = L3LeaseOptions.CreateDefault(L3AddressFamilies.All);
         L3LinuxGatewayOptions gatewayOptions = CreateGatewayOptions(stateDir, policy, leaseOptions, ipPath, nftPath);
         string tokenSecret;
-        using (IssuedBearerToken issued = await tokens.IssueAsync("l3-e2e", TimeSpan.FromMinutes(5)))
+        using (IssuedBearerToken issued = await tokens.IssueAsync("l3-e2e", TimeSpan.FromMinutes(15)))
         {
             tokenSecret = issued.RevealSecret();
         }

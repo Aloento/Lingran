@@ -95,7 +95,10 @@ relay, firewall or TunPipeline code.
   `L3ClientTunPlatforms` selects Linux, Windows or macOS for the current platform, and `L3TunHost` checks
   support before opening a TUN so unsupported platforms fail closed instead of starting a partial tunnel.
   The Linux implementation wraps the existing `PlatformTunTransactionManager`, `LinuxTunPlatformBackend` and
-  durable file journal and verifies the journal reaches `RolledBack` before clearing it. The Windows
+  durable file journal and verifies the journal reaches `RolledBack` before clearing it. In that Linux
+  adapter, prepare and route readback treat only the exact `FIB table does not exist` result of an
+  unallocated capture table as empty (first apply and crash recovery in a fresh namespace); every other ip
+  read error still fails closed. The Windows
   implementation drives the opened Wintun adapter through its address/route transaction with a durable
   journal, rollback and crash-recovery verification; it passed its elevated real-Wintun gate for that
   transaction (dual-stack lease addresses, IPv4 capture/bypass routes, rollback and crash recovery;
@@ -133,6 +136,56 @@ relay, firewall or TunPipeline code.
   privileged `MacOsL3ClientIntegrationTests` run only on macOS with `TSUBASA_MACOS_L3_GATE=1` as root. The
   Windows and macOS gates do not exercise live CLI/QUIC tunnel traffic. See
   [QUIC-L3/1 host opt-in](../../docs/en/l3-host.md) for the evidence boundary.
+
+## Real Linux end-to-end L3 gate (client TUN -> QUIC -> gateway -> target)
+
+`scripts/v1/l3-linux-e2e-test.sh` creates three fresh network namespaces (`tsl3e2ecli`, `tsl3e2egw`,
+`tsl3e2etarget`) and runs the two `L3LinuxEndToEndIntegrationTests` roles in the client and gateway
+namespaces while `scripts/v1/l3-linux-e2e-target.py` provides real TCP/UDP responders in the target
+namespace. No client TUN/platform, gateway backend or QUIC server factory is injected:
+
+- The client role uses `L3TunHost` with the real `TunDeviceFactory` (`/dev/net/tun`), the real
+  `LinuxL3ClientTunPlatform` and `L3QuicClientSession` with full-tunnel capture (TUN `tsl3e2c0`, capture
+  table 51830, bypass priorities from 16200, dispatch priority 17200, relay bypass to `198.51.100.1`).
+- The gateway role uses `L3GatewayHost` + `L3LinuxGatewayBackend` + `L3QuicServer` on the real MsQuic
+  transport (gateway TUN `tsl3e2s0`, nft table `tsl3e2e`, route table/rule priority 4260, egress
+  `e2e-egress` with NAT44 and NAT66). The synthetic CA, bearer token and listener port are published in
+  an owner-only state directory so the two role processes meet without injected transport seams.
+- Traffic proves IPv4 and IPv6 ICMP echo (56-byte and 1400-byte payloads; the large echo crosses the
+  1400-byte QUIC-L3 DATAGRAM chunk boundary and is reassembled), TCP 8080 greeting/echo, UDP 5353 echo,
+  ICMP/ICMPv6 port-unreachable delivery to a connected UDP socket (UDP port 9), and NAT translation to
+  the egress addresses `203.0.113.1` / `fd00:300::1` (target log and greetings must not contain pool
+  addresses). Policy-denied TCP port 8081, UDP port 5354 and denied destinations `1.1.1.1` /
+  `2606:4700:4700::1112` must be dropped; the target helper additionally listens on the denied
+  destinations and the target log must contain no `denied-*` event. The gateway role requires
+  `PolicyDenied > 0`, accepted/active session and lease counts, forwarding counters and zero
+  authentication failures.
+- The lifecycle phase disposes the gateway host: the server closes the client session with
+  `ServerShutdown`/0x1004, cleans lease conntrack, and rolls back the kernel gateway; the gateway role
+  verifies journal/nft table/TUN/rule/route-table/sysctl cleanliness before writing a marker. The client
+  role then verifies `L3TunHostState.Faulted` with `PlatformApplied == true`, retained TUN/capture routes
+  and blackholed TCP/ICMP, then calls `StopAsync` and verifies the TUN, owned policy rules and capture
+  route table are removed and the state is `Stopped`.
+- Run (root, Linux host/VM with `/dev/net/tun`, iproute2, nftables, python3, nf_conntrack/nf_nat,
+  IPv4+IPv6 in fresh namespaces, and a staged MsQuic 2.6.5 OpenSSL library):
+
+```
+TSUBASHARP_L3_E2E_MSQUIC_DLL=/path/to/libmsquic.so.2 \
+  bash scripts/v1/l3-linux-e2e-test.sh
+# already built: add TSUBASHARP_L3_E2E_SKIP_BUILD=1; keep TSUBASHARP_L3_E2E_KEEP=1 to retain logs
+```
+
+  The build step keeps the caller environment, while the target helper and both `dotnet test` roles
+  drop `LD_PRELOAD` (an IPv4-only resolver shim makes `nft` fail IPv6 literal parsing). On A1, prebuild
+  under the shim and then run with `TSUBASHARP_L3_E2E_SKIP_BUILD=1` and the same
+  `TSUBASHARP_L3_E2E_MSQUIC_DLL` value. The test facts return immediately unless `TSUBASHARP_L3_E2E_TEST=1`.
+
+**Execution status:** the gate and role tests compile and the unprivileged unit suites pass, but this
+branch has **not yet executed the real Linux E2E gate on a root Linux host** (A1 was reserved for bench
+work); the A1/VM run is still required for acceptance. The existing separate Windows/macOS client and
+gateway gates do not cover a full real client-TUN -> QUIC -> gateway -> target run either, and the macOS
+gateway remains partial IPv4-only (no NAT66/ICMP errors), so cross-platform full-path acceptance is not
+claimed here.
 
 ## macOS (Darwin) gateway backend — partial IPv4-only slice (NOT M2-M accepted)
 

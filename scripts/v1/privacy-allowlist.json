@@ -715,6 +715,31 @@
       "rule": "secret.assignment",
       "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
       "reason": "Pre-fix macOS gateway parser unit fixtures assign synthetic numeric PF enable tokens; not credentials"
+    },
+    {
+      "rule": "ip.public",
+      "path": "scripts/v1/l3-linux-e2e-target.py",
+      "reason": "Disposable netns E2E target helper binds synthetic public documentation-test destination addresses on loopback; not deployed endpoints"
+    },
+    {
+      "rule": "ip.public",
+      "path": "scripts/v1/l3-linux-e2e-test.sh",
+      "reason": "Disposable netns E2E gate topology assigns synthetic public documentation-test destination addresses on target loopback; not deployed endpoints"
+    },
+    {
+      "rule": "ip.public",
+      "path": "src/TsubasaSharp.L3.Hosts/README.md",
+      "reason": "L3.Hosts README documents the disposable Linux E2E gate's synthetic destination/egress addresses; not deployed endpoints"
+    },
+    {
+      "rule": "ip.public",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/L3LinuxEndToEndIntegrationTests.cs",
+      "reason": "Synthetic policy destination/egress fixtures for the disposable Linux L3 E2E gate; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/L3LinuxEndToEndIntegrationTests.cs",
+      "reason": "Synthetic shared-address-space L3 lease pool fixture for the disposable Linux E2E gate; not a deployed endpoint"
     }
   ]
 }

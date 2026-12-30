@@ -8,8 +8,9 @@
 #
 # Build with:      TSUBASHARP_L3_E2E_MSQUIC_DLL=/path/to/libmsquic.so.2 bash scripts/v1/l3-linux-e2e-test.sh
 # Already built:   TSUBASHARP_L3_E2E_SKIP_BUILD=1 TSUBASHARP_L3_E2E_MSQUIC_DLL=/path/to/libmsquic.so.2 bash ...
-# On a host whose IPv6 egress hangs, prebuild under the IPv4 shim with TSUBASHARP_L3_E2E_SKIP_BUILD=1 afterwards,
-# and do not run this script with LD_PRELOAD (nft IPv6 parsing inherits it and fails).
+# On a host whose IPv6 egress hangs, prebuild under the IPv4 shim with TSUBASHARP_L3_E2E_SKIP_BUILD=1 afterwards.
+# The target helper and both dotnet test roles explicitly drop LD_PRELOAD, because nft inherits it and fails
+# IPv6 literal parsing when a resolver shim is active; the build step itself keeps the caller environment.
 set -euo pipefail
 if [[ "$(id -u)" != 0 ]]; then echo "l3-linux-e2e-test.sh must run as root" >&2; exit 2; fi
 for tool in ip nft python3 sysctl; do
@@ -68,7 +69,7 @@ fi
 if [[ "${TSUBASHARP_L3_E2E_SKIP_BUILD:-0}" != "1" ]]; then
   "$DOTNET" build "$PROJECT" -c Release --nologo "${TEST_PROPS[@]}"
 fi
-if ! compgen -G "$ROOT/tests/TsubasaSharp.L3.Hosts.Tests/bin/Release/*/TsubasaSharp.L3.Hosts.Tests.dll" >/dev/null; then
+if ! find "$ROOT/tests/TsubasaSharp.L3.Hosts.Tests/bin/Release" -type f -name TsubasaSharp.L3.Hosts.Tests.dll -print -quit 2>/dev/null | grep -q .; then
   echo "test assembly is not built; run without TSUBASHARP_L3_E2E_SKIP_BUILD=1" >&2; exit 2
 fi
 
@@ -118,7 +119,7 @@ ip netns exec "$TARGET_NS" sysctl -qw net.ipv4.ip_forward=0 || true
 ip netns exec "$TARGET_NS" sysctl -qw net.ipv6.conf.all.forwarding=0 || true
 
 rm -f "$STATE_DIR/target-ready.json" "$STATE_DIR/target.jsonl" "$STATE_DIR/ready.json"
-ip netns exec "$TARGET_NS" python3 "$ROOT/scripts/v1/l3-linux-e2e-target.py" \
+ip netns exec "$TARGET_NS" env -u LD_PRELOAD python3 "$ROOT/scripts/v1/l3-linux-e2e-target.py" \
   --log "$STATE_DIR/target.jsonl" --ready "$STATE_DIR/target-ready.json" > "$STATE_DIR/target.out" 2>&1 &
 TARGET_PID=$!
 for ((i = 0; i < 150; i++)); do
@@ -141,12 +142,16 @@ dump_logs() {
   echo "--- gateway-failure.txt ---"; head -c 4000 "$STATE_DIR/gateway-failure.txt" 2>/dev/null; echo
 }
 
-ip netns exec "$GW_NS" env \
+ip netns exec "$GW_NS" env -u LD_PRELOAD \
   TSUBASHARP_L3_E2E_TEST=1 \
   TSUBASHARP_L3_E2E_ROLE=gateway \
   TSUBASHARP_L3_E2E_STATE_DIR="$STATE_DIR" \
   TSUBASHARP_L3_E2E_IP="$IP_PATH" \
   TSUBASHARP_L3_E2E_NFT="$NFT_PATH" \
+  DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+  DOTNET_NOLOGO=1 \
+  DOTNET_CLI_USE_MSBUILD_SERVER=0 \
+  MSBUILDDISABLENODEREUSE=1 \
   "$DOTNET" test "$PROJECT" -c Release --no-build --no-restore \
   --filter "FullyQualifiedName~L3LinuxEndToEndIntegrationTests.GatewayRole" \
   --logger "console;verbosity=normal" "${TEST_PROPS[@]}" > "$STATE_DIR/gateway-test.log" 2>&1 &
@@ -166,12 +171,16 @@ if [[ "$READY" != 1 ]]; then
   exit 1
 fi
 
-ip netns exec "$CLI_NS" env \
+ip netns exec "$CLI_NS" env -u LD_PRELOAD \
   TSUBASHARP_L3_E2E_TEST=1 \
   TSUBASHARP_L3_E2E_ROLE=client \
   TSUBASHARP_L3_E2E_STATE_DIR="$STATE_DIR" \
   TSUBASHARP_L3_E2E_IP="$IP_PATH" \
   TSUBASHARP_L3_E2E_NFT="$NFT_PATH" \
+  DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+  DOTNET_NOLOGO=1 \
+  DOTNET_CLI_USE_MSBUILD_SERVER=0 \
+  MSBUILDDISABLENODEREUSE=1 \
   "$DOTNET" test "$PROJECT" -c Release --no-build --no-restore \
   --filter "FullyQualifiedName~L3LinuxEndToEndIntegrationTests.ClientRole" \
   --logger "console;verbosity=normal" "${TEST_PROPS[@]}" > "$STATE_DIR/client-test.log" 2>&1 &
