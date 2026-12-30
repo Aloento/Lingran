@@ -282,7 +282,8 @@ public sealed class L3QuicLoopbackTests
             Assert.Equal(L3CloseCodes.AuthenticationRejected, termination.CloseCode);
             Assert.Equal(L3QuicFailureKind.AuthenticationRejected, termination.Kind);
             Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3.8), "rotation should take effect at the next RENEW (TTL=3 s), elapsed " + stopwatch.Elapsed);
-            Assert.True(first.Statistics.Renewals >= 1);
+            Assert.True(await L3TestPackets.WaitUntilAsync(() => first.Statistics.Renewals >= 1, TimeSpan.FromSeconds(5), timeout.Token),
+                "first session did not record the RENEW that triggered authentication rejection. Client: " + first.Statistics + ".");
 
             Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.ActiveLeaseCount == 0 && harness.Server.LeaseCount == 0, TimeSpan.FromSeconds(5), timeout.Token));
 
@@ -297,10 +298,36 @@ public sealed class L3QuicLoopbackTests
                 L3QuicTermination revoked = await second.Closed.WaitAsync(TimeSpan.FromSeconds(6), timeout.Token);
                 Assert.Equal(L3CloseCodes.AuthenticationRejected, revoked.CloseCode);
                 Assert.Equal(L3QuicFailureKind.AuthenticationRejected, revoked.Kind);
-                Assert.True(second.Statistics.Renewals >= 1);
+                Assert.True(await L3TestPackets.WaitUntilAsync(() => second.Statistics.Renewals >= 1, TimeSpan.FromSeconds(5), timeout.Token),
+                    "second session did not record the RENEW that triggered authentication rejection. Client: " + second.Statistics + ".");
             }
         }
         Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.ActiveLeaseCount == 0 && harness.Server.LeaseCount == 0, TimeSpan.FromSeconds(5), timeout.Token));
+    }
+
+    [L3QuicFact]
+    public async Task Every_rejected_renewal_is_counted_when_revocation_closes_the_session()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        L3LeaseOptions leaseOptions = L3LeaseOptions.CreateDefault() with { TtlSeconds = 1 };
+        await using L3ServerHarness harness = await L3ServerHarness.StartAsync(new L3ServerSpec { LeaseOptions = leaseOptions }, cancellationToken: timeout.Token);
+        for (int cycle = 0; cycle < 6; cycle++)
+        {
+            using IssuedBearerToken issued = await harness.Tokens.IssueAsync("l3-renewal-revoked-" + cycle, TimeSpan.FromHours(1), timeout.Token);
+            var (session, tun) = await harness.ConnectAsync(token: issued.RevealSecret(), cancellationToken: timeout.Token);
+            await using (session)
+            await using (tun)
+            {
+                Assert.True(await harness.Tokens.RevokeAsync(issued.TokenId, timeout.Token));
+                L3QuicTermination revoked = await session.Closed.WaitAsync(TimeSpan.FromSeconds(6), timeout.Token);
+                Assert.Equal(L3CloseCodes.AuthenticationRejected, revoked.CloseCode);
+                Assert.Equal(L3QuicFailureKind.AuthenticationRejected, revoked.Kind);
+                // No polling here: the client must have accounted for the RENEW before the server could reject it.
+                Assert.True(session.Statistics.Renewals >= 1, $"cycle {cycle}: rejected renewal was not counted. Client: {session.Statistics}.");
+            }
+            Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.ActiveLeaseCount == 0 && harness.Server.LeaseCount == 0, TimeSpan.FromSeconds(5), timeout.Token),
+                $"cycle {cycle}: revoked lease was not released. Server: {harness.Server.Statistics}.");
+        }
     }
 
     [L3QuicFact]
