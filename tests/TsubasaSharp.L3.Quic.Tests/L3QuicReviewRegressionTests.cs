@@ -261,6 +261,50 @@ public sealed class L3QuicReviewRegressionTests
         }
     }
 
+    [L3QuicFact]
+    public async Task Server_lease_cleaner_failure_quarantines_lease_and_blocks_address_reuse()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var cleaner = new RecordingLeaseCleaner { Result = false };
+        await using L3ServerHarness harness = await L3ServerHarness.StartAsync(new L3ServerSpec { LeaseCleaner = cleaner, TunFactory = () => new L3MemoryTun() }, cancellationToken: timeout.Token);
+        await using var session = new L3QuicClientSession(harness.ClientOptions(), tun: null);
+        L3LeaseSnapshot lease = await session.StartAsync(timeout.Token);
+        Assert.Equal("100.64.10.2", lease.Ipv4Address!.ToString());
+        await session.CloseAsync(timeout.Token);
+        Assert.True(await L3TestPackets.WaitUntilAsync(() => cleaner.Calls >= 1 && harness.Server.GetLeaseSnapshots().Any(s => s.LeaseId == lease.LeaseId && s.State == L3LeaseState.Quarantined), TimeSpan.FromSeconds(5), timeout.Token));
+        L3LeaseSnapshot cleaned = Assert.Single(cleaner.Snapshots);
+        Assert.Equal(lease.LeaseId, cleaned.LeaseId);
+        Assert.Equal("100.64.10.2", cleaned.Ipv4Address!.ToString());
+        Assert.Equal("fd00:10::2", cleaned.Ipv6Address!.ToString());
+
+        await using var second = new L3QuicClientSession(harness.ClientOptions(), tun: null);
+        L3LeaseSnapshot secondLease = await second.StartAsync(timeout.Token);
+        Assert.Equal("100.64.10.3", secondLease.Ipv4Address!.ToString());
+        Assert.NotEqual(lease.LeaseId, secondLease.LeaseId);
+        Assert.Contains(harness.Server.GetLeaseSnapshots(), s => s.LeaseId == lease.LeaseId && s.State == L3LeaseState.Quarantined);
+        await second.CloseAsync(timeout.Token);
+    }
+
+    [L3QuicFact]
+    public async Task Server_lease_cleaner_success_releases_address_for_reuse()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var cleaner = new RecordingLeaseCleaner { Result = true };
+        await using L3ServerHarness harness = await L3ServerHarness.StartAsync(new L3ServerSpec { LeaseCleaner = cleaner, TunFactory = () => new L3MemoryTun() }, cancellationToken: timeout.Token);
+        await using var session = new L3QuicClientSession(harness.ClientOptions(), tun: null);
+        L3LeaseSnapshot lease = await session.StartAsync(timeout.Token);
+        Assert.Equal("100.64.10.2", lease.Ipv4Address!.ToString());
+        await session.CloseAsync(timeout.Token);
+        Assert.True(await L3TestPackets.WaitUntilAsync(() => cleaner.Calls >= 1 && !harness.Server.GetLeaseSnapshots().Any(s => s.LeaseId == lease.LeaseId), TimeSpan.FromSeconds(5), timeout.Token));
+        Assert.Single(cleaner.Snapshots);
+
+        await using var second = new L3QuicClientSession(harness.ClientOptions(), tun: null);
+        L3LeaseSnapshot secondLease = await second.StartAsync(timeout.Token);
+        Assert.NotEqual(lease.LeaseId, secondLease.LeaseId);
+        Assert.Equal("100.64.10.2", secondLease.Ipv4Address!.ToString());
+        await second.CloseAsync(timeout.Token);
+    }
+
     private static string SourceAddressV4(byte[] packet) => string.Join('.', packet[12..16]);
 
     private static L3QuicClientOptions ClientOptions(SyntheticCertificate certificates, IPEndPoint endpoint) => new()
@@ -322,4 +366,15 @@ internal class BlockingWriteTun : IL3TunDevice
 
 internal sealed class GatedRecordingTun : BlockingWriteTun
 {
+}
+internal sealed class RecordingLeaseCleaner : IL3LeaseCleaner
+{
+    public bool Result { get; init; }
+    public int Calls => Snapshots.Count;
+    public ConcurrentQueue<L3LeaseSnapshot> Snapshots { get; } = new();
+    public ValueTask<bool> ClearLeaseAsync(L3LeaseSnapshot lease, CancellationToken cancellationToken = default)
+    {
+        Snapshots.Enqueue(lease);
+        return ValueTask.FromResult(Result);
+    }
 }

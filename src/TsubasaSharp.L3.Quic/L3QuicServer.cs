@@ -210,6 +210,7 @@ public sealed class L3QuicServer : IAsyncDisposable
 
     private readonly L3QuicServerOptions _options;
     private readonly MsQuicListener _listener;
+    private readonly IL3LeaseCleaner? _leaseCleaner;
     private readonly L3LeaseManager _leases;
     private readonly object _leaseGate = new();
     private readonly Dictionary<ulong, ConnectionState> _sessions = [];
@@ -230,10 +231,11 @@ public sealed class L3QuicServer : IAsyncDisposable
     private int _activeConnections;
     private int _admissionSlots;
 
-    private L3QuicServer(L3QuicServerOptions options, MsQuicListener listener, IL3TunDevice? tun = null)
+    private L3QuicServer(L3QuicServerOptions options, MsQuicListener listener, IL3TunDevice? tun = null, IL3LeaseCleaner? leaseCleaner = null)
     {
         _options = options;
         _listener = listener;
+        _leaseCleaner = leaseCleaner;
         _leases = new L3LeaseManager(options.LeaseOptions);
         _epoch = options.Clock.GetUtcNow();
         _tun = tun ?? new L3MemoryTun("l3-server", options.LeaseOptions.Mtu);
@@ -250,16 +252,21 @@ public sealed class L3QuicServer : IAsyncDisposable
 
     /// <summary>Starts a QUIC-L3/1 listener and its bounded session/TUN pumps.</summary>
     public static Task<L3QuicServer> StartAsync(L3QuicServerOptions options, CancellationToken cancellationToken = default) =>
-        StartCoreAsync(options, tun: null, cancellationToken);
+        StartCoreAsync(options, tun: null, leaseCleaner: null, cancellationToken);
 
-    /// <summary>Integration seam: starts a server that owns and uses the supplied TUN device.</summary>
-    internal static Task<L3QuicServer> StartWithTunAsync(L3QuicServerOptions options, IL3TunDevice tun, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Starts a server on a caller-supplied TUN device (for platform gateways and integration tests). The server owns the
+    /// device and disposes it on shutdown; a platform gateway can pass a non-owning adapter and tear the OS device down
+    /// itself after platform rollback. <paramref name="leaseCleaner"/> is awaited before a lease is released; false or a
+    /// timeout leaves the lease QUARANTINED.
+    /// </summary>
+    public static Task<L3QuicServer> StartWithTunAsync(L3QuicServerOptions options, IL3TunDevice tun, IL3LeaseCleaner? leaseCleaner = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(tun);
-        return StartCoreAsync(options, tun, cancellationToken);
+        return StartCoreAsync(options, tun, leaseCleaner, cancellationToken);
     }
 
-    private static async Task<L3QuicServer> StartCoreAsync(L3QuicServerOptions options, IL3TunDevice? tun, CancellationToken cancellationToken)
+    private static async Task<L3QuicServer> StartCoreAsync(L3QuicServerOptions options, IL3TunDevice? tun, IL3LeaseCleaner? leaseCleaner, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
@@ -291,7 +298,7 @@ public sealed class L3QuicServer : IAsyncDisposable
         };
         listenerOptions.ApplicationProtocols.Add(new SslApplicationProtocol(L3Protocol.Alpn));
         MsQuicListener listener = await MsQuicListener.ListenAsync(listenerOptions, cancellationToken).ConfigureAwait(false);
-        return new L3QuicServer(options, listener, tun);
+        return new L3QuicServer(options, listener, tun, leaseCleaner);
     }
 
     /// <summary>The actual listener endpoint (including an assigned port for port 0).</summary>
@@ -451,9 +458,23 @@ public sealed class L3QuicServer : IAsyncDisposable
             await CancelQuietlyAsync(state.Cts).ConfigureAwait(false);
             bool pumpsStopped = await WaitForPumpsAsync(state).ConfigureAwait(false);
             bool tunDrained = await WaitForTunDrainAsync(state).ConfigureAwait(false);
-            // Lease is released only after every session pump stopped and any in-flight TUN write
-            // completed. A stuck write leaves the lease QUARANTINED instead of reusing its address.
-            CleanupLease(state, cleanupSucceeded: pumpsStopped && tunDrained);
+            // Lease is released only after every session pump stopped, any in-flight TUN write
+            // completed and the platform lease cleaner confirmed removal of related kernel state.
+            // A stuck write or failed state cleanup leaves the lease QUARANTINED.
+            bool leaseClean = pumpsStopped && tunDrained;
+            if (leaseClean && _leaseCleaner is not null && Volatile.Read(ref state.LeaseOwned) == 1 && state.Lease is { } closingLease)
+            {
+                try
+                {
+                    using var cleanupCts = new CancellationTokenSource(_options.ShutdownTimeout);
+                    leaseClean = await _leaseCleaner.ClearLeaseAsync(closingLease, cleanupCts.Token).AsTask().WaitAsync(_options.ShutdownTimeout).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    leaseClean = false;
+                }
+            }
+            CleanupLease(state, cleanupSucceeded: leaseClean);
             await CloseConnectionAsync(state.Connection, closeCode).ConfigureAwait(false);
             await DisposeStreamQuietlyAsync(state.AdmissionStream).ConfigureAwait(false);
             await DisposeStreamQuietlyAsync(state.ControlStream).ConfigureAwait(false);

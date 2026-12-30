@@ -216,6 +216,8 @@ internal sealed class L3ServerSpec
     public int TunWriteByteBudget { get; init; } = 768 * 1024;
     /// <summary>Optional TUN factory; the server takes ownership and disposes the created device.</summary>
     public Func<IL3TunDevice>? TunFactory { get; init; }
+    /// <summary>Optional platform lease-cleanup hook used with TunFactory.</summary>
+    public IL3LeaseCleaner? LeaseCleaner { get; init; }
 
     public static L3PolicyTable DefaultPolicy() => L3PolicyTable.Create(
     [
@@ -268,7 +270,7 @@ internal sealed class L3ServerHarness : IAsyncDisposable
                 TunWriteByteBudget = spec.TunWriteByteBudget,
             };
             L3QuicServer server = spec.TunFactory is { } tunFactory
-                ? await L3QuicServer.StartWithTunAsync(serverOptions, tunFactory(), cancellationToken).ConfigureAwait(false)
+                ? await L3QuicServer.StartWithTunAsync(serverOptions, tunFactory(), spec.LeaseCleaner, cancellationToken).ConfigureAwait(false)
                 : await L3QuicServer.StartAsync(serverOptions, cancellationToken).ConfigureAwait(false);
             return new L3ServerHarness { Certificates = certificates, Store = store, Tokens = tokens, Issued = issued, Server = server, Spec = spec };
         }

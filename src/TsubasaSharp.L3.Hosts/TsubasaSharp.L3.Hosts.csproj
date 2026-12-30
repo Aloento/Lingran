@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.L3.Hosts</RootNamespace>
+    <AssemblyName>TsubasaSharp.L3.Hosts</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TsubasaSharp.L3/TsubasaSharp.L3.csproj" />
+    <ProjectReference Include="../TsubasaSharp.L3.Quic/TsubasaSharp.L3.Quic.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Tun.Primitives/TsubasaSharp.Tun.Primitives.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Client.Net/TsubasaSharp.Client.Net.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.L3.Hosts.Tests" />
+  </ItemGroup>
+</Project>

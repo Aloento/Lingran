@@ -88,7 +88,9 @@
       "src/TsubasaSharp.L3/TsubasaSharp.L3.csproj",
       "tests/TsubasaSharp.L3.Tests/TsubasaSharp.L3.Tests.csproj",
       "src/TsubasaSharp.L3.Quic/TsubasaSharp.L3.Quic.csproj",
-      "tests/TsubasaSharp.L3.Quic.Tests/TsubasaSharp.L3.Quic.Tests.csproj"
+      "tests/TsubasaSharp.L3.Quic.Tests/TsubasaSharp.L3.Quic.Tests.csproj",
+      "src/TsubasaSharp.L3.Hosts/TsubasaSharp.L3.Hosts.csproj",
+      "tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj"
     ]
   }
 }
