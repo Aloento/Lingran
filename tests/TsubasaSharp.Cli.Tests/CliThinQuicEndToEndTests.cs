@@ -184,8 +184,9 @@ public sealed class CliThinQuicEndToEndTests
         try
         {
             await WaitUntilAsync(
-                () => serverOutput.Text.Contains("quic-stream:", StringComparison.Ordinal)
-                      && serverOutput.Text.Contains("serve: listening", StringComparison.Ordinal),
+                () => serverOutput.Text.Contains("serve: listening", StringComparison.Ordinal)
+                      && serverOutput.Text.Contains("carrier: QUIC-STREAM/1", StringComparison.Ordinal)
+                      && serverOutput.Text.Contains("quic-stream:", StringComparison.Ordinal),
                 StartupTimeout,
                 "The server CLI did not start the thin QUIC listener. stdout: " + serverOutput.Text
                 + " stderr: " + serverError.Text);
@@ -261,7 +262,8 @@ public sealed class CliThinQuicEndToEndTests
                 ["run", "--config", clientConfigPath, "--trust-root", trustRootPath],
                 clientOutput, clientError, clientCancellation.Token);
             await WaitUntilAsync(
-                () => clientOutput.Text.Contains("run: listening on 127.0.0.1:", StringComparison.Ordinal)
+                () => (clientOutput.Text.Contains("run: listening on 127.0.0.1:", StringComparison.Ordinal)
+                       && clientOutput.Text.Contains("carrier: QUIC-STREAM/1", StringComparison.Ordinal))
                       || clientRun.IsCompleted,
                 StartupTimeout,
                 "The client CLI did not start its loopback listener. stdout: " + clientOutput.Text
