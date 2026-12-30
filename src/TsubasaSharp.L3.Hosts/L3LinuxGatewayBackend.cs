@@ -270,7 +270,7 @@ public sealed class L3LinuxGatewayBackend : IAsyncDisposable, IL3LeaseCleaner
         // normal fresh-host state, not a read failure. Any other non-zero exit must still fail closed.
         if (!routes.Succeeded && !IsMissingRouteTable(routes))
             throw new L3GatewayException($"Could not read IPv{family} routing table {_options.RouteTable}: {Describe(routes)}");
-        if (!string.IsNullOrWhiteSpace(routes.StandardOutput))
+        if (routes.Succeeded && !string.IsNullOrWhiteSpace(routes.StandardOutput))
             throw new L3GatewayException($"IPv{family} routing table {_options.RouteTable} is not empty; refusing to reuse a foreign table.");
         _ = pool;
     }
@@ -660,8 +660,10 @@ public sealed class L3LinuxGatewayBackend : IAsyncDisposable, IL3LeaseCleaner
             if (!after.Succeeded || ContainsRule(after.StandardOutput, priority, tableNumber, pool)) throw new L3GatewayException("policy rule still present after delete or verification failed.");
         }
         L3CommandResult routes = await RunAsync(_options.IpCommandPath, [$"-{family}", "route", "show", "table", table], cancellationToken).ConfigureAwait(false);
-        if (!routes.Succeeded) throw new L3GatewayException("ip route show table failed: " + Describe(routes));
-        List<string> poolRoutes = ParseNonEmptyLines(routes.StandardOutput).Where(line => RouteLineStartsWithPool(line, pool)).ToList();
+        // A fresh namespace has never allocated this FIB table, so even reading it fails with iproute2's exact
+        // "FIB table does not exist" error. That is an empty owned table; any other read failure stays fatal.
+        if (!routes.Succeeded && !IsMissingRouteTable(routes)) throw new L3GatewayException("ip route show table failed: " + Describe(routes));
+        List<string> poolRoutes = routes.Succeeded ? ParseNonEmptyLines(routes.StandardOutput).Where(line => RouteLineStartsWithPool(line, pool)).ToList() : [];
         if (poolRoutes.Count > 0)
         {
             if (!poolRoutes.Any(line => RouteLineMatchesOwned(line, pool, tunName)))

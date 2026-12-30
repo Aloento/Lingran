@@ -33,7 +33,10 @@ firewall or TunPipeline code.
 - `L3LinuxGatewayBackend`:
   - takes an exclusive state-directory lock;
   - recovers an orphan journal on startup by rolling back only the recorded owned objects (fails closed if the
-    journal belongs to different options, is corrupt, or rollback cannot be verified);
+    journal belongs to different options, is corrupt, or rollback cannot be verified). A private FIB table that a
+    fresh namespace has never allocated reports `FIB table does not exist`; both preflight and rollback/recovery
+    treat only that exact error as an empty owned table, while every other route-read error keeps the journal and
+    faults closed;
   - preflights egress link state/MTU/usable address/default route, pool overlaps with local addresses and egress
     subnets, TUN absence, nft table availability, free rule priority/private route table, readable global sysctls and
     the `nft -c -f` feature probe before mutating anything. Per-TUN sysctls are read only after TUN creation;
@@ -41,10 +44,11 @@ firewall or TunPipeline code.
     private-table pool routes, policy rules, nftables, clears stale pool conntrack and verifies the applied state by
     real readback: sysctl values, TUN link/addresses, exactly one owned route and rule at the owned priority, and
     `nft -j list table inet` chain/rule manifest, verdict counts and MSS clamp values;
-  - rolls back automatically if apply/verify fails; rollback removes only the recorded nft table, rule/route identities
-    (never flushes a table or deletes a foreign route at the same prefix), restores only journaled sysctls (tolerating
-    per-TUN keys that vanished after a crash), and retries TUN close if dispose fails; any failure keeps the journal
-    and faults closed;
+  - rolls back automatically if apply/verify fails, including failures before the first pool route is created in a
+    fresh namespace; rollback removes only the recorded nft table, rule/route identities (never flushes a table or
+    deletes a foreign route at the same prefix), restores only journaled sysctls (tolerating per-TUN keys that vanished
+    after a crash), and retries TUN close if dispose fails; any failure other than the exact fresh-table
+    `FIB table does not exist` result keeps the journal and faults closed;
   - `ClearLeaseAsync` validates the snapshot and every enabled-family address before invoking cleanup (never clears
     one family then fails the other; disabled-family placeholders are ignored), clears only enabled families through
     the conntrack cleaner and returns false on failure/timeout; a false result causes `L3QuicServer` to leave the
@@ -90,8 +94,10 @@ They cover nftables script/plan generation (mandatory special drops before accep
 and with a smaller TUN MTU, family validation), journal v2 identity/pools/families/sysctl-key validation, ctnetlink
 dump/related-entry/ACK/residual/error paths with malformed-input cases, platform TUN adapter behavior, backend
 apply/verify/rollback/journal recovery/per-TUN sysctl tolerance/preflight conflicts/state lock/TUN dispose retry,
-lease cleanup family handling, and host configuration matching. Fake kernel/sysctl/TUN/conntrack seams exercise the
-exact command sequences and failure paths.
+early-failure rollback and orphan recovery on a fresh (never-allocated) FIB table plus rejection of non-missing route
+read errors, lease cleanup family handling, and host configuration matching. Fake kernel/sysctl/TUN/conntrack seams
+exercise the exact command sequences and failure paths; the fake kernel returns the real iproute2 missing-FIB error
+until a table is allocated by its first route.
 
 Real Linux kernel gate (root, disposable Linux VM/host with nftables, conntrack and python3):
 
@@ -107,11 +113,15 @@ error delivery, allowlist denial, mandatory special/pool/local drops even under 
 conntrack cleanup with presence and post-delete absence readback through ctnetlink (`CountAddressAsync`, because
 Linux 7.0 ships no `/proc/net/nf_conntrack`), MSS clamp on SYN and SYN-ACK at egress MTUs 1280/1400/1500 (raw packet
 verification on the peer and the returning SYN-ACK), clean rollback, and crash recovery from an orphan journal + nft
-table/rules/global sysctls with no TUN. Unset `TSUBASHARP_L3_LINUX_GATEWAY_TEST` makes the test return immediately
-so regular unit runs need no privileges.
+table/rules/global sysctls with no TUN. Phase E additionally proves on real iproute2/nft that private tables that were
+never allocated (4251/4252, unlike 4250 used by earlier phases) fail `route show table` with `FIB table does not
+exist`: an injected failure before the first route is rolled back automatically and the same backend retries to Running,
+and a fresh-table orphan journal + rules + nft table + global sysctls recovers, re-applies and rolls back cleanly.
+Unset `TSUBASHARP_L3_LINUX_GATEWAY_TEST` makes the test return immediately so regular unit runs need no privileges.
 
 Real-kernel findings fixed after the first A1 run: `ip route show table <N>` exits 2 with `FIB table does not
-exist` for a fresh table (preflight now treats only that exact kernel message as an empty table); Linux 7.0 has no
+exist` for a fresh table (preflight, rollback and recovery treat only that exact kernel message as an empty owned
+table; other errors still fail closed); Linux 7.0 has no
 `/proc/net/nf_conntrack` (gate diagnostics use ctnetlink); the kernel emits IPv6 multicast/link-local control reports
 (MLD/RS/NS to `ff02::/16`) on the gateway TUN itself, which are not responses to any client packet and are dropped by
 `L3QuicServer` because no lease owns that destination; the gate's silent assertion therefore only fails on packets

@@ -250,12 +250,35 @@ public sealed class L3QuicReviewRegressionTests
             for (int i = 0; i < 40; i++)
                 Assert.True(clientTun.EnqueueInbound(L3TestPackets.Ipv4IcmpEcho(clientV4, L3TestPackets.PublicV4, 100, sequence: (ushort)(i + 1))));
             await blockingTun.WriteEntered.WaitAsync(TimeSpan.FromSeconds(5), timeout.Token);
-            Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.Statistics.QueueDropped >= 1, TimeSpan.FromSeconds(5), timeout.Token));
+            // Wait until all 40 datagrams have traversed the server's receive/reassembly/queue path while the first
+            // TUN write is still blocked. Previously the test released the writer as soon as the first drop was
+            // observed; on slower runners the remaining client datagrams then arrived during drain and were admitted
+            // into the freshly freed budget (21 delivered vs the assumed burst cap), which is backpressure working
+            // correctly rather than a leak. Synchronizing on the complete burst tests the actual invariant.
+            Assert.True(await L3TestPackets.WaitUntilAsync(
+                () => harness.Server.Statistics.PacketsFromClients == 40 && harness.Server.Statistics.QueueDropped >= 1,
+                TimeSpan.FromSeconds(10), timeout.Token),
+                "server did not finish receiving the 40-packet blocked burst. Server: " + harness.Server.Statistics + ".");
+            await Task.Delay(50, timeout.Token);
             Assert.Equal(1, blockingTun.WriteCalls);
+            Assert.Equal(0, blockingTun.Delivered);
             blockingTun.ReleaseFirstWrite();
-            Assert.True(await L3TestPackets.WaitUntilAsync(() => blockingTun.Delivered >= 10, TimeSpan.FromSeconds(5), timeout.Token));
-            await Task.Delay(100, timeout.Token);
-            Assert.InRange(blockingTun.Delivered, 10, 20);
+            Assert.True(await L3TestPackets.WaitUntilAsync(
+                () => blockingTun.Delivered >= 10 && blockingTun.Delivered + harness.Server.Statistics.QueueDropped == 40,
+                TimeSpan.FromSeconds(5), timeout.Token),
+                "blocked burst did not settle. Server: " + harness.Server.Statistics + ".");
+            int accepted = blockingTun.Delivered;
+            int dropped = (int)harness.Server.Statistics.QueueDropped;
+            Assert.InRange(accepted, 10, 20);
+            Assert.Equal(40, accepted + dropped);
+            // After the writer drains, the per-session byte budget is released: a new batch is fully admitted.
+            for (int i = 0; i < 8; i++)
+                Assert.True(clientTun.EnqueueInbound(L3TestPackets.Ipv4IcmpEcho(clientV4, L3TestPackets.PublicV4, 100, sequence: (ushort)(100 + i))));
+            Assert.True(await L3TestPackets.WaitUntilAsync(
+                () => blockingTun.Delivered == accepted + 8 && harness.Server.Statistics.PacketsFromClients == 48,
+                TimeSpan.FromSeconds(5), timeout.Token),
+                "post-drain batch was not admitted. Server: " + harness.Server.Statistics + ".");
+            Assert.Equal(dropped, harness.Server.Statistics.QueueDropped);
             await session.CloseAsync(timeout.Token);
             Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.LeaseCount == 0 && harness.Server.ActiveLeaseCount == 0, TimeSpan.FromSeconds(5), timeout.Token));
         }

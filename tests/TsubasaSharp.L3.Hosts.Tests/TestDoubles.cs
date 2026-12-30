@@ -32,6 +32,8 @@ internal sealed class FakeSysctl : IL3Sysctl
     public Dictionary<string, string> Values = new(StringComparer.Ordinal);
     public List<string> Writes = [];
     public HashSet<string> FailWrites = new(StringComparer.Ordinal);
+    /// <summary>Fails the next write for a key once (so rollback's restoration write can still succeed).</summary>
+    public HashSet<string> FailWritesOnce = new(StringComparer.Ordinal);
     /// <summary>Simulates /proc/sys disappearing for per-interface keys when the interface is gone.</summary>
     public Func<string, bool>? KeyExists;
 
@@ -46,6 +48,7 @@ internal sealed class FakeSysctl : IL3Sysctl
     {
         if (KeyExists is not null && !KeyExists(key)) throw new FileNotFoundException("missing sysctl " + key);
         if (FailWrites.Contains(key)) throw new IOException("injected sysctl write failure " + key);
+        if (FailWritesOnce.Remove(key)) throw new IOException("injected one-shot sysctl write failure " + key);
         Writes.Add(key + "=" + value);
         Values[key] = value;
         return ValueTask.CompletedTask;
@@ -77,6 +80,9 @@ internal sealed class FakeKernel : IL3CommandRunner
     public Dictionary<string, string> TableScripts = new(StringComparer.Ordinal);
     public Dictionary<int, List<(int Priority, string Pool, int Table)>> Rules = new() { [4] = [], [6] = [] };
     public Dictionary<int, List<string>> Routes = new() { [4] = [], [6] = [] };
+    // Linux keeps an allocated FIB table after its last route is deleted, but reading a table that was never
+    // allocated fails exactly like iproute2 on a fresh namespace: exit 2 + "FIB table does not exist".
+    public Dictionary<int, HashSet<int>> AllocatedRouteTables = new() { [4] = [], [6] = [] };
     public Dictionary<int, List<(string Interface, string Cidr)>> Addresses = new()
     {
         [4] = [("eth0", "10.0.0.2/24")],
@@ -265,23 +271,30 @@ internal sealed class FakeKernel : IL3CommandRunner
         if (family != 0 && rest.Count >= 4 && rest[0] == "route" && rest[1] == "show" && rest[2] == "table")
         {
             int table = int.Parse(rest[3], CultureInfo.InvariantCulture);
-            return Ok(string.Join('\n', Routes[family].Where(r => r.EndsWith(" table " + table, StringComparison.Ordinal))));
+            string[] matching = Routes[family].Where(r => r.EndsWith(" table " + table, StringComparison.Ordinal)).ToArray();
+            if (matching.Length > 0) return Ok(string.Join('\n', matching));
+            if (!AllocatedRouteTables[family].Contains(table))
+                return new L3CommandResult(2, "", (family == 4 ? "Error: ipv4: FIB table does not exist.\n" : "Error: ipv6: FIB table does not exist.\n") + "Dump terminated");
+            return Ok("");
         }
         if (family != 0 && rest.Count >= 2 && rest[0] == "route" && rest[1] == "add")
         {
             Routes[family].Add(rest[2] + " dev " + rest[4] + " table " + rest[6]);
+            AllocatedRouteTables[family].Add(int.Parse(rest[6], CultureInfo.InvariantCulture));
             return Ok("");
         }
         if (family != 0 && rest.Count >= 2 && rest[0] == "route" && rest[1] == "del")
         {
             string pool = rest[2]; string dev = rest[4]; int table = int.Parse(rest[6], CultureInfo.InvariantCulture);
             int removed = Routes[family].RemoveAll(r => r.StartsWith(pool + " ", StringComparison.Ordinal) && r.Contains(" dev " + dev + " ", StringComparison.Ordinal) && r.EndsWith(" table " + table, StringComparison.Ordinal));
-            return removed > 0 ? Ok("") : new L3CommandResult(1, "", "RTNETLINK answers: No such file or directory");
+            if (removed > 0) { AllocatedRouteTables[family].Add(table); return Ok(""); }
+            return new L3CommandResult(1, "", "RTNETLINK answers: No such file or directory");
         }
         if (family != 0 && rest.Count >= 2 && rest[0] == "route" && rest[1] == "flush")
         {
             int table = int.Parse(rest[3], CultureInfo.InvariantCulture);
             Routes[family].RemoveAll(r => r.EndsWith(" table " + table, StringComparison.Ordinal));
+            AllocatedRouteTables[family].Add(table);
             return Ok("");
         }
         throw new InvalidOperationException("Unexpected ip args: " + string.Join(' ', a));

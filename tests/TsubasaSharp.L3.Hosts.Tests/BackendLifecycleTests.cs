@@ -317,6 +317,141 @@ public sealed class BackendLifecycleTests : IDisposable
         await bad.Backend.DisposeAsync();
     }
 
+    [Theory]
+    [InlineData("tun-open")]
+    [InlineData("link-set")]
+    [InlineData("addr-add")]
+    [InlineData("sysctl-write")]
+    public async Task Early_apply_failure_before_route_creation_rolls_back_and_retries_on_fresh_fib_table(string stage)
+    {
+        string dir = Path.Combine(_root, "early-" + stage);
+        Directory.CreateDirectory(dir);
+        var kernel = new FakeKernel();
+        FakeSysctl sysctl = HostTestOptions.CreateSysctl();
+        sysctl.KeyExists = key => !IsPerTunKey(key) || kernel.TunExists;
+        var conntrack = new FakeConntrack();
+        var tun = new FakePlatformTun();
+        tun.OnDispose = () => kernel.TunExists = false;
+        L3LinuxGatewayOptions options = HostTestOptions.Create(dir);
+        kernel.FailWhen = (_, a) =>
+        {
+            bool hit = stage switch
+            {
+                "link-set" => a.Count >= 2 && a[0] == "link" && a[1] == "set",
+                "addr-add" => (a.Count >= 2 && a[0] == "addr" && a[1] == "add") || (a.Count >= 3 && a[0] == "-4" && a[1] == "addr" && a[2] == "add"),
+                _ => false,
+            };
+            return hit;
+        };
+        if (stage == "sysctl-write") sysctl.FailWritesOnce.Add("net.ipv4.ip_forward");
+        bool failOpen = stage == "tun-open";
+        var backend = new L3LinuxGatewayBackend(options, kernel, sysctl, conntrack, _ =>
+        {
+            if (failOpen) { failOpen = false; throw new IOException("injected TUN open failure"); }
+            kernel.TunExists = true;
+            ResetPerTunSysctls(sysctl);
+            return tun;
+        }, enforceHost: false);
+
+        L3GatewayException ex = await Assert.ThrowsAsync<L3GatewayException>(() => backend.StartAsync().AsTask());
+        Assert.Contains("rolled back", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(L3GatewayBackendState.RolledBack, backend.State);
+        Assert.False(File.Exists(Path.Combine(dir, options.JournalFileName)));
+        Assert.Empty(kernel.Rules[4]);
+        Assert.Empty(kernel.Rules[6]);
+        Assert.Empty(kernel.Routes[4]);
+        Assert.Empty(kernel.Routes[6]);
+        Assert.Equal(["other"], kernel.Tables.OrderBy(x => x, StringComparer.Ordinal).ToArray());
+        Assert.False(kernel.TunExists);
+        Assert.Equal("0", sysctl.Values["net.ipv4.ip_forward"]);
+        Assert.Equal("0", sysctl.Values["net.ipv6.conf.all.forwarding"]);
+        // The failed apply never reached route creation: neither family ever allocated the fresh FIB table.
+        Assert.DoesNotContain(options.RouteTable, kernel.AllocatedRouteTables[4]);
+        Assert.DoesNotContain(options.RouteTable, kernel.AllocatedRouteTables[6]);
+        if (stage == "tun-open") Assert.False(tun.Disposed); else Assert.True(tun.Disposed);
+
+        // Preflight accepts the fresh missing-FIB result and the retry succeeds on the same state directory.
+        kernel.FailWhen = null;
+        await backend.StartAsync();
+        Assert.Equal(L3GatewayBackendState.Running, backend.State);
+        Assert.Contains(options.RouteTable, kernel.AllocatedRouteTables[4]);
+        Assert.Contains(options.RouteTable, kernel.AllocatedRouteTables[6]);
+        Assert.True(await backend.RollbackAsync());
+        Assert.Equal(L3GatewayBackendState.RolledBack, backend.State);
+        Assert.False(File.Exists(Path.Combine(dir, options.JournalFileName)));
+        Assert.Empty(kernel.Routes[4]);
+        Assert.Empty(kernel.Routes[6]);
+        await backend.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Orphan_journal_on_fresh_fib_table_recovers_but_other_route_read_errors_still_fail_closed()
+    {
+        string dir = Path.Combine(_root, "recover-fresh-fib");
+        Directory.CreateDirectory(dir);
+        L3LinuxGatewayOptions options = HostTestOptions.Create(dir);
+        var kernel = new FakeKernel();
+        kernel.Tables.Add("tsl3");
+        kernel.Rules[4].Add((4240, "100.64.10.0/24", 4242));
+        kernel.Rules[6].Add((4240, "fd00:10::/64", 4242));
+        FakeSysctl sysctl = HostTestOptions.CreateSysctl();
+        sysctl.KeyExists = key => !IsPerTunKey(key) || kernel.TunExists;
+        var journal = L3GatewayJournal.Create(options, 1500);
+        (string Key, string Original, string Applied)[] entries =
+        [
+            ("net.ipv4.ip_forward", "0", "1"),
+            ("net.ipv4.conf.tsl3s0.rp_filter", "1", "2"),
+            ("net.ipv6.conf.all.forwarding", "0", "1"),
+            ("net.ipv6.conf.tsl3s0.accept_ra", "1", "0"),
+            ("net.ipv6.conf.tsl3s0.autoconf", "1", "0"),
+        ];
+        foreach ((string key, string original, string applied) in entries)
+        {
+            journal.Sysctls.Add(new L3SysctlJournalEntry { Key = key, Original = original, Applied = applied });
+            if (!IsPerTunKey(key)) sysctl.Values[key] = applied;
+        }
+        File.WriteAllText(Path.Combine(dir, options.JournalFileName), JsonSerializer.Serialize(journal));
+        // Neither family has routes nor has ever allocated the private table in this fresh namespace.
+        L3CommandResult probe = await kernel.RunAsync("/usr/sbin/ip", ["-4", "route", "show", "table", options.RouteTable.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+        Assert.False(probe.Succeeded);
+        Assert.Contains("FIB table does not exist", probe.StandardError + probe.StandardOutput, StringComparison.Ordinal);
+        Assert.DoesNotContain(options.RouteTable, kernel.AllocatedRouteTables[4]);
+        Assert.DoesNotContain(options.RouteTable, kernel.AllocatedRouteTables[6]);
+
+        var tun = new FakePlatformTun();
+        tun.OnDispose = () => kernel.TunExists = false;
+        var backend = new L3LinuxGatewayBackend(options, kernel, sysctl, new FakeConntrack(), _ =>
+        {
+            kernel.TunExists = true;
+            ResetPerTunSysctls(sysctl);
+            return tun;
+        }, enforceHost: false);
+        await backend.StartAsync();
+        Assert.Equal(L3GatewayBackendState.Running, backend.State);
+        Assert.Equal("1", sysctl.Values["net.ipv4.ip_forward"]);
+        Assert.Equal("1", sysctl.Values["net.ipv6.conf.all.forwarding"]);
+        L3GatewayJournal fresh = L3GatewayJournal.Deserialize(File.ReadAllText(Path.Combine(dir, options.JournalFileName)));
+        Assert.Equal("0", fresh.Sysctls.Single(s => s.Key == "net.ipv4.ip_forward").Original);
+        Assert.Equal("0", fresh.Sysctls.Single(s => s.Key == "net.ipv6.conf.all.forwarding").Original);
+        Assert.Single(kernel.Routes[4]);
+        Assert.Single(kernel.Routes[6]);
+        Assert.True(await backend.RollbackAsync());
+        Assert.Equal("0", sysctl.Values["net.ipv4.ip_forward"]);
+        Assert.Equal("0", sysctl.Values["net.ipv6.conf.all.forwarding"]);
+        Assert.False(File.Exists(Path.Combine(dir, options.JournalFileName)));
+        await backend.DisposeAsync();
+
+        // Only the exact missing-FIB error is treated as an empty table. A permission/read failure during
+        // rollback must still fault and retain the journal.
+        Fixture bad = NewFixture("rollback-route-read-error");
+        await bad.Backend.StartAsync();
+        bad.Kernel.FailWhen = (_, a) => a.Count >= 4 && a[1] == "route" && a[2] == "show" && a[3] == "table";
+        bad.Kernel.FailMessage = "permission denied";
+        Assert.False(await bad.Backend.RollbackAsync());
+        Assert.Equal(L3GatewayBackendState.Faulted, bad.Backend.State);
+        Assert.True(File.Exists(Journal(bad)));
+    }
+
     [Fact]
     public async Task Orphan_journal_is_recovered_before_fresh_start_and_ignores_vanished_per_tun_sysctls()
     {

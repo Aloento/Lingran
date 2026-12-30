@@ -404,6 +404,21 @@ public sealed class LinuxGatewayIntegrationTests
         }
     }
 
+    private sealed class FailOnceRouteAddRunner(IL3CommandRunner inner) : IL3CommandRunner
+    {
+        public int FailuresInjected { get; private set; }
+
+        public ValueTask<L3CommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
+        {
+            if (FailuresInjected == 0 && arguments.Count >= 3 && arguments[0] == "-4" && arguments[1] == "route" && arguments[2] == "add")
+            {
+                FailuresInjected++;
+                return ValueTask.FromResult(new L3CommandResult(1, "", "injected early failure before route creation"));
+            }
+            return inner.RunAsync(executable, arguments, cancellationToken);
+        }
+    }
+
     private const string PeerHelperScript = """
 import socket,struct,sys,threading
 family=sys.argv[1]
@@ -693,6 +708,63 @@ while True:
             await backend.DisposeAsync();
             backend = null;
             await AssertCleanAsync(strictOptions, IpPath, NftPath, dir);
+
+            // ---------- Phase E: never-allocated FIB tables (fresh namespaces) early-failure rollback + orphan recovery ----------
+            // A fresh network namespace fails "ip route show table N" with exit 2 "FIB table does not exist" until the
+            // first route is added. Tables 4251/4252 have never been allocated in this gateway namespace, unlike 4250
+            // used by Phases A-D. Rollback and recovery must treat only that exact error as an empty owned table.
+            L3LinuxGatewayOptions fresh1Options = strictOptions with
+            {
+                StateDirectory = Path.Combine(dir, "fresh-early"),
+                RouteTable = strictOptions.RouteTable + 1,
+                RulePriority = strictOptions.RulePriority + 1,
+            };
+            Directory.CreateDirectory(fresh1Options.StateDirectory);
+            L3CommandResult fresh1Probe = await RunAsync(IpPath, "-4", "route", "show", "table", fresh1Options.RouteTable.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Assert.False(fresh1Probe.Succeeded, "private IPv4 FIB table 4251 must never have been allocated");
+            Assert.Contains("FIB table does not exist", fresh1Probe.StandardError + fresh1Probe.StandardOutput, StringComparison.Ordinal);
+            var realRunner = new L3ProcessCommandRunner();
+            var failingRunner = new FailOnceRouteAddRunner(realRunner);
+            backend = new L3LinuxGatewayBackend(fresh1Options, failingRunner, sysctl: null, conntrack: null, openTun: null, enforceHost: true);
+            L3GatewayException earlyFailure = await Assert.ThrowsAsync<L3GatewayException>(() => backend.StartAsync().AsTask());
+            Assert.Contains("rolled back", earlyFailure.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(1, failingRunner.FailuresInjected);
+            Assert.Equal(L3GatewayBackendState.RolledBack, backend.State);
+            Assert.False(File.Exists(Path.Combine(fresh1Options.StateDirectory, fresh1Options.JournalFileName)), "early-failure automatic rollback must remove the journal");
+            await AssertCleanAsync(fresh1Options, IpPath, NftPath, fresh1Options.StateDirectory);
+            // Same backend and state directory: the fresh table is still unallocated, preflight tolerates the
+            // missing-FIB result, and the real first route allocation now succeeds.
+            await backend.StartAsync();
+            Assert.Equal(L3GatewayBackendState.Running, backend.State);
+            Assert.True(await backend.RollbackAsync());
+            await backend.DisposeAsync();
+            backend = null;
+            await AssertCleanAsync(fresh1Options, IpPath, NftPath, fresh1Options.StateDirectory);
+
+            L3LinuxGatewayOptions fresh2Options = strictOptions with
+            {
+                StateDirectory = Path.Combine(dir, "fresh-orphan"),
+                RouteTable = strictOptions.RouteTable + 2,
+                RulePriority = strictOptions.RulePriority + 2,
+            };
+            Directory.CreateDirectory(fresh2Options.StateDirectory);
+            L3CommandResult fresh2Probe = await RunAsync(IpPath, "-6", "route", "show", "table", fresh2Options.RouteTable.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Assert.False(fresh2Probe.Succeeded, "private IPv6 FIB table 4252 must never have been allocated");
+            Assert.Contains("FIB table does not exist", fresh2Probe.StandardError + fresh2Probe.StandardOutput, StringComparison.Ordinal);
+            // Crash residue: journal + nft table/rules + global forwarding sysctls, but no TUN and never any route.
+            await CreateOrphanStateAsync(fresh2Options, 1500, fresh2Options.StateDirectory, NftPath);
+            backend = new L3LinuxGatewayBackend(fresh2Options);
+            await backend.StartAsync();
+            Assert.Equal(L3GatewayBackendState.Running, backend.State);
+            Assert.Equal("1", ReadSysctl("net.ipv4.ip_forward"));
+            Assert.Equal("1", ReadSysctl("net.ipv6.conf.all.forwarding"));
+            L3GatewayJournal fresh2Journal = L3GatewayJournal.Deserialize(await File.ReadAllTextAsync(Path.Combine(fresh2Options.StateDirectory, fresh2Options.JournalFileName)));
+            Assert.Equal("0", fresh2Journal.Sysctls.Single(s => s.Key == "net.ipv4.ip_forward").Original);
+            Assert.Equal("0", fresh2Journal.Sysctls.Single(s => s.Key == "net.ipv6.conf.all.forwarding").Original);
+            Assert.True(await backend.RollbackAsync());
+            await backend.DisposeAsync();
+            backend = null;
+            await AssertCleanAsync(fresh2Options, IpPath, NftPath, fresh2Options.StateDirectory);
         }
         finally
         {
