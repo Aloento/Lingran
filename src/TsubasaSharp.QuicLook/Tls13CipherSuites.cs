@@ -2,7 +2,15 @@ using System.Security.Cryptography;
 
 namespace TsubasaSharp.QuicLook;
 
-public sealed record QuicPacketProtectionKeys(byte[] Key, byte[] Iv, byte[] HeaderProtectionKey);
+public sealed record QuicPacketProtectionKeys(byte[] Key, byte[] Iv, byte[] HeaderProtectionKey)
+{
+    internal void Clear()
+    {
+        CryptographicOperations.ZeroMemory(Key);
+        CryptographicOperations.ZeroMemory(Iv);
+        CryptographicOperations.ZeroMemory(HeaderProtectionKey);
+    }
+}
 
 public sealed record QuicInitialProtectionKeys(QuicPacketProtectionKeys Client, QuicPacketProtectionKeys Server);
 

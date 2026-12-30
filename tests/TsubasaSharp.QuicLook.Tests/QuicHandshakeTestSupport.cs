@@ -26,7 +26,20 @@ internal sealed record SyntheticServerOptions(
     ulong InitialMaxStreamDataBidiRemote = 0,
     ulong InitialMaxStreamDataUni = 0,
     bool SendForgedInitialBeforeFinished = false,
-    bool SendForgedHandshakeBeforeFinished = false);
+    bool SendForgedHandshakeBeforeFinished = false,
+    SyntheticHttp3Mode Http3Mode = SyntheticHttp3Mode.None);
+
+public enum SyntheticHttp3Mode
+{
+    None,
+    Normal,
+    DuplicateControlStream,
+    CloseControlStream,
+    DuplicateQpackEncoderStream,
+    CloseQpackEncoderStream,
+    OversizedResponseHeaders,
+    ServerBidiStream,
+}
 
 internal sealed record SyntheticServerOutcome(
     int ClientHelloLength,
@@ -137,6 +150,32 @@ internal sealed class SyntheticQuicServer : IDisposable
             byte[] packet = QuicPacketProtection.ProtectShortHeader(
                 [], packetNumber, pnLength, false, PadPlaintext(plaintext), _storedApplicationKeys, _storedSuite);
             _socket.SendTo(packet, _clientRemote);
+        }
+    }
+
+    public void SendRawToClient(byte[] datagram)
+    {
+        ArgumentNullException.ThrowIfNull(datagram);
+        lock (_sendGate)
+        {
+            if (_clientRemote is null) throw new InvalidOperationException("Synthetic server does not have a client endpoint yet.");
+            _socket.SendTo(datagram, _clientRemote);
+        }
+    }
+
+    public void SendServerStreamData(ulong streamId, ulong offset, bool fin, byte[] data)
+    {
+        const int chunkSize = 900;
+        if (data.Length == 0)
+        {
+            SendServerOneRttPacket(QuicFrameParser.BuildStreamFrame(streamId, offset, fin, []));
+            return;
+        }
+        for (int position = 0; position < data.Length; position += chunkSize)
+        {
+            int take = Math.Min(chunkSize, data.Length - position);
+            bool last = position + take == data.Length;
+            SendServerOneRttPacket(QuicFrameParser.BuildStreamFrame(streamId, offset + (ulong)position, fin && last, data.AsSpan(position, take).ToArray()));
         }
     }
 
@@ -298,7 +337,6 @@ internal sealed class SyntheticQuicServer : IDisposable
             byte[] clientApplicationSecret = Tls13KeySchedule.DeriveSecret(hash, masterSecret, "c ap traffic", transcriptThroughServerFinished);
             QuicPacketProtectionKeys serverApplicationKeys = Tls13KeySchedule.DeriveQuicKeys(chosenSuite, serverApplicationSecret);
             QuicPacketProtectionKeys clientApplicationKeys = Tls13KeySchedule.DeriveQuicKeys(chosenSuite, clientApplicationSecret);
-            _ = clientApplicationKeys;
             lock (_sendGate)
             {
                 _storedInitialKeys = serverInitialKeys;
@@ -369,12 +407,116 @@ internal sealed class SyntheticQuicServer : IDisposable
                 _socket.SendTo(handshakeDonePacket, remote);
                 handshakeDoneSent = true;
             }
+            if (_options.Http3Mode != SyntheticHttp3Mode.None && clientFinishedValid)
+                RunHttp3Session(clientApplicationKeys, chosenSuite);
         }
         catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
         {
             // Expected when the client rejects a deliberately corrupted server flight.
         }
         return new SyntheticServerOutcome(clientHello?.Length ?? 0, initialAckReceived, clientFinishedValid, handshakeDoneSent, _options.CipherSuiteId, _options.KeyShareGroup);
+    }
+
+    private void RunHttp3Session(QuicPacketProtectionKeys clientApplicationKeys, Tls13CipherSuiteInfo suite)
+    {
+        byte[] receiveBuffer = new byte[65535];
+        long largestClientPacketNumber = -1;
+        bool settingsSent = false;
+        bool injected = false;
+        ulong controlOffset = 0;
+        int[] serverInitialOffsets = new int[4];
+        _socket.ReceiveTimeout = 100;
+        long lastActivity = Environment.TickCount64;
+        try
+        {
+            while (true)
+            {
+                EndPoint remote = new IPEndPoint(IPAddress.Any, 0);
+                try
+                {
+                    int received = _socket.ReceiveFrom(receiveBuffer, ref remote);
+                    lastActivity = Environment.TickCount64;
+                    byte[] datagram = receiveBuffer.AsSpan(0, received).ToArray();
+                    if ((datagram[0] & 0x80) != 0) continue;
+                    QuicDecryptedShortHeaderPacket packet;
+                    try
+                    {
+                        packet = QuicPacketProtection.UnprotectShortHeader(datagram, _serverCid.Length, clientApplicationKeys, suite, largestClientPacketNumber);
+                    }
+                    catch (Exception exception) when (exception is QuicProtocolException or CryptographicException or InvalidDataException or ArgumentException)
+                    {
+                        continue;
+                    }
+                    largestClientPacketNumber = Math.Max(largestClientPacketNumber, (long)packet.PacketNumber);
+                    bool requestStarted = false;
+                    bool clientClosing = false;
+                    foreach (QuicFrame frame in QuicFrameParser.Parse(packet.Plaintext))
+                    {
+                        if (frame is QuicConnectionCloseFrame) { clientClosing = true; continue; }
+                        if (frame is not QuicStreamFrame streamFrame) continue;
+                        if (streamFrame.StreamId == 2 && streamFrame.Data.Length > 0 && !settingsSent)
+                        {
+                            settingsSent = true;
+                            byte[] settings = Concat(new[] { (byte)0x00 }, Http3Protocol.BuildSettingsFrame([]));
+                            SendServerStreamData(3, 0, false, settings);
+                            controlOffset = (ulong)settings.Length;
+                            byte[] qpackEncoder = QuicVarInt.Encode(Http3Protocol.QpackEncoderStreamType);
+                            byte[] qpackDecoder = QuicVarInt.Encode(Http3Protocol.QpackDecoderStreamType);
+                            SendServerStreamData(7, 0, false, qpackEncoder);
+                            serverInitialOffsets[1] = qpackEncoder.Length;
+                            SendServerStreamData(11, 0, false, qpackDecoder);
+                            serverInitialOffsets[2] = qpackDecoder.Length;
+                        }
+                        if (streamFrame.StreamId == 0 && streamFrame.Data.Length > 0) requestStarted = true;
+                    }
+                    if (clientClosing) return;
+                    if (requestStarted && settingsSent && !injected)
+                    {
+                        injected = true;
+                        switch (_options.Http3Mode)
+                        {
+                            case SyntheticHttp3Mode.Normal:
+                            {
+                                byte[] headers = Http3Protocol.BuildFrame(Http3Protocol.HeadersFrameType,
+                                    QpackCodec.EncodeFieldSection([new KeyValuePair<string, string>(":status", "200"), new KeyValuePair<string, string>("content-type", "text/plain")]));
+                                byte[] body = Http3Protocol.BuildFrame(Http3Protocol.DataFrameType, Encoding.ASCII.GetBytes("ok"));
+                                SendServerStreamData(0, 0, true, Concat(headers, body));
+                                break;
+                            }
+                            case SyntheticHttp3Mode.DuplicateControlStream:
+                            {
+                                byte[] settings = Concat(new[] { (byte)0x00 }, Http3Protocol.BuildSettingsFrame([]));
+                                SendServerStreamData(15, 0, false, settings);
+                                break;
+                            }
+                            case SyntheticHttp3Mode.CloseControlStream:
+                                SendServerStreamData(3, controlOffset, true, []);
+                                break;
+                            case SyntheticHttp3Mode.DuplicateQpackEncoderStream:
+                                SendServerStreamData(15, 0, false, QuicVarInt.Encode(Http3Protocol.QpackEncoderStreamType));
+                                break;
+                            case SyntheticHttp3Mode.CloseQpackEncoderStream:
+                                SendServerStreamData(7, (ulong)serverInitialOffsets[1], true, []);
+                                break;
+                            case SyntheticHttp3Mode.OversizedResponseHeaders:
+                                SendServerStreamData(0, 0, true, Concat(new byte[] { 0x01 }, QuicVarInt.Encode(65537)));
+                                break;
+                            case SyntheticHttp3Mode.ServerBidiStream:
+                                SendServerStreamData(1, 0, false, new byte[] { 0x01 });
+                                break;
+                        }
+                    }
+                    if (injected && Environment.TickCount64 - lastActivity > 250) return;
+                }
+                catch (SocketException exception) when (exception.SocketErrorCode == SocketError.TimedOut)
+                {
+                    if (injected || Environment.TickCount64 - lastActivity > 1500) return;
+                }
+            }
+        }
+        catch (Exception exception) when (exception is SocketException or ObjectDisposedException or QuicProtocolException)
+        {
+        }
     }
 
     private static (X509Certificate2 Ca, X509Certificate2 Leaf, ECDsa LeafKey) CreateCertificateChain(bool expired)

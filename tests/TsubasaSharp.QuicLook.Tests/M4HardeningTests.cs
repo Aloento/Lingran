@@ -1,0 +1,172 @@
+using System.Net;
+using System.Text;
+using TsubasaSharp.QuicLook;
+using TsubasaSharp.QuicLook.Probe;
+
+namespace TsubasaSharp.QuicLook.Tests;
+
+public sealed class M4HardeningTests
+{
+    private static SyntheticServerOptions StreamOptions => new(
+        InitialMaxStreamsBidi: 10,
+        InitialMaxStreamsUni: 3,
+        InitialMaxData: 1_048_576,
+        InitialMaxStreamDataBidiRemote: 65_536,
+        InitialMaxStreamDataUni: 65_536);
+
+    [Fact]
+    public async Task HandshakeKeyContext_IsErasedAfterHandshakeDone()
+    {
+        using var server = new SyntheticQuicServer(StreamOptions);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        await using LookQuicConnection connection = await LookQuicConnection.ConnectAsync(
+            "127.0.0.1", server.Port, server.CreateClientOptions(), cancellationToken: cts.Token);
+        Assert.True(connection.InitialKeysDiscardedForTests);
+        Assert.True(connection.HandshakeKeysDiscardedForTests);
+        Assert.True(connection.TlsHandshakeContextClearedForTests);
+        Assert.False(connection.IsClosed);
+    }
+
+    [Fact]
+    public void RandomUntrustedFrameAndQpackInputs_FailOnlyWithProtocolExceptions()
+    {
+        var random = new Random(20261231);
+        for (int i = 0; i < 2000; i++)
+        {
+            byte[] input = new byte[random.Next(0, 160)];
+            random.NextBytes(input);
+            try { _ = QuicFrameParser.Parse(input); }
+            catch (Exception exception)
+            {
+                Assert.True(exception is QuicProtocolException or InvalidDataException, "Unexpected frame parser exception: " + exception.GetType().Name + ": " + exception.Message);
+            }
+            try { _ = QpackCodec.DecodeFieldSection(input); }
+            catch (Exception exception)
+            {
+                Assert.True(exception is QuicProtocolException or InvalidDataException, "Unexpected QPACK exception: " + exception.GetType().Name + ": " + exception.Message);
+            }
+        }
+    }
+
+    [Fact]
+    public void PacketProtectionKeys_ClearZeroesAllKeyMaterial()
+    {
+        var keys = new QuicPacketProtectionKeys(Enumerable.Repeat((byte)0x11, 16).ToArray(), Enumerable.Repeat((byte)0x22, 12).ToArray(), Enumerable.Repeat((byte)0x33, 16).ToArray());
+        keys.Clear();
+        Assert.All(keys.Key, static b => Assert.Equal(0, b));
+        Assert.All(keys.Iv, static b => Assert.Equal(0, b));
+        Assert.All(keys.HeaderProtectionKey, static b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    public async Task SpoofedAndMalformedOneRttPackets_AreDiscardedWithoutClosingConnection()
+    {
+        using var server = new SyntheticQuicServer(StreamOptions);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        await using LookQuicConnection connection = await LookQuicConnection.ConnectAsync(
+            "127.0.0.1", server.Port, server.CreateClientOptions(), cancellationToken: cts.Token);
+        var random = new Random(20261230);
+        const int packetCount = 200;
+        for (int i = 0; i < packetCount; i++)
+        {
+            int length = random.Next(1, 129);
+            byte[] forged = new byte[length];
+            random.NextBytes(forged);
+            // Half look like short-header packets (fixed bit set), the rest are malformed non-QUIC or zero fixed-bit datagrams.
+            forged[0] = i % 2 == 0 ? (byte)(0x40 | (forged[0] & 0x3f)) : (byte)(forged[0] & 0x3f);
+            server.SendRawToClient(forged);
+        }
+        await WaitUntilAsync(() => connection.DroppedInvalidDatagramsForTests == packetCount, cts.Token);
+        server.SendServerOneRttPacket(new byte[] { 0x01 }); // Valid PING after the spoof burst.
+        await Task.Delay(100, cts.Token);
+        Assert.False(connection.IsClosed);
+        Assert.Equal(packetCount, connection.DroppedInvalidDatagramsForTests);
+        await using LookQuicStream stream = await connection.OpenBidirectionalStreamAsync(cts.Token);
+        Assert.Equal(0UL, stream.Id);
+    }
+
+    [Fact]
+    public async Task IncomingDatagramFrames_AreDeliveredOrCountedExplicitly()
+    {
+        using var server = new SyntheticQuicServer(StreamOptions);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        await using LookQuicConnection connection = await LookQuicConnection.ConnectAsync(
+            "127.0.0.1", server.Port, server.CreateClientOptions(), cancellationToken: cts.Token);
+        byte[] first = BuildDatagramFrame(Encoding.ASCII.GetBytes("datagram-one"));
+        byte[] second = BuildDatagramFrame(Encoding.ASCII.GetBytes("datagram-two"));
+        server.SendServerOneRttPacket(first);
+        server.SendServerOneRttPacket(second);
+        Assert.Equal("datagram-one", Encoding.ASCII.GetString(await connection.IncomingDatagramPayloads.ReadAsync(cts.Token)));
+        Assert.Equal("datagram-two", Encoding.ASCII.GetString(await connection.IncomingDatagramPayloads.ReadAsync(cts.Token)));
+        Assert.Equal(2UL, connection.ReceivedDatagramFrameCount);
+        Assert.Equal(2UL, connection.QueuedDatagramFrameCount);
+        Assert.False(connection.IsClosed);
+    }
+
+    [Fact]
+    public async Task IncomingDatagramQueue_OverflowIsCountedNotSilent()
+    {
+        using var server = new SyntheticQuicServer(StreamOptions);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        await using LookQuicConnection connection = await LookQuicConnection.ConnectAsync(
+            "127.0.0.1", server.Port, server.CreateClientOptions(), cancellationToken: cts.Token);
+        for (int i = 0; i < 70; i++) server.SendServerOneRttPacket(BuildDatagramFrame(Encoding.ASCII.GetBytes("d" + i)));
+        await WaitUntilAsync(() => connection.ReceivedDatagramFrameCount == 70, cts.Token);
+        Assert.Equal(70UL, connection.ReceivedDatagramFrameCount);
+        Assert.Equal(64UL, connection.QueuedDatagramFrameCount);
+        Assert.Equal(6UL, connection.DroppedDatagramFrameCount);
+        Assert.False(connection.IsClosed);
+    }
+
+    [Theory]
+    [InlineData(SyntheticHttp3Mode.DuplicateControlStream, Http3ErrorCode.StreamCreationError)]
+    [InlineData(SyntheticHttp3Mode.CloseControlStream, Http3ErrorCode.ClosedCriticalStream)]
+    [InlineData(SyntheticHttp3Mode.DuplicateQpackEncoderStream, Http3ErrorCode.StreamCreationError)]
+    [InlineData(SyntheticHttp3Mode.CloseQpackEncoderStream, Http3ErrorCode.ClosedCriticalStream)]
+    [InlineData(SyntheticHttp3Mode.OversizedResponseHeaders, Http3ErrorCode.ExcessiveLoad)]
+    [InlineData(SyntheticHttp3Mode.ServerBidiStream, Http3ErrorCode.IdError)]
+    public async Task Http3CriticalStreamAndHeaderViolations_FailConnectionWithRfcErrorCode(SyntheticHttp3Mode mode, ulong expectedErrorCode)
+    {
+        using var server = new SyntheticQuicServer(StreamOptions with { Http3Mode = mode });
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using LookHttp3Client client = await LookHttp3Client.ConnectAsync(
+            IPAddress.Loopback, server.Port, server.CreateClientOptions(), new LookQuicConnectionOptions { HandshakeTimeout = TimeSpan.FromSeconds(10) }, cts.Token);
+        await using LookHttp3Request request = await client.OpenRequestAsync("GET", "localhost", "/", cancellationToken: cts.Token);
+        Http3Exception error = await Assert.ThrowsAsync<Http3Exception>(() => request.ResponseHeaders.WaitAsync(cts.Token));
+        Assert.Equal(expectedErrorCode, error.ErrorCode);
+        Assert.IsType<Http3Exception>(client.FatalError);
+        Assert.True(client.Connection.IsClosed);
+    }
+
+    [Fact]
+    public async Task Http3NormalSyntheticResponse_StillWorksAfterHardening()
+    {
+        using var server = new SyntheticQuicServer(StreamOptions with { Http3Mode = SyntheticHttp3Mode.Normal });
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using LookHttp3Client client = await LookHttp3Client.ConnectAsync(
+            IPAddress.Loopback, server.Port, server.CreateClientOptions(), new LookQuicConnectionOptions { HandshakeTimeout = TimeSpan.FromSeconds(10) }, cts.Token);
+        await using LookHttp3Request request = await client.OpenRequestAsync("GET", "localhost", "/", cancellationToken: cts.Token);
+        LookHttp3ResponseHeaders headers = await request.ResponseHeaders.WaitAsync(cts.Token);
+        Assert.Equal(200, headers.StatusCode);
+        byte[] buffer = new byte[16];
+        int read = await request.ReadDataAsync(buffer, cts.Token);
+        Assert.Equal("ok", Encoding.ASCII.GetString(buffer, 0, read));
+        Assert.Equal(0, await request.ReadDataAsync(buffer, cts.Token));
+        Assert.Null(client.FatalError);
+    }
+
+    private static byte[] BuildDatagramFrame(byte[] payload)
+    {
+        byte[] length = QuicVarInt.Encode((ulong)payload.Length);
+        byte[] frame = new byte[1 + length.Length + payload.Length];
+        frame[0] = 0x31;
+        length.CopyTo(frame, 1);
+        payload.CopyTo(frame, 1 + length.Length);
+        return frame;
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken cancellationToken)
+    {
+        while (!condition()) await Task.Delay(10, cancellationToken);
+    }
+}

@@ -43,6 +43,14 @@ public sealed class Tls13Handshake
     private int _handshakeStage;
     private bool _serverHelloReceived;
     private bool _serverHandshakeComplete;
+    private bool _handshakeKeyContextCleared;
+
+    internal bool HandshakeKeyContextClearedForTests => _handshakeKeyContextCleared && _handshakeSecret is null
+        && _clientHandshakeSecret is null && _serverHandshakeSecret is null && _masterSecret is null
+        && _clientApplicationSecret is null && _serverApplicationSecret is null
+        && _transcript.Length == 0 && _initialCryptoBuffer.Length == 0 && _handshakeCryptoBuffer.Length == 0
+        && ClientHandshakeKeys is null && ServerHandshakeKeys is null && _clientFinishedMessage is null
+        && _serverLeafCertificate is null;
 
     public Tls13Handshake(LookProfileMaterial material, LookCertificateValidationOptions options)
     {
@@ -309,6 +317,48 @@ public sealed class Tls13Handshake
         _transcript.Write(finishedMessage);
         _serverHandshakeComplete = true;
         _handshakeStage = 5;
+    }
+
+    internal void ClearInitialHandshakeContext()
+    {
+        EraseBuffer(_initialCryptoBuffer);
+    }
+
+    internal void ClearHandshakeKeyContext()
+    {
+        if (_handshakeKeyContextCleared) return;
+        _handshakeKeyContextCleared = true;
+        ClientHandshakeKeys?.Clear();
+        ServerHandshakeKeys?.Clear();
+        ClientHandshakeKeys = null;
+        ServerHandshakeKeys = null;
+        ZeroAndNull(ref _handshakeSecret);
+        ZeroAndNull(ref _clientHandshakeSecret);
+        ZeroAndNull(ref _serverHandshakeSecret);
+        ZeroAndNull(ref _masterSecret);
+        ZeroAndNull(ref _clientApplicationSecret);
+        ZeroAndNull(ref _serverApplicationSecret);
+        ZeroAndNull(ref _clientFinishedMessage);
+        EraseBuffer(_initialCryptoBuffer);
+        EraseBuffer(_handshakeCryptoBuffer);
+        EraseBuffer(_transcript);
+        _serverLeafCertificate?.Dispose();
+        _serverLeafCertificate = null;
+    }
+
+    private static void ZeroAndNull(ref byte[]? value)
+    {
+        if (value is null) return;
+        CryptographicOperations.ZeroMemory(value);
+        value = null;
+    }
+
+    private static void EraseBuffer(MemoryStream stream)
+    {
+        ArraySegment<byte> segment;
+        if (stream.TryGetBuffer(out segment)) CryptographicOperations.ZeroMemory(segment.AsSpan(0, (int)stream.Length));
+        stream.SetLength(0);
+        stream.Position = 0;
     }
 
     private byte[] DeriveSharedSecret(ushort group, byte[] serverShare)

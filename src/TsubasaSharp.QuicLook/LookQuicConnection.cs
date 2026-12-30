@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Threading.Channels;
 using TsubasaSharp.QuicLook.Probe;
 
@@ -101,6 +102,10 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     private readonly Dictionary<ulong, LookQuicStream> _streams = new();
     private readonly Channel<LookQuicStream> _incomingUni = Channel.CreateUnbounded<LookQuicStream>();
     private readonly Channel<LookQuicStream> _incomingBidi = Channel.CreateUnbounded<LookQuicStream>();
+    private readonly Channel<byte[]> _incomingDatagrams = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(64)
+    {
+        SingleReader = false, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait, AllowSynchronousContinuations = false,
+    });
     private readonly TaskCompletionSource _handshakeTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource _change = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task? _receiveTask;
@@ -138,6 +143,10 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     private bool _rttInitialized;
     private int _clientInitialPackets;
     private int _clientHandshakePackets;
+    private long _droppedInvalidDatagrams;
+    private ulong _datagramFramesReceived;
+    private ulong _datagramFramesQueued;
+    private ulong _datagramFramesDropped;
 
     internal object Gate => _gate;
     public IPEndPoint RemoteEndPoint => _remote;
@@ -158,11 +167,23 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     public ulong SmoothedRttMicroseconds { get { lock (_gate) return (ulong)Math.Max(0, _smoothedRttMs * 1000); } }
     public ChannelReader<LookQuicStream> IncomingUnidirectionalStreams => _incomingUni.Reader;
     public ChannelReader<LookQuicStream> IncomingBidirectionalStreams => _incomingBidi.Reader;
+    /// <summary>
+    /// Payloads of received QUIC DATAGRAM frames. The U2 look fixes max_datagram_frame_size at 65536 on the wire,
+    /// so incoming frames are delivered here (bounded to 64 queued payloads) rather than silently discarded; overflow
+    /// and oversized frames are counted/rejected explicitly. DATAGRAM is unreliable: frames are not retransmitted.
+    /// The Http3Exit carrier does not opt into UDP ASSOCIATE and never reads this channel.
+    /// </summary>
+    public ChannelReader<byte[]> IncomingDatagramPayloads => _incomingDatagrams.Reader;
+    public ulong ReceivedDatagramFrameCount { get { lock (_gate) return _datagramFramesReceived; } }
+    public ulong QueuedDatagramFrameCount { get { lock (_gate) return _datagramFramesQueued; } }
+    public ulong DroppedDatagramFrameCount { get { lock (_gate) return _datagramFramesDropped; } }
     internal ulong PeerMaxDataForTests { get { lock (_gate) return _peerMaxData; } }
     internal ulong LocalConnectionConsumedBytesForTests { get { lock (_gate) return _localConnectionConsumed; } }
     internal ulong LocalConnectionFlowLimitForTests { get { lock (_gate) return _localConnectionFlowLimit; } }
     internal bool InitialKeysDiscardedForTests { get { lock (_gate) return _initialKeysDiscarded && _initialClientKeys is null && _initialServerKeys is null; } }
     internal bool HandshakeKeysDiscardedForTests { get { lock (_gate) return _handshakeKeysDiscarded && _clientHandshakeKeys is null && _serverHandshakeKeys is null; } }
+    internal long DroppedInvalidDatagramsForTests { get { lock (_gate) return _droppedInvalidDatagrams; } }
+    internal bool TlsHandshakeContextClearedForTests => _tls.HandshakeKeyContextClearedForTests;
 
     public IReadOnlyList<CaptureDatagram> GetTrace() { lock (_gate) return _trace.ToArray(); }
 
@@ -347,8 +368,17 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                         offset += skipped;
                         continue;
                     }
-                    QuicDecryptedLongHeaderPacket packet = QuicPacketProtection.UnprotectLongHeader(
-                        datagram[offset..], _initialServerKeys, _initialSuite, _initialSpace.LargestReceived);
+                    QuicDecryptedLongHeaderPacket packet;
+                    try
+                    {
+                        packet = QuicPacketProtection.UnprotectLongHeader(
+                            datagram[offset..], _initialServerKeys, _initialSuite, _initialSpace.LargestReceived);
+                    }
+                    catch (Exception exception) when (IsDiscardablePacketProtectionException(exception))
+                    {
+                        _droppedInvalidDatagrams++;
+                        break;
+                    }
                     offset += packet.BytesConsumed;
                     if (packet.DestinationConnectionId.Length != 0)
                         throw new QuicProtocolException("Server Initial destination connection ID does not match the client's empty source connection ID.");
@@ -366,8 +396,17 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                         continue;
                     }
                     Tls13CipherSuiteInfo suite = Tls13CipherSuites.Resolve(_tls.CipherSuiteId.Value);
-                    QuicDecryptedLongHeaderPacket packet = QuicPacketProtection.UnprotectLongHeader(
-                        datagram[offset..], _serverHandshakeKeys, suite, _handshakeSpace.LargestReceived);
+                    QuicDecryptedLongHeaderPacket packet;
+                    try
+                    {
+                        packet = QuicPacketProtection.UnprotectLongHeader(
+                            datagram[offset..], _serverHandshakeKeys, suite, _handshakeSpace.LargestReceived);
+                    }
+                    catch (Exception exception) when (IsDiscardablePacketProtectionException(exception))
+                    {
+                        _droppedInvalidDatagrams++;
+                        break;
+                    }
                     offset += packet.BytesConsumed;
                     if (packet.DestinationConnectionId.Length != 0)
                         throw new QuicProtocolException("Server Handshake destination connection ID does not match the client's empty source connection ID.");
@@ -378,16 +417,27 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
             }
             else
             {
-                if (_tls.ServerApplicationKeys is null || _tls.CipherSuiteId is null)
+                if (_serverApplicationKeys is null || _suite is null)
                     break;
-                Tls13CipherSuiteInfo suite = Tls13CipherSuites.Resolve(_tls.CipherSuiteId.Value);
-                QuicDecryptedShortHeaderPacket packet = QuicPacketProtection.UnprotectShortHeader(
-                    datagram[offset..], 0, _tls.ServerApplicationKeys, suite, _appSpace.LargestReceived);
+                QuicDecryptedShortHeaderPacket packet;
+                try
+                {
+                    packet = QuicPacketProtection.UnprotectShortHeader(
+                        datagram[offset..], 0, _serverApplicationKeys, _suite, _appSpace.LargestReceived);
+                }
+                catch (Exception exception) when (IsDiscardablePacketProtectionException(exception))
+                {
+                    _droppedInvalidDatagrams++;
+                    break;
+                }
                 ProcessIncomingPacketLocked(PacketLevel.Application, _appSpace, packet.PacketNumber, packet.Plaintext);
                 offset = datagram.Length;
             }
         }
     }
+
+    private static bool IsDiscardablePacketProtectionException(Exception exception) =>
+        exception is QuicProtocolException or InvalidDataException or CryptographicException or ArgumentException or OverflowException;
 
     private void ProcessIncomingPacketLocked(PacketLevel level, PacketSpace space, ulong packetNumber, byte[] plaintext)
     {
@@ -470,13 +520,22 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         if (!IsFramePermittedAtLevel(level, frame)) return;
         switch (frame)
         {
+            case QuicDatagramFrame datagramFrame:
+            {
+                int frameSize = 1 + (datagramFrame.HasLength ? QuicVarInt.Encode((ulong)datagramFrame.Data.Length).Length : 0) + datagramFrame.Data.Length;
+                if (frameSize > (int)U2LookSpec.MaxDatagramFrameSize)
+                    throw new QuicProtocolException("Received QUIC DATAGRAM frame exceeds the advertised max_datagram_frame_size of " + U2LookSpec.MaxDatagramFrameSize + " bytes.");
+                _datagramFramesReceived++;
+                if (_incomingDatagrams.Writer.TryWrite(datagramFrame.Data)) _datagramFramesQueued++;
+                else _datagramFramesDropped++;
+                break;
+            }
             case QuicPaddingFrame:
             case QuicPingFrame:
             case QuicNewConnectionIdFrame:
             case QuicPathFrame:
             case QuicOtherFrame:
             case QuicRetireConnectionIdFrame:
-            case QuicDatagramFrame:
                 break;
             case QuicCryptoFrame crypto:
                 if (level == PacketLevel.Initial)
@@ -974,18 +1033,26 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     {
         if (_initialKeysDiscarded) return;
         _initialKeysDiscarded = true;
+        _initialClientKeys?.Clear();
         _initialClientKeys = null;
+        _initialServerKeys?.Clear();
         _initialServerKeys = null;
         _initialSpace.AckPending = false;
+        _initialServerCrypto.Clear();
+        _tls.ClearInitialHandshakeContext();
     }
 
     private void DiscardHandshakeKeysLocked()
     {
         if (_handshakeKeysDiscarded) return;
         _handshakeKeysDiscarded = true;
+        _serverHandshakeKeys?.Clear();
         _serverHandshakeKeys = null;
+        _clientHandshakeKeys?.Clear();
         _clientHandshakeKeys = null;
         _handshakeSpace.AckPending = false;
+        _handshakeServerCrypto.Clear();
+        _tls.ClearHandshakeKeyContext();
     }
 
     internal void FlushLocked()
@@ -1060,7 +1127,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     private void FlushApplicationLocked()
     {
         if (_suite is null || _clientApplicationKeys is null || _serverApplicationKeys is null || _serverConnectionId is null) return;
-        bool allowAck = _clientFinishedSent && _tls.ServerApplicationKeys is not null;
+        bool allowAck = _clientFinishedSent && _serverApplicationKeys is not null;
         if (!allowAck) return;
         bool allowData = _handshakeDone;
         int packetBudget = 32;
@@ -1268,9 +1335,37 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         _handshakeTcs.TrySetException(failure);
         _incomingUni.Writer.TryComplete(failure);
         _incomingBidi.Writer.TryComplete(failure);
+        _incomingDatagrams.Writer.TryComplete(failure);
         SignalLocked();
         try { _socket.Close(); } catch (Exception) { }
         try { _loopCts.Cancel(); } catch (Exception) { }
+    }
+
+    /// <summary>Terminates the connection because the HTTP/3 application layer detected a fatal error; best-effort sends CONNECTION_CLOSE first.</summary>
+    internal void AbortApplication(ulong applicationErrorCode, string reason, Exception? failure = null)
+    {
+        lock (_gate)
+        {
+            if (_closed) return;
+            TrySendConnectionCloseLocked(applicationErrorCode, reason);
+            FailLocked(failure ?? new LookQuicConnectionException(reason, TraceSnapshotLocked()));
+        }
+    }
+
+    private void TrySendConnectionCloseLocked(ulong applicationErrorCode, string reason)
+    {
+        try
+        {
+            if (!_handshakeDone || _suite is null || _clientApplicationKeys is null || _serverConnectionId is null) return;
+            byte[] frame = QuicFrameParser.BuildConnectionCloseFrame(true, applicationErrorCode, null, reason);
+            ulong packetNumber = _appSpace.NextPacketNumber;
+            int pnLength = PacketNumberLength(packetNumber);
+            byte[] plaintext = EnsureMinimumPlaintextLength(frame, pnLength);
+            byte[] packet = QuicPacketProtection.ProtectShortHeader(_serverConnectionId, packetNumber, pnLength, false, plaintext, _clientApplicationKeys, _suite);
+            _appSpace.NextPacketNumber++;
+            SendDatagramLocked(packet);
+        }
+        catch (Exception) { }
     }
 
     public async ValueTask CloseAsync(ulong applicationErrorCode = 0x100, string reason = "")
@@ -1288,24 +1383,12 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
             }
             else
             {
-                try
-                {
-                    if (_handshakeDone && _suite is not null && _clientApplicationKeys is not null && _serverConnectionId is not null)
-                    {
-                        byte[] frame = QuicFrameParser.BuildConnectionCloseFrame(true, applicationErrorCode, null, reason);
-                        ulong packetNumber = _appSpace.NextPacketNumber;
-                        int pnLength = PacketNumberLength(packetNumber);
-                        byte[] plaintext = EnsureMinimumPlaintextLength(frame, pnLength);
-                        byte[] packet = QuicPacketProtection.ProtectShortHeader(_serverConnectionId, packetNumber, pnLength, false, plaintext, _clientApplicationKeys, _suite);
-                        _appSpace.NextPacketNumber++;
-                        SendDatagramLocked(packet);
-                    }
-                }
-                catch (Exception) { }
+                TrySendConnectionCloseLocked(applicationErrorCode, reason);
                 _closed = true;
                 _handshakeTcs.TrySetException(new ObjectDisposedException(nameof(LookQuicConnection), "The QUIC connection was closed by the caller."));
                 _incomingUni.Writer.TryComplete();
                 _incomingBidi.Writer.TryComplete();
+                _incomingDatagrams.Writer.TryComplete();
                 SignalLocked();
                 socket = _socket;
                 receiveTask = _receiveTask;
@@ -1329,6 +1412,13 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     {
         private readonly List<byte> _data = new();
         private readonly SortedDictionary<ulong, byte> _pending = new();
+
+        public void Clear()
+        {
+            for (int i = 0; i < _data.Count; i++) _data[i] = 0;
+            _data.Clear();
+            _pending.Clear();
+        }
 
         public byte[] Accept(ulong offset, byte[] chunk)
         {
