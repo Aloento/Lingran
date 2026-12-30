@@ -9,128 +9,95 @@ permissions:
 jobs:
   probe:
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Probe macOS network facilities
+      - name: Probe PF filter syntax, labels, anchors, states
         shell: bash
         run: |
           set +e
-          echo '=== os ==='; sw_vers; uname -a; id
-          echo '=== ifconfig -l ==='; ifconfig -l
-          echo '=== ifconfig ==='; ifconfig
-          echo '=== default v4 ==='; route -n get default 2>&1
-          echo '=== default v6 ==='; route -n get -inet6 default 2>&1
-          echo '=== netstat v4 ==='; netstat -rn -f inet | sed -n '1,40p'
-          echo '=== netstat v6 ==='; netstat -rn -f inet6 | sed -n '1,40p'
-          echo '=== sysctl ==='; sysctl net.inet.ip.forwarding net.inet6.ip6.forwarding net.inet.ip.redirect net.inet6.ip6.redirect net.inet6.ip6.accept_rtadv net.inet.icmp.drop_redirect net.inet6.icmp6.rediraccept 2>&1
-          echo '=== ping v4 ==='; ping -c 1 -W 2000 1.1.1.1 2>&1 | tail -4
-          echo '=== ping v6 ==='; ping6 -c 1 2606:4700:4700::1111 2>&1 | tail -4
-          echo '=== feth create probe ==='; sudo ifconfig fethprobe create 2>&1; echo rc=$?; sudo ifconfig fethprobe destroy 2>&1; ifconfig -l
-          echo '=== pf syntax filter probe ==='
-          cat >/tmp/tsl3-probe-filter.conf <<'EOF'
-          block drop in quick on tun0 from any to any
-          block drop in quick on tun0 inet proto icmp icmp-type redirect
-          block drop in quick on tun0 inet6 proto icmp6 icmp6-type redir
-          block drop in quick on tun0 inet6 proto icmp6 icmp6-type routeradv
-          block drop in quick on tun0 inet proto udp from any port { 67, 68 } to any port { 67, 68 }
-          block drop in quick on tun0 inet6 proto udp from any port { 546, 547 } to any port { 546, 547 }
-          block drop in quick on tun0 from any to self
-          pass in quick on tun0 inet proto tcp from 100.64.10.0/24 to 8.8.8.8 port { 80, 443 } flags S/SA keep state
-          pass in quick on tun0 inet proto udp from 100.64.10.0/24 to 8.8.4.4 port 53 keep state
-          pass in quick on tun0 inet proto icmp from 100.64.10.0/24 to 1.1.1.1 keep state
-          pass in quick on tun0 inet6 proto tcp from fd00:10::/64 to 2606:4700:4700::1111 port 443 flags S/SA keep state
-          pass in quick on tun0 inet6 proto icmp6 from fd00:10::/64 to 2606:4700:4700::1001 keep state
-          block drop in quick on tun0 from any to any
-          block drop in quick on en0 from 100.64.10.0/24 to any
-          block drop in quick on en0 from fd00:10::/64 to any
-          pass out quick on en0 from 100.64.10.0/24 to 8.8.8.8 port 443 flags S/SA keep state
-          block drop out quick from 100.64.10.0/24 to any
-          block drop out quick on tun0 from any to any
-          EOF
-          sudo pfctl -a tsl3probe -n -f /tmp/tsl3-probe-filter.conf 2>&1; echo rc=$?
-          echo '=== pf syntax nat probe ==='
-          cat >/tmp/tsl3-probe-nat.conf <<'EOF'
-          nat on en0 inet from 100.64.10.0/24 to any -> (en0)
-          nat on en0 inet6 from fd00:10::/64 to any -> (en0)
-          EOF
-          sudo pfctl -a tsl3probe-nat -n -f /tmp/tsl3-probe-nat.conf 2>&1; echo rc=$?
-          echo '=== pf main config anchor probe ==='
-          sudo cp /etc/pf.conf /tmp/pf.conf.probe-backup
-          restore_pf() {
-            sudo cp /tmp/pf.conf.probe-backup /etc/pf.conf
+          sudo cp /etc/pf.conf /tmp/pf.conf.probe3-backup
+          cleanup() {
+            sudo cp /tmp/pf.conf.probe3-backup /etc/pf.conf
             sudo pfctl -a tsl3probe -F all >/dev/null 2>&1 || true
             sudo pfctl -a tsl3probe-nat -F all >/dev/null 2>&1 || true
             sudo pfctl -f /etc/pf.conf >/dev/null 2>&1 || true
+            if [ -n "${token:-}" ]; then sudo pfctl -X "${token}" >/dev/null 2>&1 || true; fi
           }
-          trap restore_pf EXIT
-          cat >/tmp/pf-combined.conf <<'EOF'
+          trap cleanup EXIT
+          cat >/tmp/filter3.conf <<'EOF'
+          block drop in quick on utun9 inet proto icmp icmp-type 5 label "tsl3:v1:f:000"
+          block drop in quick on utun9 inet6 proto icmp6 icmp6-type 137 label "tsl3:v1:f:001"
+          block drop in quick on utun9 inet6 proto icmp6 icmp6-type 134 label "tsl3:v1:f:002"
+          block drop in quick on utun9 inet proto udp from any port { 67, 68 } to any label "tsl3:v1:f:003"
+          block drop in quick on utun9 inet proto udp from any to any port { 67, 68 } label "tsl3:v1:f:004"
+          block drop in quick on utun9 from any to self label "tsl3:v1:f:005"
+          block drop in quick on utun9 inet from any to 10.0.0.0/8 label "tsl3:v1:f:006"
+          block drop in quick on utun9 inet6 from any to fc00::/7 label "tsl3:v1:f:007"
+          pass in quick on utun9 inet proto tcp from 100.64.10.0/24 to 8.8.8.8 port { 80, 443 } no state label "tsl3:v1:f:008"
+          pass in quick on utun9 inet proto udp from 100.64.10.0/24 to 8.8.4.4 port 53 no state label "tsl3:v1:f:009"
+          pass in quick on utun9 inet proto icmp from 100.64.10.0/24 to 1.1.1.1 no state label "tsl3:v1:f:010"
+          pass out quick on en0 inet proto tcp from 100.64.10.0/24 to 8.8.8.8 port { 80, 443 } flags S/SA keep state label "tsl3:v1:f:011"
+          pass out quick on en0 inet proto udp from 100.64.10.0/24 to 8.8.4.4 port 53 keep state label "tsl3:v1:f:012"
+          pass out quick on en0 inet proto icmp from 100.64.10.0/24 to 1.1.1.1 keep state label "tsl3:v1:f:013"
+          block drop in quick on utun9 from any to any label "tsl3:v1:f:014"
+          block drop in quick on en0 from any to 100.64.10.0/24 label "tsl3:v1:f:015"
+          block drop out quick from 100.64.10.0/24 to any label "tsl3:v1:f:016"
+          block drop out quick on utun9 from any to any label "tsl3:v1:f:017"
+          EOF
+          echo '=== filter -n ==='
+          sudo pfctl -a tsl3probe -n -f /tmp/filter3.conf 2>&1; echo rc=$?
+          cat >/tmp/nat3.conf <<'EOF'
+          nat on en0 inet from 100.64.10.0/24 to any -> (en0) label "tsl3:v1:n:000"
+          nat on en0 inet6 from fd00:10::/64 to any -> (en0) label "tsl3:v1:n:001"
+          EOF
+          echo '=== nat -n ==='
+          sudo pfctl -a tsl3probe-nat -n -f /tmp/nat3.conf 2>&1; echo rc=$?
+          cat >/tmp/pf3.conf <<'EOF'
           scrub-anchor "com.apple/*"
           nat-anchor "tsl3probe-nat"
-          anchor "tsl3probe"
           nat-anchor "com.apple/*"
           rdr-anchor "com.apple/*"
           dummynet-anchor "com.apple/*"
+          anchor "tsl3probe"
           anchor "com.apple/*"
           load anchor "com.apple" from "/etc/pf.anchors/com.apple"
           EOF
-          sudo pfctl -f /tmp/pf-combined.conf 2>&1; echo load_rc=$?
-          echo '--- main filter ---'; sudo pfctl -sr 2>&1
-          echo '--- main nat ---'; sudo pfctl -sn 2>&1
-          sudo pfctl -a tsl3probe -f /tmp/tsl3-probe-filter.conf 2>&1; echo anchor_filter_rc=$?
-          sudo pfctl -a tsl3probe-nat -f /tmp/tsl3-probe-nat.conf 2>&1; echo anchor_nat_rc=$?
-          echo '--- anchor filter readback ---'; sudo pfctl -a tsl3probe -sr 2>&1 | sed -n '1,12p'
-          echo '--- anchor nat readback ---'; sudo pfctl -a tsl3probe-nat -sn 2>&1 | sed -n '1,12p'
-          token_line=$(sudo pfctl -E 2>&1); echo "enable: $token_line"; token=$(echo "$token_line" | sed -n 's/.*Token : \([0-9][0-9]*\).*/\1/p')
-          sudo pfctl -si 2>&1 | sed -n '1,4p'
-          echo "release token=$token"; sudo pfctl -X "$token" 2>&1; echo release_rc=$?
-          sudo pfctl -si 2>&1 | sed -n '1,4p'
-          restore_pf; trap - EXIT
-          sudo cp /tmp/pf.conf.probe-backup /etc/pf.conf
-          echo '--- restored ---'; sudo pfctl -sr 2>&1; sudo pfctl -sn 2>&1; sudo pfctl -si 2>&1 | sed -n '1,4p'
-          echo '=== utun route probe ==='
-          cat >/tmp/utunprobe.c <<'EOF'
-          #include <sys/socket.h>
-          #include <sys/ioctl.h>
-          #include <sys/kern_control.h>
-          #include <sys/sys_domain.h>
-          #include <net/if.h>
-          #include <net/if_utun.h>
-          #include <string.h>
-          #include <stdio.h>
-          #include <unistd.h>
-          int main(void) {
-            int fd = socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL);
-            if (fd < 0) { perror("socket"); return 1; }
-            struct ctl_info info; memset(&info, 0, sizeof(info));
-            strcpy(info.ctl_name, UTUN_CONTROL_NAME);
-            if (ioctl(fd, CTLIOCGINFO, &info) < 0) { perror("CTLIOCGINFO"); return 1; }
-            struct sockaddr_ctl sc; memset(&sc, 0, sizeof(sc));
-            sc.sc_id = info.ctl_id; sc.sc_len = sizeof(sc); sc.sc_family = AF_SYSTEM; sc.ss_sysaddr = AF_SYS_CONTROL; sc.sc_unit = 0;
-            if (connect(fd, (struct sockaddr *)&sc, sizeof(sc)) < 0) { perror("connect"); return 1; }
-            char name[64]; socklen_t len = sizeof(name);
-            if (getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_IFNAME, name, &len) < 0) { perror("getsockopt"); return 1; }
-            printf("%s\n", name); fflush(stdout); pause(); return 0;
-          }
-          EOF
-          clang -o /tmp/utunprobe /tmp/utunprobe.c 2>&1; echo clang_rc=$?
-          if [ -x /tmp/utunprobe ]; then
-            sudo /tmp/utunprobe > /tmp/utun.name 2>/tmp/utun.err & upid=$!; sleep 1; ut=$(cat /tmp/utun.name); echo "utun=$ut"; cat /tmp/utun.err
-            echo '--- pre-ifconfig ---'; ifconfig "$ut" 2>&1
-            sudo ifconfig "$ut" mtu 1500 up 2>&1; echo mtu_rc=$?
-            sudo ifconfig "$ut" inet 100.64.10.1/32 100.64.10.1 up 2>&1; echo v4_rc=$?
-            sudo ifconfig "$ut" inet6 fd00:10::1/128 up 2>&1; echo v6_rc=$?
-            echo '--- configured ---'; ifconfig "$ut" 2>&1
-            sudo route -n add -net 100.64.10.0/24 -interface "$ut" 2>&1; echo route4_rc=$?
-            sudo route -n add -inet6 fd00:10::/64 -interface "$ut" 2>&1; echo route6_rc=$?
-            echo '--- route get v4 ---'; route -n get 100.64.10.2 2>&1
-            echo '--- route get v6 ---'; route -n get -inet6 fd00:10::2 2>&1
-            echo '--- netstat 100.64.10 ---'; netstat -rn -f inet | grep -E '100\.64\.10|Destination' | head -8
-            echo '--- netstat fd00:10 ---'; netstat -rn -f inet6 | grep -E 'fd00:10|Destination' | head -8
-            sudo route -n delete -net 100.64.10.0/24 -interface "$ut" 2>&1; echo delroute4_rc=$?
-            sudo route -n delete -inet6 fd00:10::/64 -interface "$ut" 2>&1; echo delroute6_rc=$?
-            sudo kill "$upid" 2>/dev/null; wait "$upid" 2>/dev/null
-            sleep 1; echo '--- after close ---'; ifconfig "$ut" 2>&1; netstat -rn -f inet | grep '100\.64\.10' || echo v4_route_gone; netstat -rn -f inet6 | grep 'fd00:10' || echo v6_route_gone
-          fi
+          echo '=== main -n ==='
+          sudo pfctl -n -f /tmp/pf3.conf 2>&1; echo rc=$?
+          echo '=== load main ==='
+          sudo pfctl -f /tmp/pf3.conf 2>&1; echo rc=$?
+          sudo pfctl -sr 2>/dev/null; sudo pfctl -sn 2>/dev/null
+          echo '=== anchor absent readback ==='
+          sudo pfctl -a tsl3probe -sr 2>&1; echo rc=$?
+          echo '=== load anchors ==='
+          sudo pfctl -a tsl3probe -f /tmp/filter3.conf 2>&1; echo filter_rc=$?
+          sudo pfctl -a tsl3probe-nat -f /tmp/nat3.conf 2>&1; echo nat_rc=$?
+          echo '=== filter readback ==='
+          sudo pfctl -a tsl3probe -sr 2>/dev/null
+          echo '=== nat readback ==='
+          sudo pfctl -a tsl3probe-nat -sn 2>/dev/null
+          echo '=== enable ==='
+          out=$(sudo pfctl -E 2>&1); echo "$out"; token=$(echo "$out" | sed -n 's/.*Token : \([0-9][0-9]*\).*/\1/p')
+          sudo pfctl -si 2>/dev/null | sed -n '1,4p'
+          echo '=== state output via TCP connect ==='
+          (exec 3<>/dev/tcp/1.1.1.1/80) 2>/dev/null || true
+          curl -s -o /dev/null --max-time 3 http://1.1.1.1/ || true
+          sleep 1
+          sudo pfctl -ss 2>/dev/null | sed -n '1,25p'
+          echo '=== kill own host states ==='
+          eip=$(ifconfig en0 | sed -n 's/.*inet \([0-9.]*\) .*/\1/p'); echo eip=$eip
+          sudo pfctl -k "$eip" 2>&1; echo kill_rc=$?
+          sleep 1; echo '--- after kill ---'; sudo pfctl -ss 2>/dev/null | sed -n '1,15p'
+          echo '=== flush anchors ==='
+          sudo pfctl -a tsl3probe -F all 2>&1; echo flush_f_rc=$?
+          sudo pfctl -a tsl3probe-nat -F all 2>&1; echo flush_n_rc=$?
+          echo '--- filter after flush ---'; sudo pfctl -a tsl3probe -sr 2>&1; echo rc=$?
+          echo '--- nat after flush ---'; sudo pfctl -a tsl3probe-nat -sn 2>&1; echo rc=$?
+          echo '=== release ==='
+          sudo pfctl -X "$token" 2>&1; echo rc=$?; token=
+          sudo pfctl -si 2>/dev/null | sed -n '1,4p'
+          cleanup; trap - EXIT
+          echo '=== restored ==='; sudo pfctl -sr 2>/dev/null; sudo pfctl -sn 2>/dev/null; sudo pfctl -si 2>/dev/null | sed -n '1,3p'
