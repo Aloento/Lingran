@@ -1,0 +1,18 @@
+namespace TsubasaSharp.L3.Hosts;
+
+/// <summary>
+/// Platform-owned L3 server gateway lifecycle. A backend prepares the native TUN/routing/firewall/NAT state,
+/// exposes the non-owning TUN adapter used by <see cref="TsubasaSharp.L3.Quic.L3QuicServer"/>, clears per-lease
+/// kernel state through <see cref="LeaseCleaner"/>, and rolls back only resources it owns. Startup failures must
+/// leave the backend rolled back or faulted closed; host wiring treats any rollback failure as fatal and retained.
+/// </summary>
+public interface IL3GatewayBackend : IL3LeaseCleaner, IAsyncDisposable
+{
+    L3GatewayBackendState State { get; }
+    string? LastError { get; }
+    IL3TunDevice TunDevice { get; }
+    IL3LeaseCleaner LeaseCleaner { get; }
+    ValueTask StartAsync(CancellationToken cancellationToken = default);
+    ValueTask<bool> RollbackAsync(CancellationToken cancellationToken = default);
+    // ClearLeaseAsync is inherited from IL3LeaseCleaner.
+}
