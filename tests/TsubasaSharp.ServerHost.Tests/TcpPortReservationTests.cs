@@ -27,6 +27,9 @@ public sealed class TcpPortReservationTests
         (int port, TcpPortReservation reservation) = AcquireReservedPort();
         try
         {
+            // On Unix a wildcard-only unlistened reservation does not block a loopback
+            // listener: .NET's Linux bind forces SO_REUSEADDR, and XNU uses exact-address
+            // lookup. Both loopback and wildcard listeners must be rejected.
             Assert.Throws<SocketException>(() =>
             {
                 using var listener = new TcpListener(IPAddress.Loopback, port);
