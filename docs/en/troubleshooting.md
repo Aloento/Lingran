@@ -14,7 +14,7 @@ TsubasaSharp.ServerHost check-config --config server.json --allow-external-certi
 TsubasaSharp.ServerHost token list --store tokens
 ```
 
-Plain `check-config` checks the document, not the live TLS connection. `--check-secrets` adds credential resolution and host composition for the client; the server does not need it. Add `--secret-file-root <dir>` if the config uses file references, and `--dns-trust-root <file>` for encrypted DNS.
+Plain `check-config` checks the document, not the live TLS connection. `--check-secrets` adds credential resolution and host composition for the client; the server does not need it. Add `--secret-file-root <dir>` only for secret references with `kind: "file"` (for example the client credential, server `privateKeyPassword`/`password`, or a certificate/key supplied as a secret); it does not apply to certificate/key `{ "path": "..." }` file references. Those paths are absolute. For `manualPem`/`manualPfx`, add `--allow-external-certificate-files` to server `check-config` and `serve` whether the material comes from a path or a secret. Add `--dns-trust-root <file>` for encrypted DNS.
 
 ## Configuration errors
 
@@ -26,7 +26,7 @@ Plain `check-config` checks the document, not the live TLS connection. `--check-
 
 **`host.quic_stream_credential_store_unavailable [$.quicStream.tokenStoreDirectory]`** — the token store directory does not exist. Issue a token before server `check-config` or `serve`; `token issue` creates the store when the parent permits private permissions. The server does not create it during config validation.
 
-**`host.certificate_preflight_failed [$.certificate]`** — a certificate or key file is readable by another account or group. Restrict both files: on Unix `chmod 600 server.pem server-key.pem`; on Windows allow only the current user, `SYSTEM`, and `Administrators`. The message can mention the private key even when the certificate file is the one with broad access.
+**`host.certificate_preflight_failed [$.certificate]`** — a certificate or key file is readable by another account or group. Restrict both files: on Unix run `chmod 600 /path/to/tsubasa/pki/server.pem /path/to/tsubasa/pki/server-key.pem` for the walkthrough layout; on Windows use the `icacls` commands in [Quick start: Protect the TLS files](quick-start.md#protect-the-tls-files). Allow only the current user, `SYSTEM`, and `Administrators`. ServerHost checks both the certificate and key ACLs, and the message can mention the private key even when the certificate file is the one with broad access; restricting only the folder is not enough.
 
 **`check-config` warns `trust=UntrustedChain`** — this is expected for a private test CA. It does not stop the server, but browsers or probes that do not trust your CA reject the site. Clients must also receive your CA root with `--trust-root`; the leaf must match the hostname in the node endpoint (or `serverName`) and carry the `serverAuth` EKU.
 
@@ -36,7 +36,7 @@ Plain `check-config` checks the document, not the live TLS connection. `--check-
 
 **Token store operation fails or is denied** — put the store in a private directory (Unix mode 700; Windows owner-only ACL) that your account controls. Shared repository or temp directories with broad inherited ACLs are refused. The store holds digests only; plaintext tokens cannot be recovered from it.
 
-**File secret rejected** — `--secret-file-root <dir>` is required; the file must be a single owner-only file of at most 4096 bytes under that root. The `store` secret kind is not supported by the CLI.
+**File secret rejected** — a secret reference with `kind: "file"` needs `--secret-file-root <dir>`; the file must be a single owner-only file of at most 4096 bytes under that root. Certificate/key `{ "path": ... }` references are absolute paths and do not use this root. The `store` secret kind is not supported by the CLI.
 
 ## Transport and runtime
 

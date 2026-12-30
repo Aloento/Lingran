@@ -65,9 +65,9 @@ This is the same shape as the [Quick start](quick-start.md), using Windows paths
 | `selfSigned` | `acknowledgeRisk: true` | Generates a fresh ephemeral certificate at each start. High risk and unsuitable for clients that pin trust across restarts. |
 | `acme` | ACME account, directory, state, challenges, and renewal fields | Opt-in host-owned ACME lifecycle in ServerHost. Requires explicit `termsOfServiceAgreed: true`, `allowIssuance: true`, an account key secret reference, an HTTPS `directoryUrl`, a private `stateDirectory`, challenges, and renewal settings. Public-CA issuance and live DNS verification are not qualified; no dedicated ACME CLI management exists. This guide uses manual PEM/PFX. See the [Config README](../../src/TsubasaSharp.Config/README.md) for field details. |
 
-A file reference is `{ "path": "<absolute path>" }` or `{ "secret": { "kind": "environment|file|store", "name": "..." } }`. `privateKeyPassword` and `password` are secret references `{ "kind": ..., "name": ... }`. The CLI resolves `environment` and `file` references; a file reference requires `--secret-file-root <dir>`, must be a single file at most 4096 bytes under that root, and must be owner-only. The `store` secret kind is not supported by the CLI.
+Certificate fields accept two reference shapes. A file reference is `{ "path": "<absolute path>" }`: the path is read directly and is not resolved under `--secret-file-root`. A secret reference is `{ "kind": "environment|file", "name": "..." }`; `manualPem` and `manualPfx` accept it in place of a path, and `privateKeyPassword` and `password` always use this shape. The CLI resolves `environment` and `file` secret kinds and rejects `store`. For `kind: "file"`, pass `--secret-file-root <dir>`; the secret must be a single owner-only file of at most 4096 bytes under that root. `manualPem` and `manualPfx` require `--allow-external-certificate-files` for both path-based and secret-based certificate material.
 
-Both certificate and key files must be owner-only. On Windows the ACL may grant access only to the current user, `SYSTEM`, and `Administrators`; on Unix clear all group and other bits (`chmod 600`). The server checks both files and reports `host.certificate_preflight_failed` if they are too open. Certificates must be valid for the name clients use (SAN and `serverAuth` EKU).
+Both certificate and key files must be owner-only. On Windows the ACL may grant access only to the current user, `SYSTEM`, and `Administrators`; on Unix clear all group and other bits (`chmod 600`). The server checks both files directly, not just the folder, and reports `host.certificate_preflight_failed` if either is too open. Certificates must be valid for the name clients use (SAN and `serverAuth` EKU). See [Quick start: Protect the TLS files](quick-start.md#protect-the-tls-files) for copy-paste commands.
 
 `check-config` prints `certificate: source=manual-pem trust=UntrustedChain ...` plus a warning when the chain is not trusted by the host OS. That warning does not block serving, but it means browsers and active probes will reject the certificate unless they trust your CA. It is not a readiness or anti-detection claim.
 
@@ -176,7 +176,7 @@ TsubasaSharp.ServerHost token rotate --store <dir> --id <guid> [--lifetime-days 
 | `serve --config <file>` | Starts the cover listeners and optional QUIC exit in the foreground. Stop with Ctrl+C. |
 | `token issue\|list\|revoke\|rotate` | Manages bearer credentials in the configured store. |
 | `--allow-external-certificate-files` | Required for `manualPem` and `manualPfx` certificate/key files. |
-| `--secret-file-root <dir>` | Base directory for `file` secret and external-file references. |
+| `--secret-file-root <dir>` | Root directory for secret references with `kind: "file"` only. Does not apply to certificate/key `{ "path": ... }` file references. |
 | `--tls12-compatibility` | Cover-only compatibility switch; rejected with `quicStream`. |
 | `--ephemeral-ports-for-testing` | Testing only. |
 | `--help` | Prints command usage. |

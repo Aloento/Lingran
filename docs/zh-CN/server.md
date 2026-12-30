@@ -65,9 +65,9 @@
 | `selfSigned` | `acknowledgeRisk: true` | 每次启动都会生成新的临时证书。风险高，不适合需要跨重启固定信任的客户端。 |
 | `acme` | ACME 账户、目录、状态、验证与续期字段 | ServerHost 中显式启用的宿主自持 ACME 生命周期。需要显式 `termsOfServiceAgreed: true`、`allowIssuance: true`、账户密钥引用、HTTPS `directoryUrl`、私有 `stateDirectory`、验证与续期设置。公共 CA 签发与实时 DNS 验证尚未经过资格验证；没有专用的 ACME CLI 管理命令。本指南使用手动 PEM/PFX。字段细节见 [Config README](../../src/TsubasaSharp.Config/README.md)。 |
 
-文件引用形如 `{ "path": "<绝对路径>" }` 或 `{ "secret": { "kind": "environment|file|store", "name": "..." } }`。`privateKeyPassword` 与 `password` 是密钥引用 `{ "kind": ..., "name": ... }`。CLI 支持 `environment` 与 `file`；使用文件引用需要 `--secret-file-root <dir>`，文件必须是该根目录下单个、至多 4096 字节且仅所有者可访问的文件。CLI 不支持 `store` 密钥类型。
+证书字段接受两种引用形式。文件引用为 `{ "path": "<绝对路径>" }`：直接读取该绝对路径，不会在 `--secret-file-root` 下解析。密钥引用为 `{ "kind": "environment|file", "name": "..." }`；`manualPem` 与 `manualPfx` 可用它代替路径，`privateKeyPassword` 与 `password` 始终使用这种形式。CLI 支持 `environment` 与 `file` 密钥类型，拒绝 `store`。使用 `kind: "file"` 时必须传入 `--secret-file-root <dir>`；该密钥必须是根目录下单个、至多 4096 字节且仅所有者可访问的文件。`manualPem` 与 `manualPfx` 无论使用路径还是密钥引用，都需要 `--allow-external-certificate-files`。
 
-证书和私钥文件都必须仅所有者可访问。在 Windows 上 ACL 只能允许当前用户、`SYSTEM` 和 `Administrators`；在 Unix 上清除组和其他用户权限（`chmod 600`）。服务器会检查两个文件，如果权限过宽会报告 `host.certificate_preflight_failed`。证书必须对客户端使用的主机名有效（SAN 与 `serverAuth` EKU）。
+证书和私钥文件都必须仅所有者可访问。在 Windows 上 ACL 只能允许当前用户、`SYSTEM` 和 `Administrators`；在 Unix 上清除组和其他用户权限（`chmod 600`）。服务器会直接检查两个文件，而不只是文件夹；任一文件权限过宽都会报告 `host.certificate_preflight_failed`。证书必须对客户端使用的主机名有效（SAN 与 `serverAuth` EKU）。复制即用命令见[快速开始：保护 TLS 文件](quick-start.md#保护-tls-文件)。
 
 当证书链不被主机操作系统信任时，`check-config` 会打印 `certificate: source=manual-pem trust=UntrustedChain ...` 和警告。该警告不阻止启动，但意味着除非浏览器或探测端信任你的 CA，否则它们会拒绝该证书；这不是就绪或抗检测声明。
 
@@ -176,7 +176,7 @@ TsubasaSharp.ServerHost token rotate --store <dir> --id <guid> [--lifetime-days 
 | `serve --config <file>` | 在前台启动 cover 监听器和可选的 QUIC 出口。Ctrl+C 停止。 |
 | `token issue\|list\|revoke\|rotate` | 管理配置存储中的 bearer 凭据。 |
 | `--allow-external-certificate-files` | `manualPem` 与 `manualPfx` 证书和私钥文件的必需参数。 |
-| `--secret-file-root <dir>` | `file` 密钥引用与外部文件引用的根目录。 |
+| `--secret-file-root <dir>` | 仅用于 `kind: "file"` 的密钥引用根目录；不适用于证书/私钥的 `{ "path": ... }` 文件引用。 |
 | `--tls12-compatibility` | 仅 cover 的兼容开关；存在 `quicStream` 时被拒绝。 |
 | `--ephemeral-ports-for-testing` | 仅用于测试。 |
 | `--help` | 打印命令用法。 |

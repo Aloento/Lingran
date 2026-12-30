@@ -10,7 +10,7 @@
 | Requirement | Notes |
 | :--- | :--- |
 | **.NET SDK 11.0.101** | Pinned by `global.json`; projects target `net11.0`. Needed to build or publish from source. |
-| **Python 3.12+** | Used by `scripts/ci/stage-msquic.py`, the documentation check, and packaging helpers. |
+| **Python 3.10+** | Used by `scripts/ci/stage-msquic.py`, the documentation check, and packaging helpers. |
 | **PowerShell 7** (`pwsh`) | Needed for the Windows x64 packaging script. |
 | **MsQuic 2.6.5 OpenSSL runtime** | App-local `msquic.dll` on Windows, `libmsquic.so.2` on Linux, or `libmsquic.dylib` on macOS. Not committed; stage the pinned artifact with `scripts/ci/stage-msquic.py` or supply the official Windows/Linux package. Linux also needs `libssl3t64` and `libnuma1`. The pinned macOS dylibs are self-built release assets with a macOS 13 deployment target. |
 | **TLS material** | Server certificate and private key, plus a PEM trust-root bundle for clients. See [Server configuration](server.md#certificates). |
@@ -100,12 +100,12 @@ Before the quick start, prepare:
 
 | File | Purpose | Permissions |
 | :--- | :--- | :--- |
-| `ca.pem` | Trust root bundle passed to clients as `--trust-root` (or `--dns-trust-root` for encrypted DNS). UTF-8 PEM with 1–64 `CERTIFICATE` blocks, at most 1 MiB. | Protect according to your environment. |
+| `ca.pem` | Trust root bundle passed to QUIC clients as `--trust-root`. Encrypted DNS needs a separate `--dns-trust-root` bundle that trusts the DNS endpoint certificate (see [Client configuration: DNS](client.md#dns)); this file works for DNS only if it actually contains that DNS server's issuing root. UTF-8 PEM with 1–64 `CERTIFICATE` blocks, at most 1 MiB. | Protect according to your environment. |
 | `server.pem` | Leaf certificate for the hostname clients connect to, including a matching SAN and `serverAuth` EKU, issued by a CA the client trusts. | Owner-only. |
 | `server-key.pem` | Private key for `server.pem`. | Owner-only. |
 | Token store directory | Holds digest-only `bearer-tokens.json`. | Owner-only directory. |
 
-On Unix set `chmod 600 server.pem server-key.pem` and `chmod 700 tokens`. On Windows restrict the certificate, key, and token-store ACLs to the current user, `SYSTEM`, and `Administrators`. ServerHost checks the permissions of both the certificate and key before loading them, and refuses broad ACLs.
+On Unix, run `chmod 600 <tsubasa-dir>/pki/server.pem <tsubasa-dir>/pki/server-key.pem` and `chmod 700 <tsubasa-dir>/tokens` (use your token-store path). On Windows, restrict the certificate, key, and token-store ACLs to the current user, `SYSTEM`, and `Administrators`. The copy-paste `icacls` commands for both TLS files are in [Quick start: Protect the TLS files](quick-start.md#protect-the-tls-files). ServerHost checks the permissions of both the certificate and key before loading them and refuses broad ACLs; the error can name the private key even when the certificate file is the one too open. Restricting the folder alone does not replace these file checks.
 
 Obtain a certificate from your own CA or a public CA for this walkthrough (manual PEM files). The schema also supports `acme`, and ServerHost composes an opt-in host-owned ACME lifecycle with explicit consent settings, but public-CA issuance and live DNS verification are not qualified and there is no dedicated ACME CLI management. See [Server configuration](server.md#certificates).
 

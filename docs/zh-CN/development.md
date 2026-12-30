@@ -7,7 +7,7 @@
 ## 前置要求
 
 - 由 `global.json` 固定的 **.NET SDK 11.0.101**（目标框架 `net11.0`）。
-- **Python 3.12+**，用于 `scripts/ci/stage-msquic.py`、文档检查与打包辅助脚本。
+- **Python 3.10+**，用于 `scripts/ci/stage-msquic.py`、文档检查与打包辅助脚本。
 - **PowerShell 7**（`pwsh`），用于 Windows x64 打包脚本。
 - 原生门控的 QUIC-STREAM/1 测试需要暂存的 **MsQuic 2.6.5 OpenSSL** 运行时。`scripts/ci/stage-msquic.py` 支持从固定来源获取 `win-x64`、`win-arm64`、`linux-x64`、`linux-arm64`、`osx-arm64` 与 `osx-x64`；二进制文件不随仓库提交。Linux 需要 `libssl3t64` 与 `libnuma1`。macOS dylib 由 `.github/workflows/build-msquic-darwin.yml` 从固定的 MsQuic v2.6.5 与 OpenSSL 源码自构建，并作为部署目标为 macOS 13 的发布资产固定下来；见 [MsQuic 来源说明](../../native/msquic/PROVENANCE.md)。
 

@@ -10,13 +10,34 @@ This walkthrough runs one exit server and one client on Windows x64 using the de
 ## Before you start
 
 - Install the [Windows x64 reference bundle or self-contained binaries](install.md). This walkthrough runs from a working folder `C:\tsubasa` laid out like the reference bundle: `cli\tsubasa.exe` and `server\TsubasaSharp.ServerHost.exe` (each beside its own native DLLs), with `pki\` and the JSON files added at the root. If you published from source, copy `out\cli` and `out\server` into that folder. On Linux or macOS, use the Unix binary names, POSIX absolute paths, and the matching staged runtime (`libmsquic.so.2` or `libmsquic.dylib`).
-- Have these TLS files ready in `C:\tsubasa\pki\` (create the folder and restrict it to your account):
+- Have these TLS files ready in `C:\tsubasa\pki\` (create the folder; protect both files as shown below):
   - `ca.pem` — the CA certificate (or bundle) the client will trust.
   - `server.pem` — a leaf certificate issued for `edge.example.com`, with `subjectAltName=DNS:edge.example.com` and `extendedKeyUsage=serverAuth`.
   - `server-key.pem` — the matching private key.
-- Use a certificate from your own CA or a public CA. This walkthrough uses manual PEM files and does not require ACME. For a lab, generate a short-lived test CA and leaf with your usual PKI tooling; a private CA is fine as long as the client passes its root in `ca.pem`.
-- Make `C:\tsubasa` and its TLS files owner-only. On Windows allow only your account, `SYSTEM`, and `Administrators`. On Unix use `chmod 700 /etc/tsubasa` and `chmod 600 server.pem server-key.pem`.
+- Use a certificate from your own CA or a public CA. This walkthrough uses manual PEM files and does not require ACME. For a lab, generate a short-lived test CA and leaf with your usual PKI tooling (for example, OpenSSL or the CA tooling your organization provides); a private CA is fine as long as the client passes its root in `ca.pem`.
+- Keep the TLS files and token store owner-only. ServerHost checks the ACLs of both TLS files directly, not just the folder; see [Protect the TLS files](#protect-the-tls-files) below.
 - Open TCP 443 and UDP 8443 in the server firewall if clients connect from another machine.
+
+## Protect the TLS files
+
+ServerHost checks both the certificate and key before loading them. Restricting the folder alone is not enough. If either file is readable by another account or group, the server refuses it with `host.certificate_preflight_failed`; the error can name the private key even when the certificate file is the one with broad access.
+
+On Windows, run these PowerShell commands to replace inherited ACLs on both files with access for your account, `SYSTEM`, and `Administrators` only:
+
+```powershell
+$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+icacls C:\tsubasa\pki\server.pem /inheritance:r /grant:r "${me}:F" '*S-1-5-18:F' '*S-1-5-32-544:F'
+icacls C:\tsubasa\pki\server-key.pem /inheritance:r /grant:r "${me}:F" '*S-1-5-18:F' '*S-1-5-32-544:F'
+```
+
+On Unix, from the working folder (replace `/path/to/tsubasa` with its actual path):
+
+```bash
+chmod 700 /path/to/tsubasa
+chmod 600 /path/to/tsubasa/pki/server.pem /path/to/tsubasa/pki/server-key.pem
+```
+
+See [Install: TLS assets and permissions](install.md#tls-assets-and-permissions) and [Troubleshooting: certificates and tokens](troubleshooting.md#certificates-and-tokens).
 
 ## 1. Create the server configuration
 

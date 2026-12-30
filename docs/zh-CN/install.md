@@ -10,7 +10,7 @@
 | 要求 | 说明 |
 | :--- | :--- |
 | **.NET SDK 11.0.101** | 由 `global.json` 固定；项目目标框架为 `net11.0`。从源码构建或发布时需要。 |
-| **Python 3.12+** | 用于 `scripts/ci/stage-msquic.py`、文档检查与打包辅助脚本。 |
+| **Python 3.10+** | 用于 `scripts/ci/stage-msquic.py`、文档检查与打包辅助脚本。 |
 | **PowerShell 7**（`pwsh`） | Windows x64 打包脚本需要。 |
 | **MsQuic 2.6.5 OpenSSL 运行时** | Windows 为应用本地 `msquic.dll`，Linux 为 `libmsquic.so.2`，macOS 为 `libmsquic.dylib`。不随仓库提交；用 `scripts/ci/stage-msquic.py` 暂存固定产物，或提供官方 Windows/Linux 包。Linux 还需要 `libssl3t64` 和 `libnuma1`。固定的 macOS dylib 是自构建的发布资产，部署目标为 macOS 13。 |
 | **TLS 材料** | 服务端证书和私钥，以及供客户端使用的 PEM 信任根包。见[服务端配置](server.md#证书)。 |
@@ -100,12 +100,12 @@ Copy-Item tmp/native-staged/msquic.dll out/server/msquic.dll -Force
 
 | 文件 | 用途 | 权限 |
 | :--- | :--- | :--- |
-| `ca.pem` | 信任根包，经 `--trust-root` 传给客户端（加密 DNS 使用 `--dns-trust-root`）。UTF-8 PEM，包含 1–64 个 `CERTIFICATE` 块，至多 1 MiB。 | 按环境要求保护。 |
+| `ca.pem` | 信任根包，经 `--trust-root` 传给 QUIC 客户端。加密 DNS 需要单独的 `--dns-trust-root` 信任包来信任 DNS 端点证书（见[客户端配置：DNS](client.md#dns)）；只有该文件确实包含该 DNS 服务器的签发根时才可用于 DNS。UTF-8 PEM，包含 1–64 个 `CERTIFICATE` 块，至多 1 MiB。 | 按环境要求保护。 |
 | `server.pem` | 客户端所连接主机名的叶子证书，包含匹配的 SAN 与 `serverAuth` EKU，由客户端信任的 CA 签发。 | 仅所有者可访问。 |
 | `server-key.pem` | `server.pem` 的私钥。 | 仅所有者可访问。 |
 | 令牌存储目录 | 保存仅含摘要的 `bearer-tokens.json`。 | 仅所有者可访问的目录。 |
 
-在 Unix 上执行 `chmod 600 server.pem server-key.pem` 和 `chmod 700 tokens`。在 Windows 上把证书、私钥和令牌存储目录的 ACL 限制为当前用户、`SYSTEM` 和 `Administrators`。ServerHost 在加载证书和私钥之前都会检查权限，并拒绝过宽的 ACL。
+在 Unix 上执行 `chmod 600 <tsubasa-dir>/pki/server.pem <tsubasa-dir>/pki/server-key.pem` 和 `chmod 700 <tsubasa-dir>/tokens`（把 `tokens` 换成你的令牌存储路径）。在 Windows 上把证书、私钥和令牌存储目录的 ACL 限制为当前用户、`SYSTEM` 和 `Administrators`；两个 TLS 文件的 `icacls` 复制即用命令见[快速开始：保护 TLS 文件](quick-start.md#保护-tls-文件)。ServerHost 在加载证书和私钥之前都会检查权限，并拒绝过宽的 ACL；即使权限过宽的是证书文件，错误也可能提到私钥。仅限制文件夹不能替代这些文件检查。
 
 本演练使用手动 PEM 文件，请从自己的 CA 或公共 CA 取得证书。schema 也支持 `acme`，ServerHost 会在显式配置后组合宿主自持的 ACME 生命周期；但公共 CA 签发与实时 DNS 验证尚未经过资格验证，也没有专用的 ACME CLI 管理命令。见[服务端配置](server.md#证书)。
 

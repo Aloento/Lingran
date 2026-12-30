@@ -7,7 +7,7 @@ This page is for contributors and operators building from source. User-facing se
 ## Prerequisites
 
 - **.NET SDK 11.0.101** pinned by `global.json` (target framework `net11.0`).
-- **Python 3.12+** for `scripts/ci/stage-msquic.py`, documentation checks, and packaging helpers.
+- **Python 3.10+** for `scripts/ci/stage-msquic.py`, documentation checks, and packaging helpers.
 - **PowerShell 7** (`pwsh`) for the Windows x64 packaging scripts.
 - For native-gated QUIC-STREAM/1 tests: a staged **MsQuic 2.6.5 OpenSSL** runtime. `scripts/ci/stage-msquic.py` supports `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-arm64`, and `osx-x64` from pinned sources; binaries are not committed. Linux needs `libssl3t64` and `libnuma1`. macOS dylibs are self-built from pinned MsQuic v2.6.5 and OpenSSL sources by `.github/workflows/build-msquic-darwin.yml` and pinned as release assets with a macOS 13 deployment target; see [MsQuic provenance](../../native/msquic/PROVENANCE.md).
 

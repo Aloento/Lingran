@@ -10,13 +10,34 @@
 ## 开始之前
 
 - 安装 [Windows x64 参考包或自包含二进制文件](install.md)。本演练在类似参考包布局的工作目录 `C:\tsubasa` 中运行：包含 `cli\tsubasa.exe` 与 `server\TsubasaSharp.ServerHost.exe`（各自旁边有对应的原生 DLL），并在根目录加入 `pki\` 和 JSON 文件。如果从源码发布，请把 `out\cli` 与 `out\server` 复制到该目录。在 Linux 或 macOS 上使用 Unix 二进制文件名、POSIX 绝对路径及匹配的暂存运行时（`libmsquic.so.2` 或 `libmsquic.dylib`）。
-- 在 `C:\tsubasa\pki\` 中准备好以下 TLS 文件（创建该目录并限制为你的账户可访问）：
+- 在 `C:\tsubasa\pki\` 中准备好以下 TLS 文件（创建该目录，并按下方说明保护两个文件）：
   - `ca.pem` —— 客户端要信任的 CA 证书（或证书包）。
   - `server.pem` —— 为 `edge.example.com` 签发的叶子证书，包含 `subjectAltName=DNS:edge.example.com` 与 `extendedKeyUsage=serverAuth`。
   - `server-key.pem` —— 与之匹配的私钥。
 - 使用自己的 CA 或公共 CA 签发的证书。本演练使用手动 PEM 文件，不需要 ACME。用于实验时，请用常用 PKI 工具生成短期测试 CA 和叶子证书；只要客户端在 `ca.pem` 中提供私有 CA 根证书即可。
-- 让 `C:\tsubasa` 及其 TLS 文件仅所有者可访问。在 Windows 上只允许当前账户、`SYSTEM` 和 `Administrators`；在 Unix 上执行 `chmod 700 /etc/tsubasa` 与 `chmod 600 server.pem server-key.pem`。
+- 让 TLS 文件与令牌存储仅所有者可访问。ServerHost 会直接检查两个 TLS 文件的 ACL，仅限制文件夹并不够；见下文[保护 TLS 文件](#保护-tls-文件)。
 - 如果客户端从其他机器连接，请在服务器防火墙放行 TCP 443 和 UDP 8443。
+
+## 保护 TLS 文件
+
+ServerHost 在加载前会分别检查证书和私钥两个文件。仅限制文件夹权限并不够。任一文件可被其他账户或组读取时，服务器会以 `host.certificate_preflight_failed` 拒绝；即使权限过宽的是证书文件，错误也可能提到私钥。
+
+在 Windows 上，运行以下 PowerShell 命令，将两个文件的继承 ACL 替换为仅允许你的账户、`SYSTEM` 和 `Administrators` 访问：
+
+```powershell
+$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+icacls C:\tsubasa\pki\server.pem /inheritance:r /grant:r "${me}:F" '*S-1-5-18:F' '*S-1-5-32-544:F'
+icacls C:\tsubasa\pki\server-key.pem /inheritance:r /grant:r "${me}:F" '*S-1-5-18:F' '*S-1-5-32-544:F'
+```
+
+在 Unix 上，请将 `/path/to/tsubasa` 替换为实际工作目录后执行：
+
+```bash
+chmod 700 /path/to/tsubasa
+chmod 600 /path/to/tsubasa/pki/server.pem /path/to/tsubasa/pki/server-key.pem
+```
+
+另见[安装：TLS 材料与权限](install.md#tls-材料与权限)与[故障排查：证书与令牌](troubleshooting.md#证书与令牌)。
 
 ## 1. 创建服务端配置
 

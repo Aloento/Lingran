@@ -153,9 +153,9 @@ CLI 支持 `environment` 与 `file` 凭据引用。`file` 需要 `--secret-file-
 | `dot` | `host`：主机名或 IP 字面量；可选 `port`（默认 853）。 |
 | `udp` / `tcp` | `address`：IP 字面量；可选 `port`（默认 53）。 |
 
-加密 DNS（`doh` 与 `dot`）需要 `--dns-trust-root <file>`。CLI schema 没有 DNS bootstrap 地址字段，因此基于主机名的 DoH/DoT 端点会以 `bootstrap_required` 失败关闭；当前请在 `doh` URL 或 `dot.host` 中使用 IP 字面量。`fakeIp` 仅存在于 schema：CLI 会以 `cli.dns_fakeip_unsupported` 拒绝它。
+加密 DNS（`doh` 与 `dot`）需要 `--dns-trust-root <file>`。该信任包会替换加密 DNS 的平台信任根，必须能验证 DNS 端点服务器的 TLS 证书；它与 QUIC 的 `--trust-root` 是分开的。CLI schema 没有 DNS bootstrap 地址字段，因此基于主机名的 DoH/DoT 端点会以 `bootstrap_required` 失败关闭；当前请在 `doh` URL 或 `dot.host` 中使用 IP 字面量。`fakeIp` 仅存在于 schema：CLI 会以 `cli.dns_fakeip_unsupported` 拒绝它。
 
-使用 IP 字面量 DoT 上游的自定义 DNS 示例（运行时传入 `--dns-trust-root ca.pem`）：
+使用 IP 字面量 DoT 上游的自定义 DNS 示例。请通过 `--dns-trust-root <file>` 传入单独为 DoT 服务器准备的 PEM 信任包；对 `1.1.1.1:853`，该信任包必须信任 Cloudflare 的 DoT 证书（例如包含其证书链对应的公共根 CA）。不要传入快速开始中为 QUIC 服务器创建的私有 `ca.pem`，除非它确实签发了该 DoT 服务器的证书。
 
 ```json
 "dns": {

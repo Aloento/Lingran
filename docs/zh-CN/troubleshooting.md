@@ -14,7 +14,7 @@ TsubasaSharp.ServerHost check-config --config server.json --allow-external-certi
 TsubasaSharp.ServerHost token list --store tokens
 ```
 
-普通 `check-config` 只检查文档，不检查真实 TLS 连接。`--check-secrets` 为客户端增加凭据解析与宿主组合；服务端不需要它。配置使用文件引用时加 `--secret-file-root <dir>`，使用加密 DNS 时加 `--dns-trust-root <file>`。
+普通 `check-config` 只检查文档，不检查真实 TLS 连接。`--check-secrets` 为客户端增加凭据解析与宿主组合；服务端不需要它。仅当配置使用 `kind: "file"` 的密钥引用（例如客户端凭据、服务端 `privateKeyPassword`/`password`，或以密钥形式提供的证书/私钥）时才加 `--secret-file-root <dir>`；它不适用于证书/私钥的 `{ "path": "..." }` 文件引用，这些路径是绝对路径。使用 `manualPem`/`manualPfx` 时，无论证书材料来自路径还是密钥引用，服务端 `check-config` 与 `serve` 都需要 `--allow-external-certificate-files`。使用加密 DNS 时加 `--dns-trust-root <file>`。
 
 ## 配置错误
 
@@ -26,7 +26,7 @@ TsubasaSharp.ServerHost token list --store tokens
 
 **`host.quic_stream_credential_store_unavailable [$.quicStream.tokenStoreDirectory]`** —— 令牌存储目录不存在。在服务端 `check-config` 或 `serve` 之前先签发令牌；当父目录允许私有权限时 `token issue` 会创建存储。服务器在配置校验时不会创建它。
 
-**`host.certificate_preflight_failed [$.certificate]`** —— 证书或私钥文件可被其他账户或组读取。同时限制两个文件：Unix 上执行 `chmod 600 server.pem server-key.pem`；Windows 上只允许当前用户、`SYSTEM` 和 `Administrators`。即使权限过宽的是证书文件，消息也可能提到私钥。
+**`host.certificate_preflight_failed [$.certificate]`** —— 证书或私钥文件可被其他账户或组读取。同时限制两个文件：演练目录布局下，Unix 执行 `chmod 600 /path/to/tsubasa/pki/server.pem /path/to/tsubasa/pki/server-key.pem`；Windows 使用[快速开始：保护 TLS 文件](quick-start.md#保护-tls-文件)中的 `icacls` 命令。只允许当前用户、`SYSTEM` 和 `Administrators`。ServerHost 会检查证书和私钥两个文件的 ACL，即使权限过宽的是证书文件，消息也可能提到私钥；仅限制文件夹并不够。
 
 **`check-config` 警告 `trust=UntrustedChain`** —— 对私有测试 CA 是预期行为。它不阻止服务端运行，但不受信任的浏览器或探测端会拒绝该站点。客户端也必须通过 `--trust-root` 获得你的 CA 根；叶子证书必须匹配节点 endpoint（或 `serverName`）中的主机名，并带 `serverAuth` EKU。
 
@@ -36,7 +36,7 @@ TsubasaSharp.ServerHost token list --store tokens
 
 **令牌存储操作失败或无权限** —— 把存储放到当前账户控制的私有目录（Unix 模式 700；Windows 仅所有者 ACL）。继承过宽 ACL 的共享仓库或临时目录会被拒绝。存储只保存摘要，无法从中恢复明文令牌。
 
-**文件密钥被拒绝** —— 需要 `--secret-file-root <dir>`；文件必须是该根目录下单个、至多 4096 字节且仅所有者可访问的文件。CLI 不支持 `store` 密钥类型。
+**文件密钥被拒绝** —— `kind: "file"` 的密钥引用需要 `--secret-file-root <dir>`；文件必须是该根目录下单个、至多 4096 字节且仅所有者可访问的文件。证书/私钥的 `{ "path": ... }` 引用是绝对路径，不使用这个根目录。CLI 不支持 `store` 密钥类型。
 
 ## 传输与运行时
 

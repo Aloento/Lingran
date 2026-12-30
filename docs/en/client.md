@@ -153,9 +153,9 @@ Embedded catalog: release `v20261227` with 16 sets: `airlane-cn`, `airlane-ads`,
 | `dot` | `host`: hostname or IP literal; optional `port` (default 853). |
 | `udp` / `tcp` | `address`: IP literal; optional `port` (default 53). |
 
-Encrypted DNS (`doh` and `dot`) requires `--dns-trust-root <file>`. The CLI schema has no DNS bootstrap address field, so hostname-based DoH/DoT endpoints fail closed with `bootstrap_required`; use an IP literal in the `doh` URL or `dot.host` today. `fakeIp` exists in the schema only: the CLI rejects it with `cli.dns_fakeip_unsupported`.
+Encrypted DNS (`doh` and `dot`) requires `--dns-trust-root <file>`. The bundle replaces platform trust roots for encrypted DNS and must validate the DNS endpoint's TLS certificate; the QUIC `--trust-root` is separate. The CLI schema has no DNS bootstrap address field, so hostname-based DoH/DoT endpoints fail closed with `bootstrap_required`; use an IP literal in the `doh` URL or `dot.host` today. `fakeIp` exists in the schema only: the CLI rejects it with `cli.dns_fakeip_unsupported`.
 
-Example custom DNS using an IP-literal DoT upstream (pass `--dns-trust-root ca.pem`):
+Example custom DNS using an IP-literal DoT upstream. Pass a separate PEM trust bundle for the DoT server with `--dns-trust-root <file>`; for `1.1.1.1:853` it must trust Cloudflare's DoT certificate (for example, it must contain the relevant public root CA). Do not pass the private `ca.pem` created for the QUIC server in Quick start unless it actually issued the DoT server's certificate.
 
 ```json
 "dns": {
