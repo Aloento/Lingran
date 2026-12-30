@@ -441,7 +441,9 @@ jobs:
   ios-build:
     name: iOS simulator build and managed tests (no device runtime or Apple signing)
     needs: checks
-    runs-on: macos-latest
+    # .NET 11 iOS workload 27.3 requires Xcode 27.3; macos-latest currently ships Xcode 26.6.
+    # GitHub's xcode-27 image provides Xcode 27.3 (observed on runs 52698304050 and the image README).
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - name: Checkout
