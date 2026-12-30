@@ -221,22 +221,23 @@ silently dropped by the kernel and never leak to egress. Do not claim completed 
   `tsl3gate`/`tsl3gate_nat`/`tsl3gate_scrub`, and never modifies the default route. The dual-stack harness opens its
   own second utun as a controlled egress (MTU 1280, `192.0.2.10/32`, `2001:db8:eeee::1/128`) and adds only
   `1.1.1.1/32` and `2606:4700:4700::1111/128` host routes; it sends raw TCP/UDP/ICMP packets and injects upstream
-  ICMP/ICMPv6 errors. **Milestone gate run `52834104449` (2026-12-30)**: unit step passed; real kernel tests 4/5
-  passed, with only the IPv4 Fragmentation Needed assertion failing (the XNU limitation below). The current workflow
-  also runs `Real_macos_gateway_ipv4_frag_needed_xnu_mcopy_limitation`, which asserts that the kernel drops the flow with
-  no leak and that rollback/restoration succeeds; it is a known-limitation check, not a requirement-satisfaction gate.
+  ICMP/ICMPv6 errors. **Gate run `52838649976` (2026-12-30) on tip `62cc19d0`**: unit step
+  249/249 passed; real kernel tests 6/6 passed. `Real_macos_gateway_ipv4_frag_needed_xnu_mcopy_limitation` is an
+  explicit known-limitation check asserting no egress leak, `delivered=False`, and rollback/restoration; it is **not**
+  a requirement-satisfaction gate. Earlier milestone run `52834104449` passed 4/5 real tests, with only the IPv4
+  Fragmentation Needed assertion failing (the XNU limitation below).
   - Existing IPv4 gates still pass: `Real_macos_gateway_ipv4_nat_filter_icmp_tcp_and_cleanup`,
     `Real_macos_gateway_translates_kernel_icmp_errors_for_nat44`, and
     `Real_macos_gateway_if_bound_state_not_admitted_on_second_interface` (egress pinning: state created on `en0` is not
     admitted on an independent utun with only a host route; returns resume on `en0`; rollback restores `/etc/pf.conf`,
     both forwarding sysctls, PF state and routes).
-  - `Real_macos_gateway_dual_stack_nat66_icmpv6_tcp_udp_mss_and_cleanup` passes on run `52834104449`: exclusive utun
+  - `Real_macos_gateway_dual_stack_nat66_icmpv6_tcp_udp_mss_and_cleanup` passed in run `52838649976` (also `52834104449`): exclusive utun
     with IPv4+IPv6 gateways, both forwarding sysctls, owned pool routes, PF hook/load/readback including
     `keep state (if-bound)` and scrub rules, NAT66 ICMPv6 echo request/reply, NAT66 UDP request/reply (PF remaps the
     source port; the reply uses the translated wire port), NAT66 TCP and NAT44 TCP with inbound/outbound MSS clamp
     (1220 IPv6 / 1240 IPv4 at egress MTU 1280), translated ICMPv6 Port Unreachable (outer and quoted lease tuple),
     mandatory IPv6 isolation drops under allow-all, per-lease PF state cleanup for both leases, and full rollback.
-  - `Real_macos_gateway_kernel_pmtu_and_time_exceeded_dual_stack` on run `52834104449` proved: IPv6 Packet Too Big
+  - `Real_macos_gateway_kernel_pmtu_and_time_exceeded_dual_stack` in run `52838649976` proved: IPv6 Packet Too Big
     (type 2 code 0 MTU 1280, kernel-generated with quoted original tuple), kernel local IPv4 Time Exceeded at
     hop-limit 1 (`TUN RX len=56 ipv4 100.64.10.1->100.64.10.2 proto=1 ... payload0=11`), and upstream IPv4 Time
     Exceeded (type 11 code 0) and IPv6 Time Exceeded (type 3 code 0) matched and translated by PF state to the lease
