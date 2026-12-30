@@ -955,6 +955,9 @@ public sealed class QuicStreamLoopbackTests
 
             await using RawThinClient third = await harness.ConnectRawAsync(cancellationToken: ct);
             await third.AdmitAsync(harness.Token, ct);
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(
+                () => harness.Server.Statistics.AcceptedConnections == 2, TimeSpan.FromSeconds(5)),
+                "The server did not record the admitted replacement connection.");
             stats = harness.Server.Statistics;
             Assert.Equal(2, stats.AcceptedConnections);
             Assert.Equal(1, stats.ActiveConnections);

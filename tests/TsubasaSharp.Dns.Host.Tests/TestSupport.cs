@@ -165,11 +165,13 @@ internal sealed class TlsTestMaterial
         using X509Certificate2 issued = request.Create(issuer, notBefore, notAfter, serial);
         using X509Certificate2 withKey = issued.CopyWithPrivateKey(key);
         byte[] pfx = withKey.Export(X509ContentType.Pfx, TestPassword);
-        // Windows Schannel cannot use EphemeralKeySet for server credentials. Without PersistKeySet,
-        // the transient key-store entry is tied to the certificate object and removed when it is disposed.
-        X509KeyStorageFlags flags = OperatingSystem.IsWindows()
-            ? X509KeyStorageFlags.UserKeySet | X509KeyStorageFlags.Exportable
-            : X509KeyStorageFlags.EphemeralKeySet | X509KeyStorageFlags.Exportable;
+        // macOS rejects EphemeralKeySet; Windows Schannel cannot use ephemeral server credentials.
+        // Without PersistKeySet, the transient key-store entry is tied to the certificate object
+        // and removed when it is disposed.
+        X509KeyStorageFlags flags = X509KeyStorageFlags.Exportable |
+            (OperatingSystem.IsWindows() ? X509KeyStorageFlags.UserKeySet :
+             OperatingSystem.IsLinux() ? X509KeyStorageFlags.EphemeralKeySet :
+             X509KeyStorageFlags.DefaultKeySet);
         return X509CertificateLoader.LoadPkcs12(pfx, TestPassword, flags);
     }
 }

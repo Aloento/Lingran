@@ -120,9 +120,8 @@ non-product prerelease `native-msquic-2.6.5-darwin.1`:
   Both dylibs were downloaded from the pinned release assets and hash-verified by
   `scripts/ci/stage-msquic.py` locally on Windows and in CI; the manifest check and staging
   pass for all six RIDs.
-- CI is wired to run native tests on Windows x64 and Ubuntu 24.04 x64, and its `macos-native`
-  job runs the QuicStreams and CLI native-gated QUIC groups on macOS 15 arm64 and x64 against
-  the pinned dylibs. The ServerHost native group is not enabled there yet because it trips the
-  pre-existing macOS `EphemeralKeySet` certificate-loading failure tracked separately;
-  Linux/Windows ARM64 remain cross-build-only without execution, and Android/iOS are not
-  available or executed. Production qualification remains unverified.
+- CI runs native tests on Windows x64 and Ubuntu 24.04 x64, and its `macos-native` job runs
+  the QuicStreams (72), CLI (117) and ServerHost native (4) groups on macOS 15 arm64 and x64
+  against the pinned dylibs with zero-skip assertions. Linux/Windows ARM64 remain
+  cross-build-only without execution, and Android/iOS are not available or executed.
+  Production qualification remains unverified.

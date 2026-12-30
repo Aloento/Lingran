@@ -183,11 +183,40 @@ public sealed class CliTunTests
                     return createdHost;
                 },
             };
-            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-
-            CliHarnessResult result = await CliHarness.RunAsync(
+            // Cancellation is the stop control for the long-running host, not a startup deadline.
+            // Under load the journal apply and route setup can exceed a fixed short timer, so wait
+            // for the readiness marker before requesting shutdown.
+            using var stop = new CancellationTokenSource();
+            using var output = new SynchronizedStringWriter();
+            using var error = new SynchronizedStringWriter();
+            Task<int> runTask = CliCommandLine.RunAsync(
                 ["run", "--config", path, "--tun-adapter", "ts-tun-test", "--tun-state-dir", stateDirectory, "--tun-create"],
-                cancellation.Token, tunRuntime: runtime);
+                output, error, stop.Token, tunRuntime: runtime);
+            const string readyMarker = "tun: ready adapter=ts-tun-test mtu=1500";
+            long readyDeadline = Environment.TickCount64 + (long)TimeSpan.FromSeconds(60).TotalMilliseconds;
+            while (!runTask.IsCompleted
+                && Environment.TickCount64 < readyDeadline
+                && !output.ToString().Contains(readyMarker, StringComparison.Ordinal))
+            {
+                await Task.Delay(10);
+            }
+            if (!output.ToString().Contains(readyMarker, StringComparison.Ordinal))
+            {
+                stop.Cancel();
+                try
+                {
+                    await runTask.WaitAsync(TimeSpan.FromSeconds(30));
+                }
+                catch (Exception)
+                {
+                }
+                Assert.Fail("CLI did not report TUN readiness. stdout: " + output + " stderr: " + error);
+            }
+
+            stop.Cancel();
+            using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            int exitCode = await runTask.WaitAsync(shutdown.Token);
+            CliHarnessResult result = new(exitCode, output.ToString(), error.ToString());
 
             Assert.True(result.ExitCode == 0, "CLI run failed: " + result.AllOutput);
             Assert.Equal("", result.StandardError);

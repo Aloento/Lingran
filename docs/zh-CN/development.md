@@ -50,7 +50,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNative
 
 `-p:MsQuicNativeDll` 只让四个原生测试项目按当前主机 RID（或显式指定的 RID）自包含构建，并把该库复制到测试程序集旁；相对路径从仓库根目录解析。不提供该属性时仍为纯托管构建，原生测试保持跳过。暂存脚本按 `native/msquic/manifest.json` 校验每个归档与成员，缺失或不匹配即失败。
 
-原生门控用例是回环测试；本机已记录证据为 Windows x64。CI 会暂存固定运行时，并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生测试；`macos-native` 作业在 macOS arm64 与 x64（`macos-15`、`macos-15-intel`）上用固定 dylib 执行 QuicStreams 与 CLI 的原生门控 QUIC 组。ServerHost 原生组暂未在该作业启用：它会启动 ServerHost，并触发既有的 macOS `EphemeralKeySet` 证书加载失败；单独的 `build-test` macOS 运行器仍为纯托管构建/测试（这些托管测试修复另行跟踪），且 `macos-native` 的 CLI 组排除了该运行器已知的 ServerHost TLS 启动失败用例。CI 还对 `win-arm64`、`linux-arm64` 的 CLI/ServerHost 输出做交叉构建（不执行），附带已暂存库。这些测试不覆盖远程节点、丢包网络、Android 或 iOS。
+原生门控用例是回环测试；本机已记录证据为 Windows x64。CI 会暂存固定运行时，并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生测试；`macos-native` 作业在 macOS arm64 与 x64（`macos-15`、`macos-15-intel`）上用固定 dylib 执行 QuicStreams（72）、CLI（117）与 ServerHost 原生组（4），并断言所选测试无一跳过。`build-test` 的 macOS 运行器执行纯托管测试套件（含 Network.framework TLS 1.3 opt-in 步骤）。CI 还对 `win-arm64`、`linux-arm64` 的 CLI/ServerHost 输出做交叉构建（不执行），附带已暂存库。这些测试不覆盖远程节点、丢包网络、Android 或 iOS。
 
 组合服务端的本地主动探测基线（冻结的 v0 观测与 JSON 报告）可通过原生门控验收测试重复执行；
 设计见 [ADR-0001](../adr/ADR-0001-anti-detect-hardening.md)（英文）：
