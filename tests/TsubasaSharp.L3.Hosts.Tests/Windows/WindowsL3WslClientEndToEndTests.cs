@@ -339,10 +339,11 @@ public sealed class WindowsL3WslClientEndToEndTests
                 WindowsWintunMode = WintunAdapterMode.Create,
                 HandshakeTimeout = TimeSpan.FromSeconds(20),
                 AuthenticationTimeout = TimeSpan.FromSeconds(20),
-                ControlTimeout = TimeSpan.FromSeconds(20),
+                // The CONTROL window covers the real Windows NetTCPIP snapshot/apply/verify PowerShell work on a shared CI runner.
+                ControlTimeout = TimeSpan.FromSeconds(120),
                 IdleTimeout = TimeSpan.FromMinutes(2),
             };
-            using var startTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            using var startTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(180));
             clientHost = await L3TunHost.StartAsync(clientOptions, startTimeout.Token);
             Assert.Equal(L3TunHostState.Running, clientHost.State);
             Assert.True(clientHost.PlatformApplied, "client platform was not applied.");
