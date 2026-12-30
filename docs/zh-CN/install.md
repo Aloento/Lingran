@@ -24,7 +24,7 @@
 | **Linux x64** | CI 在 Ubuntu 24.04 x64 上执行源码构建、发布、暂存固定运行时与原生门控测试。不声明已完成 Linux 运维资格验证。 |
 | **macOS（arm64 / x64）** | 使用匹配的固定自构建 MsQuic 2.6.5 dylib 从源码构建并发布（`osx-arm64` 或 `osx-x64`；部署目标 macOS 13）。CI 在 macOS 15 arm64 与 Intel 上运行原生门控 QUIC-STREAM/1 测试：完整运行 `QuicStreams.Tests` 与 `CLI.Tests` 项目，以及选中的 ServerHost 原生组 4 项测试，且这些组均无跳过。H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。不提供 macOS 应用包或安装器。 |
 | **Windows ARM64 / Linux ARM64** | 仅交叉构建；原生门禁不执行它们。 |
-| **Android、iOS、OpenWrt** | Android 有构建已验证的客户端基础（源码构建的 APK/AAB 与已记录的签名、对齐、清单及托管运行时检查），但尚未在设备或模拟器上做运行时验证；共享 L3 配置尚未接入，因此 VPN 启动失败关闭。iOS 有基础脚手架：未签名模拟器应用与内嵌数据包隧道 `.appex` 在 CI 构建成功，42 个托管测试通过，其 NetworkExtension provider 只做过构建验证；尚未在设备上运行、未签名/未配置 provisioning，在共享 L3 配置落地前应用启动失败关闭。不交付完整的移动 VPN 应用、OpenWrt 应用、原生软件包或路由器移植。见 [Android 客户端基础](android-client.md) 与 [iOS 客户端基础](ios-client.md)。 |
+| **Android、iOS、OpenWrt** | Android 有构建已验证的客户端基础（源码构建的 APK/AAB 通过已记录的直接 Release 构建、签名、对齐、清单、托管运行时与原生库固定值检查；head `e7e0beae` 上的 CI run `52746219529` 全部 11 个作业通过，包括 `android-build` 作业 `163251690655`），但尚未在设备或模拟器上做运行时验证。它从应用私有 `files/l3`（`client.json`、`trust-roots.pem`、可选 `secrets/<name>`）加载共享客户端 v1 配置，在固定的 MsQuic 2.6.5 OpenSSL 预检通过后安装真实 `L3QuicTunClient`/`L3QuicClientSession`，应用感知捕获的 TUN 路由与有界运行时故障重连；配置缺失/无效或原生预检失败时失败关闭，已安装客户端在应用进程重启前不会重新加载。iOS 有客户端基础：包含 App Group 的 L3 配置/信任根/凭据加载、生产 `NETunnelProviderManager` 控制器、基于 `NEPacketTunnelFlow` 的 NetworkExtension 数据包隧道 provider，以及 CI 构建的固定静态 MsQuic/OpenSSL 归档；其未签名模拟器应用与内嵌 `.appex` 在 CI 构建，55 个托管测试通过。尚未在设备或模拟器上运行，未签名/未配置 provisioning，操作者仍需把配置文件放入 App Group 容器（配置缺失或无效时失败关闭）。不交付完整的移动 VPN 应用、OpenWrt 应用、原生软件包或路由器移植。见 [Android 客户端基础](android-client.md) 与 [iOS 客户端基础](ios-client.md)。 |
 
 ## 方式 A：Windows x64 参考包
 

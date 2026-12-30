@@ -879,7 +879,8 @@ public sealed class QuicFecLoopbackTests
         byte[] echoed = await ReadExactlyFlowAsync(flow, payload.Length, ct);
         Assert.True(payload.AsSpan().SequenceEqual(echoed));
         Assert.InRange(flow.Flow.SymbolBytes, 64, 1200);
-        Assert.Equal(0, flow.Flow.DirectRetransmits);
+        Assert.True(flow.Flow.DirectRetransmits == 0,
+            $"A clean loopback flow must not blind-retransmit before settled feedback (direct={flow.Flow.DirectRetransmits}, directRounds={flow.Flow.DirectRetransmitRounds}, data={flow.Flow.DataSymbolsSent}, repair={flow.Flow.RepairSymbolsSent}, srt={flow.Flow.SrtMs}).");
         await flow.CompleteWritesAsync(ct);
         await exit!.ClientFin.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
         Assert.Equal(0, await flow.ReadAsync(new byte[1], ct));

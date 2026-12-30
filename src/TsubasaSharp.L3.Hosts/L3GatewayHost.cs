@@ -3,23 +3,28 @@ using TsubasaSharp.L3.Quic;
 namespace TsubasaSharp.L3.Hosts;
 
 /// <summary>
-/// Owns one Linux L3 gateway lifecycle: apply the kernel backend first, then start the QUIC-L3/1 server on the
+/// Owns one platform L3 gateway lifecycle: apply the kernel backend first, then start the QUIC-L3/1 server on the
 /// backend's TUN. Shutdown disposes the server (closing sessions and running lease cleanup) before rolling back
 /// kernel state. Listener startup failure rolls back the backend; a rollback failure faults closed with the journal
-/// retained for recovery on the next start.
+/// retained for recovery on the next start. A post-start backend fault closes the QUIC-L3/1 server/listener.
 /// </summary>
 public sealed class L3GatewayHost : IAsyncDisposable
 {
     private int _disposed;
+    private int _faulted;
+    private volatile string? _faultReason;
+    private readonly L3QuicServer _server;
 
     private L3GatewayHost(IL3GatewayBackend backend, L3QuicServer server)
     {
         Backend = backend;
-        Server = server;
+        _server = server;
     }
 
     public IL3GatewayBackend Backend { get; }
-    public L3QuicServer Server { get; }
+    public L3QuicServer Server => _server;
+    public bool BackendFaulted => Volatile.Read(ref _faulted) != 0;
+    public string? BackendFaultReason => _faultReason;
 
     public static async Task<L3GatewayHost> StartAsync(L3LinuxGatewayOptions gatewayOptions, L3QuicServerOptions serverOptions, CancellationToken cancellationToken = default)
     {
@@ -43,13 +48,29 @@ public sealed class L3GatewayHost : IAsyncDisposable
             // embedding factory must not be able to compose a kernel allowlist/lease pool different from the server.
             ValidateMatchingConfiguration(backend, serverOptions);
             await backend.StartAsync(cancellationToken).ConfigureAwait(false);
+            L3QuicServer? startedServer = null;
+            L3GatewayHost? host = null;
             try
             {
-                L3QuicServer server = await L3QuicServer.StartWithTunAsync(serverOptions, backend.TunDevice, backend.LeaseCleaner, cancellationToken).ConfigureAwait(false);
-                return new L3GatewayHost(backend, server);
+                startedServer = await L3QuicServer.StartWithTunAsync(serverOptions, backend.TunDevice, backend.LeaseCleaner, cancellationToken).ConfigureAwait(false);
+                host = new L3GatewayHost(backend, startedServer);
+                backend.Faulted += host.OnBackendFault;
+                if (backend.State == L3GatewayBackendState.Faulted)
+                {
+                    backend.Faulted -= host.OnBackendFault;
+                    await startedServer.DisposeAsync().ConfigureAwait(false);
+                    startedServer = null;
+                    throw new L3GatewayException("Gateway backend faulted during startup: " + (backend.LastError ?? "unknown fault"));
+                }
+                return host;
             }
             catch (Exception serverException)
             {
+                if (host is not null) backend.Faulted -= host.OnBackendFault;
+                if (startedServer is not null)
+                {
+                    try { await startedServer.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                }
                 bool rolledBack = await backend.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
                 string? rollbackError = backend.LastError;
                 await backend.DisposeAsync().ConfigureAwait(false);
@@ -77,6 +98,13 @@ public sealed class L3GatewayHost : IAsyncDisposable
     }
 
     public static void ValidateMatchingConfiguration(L3MacOsGatewayOptions gatewayOptions, L3QuicServerOptions serverOptions)
+    {
+        ArgumentNullException.ThrowIfNull(gatewayOptions);
+        gatewayOptions.Validate();
+        ValidateMatchingLeaseAndPolicy(gatewayOptions.LeaseOptions, gatewayOptions.Policy, serverOptions);
+    }
+
+    public static void ValidateMatchingConfiguration(L3WindowsGatewayOptions gatewayOptions, L3QuicServerOptions serverOptions)
     {
         ArgumentNullException.ThrowIfNull(gatewayOptions);
         gatewayOptions.Validate();
@@ -115,9 +143,22 @@ public sealed class L3GatewayHost : IAsyncDisposable
             throw new ArgumentException("Gateway and QUIC server must share the same L3PolicyTable instance so the kernel allowlist and lease policy cannot drift.", nameof(serverOptions));
     }
 
+    private void OnBackendFault(string reason)
+    {
+        Volatile.Write(ref _faulted, 1);
+        _faultReason = reason;
+        L3QuicServer server = _server;
+        _ = Task.Run(async () =>
+        {
+            try { await server.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception) { }
+        });
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        Backend.Faulted -= OnBackendFault;
         Exception? serverError = null;
         try { await Server.DisposeAsync().ConfigureAwait(false); }
         catch (Exception ex) { serverError = ex; }

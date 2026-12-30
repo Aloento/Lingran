@@ -6,6 +6,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../TsubasaSharp.Config/TsubasaSharp.Config.csproj" />
     <ProjectReference Include="../TsubasaSharp.L3/TsubasaSharp.L3.csproj" />
     <ProjectReference Include="../TsubasaSharp.L3.Quic/TsubasaSharp.L3.Quic.csproj" />
   </ItemGroup>

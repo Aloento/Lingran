@@ -661,6 +661,15 @@ internal static class ConfigJsonReader
         var ttlSeconds = 60;
         string? ipCommandPath = null;
         string? nftCommandPath = null;
+        string? winDivertDllDirectory = null;
+        string? winDivertExternalIpv4 = null;
+        string? winDivertExternalIpv6 = null;
+        var winDivertUdpIdleSeconds = 60;
+        var winDivertTcpIdleSeconds = 300;
+        var winDivertIcmpIdleSeconds = 60;
+        var winDivertPortRangeStart = 49152;
+        var winDivertPortRangeEnd = 65535;
+        var winDivertWfpSublayerWeight = 32768;
         var hasBind = false;
         var hasPort = false;
         var hasTokenStore = false;
@@ -744,6 +753,33 @@ internal static class ConfigJsonReader
                 case "nftCommandPath":
                     nftCommandPath = ReadOptionalString(field, bag);
                     break;
+                case "winDivertDllDirectory":
+                    winDivertDllDirectory = ReadOptionalString(field, bag);
+                    break;
+                case "winDivertExternalIpv4":
+                    winDivertExternalIpv4 = ReadOptionalString(field, bag);
+                    break;
+                case "winDivertExternalIpv6":
+                    winDivertExternalIpv6 = ReadOptionalString(field, bag);
+                    break;
+                case "winDivertUdpIdleSeconds":
+                    winDivertUdpIdleSeconds = ReadOptionalInt32(field, bag) ?? 60;
+                    break;
+                case "winDivertTcpIdleSeconds":
+                    winDivertTcpIdleSeconds = ReadOptionalInt32(field, bag) ?? 300;
+                    break;
+                case "winDivertIcmpIdleSeconds":
+                    winDivertIcmpIdleSeconds = ReadOptionalInt32(field, bag) ?? 60;
+                    break;
+                case "winDivertPortRangeStart":
+                    winDivertPortRangeStart = ReadOptionalInt32(field, bag) ?? 49152;
+                    break;
+                case "winDivertPortRangeEnd":
+                    winDivertPortRangeEnd = ReadOptionalInt32(field, bag) ?? 65535;
+                    break;
+                case "winDivertWfpSublayerWeight":
+                    winDivertWfpSublayerWeight = ReadOptionalInt32(field, bag) ?? 32768;
+                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
@@ -780,6 +816,15 @@ internal static class ConfigJsonReader
             TtlSeconds = ttlSeconds,
             IpCommandPath = ipCommandPath,
             NftCommandPath = nftCommandPath,
+            WinDivertDllDirectory = winDivertDllDirectory,
+            WinDivertExternalIpv4 = winDivertExternalIpv4,
+            WinDivertExternalIpv6 = winDivertExternalIpv6,
+            WinDivertUdpIdleSeconds = winDivertUdpIdleSeconds,
+            WinDivertTcpIdleSeconds = winDivertTcpIdleSeconds,
+            WinDivertIcmpIdleSeconds = winDivertIcmpIdleSeconds,
+            WinDivertPortRangeStart = winDivertPortRangeStart,
+            WinDivertPortRangeEnd = winDivertPortRangeEnd,
+            WinDivertWfpSublayerWeight = winDivertWfpSublayerWeight,
         };
     }
 

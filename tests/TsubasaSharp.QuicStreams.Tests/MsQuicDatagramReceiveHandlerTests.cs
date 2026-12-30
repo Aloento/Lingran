@@ -106,6 +106,84 @@ public sealed class MsQuicDatagramReceiveHandlerTests
         }
     }
 
+    [ThinQuicFact]
+    public async Task Dispose_after_shutdown_complete_does_not_block_the_calling_thread_during_an_active_handler_drain()
+    {
+        await using RawDatagramPair pair = await RawDatagramPair.ConnectAsync();
+        Channel<byte[]> queuedDatagrams = GetPrivateField<Channel<byte[]>>(pair.Server, "_receivedDatagrams");
+
+        byte[] payload = "queued-before-shutdown"u8.ToArray();
+        await pair.Client.Connection.SendDatagramAsync(payload);
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(() => queuedDatagrams.Reader.Count == 1, TimeSpan.FromSeconds(5)));
+
+        var handlerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handlerCompleted = 0;
+        Task installTask = Task.Run(() => pair.Server.SetDatagramReceiveHandler(_ =>
+        {
+            handlerEntered.TrySetResult();
+            releaseHandler.Task.GetAwaiter().GetResult();
+            Interlocked.Increment(ref handlerCompleted);
+        }));
+        var invocationReturned = new ManualResetEventSlim();
+        Thread? invocationThread = null;
+        Task? disposeTask = null;
+        try
+        {
+            await handlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // Satisfy the shutdown wait while the handler is still blocked. DisposeAsync then runs the
+            // code after its shutdown await synchronously on the thread that invokes it.
+            await pair.Server.CloseAsync(0).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            invocationThread = new Thread(() =>
+            {
+                disposeTask = pair.Server.DisposeAsync().AsTask();
+                invocationReturned.Set();
+            });
+            invocationThread.Start();
+            Assert.True(
+                invocationReturned.Wait(TimeSpan.FromSeconds(5)),
+                "DisposeAsync blocked the calling thread while an active handler drain was waiting for release.");
+            FieldInfo handlerField = typeof(MsQuicConnection)
+                .GetField("_datagramReceiveHandler", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("The datagram receive handler field was not found.");
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(() => handlerField.GetValue(pair.Server) is null, TimeSpan.FromSeconds(5)));
+            Assert.NotNull(disposeTask);
+            Assert.False(disposeTask!.IsCompleted);
+            Assert.Equal(0, Volatile.Read(ref handlerCompleted));
+
+            releaseHandler.TrySetResult();
+            await installTask.WaitAsync(TimeSpan.FromSeconds(5));
+            await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, Volatile.Read(ref handlerCompleted));
+        }
+        finally
+        {
+            releaseHandler.TrySetResult();
+            try
+            {
+                await installTask.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (Exception)
+            {
+            }
+            if (invocationThread is not null)
+            {
+                invocationReturned.Wait(TimeSpan.FromSeconds(5));
+                invocationThread.Join(TimeSpan.FromSeconds(5));
+                if (disposeTask is not null)
+                {
+                    try
+                    {
+                        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+            }
+        }
+    }
+
     private static T GetPrivateField<T>(MsQuicConnection connection, string name)
     {
         FieldInfo field = typeof(MsQuicConnection).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)

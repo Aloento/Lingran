@@ -304,6 +304,15 @@ internal static class ConfigJsonWriter
         writer.WriteNumber("ttlSeconds", l3.TtlSeconds);
         if (l3.IpCommandPath is not null) writer.WriteString("ipCommandPath", l3.IpCommandPath);
         if (l3.NftCommandPath is not null) writer.WriteString("nftCommandPath", l3.NftCommandPath);
+        if (l3.WinDivertDllDirectory is not null) writer.WriteString("winDivertDllDirectory", l3.WinDivertDllDirectory);
+        if (l3.WinDivertExternalIpv4 is not null) writer.WriteString("winDivertExternalIpv4", l3.WinDivertExternalIpv4);
+        if (l3.WinDivertExternalIpv6 is not null) writer.WriteString("winDivertExternalIpv6", l3.WinDivertExternalIpv6);
+        writer.WriteNumber("winDivertUdpIdleSeconds", l3.WinDivertUdpIdleSeconds);
+        writer.WriteNumber("winDivertTcpIdleSeconds", l3.WinDivertTcpIdleSeconds);
+        writer.WriteNumber("winDivertIcmpIdleSeconds", l3.WinDivertIcmpIdleSeconds);
+        writer.WriteNumber("winDivertPortRangeStart", l3.WinDivertPortRangeStart);
+        writer.WriteNumber("winDivertPortRangeEnd", l3.WinDivertPortRangeEnd);
+        writer.WriteNumber("winDivertWfpSublayerWeight", l3.WinDivertWfpSublayerWeight);
         writer.WriteEndObject();
     }
 

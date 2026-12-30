@@ -10,9 +10,11 @@ namespace TsubasaSharp.Mobile.iOS.Tunnel;
 /// NEPacketTunnelProvider app extension for Tsubasa-Sharp. It is the process that owns the packet
 /// tunnel: IosTunnelSession drives the shared L3QuicTunClient adapter, which negotiates an L3 OFFER,
 /// applies NEPacketTunnelNetworkSettings, binds the PacketTunnelFlowDevice before CONFIRM, and clears
-/// settings on stop. No raw TUN fd exists on iOS. The provider is fail-closed until the shared L3
-/// configuration path supplies an IL3TunClient through <see cref="ConfigureClientFactory"/>; with no
-/// configured client, startTunnel completes with an error and never reports success or applies routes.
+/// settings on stop. No raw TUN fd exists on iOS. In production StartTunnel loads the operator-supplied
+/// L3 profile, trust-root PEM and secret files from the shared App Group container, then creates the
+/// real L3QuicTunClient (L3QuicClientSession). Missing or invalid configuration fails closed: startTunnel
+/// completes with an error and never reports success or applies routes. <see cref="ConfigureClientFactory"/>
+/// is an optional process-local test hook; null restores the production configuration path.
 /// A failed start releases its session so a later start is not rejected as already active. A runtime
 /// Faulted status after a successful start calls NEPacketTunnelProvider.CancelTunnel(NSError) so
 /// NetworkExtension stops the tunnel, and the retired session is disposed asynchronously.
@@ -29,14 +31,15 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
     private long _sessionId;
     private long _nextSessionId;
     private bool _startReported;
+    private IosL3Configuration? _configuration;
     private IosTunnelStatus _status = new(IosTunnelPhase.Stopped, IosTunnelSession.StoppedMessage);
     private Task _pendingDispose = Task.CompletedTask;
 
     /// <summary>
-    /// Installs the factory that returns the configured shared L3 client for a new tunnel start.
-    /// The extension process starts with no factory, so it stays fail-closed until configuration is
-    /// wired. Passing null removes the factory again. This static hook is process-local to the
-    /// extension and is not a substitute for shared configuration provisioning.
+    /// Optional test hook that overrides the production factory. With no hook installed (the default),
+    /// StartTunnel loads the shared App Group configuration, trust roots and credential, builds the real
+    /// L3QuicTunClient (L3QuicClientSession) and the configured tunnel plan. Passing null restores that
+    /// production path. This hook is process-local to the extension.
     /// </summary>
     public static void ConfigureClientFactory(Func<IL3TunClient?>? clientFactory) =>
         Volatile.Write(ref _clientFactory, clientFactory);
@@ -57,7 +60,10 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
         Action<NSError> complete = completionHandler;
         long id = Interlocked.Increment(ref _nextSessionId);
         IosTunnelSession? session = null;
-        session = new IosTunnelSession(new NetworkExtensionTunnelPlatform(this, status => OnSessionStatus(id, session!, status)));
+        IosL3Configuration? configuration = null;
+        session = new IosTunnelSession(
+            new NetworkExtensionTunnelPlatform(this, status => OnSessionStatus(id, session!, status)),
+            lease => configuration is null ? IosTunnelPlan.Create(lease) : configuration.CreateTunnelPlan(lease));
         bool alreadyActive;
         lock (_providerGate)
         {
@@ -82,7 +88,29 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
             string? errorMessage = null;
             try
             {
-                await session.StartAsync(CreateConfiguredClient, CancellationToken.None).ConfigureAwait(false);
+                Func<IL3TunClient?> clientFactory;
+                if (Volatile.Read(ref _clientFactory) is { } customFactory)
+                {
+                    clientFactory = customFactory;
+                }
+                else
+                {
+                    IosL3Configuration loaded = await LoadConfigurationAsync().ConfigureAwait(false);
+                    bool adopted;
+                    lock (_providerGate)
+                    {
+                        adopted = ReferenceEquals(_session, session) && _sessionId == id;
+                        if (adopted) _configuration = loaded;
+                    }
+                    if (!adopted)
+                    {
+                        loaded.Dispose();
+                        throw new OperationCanceledException("Tunnel start was cancelled before configuration was adopted.");
+                    }
+                    configuration = loaded;
+                    clientFactory = loaded.CreateClient;
+                }
+                await session.StartAsync(clientFactory, CancellationToken.None).ConfigureAwait(false);
                 started = true;
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -104,10 +132,12 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
                         _session = null;
                         _sessionId = 0;
                         _startReported = false;
+                        IosL3Configuration? retiredConfiguration = _configuration;
+                        _configuration = null;
                         _status = sessionStatus.Phase is IosTunnelPhase.Faulted or IosTunnelPhase.Stopped
                             ? sessionStatus
                             : new IosTunnelStatus(IosTunnelPhase.Faulted, "iOS tunnel start failed: " + (errorMessage ?? sessionStatus.Message));
-                        retire = RegisterRetiredDisposeLocked(session);
+                        retire = RegisterRetiredDisposeLocked(session, retiredConfiguration);
                     }
                 }
                 if (retire is not null)
@@ -143,8 +173,10 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
                         _session = null;
                         _sessionId = 0;
                         _startReported = false;
+                        IosL3Configuration? retiredConfiguration = _configuration;
+                        _configuration = null;
                         if (sessionStatus.Phase == IosTunnelPhase.Faulted) _status = sessionStatus;
-                        retire = RegisterRetiredDisposeLocked(session);
+                        retire = RegisterRetiredDisposeLocked(session, retiredConfiguration);
                     }
                 }
                 if (retire is not null)
@@ -174,7 +206,9 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
                         _sessionId = 0;
                         _startReported = false;
                         if (session.Status.Phase == IosTunnelPhase.Faulted) _status = session.Status;
-                        _ = RegisterRetiredDisposeLocked(session);
+                        IosL3Configuration? retiredConfiguration = _configuration;
+                        _configuration = null;
+                        _ = RegisterRetiredDisposeLocked(session, retiredConfiguration);
                         cancel = true;
                     }
                 }
@@ -189,6 +223,7 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
         ArgumentNullException.ThrowIfNull(completionHandler);
         Action complete = completionHandler!;
         IosTunnelSession? session;
+        IosL3Configuration? configuration;
         Task pendingDispose;
         lock (_providerGate)
         {
@@ -196,6 +231,8 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
             _session = null;
             _sessionId = 0;
             _startReported = false;
+            configuration = _configuration;
+            _configuration = null;
             pendingDispose = _pendingDispose;
             if (session is not null)
             {
@@ -211,6 +248,7 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
                     await session.StopAsync("Provider stopped: " + reason, CancellationToken.None).ConfigureAwait(false);
                     await session.DisposeAsync().ConfigureAwait(false);
                 }
+                configuration?.Dispose();
                 try { await pendingDispose.ConfigureAwait(false); } catch (Exception) { }
                 lock (_providerGate)
                 {
@@ -292,10 +330,13 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
         Reply(reply, "error:unsupported-command");
     }
 
-    private static IL3TunClient? CreateConfiguredClient()
+    private static async Task<IosL3Configuration> LoadConfigurationAsync()
     {
-        Func<IL3TunClient?>? factory = Volatile.Read(ref _clientFactory);
-        return factory?.Invoke();
+        NSUrl? container = NSFileManager.DefaultManager.GetContainerUrl(IosL3AppGroup.Identifier);
+        string? root = container?.Path;
+        if (string.IsNullOrWhiteSpace(root))
+            throw new IosL3ConfigurationException(["App Group container " + IosL3AppGroup.Identifier + " is unavailable; the extension must be signed with the application-groups entitlement and provisioning profile."]);
+        return await IosL3ConfigStore.LoadAsync(IosL3AppGroup.CreatePaths(root)).ConfigureAwait(false);
     }
 
     private void OnSessionStatus(long id, IosTunnelSession session, IosTunnelStatus status)
@@ -314,7 +355,9 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
                 _session = null;
                 _sessionId = 0;
                 _startReported = false;
-                _ = RegisterRetiredDisposeLocked(session);
+                IosL3Configuration? retiredConfiguration = _configuration;
+                _configuration = null;
+                _ = RegisterRetiredDisposeLocked(session, retiredConfiguration);
                 cancel = true;
                 message = status.Message;
             }
@@ -328,11 +371,12 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
     }
 
     // Caller must hold _providerGate so a concurrent StopTunnel cannot miss the retired disposal.
-    private Task RegisterRetiredDisposeLocked(IosTunnelSession session)
+    private Task RegisterRetiredDisposeLocked(IosTunnelSession session, IosL3Configuration? configuration = null)
     {
         Task dispose = Task.Run(async () =>
         {
             try { await session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            finally { configuration?.Dispose(); }
         });
         _pendingDispose = Task.WhenAll(_pendingDispose, dispose);
         return dispose;

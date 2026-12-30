@@ -27,6 +27,16 @@
       <IsAppExtension>true</IsAppExtension>
     </ProjectReference>
   </ItemGroup>
+  <PropertyGroup>
+    <!-- The host app also links Meziantou.Framework.MsQuic transitively; its iOS P/Invokes resolve against this static archive too. No binary is committed. -->
+    <MsQuicIosLibrary Condition="'$(MsQuicIosLibrary)' == '' and '$(RuntimeIdentifier)' != '' and Exists('$(MSBuildProjectDirectory)/../../tmp/native-staged/ios/$(RuntimeIdentifier)/libmsquic.a')">$(MSBuildProjectDirectory)/../../tmp/native-staged/ios/$(RuntimeIdentifier)/libmsquic.a</MsQuicIosLibrary>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MsQuicIosLibrary)' != ''">
+    <NativeReference Include="$(MsQuicIosLibrary)" Kind="Static" ForceLoad="true" />
+  </ItemGroup>
+  <Target Name="ValidateMsQuicIosLibrary" BeforeTargets="Build" Condition="'$(MsQuicIosLibrary)' != '' and !Exists('$(MsQuicIosLibrary)')">
+    <Error Text="MsQuicIosLibrary was set to $(MsQuicIosLibrary) but the static archive does not exist. Build it with scripts/ci/build-msquic-ios.sh or omit the property for a compile-only build." />
+  </Target>
   <!-- Same rationale as the Android app: drop the transitive ASP.NET Core shared framework, which has no iOS runtime pack. -->
   <Target Name="RemoveServerFrameworkReference" AfterTargets="AddTransitiveFrameworkReferences" BeforeTargets="ResolveFrameworkReferences">
     <ItemGroup>

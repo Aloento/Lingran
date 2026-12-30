@@ -43,6 +43,7 @@ public sealed class MsQuicConnection : IAsyncDisposable
     private readonly Queue<byte[]> _datagramHandlerBacklog = new();
     private MsQuicDatagramReceivedHandler? _datagramReceiveHandler;
     private bool _datagramHandlerDrainActive;
+    private TaskCompletionSource? _datagramHandlerDrainCompletion;
     private long _datagramSendPoolFullDrops;
     private MsQuicConnectionOptions? _options;
     private MsQuicSafeHandle? _configuration;
@@ -152,6 +153,7 @@ public sealed class MsQuicConnection : IAsyncDisposable
                 if (!_datagramHandlerDrainActive)
                 {
                     _datagramHandlerDrainActive = true;
+                    _datagramHandlerDrainCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     startDrain = true;
                 }
             }
@@ -170,13 +172,15 @@ public sealed class MsQuicConnection : IAsyncDisposable
                 {
                     _datagramHandlerBacklog.Clear();
                     _datagramHandlerDrainActive = false;
-                    Monitor.PulseAll(_datagramReceiveGate);
+                    _datagramHandlerDrainCompletion?.TrySetResult();
+                    _datagramHandlerDrainCompletion = null;
                     return;
                 }
                 if (_datagramHandlerBacklog.Count == 0)
                 {
                     _datagramHandlerDrainActive = false;
-                    Monitor.PulseAll(_datagramReceiveGate);
+                    _datagramHandlerDrainCompletion?.TrySetResult();
+                    _datagramHandlerDrainCompletion = null;
                     return;
                 }
                 datagram = _datagramHandlerBacklog.Dequeue();
@@ -696,13 +700,26 @@ public sealed class MsQuicConnection : IAsyncDisposable
             Shutdown(_options?.DefaultCloseErrorCode ?? 0);
             await _shutdownComplete.Task.ConfigureAwait(false);
         }
+        Task? drainCompletion = null;
         lock (_datagramReceiveGate)
         {
             _datagramReceiveHandler = null;
-            while (_datagramHandlerDrainActive)
+            if (_datagramHandlerDrainActive)
             {
-                Monitor.Wait(_datagramReceiveGate);
+                // Do not block the caller synchronously: shutdown may already have completed before the
+                // await above, in which case this method continues on the caller's thread. A blocked
+                // handler may itself be waiting for that thread to make progress.
+                drainCompletion = _datagramHandlerDrainCompletion!.Task;
             }
+            else
+            {
+                _datagramHandlerBacklog.Clear();
+            }
+        }
+        if (drainCompletion is not null)
+            await drainCompletion.ConfigureAwait(false);
+        lock (_datagramReceiveGate)
+        {
             _datagramHandlerBacklog.Clear();
         }
 
