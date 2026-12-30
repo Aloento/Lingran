@@ -124,8 +124,9 @@ public sealed class MsQuicConnection : IAsyncDisposable
     /// <see cref="ReceiveDatagramAsync"/> queue while installed. Datagrams that arrived before installation and are
     /// still in the queue are delivered to the handler in arrival order. Pass <see langword="null"/> to return to
     /// the queued API; datagrams received while a handler is installed are not queued.
-    /// MsQuic serializes connection callbacks, and disposal clears the handler after waiting for SHUTDOWN_COMPLETE,
-    /// so the handler is never invoked after <see cref="DisposeAsync"/> completes.
+    /// MsQuic serializes connection callbacks, and disposal waits for SHUTDOWN_COMPLETE and any active drain of
+    /// queued datagrams before clearing the handler, so the handler is never invoked after <see cref="DisposeAsync"/>
+    /// completes.
     /// </summary>
     /// <param name="handler">
     /// The callback. Datagrams already queued are delivered synchronously on the calling thread while installing the
@@ -137,6 +138,7 @@ public sealed class MsQuicConnection : IAsyncDisposable
         var startDrain = false;
         lock (_datagramReceiveGate)
         {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             _datagramReceiveHandler = handler;
             if (handler is not null)
             {
@@ -161,15 +163,17 @@ public sealed class MsQuicConnection : IAsyncDisposable
             lock (_datagramReceiveGate)
             {
                 currentHandler = _datagramReceiveHandler;
-                if (currentHandler is null)
+                if (currentHandler is null || Volatile.Read(ref _disposed) != 0)
                 {
                     _datagramHandlerBacklog.Clear();
                     _datagramHandlerDrainActive = false;
+                    Monitor.PulseAll(_datagramReceiveGate);
                     return;
                 }
                 if (_datagramHandlerBacklog.Count == 0)
                 {
                     _datagramHandlerDrainActive = false;
+                    Monitor.PulseAll(_datagramReceiveGate);
                     return;
                 }
                 datagram = _datagramHandlerBacklog.Dequeue();
@@ -692,8 +696,11 @@ public sealed class MsQuicConnection : IAsyncDisposable
         lock (_datagramReceiveGate)
         {
             _datagramReceiveHandler = null;
+            while (_datagramHandlerDrainActive)
+            {
+                Monitor.Wait(_datagramReceiveGate);
+            }
             _datagramHandlerBacklog.Clear();
-            _datagramHandlerDrainActive = false;
         }
 
         // Streams the application did not accept
