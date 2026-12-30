@@ -92,6 +92,7 @@
 | `tokenStoreDirectory` | 必填；已存在的绝对目录 | 保存 `bearer-tokens.json` 的目录。它必须在服务端 `check-config` 或 `serve` 之前存在；权限允许时 `token issue` 会创建它。 |
 | `allow` | 必填；1–32 条规则 | 数值 TCP 目标允许列表。每条规则是 `{ "cidr": "<规范数值 CIDR>", "ports": [1..64 个不同端口] }`。拒绝 `/0`。默认拒绝；不支持通配符或主机名。 |
 | `udpExit` | 可选；省略即关闭 | `{ "allow": [ ... ] }`，使用相同规则结构允许 UDP。客户端也显式启用时，它的存在开启尽力而为的 UDP DATAGRAM 出口。`http3Exit` 禁止此项。 |
+| `fec` | 可选；省略即关闭 | QUIC-FEC/1 设置。`{ "enabled": true }` 让该监听器进入独立的仅 TCP `ts1-quic-fec/1` 配置，并自动为其开启 DATAGRAM。`tcpFec` 必须保持 `true`；`udpFec` 必须保持 `false`（UDP CDF 未实现）。调优字段与范围见 [QUIC-FEC/1](quic-fec.md)。在 `http3Exit` 下启用 FEC 会被拒绝（该配置也拒绝 DATAGRAM）。 |
 | `profile` | `legacyV0`（默认）或 `http3Exit` | 选择协议配置。两者之间没有协商或回退。 |
 
 ### 允许列表
@@ -131,6 +132,16 @@ QUIC 传输只使用 TLS 1.3，且从不提供 0-RTT。`--tls12-compatibility` �
 ```
 
 UDP DATAGRAM 仅在 `legacyV0` 可用，属于尽力而为，不提供排序、重传、去重、FEC、分片或可靠回退。未协商它的客户端会看到 UDP 不可用。协议上限见[协议与功能](protocols.md#udp-datagram-显式启用)。
+
+### QUIC-FEC/1 TCP 配置（显式启用）
+
+QUIC-FEC/1 在服务端通过 `quicStream.fec.enabled: true` 选择，而不是通过 `profile`。它默认关闭，且仅在 `legacyV0` 可用；客户端还必须设置 `quicStream.fec.enabled: true` 与 `quicStream.enableDatagrams: true`。启用 FEC 的服务端会自行对该监听器开启 DATAGRAM；服务端 schema 没有 `enableDatagrams` 字段。在已有的 `quicStream` 对象内加入以下片段（上方的必填监听字段仍然适用）：
+
+```json
+"fec": { "enabled": true }
+```
+
+`tcpFec` 必须保持 `true`，`udpFec` 必须保持 `false`；UDP CDF 失败关闭。启用 FEC 时，`maxConcurrentSessions × fec.connectionWindowBytes` 不得超过 `receiveWindowBudgetBytes`。`check-config` 与 `serve` 会打印解析后的 `quic-fec: enabled=...` 行。`--quic-fec`/`--no-quic-fec` 与 `--quic-fec-*` 调优参数会覆盖本次运行的配置文件。不声明吞吐或抗检测优势。见 [QUIC-FEC/1](quic-fec.md)。
 
 ### HTTP/3 cover 配置
 
@@ -178,6 +189,8 @@ TsubasaSharp.ServerHost token rotate --store <dir> --id <guid> [--lifetime-days 
 | `--allow-external-certificate-files` | `manualPem` 与 `manualPfx` 证书和私钥文件的必需参数。 |
 | `--secret-file-root <dir>` | 仅用于 `kind: "file"` 的密钥引用根目录；不适用于证书/私钥的 `{ "path": ... }` 文件引用。 |
 | `--tls12-compatibility` | 仅 cover 的兼容开关；存在 `quicStream` 时被拒绝。 |
+| `--quic-fec`、`--no-quic-fec` | 按次运行启用或禁用 QUIC-FEC/1 TCP 监听器配置；客户端也必须显式启用。 |
+| `--quic-fec-block-k`、`--quic-fec-parity-r`、`--quic-fec-flow-window-bytes` 及其他 `--quic-fec-*` 参数 | 按次运行覆盖 `quicStream.fec` 调优（块/校验/符号上限、窗口、HARQ、直接重传与报告/刷新时序）。`--quic-fec-udp` 与 `--no-quic-fec-tcp` 失败关闭。完整列表与范围见 [QUIC-FEC/1](quic-fec.md)。 |
 | `--ephemeral-ports-for-testing` | 仅用于测试。 |
 | `--help` | 打印命令用法。 |
 

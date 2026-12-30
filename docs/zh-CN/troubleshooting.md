@@ -20,7 +20,7 @@ TsubasaSharp.ServerHost token list --store tokens
 
 - **未知、重复或格式错误的字段：** 消息包含 `[$.path.to.field]`。与[服务端配置](server.md)或[客户端配置](client.md)对照。JSON 必须是 UTF-8 的版本 1，不能有注释、尾随逗号、错误大小写的名称或原始密钥。上限为 262,144 字节与深度 32。
 - **路径被拒绝：** 路径必须是绝对路径，证书和私钥文件必须通过仅所有者可访问的检查。
-- **参数被拒绝：** `--tls12-compatibility` 仅用于 cover，与 `quicStream` 冲突；`--ephemeral-ports-for-testing` 不用于部署。使用 `manualPem` 与 `manualPfx` 时服务端需要 `--allow-external-certificate-files`。
+- **参数被拒绝：** `--tls12-compatibility` 仅用于 cover，与 `quicStream` 冲突；`--ephemeral-ports-for-testing` 不用于部署。使用 `manualPem` 与 `manualPfx` 时服务端需要 `--allow-external-certificate-files`。请求不受支持模式的 FEC 开关（`tcpFec: false`/`--no-quic-fec-tcp` 或 `udpFec: true`/`--quic-fec-udp`）在校验时被拒绝。
 
 ## 证书与令牌
 
@@ -43,6 +43,8 @@ TsubasaSharp.ServerHost token list --store tokens
 **`cli.quic_stream_runtime_unavailable`** —— 未加载固定版本的 MsQuic 2.6.5 OpenSSL 运行时。Windows 上使用参考包，或自包含发布并把 `msquic.dll` 复制到可执行文件旁边。框架依赖构建可能先从 .NET 共享运行时加载较旧的 `msquic.dll`。Linux 上安装 `libssl3t64` 与 `libnuma1`，并把暂存的 `libmsquic.so.2` 放到可执行文件旁边。macOS 上暂存匹配的 `osx-arm64` 或 `osx-x64` 固定 dylib，并把 `libmsquic.dylib`（以及版本别名）放到可执行文件旁边。见[安装](install.md)。
 
 **客户端无法连接或握手失败** —— 按顺序检查：两端使用相同的 `quicStream.profile`；LegacyV0 节点 endpoint 使用服务端 `quicStream` UDP 端口（例如 8443），而不是 TCP cover 端口；`http3Exit` endpoint 使用共享的公共 cover 主机与端口；防火墙开放相应 TCP/UDP 端口；客户端 `--trust-root` 匹配服务端证书签发者；endpoint 主机或 `serverName` 匹配证书 SAN。对于 `http3Exit`，客户端必须先通过未认证的 cover GET 探测；其 TLS 与 HTTP/3 路径不会回退到 TCP 或 HTTP/2。
+
+**QUIC-FEC/1 连接失败或流停滞** —— 两端都必须显式启用（`quicStream.fec.enabled: true` 或 `--quic-fec`），客户端还必须设置 `quicStream.enableDatagrams: true`。握手必须协商 DATAGRAM 且满足 `MaxDatagramSendSize - 20 >= 64`；否则连接在发送任何 bearer 前失败关闭。`tcpFec` 必须保持 `true`，`udpFec` 必须保持 `false` —— UDP FEC 在校验时被拒绝，UDP 关联失败关闭。`allowPlainFallback` 仅在显式启用且只在发送 bearer 前因 ALPN `0x178` 被拒时重试普通 v1。若两端都已配置但大流量仍停滞或失败，请查看[状态与限制](status.md)中的 FEC 可靠性跟进，并见 [QUIC-FEC/1](quic-fec.md)。
 
 **`cli.dns_trust_root_required`** —— 加密 DNS（`doh` 或 `dot`）需要 `--dns-trust-root <file>`。DNS 信任根与 QUIC 的 `--trust-root` 是分开的。
 

@@ -1,6 +1,6 @@
 # QUIC-FEC/1 profile（`ts1-quic-fec/1`）
 
-**状态：实验性、默认关闭的 TCP profile。** TCP 编码数据报可靠层（CDRL）已在 `TsubasaSharp.QuicFec` 实现，并通过显式配置接入 `TsubasaSharp.QuicStreams`、ServerHost 与 CLI。UDP CDF **未实现**：本 profile 仅支持 TCP，UDP 关联失败关闭。本文记录当前代码实现的线格式契约，不作吞吐声明，也尚未有封存的 A1 基准。
+**状态：实验性、默认关闭的 TCP profile。** TCP 编码数据报可靠层（CDRL）已在 `TsubasaSharp.QuicFec` 实现，并通过显式配置接入 `TsubasaSharp.QuicStreams`、ServerHost 与 CLI（仅 CLI 与 ServerHost；未接入 Desktop）。UDP CDF **未实现**：本 profile 仅支持 TCP，UDP 关联失败关闭。本文记录当前代码实现的线格式契约，不作吞吐声明，也尚未有封存的 A1 基准。
 
 ## 1. 范围与不变量
 
@@ -124,6 +124,25 @@ body[frameLen - 2]
 
 本 profile **默认关闭**（`quicStream.fec.enabled=false`；代码 `QuicFecOptions.Enabled=false`）。关闭时监听不提供新 ALPN，客户端行为不变。启用 FEC 的客户端在配置加载和运行期都要求 `quicStream.enableDatagrams=true`；启用 FEC 的服务端有效开启 DATAGRAM。`fec.tcpFec` 默认 true、`fec.udpFec` 默认 false：`fec.udpFec=true`（或 `--quic-fec-udp`）以及 `fec.tcpFec=false`（或 `--no-quic-fec-tcp`）都会被识别但在校验时拒绝（`NotSupportedException`；CLI `cli.quic_fec_config_invalid`，ServerHost `host.quic_stream_options_invalid`），因为仅实现 TCP CDRL，UDP CDF 不可用。
 
+最小启用片段（加入已有合法客户端或服务端文档；所有必填字段仍然适用）：
+
+客户端：
+
+```json
+"quicStream": {
+  "enableDatagrams": true,
+  "fec": { "enabled": true }
+}
+```
+
+服务端（位于已有的 `quicStream` 对象内）：
+
+```json
+"fec": { "enabled": true }
+```
+
+服务端 schema 没有 `enableDatagrams` 字段：启用 FEC 的服务端会自行对该监听器开启 DATAGRAM。`fec.allowPlainFallback` 仅限客户端。Desktop 未接入 QUIC-FEC/1。
+
 | 配置键（`quicStream.fec.*`） | CLI | 默认 | 范围/备注 |
 |---|---|---|---|
 | `enabled` | `--quic-fec` / `--no-quic-fec` | false | 显式开启，无带内升级。 |
@@ -154,5 +173,5 @@ body[frameLen - 2]
 
 ## 10. 验证证据与未完成工作
 
-- 当前验证（worktree 分支 `v1/agent/thin-fec`，未封存 A1 基准）：纯内核测试覆盖 GF/Cauchy 编解码、线格式、hello 协商、冗余表、CDRL/HARQ 回环与恶意接收端用例；真实 MsQuic FEC 回环覆盖干净 echo、空半关闭、慢消费者背压、非对称能力最小值、3 MiB 跨窗口 echo、共享连接 credit、单向丢包恢复、原始错误 bearer 顺序、能力不匹配、UDP 失败关闭、对端 ABORT/畸形控制帧 I/O 失败、早期 DATAGRAM 协商拒绝，以及取消后的 FIN 重试。原生测试需要应用本地 MsQuic 2.6.5 运行时。
+- 评审 tip `7a688e67` 的当前验证（第 6 轮通过，合并入 main `e4ee22e6` 之前；未封存 A1 基准）：目标构建 0 警告/0 错误；`QuicStreams.Tests` 98/98 连续 3/3 次通过；`QuicFec.Tests` 67/67；`QuicFecControlQueueTests` 4/4；`Config.Tests` 314/314；`QuicLook.Tests` 58/58。评审指出一个过滤后的 10 次慢消费者压力批次中出现过罕见的负载敏感失败，属于遗留测试稳定性跟进项。纯内核测试覆盖 GF/Cauchy 编解码、线格式、hello 协商、冗余表、CDRL/HARQ 回环与恶意接收端用例；真实 MsQuic FEC 回环覆盖干净 echo、空半关闭、慢消费者背压、非对称能力最小值、3 MiB 跨窗口 echo、共享连接 credit、单向丢包恢复、原始错误 bearer 顺序、能力不匹配、UDP 失败关闭、对端 ABORT/畸形控制帧 I/O 失败、早期 DATAGRAM 协商拒绝，以及取消后的 FIN 重试。原生测试需要应用本地 MsQuic 2.6.5 运行时。该证据为合并前快照，不是合并后代码树的完整运行。平台合并之后，main `fb2a1bd` 的 CI 运行 `52694720319` 通过了 10 个任务中的 9 个，但 macOS 原生 `osx-x64` leg 的 `QuicStreams.Tests` 98 项中有 2 项失败（`Fec_recovers_bulk_echo_under_real_directional_packet_loss` 与 `Fec_bulk_echo_larger_than_flow_window_waits_for_reports_and_preserves_bytes`）；该 FEC 可靠性问题正在跟进修复，并记录在[状态与限制](status.md)。
 - 尚未完成/限制：UDP CDF（明确未实现且失败关闭）、ARM64 SIMD 加速（当前标量回退）、跨平台矩阵运行、M1 丢包吞吐证明（含 BBR/CUBIC 交互）以及与上游 Tsubasa/VLESS/Hysteria2 的 A1 公平对比。回环测试不能推导任何性能结论。

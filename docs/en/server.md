@@ -92,6 +92,7 @@ Only the object matching `mode` is allowed. The cover is served on every `listen
 | `tokenStoreDirectory` | Required; absolute existing directory | Directory holding `bearer-tokens.json`. It must exist before server `check-config` or `serve`; `token issue` creates it when permissions allow. |
 | `allow` | Required; 1–32 rules | Numeric TCP destination allowlist. Each rule is `{ "cidr": "<canonical numeric CIDR>", "ports": [1..64 distinct ports] }`. `/0` is rejected. Default-deny; no wildcard or hostname. |
 | `udpExit` | Optional; omitted = off | `{ "allow": [ ... ] }` with the same rule shape for UDP. Its presence enables the best-effort UDP DATAGRAM exit when the client also opts in. Forbidden with `http3Exit`. |
+| `fec` | Optional; omitted = off | QUIC-FEC/1 settings. `{ "enabled": true }` opts this listener into the separate TCP-only `ts1-quic-fec/1` profile and automatically enables DATAGRAM for it. `tcpFec` must stay `true`; `udpFec` must stay `false` (UDP CDF is not implemented). Tuning fields and ranges: [QUIC-FEC/1](quic-fec.md). Enabling FEC is rejected with `http3Exit` (which also rejects DATAGRAM). |
 | `profile` | `legacyV0` (default) or `http3Exit` | Selects the protocol profile. There is no negotiation or fallback between them. |
 
 ### Allowlists
@@ -131,6 +132,16 @@ Add `udpExit` under `quicStream` to allow UDP datagrams. Both peers must opt in:
 ```
 
 UDP DATAGRAM is available only in `legacyV0`, is best effort, and has no ordering, retransmission, deduplication, FEC, fragmentation, or reliable fallback. A client that does not negotiate it sees UDP as unavailable. The protocol limits are in [Protocols and features](protocols.md#udp-datagram-opt-in).
+
+### QUIC-FEC/1 TCP profile (opt-in)
+
+QUIC-FEC/1 is selected with `quicStream.fec.enabled: true` on the server, not with `profile`. It is off by default and available only in `legacyV0`; the client must also set `quicStream.fec.enabled: true` and `quicStream.enableDatagrams: true`. An FEC-enabled server enables DATAGRAM for its listener itself; the server schema has no `enableDatagrams` field. Add this fragment inside the existing `quicStream` object (the required listener fields above still apply):
+
+```json
+"fec": { "enabled": true }
+```
+
+`tcpFec` must stay `true` and `udpFec` must stay `false`; UDP CDF fails closed. When FEC is enabled, `maxConcurrentSessions × fec.connectionWindowBytes` must not exceed `receiveWindowBudgetBytes`. `check-config` and `serve` print the resolved `quic-fec: enabled=...` line. `--quic-fec`/`--no-quic-fec` and the `--quic-fec-*` tuning flags override the file for that run. No throughput or anti-detection superiority is claimed. See [QUIC-FEC/1](quic-fec.md).
 
 ### HTTP/3 cover profile
 
@@ -178,6 +189,8 @@ TsubasaSharp.ServerHost token rotate --store <dir> --id <guid> [--lifetime-days 
 | `--allow-external-certificate-files` | Required for `manualPem` and `manualPfx` certificate/key files. |
 | `--secret-file-root <dir>` | Root directory for secret references with `kind: "file"` only. Does not apply to certificate/key `{ "path": ... }` file references. |
 | `--tls12-compatibility` | Cover-only compatibility switch; rejected with `quicStream`. |
+| `--quic-fec`, `--no-quic-fec` | Per-run override enabling or disabling the QUIC-FEC/1 TCP listener profile; the client must also opt in. |
+| `--quic-fec-block-k`, `--quic-fec-parity-r`, `--quic-fec-flow-window-bytes`, and other `--quic-fec-*` flags | Per-run overrides for `quicStream.fec` tuning (block/parity/symbol bounds, windows, HARQ, direct retransmit, and report/flush timing). `--quic-fec-udp` and `--no-quic-fec-tcp` fail closed. Full list and ranges: [QUIC-FEC/1](quic-fec.md). |
 | `--ephemeral-ports-for-testing` | Testing only. |
 | `--help` | Prints command usage. |
 
