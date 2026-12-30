@@ -1,0 +1,166 @@
+namespace TsubasaSharp.QuicFec.Tests;
+
+public sealed class HarqBoundingTests
+{
+    private static QuicFecOptions Options(byte maxBlockK, int reportIntervalMs = 20, bool harq = true, bool direct = false)
+    {
+        return new QuicFecOptions
+        {
+            Enabled = true, TcpFec = true, UdpFec = false,
+            MaxBlockK = maxBlockK, MaxParityR = 96, MaxSymbolBytes = 64,
+            BlockFlushMs = 10, TargetResidual = 0.002, MaxOverheadRatio = 1.25,
+            ReportIntervalMs = reportIntervalMs, HarqEnabled = harq, DirectRetransmitEnabled = direct,
+            FlowWindowBytes = 1024 * 1024, ConnectionWindowBytes = 1024 * 1024, MaxBlocksAhead = 64,
+        };
+    }
+
+    private static FecReportFrame Report(uint blockId, ulong dataMask, ushort parityReceived) =>
+        new(0, 0, 120, [new FecReportEntry(blockId, dataMask, parityReceived)]);
+
+    [Fact]
+    public void Stale_reports_cannot_exceed_parity_budget_or_round_gate()
+    {
+        QuicFecOptions options = Options(maxBlockK: 64);
+        var negotiated = new FecCapabilities(1, FecCapabilityFlags.TcpFec, 64, 96, 64);
+        var controls = new List<FecControlFrame>();
+        var sender = new CodedDatagramSender(7, options, negotiated, 64, 120, _ => { }, controls.Add, initialLossProbability: 0.05);
+        byte[] payload = new byte[64 * 64];
+        new Random(11).NextBytes(payload);
+        sender.Write(payload, 0);
+        long initial = FecRedundancy.ChooseRepairCount(64, 0.05, 0.002, 96, 1.25);
+        Assert.Equal(initial, sender.InitialRepairSymbolsSent);
+        Assert.Equal(initial, sender.RepairSymbolsSent);
+        Assert.Equal(0, sender.HarqRounds);
+
+        // A stale report stamped into the sender's first round trip (before any symbol could
+        // return) must not trigger HARQ; settled instant is 0 + 120 + 20 + 10 = 150 ms.
+        for (long now = 0; now < 150; now += 5)
+        {
+            sender.OnControlFrame(Report(0, 0, 0), now);
+            sender.Tick(now);
+        }
+        Assert.Equal(0, sender.HarqRounds);
+        Assert.Equal(initial, sender.RepairSymbolsSent);
+
+        // Settled report asks for 64 missing symbols; the first round is bounded to 16.
+        sender.OnControlFrame(Report(0, 0, 0), 150);
+        Assert.Equal(1, sender.HarqRounds);
+        Assert.Equal(initial + 16, sender.RepairSymbolsSent);
+        Assert.Equal(16, sender.HarqRepairSymbolsSent);
+        Assert.Equal(initial + 16, sender.MaxParitySentPerBlock);
+
+        // Reports arriving during the next round trip are stale snapshots and cannot add parity.
+        for (long now = 155; now < 300; now += 5)
+        {
+            sender.OnControlFrame(Report(0, 0, 0), now);
+            sender.Tick(now);
+        }
+        Assert.Equal(1, sender.HarqRounds);
+        Assert.Equal(initial + 16, sender.RepairSymbolsSent);
+
+        // Every new round is gated by a full feedback round trip and bounded by the per-block
+        // parity budget min(rMax=96, floor(1.25*64)=80, 255-64). A peer repeatedly reporting
+        // zero parity cannot push the block beyond 80 total parity rows.
+        foreach (long now in new long[] { 300, 450, 600, 750, 900, 1500 })
+        {
+            sender.OnControlFrame(Report(0, 0, 0), now);
+            sender.Tick(now);
+        }
+        Assert.Equal(80, sender.MaxParitySentPerBlock);
+        Assert.Equal(80, sender.RepairSymbolsSent);
+        Assert.Equal(70, sender.HarqRepairSymbolsSent);
+        Assert.Equal(5, sender.HarqRounds);
+        Assert.Equal(0, sender.DirectRetransmits);
+        Assert.Equal(0, sender.RetransmitExhaustionAborts);
+        Assert.False(sender.IsAborted);
+        Assert.Equal(30 + 1 + 29 + 6, sender.ReportsReceived);
+    }
+
+    [Fact]
+    public void Only_settled_feedback_biases_loss_estimate_and_triggers_harq()
+    {
+        QuicFecOptions options = Options(maxBlockK: 8);
+        var negotiated = new FecCapabilities(1, FecCapabilityFlags.TcpFec, 8, 96, 64);
+        var sender = new CodedDatagramSender(7, options, negotiated, 64, 40, _ => { }, _ => { }, initialLossProbability: 0.0);
+        sender.Write(new byte[8 * 64], 0);
+        Assert.Equal(0, sender.RepairSymbolsSent);
+        Assert.Equal(0.0, sender.LossEstimate);
+
+        // Partial in-flight snapshot: only four of eight DATA symbols have arrived yet.
+        ulong partial = (1UL << 4) - 1;
+        sender.OnControlFrame(Report(0, partial, 0), 20);
+        sender.OnControlFrame(Report(0, partial, 0), 69);
+        Assert.Equal(0.0, sender.LossEstimate);
+        Assert.Equal(0, sender.HarqRounds);
+        Assert.Equal(0, sender.RepairSymbolsSent);
+
+        // At settled instant 70 ms, six direct DATA symbols arrived and two are really lost.
+        ulong sixArrived = (1UL << 6) - 1;
+        sender.OnControlFrame(Report(0, sixArrived, 0), 70);
+        Assert.True(sender.LossEstimate > 2.0 / 8.0);
+        Assert.True(sender.LossEstimate <= FecLossEstimator.MaxEstimate);
+        Assert.Equal(1, sender.HarqRounds);
+        Assert.Equal(2, sender.HarqRepairSymbolsSent);
+        Assert.Equal(2, sender.RepairSymbolsSent);
+        Assert.Equal(2, sender.MaxParitySentPerBlock);
+    }
+
+    [Fact]
+    public void Direct_retransmission_is_deferred_until_an_in_flight_harq_round_can_be_observed()
+    {
+        QuicFecOptions options = Options(maxBlockK: 8, direct: true);
+        var negotiated = new FecCapabilities(1, FecCapabilityFlags.TcpFec, 8, 96, 64);
+        var sender = new CodedDatagramSender(7, options, negotiated, 64, 40, _ => { }, _ => { }, initialLossProbability: 0.05);
+        sender.Write(new byte[8 * 64], 0);
+        Assert.Equal(0, sender.DirectRetransmits);
+        ulong full = (1UL << 8) - 1;
+        ulong oneMissing = full & ~(1UL << 3);
+
+        // First HARQ round at 70 ms; its feedback gate is 70 + 40 + 20 + 10 = 140 ms.
+        sender.OnControlFrame(Report(0, oneMissing, 0), 70);
+        Assert.Equal(1, sender.HarqRounds);
+        Assert.Equal(1, sender.HarqRepairSymbolsSent);
+        // Direct retry deadline is max(close + 160, last HARQ + 70) = 160 ms.
+        sender.Tick(159);
+        Assert.Equal(0, sender.DirectRetransmits);
+
+        // A fresh round at 140 ms defers direct retransmission to 210 ms.
+        sender.OnControlFrame(Report(0, oneMissing, 0), 140);
+        Assert.Equal(2, sender.HarqRounds);
+        Assert.Equal(2, sender.HarqRepairSymbolsSent);
+        sender.Tick(160);
+        sender.Tick(209);
+        Assert.Equal(0, sender.DirectRetransmits);
+        sender.Tick(210);
+        Assert.Equal(1, sender.DirectRetransmits);
+        Assert.Equal(1, sender.DirectRetransmitRounds);
+        Assert.False(sender.IsAborted);
+    }
+
+    [Fact]
+    public void Single_symbol_block_gets_bounded_harq_reserve_after_initial_parity()
+    {
+        QuicFecOptions options = Options(maxBlockK: 8);
+        var negotiated = new FecCapabilities(1, FecCapabilityFlags.TcpFec, 8, 96, 64);
+        var sender = new CodedDatagramSender(7, options, negotiated, 64, 40, _ => { }, _ => { }, initialLossProbability: 0.05);
+        sender.Write([1, 2, 3, 4, 5], 0);
+        sender.Tick(10);
+        Assert.Equal(1L, sender.InitialRepairSymbolsSent);
+        Assert.Equal(1L, sender.RepairSymbolsSent);
+        Assert.Equal(0L, sender.HarqRounds);
+
+        // k=1 settled instant is 10 + 40 + 20 + 10 = 80 ms; each HARQ round is gated by 70 ms.
+        for (int round = 0; round < 10; round++)
+        {
+            long now = 80 + 70 * round;
+            sender.OnControlFrame(new FecReportFrame(0, 0, 40, [new FecReportEntry(0, 0, 0)]), now);
+        }
+        // The small-block reserve raises the k=1 ratio budget from 1 to min(8, 255-1)=8 total rows.
+        Assert.Equal(8, sender.MaxParitySentPerBlock);
+        Assert.Equal(8L, sender.RepairSymbolsSent);
+        Assert.Equal(7L, sender.HarqRepairSymbolsSent);
+        Assert.Equal(7L, sender.HarqRounds);
+        Assert.Equal(0L, sender.DirectRetransmits);
+        Assert.False(sender.IsAborted);
+    }
+}
