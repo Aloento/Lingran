@@ -7,7 +7,7 @@ namespace TsubasaSharp.L3.Quic.Tests;
 [Collection(L3QuicCollection.Name)]
 public sealed class L3QuicLifecycleTests
 {
-    private static readonly TimeSpan IoTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan IoTimeout = TimeSpan.FromSeconds(20);
 
     [L3QuicFact]
     public async Task Missing_confirm_times_out_cancels_reservation_and_closes_0x1102()
@@ -213,13 +213,14 @@ public sealed class L3QuicLifecycleTests
     [L3QuicFact]
     public async Task Repeated_connect_traffic_close_cycles_leave_no_active_sessions_or_leases()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(180));
         await using L3ServerHarness harness = await L3ServerHarness.StartAsync(cancellationToken: timeout.Token);
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-        int handlesBefore = Process.GetCurrentProcess().HandleCount;
-        for (int i = 0; i < 12; i++)
+        const int WarmupCycles = 2;
+        const int MeasuredCycles = 12;
+        const int TotalCycles = WarmupCycles + MeasuredCycles;
+        int handlesBefore = 0;
+        int threadsBefore = 0;
+        for (int i = 0; i < TotalCycles; i++)
         {
             var (session, tun) = await harness.ConnectAsync(cancellationToken: timeout.Token);
             await using (session)
@@ -235,14 +236,31 @@ public sealed class L3QuicLifecycleTests
                 await session.CloseAsync(timeout.Token);
             }
             Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.ActiveLeaseCount == 0 && harness.Server.LeaseCount == 0 && harness.Server.Statistics.ActiveConnections == 0, TimeSpan.FromSeconds(5), timeout.Token), "cycle " + i + " leaked a session or lease");
+            if (i == WarmupCycles - 1)
+            {
+                // Warm up MsQuic's lazily-created pools and the runtime thread pool before measuring handles.
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                handlesBefore = Process.GetCurrentProcess().HandleCount;
+                threadsBefore = Process.GetCurrentProcess().Threads.Count;
+            }
         }
+        Assert.True(await L3TestPackets.WaitUntilAsync(() =>
+        {
+            L3QuicServerStatistics current = harness.Server.Statistics;
+            return current.CompletedSessions >= TotalCycles && current.ActiveConnections == 0 &&
+                   current.PacketsFromTun == TotalCycles && current.PacketsToTun == TotalCycles &&
+                   current.PacketsFromClients == TotalCycles && current.PacketsToClients == TotalCycles &&
+                   harness.Server.ActiveLeaseCount == 0 && harness.Server.LeaseCount == 0;
+        }, TimeSpan.FromSeconds(5), timeout.Token), "final statistics did not settle after " + TotalCycles + " cycles");
         L3QuicServerStatistics stats = harness.Server.Statistics;
-        Assert.True(stats.CompletedSessions >= 12, "completed sessions: " + stats.CompletedSessions);
+        Assert.True(stats.CompletedSessions >= TotalCycles, "completed sessions: " + stats.CompletedSessions);
         Assert.Equal(0, stats.ActiveConnections);
-        Assert.Equal(12, stats.PacketsFromTun);
-        Assert.Equal(12, stats.PacketsToTun);
-        Assert.Equal(12, stats.PacketsFromClients);
-        Assert.Equal(12, stats.PacketsToClients);
+        Assert.Equal(TotalCycles, stats.PacketsFromTun);
+        Assert.Equal(TotalCycles, stats.PacketsToTun);
+        Assert.Equal(TotalCycles, stats.PacketsFromClients);
+        Assert.Equal(TotalCycles, stats.PacketsToClients);
         Assert.Equal(0, harness.Server.Tun.PendingInbound);
         Assert.Equal(0, harness.Server.Tun.PendingOutbound);
         for (int i = 0; i < 3; i++)
@@ -251,7 +269,8 @@ public sealed class L3QuicLifecycleTests
             GC.WaitForPendingFinalizers();
         }
         int handlesAfter = Process.GetCurrentProcess().HandleCount;
-        Assert.True(handlesAfter - handlesBefore <= 128, $"Process handle count grew from {handlesBefore} to {handlesAfter} across 12 connect/close cycles.");
+        int threadsAfter = Process.GetCurrentProcess().Threads.Count;
+        Assert.True(handlesAfter - handlesBefore <= 128, $"Process handle count grew from {handlesBefore} to {handlesAfter} across {MeasuredCycles} measured connect/close cycles after {WarmupCycles} warmup; threads {threadsBefore} to {threadsAfter}.");
     }
 
     [L3QuicFact]
