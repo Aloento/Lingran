@@ -191,7 +191,7 @@ internal sealed class L3GatewayJournal
         }
         else
         {
-            keys.Add($"net.ipv4.conf.{TunName}.disable_ipv6");
+            keys.Add($"net.ipv6.conf.{TunName}.disable_ipv6");
         }
         return keys;
     }
@@ -199,14 +199,14 @@ internal sealed class L3GatewayJournal
     internal static string PlannedSysctlValue(string key)
     {
         if (key.StartsWith("net.ipv4.conf.", StringComparison.Ordinal) && key.EndsWith(".rp_filter", StringComparison.Ordinal)) return "2";
-        if (key.StartsWith("net.ipv4.conf.", StringComparison.Ordinal) && key.EndsWith(".disable_ipv6", StringComparison.Ordinal)) return "1";
+        if (key.StartsWith("net.ipv6.conf.", StringComparison.Ordinal) && key.EndsWith(".disable_ipv6", StringComparison.Ordinal)) return "1";
         if (key.StartsWith("net.ipv6.conf.", StringComparison.Ordinal) && (key.EndsWith(".accept_ra", StringComparison.Ordinal) || key.EndsWith(".autoconf", StringComparison.Ordinal))) return "0";
         if (key is "net.ipv4.ip_forward" or "net.ipv6.conf.all.forwarding") return "1";
         throw new InvalidOperationException("Unexpected sysctl key.");
     }
 
     internal bool IsPerTunSysctl(string key) =>
-        key == $"net.ipv4.conf.{TunName}.rp_filter" || key == $"net.ipv4.conf.{TunName}.disable_ipv6"
+        key == $"net.ipv4.conf.{TunName}.rp_filter" || key == $"net.ipv6.conf.{TunName}.disable_ipv6"
         || key == $"net.ipv6.conf.{TunName}.accept_ra" || key == $"net.ipv6.conf.{TunName}.autoconf";
 
     private static bool IsNumeric(string value) => value.Length is > 0 and <= 16 && value.All(char.IsAsciiDigit);
