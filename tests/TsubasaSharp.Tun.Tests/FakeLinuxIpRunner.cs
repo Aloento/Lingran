@@ -58,7 +58,7 @@ internal sealed class FakeLinuxIpRunner : ICommandRunner
         lock (_gate)
             return _routes.Where(route => route.Key.Family == family && route.Key.Table == table)
                 .OrderBy(route => route.Key.Prefix, StringComparer.Ordinal)
-                .Select(route => $"{route.Key.Prefix} dev {route.Value} table {table}")
+                .Select(route => $"{FormatKernelRoutePrefix(route.Key.Prefix)} dev {route.Value} table {table}")
                 .ToArray();
     }
 
@@ -210,7 +210,7 @@ internal sealed class FakeLinuxIpRunner : ICommandRunner
                 return Error($"Error: ipv{family}: FIB table does not exist.\nDump terminated");
             IEnumerable<string> lines = _routes.Where(route => route.Key.Family == family && route.Key.Table == table)
                 .OrderBy(route => route.Key.Prefix, StringComparer.Ordinal)
-                .Select(route => $"{(route.Key.Prefix is "0.0.0.0/0" or "::/0" ? "default" : route.Key.Prefix)} dev {route.Value} table {table}");
+                .Select(route => $"{FormatKernelRoutePrefix(route.Key.Prefix)} dev {route.Value} table {table}");
             return Ok(string.Join("\n", lines));
         }
         if (args.Count >= 7 && (args[1] == "replace" || args[1] == "del") && args[3] == "dev" && args[5] == "table")
@@ -248,7 +248,7 @@ internal sealed class FakeLinuxIpRunner : ICommandRunner
             }
             if (cursor + 1 >= args.Count || args[cursor] != "lookup") return Error("missing lookup target");
             string target = args[cursor + 1];
-            string body = selector is null ? $"from all lookup {target}" : $"from all to {selector} lookup {target}";
+            string body = FormatKernelRuleBody(selector, target);
             rules.Add((priority, body));
             return Ok("");
         }
@@ -265,4 +265,25 @@ internal sealed class FakeLinuxIpRunner : ICommandRunner
 
     private static bool IsIpv6LinkLocal(string prefix)
         => IpPrefix.TryParse(prefix, out IpPrefix parsed) && parsed.IsIPv6 && parsed.Network.IsIPv6LinkLocal;
+
+    // Match iproute2's display normalization: host routes omit /32 or /128, and the default
+    // prefix 0.0.0.0/0 or ::/0 prints as 'default'.
+    private static string FormatKernelRoutePrefix(string prefix)
+    {
+        if (prefix is "0.0.0.0/0" or "::/0") return "default";
+        return IpPrefix.TryParse(prefix, out IpPrefix parsed) && parsed.HostBitLength == 0
+            ? parsed.Network.ToString()
+            : prefix;
+    }
+
+    // ip rule show prints host selectors without /32 or /128 and omits 'to' for an all-address
+    // selector, while `ip rule add` accepts CIDR syntax.
+    private static string FormatKernelRuleBody(string? selector, string target)
+    {
+        if (selector is null) return $"from all lookup {target}";
+        IpPrefix parsed = IpPrefix.Parse(selector);
+        if (parsed.PrefixLength == 0) return $"from all lookup {target}";
+        string selectorText = parsed.HostBitLength == 0 ? parsed.Network.ToString() : parsed.ToString();
+        return $"from all to {selectorText} lookup {target}";
+    }
 }

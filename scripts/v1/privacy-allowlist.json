@@ -745,6 +745,11 @@
       "rule": "ip.linklocal",
       "path": "tests/TsubasaSharp.Tun.Tests/LinuxPlatformBackendTests.cs",
       "reason": "Regression fixture for kernel-managed IPv6 link-local state on Linux TUN link-up; synthetic, not a deployed endpoint"
+    },
+    {
+      "rule": "ip.public",
+      "path": "tests/TsubasaSharp.Tun.Tests/LinuxPlatformBackendTests.cs",
+      "reason": "Synthetic IPv6 relay/local host-rule fixtures for canonical kernel selector and host-route formatting regressions; not deployed endpoints"
     }
   ]
 }

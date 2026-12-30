@@ -373,8 +373,12 @@ public sealed class LinuxTunPlatformBackend : ITunPlatformBackend
     private async ValueTask WriteRuleAsync(RuleResource resource, string? value, CancellationToken cancellationToken)
     {
         string expected = RuleValue(resource.Family, resource.Priority, resource.Selector, resource.Action, resource.Target);
+        // Rules journaled by earlier builds carry CIDR host selectors (for example /32 or /128); accept
+        // that spelling when it denotes the same rule, but compare and read back in the kernel's canonical
+        // form where host prefix lengths are omitted.
+        string? normalizedValue = value is null ? null : NormalizeRuleBody(value, resource.Family);
         string? current = await ReadRuleValueAsync(resource, cancellationToken).ConfigureAwait(false);
-        if (value is null)
+        if (normalizedValue is null)
         {
             if (current is null)
             {
@@ -387,7 +391,7 @@ public sealed class LinuxTunPlatformBackend : ITunPlatformBackend
             await RunIpCheckedAsync(resource.Family, new[] { "rule", "del", "priority", resource.Priority.ToString(CultureInfo.InvariantCulture) }, "rule.delete", cancellationToken).ConfigureAwait(false);
             return;
         }
-        if (!string.Equals(value, expected, StringComparison.Ordinal))
+        if (!string.Equals(normalizedValue, expected, StringComparison.Ordinal))
         {
             throw new LinuxPlatformBackendException("write.rule", $"Policy rule resource requires value '{expected}'; observed '{value}'.");
         }
@@ -538,7 +542,7 @@ public sealed class LinuxTunPlatformBackend : ITunPlatformBackend
         string output = await RunIpCheckedAsync(resource.Family, new[] { "-o", "rule", "show" }, "rule.inspect", cancellationToken).ConfigureAwait(false);
         IReadOnlyList<PolicyRule> rules = ParseRules(output);
         string[] matching = rules.Where(rule => rule.Priority == resource.Priority).Select(rule => rule.Body).ToArray();
-        return matching.Length == 0 ? null : string.Join(" || ", matching);
+        return matching.Length == 0 ? null : string.Join(" || ", matching.Select(body => NormalizeRuleBody(body, resource.Family)));
     }
 
     private async ValueTask<CommandResult> RunIpRawAsync(int? family, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
@@ -633,11 +637,37 @@ public sealed class LinuxTunPlatformBackend : ITunPlatformBackend
             destination = family == 4 ? IpPrefix.IPv4All : IpPrefix.IPv6All;
             return true;
         }
-        if (IpPrefix.TryParse(token, out destination))
-        {
-            return FamilyCode(destination.Family) == family;
-        }
+        if (TryParseKernelAddressOrPrefix(token, family, out destination))
+            return true;
         destination = default;
+        return false;
+    }
+
+    // iproute2 prints host destinations and policy-rule selectors without a prefix length: IPv4 /32 and
+    // IPv6 /128 appear as a bare address (for example '255.255.255.255' or '2606:4700:4700::1111').
+    // Accept both that kernel-canonical spelling and CIDR when parsing command output, but require an
+    // address family to avoid adopting a malformed or cross-family token.
+    private static bool TryParseKernelAddressOrPrefix(string token, int family, out IpPrefix prefix)
+    {
+        if (token.Contains('/', StringComparison.Ordinal))
+        {
+            if (IpPrefix.TryParse(token, out prefix) && FamilyCode(prefix.Family) == family)
+                return true;
+            prefix = default;
+            return false;
+        }
+        if (token.Contains('%', StringComparison.Ordinal)
+            || (!token.Contains('.', StringComparison.Ordinal) && !token.Contains(':', StringComparison.Ordinal)))
+        {
+            prefix = default;
+            return false;
+        }
+        if (IPAddress.TryParse(token, out IPAddress? address) && FamilyCode(address.AddressFamily) == family)
+        {
+            prefix = IpPrefix.Create(address, family == 4 ? 32 : 128);
+            return true;
+        }
+        prefix = default;
         return false;
     }
 
@@ -666,7 +696,48 @@ public sealed class LinuxTunPlatformBackend : ITunPlatformBackend
     {
         _ = family;
         _ = priority;
-        return selector is null ? $"from all {action} {target}" : $"from all to {selector.Value} {action} {target}";
+        // Match iproute2's canonical text: a destination of all addresses omits 'to', and host
+        // selectors (/32 IPv4, /128 IPv6) print as a bare address without the prefix length.
+        if (selector is null || selector.Value.PrefixLength == 0)
+            return $"from all {action} {target}";
+        return $"from all to {CanonicalRuleSelector(selector.Value)} {action} {target}";
+    }
+
+    private static string CanonicalRuleSelector(IpPrefix selector)
+        => selector.HostBitLength == 0 ? selector.Network.ToString() : selector.ToString();
+
+    // Normalize a policy-rule body read from iproute2 or a journal to the same canonical spelling.
+    // Only the selector token after 'to' is rewritten; foreign selectors, marks and actions stay intact
+    // so a mismatched rule is still rejected instead of being treated as our own.
+    private static string NormalizeRuleBody(string body, int family)
+    {
+        string[] tokens = SerializeFields(body);
+        List<string> normalized = new(tokens.Length);
+        for (int index = 0; index < tokens.Length; index++)
+        {
+            string token = tokens[index];
+            if (token == "to" && index + 1 < tokens.Length)
+            {
+                string selectorToken = tokens[index + 1];
+                if (selectorToken == "all")
+                {
+                    index++;
+                    continue;
+                }
+                if (TryParseKernelAddressOrPrefix(selectorToken, family, out IpPrefix selector))
+                {
+                    if (selector.PrefixLength != 0)
+                    {
+                        normalized.Add("to");
+                        normalized.Add(CanonicalRuleSelector(selector));
+                    }
+                    index++;
+                    continue;
+                }
+            }
+            normalized.Add(token);
+        }
+        return string.Join(' ', normalized);
     }
 
     private static void ValidatePrefixFamily(IpPrefix prefix, int family, string parameterName)

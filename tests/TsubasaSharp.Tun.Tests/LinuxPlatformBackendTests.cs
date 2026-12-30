@@ -62,12 +62,14 @@ public sealed class LinuxPlatformBackendTests
         foreach ((PlatformRouteRequirement route, int index) in v4Bypass.Select((route, index) => (route, index)))
         {
             string key = $"4|{16000 + index}|{route.Prefix}|lookup|main";
-            Assert.Contains(changes, change => change.Key.Area == "linux.rule" && change.Key.Name == key && change.Value == $"from all to {route.Prefix} lookup main");
+            string selector = route.Prefix.HostBitLength == 0 ? route.Prefix.Network.ToString() : route.Prefix.ToString();
+            Assert.Contains(changes, change => change.Key.Area == "linux.rule" && change.Key.Name == key && change.Value == $"from all to {selector} lookup main");
         }
         foreach ((PlatformRouteRequirement route, int index) in v6Bypass.Select((route, index) => (route, index)))
         {
             string key = $"6|{16000 + index}|{route.Prefix}|lookup|main";
-            Assert.Contains(changes, change => change.Key.Area == "linux.rule" && change.Key.Name == key && change.Value == $"from all to {route.Prefix} lookup main");
+            string selector = route.Prefix.HostBitLength == 0 ? route.Prefix.Network.ToString() : route.Prefix.ToString();
+            Assert.Contains(changes, change => change.Key.Area == "linux.rule" && change.Key.Name == key && change.Value == $"from all to {selector} lookup main");
         }
 
         int captureCount = plan.CaptureRoutes.Length;
@@ -503,5 +505,107 @@ public sealed class LinuxPlatformBackendTests
         if (OperatingSystem.IsLinux()) return;
         Assert.Throws<PlatformNotSupportedException>(() => new LinuxTunPlatformBackend());
         await Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task ApplyAndRollback_RoundtripFullTunnelHostRuleSelectorsInKernelCanonicalForm()
+    {
+        FakeLinuxIpRunner runner = new();
+        LinuxTunPlatformBackend backend = Backend(runner);
+        InMemoryPlatformJournalStore store = new();
+        PlatformTunTransactionManager manager = new(backend, store);
+        ProtectionPolicy protections = ProtectionPolicy.Create(
+            relayEndpoints: [IPAddress.Parse("198.51.100.1"), IPAddress.Parse("2606:4700:4700::1111")],
+            localInterfaces: [new LocalInterface(IPAddress.Parse("198.51.100.2"), 24), new LocalInterface(IPAddress.Parse("2606:4700:4700::2222"), 64)]);
+        PlatformTunPlan plan = Plan(CaptureConfiguration.FullTunnel, protections);
+
+        PlatformTunTransaction prepared = await manager.PrepareAsync(plan);
+        PlatformJournalEntry[] hostRules = prepared.Journal.Entries.Where(entry => entry.Key.Area == "linux.rule" && entry.Key.Name.Contains("/32|", StringComparison.Ordinal) || entry.Key.Area == "linux.rule" && entry.Key.Name.Contains("/128|", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(6, hostRules.Length);
+        foreach ((string selector, string body) in new[]
+        {
+            ("198.51.100.1/32", "from all to 198.51.100.1 lookup main"),
+            ("198.51.100.2/32", "from all to 198.51.100.2 lookup main"),
+            ("198.51.100.255/32", "from all to 198.51.100.255 lookup main"),
+            ("255.255.255.255/32", "from all to 255.255.255.255 lookup main"),
+            ("2606:4700:4700::1111/128", "from all to 2606:4700:4700::1111 lookup main"),
+            ("2606:4700:4700::2222/128", "from all to 2606:4700:4700::2222 lookup main"),
+        })
+        {
+            PlatformJournalEntry entry = Assert.Single(hostRules, item => item.Key.Name.Contains($"|{selector}|lookup|main", StringComparison.Ordinal));
+            Assert.Equal(body, entry.NewValue);
+        }
+        Assert.DoesNotContain(prepared.Journal.Entries, entry => entry.Key.Area == "linux.rule" && entry.NewValue is { } ruleValue && (ruleValue.Contains("/32 lookup", StringComparison.Ordinal) || ruleValue.Contains("/128 lookup", StringComparison.Ordinal)));
+
+        PlatformTransactionJournal applied = await manager.ApplyAsync(prepared);
+        Assert.Equal(PlatformTransactionStatus.Applied, applied.Status);
+        Assert.Contains(runner.Rules(4), rule => rule.Body == "from all to 255.255.255.255 lookup main");
+        Assert.Contains(runner.Rules(4), rule => rule.Body == "from all to 198.51.100.1 lookup main");
+        Assert.Contains(runner.Rules(6), rule => rule.Body == "from all to 2606:4700:4700::1111 lookup main");
+        foreach (PlatformJournalEntry entry in hostRules)
+        {
+            Assert.Equal(entry.NewValue, await backend.ReadAsync(entry.Key));
+        }
+
+        // A journal written by an earlier build may carry CIDR host selectors; accepting that spelling
+        // must still be idempotent and must not alter or duplicate the installed rule.
+        PlatformJournalEntry limitedBroadcast = Assert.Single(hostRules, item => item.Key.Name.Contains("|255.255.255.255/32|", StringComparison.Ordinal));
+        int ruleCountBeforeLegacyWrite = runner.Rules(4).Length;
+        await backend.WriteAsync(limitedBroadcast.Key, "from all to 255.255.255.255/32 lookup main");
+        Assert.Equal(ruleCountBeforeLegacyWrite, runner.Rules(4).Length);
+
+        PlatformTransactionJournal rolledBack = await manager.RollbackAsync(applied);
+        Assert.Equal(PlatformTransactionStatus.RolledBack, rolledBack.Status);
+        Assert.Equal(["0", "32766", "32767"], runner.Rules(4).Select(rule => rule.Priority.ToString()).ToArray());
+        Assert.Equal(["0", "32766", "32767"], runner.Rules(6).Select(rule => rule.Priority.ToString()).ToArray());
+        Assert.Empty(runner.DedicatedRouteLines(4, 51820));
+        Assert.Empty(runner.DedicatedRouteLines(6, 51820));
+        Assert.False(runner.IsUp);
+        Assert.Equal(1400, runner.LinkMtu);
+    }
+
+    [Fact]
+    public async Task ApplyAndRollback_RoundtripHostCaptureRoutesPrintedWithoutPrefixLength()
+    {
+        FakeLinuxIpRunner runner = new();
+        LinuxTunPlatformBackend backend = Backend(runner);
+        InMemoryPlatformJournalStore store = new();
+        PlatformTunTransactionManager manager = new(backend, store);
+        PlatformTunPlan plan = Plan(CaptureConfiguration.Split(
+            TsubasaSharp.SplitTun.Addressing.IpPrefix.Parse("203.0.113.7/32"),
+            TsubasaSharp.SplitTun.Addressing.IpPrefix.Parse("2606:4700:4700::1111/128")));
+
+        PlatformTunTransaction prepared = await manager.PrepareAsync(plan);
+        PlatformJournalEntry[] hostRoutes = prepared.Journal.Entries.Where(entry => entry.Key.Area == "linux.route" && (entry.Key.Name.Contains("|203.0.113.7/32|", StringComparison.Ordinal) || entry.Key.Name.Contains("|2606:4700:4700::1111/128|", StringComparison.Ordinal))).ToArray();
+        Assert.Equal(2, hostRoutes.Length);
+        PlatformTransactionJournal applied = await manager.ApplyAsync(prepared);
+        Assert.Equal(PlatformTransactionStatus.Applied, applied.Status);
+        // FakeLinuxIpRunner now mirrors iproute2 printing bare host routes; the journal keeps CIDR values.
+        Assert.Equal(["203.0.113.7 dev ts-tun0 table 51820"], runner.DedicatedRouteLines(4, 51820));
+        Assert.Equal(["2606:4700:4700::1111 dev ts-tun0 table 51820"], runner.DedicatedRouteLines(6, 51820));
+        foreach (PlatformJournalEntry entry in hostRoutes)
+        {
+            Assert.Equal(entry.NewValue, await backend.ReadAsync(entry.Key));
+        }
+
+        PlatformTransactionJournal rolledBack = await manager.RollbackAsync(applied);
+        Assert.Equal(PlatformTransactionStatus.RolledBack, rolledBack.Status);
+        Assert.Empty(runner.DedicatedRouteLines(4, 51820));
+        Assert.Empty(runner.DedicatedRouteLines(6, 51820));
+    }
+
+    [Fact]
+    public async Task Prepare_DetectsKernelStyleBareHostRoutesInMainTable()
+    {
+        FakeLinuxIpRunner ipv4 = new();
+        ipv4.AddMainRoute(4, "255.255.255.255 dev ts-tun0");
+        LinuxPlatformBackendException v4 = await Assert.ThrowsAsync<LinuxPlatformBackendException>(async () => await Backend(ipv4).PrepareAsync(Plan()));
+        Assert.Equal("route.main-collision", v4.Operation);
+
+        FakeLinuxIpRunner ipv6 = new();
+        ipv6.AddMainRoute(6, "2606:4700:4700::1111 dev ts-tun0");
+        ProtectionPolicy protections = ProtectionPolicy.Create(relayEndpoints: [IPAddress.Parse("2606:4700:4700::1111")]);
+        LinuxPlatformBackendException v6 = await Assert.ThrowsAsync<LinuxPlatformBackendException>(async () => await Backend(ipv6).PrepareAsync(Plan(CaptureConfiguration.FullTunnel, protections)));
+        Assert.Equal("route.main-collision", v6.Operation);
     }
 }

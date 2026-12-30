@@ -184,18 +184,27 @@ TSUBASHARP_L3_E2E_MSQUIC_DLL=/path/to/libmsquic.so.2 \
   `-p:MsQuicNativeDll=<path>` (as wired from `TSUBASHARP_L3_E2E_MSQUIC_DLL`) places the test assembly and
   native MsQuic library together in the host RID output directory (`bin/Release/net11.0/<rid>/`).
 
-**Execution status:** the first real Linux attempt on A1 (`9e86fa9e`) failed before any traffic assertion because
-the gateway role could not load app-local `libmsquic.so.2` (the test project lacked the `MsQuicNative.targets`
-import; fixed in `579f1a09`). A second attempt (`579f1a09`) reached real client TUN configuration and exposed the
-first real gate finding: Linux auto-assigns IPv6 link-local `fe80::/64` when the TUN link comes up, which
-`LinuxTunPlatformBackend` treated as conflicting lease-address state, and rollback then expected the lease
-address instead. That is fixed in `LinuxTunPlatformBackend` (kernel-managed IPv6 link-local is ignored for
-managed address state and never removed; rollback removes only the exact journaled lease address) with fake-runner
-link-up and rollback regressions, but the gate has **not yet completed a real root Linux run**; an A1/VM run is
-still required for acceptance. The existing separate Windows/macOS client and
-gateway gates do not cover a full real client-TUN -> QUIC -> gateway -> target run either, and the macOS
-gateway remains partial IPv4-only (no NAT66/ICMP errors), so cross-platform full-path acceptance is not
-claimed here.
+**Execution status:** three real Linux attempts have run on A1. The first (`9e86fa9e`) failed before any traffic
+assertion because the gateway role could not load app-local `libmsquic.so.2` (the test project lacked the
+`MsQuicNative.targets` import; fixed in `579f1a09`). The second (`579f1a09`) reached real client TUN configuration
+and exposed the first real gate finding: Linux auto-assigns IPv6 link-local `fe80::/64` when the TUN link comes
+up, which `LinuxTunPlatformBackend` treated as conflicting lease-address state and rollback then expected the
+lease address instead. That was fixed in `06ba1418` (kernel-managed IPv6 link-local is ignored for managed
+address state and never removed; rollback removes only the exact journaled lease address) with fake-runner
+link-up and rollback regressions. The third attempt (`06ba1418`) passed the real traffic assertions: IPv4/IPv6
+ICMP echo including the 1400-byte fragmented packet, TCP and UDP echo through kernel NAT44/NAT66,
+ICMP/ICMPv6 port-unreachable delivery, policy-denied silence, gateway shutdown/cleanup, and the client fault
+blackhole check; the target helper recorded the gateway NAT addresses for both families. It stopped at client
+`StopAsync` rollback because `ip rule show` prints host selectors as bare addresses (`255.255.255.255` instead
+of `/32`), which the adapter rejected at priority 16211. That second real finding is fixed in this revision:
+rule selectors are normalized to kernel-canonical form for readback and comparison, `ip rule add` keeps CIDR
+syntax, host route destinations in `ip route show` are parsed in both bare and CIDR form, and the fake runner
+prints kernel-style output with deterministic apply/readback/rollback regressions for full-tunnel host bypass
+rules (`255.255.255.255`, `198.51.100.x`, IPv6 hosts) and host capture routes. The gate has **not yet
+completed a full real root Linux run with clean client rollback**, so final acceptance is still pending a fresh
+immutable A1 run. The existing separate Windows/macOS client and gateway gates do not cover a full real
+client-TUN -> QUIC -> gateway -> target run either, and the macOS gateway remains partial IPv4-only (no
+NAT66/ICMP errors), so cross-platform full-path acceptance is not claimed here.
 
 ## macOS (Darwin) gateway backend — partial IPv4-only slice (NOT M2-M accepted)
 
