@@ -117,7 +117,7 @@ sudo tsubasa network-tuning restore --consent
 
 ## 验证与边界
 
-- **当前树：** 91 个项目（48 源代码、43 测试）。解决方案构建 0 警告、0 错误。本机 Windows x64 Release 运行记录：此前一次非门控运行为 **3,703 通过、67 跳过、0 失败，共 3,770 项**（43 个程序集）；当前一次设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 并通过 `-p:MsQuicNativeDll=<path>` 提供运营者自备 MsQuic 2.6.5 OpenSSL x64 DLL 的原生门控运行记录为 **3,789 通过、12 跳过、0 失败，共 3,801 项**（43 个程序集；QuicStreams 72/72、CLI 118/118、Config 310/310、ServerHost 133 通过/1 跳过、Tun.Host 17/17）。`check-v1-tree.py` 通过，`check-docs.py` 校验七个配对页面与链接，`check-privacy.py` 通过，`privacy-scan.py --tracked` 报告 0 项发现。
+- **当前树：** 91 个项目（48 源代码、43 测试）。解决方案构建 0 警告、0 错误。本机 Windows x64 Release 运行记录：此前一次非门控运行为 **3,703 通过、67 跳过、0 失败，共 3,770 项**（43 个程序集）；当前一次设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 并通过 `-p:MsQuicNativeDll=<path>` 提供运营者自备 MsQuic 2.6.5 OpenSSL x64 DLL 的原生门控运行记录为 **3,790 通过、12 跳过、0 失败，共 3,802 项**（43 个程序集；QuicStreams 72/72、CLI 119/119、Config 310/310、ServerHost 133 通过/1 跳过、Tun.Host 17/17）。`check-v1-tree.py` 通过，`check-docs.py` 校验七个配对页面与链接，`check-privacy.py` 通过，`privacy-scan.py --tracked` 报告 0 项发现。
 - **原生证据：** 薄 QUIC-STREAM/1 回环测试是环境门控测试，需要应用本地的 MsQuic 2.6.5 OpenSSL 运行时。`scripts/ci/stage-msquic.py` 为 win-x64/win-arm64/linux-x64/linux-arm64 暂存固定官方产物；CI 在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控测试，macOS 仅运行纯托管构建/测试（尚无固定 dylib），并对 ARM64 做不执行的交叉构建。本机执行证据仅 Windows x64；生产、远程节点、Linux/macOS/ARM64 原生执行、有损网络及吞吐/抗检测资格均未验证。
 - **失败关闭。** 只有显式有序规则放行流量；保护底线生效；没有直连回退。UDP DATAGRAM 需双方显式启用，且没有可靠流回退。TLS 1.3、精确主机名与 serverAuth EKU 按提供的根校验证；不使用 0-RTT。
 - **密钥留在本地。** 令牌存储只保存摘要而非明文；配置凭据引用为环境变量或仅所有者可读文件。ACME 与身份密钥在磁盘上未加密，依赖主机文件权限。

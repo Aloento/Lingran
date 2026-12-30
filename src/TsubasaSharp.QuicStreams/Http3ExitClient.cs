@@ -118,9 +118,11 @@ internal sealed class Http3ExitClient : IAsyncDisposable
         }
 
         IPAddress[] addresses;
+        using var resolveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        resolveCts.CancelAfter(_options.HandshakeTimeout);
         try
         {
-            addresses = await ResolveAddressesAsync(cancellationToken).ConfigureAwait(false);
+            addresses = await ResolveAddressesAsync(resolveCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -157,8 +159,7 @@ internal sealed class Http3ExitClient : IAsyncDisposable
                 if (response.Version.Major != 3)
                 {
                     client.Dispose();
-                    _setState(ClientRuntimeState.Unavailable);
-                    return;
+                    continue;
                 }
                 if (Volatile.Read(ref _closed) != 0)
                 {
@@ -180,11 +181,12 @@ internal sealed class Http3ExitClient : IAsyncDisposable
                 _setState(ClientRuntimeState.Closed);
                 throw;
             }
-            catch (Exception exception)
+            catch (Exception)
             {
                 client.Dispose();
-                bool securityFailure = validator.Calls > 0 && validator.Accepted == 0 || ContainsAuthenticationFailure(exception);
-                if (securityFailure)
+                // ALPN/transport failures on one address can surface as AuthenticationException without
+                // invoking the certificate validator; only a real validator rejection is a security fault.
+                if (validator.Calls > 0 && validator.Accepted == 0)
                 {
                     _setState(ClientRuntimeState.Faulted);
                     return;
@@ -373,15 +375,6 @@ internal sealed class Http3ExitClient : IAsyncDisposable
     public ValueTask DisposeAsync() => CloseAsync();
 
     private bool _isClosing() => Volatile.Read(ref _closed) != 0;
-
-    private static bool ContainsAuthenticationFailure(Exception exception)
-    {
-        for (Exception? current = exception; current is not null; current = current.InnerException)
-        {
-            if (current is AuthenticationException) return true;
-        }
-        return false;
-    }
 }
 
 internal sealed class Http3TunnelContent : HttpContent

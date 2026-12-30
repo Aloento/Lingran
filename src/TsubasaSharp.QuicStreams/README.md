@@ -218,8 +218,13 @@ cover endpoint. Cover-only mode and the default LegacyV0 listener remain unchang
   `HttpClient`, `HttpVersion.Version30`, `RequestVersionExact`, TLS 1.3, explicit trust roots and
   server-name/SNI validation, no TCP or HTTP/1.1/HTTP/2 fallback (no `ConnectCallback` fallback), an
   initial unauthenticated cover GET handshake probe before any bearer is sent, and one authenticated
-  POST per flow over the pooled HTTP/3 connection. `QuicStreamExitSession.ConnectedRemoteEndPoint`
-  reports the resolved remote IP endpoint of the connected H3 session (used by TUN relay protection).
+  POST per flow over the pooled HTTP/3 connection. For a DNS hostname endpoint, resolution is bounded
+  by `HandshakeTimeout` and each returned address is tried in resolver order with its own handshake
+  probe; a per-address ALPN/TLS-negotiation/transport/timeout failure or non-H3 response moves to the
+  next address (`Unavailable` if all fail), while only an actual strict certificate-validator rejection
+  sets `Faulted` and stops. `QuicStreamExitSession.ConnectedRemoteEndPoint` reports the connected
+  chosen IP endpoint (used by TUN relay protection); the CLI E2E covers a `localhost` endpoint
+  resolving `::1` first, falling back to a server bound to `127.0.0.1` and reporting that IPv4 endpoint.
 - **No UDP under H3.** The H3 profile is TCP-exit only: `udpExit` on the server config,
   `enableDatagrams: true` on the client config, and `EnableDatagrams` on both option types are
   rejected as `config.option_not_allowed`/`ArgumentException`; the session reports `IsUdpEnabled`
@@ -310,15 +315,15 @@ Linux, ARM64, lossy networks, hostile non-ACK peers and production load are not 
 no throughput, fairness or anti-detection threshold is claimed.
 
 On the current local native-gated run after merging main (including the Windows TUN host slice)
-and adding the Http3Exit UDP fail-closed and H3+TUN endpoint coverage, `TsubasaSharp.Cli.Tests`
-recorded **118 passed** (including the thin HTTP/3 end-to-end case with TUN relay wiring/cleanup
-and SOCKS5 UDP refusal, plus injected-double TUN CLI tests), `TsubasaSharp.Config.Tests` recorded
-**310 passed**, `TsubasaSharp.Tun.Host.Tests` recorded **17 passed**, and
-`TsubasaSharp.ServerHost.Tests` recorded **133 passed, 1 skipped** (the real-Pebble ACME case),
-including the certificate-rotation, active-probe and H3 UDP fail-closed/connected-endpoint native
-cases. The full solution native-gated run recorded **3,789 passed, 12 skipped, 0 failed of 3,801**
-across 43 assemblies; an earlier ungated Release run recorded **3,703 passed, 67 skipped, 0 failed
-of 3,770**.
+and adding the Http3Exit UDP fail-closed, H3+TUN endpoint and localhost multi-address fallback
+coverage, `TsubasaSharp.Cli.Tests` recorded **119 passed** (including literal-IP and localhost
+HTTP/3 end-to-end cases with TUN relay wiring/cleanup and SOCKS5 UDP refusal, plus injected-double
+TUN CLI tests), `TsubasaSharp.Config.Tests` recorded **310 passed**, `TsubasaSharp.Tun.Host.Tests`
+recorded **17 passed**, and `TsubasaSharp.ServerHost.Tests` recorded **133 passed, 1 skipped** (the
+real-Pebble ACME case), including the certificate-rotation, active-probe, bad-certificate
+fail-closed and H3 UDP fail-closed/connected-endpoint native cases. The full solution native-gated
+run recorded **3,790 passed, 12 skipped, 0 failed of 3,802** across 43 assemblies; an earlier
+ungated Release run recorded **3,703 passed, 67 skipped, 0 failed of 3,770**.
 These are bounded local results, not production, remote-node, anti-detection or throughput
 qualification.
 

@@ -130,10 +130,26 @@ public sealed class CliHttp3EndToEndTests
     }
 
     [ThinQuicFact]
-    public async Task Server_serve_http3_profile_and_client_run_carry_socks_and_http_connect_flows_over_h3()
+    public Task Server_serve_http3_profile_and_client_run_carry_socks_and_http_connect_flows_over_h3()
+        => RunEndToEndAsync("127.0.0.1", expectHostnameFallback: false);
+
+    [ThinQuicFact]
+    public Task Hostname_endpoint_skips_non_h3_address_and_reports_connected_ipv4_endpoint()
+        => RunEndToEndAsync("localhost", expectHostnameFallback: true);
+
+    private async Task RunEndToEndAsync(string endpointHost, bool expectHostnameFallback)
     {
         using var temp = new CliTempDirectory();
         using var pki = CliSyntheticPki.Create(ServerName, ServerName, "127.0.0.1");
+        if (expectHostnameFallback)
+        {
+            IPAddress[] resolved = await System.Net.Dns.GetHostAddressesAsync(endpointHost);
+            int ipv6 = Array.FindIndex(resolved, address => address.Equals(IPAddress.IPv6Loopback));
+            int ipv4 = Array.FindIndex(resolved, address => address.Equals(IPAddress.Loopback));
+            Assert.True(ipv6 >= 0 && ipv4 >= 0 && ipv6 < ipv4,
+                $"The hostname endpoint test requires {endpointHost} to resolve ::1 before 127.0.0.1; got: "
+                + string.Join(", ", resolved.Select(static address => address.ToString())));
+        }
         string certificatePath = temp.WriteText("server-cert.pem", pki.CertificatePem);
         string keyPath = temp.WriteText("server-key.pem", pki.PrivateKeyPem);
         string trustRootPath = CliThinTestSupport.WriteTrustRoot(temp, pki.Root);
@@ -251,7 +267,7 @@ public sealed class CliHttp3EndToEndTests
                     {
                         ["id"] = "edge-a",
                         ["name"] = "Edge A",
-                        ["endpoint"] = "https://127.0.0.1:" + quicPort.ToString(CultureInfo.InvariantCulture) + "/",
+                        ["endpoint"] = "https://" + endpointHost + ":" + quicPort.ToString(CultureInfo.InvariantCulture) + "/",
                         ["serverName"] = ServerName,
                         ["credential"] = new JsonObject
                         {
@@ -355,6 +371,8 @@ public sealed class CliHttp3EndToEndTests
             Assert.Contains("tun: ready adapter=ts-tun-h3", clientOutput.Text, StringComparison.Ordinal);
             WindowsTunHostOptions selectedTun = Assert.IsType<WindowsTunHostOptions>(createdTunOptions);
             Assert.NotNull(createdTunHost);
+            // RelayEndpoints comes from QuicStreamExitSession.ConnectedRemoteEndPoint, so this also
+            // proves the endpoint recorded for the hostname case is the reachable IPv4 address.
             Assert.Equal(["127.0.0.1"], selectedTun.RelayEndpoints.Select(static address => address.ToString()).ToArray());
 
             // H3 has no UDP exit: the entry must not advertise UDP and must leave the session usable.
