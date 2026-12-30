@@ -74,6 +74,8 @@ internal sealed class FakeMacKernel : IL3CommandRunner
     public bool FailPfConfReloadOnce;
     public bool FailAnchorLoad;
     public Action? AfterRouteAdd;
+    public Action<Link, IPAddress, int>? AfterIfconfigAddress;
+    public bool StripIfBoundOnReadback;
     public bool FailNetstat;
     public bool FailNetstatAfterRouteDelete;
     private bool _routeDeleted;
@@ -156,6 +158,7 @@ internal sealed class FakeMacKernel : IL3CommandRunner
                 int prefix = slash >= 0 ? int.Parse(cidr[(slash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture) : (v6 ? 128 : 32);
                 if (!IPAddress.TryParse(text, out IPAddress? address)) return new L3CommandResult(1, "", "ifconfig: bad address");
                 if (!current.Addresses.Contains((address, prefix))) current.Addresses.Add((address, prefix));
+                AfterIfconfigAddress?.Invoke(current, address, prefix);
                 if (i + 1 < args.Count && args[i + 1] is not ("up" or "mtu" or "inet" or "inet6") && IPAddress.TryParse(args[i + 1], out _)) i++;
             }
         }
@@ -339,7 +342,12 @@ internal sealed class FakeMacKernel : IL3CommandRunner
         {
             string anchor = a[1];
             bool nat = anchor.EndsWith("_nat", StringComparison.Ordinal);
-            if (a.Count >= 3 && a[2] == "-sr") return Ok(nat ? string.Empty : FilterAnchors.GetValueOrDefault(anchor, string.Empty));
+            if (a.Count >= 3 && a[2] == "-sr")
+            {
+                string stored = nat ? string.Empty : FilterAnchors.GetValueOrDefault(anchor, string.Empty);
+                if (!nat && StripIfBoundOnReadback) stored = stored.Replace(" (if-bound)", string.Empty, StringComparison.Ordinal);
+                return Ok(stored);
+            }
             if (a.Count >= 3 && a[2] == "-sn") return Ok(nat ? NatAnchors.GetValueOrDefault(anchor, string.Empty) : string.Empty);
             if (a.Count == 4 && a[2] == "-F" && a[3] == "all")
             {
@@ -714,6 +722,42 @@ public sealed class MacOsGatewayBackendTests
         Assert.Equal("0", f.Sysctl.Values["net.inet.ip.forwarding"]);
         Assert.Empty(f.Kernel.FilterAnchors);
         Assert.Empty(f.Kernel.NatAnchors);
+        Assert.Equal(0, f.Kernel.PfRefCount);
+        Assert.True(f.Tun.Disposed);
+        Assert.False(File.Exists(Path.Combine(f.Dir, f.Options.JournalFileName)));
+        await f.Backend.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Owned_gateway_host_route_created_by_ifconfig_is_not_an_overlapping_conflict()
+    {
+        var f = CreateFixture();
+        f.Kernel.AfterIfconfigAddress = (link, address, prefix) =>
+        {
+            if (prefix == 32 && address.Equals(IPAddress.Parse("100.64.10.1"))) f.Kernel.AddRoute("100.64.10.1/32", link.Name);
+        };
+        await f.Backend.StartAsync();
+        Assert.Equal(L3GatewayBackendState.Running, f.Backend.State);
+        Assert.Equal("utun7", f.Kernel.Routes["100.64.10.0/24"].Interface);
+        Assert.Equal("utun7", f.Kernel.Routes["100.64.10.1/32"].Interface);
+        Assert.True(await f.Backend.RollbackAsync());
+        Assert.False(f.Kernel.Routes.ContainsKey("100.64.10.0/24"));
+        // The fake kernel does not auto-remove interface addresses/routes when the utun closes (macOS does).
+        f.Kernel.Routes.Remove("100.64.10.1/32");
+        await f.Backend.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Apply_rejects_filter_anchor_readback_without_if_bound_and_rolls_back()
+    {
+        var f = CreateFixture(configure: k => k.StripIfBoundOnReadback = true);
+        L3GatewayException ex = await Assert.ThrowsAsync<L3GatewayException>(() => f.Backend.StartAsync().AsTask());
+        Assert.Contains("stateful rule without if-bound", ex.Message);
+        Assert.Equal(L3GatewayBackendState.RolledBack, f.Backend.State);
+        Assert.Equal(f.OriginalPfConf, File.ReadAllText(f.PfConfPath));
+        Assert.Empty(f.Kernel.FilterAnchors);
+        Assert.Empty(f.Kernel.NatAnchors);
+        Assert.Empty(f.Kernel.Routes);
         Assert.Equal(0, f.Kernel.PfRefCount);
         Assert.True(f.Tun.Disposed);
         Assert.False(File.Exists(Path.Combine(f.Dir, f.Options.JournalFileName)));

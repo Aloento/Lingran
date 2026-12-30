@@ -1,9 +1,10 @@
 name: L3 macOS gateway
 
-# Unit tests run without privileges. The real kernel gate runs only in the guarded sudo step below on a
-# disposable macOS runner: it backs up /etc/pf.conf, records PF/forwarding/default-route baseline, uses the
-# unique test pool 100.64.10.0/24 and PF anchors tsl3gate[_nat], never modifies the default route, and restores
-# the baseline in an EXIT trap. IPv6/NAT66 real gate is opt-in only when a host has global IPv6 egress.
+# Partial IPv4-only macOS gate (NOT M2-M acceptance). Unit tests run without privileges. The real kernel gate runs
+# only in the guarded sudo step below on a disposable macOS runner: it backs up /etc/pf.conf, records
+# PF/forwarding/default-route baseline, uses the unique test pool 100.64.10.0/24 and PF anchors tsl3gate[_nat],
+# never modifies the default route, and restores the baseline in an EXIT trap. IPv6/NAT66, Fragmentation Needed /
+# Packet Too Big / Time Exceeded and TCP MSS clamping are not exercised or claimed here.
 
 on:
   push:
@@ -21,19 +22,6 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 35
     steps:
-      - name: Probe PF if-bound readback
-        shell: bash
-        run: |
-          set +e
-          printf '%s\n' 'pass out on en0 inet proto udp from 100.64.10.0/24 to any keep state (if-bound)' > /tmp/pfprobe-ifbound.conf
-          sudo pfctl -a tsl3probe -f /tmp/pfprobe-ifbound.conf 2>&1; echo load_rc=$?
-          echo '--- -sr ---'
-          sudo pfctl -a tsl3probe -sr 2>&1
-          echo '--- -v -sr ---'
-          sudo pfctl -a tsl3probe -v -sr 2>&1 | head -n 30
-          sudo pfctl -a tsl3probe -F all 2>&1
-          echo '--- after flush ---'
-          sudo pfctl -a tsl3probe -sr 2>&1
       - name: Checkout
         uses: actions/checkout@v4
         with:

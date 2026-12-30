@@ -466,7 +466,9 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
     private async Task AddRouteAsync(bool ipv6, L3IpPrefix pool, string tun, CancellationToken cancellationToken)
     {
         // Re-check immediately before adding so a route installed after preflight cannot hide under the owned prefix.
-        await AssertNoOverlappingRoutesAsync(ipv6, pool, cancellationToken).ConfigureAwait(false);
+        // The kernel host route for our own /32 or /128 gateway address, installed by ifconfig on the owned utun,
+        // is expected and must not be mistaken for a conflicting inside-pool route.
+        await AssertNoOverlappingRoutesAsync(ipv6, pool, cancellationToken, ownedGatewayTun: tun).ConfigureAwait(false);
         await RunCheckedAsync(_options.RoutePath, RouteAddOrDeleteArgs(ipv6, "add", pool, tun), cancellationToken).ConfigureAwait(false);
         await VerifyOwnedRouteAsync(ipv6, pool, tun, cancellationToken).ConfigureAwait(false);
     }
@@ -575,6 +577,16 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
             if (!string.Equals(actualLabels[i], plan.FilterLabels[i], StringComparison.Ordinal))
                 throw new L3GatewayException($"PF filter anchor readback mismatch at rule {i}: read '{actualLabels[i]}', expected '{plan.FilterLabels[i]}'.");
         }
+        // Readback must prove every stateful rule is interface-bound; a silently stripped option would leave PF's
+        // default floating states in place and allow egress states to match on another interface.
+        List<string> filterLines = ParseNonEmptyLines(filter.StandardOutput);
+        foreach (string line in filterLines)
+        {
+            if (line.Contains("keep state", StringComparison.Ordinal) && !line.Contains("keep state (if-bound)", StringComparison.Ordinal))
+                throw new L3GatewayException($"PF filter anchor readback has a stateful rule without if-bound: {line}");
+        }
+        if (!filterLines.Any(line => line.Contains("keep state (if-bound)", StringComparison.Ordinal)))
+            throw new L3GatewayException("PF filter anchor readback contains no if-bound stateful rule; refusing to run without egress-pinned state.");
 
         L3CommandResult nat = await RunPfAsync(["-a", _options.PfNatAnchorName, "-sn"], cancellationToken).ConfigureAwait(false);
         if (!nat.Succeeded) throw new L3GatewayException("PF NAT anchor readback failed: " + Describe(nat));
@@ -849,15 +861,19 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
 
     private static bool PrefixesOverlap(L3IpPrefix left, L3IpPrefix right) => left.Contains(right) || right.Contains(left);
 
-    private async Task AssertNoOverlappingRoutesAsync(bool ipv6, L3IpPrefix pool, CancellationToken cancellationToken)
+    private async Task AssertNoOverlappingRoutesAsync(bool ipv6, L3IpPrefix pool, CancellationToken cancellationToken, string? ownedGatewayTun = null)
     {
         string family = ipv6 ? "IPv6" : "IPv4";
+        IPAddress? gateway = ipv6 ? _options.LeaseOptions.Ipv6Gateway : _options.LeaseOptions.Ipv4Gateway;
+        int hostBits = ipv6 ? 128 : 32;
         List<L3MacRouteEntry> routes = await ReadRoutingTableAsync(ipv6, cancellationToken).ConfigureAwait(false);
         foreach (L3MacRouteEntry entry in routes)
         {
             // Default routes are expected (their identity is recorded and verified separately) and do not win
             // longest-prefix matching against the pool prefix.
             if (entry.Prefix.PrefixLength == 0 || !PrefixesOverlap(entry.Prefix, pool)) continue;
+            if (ownedGatewayTun is not null && gateway is not null && entry.Prefix.PrefixLength == hostBits
+                && entry.Prefix.Network.Equals(gateway) && string.Equals(entry.Interface, ownedGatewayTun, StringComparison.Ordinal)) continue;
             if (entry.Prefix.Equals(pool))
                 throw new L3GatewayException($"A route for {family} lease pool {pool} already exists via '{entry.Interface}'; refusing to reuse or overwrite it.");
             throw new L3GatewayException($"Existing route {entry.Prefix} via '{entry.Interface}' overlaps {family} lease pool {pool}; refusing to add or reuse a conflicting route.");
