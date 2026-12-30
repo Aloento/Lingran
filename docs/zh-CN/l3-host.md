@@ -7,12 +7,12 @@
 > [!IMPORTANT]
 > QUIC-L3/1 宿主路径**显式启用且默认关闭**。它不会替换或改变现有的 QUIC-STREAM/1、HTTP/3 出口或 UDP DATAGRAM 代理路径。配置 `l3` 时必须同时提供 `--l3` 与 `--l3-state-dir`；缺少它们会直接拒绝配置，而不是回退到其他载体。转发、NAT 与 ICMP 由内核网关处理，宿主或网关中不存在用户态 NAT 或 ICMP 合成。这是有边界的一期宿主切片，不代表平台已经完整：剩余证据缺口见[证据与剩余缺口](#证据与剩余缺口)。
 
-## 本分支范围
+## 本次宿主整合范围
 
 - **配置**：客户端与服务端均有严格 `l3` 配置段；未知字段被拒绝，平台相关字段没有静默默认值。服务端同一文档内 `l3` 与 `quicStream` 互斥；客户端 `l3` 与旧 `tun`、自定义 DNS、Fake-IP 及 `systemProxy.enabled` 互斥。
 - **客户端 CLI**：`check-config` 与前台 `run` 接受 `--l3 --l3-state-dir <directory>`。CLI 用共享 `L3TunHost` 组合真实 `L3QuicClientSession`（TLS 1.3、ALPN `ts1-quic-l3/1`、TS1Q bearer 准入）。
 - **ServerHost**：`check-config` 与 `serve` 校验并在 cover 宿主旁显式启动 QUIC-L3/1 监听器，组合 **Linux** 或 **macOS 14+** 内核网关后端。Linux 保持 IPv4+IPv6 双栈；macOS 后端是显式的**局部 IPv4-only** 切片（评审修复已合并，仍不接受为 M2-M）。ServerHost 对 macOS 网关的 `includeIpv6: true` 在 `$.l3.includeIpv6` 失败关闭；严格模式校验也拒绝 `pfAnchorName` 与 `includeIpv6: true` 同时出现。不支持的平台以 `host.l3_platform_unsupported` 失败关闭。
-- **客户端平台**：本分支接入 Linux TUN 地址/路由事务后端（`LinuxL3ClientTunPlatform`）。Windows 与 macOS 客户端路由/地址/保护后端尚未在本分支接入；`L3TunHost` 在打开 TUN 前检查平台能力，不支持时以 `cli.l3_platform_unsupported` 失败关闭，不会启动半截隧道。专用客户端后端由独立工作分支负责并另行整合。
+- **客户端平台**：共享的 `L3ClientTunPlatform.Create` 按平台选择 Linux 或 Windows 客户端路由/地址后端。Windows 的 Wintun 后端已通过管理员权限下的真实 Wintun 门禁：双栈租约地址、IPv4 捕获/绕过路由、回滚与崩溃恢复测试（`L3.Hosts` 131/131）。full-tunnel 路由与 IPv6 绕过路由仅有计划/伪系统覆盖，也不声称真实 `L3TunHost` + QUIC + Wintun 全链运行。macOS 客户端路由/地址后端未纳入本次已合并切片，在打开 TUN 前仍以 `cli.l3_platform_unsupported` 失败关闭，将另行整合。
 - **桌面 UI**：本切片未接入 `l3`。
 
 ## 服务端配置
@@ -142,21 +142,21 @@ tsubasa run --config client.json --l3 --l3-state-dir <directory> --trust-root <p
 - `tests/TsubasaSharp.ServerHost.Tests/ServerHostL3Tests.cs`：Linux（双栈）与 macOS（IPv4-only）网关选项映射、macOS `includeIpv6` 失败关闭拒绝、平台/默认值选择、拒绝同时提供两个工厂与跨平台覆盖、启动前拒绝通用后端租约/策略不匹配（含通过 ServerHost 工厂接缝）、TLS 1.2 与令牌存储失败关闭检查、原生门控的 MsQuic 回环组合测试、并发 `StopAsync` 等待完整回滚，以及生产 `L3TunHost.StartAsync` 在部分应用失败和两次回滚失败后通过 `RetainedHost.StopAsync` 重试保留宿主的路径。
 - `tests/TsubasaSharp.Cli.Tests/CliL3EndToEndTests.cs`：原生门控的真实 CLI/ServerHost 回环 MsQuic 组合。它运行实际 `ServerHostCommandLine serve --ephemeral-ports-for-testing` 与实际 `CliCommandLine run --l3 --l3-state-dir --trust-root`，使用真实配置解析、真实令牌存储、真实 TLS 证书链、真实 `L3ServerHost`/`L3TunHost`/`L3QuicClientSession`，并**注入**网关后端、证书源、TUN 设备与客户端平台。它证明 CLI/ServerHost 组合、OFFER/MTU/地址处理、会话故障时的资源保留与停止/回滚顺序，以及 CLI 在连续回滚失败后重试并释放保留宿主（`run: cleanup-completed`）；但**不**证明客户端真实 OS TUN/路由/地址变更，也不证明通过该 CLI 的真实内核 NAT/ICMP。
 - `tests/TsubasaSharp.L3.Hosts.Tests`：Linux/macOS 网关后端与客户端平台校验/恢复路径的跨平台伪内核测试，以及 `L3TunHostFailedStartTests` 对保留宿主异常、回滚重试、清理/释放与 dispose 失败重试的覆盖（通过注入会话接缝走生产 pre-CONFIRM 钩子）。原生 MsQuic 测试仅在设置 `TSUBASHARP_MSQUIC_INTEGRATION=1`、提供经批准的 MsQuic 2.6.5 DLL 路径并使用 `-p:MsQuicNativeDll=<path>` 构建测试项目时运行；被跳过的原生测试不算通过。
-- 在 Windows 开发工作站缺少管理员权限和真实 TUN 的场景下，Linux 客户端端到端/边界测试使用注入的 TUN/平台替身。本分支不声称完成过真实 Wintun、真实 utun 或真实 `/dev/net/tun` 客户端运行。
+- 在 Windows 开发工作站缺少管理员权限和真实 TUN 的场景下，Linux 客户端端到端/边界测试使用注入的 TUN/平台替身。本分支不声称完成过真实 utun 或真实 `/dev/net/tun` 客户端运行；Windows 路由/地址后端另有独立的真实 Wintun 门禁，但不是真实 CLI/QUIC 隧道全链运行。
 
 ### 网关后端负责的内核级证据
 
 精确命令与日期结果见 [TsubasaSharp.L3.Hosts README](../../src/TsubasaSharp.L3.Hosts/README.md)：
 
 - **Linux netns 真实内核门禁**：网关集成测试创建全新 `tsl3gw`/`tsl3peer` 命名空间，并于 2026-12-30 在 A1（Ubuntu aarch64 内核 7.0.0-1013-oracle，root）针对 Linux 后端分支切片通过。它使用真实 TUN + nftables + conntrack 流量验证：IPv4/IPv6 ICMP echo、NAT44/NAT66、ICMP/ICMPv6 端口不可达差错投递、允许列表拒绝、强制特殊/池/本地地址丢弃、按租约清理 conntrack、出口 MTU 1280/1400/1500 下的 MSS 钳制、干净回滚，以及崩溃恢复。该门禁未在本 Windows 工作站运行，也不能单独证明 CLI/客户端宿主或 v1 完成。
-- **macOS 网关（评审修复已合并；显式局部 IPv4-only 切片，非已接受 M2-M）**：后端分支评审修复（`be3c02a7`，已合入）处理了重叠地址池路由检测、PF floating-state 出口绑定（if-bound 状态与回读）以及回滚路由读取失败关闭，并明确将后端重新界定为 IPv4-only。后端 README 记录带保护的 `macos-latest` 门禁运行 `52708919781`（2026-12-30）：89/89 单元测试与 3/3 真实内核测试通过，覆盖 IPv4 NAT44/过滤状态、内核 ICMPv4 echo/端口不可达转换、原始 TCP SYN 转换、出口 if-bound 状态隔离及清理/回滚。**仍未证明/不在范围：** IPv6/NAT66/ICMPv6（失败关闭拒绝）、IPv4 Fragmentation Needed / Time Exceeded / IPv6 Packet Too Big 转换、TCP MSS 钳制、LaunchDaemon 打包。Linux 与局部 macOS 门禁本身不等于 v1 完成；整合后宿主 tip 的独立复审仍待进行。
+- **macOS 网关（评审修复已合并；显式局部 IPv4-only 切片，非已接受 M2-M）**：后端分支评审修复（`be3c02a7`，已合入）处理了重叠地址池路由检测、PF floating-state 出口绑定（if-bound 状态与回读）以及回滚路由读取失败关闭，并明确将后端重新界定为 IPv4-only。后端 README 记录带保护的 `macos-latest` 门禁运行 `52708919781`（2026-12-30）：89/89 单元测试与 3/3 真实内核测试通过，覆盖 IPv4 NAT44/过滤状态、内核 ICMPv4 echo/端口不可达转换、原始 TCP SYN 转换、出口 if-bound 状态隔离及清理/回滚。**仍未证明/不在范围：** IPv6/NAT66/ICMPv6（失败关闭拒绝）、IPv4 Fragmentation Needed / Time Exceeded / IPv6 Packet Too Big 转换、TCP MSS 钳制、LaunchDaemon 打包。Linux 与局部 macOS 门禁本身不等于 v1 完成；整合后的宿主 tip 已在 `070340d3` 通过独立复审（并入 main `5246d0d1`）。
 
 ### 剩余缺口/阻塞（如实清单）
 
-- **客户端真实 OS TUN/路由后端**：本分支接入了 Linux；Windows 与 macOS 客户端路由/地址/保护后端不在本分支，且在打开 TUN 前失败关闭。在声称支持 Windows/macOS 客户端 L3 前必须补齐；由专用客户端后端分支负责。
+- **客户端真实 OS TUN/路由后端**：Linux（netns 门禁）与 Windows（管理员权限下的真实 Wintun 后端门禁）已接入；Windows 的 full-tunnel 路由与 IPv6 绕过路由仅有计划/伪系统覆盖。macOS 客户端后端不在本次已合并切片中，仍失败关闭。尚未执行真实系统权限的 `L3TunHost` + QUIC + OS TUN 客户端全链运行；在声称完整 Windows/macOS 客户端 L3 支持前仍需补齐。
 - **Windows 服务端网关**：未实现；Phase 1 对 IPv6 尚不可合并，也不声称任何 Windows 内核网关证据。
 - **macOS 服务端网关**：评审修复已合并的局部 IPv4-only 切片；IPv6/NAT66 失败关闭拒绝，真实 ICMPv6/Packet Too Big/Fragmentation Needed/Time Exceeded 与 MSS 钳制未证明/未实现，不接受为 M2-M。不含 LaunchDaemon 打包。
-- **真实客户端宿主证据**：本切片未执行带生产 TUN/路由/kill-switch 配置的真实 root Linux/macOS/Windows 客户端运行；目前只有注入 TUN/平台替身 + 真实回环 MsQuic 会话。权限/管理员要求（Linux root/CAP_NET_ADMIN，macOS root/LaunchDaemon，Windows 提升权限的 Wintun/路由）未在此自动化。
+- **真实客户端宿主证据**：本切片未执行带生产 TUN/路由/kill-switch 配置的真实 root Linux/macOS/Windows 客户端运行；目前只有注入 TUN/平台替身 + 真实回环 MsQuic 会话。Windows 后端另有独立的真实 Wintun 门禁，但不是完整 CLI/QUIC 隧道运行。权限/管理员要求（Linux root/CAP_NET_ADMIN，macOS root/LaunchDaemon，Windows 提升权限的 Wintun/路由）未在此自动化。
 - **DNS/代理**：L3 宿主故意不管理 DNS 或 OS 代理设置；full 模式的 DNS 数据包会作为普通 IP 流量被捕获，但没有 DNS 代理/DoH 集成；split 模式除非列出 DNS 目标地址，否则不捕获 DNS。不存在到旧代理路径的 catch-all 回退。
 - **其他未解锁项**：无 OS 级 kill switch（D1 仍未关闭）、桌面 UI 未接入 `l3`、无安装器/服务管理器、无生产级/性能/反检测资格验证。网关 README 中关于 macOS 内核窗口恢复的指引仍然适用。
 
