@@ -1,0 +1,166 @@
+# QUIC-L3/1 host opt-in (IPv4, IPv6, kernel ICMP)
+
+**English** | [简体中文](../zh-CN/l3-host.md)
+
+> [!IMPORTANT]
+> The QUIC-L3/1 host path is **explicit opt-in and off by default**. It does not replace or alter the existing QUIC-STREAM/1, HTTP/3 exit, or UDP DATAGRAM proxy paths. Configuring `l3` requires both `--l3` and `--l3-state-dir`; without them the config is rejected rather than falling back to another transport. The kernel gateways handle forwarding, NAT and ICMP; there is no user-space NAT or ICMP synthesis. This is a bounded host slice, not a claim of platform completeness: see [Evidence and remaining gaps](#evidence-and-remaining-gaps).
+
+## Scope in this branch
+
+- **Config**: strict `l3` sections for client and server, unknown fields rejected, no silent defaults for platform-specific fields. `l3` conflicts with `quicStream` in one server document and with legacy TUN, custom DNS, Fake-IP and `systemProxy.enabled` in a client document.
+- **Client CLI**: `check-config` and foreground `run` with `--l3 --l3-state-dir <directory>`. The CLI composes the shared `L3TunHost` with the real `L3QuicClientSession` (TLS 1.3, ALPN `ts1-quic-l3/1`, TS1Q bearer admission).
+- **ServerHost**: `check-config` and `serve` validate and start an explicit QUIC-L3/1 listener beside the cover host and compose the **Linux** or **macOS 14+** kernel gateway backend. The merged macOS backend is a **pre-fix snapshot under review (NEEDS-CHANGES)** and is not claimed as verified/completed M2-M here. Unsupported platforms fail closed with `host.l3_platform_unsupported`.
+- **Client platform**: this branch wires the Linux TUN address/route transaction backend (`LinuxL3ClientTunPlatform`). Windows and macOS client route/address/protection backends are not wired in this branch; `L3TunHost` checks platform capability before opening the TUN and fails closed (`cli.l3_platform_unsupported`) instead of starting a partial tunnel. Dedicated client-backend work is integrated separately.
+- **Desktop UI**: not wired to `l3` in this slice.
+
+## Server configuration
+
+Add an `l3` section to an otherwise valid version-1 server document. A complete minimal QUIC-L3/1 section looks like this (documentation address ranges are used):
+
+```json
+{
+  "l3": {
+    "bind": "0.0.0.0",
+    "port": 4433,
+    "tokenStoreDirectory": "/var/lib/tsubasa/tokens",
+    "allow": [
+      { "cidr": "0.0.0.0/0", "protocols": ["tcp", "udp"], "ports": [443] },
+      { "cidr": "0.0.0.0/0", "protocols": ["icmp"] },
+      { "cidr": "::/0", "protocols": ["icmpv6"] }
+    ],
+    "egressInterface": "eth0",
+    "stateDirectory": "/var/lib/tsubasa/l3",
+    "includeIpv6": true,
+    "ipv4Pool": "203.0.113.0/24",
+    "ipv4Gateway": "203.0.113.1",
+    "ipv6Pool": "2001:db8:10::/64",
+    "ipv6Gateway": "2001:db8:10::1",
+    "maxSessions": 8,
+    "mtu": 1500,
+    "ttlSeconds": 60
+  }
+}
+```
+
+| Field | Rule |
+| :--- | :--- |
+| `bind`, `port` | Canonical IP literal and UDP port 1–65535 for the dedicated QUIC-L3/1 listener. `--ephemeral-ports-for-testing` binds port 0 only for tests. |
+| `tokenStoreDirectory` | Existing readable host bearer-token store. Tokens are checked by TS1Q admission and lease cleanup runs per session. The path is never printed. |
+| `allow` | 1–256 explicit destination rules shared by the kernel gateway and the QUIC server as the same policy instance. `protocols` is a non-empty subset of `tcp`, `udp`, `icmp`, `icmpv6`; TCP/UDP rules require either `anyPorts: true` or explicit `ports` 1–65535 (not both). Canonical CIDRs only. Special, local, pool and gateway destinations are dropped before allow rules. |
+| `egressInterface` | Existing host egress interface used for kernel forwarding/NAT. It must differ from the TUN. |
+| `stateDirectory` | Dedicated host state directory for the gateway lock and durable journal/recovery data. |
+| `includeIpv6` | Default `true`. When true both `ipv6Pool` and `ipv6Gateway` are required; when false both must be absent. Disabling IPv6 also disables IPv6 leases/NAT and accepts only IPv4-family clients. |
+| `ipv4Pool`, `ipv4Gateway` | Required canonical IPv4 pool (no host bits) and gateway address. When IPv6 is included, `ipv6Pool` and `ipv6Gateway` are required canonical IPv6 values. Pools must not overlap host/egress subnets. |
+| `maxSessions`, `mtu`, `ttlSeconds` | 1–32 sessions, MTU 1280–1500, TTL 1–300 seconds. |
+| `tunName` | Optional. Linux default `tsl3s0`; macOS default `auto` (kernel-assigned `utunN`) or an explicit canonical `utun0`–`utun65534`. Must be valid for the selected platform. |
+| `pfAnchorName` | macOS 14+ only; optional PF filter anchor, default `tsl3gw` (`[a-z][a-z0-9_]{0,18}`; the NAT anchor is `<name>_nat`). Rejected on Linux. |
+| `nftTableName`, `routeTable`, `rulePriority`, `ipCommandPath`, `nftCommandPath` | Linux-only gateway overrides. Defaults: `tsl3`, `4242`, `4240`, `/usr/sbin/ip`, `/usr/sbin/nft`. Under the macOS gateway any non-default value is rejected as `host.l3_options_invalid`. |
+
+Notes:
+
+- `l3` and `quicStream` cannot both appear in one server document; TLS 1.2 compatibility (`--tls12-compatibility`) is rejected with `l3` (`host.l3_tls12_conflict`).
+- `check-config` validates the document and maps platform backend options before binding anything; it does not construct the gateway backend. `serve` starts the real cover host, then the owned gateway and QUIC-L3/1 server through `L3GatewayHost`. Startup failure rolls back owned state; shutdown disposes the QUIC server before gateway rollback and releases leases through the backend cleaner. A lease cleanup failure quarantines the lease; it is not silently forgotten.
+- Linux backend: `L3LinuxGatewayBackend` (root; nftables/conntrack/iproute2). macOS 14+ backend: `L3MacOsGatewayBackend` (root/LaunchDaemon; utun, PF anchors, `sysctlbyname`). Both fail closed on preflight conflicts or unverifiable rollback and keep their durable journal for recovery. Windows has no server gateway backend in this slice.
+
+Server commands:
+
+```text
+TsubasaSharp.ServerHost check-config --config server.json
+TsubasaSharp.ServerHost serve --config server.json
+```
+
+On Linux or macOS 14+ these use the platform backend. On other hosts `check-config`/`serve` report `host.l3_platform_unsupported` unless an embedding caller supplies the documented test/embedding factory seam (`ServerHostOptions.L3GatewayBackendFactory` or `L3MacOsGatewayBackendFactory`).
+
+## Client configuration and CLI
+
+Add an `l3` section to an otherwise valid client document. The referenced node supplies the relay endpoint host, optional `serverName` (defaults to the endpoint host) and the bearer-token credential. A full-tunnel example (both address families):
+
+```json
+{
+  "l3": {
+    "nodeId": "edge-a",
+    "port": 4433,
+    "capture": { "mode": "full" },
+    "requestedMtu": 1500,
+    "captureTable": 51820,
+    "bypassRuleBasePriority": 16000,
+    "dispatchRulePriority": 17000
+  }
+}
+```
+
+For split capture replace `capture` with an explicit non-empty list (1–128 canonical, unique IPv4/IPv6 CIDRs; `/0` is allowed):
+
+```json
+"capture": { "mode": "split", "routes": ["203.0.113.0/24", "2001:db8:10::/64"] }
+```
+
+| Field | Rule |
+| :--- | :--- |
+| `nodeId`, `port` | `nodeId` must reference a configured node; `port` is 1–65535 and is used with the node endpoint host for the dedicated QUIC-L3/1 UDP endpoint. |
+| `capture.mode` | `split` (default) captures only listed `routes`; `full` captures both `0.0.0.0/0` and `::/0` and forbids `routes`. The required lease family mask is derived from the capture: split families from route families, full requires both IPv4 and IPv6. |
+| `capture.routes` | Split only: 1–128 canonical unique CIDRs. Full: must be omitted/empty. |
+| `interfaceName` | Optional TUN name (non-empty, at most 127 characters, no control characters or `|`). Linux default `tsl3c0`. |
+| `requestedMtu` | 1280–1500, default 1500. The server OFFER must not exceed the requested MTU and must be at least 1280; the accepted OFFER MTU, not the requested value, is bound to the TUN and used for interface/route setup and writes. |
+| `captureTable`, `bypassRuleBasePriority`, `dispatchRulePriority` | Linux policy-routing inputs for the capture/protection transaction. Table default `51820` (1–2,000,000,000, excluding 253/254/255); bypass base default `16000`, dispatch default `17000`; both 1–32765 with bypass strictly below dispatch. |
+
+Client ownership and fail-closed boundaries:
+
+- The host never edits OS DNS, `/etc/resolv.conf`, system-proxy settings, or a default proxy path. Custom DNS (`dns.mode` other than `system`), Fake-IP, an enabled legacy `tun` section, `systemProxy.enabled`, legacy `--tun-*` flags and `--rule-set-store` are rejected together with `l3` (`cli.l3_conflict` / `l3` config diagnostics). There is no fallback to QUIC-STREAM/1, HTTP/3 or UDP exit.
+- Only explicit split CIDRs, or both default prefixes for explicit full mode, enter the capture plan. `ProtectionPolicy` adds bypasses for the relay endpoint, local interfaces and platform-reserved prefixes before dispatch rules; owned routes/rules are applied transactionally. There is no implicit catch-all and no DNS/proxy takeover.
+- The TUN device is opened first, but addresses and MTU come only from the accepted lease (never from local guesses). Inside `L3TunHost` the pre-CONFIRM hook verifies the offered family mask, unicast addresses and MTU range, builds the platform plan, applies the TUN/platform transaction (with a durable journal) and only then binds the offered MTU and confirms. Any validation/apply failure rolls back owned state before reporting an error.
+- On unexpected session closure the host enters `Faulted` and retains the TUN and routes until an explicit stop so traffic cannot silently leak outside the tunnel. `StopAsync` sends BYE/Close, disposes the session, then rolls back the platform transaction while the TUN is still open. Rollback failure retains the journal/TUN and reports `l3.rollback_failed`; an incomplete prior transaction is refused at startup (`l3.recovery_failed`).
+
+CLI flags (accepted only on `run` and `check-config`):
+
+```text
+tsubasa check-config --config client.json --l3 --l3-state-dir <directory> [--trust-root <pem>] [--check-secrets]
+tsubasa run --config client.json --l3 --l3-state-dir <directory> --trust-root <pem>
+```
+
+- `--l3` and `--l3-state-dir` must be supplied together; an `l3` config without them is rejected (`cli.l3_opt_in_required` / `cli.l3_config_required`), and `--l3` without an `l3` section is rejected. They are mutually exclusive with legacy `--tun-*` flags.
+- `--l3-state-dir` must be an absolute, non-root directory path of at most 1024 characters without control characters. The host owns its lock and journal there; use a dedicated directory and do not share it with legacy TUN state.
+- `run` requires at least one `--trust-root <file>` PEM CA anchor (at most 32), resolves the referenced node credential through the existing CLI secret loader (canonical 43-character 256-bit bearer token), resolves the node endpoint host (IPv4 preferred, then IPv6; unicast only) and starts `L3TunHost`. `check-config` is offline and opens no sockets/TUN; with `--check-secrets` it also resolves the token and validates the offline L3 host options and trust roots.
+- `run` prints the L3 summary, waits for Ctrl+C or session completion. If the session closes unexpectedly it reports the fault and keeps the TUN/routes applied while waiting for explicit Ctrl+C, then stops and rolls back. Clean stop returns 0; startup rejection, session fault or failed rollback returns 1. There is no automatic restart or fallback.
+
+## Architecture summary
+
+- **Client**: `CliCommandLine` → `CliL3` plan → `L3TunHost` → real `L3QuicClientSession` + `L3OfferedTunDevice` over `TunDeviceFactory` → `IL3ClientTunPlatform` (`LinuxL3ClientTunPlatform` in this branch; fail-closed elsewhere). The Linux platform wraps the existing `PlatformTunTransactionManager` / `LinuxTunPlatformBackend` / file journal; DNS and OS proxy remain outside its contract.
+- **Server**: `ServerHostCommandLine` → `L3ServerConfiguration` (strict mapping and shared lease/policy validation) → `L3ServerHost` (cover host + MsQuic QUIC-L3/1 listener via `L3GatewayHost`) → `IL3GatewayBackend` (`L3LinuxGatewayBackend` on Linux, `L3MacOsGatewayBackend` on macOS 14+, or injected factory for embedding/tests).
+- **Protocol**: ALPN `ts1-quic-l3/1`, TLS 1.3, TS1Q bearer admission, OFFER/ACCEPT/DECLINE/REJECT lease exchange, RFC 9221 DATAGRAM carrying raw IP with fragmentation/control, leases/expiry, and kernel-handled IPv4/IPv6 forwarding, NAT and ICMP/ICMPv6 errors. No userspace NAT or ICMP generation exists in the host or gateways.
+
+## Evidence and remaining gaps
+
+### Automated tests in this branch
+
+- Local run on 2026-12-30 (Windows x64 Debug, `TSUBASHARP_MSQUIC_INTEGRATION=1` with the staged MsQuic 2.6.5 DLL): the 43-assembly full solution recorded **3,945 passed, 12 skipped, 0 failed of 3,957**; targeted results include Config **325/325**, CLI **132 passed / 0 skipped**, L3.Hosts **86/86**, L3.Quic **46/46**, QuicStreams **73/73**, ServerHost **142 passed / 1 skipped**, and Desktop.Tests **84/84** (including bilingual translations for the new L3 config error codes). The 12 skipped tests are platform/environment-gated non-L3 checks; skipped tests are not passes, and this is bounded local evidence, not production qualification.
+- `tests/TsubasaSharp.Config.Tests/L3ConfigTests.cs`: strict client/server L3 parse, defaults, round-trip, invalid rules/cross-field conflicts/unknown fields, platform-neutral `tunName`/`pfAnchorName` validation.
+- `tests/TsubasaSharp.Cli.Tests/CliL3Tests.cs`: offline `check-config`, opt-in/state-dir/usage/conflict gates, secret and trust-root checks, no socket/TUN in validation.
+- `tests/TsubasaSharp.ServerHost.Tests/ServerHostL3Tests.cs`: Linux and macOS gateway option mapping, platform/default selection, rejects both factories and cross-platform overrides, TLS 1.2 and token-store fail-closed checks, and native-gated MsQuic loopback composition.
+- `tests/TsubasaSharp.Cli.Tests/CliL3EndToEndTests.cs`: native-gated real CLI/ServerHost composition over loopback MsQuic. It runs actual `ServerHostCommandLine serve --ephemeral-ports-for-testing` and actual `CliCommandLine run --l3 --l3-state-dir --trust-root`, with real config parsing, real token store, real TLS certificate chain, real `L3ServerHost`/`L3TunHost`/`L3QuicClientSession`, and **injected** gateway backend, certificate source, TUN device and client platform. It proves CLI/ServerHost composition, OFFER/MTU/address handling, session fault retention and stop/rollback ordering; it does **not** prove real OS TUN/route/address changes on a client or real kernel NAT/ICMP through this CLI.
+- `tests/TsubasaSharp.L3.Hosts.Tests`: cross-platform fake-kernel tests for the Linux/macOS gateway backends and client platform validation/recovery paths. The native MsQuic tests are skipped unless `TSUBASHARP_MSQUIC_INTEGRATION=1`, the approved MsQuic 2.6.5 DLL path is supplied, and the test project is built with `-p:MsQuicNativeDll=<path>`; skipped native tests are not passes.
+- The Linux client E2E/boundary tests use injected TUN/platform doubles where administrator privileges and a real TUN are unavailable on the Windows development workstation. No real Wintun, real utun or real `/dev/net/tun` client run is claimed here.
+
+### Kernel-level evidence owned by the gateway backends
+
+See [TsubasaSharp.L3.Hosts README](../../src/TsubasaSharp.L3.Hosts/README.md) for exact commands and the dated results:
+
+- **Linux netns real-kernel gate**: the gateway integration test creates fresh `tsl3gw`/`tsl3peer` namespaces and passed on A1 (Ubuntu aarch64 kernel 7.0.0-1013-oracle, root) on 2026-12-30 against the Linux backend branch slice. It exercises real TUN + nftables + conntrack traffic: IPv4/IPv6 ICMP echo, NAT44/NAT66, ICMP/ICMPv6 port-unreachable delivery, allowlist denial, mandatory special/pool/local drops, per-lease conntrack cleanup, MSS clamp at egress MTUs 1280/1400/1500, clean rollback, and crash recovery. It was not run on this Windows workstation and does not by itself prove the CLI/client host or v1 completion.
+- **macOS gateway (pre-fix snapshot, not accepted verification)**: the snapshot merged into this branch came from the macOS backend branch's earlier README claims (PF anchor/readback, IPv4 forwarding/pool route, ICMPv4 echo/port-unreachable translation through NAT44, raw TCP SYN translation, isolation and rollback). An independent review of that snapshot returned **NEEDS-CHANGES** with blockers including overlapping lease-pool route detection, PF floating-state egress pinning, and incomplete/overclaimed IPv6/ICMPv6/MSS gates. Fixes are being prepared on a separate branch and must be merged and re-reviewed before any macOS M2-M, ICMPv6/NAT66 or MSS claim. **Do not treat the pre-fix macOS gate as accepted verification for this branch.** PF MSS clamping is not implemented in the merged plan.
+
+### Remaining gaps / blockers (honest list)
+
+- **Client real OS TUN/route backends**: Linux is wired in this branch; Windows and macOS client route/address/protection backends are not in this branch and fail closed before opening a TUN. They are required before claiming Windows/macOS client L3 support; dedicated client-backend branches own them.
+- **Windows server gateway**: not implemented; Phase 1 is not mergeable for IPv6 and no Windows kernel gateway evidence is claimed.
+- **macOS server gateway**: the merged snapshot is pre-fix and under review (NEEDS-CHANGES: overlapping lease-pool route detection, PF floating-state egress pinning, incomplete/overclaimed IPv6/ICMPv6/MSS gates). Real NAT66/ICMPv6 kernel traffic is unproven and PF MSS clamping is not implemented; fixes must be merged and re-reviewed before claiming M2-M.
+- **Real client host evidence**: no real-root Linux/macOS/Windows client run with a production TUN/route/kill-switch setup has been executed in this slice; only injected TUN/platform doubles + real loopback MsQuic sessions. Privilege/admin requirements (root/CAP_NET_ADMIN on Linux, root/LaunchDaemon on macOS, elevated Windows for Wintun/routes) are not automated here.
+- **DNS/proxy**: the L3 host deliberately does not manage DNS or OS proxy settings; full-mode DNS packets are captured as normal IP traffic but there is no DNS proxy/DoH integration, and split-mode capture excludes DNS unless its destinations are listed. There is no catch-all fallback to the legacy proxy path.
+- **Other unlocked items**: no OS-level kill switch (D1 open), no Desktop UI wiring for `l3`, no installer/service manager, no production/performance/anti-detection qualification. macOS kernel-window recovery guidance in the gateway README applies.
+
+## Related documentation
+
+- [TsubasaSharp.L3.Hosts README](../../src/TsubasaSharp.L3.Hosts/README.md) — gateway backends, real-kernel gates and exact limitations.
+- [TsubasaSharp.Cli README](../../src/TsubasaSharp.Cli/README.md) — CLI entry points and existing proxy carriers.
+- [TsubasaSharp.ServerHost README](../../src/TsubasaSharp.ServerHost/README.md) — server host and listener composition.
+- [Windows TUN opt-in](windows-tun.md) — the separate legacy IPv4 TCP TUN path.
+- [Status and limits](status.md) · [Module map](modules.md) · [Development and testing](development.md)

@@ -33,8 +33,9 @@
 | **TsubasaSharp.Cover** | HTTPS cover 站点（welcome、static、mirror）与证书加载/校验 | [README](../../src/TsubasaSharp.Cover/README.md) |
 | **TsubasaSharp.Auth** | bearer 令牌生命周期与仅摘要存储 | [README](../../src/TsubasaSharp.Auth/README.md) |
 | **TsubasaSharp.Exit** | 数值 TCP/UDP 出口编解码、授权器/连接器契约与套接字连接器 | [README](../../src/TsubasaSharp.Exit/README.md) |
-| **TsubasaSharp.L3** | QUIC-L3/1 协议核心：控制/数据编解码、IPv4/IPv6 校验、租约、重组、信用限制与内存 TUN 测试接缝；仅库，未接入宿主 | [README](../../src/TsubasaSharp.L3/README.md) |
-| **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 M1 回环客户端/服务端会话；依赖 `L3`、`Auth`、`MsQuic`、`MsQuic.Hosting` 与 `Meziantou.Framework.MsQuic`；仅内存 TUN，未接入 CLI、ServerHost 或 Windows TUN | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
+| **TsubasaSharp.L3** | QUIC-L3/1 协议核心：控制/数据编解码、IPv4/IPv6 校验、租约、重组、信用限制与内存 TUN 测试接缝 | [README](../../src/TsubasaSharp.L3/README.md) |
+| **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 客户端/服务端会话，含 TLS 1.3、TS1Q 准入、DATAGRAM、租约与控制 | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
+| **TsubasaSharp.L3.Hosts** | `L3TunHost`、Linux 客户端路由/地址平台、Linux/macOS 14+ 内核网关后端；仅由显式 `l3` opt-in 组合 | [README](../../src/TsubasaSharp.L3.Hosts/README.md) |
 
 ## 规则集
 

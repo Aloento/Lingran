@@ -30,9 +30,9 @@ Windows TUN 显式启用：Wintun IPv4 TCP 数据包 → TunPipeline → TCP 终
 | **平台显式启用** | `Tun.Host`、`Tun`、`SplitTun`、`SystemProxy.Host`、`SystemTuning` | 前台 Windows TUN 切片、系统代理事务辅助、Linux TCP 调优命令。全部需要显式参数或同意；都不属于默认代理路径。 |
 | **桌面** | `Desktop`、`Desktop.Runtime`、`Desktop.Core` | 共享进程内运行时的 Avalonia 开发者预览。默认 LegacyV0/TCP，可显式启用 `http3Exit`（可选 `lookProfile: u2Look`）；DATAGRAM 关闭；未打包。 |
 | **配置** | `Config` | 严格版本化 JSON 契约、密钥引用、校验与脱敏序列化。解析不读取密钥，也不绑定套接字。 |
-| **QUIC-L3/1 库（未接入）** | `L3`、`L3.Quic` | 确定性 QUIC-L3/1 协议核心与 MsQuic 回环客户端/服务端会话（M1），仅提供内存 TUN 接缝。CLI、ServerHost 与 Windows TUN 均未组合它们；不交付操作系统 TUN、路由、网关或转发运行时。 |
+| **QUIC-L3/1 宿主（显式启用）** | `L3`、`L3.Quic`、`L3.Hosts` | 确定性 QUIC-L3/1 核心、MsQuic 客户端/服务端会话、带 Linux 客户端路由/地址平台的 `L3TunHost`，以及 Linux/macOS 14+ 内核网关后端。CLI 与 ServerHost 只在显式 `l3` 配置及 `--l3 --l3-state-dir` 下组合它们；不支持的平台失败关闭。见 [QUIC-L3/1 宿主显式启用](l3-host.md)。 |
 
-QUIC-L3/1 核心与回环会话库（`TsubasaSharp.L3`、`TsubasaSharp.L3.Quic`）作为 M1 库/会话切片存在于代码树中；它们尚未接入代理宿主、Windows TUN 或任何操作系统 TUN/转发运行时。旧未接入的 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已被移除。
+QUIC-L3/1 核心、会话库与 `TsubasaSharp.L3.Hosts` 组合成显式启用的原始 IP 宿主路径（IPv4/IPv6、内核处理 ICMP）；本分支接入 Linux 客户端路由/地址后端及 Linux/macOS 14+ 服务端内核网关。Windows/macOS 客户端路由后端、Windows 服务端网关与真实客户端 OS TUN/路由证据不在本切片交付。旧未接入的 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已被移除。
 
 ## 组合规则
 

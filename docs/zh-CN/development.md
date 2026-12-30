@@ -113,7 +113,7 @@ pwsh -NoProfile -File packaging/windows-x64/smoke.ps1 `
 
 - 在自己的 worktree 和功能分支上工作；不要编辑其他 worktree。
 - 新增或删除项目时保持解决方案与筛选器同步；项目删除时一并删除其 README。
-- 声明必须有证据：区分为已实现的库切片、已接入路径、显式启用、未接入组件与不支持的功能。不要声称已发布 v1.0.0、存在操作系统 TUN/网关或 Relay 运行时、移动应用或生产资格验证。QUIC-L3/1 核心与回环会话库（L3 M1）已在代码树中，但尚未接入 CLI、ServerHost 或 Windows TUN；旧未接入的 Gateway、KernelGateway、Firewall 与 Relay 项目已移除。
+- 声明必须有证据：区分为已实现的库切片、已接入路径、显式启用、未接入组件与不支持的功能。不要声称已发布 v1.0.0、移动应用、Relay 运行时、生产资格验证或平台完整。QUIC-L3/1 仅作为显式启用的宿主路径接入（Linux 客户端路由后端；Linux/macOS 14+ 服务端内核网关）；Windows/macOS 客户端路由后端与 Windows 服务端网关仍未接入——见 [QUIC-L3/1 宿主显式启用](l3-host.md)。旧未接入的 Gateway、KernelGateway、Firewall 与 Relay 项目已移除。
 - 用户可见改动需同时更新英文和中文文档；示例配置只有在按当前 schema 验证后才能加入。
 - 提交前运行树/文档/隐私/清单检查以及完整的 Release 构建与测试套件。改动涉及传输或平台代码时，使用固定运行时运行原生门控测试。
 - v1 不要求兼容旧载体；不要重新引入 TS1/HTTP 通道宿主、回退 ALPN 或静默降级。

@@ -1,8 +1,8 @@
 # TsubasaSharp.ServerHost
 
-**A config-driven Kestrel HTTPS cover server with an opt-in QUIC-STREAM/1 thin TCP-exit listener and optional UDP DATAGRAM exit.**
+**A config-driven Kestrel HTTPS cover server with an opt-in QUIC-STREAM/1 thin TCP-exit listener and optional UDP DATAGRAM exit, plus an explicit opt-in QUIC-L3/1 kernel-gateway listener.**
 
-`TsubasaSharp.ServerHost` is a bounded development host and library. It composes `Cover`, `Auth`, `Acme.Hosting` and — only when requested by configuration — the QUIC-STREAM/1 thin listener from `TsubasaSharp.QuicStreams` and its managed MsQuic dependency. There is no legacy authenticated HTTP/2 lane, no `httpLane` configuration branch, no `ServerHostOptions.HttpLane`, and no direct-TS1 MsQuic host.
+`TsubasaSharp.ServerHost` is a bounded development host and library. It composes `Cover`, `Auth`, `Acme.Hosting` and — only when requested by configuration — the QUIC-STREAM/1 thin listener from `TsubasaSharp.QuicStreams` and its managed MsQuic dependency, or the QUIC-L3/1 kernel-gateway composition from `TsubasaSharp.L3.Hosts`. There is no legacy authenticated HTTP/2 lane, no `httpLane` configuration branch, no `ServerHostOptions.HttpLane`, and no direct-TS1 MsQuic host.
 
 ## At a glance
 
@@ -12,12 +12,15 @@
 | Cover | `TsubasaSharp.Cover` site/cover behaviour, warnings and listeners |
 | Credentials | `TsubasaSharp.Auth` bearer-token issue, list, revoke and rotate over an atomic JSON token store |
 | Optional exit listener | Separate native MsQuic listener for `ts1-quic-stream/1` (QUIC v1 + TLS 1.3); TCP exit always, optional RFC 9221 DATAGRAM UDP exit when `quicStream.udpExit` is configured |
+| Optional L3 listener (explicit opt-in) | Separate QUIC-L3/1 listener (`l3`, ALPN `ts1-quic-l3/1`, TLS 1.3) composed with the Linux or macOS 14+ kernel gateway backend; unsupported platforms fail closed |
 | Certificates | Cover certificate shared by cover TCP and new QUIC handshakes with live reload; optional host-owned ACME lifecycle |
 | State | Atomic JSON files for tokens and scalar state; keys unencrypted at rest in this pre-release |
 
 ## Running
 
 Use the CLI `serve` or `check-config` commands with a strict version-1 server document. `check-config` validates the document without binding listeners; `serve` starts the cover host and, when configured, the thin listener. `--tls12-compatibility` adds TLS 1.2 to the public cover transport for legacy or test use, reports a warning, and is rejected together with `quicStream`.
+
+An optional server `l3` section instead selects the explicit QUIC-L3/1 raw-IP path: `check-config` validates its strict fields and platform backend options, and `serve` starts the cover host, the owned kernel gateway backend and the QUIC-L3/1 listener through `L3GatewayHost`. `l3` and `quicStream` are mutually exclusive in one document, and `--tls12-compatibility` is also rejected with `l3`. On Linux the gateway backend is `L3LinuxGatewayBackend`; on macOS 14+ it is the pre-fix `L3MacOsGatewayBackend` snapshot currently under review (NEEDS-CHANGES; not claimed verified/M2-M). Other platforms fail closed with `host.l3_platform_unsupported`, unless an embedding caller supplies `ServerHostOptions.L3GatewayBackendFactory` or `L3MacOsGatewayBackendFactory` (test/embedding seams; `check-config` never constructs a backend). See [QUIC-L3/1 host opt-in](../../docs/en/l3-host.md) for the full schema, CLI flags and honest evidence/gaps.
 
 Without a `quicStream` section the server is cover-only. The optional `quicStream` listener requires:
 
@@ -49,7 +52,7 @@ When `quicStream` is present, `QuicStreamServerHost` starts a **separate** MsQui
 - The operator must supply the MsQuic 2.6.5 OpenSSL x64 native runtime in the application directory; it is not committed and the shared .NET runtime's older 2.5.12 is not a substitute.
 - On Linux, high-throughput deployments of the thin UDP DATAGRAM exit need the operator to set `net.core.rmem_max >= 32 MiB`; MsQuic sets `SO_RCVBUF` itself. The product only documents this requirement and never modifies `net.core.*` sysctls.
 
-The TUN/L3 path and WebTransport are not implemented. `quicStream.profile` defaults to `legacyV0`; the opt-in `http3Exit` profile composes the public cover Kestrel listener/port with HTTP/3 and the authenticated H3 tunnel middleware (`quicStream.bind`/`port` must match one listener; `DirectServer` is null and `TunnelEndpoint` reports the bound cover endpoint) and rejects `udpExit`. LegacyV0 UDP exit/DATAGRAM is a best-effort optional extension, disabled unless `quicStream.udpExit` is configured; there is no reliable-UDP or legacy fallback. The old `HttpLane`, `HttpLane.Hosting`, `HttpLane.Bond` and `Exit.Hosting` projects and their host branches/tests were removed in v1; retained schema names and `TcpExitProtocol`/`UdpExitProtocol` contracts do not imply a legacy runtime. See [ADR-0001](../../docs/adr/ADR-0001-anti-detect-hardening.md) for the proposed HTTP/3 cover profile and the recorded anti-detection gaps.
+WebTransport and the legacy `tun` section are not implemented here. The QUIC-L3/1 path is the separate explicit `l3` opt-in documented above and in [QUIC-L3/1 host opt-in](../../docs/en/l3-host.md). `quicStream.profile` defaults to `legacyV0`; the opt-in `http3Exit` profile composes the public cover Kestrel listener/port with HTTP/3 and the authenticated H3 tunnel middleware (`quicStream.bind`/`port` must match one listener; `DirectServer` is null and `TunnelEndpoint` reports the bound cover endpoint) and rejects `udpExit`. LegacyV0 UDP exit/DATAGRAM is a best-effort optional extension, disabled unless `quicStream.udpExit` is configured; there is no reliable-UDP or legacy fallback. The old `HttpLane`, `HttpLane.Hosting`, `HttpLane.Bond` and `Exit.Hosting` projects and their host branches/tests were removed in v1; retained schema names and `TcpExitProtocol`/`UdpExitProtocol` contracts do not imply a legacy runtime. See [ADR-0001](../../docs/adr/ADR-0001-anti-detect-hardening.md) for the proposed HTTP/3 cover profile and the recorded anti-detection gaps.
 
 ## ACME and tokens
 
@@ -61,11 +64,11 @@ The TUN/L3 path and WebTransport are not implemented. `quicStream.profile` defau
 
 - Bounded development host: not an installer, service manager, admin UI or production-qualified server.
 - Not an independent security audit, remote-node qualification or throughput/anti-detection claim.
-- No TUN or system-proxy runtime is composed here.
+- No legacy `tun` section or system-proxy runtime is composed here; the optional `l3` kernel-gateway runtime is composed only when configured.
 
 ## Tests
 
-`tests/TsubasaSharp.ServerHost.Tests` covers configuration and plan validation, `quicStream` composition/conflict rules (including optional `udpExit` mapping to DATAGRAM and the independent UDP allowlist), listener binding and cleanup scenarios, token lifecycle and cover/ACME hosting with fakes and loopback sockets, live certificate rotation, and the repeatable local active-probe baseline. On the post-cleanup ungated Windows x64 Release run (2026-12-30): 111 passed, 23 skipped (the environment-gated native QUIC/HTTP/3 and real-Pebble checks are skipped). A pre-cleanup native-gated run on main `073d0081` recorded 133 passed, 1 skipped (the real-Pebble ACME test); it has not been re-run since the cleanup. The former HTTP-lane server tests were removed with the runtime.
+`tests/TsubasaSharp.ServerHost.Tests` covers configuration and plan validation, `quicStream` composition/conflict rules (including optional `udpExit` mapping to DATAGRAM and the independent UDP allowlist), listener binding and cleanup scenarios, token lifecycle and cover/ACME hosting with fakes and loopback sockets, live certificate rotation, the repeatable local active-probe baseline, and the explicit `l3` host path (Linux/macOS backend option mapping, platform/default selection, cross-platform override rejection, TLS 1.2/token-store fail-closed checks and native MsQuic loopback composition). On the branch's 2026-12-30 local Windows x64 Debug native-gated run (`TSUBASHARP_MSQUIC_INTEGRATION=1` with the staged MsQuic 2.6.5 DLL): **142 passed, 1 skipped** (the real-Pebble ACME test); `ServerHostL3Tests` recorded **9/9** passed. The macOS gateway backend snapshot merged here is pre-fix and under review (NEEDS-CHANGES), not claimed verified/M2-M. Earlier post-cleanup ungated and pre-cleanup native-gated baseline runs are historical snapshots, not this branch's result.
 
 ## Related documentation
 
@@ -73,4 +76,5 @@ The TUN/L3 path and WebTransport are not implemented. `quicStream.profile` defau
 - [TsubasaSharp.Cover](../TsubasaSharp.Cover/README.md) — HTTPS cover listener
 - [TsubasaSharp.Auth](../TsubasaSharp.Auth/README.md) — bearer token store and lifecycle
 - [TsubasaSharp.Config](../TsubasaSharp.Config/README.md) — strict server configuration schema
+- [QUIC-L3/1 host opt-in](../../docs/en/l3-host.md) — `l3` schema, CLI flags, architecture and evidence gaps
 - [Documentation index](../../docs/en/index.md) · [Security model](../../docs/en/security.md)

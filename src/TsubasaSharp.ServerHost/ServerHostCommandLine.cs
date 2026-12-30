@@ -33,7 +33,9 @@ public static class ServerHostCommandLine
         "A self-signed certificate requires acknowledgeRisk=true and reports HIGH RISK; it is for local development only.\n" +
         "When the server document contains quicStream, serve and check-config validate and use the\n" +
         "QUIC-STREAM/1 TLS 1.3 listener (ALPN ts1-quic-stream/1) beside the cover host.\n" +
-        "--tls12-compatibility is rejected with quicStream.\n";
+        "When it contains l3, they validate and use the explicit QUIC-L3/1 kernel gateway listener\n" +
+        "(ALPN ts1-quic-l3/1) beside the cover host on Linux or macOS 14+; unsupported platforms fail closed.\n" +
+        "--tls12-compatibility is rejected with quicStream or l3.\n";
 
 
     public static async Task<int> RunAsync(

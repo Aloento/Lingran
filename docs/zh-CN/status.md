@@ -3,7 +3,7 @@
 [English](../en/status.md) | **简体中文** · [文档索引](index.md)
 
 > [!IMPORTANT]
-> 本文档描述当前源码树。撰写时**没有带标签的 v1.0.0 发布、安装器、MSI/软件包、系统服务或生产资格验证**。项目是从源码构建的预发布版本。QUIC-STREAM/1 是唯一接入 CLI 与 ServerHost 的载体；QUIC-L3/1 核心与回环会话库（M1）已在代码树中，但尚未接入这些宿主或 Windows TUN。不承诺兼容旧载体。
+> 本文档描述当前源码树。撰写时**没有带标签的 v1.0.0 发布、安装器、MSI/软件包、系统服务或生产资格验证**。项目是从源码构建的预发布版本。QUIC-STREAM/1 仍是 CLI 与 ServerHost 的默认载体；QUIC-L3/1 宿主路径是显式启用项，服务端已有 Linux/macOS 14+ 内核网关，客户端路由后端目前只有 Linux。Windows/macOS 客户端路由后端、Windows 服务端网关、真实客户端 OS TUN/路由运行与 macOS IPv6 内核流量仍未接入或未证明。不承诺兼容旧载体。见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
 
 ## 状态用语
 
@@ -31,8 +31,8 @@
 | **桌面** | 开发者预览，未打包 | 共享 `Desktop.Runtime` 的 Avalonia 壳；默认 LegacyV0/TCP，可显式设置 `quicStream.profile: http3Exit`（可选 `lookProfile: u2Look`），DATAGRAM 关闭；无 TUN、系统代理、Fake-IP、局域网共享或持久化。从源码运行。 |
 | **原生运行时与平台** | Windows x64 参考包；Linux x64 与 macOS arm64/x64 源码构建/发布；ARM64 只交叉构建 | 固定 MsQuic 2.6.5 OpenSSL 产物覆盖 win-x64、win-arm64、linux-x64、linux-arm64、osx-arm64 与 osx-x64。macOS dylib 是自构建的固定发布资产，部署目标为 macOS 13。CI 覆盖 Windows x64、Ubuntu 24.04 x64 与 macOS 15 arm64/Intel 原生组；H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。见[安装](install.md)与[开发与测试](development.md)。 |
 | **ACME 生命周期** | ServerHost 中显式接入；未经公共 CA 资格验证 | 配置 `certificate.kind: acme` 及显式同意设置后，ServerHost 组合宿主自持的 ACME 生命周期。公共 CA 签发与实时 DNS 验证尚未经过资格验证；没有专用的 ACME CLI 管理命令。文档中的实用方式是用自行取得的证书配合 `manualPem`/`manualPfx`；`selfSigned` 是临时证书且风险高。 |
-| **QUIC-L3/1 库（M1）** | 代码树中的库与回环会话切片；尚未接入 | `TsubasaSharp.L3` 提供确定性 QUIC-L3/1 核心（控制/数据编解码、IPv4/IPv6 校验、租约管理、重组、信用桶）；`TsubasaSharp.L3.Quic` 增加严格 TLS 1.3 的 MsQuic 回环客户端/服务端会话，含 TS1Q 准入、QUIC DATAGRAM、租约与内存 TUN 接缝。CLI、ServerHost 与 Windows TUN 均未暴露或接入它们；不交付操作系统 TUN、路由/NAT/防火墙/转发运行时、真实客户端宿主或可部署网关。 |
-| **网关、Relay 与转发运行时** | 未交付 | 旧 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除；不交付网关、转发或 Relay 运行时或适配器。 |
+| **QUIC-L3/1 宿主** | 显式启用接入：客户端路由后端为 Linux；服务端内核网关为 Linux/macOS 14+（macOS 快照为修复前版本，评审未通过 NEEDS-CHANGES） | `TsubasaSharp.L3` 是确定性核心；`L3.Quic` 增加含 TS1Q 准入、DATAGRAM、租约与控制的严格 TLS 1.3 MsQuic 会话；`L3.Hosts` 增加 `L3TunHost`、Linux 客户端路由/地址平台及 Linux/macOS 内核网关后端。CLI 与 ServerHost 只在配置 `l3` 并提供 `--l3 --l3-state-dir` 时组合它们。Windows/macOS 客户端路由后端、Windows 服务端网关、真实客户端 OS TUN/路由运行与 macOS IPv6/M2-M 验证尚未接入或未证明；已合并 macOS 快照的修复必须合并并重新评审。见 [QUIC-L3/1 宿主显式启用](l3-host.md)。 |
+| **网关、Relay 与转发运行时** | 旧项目已移除；如上所述 L3 内核网关已接入 | 旧 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除。新的 `TsubasaSharp.L3.Hosts` Linux/macOS 内核网关仅通过显式 `l3` 启用提供；Windows 网关与 Relay 运行时未交付。 |
 | **安装器、发布与服务** | 未交付 | 没有带标签的 v1.0.0 发布、安装器、软件包或系统服务。Windows x64 参考包仅作为打包切片存在。 |
 | **移动应用** | 未交付 | 没有 Android、iOS 或 OpenWrt 应用或原生软件包。 |
 | **macOS 原生运行时** | 通过源码构建与固定 dylib 接入 | macOS arm64/x64 宿主使用固定的 MsQuic 2.6.5 dylib 运行 LegacyV0 QUIC-STREAM/1；CI 覆盖 QuicStreams、CLI 与选中的 ServerHost 原生组。不提供 macOS 应用包或安装器；H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。 |

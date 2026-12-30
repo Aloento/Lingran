@@ -30,9 +30,9 @@ Windows TUN opt-in: Wintun IPv4 TCP packet → TunPipeline → TCP terminator
 | **Platform opt-ins** | `Tun.Host`, `Tun`, `SplitTun`, `SystemProxy.Host`, `SystemTuning` | Foreground Windows TUN slice, system-proxy transaction helpers, Linux TCP tuning commands. All require explicit flags or consent; none is part of the default proxy path. |
 | **Desktop** | `Desktop`, `Desktop.Runtime`, `Desktop.Core` | Avalonia developer preview sharing an in-process runtime. LegacyV0/TCP default plus explicit `http3Exit` (`lookProfile: u2Look` optional); DATAGRAM disabled; not packaged. |
 | **Configuration** | `Config` | Strict versioned JSON contracts, secret references, validation, and redacted serialization. Parsing does not read secrets or bind sockets. |
-| **QUIC-L3/1 libraries (not wired)** | `L3`, `L3.Quic` | Deterministic QUIC-L3/1 protocol core and MsQuic loopback client/server sessions (M1) with a memory-TUN seam only. CLI, ServerHost, and Windows TUN do not compose them; no OS TUN, routing, gateway, or forwarding runtime is delivered. |
+| **QUIC-L3/1 host (explicit opt-in)** | `L3`, `L3.Quic`, `L3.Hosts` | Deterministic QUIC-L3/1 core, MsQuic client/server sessions, `L3TunHost` with the Linux client route/address platform, and Linux/macOS 14+ kernel gateway backends. CLI and ServerHost compose them only with explicit `l3` configuration and `--l3 --l3-state-dir`; unsupported platforms fail closed. See [QUIC-L3/1 host opt-in](l3-host.md). |
 
-The QUIC-L3/1 core and loopback session libraries (`TsubasaSharp.L3`, `TsubasaSharp.L3.Quic`) are in the tree as an M1 library/session slice; they are not wired into the proxy hosts, Windows TUN, or any OS TUN/forwarding runtime. The legacy unwired Gateway, KernelGateway, Firewall, and Relay projects and tests were removed.
+The QUIC-L3/1 core, session libraries, and `TsubasaSharp.L3.Hosts` compose into an explicit opt-in raw-IP host path (IPv4/IPv6, kernel-handled ICMP); this branch wires the Linux client route/address backend and Linux/macOS 14+ server kernel gateways. Windows/macOS client route backends, the Windows server gateway, and real client OS TUN/route evidence are not delivered in this slice. The legacy unwired Gateway, KernelGateway, Firewall, and Relay projects and tests were removed.
 
 ## Composition rules
 

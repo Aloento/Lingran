@@ -76,5 +76,10 @@ public static class ConfigDiagnosticTextCatalog
         ["config.local_proxy_bind_not_loopback"] = new("The local proxy bind address must be loopback.", "本地代理绑定地址必须是环回地址。"),
         ["config.invalid_secret_name"] = new("The secret name must be a non-empty, trimmed single-line value within the allowed length.", "密钥名称必须是非空、去除首尾空白的单行值，且不超过允许长度。"),
         ["config.redacted_document"] = new("Redacted output is for display only and cannot be imported as a configuration document.", "脱敏输出仅供显示，不能作为配置文档导入。"),
+        ["config.l3_routes_required"] = new("Split L3 capture requires at least one route.", "分流 L3 捕获至少需要一条路由。"),
+        ["config.l3_routes_not_allowed"] = new("L3 capture routes are not allowed in full mode.", "全局 L3 捕获模式不允许捕获路由。"),
+        ["config.l3_protocols_required"] = new("An L3 allow rule requires at least one protocol.", "L3 允许规则至少需要一种协议。"),
+        ["config.l3_ports_required"] = new("An L3 TCP/UDP allow rule requires anyPorts or at least one port.", "L3 TCP/UDP 允许规则需要设置 anyPorts 或至少一个端口。"),
+        ["config.l3_conflict"] = new("The L3 path cannot be combined with the conflicting configuration or options.", "L3 路径不能与冲突的配置或选项组合使用。"),
     };
 }

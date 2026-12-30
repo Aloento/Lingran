@@ -109,7 +109,11 @@ Windows TUN is an explicit foreground mode of `run`, not a default client featur
 
 ## Not included
 
-QUIC-L3/1 is not a user-facing protocol in this release. Its M1 protocol core and loopback session libraries (`TsubasaSharp.L3`, `TsubasaSharp.L3.Quic`) are in the source tree, but CLI, ServerHost, and Windows TUN do not wire them; there is no OS TUN, routing, gateway, or forwarding runtime. Gateway, KernelGateway, Firewall, and Relay projects and tests were removed.
+WebTransport and an OS-level kill switch are not included. Legacy Gateway, KernelGateway, Firewall, and Relay projects and tests were removed; the new Linux/macOS 14+ L3 kernel gateways are reachable only through the explicit opt-in described in [QUIC-L3/1 host opt-in](l3-host.md).
+
+## QUIC-L3/1 opt-in
+
+QUIC-L3/1 is a separate explicit opt-in raw-IP host path, off by default; configuring `l3` requires `--l3 --l3-state-dir <dir>` on the client and never changes the existing proxy carriers. It uses TLS 1.3, ALPN `ts1-quic-l3/1`, TS1Q bearer admission, QUIC DATAGRAM raw-IP transport with leases, and kernel-handled IPv4/IPv6 forwarding, NAT, and ICMP/ICMPv6 errors (no user-space NAT/ICMP). ServerHost composes Linux or macOS 14+ kernel gateways; the merged macOS gateway snapshot is pre-fix and under review (NEEDS-CHANGES), not claimed verified/M2-M. The client route/address backend in this branch is Linux only, and Windows/macOS client route backends fail closed before opening a TUN. Desktop is not wired. See [QUIC-L3/1 host opt-in](l3-host.md) for configuration and evidence gaps.
 
 ## Platform helpers (explicit opt-in)
 

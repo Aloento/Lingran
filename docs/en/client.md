@@ -189,7 +189,7 @@ See [Protocols and features](protocols.md) for the profile contracts and UDP lim
 
 ## TUN (explicit flags required)
 
-The schema accepts a `tun` section, but plain `run` and `check-config` reject it (`client_host.unsupported_capability`). TUN runs only with explicit `run --tun-adapter <name> --tun-state-dir <dir>` flags, a numeric IPv4 split or full configuration with `includeIpv6: false`, the Wintun DLL, and elevation. TUN rejects custom DNS, `systemProxy.enabled`, and `--rule-set-store`. It carries numeric IPv4 TCP only; see [Windows TUN opt-in](windows-tun.md).
+The schema accepts a `tun` section, but plain `run` and `check-config` reject it (`client_host.unsupported_capability`). TUN runs only with explicit `run --tun-adapter <name> --tun-state-dir <dir>` flags, a numeric IPv4 split or full configuration with `includeIpv6: false`, the Wintun DLL, and elevation. TUN rejects custom DNS, `systemProxy.enabled`, and `--rule-set-store`. It carries numeric IPv4 TCP only; see [Windows TUN opt-in](windows-tun.md). A separate explicit opt-in QUIC-L3/1 raw-IP path uses an `l3` section plus `run --l3 --l3-state-dir <dir>` (not the `tun` section); see [QUIC-L3/1 host opt-in](l3-host.md).
 
 ```json
 "tun": {
@@ -247,7 +247,7 @@ The report lists decisions, selector results, and rule explanations. It uses syn
 - LAN sharing: `lanShare.enabled` is rejected.
 - Fake-IP on the CLI: the schema field exists but is rejected.
 - A system-wide default VPN or transparent proxy: only the loopback proxy runs by default; TUN and system-proxy modes are explicit opt-ins.
-- Relay hops, L3 forwarding, and mobile apps: see [Status and limits](status.md). QUIC-L3/1 M1 core and loopback session libraries are in the tree, but the CLI and Windows TUN do not wire them; no user-facing L3 forwarding runtime is delivered.
+- Relay hops and mobile apps: see [Status and limits](status.md). The separate explicit opt-in QUIC-L3/1 raw-IP host path (IPv4/IPv6, kernel-handled ICMP, Linux/macOS 14+ server gateways, Linux client route backend) is documented in [QUIC-L3/1 host opt-in](l3-host.md); Windows/macOS client route backends and real client OS TUN/route evidence remain gaps.
 
 ---
 

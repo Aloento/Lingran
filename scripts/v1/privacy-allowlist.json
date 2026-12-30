@@ -621,6 +621,116 @@
       "rule": "ip.private",
       "path": "scripts/v1/l3-linux-netns-test.sh",
       "reason": "Disposable netns gate peer fixture for private/ULA mandatory-drop checks; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": ".github/workflows/l3-macos-gateway.yml",
+      "reason": "Pre-fix macOS gateway workflow fixture uses the shared-address-space L3 test pool; not a deployed endpoint"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "src/TsubasaSharp.L3.Hosts/README.md",
+      "reason": "L3.Hosts README documents the synthetic shared-address-space test pool used by gateway gates; not deployed endpoints"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "docs/en/l3-host.md",
+      "reason": "Documentation example shows the JSON config key tokenStoreDirectory with a directory path; not a credential"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "docs/zh-CN/l3-host.md",
+      "reason": "Documentation example shows the JSON config key tokenStoreDirectory with a directory path; not a credential"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "src/TsubasaSharp.Cli/CliL3.cs",
+      "reason": "Diagnostic code constant name contains Token; the assigned value is an error code, not a credential"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Config.Tests/L3ConfigTests.cs",
+      "reason": "Strict config fixtures use tokenStoreDirectory with synthetic directory paths; no credential values"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.Config.Tests/L3ConfigTests.cs",
+      "reason": "Synthetic shared-address-space L3 config fixtures for strict validation/round-trip tests; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.ServerHost.Tests/ServerHostL3Tests.cs",
+      "reason": "Synthetic shared-address-space L3 server fixtures for config mapping and loopback composition tests; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.Cli.Tests/CliL3EndToEndTests.cs",
+      "reason": "Synthetic shared-address-space L3 client/server E2E fixtures over loopback; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayBackendTests.cs",
+      "reason": "Pre-fix macOS gateway backend unit fixtures for the shared-address-space test pool/conntrack parser; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayCleanerTests.cs",
+      "reason": "Pre-fix macOS PF cleaner unit fixtures for the shared-address-space test pool; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayIntegrationTests.cs",
+      "reason": "Pre-fix macOS gateway integration gate fixtures for the shared-address-space test pool; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
+      "reason": "Pre-fix macOS gateway parser/probe unit fixtures for the shared-address-space test pool; not deployed endpoints"
+    },
+    {
+      "rule": "ip.private",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayBackendTests.cs",
+      "reason": "Pre-fix macOS gateway backend unit fixtures using synthetic LAN/egress subnet addresses; not deployed endpoints"
+    },
+    {
+      "rule": "ip.private",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayCleanerTests.cs",
+      "reason": "Pre-fix macOS PF cleaner parser fixtures using synthetic LAN/egress addresses; not deployed endpoints"
+    },
+    {
+      "rule": "ip.private",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayIntegrationTests.cs",
+      "reason": "Pre-fix macOS gateway integration fixtures including metadata-copy/private mandatory-drop test addresses; not deployed endpoints"
+    },
+    {
+      "rule": "ip.private",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
+      "reason": "Pre-fix macOS gateway parser/probe fixtures using synthetic LAN/egress addresses; not deployed endpoints"
+    },
+    {
+      "rule": "ip.linklocal",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayIntegrationTests.cs",
+      "reason": "Pre-fix macOS gateway integration fixtures using link-local/metadata mandatory-drop test addresses; not deployed endpoints"
+    },
+    {
+      "rule": "ip.linklocal",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
+      "reason": "Pre-fix macOS gateway parser/probe fixtures using synthetic IPv4/IPv6 link-local addresses; not deployed endpoints"
+    },
+    {
+      "rule": "ip.public",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayBackendTests.cs",
+      "reason": "Pre-fix macOS gateway fixture uses a synthetic globally scoped IPv6 egress address; not a deployed endpoint"
+    },
+    {
+      "rule": "ip.public",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
+      "reason": "Pre-fix macOS gateway probe fixture uses a synthetic globally scoped IPv6 egress address; not a deployed endpoint"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
+      "reason": "Pre-fix macOS gateway parser unit fixtures assign synthetic numeric PF enable tokens; not credentials"
     }
   ]
 }
