@@ -30,27 +30,37 @@ public sealed class NetworkExtensionTunnelPlatform : IIosTunnelPlatform
     {
         ArgumentNullException.ThrowIfNull(plan);
         plan.Validate();
-        return new NEPacketTunnelNetworkSettings(plan.TunnelRemoteAddress)
+        var settings = new NEPacketTunnelNetworkSettings(plan.TunnelRemoteAddress)
         {
-            IPv4Settings = new NEIPv4Settings(
+            Mtu = plan.Mtu,
+        };
+        // Split capture can intentionally install no route for one family (and no DNS override).
+        // Full capture always has both default routes and a fail-closed DNS placeholder.
+        if (plan.IPv4IncludedRoutes.Count > 0)
+        {
+            settings.IPv4Settings = new NEIPv4Settings(
                 [plan.TunnelIPv4Address.ToString()],
                 [IosIpv4Mask.Format(plan.IPv4PrefixLength)])
             {
                 IncludedRoutes = plan.IPv4IncludedRoutes
                     .Select(route => new NEIPv4Route(route.DestinationAddress, IosIpv4Mask.Format(route.PrefixLength)))
                     .ToArray(),
-            },
-            IPv6Settings = new NEIPv6Settings(
+            };
+        }
+        if (plan.IPv6IncludedRoutes.Count > 0)
+        {
+            settings.IPv6Settings = new NEIPv6Settings(
                 [plan.TunnelIPv6Address.ToString()],
                 [(NSNumber)plan.IPv6PrefixLength])
             {
                 IncludedRoutes = plan.IPv6IncludedRoutes
                     .Select(route => new NEIPv6Route(route.DestinationAddress, (NSNumber)route.PrefixLength))
                     .ToArray(),
-            },
-            Mtu = plan.Mtu,
-            DnsSettings = new NEDnsSettings([plan.DnsServer.ToString()]),
-        };
+            };
+        }
+        if (plan.DnsServer is not null)
+            settings.DnsSettings = new NEDnsSettings([plan.DnsServer.ToString()]);
+        return settings;
     }
 
     /// <inheritdoc />

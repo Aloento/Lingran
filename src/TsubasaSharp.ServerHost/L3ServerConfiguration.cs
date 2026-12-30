@@ -17,10 +17,12 @@ internal sealed record L3ServerConfiguredOptions(
     L3LeaseOptions? LeaseOptions,
     L3LinuxGatewayOptions? GatewayOptions,
     L3MacOsGatewayOptions? MacOsGatewayOptions,
+    L3WindowsGatewayOptions? WindowsGatewayOptions,
     IReadOnlyList<HostDiagnostic> Diagnostics)
 {
     internal bool Succeeded => Diagnostics.Count == 0 && ListenEndPoint is not null && Authenticator is not null
-        && Policy is not null && LeaseOptions is not null && (GatewayOptions is not null || MacOsGatewayOptions is not null);
+        && Policy is not null && LeaseOptions is not null
+        && (GatewayOptions is not null || MacOsGatewayOptions is not null || WindowsGatewayOptions is not null);
 
     internal L3QuicServerOptions CreateQuicServerOptions(X509Certificate2 certificate)
     {
@@ -57,11 +59,19 @@ internal static class L3ServerConfiguration
             return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3", "l3 and quicStream listeners cannot be enabled in the same host process.");
         if (options.AllowTls12Compatibility)
             return Failure(HostErrorCodes.L3Tls12Conflict, "$.l3", "QUIC-L3/1 requires TLS 1.3; disable AllowTls12Compatibility or omit l3.");
-        if (options.L3GatewayBackendFactory is not null && options.L3MacOsGatewayBackendFactory is not null)
+        int factoryCount = (options.L3GatewayBackendFactory is not null ? 1 : 0)
+            + (options.L3MacOsGatewayBackendFactory is not null ? 1 : 0)
+            + (options.L3WindowsGatewayBackendFactory is not null ? 1 : 0);
+        if (factoryCount > 1)
             return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3",
-                "Specify at most one L3 gateway backend factory; Linux and macOS gateway seams cannot both be selected.");
-        bool useMacOs;
-        if (options.L3MacOsGatewayBackendFactory is not null)
+                "Specify at most one L3 gateway backend factory; Linux, macOS and Windows gateway seams cannot be combined.");
+        bool useMacOs = false;
+        bool useWindows = false;
+        if (options.L3WindowsGatewayBackendFactory is not null)
+        {
+            useWindows = true;
+        }
+        else if (options.L3MacOsGatewayBackendFactory is not null)
         {
             useMacOs = true;
         }
@@ -80,10 +90,22 @@ internal static class L3ServerConfiguration
                     "The macOS L3 gateway backend requires macOS 14 (Sonoma) or newer; no listener was started.");
             useMacOs = true;
         }
+        else if (OperatingSystem.IsWindows())
+        {
+            useWindows = true;
+        }
         else
         {
             return Failure(HostErrorCodes.L3PlatformUnsupported, "$.l3",
-                "The kernel L3 gateway backend is available only on Linux and macOS 14+ in this build; no listener was started on this platform.");
+                "The kernel L3 gateway backend is available only on Linux, macOS 14+ and Windows in this build; no listener was started on this platform.");
+        }
+        if (useWindows)
+        {
+            string? dllDirectory = configured.WinDivertDllDirectory;
+            if (string.IsNullOrWhiteSpace(dllDirectory) || !Path.IsPathFullyQualified(dllDirectory)
+                || dllDirectory.EndsWith(Path.DirectorySeparatorChar) || dllDirectory.EndsWith(Path.AltDirectorySeparatorChar))
+                return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.winDivertDllDirectory",
+                    "The Windows L3 gateway requires winDivertDllDirectory to be an existing operator-supplied absolute directory without a trailing separator; the pinned WinDivert files are never vendored or downloaded implicitly.");
         }
 
         JsonFileBearerTokenStore store;
@@ -116,9 +138,6 @@ internal static class L3ServerConfiguration
                 return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.ipv4Pool", "The IPv4 lease pool must be a canonical CIDR prefix.");
             if (!IPAddress.TryParse(configured.Ipv4Gateway, out IPAddress? ipv4Gateway) || ipv4Gateway is null)
                 return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.ipv4Gateway", "The IPv4 gateway must be an IP address.");
-            if (useMacOs && configured.IncludeIpv6)
-                return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.includeIpv6",
-                    "The macOS L3 gateway is IPv4-only in this build and rejects includeIpv6 fail-closed; use the Linux gateway for dual-stack or set includeIpv6 false for macOS.");
             L3IpPrefix? ipv6Pool = null;
             IPAddress? ipv6Gateway = null;
             if (configured.IncludeIpv6)
@@ -131,7 +150,7 @@ internal static class L3ServerConfiguration
             }
             var lease = new L3LeaseOptions
             {
-                EnabledFamilies = !useMacOs && configured.IncludeIpv6 ? L3AddressFamilies.All : L3AddressFamilies.IPv4,
+                EnabledFamilies = configured.IncludeIpv6 ? L3AddressFamilies.All : L3AddressFamilies.IPv4,
                 Ipv4Pool = new L3IpPrefix(ipv4Network, ipv4Bits),
                 Ipv4Gateway = ipv4Gateway,
                 Ipv6Pool = ipv6Pool,
@@ -183,12 +202,62 @@ internal static class L3ServerConfiguration
             L3PolicyTable policy = L3PolicyTable.Create(rules);
             var endpoint = new IPEndPoint(bind, options.UseEphemeralPortsForTesting ? 0 : configured.Port);
             var authenticator = new BearerTokenService(store);
+            if (useWindows)
+            {
+                if (configured.PfAnchorName is not null || configured.NftTableName != "tsl3" || configured.RouteTable != 4242
+                    || configured.RulePriority != 4240 || configured.IpCommandPath is not null || configured.NftCommandPath is not null)
+                    return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3",
+                        "pfAnchorName, nftTableName, routeTable, rulePriority, ipCommandPath and nftCommandPath are Linux/macOS gateway-only options and cannot be set with the Windows gateway.");
+                IPAddress? winDivertExternalV4 = null;
+                IPAddress? winDivertExternalV6 = null;
+                if (configured.WinDivertExternalIpv4 is not null)
+                {
+                    if (!IPAddress.TryParse(configured.WinDivertExternalIpv4, out winDivertExternalV4)
+                        || winDivertExternalV4.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+                        return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.winDivertExternalIpv4",
+                            "winDivertExternalIpv4 must be an IPv4 address literal.");
+                }
+                if (configured.WinDivertExternalIpv6 is not null)
+                {
+                    if (!configured.IncludeIpv6)
+                        return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.winDivertExternalIpv6",
+                            "winDivertExternalIpv6 requires includeIpv6 to be true.");
+                    if (!IPAddress.TryParse(configured.WinDivertExternalIpv6, out winDivertExternalV6)
+                        || winDivertExternalV6.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6)
+                        return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.winDivertExternalIpv6",
+                            "winDivertExternalIpv6 must be an IPv6 address literal.");
+                }
+                var windowsGateway = new L3WindowsGatewayOptions
+                {
+                    StateDirectory = configured.StateDirectory,
+                    EgressInterface = configured.EgressInterface,
+                    TunName = configured.TunName ?? "tsl3s0",
+                    WinDivertDllDirectory = configured.WinDivertDllDirectory,
+                    WinDivertExternalIpv4 = winDivertExternalV4,
+                    WinDivertExternalIpv6 = winDivertExternalV6,
+                    WinDivertWfpSublayerWeight = checked((ushort)configured.WinDivertWfpSublayerWeight),
+                    WinDivertUdpIdleSeconds = configured.WinDivertUdpIdleSeconds,
+                    WinDivertTcpIdleSeconds = configured.WinDivertTcpIdleSeconds,
+                    WinDivertIcmpIdleSeconds = configured.WinDivertIcmpIdleSeconds,
+                    WinDivertPortRangeStart = checked((ushort)configured.WinDivertPortRangeStart),
+                    WinDivertPortRangeEnd = checked((ushort)configured.WinDivertPortRangeEnd),
+                    LeaseOptions = lease,
+                    Policy = policy,
+                };
+                // Same validation the backend repeats on construction; no listener or adapter is created during mapping.
+                windowsGateway.Validate();
+                return new L3ServerConfiguredOptions(endpoint, authenticator, policy, lease, null, null, windowsGateway, []);
+            }
             if (useMacOs)
             {
                 if (configured.NftTableName != "tsl3" || configured.RouteTable != 4242 || configured.RulePriority != 4240
                     || configured.IpCommandPath is not null || configured.NftCommandPath is not null)
                     return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3",
                         "nftTableName, routeTable, rulePriority, ipCommandPath and nftCommandPath are Linux gateway-only options and cannot be set with the macOS gateway.");
+                if (configured.WinDivertDllDirectory is not null || configured.WinDivertExternalIpv4 is not null
+                    || configured.WinDivertExternalIpv6 is not null)
+                    return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3",
+                        "winDivertDllDirectory, winDivertExternalIpv4 and winDivertExternalIpv6 are Windows gateway-only options; omit them with the macOS gateway.");
                 var macGateway = new L3MacOsGatewayOptions
                 {
                     StateDirectory = configured.StateDirectory,
@@ -201,11 +270,15 @@ internal static class L3ServerConfiguration
                 // Validate before a listener or socket is bound; do not construct the macOS backend here so the
                 // embedding factory seam remains usable for tests on any host OS.
                 macGateway.Validate();
-                return new L3ServerConfiguredOptions(endpoint, authenticator, policy, lease, null, macGateway, []);
+                return new L3ServerConfiguredOptions(endpoint, authenticator, policy, lease, null, macGateway, null, []);
             }
             if (configured.PfAnchorName is not null)
                 return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.pfAnchorName",
                     "pfAnchorName is a macOS gateway-only option; omit it on Linux.");
+            if (configured.WinDivertDllDirectory is not null || configured.WinDivertExternalIpv4 is not null
+                || configured.WinDivertExternalIpv6 is not null)
+                return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3",
+                    "winDivertDllDirectory, winDivertExternalIpv4 and winDivertExternalIpv6 are Windows gateway-only options; omit them with the Linux gateway.");
             var gateway = new L3LinuxGatewayOptions
             {
                 StateDirectory = configured.StateDirectory,
@@ -223,7 +296,7 @@ internal static class L3ServerConfiguration
             // Do not construct the Linux backend here: an injected backend factory is the supported embedding seam
             // on other platforms and must not be forced through a Linux-only constructor.
             gateway.Validate();
-            return new L3ServerConfiguredOptions(endpoint, authenticator, policy, lease, gateway, null, []);
+            return new L3ServerConfiguredOptions(endpoint, authenticator, policy, lease, gateway, null, null, []);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -237,7 +310,7 @@ internal static class L3ServerConfiguration
     }
 
     private static L3ServerConfiguredOptions Failure(string code, string path, string message) =>
-        new(null, null, null, null, null, null, [new HostDiagnostic(code, path, message)]);
+        new(null, null, null, null, null, null, null, [new HostDiagnostic(code, path, message)]);
 
     private static bool TryParseCidr(string? text, out IPAddress? network, out int prefixLength)
     {

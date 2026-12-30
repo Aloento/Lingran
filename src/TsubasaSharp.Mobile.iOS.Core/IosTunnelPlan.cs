@@ -7,18 +7,37 @@ namespace TsubasaSharp.Mobile.iOS.Core;
 /// <summary>An included route for NEPacketTunnelNetworkSettings; the extension converts it to NEIPv4Route or NEIPv6Route.</summary>
 public sealed record IosTunnelRoute(string DestinationAddress, int PrefixLength);
 
+/// <summary>Whether the tunnel captures all traffic (full tunnel) or only the explicitly configured split routes.</summary>
+public enum IosTunnelCaptureMode
+{
+    /// <summary>Capture both families with the full default route and fail-closed IPv6/DNS settings.</summary>
+    Full,
+    /// <summary>Install only the operator-configured CIDR routes from the client L3 configuration.</summary>
+    Split,
+}
+
+/// <summary>Operator capture intent from the validated client L3 configuration.</summary>
+public sealed record IosTunnelCapture(IosTunnelCaptureMode Mode, IReadOnlyList<IosTunnelRoute>? Routes = null)
+{
+    public static IosTunnelCapture Full { get; } = new(IosTunnelCaptureMode.Full);
+}
+
 /// <summary>
 /// iOS packet-tunnel plan derived from the real L3 OFFER (L3LeaseSnapshot) inside the shared client's
 /// beforeConfirm hook. Unlike Android there is no raw TUN fd: the plan is applied through
 /// NEPacketTunnelNetworkSettings (IPv4/IPv6 addresses, included routes, MTU and DNS) and packets move
-/// through NEPacketTunnelFlow. IPv4 is required; IPv6 is always captured with default route ::/0 so
-/// IPv6 never leaks outside the tunnel (an offered IPv6 lease address or a local blackhole ULA when IPv6
-/// was not offered). DNS uses an RFC 5737 documentation placeholder captured by the default route and
-/// dropped by the L3 server policy; L3 M1 has no DNS proxy and this plan never falls back to an underlying resolver.
+/// through NEPacketTunnelFlow. IPv4 is required. In full-capture mode IPv6 is always captured with the
+/// default route so IPv6 never leaks outside the tunnel (an offered IPv6 lease address or a local
+/// blackhole ULA when IPv6 was not offered) and DNS uses RFC 5737 documentation placeholder captured
+/// by the default route. In explicit split-capture mode only the configured routes are installed,
+/// DNS is left to the system (no custom DNS override), and IPv6 routes are rejected unless the
+/// negotiated lease actually offered IPv6. L3 has no DNS proxy; these placeholders never fall back to
+/// an underlying resolver in full mode.
 /// </summary>
 public sealed record IosTunnelPlan
 {
     public const string DefaultSessionName = "Tsubasa Sharp";
+    public const int MaxSplitRoutesPerFamily = 512;
 
     // privacy-scan: allow-next-line ip.public reason="RFC 5737 TEST-NET-1 documentation address required as the virtual remote tunnel label; never a real network peer"
     public const string DefaultTunnelRemoteAddress = "192.0.2.1";
@@ -56,24 +75,32 @@ public sealed record IosTunnelPlan
     /// <summary>IPv6 interface prefix length; /128 because L3 pools are arbitrary and no on-link subnet is implied.</summary>
     public int IPv6PrefixLength { get; init; } = 128;
 
-    /// <summary>In-tunnel fail-closed DNS placeholder; queries are captured by ::/0 and 0.0.0.0/0 and dropped until a DNS proxy exists.</summary>
-    public IPAddress DnsServer { get; init; } = FailClosedDnsPlaceholder;
+    /// <summary>In-tunnel fail-closed DNS placeholder in full mode; null in split mode leaves system DNS untouched.</summary>
+    public IPAddress? DnsServer { get; init; } = FailClosedDnsPlaceholder;
 
     /// <summary>Whether the offered lease actually carries IPv6; when false the IPv6 address is a blackhole only.</summary>
     public bool Ipv6Offered { get; init; }
 
-    /// <summary>Captures IPv6 into the tunnel as a fail-closed blackhole. Turning this off would leak IPv6 outside the VPN.</summary>
+    /// <summary>Captures IPv6 into the tunnel in full mode as a fail-closed blackhole. Turning this off would leak IPv6 outside the VPN.</summary>
     public bool CaptureIpv6 { get; init; } = true;
 
-    /// <summary>IPv4 routes installed as NEIPv4Settings.IncludedRoutes. Default route 0.0.0.0/0 unless explicitly overridden.</summary>
+    /// <summary>Full-capture fail-closed plan or explicit operator-configured split routes.</summary>
+    public IosTunnelCaptureMode CaptureMode { get; init; } = IosTunnelCaptureMode.Full;
+
+    /// <summary>IPv4 routes installed as NEIPv4Settings.IncludedRoutes. Empty only in split mode when no IPv4 route is configured.</summary>
     public IReadOnlyList<IosTunnelRoute> IPv4IncludedRoutes { get; init; } = DefaultV4Routes;
 
-    /// <summary>IPv6 routes installed as NEIPv6Settings.IncludedRoutes. Default route ::/0 unless explicitly overridden.</summary>
+    /// <summary>IPv6 routes installed as NEIPv6Settings.IncludedRoutes. Empty only in split mode when no IPv6 route is configured.</summary>
     public IReadOnlyList<IosTunnelRoute> IPv6IncludedRoutes { get; init; } = DefaultV6Routes;
 
-    /// <summary>Builds a validated iOS tunnel plan from a validated real L3 lease snapshot.</summary>
-    public static IosTunnelPlan Create(L3LeaseSnapshot lease, string sessionName = DefaultSessionName)
+    /// <summary>Builds a full-capture validated iOS tunnel plan from a validated real L3 lease snapshot.</summary>
+    public static IosTunnelPlan Create(L3LeaseSnapshot lease, string sessionName = DefaultSessionName) =>
+        Create(lease, IosTunnelCapture.Full, sessionName);
+
+    /// <summary>Builds a validated iOS tunnel plan from a validated real L3 lease snapshot and operator capture intent.</summary>
+    public static IosTunnelPlan Create(L3LeaseSnapshot lease, IosTunnelCapture capture, string sessionName = DefaultSessionName)
     {
+        ArgumentNullException.ThrowIfNull(capture);
         if (!L3AddressFamilies.IsValidMask(lease.FamilyMask))
             throw new ArgumentException("The lease carries an invalid address family mask.", nameof(lease));
         if ((lease.FamilyMask & L3AddressFamilies.IPv4) == 0)
@@ -86,6 +113,41 @@ public sealed record IosTunnelPlan
         if (ipv6Offered && !IsUsableUnicast(lease.Ipv6Address, AddressFamily.InterNetworkV6))
             throw new ArgumentException("An IPv6 family offer requires a unicast IPv6 address.", nameof(lease));
 
+        IosTunnelRoute[] v4Routes;
+        IosTunnelRoute[] v6Routes;
+        IPAddress? dns;
+        if (capture.Mode == IosTunnelCaptureMode.Full)
+        {
+            v4Routes = DefaultV4Routes;
+            v6Routes = DefaultV6Routes;
+            dns = FailClosedDnsPlaceholder;
+        }
+        else if (capture.Mode == IosTunnelCaptureMode.Split)
+        {
+            if (capture.Routes is null || capture.Routes.Count == 0)
+                throw new ArgumentException("Split capture requires at least one configured route.", nameof(capture));
+            var v4 = new List<IosTunnelRoute>();
+            var v6 = new List<IosTunnelRoute>();
+            foreach (IosTunnelRoute route in capture.Routes)
+            {
+                if (route is null) throw new ArgumentException("Split capture routes must not contain null entries.", nameof(capture));
+                ValidateSplitRoute(route, nameof(capture));
+                if (IPAddress.Parse(route.DestinationAddress).AddressFamily == AddressFamily.InterNetwork) v4.Add(route);
+                else v6.Add(route);
+            }
+            if (v6.Count > 0 && !ipv6Offered)
+                throw new ArgumentException("An IPv6 split route requires the L3 offer to include the IPv6 family; rejecting before CONFIRM.", nameof(lease));
+            v4Routes = v4.ToArray();
+            v6Routes = v6.ToArray();
+            if (v4Routes.Length > MaxSplitRoutesPerFamily || v6Routes.Length > MaxSplitRoutesPerFamily)
+                throw new ArgumentException("Split capture accepts at most 512 routes per address family.", nameof(capture));
+            dns = null;
+        }
+        else
+        {
+            throw new ArgumentException("The capture mode is not supported.", nameof(capture));
+        }
+
         return new IosTunnelPlan
         {
             SessionName = sessionName,
@@ -93,6 +155,10 @@ public sealed record IosTunnelPlan
             TunnelIPv4Address = lease.Ipv4Address,
             TunnelIPv6Address = ipv6Offered ? lease.Ipv6Address : BlackholeUla,
             Ipv6Offered = ipv6Offered,
+            CaptureMode = capture.Mode,
+            DnsServer = dns,
+            IPv4IncludedRoutes = v4Routes,
+            IPv6IncludedRoutes = v6Routes,
         }.Validate();
     }
 
@@ -113,31 +179,95 @@ public sealed record IosTunnelPlan
             throw new ArgumentException("The tunnel IPv6 address must be a unicast local interface address.", nameof(TunnelIPv6Address));
         if (IPv6PrefixLength is < 1 or > 128)
             throw new ArgumentException("The IPv6 prefix length must be between 1 and 128.", nameof(IPv6PrefixLength));
-        if (!IsUsableUnicast(DnsServer, AddressFamily.InterNetwork) || DnsServer.Equals(TunnelIPv4Address))
-            throw new ArgumentException("The fail-closed DNS placeholder must be a distinct unicast IPv4 address captured by the tunnel default route.", nameof(DnsServer));
         if (!CaptureIpv6)
             throw new ArgumentException("IPv6 capture cannot be disabled; IPv6 must not leak outside the tunnel.", nameof(CaptureIpv6));
-        ValidateRoutes(IPv4IncludedRoutes, AddressFamily.InterNetwork, 32, nameof(IPv4IncludedRoutes));
-        ValidateRoutes(IPv6IncludedRoutes, AddressFamily.InterNetworkV6, 128, nameof(IPv6IncludedRoutes));
+        if (DnsServer is not null && (!IsUsableUnicast(DnsServer, AddressFamily.InterNetwork) || DnsServer.Equals(TunnelIPv4Address)))
+            throw new ArgumentException("The DNS server must be a distinct unicast IPv4 address.", nameof(DnsServer));
+        if (CaptureMode == IosTunnelCaptureMode.Full)
+        {
+            if (DnsServer is null)
+                throw new ArgumentException("Full capture requires the fail-closed DNS placeholder.", nameof(DnsServer));
+            ValidateFullRoutes(IPv4IncludedRoutes, AddressFamily.InterNetwork, 32, nameof(IPv4IncludedRoutes));
+            ValidateFullRoutes(IPv6IncludedRoutes, AddressFamily.InterNetworkV6, 128, nameof(IPv6IncludedRoutes));
+        }
+        else if (CaptureMode == IosTunnelCaptureMode.Split)
+        {
+            ValidateSplitRoutes(IPv4IncludedRoutes, AddressFamily.InterNetwork, 32, nameof(IPv4IncludedRoutes));
+            ValidateSplitRoutes(IPv6IncludedRoutes, AddressFamily.InterNetworkV6, 128, nameof(IPv6IncludedRoutes));
+            if (IPv4IncludedRoutes.Count == 0 && IPv6IncludedRoutes.Count == 0)
+                throw new ArgumentException("Split capture requires at least one included route.", nameof(IPv4IncludedRoutes));
+            if (IPv6IncludedRoutes.Count > 0 && !Ipv6Offered)
+                throw new ArgumentException("An IPv6 split route requires the L3 offer to include IPv6.", nameof(IPv6IncludedRoutes));
+        }
+        else
+        {
+            throw new ArgumentException("The capture mode is not supported.", nameof(CaptureMode));
+        }
         return this;
     }
 
-    private static void ValidateRoutes(IReadOnlyList<IosTunnelRoute>? routes, AddressFamily family, int maxPrefix, string name)
+    private static void ValidateFullRoutes(IReadOnlyList<IosTunnelRoute>? routes, AddressFamily family, int maxPrefix, string name)
     {
-        if (routes is null || routes.Count == 0)
-            throw new ArgumentException("At least one included route is required for each address family.", name);
-        // Always-capture requires the full default route for each family. Accepting a narrow list
-        // (for example a private /8) would leak all other destinations outside the tunnel.
-        if (routes.Count != 1)
-            throw new ArgumentException("Included routes must contain exactly the full default route for this address family; narrow or additional routes are rejected to prevent leaks.", name);
+        if (routes is null || routes.Count != 1)
+            throw new ArgumentException("Full-capture included routes must contain exactly the default route for this address family.", name);
         IosTunnelRoute route = routes[0];
         if (route is null || !IPAddress.TryParse(route.DestinationAddress, out IPAddress? destination) || destination.AddressFamily != family)
             throw new ArgumentException("Every included route must carry a destination address of the matching family.", name);
-        if (route.PrefixLength < 0 || route.PrefixLength > maxPrefix)
+        if (route.PrefixLength is < 0 || route.PrefixLength > maxPrefix)
             throw new ArgumentException($"Every included route prefix length must be between 0 and {maxPrefix}.", name);
         IPAddress any = family == AddressFamily.InterNetwork ? IPAddress.Any : IPAddress.IPv6Any;
         if (route.PrefixLength != 0 || !destination.Equals(any))
-            throw new ArgumentException("Included routes must capture the full default route (prefix length 0 and the all-zero destination) for this address family.", name);
+            throw new ArgumentException("Full-capture included routes must use the all-zero default route.", name);
+    }
+
+    private static void ValidateSplitRoutes(IReadOnlyList<IosTunnelRoute>? routes, AddressFamily family, int maxPrefix, string name)
+    {
+        if (routes is null || routes.Count > MaxSplitRoutesPerFamily)
+            throw new ArgumentException("Split routes must be present and at most 512 per family.", name);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (IosTunnelRoute route in routes)
+        {
+            if (route is null) throw new ArgumentException("Split routes must not contain null entries.", name);
+            if (!IPAddress.TryParse(route.DestinationAddress, out IPAddress? destination) || destination.AddressFamily != family)
+                throw new ArgumentException("Every split route must carry a destination address of the matching family.", name);
+            if (route.PrefixLength < 0 || route.PrefixLength > maxPrefix)
+                throw new ArgumentException($"Every split route prefix length must be between 0 and {maxPrefix}.", name);
+            if (!IsCanonicalNetwork(destination, route.PrefixLength))
+                throw new ArgumentException("Split routes must be canonical network prefixes with no host bits set.", name);
+            if (!seen.Add(destination.ToString() + "/" + route.PrefixLength))
+                throw new ArgumentException("Split routes must not contain duplicates.", name);
+        }
+    }
+
+    private static void ValidateSplitRoute(IosTunnelRoute route, string name)
+    {
+        if (!IPAddress.TryParse(route.DestinationAddress, out IPAddress? destination))
+            throw new ArgumentException("Every split route must have a valid IP destination address.", name);
+        int max = destination.AddressFamily == AddressFamily.InterNetwork ? 32 : 128;
+        if (destination.AddressFamily != AddressFamily.InterNetwork && destination.AddressFamily != AddressFamily.InterNetworkV6)
+            throw new ArgumentException("Split routes must be IPv4 or IPv6 prefixes.", name);
+        if (route.PrefixLength < 0 || route.PrefixLength > max)
+            throw new ArgumentException("The split route prefix length is outside the address family range.", name);
+        if (!IsCanonicalNetwork(destination, route.PrefixLength))
+            throw new ArgumentException("Split routes must be canonical network prefixes with no host bits set.", name);
+    }
+
+    private static bool IsCanonicalNetwork(IPAddress address, int prefixLength)
+    {
+        byte[] bytes = address.GetAddressBytes();
+        int fullBytes = prefixLength / 8;
+        int remainingBits = prefixLength % 8;
+        if (remainingBits != 0)
+        {
+            byte mask = (byte)(0xFF << (8 - remainingBits));
+            if ((bytes[fullBytes] & mask) != bytes[fullBytes]) return false;
+            fullBytes++;
+        }
+        for (int index = fullBytes; index < bytes.Length; index++)
+        {
+            if (bytes[index] != 0) return false;
+        }
+        return true;
     }
 
     private static bool IsUsableUnicast(IPAddress? address, AddressFamily family) =>

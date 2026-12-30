@@ -1259,6 +1259,53 @@ public sealed class ServerHostHttp3NativeTests
         Assert.Equal(0, fixture.Handler.MalformedOpens);
     }
 
+    [ThinQuicFact]
+    public async Task Http3_concurrent_test_hosts_get_distinct_coordinated_ports()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        CancellationToken ct = timeout.Token;
+        await using EchoTarget echo = EchoTarget.Start();
+        for (int round = 0; round < 2; round++)
+        {
+            Task<Fixture>[] starts = Enumerable.Range(0, 8)
+                .Select(_ => Fixture.StartAsync([echo.Port], ct: ct))
+                .ToArray();
+            Fixture[] fixtures;
+            try
+            {
+                fixtures = await Task.WhenAll(starts);
+            }
+            catch
+            {
+                foreach (Task<Fixture> start in starts)
+                {
+                    if (start.IsCompletedSuccessfully) await start.Result.DisposeAsync();
+                }
+                throw;
+            }
+            try
+            {
+                int[] ports = fixtures.Select(static fixture => fixture.Endpoint.Port).ToArray();
+                Assert.Equal(fixtures.Length, ports.Distinct().Count());
+                Assert.All(ports, port => Assert.InRange(
+                    port,
+                    TestingDualProtocolPortLease.RangeStart,
+                    TestingDualProtocolPortLease.RangeStart + TestingDualProtocolPortLease.RangeCount - 1));
+                Assert.All(fixtures, fixture => Assert.True(fixture.Host.Host.GetStatus().Running));
+                foreach (Fixture fixture in fixtures)
+                {
+                    using var leaseProbe = new FileStream(
+                        TestingDualProtocolPortLease.GetLockFilePath(fixture.Endpoint.Port),
+                        FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                }
+            }
+            finally
+            {
+                foreach (Fixture fixture in fixtures) await fixture.DisposeAsync();
+            }
+        }
+    }
+
     private static async Task<bool> WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
     {
         long deadline = Environment.TickCount64 + (long)timeout.TotalMilliseconds;

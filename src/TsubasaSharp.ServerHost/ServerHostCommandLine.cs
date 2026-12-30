@@ -26,7 +26,7 @@ public static class ServerHostCommandLine
         "  --allow-external-certificate-files  Allow manual PEM/PFX material from paths or secrets\n" +
         "  --secret-file-root <directory>      Root directory for SecretReference kind=file\n" +
         "  --tls12-compatibility               Enable TLS 1.2 for legacy/test use (not anti-detection eligible)\n" +
-        "  --ephemeral-ports-for-testing       Bind every public listener to port 0 (testing only)\n" +
+        "  --ephemeral-ports-for-testing       Bind public listeners to unused test ports (testing only)\n" +
         "  --quic-fec                          Explicitly enable the opt-in QUIC-FEC/1 ALPN and TCP CDRL profile\n" +
         "  --no-quic-fec                       Explicitly disable QUIC-FEC/1 even if quicStream.fec.enabled is true\n" +
         "  QUIC-FEC/1 tuning flags (optional; keep config/default values when omitted):\n" +
@@ -38,7 +38,8 @@ public static class ServerHostCommandLine
         "When the server document contains quicStream, serve and check-config validate and use the\n" +
         "QUIC-STREAM/1 TLS 1.3 listener (ALPN ts1-quic-stream/1) beside the cover host.\n" +
         "When it contains l3, they validate and use the explicit QUIC-L3/1 kernel gateway listener\n" +
-        "(ALPN ts1-quic-l3/1) beside the cover host on Linux or macOS 14+; unsupported platforms fail closed.\n" +
+        "(ALPN ts1-quic-l3/1) beside the cover host on Linux, macOS 14+ or Windows (with an operator-supplied pinned\n" +
+        "WinDivert directory in l3.winDivertDllDirectory); unsupported platforms and missing supply fail closed.\n" +
         "--tls12-compatibility is rejected with quicStream or l3.\n";
 
 
@@ -126,6 +127,7 @@ public static class ServerHostCommandLine
                     Acme = suppliedOptions.Acme,
                     L3GatewayBackendFactory = suppliedOptions.L3GatewayBackendFactory,
                     L3MacOsGatewayBackendFactory = suppliedOptions.L3MacOsGatewayBackendFactory,
+                    L3WindowsGatewayBackendFactory = suppliedOptions.L3WindowsGatewayBackendFactory,
                 };
             options = suppliedOptions is null
                 ? new ServerHostOptions
@@ -151,6 +153,7 @@ public static class ServerHostCommandLine
                     Acme = suppliedOptions.Acme,
                     L3GatewayBackendFactory = suppliedOptions.L3GatewayBackendFactory,
                     L3MacOsGatewayBackendFactory = suppliedOptions.L3MacOsGatewayBackendFactory,
+                    L3WindowsGatewayBackendFactory = suppliedOptions.L3WindowsGatewayBackendFactory,
                 };
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException or SecurityException)

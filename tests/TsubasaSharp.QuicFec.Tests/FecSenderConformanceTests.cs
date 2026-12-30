@@ -193,9 +193,17 @@ public sealed class FecSenderConformanceTests
             }
         }
 
+        // Direct retries require a settled REPORT-derived missing mask; before that a closed
+        // block carries no retransmit mask. Prime both blocks at their 90 ms settled instant.
+        static void SettleMissingMask(CodedDatagramSender sender) =>
+            sender.OnControlFrame(new FecReportFrame(0, 0, 60, [new FecReportEntry(0, 0, 0), new FecReportEntry(1, 0, 0)]), 90);
+
         (CodedDatagramSender exhausted, List<FecDatagramHeader> exhaustedData, List<FecControlFrame> exhaustedControls) = Make();
         exhausted.Write(payload, 0);
         Assert.Equal(2, exhausted.UnackedBlockCount);
+        exhausted.Tick(239);
+        Assert.Equal(0, exhausted.DirectRetransmits);
+        SettleMissingMask(exhausted);
         AdvanceToExhaustion(exhausted);
         Assert.Equal(96, exhausted.DirectRetransmits);
         exhausted.Tick(15360);
@@ -204,6 +212,7 @@ public sealed class FecSenderConformanceTests
 
         (CodedDatagramSender refreshed, List<FecDatagramHeader> refreshedData, List<FecControlFrame> refreshedControls) = Make();
         refreshed.Write(payload, 0);
+        SettleMissingMask(refreshed);
         AdvanceToExhaustion(refreshed);
         int dataBefore = refreshedData.Count;
         refreshed.OnControlFrame(new FecReportFrame(0, 1, 60, Array.Empty<FecReportEntry>()), 8000);

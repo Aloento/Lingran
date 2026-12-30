@@ -49,6 +49,7 @@ internal sealed class FakeMacKernel : IL3CommandRunner
     public readonly string PfConfPath;
     public string FilterAnchor;
     public string NatAnchor;
+    public string ScrubAnchor;
     public readonly Dictionary<string, Link> Links = new(StringComparer.Ordinal);
     public readonly Dictionary<string, Route> Routes = new(StringComparer.Ordinal);
     public readonly Dictionary<string, string> FilterAnchors = new(StringComparer.Ordinal);
@@ -60,22 +61,26 @@ internal sealed class FakeMacKernel : IL3CommandRunner
     public string DefaultV4Gateway = "192.168.64.1";
     public string DefaultV4Interface = "en0";
     public bool HasDefaultV6 = true;
+    public bool MissingRouteGetReportedWithZeroExit;
     public string DefaultV6Gateway = "fe80::1";
     public string DefaultV6Interface = "en0";
     public int PfRefCount;
     public int NextToken = 1000;
     public bool MainFilterHook;
     public bool MainNatHook;
+    public bool MainScrubHook;
     public string StateOutput = string.Empty;
     public bool FailMainProbe;
     public bool FailFilterProbe;
     public bool FailNatProbe;
+    public bool FailScrubProbe;
     public bool FailPfEnable;
     public bool FailPfConfReloadOnce;
     public bool FailAnchorLoad;
     public Action? AfterRouteAdd;
     public Action<Link, IPAddress, int>? AfterIfconfigAddress;
     public bool StripIfBoundOnReadback;
+    public bool CorruptScrubReadback;
     public bool FailNetstat;
     public bool FailNetstatAfterRouteDelete;
     private bool _routeDeleted;
@@ -85,6 +90,7 @@ internal sealed class FakeMacKernel : IL3CommandRunner
         PfConfPath = pfConfPath;
         FilterAnchor = filterAnchor;
         NatAnchor = natAnchor;
+        ScrubAnchor = filterAnchor + "_scrub";
         var lo = new Link { Name = "lo0", Mtu = 16384, Loopback = true };
         lo.Addresses.Add((IPAddress.Loopback, 8));
         lo.Addresses.Add((IPAddress.IPv6Loopback, 128));
@@ -268,12 +274,15 @@ internal sealed class FakeMacKernel : IL3CommandRunner
     {
         if (v6)
         {
-            if (!HasDefaultV6) return new L3CommandResult(1, "", "route: writing to routing socket: not in table");
+            if (!HasDefaultV6) return MissingRouteGet();
             return Ok(RenderRouteGet("default", "default", DefaultV6Interface, DefaultV6Gateway));
         }
-        if (!HasDefaultV4) return new L3CommandResult(1, "", "route: writing to routing socket: not in table");
+        if (!HasDefaultV4) return MissingRouteGet();
         return Ok(RenderRouteGet("default", "default", DefaultV4Interface, DefaultV4Gateway));
     }
+
+    private L3CommandResult MissingRouteGet() =>
+        new(MissingRouteGetReportedWithZeroExit ? 0 : 1, "", "route: writing to routing socket: not in table");
 
     private static string RenderRouteGet(string destination, string mask, string iface, string? gateway)
     {
@@ -294,6 +303,7 @@ internal sealed class FakeMacKernel : IL3CommandRunner
         if (a.Count == 1 && a[0] == "-sr")
         {
             var sb = new StringBuilder();
+            if (MainScrubHook) sb.Append("scrub-anchor \"").Append(ScrubAnchor).Append("\" all fragment reassemble\n");
             sb.Append("scrub-anchor \"com.apple/*\" all fragment reassemble\n");
             if (MainFilterHook) sb.Append("anchor \"").Append(FilterAnchor).Append("\" all\n");
             sb.Append("anchor \"com.apple/*\" all\n");
@@ -336,16 +346,19 @@ internal sealed class FakeMacKernel : IL3CommandRunner
             string text = File.Exists(a[1]) ? File.ReadAllText(a[1]) : string.Empty;
             MainFilterHook = HasHook(text, "anchor", FilterAnchor);
             MainNatHook = HasHook(text, "nat-anchor", NatAnchor);
+            MainScrubHook = HasHook(text, "scrub-anchor", ScrubAnchor);
             return Ok("");
         }
         if (a.Count >= 3 && a[0] == "-a")
         {
             string anchor = a[1];
             bool nat = anchor.EndsWith("_nat", StringComparison.Ordinal);
+            bool scrub = anchor.EndsWith("_scrub", StringComparison.Ordinal);
             if (a.Count >= 3 && a[2] == "-sr")
             {
                 string stored = nat ? string.Empty : FilterAnchors.GetValueOrDefault(anchor, string.Empty);
                 if (!nat && StripIfBoundOnReadback) stored = stored.Replace(" (if-bound)", string.Empty, StringComparison.Ordinal);
+                if (scrub && CorruptScrubReadback) stored = stored.Replace("max-mss 1460", "max-mss 1000", StringComparison.Ordinal);
                 return Ok(stored);
             }
             if (a.Count >= 3 && a[2] == "-sn") return Ok(nat ? NatAnchors.GetValueOrDefault(anchor, string.Empty) : string.Empty);
@@ -356,18 +369,32 @@ internal sealed class FakeMacKernel : IL3CommandRunner
             }
             if (a.Count == 5 && a[2] == "-n" && a[3] == "-f")
             {
-                if (nat ? FailNatProbe : FailFilterProbe) return new L3CommandResult(1, "", "pfctl: injected anchor syntax failure");
+                if (nat ? FailNatProbe : (scrub ? FailScrubProbe : FailFilterProbe)) return new L3CommandResult(1, "", "pfctl: injected anchor syntax failure");
                 return Ok("");
             }
             if (a.Count == 4 && a[2] == "-f")
             {
                 if (FailAnchorLoad) return new L3CommandResult(1, "", "pfctl: injected anchor load failure");
                 string content = File.ReadAllText(a[3]);
+                if (scrub) content = CanonicalizeScrubReadback(content);
                 if (nat) NatAnchors[anchor] = content; else FilterAnchors[anchor] = content;
                 return Ok("");
             }
         }
         return new L3CommandResult(1, "", "fake pfctl: unexpected args " + string.Join(' ', a));
+    }
+
+    private static string CanonicalizeScrubReadback(string text)
+    {
+        // Mirror macOS pfctl readback: "from any to any" is printed as "all" and the default fragment reassemble
+        // normalization option is printed explicitly.
+        var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            if (lines[i].Contains(" from any to any max-mss ", StringComparison.Ordinal))
+                lines[i] = lines[i].Replace(" from any to any max-mss ", " all max-mss ", StringComparison.Ordinal) + " fragment reassemble";
+        }
+        return lines.Length == 0 ? string.Empty : string.Join('\n', lines) + "\n";
     }
 
     private static bool HasHook(string text, string keyword, string anchor)
@@ -443,6 +470,7 @@ public sealed class MacOsGatewayBackendTests
         Assert.Empty(f.Sysctl.Writes);
         Assert.False(f.Kernel.MainFilterHook);
         Assert.False(f.Kernel.MainNatHook);
+        Assert.False(f.Kernel.MainScrubHook);
         Assert.Empty(f.Kernel.FilterAnchors);
         Assert.Empty(f.Kernel.NatAnchors);
         Assert.Empty(f.Kernel.Routes);
@@ -465,11 +493,16 @@ public sealed class MacOsGatewayBackendTests
         Assert.Contains("net.inet.ip.forwarding=1", f.Sysctl.Writes);
         Assert.DoesNotContain(f.Sysctl.Writes, w => w.StartsWith("net.inet6", StringComparison.Ordinal));
         string applied = File.ReadAllText(f.PfConfPath);
+        Assert.Contains("scrub-anchor \"tsl3gw_scrub\"", applied);
         Assert.Contains("nat-anchor \"tsl3gw_nat\"", applied);
         Assert.Contains("anchor \"tsl3gw\"", applied);
-        Assert.True(f.Kernel.MainFilterHook && f.Kernel.MainNatHook);
+        Assert.True(f.Kernel.MainFilterHook && f.Kernel.MainNatHook && f.Kernel.MainScrubHook);
         Assert.True(f.Kernel.FilterAnchors.ContainsKey("tsl3gw"));
+        Assert.True(f.Kernel.FilterAnchors.ContainsKey("tsl3gw_scrub"));
         Assert.True(f.Kernel.NatAnchors.ContainsKey("tsl3gw_nat"));
+        Assert.Contains("scrub in on utun7 inet proto tcp all max-mss 1460 fragment reassemble", f.Kernel.FilterAnchors["tsl3gw_scrub"]);
+        Assert.Contains("scrub out on utun7 inet proto tcp all max-mss 1460 fragment reassemble", f.Kernel.FilterAnchors["tsl3gw_scrub"]);
+        Assert.DoesNotContain("inet6", f.Kernel.FilterAnchors["tsl3gw_scrub"]);
         Assert.Contains("icmp-type 5", f.Kernel.FilterAnchors["tsl3gw"]);
         Assert.Contains("keep state (if-bound)", f.Kernel.FilterAnchors["tsl3gw"]);
         Assert.DoesNotContain("inet6", f.Kernel.FilterAnchors["tsl3gw"]);
@@ -492,7 +525,7 @@ public sealed class MacOsGatewayBackendTests
         Assert.Equal(L3GatewayBackendState.RolledBack, f.Backend.State);
         Assert.Null(f.Backend.LastError);
         Assert.Equal(f.OriginalPfConf, File.ReadAllText(f.PfConfPath));
-        Assert.False(f.Kernel.MainFilterHook || f.Kernel.MainNatHook);
+        Assert.False(f.Kernel.MainFilterHook || f.Kernel.MainNatHook || f.Kernel.MainScrubHook);
         Assert.Empty(f.Kernel.FilterAnchors);
         Assert.Empty(f.Kernel.NatAnchors);
         Assert.Empty(f.Kernel.Routes);
@@ -534,7 +567,7 @@ public sealed class MacOsGatewayBackendTests
         L3LeaseSnapshot active = HostTestOptions.Lease(families: L3AddressFamilies.IPv4);
         Assert.True(await f.Backend.ClearLeaseAsync(active));
         Assert.Equal(["100.64.10.2"], f.Cleaner.Addresses.TakeLast(1).ToArray());
-        // A lease carrying an IPv6 claim is rejected by this IPv4-only backend and never reaches the cleaner.
+        // A lease carrying an IPv6 claim is rejected by this IPv4-only configured backend and never reaches the cleaner.
         Assert.False(await f.Backend.ClearLeaseAsync(active with { FamilyMask = L3AddressFamilies.All }));
 
         int addressCalls = f.Cleaner.Addresses.Count;
@@ -748,6 +781,40 @@ public sealed class MacOsGatewayBackendTests
     }
 
     [Fact]
+    public async Task Owned_ipv6_gateway_host_route_created_by_ifconfig_via_lo0_is_not_an_overlapping_conflict()
+    {
+        var f = CreateFixture(families: L3AddressFamilies.All);
+        f.Kernel.AfterIfconfigAddress = (link, address, prefix) =>
+        {
+            // Observed on macOS 26: assigning an IPv6 address to the owned utun makes netstat show the
+            // local-address host route via lo0, not via the utun itself.
+            if (prefix == 128 && address.Equals(IPAddress.Parse("fd00:10::1"))) f.Kernel.AddRoute("fd00:10::1/128", "lo0");
+        };
+        await f.Backend.StartAsync();
+        Assert.Equal(L3GatewayBackendState.Running, f.Backend.State);
+        Assert.Equal("utun7", f.Kernel.Routes["fd00:10::/64"].Interface);
+        Assert.Equal("lo0", f.Kernel.Routes["fd00:10::1/128"].Interface);
+        Assert.True(await f.Backend.RollbackAsync());
+        Assert.False(f.Kernel.Routes.ContainsKey("fd00:10::/64"));
+        // The fake kernel does not auto-remove interface addresses/routes when the utun closes (macOS does).
+        f.Kernel.Routes.Remove("fd00:10::1/128");
+        await f.Backend.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Pre_existing_foreign_route_for_gateway_address_still_fails_preflight()
+    {
+        var f = CreateFixture(families: L3AddressFamilies.All, configure: k => k.AddRoute("fd00:10::1/128", "lo0"));
+        string before = Snapshot(f);
+        L3GatewayException ex = await Assert.ThrowsAsync<L3GatewayException>(() => f.Backend.StartAsync().AsTask());
+        Assert.Contains("overlaps IPv6 lease pool fd00:10::/64", ex.Message);
+        Assert.Equal(L3GatewayBackendState.Stopped, f.Backend.State);
+        Assert.Equal(before, Snapshot(f));
+        Assert.Equal("lo0", f.Kernel.Routes["fd00:10::1/128"].Interface);
+        await f.Backend.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Apply_rejects_filter_anchor_readback_without_if_bound_and_rolls_back()
     {
         var f = CreateFixture(configure: k => k.StripIfBoundOnReadback = true);
@@ -832,10 +899,130 @@ public sealed class MacOsGatewayBackendTests
         await ExpectPreflightFailure(k => k.AddRoute("100.64.10.0/24", "en0"), "already exists via 'en0'");
         await ExpectPreflightFailure(k => k.AddInterface("utun7"), "already exists");
         await ExpectPreflightFailure(k => k.FailMainProbe = true, "main ruleset syntax probe failed");
+        await ExpectPreflightFailure(k => k.FailScrubProbe = true, "anchor 'tsl3gw_scrub' syntax probe failed");
         await ExpectPreflightFailure(k => k.FailFilterProbe = true, "anchor 'tsl3gw' syntax probe failed");
         await ExpectPreflightFailure(k => k.FailNatProbe = true, "anchor 'tsl3gw_nat' syntax probe failed");
-        await ExpectPreflightFailure(k => k.HasDefaultV4 = false, "Could not read a default IPv4 route");
-        await ExpectPreflightFailure(k => k.DefaultV4Interface = "lo0", "does not use the configured egress interface");
+        await ExpectPreflightFailure(k => k.MainScrubHook = true, "already contains this gateway's anchor hook");
+        await ExpectPreflightFailure(k => k.FilterAnchors["tsl3gw_scrub"] = "scrub all\n", "already has rules");
+    }
+
+    [Fact]
+    public async Task Start_dual_stack_configures_both_families_and_all_three_anchors()
+    {
+        var f = CreateFixture(families: L3AddressFamilies.All, configure: k =>
+        {
+            k.HasDefaultV4 = false;
+            k.HasDefaultV6 = false;
+            // The kernel table always has non-default routes; the parser intentionally rejects an empty table.
+            k.AddRoute("127.0.0.0/8", "lo0");
+            k.AddRoute("fe80::/64", "lo0");
+        });
+        await f.Backend.StartAsync();
+        Assert.Equal(L3GatewayBackendState.Running, f.Backend.State);
+        Assert.Equal("net.inet.ip.forwarding=1", string.Join(',', f.Sysctl.Writes.Where(w => w.StartsWith("net.inet.", StringComparison.Ordinal))));
+        Assert.Equal("1", f.Sysctl.Values["net.inet.ip.forwarding"]);
+        Assert.Equal("1", f.Sysctl.Values["net.inet6.ip6.forwarding"]);
+        string applied = File.ReadAllText(f.PfConfPath);
+        Assert.Contains("scrub-anchor \"tsl3gw_scrub\"\n", applied);
+        Assert.Contains("nat-anchor \"tsl3gw_nat\"\n", applied);
+        Assert.Contains("anchor \"tsl3gw\"\n", applied);
+        Assert.True(f.Kernel.MainFilterHook && f.Kernel.MainNatHook && f.Kernel.MainScrubHook);
+        Assert.Contains("scrub in on utun7 inet6 proto tcp all max-mss 1440 fragment reassemble", f.Kernel.FilterAnchors["tsl3gw_scrub"]);
+        Assert.Contains("scrub out on utun7 inet proto tcp all max-mss 1460 fragment reassemble", f.Kernel.FilterAnchors["tsl3gw_scrub"]);
+        Assert.Contains("block drop in quick on utun7 inet6 from any to ::1/128", f.Kernel.FilterAnchors["tsl3gw"]);
+        Assert.Contains("pass out quick on en0 inet6 proto icmp6 from fd00:10::/64 to 2606:4700:4700::1001/128 keep state (if-bound)", f.Kernel.FilterAnchors["tsl3gw"]);
+        Assert.Contains("pass out quick on en0 inet6 proto tcp from fd00:10::/64 to 2606:4700:4700::1111/128 port 443 flags S/SA keep state (if-bound)", f.Kernel.FilterAnchors["tsl3gw"]);
+        Assert.Contains("nat on en0 inet6 from fd00:10::/64 to any -> (en0)", f.Kernel.NatAnchors["tsl3gw_nat"]);
+        Assert.Equal("utun7", f.Kernel.Routes["100.64.10.0/24"].Interface);
+        Assert.Equal("utun7", f.Kernel.Routes["fd00:10::/64"].Interface);
+        Assert.Equal(4, f.Kernel.Routes.Count); // two unrelated fixture routes + the two owned pool routes
+        Assert.Equal(1, f.Kernel.PfRefCount);
+        Assert.DoesNotContain(f.Kernel.Invocations, i => i.Contains(" add ", StringComparison.Ordinal) && i.Contains("default", StringComparison.Ordinal));
+        Assert.Equal(["100.64.10.0/24", "fd00:10::/64"], f.Cleaner.Pools.TakeLast(2).ToArray());
+        L3LeaseSnapshot both = HostTestOptions.Lease(families: L3AddressFamilies.All);
+        Assert.True(await f.Backend.ClearLeaseAsync(both));
+        Assert.Equal(["100.64.10.2", "fd00:10::2"], f.Cleaner.Addresses.TakeLast(2).ToArray());
+        string journal = File.ReadAllText(Path.Combine(f.Dir, f.Options.JournalFileName));
+        Assert.Contains("\"EnabledFamilies\":3", journal);
+
+        Assert.True(await f.Backend.RollbackAsync());
+        Assert.Equal(f.OriginalPfConf, File.ReadAllText(f.PfConfPath));
+        Assert.False(f.Kernel.MainFilterHook || f.Kernel.MainNatHook || f.Kernel.MainScrubHook);
+        Assert.Empty(f.Kernel.FilterAnchors);
+        Assert.Empty(f.Kernel.NatAnchors);
+        Assert.Equal(["127.0.0.0/8", "fe80::/64"], f.Kernel.Routes.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray()); // only unrelated pre-existing routes remain
+        Assert.Equal("0", f.Sysctl.Values["net.inet.ip.forwarding"]);
+        Assert.Equal("0", f.Sysctl.Values["net.inet6.ip6.forwarding"]);
+        Assert.Equal(0, f.Kernel.PfRefCount);
+        Assert.True(f.Tun.Disposed);
+        await f.Backend.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Missing_ipv6_default_route_reported_on_stderr_with_exit_zero_is_recorded_absent()
+    {
+        // Observed on GitHub's macOS 26 runner: route -n get -inet6 default returns status 0 with empty stdout
+        // and "route: writing to routing socket: not in table" on stderr. Baseline capture must accept absence.
+        var f = CreateFixture(families: L3AddressFamilies.All, configure: k =>
+        {
+            k.HasDefaultV6 = false;
+            k.MissingRouteGetReportedWithZeroExit = true;
+            k.AddRoute("127.0.0.0/8", "lo0");
+            k.AddRoute("fe80::/64", "lo0");
+        });
+        await f.Backend.StartAsync();
+        Assert.Equal(L3GatewayBackendState.Running, f.Backend.State);
+        Assert.True(await f.Backend.RollbackAsync());
+        Assert.Equal(f.OriginalPfConf, File.ReadAllText(f.PfConfPath));
+        Assert.Equal("0", f.Sysctl.Values["net.inet6.ip6.forwarding"]);
+        await f.Backend.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Foreign_default_route_is_preserved_as_baseline_and_change_after_apply_fails_closed()
+    {
+        // A default route via another interface is not owned or modified; apply succeeds and rollback preserves it.
+        var accepted = CreateFixture(families: L3AddressFamilies.All, configure: k =>
+        {
+            k.DefaultV4Interface = "lo0";
+            k.DefaultV6Interface = "utun0";
+        });
+        await accepted.Backend.StartAsync();
+        Assert.Equal("lo0", accepted.Kernel.DefaultV4Interface);
+        Assert.Equal("utun0", accepted.Kernel.DefaultV6Interface);
+        Assert.True(await accepted.Backend.RollbackAsync());
+        Assert.Equal("lo0", accepted.Kernel.DefaultV4Interface);
+        Assert.Equal("utun0", accepted.Kernel.DefaultV6Interface);
+        await accepted.Backend.DisposeAsync();
+
+        var changed = CreateFixture(configure: k => k.AfterRouteAdd = () => k.DefaultV4Interface = "lo0");
+        L3GatewayException ex = await Assert.ThrowsAsync<L3GatewayException>(() => changed.Backend.StartAsync().AsTask());
+        Assert.Contains("IPv4 default route changed after gateway apply", ex.Message);
+        Assert.Equal(L3GatewayBackendState.RolledBack, changed.Backend.State);
+        Assert.Equal(changed.OriginalPfConf, File.ReadAllText(changed.PfConfPath));
+        Assert.False(changed.Kernel.MainFilterHook || changed.Kernel.MainNatHook || changed.Kernel.MainScrubHook);
+        Assert.Empty(changed.Kernel.FilterAnchors);
+        Assert.Empty(changed.Kernel.NatAnchors);
+        Assert.Empty(changed.Kernel.Routes);
+        Assert.Equal("0", changed.Sysctl.Values["net.inet.ip.forwarding"]);
+        Assert.Equal(0, changed.Kernel.PfRefCount);
+        Assert.False(File.Exists(Path.Combine(changed.Dir, changed.Options.JournalFileName)));
+        await changed.Backend.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Scrub_anchor_readback_mismatch_fails_closed_and_rolls_back()
+    {
+        var f = CreateFixture(configure: k => k.CorruptScrubReadback = true);
+        L3GatewayException ex = await Assert.ThrowsAsync<L3GatewayException>(() => f.Backend.StartAsync().AsTask());
+        Assert.Contains("PF scrub anchor readback mismatch", ex.Message);
+        Assert.Equal(L3GatewayBackendState.RolledBack, f.Backend.State);
+        Assert.Equal(f.OriginalPfConf, File.ReadAllText(f.PfConfPath));
+        Assert.False(f.Kernel.MainFilterHook || f.Kernel.MainNatHook || f.Kernel.MainScrubHook);
+        Assert.Empty(f.Kernel.FilterAnchors);
+        Assert.Empty(f.Kernel.NatAnchors);
+        Assert.Equal(0, f.Kernel.PfRefCount);
+        await f.Backend.DisposeAsync();
     }
 
     private static string Snapshot(Fixture f)
@@ -886,10 +1073,12 @@ public sealed class MacOsGatewayBackendTests
     {
         var options = f.Options;
         byte[] original = Encoding.UTF8.GetBytes(f.OriginalPfConf);
-        string applied = L3MacOsPfPlanBuilder.InjectAnchorHooks(f.OriginalPfConf, options.PfAnchorName, options.PfAnchorName + "_nat");
+        string applied = L3MacOsPfPlanBuilder.InjectAnchorHooks(f.OriginalPfConf, options.PfAnchorName, options.PfAnchorName + "_nat", options.PfAnchorName + "_scrub");
         File.WriteAllText(f.PfConfPath, pfConfChanged ? "# foreign config\n" : applied);
         f.Kernel.MainFilterHook = !pfConfChanged;
         f.Kernel.MainNatHook = !pfConfChanged;
+        f.Kernel.MainScrubHook = !pfConfChanged;
+        f.Kernel.FilterAnchors[options.PfAnchorName + "_scrub"] = "scrub in on utun7 inet proto tcp all max-mss 1460 fragment reassemble\n";
         f.Kernel.FilterAnchors[options.PfAnchorName] = "block drop in quick on utun7 from any to any\n";
         f.Kernel.NatAnchors[options.PfAnchorName + "_nat"] = "nat on en0 inet from 100.64.10.0/24 to any -> (en0)\n";
         f.Kernel.AddRoute("100.64.10.0/24", actualTun ?? "utun7");

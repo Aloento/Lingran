@@ -111,7 +111,7 @@ cover 与 QUIC 端点共享证书快照。证书轮换对新握手生效；已�
 
 限制：仅 TCP 出口；拒绝 `udpExit` 与 `enableDatagrams`；拒绝 `--tls12-compatibility`；不支持 WebTransport、0-RTT 或 HTTP/3 数据报。使用 Kestrel 传输默认值，LegacyV0 的薄调优不会覆盖 HTTP/3 传输设置。不声明已完成生产加固或抗检测资格验证。原生 H3 ServerHost 与 Cover 测试组只在 Windows 与 Ubuntu x64 CI 上运行；macOS 原生任务运行[开发与测试](development.md)列出的 QUIC-STREAM/1 测试组。
 
-客户端外观配置 `u2Look`（QuicLook M3）是叠加在 `http3Exit` 上的独立显式启用项，仅作用于客户端：在设置 `quicStream.profile: http3Exit` 的同时设置 `quicStream.lookProfile: u2Look`。默认或省略 `lookProfile` 时使用平台 MsQuic HTTP/3 栈；`u2Look` 为 CLI 与桌面选择 `TsubasaSharp.QuicLook` 中的受管 U2 外观栈。服务端 schema、cover/出口语义与隧道认证不变；服务端不解释 `lookProfile`。`u2Look` 要求 `http3Exit`，固定 U2 的接收窗口/流控值，只接受 CUBIC，并拒绝显式非默认的接收窗口/缓冲调优与 DATAGRAM；不会静默回退到平台栈。不声明 M4 性能或最终抗检测资格验证。
+客户端外观配置 `u2Look`（QuicLook M4）是叠加在 `http3Exit` 上的独立显式启用项，仅作用于客户端：在设置 `quicStream.profile: http3Exit` 的同时设置 `quicStream.lookProfile: u2Look`。默认或省略 `lookProfile` 时使用平台 MsQuic HTTP/3 栈；`u2Look` 为 CLI 与桌面选择 `TsubasaSharp.QuicLook` 中的受管 U2 外观栈。服务端 schema、cover/出口语义与隧道认证不变；服务端不解释 `lookProfile`。`u2Look` 要求 `http3Exit`，固定 U2 的接收窗口/流控值，只接受 CUBIC，并拒绝显式非默认的接收窗口/缓冲调优与 DATAGRAM；不会静默回退到平台栈。M4 加固与可行性基准测试已合入。测得回环吞吐在大流量下仍比原生 MsQuic 慢约 2 倍；不声明速度优势或最终抗检测资格，且 u2Look 的抗检测评估尚未通过。
 
 ## Windows TUN
 
@@ -123,11 +123,11 @@ Windows TUN 是 `run` 的显式前台模式，不是默认客户端功能。它�
 
 ## 不包含的内容
 
-不包含 WebTransport 与 OS 级 kill switch。旧 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除；新的 Linux/macOS 14+ L3 内核网关只能通过 [QUIC-L3/1 宿主显式启用](l3-host.md)所述显式 opt-in 使用。
+不包含 WebTransport 与 OS 级 kill switch。旧 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除；新的 Linux/macOS 14+ 内核网关与 Windows WinDivert Model R2 网关只能通过 [QUIC-L3/1 宿主显式启用](l3-host.md)所述显式 opt-in 使用；Relay 与 Phase 1 WFP/WinNAT Windows 切片未交付。
 
 ## QUIC-L3/1 显式启用
 
-QUIC-L3/1 是独立的显式启用原始 IP 宿主路径，默认关闭；配置 `l3` 时客户端必须提供 `--l3 --l3-state-dir <dir>`，且绝不改变既有代理载体。它使用 TLS 1.3、ALPN `ts1-quic-l3/1`、TS1Q bearer 准入、带租约的 QUIC DATAGRAM 原始 IP 传输，以及内核处理的 IPv4/IPv6 转发、NAT 与 ICMP/ICMPv6 差错（无用户态 NAT/ICMP）。ServerHost 组合 Linux 或 macOS 14+ 内核网关；macOS 网关为评审修复已合并的显式局部 IPv4-only 切片（`includeIpv6` 失败关闭拒绝），不接受为 M2-M。本分支客户端路由/地址后端仅支持 Linux，Windows/macOS 客户端路由后端在打开 TUN 前失败关闭。桌面未接入。配置与证据缺口见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
+QUIC-L3/1 是独立的显式启用原始 IP 宿主路径，默认关闭；配置 `l3` 时客户端必须提供 `--l3 --l3-state-dir <dir>`，且绝不改变既有代理载体。它使用 TLS 1.3、ALPN `ts1-quic-l3/1`、TS1Q bearer 准入、带租约的 QUIC DATAGRAM 原始 IP 传输，以及内核处理的 IPv4/IPv6 转发；Linux/macOS 内核网关处理 NAT 与 ICMP/ICMPv6 差错，而 Windows WinDivert Model R2 网关在签名 WinDivert 驱动之上的有界 C# 引擎中转换 NAT/允许列表/状态以及内核发出的 ICMP 差错/PTB（不是 WFP 内核 NAT；不合成 ICMP 回复）。ServerHost 组合 Linux 或 macOS 14+ 内核网关，以及 Windows WinDivert Model R2 网关（WinDivert 由操作者提供 2.2.2；不是 WFP 内核 NAT；LGPL/发布批准仍待完成）；macOS 网关为评审修复已合并的显式局部 IPv4-only 切片（`includeIpv6` 失败关闭拒绝），不接受为 M2-M。客户端路由/地址后端支持 Linux、Windows 与 macOS。Linux 客户端全链端到端门禁已在评审 tip `0b99e044` 于 2026-12-30 通过（真实客户端 TUN + `L3TunHost` + QUIC -> 内核网关 -> TCP/UDP/ICMP 目标；干净 `StopAsync` 回滚，journal `RolledBack`、265 条记录）。Windows Wintun 后端已通过管理员权限下的真实 Wintun 地址/路由事务门禁，macOS 后端已通过特权真实 utun 地址/路由门禁（CI 运行 `52734662828`：157/157 非特权 + 3/3 特权测试；隐私运行 `52734662893`）。评审 tip `e16aff657` 上的管理员 Windows 宿主运行 `52821799186` 证明了部分真实 UDP4 套接字经 Wintun、MsQuic 与 WinDivert NAT44 的转发路径、策略拒绝、清理与回滚，以及注入的租约源请求返回客户端 TUN；不声明单宿主正常套接字级 echo 接收、TCP4、ICMP4、ICMPv6/IPv6 宿主路径、Windows/macOS full-tunnel 路由、完整客户端 OS TUN/路由流量运行或 macOS 真实宿主运行；macOS 不增加签名，DNS/代理设置从不被触碰。桌面未接入。配置与证据缺口见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
 
 ## 平台辅助功能（显式启用）
 

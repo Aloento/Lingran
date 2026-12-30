@@ -15,7 +15,10 @@ public sealed class ServerHostOptions
     /// <summary>Enable TLS 1.2 in addition to TLS 1.3 for legacy or test interoperability only.</summary>
     public bool AllowTls12Compatibility { get; init; }
 
-    /// <summary>Testing only: force every configured listener to port 0.</summary>
+    /// <summary>
+    /// Testing only: bind every configured listener to an unused port. Ordinary listeners use port 0;
+    /// HTTP/3 listeners use a concrete coordinated test-only TCP/UDP port because they cannot share port 0.
+    /// </summary>
     public bool UseEphemeralPortsForTesting { get; init; }
 
     /// <summary>Optional CLI override for quicStream.fec.enabled (--quic-fec / --no-quic-fec).</summary>
@@ -53,6 +56,13 @@ public sealed class ServerHostOptions
     /// is null), the l3 section is mapped and validated as macOS gateway options regardless of the host OS.
     /// </summary>
     public Func<L3MacOsGatewayOptions, IL3GatewayBackend>? L3MacOsGatewayBackendFactory { get; init; }
+
+    /// <summary>
+    /// Optional embedding/test seam selecting the Windows WinDivert L3 gateway backend. When set (and the Linux/macOS
+    /// factories are null), the l3 section is mapped and validated as Windows gateway options regardless of the host OS.
+    /// The real Windows backend still validates its pinned WinDivert supply directory before loading native code.
+    /// </summary>
+    public Func<L3WindowsGatewayOptions, IL3GatewayBackend>? L3WindowsGatewayBackendFactory { get; init; }
 }
 
 /// <summary>Input supplied to an <see cref="ICertificateMaterialProvider"/> after config validation.</summary>

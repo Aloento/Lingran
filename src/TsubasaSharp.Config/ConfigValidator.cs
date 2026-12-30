@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 
 namespace TsubasaSharp.Config;
 
@@ -155,16 +156,13 @@ public static class ConfigValidator
             }
             allowIndex++;
         }
-        ValidateL3InterfaceToken(l3.EgressInterface, path + ".egressInterface", bag);
+        if (!IsL3InterfaceToken(l3.EgressInterface) && !IsWindowsL3InterfaceAlias(l3.EgressInterface))
+            bag.Add(ConfigErrorCodes.InvalidText, path + ".egressInterface");
         if (l3.TunName is not null) ValidateL3InterfaceToken(l3.TunName, path + ".tunName", bag);
         if (l3.PfAnchorName is not null
             && (l3.PfAnchorName.Length > 19 || !l3.PfAnchorName.All(static c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '_')
                 || l3.PfAnchorName[0] is < 'a' or > 'z'))
             bag.Add(ConfigErrorCodes.InvalidText, path + ".pfAnchorName");
-        // The macOS gateway is IPv4-only in this revision; pfAnchorName selects that platform, so a dual-stack
-        // document is invalid on every platform (Linux rejects pfAnchorName). Fail closed instead of later drift.
-        if (l3.PfAnchorName is not null && l3.IncludeIpv6)
-            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".includeIpv6");
         if (string.IsNullOrEmpty(l3.NftTableName) || l3.NftTableName.Length > 21
             || !l3.NftTableName.All(static c => c is >= 'a' and <= 'z' || c is >= '0' and <= '9' || c == '_')
             || l3.NftTableName[0] is < 'a' or > 'z')
@@ -198,16 +196,49 @@ public static class ConfigValidator
         if (l3.TtlSeconds is < 1 or > 300) bag.Add(ConfigErrorCodes.OutOfRange, path + ".ttlSeconds");
         if (l3.IpCommandPath is not null) ValidatePath(l3.IpCommandPath, path + ".ipCommandPath", bag);
         if (l3.NftCommandPath is not null) ValidatePath(l3.NftCommandPath, path + ".nftCommandPath", bag);
+        if (l3.WinDivertDllDirectory is not null)
+        {
+            ValidatePath(l3.WinDivertDllDirectory, path + ".winDivertDllDirectory", bag);
+            if (l3.WinDivertDllDirectory.EndsWith(Path.DirectorySeparatorChar) || l3.WinDivertDllDirectory.EndsWith(Path.AltDirectorySeparatorChar))
+                bag.Add(ConfigErrorCodes.InvalidText, path + ".winDivertDllDirectory");
+            if (l3.PfAnchorName is not null)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".pfAnchorName");
+        }
+        if (l3.WinDivertExternalIpv4 is not null
+            && (!ConfigRules.TryParseIp(l3.WinDivertExternalIpv4, out var winExternalV4) || winExternalV4 is null || winExternalV4.AddressFamily != AddressFamily.InterNetwork))
+            bag.Add(ConfigErrorCodes.InvalidIpAddress, path + ".winDivertExternalIpv4");
+        if (l3.WinDivertExternalIpv6 is not null)
+        {
+            if (!ConfigRules.TryParseIp(l3.WinDivertExternalIpv6, out var winExternalV6) || winExternalV6 is null || winExternalV6.AddressFamily != AddressFamily.InterNetworkV6)
+                bag.Add(ConfigErrorCodes.InvalidIpAddress, path + ".winDivertExternalIpv6");
+            if (!l3.IncludeIpv6) bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".winDivertExternalIpv6");
+        }
+        if (l3.WinDivertUdpIdleSeconds is < 1 or > 3600) bag.Add(ConfigErrorCodes.OutOfRange, path + ".winDivertUdpIdleSeconds");
+        if (l3.WinDivertTcpIdleSeconds is < 1 or > 3600) bag.Add(ConfigErrorCodes.OutOfRange, path + ".winDivertTcpIdleSeconds");
+        if (l3.WinDivertIcmpIdleSeconds is < 1 or > 3600) bag.Add(ConfigErrorCodes.OutOfRange, path + ".winDivertIcmpIdleSeconds");
+        if (l3.WinDivertPortRangeStart is < 1024 or > 65535) bag.Add(ConfigErrorCodes.OutOfRange, path + ".winDivertPortRangeStart");
+        if (l3.WinDivertPortRangeEnd is < 1024 or > 65535) bag.Add(ConfigErrorCodes.OutOfRange, path + ".winDivertPortRangeEnd");
+        if (l3.WinDivertPortRangeStart is >= 1024 and <= 65535 && l3.WinDivertPortRangeEnd is >= 1024 and <= 65535
+            && l3.WinDivertPortRangeStart > l3.WinDivertPortRangeEnd)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".winDivertPortRangeStart");
+        if (l3.WinDivertWfpSublayerWeight is < 1 or > 65534) bag.Add(ConfigErrorCodes.OutOfRange, path + ".winDivertWfpSublayerWeight");
     }
 
     private static void ValidateL3InterfaceToken(string? value, string path, DiagnosticBag bag)
     {
-        if (string.IsNullOrEmpty(value) || value.Length > 15 || value is "." or ".."
-            || !value.All(static c => c is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '_' or '.' or '-'))
-        {
+        if (!IsL3InterfaceToken(value))
             bag.Add(ConfigErrorCodes.InvalidText, path);
-        }
     }
+
+    private static bool IsL3InterfaceToken(string? value) =>
+        !string.IsNullOrEmpty(value) && value.Length <= 15 && value is not "." and not ".."
+        && value.All(static c => c is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '_' or '.' or '-');
+
+    // Windows adapter aliases are single-line Unicode strings (for example "Ethernet 3" or localized names), while
+    // Linux/macOS interface names use the stricter IsL3InterfaceToken rule and are re-validated by those gateway options.
+    private static bool IsWindowsL3InterfaceAlias(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && value.Length <= 128 && !value.Any(char.IsControl)
+        && Regex.IsMatch(value, "^[\\p{L}\\p{N}][\\p{L}\\p{N} _().#+@&*,-]{0,127}$", RegexOptions.CultureInvariant);
 
     private static void ValidateQuicStream(ServerQuicStreamConfig quicStream, ImmutableArray<ListenerConfig> listeners, DiagnosticBag bag)
     {

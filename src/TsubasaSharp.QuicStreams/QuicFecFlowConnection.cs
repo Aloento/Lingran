@@ -115,6 +115,7 @@ internal sealed class QuicFecFlowConnection
     internal long DataSymbolsSent => _sender.DataSymbolsSent;
     internal long RepairSymbolsSent => _sender.RepairSymbolsSent;
     internal long DirectRetransmits => _sender.DirectRetransmits;
+    internal long DirectRetransmitRounds => _sender.DirectRetransmitRounds;
     internal long BlocksCompleted => _receiver.BlocksCompleted;
     internal long BlocksDecoded => _receiver.BlocksDecoded;
     internal long DataSymbolsReceived => _receiver.DataSymbolsReceived;

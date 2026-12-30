@@ -2,7 +2,7 @@
 
 [English](../en/modules.md) | **简体中文** · [文档索引](index.md)
 
-本页按职责列出主要项目。项目级 README 是工程说明；精选的用户指南说明如何运行系统。`src/` 中存在某个项目，不代表宿主已经接入它——请查看[状态与限制](status.md)。`src/` 下没有独立 README 的其他辅助项目包含工具、模型或研究代码。旧 TS1/HTTP 通道栈，以及未接入的 Firewall、Gateway、KernelGateway 与 Relay 项目及测试已在 v1 中移除；库级 Linux 网关后端现位于 `TsubasaSharp.L3.Hosts`（M2-L，尚未接入 CLI 或 ServerHost）。
+本页按职责列出主要项目。项目级 README 是工程说明；精选的用户指南说明如何运行系统。`src/` 中存在某个项目，不代表宿主已经接入它——请查看[状态与限制](status.md)。`src/` 下没有独立 README 的其他辅助项目包含工具、模型或研究代码。旧 TS1/HTTP 通道栈，以及未接入的 Firewall、Gateway、KernelGateway 与 Relay 项目及测试已在 v1 中移除；Linux 与 macOS 内核网关及 L3 客户端宿主现位于 `TsubasaSharp.L3.Hosts`，仅由 CLI 与 ServerHost 通过显式 `l3` opt-in 组合；Relay 未交付。
 
 ## 主程序与面向用户的项目
 
@@ -31,22 +31,22 @@
 | **TsubasaSharp.QuicStreams** | LegacyV0、显式启用的 QUIC-FEC/1 与 http3Exit 配置、QUIC-STREAM/1 客户端/服务端、可选 UDP DATAGRAM；FEC 流适配器与 CLI/ServerHost 覆盖项（不含 Desktop） | [README](../../src/TsubasaSharp.QuicStreams/README.md) |
 | **TsubasaSharp.QuicFec** | GF(2^8) 系统 Cauchy Reed-Solomon 编解码、编码 DATAGRAM 发送/接收、FEC 控制帧、丢包估计器与接收信用，供 QUIC-FEC/1 流适配器使用；已接入 CLI 与 ServerHost，未接入 Desktop。`TsubasaSharp.QuicFec.Bench` 仅是开发用基准辅助；不声明性能优势。 | — |
 | **TsubasaSharp.MsQuic / TsubasaSharp.MsQuic.Hosting** | 原生运行时加载、证书校验、宿主辅助与 bearer 准入协议 | [MsQuic](../../src/TsubasaSharp.MsQuic/README.md) · [MsQuic.Hosting](../../src/TsubasaSharp.MsQuic.Hosting/README.md) |
-| **TsubasaSharp.QuicLook** | 为显式 `http3Exit` + `lookProfile: u2Look` 提供的受管、仅客户端 U2 外观栈；无静默回退；仅 CUBIC | — |
+| **TsubasaSharp.QuicLook** | 为显式 `http3Exit` + `lookProfile: u2Look` 提供的受管、仅客户端 U2 外观栈；无静默回退；仅 CUBIC。M4 加固与基准测试已合入；大流量下比原生 MsQuic 慢约 2 倍；不声明速度优势或最终抗检测资格（u2Look 抗检测评估尚未通过）。 | — |
 | **TsubasaSharp.QuicLook.Probe** | QuicLook 外观/传输切片的开发用命令行探测与抓包/校验辅助；不是面向用户的宿主 | — |
 | **TsubasaSharp.Cover** | HTTPS cover 站点（welcome、static、mirror）与证书加载/校验 | [README](../../src/TsubasaSharp.Cover/README.md) |
 | **TsubasaSharp.Auth** | bearer 令牌生命周期与仅摘要存储 | [README](../../src/TsubasaSharp.Auth/README.md) |
 | **TsubasaSharp.Exit** | 数值 TCP/UDP 出口编解码、授权器/连接器契约与套接字连接器 | [README](../../src/TsubasaSharp.Exit/README.md) |
-| **TsubasaSharp.L3** | QUIC-L3/1 协议核心：控制/数据编解码、IPv4/IPv6 校验、租约、重组、信用限制与内存 TUN 测试接缝；在 Android 基础中由 `Mobile.Core` 封装，并由显式 opt-in L3 宿主路径组合 | [README](../../src/TsubasaSharp.L3/README.md) |
+| **TsubasaSharp.L3** | QUIC-L3/1 协议核心：控制/数据编解码、IPv4/IPv6 校验、租约、重组、信用限制与内存 TUN 测试接缝；在 Android 客户端中由 `Mobile.Core` 封装，并由显式 opt-in L3 宿主路径组合 | [README](../../src/TsubasaSharp.L3/README.md) |
 | **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 客户端/服务端会话，含 TLS 1.3、TS1Q 准入、DATAGRAM、租约与控制；由 `Mobile.Core` 的 `L3QuicTunClient` 封装（尚未在 Android 上做运行时验证） | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
-| **TsubasaSharp.L3.Hosts** | `L3TunHost`、Linux 客户端路由/地址平台、Linux/macOS 14+ 内核网关后端；仅由显式 `l3` opt-in 组合（macOS 网关为局部 IPv4-only，不接受为 M2-M） | [README](../../src/TsubasaSharp.L3.Hosts/README.md) |
+| **TsubasaSharp.L3.Hosts** | `L3TunHost`、Linux/Windows/macOS 客户端路由/地址平台、Linux/macOS 14+ 内核网关后端与 Windows WinDivert Model R2 网关后端；仅由显式 `l3` opt-in 组合（macOS 网关为局部 IPv4-only，不接受为 M2-M；Linux 客户端全链端到端门禁已在评审 tip `0b99e044` 于 2026-12-30 通过，含干净 `StopAsync` 回滚；macOS 客户端后端仅有真实 utun 地址/路由门禁；Windows 宿主运行 `52821799186` 证明了部分 UDP4 套接字转发 NAT44 与注入回程，单宿主正常套接字 echo/TCP4/ICMP/IPv6/full-tunnel 未证明；WinDivert 由操作者提供，不是 WFP 内核 NAT；不增加签名） | [README](../../src/TsubasaSharp.L3.Hosts/README.md) |
 
 ## 移动客户端基础
 
 | 项目 | 职责 | README |
 | :--- | :--- | :--- |
-| **TsubasaSharp.Mobile.Core** | 平台无关移动契约、基于 `L3QuicClientSession` 的真实 `L3QuicTunClient` 适配器、基于 fd 的 POSIX TUN 设备与 `VpnServiceController` 生命周期 | [README](../../src/TsubasaSharp.Mobile.Core/README.md) |
-| **TsubasaSharp.Mobile.Android** | Avalonia.Android 外壳、VPN 授权 `MainActivity`、前台 `TsubasaVpnService` 与 `AndroidTunBinder`；构建已验证的脚手架，Android 运行时未验证，VPN 启动失败关闭 | [README](../../src/TsubasaSharp.Mobile.Android/README.md) |
-| **TsubasaSharp.Mobile.Core.Tests** | 移动核心的 64 个托管测试与 2 个原生门控 Windows 主机回环测试 | — |
+| **TsubasaSharp.Mobile.Core** | 平台无关移动契约、共享客户端 v1 配置加载、感知捕获的 TUN 计划、基于 `L3QuicClientSession` 的真实 `L3QuicTunClient` 适配器、基于 fd 的 POSIX TUN 设备、重连策略与 `VpnServiceController` 生命周期 | [README](../../src/TsubasaSharp.Mobile.Core/README.md) |
+| **TsubasaSharp.Mobile.Android** | Avalonia.Android 外壳、应用私有 `files/l3` 配置运行时、VPN 授权 `MainActivity`、带重连的前台 `TsubasaVpnService` 与感知捕获的 `AndroidTunBinder`；构建已验证的客户端，Android 运行时未验证；配置缺失/无效或原生预检失败时失败关闭 | [README](../../src/TsubasaSharp.Mobile.Android/README.md) |
+| **TsubasaSharp.Mobile.Core.Tests** | 移动核心的 106 个托管测试与 4 个原生门控主机回环测试（共 110 个） | — |
 
 ## 规则集
 
@@ -74,7 +74,7 @@
 | 路径 | 用途 |
 | :--- | :--- |
 | `TsubasaSharp.slnx` | 含 95 个项目（51 个源码、44 个测试）的桌面解决方案 |
-| `TsubasaSharp.Mobile.slnx` | 含 3 个项目（2 个源码、1 个测试）的移动解决方案：`Mobile.Core`、`Mobile.Android`、`Mobile.Core.Tests`；应用项目需要 Android 工作负载 |
+| `TsubasaSharp.Mobile.slnx` | 含 7 个项目（5 个源码、2 个测试）的移动解决方案：`Mobile.Core`、`Mobile.Android`、`Mobile.iOS`、`Mobile.iOS.Core`、`Mobile.iOS.Tunnel`、`Mobile.Core.Tests` 与 `Mobile.iOS.Tests`；应用项目分别需要 Android 或 iOS 工作负载 |
 | `TsubasaSharp.Core.slnf` | 与树检查保持同步的核心源码/测试筛选器 |
 | `packaging/windows-x64/` | 自包含 Windows x64 参考包构建器与 smoke 测试；[README](../../packaging/windows-x64/README.md) |
 | `scripts/ci/` | 项目树与文档检查、MsQuic 清单/暂存与 macOS dylib 构建脚本 |

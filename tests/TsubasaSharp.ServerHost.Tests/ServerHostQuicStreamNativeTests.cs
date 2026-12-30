@@ -152,8 +152,14 @@ public sealed class ServerHostQuicStreamNativeTests
         try
         {
             await HostProcess.WaitUntilAsync(
-                () => output.Text.Contains("quic-stream:", StringComparison.Ordinal)
-                      && output.Text.Contains("serve: listening", StringComparison.Ordinal),
+                () =>
+                {
+                    string startup = output.Text;
+                    return startup.Contains("serve: listening", StringComparison.Ordinal)
+                        && startup.Contains("carrier: QUIC-STREAM/1", StringComparison.Ordinal)
+                        && startup.Contains("quic-stream:", StringComparison.Ordinal)
+                        && startup.Contains("mode: welcome", StringComparison.Ordinal);
+                },
                 StartupTimeout,
                 "The thin QUIC serve startup summary was not printed. stderr: " + error.Text);
 

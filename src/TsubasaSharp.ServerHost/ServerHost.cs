@@ -43,15 +43,17 @@ public sealed class ServerHostStartException : Exception
 public sealed class ServerHost : IAsyncDisposable
 {
     private readonly AcmeHostCertificateCoordinator? _acme;
+    private IDisposable? _testingPortLease;
 
     private ServerHost(
         ServerConfig configuration, ServerHostOptions options, CoverServer coverServer, CoverServerOptions coverOptions,
-        AcmeHostCertificateCoordinator? acme)
+        AcmeHostCertificateCoordinator? acme, IDisposable? testingPortLease)
     {
         Configuration = configuration;
         Options = options;
         CoverServer = coverServer;
         _acme = acme;
+        _testingPortLease = testingPortLease;
     }
 
     public ServerConfig Configuration { get; }
@@ -112,16 +114,18 @@ public sealed class ServerHost : IAsyncDisposable
         {
             var coverServer = new CoverServer(plan.CoverOptions!, options.LoggerFactory);
             return ServerHostCreateResult.Success(
-                new ServerHost(plan.Configuration!, plan.Options!, coverServer, plan.CoverOptions!, plan.Acme));
+                new ServerHost(plan.Configuration!, plan.Options!, coverServer, plan.CoverOptions!, plan.Acme, plan.TestingPortLease));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            plan.TestingPortLease?.Dispose();
             var source = plan.CoverOptions?.Certificates.Source;
             if (source is not null) await ServerHostPlanBuilder.DisposeQuietlyAsync(source).ConfigureAwait(false);
             throw;
         }
         catch (Exception exception)
         {
+            plan.TestingPortLease?.Dispose();
             var source = plan.CoverOptions?.Certificates.Source;
             if (source is not null) await ServerHostPlanBuilder.DisposeQuietlyAsync(source).ConfigureAwait(false);
             return ServerHostCreateResult.Failure(new HostDiagnostic(HostErrorCodes.CoverOptionsRejected, "$",
@@ -187,6 +191,10 @@ public sealed class ServerHost : IAsyncDisposable
                 new HostDiagnostic(HostErrorCodes.ListenerBindFailed, "$.listeners",
                     "The HTTPS listener could not be started (" + exception.GetType().Name + ")."), exception);
         }
+        finally
+        {
+            ReleaseTestingPortLease();
+        }
     }
 
     private async ValueTask CleanupAfterFailedStartAsync()
@@ -216,7 +224,16 @@ public sealed class ServerHost : IAsyncDisposable
         Exception? coverFailure = null;
         try { await CoverServer.DisposeAsync().ConfigureAwait(false); }
         catch (Exception exception) { coverFailure = exception; }
+        finally
+        {
+            ReleaseTestingPortLease();
+        }
         ThrowIfStopFailed(coverFailure);
+    }
+
+    private void ReleaseTestingPortLease()
+    {
+        Interlocked.Exchange(ref _testingPortLease, null)?.Dispose();
     }
 
     private static void ThrowIfStopFailed(Exception? coverFailure)
