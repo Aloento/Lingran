@@ -715,6 +715,11 @@
       "rule": "secret.assignment",
       "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
       "reason": "Pre-fix macOS gateway parser unit fixtures assign synthetic numeric PF enable tokens; not credentials"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayDualStackIntegrationTests.cs",
+      "reason": "Synthetic shared-address-space macOS gateway dual-stack real-kernel gate fixtures (dedicated test pool and host routes only); not deployed endpoints"
     }
   ]
 }

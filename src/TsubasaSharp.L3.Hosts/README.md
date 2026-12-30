@@ -2,7 +2,7 @@
 
 Platform host slice for the self-owned QUIC-L3/1 path. This project contains the **Linux kernel gateway
 backend**, the **Windows WinDivert Model R2 gateway backend** (plus the partial phase-1 WFP/WinNAT slice),
-the **macOS (Darwin) IPv4+IPv6 gateway backend (IPv4 Fragmentation Needed blocked by XNU; see its section)**, 
+the **macOS (Darwin) IPv4+IPv6 gateway backend (IPv4 Fragmentation Needed blocked by XNU; see its section)**,
 the shared host lifecycle, the reusable platform TUN adapter, the explicit opt-in client host (`L3TunHost`),
 its **Linux, Windows and macOS client route/address transaction backends**, and the CLI/ServerHost composition
 seams. CLI and ServerHost compose this project only when `l3` is explicitly configured; see
