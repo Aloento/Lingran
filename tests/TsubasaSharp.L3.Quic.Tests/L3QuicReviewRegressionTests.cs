@@ -239,6 +239,10 @@ public sealed class L3QuicReviewRegressionTests
             TunFactory = () => blockingTun,
             ShutdownTimeout = TimeSpan.FromSeconds(1),
             PerSessionQueueCapacity = 64,
+            // The burst intentionally exceeds the default 32-datagram MsQuic receive queue while the writer is
+            // blocked. Raise only this transport intake bound so all 40 packets reach the server's own queue and
+            // the test measures the per-session TUN byte budget rather than transport-level datagram drops.
+            ReceivedDatagramQueueCapacity = 128,
             TunWriteQueueCapacity = 64,
             TunWriteByteBudget = 1536,
         }, cancellationToken: timeout.Token);
@@ -250,15 +254,111 @@ public sealed class L3QuicReviewRegressionTests
             for (int i = 0; i < 40; i++)
                 Assert.True(clientTun.EnqueueInbound(L3TestPackets.Ipv4IcmpEcho(clientV4, L3TestPackets.PublicV4, 100, sequence: (ushort)(i + 1))));
             await blockingTun.WriteEntered.WaitAsync(TimeSpan.FromSeconds(5), timeout.Token);
-            Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.Statistics.QueueDropped >= 1, TimeSpan.FromSeconds(5), timeout.Token));
+            // Wait until all 40 datagrams have traversed the server's receive/reassembly/queue path while the first
+            // TUN write is still blocked. Previously the test released the writer as soon as the first drop was
+            // observed; on slower runners the remaining client datagrams then arrived during drain and were admitted
+            // into the freshly freed budget (21 delivered vs the assumed burst cap), which is backpressure working
+            // correctly rather than a leak. Synchronizing on the complete burst tests the actual invariant.
+            Assert.True(await L3TestPackets.WaitUntilAsync(
+                () => harness.Server.Statistics.PacketsFromClients == 40 && harness.Server.Statistics.QueueDropped >= 1,
+                TimeSpan.FromSeconds(10), timeout.Token),
+                "server did not finish receiving the 40-packet blocked burst. Server: " + harness.Server.Statistics + ".");
+            await Task.Delay(50, timeout.Token);
             Assert.Equal(1, blockingTun.WriteCalls);
+            Assert.Equal(0, blockingTun.Delivered);
             blockingTun.ReleaseFirstWrite();
-            Assert.True(await L3TestPackets.WaitUntilAsync(() => blockingTun.Delivered >= 10, TimeSpan.FromSeconds(5), timeout.Token));
-            await Task.Delay(100, timeout.Token);
-            Assert.InRange(blockingTun.Delivered, 10, 20);
+            Assert.True(await L3TestPackets.WaitUntilAsync(
+                () => blockingTun.Delivered >= 10 && blockingTun.Delivered + harness.Server.Statistics.QueueDropped == 40,
+                TimeSpan.FromSeconds(5), timeout.Token),
+                "blocked burst did not settle. Server: " + harness.Server.Statistics + ".");
+            int accepted = blockingTun.Delivered;
+            int dropped = (int)harness.Server.Statistics.QueueDropped;
+            Assert.InRange(accepted, 10, 20);
+            Assert.Equal(40, accepted + dropped);
+            // After the writer drains, the per-session byte budget is released: a new batch is fully admitted.
+            for (int i = 0; i < 8; i++)
+                Assert.True(clientTun.EnqueueInbound(L3TestPackets.Ipv4IcmpEcho(clientV4, L3TestPackets.PublicV4, 100, sequence: (ushort)(100 + i))));
+            Assert.True(await L3TestPackets.WaitUntilAsync(
+                () => blockingTun.Delivered == accepted + 8 && harness.Server.Statistics.PacketsFromClients == 48,
+                TimeSpan.FromSeconds(5), timeout.Token),
+                "post-drain batch was not admitted. Server: " + harness.Server.Statistics + ".");
+            Assert.Equal(dropped, harness.Server.Statistics.QueueDropped);
             await session.CloseAsync(timeout.Token);
             Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.LeaseCount == 0 && harness.Server.ActiveLeaseCount == 0, TimeSpan.FromSeconds(5), timeout.Token));
         }
+    }
+
+    [L3QuicFact]
+    public async Task Delivery_can_be_observed_before_sender_statistics_settle_and_polling_waits()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using L3ServerHarness harness = await L3ServerHarness.StartAsync(cancellationToken: timeout.Token);
+        var memory = new L3MemoryTun("gated-client-tun", L3Protocol.DefaultMtu);
+        await using var gated = new GatedAfterWriteTun(memory);
+        await using var session = new L3QuicClientSession(harness.ClientOptions(), gated);
+        L3LeaseSnapshot lease = await session.StartAsync(timeout.Token);
+        string clientV6 = lease.Ipv6Address!.ToString();
+        byte[] reply = L3TestPackets.Ipv6IcmpEcho(L3TestPackets.PublicV6, clientV6, 56, 0x7A7A, 1, reply: true);
+        Assert.True(harness.Server.Tun.EnqueueInbound(reply));
+
+        byte[] delivered = await L3TestPackets.ReadWithTimeoutAsync(memory, TimeSpan.FromSeconds(5), timeout.Token);
+        Assert.Equal(reply, delivered);
+        await gated.WriteObserved.WaitAsync(timeout.Token);
+        // The packet is already visible to the peer TUN reader, but WritePacketAsync has not completed, so the
+        // client dispatch pump has not yet incremented PacketsToTun. This is the deterministic window that made
+        // immediate assertions after a TUN read flaky on loaded CI runners.
+        Assert.Equal(0, session.Statistics.PacketsToTun);
+        Task<bool> settled = L3TestPackets.WaitUntilAsync(() => session.Statistics.PacketsToTun == 1, TimeSpan.FromSeconds(5), timeout.Token);
+        await Task.Delay(50, timeout.Token);
+        Assert.False(settled.IsCompleted, "the statistics wait must not finish while the TUN write is still in flight");
+        gated.ReleaseWrite();
+        Assert.True(await settled, $"client PacketsToTun did not settle. Client: {session.Statistics}.");
+        Assert.Equal(1, session.Statistics.PacketsToTun);
+        await session.CloseAsync(timeout.Token);
+    }
+
+    [L3QuicFact]
+    public async Task Server_lease_cleaner_failure_quarantines_lease_and_blocks_address_reuse()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var cleaner = new RecordingLeaseCleaner { Result = false };
+        await using L3ServerHarness harness = await L3ServerHarness.StartAsync(new L3ServerSpec { LeaseCleaner = cleaner, TunFactory = () => new L3MemoryTun() }, cancellationToken: timeout.Token);
+        await using var session = new L3QuicClientSession(harness.ClientOptions(), tun: null);
+        L3LeaseSnapshot lease = await session.StartAsync(timeout.Token);
+        Assert.Equal("100.64.10.2", lease.Ipv4Address!.ToString());
+        await session.CloseAsync(timeout.Token);
+        Assert.True(await L3TestPackets.WaitUntilAsync(() => cleaner.Calls >= 1 && harness.Server.GetLeaseSnapshots().Any(s => s.LeaseId == lease.LeaseId && s.State == L3LeaseState.Quarantined), TimeSpan.FromSeconds(5), timeout.Token));
+        L3LeaseSnapshot cleaned = Assert.Single(cleaner.Snapshots);
+        Assert.Equal(lease.LeaseId, cleaned.LeaseId);
+        Assert.Equal("100.64.10.2", cleaned.Ipv4Address!.ToString());
+        Assert.Equal("fd00:10::2", cleaned.Ipv6Address!.ToString());
+
+        await using var second = new L3QuicClientSession(harness.ClientOptions(), tun: null);
+        L3LeaseSnapshot secondLease = await second.StartAsync(timeout.Token);
+        Assert.Equal("100.64.10.3", secondLease.Ipv4Address!.ToString());
+        Assert.NotEqual(lease.LeaseId, secondLease.LeaseId);
+        Assert.Contains(harness.Server.GetLeaseSnapshots(), s => s.LeaseId == lease.LeaseId && s.State == L3LeaseState.Quarantined);
+        await second.CloseAsync(timeout.Token);
+    }
+
+    [L3QuicFact]
+    public async Task Server_lease_cleaner_success_releases_address_for_reuse()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var cleaner = new RecordingLeaseCleaner { Result = true };
+        await using L3ServerHarness harness = await L3ServerHarness.StartAsync(new L3ServerSpec { LeaseCleaner = cleaner, TunFactory = () => new L3MemoryTun() }, cancellationToken: timeout.Token);
+        await using var session = new L3QuicClientSession(harness.ClientOptions(), tun: null);
+        L3LeaseSnapshot lease = await session.StartAsync(timeout.Token);
+        Assert.Equal("100.64.10.2", lease.Ipv4Address!.ToString());
+        await session.CloseAsync(timeout.Token);
+        Assert.True(await L3TestPackets.WaitUntilAsync(() => cleaner.Calls >= 1 && !harness.Server.GetLeaseSnapshots().Any(s => s.LeaseId == lease.LeaseId), TimeSpan.FromSeconds(5), timeout.Token));
+        Assert.Single(cleaner.Snapshots);
+
+        await using var second = new L3QuicClientSession(harness.ClientOptions(), tun: null);
+        L3LeaseSnapshot secondLease = await second.StartAsync(timeout.Token);
+        Assert.NotEqual(lease.LeaseId, secondLease.LeaseId);
+        Assert.Equal("100.64.10.2", secondLease.Ipv4Address!.ToString());
+        await second.CloseAsync(timeout.Token);
     }
 
     private static string SourceAddressV4(byte[] packet) => string.Join('.', packet[12..16]);
@@ -322,4 +422,50 @@ internal class BlockingWriteTun : IL3TunDevice
 
 internal sealed class GatedRecordingTun : BlockingWriteTun
 {
+}
+
+/// <summary>Delivers a packet to its inner memory TUN, then holds WritePacketAsync open until released.</summary>
+internal sealed class GatedAfterWriteTun : IL3TunDevice
+{
+    private readonly IL3TunDevice _inner;
+    private readonly TaskCompletionSource _writeObserved = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _releaseWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _gated;
+
+    public GatedAfterWriteTun(IL3TunDevice inner) => _inner = inner;
+
+    public string Name => _inner.Name;
+    public int Mtu => _inner.Mtu;
+    public Task WriteObserved => _writeObserved.Task;
+    public void ReleaseWrite() => _releaseWrite.TrySetResult();
+
+    public ValueTask<int> ReadPacketAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+        _inner.ReadPacketAsync(buffer, cancellationToken);
+
+    public async ValueTask WritePacketAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default)
+    {
+        await _inner.WritePacketAsync(packet, cancellationToken).ConfigureAwait(false);
+        if (Interlocked.Increment(ref _gated) == 1)
+        {
+            _writeObserved.TrySetResult();
+            await _releaseWrite.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _releaseWrite.TrySetResult();
+        await _inner.DisposeAsync().ConfigureAwait(false);
+    }
+}
+internal sealed class RecordingLeaseCleaner : IL3LeaseCleaner
+{
+    public bool Result { get; init; }
+    public int Calls => Snapshots.Count;
+    public ConcurrentQueue<L3LeaseSnapshot> Snapshots { get; } = new();
+    public ValueTask<bool> ClearLeaseAsync(L3LeaseSnapshot lease, CancellationToken cancellationToken = default)
+    {
+        Snapshots.Enqueue(lease);
+        return ValueTask.FromResult(Result);
+    }
 }

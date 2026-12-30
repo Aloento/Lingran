@@ -3,6 +3,7 @@ using TsubasaSharp.Auth;
 using TsubasaSharp.Config;
 using TsubasaSharp.Exit;
 using TsubasaSharp.QuicStreams;
+using TsubasaSharp.QuicFec;
 using MsQuicAlgorithm = Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm;
 
 namespace TsubasaSharp.ServerHost;
@@ -76,6 +77,12 @@ internal static class QuicStreamServerConfiguration
             }
 
             var listenPort = options.UseEphemeralPortsForTesting ? 0 : configured.Port;
+            QuicFecOptions fecOptions = QuicFecConfiguration.Resolve(configured.Fec, options.EnableQuicFec, options.QuicFec, out string? fecError);
+            if (fecError is not null)
+            {
+                return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid,
+                    "$.quicStream.fec", "The QUIC-FEC/1 options were rejected: " + fecError)]);
+            }
             var thinOptions = new QuicStreamServerOptions
             {
                 Profile = configured.Profile,
@@ -83,7 +90,8 @@ internal static class QuicStreamServerConfiguration
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
                 Connector = new SocketTcpExitConnector(),
-                EnableDatagrams = configured.UdpExit is not null,
+                EnableDatagrams = configured.UdpExit is not null || fecOptions.Enabled,
+                Fec = fecOptions,
                 UdpAuthorizer = configured.UdpExit is null
                     ? DenyAllUdpExitAuthorizer.Instance
                     : new UdpExitAllowlistAuthorizer(configured.UdpExit.Allow),
@@ -105,7 +113,7 @@ internal static class QuicStreamServerConfiguration
         {
             throw;
         }
-        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or NotSupportedException)
         {
             return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid,
                 "$.quicStream", "The QUIC-STREAM/1 options were rejected (" + exception.GetType().Name + ").")]);

@@ -30,11 +30,21 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 | :--- | :--- | :--- |
 | **TsubasaSharp.QuicStreams** | LegacyV0 and http3Exit profiles, QUIC-STREAM/1 client/server, optional UDP DATAGRAM | [README](../../src/TsubasaSharp.QuicStreams/README.md) |
 | **TsubasaSharp.MsQuic / TsubasaSharp.MsQuic.Hosting** | Native runtime loading, certificate validation, host helpers, bearer admission protocol | [MsQuic](../../src/TsubasaSharp.MsQuic/README.md) · [MsQuic.Hosting](../../src/TsubasaSharp.MsQuic.Hosting/README.md) |
+| **TsubasaSharp.QuicLook** | Managed client-only U2 look stack for explicit `http3Exit` + `lookProfile: u2Look`; no silent fallback; CUBIC only | — |
+| **TsubasaSharp.QuicLook.Probe** | Development command-line probe and capture/verification helpers for QuicLook look/transport slices; not a user-facing host | — |
 | **TsubasaSharp.Cover** | HTTPS cover site (welcome, static, mirror), certificate loading/validation | [README](../../src/TsubasaSharp.Cover/README.md) |
 | **TsubasaSharp.Auth** | Bearer token lifecycle and digest-only storage | [README](../../src/TsubasaSharp.Auth/README.md) |
 | **TsubasaSharp.Exit** | Numeric TCP/UDP exit codecs, authorizer/connector contracts, socket connectors | [README](../../src/TsubasaSharp.Exit/README.md) |
-| **TsubasaSharp.L3** | QUIC-L3/1 protocol core: control/data codecs, IPv4/IPv6 validation, leases, reassembly, credit limits, and a memory-TUN test seam; library only, not wired to hosts | [README](../../src/TsubasaSharp.L3/README.md) |
-| **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 M1 loopback client/server sessions; depends on `L3`, `Auth`, `MsQuic`, `MsQuic.Hosting`, and `Meziantou.Framework.MsQuic`; memory TUN only, not wired to CLI, ServerHost, or Windows TUN | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
+| **TsubasaSharp.L3** | QUIC-L3/1 protocol core: control/data codecs, IPv4/IPv6 validation, leases, reassembly, credit limits, and a memory-TUN test seam; wrapped by `Mobile.Core` for the Android foundation, not wired into CLI, ServerHost, or Windows TUN | [README](../../src/TsubasaSharp.L3/README.md) |
+| **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 M1 loopback client/server sessions; depends on `L3`, `Auth`, `MsQuic`, `MsQuic.Hosting`, and `Meziantou.Framework.MsQuic`; wrapped by `Mobile.Core`'s `L3QuicTunClient` (not runtime-verified on Android); not wired into CLI, ServerHost, or Windows TUN | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
+
+## Mobile client foundation
+
+| Project | Role | README |
+| :--- | :--- | :--- |
+| **TsubasaSharp.Mobile.Core** | Platform-neutral mobile contracts, real `L3QuicTunClient` adapter over `L3QuicClientSession`, fd-backed POSIX TUN device, and `VpnServiceController` lifecycle | [README](../../src/TsubasaSharp.Mobile.Core/README.md) |
+| **TsubasaSharp.Mobile.Android** | Avalonia.Android shell, VPN consent `MainActivity`, foreground `TsubasaVpnService`, and `AndroidTunBinder`; build-verified scaffold, runtime-unverified on Android, VPN Start fails closed | [README](../../src/TsubasaSharp.Mobile.Android/README.md) |
+| **TsubasaSharp.Mobile.Core.Tests** | 64 managed tests and 2 native-gated Windows-host loopback tests for the mobile core | — |
 
 ## Rule sets
 
@@ -61,7 +71,8 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 
 | Path | Purpose |
 | :--- | :--- |
-| `TsubasaSharp.slnx` | Full solution of source and test projects |
+| `TsubasaSharp.slnx` | Desktop solution of 90 projects (48 source, 42 test) |
+| `TsubasaSharp.Mobile.slnx` | Mobile solution of 3 projects (2 source, 1 test): `Mobile.Core`, `Mobile.Android`, `Mobile.Core.Tests`; the app project needs the Android workload |
 | `TsubasaSharp.Core.slnf` | Core source/test filter kept in sync with the tree check |
 | `packaging/windows-x64/` | Self-contained Windows x64 reference bundle builder and smoke test; [README](../../packaging/windows-x64/README.md) |
 | `scripts/ci/` | Tree and documentation checks, MsQuic manifest/staging, and the macOS dylib build script |

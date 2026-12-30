@@ -180,7 +180,7 @@
         "libc.so"
       ],
       "build": {
-        "recipe": "native/msquic/PROVENANCE.md#android-source-build",
+        "recipe": "native/msquic/PROVENANCE.md#android-source-build-arm64-v8a-x86_64",
         "script": "scripts/ci/build-msquic-android.sh",
         "verifier": "scripts/ci/verify-android-msquic.py",
         "ndk": "27.2.12479018",
@@ -239,7 +239,7 @@
         "libc.so"
       ],
       "build": {
-        "recipe": "native/msquic/PROVENANCE.md#android-source-build",
+        "recipe": "native/msquic/PROVENANCE.md#android-source-build-arm64-v8a-x86_64",
         "script": "scripts/ci/build-msquic-android.sh",
         "verifier": "scripts/ci/verify-android-msquic.py",
         "ndk": "27.2.12479018",

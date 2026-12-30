@@ -10,7 +10,7 @@
 - **Python 3.10+**，用于 `scripts/ci/stage-msquic.py`、文档检查与打包辅助脚本。
 - **PowerShell 7**（`pwsh`），用于 Windows x64 打包脚本。
 - 原生门控的 QUIC-STREAM/1 测试需要暂存的 **MsQuic 2.6.5 OpenSSL** 运行时。`scripts/ci/stage-msquic.py` 支持从固定来源获取 `win-x64`、`win-arm64`、`linux-x64`、`linux-arm64`、`osx-arm64` 与 `osx-x64`；二进制文件不随仓库提交。Linux 需要 `libssl3t64` 与 `libnuma1`。macOS dylib 由 `.github/workflows/build-msquic-darwin.yml` 从固定的 MsQuic v2.6.5 与 OpenSSL 源码自构建，并作为部署目标为 macOS 13 的发布资产固定下来；见 [MsQuic 来源说明](../../native/msquic/PROVENANCE.md)。
-- Android 构建所需的 Android 工作负载/SDK/JDK 工具链与验证说明见 [Android 客户端基础](android-client.md)。Android 的 `android-arm64`/`android-x64` 是 MsQuic 清单中的 `source-build` 条目：需按 [MsQuic 来源记录](../../native/msquic/PROVENANCE.md#android-source-build) 的固定配方在本地构建 `libmsquic.so`，再用 `--archive <已构建文件>` 暂存，脚本会按清单校验。
+- Android 构建所需的 Android 工作负载/SDK/JDK 工具链与验证说明见 [Android 客户端基础](android-client.md)。Android 的 `android-arm64`/`android-x64` 是 MsQuic 清单中的 `source-build` 条目：需按 [MsQuic 来源记录](../../native/msquic/PROVENANCE.md#android-source-build-arm64-v8a-x86_64) 的固定配方在本地构建 `libmsquic.so`，再用 `--archive <已构建文件>` 暂存，脚本会按清单校验。
 
 ## 构建与测试
 
@@ -55,9 +55,9 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNative
 
 `-p:MsQuicNativeDll` 只让原生测试项目针对当前主机 RID（或显式提供的 RID）自包含，并把库复制到测试程序集旁边。相对路径从仓库根目录解析。不提供该参数时，构建为纯托管模式，原生测试被跳过。辅助脚本按 `native/msquic/manifest.json` 校验每个归档和成员，缺失或不匹配即失败。
 
-原生门控用例是回环测试。CI 会暂存固定运行时，并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控套件。`macos-native` 任务在 macOS 15 arm64（`osx-arm64`）与 Intel（`osx-x64`）上使用固定 dylib，完整运行 QuicStreams（72 项）、CLI（119 项）以及选中的 ServerHost 原生组（4 项）：每个架构 195 项测试，并断言选中的测试无跳过。H3 `ServerHostHttp3NativeTests` 组与 Cover HTTP/3 原生测试在 Windows/Ubuntu x64 原生任务上运行，不在 `macos-native` 筛选范围内。`build-test` 的 macOS 任务运行纯托管套件，包括单独的 Network.framework TLS 1.3 显式启用步骤。CI 还会使用暂存库交叉构建 `win-arm64` 与 `linux-arm64` 的 CLI/ServerHost 输出，但不执行它们。这些测试不覆盖远程节点、有损网络、移动平台或 OpenWrt，也不是生产资格验证。
+原生门控用例是回环测试。CI 会暂存固定运行时，并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控套件。`macos-native` 任务在 macOS 15 arm64（`osx-arm64`）与 Intel（`osx-x64`）上使用固定 dylib，完整运行 QuicStreams（73 项）、CLI（119 项）以及选中的 ServerHost 原生组（4 项）：每个架构 196 项测试，并断言选中的测试无跳过。H3 `ServerHostHttp3NativeTests` 组与 Cover HTTP/3 原生测试在 Windows/Ubuntu x64 原生任务上运行，不在 `macos-native` 筛选范围内。`build-test` 的 macOS 任务运行纯托管套件，包括单独的 Network.framework TLS 1.3 显式启用步骤。CI 还会使用暂存库交叉构建 `win-arm64` 与 `linux-arm64` 的 CLI/ServerHost 输出，但不执行它们。这些测试不覆盖远程节点、有损网络、移动平台或 OpenWrt，也不是生产资格验证。
 
-当前代码树包含 **90 个项目**（48 个源码、42 个测试）。在主分支 `7f16fe6b` 的日期快照中，Windows x64 Release 原生门控测试（暂存 MsQuic 2.6.5 OpenSSL）记录 41 个程序集共 **3,766 个测试：3,754 通过、12 跳过、0 失败**（QuicStreams 72/72、CLI 119/119、Config 310/310、L3 68/68、L3.Quic 42/42、ServerHost 133 通过/1 跳过、Tun.Host 17/17）。此前 L3 合并前的清理后未门控运行记录 3,564 通过、92 跳过、0 失败，共 3,656 项（39 个程序集）。日期快照与 CI 证据见[状态与限制](status.md)。
+当前代码树包含 **93 个项目**（50 个源码、43 个测试：`TsubasaSharp.slnx` 中 90 个，`TsubasaSharp.Mobile.slnx` 中 3 个）。2026-12-30 在 main `adbc72cc` 上，桌面解决方案还原并构建成功，0 警告、0 错误；其 Windows x64 Release 未门控测试运行（未暂存应用本地 MsQuic）在最近一次完整套件复跑中记录 42 个程序集共 **3,832 个测试：3,699 通过、133 跳过、0 失败**（同一构建的首次运行出现两次短暂的回环超时，两者单独运行与复跑均通过）。单独的移动核心测试项目记录 **66 个测试：64 通过、2 跳过、0 失败**；两次运行中原生门控用例均被跳过。在主分支 `7f16fe6b` 的先前日期快照中，Windows x64 Release 原生门控测试（暂存 MsQuic 2.6.5 OpenSSL）记录 41 个程序集共 **3,766 个测试：3,754 通过、12 跳过、0 失败**（QuicStreams 72/72、CLI 119/119、Config 310/310、L3 68/68、L3.Quic 42/42、ServerHost 133 通过/1 跳过、Tun.Host 17/17）。日期快照与 CI 证据见[状态与限制](status.md)。
 
 组合服务端的本地主动探测基线可通过 [ADR-0001](../adr/ADR-0001-anti-detect-hardening.md) 所述的原生门控验收测试复现：
 
@@ -94,7 +94,7 @@ pwsh -NoProfile -File packaging/windows-x64/smoke.ps1 `
   -Bundle .\artifacts\windows-x64\tsubasa-sharp-<version>-win-x64
 ```
 
-输出生成在 `artifacts/windows-x64/`（包目录、ZIP 与 `.sha256` 旁文件），并被 git 忽略。脚本生成 `manifest.json`、`sbom.cdx.json` 与 `SHA256SUMS`。smoke 脚本覆盖哈希/固定版本校验、CLI 帮助、`check-config` 以及回环 QUIC-STREAM/1 TCP echo 流程。这是单平台参考切片，不是安装器、六平台门禁或 CI 打包任务。见 [packaging/windows-x64/README.md](../../packaging/windows-x64/README.md)。
+输出生成在 `artifacts/windows-x64/`（包目录、ZIP 与 `.sha256` 旁文件），并被 git 忽略。脚本生成 `manifest.json`、`sbom.cdx.json` 与 `SHA256SUMS`。smoke 脚本覆盖哈希/固定版本校验、CLI 帮助、`check-config` 以及回环 QUIC-STREAM/1 TCP echo 流程。CI 的 `packaging-windows-x64` 任务在 `windows-latest` 上提供固定的 MsQuic 2.6.5 NuGet 包（校验 SHA-256 与字节大小），运行 `build.ps1` 与包含回环流程的完整 `smoke.ps1`，核对清单来源（`dirty=false`、提交等于 `github.sha`）与 ZIP 旁文件校验和，并把 ZIP、旁文件、清单与 SBOM 作为保留 14 天的工作流产物上传。这是单平台参考切片，不是安装器、签名发布、六平台门禁，也不代表已覆盖 Desktop、TUN、安装器或系统服务。见 [packaging/windows-x64/README.md](../../packaging/windows-x64/README.md)。
 
 ## 仓库结构
 
@@ -113,7 +113,7 @@ pwsh -NoProfile -File packaging/windows-x64/smoke.ps1 `
 
 - 在自己的 worktree 和功能分支上工作；不要编辑其他 worktree。
 - 新增或删除项目时保持解决方案与筛选器同步；项目删除时一并删除其 README。
-- 声明必须有证据：区分为已实现的库切片、已接入路径、显式启用、未接入组件与不支持的功能。不要声称已发布 v1.0.0、存在操作系统 TUN/网关或 Relay 运行时、移动应用或生产资格验证。QUIC-L3/1 核心与回环会话库（L3 M1）已在代码树中，但尚未接入 CLI、ServerHost 或 Windows TUN；旧未接入的 Gateway、KernelGateway、Firewall 与 Relay 项目已移除。
+- 声明必须有证据：区分为已实现的库切片、已接入路径、显式启用、未接入组件与不支持的功能。不要声称已发布 v1.0.0、存在可实际使用的 L3 OS TUN 路径/网关或 Relay 运行时、存在完整的移动 VPN 应用或生产资格验证。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证，在共享 L3 配置落地前其 VPN 启动失败关闭。QUIC-L3/1 核心与回环会话库（L3 M1）已在代码树中，但尚未接入 CLI、ServerHost 或 Windows TUN；旧未接入的 Gateway、KernelGateway、Firewall 与 Relay 项目已移除。
 - 用户可见改动需同时更新英文和中文文档；示例配置只有在按当前 schema 验证后才能加入。
 - 提交前运行树/文档/隐私/清单检查以及完整的 Release 构建与测试套件。改动涉及传输或平台代码时，使用固定运行时运行原生门控测试。
 - v1 不要求兼容旧载体；不要重新引入 TS1/HTTP 通道宿主、回退 ALPN 或静默降级。
