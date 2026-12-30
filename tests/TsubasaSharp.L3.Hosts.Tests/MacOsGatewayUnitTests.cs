@@ -70,8 +70,8 @@ public sealed class MacOsGatewayUnitTests
         // Kernel-generated ICMP errors are reflected from the TUN gateway (an address inside the pool prefix) and
         // leave through the TUN outbound hook without matching an egress if-bound state. They need a narrow stateless
         // pass ahead of the pool outbound block; arbitrary pool-sourced or non-error traffic is still blocked.
-        int v4PassOutErrors = filter.IndexOf("pass out quick on utun7 inet proto icmp from any to any icmp-type 3 no state", StringComparison.Ordinal);
-        int v4PassOutTime = filter.IndexOf("pass out quick on utun7 inet proto icmp from any to any icmp-type 11 no state", StringComparison.Ordinal);
+        int v4PassOutErrors = filter.IndexOf("pass out quick on utun7 inet proto icmp from 100.64.10.1/32 to 100.64.10.0/24 icmp-type 3 no state", StringComparison.Ordinal);
+        int v4PassOutTime = filter.IndexOf("pass out quick on utun7 inet proto icmp from 100.64.10.1/32 to 100.64.10.0/24 icmp-type 11 no state", StringComparison.Ordinal);
         int v4PoolBlock = filter.IndexOf("block drop out quick inet from 100.64.10.0/24 to any", StringComparison.Ordinal);
         Assert.True(v4PassOutErrors >= 0 && v4PassOutTime >= 0 && v4PassOutErrors < v4PoolBlock && v4PassOutTime < v4PoolBlock);
         // Every stateful egress rule is explicitly if-bound: a default floating state could match on another
