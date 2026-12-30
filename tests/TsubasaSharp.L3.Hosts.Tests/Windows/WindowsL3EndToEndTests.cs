@@ -738,12 +738,12 @@ public sealed class WindowsL3EndToEndTests
                 });
                 try
                 {
-                    using var rawUdp = new Socket(AddressFamily.InterNetwork, SocketType.Raw, ProtocolType.Udp);
-                    rawUdp.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.HeaderIncluded, true);
-                    SelectOutgoingInterface(rawUdp, clientIndex);
+                    // Windows refuses IP_HDRINCL with a source address that is no longer local, so drive the forward leg
+                    // into the gateway TUN directly (the same write L3QuicServer performs). The forward QUIC/client-socket
+                    // leg was already proven above; this sub-gate proves server TUN read -> L3QuicServer -> QUIC return ->
+                    // client session -> client Wintun inbound write while the lease is active but not locally assigned.
                     byte[] rawPacket = BuildRawUdp4Packet(leaseV4, rawSourcePort, peerV4, 9001, rawPayload);
-                    int rawSent = rawUdp.SendTo(rawPacket, new IPEndPoint(peerV4, 0));
-                    Assert.Equal(rawPacket.Length, rawSent);
+                    await backend.TunDevice.WritePacketAsync(rawPacket);
                     await WaitForPeerEventAsync(peer, $"payload_len={rawPayload.Length}", TimeSpan.FromSeconds(15));
                     string expectedPayload = "payload=peer-echo:" + Encoding.ASCII.GetString(rawPayload);
                     Stopwatch inboundWait = Stopwatch.StartNew();
