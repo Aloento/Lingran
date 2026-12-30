@@ -79,17 +79,23 @@ explicitly managed build/test-only and native QUIC tests are reported as skipped
 
 ## Current local verification
 
-- 2026-12-29 (after merging main `fbd23631`): the helper's manifest check passed; the pinned
-  archives/members for all four supported RIDs were verified on this Windows x64 host.
-- Windows x64 Release build with the staged `msquic.dll` (`-p:MsQuicNativeDll=...` on restore,
-  build and test) completed with 0 warnings and 0 errors. The ungated run passed: 3,673 passed,
-  67 skipped, 0 failed of 3,740 across 42 assemblies. The native-gated run
-  (`TSUBASHARP_MSQUIC_INTEGRATION=1`) passed: 3,728 passed, 12 skipped, 0 failed of 3,740
-  (QuicStreams 72/72, CLI 110/110, ServerHost 115 passed/1 skipped). Two earlier ungated
-  attempts hit the pre-existing timing-sensitive
-  `DnsHostRoutingTests.EachPoolHasAnIsolatedCacheCircuitBreakerAndBootstrapCache` failure at
-  `HostRoutingTests.cs:205` (`Expected: 1, Actual: 0`); it passed individually and on the full
-  rerun.
+- 2026-12-30 (worktree branch `v1/agent/legacy-cleanup-2`, based on main `073d0081`; removed the
+  unwired Firewall/Gateway/KernelGateway/Relay projects and tests): Windows x64 Release build
+  completed with 0 warnings and 0 errors. The ungated run (no app-local MsQuic DLL staged)
+  passed: 3,564 passed, 92 skipped, 0 failed of 3,656 tests across 39 assemblies.
+  Environment-gated native tests were skipped; no post-cleanup native-gated pass is claimed.
+- Pre-cleanup reference (main `073d0081`, before the four unwired projects were removed): an
+  operator-staged MsQuic 2.6.5 OpenSSL x64 DLL native-gated run recorded 3,790 passed, 12 skipped,
+  0 failed of 3,802 across 43 assemblies (QuicStreams 72/72, CLI 119/119, Config 310/310,
+  ServerHost 133 passed/1 skipped, Tun.Host 17/17); an earlier ungated run recorded 3,703 passed,
+  67 skipped, 0 failed of 3,770. These pre-cleanup counts are historical, not a post-cleanup
+  native-gated result.
+- The pinned-archive manifest check (`scripts/ci/stage-msquic.py --check-manifest`) passed on
+  2026-12-30; archives/members for all four supported RIDs were hash-verified earlier on this
+  Windows x64 host, and this cleanup did not change native inputs.
+- A previously observed timing-sensitive pre-cleanup failure at `HostRoutingTests.cs:205`
+  (`DnsHostRoutingTests.EachPoolHasAnIsolatedCacheCircuitBreakerAndBootstrapCache`, `Expected: 1, Actual: 0`)
+  did not recur in the post-cleanup run.
 - Linux x64/x86_64 and Linux arm64 artifacts were staged and hash-verified locally, and CI is
   wired to run native tests on Windows x64 and Ubuntu 24.04 x64 and cross-build ARM64 without
   executing. No GitHub-hosted CI run was performed from this branch; Linux/ARM64 native

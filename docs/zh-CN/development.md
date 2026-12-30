@@ -7,7 +7,7 @@
 - 由 `global.json` 固定的 .NET SDK **11.0.101**（目标框架 `net11.0`）。使用仓库本地或已安装的 .NET SDK。
 - 仅运行 JavaScript 工具脚本时需要 Node.js。
 - `scripts/ci/stage-msquic.py` 与仓库检查需要 Python 3.12+。
-- 原生门控 QUIC-STREAM/1 测试：需要已暂存的 MsQuic **2.6.5 OpenSSL** 运行时。暂存脚本从固定官方来源支持 `win-x64`、`win-arm64`、`linux-x64` 与 `linux-arm64`；原生二进制未入库。Linux 包依赖 `libssl3t64` 与 `libnuma1`。目前尚无固定的 macOS dylib，见 [MsQuic 来源记录](../../native/msquic/PROVENANCE.md)。
+- 原生门控 QUIC-STREAM/1 测试：需要已暂存的 MsQuic **2.6.5 OpenSSL** 运行时。暂存脚本从固定来源支持 `win-x64`、`win-arm64`、`linux-x64`、`linux-arm64`、`osx-arm64` 与 `osx-x64`；原生二进制未入库。Linux 包依赖 `libssl3t64` 与 `libnuma1`。macOS dylib 由 `.github/workflows/build-msquic-darwin.yml` 从固定的 MsQuic v2.6.5 与 OpenSSL 源码自建，并作为固定哈希的发布资产提供；见 [MsQuic 来源记录](../../native/msquic/PROVENANCE.md)。
 
 ## 构建与测试
 
@@ -38,9 +38,19 @@ dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/na
 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
 ```
 
+在 macOS 上按主机架构（`osx-arm64` 或 `osx-x64`）暂存固定 dylib，并传入 `libmsquic.dylib`（暂存别名内容完全相同；`libmsquic.dylib` 是 macOS 上 `System.Net.Quic` 加载的文件名，`Http3NativeRuntime` 同时接受版本化暂存名 `libmsquic.2.dylib`/`libmsquic.2.6.5.dylib`）：
+
+```bash
+python3 scripts/ci/stage-msquic.py --rid osx-arm64 --out-dir tmp/native-staged
+export TSUBASHARP_MSQUIC_INTEGRATION=1
+dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+```
+
 `-p:MsQuicNativeDll` 只让四个原生测试项目按当前主机 RID（或显式指定的 RID）自包含构建，并把该库复制到测试程序集旁；相对路径从仓库根目录解析。不提供该属性时仍为纯托管构建，原生测试保持跳过。暂存脚本按 `native/msquic/manifest.json` 校验每个归档与成员，缺失或不匹配即失败。
 
-原生门控用例是回环测试；本机已记录证据为 Windows x64。CI 会暂存固定运行时并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控套件，在 macOS 上仅做纯托管构建/测试（没有固定 dylib），并对 `win-arm64`、`linux-arm64` 的 CLI/ServerHost 输出做交叉构建（不执行），附带已暂存库。它们不覆盖远程节点、丢包网络、Android、iOS 或 OpenWrt。
+原生门控用例是回环测试；本机已记录证据为 Windows x64。CI 会暂存固定运行时，并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生测试；`macos-native` 作业在 macOS arm64 与 x64（`macos-15`、`macos-15-intel`）上用固定 dylib 执行 QuicStreams（72）、CLI（119）与 ServerHost 原生组（4），并断言所选测试无一跳过。H3 的 `ServerHostHttp3NativeTests` 组（18 项）与 Cover HTTP/3 原生测试在 Windows/Ubuntu x64 原生作业中运行，但不在 `macos-native` 过滤器中。在 macOS .NET 11 上，两个 ServerHost 原生测试只把正向 `SslStream` TLS 1.3 cover 探测置于平台门控之后（`Tls13Platform.CanAssertSslStreamTls13Client`），因为 SecureTransport 无法协商 TLS 1.3，而可选的 Network.framework 提供程序存在 dotnet/runtime#138774 记录的进程内握手缺陷；它们的 MsQuic TLS 1.3 握手、证书重载与服务器生命周期断言仍会执行。`build-test` 的 macOS 运行器执行纯托管测试套件（含单独的 Network.framework TLS 1.3 opt-in 步骤）。CI 还对 `win-arm64`、`linux-arm64` 的 CLI/ServerHost 输出做交叉构建（不执行），附带已暂存库。这些测试不覆盖远程节点、丢包网络、Android 或 iOS。
 
 组合服务端的本地主动探测基线（冻结的 v0 观测与 JSON 报告）可通过原生门控验收测试重复执行；
 设计见 [ADR-0001](../adr/ADR-0001-anti-detect-hardening.md)（英文）：
@@ -78,8 +88,8 @@ pwsh -NoProfile -File packaging/windows-x64/smoke.ps1 -Bundle .\artifacts\window
 
 | 目录 | 用途 |
 | :--- | :--- |
-| `src/` | 48 个库、CLI、服务端、桌面与工具项目 |
-| `tests/` | 43 个测试项目（单元、回环与端到端） |
+| `src/` | 44 个库、CLI、服务端、桌面与工具项目 |
+| `tests/` | 39 个测试项目（单元、回环与端到端） |
 | `docs/en/`、`docs/zh-CN/` | 双语文档（7 个配对页面） |
 | `scripts/ci/`、`scripts/v1/` | 仓库检查、固定原生运行时暂存与隐私扫描 |
 | `native/` | 原生二进制来源、许可证文本与固定的 MsQuic 清单（未提交 MsQuic 二进制） |

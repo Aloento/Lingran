@@ -54,7 +54,6 @@ public sealed class ClientHostOptions
     /// snapshot and clears EvaluationTime/MaxObservationAge before evaluation.
     /// </summary>
     public PolicyEvaluationContext PolicyContext { get; init; } = PolicyEvaluationContext.Empty;
-    public ClientRuntimeOptions RuntimeOptions { get; init; } = new();
     /// <summary>
     /// Optional caller-owned resolver for explicit domain targets on TCP CONNECT and UDP ASSOCIATE entries.
     /// Null keeps all domain targets denied: the client host never creates, discovers or disposes a resolver and
@@ -73,8 +72,6 @@ public sealed class ClientHostOptions
     {
         if (PolicyContext is null)
             throw new ArgumentException("A policy evaluation context is required.", nameof(PolicyContext));
-        if (RuntimeOptions is null)
-            throw new ArgumentException("Runtime options are required.", nameof(RuntimeOptions));
         if (FlowEstablishTimeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(FlowEstablishTimeout));
         if (RelayPollInterval <= TimeSpan.Zero)

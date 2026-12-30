@@ -291,9 +291,10 @@ public sealed class ServerHostQuicStreamNativeTests
             }
 
             Assert.Equal(replacementFingerprint, host.Host.CertificateStatus.Sha256Fingerprint);
-            // Windows 10 Schannel cannot negotiate TLS 1.3 as a client; actual TCP-vs-UDP handshake parity is
-            // asserted on TLS 1.3-capable platforms, while the shared cover snapshot is checked everywhere.
-            if (!OperatingSystem.IsWindows() || OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348))
+            // Windows 10 Schannel and .NET 11 macOS SslStream cannot assert a positive TLS 1.3 client handshake
+            // (see Tls13Platform); actual TCP-vs-UDP handshake parity is asserted on TLS 1.3-capable platforms,
+            // while the shared cover snapshot and MSQUIC certificate reload evidence are checked everywhere.
+            if (Tls13Platform.CanAssertSslStreamTls13Client)
             {
                 string tcpFingerprint = string.Empty;
                 using (var tcp = new TcpClient())

@@ -18,7 +18,7 @@ namespace TsubasaSharp.QuicStreams.Tests;
 
 /// <summary>
 /// Product-path contract tests for the QUIC-STREAM/1 session, ClientHost direct exit, SOCKS5
-/// entry wiring and thin-only startup failure (no legacy carrier fallback). Native tests are gated by
+/// entry wiring and thin-only startup failure (no fallback carrier). Native tests are gated by
 /// TSUBASHARP_MSQUIC_INTEGRATION=1 and run against the official MsQuic 2.6.5 native library.
 /// </summary>
 [Collection(QuicStreamCollection.Name)]
@@ -117,16 +117,16 @@ public sealed class QuicStreamClientTests
     }
 
     [ThinQuicFact]
-    public async Task Thin_client_session_reports_alpn_refusal_as_unavailable_without_bearer_or_legacy_activity()
+    public async Task Thin_client_session_reports_alpn_refusal_as_unavailable_without_bearer_or_fallback_activity()
     {
         using var timeout = new CancellationTokenSource(ScenarioTimeout);
         CancellationToken ct = timeout.Token;
         await using ThinServerHarness harness = await ThinServerHarness.StartAsync(cancellationToken: ct);
-        await using LegacyOnlyAlpnServer legacy = await LegacyOnlyAlpnServer.StartAsync(harness.Certificates, harness.Tokens, harness.Token, ct);
+        await using UnsupportedAlpnServer unsupported = await UnsupportedAlpnServer.StartAsync(harness.Certificates, harness.Tokens, harness.Token, ct);
 
         await using var session = new QuicStreamExitSession(
             ThinQuicTestData.NodeA,
-            legacy.EndpointUri,
+            unsupported.EndpointUri,
             ThinServerHarness.Hostname,
             Ts1Credential.FromToken(ThinQuicTestData.NodeA, harness.Token),
             harness.ClientOptions(idleTimeout: TimeSpan.FromSeconds(5)));
@@ -135,9 +135,9 @@ public sealed class QuicStreamClientTests
         Assert.Equal(ClientRuntimeState.Unavailable, session.State);
         Assert.Equal(ClientCarrierKind.QuicStream, session.CarrierKind);
         Assert.Empty(session.GetConnectionStatisticsSnapshots());
-        Assert.Equal(0, legacy.HandlerCalls);
-        Assert.Equal(0, legacy.AcceptedFlows);
-        Assert.Equal(0, legacy.EchoedBytes);
+        Assert.Equal(0, unsupported.HandlerCalls);
+        Assert.Equal(0, unsupported.AcceptedFlows);
+        Assert.Equal(0, unsupported.EchoedBytes);
         Assert.Equal(0, harness.Server.Statistics.AcceptedConnections);
         Assert.Equal(0, harness.Server.Statistics.DeniedConnections);
     }
@@ -247,9 +247,9 @@ public sealed class QuicStreamClientTests
         using var timeout = new CancellationTokenSource(ScenarioTimeout);
         CancellationToken ct = timeout.Token;
         await using ThinServerHarness harness = await ThinServerHarness.StartAsync(cancellationToken: ct);
-        await using LegacyOnlyAlpnServer legacy = await LegacyOnlyAlpnServer.StartAsync(harness.Certificates, harness.Tokens, harness.Token, ct);
+        await using UnsupportedAlpnServer unsupported = await UnsupportedAlpnServer.StartAsync(harness.Certificates, harness.Tokens, harness.Token, ct);
         ClientHostPlan plan = ThinQuicTestData.Plan(
-            ThinQuicTestData.Node(ThinQuicTestData.NodeA, legacy.EndpointUri, ThinServerHarness.Hostname));
+            ThinQuicTestData.Node(ThinQuicTestData.NodeA, unsupported.EndpointUri, ThinServerHarness.Hostname));
         ClientHostSecrets secrets = ThinQuicTestData.CreateSecrets((ThinQuicTestData.NodeA, harness.Token, null));
         await using ClientHostType host = QuicStreamClientHostComposer.CreateHost(
             plan, ThinQuicTestData.CompilePolicy(), secrets,
@@ -266,10 +266,10 @@ public sealed class QuicStreamClientTests
         Assert.Equal(ClientCarrierKind.QuicStream, exit.CurrentCarrier);
         Assert.Equal(ClientRuntimeState.Closed, exit.State);
         Assert.Equal(ExitHealth.Unhealthy, exit.Health);
-        Assert.Equal(0, legacy.HandlerCalls);
-        Assert.Equal(0, legacy.AcceptedFlows);
-        Assert.Equal(0, legacy.EchoedBytes);
-        Assert.Empty(legacy.HandlerErrors);
+        Assert.Equal(0, unsupported.HandlerCalls);
+        Assert.Equal(0, unsupported.AcceptedFlows);
+        Assert.Equal(0, unsupported.EchoedBytes);
+        Assert.Empty(unsupported.HandlerErrors);
         Assert.Equal(0, harness.Server.Statistics.AcceptedConnections);
         Assert.Equal(0, harness.Server.Statistics.DeniedConnections);
         Assert.Equal(0, harness.Server.Statistics.AuthenticationRejections);
@@ -371,9 +371,10 @@ public sealed class QuicStreamClientTests
         }
     }
 
-    /// <summary>A native MsQuic listener that offers only the retired direct TS1 ALPN; the thin profile must never negotiate or fall back to it.</summary>
-    private sealed class LegacyOnlyAlpnServer : IAsyncDisposable
+    /// <summary>A native MsQuic listener that offers only an unsupported ALPN; the thin profile must never negotiate or fall back to it.</summary>
+    private sealed class UnsupportedAlpnServer : IAsyncDisposable
     {
+        private const string UnsupportedAlpn = "http/1.1";
         private readonly CancellationTokenSource _cts = new();
         private MsQuicListener? _listener;
         private Task? _acceptLoop;
@@ -384,10 +385,10 @@ public sealed class QuicStreamClientTests
 
         public Uri EndpointUri => new("https://127.0.0.1:" + _listener!.LocalEndPoint.Port + "/", UriKind.Absolute);
 
-        public static async Task<LegacyOnlyAlpnServer> StartAsync(
+        public static async Task<UnsupportedAlpnServer> StartAsync(
             SyntheticCertFixture certificates, BearerTokenService tokens, string token, CancellationToken ct)
         {
-            var harness = new LegacyOnlyAlpnServer();
+            var harness = new UnsupportedAlpnServer();
             try
             {
                 var listenerOptions = new MsQuicListenerOptions
@@ -403,11 +404,11 @@ public sealed class QuicStreamClientTests
                         {
                             ServerCertificate = certificates.Leaf,
                             EnabledSslProtocols = SslProtocols.Tls13,
-                            ApplicationProtocols = [new SslApplicationProtocol(MsQuicHostProtocol.AlpnText)],
+                            ApplicationProtocols = [new SslApplicationProtocol(UnsupportedAlpn)],
                         },
                     }),
                 };
-                listenerOptions.ApplicationProtocols.Add(new SslApplicationProtocol(MsQuicHostProtocol.AlpnText));
+                listenerOptions.ApplicationProtocols.Add(new SslApplicationProtocol(UnsupportedAlpn));
                 harness._listener = await MsQuicListener.ListenAsync(listenerOptions, ct);
                 harness._acceptLoop = Task.Run(() => harness.AcceptLoopAsync(), CancellationToken.None);
                 return harness;
