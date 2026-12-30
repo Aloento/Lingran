@@ -29,10 +29,19 @@ public sealed record ServerQuicStreamUdpExitConfig
     /// <summary>Destination CIDR and UDP port allow rules. An empty list is invalid.</summary>
     public ImmutableArray<ExitAllowRuleConfig> Allow { get; init; } = [];
 
-    public bool Equals(ServerQuicStreamUdpExitConfig? other) =>
-        other is not null && ConfigModelEquality.SequenceEqual(Allow, other.Allow);
+    /// <summary>
+    /// Explicit receive buffer requested (SO_RCVBUF) on every connected server-side UDP exit socket, 64 KiB..16 MiB.
+    /// Defaults to 4 MiB. Linux stores twice the requested value (subject to <c>net.core.rmem_max</c>); this never
+    /// changes TCP socket buffers or the QUIC listener socket.
+    /// </summary>
+    public int SocketReceiveBufferBytes { get; init; } = ConfigDefaults.UdpExitSocketReceiveBufferBytes;
 
-    public override int GetHashCode() => ConfigModelEquality.SequenceHash(Allow);
+    public bool Equals(ServerQuicStreamUdpExitConfig? other) =>
+        other is not null
+        && ConfigModelEquality.SequenceEqual(Allow, other.Allow)
+        && SocketReceiveBufferBytes == other.SocketReceiveBufferBytes;
+
+    public override int GetHashCode() => HashCode.Combine(ConfigModelEquality.SequenceHash(Allow), SocketReceiveBufferBytes);
 }
 
 /// <summary>
@@ -61,6 +70,9 @@ public sealed record ServerQuicStreamConfig
 
     /// <summary>Optional UDP exit opt-in and independent authorization allowlist. Null leaves UDP disabled.</summary>
     public ServerQuicStreamUdpExitConfig? UdpExit { get; init; }
+
+    /// <summary>Opt-in QUIC-FEC/1 tuning; disabled by default.</summary>
+    public QuicStreamFecConfig Fec { get; init; } = new();
 
     /// <summary>Per-stream QUIC receive window; power of two in 1..64 MiB. Defaults to 16 MiB.</summary>
     public int StreamReceiveWindowBytes { get; init; } = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
@@ -94,6 +106,7 @@ public sealed record ServerQuicStreamConfig
         && string.Equals(TokenStoreDirectory, other.TokenStoreDirectory, StringComparison.Ordinal)
         && ConfigModelEquality.SequenceEqual(Allow, other.Allow)
         && Equals(UdpExit, other.UdpExit)
+        && Equals(Fec, other.Fec)
         && StreamReceiveWindowBytes == other.StreamReceiveWindowBytes
         && StreamReceiveBufferBytes == other.StreamReceiveBufferBytes
         && ConnectionFlowControlWindowBytes == other.ConnectionFlowControlWindowBytes
@@ -112,6 +125,7 @@ public sealed record ServerQuicStreamConfig
         hash.Add(TokenStoreDirectory, StringComparer.Ordinal);
         hash.Add(ConfigModelEquality.SequenceHash(Allow));
         hash.Add(UdpExit);
+        hash.Add(Fec);
         hash.Add(StreamReceiveWindowBytes);
         hash.Add(StreamReceiveBufferBytes);
         hash.Add(ConnectionFlowControlWindowBytes);

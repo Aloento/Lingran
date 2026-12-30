@@ -114,7 +114,7 @@ public sealed class L3TunHostMacOsLifetimeTests : IDisposable
         L3TunHostOptions options = Options(tun, _ => platform, root);
         L3LeaseSnapshot lease = AcceptedLease();
 
-        L3TunHostException error = await Assert.ThrowsAsync<L3TunHostException>(() =>
+        L3TunHostStartException error = await Assert.ThrowsAsync<L3TunHostStartException>(() =>
             L3TunHost.StartAsyncForTesting(options, async (host, cancellationToken) =>
             {
                 await host.ConfirmLeaseForTestingAsync(lease, cancellationToken).ConfigureAwait(false);
@@ -122,12 +122,24 @@ public sealed class L3TunHostMacOsLifetimeTests : IDisposable
             }));
 
         Assert.Equal("l3.rollback_failed", error.Code);
+        L3TunHost retained = error.RetainedHost;
+        Assert.Equal(L3TunHostState.Faulted, retained.State);
+        Assert.Equal("l3.rollback_failed", retained.LastErrorCode);
+        Assert.True(retained.PlatformApplied);
         Assert.Equal(1, platform.ApplyCount);
         Assert.Equal(2, platform.RollbackCount);
         Assert.True(platform.Applied);
         Assert.Equal(0, platform.DisposeCount);
         Assert.Equal(0, tun.DisposeCount);
         Assert.False(tun.Disposed);
+
+        platform.RollbackFailuresRemaining = 0;
+        await retained.StopAsync();
+        Assert.False(platform.Applied);
+        Assert.Equal(1, platform.DisposeCount);
+        Assert.Equal(1, tun.DisposeCount);
+        Assert.Equal(L3TunHostState.Stopped, retained.State);
+        Assert.False(retained.PlatformApplied);
     }
 
     [Fact]
@@ -258,7 +270,7 @@ public sealed class L3TunHostMacOsLifetimeTests : IDisposable
         };
         L3LeaseSnapshot lease = AcceptedLease();
 
-        L3TunHostException error = await Assert.ThrowsAsync<L3TunHostException>(() =>
+        L3TunHostStartException error = await Assert.ThrowsAsync<L3TunHostStartException>(() =>
             L3TunHost.StartAsyncForTesting(options, async (host, cancellationToken) =>
             {
                 await host.ConfirmLeaseForTestingAsync(lease, cancellationToken).ConfigureAwait(false);
@@ -266,6 +278,10 @@ public sealed class L3TunHostMacOsLifetimeTests : IDisposable
             }));
 
         Assert.Equal("l3.rollback_failed", error.Code);
+        L3TunHost retained = error.RetainedHost;
+        Assert.Equal(L3TunHostState.Faulted, retained.State);
+        Assert.Equal("l3.rollback_failed", retained.LastErrorCode);
+        Assert.True(retained.PlatformApplied);
         Assert.NotNull(created);
         Assert.NotEqual(baseline, system.RouteSnapshotKey());
         Assert.NotEmpty(system.Interfaces[FakeMacOsSystem.Iface].Addresses);
@@ -273,15 +289,18 @@ public sealed class L3TunHostMacOsLifetimeTests : IDisposable
         string journalFile = Assert.Single(Directory.GetFiles(Path.Combine(options.StateDirectory, "journals"), "*.json"));
         Assert.Contains("\"Status\":\"RollbackFailed\"", await File.ReadAllTextAsync(journalFile));
 
-        // The failed start retained the TUN and platform. With the OS failure cleared, the same platform
-        // instance can recover the persisted journal before any new start is attempted.
+        // The failed start surfaces the retained host. With the OS failure cleared, StopAsync retries rollback
+        // on the same platform instance and only then disposes the TUN/platform.
         system.Interceptor = null;
-        await created!.RollbackAsync();
+        await retained.StopAsync();
+        Assert.Equal(L3TunHostState.Stopped, retained.State);
+        Assert.False(retained.PlatformApplied);
         Assert.Equal(baseline, system.RouteSnapshotKey());
         Assert.Empty(system.Interfaces[FakeMacOsSystem.Iface].Addresses);
         Assert.Equal(1500, system.Interfaces[FakeMacOsSystem.Iface].Mtu);
-        Assert.Equal(0, tun.DisposeCount);
+        Assert.Equal(1, tun.DisposeCount);
         Assert.Contains("\"Status\":\"RolledBack\"", await File.ReadAllTextAsync(journalFile));
-        await created.DisposeAsync();
+        await retained.DisposeAsync();
+        Assert.Equal(1, tun.DisposeCount);
     }
 }

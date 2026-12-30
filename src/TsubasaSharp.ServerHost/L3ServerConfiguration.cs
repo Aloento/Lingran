@@ -16,10 +16,11 @@ internal sealed record L3ServerConfiguredOptions(
     L3PolicyTable? Policy,
     L3LeaseOptions? LeaseOptions,
     L3LinuxGatewayOptions? GatewayOptions,
+    L3MacOsGatewayOptions? MacOsGatewayOptions,
     IReadOnlyList<HostDiagnostic> Diagnostics)
 {
     internal bool Succeeded => Diagnostics.Count == 0 && ListenEndPoint is not null && Authenticator is not null
-        && Policy is not null && LeaseOptions is not null && GatewayOptions is not null;
+        && Policy is not null && LeaseOptions is not null && (GatewayOptions is not null || MacOsGatewayOptions is not null);
 
     internal L3QuicServerOptions CreateQuicServerOptions(X509Certificate2 certificate)
     {
@@ -56,9 +57,34 @@ internal static class L3ServerConfiguration
             return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3", "l3 and quicStream listeners cannot be enabled in the same host process.");
         if (options.AllowTls12Compatibility)
             return Failure(HostErrorCodes.L3Tls12Conflict, "$.l3", "QUIC-L3/1 requires TLS 1.3; disable AllowTls12Compatibility or omit l3.");
-        if (options.L3GatewayBackendFactory is null && !OperatingSystem.IsLinux())
+        if (options.L3GatewayBackendFactory is not null && options.L3MacOsGatewayBackendFactory is not null)
+            return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3",
+                "Specify at most one L3 gateway backend factory; Linux and macOS gateway seams cannot both be selected.");
+        bool useMacOs;
+        if (options.L3MacOsGatewayBackendFactory is not null)
+        {
+            useMacOs = true;
+        }
+        else if (options.L3GatewayBackendFactory is not null)
+        {
+            useMacOs = false;
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            useMacOs = false;
+        }
+        else if (OperatingSystem.IsMacOS())
+        {
+            if (!OperatingSystem.IsMacOSVersionAtLeast(14))
+                return Failure(HostErrorCodes.L3PlatformUnsupported, "$.l3",
+                    "The macOS L3 gateway backend requires macOS 14 (Sonoma) or newer; no listener was started.");
+            useMacOs = true;
+        }
+        else
+        {
             return Failure(HostErrorCodes.L3PlatformUnsupported, "$.l3",
-                "The kernel L3 gateway backend is available only on Linux in this build; no listener was started on this platform.");
+                "The kernel L3 gateway backend is available only on Linux and macOS 14+ in this build; no listener was started on this platform.");
+        }
 
         JsonFileBearerTokenStore store;
         try
@@ -90,6 +116,9 @@ internal static class L3ServerConfiguration
                 return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.ipv4Pool", "The IPv4 lease pool must be a canonical CIDR prefix.");
             if (!IPAddress.TryParse(configured.Ipv4Gateway, out IPAddress? ipv4Gateway) || ipv4Gateway is null)
                 return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.ipv4Gateway", "The IPv4 gateway must be an IP address.");
+            if (useMacOs && configured.IncludeIpv6)
+                return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.includeIpv6",
+                    "The macOS L3 gateway is IPv4-only in this build and rejects includeIpv6 fail-closed; use the Linux gateway for dual-stack or set includeIpv6 false for macOS.");
             L3IpPrefix? ipv6Pool = null;
             IPAddress? ipv6Gateway = null;
             if (configured.IncludeIpv6)
@@ -102,7 +131,7 @@ internal static class L3ServerConfiguration
             }
             var lease = new L3LeaseOptions
             {
-                EnabledFamilies = configured.IncludeIpv6 ? L3AddressFamilies.All : L3AddressFamilies.IPv4,
+                EnabledFamilies = !useMacOs && configured.IncludeIpv6 ? L3AddressFamilies.All : L3AddressFamilies.IPv4,
                 Ipv4Pool = new L3IpPrefix(ipv4Network, ipv4Bits),
                 Ipv4Gateway = ipv4Gateway,
                 Ipv6Pool = ipv6Pool,
@@ -152,13 +181,38 @@ internal static class L3ServerConfiguration
                         "The expanded L3 policy table exceeds the fixed 256-rule limit.");
             }
             L3PolicyTable policy = L3PolicyTable.Create(rules);
+            var endpoint = new IPEndPoint(bind, options.UseEphemeralPortsForTesting ? 0 : configured.Port);
+            var authenticator = new BearerTokenService(store);
+            if (useMacOs)
+            {
+                if (configured.NftTableName != "tsl3" || configured.RouteTable != 4242 || configured.RulePriority != 4240
+                    || configured.IpCommandPath is not null || configured.NftCommandPath is not null)
+                    return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3",
+                        "nftTableName, routeTable, rulePriority, ipCommandPath and nftCommandPath are Linux gateway-only options and cannot be set with the macOS gateway.");
+                var macGateway = new L3MacOsGatewayOptions
+                {
+                    StateDirectory = configured.StateDirectory,
+                    EgressInterface = configured.EgressInterface,
+                    TunName = configured.TunName ?? "auto",
+                    PfAnchorName = configured.PfAnchorName ?? "tsl3gw",
+                    LeaseOptions = lease,
+                    Policy = policy,
+                };
+                // Validate before a listener or socket is bound; do not construct the macOS backend here so the
+                // embedding factory seam remains usable for tests on any host OS.
+                macGateway.Validate();
+                return new L3ServerConfiguredOptions(endpoint, authenticator, policy, lease, null, macGateway, []);
+            }
+            if (configured.PfAnchorName is not null)
+                return Failure(HostErrorCodes.L3OptionsInvalid, "$.l3.pfAnchorName",
+                    "pfAnchorName is a macOS gateway-only option; omit it on Linux.");
             var gateway = new L3LinuxGatewayOptions
             {
                 StateDirectory = configured.StateDirectory,
                 EgressInterface = configured.EgressInterface,
                 LeaseOptions = lease,
                 Policy = policy,
-                TunName = configured.TunName,
+                TunName = configured.TunName ?? "tsl3s0",
                 NftTableName = configured.NftTableName,
                 RouteTable = configured.RouteTable,
                 RulePriority = configured.RulePriority,
@@ -169,8 +223,7 @@ internal static class L3ServerConfiguration
             // Do not construct the Linux backend here: an injected backend factory is the supported embedding seam
             // on other platforms and must not be forced through a Linux-only constructor.
             gateway.Validate();
-            var endpoint = new IPEndPoint(bind, options.UseEphemeralPortsForTesting ? 0 : configured.Port);
-            return new L3ServerConfiguredOptions(endpoint, new BearerTokenService(store), policy, lease, gateway, []);
+            return new L3ServerConfiguredOptions(endpoint, authenticator, policy, lease, gateway, null, []);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -184,7 +237,7 @@ internal static class L3ServerConfiguration
     }
 
     private static L3ServerConfiguredOptions Failure(string code, string path, string message) =>
-        new(null, null, null, null, null, [new HostDiagnostic(code, path, message)]);
+        new(null, null, null, null, null, null, [new HostDiagnostic(code, path, message)]);
 
     private static bool TryParseCidr(string? text, out IPAddress? network, out int prefixLength)
     {

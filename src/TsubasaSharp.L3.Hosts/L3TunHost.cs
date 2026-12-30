@@ -37,8 +37,8 @@ public sealed class L3TunHost : IAsyncDisposable
     private int _sessionStarted;
     private int _platformApplied;
     private int _explicitStop;
-    private int _stopping;
     private int _disposed;
+    private Task? _stopTask;
     private L3TunHostState _state = L3TunHostState.Running;
     private string? _lastErrorCode;
     private string? _lastError;
@@ -155,9 +155,9 @@ public sealed class L3TunHost : IAsyncDisposable
                 host._completion = host._session is null ? Task.CompletedTask : host.ObserveClosedAsync();
                 return host;
             }
-            catch
+            catch (Exception startException)
             {
-                await host.CleanupFailedStartAsync().ConfigureAwait(false);
+                await host.CleanupFailedStartAsync(startException).ConfigureAwait(false);
                 throw;
             }
         }
@@ -281,23 +281,52 @@ public sealed class L3TunHost : IAsyncDisposable
         }
     }
 
-    private async ValueTask CleanupFailedStartAsync()
+    private async ValueTask CleanupFailedStartAsync(Exception startException)
     {
         bool rollbackOk = true;
         Exception? rollbackError = null;
         if (Volatile.Read(ref _platformApplied) != 0)
         {
-            try { await _platform.RollbackAsync(CancellationToken.None).ConfigureAwait(false); Volatile.Write(ref _platformApplied, 0); }
+            try
+            {
+                await _platform.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                Volatile.Write(ref _platformApplied, 0);
+            }
             catch (Exception exception) { rollbackOk = false; rollbackError = exception; }
         }
         // If rollback failed, keep the TUN and platform alive (durable journal retained) rather than closing the
         // captured interface underneath blackholed traffic.
         if (!rollbackOk)
-            throw new L3TunHostException("l3.rollback_failed", "QUIC-L3/1 startup failed and client TUN rollback also failed; resources are retained for recovery.", rollbackError);
-        if (_session is not null)
-            await _session.DisposeAsync().ConfigureAwait(false);
-        await _platform.DisposeAsync().ConfigureAwait(false);
-        await _tun.DisposeAsync().ConfigureAwait(false);
+        {
+            lock (_gate)
+            {
+                _state = L3TunHostState.Faulted;
+                _lastErrorCode = "l3.rollback_failed";
+                _lastError = "QUIC-L3/1 startup failed and client TUN rollback also failed; resources are retained for recovery.";
+            }
+            throw new L3TunHostStartException("l3.rollback_failed",
+                "QUIC-L3/1 startup failed and client TUN rollback also failed; the retained host keeps the TUN/platform open so StopAsync can retry rollback.",
+                this, new AggregateException(startException, rollbackError!));
+        }
+        try
+        {
+            if (_session is not null)
+                await _session.DisposeAsync().ConfigureAwait(false);
+            await _platform.DisposeAsync().ConfigureAwait(false);
+            await _tun.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception cleanupException)
+        {
+            lock (_gate)
+            {
+                _state = L3TunHostState.Faulted;
+                _lastErrorCode = "l3.start_cleanup_failed";
+                _lastError = "QUIC-L3/1 startup failed and cleanup did not complete; the retained host owns the remaining resources.";
+            }
+            throw new L3TunHostStartException("l3.start_cleanup_failed",
+                "QUIC-L3/1 startup failed and cleanup did not complete; the retained host can be passed to StopAsync to retry disposal.",
+                this, new AggregateException(startException, cleanupException));
+        }
     }
 
     /// <summary>
@@ -306,15 +335,43 @@ public sealed class L3TunHost : IAsyncDisposable
     /// </summary>
     public async ValueTask StopAsync(CancellationToken cancellationToken = default)
     {
-        if (Volatile.Read(ref _disposed) != 0) return;
-        if (Interlocked.Exchange(ref _stopping, 1) != 0)
+        Task stopTask;
+        lock (_gate)
         {
             if (Volatile.Read(ref _disposed) != 0) return;
-            await Completion.ConfigureAwait(false);
-            return;
+            if (_stopTask is not null && !_stopTask.IsCompleted)
+            {
+                // Every concurrent caller waits for the complete stop (close, rollback and dispose), never only
+                // for the session Closed task, which can complete before routes/addresses have been removed.
+                stopTask = _stopTask;
+            }
+            else
+            {
+                Volatile.Write(ref _explicitStop, 1);
+                _state = L3TunHostState.Stopping;
+                stopTask = StopCoreAsync(cancellationToken);
+                _stopTask = stopTask;
+            }
         }
-        Volatile.Write(ref _explicitStop, 1);
-        lock (_gate) _state = L3TunHostState.Stopping;
+        try
+        {
+            await stopTask.ConfigureAwait(false);
+        }
+        catch
+        {
+            // A failed/cancelled stop may have happened before rollback (for example CloseAsync cancellation).
+            // Clear the in-flight task so the next StopAsync performs the whole close/rollback/dispose again.
+            lock (_gate)
+            {
+                if (ReferenceEquals(_stopTask, stopTask)) _stopTask = null;
+            }
+            throw;
+        }
+    }
+
+    private async Task StopCoreAsync(CancellationToken cancellationToken)
+    {
+        bool rollbackFailed = false;
         try
         {
             if (Volatile.Read(ref _sessionStarted) != 0)
@@ -324,6 +381,11 @@ public sealed class L3TunHost : IAsyncDisposable
                 if (_session.Closed.IsCompleted)
                     await _session.Closed.ConfigureAwait(false);
                 // Ensure the transport pumps have stopped before removing routes beneath an active TUN.
+                await _session.DisposeAsync().ConfigureAwait(false);
+            }
+            else if (_session is not null)
+            {
+                // Start failed before the session became active; dispose its already failed/partial transport on retry.
                 await _session.DisposeAsync().ConfigureAwait(false);
             }
             bool rolledBack = true;
@@ -336,24 +398,35 @@ public sealed class L3TunHost : IAsyncDisposable
             }
             if (!rolledBack)
             {
+                rollbackFailed = true;
                 lock (_gate)
                 {
                     _state = L3TunHostState.Faulted;
                     _lastErrorCode = "l3.rollback_failed";
                     _lastError = "Rolling back the client TUN routes/addresses failed; the TUN and durable journal are retained for recovery.";
                 }
-                Volatile.Write(ref _stopping, 0);
                 throw new L3TunHostException("l3.rollback_failed",
                     "Rolling back the client TUN routes/addresses failed; resources remain open and the durable journal was retained.", rollbackException);
             }
             await _platform.DisposeAsync().ConfigureAwait(false);
             await _tun.DisposeAsync().ConfigureAwait(false);
-            lock (_gate) _state = L3TunHostState.Stopped;
-            Volatile.Write(ref _disposed, 1);
+            lock (_gate)
+            {
+                _state = L3TunHostState.Stopped;
+                Volatile.Write(ref _disposed, 1);
+            }
         }
-        catch
+        catch (Exception exception)
         {
-            if (Volatile.Read(ref _platformApplied) == 0) Volatile.Write(ref _stopping, 0);
+            if (!rollbackFailed)
+            {
+                lock (_gate)
+                {
+                    _state = L3TunHostState.Faulted;
+                    _lastErrorCode = exception is OperationCanceledException ? "l3.stop_cancelled" : "l3.stop_failed";
+                    _lastError = "Stopping the QUIC-L3/1 host failed before rollback completed; the TUN and owned routes remain installed and stop can be retried (" + exception.GetType().Name + ").";
+                }
+            }
             throw;
         }
     }

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 
@@ -285,6 +286,7 @@ public sealed partial class EntryServer
         {
             IEntryUdpFlow flow = state.Flow!;
             int headerLength = state.Header.Length;
+            byte[] packet = ArrayPool<byte>.Shared.Rent(_server._options.MaxUdpDatagramBytes);
             try
             {
                 while (true)
@@ -305,16 +307,16 @@ public sealed partial class EntryServer
                     if (payload.Length > _server._options.MaxUdpDatagramBytes - headerLength)
                         break;
 
-                    byte[] packet = new byte[headerLength + payload.Length];
+                    int packetLength = headerLength + payload.Length;
                     state.Header.CopyTo(packet, 0);
                     payload.Span.CopyTo(packet.AsSpan(headerLength));
                     if (_downloadLimiter is not null)
-                        await _downloadLimiter.AcquireAsync(packet.Length, cancellationToken).ConfigureAwait(false);
+                        await _downloadLimiter.AcquireAsync(packetLength, cancellationToken).ConfigureAwait(false);
 
                     await _sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
                     try
                     {
-                        await _udp.SendToAsync(packet.AsMemory(), SocketFlags.None, clientEndPoint, cancellationToken).ConfigureAwait(false);
+                        await _udp.SendToAsync(packet.AsMemory(0, packetLength), SocketFlags.None, clientEndPoint, cancellationToken).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -332,6 +334,7 @@ public sealed partial class EntryServer
             finally
             {
                 Volatile.Write(ref state.Closed, 1);
+                ArrayPool<byte>.Shared.Return(packet);
             }
         }
 

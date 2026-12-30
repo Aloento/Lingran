@@ -68,6 +68,8 @@ public sealed class L3LinuxGatewayBackend : IL3GatewayBackend
     }
 
     public L3LinuxGatewayOptions Options => _options;
+    public L3LeaseOptions LeaseOptions => _options.LeaseOptions;
+    public L3PolicyTable Policy => _options.Policy;
     public L3GatewayBackendState State { get { lock (_stateGate) return _state; } }
     public string? LastError { get { lock (_stateGate) return _lastError; } }
 
