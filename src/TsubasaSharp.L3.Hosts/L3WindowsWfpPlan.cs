@@ -118,11 +118,14 @@ internal static class L3WindowsWfpPlan
         uint tunInterfaceIndex,
         uint egressInterfaceIndex,
         ulong tunLuid,
-        IEnumerable<IPAddress> localAddresses)
+        IEnumerable<IPAddress> localAddresses,
+        bool policyEnforcedByEngine = false)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(localAddresses);
-        L3WindowsPolicyGate.EnsureEnforceable(options.Policy);
+        // In WinDivert phase-2 mode the allowlist is enforced in the kernel-bound callout data plane; the static WFP
+        // filters remain a deny-only backstop for when the engine dies, so the static-only policy gate is skipped.
+        if (!policyEnforcedByEngine) L3WindowsPolicyGate.EnsureEnforceable(options.Policy);
         if (tunInterfaceIndex == 0) throw new ArgumentOutOfRangeException(nameof(tunInterfaceIndex));
         if (egressInterfaceIndex == 0) throw new ArgumentOutOfRangeException(nameof(egressInterfaceIndex));
         if (tunInterfaceIndex == egressInterfaceIndex) throw new ArgumentException("The TUN and egress interface indices must differ.");

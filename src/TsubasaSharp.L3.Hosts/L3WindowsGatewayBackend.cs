@@ -401,7 +401,7 @@ public class L3WindowsGatewayBackend : IL3GatewayBackend
             // 4. WFP provider/sublayer/filters in one transaction; journal each returned id before commit so even a
             //    pre-commit crash leaves only benign nonexistent ids to clean and a post-commit crash is fully recorded.
             IReadOnlyList<L3WindowsAddressInfo> hostAddresses = await _host.GetAddressesAsync(cancellationToken).ConfigureAwait(false);
-            L3WindowsWfpFilterPlan plan = L3WindowsWfpPlan.Build(_options, adapter.InterfaceIndex, egress.InterfaceIndex, adapter.NetLuid, hostAddresses.Select(a => a.Address));
+            L3WindowsWfpFilterPlan plan = L3WindowsWfpPlan.Build(_options, adapter.InterfaceIndex, egress.InterfaceIndex, adapter.NetLuid, hostAddresses.Select(a => a.Address), policyEnforcedByEngine: _useWinDivert);
             using (IL3WindowsWfp wfp = _openWfp())
             {
                 wfp.BeginTransaction();

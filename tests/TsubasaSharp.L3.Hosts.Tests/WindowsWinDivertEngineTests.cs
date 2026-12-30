@@ -225,6 +225,23 @@ public sealed class WindowsWinDivertEngineTests
     }
 
     [Fact]
+    public void WfpPlan_StaticGateAppliesUnlessEngineEnforcesPolicy_AndPlanStaysDenyOnly()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "tsl3-wfpplan-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            L3PolicyTable policy = L3PolicyTable.Create(new[] { new L3PolicyRule(new L3IpPrefix(IPAddress.Parse("1.0.0.2"), 32), L3TransportProtocols.Icmp) });
+            L3WindowsGatewayOptions options = WindowsHostTestOptions.Create(dir, L3AddressFamilies.All, policy);
+            IPAddress[] locals = [IPAddress.Parse("1.0.0.1"), IPAddress.Parse("2606:4700:4700::1")];
+            Assert.Throws<L3GatewayException>(() => L3WindowsWfpPlan.Build(options, 42, 7, 0x2A0000001234UL, locals));
+            L3WindowsWfpFilterPlan plan = L3WindowsWfpPlan.Build(options, 42, 7, 0x2A0000001234UL, locals, policyEnforcedByEngine: true);
+            Assert.NotEmpty(plan.Filters);
+            Assert.All(plan.Filters, filter => Assert.Equal(L3WindowsWfpFilterAction.Block, filter.Action));
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
     public void Options_WinDivertFields_AreValidated()
     {
         string dir = Path.Combine(Path.GetTempPath(), "tsl3-win-wdopts-" + Guid.NewGuid().ToString("N"));
