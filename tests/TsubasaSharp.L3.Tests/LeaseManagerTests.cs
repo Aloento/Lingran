@@ -228,8 +228,8 @@ public sealed class LeaseManagerTests
         Assert.Equal(1, manager.LeaseCount);
         Assert.False(manager.TryReserve(1, 1500, TimeSpan.FromSeconds(61), out _, out L3LeaseError exhausted));
         Assert.Equal(L3LeaseError.AddressPoolExhausted, exhausted);
-        Assert.Equal(L3ErrorCodes.AddressPoolExhausted, exhausted.ToErrorMessageCode());
-        Assert.Equal((ushort)0, exhausted.ToCloseCode());
+        Assert.Equal((ushort)0, exhausted.ToErrorMessageCode());
+        Assert.Equal(L3CloseCodes.CapacityExceeded, exhausted.ToCloseCode());
         Assert.False(manager.TryClearQuarantine(999, out L3LeaseError notFound));
         Assert.Equal(L3LeaseError.LeaseNotFound, notFound);
         Assert.True(manager.TryClearQuarantine(lease.LeaseId, out L3LeaseError clearError));
@@ -364,6 +364,8 @@ public sealed class LeaseManagerTests
             L3LeaseOptions.CreateDefault() with { TtlSeconds = 0 },
             L3LeaseOptions.CreateDefault() with { TtlSeconds = 301 },
             L3LeaseOptions.CreateDefault() with { ReservationTimeout = TimeSpan.Zero },
+            L3LeaseOptions.CreateDefault() with { ReservationTimeout = TimeSpan.FromSeconds(9) },
+            L3LeaseOptions.CreateDefault() with { ReservationTimeout = TimeSpan.FromSeconds(11) },
             L3LeaseOptions.CreateDefault() with { ReservationTimeout = TimeSpan.FromSeconds(301) },
             L3LeaseOptions.CreateDefault() with { Ipv4Pool = null },
             L3LeaseOptions.CreateDefault() with { Ipv4Gateway = null },
@@ -410,7 +412,7 @@ public sealed class LeaseManagerTests
             (L3LeaseError.None, 0, 0),
             (L3LeaseError.LeaseNotFound, 0, L3ErrorCodes.LeaseNotFound),
             (L3LeaseError.InvalidState, 0, L3ErrorCodes.LeaseStateInvalid),
-            (L3LeaseError.AddressPoolExhausted, 0, L3ErrorCodes.AddressPoolExhausted),
+            (L3LeaseError.AddressPoolExhausted, L3CloseCodes.CapacityExceeded, 0),
             (L3LeaseError.MtuRejected, L3CloseCodes.TunnelUnavailable, L3ErrorCodes.MtuRejected),
             (L3LeaseError.FamilyUnavailable, L3CloseCodes.TunnelUnavailable, L3ErrorCodes.FamilyUnavailable),
             (L3LeaseError.CapacityExceeded, L3CloseCodes.CapacityExceeded, 0),

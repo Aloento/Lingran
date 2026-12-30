@@ -3,12 +3,17 @@ namespace TsubasaSharp.L3;
 /// <summary>Local per-session/per-direction packet and byte rate limits (no wire CREDIT frame in QUIC-L3/1 v1).</summary>
 public sealed record L3CreditLimits
 {
+    public const long MaxPacketsPerSecond = 1_000_000;
+    public const long MaxBytesPerSecond = 1_000_000_000;
+    public const int MaxBurstPackets = 65_536;
+    public const int MaxBurstBytes = 16_777_216;
+
     public L3CreditLimits(long packetsPerSecond, long bytesPerSecond, int burstPackets, int burstBytes)
     {
-        if (packetsPerSecond <= 0) throw new ArgumentOutOfRangeException(nameof(packetsPerSecond));
-        if (bytesPerSecond <= 0) throw new ArgumentOutOfRangeException(nameof(bytesPerSecond));
-        if (burstPackets <= 0) throw new ArgumentOutOfRangeException(nameof(burstPackets));
-        if (burstBytes <= 0) throw new ArgumentOutOfRangeException(nameof(burstBytes));
+        if (packetsPerSecond <= 0 || packetsPerSecond > MaxPacketsPerSecond) throw new ArgumentOutOfRangeException(nameof(packetsPerSecond));
+        if (bytesPerSecond <= 0 || bytesPerSecond > MaxBytesPerSecond) throw new ArgumentOutOfRangeException(nameof(bytesPerSecond));
+        if (burstPackets <= 0 || burstPackets > MaxBurstPackets) throw new ArgumentOutOfRangeException(nameof(burstPackets));
+        if (burstBytes <= 0 || burstBytes > MaxBurstBytes) throw new ArgumentOutOfRangeException(nameof(burstBytes));
         PacketsPerSecond = packetsPerSecond;
         BytesPerSecond = bytesPerSecond;
         BurstPackets = burstPackets;

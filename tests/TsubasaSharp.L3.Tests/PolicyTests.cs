@@ -88,6 +88,9 @@ public sealed class PolicyTests
             ("2001:db8::1", L3SpecialAddressKind.Documentation),
             ("2001:db9::1", L3SpecialAddressKind.None),
             ("2002::1", L3SpecialAddressKind.Deprecated),
+            ("2620:4f:8000::1", L3SpecialAddressKind.IetfProtocolAssignment),
+            ("2620:4f:8000:ffff:ffff:ffff:ffff:ffff", L3SpecialAddressKind.IetfProtocolAssignment),
+            ("2620:4f:8001::1", L3SpecialAddressKind.None),
             ("3fff::1", L3SpecialAddressKind.Documentation),
             ("3fff:fff:ffff:ffff:ffff:ffff:ffff:ffff", L3SpecialAddressKind.Documentation),
             ("3fff:1000::1", L3SpecialAddressKind.None),
@@ -241,6 +244,7 @@ public sealed class PolicyTests
             "240.0.0.0/4", "255.255.255.255/32",
             "::/128", "::1/128", "::ffff:0:0/96", "64:ff9b::/96", "100::/64", "2001::/23",
             "2001:db8::/32", "2002::/16", "fc00::/7", "fd00::/8", "fe80::/10", "ff00::/8",
+            "fe80::/9", "2620:4f:8000::/48",
         ];
         foreach (string cidr in specialOnly)
         {

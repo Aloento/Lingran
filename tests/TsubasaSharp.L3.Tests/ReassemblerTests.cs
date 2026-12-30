@@ -107,6 +107,26 @@ public sealed class ReassemblerTests
     }
 
     [Fact]
+    public void Same_bounds_with_different_payload_is_a_conflict_not_a_duplicate()
+    {
+        byte[] packet = TestPackets.Ipv4(1500);
+        byte[][] fragments = TestPackets.Fragments(packet, 1, 512);
+        L3Reassembler reassembler = new();
+        Assert.Equal(L3ReassemblyStatus.Accepted, reassembler.Add(fragments[0], Tick * 0, out _));
+        byte[] tampered = (byte[])fragments[0].Clone();
+        tampered[L3Protocol.DatagramHeaderLength + 16] ^= 0xFF;
+        Assert.Equal(L3ReassemblyStatus.Conflict, reassembler.Add(tampered, Tick * 1, out byte[]? completed));
+        Assert.Null(completed);
+        Assert.Equal(0, reassembler.ActiveSlots);
+        Assert.Equal(1, reassembler.TombstoneCount);
+        Assert.Equal(1, reassembler.Counters.DroppedConflict);
+        Assert.Equal(0, reassembler.Counters.DuplicateFragments);
+        Assert.Equal(1, reassembler.Counters.BufferedFragments);
+        Assert.Equal(L3ReassemblyStatus.Tombstoned, reassembler.Add(fragments[1], Tick * 2, out _));
+        Assert.Equal(1, reassembler.Counters.DroppedTombstoned);
+    }
+
+    [Fact]
     public void Invalid_inner_packet_is_dropped_before_delivery()
     {
         L3Reassembler reassembler = new();
@@ -348,6 +368,7 @@ public sealed class ReassemblerTests
             new() { MaxSlots = 0 },
             new() { MaxSlots = 9 },
             new() { MemoryBudgetBytes = 575 },
+            new() { MemoryBudgetBytes = 32769 },
             new() { Timeout = TimeSpan.FromMilliseconds(99) },
             new() { Timeout = TimeSpan.FromMilliseconds(2001) },
             new() { MaxTombstones = -1 },
@@ -360,6 +381,7 @@ public sealed class ReassemblerTests
         {
             Assert.ThrowsAny<ArgumentException>(() => new L3Reassembler(options));
         }
+        _ = new L3Reassembler(new L3ReassemblyOptions { MemoryBudgetBytes = 32768 });
 
         L3Reassembler reassembler = new();
         Assert.Throws<ArgumentOutOfRangeException>(() => reassembler.Add([], Tick * -1, out _));

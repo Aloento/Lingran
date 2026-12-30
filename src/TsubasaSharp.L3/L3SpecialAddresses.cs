@@ -56,19 +56,37 @@ public static class L3SpecialAddresses
         return L3SpecialAddressKind.None;
     }
 
-    /// <summary>True when the entire prefix is inside a known special-purpose block.</summary>
+    /// <summary>True when the union of special-purpose blocks covers every address in the prefix.</summary>
     internal static bool IsPrefixEntirelySpecial(L3IpPrefix prefix)
     {
         ArgumentNullException.ThrowIfNull(prefix);
+        bool ipv6 = prefix.Network.AddressFamily == AddressFamily.InterNetworkV6;
+        int width = ipv6 ? 128 : 32;
+        UInt128 targetStart = ipv6 ? L3IpAddressMath.ToUInt128(prefix.Network) : L3IpAddressMath.ToUInt32(prefix.Network);
+        UInt128 targetEnd = targetStart + HostMask(width, prefix.PrefixLength);
+        List<(UInt128 Start, UInt128 End)> ranges = [];
         foreach (Block block in Blocks)
         {
-            if (block.Prefix.Contains(prefix))
-            {
-                return true;
-            }
+            if ((block.Prefix.Network.AddressFamily == AddressFamily.InterNetworkV6) != ipv6) continue;
+            UInt128 start = ipv6 ? L3IpAddressMath.ToUInt128(block.Prefix.Network) : L3IpAddressMath.ToUInt32(block.Prefix.Network);
+            ranges.Add((start, start + HostMask(width, block.Prefix.PrefixLength)));
         }
-
+        ranges.Sort(static (left, right) => left.Start.CompareTo(right.Start));
+        UInt128 cursor = targetStart;
+        foreach ((UInt128 start, UInt128 end) in ranges)
+        {
+            if (end < cursor) continue;
+            if (start > cursor) return false;
+            if (end >= targetEnd) return true;
+            cursor = end + 1;
+        }
         return false;
+    }
+
+    private static UInt128 HostMask(int width, int prefixLength)
+    {
+        if (prefixLength == 0) return width == 32 ? uint.MaxValue : UInt128.MaxValue;
+        return (UInt128.One << (width - prefixLength)) - 1;
     }
 
     private static Block[] CreateBlocks()
@@ -115,6 +133,7 @@ public static class L3SpecialAddresses
             B("2001::/23", L3SpecialAddressKind.IetfProtocolAssignment),
             B("2001:db8::/32", L3SpecialAddressKind.Documentation),
             B("2002::/16", L3SpecialAddressKind.Deprecated),
+            B("2620:4f:8000::/48", L3SpecialAddressKind.IetfProtocolAssignment),
             B("3fff::/20", L3SpecialAddressKind.Documentation),
             B("5f00::/16", L3SpecialAddressKind.Reserved),
             B("fc00::/7", L3SpecialAddressKind.Private),

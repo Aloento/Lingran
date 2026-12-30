@@ -30,11 +30,17 @@ public sealed class CreditBucketTests
             (1, 1, -1, 1),
             (1, 1, 1, 0),
             (1, 1, 1, -1),
+            (L3CreditLimits.MaxPacketsPerSecond + 1, 1, 1, 1),
+            (1, L3CreditLimits.MaxBytesPerSecond + 1, 1, 1),
+            (1, 1, L3CreditLimits.MaxBurstPackets + 1, 1),
+            (1, 1, 1, L3CreditLimits.MaxBurstBytes + 1),
         ];
         foreach ((long pps, long bps, int bp, int bb) in invalid)
         {
             Assert.Throws<ArgumentOutOfRangeException>(() => new L3CreditLimits(pps, bps, bp, bb));
         }
+        var atCaps = new L3CreditLimits(L3CreditLimits.MaxPacketsPerSecond, L3CreditLimits.MaxBytesPerSecond, L3CreditLimits.MaxBurstPackets, L3CreditLimits.MaxBurstBytes);
+        Assert.Equal(L3CreditLimits.MaxBytesPerSecond, atCaps.BytesPerSecond);
     }
 
     [Fact]

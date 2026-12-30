@@ -51,6 +51,7 @@ public static class L3ErrorCodes
     public const ushort FamilyUnavailable = 0x1205;
     public const ushort GatewayUnavailable = 0x1206;
     public const ushort PolicyDenied = 0x1207;
+    // 0x1203 is reserved for diagnostics only: pool exhaustion is reported as 0x1002 CapacityExceeded.
 
     public static bool IsKnown(ushort code)
     {

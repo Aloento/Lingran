@@ -34,6 +34,7 @@ public static class L3LeaseErrorExtensions
         return error switch
         {
             L3LeaseError.LeaseExpired => L3CloseCodes.LeaseExpired,
+            L3LeaseError.AddressPoolExhausted => L3CloseCodes.CapacityExceeded,
             L3LeaseError.ReservationExpired => L3CloseCodes.TunnelUnavailable,
             L3LeaseError.FamilyUnavailable => L3CloseCodes.TunnelUnavailable,
             L3LeaseError.MtuRejected => L3CloseCodes.TunnelUnavailable,
@@ -50,7 +51,6 @@ public static class L3LeaseErrorExtensions
         {
             L3LeaseError.LeaseNotFound => L3ErrorCodes.LeaseNotFound,
             L3LeaseError.InvalidState => L3ErrorCodes.LeaseStateInvalid,
-            L3LeaseError.AddressPoolExhausted => L3ErrorCodes.AddressPoolExhausted,
             L3LeaseError.MtuRejected => L3ErrorCodes.MtuRejected,
             L3LeaseError.FamilyUnavailable => L3ErrorCodes.FamilyUnavailable,
             _ => 0,
@@ -150,9 +150,9 @@ public sealed class L3LeaseManager
             throw new ArgumentOutOfRangeException(nameof(options), "TtlSeconds must be in 1..300.");
         }
 
-        if (options.ReservationTimeout <= TimeSpan.Zero || options.ReservationTimeout > TimeSpan.FromSeconds(300))
+        if (options.ReservationTimeout != TimeSpan.FromSeconds(10))
         {
-            throw new ArgumentOutOfRangeException(nameof(options), "ReservationTimeout must be positive and at most 300 seconds.");
+            throw new ArgumentOutOfRangeException(nameof(options), "ReservationTimeout is the fixed 10-second handshake budget.");
         }
 
         _options = options;

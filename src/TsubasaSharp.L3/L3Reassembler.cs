@@ -77,9 +77,9 @@ public sealed class L3Reassembler
             throw new ArgumentOutOfRangeException(nameof(options), "MaxSlots must be in 1..8.");
         }
 
-        if (_options.MemoryBudgetBytes < SlotMetadataChargeBytes + TombstoneChargeBytes)
+        if (_options.MemoryBudgetBytes < SlotMetadataChargeBytes + TombstoneChargeBytes || _options.MemoryBudgetBytes > 32768)
         {
-            throw new ArgumentOutOfRangeException(nameof(options), "MemoryBudgetBytes must be at least 576.");
+            throw new ArgumentOutOfRangeException(nameof(options), "MemoryBudgetBytes must be in 576..32768.");
         }
 
         if (_options.Timeout < TimeSpan.FromMilliseconds(100) || _options.Timeout > TimeSpan.FromMilliseconds(2000))
@@ -266,8 +266,14 @@ public sealed class L3Reassembler
             {
                 if (existingOffset == offset && existingLength == length)
                 {
-                    Counters.DuplicateFragments++;
-                    return L3ReassemblyStatus.Duplicate;
+                    if (slot.Buffer.AsSpan(existingOffset, existingLength).SequenceEqual(fragment))
+                    {
+                        Counters.DuplicateFragments++;
+                        return L3ReassemblyStatus.Duplicate;
+                    }
+
+                    // Same bounds but different bytes is a poisoned/ambiguous packet, never an idempotent duplicate.
+                    return KillSlot(slot, now, L3ReassemblyStatus.Conflict);
                 }
 
                 return KillSlot(slot, now, L3ReassemblyStatus.Conflict);
