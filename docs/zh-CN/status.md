@@ -19,7 +19,7 @@
 
 | 能力 | 状态 | 证据与边界 |
 | :--- | :--- | :--- |
-| **LegacyV0 QUIC-STREAM/1 TCP 出口** | 已接入 CLI、ServerHost 与桌面预览 | QUIC v1 + TLS 1.3、ALPN `ts1-quic-stream/1`、bearer 准入、数值允许列表、无直连回退。原生测试是受环境门控的回环测试。CI 在 Windows x64、Ubuntu 24.04 x64 与 macOS 15 arm64/Intel 上运行原生门控组；macOS 原生任务选择 QuicStreams 72 项、CLI 119 项与 ServerHost 原生组 4 项（每个架构 195 项测试）。ARM64 只交叉构建、不执行原生测试。不声明远程节点、有损网络或生产资格验证。 |
+| **LegacyV0 QUIC-STREAM/1 TCP 出口** | 已接入 CLI、ServerHost 与桌面预览 | QUIC v1 + TLS 1.3、ALPN `ts1-quic-stream/1`、bearer 准入、数值允许列表、无直连回退。原生测试是受环境门控的回环测试。CI 在 Windows x64、Ubuntu 24.04 x64 与 macOS 15 arm64/Intel 上运行原生门控组；macOS 原生任务选择 QuicStreams 73 项、CLI 119 项与 ServerHost 原生组 4 项（每个架构 196 项测试）。ARM64 只交叉构建、不执行原生测试。不声明远程节点、有损网络或生产资格验证。 |
 | **UDP DATAGRAM 出口** | 已接入，两端显式启用（CLI + ServerHost） | 仅 LegacyV0；客户端 `quicStream.enableDatagrams: true`，服务端 `quicStream.udpExit.allow`。独立 UDP 允许列表。尽力而为，不提供排序、重传、去重、FEC、分片或可靠回退。桌面中关闭；`http3Exit` 拒绝。 |
 | **HTTP/3 cover 配置** | 已接入，两端显式启用（CLI + ServerHost + Desktop） | 在匹配的公共 cover 监听器/端口上设置 `profile: http3Exit`；客户端可选 `lookProfile: u2Look` 选择受管 QUIC 外观栈；仅 TCP 出口；无 WebTransport、0-RTT 或 HTTP/3 数据报；不声明生产/抗检测资格；使用 Kestrel 传输默认值。H3 ServerHost 与 Cover 原生测试组只在 Windows/Ubuntu x64 原生 CI 任务上运行。 |
 | **回环代理入口** | 已接入 | 回环上的 HTTP CONNECT 与 SOCKS5 CONNECT。只有协商了 DATAGRAM 才声明 SOCKS5 UDP ASSOCIATE，否则 UDP 失败关闭。局域网共享被拒绝。 |
@@ -40,11 +40,11 @@
 
 ## 当前代码树的验证快照
 
-以下数字是 2026-12-30 在合并后的代码树（main `7f16fe6b`，含 L3 M1 库、平台 M1、未接入项目清理与恢复的 macOS 来源记录）上的日期快照；后续提交会改变数量。
+以下数字是 2026-12-30 在合并后的代码树（main `2b98d46a`，含 L3 M1 库、平台 M1、QuicLook M3 与 v1 用户文档）上的日期快照；后续提交会改变数量。
 
-- 仓库检查：`check-v1-tree.py` 报告 **87 个项目**（46 个源码、41 个测试），且无已移除的旧项目引用；`check-docs.py` 报告 **13 对双语文档**且链接可解析；`privacy-scan.py --tracked` 报告 0 条发现。
-- 合并后代码树的本地 Windows x64 Release 测试：使用暂存 MsQuic 2.6.5 OpenSSL 的原生门控运行（`TSUBASHARP_MSQUIC_INTEGRATION=1`）记录 41 个程序集共 **3,766 个测试：3,754 通过、12 跳过、0 失败**；其中 QuicStreams 72/72、CLI 119/119、Config 310/310、L3 68/68、L3.Quic 42/42、ServerHost 133 通过/1 跳过、Tun.Host 17/17。此前 L3 合并前的清理后未门控运行记录 39 个程序集共 3,656 个测试：3,564 通过、92 跳过、0 失败。
-- CI：平台 M1 的最终运行 `52659208154`（清理前的代码树）全部八个任务成功，包括两个 macOS 原生任务（每个架构 195/195 项测试：QuicStreams 72 + CLI 119 + 选中的 ServerHost 原生组 4，且这些组均无跳过）、Windows/Ubuntu 原生任务（清理前套件共 3,802 项：3,790 通过、12 跳过）、macOS 纯托管任务，以及两个 ARM64 交叉构建任务。H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。该次 CI 运行早于 L3 M1 与清理后的代码树；上面的本地运行才是当前合并代码树的套件结果。
+- 仓库检查：`check-v1-tree.py` 报告 **90 个项目**（48 个源码、42 个测试），且无已移除的旧项目引用；`check-docs.py` 报告 **13 对双语文档**且链接可解析；`privacy-scan.py --tracked` 报告 0 条发现。
+- 合并后代码树的本地 Windows x64 Release 测试：使用暂存 MsQuic 2.6.5 OpenSSL 的全解决方案原生门控运行（`TSUBASHARP_MSQUIC_INTEGRATION=1`）记录 42 个程序集、**3,830 个测试；并行运行报告 3,816 通过、12 跳过、2 个负载敏感失败**。两个失败测试项目单独重跑均通过（Diagnostics.Host 118 通过/1 跳过，共 119；L3.Quic 42/42），即套件为 3,818 通过、12 跳过，且没有在隔离重跑中复现失败。主要分组：QuicStreams 73/73、CLI 119/119、Config 312/312、L3 68/68、L3.Quic 42/42、ServerHost 133 通过/1 跳过、Tun.Host 17/17、新增的 QuicLook 58/58。此前 L3 合并前的清理后未门控运行记录 39 个程序集共 3,656 个测试：3,564 通过、92 跳过、0 失败。
+- CI：平台 M1 的最终运行 `52659208154`（清理前的代码树）全部八个任务成功，包括两个 macOS 原生任务（每个架构 195/195 项测试：QuicStreams 72 + CLI 119 + 选中的 ServerHost 原生组 4，且这些组均无跳过）、Windows/Ubuntu 原生任务（清理前套件共 3,802 项：3,790 通过、12 跳过）、macOS 纯托管任务，以及两个 ARM64 交叉构建任务。在当前主分支 `2b98d46a` 上，运行 `52681570491` 的仓库检查、Windows x64 原生、macOS 纯托管与两个交叉构建任务成功，但 Ubuntu 24.04 原生任务在 `L3QuicReviewRegressionTests.Server_per_session_tun_byte_budget_drops_excess_and_releases_after_drain` 与 `L3QuicLifecycleTests.Repeated_connect_traffic_close_cycles_leave_no_active_sessions_or_leases` 失败；该全套件 CI 失败尚未解决。工作流还定义了在 `windows-latest` 上运行的 `packaging-windows-x64` 任务（固定 MsQuic 2.6.5 NuGet 包、`build.ps1`、完整 `smoke.ps1`、清单/旁文件校验，以及包含 ZIP、旁文件、清单与 SBOM 的工作流产物），它属于参考切片，不是签名发布、安装器、Desktop 包，也不验证 TUN 或系统服务。H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。
 
 ## 如何重新核对本页
 
