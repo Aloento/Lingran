@@ -7,7 +7,7 @@
 - .NET SDK **11.0.101** pinned by `global.json` (target framework `net11.0`). Use the repository-local or installed .NET SDK.
 - Node.js is needed only for repository helper scripts if you run the JavaScript tooling.
 - Python 3.12+ for `scripts/ci/stage-msquic.py` and the repository checks.
-- For native-gated QUIC-STREAM/1 tests: a staged MsQuic **2.6.5 OpenSSL** runtime. The helper supports `win-x64`, `win-arm64`, `linux-x64` and `linux-arm64` from pinned official sources; native binaries are not committed. Linux packages require `libssl3t64` and `libnuma1`. No pinned macOS dylib is available yet; see [MsQuic provenance](../../native/msquic/PROVENANCE.md).
+- For native-gated QUIC-STREAM/1 tests: a staged MsQuic **2.6.5 OpenSSL** runtime. The helper supports `win-x64`, `win-arm64`, `linux-x64` and `linux-arm64` from pinned official sources; native binaries are not committed. Linux packages require `libssl3t64` and `libnuma1`. Android `android-arm64`/`android-x64` are `source-build` entries: build `libmsquic.so` locally from the pinned recipe in [MsQuic provenance](../../native/msquic/PROVENANCE.md#android-source-build) and stage it with `--archive <built file>`; the helper verifies it against the manifest. No pinned macOS dylib is available yet.
 
 ## Build and test
 

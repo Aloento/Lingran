@@ -7,7 +7,7 @@
 - 由 `global.json` 固定的 .NET SDK **11.0.101**（目标框架 `net11.0`）。使用仓库本地或已安装的 .NET SDK。
 - 仅运行 JavaScript 工具脚本时需要 Node.js。
 - `scripts/ci/stage-msquic.py` 与仓库检查需要 Python 3.12+。
-- 原生门控 QUIC-STREAM/1 测试：需要已暂存的 MsQuic **2.6.5 OpenSSL** 运行时。暂存脚本从固定官方来源支持 `win-x64`、`win-arm64`、`linux-x64` 与 `linux-arm64`；原生二进制未入库。Linux 包依赖 `libssl3t64` 与 `libnuma1`。目前尚无固定的 macOS dylib，见 [MsQuic 来源记录](../../native/msquic/PROVENANCE.md)。
+- 原生门控 QUIC-STREAM/1 测试：需要已暂存的 MsQuic **2.6.5 OpenSSL** 运行时。暂存脚本从固定官方来源支持 `win-x64`、`win-arm64`、`linux-x64` 与 `linux-arm64`；原生二进制未入库。Linux 包依赖 `libssl3t64` 与 `libnuma1`。Android 的 `android-arm64`/`android-x64` 是 `source-build` 条目：需按 [MsQuic 来源记录](../../native/msquic/PROVENANCE.md#android-source-build) 的固定配方在本地构建 `libmsquic.so`，再用 `--archive <已构建文件>` 暂存，脚本会按清单校验。目前尚无固定的 macOS dylib。
 
 ## 构建与测试
 

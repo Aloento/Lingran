@@ -23,6 +23,19 @@
     <ProjectReference Include="..\TsubasaSharp.Mobile.Core\TsubasaSharp.Mobile.Core.csproj" />
   </ItemGroup>
   <!--
+    Android MsQuic 2.6.5 OpenSSL runtime (built from pinned sources, not committed).
+    Stage it with scripts/ci/stage-msquic.py into tmp/native-staged/android/<abi>/libmsquic.so
+    before building; override MsQuicAndroidNativeDir to use another staging root. The library
+    is optional so the managed-only scaffold still builds when it has not been staged.
+  -->
+  <PropertyGroup>
+    <MsQuicAndroidNativeDir Condition="'$(MsQuicAndroidNativeDir)' == ''">$(MSBuildProjectDirectory)/../../tmp/native-staged/android</MsQuicAndroidNativeDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <AndroidNativeLibrary Include="$(MsQuicAndroidNativeDir)/arm64-v8a/libmsquic.so" Abi="arm64-v8a" Condition="Exists('$(MsQuicAndroidNativeDir)/arm64-v8a/libmsquic.so')" />
+    <AndroidNativeLibrary Include="$(MsQuicAndroidNativeDir)/x86_64/libmsquic.so" Abi="x86_64" Condition="Exists('$(MsQuicAndroidNativeDir)/x86_64/libmsquic.so')" />
+  </ItemGroup>
+  <!--
     TsubasaSharp.Auth carries an ASP.NET Core shared-framework reference for its server-side
     authentication handlers. The Android app only flows it in transitively via QuicStreams, and
     Microsoft.AspNetCore.App has no Android runtime pack (NETSDK1082). Nothing on the mobile
