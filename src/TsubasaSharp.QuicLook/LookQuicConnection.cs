@@ -86,8 +86,10 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     private readonly QuicInitialFirstFlight _firstFlight;
     private readonly byte[] _clientHello;
     private readonly byte[] _originalDestinationConnectionId;
-    private readonly QuicPacketProtectionKeys _initialClientKeys;
-    private readonly QuicPacketProtectionKeys _initialServerKeys;
+    private QuicPacketProtectionKeys? _initialClientKeys;
+    private QuicPacketProtectionKeys? _initialServerKeys;
+    private QuicPacketProtectionKeys? _serverHandshakeKeys;
+    private QuicPacketProtectionKeys? _clientHandshakeKeys;
     private readonly Tls13CipherSuiteInfo _initialSuite = Tls13CipherSuites.Resolve(Tls13CipherSuites.Aes128GcmSha256);
     private readonly CryptoReassembler _initialServerCrypto = new();
     private readonly CryptoReassembler _handshakeServerCrypto = new();
@@ -113,6 +115,8 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     private bool _clientFinishedSent;
     private bool _handshakeDone;
     private bool _clientInitialAcknowledged;
+    private bool _initialKeysDiscarded;
+    private bool _handshakeKeysDiscarded;
     private bool _closed;
     private Exception? _failure;
     private double _lastInitialSendMs;
@@ -154,6 +158,11 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     public ulong SmoothedRttMicroseconds { get { lock (_gate) return (ulong)Math.Max(0, _smoothedRttMs * 1000); } }
     public ChannelReader<LookQuicStream> IncomingUnidirectionalStreams => _incomingUni.Reader;
     public ChannelReader<LookQuicStream> IncomingBidirectionalStreams => _incomingBidi.Reader;
+    internal ulong PeerMaxDataForTests { get { lock (_gate) return _peerMaxData; } }
+    internal ulong LocalConnectionConsumedBytesForTests { get { lock (_gate) return _localConnectionConsumed; } }
+    internal ulong LocalConnectionFlowLimitForTests { get { lock (_gate) return _localConnectionFlowLimit; } }
+    internal bool InitialKeysDiscardedForTests { get { lock (_gate) return _initialKeysDiscarded && _initialClientKeys is null && _initialServerKeys is null; } }
+    internal bool HandshakeKeysDiscardedForTests { get { lock (_gate) return _handshakeKeysDiscarded && _clientHandshakeKeys is null && _serverHandshakeKeys is null; } }
 
     public IReadOnlyList<CaptureDatagram> GetTrace() { lock (_gate) return _trace.ToArray(); }
 
@@ -332,6 +341,12 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                 if (typeBits == 1) throw new QuicProtocolException("Server sent an unexpected 0-RTT packet.");
                 if (typeBits == 0)
                 {
+                    if (_initialKeysDiscarded || _initialServerKeys is null)
+                    {
+                        if (!TrySkipLongHeaderPacket(datagram[offset..], out int skipped)) break;
+                        offset += skipped;
+                        continue;
+                    }
                     QuicDecryptedLongHeaderPacket packet = QuicPacketProtection.UnprotectLongHeader(
                         datagram[offset..], _initialServerKeys, _initialSuite, _initialSpace.LargestReceived);
                     offset += packet.BytesConsumed;
@@ -344,11 +359,15 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                 }
                 else
                 {
-                    if (_tls.ServerHandshakeKeys is null || _tls.CipherSuiteId is null)
-                        throw new QuicProtocolException("Server Handshake packet arrived before ServerHello established keys.");
+                    if (_handshakeKeysDiscarded || _serverHandshakeKeys is null || _tls.CipherSuiteId is null)
+                    {
+                        if (!TrySkipLongHeaderPacket(datagram[offset..], out int skipped)) break;
+                        offset += skipped;
+                        continue;
+                    }
                     Tls13CipherSuiteInfo suite = Tls13CipherSuites.Resolve(_tls.CipherSuiteId.Value);
                     QuicDecryptedLongHeaderPacket packet = QuicPacketProtection.UnprotectLongHeader(
-                        datagram[offset..], _tls.ServerHandshakeKeys, suite, _handshakeSpace.LargestReceived);
+                        datagram[offset..], _serverHandshakeKeys, suite, _handshakeSpace.LargestReceived);
                     offset += packet.BytesConsumed;
                     if (packet.DestinationConnectionId.Length != 0)
                         throw new QuicProtocolException("Server Handshake destination connection ID does not match the client's empty source connection ID.");
@@ -360,7 +379,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
             else
             {
                 if (_tls.ServerApplicationKeys is null || _tls.CipherSuiteId is null)
-                    throw new QuicProtocolException("Server 1-RTT packet arrived before application keys were available.");
+                    break;
                 Tls13CipherSuiteInfo suite = Tls13CipherSuites.Resolve(_tls.CipherSuiteId.Value);
                 QuicDecryptedShortHeaderPacket packet = QuicPacketProtection.UnprotectShortHeader(
                     datagram[offset..], 0, _tls.ServerApplicationKeys, suite, _appSpace.LargestReceived);
@@ -376,7 +395,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         bool isNew = space.RecordReceived(packetNumber);
         if (!isNew)
         {
-            if (frames.Any(IsAckElicitingFrame))
+            if (frames.Any(frame => IsFramePermittedAtLevel(level, frame) && IsAckElicitingFrame(frame)))
             {
                 space.AckPending = true;
                 space.LastAckElicitingReceivedMs = NowMsLocked();
@@ -386,6 +405,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         bool ackEliciting = false;
         foreach (QuicFrame frame in frames)
         {
+            if (!IsFramePermittedAtLevel(level, frame)) continue;
             if (frame is QuicAckFrame ack)
             {
                 ProcessAckLocked(space, ack);
@@ -403,8 +423,51 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
 
     private static bool IsAckElicitingFrame(QuicFrame frame) => frame is not QuicAckFrame and not QuicPaddingFrame and not QuicConnectionCloseFrame;
 
+    private static bool IsFramePermittedAtLevel(PacketLevel level, QuicFrame frame)
+    {
+        if (level == PacketLevel.Application) return true;
+        return frame switch
+        {
+            QuicPaddingFrame or QuicPingFrame or QuicAckFrame or QuicCryptoFrame => true,
+            QuicConnectionCloseFrame close => !close.IsApplication,
+            _ => false,
+        };
+    }
+
+    private static bool TrySkipLongHeaderPacket(ReadOnlySpan<byte> datagram, out int bytesConsumed)
+    {
+        bytesConsumed = 0;
+        if (datagram.Length < 7 || (datagram[0] & 0x80) == 0) return false;
+        int typeBits = (datagram[0] >> 4) & 0x03;
+        int position = 5;
+        if (position >= datagram.Length) return false;
+        int dcidLength = datagram[position++];
+        if (dcidLength > 20 || position + dcidLength >= datagram.Length) return false;
+        position += dcidLength;
+        int scidLength = datagram[position++];
+        if (scidLength > 20 || position + scidLength >= datagram.Length) return false;
+        position += scidLength;
+        if (typeBits == 0)
+        {
+            ulong tokenLength;
+            try { (tokenLength, position) = QuicVarInt.Read(datagram, position); }
+            catch (InvalidDataException) { return false; }
+            if (tokenLength > (ulong)(datagram.Length - position)) return false;
+            position += (int)tokenLength;
+        }
+        ulong lengthValue;
+        try { (lengthValue, position) = QuicVarInt.Read(datagram, position); }
+        catch (InvalidDataException) { return false; }
+        if (lengthValue > (ulong)(datagram.Length - position)) return false;
+        int consumed = position + (int)lengthValue;
+        if (consumed <= 0 || consumed > datagram.Length) return false;
+        bytesConsumed = consumed;
+        return true;
+    }
+
     private void ProcessFrameLocked(PacketLevel level, QuicFrame frame)
     {
+        if (!IsFramePermittedAtLevel(level, frame)) return;
         switch (frame)
         {
             case QuicPaddingFrame:
@@ -436,7 +499,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                         if (!wasComplete && _tls.ServerHandshakeComplete) OnServerHandshakeCompleteLocked();
                     }
                 }
-                else throw new QuicProtocolException("Server sent CRYPTO at the 1-RTT encryption level.");
+                else break; // Post-handshake TLS messages such as NewSessionTicket are ignored; resumption is not implemented.
                 break;
             case QuicStreamFrame streamFrame:
                 HandleStreamFrameLocked(streamFrame);
@@ -470,6 +533,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
             }
             case QuicMaxStreamsFrame maxStreams:
             {
+                if (maxStreams.MaximumStreams > (1UL << 60)) throw new QuicProtocolException("MAX_STREAMS exceeds 2^60.");
                 if (maxStreams.Bidirectional)
                 {
                     if (maxStreams.MaximumStreams < _peerMaxStreamsBidi) throw new QuicProtocolException("MAX_STREAMS decreased the bidirectional stream limit.");
@@ -494,6 +558,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                 {
                     _handshakeDone = true;
                     _handshakeCompletedMs = NowMsLocked();
+                    DiscardHandshakeKeysLocked();
                     _handshakeTcs.TrySetResult();
                     SignalLocked();
                 }
@@ -514,6 +579,8 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         if (_serverHelloReceived) return;
         if (_tls.CipherSuiteId is not ushort cipherId) throw new QuicProtocolException("ServerHello did not select a cipher suite.");
         _suite = Tls13CipherSuites.Resolve(cipherId);
+        _serverHandshakeKeys = _tls.ServerHandshakeKeys ?? throw new QuicProtocolException("ServerHandshake keys are unavailable after ServerHello.");
+        _clientHandshakeKeys = _tls.ClientHandshakeKeys ?? throw new QuicProtocolException("ClientHandshake keys are unavailable after ServerHello.");
         _serverHelloReceived = true;
     }
 
@@ -540,10 +607,16 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         if (tp.AckDelayExponent > 20) throw new QuicProtocolException("Server ack_delay_exponent exceeds 20.");
         if (tp.MaxAckDelayMs > 16384) throw new QuicProtocolException("Server max_ack_delay exceeds 2^14 milliseconds.");
         if (tp.ActiveConnectionIdLimit < 2) throw new QuicProtocolException("Server active_connection_id_limit is below 2.");
-        if (tp.OriginalDestinationConnectionId is { } odcid && !odcid.AsSpan().SequenceEqual(_originalDestinationConnectionId))
+        if (tp.OriginalDestinationConnectionId is null)
+            throw new QuicProtocolException("Server omitted original_destination_connection_id.");
+        if (!tp.OriginalDestinationConnectionId.AsSpan().SequenceEqual(_originalDestinationConnectionId))
             throw new QuicProtocolException("Server original_destination_connection_id does not match the client Initial destination connection ID.");
-        if (tp.InitialSourceConnectionId is { } iscid && _serverConnectionId is not null && !iscid.AsSpan().SequenceEqual(_serverConnectionId))
+        if (tp.InitialSourceConnectionId is null)
+            throw new QuicProtocolException("Server omitted initial_source_connection_id.");
+        if (_serverConnectionId is null || !tp.InitialSourceConnectionId.AsSpan().SequenceEqual(_serverConnectionId))
             throw new QuicProtocolException("Server initial_source_connection_id does not match its Initial source connection ID.");
+        if (tp.InitialMaxStreamsBidi > (1UL << 60) || tp.InitialMaxStreamsUni > (1UL << 60))
+            throw new QuicProtocolException("Server initial stream limit exceeds 2^60.");
         if (tp.RetrySourceConnectionId is not null) throw new QuicProtocolException("Server sent retry_source_connection_id without Retry; Retry is not supported.");
     }
 
@@ -663,14 +736,27 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
             stream.StreamFlowLimit = streamNewLimit;
             _pendingControlFrames.Add(QuicFrameParser.BuildMaxStreamDataFrame(stream.Id, stream.StreamFlowLimit));
         }
+        SendConnectionMaxDataIfNeededLocked();
+        SignalLocked();
+        FlushLocked();
+    }
+
+    internal void NotifyStreamDiscardedLocked(ulong count)
+    {
+        if (count == 0) return;
+        _localConnectionConsumed += count;
+        SendConnectionMaxDataIfNeededLocked();
+        SignalLocked();
+    }
+
+    private void SendConnectionMaxDataIfNeededLocked()
+    {
         ulong connectionNewLimit = checked(_localConnectionConsumed + (ulong)U2LookSpec.InitialMaxData);
         if (connectionNewLimit > _localConnectionFlowLimit && connectionNewLimit - _localConnectionFlowLimit >= (ulong)U2LookSpec.InitialMaxData / 4)
         {
             _localConnectionFlowLimit = connectionNewLimit;
             _pendingControlFrames.Add(QuicFrameParser.BuildMaxDataFrame(_localConnectionFlowLimit));
         }
-        SignalLocked();
-        FlushLocked();
     }
 
     internal void RequestResetStreamLocked(LookQuicStream stream, ulong errorCode)
@@ -775,12 +861,12 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
             }
             else
             {
-                if (_tls.ServerHandshakeComplete && _clientFinishedSent && now - _lastFinishedSendMs >= HandshakePtoMilliseconds)
+                if (_tls.ServerHandshakeComplete && _clientFinishedSent && !_handshakeKeysDiscarded && now - _lastFinishedSendMs >= HandshakePtoMilliseconds)
                     SendClientFinishedLocked(includeAck: _handshakeSpace.AckPending && _handshakeSpace.LargestReceived >= 0);
                 else if (!_tls.ServerHandshakeComplete && now - _lastInitialAckSendMs >= HandshakePtoMilliseconds)
                 {
-                    if (_initialSpace.LargestReceived >= 0) _initialSpace.AckPending = true;
-                    if (_handshakeSpace.LargestReceived >= 0) _handshakeSpace.AckPending = true;
+                    if (!_initialKeysDiscarded && _initialSpace.LargestReceived >= 0) _initialSpace.AckPending = true;
+                    if (!_handshakeKeysDiscarded && _handshakeSpace.LargestReceived >= 0) _handshakeSpace.AckPending = true;
                     _lastInitialAckSendMs = now;
                 }
             }
@@ -829,6 +915,8 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
 
     private void SendPaddedInitialPacketLocked(byte[] frameBytes)
     {
+        if (_initialKeysDiscarded || _initialClientKeys is null)
+            throw new QuicProtocolException("Cannot send an Initial packet after Initial keys were discarded.");
         if (_serverConnectionId is null && !_tls.ServerHelloReceived) { }
         byte[] destinationCid = _serverConnectionId ?? _originalDestinationConnectionId;
         ulong packetNumber = _initialSpace.NextPacketNumber;
@@ -856,7 +944,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
 
     private void SendClientFinishedLocked(bool includeAck)
     {
-        if (!_tls.ServerHandshakeComplete || _tls.ClientFinishedMessage is null || _tls.ClientHandshakeKeys is null || _suite is null || _serverConnectionId is null)
+        if (!_tls.ServerHandshakeComplete || _tls.ClientFinishedMessage is null || _clientHandshakeKeys is null || _suite is null || _serverConnectionId is null || _handshakeKeysDiscarded)
             throw new QuicProtocolException("Cannot send client Finished before server Finished keys are available.");
         ulong packetNumber = _handshakeSpace.NextPacketNumber;
         int packetNumberLength = PacketNumberLength(packetNumber);
@@ -872,13 +960,32 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         if (ackFrame is not null) { ackFrame.CopyTo(plaintext, 0); position += ackFrame.Length; }
         crypto.CopyTo(plaintext, position);
         byte[] packet = QuicPacketProtection.ProtectLongHeader(
-            QuicLongHeaderPacketType.Handshake, _serverConnectionId, [], [], packetNumber, packetNumberLength, plaintext, _tls.ClientHandshakeKeys, _suite);
+            QuicLongHeaderPacketType.Handshake, _serverConnectionId, [], [], packetNumber, packetNumberLength, plaintext, _clientHandshakeKeys, _suite);
         _handshakeSpace.NextPacketNumber++;
         _clientHandshakePackets++;
         _clientFinishedSent = true;
         _lastFinishedSendMs = NowMsLocked();
         SendDatagramLocked(packet);
         _lastActivityMs = NowMsLocked();
+        DiscardInitialKeysLocked();
+    }
+
+    private void DiscardInitialKeysLocked()
+    {
+        if (_initialKeysDiscarded) return;
+        _initialKeysDiscarded = true;
+        _initialClientKeys = null;
+        _initialServerKeys = null;
+        _initialSpace.AckPending = false;
+    }
+
+    private void DiscardHandshakeKeysLocked()
+    {
+        if (_handshakeKeysDiscarded) return;
+        _handshakeKeysDiscarded = true;
+        _serverHandshakeKeys = null;
+        _clientHandshakeKeys = null;
+        _handshakeSpace.AckPending = false;
     }
 
     internal void FlushLocked()
@@ -891,7 +998,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
 
     private void FlushInitialLocked()
     {
-        if (!_initialSpace.AckPending || _initialSpace.LargestReceived < 0 || _serverConnectionId is null) return;
+        if (_initialKeysDiscarded || _initialClientKeys is null || !_initialSpace.AckPending || _initialSpace.LargestReceived < 0 || _serverConnectionId is null) return;
         byte[] ack = BuildAckFrameForSpaceLocked(_initialSpace);
         _initialSpace.AckPending = false;
         SendPaddedInitialPacketLocked(ack);
@@ -900,7 +1007,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
 
     private void FlushHandshakeLocked()
     {
-        if (!_serverHelloReceived || _suite is null || _tls.ClientHandshakeKeys is null || _serverConnectionId is null) return;
+        if (!_serverHelloReceived || _suite is null || _clientHandshakeKeys is null || _handshakeKeysDiscarded || _serverConnectionId is null) return;
         bool mustFinish = _tls.ServerHandshakeComplete && !_clientFinishedSent;
         bool ackPending = _handshakeSpace.AckPending && _handshakeSpace.LargestReceived >= 0;
         if (mustFinish)
@@ -915,11 +1022,12 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         int packetNumberLength = PacketNumberLength(packetNumber);
         byte[] plaintext = EnsureMinimumPlaintextLength(ack, packetNumberLength);
         byte[] packet = QuicPacketProtection.ProtectLongHeader(
-            QuicLongHeaderPacketType.Handshake, _serverConnectionId, [], [], packetNumber, packetNumberLength, plaintext, _tls.ClientHandshakeKeys, _suite);
+            QuicLongHeaderPacketType.Handshake, _serverConnectionId, [], [], packetNumber, packetNumberLength, plaintext, _clientHandshakeKeys, _suite);
         _handshakeSpace.NextPacketNumber++;
         _clientHandshakePackets++;
         SendDatagramLocked(packet);
         _lastActivityMs = NowMsLocked();
+        DiscardInitialKeysLocked();
     }
 
     private byte[] EnsureMinimumPlaintextLength(byte[] plaintext, int packetNumberLength)

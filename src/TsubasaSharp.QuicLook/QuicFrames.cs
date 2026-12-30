@@ -153,7 +153,7 @@ public static class QuicFrameParser
                 {
                     (ulong maximumStreams, int p1) = ReadVarInt(plaintext, position, "MAX_STREAMS");
                     position = p1;
-                    frames.Add(new QuicMaxStreamsFrame(type == 0x13, maximumStreams));
+                    frames.Add(new QuicMaxStreamsFrame(type == 0x12, maximumStreams));
                     break;
                 }
                 case 0x14:
@@ -176,7 +176,7 @@ public static class QuicFrameParser
                 {
                     (ulong streamLimit, int p1) = ReadVarInt(plaintext, position, "STREAMS_BLOCKED");
                     position = p1;
-                    frames.Add(new QuicStreamsBlockedFrame(type == 0x17, streamLimit));
+                    frames.Add(new QuicStreamsBlockedFrame(type == 0x16, streamLimit));
                     break;
                 }
                 case 0x18:

@@ -47,7 +47,7 @@ public static class QuicPacketProtection
         if (destinationConnectionId.Length > 20) throw new ArgumentException("QUIC destination connection ID exceeds 20 bytes.", nameof(destinationConnectionId));
         if (sourceConnectionId.Length > 20) throw new ArgumentException("QUIC source connection ID exceeds 20 bytes.", nameof(sourceConnectionId));
         if (packetNumberLength < 1 || packetNumberLength > 4) throw new ArgumentOutOfRangeException(nameof(packetNumberLength));
-        if (packetNumber >= (1UL << (8 * packetNumberLength))) throw new ArgumentOutOfRangeException(nameof(packetNumber));
+        if (packetNumber >= (1UL << 62)) throw new ArgumentOutOfRangeException(nameof(packetNumber));
         if (packetType != QuicLongHeaderPacketType.Initial && token.Length != 0) throw new ArgumentException("Only Initial packets carry a token.", nameof(token));
         int payloadLength = checked(packetNumberLength + plaintext.Length + 16);
         byte[] lengthField = QuicVarInt.Encode((ulong)payloadLength);
@@ -98,7 +98,7 @@ public static class QuicPacketProtection
         ArgumentNullException.ThrowIfNull(suite);
         if (destinationConnectionId.Length > 20) throw new ArgumentException("QUIC destination connection ID exceeds 20 bytes.", nameof(destinationConnectionId));
         if (packetNumberLength < 1 || packetNumberLength > 4) throw new ArgumentOutOfRangeException(nameof(packetNumberLength));
-        if (packetNumber >= (1UL << (8 * packetNumberLength))) throw new ArgumentOutOfRangeException(nameof(packetNumber));
+        if (packetNumber >= (1UL << 62)) throw new ArgumentOutOfRangeException(nameof(packetNumber));
         int prefixLength = 1 + destinationConnectionId.Length;
         int payloadLength = checked(packetNumberLength + plaintext.Length + 16);
         byte[] packet = new byte[checked(prefixLength + payloadLength)];

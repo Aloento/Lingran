@@ -28,7 +28,7 @@ Windows TUN 显式启用：Wintun IPv4 TCP 数据包 → TunPipeline → TCP 终
 | **服务端** | `ServerHost`、`Cover`、`Auth`、`Config` | 严格配置加载、HTTPS cover 监听器、cover/QUIC 证书处理、bearer 令牌生命周期、可选出口服务，以及显式启用的宿主自持 ACME 生命周期（公共 CA/实时 DNS 未经资格验证）。 |
 | **出口** | `Exit` | 版本 1 数值 TCP/UDP 线格式编解码、授权器/连接器契约与套接字连接器。默认拒绝；无 DNS、NAT 或防火墙；UDP 仅为尽力而为。 |
 | **平台显式启用** | `Tun.Host`、`Tun`、`SplitTun`、`SystemProxy.Host`、`SystemTuning` | 前台 Windows TUN 切片、系统代理事务辅助、Linux TCP 调优命令。全部需要显式参数或同意；都不属于默认代理路径。 |
-| **桌面** | `Desktop`、`Desktop.Runtime`、`Desktop.Core` | 共享进程内运行时的 Avalonia 开发者预览。仅 LegacyV0/TCP；DATAGRAM 关闭；未打包。 |
+| **桌面** | `Desktop`、`Desktop.Runtime`、`Desktop.Core` | 共享进程内运行时的 Avalonia 开发者预览。默认 LegacyV0/TCP，可显式启用 `http3Exit`（可选 `lookProfile: u2Look`）；DATAGRAM 关闭；未打包。 |
 | **配置** | `Config` | 严格版本化 JSON 契约、密钥引用、校验与脱敏序列化。解析不读取密钥，也不绑定套接字。 |
 | **QUIC-L3/1 库（未接入）** | `L3`、`L3.Quic` | 确定性 QUIC-L3/1 协议核心与 MsQuic 回环客户端/服务端会话（M1），仅提供内存 TUN 接缝。CLI、ServerHost 与 Windows TUN 均未组合它们；不交付操作系统 TUN、路由、网关或转发运行时。 |
 

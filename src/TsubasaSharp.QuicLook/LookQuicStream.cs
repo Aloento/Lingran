@@ -156,6 +156,7 @@ public sealed class LookQuicStream : IAsyncDisposable
             if (Disposed) return;
             if (CanSend && !SendReset && !FinSent) _connection.RequestResetStreamLocked(this, 0);
             if (CanReceive && !ReceiveStopped && !_finReceived && _recvResetError is null) ReceiveStopped = true;
+            DiscardReceiveCreditLocked();
             Disposed = true;
             WriteBuffer.Clear();
             Retransmit.Clear();
@@ -224,6 +225,7 @@ public sealed class LookQuicStream : IAsyncDisposable
         }
         _finalSize = finalSize;
         _recvResetError = errorCode;
+        DiscardReceiveCreditLocked();
         _recvChunks.Clear();
         _recvBuffer.Clear();
         _recvReadIndex = 0;
@@ -234,6 +236,14 @@ public sealed class LookQuicStream : IAsyncDisposable
     {
         if (!CanSend) throw new QuicProtocolException("STOP_SENDING received for a receive-only stream " + Id + ".");
         if (!SendReset && !FinSent) _connection.RequestResetStreamLocked(this, errorCode);
+    }
+
+    private void DiscardReceiveCreditLocked()
+    {
+        if (!CanReceive || _highestReceivedOffset <= ConsumedBytes) return;
+        ulong delta = _highestReceivedOffset - ConsumedBytes;
+        ConsumedBytes = _highestReceivedOffset;
+        _connection.NotifyStreamDiscardedLocked(delta);
     }
 
     private void VerifyOverlapLocked(ulong offset, ReadOnlySpan<byte> data)

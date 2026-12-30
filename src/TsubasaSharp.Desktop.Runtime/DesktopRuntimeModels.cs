@@ -200,7 +200,7 @@ public static class DesktopRuntimeCapabilities
     [
         new() { Id = "transport.quic-stream-tls13", Name = "QUIC-STREAM/1 over TLS 1.3", Available = true, Detail = "Composed through TsubasaSharp.QuicStreams with caller-supplied trust roots, strict hostname validation and TLS 1.3 only." },
         new() { Id = "entry.socks5-connect", Name = "SOCKS5 CONNECT", Available = true, Detail = "Served on the real loopback mixed entry endpoint." },
-        new() { Id = "entry.socks5-udp-associate", Name = "SOCKS5 UDP ASSOCIATE", Available = false, Detail = "Unavailable on the thin QUIC-STREAM/1 carrier: it carries TCP flows only and has no datagram path yet." },
+        new() { Id = "entry.socks5-udp-associate", Name = "SOCKS5 UDP ASSOCIATE", Available = false, Detail = "Disabled in the desktop runtime; configuration that enables DATAGRAM is rejected." },
         new() { Id = "entry.http-connect", Name = "HTTP CONNECT", Available = true, Detail = "Served on the same loopback entry endpoint as SOCKS5." },
         new() { Id = "dns.custom", Name = "Explicit DNS host", Available = true, Detail = "Custom DNS pools run in-process and require explicit trust roots for DoH/DoT; UDP/TCP upstreams are explicit." },
         new() { Id = "policy.builtin-rulesets", Name = "Compiled rules and built-in rule sets", Available = true, Detail = "Compiled by PolicyCompiler with BuiltinPolicyRuleSetCatalog, or an explicit RuleSetBundleStore snapshot loaded at configuration load." },
@@ -210,7 +210,7 @@ public static class DesktopRuntimeCapabilities
         new() { Id = "fake-ip", Name = "Fake-IP DNS", Available = false, Detail = "Not supported. Fake-IP fields fail closed; no implicit DNS fallback exists." },
         new() { Id = "lan-share", Name = "LAN sharing", Available = false, Detail = "Not supported. The entry listens on loopback only." },
         new() { Id = "relay", Name = "Relay", Available = false, Detail = "Not exposed by this runtime or its configuration." },
-        new() { Id = "http3", Name = "HTTP/3 carrier", Available = false, Detail = "H3 is disabled and absent from this runtime composition." },
+        new() { Id = "http3", Name = "HTTP/3 exit profile", Available = true, Detail = "Explicit opt-in through quicStream.profile: http3Exit, including the client lookProfile: u2Look selection; the default remains LegacyV0." },
         new() { Id = "traffic-metrics", Name = "Latency / throughput / carrier connections", Available = false, Detail = "Not measured. Values are omitted rather than fabricated; only the local entry connection count is reported from ClientHost." },
     ];
 }
@@ -260,7 +260,7 @@ public static class DesktopRuntimeValidationNotEvaluated
     [
         "server-reachability: ValidateAsync does not open a connection; ConnectAsync performs the real TLS 1.3 QUIC-STREAM/1 handshake.",
         "policy-health-probes: ValidateAsync compiles the policy and enables ClientHost-derived health at runtime only; it runs no latency or reachability measurement.",
-        "tun, system-proxy, fake-ip, lan-share, relay, http3: unsupported and fail closed; no system setting is read or changed.",
+        "tun, system-proxy, fake-ip, lan-share, relay: unsupported and fail closed; no system setting is read or changed.",
         "node-snapshot-store: not part of Original configuration loading; no snapshot bundle is read or written by this runtime.",
     ];
 }

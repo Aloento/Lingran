@@ -27,6 +27,7 @@ try
         "m2-proof" => M2Proof(args, jsonOptions),
         "m3-handshake" => M3Handshake(args, jsonOptions),
         "m3-cover" => M3Cover(args, jsonOptions),
+        "m3-requests" => M3Requests(args, jsonOptions),
         "m3-tunnel" => M3Tunnel(args, jsonOptions),
         _ => UnknownCommand(args[0]),
     };
@@ -660,6 +661,111 @@ static int M3Cover(string[] args, JsonSerializerOptions jsonOptions)
     }
 }
 
+static int M3Requests(string[] args, JsonSerializerOptions jsonOptions)
+{
+    if (!TryGetOption(args, "--port", out string? portText) || !int.TryParse(portText, out int port) || port <= 0 || port > 65535 ||
+        !TryGetOption(args, "--root", out string? rootPath))
+    {
+        Console.Error.WriteLine("usage: m3-requests --port <udp-port> --root <trust-root.pem> [--host 127.0.0.1] [--sni localhost] [--count 120] [--json-out <file>]");
+        return 2;
+    }
+    string host = TryGetOption(args, "--host", out string? hostOption) ? hostOption : "127.0.0.1";
+    string sni = GetSni(args);
+    int count = 120;
+    if (TryGetOption(args, "--count", out string? countOption) && (!int.TryParse(countOption, out count) || count < 1 || count > 5000))
+    {
+        Console.Error.WriteLine("error: --count must be an integer between 1 and 5000");
+        return 2;
+    }
+    var (probeName, probeSha) = GetProbeBinaryIdentity();
+    string sourceCommit = GetSourceCommit();
+    string sourceDirty = GetSourceDirty();
+    string sourceState = GetSourceState();
+    var watch = Stopwatch.StartNew();
+    LookHttp3Client? client = null;
+    LookHttp3Request? request = null;
+    int completed = 0;
+    long totalBodyBytes = 0;
+    ulong firstStreamId = 0;
+    ulong lastStreamId = 0;
+    try
+    {
+        X509Certificate2Collection roots = LookCertificateValidator.LoadTrustRootsFromPemFile(rootPath);
+        var validation = new LookCertificateValidationOptions { TrustRoots = roots, ExpectedServerName = sni };
+        IPAddress address = IPAddress.TryParse(host, out IPAddress? parsed) && parsed is not null
+            ? parsed
+            : Dns.GetHostAddresses(host).FirstOrDefault(static a => a.AddressFamily == AddressFamily.InterNetwork) ?? throw new SocketException((int)SocketError.HostNotFound);
+        var quicOptions = new LookQuicConnectionOptions { RecordTrace = true, HandshakeTimeout = TimeSpan.FromSeconds(15) };
+        client = LookHttp3Client.ConnectAsync(address, port, validation, quicOptions).GetAwaiter().GetResult();
+        byte[] buffer = new byte[8192];
+        for (int index = 0; index < count; index++)
+        {
+            request = client.OpenRequestAsync("GET", sni, "/").GetAwaiter().GetResult();
+            LookHttp3ResponseHeaders headers = request.ResponseHeaders.GetAwaiter().GetResult();
+            if (headers.StatusCode != 200) throw new IOException("Request " + (index + 1) + " returned HTTP status " + headers.StatusCode + ".");
+            long bodyLength = 0;
+            while (true)
+            {
+                int read = request.ReadDataAsync(buffer).AsTask().GetAwaiter().GetResult();
+                if (read == 0) break;
+                bodyLength += read;
+                if (bodyLength > 1024 * 1024) throw new IOException("Cover response body exceeded the 1 MiB probe limit.");
+            }
+            if (bodyLength == 0) throw new IOException("Request " + (index + 1) + " returned an empty body.");
+            if (index == 0) firstStreamId = request.Stream.Id;
+            lastStreamId = request.Stream.Id;
+            totalBodyBytes += bodyLength;
+            request.Dispose();
+            request = null;
+            completed++;
+        }
+        DecodedFirstFlight decoded = QuicInitialCaptureDecoder.Decode(client.Connection.FirstFlightCapture);
+        LookSampleEvaluation sampleEvaluation = LookInvariantOracle.EvaluateSample(decoded, sni);
+        bool passed = completed == count && sampleEvaluation.Pass;
+        var report = new
+        {
+            passed,
+            generatedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
+            sourceCommit, sourceDirty, sourceState,
+            probeBinaryName = probeName,
+            probeBinarySha256 = probeSha,
+            captureMode = "real-http3-sequential-requests",
+            host, port, sni, requestedCount = count, completedCount = completed,
+            firstStreamId, lastStreamId, totalBodyBytes,
+            elapsedMilliseconds = Math.Round(watch.Elapsed.TotalMilliseconds, 3),
+            cipherSuite = "0x" + client.Connection.CipherSuiteId.ToString("x4"),
+            keyShareGroup = client.Connection.KeyShareGroup is ushort group ? "0x" + group.ToString("x4") : null,
+            firstFlightEvaluation = sampleEvaluation,
+            traceDatagramCount = client.Connection.GetTrace().Count,
+        };
+        try { client.Dispose(); } catch { } client = null;
+        WriteJsonOutput(JsonSerializer.Serialize(report, jsonOptions), args);
+        return passed ? 0 : 1;
+    }
+    catch (Exception ex) when (ex is not OutOfMemoryException)
+    {
+        try { request?.Dispose(); } catch { }
+        try { client?.Dispose(); } catch { }
+        var report = new
+        {
+            passed = false,
+            generatedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
+            sourceCommit, sourceDirty, sourceState,
+            probeBinaryName = probeName,
+            probeBinarySha256 = probeSha,
+            captureMode = "real-http3-sequential-requests",
+            host, port, sni, requestedCount = count, completedCount = completed,
+            firstStreamId, lastStreamId, totalBodyBytes,
+            elapsedMilliseconds = Math.Round(watch.Elapsed.TotalMilliseconds, 3),
+            error = ex.Message,
+            errorType = ex.GetType().Name,
+            innerError = ex.InnerException?.Message,
+        };
+        WriteJsonOutput(JsonSerializer.Serialize(report, jsonOptions), args);
+        return 1;
+    }
+}
+
 static int M3Tunnel(string[] args, JsonSerializerOptions jsonOptions)
 {
     if (!TryGetOption(args, "--port", out string? portText) || !int.TryParse(portText, out int port) || port <= 0 || port > 65535 ||
@@ -863,6 +969,7 @@ static void PrintUsage()
     Console.WriteLine("  m2-proof --out <output-dir> --port <udp-port> --root <trust-root.pem> [--host 127.0.0.1] [--sni <look-name>] [--count 6] [--timeout-ms 15000] [--reports <reports-dir> --evidence <u2-invariants-run-dir>]");
     Console.WriteLine("  m3-handshake --port <udp-port> --root <trust-root.pem> [--host 127.0.0.1] [--sni <look-name>] [--timeout-ms 15000] [--trace-out <trace.jsonl>] [--json-out <file>]");
     Console.WriteLine("  m3-cover --port <udp-port> --root <trust-root.pem> [--host 127.0.0.1] [--sni <look-name>] [--json-out <file>]");
+    Console.WriteLine("  m3-requests --port <udp-port> --root <trust-root.pem> [--host 127.0.0.1] [--sni <look-name>] [--count 120] [--json-out <file>]");
     Console.WriteLine("  m3-tunnel --port <udp-port> --root <trust-root.pem> --exit-port <tcp-echo-port> --token-file <file> [--host 127.0.0.1] [--sni <look-name>] [--payload <text>] [--json-out <file>]");
 }
 

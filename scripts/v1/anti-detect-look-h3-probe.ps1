@@ -7,6 +7,7 @@ param(
     [string]$LookName = 'localhost',
     [string]$HostAddress = '127.0.0.1',
     [string]$Payload = 'tsubasa-anti-detect-look-echo',
+    [int]$RequestCount = 120,
     [string]$Configuration = 'Release',
     [string]$Dotnet = 'dotnet',
     [switch]$NoBuild
@@ -28,6 +29,11 @@ New-Item -ItemType Directory -Force -Path $outFull | Out-Null
 $coverReport = Join-Path $outFull 'cover.json'
 & $Dotnet @($probeDll, 'm3-cover', '--host', $HostAddress, '--port', $Port, '--root', $RootCertificatePem, '--sni', $LookName, '--json-out', $coverReport) | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Error "HTTP/3 cover probe failed; see $coverReport"; exit $LASTEXITCODE }
+if ($RequestCount -gt 0) {
+    $requestsReport = Join-Path $outFull 'requests.json'
+    & $Dotnet @($probeDll, 'm3-requests', '--host', $HostAddress, '--port', $Port, '--root', $RootCertificatePem, '--sni', $LookName, '--count', $RequestCount, '--json-out', $requestsReport) | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Error "HTTP/3 sequential-request probe failed; see $requestsReport"; exit $LASTEXITCODE }
+}
 if ($ExitPort -ne 0) {
     $tunnelReport = Join-Path $outFull 'tunnel.json'
     & $Dotnet @($probeDll, 'm3-tunnel', '--host', $HostAddress, '--port', $Port, '--root', $RootCertificatePem, '--sni', $LookName, '--exit-port', $ExitPort, '--token-file', $TokenFile, '--payload', $Payload, '--json-out', $tunnelReport) | Out-Null

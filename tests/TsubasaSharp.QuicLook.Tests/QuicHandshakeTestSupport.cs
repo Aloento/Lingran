@@ -19,7 +19,14 @@ internal sealed record SyntheticServerOptions(
     bool CorruptFinished = false,
     bool CorruptCertificateVerify = false,
     bool ExpiredCertificate = false,
-    bool ExpectClientReject = false);
+    bool ExpectClientReject = false,
+    int InitialMaxStreamsBidi = 0,
+    int InitialMaxStreamsUni = 0,
+    ulong InitialMaxData = 0,
+    ulong InitialMaxStreamDataBidiRemote = 0,
+    ulong InitialMaxStreamDataUni = 0,
+    bool SendForgedInitialBeforeFinished = false,
+    bool SendForgedHandshakeBeforeFinished = false);
 
 internal sealed record SyntheticServerOutcome(
     int ClientHelloLength,
@@ -39,6 +46,15 @@ internal sealed class SyntheticQuicServer : IDisposable
     private readonly ECDsa _leafKey;
     private readonly Task<SyntheticServerOutcome> _completion;
     private readonly byte[] _serverCid = Convert.FromHexString("a1a2a3a4a5a6a7a8");
+    private readonly object _sendGate = new();
+    private QuicPacketProtectionKeys? _storedInitialKeys;
+    private QuicPacketProtectionKeys? _storedHandshakeKeys;
+    private QuicPacketProtectionKeys? _storedApplicationKeys;
+    private Tls13CipherSuiteInfo? _storedSuite;
+    private EndPoint? _clientRemote;
+    private int _nextServerInitialPn = 1;
+    private int _nextServerHandshakePn = 1;
+    private int _nextServerOneRttPn = 1;
 
     public int Port { get; }
     public X509Certificate2Collection TrustRoots { get; }
@@ -75,6 +91,84 @@ internal sealed class SyntheticQuicServer : IDisposable
         _leafKey.Dispose();
         _leafCertificate.Dispose();
         _caCertificate.Dispose();
+    }
+
+    public void SendServerInitialPacket(byte[] plaintext)
+    {
+        ArgumentNullException.ThrowIfNull(plaintext);
+        lock (_sendGate)
+        {
+            if (_storedInitialKeys is null || _storedSuite is null || _clientRemote is null)
+                throw new InvalidOperationException("Synthetic server Initial keys are not ready.");
+            ulong packetNumber = (ulong)_nextServerInitialPn++;
+            int pnLength = packetNumber <= 0xff ? 1 : packetNumber <= 0xffff ? 2 : 3;
+            byte[] packet = QuicPacketProtection.ProtectLongHeader(
+                QuicLongHeaderPacketType.Initial, [], _serverCid, [], packetNumber, pnLength,
+                PadPlaintext(plaintext), _storedInitialKeys, _storedSuite);
+            _socket.SendTo(packet, _clientRemote);
+        }
+    }
+
+    public void SendServerHandshakePacket(byte[] plaintext)
+    {
+        ArgumentNullException.ThrowIfNull(plaintext);
+        lock (_sendGate)
+        {
+            if (_storedHandshakeKeys is null || _storedSuite is null || _clientRemote is null)
+                throw new InvalidOperationException("Synthetic server Handshake keys are not ready.");
+            ulong packetNumber = (ulong)_nextServerHandshakePn++;
+            int pnLength = packetNumber <= 0xff ? 1 : packetNumber <= 0xffff ? 2 : 3;
+            byte[] packet = QuicPacketProtection.ProtectLongHeader(
+                QuicLongHeaderPacketType.Handshake, [], _serverCid, [], packetNumber, pnLength,
+                PadPlaintext(plaintext), _storedHandshakeKeys, _storedSuite);
+            _socket.SendTo(packet, _clientRemote);
+        }
+    }
+
+    public void SendServerOneRttPacket(byte[] plaintext)
+    {
+        ArgumentNullException.ThrowIfNull(plaintext);
+        lock (_sendGate)
+        {
+            if (_storedApplicationKeys is null || _storedSuite is null || _clientRemote is null)
+                throw new InvalidOperationException("Synthetic server 1-RTT keys are not ready.");
+            ulong packetNumber = (ulong)_nextServerOneRttPn++;
+            int pnLength = packetNumber <= 0xff ? 1 : packetNumber <= 0xffff ? 2 : 3;
+            byte[] packet = QuicPacketProtection.ProtectShortHeader(
+                [], packetNumber, pnLength, false, PadPlaintext(plaintext), _storedApplicationKeys, _storedSuite);
+            _socket.SendTo(packet, _clientRemote);
+        }
+    }
+
+    private static byte[] PadPlaintext(byte[] plaintext)
+    {
+        if (plaintext.Length >= 32) return plaintext.ToArray();
+        byte[] padded = new byte[32];
+        plaintext.CopyTo(padded, 0);
+        return padded;
+    }
+
+    internal static byte[] BuildForbiddenFramesPlaintext(int length)
+    {
+        using var frames = new MemoryStream();
+        frames.Write(QuicFrameParser.BuildStreamFrame(3, 0, false, Encoding.ASCII.GetBytes("FORGED-AT-INITIAL")));
+        frames.Write(QuicFrameParser.BuildResetStreamFrame(3, 0, 5));
+        frames.Write(QuicFrameParser.BuildStopSendingFrame(3, 0));
+        frames.Write(QuicFrameParser.BuildMaxDataFrame(999_999_999));
+        frames.Write(QuicFrameParser.BuildMaxStreamDataFrame(3, 999_999_999));
+        frames.Write(QuicFrameParser.BuildMaxStreamsFrame(true, 999));
+        frames.Write(QuicFrameParser.BuildMaxStreamsFrame(false, 999));
+        frames.Write(QuicFrameParser.BuildDataBlockedFrame(999));
+        frames.Write(QuicFrameParser.BuildStreamDataBlockedFrame(3, 999));
+        frames.Write(QuicFrameParser.BuildStreamsBlockedFrame(true, 999));
+        frames.WriteByte(0x1e);
+        frames.Write(QuicFrameParser.BuildConnectionCloseFrame(true, 1, null, "forged"));
+        frames.Write(new byte[] { 0x31, 0x02, 0xaa, 0xbb });
+        byte[] forged = frames.ToArray();
+        int total = Math.Max(length, forged.Length);
+        byte[] result = new byte[total];
+        forged.CopyTo(result, 0);
+        return result;
     }
 
     private SyntheticServerOutcome Run()
@@ -205,6 +299,14 @@ internal sealed class SyntheticQuicServer : IDisposable
             QuicPacketProtectionKeys serverApplicationKeys = Tls13KeySchedule.DeriveQuicKeys(chosenSuite, serverApplicationSecret);
             QuicPacketProtectionKeys clientApplicationKeys = Tls13KeySchedule.DeriveQuicKeys(chosenSuite, clientApplicationSecret);
             _ = clientApplicationKeys;
+            lock (_sendGate)
+            {
+                _storedInitialKeys = serverInitialKeys;
+                _storedHandshakeKeys = serverHandshakeKeys;
+                _storedApplicationKeys = serverApplicationKeys;
+                _storedSuite = chosenSuite;
+                _clientRemote = new IPEndPoint(((IPEndPoint)remote).Address, ((IPEndPoint)remote).Port);
+            }
 
             byte[] serverHelloPlaintext = new byte[1200];
             byte[] serverHelloFrame = QuicFrameParser.BuildCryptoFrame(0, serverHello);
@@ -229,11 +331,17 @@ internal sealed class SyntheticQuicServer : IDisposable
                 }
             }
 
+            if (_options.SendForgedInitialBeforeFinished)
+                SendServerInitialPacket(BuildForbiddenFramesPlaintext(1200));
+
             byte[] handshakeFlight = Concat(encryptedExtensions, certificate, certificateVerify, serverFinished);
             byte[] handshakeFrame = QuicFrameParser.BuildCryptoFrame(0, handshakeFlight);
             byte[] serverHandshakePacket = QuicPacketProtection.ProtectLongHeader(
                 QuicLongHeaderPacketType.Handshake, [], _serverCid, [], 0, 1, handshakeFrame, serverHandshakeKeys, chosenSuite);
             _socket.SendTo(serverHandshakePacket, remote);
+
+            if (_options.SendForgedHandshakeBeforeFinished)
+                SendServerHandshakePacket(BuildForbiddenFramesPlaintext(160));
 
             while (!clientFinishedValid && !handshakeDoneSent)
             {
@@ -312,13 +420,36 @@ internal sealed class SyntheticQuicServer : IDisposable
         return BuildHandshakeMessage(2, body);
     }
 
-    private static byte[] BuildEncryptedExtensions(byte[] originalDcid)
+    private byte[] BuildEncryptedExtensions(byte[] originalDcid)
     {
         byte[] alpn = Concat(U16(0x0010), Vec16(new byte[] { 0x00, 0x03, 0x02, (byte)'h', (byte)'3' }));
-        byte[] transportParameters = Concat(new byte[] { 0x00, 0x08 }, originalDcid);
+        using var parameters = new MemoryStream();
+        WriteTransportParameter(parameters, 0x00, originalDcid);
+        WriteTransportParameter(parameters, 0x0f, _serverCid);
+        if (_options.InitialMaxStreamsBidi > 0) WriteVarIntParameter(parameters, 0x08, (ulong)_options.InitialMaxStreamsBidi);
+        if (_options.InitialMaxStreamsUni > 0) WriteVarIntParameter(parameters, 0x09, (ulong)_options.InitialMaxStreamsUni);
+        if (_options.InitialMaxData > 0) WriteVarIntParameter(parameters, 0x04, _options.InitialMaxData);
+        if (_options.InitialMaxStreamDataBidiRemote > 0) WriteVarIntParameter(parameters, 0x06, _options.InitialMaxStreamDataBidiRemote);
+        if (_options.InitialMaxStreamDataUni > 0) WriteVarIntParameter(parameters, 0x07, _options.InitialMaxStreamDataUni);
+        byte[] transportParameters = parameters.ToArray();
         byte[] quicTransportParameters = Concat(U16(0x0039), Vec16(transportParameters));
         byte[] extensions = Concat(alpn, quicTransportParameters);
         return BuildHandshakeMessage(8, Vec16(extensions));
+    }
+
+    private static void WriteVarIntParameter(Stream stream, ulong id, ulong value)
+    {
+        byte[] encoded = QuicVarInt.Encode(value);
+        WriteTransportParameter(stream, id, encoded);
+    }
+
+    private static void WriteTransportParameter(Stream stream, ulong id, byte[] value)
+    {
+        byte[] idBytes = QuicVarInt.Encode(id);
+        byte[] lengthBytes = QuicVarInt.Encode((ulong)value.Length);
+        stream.Write(idBytes);
+        stream.Write(lengthBytes);
+        stream.Write(value);
     }
 
     private byte[] BuildCertificateMessage()
