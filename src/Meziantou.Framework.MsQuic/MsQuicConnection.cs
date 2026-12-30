@@ -128,6 +128,9 @@ public sealed class MsQuicConnection : IAsyncDisposable
     /// <summary>Gets the number of <see cref="TrySendDatagram(ReadOnlySpan{byte})"/> calls dropped because all pooled send slots were in use.</summary>
     public long DatagramSendPoolFullDrops => Interlocked.Read(ref _datagramSendPoolFullDrops);
 
+    /// <summary>Default payload capacity of each pooled send slot; larger <see cref="TrySendDatagram(ReadOnlySpan{byte})"/> calls grow their slot on demand.</summary>
+    public const int DatagramSendPoolSlotCapacity = 2048;
+
     /// <summary>
     /// Gets a task that completes when the connection is closed, with the exception that describes why: an exception
     /// whose <see cref="MsQuicException.Error"/> is <see cref="MsQuicError.ConnectionAborted"/> when the peer closed it,
@@ -879,7 +882,7 @@ public sealed class MsQuicConnection : IAsyncDisposable
         private const int SlotCount = 1 << SlotBits;
         private const uint SlotMask = SlotCount - 1;
         private const uint GenerationMask = 0xFFFFFu;
-        private const int DefaultBufferCapacity = 2048;
+        private const int DefaultBufferCapacity = DatagramSendPoolSlotCapacity;
 
         private readonly object _gate = new();
         private readonly Slot[] _slots = new Slot[SlotCount];

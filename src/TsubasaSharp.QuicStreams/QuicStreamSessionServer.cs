@@ -1200,21 +1200,27 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
                 Volatile.Write(ref association.LastActivityTicks, Environment.TickCount64);
                 try
                 {
-                    // Best-effort fire-and-forget: the pooled native send copies header+payload without an array.
-                    if (!state.Connection.TrySendDatagram(header, buffer.AsSpan(0, result.Length)))
+                    if (header.Length + result.Length <= MsQuicConnection.DatagramSendPoolSlotCapacity)
                     {
-                        Interlocked.Increment(ref _datagramPoolFullDropped);
-                        // The QUIC send queue is already full; stop draining the upstream socket for a moment so
-                        // excess best-effort datagrams are shed cheaply by the socket buffer instead of burning CPU.
-                        try
+                        // Best-effort fire-and-forget: the pooled native send copies header+payload without an array.
+                        if (!state.Connection.TrySendDatagram(header, buffer.AsSpan(0, result.Length)))
                         {
+                            Interlocked.Increment(ref _datagramPoolFullDropped);
+                            // The QUIC send queue is already full; stop draining the upstream socket for a moment so
+                            // excess best-effort datagrams are shed cheaply by the socket buffer instead of burning CPU.
                             await Task.Delay(1, relayCts.Token).ConfigureAwait(false);
                         }
-                        catch (OperationCanceledException)
-                        {
-                            return;
-                        }
                     }
+                    else
+                    {
+                        // Keep pooled slots bounded at 2 KiB; jumbo datagrams use the awaiting allocation path.
+                        byte[] encoded = QuicStreamDatagramProtocol.EncodeDatagram(association.FlowId, buffer.AsSpan(0, result.Length));
+                        await state.Connection.SendDatagramAsync(encoded, relayCts.Token).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
                 }
                 catch (MsQuicException exception) when (exception.Error == MsQuicError.DatagramTooLarge)
                 {

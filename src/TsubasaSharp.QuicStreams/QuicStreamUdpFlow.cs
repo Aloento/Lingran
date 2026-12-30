@@ -82,18 +82,53 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
         if (datagram.Length > maxPayload)
             return ValueTask.CompletedTask; // Best effort: oversized payloads are discarded and never split.
 
-        Span<byte> header = stackalloc byte[QuicStreamDatagramProtocol.DatagramHeaderLength];
-        QuicStreamDatagramProtocol.WriteDatagramHeader(FlowId, header);
+        if (datagram.Length + QuicStreamDatagramProtocol.DatagramHeaderLength <= MsQuicConnection.DatagramSendPoolSlotCapacity)
+        {
+            Span<byte> header = stackalloc byte[QuicStreamDatagramProtocol.DatagramHeaderLength];
+            QuicStreamDatagramProtocol.WriteDatagramHeader(FlowId, header);
+            try
+            {
+                // Best-effort fire-and-forget: a full wrapper send pool drops this datagram without blocking ingestion.
+                _connection.TrySendDatagram(header, datagram.Span);
+                return ValueTask.CompletedTask;
+            }
+            catch (MsQuicException exception) when (exception.Error == MsQuicError.DatagramTooLarge)
+            {
+                // Path MTU or peer DATAGRAM limits can shrink below the previous value; drop best effort.
+                return ValueTask.CompletedTask;
+            }
+            catch (Exception exception) when (exception is MsQuicException or ObjectDisposedException or InvalidOperationException)
+            {
+                MarkClosed();
+                throw new IOException("The QUIC-STREAM/1 UDP datagram could not be sent because the association closed.", exception);
+            }
+        }
+
+        // Keep pooled slots bounded at 2 KiB; rare jumbo datagrams use the awaiting allocation path instead.
+        return SendThroughAwaitablePathAsync(datagram, cancellationToken);
+    }
+
+    private async ValueTask SendThroughAwaitablePathAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken)
+    {
+        byte[] encoded;
         try
         {
-            // Best-effort fire-and-forget: a full wrapper send pool drops this datagram without blocking ingestion.
-            _connection.TrySendDatagram(header, datagram.Span);
-            return ValueTask.CompletedTask;
+            encoded = QuicStreamDatagramProtocol.EncodeDatagram(FlowId, datagram.Span);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return;
+        }
+        try
+        {
+            await _connection.SendDatagramAsync(encoded, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (MsQuicException exception) when (exception.Error == MsQuicError.DatagramTooLarge)
         {
-            // Path MTU or peer DATAGRAM limits can shrink below the previous value; drop best effort.
-            return ValueTask.CompletedTask;
         }
         catch (Exception exception) when (exception is MsQuicException or ObjectDisposedException or InvalidOperationException)
         {
