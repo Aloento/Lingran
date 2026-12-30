@@ -1,0 +1,38 @@
+# C1 implementation notes — round-2 review fixes and frozen clarifications
+
+Status: NON-GATE preparation only. C1 has NOT been run; no gate claim is made; A1 was not contacted. This note records changes made in response to the independent round-2 review and the lead's frozen interpretation (2026-12-30). The accepted design and gate thresholds are unchanged; this file is implementation/interpretation notes, not a design amendment or gate approval.
+
+## Lead-frozen interpretation (no threshold/gate change)
+
+- **Per-session rate caps as implemented**: W2 aggregate 2 Mbit/s shared up+down; W3 shared 4 Mbit/s offered cap; W4 2 Mbit/s each direction = 4 Mbit/s total; W5 aggregate 4 Mbit/s shared by 8 concurrent flows; W6 shared 4 Mbit/s sequential. W1 is idle. W4 sends 29 s at 2 Mbit/s each way (7,250,000 bytes each direction) to fit the 30 s cap.
+- **Feature window = each workload's declared observation duration**, not a blanket 30 s: W1 30 s, W2 120 s, W3 90 s, W4 30 s, W5 60 s, W6 90 s (W1..W6). W6 is never truncated at 30 s; its features include the full 90 s observation, including the 30 s idle and second 512 KiB resume.
+- Mapping to code: `c1/common.py` frozen `WORKLOADS` table now has `feature_window_s` equal to the declared duration and `feature_window_us_for_workload`; `c1/campaign.py` passes the workload window for tunnel capture and `normal.observation_s` for normal capture to `extract_raw_file`; `c1/mechanics.py` applies the workload window to synthetic tunnel sessions. `c1/features.py` keeps a low-level 30 s default for direct callers, so callers must pass `window_us=feature_window_us_for_workload(workload_id)`; a unit test pins all six windows and checks that W6 includes post-30 s events.
+
+## Round-2 review findings
+
+### 1. Normal schedule execution order (contiguity and split transitions)
+
+- Normal rounds are whole clusters split chronologically in three blocks: rounds 0..8 train, 9..11 calibration, 12..14 holdout at default 15 rounds (target counts 30,000/10,000/10,000).
+- `make_normal_schedule` now builds rows per round, shuffles only within each round, and emits whole rounds in order 0..14. The executable row order therefore has one contiguous interval per round and exactly two split transitions (`train -> calibration -> holdout`) at defaults. `order_in_block` equals the global execution index.
+- `c1/campaign.py` defines `execution_order(rows)` (sort by `(round, order_in_block)`); both `run_tunnel_campaign` and `run_normal_campaign` call it, so both preserve the round-block order even if an on-disk schedule list is reordered.
+- Regression tests: `test_normal_execution_order_rounds_contiguous_two_split_transitions` (50,000-row ordered schedule: round intervals contiguous, order indices 0..N-1, exactly 2 split transitions, split sequence train/calibration/holdout) and `test_normal_splits_whole_round_clusters_no_leak` (whole-round clusters and per-profile counts).
+
+### 2. Bootstrap replicate guard in adjudication
+
+- `adjudicate_redteam` now requires `replicates >= 10000` (the frozen bootstrap count). With fewer than 10,000 replicates it raises `C1Error` by default before adjudicating.
+- The Python-only explicit `allow_small_nongate=True` flag is an engineering/test escape hatch for tiny fixtures; it sets `bootstrap_replicates_sufficient=false`, adds a readiness failure, and can never support the gate clause. With `allow_small_nongate=True`, `gate_redteam_clause_supported` is false and status is `C1_NOT_PROVEN_BLOCKED` / `NOT_PROVEN_BLOCKED` (never AWAIT) even if replicate count is otherwise 10,000.
+- Regression tests: `test_sub_10k_replicates_fail_closed_or_never_support_clause` (default raises at 10 replicates; explicit non-gate path returns blocked, not AWAIT, with readiness failure; full-minima fixture at 10,000 replicates is the only positive fixture support case in `test_full_minima_fixture_can_support_gate_clause_only_at_10k_replicates`).
+
+### 3. Train-half minima verified per candidate/workload without leaking D
+
+- Tunnel train rows remain anonymous in D/B: D has no candidate, workload, or map columns; B has none either.
+- `c1/schedule.py` assigns exactly one CSPRNG anonymous train group per (candidate, workload) cell (12 cells at defaults). `c1/custody.py` records the mapping `group_id -> {candidate, workload}` as `train_group_map` inside the custodian-only sealed payload (alongside labels). `c1/cli.py` decrypts the full payload in memory and passes `train_group_map` to `evaluate` and `adjudicate`; the map is never written to D/B or logs.
+- `gate_minima_failures(dev_rows, holdout_meta_by_sid, train_group_map)` now fails closed if the map is missing/invalid; requires exactly 12 anonymous train groups; requires exactly one mapped group per S2/U2 x W1-W6 cell; requires >=30 train sessions per cell (matching the 30 train/cell minimum); and rejects unbalanced counts across cells. At default targets each cell has 60 train sessions (360 total at minimum, 720 at target).
+- Regression tests: `test_custodian_train_group_map_per_cell_and_hidden_from_dev` (12 groups, one per cell, map not exposed in D), `test_unbalanced_or_missing_train_group_map_rejected` (missing map fails; removing one train row gives `train S2/W1 n=29 < 30` and unbalanced failure; an extra mapped group for a cell is rejected).
+- Truthful scope: this verifies the supplied custodian map against the D train rows and D-side normal/holdout counts. It is an attestation over custodian-supplied sealed data, not independent re-capture verification; a custodian who supplies a false map could miscertify provenance. Independent custodial audit of raw schedules/captures remains a gate procedural requirement.
+
+## Status and limits
+
+- No change to gate thresholds, workloads, primary comparator (S2 vs U2), secondary U1, or overall anti-detect verdict.
+- Local tests are mechanics/regression only. The full-minima fixture with 10,000 replicates exercises the bootstrap/adjudication path on synthetic scores, not real tunnel captures (fast suite 32 tests: 30 pass + 2 slow skipped, ~93 s; slow suite with `C1_SLOW_TESTS=1`: 2 pass). Real LightGBM training, real tunnel captures, independent R1/R2, and the concurrent isolated normal/background gate orchestrator are not available/verified locally.
+- C1 remains NOT RUN/BLOCKED; overall anti-detect remains SUPERIOR-ELIGIBLE / NOT PROVEN. No A1 contact.

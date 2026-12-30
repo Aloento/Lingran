@@ -21,12 +21,21 @@ from typing import Any
 from .capture import TcpdumpCapturer, shape_records_from_pcap_file
 from .common import (
     C1Error, DEFAULT_SEED, GATE_STATUS_NONGATE, JsonlStreamWriter, WORKLOADS,
-    canonical_json, read_json, sha256_file, utc_now, write_json,
+    canonical_json, feature_window_us_for_workload, read_json, sha256_file, utc_now, write_json,
 )
 from .features import FEATURE_NAMES, FEATURE_NAMES_SHA256, FEATURE_VERSION, extract_raw_file, validate_feature_row
 from .normal import run_normal_profile
 from .schedule import make_normal_schedule, make_tunnel_schedule, schedule_minima_failures
 from .workloads import DirectTcpAdapter, Socks5TcpAdapter, run_workload
+
+
+def execution_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Canonical capture order: whole rounds ascending, then order within round.
+
+    Used by both runners so an on-disk schedule (including one written with a
+    different list order) is always executed in round-block order.
+    """
+    return sorted(rows, key=lambda r: (int(r["round"]), int(r["order_in_block"])))
 
 
 def plan_campaign(manifest_path: Path | str, out_dir: Path | str) -> dict[str, Any]:
@@ -138,7 +147,7 @@ def _require_nongate_capture(man: dict[str, Any]) -> str:
     return GATE_STATUS_NONGATE
 
 
-def _capture_one(man: dict[str, Any], out: Path, sid: str, run_fn: Any, tmp_pcap: Path, keep_pcap: bool) -> dict[str, Any]:
+def _capture_one(man: dict[str, Any], out: Path, sid: str, run_fn: Any, tmp_pcap: Path, keep_pcap: bool, window_us: int) -> dict[str, Any]:
     cap = man["capture"]
     filt = cap.get("bpf_filter")
     if not filt:
@@ -153,12 +162,12 @@ def _capture_one(man: dict[str, Any], out: Path, sid: str, run_fn: Any, tmp_pcap
     shp = shape_records_from_pcap_file(tmp_pcap, sid, cap["client_ip"], cap["server_ip"], client_port=cap.get("client_port"), server_port=cap.get("server_port"), snaplen_expected=96)
     raw_path = out / "raw-shape" / f"{sid}.jsonl"
     write_jsonl(raw_path, shp["records"])
-    feat = extract_raw_file(raw_path, sid)
+    feat = extract_raw_file(raw_path, sid, window_us=window_us)
     validate_feature_row(feat)
     pcap_hash = sha256_file(tmp_pcap)
     if not keep_pcap:
         tmp_pcap.unlink()
-    return {"result": res, "capture": {"records": len(shp["records"]), "stats": shp["stats"], "pcap_sha256": pcap_hash, "capture_seconds": t_cap1 - t_cap0, "raw_retained": bool(keep_pcap)}, "feature": feat, "raw_path": str(raw_path)}
+    return {"result": res, "capture": {"records": len(shp["records"]), "stats": shp["stats"], "pcap_sha256": pcap_hash, "capture_seconds": t_cap1 - t_cap0, "raw_retained": bool(keep_pcap), "feature_window_us": int(window_us)}, "feature": feat, "raw_path": str(raw_path)}
 
 
 def run_tunnel_campaign(manifest_path: Path | str, out_dir: Path | str, plan_dir: Path | str | None = None) -> dict[str, Any]:
@@ -176,7 +185,7 @@ def run_tunnel_campaign(manifest_path: Path | str, out_dir: Path | str, plan_dir
     if not (pdir / "schedules/tunnel-schedule.json").exists():
         plan_campaign(manifest_path, pdir)
     sched = read_json(pdir / "schedules/tunnel-schedule.json")
-    rows = sorted(sched["sessions"], key=lambda r: (int(r["round"]), int(r["order_in_block"])))
+    rows = execution_order(sched["sessions"])
     pgrp = _ProcessGroup()
     session_records: list[dict[str, Any]] = []
     keep_pcap = bool(man.get("capture", {}).get("keep_audit_pcap", False))
@@ -195,10 +204,11 @@ def run_tunnel_campaign(manifest_path: Path | str, out_dir: Path | str, plan_dir
                 adapter = Socks5TcpAdapter(ccfg["proxy_host"], ccfg["proxy_port"])
                 sid = row["session_id"]
                 seed = int(row["capture_seed"]) + int(row["order_in_block"]) + 1
+                window_us = feature_window_us_for_workload(row["workload"])
                 def run_fn(row=row, adapter=adapter, seed=seed, target=target) -> dict[str, Any]:
                     return run_workload(row["workload"], adapter, target["host"], int(target["port"]), seed=seed)
-                one = _capture_one(man, out, sid, run_fn, tmp_dir / f"{sid}.pcap", keep_pcap)
-                session_records.append({"session_id": sid, "candidate": cand, "workload": row["workload"], "round": row["round"], "split": row["split"], "dev_group": row["dev_group"], "result": one["result"], "capture": one["capture"]})
+                one = _capture_one(man, out, sid, run_fn, tmp_dir / f"{sid}.pcap", keep_pcap, window_us)
+                session_records.append({"session_id": sid, "candidate": cand, "workload": row["workload"], "round": row["round"], "split": row["split"], "dev_group": row["dev_group"], "feature_window_us": window_us, "result": one["result"], "capture": one["capture"]})
                 feature_writer.write(one["feature"])
                 write_json(out / "capture-progress.json", {"gate_status": GATE_STATUS_NONGATE, "completed": len(session_records), "total": len(rows), "updated_at_utc": utc_now(), "feature_rows_written": feature_writer.rows, "feature_bytes_written": feature_writer.bytes_written})
     finally:
@@ -223,7 +233,7 @@ def run_normal_campaign(manifest_path: Path | str, out_dir: Path | str, plan_dir
     if not (pdir / "schedules/normal-schedule.json").exists():
         plan_campaign(manifest_path, pdir)
     sched = read_json(pdir / "schedules/normal-schedule.json")
-    rows = sched["sessions"]
+    rows = execution_order(sched["sessions"])
     target = man["target"]
     nor = man.get("normal", {})
     keep_pcap = bool(man.get("capture", {}).get("keep_audit_pcap", False))
@@ -231,14 +241,15 @@ def run_normal_campaign(manifest_path: Path | str, out_dir: Path | str, plan_dir
     records: list[dict[str, Any]] = []
     adapter = DirectTcpAdapter()
     features_path = out / "features" / "all.jsonl"
+    normal_window_us = int(round(float(nor.get("observation_s", 30.0)) * 1_000_000))
     with JsonlStreamWriter(features_path) as feature_writer:
         for row in rows:
             sid = row["session_id"]
             seed = int(row["capture_seed"]) + int(row["order_in_block"]) + 1
             def run_fn(row=row, seed=seed) -> dict[str, Any]:
                 return run_normal_profile(row["profile"], adapter, target["host"], int(target["port"]), seed=seed, duration_s=float(nor.get("observation_s", 30.0)), udp_host=nor.get("udp_host"), udp_port=nor.get("udp_port"))
-            one = _capture_one(man, out, sid, run_fn, tmp_dir / f"{sid}.pcap", keep_pcap)
-            records.append({"session_id": sid, "profile": row["profile"], "round": row["round"], "split": row["split"], "dev_group": row["dev_group"], "result": one["result"], "capture": one["capture"]})
+            one = _capture_one(man, out, sid, run_fn, tmp_dir / f"{sid}.pcap", keep_pcap, normal_window_us)
+            records.append({"session_id": sid, "profile": row["profile"], "round": row["round"], "split": row["split"], "dev_group": row["dev_group"], "feature_window_us": normal_window_us, "result": one["result"], "capture": one["capture"]})
             feature_writer.write(one["feature"])
             write_json(out / "normal-progress.json", {"gate_status": GATE_STATUS_NONGATE, "completed": len(records), "total": len(rows), "updated_at_utc": utc_now(), "feature_rows_written": feature_writer.rows, "feature_bytes_written": feature_writer.bytes_written})
     write_json(out / "sessions-normal.json", {"gate_status": GATE_STATUS_NONGATE, "sessions": records})

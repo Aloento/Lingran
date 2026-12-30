@@ -392,8 +392,14 @@ def _tpr_at(scores: np.ndarray, threshold: float) -> float:
     return float(np.mean(scores >= threshold)) if scores.size else float("nan")
 
 
-def gate_minima_failures(dev_rows: list[dict[str, Any]], holdout_meta_by_sid: dict[str, dict[str, Any]]) -> list[str]:
-    """Check frozen C1 sampling minima for gate adjudication (fail closed)."""
+def gate_minima_failures(dev_rows: list[dict[str, Any]], holdout_meta_by_sid: dict[str, dict[str, Any]], train_group_map: dict[str, dict[str, str]] | None = None) -> list[str]:
+    """Check frozen C1 sampling minima per candidate/workload, failing closed.
+
+    D rows hide candidate/workload identity, so train minima are verified using the
+    custodian-only train_group_map (anonymous group_id -> candidate/workload). The map
+    must cover exactly the 12 S2/U2 x W1-W6 cells with one anonymous group per cell,
+    at least 30 train sessions per cell, and balanced train counts across cells.
+    """
     failures: list[str] = []
     normal_cal = sum(1 for r in dev_rows if r["label"] == "normal" and r["split"] == "calibration")
     normal_train = sum(1 for r in dev_rows if r["label"] == "normal" and r["split"] == "train")
@@ -417,11 +423,36 @@ def gate_minima_failures(dev_rows: list[dict[str, Any]], holdout_meta_by_sid: di
     for r in dev_rows:
         if r["label"] == "tunnel" and r["split"] == "train":
             train_groups[str(r["group_id"])] += 1
-    if len(train_groups) < len(WORKLOADS):
-        failures.append(f"tunnel train groups {len(train_groups)} < {len(WORKLOADS)}")
-    for g, n in sorted(train_groups.items()):
-        if n < 2 * MIN_HOLDOUT_TUNNEL_PER_CELL:
-            failures.append(f"tunnel train group {g} n={n} < {2 * MIN_HOLDOUT_TUNNEL_PER_CELL}")
+    expected_cells = [(c, w) for c in ("S2", "U2") for w in WORKLOADS]
+    if not train_group_map:
+        failures.append("custodian train_group_map missing: cannot verify 30 train sessions per candidate/workload")
+        return failures
+    cell_groups: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for gid, info in train_group_map.items():
+        if not isinstance(info, dict) or info.get("candidate") not in ("S2", "U2") or info.get("workload") not in WORKLOADS:
+            failures.append(f"train_group_map invalid entry for group {gid}")
+            continue
+        cell_groups[(str(info["candidate"]), str(info["workload"]))].add(str(gid))
+    cell_counts: dict[tuple[str, str], int] = defaultdict(int)
+    for gid, n in sorted(train_groups.items()):
+        info = train_group_map.get(gid)
+        if not isinstance(info, dict) or info.get("candidate") not in ("S2", "U2") or info.get("workload") not in WORKLOADS:
+            failures.append(f"tunnel train group {gid} has no valid custodian candidate/workload mapping")
+            continue
+        cell_counts[(str(info["candidate"]), str(info["workload"]))] += n
+    if len(train_groups) != len(expected_cells):
+        failures.append(f"tunnel train anonymous groups {len(train_groups)} != expected {len(expected_cells)} (2 candidates x {len(WORKLOADS)} workloads)")
+    counts: list[int] = []
+    for cell in expected_cells:
+        cand, w = cell
+        n = cell_counts.get(cell, 0)
+        counts.append(n)
+        if n < MIN_HOLDOUT_TUNNEL_PER_CELL:
+            failures.append(f"train {cand}/{w} n={n} < {MIN_HOLDOUT_TUNNEL_PER_CELL}")
+        if len(cell_groups.get(cell, set())) != 1:
+            failures.append(f"train {cand}/{w} requires exactly one anonymous train group, got {len(cell_groups.get(cell, set()))}")
+    if counts and len(set(counts)) > 1:
+        failures.append(f"unbalanced tunnel train counts across candidate/workload cells: min={min(counts)} max={max(counts)}")
     return failures
 
 
@@ -446,6 +477,7 @@ def evaluate_model(
     seed: int = DEFAULT_SEED,
     enforce_minima: bool = False,
     gate_requested: bool = False,
+    train_group_map: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Score blind holdout once, unseal via provided metadata, compute C1 statistics and bootstrap."""
     meta, predict = load_model(model_dir)
@@ -538,7 +570,7 @@ def evaluate_model(
         aucs[cand] = {"roc_auc": roc_auc_binary(ya, arr), "average_precision": average_precision_binary(ya, arr)}
     # Minima for gate.
     normal_cal_n = len(cal_rows); normal_hold_n = len(normal_hold)
-    gate_failures = gate_minima_failures(dev_rows, holdout_meta_by_sid) if enforce_minima else []
+    gate_failures = gate_minima_failures(dev_rows, holdout_meta_by_sid, train_group_map) if enforce_minima else []
     if gate_failures and gate_requested:
         raise C1Error("C1 minima not met: " + "; ".join(gate_failures[:8]))
     # Bootstrap structures.
@@ -721,6 +753,8 @@ def adjudicate_redteam(
     seed: int = DEFAULT_SEED,
     r1_tolerance: float = 1e-9,
     model_meta_path: Path | str | None = None,
+    train_group_map: dict[str, dict[str, str]] | None = None,
+    allow_small_nongate: bool = False,
 ) -> dict[str, Any]:
     """Compute evaluator/R1/R2 metrics after unblinding, failing closed on gaps.
 
@@ -732,11 +766,19 @@ def adjudicate_redteam(
 
     Gate clause support additionally requires: primary model metadata proving the
     frozen LightGBM spec (gate_eligible, 5 CV folds, 24 search evals, feature schema,
-    thresholds), full C1 sampling minima, R1 reproduction of scores + thresholds +
-    calibration scores + TPR/FPR/CI metrics, and all three sources passing Delta at
-    both alpha levels. Lead/reviewer still sign the final verdict.
+    thresholds), full C1 sampling minima (including per-candidate/workload train
+    counts via the custodian-only train_group_map), at least 10,000 bootstrap
+    replicates, R1 reproduction of scores + thresholds + calibration scores +
+    TPR/FPR/CI metrics, and all three sources passing Delta at both alpha levels.
+    Sub-10,000 replicates raise C1Error by default; allow_small_nongate=True is an
+    explicit engineering-only path that can never support the gate clause/status.
+    Lead/reviewer still sign the final verdict.
     """
     tol = float(r1_tolerance)
+    reps = int(replicates)
+    if reps < DEFAULT_BOOTSTRAP_REPLICATES and not allow_small_nongate:
+        raise C1Error(f"adjudicate_redteam requires at least {DEFAULT_BOOTSTRAP_REPLICATES} cluster-bootstrap replicates for gate adjudication; got {reps}")
+    bootstrap_sufficient = bool(reps >= DEFAULT_BOOTSTRAP_REPLICATES and not allow_small_nongate)
     dev_rows = load_dev_rows(dev_features_path)
     cal_rows = [r for r in dev_rows if r["split"] == "calibration" and r["label"] == "normal"]
     if not cal_rows:
@@ -876,7 +918,7 @@ def adjudicate_redteam(
     required = ("evaluator", "r1", "r2")
     required_present = all(k in results for k in required)
     all_present_sources_pass = bool(results) and all(v["criterion_lower_gt_zero_both_alphas"] for v in results.values())
-    minima_failures = gate_minima_failures(dev_rows, holdout_meta_by_sid)
+    minima_failures = gate_minima_failures(dev_rows, holdout_meta_by_sid, train_group_map)
     readiness_failures: list[str] = []
     for k in required:
         if k not in results:
@@ -885,6 +927,8 @@ def adjudicate_redteam(
         readiness_failures.append(f"primary_model: {f}")
     for f in minima_failures:
         readiness_failures.append(f"minima: {f}")
+    if not bootstrap_sufficient:
+        readiness_failures.append(f"bootstrap replicates {reps} < {DEFAULT_BOOTSTRAP_REPLICATES} (or explicit non-gate engineering path)")
     if r1_match is None:
         readiness_failures.append("R1 reproduction unavailable (evaluator and r1 required)")
     elif not r1_match["all_match"]:
@@ -894,6 +938,7 @@ def adjudicate_redteam(
             readiness_failures.append(f"{k}: separation criterion not met at both alphas")
     clause = bool(
         required_present and model_check["gate_eligible"] and not minima_failures
+        and bootstrap_sufficient
         and r1_match is not None and r1_match["all_match"]
         and all(results[k]["criterion_lower_gt_zero_both_alphas"] for k in required)
     )
@@ -909,7 +954,10 @@ def adjudicate_redteam(
         "all_required_present": required_present,
         "all_present_sources_pass": all_present_sources_pass,
         "gate_redteam_clause_supported": clause,
-        "note": "Fail-closed computed helper; lead/reviewer sign final verdict. Requires supplied calibration_scores for every source, primary model metadata, full C1 minima, R1 reproduction of scores+thresholds+calibration+TPR/FPR/CI, and all three sources passing Delta at both alphas.",
+        "bootstrap_replicates_sufficient": bootstrap_sufficient,
+        "nongate_engineering_path": bool(allow_small_nongate),
+        "train_group_map_groups": len(train_group_map or {}),
+        "note": "Fail-closed computed helper; lead/reviewer sign final verdict. Requires supplied calibration_scores for every source, primary model metadata, full per-candidate/workload C1 minima (custodian train_group_map), >=10,000 bootstrap replicates, R1 reproduction of scores+thresholds+calibration+TPR/FPR/CI, and all three sources passing Delta at both alphas.",
     }
     write_json(out_path, out)
     return out

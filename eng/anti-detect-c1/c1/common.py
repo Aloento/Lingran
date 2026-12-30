@@ -28,17 +28,24 @@ TARGET_NORMAL_TOTAL = 50000
 DEFAULT_BOOTSTRAP_REPLICATES = 10000
 DEFAULT_SEED = 20261230
 
-# Frozen workload definitions (design section 3). "max_observation_s" is the hard cap;
-# feature extraction uses the design section 5 first-30-second window unless a workload
-# cap is shorter (none of W1-W6 has a cap shorter than 30 s; see README interpretation note).
+# Frozen workload definitions (design section 3). Lead interpretation (2026-12-30): the
+# feature window is the workload's full declared observation duration from this table,
+# not a blanket 30 s. W6 therefore includes the 30 s idle and second 512 KiB resume.
 WORKLOADS: dict[str, dict[str, Any]] = {
     "W1": {"name": "idle", "cap_mbps": 0.0, "max_observation_s": 30, "feature_window_s": 30},
-    "W2": {"name": "100_small_flows", "cap_mbps": 2.0, "max_observation_s": 120, "feature_window_s": 30},
-    "W3": {"name": "1mb_up_down", "cap_mbps": 4.0, "max_observation_s": 90, "feature_window_s": 30},
+    "W2": {"name": "100_small_flows", "cap_mbps": 2.0, "max_observation_s": 120, "feature_window_s": 120},
+    "W3": {"name": "1mb_up_down", "cap_mbps": 4.0, "max_observation_s": 90, "feature_window_s": 90},
     "W4": {"name": "30s_bulk", "cap_mbps": 4.0, "max_observation_s": 30, "feature_window_s": 30},
-    "W5": {"name": "8_concurrent", "cap_mbps": 4.0, "max_observation_s": 60, "feature_window_s": 30},
-    "W6": {"name": "resume_after_30s_idle", "cap_mbps": 4.0, "max_observation_s": 90, "feature_window_s": 30},
+    "W5": {"name": "8_concurrent", "cap_mbps": 4.0, "max_observation_s": 60, "feature_window_s": 60},
+    "W6": {"name": "resume_after_30s_idle", "cap_mbps": 4.0, "max_observation_s": 90, "feature_window_s": 90},
 }
+
+
+def feature_window_us_for_workload(workload_id: str) -> int:
+    """Feature extraction window in microseconds: declared observation duration."""
+    if workload_id not in WORKLOADS:
+        raise C1Error(f"unknown workload {workload_id!r}")
+    return int(round(float(WORKLOADS[workload_id]["feature_window_s"]) * 1_000_000))
 
 NORMAL_PROFILES = ("web", "streaming", "bulk", "conferencing", "api")
 CANDIDATES_PRIMARY = ("S2", "U2")

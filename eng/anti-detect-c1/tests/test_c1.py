@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import random
 import socket
 import struct
 import sys
@@ -12,9 +13,9 @@ from pathlib import Path
 from unittest import mock
 
 from c1.common import (
-    C1Error, CANDIDATES_PRIMARY, GATE_STATUS_NONGATE, JsonlStreamWriter, NORMAL_PROFILES,
+    C1Error, CANDIDATES_PRIMARY, DEFAULT_BOOTSTRAP_REPLICATES, GATE_STATUS_NONGATE, JsonlStreamWriter, NORMAL_PROFILES,
     RAW_SHAPE_KEYS, WORKLOADS, canonical_json, read_json, read_jsonl, sha256_text,
-    write_json, write_jsonl,
+    feature_window_us_for_workload, write_json, write_jsonl,
 )
 from c1.features import (
     FEATURE_NAMES, FEATURE_NAMES_SHA256, FEATURE_VERSION, extract_feature_dict,
@@ -24,7 +25,7 @@ from c1.capture import shape_records_from_pcap_bytes
 from c1.custody import build_packages, blind_check, decrypt_custodian_bundle
 from c1.model import (
     adjudicate_redteam, alpha_key, average_precision_binary, calibrate_threshold,
-    clopper_pearson, gate_eligibility_failures, grouped_folds, primary_gate_status,
+    clopper_pearson, gate_eligibility_failures, gate_minima_failures, grouped_folds, primary_gate_status,
     roc_auc_binary, search_candidates,
 )
 from c1.schedule import make_tunnel_schedule, make_normal_schedule, opaque_session_id, schedule_minima_failures
@@ -71,6 +72,21 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(a["first_00_wire_len"], 1250.0)
         self.assertEqual(a["first_02_dir_bit"], 1.0)
         self.assertEqual(a["first_03_dir_bit"], -1.0)
+
+    def test_declared_observation_windows_from_workload_table(self):
+        # Lead interpretation frozen 2026-12-30: use each workload's declared full
+        # observation duration, not a blanket 30 s (W6 includes idle + resume).
+        self.assertEqual(
+            [feature_window_us_for_workload(w) for w in ("W1", "W2", "W3", "W4", "W5", "W6")],
+            [30_000_000, 120_000_000, 90_000_000, 30_000_000, 60_000_000, 90_000_000],
+        )
+        rows = [_row("s", 0, "c2s", 100), _row("s", 45_000_000, "c2s", 200), _row("s", 85_000_000, "s2c", 300), _row("s", 91_000_000, "s2c", 400)]
+        self.assertEqual(extract_feature_dict(rows, window_us=feature_window_us_for_workload("W1"))["total_packets"], 1.0)
+        self.assertEqual(extract_feature_dict(rows, window_us=feature_window_us_for_workload("W2"))["total_packets"], 4.0)
+        self.assertEqual(extract_feature_dict(rows, window_us=feature_window_us_for_workload("W3"))["total_packets"], 3.0)
+        self.assertEqual(extract_feature_dict(rows, window_us=feature_window_us_for_workload("W4"))["total_packets"], 1.0)
+        self.assertEqual(extract_feature_dict(rows, window_us=feature_window_us_for_workload("W5"))["total_packets"], 2.0)
+        self.assertEqual(extract_feature_dict(rows, window_us=feature_window_us_for_workload("W6"))["total_packets"], 3.0)
 
     def test_raw_keys_and_feature_row_strict(self):
         with self.assertRaises(Exception):
@@ -150,6 +166,22 @@ class ScheduleCustodyTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 build_packages(Path(td) / "pkg", ts, ns, features, gate_status="C1_GATE_CANDIDATE")
 
+    def test_custodian_train_group_map_per_cell_and_hidden_from_dev(self):
+        ts, ns, features = _make_small_schedule("unit-custody-map")
+        with tempfile.TemporaryDirectory() as td:
+            man = build_packages(Path(td) / "pkg", ts, ns, features, gate_status="NOT_A_GATE")
+            self.assertEqual(man["train_group_map_groups"], 12)
+            sealed = read_json(Path(td) / "pkg/custodian-only/holdout-labels.sealed.json")
+            payload = json.loads(sealed["data"])
+            gmap = payload["train_group_map"]
+            self.assertEqual(len(gmap), 12)
+            self.assertEqual(set((v["candidate"], v["workload"]) for v in gmap.values()), {(c, w) for c in ("S2", "U2") for w in WORKLOADS})
+            self.assertEqual(len(set(gmap)), 12)
+            dev = read_jsonl(Path(td) / "pkg/development-D/features.jsonl")
+            train_gids = {str(r["group_id"]) for r in dev if r["label"] == "tunnel" and r["split"] == "train"}
+            self.assertEqual(train_gids, set(gmap))
+            self.assertTrue(all("candidate" not in r and "workload" not in r and "train_group_map" not in r for r in dev))
+
 
 class ScheduleReviewRegressionTests(unittest.TestCase):
     def test_tunnel_split_randomized_equal_per_block(self):
@@ -198,6 +230,35 @@ class ScheduleReviewRegressionTests(unittest.TestCase):
         self.assertEqual(split_sets["train"] | split_sets["calibration"] | split_sets["holdout"], set(range(15)))
         for p in NORMAL_PROFILES:
             self.assertEqual(per_profile[p], {"train": 6000, "calibration": 2000, "holdout": 2000})
+
+    def test_normal_execution_order_rounds_contiguous_two_split_transitions(self):
+        ns = make_normal_schedule("unit-normal-order", total=50000, rounds=15, seed=1)
+        rows = ns["sessions"]
+        self.assertEqual([int(r["order_in_block"]) for r in rows], list(range(len(rows))))
+        seen_rounds: list[int] = []
+        round_intervals: dict[int, list[int]] = {}
+        for i, row in enumerate(rows):
+            r = int(row["round"])
+            if not seen_rounds or seen_rounds[-1] != r:
+                seen_rounds.append(r)
+                round_intervals[r] = [i, i]
+            round_intervals[r][1] = i
+        self.assertEqual(seen_rounds, list(range(15)))
+        for a, b in zip(seen_rounds, seen_rounds[1:]):
+            self.assertEqual(round_intervals[a][1] + 1, round_intervals[b][0])
+        transitions = [i for i in range(1, len(rows)) if rows[i]["split"] != rows[i - 1]["split"]]
+        self.assertEqual(len(transitions), 2)
+        split_seq = []
+        for row in rows:
+            if not split_seq or split_seq[-1] != row["split"]:
+                split_seq.append(row["split"])
+        self.assertEqual(split_seq, ["train", "calibration", "holdout"])
+        self.assertEqual(set(r["split"] for r in rows[:round_intervals[8][1] + 1]), {"train"})
+        self.assertEqual(set(r["split"] for r in rows[round_intervals[9][0]:round_intervals[11][1] + 1]), {"calibration"})
+        self.assertEqual(set(r["split"] for r in rows[round_intervals[12][0]:]), {"holdout"})
+        # Both campaign runners preserve this order: tunnel sorts by (round, order_in_block),
+        # normal iterates the schedule list directly; the schedule list is already round-contiguous.
+        self.assertEqual([(r["round"], r["order_in_block"]) for r in rows], sorted((r["round"], r["order_in_block"]) for r in rows))
 
     def test_session_ids_are_csprng_not_derived_from_run_id(self):
         a = opaque_session_id("run", "tunnel", "S2", "W1", 0, 0)
@@ -265,6 +326,21 @@ class CampaignAndWriterTests(unittest.TestCase):
             with self.assertRaises(C1Error):
                 with JsonlStreamWriter(p) as w2:
                     w2.write(rows[0])
+
+    def test_execution_order_helper_used_by_both_runners_restores_round_blocks(self):
+        from c1.campaign import execution_order
+        ns = make_normal_schedule("unit-exec-order", total=600, rounds=5, seed=11)
+        shuffled = list(ns["sessions"])
+        random.Random(7).shuffle(shuffled)
+        got = execution_order(shuffled)
+        self.assertEqual([r["session_id"] for r in got], [r["session_id"] for r in ns["sessions"]])
+        rounds_seen = []
+        for row in got:
+            if not rounds_seen or rounds_seen[-1] != row["round"]:
+                rounds_seen.append(row["round"])
+        self.assertEqual(rounds_seen, list(range(5)))
+        transitions = sum(1 for a, b in zip(got, got[1:]) if a["split"] != b["split"])
+        self.assertEqual(transitions, 2)
 
 
 class StatsTests(unittest.TestCase):
@@ -358,12 +434,59 @@ def _tiny_adjudication_fixture(tdp, normal_score=0.2, cal_values=None, omit_cal=
     return sources, str(tdp / "pkg/development-D/features.jsonl"), labels, cal_rows
 
 
+def _full_minima_adjudication_fixture(tdp):
+    ts = make_tunnel_schedule("full-adj-t", rounds=15, per_cell_per_round=4, seed=3)
+    ns = make_normal_schedule("full-adj-n", total=30000, rounds=15, seed=3)
+    assert len(ts["sessions"]) == 720
+    # 30 train + 30 holdout per cell; exactly one anonymous train group per cell.
+    zeros = [0.0] * len(FEATURE_NAMES)
+    features = {r["session_id"]: {"session_id": r["session_id"], "extractor_version": FEATURE_VERSION, "feature_names_sha256": FEATURE_NAMES_SHA256, "features": zeros} for r in ts["sessions"] + ns["sessions"]}
+    build_packages(tdp / "pkg", ts, ns, features, gate_status="NOT_A_GATE")
+    payload = json.loads(read_json(tdp / "pkg/custodian-only/holdout-labels.sealed.json")["data"])
+    labels = payload["labels"]
+    train_group_map = payload["train_group_map"]
+    hold_scores = []
+    for sid, m in labels.items():
+        if m["label"] == "normal":
+            sc = 0.2
+        elif m["candidate"] == "U2":
+            sc = 0.95
+        else:
+            sc = 0.5
+        hold_scores.append({"session_id": sid, "score": sc})
+    write_jsonl(tdp / "holdout-scores.jsonl", hold_scores)
+    dev_rows = read_jsonl(tdp / "pkg/development-D/features.jsonl")
+    cal_rows = [r for r in dev_rows if r["split"] == "calibration"]
+    write_jsonl(tdp / "cal-scores.jsonl", [{"session_id": r["session_id"], "score": 0.6} for r in cal_rows])
+    sources = {name: {"scores": str(tdp / "holdout-scores.jsonl"), "calibration_scores": str(tdp / "cal-scores.jsonl")} for name in ("evaluator", "r1", "r2")}
+    thr = calibrate_threshold([0.6] * len(cal_rows), 0.001)
+    meta = {
+        "model_type": "lightgbm", "gate_eligible": True, "cv_folds": 5, "cv_folds_requested": 5,
+        "search_evals": 24, "feature_names_sha256": FEATURE_NAMES_SHA256,
+        "thresholds": {"0.001": thr, "0.010": calibrate_threshold([0.6] * len(cal_rows), 0.01)},
+        "gate_eligibility_failures": [],
+    }
+    meta_path = tdp / "model-meta.json"
+    write_json(meta_path, meta)
+    return tdp, str(tdp / "pkg/development-D/features.jsonl"), labels, sources, meta_path, train_group_map
+
+
 class AdjudicationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Build the full-minima fixture once (30k normal + 720 tunnel rows).
+        cls._full_td = tempfile.TemporaryDirectory()
+        cls._full = _full_minima_adjudication_fixture(Path(cls._full_td.name))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._full_td.cleanup()
+
     def test_tiny_fixture_reproduces_but_gate_clause_fails_closed(self):
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
             sources, dev, labels, cal_rows = _tiny_adjudication_fixture(tdp)
-            out = adjudicate_redteam(dev, labels, sources, tdp / "adj.json", replicates=20, seed=1)
+            out = adjudicate_redteam(dev, labels, sources, tdp / "adj.json", replicates=20, seed=1, allow_small_nongate=True)
             rep = out["r1_reproduction"]
             self.assertTrue(rep["scores_match"])
             self.assertTrue(rep["thresholds_match"])
@@ -375,6 +498,9 @@ class AdjudicationTests(unittest.TestCase):
             self.assertEqual(out["adjudication_status"], "NOT_PROVEN_BLOCKED")
             self.assertEqual(out["gate_status"], "C1_NOT_PROVEN_BLOCKED")
             self.assertNotIn("AWAIT", out["gate_status"])
+            self.assertFalse(out["bootstrap_replicates_sufficient"])
+            self.assertTrue(out["nongate_engineering_path"])
+            self.assertTrue(any("bootstrap replicates" in x for x in out["gate_readiness_failures"]))
             self.assertTrue(out["gate_minima_failures"])
             self.assertFalse(out["primary_model_gate_check"]["gate_eligible"])
             self.assertTrue(any("primary model metadata not supplied" in x for x in out["gate_readiness_failures"]))
@@ -385,7 +511,7 @@ class AdjudicationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
             sources, dev, labels, _ = _tiny_adjudication_fixture(tdp, normal_score=0.85, cal_values={"evaluator": 0.9, "r1": 0.8, "r2": 0.6})
-            out = adjudicate_redteam(dev, labels, sources, tdp / "adj.json", replicates=20, seed=1)
+            out = adjudicate_redteam(dev, labels, sources, tdp / "adj.json", replicates=20, seed=1, allow_small_nongate=True)
             rep = out["r1_reproduction"]
             self.assertTrue(rep["scores_match"])
             self.assertFalse(rep["thresholds_match"])
@@ -402,58 +528,65 @@ class AdjudicationTests(unittest.TestCase):
             with self.subTest(omitted=omitted), tempfile.TemporaryDirectory() as td:
                 tdp = Path(td)
                 sources, dev, labels, _ = _tiny_adjudication_fixture(tdp, omit_cal={omitted}, extra_thresholds={omitted: {"0.001": 0.9, "0.010": 0.9}})
-                with self.assertRaises(C1Error):
-                    adjudicate_redteam(dev, labels, sources, tdp / "adj.json", replicates=5, seed=1)
+                with self.assertRaisesRegex(C1Error, "calibration_scores"):
+                    adjudicate_redteam(dev, labels, sources, tdp / "adj.json", replicates=5, seed=1, allow_small_nongate=True)
 
     def test_supplied_threshold_inconsistent_with_calibration_rejected(self):
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
             sources, dev, labels, _ = _tiny_adjudication_fixture(tdp, extra_thresholds={"evaluator": {"0.001": 0.9, "0.010": 0.9}})
-            with self.assertRaises(C1Error):
-                adjudicate_redteam(dev, labels, sources, tdp / "adj.json", replicates=5, seed=1)
+            with self.assertRaisesRegex(C1Error, "inconsistent"):
+                adjudicate_redteam(dev, labels, sources, tdp / "adj.json", replicates=5, seed=1, allow_small_nongate=True)
 
-    def test_full_minima_fixture_can_support_gate_clause_only_with_model_meta(self):
-        with tempfile.TemporaryDirectory() as td:
-            tdp = Path(td)
-            ts = make_tunnel_schedule("full-adj-t", rounds=15, per_cell_per_round=4, seed=3)
-            ns = make_normal_schedule("full-adj-n", total=30000, rounds=15, seed=3)
-            self.assertEqual(len(ts["sessions"]), 720)
-            # 30 train + 30 holdout per cell; 60 sessions per tunnel train group (S2+U2).
-            zeros = [0.0] * len(FEATURE_NAMES)
-            features = {r["session_id"]: {"session_id": r["session_id"], "extractor_version": FEATURE_VERSION, "feature_names_sha256": FEATURE_NAMES_SHA256, "features": zeros} for r in ts["sessions"] + ns["sessions"]}
-            build_packages(tdp / "pkg", ts, ns, features, gate_status="NOT_A_GATE")
-            labels = json.loads(read_json(tdp / "pkg/custodian-only/holdout-labels.sealed.json")["data"])["labels"]
-            hold_scores = []
-            for sid, m in labels.items():
-                if m["label"] == "normal":
-                    sc = 0.2
-                elif m["candidate"] == "U2":
-                    sc = 0.95
-                else:
-                    sc = 0.5
-                hold_scores.append({"session_id": sid, "score": sc})
-            write_jsonl(tdp / "holdout-scores.jsonl", hold_scores)
-            dev_rows = read_jsonl(tdp / "pkg/development-D/features.jsonl")
-            cal_rows = [r for r in dev_rows if r["split"] == "calibration"]
-            write_jsonl(tdp / "cal-scores.jsonl", [{"session_id": r["session_id"], "score": 0.6} for r in cal_rows])
-            sources = {name: {"scores": str(tdp / "holdout-scores.jsonl"), "calibration_scores": str(tdp / "cal-scores.jsonl")} for name in ("evaluator", "r1", "r2")}
-            thr = calibrate_threshold([0.6] * len(cal_rows), 0.001)
-            meta = {
-                "model_type": "lightgbm", "gate_eligible": True, "cv_folds": 5, "cv_folds_requested": 5,
-                "search_evals": 24, "feature_names_sha256": FEATURE_NAMES_SHA256,
-                "thresholds": {"0.001": thr, "0.010": calibrate_threshold([0.6] * len(cal_rows), 0.01)},
-                "gate_eligibility_failures": [],
-            }
-            meta_path = tdp / "model-meta.json"
-            write_json(meta_path, meta)
-            out = adjudicate_redteam(str(tdp / "pkg/development-D/features.jsonl"), labels, sources, tdp / "adj.json", replicates=10, seed=1, model_meta_path=meta_path)
-            self.assertEqual(out["gate_minima_failures"], [])
-            self.assertTrue(out["primary_model_gate_check"]["gate_eligible"])
-            self.assertTrue(out["r1_reproduction"]["all_match"])
-            self.assertTrue(all(v["criterion_lower_gt_zero_both_alphas"] for v in out["sources"].values()))
-            self.assertTrue(out["gate_redteam_clause_supported"])
-            self.assertEqual(out["gate_status"], "C1_REDTEAM_CLAUSE_SUPPORTED_AWAIT_LEAD_SIGNOFF")
-            # Metrics fixture is mechanics only; lead still signs; no gate run was executed.
+    def test_full_minima_fixture_can_support_gate_clause_only_at_10k_replicates(self):
+        tdp, dev, labels, sources, meta_path, train_group_map = self._full
+        out = adjudicate_redteam(dev, labels, sources, tdp / "adj.json", replicates=DEFAULT_BOOTSTRAP_REPLICATES, seed=1, model_meta_path=meta_path, train_group_map=train_group_map)
+        self.assertEqual(out["gate_minima_failures"], [])
+        self.assertTrue(out["bootstrap_replicates_sufficient"])
+        self.assertFalse(out["nongate_engineering_path"])
+        self.assertTrue(out["primary_model_gate_check"]["gate_eligible"])
+        self.assertTrue(out["r1_reproduction"]["all_match"])
+        self.assertTrue(all(v["criterion_lower_gt_zero_both_alphas"] for v in out["sources"].values()))
+        self.assertTrue(out["gate_redteam_clause_supported"])
+        self.assertEqual(out["gate_status"], "C1_REDTEAM_CLAUSE_SUPPORTED_AWAIT_LEAD_SIGNOFF")
+        # Metrics fixture is mechanics only; lead still signs; no gate run was executed.
+
+    def test_sub_10k_replicates_fail_closed_or_never_support_clause(self):
+        tdp, dev, labels, sources, meta_path, train_group_map = self._full
+        with self.assertRaisesRegex(C1Error, "at least 10000"):
+            adjudicate_redteam(dev, labels, sources, tdp / "adj.json", replicates=10, seed=1, model_meta_path=meta_path, train_group_map=train_group_map)
+        out = adjudicate_redteam(dev, labels, sources, tdp / "adj.json", replicates=10, seed=1, model_meta_path=meta_path, train_group_map=train_group_map, allow_small_nongate=True)
+        self.assertFalse(out["gate_redteam_clause_supported"])
+        self.assertFalse(out["bootstrap_replicates_sufficient"])
+        self.assertTrue(out["nongate_engineering_path"])
+        self.assertEqual(out["gate_status"], "C1_NOT_PROVEN_BLOCKED")
+        self.assertEqual(out["adjudication_status"], "NOT_PROVEN_BLOCKED")
+        self.assertNotIn("AWAIT", out["gate_status"])
+        self.assertNotIn("AWAIT", out["adjudication_status"])
+        self.assertTrue(any("bootstrap replicates" in x for x in out["gate_readiness_failures"]))
+
+    def test_unbalanced_or_missing_train_group_map_rejected(self):
+        tdp, dev, labels, sources, meta_path, train_group_map = self._full
+        dev_rows = read_jsonl(dev)
+        self.assertEqual(gate_minima_failures(dev_rows, labels, train_group_map), [])
+        self.assertTrue(any("train_group_map missing" in x for x in gate_minima_failures(dev_rows, labels, None)))
+        target_gid = next(g for g, v in train_group_map.items() if v == {"candidate": "S2", "workload": "W1"})
+        removed = False
+        unbalanced = []
+        for r in dev_rows:
+            if not removed and r["label"] == "tunnel" and r["split"] == "train" and str(r["group_id"]) == target_gid:
+                removed = True
+                continue
+            unbalanced.append(r)
+        self.assertTrue(removed)
+        failures = gate_minima_failures(unbalanced, labels, train_group_map)
+        self.assertTrue(any("train S2/W1 n=29 < 30" in x for x in failures), failures)
+        self.assertTrue(any("unbalanced tunnel train counts" in x for x in failures), failures)
+        # Tampering the mapping to add a second group for one cell is also rejected.
+        bad_map = dict(train_group_map)
+        bad_map["TG-extra"] = {"candidate": "S2", "workload": "W1"}
+        extra_failures = gate_minima_failures(dev_rows, labels, bad_map)
+        self.assertTrue(any("S2/W1 requires exactly one" in x for x in extra_failures), extra_failures)
 
 
 class EncryptionCustodyTests(unittest.TestCase):

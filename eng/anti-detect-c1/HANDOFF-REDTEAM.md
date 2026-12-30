@@ -30,7 +30,11 @@ the run and needs a new holdout.
   workload, profile, round, block or split keys. Optional raw-shape rows likewise carry no
   payload/addresses. `c1.custody.blind_check` fails the build on any violation.
 - **Custodian-only bundle** (`custodian-only/holdout-labels.sealed.json`): full mapping of opaque
-  session_id to kind/candidate/workload/profile/label/round/block/split/dev_group. In gate mode it
+  session_id to kind/candidate/workload/profile/label/round/block/split/dev_group, plus
+  `train_group_map`: anonymous train `dev_group` -> {candidate, workload} for the 12 tunnel train
+  cells. D exposes only the opaque group_id, so train minima are checked custodian-side via this
+  map (one group per cell, >=30 per cell, balanced) without leaking candidate/workload into D.
+  In gate mode the bundle
   must be encrypted (Fernet with a 32-byte key held by the custodian; key never in packages or
   repo). Sealed files contain only scheme/token/count metadata, no plaintext `data`. The CLI
   decrypts in memory when `C1_CUSTODIAN_KEY_HEX` is set for `evaluate`/`adjudicate`; wrong or
@@ -89,11 +93,16 @@ source's supplied calibration scores, computes pooled equal-workload TPR, per-wo
 TPR_U2 - TPR_S2 at alpha 0.001 and 0.01. It fails closed unless all sources have calibration
 scores, the primary model metadata proves frozen eligibility (`gate_eligible=true`,
 LightGBM, 5 CV folds requested/effective, 24 search evals, feature digest, matching thresholds),
-full C1 sampling minima are met, R1 reproduces scores/thresholds/calibration/metrics, and all
+  full C1 sampling minima are met (including per-candidate/workload train counts from the
+  custodian `train_group_map`), at least 10,000 cluster-bootstrap replicates are used, R1
+  reproduces scores/thresholds/calibration/metrics, and all
 three sources pass both alpha criteria. It reports explicit `gate_readiness_failures`,
 `gate_minima_failures`, `primary_model_gate_check`, `r1_reproduction` and status
 `C1_NOT_PROVEN_BLOCKED` vs `C1_REDTEAM_CLAUSE_SUPPORTED_AWAIT_LEAD_SIGNOFF`; lead/reviewer
-still sign the verdict.
+  still sign the verdict. Sub-10,000 bootstrap replicates raise `C1Error`; the explicit
+  `allow_small_nongate=True` Python-only engineering path forces a readiness failure and can never
+  emit a supported/AWAIT gate status. The map check is an attestation over supplied custodian
+  data, not independent verification of raw captures.
 
 Gate effect unchanged: **C1 + red-team clause is satisfied only if primary C1 passes (lower bound
 of Delta > 0 at both alpha targets on a valid holdout meeting sampling minima) AND R1 and R2 both
@@ -122,8 +131,11 @@ or invalid red-team results leave the gate NOT PROVEN/BLOCKED; never a pass.
 - [ ] Lead approves design/manifest/platform/path, S2 commit + clean archive hash, official
       upstream v313.43 Linux asset + yamabiko checksums, budget and host (not GitHub Actions for
       capture; A1 requires separate lead authorization and capability check).
-- [ ] Lead decides pre-gate interpretation points (W6 first-30s feature window; mixed rate caps)
-      after independent review; no gate threshold changes.
+- [x] Lead froze pre-gate interpretation points (2026-12-30, no gate threshold changes): feature
+      window = each workload's declared full observation duration (W1 30/W2 120/W3 90/W4 30/W5
+      60/W6 90 s; W6 includes the 30 s idle and second 512 KiB resume); per-session offered caps
+      W2 aggregate 2 Mbit/s, W3 shared 4 offered, W4 2 each direction = 4 total, W5 aggregate 4
+      shared, W6 shared 4 sequential. Implemented and awaiting independent re-review.
 - [ ] Gate concurrent normal-namespace/background orchestrator implemented and validated on the
       Linux testbed; sequential runner remains NON-GATE only.
 - [ ] Lead names custodian and independent red team; written independence attestations filed.

@@ -34,19 +34,25 @@ engineering checks only. They can never satisfy, weaken, replace, or count towar
 | `requirements.txt` | Python dependencies (LightGBM + cryptography are required for gate mode) |
 | `campaign-manifest.example.json` | Non-secret non-gate manifest template |
 | `HANDOFF-REDTEAM.md` | Custody chain, R1/R2 procedure, denominators/adjudication, attestation checklist |
+| `NOTES.md` | Round-2 review fixes, lead-frozen interpretation, scope/limits of minima attestation |
 
 ## Implementation details frozen in code
 
 - **Feature vector**: 281 numeric features, order and digest in `FEATURE_NAMES` /
   `FEATURE_NAMES_SHA256`; no address/port/SNI/ALPN/payload/certificate fields.
   Raw shape rows must have exactly the six allowlisted keys.
-- **Window interpretation (still requires lead confirmation)**: design §5 says trim/pad to the
-  first 30 s observation (or workload cap). Code uses a 30 s feature window for all W1–W6
-  (no workload cap is shorter than 30 s); the second download of W6 (after the 30 s idle) falls
-  mostly outside the feature window. This is an open pre-gate interpretation point, unchanged here.
-- **W1/W2/W4/W5/W6**: unchanged frozen generation. W4 payload is 29 s at 2 Mbit/s per direction
-  (7,250,000 bytes each way) to fit the 30 s cap; W2 caps shared up+down at 2 Mbit/s; W3/W5/W6
-  cap total at 4 Mbit/s. The mixed offered-rate interpretation remains open for lead decision.
+- **Window interpretation (lead-frozen 2026-12-30, no threshold change)**: the feature window is
+  each workload's full declared observation duration from the frozen table, not a blanket 30 s:
+  W1 30 s, W2 120 s, W3 90 s, W4 30 s, W5 60 s, W6 90 s (`feature_window_us_for_workload`).
+  W6 is never truncated at 30 s: it includes the 30 s idle and the second 512 KiB resume.
+  Campaign capture passes the per-workload window explicitly, and synthetic mechanics dry-runs
+  use the same table. Direct calls to `extract_feature_dict`/`extract_raw_file` must pass
+  `window_us=feature_window_us_for_workload(workload_id)` (the low-level default remains 30 s).
+- **Rate-cap interpretation (lead-frozen 2026-12-30, no threshold change)**: per-session offered
+  caps as generated: W2 aggregate 2 Mbit/s shared up+down; W3 shared 4 Mbit/s offered cap;
+  W4 2 Mbit/s each direction = 4 Mbit/s total; W5 aggregate 4 Mbit/s shared across 8 concurrent
+  flows; W6 shared 4 Mbit/s sequential. W1 is idle; W4 payload is 29 s at 2 Mbit/s per direction
+  (7,250,000 bytes each way) to fit the 30 s cap.
 - **W3 exact workload**: one connection, non-echoing sink upload of 1 MiB followed sequentially by
   a 1 MiB download using the target `S` (sink) and `D` (download) commands. Realized payload is
   exactly 1,048,576 bytes sent and 1,048,576 bytes received (the earlier echo-based 3 MiB total
@@ -58,17 +64,24 @@ engineering checks only. They can never satisfy, weaken, replace, or count towar
   slot. `per_cell_per_round=4` gives minimum 30 + 30.
 - **Session/group IDs**: session IDs are `sid-` + 128-bit CSPRNG hex; group IDs are CSPRNG tokens.
   They are not derived from run_id/candidate/workload/round/slot and cannot be recovered by
-  enumerating schedule fields written in PLAN.json. The mapping remains custodian-only in the
-  sealed bundle.
+  enumerating schedule fields written in PLAN.json. Tunnel train groups are one anonymous CSPRNG
+  group per (candidate, workload) cell (12 groups at defaults, each 60 train sessions); the
+  mapping remains custodian-only in the sealed bundle.
 - **Normal scheduling**: normal target 50,000 (30k train / 10k calibration / 10k holdout), minimum
-  30k / 6k holdout. Capture rounds are whole clusters randomly permuted and assigned to exactly one
-  split (15 rounds -> 9 train / 3 calibration / 3 holdout); every profile/round cluster lies wholly
-  in that split, so no round appears in more than one split. Per-profile counts are exactly
-  6,000/2,000/2,000 at target (18,000/6,000/6,000 total at minimum). Bootstrap strata remain
-  normal profile group -> round -> sessions, consistent with whole-round clusters.
+  30k / 6k holdout. Splits are **chronologically blocked whole-round clusters**: rounds 0..8
+  train, 9..11 calibration, 12..14 holdout (15 rounds), and every profile/round cluster lies wholly
+  in that split, so no round appears in more than one split. The executable schedule emits whole
+  rounds contiguously in order (0..14), shuffling only within each round block; there are exactly
+  two split transitions (train->calibration->holdout) in capture order. Both runners call the
+  shared `execution_order` helper (sort by `(round, order_in_block)`), so both preserve this
+  contiguity even if the on-disk list is reordered. Per-profile counts are exactly 6,000/2,000/2,000 at target
+  (18,000/6,000/6,000 total at minimum). Bootstrap strata remain normal profile group -> round ->
+  sessions, consistent with whole-round clusters.
 - **Custody**: D rows carry binary label, split, anonymized group_id, round and features (no
   candidate/workload/profile identity). B rows carry exactly session_id + extractor metadata +
-  features. Custodian-only labels are written outside D/B. Gate-status packages require
+  features. Custodian-only sealed payload holds both labels and `train_group_map`
+  (anonymous train group_id -> candidate/workload) outside D/B; the map is never exposed in
+  D, B, or PLAN.json. Gate-status packages require
   `encrypt=True` and a 32-byte hex key (Fernet); sealed bundles contain no plaintext `data`. The
   CLI `evaluate`/`adjudicate` commands decrypt in memory using environment variable
   `C1_CUSTODIAN_KEY_HEX`; keys are never written to artifacts or logs. Missing cryptography/key or
@@ -93,9 +106,18 @@ engineering checks only. They can never satisfy, weaken, replace, or count towar
   thresholds are optional cross-checks and must match thresholds recomputed from calibration
   scores. R1 reproduction checks holdout scores, thresholds, calibration scores, pooled/per-workload
   TPR, TPR Clopper-Pearson CIs, realized normal FPR + CP CIs and Delta point/lower/upper; any
-  mismatch blocks. Gate clause support also requires `--model-meta <model-dir/model-meta.json>`
-  proving frozen model eligibility and matching thresholds, full C1 minima, and all three sources
-  passing Delta at both alphas; missing items fail closed with explicit readiness failures.
+  mismatch blocks. `adjudicate_redteam` enforces at least 10,000 cluster-bootstrap replicates by
+  default and raises `C1Error` below that; the explicit `allow_small_nongate=True` Python-only
+  engineering path can never claim the gate clause (it forces `bootstrap_replicates_sufficient=false`,
+  a readiness failure, and `C1_NOT_PROVEN_BLOCKED`, never an await/AWAIT status). Gate clause
+  support also requires `--model-meta <model-dir/model-meta.json>` proving frozen model eligibility
+  and matching thresholds, **all** C1 minima via the custodian payload: D-side counts for normal
+  train/calibration/holdout and tunnel holdout, and train minima checked per candidate/workload
+  using `train_group_map` (exactly 12 mapped train groups, one per S2/U2 x W1-W6 cell, each cell
+  n>=30 and balanced counts across cells; total train 720 at target, 360 minimum), and all three
+  sources passing Delta at both alphas; missing maps/unbalanced counts fail closed with explicit
+  readiness failures. This is an attestation over supplied custodian bundles, not independent
+  verification of raw captures.
   Lead/reviewer still sign the final verdict; no helper output is a gate claim.
 
 ## Local commands (NON-GATE)
@@ -159,14 +181,21 @@ written once and cumulative bytes equal the final file size (~102 MB for 50,000 
 ## Honest status
 
 - Ran locally (Windows 10, Python 3.14.7, direct loopback target; NO real tunnel candidate):
-  unit/regression tests (26 tests including slow W2/W3/W5 direct-target and synthetic mechanics),
-  W3 exact byte counts with sink target, synthetic positive/null mechanics, real Fernet encrypted
-  custody and CLI loader/evaluate with a temporary cryptography install, gate-like manifest
-  refusal tests, pcap parser fixture. All artifacts are NON-GATE.
+  unit/regression tests (32 tests; fast suite 30 pass + 2 skipped slow in ~93 s including the
+  10,000-replicate full-minima synthetic adjudication fixture, slow suite 2 pass with
+  `C1_SLOW_TESTS=1`), round-2 regressions (round-contiguous normal execution with exactly two
+  split transitions; shared `execution_order` helper; 12 anonymous train groups with custodian
+  `train_group_map`; unbalanced/missing map rejection; sub-10k replicate guard and non-gate path;
+  declared feature windows), W3 exact byte counts with sink target, synthetic positive/null
+  mechanics, real Fernet encrypted custody and CLI loader/evaluate with a temporary cryptography
+  install, gate-like manifest refusal tests, pcap parser fixture. All artifacts are NON-GATE.
 - NOT run locally or anywhere: real S2/U2/U1 tunnel captures, tcpdump gateway capture, LightGBM
-  training (not installed), full 10k-replicate full-size bootstrap, independent R1/R2, or the
-  concurrent isolated normal/background gate orchestrator. C1 remains NOT RUN/BLOCKED; overall
-  anti-detect remains SUPERIOR-ELIGIBLE/NOT PROVEN.
+  training (not installed), independent R1/R2, or the concurrent isolated normal/background gate
+  orchestrator. The 10,000-replicate full-minima fixture is synthetic-score mechanics only, not
+  a real C1 corpus. C1 remains NOT RUN/BLOCKED; overall anti-detect remains
+  SUPERIOR-ELIGIBLE/NOT PROVEN.
 - Open pre-gate interpretation points for lead/reviewer decision (no gate threshold changes):
-  (1) W6 first-30s feature window vs post-idle download; (2) mixed workload rate caps W2/W3/W4/W5/W6.
-  These are unchanged by this blocker-fix commit and remain pending independent review.
+  none. Lead froze (1) full declared observation durations per workload (W1 30/W2 120/W3 90/W4 30/
+  W5 60/W6 90 s; W6 includes idle and resume) and (2) the mixed offered-rate caps above on
+  2026-12-30. These clarifications do not change gates or thresholds and were implemented in the
+  round-2 review-fix commit; independent re-review is still required before any C1 execution.

@@ -21,7 +21,7 @@ import numpy as np
 from . import __version__
 from .common import (
     C1Error, DEFAULT_SEED, GATE_STATUS_NONGATE, NORMAL_PROFILES, RAW_SHAPE_KEYS,
-    WORKLOADS, canonical_json, read_json, sha256_text, utc_now, write_json, write_jsonl,
+    WORKLOADS, canonical_json, feature_window_us_for_workload, read_json, sha256_text, utc_now, write_json, write_jsonl,
 )
 from .custody import build_packages
 from .features import FEATURE_NAMES, FEATURE_NAMES_SHA256, FEATURE_VERSION, extract_feature_dict, validate_feature_row
@@ -208,7 +208,8 @@ def mechanics_dryrun(
         for row in sched["sessions"]:
             sid = row["session_id"]
             rows = generate_synthetic_shapes(sid, row["kind"], row.get("workload"), row.get("profile"), row.get("candidate"), scenario, seed)
-            fdict = extract_feature_dict(rows)
+            window_us = feature_window_us_for_workload(row["workload"]) if row["kind"] == "tunnel" else 30_000_000
+            fdict = extract_feature_dict(rows, window_us=window_us)
             frow = {"session_id": sid, "extractor_version": FEATURE_VERSION, "feature_names_sha256": FEATURE_NAMES_SHA256, "features": [fdict[n] for n in FEATURE_NAMES]}
             validate_feature_row(frow)
             features_by_sid[sid] = frow

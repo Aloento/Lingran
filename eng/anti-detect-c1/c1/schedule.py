@@ -60,7 +60,9 @@ def make_tunnel_schedule(
         raise C1Error("rounds must be >= 1")
     rng = random.Random(seed)
     seen_sids: set[str] = set()
-    group_ids = {w: _new_group_id("TG-") for w in workloads}
+    # One anonymous train group per (candidate, workload) cell. The custodian-only
+    # bundle records the group-to-cell map; D exposes only opaque group IDs.
+    group_ids = {(cand, w): _new_group_id("TG-") for cand in candidates for w in workloads}
     rows: list[dict[str, Any]] = []
     local_counts: dict[tuple[str, str, str, int], int] = defaultdict(int)
     ordinal = 0
@@ -89,7 +91,7 @@ def make_tunnel_schedule(
                         "workload": w, "profile": None, "label": "tunnel",
                         "round": r, "block": r, "order_in_block": ordinal,
                         "order_in_slot": pos, "split": split, "local_idx": idx,
-                        "dev_group": group_ids[w],
+                        "dev_group": group_ids[(cand, w)],
                         "capture_seed": seed, "run_id": run_id,
                     })
                     ordinal += 1
@@ -99,7 +101,7 @@ def make_tunnel_schedule(
         "per_cell_per_round": per_cell_per_round, "sessions": rows,
         "counts": _tunnel_counts(rows),
         "id_scheme": ID_SCHEME,
-        "split_rule": "per candidate/workload/round block, half train and half holdout; slot assignment shuffled with recorded seed",
+        "split_rule": "per candidate/workload/round block, half train and half holdout; slot assignment shuffled with recorded seed; one anonymous train group per candidate/workload cell",
     }
 
 
@@ -167,13 +169,14 @@ def make_normal_schedule(
         raise C1Error("total and rounds must be >= 1")
     rng = random.Random(seed + 17)
     round_counts = _split_round_counts(rounds, fracs)
-    round_perm = list(range(rounds))
-    rng.shuffle(round_perm)
+    # Chronologically blocked three-way split: all train rounds, then calibration
+    # rounds, then holdout rounds. This makes ordered capture have exactly two
+    # split transitions while every round block stays contiguous.
     split_rounds: dict[str, list[int]] = {}
     cursor = 0
     for split in ("train", "calibration", "holdout"):
         k = round_counts[split]
-        split_rounds[split] = sorted(round_perm[cursor:cursor + k])
+        split_rounds[split] = list(range(cursor, cursor + k))
         cursor += k
     if cursor != rounds:
         raise C1Error("split round allocation does not cover all rounds")
@@ -182,6 +185,7 @@ def make_normal_schedule(
     seen_sids: set[str] = set()
     group_ids = {p: _new_group_id("NG-") for p in profiles}
     rows: list[dict[str, Any]] = []
+    rows_by_round: dict[int, list[dict[str, Any]]] = defaultdict(list)
     local_cluster_counts: dict[tuple[str, int], int] = defaultdict(int)
     for profile in profiles:
         n = per_profile[profile]
@@ -193,7 +197,7 @@ def make_normal_schedule(
                     sid = _new_unique_sid(seen_sids)
                     idx = local_cluster_counts[(profile, r)]
                     local_cluster_counts[(profile, r)] = idx + 1
-                    rows.append({
+                    rows_by_round[r].append({
                         "session_id": sid, "kind": "normal", "candidate": None,
                         "workload": None, "profile": profile, "label": "normal",
                         "round": r, "block": r, "order_in_block": 0,
@@ -201,9 +205,14 @@ def make_normal_schedule(
                         "dev_group": group_ids[profile],
                         "capture_seed": seed, "run_id": run_id,
                     })
+    # Preserve capture-time round/day contiguity in the executable schedule. Shuffle
+    # only within each round block, then emit whole rounds in chronological order.
+    for r in range(rounds):
+        bucket = rows_by_round.get(r, [])
+        rng.shuffle(bucket)
+        rows.extend(bucket)
     if len(rows) != total:
         raise C1Error(f"normal schedule row count {len(rows)} != total {total}")
-    rng.shuffle(rows)
     for i, row in enumerate(rows):
         row["order_in_block"] = i
     counts: dict[str, dict[str, int]] = {p: {"train": 0, "calibration": 0, "holdout": 0} for p in profiles}
@@ -214,7 +223,7 @@ def make_normal_schedule(
         "total": total, "rounds": rounds, "sessions": rows, "counts": counts,
         "split_rounds": split_rounds, "round_counts": round_counts,
         "id_scheme": ID_SCHEME,
-        "split_rule": "capture rounds are whole clusters randomly assigned to exactly one split; every session in a round (and profile/round cluster) shares that split",
+        "split_rule": "chronologically blocked whole-round clusters: train rounds then calibration rounds then holdout rounds; every session in a round (and profile/round cluster) shares that split; round blocks are contiguous in execution order with within-round shuffling only",
     }
 
 

@@ -141,6 +141,7 @@ def build_packages(
     dev_raw: dict[str, list[dict[str, Any]]] = {}
     blind_raw: dict[str, list[dict[str, Any]]] = {}
     counts = {"dev_normal_train": 0, "dev_normal_calibration": 0, "dev_tunnel_train": 0, "blind_normal_holdout": 0, "blind_tunnel_holdout": 0}
+    train_group_map: dict[str, dict[str, str]] = {}
 
     for sid, meta in by_sid.items():
         split = meta["split"]
@@ -174,6 +175,11 @@ def build_packages(
                 counts["dev_normal_train" if split == "train" else "dev_normal_calibration"] += 1
             else:
                 counts["dev_tunnel_train"] += 1
+                gid = str(meta["dev_group"])
+                cellmap = {"candidate": str(meta["candidate"]), "workload": str(meta["workload"])}
+                if gid in train_group_map and train_group_map[gid] != cellmap:
+                    raise C1Error(f"train group {gid} maps to multiple candidate/workload cells")
+                train_group_map[gid] = cellmap
             if raw_dir is not None:
                 rp = raw_dir / f"{sid}.jsonl"
                 if rp.exists():
@@ -211,7 +217,7 @@ def build_packages(
     chk_blind = blind_check(blind_feature_rows, blind_raw if raw_dir is not None else None)
     if not chk_blind["ok"]:
         raise C1Error(f"blind package label-strip check failed: {chk_blind["violations"][:5]}")
-    labels_payload = canonical_json({"run_id": tunnel_schedule.get("run_id"), "generated_at_utc": utc_now(), "labels": custodian})
+    labels_payload = canonical_json({"run_id": tunnel_schedule.get("run_id"), "generated_at_utc": utc_now(), "labels": custodian, "train_group_map": train_group_map})
     sealed = _try_encrypt(labels_payload.encode("utf-8"), custodian_key_hex, require=encrypt)
     sealed["custodian_bundle_encrypted"] = bool(sealed.get("encrypted"))
     if not sealed.get("encrypted"):
@@ -227,6 +233,7 @@ def build_packages(
         "counts": counts,
         "label_strip_check": {"development": chk_dev, "blind": chk_blind, "ok": chk_dev["ok"] and chk_blind["ok"]},
         "custodian_bundle_encrypted": bool(sealed.get("encrypted")),
+        "train_group_map_groups": len(train_group_map),
         "files": {},
     }
     for p in sorted(out.rglob("*")):
