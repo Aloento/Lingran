@@ -33,6 +33,8 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 | **TsubasaSharp.Cover** | HTTPS cover site (welcome, static, mirror), certificate loading/validation | [README](../../src/TsubasaSharp.Cover/README.md) |
 | **TsubasaSharp.Auth** | Bearer token lifecycle and digest-only storage | [README](../../src/TsubasaSharp.Auth/README.md) |
 | **TsubasaSharp.Exit** | Numeric TCP/UDP exit codecs, authorizer/connector contracts, socket connectors | [README](../../src/TsubasaSharp.Exit/README.md) |
+| **TsubasaSharp.L3** | QUIC-L3/1 protocol core: control/data codecs, IPv4/IPv6 validation, leases, reassembly, credit limits, and a memory-TUN test seam; library only, not wired to hosts | [README](../../src/TsubasaSharp.L3/README.md) |
+| **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 M1 loopback client/server sessions; depends on `L3`, `Auth`, `MsQuic`, `MsQuic.Hosting`, and `Meziantou.Framework.MsQuic`; memory TUN only, not wired to CLI, ServerHost, or Windows TUN | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
 
 ## Rule sets
 

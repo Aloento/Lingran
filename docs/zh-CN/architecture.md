@@ -30,12 +30,13 @@ Windows TUN 显式启用：Wintun IPv4 TCP 数据包 → TunPipeline → TCP 终
 | **平台显式启用** | `Tun.Host`、`Tun`、`SplitTun`、`SystemProxy.Host`、`SystemTuning` | 前台 Windows TUN 切片、系统代理事务辅助、Linux TCP 调优命令。全部需要显式参数或同意；都不属于默认代理路径。 |
 | **桌面** | `Desktop`、`Desktop.Runtime`、`Desktop.Core` | 共享进程内运行时的 Avalonia 开发者预览。仅 LegacyV0/TCP；DATAGRAM 关闭；未打包。 |
 | **配置** | `Config` | 严格版本化 JSON 契约、密钥引用、校验与脱敏序列化。解析不读取密钥，也不绑定套接字。 |
+| **QUIC-L3/1 库（未接入）** | `L3`、`L3.Quic` | 确定性 QUIC-L3/1 协议核心与 MsQuic 回环客户端/服务端会话（M1），仅提供内存 TUN 接缝。CLI、ServerHost 与 Windows TUN 均未组合它们；不交付操作系统 TUN、路由、网关或转发运行时。 |
 
-L3 转发是独立的计划协议，不属于本架构；旧未接入的 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已被移除。
+QUIC-L3/1 核心与回环会话库（`TsubasaSharp.L3`、`TsubasaSharp.L3.Quic`）作为 M1 库/会话切片存在于代码树中；它们尚未接入代理宿主、Windows TUN 或任何操作系统 TUN/转发运行时。旧未接入的 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已被移除。
 
 ## 组合规则
 
-- **一个载体，两种配置：** `legacyV0`（默认）在独立 UDP 监听器/端口上运行 QUIC-STREAM/1；`http3Exit` 使用匹配的公共 cover 监听器/端口，在 TCP 上提供 HTTP/1.1+HTTP/2、在 UDP 上提供 HTTP/3。客户端与服务端必须一致；不存在原地协商或回退。
+- **一个面向用户的载体，两种配置：** `legacyV0`（默认）在独立 UDP 监听器/端口上运行 QUIC-STREAM/1；`http3Exit` 使用匹配的公共 cover 监听器/端口，在 TCP 上提供 HTTP/1.1+HTTP/2、在 UDP 上提供 HTTP/3。客户端与服务端必须一致；不存在原地协商或回退。
 - **失败关闭：** 服务端只连接匹配数值允许列表的目标；客户端只在策略选中允许出口时连接。缺失事实会跳过规则，格式错误的输入会被拒绝，没有直连或默认回退。
 - **UDP 需显式启用：** UDP DATAGRAM 需要 `legacyV0`、客户端 `enableDatagrams: true` 与服务端 `udpExit.allow`。UDP 允许列表独立于 TCP。`http3Exit` 仅支持 TCP 出口并拒绝 UDP 选项。
 - **TLS 与密钥：** QUIC 使用 TLS 1.3，禁用 0-RTT。信任根来自 CLI 参数（`--trust-root`、`--dns-trust-root`），不来自配置。凭据是环境/文件引用；证书与私钥必须仅所有者可访问。

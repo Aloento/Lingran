@@ -30,12 +30,13 @@ Windows TUN opt-in: Wintun IPv4 TCP packet → TunPipeline → TCP terminator
 | **Platform opt-ins** | `Tun.Host`, `Tun`, `SplitTun`, `SystemProxy.Host`, `SystemTuning` | Foreground Windows TUN slice, system-proxy transaction helpers, Linux TCP tuning commands. All require explicit flags or consent; none is part of the default proxy path. |
 | **Desktop** | `Desktop`, `Desktop.Runtime`, `Desktop.Core` | Avalonia developer preview sharing an in-process runtime. LegacyV0/TCP only; DATAGRAM disabled; not packaged. |
 | **Configuration** | `Config` | Strict versioned JSON contracts, secret references, validation, and redacted serialization. Parsing does not read secrets or bind sockets. |
+| **QUIC-L3/1 libraries (not wired)** | `L3`, `L3.Quic` | Deterministic QUIC-L3/1 protocol core and MsQuic loopback client/server sessions (M1) with a memory-TUN seam only. CLI, ServerHost, and Windows TUN do not compose them; no OS TUN, routing, gateway, or forwarding runtime is delivered. |
 
-L3 forwarding is a separate planned protocol and is not part of this architecture; the legacy unwired Gateway, KernelGateway, Firewall, and Relay projects and tests were removed.
+The QUIC-L3/1 core and loopback session libraries (`TsubasaSharp.L3`, `TsubasaSharp.L3.Quic`) are in the tree as an M1 library/session slice; they are not wired into the proxy hosts, Windows TUN, or any OS TUN/forwarding runtime. The legacy unwired Gateway, KernelGateway, Firewall, and Relay projects and tests were removed.
 
 ## Composition rules
 
-- **One carrier, two profiles:** `legacyV0` (default) runs QUIC-STREAM/1 on a separate UDP listener/port; `http3Exit` uses the matching public cover listener/port for HTTP/1.1+HTTP/2 over TCP and HTTP/3 over UDP. Client and server must agree on the profile; there is no in-place negotiation or fallback.
+- **One user-facing carrier, two profiles:** `legacyV0` (default) runs QUIC-STREAM/1 on a separate UDP listener/port; `http3Exit` uses the matching public cover listener/port for HTTP/1.1+HTTP/2 over TCP and HTTP/3 over UDP. Client and server must agree on the profile; there is no in-place negotiation or fallback.
 - **Fail closed:** the server connects only to destinations matching its numeric allowlist; the client connects only when policy selects an allowed exit. Missing facts skip a rule, malformed input is rejected, and there is no direct or default fallback.
 - **UDP is opt-in:** UDP DATAGRAM requires `legacyV0`, client `enableDatagrams: true`, and server `udpExit.allow`. The UDP allowlist is independent of TCP. `http3Exit` is TCP-exit only and rejects UDP options.
 - **TLS and secrets:** QUIC uses TLS 1.3 with 0-RTT disabled. Trust roots come from CLI flags (`--trust-root`, `--dns-trust-root`), not from config. Credentials are environment/file references; certificates and keys must be owner-only.

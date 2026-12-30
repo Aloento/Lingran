@@ -3,7 +3,7 @@
 **English** | [简体中文](../zh-CN/status.md) · [Documentation index](index.md)
 
 > [!IMPORTANT]
-> This documentation describes the current source tree. At the time of writing there is **no tagged v1.0.0 release, installer, MSI/package, service, or production qualification**. The project is a source-built pre-release. QUIC-STREAM/1 is the only carrier; there is no legacy-carrier compatibility promise. L3 forwarding is a separate planned protocol and is not wired in this release.
+> This documentation describes the current source tree. At the time of writing there is **no tagged v1.0.0 release, installer, MSI/package, service, or production qualification**. The project is a source-built pre-release. QUIC-STREAM/1 is the only carrier wired into the CLI and ServerHost; the QUIC-L3/1 core and loopback session libraries (M1) are in the tree but are not wired to those hosts or Windows TUN. There is no legacy-carrier compatibility promise.
 
 ## Status words
 
@@ -31,7 +31,8 @@
 | **Desktop** | Developer preview, not packaged | Avalonia shell sharing `Desktop.Runtime`; LegacyV0/TCP only, DATAGRAM disabled; no HTTP/3, TUN, system proxy, Fake-IP, LAN sharing, or persistence. Run from source. |
 | **Native runtime and platforms** | Windows x64 reference bundle; source/publish on Linux x64 and macOS arm64/x64; ARM64 cross-build only | Pinned MsQuic 2.6.5 OpenSSL artifacts exist for win-x64, win-arm64, linux-x64, linux-arm64, osx-arm64, and osx-x64. macOS dylibs are self-built pinned release assets with a macOS 13 deployment target. CI covers Windows x64, Ubuntu 24.04 x64, and macOS 15 arm64/Intel native groups; H3 ServerHost/Cover native groups run on Windows/Ubuntu only. See [Install](install.md) and [Development](development.md). |
 | **ACME lifecycle** | Wired opt-in in ServerHost; unqualified against public CAs | With explicit `certificate.kind: acme` consent settings, ServerHost composes the host-owned ACME lifecycle. Public-CA issuance and live DNS verification are not qualified; there is no dedicated ACME CLI management. `manualPem`/`manualPfx` with certificates you obtain is the documented practical path; `selfSigned` is ephemeral and high risk. |
-| **L3 forwarding and Relay runtimes** | Not delivered | L3 forwarding is a separate planned protocol and is not wired into this release. Legacy Gateway, KernelGateway, Firewall, and Relay projects and tests were removed; no forwarding runtime or adapter remains. |
+| **QUIC-L3/1 libraries (M1)** | Library and loopback-session slice in tree; not wired | `TsubasaSharp.L3` provides the deterministic QUIC-L3/1 core (control/data codecs, IPv4/IPv6 validation, lease manager, reassembly, credit buckets); `TsubasaSharp.L3.Quic` adds strict TLS 1.3 MsQuic loopback client/server sessions with TS1Q admission, QUIC DATAGRAM, leases, and an in-memory TUN seam. Neither CLI, ServerHost, nor Windows TUN exposes or wires them; there is no OS TUN, routing/NAT/firewall/forwarding runtime, real client host, or deployable gateway. |
+| **Gateway, Relay, and forwarding runtimes** | Not delivered | Legacy Gateway, KernelGateway, Firewall, and Relay projects and tests were removed; no gateway, forwarding, or Relay runtime or adapter is delivered. |
 | **Installer, release, service** | Not delivered | No tagged v1.0.0 release, installer, package, or service. A Windows x64 reference bundle exists as a packaging slice only. |
 | **Mobile apps** | Not delivered | No Android, iOS, or OpenWrt apps or native packages. |
 | **macOS native runtime** | Wired via source build and pinned dylib | macOS arm64/x64 hosts run LegacyV0 QUIC-STREAM/1 with the pinned MsQuic 2.6.5 dylib; CI covers QuicStreams, CLI, and selected ServerHost native groups. No macOS app bundle or installer; H3 ServerHost/Cover native groups are Windows/Ubuntu only. |
@@ -39,11 +40,11 @@
 
 ## Verified in this tree
 
-These figures are a dated snapshot (2026-12-30) of the merged tree at main `7a32d28e` (platform M1 and unwired-project cleanup); counts change with later commits.
+These figures are a dated snapshot (2026-12-30) of the merged tree at main `7f16fe6b` (L3 M1 libraries, platform M1, unwired-project cleanup, and restored macOS provenance); counts change with later commits.
 
-- Repository checks: `check-v1-tree.py` reports **83 projects** (44 source, 39 test) and no removed legacy project references; `check-docs.py` reports **13 paired pages** with links resolving; `privacy-scan.py --tracked` reports 0 findings.
-- Local Windows x64 Release tests after cleanup: the ungated run (no app-local MsQuic) recorded **3,564 passed, 92 skipped, 0 failed of 3,656** across 39 assemblies. The native-gated run with staged MsQuic 2.6.5 OpenSSL recorded **3,644 passed, 12 skipped, 0 failed of 3,656** across 39 assemblies; QuicStreams 72/72, CLI 119/119, Config 310/310, ServerHost 133 passed/1 skipped, and Tun.Host 17/17.
-- CI: Platform M1's final run `52659208154` (pre-cleanup tree) succeeded in all eight jobs, including both macOS-native jobs (195/195 tests each: QuicStreams 72 + CLI 119 + selected ServerHost native group 4, with no skips in those groups), the Windows/Ubuntu native legs (pre-cleanup suite: 3,802 total, 3,790 passed, 12 skipped), the managed macOS leg, and both ARM64 cross-build jobs. H3 ServerHost/Cover native groups run only on Windows/Ubuntu. The post-cleanup test totals above are the current suite counts.
+- Repository checks: `check-v1-tree.py` reports **87 projects** (46 source, 41 test) and no removed legacy project references; `check-docs.py` reports **13 paired pages** with links resolving; `privacy-scan.py --tracked` reports 0 findings.
+- Local Windows x64 Release tests of the merged tree: the native-gated run with staged MsQuic 2.6.5 OpenSSL (`TSUBASHARP_MSQUIC_INTEGRATION=1`) recorded **3,754 passed, 12 skipped, 0 failed of 3,766** across 41 assemblies; QuicStreams 72/72, CLI 119/119, Config 310/310, L3 68/68, L3.Quic 42/42, ServerHost 133 passed/1 skipped, and Tun.Host 17/17. The earlier pre-L3 post-cleanup ungated run recorded 3,564 passed, 92 skipped, 0 failed of 3,656 across 39 assemblies.
+- CI: Platform M1's final run `52659208154` (pre-cleanup tree) succeeded in all eight jobs, including both macOS-native jobs (195/195 tests each: QuicStreams 72 + CLI 119 + selected ServerHost native group 4, with no skips in those groups), the Windows/Ubuntu native legs (pre-cleanup suite: 3,802 total, 3,790 passed, 12 skipped), the managed macOS leg, and both ARM64 cross-build jobs. H3 ServerHost/Cover native groups run only on Windows/Ubuntu. This CI run predates L3 M1 and the post-cleanup tree; the local run above is the current merged-tree suite result.
 
 ## How to recheck this page
 

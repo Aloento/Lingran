@@ -9,7 +9,7 @@
 **简体中文** | [English](README.md) · [文档](docs/zh-CN/index.md) · [快速开始](docs/zh-CN/quick-start.md)
 
 > [!IMPORTANT]
-> **源码构建的预发布版本。** 撰写时没有带标签的 v1.0.0 发布、安装器、软件包、系统服务或生产资格验证。QUIC-STREAM/1 是唯一载体。L3 转发是独立的计划协议，本版本尚未接入；没有 Relay 运行时，也没有移动应用。精确边界见[状态与限制](docs/zh-CN/status.md)。
+> **源码构建的预发布版本。** 撰写时没有带标签的 v1.0.0 发布、安装器、软件包、系统服务或生产资格验证。QUIC-STREAM/1 是唯一接入 CLI 与 ServerHost 的载体。QUIC-L3/1 核心与回环会话库（L3 M1）已在代码树中，但尚未接入 CLI、ServerHost 或 Windows TUN；没有操作系统 TUN、转发网关、Relay 运行时或移动应用。精确边界见[状态与限制](docs/zh-CN/status.md)。
 
 ## 它是什么
 
@@ -30,6 +30,7 @@ Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 T
 | **自定义 DNS** | 按需启用的进程内路径 | UDP、TCP、DoH 与 DoT 上游。加密 DNS 需要 `--dns-trust-root`；当前主机名形式的 DoH/DoT 上游会失败关闭——请使用 IP 字面量。每个解析地址都会重新求值。不回退操作系统解析器；CLI 拒绝 Fake-IP。 |
 | **策略与规则集** | 已接入 | 有序首个匹配、池、保护底线、无直连回退。内嵌目录 `v20261227`，含 16 个规则集；订阅使用 GitHub HTTPS + 摘要（没有离线发布者签名）。更新在下次启动生效。 |
 | **平台辅助功能** | 显式启用 | 事务化系统代理命令与 Linux `network-tuning`（root + `--consent`；只改 `net.ipv4.tcp_wmem`/`tcp_rmem` 最大值，绝不碰 `net.core.*`）。尚未验证真实操作系统代理变更或实时调优。 |
+| **QUIC-L3/1 库（M1）** | 仅有库与回环会话切片；尚未接入 | `TsubasaSharp.L3` 提供 QUIC-L3/1 协议核心，`TsubasaSharp.L3.Quic` 提供基于 MsQuic 的回环客户端/服务端会话，仅使用内存 TUN 接缝。CLI、ServerHost 与 Windows TUN 均未组合它们；不交付操作系统 TUN、路由、网关或转发运行时。 |
 
 ## 快速开始
 
@@ -66,7 +67,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 python scripts/ci/check-docs.py
 ```
 
-截至 2026-12-30，合并后的代码树包含 83 个项目（44 个源码、39 个测试），`check-docs.py` 校验 13 对双语文档。清理后的 Windows x64 原生门控运行（暂存 MsQuic）记录 39 个程序集共 **3,656 个测试：3,644 通过、12 跳过、0 失败**（未门控运行为 3,564 通过 / 92 跳过）。日期快照与 CI 矩阵见[状态与限制](docs/zh-CN/status.md)。
+截至 2026-12-30，合并后的代码树包含 87 个项目（46 个源码、41 个测试），`check-docs.py` 校验 13 对双语文档。在该合并代码树上运行的 Windows x64 Release 原生门控测试（暂存 MsQuic 2.6.5 OpenSSL）记录 41 个程序集共 **3,766 个测试：3,754 通过、12 跳过、0 失败**（含 L3 68/68 与 L3.Quic 42/42）。日期快照与 CI 矩阵见[状态与限制](docs/zh-CN/status.md)。
 
 构建要求、固定 SDK、暂存原生运行时与原生门控测试命令见[开发与测试](docs/zh-CN/development.md)。Windows x64 参考包（CLI + ServerHost、清单、SBOM、校验和与 smoke 测试）位于 [packaging/windows-x64](packaging/windows-x64/README.md)；它不是安装器，也不是 v1.0.0 发布。
 

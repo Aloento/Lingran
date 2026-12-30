@@ -56,7 +56,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNative
 
 原生门控用例是回环测试。CI 会暂存固定运行时，并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控套件。`macos-native` 任务在 macOS 15 arm64（`osx-arm64`）与 Intel（`osx-x64`）上使用固定 dylib，完整运行 QuicStreams（72 项）、CLI（119 项）以及选中的 ServerHost 原生组（4 项）：每个架构 195 项测试，并断言选中的测试无跳过。H3 `ServerHostHttp3NativeTests` 组与 Cover HTTP/3 原生测试在 Windows/Ubuntu x64 原生任务上运行，不在 `macos-native` 筛选范围内。`build-test` 的 macOS 任务运行纯托管套件，包括单独的 Network.framework TLS 1.3 显式启用步骤。CI 还会使用暂存库交叉构建 `win-arm64` 与 `linux-arm64` 的 CLI/ServerHost 输出，但不执行它们。这些测试不覆盖远程节点、有损网络、移动平台或 OpenWrt，也不是生产资格验证。
 
-合并后的代码树包含 **83 个项目**（44 个源码、39 个测试）。清理后的 Windows x64 Release 原生门控运行（暂存 MsQuic 2.6.5 OpenSSL）记录 39 个程序集共 **3,656 个测试：3,644 通过、12 跳过、0 失败**（QuicStreams 72/72、CLI 119/119、Config 310/310、ServerHost 133 通过/1 跳过、Tun.Host 17/17）；未门控运行记录 3,564 通过、92 跳过、0 失败，共 3,656 项。日期快照与 CI 证据见[状态与限制](status.md)。
+合并后的代码树包含 **87 个项目**（46 个源码、41 个测试）。在该合并代码树上运行的 Windows x64 Release 原生门控测试（暂存 MsQuic 2.6.5 OpenSSL）记录 41 个程序集共 **3,766 个测试：3,754 通过、12 跳过、0 失败**（QuicStreams 72/72、CLI 119/119、Config 310/310、L3 68/68、L3.Quic 42/42、ServerHost 133 通过/1 跳过、Tun.Host 17/17）。此前 L3 合并前的清理后未门控运行记录 3,564 通过、92 跳过、0 失败，共 3,656 项（39 个程序集）。日期快照与 CI 证据见[状态与限制](status.md)。
 
 组合服务端的本地主动探测基线可通过 [ADR-0001](../adr/ADR-0001-anti-detect-hardening.md) 所述的原生门控验收测试复现：
 
@@ -112,7 +112,7 @@ pwsh -NoProfile -File packaging/windows-x64/smoke.ps1 `
 
 - 在自己的 worktree 和功能分支上工作；不要编辑其他 worktree。
 - 新增或删除项目时保持解决方案与筛选器同步；项目删除时一并删除其 README。
-- 声明必须有证据：区分为已实现的库切片、已接入路径、显式启用、未接入组件与不支持的功能。不要声称已发布 v1.0.0、存在 L3/网关或 Relay 运行时（L3 转发是独立的计划协议且尚未接入；旧未接入项目已移除）、移动应用或生产资格验证。
+- 声明必须有证据：区分为已实现的库切片、已接入路径、显式启用、未接入组件与不支持的功能。不要声称已发布 v1.0.0、存在操作系统 TUN/网关或 Relay 运行时、移动应用或生产资格验证。QUIC-L3/1 核心与回环会话库（L3 M1）已在代码树中，但尚未接入 CLI、ServerHost 或 Windows TUN；旧未接入的 Gateway、KernelGateway、Firewall 与 Relay 项目已移除。
 - 用户可见改动需同时更新英文和中文文档；示例配置只有在按当前 schema 验证后才能加入。
 - 提交前运行树/文档/隐私/清单检查以及完整的 Release 构建与测试套件。改动涉及传输或平台代码时，使用固定运行时运行原生门控测试。
 - v1 不要求兼容旧载体；不要重新引入 TS1/HTTP 通道宿主、回退 ALPN 或静默降级。

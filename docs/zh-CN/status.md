@@ -3,7 +3,7 @@
 [English](../en/status.md) | **简体中文** · [文档索引](index.md)
 
 > [!IMPORTANT]
-> 本文档描述当前源码树。撰写时**没有带标签的 v1.0.0 发布、安装器、MSI/软件包、系统服务或生产资格验证**。项目是从源码构建的预发布版本。QUIC-STREAM/1 是唯一载体；不承诺兼容旧载体。L3 转发是独立的计划协议，本版本尚未接入。
+> 本文档描述当前源码树。撰写时**没有带标签的 v1.0.0 发布、安装器、MSI/软件包、系统服务或生产资格验证**。项目是从源码构建的预发布版本。QUIC-STREAM/1 是唯一接入 CLI 与 ServerHost 的载体；QUIC-L3/1 核心与回环会话库（M1）已在代码树中，但尚未接入这些宿主或 Windows TUN。不承诺兼容旧载体。
 
 ## 状态用语
 
@@ -31,7 +31,8 @@
 | **桌面** | 开发者预览，未打包 | 共享 `Desktop.Runtime` 的 Avalonia 壳；仅 LegacyV0/TCP，DATAGRAM 关闭；无 HTTP/3、TUN、系统代理、Fake-IP、局域网共享或持久化。从源码运行。 |
 | **原生运行时与平台** | Windows x64 参考包；Linux x64 与 macOS arm64/x64 源码构建/发布；ARM64 只交叉构建 | 固定 MsQuic 2.6.5 OpenSSL 产物覆盖 win-x64、win-arm64、linux-x64、linux-arm64、osx-arm64 与 osx-x64。macOS dylib 是自构建的固定发布资产，部署目标为 macOS 13。CI 覆盖 Windows x64、Ubuntu 24.04 x64 与 macOS 15 arm64/Intel 原生组；H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。见[安装](install.md)与[开发与测试](development.md)。 |
 | **ACME 生命周期** | ServerHost 中显式接入；未经公共 CA 资格验证 | 配置 `certificate.kind: acme` 及显式同意设置后，ServerHost 组合宿主自持的 ACME 生命周期。公共 CA 签发与实时 DNS 验证尚未经过资格验证；没有专用的 ACME CLI 管理命令。文档中的实用方式是用自行取得的证书配合 `manualPem`/`manualPfx`；`selfSigned` 是临时证书且风险高。 |
-| **L3 转发与 Relay 运行时** | 未交付 | L3 转发是独立的计划协议，本版本尚未接入。旧 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除；不保留转发运行时或适配器。 |
+| **QUIC-L3/1 库（M1）** | 代码树中的库与回环会话切片；尚未接入 | `TsubasaSharp.L3` 提供确定性 QUIC-L3/1 核心（控制/数据编解码、IPv4/IPv6 校验、租约管理、重组、信用桶）；`TsubasaSharp.L3.Quic` 增加严格 TLS 1.3 的 MsQuic 回环客户端/服务端会话，含 TS1Q 准入、QUIC DATAGRAM、租约与内存 TUN 接缝。CLI、ServerHost 与 Windows TUN 均未暴露或接入它们；不交付操作系统 TUN、路由/NAT/防火墙/转发运行时、真实客户端宿主或可部署网关。 |
+| **网关、Relay 与转发运行时** | 未交付 | 旧 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除；不交付网关、转发或 Relay 运行时或适配器。 |
 | **安装器、发布与服务** | 未交付 | 没有带标签的 v1.0.0 发布、安装器、软件包或系统服务。Windows x64 参考包仅作为打包切片存在。 |
 | **移动应用** | 未交付 | 没有 Android、iOS 或 OpenWrt 应用或原生软件包。 |
 | **macOS 原生运行时** | 通过源码构建与固定 dylib 接入 | macOS arm64/x64 宿主使用固定的 MsQuic 2.6.5 dylib 运行 LegacyV0 QUIC-STREAM/1；CI 覆盖 QuicStreams、CLI 与选中的 ServerHost 原生组。不提供 macOS 应用包或安装器；H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。 |
@@ -39,11 +40,11 @@
 
 ## 当前代码树的验证快照
 
-以下数字是 2026-12-30 在合并后的代码树（main `7a32d28e`，含平台 M1 与未接入项目清理）上的日期快照；后续提交会改变数量。
+以下数字是 2026-12-30 在合并后的代码树（main `7f16fe6b`，含 L3 M1 库、平台 M1、未接入项目清理与恢复的 macOS 来源记录）上的日期快照；后续提交会改变数量。
 
-- 仓库检查：`check-v1-tree.py` 报告 **83 个项目**（44 个源码、39 个测试），且无已移除的旧项目引用；`check-docs.py` 报告 **13 对双语文档**且链接可解析；`privacy-scan.py --tracked` 报告 0 条发现。
-- 清理后的本地 Windows x64 Release 测试：未门控运行（未暂存应用本地 MsQuic）记录 39 个程序集共 **3,656 个测试：3,564 通过、92 跳过、0 失败**。暂存 MsQuic 2.6.5 OpenSSL 的原生门控运行记录 39 个程序集共 **3,656 个测试：3,644 通过、12 跳过、0 失败**；其中 QuicStreams 72/72、CLI 119/119、Config 310/310、ServerHost 133 通过/1 跳过、Tun.Host 17/17。
-- CI：平台 M1 的最终运行 `52659208154`（清理前的代码树）全部八个任务成功，包括两个 macOS 原生任务（每个架构 195/195 项测试：QuicStreams 72 + CLI 119 + 选中的 ServerHost 原生组 4，且这些组均无跳过）、Windows/Ubuntu 原生任务（清理前套件共 3,802 项：3,790 通过、12 跳过）、macOS 纯托管任务，以及两个 ARM64 交叉构建任务。H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。当前套件数量以清理后的测试总计为准。
+- 仓库检查：`check-v1-tree.py` 报告 **87 个项目**（46 个源码、41 个测试），且无已移除的旧项目引用；`check-docs.py` 报告 **13 对双语文档**且链接可解析；`privacy-scan.py --tracked` 报告 0 条发现。
+- 合并后代码树的本地 Windows x64 Release 测试：使用暂存 MsQuic 2.6.5 OpenSSL 的原生门控运行（`TSUBASHARP_MSQUIC_INTEGRATION=1`）记录 41 个程序集共 **3,766 个测试：3,754 通过、12 跳过、0 失败**；其中 QuicStreams 72/72、CLI 119/119、Config 310/310、L3 68/68、L3.Quic 42/42、ServerHost 133 通过/1 跳过、Tun.Host 17/17。此前 L3 合并前的清理后未门控运行记录 39 个程序集共 3,656 个测试：3,564 通过、92 跳过、0 失败。
+- CI：平台 M1 的最终运行 `52659208154`（清理前的代码树）全部八个任务成功，包括两个 macOS 原生任务（每个架构 195/195 项测试：QuicStreams 72 + CLI 119 + 选中的 ServerHost 原生组 4，且这些组均无跳过）、Windows/Ubuntu 原生任务（清理前套件共 3,802 项：3,790 通过、12 跳过）、macOS 纯托管任务，以及两个 ARM64 交叉构建任务。H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。该次 CI 运行早于 L3 M1 与清理后的代码树；上面的本地运行才是当前合并代码树的套件结果。
 
 ## 如何重新核对本页
 

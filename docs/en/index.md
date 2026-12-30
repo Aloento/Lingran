@@ -3,7 +3,7 @@
 **English** | [简体中文](../zh-CN/index.md) · [README](../../README.md)
 
 > [!NOTE]
-> This handbook describes the current source tree. There is no tagged v1.0.0 release, installer, or service yet, and the project is not production-qualified. QUIC-STREAM/1 is the only carrier. L3 forwarding is a separate planned protocol and is not wired in this release. For the precise delivery boundary, read [Status and limits](status.md).
+> This handbook describes the current source tree. There is no tagged v1.0.0 release, installer, or service yet, and the project is not production-qualified. QUIC-STREAM/1 is the only carrier wired into the CLI and ServerHost; the QUIC-L3/1 core and loopback session libraries are in the tree but not wired to those hosts. For the precise delivery boundary, read [Status and limits](status.md).
 
 ## What Tsubasa-Sharp is
 

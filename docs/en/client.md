@@ -246,7 +246,7 @@ The report lists decisions, selector results, and rule explanations. It uses syn
 - LAN sharing: `lanShare.enabled` is rejected.
 - Fake-IP on the CLI: the schema field exists but is rejected.
 - A system-wide default VPN or transparent proxy: only the loopback proxy runs by default; TUN and system-proxy modes are explicit opt-ins.
-- Relay hops, L3 forwarding, and mobile apps: see [Status and limits](status.md). L3 forwarding is a separate planned protocol and is not wired in this release.
+- Relay hops, L3 forwarding, and mobile apps: see [Status and limits](status.md). QUIC-L3/1 M1 core and loopback session libraries are in the tree, but the CLI and Windows TUN do not wire them; no user-facing L3 forwarding runtime is delivered.
 
 ---
 

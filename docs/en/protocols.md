@@ -109,7 +109,7 @@ Windows TUN is an explicit foreground mode of `run`, not a default client featur
 
 ## Not included
 
-L3 forwarding is a separate planned protocol and is not wired into this release. There is no Gateway, KernelGateway, Firewall, or Relay runtime; those unwired projects and tests were removed.
+QUIC-L3/1 is not a user-facing protocol in this release. Its M1 protocol core and loopback session libraries (`TsubasaSharp.L3`, `TsubasaSharp.L3.Quic`) are in the source tree, but CLI, ServerHost, and Windows TUN do not wire them; there is no OS TUN, routing, gateway, or forwarding runtime. Gateway, KernelGateway, Firewall, and Relay projects and tests were removed.
 
 ## Platform helpers (explicit opt-in)
 

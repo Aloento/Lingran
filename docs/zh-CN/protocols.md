@@ -109,7 +109,7 @@ Windows TUN 是 `run` 的显式前台模式，不是默认客户端功能。它�
 
 ## 不包含的内容
 
-L3 转发是独立的计划协议，本版本尚未接入。没有 Gateway、KernelGateway、Firewall 或 Relay 运行时；这些未接入的项目与测试已被移除。
+QUIC-L3/1 在本版本中不是面向用户的协议。其 M1 协议核心与回环会话库（`TsubasaSharp.L3`、`TsubasaSharp.L3.Quic`）存在于源码树中，但 CLI、ServerHost 与 Windows TUN 均未接入它们；没有操作系统 TUN、路由、网关或转发运行时。Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除。
 
 ## 平台辅助功能（显式启用）
 

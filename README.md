@@ -9,7 +9,7 @@
 **English** | [简体中文](README.zh-CN.md) · [Documentation](docs/en/index.md) · [Quick start](docs/en/quick-start.md)
 
 > [!IMPORTANT]
-> **Source-built pre-release.** At the time of writing there is no tagged v1.0.0 release, installer, package, service, or production qualification. QUIC-STREAM/1 is the only carrier. L3 forwarding is a separate planned protocol and is not wired in this release; there is no Relay runtime and no mobile app. Read [Status and limits](docs/en/status.md) for the exact boundary.
+> **Source-built pre-release.** At the time of writing there is no tagged v1.0.0 release, installer, package, service, or production qualification. QUIC-STREAM/1 is the only carrier wired into the CLI and ServerHost. The QUIC-L3/1 core and loopback session libraries (L3 M1) are in the tree but not wired into CLI, ServerHost, or Windows TUN; there is no OS TUN, forwarding gateway, Relay runtime, or mobile app. Read [Status and limits](docs/en/status.md) for the exact boundary.
 
 ## What it is
 
@@ -30,6 +30,7 @@ Optional features are explicit: best-effort UDP DATAGRAM on LegacyV0, an HTTP/3 
 | **Custom DNS** | Opt-in in-process path | UDP, TCP, DoH, and DoT upstreams. Encrypted DNS requires `--dns-trust-root`; hostname DoH/DoT upstreams fail closed today — use IP literals. Every resolved address is re-evaluated. No OS-resolver fallback; Fake-IP is rejected by the CLI. |
 | **Policy and rule sets** | Wired | Ordered first-match rules, pools, protection floor, no direct fallback. Embedded catalog `v20261227` with 16 rule sets; feed uses GitHub HTTPS + digests (no offline publisher signature). Updates apply on next start. |
 | **Platform helpers** | Explicit opt-in | Transactional system-proxy commands and Linux `network-tuning` (root + `--consent`; only `net.ipv4.tcp_wmem`/`tcp_rmem` maxima, never `net.core.*`). Real OS proxy mutation and live tuning are not verified. |
+| **QUIC-L3/1 libraries (M1)** | Library and loopback-session slice; not wired | `TsubasaSharp.L3` provides the QUIC-L3/1 protocol core and `TsubasaSharp.L3.Quic` the MsQuic loopback client/server sessions, using a memory-TUN seam only. CLI, ServerHost, and Windows TUN do not compose them; there is no OS TUN, routing, gateway, or forwarding runtime. |
 
 ## Quick start
 
@@ -66,7 +67,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 python scripts/ci/check-docs.py
 ```
 
-On 2026-12-30 the merged tree contains 83 projects (44 source, 39 test), and `check-docs.py` validates 13 paired pages. A post-cleanup Windows x64 native-gated run with staged MsQuic recorded **3,644 passed, 12 skipped, 0 failed of 3,656** tests across 39 assemblies (3,564 passed / 92 skipped ungated). See [Status and limits](docs/en/status.md) for the dated snapshot and CI matrix.
+On 2026-12-30 the merged tree contains 87 projects (46 source, 41 test), and `check-docs.py` validates 13 paired pages. A Windows x64 Release native-gated run of the merged tree with staged MsQuic 2.6.5 OpenSSL recorded **3,754 passed, 12 skipped, 0 failed of 3,766** tests across 41 assemblies (including L3 68/68 and L3.Quic 42/42). See [Status and limits](docs/en/status.md) for the dated snapshot and CI matrix.
 
 Build requirements, pinned SDK, staged native runtime, and native-gated test commands are in [Development and testing](docs/en/development.md). A Windows x64 reference bundle (CLI + ServerHost, manifest, SBOM, checksums, smoke test) lives in [packaging/windows-x64](packaging/windows-x64/README.md); it is not an installer or a v1.0.0 release.
 
