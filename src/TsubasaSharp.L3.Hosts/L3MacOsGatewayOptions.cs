@@ -4,9 +4,11 @@ using System.Text.RegularExpressions;
 namespace TsubasaSharp.L3.Hosts;
 
 /// <summary>
-/// Explicit options for the macOS (Darwin) L3 kernel gateway. The deployment owns one utun interface, one PF filter
-/// anchor (with a derived NAT anchor), its pool routes and the forwarding sysctls it changes. PF anchors are hooked
-/// into the system pf.conf through a journaled, reversible insertion; no default route or DNS setting is changed.
+/// Explicit options for the partial IPv4-only macOS (Darwin) L3 kernel gateway. IPv6/NAT66 is rejected until the
+/// M2-M IPv6, PTB and path-MTU gates can be exercised on a controlled dual-stack host. The deployment owns one utun
+/// interface, one PF filter anchor (with a derived NAT anchor), its pool route and the forwarding sysctl it changes.
+/// PF anchors are hooked into the system pf.conf through a journaled, reversible insertion; no default route or DNS
+/// setting is changed.
 /// </summary>
 public sealed record L3MacOsGatewayOptions
 {
@@ -51,6 +53,8 @@ public sealed record L3MacOsGatewayOptions
             throw new ArgumentException("EgressInterface must differ from TunName.", nameof(EgressInterface));
         if (!L3AddressFamilies.IsValidMask(LeaseOptions.EnabledFamilies))
             throw new ArgumentOutOfRangeException(nameof(LeaseOptions), "EnabledFamilies must be a non-empty subset of IPv4|IPv6.");
+        if (HasIpv6)
+            throw new NotSupportedException("L3MacOsGatewayBackend is an explicitly partial IPv4-only backend in this revision. IPv6/NAT66 and the IPv6 Packet Too Big / IPv4 Fragmentation Needed / Time Exceeded real-kernel gates are not proven; configure EnabledFamilies = IPv4 only.");
         _ = new L3LeaseManager(LeaseOptions);
         if (HasIpv4 && (LeaseOptions.Ipv4Pool is null || LeaseOptions.Ipv4Gateway is null))
             throw new ArgumentException("IPv4 pool and gateway are required when IPv4 is enabled.", nameof(LeaseOptions));

@@ -250,20 +250,14 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
             _baselineDefaultRoutes[6] = gateway + "|" + iface;
         }
 
-        // Refuse to overwrite an unknown route for the exact pool prefix.
+        // Refuse to add the pool route when ANY existing non-default route overlaps the pool. A more-specific route
+        // inside the pool (for example a /32 host route), a split prefix or a covering non-default prefix would win
+        // longest-prefix matching and take return traffic away from the owned TUN, so the full bounded routing table is
+        // read and checked instead of relying on the single route returned for the pool network address.
         foreach ((bool enabled, bool v6, L3IpPrefix? pool) in new[] { (_options.HasIpv4, false, _options.LeaseOptions.Ipv4Pool), (_options.HasIpv6, true, _options.LeaseOptions.Ipv6Pool) })
         {
             if (!enabled || pool is null) continue;
-            L3CommandResult route = await RouteGetAsync(v6, pool.Network.ToString(), cancellationToken).ConfigureAwait(false);
-            if (route.Succeeded)
-            {
-                if (L3MacOsSystemProbe.TryParseRouteGet(route.StandardOutput, out L3MacRouteInfo existing) && L3MacOsSystemProbe.IsExactPoolRoute(existing, pool))
-                    throw new L3GatewayException($"A route for IPv{(v6 ? 6 : 4)} lease pool {pool} already exists via '{existing.Interface}'; refusing to reuse or overwrite it.");
-            }
-            else if (!L3MacOsSystemProbe.IsMissingRouteOutput(route.StandardError + " " + route.StandardOutput))
-            {
-                throw new L3GatewayException($"Could not inspect the existing route for {pool}: " + Describe(route));
-            }
+            await AssertNoOverlappingRoutesAsync(v6, pool, cancellationToken).ConfigureAwait(false);
         }
 
         await PreflightPfAsync(cancellationToken).ConfigureAwait(false);
@@ -471,6 +465,8 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
 
     private async Task AddRouteAsync(bool ipv6, L3IpPrefix pool, string tun, CancellationToken cancellationToken)
     {
+        // Re-check immediately before adding so a route installed after preflight cannot hide under the owned prefix.
+        await AssertNoOverlappingRoutesAsync(ipv6, pool, cancellationToken).ConfigureAwait(false);
         await RunCheckedAsync(_options.RoutePath, RouteAddOrDeleteArgs(ipv6, "add", pool, tun), cancellationToken).ConfigureAwait(false);
         await VerifyOwnedRouteAsync(ipv6, pool, tun, cancellationToken).ConfigureAwait(false);
     }
@@ -484,10 +480,32 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
 
     private async Task VerifyOwnedRouteAsync(bool ipv6, L3IpPrefix pool, string tun, CancellationToken cancellationToken)
     {
-        L3CommandResult result = await RouteGetAsync(ipv6, pool.Network.ToString(), cancellationToken).ConfigureAwait(false);
-        if (!result.Succeeded || !L3MacOsSystemProbe.TryParseRouteGet(result.StandardOutput, out L3MacRouteInfo info)
-            || !L3MacOsSystemProbe.IsExactPoolRoute(info, pool) || !string.Equals(info.Interface, tun, StringComparison.Ordinal))
-            throw new L3GatewayException($"Owned route verification failed for {pool} via {tun}: " + Describe(result));
+        string family = ipv6 ? "IPv6" : "IPv4";
+        L3IpPrefix gatewayHost = ipv6
+            ? new L3IpPrefix(_options.LeaseOptions.Ipv6Gateway!, 128)
+            : new L3IpPrefix(_options.LeaseOptions.Ipv4Gateway!, 32);
+        List<L3MacRouteEntry> routes = await ReadRoutingTableAsync(ipv6, cancellationToken).ConfigureAwait(false);
+        bool exactOwned = false;
+        foreach (L3MacRouteEntry entry in routes)
+        {
+            if (entry.Prefix.PrefixLength == 0 || !PrefixesOverlap(entry.Prefix, pool)) continue;
+            if (entry.Prefix.Equals(pool))
+            {
+                if (!string.Equals(entry.Interface, tun, StringComparison.Ordinal))
+                    throw new L3GatewayException($"Owned route verification failed for {family} {pool}: the pool prefix is routed via '{entry.Interface}', expected '{tun}'.");
+                exactOwned = true;
+            }
+            else if (entry.Prefix.Equals(gatewayHost) && string.Equals(entry.Interface, tun, StringComparison.Ordinal))
+            {
+                // The kernel installs a host route for the /32 or /128 gateway address assigned to the owned utun.
+            }
+            else
+            {
+                throw new L3GatewayException($"Owned route verification failed for {family} {pool} via {tun}: conflicting overlapping route {entry.Prefix} via '{entry.Interface}'.");
+            }
+        }
+        if (!exactOwned)
+            throw new L3GatewayException($"Owned route verification failed for {family} {pool} via {tun}: the exact pool route is absent from the routing table.");
     }
 
     private async Task VerifyAppliedAsync(L3MacOsGatewayJournal journal, L3MacOsPfPlan plan, string tun, CancellationToken cancellationToken)
@@ -765,23 +783,20 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
 
     private async Task RemoveOwnedRouteAsync(bool ipv6, L3IpPrefix pool, string tun, CancellationToken cancellationToken)
     {
-        L3CommandResult read = await RouteGetAsync(ipv6, pool.Network.ToString(), cancellationToken).ConfigureAwait(false);
-        if (!read.Succeeded)
-        {
-            if (L3MacOsSystemProbe.IsMissingRouteOutput(read.StandardError + " " + read.StandardOutput)) return;
-            throw new L3GatewayException("Route readback failed: " + Describe(read));
-        }
-        if (!L3MacOsSystemProbe.TryParseRouteGet(read.StandardOutput, out L3MacRouteInfo info))
-            throw new L3GatewayException("Could not parse route readback: " + Describe(read));
-        if (!L3MacOsSystemProbe.IsExactPoolRoute(info, pool)) return;
-        if (!string.Equals(info.Interface, tun, StringComparison.Ordinal))
-            throw new L3GatewayException($"Owned route for {pool} points at '{info.Interface}', expected '{tun}'; refusing to delete a foreign route.");
+        List<L3MacRouteEntry> before = await ReadRoutingTableAsync(ipv6, cancellationToken).ConfigureAwait(false);
+        List<L3MacRouteEntry> exact = before.Where(entry => entry.Prefix.Equals(pool)).ToList();
+        if (exact.Count == 0) return;
+        L3MacRouteEntry? owned = exact.FirstOrDefault(entry => string.Equals(entry.Interface, tun, StringComparison.Ordinal));
+        if (owned is null)
+            throw new L3GatewayException($"Owned route for {pool} points at '{exact[0].Interface}', expected '{tun}'; refusing to delete a foreign route.");
         L3CommandResult deleted = await RunAsync(_options.RoutePath, RouteAddOrDeleteArgs(ipv6, "delete", pool, tun), cancellationToken).ConfigureAwait(false);
         if (!deleted.Succeeded) throw new L3GatewayException("Route delete failed: " + Describe(deleted));
-        L3CommandResult after = await RouteGetAsync(ipv6, pool.Network.ToString(), cancellationToken).ConfigureAwait(false);
-        if (after.Succeeded && L3MacOsSystemProbe.TryParseRouteGet(after.StandardOutput, out L3MacRouteInfo residual)
-            && L3MacOsSystemProbe.IsExactPoolRoute(residual, pool))
-            throw new L3GatewayException($"Owned route for {pool} is still present after delete.");
+        // Fail closed on any routing-table read/parse error: a successful delete exit code is never accepted as proof
+        // that the owned route is gone. Only an exact prefix still attached to our utun is treated as residual; foreign
+        // overlapping routes are never deleted by rollback.
+        List<L3MacRouteEntry> after = await ReadRoutingTableAsync(ipv6, cancellationToken).ConfigureAwait(false);
+        if (after.Any(entry => entry.Prefix.Equals(pool) && string.Equals(entry.Interface, tun, StringComparison.Ordinal)))
+            throw new L3GatewayException($"Owned route for {pool} is still present on {tun} after delete.");
     }
 
     /// <summary>Per-lease cleanup: removes PF states for the lease's assigned families and only reports success after absence readback.</summary>
@@ -793,6 +808,7 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
         if (lease.State is not (L3LeaseState.Active or L3LeaseState.Revoking or L3LeaseState.Flushing)) return false;
         bool hasV4 = (lease.FamilyMask & L3AddressFamilies.IPv4) != 0;
         bool hasV6 = (lease.FamilyMask & L3AddressFamilies.IPv6) != 0;
+        if ((hasV4 && !_options.HasIpv4) || (hasV6 && !_options.HasIpv6)) return false;
         if (hasV4 && (lease.Ipv4Address is null || lease.Ipv4Address.AddressFamily != AddressFamily.InterNetwork
             || lease.Ipv4Address.Equals(IPAddress.Any) || !_options.LeaseOptions.Ipv4Pool!.Contains(lease.Ipv4Address))) return false;
         if (hasV6 && (lease.Ipv6Address is null || lease.Ipv6Address.AddressFamily != AddressFamily.InterNetworkV6
@@ -817,6 +833,35 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
     {
         string[] args = ipv6 ? ["-n", "get", "-inet6", destination] : ["-n", "get", destination];
         return await RunAsync(_options.RoutePath, args, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<List<L3MacRouteEntry>> ReadRoutingTableAsync(bool ipv6, CancellationToken cancellationToken)
+    {
+        string family = ipv6 ? "IPv6" : "IPv4";
+        string[] args = ipv6 ? ["-rn", "-f", "inet6"] : ["-rn", "-f", "inet"];
+        L3CommandResult result = await RunAsync("/usr/sbin/netstat", args, cancellationToken).ConfigureAwait(false);
+        if (!result.Succeeded)
+            throw new L3GatewayException($"Could not read the {family} routing table: " + Describe(result));
+        if (!L3MacOsSystemProbe.TryParseRoutingTable(result.StandardOutput, ipv6, out List<L3MacRouteEntry> routes))
+            throw new L3GatewayException($"Could not parse the {family} routing table; refusing to proceed with an unknown routing state.");
+        return routes;
+    }
+
+    private static bool PrefixesOverlap(L3IpPrefix left, L3IpPrefix right) => left.Contains(right) || right.Contains(left);
+
+    private async Task AssertNoOverlappingRoutesAsync(bool ipv6, L3IpPrefix pool, CancellationToken cancellationToken)
+    {
+        string family = ipv6 ? "IPv6" : "IPv4";
+        List<L3MacRouteEntry> routes = await ReadRoutingTableAsync(ipv6, cancellationToken).ConfigureAwait(false);
+        foreach (L3MacRouteEntry entry in routes)
+        {
+            // Default routes are expected (their identity is recorded and verified separately) and do not win
+            // longest-prefix matching against the pool prefix.
+            if (entry.Prefix.PrefixLength == 0 || !PrefixesOverlap(entry.Prefix, pool)) continue;
+            if (entry.Prefix.Equals(pool))
+                throw new L3GatewayException($"A route for {family} lease pool {pool} already exists via '{entry.Interface}'; refusing to reuse or overwrite it.");
+            throw new L3GatewayException($"Existing route {entry.Prefix} via '{entry.Interface}' overlaps {family} lease pool {pool}; refusing to add or reuse a conflicting route.");
+        }
     }
 
     private async Task<L3CommandResult> RunPfAsync(string[] arguments, CancellationToken cancellationToken) =>

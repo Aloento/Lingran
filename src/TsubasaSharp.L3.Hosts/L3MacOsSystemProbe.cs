@@ -8,6 +8,7 @@ namespace TsubasaSharp.L3.Hosts;
 internal sealed record L3MacAddress(IPAddress Address, int PrefixLength);
 internal sealed record L3MacLinkInfo(string Name, int Mtu, bool IsUp, bool IsRunning, bool IsLoopback, IReadOnlyList<L3MacAddress> Addresses);
 internal sealed record L3MacRouteInfo(string Destination, string Mask, string? Interface, string? Gateway);
+internal sealed record L3MacRouteEntry(L3IpPrefix Prefix, string Interface);
 
 /// <summary>Parsers for macOS ifconfig and route output used by the gateway preflight and readback verification.</summary>
 internal static class L3MacOsSystemProbe
@@ -107,6 +108,105 @@ internal static class L3MacOsSystemProbe
     {
         return string.Equals(info.Destination, pool.Network.ToString(), StringComparison.Ordinal)
             && string.Equals(info.Mask, FormatMask(pool), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Parses the complete bounded routing table printed by macOS <c>netstat -rn -f inet|inet6</c>. macOS abbreviates
+    /// IPv4 network destinations (for example <c>100.64.10/24</c> and <c>127</c>) and marks host routes with the H flag,
+    /// so the prefix length is derived from the explicit /length, the H flag, or the classful octet count. Any
+    /// unrecognised non-header line fails the parse so callers can fail closed rather than miss an overlapping route.
+    /// </summary>
+    internal static bool TryParseRoutingTable(string output, bool ipv6, out List<L3MacRouteEntry> routes)
+    {
+        routes = [];
+        foreach (string raw in output.Split('\n'))
+        {
+            string line = raw.TrimEnd('\r').Trim();
+            if (line.Length == 0 || line.Equals("Routing tables", StringComparison.Ordinal)
+                || line.StartsWith("Internet", StringComparison.Ordinal)
+                || line.StartsWith("Destination", StringComparison.Ordinal)) continue;
+            string[] columns = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (columns.Length < 4) return false;
+            string destination = columns[0];
+            string flags = columns[2];
+            string iface = columns[3];
+            if (flags.Length == 0 || !flags.All(static c => char.IsAsciiLetterOrDigit(c) || c is '*' or '!')) return false;
+            if (!TryParseRoutingTableDestination(destination, flags, ipv6, out L3IpPrefix? prefix)) return false;
+            routes.Add(new L3MacRouteEntry(prefix, iface));
+        }
+        return routes.Count > 0;
+    }
+
+    private static bool TryParseRoutingTableDestination(string destination, string flags, bool ipv6, out L3IpPrefix prefix)
+    {
+        prefix = null!;
+        int bits = ipv6 ? 128 : 32;
+        if (destination.Equals("default", StringComparison.Ordinal))
+        {
+            prefix = new L3IpPrefix(ipv6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
+            return true;
+        }
+        bool host = flags.Contains('H', StringComparison.Ordinal);
+        int slash = destination.IndexOf('/');
+        string addressText = slash >= 0 ? destination[..slash] : destination;
+        int prefixLength;
+        if (slash >= 0)
+        {
+            if (!int.TryParse(destination.AsSpan(slash + 1), NumberStyles.None, CultureInfo.InvariantCulture, out prefixLength)
+                || prefixLength < 0 || prefixLength > bits) return false;
+            if (host && prefixLength != bits) return false;
+        }
+        else if (host)
+        {
+            prefixLength = bits;
+        }
+        else if (!ipv6)
+        {
+            int octets = addressText.Split('.').Length;
+            if (octets is < 1 or > 4) return false;
+            prefixLength = octets * 8;
+        }
+        else
+        {
+            prefixLength = bits;
+        }
+
+        if (!ipv6)
+        {
+            if (addressText.Contains(':', StringComparison.Ordinal)) return false;
+            string[] parts = addressText.Split('.');
+            if (parts.Length is < 1 or > 4) return false;
+            byte[] octets = new byte[4];
+            for (int i = 0; i < parts.Length; i++)
+            {
+                if (!byte.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out octets[i])) return false;
+            }
+            IPAddress address = MaskAddress(new IPAddress(octets), prefixLength);
+            prefix = new L3IpPrefix(address, prefixLength);
+            return true;
+        }
+        else
+        {
+            int scope = addressText.IndexOf('%');
+            if (scope > 0) addressText = addressText[..scope];
+            if (!IPAddress.TryParse(addressText, out IPAddress? address) || address.AddressFamily != AddressFamily.InterNetworkV6) return false;
+            prefix = new L3IpPrefix(MaskAddress(address, prefixLength), prefixLength);
+            return true;
+        }
+    }
+
+    private static IPAddress MaskAddress(IPAddress address, int prefixLength)
+    {
+        byte[] bytes = address.GetAddressBytes();
+        int full = prefixLength / 8;
+        int remainder = prefixLength % 8;
+        if (remainder > 0 && full < bytes.Length)
+        {
+            bytes[full] &= (byte)(0xFF << (8 - remainder));
+            full++;
+        }
+        for (int i = full; i < bytes.Length; i++) bytes[i] = 0;
+        return new IPAddress(bytes);
     }
 
     internal static string FormatMask(L3IpPrefix pool)

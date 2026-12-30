@@ -26,14 +26,14 @@ jobs:
         run: |
           set +e
           printf '%s\n' 'pass out on en0 inet proto udp from 100.64.10.0/24 to any keep state (if-bound)' > /tmp/pfprobe-ifbound.conf
-          pfctl -a tsl3probe -f /tmp/pfprobe-ifbound.conf 2>&1; echo load_rc=$?
+          sudo pfctl -a tsl3probe -f /tmp/pfprobe-ifbound.conf 2>&1; echo load_rc=$?
           echo '--- -sr ---'
-          pfctl -a tsl3probe -sr 2>&1
+          sudo pfctl -a tsl3probe -sr 2>&1
           echo '--- -v -sr ---'
-          pfctl -a tsl3probe -v -sr 2>&1 | head -n 30
-          pfctl -a tsl3probe -F all 2>&1
+          sudo pfctl -a tsl3probe -v -sr 2>&1 | head -n 30
+          sudo pfctl -a tsl3probe -F all 2>&1
           echo '--- after flush ---'
-          pfctl -a tsl3probe -sr 2>&1
+          sudo pfctl -a tsl3probe -sr 2>&1
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -102,15 +102,5 @@ jobs:
             DOTNET_NOLOGO=1 \
             "$DOTNET_BIN" test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj \
               -c Release --no-build --no-restore --nologo \
-              --filter "FullyQualifiedName~Real_macos_gateway_ipv4_nat_filter_icmp_tcp_and_cleanup|FullyQualifiedName~Real_macos_gateway_translates_kernel_icmp_errors_for_nat44" \
+              --filter "FullyQualifiedName~Real_macos_gateway_ipv4_nat_filter_icmp_tcp_and_cleanup|FullyQualifiedName~Real_macos_gateway_translates_kernel_icmp_errors_for_nat44|FullyQualifiedName~Real_macos_gateway_if_bound_state_not_admitted_on_second_interface" \
               --logger "console;verbosity=detailed"
-      - name: Record IPv6 egress availability (IPv6 gate remains opt-in unproven)
-        if: always()
-        shell: bash
-        run: |
-          set +e
-          echo '--- IPv6 addresses ---'
-          ifconfig | awk '/^[A-Za-z0-9]/{iface=$1} /inet6 /{print iface, $0}'
-          echo '--- IPv6 default route ---'
-          route -n get -inet6 default 2>&1
-          echo 'The IPv6/NAT66 test is gated by TSUBASHARP_L3_MACOS_GATEWAY_IPV6_TEST=1 and requires a global IPv6 egress address with a default route via that egress; this job does not claim IPv6 proof.'

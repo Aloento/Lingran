@@ -9,8 +9,9 @@ namespace TsubasaSharp.L3.Hosts;
 /// Structured rendering of the macOS PF anchors for one deployment. The filter anchor performs mandatory drops
 /// (host self, special/pool/gateway destinations, redirects/RA/DHCP from the tunnel), the public-only allowlist with
 /// an explicit egress-interface outbound match, default deny on the tunnel, and stateful egress-only NAT. Inbound
-/// pass rules deliberately create no state: state is created only by the egress outbound rule so the configured
-/// egress interface is part of the state key and packets cannot leave through another interface.
+/// pass rules deliberately create no state: state is created only by the egress outbound rule, and every stateful
+/// outbound rule is explicitly <c>if-bound</c> so a floating state created on the egress interface can never be
+/// matched on another interface after a route or default-route change.
 /// </summary>
 internal sealed record L3MacOsPfPlan(
     string FilterRules,
@@ -140,7 +141,7 @@ internal static class L3MacOsPfPlanBuilder
     private static void AddProtocol(Action<string> add, string tun, string egress, string family, string pool, string destination, string protocol)
     {
         add($"pass in quick on {tun} {family} proto {protocol} from {pool} to {destination} no state");
-        add($"pass out quick on {egress} {family} proto {protocol} from {pool} to {destination} keep state");
+        add($"pass out quick on {egress} {family} proto {protocol} from {pool} to {destination} keep state (if-bound)");
     }
 
     private static void AddTransport(Action<string> add, string tun, string egress, string family, string pool, string destination, L3PortRange? ports, string protocol)
@@ -154,7 +155,7 @@ internal static class L3MacOsPfPlanBuilder
         }
         string flags = protocol == "tcp" ? " flags S/SA" : string.Empty;
         add($"pass in quick on {tun} {family} proto {protocol} from {pool} to {destination}{portClause} no state");
-        add($"pass out quick on {egress} {family} proto {protocol} from {pool} to {destination}{portClause}{flags} keep state");
+        add($"pass out quick on {egress} {family} proto {protocol} from {pool} to {destination}{portClause}{flags} keep state (if-bound)");
     }
 
     internal static List<L3IpPrefix> MandatoryDropPrefixes(L3MacOsGatewayOptions options, bool ipv6)
@@ -208,6 +209,13 @@ internal static class L3MacOsPfPlanBuilder
         {
             string text = lines[i].TrimEnd('\r').Trim();
             if (text.Length == 0 || text.StartsWith('#')) continue;
+            // Included rules can inject translation/filter rules ahead of our anchors, and a global 'set skip'
+            // could bypass them on the utun. The insertion cannot prove ordering around those directives, so fail
+            // closed instead of silently accepting a ruleset where the mandatory drops may not be first.
+            if (Regex.IsMatch(text, @"^include(?:\s|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                throw new L3GatewayException("pf.conf contains an include directive; refusing to guess anchor ordering around included rules.");
+            if (Regex.IsMatch(text, @"^set\s+skip(?:\s|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                throw new L3GatewayException("pf.conf contains 'set skip'; refusing to install gateway anchors that could be skipped.");
             if (translationFirst < 0 && IsTranslationDirective(text)) translationFirst = i;
             if (filterFirst < 0 && IsFilteringDirective(text)) filterFirst = i;
             if (translationFirst >= 0 && filterFirst >= 0) break;
