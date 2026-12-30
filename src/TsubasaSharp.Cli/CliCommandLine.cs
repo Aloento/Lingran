@@ -6,6 +6,7 @@ using TsubasaSharp.Tun.Host;
 using TsubasaSharp.Tun.Windows;
 using TsubasaSharp.Config;
 using TsubasaSharp.QuicStreams;
+using TsubasaSharp.QuicFec;
 using TsubasaSharp.MsQuic.Hosting;
 using TsubasaSharp.Dns.Host;
 using TsubasaSharp.Policy;
@@ -475,14 +476,15 @@ stream buffer, 64 MiB connection window, CUBIC).
         }
 
         var configured = quicStream ?? new ClientQuicStreamConfig();
-        TsubasaSharp.QuicFec.QuicFecOptions fecOptions = QuicFecConfiguration.FromConfig(configured.Fec, options.QuicFec, options.QuicFecOverrides);
-        try
+        TsubasaSharp.QuicFec.QuicFecOptions fecOptions = QuicFecConfiguration.Resolve(configured.Fec, options.QuicFec, options.QuicFecOverrides, out string? fecError);
+        if (fecError is not null)
         {
-            fecOptions.Validate();
+            return (null, [new CliDiagnostic("cli.quic_fec_config_invalid", "$.quicStream.fec", fecError)]);
         }
-        catch (ArgumentException exception)
+        if (fecOptions.Enabled && !configured.EnableDatagrams)
         {
-            return (null, [new CliDiagnostic("cli.quic_fec_config_invalid", "$.quicStream.fec", exception.Message)]);
+            return (null, [new CliDiagnostic("cli.quic_fec_config_invalid", "$.quicStream.enableDatagrams",
+                "EnableDatagrams must be true when QUIC-FEC/1 is enabled.")]);
         }
         var thinOptions = new QuicStreamClientOptions
         {
@@ -494,7 +496,7 @@ stream buffer, 64 MiB connection window, CUBIC).
             CongestionControlAlgorithm = configured.CongestionControl == QuicStreamCongestionControl.Bbr
                 ? Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr
                 : Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic,
-            EnableDatagrams = configured.EnableDatagrams || fecOptions.Enabled,
+            EnableDatagrams = configured.EnableDatagrams,
             Fec = fecOptions,
         };
 
@@ -563,10 +565,10 @@ stream buffer, 64 MiB connection window, CUBIC).
             error.WriteLine("check-config: rejected");
             return 1;
         }
-        (string? fecSummary, string? fecError) = DescribeQuicFec(loaded.QuicStream, options);
+        (string? fecSummary, string? fecError, string fecErrorPath) = DescribeQuicFec(loaded.QuicStream, options);
         if (fecError is not null)
         {
-            error.WriteLine("error: cli.quic_fec_config_invalid [$.quicStream.fec]: " + fecError);
+            error.WriteLine("error: cli.quic_fec_config_invalid [" + fecErrorPath + "]: " + fecError);
             error.WriteLine("check-config: rejected");
             return 1;
         }
@@ -796,10 +798,10 @@ stream buffer, 64 MiB connection window, CUBIC).
             error.WriteLine("run: rejected");
             return 1;
         }
-        (string? fecSummary, string? fecError) = DescribeQuicFec(loaded.QuicStream, options);
+        (string? fecSummary, string? fecError, string fecErrorPath) = DescribeQuicFec(loaded.QuicStream, options);
         if (fecError is not null)
         {
-            error.WriteLine("error: cli.quic_fec_config_invalid [$.quicStream.fec]: " + fecError);
+            error.WriteLine("error: cli.quic_fec_config_invalid [" + fecErrorPath + "]: " + fecError);
             error.WriteLine("run: rejected");
             return 1;
         }
@@ -1678,12 +1680,14 @@ stream buffer, 64 MiB connection window, CUBIC).
         return null;
     }
 
-    private static (string? Summary, string? Error) DescribeQuicFec(ClientQuicStreamConfig? quicStream, CliOptions options)
+    private static (string? Summary, string? Error, string ErrorPath) DescribeQuicFec(ClientQuicStreamConfig? quicStream, CliOptions options)
     {
         QuicStreamFecConfig fec = quicStream?.Fec ?? new QuicStreamFecConfig();
-        QuicFecConfiguration.Resolve(fec, options.QuicFec, options.QuicFecOverrides, out string? error);
-        if (error is not null) return (null, error);
-        return (QuicFecConfiguration.Describe(fec, options.QuicFec, options.QuicFecOverrides), null);
+        QuicFecOptions resolved = QuicFecConfiguration.Resolve(fec, options.QuicFec, options.QuicFecOverrides, out string? error);
+        if (error is not null) return (null, error, "$.quicStream.fec");
+        if (resolved.Enabled && !(quicStream?.EnableDatagrams ?? false))
+            return (null, "EnableDatagrams must be true when QUIC-FEC/1 is enabled.", "$.quicStream.enableDatagrams");
+        return (QuicFecConfiguration.Describe(fec, options.QuicFec, options.QuicFecOverrides), null, "$.quicStream.fec");
     }
 
     private static bool TryReadOptionValue(string[] args, int index, out string? value)

@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace TsubasaSharp.Cli.Tests;
 
 public sealed class CliCommandLineTests
@@ -115,7 +117,17 @@ public sealed class CliCommandLineTests
     public async Task Check_config_echoes_all_effective_quic_fec_values_and_cli_overrides()
     {
         using var directory = new CliTempDirectory();
-        string path = directory.WriteConfig(CliTestConfig.SingleNode());
+        using var datagramsOffDirectory = new CliTempDirectory();
+        string datagramsOffPath = datagramsOffDirectory.WriteConfig(CliTestConfig.SingleNode());
+        JsonObject fecDocument = CliTestConfig.SingleNode();
+        fecDocument["quicStream"] = new JsonObject { ["enableDatagrams"] = true };
+        string path = directory.WriteConfig(fecDocument);
+
+        CliHarnessResult datagramsOff = await CliHarness.RunAsync(["check-config", "--config", datagramsOffPath, "--quic-fec"]);
+        Assert.Equal(1, datagramsOff.ExitCode);
+        Assert.Contains("cli.quic_fec_config_invalid", datagramsOff.StandardError, StringComparison.Ordinal);
+        Assert.Contains("$.quicStream.enableDatagrams", datagramsOff.StandardError, StringComparison.Ordinal);
+        Assert.Contains("EnableDatagrams must be true when QUIC-FEC/1 is enabled.", datagramsOff.StandardError, StringComparison.Ordinal);
 
         CliHarnessResult defaults = await CliHarness.RunAsync(["check-config", "--config", path]);
         Assert.Equal(0, defaults.ExitCode);

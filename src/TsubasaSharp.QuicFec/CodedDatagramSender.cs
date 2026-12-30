@@ -265,13 +265,17 @@ public sealed class CodedDatagramSender
             CloseBlock(open, nowMs);
         if (_pendingCount > 0 && _openBlock is null && !_completed && nowMs - _pendingSinceMs >= _blockFlushMs)
         {
-            int w = _pendingCount;
-            var block = new SendBlock(_nextBlockId++, w, _kMax, nowMs);
-            _pending.AsSpan(0, w).CopyTo(block.Data);
-            block.DataLengths[0] = (ushort)w;
+            // A timer-flushed partial-only block (one short data symbol, no full symbol yet)
+            // uses W = its own data length for this block, including parity symbols. This is
+            // the sole exception to the flow's configured W; block-local W is always carried
+            // in each DATAGRAM header, so every symbol of this block has dataLen == W.
+            int dataLength = _pendingCount;
+            var block = new SendBlock(_nextBlockId++, dataLength, _kMax, nowMs);
+            _pending.AsSpan(0, dataLength).CopyTo(block.Data);
+            block.DataLengths[0] = (ushort)dataLength;
             block.KActual = 1;
             _pendingCount = 0;
-            EmitData(block, 0, (ushort)w, closed: false);
+            EmitData(block, 0, (ushort)dataLength, closed: false);
             CloseBlock(block, nowMs);
         }
         if (!_options.DirectRetransmitEnabled) return;

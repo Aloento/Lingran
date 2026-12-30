@@ -29,6 +29,7 @@ internal sealed class QuicFecFlowConnection
     private readonly CodedDatagramSender _sender;
     private readonly CodedDatagramReceiver _receiver;
     private readonly QuicFecSendCredit _connectionCredit;
+    private readonly FecReceiveCredit _receiveCredit;
     private readonly Queue<ValueTask> _startedDatagrams = new();
     private readonly object _datagramQueueGate = new();
     private readonly SemaphoreSlim _datagramSignal = new(0, int.MaxValue);
@@ -54,6 +55,7 @@ internal sealed class QuicFecFlowConnection
     private int _readLeftoverOffset;
     private int _datagramOutstanding;
     private int _datagramProducers;
+    private int _controlProducers;
     private long _accountedInFlight;
     private long _bufferedReceiveBytes;
     private long _consumedBytes;
@@ -73,7 +75,8 @@ internal sealed class QuicFecFlowConnection
         int symbolBytes,
         int srtMs,
         CancellationToken connectionToken,
-        QuicFecSendCredit? connectionCredit = null)
+        QuicFecSendCredit? connectionCredit = null,
+        FecReceiveCredit? receiveCredit = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(controlStream);
@@ -90,10 +93,11 @@ internal sealed class QuicFecFlowConnection
         _symbolBytes = symbolBytes;
         _srtMs = Math.Max(0, srtMs);
         _connectionCredit = connectionCredit ?? new QuicFecSendCredit(options.ConnectionWindowBytes);
+        _receiveCredit = receiveCredit ?? new FecReceiveCredit(options.ConnectionWindowBytes);
         _receivedBufferLimit = (long)options.FlowWindowBytes + _symbolBytes + 64 * 1024;
         _cts = CancellationTokenSource.CreateLinkedTokenSource(connectionToken);
         _sender = new CodedDatagramSender(flowId, options, negotiated, symbolBytes, _srtMs, SendDatagramCallback, SendControlCallback);
-        _receiver = new CodedDatagramReceiver(flowId, options, negotiated, _srtMs, ReceiveDataCallback, ReceiveEndCallback, SendControlCallback);
+        _receiver = new CodedDatagramReceiver(flowId, options, negotiated, _srtMs, ReceiveDataCallback, ReceiveEndCallback, SendControlCallback, _receiveCredit);
         _pumps =
         [
             Task.Run(DatagramSendPumpAsync),
@@ -116,6 +120,8 @@ internal sealed class QuicFecFlowConnection
     internal long BlocksDecoded => _receiver.BlocksDecoded;
     internal long DataSymbolsReceived => _receiver.DataSymbolsReceived;
     internal long ParitySymbolsReceived => _receiver.ParitySymbolsReceived;
+    internal long RetainedReceiveBytes => _receiver.RetainedBlockBytes;
+    internal long ReceiveCreditUsed => _receiveCredit.UsedBytes;
     internal double LossEstimate => _sender.LossEstimate;
     internal int UnackedBlocks => _sender.UnackedBlockCount;
 
@@ -164,13 +170,21 @@ internal sealed class QuicFecFlowConnection
             UpdateMax(ref _creditedBytes, (long)Math.Min(report.DeliveredBytes, (ulong)long.MaxValue));
         }
         byte[] encoded = FecControlFrameCodec.Encode(frame);
-        _controlSlots.Wait(_cts.Token);
-        lock (_controlGate)
+        Interlocked.Increment(ref _controlProducers);
+        try
         {
-            if (_controlQueue.Count == 0) _controlDrained = NewCompletion();
-            _controlQueue.Enqueue(encoded);
+            _controlSlots.Wait(_cts.Token);
+            lock (_controlGate)
+            {
+                if (_controlQueue.Count == 0) _controlDrained = NewCompletion();
+                _controlQueue.Enqueue(encoded);
+            }
+            _controlSignal.Release();
         }
-        _controlSignal.Release();
+        finally
+        {
+            Interlocked.Decrement(ref _controlProducers);
+        }
     }
 
     private void ReceiveDataCallback(ReadOnlySpan<byte> data)
@@ -319,6 +333,15 @@ internal sealed class QuicFecFlowConnection
                 {
                     if (_receiver.EndOfStreamDelivered)
                     {
+                        Volatile.Write(ref _controlEof, 1);
+                        return;
+                    }
+                    if (_receiver.FinReceived)
+                    {
+                        // The peer half-closed the control stream after queuing its FIN frame, but
+                        // datagrams can be reordered relative to the reliable stream. Mark EOF now and
+                        // let the receiver/timer deliver the remaining symbols; graceful completion
+                        // still waits for EndOfStreamDelivered before closing.
                         Volatile.Write(ref _controlEof, 1);
                         return;
                     }
@@ -666,13 +689,22 @@ internal sealed class QuicFecFlowConnection
     {
         while (true)
         {
-            Task wait;
+            Task? wait = null;
             lock (_controlGate)
             {
-                if (_controlQueue.Count == 0) return;
-                wait = _controlDrained.Task;
+                if (_controlQueue.Count == 0)
+                {
+                    if (Volatile.Read(ref _controlProducers) == 0) return;
+                }
+                else
+                {
+                    wait = _controlDrained.Task;
+                }
             }
-            await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (wait is null)
+                await Task.Delay(1, cancellationToken).ConfigureAwait(false);
+            else
+                await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -694,7 +726,7 @@ internal sealed class QuicFecFlowConnection
             while (true)
             {
                 bool controlDrained;
-                lock (_controlGate) controlDrained = _controlQueue.Count == 0;
+                lock (_controlGate) controlDrained = _controlQueue.Count == 0 && Volatile.Read(ref _controlProducers) == 0;
                 bool ownReady = _sender.UnackedBlockCount == 0
                     && Volatile.Read(ref _datagramOutstanding) == 0
                     && controlDrained
@@ -815,6 +847,7 @@ internal sealed class QuicFecFlowConnection
         catch (Exception)
         {
         }
+        try { _receiver.Dispose(); } catch (Exception) { }
         try { _writeGate.Dispose(); } catch (Exception) { }
         try { _readGate.Dispose(); } catch (Exception) { }
         try { _cts.Dispose(); } catch (Exception) { }

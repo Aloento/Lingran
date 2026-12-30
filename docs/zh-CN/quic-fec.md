@@ -43,7 +43,7 @@
 
 - Accepted 后，后续每条客户端双向 stream 仍以不变的 flow open 开头：TCP `TcpExitProtocol.EncodeRequest`（9 或 21 字节），服务端回复既有 2 字节状态（`[1, status]`）。失败时发送正常失败状态且不创建 FEC flow。
 - 成功 TCP flow 的 `flowId = 控制流 QUIC stream ID 低 32 位`。服务端在 FEC profile 下直接以 `InvalidRequest`/不可用拒绝 UDP open，不调用 authorizer 或出口 connector；客户端也拒绝打开 UDP 关联并返回 `Unavailable`，不调用自身 authorizer。
-- `flowId` 在单连接内唯一；未知/已关闭/方向不符的 DATAGRAM 丢弃。flow 的符号大小在生命周期内固定为 `min(本地 MaxSymbolBytes, 协商 MaxSymbolBytes, MsQuic MaxDatagramSendSize - 20)`，且至少 64 字节。
+- `flowId` 在单连接内唯一；未知/已关闭/方向不符的 DATAGRAM 丢弃。flow 的配置符号大小在生命周期内固定为 `min(本地 MaxSymbolBytes, 协商 MaxSymbolBytes, MsQuic MaxDatagramSendSize - 20)`，且至少 64 字节。所有 flow 尺寸的块及其 REPAIR 符号使用该 W。唯一例外是计时器触发的纯部分块（只有一个短数据符号、尚无完整符号）：该块及其 REPAIR 符号使用等于其数据长度的块内 W（1..flow W）；W 始终在每条 DATAGRAM 头中携带，且同一块内必须一致。
 
 ## 5. 线格式
 
@@ -63,7 +63,7 @@
 | 18..19 | reserved | u16 | 必须为 0。 |
 
 - 总长必须等于 `20 + (DATA ? dataLen : symbolBytes)`。
-- DATA 参与编码时零填充到 W；只有发送方向的最后一个符号可短于 W；k 已知时非末尾 DATA 必须 `dataLen == W`。完全没有数据的发送方向使用下方空 FIN 哨兵，不产生块。
+- DATA 参与编码时零填充到 W；在 flow 尺寸的块中，只有发送方向的最后一个符号可短于 W；k 已知时非末尾 DATA 必须 `dataLen == W`。在计时器触发的纯部分块中，其唯一数据符号和 REPAIR 符号都使用块内 W，且 `dataLen == W`。完全没有数据的发送方向使用下方空 FIN 哨兵，不产生块。
 - REPAIR 载荷为 W 字节奇偶符号。未知/保留字段非零、长度不符、索引/W/blockK 冲突、重复 parity 行、超出 k、块交付后再现状态等，按丢弃计数或 flow 失败处理，不得以异常打崩 MsQuic pump。
 - 块 k 由首个非零 DATA blockK 或 BLOCK/REPAIR 元数据确定，之后不得改变；出现 >=k 的 data/parity 位即协议违规。所有块处理均有边界防御，畸形输入不能越界访问分配数组。
 
@@ -99,15 +99,15 @@ body[frameLen - 2]
 
 ### 6.2 发送端块与修复
 
-- 每个方向把 TCP 字节流切为最多 kMax 个数据符号的块（kMax = options 与对端 hello 的较小值，默认 64）。DATA 填满 W 字节即立即发送。块在达到 kMax、`BlockFlushMs`（默认 10 ms，1..50）到期或写完成时关闭；关闭确定 k、发送 BLOCK 并发送 r 个修复行。末尾不足 W 的符号在完成时发送；完全空的发送方向改发空 FIN 哨兵，不产生块。
+- 每个方向把 TCP 字节流切为最多 kMax 个数据符号的块（kMax = options 与对端 hello 的较小值，默认 64）。DATA 填满 W 字节即立即发送。块在达到 kMax、`BlockFlushMs`（默认 10 ms，1..50）到期或写完成时关闭；关闭确定 k、发送 BLOCK 并发送 r 个修复行。至少含一个完整符号的块使用 flow 固定的 W；若它是发送方向的最后一块，写完成时把待发字节追加为末尾 DATA 符号，`dataLen < W`，由 FIN.LastDataLen 确认长度。计时器到期时若无打开块且只剩待发部分字节，则把这些字节作为自包含的纯部分块（k=1）发出：块内 W 等于待发长度且 `dataLen == W`，因此其末尾符号是完整的，可像普通非末尾块一样直接交付或由 parity 恢复。完全空的发送方向改发空 FIN 哨兵，不产生块。
 - 每块修复数 r 取 `[0, min(maxParityR, floor(maxOverheadRatio*k), 255-k)]` 中满足 `P(Binomial(k+r, p) > r) <= TargetResidual` 的最小值，p 为当前丢包估计。k<4 且 p>0 时上限为 1，依赖 HARQ/重传。默认 `TargetResidual=0.002`、`MaxOverheadRatio=1.25`：k=64、p=5% 时 r=10，p=40% 时 r=70（二项尾概率已包含 parity 自身丢失）。
 - 丢包估计（`FecLossEstimator`）：最近至多 64 个块观测，95% Wilson 置信区间上界（z=1.96），单块丢包 >=20% 时触发按 0.85 衰减的突发保护，估计截断到 0.6；无样本时用构造参数给出的初始概率（生产为 0）。块在 `ReportIntervalMs` 后由其 REPORT 采样。零丢包窗口估计为 0，不付 parity。
-- 处理 REPORT：移除 `blockId < cumBlockId` 的块或数据已齐的块；对未完成块每次报告最多追加 16 个 HARQ parity 行（受协商 rMax 与 `255-k` 限制）。截止后直接重传缺失 DATA：延迟 `clamp(4 * SRT, 150 ms, 2000 ms)`，最多 4 次指数退避；耗尽后以 `0x2002` 中止 flow。RTT 取创建 flow 时的 MsQuic SRTT 并截断到 u16 ms。
+- REPORT 中缺失位条目相当于 NACK：处理时移除 `blockId < cumBlockId` 的块或数据已齐的块；对未完成块每次报告最多追加 16 个 HARQ parity 行（受协商 rMax 与 `255-k` 限制）。截止后直接重传缺失 DATA：延迟 `clamp(4 * SRT, 150 ms, 2000 ms)`，最多 4 次指数退避；耗尽后以 `0x2002` 中止 flow。RTT 取创建 flow 时的 MsQuic SRTT 并截断到 u16 ms。
 - 发送端受 `sentBytes - REPORT.deliveredBytes <= FlowWindowBytes` 及连接级共享 credit 池约束。适配器把 REPORT 的 deliveredBytes 改写为应用实际 `ReadAsync` 消费的字节数，并在消费前进且没有待发块报告时合成仅含 credit 的 REPORT。
 
 ### 6.3 接收端交付与报告
 
-- 接收窗口内跟踪块：`maxBlocksAhead = min(options.MaxBlocksAhead, FlowWindowBytes / (kMax * maxSymbolBytes) + 2)`。分配前先把 DATA 数组、长度数组及按需增长的 parity 行计入 `FlowWindowBytes` 硬预算；超限丢弃并计 `MemoryDrops`，不分配。窗口外/重复符号丢弃计数。
+- 接收窗口内跟踪块：`maxBlocksAhead = min(options.MaxBlocksAhead, FlowWindowBytes / (kMax * maxSymbolBytes) + 2)`。每个接收端在分配前把保留的块缓冲（包括 DATA 数组、长度数组、按需增长的 parity 容量与元数据）同时计入其每 flow 预算 `min(FlowWindowBytes, ConnectionWindowBytes)` 和每连接共享接收账本 `ConnectionWindowBytes`；同一连接全部 flow 的保留总和绝不超过连接窗口。超限丢弃并计 `MemoryDrops`，不分配；释放或 Dispose flow 时把其保留字节归还账本。窗口外/重复符号丢弃计数。
 - 收齐全部 k 个 DATA 符号（直接或重建）即可交付；最后数据符号仅在 FIN 确认后用 `FIN.LastDataLen` 交付，由 parity 恢复的末尾符号等待 FIN。非末尾直接符号长度必须为 W；短的非末尾符号绝不被零填充交付。块严格按 blockId 顺序交付，绝不越过缺口交付后续块。最后一帧块 + FIN 后只触发一次 EOF；空方向空 FIN 同样只触发一次。
 - 每 `ReportIntervalMs`（默认 20 ms，5..100）、需要报告的路径（最快 5 ms 一次）以及方向内曾存在编码块时的 EOF，接收端发送 REPORT：累计已交付字节/块游标与至多 64 条 entry。空方向不发最终 REPORT；最终报告最多一次；重复空 FIN 属协议违规。
 - 报告候选包括游标以上任何已有 data/parity/已学 k 的块。EOF 时若仍有非末尾缺口则失败，绝不交付零填充。EOF 后的数据、重复或冲突元数据拒绝/判致命。
@@ -117,8 +117,8 @@ body[frameLen - 2]
 - 应用 credit：每 flow 每方向 `FlowWindowBytes`（默认 32 MiB，1..64 MiB）；每连接共享 `ConnectionWindowBytes`（默认 64 MiB，>= flow 窗口，<=256 MiB）。任一 credit 耗尽时写入方阻塞，绝不超窗写入；小于一个块的 connection credit 碎片会归还，避免生成过小的块。服务端配置校验要求 `MaxConcurrentSessions * fec.connectionWindowBytes <= ReceiveWindowBudgetBytes`；客户端要求 FEC 连接窗口 <= 256 MiB 接收预算。
 - 接收 chunk 通道不限制 chunk 个数，但有 `FlowWindowBytes + symbolBytes + 64 KiB` 的字节+每块开销硬上限；超出即以 IOException 使 flow 失败。只有应用通过 ReadAsync 消费字节时才释放预算，因此对端 credit 绑定真实消费而非仅入队。
 - 适配器队列有界：512 个出站 DATAGRAM permit（回调阻塞等待 permit，施加背压而不是丢弃）、2048 个控制帧槽位、单个有序控制写泵。DATAGRAM 使用 MsQuic pooled-span 发送路径，由单一泵 await 完成；控制帧走可靠 QUIC stream。
-- 内核发送端保留未确认块直至报告或中止；credit 限制每 flow 和每连接的保留量。接收端块预算与适配器接收缓冲预算约束另一方向。失败路径（对端 ABORT、畸形控制/DATAGRAM、RESET、本地发送错误、预算溢出）以 IOException 报告，服务端计入 exit I/O 错误并销毁出口连接，绝不转成干净 EOF。
-- 优雅关闭：一侧已完成发送、无未确认块、无未完成 datagram、控制队列空、接收端 EOF 且无待发最终报告后，先对控制流 CompleteWrites，再有界等待对端控制流 EOF（默认超时 `clamp(8 * SRT, 500 ms, 3000 ms)`）再收尾；超时或失败则中止。客户端本地 abort 码 `0x2001`，出口 I/O 失败 `0x2002`，flow 协议畸形 `0x2003`；连接级准入/能力失败沿用 `0x1001`/`0x1003`。
+- 内核发送端保留未确认块直至报告或中止；credit 限制每 flow 和每连接的保留量。接收侧由连接共享账本、接收端每 flow 块预算与适配器接收缓冲预算共同约束保留内存。失败路径（对端 ABORT、畸形控制/DATAGRAM、RESET、本地发送错误、预算溢出）以 IOException 报告，服务端计入 exit I/O 错误并销毁出口连接，绝不转成干净 EOF。
+- 优雅关闭：一侧已完成发送、无未确认块、无未完成 datagram、控制队列空、接收端 EOF 且无待发最终报告后，先对控制流 CompleteWrites，再有界等待对端控制流 EOF（默认超时 `clamp(8 * SRT, 500 ms, 3000 ms)`）再收尾；超时或失败则中止。只要已收到有效的 FIN 帧，对端控制流 EOF 即被接受，即使 DATAGRAM 仍在交付；收尾仍等待接收端 EOF。客户端本地 abort 码 `0x2001`，出口 I/O 失败 `0x2002`，flow 协议畸形 `0x2003`；连接级准入/能力失败沿用 `0x1001`/`0x1003`。
 
 ## 8. 配置与 CLI
 

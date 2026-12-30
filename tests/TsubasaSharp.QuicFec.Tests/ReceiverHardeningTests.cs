@@ -54,7 +54,7 @@ public sealed class ReceiverHardeningTests
         delivered = bytes;
         eofCount = () => eofs;
         scopeMarker = 0;
-        return new CodedDatagramReceiver(7, options, negotiated, 60, data => { for (int i = 0; i < data.Length; i++) bytes.Add(data[i]); }, () => eofs++, _ => { });
+        return new CodedDatagramReceiver(7, options, negotiated, 60, data => { for (int i = 0; i < data.Length; i++) bytes.Add(data[i]); }, () => eofs++, _ => { }, new FecReceiveCredit(options.ConnectionWindowBytes));
     }
 
     [Fact]
@@ -136,7 +136,7 @@ public sealed class ReceiverHardeningTests
         FecCapabilities negotiated = Negotiated(maxBlockK: 8, maxParityR: 4);
         var reports = new List<FecControlFrame>();
         int eofs = 0;
-        var receiver = new CodedDatagramReceiver(7, options, negotiated, 60, _ => { }, () => eofs++, frame => reports.Add(frame));
+        var receiver = new CodedDatagramReceiver(7, options, negotiated, 60, _ => { }, () => eofs++, frame => reports.Add(frame), new FecReceiveCredit(options.ConnectionWindowBytes));
 
         receiver.OnControlFrame(new FecFinFrame(0, QuicFecProtocol.EmptyFinSymbolIndex, 0), 0);
         for (long now = 0; now <= 100; now += 5) receiver.Tick(now);
@@ -178,5 +178,142 @@ public sealed class ReceiverHardeningTests
         Assert.True(parityReceiver.RetainedBlockBytes <= parityReceiver.ReceiveBlockBudgetBytes);
         Assert.True(parityReceiver.MemoryDrops > 0);
         Assert.False(parityReceiver.ProtocolViolation);
+    }
+
+    [Fact]
+    public void Two_receivers_sharing_connection_credit_stay_within_connection_window_and_release_on_dispose()
+    {
+        const int window = 1024 * 1024;
+        QuicFecOptions options = Options(maxBlockK: 64, maxParityR: 96, flowWindow: window);
+        FecCapabilities negotiated = Negotiated(maxBlockK: 64, maxParityR: 96, maxSymbolBytes: 1400);
+        var credit = new FecReceiveCredit(window);
+        var first = new CodedDatagramReceiver(7, options, negotiated, 60, _ => { }, null, _ => { }, credit);
+        var second = new CodedDatagramReceiver(7, options, negotiated, 60, _ => { }, null, _ => { }, credit);
+
+        for (uint blockId = 0; blockId < 13; blockId++)
+        {
+            first.OnDatagram(Data(blockId, blockK: 0, index: 0, symbolBytes: 1400, dataLen: 1400), blockId);
+            second.OnDatagram(Data(blockId, blockK: 0, index: 0, symbolBytes: 1400, dataLen: 1400), blockId);
+        }
+
+        long total = first.RetainedBlockBytes + second.RetainedBlockBytes;
+        Assert.True(first.RetainedBlockBytes > 0);
+        Assert.True(second.RetainedBlockBytes > 0);
+        Assert.True(total <= window, "Shared receive retention was " + total + " bytes, exceeding the connection window.");
+        Assert.Equal(window, credit.LimitBytes);
+        Assert.Equal(total, credit.UsedBytes);
+        Assert.True(first.MemoryDrops + second.MemoryDrops > 0);
+        Assert.False(credit.UsedBytes > credit.LimitBytes);
+
+        first.Dispose();
+        Assert.Equal(0, first.RetainedBlockBytes);
+        Assert.Equal(second.RetainedBlockBytes, credit.UsedBytes);
+        second.Dispose();
+        Assert.Equal(0, second.RetainedBlockBytes);
+        Assert.Equal(0, credit.UsedBytes);
+    }
+
+    [Fact]
+    public void Non_empty_fin_with_sentinel_symbol_index_is_rejected()
+    {
+        QuicFecOptions options = Options(maxBlockK: 8, maxParityR: 4);
+        FecCapabilities negotiated = Negotiated(maxBlockK: 8, maxParityR: 4);
+        var receiver = Receiver(options, negotiated, out var delivered, out var eofs, out _);
+
+        receiver.OnControlFrame(new FecFinFrame(1, QuicFecProtocol.EmptyFinSymbolIndex, 1), 0);
+
+        Assert.True(receiver.ProtocolViolation);
+        Assert.False(receiver.EndOfStreamDelivered);
+        Assert.Empty(delivered);
+        Assert.Equal(0, eofs());
+        Assert.Throws<ArgumentException>(() => FecControlFrameCodec.Encode(new FecFinFrame(1, QuicFecProtocol.EmptyFinSymbolIndex, 1)));
+        Assert.Throws<ArgumentException>(() => FecControlFrameCodec.Encode(new FecFinFrame(0, QuicFecProtocol.EmptyFinSymbolIndex, 1)));
+    }
+
+    [Fact]
+    public void Random_malformed_datagrams_and_control_frames_never_throw_and_keep_credit_accounted()
+    {
+        const int window = 1024 * 1024;
+        QuicFecOptions options = Options(maxBlockK: 16, maxParityR: 8, flowWindow: window);
+        FecCapabilities negotiated = Negotiated(maxBlockK: 16, maxParityR: 8, maxSymbolBytes: 1400);
+        var random = new Random(0x5EED);
+        for (int iteration = 0; iteration < 64; iteration++)
+        {
+            var credit = new FecReceiveCredit(window);
+            var receiver = new CodedDatagramReceiver(7, options, negotiated, 60, _ => { }, null, _ => { }, credit);
+            byte[] buffer = new byte[256];
+            for (int step = 0; step < 128; step++)
+            {
+                int mode = random.Next(3);
+                if (mode == 0)
+                {
+                    int length = random.Next(0, 96);
+                    random.NextBytes(buffer.AsSpan(0, length));
+                    receiver.OnDatagram(buffer.AsSpan(0, length), step);
+                }
+                else if (mode == 1)
+                {
+                    // Mostly structured headers with occasional valid length shape but random fields.
+                    int w = random.Next(1, 32);
+                    FecDatagramType type = (FecDatagramType)random.Next(0, 4);
+                    FecDatagramMode datagramMode = (FecDatagramMode)random.Next(0, 4);
+                    ushort dataLen = type == FecDatagramType.Data ? (ushort)random.Next(0, w + 1) : (ushort)0;
+                    var header = new FecDatagramHeader(
+                        (byte)random.Next(0, 3), type, datagramMode,
+                        (byte)random.Next(0, 20), (uint)random.Next(5, 9), (uint)random.Next(0, 20),
+                        (ushort)random.Next(0, 40), (ushort)w, dataLen, (ushort)0);
+                    byte[] payload = new byte[Math.Max(0, header.PayloadLength)];
+                    random.NextBytes(payload);
+                    if (header.TotalLength <= 0 || header.TotalLength > 4096) continue;
+                    byte[] datagram = new byte[header.TotalLength];
+                    try { FecDatagramCodec.Encode(header, payload, datagram); }
+                    catch (ArgumentException) { continue; }
+                    receiver.OnDatagram(datagram, step);
+                }
+                else
+                {
+                    switch (random.Next(5))
+                    {
+                        case 0: receiver.OnControlFrame(new FecAbortFrame((uint)random.Next()), step); break;
+                        case 1: receiver.OnControlFrame(new FecBlockFrame((uint)random.Next(0, 20), (byte)random.Next(0, 20), (byte)random.Next(0, 12)), step); break;
+                        case 2: receiver.OnControlFrame(new FecFinFrame((uint)random.Next(0, 20), (ushort)random.Next(0, 65), (ushort)random.Next(0, 1401)), step); break;
+                        case 3: receiver.OnControlFrame(new FecUdpReportFrame(0, 0, 0, 0, 0), step); break;
+                        default: receiver.Tick(step); break;
+                    }
+                }
+                Assert.Equal(receiver.RetainedBlockBytes, credit.UsedBytes);
+                Assert.True(credit.UsedBytes <= window);
+                Assert.True(receiver.RetainedBlockBytes <= receiver.ReceiveBlockBudgetBytes);
+            }
+            receiver.Dispose();
+            Assert.Equal(0, receiver.RetainedBlockBytes);
+            Assert.Equal(0, credit.UsedBytes);
+            receiver.Dispose();
+            Assert.Equal(0, credit.UsedBytes);
+        }
+    }
+
+    [Fact]
+    public void Codec_fuzz_random_datagrams_and_control_bytes_never_throw()
+    {
+        var random = new Random(0xC0DEC);
+        byte[] buffer = new byte[128];
+        for (int iteration = 0; iteration < 4096; iteration++)
+        {
+            int length = random.Next(0, buffer.Length);
+            random.NextBytes(buffer.AsSpan(0, length));
+            bool decoded = FecDatagramCodec.TryDecode(buffer.AsSpan(0, length), out var header, out _);
+            if (decoded)
+            {
+                Assert.True(header.TotalLength == length);
+                Assert.True(header.SymbolBytes <= 1400);
+            }
+            bool frameRead = FecControlFrameCodec.TryRead(buffer.AsSpan(0, length), out var frame, out int consumed, out _);
+            if (frameRead)
+            {
+                Assert.NotNull(frame);
+                Assert.InRange(consumed, 4, length);
+            }
+        }
     }
 }

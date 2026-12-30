@@ -104,6 +104,7 @@ public sealed partial class QuicStreamSessionServer
                 await admission.WriteAsync(reply, completeWrites: true, admissionCts.Token).ConfigureAwait(false);
                 state.FecNegotiated = negotiated;
                 state.FecSendCredit = new QuicFecSendCredit(_options.Fec.ConnectionWindowBytes);
+                state.FecReceiveCredit = new FecReceiveCredit(_options.Fec.ConnectionWindowBytes);
                 Interlocked.Increment(ref _acceptedConnections);
                 Volatile.Write(ref state.Admitted, 1);
             }
@@ -376,7 +377,7 @@ public sealed partial class QuicStreamSessionServer
             }
 
             fecFlow = new QuicFecFlowConnection(
-                state.Connection, stream, flowId, _options.Fec, negotiated, symbolBytes, srtMs, flowCts.Token, state.FecSendCredit);
+                state.Connection, stream, flowId, _options.Fec, negotiated, symbolBytes, srtMs, flowCts.Token, state.FecSendCredit, state.FecReceiveCredit);
             if (!state.FecFlows.TryAdd(flowId, fecFlow))
             {
                 failureCode = QuicStreamProtocol.ExitIoErrorCode;

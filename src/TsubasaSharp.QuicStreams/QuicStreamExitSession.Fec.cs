@@ -15,6 +15,7 @@ public sealed partial class QuicStreamExitSession
     private readonly ConcurrentDictionary<uint, QuicFecTcpFlow> _fecFlows = new();
     private FecCapabilities? _fecNegotiated;
     private QuicFecSendCredit? _fecSendCredit;
+    private FecReceiveCredit? _fecReceiveCredit;
     private bool _fecProfile;
 
     private async ValueTask<FecCapabilities> AdmitFecAsync(MsQuicStream admission, string token, CancellationToken cancellationToken)
@@ -119,7 +120,7 @@ public sealed partial class QuicStreamExitSession
             int srtMs = (int)Math.Clamp(Math.Round(connection.GetStatistics().SmoothedRoundTripTime.TotalMilliseconds), 0d, 65535d);
             uint flowId = (uint)stream.Id;
             var connectionFlow = new QuicFecFlowConnection(
-                connection, stream, flowId, _options.Fec, negotiated, symbolBytes, srtMs, _lifetimeCts.Token, _fecSendCredit);
+                connection, stream, flowId, _options.Fec, negotiated, symbolBytes, srtMs, _lifetimeCts.Token, _fecSendCredit, _fecReceiveCredit);
             created = new QuicFecTcpFlow(connectionFlow, stream, flowId, id => _fecFlows.TryRemove(id, out _));
             if (!_fecFlows.TryAdd(flowId, created))
                 throw new IOException("A QUIC-FEC/1 flow with the same stream id is already active.");

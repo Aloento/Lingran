@@ -8,10 +8,11 @@ namespace TsubasaSharp.QuicFec;
 /// delivers bytes strictly in block/symbol order, and emits REPORT frames on a caller
 /// driven clock. Malformed datagrams are bounded and rejected; they never throw out of
 /// <see cref="OnDatagram"/> or <see cref="OnControlFrame"/>. Block buffers are accounted
-/// against FlowWindowBytes before allocation, including parity buffers.
+/// before allocation against both the per-flow FlowWindowBytes and a shared <see cref="FecReceiveCredit"/>
+/// connection ledger, including parity buffers.
 /// Timers, QUIC I/O and application credit reporting are supplied by the production wrapper.
 /// </summary>
-public sealed class CodedDatagramReceiver
+public sealed class CodedDatagramReceiver : IDisposable
 {
     private enum AllocationResult { Ok, SizeMismatch, BudgetExceeded }
 
@@ -45,6 +46,7 @@ public sealed class CodedDatagramReceiver
     private readonly int _srtMs;
     private readonly int _maxBlocksAhead;
     private readonly long _receiveBlockBudgetBytes;
+    private readonly FecReceiveCredit _connectionCredit;
     private readonly byte[] _decodeWorkspace;
     private readonly Dictionary<uint, ReceiveBlock> _blocks = new();
     private uint _nextDeliverBlockId;
@@ -58,6 +60,7 @@ public sealed class CodedDatagramReceiver
     private long _lastReportAtMs = long.MinValue / 4;
     private long _deliveredBytes;
     private long _retainedBlockBytes;
+    private int _disposed;
 
     /// <summary>Creates a receiver for one flow direction. Requires options.Enabled and negotiated TCP capability.</summary>
     public CodedDatagramReceiver(
@@ -67,11 +70,13 @@ public sealed class CodedDatagramReceiver
         int srtMs,
         FecDataCallback onData,
         Action? onEndOfStream,
-        FecControlSendCallback sendControl)
+        FecControlSendCallback sendControl,
+        FecReceiveCredit connectionCredit)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(onData);
         ArgumentNullException.ThrowIfNull(sendControl);
+        ArgumentNullException.ThrowIfNull(connectionCredit);
         if (!options.Enabled) throw new InvalidOperationException("QUIC-FEC/1 is disabled by configuration (QuicFecOptions.Enabled=false).");
         options.Validate();
         if (negotiated.Validate() != FecProtocolError.None) throw new ArgumentException("Invalid negotiated capabilities.", nameof(negotiated));
@@ -82,12 +87,13 @@ public sealed class CodedDatagramReceiver
         _onData = onData;
         _onEndOfStream = onEndOfStream;
         _sendControl = sendControl;
+        _connectionCredit = connectionCredit;
         _kMax = Math.Min(options.MaxBlockK, negotiated.MaxBlockK);
         _rMax = Math.Min(options.MaxParityR, negotiated.MaxParityR);
         _maxSymbolBytes = Math.Min(options.MaxSymbolBytes, negotiated.MaxSymbolBytes);
         _reportIntervalMs = options.ReportIntervalMs;
         _srtMs = srtMs;
-        _receiveBlockBudgetBytes = options.FlowWindowBytes;
+        _receiveBlockBudgetBytes = Math.Min(options.FlowWindowBytes, (int)Math.Min(connectionCredit.LimitBytes, int.MaxValue));
         // The sender's flow credit is measured in application bytes; reserve a little more
         // block-window slack than FlowWindowBytes / (kMax * maxSymbolBytes) to avoid dropping
         // the leading edge of a fully credited flight. Memory is still enforced by budget below.
@@ -105,8 +111,11 @@ public sealed class CodedDatagramReceiver
     /// <summary>Hard accounting of block data, data-length, parity-row and parity buffers currently retained.</summary>
     public long RetainedBlockBytes => _retainedBlockBytes;
 
-    /// <summary>Configured hard block-memory budget (FlowWindowBytes).</summary>
+    /// <summary>Configured per-flow hard block-memory budget (FlowWindowBytes, additionally capped by the shared connection ledger).</summary>
     public long ReceiveBlockBudgetBytes => _receiveBlockBudgetBytes;
+
+    /// <summary>Shared connection-wide receive-memory ledger used by this receiver.</summary>
+    public FecReceiveCredit ConnectionCredit => _connectionCredit;
 
     /// <summary>True after the final block was delivered and the EOF callback fired.</summary>
     public bool EndOfStreamDelivered => _eofDelivered;
@@ -119,6 +128,9 @@ public sealed class CodedDatagramReceiver
 
     /// <summary>True when a protocol invariant failed; no further delivery occurs.</summary>
     public bool ProtocolViolation => _fatalProtocolError;
+
+    /// <summary>True once a valid FIN control frame has been accepted, even if delivery is still waiting for late data symbols.</summary>
+    public bool FinReceived => _fin is not null;
 
     /// <summary>Number of blocks completed for delivery.</summary>
     public long BlocksCompleted { get; private set; }
@@ -153,7 +165,7 @@ public sealed class CodedDatagramReceiver
     /// <summary>Processes one RFC 9221 DATAGRAM payload for this flow direction.</summary>
     public void OnDatagram(ReadOnlySpan<byte> datagram, long nowMs)
     {
-        if (_peerAborted) return;
+        if (Volatile.Read(ref _disposed) != 0 || _peerAborted) return;
         if (_eofDelivered) { OutOfWindowDrops++; return; }
         if (!FecDatagramCodec.TryDecode(datagram, out FecDatagramHeader header, out _))
         {
@@ -348,10 +360,24 @@ public sealed class CodedDatagramReceiver
         long rowsBytes = (long)_rMax * sizeof(int);
         long add = dataBytes + lengthsBytes + rowsBytes;
         if (_retainedBlockBytes + add > _receiveBlockBudgetBytes) return AllocationResult.BudgetExceeded;
+        int granted = _connectionCredit.TryAcquire(checked((int)add));
+        if (granted != add)
+        {
+            if (granted > 0) _connectionCredit.Release(granted);
+            return AllocationResult.BudgetExceeded;
+        }
         block.W = w;
-        block.Data = new byte[dataBytes];
-        block.DataLengths = new ushort[_kMax];
-        if (_rMax > 0) block.ParityRows = new int[_rMax];
+        try
+        {
+            block.Data = new byte[dataBytes];
+            block.DataLengths = new ushort[_kMax];
+            if (_rMax > 0) block.ParityRows = new int[_rMax];
+        }
+        catch
+        {
+            _connectionCredit.Release((int)add);
+            throw;
+        }
         block.AllocatedBytes = add;
         _retainedBlockBytes += add;
         return AllocationResult.Ok;
@@ -363,9 +389,24 @@ public sealed class CodedDatagramReceiver
         int newCapacity = Math.Min(_rMax, Math.Max(required, Math.Max(4, block.ParityCapacity * 2)));
         long add = (long)(newCapacity - block.ParityCapacity) * block.W;
         if (_retainedBlockBytes + add > _receiveBlockBudgetBytes) return false;
-        byte[] next = new byte[newCapacity * block.W];
-        if (block.Parity is not null && block.ParityCount > 0)
-            Buffer.BlockCopy(block.Parity, 0, next, 0, block.ParityCount * block.W);
+        int granted = _connectionCredit.TryAcquire(checked((int)add));
+        if (granted != add)
+        {
+            if (granted > 0) _connectionCredit.Release(granted);
+            return false;
+        }
+        byte[] next;
+        try
+        {
+            next = new byte[newCapacity * block.W];
+            if (block.Parity is not null && block.ParityCount > 0)
+                Buffer.BlockCopy(block.Parity, 0, next, 0, block.ParityCount * block.W);
+        }
+        catch
+        {
+            _connectionCredit.Release((int)add);
+            throw;
+        }
         block.Parity = next;
         block.ParityCapacity = newCapacity;
         block.AllocatedBytes += add;
@@ -381,9 +422,25 @@ public sealed class CodedDatagramReceiver
 
     private void RemoveBlock(ReceiveBlock block)
     {
-        _retainedBlockBytes -= block.AllocatedBytes;
-        block.AllocatedBytes = 0;
+        ReleaseBlockAllocation(block);
         _blocks.Remove(block.BlockId);
+    }
+
+    private void ReleaseBlockAllocation(ReceiveBlock block)
+    {
+        if (block.AllocatedBytes <= 0) return;
+        int bytes = checked((int)block.AllocatedBytes);
+        block.AllocatedBytes = 0;
+        _retainedBlockBytes -= bytes;
+        _connectionCredit.Release(bytes);
+    }
+
+    /// <summary>Releases every retained block allocation back to the shared connection receive ledger.</summary>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        foreach (ReceiveBlock block in _blocks.Values) ReleaseBlockAllocation(block);
+        _blocks.Clear();
     }
 
     private void AttemptDecode(ReceiveBlock block)
@@ -428,7 +485,7 @@ public sealed class CodedDatagramReceiver
     public void OnControlFrame(FecControlFrame frame, long nowMs)
     {
         ArgumentNullException.ThrowIfNull(frame);
-        if (_peerAborted || _fatalProtocolError) return;
+        if (Volatile.Read(ref _disposed) != 0 || _peerAborted || _fatalProtocolError) return;
         switch (frame)
         {
             case FecAbortFrame:
@@ -458,7 +515,7 @@ public sealed class CodedDatagramReceiver
                     _reportNeeded = true;
                     break;
                 }
-                if (fin.LastDataLen == 0 || fin.LastDataLen > _maxSymbolBytes)
+                if (fin.LastSymbolIndex >= _kMax || fin.LastDataLen == 0 || fin.LastDataLen > _maxSymbolBytes)
                 {
                     _fatalProtocolError = true;
                     break;
@@ -482,7 +539,7 @@ public sealed class CodedDatagramReceiver
     /// <summary>Caller-driven timer: emits periodic or rate-limited REPORT frames while blocks are pending.</summary>
     public void Tick(long nowMs)
     {
-        if (_fatalProtocolError || _peerAborted) return;
+        if (Volatile.Read(ref _disposed) != 0 || _fatalProtocolError || _peerAborted) return;
         if (_fin is not null && !_eofDelivered) TryDeliver();
         if (_eofDelivered)
         {

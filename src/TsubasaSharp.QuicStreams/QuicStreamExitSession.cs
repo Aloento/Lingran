@@ -675,6 +675,7 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
             _fecProfile = fecProfile;
             _fecNegotiated = fecNegotiated;
             _fecSendCredit = fecProfile ? new QuicFecSendCredit(_options.Fec.ConnectionWindowBytes) : null;
+            _fecReceiveCredit = fecProfile ? new FecReceiveCredit(_options.Fec.ConnectionWindowBytes) : null;
             Volatile.Write(ref _connectedRemoteEndPoint, new IPEndPoint(remote.Address, remote.Port));
             candidate = null;
             admission = null;

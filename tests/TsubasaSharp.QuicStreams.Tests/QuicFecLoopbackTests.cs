@@ -441,6 +441,64 @@ public sealed class QuicFecLoopbackTests
         Assert.Equal(0, stats.ClientAborts);
     }
 
+    [ThinQuicFact]
+    public async Task Fec_raw_malformed_datagrams_are_dropped_without_killing_the_flow_pump()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        ScriptedExitConnection? exit = null;
+        var connector = new TestConnector();
+        connector.Handler = (_, _) =>
+        {
+            exit = new ScriptedExitConnection(echo: false);
+            return ValueTask.FromResult<ITcpExitConnection>(exit!);
+        };
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = FecOptions() }, connector: connector, cancellationToken: ct);
+        await using RawFecFlow raw = await OpenRawFecFlowAsync(harness, FecOptions(), ct);
+        await exit!.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        uint flowId = checked((uint)raw.Flow.Id);
+
+        await raw.Client.Connection.SendDatagramAsync(new byte[] { 0x01, 0x01, 0x02 }, ct);
+        var oversizedK = new FecDatagramHeader(
+            QuicFecProtocol.Version, FecDatagramType.Data, FecDatagramMode.Tcp, 64,
+            flowId, 0, 0, 64, 64, 0);
+        byte[] oversized = new byte[oversizedK.TotalLength];
+        FecDatagramCodec.Encode(oversizedK, new byte[64], oversized);
+        await raw.Client.Connection.SendDatagramAsync(oversized, ct);
+        var wrongMode = new FecDatagramHeader(
+            QuicFecProtocol.Version, FecDatagramType.Data, FecDatagramMode.Udp, 1,
+            flowId, 0, 0, 3, 3, 0);
+        byte[] wrongModeDatagram = new byte[wrongMode.TotalLength];
+        FecDatagramCodec.Encode(wrongMode, new byte[] { 0, 1, 9 }, wrongModeDatagram);
+        await raw.Client.Connection.SendDatagramAsync(wrongModeDatagram, ct);
+        var unknownFlow = new FecDatagramHeader(
+            QuicFecProtocol.Version, FecDatagramType.Data, FecDatagramMode.Tcp, 1,
+            flowId + 16, 0, 0, 3, 3, 0);
+        byte[] unknownFlowDatagram = new byte[unknownFlow.TotalLength];
+        FecDatagramCodec.Encode(unknownFlow, new byte[] { 8, 8, 8 }, unknownFlowDatagram);
+        await raw.Client.Connection.SendDatagramAsync(unknownFlowDatagram, ct);
+
+        byte[] body = "abc"u8.ToArray();
+        var dataHeader = new FecDatagramHeader(
+            QuicFecProtocol.Version, FecDatagramType.Data, FecDatagramMode.Tcp, 0,
+            flowId, 0, 0, (ushort)body.Length, (ushort)body.Length, 0);
+        byte[] dataDatagram = new byte[dataHeader.TotalLength];
+        FecDatagramCodec.Encode(dataHeader, body, dataDatagram);
+        await raw.Client.Connection.SendDatagramAsync(dataDatagram, ct);
+        byte[] control = FecControlFrameCodec.Encode(new FecBlockFrame(0, 1, 0))
+            .Concat(FecControlFrameCodec.Encode(new FecFinFrame(0, 0, (ushort)body.Length))).ToArray();
+        await raw.Flow.WriteAsync(control, completeWrites: true, ct);
+
+        await exit.ClientFin.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal(body, exit.ReceivedBytes);
+        exit.CompleteTargetWrites();
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => harness.Server.Statistics.CompletedFlows == 1 && harness.Server.Statistics.ActiveFlows == 0,
+            TimeSpan.FromSeconds(10)), "The FEC flow did not complete after malformed datagrams were dropped.");
+        Assert.Equal(0, harness.Server.Statistics.ExitIoErrors);
+    }
+
     private sealed class RawFecFlow(RawThinClient client, MsQuicStream admission, MsQuicStream flow) : IAsyncDisposable
     {
         internal RawThinClient Client { get; } = client;

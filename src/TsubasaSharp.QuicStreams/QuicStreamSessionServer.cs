@@ -49,6 +49,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
         internal ConcurrentDictionary<uint, QuicFecFlowConnection> FecFlows { get; } = new();
         internal FecCapabilities FecNegotiated;
         internal QuicFecSendCredit? FecSendCredit { get; set; }
+        internal FecReceiveCredit? FecReceiveCredit { get; set; }
 
         internal void SetCloseCode(long code)
         {
