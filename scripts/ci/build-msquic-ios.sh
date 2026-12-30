@@ -130,10 +130,12 @@ build_one() {
   actual_archs="$(lipo -archs "$built")"
   [ "$actual_archs" = "arm64" ] || fail "$rid architecture mismatch: got '$actual_archs', expected arm64"
   local symbols
-  symbols="$(nm -gU "$built")"
-  echo "$symbols" | grep -q " _MsQuicOpenVersion$" || fail "$rid archive does not export MsQuicOpenVersion"
-  echo "$symbols" | grep -q " _MsQuicClose$" || fail "$rid archive does not export MsQuicClose"
-  echo "$symbols" | grep -q " _SSL_CTX_new$" || fail "$rid archive does not contain static OpenSSL symbols"
+  symbols="$(nm -gU "$built")" || fail "nm could not inspect $built"
+  # Search a here-string, not a pipeline to grep -q: pipefail + early grep exit would
+  # report a false failure with SIGPIPE from the writer.
+  grep -q " _MsQuicOpenVersion$" <<< "$symbols" || fail "$rid archive does not export MsQuicOpenVersion"
+  grep -q " _MsQuicClose$" <<< "$symbols" || fail "$rid archive does not export MsQuicClose"
+  grep -q " _SSL_CTX_new$" <<< "$symbols" || fail "$rid archive does not contain static OpenSSL symbols"
   mkdir -p "$OUT_DIR/$rid"
   cp "$built" "$OUT_DIR/$rid/libmsquic.a"
   chmod 0644 "$OUT_DIR/$rid/libmsquic.a"
