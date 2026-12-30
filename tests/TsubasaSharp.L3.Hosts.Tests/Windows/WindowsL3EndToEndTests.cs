@@ -712,29 +712,39 @@ public sealed class WindowsL3EndToEndTests
             var rawInbound = new ConcurrentQueue<string>();
             byte[] rawPayload = Encoding.ASCII.GetBytes("e2e-udp4-raw-return-probe");
             const ushort rawSourcePort = 52272;
-            string observerFilter = $"inbound and ifIdx == {clientIndex} and ip and ip.DstAddr == {leaseV4}";
+            string observerFilter = $"inbound and ip and ip.DstAddr == {leaseV4}";
             using (var observer = new L3WinDivert(dllDirectory))
             {
                 observer.Open(observerFilter, L3WinDivert.LayerNetwork, 100, 0);
                 Task observerTask = Task.Run(() =>
                 {
-                    byte[] observed = new byte[4096];
-                    while (observer.TryReceive(observed, out int observedLen, out L3WinDivertAddress observedAddress, out _))
+                    try
                     {
-                        if (observedLen >= 28 && (observed[0] >> 4) == 4 && observed[9] == 17)
+                        byte[] observed = new byte[4096];
+                        while (true)
                         {
-                            int ihl = (observed[0] & 0x0f) * 4;
-                            if (ihl >= 20 && observedLen >= ihl + 8)
+                            if (!observer.TryReceive(observed, out int observedLen, out L3WinDivertAddress observedAddress, out int recvError))
                             {
-                                int sport = BinaryPrimitives.ReadUInt16BigEndian(observed.AsSpan(ihl, 2));
-                                int dport = BinaryPrimitives.ReadUInt16BigEndian(observed.AsSpan(ihl + 2, 2));
-                                int udpLength = BinaryPrimitives.ReadUInt16BigEndian(observed.AsSpan(ihl + 4, 2));
-                                int payloadLength = Math.Max(0, Math.Min(observedLen - (ihl + 8), udpLength - 8));
-                                string payloadText = payloadLength > 0 ? Encoding.ASCII.GetString(observed, ihl + 8, payloadLength) : string.Empty;
-                                rawInbound.Enqueue($"ifIdx={observedAddress.IfIdx} outbound={observedAddress.Outbound} loopback={observedAddress.Loopback} sport={sport} dport={dport} payload={payloadText}");
+                                rawInbound.Enqueue($"recv_end err={recvError}");
+                                break;
                             }
+                            if (observedLen >= 28 && (observed[0] >> 4) == 4 && observed[9] == 17)
+                            {
+                                int ihl = (observed[0] & 0x0f) * 4;
+                                if (ihl >= 20 && observedLen >= ihl + 8)
+                                {
+                                    int sport = BinaryPrimitives.ReadUInt16BigEndian(observed.AsSpan(ihl, 2));
+                                    int dport = BinaryPrimitives.ReadUInt16BigEndian(observed.AsSpan(ihl + 2, 2));
+                                    int udpLength = BinaryPrimitives.ReadUInt16BigEndian(observed.AsSpan(ihl + 4, 2));
+                                    int payloadLength = Math.Max(0, Math.Min(observedLen - (ihl + 8), udpLength - 8));
+                                    string payloadText = payloadLength > 0 ? Encoding.ASCII.GetString(observed, ihl + 8, payloadLength) : string.Empty;
+                                    rawInbound.Enqueue($"ifIdx={observedAddress.IfIdx} outbound={observedAddress.Outbound} loopback={observedAddress.Loopback} sport={sport} dport={dport} payload={payloadText}");
+                                }
+                            }
+                            else { rawInbound.Enqueue($"non_udp4 len={observedLen} first=0x{observed[0]:x2}"); }
                         }
                     }
+                    catch (Exception ex) { rawInbound.Enqueue("observer_exception=" + ex.GetType().Name + ": " + ex.Message); }
                 });
                 try
                 {
