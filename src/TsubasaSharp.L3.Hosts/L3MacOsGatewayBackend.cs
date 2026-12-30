@@ -234,23 +234,15 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
             }
         }
 
-        // Egress must own a default route in every enabled family. Record its gateway/interface identity; it is
-        // never modified and is verified unchanged after apply.
+        // Default routes are never modified. Record the exact baseline (or absence) for every enabled family; an
+        // egress without a default route is valid when scoped routes carry its policy destinations. PF pins all
+        // pool-sourced forwarding and NAT to the configured egress regardless of a default route on another
+        // interface (proven by the non-egress outbound drop), and apply verifies the baseline is unchanged.
         _baselineDefaultRoutes.Clear();
         if (_options.HasIpv4)
-        {
-            (string gateway, string iface) = await ReadDefaultRouteAsync(ipv6: false, cancellationToken).ConfigureAwait(false);
-            if (iface != _options.EgressInterface)
-                throw new L3GatewayException($"IPv4 default route does not use the configured egress interface '{_options.EgressInterface}' (uses '{iface}').");
-            _baselineDefaultRoutes[4] = gateway + "|" + iface;
-        }
+            _baselineDefaultRoutes[4] = await ReadDefaultRouteSignatureAsync(ipv6: false, cancellationToken).ConfigureAwait(false);
         if (_options.HasIpv6)
-        {
-            (string gateway, string iface) = await ReadDefaultRouteAsync(ipv6: true, cancellationToken).ConfigureAwait(false);
-            if (iface != _options.EgressInterface)
-                throw new L3GatewayException($"IPv6 default route does not use the configured egress interface '{_options.EgressInterface}' (uses '{iface}').");
-            _baselineDefaultRoutes[6] = gateway + "|" + iface;
-        }
+            _baselineDefaultRoutes[6] = await ReadDefaultRouteSignatureAsync(ipv6: true, cancellationToken).ConfigureAwait(false);
 
         // Refuse to add the pool route when ANY existing non-default route overlaps the pool. A more-specific route
         // inside the pool (for example a /32 host route), a split prefix or a covering non-default prefix would win
@@ -278,6 +270,7 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
         L3CommandResult mainNat = await RunPfAsync(["-sn"], cancellationToken).ConfigureAwait(false);
         if (!mainNat.Succeeded) throw new L3GatewayException("pfctl -sn failed: " + Describe(mainNat));
         if (ContainsPfHook(mainFilter.StandardOutput, "anchor", _options.PfAnchorName)
+            || ContainsPfHook(mainFilter.StandardOutput, "scrub-anchor", _options.PfScrubAnchorName)
             || ContainsPfHook(mainNat.StandardOutput, "nat-anchor", _options.PfNatAnchorName))
             throw new L3GatewayException("The main PF ruleset already contains this gateway's anchor hook; refusing to reuse foreign PF state.");
 
@@ -289,6 +282,10 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
         if (!natRead.Succeeded) throw new L3GatewayException("pfctl NAT anchor readback failed: " + Describe(natRead));
         if (HasRuleLines(natRead.StandardOutput))
             throw new L3GatewayException($"PF NAT anchor '{_options.PfNatAnchorName}' already has rules; refusing to overwrite foreign state.");
+        L3CommandResult scrubRead = await RunPfAsync(["-a", _options.PfScrubAnchorName, "-sr"], cancellationToken).ConfigureAwait(false);
+        if (!scrubRead.Succeeded) throw new L3GatewayException("pfctl scrub anchor readback failed: " + Describe(scrubRead));
+        if (HasRuleLines(scrubRead.StandardOutput))
+            throw new L3GatewayException($"PF scrub anchor '{_options.PfScrubAnchorName}' already has rules; refusing to overwrite foreign state.");
 
         L3CommandResult states = await RunPfAsync(["-ss"], cancellationToken).ConfigureAwait(false);
         if (!states.Succeeded) throw new L3GatewayException("pfctl -ss failed: " + Describe(states));
@@ -304,7 +301,7 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
         string original;
         try { original = new UTF8Encoding(false, true).GetString(originalBytes); }
         catch (DecoderFallbackException ex) { throw new L3GatewayException("pf.conf is not valid UTF-8.", ex); }
-        string applied = L3MacOsPfPlanBuilder.InjectAnchorHooks(original, _options.PfAnchorName, _options.PfNatAnchorName);
+        string applied = L3MacOsPfPlanBuilder.InjectAnchorHooks(original, _options.PfAnchorName, _options.PfNatAnchorName, _options.PfScrubAnchorName);
 
         // Kernel/native syntax probes: complete modified main ruleset, filter anchor and NAT anchor. Nothing is
         // loaded or mutated by -n; failures fail closed before apply.
@@ -318,6 +315,7 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
 
         string probeTun = _options.TunName == "auto" ? "utun65534" : _options.TunName;
         L3MacOsPfPlan plan = L3MacOsPfPlanBuilder.BuildForTun(_options, probeTun, _egressMtu);
+        await ProbeAnchorFileAsync(_options.PfScrubAnchorName, plan.ScrubRules, cancellationToken).ConfigureAwait(false);
         await ProbeAnchorFileAsync(_options.PfAnchorName, plan.FilterRules, cancellationToken).ConfigureAwait(false);
         await ProbeAnchorFileAsync(_options.PfNatAnchorName, plan.NatRules, cancellationToken).ConfigureAwait(false);
         _preflightPfConfBytes = originalBytes;
@@ -369,6 +367,7 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
             }
 
             L3MacOsPfPlan plan = L3MacOsPfPlanBuilder.BuildForTun(_options, actual, _egressMtu);
+            await LoadAnchorFileAsync(_options.PfScrubAnchorName, plan.ScrubRules, cancellationToken).ConfigureAwait(false);
             await LoadAnchorFileAsync(_options.PfAnchorName, plan.FilterRules, cancellationToken).ConfigureAwait(false);
             await LoadAnchorFileAsync(_options.PfNatAnchorName, plan.NatRules, cancellationToken).ConfigureAwait(false);
             await VerifyAnchorsAsync(plan, cancellationToken).ConfigureAwait(false);
@@ -559,16 +558,25 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
         foreach ((bool enabled, bool v6, int family) in new[] { (_options.HasIpv4, false, 4), (_options.HasIpv6, true, 6) })
         {
             if (!enabled) continue;
-            (string gateway, string iface) = await ReadDefaultRouteAsync(v6, cancellationToken).ConfigureAwait(false);
-            if (iface != _options.EgressInterface)
-                throw new L3GatewayException($"IPv{family} default route changed to interface '{iface}'.");
-            if (!_baselineDefaultRoutes.TryGetValue(family, out string? baseline) || baseline != gateway + "|" + iface)
-                throw new L3GatewayException($"IPv{family} default route changed after gateway apply.");
+            string current = await ReadDefaultRouteSignatureAsync(v6, cancellationToken).ConfigureAwait(false);
+            if (!_baselineDefaultRoutes.TryGetValue(family, out string? baseline) || !string.Equals(baseline, current, StringComparison.Ordinal))
+                throw new L3GatewayException($"IPv{family} default route changed after gateway apply (baseline '{baseline ?? "<unrecorded>"}', now '{current}').");
         }
     }
 
     private async Task VerifyAnchorsAsync(L3MacOsPfPlan plan, CancellationToken cancellationToken)
     {
+        L3CommandResult scrub = await RunPfAsync(["-a", _options.PfScrubAnchorName, "-sr"], cancellationToken).ConfigureAwait(false);
+        if (!scrub.Succeeded) throw new L3GatewayException("PF scrub anchor readback failed: " + Describe(scrub));
+        List<string> scrubLines = ParseNonEmptyLines(scrub.StandardOutput);
+        if (scrubLines.Count != plan.ScrubRuleSignatures.Count)
+            throw new L3GatewayException($"PF scrub anchor rule count mismatch: read {scrubLines.Count}, expected {plan.ScrubRuleSignatures.Count}.");
+        for (int i = 0; i < plan.ScrubRuleSignatures.Count; i++)
+        {
+            if (!string.Equals(scrubLines[i], plan.ScrubRuleSignatures[i], StringComparison.Ordinal))
+                throw new L3GatewayException($"PF scrub anchor readback mismatch at rule {i}: read '{scrubLines[i]}', expected '{plan.ScrubRuleSignatures[i]}'.");
+        }
+
         L3CommandResult filter = await RunPfAsync(["-a", _options.PfAnchorName, "-sr"], cancellationToken).ConfigureAwait(false);
         if (!filter.Succeeded) throw new L3GatewayException("PF filter anchor readback failed: " + Describe(filter));
         List<string> actualLabels = ExtractDistinctLabels(filter.StandardOutput);
@@ -608,6 +616,8 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
         if (!filter.Succeeded) throw new L3GatewayException("pfctl -sr failed: " + Describe(filter));
         L3CommandResult nat = await RunPfAsync(["-sn"], cancellationToken).ConfigureAwait(false);
         if (!nat.Succeeded) throw new L3GatewayException("pfctl -sn failed: " + Describe(nat));
+        if (!VerifyHookPlacement(filter.StandardOutput, "scrub-anchor", _options.PfScrubAnchorName))
+            throw new L3GatewayException("The scrub anchor hook is missing from the main PF ruleset or is shadowed by an earlier anchor.");
         if (!VerifyHookPlacement(filter.StandardOutput, "anchor", _options.PfAnchorName))
             throw new L3GatewayException("The filter anchor hook is missing from the main PF ruleset or is shadowed by an earlier anchor.");
         if (!VerifyHookPlacement(nat.StandardOutput, "nat-anchor", _options.PfNatAnchorName))
@@ -621,6 +631,7 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
         L3CommandResult nat = await RunPfAsync(["-sn"], cancellationToken).ConfigureAwait(false);
         if (!nat.Succeeded) throw new L3GatewayException("pfctl -sn failed: " + Describe(nat));
         if (ContainsPfHook(filter.StandardOutput, "anchor", journal.PfAnchorName)
+            || ContainsPfHook(filter.StandardOutput, "scrub-anchor", journal.PfScrubAnchorName)
             || ContainsPfHook(nat.StandardOutput, "nat-anchor", journal.PfNatAnchorName))
             throw new L3GatewayException("Gateway PF anchor hooks are still present after pf.conf restore.");
     }
@@ -671,8 +682,9 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
         }
 
         // 1. Flush only our anchors; PF state is removed below before releasing the enable reference.
-        await TryAsync("PF filter anchor", () => FlushAnchorAsync(journal.PfAnchorName, ipv6: false, cancellationToken)).ConfigureAwait(false);
-        await TryAsync("PF NAT anchor", () => FlushAnchorAsync(journal.PfAnchorName + "_nat", ipv6: true, cancellationToken)).ConfigureAwait(false);
+        await TryAsync("PF scrub anchor", () => FlushAnchorAsync(journal.PfScrubAnchorName, "-sr", cancellationToken)).ConfigureAwait(false);
+        await TryAsync("PF filter anchor", () => FlushAnchorAsync(journal.PfAnchorName, "-sr", cancellationToken)).ConfigureAwait(false);
+        await TryAsync("PF NAT anchor", () => FlushAnchorAsync(journal.PfNatAnchorName, "-sn", cancellationToken)).ConfigureAwait(false);
 
         // 2. Restore exact pf.conf bytes only if the file still has our applied hash (or is already original).
         if (journal.PfConfTouched)
@@ -782,9 +794,8 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
         if (failures.Count > 0) throw new L3GatewayException("Rollback failed; journal retained. " + string.Join(" | ", failures));
     }
 
-    private async Task FlushAnchorAsync(string anchor, bool ipv6, CancellationToken cancellationToken)
+    private async Task FlushAnchorAsync(string anchor, string query, CancellationToken cancellationToken)
     {
-        string query = ipv6 ? "-sn" : "-sr";
         L3CommandResult before = await RunPfAsync(["-a", anchor, query], cancellationToken).ConfigureAwait(false);
         if (!before.Succeeded) throw new L3GatewayException("pfctl anchor readback failed: " + Describe(before));
         if (!HasRuleLines(before.StandardOutput)) return;
@@ -833,14 +844,19 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
         return ok;
     }
 
-    private async Task<(string Gateway, string Interface)> ReadDefaultRouteAsync(bool ipv6, CancellationToken cancellationToken)
+    private async Task<string> ReadDefaultRouteSignatureAsync(bool ipv6, CancellationToken cancellationToken)
     {
         string[] args = ipv6 ? ["-n", "get", "-inet6", "default"] : ["-n", "get", "default"];
         L3CommandResult result = await RunAsync(_options.RoutePath, args, cancellationToken).ConfigureAwait(false);
-        if (!result.Succeeded || !L3MacOsSystemProbe.TryParseRouteGet(result.StandardOutput, out L3MacRouteInfo info)
-            || info.Destination != "default" || string.IsNullOrWhiteSpace(info.Interface) || string.IsNullOrWhiteSpace(info.Gateway))
+        if (!result.Succeeded)
+        {
+            if (L3MacOsSystemProbe.IsMissingRouteOutput(result.StandardError + "\n" + result.StandardOutput)) return "<absent>";
             throw new L3GatewayException($"Could not read a default IPv{(ipv6 ? 6 : 4)} route: " + Describe(result));
-        return (info.Gateway!, info.Interface!);
+        }
+        if (!L3MacOsSystemProbe.TryParseRouteGet(result.StandardOutput, out L3MacRouteInfo info)
+            || info.Destination != "default" || string.IsNullOrWhiteSpace(info.Interface) || string.IsNullOrWhiteSpace(info.Gateway))
+            throw new L3GatewayException($"Could not parse a default IPv{(ipv6 ? 6 : 4)} route: " + Describe(result));
+        return info.Gateway + "|" + info.Interface;
     }
 
     private async Task<L3CommandResult> RouteGetAsync(bool ipv6, string destination, CancellationToken cancellationToken)

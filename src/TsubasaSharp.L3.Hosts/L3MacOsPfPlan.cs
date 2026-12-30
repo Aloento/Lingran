@@ -6,19 +6,24 @@ using System.Text.RegularExpressions;
 namespace TsubasaSharp.L3.Hosts;
 
 /// <summary>
-/// Structured rendering of the macOS PF anchors for one deployment. The filter anchor performs mandatory drops
-/// (host self, special/pool/gateway destinations, redirects/RA/DHCP from the tunnel), the public-only allowlist with
-/// an explicit egress-interface outbound match, default deny on the tunnel, and stateful egress-only NAT. Inbound
-/// pass rules deliberately create no state: state is created only by the egress outbound rule, and every stateful
-/// outbound rule is explicitly <c>if-bound</c> so a floating state created on the egress interface can never be
-/// matched on another interface after a route or default-route change.
+/// Structured rendering of the macOS PF anchors for one deployment. The scrub anchor clamps TCP MSS to the effective
+/// tunnel/egress path MTU on the owned utun. The filter anchor performs mandatory drops (host self, special/pool/gateway
+/// destinations, redirects/RA/DHCP from the tunnel), the public-only allowlist with an explicit egress-interface
+/// outbound match, default deny on the tunnel, and stateful egress-only NAT. Inbound pass rules deliberately create no
+/// state: state is created only by the egress outbound rule, and every stateful outbound rule is explicitly
+/// <c>if-bound</c> so a floating state created on the egress interface can never be matched on another interface after
+/// a route or default-route change. The NAT anchor performs stateful NAT44/NAT66 only on the configured egress.
 /// </summary>
 internal sealed record L3MacOsPfPlan(
+    string ScrubRules,
     string FilterRules,
     string NatRules,
+    IReadOnlyList<string> ScrubRuleSignatures,
     IReadOnlyList<string> FilterLabels,
     IReadOnlyList<string> NatRuleSignatures,
-    int EgressMtu);
+    int EgressMtu,
+    int? Ipv4Mss,
+    int? Ipv6Mss);
 
 internal static class L3MacOsPfPlanBuilder
 {
@@ -48,7 +53,35 @@ internal static class L3MacOsPfPlanBuilder
         if (!L3MacOsGatewayOptions.TryParseCanonicalUtun(tun)) throw new ArgumentException("A concrete canonical utunN name is required.", nameof(tun));
         if (tun == options.EgressInterface) throw new ArgumentException("The TUN and egress interface must differ.", nameof(tun));
         if (egressMtu is < 576 or > 65_535) throw new ArgumentOutOfRangeException(nameof(egressMtu));
+        if (options.HasIpv6 && egressMtu < 1280) throw new ArgumentOutOfRangeException(nameof(egressMtu), "IPv6 forwarding requires an egress MTU of at least 1280.");
         string egress = options.EgressInterface;
+
+        // Clamp both directions on the owned tunnel: client SYNs arriving from a lease and return SYN-ACKs leaving
+        // toward the lease. The value is derived from the effective path MTU exactly as the Linux backend does
+        // (min(lease MTU, egress MTU) minus the IP + TCP headers). PF scrub can only lower an advertised MSS.
+        int effectiveMtu = Math.Min(options.LeaseOptions.Mtu, egressMtu);
+        int? mss4 = options.HasIpv4 ? effectiveMtu - 40 : null;
+        int? mss6 = options.HasIpv6 ? effectiveMtu - 60 : null;
+        if (mss4 is < 536 or > 1460)
+            throw new ArgumentOutOfRangeException(nameof(egressMtu), "Computed IPv4 MSS clamp must be in 536..1460.");
+        if (mss6 is < 1220 or > 1440)
+            throw new ArgumentOutOfRangeException(nameof(egressMtu), "Computed IPv6 MSS clamp must be in 1220..1440.");
+        var scrub = new List<string>();
+        var scrubSignatures = new List<string>();
+        void AddScrub(string family, int mss)
+        {
+            foreach (string direction in new[] { "in", "out" })
+            {
+                string mssText = mss.ToString(CultureInfo.InvariantCulture);
+                scrub.Add($"scrub {direction} on {tun} {family} proto tcp from any to any max-mss {mssText}");
+                // Canonical readback observed from macOS pfctl: "from any to any" is elided to "all" and the default
+                // "fragment reassemble" normalization option is printed explicitly.
+                scrubSignatures.Add($"scrub {direction} on {tun} {family} proto tcp all max-mss {mssText} fragment reassemble");
+            }
+        }
+        if (mss4 is { } mss4Value) AddScrub("inet", mss4Value);
+        if (mss6 is { } mss6Value) AddScrub("inet6", mss6Value);
+
         var rules = new List<string>();
         var labels = new List<string>();
 
@@ -108,6 +141,7 @@ internal static class L3MacOsPfPlanBuilder
         if (options.HasIpv4) Add($"block drop in quick on {egress} inet from any to {options.LeaseOptions.Ipv4Pool}");
         if (options.HasIpv6) Add($"block drop in quick on {egress} inet6 from any to {options.LeaseOptions.Ipv6Pool}");
         // Pool-sourced packets may leave only through the allowlisted egress rules above, never another interface.
+        // This remains true whether or not the egress owns a (recorded, unmodified) default route.
         if (options.HasIpv4) Add($"block drop out quick inet from {options.LeaseOptions.Ipv4Pool} to any");
         if (options.HasIpv6) Add($"block drop out quick inet6 from {options.LeaseOptions.Ipv6Pool} to any");
         // Do not add a blanket outbound block on the tunnel: macOS PF performs state lookup once per packet and
@@ -131,11 +165,15 @@ internal static class L3MacOsPfPlanBuilder
         }
 
         return new L3MacOsPfPlan(
+            string.Join('\n', scrub) + "\n",
             string.Join('\n', rules) + "\n",
             string.Join('\n', nat) + "\n",
+            scrubSignatures.AsReadOnly(),
             labels.AsReadOnly(),
             natSignatures.AsReadOnly(),
-            egressMtu);
+            egressMtu,
+            mss4,
+            mss6);
     }
 
     private static void AddProtocol(Action<string> add, string tun, string egress, string family, string pool, string destination, string protocol)
@@ -187,47 +225,58 @@ internal static class L3MacOsPfPlanBuilder
 
     /// <summary>
     /// Inserts owned anchor hook directives into the exact system pf.conf text at section-correct positions:
-    /// nat-anchor before the first translation directive (or before filtering if none), anchor before the first
-    /// filtering directive. Existing content and line endings are preserved byte-for-byte around the inserted lines.
+    /// scrub-anchor before the first normalization directive, nat-anchor before the first translation directive, and
+    /// anchor before the first filtering directive (or respectively before the next later section / at EOF when no
+    /// directive exists). Existing content and line endings are preserved byte-for-byte around the inserted lines.
     /// </summary>
-    internal static string InjectAnchorHooks(string original, string filterAnchor, string natAnchor)
+    internal static string InjectAnchorHooks(string original, string filterAnchor, string natAnchor, string scrubAnchor)
     {
         ArgumentNullException.ThrowIfNull(original);
-        if (string.IsNullOrEmpty(filterAnchor) || string.IsNullOrEmpty(natAnchor)) throw new ArgumentException("Anchor names are required.");
-        if (filterAnchor == natAnchor) throw new ArgumentException("Filter and NAT anchors must differ.");
+        if (string.IsNullOrEmpty(filterAnchor) || string.IsNullOrEmpty(natAnchor) || string.IsNullOrEmpty(scrubAnchor))
+            throw new ArgumentException("Anchor names are required.");
+        if (filterAnchor == natAnchor || filterAnchor == scrubAnchor || natAnchor == scrubAnchor)
+            throw new ArgumentException("Filter, NAT and scrub anchors must differ.");
         if (original.IndexOf('\0') >= 0) throw new ArgumentException("pf.conf contains a NUL character.", nameof(original));
         string filterHook = "anchor \"" + filterAnchor + "\"";
         string natHook = "nat-anchor \"" + natAnchor + "\"";
-        if (ContainsHook(original, "anchor", filterAnchor) || ContainsHook(original, "nat-anchor", natAnchor))
-            throw new L3GatewayException("pf.conf already contains the gateway anchor hook; refusing to take over a foreign PF configuration.");
+        string scrubHook = "scrub-anchor \"" + scrubAnchor + "\"";
+        if (ContainsHook(original, "anchor", filterAnchor) || ContainsHook(original, "nat-anchor", natAnchor)
+            || ContainsHook(original, "scrub-anchor", scrubAnchor))
+            throw new L3GatewayException("pf.conf already contains a gateway anchor hook; refusing to take over a foreign PF configuration.");
 
         bool crlf = original.Contains("\r\n", StringComparison.Ordinal);
         var lines = original.Split('\n').ToList();
+        int normalizationFirst = -1;
         int translationFirst = -1;
         int filterFirst = -1;
         for (int i = 0; i < lines.Count; i++)
         {
             string text = lines[i].TrimEnd('\r').Trim();
             if (text.Length == 0 || text.StartsWith('#')) continue;
-            // Included rules can inject translation/filter rules ahead of our anchors, and a global 'set skip'
-            // could bypass them on the utun. The insertion cannot prove ordering around those directives, so fail
-            // closed instead of silently accepting a ruleset where the mandatory drops may not be first.
+            // Included rules can inject normalization/translation/filter rules ahead of our anchors, and a global
+            // 'set skip' could bypass them on the utun. The insertion cannot prove ordering around those directives,
+            // so fail closed instead of silently accepting a ruleset where the mandatory drops or MSS clamp may not
+            // be first.
             if (Regex.IsMatch(text, @"^include(?:\s|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                 throw new L3GatewayException("pf.conf contains an include directive; refusing to guess anchor ordering around included rules.");
             if (Regex.IsMatch(text, @"^set\s+skip(?:\s|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                 throw new L3GatewayException("pf.conf contains 'set skip'; refusing to install gateway anchors that could be skipped.");
+            if (normalizationFirst < 0 && IsNormalizationDirective(text)) normalizationFirst = i;
             if (translationFirst < 0 && IsTranslationDirective(text)) translationFirst = i;
             if (filterFirst < 0 && IsFilteringDirective(text)) filterFirst = i;
-            if (translationFirst >= 0 && filterFirst >= 0) break;
+            if (normalizationFirst >= 0 && translationFirst >= 0 && filterFirst >= 0) break;
         }
         int end = lines.Count > 0 && lines[^1].Length == 0 ? lines.Count - 1 : lines.Count;
         int filterInsert = filterFirst >= 0 ? filterFirst : end;
         int natInsert = translationFirst >= 0 ? translationFirst : (filterFirst >= 0 ? filterFirst : end);
+        int scrubInsert = normalizationFirst >= 0 ? normalizationFirst : natInsert;
         string Enc(string text) => crlf ? text + "\r" : text;
-        // Insert the later (filtering) line first so earlier indices remain valid. If both share an index the
-        // NAT hook is inserted second and therefore lands immediately before the filter hook.
+        // Insert later-section hooks first so earlier indices remain valid. When hooks share an insertion index the
+        // filtering hook is inserted first, then NAT, then scrub: each later insert lands before the previous one,
+        // yielding scrub-anchor, nat-anchor, anchor in that order.
         lines.Insert(filterInsert, Enc(filterHook));
         lines.Insert(natInsert, Enc(natHook));
+        lines.Insert(scrubInsert, Enc(scrubHook));
         return string.Join('\n', lines);
     }
 
@@ -241,6 +290,17 @@ internal static class L3MacOsPfPlanBuilder
             if (!text.StartsWith(prefix, StringComparison.Ordinal)) continue;
             int endQuote = text.IndexOf('"', prefix.Length);
             if (endQuote > prefix.Length && string.Equals(text[prefix.Length..endQuote], anchor, StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
+    private static bool IsNormalizationDirective(string text)
+    {
+        foreach (string keyword in new[] { "scrub-anchor", "scrub", "no scrub" })
+        {
+            if (text.StartsWith(keyword, StringComparison.Ordinal)
+                && (text.Length == keyword.Length || char.IsWhiteSpace(text[keyword.Length]) || text[keyword.Length] == '('))
+                return true;
         }
         return false;
     }

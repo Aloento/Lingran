@@ -397,8 +397,14 @@ public sealed class ServerHostL3Tests
         Check(await L3ServerConfiguration.CreateAsync(config, both), HostErrorCodes.L3OptionsInvalid, "$.l3");
 
         var macOnly = new ServerHostOptions { L3MacOsGatewayBackendFactory = o => new FakeGatewayBackend().Configure(o.LeaseOptions, o.Policy) };
-        // A dual-stack document is rejected fail-closed for the IPv4-only macOS gateway, before any backend exists.
-        Check(await L3ServerConfiguration.CreateAsync(config, macOnly), HostErrorCodes.L3OptionsInvalid, "$.l3.includeIpv6");
+        // A dual-stack document maps to dual-stack macOS gateway options before any backend is constructed.
+        L3ServerConfiguredOptions macDualStack = await L3ServerConfiguration.CreateAsync(config with { L3 = config.L3! with { EgressInterface = "en0" } }, macOnly);
+        Assert.True(macDualStack.Succeeded, string.Join(" | ", macDualStack.Diagnostics.Select(d => d.Code + " " + d.Path + " " + d.Message)));
+        L3MacOsGatewayOptions mappedMac = Assert.IsType<L3MacOsGatewayOptions>(macDualStack.MacOsGatewayOptions);
+        Assert.Equal(L3AddressFamilies.All, mappedMac.LeaseOptions.EnabledFamilies);
+        Assert.Equal("fd00:10::/64", mappedMac.LeaseOptions.Ipv6Pool!.ToString());
+        Assert.Equal("fd00:10::1", mappedMac.LeaseOptions.Ipv6Gateway!.ToString());
+        Assert.Equal("100.64.10.0/24", mappedMac.LeaseOptions.Ipv4Pool!.ToString());
         JsonObject ipv4OnlyDocument = WithIpv4OnlyL3(CreateDocument(workspace).Document);
         ServerConfig ipv4Only = HostConfigJson.Parse(ipv4OnlyDocument);
         ServerL3Config l3 = ipv4Only.L3!;
