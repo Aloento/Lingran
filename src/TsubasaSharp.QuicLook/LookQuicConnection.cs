@@ -128,6 +128,10 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     private readonly QuicCubicCongestionController _controller = new(MaximumOutgoingDatagramSize);
     private readonly List<byte[]> _pendingControlFrames = new();
     private readonly Dictionary<ulong, LookQuicStream> _streams = new();
+    // Server-initiated stream IDs are not derivable from local counters; remember a bounded window so late frames after disposal are ignored.
+    private readonly HashSet<ulong> _retiredRemoteStreams = new();
+    private readonly Queue<ulong> _retiredRemoteStreamOrder = new();
+    private const int MaximumRetiredRemoteStreams = 256;
     private readonly Channel<LookQuicStream> _incomingUni = Channel.CreateUnbounded<LookQuicStream>();
     private readonly Channel<LookQuicStream> _incomingBidi = Channel.CreateUnbounded<LookQuicStream>();
     private readonly Channel<byte[]> _incomingDatagrams = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(64)
@@ -177,6 +181,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     private ulong _datagramFramesDropped;
 
     internal object Gate => _gate;
+    internal int ActiveStreamCountForTests { get { lock (_gate) return _streams.Count; } }
     public IPEndPoint RemoteEndPoint => _remote;
     public ushort CipherSuiteId => _suite?.Id ?? throw new InvalidOperationException("ServerHello has not been received.");
     public string CipherSuiteName => _suite?.Name ?? "";
@@ -595,14 +600,16 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                 break;
             case QuicResetStreamFrame reset:
             {
-                LookQuicStream stream = GetExistingStreamLocked(reset.StreamId);
+                LookQuicStream? stream = GetExistingOrRetiredStreamLocked(reset.StreamId);
+                if (stream is null) break;
                 stream.HandleResetStreamLocked(reset.ErrorCode, reset.FinalSize);
                 SignalLocked();
                 break;
             }
             case QuicStopSendingFrame stop:
             {
-                LookQuicStream stream = GetExistingStreamLocked(stop.StreamId);
+                LookQuicStream? stream = GetExistingOrRetiredStreamLocked(stop.StreamId);
+                if (stream is null) break;
                 stream.HandleStopSendingLocked(stop.ErrorCode);
                 SignalLocked();
                 break;
@@ -613,7 +620,8 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                 break;
             case QuicMaxStreamDataFrame maxStreamData:
             {
-                LookQuicStream stream = GetExistingStreamLocked(maxStreamData.StreamId);
+                LookQuicStream? stream = GetExistingOrRetiredStreamLocked(maxStreamData.StreamId);
+                if (stream is null) break;
                 if (!stream.CanSend) throw new QuicProtocolException("MAX_STREAM_DATA received for a receive-only stream " + stream.Id + ".");
                 if (maxStreamData.MaximumStreamData < stream.PeerStreamMaxData) throw new QuicProtocolException("MAX_STREAM_DATA decreased the send limit for stream " + stream.Id + " (new=" + maxStreamData.MaximumStreamData + ", current=" + stream.PeerStreamMaxData + ").");
                 stream.PeerStreamMaxData = maxStreamData.MaximumStreamData;
@@ -794,17 +802,47 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
 
     private void HandleStreamFrameLocked(QuicStreamFrame frame)
     {
-        if ((frame.StreamId & 1UL) == 0 && !_streams.ContainsKey(frame.StreamId))
-            throw new QuicProtocolException("Server sent STREAM data for an unknown client-initiated stream " + frame.StreamId + ".");
-        LookQuicStream stream = GetOrCreateStreamLocked(frame.StreamId);
+        if (!_streams.TryGetValue(frame.StreamId, out LookQuicStream? stream))
+        {
+            if (IsRetiredStreamLocked(frame.StreamId)) return;
+            if ((frame.StreamId & 1UL) == 0)
+                throw new QuicProtocolException("Server sent STREAM data for an unknown client-initiated stream " + frame.StreamId + ".");
+            stream = GetOrCreateStreamLocked(frame.StreamId);
+        }
         stream.ReceiveChunkLocked(frame.Offset, frame.Fin, frame.Data);
         SignalLocked();
     }
 
-    private LookQuicStream GetExistingStreamLocked(ulong streamId)
-        => _streams.TryGetValue(streamId, out LookQuicStream? stream)
-            ? stream
-            : throw new QuicProtocolException("Peer referenced an unknown stream " + streamId + ".");
+    private LookQuicStream? GetExistingOrRetiredStreamLocked(ulong streamId)
+    {
+        if (_streams.TryGetValue(streamId, out LookQuicStream? stream)) return stream;
+        if (IsRetiredStreamLocked(streamId)) return null;
+        throw new QuicProtocolException("Peer referenced an unknown stream " + streamId + ".");
+    }
+
+    private bool IsRetiredStreamLocked(ulong streamId)
+    {
+        if (_streams.ContainsKey(streamId)) return false;
+        if ((streamId & 1UL) == 0)
+        {
+            ulong index = streamId >> 2;
+            return (streamId & 2UL) == 0 ? index < _nextLocalBidiIndex : index < _nextLocalUniIndex;
+        }
+        return _retiredRemoteStreams.Contains(streamId);
+    }
+
+    internal void RemoveStreamLocked(LookQuicStream stream)
+    {
+        if (!_streams.TryGetValue(stream.Id, out LookQuicStream? current) || !ReferenceEquals(current, stream)) return;
+        _streams.Remove(stream.Id);
+        if ((stream.Id & 1UL) != 0 && _retiredRemoteStreams.Add(stream.Id))
+        {
+            _retiredRemoteStreamOrder.Enqueue(stream.Id);
+            while (_retiredRemoteStreamOrder.Count > MaximumRetiredRemoteStreams)
+                _retiredRemoteStreams.Remove(_retiredRemoteStreamOrder.Dequeue());
+        }
+        SignalLocked();
+    }
 
     private LookQuicStream GetOrCreateStreamLocked(ulong streamId)
     {

@@ -124,7 +124,8 @@ public sealed class M4HardeningTests
     [InlineData(SyntheticHttp3Mode.DuplicateQpackEncoderStream, Http3ErrorCode.StreamCreationError)]
     [InlineData(SyntheticHttp3Mode.CloseQpackEncoderStream, Http3ErrorCode.ClosedCriticalStream)]
     [InlineData(SyntheticHttp3Mode.OversizedResponseHeaders, Http3ErrorCode.ExcessiveLoad)]
-    [InlineData(SyntheticHttp3Mode.ServerBidiStream, Http3ErrorCode.IdError)]
+    [InlineData(SyntheticHttp3Mode.ServerBidiStream, Http3ErrorCode.StreamCreationError)]
+    [InlineData(SyntheticHttp3Mode.ServerPushStream, Http3ErrorCode.IdError)]
     public async Task Http3CriticalStreamAndHeaderViolations_FailConnectionWithRfcErrorCode(SyntheticHttp3Mode mode, ulong expectedErrorCode)
     {
         using var server = new SyntheticQuicServer(StreamOptions with { Http3Mode = mode });
@@ -225,6 +226,48 @@ public sealed class M4HardeningTests
         Assert.True(maxBuffered <= 2112 * 1024);
         Assert.Empty(buffer);
         Assert.Equal(0, offset);
+    }
+
+    [Fact]
+    public async Task DisposingBidirectionalStreams_ReclaimsStateAndIgnoresLateFrames()
+    {
+        using var server = new SyntheticQuicServer(StreamOptions with { InitialMaxStreamsBidi = 100 });
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        await using LookQuicConnection connection = await LookQuicConnection.ConnectAsync(
+            "127.0.0.1", server.Port, server.CreateClientOptions(), cancellationToken: cts.Token);
+        var streams = new List<LookQuicStream>();
+        for (int i = 0; i < 20; i++) streams.Add(await connection.OpenBidirectionalStreamAsync(cts.Token));
+        Assert.Equal(20, connection.ActiveStreamCountForTests);
+        foreach (LookQuicStream stream in streams) await stream.DisposeAsync();
+        Assert.Equal(0, connection.ActiveStreamCountForTests);
+        byte[] lateFrames = [.. QuicFrameParser.BuildStreamFrame(0, 0, false, new byte[64]), .. QuicFrameParser.BuildResetStreamFrame(0, 0, 64)];
+        server.SendServerOneRttPacket(lateFrames);
+        await Task.Delay(150, cts.Token);
+        Assert.False(connection.IsClosed);
+        Assert.Equal(0, connection.ActiveStreamCountForTests);
+    }
+
+    [Fact]
+    public async Task DisposingHttp3Request_ReclaimsRequestStream()
+    {
+        using var server = new SyntheticQuicServer(StreamOptions with { Http3Mode = SyntheticHttp3Mode.Normal });
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var client = await LookHttp3Client.ConnectAsync(
+            IPAddress.Loopback, server.Port, server.CreateClientOptions(), new LookQuicConnectionOptions { HandshakeTimeout = TimeSpan.FromSeconds(10) }, cts.Token);
+        try
+        {
+            int baseline = client.Connection.ActiveStreamCountForTests;
+            LookHttp3Request request = await client.OpenRequestAsync("GET", "localhost", "/", cancellationToken: cts.Token);
+            Assert.Equal(baseline + 1, client.Connection.ActiveStreamCountForTests);
+            Assert.Equal(200, (await request.ResponseHeaders.WaitAsync(cts.Token)).StatusCode);
+            byte[] buffer = new byte[16];
+            while (await request.ReadDataAsync(buffer, cts.Token) > 0) { }
+            await request.DisposeAsync();
+            await WaitUntilAsync(() => client.Connection.ActiveStreamCountForTests == baseline, cts.Token);
+            Assert.Equal(baseline, client.Connection.ActiveStreamCountForTests);
+        }
+        finally { await client.DisposeAsync(); }
+        Assert.Equal(0, client.Connection.ActiveStreamCountForTests);
     }
 
     private static byte[] BuildDatagramFrame(byte[] payload)

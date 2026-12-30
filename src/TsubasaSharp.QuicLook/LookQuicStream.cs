@@ -137,6 +137,7 @@ public sealed class LookQuicStream : IAsyncDisposable
                     {
                         _recvBaseOffset = _recvBufferEndOffset;
                         _recvBuffer.Clear();
+                        if (_recvBuffer.Capacity > 65536) _recvBuffer.Capacity = 0;
                         _recvReadIndex = 0;
                     }
                     _connection.NotifyStreamConsumedLocked(this, count);
@@ -181,11 +182,14 @@ public sealed class LookQuicStream : IAsyncDisposable
             DiscardReceiveCreditLocked();
             Disposed = true;
             WriteBuffer.Clear();
+            WriteBuffer.Capacity = 0;
             WriteBufferOffset = 0;
             Retransmit.Clear();
             _recvChunks.Clear();
             _recvBuffer.Clear();
+            _recvBuffer.Capacity = 0;
             _recvReadIndex = 0;
+            _connection.RemoveStreamLocked(this);
             _connection.SignalLocked();
             _connection.FlushLocked();
         }

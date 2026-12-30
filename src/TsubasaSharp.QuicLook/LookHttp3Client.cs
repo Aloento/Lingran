@@ -31,6 +31,7 @@ internal static class Http3Protocol
     internal const ulong MaxPushIdFrameType = 0x0d;
     internal const ulong DuplicatePushFrameType = 0x0e;
     internal const ulong ControlStreamType = 0x00;
+    internal const ulong PushStreamType = 0x01;
     internal const ulong QpackEncoderStreamType = 0x02;
     internal const ulong QpackDecoderStreamType = 0x03;
     internal const ulong SettingQpackMaxTableCapacity = 0x01;
@@ -256,6 +257,7 @@ public sealed class LookHttp3Request : IAsyncDisposable, IDisposable
         _data.Writer.TryComplete(new ObjectDisposedException(nameof(LookHttp3Request)));
         try { await _readerTask.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch (Exception) { }
         _client.UnregisterRequest(this);
+        try { await _stream.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
         _writeLock.Dispose();
         _readLock.Dispose();
         _lifetime.Dispose();
@@ -476,10 +478,20 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
         }
         var requestLifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var request = new LookHttp3Request(this, stream, requestLifetime);
+        bool closedWhileOpening = false;
         lock (_gate)
         {
-            if (_closed) { request.Abort(); throw new ObjectDisposedException(nameof(LookHttp3Client)); }
-            _requests.Add(request);
+            if (_closed)
+            {
+                request.Abort();
+                closedWhileOpening = true;
+            }
+            else _requests.Add(request);
+        }
+        if (closedWhileOpening)
+        {
+            await request.DisposeAsync().ConfigureAwait(false);
+            throw new ObjectDisposedException(nameof(LookHttp3Client));
         }
         return request;
     }
@@ -541,6 +553,10 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
                     critical = true;
                     await DrainCriticalServerStreamAsync(stream, "QPACK decoder", cancellationToken).ConfigureAwait(false);
                     break;
+                case Http3Protocol.PushStreamType:
+                    // RFC 9114 section 4.6: no MAX_PUSH_ID was sent, so any server push stream is H3_ID_ERROR.
+                    FailFatal(Http3ErrorCode.IdError, "Server opened an HTTP/3 push stream without an authorized push ID.");
+                    return;
                 default:
                     await DrainUnknownServerStreamAsync(stream, cancellationToken).ConfigureAwait(false);
                     return;
@@ -562,6 +578,10 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
         catch (Exception exception)
         {
             FailFatal(Http3ErrorCode.GeneralProtocolError, "Server HTTP/3 unidirectional stream failed: " + exception.Message, exception);
+        }
+        finally
+        {
+            try { await stream.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
         }
     }
 
@@ -620,8 +640,9 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
         try
         {
             LookQuicStream stream = await _connection.IncomingBidirectionalStreams.ReadAsync(_lifetime.Token).ConfigureAwait(false);
-            try { stream.Abort(Http3ErrorCode.IdError); } catch (Exception) { }
-            FailFatal(Http3ErrorCode.IdError, "Server opened a bidirectional stream; server push is not supported.");
+            try { stream.Abort(Http3ErrorCode.StreamCreationError); } catch (Exception) { }
+            FailFatal(Http3ErrorCode.StreamCreationError, "Server opened a bidirectional stream; RFC 9114 section 6.1 forbids server-initiated bidirectional streams.");
+            try { await stream.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
         }
         catch (OperationCanceledException) { }
         catch (ChannelClosedException) { }
@@ -722,6 +743,11 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
         }
         try { _lifetime.Cancel(); } catch (Exception) { }
         foreach (LookHttp3Request request in requests) { try { await request.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
+        foreach (LookQuicStream? localStream in new[] { _controlStream, _qpackEncoderStream, _qpackDecoderStream })
+        {
+            if (localStream is not null) { try { await localStream.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
+        }
+        _controlStream = null; _qpackEncoderStream = null; _qpackDecoderStream = null;
         await _connection.CloseAsync(0x0100, "HTTP/3 client closing").ConfigureAwait(false);
         if (_serverStreamTask is not null)
         {

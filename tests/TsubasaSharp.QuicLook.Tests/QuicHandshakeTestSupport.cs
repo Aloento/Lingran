@@ -39,6 +39,7 @@ public enum SyntheticHttp3Mode
     CloseQpackEncoderStream,
     OversizedResponseHeaders,
     ServerBidiStream,
+    ServerPushStream,
 }
 
 internal sealed record SyntheticServerOutcome(
@@ -503,6 +504,10 @@ internal sealed class SyntheticQuicServer : IDisposable
                                 break;
                             case SyntheticHttp3Mode.ServerBidiStream:
                                 SendServerStreamData(1, 0, false, new byte[] { 0x01 });
+                                break;
+                            case SyntheticHttp3Mode.ServerPushStream:
+                                // Server unidirectional stream type 0x01 without any MAX_PUSH_ID from the client.
+                                SendServerStreamData(15, 0, false, new byte[] { 0x01 });
                                 break;
                         }
                     }
