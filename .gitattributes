@@ -4,3 +4,9 @@ packaging/**/*.zsh text eol=lf
 scripts/**/*.sh text eol=lf
 # Built-in rule-set bytes are integrity-pinned (including exact LF bytes); never normalize them.
 src/TsubasaSharp.RuleSets.Builtin/Content/** -text
+# Build inputs must check out with identical LF bytes on every platform for deterministic binaries.
+*.cs text eol=lf
+*.csproj text eol=lf
+*.props text eol=lf
+*.targets text eol=lf
+*.slnx text eol=lf

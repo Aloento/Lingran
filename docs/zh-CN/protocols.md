@@ -8,9 +8,9 @@ Tsubasa-Sharp 有两种显式的 QUIC-STREAM/1 配置。它们之间从不协商
 | :--- | :--- | :--- | :--- |
 | **QUIC-STREAM/1 TCP 出口** | 已接入 CLI 与 ServerHost | 是 | TLS 1.3、bearer 令牌、服务端数值允许列表 |
 | **UDP DATAGRAM 出口** | 已接入 CLI 与 ServerHost | 否 | 仅 LegacyV0；双方显式启用；名称、上限与丢包行为见下文 |
-| **HTTP/3 cover 配置** | 已接入 CLI 与 ServerHost | 否 | 双方设置 `http3Exit`；仅 TCP 出口 |
+| **HTTP/3 cover 配置** | 已接入 CLI、ServerHost 与 Desktop | 否 | 双方设置 `http3Exit`；客户端可选 `lookProfile: u2Look`；仅 TCP 出口 |
 | **Windows TUN** | 已作为显式前台 CLI 切片接入 | 否 | 仅数值 IPv4 TCP；仅注入替身测试，未验证真实 Wintun |
-| **桌面壳** | 开发者预览，未打包 | 不适用 | 仅 LegacyV0 TCP |
+| **桌面壳** | 开发者预览，未打包 | 不适用 | 默认 LegacyV0 TCP；可显式启用 `http3Exit`（可选 `lookProfile: u2Look`） |
 
 ## QUIC-STREAM/1（LegacyV0 默认）
 

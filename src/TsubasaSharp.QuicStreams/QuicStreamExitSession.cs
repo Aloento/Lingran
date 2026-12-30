@@ -58,6 +58,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
     private MsQuicConnection? _connection;
     private MsQuicStream? _admissionStream;
     private Http3ExitClient? _http3;
+    private LookHttp3ExitClient? _lookHttp3;
     private IPEndPoint? _connectedRemoteEndPoint;
     private readonly ConcurrentDictionary<uint, QuicStreamUdpFlow> _udpFlows = new();
     private readonly CancellationTokenSource _lifetimeCts = new();
@@ -124,6 +125,14 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
         StateSet(ClientRuntimeState.Connecting);
         if (_options.Profile == QuicStreamProfile.Http3Exit)
         {
+            if (_options.LookProfile == QuicStreamLookProfile.U2Look)
+            {
+                _lookHttp3 = new LookHttp3ExitClient(_endpoint, _serverName, _credential, _options, _trustRoots, StateSet);
+                await _lookHttp3.StartAsync(cancellationToken).ConfigureAwait(false);
+                if (State == ClientRuntimeState.Connected)
+                    Volatile.Write(ref _connectedRemoteEndPoint, _lookHttp3.ConnectedRemoteEndPoint);
+                return;
+            }
             _http3 = new Http3ExitClient(_endpoint, _serverName, _credential, _options, _trustRoots, StateSet);
             await _http3.StartAsync(cancellationToken).ConfigureAwait(false);
             if (State == ClientRuntimeState.Connected)
@@ -212,6 +221,16 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
         cancellationToken.ThrowIfCancellationRequested();
         if (_options.Profile == QuicStreamProfile.Http3Exit)
         {
+            if (_options.LookProfile == QuicStreamLookProfile.U2Look)
+            {
+                LookHttp3ExitClient? look = _lookHttp3;
+                if (look is null || State != ClientRuntimeState.Connected)
+                {
+                    if (State == ClientRuntimeState.Connected) StateSet(ClientRuntimeState.Unavailable);
+                    throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The HTTP/3 exit session is not connected.");
+                }
+                return await look.OpenTcpExitAsync(request, cancellationToken).ConfigureAwait(false);
+            }
             Http3ExitClient? http3 = _http3;
             if (http3 is null || State != ClientRuntimeState.Connected)
             {
@@ -460,11 +479,17 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
         MsQuicStream? admission = Interlocked.Exchange(ref _admissionStream, null);
         Http3ExitClient? http3 = _http3;
         _http3 = null;
+        LookHttp3ExitClient? lookHttp3 = _lookHttp3;
+        _lookHttp3 = null;
         Volatile.Write(ref _state, (int)ClientRuntimeState.Closed);
         Volatile.Write(ref _connectedRemoteEndPoint, null);
         if (http3 is not null)
         {
             try { await http3.CloseAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
+        if (lookHttp3 is not null)
+        {
+            try { await lookHttp3.CloseAsync().ConfigureAwait(false); } catch (Exception) { }
         }
         if (admission is not null)
         {

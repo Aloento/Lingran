@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | **TsubasaSharp.Cli** | `tsubasa` 前台客户端：check-config、run、离线策略模拟、规则集初始化、系统代理 restore/recover、Linux 网络调优、帮助 | [README](../../src/TsubasaSharp.Cli/README.md) |
 | **TsubasaSharp.ServerHost** | 出口/cover 服务器：serve、check-config、token issue/list/revoke/rotate | [README](../../src/TsubasaSharp.ServerHost/README.md) |
-| **TsubasaSharp.Desktop** | Avalonia 开发者预览壳（未打包，仅 LegacyV0 TCP） | [README](../../src/TsubasaSharp.Desktop/README.md) |
+| **TsubasaSharp.Desktop** | Avalonia 开发者预览壳（未打包；默认 LegacyV0 TCP，可显式启用 http3Exit/u2Look） | [README](../../src/TsubasaSharp.Desktop/README.md) |
 | **TsubasaSharp.Desktop.Runtime** | 桌面预览共享的进程内运行时 | [README](../../src/TsubasaSharp.Desktop.Runtime/README.md) |
 
 ## 客户端、配置与策略

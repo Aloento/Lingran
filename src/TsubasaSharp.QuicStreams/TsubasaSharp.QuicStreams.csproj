@@ -11,6 +11,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../TsubasaSharp.Config/TsubasaSharp.Config.csproj" />
+    <ProjectReference Include="../TsubasaSharp.QuicLook/TsubasaSharp.QuicLook.csproj" />
     <ProjectReference Include="../TsubasaSharp.MsQuic/TsubasaSharp.MsQuic.csproj" />
     <ProjectReference Include="../Meziantou.Framework.MsQuic/Meziantou.Framework.MsQuic.csproj" />
     <ProjectReference Include="../TsubasaSharp.MsQuic.Hosting/TsubasaSharp.MsQuic.Hosting.csproj" />
