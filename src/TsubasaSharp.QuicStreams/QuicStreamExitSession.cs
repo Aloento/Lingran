@@ -103,6 +103,14 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
     /// <inheritdoc />
     public ClientRuntimeState State => (ClientRuntimeState)Volatile.Read(ref _state);
 
+    /// <summary>Captures this session's UDP DATAGRAM ingress and flow-queue counters.</summary>
+    public QuicStreamClientStatistics Statistics => new()
+    {
+        DatagramsReceived = Interlocked.Read(ref _datagramReceived),
+        DatagramIngressDropped = Interlocked.Read(ref _datagramIngressDropped),
+        DatagramQueueDropped = Interlocked.Read(ref _datagramQueueDropped),
+    };
+
     /// <summary>Captures one native statistics snapshot for the live connection, or an empty list.</summary>
     public IReadOnlyList<MsQuicConnectionStatisticsSnapshot> GetConnectionStatisticsSnapshots()
     {
