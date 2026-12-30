@@ -557,7 +557,10 @@ public sealed class MacOsTunPlatformBackend : ITunPlatformBackend
             string iface = tokens[3];
             if (string.IsNullOrWhiteSpace(iface) || iface == "Expire")
                 continue;
-            bool isDirect = gatewayToken.StartsWith("link#", StringComparison.Ordinal);
+            // macOS netstat prints link-layer gateways such as "link#7" for Ethernet direct routes, but prints the
+            // interface's own name (for example "utun4") as the gateway of a direct utun route. Both forms are direct.
+            bool isDirect = gatewayToken.StartsWith("link#", StringComparison.Ordinal)
+                || string.Equals(gatewayToken, iface, StringComparison.Ordinal);
             IPAddress? gatewayAddress = null;
             string gatewayAddressText = gatewayToken;
             if (!isDirect)

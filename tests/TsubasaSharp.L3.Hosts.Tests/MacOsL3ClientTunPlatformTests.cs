@@ -483,4 +483,25 @@ public sealed class MacOsL3ClientTunPlatformTests : IDisposable
         await manager.RollbackAsync(applied);
         Assert.Equal(baseline, system.RouteSnapshotKey());
     }
+
+    [Fact]
+    public void ParseNetstat_TreatsUtunInterfaceNameAsDirectGateway_ForRealKernelReadback()
+    {
+        const string V4 = "Routing tables\n\nInternet:\nDestination        Gateway            Flags               Netif Expire\n" +
+            "198.18.0.0/24      utun4              USc                 utun4\n";
+        const string V6 = "Routing tables\n\nInternet6:\nDestination                             Gateway                                 Flags               Netif Expire\n" +
+            "2001:db8:77::/48                        utun4                                   USc                 utun4\n";
+        MacOsTunPlatformBackend.RouteEntry route4 = Assert.Single(MacOsTunPlatformBackend.ParseNetstat(V4, AddressFamily.InterNetwork));
+        Assert.True(route4.IsDirectGateway);
+        Assert.Equal("utun4", route4.Gateway);
+        Assert.Equal("utun4", route4.Interface);
+        Assert.Null(route4.GatewayAddress);
+        Assert.Equal(CaptureV4, route4.Prefix);
+        MacOsTunPlatformBackend.RouteEntry route6 = Assert.Single(MacOsTunPlatformBackend.ParseNetstat(V6, AddressFamily.InterNetworkV6));
+        Assert.True(route6.IsDirectGateway);
+        Assert.Equal("utun4", route6.Gateway);
+        Assert.Equal("utun4", route6.Interface);
+        Assert.Null(route6.GatewayAddress);
+        Assert.Equal(CaptureV6, route6.Prefix);
+    }
 }
