@@ -307,18 +307,32 @@ public sealed class M4HardeningTests
     public async Task DisposingHttp3Request_ReclaimsRequestStream()
     {
         using var server = new SyntheticQuicServer(StreamOptions with { Http3Mode = SyntheticHttp3Mode.Normal });
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var cts = new CancellationTokenSource();
+        cts.CancelAfter(TimeSpan.FromSeconds(15));
         var client = await LookHttp3Client.ConnectAsync(
             IPAddress.Loopback, server.Port, server.CreateClientOptions(), new LookQuicConnectionOptions { HandshakeTimeout = TimeSpan.FromSeconds(10) }, cts.Token);
         try
         {
+            // ConnectAsync returns once SETTINGS arrives, which can be before the server's QPACK
+            // unidirectional streams (7 and 11) are registered. Wait for all three client-initiated
+            // and three server-initiated H3 unidirectional streams before taking the idle baseline,
+            // otherwise the baseline can grow later and a correctly reclaimed request stream can
+            // never make the count equal the stale baseline.
+            const int expectedIdleStreams = 6;
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
+            await WaitUntilAsync(() => client.Connection.ActiveStreamCountForTests == expectedIdleStreams, cts.Token);
             int baseline = client.Connection.ActiveStreamCountForTests;
+            Assert.Equal(expectedIdleStreams, baseline);
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
             LookHttp3Request request = await client.OpenRequestAsync("GET", "localhost", "/", cancellationToken: cts.Token);
             Assert.Equal(baseline + 1, client.Connection.ActiveStreamCountForTests);
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
             Assert.Equal(200, (await request.ResponseHeaders.WaitAsync(cts.Token)).StatusCode);
             byte[] buffer = new byte[16];
             while (await request.ReadDataAsync(buffer, cts.Token) > 0) { }
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
             await request.DisposeAsync();
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
             await WaitUntilAsync(() => client.Connection.ActiveStreamCountForTests == baseline, cts.Token);
             Assert.Equal(baseline, client.Connection.ActiveStreamCountForTests);
         }
