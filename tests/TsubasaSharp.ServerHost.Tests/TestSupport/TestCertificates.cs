@@ -29,7 +29,11 @@ internal static class TestCertificates
         var pfx = certificate.Export(X509ContentType.Pkcs12);
         try
         {
-            var flags = X509KeyStorageFlags.Exportable | (OperatingSystem.IsWindows() ? X509KeyStorageFlags.UserKeySet : X509KeyStorageFlags.EphemeralKeySet);
+            // macOS rejects EphemeralKeySet; Windows Schannel needs a user key container.
+            X509KeyStorageFlags flags = X509KeyStorageFlags.Exportable |
+                (OperatingSystem.IsWindows() ? X509KeyStorageFlags.UserKeySet :
+                 OperatingSystem.IsLinux() ? X509KeyStorageFlags.EphemeralKeySet :
+                 X509KeyStorageFlags.DefaultKeySet);
             return X509CertificateLoader.LoadPkcs12(pfx, null, flags);
         }
         finally

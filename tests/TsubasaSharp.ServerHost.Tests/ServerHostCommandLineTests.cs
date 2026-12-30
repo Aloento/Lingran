@@ -25,13 +25,31 @@ public sealed class ServerHostCommandLineTests
 
     private static bool IsPlatformTls13Unsupported(Exception exception)
     {
-        if (!OperatingSystem.IsWindows()) return false;
         for (Exception? current = exception; current is not null; current = current.InnerException)
         {
-            if (current is System.ComponentModel.Win32Exception { NativeErrorCode: unchecked((int)0x80090331) }) return true;
-            if (current is AuthenticationException && current.Message.Contains("ALGORITHMS", StringComparison.OrdinalIgnoreCase)) return true;
+            if (OperatingSystem.IsWindows())
+            {
+                if (current is System.ComponentModel.Win32Exception { NativeErrorCode: unchecked((int)0x80090331) }) return true;
+                if (current is AuthenticationException && current.Message.Contains("ALGORITHMS", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            if (OperatingSystem.IsMacOS() && !IsMacOsNetworkFrameworkEnabled() &&
+                current is PlatformNotSupportedException &&
+                current.Message.Contains("security protocol", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
         }
         return false;
+    }
+
+    private static bool IsMacOsNetworkFrameworkEnabled()
+    {
+        if (!OperatingSystem.IsMacOS()) return false;
+        if (AppContext.TryGetSwitch("System.Net.Security.UseNetworkFramework", out bool enabled) && enabled)
+            return true;
+        string? value = Environment.GetEnvironmentVariable("DOTNET_SYSTEM_NET_SECURITY_USENETWORKFRAMEWORK");
+        return string.Equals(value, "1", StringComparison.Ordinal) ||
+            string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
