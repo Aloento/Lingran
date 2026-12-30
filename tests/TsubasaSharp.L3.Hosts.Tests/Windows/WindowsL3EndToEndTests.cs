@@ -99,6 +99,26 @@ public sealed class WindowsL3EndToEndTests
         return false;
     }
 
+    private static async Task WaitUntilBindableAsync(L3WindowsPowerShellSystem host, IPAddress address, uint interfaceIndex, TimeSpan timeout)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        SocketException? last = null;
+        while (stopwatch.Elapsed < timeout)
+        {
+            try
+            {
+                using var probe = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                probe.Bind(new IPEndPoint(address, 0));
+                return;
+            }
+            catch (SocketException exception) { last = exception; }
+            await Task.Delay(100);
+        }
+        IReadOnlyList<L3WindowsAddressInfo> addresses = await host.GetAddressesAsync();
+        string observed = string.Join(",", addresses.Where(a => a.InterfaceIndex == interfaceIndex).Select(a => a.Address + "/" + a.PrefixLength));
+        throw new XunitException($"Lease address {address} on interface {interfaceIndex} did not become bindable within {timeout}: {last?.SocketErrorCode}; observed addresses=[{observed}]");
+    }
+
     private static Task<byte[]?> ReadMatchingAsync(ITunDevice tun, Func<byte[], bool> match, TimeSpan timeout) =>
         ReadMatchingCoreAsync((buffer, token) => tun.ReadPacketAsync(buffer, token), match, timeout);
 
@@ -223,6 +243,8 @@ public sealed class WindowsL3EndToEndTests
             await host.AddAddressAsync(index, leaseV6, 128);
             Assert.True(await WaitForConnectedAsync(host, index, false, TimeSpan.FromSeconds(10)), "IPv4 interface did not reach Connected.");
             bool v6Connected = await WaitForConnectedAsync(host, index, true, TimeSpan.FromSeconds(10));
+            await WaitUntilBindableAsync(host, leaseV4, index, TimeSpan.FromSeconds(10));
+            if (v6Connected) await WaitUntilBindableAsync(host, leaseV6, index, TimeSpan.FromSeconds(10));
             Emit($"E2E_SOCKET_IF_PROBE_READY adapter='{adapterName}' index={index} status='{status}' v4Connected=True v6Connected={v6Connected}");
 
             // IPv4 UDP: the physical default route is still the FIB's best match for 1.0.0.2; this packet may only
