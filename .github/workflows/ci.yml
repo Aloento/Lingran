@@ -466,9 +466,18 @@ jobs:
       - name: Show Xcode and SDK versions
         shell: bash
         run: |
+          dotnet --info
+
+      - name: Select Xcode 27.3 (required by .NET 11 iOS workload 27.3)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The xcode-27 image includes Xcode 27.3, but its default xcode-select was Xcode 27.1
+          # when this job first ran. The .NET 11 iOS workload 27.3.11109 requires Xcode 27.3.
+          test -d /Applications/Xcode_27.3.app
+          sudo xcode-select -s /Applications/Xcode_27.3.app
           xcode-select -p
           xcodebuild -version
-          dotnet --info
 
       - name: Install iOS workload
         run: dotnet workload install ios --verbosity normal
