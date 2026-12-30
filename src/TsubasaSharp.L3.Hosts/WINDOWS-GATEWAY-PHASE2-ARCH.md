@@ -4,6 +4,12 @@ Status: ACCEPTED DIRECTION for implementation on branch `v1/agent/l3-win-gateway
 needs a real elevated-Windows run before it may be reported as proven. Date: 2026-12-30. Supersedes only the Windows
 data-plane choice in `WINDOWS-GATEWAY-FEASIBILITY.md` (which remains the phase-1 feasibility record).
 
+Revision R2 (2026-12-30): after the elevated probes recorded in section 4.5 disproved NETWORK-layer capture/injection
+for forwarded TUN traffic (the earlier section 4.4 idea), the FORWARD-layer Model R capture/NAT architecture is kept.
+Kernel-correct PMTU is now obtained by re-injecting oversized original packets unchanged so Windows itself emits the
+authentic ICMPv6 PTB / ICMPv4 Fragmentation Needed, with stateful capture/delivery of those kernel errors (section 1.1
+step 9, section 4.5, evidence section 4.6). No synthetic ICMP is generated.
+
 ## 1. Decision
 
 Use WinDivert 2.2.2 (official signed WFP callout driver + user-mode DLL, P/Invoke only) as the Windows data plane behind
@@ -44,12 +50,27 @@ Return (internet → lease):
    (`WinDivertSend` on the inbound handle with its captured inbound address) so the local Windows stack and host
    services receive it exactly as without the gateway. Host services on the egress address (for example the QUIC
    control port, RDP, DNS if configured) are therefore preserved; this row is a CI gate (G4), not an assumption.
-8. Loop prevention: each capture handle has a tight filter (forward: source in lease pool; inbound: destination in the
-   configured external NAT address set). A packet injected by one path never satisfies either filter (translated
-   outbound has external source; injected returns have lease destination; unmatched inbound re-injection is the only
-   unmodified reinjection and must be proven not to re-enter the inbound capture handle — guarded by an `impostor`
-   check and a self-capture counter that fails the engine closed). Every processing path ends in exactly one of
-   drop / single reinjection; no packet is sent twice, and no state is created from a return packet.
+8. Loop prevention: each capture handle has a tight filter (forward: two disjoint groups — egress traffic whose source
+   is in the lease pool, and tun-bound ICMPv6 type 2 / ICMPv4 type 3 code 4 destined to pool addresses; inbound:
+   destination in the configured external NAT address set). A packet injected by one path never satisfies either
+   filter (translated outbound has external source; injected returns have lease destination; unmatched inbound
+   re-injection is the only unmodified reinjection and must be proven not to re-enter the inbound capture handle —
+   guarded by an `impostor` check and a self-capture counter that fails the engine closed). Every processing path ends
+   in exactly one of drop / single reinjection; no packet is sent twice, and no NAT state is created from a return
+   packet.
+9. Kernel PMTU (as-built R2): an allowed oversized packet (`total length > readback egress MTU`, IPv6 or IPv4 with DF)
+   is not NATted or dropped by the engine. The engine records a short-lived pending PMTU entry keyed by lease, source
+   family, destination, protocol, original declared IP length and the first 8 bytes of L4, then re-injects the original
+   untranslated packet unchanged at the FORWARD layer. Windows evaluates the egress MTU, emits the genuine ICMPv6
+   Packet Too Big / ICMPv4 Fragmentation Needed to the lease and does not forward the oversized packet. The engine
+   captures that kernel-generated error (forward filter's tun-bound group), verifies the local-host source, type/code,
+   checksum and embedded original against the pending key, removes the key and forwards the error once to the TUN.
+   Unsolicited or unmatched errors are dropped (and remain blocked by static WFP when the engine is dead). Windows/Wintun
+   may expose short ICMPv4 errors padded past the RFC 792 content with a trailing length not covered by the ICMP
+   checksum; the engine trims only such padding back to ICMP header + embedded IP header + 8 bytes and normalizes the
+   IPv4 total-length/header checksum. It never creates or alters ICMP type/code/MTU/embedded content. Oversized IPv4
+   non-DF packets proceed through normal NAT and are fragmented by Windows after translation; inbound fragmented IP is
+   not reassembled in user mode and is not claimed as supported.
 
 ### 1.2 Return-path fallback (model P) if gate G4 fails
 
@@ -123,16 +144,16 @@ target because it matches ordinary egress-address NAT deployment.
 | G1 WFP coexist/order | WinDivert captures pool packets and reinjects through the kernel forward path while static WFP deny filters are installed at lower sublayer weight; closing the WinDivert engine leaves static WFP blocking pool forwarding (fail closed). | PROVEN (runs 52711997869 and 52722658602; in-process engine Dispose; real crash/process-kill recovery remains G12) |
 | G2 Outbound ICMPv4/IPv6 echo NAT44/NAT66 | Lease echo reaches synthetic WAN peer with translated source/identifier and valid checksum; no WinNAT. | PROVEN for ICMP echo, both families (runs 52711997869, 52722658602) |
 | G3 Return path | Reply to egress address is captured at NETWORK inbound before local delivery, de-NATed, forward-injected and read from the TUN by the server path. | PROVEN for ICMP echo, both families, plus stage-B TCP/UDP/ICMP-error returns (runs 52711997869, 52722658602) |
-| G4 Host services preserved | Local UDP/TCP service bound to egress address/port remains reachable while gateway handles are active; unmatched inbound is re-injected and no self-capture loop occurs. | PARTIAL: UDP proven both families with a test-only firewall rule and no self-capture loop; TCP host service and firewall-blocked host ICMP replies not yet proven (runs 52711997869, 52722658602) |
+| G4 Host services preserved | Local UDP/TCP service bound to egress address/port remains reachable while gateway handles are active; unmatched inbound is re-injected and no self-capture loop occurs. | PARTIAL: UDP proven both families with a test-only firewall rule and no self-capture loop; TCP host service and firewall-blocked host ICMP replies not yet proven (runs 52711997869, 52722658602, re-run 52735162551) |
 | G5 TCP NAT44/NAT66 ports | SYN/data/ACK/close through NAT with port translation, checksum valid, return only for state, unsolicited inbound dropped, timer expiry frees port. | PROVEN at packet level (run 52722658602): IPv4/IPv6 handshake, data both ways, FIN close, sequence/ack preserved, valid checksums, stable tuple, port exhaustion (2-port range), 1s idle expiry and reuse, ClearLease. LIMITS: synthetic peer packets, single TCP idle timer (no transitory/established FSM), 5-tuple endpoint-dependent mapping (no EIM/port preservation). |
 | G6 UDP NAT44/NAT66 | Same for UDP, including port allocation exhaustion/reuse and checksum zero handling. | PROVEN (run 52722658602): IPv4/IPv6 UDP translation and replies, IPv6 Destination Options extension header, port exhaustion, 1s idle expiry (replay not delivered to TUN), port reuse after ClearLease/expiry; IPv4 zero-UDP checksum preservation unit-tested only. |
-| G7 ICMPv4 echo/errors | ICMP echo request/reply mapped by identifier; Destination Unreachable/Time Exceeded/Frag Needed embedded tuples translated both ways, checksum valid. | PARTIAL: echo both families (Stage A); outbound type 3 code 3 with embedded header checksum valid; inbound Frag Needed (type 3 code 4, MTU 1280) with embedded header checksum valid (run 52722658602). Time Exceeded and inbound Destination Unreachable variants not individually run. |
-| G8 ICMPv6 errors/PTB/PMTU | Packet Too Big/Time Exceeded/Dest Unreachable embedded tuples translated both ways; oversized client packet produces translated PTB to lease and path works at WAN MTU 1280. | PARTIAL: inbound ICMPv6 PTB (type 2 code 0, MTU 1280) with embedded Destination Options header translated/checksum valid (run 52722658602). KERNEL PMTU UNPROVEN under Model R: WAN MTU readback 1280 v4/v6, but oversized IPv6 (1448 B) and IPv4 DF (1428 B) client packets produced NO kernel PTB/Frag Needed; engine saw them at NETWORK_FORWARD, and the new fail-closed MTU guard dropped both (delta=1 each, no WAN leak). No synthetic ICMP generated. |
-| G9 Mandatory denies | Special/pool/local/metadata/multicast destinations denied before allowlist both in engine and with static WFP blocks; source outside pool dropped. | PARTIAL: allowlist deny proven E2E both families (Stage A); stage B proves special destinations 198.18.0.5 / fd00:abcd::5 are denied before a matching broad allowlist rule for IPv4 ICMP, IPv4 TCP and IPv6 ICMPv6 (dropped delta 3, no leak), run 52722658602. Local/metadata E2E and source-outside-pool are unit-test/static-WFP only. |
-| G10 Fragments/ext headers | Reassembly/re-fragmentation and Hop-by-Hop/Routing/Destination/Fragment parsing verified; ESP/AH dropped; overlap/depth/size limits enforced. | PARTIAL / AS-BUILT DEVIATION: IPv4 options and IPv6 Destination Options translated; IPv4 fragment, IPv6 Fragment header and Routing header dropped fail-closed with counters (droppedFragmentsDelta=2, droppedUnsupportedExtensionsDelta=1, no WAN leak; run 52722658602). NO reassembly/re-fragmentation/overlap cache exists; large IPv4 non-DF traffic is not supported through NAT. |
-| G11 Lease cleanup | ClearLease removes all mappings/ports for a lease, residual 0 readback; ClearLease false on fault; quarantine path. | PARTIAL: flow+ICMP mapping cleanup, replay blocked, port reuse after ClearLease, ClearLease false after engine death proven E2E (runs 52711997869, 52722658602); transient flow replay/expiry proven in idle run; server quarantine path outside this worktree scope. |
-| G12 Lifecycle/recovery/journal | Apply/readback/rollback, lock, orphan journal recovery, fault rollback and stuck-network fail-closed. | PARTIAL: E2E apply/readback/rollback with WFP+TUN+route+forwarding restore proven; lock/orphan-journal/fault rollback covered with fake host unit tests, not yet real E2E. |
-| G13 No synthetic ICMP | Echo request/reply and error packets in tests originate from WAN peer or kernel; engine only translates/maps, never answers echo itself. | PROVEN for implemented paths: test-built peer/client echo and error packets only; engine translates or drops (MTU guard), never synthesizes ICMP. Kernel PTB itself is currently NOT emitted (G8). |
+| G7 ICMPv4 echo/errors | ICMP echo request/reply mapped by identifier; Destination Unreachable/Time Exceeded/Frag Needed embedded tuples translated both ways, checksum valid. | PARTIAL: echo both families (Stage A); outbound type 3 code 3 with embedded header checksum valid; inbound Frag Needed (type 3 code 4, MTU 1280) with embedded header checksum valid (runs 52722658602, 52735162551). Time Exceeded and inbound Destination Unreachable variants not individually run. |
+| G8 ICMPv6 errors/PTB/PMTU | Packet Too Big/Time Exceeded/Dest Unreachable embedded tuples translated both ways; oversized client packet produces translated PTB to lease and path works at WAN MTU 1280. | PROVEN for the kernel PMTU path (run 52735162551, commits eb71b46b/10f58261, Model R2): WAN MTU readback 1280 v4/v6. Oversized allowed UDPv6 (embedded len 1448) and UDPv4 DF (embedded len 1428) were re-injected unchanged so Windows emitted authentic ICMPv6 PTB (type 2 code 0, MTU 1280) and ICMPv4 Frag Needed (type 3 code 4, MTU 1280); engine delivered each once to the TUN (kernel_pmtu_requested=2 delivered=2, engine_mtu_dropped_delta=0, no oversized WAN leak). Forged/unsolicited ICMPv6 PTB was rejected (delivered=False rejected_delta=1 healthy=True). Inbound peer PTB/Frag Needed translation with embedded headers proven earlier (run 52722658602) and re-run green. Time Exceeded and inbound Destination Unreachable variants are not individually run. |
+| G9 Mandatory denies | Special/pool/local/metadata/multicast destinations denied before allowlist both in engine and with static WFP blocks; source outside pool dropped. | PARTIAL: allowlist deny proven E2E both families (Stage A); stage B proves special destinations 198.18.0.5 / fd00:abcd::5 are denied before a matching broad allowlist rule for IPv4 ICMP, IPv4 TCP and IPv6 ICMPv6 (dropped delta 3, no leak), runs 52722658602 and 52735162551. Local/metadata E2E and source-outside-pool are unit-test/static-WFP only. |
+| G10 Fragments/ext headers | Reassembly/re-fragmentation and Hop-by-Hop/Routing/Destination/Fragment parsing verified; ESP/AH dropped; overlap/depth/size limits enforced. | PARTIAL / AS-BUILT DEVIATION: IPv4 options and IPv6 Destination Options translated; IPv4 fragment, IPv6 Fragment header and Routing header dropped fail-closed with counters (droppedFragmentsDelta=2, droppedUnsupportedExtensionsDelta=1, no WAN leak; runs 52722658602, 52735162551). Outbound oversized IPv4 non-DF UDP is NATted then fragmented by the Windows kernel after translation: 2 fragments observed and reassembled to 1428 bytes with valid UDP checksum (run 52735162551). NO inbound reassembly, overlap/limit cache, or general fragment forwarding exists; AH/ESP/IPv6 Fragment/Routing are dropped; Hop-by-Hop is parsed but not E2E-tested. |
+| G11 Lease cleanup | ClearLease removes all mappings/ports for a lease, residual 0 readback; ClearLease false on fault; quarantine path. | PARTIAL: flow+ICMP+pending-PMTU cleanup, replay blocked, port reuse after ClearLease, ClearLease false after engine death proven E2E (runs 52711997869, 52722658602, 52735162551); transient flow replay/expiry proven in idle run; server quarantine path outside this worktree scope. |
+| G12 Lifecycle/recovery/journal | Apply/readback/rollback, lock, orphan journal recovery, fault rollback and stuck-network fail-closed. | PARTIAL: E2E apply/readback/rollback with WFP+TUN+route+forwarding restore proven in runs 52711997869, 52722658602, 52735162551; lock/orphan-journal/fault rollback covered with fake host unit tests, not yet real E2E. |
+| G13 No synthetic ICMP | Echo request/reply and error packets in tests originate from WAN peer or kernel; engine only translates/maps, never answers echo itself. | PROVEN for implemented paths: test-built peer/client echo and error packets only; kernel PTB/Frag Needed now observed as emitted by Windows (run 52735162551). Engine never synthesizes ICMP; for kernel ICMPv4 errors it only trims Windows/Wintun padding to RFC 792 length and normalizes the IPv4 header checksum. |
 
 Unit tests (non-elevated) cover packet parsing, checksums, policy order, port allocation, timers, cleanup, fragment
 limits and state transitions. The existing phase-1 WinNAT real gates are superseded on this branch for the production
@@ -198,27 +219,97 @@ the egress-MTU guard was added. Windows forward-layer interception/reinjection b
 handling in this path. Commit 066cbeab adds a fail-closed guard that drops forwarded packets whose IP total length
 exceeds the readback egress MTU (counter `DroppedMtu`, event `MTU_EXCEEDED_PACKET_DROPPED`); the run above confirms
 both oversized probes are dropped with no WAN leak. No synthetic ICMP is generated. G8 kernel PMTU therefore remains
-UNPROVEN and is the trigger for the outbound-capture architecture revision below.
+UNPROVEN at that time and motivated the NETWORK/forward probe sequence recorded in section 4.4 (later closed for kernel PMTU by R2 in sections 4.5).
 
-### 4.3 As-built deviations from the original design (Model R)
+### 4.3 As-built deviations from the original design (Model R2)
 
 - Port allocation uses a bounded ephemeral range with no port preservation and 5-tuple endpoint-dependent mappings
   (not EIM); TCP and UDP share the same external port namespace only per (family, protocol).
 - One TCP idle timer (default 300 s) and one UDP idle timer (default 60 s) are implemented; there is no TCP state machine
   (no transitory/established split, no per-lease/per-total flow caps beyond port exhaustion).
-- No IP reassembly, re-fragmentation, or fragment overlap cache exists. All IPv4 fragments and IPv6 Fragment/Routing/
-  AH/ESP headers are dropped fail-closed; only plain Hop-by-Hop/Destination Options headers are walked.
+- No inbound IP reassembly or fragment overlap cache exists. IPv4 fragments, IPv6 Fragment/Routing/AH/ESP headers are
+  dropped fail-closed; only plain Hop-by-Hop/Destination Options headers are walked. Outbound IPv4 non-DF packets larger
+  than the egress MTU are NATted and then fragmented by the Windows kernel after translation (proven in run
+  52735162551: 2 fragments reassembled to 1428 bytes, valid UDP checksum). Outbound IPv4 fragments and IPv6 fragments
+  are still dropped by the engine before NAT.
 - ICMP query types other than echo are not mapped; ICMP errors are matched only against existing mappings and never
-  create state. Outbound packet-larger-than-egress-MTU is dropped fail-closed by the engine (no PTB generation).
+  create state. Return-path ICMP error translation exists for ICMPv4 Destination Unreachable/Frag Needed/Time Exceeded
+  and ICMPv6 PTB/Destination Unreachable/Time Exceeded/Parameter Problem classes; only Destination Unreachable outbound
+  (v4 type 3 code 3), inbound v4 Frag Needed (type 3 code 4), inbound v6 PTB (type 2 code 0) and kernel-generated
+  v4 Frag Needed/v6 PTB were individually exercised on the runner.
+- Kernel PMTU (R2): allowed oversized IPv6 and IPv4-DF packets are re-injected unchanged at FORWARD, so the Windows
+  kernel emits the authentic PTB/Frag Needed to the lease and drops the oversized packet. The engine captures that
+  kernel error on the forward handle only when it is destined to a pool address with the exact type/code, verifies
+  checksum, local-host source, embedded header and a short-lived pending key (lease, family, destination, protocol,
+  declared length, first 8 L4 bytes; TTL 5 s, max 512 entries), removes the key, and forwards the error once to TUN.
+  Unsolicited/unmatched errors are dropped. Windows/Wintun exposes short ICMPv4 errors padded beyond RFC 792 content;
+  the engine trims only trailing padding to ICMP header + embedded IP header + 8 bytes and normalizes the IPv4
+  total-length/header checksum. It never synthesizes or alters ICMP type/code/MTU/embedded content. The engine's
+  earlier fail-closed guard is kept as a counter/diagnostic (`DroppedMtu` increments when an oversized packet fails
+  policy, or when re-injecting the oversized original fails).
+  It is not incremented for a successfully requested kernel PMTU (run 52735162551: `engine_mtu_dropped_delta=0`).
 
-### 4.4 Next architecture delta (accepted follow-up, pending implementation)
+### 4.4 Rejected NETWORK-layer capture/injection (Model O) and probe evidence
 
-To obtain kernel-correct PTB/Frag Needed without synthetic ICMP, outbound capture must move off WinDivert
-NETWORK_FORWARD to `WINDIVERT_LAYER_NETWORK` outbound (WinDivert's `FWPM_LAYER_OUTBOUND_IPPACKET_V4/V6` callout after
-kernel forwarding/MTU handling), with a WFP `OUTBOUND_IP` fail-closed block (or proven-equivalent dynamic permit WFP
-session) replacing the unconditional IPFORWARD deny-tun filter so TUN-forwarded traffic cannot leave untranslated when
-the engine is dead, while kernel PTB generation to the lease via TUN remains allowed. All Stage A/B gates must be
-re-proven from scratch on that model before it replaces Model R.
+The earlier idea (section 4.4 of the previous revision) was to move outbound capture to WinDivert
+`WINDIVERT_LAYER_NETWORK` outbound (`FWPM_LAYER_OUTBOUND_IPPACKET_V4/V6`) and rely on the kernel to emit PTB/Frag
+Needed after capture. Four gated probes on elevated windows-latest tested it before any production rewrite:
+
+- Probe v1, run 52725621141 (commit 39597fa0): forwarded lease-sourced UDP at WAN egress was NOT captured by a
+  NETWORK outbound filter (`captured_at_outbound=False`, Win32 error 232 on receive timeout) for both IPv6 and IPv4,
+  while the WAN TUN saw the packets and the kernel emitted PTB/Frag Needed before any re-injection
+  (`ptb_before_reinject=True`, `fragneeded_before_reinject=True`, `wan_before_reinject=True`).
+- Probe v2, run 52727800213 (commit 704c1c07): host-originated non-forwarded traffic is visible at NETWORK outbound
+  (`captured=True outbound=True`), but forwarded pool-sourced traffic is not; injecting at NETWORK outbound produced
+  no PTB/Frag Needed (`ptb_received=False`, `fragneeded_received=False`) and small IPv6 injection did not reach WAN
+  (`send_ok=True wan_saw=False`); oversized IPv4 non-DF was fragmented into 2 fragments (len=1276 off=0 MF, len=172
+  off=1256 MF=False).
+- Probe v3, run 52728887815 (commit 9dc429c9): re-injecting the ORIGINAL oversized lease packet at
+`WINDIVERT_LAYER_NETWORK_FORWARD` made Windows emit authentic PTB (`len=1280 icmpv6Type=2 code=0 mtu=1280 dst=`
+  `fd00:10::2`) and Frag Needed (`len=576 icmpType=3 code=4 mtu=1280 dst=100.64.10.2`) without a WAN leak
+  (`wan_saw=False`); a small untranslated IPv6 forward injection was not forwarded while the corresponding IPv4 case
+  was (`FWD_INJECT_SMALL_V6 wan_saw=False`, `FWD_INJECT_SMALL_V4 wan_saw=True`) — no NAT translation, so not a usable
+  datapath by itself.
+- Probe v4, run 52730381719 (commit 1a68273e): the forward-layer capture filter (ifIdx=TUN, tun-bound PTB/Frag
+  Needed) captured those kernel errors (`FWD_CAPTURE_PTB captured=True ifidx=19`, `FWD_CAPTURE_FRAGNEEDED captured=True`,
+  `REINJECT_PTB cli_ptb=True`, `REINJECT_FRAGNEEDED cli_fragneeded=True`), and forward injection after NAT worked,
+  including kernel IPv4 non-DF fragmentation (`FWD_INJECT_V4_NODF_TRANSLATED wan_fragments=2`) and translated IPv6
+  (`FWD_INJECT_SMALL_V6_TRANSLATED frames=1 src=2606:4700:4700::1`).
+
+Conclusion: Model O is rejected because forwarded TUN traffic is not visible to NETWORK outbound capture and NETWORK
+outbound injection does not produce kernel PTB/Frag Needed. The FORWARD-layer Model R architecture is kept and
+extended as Model R2 (section 1.1 step 9). Probe artifacts are in the ignored local tmp artifacts of the runs above;
+the temporary probe test file was removed in commit eb71b46b before the final gates.
+
+### 4.5 Model R2 real-gate evidence (2026-12-30, workflow run 52735162551, commits eb71b46b/10f58261)
+
+Workflow run 52735162551 succeeded on elevated windows-latest (Windows Server 2025, OS 10.0.26100, .NET 11.0.1);
+workflow `.github/workflows/l3-win-windivert-gateway.yml`. Local non-elevated unit tests: 136 passed, 0 failed; in
+CI the gated real tests (3: Stage A lifecycle, Stage B main, Stage B idle/expiry) passed with evidence:
+
+- `STAGEB_WAN_READY ... mtuV4=1280 mtuV6=1280`; `STAGEB_START_OK state=Running wfpFilters=59 wfpSublayerWeight=32768`
+- NAT44/NAT66 UDP and TCP, IPv6 Destination Options header, IPv4 options, ICMPv4 outbound type 3 code 3, inbound
+  ICMPv4 Frag Needed and inbound ICMPv6 PTB checksum-valid translation (same markers as run 52722658602)
+- `STAGEB_FRAGMENT_AND_EXT_FAILCLOSED_VERIFIED v4_fragment_no_leak=True v6_fragment_no_leak=True v6_routing_header_no_leak=True droppedFragmentsDelta=2 droppedUnsupportedExtensionsDelta=1`
+- `STAGEB_KERNEL_PMTU_IPV6_VERIFIED kernel_ptb_emitted=True mtu=1280 src=2606:4700:4700::1 lease=fd00:10::2 embedded_sport=40050 embedded_len=1448 engine_mtu_dropped_delta=0 kernel_pmtu_requested=1 kernel_pmtu_delivered=1 wan_mtu=1280 no_oversize_forwarded=True`
+- `STAGEB_KERNEL_PMTU_IPV4_VERIFIED kernel_frag_needed_emitted=True mtu=1280 src=1.0.0.1 lease=100.64.10.2 embedded_sport=40050 embedded_len=1428 engine_mtu_dropped_delta=0 wan_mtu=1280 no_oversize_forwarded=True`
+- `STAGEB_KERNEL_PMTU_VERIFIED ipv6_kernel_ptb=True ipv4_kernel_frag_needed=True ipv6_mtu=1280 ipv4_mtu=1280 engine_mtu_dropped_delta=0 kernel_pmtu_requested=2 kernel_pmtu_delivered=2 wan_mtu=1280 no_oversize_forwarded=True g8_kernel_pmtu_proven=True`
+- `STAGEB_NONDF_OVERSIZE_FRAGMENTED_VERIFIED fragments=2 lengths=1276+172 offset=1256 src=1.0.0.1:49152 dst=1.0.0.2:9001 reassembled=1428 checksum=valid mtu=1280`
+- `STAGEB_UNSOLICITED_PMTU_REJECTED delivered=False rejected_delta=1 healthy=True`
+- `STAGEB_MANDATORY_DENY_BEFORE_ALLOWLIST_VERIFIED v4_icmp=True v4_tcp=True v6_icmp=True dropped_forward_delta=3 active_flows=4 mandatory_events=True`
+- `STAGEB_CLEAR_LEASE_FLOW_CLEANUP_VERIFIED removed=4 remaining=0 replayedReplyBlocked=True returned_to_tun_unchanged=True`; `STAGEB_PORT_REUSE_AFTER_CLEAR_VERIFIED ext_port=49152 active_flows=1 checksum=valid`
+- `STAGEB_ROLLBACK_VERIFIED owned_wfp_tun_routes_removed=True egress_forwarding_restored=True`
+- idle test: `STAGEB_IDLE_TEST_PORT_EXHAUSTION_VERIFIED ... port_exhausted=1 no_wan_leak=True`; `STAGEB_IDLE_EXPIRY_VERIFIED udp_idle_seconds=1 expired_mappings_delta=2 active_flows=0`; `STAGEB_EXPIRED_REPLY_REINJECTED_NOT_DELIVERED_TO_TUN reinjected_delta=1 delivered_to_tun=False`; `STAGEB_TCP_IDLE_EXPIRY_VERIFIED`; `STAGEB_PORT_REUSE_AFTER_EXPIRY_VERIFIED`; `STAGEB_IDLE_TEST_CLEAR_LEASE_VERIFIED remaining=0`; `STAGEB_IDLE_TEST_ROLLBACK_VERIFIED owned_objects_removed=True egress_forwarding_restored=True`
+- Stage A re-proven in the same run: `PHASE2_START_OK ... wfpFilters=59 wfpSublayerWeight=32768`; `PHASE2_HOST_UDP_REINJECT_VERIFIED v6=True v4=True capturedInboundDelta=2 reinjectedDelta=2 rejectedDelta=0 stableAfter600ms=True`; `PHASE2_LEASE_CLEANUP_VERIFIED removed=2 remaining=0 replayedReplyBlocked=True reinjectedDelta=1` (host TCP service and firewall-blocked host ICMP remain unproven).
+
+**Honest remaining gaps after R2 (not claimed):** real host TCP service and host ICMP replies under firewall (G4
+partial); inbound ICMPv4 Time Exceeded/Destination Unreachable and ICMPv6 Time Exceeded/Destination Unreachable/
+Parameter Problem variants not individually run (G7/G8 partial); no inbound reassembly/fragment-overlap handling or
+general fragment forwarding (G10 partial); real process-kill/crash orphan recovery, lock E2E, quarantine path and
+active-lease validation/cleanup under failure not run as real gates (G11/G12 partial); throughput/concurrency/soak,
+multiple simultaneous leases, ND/MLD/RA handling and non-TCP/UDP/ICMP-echo protocols are out of the tested set.
+Release approval for WinDivert/LGPLv3 supply remains false (section 5); `l3-host` still needs ServerHost/CLI wiring
+and an operator-supplied verified data directory; no merge to main/l3-core has been performed.
 
 ## 5. Third-party supply and license release gate (explicit)
 
