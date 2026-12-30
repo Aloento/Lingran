@@ -19,7 +19,9 @@ REMOVED_PROJECTS = ("Protocol", "Carrier", "DatagramCarrier", "Transport", "Clie
     "RelayPaths", "RelayRuntime", "Benchmarks", "L3Vpn", "Mesh", "Share",
     # Retired in v1: TS1/Session runtime and HTTP-lane carriers.
     "TS1", "Session", "HttpLane", "HttpLane.Hosting", "HttpLane.Bond",
-    "ClientHost.Http2", "Exit.Hosting", "MsQuic.Hosting.Tests")
+    "ClientHost.Http2", "Exit.Hosting", "MsQuic.Hosting.Tests",
+    # Retired in v1: unwired gateway, kernel-gateway, relay and firewall fragments.
+    "Gateway", "KernelGateway", "Relay", "Firewall")
 
 # The Go HTTP/3 sidecar/client-helper stack and its managed adapters were
 # removed under the single-language rule. Their module names stay retired.
@@ -65,6 +67,10 @@ REMOVED_DIRECTORIES = (
     "src/TsubasaSharp.HttpLane.Bond", "tests/TsubasaSharp.HttpLane.Bond.Tests",
     "src/TsubasaSharp.ClientHost.Http2", "tests/TsubasaSharp.ClientHost.Http2.Tests",
     "src/TsubasaSharp.Exit.Hosting", "tests/TsubasaSharp.MsQuic.Hosting.Tests",
+    "src/TsubasaSharp.Gateway", "tests/TsubasaSharp.Gateway.Tests",
+    "src/TsubasaSharp.KernelGateway", "tests/TsubasaSharp.KernelGateway.Tests",
+    "src/TsubasaSharp.Relay", "tests/TsubasaSharp.Relay.Tests",
+    "src/TsubasaSharp.Firewall", "tests/TsubasaSharp.Firewall.Tests",
 )
 
 

@@ -2,11 +2,12 @@
 """Download, verify, and stage the pinned MsQuic 2.6.5 OpenSSL runtime.
 
 The manifest in native/msquic/manifest.json is the source of truth: every
-archive and every extracted native binary has a pinned size and SHA-256.
-Only explicitly named members are read from the archive; no archive paths
-are extracted to disk. Source-build artifacts (Android) have no download URL
-for a prebuilt binary: build them from the pinned inputs in PROVENANCE.md and
-pass the locally built file with --archive so it is verified before staging.
+archive (or single-file release asset) and every extracted native binary has a
+pinned size and SHA-256. Only explicitly named members are read from the
+archive; no archive paths are extracted to disk. Source-build artifacts (Android)
+have no download URL for a prebuilt binary: build them from the pinned inputs in
+PROVENANCE.md and pass the locally built file with --archive so it is verified
+before staging.
 """
 
 from __future__ import annotations
@@ -87,8 +88,8 @@ def load_manifest(path: Path) -> dict[str, Any]:
         where = f"{path}: artifacts.{rid}"
         if not isinstance(artifact, dict):
             raise StageError(f"{where}: expected an object")
-        if artifact.get("kind") not in ("nuget", "deb", "source-build"):
-            raise StageError(f"{where}.kind: expected nuget, deb or source-build")
+        if artifact.get("kind") not in ("nuget", "deb", "file", "source-build"):
+            raise StageError(f"{where}.kind: expected nuget, deb, file or source-build")
         url = artifact.get("url")
         if not isinstance(url, str):
             raise StageError(f"{where}.url: expected a string")
@@ -115,6 +116,17 @@ def load_manifest(path: Path) -> dict[str, Any]:
                 raise StageError(f"{where}.members.{member}: expected an object")
             require_size(expected.get("size"), f"{where}.members.{member}.size")
             require_sha(expected.get("sha256"), f"{where}.members.{member}.sha256")
+        if artifact["kind"] == "file":
+            # A file artifact is a single verified download (for example a GitHub
+            # release asset). Its only member must be the asset filename in the URL.
+            if len(members) != 1:
+                raise StageError(f"{where}.members: file artifact must list exactly one member")
+            member_name = next(iter(members))
+            asset_name = urllib.parse.urlparse(url).path.rsplit("/", 1)[-1]
+            if member_name != asset_name:
+                raise StageError(
+                    f"{where}.members: file artifact member {member_name!r} must match URL filename {asset_name!r}"
+                )
         stage = artifact.get("stage")
         if not isinstance(stage, list) or not stage:
             raise StageError(f"{where}.stage: expected a non-empty list")
@@ -237,6 +249,11 @@ def read_members(kind: str, archive_path: Path, member_names: list[str]) -> dict
         if missing:
             raise StageError(f"{archive_path}: missing deb member(s): {', '.join(missing)}")
         return {original: found[normalize_member(original)] for original in member_names}
+    if kind == "file":
+        # The whole download is the only member; verify_archive already checked its
+        # pinned size and SHA-256 before this function is called.
+        data = archive_path.read_bytes()
+        return {name: data for name in member_names}
     raise StageError(f"unsupported artifact kind {kind}")
 
 

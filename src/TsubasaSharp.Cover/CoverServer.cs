@@ -7,14 +7,19 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using TsubasaSharp.Cover.Certificates;
+using TsubasaSharp.MsQuic.Hosting;
 
 namespace TsubasaSharp.Cover;
 
@@ -78,6 +83,8 @@ public sealed class CoverServer : IAsyncDisposable
         if (options.TlsProtocols == SslProtocols.None || (options.TlsProtocols & ~allowedTls) != 0)
             throw new ArgumentException("TlsProtocols must contain TLS 1.2 and/or TLS 1.3 only; older SSL/TLS versions are not supported.", nameof(options));
         _listeners = BuildListeners(options);
+        if (_listeners.Any(static listener => listener.EnableHttp3) && (options.TlsProtocols & SslProtocols.Tls13) == 0)
+            throw new ArgumentException("HTTP/3 requires TLS 1.3.", nameof(options));
         if (options.ManagementPort is int managementPort && managementPort != 0
             && _listeners.Any(listener => listener.ListenPort == managementPort))
             throw new ArgumentException("ManagementPort must differ from every enabled public listen port.", nameof(options));
@@ -188,6 +195,8 @@ public sealed class CoverServer : IAsyncDisposable
         WebApplication? app = null;
         try
         {
+            if (_listeners.Any(static listener => listener.EnableHttp3))
+                Http3NativeRuntime.EnsureSupported();
             var status = await _certificates.InitializeAsync(cancellationToken).ConfigureAwait(false);
             if (_certificates.Current is null)
             {
@@ -335,6 +344,24 @@ public sealed class CoverServer : IAsyncDisposable
         // both fields from the live snapshot for every handshake, including after certificate reload.
         var initialCertificate = _certificates.Current?.Certificate
             ?? throw new InvalidOperationException("HTTPS cannot start without a currently accepted certificate.");
+        if (_listeners.Any(static listener => listener.EnableHttp3))
+        {
+            builder.WebHost.UseQuic();
+            var quicDescriptors = builder.Services
+                .Where(static descriptor => descriptor.ServiceType == typeof(IMultiplexedConnectionListenerFactory))
+                .ToArray();
+            Type? quicTransportType = quicDescriptors
+                .Select(static descriptor => descriptor.ImplementationType)
+                .FirstOrDefault(static type => type is not null && type.Name.Contains("QuicTransportFactory", StringComparison.Ordinal));
+            if (quicTransportType is null)
+                throw new InvalidOperationException("Kestrel's HTTP/3 QUIC transport factory is unavailable.");
+            builder.Services.RemoveAll<IMultiplexedConnectionListenerFactory>();
+            builder.Services.AddSingleton<IMultiplexedConnectionListenerFactory>(serviceProvider =>
+                new CertificateSelectingMultiplexedConnectionListenerFactory(
+                    (IMultiplexedConnectionListenerFactory)ActivatorUtilities.CreateInstance(serviceProvider, quicTransportType),
+                    _certificates,
+                    _options.TlsProtocols));
+        }
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
             kestrel.AddServerHeader = false;
@@ -350,21 +377,41 @@ public sealed class CoverServer : IAsyncDisposable
                 kestrel.Listen(listener.ListenAddress, listener.ListenPort, listen =>
                 {
                     listen.Protocols = GetHttpProtocols(listener);
+                    if (listener.EnableHttp3) listen.DisableAltSvcHeader = true;
                     listen.UseHttps(https =>
                     {
                         // Passes Kestrel's configuration-time certificate requirement without invoking its
                         // development-certificate fallback. OnAuthenticate below is the sole per-handshake
                         // selector; ServerCertificateSelector would install a competing selection callback.
                         https.ServerCertificate = initialCertificate;
-                        https.OnAuthenticate = (_, sslOptions) =>
+                        if (listener.EnableHttp3)
                         {
-                            var snapshot = _certificates.Current;
-                            if (snapshot is null) return;
-                            // Always replace both values: Kestrel seeds both from initialCertificate, and
-                            // reloads must switch cleanly between context-backed and leaf-only certificates.
-                            sslOptions.ServerCertificate = snapshot.Certificate;
-                            sslOptions.ServerCertificateContext = snapshot.ServerCertificateContext;
-                        };
+                            // Kestrel rejects OnAuthenticate when HTTP/3 is enabled. The selector runs per
+                            // TCP TLS handshake; the QUIC transport wrapper below performs the equivalent
+                            // atomic snapshot read and supplies the full SslStreamCertificateContext per
+                            // HTTP/3 handshake. Refreshing the chain beside the selector keeps both
+                            // transports on the live snapshot across reloads.
+                            https.ServerCertificateChain = CreateServerCertificateChain(_certificates.Current!);
+                            https.ServerCertificateSelector = (_, _) =>
+                            {
+                                CertificateSnapshot? snapshot = _certificates.Current;
+                                if (snapshot is null) return initialCertificate;
+                                https.ServerCertificateChain = CreateServerCertificateChain(snapshot);
+                                return snapshot.Certificate;
+                            };
+                        }
+                        else
+                        {
+                            https.OnAuthenticate = (_, sslOptions) =>
+                            {
+                                var snapshot = _certificates.Current;
+                                if (snapshot is null) return;
+                                // Always replace both values: Kestrel seeds both from initialCertificate, and
+                                // reloads must switch cleanly between context-backed and leaf-only certificates.
+                                sslOptions.ServerCertificate = snapshot.Certificate;
+                                sslOptions.ServerCertificateContext = snapshot.ServerCertificateContext;
+                            };
+                        }
                         https.SslProtocols = _options.TlsProtocols;
                         https.ClientCertificateMode = ClientCertificateMode.NoCertificate;
                         https.HandshakeTimeout = TimeSpan.FromSeconds(10);
@@ -395,8 +442,21 @@ public sealed class CoverServer : IAsyncDisposable
 
     private static HttpProtocols GetHttpProtocols(CoverListenerOptions listener)
     {
+        if (listener.EnableHttp3) return HttpProtocols.Http1AndHttp2AndHttp3;
         if (listener.EnableHttp1 && listener.EnableHttp2) return HttpProtocols.Http1AndHttp2;
         return listener.EnableHttp2 ? HttpProtocols.Http2 : HttpProtocols.Http1;
+    }
+
+    private static X509Certificate2Collection CreateServerCertificateChain(CertificateSnapshot snapshot)
+    {
+        var chain = new X509Certificate2Collection();
+        for (int index = 0; index < snapshot.Chain.Count; index++)
+        {
+            X509Certificate2 certificate = snapshot.Chain[index];
+            if (index == snapshot.Chain.Count - 1 && CertificateInspection.IsSelfIssued(certificate)) continue;
+            chain.Add(certificate);
+        }
+        return chain;
     }
 
     private static int? FindBoundPort(IEnumerable<string> addresses, string scheme)
@@ -431,6 +491,7 @@ public sealed class CoverServer : IAsyncDisposable
         var protocols = new List<string>(2);
         if (listener.EnableHttp1) protocols.Add("HTTP/1.1");
         if (listener.EnableHttp2) protocols.Add("HTTP/2");
+        if (listener.EnableHttp3) protocols.Add("HTTP/3");
         return protocols;
     }
 
@@ -453,6 +514,7 @@ public sealed class CoverServer : IAsyncDisposable
                     ListenPort = options.ListenPort,
                     EnableHttp1 = options.EnableHttp1,
                     EnableHttp2 = options.EnableHttp2,
+                    EnableHttp3 = options.EnableHttp3,
                 },
             ];
         }
@@ -471,6 +533,13 @@ public sealed class CoverServer : IAsyncDisposable
             if (listener.ListenAddress is null) throw new ArgumentException("Every listener requires a ListenAddress.", nameof(options));
             if (listener.ListenPort is < 0 or > 65535) throw new ArgumentOutOfRangeException(nameof(options), "Every listener ListenPort must be between 0 and 65535.");
             if (!listener.EnableHttp1 && !listener.EnableHttp2) throw new ArgumentException("Every listener must enable HTTP/1.1, HTTP/2 or both.", nameof(options));
+            if (listener.Enabled && listener.EnableHttp3)
+            {
+                if (!listener.EnableHttp1 || !listener.EnableHttp2)
+                    throw new ArgumentException("An HTTP/3 listener must also enable HTTP/1.1 and HTTP/2 on the same address and port.", nameof(options));
+                if (listener.ListenPort == 0)
+                    throw new ArgumentException("HTTP/3 requires a concrete shared TCP/UDP port; an ephemeral listener port of 0 cannot be used.", nameof(options));
+            }
             var hostNames = ValidatePublicHostNames(listener.PublicHostNames, id);
             if (listener.Enabled)
             {
@@ -489,6 +558,7 @@ public sealed class CoverServer : IAsyncDisposable
                 Enabled = listener.Enabled,
                 EnableHttp1 = listener.EnableHttp1,
                 EnableHttp2 = listener.EnableHttp2,
+                EnableHttp3 = listener.EnableHttp3,
                 PublicHostNames = hostNames,
             });
         }
@@ -528,6 +598,25 @@ public sealed class CoverServer : IAsyncDisposable
                 await HandleManagementAsync(context, managementPort).ConfigureAwait(false);
                 return;
             }
+            if (IsHttp3EnabledListenerPort(context.Connection.LocalPort))
+            {
+                string altSvc = "h3=\":" + context.Connection.LocalPort.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\"; ma=86400";
+                // Register at response start so handlers that call Response.Clear() on error/empty
+                // responses still advertise HTTP/3 on the same port with the required ma=86400.
+                context.Response.OnStarting(
+                    static state =>
+                    {
+                        var (response, value) = ((HttpResponse, string))state;
+                        response.Headers["Alt-Svc"] = value;
+                        return Task.CompletedTask;
+                    },
+                    (context.Response, altSvc));
+                if (!context.Response.HasStarted) context.Response.Headers["Alt-Svc"] = altSvc;
+            }
+            if (_options.Http3TunnelHandler is not null && HttpProtocol.IsHttp3(context.Request.Protocol))
+            {
+                if (await _options.Http3TunnelHandler(context, context.RequestAborted).ConfigureAwait(false)) return;
+            }
             if (_options.Preprocessor is not null)
             {
                 var handled = await _options.Preprocessor(context, context.RequestAborted).ConfigureAwait(false);
@@ -557,6 +646,16 @@ public sealed class CoverServer : IAsyncDisposable
                 context.Abort();
             }
         }
+    }
+
+    private bool IsHttp3EnabledListenerPort(int localPort)
+    {
+        IReadOnlyList<CoverListenerStatus> bound = BoundListeners;
+        for (int index = 0; index < _listeners.Count && index < bound.Count; index++)
+        {
+            if (_listeners[index].EnableHttp3 && bound[index].ListenPort == localPort) return true;
+        }
+        return false;
     }
 
     private async Task HandleManagementAsync(HttpContext context, int managementPort)

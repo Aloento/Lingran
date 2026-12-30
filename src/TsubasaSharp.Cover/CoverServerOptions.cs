@@ -62,6 +62,9 @@ public sealed class CoverServerOptions
 
     public bool EnableHttp2 { get; init; } = true;
 
+    /// <summary>Opt in to HTTP/3 for the single listener built from these legacy properties.</summary>
+    public bool EnableHttp3 { get; init; }
+
     /// <summary>
     /// Enabled TLS versions. TLS 1.3 is the default and the only protocol eligible for a public
     /// deployment. TLS 1.2 can be enabled explicitly for legacy or test interoperability, but it
@@ -79,6 +82,13 @@ public sealed class CoverServerOptions
 
     /// <summary>Optional route hook invoked before the configured cover site on public requests.</summary>
     public CoverRequestPreprocessor? Preprocessor { get; init; }
+
+    /// <summary>
+    /// Optional HTTP/3-only tunnel seam invoked before <see cref="Preprocessor"/> and the cover site.
+    /// Returning false must leave the request and response untouched so the normal cover pipeline
+    /// handles it byte-for-byte like a cover-only host.
+    /// </summary>
+    public Func<HttpContext, CancellationToken, ValueTask<bool>>? Http3TunnelHandler { get; set; }
 
 
     /// <summary>

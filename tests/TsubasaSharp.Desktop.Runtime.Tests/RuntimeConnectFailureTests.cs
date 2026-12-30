@@ -1,5 +1,4 @@
 using System.Text.Json.Nodes;
-using TsubasaSharp.ClientHost;
 using TsubasaSharp.Desktop.Runtime;
 
 namespace TsubasaSharp.Desktop.Runtime.Tests;
@@ -14,19 +13,7 @@ public sealed class RuntimeConnectFailureTests
         JsonObject document = RuntimeTestData.SingleNode(entryPort);
         document["nodes"]![0]!["endpoint"] = "https://localhost:" + deadPort + "/ts1";
         document["nodes"]![0]!["serverName"] = "localhost";
-        DesktopRuntimeLoadOptions options = RuntimeTestData.ExplicitSecrets() with
-        {
-            RuntimeOptions = new ClientRuntimeOptions
-            {
-                PreferredCarrier = ClientCarrierKind.TlsHttp2,
-                MaxConnectRounds = 1,
-                ConnectTimeoutMs = 750,
-                NoProgressTimeoutMs = 1500,
-                InitialBackoffMs = 10,
-                MaxBackoffMs = 20,
-                TickIntervalMs = 10,
-            },
-        };
+        DesktopRuntimeLoadOptions options = RuntimeTestData.ExplicitSecrets();
         await using var runtime = new DesktopClientRuntime();
         DesktopRuntimeOperationResult load = await runtime.LoadAsync(document.ToJsonString(), options);
         Assert.True(load.Succeeded, load.ToString());
@@ -79,19 +66,7 @@ public sealed class RuntimeConnectFailureTests
         JsonObject document = RuntimeTestData.SingleNode(entryPort);
         document["nodes"]![0]!["endpoint"] = "https://localhost:" + deadPort + "/ts1";
         document["nodes"]![0]!["serverName"] = "localhost";
-        DesktopRuntimeLoadOptions options = RuntimeTestData.ExplicitSecrets() with
-        {
-            RuntimeOptions = new ClientRuntimeOptions
-            {
-                PreferredCarrier = ClientCarrierKind.TlsHttp2,
-                MaxConnectRounds = 1,
-                ConnectTimeoutMs = 500,
-                NoProgressTimeoutMs = 1000,
-                InitialBackoffMs = 5,
-                MaxBackoffMs = 10,
-                TickIntervalMs = 10,
-            },
-        };
+        DesktopRuntimeLoadOptions options = RuntimeTestData.ExplicitSecrets();
         await using var runtime = new DesktopClientRuntime();
         Assert.True((await runtime.LoadAsync(document.ToJsonString(), options)).Succeeded);
         DesktopRuntimeOperationResult first = await runtime.ConnectAsync().WaitAsync(TimeSpan.FromSeconds(20));

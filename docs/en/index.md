@@ -34,7 +34,7 @@ Tsubasa-Sharp is a clean-room network transport and routing foundation. Its only
 | **Policy, rule sets, DNS** | Compiled policy snapshots and selectors; deterministic rule-set compiler/store/feed; DNS toolkit with CLI in-process custom-DNS scope only. |
 | **Platform integration** | Split-TUN planning/route backends and the opt-in Windows TUN host slice (`TsubasaSharp.Tun.Host`, wired through the CLI with injected-test coverage only); transactional system-proxy adapters; Linux `network-tuning`. TUN, system-proxy and tuning changes require explicit opt-in; no live Wintun/OS mutation or system TUN capture is verified. High-throughput Linux deployments of the thin QUIC DATAGRAM exit need operator-set `net.core.rmem_max >= 32 MiB`; MsQuic sets `SO_RCVBUF` itself, the product only documents this requirement, and `network-tuning` never touches `net.core.*` sysctls. |
 | **Exit library** | Version 1 numeric TCP/UDP wire codecs, authorizer/connector contracts and socket connectors. TCP and the optional UDP DATAGRAM exit are wired through QUIC-STREAM/1; the old TS1 exit services were removed and UDP remains fail closed unless both peers negotiate RFC 9221 (best effort, no FEC or reliable fallback). |
-| **Retained only as models/tests** | Relay envelope/topology/share-grant authorization, Gateway L3 policy/flow models, MsQuic statistics snapshot and shared host helpers. Their old runtimes/adapters were removed. |
+| **Retained MsQuic helpers** | MsQuic statistics snapshot and shared host helpers. The old direct-TS1 carrier/host APIs were removed. |
 
 ## How to read the status language
 

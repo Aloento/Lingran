@@ -17,7 +17,7 @@ Tsubasa-Sharp separates transport carriers from the host logic that uses them. T
 | **Policy, rule sets, DNS** | `Policy`, `Policy.Data`, `RuleSets`, `RuleSets.Data`, `Dns.Protocol`, `Dns.Host`, `Dns.System` | Deterministic policy evaluation, pinned rule-set bundle/compiler/store/feed, DNS wire protocols and in-process host resolution. |
 | **Platform** | `Platform`, `Platform.Windows`, `Platform.Linux`, `Platform.MacOS`, `SystemProxy.*`, `Tun.*`, `Tun.Host`, `SplitTun` | Platform abstractions, TUN planners and route backends, the opt-in Windows TUN foreground host slice, transactional system-proxy adapters and Linux system tuning. TUN is wired only into the explicit Windows CLI opt-in; no live Wintun/OS validation is claimed. |
 | **Diagnostics and desktop** | `Diagnostics`, `Diagnostics.Host`, `Desktop.Runtime`, `Desktop` | 25-check diagnostics catalog and adapters; Avalonia shell and its in-process runtime. The runtime composes the same `QuicStreamClientHostComposer` as the CLI. |
-| **Retained models** | `Relay`, `Gateway`, `MsQuic`, `MsQuic.Hosting` | Relay envelopes/topology/identifiers/share-grant authorization; Gateway L3 policy/flow models; `MsQuicConnectionStatisticsSnapshot`; five shared MsQuic host helpers. Their old runtimes/adapters were removed. |
+| **Retained MsQuic helpers** | `MsQuic`, `MsQuic.Hosting` | `MsQuicConnectionStatisticsSnapshot`; five shared MsQuic host helpers. The old direct-TS1 carrier/host APIs were removed. |
 
 ## Request flow: CLI and desktop to TCP exit
 
@@ -71,9 +71,8 @@ Applications send IPv4 TCP through a Wintun adapter whose MTU, address and captu
 
 ## Removed runtimes and cross-cutting constraints
 
-- **Removed:** `TsubasaSharp.TS1` and `TsubasaSharp.Session` (plus tests), `HttpLane`, `HttpLane.Hosting`, `HttpLane.Bond`, `ClientHost.Http2`, `Exit.Hosting`, old MsQuic carrier/host APIs (`MsQuicTs1Carrier`, `MsQuicTs1HybridPacketRouter`, datagram helpers, old `MsQuicServerHost`, MsQuic.Hosting host classes), `TcpExitService`, `UdpExitService`, `ExitFlowKindRegistry`, `ClientHostTcpFlow`, `ClientHostUdpFlow`, Relay hop/endpoint runtime (`RelayHopNode`, `RelayEndpoints`, `IRelayPeerAuthenticator`), and `GatewayL3Adapter`.
+- **Removed:** `TsubasaSharp.TS1` and `TsubasaSharp.Session` (plus tests), `HttpLane`, `HttpLane.Hosting`, `HttpLane.Bond`, `ClientHost.Http2`, `Exit.Hosting`, old MsQuic carrier/host APIs (`MsQuicTs1Carrier`, `MsQuicTs1HybridPacketRouter`, datagram helpers, old `MsQuicServerHost`, MsQuic.Hosting host classes), `TcpExitService`, `UdpExitService`, `ExitFlowKindRegistry`, `ClientHostTcpFlow`, `ClientHostUdpFlow`, Relay hop/endpoint runtime (`RelayHopNode`, `RelayEndpoints`, `IRelayPeerAuthenticator`), `GatewayL3Adapter`, and the remaining unwired `TsubasaSharp.Firewall`, `TsubasaSharp.Gateway`, `TsubasaSharp.KernelGateway` and `TsubasaSharp.Relay` projects and their tests.
 - **Kept seams:** `TcpExitProtocol`, `SocketTcpExitConnector`, `TcpExitContracts` authorizer/connector interfaces (including `IUdpExit*`), `UdpExitProtocol`, Config `quicStream` models, and the five shared MsQuic helpers (`MsQuicHostTimeouts`, `MsQuicHostRuntime`, `MsQuicHostBindingException`, `MsQuicStrictCertificateValidator`, `MsQuicHostProtocol`).
-- **No runtime for Relay/Gateway:** only envelopes, topology, identifiers, share-grant authorization and L3 policy/flow models remain; there is no runnable relay hop or packet-forwarding gateway.
 - **Platform features are explicit opt-ins:** the Windows TUN slice can be composed only by `run --tun-adapter <name> --tun-state-dir <dir>` (see [Windows TUN host slice](windows-tun.md)); default CLI/Desktop paths still reject `tun`, and nothing mutates OS state implicitly. System-proxy apply/restore and Linux `network-tuning` remain separate explicit per-run/administrator commands.
 
 ## Related documentation

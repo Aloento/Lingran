@@ -307,7 +307,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             // Cover TCP endpoint: real HTTP/1.1 + TLS 1.3 where the platform can act as a TLS 1.3 client.
             EnterStage("cover-tcp-probe");
             var coverProbe = new JsonObject { ["certFingerprint"] = host.Host.CertificateStatus.Sha256Fingerprint };
-            if (!OperatingSystem.IsWindows() || OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348))
+            if (Tls13Platform.CanAssertSslStreamTls13Client)
             {
                 using var tcp = new TcpClient();
                 await tcp.ConnectAsync(IPAddress.Loopback, host.Host.BoundPort);
@@ -337,7 +337,9 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             }
             else
             {
-                coverProbe["skippedTlsHandshake"] = "Windows 10 Schannel client lacks TLS 1.3; shared cover certificate status recorded instead";
+                coverProbe["skippedTlsHandshake"] = OperatingSystem.IsMacOS()
+                    ? "macOS .NET 11 SslStream cannot complete an in-process TLS 1.3 handshake (SecureTransport lacks TLS 1.3; Network.framework has dotnet/runtime#138774); shared cover certificate status recorded instead"
+                    : "Windows 10 Schannel client lacks TLS 1.3; shared cover certificate status recorded instead";
             }
             report["coverTcpProbe"] = coverProbe;
 
