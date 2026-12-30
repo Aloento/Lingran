@@ -12,13 +12,13 @@ public sealed class L3GatewayHost : IAsyncDisposable
 {
     private int _disposed;
 
-    private L3GatewayHost(L3LinuxGatewayBackend backend, L3QuicServer server)
+    private L3GatewayHost(IL3GatewayBackend backend, L3QuicServer server)
     {
         Backend = backend;
         Server = server;
     }
 
-    public L3LinuxGatewayBackend Backend { get; }
+    public IL3GatewayBackend Backend { get; }
     public L3QuicServer Server { get; }
 
     public static async Task<L3GatewayHost> StartAsync(L3LinuxGatewayOptions gatewayOptions, L3QuicServerOptions serverOptions, CancellationToken cancellationToken = default)
@@ -26,7 +26,17 @@ public sealed class L3GatewayHost : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(gatewayOptions);
         ArgumentNullException.ThrowIfNull(serverOptions);
         ValidateMatchingConfiguration(gatewayOptions, serverOptions);
-        var backend = new L3LinuxGatewayBackend(gatewayOptions);
+        return await StartAsync(new L3LinuxGatewayBackend(gatewayOptions), serverOptions, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Starts an already selected platform backend and composes the real QUIC-L3/1 server on it. The host owns the
+    /// backend after this call; startup failure rolls the backend back and disposes it.
+    /// </summary>
+    public static async Task<L3GatewayHost> StartAsync(IL3GatewayBackend backend, L3QuicServerOptions serverOptions, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(backend);
+        ArgumentNullException.ThrowIfNull(serverOptions);
         try
         {
             await backend.StartAsync(cancellationToken).ConfigureAwait(false);
