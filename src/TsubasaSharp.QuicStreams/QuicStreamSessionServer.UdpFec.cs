@@ -95,6 +95,20 @@ public sealed partial class QuicStreamSessionServer
         return value == long.MinValue ? Environment.TickCount64 : value;
     }
 
+    /// <summary>Test-only override of the monotonic clock used by UDP-FEC receivers on every tracked connection.</summary>
+    internal void SetUdpFecReceiverClockForTesting(long? nowMs)
+    {
+        long value = nowMs ?? long.MinValue;
+        foreach (ConnectionState state in _connections.Keys)
+            Volatile.Write(ref state.UdpFecReceiverClockOverrideMs, value);
+    }
+
+    private static long GetUdpFecReceiverNowMs(ConnectionState state)
+    {
+        long value = Volatile.Read(ref state.UdpFecReceiverClockOverrideMs);
+        return value == long.MinValue ? Environment.TickCount64 : value;
+    }
+
     internal bool TryReserveUdpFecTagForTesting(uint flowTag)
     {
         foreach (ConnectionState state in _connections.Keys)
@@ -381,7 +395,7 @@ public sealed partial class QuicStreamSessionServer
             Interlocked.Increment(ref _datagramIngressDropped);
             return;
         }
-        association.FecReceiver.OnDatagram(datagram, Environment.TickCount64);
+        association.FecReceiver.OnDatagram(datagram, GetUdpFecReceiverNowMs(state));
     }
 
     private async Task PumpUdpFecStatsAsync(ConnectionState state)
@@ -406,12 +420,13 @@ public sealed partial class QuicStreamSessionServer
             {
                 await Task.Delay(5, state.Cts.Token).ConfigureAwait(false);
                 long nowMs = Environment.TickCount64;
+                long receiverNowMs = GetUdpFecReceiverNowMs(state);
                 long quarantineNowMs = GetUdpFecQuarantineNowMs(state);
                 lock (state.UdpFecTagGate) QuicUdpFecSupport.PruneUdpFecQuarantine(state.UdpFecQuarantine, quarantineNowMs);
                 foreach (UdpAssociation association in state.UdpFlows.Values)
                 {
                     if (Volatile.Read(ref association.Closed) != 0) continue;
-                    try { association.FecReceiver?.Tick(nowMs); } catch (Exception) { }
+                    try { association.FecReceiver?.Tick(receiverNowMs); } catch (Exception) { }
                     try
                     {
                         association.FecSender?.Tick(nowMs, (first, second) =>
