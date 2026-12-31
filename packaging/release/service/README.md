@@ -1,88 +1,109 @@
-# ServerHost service helpers
+# ServerHost service management
 
-These files are bundled in the portable archive's `service/` directory. They write a native
-service definition for the extracted `server/TsubasaSharp.ServerHost` executable so an operator
-can run the server as an operating-system service. They are unsigned helpers, not a signed
-installer. The archive is referenced in place: keep the extracted directory at the same absolute
-path while the service is installed. No helper copies the archive, creates users or groups, or
-writes a server configuration, certificate, token or firewall rule. `smoke.py` validates that
-the expected helper files are present and covered by the manifest and `SHA256SUMS`; it does not
-install or start a service.
+The portable archive contains this directory with this README only. Optional operating-system service management
+is implemented in C# in `ServerHost` as the `service install`, `service uninstall` and `service status`
+commands; no shell or PowerShell helper is bundled. The archive is referenced in place: keep the extracted
+directory at the same absolute path while the service is installed. No command copies the archive, creates users
+or groups, writes server configuration, certificates or tokens, or adds a firewall rule. `smoke.py` validates this
+README and the ServerHost service command help only; it does not install, load, start, stop or uninstall a service.
+Uninstall is fail-closed on every platform: if stop or unload fails or readback shows the service still running, the
+unit, plist or Windows service definition is kept and the command returns nonzero.
 
 ## Linux (systemd)
 
 ```sh
-# Preview the rendered unit without changing the host:
-./service/tsubasa-server-service.sh install --platform linux --config /etc/tsubasa-sharp/server.json --dry-run
+# Preview the rendered unit without changing the host or requiring root:
+./server/TsubasaSharp.ServerHost service install --config /etc/tsubasa-sharp/server.json --name tsubasa-sharp-server --dry-run
 
 # Install, enable and start (root):
-sudo ./service/tsubasa-server-service.sh install --config /etc/tsubasa-sharp/server.json
+sudo ./server/TsubasaSharp.ServerHost service install --config /etc/tsubasa-sharp/server.json --name tsubasa-sharp-server
 
 # Optional dedicated account (create it and grant access to config, PKI and token store first):
-sudo ./service/tsubasa-server-service.sh install --config /etc/tsubasa-sharp/server.json --user tsubasa --group tsubasa
+sudo ./server/TsubasaSharp.ServerHost service install --config /etc/tsubasa-sharp/server.json --user tsubasa --group tsubasa
 
-sudo ./service/tsubasa-server-service.sh status
-sudo ./service/tsubasa-server-service.sh uninstall
+sudo ./server/TsubasaSharp.ServerHost service status --name tsubasa-sharp-server
+sudo ./server/TsubasaSharp.ServerHost service uninstall --name tsubasa-sharp-server
 ```
 
-The helper writes `/etc/systemd/system/<name>.service` (default name `tsubasa-sharp-server`),
-requires a host where systemd is the active service manager, and runs `systemctl daemon-reload`
-and `systemctl enable --now`. The unit runs as `root` by default, passes
-`--allow-external-certificate-files`, restarts on failure after 5 seconds, and sends `SIGINT` for
-graceful shutdown. Server output goes to the systemd journal (`journalctl -u <name>.service`).
+Defaults: unit `/etc/systemd/system/<name>.service`, name `tsubasa-sharp-server`, user/group `root`/`root`.
+Install writes the unit atomically with mode 0644, reads it back, runs `systemctl daemon-reload`, then either:
+
+- restarts an already-active unit (`systemctl restart`) so the new definition takes effect, or
+- enables and starts an inactive unit (`systemctl enable --now`),
+
+followed by a `systemctl is-active --quiet` readback. Failures return nonzero with an explicit message; a failed
+restart leaves the updated unit in place for inspection. The unit passes `--allow-external-certificate-files`,
+restarts on failure after 5 seconds, and sends `SIGINT` for graceful shutdown; output goes to the systemd journal
+(`journalctl -u <name>.service`). Uninstall reports a missing unit without changing the host; otherwise it runs
+`systemctl disable --now`, verifies the unit is no longer active, removes the unit file and runs
+`systemctl daemon-reload`. If disabling, stopping or readback fails, the unit file is kept and uninstall returns
+nonzero. Moving the archive requires rerunning install; an active unit is restarted so the updated path applies.
 
 ## macOS (launchd)
 
 ```sh
-./service/tsubasa-server-service.sh install --platform macos --config /etc/tsubasa-sharp/server.json --dry-run
-sudo ./service/tsubasa-server-service.sh install --config /etc/tsubasa-sharp/server.json
-sudo ./service/tsubasa-server-service.sh status
-sudo ./service/tsubasa-server-service.sh uninstall
+./server/TsubasaSharp.ServerHost service install --config /etc/tsubasa-sharp/server.json --name tsubasa-sharp-server --dry-run
+sudo ./server/TsubasaSharp.ServerHost service install --config /etc/tsubasa-sharp/server.json --name tsubasa-sharp-server
+sudo ./server/TsubasaSharp.ServerHost service status --name tsubasa-sharp-server
+sudo ./server/TsubasaSharp.ServerHost service uninstall --name tsubasa-sharp-server
 ```
 
-The helper writes `/Library/LaunchDaemons/<label>.plist` (default label
-`tsubasa-sharp-server`), owned by `root:wheel` with mode 0644, then runs
-`launchctl bootstrap system <plist>` and `launchctl enable system/<label>`. The daemon runs as
-`root` by default (`--user <user>` sets `UserName`), passes `--allow-external-certificate-files`,
-starts at load, is kept alive on unsuccessful exit, and appends output/errors to
-`/var/log/<label>.out.log` and `/var/log/<label>.err.log`. `--group` is systemd-only.
+Defaults: plist `/Library/LaunchDaemons/<label>.plist`, label `tsubasa-sharp-server`, user `root`, no explicit
+`GroupName` unless `--group` is supplied. Install writes the plist atomically (0644), verifies it reads back
+intact, runs `chown root:wheel`, validates with `plutil -lint`, then:
+
+- if the job is already loaded, runs `launchctl bootout system/<label>` and verifies it is unloaded before
+  replacing the plist;
+- runs `launchctl bootstrap system <plist>`, `launchctl enable system/<label>`, and verifies loaded state with
+  `launchctl print system/<label>`.
+
+If unload or readback fails before the rewrite, the existing plist is left unchanged and install returns nonzero.
+The daemon starts at load, is kept alive on unsuccessful exit, passes `--allow-external-certificate-files`, and
+writes output/errors to `/var/log/<label>.out.log` and `/var/log/<label>.err.log`. Uninstall reports a missing
+plist without changing the host; if the job is loaded it boots out and verifies unloaded state first, then removes
+the plist. A failed unload or readback keeps the plist and returns nonzero. Moving the archive requires rerunning
+install; a loaded job is unloaded, rewritten and reloaded.
 
 ## Windows (Service Control Manager)
 
-`TsubasaSharp.ServerHost.exe` accepts the launcher options `--windows-service <name>` and
-`--windows-service-log <absolute file>` before `serve`. The launcher reports
-`START_PENDING`/`RUNNING`/`STOP_PENDING`/`STOPPED` to the Service Control Manager, maps
-stop/shutdown controls to the host cancellation token, and fails closed with
-`windows_service_unavailable` (Win32 error 1063) when started outside the SCM.
-
-```powershell
+```text
 # Preview the registration and start actions without changing the machine:
-pwsh -NoProfile -File .\service\install-server-service.ps1 -ConfigPath C:\ProgramData\TsubasaSharp\server.json -WhatIf
+.\server\TsubasaSharp.ServerHost.exe service install --config C:\ProgramData\TsubasaSharp\server.json --name tsubasa-sharp-server --dry-run
 
 # Elevated installation and start:
-pwsh -NoProfile -File .\service\install-server-service.ps1 -ConfigPath C:\ProgramData\TsubasaSharp\server.json -AllowExternalCertificateFiles
+.\server\TsubasaSharp.ServerHost.exe service install --config C:\ProgramData\TsubasaSharp\server.json --name tsubasa-sharp-server
 
-# Preview and remove:
-pwsh -NoProfile -File .\service\uninstall-server-service.ps1 -WhatIf
-pwsh -NoProfile -File .\service\uninstall-server-service.ps1
+# Preview only: add --no-start to register without starting.
+.\server\TsubasaSharp.ServerHost.exe service uninstall --name tsubasa-sharp-server
+.\server\TsubasaSharp.ServerHost.exe service status --name tsubasa-sharp-server
 ```
 
-The installer validates the service name, bundle executable and configuration path, registers
-the service as `LocalSystem` with automatic startup and failure recovery (restart after 5, 10
-and 30 seconds), creates the log directory, and starts the service. Defaults: service name
-`tsubasa-sharp-server`, log file `%ProgramData%\TsubasaSharp\logs\server-service.log`.
-`-ServiceName`, `-LogPath` and `-NoStart` are available; `-WhatIf` performs validation and prints
-the exact service command line without registering or starting anything. The helper refuses to
-run without administrator rights unless `-WhatIf` is used. Use `uninstall-server-service.ps1`
-to stop and delete the service.
+The C# SCM launcher mode of the same executable accepts `--windows-service <name>` and
+`--windows-service-log <absolute file>` before `serve`. It reports `START_PENDING`/`RUNNING`/`STOP_PENDING`/`STOPPED`
+to the Service Control Manager, maps stop/shutdown controls to the host cancellation token, and fails closed with
+`windows_service_unavailable` (Win32 error 1063) when started outside the SCM.
+
+The `service` command uses `sc.exe` with managed process arguments (no shell). Defaults: service name
+`tsubasa-sharp-server`, log file `%ProgramData%\TsubasaSharp\logs\server-service.log`, display name
+`Tsubasa-Sharp ServerHost (<name>)`, automatic startup, LocalSystem, failure recovery restarting after 5, 10 and 30
+seconds. `--log <absolute file>` changes the log file and install creates its parent directory. Install refuses an
+existing service, runs `sc.exe create`, `sc.exe failure`, then (unless `--no-start`) `sc.exe start`, and verifies
+`sc.exe query` reports `RUNNING` (polling through `START_PENDING`) or confirms existence for `--no-start`. Uninstall
+queries service state, runs `sc.exe stop` when not already stopped, verifies `STOPPED`, deletes with
+`sc.exe delete`, and verifies `sc.exe query` reports error 1060 (service does not exist). A stop, unload, delete or
+readback failure keeps the service definition and returns nonzero. Install and uninstall require administrator
+rights; `--dry-run` validates and prints the exact command line and `sc.exe` arguments without changing the host.
+`--user`/`--group` are Linux/macOS-only; `--log`/`--no-start` are Windows-only.
 
 ## Limits
 
-- Archive smoke and the packaging pipeline validate the presence of these files and their static
-  syntax only. They do not install, load, start, stop or uninstall a real service under systemd,
-  launchd or the Windows SCM, and no privilege-elevation or production qualification is claimed.
-- Service definitions are not signed, packaged as MSI/DEB/RPM/PKG, or enrolled in auto-update.
-- Keep the extracted archive directory and the configured certificate, token-store and secret
-  files readable by the configured service account. Moving the archive requires reinstalling.
-- Firewall rules, OS proxy changes, DNS changes and TUN/L3 host prerequisites are separate
-  operator actions and are not created by these helpers.
+- Real service-manager installation, privilege elevation and runtime were not executed or qualified on a Linux
+  systemd host, a macOS launchd host or an elevated Windows host. The C# unit tests use a fake process runner and
+  filesystem, and archive smoke checks help text and static README content only. No real systemd/launchd/SCM
+  installation or production qualification is claimed.
+- Service management is not signed or packaged as MSI/DEB/RPM/PKG and is not enrolled in auto-update.
+- Keep the extracted archive directory and the configured certificate, token-store and secret files readable by the
+  configured service account. Moving the archive requires reinstalling.
+- Firewall rules, OS proxy changes, DNS changes and TUN/L3 host prerequisites are separate operator actions and are
+  not created by these commands.
+

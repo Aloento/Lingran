@@ -64,10 +64,6 @@ def executable_relpaths(inputs: dict, platform: dict, native_names: list[str]) -
         result.add(f"{app['id']}/{app['executable']}{suffix}")
         for name in native_names:
             result.add(f"{app['id']}/{name}")
-    if platform.get("os") != "windows":
-        for item in inputs.get("bundleTools", []):
-            if item.get("executable"):
-                result.add(item["target"])
     return result
 
 

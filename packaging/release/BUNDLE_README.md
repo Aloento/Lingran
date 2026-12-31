@@ -3,7 +3,7 @@
 This is an unsigned, self-contained portable archive built from source commit `{{COMMIT}}`.
 It contains the CLI, ServerHost and Desktop preview for **{{RID}}** built from the same commit.
 It is not a signed installer, MSI/DEB/RPM package, signed application or tagged release. Optional
-ServerHost service helpers are included under `service/` and are not installed by the archive.
+ServerHost service management is documented under `service/README.md` and is not installed by the archive.
 Android and iOS builds are published as separate CI preview artifacts; they are not in this archive.
 
 ## Contents
@@ -14,9 +14,9 @@ Android and iOS builds are published as separate CI preview artifacts; they are 
 - `config/server.example.json` and `config/client.example.json` - starting templates. The server
   template uses absolute deployment paths under `{{SERVER_ROOT}}`; replace the example hostname,
   `edge.example.com`, and provide your own certificate/token material.
-- `service/` - optional ServerHost service helpers for this platform: Linux systemd unit template or
-  macOS launchd plist template with `tsubasa-server-service.sh`, or Windows PowerShell install/uninstall
-  scripts. See `service/README.md`; nothing is installed or started automatically.
+- `service/` - `README.md` documents the optional ServerHost service management built into the C#
+  ServerHost command (systemd on Linux, launchd on macOS, Service Control Manager on Windows).
+  No shell or PowerShell helper is bundled; nothing is installed or started automatically.
 - `licenses/` - AGPL-3.0-only license, third-party notices and native provenance.
 - `manifest.json`, `sbom.cdx.json`, `SHA256SUMS` - inventory, CycloneDX SBOM and checksums.
 - `smoke.py` - portable verification and local loopback smoke script (Python 3.10+).
@@ -49,9 +49,7 @@ open the GUI and no installer or desktop integration is provided.
 The bundled server template uses absolute paths under `{{SERVER_ROOT}}`: the certificate and key
 are expected at `{{PKI_DIR}}/server.pem` and `{{PKI_DIR}}/server-key.pem`, and the token store is
 `{{TOKEN_STORE}}`. If you place those files elsewhere, change all three paths in the server
-configuration to your own absolute paths and use the same paths in the commands below. On Unix the
-template's deployment root is root-owned and ports 443/8443 are privileged, so the server commands
-below run with `sudo`; the client commands remain unprivileged.
+configuration to your own absolute paths and use the same paths in the commands below.{{UNIX_SUDO_NOTE}}
 
 1. Keep this folder as your working directory. Create `{{PKI_DIR}}` and put `ca.pem`,
    `server.pem` and the matching `server-key.pem` there. The leaf certificate must cover the
@@ -60,7 +58,7 @@ below run with `sudo`; the client commands remain unprivileged.
    on Windows allow only your account, SYSTEM and Administrators).
 2. Copy `config/server.example.json` to `{{SERVER_CONFIG}}`; replace `edge.example.com` with your
    hostname and adjust `allow` (the example permits only `1.1.1.1:443`). Issue a token (the store
-   path must match `quicStream.tokenStoreDirectory`; use `sudo` for server-side commands on Unix):
+   path must match `quicStream.tokenStoreDirectory`{{UNIX_SERVER_SUDO_NOTE}}):
    `{{TOKEN_ISSUE}}`
 3. Validate and start the server using the absolute configuration path:
    `{{SERVER_CHECK}}`
@@ -76,9 +74,9 @@ below run with `sudo`; the client commands remain unprivileged.
 {{PLATFORM_NOTES}}
 
 Nothing is installed automatically by this archive: no service is registered or started and no TUN
-adapter, firewall rule, OS proxy mutation or DNS-change is applied. The optional helpers in
-`service/` must be run explicitly (see `service/README.md`) and are not exercised by `smoke.py`
-beyond presence and static template/script checks. Windows TUN is opt-in and requires an elevated
+adapter, firewall rule, OS proxy mutation or DNS-change is applied. The optional `ServerHost service`
+commands must be run explicitly (see `service/README.md`) and are not exercised by `smoke.py`
+beyond CLI help and static README checks. Windows TUN is opt-in and requires an elevated
 terminal and a compatible `wintun.dll` (staged beside the Windows apps but not exercised by smoke).
 Linux network tuning requires root plus explicit consent. QUIC-L3 client/server modes are explicit
 opt-ins with separate requirements. Use the repository handbook in `docs/` for certificates, tokens,

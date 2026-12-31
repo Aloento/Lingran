@@ -3,7 +3,7 @@
 **简体中文** | [English](../en/install.md) · [文档索引](index.md)
 
 > [!IMPORTANT]
-> 版本元数据现为 **1.0.0**，并已提供 Windows x64、Linux x64/arm64 与 macOS x64/arm64 的可复现便携归档。它们是未签名便携归档，不是签名安装器、MSI/DEB/RPM/PKG 软件包，也不是带标签/已发布的 GitHub Release。桌面归档在 `service/` 中附带可选的未签名 ServerHost 服务辅助文件；归档不会安装它们，其真实服务管理器安装与运行时也未经资格验证。Android 与 iOS 是分别标注的预览产物：调试签名 APK 与未签名模拟器应用，不声明设备运行时验证。不声明生产资格。
+> 版本元数据现为 **1.0.0**，并已提供 Windows x64、Linux x64/arm64 与 macOS x64/arm64 的可复现便携归档。它们是未签名便携归档，不是签名安装器、MSI/DEB/RPM/PKG 软件包，也不是带标签/已发布的 GitHub Release。桌面归档在 `service/README.md` 中说明可选的 C# ServerHost `service` 命令（systemd、launchd、Windows SCM）；归档不会安装服务，其真实服务管理器安装与运行时也未经资格验证。Android 与 iOS 是分别标注的预览产物：调试签名 APK 与未签名模拟器应用，不声明设备运行时验证。不声明生产资格。
 
 ## 需要什么
 
@@ -21,9 +21,9 @@
 
 | 平台 | 分发与支持 |
 | :--- | :--- |
-| **Windows x64** | `tsubasa-sharp-1.0.0-win-x64.zip`（CLI、ServerHost、Desktop 预览），应用本地附带 MsQuic 2.6.5 OpenSSL 与 Wintun 0.14.1。本分支上的 v1.0.0 本地验证运行了完整 Windows 归档 smoke 与回环流程；见[状态与限制](status.md)。不是签名安装器；可选 ServerHost 服务辅助文件位于 `service/`（不会自动安装，也未经运行时资格验证）。 |
+| **Windows x64** | `tsubasa-sharp-1.0.0-win-x64.zip`（CLI、ServerHost、Desktop 预览），应用本地附带 MsQuic 2.6.5 OpenSSL 与 Wintun 0.14.1。本分支上的 v1.0.0 本地验证运行了完整 Windows 归档 smoke 与回环流程；见[状态与限制](status.md)。不是签名安装器；可选 C# ServerHost `service` 命令见 `service/README.md`（不会自动安装，也未经运行时资格验证）。 |
 | **Linux x64 / arm64** | `tsubasa-sharp-1.0.0-linux-x64.tar.gz` 与 `tsubasa-sharp-1.0.0-linux-arm64.tar.gz`（CLI、ServerHost、Desktop 预览），附带固定的 MsQuic `.so` 文件与可执行权限。需要 `libssl3t64` 与 `libnuma1`。`packaging` CI 任务会在对应的 Ubuntu 运行器上运行 x64 与 arm64 归档。不声明 Linux 运维/生产资格。 |
-| **macOS x64 / arm64** | `tsubasa-sharp-1.0.0-osx-x64.tar.gz` 与 `tsubasa-sharp-1.0.0-osx-arm64.tar.gz`（CLI、ServerHost、Desktop 预览），附带固定、自构建的 MsQuic 2.6.5 dylib（macOS 13 部署目标）。`packaging` CI 任务会在 macOS 15 arm64/Intel 上分别运行两者。归档未签名且未公证；不提供 `.app` 应用包或签名安装器。`service/` 中提供可选的未安装 LaunchDaemon 辅助脚本与 plist 模板；真实 launchd 安装与运行时未经资格验证。 |
+| **macOS x64 / arm64** | `tsubasa-sharp-1.0.0-osx-x64.tar.gz` 与 `tsubasa-sharp-1.0.0-osx-arm64.tar.gz`（CLI、ServerHost、Desktop 预览），附带固定、自构建的 MsQuic 2.6.5 dylib（macOS 13 部署目标）。`packaging` CI 任务会在 macOS 15 arm64/Intel 上分别运行两者。归档未签名且未公证；不提供 `.app` 应用包或签名安装器。可选的 C# ServerHost `service` 命令可渲染/安装 launchd LaunchDaemon（见 `service/README.md`）；归档不会自动安装，真实 launchd 安装与运行时未经资格验证。 |
 | **Windows ARM64** | 不在 v1.0.0 分发矩阵内。源码构建/交叉构建支持仍见开发文档。 |
 | **Android 预览** | CI 将现有 Release APK 打包为 `tsubasa-sharp-1.0.0-android-preview.zip`，明确标注为 `android-debug-signature`，不是发布签名，也不可用于 Play 上架。仅执行构建、签名、16 KB 对齐、badging 与固定原生库检查；**不声明设备或模拟器运行时验证**。 |
 | **iOS 模拟器预览** | CI 将现有未签名 `iossimulator-arm64` `.app` 与内嵌数据包隧道 `.appex` 打包为 `tsubasa-sharp-1.0.0-ios-simulator-unsigned.zip`。仅托管测试/构建/静态 bundle 检查；**不声明 Apple 签名、provisioning profile、真机 IPA、App Store 上传或设备/模拟器运行时验证**。 |
@@ -50,24 +50,24 @@ tsubasa-sharp-1.0.0-<rid>/
   server/    TsubasaSharp.ServerHost[.exe] + 自包含运行时 + 固定的 MsQuic 文件
   desktop/   TsubasaSharp.Desktop[.exe] + 自包含运行时 + 固定的 MsQuic 文件
   config/    server.example.json、client.example.json
-  service/   本平台可选的 ServerHost 服务辅助文件（见 service/README.md）
+  service/   README.md，说明可选 C# ServerHost 服务命令（无辅助脚本）
   licenses/  AGPL-3.0-only 许可证、THIRD-PARTY-NOTICES、MsQuic/OpenSSL 来源、
              NuGet/INDEX.md 与 NuGet/<package>/<version>/ 许可证文本及 NOTICE.txt
   manifest.json、sbom.cdx.json、SHA256SUMS
   README.md、smoke.py
 ```
 
-Windows 归档还包含 `smoke.ps1` 与 `service/` 下的 PowerShell 服务安装/卸载脚本；Linux/macOS 归档在 `service/` 下包含 POSIX 服务辅助脚本及其 systemd 单元或 launchd plist 模板。桌面归档在每个 Windows 应用旁带有 `wintun.dll`。在解压目录内验证：
+Windows 归档还包含 `smoke.ps1`；各平台的 `service/` 目录只包含 `README.md`，说明 C# ServerHost `service` 命令。桌面归档在每个 Windows 应用旁带有 `wintun.dll`。在解压目录内验证：
 
 ```bash
 python smoke.py
 ```
 
-它会检查每个 `SHA256SUMS` 条目、清单负载哈希、逐包 NuGet 许可证与 SBOM 声明（不允许 `NOASSERTION`）、配置模板、CycloneDX SBOM 引用、原生固定值与二进制架构，随后运行归档内 CLI `help`、ServerHost `--help`、客户端模板 `check-config`，以及仅使用临时合成 PKI/令牌的本地 SOCKS5 -> QUIC-STREAM/1 -> TCP echo 回环流程。使用 `python smoke.py --skip-loopback` 可只做静态与命令检查，不启动本地进程。Desktop 预览在这里只做静态验证，smoke 不会启动 GUI；请在图形会话中启动它（并按开发文档运行 Desktop 测试项目）。
+它会检查每个 `SHA256SUMS` 条目、清单负载哈希、逐包 NuGet 许可证与 SBOM 声明（不允许 `NOASSERTION`）、配置模板、CycloneDX SBOM 引用、原生固定值与二进制架构，随后运行归档内 CLI `help`、ServerHost `--help`、`service --help`、客户端模板 `check-config`，以及仅使用临时合成 PKI/令牌的本地 SOCKS5 -> QUIC-STREAM/1 -> TCP echo 回环流程。使用 `python smoke.py --skip-loopback` 可只做静态与命令检查，不启动本地进程。Desktop 预览在这里只做静态验证，smoke 不会启动 GUI；请在图形会话中启动它（并按开发文档运行 Desktop 测试项目）。
 
 Android 与 iOS 预览 zip 是独立产物，各自包含 `manifest.json`、`sbom.cdx.json`、`SHA256SUMS`、`licenses/` 与 README，不属于桌面归档。配置方式与全部运行时限制见 [Android 客户端基础](android-client.md) 与 [iOS 客户端基础](ios-client.md)。
 
-任何归档都不会自动安装或启动服务，也不会应用签名安装器、卸载器、自动更新、防火墙规则或修改操作系统代理。可选的 systemd、launchd 与 Windows 服务控制管理器辅助文件随附在 `service/` 中（见 `service/README.md`），必须显式运行；归档 smoke 只校验它们的存在与静态结构，不校验真实服务安装或运行时。接下来请看[快速开始](quick-start.md)。
+任何归档都不会自动安装或启动服务，也不会应用签名安装器、卸载器、自动更新、防火墙规则或修改操作系统代理。可选的 C# ServerHost `service` 命令（systemd、launchd 与 Windows 服务控制管理器）记录在 `service/README.md` 中，必须显式运行；归档 smoke 只校验 `service/README.md` 与 `service --help`（另有使用 fake runner/filesystem 的 C# 单元测试），不校验真实服务安装或运行时。接下来请看[快速开始](quick-start.md)。
 
 ## 方式 B：从源码构建与打包
 
@@ -147,7 +147,7 @@ Unix 上使用 `./cli/tsubasa help` 与 `./server/TsubasaSharp.ServerHost --help
 - **Windows TUN：** `wintun.dll`（0.14.1）已暂存在每个 Windows 应用旁；显式 TUN 模式仍需管理员权限终端、配置和系统侧设置。归档 smoke 不会执行它。见 [Windows TUN 启用](windows-tun.md)。
 - **系统代理：** 不需要额外二进制；需要配置与单次运行的同意标志。尚未验证真实操作系统代理变更。
 - **Linux 网络调优：** `network-tuning apply/restore` 需要 root 加 `--consent`；见[协议与平台辅助](protocols.md#platform-helpers-explicit-opt-in)。
-- **系统服务：** ServerHost 与 CLI 都是前台进程，不会自动安装服务。桌面归档在 `service/` 中附带可选的 ServerHost 服务辅助文件（Linux systemd 模板、macOS launchd 模板、Windows PowerShell 安装/卸载脚本；见 `service/README.md`）。归档 smoke 不验证真实服务管理器安装与运行时。
+- **系统服务：** ServerHost 与 CLI 都是前台进程，不会自动安装服务。可选的 C# ServerHost `service install|uninstall|status` 命令支持 systemd、launchd 与 Windows SCM（见 `service/README.md`）；不附带 shell 或 PowerShell 辅助脚本。归档 smoke 不验证真实服务管理器安装与运行时。
 
 ## 后续步骤
 

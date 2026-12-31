@@ -74,22 +74,21 @@ class ArchiveTests(unittest.TestCase):
                 self.assertEqual(tool.uname, "")
                 self.assertEqual(tool.gname, "")
 
-    def test_archive_verification_requires_unix_service_helper_executable(self) -> None:
+    def test_archive_verification_requires_application_executable_modes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bundle = root / "bundle"
             write(bundle / "README.md", "hello\n")
-            write(bundle / "service" / "tsubasa-server-service.sh", "#!/bin/sh\n")
-            files = {"README.md": bundle / "README.md",
-                     "service/tsubasa-server-service.sh": bundle / "service" / "tsubasa-server-service.sh"}
+            write(bundle / "cli" / "tsubasa", "#!/bin/sh\n")
+            files = {"README.md": bundle / "README.md", "cli/tsubasa": bundle / "cli" / "tsubasa"}
             manifest = {"platform": "linux"}
             executable_paths = smoke.manifest_executable_paths(manifest, [{"executable": "cli/tsubasa"}], set())
-            self.assertIn("service/tsubasa-server-service.sh", executable_paths)
+            self.assertEqual(executable_paths, {"cli/tsubasa"})
             windows_paths = smoke.manifest_executable_paths({"platform": "windows"}, [{"executable": "cli/tsubasa.exe"}], set())
-            self.assertNotIn("service/tsubasa-server-service.sh", windows_paths)
+            self.assertEqual(windows_paths, {"cli/tsubasa.exe"})
             archive = root / "bundle.tar.gz"
             for mode, should_pass in ((0o644, False), (0o755, True)):
-                release_common.write_tar_gz(bundle, bundle.name, archive, {"service/tsubasa-server-service.sh": mode})
+                release_common.write_tar_gz(bundle, bundle.name, archive, {"cli/tsubasa": mode})
                 write(root / (archive.name + ".sha256"),
                       hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + archive.name + "\n")
                 if should_pass:
@@ -173,21 +172,6 @@ class InputsTests(unittest.TestCase):
 
 
 
-def build_service_fixture(root: Path) -> Path:
-    bundle = root / "tsubasa-sharp-1.0.0 test"
-    (bundle / "service").mkdir(parents=True)
-    (bundle / "server").mkdir()
-    (bundle / "config").mkdir()
-    (bundle / "server" / "TsubasaSharp.ServerHost").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    (bundle / "server" / "TsubasaSharp.ServerHost.exe").write_text("fake", encoding="utf-8")
-    (bundle / "config" / "server.json").write_text("{}\n", encoding="utf-8")
-    for name in ("tsubasa-server-service.sh", "tsubasa-sharp-server-systemd.tmpl",
-                 "tsubasa-sharp-server-launchd.tmpl", "install-server-service.ps1",
-                 "uninstall-server-service.ps1", "README.md"):
-        shutil.copyfile(PACKAGING_DIR / "service" / name, bundle / "service" / name)
-    return bundle
-
-
 class ServerExampleTemplateTests(unittest.TestCase):
     def test_server_example_renders_absolute_paths_per_platform(self) -> None:
         inputs = json.loads((PACKAGING_DIR / "inputs.json").read_text(encoding="utf-8"))
@@ -223,169 +207,62 @@ class ServerExampleTemplateTests(unittest.TestCase):
             self.assertNotIn("--config server.json", readme, rid)
             self.assertNotIn("--trust-root pki/", readme, rid)
             if platform["os"] == "windows":
-                self.assertNotIn("sudo ", readme, rid)
+                # Windows archives must not leak Unix-only privilege guidance, including
+                # backticked `sudo` prose in the explanation around the command block.
+                self.assertNotIn("sudo", readme.lower(), rid)
             else:
                 self.assertIn(f"chmod 600 {root}/pki/server.pem {root}/pki/server-key.pem", readme, rid)
                 self.assertIn(f'sudo ./server/TsubasaSharp.ServerHost token issue --store "{root}/tokens" --label quickstart', readme, rid)
                 self.assertIn(f'sudo ./server/TsubasaSharp.ServerHost check-config --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
                 self.assertIn(f'sudo ./server/TsubasaSharp.ServerHost serve --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
                 self.assertNotIn('sudo ./cli/', readme, rid)
+                self.assertIn("the server commands below run with `sudo`; the client commands remain unprivileged", readme, rid)
+                self.assertIn("use `sudo` for server-side commands on Unix", readme, rid)
 
 class ServicePackagingTests(unittest.TestCase):
-    def test_inputs_declare_platform_service_assets(self) -> None:
+    def test_inputs_declare_readme_only_service_assets(self) -> None:
         inputs = json.loads((PACKAGING_DIR / "inputs.json").read_text(encoding="utf-8"))
-        by_target = {item["target"]: item for item in inputs["bundleTools"]}
-        self.assertEqual(by_target["service/tsubasa-server-service.sh"]["platforms"],
-                         ["linux-x64", "linux-arm64", "osx-x64", "osx-arm64"])
-        self.assertTrue(by_target["service/tsubasa-server-service.sh"].get("executable"))
-        self.assertEqual(by_target["service/tsubasa-sharp-server-systemd.tmpl"]["platforms"], ["linux-x64", "linux-arm64"])
-        self.assertEqual(by_target["service/tsubasa-sharp-server-launchd.tmpl"]["platforms"], ["osx-x64", "osx-arm64"])
-        self.assertEqual(by_target["service/install-server-service.ps1"]["platforms"], ["win-x64"])
-        self.assertEqual(by_target["service/uninstall-server-service.ps1"]["platforms"], ["win-x64"])
-        self.assertNotIn("platforms", by_target["service/README.md"])
-        for target, item in by_target.items():
-            if target.startswith("service/"):
-                self.assertTrue((REPO_ROOT / item["source"]).is_file(), item["source"])
+        services = [item for item in inputs["bundleTools"] if item["target"].startswith("service/")]
+        self.assertEqual([item["target"] for item in services], ["service/README.md"])
+        readme = services[0]
+        self.assertEqual(readme["source"], "packaging/release/service/README.md")
+        self.assertNotIn("platforms", readme)
+        self.assertFalse(readme.get("executable", False))
+        self.assertEqual(sorted(path.name for path in (PACKAGING_DIR / "service").iterdir()), ["README.md"])
+        text = (PACKAGING_DIR / "service" / "README.md").read_text(encoding="utf-8")
+        for needle in ("service install", "service uninstall", "service status", "systemctl", "launchctl",
+                       "sc.exe", "C#", "fail-closed"):
+            self.assertIn(needle, text)
+        for forbidden in ("pwsh", ".ps1", ".sh"):
+            self.assertNotIn(forbidden, text.lower())
 
     def test_manifest_service_assets_and_unix_executable_modes(self) -> None:
         inputs = json.loads((PACKAGING_DIR / "inputs.json").read_text(encoding="utf-8"))
-        linux_assets = ["service/README.md", "service/tsubasa-server-service.sh", "service/tsubasa-sharp-server-systemd.tmpl"]
-        macos_assets = ["service/README.md", "service/tsubasa-server-service.sh", "service/tsubasa-sharp-server-launchd.tmpl"]
-        expected = {
-            "linux-x64": linux_assets, "linux-arm64": linux_assets,
-            "osx-x64": macos_assets, "osx-arm64": macos_assets,
-            "win-x64": ["service/README.md", "service/install-server-service.ps1", "service/uninstall-server-service.ps1"],
-        }
+        expected = ["service/README.md"]
         for rid, platform in inputs["platforms"].items():
             native_name = ("msquic.dll" if platform["os"] == "windows"
                            else "libmsquic.dylib" if platform["os"] == "macos" else "libmsquic.so")
             native_stage = {"staged": [{"name": native_name, "size": 1, "sha256": "a" * 64}],
                             "source": {}, "license": "MIT"}
             manifest = assemble.build_manifest(inputs, rid, platform, native_stage, "c" * 40, False, "11.0.101", [])
-            self.assertEqual(manifest["serviceAssets"], expected[rid], rid)
+            self.assertEqual(manifest["serviceAssets"], expected, rid)
             modes = release_common.executable_relpaths(inputs, platform, [native_name])
-            if platform["os"] == "windows":
-                self.assertNotIn("service/tsubasa-server-service.sh", modes)
-            else:
-                self.assertIn("service/tsubasa-server-service.sh", modes)
-                self.assertEqual(release_common.archive_mode("service/tsubasa-server-service.sh", platform["os"], modes), 0o755)
+            self.assertFalse(any(path.startswith("service/") for path in modes), rid)
+            if platform["os"] != "windows":
+                self.assertEqual(release_common.archive_mode("service/README.md", platform["os"], modes), 0o644)
 
-    @unittest.skipUnless(shutil.which("sh"), "POSIX sh is required for service helper rendering")
-    def test_unix_service_helper_renders_valid_systemd_and_launchd_definitions(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            bundle = build_service_fixture(root)
-            helper_relative = bundle.name + "/service/tsubasa-server-service.sh"
-            config_relative = bundle.name + "/config/server.json"
-            syntax = subprocess.run(["sh", "-n", str(bundle / "service" / "tsubasa-server-service.sh")],
-                                    text=True, capture_output=True)
-            self.assertEqual(syntax.returncode, 0, syntax.stderr)
-
-            def run_helper(arguments: str) -> subprocess.CompletedProcess:
-                command = f'sh "{helper_relative}" {arguments}'
-                return subprocess.run(["sh", "-c", command], cwd=root, text=True, capture_output=True)
-
-            linux = run_helper(f'install --platform linux --config "$(pwd)/{config_relative}" --dry-run')
-            self.assertEqual(linux.returncode, 0, linux.stderr)
-            for needle in ("[Unit]\n", "[Service]\n", "[Install]\n", "User=root\n", "Group=root\n",
-                           "KillSignal=SIGINT\n", "Restart=on-failure\n", "NoNewPrivileges=true\n",
-                           "WantedBy=multi-user.target\n"):
-                self.assertIn(needle, linux.stdout)
-            exec_line = next(line for line in linux.stdout.splitlines() if line.startswith("ExecStart="))
-            self.assertIn(bundle.name + '/server/TsubasaSharp.ServerHost" serve --config "', exec_line)
-            self.assertTrue(exec_line.endswith(bundle.name + '/config/server.json" --allow-external-certificate-files'))
-            for placeholder in ("@SERVICE_NAME@", "@SERVICE_USER@", "@SERVICE_GROUP@", "@WORKING_DIR@", "@SERVER_BIN@", "@CONFIG_FILE@"):
-                self.assertNotIn(placeholder, linux.stdout)
-            macos = run_helper(f'install --platform macos --config "$(pwd)/{config_relative}" --dry-run')
-            self.assertEqual(macos.returncode, 0, macos.stderr)
-            plist = plistlib.loads(macos.stdout.encode("utf-8"))
-            self.assertEqual(plist["Label"], "tsubasa-sharp-server")
-            self.assertEqual(plist["UserName"], "root")
-            self.assertTrue(plist["RunAtLoad"])
-            self.assertEqual(plist["KeepAlive"], {"SuccessfulExit": False})
-            self.assertEqual(plist["ProgramArguments"][1:3], ["serve", "--config"])
-            self.assertTrue(plist["ProgramArguments"][0].endswith(bundle.name + "/server/TsubasaSharp.ServerHost"))
-            self.assertTrue(plist["ProgramArguments"][3].endswith(bundle.name + "/config/server.json"))
-            self.assertEqual(plist["ProgramArguments"][4], "--allow-external-certificate-files")
-            self.assertTrue(plist["WorkingDirectory"].endswith(bundle.name))
-            self.assertEqual(plist["StandardOutPath"], "/var/log/tsubasa-sharp-server.out.log")
-            self.assertEqual(plist["StandardErrorPath"], "/var/log/tsubasa-sharp-server.err.log")
-            for placeholder in ("@LABEL@", "@SERVICE_USER@", "@WORKING_DIR@", "@SERVER_BIN@", "@CONFIG_FILE@", "@LOG_OUT@", "@LOG_ERR@"):
-                self.assertNotIn(placeholder, macos.stdout)
-            custom = run_helper(f'install --platform linux --config "$(pwd)/{config_relative}" --dry-run --name custom-server --user tsubasa --group tsubasa')
-            self.assertEqual(custom.returncode, 0, custom.stderr)
-            self.assertIn("Description=Tsubasa-Sharp ServerHost (custom-server)\n", custom.stdout)
-            self.assertIn("User=tsubasa\nGroup=tsubasa\n", custom.stdout)
-            custom_mac = run_helper(f'install --platform macos --config "$(pwd)/{config_relative}" --dry-run --user tsubasa')
-            self.assertEqual(custom_mac.returncode, 0, custom_mac.stderr)
-            self.assertEqual(plistlib.loads(custom_mac.stdout.encode("utf-8"))["UserName"], "tsubasa")
-            invalid_name = run_helper(f'install --platform linux --config "$(pwd)/{config_relative}" --dry-run --name "bad name"')
-            self.assertNotEqual(invalid_name.returncode, 0)
-            self.assertIn("invalid service name", invalid_name.stderr)
-            missing_config = run_helper(f'install --platform linux --config "$(pwd)/{bundle.name}/config/missing.json" --dry-run')
-            self.assertNotEqual(missing_config.returncode, 0)
-            self.assertIn("configuration file not found", missing_config.stderr)
-            no_config = run_helper('install --platform linux --dry-run')
-            self.assertNotEqual(no_config.returncode, 0)
-            self.assertIn("requires --config", no_config.stderr)
-            relative_config = run_helper('install --platform linux --config relative.json --dry-run')
-            self.assertNotEqual(relative_config.returncode, 0)
-            self.assertIn("must be an absolute path", relative_config.stderr)
-            group_on_macos = run_helper(f'install --platform macos --config "$(pwd)/{config_relative}" --dry-run --group tsubasa')
-            self.assertNotEqual(group_on_macos.returncode, 0)
-            dry_run_uninstall = run_helper('uninstall --platform linux --dry-run')
-            self.assertNotEqual(dry_run_uninstall.returncode, 0)
-            uid = subprocess.run(["sh", "-c", "id -u"], text=True, capture_output=True)
-            if uid.returncode == 0 and uid.stdout.strip() != "0":
-                real_install = run_helper(f'install --platform linux --config "$(pwd)/{config_relative}"')
-                self.assertNotEqual(real_install.returncode, 0)
-                self.assertIn("requires root", real_install.stderr)
-
-    @unittest.skipUnless(os.name == "nt" and shutil.which("pwsh"), "Windows PowerShell 7 is required")
-    def test_windows_service_scripts_preview_with_whatif_and_fail_closed(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            bundle = build_service_fixture(root)
-            install = str(bundle / "service" / "install-server-service.ps1")
-            uninstall = str(bundle / "service" / "uninstall-server-service.ps1")
-            config = str(bundle / "config" / "server.json")
-            service_name = "tsubasa-sharp-whatif-test"
-            preview = subprocess.run(["pwsh", "-NoProfile", "-File", install, "-ConfigPath", config,
-                                      "-BundleDirectory", str(bundle), "-ServiceName", service_name,
-                                      "-AllowExternalCertificateFiles", "-WhatIf"], text=True, capture_output=True)
-            self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
-            self.assertIn("What if:", preview.stdout)
-            self.assertIn("--windows-service " + service_name, preview.stdout)
-            self.assertIn("--windows-service-log", preview.stdout)
-            self.assertIn("--allow-external-certificate-files", preview.stdout)
-            self.assertIn(str(bundle / "server" / "TsubasaSharp.ServerHost.exe"), preview.stdout)
-            missing = subprocess.run(["pwsh", "-NoProfile", "-File", install, "-ConfigPath", str(root / "missing.json"),
-                                      "-BundleDirectory", str(bundle), "-ServiceName", service_name, "-WhatIf"],
-                                     text=True, capture_output=True)
-            self.assertNotEqual(missing.returncode, 0)
-            self.assertNotIn("What if:", missing.stdout)
-            bad_name = subprocess.run(["pwsh", "-NoProfile", "-File", install, "-ConfigPath", config,
-                                       "-BundleDirectory", str(bundle), "-ServiceName", "bad name", "-WhatIf"],
-                                      text=True, capture_output=True)
-            self.assertNotEqual(bad_name.returncode, 0)
-            remove_preview = subprocess.run(["pwsh", "-NoProfile", "-File", uninstall,
-                                             "-ServiceName", "tsubasa-sharp-not-installed-test", "-WhatIf"],
-                                            text=True, capture_output=True)
-            self.assertEqual(remove_preview.returncode, 0, remove_preview.stdout + remove_preview.stderr)
-            self.assertIn("is not installed", remove_preview.stdout)
-            admin = subprocess.run(["pwsh", "-NoProfile", "-Command",
-                                    "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent())"
-                                    ".IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)"],
-                                   text=True, capture_output=True)
-            if admin.stdout.strip().lower() == "false":
-                refused = subprocess.run(["pwsh", "-NoProfile", "-File", install, "-ConfigPath", config,
-                                          "-BundleDirectory", str(bundle), "-ServiceName", service_name],
-                                         text=True, capture_output=True)
-                self.assertNotEqual(refused.returncode, 0)
-                lookup = subprocess.run(["pwsh", "-NoProfile", "-Command",
-                                         f"if (Get-Service -Name '{service_name}' -ErrorAction SilentlyContinue) {{ exit 1 }}"],
-                                        text=True, capture_output=True)
-                self.assertEqual(lookup.returncode, 0)
+    def test_windows_bundle_readme_never_contains_sudo(self) -> None:
+        inputs = json.loads((PACKAGING_DIR / "inputs.json").read_text(encoding="utf-8"))
+        platform = inputs["platforms"]["win-x64"]
+        readme = build.render_bundle_readme(REPO_ROOT, inputs, "win-x64", platform, "e" * 40)
+        self.assertNotIn("sudo", readme.lower())
+        self.assertNotIn("On Unix the template's deployment root", readme)
+        for forbidden in ("tsubasa-server-service.sh", "install-server-service.ps1",
+                          "uninstall-server-service.ps1", "systemd unit template", "launchd plist template"):
+            self.assertNotIn(forbidden, readme)
+        for needle in ("server\\TsubasaSharp.ServerHost.exe service install --config C:/ProgramData/TsubasaSharp/server.json --dry-run",
+                       "C# ServerHost command", "service/README.md"):
+            self.assertIn(needle, readme)
 
 
 class AssembleTests(unittest.TestCase):

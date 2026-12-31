@@ -228,25 +228,28 @@ def render_bundle_readme(repo: Path, inputs: dict, rid: str, platform: dict, com
             "Linux runtime note: install the system libraries required by the pinned MsQuic package "
             "(`libssl3t64` and `libnuma1` on Ubuntu 24.04). Run "
             f"`chmod 600 {pki_dir}/server.pem {pki_dir}/server-key.pem`. Optional ServerHost systemd service "
-            "helper: `service/tsubasa-server-service.sh` with `service/tsubasa-sharp-server-systemd.tmpl` "
-            "(see `service/README.md`); the archive does not install or start a service itself."
+            f"management is built into the C# ServerHost command: `sudo {server} service install --config {server_config} --dry-run` "
+            "previews the unit; omit `--dry-run` to install it (see `service/README.md`). "
+            "The archive does not install or start a service itself."
         )
     elif platform["os"] == "macos":
         platform_notes = (
             "macOS runtime note: this archive carries the pinned self-built MsQuic 2.6.5 dylibs "
             f"(macOS 13 deployment target). Run `chmod 600 {pki_dir}/server.pem {pki_dir}/server-key.pem`. The "
             "GUI is unsigned and not notarized; no app bundle or installer is provided. Optional "
-            "ServerHost launchd helper: `service/tsubasa-server-service.sh` with "
-            "`service/tsubasa-sharp-server-launchd.tmpl` (see `service/README.md`); the archive "
-            "does not install or start a service itself."
+            "ServerHost launchd service management is built into the C# ServerHost command: "
+            f"`sudo {server} service install --config {server_config} --dry-run` previews the plist; "
+            "omit `--dry-run` to install it (see `service/README.md`). "
+            "The archive does not install or start a service itself."
         )
     else:
         platform_notes = (
             "Windows runtime note: `wintun.dll` is staged beside each app for the explicit Windows TUN "
             "opt-in, but ordinary proxy use and this smoke do not load it. Windows SmartScreen may warn "
-            "because the archive is unsigned. Optional ServerHost Windows service helpers: "
-            "`service/install-server-service.ps1` and `service/uninstall-server-service.ps1` (PowerShell 7; "
-            "use -WhatIf to preview; see `service/README.md`); the archive does not install or start a service itself."
+            "because the archive is unsigned. Optional ServerHost Windows service management is built into "
+            f"the C# ServerHost command: `{server} service install --config {server_config} --dry-run` "
+            "previews the registration; omit `--dry-run` to install it (see `service/README.md`). "
+            "The archive does not install or start a service itself."
         )
     extra_tool = (
         "- `smoke.ps1` - optional Windows PowerShell wrapper for the same bundle verification.\n"
@@ -256,6 +259,15 @@ def render_bundle_readme(repo: Path, inputs: dict, rid: str, platform: dict, com
     # listens on privileged ports 443/8443. Keep server commands explicitly privileged and the
     # client commands unprivileged.
     server_prefix = "" if is_win else "sudo "
+    unix_sudo_note = (
+        ""
+        if is_win
+        else (
+            " On Unix the template's deployment root is root-owned and ports 443/8443 are privileged, "
+            "so the server commands below run with `sudo`; the client commands remain unprivileged."
+        )
+    )
+    unix_server_sudo_note = "" if is_win else "; use `sudo` for server-side commands on Unix"
     replacements = {
         "{{VERSION}}": inputs["release"]["version"],
         "{{RID}}": rid,
@@ -274,6 +286,8 @@ def render_bundle_readme(repo: Path, inputs: dict, rid: str, platform: dict, com
         "{{TOKEN_ISSUE}}": f'{server_prefix}{server} token issue --store "{token_store}" --label quickstart',
         "{{SERVER_CHECK}}": f'{server_prefix}{server} check-config --config "{server_config}" --allow-external-certificate-files',
         "{{SERVER_SERVE}}": f'{server_prefix}{server} serve --config "{server_config}" --allow-external-certificate-files',
+        "{{UNIX_SUDO_NOTE}}": unix_sudo_note,
+        "{{UNIX_SERVER_SUDO_NOTE}}": unix_server_sudo_note,
         "{{CLIENT_CHECK}}": f"{cli} check-config --config client.json",
         "{{CLIENT_RUN}}": f'{cli} run --config client.json --trust-root "{ca_file}"',
         "{{PLATFORM_NOTES}}": platform_notes,

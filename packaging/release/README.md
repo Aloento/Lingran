@@ -3,10 +3,11 @@
 This directory is the reproducible distribution pipeline for the real v1.0.0 products:
 the CLI, ServerHost and Desktop preview. It also packages the Android preview APK and the
 unsigned iOS simulator app produced by the existing CI jobs. It does **not** create signed
-installers, a device IPA, or a GitHub Release. Desktop archives additionally carry optional
-ServerHost service helpers for their platform (systemd unit template, launchd plist template,
-or Windows service install/uninstall scripts); they are explained below and are not installed
-or started by the archive.
+installers, a device IPA, or a GitHub Release. Desktop archives additionally carry
+`service/README.md`, which documents optional operating-system service management implemented
+as the C# ServerHost `service install|uninstall|status` commands (systemd on Linux, launchd on
+macOS, Service Control Manager on Windows). They are explained below and are not installed or
+started by the archive; no shell or PowerShell helper is bundled.
 
 ## Asset matrix
 
@@ -70,37 +71,44 @@ from `stage-msquic.py` lives, or the exact pinned file names for a simple local 
 locally built source-build archive. `--dotnet <path>` selects the pinned SDK. Outputs are written
 under `artifacts/release/` by default and are git-ignored. Failed builds retain `.work-<rid>/`.
 
-## Server service helpers
+## Server service management
 
 Every desktop archive contains a `service/` directory selected by RID (listed in
 `manifest.json` under `serviceAssets` and covered by `SHA256SUMS`):
 
 | Platform | Files |
 | --- | --- |
-| `linux-x64`, `linux-arm64` | `tsubasa-server-service.sh` (install/uninstall/status/dry-run helper), `tsubasa-sharp-server-systemd.tmpl` (systemd unit template), `README.md` |
-| `osx-x64`, `osx-arm64` | `tsubasa-server-service.sh`, `tsubasa-sharp-server-launchd.tmpl` (launchd LaunchDaemon template, default label `tsubasa-sharp-server`), `README.md` |
-| `win-x64` | `install-server-service.ps1`, `uninstall-server-service.ps1` (PowerShell 7, `SupportsShouldProcess`/`-WhatIf`), `README.md` |
+| `linux-x64`, `linux-arm64` | `README.md` (C# ServerHost `service` systemd commands: install/uninstall/status/dry-run) |
+| `osx-x64`, `osx-arm64` | `README.md` (C# ServerHost `service` launchd commands: install/uninstall/status/dry-run) |
+| `win-x64` | `README.md` (C# ServerHost `service` SCM commands: install/uninstall/status/dry-run) |
 
-On Linux and macOS the helper renders the unit/plist for the extracted archive path and an
-explicit absolute server configuration, then writes it to `/etc/systemd/system/<name>.service`
-(`systemctl daemon-reload`, `systemctl enable --now`) or
-`/Library/LaunchDaemons/<label>.plist` (`launchctl bootstrap system`). `--dry-run --platform
-linux|macos` prints the rendered definition without touching the host and is what the unit tests
-exercise on any host with a POSIX `sh` (Git Bash works). On Windows the installer composes the
-service command line with `--windows-service <name>` and `--windows-service-log <absolute file>`;
-the launcher mode in `ServerHost` (`WindowsServiceHost.cs`) reports SCM states, maps stop/shutdown
-controls to the host cancellation token, and fails closed with `windows_service_unavailable`
-(Win32 1063) outside the SCM. The installer validates paths and the service name before touching
-anything and prints the exact command line under `-WhatIf`; it requires elevation otherwise.
+Service management is implemented entirely in C# in `ServerHost` (`ServerServiceDefinition.cs`,
+`ServerServiceInstallers.cs`, `ServerServiceCommandLine.cs`): Linux systemd via `systemctl`, macOS
+launchd via `launchctl`/`plutil`/`chown`, and Windows SCM via `sc.exe`. Commands invoke the
+existing managed `L3ProcessCommandRunner` with explicit argument vectors, check exit codes and read
+back written files and service state. Linux install detects an already-active unit and explicitly
+restarts it so the new definition takes effect; an inactive unit is enabled and started. macOS
+install verifies a loaded job is booted out before replacing the plist, then bootstraps, enables and
+verifies loaded state. Windows install refuses an existing service, registers automatic startup and
+failure recovery, optionally starts it and verifies `RUNNING` with `sc.exe query`. Uninstall is
+fail-closed on all three platforms: if stop/unload fails or readback shows the service still running,
+the unit/plist/service definition is kept and the command returns nonzero. `service install
+--dry-run` renders the systemd unit, launchd plist or Windows registration preview without touching
+the host or requiring elevation.
 
-Defaults are `root`/`LocalSystem` service accounts (use `--user`/`--group` or configure the SCM
-account separately for a dedicated account), the archive directory is referenced in place (no copy)
-and no users, groups, configuration, certificates, tokens or firewall rules are created. Text
-inputs use LF and the Unix helper is archived with mode 0755 via the `executable` flag in
-`inputs.json`. `smoke.py` validates that the platform's service files are present, listed in the
-manifest and structurally well-formed (systemd directives/placeholders, plistlib-parsed launchd
-dictionary, Windows helper markers); it does not install, load, start, stop or uninstall a real
-service, and no privilege-elevation, systemd, launchd or SCM runtime qualification is claimed.
+On Windows the same binary keeps the native C# SCM launcher mode (`WindowsServiceHost.cs`):
+`--windows-service <name>` and `--windows-service-log <absolute file>` before `serve` report SCM
+states, map stop/shutdown controls to the host cancellation token, and fail closed with
+`windows_service_unavailable` (Win32 1063) outside the SCM. Defaults are `root`/`LocalSystem`
+service accounts (use `--user`/`--group` on Linux/macOS for a dedicated account), the archive
+directory is referenced in place (no copy) and no users, groups, configuration, certificates, tokens
+or firewall rules are created. No shell or PowerShell helper script is generated or shipped.
+`service/README.md` is the only `service/` asset (listed in the manifest under `serviceAssets` and
+covered by `SHA256SUMS`). `smoke.py` validates the manifest/README and ServerHost service help, and
+C# unit tests in `tests/TsubasaSharp.ServerHost.Tests/ServerServiceManagerTests.cs` cover renderers
+and success/failure/restart/readback lifecycle with a fake process runner and filesystem. Real
+systemd, launchd or SCM installation, privilege elevation and runtime are not executed by CI or
+claimed qualified; no real service is installed, loaded, started, stopped or uninstalled by smoke.
 
 ## Verify an archive
 

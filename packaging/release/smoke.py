@@ -187,10 +187,7 @@ def verify_archive(bundle: Path, archive_path: Path, files: dict[str, Path], man
 
 
 def manifest_executable_paths(manifest: dict, apps: list[dict], delivered_paths: set[str]) -> set[str]:
-    paths = {app["executable"] for app in apps} | delivered_paths
-    if manifest["platform"] != "windows":
-        paths.add("service/tsubasa-server-service.sh")
-    return paths
+    return {app["executable"] for app in apps} | delivered_paths
 
 
 def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) -> None:
@@ -313,6 +310,11 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
           "client template must reference an environment credential")
     check(client_template.get("localProxy", {}).get("bind") == "127.0.0.1", "client template proxy must bind loopback")
     check((bundle / "README.md").is_file() and (bundle / "smoke.py").is_file(), "bundle is missing README.md or smoke.py")
+    readme_text = resolve_path(bundle, "README.md").read_text(encoding="utf-8")
+    if platform_name == "windows":
+        check("sudo" not in readme_text.lower(), "Windows bundle README must not contain Unix-only sudo guidance")
+    else:
+        check("sudo " in readme_text, "Unix bundle README is missing privileged server command guidance")
 
     service_assets = manifest.get("serviceAssets", [])
     check(isinstance(service_assets, list) and service_assets, "manifest has no service helper assets")
@@ -321,54 +323,14 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
         path = resolve_path(bundle, relative)
         check(path.stat().st_size > 0, f"empty service helper asset: {relative}")
     check("service/README.md" in service_assets, "manifest service assets must include service/README.md")
-    if platform_name in ("linux", "macos"):
-        expected_services = {"service/README.md", "service/tsubasa-server-service.sh"}
-        expected_services.add("service/tsubasa-sharp-server-systemd.tmpl" if platform_name == "linux"
-                              else "service/tsubasa-sharp-server-launchd.tmpl")
-        check(set(service_assets) == expected_services,
-              f"unexpected service helper set for {rid}: {sorted(service_assets)}")
-        helper_text = resolve_path(bundle, "service/tsubasa-server-service.sh").read_text(encoding="utf-8")
-        check(helper_text.startswith("#!/bin/sh\n"), "Unix service helper must be a POSIX sh script")
-        check("--dry-run" in helper_text and "systemctl" in helper_text and "launchctl" in helper_text
-              and "--platform" in helper_text,
-              "Unix service helper is missing dry-run/platform or service-manager hooks")
-        if platform_name == "linux":
-            unit_text = resolve_path(bundle, "service/tsubasa-sharp-server-systemd.tmpl").read_text(encoding="utf-8")
-            for needle in ("[Unit]\n", "[Service]\n", "[Install]\n",
-                           "ExecStart=\"@SERVER_BIN@\" serve --config \"@CONFIG_FILE@\" --allow-external-certificate-files",
-                           "KillSignal=SIGINT", "Restart=on-failure", "NoNewPrivileges=true",
-                           "WantedBy=multi-user.target"):
-                check(needle in unit_text, f"systemd service template is missing: {needle.strip()}")
-            for placeholder in ("@SERVICE_NAME@", "@SERVICE_USER@", "@SERVICE_GROUP@", "@WORKING_DIR@",
-                                "@SERVER_BIN@", "@CONFIG_FILE@"):
-                check(placeholder in unit_text, f"systemd service template is missing placeholder: {placeholder}")
-        else:
-            plist_text = resolve_path(bundle, "service/tsubasa-sharp-server-launchd.tmpl").read_text(encoding="utf-8")
-            plist = plistlib.loads(plist_text.encode("utf-8"))
-            check(plist.get("Label") == "@LABEL@" and plist.get("RunAtLoad") is True,
-                  "launchd plist template has an unexpected Label or RunAtLoad")
-            arguments = plist.get("ProgramArguments", [])
-            check(arguments == ["@SERVER_BIN@", "serve", "--config", "@CONFIG_FILE@", "--allow-external-certificate-files"],
-                  "launchd plist ProgramArguments are malformed")
-            check(plist.get("KeepAlive") == {"SuccessfulExit": False}, "launchd plist KeepAlive is malformed")
-            check(plist.get("StandardOutPath") == "@LOG_OUT@" and plist.get("StandardErrorPath") == "@LOG_ERR@",
-                  "launchd plist log paths are malformed")
-            check("@SERVICE_USER@" in plist_text and "@WORKING_DIR@" in plist_text,
-                  "launchd plist template is missing user or working-directory placeholders")
-    elif platform_name == "windows":
-        expected_services = {"service/README.md", "service/install-server-service.ps1",
-                             "service/uninstall-server-service.ps1"}
-        check(set(service_assets) == expected_services,
-              f"unexpected service helper set for {rid}: {sorted(service_assets)}")
-        installer_text = resolve_path(bundle, "service/install-server-service.ps1").read_text(encoding="utf-8")
-        check("--windows-service" in installer_text and "--windows-service-log" in installer_text
-              and "SupportsShouldProcess" in installer_text and "New-Service" in installer_text,
-              "Windows service installer is missing the service launcher or WhatIf support")
-        uninstaller_text = resolve_path(bundle, "service/uninstall-server-service.ps1").read_text(encoding="utf-8")
-        check("SupportsShouldProcess" in uninstaller_text and "sc.exe delete" in uninstaller_text,
-              "Windows service uninstaller is malformed")
-    else:
-        check(False, f"manifest platform has no service asset validation: {platform_name}")
+    check(set(service_assets) == {"service/README.md"},
+          f"unexpected service helper set for {rid}: {sorted(service_assets)}")
+    service_readme = resolve_path(bundle, "service/README.md").read_text(encoding="utf-8")
+    for needle in ("service install", "service uninstall", "service status", "systemctl", "launchctl", "sc.exe"):
+        check(needle in service_readme, f"service README is missing C# service-management documentation: {needle}")
+    check("pwsh" not in service_readme.lower() and ".ps1" not in service_readme.lower()
+          and ".sh" not in service_readme.lower(),
+          "service README must describe the C# ServerHost service command, not shell or PowerShell helpers")
 
     sbom = json.loads((bundle / "sbom.cdx.json").read_text(encoding="utf-8"))
     check(sbom.get("bomFormat") == "CycloneDX" and sbom.get("specVersion") == "1.5", "SBOM is not CycloneDX 1.5")
@@ -1075,10 +1037,14 @@ def main() -> int:
         server_help = run_captured([str(server), "--help"], bundle)
         check(server_help.returncode == 0 and "TsubasaSharp.ServerHost serve --config" in server_help.stdout and "QUIC-STREAM/1" in server_help.stdout,
               f"ServerHost --help failed ({server_help.returncode}): {server_help.stderr}")
+        service_help = run_captured([str(server), "service", "--help"], bundle)
+        check(service_help.returncode == 0 and "service install" in service_help.stdout
+              and "service uninstall" in service_help.stdout and "service status" in service_help.stdout,
+              f"ServerHost service --help failed ({service_help.returncode}): {service_help.stderr}")
         template_check = run_captured([str(cli), "check-config", "--config", str(bundle / "config/client.example.json")], bundle)
         check(template_check.returncode == 0 and "check-config: accepted" in template_check.stdout and "carrier: QUIC-STREAM/1" in template_check.stdout,
               f"packaged CLI rejected config/client.example.json ({template_check.returncode}): {template_check.stderr} {template_check.stdout}")
-        print("SMOKE PASS: packaged CLI help, ServerHost --help and client config template check-config")
+        print("SMOKE PASS: packaged CLI help, ServerHost --help/service --help and client config template check-config")
         temp_root = Path(tempfile.mkdtemp(prefix="tsubasa-smoke-"))
         try:
             validate_server_example(bundle, manifest, server, temp_root)
