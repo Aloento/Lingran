@@ -482,10 +482,6 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
                 {
                     throw ParseFailure("firewall rule record is null or outside the owned TsubasaSharp-L3- name prefix");
                 }
-                if (!string.Equals(rule.DisplayName, rule.Name, StringComparison.Ordinal))
-                {
-                    throw ParseFailure($"firewall rule '{rule.Name}' DisplayName does not match its owned Name");
-                }
                 if (!string.Equals(rule.Direction, "Inbound", StringComparison.OrdinalIgnoreCase))
                 {
                     throw ParseFailure($"firewall rule '{rule.Name}' Direction '{rule.Direction ?? "<null>"}' is not Inbound");
@@ -511,7 +507,8 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
                 }
                 firewallRules.Add(new WindowsL3FirewallRule(
                     rule.Name,
-                    rule.DisplayName!,
+                    rule.DisplayName ?? "",
+                    rule.Description ?? "",
                     "Inbound",
                     "Allow",
                     protocol,
@@ -656,6 +653,7 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
     {
         public string? Name { get; init; }
         public string? DisplayName { get; init; }
+        public string? Description { get; init; }
         public string? Direction { get; init; }
         public string? Action { get; init; }
         public string? Protocol { get; init; }
@@ -790,9 +788,11 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
             $firewallRules = @()
             $firewallError = ''
             try {
-                $ownedFirewallRules = @(Get-CimInstance -Namespace 'root/StandardCimv2' -ClassName 'MSFT_NetFirewallRule' -Filter "DisplayName LIKE 'TsubasaSharp-L3-%'" -ErrorAction Stop)
+                $ownedFirewallRules = @(Get-CimInstance -Namespace 'root/StandardCimv2' -ClassName 'MSFT_NetFirewallRule' -Filter "ElementName LIKE 'TsubasaSharp-L3-%'" -ErrorAction Stop)
                 foreach ($rule in $ownedFirewallRules) {
-                    $ruleName = [string]$rule.Name
+                    # ElementName is the CIM property holding the rule's New-NetFirewallRule -Name value; the raw
+                    # MSFT_NetFirewallRule class has no queryable Name property (PowerShell adds a Name alias).
+                    $ruleName = [string]$rule.ElementName
                     if (-not $ruleName.StartsWith('TsubasaSharp-L3-', [System.StringComparison]::Ordinal)) { continue }
                     # The raw CIM enumeration is used only for the zero-match-safe name scan. Re-read the matched rule
                     # through Get-NetFirewallRule so enum properties (Direction/Action/Profile/Enabled) are emitted as
@@ -807,6 +807,7 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
                     $firewallRules += [pscustomobject]@{
                         name = $ruleName
                         displayName = [string]$typedRule.DisplayName
+                        description = [string]$typedRule.Description
                         direction = [string]$typedRule.Direction
                         action = [string]$typedRule.Action
                         protocol = [string]$portFilters[0].Protocol

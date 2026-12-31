@@ -2,9 +2,10 @@ name: Windows L3 dual-stack client host end-to-end (WSL2 Linux gateway)
 
 # Branch-scoped elevated windows-latest gate. Real Windows client Wintun + production L3TunHost + Windows client
 # TUN platform + MsQuic QUIC-L3/1 -> WSL2 Linux kernel gateway (netns + TUN + nftables NAT44/NAT66 + L3QuicServer)
-# -> Linux target namespace, dual-stack. A scoped temporary ULA default path on the existing WSL vEthernet gives the
-# production Windows client platform an active non-Wintun IPv6 default for bypass planning (hosted runner has none);
-# captured target /128 routes still use the client Wintun. The scoped inbound ICMPv4 type 3 / ICMPv6 type 1 firewall
+# -> Linux target namespace, dual-stack. No IPv6 default-path fixture is installed: when the host has no non-Wintun
+# IPv6 default, the production Windows client platform leaves non-relay IPv6 protected bypass prefixes explicit and
+# unrouted outside TUN (validated disjoint from capture routes); captured target /128 routes use the client Wintun.
+# The scoped inbound ICMPv4 type 3 / ICMPv6 type 1 firewall
 # allowances are owned, verified, journaled and rolled back by the production Windows client platform (the test no
 # longer creates temporary firewall rules). The WSL2 kernel is the second stack; this is NOT the Windows
 # WinDivert/Wintun server gateway (covered by l3-win-windivert-wsl-e2e.yml).
@@ -14,6 +15,7 @@ on:
     branches:
       - v1/agent/l3-win-full-e2e
       - v1/agent/l3-windows-next
+      - v1/agent/l3-windows-fulltunnel
   workflow_dispatch:
 
 permissions:
@@ -62,6 +64,11 @@ jobs:
           whoami /groups | Select-String -Pattern 'S-1-16-12288|S-1-16-16384|Administrators' | ForEach-Object { Write-Host $_.Line.Trim() }
           Get-NetAdapter -ErrorAction SilentlyContinue | Format-Table Name,ifIndex,InterfaceDescription,Status -AutoSize | Out-String | Write-Host
           Get-NetRoute -AddressFamily IPv6 -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -eq '::/0' } | Format-Table ifIndex,NextHop,RouteMetric -AutoSize | Out-String | Write-Host
+          Write-Host '--- second Windows stack capability probe ---'
+          Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object Name,VirtualizationFirmwareEnabled,SecondLevelAddressTranslationExtensions,VMMonitorModeExtensions | Format-List | Out-String | Write-Host
+          Get-Command New-VM,Get-VM -ErrorAction SilentlyContinue | Select-Object Name,Source | Format-Table -AutoSize | Out-String | Write-Host
+          Get-Service vmms,vmcompute -ErrorAction SilentlyContinue | Select-Object Name,Status,StartType | Format-Table -AutoSize | Out-String | Write-Host
+          'Microsoft-Hyper-V-All','HypervisorPlatform','Containers' | ForEach-Object { Get-WindowsOptionalFeature -Online -FeatureName $_ -ErrorAction SilentlyContinue } | Select-Object FeatureName,State | Format-Table -AutoSize | Out-String | Write-Host
           wsl.exe --status 2>&1 | Out-String | Write-Host
           docker info --format '{{.OSType}} {{.Isolation}}' 2>&1 | Out-String | Write-Host
           exit 0
@@ -222,7 +229,7 @@ jobs:
           $evidenceText = Get-Content $evidence -Raw
           $markers = @(
             'WSL_E2E_ACTIVE', 'WSL_E2E_ADAPTER_BASELINE_STABLE', 'WSL_E2E_CLIENT_READY', 'WSL_E2E_PLATFORM_APPLY_VERIFIED', 'WSL_E2E_CLIENT_FIREWALL_RULE_ADDED',
-            'WSL_E2E_CLIENT_FIREWALL_RULE_REMOVED', 'WSL_E2E_IPV6_DEFAULT_PATH_FIXTURE_ADDED', 'WSL_E2E_IPV6_DEFAULT_PATH_FIXTURE_REMOVED',
+            'WSL_E2E_CLIENT_FIREWALL_RULE_REMOVED', 'WSL_E2E_IPV6_DEFAULT_PATH_NOT_ADDED',
             'WSL_E2E_UDP4_ECHO_VERIFIED', 'WSL_E2E_TCP4_ECHO_VERIFIED',
             'WSL_E2E_ICMP4_ECHO_VERIFIED', 'WSL_E2E_ICMP4_ERROR_VERIFIED',
             'WSL_E2E_UDP6_ECHO_VERIFIED', 'WSL_E2E_TCP6_ECHO_VERIFIED',
@@ -237,6 +244,7 @@ jobs:
           if ($evidenceText -notmatch 'owner=windows_l3_client_platform') { Write-Host 'Evidence does not attribute ICMP firewall allowances to the production Windows client platform'; exit 1 }
           if ($evidenceText -notmatch 'product_owned_firewall_rules_removed=True') { Write-Host 'Evidence does not verify product-owned firewall rollback'; exit 1 }
           if ($evidenceText -match 'FIREWALL_RULE_ADDED[^\r\n]*temporary=True') { Write-Host 'Evidence still relies on temporary test-owned firewall rules'; exit 1 }
+          if ($evidenceText -match 'IPV6_DEFAULT_PATH_FIXTURE_ADDED') { Write-Host 'Evidence still relies on a temporary IPv6 default-path fixture'; exit 1 }
           if ($evidenceText -notmatch 'ipv6_host_e2e=True') { Write-Host 'Evidence does not assert ipv6_host_e2e=True'; exit 1 }
           if ($evidenceText -notmatch 'ipv6_gateway_wsl=True') { Write-Host 'Evidence does not assert ipv6_gateway_wsl=True'; exit 1 }
           if (-not (Test-Path (Join-Path $stateDir 'gateway-stopped'))) { Write-Host 'gateway-stopped marker missing'; exit 1 }
