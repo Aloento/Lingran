@@ -316,6 +316,10 @@ public sealed class UdpFecLoopbackTests
         await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: options);
         await session.StartAsync(ct);
         Assert.Equal(ClientRuntimeState.Connected, session.State);
+        // Pin the server receiver clock so the 80 ms minimum block deadline cannot expire the block
+        // before the parity datagrams are processed when CI scheduling stalls between callbacks.
+        long receiverNowMs = Environment.TickCount64;
+        harness.Server.SetUdpFecReceiverClockForTesting(receiverNowMs);
         await using IEntryUdpFlow flow = await session.OpenUdpExitAsync(LoopbackRequest(), ct);
         UdpExitAuthorizationContext context = Assert.Single(harness.UdpAuthorizer.Contexts);
         uint flowTag = context.FlowId;
@@ -343,8 +347,9 @@ public sealed class UdpFecLoopbackTests
         Assert.True(await ThinQuicTestData.WaitUntilAsync(() =>
         {
             QuicStreamSessionServer.UdpFecFlowDiagnostics? d = harness.Server.GetUdpFecDiagnosticsForTesting(flowTag);
-            return d is { BlocksCompleted: >= 1, ParitySymbolsReceived: >= 1, RetainedBytes: 0 } && d.Value.MalformedDrops == 0;
-        }, TimeSpan.FromSeconds(10)));
+            return d is { BlocksCompleted: >= 1, ParitySymbolsReceived: >= 1, ActiveBlocks: 0 } && d.Value.MalformedDrops == 0;
+        }, TimeSpan.FromSeconds(10)),
+            "Server did not receive the block parity and complete the block: " + harness.Server.GetUdpFecDiagnosticsForTesting(flowTag));
         QuicStreamSessionServer.UdpFecFlowDiagnostics server = harness.Server.GetUdpFecDiagnosticsForTesting(flowTag)!.Value;
         Assert.Equal(8, server.DataSymbolsReceived);
         Assert.True(server.ParitySymbolsReceived >= 1);
@@ -354,6 +359,21 @@ public sealed class UdpFecLoopbackTests
         Assert.Equal(0, server.MalformedDrops);
         Assert.Equal(0, server.BlockConflicts);
         Assert.Equal(0, server.MemoryDrops);
+        // With the receiver clock pinned the completed block is released immediately and only its
+        // single bounded tombstone (32 bytes) remains charged until the deadline sweep.
+        Assert.Equal(0, server.ActiveBlocks);
+        Assert.Equal(32, server.RetainedBytes);
+        harness.Server.SetUdpFecReceiverClockForTesting(receiverNowMs + 10_000);
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(() =>
+        {
+            QuicStreamSessionServer.UdpFecFlowDiagnostics? d = harness.Server.GetUdpFecDiagnosticsForTesting(flowTag);
+            return d is { BlocksCompleted: 1, RetainedBytes: 0, ActiveBlocks: 0, TombstonesExpired: >= 1 };
+        }, TimeSpan.FromSeconds(10)),
+            "Server did not purge the block tombstone after its deadline: " + harness.Server.GetUdpFecDiagnosticsForTesting(flowTag));
+        server = harness.Server.GetUdpFecDiagnosticsForTesting(flowTag)!.Value;
+        Assert.Equal(0, server.BlocksExpired);
+        Assert.Equal(0, server.OutOfWindowDrops);
+        harness.Server.SetUdpFecReceiverClockForTesting(null);
         Assert.Equal(0, session.FecUdpReceiveCreditUsed);
 
         await flow.DisposeAsync();
@@ -392,6 +412,10 @@ public sealed class UdpFecLoopbackTests
         await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: options);
         await session.StartAsync(ct);
         Assert.Equal(ClientRuntimeState.Connected, session.State);
+        // Pin the server receiver clock so the 80 ms minimum block deadline cannot expire the block
+        // before the parity datagrams are processed when CI scheduling stalls between callbacks.
+        long receiverNowMs = Environment.TickCount64;
+        harness.Server.SetUdpFecReceiverClockForTesting(receiverNowMs);
         await using IEntryUdpFlow flow = await session.OpenUdpExitAsync(LoopbackRequest(), ct);
         UdpExitAuthorizationContext context = Assert.Single(harness.UdpAuthorizer.Contexts);
         uint flowTag = context.FlowId;
@@ -417,13 +441,24 @@ public sealed class UdpFecLoopbackTests
         Assert.True(await ThinQuicTestData.WaitUntilAsync(() =>
         {
             QuicStreamSessionServer.UdpFecFlowDiagnostics? d = harness.Server.GetUdpFecDiagnosticsForTesting(flowTag);
-            return d is { BlocksCompleted: 1, RetainedBytes: 0 };
-        }, TimeSpan.FromSeconds(10)));
+            return d is { BlocksCompleted: 1, ActiveBlocks: 0 };
+        }, TimeSpan.FromSeconds(10)),
+            "Server did not complete the negotiated block: " + harness.Server.GetUdpFecDiagnosticsForTesting(flowTag));
+        harness.Server.SetUdpFecReceiverClockForTesting(receiverNowMs + 10_000);
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(() =>
+        {
+            QuicStreamSessionServer.UdpFecFlowDiagnostics? d = harness.Server.GetUdpFecDiagnosticsForTesting(flowTag);
+            return d is { BlocksCompleted: 1, RetainedBytes: 0, ActiveBlocks: 0, TombstonesExpired: >= 1 };
+        }, TimeSpan.FromSeconds(10)),
+            "Server did not purge the negotiated block tombstone after its deadline: " + harness.Server.GetUdpFecDiagnosticsForTesting(flowTag));
         QuicStreamSessionServer.UdpFecFlowDiagnostics server = harness.Server.GetUdpFecDiagnosticsForTesting(flowTag)!.Value;
         Assert.Equal(0, server.MalformedDrops);
         Assert.Equal(0, server.MemoryDrops);
         Assert.Equal(0, server.CapacityDrops);
         Assert.Equal(0, server.BlockConflicts);
+        Assert.Equal(0, server.BlocksExpired);
+        Assert.Equal(0, server.OutOfWindowDrops);
+        harness.Server.SetUdpFecReceiverClockForTesting(null);
         await flow.DisposeAsync();
         Assert.True(await ThinQuicTestData.WaitUntilAsync(
             () => harness.Server.Statistics.ActiveFlows == 0 && harness.Server.Statistics.CompletedFlows == 1, TimeSpan.FromSeconds(10)));
