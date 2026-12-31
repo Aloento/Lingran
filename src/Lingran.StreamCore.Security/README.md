@@ -143,7 +143,7 @@ Local verification on the Windows 10 10.0.19045 host (no TLS 1.3 provider, engin
 StreamCore commit `3e4b3016`):
 
 ```
-C:/Users/Aloento/.dotnet/dotnet.exe test tests/Lingran.StreamCore.Security.Tests/Lingran.StreamCore.Security.Tests.csproj --nologo -v:m
+dotnet test tests/Lingran.StreamCore.Security.Tests/Lingran.StreamCore.Security.Tests.csproj --nologo -v:m
 -> 71 passed, 13 skipped, 0 failed (84 total)
 ```
 
