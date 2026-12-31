@@ -119,8 +119,12 @@ public sealed class ServerHostMacOsServiceTests
         string path = HostConfigJson.Write(directory, document);
         using var output = new StringWriter();
         using var error = new StringWriter();
+        // A leading slash is absolute on both Windows and POSIX, but the ".." segment is non-canonical on both,
+        // unlike /usr/local/... which is a valid canonical POSIX path on Linux.
+        const string nonCanonicalExecutable = "/usr/../local/libexec/tsubasa/TsubasaSharp.ServerHost";
+        Assert.Throws<ArgumentException>(() => L3MacOsLaunchDaemonDefinition.ForL3Gateway(nonCanonicalExecutable, path));
         int exit = await ServerHostCommandLine.RunAsync(
-            ["service", "render", "--config", path, "--server-executable", "/usr/local/libexec/tsubasa/TsubasaSharp.ServerHost"],
+            ["service", "render", "--config", path, "--server-executable", nonCanonicalExecutable],
             output, error, CancellationToken.None, MacOsMappingOptions);
         Assert.Equal(2, exit);
         Assert.Contains("canonical absolute macOS paths", error.ToString(), StringComparison.Ordinal);
