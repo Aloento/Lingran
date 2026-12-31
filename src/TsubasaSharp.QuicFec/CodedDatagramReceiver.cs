@@ -304,6 +304,10 @@ public sealed class CodedDatagramReceiver : IDisposable
             OutOfWindowDrops++;
             return;
         }
+        // Record that this in-window block has reached the receiver even when its allocation
+        // is refused under memory pressure. A later report can then explicitly tell the sender
+        // that the delivery cursor still has no symbols, instead of silently reporting nothing.
+        if ((long)header.BlockId > _highestSeenBlockId) _highestSeenBlockId = header.BlockId;
         try
         {
             if (header.Type == FecDatagramType.Data)
@@ -736,7 +740,13 @@ public sealed class CodedDatagramReceiver : IDisposable
                 if (_readyCompletedSamples[i].MetadataKnown) { hasRawSample = true; break; }
             }
         }
-        if (!pending && !hasRawSample && _nextDeliverBlockId == _lastReportedCumBlockId) return;
+        // A block that was observed but could not be retained (for example a memory drop at
+        // the shared receive ledger) has no live entry. Keep reporting while the highest
+        // observed block is still at or ahead of the delivery cursor so the sender learns that
+        // this cursor has no symbols and can repair/retransmit it. Without this, an idle
+        // receiver whose only remaining work is a dropped block never emits another report.
+        bool missingCursorBlock = _highestSeenBlockId >= _nextDeliverBlockId;
+        if (!pending && !hasRawSample && !missingCursorBlock && _nextDeliverBlockId == _lastReportedCumBlockId) return;
         long elapsed = nowMs - _lastReportAtMs;
         if (elapsed >= _reportIntervalMs || ((_reportNeeded || hasRawSample) && elapsed >= 5))
         {
@@ -772,15 +782,28 @@ public sealed class CodedDatagramReceiver : IDisposable
                 candidates.Add(block);
         }
         candidates.Sort((a, b) => a.BlockId.CompareTo(b.BlockId));
-        int count = Math.Min(candidates.Count, QuicFecProtocol.MaxReportEntries);
+        // If the delivery cursor block was seen but could not be retained at all, it has no
+        // ReceiveBlock entry. Surface it as a zero-symbol live entry: absence alone cannot
+        // distinguish a dropped block from one still queued locally, while this explicit
+        // report lets the sender apply its normal settled/HARQ/direct-retransmit gates.
+        bool syntheticCursorEntry = _highestSeenBlockId >= _nextDeliverBlockId
+            && !_blocks.ContainsKey(_nextDeliverBlockId);
+        int candidateLimit = Math.Min(candidates.Count,
+            syntheticCursorEntry ? QuicFecProtocol.MaxReportEntries - 1 : QuicFecProtocol.MaxReportEntries);
+        int count = candidateLimit + (syntheticCursorEntry ? 1 : 0);
         var entries = new FecReportV2Entry[count];
-        for (int i = 0; i < count; i++)
+        int entryOffset = 0;
+        if (syntheticCursorEntry)
+        {
+            entries[entryOffset++] = new FecReportV2Entry(_nextDeliverBlockId, 0, 0, 0, 0);
+        }
+        for (int i = 0; i < candidateLimit; i++)
         {
             ReceiveBlock block = candidates[i];
             int rawParity = block.MetadataKnown
                 ? CountParityBelow(block.RawParityMaskLow, block.RawParityMaskHigh, block.ParityPlanned)
                 : block.ParityCount;
-            entries[i] = new FecReportV2Entry(
+            entries[entryOffset + i] = new FecReportV2Entry(
                 block.BlockId,
                 GetLiveReportMask(block),
                 (ushort)Math.Min(block.ParityCount, _rMax),

@@ -58,6 +58,63 @@ public sealed class ReceiverHardeningTests
     }
 
     [Fact]
+    public void Memory_dropped_delivery_cursor_is_reported_and_recovered_after_pressure_eases()
+    {
+        QuicFecOptions options = Options(maxBlockK: 8, maxParityR: 8);
+        FecCapabilities negotiated = Negotiated(maxBlockK: 8, maxParityR: 8);
+        var credit = new FecReceiveCredit(25000);
+        // Occupy almost all of the shared connection receive ledger, modelling queued chunks
+        // held by another flow on the same connection.
+        Assert.Equal(23900, credit.TryAcquire(23900));
+        var delivered = new List<byte[]>();
+        var reports = new List<FecReportV2Frame>();
+        var receiver = new CodedDatagramReceiver(7, options, negotiated, 60,
+            data => { delivered.Add(data.ToArray()); return true; }, null,
+            frame => reports.Add(Assert.IsType<FecReportV2Frame>(frame)), credit);
+
+        for (ushort index = 0; index < 8; index++)
+            receiver.OnDatagram(Data(blockId: 0, blockK: 8, index, symbolBytes: 64, dataLen: 64), index);
+        Assert.Equal(1u, receiver.NextDeliverBlockId);
+        Assert.Equal(8, delivered.Count);
+        receiver.Tick(1000);
+        Assert.NotEmpty(reports);
+        // A second flow's queued chunks take more shared connection credit before the cursor
+        // block arrives. The cursor is exempt from reserve headroom, but the hard ledger still
+        // refuses an allocation that would actually exceed the connection window.
+        Assert.Equal(600, credit.TryAcquire(600));
+
+        // The cursor block has arrived, but the ledger cannot retain it.
+        receiver.OnDatagram(Data(blockId: 1, blockK: 8, index: 0, symbolBytes: 64, dataLen: 64), 1010);
+        Assert.Equal(1, receiver.MemoryDrops);
+        Assert.Equal(0, receiver.RetainedBlockCount);
+        int before = reports.Count;
+        receiver.Tick(1020);
+        Assert.Equal(before + 1, reports.Count);
+        FecReportV2Frame report = reports[^1];
+        FecReportV2Entry cursor = Assert.Single(report.Entries);
+        Assert.Equal(1u, cursor.BlockId);
+        Assert.Equal(0UL, cursor.DataReceivedMask);
+        Assert.Equal(0, cursor.ParityReceivedCount);
+        Assert.Equal(0, cursor.RawDataReceivedCount);
+        Assert.Equal(0, cursor.RawParityReceivedCount);
+
+        // Once the application/other flow releases credit, the cursor can be repaired from
+        // parity without any DATA retransmission.
+        credit.Release(24500);
+        for (ushort parity = 0; parity < 8; parity++)
+            receiver.OnDatagram(Repair(blockId: 1, blockK: 8, index: (ushort)(8 + parity), symbolBytes: 64), 1030 + parity);
+        // A later FIN proves block 1 is not the final block, so its recovered last symbol
+        // is emitted at W bytes; without that proof ordered delivery must wait for its length.
+        receiver.OnControlFrame(new FecFinFrame(2, 7, 64), 1050);
+        Assert.Equal(2u, receiver.NextDeliverBlockId);
+        Assert.Equal(2, receiver.BlocksCompleted);
+        Assert.Equal(16, delivered.Count);
+        Assert.Equal(1024, receiver.DeliveredBytes);
+        Assert.Equal(0, receiver.RetainedBlockBytes);
+        Assert.Equal(0, credit.UsedBytes);
+    }
+
+    [Fact]
     public void Delivery_backpressure_retains_block_and_retries_on_tick_without_double_delivery()
     {
         QuicFecOptions options = Options(maxBlockK: 8, maxParityR: 4);
