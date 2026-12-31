@@ -11,6 +11,7 @@ using System.Text.Json;
 using TsubasaSharp.Client.Net;
 using TsubasaSharp.L3;
 using TsubasaSharp.L3.Hosts;
+using TsubasaSharp.L3.Hosts.Windows;
 using TsubasaSharp.SplitTun.Addressing;
 using TsubasaSharp.SplitTun.Platform;
 using TsubasaSharp.SplitTun.Routing;
@@ -417,6 +418,7 @@ public sealed class WindowsL3WslClientEndToEndTests
         var host = new L3WindowsPowerShellSystem("powershell.exe");
         L3TunHost? clientHost = null;
         ITunDevice? preOpenedTun = null;
+        WindowsL3PowerShellSession? readinessSession = null;
         var clientTunWrites = new ConcurrentQueue<string>();
         WindowsL3WslObservedClientPlatform? platformObserver = null;
         string firewallRuleName = "TsubasaSharp-L3-Wsl-E2E-" + suffix;
@@ -448,8 +450,10 @@ public sealed class WindowsL3WslClientEndToEndTests
                 capturePrefixes.Add(IpPrefix.Parse(DeniedV6 + "/128"));
             }
             // Create the real Wintun adapter ahead of the handshake and let Windows finish its asynchronous adapter/
-            // auto-configuration (link-local/routes) before the platform transaction snapshots the baseline. L3TunHost
-            // remains the owner of the real device through its documented test/embedding seam; no platform code is bypassed.
+            // auto-configuration (link-local/APIPA/routes) before the platform transaction snapshots the baseline.
+            // The same pre-warmed PowerShell worker is later handed to the production platform, so readiness polling
+            // does not add a second cold start. L3TunHost remains the owner of the real device through its documented
+            // test/embedding seam; no platform code is bypassed.
             preOpenedTun = TunDeviceFactory.Create(new TunDeviceOptions
             {
                 InterfaceName = clientTunName,
@@ -457,18 +461,15 @@ public sealed class WindowsL3WslClientEndToEndTests
                 WintunTunnelType = "TsubasaSharp-L3-Wsl-Client",
                 WintunDllPath = wintunDll,
             });
-            var settleWait = Stopwatch.StartNew();
-            while (settleWait.Elapsed < TimeSpan.FromSeconds(20))
+            readinessSession = new WindowsL3PowerShellSession(WindowsL3ClientTunBackend.DefaultPowerShellExecutable, WindowsL3ClientTunBackend.PowerShellWorkerScript);
+            using (var warmupTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
             {
-                IReadOnlyList<L3WindowsAdapterInfo> preAdapters = await host.GetAdaptersAsync();
-                L3WindowsAdapterInfo? pre = preAdapters.FirstOrDefault(a => string.Equals(a.Name, clientTunName, StringComparison.OrdinalIgnoreCase));
-                IReadOnlyList<L3WindowsIpInterfaceInfo> preInterfaces = await host.GetIpInterfacesAsync();
-                bool ready4 = pre is not null && preInterfaces.Any(i => i.InterfaceIndex == pre.InterfaceIndex && !i.Ipv6 && string.Equals(i.ConnectionState, "Connected", StringComparison.OrdinalIgnoreCase));
-                bool ready6 = pre is not null && preInterfaces.Any(i => i.InterfaceIndex == pre.InterfaceIndex && i.Ipv6 && string.Equals(i.ConnectionState, "Connected", StringComparison.OrdinalIgnoreCase));
-                if (pre is not null && string.Equals(pre.Status, "Up", StringComparison.OrdinalIgnoreCase) && ready4 && ready6) break;
-                await Task.Delay(200);
+                await readinessSession.WarmupAsync(warmupTimeout.Token);
             }
-            await Task.Delay(TimeSpan.FromSeconds(3));
+            var readinessBackend = new WindowsL3ClientTunBackend(readinessSession, options: null);
+            var readinessClock = Stopwatch.StartNew();
+            _ = await WaitForStableAdapterBaselineAsync(readinessBackend, clientTunName, TimeSpan.FromSeconds(75));
+            Emit($"WSL_E2E_ADAPTER_BASELINE_STABLE interface={clientTunName} wait_ms={readinessClock.ElapsedMilliseconds} min_settle_ms=12000 stable_reads=5 poll_ms=400 tentative_rejected=True");
             var clientOptions = new L3TunHostOptions
             {
                 RemoteEndPoint = new IPEndPoint(IPAddress.Parse(wslIp), port),
@@ -487,7 +488,13 @@ public sealed class WindowsL3WslClientEndToEndTests
                     preOpenedTun = null;
                     return new WindowsL3WslObservedClientTun(handoff, clientTunWrites);
                 },
-                CreatePlatform = request => platformObserver = new WindowsL3WslObservedClientPlatform(L3ClientTunPlatforms.Create(request)),
+                CreatePlatform = request =>
+                {
+                    WindowsL3PowerShellSession warmSession = readinessSession ?? throw new XunitException("The pre-warmed Windows PowerShell session was not available for the client platform.");
+                    var platform = WindowsL3ClientTunPlatform.CreateForTesting(request, new TsubasaSharp.Tun.Platform.SystemCommandRunner(), WindowsL3ClientTunBackend.DefaultPowerShellExecutable, windowsOptions: null, session: warmSession);
+                    platformObserver = new WindowsL3WslObservedClientPlatform(platform);
+                    return platformObserver;
+                },
             };
             using var startTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(210));
             clientHost = await L3TunHost.StartAsync(clientOptions, startTimeout.Token);
@@ -498,7 +505,9 @@ public sealed class WindowsL3WslClientEndToEndTests
             Assert.Equal(1, platformObserver.ApplyCount);
             Assert.True(platformObserver.ApplyElapsed < TimeSpan.FromSeconds(10),
                 $"Windows client platform apply took {platformObserver.ApplyElapsed.TotalMilliseconds:F0} ms, exceeding the fixed 10-second lease reservation/control budget.");
-            Emit($"WSL_E2E_PLATFORM_APPLY_VERIFIED elapsed_ms={platformObserver.ApplyElapsed.TotalMilliseconds:F0} apply_count=1 default_reservation_ms=10000 default_control_timeout_ms=10000 default_offer_to_confirm_ms=10000 timeout_overrides=none warm_worker=True");
+            bool warmWorker = readinessSession is not null && readinessSession.ProcessStartCount == 1 && readinessSession.HasLiveProcess;
+            Assert.True(warmWorker, "The client platform apply did not reuse the single pre-warmed Windows PowerShell worker process.");
+            Emit($"WSL_E2E_PLATFORM_APPLY_VERIFIED elapsed_ms={platformObserver.ApplyElapsed.TotalMilliseconds:F0} apply_count=1 default_reservation_ms=10000 default_control_timeout_ms=10000 default_offer_to_confirm_ms=10000 timeout_overrides=none warm_worker={warmWorker} worker_process_starts={readinessSession!.ProcessStartCount} worker_live={readinessSession.HasLiveProcess}");
             L3LeaseSnapshot lease = clientHost.Lease ?? throw new XunitException("client did not receive a lease.");
             Assert.True(L3AddressFamilies.Contains(lease.FamilyMask, L3AddressFamilies.IPv4), "lease has no IPv4 family.");
             IPAddress leaseV4 = lease.Ipv4Address ?? throw new XunitException("lease has no IPv4 address.");
@@ -527,9 +536,11 @@ public sealed class WindowsL3WslClientEndToEndTests
             // sockets. The production Windows client platform deliberately does not manage firewall/WFP state; a real
             // deployment (service/installer) must add an inbound ICMPv4 error allowance scoped to the tunnel. This
             // temporary test rule models exactly that prerequisite on the owned adapter/lease and is removed in finally.
+            // Mark the unique rule as cleanup-owned before creating it so a failure after the OS creates the rule
+            // (output parsing, assertion, cancellation) still attempts removal and verification in finally.
+            firewallRuleAdded = true;
             string firewallRule = await RunPowerShellAsync($"New-NetFirewallRule -Name '{firewallRuleName}' -DisplayName '{firewallRuleName}' -Description 'Temporary L3 WSL E2E inbound Destination Unreachable allowance scoped to the client tunnel lease' -Direction Inbound -Action Allow -Protocol ICMPv4 -IcmpType 3 -InterfaceAlias '{clientTunName}' -LocalAddress '{leaseV4}' -Profile Any -Enabled True -ErrorAction Stop | Out-String", required: true);
             Assert.Matches(@"Enabled\s*:\s*True", firewallRule);
-            firewallRuleAdded = true;
             Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_ADDED name={firewallRuleName} protocol=ICMPv4 icmp_type=3 direction=Inbound interface={clientTunName} local_address={leaseV4} temporary=True");
             Emit($"WSL_E2E_CLIENT_READY interface='{clientHost.InterfaceName}' index={clientIndex} status='{clientStatus}' leaseV4={leaseV4} leaseV6={leaseV6} mtu={lease.Mtu} platformApplied=True server={wslIp}:{port} capture=target-and-denied-split");
 
@@ -782,6 +793,7 @@ public sealed class WindowsL3WslClientEndToEndTests
         {
             if (preOpenedTun is not null) { try { await preOpenedTun.DisposeAsync(); } catch (Exception) { } }
             if (clientHost is not null) { try { await clientHost.DisposeAsync(); } catch (Exception) { } }
+            if (readinessSession is not null) { try { await readinessSession.DisposeAsync(); } catch (Exception) { } }
             string firewallCleanup = "not_added";
             if (firewallRuleAdded)
             {
@@ -810,6 +822,93 @@ public sealed class WindowsL3WslClientEndToEndTests
                 throw new XunitException($"Temporary ICMPv4 firewall rule '{firewallRuleName}' cleanup was not verified (state={firewallCleanup}).");
             }
         }
+    }
+
+    // Fresh Wintun adapters can add APIPA/link-local addresses and Local routes several seconds after creation.
+    // The platform deliberately refuses to journal a baseline that changes between PrepareAsync and ReadAsync, so
+    // the real-device gate must wait for OS auto-configuration to settle before the handshake starts. Readiness uses
+    // the production snapshot reader and the same relevant-state projection as the baseline (adapter/interface,
+    // TUN addresses and routes, all default routes, and routes intersecting the capture prefixes).
+    private static async Task<WindowsL3Snapshot> WaitForStableAdapterBaselineAsync(WindowsL3ClientTunBackend backend, string adapterName, TimeSpan timeout)
+    {
+        var clock = Stopwatch.StartNew();
+        var readyClock = new Stopwatch();
+        string? lastSignature = null;
+        int stableReads = 0;
+        WindowsL3Snapshot? last = null;
+        while (clock.Elapsed < timeout)
+        {
+            WindowsL3Snapshot snapshot = await backend.ReadSnapshotForTestingAsync();
+            last = snapshot;
+            WindowsL3Adapter? adapter = snapshot.Adapters.FirstOrDefault(candidate => string.Equals(candidate.Name, adapterName, StringComparison.OrdinalIgnoreCase));
+            if (adapter is not null && adapter.InterfaceIndex > 0 && string.Equals(adapter.Status, "Up", StringComparison.OrdinalIgnoreCase))
+            {
+                bool ready4 = snapshot.IpInterfaces.Any(row => row.InterfaceIndex == adapter.InterfaceIndex && row.AddressFamily == "IPv4" && string.Equals(row.ConnectionState, "Connected", StringComparison.OrdinalIgnoreCase));
+                bool ready6 = snapshot.IpInterfaces.Any(row => row.InterfaceIndex == adapter.InterfaceIndex && row.AddressFamily == "IPv6" && string.Equals(row.ConnectionState, "Connected", StringComparison.OrdinalIgnoreCase));
+                if (ready4 && ready6)
+                {
+                    if (!readyClock.IsRunning) readyClock.Start();
+                    bool tentative = snapshot.Addresses.Any(address => address.InterfaceIndex == adapter.InterfaceIndex
+                        && string.Equals(address.AddressState, "Tentative", StringComparison.OrdinalIgnoreCase));
+                    string signature = AdapterBaselineSignature(snapshot, adapter.InterfaceIndex);
+                    if (tentative)
+                    {
+                        stableReads = 0;
+                        lastSignature = null;
+                    }
+                    else if (lastSignature is not null && string.Equals(lastSignature, signature, StringComparison.Ordinal))
+                    {
+                        stableReads++;
+                    }
+                    else
+                    {
+                        lastSignature = signature;
+                        stableReads = 1;
+                    }
+                    if (stableReads >= 5 && readyClock.Elapsed >= TimeSpan.FromSeconds(12))
+                    {
+                        return snapshot;
+                    }
+                }
+            }
+            await Task.Delay(400);
+        }
+        string detail = last is null
+            ? "no snapshot was captured"
+            : $"adapters={last.Adapters.Length} addresses={last.Addresses.Length} routes={last.Routes.Length} stable_reads={stableReads} ready_ms={(readyClock.IsRunning ? readyClock.ElapsedMilliseconds : -1)}";
+        throw new XunitException($"The Wintun adapter '{adapterName}' did not reach a stable Up/Connected IPv4+IPv6 baseline within {timeout.TotalSeconds:F0}s ({detail}).");
+    }
+
+    private static string AdapterBaselineSignature(WindowsL3Snapshot snapshot, int interfaceIndex)
+    {
+        IpPrefix[] captures =
+        [
+            IpPrefix.Parse(AllowedV4 + "/32"),
+            IpPrefix.Parse(DeniedV4 + "/32"),
+            IpPrefix.Parse(AllowedV6 + "/128"),
+            IpPrefix.Parse(DeniedV6 + "/128"),
+        ];
+        var lines = new List<string>();
+        foreach (WindowsL3Adapter adapter in snapshot.Adapters.Where(candidate => candidate.InterfaceIndex == interfaceIndex))
+        {
+            lines.Add($"adapter|{adapter.Name}|{adapter.InterfaceIndex}|{adapter.InterfaceDescription}|{adapter.DriverDescription}|{adapter.ComponentId}|{adapter.Status}|{adapter.Guid}");
+        }
+        foreach (WindowsL3IpInterface row in snapshot.IpInterfaces.Where(candidate => candidate.InterfaceIndex == interfaceIndex))
+        {
+            lines.Add($"interface|{row.AddressFamily}|{row.Mtu}|{row.Metric}|{row.ConnectionState}|{row.Dhcp}|{row.RouterDiscovery}|{row.AutomaticMetric}|{row.ManagedAddressConfiguration}|{row.OtherStatefulConfiguration}|{row.DadTransmits}");
+        }
+        foreach (WindowsL3Address address in snapshot.Addresses.Where(candidate => candidate.InterfaceIndex == interfaceIndex))
+        {
+            lines.Add($"address|{address.AddressFamily}|{address.Address}|{address.PrefixLength}|{address.PrefixOrigin}|{address.SuffixOrigin}|{address.AddressState}|{address.SkipAsSource}");
+        }
+        foreach (WindowsL3Route route in snapshot.Routes.Where(candidate => candidate.InterfaceIndex == interfaceIndex
+            || candidate.Prefix.PrefixLength == 0
+            || captures.Any(capture => capture.IsIPv4 == candidate.Prefix.IsIPv4 && IpPrefixMath.Intersect([candidate.Prefix], [capture]).Length != 0)))
+        {
+            lines.Add($"route|{route.AddressFamily}|{route.Prefix}|{route.InterfaceIndex}|{route.NextHop}|{route.RouteMetric}|{route.Protocol}");
+        }
+        lines.Sort(StringComparer.Ordinal);
+        return string.Join("\n", lines);
     }
 }
 

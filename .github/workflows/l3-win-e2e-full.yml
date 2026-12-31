@@ -205,7 +205,7 @@ jobs:
           if (-not (Test-Path $evidence)) { Write-Host 'L3 WSL E2E evidence file missing'; exit 1 }
           $evidenceText = Get-Content $evidence -Raw
           $markers = @(
-            'WSL_E2E_ACTIVE', 'WSL_E2E_CLIENT_READY', 'WSL_E2E_PLATFORM_APPLY_VERIFIED', 'WSL_E2E_CLIENT_FIREWALL_RULE_ADDED',
+            'WSL_E2E_ACTIVE', 'WSL_E2E_ADAPTER_BASELINE_STABLE', 'WSL_E2E_CLIENT_READY', 'WSL_E2E_PLATFORM_APPLY_VERIFIED', 'WSL_E2E_CLIENT_FIREWALL_RULE_ADDED',
             'WSL_E2E_CLIENT_FIREWALL_RULE_REMOVED',
             'WSL_E2E_UDP4_ECHO_VERIFIED', 'WSL_E2E_TCP4_ECHO_VERIFIED',
             'WSL_E2E_ICMP4_ECHO_VERIFIED', 'WSL_E2E_ICMP4_ERROR_VERIFIED',

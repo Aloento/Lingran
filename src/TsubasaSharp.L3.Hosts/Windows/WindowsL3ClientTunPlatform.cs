@@ -233,8 +233,14 @@ public sealed class WindowsL3ClientTunPlatform : IL3ClientTunPlatform
     {
         if (_disposed) return;
         _disposed = true;
-        await DisposeStoreAsync().ConfigureAwait(false);
-        if (_session is not null) await _session.DisposeAsync().ConfigureAwait(false);
+        try
+        {
+            await DisposeStoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            if (_session is not null) await _session.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     private static void ValidateLeaseAndPlan(L3LeaseSnapshot lease, PlatformTunPlan plan, string requestedInterfaceName)
