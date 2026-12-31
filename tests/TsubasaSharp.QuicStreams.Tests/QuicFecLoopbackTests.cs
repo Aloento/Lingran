@@ -113,6 +113,46 @@ public sealed class QuicFecLoopbackTests
     }
 
     [ThinQuicFact]
+    public async Task Fec_memory_dropped_delivery_cursor_is_repaired_after_shared_credit_is_released()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        QuicFecOptions fec = FecOptions();
+        var connector = new TestConnector();
+        connector.Handler = (_, _) => ValueTask.FromResult<ITcpExitConnection>(new ScriptedExitConnection(echo: true));
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = fec }, connector: connector, cancellationToken: ct);
+        QuicStreamClientOptions options = harness.ClientOptions(fec: FecOptions());
+        await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: options);
+        await session.StartAsync(ct);
+
+        IEntryTcpFlow raw = await session.OpenTcpExitAsync(Request(), ct);
+        QuicFecTcpFlow flow = Assert.IsType<QuicFecTcpFlow>(raw);
+        int reserved = new QuicFecOptions().ConnectionWindowBytes - 2048;
+        Assert.Equal(reserved, flow.Flow.ReserveReceiveCreditForTesting(reserved));
+        try
+        {
+            byte[] payload = ThinQuicTestData.Payload(100_000 + 53);
+            await WriteChunkedAsync(flow, payload, ct);
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(
+                () => session.GetFecFlowStatisticsSnapshots().Any(s => s.MemoryDrops > 0),
+                TimeSpan.FromSeconds(15)), "Client receiver never dropped an echoed block under receive-credit pressure.");
+            flow.Flow.ReleaseReceiveCreditForTesting(reserved);
+            reserved = 0;
+
+            byte[] echoed = await ReadExactlyFlowAsync(flow, payload.Length, ct);
+            Assert.True(payload.AsSpan().SequenceEqual(echoed));
+            QuicFecFlowStatistics[] serverFlows = [.. harness.Server.GetFecFlowStatisticsSnapshots()];
+            Assert.Contains(serverFlows, s => s.HarqRepairSymbolsSent > 0 || s.DirectRetransmits > 0);
+            Assert.Contains(session.GetFecFlowStatisticsSnapshots(), s => s.BlocksCompleted > 0);
+        }
+        finally
+        {
+            if (reserved > 0) flow.Flow.ReleaseReceiveCreditForTesting(reserved);
+        }
+    }
+
+    [ThinQuicFact]
     public async Task Fec_adapter_bounds_paused_datagram_output_and_keeps_control_frames_moving()
     {
         using var timeout = new CancellationTokenSource(ScenarioTimeout);

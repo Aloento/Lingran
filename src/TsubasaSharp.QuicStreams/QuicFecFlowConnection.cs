@@ -194,6 +194,10 @@ internal sealed class QuicFecFlowConnection
         return $"[flow={_flowId} finished={Volatile.Read(ref _finished)} controlEof={Volatile.Read(ref _controlEof)} failureCode={Volatile.Read(ref _failureCode)} datagramOutstanding={Volatile.Read(ref _datagramOutstanding)} datagramProducers={Volatile.Read(ref _datagramProducers)} datagramSlots={_datagramSlots.CurrentCount} controlSlots={_controlSlots.CurrentCount} {outState} {sendState} {recvState}]";
     }
 
+    internal int ReserveReceiveCreditForTesting(int bytes) => _receiveCredit.TryAcquire(bytes);
+
+    internal void ReleaseReceiveCreditForTesting(int bytes) => _receiveCredit.Release(bytes);
+
     internal QuicFecFlowStatistics GetStatistics()
     {
         long dataSent, repairSent, initialRepair, harqRepair, harqRounds, directRetransmits, directRounds;
