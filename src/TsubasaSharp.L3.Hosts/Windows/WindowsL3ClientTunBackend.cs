@@ -835,10 +835,12 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
 
         function Invoke-Tsl3Mutations {
             param([object[]]$Operations)
+            $operationIndex = 0
             foreach ($operation in @($Operations)) {
                 if ($null -eq $operation) { continue }
                 $kind = [string]$operation.kind
                 $propertyNames = @($operation.PSObject.Properties | ForEach-Object { $_.Name })
+                try {
                 switch ($kind) {
                     'setInterface' {
                         $parameters = @{ InterfaceIndex = [int]$operation.ifIndex; AddressFamily = [string]$operation.addressFamily; PolicyStore = 'ActiveStore'; ErrorAction = 'Stop' }
@@ -876,6 +878,15 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
                     }
                     default { throw ('Unsupported Windows L3 client TUN mutation: ' + $kind) }
                 }
+                } catch {
+                    $target = ''
+                    if ($propertyNames -contains 'destinationPrefix') { $target = [string]$operation.destinationPrefix }
+                    elseif ($propertyNames -contains 'name') { $target = [string]$operation.name }
+                    elseif ($propertyNames -contains 'ipAddress') { $target = [string]$operation.ipAddress }
+                    $ifIndexText = if ($propertyNames -contains 'ifIndex') { [string]$operation.ifIndex } else { '' }
+                    throw ('Windows L3 mutation failed at operation index ' + $operationIndex + ' (kind=' + $kind + ', ifIndex=' + $ifIndexText + ', target=' + $target + '): ' + [string]$_.Exception.Message)
+                }
+                $operationIndex++
             }
             return [ordered]@{ ok = $true; snapshot = (Get-Tsl3Snapshot) }
         }
