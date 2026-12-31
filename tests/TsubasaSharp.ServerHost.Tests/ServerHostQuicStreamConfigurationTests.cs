@@ -129,7 +129,7 @@ public sealed class ServerHostQuicStreamConfigurationTests
         Assert.True(enabled.Options!.Fec.Enabled);
         Assert.Equal(32, enabled.Options.Fec.MaxBlockK);
         Assert.Equal(1200, enabled.Options.Fec.MaxSymbolBytes);
-        Assert.True(enabled.Options.EnableDatagrams);
+        Assert.False(enabled.Options.EnableDatagrams);
         Assert.False(enabled.Options.Fec.UdpFec);
 
         QuicStreamConfiguredOptions disabled = await QuicStreamServerConfiguration.CreateAsync(
@@ -143,7 +143,7 @@ public sealed class ServerHostQuicStreamConfigurationTests
             new ServerHostOptions { EnableQuicFec = true }, CancellationToken.None);
         Assert.True(forced.Succeeded, HostConfigJson.Describe(forced.Diagnostics));
         Assert.True(forced.Options!.Fec.Enabled);
-        Assert.True(forced.Options.EnableDatagrams);
+        Assert.False(forced.Options.EnableDatagrams);
 
         var enabledResult = await RunAsync(workspace, document);
         Assert.Equal(0, enabledResult.ExitCode);
@@ -191,6 +191,97 @@ public sealed class ServerHostQuicStreamConfigurationTests
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("port=" + port, result.StandardOutput, StringComparison.Ordinal);
         Assert.Contains("check-config: accepted", result.StandardOutput, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Quic_stream_udp_fec_opt_in_is_explicit_and_cli_override_controls_the_tail_profile()
+    {
+        using var workspace = new TestDirectory();
+        var store = CreateStoreDirectory(workspace);
+        JsonObject document = WithQuicStream(HostConfigJson.SelfSigned(port: 18443), store, port: 4443);
+        document["quicStream"]!.AsObject()["udpFec"] = new JsonObject
+        {
+            ["enabled"] = true,
+            ["mode"] = "tail",
+            ["smallDatagramBytes"] = 100,
+            ["smallMaxPacketsPerSecond"] = 75,
+            ["tailMinLoss"] = 0.02,
+            ["allowPlainFallback"] = false,
+        };
+        ServerConfig config = HostConfigJson.Parse(document);
+
+        QuicStreamConfiguredOptions enabled = await QuicStreamServerConfiguration.CreateAsync(
+            config, new ServerHostOptions(), CancellationToken.None);
+        Assert.True(enabled.Succeeded, HostConfigJson.Describe(enabled.Diagnostics));
+        Assert.True(enabled.Options!.UdpFec.Enabled);
+        Assert.Equal(100, enabled.Options.UdpFec.SmallDatagramBytes);
+        Assert.Equal(75, enabled.Options.UdpFec.SmallMaxPacketsPerSecond);
+        Assert.Equal(0.02, enabled.Options.UdpFec.TailMinLoss);
+        Assert.False(enabled.Options.UdpFec.AllowPlainFallback);
+        Assert.False(enabled.Options.EnableDatagrams);
+        Assert.Same(DenyAllUdpExitAuthorizer.Instance, enabled.Options.UdpAuthorizer);
+
+        QuicStreamConfiguredOptions disabled = await QuicStreamServerConfiguration.CreateAsync(
+            config, new ServerHostOptions { UdpFec = new UdpFecOverrides { Enabled = false } }, CancellationToken.None);
+        Assert.True(disabled.Succeeded, HostConfigJson.Describe(disabled.Diagnostics));
+        Assert.False(disabled.Options!.UdpFec.Enabled);
+        Assert.False(disabled.Options.EnableDatagrams);
+
+        QuicStreamConfiguredOptions forced = await QuicStreamServerConfiguration.CreateAsync(
+            HostConfigJson.Parse(WithQuicStream(HostConfigJson.SelfSigned(port: 18445), store, port: 4445)),
+            new ServerHostOptions { UdpFec = new UdpFecOverrides { Enabled = true } }, CancellationToken.None);
+        Assert.True(forced.Succeeded, HostConfigJson.Describe(forced.Diagnostics));
+        Assert.True(forced.Options!.UdpFec.Enabled);
+        Assert.False(forced.Options.EnableDatagrams);
+        Assert.Same(DenyAllUdpExitAuthorizer.Instance, forced.Options.UdpAuthorizer);
+
+        var enabledResult = await RunAsync(workspace, document);
+        Assert.Equal(0, enabledResult.ExitCode);
+        Assert.Contains(
+            "quic-udp-fec: enabled=true mode=tail smallDatagramBytes=100 smallMaxPacketsPerSecond=75 tailMinLoss=0.02 maxBlockK=64 maxParityR=96 maxSymbolBytes=1400 blockFlushMs=5 targetResidual=0.002 maxOverheadRatio=0.25 reportIntervalMs=50 flowWindowBytes=1048576 connectionWindowBytes=8388608 maxBlocksAhead=8 allowPlainFallback=false",
+            enabledResult.StandardOutput, StringComparison.Ordinal);
+        var disabledResult = await RunAsync(workspace, document, "--no-quic-udp-fec");
+        Assert.Equal(0, disabledResult.ExitCode);
+        Assert.Contains("quic-udp-fec: enabled=false mode=tail smallDatagramBytes=100", disabledResult.StandardOutput, StringComparison.Ordinal);
+
+        JsonObject defaultsDocument = WithQuicStream(HostConfigJson.SelfSigned(port: 18446), store, port: 4446);
+        var defaultsResult = await RunAsync(workspace, defaultsDocument);
+        Assert.Equal(0, defaultsResult.ExitCode);
+        Assert.Contains(
+            "quic-udp-fec: enabled=false mode=tail smallDatagramBytes=128 smallMaxPacketsPerSecond=200 tailMinLoss=0.005 maxBlockK=64 maxParityR=96 maxSymbolBytes=1400 blockFlushMs=5 targetResidual=0.002 maxOverheadRatio=0.25 reportIntervalMs=50 flowWindowBytes=1048576 connectionWindowBytes=8388608 maxBlocksAhead=8 allowPlainFallback=false",
+            defaultsResult.StandardOutput, StringComparison.Ordinal);
+
+        var tunedResult = await RunAsync(workspace, defaultsDocument,
+            "--quic-udp-fec", "--quic-udp-fec-mode", "both", "--quic-udp-fec-small-bytes", "64",
+            "--quic-udp-fec-small-pps", "50", "--quic-udp-fec-tail-min-loss", "0.01",
+            "--quic-udp-fec-block-k", "16", "--quic-udp-fec-parity-r", "12",
+            "--quic-udp-fec-symbol-bytes", "1000", "--quic-udp-fec-block-flush-ms", "7",
+            "--quic-udp-fec-target-residual", "0.005", "--quic-udp-fec-max-overhead-ratio", "1.1",
+            "--quic-udp-fec-report-interval-ms", "25", "--quic-udp-fec-flow-window-bytes", "524288",
+            "--quic-udp-fec-connection-window-bytes", "2097152", "--quic-udp-fec-max-blocks-ahead", "4",
+            "--quic-udp-fec-allow-plain-fallback");
+        Assert.Equal(0, tunedResult.ExitCode);
+        Assert.Contains(
+            "quic-udp-fec: enabled=true mode=both smallDatagramBytes=64 smallMaxPacketsPerSecond=50 tailMinLoss=0.01 maxBlockK=16 maxParityR=12 maxSymbolBytes=1000 blockFlushMs=7 targetResidual=0.005 maxOverheadRatio=1.1 reportIntervalMs=25 flowWindowBytes=524288 connectionWindowBytes=2097152 maxBlocksAhead=4 allowPlainFallback=true",
+            tunedResult.StandardOutput, StringComparison.Ordinal);
+
+        var blockMode = await RunAsync(workspace, defaultsDocument, "--quic-udp-fec-mode", "block");
+        Assert.Equal(0, blockMode.ExitCode);
+        Assert.Contains("quic-udp-fec: enabled=false mode=block", blockMode.StandardOutput, StringComparison.Ordinal);
+
+        var badFlowWindow = await RunAsync(workspace, defaultsDocument, "--quic-udp-fec",
+            "--quic-udp-fec-flow-window-bytes", "2097152", "--quic-udp-fec-connection-window-bytes", "1048576");
+        Assert.Equal(1, badFlowWindow.ExitCode);
+        Assert.Contains("$.quicStream.udpFec", badFlowWindow.StandardError, StringComparison.Ordinal);
+        var bothProfiles = await RunAsync(workspace, defaultsDocument, "--quic-fec", "--quic-udp-fec");
+        Assert.Equal(1, bothProfiles.ExitCode);
+        Assert.Contains("cannot be enabled together", bothProfiles.StandardError, StringComparison.Ordinal);
+        var badValue = await RunAsync(workspace, defaultsDocument, "--quic-udp-fec-small-bytes", "1401");
+        Assert.Equal(2, badValue.ExitCode);
+        Assert.Contains("--quic-udp-fec-small-bytes must be an integer between 0 and 1400", badValue.StandardError, StringComparison.Ordinal);
+        var duplicate = await RunAsync(workspace, defaultsDocument, "--quic-udp-fec", "--no-quic-udp-fec");
+        Assert.Equal(2, duplicate.ExitCode);
+        Assert.Contains("conflicts with an earlier QUIC-UDP-FEC tuning flag", duplicate.StandardError, StringComparison.Ordinal);
     }
 
     [Fact]

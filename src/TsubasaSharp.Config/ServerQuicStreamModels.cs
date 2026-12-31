@@ -74,6 +74,9 @@ public sealed record ServerQuicStreamConfig
     /// <summary>Opt-in QUIC-FEC/1 tuning; disabled by default.</summary>
     public QuicStreamFecConfig Fec { get; init; } = new();
 
+    /// <summary>Opt-in QUIC-UDP-FEC/1 tuning; disabled by default.</summary>
+    public QuicStreamUdpFecConfig UdpFec { get; init; } = new();
+
     /// <summary>Per-stream QUIC receive window; power of two in 1..64 MiB. Defaults to 16 MiB.</summary>
     public int StreamReceiveWindowBytes { get; init; } = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
 
@@ -107,6 +110,7 @@ public sealed record ServerQuicStreamConfig
         && ConfigModelEquality.SequenceEqual(Allow, other.Allow)
         && Equals(UdpExit, other.UdpExit)
         && Equals(Fec, other.Fec)
+        && Equals(UdpFec, other.UdpFec)
         && StreamReceiveWindowBytes == other.StreamReceiveWindowBytes
         && StreamReceiveBufferBytes == other.StreamReceiveBufferBytes
         && ConnectionFlowControlWindowBytes == other.ConnectionFlowControlWindowBytes
@@ -126,6 +130,7 @@ public sealed record ServerQuicStreamConfig
         hash.Add(ConfigModelEquality.SequenceHash(Allow));
         hash.Add(UdpExit);
         hash.Add(Fec);
+        hash.Add(UdpFec);
         hash.Add(StreamReceiveWindowBytes);
         hash.Add(StreamReceiveBufferBytes);
         hash.Add(ConnectionFlowControlWindowBytes);

@@ -1,8 +1,8 @@
 namespace TsubasaSharp.QuicFec;
 
 /// <summary>
-/// Per-connection receive-memory ledger shared by all QUIC-FEC/1 receivers on one connection.
-/// Every block allocation (DATA, length, parity-row and parity-byte buffers) must reserve bytes
+/// Per-connection receive-memory ledger shared by all block-FEC receivers (QUIC-FEC/1 and QUIC-UDP-FEC/1) on one connection.
+/// Every block allocation (DATA, length, parity, tombstone and metadata buffers) must reserve bytes
 /// here before it is allocated and releases them when the block is removed or the receiver is
 /// disposed, so the sum of retained block memory across flows cannot exceed the connection window.
 /// </summary>
@@ -11,7 +11,7 @@ public sealed class FecReceiveCredit
     private readonly long _limitBytes;
     private long _usedBytes;
 
-    /// <summary>Creates a ledger with a hard byte limit suitable for one QUIC-FEC/1 connection.</summary>
+    /// <summary>Creates a ledger with a hard byte limit suitable for one FEC connection.</summary>
     public FecReceiveCredit(long limitBytes)
     {
         if (limitBytes <= 0 || limitBytes > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(limitBytes), "Receive credit limit must be between 1 and Int32.MaxValue bytes.");

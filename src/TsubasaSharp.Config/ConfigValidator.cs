@@ -291,12 +291,24 @@ public static class ConfigValidator
             quicStream.MaxConcurrentSessions, path, bag);
         ValidateQuicStreamCongestion(quicStream.CongestionControl, path + ".congestionControl", bag);
         ValidateQuicStreamFec(quicStream.Fec, path + ".fec", bag);
+        ValidateQuicStreamUdpFec(quicStream.UdpFec, path + ".udpFec", bag);
+        if (quicStream.UdpFec.Enabled && quicStream.Profile == QuicStreamProfile.Http3Exit)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".udpFec");
+        if (quicStream.UdpFec.Enabled && quicStream.Fec.Enabled)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".udpFec");
         if (quicStream.Fec.Enabled
             && quicStream.MaxConcurrentSessions is >= ConfigLimits.MinQuicStreamConcurrentSessions and <= ConfigLimits.MaxQuicStreamConcurrentSessions
             && quicStream.ReceiveWindowBudgetBytes is >= ConfigLimits.MinQuicStreamReceiveWindowBudgetBytes and <= ConfigLimits.MaxQuicStreamReceiveWindowBudgetBytes
             && (long)quicStream.MaxConcurrentSessions * quicStream.Fec.ConnectionWindowBytes > quicStream.ReceiveWindowBudgetBytes)
         {
             bag.Add(ConfigErrorCodes.OutOfRange, path + ".fec.connectionWindowBytes");
+        }
+        if (quicStream.UdpFec.Enabled
+            && quicStream.MaxConcurrentSessions is >= ConfigLimits.MinQuicStreamConcurrentSessions and <= ConfigLimits.MaxQuicStreamConcurrentSessions
+            && quicStream.ReceiveWindowBudgetBytes is >= ConfigLimits.MinQuicStreamReceiveWindowBudgetBytes and <= ConfigLimits.MaxQuicStreamReceiveWindowBudgetBytes
+            && (long)quicStream.MaxConcurrentSessions * quicStream.UdpFec.ConnectionWindowBytes > quicStream.ReceiveWindowBudgetBytes)
+        {
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".udpFec.connectionWindowBytes");
         }
         ValidateBoundedInt(quicStream.MaxConcurrentFlowsPerConnection,
             ConfigLimits.MinQuicStreamFlowsPerConnection, ConfigLimits.MaxQuicStreamFlowsPerConnection,
@@ -341,6 +353,53 @@ public static class ConfigValidator
         ValidateQuicStreamFec(quicStream.Fec, path + ".fec", bag);
         if (quicStream.Fec.Enabled && !quicStream.EnableDatagrams)
             bag.Add(ConfigErrorCodes.OutOfRange, path + ".enableDatagrams");
+        ValidateQuicStreamUdpFec(quicStream.UdpFec, path + ".udpFec", bag);
+        if (quicStream.UdpFec.Enabled && quicStream.Profile == QuicStreamProfile.Http3Exit)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".udpFec");
+        if (quicStream.UdpFec.Enabled && quicStream.Fec.Enabled)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".udpFec");
+        if (quicStream.UdpFec.Enabled && !quicStream.EnableDatagrams)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".enableDatagrams");
+    }
+
+    private static void ValidateQuicStreamUdpFec(QuicStreamUdpFecConfig? udpFec, string path, DiagnosticBag bag)
+    {
+        if (udpFec is null)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return;
+        }
+        if (!Enum.IsDefined(udpFec.Mode))
+            bag.Add(ConfigErrorCodes.InvalidEnum, path + ".mode");
+        if (udpFec.SmallDatagramBytes is < 0 or > 1400)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".smallDatagramBytes");
+        if (udpFec.SmallMaxPacketsPerSecond is < 1 or > 10000)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".smallMaxPacketsPerSecond");
+        if (!double.IsFinite(udpFec.TailMinLoss) || udpFec.TailMinLoss is < 0 or > 0.2)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".tailMinLoss");
+        if (udpFec.MaxBlockK is < 8 or > 64)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxBlockK");
+        if (udpFec.MaxParityR is < 0 or > 96)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxParityR");
+        if (udpFec.MaxBlockK is >= 8 and <= 64 && udpFec.MaxParityR is >= 0 and <= 96 && udpFec.MaxBlockK + udpFec.MaxParityR > 255)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxParityR");
+        if (udpFec.MaxSymbolBytes is < 64 or > 1400)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxSymbolBytes");
+        if (udpFec.BlockFlushMs is < 1 or > 20)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".blockFlushMs");
+        if (!double.IsFinite(udpFec.TargetResidual) || udpFec.TargetResidual is < 0.0001 or > 0.05)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".targetResidual");
+        if (!double.IsFinite(udpFec.MaxOverheadRatio) || udpFec.MaxOverheadRatio is < 0 or > 1.25)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxOverheadRatio");
+        if (udpFec.ReportIntervalMs is < 20 or > 200)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".reportIntervalMs");
+        if (udpFec.FlowWindowBytes is < 256 * 1024 or > 16 * 1024 * 1024)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".flowWindowBytes");
+        if (udpFec.ConnectionWindowBytes is < 1024 * 1024 or > 64 * 1024 * 1024
+            || udpFec.ConnectionWindowBytes < udpFec.FlowWindowBytes)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".connectionWindowBytes");
+        if (udpFec.MaxBlocksAhead is < 1 or > 32)
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxBlocksAhead");
     }
 
     private static void ValidateQuicStreamFec(QuicStreamFecConfig? fec, string path, DiagnosticBag bag)
