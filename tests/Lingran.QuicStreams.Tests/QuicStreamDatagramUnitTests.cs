@@ -710,7 +710,7 @@ public sealed class QuicStreamDatagramUnitTests
     {
         var options = new QuicStreamUdpOptions();
         Assert.Equal(65507, options.MaxDatagramPayloadBytes);
-        Assert.Equal(16, options.MaxPendingDatagramsPerFlow);
+        Assert.Equal(512, options.MaxPendingDatagramsPerFlow);
         Assert.Equal(TimeSpan.FromSeconds(5), options.OpenTimeout);
         Assert.Equal(TimeSpan.FromSeconds(5), options.AuthorizationTimeout);
         Assert.Equal(TimeSpan.FromSeconds(10), options.ConnectTimeout);

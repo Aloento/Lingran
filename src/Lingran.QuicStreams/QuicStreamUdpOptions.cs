@@ -4,19 +4,19 @@ namespace Lingran.QuicStreams;
 
 /// <summary>
 /// Bounds and deadlines for the optional QUIC-STREAM/1 UDP DATAGRAM exit. Defaults preserve the
-/// retired UdpExitServiceOptions semantics: 16 pending datagrams per flow, 5 s open/authorization
+/// retired UdpExitServiceOptions semantics: 512 pending datagrams per flow, 5 s open/authorization
 /// and cleanup deadlines, 10 s connect, 60 s idle and 5 min maximum association lifetime.
 /// Concurrency is bounded by the shared QuicStreamServerOptions per-connection and global flow caps.
 /// </summary>
 public sealed record QuicStreamUdpOptions
 {
-    /// <summary>Default bound on pending datagrams buffered per association.</summary>
-    public const int DefaultMaxPendingDatagramsPerFlow = 16;
+    /// <summary>Default bound on pending datagrams buffered per association (512 datagrams, sized to absorb scheduler/burst jitter while keeping queueing delay bounded).</summary>
+    public const int DefaultMaxPendingDatagramsPerFlow = 512;
 
     /// <summary>Largest UDP payload accepted or emitted on one DATAGRAM frame. Default 65507.</summary>
     public int MaxDatagramPayloadBytes { get; init; } = UdpExitProtocol.MaxDatagramPayloadBytes;
 
-    /// <summary>Bounded per-flow receive queue; excess datagrams are discarded, never split. Default 16.</summary>
+    /// <summary>Bounded per-flow receive queue; excess datagrams are discarded, never split. Default 512.</summary>
     public int MaxPendingDatagramsPerFlow { get; init; } = DefaultMaxPendingDatagramsPerFlow;
 
     /// <summary>Deadline for a UDP control stream to deliver its complete open header. Default 5 seconds.</summary>
