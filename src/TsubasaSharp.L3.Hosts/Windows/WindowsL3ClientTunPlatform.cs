@@ -12,7 +12,9 @@ namespace TsubasaSharp.L3.Hosts.Windows;
 /// Windows implementation of the L3 client TUN platform. It drives the adapter already opened by L3TunHost through
 /// the durable platform transaction manager and the Windows NetTCPIP backend. Apply accepts only the addresses, MTU,
 /// capture prefixes and bypass protections from the accepted plan; rollback removes only owned state and keeps the
-/// durable journal when rollback cannot be verified. No DNS, proxy, firewall, WFP, or adapter creation is performed.
+/// durable journal when rollback cannot be verified. The only firewall state managed is the scoped inbound ICMPv4
+/// type 3 / ICMPv6 type 1 allowance on the owned tunnel adapter and lease address, journaled and compensated with the
+/// rest of the transaction. No DNS, proxy, WFP, foreign firewall rules, or adapter creation is performed.
 /// </summary>
 public sealed class WindowsL3ClientTunPlatform : IL3ClientTunPlatform
 {

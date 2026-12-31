@@ -21,6 +21,7 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow, IEntryUdpFlowInlineRece
     private readonly CancellationTokenSource _monitorCts;
     private readonly UdpFecSender? _fecSender;
     private readonly UdpFecReceiver? _fecReceiver;
+    private readonly UdpFecSendCallback? _fecSendCallback;
     private int _closed;
     private int _disposed;
 
@@ -54,6 +55,9 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow, IEntryUdpFlowInlineRece
                 if (payload.Length > _options.UdpOptions.MaxDatagramPayloadBytes) return;
                 if (_pending.TryEnqueue(payload, out bool droppedOldest)) fecEnqueued?.Invoke(droppedOldest);
             });
+            // Cache the instance-method callback once per flow: a method-group conversion inside
+            // SendUdpFecAsync would allocate a fresh delegate on every datagram.
+            _fecSendCallback = SendUdpFecSegments;
         }
     }
 
@@ -93,7 +97,7 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow, IEntryUdpFlowInlineRece
     {
         if (Volatile.Read(ref _closed) != 0 || Volatile.Read(ref _disposed) != 0) return;
         _fecReceiver?.Tick(nowMs);
-        _fecSender?.Tick(nowMs, SendUdpFecSegments);
+        _fecSender?.Tick(nowMs, _fecSendCallback!);
     }
 
     internal void MarkClosed(bool removeFromRegistry = false)
@@ -194,7 +198,7 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow, IEntryUdpFlowInlineRece
             return SendUdpFecJumboAsync(datagram, cancellationToken);
         try
         {
-            _fecSender!.Send(datagram.Span, Environment.TickCount64, SendUdpFecSegments);
+            _fecSender!.Send(datagram.Span, Environment.TickCount64, _fecSendCallback!);
             return ValueTask.CompletedTask;
         }
         catch (MsQuicException exception) when (exception.Error == MsQuicError.DatagramTooLarge)

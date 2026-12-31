@@ -19,8 +19,8 @@ public sealed record QuicStreamUdpFecConfig
 {
     /// <summary>Enable the QUIC-UDP-FEC/1 profile. Default false keeps QUIC-STREAM/1 behavior unchanged.</summary>
     public bool Enabled { get; init; }
-    /// <summary>Protection mode; default Tail. Tail repeats small datagrams, Block adds adaptive Cauchy parity, Both combines them.</summary>
-    public QuicStreamUdpFecMode Mode { get; init; } = QuicStreamUdpFecMode.Tail;
+    /// <summary>Protection mode; default Both. Tail repeats small datagrams, Block adds adaptive Cauchy parity, Both combines them.</summary>
+    public QuicStreamUdpFecMode Mode { get; init; } = QuicStreamUdpFecMode.Both;
     /// <summary>Largest UDP payload eligible for tail repetition; 0 disables tail repetition. Range 0..1400, default 128.</summary>
     public int SmallDatagramBytes { get; init; } = 128;
     /// <summary>Per-flow tail-repetition token-bucket quota in packets per second. Range 1..10000, default 200.</summary>
@@ -39,8 +39,8 @@ public sealed record QuicStreamUdpFecConfig
     public int BlockFlushMs { get; init; } = 5;
     /// <summary>Target residual block failure probability; range 0.0001..0.05, default 0.002.</summary>
     public double TargetResidual { get; init; } = 0.002;
-    /// <summary>Maximum repair-to-data ratio per block; range 0..1.25, default 0.25.</summary>
-    public double MaxOverheadRatio { get; init; } = 0.25;
+    /// <summary>Maximum repair-to-data ratio per block; range 0..1.25, default 1.25 (allows r=70 for a full k=64 block at exact 40% loss/0.002; partial or high-loss blocks are best effort).</summary>
+    public double MaxOverheadRatio { get; init; } = 1.25;
     /// <summary>Reserved report interval for future UDP_FEC_REPORT; range 20..200 ms, default 50.</summary>
     public int ReportIntervalMs { get; init; } = 50;
     /// <summary>Per-flow per-direction receive memory window in bytes; range 256 KiB..16 MiB, default 1 MiB.</summary>

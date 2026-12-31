@@ -46,7 +46,7 @@ public static class UdpFecCommandLine
     /// <summary>Help block listing every QUIC-UDP-FEC/1 flag.</summary>
     public const string HelpText =
         "  --quic-udp-fec / --no-quic-udp-fec Enable or disable the UDP-only QUIC-UDP-FEC/1 profile (default off)\n" +
-        "  --quic-udp-fec-mode <tail|block|both> Protection mode (default tail)\n" +
+        "  --quic-udp-fec-mode <tail|block|both> Protection mode (default both)\n" +
         "  --quic-udp-fec-small-bytes <0..1400> Largest payload eligible for k=1 tail repetition (0 disables it)\n" +
         "  --quic-udp-fec-small-pps <1..10000> Per-flow tail repetition token bucket in packets per second\n" +
         "  --quic-udp-fec-tail-min-loss <0..0.2> Minimum loss estimate that enables tail/block protection\n" +
@@ -55,7 +55,7 @@ public static class UdpFecCommandLine
         "  --quic-udp-fec-symbol-bytes <64..1400> Maximum symbol width in bytes\n" +
         "  --quic-udp-fec-block-flush-ms <1..20> Block flush delay from first DATA symbol\n" +
         "  --quic-udp-fec-target-residual <0.0001..0.05> Target residual block failure probability\n" +
-        "  --quic-udp-fec-max-overhead-ratio <0..1.25> Maximum repair/data ratio per block (default 0.25)\n" +
+        "  --quic-udp-fec-max-overhead-ratio <0..1.25> Maximum repair/data ratio per block (default 1.25)\n" +
         "  --quic-udp-fec-report-interval-ms <20..200> Reserved UDP_FEC_REPORT interval (no report frames are emitted yet)\n" +
         "  --quic-udp-fec-flow-window-bytes <262144..16777216> Per-flow per-direction receive memory window\n" +
         "  --quic-udp-fec-connection-window-bytes <1048576..67108864> Per-connection shared receive memory window\n" +

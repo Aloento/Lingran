@@ -954,6 +954,315 @@ public sealed class WindowsL3ClientTunPlatformTests
         Assert.NotEmpty(snapshot.Adapters);
         Assert.NotEmpty(snapshot.Routes);
         Assert.All(snapshot.IpInterfaces, row => Assert.Contains(row.AddressFamily, new[] { "IPv4", "IPv6" }));
+        Assert.True(snapshot.FirewallAccessible || !string.IsNullOrWhiteSpace(snapshot.FirewallError), "A firewall readback failure must be reported as an unavailable firewall state with a diagnostic, never silently treated as an empty rule set.");
+    }
+
+    [Fact]
+    public async Task DualStackApplyInstallsScopedTranslatedIcmpFirewallRulesAndRollbackRemovesThem()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            string[] baselineAddresses = fake.AddressLines();
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+
+            await platform.ApplyAsync(Lease(3), Planned(3));
+
+            Assert.Equal(2, fake.FirewallRules.Count);
+            FakeWindowsL3PowerShellRunner.FirewallRuleState v4 = Assert.Single(fake.FirewallRules, rule => rule.Protocol == "ICMPv4");
+            Assert.Equal(OwnedFirewallRuleName("ICMPv4"), v4.Name);
+            Assert.Equal(v4.Name, v4.DisplayName);
+            Assert.False(string.IsNullOrWhiteSpace(v4.Description));
+            Assert.Equal("Inbound", v4.Direction);
+            Assert.Equal("Allow", v4.Action);
+            Assert.Equal(3, v4.IcmpType);
+            Assert.Equal(FakeWindowsL3PowerShellRunner.TunAlias, v4.InterfaceAlias);
+            Assert.Equal("203.0.113.2", v4.LocalAddress);
+            Assert.Equal("Any", v4.Profile);
+            Assert.True(v4.Enabled);
+            FakeWindowsL3PowerShellRunner.FirewallRuleState v6 = Assert.Single(fake.FirewallRules, rule => rule.Protocol == "ICMPv6");
+            Assert.Equal(OwnedFirewallRuleName("ICMPv6"), v6.Name);
+            Assert.Equal(v6.Name, v6.DisplayName);
+            Assert.Equal("Inbound", v6.Direction);
+            Assert.Equal("Allow", v6.Action);
+            Assert.Equal(1, v6.IcmpType);
+            Assert.Equal(FakeWindowsL3PowerShellRunner.TunAlias, v6.InterfaceAlias);
+            Assert.Equal("fd00:10::2", v6.LocalAddress);
+            Assert.Equal("Any", v6.Profile);
+            Assert.True(v6.Enabled);
+
+            int lastAddRoute = fake.MutationDetails.FindLastIndex(detail => detail.StartsWith("addRoute:", StringComparison.Ordinal));
+            int firstAddFirewall = fake.MutationDetails.FindIndex(detail => detail.StartsWith("addFirewallRule:", StringComparison.Ordinal));
+            Assert.True(lastAddRoute >= 0 && firstAddFirewall > lastAddRoute, "Owned translated-ICMP firewall rules must be installed after the lease addresses and routes.");
+            Assert.Equal(new[] { "Applied" }, JournalStatuses(dir));
+
+            fake.MutationDetails.Clear();
+            await platform.RollbackAsync();
+
+            Assert.Empty(fake.FirewallRules);
+            int firstRemoveFirewall = fake.MutationDetails.FindIndex(detail => detail.StartsWith("removeFirewallRule:", StringComparison.Ordinal));
+            int firstRemoveRoute = fake.MutationDetails.FindIndex(detail => detail.StartsWith("removeRoute:", StringComparison.Ordinal));
+            Assert.True(firstRemoveFirewall >= 0, "Rollback must remove owned firewall rules.");
+            Assert.True(firstRemoveRoute > firstRemoveFirewall, "Owned firewall rules must be removed before routes and lease addresses.");
+            AssertBaselineTun(fake);
+            Assert.Equal(baselineRoutes, fake.RouteLines());
+            Assert.Equal(baselineAddresses, fake.AddressLines());
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Theory]
+    [InlineData(1, "ICMPv4", 3, "203.0.113.2")]
+    [InlineData(2, "ICMPv6", 1, "fd00:10::2")]
+    public async Task SingleFamilyLeaseInstallsOnlyMatchingTranslatedIcmpFirewallAllowance(int mask, string protocol, int icmpType, string localAddress)
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        string dir = NewStateDirectory();
+        try
+        {
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            await platform.ApplyAsync(Lease(mask), Planned(mask));
+            FakeWindowsL3PowerShellRunner.FirewallRuleState rule = Assert.Single(fake.FirewallRules);
+            Assert.Equal(OwnedFirewallRuleName(protocol), rule.Name);
+            Assert.Equal(protocol, rule.Protocol);
+            Assert.Equal(icmpType, rule.IcmpType);
+            Assert.Equal(FakeWindowsL3PowerShellRunner.TunAlias, rule.InterfaceAlias);
+            Assert.Equal(localAddress, rule.LocalAddress);
+            Assert.Equal("Inbound", rule.Direction);
+            Assert.Equal("Allow", rule.Action);
+            Assert.Equal("Any", rule.Profile);
+            Assert.True(rule.Enabled);
+            await platform.RollbackAsync();
+            Assert.Empty(fake.FirewallRules);
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task ApplyFailsClosedWithoutMutationWhenStaleOwnedFirewallRuleExists()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        string dir = NewStateDirectory();
+        try
+        {
+            fake.FirewallRules.Add(new FakeWindowsL3PowerShellRunner.FirewallRuleState
+            {
+                Name = OwnedFirewallRuleName("ICMPv4"),
+                DisplayName = OwnedFirewallRuleName("ICMPv4"),
+                Direction = "Inbound",
+                Action = "Allow",
+                Protocol = "ICMPv4",
+                IcmpType = 3,
+                InterfaceAlias = FakeWindowsL3PowerShellRunner.TunAlias,
+                LocalAddress = "203.0.113.99",
+                Profile = "Any",
+                Enabled = true,
+            });
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            await AssertApplyFailsAsync(platform, Lease(3), Planned(3), "firewall.collision");
+            Assert.Equal(0, fake.MutationCount);
+            Assert.Single(fake.FirewallRules);
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task ApplyFailsClosedWithoutMutationWhenFirewallStateIsUnavailable()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner { FirewallError = "simulated firewall readback access denied" };
+        string dir = NewStateDirectory();
+        try
+        {
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            await AssertApplyFailsAsync(platform, Lease(3), Planned(3), "firewall.unavailable");
+            Assert.Equal(0, fake.MutationCount);
+            Assert.Empty(fake.FirewallRules);
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task RollbackFailsClosedWithoutMutationWhenFirewallStateBecomesUnavailable()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        string dir = NewStateDirectory();
+        try
+        {
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            await platform.ApplyAsync(Lease(3), Planned(3));
+            fake.FirewallError = "simulated firewall readback access denied";
+            int mutationsBefore = fake.MutationCount;
+
+            L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.RollbackAsync());
+            Assert.Equal("l3.rollback_failed", failure.Code);
+            Assert.Equal(mutationsBefore, fake.MutationCount);
+            Assert.Equal(new[] { "RollbackFailed" }, JournalStatuses(dir));
+            Assert.Equal(2, fake.FirewallRules.Count);
+            Assert.NotEmpty(fake.TunAddresses);
+
+            fake.FirewallError = "";
+            await platform.RollbackAsync();
+            Assert.Empty(fake.FirewallRules);
+            AssertBaselineTun(fake);
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task FirewallRuleApplyFailureCompensatesEarlierRuleAndRestoresBaseline()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner { FailOnMutateKindOccurrenceOnce = ("addFirewallRule", 2) };
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            string[] baselineAddresses = fake.AddressLines();
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            await AssertApplyFailsAsync(platform, Lease(3), Planned(3), "write.apply");
+            Assert.Empty(fake.FirewallRules);
+            Assert.Contains(fake.MutationDetails, detail => detail.StartsWith("addFirewallRule:", StringComparison.Ordinal));
+            Assert.Contains(fake.MutationDetails, detail => detail.StartsWith("removeFirewallRule:", StringComparison.Ordinal));
+            AssertBaselineTun(fake);
+            Assert.Equal(baselineRoutes, fake.RouteLines());
+            Assert.Equal(baselineAddresses, fake.AddressLines());
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task RollbackFirewallRemovalFailureRetainsJournalAndRetryRemovesRules()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            string[] baselineAddresses = fake.AddressLines();
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            await platform.ApplyAsync(Lease(3), Planned(3));
+            Assert.Equal(2, fake.FirewallRules.Count);
+            fake.FailOnMutateKindOnce = "removeFirewallRule";
+            int mutationsBefore = fake.MutationCount;
+            L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.RollbackAsync());
+            Assert.Equal("l3.rollback_failed", failure.Code);
+            Assert.Equal(mutationsBefore + 1, fake.MutationCount);
+            Assert.Equal(new[] { "RollbackFailed" }, JournalStatuses(dir));
+            Assert.Equal(2, fake.FirewallRules.Count);
+            Assert.NotEmpty(fake.TunAddresses);
+
+            await platform.RollbackAsync();
+            Assert.Empty(fake.FirewallRules);
+            AssertBaselineTun(fake);
+            Assert.Equal(baselineRoutes, fake.RouteLines());
+            Assert.Equal(baselineAddresses, fake.AddressLines());
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task FirewallCompensationFailureJournalIsRecoveredByFreshPlatformAfterDispose()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        fake.FailOnMutateKindOccurrenceOnce = ("addFirewallRule", 2);
+        fake.FailMutateKindsInOrder("removeFirewallRule");
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            string[] baselineAddresses = fake.AddressLines();
+            await using (WindowsL3ClientTunPlatform first = CreatePlatform(fake, dir))
+            {
+                L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await first.ApplyAsync(Lease(3), Planned(3)));
+                Assert.Equal("l3.rollback_failed", failure.Code);
+                Assert.Equal(new[] { "RollbackFailed" }, JournalStatuses(dir));
+                Assert.Single(fake.FirewallRules);
+            }
+            Assert.Equal(new[] { "RollbackFailed" }, JournalStatuses(dir));
+
+            await using (WindowsL3ClientTunPlatform second = CreatePlatform(fake, dir))
+            {
+                await second.ApplyAsync(Lease(3), Planned(3));
+                Assert.Equal(2, fake.FirewallRules.Count);
+                Assert.Equal(new[] { "Applied", "RolledBack" }, JournalStatuses(dir));
+                await second.RollbackAsync();
+                Assert.Empty(fake.FirewallRules);
+                AssertBaselineTun(fake);
+                Assert.Equal(baselineRoutes, fake.RouteLines());
+                Assert.Equal(baselineAddresses, fake.AddressLines());
+                Assert.Equal(new[] { "RolledBack", "RolledBack" }, JournalStatuses(dir));
+            }
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task RollbackRefusesToDeleteReplacedFirewallRuleAndRetainsJournal()
+    {
+        await AssertRestoreCollisionAsync(
+            fake =>
+            {
+                FakeWindowsL3PowerShellRunner.FirewallRuleState rule = fake.FirewallRules.Single(candidate => candidate.Protocol == "ICMPv4");
+                rule.LocalAddress = "203.0.113.99";
+                return () => rule.LocalAddress = "203.0.113.2";
+            },
+            "restore.firewall-collision",
+            fake => Assert.Contains(fake.FirewallRules, rule => rule.Protocol == "ICMPv4" && rule.LocalAddress == "203.0.113.99"));
+    }
+
+    [Fact]
+    public async Task RollbackCleansOwnedFirewallRulesWhenWintunAdapterProvablyDisappeared()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] physicalBaselineRoutes = fake.RouteLines().Where(line => line.Split('|')[1] != "42").ToArray();
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            await platform.ApplyAsync(Lease(3), Planned(3));
+            fake.Adapters.RemoveAll(adapter => adapter.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex);
+            fake.Interfaces.RemoveAll(row => row.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex);
+            fake.Addresses.RemoveAll(address => address.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex);
+            fake.Routes.RemoveAll(route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex);
+
+            await platform.RollbackAsync();
+            Assert.Empty(fake.FirewallRules);
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+            Assert.Equal(physicalBaselineRoutes, fake.RouteLines());
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
     }
 
     private static async Task AssertRestoreCollisionAsync(
@@ -1219,6 +1528,11 @@ public sealed class WindowsL3ClientTunPlatformTests
 
     private static L3ClientPlatformRequest Request(string stateDirectory)
         => new(FakeWindowsL3PowerShellRunner.TunAlias, stateDirectory, "/usr/sbin/ip", new LinuxPlatformOptions());
+
+    private static string OwnedFirewallRuleName(string protocol)
+        => WindowsL3ClientTunPlanner.FirewallRulePrefix
+            + WindowsL3ClientTunPlanner.FirewallGuidToken("{11111111-1111-1111-1111-111111111111}")
+            + "-" + protocol;
 
     private static WindowsL3ClientTunPlatform CreatePlatform(FakeWindowsL3PowerShellRunner fake, string stateDirectory, IWindowsL3ClientTunPowerShellSession? session = null)
         => WindowsL3ClientTunPlatform.CreateForTesting(Request(stateDirectory), fake, session: session);
