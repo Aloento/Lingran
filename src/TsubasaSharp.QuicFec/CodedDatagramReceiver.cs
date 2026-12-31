@@ -153,6 +153,24 @@ public sealed class CodedDatagramReceiver : IDisposable
         get { lock (_sync) return _blocks.Count; }
     }
 
+    /// <summary>Number of delivered blocks currently waiting in the raw-sample shadow ledger.</summary>
+    public int PendingShadowSampleCount
+    {
+        get { lock (_sync) return _shadowSamples.Count; }
+    }
+
+    /// <summary>Number of ids in the shadow settle queue; must equal PendingShadowSampleCount.</summary>
+    public int PendingShadowOrderCount
+    {
+        get { lock (_sync) return _shadowOrder.Count; }
+    }
+
+    /// <summary>Number of raw samples ready to be carried by a report.</summary>
+    public int ReadyRawSampleCount
+    {
+        get { lock (_sync) return _readyCompletedSamples.Count; }
+    }
+
     /// <summary>Configured per-flow hard block-memory budget (FlowWindowBytes, additionally capped by the shared connection ledger).</summary>
     public long ReceiveBlockBudgetBytes => _receiveBlockBudgetBytes;
 
@@ -680,9 +698,18 @@ public sealed class CodedDatagramReceiver : IDisposable
             if (_eofReportPending)
             {
                 // No further datagrams are accepted after EOF delivery; finalize every raw
-                // sample so the last report can carry estimator feedback for the final blocks.
+                // sample and drain all reportable samples across as many bounded reports as
+                // needed (each REPORT_V2 carries at most MaxRawReportEntries).
                 FlushShadowsToReady();
-                SendReport(nowMs);
+                for (int i = _readyCompletedSamples.Count - 1; i >= 0; i--)
+                {
+                    if (!_readyCompletedSamples[i].MetadataKnown) _readyCompletedSamples.RemoveAt(i);
+                }
+                do
+                {
+                    SendReport(nowMs);
+                }
+                while (_readyCompletedSamples.Count > 0 && _lastSyncedSentAtMs != 0);
                 _eofReportPending = false;
                 _lastReportAtMs = nowMs;
             }
@@ -757,7 +784,9 @@ public sealed class CodedDatagramReceiver : IDisposable
                 (byte)Math.Min(rawParity, CauchyReedSolomon.MaxParityR));
         }
         var rawEntries = new List<FecRawBlockReport>();
-        for (int i = 0; i < _readyCompletedSamples.Count && rawEntries.Count < QuicFecProtocol.MaxRawReportEntries; )
+        // Raw completed samples are only useful to a peer once it has emitted a SYNC we can
+        // echo. Keep them ready until then instead of burning them on echo-less reports.
+        for (int i = 0; _lastSyncedSentAtMs != 0 && i < _readyCompletedSamples.Count && rawEntries.Count < QuicFecProtocol.MaxRawReportEntries; )
         {
             CompletedSample sample = _readyCompletedSamples[i];
             if (!sample.MetadataKnown) { i++; continue; }
@@ -829,17 +858,20 @@ public sealed class CodedDatagramReceiver : IDisposable
     private void SettleCompletedSamples(long nowMs)
     {
         long settleDelay = Math.Min(3000L, Math.Max(30L, (long)_srtMs + _reportIntervalMs + 10L));
-        List<uint>? settled = null;
-        foreach (CompletedSample sample in _shadowSamples.Values)
+        // CapturedAtMs is non-decreasing because RecordCompletedSample runs in delivery
+        // order. The queue stays exactly as long as the shadow dictionary: settled (or
+        // otherwise missing) ids are dequeued at settle time instead of accumulating forever.
+        while (_shadowOrder.Count > 0)
         {
-            if (nowMs - sample.CapturedAtMs < settleDelay) continue;
-            (settled ??= new List<uint>()).Add(sample.BlockId);
-        }
-        if (settled is null) return;
-        foreach (uint blockId in settled)
-        {
-            if (!_shadowSamples.Remove(blockId, out CompletedSample? sample)) continue;
-            AddReadySample(sample);
+            uint blockId = _shadowOrder.Peek();
+            if (!_shadowSamples.TryGetValue(blockId, out CompletedSample? sample))
+            {
+                _shadowOrder.Dequeue();
+                continue;
+            }
+            if (nowMs - sample.CapturedAtMs < settleDelay) break;
+            _shadowOrder.Dequeue();
+            if (_shadowSamples.Remove(blockId)) AddReadySample(sample);
         }
     }
 

@@ -18,6 +18,8 @@ public sealed class FecLossEstimator
     public const double DefaultBurstDecay = 0.85;
     /// <summary>Upper clamp of the estimated loss probability.</summary>
     public const double MaxEstimate = 0.6;
+    /// <summary>Maximum elapsed time without an observation before the Wilson window is cleared.</summary>
+    public const long DefaultWindowStaleMs = 1000;
 
     private readonly int _windowBlocks;
     private readonly double _zScore;
@@ -32,6 +34,7 @@ public sealed class FecLossEstimator
     private long _windowTotal;
     private double _burstGuard;
     private bool _hasSample;
+    private long _ageSinceObservationMs;
 
     /// <summary>Creates an estimator that reports <paramref name="initialProbability"/> until the first block observation.</summary>
     public FecLossEstimator(
@@ -60,9 +63,8 @@ public sealed class FecLossEstimator
     {
         get
         {
-            if (!_hasSample) return _initialProbability;
-            double wilson = 0;
-            if (_windowLost > 0 && _windowTotal > 0)
+            double wilson = _hasSample ? 0 : _initialProbability;
+            if (_hasSample && _windowLost > 0 && _windowTotal > 0)
             {
                 double n = _windowTotal;
                 double p = (double)_windowLost / n;
@@ -92,15 +94,30 @@ public sealed class FecLossEstimator
     public int WindowBlocks => _windowBlocks;
 
     /// <summary>
-    /// Ages the decaying burst guard without requiring a new block observation. The Wilson
-    /// window is flushed by clean-block observations; the burst guard must not stay armed
-    /// forever when feedback or application writes pause.
+    /// Ages the estimator without requiring a new block observation. The burst guard decays
+    /// continuously; the Wilson window is cleared once no block has been observed for
+    /// <see cref="DefaultWindowStaleMs"/> milliseconds, so an old high-loss window cannot freeze
+    /// repair counts during a feedback or application pause.
     /// </summary>
     public void Age(long elapsedMs)
     {
-        if (elapsedMs <= 0 || _burstGuard == 0) return;
-        _burstGuard *= Math.Pow(_burstDecay, elapsedMs / 250.0);
-        if (_burstGuard < 0.001) _burstGuard = 0;
+        if (elapsedMs <= 0) return;
+        if (_burstGuard > 0)
+        {
+            _burstGuard *= Math.Pow(_burstDecay, elapsedMs / 250.0);
+            if (_burstGuard < 0.001) _burstGuard = 0;
+        }
+        if (_windowTotal == 0 && _ringCount == 0) return;
+        _ageSinceObservationMs += elapsedMs;
+        if (_ageSinceObservationMs < DefaultWindowStaleMs) return;
+        Array.Clear(_lostRing);
+        Array.Clear(_totalRing);
+        _ringCount = 0;
+        _ringIndex = 0;
+        _windowLost = 0;
+        _windowTotal = 0;
+        _hasSample = false;
+        _ageSinceObservationMs = 0;
     }
 
     /// <summary>Records one block observation. Reports with no symbols are ignored.</summary>
@@ -123,6 +140,7 @@ public sealed class FecLossEstimator
         _windowLost += lost;
         _windowTotal += total;
         _hasSample = true;
+        _ageSinceObservationMs = 0;
         double sample = (double)lost / total;
         _burstGuard *= _burstDecay;
         if (sample >= _burstThreshold) _burstGuard = Math.Max(_burstGuard, sample);

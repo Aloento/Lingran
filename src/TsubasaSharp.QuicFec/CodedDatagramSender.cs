@@ -45,6 +45,7 @@ public sealed class CodedDatagramSender
         public bool Closed;
         public long OpenedAtMs;
         public long CloseTimeMs;
+        public long WallCloseTimeMs;
         public int ParitySentHighWater;
         public ulong PendingMissingMask;
         public long NextDirectRetransmitAtMs;
@@ -89,6 +90,12 @@ public sealed class CodedDatagramSender
     private long _sentAppBytes;
     private long _ackedDeliveredBytes;
     private readonly FecLossEstimator _lossEstimator;
+    private readonly bool _deferRepairEncoding;
+    private readonly bool _feedbackV2Negotiated;
+    private readonly List<FecRepairJob> _deferredRepairs = new();
+    private int _deferredRepairInFlight;
+    private bool _deferredSyncRequested;
+    private long _lastCausalEventMs = long.MinValue / 4;
     private bool _haveClosedBlock;
     private uint _lastBlockId;
     private ushort _lastSymbolIndex;
@@ -104,7 +111,8 @@ public sealed class CodedDatagramSender
         int srtMs,
         FecDatagramSendCallback sendDatagram,
         FecControlSendCallback sendControl,
-        double initialLossProbability = 0.0)
+        double initialLossProbability = 0.0,
+        bool deferRepairEncoding = false)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(sendDatagram);
@@ -117,6 +125,8 @@ public sealed class CodedDatagramSender
         if (double.IsNaN(initialLossProbability) || initialLossProbability is < 0 or > 1) throw new ArgumentOutOfRangeException(nameof(initialLossProbability));
         _flowId = flowId;
         _options = options;
+        _deferRepairEncoding = deferRepairEncoding;
+        _feedbackV2Negotiated = negotiated.SupportsFeedbackV2;
         _sendDatagram = sendDatagram;
         _sendControl = sendControl;
         _kMax = Math.Min(options.MaxBlockK, negotiated.MaxBlockK);
@@ -154,7 +164,7 @@ public sealed class CodedDatagramSender
         for (int i = 0; i < _unacked.Count; i++)
         {
             SendBlock block = _unacked[i];
-            block.SettledAtMs = block.CloseTimeMs + feedback;
+            block.SettledAtMs = block.WallCloseTimeMs + feedback;
             if (block.NextDirectRetransmitAtMs < block.SettledAtMs) block.NextDirectRetransmitAtMs = block.SettledAtMs;
         }
     }
@@ -164,6 +174,9 @@ public sealed class CodedDatagramSender
 
     /// <summary>REPORT_V2 snapshots rejected as stale for HARQ/loss/absence processing (diagnostics).</summary>
     public long StaleReportsRejected { get; private set; }
+
+    /// <summary>REPORT_V2 snapshots carrying no SYNC echo; only credit/cumulative release is applied (diagnostics).</summary>
+    public long EchoLessReportsRejected { get; private set; }
 
     /// <summary>Age in milliseconds of the most recent REPORT_V2 relative to its echoed SYNC (diagnostics).</summary>
     public long LastReportAgeMs { get; private set; }
@@ -401,11 +414,6 @@ public sealed class CodedDatagramSender
     {
         if (_aborted || _peerAborted) return;
         AgeEstimator(nowMs);
-        if ((_unacked.Count > 0 || _openBlock is not null || _pendingCount > 0)
-            && nowMs - _lastSyncSentMs >= Math.Max(5, _reportIntervalMs))
-        {
-            SendSync(nowMs);
-        }
         if (!deferBlockFlush && _openBlock is { KActual: > 0 } open && nowMs - open.OpenedAtMs >= _blockFlushMs)
             CloseBlock(open, nowMs);
         if (!deferBlockFlush && _pendingCount > 0 && _openBlock is null && !_completed && nowMs - _pendingSinceMs >= _blockFlushMs)
@@ -422,6 +430,14 @@ public sealed class CodedDatagramSender
             _pendingCount = 0;
             EmitData(block, 0, (ushort)dataLength, closed: false);
             CloseBlock(block, nowMs);
+        }
+        // SYNC must be causally after every block closed in this tick. CloseBlock advances
+        // the causal clock and emits its own SYNC (after parity in deferred mode), so a
+        // report echoing a pre-close tick SYNC can never satisfy echo >= block.CloseTimeMs.
+        if ((_unacked.Count > 0 || _openBlock is not null || _pendingCount > 0)
+            && nowMs - _lastSyncSentMs >= Math.Max(5, _reportIntervalMs))
+        {
+            SendSync(nowMs);
         }
         if (!_options.DirectRetransmitEnabled) return;
         for (int i = _unacked.Count - 1; i >= 0; i--)
@@ -494,16 +510,32 @@ public sealed class CodedDatagramSender
             }
         }
         bool hasEcho = report.EchoSentAtMs != 0;
-        long reportAge = hasEcho ? unchecked((uint)nowMs - (report.EchoSentAtMs - 1)) : -1;
+        long signedAge = hasEcho
+            ? unchecked((int)((uint)nowMs - (uint)(report.EchoSentAtMs - 1)))
+            : -1;
+        // A causal clock may be a few milliseconds ahead when several ordered events occur
+        // in the same millisecond; treat only that small skew as age zero.
+        long reportAge = signedAge is < 0 and > -64 ? 0 : signedAge;
         long maxAge = Math.Max(20L, (long)_rttMs) + 2L * _reportIntervalMs + 40L;
-        bool fresh = !hasEcho || reportAge <= maxAge;
+        bool fresh = hasEcho && reportAge >= 0 && reportAge <= maxAge;
         LastReportAgeMs = reportAge;
-        if (hasEcho)
+        if (!hasEcho)
         {
-            if (fresh) FreshReportsAccepted++;
-            else StaleReportsRejected++;
+            EchoLessReportsRejected++;
+            return;
         }
-        else FreshReportsAccepted++;
+        // Completed raw entries are final pre-decode counts of finished blocks, not
+        // in-flight snapshots. A report with a nonzero causal echo may contribute them;
+        // echo-less reports returned above and never reach this loop.
+        foreach (FecRawBlockReport raw in report.CompletedEntries) ProcessRawReport(raw);
+        if (fresh) FreshReportsAccepted++;
+        else
+        {
+            // Stale live lists, absence inference and HARQ are ignored; credit/cumulative
+            // release was applied above and completed raw samples are already processed.
+            StaleReportsRejected++;
+            return;
+        }
 
         foreach (FecReportV2Entry entry in report.Entries)
         {
@@ -527,17 +559,13 @@ public sealed class CodedDatagramSender
                 _unacked.Remove(block);
                 continue;
             }
-            if (!fresh) continue;
             if (nowMs < block.SettledAtMs) continue;
-            if (hasEcho)
-            {
-                uint echoSentMsForEntry = unchecked(report.EchoSentAtMs - 1);
-                // A snapshot generated before this block closed (or before the latest HARQ
-                // round was emitted) is stale for this block even when a late HOL-delayed copy
-                // happens to arrive after the settlement instant.
-                if (!EchoIsAtOrAfter(echoSentMsForEntry, block.CloseTimeMs)) continue;
-                if (block.LastHarqParitySentAtMs >= 0 && !EchoIsAtOrAfter(echoSentMsForEntry, block.LastHarqParitySentAtMs)) continue;
-            }
+            uint echoSentMsForEntry = unchecked(report.EchoSentAtMs - 1);
+            // A snapshot generated before this block closed (or before the latest HARQ
+            // round was emitted) is stale for this block even when a late HOL-delayed copy
+            // happens to arrive after the settlement instant.
+            if (!EchoIsAtOrAfter(echoSentMsForEntry, block.CloseTimeMs)) continue;
+            if (block.LastHarqParitySentAtMs >= 0 && !EchoIsAtOrAfter(echoSentMsForEntry, block.LastHarqParitySentAtMs)) continue;
             block.HasSettledFeedback = true;
             block.PendingMissingMask = missingMask;
             SampleLiveEntry(block, entry);
@@ -557,7 +585,7 @@ public sealed class CodedDatagramSender
                             block.ParitySentHighWater++;
                             EmitRepair(block, paritySeq);
                         }
-                        block.LastHarqParitySentAtMs = nowMs;
+                        block.LastHarqParitySentAtMs = NextCausalTimestamp(nowMs);
                         block.HarqRounds++;
                         HarqRounds++;
                         HarqRepairSymbolsSent += newParity;
@@ -568,18 +596,6 @@ public sealed class CodedDatagramSender
                     }
                 }
             }
-        }
-
-        foreach (FecRawBlockReport raw in report.CompletedEntries)
-        {
-            if (!_lossHistory.TryGetValue(raw.BlockId, out LossBlockInfo? info) || info.Sampled) continue;
-            ulong mask = info.K == 64 ? ulong.MaxValue : (1UL << info.K) - 1;
-            int rawData = Math.Min(info.K, BitOperations.PopCount(raw.RawDataReceivedMask & mask));
-            int rawParity = Math.Min((int)raw.RawParityReceivedCount, info.InitialParity);
-            int totalSent = info.K + info.InitialParity;
-            int received = Math.Min(totalSent, rawData + rawParity);
-            CompletedEntrySamples++;
-            RecordLoss(info, totalSent - received, totalSent);
         }
 
         if (fresh && hasEcho)
@@ -620,6 +636,18 @@ public sealed class CodedDatagramSender
                 }
             }
         }
+    }
+
+    private void ProcessRawReport(FecRawBlockReport raw)
+    {
+        if (!_lossHistory.TryGetValue(raw.BlockId, out LossBlockInfo? info) || info.Sampled) return;
+        ulong mask = info.K == 64 ? ulong.MaxValue : (1UL << info.K) - 1;
+        int rawData = Math.Min(info.K, BitOperations.PopCount(raw.RawDataReceivedMask & mask));
+        int rawParity = Math.Min((int)raw.RawParityReceivedCount, info.InitialParity);
+        int totalSent = info.K + info.InitialParity;
+        int received = Math.Min(totalSent, rawData + rawParity);
+        CompletedEntrySamples++;
+        RecordLoss(info, totalSent - received, totalSent);
     }
 
     private void SampleLiveEntry(SendBlock block, FecReportV2Entry entry)
@@ -674,15 +702,70 @@ public sealed class CodedDatagramSender
     private static bool EchoIsAtOrAfter(uint echoSentMs, long eventMs)
         => unchecked((int)(echoSentMs - (uint)eventMs)) >= 0;
 
+    private long NextCausalTimestamp(long nowMs)
+    {
+        long next = nowMs;
+        if (next <= _lastCausalEventMs) next = _lastCausalEventMs + 1;
+        _lastCausalEventMs = next;
+        return next;
+    }
+
     private void SendSync(long nowMs)
     {
+        if (_deferRepairEncoding && (_deferredRepairs.Count > 0 || _deferredRepairInFlight > 0))
+        {
+            _deferredSyncRequested = true;
+            return;
+        }
+        long sentAt = NextCausalTimestamp(nowMs);
         _lastSyncSentMs = nowMs;
-        _sendControl(new FecSyncFrame(unchecked((uint)(nowMs + 1))));
+        _sendControl(new FecSyncFrame(unchecked((uint)(sentAt + 1))));
+    }
+
+    /// <summary>Emits an initial SYNC if none has been sent yet (adapter calls at flow open).</summary>
+    public void SendInitialSync(long nowMs)
+    {
+        if (_aborted || _peerAborted) return;
+        if (_lastSyncSentMs != long.MinValue / 4) return;
+        SendSync(nowMs);
+    }
+
+    /// <summary>Takes repair jobs queued since the last call. Caller must serialize with sender operations.</summary>
+    public FecRepairJob[] TakeDeferredRepairs()
+    {
+        if (!_deferRepairEncoding || _deferredRepairs.Count == 0) return Array.Empty<FecRepairJob>();
+        FecRepairJob[] jobs = _deferredRepairs.ToArray();
+        _deferredRepairs.Clear();
+        _deferredRepairInFlight += jobs.Length;
+        return jobs;
+    }
+
+    /// <summary>Marks a previously taken deferred batch as encoded/enqueued and releases a deferred SYNC.</summary>
+    public void CompleteDeferredRepairs(long nowMs, int completedJobs)
+    {
+        if (completedJobs > 0)
+        {
+            _deferredRepairInFlight = Math.Max(0, _deferredRepairInFlight - completedJobs);
+            RepairSymbolsSent += completedJobs;
+        }
+        if (_deferredRepairInFlight == 0 && _deferredRepairs.Count == 0 && _deferredSyncRequested)
+        {
+            _deferredSyncRequested = false;
+            if (!_aborted && !_peerAborted) SendSync(nowMs);
+        }
     }
 
     private void HandleReport(FecReportFrame report, long nowMs)
     {
         AgeEstimator(nowMs);
+        if (_feedbackV2Negotiated)
+        {
+            // Legacy REPORT 0x03 has biased in-flight samples. Peers that negotiated the
+            // FeedbackV2 capability must use REPORT_V2 for all feedback; legacy reports
+            // cannot influence the new estimator, HARQ or direct retransmission.
+            ReportsReceived++;
+            return;
+        }
         ReportsReceived++;
         ReportEntriesReceived += report.Entries.Length;
         if ((ulong)_deliveredBytes < report.DeliveredBytes) _deliveredBytes = (long)Math.Min(report.DeliveredBytes, long.MaxValue);
@@ -806,7 +889,9 @@ public sealed class CodedDatagramSender
         if (block.Closed) return;
         block.Closed = true;
         if (ReferenceEquals(_openBlock, block)) _openBlock = null;
-        block.CloseTimeMs = nowMs;
+        long closeEventMs = NextCausalTimestamp(nowMs);
+        block.CloseTimeMs = closeEventMs;
+        block.WallCloseTimeMs = nowMs;
         block.SettledAtMs = nowMs + FeedbackRoundTripMs;
         block.NextDirectRetransmitAtMs = Math.Max(nowMs + DirectRetransmitAfterMs, block.SettledAtMs);
         block.ParityBudget = GetParityBudget(block.KActual);
@@ -825,7 +910,7 @@ public sealed class CodedDatagramSender
         LastPlannedTargetMet = targetMet;
         if (!targetMet) TargetMisses++;
         block.InitialParity = repairCount;
-        RegisterLossBlock(block, nowMs);
+        RegisterLossBlock(block, closeEventMs);
         InitialRepairSymbolsSent += repairCount;
         _sendControl(new FecBlockFrame(block.BlockId, (byte)block.KActual, (byte)repairCount));
         for (int paritySeq = 0; paritySeq < repairCount; paritySeq++)
@@ -861,6 +946,12 @@ public sealed class CodedDatagramSender
     private void EmitRepair(SendBlock block, int paritySeq)
     {
         int w = block.W;
+        if (_deferRepairEncoding)
+        {
+            _deferredRepairs.Add(new FecRepairJob(_flowId, block.BlockId, block.KActual, w, paritySeq, block.Data));
+            if (block.ParitySentHighWater > MaxParitySentPerBlock) MaxParitySentPerBlock = block.ParitySentHighWater;
+            return;
+        }
         Span<byte> parity = _parityScratch.AsSpan(0, w);
         parity.Clear();
         for (int i = 0; i < block.KActual; i++)

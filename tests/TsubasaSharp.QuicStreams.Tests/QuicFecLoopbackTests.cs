@@ -113,6 +113,48 @@ public sealed class QuicFecLoopbackTests
     }
 
     [ThinQuicFact]
+    public async Task Fec_adapter_bounds_paused_datagram_output_and_keeps_control_frames_moving()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        QuicFecOptions fec = FecOptions();
+        var connector = new TestConnector();
+        connector.Handler = (_, _) => ValueTask.FromResult<ITcpExitConnection>(new ScriptedExitConnection(echo: true));
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = fec }, connector: connector, cancellationToken: ct);
+        await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: harness.ClientOptions(fec: FecOptions()));
+        await session.StartAsync(ct);
+        IEntryTcpFlow raw = await session.OpenTcpExitAsync(Request(), ct);
+        QuicFecTcpFlow flow = Assert.IsType<QuicFecTcpFlow>(raw);
+        QuicFecFlowConnection connection = flow.Flow;
+        byte[] payload = ThinQuicTestData.Payload(300_000);
+        connection.PauseDatagramOutputPumpForTesting();
+        try
+        {
+            Task writeTask = flow.WriteAsync(payload, ct).AsTask();
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(
+                () => connection.BufferedDatagramOutputCount >= 256, TimeSpan.FromSeconds(15)),
+                "Writer did not reach the datagram output high-water mark while the pump was paused.");
+            Assert.InRange(connection.BufferedDatagramOutputCount, 256, 2048);
+            Assert.False(writeTask.IsCompleted, "Writer completed despite the bounded datagram output hold.");
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(
+                () => connection.BufferedControlOutputCount == 0 && connection.BufferedReportOutputCount == 0,
+                TimeSpan.FromSeconds(5)), "Control or report frames were blocked behind paused datagrams.");
+            Assert.True(connection.BufferedDatagramOutputCount > 0);
+            connection.ResumeDatagramOutputPumpForTesting();
+            await writeTask.WaitAsync(TimeSpan.FromSeconds(30), ct);
+        }
+        finally
+        {
+            connection.ResumeDatagramOutputPumpForTesting();
+        }
+        byte[] echoed = await ReadExactlyFlowAsync(flow, payload.Length, ct);
+        Assert.True(payload.AsSpan().SequenceEqual(echoed), "The FEC echo payload differs after resuming the paused output pump.");
+        await flow.CompleteWritesAsync(ct);
+        await flow.DisposeAsync();
+    }
+
+    [ThinQuicFact]
     public async Task Fec_bulk_echo_larger_than_flow_window_waits_for_reports_and_preserves_bytes()
     {
         using var timeout = new CancellationTokenSource(ScenarioTimeout);

@@ -58,7 +58,9 @@ public sealed class QuicFecOptions
     /// <summary>Returns the capability record implied by this options instance.</summary>
     public FecCapabilities ToCapabilities() => new(
         QuicFecProtocol.Version,
-        (TcpFec ? FecCapabilityFlags.TcpFec : FecCapabilityFlags.None) | (UdpFec ? FecCapabilityFlags.UdpFec : FecCapabilityFlags.None),
+        FecCapabilityFlags.FeedbackV2
+        | (TcpFec ? FecCapabilityFlags.TcpFec : FecCapabilityFlags.None)
+        | (UdpFec ? FecCapabilityFlags.UdpFec : FecCapabilityFlags.None),
         MaxBlockK,
         MaxParityR,
         MaxSymbolBytes);

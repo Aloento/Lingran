@@ -60,6 +60,9 @@ public sealed record QuicFecFlowStatistics
     /// <summary>Reports rejected as stale by sender echo-age checks.</summary>
     public long StaleReportsRejected { get; init; }
 
+    /// <summary>Echo-less reports that released credit/cumulative delivery only.</summary>
+    public long EchoLessReportsRejected { get; init; }
+
     /// <summary>Age in milliseconds of the latest observed report echo.</summary>
     public long LastReportAgeMs { get; init; }
 

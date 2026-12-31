@@ -35,6 +35,9 @@ public static class QuicFecProtocol
     /// <summary>Capability flag bit for UDP CDF associations.</summary>
     public const byte UdpFecFlag = 0x02;
 
+    /// <summary>Capability flag bit requiring SYNC/REPORT_V2 feedback semantics.</summary>
+    public const byte FeedbackV2Flag = 0x04;
+
     /// <summary>Largest control-frame payload after the u16 length prefix.</summary>
     public const int MaxControlFramePayload = 4096;
 

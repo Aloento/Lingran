@@ -305,4 +305,165 @@ public sealed class TcpFecFeedbackTests
         Assert.Equal(64, sender.LastObservedLost);
         Assert.Equal(64, sender.LastObservedTotal);
     }
+
+    [Fact]
+    public void Echo_zero_report_only_releases_credit_and_never_samples_or_triggers_harq()
+    {
+        var controls = new List<FecControlFrame>();
+        var sender = new CodedDatagramSender(7, Options(direct: false), Negotiated, 64, 120, _ => { }, controls.Add, initialLossProbability: 0.05);
+        sender.Write(new byte[64 * 64], 0);
+        FecSyncFrame sync = Assert.Single(controls.OfType<FecSyncFrame>());
+        Assert.NotEqual(0u, sync.SentAtMs);
+        long initialRepairs = sender.RepairSymbolsSent;
+        FecReportV2Entry[] missing = [new FecReportV2Entry(0, 0, 0, 0, 0)];
+        FecRawBlockReport[] raw = [new FecRawBlockReport(0, 0, 0)];
+        // Echo-less report arriving long after close: only credit/cumulative release is allowed.
+        sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, 0, missing, raw), 1000);
+        Assert.Equal(0L, sender.FreshReportsAccepted);
+        Assert.Equal(0L, sender.StaleReportsRejected);
+        Assert.Equal(1L, sender.EchoLessReportsRejected);
+        Assert.Equal(0L, sender.LossSamplesObserved);
+        Assert.Equal(0L, sender.HarqRounds);
+        Assert.Equal(initialRepairs, sender.RepairSymbolsSent);
+
+        // A fresh nonzero echo at the settled instant is actionable.
+        sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, sync.SentAtMs, missing, raw), 150);
+        Assert.Equal(1L, sender.FreshReportsAccepted);
+        Assert.Equal(0L, sender.StaleReportsRejected);
+        Assert.Equal(1L, sender.EchoLessReportsRejected);
+        Assert.Equal(1L, sender.LossSamplesObserved);
+        Assert.Equal(1L, sender.HarqRounds);
+        Assert.True(sender.HarqRepairSymbolsSent > 0);
+    }
+
+    [Fact]
+    public void Pre_close_tick_sync_cannot_authorize_an_early_snapshot_at_settled_time()
+    {
+        var controls = new List<FecControlFrame>();
+        var negotiated = new FecCapabilities(1, FecCapabilityFlags.TcpFec, 8, 96, 64);
+        var sender = new CodedDatagramSender(7, Options(maxBlockK: 8, direct: false), negotiated, 64, 120, _ => { }, controls.Add, initialLossProbability: 0.05);
+        sender.Write(new byte[2 * 64], 100);
+        sender.Tick(100);
+        FecSyncFrame earlySync = Assert.Single(controls.OfType<FecSyncFrame>());
+        // The remaining six symbols close a k=8 block in the same millisecond as the pre-close SYNC.
+        sender.Write(new byte[6 * 64], 100);
+        Assert.Equal(1, sender.UnackedBlockCount);
+        FecReportV2Entry[] partial = [new FecReportV2Entry(0, 3, 0, 2, 0)];
+        sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, earlySync.SentAtMs, partial, []), 260);
+        Assert.Equal(1L, sender.FreshReportsAccepted);
+        Assert.Equal(0L, sender.StaleReportsRejected);
+        Assert.Equal(0L, sender.LossSamplesObserved);
+        Assert.Equal(0L, sender.HarqRounds);
+    }
+
+    [Fact]
+    public void Estimator_clears_wilson_window_and_decays_guard_after_observation_gap()
+    {
+        var estimator = new FecLossEstimator(0.0);
+        for (int i = 0; i < 8; i++) estimator.ObserveBlock(26, 74);
+        double armed = estimator.Estimate;
+        Assert.True(armed > 0.3);
+        Assert.True(estimator.WindowLost > 0);
+        estimator.Age(2000);
+        Assert.Equal(0L, estimator.WindowLost);
+        Assert.Equal(0L, estimator.WindowTotal);
+        Assert.False(estimator.HasSample);
+        Assert.True(estimator.Estimate < armed * 0.5);
+        estimator.Age(3_600_000);
+        Assert.Equal(0.0, estimator.Estimate);
+        Assert.Equal(0.0, estimator.BurstGuard);
+        estimator.ObserveBlock(0, 74);
+        Assert.True(estimator.HasSample);
+        Assert.Equal(0.0, estimator.Estimate);
+    }
+
+    [Fact]
+    public void Settling_shadow_samples_prunes_the_shadow_order_queue()
+    {
+        QuicFecOptions options = Options(maxBlockK: 8, maxParityR: 0, symbolBytes: 64, direct: false);
+        var negotiated = new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.FeedbackV2, 8, 0, 64);
+        var datagrams = new List<byte[]>();
+        var controls = new List<FecControlFrame>();
+        var reports = new List<FecControlFrame>();
+        var sender = new CodedDatagramSender(7, options, negotiated, 64, 120, span => datagrams.Add(span.ToArray()), controls.Add);
+        var receiver = new CodedDatagramReceiver(7, options, negotiated, 120, _ => true, null, reports.Add, new FecReceiveCredit(options.ConnectionWindowBytes));
+        sender.Write(new byte[300 * 8 * 64], 0);
+        foreach (FecControlFrame control in controls) receiver.OnControlFrame(control, 0);
+        foreach (byte[] datagram in datagrams) receiver.OnDatagram(datagram, 0);
+        Assert.Equal(300L, receiver.BlocksCompleted);
+        receiver.Tick(500);
+        Assert.Equal(0, receiver.PendingShadowSampleCount);
+        Assert.Equal(0, receiver.PendingShadowOrderCount);
+        Assert.Equal(236, receiver.ReadyRawSampleCount);
+    }
+
+    [Fact]
+    public void Eof_drains_more_than_64_raw_samples_across_bounded_reports()
+    {
+        QuicFecOptions options = Options(maxBlockK: 8, maxParityR: 0, symbolBytes: 64, direct: false);
+        options.BlockFlushMs = 1;
+        var negotiated = new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.FeedbackV2, 8, 0, 64);
+        var datagrams = new List<byte[]>();
+        var controls = new List<FecControlFrame>();
+        var reports = new List<FecReportV2Frame>();
+        var sender = new CodedDatagramSender(7, options, negotiated, 64, 120, span => datagrams.Add(span.ToArray()), controls.Add);
+        var receiver = new CodedDatagramReceiver(7, options, negotiated, 120, _ => true, null, frame => reports.Add(Assert.IsType<FecReportV2Frame>(frame)), new FecReceiveCredit(options.ConnectionWindowBytes));
+        for (int i = 0; i < 70; i++)
+        {
+            sender.Write(new byte[64], i);
+            sender.Tick(i + 1);
+        }
+        sender.CompleteWrite(70);
+        foreach (FecControlFrame control in controls) receiver.OnControlFrame(control, 70);
+        foreach (byte[] datagram in datagrams) receiver.OnDatagram(datagram, 70);
+        Assert.True(receiver.EndOfStreamDelivered);
+        receiver.Tick(1000);
+        var ids = reports.SelectMany(report => report.CompletedEntries).Select(entry => entry.BlockId).ToList();
+        Assert.Equal(70, ids.Count);
+        Assert.Equal(70, ids.Distinct().Count());
+        Assert.True(reports.Count >= 2);
+        Assert.Equal(0, receiver.ReadyRawSampleCount);
+        Assert.Equal(0, receiver.PendingShadowSampleCount);
+        Assert.Equal(0, receiver.PendingShadowOrderCount);
+        Assert.False(receiver.FinalReportPending);
+    }
+
+    [Fact]
+    public void Deferred_repairs_encode_outside_the_sender_and_sync_follows_completion()
+    {
+        QuicFecOptions options = Options(symbolBytes: 64, direct: false);
+        var negotiated = new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.FeedbackV2, 64, 96, 1400);
+        var wire = new List<byte[]>();
+        var controls = new List<FecControlFrame>();
+        var sender = new CodedDatagramSender(7, options, negotiated, 64, 120, span => wire.Add(span.ToArray()), controls.Add, initialLossProbability: 0.05, deferRepairEncoding: true);
+        sender.SendInitialSync(1);
+        FecSyncFrame initialSync = Assert.Single(controls.OfType<FecSyncFrame>());
+        sender.Write(new byte[64 * 64], 25);
+        FecBlockFrame block = Assert.Single(controls.OfType<FecBlockFrame>());
+        Assert.True(block.ParityPlanned > 0);
+        Assert.DoesNotContain(wire, datagram => FecDatagramCodec.TryDecode(datagram, out FecDatagramHeader header, out _) && header.Type == FecDatagramType.Repair);
+        Assert.Single(controls.OfType<FecSyncFrame>());
+        FecRepairJob[] jobs = sender.TakeDeferredRepairs();
+        Assert.Equal(block.ParityPlanned, jobs.Length);
+        Assert.Equal(0L, sender.RepairSymbolsSent);
+        var encoded = new List<byte[]>();
+        Span<byte> buffer = stackalloc byte[QuicFecProtocol.DatagramHeaderLength + 64];
+        foreach (FecRepairJob job in jobs)
+        {
+            int length = job.Encode(buffer);
+            Assert.Equal(job.EncodedLength, length);
+            encoded.Add(buffer[..length].ToArray());
+        }
+        sender.CompleteDeferredRepairs(30, jobs.Length);
+        Assert.Equal(block.ParityPlanned, sender.RepairSymbolsSent);
+        FecSyncFrame post = controls.OfType<FecSyncFrame>().Last();
+        Assert.NotEqual(initialSync.SentAtMs, post.SentAtMs);
+        Assert.True(controls.IndexOf(block) < controls.IndexOf(post));
+        foreach (byte[] datagram in encoded)
+        {
+            Assert.True(FecDatagramCodec.TryDecode(datagram, out FecDatagramHeader header, out _));
+            Assert.Equal(FecDatagramType.Repair, header.Type);
+            Assert.Equal(0u, header.BlockId);
+        }
+    }
 }

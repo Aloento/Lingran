@@ -240,11 +240,11 @@ public sealed class WireCodecTests
     [Fact]
     public void Capability_hello_codec_validates_fields_and_negotiates_minima()
     {
-        var hello = new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.UdpFec, 64, 96, 1400);
+        var hello = new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.UdpFec | FecCapabilityFlags.FeedbackV2, 64, 96, 1400);
         byte[] encoded = new byte[6];
         Assert.True(hello.TryEncode(encoded, out FecProtocolError encodeError));
         Assert.Equal(FecProtocolError.None, encodeError);
-        Assert.Equal([0x01, 0x03, 0x40, 0x60, 0x05, 0x78], encoded);
+        Assert.Equal([0x01, 0x07, 0x40, 0x60, 0x05, 0x78], encoded);
         Assert.True(FecCapabilities.TryDecode(encoded, out FecCapabilities decoded, out FecProtocolError decodeError));
         Assert.Equal(FecProtocolError.None, decodeError);
         Assert.Equal(hello, decoded);
@@ -253,23 +253,36 @@ public sealed class WireCodecTests
         Assert.Equal(FecProtocolError.Truncated, shortError);
         Assert.False(FecCapabilities.TryDecode([.. encoded, 0], out _, out FecProtocolError longError));
         Assert.Equal(FecProtocolError.InvalidLength, longError);
-        AssertCapabilityInvalid([2, 3, 64, 96, 5, 120], FecProtocolError.InvalidVersion);
-        AssertCapabilityInvalid([1, 0x83, 64, 96, 5, 120], FecProtocolError.InvalidFlags);
+        AssertCapabilityInvalid([2, 7, 64, 96, 5, 120], FecProtocolError.InvalidVersion);
+        AssertCapabilityInvalid([1, 0x87, 64, 96, 5, 120], FecProtocolError.InvalidFlags);
         AssertCapabilityInvalid([1, 3, 7, 96, 5, 120], FecProtocolError.InvalidBlockSize);
         AssertCapabilityInvalid([1, 3, 65, 96, 5, 120], FecProtocolError.InvalidBlockSize);
         AssertCapabilityInvalid([1, 3, 64, 97, 5, 120], FecProtocolError.InvalidField);
         AssertCapabilityInvalid([1, 3, 64, 96, 0, 63], FecProtocolError.InvalidSymbolSize);
         AssertCapabilityInvalid([1, 3, 64, 96, 5, 121], FecProtocolError.InvalidSymbolSize);
 
-        var client = new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.UdpFec, 64, 96, 1400);
-        var server = new FecCapabilities(1, FecCapabilityFlags.TcpFec, 32, 48, 1200);
+        var client = new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.UdpFec | FecCapabilityFlags.FeedbackV2, 64, 96, 1400);
+        var server = new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.FeedbackV2, 32, 48, 1200);
         Assert.True(FecCapabilities.TryNegotiate(client, server, out FecCapabilities negotiated, out _));
-        Assert.Equal(new FecCapabilities(1, FecCapabilityFlags.TcpFec, 32, 48, 1200), negotiated);
+        Assert.Equal(new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.FeedbackV2, 32, 48, 1200), negotiated);
         Assert.True(negotiated.SupportsTcp);
         Assert.False(negotiated.SupportsUdp);
+        Assert.True(negotiated.SupportsFeedbackV2);
+        // A peer from the pre-v2 wire contract lacks FeedbackV2; reject at admission rather
+        // than sending SYNC/REPORT_V2 mid-flow against a decoder that cannot parse them.
         Assert.False(FecCapabilities.TryNegotiate(
             new FecCapabilities(1, FecCapabilityFlags.TcpFec, 64, 96, 1400),
-            new FecCapabilities(1, FecCapabilityFlags.UdpFec, 64, 96, 1400),
+            server,
+            out _, out FecProtocolError legacyClient));
+        Assert.Equal(FecProtocolError.MissingFeedbackV2, legacyClient);
+        Assert.False(FecCapabilities.TryNegotiate(
+            client,
+            new FecCapabilities(1, FecCapabilityFlags.TcpFec, 64, 96, 1400),
+            out _, out FecProtocolError legacyServer));
+        Assert.Equal(FecProtocolError.MissingFeedbackV2, legacyServer);
+        Assert.False(FecCapabilities.TryNegotiate(
+            new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.FeedbackV2, 64, 96, 1400),
+            new FecCapabilities(1, FecCapabilityFlags.UdpFec | FecCapabilityFlags.FeedbackV2, 64, 96, 1400),
             out _, out FecProtocolError noCommon));
         Assert.Equal(FecProtocolError.NoCommonCapability, noCommon);
     }

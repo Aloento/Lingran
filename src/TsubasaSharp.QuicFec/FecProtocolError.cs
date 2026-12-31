@@ -39,4 +39,6 @@ public enum FecProtocolError
     InvalidField,
     /// <summary>The peers do not share the required FEC capability flags.</summary>
     NoCommonCapability,
+    /// <summary>Both peers must negotiate the SYNC/REPORT_V2 feedback capability.</summary>
+    MissingFeedbackV2,
 }
