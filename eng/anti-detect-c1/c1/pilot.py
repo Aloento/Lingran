@@ -648,6 +648,12 @@ def _cpu_busy_between(before: Any, after: Any, sample: str, threshold: float) ->
     return {"busy_percent": pct, "anomaly": anomaly}
 
 
+def preflight_ncpu_matches(man: dict[str, Any], snap: Any) -> bool:
+    """Host CPU count must equal the frozen manifest platform.cpu_count exactly."""
+    expected = man.get("platform", {}).get("cpu_count") if isinstance(man, dict) else None
+    return bool(type(expected) is int and isinstance(snap, dict) and type(snap.get("ncpu")) is int and snap["ncpu"] == expected)
+
+
 def evaluate_host_load_baseline(snapshot: Any, ncpu: int | None = None) -> dict[str, Any]:
     n = int(ncpu or (snapshot.get("ncpu") if isinstance(snapshot, dict) else None) or os.cpu_count() or 1)
     limits = host_load_limits(n)
@@ -698,12 +704,15 @@ def _load_monitor(load_dir: Path, phase: str, stop_event: threading.Event, sampl
     ncpu = int(before.get("ncpu") or os.cpu_count() or 1)
     state["ncpu"] = ncpu
 
+    def sample_error_anomaly(entry: dict[str, Any]) -> dict[str, Any]:
+        return {"time_utc": entry.get("time_utc"), "sample": "during", "kind": "host_snapshot_failed", "value": entry}
+
     def record_sample_error(exc: Exception) -> None:
         """A failed /proc snapshot must abort the run, never leave the monitor silently dead."""
         entry = {"time_utc": utc_now(), "error": f"{type(exc).__name__}: {exc}"}
         with state["lock"]:
             state["sample_errors"].append(entry)
-            state["anomalies"].append({"time_utc": entry["time_utc"], "sample": "during", "kind": "host_snapshot_failed", "value": entry})
+            state["anomalies"].append(sample_error_anomaly(entry))
 
     def sample() -> None:
         try:
@@ -712,7 +721,9 @@ def _load_monitor(load_dir: Path, phase: str, stop_event: threading.Event, sampl
                 prior = list(state["snapshots"])
                 ev = evaluate_host_load_phase(before, prior, snap, ncpu, check_baseline=True)
                 state["snapshots"].append(snap)
-                state["anomalies"] = ev["anomalies"] + list(state["sample_errors"])
+                # A later successful snapshot recomputes anomalies from snapshots only; retain
+                # structured fail-closed anomalies for every earlier transient monitor error.
+                state["anomalies"] = ev["anomalies"] + [sample_error_anomaly(e) for e in state["sample_errors"]]
         except Exception as exc:
             record_sample_error(exc)
 
@@ -1663,7 +1674,7 @@ def _preflight(man: dict[str, Any], deploy_root: Path, out: Path, approval: dict
         checks["evaluator_files_verified"] = str(exc)
     snap = host_snapshot("pilot-preflight")
     pre["host_snapshot"] = snap
-    checks["ncpu_matches"] = isinstance(snap.get("ncpu"), int) and snap.get("ncpu") == int(man["platform"].get("cpu_count", -1))
+    checks["ncpu_matches"] = preflight_ncpu_matches(man, snap)
     baseline_eval = evaluate_host_load_baseline(snap, snap.get("ncpu"))
     pre["host_baseline_limits"] = baseline_eval["limits"]
     pre["host_baseline_anomalies"] = baseline_eval["anomalies"]

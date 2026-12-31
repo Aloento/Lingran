@@ -471,6 +471,108 @@ class PilotTests(unittest.TestCase):
         self.assertTrue(any(a["kind"] == "host_snapshot_failed" for a in summary["anomalies"]))
         self.assertTrue(summary["sample_errors"])
 
+    def test_finish_load_after_snapshot_exception_fail_closed(self):
+        before = fake_host_snapshot(cpu_total=1000, cpu_idle=800)
+        during = fake_host_snapshot(cpu_total=1500, cpu_idle=1250)
+        state = {"before": before, "snapshots": [during], "anomalies": [], "lock": threading.Lock(),
+                 "stop": threading.Event(), "thread": _DoneThread(), "ncpu": 4}
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(P, "host_snapshot", side_effect=OSError("/proc unavailable after")):
+                summary = P._finish_load(state, Path(td) / "load", "normal")
+            after_doc = json.loads((Path(td) / "load" / "after-normal.json").read_text(encoding="utf-8"))
+        self.assertTrue(summary["anomaly_detected"])
+        err = [a for a in summary["anomalies"] if a.get("sample") == "after" and a.get("kind") == "host_snapshot_failed"]
+        self.assertEqual(len(err), 1)
+        self.assertIn("/proc unavailable after", err[0]["value"]["error"])
+        self.assertIn("error", after_doc)
+        self.assertIn("/proc unavailable after", after_doc["error"]["error"])
+
+    def test_load_monitor_transient_error_then_success_keeps_structured_anomaly(self):
+        before = fake_host_snapshot(cpu_total=1000, cpu_idle=800)
+        s1 = fake_host_snapshot(cpu_total=1500, cpu_idle=1250)
+        after = fake_host_snapshot(cpu_total=2000, cpu_idle=1700)
+        calls = {"during": 0}
+        lock = threading.Lock()
+        success = threading.Event()
+        def snapshot(label):
+            if label.startswith("before"):
+                return before
+            if label.startswith("during"):
+                with lock:
+                    n = calls["during"]; calls["during"] += 1
+                if n == 0:
+                    raise OSError("transient /proc failure")
+                success.set()
+                return s1
+            return after
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(P, "host_snapshot", side_effect=snapshot):
+            state = P._load_monitor(Path(td) / "load", "normal", threading.Event(), sample_interval_s=0.02)
+            self.assertTrue(success.wait(3.0), "monitor never retried after transient failure")
+            deadline = time.monotonic() + 3.0
+            raw = []
+            while time.monotonic() < deadline:
+                with state["lock"]:
+                    if state["snapshots"] and any(a.get("kind") == "host_snapshot_failed" for a in state["anomalies"]):
+                        raw = copy.deepcopy(state["anomalies"])
+                        break
+                time.sleep(0.01)
+            summary = P._finish_load(state, Path(td) / "load", "normal")
+        self.assertTrue(raw, "successful sample lost the earlier transient monitor anomaly")
+        self.assertIn("host_snapshot_failed", {a.get("kind") for a in raw})
+        self.assertTrue(all("kind" in a for a in raw))
+        err = [a for a in raw if a.get("kind") == "host_snapshot_failed"][0]
+        self.assertIn("transient /proc failure", err["value"]["error"])
+        self.assertTrue(summary["anomaly_detected"])
+        self.assertTrue(any(a.get("kind") == "host_snapshot_failed" for a in summary["anomalies"]))
+
+    def test_load_monitor_evaluator_exception_fail_closed(self):
+        before = fake_host_snapshot(cpu_total=1000, cpu_idle=800)
+        during = fake_host_snapshot(cpu_total=1500, cpu_idle=1250)
+        after = fake_host_snapshot(cpu_total=2000, cpu_idle=1700)
+        def snapshot(label):
+            if label.startswith("before"):
+                return before
+            if label.startswith("during"):
+                return during
+            return after
+        real_eval = P.evaluate_host_load_phase
+        eval_calls = {"n": 0}
+        eval_lock = threading.Lock()
+        def evaluate(*args, **kwargs):
+            with eval_lock:
+                n = eval_calls["n"]; eval_calls["n"] += 1
+            if n == 0:
+                raise RuntimeError("evaluator boom")
+            return real_eval(*args, **kwargs)
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(P, "host_snapshot", side_effect=snapshot), \
+                mock.patch.object(P, "evaluate_host_load_phase", side_effect=evaluate):
+            state = P._load_monitor(Path(td) / "load", "normal", threading.Event(), sample_interval_s=0.02)
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                with state["lock"]:
+                    if state["sample_errors"]:
+                        break
+                time.sleep(0.01)
+            summary = P._finish_load(state, Path(td) / "load", "normal")
+        self.assertTrue(summary["anomaly_detected"])
+        err = [a for a in summary["anomalies"] if a.get("kind") == "host_snapshot_failed" and a.get("sample") == "during"]
+        self.assertTrue(err, "evaluator exception was not recorded fail-closed")
+        self.assertIn("RuntimeError: evaluator boom", err[0]["value"]["error"])
+        self.assertTrue(summary["sample_errors"])
+
+    def test_preflight_ncpu_matches_requires_exact_integer(self):
+        man = make_manifest()
+        snap = fake_host_snapshot()
+        self.assertTrue(P.preflight_ncpu_matches(man, snap))
+        snap["ncpu"] = 8
+        self.assertFalse(P.preflight_ncpu_matches(man, snap))
+        snap["ncpu"] = 4.0
+        self.assertFalse(P.preflight_ncpu_matches(man, snap))
+        del snap["ncpu"]
+        self.assertFalse(P.preflight_ncpu_matches(man, snap))
+        bad = copy.deepcopy(man); bad["platform"]["cpu_count"] = True
+        bad_snap = fake_host_snapshot(); bad_snap["ncpu"] = 1
+        self.assertFalse(P.preflight_ncpu_matches(bad, bad_snap))
     @unittest.skipUnless(os.name == "posix", "POSIX file mode bits required")
     def test_verify_binary_entries_exec_only_entrypoints(self):
         man = make_manifest()
