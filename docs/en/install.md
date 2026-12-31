@@ -3,7 +3,7 @@
 **English** | [简体中文](../zh-CN/install.md) · [Documentation index](index.md)
 
 > [!IMPORTANT]
-> Version metadata is now **1.0.0** and reproducible portable archives exist for Windows x64, Linux x64/arm64 and macOS x64/arm64. They are unsigned portable archives, not installers, MSI/DEB/RPM/PKG packages, OS services, or a tagged/published GitHub Release. Android and iOS are separately labeled preview artifacts: debug-signed APK and unsigned simulator app, with no device runtime claim. No production qualification is claimed.
+> Version metadata is now **1.0.0** and reproducible portable archives exist for Windows x64, Linux x64/arm64 and macOS x64/arm64. They are unsigned portable archives, not signed installers, MSI/DEB/RPM/PKG packages, or a tagged/published GitHub Release. Desktop archives include optional unsigned ServerHost service helpers under `service/`; they are not installed by the archive, and real service-manager installation/runtime is not qualified. Android and iOS are separately labeled preview artifacts: debug-signed APK and unsigned simulator app, with no device runtime claim. No production qualification is claimed.
 
 ## What you need
 
@@ -21,9 +21,9 @@
 
 | Platform | Distribution and support |
 | :--- | :--- |
-| **Windows x64** | `tsubasa-sharp-1.0.0-win-x64.zip` (CLI, ServerHost, Desktop preview) with app-local MsQuic 2.6.5 OpenSSL and Wintun 0.14.1. Local v1.0.0 validation on this branch runs the full Windows archive smoke and loopback flow; see [Status and limits](status.md). Not an installer or service. |
+| **Windows x64** | `tsubasa-sharp-1.0.0-win-x64.zip` (CLI, ServerHost, Desktop preview) with app-local MsQuic 2.6.5 OpenSSL and Wintun 0.14.1. Local v1.0.0 validation on this branch runs the full Windows archive smoke and loopback flow; see [Status and limits](status.md). Not a signed installer; optional ServerHost service helpers are in `service/` (not installed or runtime-qualified). |
 | **Linux x64 / arm64** | `tsubasa-sharp-1.0.0-linux-x64.tar.gz` and `tsubasa-sharp-1.0.0-linux-arm64.tar.gz` (CLI, ServerHost, Desktop preview) with pinned MsQuic `.so` files and executable modes. Requires `libssl3t64` and `libnuma1`. The `packaging` CI job runs both x64 and arm64 archives on matching Ubuntu runners. Linux operational/production qualification is not claimed. |
-| **macOS x64 / arm64** | `tsubasa-sharp-1.0.0-osx-x64.tar.gz` and `tsubasa-sharp-1.0.0-osx-arm64.tar.gz` (CLI, ServerHost, Desktop preview) with pinned, self-built MsQuic 2.6.5 dylibs (macOS 13 deployment target). The `packaging` CI job runs both on macOS 15 arm64/Intel. Archives are unsigned and not notarized; no `.app` bundle, installer or service is provided. |
+| **macOS x64 / arm64** | `tsubasa-sharp-1.0.0-osx-x64.tar.gz` and `tsubasa-sharp-1.0.0-osx-arm64.tar.gz` (CLI, ServerHost, Desktop preview) with pinned, self-built MsQuic 2.6.5 dylibs (macOS 13 deployment target). The `packaging` CI job runs both on macOS 15 arm64/Intel. Archives are unsigned and not notarized; no `.app` bundle or signed installer is provided. An optional uninstalled LaunchDaemon helper and plist template are in `service/`; real launchd installation/runtime is not qualified. |
 | **Windows ARM64** | Not in the v1.0.0 distribution matrix. Source build/cross-build support remains as listed in Development. |
 | **Android preview** | CI packages the existing Release APK as `tsubasa-sharp-1.0.0-android-preview.zip`, explicitly labeled `android-debug-signature`, not release-signed and not Play-ready. Build, signature, 16 KB alignment, badging and pinned native checks only; **no device or emulator runtime is claimed**. |
 | **iOS simulator preview** | CI packages the existing unsigned `iossimulator-arm64` `.app` and embedded packet-tunnel `.appex` as `tsubasa-sharp-1.0.0-ios-simulator-unsigned.zip`. Managed tests/build/static bundle checks only; **no Apple signing, provisioning profile, device IPA, App Store upload, or device/simulator runtime is claimed**. |
@@ -50,13 +50,14 @@ tsubasa-sharp-1.0.0-<rid>/
   server/    TsubasaSharp.ServerHost[.exe] + self-contained runtime + pinned MsQuic files
   desktop/   TsubasaSharp.Desktop[.exe] + self-contained runtime + pinned MsQuic files
   config/    server.example.json, client.example.json
+  service/   optional ServerHost service helpers for this platform (see service/README.md)
   licenses/  AGPL-3.0-only license, THIRD-PARTY-NOTICES, MsQuic/OpenSSL provenance,
              NuGet/INDEX.md + NuGet/<package>/<version>/ license texts and NOTICE.txt
   manifest.json, sbom.cdx.json, SHA256SUMS
   README.md, smoke.py
 ```
 
-Windows archives also contain `smoke.ps1`; desktop archives contain `wintun.dll` beside each Windows app. Verify inside the extracted directory:
+Windows archives also contain `smoke.ps1` and the PowerShell service install/uninstall scripts under `service/`; Linux/macOS archives contain the POSIX service helper and their systemd unit or launchd plist template under `service/`. Desktop archives contain `wintun.dll` beside each Windows app. Verify inside the extracted directory:
 
 ```bash
 python smoke.py
@@ -66,7 +67,7 @@ This checks every `SHA256SUMS` entry, manifest payload hashes, bundled per-packa
 
 The Android and iOS preview zips are separate artifacts with their own `manifest.json`, `sbom.cdx.json`, `SHA256SUMS`, `licenses/` and README. They are not part of the desktop archives. See [Android client foundation](android-client.md) and [iOS client foundation](ios-client.md) for configuration and all runtime limits.
 
-No systemd unit, Windows service, installer, uninstaller, auto-updater, firewall rule or OS proxy mutation is installed by any archive. Continue with the [Quick start](quick-start.md).
+No archive installs or starts a service automatically, and no signed installer, uninstaller, auto-updater, firewall rule or OS proxy mutation is applied. Optional ServerHost service helpers for systemd, launchd and the Windows Service Control Manager are bundled under `service/` (see `service/README.md`) and must be run explicitly; archive smoke validates only their presence and static structure, not a real service installation or runtime. Continue with the [Quick start](quick-start.md).
 
 ## Option B: Build and package from source
 
@@ -147,7 +148,7 @@ On Unix use `./cli/tsubasa help` and `./server/TsubasaSharp.ServerHost --help`. 
 - **Windows TUN:** `wintun.dll` (0.14.1) is staged beside each Windows app; the explicit TUN mode still requires an elevated terminal, configuration and OS-side setup. It is not exercised by archive smoke. See [Windows TUN opt-in](windows-tun.md).
 - **System proxy:** no extra binary is needed; configuration and per-run consent flags are required. Real OS proxy mutation is not verified.
 - **Linux network tuning:** root plus `--consent` is required for `network-tuning apply/restore`; see [Protocols and platform helpers](protocols.md#platform-helpers-explicit-opt-in).
-- **System services:** none are provided. ServerHost and the CLI are foreground processes; use your own service manager only after reviewing their foreground lifecycle and security requirements.
+- **System services:** ServerHost and the CLI are foreground processes and no service is installed automatically. Desktop archives bundle optional ServerHost service helpers under `service/` (Linux systemd template, macOS launchd template, Windows PowerShell install/uninstall scripts; see `service/README.md`). Real service-manager installation and runtime are not qualified by archive smoke.
 
 ## Next steps
 

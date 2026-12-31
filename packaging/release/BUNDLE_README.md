@@ -2,7 +2,8 @@
 
 This is an unsigned, self-contained portable archive built from source commit `{{COMMIT}}`.
 It contains the CLI, ServerHost and Desktop preview for **{{RID}}** built from the same commit.
-It is not an installer, MSI/DEB/RPM package, OS service, signed application or tagged release.
+It is not a signed installer, MSI/DEB/RPM package, signed application or tagged release. Optional
+ServerHost service helpers are included under `service/` and are not installed by the archive.
 Android and iOS builds are published as separate CI preview artifacts; they are not in this archive.
 
 ## Contents
@@ -12,6 +13,9 @@ Android and iOS builds are published as separate CI preview artifacts; they are 
 - `desktop/{{DESKTOP_FILE}}` - Desktop preview GUI (same client runtime as the CLI).
 - `config/server.example.json` and `config/client.example.json` - starting templates. Replace the
   example hostname, `edge.example.com`, and provide your own certificate/token material.
+- `service/` - optional ServerHost service helpers for this platform: Linux systemd unit template or
+  macOS launchd plist template with `tsubasa-server-service.sh`, or Windows PowerShell install/uninstall
+  scripts. See `service/README.md`; nothing is installed or started automatically.
 - `licenses/` - AGPL-3.0-only license, third-party notices and native provenance.
 - `manifest.json`, `sbom.cdx.json`, `SHA256SUMS` - inventory, CycloneDX SBOM and checksums.
 - `smoke.py` - portable verification and local loopback smoke script (Python 3.10+).
@@ -60,11 +64,14 @@ open the GUI and no installer or desktop integration is provided.
 
 {{PLATFORM_NOTES}}
 
-No system service, TUN adapter, firewall rule, OS proxy mutation or DNS-change is installed by
-this archive. Windows TUN is opt-in and requires an elevated terminal and a compatible `wintun.dll`
-(staged beside the Windows apps but not exercised by smoke). Linux network tuning requires root
-plus explicit consent. QUIC-L3 client/server modes are explicit opt-ins with separate requirements.
-Use the repository handbook in `docs/` for certificates, tokens, configuration and troubleshooting.
+Nothing is installed automatically by this archive: no service is registered or started and no TUN
+adapter, firewall rule, OS proxy mutation or DNS-change is applied. The optional helpers in
+`service/` must be run explicitly (see `service/README.md`) and are not exercised by `smoke.py`
+beyond presence and static template/script checks. Windows TUN is opt-in and requires an elevated
+terminal and a compatible `wintun.dll` (staged beside the Windows apps but not exercised by smoke).
+Linux network tuning requires root plus explicit consent. QUIC-L3 client/server modes are explicit
+opt-ins with separate requirements. Use the repository handbook in `docs/` for certificates, tokens,
+configuration and troubleshooting.
 
 ## License and provenance
 

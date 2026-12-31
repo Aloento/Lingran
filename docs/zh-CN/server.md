@@ -2,7 +2,7 @@
 
 [English](../en/server.md) | **简体中文** · [文档索引](index.md) · [快速开始](quick-start.md)
 
-`TsubasaSharp.ServerHost` 是参考出口服务器。它在 1–8 个 HTTPS **cover**（伪装）监听器上提供站点，并在配置了 `quicStream` 时接受经过认证的 QUIC 出口流。没有 `quicStream` 时服务器只提供 cover，不是代理出口。服务器以前台进程运行，没有系统服务包装或安装器。
+`TsubasaSharp.ServerHost` 是参考出口服务器。它在 1–8 个 HTTPS **cover**（伪装）监听器上提供站点，并在配置了 `quicStream` 时接受经过认证的 QUIC 出口流。没有 `quicStream` 时服务器只提供 cover，不是代理出口。服务器默认以前台进程运行；不会自动安装服务，也没有签名安装器。桌面归档在 `service/` 中附带可选的 ServerHost 服务辅助文件（Linux systemd、macOS launchd、Windows 服务控制管理器）及 `--windows-service` 启动器支持；见 `service/README.md`。归档 smoke 不验证其真实服务管理器安装与运行时。
 
 ## 配置文件规则
 
@@ -199,7 +199,7 @@ TsubasaSharp.ServerHost token rotate --store <dir> --id <guid> [--lifetime-days 
 
 - **端口：** LegacyV0 需要 cover 的 TCP 端口（例如 443）和独立的 `quicStream` UDP 端口（例如 8443）。`http3Exit` 在匹配的 cover 端口上同时服务两者。请在主机防火墙放行对应的 TCP 与 UDP 端口。
 - **出口不做 DNS：** 客户端发送数值目标，服务端只授权并连接这些数值。需要域名解析时，由客户端通过自定义 DNS 配置完成。
-- **仅前台：** 没有系统服务、看门狗、守护进程模式或安装器。进程退出，服务器即停止。
+- **默认仅前台，除非显式安装为服务：** 进程没有内置看门狗或守护进程模式，归档也不会安装服务。桌面归档在 `service/` 中附带可选的服务辅助文件（systemd 单元模板、launchd plist 模板、Windows 服务安装/卸载脚本）。Windows 启动器在 `serve` 之前接受 `--windows-service <name>` 与 `--windows-service-log <绝对路径文件>`；在服务控制管理器之外启动时以 `windows_service_unavailable` 失败关闭。服务器进程退出后，只有配置的服务管理器重启策略（或你的进程管理器）才会重启它。
 - **失败关闭：** 没有匹配的允许规则，或证书/令牌存储配置无效时，服务器拒绝启动或拒绝流。没有开放中继或直连回退。
 - **后续：** 配置[客户端](client.md)，查看[安全与信任](security.md)，或在[故障排查](troubleshooting.md)中查找错误原因。
 

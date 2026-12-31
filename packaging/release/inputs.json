@@ -162,6 +162,51 @@
       "platforms": [
         "win-x64"
       ]
+    },
+    {
+      "source": "packaging/release/service/tsubasa-server-service.sh",
+      "target": "service/tsubasa-server-service.sh",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64",
+        "osx-x64",
+        "osx-arm64"
+      ],
+      "executable": true
+    },
+    {
+      "source": "packaging/release/service/tsubasa-sharp-server.service.in",
+      "target": "service/tsubasa-sharp-server.service.in",
+      "platforms": [
+        "linux-x64",
+        "linux-arm64"
+      ]
+    },
+    {
+      "source": "packaging/release/service/to.aloen.tsubasasharp.server.plist.in",
+      "target": "service/to.aloen.tsubasasharp.server.plist.in",
+      "platforms": [
+        "osx-x64",
+        "osx-arm64"
+      ]
+    },
+    {
+      "source": "packaging/release/service/install-server-service.ps1",
+      "target": "service/install-server-service.ps1",
+      "platforms": [
+        "win-x64"
+      ]
+    },
+    {
+      "source": "packaging/release/service/uninstall-server-service.ps1",
+      "target": "service/uninstall-server-service.ps1",
+      "platforms": [
+        "win-x64"
+      ]
+    },
+    {
+      "source": "packaging/release/service/README.md",
+      "target": "service/README.md"
     }
   ],
   "bundleReadme": {

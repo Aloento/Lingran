@@ -3,7 +3,10 @@
 This directory is the reproducible distribution pipeline for the real v1.0.0 products:
 the CLI, ServerHost and Desktop preview. It also packages the Android preview APK and the
 unsigned iOS simulator app produced by the existing CI jobs. It does **not** create signed
-installers, OS service definitions, a device IPA, or a GitHub Release.
+installers, a device IPA, or a GitHub Release. Desktop archives additionally carry optional
+ServerHost service helpers for their platform (systemd unit template, launchd plist template,
+or Windows service install/uninstall scripts); they are explained below and are not installed
+or started by the archive.
 
 ## Asset matrix
 
@@ -58,6 +61,38 @@ from `stage-msquic.py` lives, or the exact pinned file names for a simple local 
 `--offline` restricts staging to the cache; `--archive` supplies a pre-downloaded archive or a
 locally built source-build archive. `--dotnet <path>` selects the pinned SDK. Outputs are written
 under `artifacts/release/` by default and are git-ignored. Failed builds retain `.work-<rid>/`.
+
+## Server service helpers
+
+Every desktop archive contains a `service/` directory selected by RID (listed in
+`manifest.json` under `serviceAssets` and covered by `SHA256SUMS`):
+
+| Platform | Files |
+| --- | --- |
+| `linux-x64`, `linux-arm64` | `tsubasa-server-service.sh` (install/uninstall/status/dry-run helper), `tsubasa-sharp-server.service.in` (systemd unit template), `README.md` |
+| `osx-x64`, `osx-arm64` | `tsubasa-server-service.sh`, `to.aloen.tsubasasharp.server.plist.in` (launchd LaunchDaemon template), `README.md` |
+| `win-x64` | `install-server-service.ps1`, `uninstall-server-service.ps1` (PowerShell 7, `SupportsShouldProcess`/`-WhatIf`), `README.md` |
+
+On Linux and macOS the helper renders the unit/plist for the extracted archive path and an
+explicit absolute server configuration, then writes it to `/etc/systemd/system/<name>.service`
+(`systemctl daemon-reload`, `systemctl enable --now`) or
+`/Library/LaunchDaemons/<label>.plist` (`launchctl bootstrap system`). `--dry-run --platform
+linux|macos` prints the rendered definition without touching the host and is what the unit tests
+exercise on any host with a POSIX `sh` (Git Bash works). On Windows the installer composes the
+service command line with `--windows-service <name>` and `--windows-service-log <absolute file>`;
+the launcher mode in `ServerHost` (`WindowsServiceHost.cs`) reports SCM states, maps stop/shutdown
+controls to the host cancellation token, and fails closed with `windows_service_unavailable`
+(Win32 1063) outside the SCM. The installer validates paths and the service name before touching
+anything and prints the exact command line under `-WhatIf`; it requires elevation otherwise.
+
+Defaults are `root`/`LocalSystem` service accounts (use `--user`/`--group` or configure the SCM
+account separately for a dedicated account), the archive directory is referenced in place (no copy)
+and no users, groups, configuration, certificates, tokens or firewall rules are created. Text
+inputs use LF and the Unix helper is archived with mode 0755 via the `executable` flag in
+`inputs.json`. `smoke.py` validates that the platform's service files are present, listed in the
+manifest and structurally well-formed (systemd directives/placeholders, plistlib-parsed launchd
+dictionary, Windows helper markers); it does not install, load, start, stop or uninstall a real
+service, and no privilege-elevation, systemd, launchd or SCM runtime qualification is claimed.
 
 ## Verify an archive
 
@@ -151,9 +186,11 @@ posture (including LGPL obligations) before any public or tagged distribution. T
 advice.
 
 Not delivered by this pipeline: Authenticode/notarization/Apple/Google credentials, signed MSI/DEB/
-RPM/PKG, desktop app bundles, systemd units, Windows services, installers, uninstallers,
-auto-update channels, store uploads, Android/iOS device runtime qualification, TUN/root privilege
-qualification, production qualification, or a release-owner compliance sign-off. The `packaging/windows-x64/` scripts remain as
+RPM/PKG, desktop app bundles, signed installers, auto-update channels, store uploads, Android/iOS
+device runtime qualification, TUN/root privilege qualification, production qualification, or a
+release-owner compliance sign-off. Service helpers are bundled as unsigned definitions/scripts only;
+their installation and runtime are operator actions and are not exercised by archive smoke or CI.
+The `packaging/windows-x64/` scripts remain as
 compatibility wrappers around the same builder and Windows smoke. Android/iOS preview archives remain
 preview-labeled and do not use the desktop `licenses/NuGet` bundle; do not promote them to release
 artifacts without a separate mobile license/compliance pass.

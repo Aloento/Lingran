@@ -206,19 +206,26 @@ def render_bundle_readme(repo: Path, inputs: dict, rid: str, platform: dict, com
         platform_notes = (
             "Linux runtime note: install the system libraries required by the pinned MsQuic package "
             "(`libssl3t64` and `libnuma1` on Ubuntu 24.04). Run "
-            "`chmod 600 pki/server.pem pki/server-key.pem`. No systemd unit or service is installed."
+            "`chmod 600 pki/server.pem pki/server-key.pem`. Optional ServerHost systemd service "
+            "helper: `service/tsubasa-server-service.sh` with `service/tsubasa-sharp-server.service.in` "
+            "(see `service/README.md`); the archive does not install or start a service itself."
         )
     elif platform["os"] == "macos":
         platform_notes = (
             "macOS runtime note: this archive carries the pinned self-built MsQuic 2.6.5 dylibs "
             "(macOS 13 deployment target). Run `chmod 600 pki/server.pem pki/server-key.pem`. The "
-            "GUI is unsigned and not notarized; no app bundle, installer or service is provided."
+            "GUI is unsigned and not notarized; no app bundle or installer is provided. Optional "
+            "ServerHost launchd helper: `service/tsubasa-server-service.sh` with "
+            "`service/to.aloen.tsubasasharp.server.plist.in` (see `service/README.md`); the archive "
+            "does not install or start a service itself."
         )
     else:
         platform_notes = (
             "Windows runtime note: `wintun.dll` is staged beside each app for the explicit Windows TUN "
             "opt-in, but ordinary proxy use and this smoke do not load it. Windows SmartScreen may warn "
-            "because the archive is unsigned."
+            "because the archive is unsigned. Optional ServerHost Windows service helpers: "
+            "`service/install-server-service.ps1` and `service/uninstall-server-service.ps1` (PowerShell 7; "
+            "use -WhatIf to preview; see `service/README.md`); the archive does not install or start a service itself."
         )
     extra_tool = (
         "- `smoke.ps1` - optional Windows PowerShell wrapper for the same bundle verification.\n"

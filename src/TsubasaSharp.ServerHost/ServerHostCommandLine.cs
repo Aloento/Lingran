@@ -32,6 +32,11 @@ public static class ServerHostCommandLine
         "  QUIC-FEC/1 tuning flags (optional; keep config/default values when omitted):\n" +
         QuicFecCommandLine.HelpText +
         UdpFecCommandLine.HelpText +
+        "\n" +
+        "Windows launcher options (before the command):\n" +
+        "  --windows-service <name>            Run serve under the Windows Service Control Manager (SCM)\n" +
+        "  --windows-service-log <file>        Append service stdout/stderr to a UTF-8 log file (absolute path)\n" +
+        "\n" +
         "  --help, -h                          Show this help\n" +
         "\n" +
         "No ACME issuance is implemented. The host never falls back to plaintext or an upstream site.\n" +

@@ -119,7 +119,7 @@ python packaging/release/package_mobile.py --kind ios-simulator --app <unsigned 
 
 CI（`ci.yml`）有 9 个任务定义、展开后共 17 个任务。仓库 `checks` 运行 `python -m unittest discover -s packaging/release -p "test_*.py" -v`。`packaging` 任务是五项矩阵（`windows-latest`、`ubuntu-24.04`、`ubuntu-24.04-arm`、`macos-15`、`macos-15-intel`）：每项构建对应 RID，带 `--expected-commit $GITHUB_SHA` 运行完整 `smoke.py`，并上传归档与旁文件。`android-build` 与 `ios-build` 在现有 APK/bundle 检查后运行 `package_mobile.py` 并上传预览产物。`release-index` 等待 `packaging`、`android-build` 与 `ios-build`，校验全部七个资产并上传汇总索引。该切片确切的托管 CI 全绿结果必须另行记录在状态/PR 中；不会自动创建标签或 GitHub Release。
 
-可复现性说明：清单/SBOM/校验和为排序 JSON/列表且无时间戳；ZIP 使用固定 1980-01-01 条目时间、排序名称与固定模式；tar.gz 使用排序条目、uid/gid 0、空属主名、mtime 0 与确定性 0755/0644 模式。相同暂存输入在相同 Python/zlib 运行时产生相同归档字节；不声明跨主机二进制逐位一致。不交付 Authenticode/公证/Apple/Google 凭据、签名安装器/软件包、systemd 单元、Windows 服务、自动更新、商店上传或移动设备/TUN/root 资格验证。输入、归档细节与限制见 [packaging/release/README.md](../../packaging/release/README.md)。
+可复现性说明：清单/SBOM/校验和为排序 JSON/列表且无时间戳；ZIP 使用固定 1980-01-01 条目时间、排序名称与固定模式；tar.gz 使用排序条目、uid/gid 0、空属主名、mtime 0 与确定性 0755/0644 模式。相同暂存输入在相同 Python/zlib 运行时产生相同归档字节；不声明跨主机二进制逐位一致。不交付 Authenticode/公证/Apple/Google 凭据、签名安装器/软件包、自动更新、商店上传或移动设备/TUN/root 资格验证。`service/` 中附带可选的未签名 ServerHost 服务辅助文件（systemd 单元模板、launchd plist 模板、Windows SCM 安装/卸载脚本），但不会自动安装，smoke 也不对其做服务管理器运行时资格验证。输入、归档细节与限制见 [packaging/release/README.md](../../packaging/release/README.md)。
 
 ## 仓库结构
 

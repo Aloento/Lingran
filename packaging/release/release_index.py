@@ -111,8 +111,8 @@ def main() -> int:
         else:
             if manifest.get("kind") != "portable-release-archive":
                 fail(f"{item['file']}: unexpected desktop archive kind")
-            signing_label = "unsigned portable archive (SHA-256 checksums only; no installer, code signing, notarization or OS service)"
-            validation = "platform packaging job plus packaged smoke (help, config, manifest/SBOM/archive checks and local QUIC loopback)"
+            signing_label = "unsigned portable archive with optional ServerHost service helpers (no code signing, notarization or signed installer)"
+            validation = "platform packaging job plus packaged smoke (help, config, manifest/SBOM/archive checks, service helper template/script validation and local QUIC loopback); service helpers are not installed or started"
         assets.append({
             "file": item["file"],
             "sha256": archive_hash,
@@ -137,7 +137,7 @@ def main() -> int:
         "taggedRelease": False,
         "publishedRelease": False,
         "signing": {
-            "desktopPortableArchives": "none; SHA-256 checksums only; unsigned CLI/ServerHost/Desktop archives",
+            "desktopPortableArchives": "none; SHA-256 checksums only; unsigned CLI/ServerHost/Desktop archives; optional ServerHost service helpers are bundled and not installed",
             "android": "debug-signed preview APK; not release-signed or Play-ready",
             "ios": "unsigned simulator preview app; no Apple signing, provisioning or device IPA",
         },
