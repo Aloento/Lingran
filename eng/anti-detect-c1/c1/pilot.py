@@ -95,6 +95,12 @@ GATE_TUNNEL_CELLS = 12
 PILOT_RATE_CAPS = dict(NORMAL_RATE_CAPS_MBPS)
 APPROVAL_DECISION = "APPROVED_RESOURCE_PILOT_ONLY"
 REQUIRED_WORKLOADS = set(PILOT_WORKLOADS)
+EXECUTABLE_BINARY_LABELS = frozenset({
+    "candidate.server_host",
+    "candidate.cli",
+    "upstream.binaries.tsubasa_tun",
+    "upstream.binaries.yamabiko",
+})
 
 
 def _utc_parse(value: Any, where: str) -> _dt.datetime:
@@ -130,9 +136,14 @@ def validate_manifest(man: dict[str, Any]) -> dict[str, Any]:
     if man.get("pilot_only") is not True:
         raise C1Error("manifest.pilot_only must be true (no gate corpus)")
     for key in ("run_id", "status", "purpose", "platform", "governing", "candidate", "upstream",
-                "evaluator", "capture", "topology", "pilot", "projection_rule", "window_request", "runtime"):
+                "evaluator", "capture", "topology", "pilot", "projection_rule", "window_request", "runtime", "approval_request"):
         if key not in man:
             raise C1Error(f"manifest missing {key}")
+    approval_req = man["approval_request"]
+    if not isinstance(approval_req, dict) or approval_req.get("schema") != APPROVAL_SCHEMA or approval_req.get("decision") != APPROVAL_DECISION or approval_req.get("gate_status") != GATE_STATUS_NONGATE:
+        raise C1Error("manifest.approval_request must carry the frozen approval schema/decision/NOT_A_GATE marker")
+    if not isinstance(approval_req.get("scope"), str) or not approval_req["scope"].strip():
+        raise C1Error("manifest.approval_request.scope must be a nonempty string")
     pilot = man["pilot"]
     if pilot.get("kind") != "resource_only_routed_arm64":
         raise C1Error("pilot.kind must be resource_only_routed_arm64")
@@ -196,6 +207,11 @@ def validate_manifest(man: dict[str, Any]) -> dict[str, Any]:
         raise C1Error("runtime.out_dir must equal runtime.deploy_root + '/results'")
     if man["platform"].get("os") != "linux" or man["platform"].get("arch") not in ("aarch64", "arm64"):
         raise C1Error("platform must be linux aarch64/arm64")
+    cpu_count = man["platform"].get("cpu_count")
+    if not isinstance(cpu_count, int) or cpu_count < 1:
+        raise C1Error("platform.cpu_count must be a positive integer")
+    if runtime.get("host_load_policy") != host_load_limits(cpu_count):
+        raise C1Error("runtime.host_load_policy must equal the frozen host-load limits for platform.cpu_count")
     return man
 
 
@@ -262,8 +278,15 @@ def validate_approval(man: dict[str, Any], manifest_sha256: str, approval: dict[
     for k in ("granted_by", "granted_at_utc", "scope"):
         if not isinstance(approval.get(k), str) or not approval[k].strip():
             raise C1Error(f"approval.{k} requires a nonempty value from lead")
+    granted_at = _utc_parse(approval.get("granted_at_utc"), "approval.granted_at_utc")
+    if granted_at > now:
+        raise C1Error("approval.granted_at_utc is in the future; approval must already have been granted")
+    if approval["scope"].strip() != man["approval_request"]["scope"].strip():
+        raise C1Error("approval.scope must equal manifest.approval_request.scope exactly")
     if approval.get("bench_lab_idle_confirmed") is not True or approval.get("no_gate_claim_acknowledged") is not True:
         raise C1Error("approval must confirm bench_lab_idle_confirmed=true and no_gate_claim_acknowledged=true")
+    if approval.get("cross_published_s2_provenance_accepted") is not True:
+        raise C1Error("approval must explicitly accept the frozen cross-published S2 ARM64 binary provenance (cross_published_s2_provenance_accepted=true)")
     win = approval.get("granted_window_utc")
     if not isinstance(win, dict):
         raise C1Error("approval.granted_window_utc required")
@@ -289,7 +312,7 @@ def verify_binary_entries(man: dict[str, Any], deploy_root: Path | str) -> dict[
     root = Path(deploy_root).resolve()
     checked: dict[str, Any] = {}
 
-    def visit(label: str, obj: Any, need_exec: bool = False) -> None:
+    def visit(label: str, obj: Any) -> None:
         if isinstance(obj, dict):
             if "path" in obj and "sha256" in obj and "size" in obj:
                 p = Path(obj["path"])
@@ -301,20 +324,27 @@ def verify_binary_entries(man: dict[str, Any], deploy_root: Path | str) -> dict[
                     raise C1Error(f"{label}: path {p} is outside frozen deploy_root {root}") from exc
                 if not p.is_file():
                     raise C1Error(f"{label}: missing binary {p}")
-                size = p.stat().st_size
+                st = p.stat()
+                size = st.st_size
                 sha = sha256_file(p)
                 if size != int(obj["size"]) or sha != obj["sha256"]:
                     raise C1Error(f"{label}: hash/size mismatch for {p}: got {sha} {size}, expected {obj['sha256']} {obj['size']}")
-                if need_exec and not os.access(p, os.X_OK):
-                    raise C1Error(f"{label}: binary not executable: {p}")
-                checked[label] = {"path": str(p), "sha256": sha, "size": size}
+                mode = st.st_mode & 0o777
+                need_exec = label in EXECUTABLE_BINARY_LABELS
+                if os.name == "posix":
+                    if mode & 0o022:
+                        raise C1Error(f"{label}: binary is group/world writable (mode {oct(mode)}): {p}")
+                    if need_exec and not (mode & 0o100):
+                        raise C1Error(f"{label}: entrypoint lacks owner execute bit (mode {oct(mode)}): {p}")
+                checked[label] = {"path": str(p), "sha256": sha, "size": size, "mode": oct(mode), "executable_required": need_exec}
                 return
             for k, v in obj.items():
-                visit(f"{label}.{k}", v, need_exec)
-    visit("candidate", man["candidate"].get("binaries", {}), need_exec=True)
-    # Upstream extracted binaries are executable; archives/checksum files are not listed as binaries.
+                visit(f"{label}.{k}", v)
+    visit("candidate", man["candidate"].get("binaries", {}))
+    # Archives/checksum files are not listed as binaries. Only genuine entrypoints
+    # require an execute bit; managed DLLs and shared libraries do not.
     for k, v in man["upstream"].get("binaries", {}).items():
-        visit(f"upstream.binaries.{k}", v, need_exec=True)
+        visit(f"upstream.binaries.{k}", v)
     return checked
 
 
@@ -349,6 +379,7 @@ def verify_evaluator_files(man: dict[str, Any], package_parent: Path | str) -> d
 
 MEM_AVAILABLE_MIN_BYTES = 4 * 1024 * 1024 * 1024  # keep >= 4 GiB available at peak
 FORBIDDEN_PROC_SUBSTRINGS = ("bench-lab", "bench_lab", "benchlab", "tsubasa-bench")
+HOST_CPU_BUSY_ABORT_PERCENT = 85.0
 
 
 def _read_cpu_times() -> dict[str, int]:
@@ -369,6 +400,38 @@ def _read_meminfo() -> dict[str, int]:
         parts = rest.strip().split()
         if parts and parts[0].isdigit():
             out[k] = int(parts[0]) * 1024  # kB -> bytes
+    return out
+
+
+def _read_psi() -> dict[str, Any]:
+    """Read Linux PSI pressure files; missing/malformed values stay unavailable (fail-closed)."""
+    out: dict[str, Any] = {}
+    for resource in ("cpu", "io", "memory"):
+        path = Path(f"/proc/pressure/{resource}")
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            out[resource] = {"available": False, "error": type(exc).__name__}
+            continue
+        parsed: dict[str, dict[str, float]] = {}
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) < 2 or parts[0] not in ("some", "full"):
+                continue
+            vals: dict[str, float] = {}
+            for tok in parts[1:]:
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    try:
+                        vals[k] = float(v)
+                    except ValueError:
+                        pass
+            parsed[parts[0]] = vals
+        if "some" in parsed and "avg10" in parsed["some"] and "avg60" in parsed["some"]:
+            out[resource] = {"available": True, **parsed}
+        else:
+            out[resource] = {"available": False, "error": "malformed"}
+    out["available"] = all(isinstance(out.get(r), dict) and out[r].get("available") is True for r in ("cpu", "io", "memory"))
     return out
 
 
@@ -431,7 +494,9 @@ def host_snapshot(label: str) -> dict[str, Any]:
     return {
         "label": label, "time_utc": utc_now(),
         "loadavg": list(os.getloadavg()),
+        "ncpu": os.cpu_count() or 1,
         "cpu": _read_cpu_times(),
+        "psi": _read_psi(),
         "mem_total_bytes": mem.get("MemTotal"), "mem_available_bytes": mem.get("MemAvailable"), "mem_free_bytes": mem.get("MemFree"),
         "swap_total_bytes": mem.get("SwapTotal"), "swap_free_bytes": mem.get("SwapFree"),
         "root_disk": {"total_bytes": disk.total, "used_bytes": disk.used, "free_bytes": disk.free},
@@ -439,34 +504,162 @@ def host_snapshot(label: str) -> dict[str, Any]:
     }
 
 
+def host_load_limits(ncpu: int) -> dict[str, Any]:
+    """Predeclared host-load fail-closed thresholds (documented in manifest/report)."""
+    n = max(1, int(ncpu))
+    return {
+        "ncpu": n,
+        "baseline": {
+            "loadavg1_max": max(1.5, 0.5 * n),
+            "psi_some_avg10_max": {"cpu": 5.0, "io": 10.0, "memory": 5.0},
+        },
+        "during": {
+            "cpu_busy_percent_max": HOST_CPU_BUSY_ABORT_PERCENT,
+            "loadavg1_max": max(2.0, 0.75 * n),
+            "psi_some_avg10_max": {"cpu": 10.0, "io": 20.0, "memory": 10.0},
+        },
+        "mem_available_min_bytes": MEM_AVAILABLE_MIN_BYTES,
+        "root_free_min_bytes": RESERVE_BYTES,
+    }
+
+
+def _host_anomaly(snap: Any, sample: str, kind: str, value: Any, threshold: Any = None) -> dict[str, Any]:
+    out: dict[str, Any] = {"time_utc": snap.get("time_utc") if isinstance(snap, dict) else None,
+                           "sample": sample, "kind": kind, "value": value}
+    if threshold is not None:
+        out["threshold"] = threshold
+    return out
+
+
+def _common_host_anomalies(snap: Any, sample: str, limits: dict[str, Any], baseline: bool) -> list[dict[str, Any]]:
+    anomalies: list[dict[str, Any]] = []
+    if not isinstance(snap, dict):
+        return [_host_anomaly({}, sample, "snapshot_missing", None)]
+    phase_limits = limits["baseline"] if baseline else limits["during"]
+    avail = snap.get("mem_available_bytes")
+    if not isinstance(avail, (int, float)):
+        anomalies.append(_host_anomaly(snap, sample, "mem_available_missing", None))
+    elif avail < limits["mem_available_min_bytes"]:
+        anomalies.append(_host_anomaly(snap, sample, "low_mem_available", avail, limits["mem_available_min_bytes"]))
+    root = snap.get("root_disk")
+    free = root.get("free_bytes") if isinstance(root, dict) else None
+    if not isinstance(free, (int, float)):
+        anomalies.append(_host_anomaly(snap, sample, "root_disk_free_missing", None))
+    elif free < limits["root_free_min_bytes"]:
+        anomalies.append(_host_anomaly(snap, sample, "root_free_below_reserve", free, limits["root_free_min_bytes"]))
+    for key in ("swap_total_bytes", "swap_free_bytes"):
+        if not isinstance(snap.get(key), (int, float)):
+            anomalies.append(_host_anomaly(snap, sample, "swap_fields_missing", {"field": key}))
+    procs = snap.get("processes")
+    cands = procs.get("bench_lab_candidates") if isinstance(procs, dict) else None
+    if not isinstance(cands, list):
+        anomalies.append(_host_anomaly(snap, sample, "process_snapshot_malformed", None))
+    elif cands:
+        anomalies.append(_host_anomaly(snap, sample, "bench_lab_process_detected", cands, 0))
+    loadavg = snap.get("loadavg")
+    l1 = loadavg[0] if isinstance(loadavg, list) and loadavg and isinstance(loadavg[0], (int, float)) else None
+    lmax = phase_limits["loadavg1_max"]
+    if l1 is None:
+        anomalies.append(_host_anomaly(snap, sample, "loadavg_missing", None))
+    elif l1 > lmax:
+        anomalies.append(_host_anomaly(snap, sample, "baseline_loadavg_high" if baseline else "loadavg_high", l1, lmax))
+    psi = snap.get("psi")
+    if not isinstance(psi, dict) or psi.get("available") is not True:
+        anomalies.append(_host_anomaly(snap, sample, "psi_unavailable", psi.get("available") if isinstance(psi, dict) else None))
+    else:
+        for resource, maxv in phase_limits["psi_some_avg10_max"].items():
+            entry = psi.get(resource)
+            some = entry.get("some") if isinstance(entry, dict) else None
+            val = some.get("avg10") if isinstance(some, dict) else None
+            if not isinstance(val, (int, float)):
+                anomalies.append(_host_anomaly(snap, sample, "psi_value_missing", {"resource": resource}))
+            elif val > maxv:
+                anomalies.append(_host_anomaly(snap, sample, "baseline_psi_some_avg10_high" if baseline else "psi_some_avg10_high",
+                                               {"resource": resource, "avg10": val}, maxv))
+    return anomalies
+
+
+def _cpu_busy_between(before: Any, after: Any, sample: str, threshold: float) -> dict[str, Any]:
+    try:
+        ta = float(before["cpu"]["total"]); ia = float(before["cpu"]["idle"])
+        tb = float(after["cpu"]["total"]); ib = float(after["cpu"]["idle"])
+    except (KeyError, TypeError, ValueError):
+        return {"busy_percent": None, "anomaly": _host_anomaly(after, sample, "cpu_counters_missing", None)}
+    dt = tb - ta
+    if dt <= 0:
+        return {"busy_percent": None, "anomaly": _host_anomaly(after, sample, "cpu_counter_stalled", dt, "> 0")}
+    busy = max(0.0, (tb - ta) - (ib - ia))
+    pct = max(0.0, min(100.0, 100.0 * busy / dt))
+    anomaly = _host_anomaly(after, sample, "cpu_busy_high", pct, threshold) if pct >= threshold else None
+    return {"busy_percent": pct, "anomaly": anomaly}
+
+
+def evaluate_host_load_baseline(snapshot: Any, ncpu: int | None = None) -> dict[str, Any]:
+    n = int(ncpu or (snapshot.get("ncpu") if isinstance(snapshot, dict) else None) or os.cpu_count() or 1)
+    limits = host_load_limits(n)
+    return {"ncpu": n, "limits": limits, "anomalies": _common_host_anomalies(snapshot, "before", limits, True)}
+
+
+def evaluate_host_load_phase(before: Any, samples: list[Any], after: Any, ncpu: int, check_baseline: bool = True) -> dict[str, Any]:
+    """Pure host-load evaluator over before/during/after snapshots; any anomaly fails closed."""
+    limits = host_load_limits(ncpu)
+    anomalies: list[dict[str, Any]] = []
+    anomalies.extend(_common_host_anomalies(before, "before", limits, bool(check_baseline)))
+    prev = before
+    cpu_intervals: list[dict[str, Any]] = []
+    for i, snap in enumerate(samples):
+        sample = f"during[{i}]"
+        anomalies.extend(_common_host_anomalies(snap, sample, limits, False))
+        cpu = _cpu_busy_between(prev, snap, sample, limits["during"]["cpu_busy_percent_max"])
+        if cpu["anomaly"] is not None:
+            anomalies.append(cpu["anomaly"])
+        if cpu["busy_percent"] is not None:
+            cpu_intervals.append({"sample": sample, "busy_percent": cpu["busy_percent"]})
+        prev = snap
+    anomalies.extend(_common_host_anomalies(after, "after", limits, False))
+    bs = before.get("swap_free_bytes") if isinstance(before, dict) else None
+    as_ = after.get("swap_free_bytes") if isinstance(after, dict) else None
+    bt = before.get("swap_total_bytes") if isinstance(before, dict) else None
+    if isinstance(bs, (int, float)) and isinstance(as_, (int, float)) and isinstance(bt, (int, float)) and bt > 0 and as_ < bs:
+        anomalies.append(_host_anomaly(after, "before_to_after", "swap_activity",
+                                       {"swap_free_before_bytes": bs, "swap_free_after_bytes": as_}, 0))
+    agg = _cpu_busy_between(before, after, "before_to_after", limits["during"]["cpu_busy_percent_max"])
+    if agg["anomaly"] is not None:
+        an = dict(agg["anomaly"])
+        if an["kind"] == "cpu_busy_high":
+            an["kind"] = "cpu_busy_high_before_to_after"
+        anomalies.append(an)
+    return {"ncpu": int(ncpu), "limits": limits, "anomalies": anomalies, "cpu_intervals": cpu_intervals,
+            "cpu_sample_busy_percent": [x["busy_percent"] for x in cpu_intervals],
+            "cpu_util_percent_before_to_after": agg["busy_percent"]}
+
+
 def _load_monitor(load_dir: Path, phase: str, stop_event: threading.Event, sample_interval_s: float = 5.0) -> dict[str, Any]:
-    """Background sampler with fail-closed anomaly detection. Records before/during/after."""
+    """Background sampler. Every evaluation uses before/during/after checks and fails closed."""
     load_dir.mkdir(parents=True, exist_ok=True)
     state: dict[str, Any] = {"snapshots": [], "anomalies": [], "lock": threading.Lock(), "stop": stop_event}
     before = host_snapshot(f"before-{phase}")
     write_json(load_dir / f"before-{phase}.json", before)
     state["before"] = before
+    ncpu = int(before.get("ncpu") or os.cpu_count() or 1)
+    state["ncpu"] = ncpu
 
     def sample() -> None:
         snap = host_snapshot(f"during-{phase}")
         with state["lock"]:
+            prior = list(state["snapshots"])
             state["snapshots"].append(snap)
-            anomalies = state["anomalies"]
-            avail = snap.get("mem_available_bytes") or 0
-            free = snap["root_disk"]["free_bytes"]
-            if avail < MEM_AVAILABLE_MIN_BYTES:
-                anomalies.append({"time_utc": snap["time_utc"], "kind": "low_mem_available", "value": avail})
-            if free < RESERVE_BYTES:
-                anomalies.append({"time_utc": snap["time_utc"], "kind": "root_free_below_reserve", "value": free})
-            if snap["processes"]["bench_lab_candidates"]:
-                anomalies.append({"time_utc": snap["time_utc"], "kind": "bench_lab_process_detected", "value": snap["processes"]["bench_lab_candidates"]})
+            ev = evaluate_host_load_phase(before, prior, snap, ncpu, check_baseline=True)
+            state["anomalies"] = ev["anomalies"]
 
     def loop() -> None:
-        next_t = time.monotonic()
+        next_t = time.monotonic() + sample_interval_s
         while not state["stop"].is_set():
+            wait_s = max(0.0, next_t - time.monotonic())
+            if state["stop"].wait(wait_s):
+                break
             sample()
             next_t += sample_interval_s
-            state["stop"].wait(max(0.0, next_t - time.monotonic()))
 
     t = threading.Thread(target=loop, daemon=True)
     t.start()
@@ -479,15 +672,12 @@ def _finish_load(state: dict[str, Any], load_dir: Path, phase: str, stop_flag: b
     state["thread"].join(timeout=8.0)
     after = host_snapshot(f"after-{phase}")
     write_json(load_dir / f"after-{phase}.json", after)
-    before = state["before"]
-    snaps = state["snapshots"]
     with state["lock"]:
-        anomalies = list(state["anomalies"])
-    # Aggregate CPU / memory / network / disk deltas from first to last during snapshots + before/after.
-    def cpu_util(a: dict[str, Any], b: dict[str, Any]) -> float:
-        dt = b["cpu"]["total"] - a["cpu"]["total"]
-        di = b["cpu"]["idle"] - a["cpu"]["idle"]
-        return (100.0 * max(0, dt - di) / dt) if dt > 0 else 0.0
+        before = state["before"]
+        snaps = list(state["snapshots"])
+        ncpu = int(state.get("ncpu") or before.get("ncpu") or os.cpu_count() or 1)
+    evaluation = evaluate_host_load_phase(before, snaps, after, ncpu, check_baseline=True)
+    anomalies = list(evaluation["anomalies"])
 
     def net_totals(s: dict[str, Any]) -> dict[str, int]:
         rx = sum(v["rx_bytes"] for k, v in s["netdev"].items() if k != "lo")
@@ -500,10 +690,16 @@ def _finish_load(state: dict[str, Any], load_dir: Path, phase: str, stop_flag: b
     lo = min((s.get("mem_available_bytes") or 0) for s in all_snaps)
     free_min = min(s["root_disk"]["free_bytes"] for s in all_snaps)
     net_before = net_totals(before); net_after = net_totals(after)
+    sample_utils = list(evaluation["cpu_sample_busy_percent"])
     summary = {
         "phase": phase, "started_utc": before["time_utc"], "ended_utc": after["time_utc"],
-        "samples": len(snaps), "cpu_util_percent_before_to_after": cpu_util(before, after),
-        "loadavg_before": before["loadavg"], "loadavg_max_sample": max((s["loadavg"][0] for s in snaps), default=before["loadavg"][0]),
+        "samples": len(snaps),
+        "host_load_limits": evaluation["limits"],
+        "cpu_util_percent_before_to_after": evaluation["cpu_util_percent_before_to_after"],
+        "cpu_util_percent_sample_intervals": sample_utils,
+        "cpu_util_percent_sample_max": max(sample_utils) if sample_utils else None,
+        "loadavg_before": before["loadavg"], "loadavg_after": after["loadavg"],
+        "loadavg_max_sample": max((s["loadavg"][0] for s in all_snaps), default=before["loadavg"][0]),
         "mem_available_min_bytes": lo, "mem_available_before_bytes": before.get("mem_available_bytes"), "mem_available_after_bytes": after.get("mem_available_bytes"),
         "root_free_before_bytes": before["root_disk"]["free_bytes"], "root_free_after_bytes": after["root_disk"]["free_bytes"], "root_free_min_bytes": free_min,
         "host_netdev_delta": {k: net_after[k] - net_before[k] for k in net_after},
@@ -511,7 +707,7 @@ def _finish_load(state: dict[str, Any], load_dir: Path, phase: str, stop_flag: b
         "bench_lab_candidates_seen": sorted({(c["pid"], c["comm"]) for s in all_snaps for c in s["processes"]["bench_lab_candidates"]}),
         "anomalies": anomalies,
         "anomaly_detected": bool(anomalies),
-        "note": "host netdev counters exclude netns veth traffic; they include evaluator SSH/control and any co-tenant traffic; all samples retained under load/",
+        "note": "host netdev counters exclude netns veth traffic; they include evaluator SSH/control and any co-tenant traffic; all samples retained under load/. PSI/cpu/load/after checks are fail-closed.",
     }
     for a in anomalies:
         if isinstance(a.get("value"), list):
@@ -1307,6 +1503,7 @@ def _capture_and_run_session(man: dict[str, Any], out: Path, topo: NetnsTopology
             except OSError: pass
     ok = bool(result.get("completed")) and bool(result.get("integrity_ok")) and not result.get("errors") and not result.get("timed_out", False) and worker_rc == 0 and run_exc is None and attr_ok and td.get("packets_dropped_by_kernel") == 0
     flow_count = int(result.get("flow_count", result.get("flows", 0)) or 0)
+    session_load_eval = evaluate_host_load_phase(before, [], after, int(before.get("ncpu") or os.cpu_count() or 1), check_baseline=False)
     ledger = {
         "schema": SESSION_SCHEMA, "gate_status": GATE_STATUS_NONGATE, "session_id": sid, "ok": ok, "integrity_ok": bool(result.get("integrity_ok")) and worker_rc == 0 and run_exc is None,
         "seq": row["seq"], "kind": kind, "phase": phase, "stratum": row["stratum"], "candidate": row["candidate"], "profile": row["profile"],
@@ -1321,7 +1518,11 @@ def _capture_and_run_session(man: dict[str, Any], out: Path, topo: NetnsTopology
         "raw_shape": {"path": str(raw_path.relative_to(out)), "bytes": raw_bytes, "sha256": sha256_file(raw_path) if raw_path.exists() else None},
         "feature": {"row_bytes": feature_bytes, "row_sha256": sha256_text(canonical_json(feat) + "\n") if feat is not None else None, "window_us": window_us},
         "pcap_analysis": pcap_analysis,
-        "host_load": {"before": before, "after": after, "anomaly_detected": bool(phase_load_state.get("anomalies"))},
+        "host_load": {"before": before, "after": after,
+                      "anomaly_detected": bool(phase_load_state.get("anomalies") or session_load_eval["anomalies"]),
+                      "phase_anomalies_at_session_end": list(phase_load_state.get("anomalies", [])),
+                      "session_anomalies": session_load_eval["anomalies"],
+                      "session_cpu_util_percent_before_to_after": session_load_eval["cpu_util_percent_before_to_after"]},
         "raw_feature_row": feat,
     }
     return ledger
@@ -1367,10 +1568,15 @@ def _preflight(man: dict[str, Any], deploy_root: Path, out: Path, approval: dict
         checks["evaluator_files_verified"] = str(exc)
     snap = host_snapshot("pilot-preflight")
     pre["host_snapshot"] = snap
+    baseline_eval = evaluate_host_load_baseline(snap, snap.get("ncpu"))
+    pre["host_baseline_limits"] = baseline_eval["limits"]
+    pre["host_baseline_anomalies"] = baseline_eval["anomalies"]
+    checks["psi_available"] = bool(isinstance(snap.get("psi"), dict) and snap["psi"].get("available") is True)
+    checks["host_baseline_clean"] = len(baseline_eval["anomalies"]) == 0
     checks["root_free_ge_60GB"] = snap["root_disk"]["free_bytes"] >= START_FREE_MIN_BYTES
     checks["mem_available_ge_4GiB"] = (snap.get("mem_available_bytes") or 0) >= MEM_AVAILABLE_MIN_BYTES
     checks["no_bench_lab_process"] = len(snap["processes"]["bench_lab_candidates"]) == 0
-    checks["window_granted"] = window["window_start"] <= window["now"] < window["window_end"]
+    checks["window_granted"] = window["window_start"] <= _now_dt() < window["window_end"]
     # Ensure out_dir path parent exists and is on root fs (not a symlink into /tmp).
     parent = out.parent.resolve()
     checks["out_parent_deploy_root"] = str(parent) == str(deploy_root.resolve()) and str(parent).startswith("/home/ubuntu/")
@@ -1573,6 +1779,8 @@ def run_pilot(manifest_path: Path | str, approval_path: Path | str, out_override
                     w = float(WORKLOADS[row["workload"]]["feature_window_s"]) if row["kind"] == "tunnel" else PILOT_NORMAL_OBSERVATION_S
                     ctx["window_s"] = w
                     rec = _capture_and_run_session(man, out, topo, row, ctx, tcpdump_bin, read_json(target_ready), load_state)
+                    if _now_dt() >= window["window_end"]:
+                        raise C1Error("lead-granted exclusive window expired during/after session " + rec["session_id"])
                     feat = rec.pop("raw_feature_row", None)
                     if feat is not None:
                         feature_writer.write(feat)
@@ -1636,6 +1844,8 @@ def run_pilot(manifest_path: Path | str, approval_path: Path | str, out_override
     summary["ended_at_utc"] = utc_now()
     summary["phase_summaries"] = phase_summaries
     summary["cleanup"] = cleanup if "cleanup" in locals() else {}
+    if error is None and _now_dt() >= window["window_end"]:
+        error = "lead-granted exclusive window expired before final acceptance/projection"
     if error is not None:
         summary["status"] = "BLOCKED_PILOT_EXECUTION" if sessions else "BLOCKED_PREFLIGHT_OR_STARTUP"
         summary["error"] = error

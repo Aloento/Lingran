@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import struct
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from c1 import pilot as P
 from c1.common import GATE_STATUS_NONGATE, NORMAL_PROFILES, NORMAL_RATE_CAP_VERSION, NORMAL_RATE_CAPS_MBPS
@@ -16,7 +19,7 @@ def make_manifest(run_id: str = "pilot-unit-test") -> dict:
     return {
         "schema": P.PILOT_SCHEMA, "run_id": run_id, "status": "PROPOSED_ONLY", "purpose": "unit fixture",
         "pilot_only": True, "mode": "non_gate", "gate_status": GATE_STATUS_NONGATE,
-        "platform": {"os": "linux", "arch": "aarch64", "hostname": "unit"}, "governing": {}, "candidate": {},
+        "platform": {"os": "linux", "arch": "aarch64", "hostname": "unit", "cpu_count": 4}, "governing": {}, "candidate": {},
         "upstream": {}, "evaluator": {"files": {}},
         "capture": {"snaplen": 96, "orig_len_preserved": True, "keep_audit_pcap": False},
         "topology": {"client_ip": "172.31.50.2", "server_ip": "172.31.50.1", "prefix_len": 30,
@@ -38,7 +41,12 @@ def make_manifest(run_id: str = "pilot-unit-test") -> dict:
         },
         "window_request": {"requested_start_utc": "2026-12-31T10:00:00Z", "requested_end_utc": "2026-12-31T15:00:00Z",
                            "earliest_start_utc": "2026-12-31T08:00:00Z", "latest_end_utc": "2026-12-31T16:00:00Z", "max_duration_hours": 6},
-        "runtime": {"deploy_root": "/home/ubuntu/c1-pilot-unit", "out_dir": "/home/ubuntu/c1-pilot-unit/results"},
+        "runtime": {"deploy_root": "/home/ubuntu/c1-pilot-unit", "out_dir": "/home/ubuntu/c1-pilot-unit/results",
+                    "host_load_policy": P.host_load_limits(4)},
+        "approval_request": {
+            "schema": P.APPROVAL_SCHEMA, "decision": P.APPROVAL_DECISION, "gate_status": GATE_STATUS_NONGATE,
+            "scope": "R2 section 2.4 measured routed ARM64 resource-only pilot (non-holdout, non-gate)",
+        },
     }
 
 
@@ -69,7 +77,8 @@ def make_approval(manifest_sha: str, start="2026-12-31T10:00:00Z", end="2026-12-
     return {
         "schema": P.APPROVAL_SCHEMA, "decision": P.APPROVAL_DECISION, "gate_status": GATE_STATUS_NONGATE,
         "approved_manifest_sha256": manifest_sha, "granted_by": "unit-test-lead", "granted_at_utc": "2026-12-31T09:00:00Z",
-        "scope": "R2 2.4 resource-only routed ARM64 pilot", "bench_lab_idle_confirmed": True, "no_gate_claim_acknowledged": True,
+        "scope": "R2 section 2.4 measured routed ARM64 resource-only pilot (non-holdout, non-gate)", "bench_lab_idle_confirmed": True, "no_gate_claim_acknowledged": True,
+        "cross_published_s2_provenance_accepted": True,
         "granted_window_utc": {"start": start, "end": end},
     }
 
@@ -103,6 +112,30 @@ def quic_initial(dcid: bytes = b"\x01" * 8, scid: bytes = b"") -> bytes:
     return bytes([0xC0]) + (1).to_bytes(4, "big") + bytes([len(dcid)]) + dcid + bytes([len(scid)]) + scid + b"\x00\x00"
 
 
+def fake_host_snapshot(cpu_total=1000, cpu_idle=800, load1=0.2, mem_avail=10_000_000_000,
+                       root_free=70_000_000_000, psi_cpu=0.0, psi_io=0.0, psi_mem=0.0,
+                       bench_lab=None, swap_total=0, swap_free=0, time_utc="2026-12-31T10:00:00Z") -> dict:
+    psi = {}
+    for resource, val in (("cpu", psi_cpu), ("io", psi_io), ("memory", psi_mem)):
+        psi[resource] = {"available": True, "some": {"avg10": float(val), "avg60": 0.0}}
+    psi["available"] = True
+    return {
+        "label": "synthetic", "time_utc": time_utc, "loadavg": [load1, 0.0, 0.0], "ncpu": 4,
+        "cpu": {"total": cpu_total, "idle": cpu_idle, "busy": cpu_total - cpu_idle},
+        "psi": psi, "mem_available_bytes": mem_avail, "swap_total_bytes": swap_total, "swap_free_bytes": swap_free,
+        "root_disk": {"free_bytes": root_free},
+        "processes": {"bench_lab_candidates": bench_lab or []},
+        "netdev": {"lo": {"rx_bytes": 0, "tx_bytes": 0, "rx_packets": 0, "tx_packets": 0},
+                   "eth0": {"rx_bytes": 100, "tx_bytes": 50, "rx_packets": 1, "tx_packets": 1}},
+        "diskstats": {"bytes_read": 0, "bytes_written": 0},
+    }
+
+
+class _DoneThread:
+    def join(self, timeout=None):
+        return None
+
+
 class PilotTests(unittest.TestCase):
     def test_manifest_validation_and_counts(self):
         man = make_manifest()
@@ -131,6 +164,8 @@ class PilotTests(unittest.TestCase):
         with self.assertRaises(P.C1Error): P.validate_manifest(bad)
         bad = copy.deepcopy(man); bad["runtime"]["out_dir"] = "/home/ubuntu/wrong/results"
         with self.assertRaises(P.C1Error): P.validate_manifest(bad)
+        bad = copy.deepcopy(man); bad["runtime"]["host_load_policy"]["during"]["cpu_busy_percent_max"] = 95.0
+        with self.assertRaises(P.C1Error): P.validate_manifest(bad)
         bad = copy.deepcopy(man); bad["pilot"]["extra"] = "U1"
         with self.assertRaises(P.C1Error): P.validate_manifest(bad)
 
@@ -143,13 +178,16 @@ class PilotTests(unittest.TestCase):
             ap = make_approval(sha)
             now = P._utc_parse("2026-12-31T11:00:00Z", "test")
             P.validate_approval(man, sha, ap, now)
-            for field, value in (("approved_manifest_sha256", "0" * 64), ("bench_lab_idle_confirmed", False), ("decision", "approved")):
+            for field, value in (("approved_manifest_sha256", "0" * 64), ("bench_lab_idle_confirmed", False), ("decision", "approved"), ("cross_published_s2_provenance_accepted", False)):
                 bad = copy.deepcopy(ap); bad[field] = value
                 with self.assertRaises(P.C1Error): P.validate_approval(man, sha, bad, now)
             with self.assertRaises(P.C1Error):
                 P.validate_approval(man, sha, ap, P._utc_parse("2026-12-31T16:00:00Z", "test"))
             bad = copy.deepcopy(ap); bad["granted_window_utc"] = {"start": "2026-12-31T10:00:00Z", "end": "2026-12-31T17:00:00Z"}
             with self.assertRaises(P.C1Error): P.validate_approval(man, sha, bad, now)
+            for field, value in (("granted_at_utc", "2026-12-31T12:00:00Z"), ("granted_at_utc", "not-a-timestamp"), ("scope", "a shorter scope")):
+                bad = copy.deepcopy(ap); bad[field] = value
+                with self.assertRaises(P.C1Error): P.validate_approval(man, sha, bad, now)
 
     def test_plan_writes_plan_only_not_gate(self):
         with tempfile.TemporaryDirectory() as td:
@@ -243,6 +281,91 @@ class PilotTests(unittest.TestCase):
             self.assertIn('socks-listen = "127.0.0.1:21080"', txt); self.assertIn("[obfs]\nenabled = false", txt)
             self.assertNotIn("password", txt.lower())
             self.assertEqual(ctx["tunnel_target_host"], "10.252.0.1"); self.assertEqual(ctx["password_env_name"], "TSUBASA_PASSWORD")
+
+    def test_host_load_thresholds_and_baseline_fail_closed(self):
+        limits = P.host_load_limits(4)
+        self.assertEqual(limits["during"]["cpu_busy_percent_max"], 85.0)
+        self.assertEqual(limits["during"]["loadavg1_max"], 3.0)
+        self.assertEqual(limits["baseline"]["loadavg1_max"], 2.0)
+        self.assertEqual(limits["during"]["psi_some_avg10_max"], {"cpu": 10.0, "io": 20.0, "memory": 10.0})
+        clean = fake_host_snapshot()
+        self.assertEqual(P.evaluate_host_load_baseline(clean, 4)["anomalies"], [])
+        high = fake_host_snapshot(load1=2.5, psi_cpu=6.0)
+        kinds = {a["kind"] for a in P.evaluate_host_load_baseline(high, 4)["anomalies"]}
+        self.assertIn("baseline_loadavg_high", kinds); self.assertIn("baseline_psi_some_avg10_high", kinds)
+        unavailable = fake_host_snapshot(); unavailable["psi"]["available"] = False
+        self.assertIn("psi_unavailable", {a["kind"] for a in P.evaluate_host_load_baseline(unavailable, 4)["anomalies"]})
+
+    def test_host_load_phase_clean_and_anomalies_including_after(self):
+        before = fake_host_snapshot(cpu_total=1000, cpu_idle=800)
+        s1 = fake_host_snapshot(cpu_total=1500, cpu_idle=1250)
+        s2 = fake_host_snapshot(cpu_total=2000, cpu_idle=1700)
+        after = fake_host_snapshot(cpu_total=2500, cpu_idle=2150)
+        ev = P.evaluate_host_load_phase(before, [s1, s2], after, 4)
+        self.assertEqual(ev["anomalies"], [])
+        self.assertAlmostEqual(ev["cpu_util_percent_before_to_after"], 10.0)
+        busy = fake_host_snapshot(cpu_total=1500, cpu_idle=820)
+        ev2 = P.evaluate_host_load_phase(before, [busy, s2], after, 4)
+        self.assertIn("cpu_busy_high", {a["kind"] for a in ev2["anomalies"]})
+        bad_after = fake_host_snapshot(cpu_total=2500, cpu_idle=2150, mem_avail=1_000_000_000,
+                                       load1=3.5, psi_io=25.0, bench_lab=[{"pid": 99, "comm": "bench-lab"}])
+        ev3 = P.evaluate_host_load_phase(before, [s1, s2], bad_after, 4)
+        after_kinds = {a["kind"] for a in ev3["anomalies"] if a["sample"] == "after"}
+        self.assertIn("low_mem_available", after_kinds); self.assertIn("loadavg_high", after_kinds)
+        self.assertIn("psi_some_avg10_high", after_kinds); self.assertIn("bench_lab_process_detected", after_kinds)
+        high_cpu_after = fake_host_snapshot(cpu_total=1500, cpu_idle=820)
+        ev4 = P.evaluate_host_load_phase(before, [], high_cpu_after, 4)
+        self.assertIn("cpu_busy_high_before_to_after", {a["kind"] for a in ev4["anomalies"]})
+        stalled = fake_host_snapshot(cpu_total=1000, cpu_idle=800)
+        ev5 = P.evaluate_host_load_phase(before, [], stalled, 4)
+        self.assertIn("cpu_counter_stalled", {a["kind"] for a in ev5["anomalies"]})
+
+    def test_finish_load_includes_after_snapshot_anomaly(self):
+        before = fake_host_snapshot(cpu_total=1000, cpu_idle=800)
+        during = fake_host_snapshot(cpu_total=1500, cpu_idle=1250)
+        after = fake_host_snapshot(cpu_total=2000, cpu_idle=1700, bench_lab=[{"pid": 99, "comm": "bench-lab"}])
+        state = {"before": before, "snapshots": [during], "anomalies": [], "lock": threading.Lock(),
+                 "stop": threading.Event(), "thread": _DoneThread(), "ncpu": 4}
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(P, "host_snapshot", return_value=after):
+            summary = P._finish_load(state, Path(td) / "load", "normal")
+        self.assertTrue(summary["anomaly_detected"])
+        self.assertTrue(any(a["sample"] == "after" and a["kind"] == "bench_lab_process_detected" for a in summary["anomalies"]))
+        self.assertAlmostEqual(summary["cpu_util_percent_before_to_after"], 10.0)
+        self.assertEqual(summary["host_load_limits"]["during"]["cpu_busy_percent_max"], 85.0)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file mode bits required")
+    def test_verify_binary_entries_exec_only_entrypoints(self):
+        man = make_manifest()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            def entry(rel: str, mode: int) -> dict:
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"fixture:" + rel.encode("utf-8"))
+                os.chmod(p, mode)
+                return {"path": str(p), "sha256": P.sha256_file(p), "size": p.stat().st_size}
+            man["candidate"]["binaries"] = {
+                "server_host": entry("bin/server/TsubasaSharp.ServerHost", 0o750),
+                "serverhost_dll": entry("bin/server/TsubasaSharp.ServerHost.dll", 0o640),
+                "server_libmsquic": entry("bin/server/libmsquic.so.2", 0o640),
+                "cli": entry("bin/cli/tsubasa", 0o750),
+            }
+            man["upstream"]["binaries"] = {
+                "tsubasa_tun": entry("bin/upstream/tsubasa-tun", 0o750),
+                "yamabiko": entry("bin/upstream/yamabiko", 0o750),
+            }
+            checked = P.verify_binary_entries(man, root)
+            self.assertTrue(checked["candidate.server_host"]["executable_required"])
+            self.assertTrue(checked["candidate.cli"]["executable_required"])
+            self.assertTrue(checked["upstream.binaries.tsubasa_tun"]["executable_required"])
+            self.assertTrue(checked["upstream.binaries.yamabiko"]["executable_required"])
+            self.assertFalse(checked["candidate.serverhost_dll"]["executable_required"])
+            self.assertFalse(checked["candidate.server_libmsquic"]["executable_required"])
+            os.chmod(root / "bin/server/TsubasaSharp.ServerHost", 0o644)
+            with self.assertRaises(P.C1Error): P.verify_binary_entries(man, root)
+            os.chmod(root / "bin/server/TsubasaSharp.ServerHost", 0o750)
+            os.chmod(root / "bin/server/TsubasaSharp.ServerHost.dll", 0o666)
+            with self.assertRaises(P.C1Error): P.verify_binary_entries(man, root)
 
 
 if __name__ == "__main__":
