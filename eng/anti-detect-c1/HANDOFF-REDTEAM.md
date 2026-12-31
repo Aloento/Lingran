@@ -1,6 +1,7 @@
 # C1 independent red-team and custody handoff plan (PREPARATION)
 
-Status: implementation preparation; **C1 execution is not authorized**, no real corpus exists,
+Status: implementation preparation; release-grade offline gate/package/red-team handoff code is
+in branch `v1/agent/anti-detect-c1-release` (see `RELEASE-GATE-PREREGISTRATION.md`); **C1 execution is not authorized**, no real corpus exists,
 no custodian or red-team member has been named, and **A1 has not been contacted**. This document
 operationalises design sections 7–8 without changing gates or thresholds.
 
@@ -45,6 +46,17 @@ Handoff includes SHA-256 of every file (`PACKAGE-MANIFEST.json`), row counts, bl
 check, and a signed receipt. Raw PCAPs are deleted after shape extraction unless a limited audit
 sample is retained under custodian control.
 
+Release-grade packaging is performed only through `c1.package` after an exact-hash approved
+capture (`C1_GATE_CAPTURE_CANDIDATE_NOT_A_VERDICT`) passes ledger/feature/capture attribution,
+schedule, host-load and minima validation. `c1.package build` always encrypts the custodian
+bundle (Fernet key via `C1_CUSTODIAN_KEY_HEX`, never written) and writes
+`GATE-PACKAGE-ATTESTATION.json` plus `GATE-PACKAGE-MANIFEST.json` binding manifest/approval SHA,
+capture summary/ledger/features/schedules, code-freeze and artifact hashes. Status is strictly
+`C1_GATE_CANDIDATE_PACKAGE_AWAIT_REDTEAM`, never a verdict. `c1.package verify` rechecks file
+hashes, D/B privacy, sealed bundle, and with `--capture-dir` revalidates capture and label/candidate
+binding. `c1.package handoff` copies role-separated R1/R2 inputs and deliberately excludes
+`custodian-only/` and all keys.
+
 ## 3. R1 — frozen-pipeline reproduction
 
 1. Evaluator freezes trained primary LightGBM model, hyperparameters, seeds, feature extractor
@@ -55,6 +67,8 @@ sample is retained under custodian control.
    calibration session_id** (`session_id`, `score` only). It submits the scores + calibrations +
    report + SHA-256 commitment before unblinding. The evaluator likewise stores its holdout scores
    and calibration scores for adjudication.
+   `c1.cli evaluate` now writes both `holdout-scores.jsonl` and `calibration-scores.jsonl`
+   (`session_id`,`score` only) so the evaluator source is complete without recomputation.
 3. Evaluator/custodian checks R1 reproduction of: holdout scores (max abs diff within stated
    tolerance, default 1e-9), thresholds recomputed from calibration scores, calibration scores
    themselves, pooled and per-workload TPR, per-workload TPR Clopper-Pearson 95% CIs, realized
@@ -136,8 +150,10 @@ or invalid red-team results leave the gate NOT PROVEN/BLOCKED; never a pass.
       60/W6 90 s; W6 includes the 30 s idle and second 512 KiB resume); per-session offered caps
       W2 aggregate 2 Mbit/s, W3 shared 4 offered, W4 2 each direction = 4 total, W5 aggregate 4
       shared, W6 shared 4 sequential. Implemented and awaiting independent re-review.
-- [ ] Gate concurrent normal-namespace/background orchestrator implemented and validated on the
-      Linux testbed; sequential runner remains NON-GATE only.
+- [x] Gate concurrent normal-namespace/background orchestrator code implemented offline
+      (`c1/gate.py`, `c1/package.py`); **not yet validated on the Linux testbed**; sequential
+      runner remains NON-GATE only. Offline tests pass; real macvlan/tcpdump capture and
+      LightGBM/Fernet end-to-end must be exercised on the authorized host before gate GO.
 - [ ] Lead names custodian and independent red team; written independence attestations filed.
 - [ ] Testbed preflight proves routed path, per-session capture isolation, candidate launch
       commands, all six workloads' byte integrity, no payload capture, and capture overhead.

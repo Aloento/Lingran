@@ -1,0 +1,68 @@
+# Main-build candidate re-review and A1-native ARM64 rebuild plan
+
+Date: 2026-12-31. Status: **offline preparation only — no A1 contact, no A1 execution, no approval file written, no gate verdict.** This plan supersedes attempt4 cross-published candidate preparation for release-grade conclusions; attempt4 remains an offline, NOT_A_GATE artifact unless explicitly approved.
+
+## 1. Final-candidate identity and local evidence
+
+- Repository: `C:/Codes/Lingran`; candidate main commit: `f955a02bb5f2d8c8b0aad372227ec66b3d15bd14`.
+- Requires the two reviewed W6 fixes as ancestors: B1 keepalive tracking `800e7cca` and Kestrel authenticated-tunnel min-rate disable `c61def00`, merged through `d35015ac`; test-race determinism fix `7818b482` is also in main. Confirmed both `800e7cca` and `c61def00` are ancestors of `f955a02b`.
+- Clean portable win-x64 bundle built with `python packaging/release/build.py --rid win-x64 --output-dir C:/Codes/Lingran/tmp/anti-detect-release-candidate/win-x64 --dotnet C:/Users/Aloento/.dotnet/dotnet.exe` (source_commit `f955a02b`, dirty=false, SDK 11.0.101, pinned MsQuic 2.6.5 OpenSSL `msquic.dll` 4,196,136 B SHA-256 `7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9`):
+  - Bundle: `C:/Codes/Lingran/tmp/anti-detect-release-candidate/win-x64/lingran-1.0.0-win-x64`.
+  - Archive: `lingran-1.0.0-win-x64.zip`, 188,881,912 B, SHA-256 `95faa872d4a1f51b687d5212ff6e6d2bedf5f554ca28cc0e4f3a8fdd9ae9863b`.
+  - Local smoke: PASS (SHA256SUMS 1238 entries / 1239 files, manifest/native pins/licenses/SBOM/config, archive and member contents, packaged CLI/ServerHost help, real SOCKS5 -> QUIC-STREAM/1 -> ServerHost -> TCP echo 8193 B exact, token absent from output).
+  - Local real CLI+ServerHost W6 on packaged bundle (`tmp/v1.0.0-run/runs/anti-detect-w6-local-20261231/candidate-f955a02b/report.json`, SHA-256 `6cfa2c59314df2420ec4c3ffa57e180f70b601628f2c8b5f55121db6ad2c21e6`): completed=true, integrity_ok=true, timed_out=false, flow_count=1, bytes_received=1,048,576, bytes_sent=0, elapsed 32,064.573 ms, both 512 KiB digests match (`dc008f3e...`, `7a778cf8...`), errors=[], client/server alive after W6, 0 token occurrences in logs.
+  - This is a local sanity run on one non-loopback IPv4 target, **not** C1, H1-H6, a routed external A1 capture, or gate evidence.
+- Re-review scope for the independent reviewer:
+  1. Confirm exact final merged main commit/archive above and that the product W6 fixes remain intact (`src/Lingran.QuicLook/LookQuicConnection.cs`: `CarriesKeepAlivePing` split, ACK clear, PTO/requeue; `src/Lingran.QuicStreams/Http3ExitTunnelHandler.cs`: per-request disable of `IHttpMinRequestBodyDataRateFeature`/`IHttpMinResponseDataRateFeature` only for authenticated tunnel requests; no U2 fingerprint/TP/timeout change).
+  2. Audit the delta `c61def00..f955a02b` in anti-detect-relevant paths. `git diff --stat c61def00 f955a02b -- src/Lingran.QuicLook src/Lingran.QuicStreams src/Lingran.Cli tests/Lingran.QuicLook.Tests tests/Lingran.Cli.Tests` touches only UDP-FEC session/flow files, a one-line CLI change, CLI command tests, and the `KeepAliveIdleTests.cs` test-race fix `7818b482`; `LookQuicConnection.cs` and `Http3ExitTunnelHandler.cs` are unchanged since `c61def00`. Reviewers must still re-tie gate evidence to the final main build rather than transfer old hashes.
+  3. Confirm tests: `KeepAliveIdleTests` deterministic coalesced ACK/PTO regression and `CliHttp3IdleResumeTests` >30 s same-connection resume; released gate harness offline suite (see §3).
+- Evidence that is **not** re-tied to this candidate: H1-H4 remain tied to `4fa40b8f`; H5 x64 PASS is at `650bcc98`; bounded ARM64 loopback H5 parity PASS (40/40 trials, native 6/6) is supporting/non-gate; H6 unrun; C1 full gate unrun. Overall remains **SUPERIOR-ELIGIBLE / NOT PROVEN**.
+
+## 2. A1-native ARM64 rebuild plan (do not execute until explicitly authorized)
+
+**Preconditions.** Lead-frozen final merged main SHA (above unless lead freezes a newer merge), A1 exclusive window granted by bench-a1 (A1 is currently reserved; a read-only transfer/build is still A1 contact and needs the same explicit GO), approved platform/host-load policy, and a new exact-hash manifest. A1 is shared with bench-lab and its 4-vCPU host is not assumed dedicated. Attempt4 recorded `design_100GB_free_requirement_met=false` (root total 102,888,095,744 B); verify free disk and clean old temp dirs before any capture. Proposed platform amendment r2 is not to be treated as approved absent lead confirmation.
+
+Known A1 facts from prior probes (verify again read-only at window start): Ubuntu 26.04.1, kernel `7.0.0-1013-oracle aarch64`, 4 vCPU Neoverse-N1, 25,136,533,504 B RAM, no swap, .NET SDK 11.0.101 at `/home/ubuntu/dotnet-sdk11`, Python 3.14.4, tcpdump 4.99.6, iproute2 6.19.0, Node v24.11.1; sudo netns creation previously worked. Prior H5 ARM64 attempt lessons: set `DOTNET_SYSTEM_NET_DISABLEIPV6=1` only around NuGet restore/publish if IPv6 restore stalls, and unset it before any test or runtime because it makes `System.Net.Quic.QuicConnection.IsSupported` false.
+
+**Build steps (native on A1, fresh deployment root such as `/home/ubuntu/anti-detect-c1-<run-id>/`).**
+
+1. On the lead-frozen repo, create a clean source archive: `git archive --format=tar.gz --prefix=candidate/ <FINAL_SHA> > candidate-<short>-src.tar.gz`; record archive size/SHA-256. Copy it to the fresh A1 root, verify the hash there, and extract it (`tar -xzf ... -C <root>/src`). Do not build from a dirty working tree or a reused publish directory.
+2. Stage the pinned ARM64 native runtime from the repository manifest using `python3 scripts/ci/stage-msquic.py --rid linux-arm64 --out-dir <root>/native-staged` (or the documented equivalent); verify `libmsquic.so.2` is 7,425,464 B SHA-256 `b6f8f5ac5bf2f750549f9f2ee2b8a0d42961e1d6de0d67218d22bae6b48c7cfe` (Ubuntu 24.04 `libmsquic_2.6.5_arm64.deb` 2,769,026 B SHA-256 `88ae3c3087cdc6774b5eeea30471d79a21beaf94347d15b44192b7c1174d48ab`). Preserve the staging log and hash.
+3. From `<root>/src/candidate`, publish self-contained `linux-arm64` assemblies natively on A1 with `/home/ubuntu/dotnet-sdk11/dotnet`:
+   - `dotnet publish src/Lingran.ServerHost/Lingran.ServerHost.csproj -c Release -r linux-arm64 --self-contained true --nologo -p:MsQuicNativeDll=<root>/native-staged/libmsquic.so.2 -o <root>/publish-s2`
+   - `dotnet publish src/Lingran.Cli/Lingran.Cli.csproj -c Release -r linux-arm64 --self-contained true --nologo -p:MsQuicNativeDll=<root>/native-staged/libmsquic.so.2 -o <root>/publish-cli`
+   - Copy `<root>/native-staged/libmsquic.so.2` into both publish directories if publish did not place it there (the H5 workflow does this explicitly), and confirm executables/libs are aarch64 and hashes are recorded in a fresh `candidate-hashes.txt`.
+4. For H5/H1-H6 support on the same final candidate, build the Linux H5 tools from the clean source archive: `dotnet publish eng/anti-detect-h5/probe/ProbeKit.csproj -c Release -r linux-arm64 --self-contained true --nologo -o <root>/h5-tools/probe`, `dotnet publish eng/anti-detect-h5/refsite/RefSite.csproj ... -o <root>/h5-tools/refsite`, copy pinned `libmsquic.so.2` into both, and record `ProbeKit`/`RefSite`/orchestrator hashes. Run only within the approved window.
+5. Capture `dotnet --info`, SDK/runtime versions, compiler/build logs, source archive hash, native staging log/hashes, all binary hashes, and `uname -a`/host facts into a new prep directory and manifest. Publish host must read `A1 native` (not cross-published). No x64 binaries, old c61def00 binaries, or reused attempt4 hashes may be substituted.
+6. Build a **new** exact-hash C1 manifest (not attempt4 `b5b2e991...`, whose candidate is cross-published c61def00). Required bindings: final main source commit/archive, native ARM64 candidate binaries, H5 tools, evaluator freeze for the release harness commit (expected `73ce408c`, `gate.py` etc. listed in manifest), current target/U1 artifacts, platform amendment status, host-load policy, capture/retry/budget rules, and approval-request template with `approval=null`-style unfilled fields. Do not create an approval file from this prep. Attempt4 may only continue if lead/root explicitly accepts cross-published S2 provenance (`cross_published_s2_provenance_accepted=true`), and even then it remains a NOT_A_GATE resource-only pilot, not a release-grade gate.
+7. After explicit exact-manifest GO: validate manifest and approval; run offline preflight; execute a small U2 tunnel-path smoke if authorized before spending the full block; then execute H1-H6/C1 in the approved order. Any host-load anomaly, missing attribution, integrity failure, or candidate crash fails closed and is preserved, not dropped.
+
+## 3. Release-grade C1 harness delivered (offline)
+
+Branch `v1/agent/anti-detect-c1-release`, HEAD `73ce408c3683a903a63b7665b6dad7b11e2c5739` (merge of main `f955a02b`), pushed to origin; harness commit `0809123f`; pilot N1/N2 commit `1628c6dd`.
+
+- `eng/anti-detect-c1/c1/gate.py`: fail-closed manifest/approval validation (exact manifest SHA, window, flags, no placeholders), projection/budget caps, code freeze and artifact verification, plan/schedule verification, per-session macvlan client-edge capture orchestration, fresh candidate processes, round barriers/IP queue, whole-block infrastructure-only retry, host-load monitor fail-closed, worker/preflight/run CLI.
+- `eng/anti-detect-c1/c1/package.py`: schedule/capture/ledger/feature/BPF/kernel-drop/host-load validation, custody package build/verify, encrypted custodian labels, red-team role handoff and submission verification.
+- `eng/anti-detect-c1/c1/model.py`: `evaluate_model` now writes `calibration-scores.jsonl` with holdout scores for R1 reproduction/adjudication.
+- `eng/anti-detect-c1/tests/test_gate_release.py` (11 tests) and existing harness tests: full suite **69 tests, OK (skipped=3), 122.560 s** (log `tmp/v1.0.0-run/runs/harness-release-tests-final.txt`); after merging main, `test_gate_release` **11/11 OK** (log `tmp/v1.0.0-run/runs/harness-release-tests-merged-gate.txt`).
+- `eng/anti-detect-c1/RELEASE-GATE-PREREGISTRATION.md`, README and HANDOFF-REDTEAM updated with preregistration, limits and runbook.
+- **Not validated on Linux/A1 yet**: no gate capture, macvlan/netns setup, tcpdump, custodian encryption or LightGBM run has executed on A1 (local environment lacks `lightgbm` and `cryptography`; tests use fakes/sklearn fallback). Linux validation is a required release step, not claimed here.
+
+**Resource / time estimates (from approved execution plan r2 and preregistration):**
+- C1 target: 50,000 normal + 1,440 tunnel (2 candidates S2/U2 x 6 workloads x 120: 60 train + 60 holdout per cell) = 51,440 sessions, ~100 GB scale; normal app payload ~69.375 GB (~72.15 GB wire at +4%); minimum 30,000 normal + 720 tunnel = 30,720 sessions (~43.3 GB normal wire). Budget caps in manifest are up to 128 GiB transfer/disk; actual A1 free space must be verified.
+- Capture wall-clock: tunnel serialized target max-observation 28.0 h (min 14.0 h); normal target 50k at 32 slots ~13.12 h, minimum 30k ~7.88 h. Combined target at 32 slots ~41.12 h, minimum ~21.88 h (other slot counts in preregistration: target 16/18/24/64 slots = 26.12/23.21/17.38/6.62 h normal; local expected tunnel ~6.93 h target / 3.47 h min). Add deterministic LightGBM training/evaluation/adjudication, packaging and independent red-team review (earlier estimate 2-3 days for R1/R2), not included in capture wall-clock.
+
+## 4. Remaining blockers / superiority gaps beyond H1-H5
+
+1. **H1-H4 rebinding**: still tied to `4fa40b8f`; must be re-run on the exact final merged main deterministic build (and the approved platform).
+2. **H5/H6**: H5 x64 PASS at `650bcc98` and ARM64 loopback parity are not final-main evidence; H6 (vs U1) has never been run and is informational only for design, but `SUPERIOR-PROVEN` requires H1-H6 PASS.
+3. **C1 full gate**: no release-grade blind holdout corpus, classifier training/calibration, custodian encryption, or R1/R2 independent blind reproduction yet; no TPR<U2 at FPR 0.1%/1% one-sided confidence intervals or normal FPR evidence.
+4. **Capture/U2 risk**: attempt3 stopped at W6 before any U2 tunnel rows; U2 end-to-end tunnel path on A1 remains unvalidated. The known 0.5 s tcpdump tail gap (103/176 sessions, 2,125 packets in attempt3) is a documented non-gate limitation; gate harness fails closed on attribution/kernel-drop/host-load anomalies.
+5. **Platform/approval**: A1 is shared 4-vCPU and currently reserved for bench-a1's perf experiments; exclusive window, disk headroom, proposed platform amendment r2, final manifest and exact-hash approval are outstanding. No approval file or A1 run is authorized by this prep.
+6. **Independent review/people**: product review of c61def00 -> merged main and harness release commit `73ce408c` pending; custodian and independent red-team R1/R2 assignments/attestations not yet recorded; final H1-H6/C1 evidence must all bind the same final build.
+
+## 5. Immediate next steps (all require lead direction)
+
+1. Lead freezes final merged main SHA and schedules independent review of the anti-detect slice plus release harness.
+2. When A1 is released by bench-a1 and an exact-hash window is approved, execute §2 native rebuild and Linux harness validation; then re-run H1-H6 and C1 per approved plan.
+3. Preserve all attempt3/attempt4 evidence as historical; do not claim gate verdict from this offline work.
