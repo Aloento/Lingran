@@ -48,6 +48,20 @@ def feature_window_us_for_workload(workload_id: str) -> int:
     return int(round(float(WORKLOADS[workload_id]["feature_window_s"]) * 1_000_000))
 
 NORMAL_PROFILES = ("web", "streaming", "bulk", "conferencing", "api")
+# Generator v2 (branch v1/eval/anti-detect-c1-generator-v2): one session-level shared
+# token bucket across all normal-profile flows and both directions. Caps are in decimal
+# Mbit/s (1 Mbit/s = 1,000,000 bit/s); mean = 0.37 Mbit/s. These values are frozen for
+# normal traffic generation only and do not change tunnel workload definitions, gate
+# thresholds, sample counts, splits, classifier or verdict.
+NORMAL_RATE_CAP_VERSION = "normal-shared-bucket-v2"
+NORMAL_RATE_CAPS_MBPS = {
+    "web": 0.35,
+    "streaming": 0.45,
+    "bulk": 0.40,
+    "conferencing": 0.25,
+    "api": 0.40,
+}
+NORMAL_RATE_BURST_BYTES = 8192
 CANDIDATES_PRIMARY = ("S2", "U2")
 CANDIDATES_ALL = ("S2", "U2", "U1")
 

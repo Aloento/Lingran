@@ -1,7 +1,7 @@
 # C1 anti-detect evaluation harness (implementation preparation only)
 
 **Status: C1 IMPLEMENTATION PREPARATION — NOT A GATE CLAIM.**
-Branch: `v1/eval/anti-detect-c1` (worktree `C:/Codes/Tsubasa-Sharp-wt/anti-detect-c1-eval`).
+Branch: `v1/eval/anti-detect-c1-generator-v2` (worktree `C:/Codes/Tsubasa-Sharp-wt/anti-detect-c1-generator-v2`, based on reviewed `7a427072`); prior branch `v1/eval/anti-detect-c1` at `7a427072` remains untouched.
 Controlling design: `tmp/v1.0.0-run/reports/anti-detect-eval-c1-design.md` SHA-256
 `38388c0be0ba00210233297a4c73012f3d6d72f02164156c7d0cfaa93fc3933a`; plan v1.2
 `fcdc8031dd613ffbcc766dfc81700fd4b6c2150d6ea0dd60ca03892d675f7344`.
@@ -21,7 +21,8 @@ engineering checks only. They can never satisfy, weaken, replace, or count towar
 | `c1/features.py` | Fixed 281-dimensional packet-shape feature extractor; raw-shape and feature allowlists |
 | `c1/target.py` | Deterministic synthetic TCP echo/download/sink target and UDP echo target |
 | `c1/workloads.py` | W1–W6 generator with rate caps, byte-integrity SHA-256 checks, SOCKS5/direct adapters |
-| `c1/normal.py` | Five synthetic normal profiles (web, streaming, bulk, conferencing, api) |
+| `c1/workloads.py` (`SessionTokenBucket`) | Generator v2 session-level shared bidirectional token bucket (rate, 8192-byte initial burst, deadline-aware non-consuming denial, tx/rx accounting) |
+| `c1/normal.py` | Five synthetic normal profiles (web, streaming, bulk, conferencing, api); generator v2 shares one bucket per session across all flows and both directions |
 | `c1/capture.py` | tcpdump snaplen-96 wrapper and pure-Python classic-PCAP shape extractor |
 | `c1/schedule.py` | Seeded block schedules, CSPRNG session/group IDs, split assignment, minima check |
 | `c1/custody.py` | Development D / blind B packages, label-strip check, Fernet custodian-only labels bundle + decryption |
@@ -31,6 +32,7 @@ engineering checks only. They can never satisfy, weaken, replace, or count towar
 | `c1/smoke.py` | NON-GATE loopback direct-target smoke for all workloads and normal profiles |
 | `c1/cli.py` | train / evaluate / adjudicate command wrappers (custodian key via env) |
 | `tests/test_c1.py` | Unit/regression tests; slow local workload/mechanics tests gated by `C1_SLOW_TESTS=1` |
+| `tests/test_generator_v2.py` | Generator v2 unit tests (frozen caps, bucket bounds/deadline, campaign manifest cap validation) and short local all-profile mechanics tests |
 | `requirements.txt` | Python dependencies (LightGBM + cryptography are required for gate mode) |
 | `campaign-manifest.example.json` | Non-secret non-gate manifest template |
 | `HANDOFF-REDTEAM.md` | Custody chain, R1/R2 procedure, denominators/adjudication, attestation checklist |
@@ -153,6 +155,17 @@ Output progress/session/result labels are always hard-coded `NOT_A_GATE`, never 
 manifest. The normal runner is sequential synthetic templates without concurrent background
 profiles or per-session namespaces, so gate capture is intentionally blocked until the approved
 gate orchestration is implemented and validated on the Linux testbed.
+
+## Generator v2 (PROPOSED for review; no gate claim)
+
+Generator v2 changes only normal-background pacing to fit the capture disk/transfer budget without changing gates, thresholds, sample counts, comparators, or verdict rules:
+
+- One `SessionTokenBucket` per normal session, shared by all concurrent flows **and both directions**. Frozen decimal-Mbit/s caps: web 0.35, streaming 0.45, bulk 0.40, conferencing 0.25, api 0.40 (mean 0.37 Mbit/s = 46,250 bytes/s across five profiles); initial burst capacity 8,192 bytes (`NORMAL_RATE_BURST_BYTES`). A `deadline` denial consumes no token and ends the flow/window cleanly. Bytes are charged tx/rx separately and audited in `rate_limit`.
+- Normal result fields: `rate_cap_version="normal-shared-bucket-v2"`, `rate_cap_mbps`, `bytes_received`, and `rate_limit` snapshot (`rate_bytes_per_s`, `capacity_bytes`, `bytes_tx`, `bytes_rx`, `total_consumed`, `average_bytes_per_s`, `elapsed_s`, `deadline_denied`, etc.). Tunnel workloads W1–W6 keep their frozen RateLimiter and behavior; only `_consume` dispatch is shared.
+- Bulk profile sizes L so upload + echo on the shared bucket fit inside 90% of `(duration_s-0.5)` budget with both directions charged; `bytes_total=L+echo`; for download profiles `bytes_total` counts completed downloads while partial deadline-denied downloads still consume rx tokens (visible in `bytes_rx >= bytes_total`).
+- `c1.campaign plan` accepts `normal.rate_caps_mbps` absent or exactly equal to the frozen five-profile table; any mismatch/partial map raises `C1Error` before writing a plan. PLAN records `normal_rate_cap_version` and `normal_rate_caps_mbps`. `run_normal_campaign` validates the same caps before capture (still NON-GATE fail-closed).
+- Local non-gate evidence: full suite with `C1_SLOW_TESTS=1` and 30 s × five-profile loopback smoke (`python -m c1.smoke --workloads '' --normal-duration-s 30`). Smoke realized bytes per 30 s session (generator tx+rx counters on loopback): web 1,188,214; streaming 1,294,421; bulk 1,327,491; conferencing 944,680; api 1,506,671 bytes; sum across 10,000 sessions of each profile = 62.615 GB decimal for the 50,000-session normal target; all five `completed=true`, `integrity_ok=true`, `errors=[]`, status `NOT_A_GATE`. This is loopback direct-target pacing mechanics only, not a routed tunnel capture and not C1 evidence. Realized full-C1 transfer also includes tunnel workloads (W4 ~15 MB/session cap, others smaller), so the exact total is a preflight projection and must be checked on the approved host before gate capture. The 74.7 GB free A1 disk still requires an explicit byte-cost/safety-margin amendment before any gate run; no gate execution is authorized here.
+- Honest limits: no real S2/U2 captures with generator v2, no LightGBM, no R1/R2, no concurrent namespace/background gate orchestrator. The delivered normal runner remains sequential. A1 H5 ARM64 evidence is separate non-gate loopback parity work under lead m02620.
 
 Feature rows now stream once through `JsonlStreamWriter` into `features/all.jsonl`; each row is
 written once and cumulative bytes equal the final file size (~102 MB for 50,000 feature rows at

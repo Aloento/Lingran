@@ -20,7 +20,8 @@ from typing import Any
 
 from .capture import TcpdumpCapturer, shape_records_from_pcap_file
 from .common import (
-    C1Error, DEFAULT_SEED, GATE_STATUS_NONGATE, JsonlStreamWriter, WORKLOADS,
+    C1Error, DEFAULT_SEED, GATE_STATUS_NONGATE, JsonlStreamWriter, NORMAL_PROFILES,
+    NORMAL_RATE_CAP_VERSION, NORMAL_RATE_CAPS_MBPS, WORKLOADS,
     canonical_json, feature_window_us_for_workload, read_json, sha256_file, utc_now, write_json,
 )
 from .features import FEATURE_NAMES, FEATURE_NAMES_SHA256, FEATURE_VERSION, extract_raw_file, validate_feature_row
@@ -38,6 +39,26 @@ def execution_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda r: (int(r["round"]), int(r["order_in_block"])))
 
 
+def _validated_rate_caps(nor_cfg: dict[str, Any]) -> dict[str, float]:
+    """Generator v2 caps are fixed. A manifest may state them for freezing, but only
+    values exactly equal to the frozen per-profile caps are accepted."""
+    caps = nor_cfg.get("rate_caps_mbps")
+    if caps is None:
+        return dict(NORMAL_RATE_CAPS_MBPS)
+    if not isinstance(caps, dict) or set(caps) != set(NORMAL_PROFILES):
+        raise C1Error("normal.rate_caps_mbps must define exactly: " + ", ".join(NORMAL_PROFILES))
+    out: dict[str, float] = {}
+    for profile in NORMAL_PROFILES:
+        try:
+            value = float(caps[profile])
+        except (TypeError, ValueError) as exc:
+            raise C1Error(f"normal.rate_caps_mbps[{profile}] is not numeric") from exc
+        if abs(value - NORMAL_RATE_CAPS_MBPS[profile]) > 1e-12:
+            raise C1Error(f"normal.rate_caps_mbps[{profile}]={value} does not match frozen generator v2 cap {NORMAL_RATE_CAPS_MBPS[profile]}")
+        out[profile] = value
+    return out
+
+
 def plan_campaign(manifest_path: Path | str, out_dir: Path | str) -> dict[str, Any]:
     man = read_json(manifest_path)
     for key in ("run_id", "target", "candidates"):
@@ -45,6 +66,7 @@ def plan_campaign(manifest_path: Path | str, out_dir: Path | str) -> dict[str, A
             raise C1Error(f"manifest missing {key}")
     tun_cfg = man.get("tunnel", {})
     nor_cfg = man.get("normal", {})
+    rate_caps = _validated_rate_caps(nor_cfg)
     mode = man.get("mode", "non_gate")
     gate = mode == "gate_candidate"
     t_sched = make_tunnel_schedule(
@@ -65,6 +87,7 @@ def plan_campaign(manifest_path: Path | str, out_dir: Path | str) -> dict[str, A
         "schedule_target_failures": failures_target, "schedule_minimum_failures": failures_min,
         "schedule_meets_gate_minima": len(failures_min) == 0,
         "tunnel_counts": t_sched["counts"], "normal_counts": n_sched["counts"],
+        "normal_rate_cap_version": NORMAL_RATE_CAP_VERSION, "normal_rate_caps_mbps": rate_caps,
         "note": "Planning only; no capture or gate claim. Gate execution requires lead-approved frozen manifest, custodian and red team.",
     }
     if gate and not plan["schedule_meets_gate_minima"]:
@@ -236,6 +259,7 @@ def run_normal_campaign(manifest_path: Path | str, out_dir: Path | str, plan_dir
     rows = execution_order(sched["sessions"])
     target = man["target"]
     nor = man.get("normal", {})
+    _validated_rate_caps(nor)
     keep_pcap = bool(man.get("capture", {}).get("keep_audit_pcap", False))
     tmp_dir = out / "pcap-temp"; tmp_dir.mkdir(parents=True, exist_ok=True)
     records: list[dict[str, Any]] = []

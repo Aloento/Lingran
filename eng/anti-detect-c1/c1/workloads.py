@@ -126,6 +126,94 @@ def _rate(bytes_per_s: float) -> RateLimiter:
     return RateLimiter(bytes_per_s)
 
 
+class SessionTokenBucket:
+    """Thread-safe session-level token bucket shared by all flows and both directions.
+
+    Generator v2 normal profiles use exactly one instance per 30 s session. Every
+    application byte sent or received is acquired from this bucket (tx/rx accounted
+    separately for audit). Tokens replenish continuously at rate_bytes_per_s and are
+    capped at capacity_bytes (also the maximum single acquire size). A deadline-aware
+    acquire refuses to wait past the session deadline instead of overrunning the
+    observation window.
+    """
+
+    def __init__(self, rate_bytes_per_s: float, capacity_bytes: int = 8192) -> None:
+        if rate_bytes_per_s <= 0 or capacity_bytes <= 0:
+            raise ValueError("rate and capacity must be positive")
+        self.rate_bytes_per_s = float(rate_bytes_per_s)
+        self.capacity_bytes = int(capacity_bytes)
+        self._tokens = float(self.capacity_bytes)
+        self._last = time.monotonic()
+        self._started = self._last
+        self._cond = threading.Condition()
+        self.bytes_tx = 0
+        self.bytes_rx = 0
+        self.total_consumed = 0
+        self.deadline_denied = 0
+        self.requests = 0
+
+    def acquire(self, n: int, deadline: float | None = None, direction: str = "other") -> bool:
+        """Acquire n tokens, waiting as needed; return False if deadline would be exceeded."""
+        n = int(n)
+        if n <= 0:
+            return True
+        if n > self.capacity_bytes:
+            raise ValueError(f"acquire {n} exceeds token bucket capacity {self.capacity_bytes}")
+        with self._cond:
+            self.requests += 1
+            while True:
+                now = time.monotonic()
+                elapsed = now - self._last
+                if elapsed > 0:
+                    self._tokens = min(float(self.capacity_bytes), self._tokens + elapsed * self.rate_bytes_per_s)
+                    self._last = now
+                if self._tokens >= n:
+                    self._tokens -= n
+                    self.total_consumed += n
+                    if direction == "tx":
+                        self.bytes_tx += n
+                    elif direction == "rx":
+                        self.bytes_rx += n
+                    return True
+                wait = (n - self._tokens) / self.rate_bytes_per_s
+                if deadline is not None and now + wait > deadline:
+                    self.deadline_denied += 1
+                    return False
+                timeout = wait if deadline is None else min(wait, max(0.0, deadline - now))
+                if timeout <= 0:
+                    if deadline is not None and now >= deadline:
+                        self.deadline_denied += 1
+                        return False
+                    continue
+                self._cond.wait(timeout=timeout)
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._cond:
+            now = time.monotonic()
+            elapsed = max(1e-9, now - self._started)
+            return {
+                "rate_bytes_per_s": self.rate_bytes_per_s,
+                "capacity_bytes": self.capacity_bytes,
+                "bytes_tx": self.bytes_tx,
+                "bytes_rx": self.bytes_rx,
+                "total_consumed": self.total_consumed,
+                "average_bytes_per_s": self.total_consumed / elapsed,
+                "requests": self.requests,
+                "deadline_denied": self.deadline_denied,
+                "elapsed_s": elapsed,
+            }
+
+
+def _consume(limiter: Any, n: int, deadline: float, direction: str, stop: threading.Event | None = None) -> None:
+    if limiter is None or n <= 0:
+        return
+    if isinstance(limiter, SessionTokenBucket):
+        if not limiter.acquire(n, deadline, direction):
+            raise TimeoutErrorC1(f"{direction} rate bucket deadline exceeded")
+    else:
+        limiter.consume(n, stop)
+
+
 def _set_timeout(sock: socket.socket, deadline: float) -> None:
     rem = deadline - time.monotonic()
     if rem <= 0:
@@ -136,12 +224,12 @@ def _set_timeout(sock: socket.socket, deadline: float) -> None:
 def _send_all(sock: socket.socket, data: bytes, deadline: float, limiter: RateLimiter | None = None, stop: threading.Event | None = None) -> None:
     view = memoryview(data)
     off = 0
+    chunk_cap = 8192 if isinstance(limiter, SessionTokenBucket) else 16384
     while off < len(view):
         if stop is not None and stop.is_set():
             raise TimeoutErrorC1("sender stopped")
-        chunk = view[off:off + 16384]
-        if limiter is not None:
-            limiter.consume(len(chunk), stop)
+        chunk = view[off:off + chunk_cap]
+        _consume(limiter, len(chunk), deadline, "tx", stop)
         _set_timeout(sock, deadline)
         try:
             sent = sock.send(chunk)
@@ -155,18 +243,18 @@ def _send_all(sock: socket.socket, data: bytes, deadline: float, limiter: RateLi
 def _recv_hash(sock: socket.socket, n: int, deadline: float, limiter: RateLimiter | None = None) -> tuple[int, str]:
     h = hashlib.sha256()
     got = 0
+    recv_cap = 8192 if isinstance(limiter, SessionTokenBucket) else 65536
     while got < n:
         _set_timeout(sock, deadline)
         try:
-            chunk = sock.recv(min(65536, n - got))
+            chunk = sock.recv(min(recv_cap, n - got))
         except socket.timeout as e:
             raise TimeoutErrorC1("receive timeout") from e
         if not chunk:
             raise ConnectionError(f"connection closed after {got}/{n} bytes")
         h.update(chunk)
         got += len(chunk)
-        if limiter is not None:
-            limiter.consume(len(chunk))
+        _consume(limiter, len(chunk), deadline, "rx")
     return got, h.hexdigest()
 
 

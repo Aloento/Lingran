@@ -36,3 +36,10 @@ Status: NON-GATE preparation only. C1 has NOT been run; no gate claim is made; A
 - No change to gate thresholds, workloads, primary comparator (S2 vs U2), secondary U1, or overall anti-detect verdict.
 - Local tests are mechanics/regression only. The full-minima fixture with 10,000 replicates exercises the bootstrap/adjudication path on synthetic scores, not real tunnel captures (fast suite 32 tests: 30 pass + 2 slow skipped, ~93 s; slow suite with `C1_SLOW_TESTS=1`: 2 pass). Real LightGBM training, real tunnel captures, independent R1/R2, and the concurrent isolated normal/background gate orchestrator are not available/verified locally.
 - C1 remains NOT RUN/BLOCKED; overall anti-detect remains SUPERIOR-ELIGIBLE / NOT PROVEN. No A1 contact.
+
+## Generator v2 (2026-12-31, proposed for review; NON-GATE)
+
+- Implemented on branch `v1/eval/anti-detect-c1-generator-v2` (parent `7a427072`), files `c1/common.py`, `c1/workloads.py`, `c1/normal.py`, `c1/campaign.py`, `tests/test_generator_v2.py`.
+- Normal sessions use ONE shared bidirectional `SessionTokenBucket`: caps web 0.35, streaming 0.45, bulk 0.40, conferencing 0.25, api 0.40 Mbit/s (decimal Mbps -> bytes/s = Mbps*1e6/8), initial burst 8192 B, version `normal-shared-bucket-v2`. Tunnel W1-W6 limiter and all gates/thresholds/sample counts unchanged.
+- 30 s local loopback smoke: all five profiles completed/integrity ok/errors=[]; sum of per-session counters at target 50k = 62.615 GB decimal (before tunnel sessions); measures generator pacing only, not routed capture. Bulk fixed (no timeouts). Tests include bucket deadline/direction/concurrency upper bound, cap validation, and short all-profile mechanics.
+- Still no real captures, LightGBM, R1/R2, or concurrent namespace/background orchestrator. A1 H5 ARM64 work in this period is bounded non-gate loopback evidence only; no C1 capture or A1 gate claim.
