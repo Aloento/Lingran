@@ -801,8 +801,9 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
                     if ($typedRules.Count -ne 1) { throw ('Owned firewall rule lookup was not unique: ' + $ruleName) }
                     $typedRule = $typedRules[0]
                     $addressFilters = @(Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $typedRule -ErrorAction Stop)
+                    $interfaceFilters = @(Get-NetFirewallInterfaceFilter -AssociatedNetFirewallRule $typedRule -ErrorAction Stop)
                     $portFilters = @(Get-NetFirewallPortFilter -AssociatedNetFirewallRule $typedRule -ErrorAction Stop)
-                    if ($addressFilters.Count -ne 1 -or $portFilters.Count -ne 1) { throw ('Owned firewall rule has unexpected filter cardinality: ' + $ruleName) }
+                    if ($addressFilters.Count -ne 1 -or $interfaceFilters.Count -ne 1 -or $portFilters.Count -ne 1) { throw ('Owned firewall rule has unexpected filter cardinality: ' + $ruleName) }
                     $firewallRules += [pscustomobject]@{
                         name = $ruleName
                         displayName = [string]$typedRule.DisplayName
@@ -810,7 +811,7 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
                         action = [string]$typedRule.Action
                         protocol = [string]$portFilters[0].Protocol
                         icmpType = ($portFilters[0].IcmpType -join ',')
-                        interfaceAlias = ($addressFilters[0].InterfaceAlias -join ',')
+                        interfaceAlias = ($interfaceFilters[0].InterfaceAlias -join ',')
                         localAddress = ($addressFilters[0].LocalAddress -join ',')
                         profile = [string]$typedRule.Profile
                         enabled = [string]$typedRule.Enabled
