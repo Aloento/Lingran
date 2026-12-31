@@ -1,7 +1,8 @@
 name: L3 macOS gateway
 
-# macOS dual-stack kernel gate. Unit tests run without privileges. The real kernel gate runs only in the guarded sudo
-# step below on a disposable macOS runner: it backs up /etc/pf.conf, records PF/forwarding/default-route baselines,
+# macOS dual-stack kernel gate including the scoped C# IPv4 PMTU fallback (bounded RFC 792 type 3 code 4 for oversized
+# DF lease packets, with real UDP/TCP/ICMPv4/cleanup/rate-limit checks). Unit tests run without privileges. The real
+# kernel gate runs only in the guarded sudo step below on a disposable macOS runner: it backs up /etc/pf.conf, records PF/forwarding/default-route baselines,
 # uses test pools 100.64.10.0/24 and fd00:10::/64 with PF anchors tsl3gate[_scrub|_nat], never modifies any default
 # route, and restores the baseline in an EXIT trap. Dual-stack tests use a harness-owned second utun as a controlled
 # upstream egress with only two target host routes (1.1.1.1/32 and 2606:4700:4700::1111/128) and raw packet stimuli.
@@ -10,6 +11,7 @@ on:
   push:
     paths:
       - 'src/TsubasaSharp.L3.Hosts/**'
+      - 'src/TsubasaSharp.L3.Quic/**'
       - 'tests/TsubasaSharp.L3.Hosts.Tests/**'
       - '.github/workflows/l3-macos-gateway.yml'
   workflow_dispatch:

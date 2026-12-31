@@ -370,6 +370,44 @@ public sealed class L3QuicNegativeTests
         }
     }
 
+    [L3QuicFact]
+    public async Task Server_tun_return_path_accepts_only_valid_gateway_fragmentation_needed_for_the_owning_lease()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        await using L3ServerHarness harness = await L3ServerHarness.StartAsync(cancellationToken: timeout.Token);
+        var (first, firstTun) = await harness.ConnectAsync(cancellationToken: timeout.Token);
+        var (second, secondTun) = await harness.ConnectAsync(cancellationToken: timeout.Token);
+        await using (first)
+        await using (second)
+        await using (firstTun)
+        await using (secondTun)
+        {
+            string firstV4 = first.Lease!.Value.Ipv4Address.ToString();
+            string secondV4 = second.Lease!.Value.Ipv4Address.ToString();
+            string gateway = L3LeaseOptions.CreateDefault().Ipv4Gateway!.ToString();
+            byte[] udp = [0x30, 0x39, 0x82, 0x9A, 0x00, 0x1C, 0x00, 0x00];
+            byte[] quoted = L3TestPackets.Ipv4(firstV4, L3TestPackets.PublicV4, 17, udp);
+            byte[] valid = L3TestPackets.Ipv4IcmpError(gateway, firstV4, 3, 4, quoted, nextHopMtu: 1280);
+            Assert.True(harness.Server.Tun.EnqueueInbound(valid));
+            Assert.Equal(valid, await L3TestPackets.ReadWithTimeoutAsync(firstTun, TimeSpan.FromSeconds(5), timeout.Token));
+            long deliveredBefore = harness.Server.Statistics.PacketsToClients;
+            byte[] badChecksum = (byte[])valid.Clone();
+            badChecksum[^1] ^= 0x01;
+            byte[] wrongCode = L3TestPackets.Ipv4IcmpError(gateway, firstV4, 3, 3, quoted, nextHopMtu: 1280);
+            byte[] wrongQuoteSource = L3TestPackets.Ipv4IcmpError(gateway, firstV4, 3, 4, L3TestPackets.Ipv4(secondV4, L3TestPackets.PublicV4, 17, udp), nextHopMtu: 1280);
+            byte[] echoFromGateway = L3TestPackets.Ipv4IcmpEcho(gateway, firstV4, 32, reply: true);
+            byte[] mtuTooLarge = L3TestPackets.Ipv4IcmpError(gateway, firstV4, 3, 4, quoted, nextHopMtu: 9000);
+            byte[] spoofedPoolSource = L3TestPackets.Ipv4IcmpError(secondV4, firstV4, 3, 4, quoted, nextHopMtu: 1280);
+            byte[][] invalid = [badChecksum, wrongCode, wrongQuoteSource, echoFromGateway, mtuTooLarge, spoofedPoolSource];
+            foreach (byte[] packet in invalid) Assert.True(harness.Server.Tun.EnqueueInbound(packet));
+            Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.Statistics.ReturnInvalidDropped == invalid.Length, TimeSpan.FromSeconds(5), timeout.Token));
+            await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token);
+            Assert.False(firstTun.TryReadOutbound(out _));
+            Assert.False(secondTun.TryReadOutbound(out _));
+            Assert.Equal(deliveredBefore, harness.Server.Statistics.PacketsToClients);
+            await first.CloseAsync(timeout.Token);
+        }
+    }
     private static async Task AssertAdmissionRejectedAsync(L3ServerHarness harness, string token, CancellationToken cancellationToken)
     {
         await using var session = new L3QuicClientSession(harness.ClientOptions(token: token));

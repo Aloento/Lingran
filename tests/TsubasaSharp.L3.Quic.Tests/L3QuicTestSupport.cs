@@ -146,11 +146,12 @@ internal static class L3TestPackets
         return Ipv6(source, destination, 58, icmp);
     }
 
-    public static byte[] Ipv4IcmpError(string source, string destination, byte type, byte code, ReadOnlySpan<byte> quoted)
+    public static byte[] Ipv4IcmpError(string source, string destination, byte type, byte code, ReadOnlySpan<byte> quoted, ushort nextHopMtu = 0)
     {
         byte[] icmp = new byte[8 + quoted.Length];
         icmp[0] = type;
         icmp[1] = code;
+        if (nextHopMtu != 0) BinaryPrimitives.WriteUInt16BigEndian(icmp.AsSpan(6, 2), nextHopMtu);
         quoted.CopyTo(icmp.AsSpan(8));
         BinaryPrimitives.WriteUInt16BigEndian(icmp.AsSpan(2, 2), Checksum(icmp));
         return Ipv4(source, destination, 1, icmp);

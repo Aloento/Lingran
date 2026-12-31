@@ -1071,7 +1071,8 @@ public sealed class L3QuicServer : IAsyncDisposable
                     Interlocked.Increment(ref _counters.InvalidPacketsDropped);
                     continue;
                 }
-                if (IsClientPoolAddress(info.Source) || L3SpecialAddresses.IsSpecial(info.Source))
+                if ((IsClientPoolAddress(info.Source) || L3SpecialAddresses.IsSpecial(info.Source))
+                    && !L3QuicGatewayReturn.IsGatewayFragmentationNeeded(packet, info, lease.Value, _options.LeaseOptions, _options.Policy))
                 {
                     Interlocked.Increment(ref _counters.ReturnInvalidDropped);
                     continue;
