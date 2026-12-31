@@ -148,7 +148,8 @@ def shape_records_from_pcap_bytes(
     """Convert classic PCAP bytes to raw shape rows; never returns payload bytes."""
     t0: float | None = None
     records: list[dict[str, Any]] = []
-    stats = {"packets_total": 0, "packets_matched": 0, "packets_skipped": 0, "first_ts": None, "last_ts": None}
+    stats = {"packets_total": 0, "packets_matched": 0, "packets_skipped": 0,
+             "non_ip_packets": 0, "ip_mismatched_packets": 0, "first_ts": None, "last_ts": None}
     max_caplen = 0
     for pkt in iter_pcap_packets(data):
         stats["packets_total"] += 1
@@ -158,6 +159,7 @@ def shape_records_from_pcap_bytes(
         ip = _parse_ip_packet(pkt)
         if ip is None:
             stats["packets_skipped"] += 1
+            stats["non_ip_packets"] += 1
             continue
         direction = None
         if ip["src"] == client_ip and ip["dst"] == server_ip:
@@ -170,6 +172,7 @@ def shape_records_from_pcap_bytes(
                     direction = "s2c"
         if direction is None:
             stats["packets_skipped"] += 1
+            stats["ip_mismatched_packets"] += 1
             continue
         ts = float(pkt["ts_sec"]) + float(pkt["ts_frac"]) / (1e9 if pkt["nano"] else 1e6)
         if t0 is None:
@@ -258,4 +261,3 @@ class TcpdumpCapturer:
 
     def __exit__(self, *exc: Any) -> None:
         self.stop()
-

@@ -1,6 +1,9 @@
 # C1 anti-detect evaluation harness (implementation preparation only)
 
 **Status: C1 IMPLEMENTATION PREPARATION — NOT A GATE CLAIM.**
+Branch `v1/agent/anti-detect-c1-release` adds the offline release-grade gate wrapper
+(`c1/gate.py`, `c1/package.py`, `RELEASE-GATE-PREREGISTRATION.md`); its Linux capture
+path has not yet been executed on a routed testbed and no gate run is authorized.
 Branch: `v1/eval/anti-detect-c1-generator-v2` (worktree `C:/Codes/Tsubasa-Sharp-wt/anti-detect-c1-generator-v2`, based on reviewed `7a427072`); prior branch `v1/eval/anti-detect-c1` at `7a427072` remains untouched.
 Controlling design: `tmp/v1.0.0-run/reports/anti-detect-eval-c1-design.md` SHA-256
 `38388c0be0ba00210233297a4c73012f3d6d72f02164156c7d0cfaa93fc3933a`; plan v1.2
@@ -28,11 +31,18 @@ engineering checks only. They can never satisfy, weaken, replace, or count towar
 | `c1/custody.py` | Development D / blind B packages, label-strip check, Fernet custodian-only labels bundle + decryption |
 | `c1/model.py` | Primary LightGBM trainer, grouped CV, calibration, sealed scoring, cluster bootstrap, fail-closed R1/R2 adjudication |
 | `c1/campaign.py` | Campaign manifest planning; NON-GATE-only Linux tcpdump tunnel/normal mechanics with streaming feature output |
+| `c1/pilot.py` | R2 §2.4 routed ARM64 resource-only pilot (NON-GATE): manifest/approval gating, ephemeral netns/veth topology, per-session tcpdump capture, TCP/QUIC header observations, host load recording, R2 projection math |
 | `c1/mechanics.py` | NON-GATE synthetic mechanics dry-run + synthetic resource extrapolation |
 | `c1/smoke.py` | NON-GATE loopback direct-target smoke for all workloads and normal profiles |
 | `c1/cli.py` | train / evaluate / adjudicate command wrappers (custodian key via env) |
+| `c1/gate.py` | Release-grade gate manifest/approval/planning/preflight and Linux routed capture: per-session macvlan client namespaces, client-edge tcpdump, fresh tunnel candidate process per session, whole-block infrastructure retry, host-load monitor, capture ledger; never writes approvals/verdicts |
+| `c1/package.py` | Release-grade capture validation, encrypted D/B/custodian package build + attestation, package verification, role-separated blind red-team handoff, score-submission ID validation |
+| `RELEASE-GATE-PREREGISTRATION.md` | Frozen pre-registration contract for the release-grade C1 gate candidate path (schema, budgets, protocol, R1/R2, verdict, resources, blockers) |
+| `MAIN-CANDIDATE-REREVIEW-AND-ARM64-REBUILD.md` | Offline plan for re-reviewing the final merged main candidate (f955a02b) and rebuilding on A1 native ARM64 before release-grade runs |
 | `tests/test_c1.py` | Unit/regression tests; slow local workload/mechanics tests gated by `C1_SLOW_TESTS=1` |
 | `tests/test_generator_v2.py` | Generator v2 unit tests (frozen caps, bucket bounds/deadline, campaign manifest cap validation) and short local all-profile mechanics tests |
+| `tests/test_pilot.py` | Unit tests for pilot manifest/approval gating, counts, envelopes, projection pass/fail-closed rules, PCAP TCP/QUIC observations and U2 config (no capture) |
+| `tests/test_gate_release.py` | Offline tests for release gate manifest/approval rejection, budget/headroom projections, schedules, freeze/artifact checks, block retry, capture ledger validation, custody privacy/label binding, calibration-score emission, R1/R2 handoff/submission checks |
 | `requirements.txt` | Python dependencies (LightGBM + cryptography are required for gate mode) |
 | `campaign-manifest.example.json` | Non-secret non-gate manifest template |
 | `HANDOFF-REDTEAM.md` | Custody chain, R1/R2 procedure, denominators/adjudication, attestation checklist |
@@ -156,6 +166,50 @@ manifest. The normal runner is sequential synthetic templates without concurrent
 profiles or per-session namespaces, so gate capture is intentionally blocked until the approved
 gate orchestration is implemented and validated on the Linux testbed.
 
++## Release-grade gate candidate path (implemented offline; NOT RUN, NOT VALIDATED ON LINUX)
+
+The release wrapper is separate from the non-gate runners and preserves every frozen gate,
+threshold, workload, split and sample count. It requires a lead-issued exact-hash approval and
+refuses placeholders, loopback/on-host paths, unverified artifacts/code, over-budget projections,
+non-frozen rate caps, insufficient slots/pool, and any host-load anomaly.
+
+    # Offline planning (no approval file is ever written by this code)
+    python -m c1.gate validate --manifest <gate-manifest.json>
+    python -m c1.gate plan --manifest <gate-manifest.json> --out <new-plan-dir>
+    python -m c1.gate preflight --manifest <manifest> --approval <lead-approval.json> --code-root <eng/anti-detect-c1> --deploy-root <host-deploy-root> --offline-only
+    # Linux routed capture host only, after separate exact-hash lead GO
+    python -m c1.gate run --manifest <manifest> --approval <lead-approval.json> --plan-dir <plan> --code-root <eng/anti-detect-c1> --deploy-root <host-deploy-root>
+    # Package (Fernet key env only, never in files/logs)
+    C1_CUSTODIAN_KEY_HEX=<hex> python -m c1.package build --manifest <manifest> --approval <approval> --capture-dir <capture> --out <new-package-dir> --code-root <eng/anti-detect-c1> --deploy-root <host-deploy-root>
+    python -m c1.package verify --package-dir <package-dir> --manifest <manifest> --approval <approval> --code-root <eng/anti-detect-c1> --capture-dir <capture> [--deploy-root <host-deploy-root>]
+    python -m c1.package handoff --package-dir <package-dir> --out <handoff-dir> --model-dir <model> --evaluator-outputs-dir <eval-dir>
+
+Gate capture uses one ephemeral `macvlan` client namespace per session on the routed uplink,
+client-edge tcpdump (snaplen 96, orig_len preserved, pcap deleted after shape extraction), one
+anonymous CSPRNG session ID per row, and a fresh tunnel candidate process inside each namespace.
+Normal rounds run `normal.slots` sessions concurrently (round barrier, then next round), with an
+IP queue preventing concurrent IP reuse; tunnel rounds run serially. Infrastructure failures
+retry the whole round block up to `capture.max_block_attempts`; workload-integrity failures are
+never retried and invalidate the candidate corpus. A global host-load monitor fails the entire
+capture closed on any anomaly. Tail-gap (`captured != received - dropped`) is recorded as a
+descriptive diagnostic with zero kernel drops required, consistent with attempt3.
+
+`c1.package build` validates every scheduled session, ledger/session/feature file hash, BPF
+attribution, zero kernel drops, host-load cleanliness, split/count structure, and frozen minima
+before calling the encrypted custody builder. It writes a separate `GATE-PACKAGE-MANIFEST.json`
+and attestation; outputs are labeled `C1_GATE_CANDIDATE_PACKAGE_AWAIT_REDTEAM`, never a C1 verdict.
+`verify` rechecks file hashes, D/B privacy, encrypted custodian bundle and (with capture dir)
+label/candidate binding. `evaluate` now also writes `calibration-scores.jsonl` for every D
+calibration session so the evaluator source is complete for adjudication and R1 reproduction.
+
+**Honest limits:** offline tests cover manifest/approval negativity, budget math, schedule
+integrity, freeze/artifact checks, retry semantics, synthetic ledger validation and small
+package/custody round-trips with an injected Fernet test double; the real Linux macvlan/tcpdump
+capture orchestrator has NOT been executed on any routed host (Windows prep host only), LightGBM
+and real `cryptography` are not installed locally, and no candidate/A1 contact has occurred.
+Resource/time projections, unresolved blockers and the full freeze procedure are in
+`RELEASE-GATE-PREREGISTRATION.md` and the dated report under `tmp/v1.0.0-run/reports/`.
+
 ## Generator v2 (PROPOSED for review; no gate claim)
 
 Generator v2 changes only normal-background pacing to fit the capture disk/transfer budget without changing gates, thresholds, sample counts, comparators, or verdict rules:
@@ -212,3 +266,34 @@ written once and cumulative bytes equal the final file size (~102 MB for 50,000 
   W5 60/W6 90 s; W6 includes idle and resume) and (2) the mixed offered-rate caps above on
   2026-12-30. These clarifications do not change gates or thresholds and were implemented in the
   round-2 review-fix commit; independent re-review is still required before any C1 execution.
+
+## R2 section 2.4 routed ARM64 resource-only pilot (prepared, NOT RUN)
+
+Branch `v1/eval/anti-detect-c1-pilot` (base `13d70e23`, genv2 tree). `c1/pilot.py` implements ONLY the preregistered non-gate resource pilot requested by lead after R2 review; it does not implement or authorize full C1 gate execution.
+
+- **Counts**: 150 normal sessions (30 each web/streaming/bulk/conferencing/api, 30 s) + 60 tunnel sessions (S2 and U2 x W1..W6 x 5) = 210; U1 disabled; no holdout/splits; every session ledger row and output carries `gate_status=NOT_A_GATE`. Pilot data never enter train/calibration/holdout/model/red-team.
+- **Fail-closed approval**: `python -m c1.pilot run` requires a separate `c1-routed-arm64-resource-pilot-approval-v1` JSON whose `approved_manifest_sha256` equals the frozen manifest's SHA-256, whose `decision` is `APPROVED_RESOURCE_PILOT_ONLY`, whose `granted_at_utc` parses as a UTC timestamp not in the future, whose `scope` equals `manifest.approval_request.scope` exactly, and whose lead-granted UTC window contains the current time and lies inside the manifest's `window_request` bounds; `bench_lab_idle_confirmed`, `no_gate_claim_acknowledged`, and `cross_published_s2_provenance_accepted` must all be true. The last flag records explicit root/lead acceptance of the frozen cross-published S2 ARM64 binaries (or else root must demand an A1-native rebuild/new manifest). `runtime.host_load_policy` is frozen in the manifest and must equal `host_load_limits(platform.cpu_count)`. The window is checked at preflight, before every session, immediately after every session, and again before final acceptance/projection, so the last session cannot overrun the window and still PASS. Plan/local tests require no approval and perform no capture.
+- **Default-now approval regression**: `validate_approval` initializes `now = now or _now_dt()` before comparing `granted_at_utc`, so the production `run_pilot` call (which omits `now`) reaches the approval check instead of raising `TypeError`; tests cover both direct no-`now` validation and the real `run_pilot` entry path before output creation.
+- **Routed path**: Linux arm64 root-only; ephemeral client/server network namespaces joined by a veth pair, IPv4 only, IPv6 disabled inside those netnamespaces only, no host /etc/hosts or sysctl or bench-lab edits. Normal sessions use DirectTcpAdapter from inside client ns to target server_ip:19001 (TCP + UDP echo). Tunnel sessions: S2 (server+CLI built from clean 650bcc98 linux-arm64, pinned libmsquic 2.6.5) on port 24443 with local SOCKS proxy 127.0.0.1:21080 and target server_ip:19001; U2 official v313.43 tsubasa-tun + yamabiko with `look = "quic"`, `look-name = "a.site.example"`, FEC + streams TCP, local SOCKS 127.0.0.1:21080, inner target 10.252.0.1:19001. Target is the frozen c1 synthetic TargetServer + UdpEchoServer. No tc/netem shaping; generator v2 app-level shared token bucket supplies normal pacing.
+- **Capture**: separate tcpdump per session inside server namespace on server veth `c1ps`, `-i c1ps -s 96 -U -B 4096 -w <pcap> "host <client_ip> and host <server_ip>"`, orig_len preserved, pcap unlinked after hash/extraction. Raw shape uses `shape_records_from_pcap_file`; features use frozen `extract_raw_file` with declared workload windows (30/120/90/30/60/90 s; normal 30 s).
+- **Per-session evidence**: pcap SHA-256/bytes, tcpdump captured/received/dropped counts + stderr hash, shape stats, outer wire bytes/packets by direction, BPF attribution (matched/skipped), exact raw-shape JSONL bytes/SHA, exact feature row bytes/SHA, flow count, integrity result/digests, duration, and observable TCP handshake/ACK/FIN/RST/retransmission counts plus UDP/QUIC long-header counts. QUIC ACK/CONNECTION_CLOSE/stream retransmissions are encrypted and not observable at snaplen 96; this limitation is recorded per session rather than reporting fake outer counters.
+- **Host load (fail-closed)**: before/during/after each phase snapshots (UTC, loadavg, whole-host CPU counters, Linux PSI `/proc/pressure/{cpu,io,memory}` some avg10, MemAvailable, swap free/total, root disk, /proc/diskstats, host /proc/net/dev, process pid/comm/exe basename only — no cmdline/environ/secrets). Baseline before each phase must be clean: `loadavg1 <= max(1.5, 0.5*ncpu)` (<=2.0 on A1 4 vCPU) and PSI some avg10 <= cpu 5 / io 10 / memory 5; `/proc/pressure` must be readable and well-formed or preflight/phase fails. During/after: abort on PSI some avg10 > cpu 10 / io 20 / memory 10, host CPU busy >= 85% over any sampled interval or the full before→after interval, `loadavg1 > max(2.0, 0.75*ncpu)` (<=3.0 on A1), swap free decreasing, bench-lab process name detection, MemAvailable < 4 GiB, or root free < 25 GB; every after snapshot is evaluated and anomalies are recomputed at phase finish (`_finish_load`), not only during sampling. CPU counters must advance across samples and across before→after (stalled/missing counters fail closed). These thresholds target material co-tenant interference; sub-threshold noise remains possible and is disclosed as a limitation. Pilot checkpoints abort if root free < 30 GB. No secrets in argv/config: S2 token via environment credential only (redacted from logs if leaked), U2 TSUBASA_PASSWORD via child env only; ephemeral PKI and token store removed after each phase.
+- **Binary modes**: the payload tar is repacked deterministically with owner-only-writable modes: every regular ELF file 0755, every non-ELF regular file 0644, every directory 0755 (no group/other write, no links). `verify_binary_entries` requires owner execute only for the four genuine entrypoints (`candidate.server_host`, `candidate.cli`, `upstream.binaries.tsubasa_tun`, `upstream.binaries.yamabiko`), accepts managed DLLs and shared libraries as non-executable 0644, and rejects group/world-writable listed binaries on POSIX; archive/tar modes are independently checked by prep verification.
+- **Runtime dependency (numpy)**: `c1.features` (imported by `pilot.py`) imports numpy, while A1's `/usr/bin/python3` 3.14.4 has neither numpy nor pip. The upload-ready payload therefore includes the official PyPI numpy 2.6.0 cp314 manylinux aarch64 wheel at `deps/numpy-2.6.0-cp314-cp314-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl` (15,948,916 bytes, SHA-256 `06173679c7845830b4839f495f556175244b839af30ef1d73b7adce69b48fb0c`, mode 0644, license metadata supplied by wheel). Deployment extracts it offline with stdlib `python3 -m zipfile -e <deploy_root>/deps/<wheel> <deploy_root>/python`; `pilot.py` prepends `<deploy_root>/python` to `sys.path` before importing features and adds it to `PYTHONPATH` for its target/worker Python children. No pip/network is needed on A1. This dependency is not used to justify or alter any C1 gate threshold; full C1 training/statistics still need its own documented requirements.
+- **Projection**: `compute_projection` implements R2 §2.4 verbatim: per-stratum U = 2.0 * max(observed max, mean + 3*sample stdev), or 2.0 * observed max if stdev zero/undefined; stored = target (10,000/profile normal; 120/cell tunnel) raw + feature global envelope × 51,440 sessions + 0.5 GB + 3 GB; transfer = target envelope wire sums; decimal GB; requires start free >= 60 GB (min of before/after), projected stored <= 30 GB, projected free after >= 25 GB, transfer <= 100 GB, zero drops, valid attribution, clean host load. PASS is resource evidence only, never a gate or anti-detect claim.
+
+Commands (from `eng/anti-detect-c1`):
+
+    python -m unittest tests.test_pilot -v
+    python -m c1.pilot plan --manifest <frozen-manifest.json> --out <plan-dir>
+    sudo -n /usr/bin/python3 -m c1.pilot run --manifest <deploy-root>/pilot-manifest.json --approval <deploy-root>/pilot-approval.json
+
+No capture has been run by this branch; event/plan/approval/freeze material is in `tmp/v1.0.0-run/runs/c1-pilot-routed-arm64-prep-20261231/`.
+
+### Target manifest contract fix (attempt 1 pre-capture failure)
+
+Attempt 1 (`56d53953…`, commit `cd5e646a…`) stopped at 0/210 sessions with `phase normal: KeyError: 'port'`. The approved manifest uses the real topology shape `target: {bind, tcp_port, udp_port, implementation}`; the unit fixture had `{port, udp_port}`. `pilot.py` now validates integer `tcp_port`/`udp_port`, exposes `target_tcp_port(man)`, uses it for S2 config and every namespace target start/check, and the fixture uses `tcp_port`. Regression tests reject a manifest with only legacy `port` and assert generated S2 server/client configs reference 19001. Attempt 2 uses fresh deploy root `/home/ubuntu/c1-pilot-arm64-20261231-02` / out_dir `.../results`; no gate/capture change.
+
+### Amendment 04: IPv4-only BPF and post-worker capture drain (attempt 3 prep)
+
+Attempt 2 stopped at 91/210 because the frozen Ethernet BPF `host A and host B` also matched two ARP frames; the analyzer failed closed on `packets_skipped=2` even though worker integrity was clean. The frozen filter is now `ip and host <client_ip> and host <server_ip>` (enforced by `validate_manifest`), shape/analysis records split skipped packets into `non_ip_packets` and `ip_mismatched_packets`, and `pcap_attribution_ok` requires both zero plus `packets_skipped=0` and `packets_matched>0`. After a clean worker exit the runner sleeps frozen `post_worker_drain_s=0.5` before stopping tcpdump, recording `capture_drain_applied_s`, to flush received-by-filter tail packets. ARP regression uses a real-shaped pcap with Ethernet/IPv4/UDP frames plus ARP request/reply and a mismatched IPv4 frame at snaplen 96. Attempt 3 uses fresh deploy root /home/ubuntu/c1-pilot-arm64-20261231-03, fresh results path, same 210 sessions/seeds/caps and a new window/approval; attempt 2 evidence remains immutable NOT_A_GATE.

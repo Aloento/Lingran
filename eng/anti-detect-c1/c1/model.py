@@ -513,6 +513,12 @@ def evaluate_model(
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     write_jsonl(out / "holdout-scores.jsonl", [{"session_id": sid, "score": score_by_sid[sid]} for sid in blind_ids])
+    # R1 reproduction and gate adjudication require each source's calibration scores so
+    # thresholds and bootstrap intervals can be recomputed per replicate. Publish them
+    # together with holdout scores (calibration split is normal-only and never holdout).
+    write_jsonl(out / "calibration-scores.jsonl", [
+        {"session_id": r["session_id"], "score": float(s)} for r, s in zip(cal_rows, cal_scores)
+    ])
 
     tunnel_by_cell: dict[tuple[str, str], list[tuple[str, float, int]]] = defaultdict(list)
     normal_hold: list[dict[str, Any]] = []
