@@ -28,11 +28,13 @@ engineering checks only. They can never satisfy, weaken, replace, or count towar
 | `c1/custody.py` | Development D / blind B packages, label-strip check, Fernet custodian-only labels bundle + decryption |
 | `c1/model.py` | Primary LightGBM trainer, grouped CV, calibration, sealed scoring, cluster bootstrap, fail-closed R1/R2 adjudication |
 | `c1/campaign.py` | Campaign manifest planning; NON-GATE-only Linux tcpdump tunnel/normal mechanics with streaming feature output |
+| `c1/pilot.py` | R2 §2.4 routed ARM64 resource-only pilot (NON-GATE): manifest/approval gating, ephemeral netns/veth topology, per-session tcpdump capture, TCP/QUIC header observations, host load recording, R2 projection math |
 | `c1/mechanics.py` | NON-GATE synthetic mechanics dry-run + synthetic resource extrapolation |
 | `c1/smoke.py` | NON-GATE loopback direct-target smoke for all workloads and normal profiles |
 | `c1/cli.py` | train / evaluate / adjudicate command wrappers (custodian key via env) |
 | `tests/test_c1.py` | Unit/regression tests; slow local workload/mechanics tests gated by `C1_SLOW_TESTS=1` |
 | `tests/test_generator_v2.py` | Generator v2 unit tests (frozen caps, bucket bounds/deadline, campaign manifest cap validation) and short local all-profile mechanics tests |
+| `tests/test_pilot.py` | Unit tests for pilot manifest/approval gating, counts, envelopes, projection pass/fail-closed rules, PCAP TCP/QUIC observations and U2 config (no capture) |
 | `requirements.txt` | Python dependencies (LightGBM + cryptography are required for gate mode) |
 | `campaign-manifest.example.json` | Non-secret non-gate manifest template |
 | `HANDOFF-REDTEAM.md` | Custody chain, R1/R2 procedure, denominators/adjudication, attestation checklist |
@@ -212,3 +214,23 @@ written once and cumulative bytes equal the final file size (~102 MB for 50,000 
   W5 60/W6 90 s; W6 includes idle and resume) and (2) the mixed offered-rate caps above on
   2026-12-30. These clarifications do not change gates or thresholds and were implemented in the
   round-2 review-fix commit; independent re-review is still required before any C1 execution.
+
+## R2 section 2.4 routed ARM64 resource-only pilot (prepared, NOT RUN)
+
+Branch `v1/eval/anti-detect-c1-pilot` (base `13d70e23`, genv2 tree). `c1/pilot.py` implements ONLY the preregistered non-gate resource pilot requested by lead after R2 review; it does not implement or authorize full C1 gate execution.
+
+- **Counts**: 150 normal sessions (30 each web/streaming/bulk/conferencing/api, 30 s) + 60 tunnel sessions (S2 and U2 x W1..W6 x 5) = 210; U1 disabled; no holdout/splits; every session ledger row and output carries `gate_status=NOT_A_GATE`. Pilot data never enter train/calibration/holdout/model/red-team.
+- **Fail-closed approval**: `python -m c1.pilot run` requires a separate `c1-routed-arm64-resource-pilot-approval-v1` JSON whose `approved_manifest_sha256` equals the frozen manifest's SHA-256, whose `decision` is `APPROVED_RESOURCE_PILOT_ONLY`, and whose lead-granted UTC window contains the current time and lies inside the manifest's `window_request` bounds; `bench_lab_idle_confirmed` and `no_gate_claim_acknowledged` must both be true. Plan/local tests require no approval and perform no capture.
+- **Routed path**: Linux arm64 root-only; ephemeral client/server network namespaces joined by a veth pair, IPv4 only, IPv6 disabled inside those netnamespaces only, no host /etc/hosts or sysctl or bench-lab edits. Normal sessions use DirectTcpAdapter from inside client ns to target server_ip:19001 (TCP + UDP echo). Tunnel sessions: S2 (server+CLI built from clean 650bcc98 linux-arm64, pinned libmsquic 2.6.5) on port 24443 with local SOCKS proxy 127.0.0.1:21080 and target server_ip:19001; U2 official v313.43 tsubasa-tun + yamabiko with `look = "quic"`, `look-name = "a.site.example"`, FEC + streams TCP, local SOCKS 127.0.0.1:21080, inner target 10.252.0.1:19001. Target is the frozen c1 synthetic TargetServer + UdpEchoServer. No tc/netem shaping; generator v2 app-level shared token bucket supplies normal pacing.
+- **Capture**: separate tcpdump per session inside server namespace on server veth `c1ps`, `-i c1ps -s 96 -U -B 4096 -w <pcap> "host <client_ip> and host <server_ip>"`, orig_len preserved, pcap unlinked after hash/extraction. Raw shape uses `shape_records_from_pcap_file`; features use frozen `extract_raw_file` with declared workload windows (30/120/90/30/60/90 s; normal 30 s).
+- **Per-session evidence**: pcap SHA-256/bytes, tcpdump captured/received/dropped counts + stderr hash, shape stats, outer wire bytes/packets by direction, BPF attribution (matched/skipped), exact raw-shape JSONL bytes/SHA, exact feature row bytes/SHA, flow count, integrity result/digests, duration, and observable TCP handshake/ACK/FIN/RST/retransmission counts plus UDP/QUIC long-header counts. QUIC ACK/CONNECTION_CLOSE/stream retransmissions are encrypted and not observable at snaplen 96; this limitation is recorded per session rather than reporting fake outer counters.
+- **Host load**: before/during/after each phase snapshots (UTC, loadavg, CPU counters, MemAvailable, root disk, /proc/diskstats, host /proc/net/dev, process pid/comm/exe basename only — no cmdline/environ/secrets); aborts on bench-lab process detection, MemAvailable < 4 GiB, or root free < 25 GB; pilot checkpoints abort if root free < 30 GB. No secrets in argv/config: S2 token via environment credential only (redacted from logs if leaked), U2 TSUBASA_PASSWORD via child env only; ephemeral PKI and token store removed after each phase.
+- **Projection**: `compute_projection` implements R2 §2.4 verbatim: per-stratum U = 2.0 * max(observed max, mean + 3*sample stdev), or 2.0 * observed max if stdev zero/undefined; stored = target (10,000/profile normal; 120/cell tunnel) raw + feature global envelope × 51,440 sessions + 0.5 GB + 3 GB; transfer = target envelope wire sums; decimal GB; requires start free >= 60 GB (min of before/after), projected stored <= 30 GB, projected free after >= 25 GB, transfer <= 100 GB, zero drops, valid attribution, clean host load. PASS is resource evidence only, never a gate or anti-detect claim.
+
+Commands (from `eng/anti-detect-c1`):
+
+    python -m unittest tests.test_pilot -v
+    python -m c1.pilot plan --manifest <frozen-manifest.json> --out <plan-dir>
+    sudo -n /usr/bin/python3 -m c1.pilot run --manifest <deploy-root>/pilot-manifest.json --approval <deploy-root>/pilot-approval.json
+
+No capture has been run by this branch; event/plan/approval/freeze material is in `tmp/v1.0.0-run/runs/c1-pilot-routed-arm64-prep-20261231/`.
