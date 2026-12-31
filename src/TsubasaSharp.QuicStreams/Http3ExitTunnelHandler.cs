@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Net.Sockets;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using TsubasaSharp.Auth;
 using TsubasaSharp.Exit;
 
@@ -110,6 +111,10 @@ internal sealed class Http3ExitTunnelHandler
         {
             IHttpMaxRequestBodySizeFeature? sizeFeature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
             if (sizeFeature is { IsReadOnly: false }) sizeFeature.MaxRequestBodySize = null;
+            IHttpMinRequestBodyDataRateFeature? minRequestRate = context.Features.Get<IHttpMinRequestBodyDataRateFeature>();
+            if (minRequestRate is not null) minRequestRate.MinDataRate = null;
+            IHttpMinResponseDataRateFeature? minResponseRate = context.Features.Get<IHttpMinResponseDataRateFeature>();
+            if (minResponseRate is not null) minResponseRate.MinDataRate = null;
 
             TcpExitRequest? request;
             try

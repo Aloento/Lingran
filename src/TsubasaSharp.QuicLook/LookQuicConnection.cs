@@ -119,6 +119,8 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         internal double SentTimestampMs { get; set; }
         internal int Size { get; set; }
         internal required bool AckEliciting { get; init; }
+        internal bool KeepAliveOnly { get; set; }
+        internal bool CarriesKeepAlivePing { get; set; }
         internal List<LookQuicStream.StreamChunk>? Chunks { get; set; }
         internal List<byte[]>? ControlFrames { get; set; }
         internal SentPacket? Older;
@@ -151,6 +153,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     private const int MaximumOutgoingDatagramSize = 1200;
     private const int MaximumStreamChunkBytes = 1400;
     private const double HandshakePtoMilliseconds = 500;
+    private const double KeepAliveIntervalMilliseconds = 15000;
     private const int PacketLossThreshold = 3;
     private readonly object _gate = new();
     private readonly LookCertificateValidationOptions _validation;
@@ -236,6 +239,9 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     private double _lastInitialAckSendMs;
     private double _lastActivityMs;
     private double _handshakeCompletedMs;
+    private bool _keepAlivePingPending = false;
+    private bool _keepAlivePingOutstanding = false;
+    private int _keepAlivePingsSent = 0;
     private ulong _nextLocalBidiIndex;
     private ulong _nextLocalUniIndex;
     private ulong _peerMaxData;
@@ -296,6 +302,10 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     internal long DroppedInvalidDatagramsForTests { get { lock (_gate) return _droppedInvalidDatagrams; } }
     internal bool TlsHandshakeContextClearedForTests => _tls.HandshakeKeyContextClearedForTests;
     internal int EffectiveMaxUdpPayloadSizeForTests { get { lock (_gate) return EffectiveMaxUdpPayloadSizeLocked(); } }
+    internal Exception? FailureForTests { get { lock (_gate) return _failure; } }
+    internal int KeepAlivePingsSentForTests { get { lock (_gate) return _keepAlivePingsSent; } }
+    internal bool KeepAlivePingOutstandingForTests { get { lock (_gate) return _keepAlivePingOutstanding; } }
+    internal bool KeepAlivePingPendingForTests { get { lock (_gate) return _keepAlivePingPending; } }
 
     public IReadOnlyList<CaptureDatagram> GetTrace() { lock (_gate) return _trace.ToArray(); }
 
@@ -1018,6 +1028,7 @@ Fallback:
             if (IsPacketAcknowledged(packet.PacketNumber, ranges))
             {
                 space.RemoveSent(packet);
+                if (packet.CarriesKeepAlivePing) _keepAlivePingOutstanding = false;
                 if (packet.Chunks is not null)
                     foreach (LookQuicStream.StreamChunk chunk in packet.Chunks) chunk.ReturnData();
                 _controller.OnPacketAcked(packet.Size, (long)now);
@@ -1067,6 +1078,7 @@ Fallback:
 
     private void RequeueSentPacketLocked(SentPacket sent)
     {
+        if (sent.CarriesKeepAlivePing) _keepAlivePingPending = true;
         if (sent.Chunks is not null)
         {
             foreach (LookQuicStream.StreamChunk chunk in sent.Chunks)
@@ -1353,12 +1365,17 @@ Fallback:
     private void CheckTimersLocked()
     {
         double now = NowMsLocked();
-        double idleTimeout = Math.Min(_options.IdleTimeout.TotalMilliseconds, U2LookSpec.MaxIdleTimeoutMilliseconds);
-        if (_peerTransportParameters is { MaxIdleTimeoutMs: > 0 } peerTp) idleTimeout = Math.Min(idleTimeout, peerTp.MaxIdleTimeoutMs);
+        double idleTimeout = EffectiveIdleTimeoutMillisecondsLocked();
         if (now - _lastActivityMs >= idleTimeout)
         {
             FailLocked(new LookQuicConnectionException("QUIC connection idle timeout expired after " + Math.Round(now - _lastActivityMs) + " ms.", TraceSnapshotLocked()));
             return;
+        }
+        if (_handshakeDone && !_keepAlivePingPending && !_keepAlivePingOutstanding && _appSpace.SentCount == 0
+            && _pendingControlFrames.Count == 0 && !HasSendableStreamDataLocked())
+        {
+            double keepAliveInterval = Math.Min(KeepAliveIntervalMilliseconds, idleTimeout / 2.0);
+            if (now - _lastActivityMs >= keepAliveInterval) _keepAlivePingPending = true;
         }
         if (!_handshakeDone)
         {
@@ -1391,6 +1408,13 @@ Fallback:
         if (_handshakeDone && _appSpace.AckElicitingSinceAck > 0 && !_appSpace.AckPending && _appSpace.LargestReceived >= 0 && now - _appSpace.LastAckElicitingReceivedMs >= 10.0)
             _appSpace.AckPending = true;
         _controller.OnRecoveryTimer((long)now, (uint)Math.Clamp(_smoothedRttMs, 1, 1000));
+    }
+
+    private double EffectiveIdleTimeoutMillisecondsLocked()
+    {
+        double idleTimeout = Math.Min(_options.IdleTimeout.TotalMilliseconds, U2LookSpec.MaxIdleTimeoutMilliseconds);
+        if (_peerTransportParameters is { MaxIdleTimeoutMs: > 0 } peerTp) idleTimeout = Math.Min(idleTimeout, peerTp.MaxIdleTimeoutMs);
+        return idleTimeout;
     }
 
     private double PtoMillisecondsLocked()
@@ -1609,7 +1633,7 @@ Fallback:
                 SendApplicationAckOnlyLocked();
                 break;
             }
-            bool hasPendingData = _pendingControlFrames.Count > 0 || HasSendableStreamDataLocked();
+            bool hasPendingData = _pendingControlFrames.Count > 0 || _keepAlivePingPending || HasSendableStreamDataLocked();
             if (!hasPendingData && (!_appSpace.AckPending || _appSpace.LargestReceived < 0)) break;
             ulong nextPacketNumber = _appSpace.NextPacketNumber;
             int pnLength = PacketNumberLength(nextPacketNumber);
@@ -1644,6 +1668,16 @@ Fallback:
                 (controlSent ??= new List<byte[]>()).Add(control);
             }
             if (controlSent is not null) sent = NewSentPacket(nextPacketNumber);
+            bool keepAliveFrameIncluded = false;
+            if (_keepAlivePingPending && plaintextLength < maxPlaintext)
+            {
+                plaintext[plaintextLength++] = 0x01;
+                _keepAlivePingPending = false;
+                _keepAlivePingOutstanding = true;
+                _keepAlivePingsSent++;
+                keepAliveFrameIncluded = true;
+                sent ??= NewSentPacket(nextPacketNumber);
+            }
             bool progress = true;
             while (progress && plaintextLength < maxPlaintext)
             {
@@ -1727,6 +1761,8 @@ Fallback:
                 break;
             }
             if (controlSent is not null) sent.ControlFrames = controlSent;
+            sent.CarriesKeepAlivePing = keepAliveFrameIncluded;
+            sent.KeepAliveOnly = keepAliveFrameIncluded && controlSent is null && sent.Chunks is null;
             plaintextLength = EnsureMinimumPlaintextLength(plaintext, plaintextLength, pnLength);
             int packetLength = QuicPacketProtection.ProtectShortHeaderInto(_sendPacketBuffer, _serverConnectionId, nextPacketNumber, pnLength, false, plaintext.Slice(0, plaintextLength), _clientApplicationKeys, _suite);
             _appSpace.NextPacketNumber++;
@@ -1735,7 +1771,7 @@ Fallback:
             _appSpace.EnqueueSent(sent);
             _controller.OnPacketSent(packetLength);
             SendDatagramLocked(_sendPacketBuffer.AsSpan(0, packetLength));
-            _lastActivityMs = NowMsLocked();
+            if (!sent.KeepAliveOnly) _lastActivityMs = NowMsLocked();
         }
     }
 
