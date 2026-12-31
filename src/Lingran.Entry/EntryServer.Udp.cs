@@ -1,11 +1,14 @@
 using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading.Tasks.Sources;
 
 namespace Lingran.Entry;
 
 public sealed partial class EntryServer
 {
+    private const int UdpRelaySocketBufferBytes = 4 * 1024 * 1024;
+
     private async Task HandleSocks5UdpAssociateAsync(
         Socket client,
         EntryBufferedReader reader,
@@ -33,6 +36,17 @@ public sealed partial class EntryServer
         Socket udp = new(local.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
         try
         {
+            // Match the exit socket's explicit receive buffer and keep the return path from
+            // stalling on the small platform default when the relay is briefly CPU-busy.
+            try
+            {
+                udp.ReceiveBufferSize = UdpRelaySocketBufferBytes;
+                udp.SendBufferSize = UdpRelaySocketBufferBytes;
+            }
+            catch (SocketException)
+            {
+                // The OS may clamp or deny an explicit size; the relay still works with its default.
+            }
             try
             {
                 udp.Bind(new IPEndPoint(local.Address, 0));
@@ -76,11 +90,53 @@ public sealed partial class EntryServer
         return true;
     }
 
+    // Allocation-free equivalent of AddressesEqual for the per-datagram relay path:
+    // IPAddress.GetAddressBytes() would allocate a small array on every call.
+    private static bool AddressesEqualFast(IPAddress left, IPAddress right, bool compareScope)
+    {
+        Span<byte> leftBytes = stackalloc byte[16];
+        Span<byte> rightBytes = stackalloc byte[16];
+        if (!TryGetNormalizedAddressBytes(left, leftBytes, out int leftLength)
+            || !TryGetNormalizedAddressBytes(right, rightBytes, out int rightLength)
+            || leftLength != rightLength)
+            return false;
+        if (!leftBytes[..leftLength].SequenceEqual(rightBytes[..rightLength]))
+            return false;
+        if (compareScope
+            && leftLength == 16
+            && left.AddressFamily == AddressFamily.InterNetworkV6
+            && right.AddressFamily == AddressFamily.InterNetworkV6
+            && left.ScopeId != 0
+            && right.ScopeId != 0
+            && left.ScopeId != right.ScopeId)
+            return false;
+        return true;
+    }
+
+    private static bool TryGetNormalizedAddressBytes(IPAddress address, Span<byte> destination, out int length)
+    {
+        Span<byte> raw = stackalloc byte[16];
+        if (!address.TryWriteBytes(raw, out int rawLength))
+        {
+            length = 0;
+            return false;
+        }
+        if (address.IsIPv4MappedToIPv6 && rawLength == 16)
+        {
+            raw.Slice(12, 4).CopyTo(destination);
+            length = 4;
+            return true;
+        }
+        raw[..rawLength].CopyTo(destination);
+        length = rawLength;
+        return true;
+    }
+
     private static IPEndPoint NormalizeEndPoint(IPEndPoint endpoint)
         => new(EntrySourceAcl.Normalize(endpoint.Address), endpoint.Port);
 
     private static bool SameEndpoint(IPEndPoint left, IPEndPoint right)
-        => left.Port == right.Port && AddressesEqual(left.Address, right.Address, compareScope: true);
+        => left.Port == right.Port && AddressesEqualFast(left.Address, right.Address, compareScope: true);
 
     private sealed class Socks5UdpAssociation
     {
@@ -93,7 +149,9 @@ public sealed partial class EntryServer
         private readonly EntryBandwidthLimiter? _downloadLimiter;
         private readonly Dictionary<EntryDestination, UdpFlowState> _flows = new();
         private readonly List<UdpFlowState> _allFlows = new();
-        private readonly SemaphoreSlim _sendGate = new(1, 1);
+        private readonly byte[] _cachedHeader = new byte[4 + 1 + 255 + 2];
+        private int _cachedHeaderLength;
+        private UdpFlowState? _cachedState;
         private IPEndPoint? _pinnedClient;
 
         public Socks5UdpAssociation(
@@ -130,6 +188,9 @@ public sealed partial class EntryServer
             finally
             {
                 associationCancellation.Cancel();
+                // The receiver no longer passes a cancellation token to every socket call; closing the
+                // UDP socket wakes a pending receive with OperationAborted/direct completion during teardown.
+                try { _udp.Dispose(); } catch (Exception) { }
                 try
                 {
                     await Task.WhenAll(controlTask, datagramTask).ConfigureAwait(false);
@@ -161,22 +222,28 @@ public sealed partial class EntryServer
             // Read the largest possible UDP payload so an oversized datagram is detected and dropped
             // rather than silently truncated to the configured limit.
             byte[] receiveBuffer = new byte[65535];
+            var receiveArgs = new SocketAsyncEventArgs();
+            // A single reused SocketAsyncEventArgs avoids allocating an awaitable wrapper per received
+            // datagram and keeps completion inline with the socket callback.
             EndPoint any = _udp.AddressFamily == AddressFamily.InterNetwork
                 ? new IPEndPoint(IPAddress.Any, 0)
                 : new IPEndPoint(IPAddress.IPv6Any, 0);
+            receiveArgs.RemoteEndPoint = any;
+            receiveArgs.SetBuffer(receiveBuffer, 0, receiveBuffer.Length);
+            var receiveSlot = new OperationSlot();
+            receiveArgs.UserToken = receiveSlot;
+            receiveArgs.Completed += static (_, args) => ((OperationSlot)((SocketAsyncEventArgs)args!).UserToken!).Complete();
 
             try
             {
                 while (!cancellationToken.IsCancellationRequested)
                 {
-                    SocketReceiveFromResult result;
+                    receiveSlot.Source.Reset();
+                    short version = receiveSlot.Source.Version;
+                    bool pending;
                     try
                     {
-                        result = await _udp.ReceiveFromAsync(receiveBuffer.AsMemory(), SocketFlags.None, any, cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                    {
-                        break;
+                        pending = _udp.ReceiveFromAsync(receiveArgs);
                     }
                     catch (SocketException exception) when (exception.SocketErrorCode == SocketError.ConnectionReset)
                     {
@@ -192,37 +259,80 @@ public sealed partial class EntryServer
                         break;
                     }
 
-                    if (result.ReceivedBytes > _server._options.MaxUdpDatagramBytes)
+                    if (pending)
+                    {
+                        try
+                        {
+                            await new ValueTask<bool>(receiveSlot, version).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            break;
+                        }
+                    }
+                    if (cancellationToken.IsCancellationRequested)
+                        break;
+                    SocketError error = receiveArgs.SocketError;
+                    if (error == SocketError.ConnectionReset)
                         continue;
-                    if (result.RemoteEndPoint is not IPEndPoint remoteEndPoint)
+                    if (error != SocketError.Success)
+                        break;
+                    int receivedBytes = receiveArgs.BytesTransferred;
+                    if (receivedBytes > _server._options.MaxUdpDatagramBytes)
                         continue;
-                    if (!AddressesEqual(remoteEndPoint.Address, _tcpPeer.Address, compareScope: true))
+                    if (receiveArgs.RemoteEndPoint is not IPEndPoint remoteEndPoint)
+                        continue;
+                    if (!AddressesEqualFast(remoteEndPoint.Address, _tcpPeer.Address, compareScope: true))
                         continue;
                     if (_requestedClientPort != 0 && remoteEndPoint.Port != _requestedClientPort)
                         continue;
                     if (_pinnedClient is { } pinned && !SameEndpoint(remoteEndPoint, pinned))
                         continue;
 
-                    if (!Socks5Codec.TryParseUdpDatagram(receiveBuffer.AsSpan(0, result.ReceivedBytes), out EntryDestination? destination, out int payloadOffset)
-                        || destination is null)
+                    UdpFlowState? state;
+                    int payloadOffset;
+                    // The relay usually carries one long sequence of packets for one destination. Match the
+                    // encoded SOCKS5 destination header against the last resolved flow without allocating a new
+                    // IPAddress, host string, record or endpoint per datagram.
+                    if (_cachedState is { } cachedState
+                        && _cachedHeaderLength > 0
+                        && receivedBytes >= _cachedHeaderLength
+                        && receiveBuffer.AsSpan(0, _cachedHeaderLength).SequenceEqual(_cachedHeader.AsSpan(0, _cachedHeaderLength)))
                     {
-                        continue;
+                        state = cachedState;
+                        payloadOffset = _cachedHeaderLength;
+                    }
+                    else
+                    {
+                        if (!Socks5Codec.TryParseUdpDatagram(receiveBuffer.AsSpan(0, receivedBytes), out EntryDestination? destination, out payloadOffset)
+                            || destination is null)
+                        {
+                            continue;
+                        }
+
+                        if (_pinnedClient is null)
+                            _pinnedClient = remoteEndPoint;
+
+                        state = await GetOrCreateFlowAsync(destination, remoteEndPoint, cancellationToken).ConfigureAwait(false);
+                        if (state is null || state.Flow is null || Volatile.Read(ref state.Closed) != 0)
+                            continue;
+                        if (payloadOffset <= _cachedHeader.Length)
+                        {
+                            receiveBuffer.AsSpan(0, payloadOffset).CopyTo(_cachedHeader);
+                            _cachedHeaderLength = payloadOffset;
+                            _cachedState = state;
+                        }
                     }
 
-                    if (_pinnedClient is null)
-                        _pinnedClient = remoteEndPoint;
-
-                    IPEndPoint requestSource = NormalizeEndPoint(remoteEndPoint);
-                    UdpFlowState? state = await GetOrCreateFlowAsync(destination, requestSource, cancellationToken).ConfigureAwait(false);
                     if (state is null || state.Flow is null || Volatile.Read(ref state.Closed) != 0)
                         continue;
-
-                    int payloadLength = result.ReceivedBytes - payloadOffset;
+                    IEntryUdpFlow flow = state.Flow;
+                    int payloadLength = receivedBytes - payloadOffset;
                     try
                     {
                         if (_uploadLimiter is not null)
                             await _uploadLimiter.AcquireAsync(payloadLength, cancellationToken).ConfigureAwait(false);
-                        await state.Flow.SendAsync(receiveBuffer.AsMemory(payloadOffset, payloadLength), cancellationToken).ConfigureAwait(false);
+                        await flow.SendAsync(receiveBuffer.AsMemory(payloadOffset, payloadLength), cancellationToken).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
@@ -237,11 +347,30 @@ public sealed partial class EntryServer
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
             }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                receiveArgs.Dispose();
+            }
+        }
+
+        private sealed class OperationSlot : IValueTaskSource<bool>
+        {
+            internal ManualResetValueTaskSourceCore<bool> Source = new();
+
+            bool IValueTaskSource<bool>.GetResult(short token) => Source.GetResult(token);
+            ValueTaskSourceStatus IValueTaskSource<bool>.GetStatus(short token) => Source.GetStatus(token);
+            void IValueTaskSource<bool>.OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags)
+                => Source.OnCompleted(continuation, state, token, flags);
+
+            internal void Complete() => Source.SetResult(true);
         }
 
         private async ValueTask<UdpFlowState?> GetOrCreateFlowAsync(
             EntryDestination destination,
-            IPEndPoint requestSource,
+            IPEndPoint remoteEndPoint,
             CancellationToken cancellationToken)
         {
             if (_flows.TryGetValue(destination, out UdpFlowState? existing))
@@ -249,6 +378,7 @@ public sealed partial class EntryServer
             if (_flows.Count >= _server._options.MaxUdpFlowsPerAssociation)
                 return null;
 
+            IPEndPoint requestSource = NormalizeEndPoint(remoteEndPoint);
             var request = new EntryFlowRequest(
                 EntryProtocol.Socks5UdpAssociate,
                 EntryTransportProtocol.Udp,
@@ -288,6 +418,13 @@ public sealed partial class EntryServer
             IEntryUdpFlowInlineReceive? inlineFlow = flow as IEntryUdpFlowInlineReceive;
             int headerLength = state.Header.Length;
             byte[] packet = ArrayPool<byte>.Shared.Rent(_server._options.MaxUdpDatagramBytes);
+            // Reusing one send operation avoids per-datagram awaitable and endpoint allocations on the
+            // return path. The pump handles one datagram at a time and socket datagrams are atomic.
+            var sendArgs = new SocketAsyncEventArgs();
+            sendArgs.RemoteEndPoint = clientEndPoint;
+            var sendSlot = new OperationSlot();
+            sendArgs.UserToken = sendSlot;
+            sendArgs.Completed += static (_, args) => ((OperationSlot)((SocketAsyncEventArgs)args!).UserToken!).Complete();
             try
             {
                 while (true)
@@ -316,15 +453,18 @@ public sealed partial class EntryServer
                     if (_downloadLimiter is not null)
                         await _downloadLimiter.AcquireAsync(packetLength, cancellationToken).ConfigureAwait(false);
 
-                    await _sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-                    try
-                    {
-                        await _udp.SendToAsync(packet.AsMemory(0, packetLength), SocketFlags.None, clientEndPoint, cancellationToken).ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        _sendGate.Release();
-                    }
+                    // Socket datagram sends are atomic; each flow has a single sequential pump, so the former
+                    // association-wide semaphore only added a wait per datagram.
+                    sendArgs.SetBuffer(packet, 0, packetLength);
+                    sendSlot.Source.Reset();
+                    short sendVersion = sendSlot.Source.Version;
+                    bool sendPending = _udp.SendToAsync(sendArgs);
+                    if (sendPending)
+                        await new ValueTask<bool>(sendSlot, sendVersion).ConfigureAwait(false);
+                    else if (sendArgs.SocketError != SocketError.Success)
+                        throw new SocketException((int)sendArgs.SocketError);
+                    if (sendArgs.BytesTransferred != packetLength)
+                        throw new IOException("The UDP relay socket did not send the complete datagram.");
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -337,6 +477,7 @@ public sealed partial class EntryServer
             finally
             {
                 Volatile.Write(ref state.Closed, 1);
+                sendArgs.Dispose();
                 ArrayPool<byte>.Shared.Return(packet);
             }
         }
@@ -367,7 +508,6 @@ public sealed partial class EntryServer
                     await DisposeUdpFlowQuietlyAsync(state.Flow).ConfigureAwait(false);
             }
 
-            _sendGate.Dispose();
             _flows.Clear();
             _allFlows.Clear();
         }
