@@ -25,6 +25,7 @@ internal sealed record SyntheticServerOptions(
     ulong InitialMaxData = 0,
     ulong InitialMaxStreamDataBidiRemote = 0,
     ulong InitialMaxStreamDataUni = 0,
+    ulong MaxUdpPayloadSize = 0,
     bool SendForgedInitialBeforeFinished = false,
     bool SendForgedHandshakeBeforeFinished = false,
     SyntheticHttp3Mode Http3Mode = SyntheticHttp3Mode.None);
@@ -65,6 +66,7 @@ internal sealed class SyntheticQuicServer : IDisposable
     private QuicPacketProtectionKeys? _storedInitialKeys;
     private QuicPacketProtectionKeys? _storedHandshakeKeys;
     private QuicPacketProtectionKeys? _storedApplicationKeys;
+    private QuicPacketProtectionKeys? _storedClientApplicationKeys;
     private Tls13CipherSuiteInfo? _storedSuite;
     private EndPoint? _clientRemote;
     private int _nextServerInitialPn = 1;
@@ -74,6 +76,8 @@ internal sealed class SyntheticQuicServer : IDisposable
     public int Port { get; }
     public X509Certificate2Collection TrustRoots { get; }
     public Task<SyntheticServerOutcome> Completion => _completion;
+    internal QuicPacketProtectionKeys? StoredClientApplicationKeysForTests => _storedClientApplicationKeys;
+    internal Tls13CipherSuiteInfo? StoredSuiteForTests => _storedSuite;
 
     public SyntheticQuicServer(SyntheticServerOptions options)
     {
@@ -347,6 +351,7 @@ internal sealed class SyntheticQuicServer : IDisposable
                 _storedInitialKeys = serverInitialKeys;
                 _storedHandshakeKeys = serverHandshakeKeys;
                 _storedApplicationKeys = serverApplicationKeys;
+                _storedClientApplicationKeys = clientApplicationKeys;
                 _storedSuite = chosenSuite;
                 _clientRemote = new IPEndPoint(((IPEndPoint)remote).Address, ((IPEndPoint)remote).Port);
             }
@@ -622,6 +627,7 @@ internal sealed class SyntheticQuicServer : IDisposable
         if (_options.InitialMaxData > 0) WriteVarIntParameter(parameters, 0x04, _options.InitialMaxData);
         if (_options.InitialMaxStreamDataBidiRemote > 0) WriteVarIntParameter(parameters, 0x06, _options.InitialMaxStreamDataBidiRemote);
         if (_options.InitialMaxStreamDataUni > 0) WriteVarIntParameter(parameters, 0x07, _options.InitialMaxStreamDataUni);
+        if (_options.MaxUdpPayloadSize > 0) WriteVarIntParameter(parameters, 0x03, _options.MaxUdpPayloadSize);
         byte[] transportParameters = parameters.ToArray();
         byte[] quicTransportParameters = Concat(U16(0x0039), Vec16(transportParameters));
         byte[] extensions = Concat(alpn, quicTransportParameters);

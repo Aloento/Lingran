@@ -17,11 +17,16 @@ public sealed class LookQuicStream : IAsyncDisposable
         internal required int Length { get; init; }
         internal required bool Fin { get; init; }
         internal bool Pooled { get; init; }
+        private bool _returned;
 
         internal void ReturnData()
         {
-            if (Pooled) System.Buffers.ArrayPool<byte>.Shared.Return(Data);
+            if (!Pooled || _returned) return;
+            _returned = true;
+            System.Buffers.ArrayPool<byte>.Shared.Return(Data);
         }
+
+        internal bool ReturnedForTests => _returned;
     }
 
     private const int MaximumWriteBufferBytes = 1024 * 1024;

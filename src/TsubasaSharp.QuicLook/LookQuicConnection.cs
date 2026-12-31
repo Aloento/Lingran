@@ -18,7 +18,7 @@ public sealed class LookQuicConnectionOptions
 {
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromSeconds(30);
-    /// <summary>Maximum UDP payload the managed client emits after the handshake; never below 1200. U2Look transport parameters advertise 1472.</summary>
+    /// <summary>Maximum UDP payload the managed client emits after the handshake; never below 1200. The effective size is clamped to the peer's max_udp_payload_size once known, and stays at 1200 until then. U2Look transport parameters advertise 1472.</summary>
     public int MaxUdpPayloadSize { get; init; } = 1472;
     public bool RecordTrace { get; init; }
     public int MaxTraceDatagrams { get; init; } = 4096;
@@ -161,6 +161,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     private readonly AutoResetEvent _outboundSignal = new(false);
     private Thread? _sendThread;
     private bool _abortSends;
+    private int _shutdownSends;
     private int _senderWaiting;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly CancellationTokenSource _loopCts = new();
@@ -180,7 +181,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     private readonly PacketSpace _initialSpace = new();
     private readonly PacketSpace _handshakeSpace = new();
     private readonly PacketSpace _appSpace = new();
-    private readonly QuicCubicCongestionController _controller = new(MaximumOutgoingDatagramSize);
+    private readonly QuicCubicCongestionController _controller;
     private readonly List<byte[]> _pendingControlFrames = new();
     private readonly Dictionary<ulong, LookQuicStream> _streams = new();
     // Server-initiated stream IDs are not derivable from local counters; remember a bounded window so late frames after disposal are ignored.
@@ -294,6 +295,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     internal bool HandshakeKeysDiscardedForTests { get { lock (_gate) return _handshakeKeysDiscarded && _clientHandshakeKeys is null && _serverHandshakeKeys is null; } }
     internal long DroppedInvalidDatagramsForTests { get { lock (_gate) return _droppedInvalidDatagrams; } }
     internal bool TlsHandshakeContextClearedForTests => _tls.HandshakeKeyContextClearedForTests;
+    internal int EffectiveMaxUdpPayloadSizeForTests { get { lock (_gate) return EffectiveMaxUdpPayloadSizeLocked(); } }
 
     public IReadOnlyList<CaptureDatagram> GetTrace() { lock (_gate) return _trace.ToArray(); }
 
@@ -338,6 +340,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     {
         _validation = validationOptions;
         _options = options;
+        _controller = new QuicCubicCongestionController(options.MaxUdpPayloadSize);
         int scratchSize = Math.Max(2048, options.MaxUdpPayloadSize + 64);
         _sendPlaintextBuffer = new byte[scratchSize];
         _sendPacketBuffer = new byte[scratchSize];
@@ -409,6 +412,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     {
         while (true)
         {
+            if (Volatile.Read(ref _abortSends)) { DrainOutbound(); return; }
             if (_outbound.TryDequeue(out OutboundDatagram datagram))
             {
                 try
@@ -432,12 +436,12 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                 }
                 continue;
             }
-            if (Volatile.Read(ref _abortSends)) { DrainOutbound(); return; }
-            for (int spin = 0; spin < 128 && _outbound.IsEmpty && !Volatile.Read(ref _abortSends); spin++) Thread.SpinWait(64);
+            if (Volatile.Read(ref _abortSends) || Volatile.Read(ref _shutdownSends) != 0) { DrainOutbound(); return; }
+            for (int spin = 0; spin < 128 && _outbound.IsEmpty && !Volatile.Read(ref _abortSends) && Volatile.Read(ref _shutdownSends) == 0; spin++) Thread.SpinWait(64);
             if (!_outbound.IsEmpty) continue;
-            if (Volatile.Read(ref _abortSends)) { DrainOutbound(); return; }
+            if (Volatile.Read(ref _abortSends) || Volatile.Read(ref _shutdownSends) != 0) { DrainOutbound(); return; }
             Interlocked.Exchange(ref _senderWaiting, 1);
-            if (!_outbound.IsEmpty || Volatile.Read(ref _abortSends))
+            if (!_outbound.IsEmpty || Volatile.Read(ref _abortSends) || Volatile.Read(ref _shutdownSends) != 0)
             {
                 Interlocked.Exchange(ref _senderWaiting, 0);
                 continue;
@@ -944,6 +948,7 @@ Fallback:
         QuicTransportParameters tp = _tls.ServerTransportParameters ?? throw new QuicProtocolException("Server did not send QUIC transport parameters.");
         ValidateTransportParametersLocked(tp);
         _peerTransportParameters = tp;
+        _controller.UpdateMaximumDatagramSize(EffectiveMaxUdpPayloadSizeLocked());
         _peerMaxData = tp.InitialMaxData;
         _peerMaxStreamsBidi = tp.InitialMaxStreamsBidi;
         _peerMaxStreamsUni = tp.InitialMaxStreamsUni;
@@ -1066,8 +1071,7 @@ Fallback:
         {
             foreach (LookQuicStream.StreamChunk chunk in sent.Chunks)
             {
-                if (chunk.Stream.SendReset) continue;
-                chunk.Stream.Retransmit.TryAdd(chunk.Offset, chunk);
+                if (chunk.Stream.SendReset || !chunk.Stream.Retransmit.TryAdd(chunk.Offset, chunk)) chunk.ReturnData();
             }
         }
         if (sent.ControlFrames is not null)
@@ -1395,6 +1399,13 @@ Fallback:
         return Math.Max(200, _smoothedRttMs + Math.Max(4 * _rttVarMs, 10) + maxAckDelay);
     }
 
+    private int EffectiveMaxUdpPayloadSizeLocked()
+    {
+        ulong peerLimit = _peerTransportParameters?.MaxUdpPayloadSize ?? MaximumOutgoingDatagramSize;
+        ulong limit = Math.Min((ulong)_options.MaxUdpPayloadSize, peerLimit);
+        return (int)Math.Clamp(limit, (ulong)MaximumOutgoingDatagramSize, 65507UL);
+    }
+
     private void PtoResendUnackedLocked()
     {
         if (_appSpace.SentCount == 0) return;
@@ -1603,9 +1614,10 @@ Fallback:
             ulong nextPacketNumber = _appSpace.NextPacketNumber;
             int pnLength = PacketNumberLength(nextPacketNumber);
             int headerOverhead = 1 + _serverConnectionId.Length + pnLength + 16;
-            int maxPlaintext = _options.MaxUdpPayloadSize - headerOverhead;
+            int maxUdpPayloadSize = EffectiveMaxUdpPayloadSizeLocked();
+            int maxPlaintext = maxUdpPayloadSize - headerOverhead;
             if (maxPlaintext <= 4) throw new QuicProtocolException("Configured UDP payload is too small for QUIC short headers.");
-            if (!_controller.CanSend(_options.MaxUdpPayloadSize))
+            if (!_controller.CanSend(maxUdpPayloadSize))
             {
                 if (_appSpace.AckPending && _appSpace.LargestReceived >= 0) { SendApplicationAckOnlyLocked(); break; }
                 break;
@@ -1732,7 +1744,7 @@ Fallback:
         if (_suite is null || _clientApplicationKeys is null || _serverConnectionId is null || _appSpace.LargestReceived < 0) return;
         ulong packetNumber = _appSpace.NextPacketNumber;
         int pnLength = PacketNumberLength(packetNumber);
-        int maxPlaintext = _options.MaxUdpPayloadSize - (1 + _serverConnectionId.Length + pnLength + 16);
+        int maxPlaintext = EffectiveMaxUdpPayloadSizeLocked() - (1 + _serverConnectionId.Length + pnLength + 16);
         Span<byte> plaintext = _sendPlaintextBuffer;
         int plaintextLength = BuildAckFrameForSpaceIntoLocked(_appSpace, plaintext, maxPlaintext);
         _appSpace.AckPending = false;
@@ -1784,6 +1796,7 @@ Fallback:
         datagram.CopyTo(buffer);
         _outbound.Enqueue(new OutboundDatagram(buffer, datagram.Length));
         if (Volatile.Read(ref _senderWaiting) != 0) _outboundSignal.Set();
+        // Trace timestamps mark enqueue time; the sender transmits queued datagrams FIFO.
         RecordTraceLocked("c2s", datagram);
     }
 
@@ -1829,12 +1842,12 @@ Fallback:
         lock (_gate)
         {
             if (_closed) return;
-            TrySendConnectionCloseLocked(applicationErrorCode, reason);
+            TrySendConnectionCloseLocked(applicationErrorCode, reason, immediate: true);
             FailLocked(failure ?? new LookQuicConnectionException(reason, TraceSnapshotLocked()));
         }
     }
 
-    private void TrySendConnectionCloseLocked(ulong applicationErrorCode, string reason)
+    private void TrySendConnectionCloseLocked(ulong applicationErrorCode, string reason, bool immediate = false)
     {
         try
         {
@@ -1845,7 +1858,8 @@ Fallback:
             byte[] plaintext = EnsureMinimumPlaintextLength(frame, pnLength);
             byte[] packet = QuicPacketProtection.ProtectShortHeader(_serverConnectionId, packetNumber, pnLength, false, plaintext, _clientApplicationKeys, _suite);
             _appSpace.NextPacketNumber++;
-            SendDatagramImmediateLocked(packet);
+            if (immediate) SendDatagramImmediateLocked(packet);
+            else SendDatagramLocked(packet);
         }
         catch (Exception) { }
     }
@@ -1867,9 +1881,12 @@ Fallback:
             }
             else
             {
+                // Queue CONNECTION_CLOSE behind any already-flushed stream data. The sender drains
+                // this FIFO before CloseAsync closes the socket, so WriteAsync-then-CloseAsync cannot
+                // drop the stream datagram or overtake it with CONNECTION_CLOSE.
                 TrySendConnectionCloseLocked(applicationErrorCode, reason);
                 _closed = true;
-                Volatile.Write(ref _abortSends, true);
+                Volatile.Write(ref _shutdownSends, 1);
                 _outboundSignal.Set();
                 _handshakeTcs.TrySetException(new ObjectDisposedException(nameof(LookQuicConnection), "The QUIC connection was closed by the caller."));
                 _incomingUni.Writer.TryComplete();
@@ -1885,16 +1902,20 @@ Fallback:
             }
             ClearRetiredStateLocked();
         }
+        // Let the sole outbound sender transmit everything already queued (including the close
+        // frame) before the socket is closed. Only then abort any sends stranded by a timeout.
+        if (sendThread is not null)
+        {
+            try { sendThread.Join(TimeSpan.FromSeconds(2)); } catch (Exception) { }
+        }
+        Volatile.Write(ref _abortSends, true);
+        _outboundSignal.Set();
         try { socket.Close(); } catch (Exception) { }
         Task[] tasks = [.. new[] { receiveTask, timerTask }.Where(static t => t is not null).Cast<Task>()];
         if (tasks.Length > 0)
         {
             try { await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
             catch (Exception) { }
-        }
-        if (sendThread is not null)
-        {
-            try { sendThread.Join(TimeSpan.FromSeconds(2)); } catch (Exception) { }
         }
     }
 
