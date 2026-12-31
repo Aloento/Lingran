@@ -12,7 +12,7 @@ public sealed record RuleSetFeedOptions
 
     public string ExpectedSource { get; init; } = RuleSetUpdateManifest.DefaultSource;
     public string ExpectedChannel { get; init; } = RuleSetUpdateManifest.DefaultChannel;
-    public string ClientVersion { get; init; } = "0.7.0";
+    public string ClientVersion { get; init; } = "1.0.0";
     public string MinClientVersion { get; init; } = "0.1.0";
     public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(30);
     public int MaxRedirects { get; init; } = 4;
@@ -29,7 +29,7 @@ public sealed record RuleSetFeedOptions
 
     public RuleSetCountGuard RuleCountGuard { get; init; } = new();
     public TimeSpan MaxPublishedAtSkew { get; init; } = TimeSpan.FromHours(24);
-    public string Generator { get; init; } = "TsubasaSharp.RuleSets.Feed/0.7.0";
+    public string Generator { get; init; } = "TsubasaSharp.RuleSets.Feed/1.0.0";
     public string License { get; init; } = "MIT";
 
     internal void Validate()

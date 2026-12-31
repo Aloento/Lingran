@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | **TsubasaSharp.Cli** | `tsubasa` 前台客户端：check-config、run、离线策略模拟、规则集初始化、系统代理 restore/recover、Linux 网络调优、帮助 | [README](../../src/TsubasaSharp.Cli/README.md) |
 | **TsubasaSharp.ServerHost** | 出口/cover 服务器：serve、check-config、token issue/list/revoke/rotate | [README](../../src/TsubasaSharp.ServerHost/README.md) |
-| **TsubasaSharp.Desktop** | Avalonia 开发者预览壳（未打包；默认 LegacyV0 TCP，可显式启用 http3Exit/u2Look） | [README](../../src/TsubasaSharp.Desktop/README.md) |
+| **TsubasaSharp.Desktop** | Avalonia 开发者预览壳（已包含在未签名便携归档中；默认 LegacyV0 TCP，可显式启用 http3Exit/u2Look） | [README](../../src/TsubasaSharp.Desktop/README.md) |
 | **TsubasaSharp.Desktop.Runtime** | 桌面预览共享的进程内运行时 | [README](../../src/TsubasaSharp.Desktop.Runtime/README.md) |
 
 ## 客户端、配置与策略
@@ -76,7 +76,8 @@
 | `TsubasaSharp.slnx` | 含 95 个项目（51 个源码、44 个测试）的桌面解决方案 |
 | `TsubasaSharp.Mobile.slnx` | 含 7 个项目（5 个源码、2 个测试）的移动解决方案：`Mobile.Core`、`Mobile.Android`、`Mobile.iOS`、`Mobile.iOS.Core`、`Mobile.iOS.Tunnel`、`Mobile.Core.Tests` 与 `Mobile.iOS.Tests`；应用项目分别需要 Android 或 iOS 工作负载 |
 | `TsubasaSharp.Core.slnf` | 与树检查保持同步的核心源码/测试筛选器 |
-| `packaging/windows-x64/` | 自包含 Windows x64 参考包构建器与 smoke 测试；[README](../../packaging/windows-x64/README.md) |
+| `packaging/release/` | v1.0.0 跨平台便携归档构建器（CLI/ServerHost/Desktop）、移动预览打包、发布索引与 smoke 测试；[README](../../packaging/release/README.md) |
+| `packaging/windows-x64/` | Windows x64 归档兼容包装与 PowerShell smoke；[README](../../packaging/windows-x64/README.md) |
 | `scripts/ci/` | 项目树与文档检查、MsQuic 清单/暂存与 macOS dylib 构建脚本 |
 | `scripts/v1/` | 隐私扫描与验收探测脚本 |
 | `tests/` | 单元、回环与端到端测试套件；原生门控用例需要固定 MsQuic 运行时 |

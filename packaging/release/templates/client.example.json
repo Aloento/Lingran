@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "localProxy": {
+    "bind": "127.0.0.1",
+    "port": 7890
+  },
+  "nodes": [
+    {
+      "id": "edge-a",
+      "name": "Edge A",
+      "endpoint": "https://edge.example.com:8443/",
+      "credential": {
+        "kind": "environment",
+        "name": "TSUBASA_EDGE_A_TOKEN"
+      }
+    }
+  ],
+  "pools": [
+    {
+      "id": "primary",
+      "members": ["edge-a"],
+      "selector": "failover"
+    }
+  ],
+  "policy": {
+    "defaultPool": "primary"
+  }
+}

@@ -1,0 +1,171 @@
+{
+  "schemaVersion": 1,
+  "release": {
+    "name": "tsubasa-sharp",
+    "version": "1.0.0",
+    "configuration": "Release",
+    "selfContained": true,
+    "dotnetSdk": "11.0.101",
+    "kind": "portable-release-archive",
+    "description": "Unsigned portable archives for the self-contained CLI, ServerHost and Desktop preview"
+  },
+  "platforms": {
+    "win-x64": {
+      "os": "windows",
+      "arch": "x64",
+      "format": "zip",
+      "executableSuffix": ".exe",
+      "wintun": true,
+      "runner": "windows-latest"
+    },
+    "linux-x64": {
+      "os": "linux",
+      "arch": "x64",
+      "format": "tar.gz",
+      "executableSuffix": "",
+      "wintun": false,
+      "runner": "ubuntu-24.04"
+    },
+    "linux-arm64": {
+      "os": "linux",
+      "arch": "arm64",
+      "format": "tar.gz",
+      "executableSuffix": "",
+      "wintun": false,
+      "runner": "ubuntu-24.04-arm"
+    },
+    "osx-x64": {
+      "os": "macos",
+      "arch": "x64",
+      "format": "tar.gz",
+      "executableSuffix": "",
+      "wintun": false,
+      "runner": "macos-15-intel"
+    },
+    "osx-arm64": {
+      "os": "macos",
+      "arch": "arm64",
+      "format": "tar.gz",
+      "executableSuffix": "",
+      "wintun": false,
+      "runner": "macos-15"
+    }
+  },
+  "applications": [
+    {
+      "id": "cli",
+      "project": "src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj",
+      "executable": "tsubasa",
+      "depsFile": "tsubasa.deps.json",
+      "runtimeConfigFile": "tsubasa.runtimeconfig.json",
+      "description": "tsubasa v1 client CLI (loopback HTTP/SOCKS5 proxy over QUIC-STREAM/1)",
+      "requiredManagedFiles": [
+        "TsubasaSharp.RuleSets.Tool.dll"
+      ]
+    },
+    {
+      "id": "server",
+      "project": "src/TsubasaSharp.ServerHost/TsubasaSharp.ServerHost.csproj",
+      "executable": "TsubasaSharp.ServerHost",
+      "depsFile": "TsubasaSharp.ServerHost.deps.json",
+      "runtimeConfigFile": "TsubasaSharp.ServerHost.runtimeconfig.json",
+      "description": "TsubasaSharp ServerHost (Cover HTTPS plus optional QUIC-STREAM/1)",
+      "requiredManagedFiles": []
+    },
+    {
+      "id": "desktop",
+      "project": "src/TsubasaSharp.Desktop/TsubasaSharp.Desktop.csproj",
+      "executable": "TsubasaSharp.Desktop",
+      "depsFile": "TsubasaSharp.Desktop.deps.json",
+      "runtimeConfigFile": "TsubasaSharp.Desktop.runtimeconfig.json",
+      "description": "TsubasaSharp Desktop preview (Avalonia GUI; same client runtime as CLI)",
+      "requiredManagedFiles": [
+        "TsubasaSharp.RuleSets.Tool.dll"
+      ]
+    }
+  ],
+  "nativePins": {
+    "msquic": {
+      "version": "2.6.5",
+      "tlsProvider": "OpenSSL",
+      "fileVersion": "2.6.5.166610886",
+      "productVersion": "2.6.5.166610886-official"
+    },
+    "wintun": {
+      "version": "0.14.1",
+      "file": "wintun.dll",
+      "bytes": 427552,
+      "sha256": "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce",
+      "peMachine": "0x8664",
+      "repositoryPath": "native/win-x64/wintun/wintun.dll",
+      "license": "Wintun Prebuilt Binaries License",
+      "licenseFiles": [
+        "native/win-x64/wintun/LICENSE.txt"
+      ],
+      "sourceUrl": "https://www.wintun.net/builds/wintun-0.14.1.zip",
+      "archiveSha256": "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51",
+      "committed": true,
+      "wiredIntoHosts": false
+    }
+  },
+  "bundleLicenses": [
+    {
+      "source": "LICENSE",
+      "target": "licenses/Tsubasa-Sharp-LICENSE.txt"
+    },
+    {
+      "source": "THIRD-PARTY-NOTICES.md",
+      "target": "licenses/THIRD-PARTY-NOTICES.md"
+    },
+    {
+      "source": "native/msquic/LICENSE.txt",
+      "target": "licenses/MsQuic-LICENSE.txt"
+    },
+    {
+      "source": "native/msquic/OPENSSL-LICENSE.txt",
+      "target": "licenses/OpenSSL-LICENSE.txt"
+    },
+    {
+      "source": "native/msquic/THIRD-PARTY-NOTICES.txt",
+      "target": "licenses/MsQuic-THIRD-PARTY-NOTICES.txt"
+    },
+    {
+      "source": "native/msquic/PROVENANCE.txt",
+      "target": "licenses/MsQuic-PROVENANCE.txt"
+    },
+    {
+      "source": "native/win-x64/wintun/LICENSE.txt",
+      "target": "licenses/Wintun-LICENSE.txt",
+      "platforms": [
+        "win-x64"
+      ]
+    }
+  ],
+  "configTemplates": [
+    {
+      "source": "packaging/release/templates/server.example.json",
+      "target": "config/server.example.json"
+    },
+    {
+      "source": "packaging/release/templates/client.example.json",
+      "target": "config/client.example.json"
+    }
+  ],
+  "bundleTools": [
+    {
+      "source": "packaging/release/smoke.py",
+      "target": "smoke.py"
+    },
+    {
+      "source": "packaging/windows-x64/smoke.ps1",
+      "target": "smoke.ps1",
+      "platforms": [
+        "win-x64"
+      ]
+    }
+  ],
+  "bundleReadme": {
+    "template": "packaging/release/BUNDLE_README.md",
+    "target": "README.md"
+  }
+}
