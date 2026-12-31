@@ -312,6 +312,7 @@ public sealed class CoverServerMirrorTests
     {
         const string firstChunk = "0123456789abcdef";
         const string lateChunk = "abcdefghijklmnopqrstuvwxyz012345";
+        var releaseLateChunk = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var upstream = TestUpstreamServer.Start(async (request, response, cancellationToken) =>
         {
             await response.StartChunkedAsync(200, new Dictionary<string, string>
@@ -319,7 +320,11 @@ public sealed class CoverServerMirrorTests
                 ["Content-Type"] = "text/plain; charset=utf-8",
             }, cancellationToken);
             await response.WriteChunkAsync(firstChunk, cancellationToken);
-            await Task.Delay(TimeSpan.FromMilliseconds(250), cancellationToken);
+            // Do not release the oversized tail until the client has received the first chunk.
+            // A fixed delay races loaded CI machines: if both chunks arrive before the mirror
+            // commits the response, the limit trips first and the mirror correctly returns 502
+            // before starting a response instead of aborting the already-started response.
+            await releaseLateChunk.Task.WaitAsync(cancellationToken);
             await response.WriteChunkAsync(lateChunk, cancellationToken);
             await response.EndChunksAsync(cancellationToken);
         });
@@ -331,20 +336,34 @@ public sealed class CoverServerMirrorTests
             idleReadTimeout: TimeSpan.FromSeconds(5),
             maxBody: 24)));
         await server.StartAsync();
-        using var client = CreateHttpsClient(server.BoundPort, server.CertificateStatus.Sha256Fingerprint!);
-        using var request = Request("/too-large", http2);
-        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
-        Assert.Equal(http2 ? HttpVersion.Version20 : HttpVersion.Version11, response.Version);
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        try
+        {
+            using var client = CreateHttpsClient(server.BoundPort, server.CertificateStatus.Sha256Fingerprint!);
+            using var request = Request("/too-large", http2);
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+            Assert.Equal(http2 ? HttpVersion.Version20 : HttpVersion.Version11, response.Version);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
-        await using var stream = await response.Content.ReadAsStreamAsync();
-        var result = await ReadToEndOrFailureAsync(stream, TimeSpan.FromSeconds(4));
+            await using var stream = await response.Content.ReadAsStreamAsync();
+            var firstFrame = new byte[firstChunk.Length];
+            using (var firstFrameTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(4)))
+            {
+                await stream.ReadExactlyAsync(firstFrame.AsMemory(), firstFrameTimeout.Token);
+            }
+            Assert.Equal(firstChunk, Encoding.UTF8.GetString(firstFrame));
 
-        Assert.False(result.ClientDeadlineExpired, "The client read did not finish; the oversized response was not aborted.");
-        Assert.NotNull(result.Failure);
-        Assert.Equal(16, result.Received.Length);
-        Assert.Equal(firstChunk, Encoding.UTF8.GetString(result.Received));
-        Assert.True(result.Received.Length <= 24, "More bytes than the configured body limit reached the client.");
-        upstream.AssertNoHandlerErrors();
+            releaseLateChunk.TrySetResult(true);
+            var result = await ReadToEndOrFailureAsync(stream, TimeSpan.FromSeconds(4));
+
+            Assert.False(result.ClientDeadlineExpired, "The client read did not finish; the oversized response was not aborted.");
+            Assert.NotNull(result.Failure);
+            Assert.Empty(result.Received);
+            Assert.True(firstFrame.Length + result.Received.Length <= 24, "More bytes than the configured body limit reached the client.");
+            upstream.AssertNoHandlerErrors();
+        }
+        finally
+        {
+            releaseLateChunk.TrySetResult(true);
+        }
     }
 }
