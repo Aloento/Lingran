@@ -193,6 +193,8 @@ public sealed class L3QuicClientOptions
     public L3CreditLimits CreditLimits { get; init; } = L3CreditLimits.Default;
     /// <summary>Test-only seam invoked after a RENEW frame has been submitted to the control writer and before the renewal pump awaits its send completion.</summary>
     internal Func<Task>? AfterRenewWriteSubmitted { get; init; }
+    /// <summary>Test-only seam invoked after the renewal delay timer is scheduled and before the renewal pump awaits it.</summary>
+    internal Func<Task>? AfterRenewDelayScheduled { get; init; }
 
     internal void Validate()
     {

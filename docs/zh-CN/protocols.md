@@ -11,7 +11,7 @@ Tsubasa-Sharp 在 QUIC-STREAM/1 家族中有三种显式配置：LegacyV0（默�
 | **QUIC-FEC/1 TCP 配置** | 已接入 CLI 与 ServerHost（未接入 Desktop） | 否 | 两端显式启用；ALPN `ts1-quic-fec/1`；仅 TCP 出口；客户端 `enableDatagrams: true`；UDP CDF 失败关闭 |
 | **HTTP/3 cover 配置** | 已接入 CLI、ServerHost 与 Desktop | 否 | 双方设置 `http3Exit`；客户端可选 `lookProfile: u2Look`；仅 TCP 出口 |
 | **Windows TUN** | 已作为显式前台 CLI 切片接入 | 否 | 仅数值 IPv4 TCP；仅注入替身测试，未验证真实 Wintun |
-| **桌面壳** | 开发者预览，未打包 | 不适用 | 默认 LegacyV0 TCP；可显式启用 `http3Exit`（可选 `lookProfile: u2Look`） |
+| **桌面壳** | 开发者预览，包含在未签名便携归档中 | 不适用 | 默认 LegacyV0 TCP；可显式启用 `http3Exit`（可选 `lookProfile: u2Look`） |
 
 ## QUIC-STREAM/1（LegacyV0 默认）
 
@@ -119,7 +119,7 @@ Windows TUN 是 `run` 的显式前台模式，不是默认客户端功能。它�
 
 ## 桌面预览
 
-`TsubasaSharp.Desktop` 是未打包的 Avalonia 开发者预览，共享 `Desktop.Runtime`。它默认使用 `legacyV0`，仅支持 TCP 出口且 DATAGRAM 关闭；也可显式选择 `quicStream.profile: http3Exit`（可选客户端专用的 `lookProfile: u2Look`），仍仅支持 TCP 出口且 DATAGRAM 关闭。QUIC-FEC/1 未接入 Desktop。它不提供 TUN、系统代理控制、Fake-IP、局域网共享或持久化。从源码启动：`dotnet run --project src/TsubasaSharp.Desktop`。
+`TsubasaSharp.Desktop` 是未签名的 Avalonia 开发者预览（也包含在便携归档中，归档 smoke 不启动 GUI），共享 `Desktop.Runtime`。它默认使用 `legacyV0`，仅支持 TCP 出口且 DATAGRAM 关闭；也可显式选择 `quicStream.profile: http3Exit`（可选客户端专用的 `lookProfile: u2Look`），仍仅支持 TCP 出口且 DATAGRAM 关闭。QUIC-FEC/1 未接入 Desktop。它不提供 TUN、系统代理控制、Fake-IP、局域网共享或持久化。可按归档内 README 从便携归档启动，或从源码运行：`dotnet run --project src/TsubasaSharp.Desktop`。
 
 ## 不包含的内容
 
@@ -127,7 +127,7 @@ Windows TUN 是 `run` 的显式前台模式，不是默认客户端功能。它�
 
 ## QUIC-L3/1 显式启用
 
-QUIC-L3/1 是独立的显式启用原始 IP 宿主路径，默认关闭；配置 `l3` 时客户端必须提供 `--l3 --l3-state-dir <dir>`，且绝不改变既有代理载体。它使用 TLS 1.3、ALPN `ts1-quic-l3/1`、TS1Q bearer 准入、带租约的 QUIC DATAGRAM 原始 IP 传输，以及内核处理的 IPv4/IPv6 转发；Linux/macOS 内核网关处理 NAT 与 ICMP/ICMPv6 差错，而 Windows WinDivert Model R2 网关在签名 WinDivert 驱动之上的有界 C# 引擎中转换 NAT/允许列表/状态以及内核发出的 ICMP 差错/PTB（不是 WFP 内核 NAT；不合成 ICMP 回复）。ServerHost 组合 Linux 或 macOS 14+ 内核网关，以及 Windows WinDivert Model R2 网关（WinDivert 由操作者提供 2.2.2；不是 WFP 内核 NAT；LGPL/发布批准仍待完成）；macOS 网关为双栈，并针对 XNU 的 IPv4 Fragmentation Needed 丢弃缺陷提供范围受控的有界 C# 回退（真实门禁运行 52879994546 通过；真实客户端 TUN/QUIC 端到端仍未证明），不接受为 M2-M。客户端路由/地址后端支持 Linux、Windows 与 macOS。Linux 客户端全链端到端门禁已在评审 tip `0b99e044` 于 2026-12-30 通过（真实客户端 TUN + `L3TunHost` + QUIC -> 内核网关 -> TCP/UDP/ICMP 目标；干净 `StopAsync` 回滚，journal `RolledBack`、265 条记录）。Windows Wintun 后端已通过管理员权限下的真实 Wintun 地址/路由事务门禁，macOS 后端已通过特权真实 utun 地址/路由门禁（CI 运行 `52734662828`：157/157 非特权 + 3/3 特权测试；隐私运行 `52734662893`）。评审 tip `e16aff657` 上的管理员 Windows 宿主运行 `52821799186` 证明了部分真实 UDP4 套接字经 Wintun、MsQuic 与 WinDivert NAT44 的转发路径、策略拒绝、清理与回滚，以及注入的租约源请求返回客户端 TUN；不声明单宿主正常套接字级 echo 接收、TCP4、ICMP4、ICMPv6/IPv6 宿主路径、Windows/macOS full-tunnel 路由、完整客户端 OS TUN/路由流量运行或 macOS 真实宿主运行；macOS 不增加签名，DNS/代理设置从不被触碰。桌面未接入。配置与证据缺口见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
+QUIC-L3/1 是独立的显式启用原始 IP 宿主路径，默认关闭；配置 `l3` 时客户端必须提供 `--l3 --l3-state-dir <dir>`，且绝不改变既有代理载体。它使用 TLS 1.3、ALPN `ts1-quic-l3/1`、TS1Q bearer 准入、带租约的 QUIC DATAGRAM 原始 IP 传输，以及内核处理的 IPv4/IPv6 转发；Linux/macOS 内核网关处理 NAT 与 ICMP/ICMPv6 差错，而 Windows WinDivert Model R2 网关在签名 WinDivert 驱动之上的有界 C# 引擎中转换 NAT/允许列表/状态以及内核发出的 ICMP 差错/PTB（不是 WFP 内核 NAT；不合成 ICMP 回复）。ServerHost 组合 Linux 或 macOS 14+ 内核网关，以及 Windows WinDivert Model R2 网关（WinDivert 由操作者提供 2.2.2；不是 WFP 内核 NAT；LGPL/发布批准仍待完成）；macOS 网关为双栈，并针对 XNU 的 IPv4 Fragmentation Needed 丢弃缺陷提供范围受控的有界 C# 回退（真实门禁运行 52879994546 通过；macOS 真实服务端网关 + MsQuic 客户端会话原始包切片已在运行 52956904443 通过，路由化 L3TunHost 客户端 + 网关端到端仍受单一 XNU FIB 阻塞），不接受为 M2-M。客户端路由/地址后端支持 Linux、Windows 与 macOS。Linux 客户端全链端到端门禁已在评审 tip `0b99e044` 于 2026-12-30 通过（真实客户端 TUN + `L3TunHost` + QUIC -> 内核网关 -> TCP/UDP/ICMP 目标；干净 `StopAsync` 回滚，journal `RolledBack`、265 条记录）。Windows Wintun 后端已通过管理员权限下的真实 Wintun 地址/路由事务门禁，macOS 后端已通过特权真实 utun 地址/路由门禁（CI 运行 `52734662828`：157/157 非特权 + 3/3 特权测试；隐私运行 `52734662893`）。Windows 客户端经 WSL2 Linux 内核网关在 CI `52966391122`（tip `afe19e14`）通过双栈 IPv4+IPv6 套接字级端到端（UDP4/TCP4/ICMPv4 echo 与转换 ICMPv4 差错；UDP6/TCP6/ICMPv6 echo 与转换 ICMPv6 差错；策略拒绝与干净回滚；带测试限域 IPv6 默认路径 fixture 与已校验移除的限域 ICMPv4 type 3 / ICMPv6 type 1 防火墙规则），Windows WinDivert 服务端网关在 CI `52957182717`（tip `10541758`）中通过与 WSL2 Linux 客户端的真实双栈宿主路径门禁（相同协议覆盖、策略拒绝与客户端/网关回滚）。历史单宿主部分运行 `52821799186` 记录在 l3-host.md。Windows 客户端 -> Windows WinDivert 服务端同拓扑路径与 Windows/macOS full-tunnel 仍未证明；macOS 不增加签名，DNS/代理设置从不被触碰。桌面未接入。配置与证据缺口见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
 
 ## 平台辅助功能（显式启用）
 

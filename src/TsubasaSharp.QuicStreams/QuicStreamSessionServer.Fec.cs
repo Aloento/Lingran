@@ -15,6 +15,41 @@ public sealed partial class QuicStreamSessionServer
     internal readonly record struct FecReceiveDiagnostics(
         long CreditUsed, long BlockRetainedBytes, long QueuedReservedBytes, int FlowCount, int FlowsWithQueuedBytes);
 
+    /// <summary>Captures runtime FEC/1 sender and receiver counters for all currently live TCP FEC flows.</summary>
+    public IReadOnlyList<QuicFecFlowStatistics> GetFecFlowStatisticsSnapshots()
+    {
+        List<QuicFecFlowStatistics> snapshots = [];
+        foreach (ConnectionState state in _connections.Keys)
+        {
+            foreach (QuicFecFlowConnection flow in state.FecFlows.Values)
+            {
+                try
+                {
+                    snapshots.Add(flow.GetStatistics());
+                }
+                catch (Exception)
+                {
+                    // A flow racing with teardown is omitted from this point-in-time snapshot.
+                }
+            }
+        }
+        return snapshots;
+    }
+
+    internal IReadOnlyList<string> GetFecFlowDiagnosticSnapshots()
+    {
+        List<string> snapshots = [];
+        foreach (ConnectionState state in _connections.Keys)
+        {
+            foreach (QuicFecFlowConnection flow in state.FecFlows.Values)
+            {
+                try { snapshots.Add(flow.GetDiagnosticState()); }
+                catch (Exception) { }
+            }
+        }
+        return snapshots;
+    }
+
     /// <summary>Test-only snapshot of receive memory accounted across live FEC connections.</summary>
     internal FecReceiveDiagnostics GetFecReceiveDiagnostics()
     {

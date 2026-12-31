@@ -1,6 +1,6 @@
 namespace TsubasaSharp.Nodes;
 
-/// <summary>Hard limits enforced by the TS1 v1 schemas, subscription reader and snapshot store.</summary>
+/// <summary>Hard limits enforced by the TS1 v1 schemas and snapshot store.</summary>
 public static class Ts1Limits
 {
     /// <summary>The only schema version accepted by this build.</summary>
@@ -42,15 +42,10 @@ public static class Ts1Limits
     /// <summary>Maximum length of a Base64url token string, in characters.</summary>
     public const int MaxTokenCharacters = 128;
 
-    /// <summary>Maximum UTF-8 size of a TS1 share URI; matches the QR encoder's byte-mode capacity (QR v40-M).</summary>
-    public const int MaxShareUriBytes = 2331;
-
     /// <summary>Maximum length of a snapshot note.</summary>
     public const int MaxNoteLength = 160;
 
     /// <summary>Maximum length of an opaque policy revision identifier.</summary>
     public const int MaxPolicyRevisionLength = 128;
 
-    /// <summary>Maximum UTF-8 length of a subscription URL supplied to the reader.</summary>
-    public const int MaxSubscriptionUriBytes = 4096;
 }

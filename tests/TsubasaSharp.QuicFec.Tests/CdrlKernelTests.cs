@@ -92,7 +92,7 @@ public sealed class CdrlKernelTests
 
         private void DeliverControl(FecControlFrame frame)
         {
-            if (frame is FecReportFrame or FecUdpReportFrame) Sender.OnControlFrame(frame, Now);
+            if (frame is FecReportFrame or FecReportV2Frame or FecUdpReportFrame) Sender.OnControlFrame(frame, Now);
             else if (frame is FecAbortFrame)
             {
                 Sender.OnControlFrame(frame, Now);

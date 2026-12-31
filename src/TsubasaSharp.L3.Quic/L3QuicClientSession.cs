@@ -852,7 +852,10 @@ public sealed class L3QuicClientSession : IAsyncDisposable
                 if (lease is null) break;
                 double seconds = lease.Value.TtlSeconds / 3.0;
                 TimeSpan interval = TimeSpan.FromSeconds(Math.Max(0.05, seconds));
-                await Task.Delay(interval, _options.Clock, _lifetimeCts.Token).ConfigureAwait(false);
+                Task renewDelay = Task.Delay(interval, _options.Clock, _lifetimeCts.Token);
+                if (_options.AfterRenewDelayScheduled is { } afterRenewDelayScheduled)
+                    await afterRenewDelayScheduled().ConfigureAwait(false);
+                await renewDelay.ConfigureAwait(false);
                 lease = Lease;
                 if (lease is null || Volatile.Read(ref _active) == 0 || _controlStream is null) break;
                 if (Now >= lease.Value.ExpiresAt)

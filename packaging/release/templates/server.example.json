@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "domains": ["edge.example.com"],
+  "listeners": [
+    { "id": "public", "bind": "0.0.0.0", "port": 443 }
+  ],
+  "certificate": {
+    "kind": "manualPem",
+    "certificate": { "path": "pki/server.pem" },
+    "privateKey": { "path": "pki/server-key.pem" }
+  },
+  "cover": {
+    "mode": "welcome",
+    "welcome": { "brandName": "Example" }
+  },
+  "quicStream": {
+    "bind": "0.0.0.0",
+    "port": 8443,
+    "tokenStoreDirectory": "example-tokens",
+    "allow": [
+      { "cidr": "1.1.1.1/32", "ports": [443] }
+    ]
+  }
+}

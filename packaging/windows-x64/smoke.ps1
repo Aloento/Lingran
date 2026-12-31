@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-Smoke-tests a built Tsubasa-Sharp Windows x64 reference bundle.
+Smoke-tests a built Tsubasa-Sharp Windows x64 portable release archive (v1.0.0).
 
 .DESCRIPTION
 Verifies manifest/SHA256SUMS/native pins, runs CLI and ServerHost help, runs CLI

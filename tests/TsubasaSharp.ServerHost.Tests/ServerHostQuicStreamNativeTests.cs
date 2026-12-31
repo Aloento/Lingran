@@ -117,8 +117,8 @@ public sealed class ServerHostQuicStreamNativeTests
         try
         {
             coverPort = host.Host.BoundPort;
-            quicPort = host.DirectEndPoint.Port;
-            Assert.Equal(IPAddress.Loopback, host.DirectEndPoint.Address);
+            quicPort = host.TunnelEndpoint.Port;
+            Assert.Equal(IPAddress.Loopback, host.TunnelEndpoint.Address);
             Assert.True(coverPort > 0);
             Assert.True(quicPort > 0);
             Assert.NotEqual(coverPort, quicPort);
@@ -255,7 +255,7 @@ public sealed class ServerHostQuicStreamNativeTests
             Assert.Equal(initialFingerprint, host.CurrentCertificateFingerprint);
             string firstUdpFingerprint = string.Empty;
             await using MsQuicConnection existing = await ConnectRawAsync(
-                host.DirectEndPoint, HostConfigJson.Domain, fingerprint => firstUdpFingerprint = fingerprint);
+                host.TunnelEndpoint, HostConfigJson.Domain, fingerprint => firstUdpFingerprint = fingerprint);
             Assert.Equal(initialFingerprint, firstUdpFingerprint);
             Assert.Equal(QuicStreamProtocol.AlpnText, existing.NegotiatedApplicationProtocol.ToString());
             await AdmitAsync(existing, issued.RevealSecret());
@@ -293,7 +293,7 @@ public sealed class ServerHostQuicStreamNativeTests
 
             string secondUdpFingerprint = string.Empty;
             await using (MsQuicConnection rotated = await ConnectRawAsync(
-                host.DirectEndPoint, HostConfigJson.Domain, fingerprint => secondUdpFingerprint = fingerprint))
+                host.TunnelEndpoint, HostConfigJson.Domain, fingerprint => secondUdpFingerprint = fingerprint))
             {
                 Assert.Equal(replacementFingerprint, secondUdpFingerprint);
             }
@@ -332,7 +332,7 @@ public sealed class ServerHostQuicStreamNativeTests
             Assert.Equal(replacementFingerprint, host.CurrentCertificateFingerprint);
             string afterFailureFingerprint = string.Empty;
             await using (MsQuicConnection afterFailure = await ConnectRawAsync(
-                host.DirectEndPoint, HostConfigJson.Domain, fingerprint => afterFailureFingerprint = fingerprint))
+                host.TunnelEndpoint, HostConfigJson.Domain, fingerprint => afterFailureFingerprint = fingerprint))
             {
                 Assert.Equal(replacementFingerprint, afterFailureFingerprint);
             }

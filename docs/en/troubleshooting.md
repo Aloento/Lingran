@@ -40,7 +40,7 @@ Plain `check-config` checks the document, not the live TLS connection. `--check-
 
 ## Transport and runtime
 
-**`cli.quic_stream_runtime_unavailable`** — the pinned MsQuic 2.6.5 OpenSSL runtime was not loaded. On Windows use the reference bundle or a self-contained publish with `msquic.dll` copied beside the executable. A framework-dependent build may load an older `msquic.dll` from the .NET shared runtime before the app-local copy. On Linux install `libssl3t64` and `libnuma1` and place the staged `libmsquic.so.2` beside the executable. On macOS stage the matching `osx-arm64` or `osx-x64` pinned dylibs and place `libmsquic.dylib` (plus its versioned aliases) beside the executable. See [Install](install.md).
+**`cli.quic_stream_runtime_unavailable`** — the pinned MsQuic 2.6.5 OpenSSL runtime was not loaded. On Windows use the portable archive or a self-contained publish with `msquic.dll` copied beside the executable. A framework-dependent build may load an older `msquic.dll` from the .NET shared runtime before the app-local copy. On Linux use the portable archive (or place the staged `libmsquic.so.2` beside a self-contained publish) and install `libssl3t64` and `libnuma1`. On macOS use the matching `osx-arm64` or `osx-x64` portable archive (or place `libmsquic.dylib` plus its versioned aliases beside a self-contained publish). See [Install](install.md).
 
 **Client cannot connect or handshake fails** — check, in order: both sides use the same `quicStream.profile`; the LegacyV0 node endpoint uses the server `quicStream` UDP port (for example 8443), not the TCP cover port; the `http3Exit` endpoint uses the shared public cover host and port; TCP/UDP ports are open on the firewall; the client `--trust-root` matches the server certificate issuer; and the endpoint host or `serverName` matches the certificate SAN. For `http3Exit`, the client must first pass an unauthenticated cover GET probe; its TLS and HTTP/3 path has no fallback to TCP or HTTP/2.
 
@@ -76,7 +76,7 @@ Plain `check-config` checks the document, not the live TLS connection. `--check-
 
 ## Reporting a problem
 
-Include the command, exit code, the `error: <code> [<json-path>]: ...` line, operating system and architecture, whether you used the bundle or source build, and the relevant non-secret config snippet. **Redact** bearer tokens, private keys, certificate passwords, and environment values. Do not attach token plaintext or a `bearer-tokens.json` store.
+Include the command, exit code, the `error: <code> [<json-path>]: ...` line, operating system and architecture, whether you used a portable archive or a source build, and the relevant non-secret config snippet. **Redact** bearer tokens, private keys, certificate passwords, and environment values. Do not attach token plaintext or a `bearer-tokens.json` store.
 
 For limits on what has actually been verified, see [Status and limits](status.md).
 

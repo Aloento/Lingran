@@ -374,6 +374,7 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
     public Task<Http3Settings> ServerSettingsTask => _settingsTcs.Task;
     public ulong? ServerGoAwayId { get { lock (_gate) return _serverGoAwayId; } }
     public Exception? FatalError { get { lock (_gate) return _fatalError; } }
+    internal Func<CancellationToken, ValueTask>? AfterRequestHeadersWrittenForTests { get; set; }
 
     public static async Task<LookHttp3Client> ConnectAsync(
         IPAddress address, int port, LookCertificateValidationOptions validationOptions,
@@ -470,33 +471,43 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
         }
         byte[] headerFrame = Http3Protocol.BuildFrame(Http3Protocol.HeadersFrameType, fieldSection);
         LookQuicStream stream = await _connection.OpenBidirectionalStreamAsync(cancellationToken).ConfigureAwait(false);
+        LookHttp3Request? request = null;
         try
         {
+            var requestLifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            request = new LookHttp3Request(this, stream, requestLifetime);
+            Http3Exception? fatalWhileRegistering = null;
+            bool closedWhileRegistering = false;
+            // Register before writing the HEADERS frame. A server may detect and report a
+            // connection-level error as soon as those bytes arrive; registering afterwards
+            // could miss FailFatal's snapshot and leave the returned request waiting forever.
+            lock (_gate)
+            {
+                if (_fatalError is not null) fatalWhileRegistering = _fatalError;
+                else if (_closed) closedWhileRegistering = true;
+                else _requests.Add(request);
+            }
+            if (fatalWhileRegistering is not null)
+            {
+                request.Abort();
+                throw new Http3Exception(fatalWhileRegistering.ErrorCode, "HTTP/3 client is faulted: " + fatalWhileRegistering.Message, fatalWhileRegistering);
+            }
+            if (closedWhileRegistering)
+            {
+                request.Abort();
+                throw new ObjectDisposedException(nameof(LookHttp3Client));
+            }
             await stream.WriteAsync(headerFrame, cancellationToken).ConfigureAwait(false);
+            if (AfterRequestHeadersWrittenForTests is { } hook)
+                await hook(cancellationToken).ConfigureAwait(false);
+            return request;
         }
         catch
         {
-            await stream.DisposeAsync().ConfigureAwait(false);
+            if (request is not null) await request.DisposeAsync().ConfigureAwait(false);
+            else await stream.DisposeAsync().ConfigureAwait(false);
             throw;
         }
-        var requestLifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        var request = new LookHttp3Request(this, stream, requestLifetime);
-        bool closedWhileOpening = false;
-        lock (_gate)
-        {
-            if (_closed)
-            {
-                request.Abort();
-                closedWhileOpening = true;
-            }
-            else _requests.Add(request);
-        }
-        if (closedWhileOpening)
-        {
-            await request.DisposeAsync().ConfigureAwait(false);
-            throw new ObjectDisposedException(nameof(LookHttp3Client));
-        }
-        return request;
     }
 
     internal void UnregisterRequest(LookHttp3Request request)

@@ -72,10 +72,24 @@ public sealed class M5RegressionTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         for (int iteration = 0; iteration < 40; iteration++)
         {
-            using var server = new SyntheticQuicServer(StreamOptions);
+            // This test deliberately opens 40 fresh handshakes in a loop. Do not let the
+            // synthetic server's short receive timeout turn CI scheduling jitter into a
+            // silent incomplete server handshake; the client still has a bounded timeout.
+            using var server = new SyntheticQuicServer(StreamOptions with { ReceiveTimeoutMs = 0 });
             using var proxy = new CapturingUdpProxy(server.Port);
-            LookQuicConnection connection = await LookQuicConnection.ConnectAsync(
-                "127.0.0.1", proxy.Port, server.CreateClientOptions(), cancellationToken: cts.Token);
+            LookQuicConnection connection;
+            try
+            {
+                connection = await LookQuicConnection.ConnectAsync(
+                    "127.0.0.1", proxy.Port, server.CreateClientOptions(),
+                    new LookQuicConnectionOptions { HandshakeTimeout = TimeSpan.FromSeconds(30) },
+                    cancellationToken: cts.Token);
+            }
+            catch (Exception exception)
+            {
+                throw new InvalidOperationException(
+                    $"Iteration {iteration}: QUIC handshake failed before close-ordering checks. Client error: {exception.Message} Server state: {DescribeServerCompletion(server)}", exception);
+            }
             try
             {
                 LookQuicStream stream = await connection.OpenBidirectionalStreamAsync(cts.Token);
@@ -91,14 +105,28 @@ public sealed class M5RegressionTests
                 Assert.True(events.SequenceEqual(["stream", "close"]),
                     "Iteration " + iteration + " on-wire c2s application events were [" + string.Join(", ", events) + "].");
                 byte[][] captured = proxy.ClientDatagrams.ToArray();
-                Assert.Contains(captured, d => d.Length == 1430);
-                Assert.Equal(41, captured[^1].Length);
+                Assert.True(captured.Any(d => d.Length == 1430),
+                    $"Iteration {iteration}: expected a 1430-byte stream datagram; captured lengths=[{string.Join(", ", captured.Select(d => d.Length))}].");
+                Assert.True(captured.Length > 0 && captured[^1].Length == 41,
+                    $"Iteration {iteration}: expected the 41-byte CONNECTION_CLOSE datagram last; captured lengths=[{string.Join(", ", captured.Select(d => d.Length))}].");
             }
             finally
             {
                 await connection.DisposeAsync();
             }
         }
+    }
+
+    private static string DescribeServerCompletion(SyntheticQuicServer server)
+    {
+        Task<SyntheticServerOutcome> completion = server.Completion;
+        if (completion.IsCompletedSuccessfully)
+        {
+            SyntheticServerOutcome outcome = completion.Result;
+            return $"completed (clientHello={outcome.ClientHelloLength}, initialAck={outcome.ClientInitialAckReceived}, finishedValid={outcome.ClientFinishedValid}, handshakeDoneSent={outcome.HandshakeDoneSent})";
+        }
+        if (completion.IsFaulted) return "faulted: " + completion.Exception?.GetBaseException().Message;
+        return completion.Status.ToString();
     }
 
     [Fact]
@@ -179,6 +207,28 @@ public sealed class M5RegressionTests
         var defaultController = new QuicCubicCongestionController();
         defaultController.OnTimeout(1000);
         Assert.Equal(2400UL, defaultController.CongestionWindow);
+    }
+
+    [Fact]
+    public async Task Http3FatalErrorWhileRequestIsOpening_FailsReturnedRequest()
+    {
+        using var server = new SyntheticQuicServer(StreamOptions with { Http3Mode = SyntheticHttp3Mode.CloseQpackEncoderStream });
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using LookHttp3Client client = await LookHttp3Client.ConnectAsync(
+            IPAddress.Loopback, server.Port, server.CreateClientOptions(),
+            new LookQuicConnectionOptions { HandshakeTimeout = TimeSpan.FromSeconds(10) }, cts.Token);
+        // Let the synthetic server's critical-stream close become a fatal client error after
+        // the HEADERS frame has been written but before OpenRequestAsync returns to the caller.
+        client.AfterRequestHeadersWrittenForTests = async ct =>
+        {
+            while (client.FatalError is null) await Task.Delay(5, ct);
+        };
+        await using LookHttp3Request request = await client.OpenRequestAsync("GET", "localhost", "/", cancellationToken: cts.Token);
+        Http3Exception error = await Assert.ThrowsAsync<Http3Exception>(() => request.ResponseHeaders.WaitAsync(cts.Token));
+        Assert.Equal(Http3ErrorCode.ClosedCriticalStream, error.ErrorCode);
+        Assert.IsType<Http3Exception>(client.FatalError);
+        Assert.Equal(Http3ErrorCode.ClosedCriticalStream, ((Http3Exception)client.FatalError!).ErrorCode);
+        Assert.True(client.Connection.IsClosed);
     }
 
     private static byte[][] ClientShortHeaderDatagrams(LookQuicConnection connection) =>
@@ -284,4 +334,3 @@ public sealed class M5RegressionTests
         }
     }
 }
-

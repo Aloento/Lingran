@@ -20,6 +20,35 @@ public sealed partial class QuicStreamExitSession
 
     internal long FecReceiveCreditUsed => _fecReceiveCredit?.UsedBytes ?? 0;
 
+    /// <summary>Captures runtime FEC/1 sender and receiver counters for all currently live TCP FEC flows.</summary>
+    public IReadOnlyList<QuicFecFlowStatistics> GetFecFlowStatisticsSnapshots()
+    {
+        List<QuicFecFlowStatistics> snapshots = [];
+        foreach (QuicFecTcpFlow flow in _fecFlows.Values)
+        {
+            try
+            {
+                snapshots.Add(flow.Flow.GetStatistics());
+            }
+            catch (Exception)
+            {
+                // A flow racing with teardown is omitted from this point-in-time snapshot.
+            }
+        }
+        return snapshots;
+    }
+
+    internal IReadOnlyList<string> GetFecFlowDiagnosticSnapshots()
+    {
+        List<string> snapshots = [];
+        foreach (QuicFecTcpFlow flow in _fecFlows.Values)
+        {
+            try { snapshots.Add(flow.Flow.GetDiagnosticState()); }
+            catch (Exception) { }
+        }
+        return snapshots;
+    }
+
     private async ValueTask<FecCapabilities> AdmitFecAsync(MsQuicStream admission, string token, CancellationToken cancellationToken)
     {
         FecCapabilities client = _options.Fec.ToCapabilities();

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Threading.Channels;
 using Meziantou.Framework.MsQuic;
 using TsubasaSharp.QuicFec;
@@ -15,6 +16,10 @@ internal sealed class QuicFecFlowConnection
 {
     private const int MaxDatagramQueue = 512;
     private const int MaxControlQueue = 2048;
+    private const int MaxBufferedDatagrams = 2048;
+    private const int MaxBufferedControls = 2048;
+    private const int MaxBufferedReports = 256;
+    private const int SendWaitHighWater = 256;
     private const int ReceivedChunkOverheadBytes = 32;
     private const int TickIntervalMs = 5;
 
@@ -24,7 +29,7 @@ internal sealed class QuicFecFlowConnection
     private readonly QuicFecOptions _options;
     private readonly FecCapabilities _negotiated;
     private readonly int _symbolBytes;
-    private readonly int _srtMs;
+    private int _srtMs;
     private readonly CancellationTokenSource _cts;
     private readonly CodedDatagramSender _sender;
     private readonly CodedDatagramReceiver _receiver;
@@ -49,7 +54,30 @@ internal sealed class QuicFecFlowConnection
     private readonly QuicFecControlQueue _controlQueue = new();
     private readonly SemaphoreSlim _controlSignal = new(0, int.MaxValue);
     private readonly SemaphoreSlim _controlSlots = new(MaxControlQueue, MaxControlQueue);
+    private readonly object _outGate = new();
+    private readonly Queue<DatagramItem> _datagramOutQueue = new();
+    private readonly Queue<ControlItem> _controlOutQueue = new();
+    private readonly Queue<byte[]> _urgentControls = new();
+    private readonly SemaphoreSlim _datagramOutSignal = new(0, int.MaxValue);
+    private readonly SemaphoreSlim _controlOutSignal = new(0, int.MaxValue);
+    private readonly SemaphoreSlim _urgentSignal = new(0, int.MaxValue);
+    private TaskCompletionSource _outChanged = NewCompletion();
+    private long _outEnqueuedSeq;
+    private readonly SortedSet<long> _outstandingOutputs = new();
+    private long _urgentEnqueuedSeq;
+    private long _urgentStartedSeq;
+    private int _outWaiters;
     private readonly Task[] _pumps;
+    private TaskCompletionSource? _datagramPumpHoldForTesting;
+    private TaskCompletionSource? _datagramPumpHoldAfterStartedForTesting;
+    private int _datagramPumpPauseAfterStartedForTesting = -1;
+    private int _datagramPumpStartedSincePauseForTesting;
+    private Func<FecDatagramHeader, bool>? _dropDatagramOutputForTesting;
+    private byte[]? _pendingSyncControl;
+    private long _pendingSyncSequence;
+    private long _pendingSyncBarrierSequence;
+    private long _lastEnqueuedDatagramSequence;
+    private long _lastStartedDatagramSequence;
     private byte[]? _readLeftover;
     private int _readLeftoverOffset;
     private int _datagramOutstanding;
@@ -60,6 +88,7 @@ internal sealed class QuicFecFlowConnection
     private long _consumedBytes;
     private long _creditedBytes;
     private long _lastCreditReportMs;
+    private long _lastRttSampleMs = long.MinValue / 4;
     private int _finished;
     private int _controlEof;
     private int _failureCode;
@@ -95,10 +124,16 @@ internal sealed class QuicFecFlowConnection
         _receiveCredit = receiveCredit ?? new FecReceiveCredit(options.ConnectionWindowBytes);
         _receivedBufferLimit = (long)options.FlowWindowBytes + _symbolBytes + 64 * 1024;
         _cts = CancellationTokenSource.CreateLinkedTokenSource(connectionToken);
-        _sender = new CodedDatagramSender(flowId, options, negotiated, symbolBytes, _srtMs, SendDatagramCallback, SendControlCallback);
+        _sender = new CodedDatagramSender(flowId, options, negotiated, symbolBytes, _srtMs, SendDatagramCallback, SendControlCallback, deferRepairEncoding: true);
         _receiver = new CodedDatagramReceiver(flowId, options, negotiated, _srtMs, ReceiveDataCallback, ReceiveEndCallback, SendControlCallback, _receiveCredit);
+        // Start the causal feedback clock before any data block can close, so early
+        // receiver reports already carry a nonzero echo and report metadata is ordered.
+        _sender.SendInitialSync(Environment.TickCount64);
         _pumps =
         [
+            Task.Run(DatagramOutputPumpAsync),
+            Task.Run(ControlQueuePumpAsync),
+            Task.Run(UrgentOutputPumpAsync),
             Task.Run(DatagramSendPumpAsync),
             Task.Run(ControlOutPumpAsync),
             Task.Run(ControlInPumpAsync),
@@ -125,31 +160,182 @@ internal sealed class QuicFecFlowConnection
     internal long QueuedReceiveReservedBytes => Interlocked.Read(ref _bufferedReceiveBytes);
     internal double LossEstimate => _sender.LossEstimate;
     internal int UnackedBlocks => _sender.UnackedBlockCount;
+    internal int CurrentRttMs => _sender.CurrentRttMs;
+    internal long FreshReportsAccepted => _sender.FreshReportsAccepted;
+    internal long StaleReportsRejected => _sender.StaleReportsRejected;
+    internal long LastReportAgeMs => _sender.LastReportAgeMs;
+    internal long LossSamplesObserved => _sender.LossSamplesObserved;
+    internal double LastObservedLoss => _sender.LastObservedLoss;
+    internal long InitialRepairSymbolsSent => _sender.InitialRepairSymbolsSent;
+    internal long HarqRepairSymbolsSent => _sender.HarqRepairSymbolsSent;
+    internal long TargetMisses => _sender.TargetMisses;
+    internal long ReportsReceived => _sender.ReportsReceived;
+    internal long ReportCount => _receiver.ReportCount;
+    internal long CompletedRawSamplesRecorded => _receiver.CompletedRawSamplesRecorded;
+    internal long SyncFramesReceived => _receiver.SyncFramesReceived;
+
+    internal string GetDiagnosticState()
+    {
+        string outState;
+        lock (_outGate)
+        {
+            outState = $"outDQ={_datagramOutQueue.Count} outCQ={_controlOutQueue.Count} outUQ={_urgentControls.Count} outstanding={_outstandingOutputs.Count} minOutstanding={(_outstandingOutputs.Count > 0 ? _outstandingOutputs.Min : 0)} enqSeq={_outEnqueuedSeq} lastDatSeq={_lastEnqueuedDatagramSequence} lastStartedDatSeq={_lastStartedDatagramSequence} pendingSync={_pendingSyncControl is not null} syncSeq={_pendingSyncSequence} syncBarrier={_pendingSyncBarrierSequence} urgent={_urgentStartedSeq}/{_urgentEnqueuedSeq}";
+        }
+        string sendState;
+        lock (_sendGate)
+        {
+            sendState = $"senderSendCredit={_sender.AvailableSendCredit} senderInFlight={_sender.InFlightBytes} unacked={_sender.UnackedBlockCount} nextBlock={_sender.NextBlockId} completed={_sender.IsCompleted} aborted={_sender.IsAborted} accountedInFlight={_accountedInFlight} connCredit={_connectionCredit.UsedBytes}/{_connectionCredit.LimitBytes}";
+        }
+        string recvState;
+        lock (_receiveGate)
+        {
+            recvState = $"rxDelivered={_receiver.DeliveredBytes} rxNext={_receiver.NextDeliverBlockId} rxBlocks={_receiver.RetainedBlockCount} rxRetained={_receiver.RetainedBlockBytes} rxQueuedReserved={Interlocked.Read(ref _bufferedReceiveBytes)} rxCredit={_receiveCredit.UsedBytes}/{_receiveCredit.LimitBytes} rxBlocked={_receiver.DeliveryBlocked} rxCompleted={_receiver.BlocksCompleted} rxDataRx={_receiver.DataSymbolsReceived} rxParityRx={_receiver.ParitySymbolsReceived} rxReports={_receiver.ReportCount} rxMemoryDrops={_receiver.MemoryDrops} rxOowDrops={_receiver.OutOfWindowDrops} rxEof={_receiver.EndOfStreamDelivered} rxFin={_receiver.FinReceived} consume={Interlocked.Read(ref _consumedBytes)} credited={Interlocked.Read(ref _creditedBytes)}";
+        }
+        return $"[flow={_flowId} finished={Volatile.Read(ref _finished)} controlEof={Volatile.Read(ref _controlEof)} failureCode={Volatile.Read(ref _failureCode)} datagramOutstanding={Volatile.Read(ref _datagramOutstanding)} datagramProducers={Volatile.Read(ref _datagramProducers)} datagramSlots={_datagramSlots.CurrentCount} controlSlots={_controlSlots.CurrentCount} {outState} {sendState} {recvState}]";
+    }
+
+    internal int ReserveReceiveCreditForTesting(int bytes) => _receiveCredit.TryAcquire(bytes);
+
+    internal void ReleaseReceiveCreditForTesting(int bytes) => _receiveCredit.Release(bytes);
+
+    internal QuicFecFlowStatistics GetStatistics()
+    {
+        long dataSent, repairSent, initialRepair, harqRepair, harqRounds, directRetransmits, directRounds;
+        int maxParity, lastPlannedParity, unacked;
+        bool lastTargetMet;
+        long targetMisses, reportsReceived, reportEntries, fresh, stale, echoLess, lastAge, samples;
+        int lastLost, lastTotal;
+        double lastLoss, lossEstimate, burstGuard;
+        long liveSamples, completedSamples, absenceSamples, completedRawProcessed;
+        int rtt;
+        long windowLost, windowTotal;
+        lock (_sendGate)
+        {
+            rtt = _sender.CurrentRttMs;
+            lossEstimate = _sender.LossEstimate;
+            unacked = _sender.UnackedBlockCount;
+            dataSent = _sender.DataSymbolsSent;
+            repairSent = _sender.RepairSymbolsSent;
+            initialRepair = _sender.InitialRepairSymbolsSent;
+            harqRepair = _sender.HarqRepairSymbolsSent;
+            harqRounds = _sender.HarqRounds;
+            directRetransmits = _sender.DirectRetransmits;
+            directRounds = _sender.DirectRetransmitRounds;
+            maxParity = _sender.MaxParitySentPerBlock;
+            lastPlannedParity = _sender.LastPlannedParity;
+            lastTargetMet = _sender.LastPlannedTargetMet;
+            targetMisses = _sender.TargetMisses;
+            reportsReceived = _sender.ReportsReceived;
+            reportEntries = _sender.ReportEntriesReceived;
+            fresh = _sender.FreshReportsAccepted;
+            stale = _sender.StaleReportsRejected;
+            echoLess = _sender.EchoLessReportsRejected;
+            lastAge = _sender.LastReportAgeMs;
+            samples = _sender.LossSamplesObserved;
+            lastLost = _sender.LastObservedLost;
+            lastTotal = _sender.LastObservedTotal;
+            lastLoss = _sender.LastObservedLoss;
+            liveSamples = _sender.LiveEntrySamples;
+            completedSamples = _sender.CompletedEntrySamples;
+            absenceSamples = _sender.AbsenceSamples;
+            completedRawProcessed = _sender.CompletedRawSamplesProcessed;
+            windowLost = _sender.LossWindowLost;
+            windowTotal = _sender.LossWindowTotal;
+            burstGuard = _sender.LossBurstGuard;
+        }
+        long blocksCompleted, blocksDecoded, dataReceived, parityReceived, reportCount, rawRecorded, syncs;
+        long retainedBytes, creditUsed, memoryDrops, outOfWindowDrops, duplicateDrops, decodeFailures;
+        uint nextDeliverBlockId; int retainedBlockCount;
+        lock (_receiveGate)
+        {
+            blocksCompleted = _receiver.BlocksCompleted;
+            blocksDecoded = _receiver.BlocksDecoded;
+            dataReceived = _receiver.DataSymbolsReceived;
+            parityReceived = _receiver.ParitySymbolsReceived;
+            reportCount = _receiver.ReportCount;
+            rawRecorded = _receiver.CompletedRawSamplesRecorded;
+            syncs = _receiver.SyncFramesReceived;
+            retainedBytes = _receiver.RetainedBlockBytes;
+            creditUsed = _receiveCredit.UsedBytes;
+            memoryDrops = _receiver.MemoryDrops;
+            outOfWindowDrops = _receiver.OutOfWindowDrops;
+            duplicateDrops = _receiver.DuplicateDrops;
+            decodeFailures = _receiver.DecodeFailures;
+            nextDeliverBlockId = _receiver.NextDeliverBlockId;
+            retainedBlockCount = _receiver.RetainedBlockCount;
+        }
+        return new QuicFecFlowStatistics
+        {
+            FlowId = _flowId,
+            CurrentRttMs = rtt,
+            LossEstimate = lossEstimate,
+            UnackedBlocks = unacked,
+            DataSymbolsSent = dataSent,
+            RepairSymbolsSent = repairSent,
+            InitialRepairSymbolsSent = initialRepair,
+            HarqRepairSymbolsSent = harqRepair,
+            HarqRounds = harqRounds,
+            DirectRetransmits = directRetransmits,
+            DirectRetransmitRounds = directRounds,
+            MaxParitySentPerBlock = maxParity,
+            LastPlannedParity = lastPlannedParity,
+            LastPlannedTargetMet = lastTargetMet,
+            TargetMisses = targetMisses,
+            ReportsReceived = reportsReceived,
+            ReportEntriesReceived = reportEntries,
+            FreshReportsAccepted = fresh,
+            StaleReportsRejected = stale,
+            EchoLessReportsRejected = echoLess,
+            LastReportAgeMs = lastAge,
+            LossSamplesObserved = samples,
+            LastObservedLost = lastLost,
+            LastObservedTotal = lastTotal,
+            LastObservedLoss = lastLoss,
+            LossWindowLost = windowLost,
+            LossWindowTotal = windowTotal,
+            LossBurstGuard = burstGuard,
+            LiveEntrySamples = liveSamples,
+            CompletedEntrySamples = completedSamples,
+            AbsenceSamples = absenceSamples,
+            CompletedRawSamplesProcessed = completedRawProcessed,
+            CompletedRawSamplesRecorded = rawRecorded,
+            SyncFramesReceived = syncs,
+            BlocksCompleted = blocksCompleted,
+            BlocksDecoded = blocksDecoded,
+            DataSymbolsReceived = dataReceived,
+            ParitySymbolsReceived = parityReceived,
+            ReportCount = reportCount,
+            RetainedReceiveBytes = retainedBytes,
+            ReceiveCreditUsed = creditUsed,
+            MemoryDrops = memoryDrops,
+            OutOfWindowDrops = outOfWindowDrops,
+            DuplicateDrops = duplicateDrops,
+            DecodeFailures = decodeFailures,
+            QueuedReceiveReservedBytes = Interlocked.Read(ref _bufferedReceiveBytes),
+            NextDeliverBlockId = nextDeliverBlockId,
+            RetainedBlockCount = retainedBlockCount,
+            NextBlockId = _sender.NextBlockId,
+        };
+    }
 
     private static TaskCompletionSource NewCompletion() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private void SendDatagramCallback(ReadOnlySpan<byte> datagram)
     {
         Interlocked.Increment(ref _datagramProducers);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(datagram.Length);
         try
         {
-            _datagramSlots.Wait(_cts.Token);
-            ValueTask pending;
-            try
-            {
-                pending = _connection.SendDatagramPooledSpanAsync(datagram);
-            }
-            catch
-            {
-                _datagramSlots.Release();
-                throw;
-            }
-            lock (_datagramQueueGate)
-            {
-                Interlocked.Increment(ref _datagramOutstanding);
-                _startedDatagrams.Enqueue(pending);
-            }
-            _datagramSignal.Release();
+            // Never wait for a send slot while the kernel gate is held. The bounded output
+            // pump waits for permits and starts MsQuic sends outside kernel locks; the rented
+            // buffer is returned as soon as MsQuic copies the span synchronously.
+            datagram.CopyTo(buffer);
+            EnqueueDatagram(buffer, datagram.Length);
+        }
+        catch
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+            throw;
         }
         finally
         {
@@ -159,6 +345,7 @@ internal sealed class QuicFecFlowConnection
 
     private void SendControlCallback(FecControlFrame frame)
     {
+        bool isReport = frame is FecReportFrame or FecReportV2Frame;
         if (frame is FecReportFrame report)
         {
             // Application credit is released only as bytes are consumed by ReadAsync, not when
@@ -170,17 +357,441 @@ internal sealed class QuicFecFlowConnection
             frame = report;
             UpdateMax(ref _creditedBytes, (long)Math.Min(report.DeliveredBytes, (ulong)long.MaxValue));
         }
+        else if (frame is FecReportV2Frame reportV2)
+        {
+            long consumed = Interlocked.Read(ref _consumedBytes);
+            ulong credit = consumed > 0 ? (ulong)consumed : 0UL;
+            if (credit < reportV2.DeliveredBytes)
+                reportV2 = reportV2 with { DeliveredBytes = credit };
+            frame = reportV2;
+            UpdateMax(ref _creditedBytes, (long)Math.Min(reportV2.DeliveredBytes, (ulong)long.MaxValue));
+        }
         byte[] encoded = FecControlFrameCodec.Encode(frame);
-        if (!_controlQueue.TryBeginProduce()) return;
+        if (isReport) EnqueueUrgentControl(encoded);
+        else if (frame is FecSyncFrame) EnqueueSyncOutput(encoded);
+        else EnqueueControlOutput(encoded);
+    }
+
+    private readonly record struct DatagramItem(byte[] Buffer, int Length, long Sequence);
+
+    private readonly record struct ControlItem(byte[] Data, long Sequence);
+
+    private long EnqueueDatagram(byte[] buffer, int length)
+    {
+        long sequence;
+        lock (_outGate)
+        {
+            if (_datagramOutQueue.Count >= MaxBufferedDatagrams)
+                throw new QuicFecOutputQueueFullException("QUIC-FEC outbound datagram queue is full; failing the flow rather than growing without bound.");
+            sequence = ++_outEnqueuedSeq;
+            _lastEnqueuedDatagramSequence = sequence;
+            _outstandingOutputs.Add(sequence);
+            _datagramOutQueue.Enqueue(new DatagramItem(buffer, length, sequence));
+        }
+        _datagramOutSignal.Release();
+        return sequence;
+    }
+
+    private void EnqueueControlOutput(byte[] encoded)
+    {
+        lock (_outGate)
+        {
+            if (_controlOutQueue.Count >= MaxBufferedControls)
+                throw new QuicFecOutputQueueFullException("QUIC-FEC outbound control queue is full; failing the flow rather than growing without bound.");
+            long sequence = ++_outEnqueuedSeq;
+            _outstandingOutputs.Add(sequence);
+            _controlOutQueue.Enqueue(new ControlItem(encoded, sequence));
+        }
+        _controlOutSignal.Release();
+    }
+
+    // Bounded local output failure, distinct from a malformed peer datagram/control frame.
+    private sealed class QuicFecOutputQueueFullException : InvalidOperationException
+    {
+        internal QuicFecOutputQueueFullException(string message) : base(message) { }
+    }
+
+    private void EnqueueSyncOutput(byte[] encoded)
+    {
+        bool released = false;
+        lock (_outGate)
+        {
+            if (_pendingSyncControl is null)
+            {
+                _pendingSyncSequence = ++_outEnqueuedSeq;
+                _outstandingOutputs.Add(_pendingSyncSequence);
+            }
+            _pendingSyncControl = encoded;
+            // Every datagram enqueued before this SYNC must reach the output pump's started
+            // watermark before the SYNC is allowed onto the reliable control stream.
+            _pendingSyncBarrierSequence = _lastEnqueuedDatagramSequence;
+            released = ReleasePendingSyncLocked();
+        }
+        if (released) _controlOutSignal.Release();
+    }
+
+    private bool ReleasePendingSyncLocked()
+    {
+        if (_pendingSyncControl is null || _pendingSyncBarrierSequence > _lastStartedDatagramSequence) return false;
+        if (_controlOutQueue.Count >= MaxBufferedControls)
+            throw new QuicFecOutputQueueFullException("QUIC-FEC outbound control queue is full; failing the flow rather than growing without bound.");
+        _controlOutQueue.Enqueue(new ControlItem(_pendingSyncControl, _pendingSyncSequence));
+        _pendingSyncControl = null;
+        return true;
+    }
+
+    private void EnqueueUrgentControl(byte[] encoded)
+    {
+        lock (_outGate)
+        {
+            if (_urgentControls.Count >= MaxBufferedReports)
+                throw new QuicFecOutputQueueFullException("QUIC-FEC report queue is full; failing the flow rather than growing without bound.");
+            _urgentControls.Enqueue(encoded);
+            _urgentEnqueuedSeq++;
+        }
+        _urgentSignal.Release();
+    }
+
+    private long CurrentOutputSequence()
+    {
+        lock (_outGate) return _outEnqueuedSeq;
+    }
+
+    private int PendingDatagramOutputCount()
+    {
+        lock (_outGate) return _datagramOutQueue.Count;
+    }
+
+    // Exposed internally so backpressure tests can assert the hard queue bounds.
+    internal int BufferedDatagramOutputCount => PendingDatagramOutputCount();
+    internal int BufferedControlOutputCount { get { lock (_outGate) return _controlOutQueue.Count; } }
+    internal int BufferedReportOutputCount { get { lock (_outGate) return _urgentControls.Count; } }
+
+    internal void PauseDatagramOutputPumpForTesting()
+    {
+        Interlocked.Exchange(ref _datagramPumpHoldForTesting, NewCompletion());
+    }
+
+    internal void ResumeDatagramOutputPumpForTesting()
+    {
+        Interlocked.Exchange(ref _datagramPumpPauseAfterStartedForTesting, -1);
+        TaskCompletionSource? afterStarted = Interlocked.Exchange(ref _datagramPumpHoldAfterStartedForTesting, null);
+        afterStarted?.TrySetResult();
+        TaskCompletionSource? hold = Interlocked.Exchange(ref _datagramPumpHoldForTesting, null);
+        hold?.TrySetResult();
+    }
+
+    // Deterministic pause point for output-start gating tests: allow exactly the requested
+    // number of DATAGRAM sends to start, then hold the pump before dequeuing the next item.
+    internal void PauseDatagramOutputPumpAfterStartedForTesting(int startedCount)
+    {
+        if (startedCount < 0) throw new ArgumentOutOfRangeException(nameof(startedCount));
+        Interlocked.Exchange(ref _datagramPumpHoldAfterStartedForTesting, NewCompletion());
+        Interlocked.Exchange(ref _datagramPumpStartedSincePauseForTesting, 0);
+        Interlocked.Exchange(ref _datagramPumpPauseAfterStartedForTesting, startedCount);
+    }
+
+    // Test-only network-loss injection after local output is admitted: the matching datagram
+    // is not handed to MsQuic, but still advances the local output-start watermark exactly as a
+    // packet lost on the wire would after leaving the sender.
+    internal void DropMatchingDatagramOutputForTesting(Func<FecDatagramHeader, bool> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        Volatile.Write(ref _dropDatagramOutputForTesting, predicate);
+    }
+
+    private bool IsOutputIdle
+    {
+        get
+        {
+            lock (_outGate)
+            {
+                return _datagramOutQueue.Count == 0 && _controlOutQueue.Count == 0
+                    && _pendingSyncControl is null && _urgentControls.Count == 0
+                    && _outstandingOutputs.Count == 0 && _urgentStartedSeq == _urgentEnqueuedSeq;
+            }
+        }
+    }
+
+    private async ValueTask WaitOutputStartedAsync(long targetSequence, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            Task signal;
+            lock (_outGate)
+            {
+                if (_outstandingOutputs.Count == 0 || _outstandingOutputs.Min > targetSequence) return;
+                signal = _outChanged.Task;
+                _outWaiters++;
+            }
+            try
+            {
+                await signal.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_outGate) _outWaiters--;
+            }
+        }
+    }
+
+    private void MarkOutputStarted(long sequence)
+    {
+        TaskCompletionSource? signal = null;
+        lock (_outGate)
+        {
+            _outstandingOutputs.Remove(sequence);
+            if (_outWaiters > 0)
+            {
+                signal = _outChanged;
+                _outChanged = NewCompletion();
+            }
+        }
+        signal?.TrySetResult();
+    }
+
+    private void MarkDatagramOutputStarted(long sequence)
+    {
+        bool releasedSync = false;
+        TaskCompletionSource? signal = null;
+        lock (_outGate)
+        {
+            if (sequence > _lastStartedDatagramSequence) _lastStartedDatagramSequence = sequence;
+            _outstandingOutputs.Remove(sequence);
+            releasedSync = ReleasePendingSyncLocked();
+            if (_outWaiters > 0)
+            {
+                signal = _outChanged;
+                _outChanged = NewCompletion();
+            }
+        }
+        if (releasedSync) _controlOutSignal.Release();
+        signal?.TrySetResult();
+    }
+
+    private void MarkUrgentOutputStarted()
+    {
+        lock (_outGate) _urgentStartedSeq++;
+    }
+
+    private async Task UrgentOutputPumpAsync()
+    {
         try
         {
-            _controlSlots.Wait(_cts.Token);
-            _controlQueue.Enqueue(encoded);
-            _controlSignal.Release();
+            while (true)
+            {
+                await _urgentSignal.WaitAsync(_cts.Token).ConfigureAwait(false);
+                byte[] encoded;
+                lock (_outGate)
+                {
+                    if (_urgentControls.Count == 0) continue;
+                    encoded = _urgentControls.Dequeue();
+                }
+                await _controlSlots.WaitAsync(_cts.Token).ConfigureAwait(false);
+                if (_controlQueue.TryBeginProduce())
+                {
+                    try
+                    {
+                        _controlQueue.Enqueue(encoded);
+                        _controlSignal.Release();
+                    }
+                    finally
+                    {
+                        _controlQueue.EndProduce();
+                    }
+                }
+                else
+                {
+                    _controlSlots.Release();
+                }
+                MarkUrgentOutputStarted();
+            }
         }
-        finally
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
         {
-            _controlQueue.EndProduce();
+        }
+        catch (Exception exception)
+        {
+            await FailAsync(QuicStreamProtocol.ExitIoErrorCode, exception).ConfigureAwait(false);
+        }
+    }
+
+    private async Task DatagramOutputPumpAsync()
+    {
+        try
+        {
+            while (true)
+            {
+                TaskCompletionSource? hold = Volatile.Read(ref _datagramPumpHoldForTesting);
+                if (hold is not null) await hold.Task.WaitAsync(_cts.Token).ConfigureAwait(false);
+                int pauseAfter = Volatile.Read(ref _datagramPumpPauseAfterStartedForTesting);
+                if (pauseAfter >= 0 && Volatile.Read(ref _datagramPumpStartedSincePauseForTesting) >= pauseAfter)
+                {
+                    TaskCompletionSource? startedHold = Volatile.Read(ref _datagramPumpHoldAfterStartedForTesting);
+                    if (startedHold is not null) await startedHold.Task.WaitAsync(_cts.Token).ConfigureAwait(false);
+                }
+                await _datagramOutSignal.WaitAsync(_cts.Token).ConfigureAwait(false);
+                DatagramItem item;
+                TaskCompletionSource? deferredHold = null;
+                lock (_outGate)
+                {
+                    // Recheck the deterministic test hold at the dequeue point. A pump already
+                    // waiting on the signal when PauseDatagramOutputPumpForTesting() runs must
+                    // not slip one extra item through before observing the hold.
+                    deferredHold = Volatile.Read(ref _datagramPumpHoldForTesting);
+                    if (deferredHold is not null) { item = default; }
+                    else
+                    {
+                        if (_datagramOutQueue.Count == 0) continue;
+                        item = _datagramOutQueue.Dequeue();
+                    }
+                }
+                if (deferredHold is not null)
+                {
+                    await deferredHold.Task.WaitAsync(_cts.Token).ConfigureAwait(false);
+                    // Restore the signal consumed above so the queued item is still dequeued
+                    // after the hold is released.
+                    _datagramOutSignal.Release();
+                    continue;
+                }
+                bool started = false;
+                bool decoded = FecDatagramCodec.TryDecode(item.Buffer.AsSpan(0, item.Length), out FecDatagramHeader header, out _);
+                try
+                {
+                    bool droppedForTesting = decoded && header.Mode == FecDatagramMode.Tcp
+                        && Volatile.Read(ref _dropDatagramOutputForTesting)?.Invoke(header) == true;
+                    if (droppedForTesting)
+                    {
+                        started = true;
+                        if (header.Mode == FecDatagramMode.Tcp)
+                        {
+                            long now = Environment.TickCount64;
+                            lock (_sendGate)
+                            {
+                                if (header.Type == FecDatagramType.Data)
+                                    _sender.MarkDataOutputStarted(header.BlockId, header.SymbolIndex, now);
+                                else if (header.Type == FecDatagramType.Repair)
+                                    _sender.MarkRepairOutputStarted(header.BlockId, header.BlockK, header.SymbolIndex - header.BlockK, now);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        await _datagramSlots.WaitAsync(_cts.Token).ConfigureAwait(false);
+                        Interlocked.Increment(ref _datagramProducers);
+                        try
+                        {
+                            ValueTask pending;
+                            try
+                            {
+                                pending = _connection.SendDatagramPooledSpanAsync(item.Buffer.AsSpan(0, item.Length));
+                            }
+                            catch
+                            {
+                                _datagramSlots.Release();
+                                throw;
+                            }
+                            started = true;
+                            lock (_datagramQueueGate)
+                            {
+                                Interlocked.Increment(ref _datagramOutstanding);
+                                _startedDatagrams.Enqueue(pending);
+                            }
+                            try
+                            {
+                                if (decoded && header.Mode == FecDatagramMode.Tcp)
+                                {
+                                    long now = Environment.TickCount64;
+                                    lock (_sendGate)
+                                    {
+                                        if (header.Type == FecDatagramType.Data)
+                                            _sender.MarkDataOutputStarted(header.BlockId, header.SymbolIndex, now);
+                                        else if (header.Type == FecDatagramType.Repair)
+                                            _sender.MarkRepairOutputStarted(header.BlockId, header.BlockK, header.SymbolIndex - header.BlockK, now);
+                                    }
+                                }
+                            }
+                            finally
+                            {
+                                _datagramSignal.Release();
+                            }
+                        }
+                        finally
+                        {
+                            Interlocked.Decrement(ref _datagramProducers);
+                        }
+                    }
+                }
+                finally
+                {
+                    // SendDatagramPooledSpanAsync copies synchronously before returning.
+                    ArrayPool<byte>.Shared.Return(item.Buffer);
+                    if (started) MarkDatagramOutputStarted(item.Sequence);
+                    if (started && Volatile.Read(ref _datagramPumpPauseAfterStartedForTesting) >= 0)
+                        Interlocked.Increment(ref _datagramPumpStartedSincePauseForTesting);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            await FailAsync(QuicStreamProtocol.ExitIoErrorCode, exception).ConfigureAwait(false);
+        }
+    }
+
+    private async Task ControlQueuePumpAsync()
+    {
+        try
+        {
+            while (true)
+            {
+                await _controlOutSignal.WaitAsync(_cts.Token).ConfigureAwait(false);
+                ControlItem item;
+                lock (_outGate)
+                {
+                    if (_controlOutQueue.Count == 0) continue;
+                    item = _controlOutQueue.Dequeue();
+                }
+                try
+                {
+                    await _controlSlots.WaitAsync(_cts.Token).ConfigureAwait(false);
+                    if (_controlQueue.TryBeginProduce())
+                    {
+                        try
+                        {
+                            _controlQueue.Enqueue(item.Data);
+                            _controlSignal.Release();
+                        }
+                        finally
+                        {
+                            _controlQueue.EndProduce();
+                        }
+                    }
+                    else
+                    {
+                        _controlSlots.Release();
+                    }
+                    MarkOutputStarted(item.Sequence);
+                }
+                catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    MarkOutputStarted(item.Sequence);
+                    throw;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            await FailAsync(QuicStreamProtocol.ExitIoErrorCode, exception).ConfigureAwait(false);
         }
     }
 
@@ -421,19 +1032,22 @@ internal sealed class QuicFecFlowConnection
     {
         switch (frame)
         {
-            case FecReportFrame report:
+            case FecReportFrame or FecReportV2Frame:
+                FecRepairJob[] repairs;
                 lock (_sendGate)
                 {
-                    _sender.OnControlFrame(report, nowMs);
+                    _sender.OnControlFrame(frame, nowMs);
+                    repairs = _sender.TakeDeferredRepairs();
                     SyncConnectionCreditLocked();
                 }
+                await EncodeAndEnqueueDeferredRepairsAsync(repairs, nowMs).ConfigureAwait(false);
                 if (_sender.IsAborted)
                 {
                     await FailAfterAbortNoticeAsync().ConfigureAwait(false);
                     return false;
                 }
                 return true;
-            case FecBlockFrame or FecFinFrame:
+            case FecBlockFrame or FecFinFrame or FecSyncFrame:
                 bool violation;
                 lock (_receiveGate)
                 {
@@ -469,22 +1083,37 @@ internal sealed class QuicFecFlowConnection
             {
                 await Task.Delay(TickIntervalMs, _cts.Token).ConfigureAwait(false);
                 long now = Environment.TickCount64;
+                if (now - _lastRttSampleMs >= 250)
+                {
+                    _lastRttSampleMs = now;
+                    try
+                    {
+                        int measuredRtt = (int)Math.Clamp(Math.Round(_connection.GetStatistics().SmoothedRoundTripTime.TotalMilliseconds), 0d, 65535d);
+                        _srtMs = measuredRtt;
+                        lock (_sendGate) { _sender.UpdateRttMs(measuredRtt); }
+                        _receiver.UpdateRttMs(measuredRtt);
+                    }
+                    catch (Exception) { }
+                }
+                // Timers always honor BlockFlushMs; SYNC is emitted after same-tick closes
+                // inside the kernel, and deferred parity is encoded outside _sendGate.
+                FecRepairJob[] tickRepairs;
                 lock (_sendGate)
                 {
                     _sender.Tick(now);
+                    tickRepairs = _sender.TakeDeferredRepairs();
                     SyncConnectionCreditLocked();
                 }
+                await EncodeAndEnqueueDeferredRepairsAsync(tickRepairs, now).ConfigureAwait(false);
                 if (_sender.IsAborted)
                 {
                     await FailAfterAbortNoticeAsync().ConfigureAwait(false);
                     return;
                 }
-                uint cumulativeBlockId;
                 bool peerStopped;
                 lock (_receiveGate)
                 {
                     _receiver.Tick(now);
-                    cumulativeBlockId = _receiver.NextDeliverBlockId;
                     peerStopped = _receiver.PeerAborted || _receiver.ProtocolViolation || _receiver.EndOfStreamDelivered;
                 }
                 long consumed = Interlocked.Read(ref _consumedBytes);
@@ -492,14 +1121,13 @@ internal sealed class QuicFecFlowConnection
                 if (!peerStopped && consumed > credited && now - _lastCreditReportMs >= _options.ReportIntervalMs)
                 {
                     // Once every block has been handed to the local application queue there may be
-                    // no pending block left for the kernel to report. Emit a cumulative credit-only
-                    // REPORT when consumption catches up so the sender's window can reopen.
+                    // no pending block left for the kernel to report. Emit a REPORT_V2 carrying the
+                    // consumed-byte credit and any newly settled raw samples so the window reopens.
                     _lastCreditReportMs = now;
-                    SendControlCallback(new FecReportFrame(
-                        (ulong)consumed,
-                        cumulativeBlockId,
-                        (ushort)Math.Clamp(_srtMs, 0, 65535),
-                        Array.Empty<FecReportEntry>()));
+                    lock (_receiveGate)
+                    {
+                        _receiver.SendCreditReport(now, (ulong)consumed);
+                    }
                 }
             }
         }
@@ -531,7 +1159,12 @@ internal sealed class QuicFecFlowConnection
         }
         if (receiverException is not null)
         {
-            _ = FailAsync(QuicStreamProtocol.FlowOpenMalformedCode, new IOException("The QUIC-FEC receiver rejected a malformed datagram.", receiverException));
+            bool localOutputFailure = receiverException is QuicFecOutputQueueFullException;
+            _ = FailAsync(
+                localOutputFailure ? QuicStreamProtocol.ExitIoErrorCode : QuicStreamProtocol.FlowOpenMalformedCode,
+                new IOException(localOutputFailure
+                    ? "The QUIC-FEC flow failed because a local output queue overflowed."
+                    : "The QUIC-FEC receiver rejected a malformed datagram.", receiverException));
         }
         else if (violation)
         {
@@ -544,6 +1177,37 @@ internal sealed class QuicFecFlowConnection
         _ = FailAsync(errorCode, new IOException("The peer aborted the QUIC-FEC flow."));
     }
 
+    private async ValueTask EncodeAndEnqueueDeferredRepairsAsync(FecRepairJob[] jobs, long nowMs)
+    {
+        if (jobs.Length == 0) return;
+        int completed = 0;
+        try
+        {
+            foreach (FecRepairJob job in jobs)
+            {
+                byte[] buffer = ArrayPool<byte>.Shared.Rent(job.EncodedLength);
+                try
+                {
+                    int length = job.Encode(buffer);
+                    EnqueueDatagram(buffer, length);
+                }
+                catch
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
+                    throw;
+                }
+                completed++;
+            }
+        }
+        finally
+        {
+            lock (_sendGate)
+            {
+                _sender.CompleteDeferredRepairs(nowMs, completed);
+            }
+        }
+    }
+
     internal async ValueTask SendAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
     {
         if (data.IsEmpty) return;
@@ -554,12 +1218,14 @@ internal sealed class QuicFecFlowConnection
             ThrowIfFailed();
             int chunkBytes = Math.Max(_symbolBytes, _symbolBytes * 8);
             int offset = 0;
+            long lastOutputSeq = 0;
             while (offset < data.Length)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 ThrowIfFailed();
                 int take = Math.Min(chunkBytes, data.Length - offset);
                 int writtenNow = 0;
+                FecRepairJob[] repairs = Array.Empty<FecRepairJob>();
                 try
                 {
                     lock (_sendGate)
@@ -580,6 +1246,7 @@ internal sealed class QuicFecFlowConnection
                                         _accountedInFlight += written;
                                         writtenNow = written;
                                     }
+                                    repairs = _sender.TakeDeferredRepairs();
                                     SyncConnectionCreditLocked();
                                 }
                                 catch
@@ -606,12 +1273,45 @@ internal sealed class QuicFecFlowConnection
                     await FailAsync(QuicStreamProtocol.ExitIoErrorCode, exception).ConfigureAwait(false);
                     throw FailedException();
                 }
+                try
+                {
+                    await EncodeAndEnqueueDeferredRepairsAsync(repairs, Environment.TickCount64).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not IOException)
+                {
+                    await FailAsync(QuicStreamProtocol.ExitIoErrorCode, exception).ConfigureAwait(false);
+                    throw FailedException();
+                }
                 if (writtenNow == 0)
                 {
                     await Task.Delay(5, cancellationToken).ConfigureAwait(false);
                     continue;
                 }
                 offset += writtenNow;
+                lastOutputSeq = CurrentOutputSequence();
+                if (PendingDatagramOutputCount() >= SendWaitHighWater)
+                {
+                    try
+                    {
+                        await WaitOutputStartedAsync(lastOutputSeq, _cts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+                    {
+                        throw FailedException();
+                    }
+                    lastOutputSeq = 0;
+                }
+            }
+            if (lastOutputSeq > 0)
+            {
+                try
+                {
+                    await WaitOutputStartedAsync(lastOutputSeq, _cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+                {
+                    throw FailedException();
+                }
             }
             ThrowIfFailed();
         }
@@ -632,10 +1332,15 @@ internal sealed class QuicFecFlowConnection
             try
             {
                 long now = Environment.TickCount64;
+                FecRepairJob[] repairs;
                 lock (_sendGate)
                 {
                     if (!_sender.IsCompleted) _sender.CompleteWrite(now);
+                    repairs = _sender.TakeDeferredRepairs();
                 }
+                await EncodeAndEnqueueDeferredRepairsAsync(repairs, now).ConfigureAwait(false);
+                long outputSeq = CurrentOutputSequence();
+                await WaitOutputStartedAsync(outputSeq, _cts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (_cts.IsCancellationRequested)
             {
@@ -749,6 +1454,7 @@ internal sealed class QuicFecFlowConnection
                 }
                 bool ownReady = _sender.UnackedBlockCount == 0
                     && Volatile.Read(ref _datagramOutstanding) == 0
+                    && IsOutputIdle
                     && receiverReady;
                 if (ownReady && !sentControlFin && _controlQueue.TrySealDrained())
                 {

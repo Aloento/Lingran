@@ -2,7 +2,7 @@ namespace TsubasaSharp.Nodes;
 
 /// <summary>
 /// One immutable local snapshot containing a complete validated manifest and at most one opaque policy binding.
-/// Snapshots never contain access tokens, subscription URLs, validators, share URIs, or policy bodies.
+/// Snapshots never contain access tokens, credential documents, authorization headers, or policy bodies.
 /// </summary>
 public sealed class Ts1Snapshot
 {

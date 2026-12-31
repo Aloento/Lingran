@@ -25,7 +25,7 @@ public sealed class MacOsGatewayRealKernelCollection
 /// </summary>
 [Collection("MacOsGatewayRealKernel")]
 [SupportedOSPlatform("macos")]
-public sealed class MacOsGatewayDualStackIntegrationTests
+public sealed partial class MacOsGatewayDualStackIntegrationTests
 {
     private const string Anchor = "tsl3gate";
     private static readonly IPAddress Lease2V4 = IPAddress.Parse("100.64.10.2");

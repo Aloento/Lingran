@@ -55,37 +55,6 @@ public sealed class ServerHostHttp3NativeTests
     private static string Fingerprint(X509Certificate2 certificate)
         => Convert.ToHexStringLower(SHA256.HashData(certificate.RawData));
 
-    private static int AllocateDualProtocolPort(IPAddress address)
-    {
-        for (int attempt = 0; attempt < 32; attempt++)
-        {
-            var probe = new TcpListener(address, 0);
-            probe.Start();
-            int port = ((IPEndPoint)probe.LocalEndpoint).Port;
-            try
-            {
-                using (var udp = new UdpClient(new IPEndPoint(address, port))) { }
-            }
-            catch (SocketException)
-            {
-                probe.Stop();
-                continue;
-            }
-            probe.Stop();
-            try
-            {
-                var tcp = new TcpListener(address, port);
-                tcp.Start();
-                tcp.Stop();
-                return port;
-            }
-            catch (SocketException)
-            {
-            }
-        }
-        throw new InvalidOperationException("Unable to reserve a dual-protocol loopback port.");
-    }
-
     private static SocketsHttpHandler CreateH3Handler(
         X509Certificate2 trustRoot, string serverName, Action<X509Certificate2>? onCertificate = null, bool acceptAnyName = false)
     {
@@ -405,7 +374,7 @@ public sealed class ServerHostHttp3NativeTests
         await using Fixture fixture = await Fixture.StartAsync([echo.Port], ct: ct);
         Assert.True(fixture.Host.IsHttp3Exit);
         Assert.Null(fixture.Host.DirectServer);
-        Assert.Equal(fixture.Endpoint, fixture.Host.DirectEndPoint);
+        Assert.Equal(fixture.Endpoint, fixture.Host.TunnelEndpoint);
         CoverServerStatus coverStatus = fixture.Host.Host.GetStatus();
         Assert.Contains("HTTP/3", Assert.Single(coverStatus.Listeners).HttpProtocols);
 
@@ -505,7 +474,8 @@ public sealed class ServerHostHttp3NativeTests
 
         // Welcome parity against a CoverServer-only HTTP/3 host with the same certificate authority and welcome copy.
         var baselineSource = new ScriptedCertificateSource(CertificateSourceKind.SelfSigned, fixture.CreateReplacement());
-        int baselinePort = AllocateDualProtocolPort(IPAddress.Loopback);
+        using TestingDualProtocolPortLease baselineLease = TestingDualProtocolPortLease.Acquire(IPAddress.Loopback);
+        int baselinePort = baselineLease.Port;
         var defaults = new WelcomeSiteOptions();
         await using var baseline = new CoverServer(new CoverServerOptions
         {
@@ -628,7 +598,8 @@ public sealed class ServerHostHttp3NativeTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         CancellationToken ct = timeout.Token;
         await using EchoTarget echo = EchoTarget.Start();
-        int closedPort = AllocateDualProtocolPort(IPAddress.Loopback);
+        using TestingDualProtocolPortLease closedPortLease = TestingDualProtocolPortLease.Acquire(IPAddress.Loopback);
+        int closedPort = closedPortLease.Port;
         await using Fixture fixture = await Fixture.StartAsync([echo.Port, closedPort], ct: ct);
         using HttpClient client = fixture.CreateClient();
         string authorization = "Bearer " + fixture.Token;
@@ -756,7 +727,8 @@ public sealed class ServerHostHttp3NativeTests
         string wrongSecret = new('A', 43);
 
         var baselineSource = new ScriptedCertificateSource(CertificateSourceKind.SelfSigned, fixture.CreateReplacement());
-        int baselinePort = AllocateDualProtocolPort(IPAddress.Loopback);
+        using TestingDualProtocolPortLease baselineLease = TestingDualProtocolPortLease.Acquire(IPAddress.Loopback);
+        int baselinePort = baselineLease.Port;
         var defaults = new WelcomeSiteOptions();
         await using var baseline = new CoverServer(new CoverServerOptions
         {
