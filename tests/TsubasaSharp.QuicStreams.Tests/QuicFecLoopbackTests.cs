@@ -384,6 +384,57 @@ public sealed class QuicFecLoopbackTests
     }
 
     [ThinQuicFact]
+    public async Task Fec_server_first_data_survives_held_client_open_continuation()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        QuicFecOptions fec = FecOptions(maxBlockK: 16, maxSymbolBytes: 1200);
+        byte[] payload = ThinQuicTestData.Payload(4096);
+        var connector = new TestConnector();
+        var exit = new ScriptedExitConnection(echo: false);
+        exit.EnqueueData(payload);
+        connector.Handler = (_, _) => ValueTask.FromResult<ITcpExitConnection>(exit);
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = fec }, connector: connector, cancellationToken: ct);
+        await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: harness.ClientOptions(fec: FecOptions(maxBlockK: 16, maxSymbolBytes: 1200)));
+        await session.StartAsync(ct);
+        session.PauseFecFlowOpenAfterResponseForTesting();
+        try
+        {
+            Task<IEntryTcpFlow> openTask = session.OpenTcpExitAsync(Request(), ct).AsTask();
+            bool serverFirstAccepted = await ThinQuicTestData.WaitUntilAsync(
+                () =>
+                {
+                    QuicFecFlowStatistics[] flows = [.. session.GetFecFlowStatisticsSnapshots()];
+                    // 4096 bytes require at least four DATA symbols (each symbol carries at
+                    // most 1200 payload bytes). Observing them before StartPumps and while the
+                    // open continuation is held proves the early server-first symbols arrived
+                    // through the registered flow rather than being dropped.
+                    return flows.Length == 1 && flows[0].DataSymbolsReceived >= 4;
+                },
+                TimeSpan.FromSeconds(15));
+            QuicFecFlowStatistics[] clientFlows = [.. session.GetFecFlowStatisticsSnapshots()];
+            Assert.True(serverFirstAccepted,
+                $"Server-first DATA was dropped while the client open continuation was held: clientFlows={clientFlows.Length} clientDataRx={(clientFlows.Length == 1 ? clientFlows[0].DataSymbolsReceived : -1)} openCompleted={openTask.IsCompleted} serverFlows={harness.Server.GetFecFlowStatisticsSnapshots().Count}.");
+            Assert.False(openTask.IsCompleted, "The client open completed while its post-response continuation was held.");
+            session.ResumeFecFlowOpenAfterResponseForTesting();
+            IEntryTcpFlow raw = await openTask.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            QuicFecTcpFlow flow = Assert.IsType<QuicFecTcpFlow>(raw);
+            byte[] received = await ReadExactlyFlowAsync(flow, payload.Length, ct);
+            Assert.True(payload.AsSpan().SequenceEqual(received), "The server-first FEC payload differs after holding the client open continuation.");
+            exit.CompleteTargetWrites();
+            await flow.CompleteWritesAsync(ct);
+            Assert.Equal(0, await flow.ReadAsync(new byte[1], ct));
+            await exit.ClientFin.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await flow.DisposeAsync();
+        }
+        finally
+        {
+            session.ResumeFecFlowOpenAfterResponseForTesting();
+        }
+    }
+
+    [ThinQuicFact]
     public async Task Fec_paused_after_data_starts_discards_raw_sample_captured_before_initial_parity_starts()
     {
         using var timeout = new CancellationTokenSource(ScenarioTimeout);
