@@ -12,7 +12,7 @@
 | **便携归档** | Windows x64 为 `tsubasa-sharp-1.0.0-<rid>.zip`，Linux/macOS 为 `.tar.gz`。每个归档包含版本 1.0.0 的自包含 CLI、ServerHost 与 Desktop 预览，目标机无需另行安装 .NET 运行时。 |
 | **.NET SDK 11.0.101** | 由 `global.json` 固定；项目目标为 `net11.0`。仅在从源码构建或打包时需要。 |
 | **Python 3.10+** | 每个归档内的 `smoke.py`、`scripts/ci/stage-msquic.py`、文档检查与打包辅助脚本使用。归档 smoke 仅用标准库。 |
-| **PowerShell 7**（`pwsh`） | 可选：仅用于兼容保留的 `packaging/windows-x64/build.ps1` 与 `smoke.ps1` 包装脚本。 |
+| **PowerShell 7**（`pwsh`） | 可选：仅用于 Windows 归档内的 `smoke.ps1` 脚本（跨平台 `smoke.py` 使用 Python）。 |
 | **MsQuic 2.6.5 OpenSSL 运行时** | 每个桌面归档都在应用本地附带 `msquic.dll`、`libmsquic*.so*` 或 `libmsquic*.dylib`；不提交到 git。Linux 还需要系统包 `libssl3t64` 与 `libnuma1`（Ubuntu 24.04 名称）。固定的 macOS dylib 部署目标为 macOS 13。 |
 | **TLS 材料** | 服务器证书与私钥，以及给客户端使用的 PEM 信任根包。见[服务器配置](server.md#证书)。 |
 | **Wintun 0.14.1**（可选） | Windows 归档在每个应用旁暂存 `wintun.dll`，供显式旧版 Windows TUN 启用；普通代理使用与归档 smoke 不会加载它。L3 Windows 客户端后端通过自己的显式 L3 启用项使用同一驱动。 |
@@ -101,14 +101,13 @@ python packaging/release/smoke.py \
 
 `--rid` 接受 `win-x64`、`linux-x64`、`linux-arm64`、`osx-x64` 或 `osx-arm64`。构建器通过 `scripts/ci/stage-msquic.py` 暂存并校验固定的 MsQuic 输入，将每个应用自包含发布（`DebugType=None`、`DebugSymbols=false`、`PublishReadyToRun=false`），用固定文件替换运行时包自带的任何 MsQuic 二进制，复制许可证/模板，并生成 `manifest.json`、`sbom.cdx.json`、`SHA256SUMS`、确定性归档与 `.sha256` 旁文件。`--native-dir`、`--offline`、`--archive` 与 `--dotnet` 供受控环境使用。代码树有未提交改动时默认拒绝构建；仅本地非再分发试验可传 `--allow-dirty`。
 
-旧 Windows 入口保留为兼容包装：
+Windows x64 归档由同一构建器直接构建（见上文第 2 步）：
 
 ```powershell
-pwsh -NoProfile -File packaging/windows-x64/build.ps1 \
-  -MsQuicPackage C:\path\to\Microsoft.Native.Quic.MsQuic.OpenSSL.2.6.5.nupkg
+python packaging/release/build.py --rid win-x64 --output-dir artifacts/windows-x64
 ```
 
-它会以 `--rid win-x64` 转发到同一构建器，默认输出到 `artifacts/windows-x64/`。输出被 git 忽略。资产矩阵、可复现性说明、手工原生暂存、移动预览打包与汇总索引见 [packaging/release/README.md](../../packaging/release/README.md)。
+输出被 git 忽略。资产矩阵、可复现性说明、手工原生暂存、移动预览打包与汇总索引见 [packaging/release/README.md](../../packaging/release/README.md)。
 
 ### 3. 手工发布与暂存（单个应用）
 

@@ -8,7 +8,7 @@ This page is for contributors and operators building from source. User-facing se
 
 - **.NET SDK 11.0.101** pinned by `global.json` (target framework `net11.0`).
 - **Python 3.10+** for MsQuic staging, documentation checks, and packaging helpers.
-- **PowerShell 7** (`pwsh`) for the Windows x64 packaging wrapper.
+- **PowerShell 7** (`pwsh`) for the optional Windows archive `smoke.ps1` script (the cross-platform `smoke.py` uses Python).
 - **MsQuic 2.6.5 OpenSSL** runtime staged by `scripts/ci/stage-msquic.py` for native-gated QUIC-STREAM/1 tests. Supported RIDs: `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-arm64`, `osx-x64`; binaries are not committed. Linux needs `libssl3t64` and `libnuma1`. macOS dylibs are built from pinned sources by `.github/workflows/build-msquic-darwin.yml`. Android and iOS are source-build manifest entries; see [MsQuic provenance](../../native/msquic/PROVENANCE.md), [Android client](android-client.md), and [iOS client](ios-client.md).
 - For the optional Linux L3 real-netns gate: a disposable Linux host with root, TUN, `iproute2`, `nftables`, conntrack, and `python3`. The script `scripts/v1/l3-linux-netns-test.sh` is root-only and never runs on Windows or macOS. See [QUIC-L3/1 host opt-in](l3-host.md).
 
@@ -34,38 +34,56 @@ dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/na
 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
 ```
 
-- Native integration cases are environment-gated. Set `TSUBASHARP_MSQUIC_INTEGRATION=1` (as above) to include them; without a staged runtime the build is managed-only and native tests are skipped.
-- `-p:MsQuicNativeDll` makes only the native-test projects self-contained for the host RID and copies the library beside the test assemblies. Relative paths resolve from the repository root. The staging helper verifies every archive/member against `native/msquic/manifest.json`.
-- Native-gated cases are loopback tests. CI stages pinned runtimes on Windows x64 and Ubuntu 24.04 x64. The `macos-native` job runs `QuicStreams.Tests`, `CLI.Tests`, and selected ServerHost native groups on macOS 15 arm64 and Intel; H3 ServerHost/Cover native groups run on Windows/Ubuntu x64 only. CI cross-builds `win-arm64` and `linux-arm64` outputs without executing them.
-- Independent platform gates (Linux L3 netns, macOS gateway kernel gate in `src/TsubasaSharp.L3.Hosts/README.md`, macOS client utun workflow) are not part of the main loopback matrix. These tests do not exercise remote nodes, lossy networks, mobile devices, or OpenWrt, and are not production qualification.
-- A separate local active-probe baseline can be run with `./scripts/v1/anti-detect-probe.ps1 -MsQuicNativeDll $msquic -ReportPath tmp/anti-detect/probe-report.json`. A baseline is not an anti-detection pass.
+On macOS, stage the pinned dylib for the host architecture (`osx-arm64` or `osx-x64`; use `osx-arm64` on Apple Silicon and `osx-x64` on Intel) and pass `libmsquic.dylib`:
+
+```bash
+python3 scripts/ci/stage-msquic.py --rid osx-arm64 --out-dir tmp/native-staged
+export TSUBASHARP_MSQUIC_INTEGRATION=1
+dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+```
+
+Staging creates `libmsquic.dylib` plus the versioned aliases `libmsquic.2.dylib` and `libmsquic.2.6.5.dylib`. `libmsquic.dylib` is the name `System.Net.Quic` loads on macOS; `Http3NativeRuntime` accepts the staged versioned aliases as well.
+
+`-p:MsQuicNativeDll` makes only the native-test projects self-contained for the current host RID (or an explicitly supplied RID) and copies the library beside the test assembly. Relative paths resolve from the repository root. Without it, the build is managed-only and native tests are skipped. The helper verifies every archive and member against `native/msquic/manifest.json` and fails on a missing or mismatched artifact.
+
+Native-gated cases are loopback tests. CI stages pinned runtimes and runs the native-gated suite on Windows x64 and Ubuntu 24.04 x64. The `macos-native` job runs the full `QuicStreams.Tests` and `CLI.Tests` projects plus the selected ServerHost native group (4 tests), on macOS 15 arm64 (`osx-arm64`) and Intel (`osx-x64`) against the pinned dylibs, with assertions that no selected test is skipped. The H3 `ServerHostHttp3NativeTests` group and Cover HTTP/3 native tests run on the Windows/Ubuntu x64 native legs but are not in the `macos-native` filter. The `build-test` macOS leg runs the managed suite, including the separate Network.framework TLS 1.3 opt-in step. CI cross-builds the `win-arm64` and `linux-arm64` CLI/ServerHost outputs with staged libraries without executing them. The Linux L3 gateway real-netns gate (`scripts/v1/l3-linux-netns-test.sh`, root-only), the recorded macOS gateway kernel gate in `src/TsubasaSharp.L3.Hosts/README.md`, and the separate `.github/workflows/v1-macos-l3-client-gate.yml` macOS client utun gate (CI run `52734662828`; passed again at main `650bcc98` in run `52740444092`) are independent of these main CI loopback jobs and are not counted in the main CI matrix. These tests do not exercise remote nodes, lossy networks, mobile platforms, or OpenWrt, and they are not production qualification.
+
+This tree has **94 projects** across two solutions: 87 in `TsubasaSharp.slnx` (47 source, 40 test) and 7 in `TsubasaSharp.Mobile.slnx` (5 source, 2 test). Dated test-suite and CI snapshots are recorded in [Status and limits](status.md); skipped tests are not passes. The iOS managed suite and native-gated tests remain opt-in as described below.
+
+The composed server's local active-probe baseline can be reproduced with the native-gated acceptance test described in [ADR-0001](../adr/ADR-0001-anti-detect-hardening.md):
+
+```powershell
+./scripts/v1/anti-detect-probe.ps1 -MsQuicNativeDll $msquic -ReportPath tmp/anti-detect/probe-report.json
+```
 
 ## Repository checks
 
 ```powershell
 python scripts/ci/check-v1-tree.py
 python scripts/ci/check-docs.py
+python -m unittest scripts/ci/test_check_docs.py -v
 python scripts/ci/stage-msquic.py --check-manifest
 python scripts/v1/privacy-scan.py --tracked
 ```
 
-- `check-v1-tree.py` verifies that the solutions and filter list exactly the tracked `*.csproj` files, with no retired project references or directories. The tree currently has **102 projects**: 95 in `TsubasaSharp.slnx` (51 source, 44 test) and 7 in the mobile solutions (5 source, 2 test).
-- `check-docs.py` verifies that English and Chinese page sets match, that every local link resolves (including Markdown anchors), that both READMEs participate, and that each page pair has the same ordered heading-level structure, fenced-code block count, and table count. The tree currently has **19 paired pages**.
+- `check-v1-tree.py` verifies that the solutions and filter list exactly the tracked `*.csproj` files, with no retired project references or directories. The tree currently has **94 projects**: 87 in `TsubasaSharp.slnx` (47 source, 40 test) and 7 in the mobile solutions (5 source, 2 test).
+- `check-docs.py` verifies that English and Chinese page sets match, that both READMEs participate, that local inline, HTML and reference-style links/definitions resolve (including Markdown anchors), and that each page pair has the same ordered heading-level structure, fenced-code language sequence, table shapes (row and cell counts), link count, and reference-definition count. It also rejects unclosed or mismatched fences, malformed table rows, and over-escaped Windows drive paths. The tree currently has **19 paired pages**; `python -m unittest scripts/ci/test_check_docs.py -v` runs the checker's regression self-tests.
 - `privacy-scan.py --tracked` scans tracked files for forbidden private/secret content and must report no findings.
 - `stage-msquic.py --check-manifest` validates the pinned MsQuic artifact manifest without network access.
 
 ## CI and current evidence
 
 - `.github/workflows/ci.yml` has **nine job definitions expanding to seventeen jobs**, covering repository checks, build/test on Windows/Ubuntu/macOS, native MsQuic legs, ARM64 cross-builds, Android and iOS previews, packaging for five desktop RIDs, and the aggregate release index.
-- The last all-green hosted CI run recorded for `origin/main` is **52965820860 at commit `4c610085`** (all jobs, including iOS, privacy, macOS gates, and CodeQL).
-- Local main **`d1094982`** is two merges ahead of `origin/main`: `54e15f4e` (Windows dual-stack L3 client + WinDivert gateway E2E gates) and `d1094982` (test-only UDP-FEC tail flake fix). Local docs/tree/privacy/build checks passed; **no hosted CI run is recorded for `d1094982`**.
+- The current tree merges main `469e56b1` (the `v1/agent/legacy-next` merge including legacy project removal and stale-count cleanup). The last all-green hosted CI run recorded for `origin/main` is **52965820860 at commit `4c610085`** (all jobs, including iOS, privacy, macOS gates, and CodeQL); it predates the legacy removal. **No hosted CI run is recorded for `469e56b1` or this documentation branch tip**; local tree, docs, privacy, manifest, and checker self-test checks are run before committing.
 - Mobile evidence: Android CI `52746219529` at `e7e0beae` (11/11 jobs; shared mobile core 106 managed + 4 native-gated = 110 tests) and iOS CI `52771984168` at `9db1e6a4` (12 jobs; unsigned simulator build, 55 managed tests). Neither has device runtime, signing/provisioning for iOS, VPN consent, Keystore, or store qualification.
 - Packaging run `52912422508` at `00f51fe1` passed 17/17. Artifacts are unsigned portable archives and labeled mobile previews; there is no tagged GitHub Release, signed installer/package, or OS service.
 - Platform L3 evidence and gaps are listed in [QUIC-L3/1 host opt-in](l3-host.md) and [Status and limits](status.md).
 
 ## Documentation workflow
 
-Documentation lives in paired pages under `docs/en/` and `docs/zh-CN/` with matching relative paths. When adding or renaming a page, update its counterpart, the navigation links in `index.md` and the READMEs, and run `python scripts/ci/check-docs.py`. English and Chinese pages must keep the same section order, heading levels, code-block count, and table count, and all local anchors must resolve. Commands, JSON field names, error codes, ranges, and link counts must stay aligned. Put unresolved design notes in internal trackers, not public instructions; never claim v1 completion or an unproven hard requirement.
+Documentation lives in paired pages under `docs/en/` and `docs/zh-CN/` with matching relative paths. When adding or renaming a page, update its counterpart, the navigation links in `index.md` and the READMEs, and run `python scripts/ci/check-docs.py`. English and Chinese pages must keep the same section order, heading levels, fenced-code language sequence, table shapes, link counts, and reference definitions, and all local links and anchors must resolve. Run the checker self-tests when changing the checker. Commands, JSON field names, error codes, ranges, and link counts must stay aligned. Put unresolved design notes in internal trackers, not public instructions; never claim v1 completion or an unproven hard requirement.
 
 ## Release packaging (v1.0.0 candidate)
 
@@ -80,7 +98,17 @@ python packaging/release/smoke.py \
 
 `--rid` accepts `win-x64`, `linux-x64`, `linux-arm64`, `osx-x64`, and `osx-arm64`. `build.py` checks version agreement, refuses dirty tracked trees unless `--allow-dirty`, stages and hash-verifies MsQuic, publishes CLI/ServerHost/Desktop, replaces runtime-pack MsQuic files with the pinned set, and collects licenses, config templates, SBOM/checksum manifests, and `smoke.py`. Outputs go to `artifacts/release/` (ignored by git): a bundle directory, a deterministic archive, and a `.sha256` sidecar. `smoke.py` checks checksums and manifest coverage, PE/ELF/Mach-O architecture, native pins, bundled licenses/SBOM, template schema, and (unless skipped) a real packaged loopback flow with synthetic PKI/tokens. Use `--expected-commit <sha>` in CI.
 
-Mobile preview packaging is separate:
+The Windows x64 archive is built directly by the same builder:
+
+```powershell
+python packaging/release/build.py --rid win-x64 --output-dir artifacts/windows-x64
+```
+
+The builder stages and verifies pinned MsQuic inputs from `native/msquic/manifest.json` (default output `artifacts/release/`); `--archive <nupkg>` and `--native-dir <dir>` remain available for controlled offline inputs. Do not edit the generated bundle after manifest/checksum assembly.
+
+`smoke.py` is dependency-free (Python standard library) and covers `SHA256SUMS` and manifest coverage, source commit/cleanliness, PE/ELF/Mach-O architecture, native MsQuic pins, Wintun on Windows, bundled NuGet license texts and non-`NOASSERTION` SBOM assertions, config-template schema, CycloneDX 1.5 SBOM consistency, archive sidecar/members/Unix executable modes, packaged CLI `help`, ServerHost `--help`, CLI `check-config` on the client template, and (unless `--skip-loopback`) a real packaged loopback flow: synthetic PKI/tokens, ephemeral listener ports, SOCKS5 -> QUIC-STREAM/1 -> TCP echo (8193 bytes), token-leak checks and cleanup. `--skip-run` is static cross-bundle validation only; `--skip-loopback` skips only the local flow. Use `--expected-commit <sha>` in CI.
+
+Mobile preview packaging is separate and preserves explicit signing/runtime labels:
 
 ```bash
 python packaging/release/package_mobile.py --kind android --apk <release-apk> --output-dir dist
@@ -98,10 +126,9 @@ These commands inspect ZIP/app and native members and emit a deterministic zip w
 | `docs/en/`, `docs/zh-CN/` | Paired English and Chinese documentation |
 | `scripts/ci/` | Repository checks, manifest validation, pinned native staging, build helpers |
 | `scripts/v1/` | Privacy scan and acceptance probe scripts |
-| `packaging/release/` | v1.0.0 portable archive pipeline, mobile preview packaging, release index, smoke and unit tests |
-| `packaging/windows-x64/` | Compatibility wrapper for the Windows x64 archive builder and PowerShell smoke |
-| `native/` | Native-binary provenance, license texts, pinned manifest (no binaries committed) |
-| `tools/` | Desktop/app assets and helper tooling |
+| `packaging/release/` | v1.0.0 portable archive pipeline (CLI/ServerHost/Desktop), mobile preview packaging, release index, smoke and unit tests |
+| `packaging/windows-x64/` | PowerShell `smoke.ps1` source bundled into Windows archives (static bundle/native/checksum checks and loopback smoke) |
+| `native/` | Native-binary provenance, license texts, and pinned manifest (no MsQuic binaries committed) |
 
 ## Contribution rules
 

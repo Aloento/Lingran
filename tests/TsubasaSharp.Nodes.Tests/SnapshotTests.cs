@@ -62,7 +62,7 @@ public sealed class SnapshotTests
         Assert.True(File.Exists(firstPath));
         string persisted = await File.ReadAllTextAsync(firstPath);
         Assert.DoesNotContain(TestData.Token(0), persisted, StringComparison.Ordinal);
-        Assert.DoesNotContain(TestData.SubscriptionUri, persisted, StringComparison.Ordinal);
+        Assert.DoesNotContain("synthetic-subscription-route-token", persisted, StringComparison.Ordinal);
         Assert.DoesNotContain("\"credentials\"", persisted, StringComparison.Ordinal);
         await ExpectCode(() => store.ConfirmAsync(preview1), "sequence_conflict");
 
@@ -203,7 +203,7 @@ public sealed class SnapshotTests
         Assert.Equal(json, Ts1SnapshotCodec.Serialize(parsed));
         Assert.Contains("\"format\":\"ts1-snapshot\"", json);
         Assert.DoesNotContain(TestData.Token(0), json, StringComparison.Ordinal);
-        Assert.DoesNotContain(TestData.SubscriptionUri, json, StringComparison.Ordinal);
+        Assert.DoesNotContain("synthetic-subscription-route-token", json, StringComparison.Ordinal);
         using (JsonDocument document = JsonDocument.Parse(json))
         {
             string[] rootFields = document.RootElement.EnumerateObject().Select(property => property.Name).ToArray();

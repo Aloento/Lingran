@@ -8,6 +8,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.Cover.Tests" />
     <InternalsVisibleTo Include="TsubasaSharp.ServerHost" />
+    <InternalsVisibleTo Include="TsubasaSharp.ServerHost.Tests" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../TsubasaSharp.MsQuic.Hosting/TsubasaSharp.MsQuic.Hosting.csproj" />

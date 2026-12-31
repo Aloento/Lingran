@@ -64,12 +64,12 @@
 ## 已验证证据（2026-12-30）
 
 - **本地 Windows .NET SDK 11.0.101 与 iOS 工作负载 27.3.11109：** `dotnet test tests/TsubasaSharp.Mobile.iOS.Tests/TsubasaSharp.Mobile.iOS.Tests.csproj -c Release` 通过 **55/55**（0 失败、0 跳过）。`dotnet build src/TsubasaSharp.Mobile.iOS.Tunnel/TsubasaSharp.Mobile.iOS.Tunnel.csproj -t:Compile -c Release -p:RuntimeIdentifier=iossimulator-arm64` 与针对 `src/TsubasaSharp.Mobile.iOS/TsubasaSharp.Mobile.iOS.csproj` 的同一命令均为 0 警告、0 错误。Windows 上的 `-t:Compile` 只是托管/源码生成证据，不链接原生应用。Unix 仅属主密钥权限测试在 Windows 提前返回，在 macOS CI 上实际执行。
-- **GitHub Actions CI run [`52771984168`](https://github.com/Aloento/Tsubasa-Sharp/actions/runs/52771984168)，commit `9db1e6a4`（iOS L3 切片已合并 main `ced5a8bb`）：** 工作流 **成功**，全部 **12 个**展开任务通过；仓库 `checks` 通过（隐私 0 发现、17 对双语文档、102 个项目、清单有效）。
+- **GitHub Actions CI run [`52771984168`](https://github.com/Aloento/Tsubasa-Sharp/actions/runs/52771984168)，commit `9db1e6a4`（iOS L3 切片已合并 main `ced5a8bb`）：** 工作流 **成功**，全部 **12 个**展开任务通过；仓库 `checks` 通过（隐私 0 发现、双语文档与项目树检查通过、清单有效）。
 - **`ios-native-build` 任务 [`163339073560`](https://github.com/Aloento/Tsubasa-Sharp/actions/jobs/163339073560) 成功：** 在 `xcode-27` runner 与 Xcode 27.3 上从固定源码构建两个静态归档，按清单固定值校验字节与 SHA-256，并上传未提交的归档。上表的两个固定哈希再次由这次独立 CI 构建重现确认。
 - **`ios-build` 任务 [`163341725214`](https://github.com/Aloento/Tsubasa-Sharp/actions/jobs/163341725214) 成功：** 运行同样的 **55/55** 托管测试，然后以 `EnableCodeSigning=false` 和下载的模拟器 `libmsquic.a` 为 `iossimulator-arm64` 构建应用与扩展；构建结果为 **0 错误、12 条警告**（构建耗时 00:06:51.37）。验证了未签名 `.app`、内嵌 `.appex`、bundle id、扩展点、principal class、appex 可执行文件为 `arm64`、不存在动态 `libmsquic` 依赖。appex 导出 `MsQuicOpenVersion`（唯一直接 P/Invoke 入口），其完整符号表包含静态链接的内部符号 `MsQuicClose` 与 `SSL_CTX_new`；主应用可执行文件也导出 `MsQuicOpenVersion`。12 条警告是既有的 `TsubasaSharp.RuleSets.Tool` 宿主文件 `PublishFolderType` 提示，不是 iOS 代码警告。
 - **整个工作流状态：** run `52771984168`（commit `9db1e6a4`）**成功**：全部 12 个展开任务通过，包括桌面/原生套件与两个 iOS 任务。更早的 run `52756280980`（代码提交 `6ed0acf1`）的 `checks`、`ios-native-build` 与 `ios-build` 任务也已成功，但整体仅因无关的桌面 `QuicLook` 测试任务失败；随后合并 main `ced5a8bb` 引入了确定性的 QuicLook 时序修复。该 run 之后分支合并了后续 main `267e82ba`（有界 HARQ 反馈修复，不涉及 iOS 代码）并做纯文档引用更新；最终 tip 的仓库检查另行运行（见[状态与限制](status.md)）。
 - **工具链说明：** .NET 11 iOS 工作负载 27.3 要求 Xcode 27.3；`macos-latest` 提供 Xcode 26.6，`xcode-27` 镜像默认选中 27.1，因此任务显式选择 `/Applications/Xcode_27.3.app`。iOS 27 需要 `UIApplicationSceneManifest`（MT7199）；Avalonia.iOS 12.2.2 动态提供场景委托，因此应用 manifest 只声明单场景，不写静态具名配置。模拟器构建以 `EnableCodeSigning=false` 保持未签名；真机/归档构建仍需要真实签名。
-- **仓库守卫：** 102 个项目（56 源码、46 测试：`TsubasaSharp.slnx` 95 个，`TsubasaSharp.Mobile.slnx` 7 个）、17 对双语文档、隐私扫描 0 条发现。`android-build` 任务直接构建 Android 项目而非整个移动解决方案，因为解决方案现在也包含 iOS 项目。
+- **仓库守卫：** 94 个项目（52 源码、42 测试：`TsubasaSharp.slnx` 87 个，`TsubasaSharp.Mobile.slnx` 7 个）、19 对双语文档（`check-docs.py` 校验链接、锚点与中英文结构，其 9 项自测通过）、隐私扫描 0 条发现。`android-build` 任务直接构建 Android 项目而非整个移动解决方案，因为解决方案现在也包含 iOS 项目。
 - **尚无新的本地完整代码树测试运行：** 本地本切片只运行了受影响的 iOS 托管套件（55 项）与仓库守卫；CI run `52771984168` 覆盖仓库 CI 矩阵，但本分支不声明新的本地完整桌面/移动/原生测试套件快照。
 
 ## 尚未验证及后续工作

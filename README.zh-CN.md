@@ -75,9 +75,9 @@ python scripts/ci/check-docs.py
 python scripts/v1/privacy-scan.py --tracked
 ```
 
-代码树在两个解决方案中共有 **102 个项目**，并有 **19 对双语文档页面**；`check-v1-tree.py` 与 `check-docs.py` 校验这些边界。CI 工作流有 9 个任务定义，展开为 17 个任务。本地 main 记录的最新全绿托管运行为 **提交 4c610085 的 run 52965820860**（全部任务通过，包括 iOS、隐私、macOS 门禁与 CodeQL）。本地 main **d1094982** 比它领先两次合并，已通过本地文档/项目树/隐私/构建检查，但尚未运行托管 CI。各项检查做了什么、没有证明什么，见[状态与限制](docs/zh-CN/status.md)。
+截至 2026-12-31，本代码树包含两个解决方案共 **94 个项目**：`TsubasaSharp.slnx` 有 87 个（47 个源码、40 个测试），`TsubasaSharp.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试）。`check-v1-tree.py` 校验项目/代码树边界并拒绝已移除的旧项目引用；`check-docs.py` 校验 **19 对双语文档页面**的链接、锚点、引用定义、围栏代码块、表格形态与中英文结构对齐，并自带检查器自测。带日期的测试与 CI 快照见[状态与限制](docs/zh-CN/status.md)，QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。`origin/main` 最后记录的托管全绿 CI 是**提交 4c610085 的 run 52965820860**，早于旧项目移除；当前 main 基线 `469e56b1` 或本文档分支尚无托管运行记录。
 
-构建要求、固定 SDK、暂存原生运行时与原生门控测试命令见[开发与测试](docs/zh-CN/development.md)。v1.0.0 便携归档流水线位于 [packaging/release](packaging/release/README.md)：它构建确定性的 CLI、ServerHost 与 Desktop 预览归档，在原生运行器上验证，打包带标注的移动预览，并汇总校验和/SBOM 来源。这些是未签名便携归档，不是安装器、签名软件包、系统服务或带标签的 GitHub Release。
+构建要求、固定 SDK、暂存原生运行时与原生门控测试命令见[开发与测试](docs/zh-CN/development.md)。v1.0.0 便携发布流水线位于 [packaging/release](packaging/release/README.md)：为 Windows x64、Linux x64/arm64 与 macOS x64/arm64 构建 CLI、ServerHost 与 Desktop 预览的确定性归档，打包 CI 产出的带明确标注 Android 调试签名预览与未签名 iOS 模拟器预览，在对应原生运行器上验证，并汇总校验和/SBOM 来源。`packaging/windows-x64/` 仅保留随 Windows 归档打包的 PowerShell smoke 脚本；归档构建器为 `packaging/release/build.py`。这些是未签名便携归档，不是安装器、签名软件包、系统服务，也不是带标签的 GitHub Release。
 
 ## 许可
 
