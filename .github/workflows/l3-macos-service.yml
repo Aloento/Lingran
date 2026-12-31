@@ -1,0 +1,156 @@
+name: L3 macOS LaunchDaemon service
+
+# Real macOS LaunchDaemon gate for the L3 gateway installer. Unit tests use a fake launchctl/filesystem seam and run
+# without privileges. The guarded sudo step installs a unique test plist running /bin/sleep via the production C#
+# installer, verifies real launchctl status and plist ownership, proves modified-plist refusal, and uninstalls completely.
+# It does not start ServerHost or claim routed L3 traffic, a signed PKG or notarization.
+
+on:
+  push:
+    branches:
+      - "v1/agent/l3-macos-next"
+      - main
+    paths:
+      - 'src/TsubasaSharp.L3.Hosts/**'
+      - 'src/TsubasaSharp.ServerHost/**'
+      - 'tests/TsubasaSharp.L3.Hosts.Tests/**'
+      - 'tests/TsubasaSharp.ServerHost.Tests/**'
+      - '.github/workflows/l3-macos-service.yml'
+  pull_request:
+    paths:
+      - 'src/TsubasaSharp.L3.Hosts/**'
+      - 'src/TsubasaSharp.ServerHost/**'
+      - 'tests/TsubasaSharp.L3.Hosts.Tests/**'
+      - 'tests/TsubasaSharp.ServerHost.Tests/**'
+      - '.github/workflows/l3-macos-service.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-l3-service-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+  DOTNET_CLI_UI_LANGUAGE: "en"
+
+jobs:
+  macos-service:
+    name: macOS L3 LaunchDaemon service gate
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET (global.json)
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Record toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -a
+          dotnet --info
+
+      - name: Restore and build L3 host tests (Release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet restore tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj
+          dotnet build tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-restore --nologo
+
+      - name: Run L3 host tests (real LaunchDaemon gate skipped without env)
+        run: dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo --logger "console;verbosity=minimal"
+
+      - name: Restore and build ServerHost tests (Release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet restore tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj
+          dotnet build tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj -c Release --no-restore --nologo
+
+      - name: Run ServerHost service command tests (unprivileged)
+        run: dotnet test tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj -c Release --no-build --no-restore --nologo --filter "FullyQualifiedName~ServerHostMacOsServiceTests" --logger "console;verbosity=minimal"
+
+      - name: Prepare evidence directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          rm -f artifacts/macos-service-gate.markers artifacts/macos-service-gate.log artifacts/macos-service-render.log
+
+      - name: Real macOS launchctl LaunchDaemon gate (sudo, guarded harness)
+        shell: bash
+        run: |
+          set -euo pipefail
+          DOTNET_BIN="$(command -v dotnet)"
+          sudo env \
+            TSUBASA_MACOS_L3_SERVICE_GATE=1 \
+            TSUBASA_MACOS_L3_SERVICE_GATE_EVIDENCE="$GITHUB_WORKSPACE/artifacts/macos-service-gate.markers" \
+            DOTNET_ROOT="$(dirname "$DOTNET_BIN")" \
+            DOTNET_CLI_HOME=/tmp/tsl3-service-dotnet-root \
+            DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+            DOTNET_NOLOGO=1 \
+            DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
+            DOTNET_CLI_UI_LANGUAGE=en \
+            "$DOTNET_BIN" test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj \
+              -c Release --no-build --no-restore --nologo \
+              --filter "FullyQualifiedName~TsubasaSharp.L3.Hosts.Tests.MacOsLaunchDaemonIntegrationTests" \
+              --logger "console;verbosity=detailed" 2>&1 | tee artifacts/macos-service-gate.log
+          grep -Fxq "[macos-service-gate] launchctl-install-status-ownership-uninstall completed" artifacts/macos-service-gate.markers
+
+      - name: Real macOS ServerHost service render command (sudo, config preflight only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          DOTNET_BIN="$(command -v dotnet)"
+          sudo env \
+            TSUBASA_MACOS_L3_SERVICE_GATE=1 \
+            TSUBASA_MACOS_L3_SERVICE_GATE_EVIDENCE="$GITHUB_WORKSPACE/artifacts/macos-service-gate.markers" \
+            DOTNET_ROOT="$(dirname "$DOTNET_BIN")" \
+            DOTNET_CLI_HOME=/tmp/tsl3-service-dotnet-root \
+            DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+            DOTNET_NOLOGO=1 \
+            DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
+            DOTNET_CLI_UI_LANGUAGE=en \
+            "$DOTNET_BIN" test tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj \
+              -c Release --no-build --no-restore --nologo \
+              --filter "FullyQualifiedName~TsubasaSharp.ServerHost.Tests.ServerHostMacOsServiceTests.Service_render_on_macos_outputs_only_a_validated_l3_gateway_plist_and_warns_on_stderr" \
+              --logger "console;verbosity=detailed" 2>&1 | tee artifacts/macos-service-render.log
+          grep -Fxq "[macos-service-gate] serverhost-service-render completed" artifacts/macos-service-gate.markers
+
+      - name: Verify no test LaunchDaemon remains
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if compgen -G '/Library/LaunchDaemons/com.tsubasasharp.l3gate.*.plist' > /dev/null; then
+            echo '::error title=macOS L3 service gate::A test LaunchDaemon plist remains after the gate.'
+            ls -l /Library/LaunchDaemons/com.tsubasasharp.l3gate.*.plist || true
+            exit 1
+          fi
+          if compgen -G '/Library/Application Support/TsubasaSharp/launchd/com.tsubasasharp.l3gate.*.json' > /dev/null; then
+            echo '::error title=macOS L3 service gate::A test ownership record remains after the gate.'
+            ls -l '/Library/Application Support/TsubasaSharp/launchd'/com.tsubasasharp.l3gate.*.json || true
+            exit 1
+          fi
+          echo 'No test LaunchDaemon plist or ownership record remains.'
+
+      - name: Upload macOS service gate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-l3-service-gate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/macos-service-*
+          if-no-files-found: ignore
+          retention-days: 14

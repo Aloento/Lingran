@@ -199,7 +199,7 @@ TsubasaSharp.ServerHost token rotate --store <dir> --id <guid> [--lifetime-days 
 
 - **端口：** LegacyV0 需要 cover 的 TCP 端口（例如 443）和独立的 `quicStream` UDP 端口（例如 8443）。`http3Exit` 在匹配的 cover 端口上同时服务两者。请在主机防火墙放行对应的 TCP 与 UDP 端口。
 - **出口不做 DNS：** 客户端发送数值目标，服务端只授权并连接这些数值。需要域名解析时，由客户端通过自定义 DNS 配置完成。
-- **仅前台：** 没有系统服务、看门狗、守护进程模式或安装器。进程退出，服务器即停止。
+- **仅前台：** `serve` 本身不集成系统服务、看门狗或守护进程模式；进程退出，服务器即停止。macOS 另有未签名的 `service render|install|status|uninstall` 辅助命令，仅生成/安装 L3 网关的 LaunchDaemon plist，不是进程监管器。
 - **失败关闭：** 没有匹配的允许规则，或证书/令牌存储配置无效时，服务器拒绝启动或拒绝流。没有开放中继或直连回退。
 - **后续：** 配置[客户端](client.md)，查看[安全与信任](security.md)，或在[故障排查](troubleshooting.md)中查找错误原因。
 

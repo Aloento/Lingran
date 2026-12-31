@@ -3,7 +3,7 @@
 **English** | [简体中文](../zh-CN/install.md) · [Documentation index](index.md)
 
 > [!IMPORTANT]
-> Version metadata is now **1.0.0** and reproducible portable archives exist for Windows x64, Linux x64/arm64 and macOS x64/arm64. They are unsigned portable archives, not installers, MSI/DEB/RPM/PKG packages, OS services, or a tagged/published GitHub Release. Android and iOS are separately labeled preview artifacts: debug-signed APK and unsigned simulator app, with no device runtime claim. No production qualification is claimed.
+> Version metadata is now **1.0.0** and reproducible portable archives exist for Windows x64, Linux x64/arm64 and macOS x64/arm64. They are unsigned portable archives, not installers, MSI/DEB/RPM/PKG packages, general OS services, or a tagged/published GitHub Release. On macOS the ServerHost binary alone offers an unsigned `service` helper for an L3 LaunchDaemon plist; archives preinstall no service. Android and iOS are separately labeled preview artifacts: debug-signed APK and unsigned simulator app, with no device runtime claim. No production qualification is claimed.
 
 ## What you need
 
@@ -66,7 +66,7 @@ This checks every `SHA256SUMS` entry, manifest payload hashes, bundled per-packa
 
 The Android and iOS preview zips are separate artifacts with their own `manifest.json`, `sbom.cdx.json`, `SHA256SUMS`, `licenses/` and README. They are not part of the desktop archives. See [Android client foundation](android-client.md) and [iOS client foundation](ios-client.md) for configuration and all runtime limits.
 
-No systemd unit, Windows service, installer, uninstaller, auto-updater, firewall rule or OS proxy mutation is installed by any archive. Continue with the [Quick start](quick-start.md).
+No systemd unit, Windows service, installer, uninstaller, auto-updater, firewall rule or OS proxy mutation is installed by any archive. The macOS L3 LaunchDaemon helper is an explicit operator command and installs nothing during extraction. Continue with the [Quick start](quick-start.md).
 
 ## Option B: Build and package from source
 
@@ -147,7 +147,7 @@ On Unix use `./cli/tsubasa help` and `./server/TsubasaSharp.ServerHost --help`. 
 - **Windows TUN:** `wintun.dll` (0.14.1) is staged beside each Windows app; the explicit TUN mode still requires an elevated terminal, configuration and OS-side setup. It is not exercised by archive smoke. See [Windows TUN opt-in](windows-tun.md).
 - **System proxy:** no extra binary is needed; configuration and per-run consent flags are required. Real OS proxy mutation is not verified.
 - **Linux network tuning:** root plus `--consent` is required for `network-tuning apply/restore`; see [Protocols and platform helpers](protocols.md#platform-helpers-explicit-opt-in).
-- **System services:** none are provided. ServerHost and the CLI are foreground processes; use your own service manager only after reviewing their foreground lifecycle and security requirements.
+- **System services:** none are preinstalled; ServerHost and the CLI run in the foreground. On macOS, `ServerHost service render|install|status|uninstall` is an unsigned, opt-in L3-only LaunchDaemon plist lifecycle helper (see [L3 host](l3-host.md#macos-launchdaemon-service-helper)); starting ServerHost under launchd and signed packages remain unproven.
 
 ## Next steps
 

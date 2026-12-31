@@ -20,6 +20,7 @@ public static class ServerHostCommandLine
         "  TsubasaSharp.ServerHost serve --config <file> [options]\n" +
         "  TsubasaSharp.ServerHost check-config --config <file> [options]\n" +
         "  TsubasaSharp.ServerHost token <issue|list|revoke|rotate> --store <directory> [options]\n" +
+        "  TsubasaSharp.ServerHost service <render|install|status|uninstall> [options]\n" +
         "\n" +
         "Options:\n" +
         "  --config <file>                     Explicit ServerConfig JSON file (required)\n" +
@@ -77,6 +78,10 @@ public static class ServerHostCommandLine
         if (command == "token")
         {
             return await ServerHostTokenCommandLine.RunAsync(args, output, error, cancellationToken).ConfigureAwait(false);
+        }
+        if (command == "service")
+        {
+            return await ServerHostMacOsServiceCommandLine.RunAsync(args, output, error, suppliedOptions, cancellationToken).ConfigureAwait(false);
         }
         if (command is not ("serve" or "check-config"))
         {

@@ -3,7 +3,7 @@
 **简体中文** | [English](../en/install.md) · [文档索引](index.md)
 
 > [!IMPORTANT]
-> 版本元数据现为 **1.0.0**，并已提供 Windows x64、Linux x64/arm64 与 macOS x64/arm64 的可复现便携归档。它们是未签名便携归档，不是安装器、MSI/DEB/RPM/PKG 软件包、系统服务，也不是带标签/已发布的 GitHub Release。Android 与 iOS 是分别标注的预览产物：调试签名 APK 与未签名模拟器应用，不声明设备运行时验证。不声明生产资格。
+> 版本元数据现为 **1.0.0**，并已提供 Windows x64、Linux x64/arm64 与 macOS x64/arm64 的可复现便携归档。它们是未签名便携归档，不是安装器、MSI/DEB/RPM/PKG 软件包、通用系统服务，也不是带标签/已发布的 GitHub Release。macOS 上 ServerHost 二进制单独提供未签名的 `service` 辅助命令管理 L3 LaunchDaemon plist；归档不会预装服务。Android 与 iOS 是分别标注的预览产物：调试签名 APK 与未签名模拟器应用，不声明设备运行时验证。不声明生产资格。
 
 ## 需要什么
 
@@ -66,7 +66,7 @@ python smoke.py
 
 Android 与 iOS 预览 zip 是独立产物，各自包含 `manifest.json`、`sbom.cdx.json`、`SHA256SUMS`、`licenses/` 与 README，不属于桌面归档。配置方式与全部运行时限制见 [Android 客户端基础](android-client.md) 与 [iOS 客户端基础](ios-client.md)。
 
-任何归档都不会安装 systemd 单元、Windows 服务、安装器、卸载器、自动更新、防火墙规则或修改操作系统代理。接下来请看[快速开始](quick-start.md)。
+任何归档都不会安装 systemd 单元、Windows 服务、安装器、卸载器、自动更新、防火墙规则或修改操作系统代理；解压也不会安装任何文件。macOS L3 的 LaunchDaemon 辅助命令是显式运维命令，不在解压时安装任何东西。接下来请看[快速开始](quick-start.md)。
 
 ## 方式 B：从源码构建与打包
 
@@ -147,7 +147,7 @@ Unix 上使用 `./cli/tsubasa help` 与 `./server/TsubasaSharp.ServerHost --help
 - **Windows TUN：** `wintun.dll`（0.14.1）已暂存在每个 Windows 应用旁；显式 TUN 模式仍需管理员权限终端、配置和系统侧设置。归档 smoke 不会执行它。见 [Windows TUN 启用](windows-tun.md)。
 - **系统代理：** 不需要额外二进制；需要配置与单次运行的同意标志。尚未验证真实操作系统代理变更。
 - **Linux 网络调优：** `network-tuning apply/restore` 需要 root 加 `--consent`；见[协议与平台辅助](protocols.md#platform-helpers-explicit-opt-in)。
-- **系统服务：** 不提供。ServerHost 与 CLI 都是前台进程；仅在你审阅其前台生命周期与安全要求后，才使用自己的服务管理器。
+- **系统服务：** 不预装；ServerHost 与 CLI 都是前台进程。macOS 上提供未签名、显式启用的 L3 专用 `ServerHost service render|install|status|uninstall` LaunchDaemon plist 生命周期辅助命令（见 [L3 宿主](l3-host.md#macos-launchdaemon-service-helper)）；在 launchd 下启动 ServerHost 及签名软件包仍未证明。
 
 ## 后续步骤
 

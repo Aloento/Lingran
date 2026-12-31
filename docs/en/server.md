@@ -199,7 +199,7 @@ TsubasaSharp.ServerHost token rotate --store <dir> --id <guid> [--lifetime-days 
 
 - **Ports:** LegacyV0 needs the cover TCP port (for example 443) and the separate `quicStream` UDP port (for example 8443). `http3Exit` serves both on the matching cover port. Open the corresponding TCP and UDP ports on the host firewall.
 - **No exit DNS:** clients send numeric destinations; the server authorizes and connects to those numbers. Name resolution, when used, happens on the client through its custom DNS configuration.
-- **Foreground only:** there is no system service, watchdog, daemon mode, or installer. If the process exits, the server stops.
+- **Foreground only:** `serve` has no system service integration, watchdog, daemon mode, or installer; if the process exits, the server stops. On macOS, the separate unsigned `service render|install|status|uninstall` helper only generates/installs a LaunchDaemon plist for the L3 gateway; it is not a process supervisor.
 - **Fail closed:** without a matching allow rule, or with an invalid certificate/token-store setup, the server refuses to start or refuses the flow. There is no open relay or direct fallback.
 - **Next:** configure the [Client](client.md), review [Security and trust](security.md), or fix errors in [Troubleshooting](troubleshooting.md).
 
