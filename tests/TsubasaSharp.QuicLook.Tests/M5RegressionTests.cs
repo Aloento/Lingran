@@ -72,10 +72,10 @@ public sealed class M5RegressionTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         for (int iteration = 0; iteration < 40; iteration++)
         {
-            // This test deliberately opens 40 fresh handshakes in a loop. Do not let the
-            // synthetic server's short receive timeout turn CI scheduling jitter into a
-            // silent incomplete server handshake; the client still has a bounded timeout.
-            using var server = new SyntheticQuicServer(StreamOptions with { ReceiveTimeoutMs = 0 });
+            // This test deliberately opens 40 fresh handshakes in a loop. The synthetic server
+            // has no idle receive deadline (only disposal stops it), so CI scheduling jitter
+            // cannot turn into a silent incomplete server handshake.
+            using var server = new SyntheticQuicServer(StreamOptions);
             using var proxy = new CapturingUdpProxy(server.Port);
             LookQuicConnection connection;
             try
@@ -123,7 +123,7 @@ public sealed class M5RegressionTests
         if (completion.IsCompletedSuccessfully)
         {
             SyntheticServerOutcome outcome = completion.Result;
-            return $"completed (clientHello={outcome.ClientHelloLength}, initialAck={outcome.ClientInitialAckReceived}, finishedValid={outcome.ClientFinishedValid}, handshakeDoneSent={outcome.HandshakeDoneSent})";
+            return $"completed (clientHello={outcome.ClientHelloLength}, initialAck={outcome.ClientInitialAckReceived}, finishedValid={outcome.ClientFinishedValid}, handshakeDoneSent={outcome.HandshakeDoneSent}, error={outcome.Error ?? "none"})";
         }
         if (completion.IsFaulted) return "faulted: " + completion.Exception?.GetBaseException().Message;
         return completion.Status.ToString();
