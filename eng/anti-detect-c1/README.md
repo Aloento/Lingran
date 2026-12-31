@@ -1,6 +1,9 @@
 # C1 anti-detect evaluation harness (implementation preparation only)
 
 **Status: C1 IMPLEMENTATION PREPARATION — NOT A GATE CLAIM.**
+Branch `v1/agent/anti-detect-c1-release` adds the offline release-grade gate wrapper
+(`c1/gate.py`, `c1/package.py`, `RELEASE-GATE-PREREGISTRATION.md`); its Linux capture
+path has not yet been executed on a routed testbed and no gate run is authorized.
 Branch: `v1/eval/anti-detect-c1-generator-v2` (worktree `C:/Codes/Tsubasa-Sharp-wt/anti-detect-c1-generator-v2`, based on reviewed `7a427072`); prior branch `v1/eval/anti-detect-c1` at `7a427072` remains untouched.
 Controlling design: `tmp/v1.0.0-run/reports/anti-detect-eval-c1-design.md` SHA-256
 `38388c0be0ba00210233297a4c73012f3d6d72f02164156c7d0cfaa93fc3933a`; plan v1.2
@@ -32,9 +35,13 @@ engineering checks only. They can never satisfy, weaken, replace, or count towar
 | `c1/mechanics.py` | NON-GATE synthetic mechanics dry-run + synthetic resource extrapolation |
 | `c1/smoke.py` | NON-GATE loopback direct-target smoke for all workloads and normal profiles |
 | `c1/cli.py` | train / evaluate / adjudicate command wrappers (custodian key via env) |
+| `c1/gate.py` | Release-grade gate manifest/approval/planning/preflight and Linux routed capture: per-session macvlan client namespaces, client-edge tcpdump, fresh tunnel candidate process per session, whole-block infrastructure retry, host-load monitor, capture ledger; never writes approvals/verdicts |
+| `c1/package.py` | Release-grade capture validation, encrypted D/B/custodian package build + attestation, package verification, role-separated blind red-team handoff, score-submission ID validation |
+| `RELEASE-GATE-PREREGISTRATION.md` | Frozen pre-registration contract for the release-grade C1 gate candidate path (schema, budgets, protocol, R1/R2, verdict, resources, blockers) |
 | `tests/test_c1.py` | Unit/regression tests; slow local workload/mechanics tests gated by `C1_SLOW_TESTS=1` |
 | `tests/test_generator_v2.py` | Generator v2 unit tests (frozen caps, bucket bounds/deadline, campaign manifest cap validation) and short local all-profile mechanics tests |
 | `tests/test_pilot.py` | Unit tests for pilot manifest/approval gating, counts, envelopes, projection pass/fail-closed rules, PCAP TCP/QUIC observations and U2 config (no capture) |
+| `tests/test_gate_release.py` | Offline tests for release gate manifest/approval rejection, budget/headroom projections, schedules, freeze/artifact checks, block retry, capture ledger validation, custody privacy/label binding, calibration-score emission, R1/R2 handoff/submission checks |
 | `requirements.txt` | Python dependencies (LightGBM + cryptography are required for gate mode) |
 | `campaign-manifest.example.json` | Non-secret non-gate manifest template |
 | `HANDOFF-REDTEAM.md` | Custody chain, R1/R2 procedure, denominators/adjudication, attestation checklist |
@@ -157,6 +164,50 @@ Output progress/session/result labels are always hard-coded `NOT_A_GATE`, never 
 manifest. The normal runner is sequential synthetic templates without concurrent background
 profiles or per-session namespaces, so gate capture is intentionally blocked until the approved
 gate orchestration is implemented and validated on the Linux testbed.
+
++## Release-grade gate candidate path (implemented offline; NOT RUN, NOT VALIDATED ON LINUX)
+
+The release wrapper is separate from the non-gate runners and preserves every frozen gate,
+threshold, workload, split and sample count. It requires a lead-issued exact-hash approval and
+refuses placeholders, loopback/on-host paths, unverified artifacts/code, over-budget projections,
+non-frozen rate caps, insufficient slots/pool, and any host-load anomaly.
+
+    # Offline planning (no approval file is ever written by this code)
+    python -m c1.gate validate --manifest <gate-manifest.json>
+    python -m c1.gate plan --manifest <gate-manifest.json> --out <new-plan-dir>
+    python -m c1.gate preflight --manifest <manifest> --approval <lead-approval.json> --code-root <eng/anti-detect-c1> --deploy-root <host-deploy-root> --offline-only
+    # Linux routed capture host only, after separate exact-hash lead GO
+    python -m c1.gate run --manifest <manifest> --approval <lead-approval.json> --plan-dir <plan> --code-root <eng/anti-detect-c1> --deploy-root <host-deploy-root>
+    # Package (Fernet key env only, never in files/logs)
+    C1_CUSTODIAN_KEY_HEX=<hex> python -m c1.package build --manifest <manifest> --approval <approval> --capture-dir <capture> --out <new-package-dir> --code-root <eng/anti-detect-c1> --deploy-root <host-deploy-root>
+    python -m c1.package verify --package-dir <package-dir> --manifest <manifest> --approval <approval> --code-root <eng/anti-detect-c1> --capture-dir <capture> [--deploy-root <host-deploy-root>]
+    python -m c1.package handoff --package-dir <package-dir> --out <handoff-dir> --model-dir <model> --evaluator-outputs-dir <eval-dir>
+
+Gate capture uses one ephemeral `macvlan` client namespace per session on the routed uplink,
+client-edge tcpdump (snaplen 96, orig_len preserved, pcap deleted after shape extraction), one
+anonymous CSPRNG session ID per row, and a fresh tunnel candidate process inside each namespace.
+Normal rounds run `normal.slots` sessions concurrently (round barrier, then next round), with an
+IP queue preventing concurrent IP reuse; tunnel rounds run serially. Infrastructure failures
+retry the whole round block up to `capture.max_block_attempts`; workload-integrity failures are
+never retried and invalidate the candidate corpus. A global host-load monitor fails the entire
+capture closed on any anomaly. Tail-gap (`captured != received - dropped`) is recorded as a
+descriptive diagnostic with zero kernel drops required, consistent with attempt3.
+
+`c1.package build` validates every scheduled session, ledger/session/feature file hash, BPF
+attribution, zero kernel drops, host-load cleanliness, split/count structure, and frozen minima
+before calling the encrypted custody builder. It writes a separate `GATE-PACKAGE-MANIFEST.json`
+and attestation; outputs are labeled `C1_GATE_CANDIDATE_PACKAGE_AWAIT_REDTEAM`, never a C1 verdict.
+`verify` rechecks file hashes, D/B privacy, encrypted custodian bundle and (with capture dir)
+label/candidate binding. `evaluate` now also writes `calibration-scores.jsonl` for every D
+calibration session so the evaluator source is complete for adjudication and R1 reproduction.
+
+**Honest limits:** offline tests cover manifest/approval negativity, budget math, schedule
+integrity, freeze/artifact checks, retry semantics, synthetic ledger validation and small
+package/custody round-trips with an injected Fernet test double; the real Linux macvlan/tcpdump
+capture orchestrator has NOT been executed on any routed host (Windows prep host only), LightGBM
+and real `cryptography` are not installed locally, and no candidate/A1 contact has occurred.
+Resource/time projections, unresolved blockers and the full freeze procedure are in
+`RELEASE-GATE-PREREGISTRATION.md` and the dated report under `tmp/v1.0.0-run/reports/`.
 
 ## Generator v2 (PROPOSED for review; no gate claim)
 
