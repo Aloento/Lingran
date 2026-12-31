@@ -7,6 +7,7 @@ import os
 import struct
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -144,6 +145,11 @@ def fake_host_snapshot(cpu_total=1000, cpu_idle=800, load1=0.2, mem_avail=10_000
 class _DoneThread:
     def join(self, timeout=None):
         return None
+
+
+class _StuckThread(_DoneThread):
+    def is_alive(self):
+        return True
 
 
 class PilotTests(unittest.TestCase):
@@ -428,6 +434,42 @@ class PilotTests(unittest.TestCase):
         self.assertTrue(any(a["sample"] == "after" and a["kind"] == "bench_lab_process_detected" for a in summary["anomalies"]))
         self.assertAlmostEqual(summary["cpu_util_percent_before_to_after"], 10.0)
         self.assertEqual(summary["host_load_limits"]["during"]["cpu_busy_percent_max"], 85.0)
+
+    def test_finish_load_includes_monitor_sample_errors_and_stuck_thread(self):
+        before = fake_host_snapshot(cpu_total=1000, cpu_idle=800)
+        during = fake_host_snapshot(cpu_total=1500, cpu_idle=1250)
+        after = fake_host_snapshot(cpu_total=2000, cpu_idle=1700)
+        state = {"before": before, "snapshots": [during], "anomalies": [],
+                 "sample_errors": [{"time_utc": "2026-12-31T10:00:05Z", "error": "OSError: /proc unavailable"}],
+                 "lock": threading.Lock(), "stop": threading.Event(), "thread": _StuckThread(), "ncpu": 4}
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(P, "host_snapshot", return_value=after):
+            summary = P._finish_load(state, Path(td) / "load", "normal")
+        kinds = {a["kind"] for a in summary["anomalies"]}
+        self.assertIn("host_snapshot_failed", kinds)
+        self.assertIn("load_monitor_thread_stuck", kinds)
+        self.assertTrue(summary["anomaly_detected"])
+        self.assertEqual(len(summary["sample_errors"]), 1)
+
+    def test_load_monitor_records_snapshot_exception_fail_closed(self):
+        before = fake_host_snapshot(cpu_total=1000, cpu_idle=800)
+        after = fake_host_snapshot(cpu_total=1500, cpu_idle=1250)
+        def snapshot(label):
+            if label.startswith("before"):
+                return before
+            if label.startswith("during"):
+                raise OSError("/proc unavailable")
+            return after
+        stop = threading.Event()
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(P, "host_snapshot", side_effect=snapshot):
+            state = P._load_monitor(Path(td) / "load", "normal", stop, sample_interval_s=0.05)
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not state["anomalies"]:
+                time.sleep(0.01)
+            self.assertTrue(any(a["kind"] == "host_snapshot_failed" for a in state["anomalies"]))
+            summary = P._finish_load(state, Path(td) / "load", "normal")
+        self.assertTrue(summary["anomaly_detected"])
+        self.assertTrue(any(a["kind"] == "host_snapshot_failed" for a in summary["anomalies"]))
+        self.assertTrue(summary["sample_errors"])
 
     @unittest.skipUnless(os.name == "posix", "POSIX file mode bits required")
     def test_verify_binary_entries_exec_only_entrypoints(self):

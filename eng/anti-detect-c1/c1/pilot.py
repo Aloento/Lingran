@@ -691,20 +691,30 @@ def evaluate_host_load_phase(before: Any, samples: list[Any], after: Any, ncpu: 
 def _load_monitor(load_dir: Path, phase: str, stop_event: threading.Event, sample_interval_s: float = 5.0) -> dict[str, Any]:
     """Background sampler. Every evaluation uses before/during/after checks and fails closed."""
     load_dir.mkdir(parents=True, exist_ok=True)
-    state: dict[str, Any] = {"snapshots": [], "anomalies": [], "lock": threading.Lock(), "stop": stop_event}
+    state: dict[str, Any] = {"snapshots": [], "anomalies": [], "sample_errors": [], "lock": threading.Lock(), "stop": stop_event}
     before = host_snapshot(f"before-{phase}")
     write_json(load_dir / f"before-{phase}.json", before)
     state["before"] = before
     ncpu = int(before.get("ncpu") or os.cpu_count() or 1)
     state["ncpu"] = ncpu
 
-    def sample() -> None:
-        snap = host_snapshot(f"during-{phase}")
+    def record_sample_error(exc: Exception) -> None:
+        """A failed /proc snapshot must abort the run, never leave the monitor silently dead."""
+        entry = {"time_utc": utc_now(), "error": f"{type(exc).__name__}: {exc}"}
         with state["lock"]:
-            prior = list(state["snapshots"])
-            state["snapshots"].append(snap)
-            ev = evaluate_host_load_phase(before, prior, snap, ncpu, check_baseline=True)
-            state["anomalies"] = ev["anomalies"]
+            state["sample_errors"].append(entry)
+            state["anomalies"].append({"time_utc": entry["time_utc"], "sample": "during", "kind": "host_snapshot_failed", "value": entry})
+
+    def sample() -> None:
+        try:
+            snap = host_snapshot(f"during-{phase}")
+            with state["lock"]:
+                prior = list(state["snapshots"])
+                ev = evaluate_host_load_phase(before, prior, snap, ncpu, check_baseline=True)
+                state["snapshots"].append(snap)
+                state["anomalies"] = ev["anomalies"] + list(state["sample_errors"])
+        except Exception as exc:
+            record_sample_error(exc)
 
     def loop() -> None:
         next_t = time.monotonic() + sample_interval_s
@@ -723,15 +733,33 @@ def _load_monitor(load_dir: Path, phase: str, stop_event: threading.Event, sampl
 
 def _finish_load(state: dict[str, Any], load_dir: Path, phase: str, stop_flag: bool = True) -> dict[str, Any]:
     state["stop"].set()
-    state["thread"].join(timeout=8.0)
-    after = host_snapshot(f"after-{phase}")
-    write_json(load_dir / f"after-{phase}.json", after)
+    thread = state.get("thread")
+    if thread is not None:
+        thread.join(timeout=8.0)
+    alive_check = getattr(thread, "is_alive", None)
+    monitor_thread_stuck = bool(callable(alive_check) and alive_check())
+    after_error: dict[str, Any] | None = None
+    try:
+        after = host_snapshot(f"after-{phase}")
+        write_json(load_dir / f"after-{phase}.json", after)
+    except Exception as exc:
+        after_error = {"time_utc": utc_now(), "error": f"{type(exc).__name__}: {exc}"}
+        after = state["before"]
+        write_json(load_dir / f"after-{phase}.json", {"error": after_error})
     with state["lock"]:
         before = state["before"]
         snaps = list(state["snapshots"])
+        sample_errors = list(state.get("sample_errors", []))
         ncpu = int(state.get("ncpu") or before.get("ncpu") or os.cpu_count() or 1)
     evaluation = evaluate_host_load_phase(before, snaps, after, ncpu, check_baseline=True)
     anomalies = list(evaluation["anomalies"])
+    # Preserve monitor failures even if a later successful snapshot recomputed anomalies.
+    for entry in sample_errors:
+        anomalies.append({"time_utc": entry.get("time_utc"), "sample": "during", "kind": "host_snapshot_failed", "value": entry})
+    if after_error is not None:
+        anomalies.append({"time_utc": after_error.get("time_utc"), "sample": "after", "kind": "host_snapshot_failed", "value": after_error})
+    if monitor_thread_stuck:
+        anomalies.append({"time_utc": utc_now(), "sample": "monitor", "kind": "load_monitor_thread_stuck", "value": 8.0})
 
     def net_totals(s: dict[str, Any]) -> dict[str, int]:
         rx = sum(v["rx_bytes"] for k, v in s["netdev"].items() if k != "lo")
@@ -759,6 +787,8 @@ def _finish_load(state: dict[str, Any], load_dir: Path, phase: str, stop_flag: b
         "host_netdev_delta": {k: net_after[k] - net_before[k] for k in net_after},
         "diskstats_delta": {k: after["diskstats"][k] - before["diskstats"][k] for k in after["diskstats"]},
         "bench_lab_candidates_seen": sorted({(c["pid"], c["comm"]) for s in all_snaps for c in s["processes"]["bench_lab_candidates"]}),
+        "sample_errors": sample_errors,
+        "monitor_thread_stuck": monitor_thread_stuck,
         "anomalies": anomalies,
         "anomaly_detected": bool(anomalies),
         "note": "host netdev counters exclude netns veth traffic; they include evaluator SSH/control and any co-tenant traffic; all samples retained under load/. PSI/cpu/load/after checks are fail-closed.",
@@ -1633,6 +1663,7 @@ def _preflight(man: dict[str, Any], deploy_root: Path, out: Path, approval: dict
         checks["evaluator_files_verified"] = str(exc)
     snap = host_snapshot("pilot-preflight")
     pre["host_snapshot"] = snap
+    checks["ncpu_matches"] = isinstance(snap.get("ncpu"), int) and snap.get("ncpu") == int(man["platform"].get("cpu_count", -1))
     baseline_eval = evaluate_host_load_baseline(snap, snap.get("ncpu"))
     pre["host_baseline_limits"] = baseline_eval["limits"]
     pre["host_baseline_anomalies"] = baseline_eval["anomalies"]
