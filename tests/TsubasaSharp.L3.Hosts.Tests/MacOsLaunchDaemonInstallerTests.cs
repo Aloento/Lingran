@@ -102,6 +102,7 @@ public sealed class MacOsLaunchDaemonInstallerTests
         public List<string> Calls { get; } = [];
         public HashSet<string> FailActions { get; } = new(StringComparer.OrdinalIgnoreCase);
         public int FailNextPrints { get; set; }
+        public Action? BeforeBootstrap { get; set; }
 
         public async ValueTask<L3CommandResult> RunAsync(
             string executable, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
@@ -127,6 +128,7 @@ public sealed class MacOsLaunchDaemonInstallerTests
                     return Loaded ? Result(0, "system/" + Label, string.Empty)
                         : Result(113, string.Empty, "Could not find service \"" + Label + "\" in domain for system");
                 case "bootstrap":
+                    BeforeBootstrap?.Invoke();
                     if (Loaded) return Result(5, string.Empty, "Service is already loaded");
                     Loaded = true;
                     return Result(0, string.Empty, string.Empty);
@@ -301,7 +303,7 @@ public sealed class MacOsLaunchDaemonInstallerTests
     {
         (FakeFileSystem files, FakeRunner runner, L3MacOsLaunchDaemonInstaller installer) = Create();
         L3MacOsLaunchDaemonLayout layout = Layout;
-        runner.FailNextPrints = 1;
+        runner.BeforeBootstrap = () => runner.FailNextPrints = 1;
         L3MacOsLaunchDaemonException error = await Assert.ThrowsAsync<L3MacOsLaunchDaemonException>(() => installer.InstallAsync(Definition()));
         Assert.Equal(L3MacOsLaunchDaemonErrorCodes.CommandFailed, error.Code);
         Assert.False(files.FileExists(layout.PlistPath));
@@ -315,7 +317,7 @@ public sealed class MacOsLaunchDaemonInstallerTests
     {
         (FakeFileSystem files, FakeRunner runner, L3MacOsLaunchDaemonInstaller installer) = Create();
         L3MacOsLaunchDaemonLayout layout = Layout;
-        runner.FailNextPrints = 1;
+        runner.BeforeBootstrap = () => runner.FailNextPrints = 1;
         runner.FailActions.Add("bootout");
         L3MacOsLaunchDaemonException error = await Assert.ThrowsAsync<L3MacOsLaunchDaemonException>(() => installer.InstallAsync(Definition()));
         Assert.Equal(L3MacOsLaunchDaemonErrorCodes.RollbackFailed, error.Code);
@@ -381,5 +383,42 @@ public sealed class MacOsLaunchDaemonInstallerTests
         Assert.Equal(L3MacOsLaunchDaemonErrorCodes.MissingProgram, error.Code);
         Assert.Empty(files.Writes);
         Assert.Empty(runner.Calls);
+    }
+
+    [Fact]
+    public async Task Absent_label_with_an_already_loaded_job_refuses_fresh_install_without_writes_or_commands()
+    {
+        (FakeFileSystem files, FakeRunner runner, L3MacOsLaunchDaemonInstaller installer) = Create();
+        L3MacOsLaunchDaemonLayout layout = Layout;
+        runner.Loaded = true;
+
+        L3MacOsLaunchDaemonException error = await Assert.ThrowsAsync<L3MacOsLaunchDaemonException>(() => installer.InstallAsync(Definition()));
+
+        Assert.Equal(L3MacOsLaunchDaemonErrorCodes.Unmanaged, error.Code);
+        Assert.True(runner.Loaded);
+        Assert.Empty(files.Writes);
+        Assert.False(files.FileExists(layout.PlistPath));
+        Assert.False(files.FileExists(layout.OwnershipPath));
+        Assert.False(files.DirectoryForTest(layout.LaunchDaemonDirectory));
+        Assert.False(files.DirectoryForTest(layout.OwnershipDirectory));
+        Assert.False(files.DirectoryForTest(layout.LogDirectory));
+        Assert.Equal(["/bin/launchctl print system/" + Label], runner.Calls);
+    }
+
+    [Fact]
+    public async Task Failed_fresh_bootstrap_never_bootouts_a_job_that_became_loaded_and_removes_only_own_pair()
+    {
+        (FakeFileSystem files, FakeRunner runner, L3MacOsLaunchDaemonInstaller installer) = Create();
+        L3MacOsLaunchDaemonLayout layout = Layout;
+        runner.BeforeBootstrap = () => runner.Loaded = true;
+
+        L3MacOsLaunchDaemonException error = await Assert.ThrowsAsync<L3MacOsLaunchDaemonException>(() => installer.InstallAsync(Definition()));
+
+        Assert.Equal(L3MacOsLaunchDaemonErrorCodes.CommandFailed, error.Code);
+        Assert.True(runner.Loaded);
+        Assert.False(files.FileExists(layout.PlistPath));
+        Assert.False(files.FileExists(layout.OwnershipPath));
+        Assert.Contains("/bin/launchctl bootstrap system " + layout.PlistPath, runner.Calls);
+        Assert.DoesNotContain(runner.Calls, static call => call.Contains(" bootout ", StringComparison.Ordinal));
     }
 }

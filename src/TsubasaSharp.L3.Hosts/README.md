@@ -486,8 +486,11 @@ owned service requires an explicit `service uninstall`. `render`/`install` run t
 certificate, token-store and macOS gateway option checks as `check-config`; `install` requires root, the self-contained
 ServerHost executable, canonical absolute paths, `plutil`, `launchctl` and `chown`. Fresh install writes the ownership
 record (0600) before the plist (0644), runs `plutil -lint`, `launchctl bootstrap system <plist>` and verifies
-`launchctl print system/<label>`; any failure boots out only what it loaded and removes only its owned pair. An
-unverifiable rollback retains the ownership record and reports `l3.macos_launchd_rollback_failed`. `uninstall` boots out
+`launchctl print system/<label>`. Fresh install and missing-owned-plist repair first require `launchctl print` to report
+the label not loaded; an already-loaded label fails closed with `l3.macos_launchd_unmanaged` before any file mutation.
+On failure the installer boots out only a job whose bootstrap succeeded in this attempt and removes only its owned pair;
+a failed bootstrap never unloads an existing job. An unverifiable rollback retains the ownership record and reports
+`l3.macos_launchd_rollback_failed`. `uninstall` boots out
 a loaded service, verifies it unloaded, then removes only the owned plist and ownership record; it never deletes
 configuration, logs, token store or gateway state. Default label `com.tsubasasharp.l3-gateway`; default plist
 `/Library/LaunchDaemons/<label>.plist`; ownership record `/Library/Application Support/TsubasaSharp/launchd/<label>.json`.

@@ -134,8 +134,9 @@ public sealed class L3MacOsLaunchDaemonFileSystem : IL3MacOsLaunchDaemonFileSyst
 /// <summary>
 /// Installs, inspects and removes one L3 LaunchDaemon. An ownership record (label + plist SHA-256) is written before
 /// the plist. Existing foreign, corrupt or modified files are never overwritten or removed. A failed fresh install
-/// bootouts any partially loaded job and removes only the newly written owned pair; if cleanup cannot be verified it
-/// retains the ownership record and fails closed with <see cref="L3MacOsLaunchDaemonErrorCodes.RollbackFailed"/>.
+/// bootouts only a job whose bootstrap succeeded in this attempt and removes only the newly written owned pair; if
+/// cleanup cannot be verified it retains the ownership record and fails closed with
+/// <see cref="L3MacOsLaunchDaemonErrorCodes.RollbackFailed"/>.
 /// </summary>
 public sealed class L3MacOsLaunchDaemonInstaller
 {
@@ -192,16 +193,20 @@ public sealed class L3MacOsLaunchDaemonInstaller
             await BootstrapAndVerifyAsync(layout, cancellationToken).ConfigureAwait(false);
             return L3MacOsLaunchDaemonInstallOutcome.RepairedLoad;
         }
-        if (state.Ownership == L3MacOsLaunchDaemonOwnership.OwnedPlistMissing)
+        if (state.Ownership is L3MacOsLaunchDaemonOwnership.Absent or L3MacOsLaunchDaemonOwnership.OwnedPlistMissing)
         {
             if (await IsLoadedAsync(layout, cancellationToken).ConfigureAwait(false))
                 throw new L3MacOsLaunchDaemonException(L3MacOsLaunchDaemonErrorCodes.Unmanaged,
-                    "The owned plist is missing but launchd still reports the label loaded; refusing automatic repair.");
-            _files.DeleteFile(layout.OwnershipPath);
+                    state.Ownership == L3MacOsLaunchDaemonOwnership.OwnedPlistMissing
+                        ? "The owned plist is missing but launchd still reports the label loaded; refusing automatic repair."
+                        : "launchd already reports the label loaded while no installer plist exists; refusing to overwrite or unload the existing job.");
+            if (state.Ownership == L3MacOsLaunchDaemonOwnership.OwnedPlistMissing)
+                _files.DeleteFile(layout.OwnershipPath);
         }
 
         EnsureInstallDirectories(layout);
         byte[] recordBytes = SerializeRecord(layout.Label, sha256);
+        bool attemptedLoad = false;
         try
         {
             _files.WriteAtomic(layout.OwnershipPath, recordBytes, RecordMode);
@@ -209,12 +214,14 @@ public sealed class L3MacOsLaunchDaemonInstaller
             _files.WriteAtomic(layout.PlistPath, plist, PlistMode);
             await RunRequiredAsync(layout.ChownPath, ["root:wheel", layout.PlistPath], "plist ownership", cancellationToken).ConfigureAwait(false);
             await RunRequiredAsync(layout.PlutilPath, ["-lint", layout.PlistPath], "plist validation", cancellationToken).ConfigureAwait(false);
-            await BootstrapAndVerifyAsync(layout, cancellationToken).ConfigureAwait(false);
+            await BootstrapOnlyAsync(layout, cancellationToken).ConfigureAwait(false);
+            attemptedLoad = true;
+            await VerifyLoadedAfterBootstrapAsync(layout, cancellationToken).ConfigureAwait(false);
             return L3MacOsLaunchDaemonInstallOutcome.Installed;
         }
         catch (Exception installFailure)
         {
-            await CleanupFailedFreshInstallAsync(layout, installFailure).ConfigureAwait(false);
+            await CleanupFailedFreshInstallAsync(layout, attemptedLoad, installFailure).ConfigureAwait(false);
             throw;
         }
     }
@@ -309,19 +316,31 @@ public sealed class L3MacOsLaunchDaemonInstaller
 
     private async Task BootstrapAndVerifyAsync(L3MacOsLaunchDaemonLayout layout, CancellationToken cancellationToken)
     {
+        await BootstrapOnlyAsync(layout, cancellationToken).ConfigureAwait(false);
+        await VerifyLoadedAfterBootstrapAsync(layout, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task BootstrapOnlyAsync(L3MacOsLaunchDaemonLayout layout, CancellationToken cancellationToken)
+    {
         L3CommandResult bootstrap = await RunAsync(layout.LaunchctlPath, ["bootstrap", "system", layout.PlistPath], cancellationToken).ConfigureAwait(false);
         if (!bootstrap.Succeeded) throw CommandFailed("launchctl bootstrap", bootstrap.ExitCode);
+    }
+
+    private async Task VerifyLoadedAfterBootstrapAsync(L3MacOsLaunchDaemonLayout layout, CancellationToken cancellationToken)
+    {
         if (!await IsLoadedAsync(layout, cancellationToken).ConfigureAwait(false))
             throw new L3MacOsLaunchDaemonException(L3MacOsLaunchDaemonErrorCodes.CommandFailed,
                 "launchctl did not report the service loaded after bootstrap.");
     }
 
     private async Task CleanupFailedFreshInstallAsync(
-        L3MacOsLaunchDaemonLayout layout, Exception installFailure)
+        L3MacOsLaunchDaemonLayout layout, bool attemptedLoad, Exception installFailure)
     {
         try
         {
-            if (await IsLoadedAsync(layout, CancellationToken.None).ConfigureAwait(false))
+            // A failed bootstrap may have collided with a pre-existing job using the same label; only unload a job
+            // whose bootstrap succeeded in this attempt so cleanup never tears down someone else's loaded service.
+            if (attemptedLoad && await IsLoadedAsync(layout, CancellationToken.None).ConfigureAwait(false))
             {
                 L3CommandResult bootout = await RunAsync(layout.LaunchctlPath, ["bootout", "system/" + layout.Label], CancellationToken.None).ConfigureAwait(false);
                 if (!bootout.Succeeded && !IsNotLoaded(bootout)) throw CommandFailed("launchctl bootout during rollback", bootout.ExitCode);
