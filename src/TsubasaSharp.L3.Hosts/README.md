@@ -10,10 +10,10 @@ seams. CLI and ServerHost compose this project only when `l3` is explicitly conf
 TCP/UDP/ICMP targets) passed at reviewed tip `0b99e044` on 2026-12-30, including clean `StopAsync` rollback.
 The macOS client backend passed its privileged real-utun address/route gate only; on macOS (as on Windows)
 full-tunnel and IPv6 bypass routes are plan/fake-system coverage only, and it adds no signing or DNS takeover.
-An elevated Windows host run (CI run `52821799186` at reviewed tip `e16aff657`) proves the partial real UDP4
-socket forward path through client Wintun, QUIC, server TUN and WinDivert NAT44, policy deny, per-lease
-cleanup and rollback, plus an injected return to the client TUN; normal single-host socket-level echo receive,
-TCP4, ICMP4, ICMPv6/IPv6 host paths and Windows/macOS full-tunnel remain unproven. It does
+An elevated Windows host run (CI run `52821799186` at reviewed tip `e16aff657`) remains historical partial evidence for the
+single-host Windows WinDivert topology (real UDP4 socket forward through client Wintun, QUIC, server TUN and WinDivert NAT44,
+policy deny, per-lease cleanup and rollback, plus an injected return to the client TUN). Later real gates: the Windows client over
+a WSL2 Linux kernel gateway passed dual-stack IPv4+IPv6 socket-level E2E in CI `52966391122` (tip `afe19e14`), and the Windows WinDivert server gateway passed a real dual-stack host-path gate with a WSL2 Linux client in CI `52957182717` (tip `10541758`); the Windows client -> Windows server same-topology path and Windows/macOS full-tunnel remain unproven. It does
 not use any legacy gateway, relay, firewall or TunPipeline code.
 
 ## What is implemented (gateway backends and shared host)
@@ -146,9 +146,9 @@ not use any legacy gateway, relay, firewall or TunPipeline code.
   `L3TunHostMacOsLifetimeTests` cover macOS platform plans, readback, collision/recovery and host lifetime;
   privileged `MacOsL3ClientIntegrationTests` run only on macOS with `TSUBASA_MACOS_L3_GATE=1` as root. The
   `WindowsL3EndToEndTests` under `.github/workflows/l3-win-e2e.yml` exercise an elevated Windows partial
-  host run (real UDP4 socket forward through client Wintun + QUIC + server TUN + WinDivert NAT44, plus an
-  injected return to the client TUN) and a real socket-interface probe; normal single-host socket-level echo
-  receive, TCP4, ICMP4, ICMPv6/IPv6 host paths and full-tunnel remain unproven. The macOS gate does not
+  host run (historical single-host forward plus injected return) and a real socket-interface probe. The Windows client
+  dual-stack E2E is `WindowsL3WslClientEndToEndTests` (`.github/workflows/l3-win-client-v6-wsl-e2e.yml`, CI `52966391122`),
+  and the Windows WinDivert server host gate is `WindowsWinDivertWslClientEndToEndTests` (`.github/workflows/l3-win-windivert-wsl-e2e.yml`, CI `52957182717`); same-topology Windows client/server and full-tunnel remain unproven. The macOS gate does not
   exercise live CLI/QUIC tunnel traffic. See [QUIC-L3/1 host opt-in](../../docs/en/l3-host.md) for the
   evidence boundary.
 
@@ -228,12 +228,12 @@ connections for both families with gateway NAT peers `203.0.113.1` and `fd00:300
 cleanup. A post-run check (19:52:33Z) found no owned namespaces, links, nft tables, rules, route entries or
 processes, and the host sysctl baseline was restored. Evidence is retained at
 `C:\Codes\Tsubasa-Sharp\tmp\l3-e2e-0b99e044-evidence` (`notes.md`, `final-summary.md`, `run-gate.log`, both
-role logs, `target.jsonl`, source and state archives). The existing separate Windows client/gateway gates do
-not cover a full real client-TUN -> QUIC -> gateway -> target run: the Windows host run `52821799186` proves
-only a partial UDP4 socket forward path plus injected return through the implemented WinDivert Model R2
-gateway (not WFP kernel NAT; release/LGPL approval pending), and the macOS gateway implements the scoped C# IPv4 DF
-PMTU fallback described below for the XNU Fragmentation Needed defect (all other L3 flows use kernel/PF);
-cross-platform full-path acceptance is not claimed here.
+role logs, `target.jsonl`, source and state archives). The separate Windows host gates cover: the Windows client over
+WSL2 Linux kernel gateway dual-stack IPv4+IPv6 socket-level E2E (CI `52966391122` at tip `afe19e14`; UDP/TCP/ICMP echo and
+translated errors, policy deny, rollback, test-scoped IPv6 default-path fixture and firewall rules removed), and the Windows
+WinDivert Model R2 server gateway host-path gate with a WSL2 Linux client (CI `52957182717` at tip `10541758`; same protocol
+coverage, policy deny, client/gateway rollback). They are not a Windows client -> Windows server same-topology run; the
+macOS gateway implements the scoped C# IPv4 DF PMTU fallback described below for the XNU Fragmentation Needed defect (all other L3 flows use kernel/PF); cross-platform full-path acceptance is not claimed here.
 
 ## macOS (Darwin) gateway backend — IPv4+IPv6 dual-stack with scoped IPv4 Fragmentation Needed fallback
 
@@ -431,22 +431,22 @@ remain kernel/PF.
 - The Linux client full-path E2E gate (real client `/dev/net/tun` + `L3TunHost`/`L3QuicClientSession` + QUIC +
   kernel gateway + real TCP/UDP/ICMP targets) passed at reviewed tip `0b99e044` on 2026-12-30, including clean
   `StopAsync` rollback (client journal `RolledBack`, 265 entries, `needsRecovery=False`); see the Linux E2E
-  section above. The partial elevated Windows host run below (real UDP4 socket forward through client Wintun,
-  QUIC, server TUN and WinDivert NAT44, policy deny, cleanup and rollback, plus an injected lease-sourced
-  return to the client TUN) is not a complete socket-level live full-client run: normal single-host
-  socket-level echo receive is blocked because the lease address is local on the client Wintun and shadows
-  the server TUN, and TCP4, ICMP4, ICMPv6/IPv6 host paths and Windows/macOS full-tunnel remain unproven. macOS
-  host composition tests still use injected TUN/platform doubles with real loopback MsQuic; the Windows and
-  macOS backends also have separate real-Wintun and privileged real-utun address/route transaction gates. On
-  Windows and macOS, full-tunnel routes and IPv6 bypass routes are plan/fake-system coverage only.
+  section above. Later real Windows gates: the Windows client over a WSL2 Linux kernel gateway passed dual-stack IPv4+IPv6
+  socket-level E2E (CI `52966391122`, tip `afe19e14`; real Windows `L3TunHost` + Wintun + QUIC -> WSL2 Linux kernel gateway
+  -> Linux target; UDP4/TCP4/ICMPv4 echo and translated ICMPv4 errors, UDP6/TCP6/ICMPv6 echo and translated ICMPv6 errors,
+  policy deny and clean rollback; test-scoped IPv6 default-path fixture and scoped ICMPv4 type 3 / ICMPv6 type 1 firewall rules
+  verified removed). The Windows WinDivert server gateway passed a real dual-stack host-path gate with a WSL2 Linux client
+  (CI `52957182717`, tip `10541758`; details below). The historical single-host partial run (`52821799186`) remains UDP4
+  forward plus injected return only. Windows client -> Windows server same-topology, macOS live client TUN + QUIC traffic and
+  Windows/macOS full-tunnel routes remain unproven; full-tunnel/IPv6 bypass routes on those platforms are plan/fake-system coverage only.
 - The Windows WinDivert Model R2 gateway backend (`L3WindowsWinDivertGatewayBackend`, selected by ServerHost
   when a valid operator-supplied WinDivert 2.2.2 directory is configured) is implemented and wired, and has
-  elevated windows-latest packet-level NAT44/NAT66, translated ICMP error/PTB and kernel-PMTU gates plus the
-  partial host run below; it is not a WFP kernel NAT, and LGPL/release approval is pending. The phase-1
-  WFP/WinNAT backend remains partial and fail-closed. Remaining gaps are listed in
+  elevated windows-latest packet-level NAT44/NAT66, translated ICMP error/PTB and kernel-PMTU gates and a real dual-stack
+  host-path gate with a WSL2 Linux client (CI `52957182717`); it is not a WFP kernel NAT, and LGPL/release approval is pending.
+  The phase-1 WFP/WinNAT backend remains partial and fail-closed. Remaining gaps are listed in
   WINDOWS-GATEWAY-PHASE2-ARCH.md. The macOS gateway backend supports dual-stack NAT44/NAT66/ICMPv6/MSS, but its
   IPv4 Fragmentation Needed delivery is blocked by the XNU bug documented above, so it is not v1 completion. The
-  Linux full-path E2E, the packet-level Windows gates, the partial Windows host run and the macOS gateway gates
+  Linux full-path E2E, the Windows packet/host gates and the macOS gateway gates are not by themselves cross-platform v1 completion.
   are not by themselves cross-platform v1 completion.
 - Desktop UI does not expose or wire `l3`; there is no signing/LaunchDaemon packaging, installer or service
   manager yet.
@@ -470,7 +470,13 @@ synthetic ICMP). Rollback is serialized, keeps WFP+journal when earlier teardown
 `Faulted` and stops the QUIC server. Elevated windows-latest run `52770565834` passed 242 unit tests and 4/4 real
 packet-level gates; see `WINDOWS-GATEWAY-PHASE2-ARCH.md` for proven vs unproven details and ADR R3.
 
-### Windows client-to-gateway host evidence (partial)
+### Windows host evidence: real WinDivert server gate, Windows WSL2 client gates, and historical single-host partial run
+
+**Windows WinDivert server gateway real dual-stack host-path gate (CI run `52957182717`, tip `10541758`, workflow `.github/workflows/l3-win-windivert-wsl-e2e.yml`).** Elevated `windows-latest` ran the production Windows `L3GatewayHost` + `L3QuicServer` + `L3WindowsWinDivertGatewayBackend` (real WAN and gateway Wintun TUNs, owned pool routes, IPv4/IPv6 forwarding readback, WFP deny-only backstop, WinDivert forward/inbound handles, NAT44/NAT66, WFP/routes/forwarding rollback) against a WSL2 Ubuntu-24.04 production Linux `L3TunHost` + `/dev/net/tun` + Linux client platform (FullTunnel); a raw WAN-Wintun responder answered the target protocol. Real WSL client sockets proved UDP4/TCP4/ICMPv4 echo, translated ICMPv4 port-unreachable, UDP6/TCP6/ICMPv6 echo, translated ICMPv6 port-unreachable, IPv4+IPv6 policy deny, target-log isolation and client `Faulted` blackhole retention; the temporary UDP inbound firewall rule was verified removed. Evidence: `CLIENT_PHASE1_VERIFIED accepted=1 leases=1 from_clients=32 to_tun=24 from_tun=59 to_clients=16 policy_denied=8 return_invalid_dropped=3 peer_events=18 unexpected_wan=0`; `GATEWAY_ROLLBACK_VERIFIED state=RolledBack journal_removed=True wfp_tun_routes_removed=True forwarding_restored=True`; `CLIENT_ROLLBACK_VERIFIED blackhole=True adapter_removed=True capture_routes_removed=True lease_addresses_removed=True`; `FULL_VERIFIED windows_windivert_gateway=True windows_quic_server=True wsl_linux_client=True dual_stack=True tcp4=True udp4=True icmp4_echo=True icmp4_error=True tcp6=True udp6=True icmp6_echo=True icmp6_error=True policy_deny=True nat44=True nat66=True client_rollback=True gateway_rollback=True`. This is a Windows server + WSL2 Linux client topology, not Windows client -> Windows server same topology; the WAN peer is a raw adapter responder, not a second host target stack.
+
+**Windows client WSL2 dual-stack socket-level E2E (CI run `52966391122`, tip `afe19e14`, workflow `.github/workflows/l3-win-client-v6-wsl-e2e.yml`).** Elevated `windows-latest` passed `WindowsL3WslClientEndToEndTests` 1/1, Linux `GatewayRole` 1/1 and 277 managed tests. Real Windows `L3TunHost` + Wintun + production client TUN platform + MsQuic -> QUIC -> WSL2 Linux kernel gateway (real TUN, nftables NAT44/NAT66/conntrack) -> Linux target. Real Windows sockets proved UDP4/TCP4/ICMPv4 echo, translated ICMPv4 port-unreachable, UDP6/TCP6/ICMPv6 echo, translated ICMPv6 port-unreachable, IPv4+IPv6 policy deny, blackhole retention and clean rollback; `WSL_E2E_PLATFORM_APPLY_VERIFIED elapsed_ms=986 ... timeout_overrides=none warm_worker=True worker_process_starts=1`. The runner has no ordinary non-Wintun IPv6 default, so the test added and verified removal of a scoped test-only IPv6 default-path fixture (WSL vEthernet `fd00:300:fe::1/64`, `::/0` via `fd00:300:fe::2` metric 6000); the production platform still rejects IPv6 bypass beside a Wintun WAN default. Temporary inbound firewall rules scoped to the client TUN alias/lease for ICMPv4 type 3 and ICMPv6 type 1 were verified removed; the default Core Networking ICMPv6 rule was insufficient on the hosted Wintun (the client TUN wrote a valid 118-byte translated ICMPv6 type 1 code 4 packet with verified outer `D1F8` and embedded UDP `EB65` checksums). The production platform deliberately does not manage firewall/WFP; installer/service packaging must provide scoped allowances.
+
+**Historical single-host partial run (CI run `52821799186`, reviewed tip `e16aff657`).**
 
 On 2026-12-30, branch `v1/agent/l3-win-e2e` at reviewed tip
 `e16aff657a4435019a8895727ac7597e40974983`, elevated `windows-latest` CI run `52821799186`
@@ -491,12 +497,12 @@ client Wintun via `IP_UNICAST_IF`/`IPV6_UNICAST_IF`. The IPv4 composition test p
 The test also records the single-host blocker (`E2E_RETURN_BLOCKED_SINGLE_HOST_LEASE_LOCAL`): the lease
 address is local on the client Wintun, so Windows local delivery shadows the server TUN and the normal
 server-TUN pump never sees the return (`server_packets_to_clients=0`, `client_datagrams_received=0`). The
-runner has no user-creatable Windows network namespace/compartment for isolation. Unproven: normal
+runner has no user-creatable Windows network namespace/compartment for isolation. Unproven in the same-topology single-host topology: normal
 single-host socket-level UDP4 echo receive, TCP4 connect/data/FIN, raw ICMP4 echo, translated ICMP4 errors
-on the host path, ICMPv6/NAT66 host path, IPv6 host E2E (no non-Wintun IPv6 default; client platform refuses
-IPv6 bypass beside a Wintun WAN default), full-tunnel routes, OS kill switch, DNS/proxy takeover and
-production qualification. The injected return is not a normal socket receive. Full socket-level proof needs
-two isolated network stacks (two hosts/VMs). Stage B packet-level gates above remain separate evidence.
+on that host path, ICMPv6/NAT66 host path, IPv6 host E2E, full-tunnel routes, OS kill switch, DNS/proxy takeover and
+production qualification. The injected return is not a normal socket receive. The WSL2 gates cover UDP/TCP/ICMP echo and
+translated errors for the Windows client -> Linux gateway and Windows server gateway + Linux client topologies, but not a Windows client
+-> Windows server same-topology run. Stage B packet-level gates above remain separate evidence.
 
 ### Phase-1 WFP/WinNAT slice (partial, fail-closed)
 
@@ -542,9 +548,9 @@ client backends merged. The Linux client full-path E2E gate passed at reviewed t
 `L3LinuxEndToEndIntegrationTests`; see above). The macOS gateway real-kernel gate remains separately gated on macOS (dual-stack IPv4+IPv6: unit 249/249 and
 6/6 real-kernel tests in run `52845428152` on `d6d94447`, including the explicit XNU IPv4 Fragmentation Needed
 known-limitation test, which is not a requirement-satisfaction gate; see the macOS gateway section above); the Linux real-kernel backend gate remains separately gated as described
-below. The Windows and macOS client gates cover the address/route transaction only, not live `L3TunHost` + QUIC traffic;
-full-tunnel/IPv6 bypass routing is plan/fake-system coverage only on those platforms. The elevated Windows `WindowsL3EndToEndTests`
-gate covers the partial host run described above, not a complete socket-level end-to-end tunnel.
+below. The Windows client dual-stack E2E is CI `52966391122` (`.github/workflows/l3-win-client-v6-wsl-e2e.yml`), and the Windows
+WinDivert server host gate is CI `52957182717` (`.github/workflows/l3-win-windivert-wsl-e2e.yml`); the elevated `WindowsL3EndToEndTests`
+gate covers the historical partial single-host run described above, not a complete socket-level end-to-end tunnel in that same-host topology.
 
 They cover nftables script/plan generation (mandatory special drops before accept, conditional MSS at 1280/1400/1500
 and with a smaller TUN MTU, family validation), journal v2 identity/pools/families/sysctl-key validation, ctnetlink
