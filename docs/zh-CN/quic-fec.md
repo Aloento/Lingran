@@ -70,7 +70,7 @@
 ### 5.2 控制帧（Success 后的可靠 flow stream）
 
 ```text
-u16 frameLen   // 前缀后的 payload 字节数，2..2048
+u16 frameLen   // 前缀后的 payload 字节数，2..4096
 u8  type
 u8  flags      // 必须为 0
 body[frameLen - 2]
@@ -83,6 +83,8 @@ body[frameLen - 2]
 | `0x03` | REPORT | `u64 deliveredBytes; u32 cumBlockId; u16 entryCount; u16 rttMs; entry[entryCount]` | `entryCount <= 64`；每条 16 B：`u32 blockId; u64 dataReceivedMask; u16 parityReceivedCount; u16 reserved(0)`。deliveredBytes 只计算应用已消费字节（不超过已交付），cumBlockId 以下块完成。 |
 | `0x04` | UDP_REPORT | `u32 blocksCompleted; u32 blocksFailed; u32 dataRx; u32 parityRx; u16 rttMs; u16 reserved`（20 B） | 预留给 CDF；TCP profile 不发送不接受（在线 flow 上出现即协议错误）。 |
 | `0x05` | BLOCK | `u32 blockId; u8 blockK; u8 parityPlanned; u16 reserved`（8 B） | TCP 块关闭时发送；k 在 1..协商 maxBlockK 且须与其他 k 来源一致；parityPlanned <= 协商 maxParityR。 |
+| `0x06` | SYNC | `u32 sentAtMs`（4 B） | 发送端单调时钟样本，编码为 `nowMs + 1`；`0` 为旧版无 echo 哨兵。块关闭时以及仍有打开/未确认块期间周期性发送；接收端保存最新值并在 REPORT_V2 中回显。 |
+| `0x07` | REPORT_V2 | `u64 deliveredBytes; u32 cumBlockId; u16 entryCount; u16 rttMs; u16 rawCount; u16 reserved(0); u32 echoSentAtMs; live[entryCount]; raw[rawCount]` | `entryCount <= 64`、`rawCount <= 64`，reserved 必须为 0。live 条目 16 B：`u32 blockId; u64 decodedDataMask; u16 parityReceivedCount; u8 rawDataReceivedCount; u8 rawParityCount`。已完成 raw 条目 16 B：`u32 blockId; u64 rawDataMask; u16 rawParityCount; u16 reserved(0)`。运行时接收端发送 REPORT_V2；旧版 REPORT `0x03` 仍作为兼容输入接受。 |
 
 **空 FIN 哨兵：** 空发送方向发送 FIN：`lastBlockId=0`、`lastSymbolIndex=0xFFFF`（`EmptyFinSymbolIndex`）、`lastDataLen=0`、`reserved=0`。仅当接收端尚未见到任何块、`nextDeliverBlockId==0` 且尚无 FIN 时接受，否则协议违规；非空 FIN 使用哨兵索引也非法。
 
@@ -92,13 +94,14 @@ body[frameLen - 2]
 
 ### 6.1 编解码
 
-- GF(2^8)，本原多项式 `0x11D`、生成元 `2`，纯 C# `GaloisField256` 实现：256×256 表 + 可用时 AVX2 nibble 查表；其他地方标量回退。ARM64 SIMD 尚未实现。
+- GF(2^8)，本原多项式 `0x11D`、生成元 `2`，纯 C# `GaloisField256` 实现：256×256 表 + 可用时 AVX2 或 ARM64 AdvSimd nibble 查表，nibble 表按系数缓存（不再逐符号重建）；其他平台标量回退。AdvSimd 路径由 `AdvSimd.Arm64.IsSupported` 守卫；本机 x64 仅实际执行 AVX2/标量，ARM64 运行时验证仍属矩阵后续项。
 - 系统化 Cauchy RS（`CauchyReedSolomon`）：数据符号 `D_0..D_{k-1}` 原样发送；修复行 p 的系数 `A[p,i] = inverse((byte)(p XOR (255 - k + i)))`，`0 <= p < r`，`k + r <= 255`，`k <= 64`，`r <= 96`，`W <= 1400`；`P_p = Σ A[p,i] * D_i`（GF(2^8)）。
 - 任意 k 个不同方程（DATA 或 parity）可解；缺失 DATA 通过 d×d Cauchy 子矩阵高斯消元原地恢复；d=1 走直接取逆快路。非法掩码（位超出 k）、重复行、方程不足或形状非法会干净失败且不改写已交付数据。
 - 编解码不使用任何第三方代码或库。
 
 ### 6.2 发送端块与修复
 
+- **P6b 反馈/估计器修订（当前运行时）：** 适配器每 250 ms 采样一次 MsQuic SRTT 并动态更新发送/接收端 RTT；`feedbackRoundTrip = max(20 ms, RTT + ReportIntervalMs + 10 ms)`，直重传截止为 `clamp(4 * RTT, 150 ms, 2000 ms)`，RTT 改变时同步重算尚未到期的落定/直重传截止。REPORT_V2 回显 SYNC 时间戳；仅当 `(now - echoedSentAtMs) <= max(20 ms, RTT) + 2 * ReportIntervalMs + 40 ms`（无符号回绕年龄）时报告新鲜。陈旧报告仍处理 credit/累计确认，但其 live 缺失列表绝不触发 HARQ 或丢包采样。live 条目还要求回显的 SYNC 不早于块关闭时刻且不早于最近一次 HARQ parity 发送，避免早期快照采样到部分传输或忽略修复后的状态。缺席推断仅在报告新鲜、回显 SYNC 不早于候选块关闭、候选块未被列出且未确认、并且 live 条目中出现至少一个**更晚的块**（接收端已取得进展的证据）时成立；缺失的游标块可以远早于一个报告新鲜窗口。这样接收端仅因游标受限或背压未处理时不会被误判丢包。估计器通过已完成 raw 条目环（交付后等待 `clamp(RTT + ReportIntervalMs + 10 ms, 30 ms, 3000 ms)` 落定，最多 1024 个 shadow + 512 个 ready 样本）和 live 条目消费每块的解码前原始计数，干净/已解码块也计入干净观测；每块只采样一次。丢包率 = `(k + initialParity - rawData - min(rawInitialParity, initialParity)) / (k + initialParity)`。仍保留 64 块 Wilson 窗口与突发保护，但突发保护即使没有新观测也按墙钟时间衰减（`0.85 ** (elapsedMs / 250)`）；`ChooseRepairCount` 显式返回 target-met。目标不可达时不再静默宣称达标：parity 截断到配置上限，并暴露 `LastPlannedTargetMet=false` / `TargetMisses`。旧 REPORT 与旧发送/接收状态保留为兼容/测试路径；当前运行时以上述 P6b 规则及下文 P6b 条目为准。
 - 每个方向把 TCP 字节流切为最多 kMax 个数据符号的块（kMax = options 与对端 hello 的较小值，默认 64）。DATA 填满 W 字节即立即发送。块在达到 kMax、`BlockFlushMs`（默认 10 ms，1..50）到期或写完成时关闭；关闭确定 k、发送 BLOCK 并发送 r 个修复行。至少含一个完整符号的块使用 flow 固定的 W；若它仍是发送方向最后一块，写完成时把待发字节追加为末尾 DATA 符号，`dataLen < W`（此时 k>=2），由 FIN.LastDataLen 确认长度。计时器到期时若无打开块且只剩待发部分字节，或写完成时方向没有打开块且只剩待发部分字节，则把这些字节作为自包含的单符号块（k=1）发出：块内 W 等于待发长度且 `dataLen == W`，FIN.LastDataLen 也等于该 W。因此每个已关闭的 k=1 块都有长度为完整 W 的唯一符号，可直接交付或由 parity 恢复，无需等待 FIN 或后续块。完全空的发送方向改发空 FIN 哨兵，不产生块。
 - 每块修复数 r 取 `[0, min(maxParityR, floor(maxOverheadRatio*k), 255-k)]` 中满足 `P(Binomial(k+r, p) > r) <= TargetResidual` 的最小值，p 为当前丢包估计。k<4 且 p>0 时上限为 1，依赖 HARQ/重传。默认 `TargetResidual=0.002`、`MaxOverheadRatio=1.25`：k=64、p=5% 时 r=10，p=40% 时 r=70（二项尾概率已包含 parity 自身丢失）。
 - 丢包估计（`FecLossEstimator`）：最近至多 64 个块观测，95% Wilson 置信区间上界（z=1.96），单块丢包 >=20% 时触发按 0.85 衰减的突发保护，估计截断到 0.6；无样本时用构造参数给出的初始概率（生产为 0）。每块最多采样一次，且只使用**已落定**的 REPORT 条目（到达时间至少为块关闭后 `max(20 ms, SRT + ReportIntervalMs + 10 ms)`），针对初始发送采样（发送 `k + initialParity`；收到 DATA 掩码加初始 parity 接收数，上限 `initialParity`）。符号仍在途时生成的 REPORT 只是部分快照，绝不当作丢包。零丢包且已落定的窗口估计为 0，不付 parity。块若在首个落定报告前已交付，则不会留下可报告的条目，估计值可能保持上一次结果，直到另一个未决块给出落定反馈；将连接级丢包统计接入 CDRL 留作后续工作。
@@ -110,13 +113,14 @@ body[frameLen - 2]
 - 接收窗口内跟踪块：`maxBlocksAhead = min(options.MaxBlocksAhead, FlowWindowBytes / (kMax * maxSymbolBytes) + 2)`。每个接收端在分配前把保留的块缓冲（包括 DATA 数组、长度数组、按需增长的 parity 容量与元数据）同时计入其每 flow 预算 `min(FlowWindowBytes, ConnectionWindowBytes)` 和每连接共享接收账本 `ConnectionWindowBytes`；同一连接全部 flow 的保留总和绝不超过连接窗口。乱序块分配为交付游标处的块保留完整最坏情况分配的余额——`(kMax + rMax) * maxSymbolBytes + kMax * sizeof(ushort) + rMax * sizeof(int)` 字节（覆盖全部 DATA 槽位、完整 parity 容量与元数据）——避免后续块在首块等待恢复时占满整个账本。超限丢弃并计 `MemoryDrops`，不分配；释放或 Dispose flow 时把其保留字节归还账本。窗口外/重复符号丢弃计数。
 - 收齐全部 k 个 DATA 符号（直接或重建）即可交付；k>=2 时最后数据符号仅在 FIN 确认后用 `FIN.LastDataLen` 交付，由 parity 恢复的末尾符号等待 FIN。每个已关闭的 k=1 块只有一个长度为完整 W 的数据符号，收齐（无论是直接收到还是由 parity 恢复）后即可交付，不等待 FIN 或后续块。非末尾直接符号长度必须为 W；短的非末尾符号绝不被零填充交付。块严格按 blockId 顺序交付，绝不越过缺口交付后续块。数据回调可因临时背压返回 false；接收端此时保留该块、不推进交付游标，并在 `Tick` 中重试，已接受字节绝不重复交付，块在账本中的计费也不释放。最后一帧块 + FIN 后只触发一次 EOF；空方向空 FIN 同样只触发一次。
 - 每 `ReportIntervalMs`（默认 20 ms，5..100）、需要报告的路径（最快 5 ms 一次）以及方向内曾存在编码块时的 EOF，接收端发送 REPORT：累计已交付字节/块游标与至多 64 条 entry。当块已交付进适配器队列、没有待报告的候选块且应用消费尚未前进时，也会发送带更新 `cumBlockId` 的 REPORT 向发送端确认交付，使其在应用背压期间停止直接重传。空方向不发最终 REPORT；最终报告最多一次；重复空 FIN 属协议违规。
+- **REPORT_V2 线格式/运行时说明：** 运行时报告改用 `0x07`，最多 64 条 live 条目加 64 条已完成 raw 条目；live 的 `decodedDataMask`（解码/交付状态）与原始线上 DATA 掩码分开，后者用于丢包计数。raw parity 位即使块已解码也继续记录初始 parity 接收，避免先到的 parity 虚增丢包估计。报告回显最近一次 SYNC 时间戳。仅含 credit 的报告走 `SendCreditReport`，适配器仍把 `deliveredBytes` 改写为应用已消费字节。非法计数、长度或非零 reserved 会被校验拒绝，绝不当作丢包解释。
 - 报告候选包括游标以上任何已有 data/parity/已学 k 的块。EOF 时若仍有非末尾缺口则失败，绝不交付零填充。EOF 后的数据、重复或冲突元数据拒绝/判致命。
 
 ## 7. 流控、内存与生命周期
 
 - 应用 credit：每 flow 每方向 `FlowWindowBytes`（默认 32 MiB，1..64 MiB）；每连接共享 `ConnectionWindowBytes`（默认 64 MiB，>= flow 窗口，<=256 MiB）。任一 credit 耗尽时写入方阻塞，绝不超窗写入；小于一个块的 connection credit 碎片会归还，避免生成过小的块。服务端配置校验要求 `MaxConcurrentSessions * fec.connectionWindowBytes <= ReceiveWindowBudgetBytes`；客户端要求 FEC 连接窗口 <= 256 MiB 接收预算。
 - 复制交付 chunk 前，适配器先把载荷加每 chunk 开销（`ReceivedChunkOverheadBytes = 32`）从与保留块共享的 `FecReceiveCredit` 连接账本中预留，并受每 flow 缓冲上限 `FlowWindowBytes + symbolBytes + 64 KiB` 约束。预留随 `ReadAsync` 消费载荷按字节释放，chunk 开销在该 chunk 最后一个字节被消费时释放；flow 失败/完成/Dispose 丢弃未读 chunk 时也一并归还。共享账本当前无法预留时，回调返回 false（交付背压，不分配新内存也不使 flow 失败），接收端保留仍计入账本的块，并在 5 ms tick 中待应用释放 credit 后重试。接收端 Dispose 与 DATAGRAM 摄入在同一锁下串行且幂等，归还全部块与排队 chunk 的 credit。
-- 适配器队列有界：512 个出站 DATAGRAM permit（回调阻塞等待 permit，施加背压而不是丢弃）、2048 个控制帧槽位、单个有序控制写泵。DATAGRAM 使用 MsQuic pooled-span 发送路径，由单一泵 await 完成；控制帧走可靠 QUIC stream。
+- 适配器队列有界：512 个出站 DATAGRAM permit、2048 个控制帧槽位、一个主输出 FIFO（datagram 与非报告控制帧）及一个紧急报告队列，由两个泵分别排空。内核回调在发送/接收锁下绝不阻塞或等待信号量，只按顺序复制/入队已编码输出。输出泵在内核锁之外等待 permit/slot 并 await MsQuic 发送；报告控制帧绕过 datagram 积压，陈旧快照不会堵在数据后面。`SendAsync`/完成路径在锁内捕获输出序号，解锁后 await 已开始发送再返回。写入活跃流式传输或阻塞在 `SendAsync` 时推迟部分块定时 flush（SYNC、丢包年龄衰减与直重传仍继续运行），避免流控背压下碎成过多小块。DATAGRAM 使用 MsQuic pooled-span 路径由单泵 await 完成；控制帧走可靠 QUIC stream。
 - 内核发送端保留未确认块直至报告或中止；credit 限制每 flow 和每连接的保留量。接收侧块与排队 chunk 共享连接账本，因此同一连接上所有 flow 的保留块分配、parity 数组、排队 chunk 载荷再加每 chunk 开销之和绝不超过 `ConnectionWindowBytes`；每 flow 的块预算与排队 chunk 上限是额外的 flow 级封顶。失败路径（对端 ABORT、畸形控制/DATAGRAM、RESET、本地发送错误、接收协议违规）以 IOException 报告，服务端计入 exit I/O 错误并销毁出口连接，绝不转成干净 EOF。
 - 优雅关闭：一侧已完成发送、无未确认块、无未完成 datagram、控制队列空、接收端 EOF 且无待发最终报告后，先对控制流 CompleteWrites，再有界等待对端控制流 EOF（默认超时 `clamp(8 * SRT, 1500 ms, 3000 ms)`）再收尾；超时或失败则中止。只要已收到有效的 FIN 帧，对端控制流 EOF 即被接受，即使 DATAGRAM 仍在交付；收尾仍等待接收端 EOF。客户端本地 abort 码 `0x2001`，出口 I/O 失败 `0x2002`，flow 协议畸形 `0x2003`；连接级准入/能力失败沿用 `0x1001`/`0x1003`。
 
@@ -174,4 +178,5 @@ body[frameLen - 2]
 ## 10. 验证证据与未完成工作
 
 - 评审 tip `7a688e67` 的当前验证（第 6 轮通过，合并入 main `e4ee22e6` 之前；未封存 A1 基准）：目标构建 0 警告/0 错误；`QuicStreams.Tests` 98/98 连续 3/3 次通过；`QuicFec.Tests` 67/67；`QuicFecControlQueueTests` 4/4；`Config.Tests` 314/314；`QuicLook.Tests` 58/58。评审指出一个过滤后的 10 次慢消费者压力批次中出现过罕见的负载敏感失败，属于遗留测试稳定性跟进项。纯内核测试覆盖 GF/Cauchy 编解码、线格式、hello 协商、冗余表、CDRL/HARQ 回环与恶意接收端用例；真实 MsQuic FEC 回环覆盖干净 echo、空半关闭、慢消费者背压、非对称能力最小值、3 MiB 跨窗口 echo、共享连接 credit、单向丢包恢复、原始错误 bearer 顺序、能力不匹配、UDP 失败关闭、对端 ABORT/畸形控制帧 I/O 失败、早期 DATAGRAM 协商拒绝，以及取消后的 FIN 重试。原生测试需要应用本地 MsQuic 2.6.5 运行时。该证据为合并前快照，不是合并后代码树的本地完整运行。平台合并之后，main `fb2a1bd` 的 CI 运行 `52694720319` 通过了 10 个任务中的 9 个，但 macOS 原生 `osx-x64` leg 的 `QuicStreams.Tests` 98 项中有 2 项失败（`Fec_recovers_bulk_echo_under_real_directional_packet_loss` 与 `Fec_bulk_echo_larger_than_flow_window_waits_for_reports_and_preserves_bytes`）。在当前 main `650bcc98` 上，CI 运行 `52740443952` 全部 11 个任务通过；其 `osx-x64` leg 的 `QuicStreams.Tests` 104/104 通过（包括此前失败的 2 项 FEC 测试），`CLI.Tests` 134/134 与选中的 ServerHost 原生组 4/4 通过且无跳过。不声明合并后代码树的本地完整套件快照；见[状态与限制](status.md)。**P6 HARQ 后继（2026-12-30，分支 `v1/agent/p6-fec-harq`，不作基准声明）：** 在证明 5 ms 陈旧报告会触发无界 parity 后，发送端改为仅对落定反馈响应、按往返门控、按块硬预算约束的 HARQ，并同步推迟直接重传、避免污染的丢包采样。本地证据：`QuicFec.Tests` 79/79（72 项既有 + 7 项新确定性测试，含 6000 ms SRTT 直重传门控回归与无落定掩码不直重传回归）、原生 `QuicFecLoopbackTests` 18/18、Release 解决方案构建 0 警告/0 错误。120 ms RTT、5% 丢包、120 块的确定性虚拟 RTT 回环内核诊断（非主机 A1）把修复符号从 11,226（8,640 初始 + 2,586 HARQ，单块最高 96 行）降至 1,326（1,283 初始 + 43 HARQ，单块最高 26 行），编码 DATAGRAM 线载荷/应用字节从 2.497x 降至 1.189x，发出 DATAGRAM 从 18,906 降至 9,006，同时仍精确交付相同的 10,752,000 字节。范围与限制见 P6 HARQ 根因报告。
-- 尚未完成/限制：UDP CDF（明确未实现且失败关闭）、ARM64 SIMD 加速（当前标量回退）、跨平台矩阵运行、M1 丢包吞吐证明（含 BBR/CUBIC 交互）以及与上游 Tsubasa/VLESS/Hysteria2 的 A1 公平对比。回环测试不能推导任何性能结论。
+- P6b 候选证据（分支 `v1/agent/p6b-fec`，评审前未提交候选，未跑 A1 基准）：Release `QuicFec.Tests` 90/90 通过，含 0/5/10% 丢包、RTT 60/120/230 ms、0/5% 控制丢包的确定性反馈模拟、早期快照 echo 拒绝、长缺失游标缺席推断、估计器老化与显式 target-miss 测试；本地 MsQuic 2.6.5 OpenSSL 运行时下原生 `QuicStreams.Tests` 105/105 通过，含背压多窗口 echo、运行时 FEC 统计覆盖及 UDP-FEC/TCP-FEC 套件。这些是回环/单元证据，不是主机吞吐声明；A1/基准评估待负责人评审确切候选提交后进行。
+- 尚未完成/限制：ARM64 AdvSimd 运行时/硬件验证（路径已编译，本机 x64 仅执行 AVX2/标量）、跨平台矩阵运行、M1 丢包吞吐证明（含 BBR/CUBIC 交互）、P6b 基准及与上游 Tsubasa/VLESS/Hysteria2 的 A1 公平对比，以及包含 UDP CDF 的分支上的后续跟进。回环测试不能推导任何性能结论。

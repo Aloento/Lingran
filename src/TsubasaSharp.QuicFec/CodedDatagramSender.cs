@@ -14,6 +14,19 @@ namespace TsubasaSharp.QuicFec;
 public sealed class CodedDatagramSender
 {
     private const int MaxDirectRetransmits = 6;
+    private const int MaxLossHistoryBlocks = 2048;
+    private sealed class LossBlockInfo
+    {
+        public LossBlockInfo(uint blockId, int k, int initialParity, long closeTimeMs)
+        {
+            BlockId = blockId; K = k; InitialParity = initialParity; CloseTimeMs = closeTimeMs;
+        }
+        public uint BlockId { get; }
+        public int K { get; }
+        public int InitialParity { get; }
+        public long CloseTimeMs { get; }
+        public bool Sampled;
+    }
     private sealed class SendBlock
     {
         public SendBlock(uint blockId, int symbolBytes, int kMax, long openedAtMs)
@@ -43,6 +56,7 @@ public sealed class CodedDatagramSender
         public long SettledAtMs;
         public long NextHarqAtMs;
         public int HarqRounds;
+        public long LastHarqParitySentAtMs = -1;
     }
 
     private readonly uint _flowId;
@@ -55,8 +69,11 @@ public sealed class CodedDatagramSender
     private readonly int _symbolBytes;
     private readonly int _blockFlushMs;
     private readonly int _reportIntervalMs;
-    private readonly long _directRetransmitAfterMs;
-    private readonly long _feedbackRoundTripMs;
+    private int _rttMs;
+    private long _lastSyncSentMs = long.MinValue / 4;
+    private long _lastEstimatorAgeMs = long.MinValue / 4;
+    private readonly Dictionary<uint, LossBlockInfo> _lossHistory = new();
+    private readonly Queue<uint> _lossHistoryOrder = new();
     private readonly byte[] _pending;
     private readonly byte[] _datagramScratch;
     private readonly byte[] _parityScratch;
@@ -109,11 +126,7 @@ public sealed class CodedDatagramSender
         _symbolBytes = symbolBytes;
         _blockFlushMs = options.BlockFlushMs;
         _reportIntervalMs = options.ReportIntervalMs;
-        _directRetransmitAfterMs = Math.Clamp(4L * srtMs, 150L, 2000L);
-        // A REPORT is actionable only after all symbols sent at block close had time to reach
-        // the peer and a report covering them had time to return. The same interval bounds the
-        // wait between a HARQ round and the first report that can reflect its parity.
-        _feedbackRoundTripMs = Math.Max(20L, (long)srtMs + _reportIntervalMs + 10L);
+        _rttMs = srtMs;
         _pending = new byte[symbolBytes];
         _datagramScratch = new byte[QuicFecProtocol.DatagramHeaderLength + symbolBytes];
         _parityScratch = new byte[symbolBytes];
@@ -122,6 +135,92 @@ public sealed class CodedDatagramSender
 
     /// <summary>Current Wilson/burst-guard loss estimate in [0, 0.6].</summary>
     public double LossEstimate => _lossEstimator.Estimate;
+
+    /// <summary>Current RTT in milliseconds used for settlement, freshness and retry gates.</summary>
+    public int CurrentRttMs => _rttMs;
+
+    /// <summary>Current wait between a transmission round and feedback that can reflect it.</summary>
+    public long FeedbackRoundTripMs => Math.Max(20L, (long)_rttMs + _reportIntervalMs + 10L);
+
+    /// <summary>Current base direct-retransmission deadline before exponential backoff.</summary>
+    public long DirectRetransmitAfterMs => Math.Clamp(4L * _rttMs, 150L, 2000L);
+
+    /// <summary>Updates the measured connection RTT used by subsequent gates (adapter calls periodically).</summary>
+    public void UpdateRttMs(int rttMs)
+    {
+        if (rttMs < 0) throw new ArgumentOutOfRangeException(nameof(rttMs));
+        _rttMs = Math.Min(rttMs, ushort.MaxValue);
+        long feedback = FeedbackRoundTripMs;
+        for (int i = 0; i < _unacked.Count; i++)
+        {
+            SendBlock block = _unacked[i];
+            block.SettledAtMs = block.CloseTimeMs + feedback;
+            if (block.NextDirectRetransmitAtMs < block.SettledAtMs) block.NextDirectRetransmitAtMs = block.SettledAtMs;
+        }
+    }
+
+    /// <summary>REPORT_V2 snapshots accepted as fresh (diagnostics).</summary>
+    public long FreshReportsAccepted { get; private set; }
+
+    /// <summary>REPORT_V2 snapshots rejected as stale for HARQ/loss/absence processing (diagnostics).</summary>
+    public long StaleReportsRejected { get; private set; }
+
+    /// <summary>Age in milliseconds of the most recent REPORT_V2 relative to its echoed SYNC (diagnostics).</summary>
+    public long LastReportAgeMs { get; private set; }
+
+    /// <summary>Number of block loss observations fed to the estimator, including clean blocks (diagnostics).</summary>
+    public long LossSamplesObserved { get; private set; }
+
+    /// <summary>Lost/total of the most recent loss observation (diagnostics).</summary>
+    public int LastObservedLost { get; private set; }
+
+    /// <summary>Total symbols of the most recent loss observation (diagnostics).</summary>
+    public int LastObservedTotal { get; private set; }
+
+    /// <summary>Loss fraction of the most recent observation (diagnostics).</summary>
+    public double LastObservedLoss => LastObservedTotal > 0 ? (double)LastObservedLost / LastObservedTotal : 0.0;
+
+    /// <summary>Completed raw entries processed from REPORT_V2 (diagnostics).</summary>
+    public long CompletedRawSamplesProcessed { get; private set; }
+
+    /// <summary>Loss observations sourced from settled live REPORT_V2 entries (diagnostics).</summary>
+    public long LiveEntrySamples { get; private set; }
+
+    /// <summary>Loss observations sourced from completed raw REPORT_V2 entries (diagnostics).</summary>
+    public long CompletedEntrySamples { get; private set; }
+
+    /// <summary>Loss observations sourced from fresh-report absence inference (diagnostics).</summary>
+    public long AbsenceSamples { get; private set; }
+
+    /// <summary>Block id of the most recent loss observation (diagnostics).</summary>
+    public uint LastSampledBlockId { get; private set; }
+
+    /// <summary>Raw DATA count carried by the most recent live-entry loss sample (diagnostics).</summary>
+    public int LastLiveRawData { get; private set; }
+
+    /// <summary>Raw initial-parity count carried by the most recent live-entry loss sample (diagnostics).</summary>
+    public int LastLiveRawParity { get; private set; }
+
+    /// <summary>HARQ parity availability count on the most recent live-entry loss sample (diagnostics).</summary>
+    public int LastLiveParityReceived { get; private set; }
+
+    /// <summary>Missing DATA symbols on the most recent live-entry loss sample (diagnostics).</summary>
+    public int LastLiveMissing { get; private set; }
+
+    /// <summary>True when the most recently closed block's selected parity met TargetResidual (diagnostics).</summary>
+    public bool LastPlannedTargetMet { get; private set; }
+
+    /// <summary>Number of closed blocks whose bounded parity budget could not meet TargetResidual (diagnostics).</summary>
+    public long TargetMisses { get; private set; }
+
+    /// <summary>Current estimator window lost symbols (diagnostics).</summary>
+    public long LossWindowLost => _lossEstimator.WindowLost;
+
+    /// <summary>Current estimator window total symbols (diagnostics).</summary>
+    public long LossWindowTotal => _lossEstimator.WindowTotal;
+
+    /// <summary>Current decaying burst guard (diagnostics).</summary>
+    public double LossBurstGuard => _lossEstimator.BurstGuard;
 
     /// <summary>Unique application bytes sent but not yet acknowledged as delivered by peer REPORT.</summary>
     public long InFlightBytes => Math.Max(0, _sentAppBytes - _ackedDeliveredBytes);
@@ -140,6 +239,9 @@ public sealed class CodedDatagramSender
 
     /// <summary>Number of closed blocks still retained for retransmission/HARQ.</summary>
     public int UnackedBlockCount => _unacked.Count;
+
+    /// <summary>Next sender block id to be allocated (diagnostics).</summary>
+    public uint NextBlockId => _nextBlockId;
 
     /// <summary>Number of DATA symbols emitted including retransmissions (diagnostics).</summary>
     public long DataSymbolsSent { get; private set; }
@@ -295,12 +397,18 @@ public sealed class CodedDatagramSender
     }
 
     /// <summary>Caller-driven timer: flush partial blocks and perform due direct retransmissions.</summary>
-    public void Tick(long nowMs)
+    public void Tick(long nowMs, bool deferBlockFlush = false)
     {
         if (_aborted || _peerAborted) return;
-        if (_openBlock is { KActual: > 0 } open && nowMs - open.OpenedAtMs >= _blockFlushMs)
+        AgeEstimator(nowMs);
+        if ((_unacked.Count > 0 || _openBlock is not null || _pendingCount > 0)
+            && nowMs - _lastSyncSentMs >= Math.Max(5, _reportIntervalMs))
+        {
+            SendSync(nowMs);
+        }
+        if (!deferBlockFlush && _openBlock is { KActual: > 0 } open && nowMs - open.OpenedAtMs >= _blockFlushMs)
             CloseBlock(open, nowMs);
-        if (_pendingCount > 0 && _openBlock is null && !_completed && nowMs - _pendingSinceMs >= _blockFlushMs)
+        if (!deferBlockFlush && _pendingCount > 0 && _openBlock is null && !_completed && nowMs - _pendingSinceMs >= _blockFlushMs)
         {
             // A timer-flushed partial-only block (one short data symbol, no full symbol yet)
             // uses W = its own data length for this block, including parity symbols. This is
@@ -340,7 +448,7 @@ public sealed class CodedDatagramSender
             // MaxDirectRetransmits bounds rounds for the block, not individual symbols in a round.
             DirectRetransmitRounds++;
             block.DirectAttempts++;
-            block.NextDirectRetransmitAtMs = nowMs + _directRetransmitAfterMs * (1L << Math.Min(block.DirectAttempts - 1, 10));
+            block.NextDirectRetransmitAtMs = nowMs + DirectRetransmitAfterMs * (1L << Math.Min(block.DirectAttempts - 1, 10));
         }
     }
 
@@ -359,11 +467,222 @@ public sealed class CodedDatagramSender
             case FecReportFrame report:
                 HandleReport(report, nowMs);
                 break;
+            case FecReportV2Frame report:
+                HandleReportV2(report, nowMs);
+                break;
         }
+    }
+
+    private void HandleReportV2(FecReportV2Frame report, long nowMs)
+    {
+        AgeEstimator(nowMs);
+        ReportsReceived++;
+        ReportEntriesReceived += report.Entries.Length;
+        CompletedRawSamplesProcessed += report.CompletedEntries.Length;
+        if ((ulong)_deliveredBytes < report.DeliveredBytes) _deliveredBytes = (long)Math.Min(report.DeliveredBytes, long.MaxValue);
+        long delivered = (long)Math.Min(report.DeliveredBytes, (ulong)Math.Max(0, _sentAppBytes));
+        if (delivered > _ackedDeliveredBytes) _ackedDeliveredBytes = delivered;
+        _unacked.RemoveAll(block => block.BlockId < report.CumBlockId);
+        if (report.CumBlockId > _cumulativeDeliveredBlockId)
+        {
+            _cumulativeDeliveredBlockId = report.CumBlockId;
+            foreach (SendBlock block in _unacked)
+            {
+                if (!block.HasSettledFeedback || block.PendingMissingMask == 0) continue;
+                block.DirectAttempts = 0;
+                block.NextDirectRetransmitAtMs = Math.Max(nowMs + DirectRetransmitAfterMs, Math.Max(block.SettledAtMs, block.NextHarqAtMs));
+            }
+        }
+        bool hasEcho = report.EchoSentAtMs != 0;
+        long reportAge = hasEcho ? unchecked((uint)nowMs - (report.EchoSentAtMs - 1)) : -1;
+        long maxAge = Math.Max(20L, (long)_rttMs) + 2L * _reportIntervalMs + 40L;
+        bool fresh = !hasEcho || reportAge <= maxAge;
+        LastReportAgeMs = reportAge;
+        if (hasEcho)
+        {
+            if (fresh) FreshReportsAccepted++;
+            else StaleReportsRejected++;
+        }
+        else FreshReportsAccepted++;
+
+        foreach (FecReportV2Entry entry in report.Entries)
+        {
+            SendBlock? block = null;
+            for (int i = 0; i < _unacked.Count; i++)
+            {
+                if (_unacked[i].BlockId == entry.BlockId) { block = _unacked[i]; break; }
+            }
+            if (block is null || block.KActual == 0) continue;
+            int k = block.KActual;
+            ulong sentMask = k == 64 ? ulong.MaxValue : (1UL << k) - 1;
+            ulong receivedMask = entry.DataReceivedMask & sentMask;
+            ulong missingMask = sentMask & ~receivedMask;
+            int missingCount = BitOperations.PopCount(missingMask);
+            int paritySent = block.ParitySentHighWater;
+            int parityReceived = Math.Min((int)entry.ParityReceivedCount, paritySent);
+            if (missingCount == 0)
+            {
+                // Completion is always safe to apply, but loss sampling is deferred to the
+                // receiver's settled raw completed sample so late initial symbols are counted.
+                _unacked.Remove(block);
+                continue;
+            }
+            if (!fresh) continue;
+            if (nowMs < block.SettledAtMs) continue;
+            if (hasEcho)
+            {
+                uint echoSentMsForEntry = unchecked(report.EchoSentAtMs - 1);
+                // A snapshot generated before this block closed (or before the latest HARQ
+                // round was emitted) is stale for this block even when a late HOL-delayed copy
+                // happens to arrive after the settlement instant.
+                if (!EchoIsAtOrAfter(echoSentMsForEntry, block.CloseTimeMs)) continue;
+                if (block.LastHarqParitySentAtMs >= 0 && !EchoIsAtOrAfter(echoSentMsForEntry, block.LastHarqParitySentAtMs)) continue;
+            }
+            block.HasSettledFeedback = true;
+            block.PendingMissingMask = missingMask;
+            SampleLiveEntry(block, entry);
+            if (_options.HarqEnabled && nowMs >= block.NextHarqAtMs)
+            {
+                int needed = missingCount - parityReceived;
+                if (needed > 0)
+                {
+                    int limitByMax = block.ParityBudget - paritySent;
+                    int limitByTotal = CauchyReedSolomon.MaxTotalSymbols - k - paritySent;
+                    int newParity = Math.Min(needed, Math.Min(16, Math.Min(limitByMax, limitByTotal)));
+                    if (newParity > 0)
+                    {
+                        for (int n = 0; n < newParity; n++)
+                        {
+                            int paritySeq = block.ParitySentHighWater;
+                            block.ParitySentHighWater++;
+                            EmitRepair(block, paritySeq);
+                        }
+                        block.LastHarqParitySentAtMs = nowMs;
+                        block.HarqRounds++;
+                        HarqRounds++;
+                        HarqRepairSymbolsSent += newParity;
+                        long nextFeedbackMs = nowMs + FeedbackRoundTripMs;
+                        block.NextHarqAtMs = nextFeedbackMs;
+                        if (block.NextDirectRetransmitAtMs < nextFeedbackMs)
+                            block.NextDirectRetransmitAtMs = nextFeedbackMs;
+                    }
+                }
+            }
+        }
+
+        foreach (FecRawBlockReport raw in report.CompletedEntries)
+        {
+            if (!_lossHistory.TryGetValue(raw.BlockId, out LossBlockInfo? info) || info.Sampled) continue;
+            ulong mask = info.K == 64 ? ulong.MaxValue : (1UL << info.K) - 1;
+            int rawData = Math.Min(info.K, BitOperations.PopCount(raw.RawDataReceivedMask & mask));
+            int rawParity = Math.Min((int)raw.RawParityReceivedCount, info.InitialParity);
+            int totalSent = info.K + info.InitialParity;
+            int received = Math.Min(totalSent, rawData + rawParity);
+            CompletedEntrySamples++;
+            RecordLoss(info, totalSent - received, totalSent);
+        }
+
+        if (fresh && hasEcho)
+        {
+            uint echoSentMs = unchecked((uint)(report.EchoSentAtMs - 1));
+            for (int i = 0; i < _unacked.Count; i++)
+            {
+                SendBlock candidate = _unacked[i];
+                if (candidate.HasSettledFeedback || nowMs < candidate.SettledAtMs) continue;
+                if (candidate.BlockId < report.CumBlockId) continue;
+                // BLOCK precedes SYNC on the ordered control stream. Only an echo sent at or
+                // after this block's close proves metadata was processed rather than delayed.
+                // Do not bound this age above: a completely unobserved block can remain the
+                // delivery cursor while later blocks are already present, and its close may be
+                // much older than one report freshness window. Report freshness itself is
+                // already checked above; only the causal ordering echo >= close matters here.
+                if (!EchoIsAtOrAfter(echoSentMs, candidate.CloseTimeMs)) continue;
+                if (candidate.BlockId - report.CumBlockId >= (uint)QuicFecProtocol.MaxReportEntries) continue;
+                bool listed = false;
+                bool laterBlockSeen = false;
+                foreach (FecReportV2Entry entry in report.Entries)
+                {
+                    if (entry.BlockId == candidate.BlockId) { listed = true; break; }
+                    if (entry.BlockId > candidate.BlockId) laterBlockSeen = true;
+                }
+                if (listed) continue;
+                // Absence is evidence of a lost block only after the receiver has demonstrated
+                // progress past it (a later live block is already present). Without that proof a
+                // block ahead of the receiver's current receive position (local send-queue backlog
+                // or simple reordering) is merely not observed yet, not lost.
+                if (!laterBlockSeen) continue;
+                candidate.HasSettledFeedback = true;
+                candidate.PendingMissingMask = candidate.KActual == 64 ? ulong.MaxValue : (1UL << candidate.KActual) - 1;
+                if (_lossHistory.TryGetValue(candidate.BlockId, out LossBlockInfo? info) && !info.Sampled)
+                {
+                    AbsenceSamples++;
+                    RecordLoss(info, info.K + info.InitialParity, info.K + info.InitialParity);
+                }
+            }
+        }
+    }
+
+    private void SampleLiveEntry(SendBlock block, FecReportV2Entry entry)
+    {
+        if (!_lossHistory.TryGetValue(block.BlockId, out LossBlockInfo? info) || info.Sampled) return;
+        LastLiveRawData = entry.RawDataReceivedCount;
+        LastLiveRawParity = entry.RawParityReceivedCount;
+        LastLiveParityReceived = entry.ParityReceivedCount;
+        LastLiveMissing = BitOperations.PopCount((block.KActual == 64 ? ulong.MaxValue : (1UL << block.KActual) - 1) & ~entry.DataReceivedMask);
+        int rawData = Math.Min(block.KActual, (int)entry.RawDataReceivedCount);
+        int rawParity = Math.Min(info.InitialParity, (int)entry.RawParityReceivedCount);
+        int totalSent = info.K + info.InitialParity;
+        int received = Math.Min(totalSent, rawData + rawParity);
+        LiveEntrySamples++;
+        RecordLoss(info, totalSent - received, totalSent);
+    }
+
+    private void RecordLoss(LossBlockInfo info, int lost, int total)
+    {
+        if (info.Sampled || total <= 0) return;
+        info.Sampled = true;
+        LastSampledBlockId = info.BlockId;
+        ObserveLoss(Math.Clamp(lost, 0, total), total);
+    }
+
+    private void RegisterLossBlock(SendBlock block, long nowMs)
+    {
+        var info = new LossBlockInfo(block.BlockId, block.KActual, block.InitialParity, nowMs);
+        _lossHistory[block.BlockId] = info;
+        _lossHistoryOrder.Enqueue(block.BlockId);
+        while (_lossHistoryOrder.Count > MaxLossHistoryBlocks)
+        {
+            uint old = _lossHistoryOrder.Dequeue();
+            _lossHistory.Remove(old);
+        }
+    }
+
+    private void AgeEstimator(long nowMs)
+    {
+        if (_lastEstimatorAgeMs == long.MinValue / 4)
+        {
+            _lastEstimatorAgeMs = nowMs;
+            return;
+        }
+        if (nowMs > _lastEstimatorAgeMs)
+        {
+            _lossEstimator.Age(nowMs - _lastEstimatorAgeMs);
+            _lastEstimatorAgeMs = nowMs;
+        }
+    }
+
+    private static bool EchoIsAtOrAfter(uint echoSentMs, long eventMs)
+        => unchecked((int)(echoSentMs - (uint)eventMs)) >= 0;
+
+    private void SendSync(long nowMs)
+    {
+        _lastSyncSentMs = nowMs;
+        _sendControl(new FecSyncFrame(unchecked((uint)(nowMs + 1))));
     }
 
     private void HandleReport(FecReportFrame report, long nowMs)
     {
+        AgeEstimator(nowMs);
         ReportsReceived++;
         ReportEntriesReceived += report.Entries.Length;
         if ((ulong)_deliveredBytes < report.DeliveredBytes) _deliveredBytes = (long)Math.Min(report.DeliveredBytes, long.MaxValue);
@@ -380,7 +699,7 @@ public sealed class CodedDatagramSender
             {
                 if (!block.HasSettledFeedback || block.PendingMissingMask == 0) continue;
                 block.DirectAttempts = 0;
-                block.NextDirectRetransmitAtMs = Math.Max(nowMs + _directRetransmitAfterMs, Math.Max(block.SettledAtMs, block.NextHarqAtMs));
+                block.NextDirectRetransmitAtMs = Math.Max(nowMs + DirectRetransmitAfterMs, Math.Max(block.SettledAtMs, block.NextHarqAtMs));
             }
         }
         foreach (FecReportEntry entry in report.Entries)
@@ -416,6 +735,7 @@ public sealed class CodedDatagramSender
                 int totalSent = k + initialParity;
                 int totalReceived = BitOperations.PopCount(receivedMask) + Math.Min(parityReceived, initialParity);
                 ObserveLoss(Math.Max(0, totalSent - totalReceived), totalSent);
+                if (_lossHistory.TryGetValue(block.BlockId, out LossBlockInfo? legacyInfo)) legacyInfo.Sampled = true;
             }
             if (_options.HarqEnabled && nowMs >= block.NextHarqAtMs)
             {
@@ -433,10 +753,11 @@ public sealed class CodedDatagramSender
                             block.ParitySentHighWater++;
                             EmitRepair(block, paritySeq);
                         }
+                        block.LastHarqParitySentAtMs = nowMs;
                         block.HarqRounds++;
                         HarqRounds++;
                         HarqRepairSymbolsSent += newParity;
-                        long nextFeedbackMs = nowMs + _feedbackRoundTripMs;
+                        long nextFeedbackMs = nowMs + FeedbackRoundTripMs;
                         block.NextHarqAtMs = nextFeedbackMs;
                         // Do not send DATA copies while this dedicated parity round is still
                         // in flight; if it is lost or insufficient the direct timer still fires.
@@ -472,7 +793,12 @@ public sealed class CodedDatagramSender
 
     private void ObserveLoss(int lost, int total)
     {
+        if (total <= 0) return;
+        lost = Math.Clamp(lost, 0, total);
         _lossEstimator.ObserveBlock(lost, total);
+        LossSamplesObserved++;
+        LastObservedLost = lost;
+        LastObservedTotal = total;
     }
 
     private void CloseBlock(SendBlock block, long nowMs)
@@ -481,8 +807,8 @@ public sealed class CodedDatagramSender
         block.Closed = true;
         if (ReferenceEquals(_openBlock, block)) _openBlock = null;
         block.CloseTimeMs = nowMs;
-        block.SettledAtMs = nowMs + _feedbackRoundTripMs;
-        block.NextDirectRetransmitAtMs = Math.Max(nowMs + _directRetransmitAfterMs, block.SettledAtMs);
+        block.SettledAtMs = nowMs + FeedbackRoundTripMs;
+        block.NextDirectRetransmitAtMs = Math.Max(nowMs + DirectRetransmitAfterMs, block.SettledAtMs);
         block.ParityBudget = GetParityBudget(block.KActual);
         // No retransmit mask exists until a settled REPORT entry supplies the actual missing
         // symbols. Treating the initial all-data placeholder as feedback would let a clean
@@ -494,9 +820,12 @@ public sealed class CodedDatagramSender
         _lastSymbolIndex = (ushort)(block.KActual - 1);
         _lastDataLength = block.DataLengths[block.KActual - 1];
         _unacked.Add(block);
-        int repairCount = FecRedundancy.ChooseRepairCount(block.KActual, _lossEstimator.Estimate, _options.TargetResidual, _rMax, _options.MaxOverheadRatio);
+        int repairCount = FecRedundancy.ChooseRepairCount(block.KActual, _lossEstimator.Estimate, _options.TargetResidual, _rMax, _options.MaxOverheadRatio, out bool targetMet);
         LastPlannedParity = repairCount;
+        LastPlannedTargetMet = targetMet;
+        if (!targetMet) TargetMisses++;
         block.InitialParity = repairCount;
+        RegisterLossBlock(block, nowMs);
         InitialRepairSymbolsSent += repairCount;
         _sendControl(new FecBlockFrame(block.BlockId, (byte)block.KActual, (byte)repairCount));
         for (int paritySeq = 0; paritySeq < repairCount; paritySeq++)
@@ -504,6 +833,9 @@ public sealed class CodedDatagramSender
             block.ParitySentHighWater = paritySeq + 1;
             EmitRepair(block, paritySeq);
         }
+        // SYNC follows BLOCK and the initial parity on the reliable stream: an echo of this
+        // SYNC proves BLOCK metadata was processed and the initial parity batch was emitted.
+        if (nowMs - _lastSyncSentMs >= Math.Max(5, _reportIntervalMs)) SendSync(nowMs);
     }
 
     private void EmitData(SendBlock block, int symbolIndex, ushort dataLen, bool closed)

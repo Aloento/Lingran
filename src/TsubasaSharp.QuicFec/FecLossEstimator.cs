@@ -85,6 +85,24 @@ public sealed class FecLossEstimator
     /// <summary>Decaying guard armed by an individual block at or above the burst threshold.</summary>
     public double BurstGuard => _burstGuard;
 
+    /// <summary>True once at least one block observation has entered the window.</summary>
+    public bool HasSample => _hasSample;
+
+    /// <summary>Number of block observations retained by the window (diagnostics).</summary>
+    public int WindowBlocks => _windowBlocks;
+
+    /// <summary>
+    /// Ages the decaying burst guard without requiring a new block observation. The Wilson
+    /// window is flushed by clean-block observations; the burst guard must not stay armed
+    /// forever when feedback or application writes pause.
+    /// </summary>
+    public void Age(long elapsedMs)
+    {
+        if (elapsedMs <= 0 || _burstGuard == 0) return;
+        _burstGuard *= Math.Pow(_burstDecay, elapsedMs / 250.0);
+        if (_burstGuard < 0.001) _burstGuard = 0;
+    }
+
     /// <summary>Records one block observation. Reports with no symbols are ignored.</summary>
     public void ObserveBlock(int lost, int total)
     {

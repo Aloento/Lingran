@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace TsubasaSharp.QuicFec;
@@ -22,6 +23,8 @@ public static class GaloisField256
     private static readonly byte[] ExponentTable = new byte[Order * 2];
     private static readonly byte[] LogTable = new byte[256];
     private static readonly byte[] MultiplyTable = new byte[256 * 256];
+    private static readonly byte[] NibbleLowTable = new byte[256 * 16];
+    private static readonly byte[] NibbleHighTable = new byte[256 * 16];
 
     static GaloisField256()
     {
@@ -45,6 +48,14 @@ public static class GaloisField256
                     : ExponentTable[LogTable[a] + LogTable[b]];
             }
         }
+        for (int coeff = 0; coeff < 256; coeff++)
+        {
+            for (int nibble = 0; nibble < 16; nibble++)
+            {
+                NibbleLowTable[(coeff << 4) | nibble] = MultiplyTable[(coeff << 8) | nibble];
+                NibbleHighTable[(coeff << 4) | nibble] = MultiplyTable[(coeff << 8) | (nibble << 4)];
+            }
+        }
     }
 
     private static int MultiplyByGenerator(byte value)
@@ -55,7 +66,9 @@ public static class GaloisField256
     }
 
     /// <summary>Returns the acceleration path used by <see cref="MultiplyAdd"/> and <see cref="MultiplyInPlace"/>.</summary>
-    public static string AccelerationName => Avx2.IsSupported ? "avx2-nibble" : "scalar-table";
+    public static string AccelerationName => Avx2.IsSupported
+        ? "avx2-nibble"
+        : AdvSimd.Arm64.IsSupported ? "advsimd-nibble" : "scalar-table";
 
     /// <summary>Adds two field elements (XOR).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -98,6 +111,11 @@ public static class GaloisField256
             MultiplyAddAvx2(coeff, source, destination);
             return;
         }
+        if (AdvSimd.Arm64.IsSupported && source.Length >= 16)
+        {
+            MultiplyAddAdvSimd(coeff, source, destination);
+            return;
+        }
         ref byte src = ref MemoryMarshal.GetReference(source);
         ref byte dst = ref MemoryMarshal.GetReference(destination);
         int length = source.Length;
@@ -120,6 +138,11 @@ public static class GaloisField256
             MultiplyInPlaceAvx2(coeff, values);
             return;
         }
+        if (AdvSimd.Arm64.IsSupported && values.Length >= 16)
+        {
+            MultiplyInPlaceAdvSimd(coeff, values);
+            return;
+        }
         ref byte dst = ref MemoryMarshal.GetReference(values);
         int length = values.Length;
         for (int i = 0; i < length; i++)
@@ -128,16 +151,64 @@ public static class GaloisField256
 
     private static void BuildNibbleTables(byte coeff, out Vector256<byte> lowTable, out Vector256<byte> highTable)
     {
-        Span<byte> buffer = stackalloc byte[32];
-        for (int i = 0; i < 16; i++)
-        {
-            buffer[i] = MultiplyTable[(coeff << 8) | i];
-            buffer[16 + i] = MultiplyTable[(coeff << 8) | (i << 4)];
-        }
-        Vector128<byte> low128 = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(buffer));
-        Vector128<byte> high128 = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(buffer), 16);
+        Vector128<byte> low128 = LoadLowNibbleTable(coeff);
+        Vector128<byte> high128 = LoadHighNibbleTable(coeff);
         lowTable = Vector256.Create(low128, low128);
         highTable = Vector256.Create(high128, high128);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> LoadLowNibbleTable(byte coeff)
+        => Vector128.LoadUnsafe(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(NibbleLowTable), coeff << 4));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> LoadHighNibbleTable(byte coeff)
+        => Vector128.LoadUnsafe(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(NibbleHighTable), coeff << 4));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> MultiplyVectorAdvSimd(Vector128<byte> value, Vector128<byte> lowTable, Vector128<byte> highTable)
+    {
+        Vector128<byte> mask = Vector128.Create((byte)0x0F);
+        Vector128<byte> lowIndex = AdvSimd.And(value, mask);
+        Vector128<byte> highIndex = AdvSimd.And(AdvSimd.ShiftRightLogical(value, 4), mask);
+        return AdvSimd.Xor(
+            AdvSimd.Arm64.VectorTableLookup(lowTable, lowIndex),
+            AdvSimd.Arm64.VectorTableLookup(highTable, highIndex));
+    }
+
+    private static void MultiplyAddAdvSimd(byte coeff, ReadOnlySpan<byte> source, Span<byte> destination)
+    {
+        Vector128<byte> lowTable = LoadLowNibbleTable(coeff);
+        Vector128<byte> highTable = LoadHighNibbleTable(coeff);
+        ref byte src = ref MemoryMarshal.GetReference(source);
+        ref byte dst = ref MemoryMarshal.GetReference(destination);
+        int length = source.Length;
+        int i = 0;
+        for (; i <= length - 16; i += 16)
+        {
+            Vector128<byte> value = Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref src, i));
+            Vector128<byte> product = MultiplyVectorAdvSimd(value, lowTable, highTable);
+            Vector128<byte> current = Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref dst, i));
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, i), AdvSimd.Xor(current, product));
+        }
+        for (; i < length; i++)
+            Unsafe.Add(ref dst, i) ^= MultiplyTable[(coeff << 8) | Unsafe.Add(ref src, i)];
+    }
+
+    private static void MultiplyInPlaceAdvSimd(byte coeff, Span<byte> values)
+    {
+        Vector128<byte> lowTable = LoadLowNibbleTable(coeff);
+        Vector128<byte> highTable = LoadHighNibbleTable(coeff);
+        ref byte dst = ref MemoryMarshal.GetReference(values);
+        int length = values.Length;
+        int i = 0;
+        for (; i <= length - 16; i += 16)
+        {
+            Vector128<byte> current = Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref dst, i));
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, i), MultiplyVectorAdvSimd(current, lowTable, highTable));
+        }
+        for (; i < length; i++)
+            Unsafe.Add(ref dst, i) = MultiplyTable[(coeff << 8) | Unsafe.Add(ref dst, i)];
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

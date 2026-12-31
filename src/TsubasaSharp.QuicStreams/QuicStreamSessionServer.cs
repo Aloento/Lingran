@@ -164,29 +164,75 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
     public IPEndPoint LocalEndPoint => _listener.LocalEndPoint;
 
     /// <summary>Current snapshot of admission, flow, datagram and error counters.</summary>
-    public QuicStreamServerStatistics Statistics => new(
-        Interlocked.Read(ref _acceptedConnections),
-        Interlocked.Read(ref _deniedConnections),
-        Interlocked.Read(ref _capacityDeniedConnections),
-        Interlocked.Read(ref _authenticationRejections),
-        Interlocked.Read(ref _authenticationTimeouts),
-        Volatile.Read(ref _activeConnections),
-        Interlocked.Read(ref _acceptedFlows),
-        Interlocked.Read(ref _refusedFlows),
-        Interlocked.Read(ref _completedFlows),
-        Volatile.Read(ref _activeFlows),
-        Interlocked.Read(ref _malformedOpenHeaders),
-        Interlocked.Read(ref _timedOutOpenHeaders),
-        Interlocked.Read(ref _clientAborts),
-        Interlocked.Read(ref _exitIoErrors))
+    public QuicStreamServerStatistics Statistics
     {
-        DatagramsReceived = Interlocked.Read(ref _datagramReceived),
-        DatagramIngressDropped = Interlocked.Read(ref _datagramIngressDropped),
-        DatagramQueueDropped = Interlocked.Read(ref _datagramQueueDropped),
-        DatagramPoolFullDropped = Interlocked.Read(ref _datagramPoolFullDropped),
-        DatagramTooLargeDropped = Interlocked.Read(ref _datagramTooLargeDropped),
-        DatagramExitDropped = Interlocked.Read(ref _datagramExitDropped),
-    };
+        get
+        {
+            IReadOnlyList<QuicFecFlowStatistics> fecFlows = GetFecFlowStatisticsSnapshots();
+            long dataSent = 0, repairSent = 0, initialRepair = 0, harqRepair = 0, directRetransmits = 0;
+            long targetMisses = 0, reportsReceived = 0, fresh = 0, stale = 0, samples = 0;
+            long rawSamples = 0, syncs = 0, completed = 0, decoded = 0, dataReceived = 0, parityReceived = 0;
+            foreach (QuicFecFlowStatistics flow in fecFlows)
+            {
+                dataSent += flow.DataSymbolsSent;
+                repairSent += flow.RepairSymbolsSent;
+                initialRepair += flow.InitialRepairSymbolsSent;
+                harqRepair += flow.HarqRepairSymbolsSent;
+                directRetransmits += flow.DirectRetransmits;
+                targetMisses += flow.TargetMisses;
+                reportsReceived += flow.ReportsReceived;
+                fresh += flow.FreshReportsAccepted;
+                stale += flow.StaleReportsRejected;
+                samples += flow.LossSamplesObserved;
+                rawSamples += flow.CompletedRawSamplesRecorded;
+                syncs += flow.SyncFramesReceived;
+                completed += flow.BlocksCompleted;
+                decoded += flow.BlocksDecoded;
+                dataReceived += flow.DataSymbolsReceived;
+                parityReceived += flow.ParitySymbolsReceived;
+            }
+            return new QuicStreamServerStatistics(
+                Interlocked.Read(ref _acceptedConnections),
+                Interlocked.Read(ref _deniedConnections),
+                Interlocked.Read(ref _capacityDeniedConnections),
+                Interlocked.Read(ref _authenticationRejections),
+                Interlocked.Read(ref _authenticationTimeouts),
+                Volatile.Read(ref _activeConnections),
+                Interlocked.Read(ref _acceptedFlows),
+                Interlocked.Read(ref _refusedFlows),
+                Interlocked.Read(ref _completedFlows),
+                Volatile.Read(ref _activeFlows),
+                Interlocked.Read(ref _malformedOpenHeaders),
+                Interlocked.Read(ref _timedOutOpenHeaders),
+                Interlocked.Read(ref _clientAborts),
+                Interlocked.Read(ref _exitIoErrors))
+            {
+                DatagramsReceived = Interlocked.Read(ref _datagramReceived),
+                DatagramIngressDropped = Interlocked.Read(ref _datagramIngressDropped),
+                DatagramQueueDropped = Interlocked.Read(ref _datagramQueueDropped),
+                DatagramPoolFullDropped = Interlocked.Read(ref _datagramPoolFullDropped),
+                DatagramTooLargeDropped = Interlocked.Read(ref _datagramTooLargeDropped),
+                DatagramExitDropped = Interlocked.Read(ref _datagramExitDropped),
+                FecLiveFlows = fecFlows.Count,
+                FecDataSymbolsSent = dataSent,
+                FecRepairSymbolsSent = repairSent,
+                FecInitialRepairSymbolsSent = initialRepair,
+                FecHarqRepairSymbolsSent = harqRepair,
+                FecDirectRetransmits = directRetransmits,
+                FecTargetMisses = targetMisses,
+                FecReportsReceived = reportsReceived,
+                FecFreshReportsAccepted = fresh,
+                FecStaleReportsRejected = stale,
+                FecLossSamplesObserved = samples,
+                FecCompletedRawSamplesRecorded = rawSamples,
+                FecSyncFramesReceived = syncs,
+                FecBlocksCompleted = completed,
+                FecBlocksDecoded = decoded,
+                FecDataSymbolsReceived = dataReceived,
+                FecParitySymbolsReceived = parityReceived,
+            };
+        }
+    }
 
     internal long DatagramReceivedCount => Interlocked.Read(ref _datagramReceived);
     internal long DatagramIngressDroppedCount => Interlocked.Read(ref _datagramIngressDropped);

@@ -481,13 +481,13 @@ public sealed class ReceiverHardeningTests
         QuicFecOptions options = Options(maxBlockK: 8, maxParityR: 4);
         FecCapabilities negotiated = Negotiated(maxBlockK: 8, maxParityR: 4);
         var credit = new FecReceiveCredit(options.ConnectionWindowBytes);
-        var reports = new List<FecReportFrame>();
+        var reports = new List<FecReportV2Frame>();
         long deliveredBytes = 0;
         var receiver = new CodedDatagramReceiver(
             7, options, negotiated, 60,
             data => { deliveredBytes += data.Length; return true; },
             null,
-            frame => { if (frame is FecReportFrame report) reports.Add(report); },
+            frame => { if (frame is FecReportV2Frame report) reports.Add(report); },
             credit);
 
         receiver.OnDatagram(Data(blockId: 0, blockK: 1, index: 0, symbolBytes: 64, dataLen: 64), 0);
@@ -496,7 +496,7 @@ public sealed class ReceiverHardeningTests
         Assert.Equal(0, receiver.RetainedBlockBytes);
         receiver.Tick(10);
 
-        FecReportFrame ack = Assert.Single(reports);
+        FecReportV2Frame ack = Assert.Single(reports);
         Assert.Equal(2u, ack.CumBlockId);
         Assert.Empty(ack.Entries);
         Assert.Equal(128UL, ack.DeliveredBytes);

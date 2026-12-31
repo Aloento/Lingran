@@ -36,10 +36,13 @@ public static class QuicFecProtocol
     public const byte UdpFecFlag = 0x02;
 
     /// <summary>Largest control-frame payload after the u16 length prefix.</summary>
-    public const int MaxControlFramePayload = 2048;
+    public const int MaxControlFramePayload = 4096;
 
     /// <summary>Largest entry count in a REPORT control frame.</summary>
     public const int MaxReportEntries = 64;
+
+    /// <summary>Largest completed raw block sample count in a REPORT_V2 control frame.</summary>
+    public const int MaxRawReportEntries = 64;
 
     /// <summary>Default negotiated maximum block data symbols.</summary>
     public const byte DefaultMaxBlockK = 64;

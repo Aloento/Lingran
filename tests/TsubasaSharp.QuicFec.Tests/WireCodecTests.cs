@@ -24,7 +24,7 @@ public sealed class WireCodecTests
         Assert.Equal(64, QuicFecProtocol.DefaultMaxBlockK);
         Assert.Equal(96, QuicFecProtocol.DefaultMaxParityR);
         Assert.Equal(1400, QuicFecProtocol.DefaultMaxSymbolBytes);
-        Assert.Equal(2048, QuicFecProtocol.MaxControlFramePayload);
+        Assert.Equal(4096, QuicFecProtocol.MaxControlFramePayload);
         var options = new QuicFecOptions();
         Assert.False(options.Enabled);
         Assert.False(options.AllowPlainFallback);
@@ -157,6 +157,10 @@ public sealed class WireCodecTests
             new FecReportFrame(0x0102030405060708UL, 7, 120, entries),
             new FecUdpReportFrame(5, 2, 100, 33, 240),
             new FecBlockFrame(9, 1, 0),
+            new FecSyncFrame(0x01020304u),
+            new FecReportV2Frame(0x0102030405060708UL, 7, 120, 0x11223344u,
+                [new FecReportV2Entry(42, 0x0102030405060708UL, 96, 64, 96)],
+                [new FecRawBlockReport(43, 0x0807060504030201UL, 95)]),
         ];
         foreach (FecControlFrame frame in frames)
         {
@@ -194,8 +198,9 @@ public sealed class WireCodecTests
     public void Control_decoder_rejects_unknown_flags_lengths_and_reserved_fields()
     {
         AssertControlReadFails([0x00, 0x01, 0x01, 0x00], FecProtocolError.InvalidFrameLength);
-        AssertControlReadFails([0x08, 0x01, 0x05, 0x00], FecProtocolError.InvalidFrameLength);
-        AssertControlReadFails(Frame(0x06), FecProtocolError.UnknownFrameType);
+        AssertControlReadFails([0x10, 0x01, 0x05, 0x00], FecProtocolError.InvalidFrameLength);
+        AssertControlReadFails([0x08, 0x01, 0x05, 0x00], FecProtocolError.NeedMoreData);
+        AssertControlReadFails(Frame(0x08), FecProtocolError.UnknownFrameType);
         AssertControlReadFails(Frame(0x05, 0x01, new byte[8]), FecProtocolError.InvalidFlags);
         AssertControlReadFails(Frame(0x01, 0, new byte[9]), FecProtocolError.InvalidBodyLength);
         AssertControlReadFails(Frame(0x01, 0, [0, 0, 0, 1, 0, 0, 0, 1, 0, 1]), FecProtocolError.ReservedNonZero);

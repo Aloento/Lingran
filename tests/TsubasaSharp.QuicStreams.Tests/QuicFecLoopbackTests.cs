@@ -85,6 +85,13 @@ public sealed class QuicFecLoopbackTests
         Assert.True(flow.Flow.DataSymbolsReceived > 0);
         Assert.True(flow.Flow.BlocksCompleted > 0);
         Assert.Equal(0, flow.Flow.DirectRetransmits);
+        QuicFecFlowStatistics clientFec = Assert.Single(session.GetFecFlowStatisticsSnapshots());
+        Assert.Equal(flow.Flow.DataSymbolsSent, clientFec.DataSymbolsSent);
+        Assert.Equal(flow.Flow.BlocksCompleted, clientFec.BlocksCompleted);
+        QuicFecFlowStatistics serverFec = Assert.Single(harness.Server.GetFecFlowStatisticsSnapshots());
+        Assert.True(serverFec.DataSymbolsSent > 0);
+        Assert.Equal(1, harness.Server.Statistics.FecLiveFlows);
+        Assert.Equal(serverFec.DataSymbolsSent, harness.Server.Statistics.FecDataSymbolsSent);
 
         await flow.CompleteWritesAsync(ct);
         await exit.ClientFin.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
