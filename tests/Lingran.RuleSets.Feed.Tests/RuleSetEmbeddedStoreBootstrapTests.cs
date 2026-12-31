@@ -12,7 +12,7 @@ namespace Lingran.RuleSets.Feed.Tests;
 
 public sealed class RuleSetEmbeddedStoreBootstrapTests
 {
-    private const string PinnedUpdateManifest = "954837001d34d92e8492b278237a9d911716350cbb8034d997bfab631f614943";
+    private const string PinnedUpdateManifest = "14f48c600c23104a2edccb6b519b044bed86735b44520a8f601f49dee9cf9109";
 
     private static string BundlePath(string root, RuleSetBundleDescriptor descriptor) =>
         Path.Combine(root, "bundles", descriptor.BundleId);
@@ -64,7 +64,7 @@ public sealed class RuleSetEmbeddedStoreBootstrapTests
         Assert.False(result.AlreadyInitialized);
         Assert.Equal(20261227, result.BuiltinBundle.BundleVersion);
         AssertSameDescriptor(result.BuiltinBundle, result.ActiveBundle);
-        Assert.Equal("v20261227-954837001d34d92e", result.ActiveBundle.BundleId);
+        Assert.Equal("v20261227-14f48c600c23104a", result.ActiveBundle.BundleId);
         Assert.Equal(PinnedUpdateManifest, result.ActiveBundle.ManifestSha256);
         Assert.Equal(16, result.ActiveBundle.SetCount);
         Assert.Equal(1_950_339L, result.ActiveBundle.TotalBytes);

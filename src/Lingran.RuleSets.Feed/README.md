@@ -116,7 +116,7 @@ through the same Feed writer and hands the complete source to
 `.srs`, network, process or source-format conversion is involved. The Update validation and
 compilation pass runs over all 16 sets before the state commit.
 
-A fresh store receives bundle `v20261227-954837001d34d92e` (16 sets, 38 top-level rules and
+A fresh store receives bundle `v20261227-14f48c600c23104a` (16 sets, 38 top-level rules and
 1,950,339 v5 bytes). The pinned publication time is `2026-12-27T06:56:09Z`; the canonical
 manifest's `source.generatedAt` is a different field and is not substituted for it.
 

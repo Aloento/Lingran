@@ -12,7 +12,7 @@ namespace Lingran.RuleSets.Builtin;
 internal static class BuiltinRuleSetLoader
 {
     internal const string ReleaseId = "v20261227";
-    internal const string ManifestSha256 = "2535d7b9accecf5406fa4595d1112da01246f5122e663912f0d61fc6c58f2637";
+    internal const string ManifestSha256 = "c8a6dea347b96fe02196e850d97b8e0d7670d613bbb6b9a2d86a370e63399061";
     internal const string ResourcePrefix = "Lingran.RuleSets.Builtin.Content.v20261227.";
     internal const string ManifestResourceName = ResourcePrefix + "manifest.json";
     internal const string LicenseResourceName = ResourcePrefix + "LICENSE";

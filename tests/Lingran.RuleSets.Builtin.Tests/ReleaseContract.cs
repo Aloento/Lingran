@@ -7,8 +7,8 @@ namespace Lingran.RuleSets.Builtin.Tests;
 internal static class ReleaseContract
 {
     internal const string ReleaseId = "v20261227";
-    internal const string ManifestSha256 = "2535d7b9accecf5406fa4595d1112da01246f5122e663912f0d61fc6c58f2637";
-    internal const int ManifestBytes = 11721;
+    internal const string ManifestSha256 = "c8a6dea347b96fe02196e850d97b8e0d7670d613bbb6b9a2d86a370e63399061";
+    internal const int ManifestBytes = 11711;
     internal const int TotalRules = 38;
     internal const int TotalConditions = 66;
     internal const int TotalEntries = 320135;

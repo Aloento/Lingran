@@ -65,7 +65,7 @@ in the [core RuleSets reference](../Lingran.RuleSets/README.md).
 ## Validation and failure
 
 Before decoding any rule payload, the loader verifies the embedded manifest SHA-256
-`2535d7b9accecf5406fa4595d1112da01246f5122e663912f0d61fc6c58f2637`, checks its canonical
+`c8a6dea347b96fe02196e850d97b8e0d7670d613bbb6b9a2d86a370e63399061`, checks its canonical
 structure, release identity, ordered 16-set manifest, aggregate counts, and the byte length and
 SHA-256 of every manifest-listed set plus the license and notice. It then sends all 16 SRS v5
 payloads through the product `SrsV5.Load` compiler and checks their flat rule counts.

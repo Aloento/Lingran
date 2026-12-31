@@ -431,7 +431,7 @@ public sealed class CliRuleSetFeedTests
             ["rule-sets-bootstrap", "--store", root], ruleSetRuntime: runtime);
 
         Assert.True(initialized.ExitCode == 0, initialized.AllOutput);
-        Assert.Contains("rule-sets: bootstrap initialized v20261227 sets=16 bundle=v20261227-954837001d34d92e", initialized.StandardOutput);
+        Assert.Contains("rule-sets: bootstrap initialized v20261227 sets=16 bundle=v20261227-14f48c600c23104a", initialized.StandardOutput);
         Assert.Contains("rule-sets-bootstrap: completed", initialized.StandardOutput);
         Assert.Equal("", initialized.StandardError);
         Assert.Equal(0, handler.Count);
@@ -443,7 +443,7 @@ public sealed class CliRuleSetFeedTests
             ["check-config", "--config", configPath, "--rule-set-store", root], ruleSetRuntime: runtime);
 
         Assert.True(check.ExitCode == 0, check.AllOutput);
-        Assert.Contains("rule-sets: active v20261227 sets=16 bundle=v20261227-954837001d34d92e", check.StandardOutput);
+        Assert.Contains("rule-sets: active v20261227 sets=16 bundle=v20261227-14f48c600c23104a", check.StandardOutput);
         Assert.Contains("check-config: accepted", check.StandardOutput);
         Assert.Equal(0, handler.Count);
         Assert.Equal(stateAfterFirst, await File.ReadAllBytesAsync(statePath));
@@ -452,7 +452,7 @@ public sealed class CliRuleSetFeedTests
             ["rule-sets-bootstrap", "--store", root], ruleSetRuntime: runtime);
 
         Assert.True(again.ExitCode == 0, again.AllOutput);
-        Assert.Contains("rule-sets: bootstrap already initialized builtin v20261227 bundle=v20261227-954837001d34d92e; active v20261227 bundle=v20261227-954837001d34d92e", again.StandardOutput);
+        Assert.Contains("rule-sets: bootstrap already initialized builtin v20261227 bundle=v20261227-14f48c600c23104a; active v20261227 bundle=v20261227-14f48c600c23104a", again.StandardOutput);
         Assert.Contains("rule-sets-bootstrap: completed", again.StandardOutput);
         Assert.Equal("", again.StandardError);
         Assert.Equal(0, handler.Count);
