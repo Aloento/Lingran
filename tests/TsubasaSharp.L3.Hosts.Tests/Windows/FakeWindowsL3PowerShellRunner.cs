@@ -132,6 +132,9 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
     /// <summary>When non-empty, the fake snapshot reports firewall readback unavailable with this error.</summary>
     public string FirewallError { get; set; } = "";
 
+    /// <summary>Optional raw JSON snapshot override used to test malformed DTO readbacks without touching real OS state.</summary>
+    public string? SnapshotOutputOverride { get; set; }
+
     /// <summary>Fails snapshot requests while set; used to test retained-journal/failed-read behavior.</summary>
     public bool FailSnapshots { get; set; }
 
@@ -234,7 +237,7 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
             if (FailSnapshots) return new ValueTask<CommandResult>(new CommandResult(1, "", "fake snapshot failure"));
             SnapshotCount++;
             if (FailSnapshotAtCount == SnapshotCount) return new ValueTask<CommandResult>(new CommandResult(1, "", "fake snapshot failure"));
-            return new ValueTask<CommandResult>(new CommandResult(0, SnapshotJson(), ""));
+            return new ValueTask<CommandResult>(new CommandResult(0, SnapshotOutputOverride ?? SnapshotJson(), ""));
         }
         if (op == "mutate")
         {
@@ -438,6 +441,7 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
             {
                 rule.Name,
                 rule.DisplayName,
+                rule.Description,
                 rule.Direction,
                 rule.Action,
                 rule.Protocol,
