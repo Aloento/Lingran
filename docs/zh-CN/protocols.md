@@ -11,7 +11,7 @@ Tsubasa-Sharp 在 QUIC-STREAM/1 家族中有三种显式配置：LegacyV0（默�
 | **QUIC-FEC/1 TCP 配置** | 已接入 CLI 与 ServerHost（未接入 Desktop） | 否 | 两端显式启用；ALPN `ts1-quic-fec/1`；仅 TCP 出口；客户端 `enableDatagrams: true`；UDP CDF 失败关闭 |
 | **HTTP/3 cover 配置** | 已接入 CLI、ServerHost 与 Desktop | 否 | 双方设置 `http3Exit`；客户端可选 `lookProfile: u2Look`；仅 TCP 出口 |
 | **Windows TUN** | 已作为显式前台 CLI 切片接入 | 否 | 仅数值 IPv4 TCP；仅注入替身测试，未验证真实 Wintun |
-| **桌面壳** | 开发者预览，未打包 | 不适用 | 默认 LegacyV0 TCP；可显式启用 `http3Exit`（可选 `lookProfile: u2Look`） |
+| **桌面壳** | 开发者预览，包含在未签名便携归档中 | 不适用 | 默认 LegacyV0 TCP；可显式启用 `http3Exit`（可选 `lookProfile: u2Look`） |
 
 ## QUIC-STREAM/1（LegacyV0 默认）
 
@@ -119,7 +119,7 @@ Windows TUN 是 `run` 的显式前台模式，不是默认客户端功能。它�
 
 ## 桌面预览
 
-`TsubasaSharp.Desktop` 是未打包的 Avalonia 开发者预览，共享 `Desktop.Runtime`。它默认使用 `legacyV0`，仅支持 TCP 出口且 DATAGRAM 关闭；也可显式选择 `quicStream.profile: http3Exit`（可选客户端专用的 `lookProfile: u2Look`），仍仅支持 TCP 出口且 DATAGRAM 关闭。QUIC-FEC/1 未接入 Desktop。它不提供 TUN、系统代理控制、Fake-IP、局域网共享或持久化。从源码启动：`dotnet run --project src/TsubasaSharp.Desktop`。
+`TsubasaSharp.Desktop` 是未签名的 Avalonia 开发者预览（也包含在便携归档中，归档 smoke 不启动 GUI），共享 `Desktop.Runtime`。它默认使用 `legacyV0`，仅支持 TCP 出口且 DATAGRAM 关闭；也可显式选择 `quicStream.profile: http3Exit`（可选客户端专用的 `lookProfile: u2Look`），仍仅支持 TCP 出口且 DATAGRAM 关闭。QUIC-FEC/1 未接入 Desktop。它不提供 TUN、系统代理控制、Fake-IP、局域网共享或持久化。可按归档内 README 从便携归档启动，或从源码运行：`dotnet run --project src/TsubasaSharp.Desktop`。
 
 ## 不包含的内容
 

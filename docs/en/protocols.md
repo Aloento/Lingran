@@ -11,7 +11,7 @@ Tsubasa-Sharp has three explicit profiles in the QUIC-STREAM/1 family: LegacyV0 
 | **QUIC-FEC/1 TCP profile** | Wired in CLI and ServerHost (not wired into Desktop) | No | Opt-in on both ends; ALPN `ts1-quic-fec/1`; TCP exits only; client `enableDatagrams: true`; UDP CDF fails closed |
 | **HTTP/3 cover profile** | Wired in CLI, ServerHost, and Desktop | No | Both sides set `http3Exit`; client-only `lookProfile: u2Look` optional; TCP exits only |
 | **Windows TUN** | Wired as an explicit foreground CLI slice | No | Numeric IPv4 TCP only; injected-double tests, no live Wintun validation |
-| **Desktop shell** | Developer preview, unpackaged | n/a | LegacyV0 TCP default; explicit `http3Exit` (`lookProfile: u2Look` optional) |
+| **Desktop shell** | Developer preview, packaged in unsigned portable archives | n/a | LegacyV0 TCP default; explicit `http3Exit` (`lookProfile: u2Look` optional) |
 
 ## QUIC-STREAM/1 (LegacyV0 default)
 
@@ -119,7 +119,7 @@ Windows TUN is an explicit foreground mode of `run`, not a default client featur
 
 ## Desktop preview
 
-`TsubasaSharp.Desktop` is an unpackaged Avalonia developer preview that shares `Desktop.Runtime`. It defaults to `legacyV0` with TCP exits only and DATAGRAM disabled; it also supports the explicit opt-in `quicStream.profile: http3Exit` (optionally client-only `lookProfile: u2Look`), still with TCP exits only and DATAGRAM disabled. QUIC-FEC/1 is not wired into Desktop. It does not provide TUN, system-proxy control, Fake-IP, LAN sharing, or persistence. Start it from source with `dotnet run --project src/TsubasaSharp.Desktop`.
+`TsubasaSharp.Desktop` is an unsigned Avalonia developer preview (also included in the portable archives, without GUI launch in archive smoke) that shares `Desktop.Runtime`. It defaults to `legacyV0` with TCP exits only and DATAGRAM disabled; it also supports the explicit opt-in `quicStream.profile: http3Exit` (optionally client-only `lookProfile: u2Look`), still with TCP exits only and DATAGRAM disabled. QUIC-FEC/1 is not wired into Desktop. It does not provide TUN, system-proxy control, Fake-IP, LAN sharing, or persistence. Start it from a portable archive using the bundle README or from source with `dotnet run --project src/TsubasaSharp.Desktop`.
 
 ## Not included
 

@@ -1,51 +1,125 @@
 #!/usr/bin/env python3
-"""Assemble the deterministic manifest, CycloneDX SBOM, SHA256SUMS and ZIP for a staged bundle."""
+"""Assemble deterministic manifest, CycloneDX SBOM, SHA256SUMS and archive for a staged bundle."""
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
 import os
 import sys
-import zipfile
 from pathlib import Path
 from urllib.parse import quote
 from xml.etree import ElementTree
 
-EXCLUDED_FROM_PAYLOAD = {"manifest.json", "sbom.cdx.json", "SHA256SUMS"}
-METADATA_FILES = {"manifest.json", "sbom.cdx.json", "SHA256SUMS"}
-FIXED_ZIP_TIME = (1980, 1, 1, 0, 0, 0)
-FIXED_ZIP_MODE = 0o100644 << 16
+from release_common import (
+    EXCLUDED_FROM_PAYLOAD,
+    METADATA_FILES,
+    archive_mode,
+    bundle_files,
+    executable_relpaths,
+    load_json,
+    sha256_bytes,
+    sha256_file,
+    write_archive,
+    write_json,
+    write_sidecar,
+)
 
 
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+def app_entry(inputs: dict, platform: dict, app: dict) -> dict:
+    app_dir = app["id"]
+    return {
+        "id": app_dir,
+        "project": app["project"],
+        "executable": f"{app_dir}/{app['executable']}{platform.get('executableSuffix', '')}",
+        "depsFile": f"{app_dir}/{app['depsFile']}",
+        "runtimeConfigFile": f"{app_dir}/{app['runtimeConfigFile']}",
+        "description": app["description"],
+    }
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def load_json(path: Path):
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def write_json(path: Path, value) -> None:
-    path.write_text(json.dumps(value, indent=2, sort_keys=True, ensure_ascii=True) + "\n", encoding="utf-8")
-
-
-def bundle_files(bundle: Path) -> list[tuple[str, Path]]:
-    entries: list[tuple[str, Path]] = []
-    for path in bundle.rglob("*"):
-        if path.is_file():
-            relative = path.relative_to(bundle).as_posix()
-            entries.append((relative, path))
-    entries.sort(key=lambda item: item[0])
-    return entries
+def build_manifest(inputs: dict, rid: str, platform: dict, native_stage: dict,
+                   source_commit: str, source_dirty: bool, sdk_version: str,
+                   file_records: list[dict]) -> dict:
+    release = inputs["release"]
+    apps = [app_entry(inputs, platform, app) for app in inputs["applications"]]
+    staged = sorted(native_stage["staged"], key=lambda entry: entry["name"])
+    delivered_msquic = [
+        f"{app['id']}/{entry['name']}" for app in inputs["applications"] for entry in staged
+    ]
+    primary = next((entry for entry in staged if entry["name"] == ("msquic.dll" if platform["os"] == "windows" else "libmsquic.dylib")), staged[0])
+    native = {
+        "msquic": {
+            "version": inputs["nativePins"]["msquic"]["version"],
+            "tlsProvider": inputs["nativePins"]["msquic"]["tlsProvider"],
+            "sourceKind": native_stage.get("source", {}).get("kind"),
+            "source": native_stage.get("source", {}),
+            "upstream": native_stage.get("upstream", {}),
+            "license": native_stage.get("license"),
+            "licenseFiles": list(native_stage.get("licenseFiles", [])),
+            "file": primary["name"],
+            "bytes": primary["size"],
+            "sha256": primary["sha256"].lower(),
+            "files": [
+                {"name": entry["name"], "bytes": entry["size"], "sha256": entry["sha256"].lower()}
+                for entry in staged
+            ],
+            "deliveredPaths": delivered_msquic,
+        }
+    }
+    if platform.get("wintun"):
+        pin = inputs["nativePins"]["wintun"]
+        native["wintun"] = {
+            "version": pin["version"],
+            "file": pin["file"],
+            "bytes": pin["bytes"],
+            "sha256": pin["sha256"].lower(),
+            "peMachine": pin["peMachine"],
+            "license": pin["license"],
+            "licenseFiles": list(pin["licenseFiles"]),
+            "sourceUrl": pin["sourceUrl"],
+            "archiveSha256": pin["archiveSha256"].lower(),
+            "committed": pin["committed"],
+            "wiredIntoHosts": pin["wiredIntoHosts"],
+            "deliveredPaths": [f"{app['id']}/{pin['file']}" for app in apps],
+        }
+    license_targets = [entry["target"] for entry in inputs["bundleLicenses"]
+                       if not entry.get("platforms") or rid in entry["platforms"]]
+    config_targets = [entry["target"] for entry in inputs["configTemplates"]]
+    tool_targets = [entry["target"] for entry in inputs["bundleTools"]
+                    if not entry.get("platforms") or rid in entry["platforms"]]
+    payload_bytes = sum(entry["bytes"] for entry in file_records)
+    for key in ("fileVersion", "productVersion"):
+        if key in inputs["nativePins"]["msquic"]:
+            native["msquic"][key] = inputs["nativePins"]["msquic"][key]
+    return {
+        "schemaVersion": 1,
+        "kind": release["kind"],
+        "name": release["name"],
+        "version": release["version"],
+        "runtimeIdentifier": rid,
+        "platform": platform["os"],
+        "architecture": platform["arch"],
+        "configuration": release["configuration"],
+        "selfContained": release["selfContained"],
+        "source": {"commit": source_commit, "dirty": source_dirty},
+        "toolchain": {
+            "dotnetSdk": sdk_version,
+            "publishReadyToRun": False,
+            "debugSymbols": False,
+            "errorOnDuplicatePublishOutputFiles": False,
+            "archiveFormat": platform["format"],
+            "note": "Self-contained Release publish; ErrorOnDuplicatePublishOutputFiles=false resolves the SDK RID/non-RID RuleSets.Tool output collision; product sources are unchanged.",
+        },
+        "applications": apps,
+        "native": native,
+        "licenses": license_targets,
+        "configTemplates": config_targets,
+        "tools": tool_targets,
+        "sbom": {"file": "sbom.cdx.json", "format": "CycloneDX", "specVersion": "1.5"},
+        "checksums": {"file": "SHA256SUMS", "algorithm": "SHA-256"},
+        "files": file_records,
+        "fileCount": len(file_records),
+        "totalBytes": payload_bytes,
+    }
 
 
 def package_metadata(package_id: str, version: str, packages_root: Path) -> dict:
@@ -89,90 +163,17 @@ def split_library_key(key: str) -> tuple[str, str]:
     return name, version
 
 
-def build_manifest(bundle: Path, inputs: dict, source_commit: str, source_dirty: bool,
-                   sdk_version: str, file_records: list[dict]) -> dict:
+def license_entry(value: str) -> dict:
+    if "(" not in value and ";" not in value:
+        return {"expression": value}
+    return {"name": value}
+
+
+def build_sbom(inputs: dict, platform: dict, rid: str, native_stage: dict, bundle: Path,
+               source_commit: str, source_dirty: bool, sdk_version: str) -> dict:
     release = inputs["release"]
-    native = inputs["native"]
-    apps = []
-    for app in inputs["applications"]:
-        apps.append({
-            "id": app["id"],
-            "project": app["project"],
-            "executable": f"{app['id']}/{app['executable']}",
-            "depsFile": f"{app['id']}/{app['depsFile']}",
-            "description": app["description"],
-        })
-
-    def native_entry(pin: dict, delivered: list[str], extra: dict | None = None) -> dict:
-        entry = {
-            "version": pin["version"],
-            "sha256": pin["sha256"].lower(),
-            "bytes": pin["bytes"],
-            "peMachine": pin["peMachine"],
-            "license": pin["license"],
-            "committed": pin["committed"],
-            "deliveredPaths": delivered,
-            "licenseFiles": list(pin["licenseFiles"]),
-        }
-        if "tlsProvider" in pin:
-            entry["tlsProvider"] = pin["tlsProvider"]
-        if "fileVersion" in pin:
-            entry["fileVersion"] = pin["fileVersion"]
-        if "productVersion" in pin:
-            entry["productVersion"] = pin["productVersion"]
-        if "nuget" in pin:
-            entry["nuget"] = dict(pin["nuget"])
-        if "sourceUrl" in pin:
-            entry["sourceUrl"] = pin["sourceUrl"]
-            entry["archiveSha256"] = pin["archiveSha256"].lower()
-        if "wiredIntoHosts" in pin:
-            entry["wiredIntoHosts"] = pin["wiredIntoHosts"]
-        if extra:
-            entry.update(extra)
-        return entry
-
-    msquic_paths = [f"{app['id']}/{native['msquic']['file']}" for app in inputs["applications"]]
-    wintun_paths = [f"{app['id']}/{native['wintun']['file']}" for app in inputs["applications"]]
-    payload_bytes = sum(entry["bytes"] for entry in file_records)
-    manifest = {
-        "schemaVersion": 1,
-        "kind": release["kind"],
-        "name": release["name"],
-        "version": release["version"],
-        "runtimeIdentifier": release["runtimeIdentifier"],
-        "configuration": release["configuration"],
-        "selfContained": release["selfContained"],
-        "source": {"commit": source_commit, "dirty": source_dirty},
-        "toolchain": {
-            "dotnetSdk": sdk_version,
-            "publishReadyToRun": False,
-            "debugSymbols": False,
-            "errorOnDuplicatePublishOutputFiles": False,
-            "note": "ErrorOnDuplicatePublishOutputFiles=false resolves the SDK RID/non-RID RuleSets.Tool output collision; product sources are unchanged.",
-        },
-        "applications": apps,
-        "native": {
-            "msquic": native_entry(native["msquic"], msquic_paths),
-            "wintun": native_entry(native["wintun"], wintun_paths, {}),
-        },
-        "licenses": [entry["target"] for entry in inputs["bundleLicenses"]],
-        "sbom": {"file": "sbom.cdx.json", "format": "CycloneDX", "specVersion": "1.5"},
-        "checksums": {"file": "SHA256SUMS", "algorithm": "SHA-256"},
-        "files": file_records,
-        "fileCount": len(file_records),
-        "totalBytes": payload_bytes,
-    }
-    manifest["native"]["wintun"]["repositoryPath"] = native["wintun"]["repositoryPath"]
-    return manifest
-
-
-def build_sbom(inputs: dict, bundle: Path, source_commit: str, source_dirty: bool,
-               sdk_version: str) -> dict:
-    release = inputs["release"]
-    native = inputs["native"]
     packages_root = Path(os.environ.get("NUGET_PACKAGES", str(Path.home() / ".nuget" / "packages")))
-    root_ref = f"bundle:{release['name']}@{release['version']}:{release['runtimeIdentifier']}"
-
+    root_ref = f"bundle:{release['name']}@{release['version']}:{rid}"
     components: dict[str, dict] = {}
     depends: dict[str, set[str]] = {root_ref: set()}
     present: dict[str, set[str]] = {}
@@ -195,16 +196,13 @@ def build_sbom(inputs: dict, bundle: Path, source_commit: str, source_dirty: boo
         if target is None:
             target = next(iter(targets.values()), {})
         libraries = deps.get("libraries", {})
-        executable_stem = Path(app["executable"]).stem
-
+        executable_stem = app["executable"]
         existing_project_keys = [
             key for key, value in libraries.items()
             if value.get("type") == "project" and split_library_key(key)[0] == executable_stem
         ]
         if not existing_project_keys:
-            existing_project_keys = [
-                key for key, value in libraries.items() if value.get("type") == "project"
-            ]
+            existing_project_keys = [key for key, value in libraries.items() if value.get("type") == "project"]
         if len(existing_project_keys) != 1:
             raise ValueError(f"cannot identify the application entry in {deps_path}")
         app_key = existing_project_keys[0]
@@ -269,7 +267,6 @@ def build_sbom(inputs: dict, bundle: Path, source_commit: str, source_dirty: boo
             key_to_ref[key] = ref
             present.setdefault(ref, set()).add(app_id)
 
-        # application component
         app_library = libraries[app_key]
         app_version = split_library_key(app_key)[1]
         components[app_ref] = {
@@ -279,9 +276,9 @@ def build_sbom(inputs: dict, bundle: Path, source_commit: str, source_dirty: boo
             "version": app_version,
             "licenses": [{"expression": "AGPL-3.0-only"}],
             "properties": [
-                {"name": "tsubasa:executable", "value": f"{app_id}/{app['executable']}"},
+                {"name": "tsubasa:executable", "value": f"{app_id}/{app['executable']}{platform.get('executableSuffix', '')}"},
                 {"name": "tsubasa:depsFile", "value": f"{app_id}/{app['depsFile']}"},
-                {"name": "tsubasa:runtimeIdentifier", "value": release["runtimeIdentifier"]},
+                {"name": "tsubasa:runtimeIdentifier", "value": rid},
             ],
         }
         if app_library.get("type") != "project":
@@ -299,67 +296,66 @@ def build_sbom(inputs: dict, bundle: Path, source_commit: str, source_dirty: boo
                     direct.append(key_to_ref[dep_key])
             add_dependency(ref, direct)
 
-    # Native components
-    msquic_ref = f"native:msquic:win-x64:{native['msquic']['version']}"
-    wintun_ref = f"native:wintun:win-x64:{native['wintun']['version']}"
-    msquic_pin = native["msquic"]
-    wintun_pin = native["wintun"]
+    staged = sorted(native_stage["staged"], key=lambda entry: entry["name"])
+    msquic_ref = f"native:msquic:{rid}:{inputs['nativePins']['msquic']['version']}"
+    delivered_msquic = [f"{app['id']}/{entry['name']}" for app in inputs["applications"] for entry in staged]
+    source = native_stage.get("source", {})
+    unique_hashes = sorted({entry["sha256"].lower() for entry in staged})
     components[msquic_ref] = {
         "type": "library",
         "bom-ref": msquic_ref,
         "name": "msquic",
-        "version": msquic_pin["version"],
+        "version": inputs["nativePins"]["msquic"]["version"],
         "supplier": {"name": "Microsoft Corporation"},
-        "licenses": [{"expression": msquic_pin["license"]}],
-        "hashes": [{"alg": "SHA-256", "content": msquic_pin["sha256"].lower()}],
+        "licenses": [license_entry(native_stage.get("license") or "NOASSERTION")],
+        "hashes": [{"alg": "SHA-256", "content": digest} for digest in unique_hashes],
         "externalReferences": [
-            {"type": "website", "url": msquic_pin["nuget"]["url"]},
-            {"type": "vcs", "url": msquic_pin["nuget"]["sourceRepository"]},
-            {"type": "distribution", "url": "https://api.nuget.org/v3-flatcontainer/microsoft.native.quic.msquic.openssl/2.6.5/microsoft.native.quic.msquic.openssl.2.6.5.nupkg"},
+            {"type": "distribution", "url": source.get("url", "")},
         ],
         "properties": [
-            {"name": "tsubasa:tlsProvider", "value": msquic_pin["tlsProvider"]},
-            {"name": "tsubasa:fileVersion", "value": msquic_pin["fileVersion"]},
-            {"name": "tsubasa:productVersion", "value": msquic_pin["productVersion"]},
-            {"name": "tsubasa:nugetId", "value": msquic_pin["nuget"]["id"]},
-            {"name": "tsubasa:nugetVersion", "value": msquic_pin["nuget"]["version"]},
-            {"name": "tsubasa:nugetPackageSha256", "value": msquic_pin["nuget"]["packageSha256"].lower()},
-            {"name": "tsubasa:sourceCommit", "value": msquic_pin["nuget"]["sourceCommit"]},
+            {"name": "tsubasa:tlsProvider", "value": inputs["nativePins"]["msquic"]["tlsProvider"]},
+            {"name": "tsubasa:runtimeIdentifier", "value": rid},
+            {"name": "tsubasa:sourceKind", "value": source.get("kind", "unknown")},
+            {"name": "tsubasa:sourceSha256", "value": str(source.get("sha256", "")).lower()},
+            {"name": "tsubasa:deliveredPaths", "value": ",".join(delivered_msquic)},
             {"name": "tsubasa:committedToRepository", "value": "false"},
-            {"name": "tsubasa:deliveredPaths", "value": ",".join(f"{app['id']}/{msquic_pin['file']}" for app in inputs['applications'])},
         ],
     }
-    components[wintun_ref] = {
-        "type": "library",
-        "bom-ref": wintun_ref,
-        "name": "wintun",
-        "version": wintun_pin["version"],
-        "supplier": {"name": "WireGuard LLC"},
-        "licenses": [{"name": wintun_pin["license"]}],
-        "hashes": [{"alg": "SHA-256", "content": wintun_pin["sha256"].lower()}],
-        "externalReferences": [
-            {"type": "distribution", "url": wintun_pin["sourceUrl"]},
-            {"type": "website", "url": "https://www.wintun.net/"},
-        ],
-        "properties": [
-            {"name": "tsubasa:committedToRepository", "value": "true"},
-            {"name": "tsubasa:wiredIntoHosts", "value": "false" if not wintun_pin.get("wiredIntoHosts") else "true"},
-            {"name": "tsubasa:deliveredPaths", "value": ",".join(f"{app['id']}/{wintun_pin['file']}" for app in inputs['applications'])},
-            {"name": "tsubasa:note", "value": "Bundled for the Windows TUN libraries; no current CLI/ServerHost path loads wintun.dll."},
-        ],
-    }
+    native_refs = [msquic_ref]
+    if platform.get("wintun"):
+        pin = inputs["nativePins"]["wintun"]
+        wintun_ref = f"native:wintun:{rid}:{pin['version']}"
+        native_refs.append(wintun_ref)
+        components[wintun_ref] = {
+            "type": "library",
+            "bom-ref": wintun_ref,
+            "name": "wintun",
+            "version": pin["version"],
+            "supplier": {"name": "WireGuard LLC"},
+            "licenses": [license_entry(pin["license"])],
+            "hashes": [{"alg": "SHA-256", "content": pin["sha256"].lower()}],
+            "externalReferences": [
+                {"type": "distribution", "url": pin["sourceUrl"]},
+                {"type": "website", "url": "https://www.wintun.net/"},
+            ],
+            "properties": [
+                {"name": "tsubasa:committedToRepository", "value": "true"},
+                {"name": "tsubasa:wiredIntoHosts", "value": "true" if pin.get("wiredIntoHosts") else "false"},
+                {"name": "tsubasa:deliveredPaths", "value": ",".join(f"{app['id']}/{pin['file']}" for app in inputs["applications"])},
+                {"name": "tsubasa:note", "value": "Bundled with Windows packages for explicit Windows TUN opt-in; the packaging smoke does not exercise TUN."},
+            ],
+        }
 
-    # Presence properties for managed components
     for ref, component in components.items():
-        if ref in (root_ref, msquic_ref, wintun_ref) or component["type"] == "application":
+        if ref == root_ref or component["type"] == "application" or ref in native_refs:
             continue
         component["properties"].append({"name": "tsubasa:presentIn", "value": ",".join(sorted(present.get(ref, set())))})
         component["scope"] = "required"
 
-    add_dependency(root_ref, app_refs + [msquic_ref, wintun_ref])
+    add_dependency(root_ref, app_refs + native_refs)
     for ref in components:
         depends.setdefault(ref, set())
-    for ref in (msquic_ref, wintun_ref):
+    for ref in native_refs:
         depends[ref] = set()
 
     root_component = {
@@ -367,21 +363,18 @@ def build_sbom(inputs: dict, bundle: Path, source_commit: str, source_dirty: boo
         "bom-ref": root_ref,
         "name": release["name"],
         "version": release["version"],
-        "description": "Reproducible Windows x64 reference deliverable (self-contained CLI and ServerHost)",
+        "description": f"{release['description']} ({rid})",
         "licenses": [{"expression": "AGPL-3.0-only"}],
         "properties": [
             {"name": "tsubasa:kind", "value": release["kind"]},
-            {"name": "tsubasa:runtimeIdentifier", "value": release["runtimeIdentifier"]},
+            {"name": "tsubasa:runtimeIdentifier", "value": rid},
             {"name": "tsubasa:selfContained", "value": "true" if release["selfContained"] else "false"},
             {"name": "tsubasa:sourceCommit", "value": source_commit},
             {"name": "tsubasa:sourceDirty", "value": "true" if source_dirty else "false"},
             {"name": "tsubasa:dotnetSdk", "value": sdk_version},
         ],
     }
-    dependency_entries = []
-    for ref in sorted(depends):
-        dependency_entries.append({"ref": ref, "dependsOn": sorted(depends[ref])})
-
+    dependency_entries = [{"ref": ref, "dependsOn": sorted(depends[ref])} for ref in sorted(depends)]
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.5",
@@ -389,15 +382,7 @@ def build_sbom(inputs: dict, bundle: Path, source_commit: str, source_dirty: boo
         # privacy-scan: allow-next-line domain.url reason="CycloneDX 1.5 public JSON schema identifier"
         "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
         "metadata": {
-            "tools": {
-                "components": [
-                    {
-                        "type": "application",
-                        "name": "packaging/windows-x64/assemble.py",
-                        "version": "1",
-                    }
-                ]
-            },
+            "tools": {"components": [{"type": "application", "name": "packaging/release/assemble.py", "version": "1"}]},
             "component": root_component,
             "properties": [
                 {"name": "tsubasa:sourceCommit", "value": source_commit},
@@ -410,37 +395,29 @@ def build_sbom(inputs: dict, bundle: Path, source_commit: str, source_dirty: boo
     }
 
 
-def write_zip(bundle: Path, bundle_name: str, zip_path: Path) -> None:
-    zip_path.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
-        for relative, path in bundle_files(bundle):
-            info = zipfile.ZipInfo(f"{bundle_name}/{relative}", date_time=FIXED_ZIP_TIME)
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = FIXED_ZIP_MODE
-            info.create_system = 3
-            archive.writestr(info, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", required=True, type=Path)
     parser.add_argument("--inputs", required=True, type=Path)
-    parser.add_argument("--repo-root", required=True, type=Path)
-    parser.add_argument("--output-zip", required=True, type=Path)
+    parser.add_argument("--native-metadata", required=True, type=Path)
+    parser.add_argument("--rid", required=True)
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--source-dirty", action="store_true")
     parser.add_argument("--sdk-version", required=True)
+    parser.add_argument("--output-archive", required=True, type=Path)
     arguments = parser.parse_args()
 
     bundle = arguments.bundle.resolve()
     inputs = load_json(arguments.inputs)
+    native_stage = load_json(arguments.native_metadata)
+    if arguments.rid not in inputs["platforms"]:
+        raise SystemExit(f"unknown runtime identifier: {arguments.rid}")
+    platform = inputs["platforms"][arguments.rid]
     if not bundle.is_dir():
         raise SystemExit(f"bundle directory does not exist: {bundle}")
-
-    # Remove stale metadata from a previous assembly attempt inside this staged copy.
-    for name in METADATA_FILES | {"README.md", "smoke.ps1"}:
+    for name in METADATA_FILES:
         path = bundle / name
-        if path.exists() and name not in {"README.md", "smoke.ps1"}:
+        if path.exists():
             path.unlink()
 
     payload: list[dict] = []
@@ -448,15 +425,12 @@ def main() -> int:
         if relative in EXCLUDED_FROM_PAYLOAD:
             continue
         payload.append({"path": relative, "bytes": path.stat().st_size, "sha256": sha256_file(path)})
-
-    manifest = build_manifest(
-        bundle, inputs, arguments.source_commit, arguments.source_dirty, arguments.sdk_version, payload
-    )
+    manifest = build_manifest(inputs, arguments.rid, platform, native_stage, arguments.source_commit,
+                              arguments.source_dirty, arguments.sdk_version, payload)
     write_json(bundle / "manifest.json", manifest)
-
-    sbom = build_sbom(inputs, bundle, arguments.source_commit, arguments.source_dirty, arguments.sdk_version)
+    sbom = build_sbom(inputs, platform, arguments.rid, native_stage, bundle, arguments.source_commit,
+                      arguments.source_dirty, arguments.sdk_version)
     write_json(bundle / "sbom.cdx.json", sbom)
-
     checksum_lines = []
     for relative, path in bundle_files(bundle):
         if relative == "SHA256SUMS":
@@ -465,20 +439,21 @@ def main() -> int:
     (bundle / "SHA256SUMS").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
 
     bundle_name = bundle.name
-    zip_path = arguments.output_zip.resolve()
-    write_zip(bundle, bundle_name, zip_path)
-    zip_hash = sha256_file(zip_path)
-    (zip_path.parent / (zip_path.name + ".sha256")).write_text(f"{zip_hash}  {zip_path.name}\n", encoding="utf-8")
-
+    archive_path = arguments.output_archive.resolve()
+    native_names = [entry["name"] for entry in native_stage["staged"]]
+    executable_paths = executable_relpaths(inputs, platform, native_names)
+    modes = {relative: archive_mode(relative, platform["os"], executable_paths)
+             for relative, _ in bundle_files(bundle)} if platform["os"] != "windows" else {}
+    write_archive(bundle, bundle_name, archive_path, platform["format"], modes)
+    archive_hash = write_sidecar(archive_path)
     print(f"manifest: {bundle / 'manifest.json'}")
     print(f"sbom: {bundle / 'sbom.cdx.json'}")
     print(f"checksums: {bundle / 'SHA256SUMS'}")
     print(f"payload_files: {len(payload)}")
     print(f"payload_bytes: {sum(entry['bytes'] for entry in payload)}")
-    print(f"bundle_sha256sums_files: {len(checksum_lines)}")
-    print(f"zip: {zip_path}")
-    print(f"zip_bytes: {zip_path.stat().st_size}")
-    print(f"zip_sha256: {zip_hash}")
+    print(f"archive: {archive_path}")
+    print(f"archive_bytes: {archive_path.stat().st_size}")
+    print(f"archive_sha256: {archive_hash}")
     return 0
 
 

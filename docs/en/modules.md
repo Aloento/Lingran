@@ -10,7 +10,7 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 | :--- | :--- | :--- |
 | **TsubasaSharp.Cli** | `tsubasa` foreground client: check-config, run, offline policy simulation, rule-set bootstrap, system-proxy restore/recover, Linux network tuning, help | [README](../../src/TsubasaSharp.Cli/README.md) |
 | **TsubasaSharp.ServerHost** | Exit/cover server host: serve, check-config, token issue/list/revoke/rotate | [README](../../src/TsubasaSharp.ServerHost/README.md) |
-| **TsubasaSharp.Desktop** | Avalonia developer preview shell (unpackaged; LegacyV0 TCP default, explicit http3Exit/u2Look) | [README](../../src/TsubasaSharp.Desktop/README.md) |
+| **TsubasaSharp.Desktop** | Avalonia developer preview shell (in unsigned portable archives; LegacyV0 TCP default, explicit http3Exit/u2Look) | [README](../../src/TsubasaSharp.Desktop/README.md) |
 | **TsubasaSharp.Desktop.Runtime** | Shared in-process runtime for the desktop preview | [README](../../src/TsubasaSharp.Desktop.Runtime/README.md) |
 
 ## Client, configuration, and policy
@@ -76,7 +76,8 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 | `TsubasaSharp.slnx` | Desktop solution of 95 projects (51 source, 44 test) |
 | `TsubasaSharp.Mobile.slnx` | Mobile solution of 7 projects (5 source, 2 test): `Mobile.Core`, `Mobile.Android`, `Mobile.iOS`, `Mobile.iOS.Core`, `Mobile.iOS.Tunnel`, `Mobile.Core.Tests` and `Mobile.iOS.Tests`; the app projects need the Android or iOS workload respectively |
 | `TsubasaSharp.Core.slnf` | Core source/test filter kept in sync with the tree check |
-| `packaging/windows-x64/` | Self-contained Windows x64 reference bundle builder and smoke test; [README](../../packaging/windows-x64/README.md) |
+| `packaging/release/` | v1.0.0 cross-platform portable archive builder (CLI/ServerHost/Desktop), mobile preview packager, release index and smoke tests; [README](../../packaging/release/README.md) |
+| `packaging/windows-x64/` | Compatibility wrappers for the Windows x64 archive and PowerShell smoke; [README](../../packaging/windows-x64/README.md) |
 | `scripts/ci/` | Tree and documentation checks, MsQuic manifest/staging, and the macOS dylib build script |
 | `scripts/v1/` | Privacy scan and acceptance probe scripts |
 | `tests/` | Unit, loopback, and end-to-end suites; native-gated cases require the pinned MsQuic runtime |

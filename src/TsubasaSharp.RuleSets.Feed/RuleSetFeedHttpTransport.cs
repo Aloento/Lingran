@@ -83,7 +83,7 @@ internal sealed class RuleSetFeedHttpTransport : IDisposable
             {
                 EnsureAllowed(uri);
                 using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-                request.Headers.TryAddWithoutValidation("User-Agent", "TsubasaSharp.RuleSets.Feed/0.7.0");
+                request.Headers.TryAddWithoutValidation("User-Agent", "TsubasaSharp.RuleSets.Feed/1.0.0");
                 request.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json, application/json");
                 request.Headers.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
                 if (hop == 0 && ifNoneMatch is not null) request.Headers.TryAddWithoutValidation("If-None-Match", ifNoneMatch);
