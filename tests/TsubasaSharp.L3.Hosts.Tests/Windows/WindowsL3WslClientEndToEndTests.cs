@@ -458,10 +458,9 @@ public sealed class WindowsL3WslClientEndToEndTests
         WindowsL3PowerShellSession? readinessSession = null;
         var clientTunWrites = new ConcurrentQueue<string>();
         WindowsL3WslObservedClientPlatform? platformObserver = null;
-        string firewallRuleName = "TsubasaSharp-L3-Wsl-E2E-" + suffix;
-        string firewallRuleV6Name = "TsubasaSharp-L3-Wsl-E2E-v6-" + suffix;
-        bool firewallRuleAdded = false;
-        bool firewallRuleV6Added = false;
+        string? productFirewallToken = null;
+        var productFirewallRuleNames = new List<string>();
+        bool productFirewallCleanupVerified = false;
         bool testCompleted = false;
         bool ipv6DefaultFixtureAdded = false;
         const string ipv6FixtureAddress = "fd00:300:fe::1";
@@ -595,27 +594,34 @@ public sealed class WindowsL3WslClientEndToEndTests
                 Assert.Contains(routes6, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix.StartsWith("2606:4700:4700::1111", StringComparison.OrdinalIgnoreCase));
                 Assert.Contains(routes6, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix.StartsWith("2606:4700:4700::1112", StringComparison.OrdinalIgnoreCase));
             }
-            // Windows Server 2025 default inbound firewall has no ICMPv4 Destination Unreachable allow rule (only
-            // Fragmentation Needed and ICMPv6), so translated port-unreachable errors are dropped before the UDP/raw
-            // sockets. The production Windows client platform deliberately does not manage firewall/WFP state; a real
-            // deployment (service/installer) must add an inbound ICMPv4 error allowance scoped to the tunnel. This
-            // temporary test rule models exactly that prerequisite on the owned adapter/lease and is removed in finally.
-            // Mark the unique rule as cleanup-owned before creating it so a failure after the OS creates the rule
-            // (output parsing, assertion, cancellation) still attempts removal and verification in finally.
-            firewallRuleAdded = true;
-            string firewallRule = await RunPowerShellAsync($"New-NetFirewallRule -Name '{firewallRuleName}' -DisplayName '{firewallRuleName}' -Description 'Temporary L3 WSL E2E inbound Destination Unreachable allowance scoped to the client tunnel lease' -Direction Inbound -Action Allow -Protocol ICMPv4 -IcmpType 3 -InterfaceAlias '{clientTunName}' -LocalAddress '{leaseV4}' -Profile Any -Enabled True -ErrorAction Stop | Out-String", required: true);
-            Assert.Matches(@"Enabled\s*:\s*True", firewallRule);
-            Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_ADDED name={firewallRuleName} protocol=ICMPv4 icmp_type=3 direction=Inbound interface={clientTunName} local_address={leaseV4} temporary=True");
+            // Windows default inbound firewall rules do not reliably deliver translated ICMP Destination Unreachable
+            // errors to the tunnel sockets. The production Windows client platform now owns the scoped inbound
+            // ICMPv4 type 3 and ICMPv6 type 1 allowances on the tunnel adapter and lease addresses as part of its
+            // durable journaled transaction. Verify the product snapshot and the raw Windows Firewall state; the
+            // test creates no temporary firewall rules of its own.
+            WindowsL3Snapshot appliedSnapshot = await readinessBackend.ReadSnapshotForTestingAsync();
+            Assert.True(appliedSnapshot.FirewallAccessible, "Windows Firewall state was unexpectedly inaccessible after client apply: " + appliedSnapshot.FirewallError);
+            WindowsL3Adapter appliedAdapter = Assert.Single(appliedSnapshot.Adapters, a => string.Equals(a.Name, clientTunName, StringComparison.OrdinalIgnoreCase));
+            productFirewallToken = WindowsL3ClientTunPlanner.FirewallGuidToken(appliedAdapter.Guid);
+            string firewallRuleName4 = WindowsL3ClientTunPlanner.FirewallRulePrefix + productFirewallToken + "-ICMPv4";
+            string firewallRuleName6 = WindowsL3ClientTunPlanner.FirewallRulePrefix + productFirewallToken + "-ICMPv6";
+            productFirewallRuleNames.Add(firewallRuleName4);
+            if (dualStack && leaseV6 is not null) productFirewallRuleNames.Add(firewallRuleName6);
+            AssertProductFirewallRule(appliedSnapshot, firewallRuleName4, "ICMPv4", 3, clientTunName, leaseV4);
+            Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_ADDED name={firewallRuleName4} protocol=ICMPv4 icmp_type=3 direction=Inbound interface={clientTunName} local_address={leaseV4} temporary=False owner=windows_l3_client_platform");
             if (dualStack && leaseV6 is not null)
             {
-                // The default enabled Core Networking ICMPv6 Destination Unreachable inbound rule was not
-                // sufficient on the hosted Wintun interface: the valid translated ICMPv6 type 1 code 4 written
-                // by the client TUN did not reach the connected UDP socket. Model the deployment prerequisite
-                // with a scoped inbound ICMPv6 type 1 allowance on the owned adapter and lease; remove in finally.
-                firewallRuleV6Added = true;
-                string firewallRule6 = await RunPowerShellAsync($"New-NetFirewallRule -Name '{firewallRuleV6Name}' -DisplayName '{firewallRuleV6Name}' -Description 'Temporary L3 WSL E2E inbound ICMPv6 Destination Unreachable allowance scoped to the client tunnel IPv6 lease' -Direction Inbound -Action Allow -Protocol ICMPv6 -IcmpType 1 -InterfaceAlias '{clientTunName}' -LocalAddress '{leaseV6}' -Profile Any -Enabled True -ErrorAction Stop | Out-String", required: true);
-                Assert.Matches(@"Enabled\s*:\s*True", firewallRule6);
-                Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_ADDED name={firewallRuleV6Name} protocol=ICMPv6 icmp_type=1 direction=Inbound interface={clientTunName} local_address={leaseV6} temporary=True");
+                AssertProductFirewallRule(appliedSnapshot, firewallRuleName6, "ICMPv6", 1, clientTunName, leaseV6);
+                Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_ADDED name={firewallRuleName6} protocol=ICMPv6 icmp_type=1 direction=Inbound interface={clientTunName} local_address={leaseV6} temporary=False owner=windows_l3_client_platform");
+            }
+            string firewallQuery = "$rules = @(Get-CimInstance -Namespace 'root/StandardCimv2' -ClassName 'MSFT_NetFirewallRule' -ErrorAction Stop | Where-Object { $_.DisplayName -like 'TsubasaSharp-L3-*' } | Where-Object { @((Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $_ -ErrorAction Stop).InterfaceAlias) -contains '" + clientTunName + "' }); foreach ($rule in $rules) { $addr = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $rule -ErrorAction Stop; $port = Get-NetFirewallPortFilter -AssociatedNetFirewallRule $rule -ErrorAction Stop; Write-Output ($rule.Name + '|' + $rule.DisplayName + '|' + $rule.Direction + '|' + $rule.Action + '|' + $port.Protocol + '|' + $port.IcmpType + '|' + ($addr.InterfaceAlias -join ',') + '|' + ($addr.LocalAddress -join ',') + '|' + $rule.Profile + '|' + $rule.Enabled) }";
+            string firewallOutput = await RunPowerShellAsync(firewallQuery, required: true);
+            string[] firewallLines = firewallOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(line => line.Contains('|', StringComparison.Ordinal)).ToArray();
+            Assert.Equal(productFirewallRuleNames.Count, firewallLines.Length);
+            AssertRawProductFirewallRule(firewallLines, firewallRuleName4, "ICMPv4", "1", 3, clientTunName, leaseV4);
+            if (dualStack && leaseV6 is not null)
+            {
+                AssertRawProductFirewallRule(firewallLines, firewallRuleName6, "ICMPv6", "58", 1, clientTunName, leaseV6);
             }
             Emit($"WSL_E2E_CLIENT_READY interface='{clientHost.InterfaceName}' index={clientIndex} status='{clientStatus}' leaseV4={leaseV4} leaseV6={leaseV6} mtu={lease.Mtu} platformApplied=True server={wslIp}:{port} capture=target-and-denied-split");
 
@@ -885,9 +891,20 @@ public sealed class WindowsL3WslClientEndToEndTests
             IReadOnlyList<L3WindowsRouteInfo> finalRoutes4 = await host.GetRoutesAsync(false);
             Assert.DoesNotContain(finalRoutes4, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == AllowedV4 + "/32");
             Assert.DoesNotContain(finalRoutes4, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == DeniedV4 + "/32");
-            Emit("WSL_E2E_CLIENT_ROLLBACK_VERIFIED adapter_removed=True capture_routes_removed=True lease_addresses_removed=True");
+            WindowsL3Snapshot rolledBackSnapshot = await readinessBackend.ReadSnapshotForTestingAsync();
+            Assert.True(rolledBackSnapshot.FirewallAccessible, "Windows Firewall state was unexpectedly inaccessible after client rollback: " + rolledBackSnapshot.FirewallError);
+            Assert.DoesNotContain(rolledBackSnapshot.FirewallRules, r => productFirewallRuleNames.Contains(r.Name, StringComparer.Ordinal));
+            string firewallAbsence = await RunPowerShellAsync("$rules = @(Get-CimInstance -Namespace 'root/StandardCimv2' -ClassName 'MSFT_NetFirewallRule' -ErrorAction Stop | Where-Object { $_.DisplayName -like 'TsubasaSharp-L3-*' } | Where-Object { @((Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $_ -ErrorAction Stop).InterfaceAlias) -contains '" + clientTunName + "' }); if ($rules.Count -eq 0) { 'absent' } else { 'present:' + ($rules.Name -join ',') }", required: true);
+            if (!firewallAbsence.Contains("absent", StringComparison.Ordinal) || firewallAbsence.Contains("present:", StringComparison.Ordinal))
+                throw new XunitException("Product-owned ICMP firewall rules were not removed by client rollback: " + firewallAbsence);
+            foreach (string ruleName in productFirewallRuleNames)
+            {
+                Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_REMOVED name={ruleName} absent=True owner=windows_l3_client_platform");
+            }
+            productFirewallCleanupVerified = true;
+            Emit("WSL_E2E_CLIENT_ROLLBACK_VERIFIED adapter_removed=True capture_routes_removed=True lease_addresses_removed=True product_owned_firewall_rules_removed=True");
             WriteMarker(stateDir, "client-done", "client-done");
-            Emit($"WSL_E2E_FULL_VERIFIED client_tun=True client_platform=True quic=True server_stack=wsl2_linux_kernel gateway_linux=True nat44=True tcp4_echo=True udp4_echo=True icmp4_echo=True icmp4_error=True policy_deny4=True client_rollback=True ipv6_host_e2e={dualStack} ipv6_gateway_wsl={dualStack} firewall_prerequisite=test_scoped_icmpv4_type3_and_icmpv6_type1_allow_rules windows_windivert_gateway_host_path=E2E_STAGE_B_ONLY windows_server_same_topology=blocked_container_driver_install_single_host_lease_local");
+            Emit($"WSL_E2E_FULL_VERIFIED client_tun=True client_platform=True quic=True server_stack=wsl2_linux_kernel gateway_linux=True nat44=True tcp4_echo=True udp4_echo=True icmp4_echo=True icmp4_error=True policy_deny4=True client_rollback=True ipv6_host_e2e={dualStack} ipv6_gateway_wsl={dualStack} firewall_allowance=product_owned_scoped_icmpv4_type3_and_icmpv6_type1 windows_windivert_gateway_host_path=E2E_STAGE_B_ONLY windows_server_same_topology=blocked_container_driver_install_single_host_lease_local");
             testCompleted = true;
         }
         catch (Exception exception)
@@ -900,17 +917,40 @@ public sealed class WindowsL3WslClientEndToEndTests
             if (preOpenedTun is not null) { try { await preOpenedTun.DisposeAsync(); } catch (Exception) { } }
             if (clientHost is not null) { try { await clientHost.DisposeAsync(); } catch (Exception) { } }
             if (readinessSession is not null) { try { await readinessSession.DisposeAsync(); } catch (Exception) { } }
-            string firewallCleanup = "not_added";
-            if (firewallRuleAdded)
+            string firewallCleanup = productFirewallCleanupVerified ? "removed_by_product_verified" : "not_checked";
+            if (!productFirewallCleanupVerified)
             {
                 try
                 {
-                    await RunPowerShellAsync("Remove-NetFirewallRule -Name '" + firewallRuleName + "' -ErrorAction SilentlyContinue");
-                    string firewallState = await RunPowerShellAsync("if (Get-NetFirewallRule -Name '" + firewallRuleName + "' -ErrorAction SilentlyContinue) { 'present' } else { 'absent' }");
-                    if (firewallState.Contains("absent", StringComparison.Ordinal))
+                    // Failure-path safety net only: remove any product-owned rule still attached to this test's unique
+                    // tunnel alias. The success path above must already have observed rollback removing the rules.
+                    string aliasFilter = "Where-Object { @((Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $_ -ErrorAction SilentlyContinue).InterfaceAlias) -contains '" + clientTunName + "' }";
+                    string cleanupCommand =
+                        "$found = @(Get-CimInstance -Namespace 'root/StandardCimv2' -ClassName 'MSFT_NetFirewallRule' -ErrorAction Stop | Where-Object { $_.DisplayName -like 'TsubasaSharp-L3-*' } | " + aliasFilter + "); "
+                        + "foreach ($rule in $found) { Remove-NetFirewallRule -Name $rule.Name -Confirm:$false -ErrorAction Stop }; "
+                        + "$remaining = @(Get-CimInstance -Namespace 'root/StandardCimv2' -ClassName 'MSFT_NetFirewallRule' -ErrorAction Stop | Where-Object { $_.DisplayName -like 'TsubasaSharp-L3-*' } | " + aliasFilter + "); "
+                        + "Write-Output ('found=' + $found.Count + ';remaining=' + $(if ($remaining.Count -eq 0) { 'absent' } else { 'present:' + ($remaining.Name -join ',') }) + ';names=' + ($found.Name -join ','))";
+                    string firewallState = await RunPowerShellAsync(cleanupCommand, required: true);
+                    if (firewallState.Contains(";remaining=absent", StringComparison.Ordinal))
                     {
-                        firewallCleanup = "removed_verified";
-                        Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_REMOVED name={firewallRuleName} absent=True");
+                        int foundMarker = firewallState.IndexOf("found=", StringComparison.Ordinal);
+                        int foundEnd = firewallState.IndexOf(';', foundMarker);
+                        int foundCount = foundMarker >= 0 && foundEnd > foundMarker && int.TryParse(firewallState[(foundMarker + 6)..foundEnd], out int parsed) ? parsed : -1;
+                        if (foundCount > 0)
+                        {
+                            firewallCleanup = "removed_by_test_fallback_verified";
+                            List<string> removedNames = productFirewallRuleNames.Count > 0
+                                ? productFirewallRuleNames
+                                : firewallState.Split(";names=", 2, StringSplitOptions.None)[1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+                            foreach (string ruleName in removedNames)
+                            {
+                                Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_REMOVED name={ruleName} absent=True owner=test_fallback_cleanup");
+                            }
+                        }
+                        else
+                        {
+                            firewallCleanup = productFirewallRuleNames.Count > 0 ? "already_absent_verified" : "not_owned";
+                        }
                     }
                     else
                     {
@@ -920,28 +960,6 @@ public sealed class WindowsL3WslClientEndToEndTests
                 catch (Exception exception)
                 {
                     firewallCleanup = "cleanup_error:" + exception.GetType().Name;
-                }
-            }
-            string firewallCleanupV6 = "not_added";
-            if (firewallRuleV6Added)
-            {
-                try
-                {
-                    await RunPowerShellAsync("Remove-NetFirewallRule -Name '" + firewallRuleV6Name + "' -ErrorAction SilentlyContinue");
-                    string firewallStateV6 = await RunPowerShellAsync("if (Get-NetFirewallRule -Name '" + firewallRuleV6Name + "' -ErrorAction SilentlyContinue) { 'present' } else { 'absent' }");
-                    if (firewallStateV6.Contains("absent", StringComparison.Ordinal))
-                    {
-                        firewallCleanupV6 = "removed_verified";
-                        Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_REMOVED name={firewallRuleV6Name} absent=True");
-                    }
-                    else
-                    {
-                        firewallCleanupV6 = "still_present";
-                    }
-                }
-                catch (Exception exception)
-                {
-                    firewallCleanupV6 = "cleanup_error:" + exception.GetType().Name;
                 }
             }
             string ipv6FixtureCleanup = ipv6DefaultFixtureAdded ? "not_removed" : "not_added";
@@ -975,19 +993,49 @@ public sealed class WindowsL3WslClientEndToEndTests
                 catch (Exception) { }
             }
             try { Directory.Delete(clientStateDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            if (testCompleted && firewallRuleAdded && firewallCleanup != "removed_verified")
+            bool firewallRulesCleanupVerified = firewallCleanup is "removed_by_product_verified" or "removed_by_test_fallback_verified" or "already_absent_verified" or "not_owned";
+            if (testCompleted && productFirewallRuleNames.Count > 0 && !firewallRulesCleanupVerified)
             {
-                throw new XunitException($"Temporary ICMPv4 firewall rule '{firewallRuleName}' cleanup was not verified (state={firewallCleanup}).");
-            }
-            if (testCompleted && firewallRuleV6Added && firewallCleanupV6 != "removed_verified")
-            {
-                throw new XunitException($"Temporary ICMPv6 firewall rule '{firewallRuleV6Name}' cleanup was not verified (state={firewallCleanupV6}).");
+                throw new XunitException($"Product-owned ICMP firewall rules cleanup was not verified (state={firewallCleanup}).");
             }
             if (testCompleted && ipv6DefaultFixtureAdded && ipv6FixtureCleanup != "removed_verified")
             {
                 throw new XunitException($"Temporary IPv6 default-path fixture cleanup was not verified (state={ipv6FixtureCleanup}).");
             }
         }
+    }
+
+    private static void AssertProductFirewallRule(WindowsL3Snapshot snapshot, string name, string protocol, int icmpType, string interfaceAlias, IPAddress localAddress)
+    {
+        WindowsL3FirewallRule rule = Assert.Single(snapshot.FirewallRules, candidate => string.Equals(candidate.Name, name, StringComparison.Ordinal));
+        Assert.Equal(name, rule.DisplayName);
+        Assert.Equal("Inbound", rule.Direction);
+        Assert.Equal("Allow", rule.Action);
+        Assert.Equal(protocol, rule.Protocol);
+        Assert.Equal(icmpType, rule.IcmpType);
+        Assert.Equal(interfaceAlias, rule.InterfaceAlias);
+        Assert.Equal(localAddress.ToString(), rule.LocalAddress);
+        Assert.Equal("Any", rule.Profile);
+        Assert.True(rule.Enabled);
+        Assert.Equal(string.Empty, snapshot.FirewallError);
+    }
+
+    private static void AssertRawProductFirewallRule(string[] lines, string name, string protocol, string protocolNumber, int icmpType, string interfaceAlias, IPAddress localAddress)
+    {
+        string line = Assert.Single(lines, candidate => candidate.StartsWith(name + "|", StringComparison.Ordinal));
+        string[] fields = line.Split('|');
+        Assert.Equal(10, fields.Length);
+        Assert.Equal(name, fields[0]);
+        Assert.Equal(name, fields[1]);
+        Assert.Equal("Inbound", fields[2]);
+        Assert.Equal("Allow", fields[3]);
+        Assert.True(string.Equals(fields[4], protocol, StringComparison.OrdinalIgnoreCase) || fields[4] == protocolNumber,
+            $"Raw firewall rule protocol '{fields[4]}' was neither {protocol} nor numeric {protocolNumber}.");
+        Assert.Equal(icmpType.ToString(), fields[5]);
+        Assert.Equal(interfaceAlias, fields[6]);
+        Assert.Equal(localAddress.ToString(), fields[7]);
+        Assert.Contains("Any", fields[8].Split(',', StringSplitOptions.TrimEntries));
+        Assert.Equal("True", fields[9]);
     }
 
     private static async Task<(int ExitCode, string Output)> RunProcessAsync(string fileName, params string[] arguments)
