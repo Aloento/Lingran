@@ -13,7 +13,7 @@ public network performance claim. All measurements in this README are local loop
   bounded datagram transports and handshake processor adapter.
 - `src/Lingran.StreamCore.Security` — TLS 1.3-only/ALPN `ts1-streamcore/1` layer with explicit roots/EKU/hostname
   validation and in-TLS TS1Q bearer admission; see its own README for scope and tests.
-- `tests/Lingran.StreamCore.Tests` — engine unit/loopback/G5-equivalence tests (49, including Linux batch/managed IO-mode cases, bounded batch-retry state-machine tests, a forced close-timeout path, SIMD FEC recovery reuse and canonical plan-cache reuse).
+- `tests/Lingran.StreamCore.Tests` — engine unit/loopback/G5-equivalence tests (52, including Linux batch/managed IO-mode cases, bounded batch-retry state-machine tests, a forced close-timeout path, SIMD FEC recovery reuse, canonical plan-cache reuse and 2x-BDP flow-window cases).
 - `tests/Lingran.StreamCore.Blackbox.Tests` — independent black-box/adversarial QA (32) with `run-qa.ps1`.
 - `tests/Lingran.StreamCore.Carrier.Tests` — carrier tests (37).
 - `tests/Lingran.StreamCore.Security.Tests` — security tests (84).
@@ -58,6 +58,13 @@ public network performance claim. All measurements in this README are local loop
   canonicalized to `(DataMask, DataCount, first missingCount received parity rows)` rather than the full parity mask,
   so blocks with different extraneous parity coverage share a plan; hits/misses/count are exposed in
   `StreamCoreSessionStats`. Cache capacity remains bounded at 256 plans with clear-on-full behavior.
+- Flow window: default `WindowBlocks` is 1024 (ring byte capacity 91.75 MiB at default geometry) and
+  `FlowWindowBytes` remains the 32 MiB base. `FlowWindowBdpMultiple` defaults to 2.0 and `MaxFlowWindowBytes` to
+  64 MiB: the sender's room check uses `min(WindowBlocks*AppBytesPerBlock, max(FlowWindowBytes,
+  2*pacingRateBps/8*SRTT))` capped at `MaxFlowWindowBytes`. A 120 ms / 1 Gbps session stays at 32 MiB (2*BDP=30 MB),
+  while 200/230 ms / 1 Gbps windows expand to 50.0/57.5 MB (2*BDP) and very high RTT caps at 64 MiB; lowering
+  `FlowWindowBdpMultiple` to 0 restores the fixed base behavior. High-RTT expansion increases the sender's worst-case
+  active block memory (up to ~64 MiB/89.6 KB blocks), a documented per-flow memory tradeoff for the high-RTT matrix.
 - Optional Linux batch I/O: `ProtocolConfig.EnableLinuxBatchIo` defaults true; for an owned connected UDP socket on
   Linux with available `sendmmsg`/`recvmmsg` the session batches complete packet/report/keepalive sends and drains
   received datagrams in batches (1 ms poll when empty). The batch socket is non-blocking; `SendBatch` retries
@@ -86,7 +93,7 @@ public network performance claim. All measurements in this README are local loop
 
 ## Local validation (Windows 10 19045, .NET 11.0.1, SOAR-ECS, 2026-12-31 / 2027-01-01)
 
-- Engine tests: 49/49 passed (Windows, Release; Linux VM revalidation recorded in the accompanying C5 report); includes `linux-sendmmsg-recvmmsg` and managed
+- Engine tests: 52/52 passed (Windows, Release; Linux VM revalidation recorded in the accompanying C5/C7 reports); includes `linux-sendmmsg-recvmmsg` and managed
   loopback exact-byte cases. Carrier tests: 37/37 (real handshake loopback enabled). Blackbox QA via
   `run-qa.ps1 -Configuration Release`: 32/32 PASS, 0 FAILED/BLOCKED/SKIPPED.
 - Security tests on Windows 10 Schannel (no TLS 1.3): 71 passed, 13 skipped, 0 failed (12 positive TLS 1.3 tests + real
