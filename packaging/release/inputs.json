@@ -175,16 +175,16 @@
       "executable": true
     },
     {
-      "source": "packaging/release/service/tsubasa-sharp-server.service.in",
-      "target": "service/tsubasa-sharp-server.service.in",
+      "source": "packaging/release/service/tsubasa-sharp-server-systemd.tmpl",
+      "target": "service/tsubasa-sharp-server-systemd.tmpl",
       "platforms": [
         "linux-x64",
         "linux-arm64"
       ]
     },
     {
-      "source": "packaging/release/service/to.aloen.tsubasasharp.server.plist.in",
-      "target": "service/to.aloen.tsubasasharp.server.plist.in",
+      "source": "packaging/release/service/tsubasa-sharp-server-launchd.tmpl",
+      "target": "service/tsubasa-sharp-server-launchd.tmpl",
       "platforms": [
         "osx-x64",
         "osx-arm64"

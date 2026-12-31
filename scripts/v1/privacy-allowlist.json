@@ -755,6 +755,16 @@
       "rule": "ip.public",
       "path": "tests/TsubasaSharp.Tun.Tests/LinuxPlatformBackendTests.cs",
       "reason": "Synthetic IPv6 relay/local host-rule fixtures for canonical kernel selector and host-route formatting regressions; not deployed endpoints"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "docs/en/quick-start.md",
+      "reason": "Server config example shows the non-secret absolute tokenStoreDirectory path required by the validator; not a credential"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "docs/zh-CN/quick-start.md",
+      "reason": "Server config example shows the non-secret absolute tokenStoreDirectory path required by the validator; not a credential"
     }
   ]
 }

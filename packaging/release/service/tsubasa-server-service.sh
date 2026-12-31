@@ -7,7 +7,7 @@ set -eu
 
 PROGNAME="tsubasa-server-service"
 DEFAULT_LINUX_NAME="tsubasa-sharp-server"
-DEFAULT_MACOS_LABEL="to.aloen.tsubasasharp.server"
+DEFAULT_MACOS_LABEL="tsubasa-sharp-server"
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 BUNDLE_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 
@@ -160,7 +160,7 @@ render_linux() {
         -e "s|@WORKING_DIR@|$BUNDLE_DIR|g" \
         -e "s|@SERVER_BIN@|$SERVER_BIN|g" \
         -e "s|@CONFIG_FILE@|$CONFIG|g" \
-        "$SCRIPT_DIR/tsubasa-sharp-server.service.in"
+        "$SCRIPT_DIR/tsubasa-sharp-server-systemd.tmpl"
 }
 
 render_macos() {
@@ -171,7 +171,7 @@ render_macos() {
         -e "s|@CONFIG_FILE@|$CONFIG|g" \
         -e "s|@LOG_OUT@|/var/log/$NAME.out.log|g" \
         -e "s|@LOG_ERR@|/var/log/$NAME.err.log|g" \
-        "$SCRIPT_DIR/to.aloen.tsubasasharp.server.plist.in"
+        "$SCRIPT_DIR/tsubasa-sharp-server-launchd.tmpl"
 }
 
 if [ "$ACTION" = "install" ]; then
@@ -182,9 +182,9 @@ if [ "$ACTION" = "install" ]; then
     [ -f "$SERVER_BIN" ] || die "server executable not found in bundle: $SERVER_BIN"
     [ -f "$CONFIG" ] || die "configuration file not found: $CONFIG"
     if [ "$PLATFORM" = "linux" ]; then
-        TEMPLATE="$SCRIPT_DIR/tsubasa-sharp-server.service.in"
+        TEMPLATE="$SCRIPT_DIR/tsubasa-sharp-server-systemd.tmpl"
     else
-        TEMPLATE="$SCRIPT_DIR/to.aloen.tsubasasharp.server.plist.in"
+        TEMPLATE="$SCRIPT_DIR/tsubasa-sharp-server-launchd.tmpl"
     fi
     [ -f "$TEMPLATE" ] || die "service template not found: $TEMPLATE"
     if [ "$DRY_RUN" -eq 1 ]; then

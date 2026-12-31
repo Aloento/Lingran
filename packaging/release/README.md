@@ -28,6 +28,14 @@ compatibility. The manifest pins the exact commit, SDK, native inputs and every 
 notice texts for every shipped NuGet package (including runtime packs); `manifest.json` lists these
 under `licenses` and records one `nugetPackages` entry per package.
 
+The server config template is rendered per platform with absolute deployment paths:
+`/etc/tsubasa-sharp/{pki/server.pem,pki/server-key.pem,tokens}` on Linux/macOS and
+`C:/ProgramData/TsubasaSharp/{pki/server.pem,pki/server-key.pem,tokens}` on Windows (the same roots
+the service helper examples use). `README.md` inside the archive is rendered with those same
+absolute paths for `token issue --store`, `check-config --config`, `serve --config` and the client
+`--trust-root`. The config validator requires absolute paths, so the commands match the template
+without a relative-path edit step.
+
 The Desktop GUI is published and statically verified (executable format/architecture, runtime
 deps/config presence, native pin) on every desktop RID, but the archive smoke does not launch a
 GUI. Existing managed Desktop tests remain part of the test suites; no Desktop visual qualification
@@ -69,8 +77,8 @@ Every desktop archive contains a `service/` directory selected by RID (listed in
 
 | Platform | Files |
 | --- | --- |
-| `linux-x64`, `linux-arm64` | `tsubasa-server-service.sh` (install/uninstall/status/dry-run helper), `tsubasa-sharp-server.service.in` (systemd unit template), `README.md` |
-| `osx-x64`, `osx-arm64` | `tsubasa-server-service.sh`, `to.aloen.tsubasasharp.server.plist.in` (launchd LaunchDaemon template), `README.md` |
+| `linux-x64`, `linux-arm64` | `tsubasa-server-service.sh` (install/uninstall/status/dry-run helper), `tsubasa-sharp-server-systemd.tmpl` (systemd unit template), `README.md` |
+| `osx-x64`, `osx-arm64` | `tsubasa-server-service.sh`, `tsubasa-sharp-server-launchd.tmpl` (launchd LaunchDaemon template, default label `tsubasa-sharp-server`), `README.md` |
 | `win-x64` | `install-server-service.ps1`, `uninstall-server-service.ps1` (PowerShell 7, `SupportsShouldProcess`/`-WhatIf`), `README.md` |
 
 On Linux and macOS the helper renders the unit/plist for the extracted archive path and an
@@ -108,8 +116,11 @@ standard library. From the extracted folder run `python smoke.py`. It checks:
   assertion plus existing `tsubasa:licenseFiles` and `tsubasa:licenseNotice` paths;
 - when `--archive` is supplied, the archive SHA-256 sidecar, member set/contents, and Unix
   executable modes;
-- packaged CLI `help`, ServerHost `--help`, and plain `cli check-config` against
-  `config/client.example.json`;
+- packaged CLI `help`, ServerHost `--help`, plain `cli check-config` against
+  `config/client.example.json`, and real packaged `ServerHost check-config` against a temporary
+  copy of `config/server.example.json` whose documented deployment root is relocated to a
+  temporary directory with synthetic PKI and an issued token store (asserted accepted with
+  `carrier: QUIC-STREAM/1`);
 - unless `--skip-loopback`, a temporary synthetic CA/leaf (pure Python DER/RSA), ServerHost token
   issuance, ephemeral listener ports, and a real packaged `ServerHost` + `tsubasa` loopback flow:
   SOCKS5 -> QUIC-STREAM/1 -> TCP echo of 8193 bytes, with token-leak checks and cleanup. It uses no

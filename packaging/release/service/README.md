@@ -41,7 +41,7 @@ sudo ./service/tsubasa-server-service.sh uninstall
 ```
 
 The helper writes `/Library/LaunchDaemons/<label>.plist` (default label
-`to.aloen.tsubasasharp.server`), owned by `root:wheel` with mode 0644, then runs
+`tsubasa-sharp-server`), owned by `root:wheel` with mode 0644, then runs
 `launchctl bootstrap system <plist>` and `launchctl enable system/<label>`. The daemon runs as
 `root` by default (`--user <user>` sets `UserName`), passes `--allow-external-certificate-files`,
 starts at load, is kept alive on unsuccessful exit, and appends output/errors to

@@ -11,8 +11,9 @@ Android and iOS builds are published as separate CI preview artifacts; they are 
 - `cli/{{CLI_FILE}}` - `tsubasa` client CLI: loopback HTTP/SOCKS5 proxy over QUIC.
 - `server/{{SERVER_FILE}}` - ServerHost: HTTPS cover listener plus optional QUIC-STREAM/1 exit.
 - `desktop/{{DESKTOP_FILE}}` - Desktop preview GUI (same client runtime as the CLI).
-- `config/server.example.json` and `config/client.example.json` - starting templates. Replace the
-  example hostname, `edge.example.com`, and provide your own certificate/token material.
+- `config/server.example.json` and `config/client.example.json` - starting templates. The server
+  template uses absolute deployment paths under `{{SERVER_ROOT}}`; replace the example hostname,
+  `edge.example.com`, and provide your own certificate/token material.
 - `service/` - optional ServerHost service helpers for this platform: Linux systemd unit template or
   macOS launchd plist template with `tsubasa-server-service.sh`, or Windows PowerShell install/uninstall
   scripts. See `service/README.md`; nothing is installed or started automatically.
@@ -45,20 +46,28 @@ open the GUI and no installer or desktop integration is provided.
 
 ## Minimal server and client flow
 
-1. Keep this folder as your working directory. Create `pki/` and put `ca.pem`, `server.pem` and
-   the matching `server-key.pem` there. The leaf certificate must cover the hostname clients use
-   and be issued by the CA in `ca.pem`. Restrict `server-key.pem` to the owner.
-2. Copy `config/server.example.json` to `server.json`; replace `edge.example.com` with your
-   hostname and adjust `allow` (the example permits only `1.1.1.1:443`). Issue a token:
+The bundled server template uses absolute paths under `{{SERVER_ROOT}}`: the certificate and key
+are expected at `{{PKI_DIR}}/server.pem` and `{{PKI_DIR}}/server-key.pem`, and the token store is
+`{{TOKEN_STORE}}`. If you place those files elsewhere, change all three paths in the server
+configuration to your own absolute paths and use the same paths in the commands below.
+
+1. Keep this folder as your working directory. Create `{{PKI_DIR}}` and put `ca.pem`,
+   `server.pem` and the matching `server-key.pem` there. The leaf certificate must cover the
+   hostname clients use and be issued by the CA in `ca.pem`. Restrict `server.pem` and
+   `server-key.pem` to the owner (on Unix run `chmod 600 {{PKI_DIR}}/server.pem {{PKI_DIR}}/server-key.pem`;
+   on Windows allow only your account, SYSTEM and Administrators).
+2. Copy `config/server.example.json` to `{{SERVER_CONFIG}}`; replace `edge.example.com` with your
+   hostname and adjust `allow` (the example permits only `1.1.1.1:443`). Issue a token (the store
+   path must match `quicStream.tokenStoreDirectory`):
    `{{TOKEN_ISSUE}}`
-3. Validate and start the server:
+3. Validate and start the server using the absolute configuration path:
    `{{SERVER_CHECK}}`
    `{{SERVER_SERVE}}`
 4. Put the printed token in an environment variable for the client, for example
    `TSUBASA_EDGE_A_TOKEN`. Copy `config/client.example.json` to `client.json`; replace
    `edge.example.com` with your server hostname and adjust `endpoint` if needed.
-5. Validate and start the client against `ca.pem`, then point an application at HTTP or SOCKS5
-   proxy `127.0.0.1:7890`:
+5. Validate and start the client against the CA at `{{CA_FILE}}`, then point an application at
+   HTTP or SOCKS5 proxy `127.0.0.1:7890`:
    `{{CLIENT_CHECK}}`
    `{{CLIENT_RUN}}`
 

@@ -289,10 +289,16 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
     client_template = json.loads(resolve_path(bundle, templates[1]).read_text(encoding="utf-8"))
     check(server_template.get("version") == 1 and server_template.get("domains") and server_template.get("listeners"),
           "server config template is missing required top-level fields")
-    check(server_template.get("certificate", {}).get("kind") == "manualPem", "server template must use manualPem")
+    platform_name = manifest.get("platform")
+    expected_root = "C:/ProgramData/TsubasaSharp" if platform_name == "windows" else "/etc/tsubasa-sharp"
+    certificate = server_template.get("certificate", {})
+    check(certificate.get("kind") == "manualPem", "server template must use manualPem")
+    check(certificate.get("certificate", {}).get("path") == expected_root + "/pki/server.pem"
+          and certificate.get("privateKey", {}).get("path") == expected_root + "/pki/server-key.pem",
+          "server config template must use the platform absolute certificate and key paths")
     quic_stream = server_template.get("quicStream", {})
-    check(quic_stream.get("tokenStoreDirectory") == "example-tokens" and quic_stream.get("allow"),
-          "server config template is missing token store or allowlist")
+    check(quic_stream.get("tokenStoreDirectory") == expected_root + "/tokens" and quic_stream.get("allow"),
+          "server config template is missing its absolute token store or allowlist")
     check(client_template.get("version") == 1 and client_template.get("nodes") and client_template.get("pools"),
           "client config template is missing nodes or pools")
     credential = client_template["nodes"][0].get("credential", {})
@@ -308,11 +314,10 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
         path = resolve_path(bundle, relative)
         check(path.stat().st_size > 0, f"empty service helper asset: {relative}")
     check("service/README.md" in service_assets, "manifest service assets must include service/README.md")
-    platform_name = manifest.get("platform")
     if platform_name in ("linux", "macos"):
         expected_services = {"service/README.md", "service/tsubasa-server-service.sh"}
-        expected_services.add("service/tsubasa-sharp-server.service.in" if platform_name == "linux"
-                              else "service/to.aloen.tsubasasharp.server.plist.in")
+        expected_services.add("service/tsubasa-sharp-server-systemd.tmpl" if platform_name == "linux"
+                              else "service/tsubasa-sharp-server-launchd.tmpl")
         check(set(service_assets) == expected_services,
               f"unexpected service helper set for {rid}: {sorted(service_assets)}")
         helper_text = resolve_path(bundle, "service/tsubasa-server-service.sh").read_text(encoding="utf-8")
@@ -321,7 +326,7 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
               and "--platform" in helper_text,
               "Unix service helper is missing dry-run/platform or service-manager hooks")
         if platform_name == "linux":
-            unit_text = resolve_path(bundle, "service/tsubasa-sharp-server.service.in").read_text(encoding="utf-8")
+            unit_text = resolve_path(bundle, "service/tsubasa-sharp-server-systemd.tmpl").read_text(encoding="utf-8")
             for needle in ("[Unit]\n", "[Service]\n", "[Install]\n",
                            "ExecStart=\"@SERVER_BIN@\" serve --config \"@CONFIG_FILE@\" --allow-external-certificate-files",
                            "KillSignal=SIGINT", "Restart=on-failure", "NoNewPrivileges=true",
@@ -331,7 +336,7 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
                                 "@SERVER_BIN@", "@CONFIG_FILE@"):
                 check(placeholder in unit_text, f"systemd service template is missing placeholder: {placeholder}")
         else:
-            plist_text = resolve_path(bundle, "service/to.aloen.tsubasasharp.server.plist.in").read_text(encoding="utf-8")
+            plist_text = resolve_path(bundle, "service/tsubasa-sharp-server-launchd.tmpl").read_text(encoding="utf-8")
             plist = plistlib.loads(plist_text.encode("utf-8"))
             check(plist.get("Label") == "@LABEL@" and plist.get("RunAtLoad") is True,
                   "launchd plist template has an unexpected Label or RunAtLoad")
@@ -819,6 +824,43 @@ def restrict_windows_acl(path: Path) -> dict:
     return data
 
 
+def validate_server_example(bundle: Path, manifest: dict, server: Path, temp_root: Path) -> None:
+    """Run real ServerHost preflight on the packaged server example with its deployment root relocated to a temp directory."""
+    template_path = resolve_path(bundle, "config/server.example.json")
+    template = json.loads(template_path.read_text(encoding="utf-8"))
+    platform_name = manifest.get("platform")
+    expected_root = "C:/ProgramData/TsubasaSharp" if platform_name == "windows" else "/etc/tsubasa-sharp"
+    check(template["certificate"]["certificate"]["path"] == expected_root + "/pki/server.pem",
+          "server example certificate path is not the platform absolute path")
+    check(template["certificate"]["privateKey"]["path"] == expected_root + "/pki/server-key.pem",
+          "server example private-key path is not the platform absolute path")
+    check(template["quicStream"]["tokenStoreDirectory"] == expected_root + "/tokens",
+          "server example token store is not the platform absolute path")
+    root = temp_root / "server-example"
+    pki_dir = root / "pki"
+    pki_dir.mkdir(parents=True, exist_ok=True)
+    create_synthetic_pki(pki_dir, "edge.example.com")
+    generated_cert = pki_dir / "server-cert.pem"
+    target_cert = pki_dir / "server.pem"
+    generated_cert.replace(target_cert)
+    token_store = root / "tokens"
+    issued = run_captured([str(server), "token", "issue", "--store", str(token_store),
+                           "--label", "quickstart", "--lifetime-days", "1"], root)
+    check(issued.returncode == 0,
+          f"ServerHost token issue for the server example failed ({issued.returncode}): {issued.stderr}")
+    rendered = json.loads(json.dumps(template))
+    rendered["certificate"]["certificate"]["path"] = str(target_cert.resolve())
+    rendered["certificate"]["privateKey"]["path"] = str((pki_dir / "server-key.pem").resolve())
+    rendered["quicStream"]["tokenStoreDirectory"] = str(token_store.resolve())
+    config_path = root / "server.json"
+    config_path.write_text(json.dumps(rendered, indent=2) + "\n", encoding="utf-8")
+    checked = run_captured([str(server), "check-config", "--config", str(config_path),
+                            "--allow-external-certificate-files"], root)
+    check(checked.returncode == 0 and "check-config: accepted" in checked.stdout
+          and "carrier: QUIC-STREAM/1" in checked.stdout,
+          f"packaged ServerHost rejected the rendered config/server.example.json ({checked.returncode}): {checked.stderr} {checked.stdout}")
+    print("SMOKE PASS: packaged ServerHost check-config accepts the rendered server.example.json template")
+
 def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_root: Path) -> None:
     target_ip = non_loopback_ipv4()
     echo_listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -1030,11 +1072,12 @@ def main() -> int:
         check(template_check.returncode == 0 and "check-config: accepted" in template_check.stdout and "carrier: QUIC-STREAM/1" in template_check.stdout,
               f"packaged CLI rejected config/client.example.json ({template_check.returncode}): {template_check.stderr} {template_check.stdout}")
         print("SMOKE PASS: packaged CLI help, ServerHost --help and client config template check-config")
-        if args.skip_loopback:
-            print("SMOKE PASS: loopback flow skipped by --skip-loopback; static, help and config checks ran")
-            return 0
         temp_root = Path(tempfile.mkdtemp(prefix="tsubasa-smoke-"))
         try:
+            validate_server_example(bundle, manifest, server, temp_root)
+            if args.skip_loopback:
+                print("SMOKE PASS: loopback flow skipped by --skip-loopback; static, help and config checks ran")
+                return 0
             run_loopback(bundle, manifest, cli, server, temp_root)
         finally:
             if args.keep_temp:

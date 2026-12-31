@@ -13,13 +13,14 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 PACKAGING_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGING_DIR.parents[1]
 sys.path.insert(0, str(PACKAGING_DIR))
 
 import assemble  # noqa: E402
+import build  # noqa: E402
 import release_common  # noqa: E402
 import smoke  # noqa: E402
 
@@ -157,12 +158,46 @@ def build_service_fixture(root: Path) -> Path:
     (bundle / "server" / "TsubasaSharp.ServerHost").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     (bundle / "server" / "TsubasaSharp.ServerHost.exe").write_text("fake", encoding="utf-8")
     (bundle / "config" / "server.json").write_text("{}\n", encoding="utf-8")
-    for name in ("tsubasa-server-service.sh", "tsubasa-sharp-server.service.in",
-                 "to.aloen.tsubasasharp.server.plist.in", "install-server-service.ps1",
+    for name in ("tsubasa-server-service.sh", "tsubasa-sharp-server-systemd.tmpl",
+                 "tsubasa-sharp-server-launchd.tmpl", "install-server-service.ps1",
                  "uninstall-server-service.ps1", "README.md"):
         shutil.copyfile(PACKAGING_DIR / "service" / name, bundle / "service" / name)
     return bundle
 
+
+class ServerExampleTemplateTests(unittest.TestCase):
+    def test_server_example_renders_absolute_paths_per_platform(self) -> None:
+        inputs = json.loads((PACKAGING_DIR / "inputs.json").read_text(encoding="utf-8"))
+        for rid, platform in inputs["platforms"].items():
+            text = build.render_server_example_template(REPO_ROOT, "packaging/release/templates/server.example.json", platform)
+            self.assertNotIn("@SERVER_ROOT@", text)
+            data = json.loads(text)
+            root = "C:/ProgramData/TsubasaSharp" if platform["os"] == "windows" else "/etc/tsubasa-sharp"
+            certificate = data["certificate"]["certificate"]["path"]
+            private_key = data["certificate"]["privateKey"]["path"]
+            store = data["quicStream"]["tokenStoreDirectory"]
+            self.assertEqual(certificate, root + "/pki/server.pem", rid)
+            self.assertEqual(private_key, root + "/pki/server-key.pem", rid)
+            self.assertEqual(store, root + "/tokens", rid)
+            path_type = PureWindowsPath if platform["os"] == "windows" else PurePosixPath
+            for value in (certificate, private_key, store):
+                self.assertTrue(path_type(value).is_absolute(), value)
+
+    def test_bundle_readme_server_commands_use_rendered_absolute_paths(self) -> None:
+        inputs = json.loads((PACKAGING_DIR / "inputs.json").read_text(encoding="utf-8"))
+        for rid, platform in inputs["platforms"].items():
+            readme = build.render_bundle_readme(REPO_ROOT, inputs, rid, platform, "e" * 40)
+            self.assertNotIn("{{", readme, rid)
+            root = "C:/ProgramData/TsubasaSharp" if platform["os"] == "windows" else "/etc/tsubasa-sharp"
+            self.assertIn(f'token issue --store "{root}/tokens" --label quickstart', readme, rid)
+            self.assertIn(f'check-config --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
+            self.assertIn(f'serve --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
+            self.assertIn(f'--trust-root "{root}/pki/ca.pem"', readme, rid)
+            self.assertNotIn("--store example-tokens", readme, rid)
+            self.assertNotIn("--config server.json", readme, rid)
+            self.assertNotIn("--trust-root pki/", readme, rid)
+            if platform["os"] != "windows":
+                self.assertIn(f"chmod 600 {root}/pki/server.pem {root}/pki/server-key.pem", readme, rid)
 
 class ServicePackagingTests(unittest.TestCase):
     def test_inputs_declare_platform_service_assets(self) -> None:
@@ -171,8 +206,8 @@ class ServicePackagingTests(unittest.TestCase):
         self.assertEqual(by_target["service/tsubasa-server-service.sh"]["platforms"],
                          ["linux-x64", "linux-arm64", "osx-x64", "osx-arm64"])
         self.assertTrue(by_target["service/tsubasa-server-service.sh"].get("executable"))
-        self.assertEqual(by_target["service/tsubasa-sharp-server.service.in"]["platforms"], ["linux-x64", "linux-arm64"])
-        self.assertEqual(by_target["service/to.aloen.tsubasasharp.server.plist.in"]["platforms"], ["osx-x64", "osx-arm64"])
+        self.assertEqual(by_target["service/tsubasa-sharp-server-systemd.tmpl"]["platforms"], ["linux-x64", "linux-arm64"])
+        self.assertEqual(by_target["service/tsubasa-sharp-server-launchd.tmpl"]["platforms"], ["osx-x64", "osx-arm64"])
         self.assertEqual(by_target["service/install-server-service.ps1"]["platforms"], ["win-x64"])
         self.assertEqual(by_target["service/uninstall-server-service.ps1"]["platforms"], ["win-x64"])
         self.assertNotIn("platforms", by_target["service/README.md"])
@@ -182,8 +217,8 @@ class ServicePackagingTests(unittest.TestCase):
 
     def test_manifest_service_assets_and_unix_executable_modes(self) -> None:
         inputs = json.loads((PACKAGING_DIR / "inputs.json").read_text(encoding="utf-8"))
-        linux_assets = ["service/README.md", "service/tsubasa-server-service.sh", "service/tsubasa-sharp-server.service.in"]
-        macos_assets = ["service/README.md", "service/to.aloen.tsubasasharp.server.plist.in", "service/tsubasa-server-service.sh"]
+        linux_assets = ["service/README.md", "service/tsubasa-server-service.sh", "service/tsubasa-sharp-server-systemd.tmpl"]
+        macos_assets = ["service/README.md", "service/tsubasa-server-service.sh", "service/tsubasa-sharp-server-launchd.tmpl"]
         expected = {
             "linux-x64": linux_assets, "linux-arm64": linux_assets,
             "osx-x64": macos_assets, "osx-arm64": macos_assets,
@@ -232,7 +267,7 @@ class ServicePackagingTests(unittest.TestCase):
             macos = run_helper(f'install --platform macos --config "$(pwd)/{config_relative}" --dry-run')
             self.assertEqual(macos.returncode, 0, macos.stderr)
             plist = plistlib.loads(macos.stdout.encode("utf-8"))
-            self.assertEqual(plist["Label"], "to.aloen.tsubasasharp.server")
+            self.assertEqual(plist["Label"], "tsubasa-sharp-server")
             self.assertEqual(plist["UserName"], "root")
             self.assertTrue(plist["RunAtLoad"])
             self.assertEqual(plist["KeepAlive"], {"SuccessfulExit": False})
@@ -241,8 +276,8 @@ class ServicePackagingTests(unittest.TestCase):
             self.assertTrue(plist["ProgramArguments"][3].endswith(bundle.name + "/config/server.json"))
             self.assertEqual(plist["ProgramArguments"][4], "--allow-external-certificate-files")
             self.assertTrue(plist["WorkingDirectory"].endswith(bundle.name))
-            self.assertEqual(plist["StandardOutPath"], "/var/log/to.aloen.tsubasasharp.server.out.log")
-            self.assertEqual(plist["StandardErrorPath"], "/var/log/to.aloen.tsubasasharp.server.err.log")
+            self.assertEqual(plist["StandardOutPath"], "/var/log/tsubasa-sharp-server.out.log")
+            self.assertEqual(plist["StandardErrorPath"], "/var/log/tsubasa-sharp-server.err.log")
             for placeholder in ("@LABEL@", "@SERVICE_USER@", "@WORKING_DIR@", "@SERVER_BIN@", "@CONFIG_FILE@", "@LOG_OUT@", "@LOG_ERR@"):
                 self.assertNotIn(placeholder, macos.stdout)
             custom = run_helper(f'install --platform linux --config "$(pwd)/{config_relative}" --dry-run --name custom-server --user tsubasa --group tsubasa')
