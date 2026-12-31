@@ -201,17 +201,36 @@ public sealed class MsQuicListener : IAsyncDisposable
                 return MsQuicStatus.ConnectionRefused;
 
             var serverName = MsQuicApi.GetAsciiString(info->ServerName, info->ServerNameLength);
+            SslApplicationProtocol[] offeredProtocols = ReadClientApplicationProtocols(info->ClientAlpnList, info->ClientAlpnListLength);
     #pragma warning disable CA2000 // Dispose objects before losing scope: HandshakeAsync disposes it or hands it to AcceptConnectionAsync
             var connection = MsQuicConnection.CreateInbound(_api, handle, info);
     #pragma warning restore CA2000
 
             // MsQuic waits for ConnectionSetConfiguration to continue the handshake: it is called once the options are known
-            _ = HandshakeAsync(connection, serverName);
+            _ = HandshakeAsync(connection, serverName, offeredProtocols);
             return MsQuicStatus.Success;
         }
     }
 
-    private async Task HandshakeAsync(MsQuicConnection connection, string serverName)
+    private static SslApplicationProtocol[] ReadClientApplicationProtocols(byte* list, int length)
+    {
+        if (list is null || length <= 0) return [];
+        ReadOnlySpan<byte> bytes = new(list, length);
+        List<SslApplicationProtocol> protocols = [];
+        int offset = 0;
+        while (offset < bytes.Length)
+        {
+            // MsQuic exposes the TLS ALPN protocol_name_list without its outer 2-byte list length:
+            // each entry is a 1-byte length followed by that many protocol name bytes.
+            int protocolLength = bytes[offset++];
+            if (protocolLength <= 0 || offset + protocolLength > bytes.Length) break;
+            protocols.Add(new SslApplicationProtocol(bytes.Slice(offset, protocolLength).ToArray()));
+            offset += protocolLength;
+        }
+        return protocols.ToArray();
+    }
+
+    private async Task HandshakeAsync(MsQuicConnection connection, string serverName, IReadOnlyList<SslApplicationProtocol> offeredProtocols)
     {
         // Leaves the thread of MsQuic, which indicates the events of the other connections: the options can be available
         // immediately, and creating their configuration takes several milliseconds
@@ -229,7 +248,12 @@ public sealed class MsQuicListener : IAsyncDisposable
 #pragma warning disable CA5398 // Avoid hardcoded SslProtocols values: QUIC always uses TLS 1.3 (RFC 9001)
             var clientHello = new SslClientHelloInfo(serverName, SslProtocols.Tls13);
 #pragma warning restore CA5398
-            var options = await Task.Run(() => _options.ConnectionOptionsCallback!(clientHello, cancellationToken).AsTask(), cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
+            Func<SslClientHelloInfo, IReadOnlyList<SslApplicationProtocol>, CancellationToken, ValueTask<MsQuicServerConnectionOptions>>? withAlpn = _options.ConnectionOptionsWithAlpnCallback;
+            var options = await Task.Run(
+                () => withAlpn is not null
+                    ? withAlpn(clientHello, offeredProtocols, cancellationToken).AsTask()
+                    : _options.ConnectionOptionsCallback!(clientHello, cancellationToken).AsTask(),
+                cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
             if (options is null)
                 throw new InvalidOperationException($"{nameof(MsQuicListenerOptions.ConnectionOptionsCallback)} returned null.");
 

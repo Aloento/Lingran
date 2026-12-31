@@ -23,11 +23,60 @@ public sealed class AcmeHostWiringTests
     private static readonly TimeSpan SyntheticLeafLifetime = TimeSpan.FromHours(5);
     private static readonly TimeSpan SyntheticLeafNotBeforeSkew = TimeSpan.FromMinutes(30);
 
+    // Test-only fixed-port reservations. A port-0 probe is only a snapshot: another
+    // test assembly or a client connection running in parallel can claim the freed
+    // ephemeral port before the host binds it or before this test probes that it was
+    // released. Keep reservations outside the OS ephemeral range (Linux starts at
+    // 32768; Windows and macOS at 49152) and unused by other fixed-port tests, and
+    // hold an inter-process lock for the lifetime of this test process.
+    private const int ReservedPortRangeStart = 24000;
+    private const int ReservedPortRangeCount = 2000;
+    private static readonly object s_portGate = new();
+    private static readonly HashSet<int> s_reservedPorts = [];
+    private static readonly List<FileStream> s_portLeaseStreams = [];
+    private static int s_nextPortOffset = Random.Shared.Next(ReservedPortRangeCount);
+
     private static int FreePort()
     {
-        using TcpListener listener = new(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
+        lock (s_portGate)
+        {
+            string leaseDirectory = Path.Combine(Path.GetTempPath(), "tsubasa-acme-host-wiring-ports");
+            Directory.CreateDirectory(leaseDirectory);
+            for (int attempt = 0; attempt < ReservedPortRangeCount; attempt++)
+            {
+                int port = ReservedPortRangeStart + ((s_nextPortOffset + attempt) % ReservedPortRangeCount);
+                if (s_reservedPorts.Contains(port)) continue;
+                FileStream lease;
+                try
+                {
+                    lease = new FileStream(
+                        Path.Combine(leaseDirectory, port.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".lock"),
+                        FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    using TcpListener probe = new(IPAddress.Loopback, port);
+                    probe.Start();
+                }
+                catch (SocketException)
+                {
+                    lease.Dispose();
+                    continue;
+                }
+
+                s_reservedPorts.Add(port);
+                s_portLeaseStreams.Add(lease);
+                s_nextPortOffset = (port - ReservedPortRangeStart + 1) % ReservedPortRangeCount;
+                return port;
+            }
+
+            throw new InvalidOperationException("No reserved non-ephemeral loopback test port is available.");
+        }
     }
 
     private static (AcmeCertificateConfig Certificate, InMemorySecretResolver Resolver) CreateAcmeConfig(

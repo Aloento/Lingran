@@ -15,7 +15,10 @@ public sealed class ServerHostOptions
     /// <summary>Enable TLS 1.2 in addition to TLS 1.3 for legacy or test interoperability only.</summary>
     public bool AllowTls12Compatibility { get; init; }
 
-    /// <summary>Testing only: force every configured listener to port 0.</summary>
+    /// <summary>
+    /// Testing only: bind every configured listener to an unused port. Ordinary listeners use port 0;
+    /// HTTP/3 listeners use a concrete coordinated test-only TCP/UDP port because they cannot share port 0.
+    /// </summary>
     public bool UseEphemeralPortsForTesting { get; init; }
 
     /// <summary>Optional CLI override for quicStream.fec.enabled (--quic-fec / --no-quic-fec).</summary>
@@ -23,6 +26,9 @@ public sealed class ServerHostOptions
 
     /// <summary>Optional per-knob CLI overrides (--quic-fec-*) applied after the config fec section.</summary>
     public QuicFecOverrides? QuicFec { get; init; }
+
+    /// <summary>Optional CLI overrides (--quic-udp-fec*) applied after the config udpFec section.</summary>
+    public UdpFecOverrides? UdpFec { get; init; }
 
     /// <summary>Resolver for SecretReferenceKind.Environment. Null reports resolver-not-configured.</summary>
     public IEnvironmentSecretResolver? EnvironmentSecretResolver { get; init; } = new EnvironmentSecretResolver();

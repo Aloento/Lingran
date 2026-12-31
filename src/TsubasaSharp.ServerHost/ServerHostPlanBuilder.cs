@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Sockets;
 using System.Security.Authentication;
 using Microsoft.AspNetCore.Http;
 using TsubasaSharp.Config;
@@ -15,6 +14,8 @@ internal sealed class ServerHostPlan
     public ServerHostOptions? Options { get; init; }
     public CoverServerOptions? CoverOptions { get; init; }
     public AcmeHostCertificateCoordinator? Acme { get; init; }
+    /// <summary>Test-only reservation held until the cover host binds its HTTP/3 port.</summary>
+    public IDisposable? TestingPortLease { get; init; }
     public IReadOnlyList<HostDiagnostic> Diagnostics { get; init; } = [];
     public bool Succeeded => CoverOptions is not null && Diagnostics.Count == 0;
 }
@@ -124,23 +125,32 @@ internal static class ServerHostPlanBuilder
         }
 
         CoverServerOptions coverOptions;
+        IDisposable? testingPortLease = null;
         try
         {
-            coverOptions = CreateCoverOptions(configuration, options, source, http3TunnelHandler);
+            coverOptions = CreateCoverOptions(configuration, options, source, http3TunnelHandler, out testingPortLease);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            testingPortLease?.Dispose();
             await DisposeQuietlyAsync(source).ConfigureAwait(false);
             throw;
         }
         catch (Exception exception)
         {
+            testingPortLease?.Dispose();
             await DisposeQuietlyAsync(source).ConfigureAwait(false);
             return Failure(new HostDiagnostic(HostErrorCodes.CoverOptionsRejected, "$",
                 "The configuration could not be mapped to cover server options (" + exception.GetType().Name + ")."));
         }
 
-        return new ServerHostPlan { Configuration = configuration, Options = options, CoverOptions = coverOptions };
+        return new ServerHostPlan
+        {
+            Configuration = configuration,
+            Options = options,
+            CoverOptions = coverOptions,
+            TestingPortLease = testingPortLease,
+        };
     }
 
     private static async Task<ServerHostPlan> BuildAcmePlanAsync(
@@ -168,24 +178,28 @@ internal static class ServerHostPlanBuilder
                 "The ACME certificate source could not be initialized (" + exception.GetType().Name + ")."));
         }
 
+        IDisposable? testingPortLease = null;
         try
         {
-            var coverOptions = CreateCoverOptions(configuration, options, coordinator, http3TunnelHandler);
+            var coverOptions = CreateCoverOptions(configuration, options, coordinator, http3TunnelHandler, out testingPortLease);
             return new ServerHostPlan
             {
                 Configuration = configuration,
                 Options = options,
                 CoverOptions = coverOptions,
                 Acme = coordinator,
+                TestingPortLease = testingPortLease,
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            testingPortLease?.Dispose();
             await DisposeQuietlyAsync(coordinator).ConfigureAwait(false);
             throw;
         }
         catch (Exception exception)
         {
+            testingPortLease?.Dispose();
             await DisposeQuietlyAsync(coordinator).ConfigureAwait(false);
             return Failure(new HostDiagnostic(HostErrorCodes.CoverOptionsRejected, "$",
                 "The configuration could not be mapped to cover server options (" + exception.GetType().Name + ")."));
@@ -230,127 +244,134 @@ internal static class ServerHostPlanBuilder
 
     private static CoverServerOptions CreateCoverOptions(
         ServerConfig configuration, ServerHostOptions options, ICertificateSource source,
-        Func<HttpContext, CancellationToken, ValueTask<bool>>? http3TunnelHandler)
+        Func<HttpContext, CancellationToken, ValueTask<bool>>? http3TunnelHandler,
+        out IDisposable? testingPortLease)
     {
-        var mode = configuration.Cover.Mode switch
+        testingPortLease = null;
+        var leases = new List<TestingDualProtocolPortLease>();
+        try
         {
-            CoverMode.Welcome => CoverSiteMode.Welcome,
-            CoverMode.Static => CoverSiteMode.Static,
-            CoverMode.Mirror => CoverSiteMode.Mirror,
-            _ => throw new ArgumentOutOfRangeException(nameof(configuration), "Unsupported cover mode."),
-        };
-
-        WelcomeSiteOptions? welcome = null;
-        StaticSiteOptions? staticSite = null;
-        MirrorSiteOptions? mirror = null;
-        switch (configuration.Cover.Mode)
-        {
-            case CoverMode.Welcome:
+            var mode = configuration.Cover.Mode switch
             {
-                var configured = configuration.Cover.Welcome ?? throw new InvalidOperationException("The welcome cover section is missing.");
-                var defaults = new WelcomeSiteOptions();
-                welcome = new WelcomeSiteOptions
-                {
-                    BrandName = configured.BrandName ?? defaults.BrandName,
-                    Tagline = configured.Tagline ?? defaults.Tagline,
-                    Description = configured.Description ?? defaults.Description,
-                    ContactEmail = configured.ContactEmail ?? defaults.ContactEmail,
-                    HtmlLanguage = configured.Language ?? defaults.HtmlLanguage,
-                    AboutTitle = defaults.AboutTitle,
-                    AboutParagraphs = defaults.AboutParagraphs,
-                    FooterText = defaults.FooterText,
-                };
-                break;
-            }
-            case CoverMode.Static:
-            {
-                var configured = configuration.Cover.Static ?? throw new InvalidOperationException("The static cover section is missing.");
-                staticSite = new StaticSiteOptions { RootDirectory = configured.RootDirectory };
-                break;
-            }
-            case CoverMode.Mirror:
-            {
-                var configured = configuration.Cover.Mirror ?? throw new InvalidOperationException("The mirror cover section is missing.");
-                mirror = new MirrorSiteOptions { Upstream = new Uri(configured.UpstreamUrl, UriKind.Absolute) };
-                break;
-            }
-        }
-
-        var listeners = new CoverListenerOptions[configuration.Listeners.Length];
-        bool http3Profile = configuration.QuicStream?.Profile == QuicStreamProfile.Http3Exit;
-        for (var index = 0; index < listeners.Length; index++)
-        {
-            var configured = configuration.Listeners[index];
-            IPAddress bindAddress = IPAddress.Parse(configured.Bind);
-            bool http3Listener = http3Profile && configuration.QuicStream is { } quicStream
-                && quicStream.Port == configured.Port
-                && IPAddress.TryParse(quicStream.Bind, out IPAddress? quicBind)
-                && bindAddress.Equals(quicBind);
-            int listenPort = options.UseEphemeralPortsForTesting
-                ? (http3Listener ? AllocateDualProtocolPort(bindAddress) : 0)
-                : configured.Port;
-            listeners[index] = new CoverListenerOptions
-            {
-                Id = configured.Id,
-                ListenAddress = bindAddress,
-                ListenPort = listenPort,
-                Enabled = true,
-                EnableHttp1 = true,
-                EnableHttp2 = true,
-                EnableHttp3 = http3Listener,
-                PublicHostNames = [],
+                CoverMode.Welcome => CoverSiteMode.Welcome,
+                CoverMode.Static => CoverSiteMode.Static,
+                CoverMode.Mirror => CoverSiteMode.Mirror,
+                _ => throw new ArgumentOutOfRangeException(nameof(configuration), "Unsupported cover mode."),
             };
-        }
 
-        return new CoverServerOptions
-        {
-            Mode = mode,
-            Welcome = welcome,
-            Static = staticSite,
-            Mirror = mirror,
-            Listeners = listeners,
-            TlsProtocols = options.AllowTls12Compatibility
-                ? SslProtocols.Tls12 | SslProtocols.Tls13
-                : SslProtocols.Tls13,
-            Http3TunnelHandler = http3Profile ? http3TunnelHandler : null,
-            Certificates = new CoverCertificateOptions
+            WelcomeSiteOptions? welcome = null;
+            StaticSiteOptions? staticSite = null;
+            MirrorSiteOptions? mirror = null;
+            switch (configuration.Cover.Mode)
             {
-                Source = source,
-                Domains = configuration.Domains.ToArray(),
-                ExplicitlyAllowSelfSigned = configuration.Certificate is SelfSignedCertificateConfig { AcknowledgeRisk: true },
-            },
-            ManagementPort = null,
-        };
+                case CoverMode.Welcome:
+                {
+                    var configured = configuration.Cover.Welcome ?? throw new InvalidOperationException("The welcome cover section is missing.");
+                    var defaults = new WelcomeSiteOptions();
+                    welcome = new WelcomeSiteOptions
+                    {
+                        BrandName = configured.BrandName ?? defaults.BrandName,
+                        Tagline = configured.Tagline ?? defaults.Tagline,
+                        Description = configured.Description ?? defaults.Description,
+                        ContactEmail = configured.ContactEmail ?? defaults.ContactEmail,
+                        HtmlLanguage = configured.Language ?? defaults.HtmlLanguage,
+                        AboutTitle = defaults.AboutTitle,
+                        AboutParagraphs = defaults.AboutParagraphs,
+                        FooterText = defaults.FooterText,
+                    };
+                    break;
+                }
+                case CoverMode.Static:
+                {
+                    var configured = configuration.Cover.Static ?? throw new InvalidOperationException("The static cover section is missing.");
+                    staticSite = new StaticSiteOptions { RootDirectory = configured.RootDirectory };
+                    break;
+                }
+                case CoverMode.Mirror:
+                {
+                    var configured = configuration.Cover.Mirror ?? throw new InvalidOperationException("The mirror cover section is missing.");
+                    mirror = new MirrorSiteOptions { Upstream = new Uri(configured.UpstreamUrl, UriKind.Absolute) };
+                    break;
+                }
+            }
+
+            var listeners = new CoverListenerOptions[configuration.Listeners.Length];
+            bool http3Profile = configuration.QuicStream?.Profile == QuicStreamProfile.Http3Exit;
+            for (var index = 0; index < listeners.Length; index++)
+            {
+                var configured = configuration.Listeners[index];
+                IPAddress bindAddress = IPAddress.Parse(configured.Bind);
+                bool http3Listener = http3Profile && configuration.QuicStream is { } quicStream
+                    && quicStream.Port == configured.Port
+                    && IPAddress.TryParse(quicStream.Bind, out IPAddress? quicBind)
+                    && bindAddress.Equals(quicBind);
+                int listenPort = configured.Port;
+                if (options.UseEphemeralPortsForTesting)
+                {
+                    if (http3Listener)
+                    {
+                        TestingDualProtocolPortLease lease = TestingDualProtocolPortLease.Acquire(bindAddress);
+                        leases.Add(lease);
+                        listenPort = lease.Port;
+                    }
+                    else
+                    {
+                        listenPort = 0;
+                    }
+                }
+                listeners[index] = new CoverListenerOptions
+                {
+                    Id = configured.Id,
+                    ListenAddress = bindAddress,
+                    ListenPort = listenPort,
+                    Enabled = true,
+                    EnableHttp1 = true,
+                    EnableHttp2 = true,
+                    EnableHttp3 = http3Listener,
+                    PublicHostNames = [],
+                };
+            }
+
+            var coverOptions = new CoverServerOptions
+            {
+                Mode = mode,
+                Welcome = welcome,
+                Static = staticSite,
+                Mirror = mirror,
+                Listeners = listeners,
+                TlsProtocols = options.AllowTls12Compatibility
+                    ? SslProtocols.Tls12 | SslProtocols.Tls13
+                    : SslProtocols.Tls13,
+                Http3TunnelHandler = http3Profile ? http3TunnelHandler : null,
+                Certificates = new CoverCertificateOptions
+                {
+                    Source = source,
+                    Domains = configuration.Domains.ToArray(),
+                    ExplicitlyAllowSelfSigned = configuration.Certificate is SelfSignedCertificateConfig { AcknowledgeRisk: true },
+                },
+                ManagementPort = null,
+            };
+            testingPortLease = leases.Count switch
+            {
+                0 => null,
+                1 => leases[0],
+                _ => new MultipleTestingPortLeases(leases.ToArray()),
+            };
+            return coverOptions;
+        }
+        catch
+        {
+            foreach (TestingDualProtocolPortLease lease in leases) lease.Dispose();
+            throw;
+        }
     }
 
-    private static int AllocateDualProtocolPort(IPAddress address)
+    private sealed class MultipleTestingPortLeases(TestingDualProtocolPortLease[] leases) : IDisposable
     {
-        for (int attempt = 0; attempt < 64; attempt++)
+        public void Dispose()
         {
-            int port;
-            try
-            {
-                using var tcp = new TcpListener(address, 0);
-                tcp.Start();
-                port = ((IPEndPoint)tcp.LocalEndpoint).Port;
-            }
-            catch (SocketException)
-            {
-                continue;
-            }
-            try
-            {
-                using var udp = new UdpClient(new IPEndPoint(address, port));
-                using var tcpAgain = new TcpListener(address, port);
-                tcpAgain.Start();
-                tcpAgain.Stop();
-                return port;
-            }
-            catch (SocketException)
-            {
-            }
+            foreach (TestingDualProtocolPortLease lease in leases) lease.Dispose();
         }
-        throw new InvalidOperationException("Could not allocate a shared ephemeral TCP/UDP port for HTTP/3.");
     }
 
     internal static async ValueTask DisposeQuietlyAsync(ICertificateSource source)

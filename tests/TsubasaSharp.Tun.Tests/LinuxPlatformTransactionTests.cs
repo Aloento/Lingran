@@ -101,6 +101,54 @@ public sealed class LinuxPlatformTransactionTests
     }
 
     [Fact]
+    public async Task KernelIpv6LinkLocalOnLinkUp_ApplyAndRollbackSucceedAndPreserveKernelState()
+    {
+        FakeLinuxIpRunner runner = new() { AutoAssignIpv6LinkLocalOnLinkUp = true };
+        InMemoryPlatformJournalStore store = new();
+        PlatformTunTransactionManager manager = new(Backend(runner), store);
+        PlatformTunTransaction prepared = await manager.PrepareAsync(Plan());
+        AssertBaseline(runner);
+
+        PlatformTransactionJournal applied = await manager.ApplyAsync(prepared);
+        Assert.Equal(PlatformTransactionStatus.Applied, applied.Status);
+        Assert.Contains("fe80::/64", runner.Addresses(6));
+        Assert.Contains("fd00:77::1/128", runner.Addresses(6));
+
+        PlatformTransactionJournal rolledBack = await manager.RollbackAsync(applied);
+        Assert.Equal(PlatformTransactionStatus.RolledBack, rolledBack.Status);
+        AssertBaseline(runner);
+        Assert.Equal(PlatformTransactionStatus.RolledBack, (await store.LoadAsync(prepared.TransactionId))!.Status);
+        Assert.DoesNotContain(runner.Requests, request => request.Arguments.Contains("fe80::/64"));
+    }
+
+    [Fact]
+    public async Task ApplyFailure_AtIpv6LeaseAdd_WithKernelLinkLocal_RollsBackCleanly()
+    {
+        FakeLinuxIpRunner runner = new() { AutoAssignIpv6LinkLocalOnLinkUp = true };
+        int remainingFailures = 1;
+        runner.Interceptor = request =>
+        {
+            if (remainingFailures > 0 && request.Arguments.Contains("addr") && request.Arguments.Contains("replace") && request.Arguments.Contains("fd00:77::1/128"))
+            {
+                remainingFailures--;
+                return new CommandResult(2, "", "injected ipv6 lease address failure");
+            }
+            return null;
+        };
+        InMemoryPlatformJournalStore store = new();
+        PlatformTunTransactionManager manager = new(Backend(runner), store);
+        PlatformTunTransaction prepared = await manager.PrepareAsync(Plan());
+
+        LinuxPlatformBackendException exception = await Assert.ThrowsAsync<LinuxPlatformBackendException>(async () => await manager.ApplyAsync(prepared));
+
+        Assert.Equal("address.set", exception.Operation);
+        Assert.Equal(0, remainingFailures);
+        AssertBaseline(runner);
+        Assert.Equal(PlatformTransactionStatus.RolledBack, (await store.LoadAsync(prepared.TransactionId))!.Status);
+        Assert.DoesNotContain(runner.Requests, request => request.Arguments.Contains("fe80::/64"));
+    }
+
+    [Fact]
     public async Task RollbackFailure_LeavesJournalForRecovery_ThenRecoveryRestoresAndIsIdempotent()
     {
         FakeLinuxIpRunner runner = new();

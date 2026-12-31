@@ -38,6 +38,7 @@ public sealed class CodedDatagramSender
         public int DirectAttempts;
         public int InitialParity;
         public int ParityBudget;
+        public bool HasSettledFeedback;
         public bool LossObserved;
         public long SettledAtMs;
         public long NextHarqAtMs;
@@ -184,7 +185,7 @@ public sealed class CodedDatagramSender
         for (int i = 0; i < _unacked.Count; i++)
         {
             SendBlock block = _unacked[i];
-            if (block.PendingMissingMask == 0 || nowMs < block.NextDirectRetransmitAtMs || nowMs < block.SettledAtMs || nowMs < block.NextHarqAtMs || block.DirectAttempts >= MaxDirectRetransmits) continue;
+            if (!block.HasSettledFeedback || block.PendingMissingMask == 0 || nowMs < block.NextDirectRetransmitAtMs || nowMs < block.SettledAtMs || nowMs < block.NextHarqAtMs || block.DirectAttempts >= MaxDirectRetransmits) continue;
             int missing = BitOperations.PopCount(block.PendingMissingMask);
             int k = block.KActual;
             if (k < 64) missing &= (1 << k) - 1;
@@ -318,7 +319,7 @@ public sealed class CodedDatagramSender
         for (int i = _unacked.Count - 1; i >= 0; i--)
         {
             SendBlock block = _unacked[i];
-            if (block.PendingMissingMask == 0 || nowMs < block.NextDirectRetransmitAtMs || nowMs < block.SettledAtMs || nowMs < block.NextHarqAtMs) continue;
+            if (!block.HasSettledFeedback || block.PendingMissingMask == 0 || nowMs < block.NextDirectRetransmitAtMs || nowMs < block.SettledAtMs || nowMs < block.NextHarqAtMs) continue;
             if (block.DirectAttempts >= MaxDirectRetransmits)
             {
                 _sendControl(new FecAbortFrame(0x2002));
@@ -377,7 +378,7 @@ public sealed class CodedDatagramSender
             // bounded retry budget; a peer that stops reporting progress still hits the cap.
             foreach (SendBlock block in _unacked)
             {
-                if (block.PendingMissingMask == 0) continue;
+                if (!block.HasSettledFeedback || block.PendingMissingMask == 0) continue;
                 block.DirectAttempts = 0;
                 block.NextDirectRetransmitAtMs = Math.Max(nowMs + _directRetransmitAfterMs, Math.Max(block.SettledAtMs, block.NextHarqAtMs));
             }
@@ -406,6 +407,7 @@ public sealed class CodedDatagramSender
             // unreceived DATA/parity looks lost. Only settled feedback may drive HARQ, direct
             // retransmission masks or loss estimation; stale reports must not create repair.
             if (nowMs < block.SettledAtMs) continue;
+            block.HasSettledFeedback = true;
             block.PendingMissingMask = missingMask;
             if (!block.LossObserved)
             {
@@ -444,6 +446,28 @@ public sealed class CodedDatagramSender
                 }
             }
         }
+        // A settled report that neither acknowledges nor lists an undelivered block inside
+        // its oldest-64 report window is evidence that the receiver has no state for that
+        // block (for example every DATA symbol was dropped). Absence in
+        // [cumBlockId, cumBlockId + MaxReportEntries) is conclusive because the receiver
+        // reports the oldest pending candidates in blockId order. Mark that block as having
+        // a settled all-symbols missing mask so direct retransmission can recover it. Blocks
+        // beyond the report window are not inferred from this report.
+        for (int i = 0; i < _unacked.Count; i++)
+        {
+            SendBlock candidate = _unacked[i];
+            if (candidate.HasSettledFeedback || nowMs < candidate.SettledAtMs) continue;
+            if (candidate.BlockId < report.CumBlockId) continue;
+            if (candidate.BlockId - report.CumBlockId >= (uint)QuicFecProtocol.MaxReportEntries) continue;
+            bool listed = false;
+            foreach (FecReportEntry entry in report.Entries)
+            {
+                if (entry.BlockId == candidate.BlockId) { listed = true; break; }
+            }
+            if (listed) continue;
+            candidate.HasSettledFeedback = true;
+            candidate.PendingMissingMask = candidate.KActual == 64 ? ulong.MaxValue : (1UL << candidate.KActual) - 1;
+        }
     }
 
     private void ObserveLoss(int lost, int total)
@@ -460,7 +484,11 @@ public sealed class CodedDatagramSender
         block.SettledAtMs = nowMs + _feedbackRoundTripMs;
         block.NextDirectRetransmitAtMs = Math.Max(nowMs + _directRetransmitAfterMs, block.SettledAtMs);
         block.ParityBudget = GetParityBudget(block.KActual);
-        block.PendingMissingMask = block.KActual == 64 ? ulong.MaxValue : (1UL << block.KActual) - 1;
+        // No retransmit mask exists until a settled REPORT entry supplies the actual missing
+        // symbols. Treating the initial all-data placeholder as feedback would let a clean
+        // loopback flow blind-retransmit whole blocks when ACKs are late under host load.
+        block.HasSettledFeedback = false;
+        block.PendingMissingMask = 0;
         _haveClosedBlock = true;
         _lastBlockId = block.BlockId;
         _lastSymbolIndex = (ushort)(block.KActual - 1);

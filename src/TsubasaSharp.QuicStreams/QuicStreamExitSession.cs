@@ -262,6 +262,8 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
         }
         if (_fecProfile)
             return await OpenFecTcpExitAsync(request, cancellationToken).ConfigureAwait(false);
+        if (_udpFecProfile)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The QUIC-UDP-FEC/1 profile is UDP-only; TCP is unavailable.");
 
         byte[] open;
         try
@@ -358,8 +360,16 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The QUIC-FEC/1 profile does not support UDP associations.");
         if (!_options.EnableDatagrams)
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "UDP datagrams are not enabled for this QUIC-STREAM/1 session.");
-        if (!connection.IsDatagramSendEnabled || connection.MaxDatagramSendSize <= QuicStreamDatagramProtocol.DatagramHeaderLength)
+        if (_udpFecProfile)
+        {
+            if (!connection.IsDatagramSendEnabled
+                || connection.MaxDatagramSendSize - UdpFecProtocol.CodedHeaderLength < QuicFecProtocol.MinHelloSymbolBytes)
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The QUIC-UDP-FEC/1 peer did not negotiate RFC 9221 DATAGRAM transport parameters with room for a minimum symbol.");
+        }
+        else if (!connection.IsDatagramSendEnabled || connection.MaxDatagramSendSize <= QuicStreamDatagramProtocol.DatagramHeaderLength)
+        {
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The QUIC-STREAM/1 peer did not negotiate RFC 9221 DATAGRAM support; UDP is unavailable.");
+        }
 
         byte[] open;
         try
@@ -372,11 +382,29 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
         }
 
         MsQuicStream? stream = null;
+        uint flowTag = 0;
+        bool tagReserved = false;
         try
         {
             stream = await connection.OpenOutboundStreamAsync(MsQuicStreamType.Bidirectional, cancellationToken).ConfigureAwait(false);
             if (stream.Id < 0 || stream.Id > uint.MaxValue)
                 throw new IOException("The QUIC-STREAM/1 control stream id cannot be represented as a 32-bit flow id.");
+            uint streamId = (uint)stream.Id;
+            uint flowId = streamId;
+            if (_udpFecProfile)
+            {
+                flowId = streamId & UdpFecProtocol.MaxFlowTag;
+                flowTag = flowId;
+                if (!TryReserveUdpFecTag(flowTag))
+                {
+                    MsQuicStream collision = stream;
+                    stream = null;
+                    await AbortFlowAsync(collision, QuicStreamProtocol.ClientAbortCode).ConfigureAwait(false);
+                    throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable,
+                        "The QUIC-UDP-FEC/1 flow tag collides with an active or quarantined UDP association.");
+                }
+                tagReserved = true;
+            }
             await stream.WriteAsync(open, completeWrites: false, cancellationToken).ConfigureAwait(false);
             byte[] response = new byte[UdpExitProtocol.StatusMessageLength];
             int got = 0;
@@ -400,10 +428,23 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
                 await DisposeFlowQuietlyAsync(failed).ConfigureAwait(false);
                 throw QuicStreamExitErrors.MapUdp(statusMessage.Status);
             }
+            int srtMs = _udpFecProfile ? QuicUdpFecSupport.GetSrtMs(connection) : 0;
             var flow = new QuicStreamUdpFlow(
-                connection, stream, (uint)stream.Id, _options, _udpFlows, _lifetimeCts.Token);
+                connection, stream, flowId, _options, _udpFlows, _lifetimeCts.Token,
+                _udpFecProfile ? _options.UdpFec : null, srtMs,
+                _udpFecProfile ? OnUdpFecPayloadQueued : null,
+                _udpFecProfile ? _udpFecNegotiated!.Value : default,
+                _udpFecProfile ? _udpFecReceiveCredit : null);
             stream = null;
-            _udpFlows[flow.FlowId] = flow;
+            if (_udpFecProfile)
+            {
+                RegisterUdpFecFlow(flow);
+                tagReserved = false;
+            }
+            else
+            {
+                _udpFlows[flow.FlowId] = flow;
+            }
             _ = MonitorUdpControlAsync(flow);
             return flow;
         }
@@ -432,6 +473,16 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
             if (stream is not null) await AbortFlowAsync(stream, QuicStreamProtocol.ClientAbortCode).ConfigureAwait(false);
             throw;
         }
+        finally
+        {
+            if (tagReserved) ReleaseUdpFecTagReservation(flowTag, quarantine: true);
+        }
+    }
+
+    private void OnUdpFecPayloadQueued(bool droppedOldest)
+    {
+        if (droppedOldest) Interlocked.Increment(ref _datagramQueueDropped);
+        Interlocked.Increment(ref _datagramReceived);
     }
 
     private async Task MonitorUdpControlAsync(QuicStreamUdpFlow flow)
@@ -453,7 +504,8 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
         }
         finally
         {
-            flow.MarkClosed(removeFromRegistry: true);
+            if (_udpFecProfile) CloseUdpFecFlow(flow);
+            else flow.MarkClosed(removeFromRegistry: true);
         }
     }
 
@@ -556,7 +608,7 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
         string serverName,
         QuicStreamClientOptions options,
         MsQuicStrictCertificateValidator validator)
-        => CreateClientConnectionOptions(remote, serverName, options, validator, options.Fec.Enabled);
+        => CreateClientConnectionOptions(remote, serverName, options, validator, options.Fec.Enabled, options.UdpFec.Enabled);
 
     internal static MsQuicClientConnectionOptions CreateClientConnectionOptions(
         IPEndPoint remote,
@@ -564,14 +616,24 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
         QuicStreamClientOptions options,
         MsQuicStrictCertificateValidator validator,
         bool fecEnabled)
+        => CreateClientConnectionOptions(remote, serverName, options, validator, fecEnabled, false);
+
+    internal static MsQuicClientConnectionOptions CreateClientConnectionOptions(
+        IPEndPoint remote,
+        string serverName,
+        QuicStreamClientOptions options,
+        MsQuicStrictCertificateValidator validator,
+        bool fecEnabled,
+        bool udpFecEnabled)
     {
         return new MsQuicClientConnectionOptions
         {
             RemoteEndPoint = remote,
             MaxInboundBidirectionalStreams = QuicStreamProtocol.ClientMaxInboundBidirectionalStreams,
             MaxInboundUnidirectionalStreams = QuicStreamProtocol.MaxInboundUnidirectionalStreams,
-            EnableDatagrams = fecEnabled || options.EnableDatagrams,
-            ReceivedDatagramQueueCapacity = fecEnabled ? QuicFecProtocol.ReceiveQueueCapacity : QuicStreamDatagramProtocol.ReceiveQueueCapacity,
+            EnableDatagrams = fecEnabled || udpFecEnabled || options.EnableDatagrams,
+            ReceivedDatagramQueueCapacity = fecEnabled ? QuicFecProtocol.ReceiveQueueCapacity
+                : udpFecEnabled ? UdpFecProtocol.ReceiveQueueCapacity : QuicStreamDatagramProtocol.ReceiveQueueCapacity,
             IdleTimeout = options.IdleTimeout,
             HandshakeTimeout = options.HandshakeTimeout,
             StreamReceiveWindowBytes = options.StreamReceiveWindowBytes,
@@ -585,7 +647,8 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
             {
                 TargetHost = serverName,
                 EnabledSslProtocols = SslProtocols.Tls13,
-                ApplicationProtocols = fecEnabled ? [QuicFecProtocol.Alpn] : [QuicStreamProtocol.Alpn],
+                ApplicationProtocols = udpFecEnabled ? [UdpFecProtocol.Alpn]
+                    : fecEnabled ? [QuicFecProtocol.Alpn] : [QuicStreamProtocol.Alpn],
                 RemoteCertificateValidationCallback = validator.Callback,
             },
         };
@@ -602,25 +665,27 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
     {
         try
         {
-            await ConnectAddressCoreAsync(remote, token, _options.Fec.Enabled, cancellationToken).ConfigureAwait(false);
+            await ConnectAddressCoreAsync(remote, token, _options.Fec.Enabled, _options.UdpFec.Enabled, cancellationToken).ConfigureAwait(false);
         }
-        catch (SessionConnectException exception) when (_options.Fec.Enabled && _options.Fec.AllowPlainFallback
+        catch (SessionConnectException exception) when (
+            ((_options.Fec.Enabled && _options.Fec.AllowPlainFallback)
+                || (_options.UdpFec.Enabled && _options.UdpFec.AllowPlainFallback))
             && exception.Kind == ConnectFailureKind.AlpnUnsupported)
         {
             // Explicit fallback only before any TLS/bearer exchange: the peer refused ts1-quic-fec/1
             // with no_application_protocol (0x178). Retry once with the unchanged QUIC-STREAM/1 profile.
-            await ConnectAddressCoreAsync(remote, token, fecProfile: false, cancellationToken).ConfigureAwait(false);
+            await ConnectAddressCoreAsync(remote, token, fecProfile: false, udpFecProfile: false, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    private async ValueTask ConnectAddressCoreAsync(IPEndPoint remote, string token, bool fecProfile, CancellationToken cancellationToken)
+    private async ValueTask ConnectAddressCoreAsync(IPEndPoint remote, string token, bool fecProfile, bool udpFecProfile, CancellationToken cancellationToken)
     {
         var validator = new MsQuicStrictCertificateValidator(_trustRoots, _serverName, _options.TimeProvider);
         MsQuicConnection? candidate = null;
         MsQuicStream? admission = null;
         try
         {
-            MsQuicClientConnectionOptions clientOptions = CreateClientConnectionOptions(remote, _serverName, _options, validator, fecProfile);
+            MsQuicClientConnectionOptions clientOptions = CreateClientConnectionOptions(remote, _serverName, _options, validator, fecProfile, udpFecProfile);
             using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
                 handshake.CancelAfter(_options.HandshakeTimeout);
@@ -655,7 +720,8 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
                     throw new SessionConnectException(ConnectFailureKind.Unavailable, "The QUIC-STREAM/1 connection failed: " + exception.Message, exception);
                 }
             }
-            string requiredAlpn = fecProfile ? QuicFecProtocol.AlpnText : QuicStreamProtocol.AlpnText;
+            string requiredAlpn = udpFecProfile ? UdpFecProtocol.AlpnText
+                : fecProfile ? QuicFecProtocol.AlpnText : QuicStreamProtocol.AlpnText;
             if (!string.Equals(candidate.NegotiatedApplicationProtocol.ToString(), requiredAlpn, StringComparison.Ordinal))
                 throw new SessionConnectException(ConnectFailureKind.Security, "The peer did not negotiate the required " + requiredAlpn + " ALPN.");
             if (candidate.RemoteCertificate is null || validator.Accepted == 0)
@@ -669,8 +735,16 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
                 throw new SessionConnectException(ConnectFailureKind.Unavailable,
                     "The QUIC-FEC/1 peer did not negotiate RFC 9221 DATAGRAM transport parameters with room for a minimum symbol.");
             }
+            if (udpFecProfile
+                && (!candidate.IsDatagramSendEnabled
+                    || candidate.MaxDatagramSendSize - UdpFecProtocol.CodedHeaderLength < QuicFecProtocol.MinHelloSymbolBytes))
+            {
+                throw new SessionConnectException(ConnectFailureKind.Unavailable,
+                    "The QUIC-UDP-FEC/1 peer did not negotiate RFC 9221 DATAGRAM transport parameters with room for a minimum symbol.");
+            }
 
             FecCapabilities? fecNegotiated = null;
+            FecCapabilities? udpFecNegotiated = null;
             using (var authTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
                 authTimeout.CancelAfter(_options.AuthenticationTimeout);
@@ -683,6 +757,10 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
                     if (fecProfile)
                     {
                         fecNegotiated = await AdmitFecAsync(admission, token, authToken).ConfigureAwait(false);
+                    }
+                    else if (udpFecProfile)
+                    {
+                        udpFecNegotiated = await AdmitUdpFecAsync(admission, token, authToken).ConfigureAwait(false);
                     }
                     else
                     {
@@ -724,15 +802,23 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
             _connection = candidate;
             _admissionStream = admission;
             _fecProfile = fecProfile;
+            _udpFecProfile = udpFecProfile;
             _fecNegotiated = fecNegotiated;
+            _udpFecNegotiated = udpFecNegotiated;
             _fecSendCredit = fecProfile ? new QuicFecSendCredit(_options.Fec.ConnectionWindowBytes) : null;
             _fecReceiveCredit = fecProfile ? new FecReceiveCredit(_options.Fec.ConnectionWindowBytes) : null;
+            _udpFecReceiveCredit = udpFecProfile ? new FecReceiveCredit(_options.UdpFec.ConnectionWindowBytes) : null;
             Volatile.Write(ref _connectedRemoteEndPoint, new IPEndPoint(remote.Address, remote.Port));
             candidate = null;
             admission = null;
             StateSet(ClientRuntimeState.Connected);
             MsQuicConnection connected = _connection;
-            if (!fecProfile && _options.EnableDatagrams)
+            if (udpFecProfile)
+            {
+                connected.SetDatagramReceiveHandler(HandleUdpFecDatagram);
+                _ = PumpUdpFecStatsAsync(connected, _lifetimeCts.Token);
+            }
+            else if (!fecProfile && _options.EnableDatagrams)
                 connected.SetDatagramReceiveHandler(HandleDatagram);
             _ = ObserveConnectionClosedAsync(connected);
             if (fecProfile)

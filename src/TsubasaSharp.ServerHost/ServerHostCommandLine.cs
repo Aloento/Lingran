@@ -26,11 +26,12 @@ public static class ServerHostCommandLine
         "  --allow-external-certificate-files  Allow manual PEM/PFX material from paths or secrets\n" +
         "  --secret-file-root <directory>      Root directory for SecretReference kind=file\n" +
         "  --tls12-compatibility               Enable TLS 1.2 for legacy/test use (not anti-detection eligible)\n" +
-        "  --ephemeral-ports-for-testing       Bind every public listener to port 0 (testing only)\n" +
+        "  --ephemeral-ports-for-testing       Bind public listeners to unused test ports (testing only)\n" +
         "  --quic-fec                          Explicitly enable the opt-in QUIC-FEC/1 ALPN and TCP CDRL profile\n" +
         "  --no-quic-fec                       Explicitly disable QUIC-FEC/1 even if quicStream.fec.enabled is true\n" +
         "  QUIC-FEC/1 tuning flags (optional; keep config/default values when omitted):\n" +
         QuicFecCommandLine.HelpText +
+        UdpFecCommandLine.HelpText +
         "  --help, -h                          Show this help\n" +
         "\n" +
         "No ACME issuance is implemented. The host never falls back to plaintext or an upstream site.\n" +
@@ -137,6 +138,7 @@ public static class ServerHostCommandLine
                     UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting,
                     EnableQuicFec = parsed.EnableQuicFec,
                     QuicFec = parsed.QuicFecOverrides,
+                    UdpFec = parsed.UdpFecOverrides,
                     FileSecretResolver = parsed.SecretFileRoot is null ? null : new FileSecretResolver(parsed.SecretFileRoot),
                 }
                 : new ServerHostOptions
@@ -146,6 +148,7 @@ public static class ServerHostCommandLine
                     UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting || suppliedOptions.UseEphemeralPortsForTesting,
                     EnableQuicFec = parsed.EnableQuicFec ?? suppliedOptions.EnableQuicFec,
                     QuicFec = parsed.QuicFecOverrides ?? suppliedOptions.QuicFec,
+                    UdpFec = parsed.UdpFecOverrides ?? suppliedOptions.UdpFec,
                     FileSecretResolver = parsed.SecretFileRoot is null ? suppliedOptions.FileSecretResolver : new FileSecretResolver(parsed.SecretFileRoot),
                     EnvironmentSecretResolver = suppliedOptions.EnvironmentSecretResolver,
                     CertificateMaterialProvider = suppliedOptions.CertificateMaterialProvider,
@@ -242,6 +245,7 @@ public static class ServerHostCommandLine
             " maxConcurrentSessions=" + configured.MaxConcurrentSessions.ToString(CultureInfo.InvariantCulture) +
             " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture));
         output.WriteLine(QuicFecConfiguration.Describe(configured.Fec, options.EnableQuicFec, options.QuicFec));
+        output.WriteLine(UdpFecConfiguration.Describe(configured.UdpFec, options.UdpFec));
     }
 
     private static void WriteL3CheckLines(TextWriter output, ServerL3Config configured)
@@ -398,6 +402,7 @@ public static class ServerHostCommandLine
             " alpn=" + (host.IsHttp3Exit ? "h3" : QuicStreamServerConfiguration.AlpnText) +
             " tls=TLS 1.3");
         output.WriteLine(QuicFecConfiguration.Describe(configuration.QuicStream!.Fec, options.EnableQuicFec, options.QuicFec));
+        output.WriteLine(UdpFecConfiguration.Describe(configuration.QuicStream.UdpFec, options.UdpFec));
         output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
         output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());
         WriteCertificateLine(output, status.Certificate, status.AntiDetectionEligible);
@@ -644,6 +649,16 @@ public static class ServerHostCommandLine
                         error = fecError ?? "invalid QUIC-FEC option.";
                         return false;
                     }
+                    UdpFecOverrides? udpFecOverrides = parsed.UdpFecOverrides;
+                    QuicFecOptionParseResult udpFecResult = UdpFecCommandLine.TryParse(
+                        argument, args, ref index, ref udpFecOverrides, parsed.UdpFecSeen, out var udpFecError);
+                    parsed.UdpFecOverrides = udpFecOverrides;
+                    if (udpFecResult == QuicFecOptionParseResult.Parsed) break;
+                    if (udpFecResult == QuicFecOptionParseResult.Error)
+                    {
+                        error = udpFecError ?? "invalid QUIC-UDP-FEC option.";
+                        return false;
+                    }
                     error = "unknown option.";
                     return false;
                 }
@@ -673,6 +688,8 @@ public static class ServerHostCommandLine
         public bool? EnableQuicFec { get; set; }
         public QuicFecOverrides? QuicFecOverrides { get; set; }
         public HashSet<string> QuicFecSeen { get; } = new(StringComparer.Ordinal);
+        public UdpFecOverrides? UdpFecOverrides { get; set; }
+        public HashSet<string> UdpFecSeen { get; } = new(StringComparer.Ordinal);
         public bool HelpRequested { get; set; }
     }
 }

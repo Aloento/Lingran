@@ -83,6 +83,22 @@ internal static class QuicStreamServerConfiguration
                 return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid,
                     "$.quicStream.fec", "The QUIC-FEC/1 options were rejected: " + fecError)]);
             }
+            TsubasaSharp.QuicFec.UdpFecOptions udpFecOptions = UdpFecConfiguration.Resolve(configured.UdpFec, options.UdpFec, out string? udpFecError);
+            if (udpFecError is not null)
+            {
+                return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid,
+                    "$.quicStream.udpFec", "The QUIC-UDP-FEC/1 options were rejected: " + udpFecError)]);
+            }
+            if (udpFecOptions.Enabled && configured.Profile == QuicStreamProfile.Http3Exit)
+            {
+                return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid,
+                    "$.quicStream.udpFec", "QUIC-UDP-FEC/1 is not supported with the http3Exit profile.")]);
+            }
+            if (fecOptions.Enabled && udpFecOptions.Enabled)
+            {
+                return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid,
+                    "$.quicStream.udpFec", "QUIC-FEC/1 and QUIC-UDP-FEC/1 cannot be enabled together.")]);
+            }
             var thinOptions = new QuicStreamServerOptions
             {
                 Profile = configured.Profile,
@@ -90,8 +106,9 @@ internal static class QuicStreamServerConfiguration
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
                 Connector = new SocketTcpExitConnector(),
-                EnableDatagrams = configured.UdpExit is not null || fecOptions.Enabled,
+                EnableDatagrams = configured.UdpExit is not null,
                 Fec = fecOptions,
+                UdpFec = udpFecOptions,
                 UdpAuthorizer = configured.UdpExit is null
                     ? DenyAllUdpExitAuthorizer.Instance
                     : new UdpExitAllowlistAuthorizer(configured.UdpExit.Allow),

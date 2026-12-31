@@ -347,6 +347,7 @@ internal sealed class ThinServerSpec
 {
     public bool EnableDatagrams { get; init; }
     public QuicFecOptions? Fec { get; init; }
+    public UdpFecOptions? UdpFec { get; init; }
     public QuicStreamUdpOptions UdpOptions { get; init; } = new();
     public int MaxConcurrentSessions { get; init; } = QuicStreamProtocol.DefaultMaxConcurrentSessions;
     public int MaxConcurrentFlowsPerConnection { get; init; } = QuicStreamProtocol.DefaultMaxConcurrentFlowsPerConnection;
@@ -413,8 +414,9 @@ internal sealed class ThinServerHarness : IAsyncDisposable
                 Authenticator = tokens,
                 Authorizer = effectiveAuthorizer,
                 Connector = effectiveConnector,
-                EnableDatagrams = spec.EnableDatagrams || (spec.Fec?.Enabled ?? false),
+                EnableDatagrams = spec.EnableDatagrams,
                 Fec = spec.Fec ?? new QuicFecOptions(),
+                UdpFec = spec.UdpFec ?? new UdpFecOptions(),
                 UdpOptions = spec.UdpOptions,
                 UdpAuthorizer = effectiveUdpAuthorizer,
                 UdpConnector = effectiveUdpConnector,
@@ -468,7 +470,8 @@ internal sealed class ThinServerHarness : IAsyncDisposable
         TimeSpan? shutdownTimeout = null,
         bool enableDatagrams = false,
         QuicStreamUdpOptions? udpOptions = null,
-        QuicFecOptions? fec = null) => new()
+        QuicFecOptions? fec = null,
+        UdpFecOptions? udpFec = null) => new()
     {
         TrustRoots = [Certificates.Root],
         StreamReceiveWindowBytes = streamWindow,
@@ -478,8 +481,9 @@ internal sealed class ThinServerHarness : IAsyncDisposable
         AuthenticationTimeout = authenticationTimeout ?? TimeSpan.FromSeconds(10),
         IdleTimeout = idleTimeout ?? TimeSpan.FromSeconds(30),
         ShutdownTimeout = shutdownTimeout ?? TimeSpan.FromSeconds(5),
-        EnableDatagrams = enableDatagrams || (fec?.Enabled ?? false),
+        EnableDatagrams = enableDatagrams || (fec?.Enabled ?? false) || (udpFec?.Enabled ?? false),
         Fec = fec ?? new QuicFecOptions(),
+        UdpFec = udpFec ?? new UdpFecOptions(),
         UdpOptions = udpOptions ?? new QuicStreamUdpOptions(),
     };
 
