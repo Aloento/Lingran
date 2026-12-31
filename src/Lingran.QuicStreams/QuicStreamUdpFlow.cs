@@ -11,7 +11,7 @@ namespace Lingran.QuicStreams;
 /// open for association lifetime plus best-effort sibling DATAGRAM frames. Datagrams are queued in
 /// a bounded per-flow queue; overflow datagrams are discarded, never retransmitted or split.
 /// </summary>
-internal sealed class QuicStreamUdpFlow : IEntryUdpFlow, IEntryUdpFlowInlineReceive
+internal sealed class QuicStreamUdpFlow : IEntryUdpFlow, IEntryUdpFlowInlineReceive, IEntryUdpFlowBatchReceive
 {
     private readonly MsQuicConnection _connection;
     private readonly MsQuicStream _controlStream;
@@ -140,7 +140,9 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow, IEntryUdpFlowInlineRece
             try
             {
                 // Best-effort fire-and-forget: a full wrapper send pool drops this datagram without blocking ingestion.
-                _connection.TrySendDatagram(header, datagram.Span);
+                Interlocked.Increment(ref UdpRuntimeCounters.ClientSendCalls);
+                if (!_connection.TrySendDatagram(header, datagram.Span))
+                    Interlocked.Increment(ref UdpRuntimeCounters.ClientPoolFullDropped);
                 return ValueTask.CompletedTask;
             }
             catch (MsQuicException exception) when (exception.Error == MsQuicError.DatagramTooLarge)
@@ -215,7 +217,9 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow, IEntryUdpFlowInlineRece
     private void SendUdpFecSegments(ReadOnlySpan<byte> first, ReadOnlySpan<byte> second)
     {
         // Best-effort fire-and-forget: a full wrapper send pool drops this datagram without blocking ingestion.
-        _connection.TrySendDatagram(first, second);
+        Interlocked.Increment(ref UdpRuntimeCounters.ClientSendCalls);
+        if (!_connection.TrySendDatagram(first, second))
+            Interlocked.Increment(ref UdpRuntimeCounters.ClientPoolFullDropped);
     }
 
     private async ValueTask SendUdpFecJumboAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken)
@@ -252,6 +256,16 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow, IEntryUdpFlowInlineRece
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
         return _pending.ReceiveAsync(cancellationToken, allowInlineContinuation: true);
+    }
+
+    bool IEntryUdpFlowBatchReceive.TryReceiveOne(out EntryDatagram datagram)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _closed) != 0)
+        {
+            datagram = default;
+            return false;
+        }
+        return _pending.TryReceiveOne(out datagram);
     }
 
     public async ValueTask DisposeAsync()

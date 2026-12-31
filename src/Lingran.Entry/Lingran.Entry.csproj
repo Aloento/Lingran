@@ -2,6 +2,7 @@
   <PropertyGroup>
     <RootNamespace>Lingran.Entry</RootNamespace>
     <AssemblyName>Lingran.Entry</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>

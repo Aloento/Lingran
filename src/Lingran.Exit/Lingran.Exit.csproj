@@ -2,6 +2,7 @@
   <PropertyGroup>
     <RootNamespace>Lingran.Exit</RootNamespace>
     <AssemblyName>Lingran.Exit</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsPackable>false</IsPackable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>

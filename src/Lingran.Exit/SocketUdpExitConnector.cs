@@ -85,7 +85,7 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
         return exception;
     }
 
-    private sealed class SocketUdpExitConnection : IUdpExitConnection
+    private sealed class SocketUdpExitConnection : IUdpExitConnection, IUdpExitFastConnection
     {
         private sealed class ReceiveSlot : IValueTaskSource<UdpExitReceiveResult>
         {
@@ -168,6 +168,8 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
         private readonly Socket _socket;
         private readonly List<ReceiveSlot> _receiveSlots = new();
         private readonly object _slotsGate = new();
+        private LinuxUdpExitBatchReceiver? _batchReceiver;
+        private int _fastReceiveInitialized;
         private int _disposed;
 
         internal SocketUdpExitConnection(Socket socket)
@@ -175,6 +177,8 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
             _socket = socket;
             LocalEndPoint = socket.LocalEndPoint
                 ?? throw new InvalidOperationException("The connected UDP socket has no local endpoint.");
+            Interlocked.Increment(ref UdpExitTelemetryCounters.ActiveConnections);
+            Interlocked.Increment(ref UdpExitTelemetryCounters.ConnectionsStarted);
         }
 
         public EndPoint LocalEndPoint { get; }
@@ -182,7 +186,85 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
         public ValueTask SendAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken = default)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            return SendCoreAsync(datagram, cancellationToken);
+            if (cancellationToken.IsCancellationRequested)
+                return ValueTask.FromCanceled(cancellationToken);
+            Interlocked.Increment(ref UdpExitTelemetryCounters.SendCalls);
+            try
+            {
+                // Connected UDP sends almost always complete without blocking. Avoid allocating an async
+                // state machine and a socket awaitable on that common path; WouldBlock keeps the fully
+                // cancellable asynchronous fallback.
+                int sent = _socket.Send(datagram.Span, SocketFlags.None);
+                if (sent != datagram.Length)
+                {
+                    Interlocked.Increment(ref UdpExitTelemetryCounters.SendErrors);
+                    return ValueTask.FromException(new IOException("The UDP socket did not accept the complete datagram."));
+                }
+                Interlocked.Increment(ref UdpExitTelemetryCounters.SendSyncCompleted);
+                Interlocked.Add(ref UdpExitTelemetryCounters.SendBytes, sent);
+                return ValueTask.CompletedTask;
+            }
+            catch (SocketException exception) when (exception.SocketErrorCode == SocketError.WouldBlock)
+            {
+                Interlocked.Increment(ref UdpExitTelemetryCounters.SendAsyncFallbacks);
+                return SendCoreAsync(datagram, cancellationToken);
+            }
+            catch (Exception exception)
+            {
+                Interlocked.Increment(ref UdpExitTelemetryCounters.SendErrors);
+                return ValueTask.FromException(exception);
+            }
+        }
+
+        bool IUdpExitFastConnection.IsFastReceiveAvailable => OperatingSystem.IsLinux();
+
+        bool IUdpExitFastConnection.IsLinuxBatchReceive => Volatile.Read(ref _batchReceiver) is not null;
+
+        UdpExitReceiveResult? IUdpExitFastConnection.TryReceiveFast(Memory<byte> buffer)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (buffer.Length < UdpExitProtocol.MaxDatagramPayloadBytes)
+            {
+                // The server always passes its maximum-size pooled receive buffer. Keep smaller callers on
+                // the managed API so oversized-message semantics stay exact.
+                throw new InvalidOperationException("Fast UDP exit receive requires a maximum-size datagram buffer.");
+            }
+            if (Interlocked.Exchange(ref _fastReceiveInitialized, 1) == 0)
+            {
+                _batchReceiver = LinuxUdpExitBatchReceiver.TryCreate(_socket, UdpExitProtocol.MaxDatagramPayloadBytes);
+                if (_batchReceiver is null)
+                {
+                    Interlocked.Increment(ref UdpExitTelemetryCounters.LinuxBatchFallbacks);
+                    try { _socket.ReceiveTimeout = LinuxUdpExitBatchReceiver.WaitTimeoutMs; } catch (SocketException) { }
+                }
+            }
+            Interlocked.Increment(ref UdpExitTelemetryCounters.ReceiveCalls);
+            LinuxUdpExitBatchReceiver? batch = _batchReceiver;
+            UdpExitReceiveResult result;
+            if (batch is not null)
+            {
+                if (!batch.TryReceiveNext(buffer.Span, out result)) return null;
+            }
+            else
+            {
+                try
+                {
+                    int received = _socket.Receive(buffer.Span, SocketFlags.None);
+                    result = new UdpExitReceiveResult(received, false);
+                }
+                catch (SocketException exception) when (exception.SocketErrorCode is SocketError.TimedOut or SocketError.WouldBlock or SocketError.Interrupted)
+                {
+                    return null;
+                }
+                catch (SocketException exception) when (exception.SocketErrorCode == SocketError.MessageSize)
+                {
+                    Interlocked.Increment(ref UdpExitTelemetryCounters.ReceiveOversized);
+                    result = new UdpExitReceiveResult(0, true);
+                }
+            }
+            Interlocked.Increment(ref UdpExitTelemetryCounters.ReceiveBytes);
+            if (result.Oversized) Interlocked.Increment(ref UdpExitTelemetryCounters.ReceiveOversized);
+            return result;
         }
 
         public ValueTask<UdpExitReceiveResult> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
@@ -266,7 +348,12 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
         public ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
                 _socket.Dispose();
+                _batchReceiver?.Dispose();
+                _batchReceiver = null;
+                Interlocked.Decrement(ref UdpExitTelemetryCounters.ActiveConnections);
+            }
             return ValueTask.CompletedTask;
         }
 

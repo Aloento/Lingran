@@ -58,6 +58,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
         internal Dictionary<uint, long> UdpFecQuarantine { get; } = new();
         internal long UdpFecQuarantineClockOverrideMs = long.MinValue;
         internal long UdpFecReceiverClockOverrideMs = long.MinValue;
+        internal long TelemetryId;
 
         internal void SetCloseCode(long code)
         {
@@ -591,6 +592,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
     {
         long closeCode = QuicStreamProtocol.ProtocolViolationCloseCode;
         using var state = new ConnectionState(connection, _cts.Token);
+        state.TelemetryId = UdpRuntimeTelemetry.Register(connection, "server");
         _connections.TryAdd(state, 0);
         try
         {
@@ -623,6 +625,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
         finally
         {
             _connections.TryRemove(state, out _);
+            UdpRuntimeTelemetry.Unregister(Interlocked.Exchange(ref state.TelemetryId, 0));
         }
     }
 
@@ -1217,7 +1220,12 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
                 using var relayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 var failure = new FlowFailure();
                 Task toExit = PumpUdpPendingToExitAsync(association, relayCts, failure);
-                Task toClient = PumpUdpExitToClientAsync(state, association, relayCts, failure);
+                // The Linux fast receive path blocks the pump for at most 100 ms per attempt. Run it on its
+                // own task so starting the other pumps / control watchers never blocks on the exit socket.
+                bool fastExitReceive = OperatingSystem.IsLinux() && association.Connection is IUdpExitFastConnection;
+                Task toClient = fastExitReceive
+                    ? Task.Factory.StartNew(() => PumpUdpExitToClientAsync(state, association, relayCts, failure), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()
+                    : PumpUdpExitToClientAsync(state, association, relayCts, failure);
                 Task control = WatchUdpControlAsync(association, relayCts, failure);
                 Task lifetime = WatchUdpLifetimeAsync(association, relayCts);
                 await Task.WhenAll(toExit, toClient, control, lifetime).ConfigureAwait(false);
@@ -1291,38 +1299,49 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
         if (Volatile.Read(ref state.Admitted) == 0)
         {
             Interlocked.Increment(ref _datagramIngressDropped);
+            Interlocked.Increment(ref UdpRuntimeCounters.ServerIngressDropped);
             return; // Datagrams are discarded before admission.
         }
         if (!QuicStreamDatagramProtocol.TryDecodeDatagram(datagram, out uint flowId, out int payloadOffset))
         {
             Interlocked.Increment(ref _datagramIngressDropped);
+            Interlocked.Increment(ref UdpRuntimeCounters.ServerIngressDropped);
             return;
         }
         ReadOnlySpan<byte> payload = datagram[payloadOffset..];
         if (payload.Length > _options.UdpOptions.MaxDatagramPayloadBytes)
         {
             Interlocked.Increment(ref _datagramIngressDropped);
+            Interlocked.Increment(ref UdpRuntimeCounters.ServerIngressDropped);
             return;
         }
         if (!state.UdpFlows.TryGetValue(flowId, out UdpAssociation? association))
         {
             Interlocked.Increment(ref _datagramIngressDropped);
+            Interlocked.Increment(ref UdpRuntimeCounters.ServerIngressDropped);
             return;
         }
         if (Volatile.Read(ref association.Closed) != 0)
         {
             Interlocked.Increment(ref _datagramIngressDropped);
+            Interlocked.Increment(ref UdpRuntimeCounters.ServerIngressDropped);
             return;
         }
         if (association.Pending.TryEnqueue(payload, out bool droppedOldest))
         {
-            if (droppedOldest) Interlocked.Increment(ref _datagramQueueDropped);
+            if (droppedOldest)
+            {
+                Interlocked.Increment(ref _datagramQueueDropped);
+                Interlocked.Increment(ref UdpRuntimeCounters.ServerQueueDropped);
+            }
             Interlocked.Increment(ref _datagramReceived);
+            Interlocked.Increment(ref UdpRuntimeCounters.ServerIngressReceived);
             Volatile.Write(ref association.LastActivityTicks, Environment.TickCount64);
         }
         else
         {
             Interlocked.Increment(ref _datagramIngressDropped);
+            Interlocked.Increment(ref UdpRuntimeCounters.ServerIngressDropped);
         }
     }
 
@@ -1391,26 +1410,54 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
         byte[] buffer = ArrayPool<byte>.Shared.Rent(UdpExitProtocol.MaxDatagramPayloadBytes);
         byte[] header = new byte[QuicStreamDatagramProtocol.DatagramHeaderLength];
         QuicStreamDatagramProtocol.WriteDatagramHeader(association.FlowId, header);
+        IUdpExitFastConnection? fast = OperatingSystem.IsLinux()
+            && association.Connection is IUdpExitFastConnection candidate
+            && candidate.IsFastReceiveAvailable
+            ? candidate
+            : null;
         try
         {
             while (!relayCts.IsCancellationRequested)
             {
                 UdpExitReceiveResult result;
-                try
+                if (fast is not null)
                 {
-                    result = await association.Connection.ReceiveAsync(buffer, relayCts.Token).ConfigureAwait(false);
+                    try
+                    {
+                        UdpExitReceiveResult? fastResult = fast.TryReceiveFast(buffer);
+                        if (fastResult is null) continue;
+                        result = fastResult.Value;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    catch (Exception)
+                    {
+                        failure.Report(QuicStreamProtocol.ExitIoErrorCode);
+                        await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                        return;
+                    }
                 }
-                catch (OperationCanceledException)
+                else
                 {
-                    return;
-                }
-                catch (Exception)
-                {
-                    failure.Report(QuicStreamProtocol.ExitIoErrorCode);
-                    await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
-                    return;
+                    try
+                    {
+                        result = await association.Connection.ReceiveAsync(buffer, relayCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    catch (Exception)
+                    {
+                        failure.Report(QuicStreamProtocol.ExitIoErrorCode);
+                        await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                        return;
+                    }
                 }
 
+                Interlocked.Increment(ref UdpRuntimeCounters.ServerExitReceived);
                 int maxPayload = association.FecSender is not null
                     ? QuicUdpFecSupport.GetMaxPlainPayload(state.Connection.MaxDatagramSendSize, _options.UdpOptions.MaxDatagramPayloadBytes)
                     : Math.Min(
@@ -1419,6 +1466,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
                 if (result.Oversized || result.Length < 0 || result.Length > maxPayload)
                 {
                     Interlocked.Increment(ref _datagramExitDropped);
+                    Interlocked.Increment(ref UdpRuntimeCounters.ServerExitDropped);
                     continue; // Oversized upstream payloads are discarded and never split.
                 }
                 Volatile.Write(ref association.LastActivityTicks, Environment.TickCount64);
@@ -1431,7 +1479,10 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
                             fecSender.Send(buffer.AsSpan(0, result.Length), Environment.TickCount64, (first, second) =>
                             {
                                 if (!state.Connection.TrySendDatagram(first, second))
+                                {
                                     Interlocked.Increment(ref _datagramPoolFullDropped);
+                                    Interlocked.Increment(ref UdpRuntimeCounters.ServerPoolFullDropped);
+                                }
                             });
                         }
                         else
@@ -1447,6 +1498,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
                         if (!state.Connection.TrySendDatagram(header, buffer.AsSpan(0, result.Length)))
                         {
                             Interlocked.Increment(ref _datagramPoolFullDropped);
+                            Interlocked.Increment(ref UdpRuntimeCounters.ServerPoolFullDropped);
                             // The QUIC send queue is already full; stop draining the upstream socket for a moment so
                             // excess best-effort datagrams are shed cheaply by the socket buffer instead of burning CPU.
                             await Task.Delay(1, relayCts.Token).ConfigureAwait(false);
@@ -1466,6 +1518,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
                 catch (MsQuicException exception) when (exception.Error == MsQuicError.DatagramTooLarge)
                 {
                     Interlocked.Increment(ref _datagramTooLargeDropped);
+                    Interlocked.Increment(ref UdpRuntimeCounters.ServerTooLargeDropped);
                     continue;
                 }
                 catch (Exception)
