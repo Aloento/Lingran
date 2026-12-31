@@ -807,6 +807,8 @@ public sealed class WindowsL3ClientTunPlatformTests
         Assert.DoesNotContain(plan.CaptureRoutes, route => route.Prefix.ToString() is "0.0.0.0/0" or "::/0");
         Assert.Equal(new[] { "0.0.0.0/0", "::/0" }, decision.Desired.CaptureRoutes.Select(route => route.DestinationPrefix).OrderBy(text => text, StringComparer.Ordinal).ToArray());
         Assert.Equal(2, decision.Desired.CaptureRoutes.Count);
+        Assert.Equal(4, decision.Desired.Ipv4.Metric);
+        Assert.Equal(4, decision.Desired.Ipv6.Metric);
         foreach (WindowsL3OwnedRoute capture in decision.Desired.CaptureRoutes)
         {
             Assert.Equal(FakeWindowsL3PowerShellRunner.TunAlias, capture.TargetAlias);
@@ -1660,7 +1662,7 @@ public sealed class WindowsL3ClientTunPlatformTests
 
             await platform.ApplyAsync(Lease(3), plan);
 
-            AssertAppliedDualStack(fake);
+            AssertAppliedDualStack(fake, expectedTunMetric: 4);
             Assert.Contains(fake.Routes, route => route.DestinationPrefix == "fc00::/7" && route.InterfaceIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex && route.NextHop == "::" && route.RouteMetric == 1 && route.Protocol == "NetMgmt");
             Assert.Contains(fake.Routes, route => route.DestinationPrefix == "::/0" && route.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex && route.NextHop == "::" && route.RouteMetric == 1 && route.Protocol == "NetMgmt");
             List<FakeWindowsL3PowerShellRunner.RouteState> addedIpv6 = fake.Routes.Where(route => route.AddressFamily == "IPv6" && route.Protocol == "NetMgmt").ToList();
@@ -2046,14 +2048,14 @@ public sealed class WindowsL3ClientTunPlatformTests
     private static bool IsLocalSpecialPrefix(IpPrefix prefix)
         => LocalSpecialPrefixes.Any(special => special.IsIPv4 == prefix.IsIPv4 && IpPrefixMath.Intersect(new[] { prefix }, new[] { special }).Length != 0);
 
-    private static void AssertAppliedDualStack(FakeWindowsL3PowerShellRunner fake)
+    private static void AssertAppliedDualStack(FakeWindowsL3PowerShellRunner fake, int expectedTunMetric = 5)
     {
         FakeWindowsL3PowerShellRunner.InterfaceState v4 = fake.Interface(FakeWindowsL3PowerShellRunner.TunIndex, "IPv4");
         FakeWindowsL3PowerShellRunner.InterfaceState v6 = fake.Interface(FakeWindowsL3PowerShellRunner.TunIndex, "IPv6");
         Assert.Equal(1400, v4.NlMtu);
         Assert.Equal(1400, v6.NlMtu);
-        Assert.Equal(5, v4.InterfaceMetric);
-        Assert.Equal(5, v6.InterfaceMetric);
+        Assert.Equal(expectedTunMetric, v4.InterfaceMetric);
+        Assert.Equal(expectedTunMetric, v6.InterfaceMetric);
         Assert.Equal("Disabled", v4.Dhcp);
         Assert.Equal("Disabled", v6.Dhcp);
         Assert.Equal("Disabled", v4.AutomaticMetric);

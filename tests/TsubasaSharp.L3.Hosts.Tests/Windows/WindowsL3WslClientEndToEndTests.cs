@@ -531,6 +531,16 @@ public sealed class WindowsL3WslClientEndToEndTests
             var readinessClock = Stopwatch.StartNew();
             WindowsL3Snapshot baselineSnapshot = await WaitForStableAdapterBaselineAsync(readinessBackend, clientTunName, TimeSpan.FromSeconds(75));
             Emit($"WSL_E2E_ADAPTER_BASELINE_STABLE interface={clientTunName} wait_ms={readinessClock.ElapsedMilliseconds} min_settle_ms=12000 stable_reads=5 poll_ms=400 tentative_rejected=True");
+            WindowsL3Adapter? baselineTunAdapter = baselineSnapshot.Adapters.FirstOrDefault(a => string.Equals(a.Name, clientTunName, StringComparison.OrdinalIgnoreCase));
+            if (baselineTunAdapter is not null)
+            {
+                WindowsL3IpInterface? base4 = baselineSnapshot.IpInterfaces.FirstOrDefault(i => i.InterfaceIndex == baselineTunAdapter.InterfaceIndex && i.AddressFamily == "IPv4");
+                WindowsL3IpInterface? base6 = baselineSnapshot.IpInterfaces.FirstOrDefault(i => i.InterfaceIndex == baselineTunAdapter.InterfaceIndex && i.AddressFamily == "IPv6");
+                if (base4 is not null && base6 is not null)
+                {
+                    Emit($"WSL_E2E_BASELINE_TUN_INTERFACE metric_v4={base4.Metric} auto_metric_v4={base4.AutomaticMetric} dhcp_v4={base4.Dhcp} mtu_v4={base4.Mtu} metric_v6={base6.Metric} auto_metric_v6={base6.AutomaticMetric} dhcp_v6={base6.Dhcp} mtu_v6={base6.Mtu}");
+                }
+            }
             var clientOptions = new L3TunHostOptions
             {
                 RemoteEndPoint = new IPEndPoint(IPAddress.Parse(wslIp), port),

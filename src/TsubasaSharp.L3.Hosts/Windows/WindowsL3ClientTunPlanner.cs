@@ -568,6 +568,11 @@ internal static class WindowsL3ClientTunPlanner
     {
         int planned = captureFamily ? Math.Min(current.Metric, options.TunInterfaceMetric) : current.Metric;
         if (!compactFamily) return planned;
+        // Compact full-tunnel defaults use interface metric at most 4 (effective capture metric at most 5 with the
+        // default CaptureRouteMetric 1), so they beat the common Windows physical default effective metric 6 even
+        // before inspecting the current table. The observed-default calculation below still lowers it further when
+        // the host's competing default route has an even lower effective metric.
+        planned = Math.Min(planned, 4);
         IpPrefix familyDefault = family == 4 ? IpPrefix.IPv4All : IpPrefix.IPv6All;
         int? lowestExistingEffective = null;
         foreach (WindowsL3Route existing in snapshot.Routes.Where(route => route.InterfaceIndex != adapterInterfaceIndex && route.Prefix == familyDefault))
