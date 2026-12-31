@@ -91,6 +91,8 @@ PILOT_TOTAL = 210
 PILOT_CANDIDATES = ("S2", "U2")
 PILOT_WORKLOADS = ("W1", "W2", "W3", "W4", "W5", "W6")
 PILOT_NORMAL_OBSERVATION_S = 30.0
+PILOT_CAPTURE_DRAIN_S = 0.5
+PILOT_BPF_TEMPLATE = "ip and host {client_ip} and host {server_ip}"
 # R2 section 2.4 projection constants (decimal GB = 1e9 bytes, matching A1 disk math).
 GB = 1_000_000_000
 STORED_CAP_BYTES = 30 * GB
@@ -210,6 +212,13 @@ def validate_manifest(man: dict[str, Any]) -> dict[str, Any]:
     topo = man["topology"]
     if topo.get("client_ip") == topo.get("server_ip"):
         raise C1Error("topology client_ip/server_ip must differ")
+    expected_bpf = pilot_bpf_filter(str(topo.get("client_ip")), str(topo.get("server_ip")))
+    if cap.get("bpf_filter") != expected_bpf:
+        raise C1Error("capture.bpf_filter must equal frozen IPv4-only filter: " + expected_bpf)
+    if cap.get("bpf_filter_values") != {"client_ip": topo.get("client_ip"), "server_ip": topo.get("server_ip")}:
+        raise C1Error("capture.bpf_filter_values must equal topology client_ip/server_ip")
+    if isinstance(cap.get("post_worker_drain_s"), bool) or cap.get("post_worker_drain_s") != PILOT_CAPTURE_DRAIN_S:
+        raise C1Error(f"capture.post_worker_drain_s must equal frozen {PILOT_CAPTURE_DRAIN_S}")
     target = topo.get("target")
     if not isinstance(target, dict):
         raise C1Error("topology.target must be an object")
@@ -243,6 +252,21 @@ def target_tcp_port(man: dict[str, Any]) -> int:
     if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
         raise C1Error("topology.target.tcp_port must be an integer in 1..65535")
     return port
+
+
+def pilot_bpf_filter(client_ip: str, server_ip: str) -> str:
+    """Frozen IPv4-only capture filter: excludes ARP/non-IP frames at the kernel BPF."""
+    return PILOT_BPF_TEMPLATE.format(client_ip=client_ip, server_ip=server_ip)
+
+
+def pcap_attribution_ok(stats: dict[str, Any]) -> bool:
+    """Fail closed on any skipped packet (non-IP or mismatched IP), not just drops."""
+    return bool(
+        int(stats.get("packets_matched", 0)) > 0
+        and int(stats.get("packets_skipped", 0)) == 0
+        and int(stats.get("non_ip_packets", 0)) == 0
+        and int(stats.get("ip_mismatched_packets", 0)) == 0
+    )
 
 
 def planned_sessions(man: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1073,6 +1097,7 @@ def analyze_pcap_file(pcap_path: Path | str, client_ip: str, server_ip: str) -> 
     data = Path(pcap_path).read_bytes()
     stats: dict[str, Any] = {
         "packets_total": 0, "packets_matched": 0, "packets_skipped": 0,
+        "non_ip_packets": 0, "ip_mismatched_packets": 0,
         "wire_bytes_total": 0, "wire_bytes_c2s": 0, "wire_bytes_s2c": 0,
         "wire_packets_c2s": 0, "wire_packets_s2c": 0,
         "tcp": {"packets": 0, "syn_packets": 0, "syn_ack_packets": 0, "ack_packets": 0, "pure_ack_packets": 0,
@@ -1091,14 +1116,14 @@ def analyze_pcap_file(pcap_path: Path | str, client_ip: str, server_ip: str) -> 
         stats["packets_total"] += 1
         ip = _parse_ip_packet(pkt)
         if ip is None:
-            stats["packets_skipped"] += 1; continue
+            stats["packets_skipped"] += 1; stats["non_ip_packets"] += 1; continue
         direction = None
         if ip["src"] == client_ip and ip["dst"] == server_ip:
             direction = "c2s"
         elif ip["src"] == server_ip and ip["dst"] == client_ip:
             direction = "s2c"
         if direction is None:
-            stats["packets_skipped"] += 1; continue
+            stats["packets_skipped"] += 1; stats["ip_mismatched_packets"] += 1; continue
         stats["packets_matched"] += 1
         wire = int(pkt["orig_len"])
         stats["wire_bytes_total"] += wire; stats[f"wire_bytes_{direction}"] += wire; stats[f"wire_packets_{direction}"] += 1
@@ -1423,7 +1448,7 @@ def _capture_and_run_session(man: dict[str, Any], out: Path, topo: NetnsTopology
     sid = "psid-" + secrets.token_hex(16)
     kind = row["kind"]; phase = row["phase"]
     cap = man["capture"]; topo_cfg = man["topology"]
-    bpf = f"host {topo.client_ip} and host {topo.server_ip}"
+    bpf = pilot_bpf_filter(topo.client_ip, topo.server_ip)
     pcap_path = out / "pcap-temp" / f"{sid}.pcap"
     result_path = out / "worker-results" / f"{sid}.json"
     worker_log = out / "logs" / phase / f"worker-{sid}.log"
@@ -1437,6 +1462,8 @@ def _capture_and_run_session(man: dict[str, Any], out: Path, topo: NetnsTopology
     timed_out_worker = False
     run_exc: str | None = None
     t_cap0 = time.perf_counter()
+    drain_s = float(cap.get("post_worker_drain_s", 0.0))
+    drain_applied_s = 0.0
     try:
         tc = PilotTcpdump(topo.ns_s, topo.if_s, bpf, pcap_path, tcpdump_bin=tcpdump_bin, snaplen=96, buffer_kib=int(cap.get("buffer_kib", 4096)))
         tc.start()
@@ -1462,6 +1489,11 @@ def _capture_and_run_session(man: dict[str, Any], out: Path, topo: NetnsTopology
         run_exc = f"{type(exc).__name__}: {exc}"
     finally:
         if tc is not None:
+            if drain_s > 0.0 and not timed_out_worker and run_exc is None:
+                # Let tcpdump drain queued/tail packets (e.g. echo replies, ACKs/FINs)
+                # after the worker exits before SIGINT; fail-closed attribution unchanged.
+                time.sleep(drain_s)
+                drain_applied_s = drain_s
             cap_obj = tc.stop()
         t_cap1 = time.perf_counter()
         if worker is not None:
@@ -1490,6 +1522,7 @@ def _capture_and_run_session(man: dict[str, Any], out: Path, topo: NetnsTopology
             "stderr_tail": (cap_obj.get("stderr", "")[-800:] if cap_obj else ""),
         },
         "capture_seconds": round(t_cap1 - t_cap0, 3),
+        "post_worker_drain_s": drain_s, "capture_drain_applied_s": drain_applied_s,
     }
     pcap_exists = pcap_path.exists()
     raw_path = out / "raw-shape" / f"{sid}.jsonl"
@@ -1510,7 +1543,7 @@ def _capture_and_run_session(man: dict[str, Any], out: Path, topo: NetnsTopology
         feat = extract_raw_file(raw_path, sid, window_us=window_us)
         validate_feature_row(feat)
         feature_bytes = len((canonical_json(feat) + "\n").encode("utf-8"))
-        attr_ok = bool(shape_stats.get("packets_matched", 0) > 0 and shape_stats.get("packets_skipped", 0) == 0)
+        attr_ok = pcap_attribution_ok(shape_stats)
         capture_records.update({
             "pcap_sha256": pcap_sha, "pcap_bytes": pcap_size, "pcap_retained": False,
             "shape_stats": shape_stats, "wire_bytes_total": pcap_analysis["wire_bytes_total"],
@@ -1520,7 +1553,9 @@ def _capture_and_run_session(man: dict[str, Any], out: Path, topo: NetnsTopology
             "attribution": {"isolation": "ephemeral veth pair; one pilot session at a time; no other workloads on this veth",
                             "bpf_filter": bpf, "bpf_attribution_ok": attr_ok,
                             "packets_total": shape_stats.get("packets_total"), "packets_matched": shape_stats.get("packets_matched"),
-                            "packets_skipped": shape_stats.get("packets_skipped")},
+                            "packets_skipped": shape_stats.get("packets_skipped"),
+                            "non_ip_packets": shape_stats.get("non_ip_packets"),
+                            "ip_mismatched_packets": shape_stats.get("ip_mismatched_packets")},
         })
         capture_records["tcpdump"]["captured_equals_received_minus_dropped"] = (
             td.get("packets_captured") is not None and td.get("packets_received_by_filter") is not None and td.get("packets_dropped_by_kernel") is not None

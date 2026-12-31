@@ -21,7 +21,10 @@ def make_manifest(run_id: str = "pilot-unit-test") -> dict:
         "pilot_only": True, "mode": "non_gate", "gate_status": GATE_STATUS_NONGATE,
         "platform": {"os": "linux", "arch": "aarch64", "hostname": "unit", "cpu_count": 4}, "governing": {}, "candidate": {},
         "upstream": {}, "evaluator": {"files": {}},
-        "capture": {"snaplen": 96, "orig_len_preserved": True, "keep_audit_pcap": False},
+        "capture": {"snaplen": 96, "orig_len_preserved": True, "keep_audit_pcap": False,
+                    "bpf_filter": "ip and host 172.31.50.2 and host 172.31.50.1",
+                    "bpf_filter_values": {"client_ip": "172.31.50.2", "server_ip": "172.31.50.1"},
+                    "post_worker_drain_s": 0.5},
         "topology": {"client_ip": "172.31.50.2", "server_ip": "172.31.50.1", "prefix_len": 30,
                      "target": {"tcp_port": 19001, "udp_port": 19001}},
         "pilot": {
@@ -99,6 +102,13 @@ def eth_ipv4(src, dst, proto, payload, total_len=None):
     return eth + ip + payload
 
 
+def arp_frame(sender_ip, target_ip, op=1, sender_mac=b"\x02" * 6):
+    eth = b"\xff" * 6 + sender_mac + b"\x08\x06"
+    ip = lambda x: bytes(map(int, x.split(".")))
+    arp = struct.pack("!HHBBH", 1, 0x0800, 6, 4, op) + sender_mac + ip(sender_ip) + b"\x00" * 6 + ip(target_ip)
+    return eth + arp
+
+
 def tcp_seg(sport, dport, seq, flags, payload=b""):
     return struct.pack("!HHIIBBHHH", sport, dport, seq, 0, (5 << 4), flags, 65535, 0, 0) + payload
 
@@ -168,6 +178,15 @@ class PilotTests(unittest.TestCase):
         with self.assertRaises(P.C1Error): P.validate_manifest(bad)
         self.assertNotIn("port", man["topology"]["target"])
         self.assertEqual(P.target_tcp_port(man), 19001)
+        self.assertEqual(P.pilot_bpf_filter("172.31.50.2", "172.31.50.1"), "ip and host 172.31.50.2 and host 172.31.50.1")
+        self.assertEqual(P.PILOT_CAPTURE_DRAIN_S, 0.5)
+        for old, new in (("bpf_filter", "host 172.31.50.2 and host 172.31.50.1"),
+                         ("bpf_filter_values", {"client_ip": "172.31.50.2", "server_ip": "172.31.50.9"}),
+                         ("post_worker_drain_s", 0.0), ("post_worker_drain_s", 0.5)):
+            bad = copy.deepcopy(man); bad["capture"][old] = new
+            if old == "post_worker_drain_s" and new == 0.5:
+                del bad["capture"][old]
+            with self.assertRaises(P.C1Error): P.validate_manifest(bad)
         bad = copy.deepcopy(man); bad["topology"]["target"] = {"port": 19001, "udp_port": 19001}
         with self.assertRaises(P.C1Error): P.validate_manifest(bad)
         with self.assertRaises(P.C1Error): P.target_tcp_port(bad)
@@ -303,6 +322,37 @@ class PilotTests(unittest.TestCase):
         info = P._quic_long_header_info(quic_initial(b"\x01" * 8, b"\x02" * 4))
         self.assertEqual(info["kind"], "initial"); self.assertEqual(info["dcid"], "01" * 8); self.assertEqual(info["scid"], "02" * 4)
         self.assertIsNone(P._quic_long_header_info(b"\x00" * 10))
+
+    def test_arp_and_mismatched_ip_are_fail_closed_attribution(self):
+        c, s = "172.31.50.2", "172.31.50.1"
+        u1 = eth_ipv4(c, s, 17, udp_seg(51000, 19001, b"a" * 30))
+        u2 = eth_ipv4(s, c, 17, udp_seg(19001, 51000, b"b" * 30))
+        arp_req = arp_frame(c, s, op=1)
+        arp_rep = arp_frame(s, c, op=2)
+        other = eth_ipv4("172.31.50.9", s, 6, tcp_seg(40000, 19001, 1, 0x02))
+        frames = [u1, u2, arp_req, arp_rep, other]
+        data = bytearray(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 96, 1))
+        for i, f in enumerate(frames):
+            incl = f[:96]
+            data += struct.pack("<IIII", 1700000000, i * 1000, len(incl), len(f)) + incl
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "arp-mixed.pcap"; p.write_bytes(bytes(data))
+            shp = P.shape_records_from_pcap_file(p, "sid", c, s, snaplen_expected=96)
+            a = P.analyze_pcap_file(p, c, s)
+        st = shp["stats"]
+        self.assertEqual(st["packets_total"], 5); self.assertEqual(st["packets_matched"], 2)
+        self.assertEqual(st["packets_skipped"], 3); self.assertEqual(st["non_ip_packets"], 2)
+        self.assertEqual(st["ip_mismatched_packets"], 1)
+        self.assertFalse(P.pcap_attribution_ok(st))
+        self.assertEqual(len(shp["records"]), 2)
+        self.assertEqual(a["packets_total"], 5); self.assertEqual(a["packets_matched"], 2)
+        self.assertEqual(a["packets_skipped"], 3); self.assertEqual(a["non_ip_packets"], 2)
+        self.assertEqual(a["ip_mismatched_packets"], 1)
+        # Clean shape stats only pass when nothing was skipped; explicit non-IP/mismatch counters must stay zero.
+        self.assertTrue(P.pcap_attribution_ok({"packets_matched": 2, "packets_skipped": 0, "non_ip_packets": 0, "ip_mismatched_packets": 0}))
+        self.assertFalse(P.pcap_attribution_ok({"packets_matched": 2, "packets_skipped": 0, "non_ip_packets": 1, "ip_mismatched_packets": 0}))
+        self.assertFalse(P.pcap_attribution_ok({"packets_matched": 2, "packets_skipped": 0, "non_ip_packets": 0, "ip_mismatched_packets": 1}))
+        self.assertFalse(P.pcap_attribution_ok({"packets_matched": 0, "packets_skipped": 0, "non_ip_packets": 0, "ip_mismatched_packets": 0}))
 
     def test_u2_config_has_look_quic_and_no_secret(self):
         man = make_manifest()
