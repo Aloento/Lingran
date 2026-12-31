@@ -5,19 +5,22 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import plistlib
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 PACKAGING_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGING_DIR.parents[1]
 sys.path.insert(0, str(PACKAGING_DIR))
 
 import assemble  # noqa: E402
+import build  # noqa: E402
 import release_common  # noqa: E402
 import smoke  # noqa: E402
 
@@ -71,6 +74,28 @@ class ArchiveTests(unittest.TestCase):
                 self.assertEqual(tool.uname, "")
                 self.assertEqual(tool.gname, "")
 
+    def test_archive_verification_requires_application_executable_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = root / "bundle"
+            write(bundle / "README.md", "hello\n")
+            write(bundle / "cli" / "tsubasa", "#!/bin/sh\n")
+            files = {"README.md": bundle / "README.md", "cli/tsubasa": bundle / "cli" / "tsubasa"}
+            manifest = {"platform": "linux"}
+            executable_paths = smoke.manifest_executable_paths(manifest, [{"executable": "cli/tsubasa"}], set())
+            self.assertEqual(executable_paths, {"cli/tsubasa"})
+            windows_paths = smoke.manifest_executable_paths({"platform": "windows"}, [{"executable": "cli/tsubasa.exe"}], set())
+            self.assertEqual(windows_paths, {"cli/tsubasa.exe"})
+            archive = root / "bundle.tar.gz"
+            for mode, should_pass in ((0o644, False), (0o755, True)):
+                release_common.write_tar_gz(bundle, bundle.name, archive, {"cli/tsubasa": mode})
+                write(root / (archive.name + ".sha256"),
+                      hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + archive.name + "\n")
+                if should_pass:
+                    smoke.verify_archive(bundle, archive, files, manifest, executable_paths)
+                else:
+                    with self.assertRaises(smoke.SmokeFailure):
+                        smoke.verify_archive(bundle, archive, files, manifest, executable_paths)
 
 class InputsTests(unittest.TestCase):
     def test_release_inputs_are_consistent_with_repositories(self) -> None:
@@ -143,6 +168,101 @@ class InputsTests(unittest.TestCase):
             broken.write_bytes(b"not an executable" * 4)
             with self.assertRaises(smoke.SmokeFailure):
                 smoke.binary_kind(broken)
+
+
+
+
+class ServerExampleTemplateTests(unittest.TestCase):
+    def test_server_example_renders_absolute_paths_per_platform(self) -> None:
+        inputs = json.loads((PACKAGING_DIR / "inputs.json").read_text(encoding="utf-8"))
+        for rid, platform in inputs["platforms"].items():
+            text = build.render_server_example_template(REPO_ROOT, "packaging/release/templates/server.example.json", platform)
+            self.assertNotIn("@SERVER_ROOT@", text)
+            data = json.loads(text)
+            root = "C:/ProgramData/TsubasaSharp" if platform["os"] == "windows" else "/etc/tsubasa-sharp"
+            certificate = data["certificate"]["certificate"]["path"]
+            private_key = data["certificate"]["privateKey"]["path"]
+            store = data["quicStream"]["tokenStoreDirectory"]
+            self.assertEqual(certificate, root + "/pki/server.pem", rid)
+            self.assertEqual(private_key, root + "/pki/server-key.pem", rid)
+            self.assertEqual(store, root + "/tokens", rid)
+            path_type = PureWindowsPath if platform["os"] == "windows" else PurePosixPath
+            for value in (certificate, private_key, store):
+                self.assertTrue(path_type(value).is_absolute(), value)
+
+    def test_bundle_readme_server_commands_use_rendered_absolute_paths(self) -> None:
+        inputs = json.loads((PACKAGING_DIR / "inputs.json").read_text(encoding="utf-8"))
+        for rid, platform in inputs["platforms"].items():
+            readme = build.render_bundle_readme(REPO_ROOT, inputs, rid, platform, "e" * 40)
+            self.assertNotIn("{{", readme, rid)
+            root = "C:/ProgramData/TsubasaSharp" if platform["os"] == "windows" else "/etc/tsubasa-sharp"
+            prefix = "" if platform["os"] == "windows" else "sudo "
+            server_executable = ("server\\TsubasaSharp.ServerHost.exe" if platform["os"] == "windows"
+                                 else "./server/TsubasaSharp.ServerHost")
+            self.assertIn(f'{prefix}{server_executable} token issue --store "{root}/tokens" --label quickstart', readme, rid)
+            self.assertIn(f'{prefix}{server_executable} check-config --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
+            self.assertIn(f'{prefix}{server_executable} serve --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
+            self.assertIn(f'--trust-root "{root}/pki/ca.pem"', readme, rid)
+            self.assertNotIn("--store example-tokens", readme, rid)
+            self.assertNotIn("--config server.json", readme, rid)
+            self.assertNotIn("--trust-root pki/", readme, rid)
+            if platform["os"] == "windows":
+                # Windows archives must not leak Unix-only privilege guidance, including
+                # backticked `sudo` prose in the explanation around the command block.
+                self.assertNotIn("sudo", readme.lower(), rid)
+            else:
+                self.assertIn(f"chmod 600 {root}/pki/server.pem {root}/pki/server-key.pem", readme, rid)
+                self.assertIn(f'sudo ./server/TsubasaSharp.ServerHost token issue --store "{root}/tokens" --label quickstart', readme, rid)
+                self.assertIn(f'sudo ./server/TsubasaSharp.ServerHost check-config --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
+                self.assertIn(f'sudo ./server/TsubasaSharp.ServerHost serve --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
+                self.assertNotIn('sudo ./cli/', readme, rid)
+                self.assertIn("the server commands below run with `sudo`; the client commands remain unprivileged", readme, rid)
+                self.assertIn("use `sudo` for server-side commands on Unix", readme, rid)
+
+class ServicePackagingTests(unittest.TestCase):
+    def test_inputs_declare_readme_only_service_assets(self) -> None:
+        inputs = json.loads((PACKAGING_DIR / "inputs.json").read_text(encoding="utf-8"))
+        services = [item for item in inputs["bundleTools"] if item["target"].startswith("service/")]
+        self.assertEqual([item["target"] for item in services], ["service/README.md"])
+        readme = services[0]
+        self.assertEqual(readme["source"], "packaging/release/service/README.md")
+        self.assertNotIn("platforms", readme)
+        self.assertFalse(readme.get("executable", False))
+        self.assertEqual(sorted(path.name for path in (PACKAGING_DIR / "service").iterdir()), ["README.md"])
+        text = (PACKAGING_DIR / "service" / "README.md").read_text(encoding="utf-8")
+        for needle in ("service install", "service uninstall", "service status", "systemctl", "launchctl",
+                       "sc.exe", "C#", "fail-closed"):
+            self.assertIn(needle, text)
+        for forbidden in ("pwsh", ".ps1", ".sh"):
+            self.assertNotIn(forbidden, text.lower())
+
+    def test_manifest_service_assets_and_unix_executable_modes(self) -> None:
+        inputs = json.loads((PACKAGING_DIR / "inputs.json").read_text(encoding="utf-8"))
+        expected = ["service/README.md"]
+        for rid, platform in inputs["platforms"].items():
+            native_name = ("msquic.dll" if platform["os"] == "windows"
+                           else "libmsquic.dylib" if platform["os"] == "macos" else "libmsquic.so")
+            native_stage = {"staged": [{"name": native_name, "size": 1, "sha256": "a" * 64}],
+                            "source": {}, "license": "MIT"}
+            manifest = assemble.build_manifest(inputs, rid, platform, native_stage, "c" * 40, False, "11.0.101", [])
+            self.assertEqual(manifest["serviceAssets"], expected, rid)
+            modes = release_common.executable_relpaths(inputs, platform, [native_name])
+            self.assertFalse(any(path.startswith("service/") for path in modes), rid)
+            if platform["os"] != "windows":
+                self.assertEqual(release_common.archive_mode("service/README.md", platform["os"], modes), 0o644)
+
+    def test_windows_bundle_readme_never_contains_sudo(self) -> None:
+        inputs = json.loads((PACKAGING_DIR / "inputs.json").read_text(encoding="utf-8"))
+        platform = inputs["platforms"]["win-x64"]
+        readme = build.render_bundle_readme(REPO_ROOT, inputs, "win-x64", platform, "e" * 40)
+        self.assertNotIn("sudo", readme.lower())
+        self.assertNotIn("On Unix the template's deployment root", readme)
+        for forbidden in ("tsubasa-server-service.sh", "install-server-service.ps1",
+                          "uninstall-server-service.ps1", "systemd unit template", "launchd plist template"):
+            self.assertNotIn(forbidden, readme)
+        for needle in ("server\\TsubasaSharp.ServerHost.exe service install --config C:/ProgramData/TsubasaSharp/server.json --name tsubasa-sharp-server --dry-run",
+                       "C# ServerHost command", "service/README.md"):
+            self.assertIn(needle, readme)
 
 
 class AssembleTests(unittest.TestCase):

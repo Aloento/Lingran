@@ -48,6 +48,7 @@ TsubasaSharp.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifet
 
 ## 运维安全清单
 
+- **服务管理：** 可选的 C# ServerHost `service install|uninstall|status` 命令管理 systemd、launchd 或 Windows SCM，需要提升权限；不会自动安装。`service/` 只包含 `service/README.md`，不附带 shell 或 PowerShell 辅助脚本。归档 smoke 只校验 README/help，C# 单元测试使用 fake runner/filesystem；真实服务管理器安装与运行时未经资格验证。
 - 保持证书、私钥、令牌存储和状态目录仅所有者可访问，并放在仓库之外。
 - 在真实部署前替换示例主机名、端点、允许列表和路径。
 - 使用能正常工作的最窄目的地 CIDR 和端口；保持 TCP 与 UDP 允许列表分离；客户端丢失或可疑时轮换令牌。

@@ -10,6 +10,7 @@ import json
 import math
 import os
 import platform as py_platform
+import plistlib
 import re
 import secrets
 import shutil
@@ -185,6 +186,10 @@ def verify_archive(bundle: Path, archive_path: Path, files: dict[str, Path], man
     print(f"SMOKE PASS: archive hash, sidecar and {len(seen)} member contents verified")
 
 
+def manifest_executable_paths(manifest: dict, apps: list[dict], delivered_paths: set[str]) -> set[str]:
+    return {app["executable"] for app in apps} | delivered_paths
+
+
 def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) -> None:
     check(manifest.get("schemaVersion") == 1, "unsupported manifest schemaVersion")
     check(manifest.get("kind") == EXPECTED_KIND, f"unexpected manifest kind: {manifest.get('kind')}")
@@ -246,7 +251,7 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
         entry = next(item for item in msquic_files if relative.endswith("/" + item["name"]))
         check(path.stat().st_size == entry["bytes"] and sha256_file(path) == entry["sha256"],
               f"MsQuic native pin mismatch: {relative}")
-    executable_paths = {app["executable"] for app in apps} | expected_delivered
+    executable_paths = manifest_executable_paths(manifest, apps, expected_delivered)
     if rid.startswith("win-"):
         wintun = native.get("wintun", {})
         check(wintun.get("version") == "0.14.1", "Windows manifest does not pin Wintun 0.14.1")
@@ -288,10 +293,16 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
     client_template = json.loads(resolve_path(bundle, templates[1]).read_text(encoding="utf-8"))
     check(server_template.get("version") == 1 and server_template.get("domains") and server_template.get("listeners"),
           "server config template is missing required top-level fields")
-    check(server_template.get("certificate", {}).get("kind") == "manualPem", "server template must use manualPem")
+    platform_name = manifest.get("platform")
+    expected_root = "C:/ProgramData/TsubasaSharp" if platform_name == "windows" else "/etc/tsubasa-sharp"
+    certificate = server_template.get("certificate", {})
+    check(certificate.get("kind") == "manualPem", "server template must use manualPem")
+    check(certificate.get("certificate", {}).get("path") == expected_root + "/pki/server.pem"
+          and certificate.get("privateKey", {}).get("path") == expected_root + "/pki/server-key.pem",
+          "server config template must use the platform absolute certificate and key paths")
     quic_stream = server_template.get("quicStream", {})
-    check(quic_stream.get("tokenStoreDirectory") == "example-tokens" and quic_stream.get("allow"),
-          "server config template is missing token store or allowlist")
+    check(quic_stream.get("tokenStoreDirectory") == expected_root + "/tokens" and quic_stream.get("allow"),
+          "server config template is missing its absolute token store or allowlist")
     check(client_template.get("version") == 1 and client_template.get("nodes") and client_template.get("pools"),
           "client config template is missing nodes or pools")
     credential = client_template["nodes"][0].get("credential", {})
@@ -299,6 +310,27 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
           "client template must reference an environment credential")
     check(client_template.get("localProxy", {}).get("bind") == "127.0.0.1", "client template proxy must bind loopback")
     check((bundle / "README.md").is_file() and (bundle / "smoke.py").is_file(), "bundle is missing README.md or smoke.py")
+    readme_text = resolve_path(bundle, "README.md").read_text(encoding="utf-8")
+    if platform_name == "windows":
+        check("sudo" not in readme_text.lower(), "Windows bundle README must not contain Unix-only sudo guidance")
+    else:
+        check("sudo " in readme_text, "Unix bundle README is missing privileged server command guidance")
+
+    service_assets = manifest.get("serviceAssets", [])
+    check(isinstance(service_assets, list) and service_assets, "manifest has no service helper assets")
+    check(service_assets == sorted(service_assets), "manifest serviceAssets list is not sorted")
+    for relative in service_assets:
+        path = resolve_path(bundle, relative)
+        check(path.stat().st_size > 0, f"empty service helper asset: {relative}")
+    check("service/README.md" in service_assets, "manifest service assets must include service/README.md")
+    check(set(service_assets) == {"service/README.md"},
+          f"unexpected service helper set for {rid}: {sorted(service_assets)}")
+    service_readme = resolve_path(bundle, "service/README.md").read_text(encoding="utf-8")
+    for needle in ("service install", "service uninstall", "service status", "systemctl", "launchctl", "sc.exe"):
+        check(needle in service_readme, f"service README is missing C# service-management documentation: {needle}")
+    check("pwsh" not in service_readme.lower() and ".ps1" not in service_readme.lower()
+          and ".sh" not in service_readme.lower(),
+          "service README must describe the C# ServerHost service command, not shell or PowerShell helpers")
 
     sbom = json.loads((bundle / "sbom.cdx.json").read_text(encoding="utf-8"))
     check(sbom.get("bomFormat") == "CycloneDX" and sbom.get("specVersion") == "1.5", "SBOM is not CycloneDX 1.5")
@@ -761,6 +793,43 @@ def restrict_windows_acl(path: Path) -> dict:
     return data
 
 
+def validate_server_example(bundle: Path, manifest: dict, server: Path, temp_root: Path) -> None:
+    """Run real ServerHost preflight on the packaged server example with its deployment root relocated to a temp directory."""
+    template_path = resolve_path(bundle, "config/server.example.json")
+    template = json.loads(template_path.read_text(encoding="utf-8"))
+    platform_name = manifest.get("platform")
+    expected_root = "C:/ProgramData/TsubasaSharp" if platform_name == "windows" else "/etc/tsubasa-sharp"
+    check(template["certificate"]["certificate"]["path"] == expected_root + "/pki/server.pem",
+          "server example certificate path is not the platform absolute path")
+    check(template["certificate"]["privateKey"]["path"] == expected_root + "/pki/server-key.pem",
+          "server example private-key path is not the platform absolute path")
+    check(template["quicStream"]["tokenStoreDirectory"] == expected_root + "/tokens",
+          "server example token store is not the platform absolute path")
+    root = temp_root / "server-example"
+    pki_dir = root / "pki"
+    pki_dir.mkdir(parents=True, exist_ok=True)
+    create_synthetic_pki(pki_dir, "edge.example.com")
+    generated_cert = pki_dir / "server-cert.pem"
+    target_cert = pki_dir / "server.pem"
+    generated_cert.replace(target_cert)
+    token_store = root / "tokens"
+    issued = run_captured([str(server), "token", "issue", "--store", str(token_store),
+                           "--label", "quickstart", "--lifetime-days", "1"], root)
+    check(issued.returncode == 0,
+          f"ServerHost token issue for the server example failed ({issued.returncode}): {issued.stderr}")
+    rendered = json.loads(json.dumps(template))
+    rendered["certificate"]["certificate"]["path"] = str(target_cert.resolve())
+    rendered["certificate"]["privateKey"]["path"] = str((pki_dir / "server-key.pem").resolve())
+    rendered["quicStream"]["tokenStoreDirectory"] = str(token_store.resolve())
+    config_path = root / "server.json"
+    config_path.write_text(json.dumps(rendered, indent=2) + "\n", encoding="utf-8")
+    checked = run_captured([str(server), "check-config", "--config", str(config_path),
+                            "--allow-external-certificate-files"], root)
+    check(checked.returncode == 0 and "check-config: accepted" in checked.stdout
+          and "carrier: QUIC-STREAM/1" in checked.stdout,
+          f"packaged ServerHost rejected the rendered config/server.example.json ({checked.returncode}): {checked.stderr} {checked.stdout}")
+    print("SMOKE PASS: packaged ServerHost check-config accepts the rendered server.example.json template")
+
 def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_root: Path) -> None:
     target_ip = non_loopback_ipv4()
     echo_listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -968,15 +1037,20 @@ def main() -> int:
         server_help = run_captured([str(server), "--help"], bundle)
         check(server_help.returncode == 0 and "TsubasaSharp.ServerHost serve --config" in server_help.stdout and "QUIC-STREAM/1" in server_help.stdout,
               f"ServerHost --help failed ({server_help.returncode}): {server_help.stderr}")
+        service_help = run_captured([str(server), "service", "--help"], bundle)
+        check(service_help.returncode == 0 and "service install" in service_help.stdout
+              and "service uninstall" in service_help.stdout and "service status" in service_help.stdout,
+              f"ServerHost service --help failed ({service_help.returncode}): {service_help.stderr}")
         template_check = run_captured([str(cli), "check-config", "--config", str(bundle / "config/client.example.json")], bundle)
         check(template_check.returncode == 0 and "check-config: accepted" in template_check.stdout and "carrier: QUIC-STREAM/1" in template_check.stdout,
               f"packaged CLI rejected config/client.example.json ({template_check.returncode}): {template_check.stderr} {template_check.stdout}")
-        print("SMOKE PASS: packaged CLI help, ServerHost --help and client config template check-config")
-        if args.skip_loopback:
-            print("SMOKE PASS: loopback flow skipped by --skip-loopback; static, help and config checks ran")
-            return 0
+        print("SMOKE PASS: packaged CLI help, ServerHost --help/service --help and client config template check-config")
         temp_root = Path(tempfile.mkdtemp(prefix="tsubasa-smoke-"))
         try:
+            validate_server_example(bundle, manifest, server, temp_root)
+            if args.skip_loopback:
+                print("SMOKE PASS: loopback flow skipped by --skip-loopback; static, help and config checks ran")
+                return 0
             run_loopback(bundle, manifest, cli, server, temp_root)
         finally:
             if args.keep_temp:

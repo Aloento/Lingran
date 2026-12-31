@@ -9,7 +9,7 @@
 **简体中文** | [English](README.md) · [文档](docs/zh-CN/index.md) · [快速开始](docs/zh-CN/quick-start.md)
 
 > [!IMPORTANT]
-> **v1.0.0 是打包候选，尚未正式发布。** CI 会构建 Windows x64、Linux x64/arm64 与 macOS x64/arm64 的未签名便携归档，以及分别标注的 Android 调试签名预览和未签名 iOS 模拟器预览。目前没有带标签的 GitHub Release、签名安装器/MSI/DEB/RPM/PKG、通用系统服务或生产资格验证；macOS 仅提供未签名、显式启用的 L3 LaunchDaemon 辅助功能（`ServerHost service`），其受控真实 root ServerHost launchd 生命周期门禁已在 CI `53011403330` 通过（见 [QUIC-L3/1 宿主](docs/zh-CN/l3-host.md#macos-launchdaemon-服务辅助命令)）。默认载体家族是 QUIC-STREAM/1 家族（LegacyV0 与显式启用的 QUIC-FEC/1）。QUIC-L3/1 原始 IP 隧道是独立的显式启用项。证据与未完成项见[状态与限制](docs/zh-CN/status.md)；不声明 v1 已完成。
+> **v1.0.0 是打包候选，尚未正式发布。** CI 会构建 Windows x64、Linux x64/arm64 与 macOS x64/arm64 的未签名便携归档，以及分别标注的 Android 调试签名预览和未签名 iOS 模拟器预览。目前没有带标签的 GitHub Release、签名安装器/MSI/DEB/RPM/PKG、已交付或经资格验证的通用系统服务或生产资格验证；macOS 提供未签名、显式启用的 L3 LaunchDaemon 辅助功能（`ServerHost service`），其受控真实 root ServerHost launchd 生命周期门禁已在 CI `53011403330` 通过（见 [QUIC-L3/1 宿主](docs/zh-CN/l3-host.md#macos-launchdaemon-服务辅助命令)）。可选的 C# ServerHost `service` 命令（systemd、launchd 与 Windows SCM）见 `service/README.md`，不会自动安装，真实服务管理器运行时也未经资格验证。默认载体家族是 QUIC-STREAM/1 家族（LegacyV0 与显式启用的 QUIC-FEC/1）。QUIC-L3/1 原始 IP 隧道是独立的显式启用项。证据与未完成项见[状态与限制](docs/zh-CN/status.md)；不声明 v1 已完成。
 
 ## 它是什么
 
@@ -77,7 +77,7 @@ python scripts/v1/privacy-scan.py --tracked
 
 截至 2026-12-31，本代码树包含两个解决方案共 **94 个项目**：`TsubasaSharp.slnx` 有 87 个（47 个源码、40 个测试），`TsubasaSharp.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试）。`check-v1-tree.py` 校验项目/代码树边界并拒绝已移除的旧项目引用；`check-docs.py` 校验 **19 对双语文档页面**的链接、锚点、引用定义、围栏代码块、表格形态与中英文结构对齐，并自带检查器自测。带日期的测试与 CI 快照见[状态与限制](docs/zh-CN/status.md)，QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。`origin/main` 最后记录的托管全绿 CI 是**提交 4c610085 的 run 52965820860**，早于旧项目移除。本文档代码树合并了 main `469e56b1`、后续的 `a9bb571c`（FEC 回环测试稳定性修复，固定服务端 FEC 时钟）以及 `f955a02b`（UDP-FEC 默认值与按桶计费的内存核算，以及产品自有 Windows L3 客户端 ICMP 防火墙允许规则）；这里没有记录这些合并或本文档分支的托管 CI 运行。
 
-构建要求、固定 SDK、暂存原生运行时与原生门控测试命令见[开发与测试](docs/zh-CN/development.md)。v1.0.0 便携发布流水线位于 [packaging/release](packaging/release/README.md)：为 Windows x64、Linux x64/arm64 与 macOS x64/arm64 构建 CLI、ServerHost 与 Desktop 预览的确定性归档，打包 CI 产出的带明确标注 Android 调试签名预览与未签名 iOS 模拟器预览，在对应原生运行器上验证，并汇总校验和/SBOM 来源。`packaging/windows-x64/` 仅保留随 Windows 归档打包的 PowerShell smoke 脚本；归档构建器为 `packaging/release/build.py`。这些是未签名便携归档，不是安装器、签名软件包、系统服务，也不是带标签的 GitHub Release。
+构建要求、固定 SDK、暂存原生运行时与原生门控测试命令见[开发与测试](docs/zh-CN/development.md)。v1.0.0 便携发布流水线位于 [packaging/release](packaging/release/README.md)：为 Windows x64、Linux x64/arm64 与 macOS x64/arm64 构建 CLI、ServerHost 与 Desktop 预览的确定性归档，打包 CI 产出的带明确标注 Android 调试签名预览与未签名 iOS 模拟器预览，在对应原生运行器上验证，并汇总校验和/SBOM 来源。`packaging/windows-x64/` 仅保留随 Windows 归档打包的 PowerShell smoke 脚本；归档构建器为 `packaging/release/build.py`。这些是未签名便携归档，不是安装器、签名软件包，也不是带标签的 GitHub Release；`service/README.md` 中说明可选的 C# ServerHost `service` 命令，不会自动安装，其真实服务管理器安装与运行时也未经资格验证。
 
 ## 许可
 

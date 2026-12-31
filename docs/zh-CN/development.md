@@ -115,7 +115,7 @@ python packaging/release/package_mobile.py --kind android --apk <release-apk> --
 python packaging/release/package_mobile.py --kind ios-simulator --app <unsigned .app> --output-dir dist
 ```
 
-这些命令检查 ZIP/app 和原生成员，并生成含 `manifest.json`、`sbom.cdx.json`、`SHA256SUMS`、许可证和 README 的确定性 zip。Android 标记为 `android-debug-signature`、`releaseSigned=false`、`runtimeVerified=false`；iOS 标记为 `unsigned-simulator`、`appleProvisioned=false`、`runtimeVerified=false`。`release_index.py --dist dist --version 1.0.0 --expected-commit <sha>` 校验全部七个归档和伴生文件，并写入 `release-manifest.json` + `SHA256SUMS`，其中 `taggedRelease=false`、`publishedRelease=false`。不会自动创建标签或 GitHub Release。归档细节和限制见 `packaging/release/README.md`。
+这些命令检查 ZIP/app 和原生成员，并生成含 `manifest.json`、`sbom.cdx.json`、`SHA256SUMS`、许可证和 README 的确定性 zip。Android 标记为 `android-debug-signature`、`releaseSigned=false`、`runtimeVerified=false`；iOS 标记为 `unsigned-simulator`、`appleProvisioned=false`、`runtimeVerified=false`。`release_index.py --dist dist --version 1.0.0 --expected-commit <sha>` 校验全部七个归档和伴生文件，并写入 `release-manifest.json` + `SHA256SUMS`，其中 `taggedRelease=false`、`publishedRelease=false`。不会自动创建标签或 GitHub Release。可选的 C# ServerHost `service install|uninstall|status` 命令实现 systemd/launchd/SCM 管理；`service/` 只包含 `service/README.md`（无 shell 或 PowerShell 辅助脚本），不会自动安装，smoke 也不对其做真实服务管理器运行时资格验证。归档细节和限制见 `packaging/release/README.md`。
 
 ## 仓库布局
 

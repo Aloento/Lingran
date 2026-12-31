@@ -3,7 +3,7 @@
 **English** | [简体中文](../zh-CN/install.md) · [Documentation index](index.md)
 
 > [!IMPORTANT]
-> Version metadata is **1.0.0** and CI builds reproducible portable archives for Windows x64, Linux x64/arm64 and macOS x64/arm64, plus separately labeled Android debug-signed and iOS simulator previews. These are unsigned portable archives, not installers, MSI/DEB/RPM/PKG packages, OS services, or a tagged/published GitHub Release. No production qualification is claimed.
+> Version metadata is **1.0.0** and CI builds reproducible portable archives for Windows x64, Linux x64/arm64 and macOS x64/arm64, plus separately labeled Android debug-signed and iOS simulator previews. These are unsigned portable archives, not installers, MSI/DEB/RPM/PKG packages, qualified OS services, or a tagged/published GitHub Release. Desktop archives include `service/README.md` documenting optional C# ServerHost `service` commands (systemd, launchd, Windows SCM); services are not installed by the archive, and real service-manager installation/runtime is not qualified. No production qualification is claimed.
 
 ## What you need
 
@@ -21,9 +21,9 @@
 
 | Platform | Distribution and support |
 | :--- | :--- |
-| **Windows x64** | `tsubasa-sharp-1.0.0-win-x64.zip` (CLI, ServerHost, Desktop preview) with app-local MsQuic 2.6.5 OpenSSL and Wintun 0.14.1. The `packaging` CI job runs the full Windows archive smoke, including a loopback flow. Not an installer or service. |
-| **Linux x64 / arm64** | `tsubasa-sharp-1.0.0-linux-x64.tar.gz` and `tsubasa-sharp-1.0.0-linux-arm64.tar.gz` (CLI, ServerHost, Desktop preview) with pinned MsQuic `.so` files and executable modes. Requires `libssl3t64` and `libnuma1`. The `packaging` CI job runs both RIDs on matching Ubuntu runners. Linux operational/production qualification is not claimed. |
-| **macOS x64 / arm64** | `tsubasa-sharp-1.0.0-osx-x64.tar.gz` and `tsubasa-sharp-1.0.0-osx-arm64.tar.gz` (CLI, ServerHost, Desktop preview) with pinned, self-built MsQuic 2.6.5 dylibs (macOS 13 deployment target). The `packaging` CI job runs both on macOS 15 arm64/Intel. Archives are unsigned and not notarized; no `.app` bundle, installer or service is provided. |
+| **Windows x64** | `tsubasa-sharp-1.0.0-win-x64.zip` (CLI, ServerHost, Desktop preview) with app-local MsQuic 2.6.5 OpenSSL and Wintun 0.14.1. The `packaging` CI job runs the full Windows archive smoke, including a loopback flow. Not a signed installer; optional C# ServerHost `service` commands are documented in `service/README.md` (not auto-installed or runtime-qualified). |
+| **Linux x64 / arm64** | `tsubasa-sharp-1.0.0-linux-x64.tar.gz` and `tsubasa-sharp-1.0.0-linux-arm64.tar.gz` (CLI, ServerHost, Desktop preview) with pinned MsQuic `.so` files and executable modes. Requires `libssl3t64` and `libnuma1`. The `packaging` CI job runs both RIDs on matching Ubuntu runners. Optional C# ServerHost `service` systemd commands are documented in `service/README.md` (not auto-installed or runtime-qualified). Linux operational/production qualification is not claimed. |
+| **macOS x64 / arm64** | `tsubasa-sharp-1.0.0-osx-x64.tar.gz` and `tsubasa-sharp-1.0.0-osx-arm64.tar.gz` (CLI, ServerHost, Desktop preview) with pinned, self-built MsQuic 2.6.5 dylibs (macOS 13 deployment target). The `packaging` CI job runs both on macOS 15 arm64/Intel. Archives are unsigned and not notarized; no `.app` bundle or signed installer is provided. Optional C# ServerHost `service` commands can render/install a launchd LaunchDaemon (see `service/README.md`); nothing is auto-installed and real launchd installation/runtime is not qualified. |
 | **Windows ARM64** | Not in the v1.0.0 distribution matrix. Source build/cross-build support remains as listed in [Development and testing](development.md). |
 | **Android preview** | CI packages the Release APK as `tsubasa-sharp-1.0.0-android-preview.zip`, explicitly labeled `android-debug-signature`, not release-signed and not Play-ready. Build, signature, 16 KB alignment, badging and pinned native checks only; **no device or emulator runtime is claimed**. |
 | **iOS simulator preview** | CI packages the unsigned `iossimulator-arm64` `.app` and embedded packet-tunnel `.appex` as `tsubasa-sharp-1.0.0-ios-simulator-unsigned.zip`. Managed tests/build/static bundle checks only; **no Apple signing, provisioning profile, device IPA, App Store upload, or device/simulator runtime is claimed**. |
@@ -50,26 +50,27 @@ tsubasa-sharp-1.0.0-<rid>/
   server/    TsubasaSharp.ServerHost[.exe] + self-contained runtime + pinned MsQuic files
   desktop/   TsubasaSharp.Desktop[.exe] + self-contained runtime + pinned MsQuic files
   config/    server.example.json, client.example.json
+  service/   README.md for optional C# ServerHost service commands (no helper script)
   licenses/  AGPL-3.0-only license, THIRD-PARTY-NOTICES, MsQuic/OpenSSL provenance,
              NuGet/INDEX.md + NuGet/<package>/<version>/ license texts and NOTICE.txt
   manifest.json, sbom.cdx.json, SHA256SUMS
   README.md, smoke.py
 ```
 
-Windows archives also contain `smoke.ps1`; desktop archives contain `wintun.dll` beside each Windows app. Verify inside the extracted directory:
+Windows archives also contain `smoke.ps1`; every platform's `service/` directory contains only `README.md`, which documents the C# ServerHost `service` commands. Desktop archives contain `wintun.dll` beside each Windows app. Verify inside the extracted directory:
 
 ```bash
 python smoke.py
 ```
 
-This checks every `SHA256SUMS` entry, manifest payload hashes, bundled per-package NuGet licenses/SBOM assertions (no `NOASSERTION`), config templates, CycloneDX SBOM references, native pins and binary architecture, then runs packaged CLI `help`, ServerHost `--help`, client-template `check-config` and a local SOCKS5 -> QUIC-STREAM/1 -> TCP echo loopback flow using only temporary synthetic PKI/tokens. Use `python smoke.py --skip-loopback` for static/command checks without starting local processes. The Desktop preview is statically verified here but not launched by smoke; start it from a graphical session.
+This checks every `SHA256SUMS` entry, manifest payload hashes, bundled per-package NuGet licenses/SBOM assertions (no `NOASSERTION`), config templates, CycloneDX SBOM references, native pins and binary architecture, then runs packaged CLI `help`, ServerHost `--help`, client-template `check-config` and a local SOCKS5 -> QUIC-STREAM/1 -> TCP echo loopback flow using only temporary synthetic PKI/tokens. Use `python smoke.py --skip-loopback` for static/command checks without starting local processes. The program also runs `service --help` and validates `service/README.md` (README/help only; real service installation is not exercised). The Desktop preview is statically verified here but not launched by smoke; start it from a graphical session.
 
 > [!WARNING]
-> The shipped `server.example.json` is only a starting template. Its relative `pki/...` and `example-tokens` values are **not valid config paths**: `check-config` and `serve` require absolute paths. Replace all three with absolute paths before running ServerHost. The client template has no path fields.
+> The packaged `server.example.json` is rendered per platform with validator-required absolute deployment paths (`/etc/tsubasa-sharp/...` on Linux/macOS, `C:/ProgramData/TsubasaSharp/...` on Windows). Replace `edge.example.com` and provide your own certificate/token material; if you choose another deployment root, update all three paths together. `check-config` and `serve` require absolute paths. The client template has no path fields.
 
 The Android and iOS preview zips are separate artifacts with their own `manifest.json`, `sbom.cdx.json`, `SHA256SUMS`, `licenses/` and README. They are not part of the desktop archives. See [Android client foundation](android-client.md) and [iOS client foundation](ios-client.md).
 
-No systemd unit, Windows service, installer, uninstaller, auto-updater, firewall rule, OS proxy mutation or DNS change is installed by any archive. The macOS L3 LaunchDaemon helper is an explicit operator command and installs nothing during extraction. Continue with the [Quick start](quick-start.md).
+No systemd unit, Windows service, installer, uninstaller, auto-updater, firewall rule, OS proxy mutation or DNS change is installed by any archive. The macOS L3 LaunchDaemon helper is an explicit operator command and installs nothing during extraction. Optional C# ServerHost `service install|uninstall|status` commands for systemd, launchd and Windows SCM are documented in `service/README.md` and must be run explicitly; archive smoke validates only `service/README.md` and `service --help` (C# unit tests use a fake runner/filesystem), not a real service installation or runtime. Continue with the [Quick start](quick-start.md).
 
 ## Option B: Build and package from source
 
@@ -152,7 +153,7 @@ On Unix use `./cli/tsubasa help` and `./server/TsubasaSharp.ServerHost --help`. 
 - **QUIC-L3/1 raw-IP host:** explicit `l3` configuration and `--l3 --l3-state-dir` on the client; on the server a Linux or macOS 14+ kernel gateway, or the Windows WinDivert Model R2 gateway with operator-supplied WinDivert 2.2.2. See [QUIC-L3/1 host opt-in](l3-host.md).
 - **System proxy:** no extra binary is needed; configuration and per-run consent flags are required. Real OS proxy mutation is not verified.
 - **Linux network tuning:** root plus `--consent` is required for `network-tuning apply/restore`; see [Protocols and modes](protocols.md#linux-network-tuning).
-- **System services:** none are preinstalled; ServerHost and the CLI run in the foreground. On macOS, `ServerHost service render|install|status|uninstall` is an unsigned, opt-in L3-only LaunchDaemon helper (see [L3 host](l3-host.md#macos-launchdaemon-service-helper)); its guarded real launchd ServerHost lifecycle gate passed CI `53011403330`, while routed client traffic under the daemon, signed packages and general service management remain unproven.
+- **System services:** none are preinstalled; ServerHost and the CLI run in the foreground. On macOS, `ServerHost service render|install|status|uninstall` is an unsigned, opt-in L3-only LaunchDaemon helper (see [L3 host](l3-host.md#macos-launchdaemon-service-helper)); its guarded real launchd ServerHost lifecycle gate passed CI `53011403330`, while routed client traffic under the daemon, signed packages and general service management remain unproven. Optional C# ServerHost `service install|uninstall|status` commands manage systemd, launchd and the Windows SCM (see `service/README.md`); no shell or PowerShell helper is bundled. Real service-manager installation and runtime are not qualified by archive smoke.
 
 ## Next steps
 

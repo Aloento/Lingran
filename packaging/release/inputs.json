@@ -162,6 +162,10 @@
       "platforms": [
         "win-x64"
       ]
+    },
+    {
+      "source": "packaging/release/service/README.md",
+      "target": "service/README.md"
     }
   ],
   "bundleReadme": {

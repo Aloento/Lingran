@@ -2,7 +2,7 @@
 
 [English](../en/server.md) | **简体中文** · [文档索引](index.md) · [快速开始](quick-start.md)
 
-`TsubasaSharp.ServerHost` 是参考出口服务器。它始终提供 HTTPS **伪装站点**，并可开放 QUIC-STREAM/1 出口（`quicStream`）或原始 IP 的 QUIC-L3/1 出口（`l3`）。两个配置段互斥；两者都未配置时，服务器只提供伪装站点，不是代理出口。服务器在前台运行，没有服务包装器或安装程序。
+`TsubasaSharp.ServerHost` 是参考出口服务器。它始终提供 HTTPS **伪装站点**，并可开放 QUIC-STREAM/1 出口（`quicStream`）或原始 IP 的 QUIC-L3/1 出口（`l3`）。两个配置段互斥；两者都未配置时，服务器只提供伪装站点，不是代理出口。服务器默认在前台运行；不会自动安装服务，也没有签名安装器。可选的 C# ServerHost `service install|uninstall|status` 命令管理 systemd、launchd 与 Windows 服务控制管理器（支持 `--windows-service` 启动器；见 `service/README.md`）；不附带 shell 或 PowerShell 辅助脚本，归档 smoke 不验证真实服务管理器安装与运行时。
 
 完整参数和退出码见 [CLI 参考](cli.md)。原始 IP 路由见 [QUIC-L3/1 主机显式启用](l3-host.md)。
 
@@ -202,6 +202,7 @@ TsubasaSharp.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifet
 | :--- | :--- |
 | `check-config --config <file> [options]` | 严格 schema 校验、证书预检、令牌存储存在性和配置档案检查。不绑定套接字。接受返回 0，拒绝返回 1。 |
 | `serve --config <file> [options]` | 在前台启动伪装监听器和可选出口。Ctrl+C 停止。 |
+| `service install\|uninstall\|status [options]` | 可选的 C# OS 服务管理（systemd、launchd、Windows SCM）；`service install --dry-run` 渲染单元/plist/注册预览。见 `service/README.md`；真实服务管理器运行时未经资格验证。 |
 | `token issue\|list\|revoke\|rotate --store <absolute-dir>` | 管理所配置存储中的 bearer 凭证。 |
 | `--allow-external-certificate-files` | `manualPem` 与 `manualPfx` 证书/密钥材料必需。 |
 | `--secret-file-root <dir>` | 仅用于 `kind: "file"` 密钥引用的根目录。不适用于证书/密钥的 `{ "path": ... }` 引用。 |
@@ -215,7 +216,7 @@ TsubasaSharp.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifet
 
 - **端口：** LegacyV0 需要伪装 TCP 端口（例如 443）和独立的 `quicStream` UDP 端口（例如 8443）。`http3Exit` 在匹配的伪装端口上同时提供两者。请在主机防火墙打开对应的 TCP 和 UDP 端口。
 - **出口不做 DNS：** 客户端发送数字目的地；服务端只授权并连接这些数字地址。使用时，名称解析在客户端通过自定义 DNS 完成。
-- **默认为仅前台：** 没有通用系统服务、看门狗、守护进程模式或安装程序。进程退出时服务器停止。在 macOS 上，单独的未签名 `ServerHost service render|install|status|uninstall` 辅助命令可安装、查看和卸载带所有权记录的 L3 LaunchDaemon plist，从而在 launchd 下启动已配置的 ServerHost；受控 macOS CI 门禁在运行 `53011403330` 中通过真实 launchd 生命周期（root 进程、TCP cover LISTEN + UDP L3 套接字、协议日志、SIGTERM 优雅停止、干净卸载），但在 macOS .NET 11 上不断言 TCP TLS 1.3 cover 握手，也不运行路由化 L3 流量。它不是通用服务管理器或签名安装器（见 [L3 宿主](l3-host.md#macos-launchdaemon-服务辅助命令)）。
+- **默认仅前台，除非显式安装为服务：** 进程没有内置看门狗或守护进程模式，解压归档也不会安装服务。可选的 C# ServerHost `service install|uninstall|status` 命令管理 systemd、launchd 与 Windows 服务控制管理器（见 `service/README.md`；不附带 shell 或 PowerShell 辅助脚本）。Windows 启动器在 `serve` 之前接受 `--windows-service <name>` 与 `--windows-service-log <绝对路径文件>`；在服务控制管理器之外启动时以 `windows_service_unavailable` 失败关闭。服务器进程退出后，只有配置的服务管理器重启策略（或你的进程管理器）才会重启它。 在 macOS 上，单独的未签名 `ServerHost service render|install|status|uninstall` 辅助命令可安装、查看和卸载带所有权记录的 L3 LaunchDaemon plist，从而在 launchd 下启动已配置的 ServerHost；受控 macOS CI 门禁在运行 `53011403330` 中通过真实 launchd 生命周期（root 进程、TCP cover LISTEN + UDP L3 套接字、协议日志、SIGTERM 优雅停止、干净卸载），但在 macOS .NET 11 上不断言 TCP TLS 1.3 cover 握手，也不运行路由化 L3 流量。它不是通用服务管理器或签名安装器（见 [L3 宿主](l3-host.md#macos-launchdaemon-服务辅助命令)）。
 - **失败关闭：** 没有匹配的允许规则，或证书/令牌存储无效时，服务器拒绝启动或拒绝流转发。没有开放中继或直连回退。
 - **下一步：** 配置[客户端](client.md)，阅读[安全与信任](security.md)，或在[故障排查](troubleshooting.md)中排查错误。
 

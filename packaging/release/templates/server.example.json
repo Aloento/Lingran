@@ -6,8 +6,8 @@
   ],
   "certificate": {
     "kind": "manualPem",
-    "certificate": { "path": "pki/server.pem" },
-    "privateKey": { "path": "pki/server-key.pem" }
+    "certificate": { "path": "@SERVER_ROOT@/pki/server.pem" },
+    "privateKey": { "path": "@SERVER_ROOT@/pki/server-key.pem" }
   },
   "cover": {
     "mode": "welcome",
@@ -16,7 +16,7 @@
   "quicStream": {
     "bind": "0.0.0.0",
     "port": 8443,
-    "tokenStoreDirectory": "example-tokens",
+    "tokenStoreDirectory": "@SERVER_ROOT@/tokens",
     "allow": [
       { "cidr": "1.1.1.1/32", "ports": [443] }
     ]

@@ -48,6 +48,7 @@ Measured loopback throughput with `u2Look` remains about 2× slower than native 
 
 ## Operational security checklist
 
+- **Service management:** Optional C# ServerHost `service install|uninstall|status` commands manage systemd, launchd or Windows SCM and require elevation; nothing is auto-installed. `service/` contains only `service/README.md`, with no shell or PowerShell helper. Archive smoke validates README/help and C# unit tests use a fake runner/filesystem; real service-manager installation and runtime are not qualified.
 - Keep certificates, private keys, token stores, and state directories owner-only and outside the repository.
 - Replace example hostnames, endpoints, allowlists, and paths before any real deployment.
 - Use the narrowest destination CIDRs and ports that work; keep TCP and UDP allowlists separate; rotate tokens on client loss or suspicion.

@@ -19,6 +19,15 @@ public sealed class L3ProcessCommandRunner : IL3CommandRunner
 {
     public const int MaxCapturedCharacters = 256 * 1024;
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(15);
+    private readonly TimeSpan _timeout;
+
+    public L3ProcessCommandRunner(TimeSpan? timeout = null)
+    {
+        _timeout = timeout ?? DefaultTimeout;
+        if (_timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(timeout));
+    }
+
+    public TimeSpan Timeout => _timeout;
 
     public async ValueTask<L3CommandResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
     {
@@ -36,7 +45,7 @@ public sealed class L3ProcessCommandRunner : IL3CommandRunner
         using var process = new Process { StartInfo = psi };
         if (!process.Start()) throw new IOException($"Could not start '{executable}'.");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(DefaultTimeout);
+        timeout.CancelAfter(_timeout);
         try
         {
             Task<string> stdout = ReadBoundedAsync(process.StandardOutput, timeout.Token);
@@ -47,7 +56,7 @@ public sealed class L3ProcessCommandRunner : IL3CommandRunner
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             TryKill(process);
-            throw new TimeoutException($"'{executable}' did not exit within {DefaultTimeout.TotalSeconds:0} seconds.");
+            throw new TimeoutException($"'{executable}' did not exit within {_timeout.TotalSeconds:0} seconds.");
         }
         catch
         {

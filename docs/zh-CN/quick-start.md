@@ -9,57 +9,54 @@
 
 ## 一览
 
-1. 解压适用于当前平台的归档，并在顶层目录打开终端。
-2. 把 `ca.pem`、`server.pem` 与 `server-key.pem` 放入 `pki/` 并保护它们。
-3. 复制 `config/server.example.json` 为 `server.json`，替换 `edge.example.com`，把模板中的相对路径替换为绝对路径，用绝对 `--store` 签发令牌，然后校验并启动服务。
-4. 复制 `config/client.example.json` 为 `client.json`，替换 `edge.example.com`，导出令牌，然后校验并运行客户端。
-5. 让应用使用 HTTP 或 SOCKS5 代理 `127.0.0.1:7890`，例如运行下文的 `curl` 命令。
+1. 解压适用于当前平台的 v1.0.0 归档，并在顶层目录打开终端。
+2. 把 `ca.pem`、`server.pem` 与 `server-key.pem` 放入服务器模板要求的绝对 PKI 目录：Linux/macOS 为 `/etc/tsubasa-sharp/pki`，Windows 为 `C:/ProgramData/TsubasaSharp/pki`（下文说明如何保护）。
+3. 把 `config/server.example.json` 复制为 `/etc/tsubasa-sharp/server.json`（Linux/macOS）或 `C:\ProgramData\TsubasaSharp\server.json`（Windows），替换 `edge.example.com`，用匹配的绝对存储路径签发令牌，然后用该绝对配置路径运行 `ServerHost check-config` 与 `serve`。
+4. 复制 `config/client.example.json` 为 `client.json`，替换 `edge.example.com`，导出令牌，然后运行 `tsubasa check-config` 与 `tsubasa run --trust-root /etc/tsubasa-sharp/pki/ca.pem`（Windows 为 `C:/ProgramData/TsubasaSharp/pki/ca.pem`）。
+5. 让应用使用 HTTP 或 SOCKS5 代理 `127.0.0.1:7890`，例如 `curl -x http://127.0.0.1:7890 -I https://1.1.1.1/`。
 
 > [!NOTE]
-> `edge.example.com` 是占位符。请替换为你控制、且 DNS 指向服务器的域名；也可以在节点 `endpoint` 中直接写服务器 IP，并把 `serverName` 设为证书名称。**JSON 中的路径**必须是绝对路径；随附模板中的相对路径只是占位符，会以 `config.path_not_absolute` 被拒绝。
+> `edge.example.com` 是占位符。请替换为你控制、且 DNS 指向服务器的域名；也可以在节点 `endpoint` 中直接写服务器 IP，并把 `serverName` 设为证书名称。下方服务器示例与命令使用模板的绝对部署路径（Linux/macOS 为 `/etc/tsubasa-sharp`，Windows 为 `C:/ProgramData/TsubasaSharp`），而 CLI/ServerHost 可执行文件路径与 `client.json` 仍相对解压后的归档目录；请在该目录运行命令。如果希望使用其他目录，请同步修改服务器配置中的三个路径和所有引用的绝对路径。
 
 ## 开始之前
 
 - 获取适用于 Windows x64、Linux x64/arm64 或 macOS x64/arm64 的 [v1.0.0 便携归档](install.md)，或用 `packaging/release/build.py` 构建同布局目录。每个桌面归档包含 `cli/`、`server/`、`desktop/`、`config/`、`licenses/`、`smoke.py`、`manifest.json`、`sbom.cdx.json` 与 `SHA256SUMS`。在解压目录内运行 `python smoke.py` 校验归档；它使用临时合成 PKI，不访问外部网络。
 - Linux 归档需要系统包 `libssl3t64` 与 `libnuma1`（Ubuntu 24.04 名称）。匹配的 MsQuic 文件已在各归档的应用本地目录中，请勿替换。
-- 准备 `pki/` 下的 TLS 文件：`ca.pem`（客户端信任的 CA 包）、`server.pem`（面向 `edge.example.com` 的叶证书，包含 `subjectAltName=DNS:edge.example.com` 与 `extendedKeyUsage=serverAuth`）、`server-key.pem`（匹配私钥）。私有 CA 也可以，只要 `ca.pem` 包含其根证书。本演练使用 `manualPem`，不要求 ACME。
+- 准备 TLS 文件并放到 `/etc/tsubasa-sharp/pki/`（Linux/macOS）或 `C:\ProgramData\TsubasaSharp\pki\`（Windows）：`ca.pem`（客户端信任的 CA 包）、`server.pem`（面向 `edge.example.com` 的叶证书，包含 `subjectAltName=DNS:edge.example.com` 与 `extendedKeyUsage=serverAuth`）、`server-key.pem`（匹配私钥）。私有 CA 也可以，只要 `ca.pem` 包含其根证书。本演练使用 `manualPem`，不要求 ACME。
 - 如果客户端从其他机器连接，请在服务器防火墙放行 TCP 443 与 UDP 8443。
 
 ## 保护 TLS 文件
 
 ServerHost 在加载前会同时检查证书与私钥；只限制目录权限不够。任一文件可被其他账户或组读取时，启动会以 `host.certificate_preflight_failed` 失败。
 
-Windows PowerShell（在归档目录运行；如有需要把 `C:\tsubasa` 换为实际路径）：
+Windows PowerShell（先创建目录；`C:\ProgramData\TsubasaSharp` 与 Windows 模板一致）：
 
 ```powershell
+New-Item -ItemType Directory -Force C:\ProgramData\TsubasaSharp\pki | Out-Null
 $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-icacls .\pki\server.pem /inheritance:r /grant:r "$($me):F" '*S-1-5-18:F' '*S-1-5-32-544:F'
-icacls .\pki\server-key.pem /inheritance:r /grant:r "$($me):F" '*S-1-5-18:F' '*S-1-5-32-544:F'
+icacls C:\ProgramData\TsubasaSharp\pki\server.pem /inheritance:r /grant:r "${me}:F" '*S-1-5-18:F' '*S-1-5-32-544:F'
+icacls C:\ProgramData\TsubasaSharp\pki\server-key.pem /inheritance:r /grant:r "${me}:F" '*S-1-5-18:F' '*S-1-5-32-544:F'
 ```
 
-Unix（macOS/Linux）：
+Unix（macOS/Linux；使用 sudo 或你有写权限的绝对根目录）：
 
 ```bash
-chmod 600 pki/server.pem pki/server-key.pem
+sudo mkdir -p /etc/tsubasa-sharp/pki
+sudo chmod 600 /etc/tsubasa-sharp/pki/server.pem /etc/tsubasa-sharp/pki/server-key.pem
 ```
 
-令牌存储目录也要仅属主可访问（手工创建时 Unix 上运行 `chmod 700`；权限允许时 `token issue` 会以私有权限创建它）。
+令牌存储目录也要仅属主可访问（手工创建时 `chmod 700 /etc/tsubasa-sharp/tokens`；`token issue` 会以私有权限创建它）。Windows 上的存储路径是 `C:\ProgramData\TsubasaSharp\tokens`。请保持 `ca.pem` 对客户端用户可读（它是公开信任材料）；只有 `server.pem` 与 `server-key.pem` 限制为服务端属主可读。
 
 ## 1. 复制并编辑服务器配置
 
-在归档目录：
+在归档目录中，把模板复制到绝对部署路径（必要时先创建目录）：
 
 ```bash
-cp config/server.example.json server.json
+sudo mkdir -p /etc/tsubasa-sharp
+sudo cp config/server.example.json /etc/tsubasa-sharp/server.json
 ```
 
-PowerShell 中改用 `Copy-Item .\config\server.example.json .\server.json`。然后编辑 `server.json`：
-
-- 把所有 `edge.example.com` 替换为你的域名。
-- 把模板中的相对路径（`pki/server.pem`、`pki/server-key.pem` 与 `example-tokens`）替换为指向解压目录的绝对路径。Windows 上使用转义后的盘符路径，例如 `C:\\tsubasa\\...`；macOS/Linux 使用 `/opt/tsubasa/...` 或你自己的绝对路径。
-- 按需调整 `allow` 中允许的目标。
-
-修改后的配置结构如下：
+Windows 上在提升权限的 PowerShell 中使用 `New-Item -ItemType Directory -Force C:\ProgramData\TsubasaSharp` 与 `Copy-Item .\config\server.example.json C:\ProgramData\TsubasaSharp\server.json`。随后编辑复制后的 `server.json`：把所有 `edge.example.com` 替换为你的域名，并按需调整 `allow`。Unix 模板如下；Windows 归档会把同一模板渲染为 `C:/ProgramData/TsubasaSharp/...` 路径：
 
 ```json
 {
@@ -68,18 +65,20 @@ PowerShell 中改用 `Copy-Item .\config\server.example.json .\server.json`。�
   "listeners": [{ "id": "public", "bind": "0.0.0.0", "port": 443 }],
   "certificate": {
     "kind": "manualPem",
-    "certificate": { "path": "/ABS/PATH/TO/TSUBASA/pki/server.pem" },
-    "privateKey": { "path": "/ABS/PATH/TO/TSUBASA/pki/server-key.pem" }
+    "certificate": { "path": "/etc/tsubasa-sharp/pki/server.pem" },
+    "privateKey": { "path": "/etc/tsubasa-sharp/pki/server-key.pem" }
   },
   "cover": { "mode": "welcome", "welcome": { "brandName": "Example" } },
   "quicStream": {
     "bind": "0.0.0.0",
     "port": 8443,
-    "tokenStoreDirectory": "/ABS/PATH/TO/TSUBASA/example-tokens",
+    "tokenStoreDirectory": "/etc/tsubasa-sharp/tokens",
     "allow": [{ "cidr": "1.1.1.1/32", "ports": [443] }]
   }
 }
 ```
+
+配置校验器要求每个路径都是绝对路径；如果你使用其他目录，请修改这三个路径。`quicStream.tokenStoreDirectory` 与 `token issue --store` 的路径必须完全一致。
 
 `listeners` 是 TCP 443 的 HTTPS cover；`quicStream` 是 UDP 8443 的 QUIC-STREAM/1 监听器。`allow` 是数值 TCP 允许列表，默认拒绝（这里只允许 `1.1.1.1:443`）。省略 `udpExit` 即关闭 UDP 出口。
 
@@ -88,21 +87,21 @@ PowerShell 中改用 `Copy-Item .\config\server.example.json .\server.json`。�
 令牌存储路径也要在命令行上传入，并且 `--store` 同样必须是绝对路径：
 
 ```bash
-ABS=/abs/path/to/tsubasa
-./server/TsubasaSharp.ServerHost token issue --store "$ABS/example-tokens" --label quickstart
-export TSUBASA_EDGE_A_TOKEN='<paste-token>'
-./server/TsubasaSharp.ServerHost check-config --config server.json --allow-external-certificate-files
-./server/TsubasaSharp.ServerHost serve --config server.json --allow-external-certificate-files
+sudo ./server/TsubasaSharp.ServerHost token issue --store /etc/tsubasa-sharp/tokens --label quickstart
+export TSUBASA_EDGE_A_TOKEN='<粘贴令牌>'
+sudo ./server/TsubasaSharp.ServerHost check-config --config /etc/tsubasa-sharp/server.json --allow-external-certificate-files
+sudo ./server/TsubasaSharp.ServerHost serve --config /etc/tsubasa-sharp/server.json --allow-external-certificate-files
 ```
 
-Windows 上把可执行文件路径换成 `.\server\TsubasaSharp.ServerHost.exe`，并用 PowerShell 语法设置变量：
+Unix 上这些服务端命令使用 `sudo`，因为模板把配置、PKI 与令牌存放在 root 拥有的 `/etc/tsubasa-sharp` 下，且监听 443/8443 特权端口；下方的客户端命令仍保持非特权运行。如果改用用户拥有的绝对目录与高端口，请去掉 `sudo` 并保持所有服务端路径与端口一致。
+
+Windows 上把可执行文件路径换成 `.\server\TsubasaSharp.ServerHost.exe`，使用 Windows 路径，并用 PowerShell 语法设置变量：
 
 ```powershell
-$abs = 'C:\tsubasa'
-.\server\TsubasaSharp.ServerHost.exe token issue --store "$abs\example-tokens" --label quickstart
-$env:TSUBASA_EDGE_A_TOKEN = '<paste-token>'
-.\server\TsubasaSharp.ServerHost.exe check-config --config server.json --allow-external-certificate-files
-.\server\TsubasaSharp.ServerHost.exe serve --config server.json --allow-external-certificate-files
+.\server\TsubasaSharp.ServerHost.exe token issue --store C:\ProgramData\TsubasaSharp\tokens --label quickstart
+$env:TSUBASA_EDGE_A_TOKEN = '<粘贴令牌>'
+.\server\TsubasaSharp.ServerHost.exe check-config --config C:\ProgramData\TsubasaSharp\server.json --allow-external-certificate-files
+.\server\TsubasaSharp.ServerHost.exe serve --config C:\ProgramData\TsubasaSharp\server.json --allow-external-certificate-files
 ```
 
 `token issue` 在需要时创建存储目录，打印凭据描述符，并只显示一次明文令牌；之后无法从存储恢复。请仅把明文放进客户端环境变量（或密钥管理器），不要写进 JSON。`manualPem` 与 `manualPfx` 需要 `--allow-external-certificate-files`。预期 `check-config` 行包括 `check-config: accepted`、`carrier: QUIC-STREAM/1`、`0.0.0.0:443` 的 listener 行，以及 `port=8443 alpn=ts1-quic-stream/1 tls=TLS 1.3` 的 `quic-stream:` 行。私有证书链不受信任的警告属正常。`serve` 打印 `serve: listening ...` 并保持前台运行，直到 Ctrl+C。
@@ -140,11 +139,11 @@ cp config/client.example.json client.json
 
 ```bash
 ./cli/tsubasa check-config --config client.json
-./cli/tsubasa check-config --config client.json --check-secrets --trust-root pki/ca.pem
-./cli/tsubasa run --config client.json --trust-root pki/ca.pem
+./cli/tsubasa check-config --config client.json --check-secrets --trust-root /etc/tsubasa-sharp/pki/ca.pem
+./cli/tsubasa run --config client.json --trust-root /etc/tsubasa-sharp/pki/ca.pem
 ```
 
-Windows 上把 `./cli/tsubasa` 换成 `.\cli\tsubasa.exe`。普通 `check-config` 只校验文档，不解析凭据或绑定套接字。`--check-secrets` 解析环境令牌并组合客户端宿主；它需要 `--trust-root`。信任根文件替代 QUIC 连接使用的平台信任，绝不会从配置中读取。`run` 会打印 `run: listening on 127.0.0.1:7890` 与 `carrier: QUIC-STREAM/1`；保持前台运行。
+Windows 上把 `./cli/tsubasa` 换成 `.\cli\tsubasa.exe`，并把信任根换成 `C:\ProgramData\TsubasaSharp\pki\ca.pem`。普通 `check-config` 只校验文档，不解析凭据或绑定套接字。`--check-secrets` 解析环境令牌并组合客户端宿主；它需要 `--trust-root`。信任根文件替代 QUIC 连接使用的平台信任，绝不会从配置中读取。`run` 会打印 `run: listening on 127.0.0.1:7890` 与 `carrier: QUIC-STREAM/1`；保持前台运行。
 
 ## 5. 通过代理发送流量
 
@@ -158,7 +157,7 @@ curl -x http://127.0.0.1:7890 -I https://1.1.1.1/
 
 ## 6. 停止与清理
 
-在各终端按 Ctrl+C。客户端停止监听，ServerHost 停止服务；两者都不会安装系统服务或在后台常驻。完成后删除环境变量与已打印的令牌，并保持 `pki/` 与 `example-tokens/` 仅属主可访问。
+在各终端按 Ctrl+C。客户端停止监听，ServerHost 停止服务；两者都不会安装系统服务或在后台常驻。完成后删除环境变量与已打印的令牌，并保持 `/etc/tsubasa-sharp/pki` 与 `/etc/tsubasa-sharp/tokens` 仅属主可访问（Windows 上为 `C:\ProgramData\TsubasaSharp\pki` 与 `C:\ProgramData\TsubasaSharp\tokens`）。
 
 ## 可选：Desktop 预览
 
