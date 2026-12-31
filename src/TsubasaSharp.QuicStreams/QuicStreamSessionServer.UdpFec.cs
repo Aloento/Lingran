@@ -82,6 +82,19 @@ public sealed partial class QuicStreamSessionServer
         }
     }
 
+    internal void SetUdpFecQuarantineClockForTesting(long? nowMs)
+    {
+        long value = nowMs ?? long.MinValue;
+        foreach (ConnectionState state in _connections.Keys)
+            Volatile.Write(ref state.UdpFecQuarantineClockOverrideMs, value);
+    }
+
+    private static long GetUdpFecQuarantineNowMs(ConnectionState state)
+    {
+        long value = Volatile.Read(ref state.UdpFecQuarantineClockOverrideMs);
+        return value == long.MinValue ? Environment.TickCount64 : value;
+    }
+
     internal bool TryReserveUdpFecTagForTesting(uint flowTag)
     {
         foreach (ConnectionState state in _connections.Keys)
@@ -99,7 +112,7 @@ public sealed partial class QuicStreamSessionServer
 
     private bool TryReserveUdpFecTag(ConnectionState state, uint flowTag)
     {
-        long now = Environment.TickCount64;
+        long now = GetUdpFecQuarantineNowMs(state);
         lock (state.UdpFecTagGate)
         {
             QuicUdpFecSupport.PruneUdpFecQuarantine(state.UdpFecQuarantine, now);
@@ -118,7 +131,7 @@ public sealed partial class QuicStreamSessionServer
             state.UdpFecPendingTags.Remove(flowTag);
             if (quarantine)
             {
-                long now = Environment.TickCount64;
+                long now = GetUdpFecQuarantineNowMs(state);
                 QuicUdpFecSupport.PruneUdpFecQuarantine(state.UdpFecQuarantine, now);
                 state.UdpFecQuarantine[flowTag] = now + UdpFecProtocol.GetFlowTagQuarantineMs(QuicUdpFecSupport.GetSrtMs(state.Connection));
             }
@@ -134,7 +147,7 @@ public sealed partial class QuicStreamSessionServer
     {
         lock (state.UdpFecTagGate)
         {
-            long now = Environment.TickCount64;
+            long now = GetUdpFecQuarantineNowMs(state);
             QuicUdpFecSupport.PruneUdpFecQuarantine(state.UdpFecQuarantine, now);
             state.UdpFecQuarantine[flowTag] = now + UdpFecProtocol.GetFlowTagQuarantineMs(QuicUdpFecSupport.GetSrtMs(state.Connection));
         }
@@ -145,7 +158,7 @@ public sealed partial class QuicStreamSessionServer
         Volatile.Write(ref association.Closed, 1);
         if (udpFec)
         {
-            long now = Environment.TickCount64;
+            long now = GetUdpFecQuarantineNowMs(state);
             lock (state.UdpFecTagGate)
             {
                 if (state.UdpFlows.TryGetValue(flowId, out UdpAssociation? current) && ReferenceEquals(current, association))
@@ -393,7 +406,8 @@ public sealed partial class QuicStreamSessionServer
             {
                 await Task.Delay(5, state.Cts.Token).ConfigureAwait(false);
                 long nowMs = Environment.TickCount64;
-                lock (state.UdpFecTagGate) QuicUdpFecSupport.PruneUdpFecQuarantine(state.UdpFecQuarantine, nowMs);
+                long quarantineNowMs = GetUdpFecQuarantineNowMs(state);
+                lock (state.UdpFecTagGate) QuicUdpFecSupport.PruneUdpFecQuarantine(state.UdpFecQuarantine, quarantineNowMs);
                 foreach (UdpAssociation association in state.UdpFlows.Values)
                 {
                     if (Volatile.Read(ref association.Closed) != 0) continue;
