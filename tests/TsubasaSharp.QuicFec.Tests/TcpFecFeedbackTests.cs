@@ -28,8 +28,9 @@ public sealed class TcpFecFeedbackTests
         private readonly int _oneWayMs;
         private readonly int _retransmitMs;
         private readonly Dictionary<uint, int> _maxParityPerBlock = new();
+        private readonly Func<FecDatagramHeader, bool>? _dropPredicate;
 
-        public FeedbackSim(QuicFecOptions options, int symbolBytes, int rttMs, int seed, double dataLoss, double controlLoss, int retransmitMs, double initialLoss = 0.0)
+        public FeedbackSim(QuicFecOptions options, int symbolBytes, int rttMs, int seed, double dataLoss, double controlLoss, int retransmitMs, double initialLoss = 0.0, Func<FecDatagramHeader, bool>? dropPredicate = null)
         {
             Options = options;
             SymbolBytes = symbolBytes;
@@ -41,6 +42,7 @@ public sealed class TcpFecFeedbackTests
             _controlLoss = controlLoss;
             _oneWayMs = Math.Max(1, rttMs / 2);
             _retransmitMs = retransmitMs;
+            _dropPredicate = dropPredicate;
             Receiver = new CodedDatagramReceiver(7, options, Negotiated, rttMs,
                 data => { _received.Write(data); return true; },
                 () => Eof = true,
@@ -73,8 +75,10 @@ public sealed class TcpFecFeedbackTests
             byte[] copy = datagram.ToArray();
             WireBytes += copy.Length;
             DatagramsSent++;
+            bool decoded = FecDatagramCodec.TryDecode(copy, out FecDatagramHeader header, out _);
+            if (decoded && _dropPredicate is not null && _dropPredicate(header)) { DatagramsDropped++; return; }
             if (_dataLoss > 0 && _dataRandom.NextDouble() < _dataLoss) { DatagramsDropped++; return; }
-            if (FecDatagramCodec.TryDecode(copy, out FecDatagramHeader header, out _))
+            if (decoded)
             {
                 int parity = header.Type == FecDatagramType.Repair ? header.ParitySeq + 1 : 0;
                 if (!_maxParityPerBlock.TryGetValue(header.BlockId, out int old) || parity > old) _maxParityPerBlock[header.BlockId] = parity;
@@ -186,6 +190,38 @@ public sealed class TcpFecFeedbackTests
         Assert.True(sim.Sender.LossSamplesObserved >= minSamples, diag);
         Assert.True(sim.Sender.LossEstimate >= loss * 0.5 && sim.Sender.LossEstimate <= Math.Min(0.35, loss * 3.0 + 0.05), diag);
         if (controlLoss == 0) Assert.Equal(0L, sim.Sender.StaleReportsRejected);
+    }
+
+    [Fact]
+    public void Lost_last_data_symbol_recovered_by_parity_with_unknown_length_is_retransmitted_without_fin()
+    {
+        // The last DATA symbol carries the only copy of its length. Parity can reconstruct its
+        // bytes before FIN/higher-block knowledge exists, but the receiver must keep reporting
+        // that symbol as missing so the sender retains the block and directly resends DATA.
+        // Otherwise the sender sees missingCount==0, drops the unacked block, and both sides
+        // wait forever: the receiver for a length, the sender for a K=15 partial echo.
+        QuicFecOptions options = Options(maxBlockK: 8, maxParityR: 8, symbolBytes: 64, reportIntervalMs: 20, direct: true);
+        bool dropped = false;
+        var sim = new FeedbackSim(options, symbolBytes: 64, rttMs: 120, seed: 7, dataLoss: 0.0, controlLoss: 0.0,
+            retransmitMs: 120, initialLoss: 0.05, dropPredicate: header =>
+            {
+                if (dropped || header.Mode != FecDatagramMode.Tcp || header.Type != FecDatagramType.Data
+                    || header.BlockId != 0 || header.SymbolIndex != 7) return false;
+                dropped = true;
+                return true;
+            });
+        byte[] payload = new byte[8 * 64];
+        new Random(7).NextBytes(payload);
+        sim.Sender.Write(payload, sim.Now);
+        while (sim.Now < 1500 && (sim.Received.Length < payload.Length || sim.Sender.UnackedBlockCount != 0)) sim.Advance(1);
+        string diag = $"dropped={dropped} elapsed={sim.Now} received={sim.Received.Length}/{payload.Length} completed={sim.Receiver.BlocksCompleted} decoded={sim.Receiver.BlocksDecoded} unacked={sim.Sender.UnackedBlockCount} direct={sim.Sender.DirectRetransmits} directRounds={sim.Sender.DirectRetransmitRounds} report={sim.ReportFramesSent} aborted={sim.Sender.IsAborted}";
+        Assert.True(dropped, diag);
+        Assert.False(sim.Eof, diag);
+        Assert.False(sim.Sender.IsAborted, diag);
+        Assert.Equal(payload, sim.Received);
+        Assert.Equal(1L, sim.Receiver.BlocksCompleted);
+        Assert.True(sim.Sender.DirectRetransmits > 0, diag);
+        Assert.Equal(0, sim.Sender.UnackedBlockCount);
     }
 
     [Fact]

@@ -100,15 +100,19 @@ public readonly record struct FecCapabilities(
             error = FecProtocolError.InvalidVersion;
             return false;
         }
-        if (!client.SupportsFeedbackV2 || !server.SupportsFeedbackV2)
-        {
-            error = FecProtocolError.MissingFeedbackV2;
-            return false;
-        }
         var flags = (FecCapabilityFlags)((byte)client.Flags & (byte)server.Flags);
         if ((flags & (FecCapabilityFlags.TcpFec | FecCapabilityFlags.UdpFec)) == FecCapabilityFlags.None)
         {
             error = FecProtocolError.NoCommonCapability;
+            return false;
+        }
+        // SYNC/REPORT_V2 is the TCP FEC feedback contract only. UDP-only profiles use
+        // PLAIN/DATA/REPAIR frames and must remain negotiable without FeedbackV2; if the
+        // intersection includes TCP FEC, both peers still need V2 or admission fails closed.
+        if ((flags & FecCapabilityFlags.TcpFec) != 0
+            && (!client.SupportsFeedbackV2 || !server.SupportsFeedbackV2))
+        {
+            error = FecProtocolError.MissingFeedbackV2;
             return false;
         }
         negotiated = new FecCapabilities(

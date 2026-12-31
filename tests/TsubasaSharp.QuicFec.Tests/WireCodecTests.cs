@@ -287,6 +287,35 @@ public sealed class WireCodecTests
         Assert.Equal(FecProtocolError.NoCommonCapability, noCommon);
     }
 
+    [Fact]
+    public void Udp_only_capabilities_negotiate_without_feedback_v2_but_tcp_still_requires_it()
+    {
+        var udpClient = new FecCapabilities(1, FecCapabilityFlags.UdpFec, 64, 96, 1400);
+        var udpServer = new FecCapabilities(1, FecCapabilityFlags.UdpFec, 32, 48, 1200);
+        Assert.True(FecCapabilities.TryNegotiate(udpClient, udpServer, out FecCapabilities negotiated, out FecProtocolError error));
+        Assert.Equal(FecProtocolError.None, error);
+        Assert.Equal(new FecCapabilities(1, FecCapabilityFlags.UdpFec, 32, 48, 1200), negotiated);
+        Assert.True(negotiated.SupportsUdp);
+        Assert.False(negotiated.SupportsTcp);
+        Assert.False(negotiated.SupportsFeedbackV2);
+
+        // FeedbackV2 on one side does not enter the negotiated UDP-only flags.
+        Assert.True(FecCapabilities.TryNegotiate(
+            udpClient,
+            new FecCapabilities(1, FecCapabilityFlags.UdpFec | FecCapabilityFlags.FeedbackV2, 32, 48, 1200),
+            out FecCapabilities udpExtra,
+            out _));
+        Assert.Equal(negotiated, udpExtra);
+
+        // If the flag intersection includes TCP FEC, missing FeedbackV2 on either side still
+        // fails closed even though UDP is also common.
+        Assert.False(FecCapabilities.TryNegotiate(
+            new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.UdpFec, 64, 96, 1400),
+            new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.UdpFec, 64, 96, 1400),
+            out _, out FecProtocolError mixedMissing));
+        Assert.Equal(FecProtocolError.MissingFeedbackV2, mixedMissing);
+    }
+
     private static void AssertCapabilityInvalid(byte[] bytes, FecProtocolError expected)
     {
         Assert.False(FecCapabilities.TryDecode(bytes, out _, out FecProtocolError error));

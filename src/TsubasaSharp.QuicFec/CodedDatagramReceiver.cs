@@ -779,7 +779,7 @@ public sealed class CodedDatagramReceiver : IDisposable
                 : block.ParityCount;
             entries[i] = new FecReportV2Entry(
                 block.BlockId,
-                block.DecodedDataMask,
+                GetLiveReportMask(block),
                 (ushort)Math.Min(block.ParityCount, _rMax),
                 (byte)BitOperations.PopCount(block.DataMask),
                 (byte)Math.Min(rawParity, CauchyReedSolomon.MaxParityR));
@@ -856,6 +856,28 @@ public sealed class CodedDatagramReceiver : IDisposable
                 groupEntries.ToArray()));
             ReportCount++;
         }
+    }
+
+    // A recovered non-final last symbol has no length on the wire: only FIN or DATA carries it.
+    // Until either the last symbol arrives, FIN names this block, or a later block proves this
+    // one non-final, TryDeliver deliberately waits. Do not tell the sender that such a block is
+    // fully decoded: it would drop the block from its unacknowledged set and never resend the
+    // one DATA symbol whose length the receiver still needs. The completion counts above are
+    // still raw/decoded masks; this only narrows the live delivery mask so direct retransmit
+    // resends that symbol. Blocks blocked transiently by application backpressure have a known
+    // length and remain fully acknowledged here.
+    private ulong GetLiveReportMask(ReceiveBlock block)
+    {
+        ulong mask = block.DecodedDataMask;
+        int k = block.KActual;
+        if (k <= 1) return mask;
+        int last = k - 1;
+        if (block.DataLengths is null || block.DataLengths[last] != 0) return mask;
+        bool finalKnown = _fin is not null && _fin.LastBlockId == block.BlockId;
+        bool knownNotFinal = (_fin is not null && _fin.LastBlockId > block.BlockId)
+            || _highestSeenBlockId > block.BlockId;
+        if (!finalKnown && !knownNotFinal) mask &= ~(1UL << last);
+        return mask;
     }
 
     private static int CountParityBelow(ulong low, ulong high, int planned)
