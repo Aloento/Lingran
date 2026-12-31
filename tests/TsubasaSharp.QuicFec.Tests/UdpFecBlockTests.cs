@@ -1189,4 +1189,49 @@ public sealed class UdpFecBlockTests
         Assert.Equal(1, halfSender.TargetUnmetBlocks);
         Assert.Equal(64 + 80, halfSink.Datagrams.Count);
     }
+
+    [Fact]
+    public void Zero_parity_budget_reports_target_unmet_under_nonzero_loss()
+    {
+        UdpFecOptions defaults = new() { Enabled = true };
+        foreach (double p in new[] { 0.0, 0.05, 0.40 })
+        {
+            foreach ((int maxR, double overhead) in new[] { (0, defaults.MaxOverheadRatio), (defaults.MaxParityR, 0.0), (0, 0.0) })
+            {
+                int r = FecRedundancy.ChooseRepairCount(64, p, defaults.TargetResidual, maxR, overhead, out bool met);
+                Assert.Equal(0, r);
+                Assert.Equal(p == 0.0, met);
+                if (p > 0.0)
+                    Assert.True(FecRedundancy.BlockFailureProbability(64, 0, p) > defaults.TargetResidual);
+            }
+        }
+        // A tiny but non-zero ratio rounds its parity budget down to r=0 and must also report unmet.
+        int smallBudget = FecRedundancy.ChooseRepairCount(64, 0.40, defaults.TargetResidual, 96, 0.01, out bool smallMet);
+        Assert.Equal(0, smallBudget);
+        Assert.False(smallMet);
+    }
+
+    [Fact]
+    public void Sender_counts_zero_budget_blocks_as_target_unmet()
+    {
+        (string Label, UdpFecOptions Options, double Loss)[] cases =
+        {
+            ("maxParityR=0 loss-5", Options(k: 64, r: 0, symbolBytes: 1400), 0.05),
+            ("maxParityR=0 loss-40", Options(k: 64, r: 0, symbolBytes: 1400), 0.40),
+            ("maxOverheadRatio=0 loss-5", Options(k: 64, r: 96, symbolBytes: 1400, overhead: 0.0), 0.05),
+            ("maxOverheadRatio=0 loss-40", Options(k: 64, r: 96, symbolBytes: 1400, overhead: 0.0), 0.40),
+        };
+        foreach ((string label, UdpFecOptions options, double loss) in cases)
+        {
+            UdpFecSender sender = NewSender(options, initialLoss: loss);
+            DatagramSink sink = new();
+            byte[] payload = Payload(9, 1100);
+            for (int i = 0; i < 64; i++) Assert.True(sender.Send(payload, 1000, sink.Send), label);
+            Assert.Equal(1, sender.BlocksClosed);
+            Assert.Equal(0, sender.RepairSymbolsSent);
+            Assert.Equal(64, sender.DataSymbolsSent);
+            Assert.Equal(64, sink.Datagrams.Count);
+            Assert.Equal(1, sender.TargetUnmetBlocks);
+        }
+    }
 }

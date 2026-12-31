@@ -248,13 +248,11 @@ public sealed class UdpFecSender
         for (int i = 0; i < k; i++) width = Math.Max(width, _blockLengths[i]);
         for (int i = 0; i < k; i++)
             _blockBuffer.AsSpan(i * _maxSymbolBytes + _blockLengths[i], width - _blockLengths[i]).Clear();
-        int repairCount = 0;
-        if (_rMax > 0)
-        {
-            repairCount = FecRedundancy.ChooseRepairCount(
-                k, _lossEstimate, _options.TargetResidual, _rMax, _options.MaxOverheadRatio, out bool targetMet);
-            if (!targetMet) _targetUnmetBlocks++;
-        }
+        // Evaluate the policy even when _rMax is zero so zero-budget blocks are reported as
+        // target-unmet under non-zero loss (ChooseRepairCount returns targetMet=(p==0)).
+        int repairCount = FecRedundancy.ChooseRepairCount(
+            k, _lossEstimate, _options.TargetResidual, _rMax, _options.MaxOverheadRatio, out bool targetMet);
+        if (!targetMet) _targetUnmetBlocks++;
         Span<byte> repairHeader = stackalloc byte[UdpFecProtocol.CodedHeaderLength];
         for (int row = 0; row < repairCount; row++)
         {
