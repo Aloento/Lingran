@@ -338,8 +338,8 @@ internal static class WindowsL3ClientTunPlanner
             }
         }
 
-        int plannedMetric4 = captureFamilies.Contains(4) ? Math.Min(ip4.Metric, options.TunInterfaceMetric) : ip4.Metric;
-        int plannedMetric6 = captureFamilies.Contains(6) ? Math.Min(ip6.Metric, options.TunInterfaceMetric) : ip6.Metric;
+        int plannedMetric4 = PlanTunInterfaceMetric(snapshot, adapter.InterfaceIndex, ip4, 4, captureFamilies.Contains(4), compactFamilies.Contains(4), options);
+        int plannedMetric6 = PlanTunInterfaceMetric(snapshot, adapter.InterfaceIndex, ip6, 6, captureFamilies.Contains(6), compactFamilies.Contains(6), options);
         WindowsL3Desired desired = new()
         {
             Ipv4 = new WindowsL3InterfaceDesired
@@ -561,6 +561,30 @@ internal static class WindowsL3ClientTunPlanner
         int compactV6 = compactFamilies.Contains(6) ? 1 : 0;
         string description = $"Windows L3 client TUN plan for '{adapter.Name}' (lease addresses: {desired.Addresses.Count}; IPv4 captures: {v4Captures}; IPv6 captures: {v6Captures}; compact full-tunnel defaults: IPv4={compactV4}, IPv6={compactV6}; bypass routes added: {bypassAdded} (on-link: {bypassOnLink}), skipped as already satisfied/local-special: {bypassSkipped - bypassUnrouted}, left unrouted without a physical default: {bypassUnrouted}; owned inbound ICMP allowance rules: {desired.FirewallRules.Count}); DNS and proxy are not changed.";
         return new WindowsL3Decision(baseline, desired, baselineHash, desiredHash, description);
+    }
+
+    private static int PlanTunInterfaceMetric(WindowsL3Snapshot snapshot, int adapterInterfaceIndex, WindowsL3IpInterface current,
+        int family, bool captureFamily, bool compactFamily, WindowsPlatformOptions options)
+    {
+        int planned = captureFamily ? Math.Min(current.Metric, options.TunInterfaceMetric) : current.Metric;
+        if (!compactFamily) return planned;
+        IpPrefix familyDefault = family == 4 ? IpPrefix.IPv4All : IpPrefix.IPv6All;
+        int? lowestExistingEffective = null;
+        foreach (WindowsL3Route existing in snapshot.Routes.Where(route => route.InterfaceIndex != adapterInterfaceIndex && route.Prefix == familyDefault))
+        {
+            int effective = checked(GetInterfaceMetric(snapshot, existing.InterfaceIndex, family) + existing.RouteMetric);
+            lowestExistingEffective = lowestExistingEffective is null ? effective : Math.Min(lowestExistingEffective.Value, effective);
+        }
+        if (lowestExistingEffective is null) return planned;
+        // A compact default capture shares the default prefix with the physical default route, so Windows selects it only
+        // when its effective metric (interface metric + capture route metric) is strictly lower. Lower the owned TUN
+        // interface metric down to the documented minimum of 1 when the host's physical interface metric is low (for
+        // example Windows Server 2025 reports a 10 Gbps adapter with interface metric 5 and effective default metric 6).
+        // If even metric 1 + CaptureRouteMetric cannot win, keep the minimum and let the capture loop fail closed with
+        // route.metric-conflict instead of installing a default that would lose route selection.
+        int maxWinningInterfaceMetric = checked(lowestExistingEffective.Value - options.CaptureRouteMetric - 1);
+        int adjustmentCeiling = maxWinningInterfaceMetric >= 1 ? maxWinningInterfaceMetric : 1;
+        return Math.Min(planned, adjustmentCeiling);
     }
 
     private static HashSet<int> ComputeCompactCaptureFamilies(ParsedRequirements parsed)

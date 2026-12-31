@@ -888,22 +888,63 @@ public sealed class WindowsL3ClientTunPlatformTests
     }
 
     [Fact]
-    public async Task CompactFullTunnelRejectsExistingPhysicalDefaultWithBetterEffectiveMetric()
+    public async Task CompactFullTunnelRejectsExistingPhysicalDefaultWithUnbeatableEffectiveMetric()
     {
         var fake = new FakeWindowsL3PowerShellRunner();
         fake.Routes.RemoveAll(route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex && route.DestinationPrefix == "192.0.2.0/24");
-        fake.Interface(FakeWindowsL3PowerShellRunner.PhysicalIndex, "IPv4").InterfaceMetric = 3;
+        // Interface metric 2 + route metric 0 equals the minimum possible Wintun capture effective metric
+        // (interface metric 1 + capture route metric 1), so the compact default cannot win route selection.
+        fake.Interface(FakeWindowsL3PowerShellRunner.PhysicalIndex, "IPv4").InterfaceMetric = 2;
         string dir = NewStateDirectory();
         try
         {
             await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
             WindowsPlatformBackendException failure = await AssertApplyFailsAsync(platform, Lease(3), PlannedFullTunnel(), "route.metric-conflict");
-            Assert.Contains("would have effective metric 6", failure.Message);
-            Assert.Contains("effective metric 3", failure.Message);
+            Assert.Contains("would have effective metric 2", failure.Message);
+            Assert.Contains("has effective metric 2", failure.Message);
             Assert.Equal(0, fake.MutationCount);
             Assert.Empty(fake.TunAddresses);
             Assert.Empty(fake.FirewallRules);
             Assert.Empty(JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task CompactFullTunnelLowersTunInterfaceMetricToBeatLowMetricPhysicalDefault()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        fake.Routes.RemoveAll(route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex && route.DestinationPrefix == "192.0.2.0/24");
+        // Mirrors windows-latest Windows Server 2025: the physical default route has effective metric 5; the default
+        // WindowsPlatformOptions values (TUN interface metric 5 + capture route metric 1 = 6) would lose or tie. The
+        // planner must lower the owned TUN interface metric to 3 so captured defaults have effective metric 4.
+        fake.Interface(FakeWindowsL3PowerShellRunner.PhysicalIndex, "IPv4").InterfaceMetric = 5;
+        fake.Interface(FakeWindowsL3PowerShellRunner.PhysicalIndex, "IPv6").InterfaceMetric = 5;
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            string[] baselineAddresses = fake.AddressLines();
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            await platform.ApplyAsync(Lease(3), PlannedFullTunnel());
+            Assert.Equal(3, fake.Interface(FakeWindowsL3PowerShellRunner.TunIndex, "IPv4").InterfaceMetric);
+            Assert.Equal(3, fake.Interface(FakeWindowsL3PowerShellRunner.TunIndex, "IPv6").InterfaceMetric);
+            Assert.Equal("Disabled", fake.Interface(FakeWindowsL3PowerShellRunner.TunIndex, "IPv4").AutomaticMetric);
+            Assert.Equal("Disabled", fake.Interface(FakeWindowsL3PowerShellRunner.TunIndex, "IPv6").AutomaticMetric);
+            Assert.Equal(5, fake.Interface(FakeWindowsL3PowerShellRunner.PhysicalIndex, "IPv4").InterfaceMetric);
+            Assert.Equal(5, fake.Interface(FakeWindowsL3PowerShellRunner.PhysicalIndex, "IPv6").InterfaceMetric);
+            Assert.Contains(fake.Routes, route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex
+                && route.DestinationPrefix == "0.0.0.0/0" && route.RouteMetric == 1);
+            Assert.Contains(fake.Routes, route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex
+                && route.DestinationPrefix == "::/0" && route.RouteMetric == 1);
+            await platform.RollbackAsync();
+            AssertBaselineTun(fake);
+            Assert.Equal(baselineRoutes, fake.RouteLines());
+            Assert.Equal(baselineAddresses, fake.AddressLines());
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
         }
         finally
         {
