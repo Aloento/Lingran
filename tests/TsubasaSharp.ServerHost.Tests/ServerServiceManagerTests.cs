@@ -182,7 +182,7 @@ public sealed class ServerServiceManagerTests
             if (arguments[0] == "is-active")
             {
                 activeChecks++;
-                return activeChecks == 1 ? Fail(3, "inactive\n") : Ok();
+                return activeChecks == 1 ? Fail(3, "inactive\n") : Ok("active\n");
             }
             return arguments[0] == "daemon-reload" ? Ok() : arguments[0] == "enable" ? Ok() : Fail(99, error: "unexpected");
         });
@@ -190,10 +190,10 @@ public sealed class ServerServiceManagerTests
         Assert.Equal(ServerServiceInstallOutcome.Started, outcome);
         Assert.Equal(
             [
-                "is-active --quiet " + ServiceName + ".service",
+                "is-active " + ServiceName + ".service",
                 "daemon-reload",
                 "enable --now " + ServiceName + ".service",
-                "is-active --quiet " + ServiceName + ".service",
+                "is-active " + ServiceName + ".service",
             ],
             runner.Calls.Select(call => call.Joined).ToArray());
         Assert.Equal(MakeLinuxDefinition().RenderSystemdUnit(), files.GetText(LinuxUnitPath));
@@ -204,15 +204,15 @@ public sealed class ServerServiceManagerTests
     public async Task Linux_Install_ActiveUnitRestartsAndVerifiesActive()
     {
         var files = MakeLinuxFiles();
-        var runner = new ScriptedRunner((_, arguments) => arguments[0] is "is-active" or "daemon-reload" or "restart" ? Ok() : Fail(99, error: "unexpected"));
+        var runner = new ScriptedRunner((_, arguments) => arguments[0] == "is-active" ? Ok("active\n") : arguments[0] is "daemon-reload" or "restart" ? Ok() : Fail(99, error: "unexpected"));
         ServerServiceInstallOutcome outcome = await MakeLinuxInstaller(runner, files).InstallAsync(MakeLinuxDefinition());
         Assert.Equal(ServerServiceInstallOutcome.Restarted, outcome);
         Assert.Equal(
             [
-                "is-active --quiet " + ServiceName + ".service",
+                "is-active " + ServiceName + ".service",
                 "daemon-reload",
                 "restart " + ServiceName + ".service",
-                "is-active --quiet " + ServiceName + ".service",
+                "is-active " + ServiceName + ".service",
             ],
             runner.Calls.Select(call => call.Joined).ToArray());
         Assert.DoesNotContain(runner.Calls, call => call.Joined.StartsWith("enable", StringComparison.Ordinal));
@@ -225,7 +225,7 @@ public sealed class ServerServiceManagerTests
         var files = MakeLinuxFiles();
         var runner = new ScriptedRunner((_, arguments) => arguments[0] switch
         {
-            "is-active" => Ok(),
+            "is-active" => Ok("active\n"),
             "daemon-reload" => Ok(),
             "restart" => Fail(1, error: "restart failed"),
             _ => Fail(99, error: "unexpected"),
@@ -245,7 +245,7 @@ public sealed class ServerServiceManagerTests
         int activeChecks = 0;
         var runner = new ScriptedRunner((_, arguments) =>
         {
-            if (arguments[0] == "is-active") { activeChecks++; return activeChecks == 1 ? Fail(3) : Fail(1, "inactive\n"); }
+            if (arguments[0] == "is-active") { activeChecks++; return activeChecks == 1 ? Fail(3, "inactive\n") : Fail(1, "inactive\n"); }
             return arguments[0] is "daemon-reload" or "enable" ? Ok() : Fail(99);
         });
         ServerServiceException error = await Assert.ThrowsAsync<ServerServiceException>(() => MakeLinuxInstaller(runner, files).InstallAsync(MakeLinuxDefinition()));
@@ -260,7 +260,7 @@ public sealed class ServerServiceManagerTests
         var files = MakeLinuxFiles();
         var runner = new ScriptedRunner((_, arguments) => arguments[0] switch
         {
-            "is-active" => Fail(3),
+            "is-active" => Fail(3, "inactive\n"),
             "daemon-reload" => Ok(),
             "enable" => Fail(1, error: "enable failed"),
             _ => Fail(99),
@@ -269,6 +269,34 @@ public sealed class ServerServiceManagerTests
         Assert.Equal(ServerServiceErrorCodes.CommandFailed, error.Code);
         Assert.Contains("failed to enable and start systemd unit " + ServiceName + ".service", error.Message, StringComparison.Ordinal);
         Assert.True(files.FileExists(LinuxUnitPath));
+    }
+
+    [Fact]
+    public async Task Linux_Install_IsActiveErrorDoesNotTreatUnitAsInactive()
+    {
+        var files = MakeLinuxFiles();
+        var runner = new ScriptedRunner((_, arguments) => arguments[0] == "is-active" ? Fail(1, "Failed to connect to bus\n", "error") : Fail(99));
+        ServerServiceException error = await Assert.ThrowsAsync<ServerServiceException>(() => MakeLinuxInstaller(runner, files).InstallAsync(MakeLinuxDefinition()));
+        Assert.Equal(ServerServiceErrorCodes.CommandFailed, error.Code);
+        Assert.Contains("failed to report a stable state", error.Message, StringComparison.Ordinal);
+        Assert.Contains("unit file was not changed", error.Message, StringComparison.Ordinal);
+        Assert.False(files.FileExists(LinuxUnitPath));
+        Assert.Single(runner.Calls);
+        Assert.Equal("is-active " + ServiceName + ".service", runner.Calls[0].Joined);
+    }
+
+    [Fact]
+    public async Task Linux_Uninstall_IsActiveErrorKeepsUnitAndFails()
+    {
+        var files = MakeLinuxFiles();
+        files.AddFile(LinuxUnitPath, "existing unit\n");
+        var runner = new ScriptedRunner((_, arguments) => arguments[0] == "disable" ? Ok() : arguments[0] == "is-active" ? Fail(1, "Failed to connect to bus\n", "error") : Fail(99));
+        ServerServiceException error = await Assert.ThrowsAsync<ServerServiceException>(() => MakeLinuxInstaller(runner, files).UninstallAsync(ServiceName));
+        Assert.Equal(ServerServiceErrorCodes.CommandFailed, error.Code);
+        Assert.Contains("could not verify that systemd unit " + ServiceName + ".service is inactive after disable --now", error.Message, StringComparison.Ordinal);
+        Assert.Contains("unit file was kept", error.Message, StringComparison.Ordinal);
+        Assert.Equal("existing unit\n", files.GetText(LinuxUnitPath));
+        Assert.DoesNotContain(runner.Calls, call => call.Joined == "daemon-reload");
     }
 
     [Fact]
@@ -314,7 +342,7 @@ public sealed class ServerServiceManagerTests
     {
         var files = MakeLinuxFiles();
         files.AddFile(LinuxUnitPath, "existing unit\n");
-        var runner = new ScriptedRunner((_, arguments) => arguments[0] is "disable" or "is-active" ? Ok() : Fail(99));
+        var runner = new ScriptedRunner((_, arguments) => arguments[0] == "disable" ? Ok() : arguments[0] == "is-active" ? Ok("active\n") : Fail(99));
         ServerServiceException error = await Assert.ThrowsAsync<ServerServiceException>(() => MakeLinuxInstaller(runner, files).UninstallAsync(ServiceName));
         Assert.Equal(ServerServiceErrorCodes.ReadbackFailed, error.Code);
         Assert.Contains("is still active after disable --now; unit file was kept", error.Message, StringComparison.Ordinal);
@@ -340,7 +368,7 @@ public sealed class ServerServiceManagerTests
         Assert.Equal(
             [
                 "disable --now " + ServiceName + ".service",
-                "is-active --quiet " + ServiceName + ".service",
+                "is-active " + ServiceName + ".service",
                 "daemon-reload",
             ],
             runner.Calls.Select(call => call.Joined).ToArray());
@@ -579,13 +607,36 @@ public sealed class ServerServiceManagerTests
     }
 
     [Fact]
-    public async Task MacOs_Uninstall_AbsentReturnsNotInstalledWithoutCalls()
+    public async Task MacOs_Uninstall_AbsentAndNotLoadedReturnsNotInstalled()
     {
         var files = MakeMacFiles();
-        var runner = new ScriptedRunner((_, _) => Ok());
+        var runner = new ScriptedRunner((_, arguments) => arguments[0] == "print" ? LaunchdNotLoaded() : Fail(99));
         ServerServiceUninstallOutcome outcome = await MakeMacInstaller(runner, files).UninstallAsync(ServiceName);
         Assert.Equal(ServerServiceUninstallOutcome.NotInstalled, outcome);
-        Assert.Empty(runner.Calls);
+        Assert.Equal(["print system/" + ServiceName], runner.Calls.Select(call => call.Joined).ToArray());
+    }
+
+    [Fact]
+    public async Task MacOs_Uninstall_AbsentPlistButLoadedJobBootsOut()
+    {
+        var files = MakeMacFiles();
+        bool loaded = true;
+        var runner = new ScriptedRunner((_, arguments) =>
+        {
+            if (arguments[0] == "print") return loaded ? Ok("job state = running\n") : LaunchdNotLoaded();
+            if (arguments[0] == "bootout") { loaded = false; return Ok(); }
+            return Fail(99);
+        });
+        ServerServiceUninstallOutcome outcome = await MakeMacInstaller(runner, files).UninstallAsync(ServiceName);
+        Assert.Equal(ServerServiceUninstallOutcome.Uninstalled, outcome);
+        Assert.False(files.FileExists(MacPlistPath));
+        Assert.Equal(
+            [
+                "print system/" + ServiceName,
+                "bootout system/" + ServiceName,
+                "print system/" + ServiceName,
+            ],
+            runner.Calls.Select(call => call.Joined).ToArray());
     }
 
     [Fact]
@@ -887,6 +938,15 @@ public sealed class ServerServiceManagerTests
         ServerServiceException error = await Assert.ThrowsAsync<ServerServiceException>(() => MakeWindowsInstaller(runner, files).InstallAsync(MakeWindowsDefinition()));
         Assert.Equal(ServerServiceErrorCodes.MissingTool, error.Code);
         Assert.Empty(runner.Calls);
+    }
+
+    [Fact]
+    public void CommandRunner_DefaultTimeoutIs15SecondsAndServiceCommandsUse45Seconds()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(15), L3ProcessCommandRunner.DefaultTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(15), new L3ProcessCommandRunner().Timeout);
+        Assert.Equal(TimeSpan.FromSeconds(45), new L3ProcessCommandRunner(TimeSpan.FromSeconds(45)).Timeout);
+        Assert.Equal(45, ServerServiceCommandLine.ServiceCommandTimeoutSeconds);
     }
 
     [Fact]

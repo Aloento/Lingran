@@ -9,6 +9,9 @@ namespace TsubasaSharp.ServerHost;
 /// </summary>
 internal static class ServerServiceCommandLine
 {
+    internal const int ServiceCommandTimeoutSeconds = 45;
+    private static IL3CommandRunner CreateRunner() => new L3ProcessCommandRunner(TimeSpan.FromSeconds(ServiceCommandTimeoutSeconds));
+
     internal const string Usage =
         "Usage:\n" +
         "  TsubasaSharp.ServerHost service install --config <file> [--name <name>] [--user <user>] [--group <group>] [--dry-run]\n" +
@@ -154,7 +157,7 @@ internal static class ServerServiceCommandLine
             }
             var windowsLayout = new WindowsScmLayout();
             var windowsInstaller = new WindowsScmServiceInstaller(
-                new L3ProcessCommandRunner(), new ServerServiceFileSystem(), windowsLayout);
+                CreateRunner(), new ServerServiceFileSystem(), windowsLayout);
             ServerServiceInstallOutcome outcome = await windowsInstaller.InstallAsync(windowsDefinition, !parsed.NoStart, cancellationToken).ConfigureAwait(false);
             if (outcome == ServerServiceInstallOutcome.Started)
                 output.WriteLine("Installed and started Windows service '" + name + "'. Log file: " + logPath);
@@ -196,7 +199,7 @@ internal static class ServerServiceCommandLine
         if (systemd)
         {
             var layout = new LinuxSystemdLayout();
-            var installer = new LinuxSystemdServiceInstaller(new L3ProcessCommandRunner(), new ServerServiceFileSystem(), layout);
+            var installer = new LinuxSystemdServiceInstaller(CreateRunner(), new ServerServiceFileSystem(), layout);
             ServerServiceInstallOutcome outcome = await installer.InstallAsync(definition, cancellationToken).ConfigureAwait(false);
             string unitPath = layout.UnitPath(name);
             output.WriteLine(outcome == ServerServiceInstallOutcome.Restarted
@@ -208,7 +211,7 @@ internal static class ServerServiceCommandLine
         else
         {
             var layout = new MacOsLaunchdLayout();
-            var installer = new MacOsLaunchdServiceInstaller(new L3ProcessCommandRunner(), new ServerServiceFileSystem(), layout);
+            var installer = new MacOsLaunchdServiceInstaller(CreateRunner(), new ServerServiceFileSystem(), layout);
             ServerServiceInstallOutcome outcome = await installer.InstallAsync(definition, cancellationToken).ConfigureAwait(false);
             string plistPath = layout.PlistPath(name);
             output.WriteLine(outcome == ServerServiceInstallOutcome.Restarted
@@ -225,7 +228,7 @@ internal static class ServerServiceCommandLine
         if (platform == ServerServicePlatform.Linux)
         {
             var layout = new LinuxSystemdLayout();
-            var installer = new LinuxSystemdServiceInstaller(new L3ProcessCommandRunner(), new ServerServiceFileSystem(), layout);
+            var installer = new LinuxSystemdServiceInstaller(CreateRunner(), new ServerServiceFileSystem(), layout);
             ServerServiceUninstallOutcome outcome = await installer.UninstallAsync(name, cancellationToken).ConfigureAwait(false);
             output.WriteLine(outcome == ServerServiceUninstallOutcome.Uninstalled
                 ? "Removed systemd unit " + layout.UnitPath(name) + "."
@@ -234,7 +237,7 @@ internal static class ServerServiceCommandLine
         else if (platform == ServerServicePlatform.MacOs)
         {
             var layout = new MacOsLaunchdLayout();
-            var installer = new MacOsLaunchdServiceInstaller(new L3ProcessCommandRunner(), new ServerServiceFileSystem(), layout);
+            var installer = new MacOsLaunchdServiceInstaller(CreateRunner(), new ServerServiceFileSystem(), layout);
             ServerServiceUninstallOutcome outcome = await installer.UninstallAsync(name, cancellationToken).ConfigureAwait(false);
             output.WriteLine(outcome == ServerServiceUninstallOutcome.Uninstalled
                 ? "Removed launchd job " + layout.PlistPath(name) + "."
@@ -243,7 +246,7 @@ internal static class ServerServiceCommandLine
         else
         {
             var layout = new WindowsScmLayout();
-            var installer = new WindowsScmServiceInstaller(new L3ProcessCommandRunner(), new ServerServiceFileSystem(), layout);
+            var installer = new WindowsScmServiceInstaller(CreateRunner(), new ServerServiceFileSystem(), layout);
             ServerServiceUninstallOutcome outcome = await installer.UninstallAsync(name, cancellationToken).ConfigureAwait(false);
             output.WriteLine(outcome == ServerServiceUninstallOutcome.Uninstalled
                 ? "Removed Windows service '" + name + "'."
@@ -260,19 +263,19 @@ internal static class ServerServiceCommandLine
         if (platform == ServerServicePlatform.Linux)
         {
             var layout = new LinuxSystemdLayout();
-            var installer = new LinuxSystemdServiceInstaller(new L3ProcessCommandRunner(), new ServerServiceFileSystem(), layout);
+            var installer = new LinuxSystemdServiceInstaller(CreateRunner(), new ServerServiceFileSystem(), layout);
             result = await installer.StatusAsync(name, cancellationToken).ConfigureAwait(false);
         }
         else if (platform == ServerServicePlatform.MacOs)
         {
             var layout = new MacOsLaunchdLayout();
-            var installer = new MacOsLaunchdServiceInstaller(new L3ProcessCommandRunner(), new ServerServiceFileSystem(), layout);
+            var installer = new MacOsLaunchdServiceInstaller(CreateRunner(), new ServerServiceFileSystem(), layout);
             result = await installer.StatusAsync(name, cancellationToken).ConfigureAwait(false);
         }
         else
         {
             var layout = new WindowsScmLayout();
-            var installer = new WindowsScmServiceInstaller(new L3ProcessCommandRunner(), new ServerServiceFileSystem(), layout);
+            var installer = new WindowsScmServiceInstaller(CreateRunner(), new ServerServiceFileSystem(), layout);
             result = await installer.StatusAsync(name, cancellationToken).ConfigureAwait(false);
         }
         if (!string.IsNullOrEmpty(result.StandardOutput)) output.Write(result.StandardOutput);
@@ -411,4 +414,3 @@ internal static class ServerServiceCommandLine
         internal bool DryRun { get; set; }
     }
 }
-

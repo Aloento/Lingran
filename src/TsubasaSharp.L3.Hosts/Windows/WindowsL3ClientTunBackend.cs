@@ -17,9 +17,10 @@ namespace TsubasaSharp.L3.Hosts.Windows;
 /// Windows NetTCPIP backend for the L3 client TUN. It consumes the Wintun adapter already opened by L3TunHost and
 /// never creates, deletes, resets, or re-opens the adapter. One journal entry captures the complete baseline and
 /// desired lease/capture/bypass state; a write re-validates that the plan still reaches the same desired state, then
-/// executes one ordered batch: interface flags/MTU/metric, lease host addresses, bypass routes, capture routes.
-/// Restore removes only exact owned identities (capture routes, bypass routes, lease addresses) and restores only the
-/// interface scalars it changed. It never touches DNS, proxy, firewall, or WFP state.
+/// executes one ordered batch: interface flags/MTU/metric, lease host addresses, bypass routes, capture routes, and
+/// the scoped inbound translated-ICMP firewall allowances owned by this transaction. Restore removes only exact
+/// owned identities (firewall rules, capture routes, bypass routes, lease addresses) and restores only the
+/// interface scalars it changed. It never touches DNS, proxy, WFP, or foreign firewall rules.
 /// </summary>
 internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJournalAdapterScope
 {
@@ -391,9 +392,9 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
 
     private static WindowsL3Snapshot NormalizeSnapshot(SnapshotDto document)
     {
-        if (document.Adapters is null || document.IpInterfaces is null || document.Addresses is null || document.Routes is null)
+        if (document.Adapters is null || document.IpInterfaces is null || document.Addresses is null || document.Routes is null || document.FirewallRules is null)
         {
-            throw ParseFailure("snapshot JSON is missing one of adapters, ipInterfaces, addresses, or routes");
+            throw ParseFailure("snapshot JSON is missing one of adapters, ipInterfaces, addresses, routes, or firewallRules");
         }
         List<WindowsL3Adapter> adapters = new();
         foreach (AdapterDto? adapter in document.Adapters)
@@ -471,11 +472,97 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
                 route.RouteMetric,
                 RouteProtocolName(route.Protocol)));
         }
+        List<WindowsL3FirewallRule> firewallRules = new();
+        string firewallError = document.FirewallError ?? "";
+        if (string.IsNullOrEmpty(firewallError))
+        {
+            foreach (FirewallRuleDto? rule in document.FirewallRules)
+            {
+                if (rule is null || string.IsNullOrWhiteSpace(rule.Name) || !rule.Name.StartsWith(WindowsL3ClientTunPlanner.FirewallRulePrefix, StringComparison.Ordinal))
+                {
+                    throw ParseFailure("firewall rule record is null or outside the owned TsubasaSharp-L3- name prefix");
+                }
+                if (!string.Equals(rule.DisplayName, rule.Name, StringComparison.Ordinal))
+                {
+                    throw ParseFailure($"firewall rule '{rule.Name}' DisplayName does not match its owned Name");
+                }
+                if (!string.Equals(rule.Direction, "Inbound", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw ParseFailure($"firewall rule '{rule.Name}' Direction '{rule.Direction ?? "<null>"}' is not Inbound");
+                }
+                if (!string.Equals(rule.Action, "Allow", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw ParseFailure($"firewall rule '{rule.Name}' Action '{rule.Action ?? "<null>"}' is not Allow");
+                }
+                if (!string.Equals(rule.Profile, "Any", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw ParseFailure($"firewall rule '{rule.Name}' Profile '{rule.Profile ?? "<null>"}' is not Any");
+                }
+                string protocol = NormalizeFirewallProtocol(rule.Protocol, rule.Name);
+                int icmpType = ParseFirewallIcmpType(rule.IcmpType, rule.Name);
+                string interfaceAlias = rule.InterfaceAlias ?? "";
+                if (string.IsNullOrWhiteSpace(interfaceAlias) || interfaceAlias.Contains(',') || interfaceAlias.Any(char.IsControl))
+                {
+                    throw ParseFailure($"firewall rule '{rule.Name}' has an invalid InterfaceAlias readback");
+                }
+                if (string.IsNullOrWhiteSpace(rule.LocalAddress) || !IPAddress.TryParse(rule.LocalAddress, out IPAddress? localAddress))
+                {
+                    throw ParseFailure($"firewall rule '{rule.Name}' LocalAddress '{rule.LocalAddress ?? "<null>"}' is not a single IP address");
+                }
+                firewallRules.Add(new WindowsL3FirewallRule(
+                    rule.Name,
+                    rule.DisplayName!,
+                    "Inbound",
+                    "Allow",
+                    protocol,
+                    icmpType,
+                    interfaceAlias,
+                    WindowsL3ClientTunPlanner.CanonicalAddress(localAddress),
+                    "Any",
+                    ParseFirewallEnabled(rule.Enabled, rule.Name)));
+            }
+        }
+        if (firewallError.Length > 400) firewallError = firewallError[..400];
         return new WindowsL3Snapshot(
             ImmutableArray.CreateRange(adapters),
             ImmutableArray.CreateRange(interfaces),
             ImmutableArray.CreateRange(addresses),
-            ImmutableArray.CreateRange(routes));
+            ImmutableArray.CreateRange(routes),
+            ImmutableArray.CreateRange(firewallRules),
+            firewallError.Length == 0,
+            firewallError);
+    }
+
+    private static string NormalizeFirewallProtocol(string? protocol, string ruleName)
+    {
+        string value = (protocol ?? "").Trim();
+        if (string.Equals(value, "ICMPv4", StringComparison.OrdinalIgnoreCase) || value == "1") return "ICMPv4";
+        if (string.Equals(value, "ICMPv6", StringComparison.OrdinalIgnoreCase) || value == "58") return "ICMPv6";
+        throw ParseFailure($"firewall rule '{ruleName}' Protocol '{protocol ?? "<null>"}' is not ICMPv4 or ICMPv6");
+    }
+
+    private static int ParseFirewallIcmpType(JsonElement element, string ruleName)
+    {
+        if (element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out int numeric) && numeric is >= 0 and <= 255) return numeric;
+        if (element.ValueKind == JsonValueKind.String
+            && int.TryParse(element.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed)
+            && parsed is >= 0 and <= 255)
+        {
+            return parsed;
+        }
+        throw ParseFailure($"firewall rule '{ruleName}' IcmpType is not a single ICMP type value 0-255");
+    }
+
+    private static bool ParseFirewallEnabled(JsonElement element, string ruleName)
+    {
+        if (element.ValueKind == JsonValueKind.True) return true;
+        if (element.ValueKind == JsonValueKind.False) return false;
+        if (element.ValueKind == JsonValueKind.String
+            && bool.TryParse(element.GetString(), out bool parsed))
+        {
+            return parsed;
+        }
+        throw ParseFailure($"firewall rule '{ruleName}' Enabled is not a boolean value");
     }
 
     private static string RequireFamily(string? family, string what)
@@ -561,6 +648,22 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
         public List<IpInterfaceDto>? IpInterfaces { get; init; }
         public List<AddressDto>? Addresses { get; init; }
         public List<RouteDto>? Routes { get; init; }
+        public List<FirewallRuleDto>? FirewallRules { get; init; }
+        public string? FirewallError { get; init; }
+    }
+
+    private sealed class FirewallRuleDto
+    {
+        public string? Name { get; init; }
+        public string? DisplayName { get; init; }
+        public string? Direction { get; init; }
+        public string? Action { get; init; }
+        public string? Protocol { get; init; }
+        public JsonElement IcmpType { get; init; }
+        public string? InterfaceAlias { get; init; }
+        public string? LocalAddress { get; init; }
+        public string? Profile { get; init; }
+        public JsonElement Enabled { get; init; }
     }
 
     private sealed class AdapterDto
@@ -675,6 +778,7 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
         $WarningPreference = 'SilentlyContinue'
         $VerbosePreference = 'SilentlyContinue'
         $InformationPreference = 'SilentlyContinue'
+        Import-Module NetSecurity -ErrorAction Stop
 
         # Query both address families in one NetTCPIP call per object type. The pre-warmed worker amortizes module
         # import once per platform instead of paying a cold process plus four CIM queries inside every request.
@@ -683,11 +787,48 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
             $ipInterfaces = @(Get-NetIPInterface -PolicyStore ActiveStore -ErrorAction Stop | Select-Object InterfaceIndex, InterfaceAlias, @{Name='AddressFamily';Expression={[string]$_.AddressFamily}}, NlMtu, InterfaceMetric, @{Name='ConnectionState';Expression={[string]$_.ConnectionState}}, @{Name='Dhcp';Expression={[string]$_.Dhcp}}, @{Name='RouterDiscovery';Expression={[string]$_.RouterDiscovery}}, @{Name='AutomaticMetric';Expression={[string]$_.AutomaticMetric}}, @{Name='ManagedAddressConfiguration';Expression={[string]$_.ManagedAddressConfiguration}}, @{Name='OtherStatefulConfiguration';Expression={[string]$_.OtherStatefulConfiguration}}, DadTransmits)
             $addresses = @(Get-NetIPAddress -PolicyStore ActiveStore -ErrorAction Stop | Select-Object InterfaceIndex, InterfaceAlias, @{Name='AddressFamily';Expression={[string]$_.AddressFamily}}, IPAddress, PrefixLength, @{Name='PrefixOrigin';Expression={[string]$_.PrefixOrigin}}, @{Name='SuffixOrigin';Expression={[string]$_.SuffixOrigin}}, @{Name='AddressState';Expression={[string]$_.AddressState}}, SkipAsSource)
             $routes = @(Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop | Select-Object DestinationPrefix, InterfaceIndex, @{Name='AddressFamily';Expression={[string]$_.AddressFamily}}, NextHop, RouteMetric, @{Name='Protocol';Expression={[string]$_.Protocol}})
+            $firewallRules = @()
+            $firewallError = ''
+            try {
+                $ownedFirewallRules = @(Get-CimInstance -Namespace 'root/StandardCimv2' -ClassName 'MSFT_NetFirewallRule' -Filter "DisplayName LIKE 'TsubasaSharp-L3-%'" -ErrorAction Stop)
+                foreach ($rule in $ownedFirewallRules) {
+                    $ruleName = [string]$rule.Name
+                    if (-not $ruleName.StartsWith('TsubasaSharp-L3-', [System.StringComparison]::Ordinal)) { continue }
+                    # The raw CIM enumeration is used only for the zero-match-safe name scan. Re-read the matched rule
+                    # through Get-NetFirewallRule so enum properties (Direction/Action/Profile/Enabled) are emitted as
+                    # their typed names rather than raw uint16 values.
+                    $typedRules = @(Get-NetFirewallRule -Name $ruleName -ErrorAction Stop)
+                    if ($typedRules.Count -ne 1) { throw ('Owned firewall rule lookup was not unique: ' + $ruleName) }
+                    $typedRule = $typedRules[0]
+                    $addressFilters = @(Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $typedRule -ErrorAction Stop)
+                    $interfaceFilters = @(Get-NetFirewallInterfaceFilter -AssociatedNetFirewallRule $typedRule -ErrorAction Stop)
+                    $portFilters = @(Get-NetFirewallPortFilter -AssociatedNetFirewallRule $typedRule -ErrorAction Stop)
+                    if ($addressFilters.Count -ne 1 -or $interfaceFilters.Count -ne 1 -or $portFilters.Count -ne 1) { throw ('Owned firewall rule has unexpected filter cardinality: ' + $ruleName) }
+                    $firewallRules += [pscustomobject]@{
+                        name = $ruleName
+                        displayName = [string]$typedRule.DisplayName
+                        direction = [string]$typedRule.Direction
+                        action = [string]$typedRule.Action
+                        protocol = [string]$portFilters[0].Protocol
+                        icmpType = ($portFilters[0].IcmpType -join ',')
+                        interfaceAlias = ($interfaceFilters[0].InterfaceAlias -join ',')
+                        localAddress = ($addressFilters[0].LocalAddress -join ',')
+                        profile = [string]$typedRule.Profile
+                        enabled = [string]$typedRule.Enabled
+                    }
+                }
+            }
+            catch {
+                $firewallRules = @()
+                $firewallError = [string]$_.Exception.Message
+            }
             return [ordered]@{
                 adapters = @($adapters)
                 ipInterfaces = @($ipInterfaces)
                 addresses = @($addresses)
                 routes = @($routes)
+                firewallRules = @($firewallRules)
+                firewallError = [string]$firewallError
             }
         }
 
@@ -722,6 +863,15 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
                         $matches = @(Get-NetRoute -DestinationPrefix ([string]$operation.destinationPrefix) -InterfaceIndex ([int]$operation.ifIndex) -AddressFamily ([string]$operation.addressFamily) -NextHop ([string]$operation.nextHop) -RouteMetric ([int]$operation.routeMetric) -PolicyStore ActiveStore -ErrorAction Stop | Where-Object { [string]$_.Protocol -eq 'NetMgmt' })
                         if ($matches.Count -eq 0) { throw ('Owned NetMgmt route was not found for removal: ' + [string]$operation.destinationPrefix) }
                         $matches | Remove-NetRoute -Confirm:$false -ErrorAction Stop | Out-Null
+                    }
+                    'addFirewallRule' {
+                        $enabledValue = if ([bool]$operation.enabled) { 'True' } else { 'False' }
+                        New-NetFirewallRule -Name ([string]$operation.name) -DisplayName ([string]$operation.displayName) -Description ([string]$operation.description) -Direction ([string]$operation.direction) -Action ([string]$operation.action) -Protocol ([string]$operation.protocol) -IcmpType ([string]$operation.icmpType) -InterfaceAlias ([string]$operation.interfaceAlias) -LocalAddress ([string]$operation.localAddress) -Profile ([string]$operation.profile) -Enabled $enabledValue -ErrorAction Stop | Out-Null
+                    }
+                    'removeFirewallRule' {
+                        $foundRules = @(Get-NetFirewallRule -Name ([string]$operation.name) -ErrorAction Stop)
+                        if ($foundRules.Count -eq 0) { throw ('Owned firewall rule was not found for removal: ' + [string]$operation.name) }
+                        $foundRules | Remove-NetFirewallRule -Confirm:$false -ErrorAction Stop | Out-Null
                     }
                     default { throw ('Unsupported Windows L3 client TUN mutation: ' + $kind) }
                 }

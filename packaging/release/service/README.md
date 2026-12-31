@@ -73,7 +73,10 @@ install; a loaded job is unloaded, rewritten and reloaded.
 # Elevated installation and start:
 .\server\TsubasaSharp.ServerHost.exe service install --config C:\ProgramData\TsubasaSharp\server.json --name tsubasa-sharp-server
 
-# Preview only: add --no-start to register without starting.
+# Register without starting (omit --no-start to install and start):
+.\server\TsubasaSharp.ServerHost.exe service install --config C:\ProgramData\TsubasaSharp\server.json --name tsubasa-sharp-server --no-start
+
+# Remove the installed service or query its state:
 .\server\TsubasaSharp.ServerHost.exe service uninstall --name tsubasa-sharp-server
 .\server\TsubasaSharp.ServerHost.exe service status --name tsubasa-sharp-server
 ```
@@ -106,4 +109,3 @@ rights; `--dry-run` validates and prints the exact command line and `sc.exe` arg
   configured service account. Moving the archive requires reinstalling.
 - Firewall rules, OS proxy changes, DNS changes and TUN/L3 host prerequisites are separate operator actions and are
   not created by these commands.
-

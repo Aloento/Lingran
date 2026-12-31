@@ -416,4 +416,3 @@ internal sealed record WindowsScmLayout
         return @"C:\Windows\System32\sc.exe";
     }
 }
-

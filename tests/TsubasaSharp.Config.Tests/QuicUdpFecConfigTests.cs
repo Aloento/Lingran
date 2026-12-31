@@ -10,7 +10,7 @@ public sealed class QuicUdpFecConfigTests
         var minimal = Fixtures.Parse(ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, "\"quicStream\": {}")));
         QuicStreamUdpFecConfig defaults = minimal.QuicStream!.UdpFec;
         Assert.False(defaults.Enabled);
-        Assert.Equal(QuicStreamUdpFecMode.Tail, defaults.Mode);
+        Assert.Equal(QuicStreamUdpFecMode.Both, defaults.Mode);
         Assert.Equal(128, defaults.SmallDatagramBytes);
         Assert.Equal(200, defaults.SmallMaxPacketsPerSecond);
         Assert.Equal(0.005, defaults.TailMinLoss);
@@ -20,7 +20,7 @@ public sealed class QuicUdpFecConfigTests
         Assert.Equal(1400, defaults.MaxSymbolBytes);
         Assert.Equal(5, defaults.BlockFlushMs);
         Assert.Equal(0.002, defaults.TargetResidual);
-        Assert.Equal(0.25, defaults.MaxOverheadRatio);
+        Assert.Equal(1.25, defaults.MaxOverheadRatio);
         Assert.Equal(50, defaults.ReportIntervalMs);
         Assert.Equal(1024 * 1024, defaults.FlowWindowBytes);
         Assert.Equal(8 * 1024 * 1024, defaults.ConnectionWindowBytes);

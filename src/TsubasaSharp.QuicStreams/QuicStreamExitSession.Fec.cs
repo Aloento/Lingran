@@ -17,6 +17,18 @@ public sealed partial class QuicStreamExitSession
     private QuicFecSendCredit? _fecSendCredit;
     private FecReceiveCredit? _fecReceiveCredit;
     private bool _fecProfile;
+    private TaskCompletionSource? _fecFlowOpenAfterResponseHoldForTesting;
+
+    internal void PauseFecFlowOpenAfterResponseForTesting()
+    {
+        Interlocked.Exchange(ref _fecFlowOpenAfterResponseHoldForTesting, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+    }
+
+    internal void ResumeFecFlowOpenAfterResponseForTesting()
+    {
+        TaskCompletionSource? hold = Interlocked.Exchange(ref _fecFlowOpenAfterResponseHoldForTesting, null);
+        hold?.TrySetResult();
+    }
 
     internal long FecReceiveCreditUsed => _fecReceiveCredit?.UsedBytes ?? 0;
 
@@ -122,25 +134,6 @@ public sealed partial class QuicStreamExitSession
             stream = await connection.OpenOutboundStreamAsync(MsQuicStreamType.Bidirectional, cancellationToken).ConfigureAwait(false);
             if (stream.Id < 0 || stream.Id > uint.MaxValue)
                 throw new IOException("The QUIC-FEC/1 control stream id cannot be represented as a 32-bit flow id.");
-            await stream.WriteAsync(open, completeWrites: false, cancellationToken).ConfigureAwait(false);
-            byte[] response = new byte[TcpExitProtocol.ResponseLength];
-            int got = 0;
-            while (got < response.Length)
-            {
-                int read = await stream.ReadAsync(response.AsMemory(got), cancellationToken).ConfigureAwait(false);
-                if (read == 0) throw new IOException("The QUIC-FEC/1 exit ended the flow before confirming the TCP destination.");
-                got += read;
-            }
-            if (!TcpExitProtocol.TryDecodeResponse(response, out TcpExitStatus status, out _))
-                throw new IOException("The QUIC-FEC/1 exit returned a malformed TCP exit status header.");
-            if (status != TcpExitStatus.Success)
-            {
-                MsQuicStream failed = stream;
-                stream = null;
-                try { failed.CompleteWrites(); } catch (Exception) { }
-                await DisposeFlowQuietlyAsync(failed).ConfigureAwait(false);
-                throw QuicStreamExitErrors.Map(status);
-            }
             FecCapabilities negotiated = _fecNegotiated ?? throw new IOException("QUIC-FEC/1 was not negotiated on this session.");
             if (!connection.IsDatagramSendEnabled)
                 throw new IOException("The peer did not negotiate RFC 9221 DATAGRAM support for QUIC-FEC/1.");
@@ -150,16 +143,50 @@ public sealed partial class QuicStreamExitSession
                 throw new IOException("The negotiated DATAGRAM send size is too small for QUIC-FEC/1 symbols.");
             int srtMs = (int)Math.Clamp(Math.Round(connection.GetStatistics().SmoothedRoundTripTime.TotalMilliseconds), 0d, 65535d);
             uint flowId = (uint)stream.Id;
+            // Register the flow with deferred pumps before the peer can learn about it from
+            // the open request. Server-first DATA datagrams are then retained by the receiver
+            // instead of being dropped, while no pump can write the control stream before the
+            // exit-status response has been read and validated.
             var connectionFlow = new QuicFecFlowConnection(
-                connection, stream, flowId, _options.Fec, negotiated, symbolBytes, srtMs, _lifetimeCts.Token, _fecSendCredit, _fecReceiveCredit);
+                connection, stream, flowId, _options.Fec, negotiated, symbolBytes, srtMs, _lifetimeCts.Token, _fecSendCredit, _fecReceiveCredit, startPumps: false);
             created = new QuicFecTcpFlow(connectionFlow, stream, flowId, id => _fecFlows.TryRemove(id, out _));
             if (!_fecFlows.TryAdd(flowId, created))
                 throw new IOException("A QUIC-FEC/1 flow with the same stream id is already active.");
+            await stream.WriteAsync(open, completeWrites: false, cancellationToken).ConfigureAwait(false);
+            byte[] response = new byte[TcpExitProtocol.ResponseLength];
+            int got = 0;
+            while (got < response.Length)
+            {
+                int read = await stream.ReadAsync(response.AsMemory(got), cancellationToken).ConfigureAwait(false);
+                if (read == 0) throw new IOException("The QUIC-FEC/1 exit ended the flow before confirming the TCP destination.");
+                got += read;
+            }
+            TaskCompletionSource? afterResponseHold = Volatile.Read(ref _fecFlowOpenAfterResponseHoldForTesting);
+            if (afterResponseHold is not null)
+            {
+                await afterResponseHold.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            if (!TcpExitProtocol.TryDecodeResponse(response, out TcpExitStatus status, out _))
+                throw new IOException("The QUIC-FEC/1 exit returned a malformed TCP exit status header.");
+            if (status != TcpExitStatus.Success)
+            {
+                if (created is not null)
+                {
+                    QuicFecTcpFlow failedFlow = created;
+                    created = null;
+                    stream = null;
+                    try { await failedFlow.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                }
+                throw QuicStreamExitErrors.Map(status);
+            }
+            connectionFlow.StartPumps();
             stream = null;
             return created;
         }
         catch (EntryFlowDispatchException)
         {
+            if (created is not null) await created.DisposeAsync().ConfigureAwait(false);
+            else if (stream is not null) await AbortFlowAsync(stream, QuicStreamProtocol.ClientAbortCode).ConfigureAwait(false);
             throw;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

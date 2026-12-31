@@ -177,7 +177,8 @@ internal static class ServerServiceProcess
 /// </summary>
 internal sealed class LinuxSystemdServiceInstaller
 {
-    private const int ActiveVerificationExit = 0;
+    private enum SystemdUnitActivity { Active, Inactive, Unknown }
+    private readonly record struct SystemdUnitActivityResult(SystemdUnitActivity Activity, int ExitCode);
     private readonly IL3CommandRunner _runner;
     private readonly IServerServiceFileSystem _files;
     private readonly LinuxSystemdLayout _layout;
@@ -207,7 +208,11 @@ internal sealed class LinuxSystemdServiceInstaller
         EnsureProgram(definition);
         string unitName = definition.ServiceName + ".service";
         string unitPath = _layout.UnitPath(definition.ServiceName);
-        bool wasActive = await IsActiveAsync(systemctl, unitName, cancellationToken).ConfigureAwait(false);
+        SystemdUnitActivityResult beforeInstall = await GetUnitActivityAsync(systemctl, unitName, cancellationToken).ConfigureAwait(false);
+        if (beforeInstall.Activity == SystemdUnitActivity.Unknown)
+            throw new ServerServiceException(ServerServiceErrorCodes.CommandFailed,
+                "systemctl is-active failed to report a stable state for systemd unit " + unitName + " before install (exit " + ServerServiceProcess.FormatExit(beforeInstall.ExitCode) + "); unit file was not changed.");
+        bool wasActive = beforeInstall.Activity == SystemdUnitActivity.Active;
         byte[] content = Encoding.UTF8.GetBytes(definition.RenderSystemdUnit());
         const UnixFileMode unitMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
         ServerServiceFileOperations.Write(_files, unitPath, content, unitMode, "systemd unit");
@@ -228,8 +233,8 @@ internal sealed class LinuxSystemdServiceInstaller
                 cancellationToken).ConfigureAwait(false);
             outcome = ServerServiceInstallOutcome.Started;
         }
-        L3CommandResult active = await RunSystemctlAsync(systemctl, ["is-active", "--quiet", unitName], cancellationToken).ConfigureAwait(false);
-        if (active.ExitCode != ActiveVerificationExit)
+        SystemdUnitActivityResult active = await GetUnitActivityAsync(systemctl, unitName, cancellationToken).ConfigureAwait(false);
+        if (active.Activity != SystemdUnitActivity.Active)
             throw new ServerServiceException(ServerServiceErrorCodes.ReadbackFailed,
                 "systemctl did not report systemd unit " + unitName + " active after install (exit " + ServerServiceProcess.FormatExit(active.ExitCode) + ").");
         return outcome;
@@ -246,10 +251,13 @@ internal sealed class LinuxSystemdServiceInstaller
         await RequireSystemctlAsync(systemctl, ["disable", "--now", unitName],
             "failed to stop and disable systemd unit " + unitName + "; unit file was kept at " + unitPath,
             cancellationToken).ConfigureAwait(false);
-        L3CommandResult active = await RunSystemctlAsync(systemctl, ["is-active", "--quiet", unitName], cancellationToken).ConfigureAwait(false);
-        if (active.Succeeded)
+        SystemdUnitActivityResult active = await GetUnitActivityAsync(systemctl, unitName, cancellationToken).ConfigureAwait(false);
+        if (active.Activity == SystemdUnitActivity.Active)
             throw new ServerServiceException(ServerServiceErrorCodes.ReadbackFailed,
                 "systemd unit " + unitName + " is still active after disable --now; unit file was kept at " + unitPath + ".");
+        if (active.Activity == SystemdUnitActivity.Unknown)
+            throw new ServerServiceException(ServerServiceErrorCodes.CommandFailed,
+                "could not verify that systemd unit " + unitName + " is inactive after disable --now (exit " + ServerServiceProcess.FormatExit(active.ExitCode) + "); unit file was kept at " + unitPath + ".");
         ServerServiceFileOperations.Delete(_files, unitPath, "systemd unit");
         if (_files.FileExists(unitPath))
             throw new ServerServiceException(ServerServiceErrorCodes.ReadbackFailed, "systemd unit file still exists after removal: " + unitPath + ".");
@@ -290,8 +298,19 @@ internal sealed class LinuxSystemdServiceInstaller
             throw new ServerServiceException(ServerServiceErrorCodes.InvalidArgument, "Configuration file not found: " + definition.ConfigPath);
     }
 
-    private async Task<bool> IsActiveAsync(string systemctl, string unitName, CancellationToken cancellationToken)
-        => (await RunSystemctlAsync(systemctl, ["is-active", "--quiet", unitName], cancellationToken).ConfigureAwait(false)).Succeeded;
+    private async Task<SystemdUnitActivityResult> GetUnitActivityAsync(string systemctl, string unitName, CancellationToken cancellationToken)
+    {
+        L3CommandResult result = await RunSystemctlAsync(systemctl, ["is-active", unitName], cancellationToken).ConfigureAwait(false);
+        string state = result.StandardOutput.Trim().ToLowerInvariant();
+        if (result.Succeeded)
+        {
+            SystemdUnitActivity activity = state is "active" or "reloading" ? SystemdUnitActivity.Active : SystemdUnitActivity.Unknown;
+            return new SystemdUnitActivityResult(activity, result.ExitCode);
+        }
+        if (state is "inactive" or "failed" or "unknown")
+            return new SystemdUnitActivityResult(SystemdUnitActivity.Inactive, result.ExitCode);
+        return new SystemdUnitActivityResult(SystemdUnitActivity.Unknown, result.ExitCode);
+    }
 
     private async Task RequireSystemctlAsync(string systemctl, IReadOnlyList<string> arguments, string message, CancellationToken cancellationToken)
     {
@@ -372,9 +391,10 @@ internal sealed class MacOsLaunchdServiceInstaller
         ServerServiceNames.ValidateServiceName(serviceName);
         EnsureHost(requireRoot: true, requireInstallTools: false);
         string plistPath = _layout.PlistPath(serviceName);
-        if (!_files.FileExists(plistPath)) return ServerServiceUninstallOutcome.NotInstalled;
+        bool plistExists = _files.FileExists(plistPath);
         string domainTarget = "system/" + serviceName;
         bool loaded = await IsLoadedAsync(domainTarget, cancellationToken).ConfigureAwait(false);
+        if (!plistExists && !loaded) return ServerServiceUninstallOutcome.NotInstalled;
         if (loaded)
         {
             await RequireLaunchctlAsync(["bootout", domainTarget],
@@ -383,9 +403,12 @@ internal sealed class MacOsLaunchdServiceInstaller
                 throw new ServerServiceException(ServerServiceErrorCodes.ReadbackFailed,
                     "launchd still reports job " + serviceName + " loaded after bootout; plist was kept at " + plistPath + ".");
         }
-        ServerServiceFileOperations.Delete(_files, plistPath, "launchd plist");
-        if (_files.FileExists(plistPath))
-            throw new ServerServiceException(ServerServiceErrorCodes.ReadbackFailed, "launchd plist still exists after removal: " + plistPath + ".");
+        if (plistExists)
+        {
+            ServerServiceFileOperations.Delete(_files, plistPath, "launchd plist");
+            if (_files.FileExists(plistPath))
+                throw new ServerServiceException(ServerServiceErrorCodes.ReadbackFailed, "launchd plist still exists after removal: " + plistPath + ".");
+        }
         return ServerServiceUninstallOutcome.Uninstalled;
     }
 
@@ -663,4 +686,3 @@ internal sealed class WindowsScmServiceInstaller
         return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
     }
 }
-

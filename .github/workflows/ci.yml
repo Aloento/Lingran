@@ -53,6 +53,9 @@ jobs:
       - name: Documentation links check
         run: python scripts/ci/check-docs.py
 
+      - name: Self-test documentation checker
+        run: python -m unittest scripts/ci/test_check_docs.py -v
+
       - name: Validate v1 solution graph
         run: python scripts/ci/check-v1-tree.py
 

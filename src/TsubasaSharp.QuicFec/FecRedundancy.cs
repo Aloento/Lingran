@@ -51,7 +51,10 @@ public static class FecRedundancy
         if (double.IsNaN(epsilon) || epsilon is <= 0 or >= 1) throw new ArgumentOutOfRangeException(nameof(epsilon));
         if (maxParityR is < 0 or > CauchyReedSolomon.MaxParityR) throw new ArgumentOutOfRangeException(nameof(maxParityR));
         if (double.IsNaN(maxOverheadRatio) || maxOverheadRatio is < 0 or > 1.5) throw new ArgumentOutOfRangeException(nameof(maxOverheadRatio));
-        if (p == 0 || maxParityR == 0 || maxOverheadRatio == 0) { targetMet = true; return 0; }
+        if (p == 0) { targetMet = true; return 0; }
+        // A zero parity budget cannot meet the target under any non-zero loss; reporting it as
+        // met would hide that repair selection had no budget (failure probability is 1 at r=0).
+        if (maxParityR == 0 || maxOverheadRatio == 0) { targetMet = false; return 0; }
         int limit = Math.Min(maxParityR, Math.Min((int)Math.Floor(maxOverheadRatio * k + 1e-9), 255 - k));
         if (limit <= 0) return 0;
         if (k < 4) { targetMet = BlockFailureProbability(k, 1, p) <= epsilon; return 1; }
