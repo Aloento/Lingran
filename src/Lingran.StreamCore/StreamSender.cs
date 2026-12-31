@@ -1,0 +1,754 @@
+using System.Numerics;
+
+namespace Lingran.StreamCore;
+
+internal struct OutgoingPacket
+{
+    public StreamCorePacketKind Kind;
+    public byte DataCount;
+    public ushort SymbolIndex;
+    public uint BlockId;
+    public uint Seq;
+    public int Slot;
+    public ushort PayloadLength;
+    public uint ValidAppBytes;
+}
+
+/// <summary>
+/// Single-owner product sender: explicit Data/NeedMoreData/EndOfStream source, partial-block tail-timer sealing,
+/// exact valid app bytes per block, explicit retransmitted END descriptor, lazy OwnFecBlock allocation, bounded
+/// data-priority repair queue and report validation / replay rejection / repair token buckets.
+/// </summary>
+internal sealed class StreamSender
+{
+    private sealed class SenderSlot
+    {
+        public bool Active;
+        public uint BlockId;
+        public byte DataCount;
+        public uint ValidAppBytes;
+        public byte BaseRows;
+        public int DataSent;
+        public int ParitySent;
+        public int ExtraRowsEmitted;
+        public long LastSeq;
+        public long LastSendTimeUs;
+        public long LastExtraRepairAtUs;
+        public ulong HarqInFlightMask;
+        public long LastHarqRepairAtUs;
+        public OwnFecBlock? Block;
+    }
+
+    private struct RepairItem
+    {
+        public int Slot;
+        public uint BlockId;
+        public int Row;
+        public bool IsData;
+    }
+
+    private const int SeqRingSize = 1 << 18;
+    private const int SeqRingMask = SeqRingSize - 1;
+    private const int RttSampleCapacity = 16384;
+
+    private readonly ProtocolConfig _cfg;
+    private readonly IStreamCoreByteSource _source;
+    private readonly FateRateController _controller;
+    private readonly StreamCoreSessionContext _context;
+    private readonly LossAttribution _attribution = new();
+    private readonly SenderSlot?[] _slots;
+    private readonly Queue<RepairItem> _dataRepairs = new(16);
+    private readonly Queue<RepairItem> _parityRepairs = new(16);
+    private readonly byte[] _pending;
+    private readonly uint[] _seqTags = new uint[SeqRingSize];
+    private readonly long[] _seqTimesUs = new long[SeqRingSize];
+    private readonly double[] _rttSamplesMs = new double[RttSampleCapacity];
+    private int _rttSampleCount;
+    private long _tokensBytes;
+    private long _lastRefillUs;
+    private uint _nextBlockId;
+    private uint _nextSendBlockId;
+    private uint _deliveredBlockId;
+    private uint _releasedBlockId;
+    private long _generatedAppBytes;
+    private long _consumedAppBytes;
+    private int _regularQueuedPackets;
+    private uint _packetSeq;
+    private bool _sourceEnded;
+    private bool _endAnnounced;
+    private uint _endBlockIdExclusive;
+    private byte _finalDataCount;
+    private uint _finalValidAppBytes;
+    private ulong _endTotalAppBytes;
+    private long _lastEndSentUs = -1;
+    private long _endPacketsSent;
+    private bool _peerEndAcknowledged;
+    private int _pendingBytes;
+    private long _pendingFirstByteUs;
+    private byte _lastSealedDataCount;
+    private uint _lastSealedValidAppBytes;
+    private bool _havePrevReport;
+    private long _prevReportTimeUs;
+    private long _prevRecvPackets;
+    private uint _lastRttSeq;
+    private uint _lastReportSeq;
+    private long _reportsReceived;
+    private long _invalidReports;
+    private long _replayReports;
+    private long _dataPacketsSent;
+    private long _parityPacketsSent;
+    private long _extraRepairRowsQueued;
+    private long _extraRepairRowsSent;
+    private long _harqRepairPacketsSent;
+    private uint _repairCursor;
+    private long _sentPackets;
+    private long _sentWireBytes;
+    private long _flowWindowBlockedCount;
+    private double _adaptiveLossEwma;
+    private int _adaptiveBaseRows;
+    private long _blocksSealedWithZeroParity;
+    private long _blocksSealed;
+    private long _blocksSealedPartial;
+    private long _endControlBytesSent;
+    private long _prevLossLargestSeq;
+    private int _repairQueueCount;
+    private long _repairQueueBytes;
+    private long _repairQueueHighWatermarkBytes;
+    private long _repairQueueDropped;
+    private int _consecutiveDataServed;
+    private long _repairBytesQueued;
+    private long _repairBytesReportLimited;
+    private long _repairBytesRateLimited;
+    private long _repairRateTokens;
+    private long _lastRepairRateRefillUs;
+    private long _reportRepairTokens;
+    private long _reportRepairTokensMax;
+
+    public StreamSender(ProtocolConfig config, IStreamCoreByteSource source, FateRateController controller, StreamCoreSessionContext context)
+    {
+        _cfg = config ?? throw new ArgumentNullException(nameof(config));
+        _source = source ?? throw new ArgumentNullException(nameof(source));
+        _controller = controller ?? throw new ArgumentNullException(nameof(controller));
+        context.Validate();
+        _context = context;
+        _cfg.Validate();
+        _slots = new SenderSlot?[config.WindowBlocks];
+        _pending = new byte[checked(config.K * config.SymbolBytes)];
+        _tokensBytes = (long)config.BurstPackets * config.PacketWireBytes;
+        _adaptiveLossEwma = config.AdaptiveInitialLossEstimate;
+        _adaptiveBaseRows = config.InitialBaseParityRows;
+        _repairRateTokens = config.RepairBytesPerSecond;
+        _reportRepairTokensMax = config.RepairBytesPerReport;
+        _reportRepairTokens = _reportRepairTokensMax;
+    }
+
+    public FateRateController Controller => _controller;
+    public long SentPackets => _sentPackets;
+    public long SentWireBytes => _sentWireBytes;
+    public long DataPacketsSent => _dataPacketsSent;
+    public long ParityPacketsSent => _parityPacketsSent;
+    public long ExtraRepairRowsQueued => _extraRepairRowsQueued;
+    public long ExtraRepairRowsSent => _extraRepairRowsSent;
+    public long HarqRepairPacketsSent => _harqRepairPacketsSent;
+    public long ReportsReceived => _reportsReceived;
+    public long InvalidReports => _invalidReports;
+    public long ReplayReports => _replayReports;
+    public uint SealedBlocks => _nextBlockId;
+    public uint DeliveredBlockId => _deliveredBlockId;
+    public long ConsumedAppBytes => _consumedAppBytes;
+    public long GeneratedAppBytes => _generatedAppBytes;
+    public long FlowWindowBlockedCount => _flowWindowBlockedCount;
+    public int CurrentBaseParityRows => _adaptiveBaseRows;
+    public double AdaptiveLossEwma => _adaptiveLossEwma;
+    public long BlocksSealedWithZeroParity => _blocksSealedWithZeroParity;
+    public long BlocksSealed => _blocksSealed;
+    public long BlocksSealedPartial => _blocksSealedPartial;
+    public int PendingBufferedBytes => _pendingBytes;
+    public bool SourceEnded => _sourceEnded;
+    public bool EndAnnounced => _endAnnounced;
+    public bool PeerEndAcknowledged => _peerEndAcknowledged;
+    public uint EndBlockIdExclusive => _endBlockIdExclusive;
+    public long EndPacketsSent => _endPacketsSent;
+    public bool IsFullyDelivered => _endAnnounced && _peerEndAcknowledged;
+    public bool HasPendingWork => _pendingBytes > 0 || _nextSendBlockId < _nextBlockId || _repairQueueCount > 0 || (_endAnnounced && !_peerEndAcknowledged);
+    public int RepairQueueCount => _repairQueueCount;
+    public long RepairQueueBytes => _repairQueueBytes;
+    public long RepairQueueHighWatermarkBytes => _repairQueueHighWatermarkBytes;
+    public long RepairQueueDropped => _repairQueueDropped;
+    public long RepairBytesQueued => _repairBytesQueued;
+    public long RepairBytesReportLimited => _repairBytesReportLimited;
+    public long RepairBytesRateLimited => _repairBytesRateLimited;
+    public int ActiveSlots { get { int n = 0; foreach (SenderSlot? s in _slots) if (s is { Active: true }) n++; return n; } }
+    public long AttributedSentPackets => _attribution.AttributedSent;
+    public long AttributedLostPackets => _attribution.AttributedLost;
+    public int RttSampleCount => _rttSampleCount;
+
+    /// <summary>Collects at most maxPackets into output. Returns the number of data/parity/repair/END packets added.</summary>
+    public int CollectSendBatch(long nowUs, int maxPackets, List<OutgoingPacket> output)
+    {
+        _controller.OnRound(nowUs);
+        if (nowUs < _lastRefillUs) nowUs = _lastRefillUs;
+        long dtUs = nowUs - _lastRefillUs;
+        if (dtUs > 0)
+        {
+            double add = _controller.PacingRateBps / 8.0 * (dtUs / 1_000_000.0);
+            long capacity = (long)_cfg.BurstPackets * _cfg.PacketWireBytes;
+            _tokensBytes += (long)add;
+            if (_tokensBytes > capacity) _tokensBytes = capacity;
+            _lastRefillUs = nowUs;
+        }
+        FillPendingAndSeal(nowUs);
+        int added = 0;
+        long endRetransmitUs = Math.Max(1000L, (long)_cfg.ReportIntervalMs * 2000L);
+        if (_endAnnounced && !_peerEndAcknowledged && (_lastEndSentUs < 0 || nowUs - _lastEndSentUs >= endRetransmitUs) && added < maxPackets && output.Count < maxPackets)
+        {
+            _lastEndSentUs = nowUs;
+            _endPacketsSent++;
+            _sentPackets++;
+            _endControlBytesSent += StreamCoreWire.HeaderBytes;
+            _sentWireBytes += StreamCoreWire.HeaderBytes;
+            output.Add(new OutgoingPacket
+            {
+                Kind = StreamCorePacketKind.End,
+                DataCount = _finalDataCount,
+                SymbolIndex = 0,
+                BlockId = _endBlockIdExclusive,
+                Seq = _packetSeq,
+                Slot = -1,
+                PayloadLength = 0,
+                ValidAppBytes = _finalValidAppBytes,
+            });
+            added++;
+        }
+        while (added < maxPackets)
+        {
+            if (_repairQueueCount > 0)
+            {
+                if (_tokensBytes < _cfg.PacketWireBytes) break;
+                if (!TryDequeueRepair(out RepairItem item)) break;
+                SenderSlot? repairSlot = _slots[item.Slot];
+                if (repairSlot is null || !repairSlot.Active || repairSlot.BlockId != item.BlockId)
+                {
+                    continue;
+                }
+                _tokensBytes -= _cfg.PacketWireBytes;
+                uint seq = ++_packetSeq;
+                RecordSent(repairSlot, seq, nowUs);
+                if (item.IsData) _harqRepairPacketsSent++;
+                else _extraRepairRowsSent++;
+                output.Add(new OutgoingPacket
+                {
+                    Kind = item.IsData ? StreamCorePacketKind.RepairData : StreamCorePacketKind.Parity,
+                    DataCount = repairSlot.DataCount,
+                    SymbolIndex = (ushort)item.Row,
+                    BlockId = repairSlot.BlockId,
+                    Seq = seq,
+                    Slot = item.Slot,
+                    PayloadLength = (ushort)_cfg.SymbolBytes,
+                    ValidAppBytes = repairSlot.ValidAppBytes,
+                });
+                added++;
+                continue;
+            }
+            if (_nextSendBlockId >= _nextBlockId) break;
+            int slotIndex = (int)(_nextSendBlockId % (uint)_cfg.WindowBlocks);
+            SenderSlot? slot = _slots[slotIndex];
+            if (slot is null || !slot.Active || slot.BlockId != _nextSendBlockId)
+            {
+                _nextSendBlockId++;
+                continue;
+            }
+            bool isData;
+            ushort index;
+            if (slot.DataSent < slot.DataCount)
+            {
+                isData = true;
+                index = (ushort)slot.DataSent;
+            }
+            else if (slot.ParitySent < slot.BaseRows)
+            {
+                isData = false;
+                index = (ushort)slot.ParitySent;
+            }
+            else
+            {
+                _nextSendBlockId++;
+                continue;
+            }
+            if (_tokensBytes < _cfg.PacketWireBytes) break;
+            _tokensBytes -= _cfg.PacketWireBytes;
+            uint regularSeq = ++_packetSeq;
+            if (isData)
+            {
+                slot.DataSent++;
+                _dataPacketsSent++;
+            }
+            else
+            {
+                slot.ParitySent++;
+                _parityPacketsSent++;
+            }
+            _regularQueuedPackets--;
+            RecordSent(slot, regularSeq, nowUs);
+            output.Add(new OutgoingPacket
+            {
+                Kind = isData ? StreamCorePacketKind.Data : StreamCorePacketKind.Parity,
+                DataCount = slot.DataCount,
+                SymbolIndex = index,
+                BlockId = slot.BlockId,
+                Seq = regularSeq,
+                Slot = slotIndex,
+                PayloadLength = (ushort)_cfg.SymbolBytes,
+                ValidAppBytes = slot.ValidAppBytes,
+            });
+            added++;
+        }
+        return added;
+    }
+
+    private void FillPendingAndSeal(long nowUs)
+    {
+        if (_sourceEnded)
+        {
+            if (_pendingBytes > 0) SealPending(nowUs);
+            AnnounceEndIfNeeded();
+            return;
+        }
+        while (!_sourceEnded && _regularQueuedPackets < _cfg.PrequeuePackets)
+        {
+            if (_pendingBytes == 0 && (long)_nextBlockId - _releasedBlockId >= _cfg.WindowBlocks) break;
+            long outstanding = _generatedAppBytes + _pendingBytes - _consumedAppBytes;
+            long room = _cfg.FlowWindowBytes - outstanding;
+            if (room <= 0)
+            {
+                if (_pendingBytes == 0) _flowWindowBlockedCount++;
+                break;
+            }
+            int destinationLength = _pending.Length - _pendingBytes;
+            if (destinationLength <= 0) break;
+            int request = (int)Math.Min((long)destinationLength, room);
+            StreamCoreReadResult result = _source.Poll(_pending.AsSpan(_pendingBytes, request));
+            if (result.Status == StreamCoreReadStatus.Data)
+            {
+                if (result.BytesRead < 1 || result.BytesRead > request) throw new IOException("Byte source returned an invalid Data byte count.");
+                if (_pendingBytes == 0) _pendingFirstByteUs = nowUs;
+                _pendingBytes += result.BytesRead;
+                if (_pendingBytes == _pending.Length)
+                {
+                    SealPending(nowUs);
+                    if (_sourceEnded) break;
+                    continue;
+                }
+                continue;
+            }
+            if (result.Status == StreamCoreReadStatus.NeedMoreData) break;
+            _sourceEnded = true;
+            break;
+        }
+        if (_pendingBytes == _pending.Length)
+        {
+            SealPending(nowUs);
+        }
+        else if (_pendingBytes > 0 && (_sourceEnded || (_cfg.TailFlushMs > 0 && nowUs - _pendingFirstByteUs >= (long)_cfg.TailFlushMs * 1000L)))
+        {
+            SealPending(nowUs);
+        }
+        if (_sourceEnded && _pendingBytes == 0) AnnounceEndIfNeeded();
+    }
+
+    private void SealPending(long nowUs)
+    {
+        if (_pendingBytes <= 0) return;
+        if ((long)_nextBlockId - _releasedBlockId >= _cfg.WindowBlocks) return;
+        int dataCount = (_pendingBytes + _cfg.SymbolBytes - 1) / _cfg.SymbolBytes;
+        if (dataCount < 1 || dataCount > _cfg.K) throw new InvalidOperationException("Pending block exceeds K symbols.");
+        int slotIndex = (int)(_nextBlockId % (uint)_cfg.WindowBlocks);
+        SenderSlot? slot = _slots[slotIndex];
+        if (slot is null)
+        {
+            slot = new SenderSlot();
+            _slots[slotIndex] = slot;
+        }
+        if (slot.Active) throw new InvalidOperationException("Sender slot still active at seal time.");
+        slot.Block ??= new OwnFecBlock(_cfg.K, _cfg.TotalParityRows, _cfg.SymbolBytes);
+        OwnFecBlock block = slot.Block;
+        Array.Clear(block.Data, 0, block.Data.Length);
+        for (int i = 0; i < dataCount; i++)
+        {
+            int length = Math.Min(_cfg.SymbolBytes, _pendingBytes - i * _cfg.SymbolBytes);
+            _pending.AsSpan(i * _cfg.SymbolBytes, length).CopyTo(block.Data.AsSpan(i * block.Stride, length));
+        }
+        int baseRows = _adaptiveBaseRows;
+        if (baseRows > 0)
+        {
+            Array.Clear(block.Parity, 0, baseRows * block.Stride);
+            G0Gf256.AddMulBatch(block.Data, _cfg.K, block.Stride, block.Parity, block.Stride, baseRows, block.Coefficients);
+        }
+        if (baseRows == 0) _blocksSealedWithZeroParity++;
+        slot.Active = true;
+        slot.BlockId = _nextBlockId;
+        slot.DataCount = (byte)dataCount;
+        slot.ValidAppBytes = (uint)_pendingBytes;
+        slot.BaseRows = (byte)baseRows;
+        slot.DataSent = 0;
+        slot.ParitySent = 0;
+        slot.ExtraRowsEmitted = 0;
+        slot.LastSeq = 0;
+        slot.LastSendTimeUs = nowUs;
+        slot.LastExtraRepairAtUs = 0;
+        slot.HarqInFlightMask = 0;
+        slot.LastHarqRepairAtUs = 0;
+        _lastSealedDataCount = (byte)dataCount;
+        _lastSealedValidAppBytes = (uint)_pendingBytes;
+        _nextBlockId++;
+        _blocksSealed++;
+        if (dataCount < _cfg.K) _blocksSealedPartial++;
+        _generatedAppBytes += _pendingBytes;
+        _regularQueuedPackets += dataCount + baseRows;
+        _pendingBytes = 0;
+        _pendingFirstByteUs = 0;
+    }
+
+    private void AnnounceEndIfNeeded()
+    {
+        if (_endAnnounced || _pendingBytes != 0) return;
+        _endAnnounced = true;
+        _endBlockIdExclusive = _nextBlockId;
+        if (_nextBlockId == 0)
+        {
+            _finalDataCount = 0;
+            _finalValidAppBytes = 0;
+        }
+        else
+        {
+            _finalDataCount = _lastSealedDataCount;
+            _finalValidAppBytes = _lastSealedValidAppBytes;
+        }
+        _endTotalAppBytes = (ulong)_generatedAppBytes;
+        _lastEndSentUs = -1;
+    }
+
+    private void RecordSent(SenderSlot slot, uint seq, long nowUs)
+    {
+        _sentPackets++;
+        _sentWireBytes += _cfg.PacketWireBytes;
+        slot.LastSeq = seq;
+        slot.LastSendTimeUs = nowUs;
+        _attribution.OnPacketSent(seq, _controller.IsHighRateRegime);
+        int idx = (int)(seq & SeqRingMask);
+        _seqTags[idx] = seq;
+        _seqTimesUs[idx] = nowUs;
+    }
+
+    private bool EnqueueRepair(RepairItem item, bool isData)
+    {
+        long cost = _cfg.PacketWireBytes;
+        if (_repairQueueCount >= _cfg.MaxRepairQueueItems || _repairQueueBytes + cost > _cfg.MaxRepairQueueBytes)
+        {
+            if (isData && _parityRepairs.Count > 0)
+            {
+                _parityRepairs.Dequeue();
+                _repairQueueCount--;
+                _repairQueueBytes -= cost;
+                _repairQueueDropped++;
+            }
+            else
+            {
+                _repairQueueDropped++;
+                return false;
+            }
+        }
+        if (isData) _dataRepairs.Enqueue(item);
+        else _parityRepairs.Enqueue(item);
+        _repairQueueCount++;
+        _repairQueueBytes += cost;
+        if (_repairQueueBytes > _repairQueueHighWatermarkBytes) _repairQueueHighWatermarkBytes = _repairQueueBytes;
+        return true;
+    }
+
+    private bool TryDequeueRepair(out RepairItem item)
+    {
+        if (_dataRepairs.Count == 0 && _parityRepairs.Count == 0)
+        {
+            item = default;
+            return false;
+        }
+        bool takeData;
+        if (_dataRepairs.Count == 0) takeData = false;
+        else if (_parityRepairs.Count == 0) takeData = true;
+        else takeData = _consecutiveDataServed < _cfg.MaxDataRepairsBeforeParity;
+        item = takeData ? _dataRepairs.Dequeue() : _parityRepairs.Dequeue();
+        _repairQueueCount--;
+        _repairQueueBytes -= _cfg.PacketWireBytes;
+        if (takeData) _consecutiveDataServed++;
+        else _consecutiveDataServed = 0;
+        return true;
+    }
+
+    private bool TryConsumeRepairTokens()
+    {
+        long cost = _cfg.PacketWireBytes;
+        if (_reportRepairTokens < cost)
+        {
+            _repairBytesReportLimited++;
+            return false;
+        }
+        if (_repairRateTokens < cost)
+        {
+            _repairBytesRateLimited++;
+            return false;
+        }
+        _reportRepairTokens -= cost;
+        _repairRateTokens -= cost;
+        _repairBytesQueued += cost;
+        return true;
+    }
+
+    private void RefundRepairTokens()
+    {
+        long cost = _cfg.PacketWireBytes;
+        _reportRepairTokens += cost;
+        _repairRateTokens += cost;
+        _repairBytesQueued -= cost;
+    }
+
+    public void ProcessReport(long nowUs, ReadOnlySpan<byte> packet)
+    {
+        if (!WireFormat.TryParseReport(packet, out ReportData report))
+        {
+            _invalidReports++;
+            return;
+        }
+        if (report.EntryCount > (uint)_cfg.MaxReportEntries || report.ReportSeq <= _lastReportSeq)
+        {
+            if (report.ReportSeq <= _lastReportSeq) _replayReports++;
+            else _invalidReports++;
+            return;
+        }
+        if (report.LargestPacketSeq > _packetSeq || report.ReceivedPackets > report.LargestPacketSeq
+            || report.DeliveredBlockId > _nextBlockId || report.DeliveredAppBytes > (ulong)_generatedAppBytes)
+        {
+            _invalidReports++;
+            return;
+        }
+        bool endAck = (report.Flags & WireFormat.FlagEndAcknowledged) != 0;
+        if (endAck && (!_endAnnounced || report.DeliveredBlockId < _endBlockIdExclusive || report.DeliveredAppBytes < _endTotalAppBytes))
+        {
+            _invalidReports++;
+            return;
+        }
+        int entries = (int)report.EntryCount;
+        Span<ReportEntry> parsed = stackalloc ReportEntry[WireFormat.MaxReportEntries];
+        for (int i = 0; i < entries; i++)
+        {
+            ReportEntry entry = WireFormat.ReadReportEntry(packet, i);
+            parsed[i] = entry;
+            if (entry.BlockId >= _nextBlockId)
+            {
+                _invalidReports++;
+                return;
+            }
+            SenderSlot? validationSlot = _slots[(int)(entry.BlockId % (uint)_cfg.WindowBlocks)];
+            if (validationSlot is null || !validationSlot.Active || validationSlot.BlockId != entry.BlockId) continue;
+            bool gap = (entry.Flags & WireFormat.EntryFlagGap) != 0;
+            if (gap) continue;
+            if (entry.DataCount != validationSlot.DataCount || entry.ValidAppBytes != validationSlot.ValidAppBytes)
+            {
+                _invalidReports++;
+                return;
+            }
+            uint totalParity = (uint)_cfg.TotalParityRows;
+            uint parityMaskLimit = totalParity >= 32 ? uint.MaxValue : (1u << (int)totalParity) - 1u;
+            if ((entry.ParityMask & ~parityMaskLimit) != 0 || entry.ReceivedParity > _cfg.TotalParityRows)
+            {
+                _invalidReports++;
+                return;
+            }
+        }
+        _lastReportSeq = report.ReportSeq;
+        _reportsReceived++;
+        if (endAck)
+        {
+            _peerEndAcknowledged = true;
+        }
+        if (report.DeliveredBlockId > _deliveredBlockId) _deliveredBlockId = Math.Min(report.DeliveredBlockId, _nextBlockId);
+        if (report.DeliveredAppBytes > (ulong)_consumedAppBytes) _consumedAppBytes = (long)report.DeliveredAppBytes;
+        ReleaseDelivered();
+        long recvPackets = report.ReceivedPackets;
+        if (_havePrevReport)
+        {
+            long dtUs = nowUs - _prevReportTimeUs;
+            long deltaPackets = recvPackets - _prevRecvPackets;
+            if (dtUs >= 500 && dtUs <= 500_000 && deltaPackets >= 0)
+            {
+                double bps = (double)deltaPackets * _cfg.PacketWireBytes * 8.0 * 1_000_000.0 / dtUs;
+                _controller.OnBandwidthSample(nowUs, bps);
+            }
+            if (_cfg.AdaptiveParity && recvPackets >= _prevRecvPackets && (long)report.LargestPacketSeq > _prevLossLargestSeq)
+            {
+                long deltaL = (long)report.LargestPacketSeq - _prevLossLargestSeq;
+                if (deltaL >= _cfg.AdaptiveMinDeltaPackets)
+                {
+                    long lost = deltaL - (recvPackets - _prevRecvPackets);
+                    if (lost < 0) lost = 0;
+                    if (lost > deltaL) lost = deltaL;
+                    double sample = (double)lost / deltaL;
+                    _adaptiveLossEwma = ((1.0 - _cfg.AdaptiveLossEwmaAlpha) * _adaptiveLossEwma) + (_cfg.AdaptiveLossEwmaAlpha * sample);
+                    _adaptiveBaseRows = _cfg.BaseRowsForLoss(_adaptiveLossEwma);
+                }
+            }
+        }
+        if (!_havePrevReport || recvPackets >= _prevRecvPackets)
+        {
+            _havePrevReport = true;
+            _prevReportTimeUs = nowUs;
+            _prevRecvPackets = recvPackets;
+            if ((long)report.LargestPacketSeq > _prevLossLargestSeq) _prevLossLargestSeq = report.LargestPacketSeq;
+        }
+        if (report.LargestPacketSeq > _lastRttSeq)
+        {
+            uint largest = report.LargestPacketSeq;
+            int idx = (int)(largest & SeqRingMask);
+            if (_seqTags[idx] == largest)
+            {
+                long rttUs = nowUs - _seqTimesUs[idx];
+                if (rttUs >= 0)
+                {
+                    _controller.OnRttSample(nowUs, rttUs);
+                    if (_rttSampleCount < _rttSamplesMs.Length) _rttSamplesMs[_rttSampleCount++] = rttUs / 1000.0;
+                }
+            }
+            _lastRttSeq = largest;
+        }
+        _attribution.OnReport(nowUs, report.LargestPacketSeq, report.ReceivedPackets, _controller);
+        _reportRepairTokens = _reportRepairTokensMax;
+        if (nowUs > _lastRepairRateRefillUs)
+        {
+            long dt = nowUs - _lastRepairRateRefillUs;
+            _repairRateTokens += (long)((double)dt * _cfg.RepairBytesPerSecond / 1_000_000.0);
+            if (_repairRateTokens > _cfg.RepairBytesPerSecond) _repairRateTokens = _cfg.RepairBytesPerSecond;
+            _lastRepairRateRefillUs = nowUs;
+        }
+        int repairs = 0;
+        long repairIntervalUs = Math.Max(_cfg.RepairMinIntervalMs * 1000L, (long)(_controller.SrttMs * 750.0));
+        if (entries > 0)
+        {
+            int start = (int)(_repairCursor % (uint)entries);
+            _repairCursor = (uint)((start + 1) % entries);
+            for (int k = 0; k < entries && repairs < _cfg.RepairMaxPerReport; k++)
+            {
+                ReportEntry entry = parsed[(start + k) % entries];
+                int slotIndex = (int)(entry.BlockId % (uint)_cfg.WindowBlocks);
+                SenderSlot? slot = _slots[slotIndex];
+                if (slot is null || !slot.Active || slot.BlockId != entry.BlockId) continue;
+                bool gap = (entry.Flags & WireFormat.EntryFlagGap) != 0;
+                if (!gap && entry.DataCount != slot.DataCount) continue;
+                if (slot.ParitySent < slot.BaseRows) continue;
+                bool settled = report.LargestPacketSeq >= slot.LastSeq || (nowUs - slot.LastSendTimeUs) >= repairIntervalUs;
+                if (!settled) continue;
+                ulong validData = slot.DataCount >= 64 ? ulong.MaxValue : (1UL << slot.DataCount) - 1UL;
+                ulong missing = gap ? validData : ((~entry.DataMask) & validData);
+                if (missing == 0) continue;
+                slot.HarqInFlightMask &= missing;
+                int missingCount = BitOperations.PopCount(missing);
+                int receivedParityCount = gap ? 0 : BitOperations.PopCount(entry.ParityMask);
+                int row = -1;
+                bool isDataRepair = false;
+                if (!gap && slot.ExtraRowsEmitted < _cfg.MaxExtraRepairRows && receivedParityCount < missingCount)
+                {
+                    int candidate = slot.BaseRows + slot.ExtraRowsEmitted;
+                    while (candidate < _cfg.TotalParityRows && (entry.ParityMask & (1u << candidate)) != 0) candidate++;
+                    if (candidate < _cfg.TotalParityRows) row = candidate;
+                }
+                if (row < 0)
+                {
+                    ulong candidates = missing & ~slot.HarqInFlightMask;
+                    if (candidates == 0 && slot.HarqInFlightMask != 0 && nowUs - slot.LastHarqRepairAtUs >= repairIntervalUs)
+                    {
+                        slot.HarqInFlightMask = 0;
+                        candidates = missing;
+                    }
+                    if (candidates == 0)
+                    {
+                        // A forged or premature report can only ask for symbols already in flight; account the suppressed
+                        // repair-wire amount under the report-side limiter instead of emitting duplicate RepairData.
+                        _repairBytesReportLimited += _cfg.PacketWireBytes;
+                        continue;
+                    }
+                    row = BitOperations.TrailingZeroCount(candidates);
+                    isDataRepair = true;
+                }
+                if (!TryConsumeRepairTokens()) break;
+                if (!EnqueueRepair(new RepairItem { Slot = slotIndex, BlockId = slot.BlockId, Row = row, IsData = isDataRepair }, isDataRepair))
+                {
+                    RefundRepairTokens();
+                    continue;
+                }
+                if (isDataRepair)
+                {
+                    slot.HarqInFlightMask |= 1UL << row;
+                    slot.LastHarqRepairAtUs = nowUs;
+                }
+                else
+                {
+                    slot.ExtraRowsEmitted = row - slot.BaseRows + 1;
+                    slot.LastExtraRepairAtUs = nowUs;
+                    OwnFecBlock block = slot.Block!;
+                    Array.Clear(block.Parity, row * block.Stride, block.Stride);
+                    G0Gf256.AddMulRow(block.Data, _cfg.K, block.Stride, block.Parity, row * block.Stride, block.Stride, block.Coefficients, row * _cfg.K);
+                    _extraRepairRowsQueued++;
+                }
+                repairs++;
+            }
+        }
+    }
+
+    private void ReleaseDelivered()
+    {
+        while (_releasedBlockId < _nextBlockId)
+        {
+            SenderSlot? slot = _slots[(int)(_releasedBlockId % (uint)_cfg.WindowBlocks)];
+            if (slot is null || !slot.Active || slot.BlockId != _releasedBlockId)
+            {
+                _releasedBlockId++;
+                continue;
+            }
+            if (_releasedBlockId >= _deliveredBlockId) break;
+            if (slot.DataSent < slot.DataCount || slot.ParitySent < slot.BaseRows) break;
+            slot.Active = false;
+            slot.Block = null;
+            _releasedBlockId++;
+        }
+    }
+
+    public void WritePacket(in OutgoingPacket packet, Span<byte> destination)
+    {
+        if (destination.Length < _cfg.PacketWireBytes) throw new ArgumentException("Destination buffer too small.", nameof(destination));
+        if (packet.Kind == StreamCorePacketKind.End)
+        {
+            WireFormat.WriteHeader(destination, StreamCorePacketKind.End, _context, 0, 0, packet.Seq, packet.BlockId, packet.ValidAppBytes, 0, packet.DataCount, 0);
+            return;
+        }
+        SenderSlot? slot = packet.Slot >= 0 ? _slots[packet.Slot] : null;
+        if (slot is null || slot.Block is null) throw new InvalidOperationException("Sender slot is not active.");
+        WireFormat.WriteHeader(destination, packet.Kind, _context, 0, packet.PayloadLength, packet.Seq, packet.BlockId, packet.ValidAppBytes,
+            packet.SymbolIndex, packet.DataCount, slot.BaseRows);
+        OwnFecBlock block = slot.Block;
+        ReadOnlySpan<byte> payload = packet.Kind == StreamCorePacketKind.Parity
+            ? block.Parity.AsSpan(packet.SymbolIndex * block.Stride, _cfg.SymbolBytes)
+            : block.Data.AsSpan(packet.SymbolIndex * block.Stride, _cfg.SymbolBytes);
+        payload.CopyTo(destination.Slice(WireFormat.HeaderBytes));
+    }
+
+    public double RttPercentileMs(double percentile)
+    {
+        if (_rttSampleCount == 0) return 0;
+        double[] copy = new double[_rttSampleCount];
+        Array.Copy(_rttSamplesMs, copy, _rttSampleCount);
+        Array.Sort(copy);
+        int idx = (int)Math.Ceiling(percentile * copy.Length) - 1;
+        if (idx < 0) idx = 0;
+        if (idx >= copy.Length) idx = copy.Length - 1;
+        return copy[idx];
+    }
+}

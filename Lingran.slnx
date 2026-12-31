@@ -86,4 +86,12 @@
   <Project Path="tests/Lingran.L3.Quic.Tests/Lingran.L3.Quic.Tests.csproj" />
   <Project Path="src/Lingran.L3.Hosts/Lingran.L3.Hosts.csproj" />
   <Project Path="tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj" />
+  <Project Path="src/Lingran.StreamCore/Lingran.StreamCore.csproj" />
+  <Project Path="src/Lingran.StreamCore.Carrier/Lingran.StreamCore.Carrier.csproj" />
+  <Project Path="src/Lingran.StreamCore.Security/Lingran.StreamCore.Security.csproj" />
+  <Project Path="tests/Lingran.StreamCore.Tests/Lingran.StreamCore.Tests.csproj" />
+  <Project Path="tests/Lingran.StreamCore.Bench/Lingran.StreamCore.Bench.csproj" />
+  <Project Path="tests/Lingran.StreamCore.Blackbox.Tests/Lingran.StreamCore.Blackbox.Tests.csproj" />
+  <Project Path="tests/Lingran.StreamCore.Carrier.Tests/Lingran.StreamCore.Carrier.Tests.csproj" />
+  <Project Path="tests/Lingran.StreamCore.Security.Tests/Lingran.StreamCore.Security.Tests.csproj" />
 </Solution>
