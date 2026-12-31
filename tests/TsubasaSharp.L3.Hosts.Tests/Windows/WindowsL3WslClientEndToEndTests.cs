@@ -287,6 +287,43 @@ public sealed class WindowsL3WslClientEndToEndTests
         return last;
     }
 
+    private static async Task<string> CaptureRawIcmp6Async(Socket raw, CancellationToken cancellationToken)
+    {
+        byte[] buffer = new byte[4096];
+        string last = "no_icmpv6_received";
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            int length;
+            try { length = await raw.ReceiveAsync(buffer, SocketFlags.None, cancellationToken); }
+            catch (OperationCanceledException) { return last + " (capture_timeout)"; }
+            catch (SocketException exception) { return "raw_receive_error=" + exception.SocketErrorCode; }
+            int offset = 0;
+            if (length >= 40 && (buffer[0] >> 4) == 6) offset = 40;
+            if (length < offset + 8) { last = "short_icmpv6_len=" + length; continue; }
+            byte type = buffer[offset];
+            byte code = buffer[offset + 1];
+            var description = new StringBuilder();
+            description.Append("len=").Append(length).Append(" icmpv6_offset=").Append(offset)
+                .Append(" type=").Append(type).Append(" code=").Append(code);
+            int quoted = offset + 8;
+            if (quoted + 40 <= length && (buffer[quoted] >> 4) == 6)
+            {
+                description.Append(" quoted_src=").Append(new IPAddress(buffer.AsSpan(quoted + 8, 16)))
+                    .Append(" quoted_dst=").Append(new IPAddress(buffer.AsSpan(quoted + 24, 16)))
+                    .Append(" quoted_proto=").Append(buffer[quoted + 6]);
+                if (quoted + 44 <= length)
+                {
+                    int sports = quoted + 40;
+                    description.Append(" quoted_sport=").Append((buffer[sports] << 8) | buffer[sports + 1])
+                        .Append(" quoted_dport=").Append((buffer[sports + 2] << 8) | buffer[sports + 3]);
+                }
+            }
+            last = description.ToString();
+            if (type == 1 && code == 4) return last;
+        }
+        return last;
+    }
+
     private static async Task<string> RunPowerShellAsync(string command, bool required = false)
     {
         try
@@ -422,8 +459,13 @@ public sealed class WindowsL3WslClientEndToEndTests
         var clientTunWrites = new ConcurrentQueue<string>();
         WindowsL3WslObservedClientPlatform? platformObserver = null;
         string firewallRuleName = "TsubasaSharp-L3-Wsl-E2E-" + suffix;
+        string firewallRuleV6Name = "TsubasaSharp-L3-Wsl-E2E-v6-" + suffix;
         bool firewallRuleAdded = false;
+        bool firewallRuleV6Added = false;
         bool testCompleted = false;
+        bool ipv6DefaultFixtureAdded = false;
+        const string ipv6FixtureAddress = "fd00:300:fe::1";
+        const string ipv6FixtureGateway = "fd00:300:fe::2";
         try
         {
             Emit($"WSL_E2E_ACTIVE OS={RuntimeInformation.OSDescription} elevated={Environment.IsPrivilegedProcess} msquic=1 wintun={wintunDll} stateDir={stateDir} dualStack={dualStack}");
@@ -443,6 +485,28 @@ public sealed class WindowsL3WslClientEndToEndTests
             string serverName = ready.RootElement.GetProperty("serverName").GetString() ?? throw new XunitException("ready.json has no serverName.");
             string bearerToken = ready.RootElement.GetProperty("bearerToken").GetString() ?? throw new XunitException("ready.json has no bearerToken.");
             using X509Certificate2 trustRoot = X509Certificate2.CreateFromPem(await File.ReadAllTextAsync(Path.Combine(stateDir, "root.pem")));
+            if (dualStack)
+            {
+                // The production Windows client platform refuses to capture IPv6 without an active non-Wintun IPv6
+                // default path to preserve bypass routes. The hosted runner has no IPv6 default. Add a scoped ULA link
+                // between the existing WSL vEthernet adapter and the WSL gateway namespace eth0 (a real non-Wintun
+                // adapter and gateway), plus a temporary IPv6 default route through it. Captured target /128 routes
+                // still win over this default, so IPv6 tunnel traffic uses the client Wintun; the fixture is removed and
+                // verified in finally. It does not fake the tested tunnel or NAT66 path.
+                (int wslExit, string wslOutput) = await RunProcessAsync("wsl.exe", "-d", "Ubuntu-24.04", "-u", "root", "--", "ip", "-n", "tsl3e2egw", "-6", "addr", "replace", ipv6FixtureGateway + "/64", "dev", "eth0", "nodad");
+                if (wslExit != 0) throw new XunitException("Could not add the IPv6 default-path fixture address inside the WSL gateway namespace (exit=" + wslExit + "): " + wslOutput);
+                ipv6DefaultFixtureAdded = true;
+                string fixtureOutput = await RunPowerShellAsync(
+                    "$ErrorActionPreference='Stop'; "
+                    + "$alias = (Get-NetAdapter | Where-Object { $_.Name -like '*WSL*' } | Select-Object -First 1).Name; "
+                    + "if (-not $alias) { throw 'No WSL vEthernet adapter was found for the IPv6 default-path fixture.' }; "
+                    + "New-NetIPAddress -InterfaceAlias $alias -IPAddress '" + ipv6FixtureAddress + "' -PrefixLength 64 -AddressFamily IPv6 -ErrorAction Stop | Out-Null; "
+                    + "New-NetRoute -InterfaceAlias $alias -DestinationPrefix '::/0' -NextHop '" + ipv6FixtureGateway + "' -AddressFamily IPv6 -RouteMetric 6000 -ErrorAction Stop | Out-Null; "
+                    + "(Get-NetRoute -AddressFamily IPv6 -DestinationPrefix '::/0' | Where-Object { $_.NextHop -eq '" + ipv6FixtureGateway + "' } | Select-Object InterfaceAlias,NextHop,RouteMetric | Format-Table -AutoSize | Out-String)", required: true);
+                string routeCheck = await RunPowerShellAsync("$r = Get-NetRoute -AddressFamily IPv6 -DestinationPrefix '::/0' -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -eq '" + ipv6FixtureGateway + "' }; if ($r) { 'present' } else { 'missing' }");
+                if (!routeCheck.Contains("present", StringComparison.Ordinal)) throw new XunitException("IPv6 default-path fixture route did not appear: " + fixtureOutput + " " + routeCheck);
+                Emit($"WSL_E2E_IPV6_DEFAULT_PATH_FIXTURE_ADDED non_wintun_adapter=WSL address={ipv6FixtureAddress}/64 default=::/0 via={ipv6FixtureGateway} metric=6000 scope=test_only");
+            }
             var capturePrefixes = new List<IpPrefix> { IpPrefix.Parse(AllowedV4 + "/32"), IpPrefix.Parse(DeniedV4 + "/32") };
             if (dualStack)
             {
@@ -542,6 +606,17 @@ public sealed class WindowsL3WslClientEndToEndTests
             string firewallRule = await RunPowerShellAsync($"New-NetFirewallRule -Name '{firewallRuleName}' -DisplayName '{firewallRuleName}' -Description 'Temporary L3 WSL E2E inbound Destination Unreachable allowance scoped to the client tunnel lease' -Direction Inbound -Action Allow -Protocol ICMPv4 -IcmpType 3 -InterfaceAlias '{clientTunName}' -LocalAddress '{leaseV4}' -Profile Any -Enabled True -ErrorAction Stop | Out-String", required: true);
             Assert.Matches(@"Enabled\s*:\s*True", firewallRule);
             Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_ADDED name={firewallRuleName} protocol=ICMPv4 icmp_type=3 direction=Inbound interface={clientTunName} local_address={leaseV4} temporary=True");
+            if (dualStack && leaseV6 is not null)
+            {
+                // The default enabled Core Networking ICMPv6 Destination Unreachable inbound rule was not
+                // sufficient on the hosted Wintun interface: the valid translated ICMPv6 type 1 code 4 written
+                // by the client TUN did not reach the connected UDP socket. Model the deployment prerequisite
+                // with a scoped inbound ICMPv6 type 1 allowance on the owned adapter and lease; remove in finally.
+                firewallRuleV6Added = true;
+                string firewallRule6 = await RunPowerShellAsync($"New-NetFirewallRule -Name '{firewallRuleV6Name}' -DisplayName '{firewallRuleV6Name}' -Description 'Temporary L3 WSL E2E inbound ICMPv6 Destination Unreachable allowance scoped to the client tunnel IPv6 lease' -Direction Inbound -Action Allow -Protocol ICMPv6 -IcmpType 1 -InterfaceAlias '{clientTunName}' -LocalAddress '{leaseV6}' -Profile Any -Enabled True -ErrorAction Stop | Out-String", required: true);
+                Assert.Matches(@"Enabled\s*:\s*True", firewallRule6);
+                Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_ADDED name={firewallRuleV6Name} protocol=ICMPv6 icmp_type=1 direction=Inbound interface={clientTunName} local_address={leaseV6} temporary=True");
+            }
             Emit($"WSL_E2E_CLIENT_READY interface='{clientHost.InterfaceName}' index={clientIndex} status='{clientStatus}' leaseV4={leaseV4} leaseV6={leaseV6} mtu={lease.Mtu} platformApplied=True server={wslIp}:{port} capture=target-and-denied-split");
 
             // ================= IPv4 UDP echo: normal Windows socket -> production capture route -> client Wintun -> QUIC -> WSL Linux gateway -> target
@@ -717,19 +792,50 @@ public sealed class WindowsL3WslClientEndToEndTests
                     errorSocket6.Bind(new IPEndPoint(leaseV6, 0));
                     errorSocket6.Connect(new IPEndPoint(IPAddress.Parse(AllowedV6), UdpClosedPort));
                     byte[] buffer6 = new byte[128];
+                    Socket? rawIcmp6 = null;
+                    CancellationTokenSource? rawCts6 = null;
+                    Task<string>? rawTask6 = null;
+                    try
+                    {
+                        rawIcmp6 = new Socket(AddressFamily.InterNetworkV6, SocketType.Raw, (ProtocolType)58);
+                        rawIcmp6.Bind(new IPEndPoint(leaseV6, 0));
+                        rawCts6 = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                        rawTask6 = CaptureRawIcmp6Async(rawIcmp6, rawCts6.Token);
+                    }
+                    catch (SocketException exception)
+                    {
+                        rawTask6 = Task.FromResult("raw_socket_unavailable=" + exception.SocketErrorCode);
+                    }
+                    string udp6ErrorOutcome;
                     try
                     {
                         await errorSocket6.SendAsync(Encoding.UTF8.GetBytes("win-wsl-closed-port-v6"), SocketFlags.None);
                         using var cts6 = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                         _ = await errorSocket6.ReceiveAsync(buffer6, SocketFlags.None, cts6.Token);
+                        udp6ErrorOutcome = "unexpected_udp_reply";
                     }
-                    catch (SocketException exception) when (exception.SocketErrorCode == SocketError.ConnectionReset)
+                    catch (SocketException exception)
                     {
-                        icmpv6ErrorDelivered = true;
+                        udp6ErrorOutcome = "socket_error=" + exception.SocketErrorCode + ":" + exception.NativeErrorCode;
+                        icmpv6ErrorDelivered = exception.SocketErrorCode == SocketError.ConnectionReset;
                     }
                     catch (OperationCanceledException)
                     {
-                        throw new XunitException("Connected IPv6 UDP socket did not receive the translated ICMPv6 port-unreachable within 10s.");
+                        udp6ErrorOutcome = "receive_timeout_10s";
+                    }
+                    string rawObservation6 = "not_started";
+                    if (rawTask6 is not null)
+                    {
+                        try { rawObservation6 = await rawTask6.WaitAsync(TimeSpan.FromSeconds(3)); }
+                        catch (TimeoutException) { rawObservation6 = "raw_capture_still_waiting"; }
+                    }
+                    rawCts6?.Cancel();
+                    rawIcmp6?.Dispose();
+                    if (!icmpv6ErrorDelivered)
+                    {
+                        string fw6 = await RunPowerShellAsync("Get-NetFirewallRule -DisplayName '*ICMPv6*' | Select-Object DisplayName,Enabled,Profile,Direction,Action | Format-Table -AutoSize | Out-String -Width 240");
+                        string writes6 = string.Join(" || ", clientTunWrites.Where(w => w.Contains(" v6 ", StringComparison.Ordinal) && w.Contains("proto=58", StringComparison.Ordinal)).TakeLast(6));
+                        throw new XunitException($"Connected IPv6 UDP socket did not receive the translated ICMPv6 port-unreachable as WSAECONNRESET within 10s (outcome={udp6ErrorOutcome}; raw_icmpv6={rawObservation6}; client_tun_icmpv6_writes=[{writes6}]; client_stats={clientHost.Statistics}; firewall_icmpv6_rules={fw6.Trim()}).");
                     }
                 }
                 Assert.True(icmpv6ErrorDelivered, "Translated ICMPv6 port-unreachable was not surfaced to the Windows UDP socket as WSAECONNRESET.");
@@ -781,7 +887,7 @@ public sealed class WindowsL3WslClientEndToEndTests
             Assert.DoesNotContain(finalRoutes4, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == DeniedV4 + "/32");
             Emit("WSL_E2E_CLIENT_ROLLBACK_VERIFIED adapter_removed=True capture_routes_removed=True lease_addresses_removed=True");
             WriteMarker(stateDir, "client-done", "client-done");
-            Emit($"WSL_E2E_FULL_VERIFIED client_tun=True client_platform=True quic=True server_stack=wsl2_linux_kernel gateway_linux=True nat44=True tcp4_echo=True udp4_echo=True icmp4_echo=True icmp4_error=True policy_deny4=True client_rollback=True ipv6_host_e2e={dualStack} ipv6_gateway_wsl={dualStack} firewall_prerequisite=test_scoped_icmpv4_type3_allow_rule windows_windivert_gateway_host_path=E2E_STAGE_B_ONLY windows_server_same_topology=blocked_container_driver_install_single_host_lease_local");
+            Emit($"WSL_E2E_FULL_VERIFIED client_tun=True client_platform=True quic=True server_stack=wsl2_linux_kernel gateway_linux=True nat44=True tcp4_echo=True udp4_echo=True icmp4_echo=True icmp4_error=True policy_deny4=True client_rollback=True ipv6_host_e2e={dualStack} ipv6_gateway_wsl={dualStack} firewall_prerequisite=test_scoped_icmpv4_type3_and_icmpv6_type1_allow_rules windows_windivert_gateway_host_path=E2E_STAGE_B_ONLY windows_server_same_topology=blocked_container_driver_install_single_host_lease_local");
             testCompleted = true;
         }
         catch (Exception exception)
@@ -816,12 +922,92 @@ public sealed class WindowsL3WslClientEndToEndTests
                     firewallCleanup = "cleanup_error:" + exception.GetType().Name;
                 }
             }
+            string firewallCleanupV6 = "not_added";
+            if (firewallRuleV6Added)
+            {
+                try
+                {
+                    await RunPowerShellAsync("Remove-NetFirewallRule -Name '" + firewallRuleV6Name + "' -ErrorAction SilentlyContinue");
+                    string firewallStateV6 = await RunPowerShellAsync("if (Get-NetFirewallRule -Name '" + firewallRuleV6Name + "' -ErrorAction SilentlyContinue) { 'present' } else { 'absent' }");
+                    if (firewallStateV6.Contains("absent", StringComparison.Ordinal))
+                    {
+                        firewallCleanupV6 = "removed_verified";
+                        Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_REMOVED name={firewallRuleV6Name} absent=True");
+                    }
+                    else
+                    {
+                        firewallCleanupV6 = "still_present";
+                    }
+                }
+                catch (Exception exception)
+                {
+                    firewallCleanupV6 = "cleanup_error:" + exception.GetType().Name;
+                }
+            }
+            string ipv6FixtureCleanup = ipv6DefaultFixtureAdded ? "not_removed" : "not_added";
+            if (ipv6DefaultFixtureAdded)
+            {
+                try
+                {
+                    await RunPowerShellAsync(
+                        "Remove-NetRoute -AddressFamily IPv6 -DestinationPrefix '::/0' -NextHop '" + ipv6FixtureGateway + "' -Confirm:$false -ErrorAction SilentlyContinue; "
+                        + "$a = Get-NetIPAddress -AddressFamily IPv6 -IPAddress '" + ipv6FixtureAddress + "' -ErrorAction SilentlyContinue; "
+                        + "if ($a) { Remove-NetIPAddress -InterfaceIndex $a.InterfaceIndex -IPAddress '" + ipv6FixtureAddress + "' -AddressFamily IPv6 -Confirm:$false -ErrorAction SilentlyContinue }");
+                    string fixtureState = await RunPowerShellAsync("$r = Get-NetRoute -AddressFamily IPv6 -DestinationPrefix '::/0' -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -eq '" + ipv6FixtureGateway + "' }; $a = Get-NetIPAddress -AddressFamily IPv6 -IPAddress '" + ipv6FixtureAddress + "' -ErrorAction SilentlyContinue; if ($r -or $a) { 'present' } else { 'absent' }");
+                    if (fixtureState.Contains("absent", StringComparison.Ordinal))
+                    {
+                        ipv6FixtureCleanup = "removed_verified";
+                        Emit($"WSL_E2E_IPV6_DEFAULT_PATH_FIXTURE_REMOVED route=::/0 next_hop={ipv6FixtureGateway} address={ipv6FixtureAddress} absent=True");
+                    }
+                    else
+                    {
+                        ipv6FixtureCleanup = "still_present";
+                    }
+                }
+                catch (Exception exception)
+                {
+                    ipv6FixtureCleanup = "cleanup_error:" + exception.GetType().Name;
+                }
+                try
+                {
+                    _ = await RunProcessAsync("wsl.exe", "-d", "Ubuntu-24.04", "-u", "root", "--", "ip", "-n", "tsl3e2egw", "-6", "addr", "del", ipv6FixtureGateway + "/64", "dev", "eth0");
+                }
+                catch (Exception) { }
+            }
             try { Directory.Delete(clientStateDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             if (testCompleted && firewallRuleAdded && firewallCleanup != "removed_verified")
             {
                 throw new XunitException($"Temporary ICMPv4 firewall rule '{firewallRuleName}' cleanup was not verified (state={firewallCleanup}).");
             }
+            if (testCompleted && firewallRuleV6Added && firewallCleanupV6 != "removed_verified")
+            {
+                throw new XunitException($"Temporary ICMPv6 firewall rule '{firewallRuleV6Name}' cleanup was not verified (state={firewallCleanupV6}).");
+            }
+            if (testCompleted && ipv6DefaultFixtureAdded && ipv6FixtureCleanup != "removed_verified")
+            {
+                throw new XunitException($"Temporary IPv6 default-path fixture cleanup was not verified (state={ipv6FixtureCleanup}).");
+            }
         }
+    }
+
+    private static async Task<(int ExitCode, string Output)> RunProcessAsync(string fileName, params string[] arguments)
+    {
+        using var process = new Process
+        {
+            StartInfo = new ProcessStartInfo(fileName)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            },
+        };
+        foreach (string argument in arguments) process.StartInfo.ArgumentList.Add(argument);
+        if (!process.Start()) throw new XunitException("Could not start " + fileName + ".");
+        Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+        Task<string> stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        return (process.ExitCode, ((await stdout) + " " + (await stderr)).Trim());
     }
 
     // Fresh Wintun adapters can add APIPA/link-local addresses and Local routes several seconds after creation.
@@ -945,6 +1131,34 @@ internal sealed class WindowsL3WslObservedClientTun(ITunDevice inner, Concurrent
                     if (quoted + quotedIhl + 4 <= data.Length)
                     {
                         int sports = quoted + quotedIhl;
+                        description.Append(" quoted_sport=").Append((data[sports] << 8) | data[sports + 1])
+                            .Append(" quoted_dport=").Append((data[sports + 2] << 8) | data[sports + 3]);
+                    }
+                }
+            }
+        }
+        else if (data.Length >= 40 && (data[0] >> 4) == 6)
+        {
+            byte next = data[6];
+            description.Append(" v6 src=").Append(new IPAddress(data.Slice(8, 16)))
+                .Append(" dst=").Append(new IPAddress(data.Slice(24, 16)))
+                .Append(" proto=").Append(next);
+            if (next == 58 && data.Length >= 44)
+            {
+                description.Append(" icmp_type=").Append(data[40]).Append(" icmp_code=").Append(data[41]);
+                if (data[40] == 1)
+                {
+                    description.Append(" hop_limit=").Append(data[7]).Append(" hex=").Append(Convert.ToHexString(data));
+                }
+                int quoted = 48;
+                if (quoted + 40 <= data.Length && (data[quoted] >> 4) == 6)
+                {
+                    description.Append(" quoted_src=").Append(new IPAddress(data.Slice(quoted + 8, 16)))
+                        .Append(" quoted_dst=").Append(new IPAddress(data.Slice(quoted + 24, 16)))
+                        .Append(" quoted_proto=").Append(data[quoted + 6]);
+                    if (quoted + 44 <= data.Length)
+                    {
+                        int sports = quoted + 40;
                         description.Append(" quoted_sport=").Append((data[sports] << 8) | data[sports + 1])
                             .Append(" quoted_dport=").Append((data[sports + 2] << 8) | data[sports + 3]);
                     }

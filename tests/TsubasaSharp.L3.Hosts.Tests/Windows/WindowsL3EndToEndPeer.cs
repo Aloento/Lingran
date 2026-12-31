@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using TsubasaSharp.Client.Net;
 using TsubasaSharp.L3.Hosts;
 using TsubasaSharp.L3.Quic;
@@ -14,7 +15,9 @@ namespace TsubasaSharp.L3.Hosts.Tests;
 /// Raw peer responder on the server WAN Wintun. It answers the traffic that the WinDivert gateway translates and
 /// emits nothing on its own: ICMP echo replies, UDP echo on port 9001, ICMP port-unreachable for UDP port 9002, and
 /// a small stateful TCP echo service on port 9000 (SYN-ACK, echo each in-order payload, FIN-ACK). Denied ports are
-/// recorded as leaks if they ever reach the WAN TUN. Nothing leaves the runner's WAN Wintun.
+/// recorded as leaks if they ever reach the WAN TUN. The optional Linux-client profile speaks the Linux E2E target
+/// helper protocol instead (TCP greeting/echo on 8080, UDP echo text on 5353, ICMP port-unreachable on UDP port 9).
+/// Nothing leaves the runner's WAN Wintun.
 /// </summary>
 internal sealed class WindowsL3EndToEndRawPeer : IAsyncDisposable
 {
@@ -25,13 +28,14 @@ internal sealed class WindowsL3EndToEndRawPeer : IAsyncDisposable
     private readonly IPAddress _peerV6;
     private readonly IPAddress _deniedV4;
     private readonly IPAddress _deniedV6;
+    private readonly bool _linuxClientProfile;
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _loop;
     private readonly ConcurrentQueue<string> _events = new();
     private readonly ConcurrentDictionary<(bool Ipv6, ushort ExternalPort, ushort PeerPort), TcpConnection> _tcp = new();
     private int _unexpectedWan;
 
-    public WindowsL3EndToEndRawPeer(ITunDevice wan, IPAddress wanV4, IPAddress wanV6, IPAddress peerV4, IPAddress peerV6, IPAddress deniedV4, IPAddress deniedV6)
+    public WindowsL3EndToEndRawPeer(ITunDevice wan, IPAddress wanV4, IPAddress wanV6, IPAddress peerV4, IPAddress peerV6, IPAddress deniedV4, IPAddress deniedV6, bool linuxClientProfile = false)
     {
         _wan = wan;
         _wanV4 = wanV4;
@@ -40,8 +44,13 @@ internal sealed class WindowsL3EndToEndRawPeer : IAsyncDisposable
         _peerV6 = peerV6;
         _deniedV4 = deniedV4;
         _deniedV6 = deniedV6;
+        _linuxClientProfile = linuxClientProfile;
         _loop = Task.Run(LoopAsync);
     }
+
+    private ushort TcpServicePort => _linuxClientProfile ? (ushort)8080 : (ushort)9000;
+    private ushort UdpEchoPort => _linuxClientProfile ? (ushort)5353 : (ushort)9001;
+    private ushort UdpClosedPort => _linuxClientProfile ? (ushort)9 : (ushort)9002;
 
     public int UnexpectedWanCount => Volatile.Read(ref _unexpectedWan);
     public string[] EventsSnapshot() => _events.ToArray();
@@ -111,14 +120,18 @@ internal sealed class WindowsL3EndToEndRawPeer : IAsyncDisposable
         ushort dport = BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(l4 + 2, 2));
         int payloadLength = Math.Max(0, end - l4 - 8);
         byte[] payload = packet.AsSpan(l4 + 8, Math.Min(payloadLength, Math.Max(0, packet.Length - l4 - 8))).ToArray();
-        if (dport == 9001)
+        if (dport == UdpEchoPort)
         {
-            byte[] reply = [.. "peer-echo:"u8, .. payload];
-            Send(BuildUdpPacket(ipv6, ipv6 ? _peerV6 : _peerV4, ipv6 ? _wanV6 : _wanV4, 9001, sport, reply));
+            IPAddress peerAddress = ipv6 ? _peerV6 : _peerV4;
+            IPAddress wanAddress = ipv6 ? _wanV6 : _wanV4;
+            byte[] reply = _linuxClientProfile
+                ? [.. Encoding.ASCII.GetBytes("udp peer=" + wanAddress + " data="), .. payload]
+                : [.. "peer-echo:"u8, .. payload];
+            Send(BuildUdpPacket(ipv6, peerAddress, wanAddress, UdpEchoPort, sport, reply));
             _events.Enqueue($"UDP{(ipv6 ? 6 : 4)}_ECHO_SENT ext_port={sport} payload_len={payload.Length}");
             return;
         }
-        if (dport == 9002)
+        if (dport == UdpClosedPort)
         {
             byte[] quote = TruncateIpQuote(packet, info);
             Send(ipv6 ? BuildIcmpv6ErrorPacket(quote) : BuildIcmpv4ErrorPacket(packet, info, quote));
@@ -133,7 +146,7 @@ internal sealed class WindowsL3EndToEndRawPeer : IAsyncDisposable
     {
         ushort sport = BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(l4, 2));
         ushort dport = BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(l4 + 2, 2));
-        if (dport != 9000)
+        if (dport != TcpServicePort)
         {
             Interlocked.Increment(ref _unexpectedWan);
             _events.Enqueue($"UNEXPECTED_WAN_TCP ipv6={ipv6} dport={dport} ext_port={sport}");
@@ -154,8 +167,15 @@ internal sealed class WindowsL3EndToEndRawPeer : IAsyncDisposable
         {
             var state = new TcpConnection { ClientNext = seq + 1, ServerNext = 5000 };
             _tcp[key] = state;
-            Send(BuildTcpPacket(ipv6, peer, wan, 9000, sport, state.ServerNext, state.ClientNext, 0x12, []));
+            Send(BuildTcpPacket(ipv6, peer, wan, TcpServicePort, sport, state.ServerNext, state.ClientNext, 0x12, []));
             _events.Enqueue($"TCP{family}_SYN_ACK_SENT ext_port={sport}");
+            if (_linuxClientProfile)
+            {
+                byte[] greeting = Encoding.ASCII.GetBytes($"hello local={peer} peer={wan}\n");
+                Send(BuildTcpPacket(ipv6, peer, wan, TcpServicePort, sport, state.ServerNext, state.ClientNext, 0x18, greeting));
+                state.ServerNext += (uint)greeting.Length;
+                _events.Enqueue($"TCP{family}_GREETING_SENT ext_port={sport} bytes={greeting.Length}");
+            }
             return;
         }
         if (!_tcp.TryGetValue(key, out TcpConnection? connection)) return;
@@ -168,7 +188,7 @@ internal sealed class WindowsL3EndToEndRawPeer : IAsyncDisposable
         if (payloadLength > 0 && seq == connection.ClientNext)
         {
             connection.ClientNext += (uint)payloadLength;
-            Send(BuildTcpPacket(ipv6, peer, wan, 9000, sport, connection.ServerNext, connection.ClientNext, 0x18, payload));
+            Send(BuildTcpPacket(ipv6, peer, wan, TcpServicePort, sport, connection.ServerNext, connection.ClientNext, 0x18, payload));
             connection.ServerNext += (uint)payloadLength;
             _events.Enqueue($"TCP{family}_ECHO_SENT ext_port={sport} bytes={payloadLength}");
         }
@@ -178,14 +198,14 @@ internal sealed class WindowsL3EndToEndRawPeer : IAsyncDisposable
             if (finSeq == connection.ClientNext)
             {
                 connection.ClientNext += 1;
-                Send(BuildTcpPacket(ipv6, peer, wan, 9000, sport, connection.ServerNext, connection.ClientNext, 0x11, []));
+                Send(BuildTcpPacket(ipv6, peer, wan, TcpServicePort, sport, connection.ServerNext, connection.ClientNext, 0x11, []));
                 connection.ServerNext += 1;
                 connection.Closed = true;
                 _events.Enqueue($"TCP{family}_FIN_ACK_SENT ext_port={sport}");
             }
             else if (connection.Closed && seq < connection.ClientNext)
             {
-                Send(BuildTcpPacket(ipv6, peer, wan, 9000, sport, connection.ServerNext - 1, connection.ClientNext, 0x11, []));
+                Send(BuildTcpPacket(ipv6, peer, wan, TcpServicePort, sport, connection.ServerNext - 1, connection.ClientNext, 0x11, []));
             }
         }
         if (flags == 0x10 && connection.Closed && seq >= connection.ClientNext)
