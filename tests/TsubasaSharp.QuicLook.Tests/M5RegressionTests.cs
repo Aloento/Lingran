@@ -181,6 +181,28 @@ public sealed class M5RegressionTests
         Assert.Equal(2400UL, defaultController.CongestionWindow);
     }
 
+    [Fact]
+    public async Task Http3FatalErrorWhileRequestIsOpening_FailsReturnedRequest()
+    {
+        using var server = new SyntheticQuicServer(StreamOptions with { Http3Mode = SyntheticHttp3Mode.CloseQpackEncoderStream });
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using LookHttp3Client client = await LookHttp3Client.ConnectAsync(
+            IPAddress.Loopback, server.Port, server.CreateClientOptions(),
+            new LookQuicConnectionOptions { HandshakeTimeout = TimeSpan.FromSeconds(10) }, cts.Token);
+        // Let the synthetic server's critical-stream close become a fatal client error after
+        // the HEADERS frame has been written but before OpenRequestAsync returns to the caller.
+        client.AfterRequestHeadersWrittenForTests = async ct =>
+        {
+            while (client.FatalError is null) await Task.Delay(5, ct);
+        };
+        await using LookHttp3Request request = await client.OpenRequestAsync("GET", "localhost", "/", cancellationToken: cts.Token);
+        Http3Exception error = await Assert.ThrowsAsync<Http3Exception>(() => request.ResponseHeaders.WaitAsync(cts.Token));
+        Assert.Equal(Http3ErrorCode.ClosedCriticalStream, error.ErrorCode);
+        Assert.IsType<Http3Exception>(client.FatalError);
+        Assert.Equal(Http3ErrorCode.ClosedCriticalStream, ((Http3Exception)client.FatalError!).ErrorCode);
+        Assert.True(client.Connection.IsClosed);
+    }
+
     private static byte[][] ClientShortHeaderDatagrams(LookQuicConnection connection) =>
         connection.GetTrace()
             .Where(d => d.Direction == "c2s")
@@ -284,4 +306,3 @@ public sealed class M5RegressionTests
         }
     }
 }
-
