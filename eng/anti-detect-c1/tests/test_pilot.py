@@ -189,6 +189,33 @@ class PilotTests(unittest.TestCase):
                 bad = copy.deepcopy(ap); bad[field] = value
                 with self.assertRaises(P.C1Error): P.validate_approval(man, sha, bad, now)
 
+    def test_approval_default_now_and_production_run_pilot_call_path(self):
+        import datetime as _dt
+        import hashlib
+        now = P._now_dt()
+        def fmt(dt): return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        man = make_manifest()
+        man["window_request"].update({
+            "requested_start_utc": fmt(now), "requested_end_utc": fmt(now + _dt.timedelta(hours=5)),
+            "earliest_start_utc": fmt(now - _dt.timedelta(hours=1)), "latest_end_utc": fmt(now + _dt.timedelta(hours=6)),
+        })
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mp = root / "manifest.json"; mp.write_text(json.dumps(man), encoding="utf-8")
+            sha = hashlib.sha256(mp.read_bytes()).hexdigest()
+            approval = make_approval(sha, start=fmt(now - _dt.timedelta(minutes=5)), end=fmt(now + _dt.timedelta(minutes=5)))
+            approval["granted_at_utc"] = fmt(now - _dt.timedelta(minutes=10))
+            # Regression: omit now exactly as production run_pilot does; granted_at comparison must not hit None.
+            checked = P.validate_approval(man, sha, approval)
+            self.assertLessEqual(checked["window_start"], checked["now"])
+            self.assertLess(checked["now"], checked["window_end"])
+            ap = root / "approval.json"; ap.write_text(json.dumps(approval), encoding="utf-8")
+            # Real production entry: validate_approval is reached before evaluator file verification and output creation.
+            with self.assertRaises(P.C1Error) as cm:
+                P.run_pilot(mp, ap)
+            self.assertIn("evaluator.files", str(cm.exception))
+            self.assertFalse((root / "results").exists())
+
     def test_plan_writes_plan_only_not_gate(self):
         with tempfile.TemporaryDirectory() as td:
             mp = Path(td) / "manifest.json"; man = make_manifest(); mp.write_text(json.dumps(man), encoding="utf-8")

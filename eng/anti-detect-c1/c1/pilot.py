@@ -292,6 +292,7 @@ def validate_approval(man: dict[str, Any], manifest_sha256: str, approval: dict[
     for k in ("granted_by", "granted_at_utc", "scope"):
         if not isinstance(approval.get(k), str) or not approval[k].strip():
             raise C1Error(f"approval.{k} requires a nonempty value from lead")
+    now = now or _now_dt()
     granted_at = _utc_parse(approval.get("granted_at_utc"), "approval.granted_at_utc")
     if granted_at > now:
         raise C1Error("approval.granted_at_utc is in the future; approval must already have been granted")
@@ -306,7 +307,6 @@ def validate_approval(man: dict[str, Any], manifest_sha256: str, approval: dict[
         raise C1Error("approval.granted_window_utc required")
     start = _utc_parse(win.get("start"), "granted_window_utc.start")
     end = _utc_parse(win.get("end"), "granted_window_utc.end")
-    now = now or _now_dt()
     if end <= start:
         raise C1Error("granted window end must be after start")
     req = man["window_request"]
