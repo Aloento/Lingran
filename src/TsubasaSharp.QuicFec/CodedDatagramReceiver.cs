@@ -181,6 +181,9 @@ public sealed class CodedDatagramReceiver : IDisposable
     /// <summary>True after the final block was delivered and the EOF callback fired.</summary>
     public bool EndOfStreamDelivered => _eofDelivered;
 
+    /// <summary>True when ordered delivery stopped because the data callback refused more data.</summary>
+    public bool DeliveryBlocked => _deliveryBlocked;
+
     /// <summary>True while the final REPORT acknowledging EOF has not yet been emitted.</summary>
     public bool FinalReportPending => _eofReportPending;
 

@@ -455,7 +455,18 @@ public sealed class QuicFecLoopbackTests
         Task<byte[]> firstRead = ReadExactlyFlowAsync(first, firstPayload.Length, ct);
         Task<byte[]> secondRead = ReadExactlyFlowAsync(second, secondPayload.Length, ct);
         await writes;
-        byte[][] echoed = await Task.WhenAll(firstRead, secondRead);
+        byte[][] echoed;
+        try
+        {
+            echoed = await Task.WhenAll(firstRead, secondRead);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            QuicStreamServerStatistics serverStats = harness.Server.Statistics;
+            string diagnostic = $"firstRead={firstRead.Status} secondRead={secondRead.Status} serverActive={serverStats.ActiveFlows} serverCompleted={serverStats.CompletedFlows} exitIoErrors={serverStats.ExitIoErrors} clientAborts={serverStats.ClientAborts} serverRx={harness.Server.GetFecReceiveDiagnostics()} serverFlows=[{string.Join(" | ", harness.Server.GetFecFlowDiagnosticSnapshots())}] clientFlows=[{string.Join(" | ", session.GetFecFlowDiagnosticSnapshots())}]";
+            Assert.Fail("Two-flow echo stalled after both writes completed: " + diagnostic);
+            throw;
+        }
         Assert.True(firstPayload.AsSpan().SequenceEqual(echoed[0]));
         Assert.True(secondPayload.AsSpan().SequenceEqual(echoed[1]));
         await first.CompleteWritesAsync(ct);

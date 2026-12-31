@@ -174,6 +174,26 @@ internal sealed class QuicFecFlowConnection
     internal long CompletedRawSamplesRecorded => _receiver.CompletedRawSamplesRecorded;
     internal long SyncFramesReceived => _receiver.SyncFramesReceived;
 
+    internal string GetDiagnosticState()
+    {
+        string outState;
+        lock (_outGate)
+        {
+            outState = $"outDQ={_datagramOutQueue.Count} outCQ={_controlOutQueue.Count} outUQ={_urgentControls.Count} outstanding={_outstandingOutputs.Count} minOutstanding={(_outstandingOutputs.Count > 0 ? _outstandingOutputs.Min : 0)} enqSeq={_outEnqueuedSeq} lastDatSeq={_lastEnqueuedDatagramSequence} lastStartedDatSeq={_lastStartedDatagramSequence} pendingSync={_pendingSyncControl is not null} syncSeq={_pendingSyncSequence} syncBarrier={_pendingSyncBarrierSequence} urgent={_urgentStartedSeq}/{_urgentEnqueuedSeq}";
+        }
+        string sendState;
+        lock (_sendGate)
+        {
+            sendState = $"senderSendCredit={_sender.AvailableSendCredit} senderInFlight={_sender.InFlightBytes} unacked={_sender.UnackedBlockCount} nextBlock={_sender.NextBlockId} completed={_sender.IsCompleted} aborted={_sender.IsAborted} accountedInFlight={_accountedInFlight} connCredit={_connectionCredit.UsedBytes}/{_connectionCredit.LimitBytes}";
+        }
+        string recvState;
+        lock (_receiveGate)
+        {
+            recvState = $"rxDelivered={_receiver.DeliveredBytes} rxNext={_receiver.NextDeliverBlockId} rxBlocks={_receiver.RetainedBlockCount} rxRetained={_receiver.RetainedBlockBytes} rxQueuedReserved={Interlocked.Read(ref _bufferedReceiveBytes)} rxCredit={_receiveCredit.UsedBytes}/{_receiveCredit.LimitBytes} rxBlocked={_receiver.DeliveryBlocked} rxCompleted={_receiver.BlocksCompleted} rxDataRx={_receiver.DataSymbolsReceived} rxParityRx={_receiver.ParitySymbolsReceived} rxReports={_receiver.ReportCount} rxMemoryDrops={_receiver.MemoryDrops} rxOowDrops={_receiver.OutOfWindowDrops} rxEof={_receiver.EndOfStreamDelivered} rxFin={_receiver.FinReceived} consume={Interlocked.Read(ref _consumedBytes)} credited={Interlocked.Read(ref _creditedBytes)}";
+        }
+        return $"[flow={_flowId} finished={Volatile.Read(ref _finished)} controlEof={Volatile.Read(ref _controlEof)} failureCode={Volatile.Read(ref _failureCode)} datagramOutstanding={Volatile.Read(ref _datagramOutstanding)} datagramProducers={Volatile.Read(ref _datagramProducers)} datagramSlots={_datagramSlots.CurrentCount} controlSlots={_controlSlots.CurrentCount} {outState} {sendState} {recvState}]";
+    }
+
     internal QuicFecFlowStatistics GetStatistics()
     {
         long dataSent, repairSent, initialRepair, harqRepair, harqRounds, directRetransmits, directRounds;
