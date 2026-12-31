@@ -5,26 +5,30 @@ namespace TsubasaSharp.ServerHost.Tests;
 
 public sealed class TcpPortReservationTests
 {
-    private static (int Port, TcpPortReservation Reservation) AcquireReservedPort()
+    private static (TestingDualProtocolPortLease Lease, int Port, TcpPortReservation Reservation) AcquireReservedPort()
     {
-        for (int attempt = 0; attempt < 64; attempt++)
+        // Keep the coordinated non-ephemeral lease held through reservation dispose and
+        // rebound: releasing it earlier would let another lease user (or an OS ephemeral
+        // allocation) claim the port between those steps.
+        TestingDualProtocolPortLease lease = TestingDualProtocolPortLease.Acquire(IPAddress.Loopback);
+        try
         {
-            int port;
-            using (var probe = new TcpListener(IPAddress.Loopback, 0))
-            {
-                probe.Start();
-                port = ((IPEndPoint)probe.LocalEndpoint).Port;
-            }
-            TcpPortReservation? reservation = TcpPortReservation.TryAcquire(port);
-            if (reservation is not null) return (port, reservation);
+            TcpPortReservation? reservation = TcpPortReservation.TryAcquire(lease.Port);
+            if (reservation is not null) return (lease, lease.Port, reservation);
         }
-        throw new InvalidOperationException("Could not acquire a loopback TCP port reservation.");
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
+        lease.Dispose();
+        throw new InvalidOperationException("Could not reserve the coordinated test-only TCP port.");
     }
 
     [Fact]
     public async Task Reservation_BlocksLaterIPv4ListenersAndConnect_UntilDisposed()
     {
-        (int port, TcpPortReservation reservation) = AcquireReservedPort();
+        (TestingDualProtocolPortLease lease, int port, TcpPortReservation reservation) = AcquireReservedPort();
         try
         {
             // On Unix a wildcard-only unlistened reservation does not block a loopback
@@ -53,6 +57,7 @@ public sealed class TcpPortReservationTests
         finally
         {
             reservation.Dispose();
+            lease.Dispose();
         }
     }
 
