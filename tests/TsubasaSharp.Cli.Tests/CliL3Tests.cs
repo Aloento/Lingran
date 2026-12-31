@@ -43,6 +43,7 @@ public sealed class CliL3Tests
         Assert.Contains("check-config: accepted", result.StandardOutput);
         Assert.Contains("carrier: QUIC-L3/1", result.StandardOutput);
         Assert.Contains("l3: node=edge-a port=4433 capture=split routes=2 requestedMtu=1400", result.StandardOutput);
+        Assert.Contains("l3-protection: dns_takeover=False dns_policy=system_untouched os_kill_switch=False fault_policy=blackhole_retain_tun_routes", result.StandardOutput);
         Assert.Equal("", result.StandardError);
         Assert.DoesNotContain(directory.Root, result.AllOutput);
     }

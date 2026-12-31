@@ -1265,6 +1265,279 @@ public sealed class WindowsL3ClientTunPlatformTests
         }
     }
 
+    [Fact]
+    public void WorkerScriptScansOwnedRulesByNameAndReadsDescription()
+    {
+        string script = WindowsL3ClientTunBackend.PowerShellWorkerScript;
+        Assert.Contains("-Filter \"ElementName LIKE 'TsubasaSharp-L3-%'\"", script, StringComparison.Ordinal);
+        Assert.Contains("$ruleName = [string]$rule.ElementName", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("DisplayName LIKE 'TsubasaSharp-L3-%'", script, StringComparison.Ordinal);
+        Assert.Contains("description = [string]$typedRule.Description", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ApplyFailsClosedWithoutMutationWhenOwnedRuleDisplayNameChangedExternally()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        string dir = NewStateDirectory();
+        try
+        {
+            fake.FirewallRules.Add(new FakeWindowsL3PowerShellRunner.FirewallRuleState
+            {
+                Name = OwnedFirewallRuleName("ICMPv4"),
+                DisplayName = "renamed-by-external-operator",
+                Description = "changed externally",
+                Direction = "Inbound",
+                Action = "Allow",
+                Protocol = "ICMPv4",
+                IcmpType = 3,
+                InterfaceAlias = FakeWindowsL3PowerShellRunner.TunAlias,
+                LocalAddress = "203.0.113.2",
+                Profile = "Any",
+                Enabled = true,
+            });
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            await AssertApplyFailsAsync(platform, Lease(3), Planned(3), "firewall.collision");
+            Assert.Equal(0, fake.MutationCount);
+            Assert.Single(fake.FirewallRules, rule => rule.DisplayName == "renamed-by-external-operator");
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task RollbackRefusesToDeleteFirewallRuleWithChangedDisplayNameAndRetainsJournal()
+    {
+        await AssertRestoreCollisionAsync(
+            fake =>
+            {
+                FakeWindowsL3PowerShellRunner.FirewallRuleState rule = fake.FirewallRules.Single(candidate => candidate.Protocol == "ICMPv4");
+                rule.DisplayName = "renamed-by-external-operator";
+                return () => rule.DisplayName = OwnedFirewallRuleName("ICMPv4");
+            },
+            "restore.firewall-collision",
+            fake => Assert.Contains(fake.FirewallRules, rule => rule.Protocol == "ICMPv4" && rule.DisplayName == "renamed-by-external-operator"));
+    }
+
+    [Fact]
+    public async Task RollbackRefusesToDeleteFirewallRuleWithChangedDescriptionAndRetainsJournal()
+    {
+        string originalDescription = "";
+        await AssertRestoreCollisionAsync(
+            fake =>
+            {
+                FakeWindowsL3PowerShellRunner.FirewallRuleState rule = fake.FirewallRules.Single(candidate => candidate.Protocol == "ICMPv4");
+                originalDescription = rule.Description;
+                rule.Description = "changed externally";
+                return () => rule.Description = originalDescription;
+            },
+            "restore.firewall-collision",
+            fake => Assert.Contains(fake.FirewallRules, rule => rule.Protocol == "ICMPv4" && rule.Description == "changed externally"));
+    }
+
+    [Fact]
+    public async Task RollbackRefusesUnexpectedOwnedPrefixFirewallRuleAndRetainsJournal()
+    {
+        await AssertRestoreCollisionAsync(
+            fake =>
+            {
+                var extra = new FakeWindowsL3PowerShellRunner.FirewallRuleState
+                {
+                    Name = OwnedFirewallRuleName("ICMPv4") + "-EXTRA",
+                    DisplayName = OwnedFirewallRuleName("ICMPv4"),
+                    Description = "unexpected owned-prefix rule",
+                    Direction = "Inbound",
+                    Action = "Allow",
+                    Protocol = "ICMPv4",
+                    IcmpType = 3,
+                    InterfaceAlias = FakeWindowsL3PowerShellRunner.TunAlias,
+                    LocalAddress = "203.0.113.2",
+                    Profile = "Any",
+                    Enabled = true,
+                };
+                fake.FirewallRules.Add(extra);
+                return () => fake.FirewallRules.Remove(extra);
+            },
+            "restore.firewall-collision",
+            fake => Assert.Contains(fake.FirewallRules, rule => rule.Name == OwnedFirewallRuleName("ICMPv4") + "-EXTRA"));
+    }
+
+    [Fact]
+    public async Task MalformedFirewallSnapshotDtoFailsClosedWithoutMutation()
+    {
+        string[] malformedSnapshots =
+        [
+            "{\"adapters\":[],\"ipInterfaces\":[],\"addresses\":[],\"routes\":[],\"firewallRules\":[{\"Name\":\"TsubasaSharp-L3-0123456789abcdef-ICMPv4\",\"DisplayName\":\"TsubasaSharp-L3-0123456789abcdef-ICMPv4\",\"Description\":\"x\",\"Direction\":\"Inbound\",\"Action\":\"Allow\",\"Protocol\":\"ICMPv4\",\"IcmpType\":\"bogus\",\"InterfaceAlias\":\"ts-tun0\",\"LocalAddress\":\"203.0.113.2\",\"Profile\":\"Any\",\"Enabled\":\"True\"}]}",
+            "{\"adapters\":[],\"ipInterfaces\":[],\"addresses\":[],\"routes\":[]}",
+            "{\"adapters\":[],\"ipInterfaces\":[],\"addresses\":[],\"routes\":[],\"firewallRules\":[null]}",
+        ];
+        foreach (string malformed in malformedSnapshots)
+        {
+            var fake = new FakeWindowsL3PowerShellRunner { SnapshotOutputOverride = malformed };
+            string dir = NewStateDirectory();
+            try
+            {
+                await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+                WindowsPlatformBackendException failure = await AssertApplyFailsAsync(platform, Lease(3), Planned(3), "snapshot.parse");
+                Assert.Contains("malformed", failure.Message, StringComparison.OrdinalIgnoreCase);
+                Assert.Equal(0, fake.MutationCount);
+                Assert.Empty(fake.FirewallRules);
+            }
+            finally
+            {
+                TryDelete(dir);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task RestoreRejectsMalformedJournaledFirewallRuleIdentityBeforeBuildingMutations()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        var backend = new WindowsL3ClientTunBackend(fake, WindowsL3ClientTunBackend.DefaultPowerShellExecutable, null);
+        PlatformTunPlan plan = Planned(3);
+        WindowsL3Requirements requirements = WindowsL3ClientTunPlanner.RequirementsFromPlan(plan);
+        WindowsL3Snapshot snapshot = await backend.ReadSnapshotForTestingAsync();
+        WindowsL3Decision decision = WindowsL3ClientTunPlanner.BuildDecision(snapshot, requirements, new WindowsPlatformOptions());
+        WindowsL3OwnedFirewallRule valid = Assert.Single(decision.Desired.FirewallRules, rule => rule.Protocol == "ICMPv4");
+        WindowsL3OwnedFirewallRule[] malformed =
+        [
+            CloneOwnedFirewallRule(valid, name: valid.Name + "-EXTRA", displayName: valid.Name + "-EXTRA"),
+            CloneOwnedFirewallRule(valid, name: valid.Name[..^"ICMPv4".Length] + "ICMPv6", displayName: valid.Name[..^"ICMPv4".Length] + "ICMPv6"),
+            CloneOwnedFirewallRule(valid, description: "changed description"),
+            CloneOwnedFirewallRule(valid, displayName: "changed display name"),
+            CloneOwnedFirewallRule(valid, localAddress: "fd00:10::2"),
+        ];
+        foreach (WindowsL3OwnedFirewallRule bad in malformed)
+        {
+            WindowsL3Desired desired = new()
+            {
+                Ipv4 = decision.Desired.Ipv4,
+                Ipv6 = decision.Desired.Ipv6,
+                Addresses = decision.Desired.Addresses,
+                BypassRoutes = decision.Desired.BypassRoutes,
+                CaptureRoutes = decision.Desired.CaptureRoutes,
+                BypassDecisions = decision.Desired.BypassDecisions,
+                FirewallRules = [bad, decision.Desired.FirewallRules.Single(rule => rule.Protocol == "ICMPv6")],
+            };
+            WindowsPlatformBackendException failure = Assert.Throws<WindowsPlatformBackendException>(
+                () => WindowsL3ClientTunPlanner.BuildRestoreOperations(snapshot, decision.Baseline, desired, requirements));
+            Assert.Equal("restore.firewall-collision", failure.Operation);
+        }
+    }
+
+    private static WindowsL3OwnedFirewallRule CloneOwnedFirewallRule(WindowsL3OwnedFirewallRule source, string? name = null,
+        string? displayName = null, string? description = null, string? localAddress = null)
+        => new()
+        {
+            Name = name ?? source.Name,
+            DisplayName = displayName ?? source.DisplayName,
+            Description = description ?? source.Description,
+            Direction = source.Direction,
+            Action = source.Action,
+            Protocol = source.Protocol,
+            IcmpType = source.IcmpType,
+            InterfaceAlias = source.InterfaceAlias,
+            LocalAddress = localAddress ?? source.LocalAddress,
+            Profile = source.Profile,
+            Enabled = source.Enabled,
+        };
+
+    [Fact]
+    public async Task FullTunnelWithIPv4RelayAndNoIPv6DefaultSkipsUnroutedIPv6BypassAndRollsBack()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        fake.Routes.RemoveAll(route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex && route.DestinationPrefix == "192.0.2.0/24");
+        fake.Routes.RemoveAll(route => route.AddressFamily == "IPv6" && route.DestinationPrefix == "::/0");
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            string[] baselineAddresses = fake.AddressLines();
+            ProtectionPolicy protections = ProtectionPolicy.Create(relayEndpoints: [RelayV4]);
+            CapturePlan capturePlan = CapturePlan.Create(CaptureConfiguration.FullTunnel, protections);
+            PlatformTunPlan plan = PlatformTunPlan.Create(capturePlan, new TunInterfaceRequest(FakeWindowsL3PowerShellRunner.TunAlias, LeaseV4, LeaseV6, 1400));
+            Assert.Contains(plan.BypassRoutes, route => route.Prefix.ToString() == "fc00::/7");
+            Assert.Contains(plan.CaptureRoutes, route => route.Prefix.IsIPv6);
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+
+            await platform.ApplyAsync(Lease(3), plan);
+
+            AssertAppliedDualStack(fake);
+            Assert.DoesNotContain(fake.Routes, route => route.DestinationPrefix == "fc00::/7");
+            string[] addedIpv6Routes = fake.MutationDetails
+                .Where(detail => detail.StartsWith("addRoute:IPv6:", StringComparison.Ordinal))
+                .Select(detail => detail.Split(':', 3)[2])
+                .ToArray();
+            string[] expectedIpv6Captures = plan.CaptureRoutes.Where(route => route.Prefix.IsIPv6).Select(route => route.Prefix.ToString()).ToArray();
+            Assert.NotEmpty(addedIpv6Routes);
+            Assert.Equal(expectedIpv6Captures.OrderBy(text => text, StringComparer.Ordinal), addedIpv6Routes.OrderBy(text => text, StringComparer.Ordinal));
+            Assert.All(addedIpv6Routes, prefix => Assert.Contains(plan.CaptureRoutes, route => route.Prefix.IsIPv6 && route.Prefix.ToString() == prefix));
+            Assert.All(fake.Routes.Where(route => route.AddressFamily == "IPv6" && route.DestinationPrefix != "fe80::/64"), route => Assert.Equal(FakeWindowsL3PowerShellRunner.TunIndex, route.InterfaceIndex));
+            Assert.Equal(new[] { "Applied" }, JournalStatuses(dir));
+
+            await platform.RollbackAsync();
+            AssertBaselineTun(fake);
+            Assert.Equal(baselineRoutes, fake.RouteLines());
+            Assert.Equal(baselineAddresses, fake.AddressLines());
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task FullTunnelWithIPv6RelayAndNoIPv6DefaultFailsClosedWithoutMutation()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        fake.Routes.RemoveAll(route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex && route.DestinationPrefix == "192.0.2.0/24");
+        fake.Routes.RemoveAll(route => route.AddressFamily == "IPv6" && route.DestinationPrefix == "::/0");
+        string dir = NewStateDirectory();
+        try
+        {
+            ProtectionPolicy protections = ProtectionPolicy.Create(relayEndpoints: [RelayV6]);
+            CapturePlan capturePlan = CapturePlan.Create(CaptureConfiguration.FullTunnel, protections);
+            PlatformTunPlan plan = PlatformTunPlan.Create(capturePlan, new TunInterfaceRequest(FakeWindowsL3PowerShellRunner.TunAlias, LeaseV4, LeaseV6, 1400));
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+
+            await AssertApplyFailsAsync(platform, Lease(3), plan, "route.no-physical-default");
+            Assert.Equal(0, fake.MutationCount);
+            Assert.Empty(fake.TunAddresses);
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task DualStackSplitCaptureWithIPv4RelayAndNoIPv6DefaultSkipsUnroutedIPv6Bypass()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        fake.Routes.RemoveAll(route => route.AddressFamily == "IPv6" && route.DestinationPrefix == "::/0");
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            PlatformTunPlan plan = Planned(3, relays: [RelayV4]);
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            await platform.ApplyAsync(Lease(3), plan);
+            AssertAppliedDualStack(fake);
+            Assert.DoesNotContain(fake.Routes, route => route.AddressFamily == "IPv6" && route.InterfaceIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex && route.DestinationPrefix != "fe80::/64");
+            await platform.RollbackAsync();
+            AssertBaselineTun(fake);
+            Assert.Equal(baselineRoutes, fake.RouteLines());
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
     private static async Task AssertRestoreCollisionAsync(
         Func<FakeWindowsL3PowerShellRunner, Action> inject, string expectedOperation, Action<FakeWindowsL3PowerShellRunner> assertRetained)
     {
