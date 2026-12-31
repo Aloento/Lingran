@@ -15,7 +15,7 @@
 
 Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 TLS 1.3 承载到出口服务器。应用使用标准本地代理；客户端通过策略与池选择出口；服务器在连接目标前检查 bearer 令牌与数值目标允许列表。默认配置是 **LegacyV0 QUIC-STREAM/1**，承载可靠 TCP 出口。
 
-可选功能都需要显式启用：LegacyV0 上尽力而为的 UDP DATAGRAM；面向 TCP 出口的编码 FEC/丢包恢复配置（QUIC-FEC/1）；仅承载 TCP 出口的 HTTP/3 cover 配置（可选仅客户端的 `u2Look` 外观栈）；以及仅承载数值 IPv4 TCP 的前台 Windows TUN 模式。没有直连回退、开放中继或出口侧 DNS 解析。
+可选功能都需要显式启用：LegacyV0 上尽力而为的 UDP DATAGRAM；面向 TCP 出口的编码 FEC/丢包恢复配置（QUIC-FEC/1）；面向尽力而为 UDP 数据报的实验性仅 UDP FEC 配置（QUIC-UDP-FEC/1 M2，支持 tail 重复与自适应 block 校验）；仅承载 TCP 出口的 HTTP/3 cover 配置（可选仅客户端的 `u2Look` 外观栈）；以及仅承载数值 IPv4 TCP 的前台 Windows TUN 模式。没有直连回退、开放中继或出口侧 DNS 解析。
 
 ## 功能
 
@@ -23,6 +23,7 @@ Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 T
 | :--- | :--- | :--- |
 | **QUIC-STREAM/1 TCP 出口** | 已接入；默认 | QUIC v1 + TLS 1.3、ALPN `ts1-quic-stream/1`、bearer 准入、每条客户端流承载一条 TCP 流、禁用 0-RTT。CLI、ServerHost 与桌面预览均支持。 |
 | **QUIC-FEC/1 TCP 丢包恢复** | 两端显式启用；默认关闭；已接入 CLI 与 ServerHost（未接入 Desktop） | 独立 ALPN `ts1-quic-fec/1`，沿用相同的 QUIC v1/TLS 1.3 bearer 准入；仅支持 TCP 流。基于 RFC 9221 DATAGRAM 的系统 Cauchy Reed-Solomon 与可靠控制流，并带接收端 credit。UDP FEC 未实现且失败关闭。见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。 |
+| **QUIC-UDP-FEC/1（M2）** | 实验性；两端显式启用；默认关闭；已接入 CLI 与 ServerHost（未接入 Desktop） | 独立仅 UDP ALPN `ts1-quic-udp-fec/1`，沿用相同严格 QUIC v1/TLS 1.3 bearer 准入与 RFC 9221 DATAGRAM。`tail` 对符合条件的小数据报做 k=1、r=1 重复；`block`/`both` 增加按时间或块关闭限制的系统 GF(256) Cauchy 校验、自适应冗余，以及有界的每 flow 与共享连接内存账本，不重传。丢包估计为连接级粗糙统计；`UDP_FEC_REPORT`/每 flow 报告与 HARQ 保留未实现。不声明 benchmark 结论。见 [QUIC-UDP-FEC/1](docs/zh-CN/quic-udp-fec.md)。 |
 | **UDP DATAGRAM** | 两端显式启用 | 仅 LegacyV0。尽力而为，不保证排序、重传、去重、FEC、分片，也没有可靠回退。桌面中关闭；`http3Exit` 拒绝。Linux 高吞吐使用需要操作者设置 `net.core.rmem_max >= 32 MiB`；产品绝不修改 `net.core.*`。 |
 | **HTTP/3 cover 配置** | 两端显式启用 | `http3Exit` 共享一个公共 cover 监听器/端口：TCP 提供 HTTP/1.1+HTTP/2，UDP 提供 HTTP/3。仅 TCP 出口；无 WebTransport、0-RTT 或 HTTP/3 数据报。不声明生产/抗检测资格。 |
 | **QuicLook U2 客户端外观（M4）** | 仅客户端显式启用，依赖 `http3Exit` | `lookProfile: u2Look` 在 CLI 与桌面中选择受管的 U2 外观栈；服务端与认证不变。拒绝相互冲突的窗口/缓冲/BBR/DATAGRAM 调优；仅 CUBIC。M4 加固与基准测试已合入；测得回环吞吐在大流量下仍比原生 MsQuic 慢约 2 倍，不声明速度优势或最终抗检测资格（u2Look 的抗检测评估尚未通过）。 |
@@ -58,6 +59,7 @@ Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 T
 | [客户端配置](docs/zh-CN/client.md) | 代理、节点、池、策略、自定义 DNS、调优与命令 |
 | [协议与功能](docs/zh-CN/protocols.md) | QUIC-STREAM/1 家族、QUIC-FEC/1、UDP DATAGRAM、HTTP/3 cover、TUN 与平台辅助 |
 | [QUIC-FEC/1 TCP 配置](docs/zh-CN/quic-fec.md) | 编码丢包恢复的线格式、credit、校验与限制 |
+| [QUIC-UDP-FEC/1 配置](docs/zh-CN/quic-udp-fec.md) | 仅 UDP 的 tail 重复与自适应 block Cauchy 校验、线格式、内存上限、丢包采样、配置与 M2 限制 |
 | [安全与信任](docs/zh-CN/security.md) | 信任边界、密钥、限制与非目标 |
 | [故障排查](docs/zh-CN/troubleshooting.md) | 错误代码、证书、传输、UDP、DNS、TUN 与策略问题 |
 | [Windows TUN 显式启用](docs/zh-CN/windows-tun.md) | 要求、捕获/保护、日志、清理与缺口 |

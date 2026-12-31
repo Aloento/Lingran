@@ -27,6 +27,9 @@ public sealed class ServerHostOptions
     /// <summary>Optional per-knob CLI overrides (--quic-fec-*) applied after the config fec section.</summary>
     public QuicFecOverrides? QuicFec { get; init; }
 
+    /// <summary>Optional CLI overrides (--quic-udp-fec*) applied after the config udpFec section.</summary>
+    public UdpFecOverrides? UdpFec { get; init; }
+
     /// <summary>Resolver for SecretReferenceKind.Environment. Null reports resolver-not-configured.</summary>
     public IEnvironmentSecretResolver? EnvironmentSecretResolver { get; init; } = new EnvironmentSecretResolver();
 

@@ -132,6 +132,9 @@ public sealed class ThinQuicUdpLoopbackTests
         EntryDatagram? reply = await flow.ReceiveAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.NotNull(reply);
         Assert.Equal(payload, reply!.Value.Payload.ToArray());
+        Assert.Equal(1, session.Statistics.DatagramsReceived);
+        Assert.Equal(0, session.Statistics.DatagramIngressDropped);
+        Assert.Equal(0, session.Statistics.DatagramQueueDropped);
 
         byte[] sent = await connection.SentReader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(payload, sent);
@@ -140,6 +143,9 @@ public sealed class ThinQuicUdpLoopbackTests
         EntryDatagram? empty = await flow.ReceiveAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.NotNull(empty);
         Assert.Empty(empty!.Value.Payload.ToArray());
+        Assert.Equal(2, session.Statistics.DatagramsReceived);
+        Assert.Equal(0, session.Statistics.DatagramIngressDropped);
+        Assert.Equal(0, session.Statistics.DatagramQueueDropped);
 
         await flow.DisposeAsync();
         Assert.True(await ThinQuicTestData.WaitUntilAsync(() => connection.IsDisposed, TimeSpan.FromSeconds(5)));

@@ -31,6 +31,14 @@ public sealed class MsQuicListenerOptions
     /// </summary>
     public Func<SslClientHelloInfo, CancellationToken, ValueTask<MsQuicServerConnectionOptions>>? ConnectionOptionsCallback { get; set; }
 
+    /// <summary>
+    /// Gets or sets an optional variant of <see cref="ConnectionOptionsCallback"/> that also receives the ALPN protocols
+    /// offered in the TLS client hello. This lets a listener choose transport parameters that depend on the requested
+    /// profile (for example RFC 9221 DATAGRAM support) before the handshake completes. When set, it is used instead of
+    /// <see cref="ConnectionOptionsCallback"/>.
+    /// </summary>
+    public Func<SslClientHelloInfo, IReadOnlyList<SslApplicationProtocol>, CancellationToken, ValueTask<MsQuicServerConnectionOptions>>? ConnectionOptionsWithAlpnCallback { get; set; }
+
     // The handshake timeout of the connection is not known before the callback returns the options
     internal TimeSpan ConnectionOptionsCallbackTimeout { get; set; } = MsQuicConnectionOptions.DefaultHandshakeTimeout;
 
@@ -42,8 +50,8 @@ public sealed class MsQuicListenerOptions
         if (options.ApplicationProtocols.Count == 0)
             throw new ArgumentException($"{nameof(ApplicationProtocols)} must contain at least one protocol.", nameof(options));
 
-        if (options.ConnectionOptionsCallback is null)
-            throw new ArgumentException($"{nameof(ConnectionOptionsCallback)} is required.", nameof(options));
+        if (options.ConnectionOptionsCallback is null && options.ConnectionOptionsWithAlpnCallback is null)
+            throw new ArgumentException($"{nameof(ConnectionOptionsCallback)} or {nameof(ConnectionOptionsWithAlpnCallback)} is required.", nameof(options));
 
         if (options.ListenBacklog < 1)
             throw new ArgumentException($"{nameof(ListenBacklog)} must be at least 1.", nameof(options));

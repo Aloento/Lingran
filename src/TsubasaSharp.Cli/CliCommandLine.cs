@@ -57,7 +57,8 @@ internal sealed record CliOptions(
     bool L3 = false,
     string? L3StateDirectory = null,
     bool? QuicFec = null,
-    QuicFecOverrides? QuicFecOverrides = null);
+    QuicFecOverrides? QuicFecOverrides = null,
+    UdpFecOverrides? QuicUdpFecOverrides = null);
 
 internal static class CliCommandLine
 {
@@ -175,6 +176,24 @@ Options:
   --quic-fec-max-blocks-ahead <1..512> (run, check-config) Maximum receiver block states ahead.
   --quic-fec-allow-plain-fallback / --no-quic-fec-allow-plain-fallback (run, check-config) Retry plain v1 only on ALPN 0x178 before bearer.
   QUIC-FEC/1 in this build is TCP CDRL only: UDP CDF is not implemented and stays fail-closed (no --quic-fec-udp).
+  --quic-udp-fec / --no-quic-udp-fec (run, check-config) Explicitly enable/disable QUIC-UDP-FEC/1
+                               (ALPN ts1-quic-udp-fec/1, UDP-only best-effort tail/block protection).
+                               Requires quicStream.enableDatagrams=true in the client config.
+  --quic-udp-fec-mode <tail|block|both> (run, check-config) UDP-FEC mode: tail repetition, adaptive block parity, or both.
+  --quic-udp-fec-small-bytes <0..1400> (run, check-config) Largest payload eligible for tail repetition; 0 disables it.
+  --quic-udp-fec-small-pps <1..10000>  (run, check-config) Per-flow tail repetition token bucket in packets per second.
+  --quic-udp-fec-tail-min-loss <0..0.2> (run, check-config) Minimum loss estimate that enables tail/block protection.
+  --quic-udp-fec-allow-plain-fallback / --no-quic-udp-fec-allow-plain-fallback (run, check-config) Retry plain v1 UDP only on ALPN 0x178 before bearer.
+  --quic-udp-fec-block-k <8..64> (run, check-config) Maximum data symbols per block.
+  --quic-udp-fec-parity-r <0..96> (run, check-config) Maximum repair symbols per block.
+  --quic-udp-fec-symbol-bytes <64..1400> (run, check-config) Maximum symbol width in bytes.
+  --quic-udp-fec-block-flush-ms <1..20> (run, check-config) Block flush delay from first DATA symbol.
+  --quic-udp-fec-target-residual <0.0001..0.05> (run, check-config) Target residual block failure probability.
+  --quic-udp-fec-max-overhead-ratio <0..1.25> (run, check-config) Maximum repair/data ratio per block (default 0.25).
+  --quic-udp-fec-report-interval-ms <20..200> (run, check-config) Reserved UDP_FEC_REPORT interval (no report frames yet).
+  --quic-udp-fec-flow-window-bytes <262144..16777216> (run, check-config) Per-flow per-direction receive memory window.
+  --quic-udp-fec-connection-window-bytes <1048576..67108864> (run, check-config) Per-connection shared receive memory window.
+  --quic-udp-fec-max-blocks-ahead <1..32> (run, check-config) Maximum active/ahead coded blocks per receiver.
   -h, --help                   Show this help.
 
 Runtime scope: explicit numeric IPv4/IPv6 TCP CONNECT and SOCKS5 UDP ASSOCIATE destinations
@@ -501,6 +520,26 @@ stream buffer, 64 MiB connection window, CUBIC).
             return (null, [new CliDiagnostic("cli.quic_fec_config_invalid", "$.quicStream.enableDatagrams",
                 "EnableDatagrams must be true when QUIC-FEC/1 is enabled.")]);
         }
+        TsubasaSharp.QuicFec.UdpFecOptions udpFecOptions = UdpFecConfiguration.Resolve(configured.UdpFec, options.QuicUdpFecOverrides, out string? udpFecError);
+        if (udpFecError is not null)
+        {
+            return (null, [new CliDiagnostic("cli.udp_fec_config_invalid", "$.quicStream.udpFec", udpFecError)]);
+        }
+        if (udpFecOptions.Enabled && configured.Profile == QuicStreamProfile.Http3Exit)
+        {
+            return (null, [new CliDiagnostic("cli.udp_fec_config_invalid", "$.quicStream.udpFec",
+                "QUIC-UDP-FEC/1 is not supported with the http3Exit profile.")]);
+        }
+        if (udpFecOptions.Enabled && !configured.EnableDatagrams)
+        {
+            return (null, [new CliDiagnostic("cli.udp_fec_config_invalid", "$.quicStream.enableDatagrams",
+                "EnableDatagrams must be true when QUIC-UDP-FEC/1 is enabled.")]);
+        }
+        if (udpFecOptions.Enabled && fecOptions.Enabled)
+        {
+            return (null, [new CliDiagnostic("cli.udp_fec_config_invalid", "$.quicStream.udpFec",
+                "QUIC-FEC/1 and QUIC-UDP-FEC/1 cannot be enabled together.")]);
+        }
         var thinOptions = new QuicStreamClientOptions
         {
             Profile = configured.Profile,
@@ -514,6 +553,7 @@ stream buffer, 64 MiB connection window, CUBIC).
                 : Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic,
             EnableDatagrams = configured.EnableDatagrams,
             Fec = fecOptions,
+            UdpFec = udpFecOptions,
         };
 
         using CliSecretResolver resolver = await CliSecretResolver.PrepareAsync(plan, options.SecretFileRoot, cancellationToken).ConfigureAwait(false);
@@ -592,10 +632,10 @@ stream buffer, 64 MiB connection window, CUBIC).
                 return 1;
             }
         }
-        (string? fecSummary, string? fecError, string fecErrorPath) = DescribeQuicFec(loaded.QuicStream, options);
+        (string? fecSummary, string? fecError, string fecErrorPath, string fecErrorCode) = DescribeQuicFec(loaded.QuicStream, options);
         if (fecError is not null)
         {
-            error.WriteLine("error: cli.quic_fec_config_invalid [" + fecErrorPath + "]: " + fecError);
+            error.WriteLine("error: " + fecErrorCode + " [" + fecErrorPath + "]: " + fecError);
             error.WriteLine("check-config: rejected");
             return 1;
         }
@@ -870,10 +910,10 @@ stream buffer, 64 MiB connection window, CUBIC).
                 return 1;
             }
         }
-        (string? fecSummary, string? fecError, string fecErrorPath) = DescribeQuicFec(loaded.QuicStream, options);
+        (string? fecSummary, string? fecError, string fecErrorPath, string fecErrorCode) = DescribeQuicFec(loaded.QuicStream, options);
         if (fecError is not null)
         {
-            error.WriteLine("error: cli.quic_fec_config_invalid [" + fecErrorPath + "]: " + fecError);
+            error.WriteLine("error: " + fecErrorCode + " [" + fecErrorPath + "]: " + fecError);
             error.WriteLine("run: rejected");
             return 1;
         }
@@ -1653,7 +1693,9 @@ stream buffer, 64 MiB connection window, CUBIC).
         string? l3StateDirectory = null;
         bool? quicFecOverride = null;
         QuicFecOverrides? quicFecOverrides = null;
+        UdpFecOverrides? quicUdpFecOverrides = null;
         var quicFecSeen = new HashSet<string>(StringComparer.Ordinal);
+        var quicUdpFecSeen = new HashSet<string>(StringComparer.Ordinal);
         for (int index = firstOptionIndex; index < args.Length; index++)
         {
             string argument = args[index];
@@ -1843,6 +1885,11 @@ stream buffer, 64 MiB connection window, CUBIC).
                     if (fecResult == QuicFecOptionParseResult.Parsed) break;
                     if (fecResult == QuicFecOptionParseResult.Error)
                         return UsageError(error, fecError ?? "invalid QUIC-FEC option.");
+                    QuicFecOptionParseResult udpFecResult = UdpFecCommandLine.TryParse(
+                        argument, args, ref index, ref quicUdpFecOverrides, quicUdpFecSeen, out string? udpFecError);
+                    if (udpFecResult == QuicFecOptionParseResult.Parsed) break;
+                    if (udpFecResult == QuicFecOptionParseResult.Error)
+                        return UsageError(error, udpFecError ?? "invalid QUIC-UDP-FEC option.");
                     return UsageError(error, "unknown option.");
                 }
             }
@@ -1913,18 +1960,28 @@ stream buffer, 64 MiB connection window, CUBIC).
             command, configPath, secretFileRoot, checkSecrets, trustRootPath, dnsTrustRootPath,
             systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath,
             null, factsPath, false, false, tunAdapter, tunCreate, tunStateDirectory, tunWintunDllPath,
-            l3, l3StateDirectory, quicFecOverride, quicFecOverrides);
+            l3, l3StateDirectory, quicFecOverride, quicFecOverrides, quicUdpFecOverrides);
         return null;
     }
 
-    private static (string? Summary, string? Error, string ErrorPath) DescribeQuicFec(ClientQuicStreamConfig? quicStream, CliOptions options)
+    private static (string? Summary, string? Error, string ErrorPath, string ErrorCode) DescribeQuicFec(ClientQuicStreamConfig? quicStream, CliOptions options)
     {
         QuicStreamFecConfig fec = quicStream?.Fec ?? new QuicStreamFecConfig();
+        QuicStreamUdpFecConfig udpFec = quicStream?.UdpFec ?? new QuicStreamUdpFecConfig();
         QuicFecOptions resolved = QuicFecConfiguration.Resolve(fec, options.QuicFec, options.QuicFecOverrides, out string? error);
-        if (error is not null) return (null, error, "$.quicStream.fec");
+        if (error is not null) return (null, error, "$.quicStream.fec", "cli.quic_fec_config_invalid");
         if (resolved.Enabled && !(quicStream?.EnableDatagrams ?? false))
-            return (null, "EnableDatagrams must be true when QUIC-FEC/1 is enabled.", "$.quicStream.enableDatagrams");
-        return (QuicFecConfiguration.Describe(fec, options.QuicFec, options.QuicFecOverrides), null, "$.quicStream.fec");
+            return (null, "EnableDatagrams must be true when QUIC-FEC/1 is enabled.", "$.quicStream.enableDatagrams", "cli.quic_fec_config_invalid");
+        TsubasaSharp.QuicFec.UdpFecOptions resolvedUdp = UdpFecConfiguration.Resolve(udpFec, options.QuicUdpFecOverrides, out string? udpError);
+        if (udpError is not null) return (null, udpError, "$.quicStream.udpFec", "cli.udp_fec_config_invalid");
+        if (resolvedUdp.Enabled && quicStream?.Profile == QuicStreamProfile.Http3Exit)
+            return (null, "QUIC-UDP-FEC/1 is not supported with the http3Exit profile.", "$.quicStream.udpFec", "cli.udp_fec_config_invalid");
+        if (resolvedUdp.Enabled && !(quicStream?.EnableDatagrams ?? false))
+            return (null, "EnableDatagrams must be true when QUIC-UDP-FEC/1 is enabled.", "$.quicStream.enableDatagrams", "cli.udp_fec_config_invalid");
+        if (resolvedUdp.Enabled && resolved.Enabled)
+            return (null, "QUIC-FEC/1 and QUIC-UDP-FEC/1 cannot be enabled together.", "$.quicStream.udpFec", "cli.udp_fec_config_invalid");
+        return (QuicFecConfiguration.Describe(fec, options.QuicFec, options.QuicFecOverrides) + "\n" +
+            UdpFecConfiguration.Describe(udpFec, options.QuicUdpFecOverrides), null, "$.quicStream.fec", "");
     }
 
     private static bool TryReadOptionValue(string[] args, int index, out string? value)

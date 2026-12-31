@@ -285,6 +285,7 @@ public sealed partial class EntryServer
         private async Task PumpFlowAsync(UdpFlowState state, IPEndPoint clientEndPoint, CancellationToken cancellationToken)
         {
             IEntryUdpFlow flow = state.Flow!;
+            IEntryUdpFlowInlineReceive? inlineFlow = flow as IEntryUdpFlowInlineReceive;
             int headerLength = state.Header.Length;
             byte[] packet = ArrayPool<byte>.Shared.Rent(_server._options.MaxUdpDatagramBytes);
             try
@@ -294,7 +295,9 @@ public sealed partial class EntryServer
                     EntryDatagram? datagram;
                     try
                     {
-                        datagram = await flow.ReceiveAsync(cancellationToken).ConfigureAwait(false);
+                        datagram = inlineFlow is not null
+                            ? await inlineFlow.ReceiveInlineAsync(cancellationToken).ConfigureAwait(false)
+                            : await flow.ReceiveAsync(cancellationToken).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {

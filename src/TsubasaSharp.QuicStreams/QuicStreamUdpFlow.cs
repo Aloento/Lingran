@@ -2,15 +2,16 @@ using System.Collections.Concurrent;
 using Meziantou.Framework.MsQuic;
 using TsubasaSharp.Entry;
 using TsubasaSharp.Exit;
+using TsubasaSharp.QuicFec;
 
 namespace TsubasaSharp.QuicStreams;
 
 /// <summary>
 /// One established client-side UDP association over QUIC-STREAM/1: a reliable control stream kept
 /// open for association lifetime plus best-effort sibling DATAGRAM frames. Datagrams are queued in
-/// a bounded per-flow channel; overflow datagrams are discarded, never retransmitted or split.
+/// a bounded per-flow queue; overflow datagrams are discarded, never retransmitted or split.
 /// </summary>
-internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
+internal sealed class QuicStreamUdpFlow : IEntryUdpFlow, IEntryUdpFlowInlineReceive
 {
     private readonly MsQuicConnection _connection;
     private readonly MsQuicStream _controlStream;
@@ -18,7 +19,8 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
     private readonly ConcurrentDictionary<uint, QuicStreamUdpFlow> _registry;
     private readonly UdpDatagramQueue _pending;
     private readonly CancellationTokenSource _monitorCts;
-    private byte[]? _deliveredBuffer;
+    private readonly UdpFecSender? _fecSender;
+    private readonly UdpFecReceiver? _fecReceiver;
     private int _closed;
     private int _disposed;
 
@@ -28,7 +30,12 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
         uint flowId,
         QuicStreamClientOptions options,
         ConcurrentDictionary<uint, QuicStreamUdpFlow> registry,
-        CancellationToken lifetimeToken)
+        CancellationToken lifetimeToken,
+        UdpFecOptions? udpFec = null,
+        int srtMs = 0,
+        Action<bool>? fecEnqueued = null,
+        FecCapabilities negotiated = default,
+        FecReceiveCredit? udpReceiveCredit = null)
     {
         _connection = connection;
         _controlStream = controlStream;
@@ -37,6 +44,17 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
         _registry = registry;
         _pending = new UdpDatagramQueue(options.UdpOptions.MaxPendingDatagramsPerFlow);
         _monitorCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken);
+        if (udpFec is not null)
+        {
+            FecReceiveCredit credit = udpReceiveCredit ?? new FecReceiveCredit(udpFec.ConnectionWindowBytes);
+            _fecSender = new UdpFecSender(flowId, udpFec, negotiated, connection.MaxDatagramSendSize, initialLossProbability: 0.0, lossWindowBlocks: 8);
+            _fecReceiver = new UdpFecReceiver(flowId, udpFec, negotiated, srtMs, credit, payload =>
+            {
+                if (Volatile.Read(ref _closed) != 0 || Volatile.Read(ref _disposed) != 0) return;
+                if (payload.Length > _options.UdpOptions.MaxDatagramPayloadBytes) return;
+                if (_pending.TryEnqueue(payload, out bool droppedOldest)) fecEnqueued?.Invoke(droppedOldest);
+            });
+        }
     }
 
     internal uint FlowId { get; }
@@ -44,6 +62,10 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
     internal MsQuicStream ControlStream => _controlStream;
 
     internal CancellationToken MonitorToken => _monitorCts.Token;
+
+    internal UdpFecSender? UdpFecSender => _fecSender;
+
+    internal UdpFecReceiver? UdpFecReceiver => _fecReceiver;
 
     internal bool OnDatagram(ReadOnlySpan<byte> payload, out bool droppedOldest)
     {
@@ -53,10 +75,32 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
         return _pending.TryEnqueue(payload, out droppedOldest);
     }
 
+    internal bool OnUdpFecDatagram(ReadOnlySpan<byte> datagram, long nowMs)
+    {
+        if (Volatile.Read(ref _closed) != 0 || Volatile.Read(ref _disposed) != 0) return false;
+        if (_fecReceiver is null) return false;
+        _fecReceiver.OnDatagram(datagram, nowMs);
+        return true;
+    }
+
+    internal void ObserveUdpFecStats(int lost, int total, int srtMs)
+    {
+        _fecSender?.ObserveLossBlock(lost, total);
+        _fecReceiver?.UpdateSmoothedRtt(srtMs);
+    }
+
+    internal void TickUdpFec(long nowMs)
+    {
+        if (Volatile.Read(ref _closed) != 0 || Volatile.Read(ref _disposed) != 0) return;
+        _fecReceiver?.Tick(nowMs);
+        _fecSender?.Tick(nowMs, SendUdpFecSegments);
+    }
+
     internal void MarkClosed(bool removeFromRegistry = false)
     {
         Interlocked.Exchange(ref _closed, 1);
         _pending.Complete();
+        _fecReceiver?.Dispose();
         if (removeFromRegistry
             && _registry.TryGetValue(FlowId, out QuicStreamUdpFlow? existing)
             && ReferenceEquals(existing, this))
@@ -76,6 +120,9 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
         cancellationToken.ThrowIfCancellationRequested();
         if (Volatile.Read(ref _closed) != 0)
             throw new IOException("The QUIC-STREAM/1 UDP association is closed.");
+
+        if (_fecSender is not null)
+            return SendUdpFecAsync(datagram, cancellationToken);
 
         int negotiated = QuicStreamDatagramProtocol.GetMaxUdpPayload(_connection.MaxDatagramSendSize);
         int maxPayload = Math.Min(negotiated, _options.UdpOptions.MaxDatagramPayloadBytes);
@@ -137,20 +184,70 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
         }
     }
 
-    public async ValueTask<EntryDatagram?> ReceiveAsync(CancellationToken cancellationToken = default)
+    private ValueTask SendUdpFecAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken)
+    {
+        int maxPayload = QuicUdpFecSupport.GetMaxPlainPayload(
+            _connection.MaxDatagramSendSize, _options.UdpOptions.MaxDatagramPayloadBytes);
+        if (datagram.Length > maxPayload)
+            return ValueTask.CompletedTask; // Best effort: oversized payloads are discarded and never split.
+        if (datagram.Length + UdpFecProtocol.PlainHeaderLength > MsQuicConnection.DatagramSendPoolSlotCapacity)
+            return SendUdpFecJumboAsync(datagram, cancellationToken);
+        try
+        {
+            _fecSender!.Send(datagram.Span, Environment.TickCount64, SendUdpFecSegments);
+            return ValueTask.CompletedTask;
+        }
+        catch (MsQuicException exception) when (exception.Error == MsQuicError.DatagramTooLarge)
+        {
+            return ValueTask.CompletedTask;
+        }
+        catch (Exception exception) when (exception is MsQuicException or ObjectDisposedException or InvalidOperationException or IOException)
+        {
+            MarkClosed();
+            throw new IOException("The QUIC-UDP-FEC/1 UDP datagram could not be sent because the association closed.", exception);
+        }
+    }
+
+    private void SendUdpFecSegments(ReadOnlySpan<byte> first, ReadOnlySpan<byte> second)
+    {
+        // Best-effort fire-and-forget: a full wrapper send pool drops this datagram without blocking ingestion.
+        _connection.TrySendDatagram(first, second);
+    }
+
+    private async ValueTask SendUdpFecJumboAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken)
+    {
+        byte[] encoded = new byte[UdpFecProtocol.PlainHeaderLength + datagram.Length];
+        UdpFecDatagramCodec.EncodePlain(FlowId, datagram.Span, encoded);
+        try
+        {
+            await _connection.SendDatagramAsync(encoded, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (MsQuicException exception) when (exception.Error == MsQuicError.DatagramTooLarge)
+        {
+        }
+        catch (Exception exception) when (exception is MsQuicException or ObjectDisposedException or InvalidOperationException)
+        {
+            MarkClosed();
+            throw new IOException("The QUIC-UDP-FEC/1 UDP datagram could not be sent because the association closed.", exception);
+        }
+    }
+
+    public ValueTask<EntryDatagram?> ReceiveAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (_deliveredBuffer is { } previous)
-        {
-            _deliveredBuffer = null;
-            UdpDatagramQueue.Return(previous);
-        }
         cancellationToken.ThrowIfCancellationRequested();
-        var item = await _pending.ReceiveAsync(cancellationToken).ConfigureAwait(false);
-        if (item is null) return null;
-        (byte[] buffer, int length) = item.Value;
-        _deliveredBuffer = buffer;
-        return new EntryDatagram(new ReadOnlyMemory<byte>(buffer, 0, length));
+        return _pending.ReceiveAsync(cancellationToken);
+    }
+
+    ValueTask<EntryDatagram?> IEntryUdpFlowInlineReceive.ReceiveInlineAsync(CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        return _pending.ReceiveAsync(cancellationToken, allowInlineContinuation: true);
     }
 
     public async ValueTask DisposeAsync()
@@ -167,12 +264,7 @@ internal sealed class QuicStreamUdpFlow : IEntryUdpFlow
         {
             try { _controlStream.Abort(MsQuicAbortDirection.Both, QuicStreamProtocol.ClientAbortCode); } catch (Exception) { }
         }
-        // EntryServer waits for its UDP pump before disposing the flow, so no received buffer is in use here.
-        if (_deliveredBuffer is { } delivered)
-        {
-            _deliveredBuffer = null;
-            UdpDatagramQueue.Return(delivered);
-        }
+        // EntryServer waits for its UDP pump before disposing the flow; draining returns any last delivered buffer.
         CompleteAndDrainPending();
         try { _monitorCts.Dispose(); } catch (Exception) { }
     }
