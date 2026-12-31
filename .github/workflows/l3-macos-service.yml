@@ -1,9 +1,14 @@
 name: L3 macOS LaunchDaemon service
 
-# Real macOS LaunchDaemon gate for the L3 gateway installer. Unit tests use a fake launchctl/filesystem seam and run
-# without privileges. The guarded sudo step installs a unique test plist running /bin/sleep via the production C#
+# Real macOS LaunchDaemon gates for the L3 gateway installer. Unit tests use a fake launchctl/filesystem seam and run
+# without privileges. The first guarded sudo step installs a unique test plist running /bin/sleep via the production C#
 # installer, verifies real launchctl status and plist ownership, proves modified-plist refusal, and uninstalls completely.
-# It does not start ServerHost or claim routed L3 traffic, a signed PKG or notarization.
+# The second guarded sudo step publishes the real self-contained ServerHost (with pinned MsQuic), installs it as a
+# LaunchDaemon with a temporary manual-PEM certificate/key, token store and IPv4 L3 configuration under an absolute
+# path, verifies launchd owns a running ServerHost process serving the HTTPS cover page and a TCP cover + UDP L3
+# listener, processes SIGTERM sent by launchctl bootout with serve: stopping/stopped (gateway rollback), and uninstalls
+# cleanly with no process, plist, ownership record or test listener left behind. It does not run routed client traffic,
+# prove a signed PKG or notarization, or qualify production anti-detection.
 
 on:
   push:
@@ -42,7 +47,7 @@ jobs:
   macos-service:
     name: macOS L3 LaunchDaemon service gate
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -54,6 +59,11 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Record toolchain
         shell: bash
         run: |
@@ -61,6 +71,14 @@ jobs:
           sw_vers
           uname -a
           dotnet --info
+          python3 --version
+
+      - name: Stage pinned MsQuic native runtime (macOS arm64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/stage-msquic.py --rid osx-arm64 --out-dir tmp/native-staged
+          ls -l tmp/native-staged/libmsquic.dylib
 
       - name: Restore and build L3 host tests (Release)
         shell: bash
@@ -82,12 +100,25 @@ jobs:
       - name: Run ServerHost service command tests (unprivileged)
         run: dotnet test tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj -c Release --no-build --no-restore --nologo --filter "FullyQualifiedName~ServerHostMacOsServiceTests" --logger "console;verbosity=minimal"
 
+      - name: Publish real self-contained ServerHost (osx-arm64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet publish src/TsubasaSharp.ServerHost/TsubasaSharp.ServerHost.csproj -c Release -r osx-arm64 --self-contained true --nologo -p:DebugType=None -o artifacts/l3-service-host
+          cp tmp/native-staged/libmsquic.dylib artifacts/l3-service-host/libmsquic.dylib
+          chmod +x artifacts/l3-service-host/TsubasaSharp.ServerHost
+          test -x artifacts/l3-service-host/TsubasaSharp.ServerHost
+          test -f artifacts/l3-service-host/libmsquic.dylib
+          shasum -a 256 artifacts/l3-service-host/TsubasaSharp.ServerHost artifacts/l3-service-host/libmsquic.dylib
+
       - name: Prepare evidence directory
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          rm -f artifacts/macos-service-gate.markers artifacts/macos-service-gate.log artifacts/macos-service-render.log
+          rm -f artifacts/macos-service-gate.markers artifacts/macos-service-gate.log artifacts/macos-service-render.log artifacts/macos-service-e2e.log
+          rm -rf artifacts/macos-service-e2e
+          mkdir -p artifacts/macos-service-e2e
 
       - name: Real macOS launchctl LaunchDaemon gate (sudo, guarded harness)
         shell: bash
@@ -129,21 +160,135 @@ jobs:
               --logger "console;verbosity=detailed" 2>&1 | tee artifacts/macos-service-render.log
           grep -Fxq "[macos-service-gate] serverhost-service-render completed" artifacts/macos-service-gate.markers
 
+      - name: Record macOS host baselines for real ServerHost gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          e2e="$GITHUB_WORKSPACE/artifacts/macos-service-e2e"
+          sudo cp /etc/pf.conf "$e2e/pf.conf.before"
+          initial_pf="$(sudo pfctl -si 2>&1 | sed -n 's/.*Status: *\([A-Za-z]*\).*/\1/p' | head -n 1 || true)"
+          if [ "$initial_pf" = "Disabled" ]; then echo 1 > "$e2e/pf.disabled.before"; else echo 0 > "$e2e/pf.disabled.before"; fi
+          echo "$(/usr/sbin/sysctl -n net.inet.ip.forwarding 2>/dev/null || echo 0)" > "$e2e/fwd4.before"
+          echo "$(/usr/sbin/sysctl -n net.inet6.ip6.forwarding 2>/dev/null || echo 0)" > "$e2e/fwd6.before"
+          route -n get default > "$e2e/default-route.before.txt" 2>&1 || true
+          egress="$(route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}')"
+          if [ -z "$egress" ] || [ "$egress" = "lo0" ]; then
+            echo "::error title=macOS L3 service e2e::No usable default egress interface: ${egress:-<none>}"
+            exit 1
+          fi
+          echo "$egress" > "$e2e/egress.txt"
+          echo "baseline egress=$egress initial_pf=${initial_pf:-Unknown} fwd4=$(cat "$e2e/fwd4.before") fwd6=$(cat "$e2e/fwd6.before")"
+          cat "$e2e/default-route.before.txt"
+
+      - name: Real ServerHost under macOS LaunchDaemon (sudo, guarded e2e)
+        shell: bash
+        run: |
+          set -euo pipefail
+          e2e_dir="$GITHUB_WORKSPACE/artifacts/macos-service-e2e"
+          egress="$(cat "$e2e_dir/egress.txt")"
+          host="$GITHUB_WORKSPACE/artifacts/l3-service-host/TsubasaSharp.ServerHost"
+          DOTNET_BIN="$(command -v dotnet)"
+          sudo env \
+            TSUBASA_MACOS_L3_SERVICE_E2E=1 \
+            TSUBASA_MACOS_L3_SERVICE_E2E_EXECUTABLE="$host" \
+            TSUBASA_MACOS_L3_SERVICE_E2E_EGRESS="$egress" \
+            TSUBASA_MACOS_L3_SERVICE_E2E_EVIDENCE_DIR="$e2e_dir" \
+            DOTNET_ROOT="$(dirname "$DOTNET_BIN")" \
+            DOTNET_CLI_HOME=/tmp/tsl3-service-dotnet-root \
+            DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+            DOTNET_NOLOGO=1 \
+            DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
+            DOTNET_CLI_UI_LANGUAGE=en \
+            "$DOTNET_BIN" test tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj \
+              -c Release --no-build --no-restore --nologo \
+              --filter "FullyQualifiedName~TsubasaSharp.ServerHost.Tests.ServerHostMacOsLaunchDaemonIntegrationTests" \
+              --logger "console;verbosity=detailed" 2>&1 | tee artifacts/macos-service-e2e.log
+          grep -Fxq "[macos-service-gate] real-serverhost-under-launchd completed" "$e2e_dir/markers.txt"
+
+      - name: Collect and clean real ServerHost gate state
+        if: always()
+        shell: bash
+        run: |
+          set -uo pipefail
+          e2e_dir="$GITHUB_WORKSPACE/artifacts/macos-service-e2e"
+          label=""
+          anchor=""
+          if [ -f "$e2e_dir/label.txt" ]; then label="$(tr -d '\r\n' < "$e2e_dir/label.txt")"; fi
+          if [ -f "$e2e_dir/anchor.txt" ]; then anchor="$(tr -d '\r\n' < "$e2e_dir/anchor.txt")"; fi
+          echo "cleanup label=${label:-<none>} anchor=${anchor:-<none>}"
+          if [ -n "$label" ]; then
+            if [ -f "/Library/Logs/TsubasaSharp/$label.out.log" ]; then
+              cp "/Library/Logs/TsubasaSharp/$label.out.log" "$e2e_dir/launchd.out.log" 2>/dev/null || true
+            fi
+            if [ -f "/Library/Logs/TsubasaSharp/$label.err.log" ]; then
+              cp "/Library/Logs/TsubasaSharp/$label.err.log" "$e2e_dir/launchd.err.log" 2>/dev/null || true
+            fi
+            if [ -f "/Library/LaunchDaemons/$label.plist" ]; then
+              cp "/Library/LaunchDaemons/$label.plist" "$e2e_dir/installed.plist" 2>/dev/null || true
+            fi
+            if [ -f "/Library/Application Support/TsubasaSharp/launchd/$label.json" ]; then
+              cp "/Library/Application Support/TsubasaSharp/launchd/$label.json" "$e2e_dir/ownership.json" 2>/dev/null || true
+            fi
+            pid="$(sudo launchctl print "system/$label" 2>/dev/null | awk '/^[[:space:]]*pid = /{print $3; exit}' || true)"
+            sudo launchctl bootout "system/$label" >/dev/null 2>&1 || true
+            if [ -n "${pid:-}" ]; then
+              for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+                if ! sudo kill -0 "$pid" 2>/dev/null; then break; fi
+                sleep 0.5
+              done
+              if sudo kill -0 "$pid" 2>/dev/null; then sudo kill -TERM "$pid" 2>/dev/null || true; sleep 2; fi
+              if sudo kill -0 "$pid" 2>/dev/null; then sudo kill -KILL "$pid" 2>/dev/null || true; fi
+            fi
+            host="$GITHUB_WORKSPACE/artifacts/l3-service-host/TsubasaSharp.ServerHost"
+            if [ -x "$host" ]; then sudo "$host" service uninstall --label "$label" >/dev/null 2>&1 || true; fi
+            if [ -f "/Library/LaunchDaemons/$label.plist" ]; then sudo rm -f "/Library/LaunchDaemons/$label.plist" 2>/dev/null || true; fi
+            if [ -f "/Library/Application Support/TsubasaSharp/launchd/$label.json" ]; then sudo rm -f "/Library/Application Support/TsubasaSharp/launchd/$label.json" 2>/dev/null || true; fi
+            sudo rm -f "/Library/Logs/TsubasaSharp/$label.out.log" "/Library/Logs/TsubasaSharp/$label.err.log" 2>/dev/null || true
+          fi
+          if [ -n "$anchor" ]; then
+            for name in "$anchor" "${anchor}_nat" "${anchor}_scrub"; do
+              sudo pfctl -a "$name" -F all >/dev/null 2>&1 || true
+            done
+          fi
+          if [ -f "$e2e_dir/pf.conf.before" ]; then
+            sudo cp "$e2e_dir/pf.conf.before" /etc/pf.conf 2>/dev/null || true
+            sudo pfctl -f /etc/pf.conf >/dev/null 2>&1 || true
+          fi
+          if [ -f "$e2e_dir/fwd4.before" ]; then sudo sysctl -w "net.inet.ip.forwarding=$(cat "$e2e_dir/fwd4.before")" >/dev/null 2>&1 || true; fi
+          if [ -f "$e2e_dir/fwd6.before" ]; then sudo sysctl -w "net.inet6.ip6.forwarding=$(cat "$e2e_dir/fwd6.before")" >/dev/null 2>&1 || true; fi
+          if [ -f "$e2e_dir/pf.disabled.before" ] && [ "$(cat "$e2e_dir/pf.disabled.before")" = "1" ]; then sudo pfctl -d >/dev/null 2>&1 || true; fi
+          sudo pfctl -si 2>&1 | sed -n '1,6p' > "$e2e_dir/pfsi.after.txt" 2>/dev/null || true
+          route -n get default > "$e2e_dir/default-route.after.txt" 2>&1 || true
+          if [ -n "$label" ] && sudo launchctl print "system/$label" >/dev/null 2>&1; then
+            echo "::error title=macOS L3 service E2E::Test LaunchDaemon job remains loaded: $label"
+            exit 1
+          fi
+          if [ -n "$label" ] && [ -e "/Library/LaunchDaemons/$label.plist" ]; then
+            echo "::error title=macOS L3 service E2E::Test plist remains: $label"
+            exit 1
+          fi
+          if [ -n "$label" ] && [ -e "/Library/Application Support/TsubasaSharp/launchd/$label.json" ]; then
+            echo "::error title=macOS L3 service E2E::Test ownership record remains: $label"
+            exit 1
+          fi
+          echo "Cleanup checks passed for label=${label:-<none>}."
+
       - name: Verify no test LaunchDaemon remains
         if: always()
         shell: bash
         run: |
           set -euo pipefail
-          if compgen -G '/Library/LaunchDaemons/com.tsubasasharp.l3gate.*.plist' > /dev/null; then
-            echo '::error title=macOS L3 service gate::A test LaunchDaemon plist remains after the gate.'
-            ls -l /Library/LaunchDaemons/com.tsubasasharp.l3gate.*.plist || true
-            exit 1
-          fi
-          if compgen -G '/Library/Application Support/TsubasaSharp/launchd/com.tsubasasharp.l3gate.*.json' > /dev/null; then
-            echo '::error title=macOS L3 service gate::A test ownership record remains after the gate.'
-            ls -l '/Library/Application Support/TsubasaSharp/launchd'/com.tsubasasharp.l3gate.*.json || true
-            exit 1
-          fi
+          for pattern in \
+            '/Library/LaunchDaemons/com.tsubasasharp.l3gate.*.plist' \
+            '/Library/LaunchDaemons/com.tsubasasharp.l3serve.*.plist' \
+            '/Library/Application Support/TsubasaSharp/launchd/com.tsubasasharp.l3gate.*.json' \
+            '/Library/Application Support/TsubasaSharp/launchd/com.tsubasasharp.l3serve.*.json'; do
+            if compgen -G "$pattern" > /dev/null; then
+              echo "::error title=macOS L3 service gate::A test LaunchDaemon file remains after the gate: $pattern"
+              ls -l "$pattern" || true
+              exit 1
+            fi
+          done
           echo 'No test LaunchDaemon plist or ownership record remains.'
 
       - name: Upload macOS service gate evidence
