@@ -4,6 +4,12 @@
     <AssemblyName>TsubasaSharp.QuicFec.Tests</AssemblyName>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <!-- Keep GC.GetAllocatedBytesForCurrentThread deterministic: CoreCLR background GC can
+         charge the unused remainder of an abandoned allocation context to this counter
+         (dotnet/runtime#134724, fixed in dotnet/runtime#134855). The codec allocation
+         assertions remain exact zero; disabling concurrent GC only for this test process
+         removes the phantom bookkeeping delta without masking real allocations. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
