@@ -1,4 +1,5 @@
 // privacy-scan: allow-file ip.cgnat,ip.linklocal,ip.public reason="Synthetic Windows-client to WSL2 Linux-gateway L3 end-to-end test-fixture IP literals; not deployed hosts and never sent to the public Internet"
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
@@ -206,6 +207,44 @@ public sealed class WindowsL3WslClientEndToEndTests
         catch (OperationCanceledException) { throw new XunitException("Timed out waiting for UDP reply from " + target + ":" + port + "."); }
     }
 
+    private static async Task<string> CaptureRawIpv4Async(Socket raw, CancellationToken cancellationToken)
+    {
+        byte[] buffer = new byte[2048];
+        string last = "no_ipv4_icmp_received";
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            int length;
+            try { length = await raw.ReceiveAsync(buffer, SocketFlags.None, cancellationToken); }
+            catch (OperationCanceledException) { return last + " (capture_timeout)"; }
+            catch (SocketException exception) { return "raw_ip_receive_error=" + exception.SocketErrorCode; }
+            if (length < 20 || (buffer[0] >> 4) != 4) { last = "non_ipv4_len=" + length; continue; }
+            int ihl = (buffer[0] & 0x0f) * 4;
+            if (ihl < 20 || length < ihl + 8) { last = "short_ipv4_len=" + length; continue; }
+            if (buffer[9] != 1) { last = "outer_proto=" + buffer[9] + " outer_src=" + new IPAddress(buffer.AsSpan(12, 4)) + " outer_dst=" + new IPAddress(buffer.AsSpan(16, 4)); continue; }
+            var description = new StringBuilder();
+            description.Append("len=").Append(length).Append(" outer_src=").Append(new IPAddress(buffer.AsSpan(12, 4)))
+                .Append(" outer_dst=").Append(new IPAddress(buffer.AsSpan(16, 4))).Append(" proto=1")
+                .Append(" type=").Append(buffer[ihl]).Append(" code=").Append(buffer[ihl + 1]);
+            int quoted = ihl + 8;
+            if (quoted + 20 <= length && (buffer[quoted] >> 4) == 4)
+            {
+                int quotedIhl = (buffer[quoted] & 0x0f) * 4;
+                description.Append(" quoted_src=").Append(new IPAddress(buffer.AsSpan(quoted + 12, 4)))
+                    .Append(" quoted_dst=").Append(new IPAddress(buffer.AsSpan(quoted + 16, 4)))
+                    .Append(" quoted_proto=").Append(buffer[quoted + 9]);
+                if (quoted + quotedIhl + 4 <= length)
+                {
+                    int sports = quoted + quotedIhl;
+                    description.Append(" quoted_sport=").Append((buffer[sports] << 8) | buffer[sports + 1])
+                        .Append(" quoted_dport=").Append((buffer[sports + 2] << 8) | buffer[sports + 3]);
+                }
+            }
+            last = description.ToString();
+            if (buffer[ihl] == 3 && buffer[ihl + 1] == 3) return last;
+        }
+        return last;
+    }
+
     private static async Task<string> CaptureRawIcmp4Async(Socket raw, CancellationToken cancellationToken)
     {
         byte[] buffer = new byte[2048];
@@ -355,6 +394,7 @@ public sealed class WindowsL3WslClientEndToEndTests
         var host = new L3WindowsPowerShellSystem("powershell.exe");
         L3TunHost? clientHost = null;
         ITunDevice? preOpenedTun = null;
+        var clientTunWrites = new ConcurrentQueue<string>();
         try
         {
             Emit($"WSL_E2E_ACTIVE OS={RuntimeInformation.OSDescription} elevated={Environment.IsPrivilegedProcess} msquic=1 wintun={wintunDll} stateDir={stateDir} dualStack={dualStack}");
@@ -418,7 +458,7 @@ public sealed class WindowsL3WslClientEndToEndTests
                 {
                     ITunDevice handoff = preOpenedTun ?? throw new XunitException("The pre-opened real Wintun device was not available for handoff.");
                     preOpenedTun = null;
-                    return handoff;
+                    return new WindowsL3WslObservedClientTun(handoff, clientTunWrites);
                 },
                 HandshakeTimeout = TimeSpan.FromSeconds(20),
                 AuthenticationTimeout = TimeSpan.FromSeconds(20),
@@ -509,6 +549,9 @@ public sealed class WindowsL3WslClientEndToEndTests
                 Socket? rawIcmp = null;
                 CancellationTokenSource? rawCts = null;
                 Task<string>? rawTask = null;
+                Socket? rawIp = null;
+                CancellationTokenSource? rawIpCts = null;
+                Task<string>? rawIpTask = null;
                 try
                 {
                     rawIcmp = new Socket(AddressFamily.InterNetwork, SocketType.Raw, ProtocolType.Icmp);
@@ -519,6 +562,17 @@ public sealed class WindowsL3WslClientEndToEndTests
                 catch (SocketException exception)
                 {
                     rawTask = Task.FromResult("raw_socket_unavailable=" + exception.SocketErrorCode);
+                }
+                try
+                {
+                    rawIp = new Socket(AddressFamily.InterNetwork, SocketType.Raw, (ProtocolType)0);
+                    rawIp.Bind(new IPEndPoint(leaseV4, 0));
+                    rawIpCts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                    rawIpTask = CaptureRawIpv4Async(rawIp, rawIpCts.Token);
+                }
+                catch (SocketException exception)
+                {
+                    rawIpTask = Task.FromResult("raw_ip_unavailable=" + exception.SocketErrorCode);
                 }
                 try
                 {
@@ -542,12 +596,23 @@ public sealed class WindowsL3WslClientEndToEndTests
                     try { rawObservation = await rawTask.WaitAsync(TimeSpan.FromSeconds(3)); }
                     catch (TimeoutException) { rawObservation = "raw_capture_still_waiting"; }
                 }
+                string rawIpObservation = "not_started";
+                if (rawIpTask is not null)
+                {
+                    try { rawIpObservation = await rawIpTask.WaitAsync(TimeSpan.FromSeconds(3)); }
+                    catch (TimeoutException) { rawIpObservation = "raw_ip_capture_still_waiting"; }
+                }
                 rawCts?.Cancel();
                 rawIcmp?.Dispose();
+                rawIpCts?.Cancel();
+                rawIp?.Dispose();
                 if (!icmpErrorDelivered)
                 {
                     string firewall = await RunPowerShellAsync("Get-NetFirewallProfile | Select-Object Name,Enabled,DefaultInboundAction | Format-Table -AutoSize | Out-String -Width 200");
-                    throw new XunitException($"Connected UDP socket did not receive the translated ICMPv4 port-unreachable as WSAECONNRESET within 10s (outcome={udpErrorOutcome}; raw_icmp={rawObservation}; firewall={firewall.Trim()}).");
+                    string rules = await RunPowerShellAsync("Get-NetFirewallRule -DisplayName \"*Destination Unreachable*\" | Select-Object DisplayName,Enabled,Profile,Direction,Action | Format-Table -AutoSize | Out-String -Width 240");
+                    string profiles = await RunPowerShellAsync("Get-NetConnectionProfile | Select-Object InterfaceAlias,NetworkCategory,IPv4Connectivity,IPv6Connectivity | Format-Table -AutoSize | Out-String -Width 200");
+                    string icmpWrites = string.Join(" || ", clientTunWrites.Where(w => w.Contains("proto=1", StringComparison.Ordinal)).TakeLast(4));
+                    throw new XunitException($"Connected UDP socket did not receive the translated ICMPv4 port-unreachable as WSAECONNRESET within 10s (outcome={udpErrorOutcome}; raw_icmp={rawObservation}; raw_ip={rawIpObservation}; client_tun_icmp_writes=[{icmpWrites}]; firewall={firewall.Trim()}; rules={rules.Trim()}; profiles={profiles.Trim()}; client_stats={clientHost?.Statistics}).");
                 }
             }
             Assert.True(icmpErrorDelivered, "Translated ICMPv4 port-unreachable was not surfaced to the Windows UDP socket as WSAECONNRESET.");
@@ -681,4 +746,50 @@ public sealed class WindowsL3WslClientEndToEndTests
             try { Directory.Delete(clientStateDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
+}
+
+/// <summary>Diagnostic-only non-owning client TUN wrapper that records packets the production client session writes to the real Wintun adapter.</summary>
+internal sealed class WindowsL3WslObservedClientTun(ITunDevice inner, ConcurrentQueue<string> writes) : ITunDevice
+{
+    public string? InterfaceName => inner.InterfaceName;
+
+    public ValueTask<int> ReadPacketAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+        inner.ReadPacketAsync(buffer, cancellationToken);
+
+    public ValueTask WritePacketAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default)
+    {
+        ReadOnlySpan<byte> data = packet.Span;
+        var description = new StringBuilder();
+        description.Append("len=").Append(data.Length);
+        if (data.Length >= 20 && (data[0] >> 4) == 4)
+        {
+            int ihl = (data[0] & 0x0f) * 4;
+            byte protocol = data[9];
+            description.Append(" v4 src=").Append(new IPAddress(data.Slice(12, 4)))
+                .Append(" dst=").Append(new IPAddress(data.Slice(16, 4)))
+                .Append(" proto=").Append(protocol);
+            if (protocol == 1 && data.Length >= ihl + 4)
+            {
+                description.Append(" icmp_type=").Append(data[ihl]).Append(" icmp_code=").Append(data[ihl + 1]);
+                int quoted = ihl + 8;
+                if (quoted + 20 <= data.Length && (data[quoted] >> 4) == 4)
+                {
+                    int quotedIhl = (data[quoted] & 0x0f) * 4;
+                    description.Append(" quoted_src=").Append(new IPAddress(data.Slice(quoted + 12, 4)))
+                        .Append(" quoted_dst=").Append(new IPAddress(data.Slice(quoted + 16, 4)))
+                        .Append(" quoted_proto=").Append(data[quoted + 9]);
+                    if (quoted + quotedIhl + 4 <= data.Length)
+                    {
+                        int sports = quoted + quotedIhl;
+                        description.Append(" quoted_sport=").Append((data[sports] << 8) | data[sports + 1])
+                            .Append(" quoted_dport=").Append((data[sports + 2] << 8) | data[sports + 3]);
+                    }
+                }
+            }
+        }
+        writes.Enqueue(description.ToString());
+        return inner.WritePacketAsync(packet, cancellationToken);
+    }
+
+    public ValueTask DisposeAsync() => inner.DisposeAsync();
 }

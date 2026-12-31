@@ -122,7 +122,7 @@ public sealed class L3LinuxEndToEndIntegrationTests
 
             string phase1Result = await WaitForFirstFileAsync([phase1Path, clientFailurePath], "client traffic phase marker", 180_000);
             if (phase1Result == clientFailurePath)
-                Assert.Fail("Client role failed during traffic:\n" + await ReadTextBoundedAsync(clientFailurePath));
+                Assert.Fail("Client role failed during traffic:\n" + await ReadTextBoundedAsync(clientFailurePath) + "\nGateway server statistics: " + gateway.Server.Statistics);
 
             L3QuicServerStatistics stats = gateway.Server.Statistics;
             await WaitUntilAsync(() =>
