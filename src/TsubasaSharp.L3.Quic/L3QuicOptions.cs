@@ -89,7 +89,7 @@ public sealed record L3QuicServerStatistics(
     long CompletedSessions,
     long TunWriteFailures);
 
-/// <summary>Point-in-time client counters. Delivery counters are updated after the awaited TUN write or QUIC send completes, so a peer can observe a delivered packet slightly before the sender's counter becomes visible; tests should poll for settlement. Snapshots may combine values from adjacent instants.</summary>
+/// <summary>Point-in-time client counters. Delivery counters are updated after the awaited TUN write or QUIC send completes, so a peer can observe a delivered packet slightly before the sender's counter becomes visible; tests should poll for settlement. Renewals counts RENEW attempts before their frame is handed to the control writer, so it includes a renewal rejected or canceled by a concurrent close. Snapshots may combine values from adjacent instants.</summary>
 public sealed record L3QuicClientStatistics(
     long DatagramsReceived,
     long DatagramsSent,
@@ -191,6 +191,8 @@ public sealed class L3QuicClientOptions
     public int PerSessionQueueCapacity { get; init; } = 64;
     public int ReceivedDatagramQueueCapacity { get; init; } = 32;
     public L3CreditLimits CreditLimits { get; init; } = L3CreditLimits.Default;
+    /// <summary>Test-only seam invoked after a RENEW frame has been submitted to the control writer and before the renewal pump awaits its send completion.</summary>
+    internal Func<Task>? AfterRenewWriteSubmitted { get; init; }
 
     internal void Validate()
     {

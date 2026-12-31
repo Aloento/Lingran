@@ -331,6 +331,48 @@ public sealed class L3QuicLoopbackTests
     }
 
     [L3QuicFact]
+    public async Task Rejected_renewal_is_counted_before_send_completion_or_close_can_race_it()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var renewSubmitted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRenew = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        L3LeaseOptions leaseOptions = L3LeaseOptions.CreateDefault() with { TtlSeconds = 1 };
+        await using L3ServerHarness harness = await L3ServerHarness.StartAsync(new L3ServerSpec
+        {
+            LeaseOptions = leaseOptions,
+            AfterRenewWriteSubmitted = async () =>
+            {
+                renewSubmitted.TrySetResult(true);
+                await releaseRenew.Task.ConfigureAwait(false);
+            },
+        }, cancellationToken: timeout.Token);
+        using IssuedBearerToken issued = await harness.Tokens.IssueAsync("l3-renewal-accounting-barrier", TimeSpan.FromHours(1), timeout.Token);
+        var (session, tun) = await harness.ConnectAsync(token: issued.RevealSecret(), cancellationToken: timeout.Token);
+        await using (session)
+        await using (tun)
+        {
+            try
+            {
+                Assert.True(await harness.Tokens.RevokeAsync(issued.TokenId, timeout.Token));
+                await renewSubmitted.Task.WaitAsync(TimeSpan.FromSeconds(6), timeout.Token);
+                L3QuicTermination revoked = await session.Closed.WaitAsync(TimeSpan.FromSeconds(6), timeout.Token);
+                Assert.Equal(L3CloseCodes.AuthenticationRejected, revoked.CloseCode);
+                Assert.Equal(L3QuicFailureKind.AuthenticationRejected, revoked.Kind);
+
+                // The renewal pump is parked in the barrier after submitting the RENEW and before awaiting its send
+                // completion. The server has already processed that RENEW and closed the session, so the counter must
+                // have been published before the frame was submitted; this read must not depend on the blocked pump.
+                Assert.Equal(1, session.Statistics.Renewals);
+            }
+            finally
+            {
+                releaseRenew.TrySetResult(true);
+            }
+        }
+        Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.ActiveLeaseCount == 0 && harness.Server.LeaseCount == 0, TimeSpan.FromSeconds(5), timeout.Token));
+    }
+
+    [L3QuicFact]
     public async Task Injected_clock_ttl_expiry_closes_0x1101_and_releases_lease()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));

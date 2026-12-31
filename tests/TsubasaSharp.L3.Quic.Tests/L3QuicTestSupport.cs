@@ -221,6 +221,8 @@ internal sealed class L3ServerSpec
     public IL3LeaseCleaner? LeaseCleaner { get; init; }
     /// <summary>Test-only barrier invoked by the server after writing CONFIRMED.</summary>
     internal Func<Task>? AfterConfirmedWritten { get; init; }
+    /// <summary>Test-only barrier invoked by the client after submitting a RENEW and before awaiting its send completion.</summary>
+    internal Func<Task>? AfterRenewWriteSubmitted { get; init; }
 
     public static L3PolicyTable DefaultPolicy() => L3PolicyTable.Create(
     [
@@ -309,6 +311,7 @@ internal sealed class L3ServerHarness : IAsyncDisposable
         IdleTimeout = TimeSpan.FromSeconds(30),
         PerSessionQueueCapacity = Spec.PerSessionQueueCapacity,
         ReceivedDatagramQueueCapacity = Spec.ReceivedDatagramQueueCapacity,
+        AfterRenewWriteSubmitted = Spec.AfterRenewWriteSubmitted,
     };
 
     public async Task<(L3QuicClientSession Session, L3MemoryTun Tun)> ConnectAsync(
