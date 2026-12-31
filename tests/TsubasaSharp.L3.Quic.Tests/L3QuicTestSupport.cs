@@ -146,11 +146,12 @@ internal static class L3TestPackets
         return Ipv6(source, destination, 58, icmp);
     }
 
-    public static byte[] Ipv4IcmpError(string source, string destination, byte type, byte code, ReadOnlySpan<byte> quoted)
+    public static byte[] Ipv4IcmpError(string source, string destination, byte type, byte code, ReadOnlySpan<byte> quoted, ushort nextHopMtu = 0)
     {
         byte[] icmp = new byte[8 + quoted.Length];
         icmp[0] = type;
         icmp[1] = code;
+        if (nextHopMtu != 0) BinaryPrimitives.WriteUInt16BigEndian(icmp.AsSpan(6, 2), nextHopMtu);
         quoted.CopyTo(icmp.AsSpan(8));
         BinaryPrimitives.WriteUInt16BigEndian(icmp.AsSpan(2, 2), Checksum(icmp));
         return Ipv4(source, destination, 1, icmp);
@@ -221,6 +222,8 @@ internal sealed class L3ServerSpec
     public IL3LeaseCleaner? LeaseCleaner { get; init; }
     /// <summary>Test-only barrier invoked by the server after writing CONFIRMED.</summary>
     internal Func<Task>? AfterConfirmedWritten { get; init; }
+    /// <summary>Test-only barrier invoked by the client after submitting a RENEW and before awaiting its send completion.</summary>
+    internal Func<Task>? AfterRenewWriteSubmitted { get; init; }
 
     public static L3PolicyTable DefaultPolicy() => L3PolicyTable.Create(
     [
@@ -309,6 +312,7 @@ internal sealed class L3ServerHarness : IAsyncDisposable
         IdleTimeout = TimeSpan.FromSeconds(30),
         PerSessionQueueCapacity = Spec.PerSessionQueueCapacity,
         ReceivedDatagramQueueCapacity = Spec.ReceivedDatagramQueueCapacity,
+        AfterRenewWriteSubmitted = Spec.AfterRenewWriteSubmitted,
     };
 
     public async Task<(L3QuicClientSession Session, L3MemoryTun Tun)> ConnectAsync(

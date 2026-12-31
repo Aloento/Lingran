@@ -12,9 +12,11 @@ namespace TsubasaSharp.L3.Hosts;
 /// macOS (Darwin) kernel gateway backend for QUIC-L3/1. Owns one utun interface (kernel-assigned or explicit),
 /// one PF filter anchor plus derived NAT anchor hooked into pf.conf by a journaled reversible insertion, the pool
 /// routes, and the forwarding sysctls. Forwarding, NAT44/NAT66, stateful return plus related ICMP error translation,
-/// and ICMP generation are performed exclusively by the macOS kernel/PF. No packet is parsed, forwarded, rewritten
-/// or answered in user space. Every owned change is journaled and read back; failures fault closed and retain the
-/// journal for recovery.
+/// and all kernel ICMP generation are performed by the macOS kernel/PF. The single documented exception is the
+/// bounded IPv4 PMTU fallback adapter: because XNU drops ip_forward Fragmentation Needed errors, oversized IPv4 DF
+/// lease packets are stopped before the kernel and answered with one RFC 792 type 3 code 4 message through the TUN
+/// return path. No packet is forwarded, rewritten, relayed, or logged in user space. Every owned change is
+/// journaled and read back; failures fault closed and retain the journal for recovery.
 /// </summary>
 public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
 {
@@ -27,7 +29,8 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
     private readonly object _stateGate = new();
     private FileStream? _lockStream;
     private ITunDevice? _ownedTun;
-    private L3PlatformTunDevice? _serverTun;
+    private L3MacOsPmtuFallbackTunDevice? _serverTun;
+    private HashSet<IPAddress> _localIpv4Addresses = [];
     private L3MacOsGatewayJournal? _journal;
     private L3GatewayBackendState _state = L3GatewayBackendState.Stopped;
     private string? _lastError;
@@ -220,6 +223,13 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
         L3CommandResult allIfconfig = await RunAsync(_options.IfconfigPath, [], cancellationToken).ConfigureAwait(false);
         if (!allIfconfig.Succeeded) throw new L3GatewayException("ifconfig failed: " + Describe(allIfconfig));
         List<L3MacLinkInfo> hostLinks = L3MacOsSystemProbe.ParseInterfaces(allIfconfig.StandardOutput);
+        var localIpv4Addresses = new HashSet<IPAddress>();
+        foreach (L3MacLinkInfo link in hostLinks)
+        {
+            foreach (var local in link.Addresses)
+                if (local.Address.AddressFamily == AddressFamily.InterNetwork) localIpv4Addresses.Add(local.Address);
+        }
+        _localIpv4Addresses = localIpv4Addresses;
         foreach ((bool enabled, bool v6, L3IpPrefix? pool) in new[] { (_options.HasIpv4, false, _options.LeaseOptions.Ipv4Pool), (_options.HasIpv6, true, _options.LeaseOptions.Ipv6Pool) })
         {
             if (!enabled || pool is null) continue;
@@ -352,7 +362,8 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
                 throw new L3GatewayException("The kernel-assigned utun name equals the configured egress interface.");
             journal.TunNameActual = actual;
             SaveJournal(journal);
-            _serverTun = new L3PlatformTunDevice(inner, actual, _options.LeaseOptions.Mtu, ownsInner: false);
+            L3PlatformTunDevice platformTun = new(inner, actual, _options.LeaseOptions.Mtu, ownsInner: false);
+            _serverTun = new L3MacOsPmtuFallbackTunDevice(platformTun, _options.LeaseOptions, _options.Policy, _egressMtu, _localIpv4Addresses);
 
             await RunCheckedAsync(_options.IfconfigPath, [actual, "mtu", _options.LeaseOptions.Mtu.ToString(CultureInfo.InvariantCulture), "up"], cancellationToken).ConfigureAwait(false);
             if (_options.HasIpv4)
@@ -558,6 +569,8 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
         L3MacLinkInfo? egress = L3MacOsSystemProbe.FindInterface(egressResult.StandardOutput, _options.EgressInterface);
         if (egress is null || !egress.IsUp || !egress.IsRunning || egress.IsLoopback)
             throw new L3GatewayException("Egress interface is no longer UP and RUNNING.");
+        if (egress.Mtu != _egressMtu)
+            throw new L3GatewayException($"Egress MTU changed after preflight (validated {_egressMtu}, now {egress.Mtu}); refusing to advertise a stale next-hop MTU.");
         foreach ((bool enabled, bool v6, int family) in new[] { (_options.HasIpv4, false, 4), (_options.HasIpv6, true, 6) })
         {
             if (!enabled) continue;
@@ -766,7 +779,17 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
             }
         }
 
-        // 6. Close our utun; the kernel removes the interface, its addresses and any remaining connected state.
+        // 6. Stop the non-owning PMTU fallback adapter (cancelling its TUN pump and dropping queued responses), then
+        //    close our utun; the kernel removes the interface, its addresses and any remaining connected state.
+        L3MacOsPmtuFallbackTunDevice? fallback = _serverTun;
+        if (fallback is not null)
+        {
+            await TryAsync("PMTU fallback close", async () =>
+            {
+                await fallback.DisposeAsync().ConfigureAwait(false);
+                lock (_stateGate) { if (ReferenceEquals(_serverTun, fallback)) _serverTun = null; }
+            }).ConfigureAwait(false);
+        }
         ITunDevice? tun = _ownedTun;
         if (tun is not null)
         {
@@ -841,6 +864,12 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
             || lease.Ipv4Address.Equals(IPAddress.Any) || !_options.LeaseOptions.Ipv4Pool!.Contains(lease.Ipv4Address))) return false;
         if (hasV6 && (lease.Ipv6Address is null || lease.Ipv6Address.AddressFamily != AddressFamily.InterNetworkV6
             || lease.Ipv6Address.Equals(IPAddress.IPv6Any) || !_options.LeaseOptions.Ipv6Pool!.Contains(lease.Ipv6Address))) return false;
+        if (hasV4)
+        {
+            L3MacOsPmtuFallbackTunDevice? adapter;
+            lock (_stateGate) adapter = _serverTun;
+            adapter?.ClearLease(lease.Ipv4Address);
+        }
         bool ok = true;
         if (hasV4) ok &= await _stateCleaner.ClearAddressAsync(lease.Ipv4Address!, cancellationToken).ConfigureAwait(false);
         if (hasV6) ok &= await _stateCleaner.ClearAddressAsync(lease.Ipv6Address!, cancellationToken).ConfigureAwait(false);
@@ -1026,6 +1055,12 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
         _disposed = true;
         if (State is L3GatewayBackendState.Running or L3GatewayBackendState.Faulted)
             await RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+        L3MacOsPmtuFallbackTunDevice? fallback = _serverTun;
+        _serverTun = null;
+        if (fallback is not null)
+        {
+            try { await fallback.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
         ITunDevice? tun = Interlocked.Exchange(ref _ownedTun, null);
         if (tun is not null)
         {

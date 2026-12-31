@@ -8,7 +8,7 @@ public sealed class QuicCubicCongestionController
     private const int MaximumDatagramSize = 1200;
     // Loopback and LAN links can otherwise grow the window without bound and flood peer receive buffers.
     internal const ulong MaximumCongestionWindow = 4 * 1024 * 1024;
-    private readonly double _mss;
+    private double _mss;
     private long _recoveryStartMs = -1;
     private double _wMaxSegments;
     private double _kSeconds;
@@ -21,6 +21,12 @@ public sealed class QuicCubicCongestionController
         _mss = maximumDatagramSize;
         CongestionWindow = (ulong)(10 * maximumDatagramSize);
         SlowStartThreshold = ulong.MaxValue;
+    }
+
+    internal void UpdateMaximumDatagramSize(int maximumDatagramSize)
+    {
+        if (maximumDatagramSize < 1200 || maximumDatagramSize > 65507) throw new ArgumentOutOfRangeException(nameof(maximumDatagramSize));
+        _mss = maximumDatagramSize;
     }
 
     public ulong CongestionWindow { get; private set; }
@@ -64,8 +70,8 @@ public sealed class QuicCubicCongestionController
     public void OnTimeout(long nowMs)
     {
         ulong previousWindow = CongestionWindow;
-        SlowStartThreshold = (ulong)Math.Max((double)(2 * MaximumDatagramSize), previousWindow * Beta);
-        CongestionWindow = 2 * (ulong)MaximumDatagramSize;
+        SlowStartThreshold = (ulong)Math.Max(2.0 * _mss, previousWindow * Beta);
+        CongestionWindow = (ulong)(2.0 * _mss);
         InRecovery = true;
         _recoveryStartMs = nowMs;
         _wMaxSegments = previousWindow / _mss;
@@ -81,7 +87,7 @@ public sealed class QuicCubicCongestionController
         InRecovery = true;
         _recoveryStartMs = nowMs;
         ulong previousWindow = CongestionWindow;
-        SlowStartThreshold = (ulong)Math.Max((double)(2 * MaximumDatagramSize), previousWindow * Beta);
+        SlowStartThreshold = (ulong)Math.Max(2.0 * _mss, previousWindow * Beta);
         CongestionWindow = SlowStartThreshold;
         _wMaxSegments = previousWindow / _mss;
         _kSeconds = Math.Cbrt(_wMaxSegments * (1.0 - Beta) / CubicC);

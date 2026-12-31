@@ -276,10 +276,39 @@ public sealed class QuicStreamDatagramUnitTests
             Assert.Equal(enqueueThread, await inlineTask);
 
             ValueTask<EntryDatagram?> asyncWait = queue.ReceiveAsync(CancellationToken.None);
-            Task<int> asyncTask = AwaitAndGetThread(asyncWait);
-            Assert.True(queue.TryEnqueue("async"u8));
-            Assert.False(asyncTask.IsCompleted);
-            await asyncTask;
+            var asyncAwaiter = asyncWait.GetAwaiter();
+            EntryDatagram? asyncItem = null;
+            int completedDuringEnqueue = 0;
+            var asyncCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            asyncAwaiter.OnCompleted(() =>
+            {
+                if (t_enqueueInProgress)
+                    Volatile.Write(ref completedDuringEnqueue, 1);
+                try
+                {
+                    asyncItem = asyncAwaiter.GetResult();
+                    asyncCompleted.TrySetResult();
+                }
+                catch (Exception exception)
+                {
+                    asyncCompleted.TrySetException(exception);
+                }
+            });
+            t_enqueueInProgress = true;
+            try
+            {
+                Assert.True(queue.TryEnqueue("async"u8));
+            }
+            finally
+            {
+                t_enqueueInProgress = false;
+            }
+            // RunContinuationsAsynchronously may finish on another thread before TryEnqueue returns,
+            // so observe inline execution directly via the calling thread's scope rather than IsCompleted.
+            Assert.Equal(0, Volatile.Read(ref completedDuringEnqueue));
+            await asyncCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.NotNull(asyncItem);
+            Assert.Equal("async"u8.ToArray(), asyncItem!.Value.Payload.ToArray());
         }
         finally
         {
@@ -533,6 +562,9 @@ public sealed class QuicStreamDatagramUnitTests
             return true;
         }
     }
+
+    [ThreadStatic]
+    private static bool t_enqueueInProgress;
 
     private static async Task<int> AwaitAndGetThread(ValueTask<EntryDatagram?> wait)
     {

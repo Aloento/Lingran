@@ -2,7 +2,7 @@
 
 Platform host slice for the self-owned QUIC-L3/1 path. This project contains the **Linux kernel gateway
 backend**, the **Windows WinDivert Model R2 gateway backend** (plus the partial phase-1 WFP/WinNAT slice),
-the **macOS (Darwin) IPv4+IPv6 dual-stack gateway backend (IPv4 Fragmentation Needed blocked by XNU; see its section)**,
+the **macOS (Darwin) IPv4+IPv6 dual-stack gateway backend (including the root-authorized scoped C# IPv4 DF PMTU fallback for the XNU Fragmentation Needed defect; see its section)**,
 the shared host lifecycle, the reusable platform TUN adapter, the explicit opt-in client host (`L3TunHost`),
 its **Linux, Windows and macOS client route/address transaction backends**, and the CLI/ServerHost composition
 seams. CLI and ServerHost compose this project only when `l3` is explicitly configured; see
@@ -231,25 +231,52 @@ processes, and the host sysctl baseline was restored. Evidence is retained at
 role logs, `target.jsonl`, source and state archives). The existing separate Windows client/gateway gates do
 not cover a full real client-TUN -> QUIC -> gateway -> target run: the Windows host run `52821799186` proves
 only a partial UDP4 socket forward path plus injected return through the implemented WinDivert Model R2
-gateway (not WFP kernel NAT; release/LGPL approval pending), and the macOS gateway has XNU-blocked IPv4
-Fragmentation Needed delivery (dual-stack NAT44/NAT66/ICMPv6/MSS otherwise implemented), so cross-platform
-full-path acceptance is not claimed here.
+gateway (not WFP kernel NAT; release/LGPL approval pending), and the macOS gateway implements the scoped C# IPv4 DF
+PMTU fallback described below for the XNU Fragmentation Needed defect (all other L3 flows use kernel/PF);
+cross-platform full-path acceptance is not claimed here.
 
-## macOS (Darwin) gateway backend — IPv4+IPv6 dual-stack; IPv4 Fragmentation Needed blocked by XNU bug
+## macOS (Darwin) gateway backend — IPv4+IPv6 dual-stack with scoped IPv4 Fragmentation Needed fallback
 
-`L3MacOsGatewayBackend` implements `IL3GatewayBackend` for macOS 14+ (root / LaunchDaemon), using only C# and
+`L3MacOsGatewayBackend` implements `IL3GatewayBackend` for macOS 14+ (root / LaunchDaemon), using C# and
 macOS OS interfaces (`MacOsUtunDevice`, `/sbin/ifconfig`, `/sbin/route`, `/usr/sbin/netstat`, `/sbin/pfctl`, Darwin
 `sysctlbyname`). IPv4+IPv6 dual-stack, stateful PF NAT44/NAT66, ICMPv6 Packet Too Big/Time Exceeded, kernel ICMPv4
 local Time Exceeded, upstream ICMP error translation and TCP MSS clamping are implemented and exercised on the real
-macOS 26 kernel. **One required gate is NOT satisfied on current macOS:** the XNU kernel discards its own IPv4
-Fragmentation Needed error before PF/ICMP output because of an `ip_forward()` `m_dup_pkthdr()` return-value bug (exact
-source references and CI evidence below). No userspace ICMP or NAT substitute is used; oversized IPv4 DF packets are
-silently dropped by the kernel and never leak to egress. Do not claim completed IPv4 PMTU signalling or v1 completion.
+macOS 26 kernel. The XNU kernel discards its own IPv4 Fragmentation Needed error before PF/ICMP output because of an
+`ip_forward()` `m_dup_pkthdr()` return-value bug (exact source references and CI evidence below). Root review
+authorized a **scoped C# IPv4 DF PMTU fallback** for this one missing signal: `L3MacOsPmtuFallbackTunDevice` sits in
+front of the backend TUN and synthesizes only RFC 792 Destination Unreachable / Fragmentation Needed and DF Set
+(type 3, code 4), only for policy-allowed oversized IPv4 DF lease packets, never forwards/NATs/rewrites/relays in user
+space, and synthesizes no other ICMP. NAT, forwarding, IPv6 PTB/ICMPv6 errors, Time Exceeded and every other ICMP
+remain kernel/PF.
 
 - **utun**: opens `MacOsUtunDevice` with `TunName = "auto"` (kernel-assigned exclusive `utunN`) or an explicit canonical
   `utunN`; refuses an existing interface. Configures MTU 1280..1500 and the enabled IPv4 gateway `/32` and/or IPv6
   gateway `/128` on the utun, and exposes the non-owning `L3PlatformTunDevice` adapter to the QUIC server. The four-byte
-  AF header stays inside `MacOsUtunDevice`.
+  AF header stays inside `MacOsUtunDevice`. The server-facing TUN is `L3MacOsPmtuFallbackTunDevice` (non-owning,
+  wrapping the platform adapter); it also runs a single background pump that merges inner kernel TUN reads with its
+  bounded synthetic-response queue for `ReadPacketAsync`.
+- **Scoped IPv4 PMTU fallback** (`L3MacOsPmtuFallback.cs`): only a complete, structurally valid, unfragmented IPv4
+  packet (valid header checksum, total length == buffer length, IHL 20..60) from an allocatable address of the
+  configured lease pool (in pool, not gateway/network/broadcast) with DF set and total length above the validated
+  egress MTU (re-read after apply; any egress MTU change fails closed) enters the gate. If the destination is a local
+  host address, the gateway, any lease pool address, special/denied by `L3PolicyTable`, or the TCP/UDP destination
+  port or ICMP protocol is not allowed by the policy rules, the oversized packet is dropped before the kernel and no
+  ICMP is produced. Only policy-allowed TCP, UDP and ICMPv4 echo-request packets receive one
+  `L3MacOsPmtuPacket.BuildIpv4FragmentationNeeded` response: outer IPv4 from the configured gateway to the lease,
+  TTL 64, protocol 1, valid header checksum; ICMP type 3 code 4, valid ICMP checksum, next-hop MTU = actual
+  validated egress MTU, zero unused word, and quote of the invoking packet's full IPv4 header (including options) plus
+  first 8 payload bytes. The oversized original is never written to the kernel TUN. All other packets (non-DF,
+  fragments, length <= egress MTU, IPv6, malformed, non-lease source) pass to the inner platform TUN unchanged.
+  Per-lease state is bounded: token bucket burst 16 / refill 8 per second, at most 16 queued responses per lease,
+  at most `MaxSessions` tracked leases (LRU eviction), total outbound channel capacity 1024 messages, synthetic
+  response TTL 5 s, idle state TTL 120 s. Responses are queued with a lease-state identity and timestamp; reading
+  drops responses whose lease state was cleared/replaced/expired. `ClearLeaseAsync` removes that lease's state and
+  queued responses before returning; rollback and dispose cancel the pump and complete/clear the queue. No packet
+  payloads or addresses are logged. `L3QuicServer` (`L3QuicGatewayReturn.cs`) permits a normally rejected
+  pool/special-source return packet only when it is exactly this gateway-sourced ICMPv4 type 3 code 4 for the owning
+  lease, with valid ICMP and quoted-IPv4 header checksums, next-hop MTU 576..lease MTU, quoted source == lease, and a
+  quoted destination that is non-pool and policy-allowed; every other spoofed/gateway-sourced/malformed ICMP is still
+  counted in `ReturnInvalidDropped`.
 - **Routing/forwarding**: adds only the enabled IPv4/IPv6 lease-pool prefix route(s) via
   `route -n add -net <pool> -interface utunN`. The full bounded routing tables (`netstat -rn -f inet` / `-inet6`) are
   read at preflight, immediately before route add, and after apply. Preflight rejects ANY non-default route overlapping
@@ -280,7 +307,8 @@ silently dropped by the kernel and never leak to egress. Do not claim completed 
   rule are dropped on every interface. Unsolicited egress-to-pool traffic is dropped at egress inbound without state.
   No blanket outbound quick block is installed on the tunnel because macOS PF re-evaluates stateful translated returns
   at the tunnel outbound hook (proven by counters/tcpdump). Every rule has a `label "tsl3:v1:f:NNN"` manifest.
-  No user-space packet processing, NAT, forwarding or ICMP synthesis exists in the backend.
+  No user-space NAT, forwarding, rewriting or relay exists in the backend. The only user-space ICMP synthesis is the
+  scoped `L3MacOsPmtuFallbackTunDevice` type 3 code 4 response described above; kernel PF generates all other ICMP.
 - **PF NAT anchor** (`<name>_nat`): stateful `nat on <egress> inet from <pool4> to any -> (<egress>)` and, when
   IPv6 is enabled, `net6 from <pool6> to any -> (<egress>)`, read back with `pfctl -a <name>_nat -sn` (rule count and
   normalized signature; pfctl rejects labels on NAT rules). No rdr/binat/full-cone/hairpin rule is installed.
@@ -292,7 +320,8 @@ silently dropped by the kernel and never leak to egress. Do not claim completed 
   runs `pfctl -k <address>` only for residual target addresses, re-reads `pfctl -ss`, and returns false on any timeout,
   residual or command error so `L3QuicServer` keeps the lease QUARANTINED. Startup clears all residual pool states before
   the listener binds; rollback flushes only the three owned anchors, clears pool states and removes only verified-owned
-  routes. `ClearLeaseAsync` returns false for a lease claiming a disabled family.
+  routes. `ClearLeaseAsync` also clears the fallback adapter's per-lease rate/queue state for the IPv4 address and
+  returns false for a lease claiming a disabled family.
 - **Journal/recovery**: `L3MacOsGatewayJournal` v1 records requested/actual TUN name, egress, filter/NAT/scrub anchor names, pools,
   families, MTU/TTL/EgressMtu, exact original `pf.conf` bytes + SHA-256, planned applied hash, touched/enable flags, PF
   token and original/applied forwarding sysctls. Tampered, mismatched or foreign journals fail closed. Recovery flushes
@@ -308,25 +337,38 @@ silently dropped by the kernel and never leak to egress. Do not claim completed 
 
 ### What is proven vs unproven on macOS
 
-- Unit/fake-kernel tests (cross-platform, 44 `MacOsGateway` filtered tests locally; the guarded CI unit step runs the
-  whole unprivileged `L3.Hosts` suite without the real-kernel gate) cover options (dual-stack/IPv6), dual-stack PF
+- Unit/fake-kernel tests (cross-platform; local L3.Hosts run at this slice 262/262, including six new
+  `MacOsPmtuFallbackUnitTests`; the guarded CI unit step runs the whole unprivileged `L3.Hosts` suite without the
+  real-kernel gate) cover options (dual-stack/IPv6), dual-stack PF
   plans/order/if-bound state/NAT44/NAT66/scrub MSS, hook injection/ordering and rejection of `include`/`set skip`,
   journal validation with all three anchors, ifconfig/route/netstat parsers, routing-table overlap preflight for
   more-specific/split/covering/foreign routes, preservation of unrelated routes, apply-time route conflict
   verification and rollback keeping foreign routes, owned gateway host-route allowance (IPv4 `/32`, IPv6 `/128` via
   the owned utun or `lo0`), absent/default-route baselines and change detection, fail-closed post-delete route
   readback, scrub readback rejection, PF state parser/cleaner, if-bound readback rejection, and full
-  apply/rollback/recovery/quarantine state machines with exact command sequences.
+  apply/rollback/recovery/quarantine state machines with exact command sequences. Six new `MacOsPmtuFallbackUnitTests`
+  cover the RFC 792 builder (MTU, IPv4 header with options + first 8 payload bytes quote, header/ICMP checksums),
+  UDP/TCP/ICMPv4 echo interception without inner TUN writes, non-DF/non-oversized/IPv6/malformed/fragment/non-lease
+  pass-through, policy/port/local/pool/special/unsupported-protocol/ICMP-type denials without ICMP, per-lease token
+  bucket/refill/queue/state bounds, stale/cleanup/expiry behavior, and non-owning dispose. `L3QuicGatewayReturnTests`
+  pass for strict gateway type 3 code 4 validation (bad checksum/type/code/MTU/quote source/quote destination and
+  gateway spoofs rejected). A native MsQuic `[L3QuicFact]` test
+  `Server_tun_return_path_accepts_only_valid_gateway_fragmentation_needed_for_the_owning_lease` covers the server
+  return path but was skipped locally because this workstation has no staged native MsQuic binary.
 - The guarded `macos-gateway` CI job runs on GitHub-hosted macOS (`macos-latest`, macOS 26 arm64) with passwordless sudo,
   a backup and EXIT-trap restore of `/etc/pf.conf`, unique test pools `100.64.10.0/24` and `fd00:10::/64`, anchors
   `tsl3gate`/`tsl3gate_nat`/`tsl3gate_scrub`, and never modifies the default route. The dual-stack harness opens its
   own second utun as a controlled egress (MTU 1280, `192.0.2.10/32`, `2001:db8:eeee::1/128`) and adds only
   `1.1.1.1/32` and `2606:4700:4700::1111/128` host routes; it sends raw TCP/UDP/ICMP packets and injects upstream
-  ICMP/ICMPv6 errors. **Gate run `52838649976` (2026-12-30) on tip `62cc19d0`**: unit step
-  249/249 passed; real kernel tests 6/6 passed. `Real_macos_gateway_ipv4_frag_needed_xnu_mcopy_limitation` is an
-  explicit known-limitation check asserting no egress leak, `delivered=False`, and rollback/restoration; it is **not**
-  a requirement-satisfaction gate. Earlier milestone run `52834104449` passed 4/5 real tests, with only the IPv4
-  Fragmentation Needed assertion failing (the XNU limitation below).
+  ICMP/ICMPv6 errors. **Gate run `52879994546` (2026-12-31) on tip `a7c8d5ee`**: unit step 259/259 passed; real
+  kernel tests 6/6 passed. The real fallback log recorded `PMTU fallback burst: generated=16 rateLimited=32
+  elapsedMs=1 pending=0`; the EXIT trap logged `PF_CONF_RESTORED`, PF `Status: Disabled`, post-cleanup forwarding
+  `net.inet.ip.forwarding: 0` / `net.inet6.ip6.forwarding: 0`, and the original `en0` default route restored.
+  Earlier run `52838649976` (2026-12-30) on tip `62cc19d0` passed 249 unit tests and 6/6 real tests, with the old
+  explicit XNU known-limitation check `Real_macos_gateway_ipv4_frag_needed_xnu_mcopy_limitation` (asserted no leak
+  and `delivered=False`, not a requirement-satisfaction gate); that check is replaced by the real fallback
+  requirement test below. Earlier milestone run `52834104449` passed 4/5 real tests, failing only the old kernel-only
+  Fragmentation Needed assertion.
   - Existing IPv4 gates still pass: `Real_macos_gateway_ipv4_nat_filter_icmp_tcp_and_cleanup`,
     `Real_macos_gateway_translates_kernel_icmp_errors_for_nat44`, and
     `Real_macos_gateway_if_bound_state_not_admitted_on_second_interface` (egress pinning: state created on `en0` is not
@@ -338,29 +380,45 @@ silently dropped by the kernel and never leak to egress. Do not claim completed 
     source port; the reply uses the translated wire port), NAT66 TCP and NAT44 TCP with inbound/outbound MSS clamp
     (1220 IPv6 / 1240 IPv4 at egress MTU 1280), translated ICMPv6 Port Unreachable (outer and quoted lease tuple),
     mandatory IPv6 isolation drops under allow-all, per-lease PF state cleanup for both leases, and full rollback.
-  - `Real_macos_gateway_kernel_pmtu_and_time_exceeded_dual_stack` in run `52838649976` proved: IPv6 Packet Too Big
+  - `Real_macos_gateway_kernel_pmtu_and_time_exceeded_dual_stack` in run `52838649976` (and again in run `52879994546`) proved: IPv6 Packet Too Big
     (type 2 code 0 MTU 1280, kernel-generated with quoted original tuple), kernel local IPv4 Time Exceeded at
     hop-limit 1 (`TUN RX len=56 ipv4 100.64.10.1->100.64.10.2 proto=1 ... payload0=11`), and upstream IPv4 Time
     Exceeded (type 11 code 0) and IPv6 Time Exceeded (type 3 code 0) matched and translated by PF state to the lease
-    tuple. Only the IPv4 Fragmentation Needed check failed.
-- **Known platform blocker — IPv4 Fragmentation Needed is NOT delivered on current macOS (unproven requirement):**
-  - Gate run `52834104449`: oversized IPv4 DF UDP produced no ICMPv4 type 3 code 4 on the lease and no egress leak;
-    netstat delta `+1 ip: packet not forwardable`, `+2 ip: datagrams that can't be fragmented`, `+1 icmp: calls to
-    icmp_error`, while PF pass-all ICMPv4 diagnostic rule saw only the TTL1 Time Exceeded packet (1 packet / 56 bytes)
-    and the NAT state remained `SINGLE:NO_TRAFFIC`.
+    tuple. The old kernel-only IPv4 Fragmentation Needed check failed (it is now covered by the fallback test above).
+- **IPv4 Fragmentation Needed — XNU kernel bug and root-authorized scoped fallback:**
   - XNU source `xnu-12377.101.15` `bsd/netinet/ip_input.c:3197-3202` allocates `mcopy` and guards header
     initialization with `m_dup_pkthdr(mcopy, m, M_DONTWAIT) == 0`. But `m_dup_pkthdr`
     (`bsd/kern/uipc_mbuf.c:2029-2046`) returns `m_tag_copy_chain(...)`, and `m_tag_copy_chain`
     (`bsd/kern/uipc_mbuf2.c:975-997`) returns `1` on success and `0` only on failure (see caller
     `uipc_mbuf_mcache.c`: `if (m_dup_pkthdr(...) == 0) goto nospace;`). On normal success `mcopy->m_len` stays 0, so
     `icmp_error()` drops it at `bsd/netinet/ip_icmp.c:228` (`n->m_len < sizeof(struct ip) + ICMP_MINLEN`).
-    XNU tags `xnu-8792`, `xnu-12377.101.15` and latest `xnu-12377.121.6` all carry this check, so this is an Apple
-    kernel bug, not a gateway rule bug; TTL1 works because it passes original mbuf `m` directly.
-  - Product constraint: no user-space ICMP synthesis/NAT is allowed, and PF scrub supports MSS only for TCP, not
-    synthesizing an ICMPv4 MTU error. The implementation therefore fails closed (packet dropped, no leak) and this
-    requirement remains **unproven/blocked on XNU** until Apple fixes `ip_forward()` or another kernel mechanism is
-    proven. The limitation test fails if the kernel ever starts delivering the error, prompting restoration of the
-    mandatory gate.
+    XNU tags `xnu-8792`, `xnu-12377.101.15` and latest `xnu-12377.121.6` all carry this check, so this remains an
+    Apple kernel bug for any kernel-only path; TTL1 works because it passes the original mbuf `m` directly.
+  - Gate run `52834104449` recorded the kernel-only failure: oversized IPv4 DF UDP produced no ICMPv4 type 3 code 4 on
+    the lease and no egress leak; netstat delta `+1 ip: packet not forwardable`, `+2 ip: datagrams that can't be
+    fragmented`, `+1 icmp: calls to icmp_error`, while PF diagnostic rules saw only the TTL1 Time Exceeded packet.
+  - **Proven on real macOS 26 arm64 in gate run `52879994546` (2026-12-31) on tip `a7c8d5ee`:**
+    `Real_macos_gateway_ipv4_pmtu_fallback_delivers_frag_needed_for_tcp_udp_icmp_and_cleans_up` passed. For oversized
+    DF UDP, oversized DF TCP (1400-byte payloads) and oversized DF ICMPv4 echo request from the lease, the adapter
+    returned exactly one ICMPv4 type 3 code 4 with next-hop MTU 1280, source = gateway, destination = lease, valid
+    outer IPv4 header and ICMP checksums, and quoted bytes exactly equal to the invoking packet's IPv4 header + first
+    8 payload bytes; no oversized datagram reached the controlled egress. Compliant traffic continued through
+    kernel/PF: 1200-byte UDP payload forwarded with NAT and intact payload, TCP SYN with MSS 1460 observed at egress
+    with PF scrub MSS clamp 1240, and small ICMPv4 echo forwarded by the kernel (PF NAT remaps the echo identifier on
+    the wire, as it does UDP/TCP ports). An oversized DF UDP packet to the denied pool address produced no ICMP and no
+    egress packet. `ClearLeaseAsync` cleared a queued fallback response (it was dropped as stale on the next read). A
+    48-packet oversized UDP burst produced `generated=16 rateLimited=32 elapsedMs=1 pending=0` inside the 16-token
+    per-lease bucket. Rollback restored `/etc/pf.conf` byte-for-byte (`PF_CONF_RESTORED`), PF disabled baseline, both
+    forwarding sysctls `0`, and both default-route baselines; the existing five real tests also passed in the same
+    6/6 run.
+  - **Unproven/limits of this result:** this is deliberately a narrow C# fallback, not a kernel-only fix; the XNU
+    defect remains for kernel-generated IPv4 Fragmentation Needed. Only policy-allowed IPv4 DF oversized TCP, UDP and
+    ICMPv4 echo-request packets receive the type 3 code 4 response; all other oversized DF traffic is dropped without
+    ICMP or passed according to the rules above. The real macOS workflow exercises the production backend + fallback
+    TUN adapter directly; it does not start a live `L3QuicServer`/QUIC client session on macOS. The strict
+    `L3QuicGatewayReturn` unit test passed locally (1/1), but its native MsQuic server-path `[L3QuicFact]` was skipped
+    on this Windows workstation (no staged native library), so live server/client delivery of the synthesized error
+    over QUIC on macOS remains unproven.
 - **Other unproven/out-of-scope items:** recovery in the tiny window between `pfctl -E` returning and its token being
   journaled fails closed with manual-cleanup guidance; LaunchDaemon packaging remains not included. No live
   `L3TunHost` + QUIC + real TUN client traffic has been run on macOS.

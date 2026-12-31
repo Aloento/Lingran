@@ -38,7 +38,7 @@
 | **TsubasaSharp.Exit** | 数值 TCP/UDP 出口编解码、授权器/连接器契约与套接字连接器 | [README](../../src/TsubasaSharp.Exit/README.md) |
 | **TsubasaSharp.L3** | QUIC-L3/1 协议核心：控制/数据编解码、IPv4/IPv6 校验、租约、重组、信用限制与内存 TUN 测试接缝；在 Android 客户端中由 `Mobile.Core` 封装，并由显式 opt-in L3 宿主路径组合 | [README](../../src/TsubasaSharp.L3/README.md) |
 | **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 客户端/服务端会话，含 TLS 1.3、TS1Q 准入、DATAGRAM、租约与控制；由 `Mobile.Core` 的 `L3QuicTunClient` 封装（尚未在 Android 上做运行时验证） | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
-| **TsubasaSharp.L3.Hosts** | `L3TunHost`、Linux/Windows/macOS 客户端路由/地址平台、Linux/macOS 14+ 内核网关后端与 Windows WinDivert Model R2 网关后端；仅由显式 `l3` opt-in 组合（macOS 网关为局部 IPv4-only，不接受为 M2-M；Linux 客户端全链端到端门禁已在评审 tip `0b99e044` 于 2026-12-30 通过，含干净 `StopAsync` 回滚；macOS 客户端后端仅有真实 utun 地址/路由门禁；Windows 宿主运行 `52821799186` 证明了部分 UDP4 套接字转发 NAT44 与注入回程，单宿主正常套接字 echo/TCP4/ICMP/IPv6/full-tunnel 未证明；WinDivert 由操作者提供，不是 WFP 内核 NAT；不增加签名） | [README](../../src/TsubasaSharp.L3.Hosts/README.md) |
+| **TsubasaSharp.L3.Hosts** | `L3TunHost`、Linux/Windows/macOS 客户端路由/地址平台、Linux/macOS 14+ 内核网关后端与 Windows WinDivert Model R2 网关后端；仅由显式 `l3` opt-in 组合（macOS 网关为双栈，并针对 XNU 的 IPv4 Fragmentation Needed 丢弃缺陷提供范围受控的有界 C# 回退，真实门禁运行 52879994546 通过，真实客户端 TUN/QUIC 端到端仍未证明，不接受为 M2-M；Linux 客户端全链端到端门禁已在评审 tip `0b99e044` 于 2026-12-30 通过，含干净 `StopAsync` 回滚；macOS 客户端后端仅有真实 utun 地址/路由门禁；Windows 宿主运行 `52821799186` 证明了部分 UDP4 套接字转发 NAT44 与注入回程，单宿主正常套接字 echo/TCP4/ICMP/IPv6/full-tunnel 未证明；WinDivert 由操作者提供，不是 WFP 内核 NAT；不增加签名） | [README](../../src/TsubasaSharp.L3.Hosts/README.md) |
 
 ## 移动客户端基础
 
