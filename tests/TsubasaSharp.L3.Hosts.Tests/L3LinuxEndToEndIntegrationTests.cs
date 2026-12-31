@@ -169,6 +169,21 @@ public sealed class L3LinuxEndToEndIntegrationTests
     {
         if (!GateEnabled()) return;
         Assert.Equal("client", Environment.GetEnvironmentVariable(RoleVariable));
+        await RunClientFlowAsync(resolveUnderlayFromDefaultRoute: false);
+    }
+
+    [Fact]
+    [Trait("Category", "LinuxRootIntegration")]
+    [Trait("Category", "L3LinuxEndToEnd")]
+    public async Task WindowsGatewayClientRole_real_linux_client_tun_quic_to_windows_gateway_and_blackhole()
+    {
+        if (!GateEnabled()) return;
+        Assert.Equal("windows-gateway-client", Environment.GetEnvironmentVariable(RoleVariable));
+        await RunClientFlowAsync(resolveUnderlayFromDefaultRoute: true);
+    }
+
+    private async Task RunClientFlowAsync(bool resolveUnderlayFromDefaultRoute)
+    {
         string stateDir = GetStateDirectory();
         string ipPath = ResolveIpPath();
         string readyPath = Path.Combine(stateDir, ReadyFileName);
@@ -193,9 +208,12 @@ public sealed class L3LinuxEndToEndIntegrationTests
             using X509Certificate2 trustRoot = X509Certificate2.CreateFromPem(await File.ReadAllTextAsync(ready.TrustRootPemPath));
             string clientStateDir = Path.Combine(stateDir, "client-state");
             Directory.CreateDirectory(clientStateDir);
+            IPAddress underlay = resolveUnderlayFromDefaultRoute
+                ? await ResolveUnderlayRelayV4Async(ipPath)
+                : IPAddress.Parse(UnderlayRelayV4);
             var options = new L3TunHostOptions
             {
-                RemoteEndPoint = new IPEndPoint(IPAddress.Parse(UnderlayRelayV4), ready.Port),
+                RemoteEndPoint = new IPEndPoint(underlay, ready.Port),
                 ServerName = ready.ServerName,
                 TrustRoots = [trustRoot],
                 BearerToken = ready.BearerToken,
@@ -289,6 +307,26 @@ public sealed class L3LinuxEndToEndIntegrationTests
         string? configured = Environment.GetEnvironmentVariable(IpVariable);
         if (!string.IsNullOrWhiteSpace(configured)) return configured;
         return File.Exists("/usr/sbin/ip") ? "/usr/sbin/ip" : "/sbin/ip";
+    }
+
+    private static async Task<IPAddress> ResolveUnderlayRelayV4Async(string ipPath)
+    {
+        string? configured = Environment.GetEnvironmentVariable("TSUBASHARP_L3_E2E_UNDERLAY_RELAY_V4");
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            Assert.True(IPAddress.TryParse(configured, out IPAddress? explicitAddress) && explicitAddress.AddressFamily == AddressFamily.InterNetwork,
+                "TSUBASHARP_L3_E2E_UNDERLAY_RELAY_V4 must be an IPv4 address");
+            return explicitAddress;
+        }
+        L3CommandResult result = await RunAsync(ipPath, "-4", "route", "show", "default").ConfigureAwait(false);
+        Assert.True(result.Succeeded, "could not read the default IPv4 route for the underlay relay: " + result.StandardError);
+        foreach (string line in result.StandardOutput.Split('\n'))
+        {
+            string[] tokens = line.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length >= 3 && string.Equals(tokens[0], "default", StringComparison.Ordinal) && string.Equals(tokens[1], "via", StringComparison.Ordinal) && IPAddress.TryParse(tokens[2], out IPAddress? gateway) && gateway.AddressFamily == AddressFamily.InterNetwork)
+                return gateway;
+        }
+        throw new InvalidOperationException("Could not resolve the WSL default IPv4 gateway for the QUIC underlay relay: " + result.StandardOutput + result.StandardError);
     }
 
     private static string ResolveNftPath()
