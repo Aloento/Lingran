@@ -196,9 +196,13 @@ public sealed class MobileL3ConfigurationNativeTests
         int port = server.Server.LocalEndPoint.Port;
         dir.Write("client.json", ClientJson(port));
         dir.Write("trust-roots.pem", CertificatePem(server.Certificates.Root));
-        // Change the first base64url character so the token stays canonical but no longer matches the issued one.
-        string wrongToken = "B" + server.Issued.RevealSecret()[1..];
-        Assert.NotEqual(server.Issued.RevealSecret(), wrongToken);
+        // Deterministically change the first base64url character to a different valid character so the
+        // token stays canonical and 43 characters long but never matches the issued token.
+        string issuedToken = server.Issued.RevealSecret();
+        char replacement = issuedToken[0] == 'A' ? 'B' : 'A';
+        string wrongToken = replacement + issuedToken[1..];
+        Assert.NotEqual(issuedToken, wrongToken);
+        Assert.True(BearerTokenFormat.IsWellFormed(wrongToken));
         dir.Write("secrets/l3-token.txt", wrongToken + "\n");
 
         MobileL3LoadResult loaded = await MobileL3ConfigurationLoader.LoadFromDirectoryAsync(dir.Root, timeout.Token);
