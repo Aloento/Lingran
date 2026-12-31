@@ -226,6 +226,13 @@ public sealed class WindowsWinDivertWslClientEndToEndTests
             await host.AddAddressAsync(wanIndex, externalV6, 64);
             await host.AddRouteAsync(wanIndex, new L3IpPrefix(IPAddress.Any, 0), IPAddress.Any, 5000);
             await host.AddRouteAsync(wanIndex, new L3IpPrefix(IPAddress.IPv6Any, 0), IPAddress.IPv6Any, 5000);
+            // Specific WAN TUN routes for the allowed and denied target addresses keep server TUN return traffic
+            // on the WAN Wintun instead of the runner's lower-metric physical default route, and keep deny probes
+            // from leaving the runner (same pattern as Stage B). The default routes above satisfy gateway preflight.
+            await host.AddRouteAsync(wanIndex, new L3IpPrefix(allowedV4, 32), IPAddress.Any, 1);
+            await host.AddRouteAsync(wanIndex, new L3IpPrefix(deniedV4, 32), IPAddress.Any, 1);
+            await host.AddRouteAsync(wanIndex, new L3IpPrefix(allowedV6, 128), IPAddress.IPv6Any, 1);
+            await host.AddRouteAsync(wanIndex, new L3IpPrefix(deniedV6, 128), IPAddress.IPv6Any, 1);
             await WaitForConnectedAsync(host, wanIndex, ipv6: false);
             await WaitForConnectedAsync(host, wanIndex, ipv6: true);
             await host.SetMtuAsync(wanIndex, false, 1500);
