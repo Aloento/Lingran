@@ -4,6 +4,9 @@
   <img src="assets/branding/Lingran.jpeg" alt="Lingran logo" width="160" />
 </p>
 
+> [!NOTE]
+> **The name:** The Chinese name **泠然** (Lingran) comes from *Zhuangzi*, “Free and Easy Wandering” (《庄子·逍遥游》): “夫列子御风而行，泠然善也。” It evokes something light, crisp and graceful—riding on the wind.
+
 **A lightweight QUIC proxy for TCP — and optionally UDP — with a small, fail-closed exit server.**
 
 **English** | [简体中文](README.zh-CN.md) · [Documentation](docs/en/index.md) · [Quick start](docs/en/quick-start.md)

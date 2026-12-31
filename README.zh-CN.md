@@ -1,8 +1,11 @@
-# Lingran
+# 泠然（Lingran）
 
 <p align="center">
   <img src="assets/branding/Lingran.jpeg" alt="Lingran logo" width="160" />
 </p>
+
+> [!NOTE]
+> **名称由来：** 中文名“泠然”出自《庄子·逍遥游》：“夫列子御风而行，泠然善也。”意为轻妙、清爽、御风而行。
 
 **一个轻量的 QUIC 代理：承载 TCP，并可选用 UDP；配套一个小巧、失败关闭的出口服务器。**
 
