@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.Policy.Entry</RootNamespace>
+    <AssemblyName>Lingran.Policy.Entry</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Lingran.Entry\Lingran.Entry.csproj" />
+    <ProjectReference Include="..\Lingran.Policy\Lingran.Policy.csproj" />
+  </ItemGroup>
+</Project>

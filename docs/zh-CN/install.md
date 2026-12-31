@@ -9,7 +9,7 @@
 
 | 要求 | 说明 |
 | :--- | :--- |
-| **便携归档** | Windows x64 为 `tsubasa-sharp-1.0.0-<rid>.zip`，Linux/macOS 为 `.tar.gz`。每个归档包含版本 1.0.0 的自包含 CLI、ServerHost 与 Desktop 预览，目标机无需另行安装 .NET 运行时。 |
+| **便携归档** | Windows x64 为 `lingran-1.0.0-<rid>.zip`，Linux/macOS 为 `.tar.gz`。每个归档包含版本 1.0.0 的自包含 CLI、ServerHost 与 Desktop 预览，目标机无需另行安装 .NET 运行时。 |
 | **.NET SDK 11.0.101** | 由 `global.json` 固定；项目目标为 `net11.0`。仅在从源码构建或打包时需要。 |
 | **Python 3.10+** | 每个归档内的 `smoke.py`、`scripts/ci/stage-msquic.py`、文档检查与打包辅助脚本使用。归档 smoke 仅用标准库。 |
 | **PowerShell 7**（`pwsh`） | 可选：仅用于 Windows 归档内的 `smoke.ps1` 脚本（跨平台 `smoke.py` 使用 Python）。 |
@@ -21,12 +21,12 @@
 
 | 平台 | 分发与支持 |
 | :--- | :--- |
-| **Windows x64** | `tsubasa-sharp-1.0.0-win-x64.zip`（CLI、ServerHost、Desktop 预览），应用本地附带 MsQuic 2.6.5 OpenSSL 与 Wintun 0.14.1。`packaging` CI 任务运行完整 Windows 归档 smoke，包括回环流程。不是签名安装器；可选 C# ServerHost `service` 命令见 `service/README.md`（不会自动安装，也未经运行时资格验证）。 |
-| **Linux x64 / arm64** | `tsubasa-sharp-1.0.0-linux-x64.tar.gz` 与 `tsubasa-sharp-1.0.0-linux-arm64.tar.gz`（CLI、ServerHost、Desktop 预览），附带固定的 MsQuic `.so` 文件与可执行权限。需要 `libssl3t64` 与 `libnuma1`。`packaging` CI 任务在对应 Ubuntu 运行器上运行两个 RID。可选的 C# ServerHost `service` systemd 命令见 `service/README.md`（不会自动安装，也未经运行时资格验证）。不声明 Linux 运维/生产资格。 |
-| **macOS x64 / arm64** | `tsubasa-sharp-1.0.0-osx-x64.tar.gz` 与 `tsubasa-sharp-1.0.0-osx-arm64.tar.gz`（CLI、ServerHost、Desktop 预览），附带固定、自构建的 MsQuic 2.6.5 dylib（macOS 13 部署目标）。`packaging` CI 任务在 macOS 15 arm64/Intel 上分别运行两者。归档未签名且未公证；不提供 `.app` 应用包或签名安装器。可选的 C# ServerHost `service` 命令可渲染/安装 launchd LaunchDaemon（见 `service/README.md`）；归档不会自动安装，真实 launchd 安装与运行时未经资格验证。 |
+| **Windows x64** | `lingran-1.0.0-win-x64.zip`（CLI、ServerHost、Desktop 预览），应用本地附带 MsQuic 2.6.5 OpenSSL 与 Wintun 0.14.1。`packaging` CI 任务运行完整 Windows 归档 smoke，包括回环流程。不是签名安装器；可选 C# ServerHost `service` 命令见 `service/README.md`（不会自动安装，也未经运行时资格验证）。 |
+| **Linux x64 / arm64** | `lingran-1.0.0-linux-x64.tar.gz` 与 `lingran-1.0.0-linux-arm64.tar.gz`（CLI、ServerHost、Desktop 预览），附带固定的 MsQuic `.so` 文件与可执行权限。需要 `libssl3t64` 与 `libnuma1`。`packaging` CI 任务在对应 Ubuntu 运行器上运行两个 RID。可选的 C# ServerHost `service` systemd 命令见 `service/README.md`（不会自动安装，也未经运行时资格验证）。不声明 Linux 运维/生产资格。 |
+| **macOS x64 / arm64** | `lingran-1.0.0-osx-x64.tar.gz` 与 `lingran-1.0.0-osx-arm64.tar.gz`（CLI、ServerHost、Desktop 预览），附带固定、自构建的 MsQuic 2.6.5 dylib（macOS 13 部署目标）。`packaging` CI 任务在 macOS 15 arm64/Intel 上分别运行两者。归档未签名且未公证；不提供 `.app` 应用包或签名安装器。可选的 C# ServerHost `service` 命令可渲染/安装 launchd LaunchDaemon（见 `service/README.md`）；归档不会自动安装，真实 launchd 安装与运行时未经资格验证。 |
 | **Windows ARM64** | 不在 v1.0.0 分发矩阵内。源码构建/交叉构建支持仍见[开发与测试](development.md)。 |
-| **Android 预览** | CI 将 Release APK 打包为 `tsubasa-sharp-1.0.0-android-preview.zip`，明确标注为 `android-debug-signature`，不是发布签名，也不可用于 Play 上架。仅执行构建、签名、16 KB 对齐、badging 与固定原生库检查；**不声明设备或模拟器运行时验证**。 |
-| **iOS 模拟器预览** | CI 将未签名 `iossimulator-arm64` `.app` 与内嵌数据包隧道 `.appex` 打包为 `tsubasa-sharp-1.0.0-ios-simulator-unsigned.zip`。仅托管测试/构建/静态 bundle 检查；**不声明 Apple 签名、provisioning profile、真机 IPA、App Store 上传或设备/模拟器运行时验证**。 |
+| **Android 预览** | CI 将 Release APK 打包为 `lingran-1.0.0-android-preview.zip`，明确标注为 `android-debug-signature`，不是发布签名，也不可用于 Play 上架。仅执行构建、签名、16 KB 对齐、badging 与固定原生库检查；**不声明设备或模拟器运行时验证**。 |
+| **iOS 模拟器预览** | CI 将未签名 `iossimulator-arm64` `.app` 与内嵌数据包隧道 `.appex` 打包为 `lingran-1.0.0-ios-simulator-unsigned.zip`。仅托管测试/构建/静态 bundle 检查；**不声明 Apple 签名、provisioning profile、真机 IPA、App Store 上传或设备/模拟器运行时验证**。 |
 
 ## 方式 A：使用便携归档（推荐）
 
@@ -34,21 +34,21 @@ v1.0.0 打包流水线受跟踪于 [packaging/release](../../packaging/release/R
 
 | 目标 | 归档 |
 | :--- | :--- |
-| Windows x64 | `tsubasa-sharp-1.0.0-win-x64.zip` |
-| Linux x64 | `tsubasa-sharp-1.0.0-linux-x64.tar.gz` |
-| Linux arm64 | `tsubasa-sharp-1.0.0-linux-arm64.tar.gz` |
-| macOS x64 | `tsubasa-sharp-1.0.0-osx-x64.tar.gz` |
-| macOS arm64 | `tsubasa-sharp-1.0.0-osx-arm64.tar.gz` |
-| Android 预览 | `tsubasa-sharp-1.0.0-android-preview.zip` |
-| iOS 模拟器预览（未签名） | `tsubasa-sharp-1.0.0-ios-simulator-unsigned.zip` |
+| Windows x64 | `lingran-1.0.0-win-x64.zip` |
+| Linux x64 | `lingran-1.0.0-linux-x64.tar.gz` |
+| Linux arm64 | `lingran-1.0.0-linux-arm64.tar.gz` |
+| macOS x64 | `lingran-1.0.0-osx-x64.tar.gz` |
+| macOS arm64 | `lingran-1.0.0-osx-arm64.tar.gz` |
+| Android 预览 | `lingran-1.0.0-android-preview.zip` |
+| iOS 模拟器预览（未签名） | `lingran-1.0.0-ios-simulator-unsigned.zip` |
 
-解压桌面归档后得到一个顶层目录 `tsubasa-sharp-1.0.0-<rid>/`，包含：
+解压桌面归档后得到一个顶层目录 `lingran-1.0.0-<rid>/`，包含：
 
 ```text
-tsubasa-sharp-1.0.0-<rid>/
-  cli/       tsubasa[.exe] + self-contained runtime + pinned MsQuic files
-  server/    TsubasaSharp.ServerHost[.exe] + self-contained runtime + pinned MsQuic files
-  desktop/   TsubasaSharp.Desktop[.exe] + self-contained runtime + pinned MsQuic files
+lingran-1.0.0-<rid>/
+  cli/       lingran[.exe] + self-contained runtime + pinned MsQuic files
+  server/    Lingran.ServerHost[.exe] + self-contained runtime + pinned MsQuic files
+  desktop/   Lingran.Desktop[.exe] + self-contained runtime + pinned MsQuic files
   config/    server.example.json, client.example.json
   service/   README.md，说明可选 C# ServerHost 服务命令（无辅助脚本）
   licenses/  AGPL-3.0-only license, THIRD-PARTY-NOTICES, MsQuic/OpenSSL provenance,
@@ -66,7 +66,7 @@ python smoke.py
 它会检查每个 `SHA256SUMS` 条目、清单负载哈希、逐包 NuGet 许可证与 SBOM 声明（不允许 `NOASSERTION`）、配置模板、CycloneDX SBOM 引用、原生固定值与二进制架构，随后运行归档内 CLI `help`、ServerHost `--help`、客户端模板 `check-config`，以及仅使用临时合成 PKI/令牌的本地 SOCKS5 -> QUIC-STREAM/1 -> TCP echo 回环流程。使用 `python smoke.py --skip-loopback` 可只做静态与命令检查，不启动本地进程。程序还会校验 `service/README.md` 并运行 `service --help`（只校验 README/help，不执行真实服务安装）。Desktop 预览在这里只做静态验证，smoke 不会启动 GUI；请在图形会话中启动它。
 
 > [!WARNING]
-> 随附的 `server.example.json` 会按平台渲染为校验器要求的绝对部署路径（Linux/macOS 为 `/etc/tsubasa-sharp/...`，Windows 为 `C:/ProgramData/TsubasaSharp/...`）。请替换 `edge.example.com` 并提供自己的证书/令牌材料；如果选择其他部署根目录，请同步修改三处路径。`check-config` 与 `serve` 要求绝对路径。客户端模板没有路径字段。
+> 随附的 `server.example.json` 会按平台渲染为校验器要求的绝对部署路径（Linux/macOS 为 `/etc/lingran/...`，Windows 为 `C:/ProgramData/Lingran/...`）。请替换 `edge.example.com` 并提供自己的证书/令牌材料；如果选择其他部署根目录，请同步修改三处路径。`check-config` 与 `serve` 要求绝对路径。客户端模板没有路径字段。
 
 Android 与 iOS 预览 zip 是独立产物，各自包含 `manifest.json`、`sbom.cdx.json`、`SHA256SUMS`、`licenses/` 与 README，不属于桌面归档。配置方式与全部运行时限制见 [Android 客户端基础](android-client.md) 与 [iOS 客户端基础](ios-client.md)。
 
@@ -77,16 +77,16 @@ Android 与 iOS 预览 zip 是独立产物，各自包含 `manifest.json`、`sbo
 ### 1. 构建二进制
 
 ```powershell
-dotnet restore TsubasaSharp.slnx
-dotnet build TsubasaSharp.slnx -c Release --no-restore
+dotnet restore Lingran.slnx
+dotnet build Lingran.slnx -c Release --no-restore
 ```
 
 只构建用户宿主：
 
 ```powershell
-dotnet build src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj -c Release
-dotnet build src/TsubasaSharp.ServerHost/TsubasaSharp.ServerHost.csproj -c Release
-dotnet build src/TsubasaSharp.Desktop/TsubasaSharp.Desktop.csproj -c Release
+dotnet build src/Lingran.Cli/Lingran.Cli.csproj -c Release
+dotnet build src/Lingran.ServerHost/Lingran.ServerHost.csproj -c Release
+dotnet build src/Lingran.Desktop/Lingran.Desktop.csproj -c Release
 ```
 
 ### 2. 构建 v1.0.0 便携归档
@@ -96,8 +96,8 @@ dotnet build src/TsubasaSharp.Desktop/TsubasaSharp.Desktop.csproj -c Release
 ```bash
 python packaging/release/build.py --rid linux-x64 --output-dir artifacts/release
 python packaging/release/smoke.py \
-  --bundle artifacts/release/tsubasa-sharp-1.0.0-linux-x64 \
-  --archive artifacts/release/tsubasa-sharp-1.0.0-linux-x64.tar.gz
+  --bundle artifacts/release/lingran-1.0.0-linux-x64 \
+  --archive artifacts/release/lingran-1.0.0-linux-x64.tar.gz
 ```
 
 `--rid` 接受 `win-x64`、`linux-x64`、`linux-arm64`、`osx-x64` 或 `osx-arm64`。构建器通过 `scripts/ci/stage-msquic.py` 暂存并校验固定的 MsQuic 输入，将每个应用自包含发布（`DebugType=None`、`DebugSymbols=false`、`PublishReadyToRun=false`），用固定文件替换运行时包自带的任何 MsQuic 二进制，复制许可证/模板，并生成 `manifest.json`、`sbom.cdx.json`、`SHA256SUMS`、确定性归档与 `.sha256` 旁文件。`--native-dir`、`--offline`、`--archive` 与 `--dotnet` 供受控环境使用。代码树有未提交改动时默认拒绝构建；仅本地非再分发试验可传 `--allow-dirty`。
@@ -115,11 +115,11 @@ python packaging/release/build.py --rid win-x64 --output-dir artifacts/windows-x
 `scripts/ci/stage-msquic.py --rid <rid> --out-dir tmp/native-staged` 校验固定哈希并写出对应原生文件。单独发布一个应用：
 
 ```powershell
-dotnet publish src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj -c Release -r win-x64 --self-contained true -o out/cli -p:PublishReadyToRun=false -p:ErrorOnDuplicatePublishOutputFiles=false
+dotnet publish src/Lingran.Cli/Lingran.Cli.csproj -c Release -r win-x64 --self-contained true -o out/cli -p:PublishReadyToRun=false -p:ErrorOnDuplicatePublishOutputFiles=false
 Copy-Item tmp/native-staged/msquic.dll out/cli/msquic.dll -Force
 ```
 
-发布的可执行文件是 `out/cli/tsubasa.exe`（Unix 无 `.exe`）。用相同参数可发布 `TsubasaSharp.ServerHost` 与 `TsubasaSharp.Desktop`。在 Windows 上，框架依赖的 `dotnet run` 或 apphost 可能先从 .NET 共享运行时加载较旧的 `msquic.dll`，再考虑应用本地副本；优先使用自包含归档。Linux 上把暂存的 `libmsquic.so*` 文件复制到各可执行文件旁，并安装 `libssl3t64`/`libnuma1`；macOS 上把暂存的 `libmsquic*.dylib` 复制到各可执行文件旁。确切的固定文件见 `native/msquic/manifest.json`，用 `scripts/ci/stage-msquic.py` 暂存（`--offline` 使用缓存；`--archive` 提供本地产物）。
+发布的可执行文件是 `out/cli/lingran.exe`（Unix 无 `.exe`）。用相同参数可发布 `Lingran.ServerHost` 与 `Lingran.Desktop`。在 Windows 上，框架依赖的 `dotnet run` 或 apphost 可能先从 .NET 共享运行时加载较旧的 `msquic.dll`，再考虑应用本地副本；优先使用自包含归档。Linux 上把暂存的 `libmsquic.so*` 文件复制到各可执行文件旁，并安装 `libssl3t64`/`libnuma1`；macOS 上把暂存的 `libmsquic*.dylib` 复制到各可执行文件旁。确切的固定文件见 `native/msquic/manifest.json`，用 `scripts/ci/stage-msquic.py` 暂存（`--offline` 使用缓存；`--archive` 提供本地产物）。
 
 ## TLS 材料与权限
 
@@ -141,11 +141,11 @@ Copy-Item tmp/native-staged/msquic.dll out/cli/msquic.dll -Force
 ## 验证二进制
 
 ```powershell
-.\cli\tsubasa.exe help
-.\server\TsubasaSharp.ServerHost.exe --help
+.\cli\lingran.exe help
+.\server\Lingran.ServerHost.exe --help
 ```
 
-Unix 上使用 `./cli/tsubasa help` 与 `./server/TsubasaSharp.ServerHost --help`。`tsubasa` 成功或干净退出返回 `0`，配置或运行时检查失败返回 `1`，用法错误返回 `2`。错误以 `error: <code> [<json-path>]: <message>` 写到 stderr。完整命令与参数列表见 [CLI 参考](cli.md)。
+Unix 上使用 `./cli/lingran help` 与 `./server/Lingran.ServerHost --help`。`lingran` 成功或干净退出返回 `0`，配置或运行时检查失败返回 `1`，用法错误返回 `2`。错误以 `error: <code> [<json-path>]: <message>` 写到 stderr。完整命令与参数列表见 [CLI 参考](cli.md)。
 
 ## 可选扩展
 

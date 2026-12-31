@@ -37,8 +37,8 @@ TUN 数据路径**仅承载数值 IPv4 TCP**。UDP（包括 UDP/53）、ICMP、�
 4. 创建适配器或修改适配器/路由状态时，请从**提升权限的终端**运行。CLI 不会自我提权或请求 UAC。路由后端使用 Windows NetTCPIP cmdlet。
 
 ```powershell
-tsubasa run --config client.json --trust-root ./pki/ca.pem `
-  --tun-adapter ts-tun0 --tun-state-dir C:\ProgramData\Tsubasa\tun `
+lingran run --config client.json --trust-root ./pki/ca.pem `
+  --tun-adapter ts-tun0 --tun-state-dir C:\ProgramData\Lingran\tun `
   --tun-create --tun-wintun-dll C:\path\to\wintun.dll
 ```
 

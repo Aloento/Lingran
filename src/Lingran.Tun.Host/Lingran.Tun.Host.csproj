@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Lingran.Tun.Host</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Lingran.Tun\Lingran.Tun.csproj" />
+    <ProjectReference Include="..\Lingran.SplitTun\Lingran.SplitTun.csproj" />
+    <ProjectReference Include="..\Lingran.Client.Net\Lingran.Client.Net.csproj" />
+    <ProjectReference Include="..\Lingran.TcpStack\Lingran.TcpStack.csproj" />
+    <ProjectReference Include="..\Lingran.Entry\Lingran.Entry.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.Mobile.iOS.Core</RootNamespace>
+    <AssemblyName>Lingran.Mobile.iOS.Core</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Lingran.Mobile.Core/Lingran.Mobile.Core.csproj" />
+    <ProjectReference Include="../Lingran.Config/Lingran.Config.csproj" />
+    <ProjectReference Include="../Lingran.ClientHost/Lingran.ClientHost.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.Mobile.iOS.Tests" />
+  </ItemGroup>
+</Project>

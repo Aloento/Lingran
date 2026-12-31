@@ -30,14 +30,14 @@ Add an `l3` section to an otherwise valid version-1 server document instead of `
   "l3": {
     "bind": "0.0.0.0",
     "port": 4433,
-    "tokenStoreDirectory": "/var/lib/tsubasa/tokens",
+    "tokenStoreDirectory": "/var/lib/lingran/tokens",
     "allow": [
       { "cidr": "0.0.0.0/0", "protocols": ["tcp", "udp"], "ports": [443] },
       { "cidr": "0.0.0.0/0", "protocols": ["icmp"] },
       { "cidr": "::/0", "protocols": ["icmpv6"] }
     ],
     "egressInterface": "eth0",
-    "stateDirectory": "/var/lib/tsubasa/l3",
+    "stateDirectory": "/var/lib/lingran/l3",
     "includeIpv6": true,
     "ipv4Pool": "203.0.113.0/24",
     "ipv4Gateway": "203.0.113.1",
@@ -67,8 +67,8 @@ Add an `l3` section to an otherwise valid version-1 server document instead of `
 Server commands:
 
 ```text
-TsubasaSharp.ServerHost check-config --config /abs/path/server.json --allow-external-certificate-files
-TsubasaSharp.ServerHost serve --config /abs/path/server.json --allow-external-certificate-files
+Lingran.ServerHost check-config --config /abs/path/server.json --allow-external-certificate-files
+Lingran.ServerHost serve --config /abs/path/server.json --allow-external-certificate-files
 ```
 
 On Linux or macOS 14+ the host selects that platform's kernel backend. On Windows, the host selects the WinDivert Model R2 gateway when the `l3` section supplies an adapter-alias `egressInterface` and an absolute `winDivertDllDirectory`; `serve` then verifies the operator-supplied WinDivert 2.2.2 DLL/SYS hashes and driver Authenticode before mutating TUN/WFP/routing state. Missing or invalid Windows WinDivert supply fails closed. Other hosts, or Windows documents without a usable WinDivert configuration, report `host.l3_platform_unsupported` (or the specific backend preflight error) unless an embedding caller supplies the documented test/embedding factory. Startup failure rolls back owned state; shutdown disposes the QUIC server before gateway rollback. A failed lease cleanup quarantines the lease rather than silently forgetting it.
@@ -78,14 +78,14 @@ On Linux or macOS 14+ the host selects that platform's kernel backend. On Window
 `ServerHost service` is a focused, unsigned LaunchDaemon helper for the macOS L3 gateway. It is not a general service manager and does not install a PKG.
 
 ```text
-TsubasaSharp.ServerHost service render    --config /path/server.json [--allow-external-certificate-files] [--secret-file-root <dir>] [--label <label>] [--server-executable <file>]
-TsubasaSharp.ServerHost service install   --config /path/server.json [--allow-external-certificate-files] [--secret-file-root <dir>] [--label <label>]
-TsubasaSharp.ServerHost service status    [--label <label>]
-TsubasaSharp.ServerHost service uninstall [--label <label>]
+Lingran.ServerHost service render    --config /path/server.json [--allow-external-certificate-files] [--secret-file-root <dir>] [--label <label>] [--server-executable <file>]
+Lingran.ServerHost service install   --config /path/server.json [--allow-external-certificate-files] [--secret-file-root <dir>] [--label <label>]
+Lingran.ServerHost service status    [--label <label>]
+Lingran.ServerHost service uninstall [--label <label>]
 ```
 
 - `render` and `install` run the same strict server document, certificate, token-store and macOS gateway option mapping checks as `check-config`. `render` validates first, writes only the plist XML to stdout, and sends warnings/diagnostics to stderr; `--server-executable` is a render-only override. `install` uses the running self-contained ServerHost executable. Both require canonical absolute macOS paths; the config file and executable are not copied, and uninstall does not remove configuration, logs, token store or gateway state.
-- The default label is `com.tsubasasharp.l3-gateway`, the plist is `/Library/LaunchDaemons/<label>.plist`, and the ownership record (schema version, label, plist SHA-256) is `/Library/Application Support/TsubasaSharp/launchd/<label>.json`. The daemon runs as `root:wheel` with `RunAtLoad`, `KeepAlive`, `ThrottleInterval=10`, `Umask=0077`, standard logs under `/Library/Logs/TsubasaSharp/`, and `DOTNET_EnableDiagnostics=0`.
+- The default label is `com.lingran.l3-gateway`, the plist is `/Library/LaunchDaemons/<label>.plist`, and the ownership record (schema version, label, plist SHA-256) is `/Library/Application Support/Lingran/launchd/<label>.json`. The daemon runs as `root:wheel` with `RunAtLoad`, `KeepAlive`, `ThrottleInterval=10`, `Umask=0077`, standard logs under `/Library/Logs/Lingran/`, and `DOTNET_EnableDiagnostics=0`.
 - `install`, `status` and `uninstall` require root on macOS and use the system launchd domain. Fresh install and automatic repair of a missing owned plist first require `launchctl print` to report the label not loaded; an already-loaded label fails closed with `l3.macos_launchd_unmanaged` before any file is written or deleted. A fresh install writes the ownership record before the plist, validates with `plutil -lint`, bootstraps with `launchctl bootstrap system <plist>`, and verifies the label with `launchctl print`. If installation or post-bootstrap verification fails it bootouts only a job whose bootstrap succeeded in this attempt and removes only the newly written owned pair; a failed bootstrap never unloads a pre-existing loaded job that may use the same label. If rollback cannot be verified it retains the ownership record and fails with `l3.macos_launchd_rollback_failed`.
 - Existing unowned or modified files are never overwritten, unloaded or deleted. An owned service with a different definition is refused (`l3.macos_launchd_definition_changed`); run `service uninstall` explicitly before installing a changed definition. `uninstall` bootouts a loaded service, verifies it is unloaded, then removes only the owned plist and ownership record.
 - The contract is covered by fake-launchctl unit tests and the guarded real-launchctl workflow `.github/workflows/l3-macos-service.yml`. That gate installs a uniquely labeled generated plist running `/bin/sleep` to prove plist acceptance, mode/ownership, live status, modified-plist refusal and clean uninstall; it also runs the published self-contained ServerHost as root under launchd with a synthetic PKI, bearer token store and IPv4 L3 config. The real ServerHost gate verifies `launchctl print` running state/PID, root-owned `serve --config` arguments, bound TCP cover (LISTEN) and UDP L3 sockets, `serve: listening`/listener/`carrier: QUIC-L3/1`/`quic-l3` logs, graceful SIGTERM `serve: stopping`/`stopped`, clean uninstall and process/listener disappearance. It deliberately does not assert a TCP TLS 1.3 cover handshake: on macOS .NET 11 `SslStream` defaults to SecureTransport (TLS 1.2 maximum), while the Network.framework TLS 1.3 opt-in has an in-process handshake stall tracked by `dotnet/runtime#138774` and fixed only in .NET 12. The gate does not route client `L3TunHost` traffic through the daemon, prove a signed/notarized PKG or claim full supervisor qualification.
@@ -132,8 +132,8 @@ Client rules and commands:
 - The Windows client platform owns and journals scoped inbound ICMPv4 type 3 / ICMPv6 type 1 firewall allowances on its tunnel adapter and lease (see below). In non-compact split mode, when an address family has no non-Wintun default route, the Windows planner records non-relay protected bypass prefixes as `unrouted-no-physical-default` rather than installing bypass routes; carved capture routes are already validated disjoint, so those prefixes stay outside TUN. In compact full-tunnel mode it instead installs explicit protected bypass routes before the defaults using verified existing non-TUN coverage or an on-link path on a non-Wintun adapter when no physical default exists (the elevated full-tunnel E2E exercises this without a test-owned IPv6 default fixture); relay endpoints remain host-route requirements and fail closed (`route.no-physical-default`) without a non-TUN path.
 
 ```text
-tsubasa check-config --config /abs/path/client.json --l3 --l3-state-dir /abs/path/l3-state --trust-root /abs/path/ca.pem
-tsubasa run --config /abs/path/client.json --l3 --l3-state-dir /abs/path/l3-state --trust-root /abs/path/ca.pem
+lingran check-config --config /abs/path/client.json --l3 --l3-state-dir /abs/path/l3-state --trust-root /abs/path/ca.pem
+lingran run --config /abs/path/client.json --l3 --l3-state-dir /abs/path/l3-state --trust-root /abs/path/ca.pem
 ```
 
 ## Windows client ICMP firewall allowances

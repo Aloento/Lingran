@@ -333,87 +333,87 @@
     },
     {
       "rule": "ip.public",
-      "path": "src/TsubasaSharp.Cover/PublicAddressPolicy.cs",
+      "path": "src/Lingran.Cover/PublicAddressPolicy.cs",
       "reason": "IPv6 byte-literal constants for IANA special-use ranges are misdetected as dotted IPv4 by the textual scanner; reviewed as non-network identifiers"
     },
     {
       "rule": "ip.public",
-      "path": "src/TsubasaSharp.Cover/Certificates/CertificateInspection.cs",
+      "path": "src/Lingran.Cover/Certificates/CertificateInspection.cs",
       "reason": "ASN.1 object identifier constant is misdetected as a public IPv4 address; not a network endpoint"
     },
     {
       "rule": "secret.assignment",
-      "path": "src/TsubasaSharp.Auth/BearerTokenDefaults.cs",
+      "path": "src/Lingran.Auth/BearerTokenDefaults.cs",
       "reason": "Claim type identifier literal ends in _id and contains token; it is not a credential"
     },
     {
       "rule": "secret.auth",
-      "path": "src/TsubasaSharp.Auth/README.md",
+      "path": "src/Lingran.Auth/README.md",
       "reason": "Documentation names the standard authentication header scheme without a credential"
     },
     {
       "rule": "ip.public",
-      "path": "src/TsubasaSharp.Acme/AcmeCertificates.cs",
+      "path": "src/Lingran.Acme/AcmeCertificates.cs",
       "reason": "ASN.1 subject alternative name object identifier is misdetected as a dotted public address"
     },
     {
       "rule": "domain.url",
-      "path": "src/TsubasaSharp.Acme/CloudflareDns01Provider.cs",
+      "path": "src/Lingran.Acme/CloudflareDns01Provider.cs",
       "reason": "Official public DNS provider API base URL is a documented service endpoint, not a private deployment"
     },
     {
       "rule": "domain.url",
-      "path": "src/TsubasaSharp.Acme/README.md",
+      "path": "src/Lingran.Acme/README.md",
       "reason": "Library documentation describes the official DNS provider API endpoint; no private identifier"
     },
     {
       "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Acme.Tests/AcmeChallengeTests.cs",
+      "path": "tests/Lingran.Acme.Tests/AcmeChallengeTests.cs",
       "reason": "Reviewed synthetic token literal for a local challenge unit test; never a real secret"
     },
     {
       "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Acme.Tests/AcmeSecretStoreTests.cs",
+      "path": "tests/Lingran.Acme.Tests/AcmeSecretStoreTests.cs",
       "reason": "Reviewed synthetic token and dummy PEM field in local persistence tests; never real credentials"
     },
     {
       "rule": "ip.public",
-      "path": "tests/TsubasaSharp.Acme.Tests/CertificateTestHelpers.cs",
+      "path": "tests/Lingran.Acme.Tests/CertificateTestHelpers.cs",
       "reason": "ASN.1 subject alternative name object identifier in a test helper is misdetected as a public IPv4 address"
     },
     {
       "rule": "domain.url",
-      "path": "tests/TsubasaSharp.Acme.Tests/CloudflareDns01ProviderTests.cs",
+      "path": "tests/Lingran.Acme.Tests/CloudflareDns01ProviderTests.cs",
       "reason": "Fake HTTP handler test exercises the public DNS provider API path with synthetic responses only"
     },
     {
       "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Acme.Tests/ListenerAdapterTests.cs",
+      "path": "tests/Lingran.Acme.Tests/ListenerAdapterTests.cs",
       "reason": "Reviewed synthetic challenge token fixture in local listener adapter unit tests"
     },
     {
       "rule": "ip.public",
-      "path": "tests/TsubasaSharp.Acme.Tests/MockAcmeServer.cs",
+      "path": "tests/Lingran.Acme.Tests/MockAcmeServer.cs",
       "reason": "ASN.1 subject alternative name object identifier in mock CA code is misdetected as a public IPv4 address"
     },
     {
       "rule": "domain.url",
-      "path": "src/TsubasaSharp.RuleSets/README.md",
+      "path": "src/Lingran.RuleSets/README.md",
       "reason": "Public official documentation links for the independently implemented ruleset decoder; no private endpoint or deployment data"
     },
     {
       "rule": "secret.assignment",
-      "path": "src/TsubasaSharp.Nodes/README.md",
+      "path": "src/Lingran.Nodes/README.md",
       "reason": "Schema example field credentialId and its synthetic profile name are misdetected as a secret"
     },
     {
       "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Nodes.Tests/SchemaTests.cs",
+      "path": "tests/Lingran.Nodes.Tests/SchemaTests.cs",
       "reason": "Synthetic credentialId parameter and fixture identifiers in pure serialization tests, not a secret"
     },
     {
       "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Nodes.Tests/TestSupport.cs",
+      "path": "tests/Lingran.Nodes.Tests/TestSupport.cs",
       "reason": "Synthetic credentialId fixture identifier in the test helper, not a secret"
     },
     {
@@ -428,152 +428,152 @@
     },
     {
       "rule": "ip.cgnat",
-      "path": "src/TsubasaSharp.L3/L3LeaseManager.cs",
+      "path": "src/Lingran.L3/L3LeaseManager.cs",
       "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
     },
     {
       "rule": "ip.public",
-      "path": "src/TsubasaSharp.L3/L3SpecialAddresses.cs",
+      "path": "src/Lingran.L3/L3SpecialAddresses.cs",
       "reason": "IANA special-use IPv6 boundary constants and synthetic L3 classifier fixtures; not deployed endpoints"
     },
     {
       "rule": "ip.linklocal",
-      "path": "src/TsubasaSharp.L3/README.md",
+      "path": "src/Lingran.L3/README.md",
       "reason": "Synthetic L3 IPv6 link-local boundary constants and test fixtures; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Quic.Tests/L3QuicLifecycleTests.cs",
+      "path": "tests/Lingran.L3.Quic.Tests/L3QuicLifecycleTests.cs",
       "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Quic.Tests/L3QuicLoopbackTests.cs",
+      "path": "tests/Lingran.L3.Quic.Tests/L3QuicLoopbackTests.cs",
       "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Quic.Tests/L3QuicNegativeTests.cs",
+      "path": "tests/Lingran.L3.Quic.Tests/L3QuicNegativeTests.cs",
       "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
     },
     {
       "rule": "ip.linklocal",
-      "path": "tests/TsubasaSharp.L3.Quic.Tests/L3QuicNegativeTests.cs",
+      "path": "tests/Lingran.L3.Quic.Tests/L3QuicNegativeTests.cs",
       "reason": "Synthetic L3 IPv6 link-local boundary constants and test fixtures; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Quic.Tests/L3QuicReviewRegressionTests.cs",
+      "path": "tests/Lingran.L3.Quic.Tests/L3QuicReviewRegressionTests.cs",
       "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Quic.Tests/L3QuicSmokeTests.cs",
+      "path": "tests/Lingran.L3.Quic.Tests/L3QuicSmokeTests.cs",
       "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Quic.Tests/RawL3Peer.cs",
+      "path": "tests/Lingran.L3.Quic.Tests/RawL3Peer.cs",
       "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Tests/ControlCodecTests.cs",
+      "path": "tests/Lingran.L3.Tests/ControlCodecTests.cs",
       "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Tests/FuzzTests.cs",
+      "path": "tests/Lingran.L3.Tests/FuzzTests.cs",
       "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Tests/IpPacketTests.cs",
+      "path": "tests/Lingran.L3.Tests/IpPacketTests.cs",
       "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Tests/LeaseManagerTests.cs",
+      "path": "tests/Lingran.L3.Tests/LeaseManagerTests.cs",
       "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
     },
     {
       "rule": "ip.public",
-      "path": "tests/TsubasaSharp.L3.Tests/PolicyTests.cs",
+      "path": "tests/Lingran.L3.Tests/PolicyTests.cs",
       "reason": "IANA special-use IPv6 boundary constants and synthetic L3 classifier fixtures; not deployed endpoints"
     },
     {
       "rule": "ip.private",
-      "path": "tests/TsubasaSharp.L3.Tests/PolicyTests.cs",
+      "path": "tests/Lingran.L3.Tests/PolicyTests.cs",
       "reason": "Synthetic L3 IPv6 unique-local protocol/classifier fixtures; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Tests/PolicyTests.cs",
+      "path": "tests/Lingran.L3.Tests/PolicyTests.cs",
       "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
     },
     {
       "rule": "ip.linklocal",
-      "path": "tests/TsubasaSharp.L3.Tests/PolicyTests.cs",
+      "path": "tests/Lingran.L3.Tests/PolicyTests.cs",
       "reason": "Synthetic L3 IPv6 link-local boundary constants and test fixtures; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Tests/TestHelpers.cs",
+      "path": "tests/Lingran.L3.Tests/TestHelpers.cs",
       "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
     },
     {
       "rule": "email.address",
-      "value": "dev@tsubasa.local",
+      "value": "dev@lingran.local",
       "reason": "Synthetic project-local .local worktree identity used by three already-merged QuicLook commits; not a personal mailbox and the .local domain is non-routable."
     },
     {
       "rule": "email.address",
-      "value": "agent@tsubasa.local",
+      "value": "agent@lingran.local",
       "reason": "Synthetic project-local .local worktree identity used by two already-merged QUIC-FEC commits; not a personal mailbox and the .local domain is non-routable."
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/BackendLifecycleTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/BackendLifecycleTests.cs",
       "reason": "Synthetic L3 host gateway fixtures for the default shared-address-space lease pool and conntrack parser; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/NetlinkAndAdapterTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/NetlinkAndAdapterTests.cs",
       "reason": "Synthetic L3 host gateway fixtures for the default shared-address-space lease pool and conntrack parser; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/NftAndOptionsTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/NftAndOptionsTests.cs",
       "reason": "Synthetic L3 host gateway fixtures for the default shared-address-space lease pool and conntrack parser; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/TestDoubles.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/TestDoubles.cs",
       "reason": "Synthetic L3 host gateway fixtures for the default shared-address-space lease pool and conntrack parser; not deployed endpoints"
     },
     {
       "rule": "ip.public",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/TestDoubles.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/TestDoubles.cs",
       "reason": "Synthetic L3 host gateway fixtures using documentation-only public test addresses; not deployed endpoints"
     },
     {
       "rule": "ip.public",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/NetlinkAndAdapterTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/NetlinkAndAdapterTests.cs",
       "reason": "Synthetic L3 host gateway fixtures using documentation-only public test addresses; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/LinuxGatewayIntegrationTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/LinuxGatewayIntegrationTests.cs",
       "reason": "Synthetic L3 netns kernel gate fixtures for the default shared-address-space lease pool; not deployed endpoints"
     },
     {
       "rule": "ip.private",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/LinuxGatewayIntegrationTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/LinuxGatewayIntegrationTests.cs",
       "reason": "Synthetic L3 netns kernel gate fixtures for private/ULA/mandatory-drop boundary checks; not deployed endpoints"
     },
     {
       "rule": "ip.linklocal",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/LinuxGatewayIntegrationTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/LinuxGatewayIntegrationTests.cs",
       "reason": "Synthetic L3 netns kernel gate fixtures for link-local/metadata mandatory-drop checks; not deployed endpoints"
     },
     {
@@ -593,92 +593,92 @@
     },
     {
       "rule": "ip.cgnat",
-      "path": "src/TsubasaSharp.L3.Hosts/README.md",
+      "path": "src/Lingran.L3.Hosts/README.md",
       "reason": "L3.Hosts README documents the synthetic shared-address-space test pool used by gateway gates; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.Config.Tests/L3ConfigTests.cs",
+      "path": "tests/Lingran.Config.Tests/L3ConfigTests.cs",
       "reason": "Synthetic shared-address-space L3 config fixtures for strict validation/round-trip tests; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.ServerHost.Tests/ServerHostL3Tests.cs",
+      "path": "tests/Lingran.ServerHost.Tests/ServerHostL3Tests.cs",
       "reason": "Synthetic shared-address-space L3 server fixtures for config mapping and loopback composition tests; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.Cli.Tests/CliL3EndToEndTests.cs",
+      "path": "tests/Lingran.Cli.Tests/CliL3EndToEndTests.cs",
       "reason": "Synthetic shared-address-space L3 client/server E2E fixtures over loopback; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayBackendTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayBackendTests.cs",
       "reason": "Pre-fix macOS gateway backend unit fixtures for the shared-address-space test pool/conntrack parser; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayCleanerTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayCleanerTests.cs",
       "reason": "Pre-fix macOS PF cleaner unit fixtures for the shared-address-space test pool; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayIntegrationTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayIntegrationTests.cs",
       "reason": "Pre-fix macOS gateway integration gate fixtures for the shared-address-space test pool; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
       "reason": "Pre-fix macOS gateway parser/probe unit fixtures for the shared-address-space test pool; not deployed endpoints"
     },
     {
       "rule": "ip.private",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayBackendTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayBackendTests.cs",
       "reason": "Pre-fix macOS gateway backend unit fixtures using synthetic LAN/egress subnet addresses; not deployed endpoints"
     },
     {
       "rule": "ip.private",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayCleanerTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayCleanerTests.cs",
       "reason": "Pre-fix macOS PF cleaner parser fixtures using synthetic LAN/egress addresses; not deployed endpoints"
     },
     {
       "rule": "ip.private",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayIntegrationTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayIntegrationTests.cs",
       "reason": "Pre-fix macOS gateway integration fixtures including metadata-copy/private mandatory-drop test addresses; not deployed endpoints"
     },
     {
       "rule": "ip.private",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
       "reason": "Pre-fix macOS gateway parser/probe fixtures using synthetic LAN/egress addresses; not deployed endpoints"
     },
     {
       "rule": "ip.linklocal",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayIntegrationTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayIntegrationTests.cs",
       "reason": "Pre-fix macOS gateway integration fixtures using link-local/metadata mandatory-drop test addresses; not deployed endpoints"
     },
     {
       "rule": "ip.linklocal",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
       "reason": "Pre-fix macOS gateway parser/probe fixtures using synthetic IPv4/IPv6 link-local addresses; not deployed endpoints"
     },
     {
       "rule": "ip.public",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayBackendTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayBackendTests.cs",
       "reason": "Pre-fix macOS gateway fixture uses a synthetic globally scoped IPv6 egress address; not a deployed endpoint"
     },
     {
       "rule": "ip.public",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
       "reason": "Pre-fix macOS gateway probe fixture uses a synthetic globally scoped IPv6 egress address; not a deployed endpoint"
     },
     {
       "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
       "reason": "Pre-fix macOS gateway parser unit fixtures assign synthetic numeric PF enable tokens; not credentials"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayDualStackIntegrationTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/MacOsGatewayDualStackIntegrationTests.cs",
       "reason": "Synthetic shared-address-space macOS gateway dual-stack real-kernel gate fixtures (dedicated test pool and host routes only); not deployed endpoints"
     },
     {
@@ -693,27 +693,27 @@
     },
     {
       "rule": "ip.public",
-      "path": "src/TsubasaSharp.L3.Hosts/README.md",
+      "path": "src/Lingran.L3.Hosts/README.md",
       "reason": "L3.Hosts README documents the disposable Linux E2E gate's synthetic destination/egress addresses; not deployed endpoints"
     },
     {
       "rule": "ip.public",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/L3LinuxEndToEndIntegrationTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/L3LinuxEndToEndIntegrationTests.cs",
       "reason": "Synthetic policy destination/egress fixtures for the disposable Linux L3 E2E gate; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/L3LinuxEndToEndIntegrationTests.cs",
+      "path": "tests/Lingran.L3.Hosts.Tests/L3LinuxEndToEndIntegrationTests.cs",
       "reason": "Synthetic shared-address-space L3 lease pool fixture for the disposable Linux E2E gate; not a deployed endpoint"
     },
     {
       "rule": "ip.linklocal",
-      "path": "tests/TsubasaSharp.Tun.Tests/LinuxPlatformBackendTests.cs",
+      "path": "tests/Lingran.Tun.Tests/LinuxPlatformBackendTests.cs",
       "reason": "Regression fixture for kernel-managed IPv6 link-local state on Linux TUN link-up; synthetic, not a deployed endpoint"
     },
     {
       "rule": "ip.public",
-      "path": "tests/TsubasaSharp.Tun.Tests/LinuxPlatformBackendTests.cs",
+      "path": "tests/Lingran.Tun.Tests/LinuxPlatformBackendTests.cs",
       "reason": "Synthetic IPv6 relay/local host-rule fixtures for canonical kernel selector and host-route formatting regressions; not deployed endpoints"
     },
     {

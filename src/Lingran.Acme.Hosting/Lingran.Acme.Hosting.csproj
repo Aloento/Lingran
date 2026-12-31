@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.Acme.Hosting</RootNamespace>
+    <AssemblyName>Lingran.Acme.Hosting</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.Acme.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="..\Lingran.Acme\Lingran.Acme.csproj" />
+  </ItemGroup>
+</Project>

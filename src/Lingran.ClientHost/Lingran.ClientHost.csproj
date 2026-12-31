@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.ClientHost</RootNamespace>
+    <AssemblyName>Lingran.ClientHost</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Lingran.Config\Lingran.Config.csproj" />
+    <ProjectReference Include="..\Lingran.Dns.Host\Lingran.Dns.Host.csproj" />
+    <ProjectReference Include="..\Lingran.Entry\Lingran.Entry.csproj" />
+    <ProjectReference Include="..\Lingran.Exit\Lingran.Exit.csproj" />
+    <ProjectReference Include="..\Lingran.Nodes\Lingran.Nodes.csproj" />
+    <ProjectReference Include="..\Lingran.Policy\Lingran.Policy.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.ClientHost.Tests" />
+    <InternalsVisibleTo Include="Lingran.EndToEnd.Tests" />
+  </ItemGroup>
+</Project>

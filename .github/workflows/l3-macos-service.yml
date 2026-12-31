@@ -18,17 +18,17 @@ on:
       - "v1/agent/l3-macos-next"
       - main
     paths:
-      - 'src/TsubasaSharp.L3.Hosts/**'
-      - 'src/TsubasaSharp.ServerHost/**'
-      - 'tests/TsubasaSharp.L3.Hosts.Tests/**'
-      - 'tests/TsubasaSharp.ServerHost.Tests/**'
+      - 'src/Lingran.L3.Hosts/**'
+      - 'src/Lingran.ServerHost/**'
+      - 'tests/Lingran.L3.Hosts.Tests/**'
+      - 'tests/Lingran.ServerHost.Tests/**'
       - '.github/workflows/l3-macos-service.yml'
   pull_request:
     paths:
-      - 'src/TsubasaSharp.L3.Hosts/**'
-      - 'src/TsubasaSharp.ServerHost/**'
-      - 'tests/TsubasaSharp.L3.Hosts.Tests/**'
-      - 'tests/TsubasaSharp.ServerHost.Tests/**'
+      - 'src/Lingran.L3.Hosts/**'
+      - 'src/Lingran.ServerHost/**'
+      - 'tests/Lingran.L3.Hosts.Tests/**'
+      - 'tests/Lingran.ServerHost.Tests/**'
       - '.github/workflows/l3-macos-service.yml'
   workflow_dispatch:
 
@@ -86,32 +86,32 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dotnet restore tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj
-          dotnet build tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-restore --nologo
+          dotnet restore tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj
+          dotnet build tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --no-restore --nologo
 
       - name: Run L3 host tests (real LaunchDaemon gate skipped without env)
-        run: dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo --logger "console;verbosity=minimal"
+        run: dotnet test tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo --logger "console;verbosity=minimal"
 
       - name: Restore and build ServerHost tests (Release)
         shell: bash
         run: |
           set -euo pipefail
-          dotnet restore tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj
-          dotnet build tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj -c Release --no-restore --nologo
+          dotnet restore tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj
+          dotnet build tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj -c Release --no-restore --nologo
 
       - name: Run ServerHost service command tests (unprivileged)
-        run: dotnet test tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj -c Release --no-build --no-restore --nologo --filter "FullyQualifiedName~ServerHostMacOsServiceTests" --logger "console;verbosity=minimal"
+        run: dotnet test tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj -c Release --no-build --no-restore --nologo --filter "FullyQualifiedName~ServerHostMacOsServiceTests" --logger "console;verbosity=minimal"
 
       - name: Publish real self-contained ServerHost (osx-arm64)
         shell: bash
         run: |
           set -euo pipefail
-          dotnet publish src/TsubasaSharp.ServerHost/TsubasaSharp.ServerHost.csproj -c Release -r osx-arm64 --self-contained true --nologo -p:DebugType=None -o artifacts/l3-service-host
+          dotnet publish src/Lingran.ServerHost/Lingran.ServerHost.csproj -c Release -r osx-arm64 --self-contained true --nologo -p:DebugType=None -o artifacts/l3-service-host
           cp tmp/native-staged/libmsquic.dylib artifacts/l3-service-host/libmsquic.dylib
-          chmod +x artifacts/l3-service-host/TsubasaSharp.ServerHost
-          test -x artifacts/l3-service-host/TsubasaSharp.ServerHost
+          chmod +x artifacts/l3-service-host/Lingran.ServerHost
+          test -x artifacts/l3-service-host/Lingran.ServerHost
           test -f artifacts/l3-service-host/libmsquic.dylib
-          shasum -a 256 artifacts/l3-service-host/TsubasaSharp.ServerHost artifacts/l3-service-host/libmsquic.dylib
+          shasum -a 256 artifacts/l3-service-host/Lingran.ServerHost artifacts/l3-service-host/libmsquic.dylib
 
       - name: Prepare evidence directory
         shell: bash
@@ -126,17 +126,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          root_host="/Library/Application Support/TsubasaSharp/e2e-host-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          root_host="/Library/Application Support/Lingran/e2e-host-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           sudo rm -rf "$root_host"
           sudo mkdir -p "$root_host"
           sudo cp -R artifacts/l3-service-host/. "$root_host/"
           sudo chown -R root:wheel "$root_host"
           sudo chmod -R go-w "$root_host"
-          sudo chmod 0755 "$root_host" "$root_host/TsubasaSharp.ServerHost"
-          test -x "$root_host/TsubasaSharp.ServerHost"
+          sudo chmod 0755 "$root_host" "$root_host/Lingran.ServerHost"
+          test -x "$root_host/Lingran.ServerHost"
           test -f "$root_host/libmsquic.dylib"
           ls -ld "$root_host"
-          ls -l "$root_host/TsubasaSharp.ServerHost" "$root_host/libmsquic.dylib"
+          ls -l "$root_host/Lingran.ServerHost" "$root_host/libmsquic.dylib"
 
       - name: Real macOS launchctl LaunchDaemon gate (sudo, guarded harness)
         shell: bash
@@ -144,17 +144,17 @@ jobs:
           set -euo pipefail
           DOTNET_BIN="$(command -v dotnet)"
           sudo env \
-            TSUBASA_MACOS_L3_SERVICE_GATE=1 \
-            TSUBASA_MACOS_L3_SERVICE_GATE_EVIDENCE="$GITHUB_WORKSPACE/artifacts/macos-service-gate.markers" \
+            LINGRAN_MACOS_L3_SERVICE_GATE=1 \
+            LINGRAN_MACOS_L3_SERVICE_GATE_EVIDENCE="$GITHUB_WORKSPACE/artifacts/macos-service-gate.markers" \
             DOTNET_ROOT="$(dirname "$DOTNET_BIN")" \
             DOTNET_CLI_HOME=/tmp/tsl3-service-dotnet-root \
             DOTNET_CLI_TELEMETRY_OPTOUT=1 \
             DOTNET_NOLOGO=1 \
             DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
             DOTNET_CLI_UI_LANGUAGE=en \
-            "$DOTNET_BIN" test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj \
+            "$DOTNET_BIN" test tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj \
               -c Release --no-build --no-restore --nologo \
-              --filter "FullyQualifiedName~TsubasaSharp.L3.Hosts.Tests.MacOsLaunchDaemonIntegrationTests" \
+              --filter "FullyQualifiedName~Lingran.L3.Hosts.Tests.MacOsLaunchDaemonIntegrationTests" \
               --logger "console;verbosity=detailed" 2>&1 | tee artifacts/macos-service-gate.log
           grep -Fxq "[macos-service-gate] launchctl-install-status-ownership-uninstall completed" artifacts/macos-service-gate.markers
 
@@ -164,17 +164,17 @@ jobs:
           set -euo pipefail
           DOTNET_BIN="$(command -v dotnet)"
           sudo env \
-            TSUBASA_MACOS_L3_SERVICE_GATE=1 \
-            TSUBASA_MACOS_L3_SERVICE_GATE_EVIDENCE="$GITHUB_WORKSPACE/artifacts/macos-service-gate.markers" \
+            LINGRAN_MACOS_L3_SERVICE_GATE=1 \
+            LINGRAN_MACOS_L3_SERVICE_GATE_EVIDENCE="$GITHUB_WORKSPACE/artifacts/macos-service-gate.markers" \
             DOTNET_ROOT="$(dirname "$DOTNET_BIN")" \
             DOTNET_CLI_HOME=/tmp/tsl3-service-dotnet-root \
             DOTNET_CLI_TELEMETRY_OPTOUT=1 \
             DOTNET_NOLOGO=1 \
             DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
             DOTNET_CLI_UI_LANGUAGE=en \
-            "$DOTNET_BIN" test tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj \
+            "$DOTNET_BIN" test tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj \
               -c Release --no-build --no-restore --nologo \
-              --filter "FullyQualifiedName~TsubasaSharp.ServerHost.Tests.ServerHostMacOsServiceTests.Service_render_on_macos_outputs_only_a_validated_l3_gateway_plist_and_warns_on_stderr" \
+              --filter "FullyQualifiedName~Lingran.ServerHost.Tests.ServerHostMacOsServiceTests.Service_render_on_macos_outputs_only_a_validated_l3_gateway_plist_and_warns_on_stderr" \
               --logger "console;verbosity=detailed" 2>&1 | tee artifacts/macos-service-render.log
           grep -Fxq "[macos-service-gate] serverhost-service-render completed" artifacts/macos-service-gate.markers
 
@@ -204,22 +204,22 @@ jobs:
           set -euo pipefail
           e2e_dir="$GITHUB_WORKSPACE/artifacts/macos-service-e2e"
           egress="$(cat "$e2e_dir/egress.txt")"
-          host="/Library/Application Support/TsubasaSharp/e2e-host-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/TsubasaSharp.ServerHost"
+          host="/Library/Application Support/Lingran/e2e-host-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/Lingran.ServerHost"
           DOTNET_BIN="$(command -v dotnet)"
           sudo env \
-            TSUBASA_MACOS_L3_SERVICE_E2E=1 \
-            TSUBASA_MACOS_L3_SERVICE_E2E_EXECUTABLE="$host" \
-            TSUBASA_MACOS_L3_SERVICE_E2E_EGRESS="$egress" \
-            TSUBASA_MACOS_L3_SERVICE_E2E_EVIDENCE_DIR="$e2e_dir" \
+            LINGRAN_MACOS_L3_SERVICE_E2E=1 \
+            LINGRAN_MACOS_L3_SERVICE_E2E_EXECUTABLE="$host" \
+            LINGRAN_MACOS_L3_SERVICE_E2E_EGRESS="$egress" \
+            LINGRAN_MACOS_L3_SERVICE_E2E_EVIDENCE_DIR="$e2e_dir" \
             DOTNET_ROOT="$(dirname "$DOTNET_BIN")" \
             DOTNET_CLI_HOME=/tmp/tsl3-service-dotnet-root \
             DOTNET_CLI_TELEMETRY_OPTOUT=1 \
             DOTNET_NOLOGO=1 \
             DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
             DOTNET_CLI_UI_LANGUAGE=en \
-            "$DOTNET_BIN" test tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj \
+            "$DOTNET_BIN" test tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj \
               -c Release --no-build --no-restore --nologo \
-              --filter "FullyQualifiedName~TsubasaSharp.ServerHost.Tests.ServerHostMacOsLaunchDaemonIntegrationTests" \
+              --filter "FullyQualifiedName~Lingran.ServerHost.Tests.ServerHostMacOsLaunchDaemonIntegrationTests" \
               --logger "console;verbosity=detailed" 2>&1 | tee artifacts/macos-service-e2e.log
           grep -Fxq "[macos-service-gate] real-serverhost-under-launchd completed" "$e2e_dir/markers.txt"
 
@@ -235,17 +235,17 @@ jobs:
           if [ -f "$e2e_dir/anchor.txt" ]; then anchor="$(tr -d '\r\n' < "$e2e_dir/anchor.txt")"; fi
           echo "cleanup label=${label:-<none>} anchor=${anchor:-<none>}"
           if [ -n "$label" ]; then
-            if [ -f "/Library/Logs/TsubasaSharp/$label.out.log" ]; then
-              cp "/Library/Logs/TsubasaSharp/$label.out.log" "$e2e_dir/launchd.out.log" 2>/dev/null || true
+            if [ -f "/Library/Logs/Lingran/$label.out.log" ]; then
+              cp "/Library/Logs/Lingran/$label.out.log" "$e2e_dir/launchd.out.log" 2>/dev/null || true
             fi
-            if [ -f "/Library/Logs/TsubasaSharp/$label.err.log" ]; then
-              cp "/Library/Logs/TsubasaSharp/$label.err.log" "$e2e_dir/launchd.err.log" 2>/dev/null || true
+            if [ -f "/Library/Logs/Lingran/$label.err.log" ]; then
+              cp "/Library/Logs/Lingran/$label.err.log" "$e2e_dir/launchd.err.log" 2>/dev/null || true
             fi
             if [ -f "/Library/LaunchDaemons/$label.plist" ]; then
               cp "/Library/LaunchDaemons/$label.plist" "$e2e_dir/installed.plist" 2>/dev/null || true
             fi
-            if [ -f "/Library/Application Support/TsubasaSharp/launchd/$label.json" ]; then
-              cp "/Library/Application Support/TsubasaSharp/launchd/$label.json" "$e2e_dir/ownership.json" 2>/dev/null || true
+            if [ -f "/Library/Application Support/Lingran/launchd/$label.json" ]; then
+              cp "/Library/Application Support/Lingran/launchd/$label.json" "$e2e_dir/ownership.json" 2>/dev/null || true
             fi
             pid="$(sudo launchctl print "system/$label" 2>/dev/null | awk '/^[[:space:]]*pid = /{print $3; exit}' || true)"
             sudo launchctl bootout "system/$label" >/dev/null 2>&1 || true
@@ -257,11 +257,11 @@ jobs:
               if sudo kill -0 "$pid" 2>/dev/null; then sudo kill -TERM "$pid" 2>/dev/null || true; sleep 2; fi
               if sudo kill -0 "$pid" 2>/dev/null; then sudo kill -KILL "$pid" 2>/dev/null || true; fi
             fi
-            host="$GITHUB_WORKSPACE/artifacts/l3-service-host/TsubasaSharp.ServerHost"
+            host="$GITHUB_WORKSPACE/artifacts/l3-service-host/Lingran.ServerHost"
             if [ -x "$host" ]; then sudo "$host" service uninstall --label "$label" >/dev/null 2>&1 || true; fi
             if [ -f "/Library/LaunchDaemons/$label.plist" ]; then sudo rm -f "/Library/LaunchDaemons/$label.plist" 2>/dev/null || true; fi
-            if [ -f "/Library/Application Support/TsubasaSharp/launchd/$label.json" ]; then sudo rm -f "/Library/Application Support/TsubasaSharp/launchd/$label.json" 2>/dev/null || true; fi
-            sudo rm -f "/Library/Logs/TsubasaSharp/$label.out.log" "/Library/Logs/TsubasaSharp/$label.err.log" 2>/dev/null || true
+            if [ -f "/Library/Application Support/Lingran/launchd/$label.json" ]; then sudo rm -f "/Library/Application Support/Lingran/launchd/$label.json" 2>/dev/null || true; fi
+            sudo rm -f "/Library/Logs/Lingran/$label.out.log" "/Library/Logs/Lingran/$label.err.log" 2>/dev/null || true
           fi
           if [ -n "$anchor" ]; then
             for name in "$anchor" "${anchor}_nat" "${anchor}_scrub"; do
@@ -277,7 +277,7 @@ jobs:
           if [ -f "$e2e_dir/pf.disabled.before" ] && [ "$(cat "$e2e_dir/pf.disabled.before")" = "1" ]; then sudo pfctl -d >/dev/null 2>&1 || true; fi
           sudo pfctl -si 2>&1 | sed -n '1,6p' > "$e2e_dir/pfsi.after.txt" 2>/dev/null || true
           route -n get default > "$e2e_dir/default-route.after.txt" 2>&1 || true
-          sudo rm -rf "/Library/Application Support/TsubasaSharp/e2e-host-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" 2>/dev/null || true
+          sudo rm -rf "/Library/Application Support/Lingran/e2e-host-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" 2>/dev/null || true
           sudo chown -R "$(id -un):$(id -gn)" "$e2e_dir" 2>/dev/null || true
           if [ -n "$label" ] && sudo launchctl print "system/$label" >/dev/null 2>&1; then
             echo "::error title=macOS L3 service E2E::Test LaunchDaemon job remains loaded: $label"
@@ -287,7 +287,7 @@ jobs:
             echo "::error title=macOS L3 service E2E::Test plist remains: $label"
             exit 1
           fi
-          if [ -n "$label" ] && [ -e "/Library/Application Support/TsubasaSharp/launchd/$label.json" ]; then
+          if [ -n "$label" ] && [ -e "/Library/Application Support/Lingran/launchd/$label.json" ]; then
             echo "::error title=macOS L3 service E2E::Test ownership record remains: $label"
             exit 1
           fi
@@ -299,19 +299,19 @@ jobs:
         run: |
           set -euo pipefail
           for pattern in \
-            '/Library/LaunchDaemons/com.tsubasasharp.l3gate.*.plist' \
-            '/Library/LaunchDaemons/com.tsubasasharp.l3serve.*.plist' \
-            '/Library/Application Support/TsubasaSharp/launchd/com.tsubasasharp.l3gate.*.json' \
-            '/Library/Application Support/TsubasaSharp/launchd/com.tsubasasharp.l3serve.*.json' \
-            '/Library/Logs/TsubasaSharp/com.tsubasasharp.l3gate.*.log' \
-            '/Library/Logs/TsubasaSharp/com.tsubasasharp.l3serve.*.log'; do
+            '/Library/LaunchDaemons/com.lingran.l3gate.*.plist' \
+            '/Library/LaunchDaemons/com.lingran.l3serve.*.plist' \
+            '/Library/Application Support/Lingran/launchd/com.lingran.l3gate.*.json' \
+            '/Library/Application Support/Lingran/launchd/com.lingran.l3serve.*.json' \
+            '/Library/Logs/Lingran/com.lingran.l3gate.*.log' \
+            '/Library/Logs/Lingran/com.lingran.l3serve.*.log'; do
             if compgen -G "$pattern" > /dev/null; then
               echo "::error title=macOS L3 service gate::A test LaunchDaemon file remains after the gate: $pattern"
               ls -l "$pattern" || true
               exit 1
             fi
           done
-          root_host="/Library/Application Support/TsubasaSharp/e2e-host-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          root_host="/Library/Application Support/Lingran/e2e-host-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           if [ -e "$root_host" ]; then
             echo "::error title=macOS L3 service gate::The root-owned E2E ServerHost staging directory remains: $root_host"
             exit 1

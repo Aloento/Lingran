@@ -2,12 +2,12 @@
 
 - **Status:** Slice A accepted and implemented; Slices B–C implemented behind the explicit opt-in `profile: http3Exit` (default remains `legacyV0`; H3 anti-detection/speed-gate qualification is not claimed)
 - **Date:** 2026-12-29
-- **Scope:** server-side thin QUIC profile (`TsubasaSharp.QuicStreams`, `TsubasaSharp.ServerHost`, `TsubasaSharp.Cover`, `TsubasaSharp.Config`) and its client profile
+- **Scope:** server-side thin QUIC profile (`Lingran.QuicStreams`, `Lingran.ServerHost`, `Lingran.Cover`, `Lingran.Config`) and its client profile
 - **Inputs:** `tmp/v1.0.0-run/reports/anti-detect-gap-baseline.md` (independent baseline audit), `tmp/v1.0.0-run/spec/carriers/quic-stream.md`, `tmp/v1.0.0-run/decisions/thin-quic-stream.md`, and the measured upstream comparators documented in the audit (U2 `-look quic`, U1 `-obfs`). No upstream code was copied.
 
 ## 1. Context
 
-The validated v0 profile is a dedicated QUIC v1 + TLS 1.3 listener with a single ALPN, `ts1-quic-stream/1`, beside a separate Kestrel HTTPS cover listener. Its wire is intentionally small and its behaviour is fully documented in [the QuicStreams README](../../src/TsubasaSharp.QuicStreams/README.md).
+The validated v0 profile is a dedicated QUIC v1 + TLS 1.3 listener with a single ALPN, `ts1-quic-stream/1`, beside a separate Kestrel HTTPS cover listener. Its wire is intentionally small and its behaviour is fully documented in [the QuicStreams README](../../src/Lingran.QuicStreams/README.md).
 
 The independent audit concluded that v0 is *not demonstrated* as anti-detection-capable: a public active prober can distinguish it from an ordinary HTTPS/HTTP-3 site without knowing any secret. The highest-leverage observations were:
 
@@ -44,9 +44,9 @@ Upstream's strongest documented anti-detection modes are U2 `-look quic` (a capt
 
 | Surface | Change |
 | :--- | :--- |
-| `QuicStreamServerCertificate` (`src/TsubasaSharp.QuicStreams/QuicStreamServerCertificate.cs`) | Immutable carrier for a leaf certificate with private key, an optional `SslStreamCertificateContext`, and a lowercase SHA-256 fingerprint computed over `RawData`. It fails fast when the certificate has no private key. |
-| `QuicStreamServerOptions.CertificateSource` (`src/TsubasaSharp.QuicStreams/QuicStreamServerOptions.cs`) | `Func<CancellationToken, ValueTask<QuicStreamServerCertificate>>?`. When set it replaces the static `ServerCertificate`/`ServerCertificateContext` for validation and connection setup. `WithServerCertificate` still copies it; the internal `WithCertificateSource` copies all options and clears the static pair. |
-| `QuicStreamSessionServer` (`src/TsubasaSharp.QuicStreams/QuicStreamSessionServer.cs`) | `ConnectionOptionsCallback` now resolves connection options through a `ConnectionOptionsProvider`: static options are built once when no source exists; otherwise the source is awaited per new handshake and the built `MsQuicServerConnectionOptions` is cached under a lock by certificate fingerprint. A new fingerprint builds new options; the listener's `ConditionalWeakTable` then caches the corresponding native configuration. Previous options/configurations stay referenced by established native connections. |
+| `QuicStreamServerCertificate` (`src/Lingran.QuicStreams/QuicStreamServerCertificate.cs`) | Immutable carrier for a leaf certificate with private key, an optional `SslStreamCertificateContext`, and a lowercase SHA-256 fingerprint computed over `RawData`. It fails fast when the certificate has no private key. |
+| `QuicStreamServerOptions.CertificateSource` (`src/Lingran.QuicStreams/QuicStreamServerOptions.cs`) | `Func<CancellationToken, ValueTask<QuicStreamServerCertificate>>?`. When set it replaces the static `ServerCertificate`/`ServerCertificateContext` for validation and connection setup. `WithServerCertificate` still copies it; the internal `WithCertificateSource` copies all options and clears the static pair. |
+| `QuicStreamSessionServer` (`src/Lingran.QuicStreams/QuicStreamSessionServer.cs`) | `ConnectionOptionsCallback` now resolves connection options through a `ConnectionOptionsProvider`: static options are built once when no source exists; otherwise the source is awaited per new handshake and the built `MsQuicServerConnectionOptions` is cached under a lock by certificate fingerprint. A new fingerprint builds new options; the listener's `ConditionalWeakTable` then caches the corresponding native configuration. Previous options/configurations stay referenced by established native connections. |
 | `QuicStreamServerHost.CurrentCertificateFingerprint` | Reports the certificate currently selected for *new* QUIC handshakes (prefers the cover host's atomic snapshot fingerprint). |
 | `QuicStreamServerHost.ReloadCertificateAsync(CancellationToken)` | Delegates to the cover host's reload. On success the same new certificate snapshot is used by the cover HTTPS listener and by the next QUIC handshake. On failure the previous cover snapshot and QUIC certificate stay active. |
 | `QuicStreamServerHost.StartAsync` | Starts the cover host first, creates a `CoverCertificateSource`, resolves the initial certificate fail-closed, and starts the QUIC listener with the source. The source clones leaf and chain certificates lazily on fingerprint change and keeps every clone it ever created alive until the host is disposed, so an in-flight handshake cannot observe a disposed certificate. |
@@ -61,7 +61,7 @@ Disposal order is QUIC listener first, then the certificate clones, then the cov
 
 ### 3.3 Local probe/capture acceptance harness
 
-`tests/TsubasaSharp.ServerHost.Tests/AntiDetectProbeAcceptanceNativeTests.cs` starts the real composed `QuicStreamServerHost` (cover Kestrel HTTPS + native thin listener) on ephemeral loopback ports and replays the active-probe matrix from the audit:
+`tests/Lingran.ServerHost.Tests/AntiDetectProbeAcceptanceNativeTests.cs` starts the real composed `QuicStreamServerHost` (cover Kestrel HTTPS + native thin listener) on ephemeral loopback ports and replays the active-probe matrix from the audit:
 
 1. TLS handshake with ALPN `h3`;
 2. unsupported QUIC version probe and parsing of the Version Negotiation reply;
@@ -72,7 +72,7 @@ Disposal order is QUIC listener first, then the certificate clones, then the cov
 7. canonical-length wrong bearer and expected byte `0x01` plus close `0x1001`;
 8. mismatched SNI (`other.example`) and expected shared cover certificate fingerprint.
 
-The test asserts the current frozen v0 outcomes so an accidental wire change fails CI, and it writes a machine-readable JSON report when `TSUBASHARP_ANTI_DETECT_PROBE_REPORT` is set. `scripts/v1/anti-detect-probe.ps1` wraps the native-gated invocation. Raw packet capture (`pktmon`/WinPcap) requires elevation and remains optional; the JSON report plus test assertions are the repeatable local acceptance check.
+The test asserts the current frozen v0 outcomes so an accidental wire change fails CI, and it writes a machine-readable JSON report when `LINGRAN_ANTI_DETECT_PROBE_REPORT` is set. `scripts/v1/anti-detect-probe.ps1` wraps the native-gated invocation. Raw packet capture (`pktmon`/WinPcap) requires elevation and remains optional; the JSON report plus test assertions are the repeatable local acceptance check.
 
 ### 3.4 Slice A evidence (Windows 10 x64, .NET 11, MsQuic 2.6.5 OpenSSL x64)
 
@@ -118,7 +118,7 @@ The public server endpoint is an ordinary HTTPS site that also speaks HTTP/3:
 | ALPN | `h3` only on UDP. TCP keeps `h2` and `http/1.1`. |
 | QUIC version | QUIC v1 from Kestrel's QUIC transport. Library-level VN list and stateless-reset behaviour stay whatever the approved MsQuic runtime does (rank 3/7). |
 | H3 SETTINGS/QPACK | Generated and parsed by Kestrel's standard HTTP/3 implementation. No custom SETTINGS or extensions are needed. |
-| Request | `POST <tunnel path>`; headers: `:method POST`, `:scheme https`, `:authority <server name>`, `:path <configured cover/tunnel path>`, `authorization: <bearer scheme + canonical token>`, `content-type: application/x-ts1-exit`, `x-tsubasa-exit: 1`; body = 9/21-byte `TcpExitProtocol` open header + TCP payload. |
+| Request | `POST <tunnel path>`; headers: `:method POST`, `:scheme https`, `:authority <server name>`, `:path <configured cover/tunnel path>`, `authorization: <bearer scheme + canonical token>`, `content-type: application/x-ts1-exit`, `x-lingran-exit: 1`; body = 9/21-byte `TcpExitProtocol` open header + TCP payload. |
 | Response (authenticated) | `:status 200`, `content-type: application/octet-stream`, `cache-control: no-store`; body = `[1, TcpExitStatus]` + TCP payload. |
 | Response (unauthenticated/invalid) | Whatever the cover pipeline returns for the same method/path/headers on a cover-only host. The tunnel-specific headers do not change the fallback response. |
 | Tunnel path | Derived from the configured cover site like any other path (default `/`). It does not need to be secret; a prober without a valid bearer gets only the cover response. Invalid-auth fallback must be a literal `next(context)` call so header ordering and body are byte-for-byte the cover-only behaviour. |
@@ -132,7 +132,7 @@ The public server endpoint is an ordinary HTTPS site that also speaks HTTP/3:
 
 | Model | Change |
 | :--- | :--- |
-| `ServerQuicStreamConfig` (`src/TsubasaSharp.Config/ServerQuicStreamModels.cs`) | Add `Profile` (`QuicStreamProfile`): `LegacyV0` when omitted, `Http3Exit` opt-in. Strict JSON readers/writers reject unknown fields; older binaries reject `profile` and fail closed instead of silently ignoring it. `TokenStoreDirectory`, `Allow`, flow limits and tuning remain. In `Http3Exit`, `bind`/`port` must match one entry of `ServerConfig.Listeners`; the token store and allow list are still required. `MaxConcurrentSessions` counts H3 connections with at least one authenticated flow. |
+| `ServerQuicStreamConfig` (`src/Lingran.Config/ServerQuicStreamModels.cs`) | Add `Profile` (`QuicStreamProfile`): `LegacyV0` when omitted, `Http3Exit` opt-in. Strict JSON readers/writers reject unknown fields; older binaries reject `profile` and fail closed instead of silently ignoring it. `TokenStoreDirectory`, `Allow`, flow limits and tuning remain. In `Http3Exit`, `bind`/`port` must match one entry of `ServerConfig.Listeners`; the token store and allow list are still required. `MaxConcurrentSessions` counts H3 connections with at least one authenticated flow. |
 | `ClientQuicStreamConfig` | Add the same `Profile` enum for the single configured carrier profile; `LegacyV0` default. Mixed-profile clients need separate client configs/hosts (acceptable for the first slice; a per-node profile is a later additive change). |
 | `CoverListenerOptions` / `CoverServerOptions` | Explicit HTTP/3 opt-in via `EnableHttp3`; `QuicStreamServerHost` enables it on the configured cover listener in `Http3Exit`. Cover-only mode stays HTTP/1.1+2. `CoverServerStatus.HttpProtocols` reports `HTTP/3` alongside HTTP/1.1 and HTTP/2. |
 | `QuicStreamServerHost` | In `Http3Exit`, compose cover Kestrel with HTTP/3 enabled and register `Http3ExitTunnelHandler`; the separate MsQuic listener is not started, `DirectServer` is null and `TunnelEndpoint` reports the bound cover endpoint. `ReloadCertificateAsync` and `CurrentCertificateFingerprint` share the certificate snapshot; existing TCP/UDP connections survive reload. |
@@ -225,7 +225,7 @@ Residual rank 2 risks that must be measured rather than assumed: HTTP/3 traffic 
 
 ## 10. Related documentation
 
-- [Thin QUIC-STREAM/1 profile](../../src/TsubasaSharp.QuicStreams/README.md)
-- [ServerHost](../../src/TsubasaSharp.ServerHost/README.md)
+- [Thin QUIC-STREAM/1 profile](../../src/Lingran.QuicStreams/README.md)
+- [ServerHost](../../src/Lingran.ServerHost/README.md)
 - [Development and testing](../en/development.md)
 - [Security model](../en/security.md)

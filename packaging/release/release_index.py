@@ -57,13 +57,13 @@ def verify_sidecar(archive_path: Path) -> str:
 
 def expected_assets(version: str) -> list[dict]:
     return [
-        {"file": f"tsubasa-sharp-{version}-win-x64.zip", "rid": "win-x64", "platform": "windows", "arch": "x64", "kind": "portable-release-archive"},
-        {"file": f"tsubasa-sharp-{version}-linux-x64.tar.gz", "rid": "linux-x64", "platform": "linux", "arch": "x64", "kind": "portable-release-archive"},
-        {"file": f"tsubasa-sharp-{version}-linux-arm64.tar.gz", "rid": "linux-arm64", "platform": "linux", "arch": "arm64", "kind": "portable-release-archive"},
-        {"file": f"tsubasa-sharp-{version}-osx-x64.tar.gz", "rid": "osx-x64", "platform": "macos", "arch": "x64", "kind": "portable-release-archive"},
-        {"file": f"tsubasa-sharp-{version}-osx-arm64.tar.gz", "rid": "osx-arm64", "platform": "macos", "arch": "arm64", "kind": "portable-release-archive"},
-        {"file": f"tsubasa-sharp-{version}-android-preview.zip", "rid": "android", "platform": "android", "arch": "arm64-v8a+x86_64", "kind": "android-preview-artifact"},
-        {"file": f"tsubasa-sharp-{version}-ios-simulator-unsigned.zip", "rid": "iossimulator-arm64", "platform": "ios", "arch": "arm64", "kind": "ios-simulator-unsigned-artifact"},
+        {"file": f"lingran-{version}-win-x64.zip", "rid": "win-x64", "platform": "windows", "arch": "x64", "kind": "portable-release-archive"},
+        {"file": f"lingran-{version}-linux-x64.tar.gz", "rid": "linux-x64", "platform": "linux", "arch": "x64", "kind": "portable-release-archive"},
+        {"file": f"lingran-{version}-linux-arm64.tar.gz", "rid": "linux-arm64", "platform": "linux", "arch": "arm64", "kind": "portable-release-archive"},
+        {"file": f"lingran-{version}-osx-x64.tar.gz", "rid": "osx-x64", "platform": "macos", "arch": "x64", "kind": "portable-release-archive"},
+        {"file": f"lingran-{version}-osx-arm64.tar.gz", "rid": "osx-arm64", "platform": "macos", "arch": "arm64", "kind": "portable-release-archive"},
+        {"file": f"lingran-{version}-android-preview.zip", "rid": "android", "platform": "android", "arch": "arm64-v8a+x86_64", "kind": "android-preview-artifact"},
+        {"file": f"lingran-{version}-ios-simulator-unsigned.zip", "rid": "iossimulator-arm64", "platform": "ios", "arch": "arm64", "kind": "ios-simulator-unsigned-artifact"},
     ]
 
 
@@ -88,7 +88,7 @@ def main() -> int:
         archive_path = dist / item["file"]
         archive_hash = verify_sidecar(archive_path)
         manifest = read_manifest_from_archive(archive_path)
-        if manifest.get("name") != "tsubasa-sharp" or manifest.get("version") != args.version:
+        if manifest.get("name") != "lingran" or manifest.get("version") != args.version:
             fail(f"{item['file']}: manifest name/version does not match {args.version}")
         if manifest.get("runtimeIdentifier") != item["rid"] or manifest.get("kind") != item["kind"]:
             fail(f"{item['file']}: manifest RID/kind mismatch")
@@ -130,8 +130,8 @@ def main() -> int:
         copy_normalized_text(REPO_ROOT / source_name, dist / target_name)
     release_manifest = {
         "schemaVersion": 1,
-        "kind": "tsubasa-sharp-release-candidate-index",
-        "name": "tsubasa-sharp",
+        "kind": "lingran-release-candidate-index",
+        "name": "lingran",
         "version": args.version,
         "source": {"commit": args.expected_commit, "dirty": False},
         "taggedRelease": False,

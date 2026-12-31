@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.Diagnostics.Host</RootNamespace>
+    <AssemblyName>Lingran.Diagnostics.Host</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Lingran.Config\Lingran.Config.csproj" />
+    <ProjectReference Include="..\Lingran.Diagnostics\Lingran.Diagnostics.csproj" />
+    <ProjectReference Include="..\Lingran.RuleSets\Lingran.RuleSets.csproj" />
+    <ProjectReference Include="..\Lingran.RuleSets.Builtin\Lingran.RuleSets.Builtin.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.Diagnostics.Host.Tests" />
+  </ItemGroup>
+</Project>

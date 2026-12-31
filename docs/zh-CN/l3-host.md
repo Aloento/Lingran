@@ -30,14 +30,14 @@ QUIC-L3/1 是**显式启用、默认关闭**的原始 IP TUN 主机路径。它�
   "l3": {
     "bind": "0.0.0.0",
     "port": 4433,
-    "tokenStoreDirectory": "/var/lib/tsubasa/tokens",
+    "tokenStoreDirectory": "/var/lib/lingran/tokens",
     "allow": [
       { "cidr": "0.0.0.0/0", "protocols": ["tcp", "udp"], "ports": [443] },
       { "cidr": "0.0.0.0/0", "protocols": ["icmp"] },
       { "cidr": "::/0", "protocols": ["icmpv6"] }
     ],
     "egressInterface": "eth0",
-    "stateDirectory": "/var/lib/tsubasa/l3",
+    "stateDirectory": "/var/lib/lingran/l3",
     "includeIpv6": true,
     "ipv4Pool": "203.0.113.0/24",
     "ipv4Gateway": "203.0.113.1",
@@ -67,8 +67,8 @@ QUIC-L3/1 是**显式启用、默认关闭**的原始 IP TUN 主机路径。它�
 服务端命令：
 
 ```text
-TsubasaSharp.ServerHost check-config --config /abs/path/server.json --allow-external-certificate-files
-TsubasaSharp.ServerHost serve --config /abs/path/server.json --allow-external-certificate-files
+Lingran.ServerHost check-config --config /abs/path/server.json --allow-external-certificate-files
+Lingran.ServerHost serve --config /abs/path/server.json --allow-external-certificate-files
 ```
 
 在 Linux 或 macOS 14+ 上，主机会选择该平台的内核后端。在 Windows 上，当 `l3` 段提供适配器别名 `egressInterface` 和绝对 `winDivertDllDirectory` 时，主机会选择 WinDivert Model R2 网关；随后 `serve` 会在变更 TUN/WFP/路由状态之前校验操作者提供的 WinDivert 2.2.2 DLL/SYS 哈希和驱动 Authenticode。缺失或无效的 Windows WinDivert 供给会失败关闭。其他主机，或没有可用 WinDivert 配置的 Windows 文档，会报告 `host.l3_platform_unsupported`（或具体的后端预检错误），除非嵌入调用者提供文档化的测试/嵌入工厂。启动失败会回滚自有状态；关闭时先释放 QUIC 服务器再回滚网关。租约清理失败会把租约隔离，而不是静默遗忘。
@@ -78,14 +78,14 @@ TsubasaSharp.ServerHost serve --config /abs/path/server.json --allow-external-ce
 `ServerHost service` 是针对 macOS L3 网关的有边界、未签名 LaunchDaemon 辅助功能。它不是通用服务管理器，也不会安装 PKG。
 
 ```text
-TsubasaSharp.ServerHost service render    --config /path/server.json [--allow-external-certificate-files] [--secret-file-root <dir>] [--label <label>] [--server-executable <file>]
-TsubasaSharp.ServerHost service install   --config /path/server.json [--allow-external-certificate-files] [--secret-file-root <dir>] [--label <label>]
-TsubasaSharp.ServerHost service status    [--label <label>]
-TsubasaSharp.ServerHost service uninstall [--label <label>]
+Lingran.ServerHost service render    --config /path/server.json [--allow-external-certificate-files] [--secret-file-root <dir>] [--label <label>] [--server-executable <file>]
+Lingran.ServerHost service install   --config /path/server.json [--allow-external-certificate-files] [--secret-file-root <dir>] [--label <label>]
+Lingran.ServerHost service status    [--label <label>]
+Lingran.ServerHost service uninstall [--label <label>]
 ```
 
 - `render` 与 `install` 执行与 `check-config` 相同的严格服务端文档、证书、令牌存储及 macOS 网关选项映射校验。`render` 先校验，只把 plist XML 写到 stdout，警告/诊断写到 stderr；`--server-executable` 仅是 render 的覆盖参数。`install` 使用正在运行的自包含 ServerHost 可执行文件。两者都要求规范的绝对 macOS 路径；不复制配置文件和可执行文件，卸载也不会删除配置、日志、令牌存储或网关状态。
-- 默认 label 为 `com.tsubasasharp.l3-gateway`，plist 路径为 `/Library/LaunchDaemons/<label>.plist`，所有权记录（schema 版本、label、plist SHA-256）位于 `/Library/Application Support/TsubasaSharp/launchd/<label>.json`。守护进程以 `root:wheel` 运行，启用 `RunAtLoad`、`KeepAlive`、`ThrottleInterval=10`、`Umask=0077`，标准日志写到 `/Library/Logs/TsubasaSharp/`，并设置 `DOTNET_EnableDiagnostics=0`。
+- 默认 label 为 `com.lingran.l3-gateway`，plist 路径为 `/Library/LaunchDaemons/<label>.plist`，所有权记录（schema 版本、label、plist SHA-256）位于 `/Library/Application Support/Lingran/launchd/<label>.json`。守护进程以 `root:wheel` 运行，启用 `RunAtLoad`、`KeepAlive`、`ThrottleInterval=10`、`Umask=0077`，标准日志写到 `/Library/Logs/Lingran/`，并设置 `DOTNET_EnableDiagnostics=0`。
 - `install`、`status` 与 `uninstall` 在 macOS 上需要 root，并操作系统 launchd 域。全新安装以及在缺失自有 plist 时自动修复前，先要求 `launchctl print` 报告 label 未加载；若 label 已加载，会在写入或删除任何文件前以 `l3.macos_launchd_unmanaged` 失败关闭。全新安装先写所有权记录再写 plist，用 `plutil -lint` 校验，通过 `launchctl bootstrap system <plist>` 加载，并用 `launchctl print` 验证 label。若安装或 bootstrap 后验证失败，只 bootout 本次尝试中 bootstrap 确实成功的项，并且只移除本次新写入的自有文件对；bootstrap 失败时绝不会卸载可能复用同一 label 的既有已加载任务。若回滚无法验证，则保留所有权记录并以 `l3.macos_launchd_rollback_failed` 失败关闭。
 - 已存在但不属于本安装器或已被修改的文件永远不会被覆盖、卸载或删除。若已归本安装器所有但定义不同，会以 `l3.macos_launchd_definition_changed` 拒绝；更换定义前必须先显式执行 `service uninstall`。`uninstall` 会 bootout 已加载服务、验证其已卸载，然后只删除归本安装器所有的 plist 与所有权记录。
 - 该契约由伪 launchctl 单元测试以及受控真实 launchctl 工作流 `.github/workflows/l3-macos-service.yml` 覆盖。该门禁安装唯一 label、运行 `/bin/sleep` 的生成 plist，以验证 plist 被接受、权限/属主、实时状态、修改后拒绝以及干净卸载；同时使用合成 PKI、bearer 令牌存储和 IPv4 L3 配置，以 root 身份在 launchd 下运行已发布的自包含 ServerHost。真实 ServerHost 门禁验证 `launchctl print` 的 running 状态/PID、root 所有的 `serve --config` 参数、已绑定的 TCP cover（LISTEN）与 UDP L3 套接字、`serve: listening`/listener/`carrier: QUIC-L3/1`/`quic-l3` 日志、SIGTERM 触发的 `serve: stopping`/`stopped` 优雅退出、干净卸载以及进程/监听消失。它有意不断言 TCP TLS 1.3 cover 握手：macOS 上的 .NET 11 `SslStream` 默认使用 SecureTransport（最高 TLS 1.2），而 Network.framework 的 TLS 1.3 可选提供程序存在进程内握手停顿缺陷（`dotnet/runtime#138774`，仅在 .NET 12 修复）。该门禁不让客户端 `L3TunHost` 流量经过守护进程，也不证明签名/公证 PKG 或完整监管资格。
@@ -132,8 +132,8 @@ TsubasaSharp.ServerHost service uninstall [--label <label>]
 - Windows 客户端平台将限域入站 ICMPv4 type 3 / ICMPv6 type 1 防火墙允许规则纳入自有隧道适配器与租约的持久化日志事务（见下文）。在非紧凑 split 模式下，当某地址族没有非 Wintun 默认路由时，Windows 规划器把非中继受保护绕过前缀记录为 `unrouted-no-physical-default`，而不是安装绕过路由；切分后的捕获路由已与绕过前缀校验不相交，因此这些前缀仍在 TUN 外。在 compact full-tunnel 模式下，规划器改为在默认路由之前安装显式受保护绕过路由，复用经校验的已有非 TUN 覆盖，或在无物理默认路径时使用非 Wintun 适配器上的 on-link 路径（管理员 full-tunnel E2E 在没有测试自有 IPv6 默认路径 fixture 的情况下验证了此行为）；中继端点仍要求主机路由，无物理默认路径时失败关闭（`route.no-physical-default`）。
 
 ```text
-tsubasa check-config --config /abs/path/client.json --l3 --l3-state-dir /abs/path/l3-state --trust-root /abs/path/ca.pem
-tsubasa run --config /abs/path/client.json --l3 --l3-state-dir /abs/path/l3-state --trust-root /abs/path/ca.pem
+lingran check-config --config /abs/path/client.json --l3 --l3-state-dir /abs/path/l3-state --trust-root /abs/path/ca.pem
+lingran run --config /abs/path/client.json --l3 --l3-state-dir /abs/path/l3-state --trust-root /abs/path/ca.pem
 ```
 
 ## Windows 客户端 ICMP 防火墙允许规则

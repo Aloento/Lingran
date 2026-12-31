@@ -8,10 +8,10 @@
 # not prove the Windows WinDivert/Wintun server gateway in the same topology (see Stage B packet gates).
 set -euo pipefail
 
-ROOT=/opt/tsubasa
+ROOT=/opt/lingran
 STATE_DIR=
 FAMILIES=all
-MSQUIC=/opt/tsubasa/tmp/native-staged/libmsquic.so.2
+MSQUIC=/opt/lingran/tmp/native-staged/libmsquic.so.2
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --root) ROOT="$2"; shift 2 ;;
@@ -26,7 +26,7 @@ done
 mkdir -p "$STATE_DIR"
 
 DOTNET=/opt/dotnet/dotnet
-PROJECT="$ROOT/tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj"
+PROJECT="$ROOT/tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj"
 GW_NS=tsl3e2egw
 TARGET_NS=tsl3e2etarget
 TARGET_PID=""
@@ -120,12 +120,12 @@ fi
 
 cd "$ROOT"
 ip netns exec "$GW_NS" env -u LD_PRELOAD \
-  TSUBASHARP_L3_E2E_TEST=1 \
-  TSUBASHARP_L3_E2E_ROLE=gateway \
-  TSUBASHARP_L3_E2E_FAMILIES="$FAMILIES" \
-  TSUBASHARP_L3_E2E_STATE_DIR="$STATE_DIR" \
-  TSUBASHARP_L3_E2E_IP="$IP_PATH" \
-  TSUBASHARP_L3_E2E_NFT="$NFT_PATH" \
+  LINGRAN_L3_E2E_TEST=1 \
+  LINGRAN_L3_E2E_ROLE=gateway \
+  LINGRAN_L3_E2E_FAMILIES="$FAMILIES" \
+  LINGRAN_L3_E2E_STATE_DIR="$STATE_DIR" \
+  LINGRAN_L3_E2E_IP="$IP_PATH" \
+  LINGRAN_L3_E2E_NFT="$NFT_PATH" \
   DOTNET_ROOT=/opt/dotnet \
   DOTNET_CLI_TELEMETRY_OPTOUT=1 \
   DOTNET_NOLOGO=1 \

@@ -1,4 +1,4 @@
-# Tsubasa-Sharp {{VERSION}} portable archive ({{RID}})
+# Lingran {{VERSION}} portable archive ({{RID}})
 
 This is an unsigned, self-contained portable archive built from source commit `{{COMMIT}}`.
 It contains the CLI, ServerHost and Desktop preview for **{{RID}}** built from the same commit.
@@ -8,7 +8,7 @@ Android and iOS builds are published as separate CI preview artifacts; they are 
 
 ## Contents
 
-- `cli/{{CLI_FILE}}` - `tsubasa` client CLI: loopback HTTP/SOCKS5 proxy over QUIC.
+- `cli/{{CLI_FILE}}` - `lingran` client CLI: loopback HTTP/SOCKS5 proxy over QUIC.
 - `server/{{SERVER_FILE}}` - ServerHost: HTTPS cover listener plus optional QUIC-STREAM/1 exit.
 - `desktop/{{DESKTOP_FILE}}` - Desktop preview GUI (same client runtime as the CLI).
 - `config/server.example.json` and `config/client.example.json` - starting templates. The server
@@ -64,7 +64,7 @@ configuration to your own absolute paths and use the same paths in the commands 
    `{{SERVER_CHECK}}`
    `{{SERVER_SERVE}}`
 4. Put the printed token in an environment variable for the client, for example
-   `TSUBASA_EDGE_A_TOKEN`. Copy `config/client.example.json` to `client.json`; replace
+   `LINGRAN_EDGE_A_TOKEN`. Copy `config/client.example.json` to `client.json`; replace
    `edge.example.com` with your server hostname and adjust `endpoint` if needed.
 5. Validate and start the client against the CA at `{{CA_FILE}}`, then point an application at
    HTTP or SOCKS5 proxy `127.0.0.1:7890`:
@@ -84,5 +84,5 @@ configuration and troubleshooting.
 
 ## License and provenance
 
-Tsubasa-Sharp is licensed under AGPL-3.0-only. See `licenses/Tsubasa-Sharp-LICENSE.txt` and
+Lingran is licensed under AGPL-3.0-only. See `licenses/Lingran-LICENSE.txt` and
 `licenses/THIRD-PARTY-NOTICES.md`; native MsQuic/OpenSSL and Wintun notices are in `licenses/`.

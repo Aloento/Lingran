@@ -9,7 +9,7 @@
 
 | Requirement | Notes |
 | :--- | :--- |
-| **Portable archive** | `tsubasa-sharp-1.0.0-<rid>.zip` on Windows x64, or `.tar.gz` on Linux/macOS. Each archive carries a self-contained CLI, ServerHost and Desktop preview at version 1.0.0, so the target machine does not need a separate .NET runtime install. |
+| **Portable archive** | `lingran-1.0.0-<rid>.zip` on Windows x64, or `.tar.gz` on Linux/macOS. Each archive carries a self-contained CLI, ServerHost and Desktop preview at version 1.0.0, so the target machine does not need a separate .NET runtime install. |
 | **.NET SDK 11.0.101** | Pinned by `global.json`; projects target `net11.0`. Needed only to build or package from source. |
 | **Python 3.10+** | Used by `smoke.py` in every archive, `scripts/ci/stage-msquic.py`, documentation checks, and the packaging helpers. Standard library only for archive smoke. |
 | **PowerShell 7** (`pwsh`) | Optional: only for the Windows archive `smoke.ps1` script (the cross-platform `smoke.py` uses Python). |
@@ -21,12 +21,12 @@
 
 | Platform | Distribution and support |
 | :--- | :--- |
-| **Windows x64** | `tsubasa-sharp-1.0.0-win-x64.zip` (CLI, ServerHost, Desktop preview) with app-local MsQuic 2.6.5 OpenSSL and Wintun 0.14.1. The `packaging` CI job runs the full Windows archive smoke, including a loopback flow. Not a signed installer; optional C# ServerHost `service` commands are documented in `service/README.md` (not auto-installed or runtime-qualified). |
-| **Linux x64 / arm64** | `tsubasa-sharp-1.0.0-linux-x64.tar.gz` and `tsubasa-sharp-1.0.0-linux-arm64.tar.gz` (CLI, ServerHost, Desktop preview) with pinned MsQuic `.so` files and executable modes. Requires `libssl3t64` and `libnuma1`. The `packaging` CI job runs both RIDs on matching Ubuntu runners. Optional C# ServerHost `service` systemd commands are documented in `service/README.md` (not auto-installed or runtime-qualified). Linux operational/production qualification is not claimed. |
-| **macOS x64 / arm64** | `tsubasa-sharp-1.0.0-osx-x64.tar.gz` and `tsubasa-sharp-1.0.0-osx-arm64.tar.gz` (CLI, ServerHost, Desktop preview) with pinned, self-built MsQuic 2.6.5 dylibs (macOS 13 deployment target). The `packaging` CI job runs both on macOS 15 arm64/Intel. Archives are unsigned and not notarized; no `.app` bundle or signed installer is provided. Optional C# ServerHost `service` commands can render/install a launchd LaunchDaemon (see `service/README.md`); nothing is auto-installed and real launchd installation/runtime is not qualified. |
+| **Windows x64** | `lingran-1.0.0-win-x64.zip` (CLI, ServerHost, Desktop preview) with app-local MsQuic 2.6.5 OpenSSL and Wintun 0.14.1. The `packaging` CI job runs the full Windows archive smoke, including a loopback flow. Not a signed installer; optional C# ServerHost `service` commands are documented in `service/README.md` (not auto-installed or runtime-qualified). |
+| **Linux x64 / arm64** | `lingran-1.0.0-linux-x64.tar.gz` and `lingran-1.0.0-linux-arm64.tar.gz` (CLI, ServerHost, Desktop preview) with pinned MsQuic `.so` files and executable modes. Requires `libssl3t64` and `libnuma1`. The `packaging` CI job runs both RIDs on matching Ubuntu runners. Optional C# ServerHost `service` systemd commands are documented in `service/README.md` (not auto-installed or runtime-qualified). Linux operational/production qualification is not claimed. |
+| **macOS x64 / arm64** | `lingran-1.0.0-osx-x64.tar.gz` and `lingran-1.0.0-osx-arm64.tar.gz` (CLI, ServerHost, Desktop preview) with pinned, self-built MsQuic 2.6.5 dylibs (macOS 13 deployment target). The `packaging` CI job runs both on macOS 15 arm64/Intel. Archives are unsigned and not notarized; no `.app` bundle or signed installer is provided. Optional C# ServerHost `service` commands can render/install a launchd LaunchDaemon (see `service/README.md`); nothing is auto-installed and real launchd installation/runtime is not qualified. |
 | **Windows ARM64** | Not in the v1.0.0 distribution matrix. Source build/cross-build support remains as listed in [Development and testing](development.md). |
-| **Android preview** | CI packages the Release APK as `tsubasa-sharp-1.0.0-android-preview.zip`, explicitly labeled `android-debug-signature`, not release-signed and not Play-ready. Build, signature, 16 KB alignment, badging and pinned native checks only; **no device or emulator runtime is claimed**. |
-| **iOS simulator preview** | CI packages the unsigned `iossimulator-arm64` `.app` and embedded packet-tunnel `.appex` as `tsubasa-sharp-1.0.0-ios-simulator-unsigned.zip`. Managed tests/build/static bundle checks only; **no Apple signing, provisioning profile, device IPA, App Store upload, or device/simulator runtime is claimed**. |
+| **Android preview** | CI packages the Release APK as `lingran-1.0.0-android-preview.zip`, explicitly labeled `android-debug-signature`, not release-signed and not Play-ready. Build, signature, 16 KB alignment, badging and pinned native checks only; **no device or emulator runtime is claimed**. |
+| **iOS simulator preview** | CI packages the unsigned `iossimulator-arm64` `.app` and embedded packet-tunnel `.appex` as `lingran-1.0.0-ios-simulator-unsigned.zip`. Managed tests/build/static bundle checks only; **no Apple signing, provisioning profile, device IPA, App Store upload, or device/simulator runtime is claimed**. |
 
 ## Option A: Use a portable archive (recommended)
 
@@ -34,21 +34,21 @@ The v1.0.0 packaging pipeline is tracked under [packaging/release](../../packagi
 
 | Target | Archive |
 | :--- | :--- |
-| Windows x64 | `tsubasa-sharp-1.0.0-win-x64.zip` |
-| Linux x64 | `tsubasa-sharp-1.0.0-linux-x64.tar.gz` |
-| Linux arm64 | `tsubasa-sharp-1.0.0-linux-arm64.tar.gz` |
-| macOS x64 | `tsubasa-sharp-1.0.0-osx-x64.tar.gz` |
-| macOS arm64 | `tsubasa-sharp-1.0.0-osx-arm64.tar.gz` |
-| Android preview | `tsubasa-sharp-1.0.0-android-preview.zip` |
-| iOS simulator preview (unsigned) | `tsubasa-sharp-1.0.0-ios-simulator-unsigned.zip` |
+| Windows x64 | `lingran-1.0.0-win-x64.zip` |
+| Linux x64 | `lingran-1.0.0-linux-x64.tar.gz` |
+| Linux arm64 | `lingran-1.0.0-linux-arm64.tar.gz` |
+| macOS x64 | `lingran-1.0.0-osx-x64.tar.gz` |
+| macOS arm64 | `lingran-1.0.0-osx-arm64.tar.gz` |
+| Android preview | `lingran-1.0.0-android-preview.zip` |
+| iOS simulator preview (unsigned) | `lingran-1.0.0-ios-simulator-unsigned.zip` |
 
-Extract the desktop archive. It yields one top-level directory named `tsubasa-sharp-1.0.0-<rid>/` containing:
+Extract the desktop archive. It yields one top-level directory named `lingran-1.0.0-<rid>/` containing:
 
 ```text
-tsubasa-sharp-1.0.0-<rid>/
-  cli/       tsubasa[.exe] + self-contained runtime + pinned MsQuic files
-  server/    TsubasaSharp.ServerHost[.exe] + self-contained runtime + pinned MsQuic files
-  desktop/   TsubasaSharp.Desktop[.exe] + self-contained runtime + pinned MsQuic files
+lingran-1.0.0-<rid>/
+  cli/       lingran[.exe] + self-contained runtime + pinned MsQuic files
+  server/    Lingran.ServerHost[.exe] + self-contained runtime + pinned MsQuic files
+  desktop/   Lingran.Desktop[.exe] + self-contained runtime + pinned MsQuic files
   config/    server.example.json, client.example.json
   service/   README.md for optional C# ServerHost service commands (no helper script)
   licenses/  AGPL-3.0-only license, THIRD-PARTY-NOTICES, MsQuic/OpenSSL provenance,
@@ -66,7 +66,7 @@ python smoke.py
 This checks every `SHA256SUMS` entry, manifest payload hashes, bundled per-package NuGet licenses/SBOM assertions (no `NOASSERTION`), config templates, CycloneDX SBOM references, native pins and binary architecture, then runs packaged CLI `help`, ServerHost `--help`, client-template `check-config` and a local SOCKS5 -> QUIC-STREAM/1 -> TCP echo loopback flow using only temporary synthetic PKI/tokens. Use `python smoke.py --skip-loopback` for static/command checks without starting local processes. The program also runs `service --help` and validates `service/README.md` (README/help only; real service installation is not exercised). The Desktop preview is statically verified here but not launched by smoke; start it from a graphical session.
 
 > [!WARNING]
-> The packaged `server.example.json` is rendered per platform with validator-required absolute deployment paths (`/etc/tsubasa-sharp/...` on Linux/macOS, `C:/ProgramData/TsubasaSharp/...` on Windows). Replace `edge.example.com` and provide your own certificate/token material; if you choose another deployment root, update all three paths together. `check-config` and `serve` require absolute paths. The client template has no path fields.
+> The packaged `server.example.json` is rendered per platform with validator-required absolute deployment paths (`/etc/lingran/...` on Linux/macOS, `C:/ProgramData/Lingran/...` on Windows). Replace `edge.example.com` and provide your own certificate/token material; if you choose another deployment root, update all three paths together. `check-config` and `serve` require absolute paths. The client template has no path fields.
 
 The Android and iOS preview zips are separate artifacts with their own `manifest.json`, `sbom.cdx.json`, `SHA256SUMS`, `licenses/` and README. They are not part of the desktop archives. See [Android client foundation](android-client.md) and [iOS client foundation](ios-client.md).
 
@@ -77,16 +77,16 @@ No systemd unit, Windows service, installer, uninstaller, auto-updater, firewall
 ### 1. Build the binaries
 
 ```powershell
-dotnet restore TsubasaSharp.slnx
-dotnet build TsubasaSharp.slnx -c Release --no-restore
+dotnet restore Lingran.slnx
+dotnet build Lingran.slnx -c Release --no-restore
 ```
 
 To build only the user-facing hosts:
 
 ```powershell
-dotnet build src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj -c Release
-dotnet build src/TsubasaSharp.ServerHost/TsubasaSharp.ServerHost.csproj -c Release
-dotnet build src/TsubasaSharp.Desktop/TsubasaSharp.Desktop.csproj -c Release
+dotnet build src/Lingran.Cli/Lingran.Cli.csproj -c Release
+dotnet build src/Lingran.ServerHost/Lingran.ServerHost.csproj -c Release
+dotnet build src/Lingran.Desktop/Lingran.Desktop.csproj -c Release
 ```
 
 ### 2. Build a v1.0.0 portable archive
@@ -96,8 +96,8 @@ From a clean tracked tree with Python 3.10+ and the pinned SDK (network access, 
 ```bash
 python packaging/release/build.py --rid linux-x64 --output-dir artifacts/release
 python packaging/release/smoke.py \
-  --bundle artifacts/release/tsubasa-sharp-1.0.0-linux-x64 \
-  --archive artifacts/release/tsubasa-sharp-1.0.0-linux-x64.tar.gz
+  --bundle artifacts/release/lingran-1.0.0-linux-x64 \
+  --archive artifacts/release/lingran-1.0.0-linux-x64.tar.gz
 ```
 
 `--rid` accepts `win-x64`, `linux-x64`, `linux-arm64`, `osx-x64` or `osx-arm64`. The builder stages and verifies pinned MsQuic inputs via `scripts/ci/stage-msquic.py`, publishes each app self-contained (`DebugType=None`, `DebugSymbols=false`, `PublishReadyToRun=false`), replaces any runtime-pack MsQuic binary with the pinned files, copies licenses/templates, and emits `manifest.json`, `sbom.cdx.json`, `SHA256SUMS`, a deterministic archive and `.sha256` sidecar. `--native-dir`, `--offline`, `--archive` and `--dotnet` are available for controlled environments. A dirty tree is refused unless `--allow-dirty` is used for a local non-redistributable trial.
@@ -115,11 +115,11 @@ Outputs are ignored by git. See [packaging/release/README.md](../../packaging/re
 `scripts/ci/stage-msquic.py --rid <rid> --out-dir tmp/native-staged` verifies pinned hashes and writes the matching native files. To publish one app yourself:
 
 ```powershell
-dotnet publish src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj -c Release -r win-x64 --self-contained true -o out/cli -p:PublishReadyToRun=false -p:ErrorOnDuplicatePublishOutputFiles=false
+dotnet publish src/Lingran.Cli/Lingran.Cli.csproj -c Release -r win-x64 --self-contained true -o out/cli -p:PublishReadyToRun=false -p:ErrorOnDuplicatePublishOutputFiles=false
 Copy-Item tmp/native-staged/msquic.dll out/cli/msquic.dll -Force
 ```
 
-The published executable is `out/cli/tsubasa.exe` (no `.exe` on Unix). The same flags publish `TsubasaSharp.ServerHost` and `TsubasaSharp.Desktop`. On Windows, a framework-dependent `dotnet run` or apphost may load an older `msquic.dll` from the .NET shared runtime before the app-local copy; prefer a self-contained archive. On Linux copy the staged `libmsquic.so*` files beside each executable and install `libssl3t64`/`libnuma1`; on macOS copy the staged `libmsquic*.dylib` files beside each executable. Exact pinned files live in `native/msquic/manifest.json` and are staged with `scripts/ci/stage-msquic.py` (`--offline` uses the cache; `--archive` supplies a local artifact).
+The published executable is `out/cli/lingran.exe` (no `.exe` on Unix). The same flags publish `Lingran.ServerHost` and `Lingran.Desktop`. On Windows, a framework-dependent `dotnet run` or apphost may load an older `msquic.dll` from the .NET shared runtime before the app-local copy; prefer a self-contained archive. On Linux copy the staged `libmsquic.so*` files beside each executable and install `libssl3t64`/`libnuma1`; on macOS copy the staged `libmsquic*.dylib` files beside each executable. Exact pinned files live in `native/msquic/manifest.json` and are staged with `scripts/ci/stage-msquic.py` (`--offline` uses the cache; `--archive` supplies a local artifact).
 
 ## TLS assets and permissions
 
@@ -141,11 +141,11 @@ Obtain a certificate from your own CA or a public CA for this walkthrough (manua
 ## Verify the binaries
 
 ```powershell
-.\cli\tsubasa.exe help
-.\server\TsubasaSharp.ServerHost.exe --help
+.\cli\lingran.exe help
+.\server\Lingran.ServerHost.exe --help
 ```
 
-On Unix use `./cli/tsubasa help` and `./server/TsubasaSharp.ServerHost --help`. `tsubasa` exits `0` on success or clean shutdown, `1` when configuration or runtime checks fail, and `2` for usage errors. Errors are written to stderr as `error: <code> [<json-path>]: <message>`. The full command and flag list is in the [CLI reference](cli.md).
+On Unix use `./cli/lingran help` and `./server/Lingran.ServerHost --help`. `lingran` exits `0` on success or clean shutdown, `1` when configuration or runtime checks fail, and `2` for usage errors. Errors are written to stderr as `error: <code> [<json-path>]: <message>`. The full command and flag list is in the [CLI reference](cli.md).
 
 ## Optional extras
 

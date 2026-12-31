@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.RuleSets.Builtin</RootNamespace>
+    <AssemblyName>Lingran.RuleSets.Builtin</AssemblyName>
+    <OutputType>Library</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Lingran.RuleSets\Lingran.RuleSets.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Content\v20261227\*" LogicalName="Lingran.RuleSets.Builtin.Content.v20261227.%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.RuleSets.Builtin.Tests" />
+    <InternalsVisibleTo Include="Lingran.RuleSets.Feed" />
+  </ItemGroup>
+</Project>

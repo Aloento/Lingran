@@ -282,7 +282,7 @@ def collect_nuget_licenses(bundle: Path, inputs: dict) -> dict[tuple[str, str], 
             raise ValueError(f"no license text collected for NuGet package {package_id} {version}")
         declared = f"SPDX expression: {expression}" if expression else f"License file: {metadata['license_file']}"
         notice_lines = [
-            "Tsubasa-Sharp portable release - third-party NuGet package notice",
+            "Lingran portable release - third-party NuGet package notice",
             "",
             f"Package: {package_id}",
             f"Version: {version}",
@@ -427,12 +427,12 @@ def build_sbom(inputs: dict, platform: dict, rid: str, native_stage: dict, bundl
                         "purl": f"pkg:nuget/{quote(package_name, safe='')}@{version}",
                         "licenses": sbom_package_licenses(license_info),
                         "properties": [
-                            {"name": "tsubasa:licenseFiles", "value": ",".join(license_info["license_files"])},
-                            {"name": "tsubasa:licenseNotice", "value": license_info["notice"]},
+                            {"name": "lingran:licenseFiles", "value": ",".join(license_info["license_files"])},
+                            {"name": "lingran:licenseNotice", "value": license_info["notice"]},
                         ],
                     }
                     if metadata.get("license_file"):
-                        component["properties"].append({"name": "tsubasa:licenseFile", "value": metadata["license_file"]})
+                        component["properties"].append({"name": "lingran:licenseFile", "value": metadata["license_file"]})
                     if metadata.get("authors"):
                         component["supplier"] = {"name": metadata["authors"]}
                     if metadata.get("project_url"):
@@ -451,18 +451,18 @@ def build_sbom(inputs: dict, platform: dict, rid: str, native_stage: dict, bundl
                         "purl": f"pkg:nuget/{quote(name, safe='')}@{version}",
                         "licenses": sbom_package_licenses(license_info),
                         "properties": [
-                            {"name": "tsubasa:licenseFiles", "value": ",".join(license_info["license_files"])},
-                            {"name": "tsubasa:licenseNotice", "value": license_info["notice"]},
+                            {"name": "lingran:licenseFiles", "value": ",".join(license_info["license_files"])},
+                            {"name": "lingran:licenseNotice", "value": license_info["notice"]},
                         ],
                     }
                     if metadata.get("license_file"):
-                        component["properties"].append({"name": "tsubasa:licenseFile", "value": metadata["license_file"]})
+                        component["properties"].append({"name": "lingran:licenseFile", "value": metadata["license_file"]})
                     if metadata.get("authors"):
                         component["supplier"] = {"name": metadata["authors"]}
                     if metadata.get("project_url"):
                         component["externalReferences"] = [{"type": "website", "url": metadata["project_url"]}]
                     if library.get("sha512"):
-                        component["properties"].append({"name": "tsubasa:nugetSha512", "value": library["sha512"]})
+                        component["properties"].append({"name": "lingran:nugetSha512", "value": library["sha512"]})
                 components.setdefault(ref, component)
             key_to_ref[key] = ref
             present.setdefault(ref, set()).add(app_id)
@@ -476,9 +476,9 @@ def build_sbom(inputs: dict, platform: dict, rid: str, native_stage: dict, bundl
             "version": app_version,
             "licenses": [{"expression": "AGPL-3.0-only"}],
             "properties": [
-                {"name": "tsubasa:executable", "value": f"{app_id}/{app['executable']}{platform.get('executableSuffix', '')}"},
-                {"name": "tsubasa:depsFile", "value": f"{app_id}/{app['depsFile']}"},
-                {"name": "tsubasa:runtimeIdentifier", "value": rid},
+                {"name": "lingran:executable", "value": f"{app_id}/{app['executable']}{platform.get('executableSuffix', '')}"},
+                {"name": "lingran:depsFile", "value": f"{app_id}/{app['depsFile']}"},
+                {"name": "lingran:runtimeIdentifier", "value": rid},
             ],
         }
         if app_library.get("type") != "project":
@@ -513,12 +513,12 @@ def build_sbom(inputs: dict, platform: dict, rid: str, native_stage: dict, bundl
             {"type": "distribution", "url": source.get("url", "")},
         ],
         "properties": [
-            {"name": "tsubasa:tlsProvider", "value": inputs["nativePins"]["msquic"]["tlsProvider"]},
-            {"name": "tsubasa:runtimeIdentifier", "value": rid},
-            {"name": "tsubasa:sourceKind", "value": source.get("kind", "unknown")},
-            {"name": "tsubasa:sourceSha256", "value": str(source.get("sha256", "")).lower()},
-            {"name": "tsubasa:deliveredPaths", "value": ",".join(delivered_msquic)},
-            {"name": "tsubasa:committedToRepository", "value": "false"},
+            {"name": "lingran:tlsProvider", "value": inputs["nativePins"]["msquic"]["tlsProvider"]},
+            {"name": "lingran:runtimeIdentifier", "value": rid},
+            {"name": "lingran:sourceKind", "value": source.get("kind", "unknown")},
+            {"name": "lingran:sourceSha256", "value": str(source.get("sha256", "")).lower()},
+            {"name": "lingran:deliveredPaths", "value": ",".join(delivered_msquic)},
+            {"name": "lingran:committedToRepository", "value": "false"},
         ],
     }
     native_refs = [msquic_ref]
@@ -539,17 +539,17 @@ def build_sbom(inputs: dict, platform: dict, rid: str, native_stage: dict, bundl
                 {"type": "website", "url": "https://www.wintun.net/"},
             ],
             "properties": [
-                {"name": "tsubasa:committedToRepository", "value": "true"},
-                {"name": "tsubasa:wiredIntoHosts", "value": "true" if pin.get("wiredIntoHosts") else "false"},
-                {"name": "tsubasa:deliveredPaths", "value": ",".join(f"{app['id']}/{pin['file']}" for app in inputs["applications"])},
-                {"name": "tsubasa:note", "value": "Bundled with Windows packages for explicit Windows TUN opt-in; the packaging smoke does not exercise TUN."},
+                {"name": "lingran:committedToRepository", "value": "true"},
+                {"name": "lingran:wiredIntoHosts", "value": "true" if pin.get("wiredIntoHosts") else "false"},
+                {"name": "lingran:deliveredPaths", "value": ",".join(f"{app['id']}/{pin['file']}" for app in inputs["applications"])},
+                {"name": "lingran:note", "value": "Bundled with Windows packages for explicit Windows TUN opt-in; the packaging smoke does not exercise TUN."},
             ],
         }
 
     for ref, component in components.items():
         if ref == root_ref or component["type"] == "application" or ref in native_refs:
             continue
-        component["properties"].append({"name": "tsubasa:presentIn", "value": ",".join(sorted(present.get(ref, set())))})
+        component["properties"].append({"name": "lingran:presentIn", "value": ",".join(sorted(present.get(ref, set())))})
         component["scope"] = "required"
 
     add_dependency(root_ref, app_refs + native_refs)
@@ -566,12 +566,12 @@ def build_sbom(inputs: dict, platform: dict, rid: str, native_stage: dict, bundl
         "description": f"{release['description']} ({rid})",
         "licenses": [{"expression": "AGPL-3.0-only"}],
         "properties": [
-            {"name": "tsubasa:kind", "value": release["kind"]},
-            {"name": "tsubasa:runtimeIdentifier", "value": rid},
-            {"name": "tsubasa:selfContained", "value": "true" if release["selfContained"] else "false"},
-            {"name": "tsubasa:sourceCommit", "value": source_commit},
-            {"name": "tsubasa:sourceDirty", "value": "true" if source_dirty else "false"},
-            {"name": "tsubasa:dotnetSdk", "value": sdk_version},
+            {"name": "lingran:kind", "value": release["kind"]},
+            {"name": "lingran:runtimeIdentifier", "value": rid},
+            {"name": "lingran:selfContained", "value": "true" if release["selfContained"] else "false"},
+            {"name": "lingran:sourceCommit", "value": source_commit},
+            {"name": "lingran:sourceDirty", "value": "true" if source_dirty else "false"},
+            {"name": "lingran:dotnetSdk", "value": sdk_version},
         ],
     }
     dependency_entries = [{"ref": ref, "dependsOn": sorted(depends[ref])} for ref in sorted(depends)]
@@ -585,9 +585,9 @@ def build_sbom(inputs: dict, platform: dict, rid: str, native_stage: dict, bundl
             "tools": {"components": [{"type": "application", "name": "packaging/release/assemble.py", "version": "1"}]},
             "component": root_component,
             "properties": [
-                {"name": "tsubasa:sourceCommit", "value": source_commit},
-                {"name": "tsubasa:sourceDirty", "value": "true" if source_dirty else "false"},
-                {"name": "tsubasa:dotnetSdk", "value": sdk_version},
+                {"name": "lingran:sourceCommit", "value": source_commit},
+                {"name": "lingran:sourceDirty", "value": "true" if source_dirty else "false"},
+                {"name": "lingran:dotnetSdk", "value": sdk_version},
             ],
         },
         "components": [components[ref] for ref in sorted(components)],

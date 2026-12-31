@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.Mobile.Core</RootNamespace>
+    <AssemblyName>Lingran.Mobile.Core</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Lingran.Config/Lingran.Config.csproj" />
+    <ProjectReference Include="../Lingran.L3/Lingran.L3.csproj" />
+    <ProjectReference Include="../Lingran.L3.Quic/Lingran.L3.Quic.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.Mobile.Core.Tests" />
+  </ItemGroup>
+</Project>

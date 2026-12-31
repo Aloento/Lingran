@@ -1,7 +1,7 @@
-# Tsubasa-Sharp
+# Lingran
 
 <p align="center">
-  <img src="assets/branding/Tsubasa-Sharp.jpeg" alt="Tsubasa-Sharp logo" width="160" />
+  <img src="assets/branding/Lingran.jpeg" alt="Lingran logo" width="160" />
 </p>
 
 **一个轻量的 QUIC 代理：承载 TCP，并可选用 UDP；配套一个小巧、失败关闭的出口服务器。**
@@ -13,7 +13,7 @@
 
 ## 它是什么
 
-Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 TLS 1.3 承载到出口服务器。应用使用标准本地代理；客户端通过策略与池选择出口；服务器在连接目标前检查 bearer 令牌与数值目标允许列表。默认配置是 **LegacyV0 QUIC-STREAM/1**，承载可靠的 TCP 出口。UDP DATAGRAM、TCP/UDP FEC、HTTP/3 cover、Windows TUN 与原始 IP L3 都需要显式启用。没有直连回退、开放中继或出口侧 DNS 解析。
+Lingran 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 TLS 1.3 承载到出口服务器。应用使用标准本地代理；客户端通过策略与池选择出口；服务器在连接目标前检查 bearer 令牌与数值目标允许列表。默认配置是 **LegacyV0 QUIC-STREAM/1**，承载可靠的 TCP 出口。UDP DATAGRAM、TCP/UDP FEC、HTTP/3 cover、Windows TUN 与原始 IP L3 都需要显式启用。没有直连回退、开放中继或出口侧 DNS 解析。
 
 ## 功能
 
@@ -40,7 +40,7 @@ Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 T
 1. 获取 [v1.0.0 便携归档或从源码构建](docs/zh-CN/install.md)，校验 `SHA256SUMS`，并运行 `python smoke.py`。
 2. 在服务器上把 `ca.pem`、`server.pem` 与 `server-key.pem` 放入 `pki/`，并让证书与私钥仅属主可访问。
 3. 复制 `config/server.example.json` 为 `server.json`；替换 `edge.example.com`，把模板中的相对路径替换为绝对路径（配置校验器要求绝对路径），并按需调整 `allow`。用绝对 `--store` 签发令牌，然后带 `--allow-external-certificate-files` 运行 `check-config` 与 `serve`。
-4. 复制 `config/client.example.json` 为 `client.json`；设置服务器域名，导出 `TSUBASA_EDGE_A_TOKEN`，用 `tsubasa check-config --config client.json --check-secrets --trust-root pki/ca.pem` 校验，再运行 `tsubasa run --config client.json --trust-root pki/ca.pem`，把应用指向 `127.0.0.1:7890`。
+4. 复制 `config/client.example.json` 为 `client.json`；设置服务器域名，导出 `LINGRAN_EDGE_A_TOKEN`，用 `lingran check-config --config client.json --check-secrets --trust-root pki/ca.pem` 校验，再运行 `lingran run --config client.json --trust-root pki/ca.pem`，把应用指向 `127.0.0.1:7890`。
 
 ## 文档
 
@@ -52,7 +52,7 @@ Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 T
 | [服务器配置](docs/zh-CN/server.md) | 证书、cover 模式、监听器、允许列表、QUIC 配置与令牌 |
 | [客户端配置](docs/zh-CN/client.md) | 代理、节点、池、策略、自定义 DNS、调优、系统代理与 TUN |
 | [协议与模式](docs/zh-CN/protocols.md) | 一览 TCP、UDP、TCP/UDP FEC、HTTP/3 cover 与原始 IP L3 |
-| [CLI 参考](docs/zh-CN/cli.md) | `tsubasa` 与 `ServerHost` 的命令、参数、默认值与退出码 |
+| [CLI 参考](docs/zh-CN/cli.md) | `lingran` 与 `ServerHost` 的命令、参数、默认值与退出码 |
 | [QUIC-FEC/1 TCP 配置](docs/zh-CN/quic-fec.md) | 编码丢包恢复的线格式、credit、校验与限制 |
 | [QUIC-UDP-FEC/1 配置](docs/zh-CN/quic-udp-fec.md) | 仅 UDP 的 tail 重复与自适应 block 校验、线格式、内存上限与 M2 限制 |
 | [QUIC-L3/1 宿主显式启用](docs/zh-CN/l3-host.md) | 原始 IP TUN 隧道：配置、平台支持、证据与缺口 |
@@ -67,21 +67,21 @@ Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 T
 ## 构建与验证
 
 ```powershell
-dotnet restore TsubasaSharp.slnx
-dotnet build TsubasaSharp.slnx -c Release --no-restore
-dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
+dotnet restore Lingran.slnx
+dotnet build Lingran.slnx -c Release --no-restore
+dotnet test Lingran.slnx -c Release --no-build --no-restore
 python scripts/ci/check-v1-tree.py
 python scripts/ci/check-docs.py
 python scripts/v1/privacy-scan.py --tracked
 ```
 
-截至 2026-12-31，本代码树包含两个解决方案共 **94 个项目**：`TsubasaSharp.slnx` 有 87 个（47 个源码、40 个测试），`TsubasaSharp.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试）。`check-v1-tree.py` 校验项目/代码树边界并拒绝已移除的旧项目引用；`check-docs.py` 校验 **19 对双语文档页面**的链接、锚点、引用定义、围栏代码块、表格形态与中英文结构对齐，并自带检查器自测。带日期的测试与 CI 快照见[状态与限制](docs/zh-CN/status.md)，QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。`origin/main` 最后记录的托管全绿 CI 是**提交 4c610085 的 run 52965820860**，早于旧项目移除。本文档代码树合并了 main `469e56b1`、后续的 `a9bb571c`（FEC 回环测试稳定性修复，固定服务端 FEC 时钟）以及 `f955a02b`（UDP-FEC 默认值与按桶计费的内存核算，以及产品自有 Windows L3 客户端 ICMP 防火墙允许规则）；这里没有记录这些合并或本文档分支的托管 CI 运行。
+截至 2026-12-31，本代码树包含两个解决方案共 **94 个项目**：`Lingran.slnx` 有 87 个（47 个源码、40 个测试），`Lingran.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试）。`check-v1-tree.py` 校验项目/代码树边界并拒绝已移除的旧项目引用；`check-docs.py` 校验 **19 对双语文档页面**的链接、锚点、引用定义、围栏代码块、表格形态与中英文结构对齐，并自带检查器自测。带日期的测试与 CI 快照见[状态与限制](docs/zh-CN/status.md)，QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。`origin/main` 最后记录的托管全绿 CI 是**提交 4c610085 的 run 52965820860**，早于旧项目移除。本文档代码树合并了 main `469e56b1`、后续的 `a9bb571c`（FEC 回环测试稳定性修复，固定服务端 FEC 时钟）以及 `f955a02b`（UDP-FEC 默认值与按桶计费的内存核算，以及产品自有 Windows L3 客户端 ICMP 防火墙允许规则）；这里没有记录这些合并或本文档分支的托管 CI 运行。
 
 构建要求、固定 SDK、暂存原生运行时与原生门控测试命令见[开发与测试](docs/zh-CN/development.md)。v1.0.0 便携发布流水线位于 [packaging/release](packaging/release/README.md)：为 Windows x64、Linux x64/arm64 与 macOS x64/arm64 构建 CLI、ServerHost 与 Desktop 预览的确定性归档，打包 CI 产出的带明确标注 Android 调试签名预览与未签名 iOS 模拟器预览，在对应原生运行器上验证，并汇总校验和/SBOM 来源。`packaging/windows-x64/` 仅保留随 Windows 归档打包的 PowerShell smoke 脚本；归档构建器为 `packaging/release/build.py`。这些是未签名便携归档，不是安装器、签名软件包，也不是带标签的 GitHub Release；`service/README.md` 中说明可选的 C# ServerHost `service` 命令，不会自动安装，其真实服务管理器安装与运行时也未经资格验证。
 
 ## 许可
 
-Tsubasa-Sharp 以 **AGPL-3.0-only** 授权。完整文本见 [LICENSE](LICENSE)，第三方声明见 [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES.md)。
+Lingran 以 **AGPL-3.0-only** 授权。完整文本见 [LICENSE](LICENSE)，第三方声明见 [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES.md)。
 
 ---
 

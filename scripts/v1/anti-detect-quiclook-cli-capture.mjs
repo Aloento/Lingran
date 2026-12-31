@@ -1,6 +1,6 @@
 // Capture fresh first flights from the shipped CLI lookProfile=u2Look path through a local UDP relay,
 // run them through the approved H3/H4 oracle, and write a provenance-bearing evidence report.
-// Usage: node scripts/v1/anti-detect-quiclook-cli-capture.mjs --out <dir> --cli-exe <tsubasa.exe> --server-exe <TsubasaSharp.ServerHost.exe> --refsite-exe <RefSite.exe> --probe-dll <TsubasaSharp.QuicLook.Probe.dll> --dotnet <dotnet.exe> --reports <reports-dir> --evidence <u2-invariants-dir> [--count 6] [--source-commit <sha>]
+// Usage: node scripts/v1/anti-detect-quiclook-cli-capture.mjs --out <dir> --cli-exe <lingran.exe> --server-exe <Lingran.ServerHost.exe> --refsite-exe <RefSite.exe> --probe-dll <Lingran.QuicLook.Probe.dll> --dotnet <dotnet.exe> --reports <reports-dir> --evidence <u2-invariants-dir> [--count 6] [--source-commit <sha>]
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -120,7 +120,7 @@ try {
   const evidence = {
     schemaVersion: 1, runId: RUN_ID, capturedAt: new Date().toISOString(), sourceCommit, gitHeadAtRun: gitHead, worktreeCleanAtRun: gitStatus.length === 0,
     kind: 'actual-cli-lookProfile-u2Look', lookProfile: 'u2Look', captureCount: count, lookName, echo: { ip: ECHO_IP, port: echoPort, payloadBytes },
-    binaries: { cliExe: { path: cliExe, bytes: fs.statSync(cliExe).size, sha256: shaFile(cliExe) }, cliQuicLookDll: { sha256: shaFile(path.join(path.dirname(cliExe), 'TsubasaSharp.QuicLook.dll')) }, serverExe: { path: serverExe, sha256: shaFile(serverExe) }, serverMsQuicDll: { sha256: shaFile(path.join(path.dirname(serverExe), 'msquic.dll')) }, probeDll: { path: probeDll, sha256: shaFile(probeDll) } },
+    binaries: { cliExe: { path: cliExe, bytes: fs.statSync(cliExe).size, sha256: shaFile(cliExe) }, cliQuicLookDll: { sha256: shaFile(path.join(path.dirname(cliExe), 'Lingran.QuicLook.dll')) }, serverExe: { path: serverExe, sha256: shaFile(serverExe) }, serverMsQuicDll: { sha256: shaFile(path.join(path.dirname(serverExe), 'msquic.dll')) }, probeDll: { path: probeDll, sha256: shaFile(probeDll) } },
     probe: provenance,
     captureCheck: { passed: check.status === 0, reportFile: 'capture-check.json', reportSha256: shaFile(checkPath) },
     u2Reference: { passed: ref.status === 0, reportFile: 'u2-reference-check.json', reportSha256: shaFile(refPath) },

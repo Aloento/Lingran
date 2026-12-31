@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/protocols.md) · [Documentation index](index.md)
 
-Tsubasa-Sharp offers three explicit profiles in the QUIC-STREAM/1 family — LegacyV0 (default), QUIC-FEC/1 (opt-in TCP profile), and http3Exit (opt-in HTTP/3 cover profile) — plus two opt-in host modes: legacy Windows TUN and raw-IP QUIC-L3/1. Profiles do not negotiate with each other and there is no silent fallback: client and server must use the same profile. The one explicit retry is client-only QUIC-FEC/1 `fec.allowPlainFallback`, which retries plain v1 only when the server refuses the FEC ALPN before any bearer bytes are sent. This page is an overview; complete flags are in the [CLI reference](cli.md).
+Lingran offers three explicit profiles in the QUIC-STREAM/1 family — LegacyV0 (default), QUIC-FEC/1 (opt-in TCP profile), and http3Exit (opt-in HTTP/3 cover profile) — plus two opt-in host modes: legacy Windows TUN and raw-IP QUIC-L3/1. Profiles do not negotiate with each other and there is no silent fallback: client and server must use the same profile. The one explicit retry is client-only QUIC-FEC/1 `fec.allowPlainFallback`, which retries plain v1 only when the server refuses the FEC ALPN before any bearer bytes are sent. This page is an overview; complete flags are in the [CLI reference](cli.md).
 
 | Capability | Status in this tree | Default? | Key condition |
 | :--- | :--- | :--- | :--- |
@@ -68,7 +68,7 @@ Server fragment (inside `quicStream`):
 }
 ```
 
-On Linux, high-throughput UDP DATAGRAM deployments need the operator to set `net.core.rmem_max >= 32 MiB`. MsQuic sets its socket receive buffer itself; Tsubasa-Sharp documents this requirement and never changes `net.core.*` sysctls. `network-tuning` manages only TCP memory settings.
+On Linux, high-throughput UDP DATAGRAM deployments need the operator to set `net.core.rmem_max >= 32 MiB`. MsQuic sets its socket receive buffer itself; Lingran documents this requirement and never changes `net.core.*` sysctls. `network-tuning` manages only TCP memory settings.
 
 `socketReceiveBufferBytes` only bounds the connected UDP exit socket's requested receive buffer; it never changes TCP sockets or kernel sysctls. The server `QuicStreamServerStatistics` snapshot exposes `DatagramsReceived`, `DatagramIngressDropped`, `DatagramQueueDropped`, `DatagramPoolFullDropped`, `DatagramTooLargeDropped`, and `DatagramExitDropped` so operators can see where best-effort datagrams were shed.
 
@@ -101,7 +101,7 @@ The CLI flag `--quic-udp-fec-mode` selects `tail` (default), `block`, or `both`.
 
 The cover and QUIC endpoint share the certificate snapshot. Certificate rotation affects new handshakes; established connections keep the certificate they negotiated. The client validates the configured server name against its explicit trust roots, negotiates TLS 1.3 and HTTP/3 only, and does not fall back to TCP, HTTP/1.1, or HTTP/2. It first sends an unauthenticated cover GET probe, then authenticated tunnel requests.
 
-An authenticated exit request is an HTTP/3 POST with exact headers `Content-Type: application/x-ts1-exit`, `x-tsubasa-exit: 1`, and a bearer token. Its body begins with the `TcpExitProtocol` open header (IPv4 9 bytes / IPv6 21 bytes). A successful response has status 200, `Content-Type: application/octet-stream`, `Cache-Control: no-store`, and a body beginning with `[1, TcpExitStatus]` followed by raw relay bytes. Requests with missing or invalid authentication pass unchanged to the ordinary cover pipeline.
+An authenticated exit request is an HTTP/3 POST with exact headers `Content-Type: application/x-ts1-exit`, `x-lingran-exit: 1`, and a bearer token. Its body begins with the `TcpExitProtocol` open header (IPv4 9 bytes / IPv6 21 bytes). A successful response has status 200, `Content-Type: application/octet-stream`, `Cache-Control: no-store`, and a body beginning with `[1, TcpExitStatus]` followed by raw relay bytes. Requests with missing or invalid authentication pass unchanged to the ordinary cover pipeline.
 
 Server shape (also set `profile: http3Exit` inside `quicStream`):
 
@@ -113,7 +113,7 @@ Server shape (also set `profile: http3Exit` inside `quicStream`):
   "bind": "0.0.0.0",
   "port": 443,
   "profile": "http3Exit",
-  "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
+  "tokenStoreDirectory": "C:\\lingran\\example-tokens",
   "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ]
 }
 ```
@@ -125,7 +125,7 @@ Client shape:
   {
     "id": "edge-a",
     "endpoint": "https://edge.example.com/",
-    "credential": { "kind": "environment", "name": "TSUBASA_EDGE_A_TOKEN" }
+    "credential": { "kind": "environment", "name": "LINGRAN_EDGE_A_TOKEN" }
   }
 ],
 "quicStream": { "profile": "http3Exit" }
@@ -133,7 +133,7 @@ Client shape:
 
 Limits: TCP exit only; `udpExit`, `enableDatagrams`, `fec`, and `udpFec` are rejected; `--tls12-compatibility` is rejected; no WebTransport, 0-RTT, or HTTP/3 datagrams. Kestrel transport defaults are used and the LegacyV0 tuning fields do not override HTTP/3 transport settings. Production hardening and anti-detection qualification are not claimed. Native H3 ServerHost and Cover test groups run in CI on Windows and Ubuntu x64 only; see [Development](development.md).
 
-Client look profile `u2Look` is a separate explicit client-only opt-in layered on `http3Exit`: set `quicStream.lookProfile: u2Look` alongside `quicStream.profile: http3Exit`. Default or omitted `lookProfile` uses the platform MsQuic HTTP/3 stack; `u2Look` selects the managed U2 look stack in `TsubasaSharp.QuicLook` for CLI and Desktop. The server schema, cover/exit semantics, and tunnel authentication are unchanged. `u2Look` requires `http3Exit`, fixes the U2 receive-window, buffer, and flow-control values, accepts only CUBIC, and rejects explicit non-default receive-window/buffer tuning and DATAGRAM; there is no silent fallback to the platform stack. Measured loopback throughput remains about 2× slower than native MsQuic on large transfers; no speed-win or final anti-detection qualification is claimed, and the u2Look anti-detection evaluation has not passed.
+Client look profile `u2Look` is a separate explicit client-only opt-in layered on `http3Exit`: set `quicStream.lookProfile: u2Look` alongside `quicStream.profile: http3Exit`. Default or omitted `lookProfile` uses the platform MsQuic HTTP/3 stack; `u2Look` selects the managed U2 look stack in `Lingran.QuicLook` for CLI and Desktop. The server schema, cover/exit semantics, and tunnel authentication are unchanged. `u2Look` requires `http3Exit`, fixes the U2 receive-window, buffer, and flow-control values, accepts only CUBIC, and rejects explicit non-default receive-window/buffer tuning and DATAGRAM; there is no silent fallback to the platform stack. Measured loopback throughput remains about 2× slower than native MsQuic on large transfers; no speed-win or final anti-detection qualification is claimed, and the u2Look anti-detection evaluation has not passed.
 
 ## Windows TUN
 
@@ -147,23 +147,23 @@ Client route/address backends exist for Linux, Windows, and macOS. Evidence is p
 
 ## Desktop preview
 
-`TsubasaSharp.Desktop` is an unsigned Avalonia developer preview (also included in portable archives, without GUI launch in archive smoke) that shares `Desktop.Runtime`. It defaults to `legacyV0` with TCP exits only and DATAGRAM disabled; it also supports the explicit opt-in `quicStream.profile: http3Exit` (optionally client-only `lookProfile: u2Look`), still with TCP exits only and DATAGRAM disabled. QUIC-FEC/1 is not wired into Desktop. It does not provide TUN, system-proxy control, Fake-IP, LAN sharing, L3, or persistence. Start it from a portable archive using the bundle README, or from source with `dotnet run --project src/TsubasaSharp.Desktop`.
+`Lingran.Desktop` is an unsigned Avalonia developer preview (also included in portable archives, without GUI launch in archive smoke) that shares `Desktop.Runtime`. It defaults to `legacyV0` with TCP exits only and DATAGRAM disabled; it also supports the explicit opt-in `quicStream.profile: http3Exit` (optionally client-only `lookProfile: u2Look`), still with TCP exits only and DATAGRAM disabled. QUIC-FEC/1 is not wired into Desktop. It does not provide TUN, system-proxy control, Fake-IP, LAN sharing, L3, or persistence. Start it from a portable archive using the bundle README, or from source with `dotnet run --project src/Lingran.Desktop`.
 
 ## System proxy
 
-Set `systemProxy.enabled: true` in the client configuration and pass per-run consent: `--system-proxy-consent <windows|linux-gnome|macos>` plus `--system-proxy-app-data <existing-absolute-directory>`. macOS also requires `--system-proxy-service <name>`. Consent flags with `systemProxy.enabled: false` are rejected. Normal exit restores the previous proxy settings. If a run is interrupted, the journal blocks a new start until you run `tsubasa system-proxy-recover` with the same consent and app-data arguments; `tsubasa system-proxy-restore` performs an explicit restore. Changes are never implicit. Real OS proxy mutation is not verified in this tree. L3 conflicts with `systemProxy.enabled`.
+Set `systemProxy.enabled: true` in the client configuration and pass per-run consent: `--system-proxy-consent <windows|linux-gnome|macos>` plus `--system-proxy-app-data <existing-absolute-directory>`. macOS also requires `--system-proxy-service <name>`. Consent flags with `systemProxy.enabled: false` are rejected. Normal exit restores the previous proxy settings. If a run is interrupted, the journal blocks a new start until you run `lingran system-proxy-recover` with the same consent and app-data arguments; `lingran system-proxy-restore` performs an explicit restore. Changes are never implicit. Real OS proxy mutation is not verified in this tree. L3 conflicts with `systemProxy.enabled`.
 
 ## Linux network tuning
 
 Linux-only and never invoked by `run` or `check-config`:
 
 ```bash
-tsubasa network-tuning status
-sudo tsubasa network-tuning apply --consent [--persist]
-sudo tsubasa network-tuning restore --consent
+lingran network-tuning status
+sudo lingran network-tuning apply --consent [--persist]
+sudo lingran network-tuning restore --consent
 ```
 
-`apply` and `restore` require effective root and `--consent`. `apply` may raise only the maximum of `net.ipv4.tcp_wmem` and `net.ipv4.tcp_rmem`, up to 32 MiB, preserving minimum and default values. It never reads or writes `net.core.*`. The change is host-global for the current Linux network namespace and affects all TCP sockets, not only Tsubasa-Sharp. `--persist` installs `/etc/sysctl.d/90-tsubasa-tcp-autotune.conf`; the journal lives at `/var/lib/tsubasa-sharp/tcp-autotune/journal.json`. There is no automatic restore. Tests use a fake filesystem only.
+`apply` and `restore` require effective root and `--consent`. `apply` may raise only the maximum of `net.ipv4.tcp_wmem` and `net.ipv4.tcp_rmem`, up to 32 MiB, preserving minimum and default values. It never reads or writes `net.core.*`. The change is host-global for the current Linux network namespace and affects all TCP sockets, not only Lingran. `--persist` installs `/etc/sysctl.d/90-lingran-tcp-autotune.conf`; the journal lives at `/var/lib/lingran/tcp-autotune/journal.json`. There is no automatic restore. Tests use a fake filesystem only.
 
 ---
 

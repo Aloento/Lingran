@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.RuleSets.Feed</RootNamespace>
+    <AssemblyName>Lingran.RuleSets.Feed</AssemblyName>
+    <OutputType>Library</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Lingran.RuleSets.Builtin\Lingran.RuleSets.Builtin.csproj" />
+    <ProjectReference Include="..\Lingran.RuleSets\Lingran.RuleSets.csproj" />
+    <ProjectReference Include="..\Lingran.RuleSets.Update\Lingran.RuleSets.Update.csproj" />
+    <ProjectReference Include="..\Lingran.RuleSets.Tool\Lingran.RuleSets.Tool.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.RuleSets.Feed.Tests" />
+    <InternalsVisibleTo Include="lingran" />
+    <InternalsVisibleTo Include="Lingran.Cli.Tests" />
+  </ItemGroup>
+</Project>

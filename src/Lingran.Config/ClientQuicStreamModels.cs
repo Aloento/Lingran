@@ -1,0 +1,74 @@
+namespace Lingran.Config;
+
+/// <summary>Optional client-only wire-look profile layered on the HTTP/3 exit carrier.</summary>
+public enum QuicStreamLookProfile
+{
+    /// <summary>No look emulation: the platform HTTP/3 client uses its normal TLS/QUIC stack.</summary>
+    Default = 0,
+
+    /// <summary>Managed client-only U2 look profile for the HTTP/3 exit carrier.</summary>
+    U2Look = 1,
+}
+
+/// <summary>
+/// Optional tuning for the client QUIC-STREAM/1 carrier (ALPN <c>ts1-quic-stream/1</c>).
+/// QUIC-STREAM/1 is the v1 client path whenever this section is omitted; omission simply
+/// keeps the measured profile defaults. Trust anchors are supplied by the operator with the
+/// CLI --trust-root file and are never stored in config.
+/// </summary>
+public sealed record ClientQuicStreamConfig
+{
+    /// <summary>Carrier profile used for every configured node. Omitted in JSON means <see cref="QuicStreamProfile.LegacyV0"/>.</summary>
+    public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.LegacyV0;
+
+    /// <summary>Optional client-only wire-look profile. Omitted in JSON means <see cref="QuicStreamLookProfile.Default"/>; <c>u2Look</c> requires <see cref="QuicStreamProfile.Http3Exit"/>.</summary>
+    public QuicStreamLookProfile LookProfile { get; init; } = QuicStreamLookProfile.Default;
+
+    /// <summary>Per-stream QUIC receive window; power of two in 1..64 MiB. Defaults to 16 MiB.</summary>
+    public int StreamReceiveWindowBytes { get; init; } = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
+
+    /// <summary>Per-stream receive buffer in 4 KiB..1 MiB. Defaults to 64 KiB.</summary>
+    public int StreamReceiveBufferBytes { get; init; } = ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
+
+    /// <summary>Connection-level QUIC flow-control window; power of two in 4 KiB..256 MiB. Defaults to 64 MiB.</summary>
+    public int ConnectionFlowControlWindowBytes { get; init; } = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
+
+    /// <summary>Bounded congestion control algorithm. Defaults to CUBIC; BBR is explicit A/B only.</summary>
+    public QuicStreamCongestionControl CongestionControl { get; init; } = QuicStreamCongestionControl.Cubic;
+
+    /// <summary>Opt-in RFC 9221 QUIC DATAGRAM offer for the optional UDP exit. Default false.</summary>
+    public bool EnableDatagrams { get; init; }
+
+    /// <summary>Opt-in QUIC-FEC/1 tuning; disabled by default.</summary>
+    public QuicStreamFecConfig Fec { get; init; } = new();
+
+    /// <summary>Opt-in QUIC-UDP-FEC/1 tuning for best-effort UDP exit datagrams; disabled by default.</summary>
+    public QuicStreamUdpFecConfig UdpFec { get; init; } = new();
+
+    public bool Equals(ClientQuicStreamConfig? other) =>
+        other is not null
+        && Profile == other.Profile
+        && LookProfile == other.LookProfile
+        && StreamReceiveWindowBytes == other.StreamReceiveWindowBytes
+        && StreamReceiveBufferBytes == other.StreamReceiveBufferBytes
+        && ConnectionFlowControlWindowBytes == other.ConnectionFlowControlWindowBytes
+        && CongestionControl == other.CongestionControl
+        && EnableDatagrams == other.EnableDatagrams
+        && Equals(Fec, other.Fec)
+        && Equals(UdpFec, other.UdpFec);
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Profile);
+        hash.Add(LookProfile);
+        hash.Add(StreamReceiveWindowBytes);
+        hash.Add(StreamReceiveBufferBytes);
+        hash.Add(ConnectionFlowControlWindowBytes);
+        hash.Add(CongestionControl);
+        hash.Add(EnableDatagrams);
+        hash.Add(Fec);
+        hash.Add(UdpFec);
+        return hash.ToHashCode();
+    }
+}

@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.ServerHost.Tests</RootNamespace>
+    <AssemblyName>Lingran.ServerHost.Tests</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Lingran.ServerHost\Lingran.ServerHost.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.Config\Lingran.Config.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.Cover\Lingran.Cover.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.Auth\Lingran.Auth.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.Acme\Lingran.Acme.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.Acme.Hosting\Lingran.Acme.Hosting.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.QuicStreams\Lingran.QuicStreams.csproj" />
+    <ProjectReference Include="..\Lingran.Acme.Tests\Lingran.Acme.Tests.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <Import Project="..\..\eng\MsQuicNative.targets" />
+</Project>

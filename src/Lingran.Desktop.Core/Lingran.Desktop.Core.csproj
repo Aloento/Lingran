@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.Desktop.Core</RootNamespace>
+    <AssemblyName>Lingran.Desktop.Core</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Lingran.Config\Lingran.Config.csproj" />
+    <ProjectReference Include="..\Lingran.Diagnostics\Lingran.Diagnostics.csproj" />
+    <ProjectReference Include="..\Lingran.Desktop.Runtime\Lingran.Desktop.Runtime.csproj" />
+    <ProjectReference Include="..\Lingran.Nodes\Lingran.Nodes.csproj" />
+  </ItemGroup>
+</Project>

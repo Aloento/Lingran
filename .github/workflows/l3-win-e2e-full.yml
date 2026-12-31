@@ -82,23 +82,23 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
-          dotnet restore tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
+          dotnet restore tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
           if ($LASTEXITCODE -ne 0) { throw "Windows restore failed: $LASTEXITCODE" }
-          dotnet build tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
+          dotnet build tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
           if ($LASTEXITCODE -ne 0) { throw "Windows build failed: $LASTEXITCODE" }
 
       - name: Run managed L3 host unit tests (platform + real PowerShell session protocol)
         shell: pwsh
         env:
-          TSUBASHARP_L3_WINDOWS_WINDIVERT_TEST: ""
-          TSUBASHARP_L3_WINDOWS_GATEWAY_TEST: ""
-          TSUBASHARP_L3_WINDIVERT_TEST: ""
-          TSUBASHARP_L3_WINDOWS_E2E_TEST: ""
-          TSUBASHARP_L3_WINDOWS_WSL_E2E: ""
+          LINGRAN_L3_WINDOWS_WINDIVERT_TEST: ""
+          LINGRAN_L3_WINDOWS_GATEWAY_TEST: ""
+          LINGRAN_L3_WINDIVERT_TEST: ""
+          LINGRAN_L3_WINDOWS_E2E_TEST: ""
+          LINGRAN_L3_WINDOWS_WSL_E2E: ""
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
-          dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll --filter "FullyQualifiedName~WindowsL3ClientTunPlatformTests|FullyQualifiedName~WindowsL3ClientTunPowerShellSessionTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath tmp/l3-win-unit-tests.log
+          dotnet test tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll --filter "FullyQualifiedName~WindowsL3ClientTunPlatformTests|FullyQualifiedName~WindowsL3ClientTunPowerShellSessionTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath tmp/l3-win-unit-tests.log
           exit $LASTEXITCODE
 
       - name: Install WSL2 Ubuntu-24.04, Linux tools and .NET SDK 11.0.101
@@ -135,17 +135,17 @@ jobs:
           $setup = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u $setupWin 2>&1 | Out-String).Trim()
           Write-Host "WSL archive=$archive msquic=$msquic setup=$setup"
           if ($archive -notmatch '^/' -or $msquic -notmatch '^/' -or $setup -notmatch '^/') { throw 'wslpath translation failed for repo snapshot, libmsquic or setup script' }
-          & wsl.exe -d Ubuntu-24.04 -- bash $setup --root /opt/tsubasa --archive $archive --msquic $msquic
+          & wsl.exe -d Ubuntu-24.04 -- bash $setup --root /opt/lingran --archive $archive --msquic $msquic
           if ($LASTEXITCODE -ne 0) { throw "Linux test build failed: $LASTEXITCODE" }
 
       - name: Run Windows client socket E2E against WSL2 Linux kernel gateway
         shell: pwsh
         env:
-          TSUBASHARP_L3_WINDOWS_WSL_E2E: "1"
-          TSUBASHARP_MSQUIC_INTEGRATION: "1"
-          TSUBASHARP_L3_WINDOWS_WINTUN_DLL: ${{ github.workspace }}/native/win-x64/wintun/wintun.dll
-          TSUBASHARP_L3_WINDOWS_WSL_STATE_DIR: ${{ github.workspace }}/tmp/l3-wsl-e2e-state
-          TSUBASHARP_L3_WINDOWS_E2E_EVIDENCE: ${{ github.workspace }}/tmp/l3-wsl-e2e-evidence.txt
+          LINGRAN_L3_WINDOWS_WSL_E2E: "1"
+          LINGRAN_MSQUIC_INTEGRATION: "1"
+          LINGRAN_L3_WINDOWS_WINTUN_DLL: ${{ github.workspace }}/native/win-x64/wintun/wintun.dll
+          LINGRAN_L3_WINDOWS_WSL_STATE_DIR: ${{ github.workspace }}/tmp/l3-wsl-e2e-state
+          LINGRAN_L3_WINDOWS_E2E_EVIDENCE: ${{ github.workspace }}/tmp/l3-wsl-e2e-evidence.txt
         run: |
           $ErrorActionPreference = 'Continue'
           $PSNativeCommandUseErrorActionPreference = $false
@@ -161,7 +161,7 @@ jobs:
           if (-not $wslState.StartsWith('/')) { Write-Host 'WSL state directory path translation failed'; exit 1 }
           $gwOut = Join-Path $PWD 'tmp/l3-wsl-gateway.out'
           $gwErr = Join-Path $PWD 'tmp/l3-wsl-gateway.err'
-          $gwArgs = @('-d','Ubuntu-24.04','--','bash','/opt/tsubasa/scripts/v1/l3-wsl-win-client-gateway.sh','--root','/opt/tsubasa','--state',$wslState,'--families','ipv4','--msquic','/opt/tsubasa/tmp/native-staged/libmsquic.so.2')
+          $gwArgs = @('-d','Ubuntu-24.04','--','bash','/opt/lingran/scripts/v1/l3-wsl-win-client-gateway.sh','--root','/opt/lingran','--state',$wslState,'--families','ipv4','--msquic','/opt/lingran/tmp/native-staged/libmsquic.so.2')
           $gw = Start-Process -FilePath 'wsl.exe' -ArgumentList $gwArgs -PassThru -NoNewWindow -RedirectStandardOutput $gwOut -RedirectStandardError $gwErr
           $ready = Join-Path $stateDir 'ready.json'
           $gatewayFailure = Join-Path $stateDir 'gateway-failure.txt'
@@ -180,7 +180,7 @@ jobs:
           Write-Host 'WSL_GATEWAY_READY'
           # Let the host vEthernet (WSL) adapter/default-route state settle before the client platform hashes its baseline.
           Start-Sleep -Seconds 12
-          & dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll --filter "FullyQualifiedName~WindowsL3WslClientEndToEndTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath tmp/l3-wsl-e2e-real-gates.log
+          & dotnet test tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll --filter "FullyQualifiedName~WindowsL3WslClientEndToEndTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath tmp/l3-wsl-e2e-real-gates.log
           $testRc = $LASTEXITCODE
           Write-Host "WINDOWS_WSL_E2E_TEST_EXIT=$testRc"
           $waitMs = if ($testRc -eq 0) { 120000 } else { 15000 }

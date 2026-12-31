@@ -125,13 +125,13 @@ class DocumentationCheckerTests(unittest.TestCase):
         self.assertIn("table row has 3 columns; header has 2", output)
 
     def test_over_escaped_windows_drive_path_fails(self) -> None:
-        bad_path = r'"path": "C:\\\\tsubasa\\\\pki\\\\server.pem"'
+        bad_path = r'"path": "C:\\\\lingran\\\\pki\\\\server.pem"'
         bad_doc = '```json\n{\n  ' + bad_path + '\n}\n```\n'
         self.pair("# A\n\n" + bad_doc, "# 甲\n\n" + bad_doc)
         code, output = self.run_check()
         self.assertEqual(code, 1)
         self.assertIn("over-escaped Windows drive path", output)
-        good_path = r'"path": "C:\\tsubasa\\pki\\server.pem"'
+        good_path = r'"path": "C:\\lingran\\pki\\server.pem"'
         good_doc = '```json\n{\n  ' + good_path + '\n}\n```\n'
         self.pair("# A\n\n" + good_doc, "# 甲\n\n" + good_doc)
         code, output = self.run_check()

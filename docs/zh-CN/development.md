@@ -19,38 +19,38 @@
 ```powershell
 python scripts/ci/stage-msquic.py --rid win-x64 --out-dir tmp/native-staged
 $msquic = 'tmp/native-staged/msquic.dll'
-dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=$msquic
-dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=$msquic
-dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=$msquic
+dotnet restore Lingran.slnx -p:MsQuicNativeDll=$msquic
+dotnet build Lingran.slnx -c Release --no-restore -p:MsQuicNativeDll=$msquic
+dotnet test Lingran.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=$msquic
 ```
 
 Linux x64 使用 `libmsquic.so.2`；macOS 为主机 RID 使用 `libmsquic.dylib`（`osx-arm64` 或 `osx-x64`）：
 
 ```bash
 python3 scripts/ci/stage-msquic.py --rid linux-x64 --out-dir tmp/native-staged
-export TSUBASHARP_MSQUIC_INTEGRATION=1
-dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
-dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
-dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
+export LINGRAN_MSQUIC_INTEGRATION=1
+dotnet restore Lingran.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
+dotnet build Lingran.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
+dotnet test Lingran.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
 ```
 
 在 macOS 上，为宿主架构暂存固定 dylib（`osx-arm64` 或 `osx-x64`；Apple Silicon 用 `osx-arm64`，Intel 用 `osx-x64`），并传入 `libmsquic.dylib`：
 
 ```bash
 python3 scripts/ci/stage-msquic.py --rid osx-arm64 --out-dir tmp/native-staged
-export TSUBASHARP_MSQUIC_INTEGRATION=1
-dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
-dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
-dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+export LINGRAN_MSQUIC_INTEGRATION=1
+dotnet restore Lingran.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+dotnet build Lingran.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+dotnet test Lingran.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
 ```
 
 暂存会生成 `libmsquic.dylib`，以及版本别名 `libmsquic.2.dylib` 与 `libmsquic.2.6.5.dylib`。`libmsquic.dylib` 是 `System.Net.Quic` 在 macOS 上加载的名称；`Http3NativeRuntime` 也接受这些暂存的版本别名。
 
 `-p:MsQuicNativeDll` 只让原生测试项目针对当前主机 RID（或显式提供的 RID）自包含，并把库复制到测试程序集旁边。相对路径从仓库根目录解析。不提供该参数时，构建为纯托管模式，原生测试被跳过。辅助脚本按 `native/msquic/manifest.json` 校验每个归档和成员，缺失或不匹配即失败。
 
-原生门控用例是回环测试。CI 会暂存固定运行时，并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控套件。`macos-native` 任务在 macOS 15 arm64（`osx-arm64`）与 Intel（`osx-x64`）上使用固定 dylib，完整运行 `QuicStreams.Tests` 与 `CLI.Tests` 项目以及选中的 ServerHost 原生组（4 项测试），并断言选中的测试无跳过。H3 `ServerHostHttp3NativeTests` 组与 Cover HTTP/3 原生测试在 Windows/Ubuntu x64 原生任务上运行，不在 `macos-native` 筛选范围内。`build-test` 的 macOS 任务运行纯托管套件，包括单独的 Network.framework TLS 1.3 显式启用步骤。CI 还会使用暂存库交叉构建 `win-arm64` 与 `linux-arm64` 的 CLI/ServerHost 输出，但不执行它们。Linux L3 网关真实 netns 门禁（`scripts/v1/l3-linux-netns-test.sh`，需要 root）、`src/TsubasaSharp.L3.Hosts/README.md` 记录的 macOS 网关真实内核门禁，以及独立的 `.github/workflows/v1-macos-l3-client-gate.yml` macOS 客户端 utun 门禁（CI 运行 `52734662828`；并在 main `650bcc98` 的运行 `52740444092` 中再次通过）均独立于这些主 CI 回环任务，也不计入主 CI 矩阵。这些测试不覆盖远程节点、有损网络、移动平台或 OpenWrt，也不是生产资格验证。
+原生门控用例是回环测试。CI 会暂存固定运行时，并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控套件。`macos-native` 任务在 macOS 15 arm64（`osx-arm64`）与 Intel（`osx-x64`）上使用固定 dylib，完整运行 `QuicStreams.Tests` 与 `CLI.Tests` 项目以及选中的 ServerHost 原生组（4 项测试），并断言选中的测试无跳过。H3 `ServerHostHttp3NativeTests` 组与 Cover HTTP/3 原生测试在 Windows/Ubuntu x64 原生任务上运行，不在 `macos-native` 筛选范围内。`build-test` 的 macOS 任务运行纯托管套件，包括单独的 Network.framework TLS 1.3 显式启用步骤。CI 还会使用暂存库交叉构建 `win-arm64` 与 `linux-arm64` 的 CLI/ServerHost 输出，但不执行它们。Linux L3 网关真实 netns 门禁（`scripts/v1/l3-linux-netns-test.sh`，需要 root）、`src/Lingran.L3.Hosts/README.md` 记录的 macOS 网关真实内核门禁，以及独立的 `.github/workflows/v1-macos-l3-client-gate.yml` macOS 客户端 utun 门禁（CI 运行 `52734662828`；并在 main `650bcc98` 的运行 `52740444092` 中再次通过）均独立于这些主 CI 回环任务，也不计入主 CI 矩阵。这些测试不覆盖远程节点、有损网络、移动平台或 OpenWrt，也不是生产资格验证。
 
-本代码树包含两个解决方案共 **94 个项目**：`TsubasaSharp.slnx` 有 87 个（47 个源码、40 个测试），`TsubasaSharp.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试）。带日期的测试套件与 CI 快照记录在[状态与限制](status.md)；跳过测试不计为通过。iOS 托管套件与原生门控测试仍按下文说明显式启用。
+本代码树包含两个解决方案共 **94 个项目**：`Lingran.slnx` 有 87 个（47 个源码、40 个测试），`Lingran.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试）。带日期的测试套件与 CI 快照记录在[状态与限制](status.md)；跳过测试不计为通过。iOS 托管套件与原生门控测试仍按下文说明显式启用。
 
 组合服务端的本地主动探测基线可通过 [ADR-0001](../adr/ADR-0001-anti-detect-hardening.md) 所述的原生门控验收测试复现：
 
@@ -68,7 +68,7 @@ python scripts/ci/stage-msquic.py --check-manifest
 python scripts/v1/privacy-scan.py --tracked
 ```
 
-- `check-v1-tree.py` 校验解决方案和筛选器恰好列出已跟踪的 `*.csproj` 文件，没有已退休项目引用或目录。代码树当前有 **94 个项目**：`TsubasaSharp.slnx` 中 87 个（47 个源码、40 个测试），移动解决方案中 7 个（5 个源码、2 个测试）。
+- `check-v1-tree.py` 校验解决方案和筛选器恰好列出已跟踪的 `*.csproj` 文件，没有已退休项目引用或目录。代码树当前有 **94 个项目**：`Lingran.slnx` 中 87 个（47 个源码、40 个测试），移动解决方案中 7 个（5 个源码、2 个测试）。
 - `check-docs.py` 校验中英文页面集合一致、两个 README 都参与检查、本地行内/HTML/引用式链接与定义（含 Markdown 锚点）可解析，以及每对页面具有相同的有序标题级别结构、围栏代码块语言序列、表格形态（行数与列数）、链接数量和引用定义数量；还会拒绝未闭合或不匹配的围栏、损坏的表格行和过度转义的 Windows 盘符路径。代码树当前有 **19 对页面**；`python -m unittest scripts/ci/test_check_docs.py -v` 运行检查器回归自测。
 - `privacy-scan.py --tracked` 扫描已跟踪文件中的禁止私有/密钥内容，必须无发现。
 - `stage-msquic.py --check-manifest` 在不访问网络的情况下校验固定 MsQuic 产物 manifest。
@@ -92,8 +92,8 @@ python scripts/v1/privacy-scan.py --tracked
 ```bash
 python packaging/release/build.py --rid linux-x64 --output-dir artifacts/release
 python packaging/release/smoke.py \
-  --bundle artifacts/release/tsubasa-sharp-1.0.0-linux-x64 \
-  --archive artifacts/release/tsubasa-sharp-1.0.0-linux-x64.tar.gz
+  --bundle artifacts/release/lingran-1.0.0-linux-x64 \
+  --archive artifacts/release/lingran-1.0.0-linux-x64.tar.gz
 ```
 
 `--rid` 接受 `win-x64`、`linux-x64`、`linux-arm64`、`osx-x64` 和 `osx-arm64`。`build.py` 校验版本一致，除非加 `--allow-dirty` 否则拒绝脏的跟踪树，暂存并哈希校验 MsQuic，发布 CLI/ServerHost/Desktop，用固定集合替换运行时包中的 MsQuic 文件，并收集许可证、配置模板、SBOM/校验和 manifest 和 `smoke.py`。输出进入 `artifacts/release/`（被 git 忽略）：bundle 目录、确定性压缩包和 `.sha256` 伴生文件。`smoke.py` 校验校验和与 manifest 覆盖、PE/ELF/Mach-O 架构、原生固定版本、内置许可证/SBOM、模板 schema，以及（除非跳过）使用合成 PKI/令牌的真实打包回环流。CI 中使用 `--expected-commit <sha>`。

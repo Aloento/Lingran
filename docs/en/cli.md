@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/cli.md) · [Documentation index](index.md) · [Quick start](quick-start.md)
 
-This page lists the command-line surfaces implemented by the two product CLIs in this tree: `tsubasa` (client) and `TsubasaSharp.ServerHost` (server). Flags are taken from the current parsers, not from protocol wishes. Configuration shapes and behavior are described in [Client](client.md), [Server](server.md), and [Protocols and modes](protocols.md).
+This page lists the command-line surfaces implemented by the two product CLIs in this tree: `lingran` (client) and `Lingran.ServerHost` (server). Flags are taken from the current parsers, not from protocol wishes. Configuration shapes and behavior are described in [Client](client.md), [Server](server.md), and [Protocols and modes](protocols.md).
 
 ## Conventions
 
@@ -14,16 +14,16 @@ This page lists the command-line surfaces implemented by the two product CLIs in
 ## Client commands
 
 ```text
-tsubasa help
-tsubasa check-config --config <file> [options]
-tsubasa simulate-policy --config <file> --facts <file> [--rule-set-store <directory>]
-tsubasa run --config <file> [options]
-tsubasa system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]
-tsubasa system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]
-tsubasa rule-sets-bootstrap --store <directory>
-tsubasa network-tuning status
-tsubasa network-tuning apply --consent [--persist]
-tsubasa network-tuning restore --consent
+lingran help
+lingran check-config --config <file> [options]
+lingran simulate-policy --config <file> --facts <file> [--rule-set-store <directory>]
+lingran run --config <file> [options]
+lingran system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]
+lingran system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]
+lingran rule-sets-bootstrap --store <directory>
+lingran network-tuning status
+lingran network-tuning apply --consent [--persist]
+lingran network-tuning restore --consent
 ```
 
 | Command | Purpose |
@@ -52,7 +52,7 @@ tsubasa network-tuning restore --consent
 | `--rule-set-store <dir>` | `check-config`, `simulate-policy`, `run` | Use the active bundle of an initialized local rule-set store instead of the embedded catalog. |
 | `--store <dir>` | `rule-sets-bootstrap` | Destination for offline initialization. |
 | `--consent` | `network-tuning apply`, `network-tuning restore` | Required acknowledgement for the host-global TCP memory change. |
-| `--persist` | `network-tuning apply` | Also install `/etc/sysctl.d/90-tsubasa-tcp-autotune.conf`. |
+| `--persist` | `network-tuning apply` | Also install `/etc/sysctl.d/90-lingran-tcp-autotune.conf`. |
 | `-h`, `--help` | All client commands | Print usage. |
 
 ### System proxy options
@@ -130,13 +130,13 @@ See [QUIC-UDP-FEC/1](quic-udp-fec.md) for the adaptive behavior and measured lim
 ## ServerHost commands
 
 ```text
-TsubasaSharp.ServerHost serve --config <file> [options]
-TsubasaSharp.ServerHost check-config --config <file> [options]
-TsubasaSharp.ServerHost token <issue|list|revoke|rotate> --store <absolute-directory> [options]
-TsubasaSharp.ServerHost token issue --store <absolute-directory> --label <label> [--lifetime-days 1-90] [--output <absolute-new-file>]
-TsubasaSharp.ServerHost token list --store <absolute-directory>
-TsubasaSharp.ServerHost token revoke --store <absolute-directory> --id <guid>
-TsubasaSharp.ServerHost token rotate --store <absolute-directory> --id <guid> [--lifetime-days 1-90] [--output <absolute-new-file>]
+Lingran.ServerHost serve --config <file> [options]
+Lingran.ServerHost check-config --config <file> [options]
+Lingran.ServerHost token <issue|list|revoke|rotate> --store <absolute-directory> [options]
+Lingran.ServerHost token issue --store <absolute-directory> --label <label> [--lifetime-days 1-90] [--output <absolute-new-file>]
+Lingran.ServerHost token list --store <absolute-directory>
+Lingran.ServerHost token revoke --store <absolute-directory> --id <guid>
+Lingran.ServerHost token rotate --store <absolute-directory> --id <guid> [--lifetime-days 1-90] [--output <absolute-new-file>]
 ```
 
 | Command | Purpose |

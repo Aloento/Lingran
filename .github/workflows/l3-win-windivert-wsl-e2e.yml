@@ -98,26 +98,26 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
-          dotnet restore tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
+          dotnet restore tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
           if ($LASTEXITCODE -ne 0) { throw "Windows restore failed: $LASTEXITCODE" }
-          dotnet build tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
+          dotnet build tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
           if ($LASTEXITCODE -ne 0) { throw "Windows build failed: $LASTEXITCODE" }
 
       - name: Run managed L3 hosts unit tests (real gates gated off)
         shell: pwsh
         env:
-          TSUBASHARP_L3_WINDOWS_WINDIVERT_TEST: ""
-          TSUBASHARP_L3_WINDOWS_GATEWAY_TEST: ""
-          TSUBASHARP_L3_WINDIVERT_TEST: ""
-          TSUBASHARP_L3_WINDOWS_E2E_TEST: ""
-          TSUBASHARP_L3_WINDOWS_E2E_PROBE: ""
-          TSUBASHARP_L3_WINDOWS_WSL_E2E: ""
-          TSUBASHARP_L3_WINDOWS_WINDIVERT_WSL_E2E: ""
-          TSUBASHARP_L3_E2E_TEST: ""
+          LINGRAN_L3_WINDOWS_WINDIVERT_TEST: ""
+          LINGRAN_L3_WINDOWS_GATEWAY_TEST: ""
+          LINGRAN_L3_WINDIVERT_TEST: ""
+          LINGRAN_L3_WINDOWS_E2E_TEST: ""
+          LINGRAN_L3_WINDOWS_E2E_PROBE: ""
+          LINGRAN_L3_WINDOWS_WSL_E2E: ""
+          LINGRAN_L3_WINDOWS_WINDIVERT_WSL_E2E: ""
+          LINGRAN_L3_E2E_TEST: ""
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
-          dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll --logger "console;verbosity=minimal" 2>&1 | Tee-Object -FilePath tmp/l3-win-unit-tests.log
+          dotnet test tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll --logger "console;verbosity=minimal" 2>&1 | Tee-Object -FilePath tmp/l3-win-unit-tests.log
           exit $LASTEXITCODE
 
       - name: Install WSL2 Ubuntu-24.04, Linux tools and .NET SDK 11.0.101
@@ -154,17 +154,17 @@ jobs:
           $setup = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u $setupWin 2>&1 | Out-String).Trim()
           Write-Host "WSL archive=$archive msquic=$msquic setup=$setup"
           if ($archive -notmatch '^/' -or $msquic -notmatch '^/' -or $setup -notmatch '^/') { throw 'wslpath translation failed for repo snapshot, libmsquic or setup script' }
-          & wsl.exe -d Ubuntu-24.04 -- bash $setup --root /opt/tsubasa --archive $archive --msquic $msquic
+          & wsl.exe -d Ubuntu-24.04 -- bash $setup --root /opt/lingran --archive $archive --msquic $msquic
           if ($LASTEXITCODE -ne 0) { throw "Linux test build failed: $LASTEXITCODE" }
 
       - name: Run WSL2 Linux client against Windows WinDivert server gateway
         shell: pwsh
         env:
-          TSUBASHARP_L3_WINDOWS_WINDIVERT_WSL_E2E: "1"
-          TSUBASHARP_MSQUIC_INTEGRATION: "1"
-          TSUBASHARP_L3_WINDOWS_WINTUN_DLL: ${{ github.workspace }}/native/win-x64/wintun/wintun.dll
-          TSUBASHARP_L3_WINDOWS_WINDIVERT_WSL_STATE_DIR: ${{ github.workspace }}/tmp/l3-windivert-wsl-state
-          TSUBASHARP_L3_WINDOWS_E2E_EVIDENCE: ${{ github.workspace }}/tmp/l3-windivert-wsl-evidence.txt
+          LINGRAN_L3_WINDOWS_WINDIVERT_WSL_E2E: "1"
+          LINGRAN_MSQUIC_INTEGRATION: "1"
+          LINGRAN_L3_WINDOWS_WINTUN_DLL: ${{ github.workspace }}/native/win-x64/wintun/wintun.dll
+          LINGRAN_L3_WINDOWS_WINDIVERT_WSL_STATE_DIR: ${{ github.workspace }}/tmp/l3-windivert-wsl-state
+          LINGRAN_L3_WINDOWS_E2E_EVIDENCE: ${{ github.workspace }}/tmp/l3-windivert-wsl-evidence.txt
         run: |
           $ErrorActionPreference = 'Continue'
           $PSNativeCommandUseErrorActionPreference = $false
@@ -179,13 +179,13 @@ jobs:
           if ($wslState -notmatch '^/') { Write-Host 'WSL state directory path translation failed'; exit 1 }
           $clientOut = Join-Path $PWD 'tmp/l3-windivert-wsl-client.out'
           $clientErr = Join-Path $PWD 'tmp/l3-windivert-wsl-client.err'
-          $clientArgs = @('-d','Ubuntu-24.04','--','bash','/opt/tsubasa/scripts/v1/l3-wsl-windivert-client.sh','--root','/opt/tsubasa','--state',$wslState,'--families','all','--msquic','/opt/tsubasa/tmp/native-staged/libmsquic.so.2')
+          $clientArgs = @('-d','Ubuntu-24.04','--','bash','/opt/lingran/scripts/v1/l3-wsl-windivert-client.sh','--root','/opt/lingran','--state',$wslState,'--families','all','--msquic','/opt/lingran/tmp/native-staged/libmsquic.so.2')
           $client = Start-Process -FilePath 'wsl.exe' -ArgumentList $clientArgs -PassThru -NoNewWindow -RedirectStandardOutput $clientOut -RedirectStandardError $clientErr
           Start-Sleep -Seconds 3
           Write-Host "WSL_CLIENT_PROCESS_STARTED pid=$($client.Id) exited=$($client.HasExited)"
-          $env:TSUBASHARP_L3_WINDIVERT_DLL_DIR = (Resolve-Path 'tmp/windivert/WinDivert-2.2.2-A/x64').Path
+          $env:LINGRAN_L3_WINDIVERT_DLL_DIR = (Resolve-Path 'tmp/windivert/WinDivert-2.2.2-A/x64').Path
           $gatewayLog = Join-Path $PWD 'tmp/l3-win-windivert-wsl-gateway.log'
-          & dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll --filter "FullyQualifiedName~WindowsWinDivertWslClientEndToEndTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath $gatewayLog
+          & dotnet test tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll --filter "FullyQualifiedName~WindowsWinDivertWslClientEndToEndTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath $gatewayLog
           $testRc = $LASTEXITCODE
           Write-Host "WINDOWS_WINDIVERT_WSL_E2E_TEST_EXIT=$testRc"
           $waitMs = if ($testRc -eq 0) { 120000 } else { 20000 }

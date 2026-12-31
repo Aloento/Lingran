@@ -10,6 +10,6 @@
     <Description>Vendored, modified MIT-licensed copy of Meziantou.Framework.MsQuic 1.0.4 adding typed QUIC receive-window settings.</Description>
   </PropertyGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="TsubasaSharp.MsQuic.Tests" />
+    <InternalsVisibleTo Include="Lingran.MsQuic.Tests" />
   </ItemGroup>
 </Project>

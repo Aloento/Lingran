@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.MsQuic</RootNamespace>
+    <AssemblyName>Lingran.MsQuic</AssemblyName>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <Description>Native MsQuic connection statistics snapshot used by the QUIC-STREAM/1 host.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Meziantou.Framework.MsQuic/Meziantou.Framework.MsQuic.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.MsQuic.Tests" />
+  </ItemGroup>
+</Project>

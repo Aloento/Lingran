@@ -79,16 +79,16 @@ class ArchiveTests(unittest.TestCase):
             root = Path(directory)
             bundle = root / "bundle"
             write(bundle / "README.md", "hello\n")
-            write(bundle / "cli" / "tsubasa", "#!/bin/sh\n")
-            files = {"README.md": bundle / "README.md", "cli/tsubasa": bundle / "cli" / "tsubasa"}
+            write(bundle / "cli" / "lingran", "#!/bin/sh\n")
+            files = {"README.md": bundle / "README.md", "cli/lingran": bundle / "cli" / "lingran"}
             manifest = {"platform": "linux"}
-            executable_paths = smoke.manifest_executable_paths(manifest, [{"executable": "cli/tsubasa"}], set())
-            self.assertEqual(executable_paths, {"cli/tsubasa"})
-            windows_paths = smoke.manifest_executable_paths({"platform": "windows"}, [{"executable": "cli/tsubasa.exe"}], set())
-            self.assertEqual(windows_paths, {"cli/tsubasa.exe"})
+            executable_paths = smoke.manifest_executable_paths(manifest, [{"executable": "cli/lingran"}], set())
+            self.assertEqual(executable_paths, {"cli/lingran"})
+            windows_paths = smoke.manifest_executable_paths({"platform": "windows"}, [{"executable": "cli/lingran.exe"}], set())
+            self.assertEqual(windows_paths, {"cli/lingran.exe"})
             archive = root / "bundle.tar.gz"
             for mode, should_pass in ((0o644, False), (0o755, True)):
-                release_common.write_tar_gz(bundle, bundle.name, archive, {"cli/tsubasa": mode})
+                release_common.write_tar_gz(bundle, bundle.name, archive, {"cli/lingran": mode})
                 write(root / (archive.name + ".sha256"),
                       hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + archive.name + "\n")
                 if should_pass:
@@ -179,7 +179,7 @@ class ServerExampleTemplateTests(unittest.TestCase):
             text = build.render_server_example_template(REPO_ROOT, "packaging/release/templates/server.example.json", platform)
             self.assertNotIn("@SERVER_ROOT@", text)
             data = json.loads(text)
-            root = "C:/ProgramData/TsubasaSharp" if platform["os"] == "windows" else "/etc/tsubasa-sharp"
+            root = "C:/ProgramData/Lingran" if platform["os"] == "windows" else "/etc/lingran"
             certificate = data["certificate"]["certificate"]["path"]
             private_key = data["certificate"]["privateKey"]["path"]
             store = data["quicStream"]["tokenStoreDirectory"]
@@ -195,10 +195,10 @@ class ServerExampleTemplateTests(unittest.TestCase):
         for rid, platform in inputs["platforms"].items():
             readme = build.render_bundle_readme(REPO_ROOT, inputs, rid, platform, "e" * 40)
             self.assertNotIn("{{", readme, rid)
-            root = "C:/ProgramData/TsubasaSharp" if platform["os"] == "windows" else "/etc/tsubasa-sharp"
+            root = "C:/ProgramData/Lingran" if platform["os"] == "windows" else "/etc/lingran"
             prefix = "" if platform["os"] == "windows" else "sudo "
-            server_executable = ("server\\TsubasaSharp.ServerHost.exe" if platform["os"] == "windows"
-                                 else "./server/TsubasaSharp.ServerHost")
+            server_executable = ("server\\Lingran.ServerHost.exe" if platform["os"] == "windows"
+                                 else "./server/Lingran.ServerHost")
             self.assertIn(f'{prefix}{server_executable} token issue --store "{root}/tokens" --label quickstart', readme, rid)
             self.assertIn(f'{prefix}{server_executable} check-config --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
             self.assertIn(f'{prefix}{server_executable} serve --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
@@ -212,9 +212,9 @@ class ServerExampleTemplateTests(unittest.TestCase):
                 self.assertNotIn("sudo", readme.lower(), rid)
             else:
                 self.assertIn(f"chmod 600 {root}/pki/server.pem {root}/pki/server-key.pem", readme, rid)
-                self.assertIn(f'sudo ./server/TsubasaSharp.ServerHost token issue --store "{root}/tokens" --label quickstart', readme, rid)
-                self.assertIn(f'sudo ./server/TsubasaSharp.ServerHost check-config --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
-                self.assertIn(f'sudo ./server/TsubasaSharp.ServerHost serve --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
+                self.assertIn(f'sudo ./server/Lingran.ServerHost token issue --store "{root}/tokens" --label quickstart', readme, rid)
+                self.assertIn(f'sudo ./server/Lingran.ServerHost check-config --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
+                self.assertIn(f'sudo ./server/Lingran.ServerHost serve --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
                 self.assertNotIn('sudo ./cli/', readme, rid)
                 self.assertIn("the server commands below run with `sudo`; the client commands remain unprivileged", readme, rid)
                 self.assertIn("use `sudo` for server-side commands on Unix", readme, rid)
@@ -257,10 +257,10 @@ class ServicePackagingTests(unittest.TestCase):
         readme = build.render_bundle_readme(REPO_ROOT, inputs, "win-x64", platform, "e" * 40)
         self.assertNotIn("sudo", readme.lower())
         self.assertNotIn("On Unix the template's deployment root", readme)
-        for forbidden in ("tsubasa-server-service.sh", "install-server-service.ps1",
+        for forbidden in ("lingran-server-service.sh", "install-server-service.ps1",
                           "uninstall-server-service.ps1", "systemd unit template", "launchd plist template"):
             self.assertNotIn(forbidden, readme)
-        for needle in ("server\\TsubasaSharp.ServerHost.exe service install --config C:/ProgramData/TsubasaSharp/server.json --name tsubasa-sharp-server --dry-run",
+        for needle in ("server\\Lingran.ServerHost.exe service install --config C:/ProgramData/Lingran/server.json --name lingran-server --dry-run",
                        "C# ServerHost command", "service/README.md"):
             self.assertIn(needle, readme)
 
@@ -276,9 +276,9 @@ class AssembleTests(unittest.TestCase):
             inputs["configTemplates"] = []
             inputs_path = root / "inputs.json"
             inputs_path.write_text(json.dumps(inputs), encoding="utf-8")
-            bundle = root / "tsubasa-sharp-1.0.0-win-x64"
+            bundle = root / "lingran-1.0.0-win-x64"
             cli = bundle / "cli"
-            write(cli / "tsubasa.exe", b"MZ" + b"\x00" * 200)
+            write(cli / "lingran.exe", b"MZ" + b"\x00" * 200)
             write(cli / "msquic.dll", b"MZ" + b"\x00" * 200)
             write(cli / "wintun.dll", b"MZ" + b"\x00" * 200)
             nuget_root = root / "nuget"
@@ -306,8 +306,8 @@ class AssembleTests(unittest.TestCase):
                     "Example.FilePkg/1.2.3": {"type": "package", "sha512": "synthetic-file"},
                 },
             }
-            write(cli / "tsubasa.deps.json", json.dumps(deps))
-            write(cli / "tsubasa.runtimeconfig.json", "{}")
+            write(cli / "lingran.deps.json", json.dumps(deps))
+            write(cli / "lingran.runtimeconfig.json", "{}")
             write(bundle / "README.md", "test bundle\n")
             msquic = cli / "msquic.dll"
             wintun = cli / "wintun.dll"
@@ -393,12 +393,12 @@ class MobileAndIndexTests(unittest.TestCase):
     def test_ios_simulator_package_marks_unsigned_unverified(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            app = root / "TsubasaSharp.Mobile.iOS.app"
+            app = root / "Lingran.Mobile.iOS.app"
             macho = b"\xcf\xfa\xed\xfe" + b"\x00" * 60
-            write(app / "TsubasaSharp.Mobile.iOS", macho)
+            write(app / "Lingran.Mobile.iOS", macho)
             write(app / "Info.plist", "plist\n")
-            appex = app / "PlugIns" / "TsubasaSharp.Mobile.iOS.Tunnel.appex"
-            write(appex / "TsubasaSharp.Mobile.iOS.Tunnel", macho)
+            appex = app / "PlugIns" / "Lingran.Mobile.iOS.Tunnel.appex"
+            write(appex / "Lingran.Mobile.iOS.Tunnel", macho)
             write(appex / "Info.plist", "plist\n")
             output = root / "out"
             completed = subprocess.run([
@@ -406,7 +406,7 @@ class MobileAndIndexTests(unittest.TestCase):
                 "--kind", "ios-simulator", "--app", str(app), "--output-dir", str(output), "--allow-dirty",
             ], text=True, capture_output=True)
             self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
-            bundle_name = "tsubasa-sharp-1.0.0-ios-simulator-unsigned"
+            bundle_name = "lingran-1.0.0-ios-simulator-unsigned"
             manifest = json.loads((output / bundle_name / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["kind"], "ios-simulator-unsigned-artifact")
             self.assertFalse(manifest["runtimeVerified"])
@@ -418,7 +418,7 @@ class MobileAndIndexTests(unittest.TestCase):
             self.assertEqual(sbom["metadata"]["component"]["version"], "1.0.0")
             with zipfile.ZipFile(output / (bundle_name + ".zip")) as archive:
                 infos = {info.filename: info for info in archive.infolist()}
-                exe_info = infos[f"{bundle_name}/app/{app.name}/TsubasaSharp.Mobile.iOS"]
+                exe_info = infos[f"{bundle_name}/app/{app.name}/Lingran.Mobile.iOS"]
                 self.assertEqual(exe_info.external_attr >> 16, 0o100755)
 
     def test_release_index_verifies_all_expected_assets(self) -> None:
@@ -436,9 +436,9 @@ class MobileAndIndexTests(unittest.TestCase):
                 ("ios-simulator-unsigned", "iossimulator-arm64", "ios-simulator-unsigned-artifact", "ios", "arm64", "zip"),
             ]
             for suffix, rid, kind, platform_name, arch, archive_format in expected:
-                bundle_name = f"tsubasa-sharp-1.0.0-{suffix}"
+                bundle_name = f"lingran-1.0.0-{suffix}"
                 manifest = {
-                    "schemaVersion": 1, "kind": kind, "name": "tsubasa-sharp", "version": "1.0.0",
+                    "schemaVersion": 1, "kind": kind, "name": "lingran", "version": "1.0.0",
                     "runtimeIdentifier": rid, "platform": platform_name, "architecture": arch,
                     "source": {"commit": commit, "dirty": False},
                 }

@@ -53,23 +53,23 @@ jobs:
           Get-NetRoute -AddressFamily IPv6 -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -eq '::/0' } | Select-Object DestinationPrefix, InterfaceIndex, NextHop, RouteMetric | Format-Table -AutoSize | Out-String | Write-Host
 
       - name: Build L3 hosts tests (Release)
-        run: dotnet build tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --nologo
+        run: dotnet build tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --nologo
 
       - name: Unit tests (fake host/WFP/TUN; real tests gated off)
         env:
-          TSUBASHARP_L3_WINDOWS_GATEWAY_TEST: ""
-          TSUBASHARP_L3_WINDOWS_GATEWAY_EVIDENCE: ""
-        run: dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --nologo --logger "console;verbosity=normal"
+          LINGRAN_L3_WINDOWS_GATEWAY_TEST: ""
+          LINGRAN_L3_WINDOWS_GATEWAY_EVIDENCE: ""
+        run: dotnet test tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --no-build --nologo --logger "console;verbosity=normal"
 
       - name: Real Windows kernel gateway gates (elevated runner)
         shell: pwsh
         env:
-          TSUBASHARP_L3_WINDOWS_GATEWAY_TEST: "1"
-          TSUBASHARP_L3_WINDOWS_GATEWAY_EVIDENCE: ${{ github.workspace }}/tmp/l3-win-gateway-evidence.txt
+          LINGRAN_L3_WINDOWS_GATEWAY_TEST: "1"
+          LINGRAN_L3_WINDOWS_GATEWAY_EVIDENCE: ${{ github.workspace }}/tmp/l3-win-gateway-evidence.txt
         run: |
           New-Item -ItemType Directory -Force -Path tmp | Out-Null
           if (Test-Path tmp/l3-win-gateway-evidence.txt) { Remove-Item tmp/l3-win-gateway-evidence.txt -Force }
-          & dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --nologo --filter "FullyQualifiedName~WindowsGatewayIntegrationTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath tmp/l3-win-gateway-real-gates.log
+          & dotnet test tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --no-build --nologo --filter "FullyQualifiedName~WindowsGatewayIntegrationTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath tmp/l3-win-gateway-real-gates.log
           $rc = $LASTEXITCODE
           Write-Host "dotnet test exit code: $rc"
           if (Test-Path tmp/l3-win-gateway-evidence.txt) {

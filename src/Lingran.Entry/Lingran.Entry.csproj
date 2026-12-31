@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.Entry</RootNamespace>
+    <AssemblyName>Lingran.Entry</AssemblyName>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.Entry.Tests" />
+    <InternalsVisibleTo Include="Lingran.QuicStreams" />
+  </ItemGroup>
+</Project>

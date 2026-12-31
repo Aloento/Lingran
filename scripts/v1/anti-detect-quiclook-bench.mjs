@@ -1,6 +1,6 @@
 // Local M4 benchmark harness for the shipped CLI lookProfile=u2Look path, the default MsQuic HTTP/3
 // look, and the official upstream U2 UDP forwarder. Loopback results are local engineering data, not WAN claims.
-// Usage: node scripts/v1/anti-detect-quiclook-bench.mjs --out <dir> --cli-exe <tsubasa.exe> --server-exe <TsubasaSharp.ServerHost.exe> --refsite-exe <RefSite.exe> [--upstream-client-exe <exe> --upstream-server-exe <exe>] [options]
+// Usage: node scripts/v1/anti-detect-quiclook-bench.mjs --out <dir> --cli-exe <lingran.exe> --server-exe <Lingran.ServerHost.exe> --refsite-exe <RefSite.exe> [--upstream-client-exe <exe> --upstream-server-exe <exe>] [options]
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -103,7 +103,7 @@ function makeCliConfig(proxyPort, targetPort, lookProfile, echoPort) {
 }
 async function startCli(name, lookProfile, targetPort, token, echoPort, metricsFile = null, timeoutMs = 30000) {
   const proxyPort = await freeTcp(); const cfgPath = path.join(PRIV, name + '.json'); fs.writeFileSync(cfgPath, JSON.stringify(makeCliConfig(proxyPort, targetPort, lookProfile, echoPort), null, 2));
-  const env = { QUICLOOK_BENCH_TOKEN: token }; if (metricsFile) { try { fs.unlinkSync(metricsFile); } catch {} env.TSUBASHARP_CLI_BENCH_METRICS = metricsFile; }
+  const env = { QUICLOOK_BENCH_TOKEN: token }; if (metricsFile) { try { fs.unlinkSync(metricsFile); } catch {} env.LINGRAN_CLI_BENCH_METRICS = metricsFile; }
   const t0 = now(); const rec = start(name, cliExe, ['run', '--config', cfgPath, '--trust-root', path.join(PKI, 'root.pem')], env);
   const ok = await waitFor(() => (/run: listening on 127\.0\.0\.1:/.test(rec.out()) && /exit: edge-a state=Connected carrier=QUIC-STREAM\/1/.test(rec.out())) || rec.exitInfo, timeoutMs, 5);
   const connectedMs = now() - t0; if (!ok || rec.exitInfo) { const err = rec.err().slice(-500); const out = rec.out().slice(-500); await stop(rec); throw new Error('CLI ' + name + ' did not connect: ' + (err || out)); }
@@ -138,10 +138,10 @@ async function u2Flows(localPort, flows, bytesEach) {
   const results = await Promise.all(workers); const totalMs = now() - start; const ok = results.every((r) => r.ok && r.received === bytesEach); return { ok, flows, bytesEach, totalMs, aggregateThroughputMbps: flows * bytesEach * 2 * 8 / (totalMs / 1000) / 1e6, results };
 }
 
-async function u2FlowsMulti(targetPort, upstreamSessionKey, flows, bytesEach) { const clients = []; let results = []; const started = now(); try { for (let i = 0; i < flows; i++) clients.push(await startU2Client('u2-flow-' + i, targetPort, upstreamSessionKey)); const workers = clients.map((c) => u2StreamEcho(c.localPort, bytesEach, 1024, 32, 60000)); results = await Promise.all(workers); } catch (e) { results = [{ ok: false, error: String(e.message || e) }]; } finally { for (const c of clients) await stop(c.rec); } const totalMs = now() - started; const ok = results.length === flows && results.every((r) => r.ok && r.bytes === bytesEach); return { ok, flows, bytesEach, totalMs, note: 'upstream UDP packet-mode forwarder measured with one fresh U2 client per flow; tsubasa benchmark used eight SOCKS5 streams over one tunnel', aggregateThroughputMbps: ok ? flows * bytesEach * 2 * 8 / (totalMs / 1000) / 1e6 : (results.reduce((a, r) => a + (r.bytes || 0), 0) * 2 * 8 / (totalMs / 1000) / 1e6), results }; }
+async function u2FlowsMulti(targetPort, upstreamSessionKey, flows, bytesEach) { const clients = []; let results = []; const started = now(); try { for (let i = 0; i < flows; i++) clients.push(await startU2Client('u2-flow-' + i, targetPort, upstreamSessionKey)); const workers = clients.map((c) => u2StreamEcho(c.localPort, bytesEach, 1024, 32, 60000)); results = await Promise.all(workers); } catch (e) { results = [{ ok: false, error: String(e.message || e) }]; } finally { for (const c of clients) await stop(c.rec); } const totalMs = now() - started; const ok = results.length === flows && results.every((r) => r.ok && r.bytes === bytesEach); return { ok, flows, bytesEach, totalMs, note: 'upstream UDP packet-mode forwarder measured with one fresh U2 client per flow; lingran benchmark used eight SOCKS5 streams over one tunnel', aggregateThroughputMbps: ok ? flows * bytesEach * 2 * 8 / (totalMs / 1000) / 1e6 : (results.reduce((a, r) => a + (r.bytes || 0), 0) * 2 * 8 / (totalMs / 1000) / 1e6), results }; }
 const report = { schemaVersion: 1, runId: RUN_ID, startedAt: new Date().toISOString(), host: { platform: process.platform, release: os.release(), cpus: os.cpus().length, cpu: os.cpus()[0]?.model || '', node: process.version, echoIp: ECHO_IP }, config: { handshakeRuns, bulkSeconds, idleSeconds, flows: flowCount, flowBytes, sizes, impairment: { lossPctEachDirection: impairLossPct, oneWayDelayMs: impairDelayMs, handshakeRuns: impairHandshakeRuns, echoRuns: impairEchoRuns } }, binaries: {}, results: {} };
 function fileInfo(p) { return fs.existsSync(p) ? { path: p, bytes: fs.statSync(p).size, sha256: shaFile(p) } : null; }
-report.binaries = { cliExe: fileInfo(cliExe), cliQuicLookDll: fileInfo(path.join(path.dirname(cliExe), 'TsubasaSharp.QuicLook.dll')), serverExe: fileInfo(serverExe), serverMsQuicDll: fileInfo(path.join(path.dirname(serverExe), 'msquic.dll')), upstreamClientExe: fileInfo(upstreamClientExe), upstreamServerExe: fileInfo(upstreamServerExe) };
+report.binaries = { cliExe: fileInfo(cliExe), cliQuicLookDll: fileInfo(path.join(path.dirname(cliExe), 'Lingran.QuicLook.dll')), serverExe: fileInfo(serverExe), serverMsQuicDll: fileInfo(path.join(path.dirname(serverExe), 'msquic.dll')), upstreamClientExe: fileInfo(upstreamClientExe), upstreamServerExe: fileInfo(upstreamServerExe) };
 report.sourceCommit = opt('source-commit', spawnSync('git', ['-C', REPO, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim());
 
 let exitCode = 0; const tokenHolder = {}; let serverPort = 0; let echoPort = 0; let upstreamSessionKey = ''; let upstreamPort = 0; let upstreamRelay = null; let cliImpairRelay = null;
@@ -156,7 +156,7 @@ try {
   const scfgPath = path.join(PRIV, 'server.json'); fs.writeFileSync(scfgPath, JSON.stringify(serverCfg, null, 2));
   const server = start('server', serverExe, ['serve', '--config', scfgPath, '--allow-external-certificate-files'], {});
   if (!(await waitFor(() => /serve: listening/.test(server.out()) || server.exitInfo, 20000))) throw new Error('server not ready'); await sleep(250);
-  const candidates = [{ id: 'tsubasa-default-msquic-h3', lookProfile: null }, { id: 'tsubasa-u2look', lookProfile: 'u2Look' }];
+  const candidates = [{ id: 'lingran-default-msquic-h3', lookProfile: null }, { id: 'lingran-u2look', lookProfile: 'u2Look' }];
   if (!skipCandidates) for (const candidate of candidates) {
     console.log('== ' + candidate.id + ' =='); const r = {}; report.results[candidate.id] = r;
     const hs = []; for (let i = 0; i < handshakeRuns; i++) { let ctx = null; try { ctx = await startCli('hs-' + candidate.id + '-' + i, candidate.lookProfile, serverPort, tokenHolder.token, echoPort); hs.push(ctx.connectedMs); } catch (e) { hs.push(null); r.handshakeErrors = [...(r.handshakeErrors || []), String(e.message || e)]; } finally { if (ctx) await stop(ctx.rec); } }

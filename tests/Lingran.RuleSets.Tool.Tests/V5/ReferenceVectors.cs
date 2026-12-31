@@ -1,0 +1,23 @@
+namespace Lingran.RuleSets.Tool.Tests.V5;
+
+/// <summary>Eight canonical synthetic documents and expected wire bytes from the final independent v5 vector manifest (2026-12-28).</summary>
+/// <remarks>WILDCARD CHARACTERS ARE PRESERVED LITERALLY BY THE CODEC; runtime wildcard semantics remain unresolved. Mapped-IPv4 normalization is a provisional codec convention.</remarks>
+internal static class ReferenceVectors
+{
+    public static IEnumerable<object[]> Canonical
+    {
+        get
+        {
+            // Arguments: vector id, canonical RuleDocument JSON, expected raw hex, expected complete-file SHA-256.
+            yield return ["domain-exact", "{\"format\":\"lingran.rules-document\",\"formatVersion\":1,\"setId\":\"domain-exact\",\"sourceFormatVersion\":3,\"rules\":[{\"anyOf\":[{\"kind\":\"domain\",\"values\":[\"example.com\"]}]}]}", "010002000100000000000008000100000000006aaaaa0b6d6f632e656c706d617865ff00", "6e1f158bf46a6e52ca58a326b0f182694ae392f183001815ded5662d80895631"];
+            yield return ["domain-suffix-any", "{\"format\":\"lingran.rules-document\",\"formatVersion\":1,\"setId\":\"domain-suffix-any\",\"sourceFormatVersion\":3,\"rules\":[{\"anyOf\":[{\"kind\":\"domainSuffix\",\"values\":[\"example.com\"]}]}]}", "01000200010000000000001000010000000001aaaaaa0c6d6f632e656c706d6178650aff00", "a35ecac5fe680f3d362200d19ad195c30cd736245d94d9e6a5b3f0a8e6a3f6c4"];
+            yield return ["domain-suffix-strict", "{\"format\":\"lingran.rules-document\",\"formatVersion\":1,\"setId\":\"domain-suffix-strict\",\"sourceFormatVersion\":3,\"rules\":[{\"anyOf\":[{\"kind\":\"domainSuffix\",\"values\":[\".example.com\"]}]}]}", "01000200010000000000002000010000000006aaaaaa0d6d6f632e656c706d6178652e0dff00", "e0467c20a128b927aace00853ab3a75675f502dccc62f4531612c874f498dae5"];
+            yield return ["domain-keyword-regex-ipv4", "{\"format\":\"lingran.rules-document\",\"formatVersion\":1,\"setId\":\"domain-keyword-regex-ipv4\",\"sourceFormatVersion\":3,\"rules\":[{\"anyOf\":[{\"kind\":\"domainKeyword\",\"values\":[\"doubleclick\"]},{\"kind\":\"domainRegex\",\"values\":[\"^ads?[0-9]*\\\\.example\\\\.$\"]},{\"kind\":\"ipCidr\",\"values\":[\"192.0.2.129/24\"]}]}]}", "010003010b646f75626c65636c69636b0401175e6164733f5b302d395d2a5c2e6578616d706c655c2e240601000000000000000104c000020004c00002ffff00", "c2307400ea8ed126ccd91491853fed7c372e70b9de8ed64781a417c317cbac88"];
+            // privacy-scan: allow-next-line ip.public reason="Pinned synthetic independent v5 byte vector includes adjacent TEST-NET blocks to verify IPv4 prefix merge; not a deployment endpoint"
+            yield return ["ipv4-merge-v6-order", "{\"format\":\"lingran.rules-document\",\"formatVersion\":1,\"setId\":\"ipv4-merge-v6-order\",\"sourceFormatVersion\":3,\"rules\":[{\"anyOf\":[{\"kind\":\"ipCidr\",\"values\":[\"2001:db8::/126\",\"192.0.2.129/24\",\"192.0.3.7/24\",\"192.0.2.0/25\"]}]}]}", "01000601000000000000000204c000020004c00003ff1020010db80000000000000000000000001020010db8000000000000000000000003ff00", "97ee51a625236a4116ed783747a5d33158582fe62fd212604736b322cdd28121"];
+            yield return ["domain-wildcard-literal", "{\"format\":\"lingran.rules-document\",\"formatVersion\":1,\"setId\":\"domain-wildcard-literal\",\"sourceFormatVersion\":3,\"rules\":[{\"anyOf\":[{\"kind\":\"domain\",\"values\":[\"*.example.com\"]},{\"kind\":\"domainSuffix\",\"values\":[\"cdn*.example.net\"]}]}]}", "01000200010000000042000000011aad5555555555541e6d746f65636e2e2e65656c6c70706d6d6161787865652e2e2a2a6e64630aff00", "ac06c142bbd175a519fb20dfb78c65ecb63566dddaf4683c85458d030be01ce1"];
+            yield return ["mapped-ipv4-provisional", "{\"format\":\"lingran.rules-document\",\"formatVersion\":1,\"setId\":\"mapped-ipv4-provisional\",\"sourceFormatVersion\":3,\"rules\":[{\"anyOf\":[{\"kind\":\"ipCidr\",\"values\":[\"::ffff:192.0.2.129/120\"]}]}]}", "01000601000000000000000104c000020004c00002ffff00", "7eaba3582501606ca6a2085c0d7bd3d6e7a2546bd2d1e84ef16bc8af1201db89"];
+            yield return ["multi-rule-and-equality-omit", "{\"format\":\"lingran.rules-document\",\"formatVersion\":1,\"setId\":\"multi-rule\",\"sourceFormatVersion\":1,\"rules\":[{\"anyOf\":[{\"kind\":\"domain\",\"values\":[\"one.example\"]}]},{\"anyOf\":[{\"kind\":\"domainSuffix\",\"values\":[\"example.net\"]},{\"kind\":\"domainKeyword\",\"values\":[\"needle\"]}]}]}", "020002000100000000000008000100000000006aaaaa0b656c706d6178652e656e6fff00000200010000000000001000010000000001aaaaaa0c74656e2e656c706d6178650a0301066e6565646c65ff00", "c4d9d4e6884b496c4821f1b397cad25a15d2e95044e8e19afe4a6b5ba1d07a9e"];
+        }
+    }
+}

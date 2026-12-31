@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.Policy.RuleSets</RootNamespace>
+    <AssemblyName>Lingran.Policy.RuleSets</AssemblyName>
+    <OutputType>Library</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Lingran.Policy\Lingran.Policy.csproj" />
+    <ProjectReference Include="..\Lingran.RuleSets\Lingran.RuleSets.csproj" />
+    <ProjectReference Include="..\Lingran.RuleSets.Builtin\Lingran.RuleSets.Builtin.csproj" />
+    <ProjectReference Include="..\Lingran.RuleSets.Update\Lingran.RuleSets.Update.csproj" />
+  </ItemGroup>
+</Project>

@@ -27,7 +27,7 @@ env:
   APPROVED_PLAN_SHA: f61fd04b88f0a6720d508d356993d73cb8b8c1990a7191b094ac9ce040dc710c
   PREP_ARCHIVE_SHA: 753291d6ad362ddc583f3ba718ab3c92e67afdbf9b5ea6d77bd4d9507eaf4c25
   RUN_ID: ${{ inputs.run_id }}
-  TSUBASHARP_MSQUIC_INTEGRATION: "1"
+  LINGRAN_MSQUIC_INTEGRATION: "1"
 
 jobs:
   h5-linux:
@@ -107,12 +107,12 @@ jobs:
           SRC="$ROOT/tmp/candidate-src/candidate"
           dotnet --info > "$ROOT/tmp/h5-run/dotnet-info.txt"
           cd "$SRC"
-          dotnet publish src/TsubasaSharp.ServerHost/TsubasaSharp.ServerHost.csproj \
+          dotnet publish src/Lingran.ServerHost/Lingran.ServerHost.csproj \
             -c Release -r linux-x64 --self-contained true --nologo \
             -p:MsQuicNativeDll="$ROOT/tmp/native-staged/libmsquic.so.2" \
             -o "$ROOT/tmp/publish-s2" > "$ROOT/tmp/h5-run/build-candidate.log" 2>&1
           cp "$ROOT/tmp/native-staged/libmsquic.so.2" "$ROOT/tmp/publish-s2/libmsquic.so.2"
-          test -x "$ROOT/tmp/publish-s2/TsubasaSharp.ServerHost"
+          test -x "$ROOT/tmp/publish-s2/Lingran.ServerHost"
 
       - name: Build Linux probe and RefSite from evaluation branch
         shell: bash
@@ -127,7 +127,7 @@ jobs:
             -o "$ROOT/tmp/h5-tools/refsite" > "$ROOT/tmp/h5-run/build-refsite.log" 2>&1
           cp "$ROOT/tmp/native-staged/libmsquic.so.2" "$ROOT/tmp/h5-tools/probe/libmsquic.so.2"
           cp "$ROOT/tmp/native-staged/libmsquic.so.2" "$ROOT/tmp/h5-tools/refsite/libmsquic.so.2"
-          ( cd "$ROOT/tmp/publish-s2" && sha256sum TsubasaSharp.ServerHost *.dll libmsquic.so.2 ) | sort | tee "$ROOT/tmp/h5-run/candidate-hashes.txt"
+          ( cd "$ROOT/tmp/publish-s2" && sha256sum Lingran.ServerHost *.dll libmsquic.so.2 ) | sort | tee "$ROOT/tmp/h5-run/candidate-hashes.txt"
           sha256sum "$ROOT/tmp/h5-tools/probe/ProbeKit" "$ROOT/tmp/h5-tools/refsite/RefSite" "$ROOT/eng/anti-detect-h5/run-h5-linux.mjs" | tee "$ROOT/tmp/h5-run/tool-hashes.txt"
 
       - name: Run tied-commit H5 native tests on Linux
@@ -138,10 +138,10 @@ jobs:
           SRC="$ROOT/tmp/candidate-src/candidate"
           mkdir -p "$ROOT/tmp/h5-run/native-tests"
           cd "$SRC"
-          export TSUBASHARP_MSQUIC_INTEGRATION=1
+          export LINGRAN_MSQUIC_INTEGRATION=1
           COVER_FILTER='FullyQualifiedName~Welcome_H3_responses_match_HTTP11_and_carry_AltSvc|FullyQualifiedName~Static_H3_responses_match_HTTP11_for_index_asset_and_not_found|FullyQualifiedName~Mirror_H3_responses_match_HTTP11_for_status_body_and_allowlisted_headers|FullyQualifiedName~Raw_TCP_HTTP11_AltSvc_has_exact_h3_and_ma_and_is_absent_without_HTTP3|FullyQualifiedName~H3_and_TLS12_TCP_new_handshakes_use_rotated_leaf_and_validate_with_root_only'
           SERVER_FILTER='FullyQualifiedName~Http3_certificate_rotation_updates_new_handshakes_keeps_existing_flow_and_failed_reload_is_noop'
-          dotnet test tests/TsubasaSharp.Cover.Tests/TsubasaSharp.Cover.Tests.csproj \
+          dotnet test tests/Lingran.Cover.Tests/Lingran.Cover.Tests.csproj \
             -c Release --nologo \
             -p:MsQuicNativeDll="$ROOT/tmp/native-staged/libmsquic.so.2" \
             --filter "$COVER_FILTER" \
@@ -149,7 +149,7 @@ jobs:
             --results-directory "$ROOT/tmp/h5-run/native-tests" \
             > "$ROOT/tmp/h5-run/native-tests/cover.log" 2>&1
           cover_code=$?
-          dotnet test tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj \
+          dotnet test tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj \
             -c Release --nologo \
             -p:MsQuicNativeDll="$ROOT/tmp/native-staged/libmsquic.so.2" \
             --filter "$SERVER_FILTER" \

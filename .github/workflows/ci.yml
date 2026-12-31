@@ -144,31 +144,31 @@ jobs:
 
       - name: Restore current v1 solution (native-gated)
         if: ${{ matrix.native }}
-        run: dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/${{ matrix.nativeFile }}
+        run: dotnet restore Lingran.slnx -p:MsQuicNativeDll=tmp/native-staged/${{ matrix.nativeFile }}
 
       - name: Restore current v1 solution (managed-only)
         if: ${{ !matrix.native }}
-        run: dotnet restore TsubasaSharp.slnx
+        run: dotnet restore Lingran.slnx
 
       - name: Build current v1 solution (Release, native-gated)
         if: ${{ matrix.native }}
-        run: dotnet build TsubasaSharp.slnx -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/${{ matrix.nativeFile }}
+        run: dotnet build Lingran.slnx -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/${{ matrix.nativeFile }}
 
       - name: Build current v1 solution (Release, managed-only)
         if: ${{ !matrix.native }}
-        run: dotnet build TsubasaSharp.slnx -c Release --no-restore --nologo
+        run: dotnet build Lingran.slnx -c Release --no-restore --nologo
 
       - name: Test current v1 solution (Release, native-gated)
         if: ${{ matrix.native }}
         env:
-          TSUBASHARP_MSQUIC_INTEGRATION: "1"
-        run: dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore --nologo --logger "console;verbosity=normal" -p:MsQuicNativeDll=tmp/native-staged/${{ matrix.nativeFile }}
+          LINGRAN_MSQUIC_INTEGRATION: "1"
+        run: dotnet test Lingran.slnx -c Release --no-build --no-restore --nologo --logger "console;verbosity=normal" -p:MsQuicNativeDll=tmp/native-staged/${{ matrix.nativeFile }}
 
       - name: Test current v1 solution (Release, managed-only)
         if: ${{ !matrix.native }}
         env:
-          TSUBASHARP_MSQUIC_INTEGRATION: ""
-        run: dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore --nologo --logger "console;verbosity=normal"
+          LINGRAN_MSQUIC_INTEGRATION: ""
+        run: dotnet test Lingran.slnx -c Release --no-build --no-restore --nologo --logger "console;verbosity=normal"
 
       - name: Verify macOS TLS 1.3 via Network.framework opt-in
         if: ${{ matrix.os == 'macos-latest' }}
@@ -200,9 +200,9 @@ jobs:
             fi
             return 0
           }
-          run_tests tests/TsubasaSharp.Diagnostics.Host.Tests/TsubasaSharp.Diagnostics.Host.Tests.csproj -c Release --no-build --no-restore --filter "FullyQualifiedName~ValidTrustedTls13Handshake_IsMeasuredAndSupported"
-          run_tests tests/TsubasaSharp.Cover.Tests/TsubasaSharp.Cover.Tests.csproj -c Release --no-build --no-restore --filter "FullyQualifiedName~WelcomeMode_ServesTlsHttp2AndHttp11_WithPersistentSelfSignedRiskVisible|FullyQualifiedName~DefaultTlsConfiguration_OffersOnlyTls13_AndRejectsTls12"
-          run_tests tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj -c Release --no-build --no-restore --filter "FullyQualifiedName~StartAsync_DefaultSelfSigned_IsTls13OnlyAndRejectsTls12"
+          run_tests tests/Lingran.Diagnostics.Host.Tests/Lingran.Diagnostics.Host.Tests.csproj -c Release --no-build --no-restore --filter "FullyQualifiedName~ValidTrustedTls13Handshake_IsMeasuredAndSupported"
+          run_tests tests/Lingran.Cover.Tests/Lingran.Cover.Tests.csproj -c Release --no-build --no-restore --filter "FullyQualifiedName~WelcomeMode_ServesTlsHttp2AndHttp11_WithPersistentSelfSignedRiskVisible|FullyQualifiedName~DefaultTlsConfiguration_OffersOnlyTls13_AndRejectsTls12"
+          run_tests tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj -c Release --no-build --no-restore --filter "FullyQualifiedName~StartAsync_DefaultSelfSigned_IsTls13OnlyAndRejectsTls12"
           if [ "$failures" -ne 0 ]; then
             echo "$failures macOS Network.framework TLS 1.3 test group(s) failed."
             exit 1
@@ -222,7 +222,7 @@ jobs:
           - os: macos-15-intel
             rid: osx-x64
     env:
-      TSUBASHARP_MSQUIC_INTEGRATION: "1"
+      LINGRAN_MSQUIC_INTEGRATION: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -243,10 +243,10 @@ jobs:
         run: python scripts/ci/stage-msquic.py --rid "${{ matrix.rid }}" --out-dir tmp/native-staged
 
       - name: Restore current v1 solution (native-gated)
-        run: dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+        run: dotnet restore Lingran.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
 
       - name: Build current v1 solution (Release, native-gated)
-        run: dotnet build TsubasaSharp.slnx -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+        run: dotnet build Lingran.slnx -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
 
       - name: Run native-gated macOS tests (executed, not skipped)
         shell: bash
@@ -277,13 +277,13 @@ jobs:
           }
           native=(-c Release --no-build --no-restore --nologo --logger "console;verbosity=normal" -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib)
           # Direct MsQuic loopback contract tests (unit + native): all 73 execute on macOS with the pinned dylib.
-          run_group quicstreams dotnet test tests/TsubasaSharp.QuicStreams.Tests/TsubasaSharp.QuicStreams.Tests.csproj "${native[@]}"
+          run_group quicstreams dotnet test tests/Lingran.QuicStreams.Tests/Lingran.QuicStreams.Tests.csproj "${native[@]}"
           # Full CLI project, including all native-gated thin-QUIC composition and end-to-end tests.
-          run_group cli dotnet test tests/TsubasaSharp.Cli.Tests/TsubasaSharp.Cli.Tests.csproj "${native[@]}"
+          run_group cli dotnet test tests/Lingran.Cli.Tests/Lingran.Cli.Tests.csproj "${native[@]}"
           # Native ServerHost composition and active-probe acceptance tests. On macOS .NET 11 the tests
           # gate only the positive SslStream TLS 1.3 cover probe (platform provider limitation); MsQuic
           # TLS 1.3 handshakes, certificate reload and server lifecycle remain asserted.
-          run_group serverhost-native dotnet test tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj "${native[@]}" --filter "FullyQualifiedName~ServerHostQuicStreamNativeTests|FullyQualifiedName~AntiDetectProbeAcceptanceNativeTests"
+          run_group serverhost-native dotnet test tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj "${native[@]}" --filter "FullyQualifiedName~ServerHostQuicStreamNativeTests|FullyQualifiedName~AntiDetectProbeAcceptanceNativeTests"
 
   cross-build:
     name: Cross-build only, not executed (${{ matrix.rid }})
@@ -331,16 +331,16 @@ jobs:
         run: python scripts/ci/stage-msquic.py --rid "${{ matrix.rid }}" --out-dir tmp/native-staged
 
       - name: Cross-build CLI (not executed)
-        run: dotnet build src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj -c Release -r ${{ matrix.rid }} --self-contained true --nologo
+        run: dotnet build src/Lingran.Cli/Lingran.Cli.csproj -c Release -r ${{ matrix.rid }} --self-contained true --nologo
 
       - name: Cross-build ServerHost (not executed)
-        run: dotnet build src/TsubasaSharp.ServerHost/TsubasaSharp.ServerHost.csproj -c Release -r ${{ matrix.rid }} --self-contained true --nologo
+        run: dotnet build src/Lingran.ServerHost/Lingran.ServerHost.csproj -c Release -r ${{ matrix.rid }} --self-contained true --nologo
 
       - name: Place pinned runtime beside build outputs (cross-build only)
         shell: bash
         run: |
           set -euo pipefail
-          for dir in src/TsubasaSharp.Cli/bin/Release/net11.0 src/TsubasaSharp.ServerHost/bin/Release/net11.0; do
+          for dir in src/Lingran.Cli/bin/Release/net11.0 src/Lingran.ServerHost/bin/Release/net11.0; do
             target="$dir/${{ matrix.rid }}"
             test -d "$target"
             cp "tmp/native-staged/${{ matrix.nativeFile }}" "$target/${{ matrix.nativeFile }}"
@@ -392,7 +392,7 @@ jobs:
           JAVA_HOME: ${{ runner.temp }}/android-jdk
         shell: bash
         run: |
-          dotnet build src/TsubasaSharp.Mobile.Android/TsubasaSharp.Mobile.Android.csproj \
+          dotnet build src/Lingran.Mobile.Android/Lingran.Mobile.Android.csproj \
             -t:InstallAndroidDependencies \
             -p:AndroidSdkDirectory="$ANDROID_SDK_ROOT" \
             -p:JavaSdkDirectory="$JAVA_HOME" \
@@ -423,8 +423,8 @@ jobs:
 
       - name: Run mobile core managed tests
         env:
-          TSUBASHARP_MSQUIC_INTEGRATION: ""
-        run: dotnet test tests/TsubasaSharp.Mobile.Core.Tests/TsubasaSharp.Mobile.Core.Tests.csproj -c Release --nologo
+          LINGRAN_MSQUIC_INTEGRATION: ""
+        run: dotnet test tests/Lingran.Mobile.Core.Tests/Lingran.Mobile.Core.Tests.csproj -c Release --nologo
 
       - name: Ensure native source-build prerequisites (Perl, GNU make, locale module)
         shell: bash
@@ -481,13 +481,13 @@ jobs:
 
       - name: Run mobile core native-gated tests (real L3 loopback)
         env:
-          TSUBASHARP_MSQUIC_INTEGRATION: "1"
+          LINGRAN_MSQUIC_INTEGRATION: "1"
         shell: bash
         run: |
           set -euo pipefail
           log="tmp/mobile-native-tests.log"
           mkdir -p tmp
-          dotnet test tests/TsubasaSharp.Mobile.Core.Tests/TsubasaSharp.Mobile.Core.Tests.csproj \
+          dotnet test tests/Lingran.Mobile.Core.Tests/Lingran.Mobile.Core.Tests.csproj \
             -c Release --nologo -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2 2>&1 | tee "$log"
           grep -Eq 'Passed:[[:space:]]+[1-9][0-9]*' "$log"
           if grep -Eq 'Skipped:[[:space:]]+[1-9][0-9]*' "$log"; then
@@ -502,10 +502,10 @@ jobs:
           JAVA_HOME: ${{ runner.temp }}/android-jdk
         shell: bash
         run: |
-          # TsubasaSharp.Mobile.slnx also contains the iOS app and extension, which need the iOS
+          # Lingran.Mobile.slnx also contains the iOS app and extension, which need the iOS
           # workload and Xcode. The Android leg builds its own app project; the ios-build job
           # builds the iOS projects and runs the iOS managed tests on macOS.
-          dotnet build src/TsubasaSharp.Mobile.Android/TsubasaSharp.Mobile.Android.csproj -c Release --nologo \
+          dotnet build src/Lingran.Mobile.Android/Lingran.Mobile.Android.csproj -c Release --nologo \
             -p:AndroidSdkDirectory="$ANDROID_SDK_ROOT" \
             -p:JavaSdkDirectory="$JAVA_HOME"
 
@@ -517,7 +517,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          apk="src/TsubasaSharp.Mobile.Android/bin/Release/net11.0-android/to.aloen.tsubasasharp-Signed.apk"
+          apk="src/Lingran.Mobile.Android/bin/Release/net11.0-android/to.aloen.lingran-Signed.apk"
           test -f "$apk"
           build_tools="$(find "$ANDROID_SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           test -x "$build_tools/apksigner"
@@ -527,7 +527,7 @@ jobs:
           "$build_tools/zipalign" -c -P 16 4 "$apk"
           badging="$("$build_tools/aapt2" dump badging "$apk")"
           # Each assertion must match on its own; never OR alternatives into one grep.
-          grep -Eq "^package: name='to\.aloen\.tsubasasharp'( |$)" <<< "$badging"
+          grep -Eq "^package: name='to\.aloen\.lingran'( |$)" <<< "$badging"
           grep -Fqx "minSdkVersion:'26'" <<< "$badging"
           grep -Fqx "targetSdkVersion:'37'" <<< "$badging"
           python - "$apk" <<'PY'
@@ -562,15 +562,15 @@ jobs:
           PY
 
       - name: Package Android preview artifact (debug-signed, not release-signed)
-        run: python packaging/release/package_mobile.py --kind android --apk src/TsubasaSharp.Mobile.Android/bin/Release/net11.0-android/to.aloen.tsubasasharp-Signed.apk --output-dir dist
+        run: python packaging/release/package_mobile.py --kind android --apk src/Lingran.Mobile.Android/bin/Release/net11.0-android/to.aloen.lingran-Signed.apk --output-dir dist
 
       - name: Upload Android preview artifact
         uses: actions/upload-artifact@v4
         with:
-          name: tsubasa-sharp-1.0.0-android-preview
+          name: lingran-1.0.0-android-preview
           path: |
-            dist/tsubasa-sharp-1.0.0-android-preview.zip
-            dist/tsubasa-sharp-1.0.0-android-preview.zip.sha256
+            dist/lingran-1.0.0-android-preview.zip
+            dist/lingran-1.0.0-android-preview.zip.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -684,14 +684,14 @@ jobs:
 
       - name: Run iOS managed tests (plan and lifecycle, no NetworkExtension runtime)
         env:
-          TSUBASHARP_MSQUIC_INTEGRATION: ""
-        run: dotnet test tests/TsubasaSharp.Mobile.iOS.Tests/TsubasaSharp.Mobile.iOS.Tests.csproj -c Release --nologo --logger "console;verbosity=normal"
+          LINGRAN_MSQUIC_INTEGRATION: ""
+        run: dotnet test tests/Lingran.Mobile.iOS.Tests/Lingran.Mobile.iOS.Tests.csproj -c Release --nologo --logger "console;verbosity=normal"
 
       - name: Build iOS app and packet-tunnel extension for simulator (unsigned)
         run: |
           # Simulator output is ad-hoc/unsigned and must not look for an Apple signing identity;
           # device/archive builds with Network Extensions still require provisioning and certificates.
-          dotnet build src/TsubasaSharp.Mobile.iOS/TsubasaSharp.Mobile.iOS.csproj -c Release --nologo \
+          dotnet build src/Lingran.Mobile.iOS/Lingran.Mobile.iOS.csproj -c Release --nologo \
             -p:RuntimeIdentifier=iossimulator-arm64 \
             -p:MsQuicIosLibrary="$PWD/tmp/native-staged/ios/iossimulator-arm64/libmsquic.a" \
             -p:EnableCodeSigning=false
@@ -700,19 +700,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          out="src/TsubasaSharp.Mobile.iOS/bin/Release/net11.0-ios/iossimulator-arm64"
+          out="src/Lingran.Mobile.iOS/bin/Release/net11.0-ios/iossimulator-arm64"
           app="$(find "$out" -maxdepth 1 -type d -name '*.app' | head -n 1)"
           test -n "$app"
           echo "app bundle: $app"
-          appex="$app/PlugIns/TsubasaSharp.Mobile.iOS.Tunnel.appex"
+          appex="$app/PlugIns/Lingran.Mobile.iOS.Tunnel.appex"
           test -d "$appex"
           test -f "$app/Info.plist"
           test -f "$appex/Info.plist"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app/Info.plist" | grep -Fx "to.aloen.tsubasasharp"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$appex/Info.plist" | grep -Fx "to.aloen.tsubasasharp.tunnel"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app/Info.plist" | grep -Fx "to.aloen.lingran"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$appex/Info.plist" | grep -Fx "to.aloen.lingran.tunnel"
           /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$appex/Info.plist" | grep -Fx "com.apple.networkextension.packet-tunnel"
-          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPrincipalClass" "$appex/Info.plist" | grep -Fx "TsubasaTunnelProvider"
-          exe="$appex/TsubasaSharp.Mobile.iOS.Tunnel"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPrincipalClass" "$appex/Info.plist" | grep -Fx "LingranTunnelProvider"
+          exe="$appex/Lingran.Mobile.iOS.Tunnel"
           test -f "$exe"
           echo "appex architecture: $(lipo -archs "$exe")"
           lipo -archs "$exe" | grep -Fx "arm64"
@@ -734,7 +734,7 @@ jobs:
               exit 1
             fi
           done
-          app_exe="$app/TsubasaSharp.Mobile.iOS"
+          app_exe="$app/Lingran.Mobile.iOS"
           test -f "$app_exe"
           nm -gU "$app_exe" > tmp/app-exported-symbols.txt
           if ! grep -q " T _MsQuicOpenVersion$" tmp/app-exported-symbols.txt; then
@@ -747,10 +747,10 @@ jobs:
       - name: Upload iOS simulator preview artifact (unsigned)
         uses: actions/upload-artifact@v4
         with:
-          name: tsubasa-sharp-1.0.0-ios-simulator-unsigned
+          name: lingran-1.0.0-ios-simulator-unsigned
           path: |
-            dist/tsubasa-sharp-1.0.0-ios-simulator-unsigned.zip
-            dist/tsubasa-sharp-1.0.0-ios-simulator-unsigned.zip.sha256
+            dist/lingran-1.0.0-ios-simulator-unsigned.zip
+            dist/lingran-1.0.0-ios-simulator-unsigned.zip.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -829,17 +829,17 @@ jobs:
       - name: Smoke test packaged archive (native platform)
         run: >-
           python packaging/release/smoke.py
-          --bundle "dist/tsubasa-sharp-1.0.0-${{ matrix.rid }}"
-          --archive "dist/tsubasa-sharp-1.0.0-${{ matrix.rid }}.${{ matrix.archive }}"
+          --bundle "dist/lingran-1.0.0-${{ matrix.rid }}"
+          --archive "dist/lingran-1.0.0-${{ matrix.rid }}.${{ matrix.archive }}"
           --expected-commit "${{ github.sha }}"
 
       - name: Upload portable archive and checksum
         uses: actions/upload-artifact@v4
         with:
-          name: tsubasa-sharp-1.0.0-${{ matrix.rid }}
+          name: lingran-1.0.0-${{ matrix.rid }}
           path: |
-            dist/tsubasa-sharp-1.0.0-${{ matrix.rid }}.${{ matrix.archive }}
-            dist/tsubasa-sharp-1.0.0-${{ matrix.rid }}.${{ matrix.archive }}.sha256
+            dist/lingran-1.0.0-${{ matrix.rid }}.${{ matrix.archive }}
+            dist/lingran-1.0.0-${{ matrix.rid }}.${{ matrix.archive }}.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -862,7 +862,7 @@ jobs:
       - name: Download packaged release artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: tsubasa-sharp-1.0.0-*
+          pattern: lingran-1.0.0-*
           path: dist
           merge-multiple: true
 
@@ -876,7 +876,7 @@ jobs:
       - name: Upload release index
         uses: actions/upload-artifact@v4
         with:
-          name: tsubasa-sharp-1.0.0-release-index
+          name: lingran-1.0.0-release-index
           path: dist/
           if-no-files-found: error
           retention-days: 14

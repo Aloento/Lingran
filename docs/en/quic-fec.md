@@ -1,6 +1,6 @@
 # QUIC-FEC/1 profile (`ts1-quic-fec/1`)
 
-**Status: experimental, default-off TCP profile.** The TCP coded datagram reliable layer (CDRL) is implemented in `TsubasaSharp.QuicFec` and wired into `TsubasaSharp.QuicStreams`, ServerHost and the CLI behind explicit configuration (CLI and ServerHost only; not wired into Desktop). UDP CDF is **not implemented**: the profile is TCP-only and UDP associations fail closed. This document records the wire contract implemented in the current tree; it makes no throughput claim and has no sealed A1 benchmark yet.
+**Status: experimental, default-off TCP profile.** The TCP coded datagram reliable layer (CDRL) is implemented in `Lingran.QuicFec` and wired into `Lingran.QuicStreams`, ServerHost and the CLI behind explicit configuration (CLI and ServerHost only; not wired into Desktop). UDP CDF is **not implemented**: the profile is TCP-only and UDP associations fail closed. This document records the wire contract implemented in the current tree; it makes no throughput claim and has no sealed A1 benchmark yet.
 
 ## 1. Scope and invariants
 

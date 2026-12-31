@@ -4,10 +4,10 @@
 # Inputs come from the source-build entries in native/msquic/manifest.json and are downloaded
 # and SHA-256 verified by scripts/ci/stage-msquic.py --fetch-android-sources. NDK 27.2.12479018
 # and SDK CMake 3.31.6 must be installed under the provisioned Android SDK. The build is path-
-# normalized: OpenSSL uses a fixed synthetic /tsubasasharp/openssl prefix (no host install path
+# normalized: OpenSSL uses a fixed synthetic /lingran/openssl prefix (no host install path
 # is embedded) and MsQuic compiles with -ffile-prefix-map so __FILE__ strings are host-independent.
 # Outputs are verified against the manifest by stage-msquic.py --archive and statically checked
-# by verify-android-msquic.py before being picked up by TsubasaSharp.Mobile.Android.csproj.
+# by verify-android-msquic.py before being picked up by Lingran.Mobile.Android.csproj.
 #
 # Usage: ANDROID_SDK_ROOT=/path/to/android-sdk bash scripts/ci/build-msquic-android.sh
 # Optional env: ANDROID_NDK_ROOT, ANDROID_CMAKE_BIN_DIR, ANDROID_MSQUIC_JOBS,
@@ -161,13 +161,13 @@ for spec in "arm64-v8a:arm64:android-arm64" "x86_64:x86_64:android-x64"; do
     cd "$OPENSSL_BUILD"
     if [ "$HOST_TAG" = "windows-x86_64" ]; then
       # Git Bash's MSYS runtime otherwise rewrites POSIX-looking macro literals passed to
-      # native clang.exe (for example OPENSSLDIR="/tsubasasharp/openssl/ssl") into host paths.
+      # native clang.exe (for example OPENSSLDIR="/lingran/openssl/ssl") into host paths.
       export MSYS2_ARG_CONV_EXCL='*'
     fi
     "$PERL_BIN" "$OPENSSL_SRC_NATIVE/Configure" "$openssl_target" \
       -D__ANDROID_API__=26 -fPIC \
       no-shared no-tests no-apps no-docs no-zlib \
-      --prefix=/tsubasasharp/openssl --openssldir=/tsubasasharp/openssl/ssl
+      --prefix=/lingran/openssl --openssldir=/lingran/openssl/ssl
     if [ "$HOST_TAG" != "windows-x86_64" ]; then
       # OpenSSL's Configure probes the compiler and appends these clang flags on
       # Unix. On Git Bash the probe cannot open /dev/null in native clang.exe

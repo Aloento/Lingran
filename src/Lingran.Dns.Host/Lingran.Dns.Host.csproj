@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.Dns.Host</RootNamespace>
+    <AssemblyName>Lingran.Dns.Host</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Lingran.Config\Lingran.Config.csproj" />
+    <ProjectReference Include="..\Lingran.Dns\Lingran.Dns.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.Dns.Host.Tests" />
+  </ItemGroup>
+</Project>

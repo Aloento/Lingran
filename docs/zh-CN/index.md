@@ -1,13 +1,13 @@
-# Tsubasa-Sharp 文档
+# Lingran 文档
 
 [English](../en/index.md) | **简体中文** · [README](../../README.zh-CN.md)
 
 > [!NOTE]
 > 本手册描述当前源码树。v1.0.0 归档是 CI 构建的未签名打包候选；没有带标签/已发布的版本、签名安装器或已交付或经资格验证的通用系统服务，项目也尚未达到生产级验证（macOS 提供未签名、显式启用的 L3 LaunchDaemon 辅助功能；见 [QUIC-L3/1 宿主显式启用](l3-host.md#macos-launchdaemon-服务辅助命令)）。可选的 C# ServerHost `service` 命令（systemd、launchd 与 Windows SCM）见 `service/README.md`，不会自动安装，也未经运行时资格验证。默认载体是 QUIC-STREAM/1 家族。QUIC-L3/1 原始 IP 隧道需要显式启用。移动产物均为预览。哪些已验证、哪些仍未完成，见[状态与限制](status.md)。不声明 v1 已完成。
 
-## Tsubasa-Sharp 是什么
+## Lingran 是什么
 
-Tsubasa-Sharp 把 TCP 连接（以及可选的 UDP 数据报）从回环 SOCKS5 或 HTTP CONNECT 代理，经 QUIC v1 与 TLS 1.3 承载到出口服务器。服务器在连接前检查 bearer 令牌与数值目标允许列表。默认配置是 **LegacyV0 QUIC-STREAM/1**，承载可靠的 TCP 出口。UDP DATAGRAM、TCP 与 UDP FEC、HTTP/3 cover、Windows TUN 与原始 IP L3 都需要显式启用。
+Lingran 把 TCP 连接（以及可选的 UDP 数据报）从回环 SOCKS5 或 HTTP CONNECT 代理，经 QUIC v1 与 TLS 1.3 承载到出口服务器。服务器在连接前检查 bearer 令牌与数值目标允许列表。默认配置是 **LegacyV0 QUIC-STREAM/1**，承载可靠的 TCP 出口。UDP DATAGRAM、TCP 与 UDP FEC、HTTP/3 cover、Windows TUN 与原始 IP L3 都需要显式启用。
 
 ## 从这里开始
 

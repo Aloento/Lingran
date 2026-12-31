@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.Diagnostics</RootNamespace>
+    <AssemblyName>Lingran.Diagnostics</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.Diagnostics.Tests" />
+  </ItemGroup>
+</Project>

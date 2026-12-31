@@ -1,9 +1,0 @@
-<Solution>
-  <Project Path="src/TsubasaSharp.Mobile.Core/TsubasaSharp.Mobile.Core.csproj" />
-  <Project Path="src/TsubasaSharp.Mobile.Android/TsubasaSharp.Mobile.Android.csproj" />
-  <Project Path="src/TsubasaSharp.Mobile.iOS.Core/TsubasaSharp.Mobile.iOS.Core.csproj" />
-  <Project Path="src/TsubasaSharp.Mobile.iOS.Tunnel/TsubasaSharp.Mobile.iOS.Tunnel.csproj" />
-  <Project Path="src/TsubasaSharp.Mobile.iOS/TsubasaSharp.Mobile.iOS.csproj" />
-  <Project Path="tests/TsubasaSharp.Mobile.Core.Tests/TsubasaSharp.Mobile.Core.Tests.csproj" />
-  <Project Path="tests/TsubasaSharp.Mobile.iOS.Tests/TsubasaSharp.Mobile.iOS.Tests.csproj" />
-</Solution>

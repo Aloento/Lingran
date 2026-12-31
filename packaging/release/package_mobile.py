@@ -43,7 +43,7 @@ def git_state(repo: Path) -> tuple[str, bool]:
 
 def copy_licenses(repo: Path, bundle: Path) -> list[str]:
     mapping = [
-        ("LICENSE", "licenses/Tsubasa-Sharp-LICENSE.txt"),
+        ("LICENSE", "licenses/Lingran-LICENSE.txt"),
         ("THIRD-PARTY-NOTICES.md", "licenses/THIRD-PARTY-NOTICES.md"),
         ("native/msquic/LICENSE.txt", "licenses/MsQuic-LICENSE.txt"),
         ("native/msquic/OPENSSL-LICENSE.txt", "licenses/OpenSSL-LICENSE.txt"),
@@ -79,14 +79,14 @@ def write_mobile_sbom(bundle: Path, root_ref: str, root_properties: list[dict], 
             "component": {
                 "type": "application",
                 "bom-ref": root_ref,
-                "name": "tsubasa-sharp",
+                "name": "lingran",
                 "version": EXPECTED_VERSION,
                 "licenses": [{"expression": "AGPL-3.0-only"}],
                 "properties": root_properties,
             },
             "properties": [
-                {"name": "tsubasa:sourceCommit", "value": source_commit},
-                {"name": "tsubasa:sourceDirty", "value": "true" if source_dirty else "false"},
+                {"name": "lingran:sourceCommit", "value": source_commit},
+                {"name": "lingran:sourceDirty", "value": "true" if source_dirty else "false"},
             ],
         },
         "components": components,
@@ -131,14 +131,14 @@ def android_package(repo: Path, apk_path: Path, bundle: Path, commit: str, dirty
                     "hashes": [{"alg": "SHA-256", "content": pin["sha256"].lower()}],
                     "externalReferences": [{"type": "distribution", "url": native_manifest["artifacts"][rid]["url"]}],
                     "properties": [
-                        {"name": "tsubasa:runtimeIdentifier", "value": rid},
-                        {"name": "tsubasa:sourceKind", "value": "source-build"},
-                        {"name": "tsubasa:apkEntry", "value": member},
+                        {"name": "lingran:runtimeIdentifier", "value": rid},
+                        {"name": "lingran:sourceKind", "value": "source-build"},
+                        {"name": "lingran:apkEntry", "value": member},
                     ],
                 })
     except zipfile.BadZipFile as exc:
         fail(f"APK is not a readable ZIP archive: {exc}")
-    destination = bundle / "apk" / f"tsubasa-sharp-{version}-android-debugsigned.apk"
+    destination = bundle / "apk" / f"lingran-{version}-android-debugsigned.apk"
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(apk_path, destination)
     licenses = copy_licenses(repo, bundle)
@@ -148,9 +148,9 @@ def android_package(repo: Path, apk_path: Path, bundle: Path, commit: str, dirty
         "Loads shared client-v1 configuration from app-private files/l3; missing or invalid configuration fails closed.",
     ]
     readme = (
-        f"# Tsubasa-Sharp {version} Android preview artifact\n\n"
+        f"# Lingran {version} Android preview artifact\n\n"
         f"Built from source commit `{commit}`.\n\n"
-        "- Contains `apk/" + destination.name + "` (package `to.aloen.tsubasasharp`).\n"
+        "- Contains `apk/" + destination.name + "` (package `to.aloen.lingran`).\n"
         "- **Signing:** debug-signed APK, not release-signed; do not publish it on Google Play.\n"
         "- **Runtime evidence:** build, signature, 16 KB alignment, manifest and pinned native-library checks only; "
         "no device or emulator run is claimed.\n"
@@ -168,13 +168,13 @@ def android_package(repo: Path, apk_path: Path, bundle: Path, commit: str, dirty
     manifest = {
         "schemaVersion": 1,
         "kind": "android-preview-artifact",
-        "name": "tsubasa-sharp",
+        "name": "lingran",
         "version": version,
         "runtimeIdentifier": "android",
         "platform": "android",
         "architecture": "arm64-v8a+x86_64",
         "source": {"commit": commit, "dirty": dirty},
-        "applicationId": "to.aloen.tsubasasharp",
+        "applicationId": "to.aloen.lingran",
         "signing": {"kind": "android-debug-signature", "releaseSigned": False, "playUploadReady": False},
         "runtimeVerified": False,
         "applications": [{"id": "android-preview", "executable": "apk/" + destination.name, "description": "Android preview APK"}],
@@ -191,24 +191,24 @@ def android_package(repo: Path, apk_path: Path, bundle: Path, commit: str, dirty
     app_component = {
         "type": "application",
         "bom-ref": "app:android-preview",
-        "name": "to.aloen.tsubasasharp",
+        "name": "to.aloen.lingran",
         "version": version,
         "licenses": [{"expression": "AGPL-3.0-only"}],
         "properties": [
-            {"name": "tsubasa:artifact", "value": "apk/" + destination.name},
-            {"name": "tsubasa:signing", "value": "android-debug-signature"},
-            {"name": "tsubasa:runtimeVerified", "value": "false"},
+            {"name": "lingran:artifact", "value": "apk/" + destination.name},
+            {"name": "lingran:signing", "value": "android-debug-signature"},
+            {"name": "lingran:runtimeVerified", "value": "false"},
         ],
     }
     root_properties = [
-        {"name": "tsubasa:kind", "value": "android-preview-artifact"},
-        {"name": "tsubasa:runtimeIdentifier", "value": "android"},
-        {"name": "tsubasa:signing", "value": "android-debug-signature"},
-        {"name": "tsubasa:runtimeVerified", "value": "false"},
-        {"name": "tsubasa:sourceCommit", "value": commit},
-        {"name": "tsubasa:sourceDirty", "value": "true" if dirty else "false"},
+        {"name": "lingran:kind", "value": "android-preview-artifact"},
+        {"name": "lingran:runtimeIdentifier", "value": "android"},
+        {"name": "lingran:signing", "value": "android-debug-signature"},
+        {"name": "lingran:runtimeVerified", "value": "false"},
+        {"name": "lingran:sourceCommit", "value": commit},
+        {"name": "lingran:sourceDirty", "value": "true" if dirty else "false"},
     ]
-    write_mobile_sbom(bundle, "bundle:tsubasa-sharp@1.0.0:android-preview", root_properties,
+    write_mobile_sbom(bundle, "bundle:lingran@1.0.0:android-preview", root_properties,
                       [app_component] + native_components, ["app:android-preview"] + depends, commit, dirty)
     checksums = []
     for relative, path in bundle_files(bundle):
@@ -216,7 +216,7 @@ def android_package(repo: Path, apk_path: Path, bundle: Path, commit: str, dirty
             continue
         checksums.append(f"{sha256_file(path)}  {relative}")
     (bundle / "SHA256SUMS").write_bytes(("\n".join(checksums) + "\n").encode("utf-8"))
-    return "tsubasa-sharp-" + version + "-android-preview", {"runtimeIdentifier": "android", "kind": "android-preview-artifact"}
+    return "lingran-" + version + "-android-preview", {"runtimeIdentifier": "android", "kind": "android-preview-artifact"}
 
 
 def ios_package(repo: Path, app_path: Path, bundle: Path, commit: str, dirty: bool) -> tuple[str, dict]:
@@ -232,8 +232,8 @@ def ios_package(repo: Path, app_path: Path, bundle: Path, commit: str, dirty: bo
     main_exe = app_path / app_name[:-4]
     if not main_exe.is_file():
         fail(f"simulator app executable not found: {main_exe}")
-    appex = app_path / "PlugIns" / "TsubasaSharp.Mobile.iOS.Tunnel.appex"
-    appex_exe = appex / "TsubasaSharp.Mobile.iOS.Tunnel"
+    appex = app_path / "PlugIns" / "Lingran.Mobile.iOS.Tunnel.appex"
+    appex_exe = appex / "Lingran.Mobile.iOS.Tunnel"
     if not (app_path / "Info.plist").is_file() or not (appex / "Info.plist").is_file() or not appex_exe.is_file():
         fail("simulator app is missing Info.plist, embedded .appex, or its executable")
     header = main_exe.read_bytes()[:4]
@@ -261,9 +261,9 @@ def ios_package(repo: Path, app_path: Path, bundle: Path, commit: str, dirty: bo
         "Operator must provision shared client-v1 configuration in the App Group container; missing or invalid configuration fails closed.",
     ]
     readme = (
-        f"# Tsubasa-Sharp {version} iOS simulator preview artifact (unsigned)\n\n"
+        f"# Lingran {version} iOS simulator preview artifact (unsigned)\n\n"
         f"Built from source commit `{commit}`.\n\n"
-        f"- Contains `app/{app_name}` and embedded `PlugIns/TsubasaSharp.Mobile.iOS.Tunnel.appex`.\n"
+        f"- Contains `app/{app_name}` and embedded `PlugIns/Lingran.Mobile.iOS.Tunnel.appex`.\n"
         "- **Signing:** unsigned/ad-hoc simulator build only; no Apple Developer signing or provisioning profile.\n"
         "- **Runtime evidence:** managed tests and static bundle/archive verification in CI only; no device or simulator launch is claimed.\n"
         "- **Configuration:** operator-provisioned App Group configuration, trust root and owner-only secret files are required; "
@@ -280,13 +280,13 @@ def ios_package(repo: Path, app_path: Path, bundle: Path, commit: str, dirty: bo
     manifest = {
         "schemaVersion": 1,
         "kind": "ios-simulator-unsigned-artifact",
-        "name": "tsubasa-sharp",
+        "name": "lingran",
         "version": version,
         "runtimeIdentifier": "iossimulator-arm64",
         "platform": "ios",
         "architecture": "arm64",
         "source": {"commit": commit, "dirty": dirty},
-        "bundleIdentifier": "to.aloen.tsubasasharp",
+        "bundleIdentifier": "to.aloen.lingran",
         "signing": {"kind": "unsigned-simulator", "releaseSigned": False, "appleProvisioned": False},
         "runtimeVerified": False,
         "applications": [{"id": "ios-simulator-preview", "executable": "app/" + app_name, "description": "Unsigned iOS simulator app bundle"}],
@@ -305,13 +305,13 @@ def ios_package(repo: Path, app_path: Path, bundle: Path, commit: str, dirty: bo
     app_component = {
         "type": "application",
         "bom-ref": "app:ios-simulator-preview",
-        "name": "to.aloen.tsubasasharp",
+        "name": "to.aloen.lingran",
         "version": version,
         "licenses": [{"expression": "AGPL-3.0-only"}],
         "properties": [
-            {"name": "tsubasa:artifact", "value": "app/" + app_name},
-            {"name": "tsubasa:signing", "value": "unsigned-simulator"},
-            {"name": "tsubasa:runtimeVerified", "value": "false"},
+            {"name": "lingran:artifact", "value": "app/" + app_name},
+            {"name": "lingran:signing", "value": "unsigned-simulator"},
+            {"name": "lingran:runtimeVerified", "value": "false"},
         ],
     }
     native_component = {
@@ -324,20 +324,20 @@ def ios_package(repo: Path, app_path: Path, bundle: Path, commit: str, dirty: bo
         "hashes": [{"alg": "SHA-256", "content": pin["sha256"].lower()}],
         "externalReferences": [{"type": "distribution", "url": native_manifest["artifacts"]["iossimulator-arm64"]["url"]}],
         "properties": [
-            {"name": "tsubasa:runtimeIdentifier", "value": "iossimulator-arm64"},
-            {"name": "tsubasa:sourceKind", "value": "source-build"},
-            {"name": "tsubasa:linked", "value": "static"},
+            {"name": "lingran:runtimeIdentifier", "value": "iossimulator-arm64"},
+            {"name": "lingran:sourceKind", "value": "source-build"},
+            {"name": "lingran:linked", "value": "static"},
         ],
     }
     root_properties = [
-        {"name": "tsubasa:kind", "value": "ios-simulator-unsigned-artifact"},
-        {"name": "tsubasa:runtimeIdentifier", "value": "iossimulator-arm64"},
-        {"name": "tsubasa:signing", "value": "unsigned-simulator"},
-        {"name": "tsubasa:runtimeVerified", "value": "false"},
-        {"name": "tsubasa:sourceCommit", "value": commit},
-        {"name": "tsubasa:sourceDirty", "value": "true" if dirty else "false"},
+        {"name": "lingran:kind", "value": "ios-simulator-unsigned-artifact"},
+        {"name": "lingran:runtimeIdentifier", "value": "iossimulator-arm64"},
+        {"name": "lingran:signing", "value": "unsigned-simulator"},
+        {"name": "lingran:runtimeVerified", "value": "false"},
+        {"name": "lingran:sourceCommit", "value": commit},
+        {"name": "lingran:sourceDirty", "value": "true" if dirty else "false"},
     ]
-    write_mobile_sbom(bundle, "bundle:tsubasa-sharp@1.0.0:ios-simulator-preview", root_properties,
+    write_mobile_sbom(bundle, "bundle:lingran@1.0.0:ios-simulator-preview", root_properties,
                       [app_component, native_component], ["app:ios-simulator-preview", native_component["bom-ref"]], commit, dirty)
     modes = {path: modes.get(path, 0o644) for path in [relative for relative, _ in bundle_files(bundle)]}
     checksums = []
@@ -346,7 +346,7 @@ def ios_package(repo: Path, app_path: Path, bundle: Path, commit: str, dirty: bo
             continue
         checksums.append(f"{sha256_file(path)}  {relative}")
     (bundle / "SHA256SUMS").write_bytes(("\n".join(checksums) + "\n").encode("utf-8"))
-    return "tsubasa-sharp-" + version + "-ios-simulator-unsigned", {"runtimeIdentifier": "iossimulator-arm64",
+    return "lingran-" + version + "-ios-simulator-unsigned", {"runtimeIdentifier": "iossimulator-arm64",
                                                                          "kind": "ios-simulator-unsigned-artifact", "modes": modes}
 
 

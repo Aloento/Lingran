@@ -23,10 +23,10 @@
 ## 令牌与认证
 
 ```text
-TsubasaSharp.ServerHost token issue  --store <absolute-dir> --label <label> [--lifetime-days 1-90] [--output <absolute-new-file>]
-TsubasaSharp.ServerHost token list   --store <absolute-dir>
-TsubasaSharp.ServerHost token revoke --store <absolute-dir> --id <guid>
-TsubasaSharp.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-days 1-90] [--output <absolute-new-file>]
+Lingran.ServerHost token issue  --store <absolute-dir> --label <label> [--lifetime-days 1-90] [--output <absolute-new-file>]
+Lingran.ServerHost token list   --store <absolute-dir>
+Lingran.ServerHost token revoke --store <absolute-dir> --id <guid>
+Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-days 1-90] [--output <absolute-new-file>]
 ```
 
 为每个客户端或设备签发独立令牌，以便单独撤销或轮换。`--store` 必须是绝对路径。明文丢失后只能签发新令牌或轮换凭证；无法从服务端存储中恢复。客户端凭证应来自环境变量或仅所有者可读的文件，而不是命令历史或仓库文件。见 [CLI 参考](cli.md)与[服务端：Bearer 令牌](server.md#bearer-令牌)。

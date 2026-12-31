@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Lingran.ServerHost</RootNamespace>
+    <AssemblyName>Lingran.ServerHost</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Lingran.Config\Lingran.Config.csproj" />
+    <ProjectReference Include="..\Lingran.Cover\Lingran.Cover.csproj" />
+    <ProjectReference Include="..\Lingran.Auth\Lingran.Auth.csproj" />
+    <ProjectReference Include="..\Lingran.Acme\Lingran.Acme.csproj" />
+    <ProjectReference Include="..\Lingran.Acme.Hosting\Lingran.Acme.Hosting.csproj" />
+    <ProjectReference Include="..\Lingran.QuicStreams\Lingran.QuicStreams.csproj" />
+    <ProjectReference Include="..\Lingran.L3.Hosts\Lingran.L3.Hosts.csproj" />
+    <ProjectReference Include="..\Lingran.L3.Quic\Lingran.L3.Quic.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.ServerHost.Tests" />
+    <InternalsVisibleTo Include="Lingran.Cli.Tests" />
+  </ItemGroup>
+</Project>

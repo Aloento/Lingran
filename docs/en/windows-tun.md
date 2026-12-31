@@ -37,8 +37,8 @@ The TUN data path is **numeric IPv4 TCP only**. UDP (including UDP/53), ICMP, fr
 4. Run from an **elevated terminal** when creating an adapter or changing adapter/route state. The CLI does not self-elevate or request UAC. The route backend uses the Windows NetTCPIP cmdlets.
 
 ```powershell
-tsubasa run --config client.json --trust-root ./pki/ca.pem `
-  --tun-adapter ts-tun0 --tun-state-dir C:\ProgramData\Tsubasa\tun `
+lingran run --config client.json --trust-root ./pki/ca.pem `
+  --tun-adapter ts-tun0 --tun-state-dir C:\ProgramData\Lingran\tun `
   --tun-create --tun-wintun-dll C:\path\to\wintun.dll
 ```
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Tsubasa-Sharp v1 privacy and credential gate (stdlib only, offline).
+"""Lingran v1 privacy and credential gate (stdlib only, offline).
 
 The scanner looks for private identifiers, credentials and sensitive artifacts in
 source text, changed lines, commit metadata and reachable history. It never
@@ -66,7 +66,7 @@ RULES: Dict[str, str] = {
     "secret.auth": "Authorization/Cookie/Bearer value, URL userinfo or secret query parameter.",
     "secret.assignment": "Likely literal password/secret/token/API-key assignment.",
     "secret.cli-arg": "Literal value passed to a secret-bearing command-line option.",
-    "link.tsubasa": "Tsubasa owner/join/share link carrying a token-like payload.",
+    "link.lingran": "Lingran owner/join/share link carrying a token-like payload.",
     "path.personal": "Personal home-directory path with a non-placeholder user name.",
     "file.sensitive": "Sensitive file type or location (dotenv, key material, capture, log, archive, local override).",
     "annotation.invalid": "Malformed privacy directive (unknown rule, missing reason or wildcard).",
@@ -447,7 +447,7 @@ CLI_SECRET_RE = re.compile(
     r"(?i)(?:^|\s)--(?:password|passwd|pwd|secret|token|api[-_]?key|access[-_]?token|auth[-_]?token|psk)"
     r"(?:=|\s+)[\"']?(?P<val>[^\s\"'\x60]{8,})"
 )
-TSUBASA_LINK_RE = re.compile(r"\btsubasa-(?:owner|join|share):[A-Za-z0-9_-]{12,}\b")
+LINGRAN_LINK_RE = re.compile(r"\blingran-(?:owner|join|share):[A-Za-z0-9_-]{12,}\b")
 
 WINDOWS_USER_PATH_RE = re.compile(r"(?i)[A-Z]:[\\/]+Users[\\/]+([A-Za-z0-9][A-Za-z0-9_.-]*)")
 POSIX_USER_PATH_RE = re.compile(r"(?<![\w.])(?:/(?:home|Users)/)([A-Za-z0-9][A-Za-z0-9_.-]*)")
@@ -978,8 +978,8 @@ def iter_line_matches(line: str) -> Iterator[Tuple[str, str]]:
             yield "secret.provider-token", token
     yield from _iter_auth_matches(line)
     yield from _iter_assignment_matches(line)
-    for m in TSUBASA_LINK_RE.finditer(line):
-        yield "link.tsubasa", m.group(0)
+    for m in LINGRAN_LINK_RE.finditer(line):
+        yield "link.lingran", m.group(0)
     yield from _iter_path_matches(line)
 
 
@@ -1568,7 +1568,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser = argparse.ArgumentParser(
         prog=TOOL,
-        description="Offline privacy and credential gate for Tsubasa-Sharp v1.",
+        description="Offline privacy and credential gate for Lingran v1.",
         epilog=epilog,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

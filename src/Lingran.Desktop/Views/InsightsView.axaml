@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Lingran.Desktop.Core.ViewModels"
+             xmlns:pres="using:Lingran.Desktop.Core.Presentation"
+             x:Class="Lingran.Desktop.Views.InsightsView"
+             x:DataType="vm:InsightsPageViewModel">
+    <StackPanel Spacing="16">
+        <Border Classes="hero">
+            <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Spacing="8" Margin="0,0,18,0">
+                    <Border Classes="badgeNeutral" HorizontalAlignment="Left">
+                        <TextBlock Classes="badgeText badgeTextNeutral" Text="{Binding AwaitingText}" />
+                    </Border>
+                    <TextBlock Classes="heroTitle" Text="{Binding SourcesTitle}" />
+                    <TextBlock Classes="body" Text="{Binding Intro}" MaxWidth="760" HorizontalAlignment="Left" />
+                </StackPanel>
+                <Border Grid.Column="1" Classes="iconBadge" Width="56" Height="56" CornerRadius="28"
+                        VerticalAlignment="Top">
+                    <Path Classes="icon iconBrand" Width="28" Height="28" Data="{StaticResource IconInsights}" />
+                </Border>
+            </Grid>
+        </Border>
+
+        <Border Classes="card">
+            <StackPanel Spacing="10">
+                <ItemsControl ItemsSource="{Binding Sources}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="pres:TextSection">
+                            <Border Classes="subcard" Margin="0,0,0,8" Padding="12">
+                                <Grid ColumnDefinitions="Auto,*">
+                                    <Border Classes="iconBadge iconBadgeMuted" Width="32" Height="32">
+                                        <Path Classes="icon iconMuted" Data="{StaticResource IconInsights}" Width="16" Height="16" />
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="12,0,0,0" Spacing="2">
+                                        <TextBlock Classes="h3" Text="{Binding Title}" />
+                                        <TextBlock Classes="body" Text="{Binding Body}" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </Border>
+
+        <Grid ColumnDefinitions="*,16,*">
+            <Border Grid.Column="0" Classes="notice">
+                <Grid ColumnDefinitions="Auto,*">
+                    <Path Classes="icon iconMuted" Data="{StaticResource IconLock}" VerticalAlignment="Top"
+                          Margin="0,2,10,0" />
+                    <TextBlock Grid.Column="1" Classes="body" Text="{Binding Privacy}" />
+                </Grid>
+            </Border>
+            <Border Grid.Column="2" Classes="noticeSuccess">
+                <Grid ColumnDefinitions="Auto,*">
+                    <Path Classes="icon iconSuccess" Data="{StaticResource IconCheckCircle}" VerticalAlignment="Top"
+                          Margin="0,2,10,0" />
+                    <TextBlock Grid.Column="1" Classes="body" Text="{Binding NoFake}" />
+                </Grid>
+            </Border>
+        </Grid>
+    </StackPanel>
+</UserControl>

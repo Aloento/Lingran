@@ -13,8 +13,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$probeProject = Join-Path $repo 'src/TsubasaSharp.QuicLook.Probe/TsubasaSharp.QuicLook.Probe.csproj'
-$probeDll = Join-Path $repo "src/TsubasaSharp.QuicLook.Probe/bin/$Configuration/net11.0/TsubasaSharp.QuicLook.Probe.dll"
+$probeProject = Join-Path $repo 'src/Lingran.QuicLook.Probe/Lingran.QuicLook.Probe.csproj'
+$probeDll = Join-Path $repo "src/Lingran.QuicLook.Probe/bin/$Configuration/net11.0/Lingran.QuicLook.Probe.dll"
 if (-not $NoBuild) {
     & $Dotnet build $probeProject -c $Configuration -v:minimal
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

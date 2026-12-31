@@ -19,38 +19,38 @@ Stage the pinned runtime for your RID and verify archive/member hashes (`--offli
 ```powershell
 python scripts/ci/stage-msquic.py --rid win-x64 --out-dir tmp/native-staged
 $msquic = 'tmp/native-staged/msquic.dll'
-dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=$msquic
-dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=$msquic
-dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=$msquic
+dotnet restore Lingran.slnx -p:MsQuicNativeDll=$msquic
+dotnet build Lingran.slnx -c Release --no-restore -p:MsQuicNativeDll=$msquic
+dotnet test Lingran.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=$msquic
 ```
 
 On Linux x64 use `libmsquic.so.2`; on macOS use `libmsquic.dylib` for the host RID (`osx-arm64` or `osx-x64`):
 
 ```bash
 python3 scripts/ci/stage-msquic.py --rid linux-x64 --out-dir tmp/native-staged
-export TSUBASHARP_MSQUIC_INTEGRATION=1
-dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
-dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
-dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
+export LINGRAN_MSQUIC_INTEGRATION=1
+dotnet restore Lingran.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
+dotnet build Lingran.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
+dotnet test Lingran.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
 ```
 
 On macOS, stage the pinned dylib for the host architecture (`osx-arm64` or `osx-x64`; use `osx-arm64` on Apple Silicon and `osx-x64` on Intel) and pass `libmsquic.dylib`:
 
 ```bash
 python3 scripts/ci/stage-msquic.py --rid osx-arm64 --out-dir tmp/native-staged
-export TSUBASHARP_MSQUIC_INTEGRATION=1
-dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
-dotnet build TsubasaSharp.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
-dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+export LINGRAN_MSQUIC_INTEGRATION=1
+dotnet restore Lingran.slnx -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+dotnet build Lingran.slnx -c Release --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
+dotnet test Lingran.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
 ```
 
 Staging creates `libmsquic.dylib` plus the versioned aliases `libmsquic.2.dylib` and `libmsquic.2.6.5.dylib`. `libmsquic.dylib` is the name `System.Net.Quic` loads on macOS; `Http3NativeRuntime` accepts the staged versioned aliases as well.
 
 `-p:MsQuicNativeDll` makes only the native-test projects self-contained for the current host RID (or an explicitly supplied RID) and copies the library beside the test assembly. Relative paths resolve from the repository root. Without it, the build is managed-only and native tests are skipped. The helper verifies every archive and member against `native/msquic/manifest.json` and fails on a missing or mismatched artifact.
 
-Native-gated cases are loopback tests. CI stages pinned runtimes and runs the native-gated suite on Windows x64 and Ubuntu 24.04 x64. The `macos-native` job runs the full `QuicStreams.Tests` and `CLI.Tests` projects plus the selected ServerHost native group (4 tests), on macOS 15 arm64 (`osx-arm64`) and Intel (`osx-x64`) against the pinned dylibs, with assertions that no selected test is skipped. The H3 `ServerHostHttp3NativeTests` group and Cover HTTP/3 native tests run on the Windows/Ubuntu x64 native legs but are not in the `macos-native` filter. The `build-test` macOS leg runs the managed suite, including the separate Network.framework TLS 1.3 opt-in step. CI cross-builds the `win-arm64` and `linux-arm64` CLI/ServerHost outputs with staged libraries without executing them. The Linux L3 gateway real-netns gate (`scripts/v1/l3-linux-netns-test.sh`, root-only), the recorded macOS gateway kernel gate in `src/TsubasaSharp.L3.Hosts/README.md`, and the separate `.github/workflows/v1-macos-l3-client-gate.yml` macOS client utun gate (CI run `52734662828`; passed again at main `650bcc98` in run `52740444092`) are independent of these main CI loopback jobs and are not counted in the main CI matrix. These tests do not exercise remote nodes, lossy networks, mobile platforms, or OpenWrt, and they are not production qualification.
+Native-gated cases are loopback tests. CI stages pinned runtimes and runs the native-gated suite on Windows x64 and Ubuntu 24.04 x64. The `macos-native` job runs the full `QuicStreams.Tests` and `CLI.Tests` projects plus the selected ServerHost native group (4 tests), on macOS 15 arm64 (`osx-arm64`) and Intel (`osx-x64`) against the pinned dylibs, with assertions that no selected test is skipped. The H3 `ServerHostHttp3NativeTests` group and Cover HTTP/3 native tests run on the Windows/Ubuntu x64 native legs but are not in the `macos-native` filter. The `build-test` macOS leg runs the managed suite, including the separate Network.framework TLS 1.3 opt-in step. CI cross-builds the `win-arm64` and `linux-arm64` CLI/ServerHost outputs with staged libraries without executing them. The Linux L3 gateway real-netns gate (`scripts/v1/l3-linux-netns-test.sh`, root-only), the recorded macOS gateway kernel gate in `src/Lingran.L3.Hosts/README.md`, and the separate `.github/workflows/v1-macos-l3-client-gate.yml` macOS client utun gate (CI run `52734662828`; passed again at main `650bcc98` in run `52740444092`) are independent of these main CI loopback jobs and are not counted in the main CI matrix. These tests do not exercise remote nodes, lossy networks, mobile platforms, or OpenWrt, and they are not production qualification.
 
-This tree has **94 projects** across two solutions: 87 in `TsubasaSharp.slnx` (47 source, 40 test) and 7 in `TsubasaSharp.Mobile.slnx` (5 source, 2 test). Dated test-suite and CI snapshots are recorded in [Status and limits](status.md); skipped tests are not passes. The iOS managed suite and native-gated tests remain opt-in as described below.
+This tree has **94 projects** across two solutions: 87 in `Lingran.slnx` (47 source, 40 test) and 7 in `Lingran.Mobile.slnx` (5 source, 2 test). Dated test-suite and CI snapshots are recorded in [Status and limits](status.md); skipped tests are not passes. The iOS managed suite and native-gated tests remain opt-in as described below.
 
 The composed server's local active-probe baseline can be reproduced with the native-gated acceptance test described in [ADR-0001](../adr/ADR-0001-anti-detect-hardening.md):
 
@@ -68,7 +68,7 @@ python scripts/ci/stage-msquic.py --check-manifest
 python scripts/v1/privacy-scan.py --tracked
 ```
 
-- `check-v1-tree.py` verifies that the solutions and filter list exactly the tracked `*.csproj` files, with no retired project references or directories. The tree currently has **94 projects**: 87 in `TsubasaSharp.slnx` (47 source, 40 test) and 7 in the mobile solutions (5 source, 2 test).
+- `check-v1-tree.py` verifies that the solutions and filter list exactly the tracked `*.csproj` files, with no retired project references or directories. The tree currently has **94 projects**: 87 in `Lingran.slnx` (47 source, 40 test) and 7 in the mobile solutions (5 source, 2 test).
 - `check-docs.py` verifies that English and Chinese page sets match, that both READMEs participate, that local inline, HTML and reference-style links/definitions resolve (including Markdown anchors), and that each page pair has the same ordered heading-level structure, fenced-code language sequence, table shapes (row and cell counts), link count, and reference-definition count. It also rejects unclosed or mismatched fences, malformed table rows, and over-escaped Windows drive paths. The tree currently has **19 paired pages**; `python -m unittest scripts/ci/test_check_docs.py -v` runs the checker's regression self-tests.
 - `privacy-scan.py --tracked` scans tracked files for forbidden private/secret content and must report no findings.
 - `stage-msquic.py --check-manifest` validates the pinned MsQuic artifact manifest without network access.
@@ -92,8 +92,8 @@ The tracked pipeline lives under `packaging/release/` (`README.md` there). From 
 ```bash
 python packaging/release/build.py --rid linux-x64 --output-dir artifacts/release
 python packaging/release/smoke.py \
-  --bundle artifacts/release/tsubasa-sharp-1.0.0-linux-x64 \
-  --archive artifacts/release/tsubasa-sharp-1.0.0-linux-x64.tar.gz
+  --bundle artifacts/release/lingran-1.0.0-linux-x64 \
+  --archive artifacts/release/lingran-1.0.0-linux-x64.tar.gz
 ```
 
 `--rid` accepts `win-x64`, `linux-x64`, `linux-arm64`, `osx-x64`, and `osx-arm64`. `build.py` checks version agreement, refuses dirty tracked trees unless `--allow-dirty`, stages and hash-verifies MsQuic, publishes CLI/ServerHost/Desktop, replaces runtime-pack MsQuic files with the pinned set, and collects licenses, config templates, SBOM/checksum manifests, and `smoke.py`. Outputs go to `artifacts/release/` (ignored by git): a bundle directory, a deterministic archive, and a `.sha256` sidecar. `smoke.py` checks checksums and manifest coverage, PE/ELF/Mach-O architecture, native pins, bundled licenses/SBOM, template schema, and (unless skipped) a real packaged loopback flow with synthetic PKI/tokens. Use `--expected-commit <sha>` in CI.

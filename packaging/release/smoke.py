@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone verification and loopback smoke test for a packaged Tsubasa-Sharp archive."""
+"""Standalone verification and loopback smoke test for a packaged Lingran archive."""
 from __future__ import annotations
 
 import argparse
@@ -27,7 +27,7 @@ import zipfile
 from pathlib import Path
 
 EXPECTED_VERSION = "1.0.0"
-EXPECTED_NAME = "tsubasa-sharp"
+EXPECTED_NAME = "lingran"
 EXPECTED_KIND = "portable-release-archive"
 METADATA_FILES = {"manifest.json", "sbom.cdx.json", "SHA256SUMS"}
 BINARY_EXPECTATIONS = {
@@ -271,7 +271,7 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
     for relative in licenses:
         path = resolve_path(bundle, relative)
         check(path.stat().st_size > 0, f"empty license file: {relative}")
-    required_licenses = {"licenses/Tsubasa-Sharp-LICENSE.txt", "licenses/THIRD-PARTY-NOTICES.md",
+    required_licenses = {"licenses/Lingran-LICENSE.txt", "licenses/THIRD-PARTY-NOTICES.md",
                          "licenses/MsQuic-LICENSE.txt", "licenses/OpenSSL-LICENSE.txt"}
     check(required_licenses <= set(licenses), "bundle is missing required license notices")
     check("licenses/NuGet/INDEX.md" in licenses, "bundle is missing the NuGet license index")
@@ -294,7 +294,7 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
     check(server_template.get("version") == 1 and server_template.get("domains") and server_template.get("listeners"),
           "server config template is missing required top-level fields")
     platform_name = manifest.get("platform")
-    expected_root = "C:/ProgramData/TsubasaSharp" if platform_name == "windows" else "/etc/tsubasa-sharp"
+    expected_root = "C:/ProgramData/Lingran" if platform_name == "windows" else "/etc/lingran"
     certificate = server_template.get("certificate", {})
     check(certificate.get("kind") == "manualPem", "server template must use manualPem")
     check(certificate.get("certificate", {}).get("path") == expected_root + "/pki/server.pem"
@@ -306,7 +306,7 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
     check(client_template.get("version") == 1 and client_template.get("nodes") and client_template.get("pools"),
           "client config template is missing nodes or pools")
     credential = client_template["nodes"][0].get("credential", {})
-    check(credential.get("kind") == "environment" and credential.get("name") == "TSUBASA_EDGE_A_TOKEN",
+    check(credential.get("kind") == "environment" and credential.get("name") == "LINGRAN_EDGE_A_TOKEN",
           "client template must reference an environment credential")
     check(client_template.get("localProxy", {}).get("bind") == "127.0.0.1", "client template proxy must bind loopback")
     check((bundle / "README.md").is_file() and (bundle / "smoke.py").is_file(), "bundle is missing README.md or smoke.py")
@@ -349,15 +349,15 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
                   f"SBOM component has a malformed license assertion: {ref}")
         if ref.startswith("pkg:nuget/"):
             component_properties = {item.get("name"): item.get("value") for item in component.get("properties", [])}
-            bundled = [item for item in str(component_properties.get("tsubasa:licenseFiles", "")).split(",") if item]
+            bundled = [item for item in str(component_properties.get("lingran:licenseFiles", "")).split(",") if item]
             check(bool(bundled), f"SBOM NuGet component has no bundled license files: {ref}")
             for relative in bundled:
                 check(relative in licenses, f"SBOM NuGet license file is not in the manifest license list: {relative}")
                 check(resolve_path(bundle, relative).is_file(), f"SBOM NuGet license file is missing: {relative}")
-            notice = component_properties.get("tsubasa:licenseNotice")
+            notice = component_properties.get("lingran:licenseNotice")
             check(isinstance(notice, str) and notice in licenses and resolve_path(bundle, notice).is_file(),
                   f"SBOM NuGet component has no bundled NOTICE.txt: {ref}")
-            if component_properties.get("tsubasa:licenseFile"):
+            if component_properties.get("lingran:licenseFile"):
                 check(any(item.get("license", {}).get("name") for item in assertions),
                       f"file-licensed NuGet component is not represented as a named license file: {ref}")
     for app in apps:
@@ -380,7 +380,7 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
         for target in entry.get("dependsOn", []):
             check(target in components or target == root_ref, f"SBOM dependency points at unknown ref: {target}")
     properties = {item.get("name"): item.get("value") for item in root.get("properties", [])}
-    check(properties.get("tsubasa:sourceCommit") == source.get("commit"), "SBOM source commit does not match manifest")
+    check(properties.get("lingran:sourceCommit") == source.get("commit"), "SBOM source commit does not match manifest")
     return executable_paths
 
 
@@ -672,7 +672,7 @@ def create_synthetic_pki(directory: Path, server_name: str = "localhost") -> Non
     leaf_spki = der_sequence(rsa_encryption, der_bit_string(leaf_public))
     root_key_id = hashlib.sha1(root_public).digest()
     leaf_key_id = hashlib.sha1(leaf_public).digest()
-    root_name = make_name("tsubasa-smoke-synthetic-root")
+    root_name = make_name("lingran-smoke-synthetic-root")
     leaf_name = make_name(server_name)
     root_extensions = [
         # privacy-scan: allow-next-line ip.public reason="X.509 basicConstraints OID, not an IP address"
@@ -738,8 +738,8 @@ def create_synthetic_pki(directory: Path, server_name: str = "localhost") -> Non
 
 _WINDOWS_ACL_SCRIPT = r'''
 $ErrorActionPreference = 'Stop'
-$path = $env:TSUBASA_SMOKE_ACL_PATH
-if ([string]::IsNullOrEmpty($path)) { throw 'TSUBASA_SMOKE_ACL_PATH is not set' }
+$path = $env:LINGRAN_SMOKE_ACL_PATH
+if ([string]::IsNullOrEmpty($path)) { throw 'LINGRAN_SMOKE_ACL_PATH is not set' }
 $current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $system = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::LocalSystemSid, $null)
 $admins = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null)
@@ -767,7 +767,7 @@ def restrict_windows_acl(path: Path) -> dict:
     shell = shutil.which("powershell.exe") or shutil.which("powershell")
     check(shell is not None, "Windows PowerShell is required to restrict the synthetic PKI file ACLs")
     environment = os.environ.copy()
-    environment["TSUBASA_SMOKE_ACL_PATH"] = str(path.resolve())
+    environment["LINGRAN_SMOKE_ACL_PATH"] = str(path.resolve())
     completed = subprocess.run(
         [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", _WINDOWS_ACL_SCRIPT],
         env=environment, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -798,7 +798,7 @@ def validate_server_example(bundle: Path, manifest: dict, server: Path, temp_roo
     template_path = resolve_path(bundle, "config/server.example.json")
     template = json.loads(template_path.read_text(encoding="utf-8"))
     platform_name = manifest.get("platform")
-    expected_root = "C:/ProgramData/TsubasaSharp" if platform_name == "windows" else "/etc/tsubasa-sharp"
+    expected_root = "C:/ProgramData/Lingran" if platform_name == "windows" else "/etc/lingran"
     check(template["certificate"]["certificate"]["path"] == expected_root + "/pki/server.pem",
           "server example certificate path is not the platform absolute path")
     check(template["certificate"]["privateKey"]["path"] == expected_root + "/pki/server-key.pem",
@@ -878,7 +878,7 @@ def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_roo
             "certificate": {"path": str(temp_root / "server-cert.pem")},
             "privateKey": {"path": str(temp_root / "server-key.pem")},
         },
-        "cover": {"mode": "welcome", "welcome": {"brandName": "Tsubasa Smoke"}},
+        "cover": {"mode": "welcome", "welcome": {"brandName": "Lingran Smoke"}},
         "quicStream": {
             "bind": "127.0.0.1",
             "port": 4443,
@@ -897,7 +897,7 @@ def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_roo
             "id": "edge-a", "name": "Edge A",
             "endpoint": "",
             "serverName": "localhost",
-            "credential": {"kind": "environment", "name": "TSUBASA_SMOKE_TOKEN"},
+            "credential": {"kind": "environment", "name": "LINGRAN_SMOKE_TOKEN"},
         }],
         "pools": [{"id": "primary", "members": ["edge-a"], "selector": "failover"}],
         "policy": {
@@ -940,15 +940,15 @@ def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_roo
         client_config_path.write_text(json.dumps(client_config, indent=2) + "\n", encoding="utf-8")
         client_process = start_process([str(cli), "run", "--config", str(client_config_path),
                                         "--trust-root", str(temp_root / "trust.pem")], temp_root,
-                                       {"TSUBASA_SMOKE_TOKEN": issued_token}, client_out, client_err)
+                                       {"LINGRAN_SMOKE_TOKEN": issued_token}, client_out, client_err)
         wait_for_output(client_process, client_out, client_err,
-                        [f"run: listening on 127.0.0.1:{proxy_port}"], "tsubasa run", 30)
+                        [f"run: listening on 127.0.0.1:{proxy_port}"], "lingran run", 30)
         payload = bytes(((index * 31) + 7) % 251 for index in range(8193))
         deadline = time.monotonic() + 25
         last_error: Exception | None = None
         while time.monotonic() < deadline:
             if client_process.poll() is not None:
-                raise SmokeFailure(f"tsubasa run exited before the flow ({client_process.returncode}). stderr: {read_text(client_err)} stdout: {read_text(client_out)}")
+                raise SmokeFailure(f"lingran run exited before the flow ({client_process.returncode}). stderr: {read_text(client_err)} stdout: {read_text(client_out)}")
             if server_process.poll() is not None:
                 raise SmokeFailure(f"ServerHost exited before the flow ({server_process.returncode}). stderr: {read_text(server_err)} stdout: {read_text(server_out)}")
             try:
@@ -963,7 +963,7 @@ def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_roo
             raise SmokeFailure(f"SOCKS/QUIC flow did not complete: {last_error}")
         client_text = wait_for_output(client_process, client_out, client_err,
                                       ["exit: edge-a state=Connected carrier=QUIC-STREAM/1"],
-                                      "tsubasa run exit state", 10)
+                                      "lingran run exit state", 10)
         check("carrier: QUIC-STREAM/1" in client_text, "client did not report the QUIC-STREAM/1 carrier")
         check(client_process.poll() is None, "client exited after the flow")
         check(server_process.poll() is None, "ServerHost exited after the flow")
@@ -1032,10 +1032,10 @@ def main() -> int:
         cli = apps["cli"]
         server = apps["server"]
         cli_help = run_captured([str(cli), "help"], bundle)
-        check(cli_help.returncode == 0 and "TsubasaSharp v1 client CLI" in cli_help.stdout and "tsubasa run --config" in cli_help.stdout,
+        check(cli_help.returncode == 0 and "Lingran v1 client CLI" in cli_help.stdout and "lingran run --config" in cli_help.stdout,
               f"CLI help failed ({cli_help.returncode}): {cli_help.stderr}")
         server_help = run_captured([str(server), "--help"], bundle)
-        check(server_help.returncode == 0 and "TsubasaSharp.ServerHost serve --config" in server_help.stdout and "QUIC-STREAM/1" in server_help.stdout,
+        check(server_help.returncode == 0 and "Lingran.ServerHost serve --config" in server_help.stdout and "QUIC-STREAM/1" in server_help.stdout,
               f"ServerHost --help failed ({server_help.returncode}): {server_help.stderr}")
         service_help = run_captured([str(server), "service", "--help"], bundle)
         check(service_help.returncode == 0 and "service install" in service_help.stdout
@@ -1045,7 +1045,7 @@ def main() -> int:
         check(template_check.returncode == 0 and "check-config: accepted" in template_check.stdout and "carrier: QUIC-STREAM/1" in template_check.stdout,
               f"packaged CLI rejected config/client.example.json ({template_check.returncode}): {template_check.stderr} {template_check.stdout}")
         print("SMOKE PASS: packaged CLI help, ServerHost --help/service --help and client config template check-config")
-        temp_root = Path(tempfile.mkdtemp(prefix="tsubasa-smoke-"))
+        temp_root = Path(tempfile.mkdtemp(prefix="lingran-smoke-"))
         try:
             validate_server_example(bundle, manifest, server, temp_root)
             if args.skip_loopback:

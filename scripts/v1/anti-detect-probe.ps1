@@ -18,9 +18,9 @@ if (-not $dll) { throw "MsQuic native DLL not found: $MsQuicNativeDll" }
 $resolvedReport = if ([System.IO.Path]::IsPathRooted($ReportPath)) { $ReportPath } else { Join-Path $root $ReportPath }
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $resolvedReport) | Out-Null
 
-$env:TSUBASHARP_MSQUIC_INTEGRATION = '1'
-$env:TSUBASHARP_ANTI_DETECT_PROBE_REPORT = $resolvedReport
-$project = Join-Path $root 'tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj'
+$env:LINGRAN_MSQUIC_INTEGRATION = '1'
+$env:LINGRAN_ANTI_DETECT_PROBE_REPORT = $resolvedReport
+$project = Join-Path $root 'tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj'
 $argsList = @('test', $project, '-c', $Configuration, "-p:MsQuicNativeDll=$($dll.Path)", '--nologo', '-v:minimal', '--filter', 'FullyQualifiedName~AntiDetectProbeAcceptanceNativeTests')
 if ($NoBuild) { $argsList += '--no-build' }
 & $Dotnet @argsList

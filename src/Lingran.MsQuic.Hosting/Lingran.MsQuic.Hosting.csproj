@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.MsQuic.Hosting</RootNamespace>
+    <AssemblyName>Lingran.MsQuic.Hosting</AssemblyName>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Description>Shared MsQuic host helpers: bounded bearer admission, strict TLS 1.3 trust validation, runtime loading and binding exceptions.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Lingran.MsQuic/Lingran.MsQuic.csproj" />
+    <ProjectReference Include="../Meziantou.Framework.MsQuic/Meziantou.Framework.MsQuic.csproj" />
+    <ProjectReference Include="../Lingran.Auth/Lingran.Auth.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.QuicStreams" />
+    <InternalsVisibleTo Include="Lingran.QuicStreams.Tests" />
+    <InternalsVisibleTo Include="Lingran.ServerHost" />
+    <InternalsVisibleTo Include="Lingran.L3.Quic" />
+    <InternalsVisibleTo Include="Lingran.L3.Quic.Tests" />
+  </ItemGroup>
+</Project>

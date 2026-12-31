@@ -2,7 +2,7 @@
 
 [English](../en/server.md) | **简体中文** · [文档索引](index.md) · [快速开始](quick-start.md)
 
-`TsubasaSharp.ServerHost` 是参考出口服务器。它始终提供 HTTPS **伪装站点**，并可开放 QUIC-STREAM/1 出口（`quicStream`）或原始 IP 的 QUIC-L3/1 出口（`l3`）。两个配置段互斥；两者都未配置时，服务器只提供伪装站点，不是代理出口。服务器默认在前台运行；不会自动安装服务，也没有签名安装器。可选的 C# ServerHost `service install|uninstall|status` 命令管理 systemd、launchd 与 Windows 服务控制管理器（支持 `--windows-service` 启动器；见 `service/README.md`）；不附带 shell 或 PowerShell 辅助脚本，归档 smoke 不验证真实服务管理器安装与运行时。
+`Lingran.ServerHost` 是参考出口服务器。它始终提供 HTTPS **伪装站点**，并可开放 QUIC-STREAM/1 出口（`quicStream`）或原始 IP 的 QUIC-L3/1 出口（`l3`）。两个配置段互斥；两者都未配置时，服务器只提供伪装站点，不是代理出口。服务器默认在前台运行；不会自动安装服务，也没有签名安装器。可选的 C# ServerHost `service install|uninstall|status` 命令管理 systemd、launchd 与 Windows 服务控制管理器（支持 `--windows-service` 启动器；见 `service/README.md`）；不附带 shell 或 PowerShell 辅助脚本，归档 smoke 不验证真实服务管理器安装与运行时。
 
 完整参数和退出码见 [CLI 参考](cli.md)。原始 IP 路由见 [QUIC-L3/1 主机显式启用](l3-host.md)。
 
@@ -10,7 +10,7 @@
 
 - UTF-8、`version: 1` 的 JSON，最大 262,144 字节，嵌套深度 32。
 - 拒绝未知字段、重复字段、大小写错误、注释、尾随逗号，以及整数字段中的非整数。
-- 所有路径必须是绝对路径。在 Windows JSON 中反斜杠写成 `\\`，例如 `C:\\tsubasa\\pki\\server.pem`。
+- 所有路径必须是绝对路径。在 Windows JSON 中反斜杠写成 `\\`，例如 `C:\\lingran\\pki\\server.pem`。
 - 密钥只使用引用，绝不把原始值写进配置。
 - 除特别说明外，校验是静态的。修改文件后需重启服务器才会生效。
 - 失败时 CLI 向 stderr 输出 `error: <code> [<json-path>]: <message>`，并以非零码退出。
@@ -28,8 +28,8 @@
   ],
   "certificate": {
     "kind": "manualPem",
-    "certificate": { "path": "C:\\tsubasa\\pki\\server.pem" },
-    "privateKey": { "path": "C:\\tsubasa\\pki\\server-key.pem" }
+    "certificate": { "path": "C:\\lingran\\pki\\server.pem" },
+    "privateKey": { "path": "C:\\lingran\\pki\\server-key.pem" }
   },
   "cover": {
     "mode": "welcome",
@@ -38,7 +38,7 @@
   "quicStream": {
     "bind": "0.0.0.0",
     "port": 8443,
-    "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
+    "tokenStoreDirectory": "C:\\lingran\\example-tokens",
     "allow": [
       { "cidr": "1.1.1.1/32", "ports": [443] }
     ]
@@ -67,7 +67,7 @@
 | `manualPem` | `certificate`（文件引用）、`privateKey`（文件引用）、可选 `privateKeyPassword`（密钥引用） | 实用的 CLI 路径。`check-config` 和 `serve` 都必须带 `--allow-external-certificate-files`。 |
 | `manualPfx` | `file`（文件引用）、可选 `password`（密钥引用） | 实用的 CLI 路径。需要相同的参数和权限检查。 |
 | `selfSigned` | `acknowledgeRisk: true` | 每次启动生成临时的全新证书。风险高；不适合需要跨重启固定信任的客户端。 |
-| `acme` | 账户、目录、状态、质询和续期字段 | 默认关闭的宿主自有 ACME 生命周期。需要显式 `termsOfServiceAgreed: true`、`allowIssuance: true`、账户密钥引用、HTTPS `directoryUrl`、私有 `stateDirectory`、质询和续期设置。公共 CA 签发与实时 DNS 验证尚未资格验证，也没有专用 ACME CLI 管理。本指南使用手动 PEM/PFX。字段见 [Config README](../../src/TsubasaSharp.Config/README.md)。 |
+| `acme` | 账户、目录、状态、质询和续期字段 | 默认关闭的宿主自有 ACME 生命周期。需要显式 `termsOfServiceAgreed: true`、`allowIssuance: true`、账户密钥引用、HTTPS `directoryUrl`、私有 `stateDirectory`、质询和续期设置。公共 CA 签发与实时 DNS 验证尚未资格验证，也没有专用 ACME CLI 管理。本指南使用手动 PEM/PFX。字段见 [Config README](../../src/Lingran.Config/README.md)。 |
 
 文件引用是 `{ "path": "<absolute path>" }`：直接读取，不在 `--secret-file-root` 下解析。密钥引用是 `{ "kind": "environment|file", "name": "..." }`。手动证书材料接受两种形式；密码字段总是使用密钥引用。CLI 解析 `environment` 和 `file`，拒绝 `store`。`kind: "file"` 需传 `--secret-file-root <dir>`；密钥必须是该根目录下仅所有者可读的单个文件，最大 4096 字节。
 
@@ -128,7 +128,7 @@ QUIC 传输只使用 TLS 1.3，绝不提供 0-RTT。`--tls12-compatibility` 仅�
 "quicStream": {
   "bind": "0.0.0.0",
   "port": 8443,
-  "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
+  "tokenStoreDirectory": "C:\\lingran\\example-tokens",
   "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ],
   "udpExit": {
     "allow": [ { "cidr": "1.1.1.1/32", "ports": [53] } ],
@@ -171,7 +171,7 @@ QUIC-FEC/1 通过 `quicStream.fec.enabled: true` 选择，而不是 `profile`。
   "bind": "0.0.0.0",
   "port": 443,
   "profile": "http3Exit",
-  "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
+  "tokenStoreDirectory": "C:\\lingran\\example-tokens",
   "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ]
 }
 ```
@@ -183,10 +183,10 @@ QUIC-FEC/1 通过 `quicStream.fec.enabled: true` 选择，而不是 `profile`。
 通过 `token` 命令管理同一存储目录中的令牌：
 
 ```text
-TsubasaSharp.ServerHost token issue  --store <absolute-dir> --label <label> [--lifetime-days 1-90] [--output <absolute-new-file>]
-TsubasaSharp.ServerHost token list   --store <absolute-dir>
-TsubasaSharp.ServerHost token revoke --store <absolute-dir> --id <guid>
-TsubasaSharp.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-days 1-90] [--output <absolute-new-file>]
+Lingran.ServerHost token issue  --store <absolute-dir> --label <label> [--lifetime-days 1-90] [--output <absolute-new-file>]
+Lingran.ServerHost token list   --store <absolute-dir>
+Lingran.ServerHost token revoke --store <absolute-dir> --id <guid>
+Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-days 1-90] [--output <absolute-new-file>]
 ```
 
 - `--store` 必须是绝对目录路径。权限允许时 `issue` 会创建缺失目录；`list`、`revoke` 和 `rotate` 要求存储已存在。

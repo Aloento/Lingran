@@ -28,8 +28,8 @@ Source URLs:
 - Windows NuGet: `https://api.nuget.org/v3-flatcontainer/microsoft.native.quic.msquic.openssl/2.6.5/microsoft.native.quic.msquic.openssl.2.6.5.nupkg` (nuspec repository commit `e150999398c72a5e05ef394f511a776a6c537376`; license expression `MIT AND Apache-2.0`).
 - Linux x64: `https://packages.microsoft.com/ubuntu/24.04/prod/pool/main/libm/libmsquic/libmsquic_2.6.5_amd64.deb`.
 - Linux arm64: `https://packages.microsoft.com/ubuntu/24.04/prod/pool/main/libm/libmsquic/libmsquic_2.6.5_arm64.deb`.
-- macOS arm64: `https://github.com/Aloento/Tsubasa-Sharp/releases/download/native-msquic-2.6.5-darwin.1/libmsquic-2.6.5-osx-arm64.dylib`.
-- macOS x64: `https://github.com/Aloento/Tsubasa-Sharp/releases/download/native-msquic-2.6.5-darwin.1/libmsquic-2.6.5-osx-x64.dylib`.
+- macOS arm64: `https://github.com/Aloento/Lingran/releases/download/native-msquic-2.6.5-darwin.1/libmsquic-2.6.5-osx-arm64.dylib`.
+- macOS x64: `https://github.com/Aloento/Lingran/releases/download/native-msquic-2.6.5-darwin.1/libmsquic-2.6.5-osx-x64.dylib`.
 
 The Debian control metadata for both Linux packages declares `Version: 2.6.5`, `License: MIT`,
 and `Depends: libssl3t64, libnuma1`. On Ubuntu 24.04 those two runtime dependencies must be
@@ -40,7 +40,7 @@ Windows x64 packaging provenance is recorded separately in `PROVENANCE.txt`.
 
 ## Runtime requirements and loader behavior
 
-- `src/TsubasaSharp.MsQuic.Hosting/MsQuicHostRuntime.cs` requires MsQuic **2.6.5** with OpenSSL
+- `src/Lingran.MsQuic.Hosting/MsQuicHostRuntime.cs` requires MsQuic **2.6.5** with OpenSSL
   and rejects Schannel; `src/Meziantou.Framework.MsQuic/Interop/MsQuicApi.cs` supports 64-bit
   hosts and probes Windows `msquic.dll`, Linux `libmsquic.so.2`/`libmsquic.so`, and macOS
   `libmsquic.2.dylib`/`libmsquic.dylib` in app-local and standard library directories.
@@ -48,7 +48,7 @@ Windows x64 packaging provenance is recorded separately in `PROVENANCE.txt`.
   `-p:MsQuicNativeDll=<staged native file>` sets a self-contained build with the SDK host RID and
   copies that file beside the test assembly, so the app-local copy wins over an older shared
   framework runtime. With no `MsQuicNativeDll`, the build stays managed-only and native tests
-  remain environment-gated behind `TSUBASHARP_MSQUIC_INTEGRATION=1`.
+  remain environment-gated behind `LINGRAN_MSQUIC_INTEGRATION=1`.
 
 ## Staging commands
 
@@ -59,13 +59,13 @@ python scripts/ci/stage-msquic.py --check-manifest
 
 # Then pass the staged file to the test projects and enable the native tests:
 #   PowerShell:
-#     $env:TSUBASHARP_MSQUIC_INTEGRATION = '1'
-#     dotnet build TsubasaSharp.slnx -c Release -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
-#     dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
+#     $env:LINGRAN_MSQUIC_INTEGRATION = '1'
+#     dotnet build Lingran.slnx -c Release -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
+#     dotnet test Lingran.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
 #   Linux:
 #     python3 scripts/ci/stage-msquic.py --rid linux-x64 --out-dir tmp/native-staged
-#     TSUBASHARP_MSQUIC_INTEGRATION=1 dotnet build TsubasaSharp.slnx -c Release -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
-#     TSUBASHARP_MSQUIC_INTEGRATION=1 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
+#     LINGRAN_MSQUIC_INTEGRATION=1 dotnet build Lingran.slnx -c Release -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
+#     LINGRAN_MSQUIC_INTEGRATION=1 dotnet test Lingran.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/native-staged/libmsquic.so.2
 ```
 
 `--offline` uses only a previously verified cached archive. `--archive <file>` stages a
@@ -78,7 +78,7 @@ The GitHub `v2.6.5` release publishes no macOS binary assets, and the Homebrew
 `libmsquic` 2.6.5 bottle dynamically links Homebrew `openssl@4` and has no x86_64 bottle.
 The two macOS artifacts are therefore built from pinned sources by
 `.github/workflows/build-msquic-darwin.yml` (run
-`https://github.com/Aloento/Tsubasa-Sharp/actions/runs/52640227272`) and attached to the
+`https://github.com/Aloento/Lingran/actions/runs/52640227272`) and attached to the
 non-product prerelease `native-msquic-2.6.5-darwin.1`:
 
 - MsQuic source: tag `v2.6.5`, commit `a184457bfdc955bf06591583e8b95e0c84267bcb`,
@@ -168,7 +168,7 @@ Core commands run by the script for each ABI (`arm64-v8a` shown; repeat with `x8
 cd <work>/build/openssl-arm64
 perl <work>/src/openssl-453eaaa9e6bb1304730abacfbb73d51868cb6ab9/Configure android-arm64 \
   -D__ANDROID_API__=26 -fPIC no-shared no-tests no-apps no-docs no-zlib \
-  --prefix=/tsubasasharp/openssl --openssldir=/tsubasasharp/openssl/ssl
+  --prefix=/lingran/openssl --openssldir=/lingran/openssl/ssl
 make -j8 build_libs
 
 # 2. MsQuic 2.6.5 shared library linked against the static OpenSSL archives.
@@ -198,7 +198,7 @@ Build notes:
   `-ffile-prefix-map=<msquic-source>=/src/msquic-2.6.5`, which produces `/src/msquic-2.6.5/...`
   strings, and builds OpenSSL with the fixed synthetic prefix above (not installed), so its source
   strings remain relative (`../../src/openssl-<commit>/...`) and its configured directories are
-  `/tsubasasharp/openssl/...`. On Windows Git Bash, the OpenSSL build sets `MSYS2_ARG_CONV_EXCL='*'`
+  `/lingran/openssl/...`. On Windows Git Bash, the OpenSSL build sets `MSYS2_ARG_CONV_EXCL='*'`
   so the MSYS runtime does not rewrite those POSIX macro literals into host paths when launching
   native clang. `verify-android-msquic.py --forbid <work-dir> --forbid <sdk-root>` rejects embedded
   host paths. OpenSSL's `util/mkbuildinf.pl` honors `SOURCE_DATE_EPOCH`; the script pins it to
@@ -281,13 +281,13 @@ iOS has no prebuilt Microsoft MsQuic 2.6.5 OpenSSL binary in this repository. Tw
 The script runs on macOS with Xcode and, for each RID:
 
 1. downloads and SHA-256 verifies the pinned MsQuic `v2.6.5` tarball (8,318,784 bytes, SHA-256 `9ebc4eeca8556cf2a4ea45584abaf6db4b776bb57572ed975cb7065e2f3635e3`; tag commit `a184457bfdc955bf06591583e8b95e0c84267bcb`) and OpenSSL commit `453eaaa9e6bb1304730abacfbb73d51868cb6ab9` tarball (53,371,152 bytes, SHA-256 `f385ca52efde69c4f0d0e2f8af988c28b302eac8126b3dde861a5a10a7be36f0`), cached under `tmp/native-supply-cache`;
-2. configures OpenSSL with `ios64-xcrun` (device) or `iossimulator-arm64-xcrun` (simulator), `no-shared no-tests no-apps no-docs no-zlib`, fixed synthetic prefix `/tsubasasharp/ios-<rid>`, the iOS 15.0 minimum flag and `SOURCE_DATE_EPOCH=1735689600`, then runs `make build_libs`;
+2. configures OpenSSL with `ios64-xcrun` (device) or `iossimulator-arm64-xcrun` (simulator), `no-shared no-tests no-apps no-docs no-zlib`, fixed synthetic prefix `/lingran/ios-<rid>`, the iOS 15.0 minimum flag and `SOURCE_DATE_EPOCH=1735689600`, then runs `make build_libs`;
 3. configures MsQuic with `cmake/toolchains/ios.cmake`, `PLATFORM=OS64` (device) or `SIMULATORARM64` (simulator), `DEPLOYMENT_TARGET=15.0`, `ENABLE_ARC=0`, external static OpenSSL (`QUIC_TLS_LIB=openssl`, `QUIC_USE_EXTERNAL_OPENSSL=ON`), `QUIC_BUILD_SHARED=OFF`, tools/tests/perf off, logging and embedded git hash off, Release, and builds target `msquic_lib` (output `build/.../bin/Release/libmsquic.a`);
 4. normalizes each BSD `ar` member header (zeroing the build-time mtime and builder uid/gid; member contents and `__.SYMDEF SORTED` are untouched) and exports `ZERO_AR_DATE=1`, so archive bytes do not depend on build time or runner user;
 5. verifies `lipo -archs` is exactly `arm64` and `nm -gU` contains `MsQuicOpenVersion`, `MsQuicClose` and `SSL_CTX_new`; and
 6. copies the archive to `tmp/native-staged/ios/<rid>/libmsquic.a` (CI uploads both as the `ios-msquic-2.6.5` artifact, retained 14 days).
 
-The `ios-native-build` CI job (`xcode-27` runner, Xcode 27.3, CMake 4.5.1) runs this script, checks both archives against the manifest pins with `scripts/ci/stage-msquic.py --rid <rid> --archive <built file> --out-dir tmp/native-verify/ios/<rid>`, and uploads the artifacts. The `ios-build` job downloads them and passes `-p:MsQuicIosLibrary="$PWD/tmp/native-staged/ios/iossimulator-arm64/libmsquic.a"` to `dotnet build src/TsubasaSharp.Mobile.iOS/TsubasaSharp.Mobile.iOS.csproj -c Release -p:RuntimeIdentifier=iossimulator-arm64 -p:EnableCodeSigning=false`. `TsubasaSharp.Mobile.iOS.Tunnel.csproj` adds the archive as `NativeReference Kind="Static" ForceLoad="true"`; `Meziantou.Framework.MsQuic` opens the API table through `[DllImport("__Internal", EntryPoint="MsQuicOpenVersion")]` on iOS. The job also asserts that the `.appex` executable is `arm64`, has no dynamic `libmsquic` dependency, and statically contains the MsQuic/OpenSSL symbols.
+The `ios-native-build` CI job (`xcode-27` runner, Xcode 27.3, CMake 4.5.1) runs this script, checks both archives against the manifest pins with `scripts/ci/stage-msquic.py --rid <rid> --archive <built file> --out-dir tmp/native-verify/ios/<rid>`, and uploads the artifacts. The `ios-build` job downloads them and passes `-p:MsQuicIosLibrary="$PWD/tmp/native-staged/ios/iossimulator-arm64/libmsquic.a"` to `dotnet build src/Lingran.Mobile.iOS/Lingran.Mobile.iOS.csproj -c Release -p:RuntimeIdentifier=iossimulator-arm64 -p:EnableCodeSigning=false`. `Lingran.Mobile.iOS.Tunnel.csproj` adds the archive as `NativeReference Kind="Static" ForceLoad="true"`; `Meziantou.Framework.MsQuic` opens the API table through `[DllImport("__Internal", EntryPoint="MsQuicOpenVersion")]` on iOS. The job also asserts that the `.appex` executable is `arm64`, has no dynamic `libmsquic` dependency, and statically contains the MsQuic/OpenSSL symbols.
 
 `stage-msquic.py` validates the iOS source-build metadata (`platform: ios`, build script, SDK, deployment target, architecture, MsQuic/OpenSSL targets, static linkage and both pinned source tarballs). `--check-manifest` now lists all ten entries, and staging an iOS RID without `--archive` or with a mismatched file still fails closed.
 
@@ -303,7 +303,7 @@ Observed toolchain: Xcode 27.3 and CMake 4.5.1 on the GitHub Actions `xcode-27` 
 ### Verification performed and limits
 
 - The archives were built by the `ios-native-build` job in CI run `52744214811` (job `163245215810`) and again from the pinned sources after header normalization. In branch CI run `52771984168` (job `163339073560`, code commit `9db1e6a4`), `stage-msquic.py --archive` verified both normalized archives against the manifest pins above, and the manifest check listed all ten entries.
-- The `ios-build` job in CI run `52771984168` (job `163341725214`) ran **55/55** managed tests, linked the unsigned simulator app and embedded extension against the pinned simulator `libmsquic.a` (0 errors, 12 pre-existing `TsubasaSharp.RuleSets.Tool` host-file `PublishFolderType` warnings), and verified the app/extension plists, appex architecture (`arm64`), absence of a dynamic `libmsquic` dependency, exported `MsQuicOpenVersion` in the appex (402 exported symbols), internal `MsQuicClose` and `SSL_CTX_new` in the appex's full symbol table (42,744 lines), and exported `MsQuicOpenVersion` in the host app executable. Only `MsQuicOpenVersion` is P/Invoked directly; the rest of the MsQuic API is reached through the table it returns, so those internal symbols are local in a Release link.
+- The `ios-build` job in CI run `52771984168` (job `163341725214`) ran **55/55** managed tests, linked the unsigned simulator app and embedded extension against the pinned simulator `libmsquic.a` (0 errors, 12 pre-existing `Lingran.RuleSets.Tool` host-file `PublishFolderType` warnings), and verified the app/extension plists, appex architecture (`arm64`), absence of a dynamic `libmsquic` dependency, exported `MsQuicOpenVersion` in the appex (402 exported symbols), internal `MsQuicClose` and `SSL_CTX_new` in the appex's full symbol table (42,744 lines), and exported `MsQuicOpenVersion` in the host app executable. Only `MsQuicOpenVersion` is P/Invoked directly; the rest of the MsQuic API is reached through the table it returns, so those internal symbols are local in a Release link.
 - **Not verified on a device or simulator runtime**: `MsQuicOpenVersion` and the real TLS/QUIC/lease/packet flow were never executed on iOS; signing, provisioning, App Group container access, NetworkExtension permission/start/stop, and packet forwarding remain untested. The simulator artifact is unsigned (`EnableCodeSigning=false`); a real Apple Developer team, App IDs with Network Extensions and App Groups, matching provisioning profiles and certificates are required for a device archive/IPA and are not committed or tested.
 
 ## Current local verification
@@ -312,7 +312,7 @@ Observed toolchain: Xcode 27.3 and CMake 4.5.1 on the GitHub Actions `xcode-27` 
 - Windows x64 Release build with the staged `msquic.dll` (`-p:MsQuicNativeDll=...` on restore,
   build and test) completed with 0 warnings and 0 errors. The ungated run passed: 3,673 passed,
   67 skipped, 0 failed of 3,740 across 42 assemblies. The native-gated run
-  (`TSUBASHARP_MSQUIC_INTEGRATION=1`) passed: 3,728 passed, 12 skipped, 0 failed of 3,740
+  (`LINGRAN_MSQUIC_INTEGRATION=1`) passed: 3,728 passed, 12 skipped, 0 failed of 3,740
   (QuicStreams 72/72, CLI 110/110, ServerHost 115 passed/1 skipped). Two earlier ungated
   attempts hit the pre-existing timing-sensitive
   `DnsHostRoutingTests.EachPoolHasAnIsolatedCacheCircuitBreakerAndBootstrapCache` failure at

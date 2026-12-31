@@ -61,13 +61,13 @@ jobs:
           exit 0
 
       - name: Build L3 hosts tests (Release)
-        run: dotnet build tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --nologo
+        run: dotnet build tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --nologo
 
       - name: Unit tests (spike and real gates gated off)
         env:
-          TSUBASHARP_L3_WINDIVERT_TEST: ""
-          TSUBASHARP_L3_WINDOWS_GATEWAY_TEST: ""
-        run: dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --nologo
+          LINGRAN_L3_WINDIVERT_TEST: ""
+          LINGRAN_L3_WINDOWS_GATEWAY_TEST: ""
+        run: dotnet test tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --no-build --nologo
 
       - name: Download official WinDivert 2.2.2, verify pinned hashes and driver signature
         shell: pwsh
@@ -90,15 +90,15 @@ jobs:
       - name: Real WinDivert forward-layer NAT66 echo gate (elevated runner)
         shell: pwsh
         env:
-          TSUBASHARP_L3_WINDIVERT_TEST: "1"
-          TSUBASHARP_L3_WINDIVERT_EVIDENCE: ${{ github.workspace }}/tmp/l3-windivert-evidence.txt
+          LINGRAN_L3_WINDIVERT_TEST: "1"
+          LINGRAN_L3_WINDIVERT_EVIDENCE: ${{ github.workspace }}/tmp/l3-windivert-evidence.txt
         run: |
           $ErrorActionPreference = 'Continue'
           $PSNativeCommandUseErrorActionPreference = $false
-          $env:TSUBASHARP_L3_WINDIVERT_DLL_DIR = (Resolve-Path 'tmp/windivert/WinDivert-2.2.2-A/x64').Path
+          $env:LINGRAN_L3_WINDIVERT_DLL_DIR = (Resolve-Path 'tmp/windivert/WinDivert-2.2.2-A/x64').Path
           New-Item -ItemType Directory -Force -Path tmp | Out-Null
           if (Test-Path tmp/l3-windivert-evidence.txt) { Remove-Item tmp/l3-windivert-evidence.txt -Force }
-          & dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --nologo --filter "FullyQualifiedName~WindowsGatewayWinDivertSpikeTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath tmp/l3-windivert-real-gates.log
+          & dotnet test tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --no-build --nologo --filter "FullyQualifiedName~WindowsGatewayWinDivertSpikeTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath tmp/l3-windivert-real-gates.log
           $rc = $LASTEXITCODE
           Write-Host "dotnet test exit code: $rc"
           if (Test-Path tmp/l3-windivert-evidence.txt) {

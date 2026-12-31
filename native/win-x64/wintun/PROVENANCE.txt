@@ -12,6 +12,6 @@ File size: 427552 bytes
 File SHA-256: e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce
 PE machine: 0x8664 (AMD64)
 License: Wintun Prebuilt Binaries License (WireGuard LLC). See LICENSE.txt, copied verbatim from the archive root.
-Deployment: TsubasaSharp publishes this unmodified, platform-specific wintun.dll beside the executable in Windows CLI and desktop builds. No separate driver file is distributed; the official prebuilt wintun.dll is the complete Wintun runtime payload.
-Adapter lifecycle: TsubasaSharp uses WintunCreateAdapter to create a new adapter when requested and closes it with WintunCloseAdapter when the device is disposed; the DLL removes an adapter it created.
+Deployment: Lingran publishes this unmodified, platform-specific wintun.dll beside the executable in Windows CLI and desktop builds. No separate driver file is distributed; the official prebuilt wintun.dll is the complete Wintun runtime payload.
+Adapter lifecycle: Lingran uses WintunCreateAdapter to create a new adapter when requested and closes it with WintunCloseAdapter when the device is disposed; the DLL removes an adapter it created.
 Verification: these hashes are checked by scripts/ci/check-release.py and the Windows packaging scripts against the vendored copy.

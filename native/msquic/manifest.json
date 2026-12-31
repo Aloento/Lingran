@@ -10,7 +10,7 @@
       "x64",
       "arm64"
     ],
-    "reference": "src/TsubasaSharp.MsQuic.Hosting/MsQuicHostRuntime.cs"
+    "reference": "src/Lingran.MsQuic.Hosting/MsQuicHostRuntime.cs"
   },
   "provenance": "native/msquic/PROVENANCE.md",
   "artifacts": {
@@ -189,7 +189,7 @@
         "androidApiLevel": 26,
         "pageSize": 16384,
         "stripped": true,
-        "opensslPrefix": "/tsubasasharp/openssl",
+        "opensslPrefix": "/lingran/openssl",
         "msquicFilePrefixMap": "/src/msquic-2.6.5",
         "msquicTarball": {
           "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
@@ -248,7 +248,7 @@
         "androidApiLevel": 26,
         "pageSize": 16384,
         "stripped": true,
-        "opensslPrefix": "/tsubasasharp/openssl",
+        "opensslPrefix": "/lingran/openssl",
         "msquicFilePrefixMap": "/src/msquic-2.6.5",
         "msquicTarball": {
           "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
@@ -304,7 +304,7 @@
         "linkage": "static",
         "xcodeTested": "27.3",
         "cmakeTested": "4.5.1",
-        "opensslPrefix": "/tsubasasharp/ios-ios-arm64",
+        "opensslPrefix": "/lingran/ios-ios-arm64",
         "msquicFilePrefixMap": "/src/msquic-2.6.5",
         "msquicTarball": {
           "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
@@ -360,7 +360,7 @@
         "linkage": "static",
         "xcodeTested": "27.3",
         "cmakeTested": "4.5.1",
-        "opensslPrefix": "/tsubasasharp/ios-iossimulator-arm64",
+        "opensslPrefix": "/lingran/ios-iossimulator-arm64",
         "msquicFilePrefixMap": "/src/msquic-2.6.5",
         "msquicTarball": {
           "url": "https://github.com/microsoft/msquic/archive/refs/tags/v2.6.5.tar.gz",
@@ -384,7 +384,7 @@
     },
     "osx-arm64": {
       "kind": "file",
-      "url": "https://github.com/Aloento/Tsubasa-Sharp/releases/download/native-msquic-2.6.5-darwin.1/libmsquic-2.6.5-osx-arm64.dylib",
+      "url": "https://github.com/Aloento/Lingran/releases/download/native-msquic-2.6.5-darwin.1/libmsquic-2.6.5-osx-arm64.dylib",
       "size": 4168672,
       "sha256": "fab9b8dcb523eb1ec06242f6f6e52e9435b0bdf41fd3870ec88d98aa8cca38c1",
       "members": {
@@ -423,14 +423,14 @@
         "opensslArchive": "https://github.com/openssl/openssl/archive/453eaaa9e6bb1304730abacfbb73d51868cb6ab9.tar.gz",
         "opensslArchiveSha256": "f385ca52efde69c4f0d0e2f8af988c28b302eac8126b3dde861a5a10a7be36f0",
         "buildWorkflow": ".github/workflows/build-msquic-darwin.yml",
-        "buildRun": "https://github.com/Aloento/Tsubasa-Sharp/actions/runs/52640227272",
+        "buildRun": "https://github.com/Aloento/Lingran/actions/runs/52640227272",
         "runner": "macos-15 (macOS 15.8.3, Xcode 16.4, Apple clang 17.0.0)",
         "deploymentTarget": "macOS 13"
       }
     },
     "osx-x64": {
       "kind": "file",
-      "url": "https://github.com/Aloento/Tsubasa-Sharp/releases/download/native-msquic-2.6.5-darwin.1/libmsquic-2.6.5-osx-x64.dylib",
+      "url": "https://github.com/Aloento/Lingran/releases/download/native-msquic-2.6.5-darwin.1/libmsquic-2.6.5-osx-x64.dylib",
       "size": 5236296,
       "sha256": "0e90f3909f1bc5b0121c1c7d0d0d81bc82fd8a5e4a6f093f261b27fc35ed60d9",
       "members": {
@@ -468,7 +468,7 @@
         "opensslCommit": "453eaaa9e6bb1304730abacfbb73d51868cb6ab9",
         "opensslArchive": "https://github.com/openssl/openssl/archive/453eaaa9e6bb1304730abacfbb73d51868cb6ab9.tar.gz",
         "buildWorkflow": ".github/workflows/build-msquic-darwin.yml",
-        "buildRun": "https://github.com/Aloento/Tsubasa-Sharp/actions/runs/52640227272",
+        "buildRun": "https://github.com/Aloento/Lingran/actions/runs/52640227272",
         "runner": "macos-15-intel (macOS 15.8.3, Xcode 16.4, Apple clang 17.0.0)",
         "deploymentTarget": "macOS 13"
       }

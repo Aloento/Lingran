@@ -20,12 +20,12 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..' '..')).Path
 $out = if ([System.IO.Path]::IsPathRooted($OutDirectory)) { $OutDirectory } else { Join-Path (Get-Location) $OutDirectory }
 $reports = (Resolve-Path -LiteralPath $ReportsDirectory).Path
 $evidence = (Resolve-Path -LiteralPath $EvidenceDirectory).Path
-$project = Join-Path $root 'src/TsubasaSharp.QuicLook.Probe/TsubasaSharp.QuicLook.Probe.csproj'
+$project = Join-Path $root 'src/Lingran.QuicLook.Probe/Lingran.QuicLook.Probe.csproj'
 if (-not $NoBuild) {
     & $Dotnet build $project -c $Configuration --nologo -v:minimal
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
-$dll = Join-Path $root "src/TsubasaSharp.QuicLook.Probe/bin/$Configuration/net11.0/TsubasaSharp.QuicLook.Probe.dll"
+$dll = Join-Path $root "src/Lingran.QuicLook.Probe/bin/$Configuration/net11.0/Lingran.QuicLook.Probe.dll"
 if (-not (Test-Path -LiteralPath $dll)) { throw "QuicLook probe DLL not found: $dll" }
 & $Dotnet $dll m1-proof --out $out --count $Count --sni $LookName --reports $reports --evidence $evidence
 exit $LASTEXITCODE

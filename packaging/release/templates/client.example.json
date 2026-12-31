@@ -11,7 +11,7 @@
       "endpoint": "https://edge.example.com:8443/",
       "credential": {
         "kind": "environment",
-        "name": "TSUBASA_EDGE_A_TOKEN"
+        "name": "LINGRAN_EDGE_A_TOKEN"
       }
     }
   ],

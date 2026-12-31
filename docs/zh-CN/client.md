@@ -2,7 +2,7 @@
 
 [English](../en/client.md) | **简体中文** · [文档索引](index.md) · [快速开始](quick-start.md)
 
-`tsubasa` 是前台代理客户端。默认只监听回环地址，提供 HTTP CONNECT、SOCKS5 CONNECT，以及仅在协商成功后提供的 SOCKS5 UDP ASSOCIATE。允许的流通过 QUIC-STREAM/1 或显式启用的原始 IP QUIC-L3/1 路径发送到选中的节点。没有直连回退。TUN、系统代理集成和 L3 都需要显式启用参数。
+`lingran` 是前台代理客户端。默认只监听回环地址，提供 HTTP CONNECT、SOCKS5 CONNECT，以及仅在协商成功后提供的 SOCKS5 UDP ASSOCIATE。允许的流通过 QUIC-STREAM/1 或显式启用的原始 IP QUIC-L3/1 路径发送到选中的节点。没有直连回退。TUN、系统代理集成和 L3 都需要显式启用参数。
 
 完整命令和参数见 [CLI 参考](cli.md)。
 
@@ -27,7 +27,7 @@
       "id": "edge-a",
       "name": "Edge A",
       "endpoint": "https://edge.example.com:8443/",
-      "credential": { "kind": "environment", "name": "TSUBASA_EDGE_A_TOKEN" }
+      "credential": { "kind": "environment", "name": "LINGRAN_EDGE_A_TOKEN" }
     }
   ],
   "pools": [
@@ -142,7 +142,7 @@ CLI 支持 `environment` 和 `file` 密钥引用。`kind: "file"` 需要 `--secr
 
 内置目录为版本 `v20261227`，共 16 个规则集：`airlane-cn`、`airlane-ads`、`airlane-gfw`、`airlane-google`、`airlane-microsoft`、`airlane-apple`、`airlane-ai`、`airlane-streaming`、`airlane-gaming`、`airlane-social`、`airlane-dev`、`airlane-private`、`airlane-iran`、`airlane-iran-blocked`、`airlane-russia`、`airlane-ru-blocked`。规则源使用 GitHub HTTPS 和摘要；没有离线发布者签名或固定签名密钥。匹配基于证据，缺少事实的规则会被跳过。
 
-- `tsubasa rule-sets-bootstrap --store <dir>` 从内置目录离线初始化本地存储。
+- `lingran rule-sets-bootstrap --store <dir>` 从内置目录离线初始化本地存储。
 - `--rule-set-store <dir>` 在 `check-config` 与 `simulate-policy` 中以只读方式加载持久化存储，在 `run` 启动时加载。
 - `run` 期间，规则源调度器到期时检查授权的 GitHub 源。采用的更新在下次启动生效；没有热重载。每个存储只保留一个写入者（没有 OS 锁）。
 
@@ -228,16 +228,16 @@ schema 接受 `tun` 段，但普通 `run` 和 `check-config` 会拒绝它（`cli
 ## 命令参考
 
 ```text
-tsubasa help
-tsubasa check-config --config <file> [options]
-tsubasa run --config <file> [options]
-tsubasa simulate-policy --config <file> --facts <file> [--rule-set-store <dir>]
-tsubasa rule-sets-bootstrap --store <dir>
-tsubasa network-tuning status
-tsubasa network-tuning apply --consent [--persist]
-tsubasa network-tuning restore --consent
-tsubasa system-proxy-restore --system-proxy-consent <mode> --system-proxy-app-data <dir> [--system-proxy-service <name>]
-tsubasa system-proxy-recover --system-proxy-consent <mode> --system-proxy-app-data <dir> [--system-proxy-service <name>]
+lingran help
+lingran check-config --config <file> [options]
+lingran run --config <file> [options]
+lingran simulate-policy --config <file> --facts <file> [--rule-set-store <dir>]
+lingran rule-sets-bootstrap --store <dir>
+lingran network-tuning status
+lingran network-tuning apply --consent [--persist]
+lingran network-tuning restore --consent
+lingran system-proxy-restore --system-proxy-consent <mode> --system-proxy-app-data <dir> [--system-proxy-service <name>]
+lingran system-proxy-recover --system-proxy-consent <mode> --system-proxy-app-data <dir> [--system-proxy-service <name>]
 ```
 
 | 命令 | 行为 |

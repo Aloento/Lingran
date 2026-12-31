@@ -6,10 +6,10 @@
 # default namespace (no netns move): the Windows host reaches the WSL QUIC peer by its normal vEthernet address.
 set -euo pipefail
 
-ROOT=/opt/tsubasa
+ROOT=/opt/lingran
 STATE_DIR=
 FAMILIES=all
-MSQUIC=/opt/tsubasa/tmp/native-staged/libmsquic.so.2
+MSQUIC=/opt/lingran/tmp/native-staged/libmsquic.so.2
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --root) ROOT="$2"; shift 2 ;;
@@ -23,17 +23,17 @@ done
 [[ "$(id -u)" == 0 ]] || { echo 'wsl client script must run as root' >&2; exit 2; }
 mkdir -p "$STATE_DIR"
 DOTNET=/opt/dotnet/dotnet
-PROJECT="$ROOT/tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj"
+PROJECT="$ROOT/tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj"
 [[ -x "$DOTNET" ]] || { echo "dotnet missing at $DOTNET" >&2; exit 2; }
 [[ -f "$MSQUIC" ]] || { echo "staged libmsquic missing at $MSQUIC" >&2; exit 2; }
 echo "L3_WSL_WINDIVERT_CLIENT_START families=$FAMILIES state=$STATE_DIR underlay=$(ip -4 route show default | head -n 1)"
 cd "$ROOT"
 set +e
 env -u LD_PRELOAD \
-  TSUBASHARP_L3_E2E_TEST=1 \
-  TSUBASHARP_L3_E2E_ROLE=windows-gateway-client \
-  TSUBASHARP_L3_E2E_FAMILIES="$FAMILIES" \
-  TSUBASHARP_L3_E2E_STATE_DIR="$STATE_DIR" \
+  LINGRAN_L3_E2E_TEST=1 \
+  LINGRAN_L3_E2E_ROLE=windows-gateway-client \
+  LINGRAN_L3_E2E_FAMILIES="$FAMILIES" \
+  LINGRAN_L3_E2E_STATE_DIR="$STATE_DIR" \
   DOTNET_ROOT=/opt/dotnet \
   DOTNET_CLI_TELEMETRY_OPTOUT=1 \
   DOTNET_NOLOGO=1 \

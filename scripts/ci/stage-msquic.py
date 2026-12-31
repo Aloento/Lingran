@@ -298,7 +298,7 @@ def archive_name(artifact: dict[str, Any]) -> str:
 def download_archive(url: str, destination: Path, timeout: float) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(destination.name + ".part")
-    request = urllib.request.Request(url, headers={"User-Agent": "Tsubasa-Sharp-native-supply/1"})
+    request = urllib.request.Request(url, headers={"User-Agent": "Lingran-native-supply/1"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response, temporary.open("wb") as output:
             status = getattr(response, "status", None)

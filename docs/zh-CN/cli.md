@@ -2,7 +2,7 @@
 
 [English](../en/cli.md) | **简体中文** · [文档索引](index.md) · [快速开始](quick-start.md)
 
-本页列出本代码树中两个产品 CLI 已实现的命令行接口：`tsubasa`（客户端）和 `TsubasaSharp.ServerHost`（服务端）。参数取自当前解析器，而不是协议设想。配置结构与行为见[客户端](client.md)、[服务端](server.md)和[协议与模式](protocols.md)。
+本页列出本代码树中两个产品 CLI 已实现的命令行接口：`lingran`（客户端）和 `Lingran.ServerHost`（服务端）。参数取自当前解析器，而不是协议设想。配置结构与行为见[客户端](client.md)、[服务端](server.md)和[协议与模式](protocols.md)。
 
 ## 约定
 
@@ -14,16 +14,16 @@
 ## 客户端命令
 
 ```text
-tsubasa help
-tsubasa check-config --config <file> [options]
-tsubasa simulate-policy --config <file> --facts <file> [--rule-set-store <directory>]
-tsubasa run --config <file> [options]
-tsubasa system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]
-tsubasa system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]
-tsubasa rule-sets-bootstrap --store <directory>
-tsubasa network-tuning status
-tsubasa network-tuning apply --consent [--persist]
-tsubasa network-tuning restore --consent
+lingran help
+lingran check-config --config <file> [options]
+lingran simulate-policy --config <file> --facts <file> [--rule-set-store <directory>]
+lingran run --config <file> [options]
+lingran system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]
+lingran system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]
+lingran rule-sets-bootstrap --store <directory>
+lingran network-tuning status
+lingran network-tuning apply --consent [--persist]
+lingran network-tuning restore --consent
 ```
 
 | 命令 | 作用 |
@@ -52,7 +52,7 @@ tsubasa network-tuning restore --consent
 | `--rule-set-store <dir>` | `check-config`、`simulate-policy`、`run` | 使用已初始化本地规则集存储的活动包，而不是内置目录。 |
 | `--store <dir>` | `rule-sets-bootstrap` | 离线初始化的目标目录。 |
 | `--consent` | `network-tuning apply`、`network-tuning restore` | 对主机全局 TCP 内存变更的必需确认。 |
-| `--persist` | `network-tuning apply` | 同时安装 `/etc/sysctl.d/90-tsubasa-tcp-autotune.conf`。 |
+| `--persist` | `network-tuning apply` | 同时安装 `/etc/sysctl.d/90-lingran-tcp-autotune.conf`。 |
 | `-h`、`--help` | 所有客户端命令 | 打印用法。 |
 
 ### 系统代理参数
@@ -130,13 +130,13 @@ tsubasa network-tuning restore --consent
 ## ServerHost 命令
 
 ```text
-TsubasaSharp.ServerHost serve --config <file> [options]
-TsubasaSharp.ServerHost check-config --config <file> [options]
-TsubasaSharp.ServerHost token <issue|list|revoke|rotate> --store <absolute-directory> [options]
-TsubasaSharp.ServerHost token issue --store <absolute-directory> --label <label> [--lifetime-days 1-90] [--output <absolute-new-file>]
-TsubasaSharp.ServerHost token list --store <absolute-directory>
-TsubasaSharp.ServerHost token revoke --store <absolute-directory> --id <guid>
-TsubasaSharp.ServerHost token rotate --store <absolute-directory> --id <guid> [--lifetime-days 1-90] [--output <absolute-new-file>]
+Lingran.ServerHost serve --config <file> [options]
+Lingran.ServerHost check-config --config <file> [options]
+Lingran.ServerHost token <issue|list|revoke|rotate> --store <absolute-directory> [options]
+Lingran.ServerHost token issue --store <absolute-directory> --label <label> [--lifetime-days 1-90] [--output <absolute-new-file>]
+Lingran.ServerHost token list --store <absolute-directory>
+Lingran.ServerHost token revoke --store <absolute-directory> --id <guid>
+Lingran.ServerHost token rotate --store <absolute-directory> --id <guid> [--lifetime-days 1-90] [--output <absolute-new-file>]
 ```
 
 | 命令 | 作用 |

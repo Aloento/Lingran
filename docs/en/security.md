@@ -23,10 +23,10 @@ This page states the security assumptions and limits of the current tree. It is 
 ## Tokens and authentication
 
 ```text
-TsubasaSharp.ServerHost token issue  --store <absolute-dir> --label <label> [--lifetime-days 1-90] [--output <absolute-new-file>]
-TsubasaSharp.ServerHost token list   --store <absolute-dir>
-TsubasaSharp.ServerHost token revoke --store <absolute-dir> --id <guid>
-TsubasaSharp.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-days 1-90] [--output <absolute-new-file>]
+Lingran.ServerHost token issue  --store <absolute-dir> --label <label> [--lifetime-days 1-90] [--output <absolute-new-file>]
+Lingran.ServerHost token list   --store <absolute-dir>
+Lingran.ServerHost token revoke --store <absolute-dir> --id <guid>
+Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-days 1-90] [--output <absolute-new-file>]
 ```
 
 Issue a separate token per client or device so it can be revoked or rotated independently. `--store` must be absolute. Losing plaintext requires issuing a new token or rotating the credential; it cannot be recovered from the server store. Client credentials should come from an environment variable or an owner-only file, not command history or a repository file. See the [CLI reference](cli.md) and [Server: Bearer tokens](server.md#bearer-tokens).

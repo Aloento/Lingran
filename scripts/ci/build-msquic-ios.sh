@@ -7,7 +7,7 @@
 # and Network Extension binaries cannot ship a non-system dylib. OpenSSL uses
 # the iOS xcrun targets; MsQuic uses its upstream cmake/toolchains/ios.cmake.
 # Deployment target is iOS 15.0, matching SupportedOSPlatformVersion in both
-# TsubasaSharp.Mobile.iOS.csproj and TsubasaSharp.Mobile.iOS.Tunnel.csproj.
+# Lingran.Mobile.iOS.csproj and Lingran.Mobile.iOS.Tunnel.csproj.
 #
 # Outputs:
 #   $IOS_MSQUIC_OUT_DIR/ios-arm64/libmsquic.a
@@ -89,7 +89,7 @@ build_one() {
     cd "$openssl_build"
     perl "$OPENSSL_SRC/Configure" "$openssl_target" \
       no-shared no-tests no-apps no-docs no-zlib \
-      "--prefix=/tsubasasharp/ios-$rid" "--openssldir=/tsubasasharp/ios-$rid/ssl" \
+      "--prefix=/lingran/ios-$rid" "--openssldir=/lingran/ios-$rid/ssl" \
       "$min_flag"
     make -j"$JOBS" build_libs
   )

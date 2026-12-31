@@ -13,19 +13,19 @@ unit, plist or Windows service definition is kept and the command returns nonzer
 
 ```sh
 # Preview the rendered unit without changing the host or requiring root:
-./server/TsubasaSharp.ServerHost service install --config /etc/tsubasa-sharp/server.json --name tsubasa-sharp-server --dry-run
+./server/Lingran.ServerHost service install --config /etc/lingran/server.json --name lingran-server --dry-run
 
 # Install, enable and start (root):
-sudo ./server/TsubasaSharp.ServerHost service install --config /etc/tsubasa-sharp/server.json --name tsubasa-sharp-server
+sudo ./server/Lingran.ServerHost service install --config /etc/lingran/server.json --name lingran-server
 
 # Optional dedicated account (create it and grant access to config, PKI and token store first):
-sudo ./server/TsubasaSharp.ServerHost service install --config /etc/tsubasa-sharp/server.json --user tsubasa --group tsubasa
+sudo ./server/Lingran.ServerHost service install --config /etc/lingran/server.json --user lingran --group lingran
 
-sudo ./server/TsubasaSharp.ServerHost service status --name tsubasa-sharp-server
-sudo ./server/TsubasaSharp.ServerHost service uninstall --name tsubasa-sharp-server
+sudo ./server/Lingran.ServerHost service status --name lingran-server
+sudo ./server/Lingran.ServerHost service uninstall --name lingran-server
 ```
 
-Defaults: unit `/etc/systemd/system/<name>.service`, name `tsubasa-sharp-server`, user/group `root`/`root`.
+Defaults: unit `/etc/systemd/system/<name>.service`, name `lingran-server`, user/group `root`/`root`.
 Install writes the unit atomically with mode 0644, reads it back, runs `systemctl daemon-reload`, then either:
 
 - restarts an already-active unit (`systemctl restart`) so the new definition takes effect, or
@@ -42,13 +42,13 @@ nonzero. Moving the archive requires rerunning install; an active unit is restar
 ## macOS (launchd)
 
 ```sh
-./server/TsubasaSharp.ServerHost service install --config /etc/tsubasa-sharp/server.json --name tsubasa-sharp-server --dry-run
-sudo ./server/TsubasaSharp.ServerHost service install --config /etc/tsubasa-sharp/server.json --name tsubasa-sharp-server
-sudo ./server/TsubasaSharp.ServerHost service status --name tsubasa-sharp-server
-sudo ./server/TsubasaSharp.ServerHost service uninstall --name tsubasa-sharp-server
+./server/Lingran.ServerHost service install --config /etc/lingran/server.json --name lingran-server --dry-run
+sudo ./server/Lingran.ServerHost service install --config /etc/lingran/server.json --name lingran-server
+sudo ./server/Lingran.ServerHost service status --name lingran-server
+sudo ./server/Lingran.ServerHost service uninstall --name lingran-server
 ```
 
-Defaults: plist `/Library/LaunchDaemons/<label>.plist`, label `tsubasa-sharp-server`, user `root`, no explicit
+Defaults: plist `/Library/LaunchDaemons/<label>.plist`, label `lingran-server`, user `root`, no explicit
 `GroupName` unless `--group` is supplied. Install writes the plist atomically (0644), verifies it reads back
 intact, runs `chown root:wheel`, validates with `plutil -lint`, then:
 
@@ -68,17 +68,17 @@ install; a loaded job is unloaded, rewritten and reloaded.
 
 ```text
 # Preview the registration and start actions without changing the machine:
-.\server\TsubasaSharp.ServerHost.exe service install --config C:\ProgramData\TsubasaSharp\server.json --name tsubasa-sharp-server --dry-run
+.\server\Lingran.ServerHost.exe service install --config C:\ProgramData\Lingran\server.json --name lingran-server --dry-run
 
 # Elevated installation and start:
-.\server\TsubasaSharp.ServerHost.exe service install --config C:\ProgramData\TsubasaSharp\server.json --name tsubasa-sharp-server
+.\server\Lingran.ServerHost.exe service install --config C:\ProgramData\Lingran\server.json --name lingran-server
 
 # Register without starting (omit --no-start to install and start):
-.\server\TsubasaSharp.ServerHost.exe service install --config C:\ProgramData\TsubasaSharp\server.json --name tsubasa-sharp-server --no-start
+.\server\Lingran.ServerHost.exe service install --config C:\ProgramData\Lingran\server.json --name lingran-server --no-start
 
 # Remove the installed service or query its state:
-.\server\TsubasaSharp.ServerHost.exe service uninstall --name tsubasa-sharp-server
-.\server\TsubasaSharp.ServerHost.exe service status --name tsubasa-sharp-server
+.\server\Lingran.ServerHost.exe service uninstall --name lingran-server
+.\server\Lingran.ServerHost.exe service status --name lingran-server
 ```
 
 The C# SCM launcher mode of the same executable accepts `--windows-service <name>` and
@@ -87,8 +87,8 @@ to the Service Control Manager, maps stop/shutdown controls to the host cancella
 `windows_service_unavailable` (Win32 error 1063) when started outside the SCM.
 
 The `service` command uses `sc.exe` with managed process arguments (no shell). Defaults: service name
-`tsubasa-sharp-server`, log file `%ProgramData%\TsubasaSharp\logs\server-service.log`, display name
-`Tsubasa-Sharp ServerHost (<name>)`, automatic startup, LocalSystem, failure recovery restarting after 5, 10 and 30
+`lingran-server`, log file `%ProgramData%\Lingran\logs\server-service.log`, display name
+`Lingran ServerHost (<name>)`, automatic startup, LocalSystem, failure recovery restarting after 5, 10 and 30
 seconds. `--log <absolute file>` changes the log file and install creates its parent directory. Install refuses an
 existing service, runs `sc.exe create`, `sc.exe failure`, then (unless `--no-start`) `sc.exe start`, and verifies
 `sc.exe query` reports `RUNNING` (polling through `START_PENDING`) or confirms existence for `--no-start`. Uninstall
@@ -100,7 +100,7 @@ rights; `--dry-run` validates and prints the exact command line and `sc.exe` arg
 
 ## Sharing `service` on macOS
 
-On macOS the same `service` command also exposes the separate L3 LaunchDaemon helper (`service render`, `--label`, `--secret-file-root`, `--server-executable`, and bare `service install|status|uninstall` without generic options). Pass `--name <name>` (or another generic option such as `--user`, `--group`, `--dry-run`, `--log`, `--no-start`) to select the generic systemd/launchd/SCM service management documented above; the examples in this README include `--name tsubasa-sharp-server` for that reason. Keep `--name` when omitting `--dry-run` so preview and install select the same service manager.
+On macOS the same `service` command also exposes the separate L3 LaunchDaemon helper (`service render`, `--label`, `--secret-file-root`, `--server-executable`, and bare `service install|status|uninstall` without generic options). Pass `--name <name>` (or another generic option such as `--user`, `--group`, `--dry-run`, `--log`, `--no-start`) to select the generic systemd/launchd/SCM service management documented above; the examples in this README include `--name lingran-server` for that reason. Keep `--name` when omitting `--dry-run` so preview and install select the same service manager.
 
 ## Limits
 

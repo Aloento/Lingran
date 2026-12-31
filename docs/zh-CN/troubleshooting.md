@@ -7,18 +7,18 @@
 ## 首先检查
 
 ```bash
-tsubasa --help
-tsubasa check-config --config /abs/path/client.json
-tsubasa check-config --config /abs/path/client.json --check-secrets --trust-root /abs/path/ca.pem
-TsubasaSharp.ServerHost check-config --config /abs/path/server.json --allow-external-certificate-files
-TsubasaSharp.ServerHost check-config --config /abs/path/server.json --allow-external-certificate-files --secret-file-root /abs/path/secrets
+lingran --help
+lingran check-config --config /abs/path/client.json
+lingran check-config --config /abs/path/client.json --check-secrets --trust-root /abs/path/ca.pem
+Lingran.ServerHost check-config --config /abs/path/server.json --allow-external-certificate-files
+Lingran.ServerHost check-config --config /abs/path/server.json --allow-external-certificate-files --secret-file-root /abs/path/secrets
 ```
 
 如果错误与密钥、加密 DNS、TUN 适配器或 L3 有关，请按 [CLI 参考](cli.md)添加对应参数。`check-config` 不绑定监听器，也不测试连通性。
 
 ## 配置与绝对路径
 
-- `config.path_not_absolute`：路径字段是相对路径或格式错误。JSON 中的所有路径必须是绝对路径。在 Windows JSON 字符串中使用正斜杠或双反斜杠，例如 `C:\\tsubasa\\pki\\server.pem`。
+- `config.path_not_absolute`：路径字段是相对路径或格式错误。JSON 中的所有路径必须是绝对路径。在 Windows JSON 字符串中使用正斜杠或双反斜杠，例如 `C:\\lingran\\pki\\server.pem`。
 - `error: --store must be an absolute directory path.`：`token` 命令收到相对 `--store`。请使用绝对目录，并在 `quicStream.tokenStoreDirectory` 中填写同一个路径。
 - 未知字段、大小写错误、重复键、注释或尾随逗号：JSON 是严格的。请对照[服务端](server.md)或[客户端](client.md)示例，而不是额外添加字段。
 - `client_host.unsupported_capability`：提供了 `tun` 段但没有显式 TUN 参数。普通 `run` 与 `check-config` 会拒绝它；见 [Windows TUN](windows-tun.md)，或使用独立的 `l3` 路径。
@@ -31,7 +31,7 @@ TsubasaSharp.ServerHost check-config --config /abs/path/server.json --allow-exte
 | `host.certificate_preflight_failed` | 证书和私钥不是仅所有者可访问，或无法读取。Unix 上对两个文件运行 `chmod 600`。Windows 上只允许当前用户、`SYSTEM` 和 `Administrators`。 |
 | 手动证书被拒绝 | 向 ServerHost 的 `check-config` 和 `serve` 都传入 `--allow-external-certificate-files`。`manualPem` 与 `manualPfx` 都需要它。 |
 | 文件密钥被拒绝 | 传入 `--secret-file-root <dir>`。密钥必须是该根目录下仅所有者可读的单个文件，最大 4096 字节。CLI 不支持 `store` 引用。 |
-| `host.quic_stream_credential_store_unavailable` | `tokenStoreDirectory` 不存在或不可用。先运行 `TsubasaSharp.ServerHost token issue --store <absolute-dir> --label <label>`，并在配置中使用同一个绝对目录。 |
+| `host.quic_stream_credential_store_unavailable` | `tokenStoreDirectory` 不存在或不可用。先运行 `Lingran.ServerHost token issue --store <absolute-dir> --label <label>`，并在配置中使用同一个绝对目录。 |
 | 客户端认证失败 | 签发新 bearer 令牌或轮换旧令牌，更新 `credential` 引用的环境变量或密钥文件，并确认客户端 `serverName`/端点主机与证书 SAN 匹配。 |
 | `check-config` 报告 `UntrustedChain` | 主机不信任该私有 CA。除非浏览器和主动探测信任该 CA，否则它们会拒绝证书。该警告不是就绪声明。 |
 
@@ -53,9 +53,9 @@ TsubasaSharp.ServerHost check-config --config /abs/path/server.json --allow-exte
 
 - **`tun` 触发 `client_host.unsupported_capability`：** 旧版 TUN 需要 Windows，以及显式 `run --tun-adapter <name> --tun-state-dir <abs-dir>`、有效的 Wintun 0.14.1 DLL 和提权。TUN 拒绝自定义 DNS、`systemProxy.enabled` 和 `--rule-set-store`。所有自动化 TUN 测试都只使用注入替身；没有资格验证真实 Wintun/路由路径。见 [Windows TUN](windows-tun.md)。
 - **TUN 状态或适配器错误：** 使用绝对、非重解析点的 `--tun-state-dir`，确保指定名称的适配器存在或带官方 DLL 传入 `--tun-create`，并且不要让两个客户端共用同一状态目录。见 [Windows TUN](windows-tun.md)和[客户端：Windows TUN 显式启用](client.md#windows-tun-显式启用)。
-- **系统代理参数被拒绝：** `--system-proxy-consent` 和 `--system-proxy-app-data` 仅在 `systemProxy.enabled` 为 true 时或 restore/recover 命令中有效。macOS 还需要 `--system-proxy-service`。中断的事务可能阻止新启动，直到使用相同同意参数运行 `tsubasa system-proxy-recover`。尚未验证真实操作系统代理变更。见[协议与模式：系统代理](protocols.md#系统代理)。
+- **系统代理参数被拒绝：** `--system-proxy-consent` 和 `--system-proxy-app-data` 仅在 `systemProxy.enabled` 为 true 时或 restore/recover 命令中有效。macOS 还需要 `--system-proxy-service`。中断的事务可能阻止新启动，直到使用相同同意参数运行 `lingran system-proxy-recover`。尚未验证真实操作系统代理变更。见[协议与模式：系统代理](protocols.md#系统代理)。
 - **`network-tuning` 失败：** 它仅支持 Linux；`apply` 与 `restore` 需要有效 root 和 `--consent`。它只修改 `net.ipv4.tcp_wmem` 和 `net.ipv4.tcp_rmem` 的最大值（最高 32 MiB），绝不触碰 `net.core.*`。如果主机外部修改了 sysctl，status 可能报告 `applied_inactive`；重新 apply 或 restore。见 [Linux 网络调优](protocols.md#linux-网络调优)。
-- **UDP 高吞吐被限制：** 在 Linux 上自行设置 `net.core.rmem_max >= 32 MiB`。Tsubasa-Sharp 绝不写入 `net.core.*`；`network-tuning` 只管理 TCP 内存设置。
+- **UDP 高吞吐被限制：** 在 Linux 上自行设置 `net.core.rmem_max >= 32 MiB`。Lingran 绝不写入 `net.core.*`；`network-tuning` 只管理 TCP 内存设置。
 
 ## L3
 

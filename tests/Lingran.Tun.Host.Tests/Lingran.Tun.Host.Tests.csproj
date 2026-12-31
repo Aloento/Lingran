@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Lingran.Tun.Host.Tests</RootNamespace>
+    <AssemblyName>Lingran.Tun.Host.Tests</AssemblyName>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Lingran.Tun.Host\Lingran.Tun.Host.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.Client.Net\Lingran.Client.Net.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.TcpStack\Lingran.TcpStack.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.Entry\Lingran.Entry.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.Tun\Lingran.Tun.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.SplitTun\Lingran.SplitTun.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>

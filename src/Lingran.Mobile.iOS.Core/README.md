@@ -1,0 +1,12 @@
+# Lingran.Mobile.iOS.Core
+
+Platform-neutral iOS tunnel logic, testable without Xcode or NetworkExtension bindings:
+
+- `IosTunnelPlan` builds the IPv4/IPv6 packet-tunnel plan from the real L3 lease inside the shared client's `beforeConfirm` hook. Full capture requires IPv4, always captures IPv6 (offered address or a local blackhole ULA), installs `0.0.0.0/0` and `::/0`, preserves the offered MTU and uses an in-tunnel fail-closed DNS placeholder. Explicit split capture installs only canonical operator CIDRs, leaves DNS to the system, and rejects IPv6 routes unless the negotiated lease includes IPv6. Interface prefixes are `/32` and `/128`; unsafe overrides are rejected by `Validate()`.
+- `IosL3Configuration` / `IosL3ConfigStore` load the same shared client configuration JSON used by desktop/CLI (`ConfigCodec.ParseClient`, `ClientHostConfigLoader`), its trust-root PEM and node credentials from explicit paths, resolve the relay endpoint on device (IPv4 preferred, then IPv6) and build a real `L3QuicClientOptions`/`L3QuicTunClient` for `L3QuicClientSession` (TLS 1.3, ALPN `ts1-quic-l3/1`, TS1Q bearer admission). No mobile-only JSON schema is introduced and secrets never appear in diagnostics.
+- `IosSecretResolver` resolves only environment and owner-only regular files under an explicit secret root; file names are single path segments, symlinks/reparse points and oversized or invalid UTF-8 files are rejected, and buffers are cleared on dispose.
+- `IosL3AppGroup` names the shared container (`group.to.aloen.lingran`) and its expected files: `l3-client.json`, `trust-roots.pem` and the `secrets/` directory.
+- `IosTunnelSession` owns start/stop/reassert/fault orchestration over `IIosTunnelPlatform` and the shared `IL3TunClient`. It refuses to start without a configured client, applies tunnel settings before returning the `NEPacketTunnelFlow` device to the L3 client (before CONFIRM), tears settings down on every failure/stop, and never publishes Running after Stop.
+- `IosPacketProtocol` and `IosIpv4Mask` contain the packet-family and route-mask conversions needed by the extension (including Darwin `AF_INET6 == 30`, not the .NET enum value).
+
+The Avalonia app and NetworkExtension provider live in `src/Lingran.Mobile.iOS` and `src/Lingran.Mobile.iOS.Tunnel`.

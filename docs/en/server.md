@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/server.md) · [Documentation index](index.md) · [Quick start](quick-start.md)
 
-`TsubasaSharp.ServerHost` is the reference exit server. It always serves an HTTPS **cover** site and can expose either a QUIC-STREAM/1 exit (`quicStream`) or a raw-IP QUIC-L3/1 exit (`l3`). The two sections are mutually exclusive; without either section the server is cover-only and is not a proxy exit. The server runs in the foreground by default; no service is installed automatically and there is no signed installer. Optional C# ServerHost `service install|uninstall|status` commands manage systemd, launchd and the Windows Service Control Manager (with `--windows-service` launcher support; see `service/README.md`); no shell or PowerShell helper is bundled, and real service-manager installation and runtime are not qualified by archive smoke.
+`Lingran.ServerHost` is the reference exit server. It always serves an HTTPS **cover** site and can expose either a QUIC-STREAM/1 exit (`quicStream`) or a raw-IP QUIC-L3/1 exit (`l3`). The two sections are mutually exclusive; without either section the server is cover-only and is not a proxy exit. The server runs in the foreground by default; no service is installed automatically and there is no signed installer. Optional C# ServerHost `service install|uninstall|status` commands manage systemd, launchd and the Windows Service Control Manager (with `--windows-service` launcher support; see `service/README.md`); no shell or PowerShell helper is bundled, and real service-manager installation and runtime are not qualified by archive smoke.
 
 For all flags and exit codes, see the [CLI reference](cli.md). For raw-IP routing, see [QUIC-L3/1 host opt-in](l3-host.md).
 
@@ -10,7 +10,7 @@ For all flags and exit codes, see the [CLI reference](cli.md). For raw-IP routin
 
 - UTF-8, `version: 1` JSON, at most 262,144 bytes and nesting depth 32.
 - Unknown fields, duplicate fields, wrong-case names, comments, trailing commas, and non-integer values where integers are required are rejected.
-- Every path must be absolute. On Windows write backslashes as `\\` in JSON, for example `C:\\tsubasa\\pki\\server.pem`.
+- Every path must be absolute. On Windows write backslashes as `\\` in JSON, for example `C:\\lingran\\pki\\server.pem`.
 - Secrets are references, never raw values inside the document.
 - Validation is static unless noted. Change the file and restart the server to apply it.
 - On failure the CLI prints `error: <code> [<json-path>]: <message>` to stderr and exits nonzero.
@@ -28,8 +28,8 @@ This is the same shape as the [Quick start](quick-start.md), using Windows paths
   ],
   "certificate": {
     "kind": "manualPem",
-    "certificate": { "path": "C:\\tsubasa\\pki\\server.pem" },
-    "privateKey": { "path": "C:\\tsubasa\\pki\\server-key.pem" }
+    "certificate": { "path": "C:\\lingran\\pki\\server.pem" },
+    "privateKey": { "path": "C:\\lingran\\pki\\server-key.pem" }
   },
   "cover": {
     "mode": "welcome",
@@ -38,7 +38,7 @@ This is the same shape as the [Quick start](quick-start.md), using Windows paths
   "quicStream": {
     "bind": "0.0.0.0",
     "port": 8443,
-    "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
+    "tokenStoreDirectory": "C:\\lingran\\example-tokens",
     "allow": [
       { "cidr": "1.1.1.1/32", "ports": [443] }
     ]
@@ -67,7 +67,7 @@ This is the same shape as the [Quick start](quick-start.md), using Windows paths
 | `manualPem` | `certificate` (file reference), `privateKey` (file reference), optional `privateKeyPassword` (secret reference) | Practical CLI path. Requires `--allow-external-certificate-files` on both `check-config` and `serve`. |
 | `manualPfx` | `file` (file reference), optional `password` (secret reference) | Practical CLI path. Same flag and permission checks. |
 | `selfSigned` | `acknowledgeRisk: true` | Generates a fresh ephemeral certificate at each start. High risk; unsuitable for clients that pin trust across restarts. |
-| `acme` | Account, directory, state, challenges, and renewal fields | Opt-in host-owned ACME lifecycle. Requires explicit `termsOfServiceAgreed: true`, `allowIssuance: true`, an account key secret reference, an HTTPS `directoryUrl`, a private `stateDirectory`, challenges, and renewal settings. Public-CA issuance and live DNS verification are not qualified, and there is no dedicated ACME CLI management. This guide uses manual PEM/PFX. See the [Config README](../../src/TsubasaSharp.Config/README.md) for fields. |
+| `acme` | Account, directory, state, challenges, and renewal fields | Opt-in host-owned ACME lifecycle. Requires explicit `termsOfServiceAgreed: true`, `allowIssuance: true`, an account key secret reference, an HTTPS `directoryUrl`, a private `stateDirectory`, challenges, and renewal settings. Public-CA issuance and live DNS verification are not qualified, and there is no dedicated ACME CLI management. This guide uses manual PEM/PFX. See the [Config README](../../src/Lingran.Config/README.md) for fields. |
 
 A file reference is `{ "path": "<absolute path>" }`: it is read directly and is not resolved under `--secret-file-root`. A secret reference is `{ "kind": "environment|file", "name": "..." }`. Manual certificate material accepts either shape; password fields always use the secret shape. The CLI resolves `environment` and `file` and rejects `store`. For `kind: "file"`, pass `--secret-file-root <dir>`; the secret must be a single owner-only file of at most 4096 bytes under that root.
 
@@ -128,7 +128,7 @@ Add `udpExit` under `quicStream` to allow UDP datagrams. Both peers must opt in:
 "quicStream": {
   "bind": "0.0.0.0",
   "port": 8443,
-  "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
+  "tokenStoreDirectory": "C:\\lingran\\example-tokens",
   "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ],
   "udpExit": {
     "allow": [ { "cidr": "1.1.1.1/32", "ports": [53] } ],
@@ -171,7 +171,7 @@ Set `profile: http3Exit` and make `quicStream.bind` and `quicStream.port` identi
   "bind": "0.0.0.0",
   "port": 443,
   "profile": "http3Exit",
-  "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
+  "tokenStoreDirectory": "C:\\lingran\\example-tokens",
   "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ]
 }
 ```
@@ -183,10 +183,10 @@ Set `profile: http3Exit` and make `quicStream.bind` and `quicStream.port` identi
 Tokens are managed with the `token` command against the same store directory:
 
 ```text
-TsubasaSharp.ServerHost token issue  --store <absolute-dir> --label <label> [--lifetime-days 1-90] [--output <absolute-new-file>]
-TsubasaSharp.ServerHost token list   --store <absolute-dir>
-TsubasaSharp.ServerHost token revoke --store <absolute-dir> --id <guid>
-TsubasaSharp.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-days 1-90] [--output <absolute-new-file>]
+Lingran.ServerHost token issue  --store <absolute-dir> --label <label> [--lifetime-days 1-90] [--output <absolute-new-file>]
+Lingran.ServerHost token list   --store <absolute-dir>
+Lingran.ServerHost token revoke --store <absolute-dir> --id <guid>
+Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-days 1-90] [--output <absolute-new-file>]
 ```
 
 - `--store` must be an absolute directory path. `issue` creates a missing directory when permissions allow; `list`, `revoke`, and `rotate` require an existing store.

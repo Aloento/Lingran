@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a deterministic portable Tsubasa-Sharp release archive for one runtime identifier."""
+"""Build a deterministic portable Lingran release archive for one runtime identifier."""
 from __future__ import annotations
 
 import argparse
@@ -76,8 +76,8 @@ def check_version(repo: Path, inputs: dict) -> None:
     expected = inputs["release"]["version"]
     if not match or match.group(1) != expected:
         fail(f"inputs release.version {expected!r} does not match Directory.Build.props <Version>")
-    for relative in ("src/TsubasaSharp.Mobile.Android/TsubasaSharp.Mobile.Android.csproj",
-                     "src/TsubasaSharp.Mobile.iOS/TsubasaSharp.Mobile.iOS.csproj"):
+    for relative in ("src/Lingran.Mobile.Android/Lingran.Mobile.Android.csproj",
+                     "src/Lingran.Mobile.iOS/Lingran.Mobile.iOS.csproj"):
         mobile = (repo / relative).read_text(encoding="utf-8")
         display = re.search(r"<ApplicationDisplayVersion>([^<]+)</ApplicationDisplayVersion>", mobile)
         if not display or display.group(1) != expected:
@@ -191,7 +191,7 @@ def owned_remove(path: Path, output_root: Path) -> None:
 
 def server_root_for(platform: dict) -> str:
     """Absolute deployment root baked into the packaged server example and README commands."""
-    return "C:/ProgramData/TsubasaSharp" if platform["os"] == "windows" else "/etc/tsubasa-sharp"
+    return "C:/ProgramData/Lingran" if platform["os"] == "windows" else "/etc/lingran"
 
 
 def render_server_example_template(repo: Path, relative_source: str, platform: dict) -> str:
@@ -228,7 +228,7 @@ def render_bundle_readme(repo: Path, inputs: dict, rid: str, platform: dict, com
             "Linux runtime note: install the system libraries required by the pinned MsQuic package "
             "(`libssl3t64` and `libnuma1` on Ubuntu 24.04). Run "
             f"`chmod 600 {pki_dir}/server.pem {pki_dir}/server-key.pem`. Optional ServerHost systemd service "
-            f"management is built into the C# ServerHost command: `sudo {server} service install --config {server_config} --name tsubasa-sharp-server --dry-run` "
+            f"management is built into the C# ServerHost command: `sudo {server} service install --config {server_config} --name lingran-server --dry-run` "
             "previews the unit; omit `--dry-run` to install it (see `service/README.md`). "
             "The archive does not install or start a service itself."
         )
@@ -238,7 +238,7 @@ def render_bundle_readme(repo: Path, inputs: dict, rid: str, platform: dict, com
             f"(macOS 13 deployment target). Run `chmod 600 {pki_dir}/server.pem {pki_dir}/server-key.pem`. The "
             "GUI is unsigned and not notarized; no app bundle or installer is provided. Optional "
             "ServerHost launchd service management is built into the C# ServerHost command: "
-            f"`sudo {server} service install --config {server_config} --name tsubasa-sharp-server --dry-run` previews the plist; "
+            f"`sudo {server} service install --config {server_config} --name lingran-server --dry-run` previews the plist; "
             "omit `--dry-run` to install it (see `service/README.md`). "
             "The archive does not install or start a service itself."
         )
@@ -247,7 +247,7 @@ def render_bundle_readme(repo: Path, inputs: dict, rid: str, platform: dict, com
             "Windows runtime note: `wintun.dll` is staged beside each app for the explicit Windows TUN "
             "opt-in, but ordinary proxy use and this smoke do not load it. Windows SmartScreen may warn "
             "because the archive is unsigned. Optional ServerHost Windows service management is built into "
-            f"the C# ServerHost command: `{server} service install --config {server_config} --name tsubasa-sharp-server --dry-run` "
+            f"the C# ServerHost command: `{server} service install --config {server_config} --name lingran-server --dry-run` "
             "previews the registration; omit `--dry-run` to install it (see `service/README.md`). "
             "The archive does not install or start a service itself."
         )
@@ -255,7 +255,7 @@ def render_bundle_readme(repo: Path, inputs: dict, rid: str, platform: dict, com
         "- `smoke.ps1` - optional Windows PowerShell wrapper for the same bundle verification.\n"
         if is_win else ""
     )
-    # The Unix template stores configuration/PKI/tokens under root-owned /etc/tsubasa-sharp and
+    # The Unix template stores configuration/PKI/tokens under root-owned /etc/lingran and
     # listens on privileged ports 443/8443. Keep server commands explicitly privileged and the
     # client commands unprivileged.
     server_prefix = "" if is_win else "sudo "
@@ -393,9 +393,9 @@ def main() -> int:
             for required_managed in app.get("requiredManagedFiles", []):
                 if not (app_out / required_managed).is_file():
                     fail(f"{app_id} publish must carry {required_managed}")
-            for pruned_name in ("TsubasaSharp.RuleSets.Tool" + suffix, "TsubasaSharp.RuleSets.Tool.exe",
-                                "TsubasaSharp.RuleSets.Tool.deps.json",
-                                "TsubasaSharp.RuleSets.Tool.runtimeconfig.json"):
+            for pruned_name in ("Lingran.RuleSets.Tool" + suffix, "Lingran.RuleSets.Tool.exe",
+                                "Lingran.RuleSets.Tool.deps.json",
+                                "Lingran.RuleSets.Tool.runtimeconfig.json"):
                 pruned_path = app_out / pruned_name
                 if pruned_path.is_file():
                     pruned_path.unlink()

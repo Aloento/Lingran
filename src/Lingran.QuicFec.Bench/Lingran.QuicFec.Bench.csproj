@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Lingran.QuicFec.Bench</RootNamespace>
+    <AssemblyName>Lingran.QuicFec.Bench</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Lingran.QuicFec/Lingran.QuicFec.csproj" />
+  </ItemGroup>
+</Project>

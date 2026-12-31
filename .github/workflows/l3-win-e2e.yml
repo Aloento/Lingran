@@ -70,15 +70,15 @@ jobs:
       - name: Managed build and unit tests (real gates gated off)
         shell: pwsh
         env:
-          TSUBASHARP_L3_WINDOWS_WINDIVERT_TEST: ""
-          TSUBASHARP_L3_WINDOWS_GATEWAY_TEST: ""
-          TSUBASHARP_L3_WINDIVERT_TEST: ""
-          TSUBASHARP_L3_WINDOWS_E2E_TEST: ""
+          LINGRAN_L3_WINDOWS_WINDIVERT_TEST: ""
+          LINGRAN_L3_WINDOWS_GATEWAY_TEST: ""
+          LINGRAN_L3_WINDIVERT_TEST: ""
+          LINGRAN_L3_WINDOWS_E2E_TEST: ""
         run: |
           $ErrorActionPreference = 'Stop'
-          dotnet build tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --nologo
+          dotnet build tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --nologo
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --nologo
+          dotnet test tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --no-build --nologo
           exit $LASTEXITCODE
 
       - name: Stage pinned MsQuic 2.6.5 native runtime (fail if unavailable or mismatched)
@@ -105,26 +105,26 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          dotnet restore tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
+          dotnet restore tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet build tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
+          dotnet build tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll
           exit $LASTEXITCODE
 
       - name: Real Windows L3 client-to-gateway forward/NAT partial gate (elevated runner)
         shell: pwsh
         env:
-          TSUBASHARP_L3_WINDOWS_E2E_TEST: "1"
-          TSUBASHARP_L3_WINDOWS_E2E_PROBE: "1"
-          TSUBASHARP_MSQUIC_INTEGRATION: "1"
-          TSUBASHARP_L3_WINDOWS_WINTUN_DLL: ${{ github.workspace }}/native/win-x64/wintun/wintun.dll
-          TSUBASHARP_L3_WINDOWS_E2E_EVIDENCE: ${{ github.workspace }}/tmp/l3-win-e2e-evidence.txt
+          LINGRAN_L3_WINDOWS_E2E_TEST: "1"
+          LINGRAN_L3_WINDOWS_E2E_PROBE: "1"
+          LINGRAN_MSQUIC_INTEGRATION: "1"
+          LINGRAN_L3_WINDOWS_WINTUN_DLL: ${{ github.workspace }}/native/win-x64/wintun/wintun.dll
+          LINGRAN_L3_WINDOWS_E2E_EVIDENCE: ${{ github.workspace }}/tmp/l3-win-e2e-evidence.txt
         run: |
           $ErrorActionPreference = 'Continue'
           $PSNativeCommandUseErrorActionPreference = $false
-          $env:TSUBASHARP_L3_WINDIVERT_DLL_DIR = (Resolve-Path 'tmp/windivert/WinDivert-2.2.2-A/x64').Path
+          $env:LINGRAN_L3_WINDIVERT_DLL_DIR = (Resolve-Path 'tmp/windivert/WinDivert-2.2.2-A/x64').Path
           New-Item -ItemType Directory -Force -Path tmp | Out-Null
           if (Test-Path tmp/l3-win-e2e-evidence.txt) { Remove-Item tmp/l3-win-e2e-evidence.txt -Force }
-          & dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll --filter "FullyQualifiedName~WindowsL3EndToEndTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath tmp/l3-win-e2e-real-gates.log
+          & dotnet test tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll --filter "FullyQualifiedName~WindowsL3EndToEndTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath tmp/l3-win-e2e-real-gates.log
           $rc = $LASTEXITCODE
           Write-Host "dotnet test exit code: $rc"
           if (Test-Path tmp/l3-win-e2e-evidence.txt) {

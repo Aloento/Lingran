@@ -1,0 +1,9 @@
+<Solution>
+  <Project Path="src/Lingran.Mobile.Core/Lingran.Mobile.Core.csproj" />
+  <Project Path="src/Lingran.Mobile.Android/Lingran.Mobile.Android.csproj" />
+  <Project Path="src/Lingran.Mobile.iOS.Core/Lingran.Mobile.iOS.Core.csproj" />
+  <Project Path="src/Lingran.Mobile.iOS.Tunnel/Lingran.Mobile.iOS.Tunnel.csproj" />
+  <Project Path="src/Lingran.Mobile.iOS/Lingran.Mobile.iOS.csproj" />
+  <Project Path="tests/Lingran.Mobile.Core.Tests/Lingran.Mobile.Core.Tests.csproj" />
+  <Project Path="tests/Lingran.Mobile.iOS.Tests/Lingran.Mobile.iOS.Tests.csproj" />
+</Solution>

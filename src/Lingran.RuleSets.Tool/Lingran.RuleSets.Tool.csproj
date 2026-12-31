@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Lingran.RuleSets.Tool</RootNamespace>
+    <AssemblyName>Lingran.RuleSets.Tool</AssemblyName>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!--
+      Lingran.RuleSets.Feed links this tool as a library (InternalsVisibleTo) and is in turn
+      referenced by Lingran.Desktop.Runtime and the self-contained Android app. Treat the
+      project as RID-agnostic and skip executable-reference validation when it is consumed as a
+      project reference so RuntimeIdentifier/SelfContained from a referencing app do not flow in
+      (otherwise NETSDK1150 / NETSDK1047 break mobile and other self-contained consumers).
+      Building or publishing the tool itself is unaffected.
+    -->
+    <IsRidAgnostic>true</IsRidAgnostic>
+    <ShouldBeValidatedAsExecutableReference>false</ShouldBeValidatedAsExecutableReference>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.RuleSets.Tool.Tests" />
+    <InternalsVisibleTo Include="Lingran.RuleSets.Feed" />
+    <InternalsVisibleTo Include="Lingran.RuleSets.Feed.Tests" />
+  </ItemGroup>
+</Project>

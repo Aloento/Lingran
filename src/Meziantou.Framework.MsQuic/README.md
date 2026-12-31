@@ -4,7 +4,7 @@ This project is a vendored, modified copy of Meziantou.Framework.MsQuic 1.0.4.
 Upstream: https://github.com/meziantou/Meziantou.Framework, path
 `src/Meziantou.Framework.MsQuic`, commit `10d1514a62e375d7ce0c259085506734648cf18c`.
 Original copyright (c) Gerald Barre. The upstream MIT license text is in `LICENSE` and
-is also shipped by `src/TsubasaSharp.MsQuic/LICENSES/Meziantou.Framework.MsQuic-LICENSE.txt`.
+is also shipped by `src/Lingran.MsQuic/LICENSES/Meziantou.Framework.MsQuic-LICENSE.txt`.
 
 The fork exists because the 1.0.4 wrapper does not expose the MsQuic receive-window
 settings: its private `CreateSettings` starts `IsSetFlags` at 0x080C0000 and has no

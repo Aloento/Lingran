@@ -1,13 +1,13 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-Smoke-tests a built Tsubasa-Sharp Windows x64 portable release archive (v1.0.0).
+Smoke-tests a built Lingran Windows x64 portable release archive (v1.0.0).
 
 .DESCRIPTION
 Verifies manifest/SHA256SUMS/native pins, runs CLI and ServerHost help, runs CLI
 check-config (including --check-secrets, which loads the app-local MsQuic 2.6.5
 OpenSSL runtime through MsQuicHostRuntime.EnsureSupported), and (unless
--SkipLoopback) runs an end-to-end flow from the packaged tsubasa.exe loopback
+-SkipLoopback) runs an end-to-end flow from the packaged lingran.exe loopback
 SOCKS5 listener through the packaged ServerHost QUIC-STREAM/1 listener to a
 temporary local TCP echo target using a synthetic CA and a token issued by the
 packaged ServerHost token command. No external network or real credentials are used.
@@ -183,13 +183,13 @@ function Invoke-Captured {
 }
 
 $cliHelp = Invoke-Captured -FilePath $cliExe -Arguments @('help')
-Assert-True ($cliHelp.ExitCode -eq 0) "tsubasa help exit=$($cliHelp.ExitCode): $($cliHelp.StdErr)"
-Assert-True ($cliHelp.StdOut.Contains('TsubasaSharp v1 client CLI')) 'tsubasa help missing banner'
-Assert-True ($cliHelp.StdOut.Contains('tsubasa run --config')) 'tsubasa help missing run usage'
-Assert-True ($cliHelp.StdOut.Contains('tsubasa check-config --config')) 'tsubasa help missing check-config usage'
+Assert-True ($cliHelp.ExitCode -eq 0) "lingran help exit=$($cliHelp.ExitCode): $($cliHelp.StdErr)"
+Assert-True ($cliHelp.StdOut.Contains('Lingran v1 client CLI')) 'lingran help missing banner'
+Assert-True ($cliHelp.StdOut.Contains('lingran run --config')) 'lingran help missing run usage'
+Assert-True ($cliHelp.StdOut.Contains('lingran check-config --config')) 'lingran help missing check-config usage'
 $serverHelp = Invoke-Captured -FilePath $serverExe -Arguments @('--help')
 Assert-True ($serverHelp.ExitCode -eq 0) "ServerHost --help exit=$($serverHelp.ExitCode): $($serverHelp.StdErr)"
-Assert-True ($serverHelp.StdOut.Contains('TsubasaSharp.ServerHost serve --config')) 'ServerHost help missing serve usage'
+Assert-True ($serverHelp.StdOut.Contains('Lingran.ServerHost serve --config')) 'ServerHost help missing serve usage'
 Assert-True ($serverHelp.StdOut.Contains('QUIC-STREAM/1')) 'ServerHost help missing QUIC-STREAM/1 description'
 Write-Host 'SMOKE PASS: packaged CLI help and ServerHost --help'
 
@@ -199,7 +199,7 @@ function New-SmokePki([string]$Directory, [string]$ServerName) {
     try {
         $now = [DateTimeOffset]::UtcNow
         $rootRequest = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
-            'CN=tsubasa-smoke-synthetic-root', $rsaRoot,
+            'CN=lingran-smoke-synthetic-root', $rsaRoot,
             [System.Security.Cryptography.HashAlgorithmName]::SHA256,
             [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
         $rootRequest.CertificateExtensions.Add([System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($true, $false, 0, $true))
@@ -357,7 +357,7 @@ function Find-NonLoopbackIPv4 {
 $tempRoot = $null
 $trackedProcesses = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
 try {
-    $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('tsubasa-smoke-' + [Guid]::NewGuid().ToString('N'))
+    $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('lingran-smoke-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tempRoot | Out-Null
 
     $syntheticBytes = [byte[]]::new(32)
@@ -375,7 +375,7 @@ try {
             name = 'Edge A'
             endpoint = 'https://edge-a.example.com:8443/ts1'
             serverName = 'edge-a.example.com'
-            credential = [ordered]@{ kind = 'environment'; name = 'TSUBASA_SMOKE_TOKEN' }
+            credential = [ordered]@{ kind = 'environment'; name = 'LINGRAN_SMOKE_TOKEN' }
         })
         pools = @([ordered]@{ id = 'primary'; members = @('edge-a'); selector = 'failover' })
         policy = [ordered]@{ defaultPool = 'primary' }
@@ -386,7 +386,7 @@ try {
     Assert-True ($plain.ExitCode -eq 0) "CLI check-config failed exit=$($plain.ExitCode): $($plain.StdErr)"
     Assert-True ($plain.StdOut.Contains('check-config: accepted')) 'CLI check-config did not accept the configuration'
     Assert-True ($plain.StdOut.Contains('carrier: QUIC-STREAM/1')) 'CLI check-config did not report the QUIC-STREAM/1 carrier'
-    $checked = Invoke-Captured -FilePath $cliExe -Arguments @('check-config', '--config', $checkConfigPath, '--check-secrets', '--trust-root', (Join-Path $tempRoot 'trust.pem')) -Environment @{ TSUBASA_SMOKE_TOKEN = $syntheticToken } -WorkingDirectory $tempRoot
+    $checked = Invoke-Captured -FilePath $cliExe -Arguments @('check-config', '--config', $checkConfigPath, '--check-secrets', '--trust-root', (Join-Path $tempRoot 'trust.pem')) -Environment @{ LINGRAN_SMOKE_TOKEN = $syntheticToken } -WorkingDirectory $tempRoot
     Assert-True ($checked.ExitCode -eq 0) "CLI check-config --check-secrets failed exit=$($checked.ExitCode): $($checked.StdErr)"
     Assert-True ($checked.StdOut.Contains('secrets: resolved') -and $checked.StdOut.Contains('composition: accepted')) 'CLI check-config --check-secrets did not compose the thin host'
     Assert-True (-not (($checked.StdOut + $checked.StdErr).Contains($syntheticToken))) 'CLI check-config output leaked a synthetic token'
@@ -434,7 +434,7 @@ try {
                 certificate = [ordered]@{ path = (Join-Path $tempRoot 'server-cert.pem') }
                 privateKey = [ordered]@{ path = (Join-Path $tempRoot 'server-key.pem') }
             }
-            cover = [ordered]@{ mode = 'welcome'; welcome = [ordered]@{ brandName = 'Tsubasa Smoke' } }
+            cover = [ordered]@{ mode = 'welcome'; welcome = [ordered]@{ brandName = 'Lingran Smoke' } }
             quicStream = [ordered]@{
                 bind = '127.0.0.1'
                 port = 4443
@@ -472,7 +472,7 @@ try {
                 name = 'Edge A'
                 endpoint = ('https://127.0.0.1:' + $quicPort + '/')
                 serverName = 'localhost'
-                credential = [ordered]@{ kind = 'environment'; name = 'TSUBASA_SMOKE_TOKEN' }
+                credential = [ordered]@{ kind = 'environment'; name = 'LINGRAN_SMOKE_TOKEN' }
             })
             pools = @([ordered]@{ id = 'primary'; members = @('edge-a'); selector = 'failover' })
             policy = [ordered]@{
@@ -497,19 +497,19 @@ try {
         $clientOutPath = Join-Path $tempRoot 'client.out.txt'
         $clientErrPath = Join-Path $tempRoot 'client.err.txt'
         $clientArgumentLine = (@('run', '--config', $clientConfigPath, '--trust-root', (Join-Path $tempRoot 'trust.pem')) | ForEach-Object { ConvertTo-QuotedArgument $_ }) -join ' '
-        $previousToken = $env:TSUBASA_SMOKE_TOKEN
+        $previousToken = $env:LINGRAN_SMOKE_TOKEN
         try {
-            $env:TSUBASA_SMOKE_TOKEN = $issuedToken
+            $env:LINGRAN_SMOKE_TOKEN = $issuedToken
             $clientProcess = Start-Process -FilePath $cliExe -ArgumentList $clientArgumentLine -RedirectStandardOutput $clientOutPath -RedirectStandardError $clientErrPath -PassThru -WindowStyle Hidden
         }
         finally {
-            if ($null -eq $previousToken) { Remove-Item Env:TSUBASA_SMOKE_TOKEN -ErrorAction SilentlyContinue }
-            else { $env:TSUBASA_SMOKE_TOKEN = $previousToken }
+            if ($null -eq $previousToken) { Remove-Item Env:LINGRAN_SMOKE_TOKEN -ErrorAction SilentlyContinue }
+            else { $env:LINGRAN_SMOKE_TOKEN = $previousToken }
         }
         $trackedProcesses.Add($clientProcess)
 
         $listeningNeedle = 'run: listening on 127.0.0.1:' + $proxyPort
-        $null = Wait-ForOutput -Process $clientProcess -Path $clientOutPath -ErrPath $clientErrPath -Needle $listeningNeedle -Label 'tsubasa run'
+        $null = Wait-ForOutput -Process $clientProcess -Path $clientOutPath -ErrPath $clientErrPath -Needle $listeningNeedle -Label 'lingran run'
 
         $payload = [byte[]]::new(8193)
         for ($index = 0; $index -lt $payload.Length; $index++) { $payload[$index] = [byte]((($index * 31) + 7) % 251) }
@@ -517,7 +517,7 @@ try {
         $lastFlowError = $null
         $flowDeadline = [DateTime]::UtcNow.AddSeconds(25)
         while ([DateTime]::UtcNow -lt $flowDeadline) {
-            if ($clientProcess.HasExited) { Fail ("tsubasa run exited before the flow. stderr: " + (Read-TextOrEmpty $clientErrPath) + ' stdout: ' + (Read-TextOrEmpty $clientOutPath)) }
+            if ($clientProcess.HasExited) { Fail ("lingran run exited before the flow. stderr: " + (Read-TextOrEmpty $clientErrPath) + ' stdout: ' + (Read-TextOrEmpty $clientOutPath)) }
             if ($serverProcess.HasExited) { Fail ("ServerHost exited before the flow. stderr: " + (Read-TextOrEmpty $serverErrPath) + ' stdout: ' + (Read-TextOrEmpty $serverOutPath)) }
             try {
                 Send-SocksEcho -Port $proxyPort -TargetAddress $targetAddress -TargetPort $echoPort -Payload $payload
@@ -532,7 +532,7 @@ try {
         }
         if (-not $flowCompleted) { Fail ("SOCKS/QUIC flow did not complete: " + $lastFlowError) }
 
-        $clientText = Wait-ForOutput -Process $clientProcess -Path $clientOutPath -ErrPath $clientErrPath -Needle 'exit: edge-a state=Connected carrier=QUIC-STREAM/1' -Label 'tsubasa run exit state' -TimeoutSeconds 10
+        $clientText = Wait-ForOutput -Process $clientProcess -Path $clientOutPath -ErrPath $clientErrPath -Needle 'exit: edge-a state=Connected carrier=QUIC-STREAM/1' -Label 'lingran run exit state' -TimeoutSeconds 10
         Assert-True ($clientText.Contains('carrier: QUIC-STREAM/1')) 'client did not report the QUIC-STREAM/1 carrier'
         Assert-True (-not $clientProcess.HasExited) 'client exited after the flow.'
         Assert-True (-not $serverProcess.HasExited) 'ServerHost exited after the flow.'
@@ -575,7 +575,7 @@ finally {
         try {
             $fullTemp = (Resolve-Path -LiteralPath $tempRoot).Path
             $tempBase = [System.IO.Path]::GetTempPath().TrimEnd('\') + '\'
-            if ($fullTemp.StartsWith($tempBase, [StringComparison]::OrdinalIgnoreCase) -and (Split-Path -Leaf $fullTemp).StartsWith('tsubasa-smoke-')) {
+            if ($fullTemp.StartsWith($tempBase, [StringComparison]::OrdinalIgnoreCase) -and (Split-Path -Leaf $fullTemp).StartsWith('lingran-smoke-')) {
                 Remove-Item -LiteralPath $fullTemp -Recurse -Force -ErrorAction SilentlyContinue
             }
         }

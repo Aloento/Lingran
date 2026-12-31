@@ -2,7 +2,7 @@
 
 [English](../en/protocols.md) | **简体中文** · [文档索引](index.md)
 
-Tsubasa-Sharp 在 QUIC-STREAM/1 家族中提供三种显式配置档案——LegacyV0（默认）、QUIC-FEC/1（显式启用的 TCP 配置档案）和 http3Exit（显式启用的 HTTP/3 伪装配置档案）——以及两种显式启用的主机模式：旧版 Windows TUN 和原始 IP QUIC-L3/1。配置档案之间不协商，也没有静默回退：客户端和服务端必须使用同一配置档案。唯一的显式重试是仅客户端的 QUIC-FEC/1 `fec.allowPlainFallback`，它只在服务端于任何 bearer 字节之前拒绝 FEC ALPN 时重试普通 v1。本页是概览；完整参数见 [CLI 参考](cli.md)。
+Lingran 在 QUIC-STREAM/1 家族中提供三种显式配置档案——LegacyV0（默认）、QUIC-FEC/1（显式启用的 TCP 配置档案）和 http3Exit（显式启用的 HTTP/3 伪装配置档案）——以及两种显式启用的主机模式：旧版 Windows TUN 和原始 IP QUIC-L3/1。配置档案之间不协商，也没有静默回退：客户端和服务端必须使用同一配置档案。唯一的显式重试是仅客户端的 QUIC-FEC/1 `fec.allowPlainFallback`，它只在服务端于任何 bearer 字节之前拒绝 FEC ALPN 时重试普通 v1。本页是概览；完整参数见 [CLI 参考](cli.md)。
 
 | 能力 | 本代码树中的状态 | 默认？ | 关键条件 |
 | :--- | :--- | :--- | :--- |
@@ -68,7 +68,7 @@ UDP 关联使用可靠的、带 `0x02` 标记的双向控制流，承载 `UdpExi
 }
 ```
 
-在 Linux 上，高吞吐 UDP DATAGRAM 部署需要操作者设置 `net.core.rmem_max >= 32 MiB`。MsQuic 会自行设置套接字接收缓冲；Tsubasa-Sharp 只记录这一要求，绝不修改 `net.core.*` sysctl。`network-tuning` 只管理 TCP 内存设置。
+在 Linux 上，高吞吐 UDP DATAGRAM 部署需要操作者设置 `net.core.rmem_max >= 32 MiB`。MsQuic 会自行设置套接字接收缓冲；Lingran 只记录这一要求，绝不修改 `net.core.*` sysctl。`network-tuning` 只管理 TCP 内存设置。
 
 `socketReceiveBufferBytes` 只限制已连接 UDP 出口套接字的请求接收缓冲；它绝不改变 TCP 套接字或内核 sysctl。服务端 `QuicStreamServerStatistics` 快照公开 `DatagramsReceived`、`DatagramIngressDropped`、`DatagramQueueDropped`、`DatagramPoolFullDropped`、`DatagramTooLargeDropped` 和 `DatagramExitDropped`，操作者可据此查看尽力而为数据报在何处被丢弃。
 
@@ -101,7 +101,7 @@ CLI 参数 `--quic-udp-fec-mode` 选择 `tail`（默认）、`block` 或 `both`�
 
 伪装端点和 QUIC 端点共享证书快照。证书轮换影响新握手；已建立连接保留其协商时的证书。客户端按显式信任根校验配置的服务器名称，只协商 TLS 1.3 和 HTTP/3，不会回退到 TCP、HTTP/1.1 或 HTTP/2。它先发送未认证的伪装 GET 探测，再发送认证隧道请求。
 
-认证出口请求是 HTTP/3 POST，带精确请求头 `Content-Type: application/x-ts1-exit`、`x-tsubasa-exit: 1` 和 bearer 令牌。请求体以 `TcpExitProtocol` 打开头开始（IPv4 9 字节 / IPv6 21 字节）。成功响应状态为 200，带 `Content-Type: application/octet-stream`、`Cache-Control: no-store`，响应体以 `[1, TcpExitStatus]` 开始，后跟原始中继字节。缺失或无效认证的请求原样交给普通伪装流程。
+认证出口请求是 HTTP/3 POST，带精确请求头 `Content-Type: application/x-ts1-exit`、`x-lingran-exit: 1` 和 bearer 令牌。请求体以 `TcpExitProtocol` 打开头开始（IPv4 9 字节 / IPv6 21 字节）。成功响应状态为 200，带 `Content-Type: application/octet-stream`、`Cache-Control: no-store`，响应体以 `[1, TcpExitStatus]` 开始，后跟原始中继字节。缺失或无效认证的请求原样交给普通伪装流程。
 
 服务端结构（同时在 `quicStream` 内设置 `profile: http3Exit`）：
 
@@ -113,7 +113,7 @@ CLI 参数 `--quic-udp-fec-mode` 选择 `tail`（默认）、`block` 或 `both`�
   "bind": "0.0.0.0",
   "port": 443,
   "profile": "http3Exit",
-  "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
+  "tokenStoreDirectory": "C:\\lingran\\example-tokens",
   "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ]
 }
 ```
@@ -125,7 +125,7 @@ CLI 参数 `--quic-udp-fec-mode` 选择 `tail`（默认）、`block` 或 `both`�
   {
     "id": "edge-a",
     "endpoint": "https://edge.example.com/",
-    "credential": { "kind": "environment", "name": "TSUBASA_EDGE_A_TOKEN" }
+    "credential": { "kind": "environment", "name": "LINGRAN_EDGE_A_TOKEN" }
   }
 ],
 "quicStream": { "profile": "http3Exit" }
@@ -133,7 +133,7 @@ CLI 参数 `--quic-udp-fec-mode` 选择 `tail`（默认）、`block` 或 `both`�
 
 限制：仅 TCP 出口；`udpExit`、`enableDatagrams`、`fec` 和 `udpFec` 被拒绝；`--tls12-compatibility` 被拒绝；没有 WebTransport、0-RTT 或 HTTP/3 数据报。使用 Kestrel 传输默认值，LegacyV0 调优字段不会覆盖 HTTP/3 传输设置。不声明生产加固或反探测资格。原生 H3 ServerHost 与 Cover 测试组只在 Windows 和 Ubuntu x64 CI 运行；见[开发](development.md)。
 
-客户端 look 配置档案 `u2Look` 是叠加在 `http3Exit` 上的独立、仅客户端显式选项：同时设置 `quicStream.lookProfile: u2Look` 和 `quicStream.profile: http3Exit`。默认或省略 `lookProfile` 使用平台 MsQuic HTTP/3 栈；`u2Look` 为 CLI 和 Desktop 选择 `TsubasaSharp.QuicLook` 中的受管 U2 look 栈。服务端 schema、伪装/出口语义和隧道认证不变。`u2Look` 要求 `http3Exit`，固定 U2 接收窗口、缓冲和流控值，只接受 CUBIC，并拒绝显式非默认接收窗口/缓冲调优与 DATAGRAM；不会静默回退到平台栈。大文件回环吞吐仍比原生 MsQuic 慢约 2 倍；不声明速度优势或最终反探测资格，u2Look 反探测评估尚未通过。
+客户端 look 配置档案 `u2Look` 是叠加在 `http3Exit` 上的独立、仅客户端显式选项：同时设置 `quicStream.lookProfile: u2Look` 和 `quicStream.profile: http3Exit`。默认或省略 `lookProfile` 使用平台 MsQuic HTTP/3 栈；`u2Look` 为 CLI 和 Desktop 选择 `Lingran.QuicLook` 中的受管 U2 look 栈。服务端 schema、伪装/出口语义和隧道认证不变。`u2Look` 要求 `http3Exit`，固定 U2 接收窗口、缓冲和流控值，只接受 CUBIC，并拒绝显式非默认接收窗口/缓冲调优与 DATAGRAM；不会静默回退到平台栈。大文件回环吞吐仍比原生 MsQuic 慢约 2 倍；不声明速度优势或最终反探测资格，u2Look 反探测评估尚未通过。
 
 ## Windows TUN
 
@@ -147,23 +147,23 @@ Linux、Windows 和 macOS 都有客户端地址/路由后端。证据因平台�
 
 ## Desktop 预览
 
-`TsubasaSharp.Desktop` 是未签名的 Avalonia 开发者预览（也包含在便携归档中，归档 smoke 不启动 GUI），与 `Desktop.Runtime` 共享运行时。它默认使用 `legacyV0`，仅 TCP 出口，DATAGRAM 禁用；也支持显式启用的 `quicStream.profile: http3Exit`（可选仅客户端 `lookProfile: u2Look`），仍然仅 TCP 出口且 DATAGRAM 禁用。QUIC-FEC/1 未接入 Desktop。它不提供 TUN、系统代理控制、Fake-IP、局域网共享、L3 或持久化。可从便携归档按 bundle README 启动，或在源码目录运行 `dotnet run --project src/TsubasaSharp.Desktop`。
+`Lingran.Desktop` 是未签名的 Avalonia 开发者预览（也包含在便携归档中，归档 smoke 不启动 GUI），与 `Desktop.Runtime` 共享运行时。它默认使用 `legacyV0`，仅 TCP 出口，DATAGRAM 禁用；也支持显式启用的 `quicStream.profile: http3Exit`（可选仅客户端 `lookProfile: u2Look`），仍然仅 TCP 出口且 DATAGRAM 禁用。QUIC-FEC/1 未接入 Desktop。它不提供 TUN、系统代理控制、Fake-IP、局域网共享、L3 或持久化。可从便携归档按 bundle README 启动，或在源码目录运行 `dotnet run --project src/Lingran.Desktop`。
 
 ## 系统代理
 
-在客户端配置中设置 `systemProxy.enabled: true`，并按次传入同意参数：`--system-proxy-consent <windows|linux-gnome|macos>` 与 `--system-proxy-app-data <existing-absolute-directory>`。macOS 还需要 `--system-proxy-service <name>`。`systemProxy.enabled: false` 时提供同意参数会被拒绝。正常退出会恢复先前的代理设置。如果运行被中断，journal 会阻止新启动，直到使用相同同意和 app-data 参数运行 `tsubasa system-proxy-recover`；`tsubasa system-proxy-restore` 执行显式恢复。变更绝不会隐式发生。本代码树尚未验证真实操作系统代理变更。L3 与 `systemProxy.enabled` 冲突。
+在客户端配置中设置 `systemProxy.enabled: true`，并按次传入同意参数：`--system-proxy-consent <windows|linux-gnome|macos>` 与 `--system-proxy-app-data <existing-absolute-directory>`。macOS 还需要 `--system-proxy-service <name>`。`systemProxy.enabled: false` 时提供同意参数会被拒绝。正常退出会恢复先前的代理设置。如果运行被中断，journal 会阻止新启动，直到使用相同同意和 app-data 参数运行 `lingran system-proxy-recover`；`lingran system-proxy-restore` 执行显式恢复。变更绝不会隐式发生。本代码树尚未验证真实操作系统代理变更。L3 与 `systemProxy.enabled` 冲突。
 
 ## Linux 网络调优
 
 仅 Linux，绝不会由 `run` 或 `check-config` 自动调用：
 
 ```bash
-tsubasa network-tuning status
-sudo tsubasa network-tuning apply --consent [--persist]
-sudo tsubasa network-tuning restore --consent
+lingran network-tuning status
+sudo lingran network-tuning apply --consent [--persist]
+sudo lingran network-tuning restore --consent
 ```
 
-`apply` 和 `restore` 需要有效 root 和 `--consent`。`apply` 只能提高 `net.ipv4.tcp_wmem` 与 `net.ipv4.tcp_rmem` 的最大值，上限 32 MiB，并保留最小值和默认值。它绝不读写 `net.core.*`。该变更对当前 Linux 网络命名空间是主机全局的，影响所有 TCP 套接字，而不只是 Tsubasa-Sharp。`--persist` 安装 `/etc/sysctl.d/90-tsubasa-tcp-autotune.conf`；journal 位于 `/var/lib/tsubasa-sharp/tcp-autotune/journal.json`。没有自动恢复。测试只使用假文件系统。
+`apply` 和 `restore` 需要有效 root 和 `--consent`。`apply` 只能提高 `net.ipv4.tcp_wmem` 与 `net.ipv4.tcp_rmem` 的最大值，上限 32 MiB，并保留最小值和默认值。它绝不读写 `net.core.*`。该变更对当前 Linux 网络命名空间是主机全局的，影响所有 TCP 套接字，而不只是 Lingran。`--persist` 安装 `/etc/sysctl.d/90-lingran-tcp-autotune.conf`；journal 位于 `/var/lib/lingran/tcp-autotune/journal.json`。没有自动恢复。测试只使用假文件系统。
 
 ---
 

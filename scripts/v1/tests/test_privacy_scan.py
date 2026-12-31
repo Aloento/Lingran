@@ -77,7 +77,7 @@ class RuleAndAllowlistTests(TempDirTest):
             "ip.public", "ip.private", "ip.linklocal", "ip.cgnat", "ip.mesh",
             "domain.url", "domain.fqdn", "domain.internal", "email.address",
             "login.ssh", "secret.private-key", "secret.provider-token",
-            "secret.auth", "secret.assignment", "secret.cli-arg", "link.tsubasa",
+            "secret.auth", "secret.assignment", "secret.cli-arg", "link.lingran",
             "path.personal", "file.sensitive", "annotation.invalid",
         ):
             self.assertIn(expected, rules)
@@ -117,7 +117,7 @@ class RuleAndAllowlistTests(TempDirTest):
         issued = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4"
         bearer = "Zx9" + "Qw8Er7Ty6Ui5Op4As3Df2Gh1Jk0"
         pem = "-----BEGIN " + "PRIVATE KEY-----"
-        link = "tsubasa-owner:" + "AbCdEfGhIjKlMnOpQrStUvWx"
+        link = "lingran-owner:" + "AbCdEfGhIjKlMnOpQrStUvWx"
         personal = "C:" + chr(92) + "Users" + chr(92) + "marcus" + chr(92) + "notes.txt"
         posix = "/home/" + "marcus" + "/notes.txt"
         lines = [
@@ -151,7 +151,7 @@ class RuleAndAllowlistTests(TempDirTest):
             "ip.public", "ip.private", "ip.linklocal", "ip.cgnat", "ip.mesh",
             "domain.url", "domain.fqdn", "domain.internal", "email.address",
             "login.ssh", "secret.private-key", "secret.provider-token",
-            "secret.auth", "secret.assignment", "secret.cli-arg", "link.tsubasa",
+            "secret.auth", "secret.assignment", "secret.cli-arg", "link.lingran",
             "path.personal",
         }
         self.assertEqual(expected, found)

@@ -7,18 +7,18 @@ Start with the exact error code and JSON path printed on stderr: `error: <code> 
 ## First checks
 
 ```bash
-tsubasa --help
-tsubasa check-config --config /abs/path/client.json
-tsubasa check-config --config /abs/path/client.json --check-secrets --trust-root /abs/path/ca.pem
-TsubasaSharp.ServerHost check-config --config /abs/path/server.json --allow-external-certificate-files
-TsubasaSharp.ServerHost check-config --config /abs/path/server.json --allow-external-certificate-files --secret-file-root /abs/path/secrets
+lingran --help
+lingran check-config --config /abs/path/client.json
+lingran check-config --config /abs/path/client.json --check-secrets --trust-root /abs/path/ca.pem
+Lingran.ServerHost check-config --config /abs/path/server.json --allow-external-certificate-files
+Lingran.ServerHost check-config --config /abs/path/server.json --allow-external-certificate-files --secret-file-root /abs/path/secrets
 ```
 
 If the error is about credentials, encrypted DNS, a TUN adapter, or L3, add the corresponding flags shown in the [CLI reference](cli.md). `check-config` does not bind listeners or test connectivity.
 
 ## Configuration and absolute paths
 
-- `config.path_not_absolute`: a path field is relative or malformed. Every path in the JSON must be absolute. On Windows use forward slashes or doubled backslashes inside JSON string literals, for example `C:\\tsubasa\\pki\\server.pem`.
+- `config.path_not_absolute`: a path field is relative or malformed. Every path in the JSON must be absolute. On Windows use forward slashes or doubled backslashes inside JSON string literals, for example `C:\\lingran\\pki\\server.pem`.
 - `error: --store must be an absolute directory path.`: the `token` command was given a relative `--store`. Use an absolute directory and the same path in `quicStream.tokenStoreDirectory`.
 - Unknown field, wrong-case name, duplicate key, comment, or trailing comma: the JSON is strict. Compare against the [server](server.md) or [client](client.md) examples instead of adding extra fields.
 - `client_host.unsupported_capability`: a `tun` section was supplied without explicit TUN flags. Plain `run` and `check-config` reject it; see [Windows TUN](windows-tun.md) or use the separate `l3` path.
@@ -31,7 +31,7 @@ If the error is about credentials, encrypted DNS, a TUN adapter, or L3, add the 
 | `host.certificate_preflight_failed` | Certificate and private key are not owner-only, or unreadable. On Unix run `chmod 600` on both files. On Windows allow only the current user, `SYSTEM`, and `Administrators`. |
 | Manual certificate rejected | Pass `--allow-external-certificate-files` to both ServerHost `check-config` and `serve`. `manualPem` and `manualPfx` both need it. |
 | File secret rejected | Pass `--secret-file-root <dir>`. The secret must be a single owner-only file of at most 4096 bytes under that root. `store` references are not supported by the CLI. |
-| `host.quic_stream_credential_store_unavailable` | The `tokenStoreDirectory` does not exist or is not usable. Run `TsubasaSharp.ServerHost token issue --store <absolute-dir> --label <label>` first and use the same absolute directory in the config. |
+| `host.quic_stream_credential_store_unavailable` | The `tokenStoreDirectory` does not exist or is not usable. Run `Lingran.ServerHost token issue --store <absolute-dir> --label <label>` first and use the same absolute directory in the config. |
 | Client authentication fails | Issue a new bearer token or rotate the old one, update the environment variable or secret file referenced by `credential`, and confirm the client `serverName` / endpoint host matches the certificate SAN. |
 | `UntrustedChain` from `check-config` | The host does not trust the private CA. Browsers and active probes will reject the certificate unless they trust that CA. This warning is not a readiness claim. |
 
@@ -53,9 +53,9 @@ See [Server: Certificates](server.md#certificates) and [Quick start: Protect the
 
 - **`client_host.unsupported_capability` with `tun`:** legacy TUN needs Windows plus explicit `run --tun-adapter <name> --tun-state-dir <abs-dir>`, a valid Wintun 0.14.1 DLL, and elevation. TUN rejects custom DNS, `systemProxy.enabled`, and `--rule-set-store`. All automated TUN tests are injected-double only; no live Wintun/route path is qualified. See [Windows TUN](windows-tun.md).
 - **TUN state or adapter errors:** use an absolute, non-reparse `--tun-state-dir`, ensure the named adapter exists or pass `--tun-create` with the official DLL, and do not run two clients against the same state directory. See the [Windows TUN](windows-tun.md) and [Client: Windows TUN opt-in](client.md#windows-tun-opt-in).
-- **System proxy flags rejected:** `--system-proxy-consent` and `--system-proxy-app-data` are valid only when `systemProxy.enabled` is true or for restore/recover. macOS also requires `--system-proxy-service`. An interrupted transaction may block a new start until `tsubasa system-proxy-recover` is run with the same consent arguments. Real OS proxy mutation is not verified. See [Protocols and modes: System proxy](protocols.md#system-proxy).
+- **System proxy flags rejected:** `--system-proxy-consent` and `--system-proxy-app-data` are valid only when `systemProxy.enabled` is true or for restore/recover. macOS also requires `--system-proxy-service`. An interrupted transaction may block a new start until `lingran system-proxy-recover` is run with the same consent arguments. Real OS proxy mutation is not verified. See [Protocols and modes: System proxy](protocols.md#system-proxy).
 - **`network-tuning` fails:** it is Linux-only; `apply` and `restore` require effective root plus `--consent`. It changes only `net.ipv4.tcp_wmem` and `net.ipv4.tcp_rmem` maxima (up to 32 MiB) and never touches `net.core.*`. If the host changed sysctls externally, status may report `applied_inactive`; apply again or restore. See [Linux network tuning](protocols.md#linux-network-tuning).
-- **High UDP throughput is clipped:** on Linux set `net.core.rmem_max >= 32 MiB` yourself. Tsubasa-Sharp never writes `net.core.*`; `network-tuning` manages only TCP memory settings.
+- **High UDP throughput is clipped:** on Linux set `net.core.rmem_max >= 32 MiB` yourself. Lingran never writes `net.core.*`; `network-tuning` manages only TCP memory settings.
 
 ## L3
 

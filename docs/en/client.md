@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/client.md) · [Documentation index](index.md) · [Quick start](quick-start.md)
 
-`tsubasa` is the foreground proxy client. By default it listens only on loopback and offers HTTP CONNECT, SOCKS5 CONNECT, and — only when negotiated — SOCKS5 UDP ASSOCIATE. Allowed flows go to a selected node over QUIC-STREAM/1 or the explicit raw-IP QUIC-L3/1 path. There is no direct fallback. TUN, system-proxy integration, and L3 require explicit opt-in flags.
+`lingran` is the foreground proxy client. By default it listens only on loopback and offers HTTP CONNECT, SOCKS5 CONNECT, and — only when negotiated — SOCKS5 UDP ASSOCIATE. Allowed flows go to a selected node over QUIC-STREAM/1 or the explicit raw-IP QUIC-L3/1 path. There is no direct fallback. TUN, system-proxy integration, and L3 require explicit opt-in flags.
 
 For every command and flag, see the [CLI reference](cli.md).
 
@@ -27,7 +27,7 @@ This matches the [Quick start](quick-start.md). Adjust paths and the node endpoi
       "id": "edge-a",
       "name": "Edge A",
       "endpoint": "https://edge.example.com:8443/",
-      "credential": { "kind": "environment", "name": "TSUBASA_EDGE_A_TOKEN" }
+      "credential": { "kind": "environment", "name": "LINGRAN_EDGE_A_TOKEN" }
     }
   ],
   "pools": [
@@ -142,7 +142,7 @@ Example policy using an embedded rule set (insert into the top-level object):
 
 The embedded catalog is release `v20261227` with 16 sets: `airlane-cn`, `airlane-ads`, `airlane-gfw`, `airlane-google`, `airlane-microsoft`, `airlane-apple`, `airlane-ai`, `airlane-streaming`, `airlane-gaming`, `airlane-social`, `airlane-dev`, `airlane-private`, `airlane-iran`, `airlane-iran-blocked`, `airlane-russia`, `airlane-ru-blocked`. The feed uses GitHub HTTPS and digests; it has no offline publisher signature or pinned signing key. Matching is evidence-based and skips rules with missing facts.
 
-- `tsubasa rule-sets-bootstrap --store <dir>` initializes a local store offline from the embedded catalog.
+- `lingran rule-sets-bootstrap --store <dir>` initializes a local store offline from the embedded catalog.
 - `--rule-set-store <dir>` loads a persisted store read-only for `check-config` and `simulate-policy`, and at startup for `run`.
 - During `run`, the feed scheduler checks the authorized GitHub feed when due. An adopted update takes effect on the next start; there is no hot reload. Keep one writer per store (there is no OS lock).
 
@@ -228,16 +228,16 @@ Setting `systemProxy.enabled: true` requires per-run consent flags: `--system-pr
 ## Command reference
 
 ```text
-tsubasa help
-tsubasa check-config --config <file> [options]
-tsubasa run --config <file> [options]
-tsubasa simulate-policy --config <file> --facts <file> [--rule-set-store <dir>]
-tsubasa rule-sets-bootstrap --store <dir>
-tsubasa network-tuning status
-tsubasa network-tuning apply --consent [--persist]
-tsubasa network-tuning restore --consent
-tsubasa system-proxy-restore --system-proxy-consent <mode> --system-proxy-app-data <dir> [--system-proxy-service <name>]
-tsubasa system-proxy-recover --system-proxy-consent <mode> --system-proxy-app-data <dir> [--system-proxy-service <name>]
+lingran help
+lingran check-config --config <file> [options]
+lingran run --config <file> [options]
+lingran simulate-policy --config <file> --facts <file> [--rule-set-store <dir>]
+lingran rule-sets-bootstrap --store <dir>
+lingran network-tuning status
+lingran network-tuning apply --consent [--persist]
+lingran network-tuning restore --consent
+lingran system-proxy-restore --system-proxy-consent <mode> --system-proxy-app-data <dir> [--system-proxy-service <name>]
+lingran system-proxy-recover --system-proxy-consent <mode> --system-proxy-app-data <dir> [--system-proxy-service <name>]
 ```
 
 | Command | Behaviour |

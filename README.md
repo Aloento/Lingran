@@ -1,7 +1,7 @@
-# Tsubasa-Sharp
+# Lingran
 
 <p align="center">
-  <img src="assets/branding/Tsubasa-Sharp.jpeg" alt="Tsubasa-Sharp logo" width="160" />
+  <img src="assets/branding/Lingran.jpeg" alt="Lingran logo" width="160" />
 </p>
 
 **A lightweight QUIC proxy for TCP — and optionally UDP — with a small, fail-closed exit server.**
@@ -13,7 +13,7 @@
 
 ## What it is
 
-Tsubasa-Sharp carries allowed flows from a loopback HTTP/SOCKS5 proxy to an exit server over QUIC v1 and TLS 1.3. Applications use a standard local proxy; the client chooses an exit through policy and pools; the server checks a bearer token and a numeric destination allowlist before connecting. The default profile is **LegacyV0 QUIC-STREAM/1** with reliable TCP exits. UDP DATAGRAM, TCP/UDP FEC, HTTP/3 cover, Windows TUN and raw-IP L3 are explicit opt-ins. There is no direct fallback, open relay, or DNS lookup at the exit.
+Lingran carries allowed flows from a loopback HTTP/SOCKS5 proxy to an exit server over QUIC v1 and TLS 1.3. Applications use a standard local proxy; the client chooses an exit through policy and pools; the server checks a bearer token and a numeric destination allowlist before connecting. The default profile is **LegacyV0 QUIC-STREAM/1** with reliable TCP exits. UDP DATAGRAM, TCP/UDP FEC, HTTP/3 cover, Windows TUN and raw-IP L3 are explicit opt-ins. There is no direct fallback, open relay, or DNS lookup at the exit.
 
 ## Features
 
@@ -40,7 +40,7 @@ Follow the full [Quick start: server and client](docs/en/quick-start.md). In sho
 1. Get the [v1.0.0 portable archive or build from source](docs/en/install.md), verify `SHA256SUMS`, and run `python smoke.py`.
 2. Put `ca.pem`, `server.pem` and `server-key.pem` in `pki/` on the server and make the certificate and key owner-only.
 3. Copy `config/server.example.json` to `server.json`; replace `edge.example.com`, replace the template's relative paths with absolute paths (the config validator requires absolute paths), and adjust `allow`. Issue a token with an absolute `--store`, then run `check-config` and `serve` with `--allow-external-certificate-files`.
-4. Copy `config/client.example.json` to `client.json`; set your endpoint hostname, export the token as `TSUBASA_EDGE_A_TOKEN`, validate with `tsubasa check-config --config client.json --check-secrets --trust-root pki/ca.pem`, then `tsubasa run --config client.json --trust-root pki/ca.pem` and point an application at `127.0.0.1:7890`.
+4. Copy `config/client.example.json` to `client.json`; set your endpoint hostname, export the token as `LINGRAN_EDGE_A_TOKEN`, validate with `lingran check-config --config client.json --check-secrets --trust-root pki/ca.pem`, then `lingran run --config client.json --trust-root pki/ca.pem` and point an application at `127.0.0.1:7890`.
 
 ## Documentation
 
@@ -52,7 +52,7 @@ Follow the full [Quick start: server and client](docs/en/quick-start.md). In sho
 | [Server configuration](docs/en/server.md) | Certificates, cover modes, listeners, allowlists, QUIC profiles, tokens |
 | [Client configuration](docs/en/client.md) | Proxy, nodes, pools, policy, custom DNS, tuning, system proxy, TUN |
 | [Protocols and modes](docs/en/protocols.md) | TCP, UDP, TCP/UDP FEC, HTTP/3 cover and raw-IP L3 at a glance |
-| [CLI reference](docs/en/cli.md) | Commands, flags, defaults and exit codes for `tsubasa` and `ServerHost` |
+| [CLI reference](docs/en/cli.md) | Commands, flags, defaults and exit codes for `lingran` and `ServerHost` |
 | [QUIC-FEC/1 TCP profile](docs/en/quic-fec.md) | Coded loss recovery wire format, credit, validation and limits |
 | [QUIC-UDP-FEC/1 profile](docs/en/quic-udp-fec.md) | UDP-only tail repetition and adaptive block parity, wire format, memory bounds and M2 limits |
 | [QUIC-L3/1 host opt-in](docs/en/l3-host.md) | Raw-IP TUN tunnel: configuration, platform support, evidence and gaps |
@@ -67,21 +67,21 @@ Follow the full [Quick start: server and client](docs/en/quick-start.md). In sho
 ## Build and verify
 
 ```powershell
-dotnet restore TsubasaSharp.slnx
-dotnet build TsubasaSharp.slnx -c Release --no-restore
-dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
+dotnet restore Lingran.slnx
+dotnet build Lingran.slnx -c Release --no-restore
+dotnet test Lingran.slnx -c Release --no-build --no-restore
 python scripts/ci/check-v1-tree.py
 python scripts/ci/check-docs.py
 python scripts/v1/privacy-scan.py --tracked
 ```
 
-As of 2026-12-31 this tree contains **94 projects** across two solutions: 87 in `TsubasaSharp.slnx` (47 source, 40 test) and 7 in `TsubasaSharp.Mobile.slnx` (5 source, 2 test). `check-v1-tree.py` validates the project/tree boundaries and rejects removed legacy project references; `check-docs.py` validates **19 paired pages**, links, anchors, reference definitions, fenced blocks, table shapes and bilingual structural alignment, with self-tests for the checker. See [Status and limits](docs/en/status.md) for dated test and CI snapshots and [QUIC-FEC/1](docs/en/quic-fec.md) for kernel and loopback evidence. The last all-green hosted CI run recorded for `origin/main` is **run 52965820860 at commit 4c610085**, which predates the legacy project removal. This documentation tree merges main `469e56b1`, later `a9bb571c` (an FEC loopback test-stability fix that pins the server FEC clock), and `f955a02b` (UDP-FEC defaults and bucket-aware memory accounting plus product-owned Windows L3 client ICMP firewall allowances); no hosted CI run is recorded here for those merges or this documentation branch.
+As of 2026-12-31 this tree contains **94 projects** across two solutions: 87 in `Lingran.slnx` (47 source, 40 test) and 7 in `Lingran.Mobile.slnx` (5 source, 2 test). `check-v1-tree.py` validates the project/tree boundaries and rejects removed legacy project references; `check-docs.py` validates **19 paired pages**, links, anchors, reference definitions, fenced blocks, table shapes and bilingual structural alignment, with self-tests for the checker. See [Status and limits](docs/en/status.md) for dated test and CI snapshots and [QUIC-FEC/1](docs/en/quic-fec.md) for kernel and loopback evidence. The last all-green hosted CI run recorded for `origin/main` is **run 52965820860 at commit 4c610085**, which predates the legacy project removal. This documentation tree merges main `469e56b1`, later `a9bb571c` (an FEC loopback test-stability fix that pins the server FEC clock), and `f955a02b` (UDP-FEC defaults and bucket-aware memory accounting plus product-owned Windows L3 client ICMP firewall allowances); no hosted CI run is recorded here for those merges or this documentation branch.
 
 Build requirements, pinned SDK, staged native runtime, and native-gated test commands are in [Development and testing](docs/en/development.md). The v1.0.0 portable release pipeline lives in [packaging/release](packaging/release/README.md): it builds deterministic archives for CLI, ServerHost and Desktop preview on Windows x64, Linux x64/arm64 and macOS x64/arm64, packages labeled Android debug-signed and unsigned iOS simulator previews from CI, verifies them on native runners, and aggregates checksums/SBOM provenance. The `packaging/windows-x64/` directory keeps the PowerShell smoke script bundled into Windows archives; the archive builder is `packaging/release/build.py`. These are unsigned portable archives, not installers, signed packages or a tagged GitHub Release; optional C# ServerHost `service` commands are documented in `service/README.md` and are not installed automatically; their real service-manager installation and runtime are not qualified.
 
 ## License
 
-Tsubasa-Sharp is licensed under **AGPL-3.0-only**. See [LICENSE](LICENSE) for the full text and [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES.md) for third-party notices.
+Lingran is licensed under **AGPL-3.0-only**. See [LICENSE](LICENSE) for the full text and [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES.md) for third-party notices.
 
 ---
 

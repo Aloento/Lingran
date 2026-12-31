@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Lingran.Desktop.Core.ViewModels"
+             x:Class="Lingran.Desktop.Views.PolicyView"
+             x:DataType="vm:PolicyPageViewModel">
+    <StackPanel Spacing="16">
+        <Border Classes="card">
+            <Grid ColumnDefinitions="Auto,*">
+                <Border Classes="iconBadge iconBadgeWarn">
+                    <Path Classes="icon iconWarning" Data="{StaticResource IconPolicy}" />
+                </Border>
+                <StackPanel Grid.Column="1" Margin="14,0,0,0" Spacing="6">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Classes="h2" Text="{Binding EngineTitle}" />
+                        <Border Grid.Column="1" Classes="badgeWarn" Margin="12,0,0,0">
+                            <TextBlock Classes="badgeText badgeTextWarn" Text="{Binding EngineBadge}" />
+                        </Border>
+                    </Grid>
+                    <TextBlock Classes="body" Text="{Binding EngineBody}" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <Border Classes="card">
+            <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <StackPanel Spacing="3" Margin="0,0,12,0">
+                        <TextBlock Classes="h2" Text="{Binding RuntimeTitle}" />
+                        <TextBlock Classes="muted" Text="{Binding RuntimeNote}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Button Grid.Column="1" Classes="app" Command="{Binding RefreshCommand}" VerticalAlignment="Top">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Path Classes="icon" Data="{StaticResource IconRefresh}" />
+                            <TextBlock Text="{Binding RuntimeRefreshText}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+                <Border Classes="notice" IsVisible="{Binding IsRulesLoading}">
+                    <TextBlock Classes="body" Text="{Binding RulesLoadingText}" TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Polite" />
+                </Border>
+                <Border Classes="notice" IsVisible="{Binding ShowRulesIdle}">
+                    <TextBlock Classes="body" Text="{Binding RulesIdleText}" TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Polite" />
+                </Border>
+                <Border Classes="noticeWarn" IsVisible="{Binding ShowRulesUnavailable}">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                        <Path Classes="icon iconWarning" Data="{StaticResource IconWarning}" VerticalAlignment="Top" Margin="0,3,0,0" />
+                        <TextBlock Grid.Column="1" Classes="body" Text="{Binding RulesUnavailableText}" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite" />
+                    </Grid>
+                </Border>
+                <StackPanel Spacing="8" IsVisible="{Binding HasCompiledPolicy}">
+                    <StackPanel Spacing="2">
+                        <TextBlock Classes="h3" Text="{Binding RuntimePolicyName}" TextWrapping="Wrap" />
+                        <TextBlock Classes="small mono" Text="{Binding RuntimePolicyIdText}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <TextBlock Classes="body" Text="{Binding RuntimePolicyModeText}" />
+                    <TextBlock Classes="body" Text="{Binding RuntimeRuleCountText}" />
+                    <TextBlock Classes="small mono" Text="{Binding RuntimePolicyFingerprintText}" TextWrapping="Wrap" />
+                    <TextBlock Classes="small" Text="{Binding RuntimePolicySourceText}" TextWrapping="Wrap" />
+                    <TextBlock Classes="body" Text="{Binding RuntimeRuleSetsText}" TextWrapping="Wrap" />
+                    <TextBlock Classes="h4" Text="{Binding RuntimePoolsTitle}" Margin="0,4,0,0" />
+                    <ItemsControl ItemsSource="{Binding RuntimePools}" AutomationProperties.AutomationId="policy.runtime.pools"
+                                  AutomationProperties.Name="{Binding RuntimePoolsTitle}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:PolicyPoolRowViewModel">
+                                <Border Classes="subcard" Padding="12" Margin="0,0,0,6">
+                                    <StackPanel Spacing="3">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Classes="h4" Text="{Binding Id}" />
+                                            <Border Grid.Column="1" Classes="badgeNeutral" Margin="8,0,0,0"
+                                                    IsVisible="{Binding IsDefault}">
+                                                <TextBlock Classes="badgeText badgeTextNeutral" Text="{Binding DefaultText}" />
+                                            </Border>
+                                        </Grid>
+                                        <TextBlock Classes="body" Text="{Binding Detail}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Classes="h4" Text="{Binding RuntimeRulesTitle}" Margin="0,4,0,0" />
+                    <TextBlock Classes="muted" Text="{Binding RuntimeRulesEmptyText}" TextWrapping="Wrap"
+                               IsVisible="{Binding ShowRuntimeRulesEmpty}" />
+                    <ItemsControl ItemsSource="{Binding RuntimeRules}" AutomationProperties.AutomationId="policy.runtime.rules"
+                                  AutomationProperties.Name="{Binding RuntimeRulesTitle}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:PolicyRuleRowViewModel">
+                                <Border Classes="subcard" Padding="12" Margin="0,0,0,6">
+                                    <StackPanel Spacing="4">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Classes="caption mono" Text="{Binding Index}" VerticalAlignment="Center" />
+                                            <TextBlock Classes="h3" Text="{Binding Id}" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <TextBlock Classes="body" Text="{Binding ActionText}" TextWrapping="Wrap" />
+                                        <TextBlock Classes="small" Text="{Binding MatcherText}" TextWrapping="Wrap" />
+                                        <TextBlock Classes="small" Text="{Binding DescriptionText}" TextWrapping="Wrap"
+                                                   IsVisible="{Binding HasDescription}" />
+                                        <TextBlock Classes="caption" Text="{Binding TerminalText}" TextWrapping="Wrap"
+                                                   IsVisible="{Binding IsTerminal}" />
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <StackPanel Spacing="4" IsVisible="{Binding HasRuntimeDiagnostics}">
+                        <TextBlock Classes="h4" Text="{Binding RuntimeDiagnosticsTitle}" Margin="0,4,0,0" />
+                        <ItemsControl ItemsSource="{Binding RuntimeDiagnostics}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="x:String">
+                                    <TextBlock Classes="small" Text="{Binding}" TextWrapping="Wrap" Margin="0,0,0,4" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <Grid ColumnDefinitions="*,16,*">
+            <Border Grid.Column="0" Classes="card">
+                <StackPanel Spacing="10">
+                    <TextBlock Classes="h2" Text="{Binding ConfigTitle}" />
+                    <StackPanel IsVisible="{Binding HasValidatedConfiguration}" Spacing="8">
+                        <Border Classes="subcard" Padding="14">
+                            <StackPanel Spacing="5">
+                                <TextBlock Classes="h3" Text="{Binding DefaultPoolText}" />
+                                <TextBlock Classes="body" Text="{Binding RuleSetsText}" />
+                            </StackPanel>
+                        </Border>
+                        <TextBlock Classes="small" Text="{Binding ConfigNote}" />
+                    </StackPanel>
+                    <TextBlock Classes="muted" Text="{Binding ConfigEmpty}"
+                               IsVisible="{Binding HasNoValidatedConfiguration}" />
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Column="2" Classes="card">
+                <StackPanel Spacing="10">
+                    <TextBlock Classes="h2" Text="{Binding MissingTitle}" />
+                    <ItemsControl ItemsSource="{Binding MissingItems}" Margin="0,2,0,0">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="x:String">
+                                <Grid ColumnDefinitions="Auto,*" Margin="0,0,0,8">
+                                    <Ellipse Width="6" Height="6" Fill="{DynamicResource FluentWarningAccentBrush}"
+                                             VerticalAlignment="Top" Margin="0,7,10,0" />
+                                    <TextBlock Grid.Column="1" Classes="body" Text="{Binding}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </StackPanel>
+</UserControl>

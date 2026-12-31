@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepare the WSL2 Linux gateway test build from a tracked repository snapshot.
 set -euo pipefail
-ROOT=/opt/tsubasa
+ROOT=/opt/lingran
 ARCHIVE=
 MSQUIC=
 while [[ $# -gt 0 ]]; do
@@ -26,6 +26,6 @@ export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
 export DOTNET_CLI_USE_MSBUILD_SERVER=0
 export MSBUILDDISABLENODEREUSE=1
-/opt/dotnet/dotnet build tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release \
+/opt/dotnet/dotnet build tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj -c Release \
   -p:MsQuicNativeDll="$ROOT/tmp/native-staged/libmsquic.so.2" --nologo -v:minimal
 echo "L3_WSL_LINUX_TEST_BUILD_OK root=$ROOT"

@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.Desktop.Runtime</RootNamespace>
+    <AssemblyName>Lingran.Desktop.Runtime</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Lingran.ClientHost\Lingran.ClientHost.csproj" />
+    <ProjectReference Include="..\Lingran.Config\Lingran.Config.csproj" />
+    <ProjectReference Include="..\Lingran.Diagnostics\Lingran.Diagnostics.csproj" />
+    <ProjectReference Include="..\Lingran.Diagnostics.Host\Lingran.Diagnostics.Host.csproj" />
+    <ProjectReference Include="..\Lingran.Dns.Host\Lingran.Dns.Host.csproj" />
+    <ProjectReference Include="..\Lingran.Policy\Lingran.Policy.csproj" />
+    <ProjectReference Include="..\Lingran.QuicStreams\Lingran.QuicStreams.csproj" />
+    <ProjectReference Include="..\Lingran.Policy.RuleSets\Lingran.Policy.RuleSets.csproj" />
+    <ProjectReference Include="..\Lingran.RuleSets.Feed\Lingran.RuleSets.Feed.csproj" />
+    <ProjectReference Include="..\Lingran.RuleSets.Update\Lingran.RuleSets.Update.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.Desktop.Runtime.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,6 +1,6 @@
 # QUIC-UDP-FEC/1 配置（`ts1-quic-udp-fec/1`）
 
-**状态：实验性 M2，默认关闭，仅支持 UDP。** tail/block 内核与线格式编解码位于 `TsubasaSharp.QuicFec`，MsQuic 适配层、ServerHost 映射与 CLI 参数已在本代码树接入；Desktop 尚未接入。已实现 `udpFec.mode=tail`、`block` 与 `both`；启用后默认 `mode=both` 与 `maxOverheadRatio=1.25`。在默认 0.002 残差目标下，有界校验预算在字节精确丢包率下可对 **完整 k=64 块在 0%–40% 丢包范围内**达到该目标；这是二项分布设计计算，不是实测保证。部分块、更小 k、上界丢包估计以及超出 1.25 预算上限的丢包仍为尽力而为。tail 对符合条件的小型数据报使用 k=1、r=1 重复发送。block/both 使用基于 GF(256) 的系统 Cauchy Reed-Solomon 校验，块包含 1..k 个数据符号，在块关闭时一次性发送校验符号。**没有** HARQ、重传、排序缓冲、每 flow 反馈报告帧或 RTT 探测协议：`UDP_FEC_REPORT` 仍为保留且未实现，`reportIntervalMs` 是保留配置项。丢包自适应使用连接级、粗糙的 MsQuic 统计。本配置是可选的尾部/突发丢包保护，不是提高饱和吞吐的手段，也不提供统计保证；本文不作吞吐或 A1/benchmark 声明。
+**状态：实验性 M2，默认关闭，仅支持 UDP。** tail/block 内核与线格式编解码位于 `Lingran.QuicFec`，MsQuic 适配层、ServerHost 映射与 CLI 参数已在本代码树接入；Desktop 尚未接入。已实现 `udpFec.mode=tail`、`block` 与 `both`；启用后默认 `mode=both` 与 `maxOverheadRatio=1.25`。在默认 0.002 残差目标下，有界校验预算在字节精确丢包率下可对 **完整 k=64 块在 0%–40% 丢包范围内**达到该目标；这是二项分布设计计算，不是实测保证。部分块、更小 k、上界丢包估计以及超出 1.25 预算上限的丢包仍为尽力而为。tail 对符合条件的小型数据报使用 k=1、r=1 重复发送。block/both 使用基于 GF(256) 的系统 Cauchy Reed-Solomon 校验，块包含 1..k 个数据符号，在块关闭时一次性发送校验符号。**没有** HARQ、重传、排序缓冲、每 flow 反馈报告帧或 RTT 探测协议：`UDP_FEC_REPORT` 仍为保留且未实现，`reportIntervalMs` 是保留配置项。丢包自适应使用连接级、粗糙的 MsQuic 统计。本配置是可选的尾部/突发丢包保护，不是提高饱和吞吐的手段，也不提供统计保证；本文不作吞吐或 A1/benchmark 声明。
 
 ## 1. 范围与不变式
 
@@ -152,6 +152,6 @@ DATA 头部 14 字节；REPAIR 头部 12 字节，其 W 字节符号从两字节
 
 ## 9. 验证与证据边界
 
-本页描述当前分支，不是带标签的发布。M2 的本地 Release 验证覆盖：内核 GF(256)/Cauchy 编解码、UDP 线格式严格解码与 fuzz、tail 与 block 收发确定性测试（丢包恢复、乱序/重复抑制、自适应校验上限、过期/不重传、冲突、随机畸形数据报、共享/每 flow 账本与并发 Dispose、关闭块迟到 DATA 与直接 DATA 溯源）、Config 解析/回读/校验、CLI/ServerHost 参数解析、映射与有效值回显，以及驱动真实 MsQuic DATAGRAM 准入、UDP-only 拒绝、注入丢包下 tail 保护、协商上限下真实适配层 block DATA/REPAIR、原始对端传输负例、严格 ALPN 回退、UDP-FEC 监听器上的按 ALPN DATAGRAM 隔离、畸形 hello 处理与有界隔离 tag 生命周期的原生回环测试。不覆盖对端丢包报告、HARQ/重传、`UDP_FEC_REPORT`、跨平台 ARM64、真实互联网丢包轨迹或性能门禁。原生测试使用固定 MsQuic 2.6.5 DLL，并由 `TSUBASHARP_MSQUIC_INTEGRATION=1` 门控；CI 与最终计数由分支评审记录，本静态页面不作保证。
+本页描述当前分支，不是带标签的发布。M2 的本地 Release 验证覆盖：内核 GF(256)/Cauchy 编解码、UDP 线格式严格解码与 fuzz、tail 与 block 收发确定性测试（丢包恢复、乱序/重复抑制、自适应校验上限、过期/不重传、冲突、随机畸形数据报、共享/每 flow 账本与并发 Dispose、关闭块迟到 DATA 与直接 DATA 溯源）、Config 解析/回读/校验、CLI/ServerHost 参数解析、映射与有效值回显，以及驱动真实 MsQuic DATAGRAM 准入、UDP-only 拒绝、注入丢包下 tail 保护、协商上限下真实适配层 block DATA/REPAIR、原始对端传输负例、严格 ALPN 回退、UDP-FEC 监听器上的按 ALPN DATAGRAM 隔离、畸形 hello 处理与有界隔离 tag 生命周期的原生回环测试。不覆盖对端丢包报告、HARQ/重传、`UDP_FEC_REPORT`、跨平台 ARM64、真实互联网丢包轨迹或性能门禁。原生测试使用固定 MsQuic 2.6.5 DLL，并由 `LINGRAN_MSQUIC_INTEGRATION=1` 门控；CI 与最终计数由分支评审记录，本静态页面不作保证。
 
-本 M2 当前评审修复 tip 的本地 Windows x64 Release 快照（非 CI、非六平台资格验证）：QuicFec 内核 **178/178**；Config **332/332**；CLI **135 个测试：125 通过、10 跳过、0 失败**；ServerHost **157 个测试：127 通过、30 跳过、0 失败**；原生 QuicStreams **127/127**，设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 并使用固定 MsQuic 2.6.5 DLL（含 10 个 UDP-FEC 回环测试）。CLI/ServerHost 跳过项为环境/平台门控测试（原生/HTTP3/L3/ACME/设备路径等），不在本次本地运行范围。本 M2 工作未执行 A1、benchmark、远端节点、TUN、抓包或跨平台运行。
+本 M2 当前评审修复 tip 的本地 Windows x64 Release 快照（非 CI、非六平台资格验证）：QuicFec 内核 **178/178**；Config **332/332**；CLI **135 个测试：125 通过、10 跳过、0 失败**；ServerHost **157 个测试：127 通过、30 跳过、0 失败**；原生 QuicStreams **127/127**，设置 `LINGRAN_MSQUIC_INTEGRATION=1` 并使用固定 MsQuic 2.6.5 DLL（含 10 个 UDP-FEC 回环测试）。CLI/ServerHost 跳过项为环境/平台门控测试（原生/HTTP3/L3/ACME/设备路径等），不在本次本地运行范围。本 M2 工作未执行 A1、benchmark、远端节点、TUN、抓包或跨平台运行。

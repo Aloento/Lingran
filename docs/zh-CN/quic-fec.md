@@ -1,6 +1,6 @@
 # QUIC-FEC/1 profile（`ts1-quic-fec/1`）
 
-**状态：实验性、默认关闭的 TCP profile。** TCP 编码数据报可靠层（CDRL）已在 `TsubasaSharp.QuicFec` 实现，并通过显式配置接入 `TsubasaSharp.QuicStreams`、ServerHost 与 CLI（仅 CLI 与 ServerHost；未接入 Desktop）。UDP CDF **未实现**：本 profile 仅支持 TCP，UDP 关联失败关闭。本文记录当前代码实现的线格式契约，不作吞吐声明，也尚未有封存的 A1 基准。
+**状态：实验性、默认关闭的 TCP profile。** TCP 编码数据报可靠层（CDRL）已在 `Lingran.QuicFec` 实现，并通过显式配置接入 `Lingran.QuicStreams`、ServerHost 与 CLI（仅 CLI 与 ServerHost；未接入 Desktop）。UDP CDF **未实现**：本 profile 仅支持 TCP，UDP 关联失败关闭。本文记录当前代码实现的线格式契约，不作吞吐声明，也尚未有封存的 A1 基准。
 
 ## 1. 范围与不变量
 

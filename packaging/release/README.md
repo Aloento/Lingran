@@ -13,13 +13,13 @@ started by the archive; no shell or PowerShell helper is bundled.
 
 | RID | Archive | Applications | Native runtime | Smoke |
 | --- | --- | --- | --- | --- |
-| `win-x64` | `tsubasa-sharp-1.0.0-win-x64.zip` | CLI, ServerHost, Desktop | pinned MsQuic 2.6.5 OpenSSL + Wintun 0.14.1 | Windows runner, full loopback |
-| `linux-x64` | `tsubasa-sharp-1.0.0-linux-x64.tar.gz` | CLI, ServerHost, Desktop | pinned MsQuic 2.6.5 OpenSSL; system `libssl3t64`/`libnuma1` | Ubuntu x64 runner, full loopback |
-| `linux-arm64` | `tsubasa-sharp-1.0.0-linux-arm64.tar.gz` | CLI, ServerHost, Desktop | pinned MsQuic 2.6.5 OpenSSL; system `libssl3t64`/`libnuma1` | Ubuntu arm64 runner, full loopback |
-| `osx-x64` | `tsubasa-sharp-1.0.0-osx-x64.tar.gz` | CLI, ServerHost, Desktop | pinned self-built MsQuic 2.6.5 OpenSSL dylibs | macOS 15 Intel runner, full loopback |
-| `osx-arm64` | `tsubasa-sharp-1.0.0-osx-arm64.tar.gz` | CLI, ServerHost, Desktop | pinned self-built MsQuic 2.6.5 OpenSSL dylibs | macOS 15 arm64 runner, full loopback |
-| Android preview | `tsubasa-sharp-1.0.0-android-preview.zip` | debug-signed APK | pinned MsQuic 2.6.5 Android arm64/x86_64 libraries | CI build + APK static checks only; no device/emulator run |
-| iOS simulator preview | `tsubasa-sharp-1.0.0-ios-simulator-unsigned.zip` | unsigned simulator `.app` + embedded `.appex` | statically linked pinned iOS simulator MsQuic 2.6.5 | CI managed tests/build/static checks only; no signing or runtime |
+| `win-x64` | `lingran-1.0.0-win-x64.zip` | CLI, ServerHost, Desktop | pinned MsQuic 2.6.5 OpenSSL + Wintun 0.14.1 | Windows runner, full loopback |
+| `linux-x64` | `lingran-1.0.0-linux-x64.tar.gz` | CLI, ServerHost, Desktop | pinned MsQuic 2.6.5 OpenSSL; system `libssl3t64`/`libnuma1` | Ubuntu x64 runner, full loopback |
+| `linux-arm64` | `lingran-1.0.0-linux-arm64.tar.gz` | CLI, ServerHost, Desktop | pinned MsQuic 2.6.5 OpenSSL; system `libssl3t64`/`libnuma1` | Ubuntu arm64 runner, full loopback |
+| `osx-x64` | `lingran-1.0.0-osx-x64.tar.gz` | CLI, ServerHost, Desktop | pinned self-built MsQuic 2.6.5 OpenSSL dylibs | macOS 15 Intel runner, full loopback |
+| `osx-arm64` | `lingran-1.0.0-osx-arm64.tar.gz` | CLI, ServerHost, Desktop | pinned self-built MsQuic 2.6.5 OpenSSL dylibs | macOS 15 arm64 runner, full loopback |
+| Android preview | `lingran-1.0.0-android-preview.zip` | debug-signed APK | pinned MsQuic 2.6.5 Android arm64/x86_64 libraries | CI build + APK static checks only; no device/emulator run |
+| iOS simulator preview | `lingran-1.0.0-ios-simulator-unsigned.zip` | unsigned simulator `.app` + embedded `.appex` | statically linked pinned iOS simulator MsQuic 2.6.5 | CI managed tests/build/static checks only; no signing or runtime |
 
 Every desktop archive has one top-level directory containing `cli/`, `server/`, `desktop/`,
 `config/{server,client}.example.json`, `licenses/`, `README.md`, `smoke.py`, `manifest.json`,
@@ -30,8 +30,8 @@ notice texts for every shipped NuGet package (including runtime packs); `manifes
 under `licenses` and records one `nugetPackages` entry per package.
 
 The server config template is rendered per platform with absolute deployment paths:
-`/etc/tsubasa-sharp/{pki/server.pem,pki/server-key.pem,tokens}` on Linux/macOS and
-`C:/ProgramData/TsubasaSharp/{pki/server.pem,pki/server-key.pem,tokens}` on Windows (the same roots
+`/etc/lingran/{pki/server.pem,pki/server-key.pem,tokens}` on Linux/macOS and
+`C:/ProgramData/Lingran/{pki/server.pem,pki/server-key.pem,tokens}` on Windows (the same roots
 the service helper examples use). `README.md` inside the archive is rendered with those same
 absolute paths for `token issue --store`, `check-config --config`, `serve --config` and the client
 `--trust-root`. The config validator requires absolute paths, so the commands match the template
@@ -52,8 +52,8 @@ or a populated `tmp/native-supply-cache`. MsQuic staging is delegated to
 ```bash
 python packaging/release/build.py --rid linux-x64 --output-dir artifacts/release
 python packaging/release/smoke.py \
-  --bundle artifacts/release/tsubasa-sharp-1.0.0-linux-x64 \
-  --archive artifacts/release/tsubasa-sharp-1.0.0-linux-x64.tar.gz
+  --bundle artifacts/release/lingran-1.0.0-linux-x64 \
+  --archive artifacts/release/lingran-1.0.0-linux-x64.tar.gz
 ```
 
 `--rid` accepts `win-x64`, `linux-x64`, `linux-arm64`, `osx-x64`, `osx-arm64`. The build refuses a
@@ -105,7 +105,7 @@ directory is referenced in place (no copy) and no users, groups, configuration, 
 or firewall rules are created. No shell or PowerShell helper script is generated or shipped.
 `service/README.md` is the only `service/` asset (listed in the manifest under `serviceAssets` and
 covered by `SHA256SUMS`). `smoke.py` validates the manifest/README and ServerHost service help, and
-C# unit tests in `tests/TsubasaSharp.ServerHost.Tests/ServerServiceManagerTests.cs` cover renderers
+C# unit tests in `tests/Lingran.ServerHost.Tests/ServerServiceManagerTests.cs` cover renderers
 and success/failure/restart/readback lifecycle with a fake process runner and filesystem. Real
 systemd, launchd or SCM installation, privilege elevation and runtime are not executed by CI or
 claimed qualified; no real service is installed, loaded, started, stopped or uninstalled by smoke.
@@ -121,7 +121,7 @@ standard library. From the extracted folder run `python smoke.py`. It checks:
 - PE/ELF/Mach-O format and architecture of all apphosts and native libraries, pinned MsQuic
   hashes, Wintun 0.14.1 on Windows, bundled NuGet license texts, config-template schema and
   CycloneDX 1.5 SBOM refs; every NuGet SBOM component must have a non-`NOASSERTION` license
-  assertion plus existing `tsubasa:licenseFiles` and `tsubasa:licenseNotice` paths;
+  assertion plus existing `lingran:licenseFiles` and `lingran:licenseNotice` paths;
 - when `--archive` is supplied, the archive SHA-256 sidecar, member set/contents, and Unix
   executable modes;
 - packaged CLI `help`, ServerHost `--help`, plain `cli check-config` against
@@ -130,7 +130,7 @@ standard library. From the extracted folder run `python smoke.py`. It checks:
   temporary directory with synthetic PKI and an issued token store (asserted accepted with
   `carrier: QUIC-STREAM/1`);
 - unless `--skip-loopback`, a temporary synthetic CA/leaf (pure Python DER/RSA), ServerHost token
-  issuance, ephemeral listener ports, and a real packaged `ServerHost` + `tsubasa` loopback flow:
+  issuance, ephemeral listener ports, and a real packaged `ServerHost` + `lingran` loopback flow:
   SOCKS5 -> QUIC-STREAM/1 -> TCP echo of 8193 bytes, with token-leak checks and cleanup. It uses no
   external network, no real credentials and no root/TUN privileges. Windows PKI file ACLs are
   replaced with an exact DACL for the current token user, SYSTEM and Administrators (using the
@@ -147,7 +147,7 @@ python packaging/release/package_mobile.py --kind android --apk <debug-signed-ap
 python packaging/release/package_mobile.py --kind ios-simulator --app <unsigned .app> --output-dir dist
 ```
 
-The Android zip contains the APK copied as `apk/tsubasa-sharp-1.0.0-android-debugsigned.apk`;
+The Android zip contains the APK copied as `apk/lingran-1.0.0-android-debugsigned.apk`;
 the script validates ZIP integrity and pinned `lib/arm64-v8a/libmsquic.so` /
 `lib/x86_64/libmsquic.so` member hashes. The manifest and SBOM explicitly record
 `signing.kind=android-debug-signature`, `releaseSigned=false`, `playUploadReady=false`, and
@@ -198,7 +198,7 @@ with package id, version, authors, copyright, license declaration and URLs. Miss
 a missing declared license file, or a missing vendored SPDX identifier fails the build rather than
 emitting an incomplete archive. The Avalonia.Angle.Windows.Natives package uses a file-based
 `LICENSE`; it is bundled and represented in the SBOM as a `license.name` referencing that file plus
-`tsubasa:licenseFile`/`tsubasa:licenseFiles` properties, never `NOASSERTION`. `licenses/NuGet/INDEX.md`
+`lingran:licenseFile`/`lingran:licenseFiles` properties, never `NOASSERTION`. `licenses/NuGet/INDEX.md`
 maps every package to its texts. The generated desktop archives include the four `LGPL-2.1-only`
 VpnHood package notices and the MIT texts; the release owner must still review the compliance
 posture (including LGPL obligations) before any public or tagged distribution. This is not legal

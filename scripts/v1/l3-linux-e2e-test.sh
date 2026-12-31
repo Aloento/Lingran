@@ -3,12 +3,12 @@
 # -> Linux kernel gateway (TUN + routing/nftables NAT44/NAT66 + conntrack) -> real target TCP/UDP/ICMP sockets.
 #
 # Must run as root on Linux with /dev/net/tun, iproute2, nftables, python3, kernel nf_conntrack/nf_nat, IPv4+IPv6,
-# and a built TsubasaSharp.L3.Hosts.Tests assembly plus a staged MsQuic 2.6.5 OpenSSL library (for the QUIC host).
+# and a built Lingran.L3.Hosts.Tests assembly plus a staged MsQuic 2.6.5 OpenSSL library (for the QUIC host).
 # Fresh network namespaces tsl3e2ecli, tsl3e2egw, tsl3e2etarget and veth names are required; existing names are refused.
 #
-# Build with:      TSUBASHARP_L3_E2E_MSQUIC_DLL=/path/to/libmsquic.so.2 bash scripts/v1/l3-linux-e2e-test.sh
-# Already built:   TSUBASHARP_L3_E2E_SKIP_BUILD=1 TSUBASHARP_L3_E2E_MSQUIC_DLL=/path/to/libmsquic.so.2 bash ...
-# On a host whose IPv6 egress hangs, prebuild under the IPv4 shim with TSUBASHARP_L3_E2E_SKIP_BUILD=1 afterwards.
+# Build with:      LINGRAN_L3_E2E_MSQUIC_DLL=/path/to/libmsquic.so.2 bash scripts/v1/l3-linux-e2e-test.sh
+# Already built:   LINGRAN_L3_E2E_SKIP_BUILD=1 LINGRAN_L3_E2E_MSQUIC_DLL=/path/to/libmsquic.so.2 bash ...
+# On a host whose IPv6 egress hangs, prebuild under the IPv4 shim with LINGRAN_L3_E2E_SKIP_BUILD=1 afterwards.
 # The target helper and both dotnet test roles explicitly drop LD_PRELOAD, because nft inherits it and fails
 # IPv6 literal parsing when a resolver shim is active; the build step itself keeps the caller environment.
 set -euo pipefail
@@ -20,13 +20,13 @@ done
 umask 077
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DOTNET="${DOTNET:-dotnet}"
-PROJECT="$ROOT/tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj"
+PROJECT="$ROOT/tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj"
 CLI_NS=tsl3e2ecli
 GW_NS=tsl3e2egw
 TARGET_NS=tsl3e2etarget
-IP_PATH="${TSUBASHARP_L3_E2E_IP:-$(readlink -f "$(command -v ip)")}"
-NFT_PATH="${TSUBASHARP_L3_E2E_NFT:-$(readlink -f "$(command -v nft)")}"
-KEEP_STATE="${TSUBASHARP_L3_E2E_KEEP:-0}"
+IP_PATH="${LINGRAN_L3_E2E_IP:-$(readlink -f "$(command -v ip)")}"
+NFT_PATH="${LINGRAN_L3_E2E_NFT:-$(readlink -f "$(command -v nft)")}"
+KEEP_STATE="${LINGRAN_L3_E2E_KEEP:-0}"
 for ns in "$CLI_NS" "$GW_NS" "$TARGET_NS"; do
   if ip netns list | awk '{print $1}' | grep -qx "$ns"; then
     echo "refusing to run: namespace $ns already exists" >&2; exit 2
@@ -63,14 +63,14 @@ cleanup() {
 trap cleanup EXIT
 
 TEST_PROPS=()
-if [[ -n "${TSUBASHARP_L3_E2E_MSQUIC_DLL:-}" ]]; then
-  TEST_PROPS+=("-p:MsQuicNativeDll=$TSUBASHARP_L3_E2E_MSQUIC_DLL")
+if [[ -n "${LINGRAN_L3_E2E_MSQUIC_DLL:-}" ]]; then
+  TEST_PROPS+=("-p:MsQuicNativeDll=$LINGRAN_L3_E2E_MSQUIC_DLL")
 fi
-if [[ "${TSUBASHARP_L3_E2E_SKIP_BUILD:-0}" != "1" ]]; then
+if [[ "${LINGRAN_L3_E2E_SKIP_BUILD:-0}" != "1" ]]; then
   "$DOTNET" build "$PROJECT" -c Release --nologo "${TEST_PROPS[@]}"
 fi
-if ! find "$ROOT/tests/TsubasaSharp.L3.Hosts.Tests/bin/Release" -type f -name TsubasaSharp.L3.Hosts.Tests.dll -print -quit 2>/dev/null | grep -q .; then
-  echo "test assembly is not built; run without TSUBASHARP_L3_E2E_SKIP_BUILD=1" >&2; exit 2
+if ! find "$ROOT/tests/Lingran.L3.Hosts.Tests/bin/Release" -type f -name Lingran.L3.Hosts.Tests.dll -print -quit 2>/dev/null | grep -q .; then
+  echo "test assembly is not built; run without LINGRAN_L3_E2E_SKIP_BUILD=1" >&2; exit 2
 fi
 
 modprobe nf_conntrack >/dev/null 2>&1 || true
@@ -143,11 +143,11 @@ dump_logs() {
 }
 
 ip netns exec "$GW_NS" env -u LD_PRELOAD \
-  TSUBASHARP_L3_E2E_TEST=1 \
-  TSUBASHARP_L3_E2E_ROLE=gateway \
-  TSUBASHARP_L3_E2E_STATE_DIR="$STATE_DIR" \
-  TSUBASHARP_L3_E2E_IP="$IP_PATH" \
-  TSUBASHARP_L3_E2E_NFT="$NFT_PATH" \
+  LINGRAN_L3_E2E_TEST=1 \
+  LINGRAN_L3_E2E_ROLE=gateway \
+  LINGRAN_L3_E2E_STATE_DIR="$STATE_DIR" \
+  LINGRAN_L3_E2E_IP="$IP_PATH" \
+  LINGRAN_L3_E2E_NFT="$NFT_PATH" \
   DOTNET_CLI_TELEMETRY_OPTOUT=1 \
   DOTNET_NOLOGO=1 \
   DOTNET_CLI_USE_MSBUILD_SERVER=0 \
@@ -172,11 +172,11 @@ if [[ "$READY" != 1 ]]; then
 fi
 
 ip netns exec "$CLI_NS" env -u LD_PRELOAD \
-  TSUBASHARP_L3_E2E_TEST=1 \
-  TSUBASHARP_L3_E2E_ROLE=client \
-  TSUBASHARP_L3_E2E_STATE_DIR="$STATE_DIR" \
-  TSUBASHARP_L3_E2E_IP="$IP_PATH" \
-  TSUBASHARP_L3_E2E_NFT="$NFT_PATH" \
+  LINGRAN_L3_E2E_TEST=1 \
+  LINGRAN_L3_E2E_ROLE=client \
+  LINGRAN_L3_E2E_STATE_DIR="$STATE_DIR" \
+  LINGRAN_L3_E2E_IP="$IP_PATH" \
+  LINGRAN_L3_E2E_NFT="$NFT_PATH" \
   DOTNET_CLI_TELEMETRY_OPTOUT=1 \
   DOTNET_NOLOGO=1 \
   DOTNET_CLI_USE_MSBUILD_SERVER=0 \

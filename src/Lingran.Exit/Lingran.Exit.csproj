@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.Exit</RootNamespace>
+    <AssemblyName>Lingran.Exit</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.QuicStreams" />
+    <InternalsVisibleTo Include="Lingran.QuicStreams.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "release": {
-    "name": "tsubasa-sharp",
+    "name": "lingran",
     "version": "1.0.0",
     "configuration": "Release",
     "selfContained": true,
@@ -54,33 +54,33 @@
   "applications": [
     {
       "id": "cli",
-      "project": "src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj",
-      "executable": "tsubasa",
-      "depsFile": "tsubasa.deps.json",
-      "runtimeConfigFile": "tsubasa.runtimeconfig.json",
-      "description": "tsubasa v1 client CLI (loopback HTTP/SOCKS5 proxy over QUIC-STREAM/1)",
+      "project": "src/Lingran.Cli/Lingran.Cli.csproj",
+      "executable": "lingran",
+      "depsFile": "lingran.deps.json",
+      "runtimeConfigFile": "lingran.runtimeconfig.json",
+      "description": "lingran v1 client CLI (loopback HTTP/SOCKS5 proxy over QUIC-STREAM/1)",
       "requiredManagedFiles": [
-        "TsubasaSharp.RuleSets.Tool.dll"
+        "Lingran.RuleSets.Tool.dll"
       ]
     },
     {
       "id": "server",
-      "project": "src/TsubasaSharp.ServerHost/TsubasaSharp.ServerHost.csproj",
-      "executable": "TsubasaSharp.ServerHost",
-      "depsFile": "TsubasaSharp.ServerHost.deps.json",
-      "runtimeConfigFile": "TsubasaSharp.ServerHost.runtimeconfig.json",
-      "description": "TsubasaSharp ServerHost (Cover HTTPS plus optional QUIC-STREAM/1)",
+      "project": "src/Lingran.ServerHost/Lingran.ServerHost.csproj",
+      "executable": "Lingran.ServerHost",
+      "depsFile": "Lingran.ServerHost.deps.json",
+      "runtimeConfigFile": "Lingran.ServerHost.runtimeconfig.json",
+      "description": "Lingran ServerHost (Cover HTTPS plus optional QUIC-STREAM/1)",
       "requiredManagedFiles": []
     },
     {
       "id": "desktop",
-      "project": "src/TsubasaSharp.Desktop/TsubasaSharp.Desktop.csproj",
-      "executable": "TsubasaSharp.Desktop",
-      "depsFile": "TsubasaSharp.Desktop.deps.json",
-      "runtimeConfigFile": "TsubasaSharp.Desktop.runtimeconfig.json",
-      "description": "TsubasaSharp Desktop preview (Avalonia GUI; same client runtime as CLI)",
+      "project": "src/Lingran.Desktop/Lingran.Desktop.csproj",
+      "executable": "Lingran.Desktop",
+      "depsFile": "Lingran.Desktop.deps.json",
+      "runtimeConfigFile": "Lingran.Desktop.runtimeconfig.json",
+      "description": "Lingran Desktop preview (Avalonia GUI; same client runtime as CLI)",
       "requiredManagedFiles": [
-        "TsubasaSharp.RuleSets.Tool.dll"
+        "Lingran.RuleSets.Tool.dll"
       ]
     }
   ],
@@ -111,7 +111,7 @@
   "bundleLicenses": [
     {
       "source": "LICENSE",
-      "target": "licenses/Tsubasa-Sharp-LICENSE.txt"
+      "target": "licenses/Lingran-LICENSE.txt"
     },
     {
       "source": "THIRD-PARTY-NOTICES.md",

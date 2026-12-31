@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Lingran.Cli</RootNamespace>
+    <AssemblyName>lingran</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Lingran.Config\Lingran.Config.csproj" />
+    <ProjectReference Include="..\Lingran.ClientHost\Lingran.ClientHost.csproj" />
+    <ProjectReference Include="..\Lingran.QuicStreams\Lingran.QuicStreams.csproj" />
+    <ProjectReference Include="..\Lingran.Dns.Host\Lingran.Dns.Host.csproj" />
+    <ProjectReference Include="..\Lingran.Policy\Lingran.Policy.csproj" />
+    <ProjectReference Include="..\Lingran.Policy.RuleSets\Lingran.Policy.RuleSets.csproj" />
+    <ProjectReference Include="..\Lingran.RuleSets.Feed\Lingran.RuleSets.Feed.csproj" />
+    <ProjectReference Include="..\Lingran.SystemProxy.Host\Lingran.SystemProxy.Host.csproj" />
+    <ProjectReference Include="..\Lingran.SystemTuning\Lingran.SystemTuning.csproj" />
+    <ProjectReference Include="..\Lingran.Tun.Host\Lingran.Tun.Host.csproj" />
+    <ProjectReference Include="..\Lingran.Tun\Lingran.Tun.csproj" />
+    <ProjectReference Include="..\Lingran.L3.Hosts\Lingran.L3.Hosts.csproj" />
+    <ProjectReference Include="..\Lingran.SplitTun\Lingran.SplitTun.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.Cli.Tests" />
+  </ItemGroup>
+
+</Project>

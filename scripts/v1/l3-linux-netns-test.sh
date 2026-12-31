@@ -9,7 +9,7 @@ for tool in ip nft python3; do
 done
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DOTNET="${DOTNET:-dotnet}"
-PROJECT="$ROOT/tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj"
+PROJECT="$ROOT/tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj"
 GW_NS=tsl3gw
 PEER_NS=tsl3peer
 if ip netns list | awk '{print $1}' | grep -qx "$GW_NS" || ip netns list | awk '{print $1}' | grep -qx "$PEER_NS"; then
@@ -21,11 +21,11 @@ cleanup() {
   ip netns del "$PEER_NS" >/dev/null 2>&1
 }
 trap cleanup EXIT
-if [[ "${TSUBASHARP_L3_SKIP_BUILD:-0}" != "1" ]]; then
+if [[ "${LINGRAN_L3_SKIP_BUILD:-0}" != "1" ]]; then
   "$DOTNET" build "$PROJECT" -c Release --nologo
 fi
-if [[ ! -f "$ROOT/tests/TsubasaSharp.L3.Hosts.Tests/bin/Release/net11.0/TsubasaSharp.L3.Hosts.Tests.dll" ]]; then
-  echo "test assembly is not built; run without TSUBASHARP_L3_SKIP_BUILD=1" >&2; exit 2
+if [[ ! -f "$ROOT/tests/Lingran.L3.Hosts.Tests/bin/Release/net11.0/Lingran.L3.Hosts.Tests.dll" ]]; then
+  echo "test assembly is not built; run without LINGRAN_L3_SKIP_BUILD=1" >&2; exit 2
 fi
 modprobe nf_conntrack >/dev/null 2>&1 || true
 modprobe nf_nat >/dev/null 2>&1 || true
@@ -58,9 +58,9 @@ ip netns exec "$PEER_NS" sysctl -qw net.ipv4.ip_forward=0 || true
 ip netns exec "$PEER_NS" sysctl -qw net.ipv6.conf.all.forwarding=0 || true
 cd "$ROOT"
 ip netns exec "$GW_NS" env \
-  TSUBASHARP_L3_LINUX_GATEWAY_TEST=1 \
-  TSUBASHARP_L3_GATEWAY_TEST_INSIDE=1 \
-  TSUBASHARP_L3_GATEWAY_TEST_EGRESS=veth-gw \
-  TSUBASHARP_L3_GATEWAY_TEST_PEER="$PEER_NS" \
+  LINGRAN_L3_LINUX_GATEWAY_TEST=1 \
+  LINGRAN_L3_GATEWAY_TEST_INSIDE=1 \
+  LINGRAN_L3_GATEWAY_TEST_EGRESS=veth-gw \
+  LINGRAN_L3_GATEWAY_TEST_PEER="$PEER_NS" \
   "$DOTNET" test "$PROJECT" -c Release --no-build --no-restore \
   --filter "FullyQualifiedName~LinuxGatewayIntegrationTests" --logger "console;verbosity=normal"

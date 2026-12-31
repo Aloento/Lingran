@@ -1,0 +1,115 @@
+using Microsoft.Extensions.Logging;
+using Lingran.Config;
+using Lingran.Cover.Certificates;
+using Lingran.L3.Hosts;
+using Lingran.QuicStreams;
+
+namespace Lingran.ServerHost;
+
+/// <summary>Host-owned integration settings. All sensitive or filesystem access is opt-in.</summary>
+public sealed class ServerHostOptions
+{
+    /// <summary>Permit manual PEM/PFX references to be resolved (path or secret). Default false.</summary>
+    public bool AllowExternalCertificateFiles { get; init; }
+
+    /// <summary>Enable TLS 1.2 in addition to TLS 1.3 for legacy or test interoperability only.</summary>
+    public bool AllowTls12Compatibility { get; init; }
+
+    /// <summary>
+    /// Testing only: bind every configured listener to an unused port. Ordinary listeners use port 0;
+    /// HTTP/3 listeners use a concrete coordinated test-only TCP/UDP port because they cannot share port 0.
+    /// </summary>
+    public bool UseEphemeralPortsForTesting { get; init; }
+
+    /// <summary>Optional CLI override for quicStream.fec.enabled (--quic-fec / --no-quic-fec).</summary>
+    public bool? EnableQuicFec { get; init; }
+
+    /// <summary>Optional per-knob CLI overrides (--quic-fec-*) applied after the config fec section.</summary>
+    public QuicFecOverrides? QuicFec { get; init; }
+
+    /// <summary>Optional CLI overrides (--quic-udp-fec*) applied after the config udpFec section.</summary>
+    public UdpFecOverrides? UdpFec { get; init; }
+
+    /// <summary>Resolver for SecretReferenceKind.Environment. Null reports resolver-not-configured.</summary>
+    public IEnvironmentSecretResolver? EnvironmentSecretResolver { get; init; } = new EnvironmentSecretResolver();
+
+    /// <summary>Resolver for SecretReferenceKind.File. Null reports resolver-not-configured.</summary>
+    public IFileSecretResolver? FileSecretResolver { get; init; }
+
+    /// <summary>Optional certificate-material seam. Null uses <see cref="DefaultCertificateMaterialProvider"/>.</summary>
+    public ICertificateMaterialProvider? CertificateMaterialProvider { get; init; }
+
+    /// <summary>Optional logging for Cover certificate warnings and lifecycle events.</summary>
+    public ILoggerFactory? LoggerFactory { get; init; }
+
+    /// <summary>
+    /// Optional test seams and process-local collaborators for an ACME certificate source. Configuration
+    /// alone (including allowIssuance) opts in; this object never contains credentials.
+    /// </summary>
+    public ServerHostAcmeOptions? Acme { get; init; }
+
+    /// <summary>
+    /// Optional embedding/test seam selecting the platform L3 gateway backend. Null uses the real Linux kernel
+    /// gateway on Linux and fails closed on unsupported platforms. The factory receives validated options.
+    /// </summary>
+    public Func<L3LinuxGatewayOptions, IL3GatewayBackend>? L3GatewayBackendFactory { get; init; }
+
+    /// <summary>
+    /// Optional embedding/test seam selecting the macOS PF/utun L3 gateway backend. When set (and the Linux factory
+    /// is null), the l3 section is mapped and validated as macOS gateway options regardless of the host OS.
+    /// </summary>
+    public Func<L3MacOsGatewayOptions, IL3GatewayBackend>? L3MacOsGatewayBackendFactory { get; init; }
+
+    /// <summary>
+    /// Optional embedding/test seam selecting the Windows WinDivert L3 gateway backend. When set (and the Linux/macOS
+    /// factories are null), the l3 section is mapped and validated as Windows gateway options regardless of the host OS.
+    /// The real Windows backend still validates its pinned WinDivert supply directory before loading native code.
+    /// </summary>
+    public Func<L3WindowsGatewayOptions, IL3GatewayBackend>? L3WindowsGatewayBackendFactory { get; init; }
+}
+
+/// <summary>Input supplied to an <see cref="ICertificateMaterialProvider"/> after config validation.</summary>
+public sealed class CertificateMaterialRequest
+{
+    public CertificateConfig Certificate { get; init; } = null!;
+    public IReadOnlyList<string> Domains { get; init; } = [];
+    public bool AllowExternalCertificateFiles { get; init; }
+
+    /// <summary>Host-owned secret dispatcher. Implementations must not log or format the returned value.</summary>
+    public Func<SecretReference, CancellationToken, ValueTask<SecretResolution>> ResolveSecretAsync { get; init; }
+        = static (_, _) => ValueTask.FromResult(SecretResolution.Fail(SecretResolutionFailure.ResolverNotConfigured));
+}
+
+/// <summary>Result of certificate-material construction. The caller owns a returned source.</summary>
+public sealed class CertificateMaterialResult
+{
+    public ICertificateSource? Source { get; init; }
+    public IReadOnlyList<HostDiagnostic> Diagnostics { get; init; } = [];
+    public bool Succeeded => Source is not null && Diagnostics.Count == 0;
+
+    public static CertificateMaterialResult Success(ICertificateSource source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        return new CertificateMaterialResult { Source = source };
+    }
+
+    public static CertificateMaterialResult Failure(IEnumerable<HostDiagnostic> diagnostics)
+    {
+        ArgumentNullException.ThrowIfNull(diagnostics);
+        var copy = diagnostics.ToArray();
+        if (copy.Length == 0) throw new ArgumentException("A failure requires at least one diagnostic.", nameof(diagnostics));
+        return new CertificateMaterialResult { Diagnostics = copy };
+    }
+
+    public static CertificateMaterialResult Failure(string code, string path, string message)
+        => Failure([new HostDiagnostic(code, path, message)]);
+}
+
+/// <summary>
+/// Turns validated certificate configuration into a Cover certificate source. Implementations receive
+/// a host-owned secret dispatcher and must return value-free diagnostics; log only code/path/message.
+/// </summary>
+public interface ICertificateMaterialProvider
+{
+    ValueTask<CertificateMaterialResult> CreateAsync(CertificateMaterialRequest request, CancellationToken cancellationToken = default);
+}
