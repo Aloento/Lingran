@@ -277,9 +277,38 @@ internal static class WindowsL3ClientTunPlanner
         List<WindowsL3Route> tunRoutes = snapshot.Routes.Where(route => route.InterfaceIndex == adapter.InterfaceIndex).ToList();
         HashSet<int> captureFamilies = parsed.Captures.Select(capture => FamilyCode(capture.Prefix)).ToHashSet();
         List<(WindowsL3PrefixRequirement Requirement, IpPrefix Prefix)> bypassesForCaptureFamilies = parsed.Bypasses.Where(bypass => captureFamilies.Contains(FamilyCode(bypass.Prefix))).ToList();
+        HashSet<int> compactFamilies = ComputeCompactCaptureFamilies(parsed);
+        List<IpPrefix> plannedCaptures = new();
+        foreach (int family in new[] { 4, 6 })
+        {
+            if (compactFamilies.Contains(family))
+            {
+                // Full tunnel: captures and explicit bypasses already partition the complete family address space.
+                // One default route replaces the carved capture table; every bypass is realized by a more-specific
+                // non-Wintun route (existing or owned) so protected destinations stay outside the tunnel.
+                plannedCaptures.Add(family == 4 ? IpPrefix.IPv4All : IpPrefix.IPv6All);
+            }
+            else
+            {
+                plannedCaptures.AddRange(parsed.Captures.Where(capture => FamilyCode(capture.Prefix) == family).Select(capture => capture.Prefix));
+            }
+        }
 
         foreach (WindowsL3Route route in tunRoutes)
         {
+            if (compactFamilies.Contains(FamilyCode(route.Prefix)))
+            {
+                // A compact default capture intersects every destination in its family. Only the OS-created Local
+                // routes for destinations that are themselves protected bypasses (multicast, broadcast, link-local)
+                // may remain on Wintun as untouched baseline; any other existing route would shadow the default and
+                // is refused as foreign TUN state.
+                if (string.Equals(route.Protocol, "Local", StringComparison.OrdinalIgnoreCase)
+                    && IsWhollyInsideAnyBypass(route.Prefix, parsed.Bypasses))
+                {
+                    continue;
+                }
+                throw new WindowsPlatformBackendException("route.collision", $"The owned Wintun interface '{adapter.Name}' already has route {route.Prefix} (next hop {CanonicalAddress(route.NextHop)}, metric {route.RouteMetric}, protocol {route.Protocol}), which overlaps the planned compact default capture for IPv{FamilyCode(route.Prefix)}. Refusing to share or replace foreign TUN routing state.");
+            }
             foreach ((_, IpPrefix capture) in parsed.Captures)
             {
                 if (route.Prefix.IsIPv4 == capture.IsIPv4 && IpPrefixMath.Intersect([route.Prefix], [capture]).Length != 0)
@@ -360,9 +389,10 @@ internal static class WindowsL3ClientTunPlanner
             desired.FirewallRules.Add(BuildOwnedFirewallRule(adapter, address));
         }
 
-        foreach ((_, IpPrefix capture) in parsed.Captures)
+        foreach (IpPrefix capture in plannedCaptures)
         {
             int family = FamilyCode(capture);
+            bool compact = compactFamilies.Contains(family);
             int targetMetric = family == 4 ? plannedMetric4 : plannedMetric6;
             int captureEffective = checked(targetMetric + options.CaptureRouteMetric);
             foreach (WindowsL3Route existing in snapshot.Routes.Where(route => route.InterfaceIndex != adapter.InterfaceIndex))
@@ -378,7 +408,13 @@ internal static class WindowsL3ClientTunPlanner
                 }
                 else if (IsMoreSpecificThan(existing.Prefix, capture))
                 {
-                    throw new WindowsPlatformBackendException("route.specificity-conflict", $"Existing route {existing.Prefix} on interface index {existing.InterfaceIndex} ({existing.Protocol}) is more specific than planned capture prefix {capture} and would leak those destinations past the tunnel. Refusing an incomplete capture scope.");
+                    // Under a compact full-tunnel default route, an existing more-specific non-Wintun route is only
+                    // harmless when it lies wholly inside an explicit bypass prefix. Anything else shadows the default
+                    // capture and would let those destinations escape the tunnel.
+                    if (compact && IsWhollyInsideAnyBypass(existing.Prefix, parsed.Bypasses)) continue;
+                    throw new WindowsPlatformBackendException("route.specificity-conflict", compact
+                        ? $"Existing route {existing.Prefix} on interface index {existing.InterfaceIndex} ({existing.Protocol}) is inside the compact default capture {capture} but outside every protected bypass prefix and would leak those destinations past the tunnel. Refusing an incomplete capture scope."
+                        : $"Existing route {existing.Prefix} on interface index {existing.InterfaceIndex} ({existing.Protocol}) is more specific than planned capture prefix {capture} and would leak those destinations past the tunnel. Refusing an incomplete capture scope.");
                 }
             }
             desired.CaptureRoutes.Add(new WindowsL3OwnedRoute
@@ -396,49 +432,87 @@ internal static class WindowsL3ClientTunPlanner
         foreach ((_, IpPrefix bypass) in bypassesForCaptureFamilies)
         {
             string prefixText = bypass.ToString();
-            if (IsLocalSpecial(bypass))
-            {
-                desired.BypassDecisions.Add(new WindowsL3BypassDecision { Prefix = prefixText, Mode = "local-special" });
-                continue;
-            }
-            if (snapshot.Routes.Any(route => route.InterfaceIndex != adapter.InterfaceIndex && route.Prefix == bypass))
-            {
-                desired.BypassDecisions.Add(new WindowsL3BypassDecision { Prefix = prefixText, Mode = "existing-exact" });
-                continue;
-            }
+            int family = FamilyCode(bypass);
+            bool compact = compactFamilies.Contains(family);
+            bool localSpecial = IsLocalSpecial(bypass);
+            bool existingExact = snapshot.Routes.Any(route => route.InterfaceIndex != adapter.InterfaceIndex && route.Prefix == bypass);
             IpPrefix[] coveringRoutes = snapshot.Routes
                 .Where(route => route.InterfaceIndex != adapter.InterfaceIndex && route.Prefix.IsIPv4 == bypass.IsIPv4 && route.Prefix.PrefixLength > 0)
                 .Select(route => route.Prefix)
                 .ToArray();
-            if (coveringRoutes.Length != 0 && IpPrefixMath.Subtract([bypass], coveringRoutes).Length == 0)
+            bool existingCoverage = IsCoveredByRoutes(bypass, coveringRoutes);
+            if (!compact)
             {
-                desired.BypassDecisions.Add(new WindowsL3BypassDecision { Prefix = prefixText, Mode = "existing-coverage" });
-                continue;
+                if (localSpecial)
+                {
+                    desired.BypassDecisions.Add(new WindowsL3BypassDecision { Prefix = prefixText, Mode = "local-special" });
+                    continue;
+                }
+                if (existingExact)
+                {
+                    desired.BypassDecisions.Add(new WindowsL3BypassDecision { Prefix = prefixText, Mode = "existing-exact" });
+                    continue;
+                }
+                if (existingCoverage)
+                {
+                    desired.BypassDecisions.Add(new WindowsL3BypassDecision { Prefix = prefixText, Mode = "existing-coverage" });
+                    continue;
+                }
             }
-            int family = FamilyCode(bypass);
+            else
+            {
+                // A compact default capture on Wintun would otherwise absorb every bypass destination. Only real
+                // non-Wintun routes more specific than the default keep those destinations outside the tunnel, so
+                // verify existing coverage first and otherwise install an explicit bypass route before the default.
+                if (existingExact)
+                {
+                    desired.BypassDecisions.Add(new WindowsL3BypassDecision { Prefix = prefixText, Mode = "existing-exact" });
+                    continue;
+                }
+                if (existingCoverage)
+                {
+                    desired.BypassDecisions.Add(new WindowsL3BypassDecision { Prefix = prefixText, Mode = "existing-coverage" });
+                    continue;
+                }
+            }
             IpPrefix familyDefault = bypass.IsIPv4 ? IpPrefix.IPv4All : IpPrefix.IPv6All;
             bool hasNonTargetDefault = snapshot.Routes.Any(route => route.Prefix == familyDefault && route.InterfaceIndex != adapter.InterfaceIndex);
-            if (!hasNonTargetDefault && !parsed.RelayEndpoints.Any(relay => IsRelayEndpointBypassPrefix(bypass, relay)))
+            bool relayPrefix = parsed.RelayEndpoints.Any(relay => IsRelayEndpointBypassPrefix(bypass, relay));
+            if (!compact && !hasNonTargetDefault && !relayPrefix)
             {
-                // No non-Wintun default path exists for this family. Capture routes were already validated disjoint from
-                // every bypass prefix, so omitting an explicit bypass route leaves this protected range outside TUN
-                // (unreachable or reachable only through existing more-specific physical routes) without leaking it.
-                // Relay endpoints still require a verified physical default path so an unusable underlay fails early.
+                // No non-Wintun default path exists for this family. Carved capture routes were already validated
+                // disjoint from every bypass prefix, so omitting an explicit bypass route leaves this protected range
+                // outside TUN without leaking it. Relay endpoints still require a verified physical default path.
                 desired.BypassDecisions.Add(new WindowsL3BypassDecision { Prefix = prefixText, Mode = "unrouted-no-physical-default" });
                 continue;
             }
-            PhysicalPath physical = SelectPhysicalPath(snapshot, adapter.InterfaceIndex, family);
-            desired.BypassRoutes.Add(new WindowsL3OwnedRoute
+            if (compact && !localSpecial && hasNonTargetDefault)
             {
-                AddressFamily = FamilyName(family),
-                DestinationPrefix = prefixText,
-                TargetAlias = physical.Adapter.Name,
-                TargetInterfaceIndex = physical.Route.InterfaceIndex,
-                TargetInterfaceGuid = physical.Adapter.Guid,
-                NextHop = CanonicalAddress(physical.Route.NextHop),
-                RouteMetric = options.BypassRouteMetric,
-            });
-            desired.BypassDecisions.Add(new WindowsL3BypassDecision { Prefix = prefixText, Mode = "add" });
+                PhysicalPath physical = SelectPhysicalPath(snapshot, adapter.InterfaceIndex, family);
+                AddBypassRoute(desired, bypass, physical.Adapter, physical.Route.InterfaceIndex, CanonicalAddress(physical.Route.NextHop), options.BypassRouteMetric);
+                desired.BypassDecisions.Add(new WindowsL3BypassDecision { Prefix = prefixText, Mode = "add" });
+                continue;
+            }
+            if (relayPrefix && !hasNonTargetDefault)
+            {
+                // A relay endpoint needs a verified non-Wintun default path; an on-link bypass route without a
+                // gateway cannot carry underlay traffic, so fail closed before any mutation.
+                throw new WindowsPlatformBackendException("route.no-physical-default", $"No non-target IPv{family} default route exists to preserve the bypass path for relay endpoint prefix {bypass}. Refusing to install a compact default capture whose underlay path is unusable.");
+            }
+            if (!compact)
+            {
+                PhysicalPath physical = SelectPhysicalPath(snapshot, adapter.InterfaceIndex, family);
+                AddBypassRoute(desired, bypass, physical.Adapter, physical.Route.InterfaceIndex, CanonicalAddress(physical.Route.NextHop), options.BypassRouteMetric);
+                desired.BypassDecisions.Add(new WindowsL3BypassDecision { Prefix = prefixText, Mode = "add" });
+                continue;
+            }
+            // Local-special destinations stay on-link and must never be sent to a gateway, even when a physical
+            // default exists. Other protected prefixes reach this branch only when this family has no non-Wintun
+            // default; an on-link route on an active adapter keeps them outside the compact Wintun default capture.
+            OnLinkBypassPath onLink = SelectOnLinkBypassPath(snapshot, adapter.InterfaceIndex, family);
+            AddBypassRoute(desired, bypass, onLink.Adapter, onLink.Adapter.InterfaceIndex, family == 4 ? "0.0.0.0" : "::", options.BypassRouteMetric);
+            string mode = localSpecial ? "add-on-link-local-special" : "add-on-link-no-physical-default";
+            desired.BypassDecisions.Add(new WindowsL3BypassDecision { Prefix = prefixText, Mode = mode });
         }
 
         List<WindowsL3RouteModel> allRouteModels = snapshot.Routes.Select(ToRouteModel).ToList();
@@ -482,8 +556,64 @@ internal static class WindowsL3ClientTunPlanner
         int bypassAdded = desired.BypassRoutes.Count;
         int bypassSkipped = desired.BypassDecisions.Count - bypassAdded;
         int bypassUnrouted = desired.BypassDecisions.Count(decision => string.Equals(decision.Mode, "unrouted-no-physical-default", StringComparison.Ordinal));
-        string description = $"Windows L3 client TUN plan for '{adapter.Name}' (lease addresses: {desired.Addresses.Count}; IPv4 captures: {v4Captures}; IPv6 captures: {v6Captures}; bypass routes added: {bypassAdded}, skipped as already satisfied/local-special: {bypassSkipped - bypassUnrouted}, left unrouted without a physical default: {bypassUnrouted}; owned inbound ICMP allowance rules: {desired.FirewallRules.Count}); DNS and proxy are not changed.";
+        int bypassOnLink = desired.BypassDecisions.Count(decision => decision.Mode.StartsWith("add-on-link-", StringComparison.Ordinal));
+        int compactV4 = compactFamilies.Contains(4) ? 1 : 0;
+        int compactV6 = compactFamilies.Contains(6) ? 1 : 0;
+        string description = $"Windows L3 client TUN plan for '{adapter.Name}' (lease addresses: {desired.Addresses.Count}; IPv4 captures: {v4Captures}; IPv6 captures: {v6Captures}; compact full-tunnel defaults: IPv4={compactV4}, IPv6={compactV6}; bypass routes added: {bypassAdded} (on-link: {bypassOnLink}), skipped as already satisfied/local-special: {bypassSkipped - bypassUnrouted}, left unrouted without a physical default: {bypassUnrouted}; owned inbound ICMP allowance rules: {desired.FirewallRules.Count}); DNS and proxy are not changed.";
         return new WindowsL3Decision(baseline, desired, baselineHash, desiredHash, description);
+    }
+
+    private static HashSet<int> ComputeCompactCaptureFamilies(ParsedRequirements parsed)
+    {
+        HashSet<int> compact = new();
+        foreach (int family in new[] { 4, 6 })
+        {
+            IpPrefix[] captures = parsed.Captures.Where(capture => FamilyCode(capture.Prefix) == family).Select(capture => capture.Prefix).ToArray();
+            if (captures.Length == 0) continue;
+            IpPrefix[] bypasses = parsed.Bypasses.Where(bypass => FamilyCode(bypass.Prefix) == family).Select(bypass => bypass.Prefix).ToArray();
+            IpPrefix familyDefault = family == 4 ? IpPrefix.IPv4All : IpPrefix.IPv6All;
+            if (IpPrefixMath.Subtract([familyDefault], captures.Concat(bypasses)).Length == 0)
+            {
+                compact.Add(family);
+            }
+        }
+        return compact;
+    }
+
+    private static bool IsWhollyInsideAnyBypass(IpPrefix prefix, IEnumerable<(WindowsL3PrefixRequirement Requirement, IpPrefix Prefix)> bypasses)
+    {
+        foreach ((_, IpPrefix bypass) in bypasses)
+        {
+            if (bypass.IsIPv4 == prefix.IsIPv4 && bypass.PrefixLength <= prefix.PrefixLength
+                && IpPrefixMath.Intersect([prefix], [bypass]).Length != 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsCoveredByRoutes(IpPrefix prefix, IEnumerable<IpPrefix> coveringRoutes)
+    {
+        IpPrefix[] candidates = coveringRoutes
+            .Where(route => route.IsIPv4 == prefix.IsIPv4 && route.PrefixLength > 0)
+            .Distinct()
+            .ToArray();
+        return candidates.Length != 0 && IpPrefixMath.Subtract([prefix], candidates).Length == 0;
+    }
+
+    private static void AddBypassRoute(WindowsL3Desired desired, IpPrefix bypass, WindowsL3Adapter target, int targetIndex, string nextHop, int routeMetric)
+    {
+        desired.BypassRoutes.Add(new WindowsL3OwnedRoute
+        {
+            AddressFamily = FamilyName(FamilyCode(bypass)),
+            DestinationPrefix = bypass.ToString(),
+            TargetAlias = target.Name,
+            TargetInterfaceIndex = targetIndex,
+            TargetInterfaceGuid = target.Guid,
+            NextHop = nextHop,
+            RouteMetric = routeMetric,
+        });
     }
 
     private static bool IsRelayEndpointBypassPrefix(IpPrefix bypass, IPAddress relay)
@@ -885,6 +1015,7 @@ internal static class WindowsL3ClientTunPlanner
     internal static void PostVerifyApply(WindowsL3Snapshot snapshot, WindowsL3Baseline baseline, WindowsL3Desired desired, WindowsL3Requirements requirements)
     {
         ParsedRequirements parsed = ValidateRequirements(requirements);
+        HashSet<int> compactFamilies = ComputeCompactCaptureFamilies(parsed);
         if (!snapshot.FirewallAccessible)
         {
             string detail = string.IsNullOrWhiteSpace(snapshot.FirewallError) ? "unknown error" : snapshot.FirewallError;
@@ -937,6 +1068,7 @@ internal static class WindowsL3ClientTunPlanner
             foreach (WindowsL3Route route in tunRoutes)
             {
                 if (route.Prefix.IsIPv4 != bypass.IsIPv4) continue;
+                if (desired.CaptureRoutes.Any(capture => RouteMatches(route, capture))) continue;
                 if (string.Equals(route.Protocol, "Local", StringComparison.OrdinalIgnoreCase)) continue;
                 if (IpPrefixMath.Intersect([route.Prefix], [bypass]).Length != 0)
                 {
@@ -955,6 +1087,41 @@ internal static class WindowsL3ClientTunPlanner
             if (!snapshot.Routes.Any(route => RouteMatches(route, bypass)))
             {
                 throw Verify("write.apply-verify", $"Bypass route {bypass.DestinationPrefix} via '{target.Name}' (next hop {bypass.NextHop}, metric {bypass.RouteMetric}) is missing after applying the transaction.");
+            }
+        }
+        foreach (int family in compactFamilies)
+        {
+            IpPrefix familyDefault = family == 4 ? IpPrefix.IPv4All : IpPrefix.IPv6All;
+            WindowsL3OwnedRoute captureDefault = desired.CaptureRoutes.SingleOrDefault(capture => FamilyCode(capture.AddressFamily) == family && capture.DestinationPrefix == familyDefault.ToString())
+                ?? throw Verify("write.apply-verify", $"The compact IPv{family} default capture route {familyDefault} is missing from the desired state after applying the transaction.");
+            WindowsL3Route tunDefault = tunRoutes.FirstOrDefault(route => RouteMatches(route, captureDefault))
+                ?? throw Verify("write.apply-verify", $"The compact IPv{family} default capture route {familyDefault} on '{adapter.Name}' is missing after applying the transaction.");
+            int tunEffective = checked(GetInterfaceMetric(snapshot, adapter.InterfaceIndex, family) + tunDefault.RouteMetric);
+            foreach (WindowsL3Route existing in snapshot.Routes.Where(route => route.InterfaceIndex != adapter.InterfaceIndex && route.Prefix == familyDefault))
+            {
+                int existingEffective = checked(GetInterfaceMetric(snapshot, existing.InterfaceIndex, family) + existing.RouteMetric);
+                if (existingEffective <= tunEffective)
+                {
+                    throw Verify("write.apply-verify", $"Existing non-target IPv{family} default route on interface index {existing.InterfaceIndex} has effective metric {existingEffective}, which is not worse than compact capture default effective metric {tunEffective}. Refusing a capture route that cannot win route selection.");
+                }
+            }
+            foreach (WindowsL3Route existing in snapshot.Routes.Where(route => route.InterfaceIndex != adapter.InterfaceIndex && route.Prefix.IsIPv4 == familyDefault.IsIPv4 && route.Prefix.PrefixLength > 0))
+            {
+                if (!IsWhollyInsideAnyBypass(existing.Prefix, parsed.Bypasses))
+                {
+                    throw Verify("write.apply-verify", $"Existing non-target route {existing.Prefix} on interface index {existing.InterfaceIndex} is more specific than the compact IPv{family} default capture {familyDefault} but outside every protected bypass prefix, so it would leak those destinations past the tunnel after applying the transaction.");
+                }
+            }
+            foreach ((_, IpPrefix bypass) in parsed.Bypasses.Where(bypass => FamilyCode(bypass.Prefix) == family))
+            {
+                IpPrefix[] covering = snapshot.Routes
+                    .Where(route => route.InterfaceIndex != adapter.InterfaceIndex && route.Prefix.IsIPv4 == bypass.IsIPv4 && route.Prefix.PrefixLength > 0)
+                    .Select(route => route.Prefix)
+                    .ToArray();
+                if (!IsCoveredByRoutes(bypass, covering))
+                {
+                    throw Verify("write.apply-verify", $"Protected bypass prefix {bypass} is not fully covered by non-Wintun routes more specific than the compact IPv{family} default capture after applying the transaction. Refusing a configuration that would route bypass traffic through the tunnel.");
+                }
             }
         }
         foreach (WindowsL3OwnedFirewallRule owned in desired.FirewallRules)
@@ -1209,6 +1376,40 @@ internal static class WindowsL3ClientTunPlanner
     }
 
     private sealed record PhysicalPath(WindowsL3Adapter Adapter, WindowsL3IpInterface Interface, WindowsL3Route Route);
+
+    private sealed record OnLinkBypassPath(WindowsL3Adapter Adapter, WindowsL3IpInterface Interface);
+
+    private static bool IsLoopbackAdapter(WindowsL3Adapter adapter)
+        => adapter.Name.Contains("Loopback", StringComparison.OrdinalIgnoreCase)
+            || adapter.InterfaceDescription.Contains("Loopback", StringComparison.OrdinalIgnoreCase)
+            || adapter.DriverDescription.Contains("Loopback", StringComparison.OrdinalIgnoreCase);
+
+    private static OnLinkBypassPath SelectOnLinkBypassPath(WindowsL3Snapshot snapshot, int tunInterfaceIndex, int family)
+    {
+        List<OnLinkBypassPath> candidates = new();
+        foreach (WindowsL3Adapter candidate in snapshot.Adapters)
+        {
+            if (candidate.InterfaceIndex == tunInterfaceIndex || candidate.InterfaceIndex <= 0) continue;
+            if (IsWintun(candidate) || IsLoopbackAdapter(candidate)) continue;
+            if (string.IsNullOrWhiteSpace(candidate.Guid) || !IsUp(candidate)) continue;
+            WindowsL3IpInterface? row = FindIpInterface(snapshot, candidate.InterfaceIndex, FamilyName(family));
+            if (row is null || !IsActive(candidate, row)) continue;
+            if (!string.Equals(candidate.Name, row.InterfaceAlias, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new WindowsPlatformBackendException("snapshot.incomplete", $"Adapter alias '{candidate.Name}' and IP interface alias '{row.InterfaceAlias}' disagree for interface index {candidate.InterfaceIndex}.");
+            }
+            candidates.Add(new OnLinkBypassPath(candidate, row));
+        }
+        if (candidates.Count == 0)
+        {
+            throw new WindowsPlatformBackendException("route.no-bypass-path", $"No active non-Wintun IPv{family} adapter exists to carry an on-link bypass route. Refusing to install a compact default capture route that would absorb protected bypass destinations.");
+        }
+        return candidates
+            .OrderBy(candidate => candidate.Interface.Metric)
+            .ThenBy(candidate => candidate.Adapter.InterfaceIndex)
+            .ThenBy(candidate => candidate.Adapter.Name, StringComparer.OrdinalIgnoreCase)
+            .First();
+    }
 
     private static PhysicalPath SelectPhysicalPath(WindowsL3Snapshot snapshot, int tunInterfaceIndex, int family)
     {

@@ -2,13 +2,13 @@ name: Windows L3 dual-stack client host end-to-end (WSL2 Linux gateway)
 
 # Branch-scoped elevated windows-latest gate. Real Windows client Wintun + production L3TunHost + Windows client
 # TUN platform + MsQuic QUIC-L3/1 -> WSL2 Linux kernel gateway (netns + TUN + nftables NAT44/NAT66 + L3QuicServer)
-# -> Linux target namespace, dual-stack. No IPv6 default-path fixture is installed: when the host has no non-Wintun
-# IPv6 default, the production Windows client platform leaves non-relay IPv6 protected bypass prefixes explicit and
-# unrouted outside TUN (validated disjoint from capture routes); captured target /128 routes use the client Wintun.
-# The scoped inbound ICMPv4 type 3 / ICMPv6 type 1 firewall
-# allowances are owned, verified, journaled and rolled back by the production Windows client platform (the test no
-# longer creates temporary firewall rules). The WSL2 kernel is the second stack; this is NOT the Windows
-# WinDivert/Wintun server gateway (covered by l3-win-windivert-wsl-e2e.yml).
+# -> Linux target namespace, dual-stack. The matrix runs both the target/denied split capture and production
+# CaptureConfiguration.FullTunnel (compact 0.0.0.0/0 + ::/0 Wintun defaults with explicit protected bypass routes
+# outside TUN and full route/rollback readback; the test pins Azure host-service 168.63.129.16/32 through the
+# production PlatformReservedPrefixes option). No IPv6 default-path fixture is installed. The scoped inbound
+# ICMPv4 type 3 / ICMPv6 type 1 firewall allowances are owned, verified, journaled and rolled back by the production
+# Windows client platform (the test never creates temporary firewall rules). The WSL2 kernel is the second stack;
+# this is NOT the Windows WinDivert/Wintun server gateway (covered by l3-win-windivert-wsl-e2e.yml).
 
 on:
   push:
@@ -16,6 +16,7 @@ on:
       - v1/agent/l3-win-full-e2e
       - v1/agent/l3-windows-next
       - v1/agent/l3-windows-fulltunnel
+      - v1/agent/l3-windows-fulltunnel2
   workflow_dispatch:
 
 permissions:
@@ -34,9 +35,19 @@ env:
 
 jobs:
   windows-wsl-full:
-    name: Windows dual-stack client TUN/QUIC -> WSL2 Linux kernel gateway (IPv4+IPv6) -> target (real sockets)
+    name: Windows client TUN/QUIC -> WSL2 Linux kernel gateway (${{ matrix.mode }}, real sockets)
     runs-on: windows-latest
     timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: split-dualstack
+            full_tunnel: ""
+            state_name: l3-wsl-v6
+          - mode: full-tunnel
+            full_tunnel: "1"
+            state_name: l3-wsl-ft
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -104,6 +115,7 @@ jobs:
           TSUBASHARP_L3_WINDIVERT_TEST: ""
           TSUBASHARP_L3_WINDOWS_E2E_TEST: ""
           TSUBASHARP_L3_WINDOWS_WSL_E2E: ""
+          TSUBASHARP_L3_WINDOWS_WSL_E2E_FULL_TUNNEL: ""
           TSUBASHARP_L3_WINDOWS_WINDIVERT_WSL_E2E: ""
         run: |
           $ErrorActionPreference = 'Stop'
@@ -164,23 +176,25 @@ jobs:
           TSUBASHARP_MSQUIC_INTEGRATION: "1"
           TSUBASHARP_L3_WINDOWS_WINTUN_DLL: ${{ github.workspace }}/native/win-x64/wintun/wintun.dll
           TSUBASHARP_L3_WINDOWS_WSL_E2E_IPV6: "1"
-          TSUBASHARP_L3_WINDOWS_WSL_STATE_DIR: ${{ github.workspace }}/tmp/l3-wsl-v6-state
-          TSUBASHARP_L3_WINDOWS_E2E_EVIDENCE: ${{ github.workspace }}/tmp/l3-wsl-v6-evidence.txt
+          TSUBASHARP_L3_WINDOWS_WSL_E2E_FULL_TUNNEL: ${{ matrix.full_tunnel }}
+          TSUBASHARP_L3_WINDOWS_WSL_STATE_DIR: ${{ github.workspace }}/tmp/${{ matrix.state_name }}-state
+          TSUBASHARP_L3_WINDOWS_E2E_EVIDENCE: ${{ github.workspace }}/tmp/${{ matrix.state_name }}-evidence.txt
         run: |
           $ErrorActionPreference = 'Continue'
           $PSNativeCommandUseErrorActionPreference = $false
-          $stateDir = Join-Path $PWD 'tmp/l3-wsl-v6-state'
+          $stateName = '${{ matrix.state_name }}'
+          $stateDir = Join-Path $PWD "tmp/$stateName-state"
           if (Test-Path $stateDir) { Remove-Item -Recurse -Force $stateDir }
           New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
-          $evidence = Join-Path $PWD 'tmp/l3-wsl-v6-evidence.txt'
+          $evidence = Join-Path $PWD "tmp/$stateName-evidence.txt"
           if (Test-Path $evidence) { Remove-Item $evidence -Force }
           $stateDirWin = $stateDir -replace '\\','/'
           $wslState = (& wsl.exe -d Ubuntu-24.04 -- wslpath -u $stateDirWin 2>&1 | Out-String).Trim()
           Write-Host "WSL_STATE_DIR=$wslState"
           if ($wslState -notmatch '^/') { Write-Host 'WSL state directory path translation failed'; exit 1 }
           if (-not $wslState.StartsWith('/')) { Write-Host 'WSL state directory path translation failed'; exit 1 }
-          $gwOut = Join-Path $PWD 'tmp/l3-wsl-v6-gateway.out'
-          $gwErr = Join-Path $PWD 'tmp/l3-wsl-v6-gateway.err'
+          $gwOut = Join-Path $PWD "tmp/$stateName-gateway.out"
+          $gwErr = Join-Path $PWD "tmp/$stateName-gateway.err"
           $gwArgs = @('-d','Ubuntu-24.04','--','bash','/opt/tsubasa/scripts/v1/l3-wsl-win-client-gateway.sh','--root','/opt/tsubasa','--state',$wslState,'--families','all','--msquic','/opt/tsubasa/tmp/native-staged/libmsquic.so.2')
           $gw = Start-Process -FilePath 'wsl.exe' -ArgumentList $gwArgs -PassThru -NoNewWindow -RedirectStandardOutput $gwOut -RedirectStandardError $gwErr
           $ready = Join-Path $stateDir 'ready.json'
@@ -200,7 +214,7 @@ jobs:
           Write-Host 'WSL_GATEWAY_READY'
           # Let the host vEthernet (WSL) adapter/default-route state settle before the client platform hashes its baseline.
           Start-Sleep -Seconds 12
-          & dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll --filter "FullyQualifiedName~WindowsL3WslClientEndToEndTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath tmp/l3-wsl-v6-e2e-real-gates.log
+          & dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll --filter "FullyQualifiedName~WindowsL3WslClientEndToEndTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath "tmp/$stateName-e2e-real-gates.log"
           $testRc = $LASTEXITCODE
           Write-Host "WINDOWS_WSL_E2E_TEST_EXIT=$testRc"
           $waitMs = if ($testRc -eq 0) { 120000 } else { 15000 }
@@ -235,11 +249,26 @@ jobs:
             'WSL_E2E_UDP6_ECHO_VERIFIED', 'WSL_E2E_TCP6_ECHO_VERIFIED',
             'WSL_E2E_ICMP6_ECHO_VERIFIED', 'WSL_E2E_ICMP6_ERROR_VERIFIED',
             'WSL_E2E_POLICY_DENY_VERIFIED', 'WSL_E2E_POLICY_DENY_V6_VERIFIED', 'WSL_E2E_TARGET_LOG_VERIFIED',
-            'WSL_E2E_BLACKHOLE_AFTER_SERVER_SHUTDOWN', 'WSL_E2E_CLIENT_ROLLBACK_VERIFIED',
+            'WSL_E2E_BLACKHOLE_AFTER_SERVER_SHUTDOWN', 'WSL_E2E_CAPTURE_BLACKHOLE_NO_LEAK_VERIFIED', 'WSL_E2E_CLIENT_ROLLBACK_VERIFIED',
             'WSL_E2E_FULL_VERIFIED'
           )
+          if ('${{ matrix.full_tunnel }}' -eq '1') {
+            $markers += @('WSL_E2E_FULL_TUNNEL_ROUTES_VERIFIED', 'WSL_E2E_FULL_TUNNEL_ROLLBACK_VERIFIED')
+          }
           foreach ($marker in $markers) {
             if ($evidenceText -notmatch [regex]::Escape($marker)) { Write-Host "Missing WSL E2E evidence marker: $marker"; exit 1 }
+          }
+          $expectedCaptureMode = if ('${{ matrix.full_tunnel }}' -eq '1') { 'full-tunnel-compact-defaults' } else { 'target-and-denied-split' }
+          $expectedFullTunnel = if ('${{ matrix.full_tunnel }}' -eq '1') { 'True' } else { 'False' }
+          if ($evidenceText -notmatch [regex]::Escape("capture_mode=$expectedCaptureMode")) { Write-Host "Evidence does not assert capture_mode=$expectedCaptureMode"; exit 1 }
+          if ($evidenceText -notmatch [regex]::Escape("full_tunnel=$expectedFullTunnel")) { Write-Host "Evidence does not assert full_tunnel=$expectedFullTunnel"; exit 1 }
+          if ('${{ matrix.full_tunnel }}' -eq '1') {
+            if ($evidenceText -notmatch 'tun_capture_routes=2') { Write-Host 'Full-tunnel evidence does not assert two compact TUN capture defaults'; exit 1 }
+            if ($evidenceText -notmatch 'all_bypass_prefixes_covered=True') { Write-Host 'Full-tunnel evidence does not verify protected bypass route coverage'; exit 1 }
+            if ($evidenceText -notmatch 'target_more_specific_non_tun_routes=0') { Write-Host 'Full-tunnel evidence does not verify target capture precedence'; exit 1 }
+            if ($evidenceText -notmatch 'no_owned_route_residue=True') { Write-Host 'Full-tunnel evidence does not verify owned route rollback'; exit 1 }
+            if ($evidenceText -notmatch 'platform_reserved=168\.63\.129\.16/32') { Write-Host 'Full-tunnel evidence does not record the pinned Azure host-service reserved prefix'; exit 1 }
+            Write-Host 'WSL_FULL_TUNNEL_E2E_VERIFIED compact_default_captures=0.0.0.0/0,::/0 explicit_bypass_routes=True route_readback=True rollback_no_residue=True platform_reserved=168.63.129.16/32'
           }
           if ($evidenceText -notmatch 'owner=windows_l3_client_platform') { Write-Host 'Evidence does not attribute ICMP firewall allowances to the production Windows client platform'; exit 1 }
           if ($evidenceText -notmatch 'product_owned_firewall_rules_removed=True') { Write-Host 'Evidence does not verify product-owned firewall rollback'; exit 1 }
@@ -257,9 +286,9 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: l3-win-client-v6-wsl-e2e
+          name: l3-win-client-wsl-e2e-${{ matrix.mode }}
           path: |
-            tmp/l3-wsl-v6-*
-            tmp/l3-wsl-v6-state/**
+            tmp/${{ matrix.state_name }}-*
+            tmp/${{ matrix.state_name }}-state/**
             tmp/l3-win-unit-tests.log
           if-no-files-found: warn

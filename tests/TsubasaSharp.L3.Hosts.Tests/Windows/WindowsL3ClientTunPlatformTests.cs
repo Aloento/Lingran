@@ -787,11 +787,11 @@ public sealed class WindowsL3ClientTunPlatformTests
     }
 
     [Fact]
-    public async Task FullTunnelPlanBuildsExplicitCommandPlanWithoutSendingMutationsOrDefaultCapture()
+    public async Task FullTunnelPlanBuildsCompactDefaultCapturesWithBypassesBeforeDefaults()
     {
         var fake = new FakeWindowsL3PowerShellRunner();
-        // The fake's unrelated public on-link LAN route would legitimately make a full-tunnel plan fail closed
-        // (a more-specific route outside the protection plan would leak capture); remove it for the command-plan check.
+        // The fake's unrelated public on-link LAN route lies outside every protection prefix and would legitimately
+        // make a full-tunnel plan fail closed (it would shadow the default capture and leak); remove it for this check.
         fake.Routes.RemoveAll(route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex && route.DestinationPrefix == "192.0.2.0/24");
         ProtectionPolicy protections = ProtectionPolicy.Create(relayEndpoints: new[] { RelayV4, RelayV6 });
         CapturePlan capturePlan = CapturePlan.Create(CaptureConfiguration.FullTunnel, protections);
@@ -803,43 +803,60 @@ public sealed class WindowsL3ClientTunPlatformTests
         WindowsL3Decision decision = WindowsL3ClientTunPlanner.BuildDecision(snapshot, requirements, new WindowsPlatformOptions());
         IReadOnlyList<WindowsL3MutationOperation> operations = WindowsL3ClientTunPlanner.BuildApplyOperations(decision.Baseline, decision.Desired);
 
-        Assert.True(plan.CaptureRoutes.Length > 2, "Full tunnel should be expressed as explicit non-default capture prefixes after protection carving.");
+        Assert.True(plan.CaptureRoutes.Length > 2, "The semantic plan still carries carved protected prefixes.");
         Assert.DoesNotContain(plan.CaptureRoutes, route => route.Prefix.ToString() is "0.0.0.0/0" or "::/0");
-        HashSet<string> capturePrefixes = plan.CaptureRoutes.Select(route => route.Prefix.ToString()).ToHashSet(StringComparer.Ordinal);
-        HashSet<string> bypassPrefixes = plan.BypassRoutes.Select(route => route.Prefix.ToString()).ToHashSet(StringComparer.Ordinal);
-        WindowsL3MutationOperation[] routeOperations = operations.Where(operation => operation.Kind == "addRoute").ToArray();
-        Assert.NotEmpty(routeOperations);
-        Assert.DoesNotContain(routeOperations, operation => operation.DestinationPrefix is "0.0.0.0/0" or "::/0");
-        foreach (string prefix in capturePrefixes)
+        Assert.Equal(new[] { "0.0.0.0/0", "::/0" }, decision.Desired.CaptureRoutes.Select(route => route.DestinationPrefix).OrderBy(text => text, StringComparer.Ordinal).ToArray());
+        Assert.Equal(2, decision.Desired.CaptureRoutes.Count);
+        foreach (WindowsL3OwnedRoute capture in decision.Desired.CaptureRoutes)
         {
-            Assert.Contains(routeOperations, operation => operation.IfIndex == FakeWindowsL3PowerShellRunner.TunIndex && operation.DestinationPrefix == prefix);
+            Assert.Equal(FakeWindowsL3PowerShellRunner.TunAlias, capture.TargetAlias);
+            Assert.Equal(FakeWindowsL3PowerShellRunner.TunIndex, capture.TargetInterfaceIndex);
+            Assert.Equal(capture.AddressFamily == "IPv4" ? "0.0.0.0" : "::", capture.NextHop);
+            Assert.Equal(1, capture.RouteMetric);
+            Assert.Contains($"compact full-tunnel defaults: IPv4=1, IPv6=1", decision.Description);
         }
-        foreach (WindowsL3MutationOperation operation in routeOperations)
+        HashSet<string> planCapturePrefixes = plan.CaptureRoutes.Select(route => route.Prefix.ToString()).ToHashSet(StringComparer.Ordinal);
+        HashSet<string> bypassPrefixes = plan.BypassRoutes.Select(route => route.Prefix.ToString()).ToHashSet(StringComparer.Ordinal);
+        Assert.NotEmpty(decision.Desired.BypassRoutes);
+        Assert.DoesNotContain(decision.Desired.CaptureRoutes, route => planCapturePrefixes.Contains(route.DestinationPrefix));
+        foreach (PlatformRouteRequirement bypass in plan.BypassRoutes)
         {
-            Assert.NotNull(operation.DestinationPrefix);
-            if (operation.IfIndex == FakeWindowsL3PowerShellRunner.TunIndex)
+            string prefix = bypass.Prefix.ToString();
+            Assert.Contains(decision.Desired.BypassDecisions, item => item.Prefix == prefix);
+        }
+        foreach (WindowsL3OwnedRoute bypass in decision.Desired.BypassRoutes)
+        {
+            string prefix = bypass.DestinationPrefix;
+            IpPrefix parsedPrefix = IpPrefix.Parse(prefix);
+            Assert.Contains(prefix, bypassPrefixes);
+            Assert.Equal(FakeWindowsL3PowerShellRunner.PhysicalIndex, bypass.TargetInterfaceIndex);
+            Assert.Equal(FakeWindowsL3PowerShellRunner.PhysicalAlias, bypass.TargetAlias);
+            Assert.Equal(1, bypass.RouteMetric);
+            if (IsLocalSpecialPrefix(parsedPrefix))
             {
-                Assert.Contains(operation.DestinationPrefix!, capturePrefixes);
-                Assert.Equal(operation.DestinationPrefix!.Contains(':') ? "::" : "0.0.0.0", operation.NextHop);
+                Assert.Equal(parsedPrefix.IsIPv4 ? "0.0.0.0" : "::", bypass.NextHop);
+                Assert.Contains(decision.Desired.BypassDecisions, item => item.Prefix == prefix && item.Mode == "add-on-link-local-special");
             }
             else
             {
-                Assert.Equal(FakeWindowsL3PowerShellRunner.PhysicalIndex, operation.IfIndex);
-                Assert.Contains(operation.DestinationPrefix!, bypassPrefixes);
-                Assert.False(IsLocalSpecialPrefix(IpPrefix.Parse(operation.DestinationPrefix!)), "Local-special bypass must not be added as an explicit full-tunnel route: " + operation.DestinationPrefix);
-                Assert.Equal(operation.DestinationPrefix!.Contains(':') ? "fe80::1" : "192.0.2.1", operation.NextHop);
+                Assert.Equal(parsedPrefix.IsIPv4 ? "192.0.2.1" : "fe80::1", bypass.NextHop);
+                Assert.Contains(decision.Desired.BypassDecisions, item => item.Prefix == prefix && item.Mode == "add");
             }
-            Assert.Equal(1, operation.RouteMetric);
         }
-        int lastBypass = operations.ToList().FindLastIndex(operation => operation.Kind == "addRoute" && operation.IfIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex);
+
+        WindowsL3MutationOperation[] routeOperations = operations.Where(operation => operation.Kind == "addRoute").ToArray();
+        WindowsL3MutationOperation[] captureOperations = routeOperations.Where(operation => operation.IfIndex == FakeWindowsL3PowerShellRunner.TunIndex).ToArray();
+        Assert.Equal(new[] { "0.0.0.0/0", "::/0" }, captureOperations.Select(operation => operation.DestinationPrefix!).OrderBy(text => text, StringComparer.Ordinal).ToArray());
+        Assert.All(captureOperations, operation => Assert.Equal(operation.AddressFamily == "IPv4" ? "0.0.0.0" : "::", operation.NextHop));
+        Assert.Equal(decision.Desired.BypassRoutes.Count, routeOperations.Count(operation => operation.IfIndex != FakeWindowsL3PowerShellRunner.TunIndex));
+        Assert.DoesNotContain(routeOperations, operation => operation.IfIndex == FakeWindowsL3PowerShellRunner.TunIndex && planCapturePrefixes.Contains(operation.DestinationPrefix!));
+        int lastBypass = operations.ToList().FindLastIndex(operation => operation.Kind == "addRoute" && operation.IfIndex != FakeWindowsL3PowerShellRunner.TunIndex);
         int firstCapture = operations.ToList().FindIndex(operation => operation.Kind == "addRoute" && operation.IfIndex == FakeWindowsL3PowerShellRunner.TunIndex);
-        Assert.True(lastBypass >= 0 && firstCapture > lastBypass, "Full-tunnel bypass routes must precede capture routes in the command plan.");
-        Assert.Contains(routeOperations, operation => operation.AddressFamily == "IPv4" && operation.IfIndex == FakeWindowsL3PowerShellRunner.TunIndex);
-        Assert.Contains(routeOperations, operation => operation.AddressFamily == "IPv6" && operation.IfIndex == FakeWindowsL3PowerShellRunner.TunIndex);
+        Assert.True(lastBypass >= 0 && firstCapture > lastBypass, "All bypass routes must be installed before the compact default capture routes.");
+        Assert.All(routeOperations, operation => Assert.Equal(1, operation.RouteMetric));
         Assert.Equal(new[] { "snapshot" }, fake.RequestOps);
         Assert.Equal(0, fake.MutationCount);
     }
-
     [Fact]
     public async Task FullTunnelPlanFailsClosedWhenMoreSpecificRouteWouldLeakCapture()
     {
@@ -868,6 +885,143 @@ public sealed class WindowsL3ClientTunPlatformTests
             WindowsL3ClientTunPlanner.BuildDecision(snapshot, requirements, new WindowsPlatformOptions()));
         Assert.Equal("plan.overlap", failure.Operation);
         Assert.Equal(0, fake.MutationCount);
+    }
+
+    [Fact]
+    public async Task CompactFullTunnelRejectsExistingPhysicalDefaultWithBetterEffectiveMetric()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        fake.Routes.RemoveAll(route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex && route.DestinationPrefix == "192.0.2.0/24");
+        fake.Interface(FakeWindowsL3PowerShellRunner.PhysicalIndex, "IPv4").InterfaceMetric = 3;
+        string dir = NewStateDirectory();
+        try
+        {
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            WindowsPlatformBackendException failure = await AssertApplyFailsAsync(platform, Lease(3), PlannedFullTunnel(), "route.metric-conflict");
+            Assert.Contains("would have effective metric 6", failure.Message);
+            Assert.Contains("effective metric 3", failure.Message);
+            Assert.Equal(0, fake.MutationCount);
+            Assert.Empty(fake.TunAddresses);
+            Assert.Empty(fake.FirewallRules);
+            Assert.Empty(JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task CompactFullTunnelPostApplyVerificationRejectsBypassCoverageDriftAndRestoresBaseline()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        fake.Routes.RemoveAll(route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex && route.DestinationPrefix == "192.0.2.0/24");
+        // A pre-existing non-Wintun route already covers this bypass, so the plan does not own a duplicate route for it.
+        fake.AddRoute("IPv6", "fc00::/7", FakeWindowsL3PowerShellRunner.PhysicalIndex, "::", 0, "NetMgmt");
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            string[] baselineAddresses = fake.AddressLines();
+            bool injected = false;
+            fake.BeforeSnapshot = () =>
+            {
+                if (!injected && fake.Routes.Any(route => route.DestinationPrefix == "::/0" && route.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex && route.Protocol == "NetMgmt"))
+                {
+                    fake.Routes.RemoveAll(route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex && route.DestinationPrefix == "fc00::/7");
+                    injected = true;
+                    fake.BeforeSnapshot = null;
+                }
+            };
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            WindowsPlatformBackendException failure = await AssertApplyFailsAsync(platform, Lease(3), PlannedFullTunnel(), "write.apply-verify");
+            Assert.True(injected);
+            Assert.Contains("Protected bypass prefix fc00::/7 is not fully covered", failure.Message);
+            // Compensation removes owned state but must not recreate a pre-existing (not owned) route that drifted away.
+            fake.AddRoute("IPv6", "fc00::/7", FakeWindowsL3PowerShellRunner.PhysicalIndex, "::", 0, "NetMgmt");
+            AssertBaselineTun(fake);
+            Assert.Equal(baselineRoutes, fake.RouteLines());
+            Assert.Equal(baselineAddresses, fake.AddressLines());
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task CompactFullTunnelPostApplyVerificationRejectsInjectedNonTargetRouteOutsideBypass()
+    {
+        const string leakPrefix = "198.18.0.0/24";
+        var fake = new FakeWindowsL3PowerShellRunner();
+        fake.Routes.RemoveAll(route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex && route.DestinationPrefix == "192.0.2.0/24");
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            string[] baselineAddresses = fake.AddressLines();
+            bool injected = false;
+            fake.BeforeSnapshot = () =>
+            {
+                if (!injected && fake.Routes.Any(route => route.DestinationPrefix == "0.0.0.0/0" && route.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex && route.Protocol == "NetMgmt"))
+                {
+                    fake.AddRoute("IPv4", leakPrefix, FakeWindowsL3PowerShellRunner.PhysicalIndex, "192.0.2.1", 0, "NetMgmt");
+                    injected = true;
+                    fake.BeforeSnapshot = null;
+                }
+            };
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            WindowsPlatformBackendException failure = await AssertApplyFailsAsync(platform, Lease(3), PlannedFullTunnel(), "write.apply-verify");
+            Assert.True(injected);
+            Assert.Contains("outside every protected bypass prefix", failure.Message);
+            Assert.Contains(leakPrefix, fake.Routes.Where(route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex).Select(route => route.DestinationPrefix));
+            fake.Routes.RemoveAll(route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex && route.DestinationPrefix == leakPrefix);
+            AssertBaselineTun(fake);
+            Assert.Equal(baselineRoutes, fake.RouteLines());
+            Assert.Equal(baselineAddresses, fake.AddressLines());
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task CompactFullTunnelPostApplyVerificationRejectsPhysicalDefaultMetricRegression()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        fake.Routes.RemoveAll(route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex && route.DestinationPrefix == "192.0.2.0/24");
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            string[] baselineAddresses = fake.AddressLines();
+            bool injected = false;
+            fake.BeforeSnapshot = () =>
+            {
+                if (!injected && fake.Routes.Any(route => route.DestinationPrefix == "0.0.0.0/0" && route.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex && route.Protocol == "NetMgmt"))
+                {
+                    fake.Interface(FakeWindowsL3PowerShellRunner.PhysicalIndex, "IPv4").InterfaceMetric = 3;
+                    injected = true;
+                    fake.BeforeSnapshot = null;
+                }
+            };
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            WindowsPlatformBackendException failure = await AssertApplyFailsAsync(platform, Lease(3), PlannedFullTunnel(), "write.apply-verify");
+            Assert.True(injected);
+            Assert.Contains("not worse than compact capture default effective metric", failure.Message);
+            fake.Interface(FakeWindowsL3PowerShellRunner.PhysicalIndex, "IPv4").InterfaceMetric = 25;
+            AssertBaselineTun(fake);
+            Assert.Equal(baselineRoutes, fake.RouteLines());
+            Assert.Equal(baselineAddresses, fake.AddressLines());
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
     }
 
     [Fact]
@@ -1446,7 +1600,7 @@ public sealed class WindowsL3ClientTunPlatformTests
         };
 
     [Fact]
-    public async Task FullTunnelWithIPv4RelayAndNoIPv6DefaultSkipsUnroutedIPv6BypassAndRollsBack()
+    public async Task FullTunnelWithIPv4RelayAndNoIPv6DefaultAddsOnLinkIPv6BypassesAndRollsBack()
     {
         var fake = new FakeWindowsL3PowerShellRunner();
         fake.Routes.RemoveAll(route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex && route.DestinationPrefix == "192.0.2.0/24");
@@ -1466,16 +1620,19 @@ public sealed class WindowsL3ClientTunPlatformTests
             await platform.ApplyAsync(Lease(3), plan);
 
             AssertAppliedDualStack(fake);
-            Assert.DoesNotContain(fake.Routes, route => route.DestinationPrefix == "fc00::/7");
-            string[] addedIpv6Routes = fake.MutationDetails
-                .Where(detail => detail.StartsWith("addRoute:IPv6:", StringComparison.Ordinal))
-                .Select(detail => detail.Split(':', 3)[2])
-                .ToArray();
-            string[] expectedIpv6Captures = plan.CaptureRoutes.Where(route => route.Prefix.IsIPv6).Select(route => route.Prefix.ToString()).ToArray();
-            Assert.NotEmpty(addedIpv6Routes);
-            Assert.Equal(expectedIpv6Captures.OrderBy(text => text, StringComparer.Ordinal), addedIpv6Routes.OrderBy(text => text, StringComparer.Ordinal));
-            Assert.All(addedIpv6Routes, prefix => Assert.Contains(plan.CaptureRoutes, route => route.Prefix.IsIPv6 && route.Prefix.ToString() == prefix));
-            Assert.All(fake.Routes.Where(route => route.AddressFamily == "IPv6" && route.DestinationPrefix != "fe80::/64"), route => Assert.Equal(FakeWindowsL3PowerShellRunner.TunIndex, route.InterfaceIndex));
+            Assert.Contains(fake.Routes, route => route.DestinationPrefix == "fc00::/7" && route.InterfaceIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex && route.NextHop == "::" && route.RouteMetric == 1 && route.Protocol == "NetMgmt");
+            Assert.Contains(fake.Routes, route => route.DestinationPrefix == "::/0" && route.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex && route.NextHop == "::" && route.RouteMetric == 1 && route.Protocol == "NetMgmt");
+            List<FakeWindowsL3PowerShellRunner.RouteState> addedIpv6 = fake.Routes.Where(route => route.AddressFamily == "IPv6" && route.Protocol == "NetMgmt").ToList();
+            Assert.NotEmpty(addedIpv6);
+            Assert.Single(addedIpv6, route => route.DestinationPrefix == "::/0" && route.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex);
+            Assert.All(addedIpv6.Where(route => route.DestinationPrefix != "::/0"), route =>
+            {
+                Assert.Equal(FakeWindowsL3PowerShellRunner.PhysicalIndex, route.InterfaceIndex);
+                Assert.Equal("::", route.NextHop);
+            });
+            Assert.All(addedIpv6, route => Assert.Equal(1, route.RouteMetric));
+            Assert.DoesNotContain(addedIpv6, route => route.DestinationPrefix == "fe80::/64");
+            Assert.DoesNotContain(addedIpv6, route => plan.CaptureRoutes.Any(capture => capture.Prefix.IsIPv6 && capture.Prefix.ToString() == route.DestinationPrefix));
             Assert.Equal(new[] { "Applied" }, JournalStatuses(dir));
 
             await platform.RollbackAsync();
@@ -1816,6 +1973,14 @@ public sealed class WindowsL3ClientTunPlatformTests
         IPAddress v4Address = v4 ?? (((mask & 1) != 0) ? LeaseV4 : IPAddress.Any);
         IPAddress v6Address = v6 ?? (((mask & 2) != 0) ? LeaseV6 : IPAddress.IPv6Any);
         return new L3LeaseSnapshot(leaseId, state, (byte)mask, mtu, 600, v4Address, v6Address, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(600));
+    }
+
+    private static PlatformTunPlan PlannedFullTunnel(IEnumerable<IPAddress>? relays = null)
+    {
+        IPAddress[] relayArray = relays?.ToArray() ?? new[] { RelayV4, RelayV6 };
+        ProtectionPolicy protections = ProtectionPolicy.Create(relayEndpoints: relayArray);
+        CapturePlan capturePlan = CapturePlan.Create(CaptureConfiguration.FullTunnel, protections);
+        return PlatformTunPlan.Create(capturePlan, new TunInterfaceRequest(FakeWindowsL3PowerShellRunner.TunAlias, LeaseV4, LeaseV6, 1400));
     }
 
     private static PlatformTunPlan Planned(int mask = 3, ushort mtu = 1400, IEnumerable<IPAddress>? relays = null, string alias = FakeWindowsL3PowerShellRunner.TunAlias)

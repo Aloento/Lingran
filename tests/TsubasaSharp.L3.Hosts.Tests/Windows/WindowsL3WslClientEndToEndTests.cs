@@ -14,6 +14,7 @@ using TsubasaSharp.L3.Hosts;
 using TsubasaSharp.L3.Hosts.Windows;
 using TsubasaSharp.SplitTun.Addressing;
 using TsubasaSharp.SplitTun.Platform;
+using TsubasaSharp.SplitTun.Protection;
 using TsubasaSharp.SplitTun.Routing;
 using TsubasaSharp.Tun.Primitives;
 using Xunit;
@@ -30,9 +31,13 @@ namespace TsubasaSharp.L3.Hosts.Tests;
 /// own namespace. Moving the WSL vNIC into the gateway namespace makes the listener reachable from Windows while the
 /// client lease address is not local to the Linux stack, so de-NATted returns reach the server TUN and the client
 /// Wintun; the single-host Windows Wintun/WinDivert topology remains covered separately (and its local-address shadow
-/// blocker is documented in WindowsL3EndToEndTests). The client split capture covers only the target/denied /32 and
-/// /128 fixtures, so normal Windows sockets and ICMP use the production capture routes with no socket forcing.
-/// Nothing leaves the runner: the Linux target namespace owns the destination addresses on loopback.
+/// blocker is documented in WindowsL3EndToEndTests). In split mode the client capture covers only the target/denied
+/// /32 and /128 fixtures. With TSUBASHARP_L3_WINDOWS_WSL_E2E_FULL_TUNNEL=1 it uses production
+/// CaptureConfiguration.FullTunnel: the Windows platform installs compact 0.0.0.0/0 and ::/0 capture defaults on
+/// Wintun plus explicit protected bypass routes outside TUN (the test pins the Azure host-service prefix
+/// 168.63.129.16/32 through the production PlatformReservedPrefixes option). In both modes normal Windows sockets
+/// and ICMP use the production capture routes with no socket forcing. Nothing leaves the runner: the Linux target
+/// namespace owns the destination addresses on loopback.
 /// </summary>
 [Collection("WindowsWinDivertRealGates")]
 public sealed class WindowsL3WslClientEndToEndTests
@@ -41,6 +46,8 @@ public sealed class WindowsL3WslClientEndToEndTests
     private const string StateDirVariable = "TSUBASHARP_L3_WINDOWS_WSL_STATE_DIR";
     private const string EvidenceVariable = "TSUBASHARP_L3_WINDOWS_E2E_EVIDENCE";
     private const string Ipv6Variable = "TSUBASHARP_L3_WINDOWS_WSL_E2E_IPV6";
+    private const string FullTunnelVariable = "TSUBASHARP_L3_WINDOWS_WSL_E2E_FULL_TUNNEL";
+    private const string FullTunnelReservedV4 = "168.63.129.16/32";
     private const string AllowedV4 = "8.8.8.8";
     private const string AllowedV6 = "2606:4700:4700::1111";
     private const string DeniedV4 = "1.1.1.1";
@@ -447,6 +454,9 @@ public sealed class WindowsL3WslClientEndToEndTests
         if (!Path.IsPathFullyQualified(stateDir)) throw new InvalidOperationException(StateDirVariable + " must be an absolute Windows path.");
         Directory.CreateDirectory(stateDir);
         bool dualStack = string.Equals(Environment.GetEnvironmentVariable(Ipv6Variable), "1", StringComparison.Ordinal);
+        bool fullTunnel = string.Equals(Environment.GetEnvironmentVariable(FullTunnelVariable), "1", StringComparison.Ordinal);
+        if (fullTunnel && !dualStack) throw new InvalidOperationException(FullTunnelVariable + "=1 requires " + Ipv6Variable + "=1 because full tunnel captures both IPv4 and IPv6.");
+        string captureMode = fullTunnel ? "full-tunnel-compact-defaults" : "target-and-denied-split";
         string wintunDll = ResolveWintunDll();
         string suffix = Guid.NewGuid().ToString("N")[..8];
         string clientTunName = "tsl3wslc" + suffix;
@@ -458,13 +468,14 @@ public sealed class WindowsL3WslClientEndToEndTests
         WindowsL3PowerShellSession? readinessSession = null;
         var clientTunWrites = new ConcurrentQueue<string>();
         WindowsL3WslObservedClientPlatform? platformObserver = null;
+        WindowsL3Route[]? fullTunnelAddedBypassRoutes = null;
         string? productFirewallToken = null;
         var productFirewallRuleNames = new List<string>();
         bool productFirewallCleanupVerified = false;
         bool testCompleted = false;
         try
         {
-            Emit($"WSL_E2E_ACTIVE OS={RuntimeInformation.OSDescription} elevated={Environment.IsPrivilegedProcess} msquic=1 wintun={wintunDll} stateDir={stateDir} dualStack={dualStack}");
+            Emit($"WSL_E2E_ACTIVE OS={RuntimeInformation.OSDescription} elevated={Environment.IsPrivilegedProcess} msquic=1 wintun={wintunDll} stateDir={stateDir} dualStack={dualStack} captureMode={captureMode}");
             string readyPath = Path.Combine(stateDir, "ready.json");
             string failurePath = Path.Combine(stateDir, "gateway-failure.txt");
             var readyWait = Stopwatch.StartNew();
@@ -495,6 +506,10 @@ public sealed class WindowsL3WslClientEndToEndTests
                 capturePrefixes.Add(IpPrefix.Parse(AllowedV6 + "/128"));
                 capturePrefixes.Add(IpPrefix.Parse(DeniedV6 + "/128"));
             }
+            IpPrefix[] fullTunnelReservedPrefixes = fullTunnel ? [IpPrefix.Parse(FullTunnelReservedV4)] : [];
+            // Pin the same local-interface snapshot the host planner resolves at confirm time so this test can
+            // independently reconstruct the semantic full-tunnel plan and compare it with the applied routes.
+            IReadOnlyList<LocalInterface> pinnedLocalInterfaces = fullTunnel ? ResolveLocalInterfacesForPlan() : [];
             // Create the real Wintun adapter ahead of the handshake and let Windows finish its asynchronous adapter/
             // auto-configuration (link-local/APIPA/routes) before the platform transaction snapshots the baseline.
             // The same pre-warmed PowerShell worker is later handed to the production platform, so readiness polling
@@ -514,7 +529,7 @@ public sealed class WindowsL3WslClientEndToEndTests
             }
             var readinessBackend = new WindowsL3ClientTunBackend(readinessSession, options: null);
             var readinessClock = Stopwatch.StartNew();
-            _ = await WaitForStableAdapterBaselineAsync(readinessBackend, clientTunName, TimeSpan.FromSeconds(75));
+            WindowsL3Snapshot baselineSnapshot = await WaitForStableAdapterBaselineAsync(readinessBackend, clientTunName, TimeSpan.FromSeconds(75));
             Emit($"WSL_E2E_ADAPTER_BASELINE_STABLE interface={clientTunName} wait_ms={readinessClock.ElapsedMilliseconds} min_settle_ms=12000 stable_reads=5 poll_ms=400 tentative_rejected=True");
             var clientOptions = new L3TunHostOptions
             {
@@ -522,9 +537,11 @@ public sealed class WindowsL3WslClientEndToEndTests
                 ServerName = serverName,
                 TrustRoots = [trustRoot],
                 BearerToken = bearerToken,
-                Capture = CaptureConfiguration.Split(capturePrefixes.ToArray()),
+                Capture = fullTunnel ? CaptureConfiguration.FullTunnel : CaptureConfiguration.Split(capturePrefixes.ToArray()),
                 StateDirectory = clientStateDir,
                 InterfaceName = clientTunName,
+                LocalInterfaces = fullTunnel ? pinnedLocalInterfaces : null,
+                PlatformReservedPrefixes = fullTunnel ? fullTunnelReservedPrefixes : null,
                 RequestedMtu = L3LeaseOptions.CreateDefault(L3AddressFamilies.All).Mtu,
                 WintunDllPath = wintunDll,
                 WindowsWintunMode = WintunAdapterMode.Create,
@@ -565,17 +582,37 @@ public sealed class WindowsL3WslClientEndToEndTests
                 Assert.True(L3AddressFamilies.Contains(lease.FamilyMask, L3AddressFamilies.IPv6), "lease has no IPv6 family.");
                 Assert.NotNull(leaseV6);
             }
+            PlatformTunPlan? fullTunnelPlan = null;
+            if (fullTunnel)
+            {
+                ProtectionPolicy fullTunnelProtections = ProtectionPolicy.Create(
+                    remotePrivateOptIns: null,
+                    relayEndpoints: [IPAddress.Parse(wslIp)],
+                    localInterfaces: pinnedLocalInterfaces,
+                    platformReservedPrefixes: fullTunnelReservedPrefixes);
+                CapturePlan fullTunnelCapture = CapturePlan.Create(CaptureConfiguration.FullTunnel, fullTunnelProtections);
+                Assert.Equal(CaptureMode.FullTunnel, fullTunnelCapture.Capture.Mode);
+                foreach (string target in new[] { AllowedV4, DeniedV4, AllowedV6, DeniedV6 })
+                    Assert.True(fullTunnelCapture.Capture.CapturesDestination(IPAddress.Parse(target)), "full tunnel plan does not capture " + target);
+                fullTunnelPlan = PlatformTunPlan.Create(fullTunnelCapture, new TunInterfaceRequest(clientTunName, leaseV4, leaseV6, lease.Mtu));
+            }
             (uint clientIndex, string clientStatus) = await WaitForAdapterAsync(host, clientHost.InterfaceName);
             await WaitUntilBindableAsync(host, leaseV4, clientIndex, TimeSpan.FromSeconds(15));
             IReadOnlyList<L3WindowsRouteInfo> routes4 = await host.GetRoutesAsync(false);
-            Assert.Contains(routes4, r => r.DestinationPrefix == AllowedV4 + "/32" && r.InterfaceIndex == clientIndex);
-            Assert.Contains(routes4, r => r.DestinationPrefix == DeniedV4 + "/32" && r.InterfaceIndex == clientIndex);
+            if (!fullTunnel)
+            {
+                Assert.Contains(routes4, r => r.DestinationPrefix == AllowedV4 + "/32" && r.InterfaceIndex == clientIndex);
+                Assert.Contains(routes4, r => r.DestinationPrefix == DeniedV4 + "/32" && r.InterfaceIndex == clientIndex);
+            }
             if (dualStack && leaseV6 is not null)
             {
                 await WaitUntilBindableAsync(host, leaseV6, clientIndex, TimeSpan.FromSeconds(15));
-                IReadOnlyList<L3WindowsRouteInfo> routes6 = await host.GetRoutesAsync(true);
-                Assert.Contains(routes6, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix.StartsWith("2606:4700:4700::1111", StringComparison.OrdinalIgnoreCase));
-                Assert.Contains(routes6, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix.StartsWith("2606:4700:4700::1112", StringComparison.OrdinalIgnoreCase));
+                if (!fullTunnel)
+                {
+                    IReadOnlyList<L3WindowsRouteInfo> routes6 = await host.GetRoutesAsync(true);
+                    Assert.Contains(routes6, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix.StartsWith("2606:4700:4700::1111", StringComparison.OrdinalIgnoreCase));
+                    Assert.Contains(routes6, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix.StartsWith("2606:4700:4700::1112", StringComparison.OrdinalIgnoreCase));
+                }
             }
             // Windows default inbound firewall rules do not reliably deliver translated ICMP Destination Unreachable
             // errors to the tunnel sockets. The production Windows client platform now owns the scoped inbound
@@ -606,7 +643,11 @@ public sealed class WindowsL3WslClientEndToEndTests
             {
                 AssertRawProductFirewallRule(firewallLines, firewallRuleName6, "ICMPv6", "58", 1, clientTunName, leaseV6);
             }
-            Emit($"WSL_E2E_CLIENT_READY interface='{clientHost.InterfaceName}' index={clientIndex} status='{clientStatus}' leaseV4={leaseV4} leaseV6={leaseV6} mtu={lease.Mtu} platformApplied=True server={wslIp}:{port} capture=target-and-denied-split");
+            if (fullTunnel)
+            {
+                fullTunnelAddedBypassRoutes = AssertFullTunnelApplied(baselineSnapshot, appliedSnapshot, (int)clientIndex, fullTunnelPlan!, wslIp);
+            }
+            Emit($"WSL_E2E_CLIENT_READY interface='{clientHost.InterfaceName}' index={clientIndex} status='{clientStatus}' leaseV4={leaseV4} leaseV6={leaseV6} mtu={lease.Mtu} platformApplied=True server={wslIp}:{port} capture={captureMode}");
 
             // ================= IPv4 UDP echo: normal Windows socket -> production capture route -> client Wintun -> QUIC -> WSL Linux gateway -> target
             byte[] udpRequest = Encoding.UTF8.GetBytes("win-wsl-udp4");
@@ -863,7 +904,28 @@ public sealed class WindowsL3WslClientEndToEndTests
             Assert.Equal(L3TunHostState.Faulted, clientHost.State);
             Assert.True(clientHost.PlatformApplied, "unexpected session loss must keep the client TUN/capture routes in place until explicit stop.");
             Assert.Equal("l3.session_closed", clientHost.LastErrorCode);
-            Emit("WSL_E2E_BLACKHOLE_AFTER_SERVER_SHUTDOWN client_state=Faulted platform_kept=True last_error=l3.session_closed");
+            IReadOnlyList<L3WindowsRouteInfo> heldRoutes4 = await host.GetRoutesAsync(false);
+            if (fullTunnel)
+            {
+                Assert.Contains(heldRoutes4, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == "0.0.0.0/0");
+                IReadOnlyList<L3WindowsRouteInfo> heldRoutes6 = await host.GetRoutesAsync(true);
+                Assert.Contains(heldRoutes6, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == "::/0");
+            }
+            else
+            {
+                Assert.Contains(heldRoutes4, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == AllowedV4 + "/32");
+            }
+            // Blackhole proof for captured destinations: while the host is Faulted the Wintun capture routes remain,
+            // no traffic falls back to a physical path, and a fresh real TCP connect receives no response.
+            await AssertTcpDeniedAsync(leaseV4, IPAddress.Parse(AllowedV4), TcpPort, 1500);
+            bool blackholeV6TimedOut = false;
+            if (dualStack && leaseV6 is not null)
+            {
+                await AssertTcpDeniedAsync(leaseV6, IPAddress.Parse(AllowedV6), TcpPort, 1500);
+                blackholeV6TimedOut = true;
+            }
+            Emit($"WSL_E2E_BLACKHOLE_AFTER_SERVER_SHUTDOWN client_state=Faulted platform_kept=True last_error=l3.session_closed capture_mode={captureMode} capture_routes_retained=True");
+            Emit($"WSL_E2E_CAPTURE_BLACKHOLE_NO_LEAK_VERIFIED connect_v4={AllowedV4}:{TcpPort} timeout_v4=True connect_v6={AllowedV6}:{TcpPort} timeout_v6={blackholeV6TimedOut} physical_fallback=False scope=captured_destinations");
 
             L3TunHost stopping = clientHost;
             await stopping.StopAsync();
@@ -872,8 +934,17 @@ public sealed class WindowsL3WslClientEndToEndTests
             Assert.False(stopping.PlatformApplied, "explicit stop must clear the applied client platform transaction.");
             Assert.DoesNotContain(await host.GetAdaptersAsync(), a => string.Equals(a.Name, clientTunName, StringComparison.OrdinalIgnoreCase));
             IReadOnlyList<L3WindowsRouteInfo> finalRoutes4 = await host.GetRoutesAsync(false);
-            Assert.DoesNotContain(finalRoutes4, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == AllowedV4 + "/32");
-            Assert.DoesNotContain(finalRoutes4, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == DeniedV4 + "/32");
+            if (fullTunnel)
+            {
+                Assert.DoesNotContain(finalRoutes4, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == "0.0.0.0/0");
+                IReadOnlyList<L3WindowsRouteInfo> finalRoutes6 = await host.GetRoutesAsync(true);
+                Assert.DoesNotContain(finalRoutes6, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == "::/0");
+            }
+            else
+            {
+                Assert.DoesNotContain(finalRoutes4, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == AllowedV4 + "/32");
+                Assert.DoesNotContain(finalRoutes4, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == DeniedV4 + "/32");
+            }
             // The platform owns and disposes the pre-warmed session it was handed on stop; verify rollback through a fresh
             // product snapshot session rather than reusing the disposed readiness session.
             WindowsL3Snapshot rolledBackSnapshot;
@@ -886,6 +957,12 @@ public sealed class WindowsL3WslClientEndToEndTests
             }
             Assert.True(rolledBackSnapshot.FirewallAccessible, "Windows Firewall state was unexpectedly inaccessible after client rollback: " + rolledBackSnapshot.FirewallError);
             Assert.DoesNotContain(rolledBackSnapshot.FirewallRules, r => productFirewallRuleNames.Contains(r.Name, StringComparer.Ordinal));
+            if (fullTunnel)
+            {
+                Assert.NotNull(fullTunnelAddedBypassRoutes);
+                AssertNoFullTunnelRouteResidue(rolledBackSnapshot, fullTunnelAddedBypassRoutes!, (int)clientIndex);
+                Emit($"WSL_E2E_FULL_TUNNEL_ROLLBACK_VERIFIED bypass_owned_routes_removed={fullTunnelAddedBypassRoutes!.Length} capture_tun_routes_removed=True no_owned_route_residue=True");
+            }
             string firewallAbsence = await RunPowerShellAsync("$rules = @(Get-CimInstance -Namespace 'root/StandardCimv2' -ClassName 'MSFT_NetFirewallRule' -ErrorAction Stop | Where-Object { $_.ElementName -like 'TsubasaSharp-L3-*' } | Where-Object { @((Get-NetFirewallInterfaceFilter -AssociatedNetFirewallRule $_ -ErrorAction Stop).InterfaceAlias) -contains '" + clientTunName + "' }); if ($rules.Count -eq 0) { 'absent' } else { 'present:' + ($rules.ElementName -join ',') }", required: true);
             if (!firewallAbsence.Contains("absent", StringComparison.Ordinal) || firewallAbsence.Contains("present:", StringComparison.Ordinal))
                 throw new XunitException("Product-owned ICMP firewall rules were not removed by client rollback: " + firewallAbsence);
@@ -896,7 +973,7 @@ public sealed class WindowsL3WslClientEndToEndTests
             productFirewallCleanupVerified = true;
             Emit("WSL_E2E_CLIENT_ROLLBACK_VERIFIED adapter_removed=True capture_routes_removed=True lease_addresses_removed=True product_owned_firewall_rules_removed=True");
             WriteMarker(stateDir, "client-done", "client-done");
-            Emit($"WSL_E2E_FULL_VERIFIED client_tun=True client_platform=True quic=True server_stack=wsl2_linux_kernel gateway_linux=True nat44=True tcp4_echo=True udp4_echo=True icmp4_echo=True icmp4_error=True policy_deny4=True client_rollback=True ipv6_host_e2e={dualStack} ipv6_gateway_wsl={dualStack} firewall_allowance=product_owned_scoped_icmpv4_type3_and_icmpv6_type1 windows_windivert_gateway_host_path=E2E_STAGE_B_ONLY windows_server_same_topology=blocked_container_driver_install_single_host_lease_local");
+            Emit($"WSL_E2E_FULL_VERIFIED client_tun=True client_platform=True quic=True server_stack=wsl2_linux_kernel gateway_linux=True nat44=True tcp4_echo=True udp4_echo=True icmp4_echo=True icmp4_error=True policy_deny4=True client_rollback=True ipv6_host_e2e={dualStack} ipv6_gateway_wsl={dualStack} capture_mode={captureMode} full_tunnel={fullTunnel} platform_reserved={(fullTunnel ? FullTunnelReservedV4 : "none")} firewall_allowance=product_owned_scoped_icmpv4_type3_and_icmpv6_type1 windows_windivert_gateway_host_path=E2E_STAGE_B_ONLY windows_server_same_topology=blocked_container_driver_install_single_host_lease_local");
             testCompleted = true;
         }
         catch (Exception exception)
@@ -961,6 +1038,99 @@ public sealed class WindowsL3WslClientEndToEndTests
                 throw new XunitException($"Product-owned ICMP firewall rules cleanup was not verified (state={firewallCleanup}).");
             }
         }
+    }
+
+    private static IReadOnlyList<LocalInterface> ResolveLocalInterfacesForPlan()
+    {
+        var interfaces = new List<LocalInterface>();
+        foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (adapter.OperationalStatus != OperationalStatus.Up || adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                continue;
+            foreach (UnicastIPAddressInformation unicast in adapter.GetIPProperties().UnicastAddresses)
+            {
+                if (unicast.Address.AddressFamily is AddressFamily.InterNetwork or AddressFamily.InterNetworkV6)
+                    interfaces.Add(new LocalInterface(unicast.Address, unicast.PrefixLength));
+            }
+        }
+        return interfaces;
+    }
+
+    private static int InterfaceMetric(WindowsL3Snapshot snapshot, int interfaceIndex, string addressFamily)
+    {
+        WindowsL3IpInterface row = snapshot.IpInterfaces.First(candidate => candidate.InterfaceIndex == interfaceIndex
+            && string.Equals(candidate.AddressFamily, addressFamily, StringComparison.OrdinalIgnoreCase));
+        return row.Metric;
+    }
+
+    private static string RouteKey(WindowsL3Route route)
+        => string.Join("|", route.InterfaceIndex, route.AddressFamily, route.Prefix, route.NextHop, route.RouteMetric, route.Protocol);
+
+    private static void AssertNoFullTunnelRouteResidue(WindowsL3Snapshot rolledBack, WindowsL3Route[] addedBypassRoutes, int clientIndex)
+    {
+        Assert.DoesNotContain(rolledBack.Routes, route => route.InterfaceIndex == clientIndex);
+        HashSet<string> addedKeys = addedBypassRoutes.Select(RouteKey).ToHashSet(StringComparer.Ordinal);
+        WindowsL3Route[] remaining = rolledBack.Routes.Where(route => addedKeys.Contains(RouteKey(route))).ToArray();
+        Assert.True(remaining.Length == 0, "Platform-owned full-tunnel bypass routes remain after rollback: "
+            + string.Join(", ", remaining.Select(route => route.InterfaceIndex + ":" + route.Prefix + "->" + route.NextHop)));
+    }
+
+    private WindowsL3Route[] AssertFullTunnelApplied(WindowsL3Snapshot baseline, WindowsL3Snapshot applied, int clientIndex, PlatformTunPlan plan, string relayV4)
+    {
+        WindowsL3Route[] added = applied.Routes
+            .Where(route => !baseline.Routes.Any(existing => RouteKey(existing) == RouteKey(route)))
+            .ToArray();
+        WindowsL3Route[] addedTunDefaults = added.Where(route => route.InterfaceIndex == clientIndex && route.Prefix.PrefixLength == 0).ToArray();
+        Assert.Equal(2, addedTunDefaults.Length);
+        WindowsL3Route default4 = Assert.Single(addedTunDefaults, route => route.Prefix == IpPrefix.IPv4All);
+        WindowsL3Route default6 = Assert.Single(addedTunDefaults, route => route.Prefix == IpPrefix.IPv6All);
+        Assert.Equal(IPAddress.Any, default4.NextHop);
+        Assert.Equal(IPAddress.IPv6Any, default6.NextHop);
+        Assert.All(addedTunDefaults, route => Assert.Equal(1, route.RouteMetric));
+        Assert.All(addedTunDefaults, route => Assert.Equal("NetMgmt", route.Protocol, ignoreCase: true));
+        Assert.All(added.Where(route => route.InterfaceIndex == clientIndex && route.Prefix.PrefixLength > 0), route =>
+            Assert.Contains(plan.BypassRoutes, bypass => bypass.Prefix.IsIPv4 == route.Prefix.IsIPv4
+                && bypass.Prefix.PrefixLength <= route.Prefix.PrefixLength
+                && IpPrefixMath.Intersect([route.Prefix], [bypass.Prefix]).Length != 0));
+
+        WindowsL3Route[] addedBypass = added.Where(route => route.InterfaceIndex != clientIndex
+            && string.Equals(route.Protocol, "NetMgmt", StringComparison.OrdinalIgnoreCase)).ToArray();
+        Assert.NotEmpty(addedBypass);
+        Assert.All(addedBypass, route => Assert.Contains(plan.BypassRoutes, bypass => bypass.Prefix.IsIPv4 == route.Prefix.IsIPv4
+            && bypass.Prefix.PrefixLength <= route.Prefix.PrefixLength
+            && IpPrefixMath.Intersect([route.Prefix], [bypass.Prefix]).Length != 0));
+
+        IpPrefix[] nonTunPrefixes4 = applied.Routes.Where(route => route.InterfaceIndex != clientIndex && route.Prefix.IsIPv4 && route.Prefix.PrefixLength > 0).Select(route => route.Prefix).ToArray();
+        IpPrefix[] nonTunPrefixes6 = applied.Routes.Where(route => route.InterfaceIndex != clientIndex && !route.Prefix.IsIPv4 && route.Prefix.PrefixLength > 0).Select(route => route.Prefix).ToArray();
+        foreach (PlatformRouteRequirement bypass in plan.BypassRoutes)
+        {
+            IpPrefix[] covering = bypass.Prefix.IsIPv4 ? nonTunPrefixes4 : nonTunPrefixes6;
+            Assert.True(IpPrefixMath.Subtract([bypass.Prefix], covering).Length == 0,
+                $"Protected full-tunnel bypass prefix {bypass.Prefix} is not fully covered by non-TUN routes with prefix length > 0.");
+        }
+        IpPrefix relayPrefix = IpPrefix.Create(IPAddress.Parse(relayV4), 32);
+        Assert.True(IpPrefixMath.Subtract([relayPrefix], nonTunPrefixes4).Length == 0,
+            $"Full-tunnel relay endpoint {relayV4}/32 is not covered by a non-TUN IPv4 route.");
+
+        foreach (string targetText in new[] { AllowedV4, DeniedV4, AllowedV6, DeniedV6 })
+        {
+            IPAddress target = IPAddress.Parse(targetText);
+            bool targetIsV4 = target.AddressFamily == AddressFamily.InterNetwork;
+            Assert.DoesNotContain(applied.Routes, route => route.InterfaceIndex != clientIndex && route.Prefix.IsIPv4 == targetIsV4
+                && route.Prefix.PrefixLength > 0 && route.Prefix.Contains(target));
+        }
+
+        int tunEffective4 = InterfaceMetric(applied, clientIndex, "IPv4") + default4.RouteMetric;
+        int tunEffective6 = InterfaceMetric(applied, clientIndex, "IPv6") + default6.RouteMetric;
+        foreach (WindowsL3Route physicalDefault in applied.Routes.Where(route => route.InterfaceIndex != clientIndex && route.Prefix.PrefixLength == 0))
+        {
+            int physicalEffective = InterfaceMetric(applied, physicalDefault.InterfaceIndex, physicalDefault.AddressFamily) + physicalDefault.RouteMetric;
+            int tunEffective = physicalDefault.Prefix.IsIPv4 ? tunEffective4 : tunEffective6;
+            Assert.True(tunEffective < physicalEffective,
+                $"Full-tunnel default {physicalDefault.Prefix} on interface {physicalDefault.InterfaceIndex} has effective metric {physicalEffective}, not worse than the Wintun capture default effective metric {tunEffective}.");
+        }
+        Emit($"WSL_E2E_FULL_TUNNEL_ROUTES_VERIFIED capture_defaults=0.0.0.0/0,::/0 tun_capture_routes=2 tun_effective_metric_v4={tunEffective4} tun_effective_metric_v6={tunEffective6} bypass_plan_prefixes={plan.BypassRoutes.Length} bypass_routes_owned_added={addedBypass.Length} all_bypass_prefixes_covered=True relay_v4_covered_by_non_tun=True target_more_specific_non_tun_routes=0 platform_reserved={FullTunnelReservedV4}");
+        return addedBypass;
     }
 
     private static void AssertProductFirewallRule(WindowsL3Snapshot snapshot, string name, string protocol, int icmpType, string interfaceAlias, IPAddress localAddress)
