@@ -60,7 +60,13 @@ public static class UdpFecProtocol
     /// <summary>Default target residual block failure probability for block parity selection.</summary>
     public const double DefaultTargetResidual = 0.002;
     /// <summary>Default maximum repair-to-data overhead ratio for UDP-FEC blocks.</summary>
-    public const double DefaultMaxOverheadRatio = 0.25;
+    /// <remarks>
+    /// At k=64 and the default 0.002 residual target, the smallest repair count is r=10 at 5% loss,
+    /// r=17 at 10%, r=31 at 20% and r=70 at 40% loss. The 1.25 ratio allows up to r=80 at k=64 so
+    /// the default policy can meet its target across the 0-40% loss range; at zero loss r=0, and
+    /// parity is only emitted after the connection loss estimate reaches tailMinLoss.
+    /// </remarks>
+    public const double DefaultMaxOverheadRatio = 1.25;
     /// <summary>Default reserved report interval in milliseconds (UDP_FEC_REPORT is not emitted yet).</summary>
     public const int DefaultReportIntervalMs = 50;
     /// <summary>Default per-flow per-direction receive memory window in bytes.</summary>

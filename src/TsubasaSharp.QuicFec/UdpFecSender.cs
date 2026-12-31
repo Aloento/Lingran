@@ -14,6 +14,7 @@ public sealed class UdpFecSender
     private readonly uint _flowTag;
     private readonly UdpFecOptions _options;
     private readonly FecLossEstimator _loss;
+    private double _lossEstimate;
     private readonly int _kMax;
     private readonly int _rMax;
     private readonly int _maxSymbolBytes;
@@ -73,6 +74,7 @@ public sealed class UdpFecSender
         _maxCodedPayload = _maxSymbolBytes - 2;
         _maxTailPayload = options.SmallDatagramBytes == 0 ? 0 : Math.Max(0, Math.Min(options.SmallDatagramBytes, _maxCodedPayload));
         _loss = new FecLossEstimator(initialLossProbability, lossWindowBlocks);
+        _lossEstimate = _loss.Estimate;
         _blockBuffer = new byte[_kMax * _maxSymbolBytes];
         _blockLengths = new ushort[_kMax];
         _parityScratch = new byte[_maxSymbolBytes];
@@ -82,7 +84,7 @@ public sealed class UdpFecSender
     /// <summary>24-bit flow tag written into every emitted datagram.</summary>
     public uint FlowTag => _flowTag;
     /// <summary>Current upper-bound loss estimate used for tail and block decisions.</summary>
-    public double LossEstimate { get { lock (_sync) return _loss.Estimate; } }
+    public double LossEstimate { get { lock (_sync) return _lossEstimate; } }
     /// <summary>Negotiated/configured maximum data symbols per block.</summary>
     public int EffectiveMaxBlockK => _kMax;
     /// <summary>Negotiated/configured maximum repair symbols per block.</summary>
@@ -119,7 +121,13 @@ public sealed class UdpFecSender
     {
         if (total <= 0) return;
         if (lost < 0 || lost > total) throw new ArgumentOutOfRangeException(nameof(lost), "Loss samples require 0 <= lost <= total.");
-        lock (_sync) _loss.ObserveBlock(lost, total);
+        lock (_sync)
+        {
+            _loss.ObserveBlock(lost, total);
+            // Cache the Wilson upper bound once per 250 ms observation instead of recomputing its
+            // square root inside every Send on the per-datagram hot path.
+            _lossEstimate = _loss.Estimate;
+        }
     }
 
     /// <summary>
@@ -159,7 +167,7 @@ public sealed class UdpFecSender
 
     private bool SendTail(ReadOnlySpan<byte> payload, long nowMs, UdpFecSendCallback send)
     {
-        bool eligible = _maxTailPayload > 0 && payload.Length <= _maxTailPayload && _loss.Estimate >= _options.TailMinLoss;
+        bool eligible = _maxTailPayload > 0 && payload.Length <= _maxTailPayload && _lossEstimate >= _options.TailMinLoss;
         if (!eligible)
         {
             EmitPlain(payload, send);
@@ -191,7 +199,7 @@ public sealed class UdpFecSender
 
     private bool SendBlock(ReadOnlySpan<byte> payload, long nowMs, UdpFecSendCallback send)
     {
-        if (payload.Length > _maxCodedPayload || _loss.Estimate < _options.TailMinLoss)
+        if (payload.Length > _maxCodedPayload || _lossEstimate < _options.TailMinLoss)
         {
             EmitPlain(payload, send);
             return false;
@@ -234,7 +242,7 @@ public sealed class UdpFecSender
         for (int i = 0; i < k; i++)
             _blockBuffer.AsSpan(i * _maxSymbolBytes + _blockLengths[i], width - _blockLengths[i]).Clear();
         int repairCount = _rMax <= 0 ? 0 : FecRedundancy.ChooseRepairCount(
-            k, _loss.Estimate, _options.TargetResidual, _rMax, _options.MaxOverheadRatio);
+            k, _lossEstimate, _options.TargetResidual, _rMax, _options.MaxOverheadRatio);
         Span<byte> repairHeader = stackalloc byte[UdpFecProtocol.CodedHeaderLength];
         for (int row = 0; row < repairCount; row++)
         {

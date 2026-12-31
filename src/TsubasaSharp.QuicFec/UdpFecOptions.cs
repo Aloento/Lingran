@@ -17,7 +17,7 @@ public sealed class UdpFecOptions
     /// <summary>Explicit opt-in for <c>ts1-quic-udp-fec/1</c>; default <see langword="false"/>.</summary>
     public bool Enabled { get; init; }
     /// <summary>Protection mode: tail repetition, adaptive block parity, or both.</summary>
-    public UdpFecMode Mode { get; init; } = UdpFecMode.Tail;
+    public UdpFecMode Mode { get; init; } = UdpFecMode.Both;
     /// <summary>Largest UDP payload in bytes eligible for tail repetition; 0 disables tail repetition.</summary>
     public int SmallDatagramBytes { get; init; } = UdpFecProtocol.DefaultSmallDatagramBytes;
     /// <summary>Per-flow token-bucket quota for tail-replicated packets per second.</summary>
@@ -36,7 +36,7 @@ public sealed class UdpFecOptions
     public int BlockFlushMs { get; init; } = UdpFecProtocol.DefaultBlockFlushMs;
     /// <summary>Target residual block failure probability; range 0.0001..0.05, default 0.002.</summary>
     public double TargetResidual { get; init; } = UdpFecProtocol.DefaultTargetResidual;
-    /// <summary>Maximum repair/data ratio per block; range 0..1.25, default 0.25.</summary>
+    /// <summary>Maximum repair/data ratio per block; range 0..1.25, default 1.25.</summary>
     public double MaxOverheadRatio { get; init; } = UdpFecProtocol.DefaultMaxOverheadRatio;
     /// <summary>Reserved report interval for future UDP_FEC_REPORT; range 20..200 ms, default 50.</summary>
     public int ReportIntervalMs { get; init; } = UdpFecProtocol.DefaultReportIntervalMs;

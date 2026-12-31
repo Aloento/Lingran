@@ -930,4 +930,81 @@ public sealed class UdpFecBlockTests
         receiver.Dispose();
         Assert.Equal(0, credit.UsedBytes);
     }
+
+    [Fact]
+    public void Default_parity_policy_meets_target_residual_up_to_40_percent_loss()
+    {
+        UdpFecOptions defaults = new();
+        Assert.Equal(UdpFecMode.Both, defaults.Mode);
+        Assert.Equal(1.25, defaults.MaxOverheadRatio);
+        Assert.Equal(1.25, UdpFecProtocol.DefaultMaxOverheadRatio);
+        double[] losses = { 0.0, 0.005, 0.01, 0.02, 0.05, 0.10, 0.20, 0.40 };
+        int[] expected = { 0, 3, 4, 6, 10, 17, 31, 70 };
+        for (int i = 0; i < losses.Length; i++)
+        {
+            int r = FecRedundancy.ChooseRepairCount(64, losses[i], defaults.TargetResidual,
+                defaults.MaxParityR, defaults.MaxOverheadRatio, out bool met);
+            Assert.True(met, "default policy must meet targetResidual at loss " + losses[i]);
+            Assert.Equal(expected[i], r);
+        }
+        // The previous 0.25 default capped r at 16, which misses the 0.002 target from 10% loss onward.
+        int capped = FecRedundancy.ChooseRepairCount(64, 0.10, defaults.TargetResidual,
+            defaults.MaxParityR, 0.25, out bool cappedMet);
+        Assert.Equal(16, capped);
+        Assert.False(cappedMet);
+    }
+
+    [Fact]
+    public void Default_both_mode_block_protects_bulk_at_20_percent_loss_and_releases_pooled_buffers()
+    {
+        UdpFecOptions options = new() { Enabled = true };
+        Assert.Equal(UdpFecMode.Both, options.Mode);
+        UdpFecSender sender = new(0x010203, options, options.ToCapabilities(), 1439,
+            initialLossProbability: 0.20, lossWindowBlocks: 8);
+        DatagramSink sink = new();
+        byte[][] payloads = Enumerable.Range(0, 64).Select(i => Payload((byte)(40 + i), 1100)).ToArray();
+        for (int i = 0; i < payloads.Length; i++)
+            Assert.True(sender.Send(payloads[i], 1000, sink.Send));
+        int expectedRepair = FecRedundancy.ChooseRepairCount(64, 0.20, options.TargetResidual,
+            sender.EffectiveMaxParityR, options.MaxOverheadRatio, out bool met);
+        Assert.True(met);
+        Assert.Equal(31, expectedRepair);
+        Assert.Equal(64, sender.BlockEncoded);
+        Assert.Equal(1, sender.BlocksClosed);
+        Assert.Equal(expectedRepair, sender.RepairSymbolsSent);
+        Assert.Equal(64 + expectedRepair, sink.Datagrams.Count);
+        Assert.Equal(0, sender.TailEncoded);
+
+        var delivered = new List<byte[]>();
+        var credit = new FecReceiveCredit(options.ConnectionWindowBytes);
+        UdpFecReceiver receiver = NewReceiver(options, delivered, credit, srtMs: 120, maxDatagrams: 128);
+        int droppedData = 0, droppedParity = 0, sequence = 0;
+        foreach (byte[] datagram in sink.Datagrams)
+        {
+            Assert.True(UdpFecDatagramCodec.TryDecode(datagram, out UdpFecDatagramHeader header, out _, out _));
+            bool drop = header.Kind == 1 ? header.SymbolIndex % 5 == 0 : header.SymbolIndex % 7 == 0;
+            if (drop)
+            {
+                if (header.Kind == 1) droppedData++; else droppedParity++;
+                continue;
+            }
+            receiver.OnDatagram(datagram, 2000 + sequence++);
+        }
+        Assert.Equal(13, droppedData);
+        Assert.Equal((expectedRepair + 6) / 7, droppedParity);
+        Assert.Equal(64, delivered.Count);
+        Assert.Equal(64, receiver.DirectDelivered + receiver.RecoveredDelivered);
+        Assert.True(receiver.RecoveredDelivered >= 13);
+        Assert.Equal(1, receiver.BlocksDecoded);
+        Assert.Equal(0, receiver.MalformedDrops);
+        Assert.Equal(0, receiver.ActiveBlockCount);
+        Assert.Equal(0, credit.UsedBytes - receiver.RetainedBytes);
+        Assert.Equal(payloads.Select(Convert.ToHexString).OrderBy(x => x, StringComparer.Ordinal),
+            delivered.Select(Convert.ToHexString).OrderBy(x => x, StringComparer.Ordinal));
+        receiver.Tick(5000);
+        Assert.Equal(0, receiver.RetainedBytes);
+        Assert.Equal(0, credit.UsedBytes);
+        receiver.Dispose();
+        Assert.Equal(0, credit.UsedBytes);
+    }
 }

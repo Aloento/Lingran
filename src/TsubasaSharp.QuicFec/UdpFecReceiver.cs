@@ -18,6 +18,7 @@ public sealed class UdpFecReceiver : IDisposable
     private const int TombstoneBytes = 32;
     private const int MaxClosedBlockIds = 1024;
     private const int MaxDecodeAttempts = 2;
+    private const int MinPurgeIntervalMs = 2;
 
     private readonly object _sync = new();
     private readonly uint _flowTag;
@@ -37,6 +38,7 @@ public sealed class UdpFecReceiver : IDisposable
     private readonly Queue<uint> _closedOrder = new();
     private int _srtMs;
     private int _tSmallMs;
+    private long _nextPurgeMs = long.MinValue;
     private int _disposed;
     private long _highestSeenBlockId = -1;
     private long _retainedBytes;
@@ -171,7 +173,14 @@ public sealed class UdpFecReceiver : IDisposable
         lock (_sync)
         {
             if (_disposed != 0) return;
-            PurgeExpired(nowMs);
+            // Bulk traffic arrives at ~100k datagrams/s. Scanning the tombstone and block tables on
+            // every datagram is wasted work; Tick (5 ms pump) still drives expiry and this bounds
+            // the extra latency of deadline cleanup on the receive path to MinPurgeIntervalMs.
+            if (nowMs >= _nextPurgeMs)
+            {
+                PurgeExpired(nowMs);
+                _nextPurgeMs = nowMs + MinPurgeIntervalMs;
+            }
             if (!UdpFecDatagramCodec.TryDecode(datagram, out UdpFecDatagramHeader header, out int payloadOffset, out _))
             {
                 _malformedDrops++;
@@ -213,6 +222,7 @@ public sealed class UdpFecReceiver : IDisposable
         {
             if (_disposed != 0) return;
             PurgeExpired(nowMs);
+            _nextPurgeMs = nowMs + MinPurgeIntervalMs;
         }
     }
 
@@ -293,7 +303,10 @@ public sealed class UdpFecReceiver : IDisposable
             }
             return;
         }
-        block.Data[symbol] = datagram.Slice(payloadOffset - 2, vectorLength).ToArray();
+        byte[] symbolBuffer = ArrayPool<byte>.Shared.Rent(vectorLength);
+        datagram.Slice(payloadOffset - 2, vectorLength).CopyTo(symbolBuffer);
+        block.Data[symbol] = symbolBuffer;
+        block.DataLengths[symbol] = (ushort)vectorLength;
         block.DataReceivedMask |= bit;
         _dataSymbolsReceived++;
         if ((block.DataDeliveredMask & bit) == 0)
@@ -359,7 +372,9 @@ public sealed class UdpFecReceiver : IDisposable
             _memoryDrops++;
             return;
         }
-        block.Parity[row] = payload.ToArray();
+        byte[] parityBuffer = ArrayPool<byte>.Shared.Rent(w);
+        payload.CopyTo(parityBuffer);
+        block.Parity[row] = parityBuffer;
         block.ParityCount++;
         _paritySymbolsReceived++;
         TryDecodeOrComplete(block, nowMs);
@@ -410,11 +425,11 @@ public sealed class UdpFecReceiver : IDisposable
             for (int i = 0; i < k; i++)
             {
                 if (block.Data[i] is { } symbol)
-                    symbol.CopyTo(dataSpan.Slice(i * w, symbol.Length));
+                    symbol.AsSpan(0, block.DataLengths[i]).CopyTo(dataSpan.Slice(i * w, block.DataLengths[i]));
             }
             Span<byte> paritySpan = parityCompact.AsSpan(0, missing * w);
             for (int index = 0; index < rowCount; index++)
-                block.Parity[rows[index]]!.CopyTo(paritySpan.Slice(index * w, w));
+                block.Parity[rows[index]]!.AsSpan(0, w).CopyTo(paritySpan.Slice(index * w, w));
             decoded = CauchyReedSolomon.TryDecode(
                 k, w, dataSpan, dataMask, paritySpan, rows, rowCount,
                 workspace.AsSpan(0, missing * w), out recovered);
@@ -487,7 +502,7 @@ public sealed class UdpFecReceiver : IDisposable
         {
             for (int i = 0; i < _kMax; i++)
             {
-                if (block.Data[i] is { } data && (i >= k || data.Length > w))
+                if (block.Data[i] is not null && (i >= k || block.DataLengths[i] > w))
                 {
                     dropBlock = true;
                     return false;
@@ -640,6 +655,22 @@ public sealed class UdpFecReceiver : IDisposable
 
     private void ReleaseBlockAllocation(BlockState block)
     {
+        for (int i = 0; i < block.Data.Length; i++)
+        {
+            if (block.Data[i] is { } data)
+            {
+                block.Data[i] = null;
+                ArrayPool<byte>.Shared.Return(data);
+            }
+        }
+        for (int i = 0; i < block.Parity.Length; i++)
+        {
+            if (block.Parity[i] is { } parity)
+            {
+                block.Parity[i] = null;
+                ArrayPool<byte>.Shared.Return(parity);
+            }
+        }
         if (block.ReservedBytes <= 0) return;
         ReleaseBytes(block.ReservedBytes);
         block.ReservedBytes = 0;
@@ -658,6 +689,7 @@ public sealed class UdpFecReceiver : IDisposable
         {
             BlockId = blockId;
             Data = new byte[]?[maxK];
+            DataLengths = new ushort[maxK];
             Parity = new byte[]?[maxR];
             ReservedBytes = reservedBytes;
             DeadlineMs = deadlineMs;
@@ -665,6 +697,7 @@ public sealed class UdpFecReceiver : IDisposable
 
         internal uint BlockId { get; }
         internal byte[]?[] Data { get; }
+        internal ushort[] DataLengths { get; }
         internal byte[]?[] Parity { get; }
         internal int K;
         internal int W;

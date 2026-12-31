@@ -1,6 +1,6 @@
 # QUIC-UDP-FEC/1 配置（`ts1-quic-udp-fec/1`）
 
-**状态：实验性 M2，默认关闭，仅支持 UDP。** tail/block 内核与线格式编解码位于 `TsubasaSharp.QuicFec`，MsQuic 适配层、ServerHost 映射与 CLI 参数已在本代码树接入；Desktop 尚未接入。已实现 `udpFec.mode=tail`、`block` 与 `both`。tail 对符合条件的小型数据报使用 k=1、r=1 重复发送。block/both 使用基于 GF(256) 的系统 Cauchy Reed-Solomon 校验，块包含 1..k 个数据符号，在块关闭时一次性发送校验符号。**没有** HARQ、重传、排序缓冲、每 flow 反馈报告帧或 RTT 探测协议：`UDP_FEC_REPORT` 仍为保留且未实现，`reportIntervalMs` 是保留配置项。丢包自适应使用连接级、粗糙的 MsQuic 统计。本配置是可选的尾部/突发丢包保护，不是提高饱和吞吐的手段，也不提供统计保证；本文不作吞吐或 A1/benchmark 声明。
+**状态：实验性 M2，默认关闭，仅支持 UDP。** tail/block 内核与线格式编解码位于 `TsubasaSharp.QuicFec`，MsQuic 适配层、ServerHost 映射与 CLI 参数已在本代码树接入；Desktop 尚未接入。已实现 `udpFec.mode=tail`、`block` 与 `both`；启用后默认 `mode=both` 与 `maxOverheadRatio=1.25`，使自适应块校验在默认 0.002 残差目标下覆盖 0–40% 丢包范围。tail 对符合条件的小型数据报使用 k=1、r=1 重复发送。block/both 使用基于 GF(256) 的系统 Cauchy Reed-Solomon 校验，块包含 1..k 个数据符号，在块关闭时一次性发送校验符号。**没有** HARQ、重传、排序缓冲、每 flow 反馈报告帧或 RTT 探测协议：`UDP_FEC_REPORT` 仍为保留且未实现，`reportIntervalMs` 是保留配置项。丢包自适应使用连接级、粗糙的 MsQuic 统计。本配置是可选的尾部/突发丢包保护，不是提高饱和吞吐的手段，也不提供统计保证；本文不作吞吐或 A1/benchmark 声明。
 
 ## 1. 范围与不变式
 
@@ -92,7 +92,7 @@ DATA 头部 14 字节；REPAIR 头部 12 字节，其 W 字节符号从两字节
 
 1. 仅当发送端丢包估计达到 `tailMinLoss` 且 `L <= effectiveMaxSymbolBytes - 2` 时，载荷进入 block 模式；否则发送 PLAIN。在 `both` 中，不超过有效 tail 容量的载荷总是走 tail 路径（配额耗尽或低于阈值时退回 PLAIN）。估计为 0 时，干净流量保持 PLAIN 且不分配块状态。
 2. 符合条件的载荷立刻作为 DATA 符号追加到每 flow 每方向的开放块中。DATA 立即发送，头部为 `blockK=0, blockW=0`、`innerLen=L`，绝不等待校验。块在达到有效 `maxBlockK` 个数据符号时同步关闭，或在首符号之后经过 `blockFlushMs` 后的 `Send`/`Tick` 关闭。关闭时计算 `W = max(2+L_i)`，把已存符号零补齐至 W，并以最终 `k,W` 写出各 REPAIR 头部。
-3. 校验行数在关闭时由 `FecRedundancy.ChooseRepairCount(k, lossEstimate, targetResidual, effectiveMaxParityR, maxOverheadRatio)` 决定：选择使二项分布块/校验失败概率不超过 `targetResidual` 的最小 r，同时受校验上限、`floor(maxOverheadRatio * k)` 及 `255-k` 约束。若关闭时估计为 0，则 r=0、不发送校验。每个 REPAIR 行只发送一次；没有 HARQ、重传、按接收状态反馈或关闭后的发送端保留。
+3. 校验行数在关闭时由 `FecRedundancy.ChooseRepairCount(k, lossEstimate, targetResidual, effectiveMaxParityR, maxOverheadRatio)` 决定：选择使二项分布块/校验失败概率不超过 `targetResidual` 的最小 r，同时受校验上限、`floor(maxOverheadRatio * k)` 及 `255-k` 约束。若关闭时估计为 0，则 r=0、不发送校验。每个 REPAIR 行只发送一次；没有 HARQ、重传、按接收状态反馈或关闭后的发送端保留。在 k=64、默认 targetResidual=0.002 下，5% 丢包所需最小 r 为 10，10% 为 17，20% 为 31，40% 为 70；默认 `maxOverheadRatio=1.25` 在 k=64 时允许 r 最大到 80，而 0.25 只允许 r≤16，从 10% 丢包起就无法达到目标。估计值为上界，因此边界附近实际 r 可能高出一两行；50% 丢包时所需 r 会超过 1.25 上限，按尽力而为如实报告。
 4. `k>=2` 时，校验行 `row` 为系统 GF(256) Cauchy 码 `p[row] = sum_i coeff(k,row,i) * d[i]`，系数 `coeff(k,row,i) = inverse(row xor (255 - k + i))`，使用校验序列/行标识 `0..r-1` 与主多项式 `0x11D`。`k=1` 时校验行 0 是补齐后符号的原始系统副本（与 tail 线格式一致），不做 Cauchy 乘法。编解码与有限域运算为自有 C# 实现（GF(256) 查表，支持 AVX2 nibble 路径，否则标量回退）。
 5. 发送端不保留已发送载荷，不处理 ACK/NACK/报告，也不重试。每个编码数据报都是独立尽力而为的 DATAGRAM，可能丢失。
 
@@ -118,7 +118,7 @@ DATA 头部 14 字节；REPAIR 头部 12 字节，其 W 字节符号从两字节
 | 配置键 `quicStream.udpFec.*` | 默认 | 范围 / 语义 | CLI 参数 |
 |---|---:|---|---|
 | `enabled` | `false` | 显式启用；无带内升级 | `--quic-udp-fec` / `--no-quic-udp-fec` |
-| `mode` | `tail` | `tail`、`block` 或 `both`，均已实现 | `--quic-udp-fec-mode <tail\|block\|both>` |
+| `mode` | `both` | `tail`、`block` 或 `both`，均已实现；`both` 对不超过 `smallDatagramBytes` 的载荷走 tail，其余走自适应块校验 | `--quic-udp-fec-mode <tail\|block\|both>` |
 | `smallDatagramBytes` | `128` | `0..1400`；`0` 禁用 tail 重复；有效容量还受符号宽度与 QUIC 数据报大小约束 | `--quic-udp-fec-small-bytes <0..1400>` |
 | `smallMaxPacketsPerSecond` | `200` | `1..10000`，每 flow 复制对令牌桶 | `--quic-udp-fec-small-pps <1..10000>` |
 | `tailMinLoss` | `0.005` | 有限值 `0..0.2`；tail 或 block 编码所需的丢包上界估计阈值 | `--quic-udp-fec-tail-min-loss <0..0.2>` |
@@ -128,7 +128,7 @@ DATA 头部 14 字节；REPAIR 头部 12 字节，其 W 字节符号从两字节
 | `maxSymbolBytes` | `1400` | `64..1400`；有效上限还受 `MaxDatagramSendSize-12` 约束 | `--quic-udp-fec-symbol-bytes <64..1400>` |
 | `blockFlushMs` | `5` | `1..20` ms，从首 DATA 符号起计；也参与 `T_block` | `--quic-udp-fec-block-flush-ms <1..20>` |
 | `targetResidual` | `0.002` | 有限值 `0.0001..0.05`；决定 r 的二项分布残差目标 | `--quic-udp-fec-target-residual <0.0001..0.05>` |
-| `maxOverheadRatio` | `0.25` | 有限值 `0..1.25`；将 r 限制为不超过 `floor(ratio*k)` | `--quic-udp-fec-max-overhead-ratio <0..1.25>` |
+| `maxOverheadRatio` | `1.25` | 有限值 `0..1.25`；将 r 限制为不超过 `floor(ratio*k)`；默认允许在 k=64 时达到 40% 丢包所需的 r=70 | `--quic-udp-fec-max-overhead-ratio <0..1.25>` |
 | `reportIntervalMs` | `50` | `20..200`；为未来 `UDP_FEC_REPORT` **保留**，M2 运行时不使用 | `--quic-udp-fec-report-interval-ms <20..200>` |
 | `flowWindowBytes` | `1048576` | `262144..16777216`；每 flow 接收账本上限（块、符号、tombstone、解码 scratch） | `--quic-udp-fec-flow-window-bytes <262144..16777216>` |
 | `connectionWindowBytes` | `8388608` | `1048576..67108864`；每连接共享接收账本，且 `>= flowWindowBytes` | `--quic-udp-fec-connection-window-bytes <1048576..67108864>` |
@@ -137,8 +137,8 @@ DATA 头部 14 字节；REPAIR 头部 12 字节，其 W 字节符号从两字节
 - **范围说明：** `UDP_FEC_REPORT`（线类型 0x06）以及每块/每 flow 反馈保留给未来工作，尚未实现。丢包估计仅为 6.3 节的连接级粗糙采样。`reportIntervalMs` 被接受并回显以保持配置前向兼容，但当前运行时尚无效果。
 - 客户端：`udpFec.enabled=true` 必须显式同时设置 `quicStream.enableDatagrams=true`；配置校验、CLI 校验与运行时校验都会拒绝 `false`，客户端任何层都不会用 OR 掩盖。客户端配置还拒绝 `http3Exit`，客户端与服务端都拒绝同时启用 `fec` 与 `udpFec`。服务端没有 `enableDatagrams` 配置字段：ServerHost 仅在配置 `udpExit` 时为普通 v1 设置 `EnableDatagrams`（`EnableDatagrams = udpExit is not null`），TCP-FEC 与 UDP-FEC 连接只通过各自按 ALPN 选择的连接选项启用 DATAGRAM。运行时接受服务端 `udpFec.enabled=true` 且不要求监听器级 `EnableDatagrams`；运行时拒绝同时启用两个 FEC 配置。服务端校验 `MaxConcurrentSessions * udpFec.connectionWindowBytes <= receiveWindowBudgetBytes`；客户端校验其 UDP-FEC 连接窗口不超过默认接收窗口预算。
 - 范围错误、未知字段、JSON 类型错误及未知 mode 字符串都是 `$.quicStream.udpFec.*` 的解析/校验错误（客户端缺少 DATAGRAM 在 `$.quicStream.enableDatagrams` 报 `OutOfRange`）。CLI 失败使用 `cli.udp_fec_config_invalid` 并带相同路径；ServerHost 使用 `host.quic_stream_options_invalid`。CLI 参数语法错误、同一选项重复或冲突会以退出码 2 结束，不打开配置。
-- `check-config`、`run` 与 ServerHost 在 carrier/QUIC-FEC 行之后打印一条有效行，double 使用不变区域 `R` 格式，例如：`quic-udp-fec: enabled=false mode=tail smallDatagramBytes=128 smallMaxPacketsPerSecond=200 tailMinLoss=0.005 maxBlockK=64 maxParityR=96 maxSymbolBytes=1400 blockFlushMs=5 targetResidual=0.002 maxOverheadRatio=0.25 reportIntervalMs=50 flowWindowBytes=1048576 connectionWindowBytes=8388608 maxBlocksAhead=8 allowPlainFallback=false`。CLI 覆盖会反映在该行，被拒绝的值连同上述诊断一起输出。Desktop 在本代码树不暴露这些参数。
-- 配置/CLI 接线仅在 ServerHost 与 CLI。不改变 v1 线格式字段或默认行为；本配置保持默认关闭。
+- `check-config`、`run` 与 ServerHost 在 carrier/QUIC-FEC 行之后打印一条有效行，double 使用不变区域 `R` 格式，例如：`quic-udp-fec: enabled=false mode=both smallDatagramBytes=128 smallMaxPacketsPerSecond=200 tailMinLoss=0.005 maxBlockK=64 maxParityR=96 maxSymbolBytes=1400 blockFlushMs=5 targetResidual=0.002 maxOverheadRatio=1.25 reportIntervalMs=50 flowWindowBytes=1048576 connectionWindowBytes=8388608 maxBlocksAhead=8 allowPlainFallback=false`。CLI 覆盖会反映在该行，被拒绝的值连同上述诊断一起输出。Desktop 在本代码树不暴露这些参数。
+- 配置/CLI 接线仅在 ServerHost 与 CLI。不改变 v1 线格式字段；本配置保持默认关闭，启用后的默认值为 mode=both 与 maxOverheadRatio=1.25。
 
 ## 8. 交互、失败模式、限制与安全
 
@@ -148,7 +148,7 @@ DATA 头部 14 字节；REPAIR 头部 12 字节，其 W 字节符号从两字节
 - **畸形输入：** 严格解码与每 flow 状态绝不向 MsQuic pump 抛出异常；畸形、形状冲突、外部、未知 tag 与超额输入都被丢弃/计数并隔离。状态创建前检查内存账本。flow tag 冲突不会别名到活跃 flow；关闭的 tag 在定期清理的有界窗口内保持隔离，隔离表满时拒绝新 tag。TCP open 在出口授权/连接前被拒绝。
 - **准入/认证：** 沿用 bearer 与严格 TLS/主机名校验；无 0-RTT。客户端发出 bearer 字节前检查 DATAGRAM 支持。ALPN 回退范围很窄（仅 bearer 前严格 `0x178`），准入后绝不重放。`udpFec.allowPlainFallback` 或启用 FEC 都不会绕过 UDP allowlist。
 - **估计/自适应：** 自适应仅限 `tailMinLoss` 阈值、tail 令牌桶、关闭时依据连接级统计选择的自适应校验数量，以及接收端按 RTT 缩放的期限。M2 没有对端报告帧、每块 ACK/HARQ、RTT 探测或重传。0–40% 丢包下为有界尽力而为编码，不是经过上限调优或统计保证的方案；量化性能结论需要单独 benchmark，本文不作声明。
-- **CPU/内存：** tail 路径头部使用 stackalloc 与每 flow 小型 scratch。block 模式把每个准入符号复制到受限的每 flow 块缓冲，并用 GF(256) Cauchy 编解码器计算校验；接收端按账本分配受限的每符号数组，并使用池化解码 scratch。本文不作 benchmark、吞吐或 GC 结论。
+- **CPU/内存：** tail 路径头部使用 stackalloc 与每 flow 小型 scratch。block 模式把每个准入符号复制到受限的每 flow 块缓冲，并用 GF(256) Cauchy 编解码器计算校验；接收端把每个准入符号存入从 ArrayPool 租用的缓冲（在块完成、过期、失败或释放时归还）并计入账本，解码 scratch 同样池化。发送端每次 250 ms 观察时缓存 Wilson 丢包估计，不再逐数据报重算；适配层每 flow 缓存发送委托；接收端在收包路径上至多每 2 ms 扫描一次过期状态，5 ms 泵仍驱动 Tick 过期清理。本文不作 benchmark、吞吐或 GC 结论。
 
 ## 9. 验证与证据边界
 
