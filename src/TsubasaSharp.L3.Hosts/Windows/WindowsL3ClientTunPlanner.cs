@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using TsubasaSharp.L3;
@@ -30,6 +31,7 @@ internal static class WindowsL3ClientTunPlanner
     internal const string PhaseRestore = "restore";
     internal const string ApplyKind = "apply";
     internal const string NetMgmtProtocol = "NetMgmt";
+    internal const string FirewallRulePrefix = "TsubasaSharp-L3-";
 
     private static readonly JsonSerializerOptions CodecOptions = new()
     {
@@ -199,6 +201,11 @@ internal static class WindowsL3ClientTunPlanner
     {
         ValidateOptions(options);
         ParsedRequirements parsed = ValidateRequirements(requirements);
+        if (!snapshot.FirewallAccessible)
+        {
+            string detail = string.IsNullOrWhiteSpace(snapshot.FirewallError) ? "unknown error" : snapshot.FirewallError;
+            throw new WindowsPlatformBackendException("firewall.unavailable", $"The Windows firewall state could not be read ({detail}); refusing to prepare an L3 client TUN transaction without verifying the scoped translated-ICMP allowance rules.");
+        }
         int family4AddressCount = parsed.Addresses.Count(a => a.AddressFamily == "IPv4");
         int family6AddressCount = parsed.Addresses.Count(a => a.AddressFamily == "IPv6");
         _ = family4AddressCount + family6AddressCount;
@@ -314,6 +321,18 @@ internal static class WindowsL3ClientTunPlanner
             });
         }
 
+        string firewallOwnerToken = FirewallGuidToken(adapter.Guid);
+        string firewallOwnerPrefix = FirewallRulePrefix + firewallOwnerToken + "-";
+        WindowsL3FirewallRule? staleFirewallRule = snapshot.FirewallRules.FirstOrDefault(rule => rule.Name.StartsWith(firewallOwnerPrefix, StringComparison.Ordinal));
+        if (staleFirewallRule is not null)
+        {
+            throw new WindowsPlatformBackendException("firewall.collision", $"Firewall rule '{staleFirewallRule.Name}' for Wintun adapter '{adapter.Name}' (GUID token {firewallOwnerToken}) already exists before apply (protocol {staleFirewallRule.Protocol}, type {staleFirewallRule.IcmpType}, address {staleFirewallRule.LocalAddress}, enabled {staleFirewallRule.Enabled}). Refusing to adopt, overwrite, or duplicate stale owned firewall state; recover or roll back the prior transaction first.");
+        }
+        foreach (WindowsL3AddressRequest address in parsed.Addresses)
+        {
+            desired.FirewallRules.Add(BuildOwnedFirewallRule(adapter, address));
+        }
+
         foreach ((_, IpPrefix capture) in parsed.Captures)
         {
             int family = FamilyCode(capture);
@@ -424,9 +443,53 @@ internal static class WindowsL3ClientTunPlanner
         int v6Captures = desired.CaptureRoutes.Count(route => route.AddressFamily == "IPv6");
         int bypassAdded = desired.BypassRoutes.Count;
         int bypassSkipped = desired.BypassDecisions.Count - bypassAdded;
-        string description = $"Windows L3 client TUN plan for '{adapter.Name}' (lease addresses: {desired.Addresses.Count}; IPv4 captures: {v4Captures}; IPv6 captures: {v6Captures}; bypass routes added: {bypassAdded}, skipped as already satisfied/local-special: {bypassSkipped}); DNS and proxy are not changed.";
+        string description = $"Windows L3 client TUN plan for '{adapter.Name}' (lease addresses: {desired.Addresses.Count}; IPv4 captures: {v4Captures}; IPv6 captures: {v6Captures}; bypass routes added: {bypassAdded}, skipped as already satisfied/local-special: {bypassSkipped}; owned inbound ICMP allowance rules: {desired.FirewallRules.Count}); DNS and proxy are not changed.";
         return new WindowsL3Decision(baseline, desired, baselineHash, desiredHash, description);
     }
+
+    private static WindowsL3OwnedFirewallRule BuildOwnedFirewallRule(WindowsL3Adapter adapter, WindowsL3AddressRequest address)
+    {
+        bool ipv4 = address.AddressFamily == "IPv4";
+        string protocol = ipv4 ? "ICMPv4" : "ICMPv6";
+        int icmpType = ipv4 ? 3 : 1;
+        string name = FirewallRulePrefix + FirewallGuidToken(adapter.Guid) + "-" + protocol;
+        return new WindowsL3OwnedFirewallRule
+        {
+            Name = name,
+            DisplayName = name,
+            Description = ipv4
+                ? "TsubasaSharp L3 client inbound ICMPv4 type 3 (Destination Unreachable) allowance scoped to the accepted Wintun lease address."
+                : "TsubasaSharp L3 client inbound ICMPv6 type 1 (Destination Unreachable) allowance scoped to the accepted Wintun lease address.",
+            Direction = "Inbound",
+            Action = "Allow",
+            Protocol = protocol,
+            IcmpType = icmpType,
+            InterfaceAlias = adapter.Name,
+            LocalAddress = address.IpAddress,
+            Profile = "Any",
+            Enabled = true,
+        };
+    }
+
+    internal static string FirewallGuidToken(string guid)
+    {
+        string normalized = (guid ?? "").Trim().Trim('{', '}').ToUpperInvariant();
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
+        return Convert.ToHexString(hash)[..16].ToLowerInvariant();
+    }
+
+    internal static bool FirewallRuleMatches(WindowsL3FirewallRule actual, WindowsL3OwnedFirewallRule owned, string? alternateInterfaceAlias = null)
+        => string.Equals(actual.Name, owned.Name, StringComparison.Ordinal)
+            && string.Equals(actual.DisplayName, owned.DisplayName, StringComparison.Ordinal)
+            && string.Equals(actual.Direction, owned.Direction, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(actual.Action, owned.Action, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(actual.Protocol, owned.Protocol, StringComparison.OrdinalIgnoreCase)
+            && actual.IcmpType == owned.IcmpType
+            && (string.Equals(actual.InterfaceAlias, owned.InterfaceAlias, StringComparison.OrdinalIgnoreCase)
+                || (alternateInterfaceAlias is not null && string.Equals(actual.InterfaceAlias, alternateInterfaceAlias, StringComparison.OrdinalIgnoreCase)))
+            && string.Equals(actual.LocalAddress, owned.LocalAddress, StringComparison.Ordinal)
+            && string.Equals(actual.Profile, owned.Profile, StringComparison.OrdinalIgnoreCase)
+            && actual.Enabled == owned.Enabled;
 
     internal static IReadOnlyList<WindowsL3MutationOperation> BuildApplyOperations(WindowsL3Baseline baseline, WindowsL3Desired desired)
     {
@@ -454,8 +517,39 @@ internal static class WindowsL3ClientTunPlanner
         {
             operations.Add(BuildAddRouteOperation(route));
         }
+        foreach (WindowsL3OwnedFirewallRule rule in desired.FirewallRules)
+        {
+            operations.Add(BuildAddFirewallRuleOperation(rule));
+        }
         return operations;
     }
+
+    private static WindowsL3MutationOperation BuildAddFirewallRuleOperation(WindowsL3OwnedFirewallRule rule) => new()
+    {
+        Kind = "addFirewallRule",
+        Name = rule.Name,
+        DisplayName = rule.DisplayName,
+        Description = rule.Description,
+        Direction = rule.Direction,
+        Action = rule.Action,
+        Protocol = rule.Protocol,
+        IcmpType = rule.IcmpType,
+        InterfaceAlias = rule.InterfaceAlias,
+        LocalAddress = rule.LocalAddress,
+        Profile = rule.Profile,
+        Enabled = rule.Enabled,
+    };
+
+    private static WindowsL3MutationOperation BuildRemoveFirewallRuleOperation(WindowsL3OwnedFirewallRule rule) => new()
+    {
+        Kind = "removeFirewallRule",
+        Name = rule.Name,
+        DisplayName = rule.DisplayName,
+        Protocol = rule.Protocol,
+        IcmpType = rule.IcmpType,
+        InterfaceAlias = rule.InterfaceAlias,
+        LocalAddress = rule.LocalAddress,
+    };
 
     private static WindowsL3MutationOperation? BuildInterfaceApplyOperation(WindowsL3InterfaceBaseline baseline, WindowsL3InterfaceDesired desired, int interfaceIndex, int family)
     {
@@ -505,6 +599,11 @@ internal static class WindowsL3ClientTunPlanner
     internal static IReadOnlyList<WindowsL3MutationOperation> BuildRestoreOperations(WindowsL3Snapshot snapshot, WindowsL3Baseline baseline, WindowsL3Desired desired, WindowsL3Requirements requirements)
     {
         _ = ValidateRequirements(requirements);
+        if (!snapshot.FirewallAccessible)
+        {
+            string detail = string.IsNullOrWhiteSpace(snapshot.FirewallError) ? "unknown error" : snapshot.FirewallError;
+            throw new WindowsPlatformBackendException("restore.firewall-unavailable", $"Windows firewall state could not be read before restoring the L3 client TUN transaction ({detail}); refusing to remove routes or addresses while owned firewall allowances cannot be verified.");
+        }
         List<WindowsL3MutationOperation> operations = new();
         int tunIndex = baseline.Adapter.InterfaceIndex;
         WindowsL3Adapter? adapter = ResolveOwnedAdapter(snapshot, "restore", baseline.Adapter.Name, tunIndex, baseline.Adapter.Guid);
@@ -520,6 +619,28 @@ internal static class WindowsL3ClientTunPlanner
             throw new WindowsPlatformBackendException("restore.interface-missing", $"Cannot restore Windows L3 TUN state: the journaled Wintun adapter '{baseline.Adapter.Name}' (index {tunIndex}, GUID {baseline.Adapter.Guid}) is missing, but interface state still remains at index {tunIndex}. Refusing to touch state without the recorded adapter identity; the journal is retained.");
         }
         bool tunOwned = adapter is not null;
+
+        string firewallOwnerPrefix = FirewallRulePrefix + FirewallGuidToken(baseline.Adapter.Guid) + "-";
+        HashSet<string> desiredFirewallNames = new(StringComparer.Ordinal);
+        foreach (WindowsL3OwnedFirewallRule owned in desired.FirewallRules)
+        {
+            if (string.IsNullOrWhiteSpace(owned.Name) || !owned.Name.StartsWith(firewallOwnerPrefix, StringComparison.Ordinal) || !desiredFirewallNames.Add(owned.Name))
+            {
+                throw new WindowsPlatformBackendException("restore.firewall-collision", $"Cannot restore firewall state: the journaled rule name '{owned.Name}' is not an owned unique rule for adapter GUID token '{FirewallGuidToken(baseline.Adapter.Guid)}'. Refusing to remove foreign or duplicated firewall state; the journal is retained.");
+            }
+            WindowsL3FirewallRule? actual = snapshot.FirewallRules.FirstOrDefault(rule => string.Equals(rule.Name, owned.Name, StringComparison.Ordinal));
+            if (actual is null) continue;
+            if (!FirewallRuleMatches(actual, owned, adapter?.Name))
+            {
+                throw new WindowsPlatformBackendException("restore.firewall-collision", $"Cannot restore firewall rule '{owned.Name}': the rule is present with a changed identity (protocol {actual.Protocol}, type {actual.IcmpType}, direction {actual.Direction}, action {actual.Action}, interface '{actual.InterfaceAlias}', address {actual.LocalAddress}, profile {actual.Profile}, enabled {actual.Enabled}). Refusing to delete changed or foreign firewall state; the journal is retained.");
+            }
+            operations.Add(BuildRemoveFirewallRuleOperation(owned));
+        }
+        WindowsL3FirewallRule? unexpectedFirewallRule = snapshot.FirewallRules.FirstOrDefault(rule => rule.Name.StartsWith(firewallOwnerPrefix, StringComparison.Ordinal) && !desiredFirewallNames.Contains(rule.Name));
+        if (unexpectedFirewallRule is not null)
+        {
+            throw new WindowsPlatformBackendException("restore.firewall-collision", $"Cannot restore firewall state: an unexpected owned-prefix rule '{unexpectedFirewallRule.Name}' is present that is not recorded in this journal. Refusing to delete unrecorded state; the journal is retained.");
+        }
 
         if (tunOwned)
         {
@@ -662,6 +783,11 @@ internal static class WindowsL3ClientTunPlanner
     internal static void PostVerifyApply(WindowsL3Snapshot snapshot, WindowsL3Baseline baseline, WindowsL3Desired desired, WindowsL3Requirements requirements)
     {
         ParsedRequirements parsed = ValidateRequirements(requirements);
+        if (!snapshot.FirewallAccessible)
+        {
+            string detail = string.IsNullOrWhiteSpace(snapshot.FirewallError) ? "unknown error" : snapshot.FirewallError;
+            throw Verify("write.apply-verify", $"Windows firewall state could not be read after applying the transaction ({detail}); refusing to accept an unverified firewall allowance.");
+        }
         WindowsL3Adapter adapter = ResolveOwnedAdapter(snapshot, "write.apply-verify", baseline.Adapter.Name, baseline.Adapter.InterfaceIndex, baseline.Adapter.Guid)
             ?? throw Verify("write.apply-verify", $"The Wintun adapter '{baseline.Adapter.Name}' (index {baseline.Adapter.InterfaceIndex}, GUID {baseline.Adapter.Guid}) disappeared while applying the transaction.");
         if (!IsWintun(adapter))
@@ -729,6 +855,18 @@ internal static class WindowsL3ClientTunPlanner
                 throw Verify("write.apply-verify", $"Bypass route {bypass.DestinationPrefix} via '{target.Name}' (next hop {bypass.NextHop}, metric {bypass.RouteMetric}) is missing after applying the transaction.");
             }
         }
+        foreach (WindowsL3OwnedFirewallRule owned in desired.FirewallRules)
+        {
+            WindowsL3FirewallRule? actual = snapshot.FirewallRules.FirstOrDefault(rule => string.Equals(rule.Name, owned.Name, StringComparison.Ordinal));
+            if (actual is null)
+            {
+                throw Verify("write.apply-verify", $"Owned firewall allowance '{owned.Name}' ({owned.Protocol} type {owned.IcmpType} on '{owned.InterfaceAlias}' for lease address {owned.LocalAddress}) is missing after applying the transaction.");
+            }
+            if (!FirewallRuleMatches(actual, owned))
+            {
+                throw Verify("write.apply-verify", $"Owned firewall allowance '{owned.Name}' does not match the journaled identity after applying the transaction (protocol {actual.Protocol}, type {actual.IcmpType}, direction {actual.Direction}, action {actual.Action}, interface '{actual.InterfaceAlias}', address {actual.LocalAddress}, profile {actual.Profile}, enabled {actual.Enabled}).");
+            }
+        }
     }
 
     private static void VerifyInterfaceAfterApply(WindowsL3Snapshot snapshot, WindowsL3Adapter adapter, WindowsL3InterfaceDesired desired, int family)
@@ -749,6 +887,11 @@ internal static class WindowsL3ClientTunPlanner
 
     internal static void PostVerifyRestore(WindowsL3Snapshot snapshot, WindowsL3Baseline baseline, WindowsL3Desired desired)
     {
+        if (!snapshot.FirewallAccessible)
+        {
+            string detail = string.IsNullOrWhiteSpace(snapshot.FirewallError) ? "unknown error" : snapshot.FirewallError;
+            throw Verify("write.restore-verify", $"Windows firewall state could not be read after rollback ({detail}); refusing to claim rollback with unverified owned firewall allowances.");
+        }
         int tunIndex = baseline.Adapter.InterfaceIndex;
         WindowsL3Adapter? adapter = ResolveOwnedAdapter(snapshot, "write.restore-verify", baseline.Adapter.Name, tunIndex, baseline.Adapter.Guid);
         if (adapter is not null)
@@ -793,6 +936,19 @@ internal static class WindowsL3ClientTunPlanner
             {
                 throw Verify("write.restore-verify", $"Owned bypass route {bypass.DestinationPrefix} on '{bypass.TargetAlias}' is still present after rollback.");
             }
+        }
+        string firewallOwnerPrefix = FirewallRulePrefix + FirewallGuidToken(baseline.Adapter.Guid) + "-";
+        foreach (WindowsL3OwnedFirewallRule owned in desired.FirewallRules)
+        {
+            if (snapshot.FirewallRules.Any(rule => string.Equals(rule.Name, owned.Name, StringComparison.Ordinal)))
+            {
+                throw Verify("write.restore-verify", $"Owned firewall allowance '{owned.Name}' is still present after rollback.");
+            }
+        }
+        WindowsL3FirewallRule? remainingFirewallRule = snapshot.FirewallRules.FirstOrDefault(rule => rule.Name.StartsWith(firewallOwnerPrefix, StringComparison.Ordinal));
+        if (remainingFirewallRule is not null)
+        {
+            throw Verify("write.restore-verify", $"An owned-prefix firewall rule '{remainingFirewallRule.Name}' is still present after rollback.");
         }
     }
 
