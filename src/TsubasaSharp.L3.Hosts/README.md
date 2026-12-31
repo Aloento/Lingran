@@ -446,8 +446,8 @@ remain kernel/PF.
     traffic: `AcceptedConnections=1`, `PacketsFromClients=12`, `PacketsToTun=12`, `PacketsFromTun=14`,
     `PacketsToClients=12`, `InvalidPacketsDropped=0`, `PolicyDenied=0`, `ReturnInvalidDropped=0`,
     `TunWriteFailures=0` (plus two link-local multicast ND/MLD reports correctly counted as `UnknownLeaseDropped=2`);
-    client stats showed `InvalidPacketsDropped=0`, `TunWriteFailed=0`, `TunReadFailed=0` and the other drop counters
-    zero. Closing the client released the lease (`ActiveLeases=0`, `CompletedSessions>=1`) and per-lease PF state
+    client stats showed `InvalidPacketsDropped=0`, `ReassemblyDropped=0`, `DatagramTooLarge=0`, `QueueDropped=0`,
+    `RateLimited=0`, `TunWriteFailed=0` and `TunReadFailed=0`. Closing the client released the lease (`ActiveLeases=0`, `CompletedSessions>=1`) and per-lease PF state
     disappeared from `pfctl -ss`; rollback restored `/etc/pf.conf` byte-for-byte (`PF_CONF_RESTORED`), PF disabled
     baseline, both forwarding sysctls 0, default-route baselines unchanged, owned pool routes absent and target host
     routes removed. The full sudo step passed 7/7 real tests; the unit step passed 273/273 (gated real tests return
