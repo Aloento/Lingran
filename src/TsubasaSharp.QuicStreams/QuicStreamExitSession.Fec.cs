@@ -38,6 +38,17 @@ public sealed partial class QuicStreamExitSession
         return snapshots;
     }
 
+    internal IReadOnlyList<string> GetFecFlowDiagnosticSnapshots()
+    {
+        List<string> snapshots = [];
+        foreach (QuicFecTcpFlow flow in _fecFlows.Values)
+        {
+            try { snapshots.Add(flow.Flow.GetDiagnosticState()); }
+            catch (Exception) { }
+        }
+        return snapshots;
+    }
+
     private async ValueTask<FecCapabilities> AdmitFecAsync(MsQuicStream admission, string token, CancellationToken cancellationToken)
     {
         FecCapabilities client = _options.Fec.ToCapabilities();

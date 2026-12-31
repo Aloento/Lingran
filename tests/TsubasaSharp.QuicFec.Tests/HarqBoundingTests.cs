@@ -77,6 +77,29 @@ public sealed class HarqBoundingTests
     }
 
     [Fact]
+    public void Zero_symbol_cursor_report_triggers_bounded_harq_after_settlement()
+    {
+        QuicFecOptions options = Options(maxBlockK: 8);
+        var negotiated = new FecCapabilities(1, FecCapabilityFlags.TcpFec, 8, 8, 64);
+        var controls = new List<FecControlFrame>();
+        var sender = new CodedDatagramSender(7, options, negotiated, 64, 120, _ => { }, controls.Add, initialLossProbability: 0.0);
+        sender.Write(new byte[8 * 64], 0);
+        Assert.Contains(controls, frame => frame is FecSyncFrame);
+        Assert.Equal(0, sender.HarqRounds);
+
+        // The receiver announces that it observed the cursor block but retained zero symbols.
+        // Before the settlement instant this is not actionable; after it, HARQ must repair it.
+        var cursorReport = new FecReportV2Frame(0, 0, 120, 1,
+            [new FecReportV2Entry(0, 0, 0, 0, 0)], []);
+        sender.OnControlFrame(cursorReport, 149);
+        Assert.Equal(0, sender.HarqRounds);
+        sender.OnControlFrame(cursorReport, 150);
+        Assert.Equal(1, sender.HarqRounds);
+        Assert.Equal(8, sender.HarqRepairSymbolsSent);
+        Assert.Equal(8, sender.RepairSymbolsSent);
+    }
+
+    [Fact]
     public void Only_settled_feedback_biases_loss_estimate_and_triggers_harq()
     {
         QuicFecOptions options = Options(maxBlockK: 8);

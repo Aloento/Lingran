@@ -36,6 +36,20 @@ public sealed partial class QuicStreamSessionServer
         return snapshots;
     }
 
+    internal IReadOnlyList<string> GetFecFlowDiagnosticSnapshots()
+    {
+        List<string> snapshots = [];
+        foreach (ConnectionState state in _connections.Keys)
+        {
+            foreach (QuicFecFlowConnection flow in state.FecFlows.Values)
+            {
+                try { snapshots.Add(flow.GetDiagnosticState()); }
+                catch (Exception) { }
+            }
+        }
+        return snapshots;
+    }
+
     /// <summary>Test-only snapshot of receive memory accounted across live FEC connections.</summary>
     internal FecReceiveDiagnostics GetFecReceiveDiagnostics()
     {
