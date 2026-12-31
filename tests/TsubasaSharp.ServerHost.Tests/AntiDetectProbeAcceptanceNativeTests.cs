@@ -4,6 +4,7 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json.Nodes;
 using Meziantou.Framework.MsQuic;
@@ -96,13 +97,15 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
     // or a shared-port host regression), so start a fresh host with a different UDP port.
     private static async Task<(QuicStreamServerHost Host, TcpPortReservation? Reservation)>
         StartHostWithExclusiveTcpPortAsync(
-        ServerConfig config, QuicStreamServerOptions options, ServerHostOptions hostOptions, JsonObject report)
+        ServerConfig config, QuicStreamServerOptions options, ServerHostOptions hostOptions, JsonObject report,
+        Func<int, TcpPortReservation?>? tryAcquire = null)
     {
+        tryAcquire ??= TcpPortReservation.TryAcquire;
         const int maxAttempts = 5;
         for (int attempt = 1; ; attempt++)
         {
             QuicStreamServerHost host = await QuicStreamServerHost.StartAsync(config, options, hostOptions);
-            TcpPortReservation? reservation = TcpPortReservation.TryAcquire(host.DirectEndPoint.Port);
+            TcpPortReservation? reservation = tryAcquire(host.DirectEndPoint.Port);
             if (attempt == maxAttempts || reservation is not null)
             {
                 report["hostStartAttempts"] = attempt;
@@ -111,6 +114,23 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             }
             await host.DisposeAsync();
         }
+    }
+
+    // CertificateManager takes ownership of both the source and the leaf certificate and disposes them
+    // when its host is disposed (including retry cleanup after a TCP reservation conflict). Every host
+    // start attempt therefore gets a new ScriptedCertificateSource and a fresh copy of the private key.
+    private static StubCertificateMaterialProvider CreateFreshCertificateProvider(
+        byte[] certificatePfx, List<ScriptedCertificateSource>? createdSources = null)
+    {
+        return new StubCertificateMaterialProvider(_ =>
+        {
+            X509Certificate2 certificate = X509CertificateLoader.LoadPkcs12(
+                certificatePfx, password: null, X509KeyStorageFlags.Exportable);
+            var source = new ScriptedCertificateSource(
+                CertificateSourceKind.SelfSigned, CertificateLoadResult.Success(certificate));
+            createdSources?.Add(source);
+            return CertificateMaterialResult.Success(source);
+        });
     }
 
     private static (int DcidLength, int ScidLength, string[] Versions) ParseVersionNegotiation(byte[] reply)
@@ -166,9 +186,14 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
         var tokens = new BearerTokenService(new JsonFileBearerTokenStore(store));
         using IssuedBearerToken issued = await tokens.IssueAsync("probe-baseline", TimeSpan.FromMinutes(10));
         CertificateLoadResult initial = await ScriptedCertificates.CreateSelfSignedAsync();
-        string certFingerprint = Convert.ToHexStringLower(SHA256.HashData(initial.Certificate!.RawData));
-        var source = new ScriptedCertificateSource(CertificateSourceKind.SelfSigned, initial);
-        var provider = new StubCertificateMaterialProvider(_ => CertificateMaterialResult.Success(source));
+        byte[] certificatePfx;
+        string certFingerprint;
+        using (X509Certificate2 template = initial.Certificate!)
+        {
+            certFingerprint = Convert.ToHexStringLower(SHA256.HashData(template.RawData));
+            certificatePfx = template.Export(X509ContentType.Pfx);
+        }
+        var provider = CreateFreshCertificateProvider(certificatePfx);
         var hostOptions = new ServerHostOptions
         {
             UseEphemeralPortsForTesting = true,
@@ -445,6 +470,65 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             {
                 tcpPortReservation?.Dispose();
             }
+        }
+    }
+
+    [ThinQuicFact]
+    public async Task Host_start_retry_after_tcp_reservation_conflict_uses_fresh_certificate_source()
+    {
+        using var workspace = new TestDirectory();
+        string store = workspace.PathOf("tokens");
+        _ = new JsonFileBearerTokenStore(store);
+        var tokens = new BearerTokenService(new JsonFileBearerTokenStore(store));
+        using IssuedBearerToken issued = await tokens.IssueAsync("probe-retry-lifetime", TimeSpan.FromMinutes(10));
+        CertificateLoadResult initial = await ScriptedCertificates.CreateSelfSignedAsync();
+        byte[] certificatePfx;
+        string certFingerprint;
+        using (X509Certificate2 template = initial.Certificate!)
+        {
+            certFingerprint = Convert.ToHexStringLower(SHA256.HashData(template.RawData));
+            certificatePfx = template.Export(X509ContentType.Pfx);
+        }
+        var createdSources = new List<ScriptedCertificateSource>();
+        var provider = CreateFreshCertificateProvider(certificatePfx, createdSources);
+        var hostOptions = new ServerHostOptions
+        {
+            UseEphemeralPortsForTesting = true,
+            CertificateMaterialProvider = provider,
+        };
+        var document = ServerHostQuicStreamConfigurationTests.WithQuicStream(
+            HostConfigJson.SelfSigned(port: 18443), store, "127.0.0.1", 4443);
+        var config = HostConfigJson.Parse(document);
+        var created = await QuicStreamServerConfiguration.CreateAsync(config, hostOptions, CancellationToken.None);
+        Assert.True(created.Succeeded, HostConfigJson.Describe(created.Diagnostics));
+        var report = new JsonObject();
+        int reservationAttempts = 0;
+        (QuicStreamServerHost Host, TcpPortReservation? Reservation) result =
+            await StartHostWithExclusiveTcpPortAsync(
+                config, created.Options!, hostOptions, report,
+                port =>
+                {
+                    reservationAttempts++;
+                    return reservationAttempts == 1 ? null : TcpPortReservation.TryAcquire(port);
+                });
+        try
+        {
+            Assert.Equal(2, reservationAttempts);
+            Assert.Equal(2, provider.Calls);
+            Assert.Equal(2, report["hostStartAttempts"]!.GetValue<int>());
+            Assert.True(report["tcpPortReservationHeld"]!.GetValue<bool>());
+            Assert.NotNull(result.Reservation);
+            Assert.Equal(2, createdSources.Count);
+            Assert.True(createdSources[0].Disposed);
+            Assert.False(createdSources[1].Disposed);
+            Assert.Equal(certFingerprint, result.Host.CurrentCertificateFingerprint);
+            Assert.True(result.Host.Host.CertificateStatus.HasActiveCertificate);
+            Assert.Null(result.Host.Host.CertificateStatus.LastReloadError);
+        }
+        finally
+        {
+            await result.Host.DisposeAsync();
+            result.Reservation?.Dispose();
         }
     }
 }
