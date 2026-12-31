@@ -309,25 +309,107 @@ public sealed class L3QuicLoopbackTests
     public async Task Every_rejected_renewal_is_counted_when_revocation_closes_the_session()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var clock = new L3ManualClock(DateTimeOffset.UtcNow);
         L3LeaseOptions leaseOptions = L3LeaseOptions.CreateDefault() with { TtlSeconds = 1 };
-        await using L3ServerHarness harness = await L3ServerHarness.StartAsync(new L3ServerSpec { LeaseOptions = leaseOptions }, cancellationToken: timeout.Token);
+        TimeSpan renewalInterval = TimeSpan.FromSeconds(Math.Max(0.05, leaseOptions.TtlSeconds / 3.0));
+        TaskCompletionSource<bool>? renewalTimerScheduled = null;
+        TaskCompletionSource<bool>? releaseRenewalTimer = null;
+        await using L3ServerHarness harness = await L3ServerHarness.StartAsync(new L3ServerSpec
+        {
+            LeaseOptions = leaseOptions,
+            Clock = clock,
+            AfterRenewDelayScheduled = async () =>
+            {
+                TaskCompletionSource<bool> scheduled = Volatile.Read(ref renewalTimerScheduled)
+                    ?? throw new InvalidOperationException("The renewal timer fired before the test armed its gate.");
+                TaskCompletionSource<bool> release = Volatile.Read(ref releaseRenewalTimer)
+                    ?? throw new InvalidOperationException("The renewal timer fired before the test armed its gate.");
+                scheduled.TrySetResult(true);
+                await release.Task.ConfigureAwait(false);
+            },
+        }, cancellationToken: timeout.Token);
         for (int cycle = 0; cycle < 6; cycle++)
         {
+            var scheduled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref renewalTimerScheduled, scheduled);
+            Volatile.Write(ref releaseRenewalTimer, release);
             using IssuedBearerToken issued = await harness.Tokens.IssueAsync("l3-renewal-revoked-" + cycle, TimeSpan.FromHours(1), timeout.Token);
             var (session, tun) = await harness.ConnectAsync(token: issued.RevealSecret(), cancellationToken: timeout.Token);
             await using (session)
             await using (tun)
             {
-                Assert.True(await harness.Tokens.RevokeAsync(issued.TokenId, timeout.Token));
-                L3QuicTermination revoked = await session.Closed.WaitAsync(TimeSpan.FromSeconds(6), timeout.Token);
-                Assert.Equal(L3CloseCodes.AuthenticationRejected, revoked.CloseCode);
-                Assert.Equal(L3QuicFailureKind.AuthenticationRejected, revoked.Kind);
-                // No polling here: the client must have accounted for the RENEW before the server could reject it.
-                Assert.True(session.Statistics.Renewals >= 1, $"cycle {cycle}: rejected renewal was not counted. Client: {session.Statistics}.");
+                try
+                {
+                    // The manual clock cannot reach the 1 s lease expiry while a loaded CI host delays this test:
+                    // waiting only for the renewal timer's registration is independent of wall-clock scheduling.
+                    await scheduled.Task.WaitAsync(TimeSpan.FromSeconds(6), timeout.Token);
+                    Assert.True(await harness.Tokens.RevokeAsync(issued.TokenId, timeout.Token));
+                    // Make the registered renewal timer due while the clock is still strictly before lease expiry,
+                    // then release the pump: it must submit RENEW and receive the revocation rejection, not 0x1101.
+                    clock.Advance(renewalInterval);
+                    release.TrySetResult(true);
+                    L3QuicTermination revoked = await session.Closed.WaitAsync(TimeSpan.FromSeconds(6), timeout.Token);
+                    Assert.Equal(L3CloseCodes.AuthenticationRejected, revoked.CloseCode);
+                    Assert.Equal(L3QuicFailureKind.AuthenticationRejected, revoked.Kind);
+                    // No polling here: the client must have accounted for the RENEW before the server could reject it.
+                    Assert.True(session.Statistics.Renewals >= 1, $"cycle {cycle}: rejected renewal was not counted. Client: {session.Statistics}.");
+                }
+                finally
+                {
+                    release.TrySetResult(true);
+                }
             }
             Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.ActiveLeaseCount == 0 && harness.Server.LeaseCount == 0, TimeSpan.FromSeconds(5), timeout.Token),
                 $"cycle {cycle}: revoked lease was not released. Server: {harness.Server.Statistics}.");
         }
+    }
+
+    [L3QuicFact]
+    public async Task Revocation_rejects_delayed_renewal_before_manual_clock_reaches_lease_expiry()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var clock = new L3ManualClock(DateTimeOffset.UtcNow);
+        L3LeaseOptions leaseOptions = L3LeaseOptions.CreateDefault() with { TtlSeconds = 1 };
+        var renewalTimerScheduled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRenewalTimer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using L3ServerHarness harness = await L3ServerHarness.StartAsync(new L3ServerSpec
+        {
+            LeaseOptions = leaseOptions,
+            Clock = clock,
+            AfterRenewDelayScheduled = async () =>
+            {
+                renewalTimerScheduled.TrySetResult(true);
+                await releaseRenewalTimer.Task.ConfigureAwait(false);
+            },
+        }, cancellationToken: timeout.Token);
+        using IssuedBearerToken issued = await harness.Tokens.IssueAsync("l3-renewal-ttl-regression", TimeSpan.FromHours(1), timeout.Token);
+        var (session, tun) = await harness.ConnectAsync(token: issued.RevealSecret(), cancellationToken: timeout.Token);
+        DateTimeOffset leaseStartedUtc = clock.GetUtcNow();
+        await using (session)
+        await using (tun)
+        {
+            try
+            {
+                // Reproduces the CI failure premise without real-time expiry: the renewal timer is scheduled, the
+                // test may stall arbitrarily before touching the manual clock, and the token is revoked first.
+                await renewalTimerScheduled.Task.WaitAsync(TimeSpan.FromSeconds(6), timeout.Token);
+                Assert.True(await harness.Tokens.RevokeAsync(issued.TokenId, timeout.Token));
+                clock.Advance(TimeSpan.FromSeconds(leaseOptions.TtlSeconds / 3.0));
+                Assert.True(clock.GetUtcNow() - leaseStartedUtc < TimeSpan.FromSeconds(leaseOptions.TtlSeconds), "The controlled renewal must be due before lease expiry.");
+                releaseRenewalTimer.TrySetResult(true);
+                L3QuicTermination revoked = await session.Closed.WaitAsync(TimeSpan.FromSeconds(6), timeout.Token);
+                Assert.Equal(L3CloseCodes.AuthenticationRejected, revoked.CloseCode);
+                Assert.Equal(L3QuicFailureKind.AuthenticationRejected, revoked.Kind);
+                Assert.Equal(1, session.Statistics.Renewals);
+            }
+            finally
+            {
+                releaseRenewalTimer.TrySetResult(true);
+            }
+        }
+        Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.ActiveLeaseCount == 0 && harness.Server.LeaseCount == 0, TimeSpan.FromSeconds(5), timeout.Token),
+            "revoked lease was not released. Server: " + harness.Server.Statistics + ".");
     }
 
     [L3QuicFact]
