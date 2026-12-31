@@ -57,7 +57,7 @@ public sealed record QuicFecFlowStatistics
     /// <summary>Reports accepted as fresh by sender echo-age checks.</summary>
     public long FreshReportsAccepted { get; init; }
 
-    /// <summary>Reports rejected as stale by sender echo-age checks.</summary>
+    /// <summary>Reports carrying live entries rejected as stale by sender echo-age checks. Raw-only frames carry their capture-time echo and are not counted here.</summary>
     public long StaleReportsRejected { get; init; }
 
     /// <summary>Echo-less reports that released credit/cumulative delivery only.</summary>

@@ -49,6 +49,7 @@ public sealed class CodedDatagramReceiver : IDisposable
         public int KActual;
         public bool MetadataKnown;
         public long CapturedAtMs;
+        public uint CapturedSyncEcho;
     }
 
     private readonly uint _flowId;
@@ -784,12 +785,23 @@ public sealed class CodedDatagramReceiver : IDisposable
                 (byte)Math.Min(rawParity, CauchyReedSolomon.MaxParityR));
         }
         var rawEntries = new List<FecRawBlockReport>();
-        // Raw completed samples are only useful to a peer once it has emitted a SYNC we can
-        // echo. Keep them ready until then instead of burning them on echo-less reports.
-        for (int i = 0; _lastSyncedSentAtMs != 0 && i < _readyCompletedSamples.Count && rawEntries.Count < QuicFecProtocol.MaxRawReportEntries; )
+        uint reportEcho = _lastSyncedSentAtMs;
+        // Each raw sample is stamped with the SYNC it had actually observed when the block
+        // was delivered. Only samples captured at this report's live echo may share this
+        // frame; older-capture samples are sent in raw-only frames below with their own echo,
+        // never relabeled with a newer SYNC received while the sample was settling.
+        for (int i = 0; i < _readyCompletedSamples.Count && rawEntries.Count < QuicFecProtocol.MaxRawReportEntries; )
         {
             CompletedSample sample = _readyCompletedSamples[i];
             if (!sample.MetadataKnown) { i++; continue; }
+            if (sample.CapturedSyncEcho == 0)
+            {
+                // No SYNC existed at capture time, so the sample can never be bound to a
+                // causal epoch; discard instead of burning reports or retaining it forever.
+                _readyCompletedSamples.RemoveAt(i);
+                continue;
+            }
+            if (sample.CapturedSyncEcho != reportEcho) { i++; continue; }
             rawEntries.Add(new FecRawBlockReport(
                 sample.BlockId,
                 sample.RawDataMask,
@@ -800,10 +812,50 @@ public sealed class CodedDatagramReceiver : IDisposable
             deliveredOverride ?? (ulong)_deliveredBytes,
             cumulative,
             (ushort)Math.Clamp(_srtMs, 0, 65535),
-            _lastSyncedSentAtMs,
+            reportEcho,
             entries,
             rawEntries.ToArray()));
         ReportCount++;
+        // Drain remaining completed raw samples in groups sharing their exact capture echo.
+        // These frames carry no live entries (so an older echo cannot drive HARQ/absence) but
+        // preserve credit/cumulative delivery and let the sender validate each group against
+        // the per-block post-start epoch using the capture-time echo.
+        int groupGuard = _readyCompletedSamples.Count + 1;
+        while (_readyCompletedSamples.Count > 0 && groupGuard-- > 0)
+        {
+            uint groupEcho = 0;
+            for (int i = 0; i < _readyCompletedSamples.Count; )
+            {
+                CompletedSample sample = _readyCompletedSamples[i];
+                if (!sample.MetadataKnown) { i++; continue; }
+                if (sample.CapturedSyncEcho == 0) { _readyCompletedSamples.RemoveAt(i); continue; }
+                groupEcho = sample.CapturedSyncEcho;
+                break;
+            }
+            if (groupEcho == 0) break;
+            var groupEntries = new List<FecRawBlockReport>();
+            for (int i = 0; i < _readyCompletedSamples.Count && groupEntries.Count < QuicFecProtocol.MaxRawReportEntries; )
+            {
+                CompletedSample sample = _readyCompletedSamples[i];
+                if (!sample.MetadataKnown) { i++; continue; }
+                if (sample.CapturedSyncEcho == 0) { _readyCompletedSamples.RemoveAt(i); continue; }
+                if (sample.CapturedSyncEcho != groupEcho) { i++; continue; }
+                groupEntries.Add(new FecRawBlockReport(
+                    sample.BlockId,
+                    sample.RawDataMask,
+                    (ushort)Math.Min(CountParityBelow(sample.RawParityMaskLow, sample.RawParityMaskHigh, sample.ParityPlanned), CauchyReedSolomon.MaxParityR)));
+                _readyCompletedSamples.RemoveAt(i);
+            }
+            if (groupEntries.Count == 0) break;
+            _sendControl(new FecReportV2Frame(
+                deliveredOverride ?? (ulong)_deliveredBytes,
+                cumulative,
+                (ushort)Math.Clamp(_srtMs, 0, 65535),
+                groupEcho,
+                Array.Empty<FecReportV2Entry>(),
+                groupEntries.ToArray()));
+            ReportCount++;
+        }
     }
 
     private static int CountParityBelow(ulong low, ulong high, int planned)
@@ -838,6 +890,7 @@ public sealed class CodedDatagramReceiver : IDisposable
             KActual = block.KActual,
             MetadataKnown = block.MetadataKnown,
             CapturedAtMs = _lastEventNowMs,
+            CapturedSyncEcho = _lastSyncedSentAtMs,
         };
         _shadowSamples.Add(sample.BlockId, sample);
         _shadowOrder.Enqueue(sample.BlockId);

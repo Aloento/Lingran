@@ -392,7 +392,7 @@ public sealed class TcpFecFeedbackTests
         receiver.Tick(500);
         Assert.Equal(0, receiver.PendingShadowSampleCount);
         Assert.Equal(0, receiver.PendingShadowOrderCount);
-        Assert.Equal(236, receiver.ReadyRawSampleCount);
+        Assert.Equal(0, receiver.ReadyRawSampleCount);
     }
 
     [Fact]
@@ -661,6 +661,181 @@ public sealed class TcpFecFeedbackTests
         Assert.Equal(8 + block.ParityPlanned, sender.LastObservedTotal);
         Assert.Equal(0L, sender.LossWindowLost);
         Assert.Equal(8 + block.ParityPlanned, sender.LossWindowTotal);
+        Assert.Equal(0.0, sender.LossEstimate);
+    }
+
+
+    [Fact]
+    public void Cumulative_release_before_initial_parity_starts_keeps_deferred_sync_until_post_start_epoch()
+    {
+        var controls = new List<FecControlFrame>();
+        var negotiated = new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.FeedbackV2, 8, 96, 64);
+        var sender = new CodedDatagramSender(7, Options(maxBlockK: 8, symbolBytes: 64, direct: false), negotiated, 64, 120,
+            _ => { }, controls.Add, initialLossProbability: 0.05, deferRepairEncoding: true);
+        sender.SendInitialSync(1);
+        FecSyncFrame preStartSync = Assert.Single(controls.OfType<FecSyncFrame>());
+        sender.Write(new byte[8 * 64], 2);
+        FecBlockFrame block = Assert.Single(controls.OfType<FecBlockFrame>());
+        Assert.Equal(3, block.ParityPlanned);
+        FecRepairJob[] jobs = sender.TakeDeferredRepairs();
+        Span<byte> buffer = stackalloc byte[QuicFecProtocol.DatagramHeaderLength + 64];
+        foreach (FecRepairJob job in jobs) Assert.Equal(job.EncodedLength, job.Encode(buffer));
+        sender.CompleteDeferredRepairs(10, jobs.Length);
+        sender.Tick(21);
+        Assert.Single(controls.OfType<FecSyncFrame>());
+        for (int symbol = 0; symbol < 8; symbol++) sender.MarkDataOutputStarted(0, (ushort)symbol, 100);
+        Assert.Single(controls.OfType<FecSyncFrame>());
+
+        // Probe I: the receiver delivers block0 from DATA and sends CumBlockId=1 plus its
+        // pre-parity raw (8 DATA, 0 parity) before any initial parity row has started. The
+        // cumulative report removes block0 from _unacked, but its unstarted parity is still
+        // locally emitted and must continue to hold the deferred post-close SYNC.
+        FecRawBlockReport[] early = [new FecRawBlockReport(0, 0xFF, 0)];
+        sender.OnControlFrame(new FecReportV2Frame(0, 1, 120, preStartSync.SentAtMs, [], early), 110);
+        Assert.Equal(0, sender.UnackedBlockCount);
+        Assert.Equal(0L, sender.CompletedEntrySamples);
+        Assert.Equal(0L, sender.LossSamplesObserved);
+        Assert.Equal(0L, sender.LossWindowTotal);
+        Assert.Equal(0.05, sender.LossEstimate);
+        Assert.Single(controls.OfType<FecSyncFrame>());
+
+        for (int j = 0; j < jobs.Length; j++)
+        {
+            sender.MarkRepairOutputStarted(jobs[j].BlockId, jobs[j].K, jobs[j].ParitySeq, 120);
+            if (j < jobs.Length - 1) Assert.Single(controls.OfType<FecSyncFrame>());
+        }
+        FecSyncFrame postStartSync = Assert.Single(controls.OfType<FecSyncFrame>(), sync => sync.SentAtMs != preStartSync.SentAtMs);
+        Assert.Equal(0L, sender.CompletedEntrySamples);
+        Assert.Equal(0.05, sender.LossEstimate);
+
+        // A post-start raw count echoing the SYNC emitted after the last parity row started is
+        // accepted even though cumulative ACK already removed the block from _unacked.
+        FecRawBlockReport[] clean = [new FecRawBlockReport(0, 0xFF, (ushort)block.ParityPlanned)];
+        sender.OnControlFrame(new FecReportV2Frame(0, 1, 120, postStartSync.SentAtMs, [], clean), 130);
+        Assert.Equal(2L, sender.CompletedRawSamplesProcessed);
+        Assert.Equal(1L, sender.CompletedEntrySamples);
+        Assert.Equal(1L, sender.LossSamplesObserved);
+        Assert.Equal(0, sender.LastObservedLost);
+        Assert.Equal(8 + block.ParityPlanned, sender.LastObservedTotal);
+        Assert.Equal(0L, sender.LossWindowLost);
+        Assert.Equal(8 + block.ParityPlanned, sender.LossWindowTotal);
+        Assert.Equal(0.0, sender.LossEstimate);
+    }
+
+
+    [Fact]
+    public void Real_receiver_raw_sample_captured_before_post_start_sync_is_not_relabeled_after_sync_arrives()
+    {
+        QuicFecOptions options = Options(maxBlockK: 8, maxParityR: 96, symbolBytes: 64, direct: false);
+        var negotiated = new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.FeedbackV2, 8, 96, 64);
+        var datagrams = new List<byte[]>();
+        var controls = new List<FecControlFrame>();
+        var reports = new List<FecReportV2Frame>();
+        var sender = new CodedDatagramSender(7, options, negotiated, 64, 120, span => datagrams.Add(span.ToArray()), controls.Add,
+            initialLossProbability: 0.05, deferRepairEncoding: true);
+        var receiver = new CodedDatagramReceiver(7, options, negotiated, 120, _ => true, null,
+            frame => reports.Add(Assert.IsType<FecReportV2Frame>(frame)), new FecReceiveCredit(options.ConnectionWindowBytes));
+        sender.SendInitialSync(1);
+        FecSyncFrame preSync = Assert.Single(controls.OfType<FecSyncFrame>());
+        sender.Write(new byte[8 * 64], 2);
+        FecBlockFrame block = Assert.Single(controls.OfType<FecBlockFrame>());
+        Assert.Equal(3, block.ParityPlanned);
+        FecRepairJob[] jobs = sender.TakeDeferredRepairs();
+        receiver.OnControlFrame(preSync, 1);
+        receiver.OnControlFrame(block, 10);
+        foreach (byte[] datagram in datagrams)
+        {
+            if (FecDatagramCodec.TryDecode(datagram, out FecDatagramHeader header, out _) && header.Type == FecDatagramType.Data)
+                receiver.OnDatagram(datagram, 10);
+        }
+        receiver.Tick(10);
+        Assert.Equal(1L, receiver.BlocksCompleted);
+        Assert.Equal(1, receiver.PendingShadowSampleCount);
+        Assert.Equal(0, receiver.ReadyRawSampleCount);
+        Assert.Equal(preSync.SentAtMs, receiver.LastSyncedSentAtMs);
+
+        Span<byte> buffer = stackalloc byte[QuicFecProtocol.DatagramHeaderLength + 64];
+        foreach (FecRepairJob job in jobs) Assert.Equal(job.EncodedLength, job.Encode(buffer));
+        sender.CompleteDeferredRepairs(15, jobs.Length);
+        for (int symbol = 0; symbol < 8; symbol++) sender.MarkDataOutputStarted(0, (ushort)symbol, 20);
+        foreach (FecRepairJob job in jobs) sender.MarkRepairOutputStarted(job.BlockId, job.K, job.ParitySeq, 30);
+        FecSyncFrame postSync = Assert.Single(controls.OfType<FecSyncFrame>(), sync => sync.SentAtMs != preSync.SentAtMs);
+
+        // R6-1: post-start SYNC arrives at receiver BEFORE the pre-start sample settles.
+        receiver.OnControlFrame(postSync, 31);
+        receiver.Tick(200);
+
+        // The early 8/0 sample must stay bound to the pre-start echo it actually observed, not
+        // be relabeled with the post-start echo at report-emission time.
+        FecReportV2Frame rawFrame = Assert.Single(reports, report => report.CompletedEntries.Length > 0);
+        Assert.Equal(preSync.SentAtMs, rawFrame.EchoSentAtMs);
+        Assert.Empty(rawFrame.Entries);
+        FecRawBlockReport raw = Assert.Single(rawFrame.CompletedEntries);
+        Assert.Equal(0xFFUL, raw.RawDataReceivedMask);
+        Assert.Equal((ushort)0, raw.RawParityReceivedCount);
+        Assert.DoesNotContain(reports, report => report.EchoSentAtMs == postSync.SentAtMs && report.CompletedEntries.Length > 0);
+        foreach (FecReportV2Frame report in reports) sender.OnControlFrame(report, 210);
+        Assert.Equal(0L, sender.CompletedEntrySamples);
+        Assert.Equal(0L, sender.LossSamplesObserved);
+        Assert.Equal(0L, sender.LossWindowTotal);
+        Assert.Equal(0.05, sender.LossEstimate);
+    }
+
+    [Fact]
+    public void Real_receiver_raw_sample_captured_after_post_start_sync_applies_with_its_capture_echo()
+    {
+        QuicFecOptions options = Options(maxBlockK: 8, maxParityR: 96, symbolBytes: 64, direct: false);
+        var negotiated = new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.FeedbackV2, 8, 96, 64);
+        var datagrams = new List<byte[]>();
+        var repairDatagrams = new List<byte[]>();
+        var controls = new List<FecControlFrame>();
+        var reports = new List<FecReportV2Frame>();
+        var sender = new CodedDatagramSender(7, options, negotiated, 64, 120, span => datagrams.Add(span.ToArray()), controls.Add,
+            initialLossProbability: 0.05, deferRepairEncoding: true);
+        var receiver = new CodedDatagramReceiver(7, options, negotiated, 120, _ => true, null,
+            frame => reports.Add(Assert.IsType<FecReportV2Frame>(frame)), new FecReceiveCredit(options.ConnectionWindowBytes));
+        sender.SendInitialSync(1);
+        FecSyncFrame preSync = Assert.Single(controls.OfType<FecSyncFrame>());
+        sender.Write(new byte[8 * 64], 2);
+        FecBlockFrame block = Assert.Single(controls.OfType<FecBlockFrame>());
+        FecRepairJob[] jobs = sender.TakeDeferredRepairs();
+        Span<byte> buffer = stackalloc byte[QuicFecProtocol.DatagramHeaderLength + 64];
+        foreach (FecRepairJob job in jobs)
+        {
+            int length = job.Encode(buffer);
+            Assert.Equal(job.EncodedLength, length);
+            repairDatagrams.Add(buffer[..length].ToArray());
+        }
+        sender.CompleteDeferredRepairs(15, jobs.Length);
+        for (int symbol = 0; symbol < 8; symbol++) sender.MarkDataOutputStarted(0, (ushort)symbol, 20);
+        foreach (FecRepairJob job in jobs) sender.MarkRepairOutputStarted(job.BlockId, job.K, job.ParitySeq, 30);
+        FecSyncFrame postSync = Assert.Single(controls.OfType<FecSyncFrame>(), sync => sync.SentAtMs != preSync.SentAtMs);
+
+        // Positive control: receiver has observed the block's post-start SYNC before the block
+        // completes and its raw sample is captured.
+        receiver.OnControlFrame(preSync, 1);
+        receiver.OnControlFrame(postSync, 31);
+        receiver.OnControlFrame(block, 32);
+        foreach (byte[] datagram in datagrams)
+        {
+            if (FecDatagramCodec.TryDecode(datagram, out FecDatagramHeader header, out _) && header.Type == FecDatagramType.Data)
+                receiver.OnDatagram(datagram, 32);
+        }
+        foreach (byte[] datagram in repairDatagrams) receiver.OnDatagram(datagram, 32);
+        receiver.Tick(200);
+
+        FecReportV2Frame rawFrame = Assert.Single(reports, report => report.CompletedEntries.Length > 0);
+        Assert.Equal(postSync.SentAtMs, rawFrame.EchoSentAtMs);
+        FecRawBlockReport raw = Assert.Single(rawFrame.CompletedEntries);
+        Assert.Equal(0xFFUL, raw.RawDataReceivedMask);
+        Assert.Equal((ushort)3, raw.RawParityReceivedCount);
+        foreach (FecReportV2Frame report in reports) sender.OnControlFrame(report, 210);
+        Assert.Equal(1L, sender.CompletedEntrySamples);
+        Assert.Equal(1L, sender.LossSamplesObserved);
+        Assert.Equal(0, sender.LastObservedLost);
+        Assert.Equal(11, sender.LastObservedTotal);
+        Assert.Equal(0L, sender.LossWindowLost);
+        Assert.Equal(11L, sender.LossWindowTotal);
         Assert.Equal(0.0, sender.LossEstimate);
     }
 

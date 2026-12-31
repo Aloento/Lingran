@@ -79,6 +79,7 @@ public sealed class CodedDatagramSender
     private long _lastEstimatorAgeMs = long.MinValue / 4;
     private readonly Dictionary<uint, LossBlockInfo> _lossHistory = new();
     private readonly Queue<uint> _lossHistoryOrder = new();
+    private readonly HashSet<uint> _pendingInitialStart = new();
     private readonly byte[] _pending;
     private readonly byte[] _datagramScratch;
     private readonly byte[] _parityScratch;
@@ -582,7 +583,9 @@ public sealed class CodedDatagramSender
         {
             // Stale live lists, absence inference and HARQ are ignored; credit/cumulative
             // release was applied above and completed raw samples are already processed.
-            StaleReportsRejected++;
+            // Raw-only frames deliberately carry their capture-time (possibly older) echo
+            // and have no live snapshot to reject, so they do not count as stale live reports.
+            if (report.Entries.Length > 0) StaleReportsRejected++;
             return;
         }
 
@@ -704,10 +707,18 @@ public sealed class CodedDatagramSender
             return;
         }
         // Arrival after start is not enough: a report captured earlier can be delayed by control
-        // HOL/retransmission. Only accept an echo of a SYNC emitted after every initial DATA and
+        // HOL/retransmission. Accept an echo of a SYNC emitted after every initial DATA and
         // parity symbol of this block had actually started output (the causal post-start epoch).
-        if (info.InitialOutputsStartedCausalMs == long.MinValue / 4
-            || !EchoIsAtOrAfter(echoSentMs, info.InitialOutputsStartedCausalMs)) return;
+        bool epochProvesExposure = info.InitialOutputsStartedCausalMs != long.MinValue / 4
+            && EchoIsAtOrAfter(echoSentMs, info.InitialOutputsStartedCausalMs);
+        // A raw sample that already observed every planned initial parity row proves those
+        // parity outputs had started; adapter/kernel output order starts all initial DATA before
+        // initial parity, so no initial symbol in this sample can still be locally unstarted.
+        // For a parity-free block, observing all k raw DATA symbols likewise proves exposure.
+        bool rawCountsProveExposure = info.InitialParity > 0
+            ? rawParity >= info.InitialParity
+            : rawData >= info.K;
+        if (!epochProvesExposure && !rawCountsProveExposure) return;
         CompletedEntrySamples++;
         int totalSent = info.K + info.InitialParity;
         int received = Math.Min(totalSent, rawData + rawParity);
@@ -735,8 +746,9 @@ public sealed class CodedDatagramSender
 
     private void NoteInitialTransmissionStarted(LossBlockInfo info, long nowMs)
     {
-        if (info.InitialOutputsStartedCausalMs != long.MinValue / 4) return;
-        if (IsInitialTransmissionStarted(info))
+        if (!IsInitialTransmissionStarted(info)) return;
+        _pendingInitialStart.Remove(info.BlockId);
+        if (info.InitialOutputsStartedCausalMs == long.MinValue / 4)
             info.InitialOutputsStartedCausalMs = NextCausalTimestamp(nowMs);
     }
 
@@ -764,6 +776,7 @@ public sealed class CodedDatagramSender
         _lossHistory[block.BlockId] = info;
         // closeEventMs is already a fresh causal timestamp after all prior SYNCs.
         if (IsInitialTransmissionStarted(info)) info.InitialOutputsStartedCausalMs = nowMs;
+        else _pendingInitialStart.Add(block.BlockId);
         _lossHistoryOrder.Enqueue(block.BlockId);
         while (_lossHistoryOrder.Count > MaxLossHistoryBlocks)
         {
@@ -817,6 +830,9 @@ public sealed class CodedDatagramSender
 
     private bool AreAllEmittedDatagramsStarted()
     {
+        // Blocks released from _unacked by a cumulative report or decoded mask can still have
+        // locally emitted initial DATA/parity datagrams that have not started output yet.
+        if (_pendingInitialStart.Count != 0) return false;
         if (_openBlock is { } open)
         {
             ulong openMask = DataMaskForK(open.KActual);

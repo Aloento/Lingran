@@ -362,6 +362,21 @@ public sealed class QuicFecLoopbackTests
         Assert.Equal(baseline.LossSamplesObserved, after.LossSamplesObserved);
         Assert.Equal(baseline.LossWindowLost, after.LossWindowLost);
         Assert.Equal(baseline.LossWindowTotal, after.LossWindowTotal);
+        // A subsequent normally-started block must produce a post-start raw report that is
+        // accepted by the sender (the pre-start raw above was discarded, not held).
+        byte[] postStartPayload = ThinQuicTestData.Payload(blockBytes);
+        await flow.WriteAsync(postStartPayload, ct);
+        byte[] postStartEcho = await ReadExactlyFlowAsync(flow, postStartPayload.Length, ct);
+        Assert.True(postStartPayload.AsSpan().SequenceEqual(postStartEcho), "The post-start FEC block echo differed.");
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () =>
+            {
+                QuicFecFlowStatistics s = connection.GetStatistics();
+                return s.LossSamplesObserved > baseline.LossSamplesObserved
+                    && s.CompletedEntrySamples > baseline.CompletedEntrySamples
+                    && s.LossWindowTotal > baseline.LossWindowTotal;
+            },
+            TimeSpan.FromSeconds(10)), "No post-start raw sample was applied after resuming initial parity output.");
         await flow.CompleteWritesAsync(ct);
         await flow.DisposeAsync();
     }
