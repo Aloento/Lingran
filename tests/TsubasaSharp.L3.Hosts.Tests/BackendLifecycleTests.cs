@@ -24,7 +24,7 @@ public sealed class BackendLifecycleTests : IDisposable
         sysctl.Values["net.ipv4.conf.tsl3s0.rp_filter"] = "1";
         sysctl.Values["net.ipv6.conf.tsl3s0.accept_ra"] = "1";
         sysctl.Values["net.ipv6.conf.tsl3s0.autoconf"] = "1";
-        sysctl.Values["net.ipv4.conf.tsl3s0.disable_ipv6"] = "0";
+        sysctl.Values["net.ipv6.conf.tsl3s0.disable_ipv6"] = "0";
     }
 
     private Fixture NewFixture(string name = "gw", byte families = L3AddressFamilies.All)
@@ -199,7 +199,7 @@ public sealed class BackendLifecycleTests : IDisposable
         await f.Backend.StartAsync();
         Assert.Equal("1", f.Sysctl.Values["net.ipv4.ip_forward"]);
         Assert.Equal("2", f.Sysctl.Values["net.ipv4.conf.tsl3s0.rp_filter"]);
-        Assert.Equal("1", f.Sysctl.Values["net.ipv4.conf.tsl3s0.disable_ipv6"]);
+        Assert.Equal("1", f.Sysctl.Values["net.ipv6.conf.tsl3s0.disable_ipv6"]);
         Assert.Equal("0", f.Sysctl.Values["net.ipv6.conf.all.forwarding"]);
         Assert.Equal("1", f.Sysctl.Values["net.ipv6.conf.tsl3s0.accept_ra"]);
         Assert.Single(f.Kernel.Rules[4]);
@@ -208,11 +208,13 @@ public sealed class BackendLifecycleTests : IDisposable
         Assert.Equal(["100.64.10.0/24"], f.Conntrack.Pools);
         Assert.DoesNotContain("ip6 ", f.Kernel.LastNftScript);
         L3GatewayJournal journal = L3GatewayJournal.Deserialize(File.ReadAllText(Journal(f)));
-        Assert.DoesNotContain(journal.Sysctls, s => s.Key.StartsWith("net.ipv6", StringComparison.Ordinal));
+        Assert.Contains(journal.Sysctls, s => s.Key == "net.ipv6.conf.tsl3s0.disable_ipv6" && s.Applied == "1");
+        Assert.DoesNotContain(journal.Sysctls, s => s.Key.StartsWith("net.ipv6", StringComparison.Ordinal) && s.Key != "net.ipv6.conf.tsl3s0.disable_ipv6");
+        Assert.DoesNotContain(journal.Sysctls, s => s.Key.StartsWith("net.ipv4.conf.tsl3s0.disable_ipv6", StringComparison.Ordinal));
         await f.Backend.RollbackAsync();
         Assert.Equal("0", f.Sysctl.Values["net.ipv4.ip_forward"]);
         Assert.Equal("1", f.Sysctl.Values["net.ipv4.conf.tsl3s0.rp_filter"]);
-        Assert.Equal("0", f.Sysctl.Values["net.ipv4.conf.tsl3s0.disable_ipv6"]);
+        Assert.Equal("0", f.Sysctl.Values["net.ipv6.conf.tsl3s0.disable_ipv6"]);
         await f.Backend.DisposeAsync();
     }
 
@@ -225,7 +227,7 @@ public sealed class BackendLifecycleTests : IDisposable
         Assert.Equal("1", f.Sysctl.Values["net.ipv6.conf.all.forwarding"]);
         Assert.Equal("0", f.Sysctl.Values["net.ipv6.conf.tsl3s0.accept_ra"]);
         Assert.Equal("0", f.Sysctl.Values["net.ipv6.conf.tsl3s0.autoconf"]);
-        Assert.Equal("0", f.Sysctl.Values["net.ipv4.conf.tsl3s0.disable_ipv6"]);
+        Assert.Equal("0", f.Sysctl.Values["net.ipv6.conf.tsl3s0.disable_ipv6"]);
         L3GatewayJournal journal = L3GatewayJournal.Deserialize(File.ReadAllText(Journal(f)));
         Assert.Equal(3, journal.Sysctls.Count);
         Assert.DoesNotContain(journal.Sysctls, s => s.Key.Contains("disable_ipv6", StringComparison.Ordinal));

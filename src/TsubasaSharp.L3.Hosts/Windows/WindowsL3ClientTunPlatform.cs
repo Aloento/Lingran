@@ -16,10 +16,12 @@ namespace TsubasaSharp.L3.Hosts.Windows;
 /// </summary>
 public sealed class WindowsL3ClientTunPlatform : IL3ClientTunPlatform
 {
+    private static readonly TimeSpan WorkerWarmupTimeout = TimeSpan.FromSeconds(15);
     private readonly L3ClientPlatformRequest _request;
     private readonly ICommandRunner _runner;
     private readonly string _powerShellPath;
     private readonly WindowsPlatformOptions _windowsOptions;
+    private IWindowsL3ClientTunPowerShellSession? _session;
     private FilePlatformJournalStore? _store;
     private PlatformTunTransactionManager? _manager;
     private PlatformTransactionJournal? _journal;
@@ -32,9 +34,13 @@ public sealed class WindowsL3ClientTunPlatform : IL3ClientTunPlatform
         {
             throw new PlatformNotSupportedException("The Windows L3 client TUN route/address backend can only be used on Windows; use the internal fake-runner constructor for portability tests.");
         }
+        // Pre-warm the persistent worker before L3TunHost starts the QUIC session, so PowerShell startup and NetTCPIP
+        // module import are paid outside the fixed 10-second OFFER/CONFIRM reservation window. Warmup only reads the
+        // snapshot; every OS mutation still goes through the backend's transactional checks and explicit mutate request.
+        _session = CreateWarmSession();
     }
 
-    private WindowsL3ClientTunPlatform(L3ClientPlatformRequest request, ICommandRunner runner, string powerShellExecutablePath, WindowsPlatformOptions? windowsOptions)
+    private WindowsL3ClientTunPlatform(L3ClientPlatformRequest request, ICommandRunner runner, string powerShellExecutablePath, WindowsPlatformOptions? windowsOptions, IWindowsL3ClientTunPowerShellSession? session = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(runner);
@@ -46,6 +52,23 @@ public sealed class WindowsL3ClientTunPlatform : IL3ClientTunPlatform
         _runner = runner;
         _powerShellPath = powerShellExecutablePath;
         _windowsOptions = validatedOptions;
+        _session = session;
+    }
+
+    private IWindowsL3ClientTunPowerShellSession CreateWarmSession()
+    {
+        var session = new WindowsL3PowerShellSession(_powerShellPath, WindowsL3ClientTunBackend.PowerShellWorkerScript);
+        try
+        {
+            using var warmupTimeout = new CancellationTokenSource(WorkerWarmupTimeout);
+            session.WarmupAsync(warmupTimeout.Token).AsTask().GetAwaiter().GetResult();
+            return session;
+        }
+        catch
+        {
+            session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            throw;
+        }
     }
 
     private static ICommandRunner CreateSystemRunner()
@@ -58,8 +81,9 @@ public sealed class WindowsL3ClientTunPlatform : IL3ClientTunPlatform
         L3ClientPlatformRequest request,
         ICommandRunner runner,
         string powerShellExecutablePath = WindowsL3ClientTunBackend.DefaultPowerShellExecutable,
-        WindowsPlatformOptions? windowsOptions = null)
-        => new(request, runner, powerShellExecutablePath, windowsOptions);
+        WindowsPlatformOptions? windowsOptions = null,
+        IWindowsL3ClientTunPowerShellSession? session = null)
+        => new(request, runner, powerShellExecutablePath, windowsOptions, session);
 
     public async ValueTask ApplyAsync(L3LeaseSnapshot lease, PlatformTunPlan plan, CancellationToken cancellationToken = default)
     {
@@ -71,7 +95,9 @@ public sealed class WindowsL3ClientTunPlatform : IL3ClientTunPlatform
         try
         {
             ValidateLeaseAndPlan(lease, plan, _request.InterfaceName);
-            WindowsL3ClientTunBackend backend = new(_runner, _powerShellPath, _windowsOptions);
+            WindowsL3ClientTunBackend backend = _session is not null
+                ? new WindowsL3ClientTunBackend(_session, _windowsOptions)
+                : new WindowsL3ClientTunBackend(_runner, _powerShellPath, _windowsOptions);
             store = FilePlatformJournalStore.Open(_request.StateDirectory);
             _store = store;
             PlatformTunTransactionManager manager = new(backend, store);
@@ -207,7 +233,14 @@ public sealed class WindowsL3ClientTunPlatform : IL3ClientTunPlatform
     {
         if (_disposed) return;
         _disposed = true;
-        await DisposeStoreAsync().ConfigureAwait(false);
+        try
+        {
+            await DisposeStoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            if (_session is not null) await _session.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     private static void ValidateLeaseAndPlan(L3LeaseSnapshot lease, PlatformTunPlan plan, string requestedInterfaceName)

@@ -298,7 +298,7 @@ public sealed class L3LinuxGatewayBackend : IL3GatewayBackend
         }
         else
         {
-            yield return ($"net.ipv4.conf.{_options.TunName}.disable_ipv6", "1");
+            yield return ($"net.ipv6.conf.{_options.TunName}.disable_ipv6", "1");
         }
     }
 
