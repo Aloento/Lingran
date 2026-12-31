@@ -3,7 +3,7 @@
 **English** | [简体中文](../zh-CN/index.md) · [README](../../README.md)
 
 > [!NOTE]
-> This handbook describes the current source tree. v1.0.0 archives are unsigned packaging candidates built by CI; there is no tagged/published release, signed installer or OS service, and the project is not production-qualified. The default carrier is the QUIC-STREAM/1 family. QUIC-L3/1 raw-IP tunneling is an explicit opt-in. Mobile artifacts are previews. See [Status and limits](status.md) for exactly what is verified and what remains open. No v1 completion is claimed.
+> This handbook describes the current source tree. v1.0.0 archives are unsigned packaging candidates built by CI; there is no tagged/published release, signed installer or general OS service, and the project is not production-qualified (macOS has only an unsigned opt-in L3 LaunchDaemon helper; see [QUIC-L3/1 host opt-in](l3-host.md#macos-launchdaemon-service-helper)). The default carrier is the QUIC-STREAM/1 family. QUIC-L3/1 raw-IP tunneling is an explicit opt-in. Mobile artifacts are previews. See [Status and limits](status.md) for exactly what is verified and what remains open. No v1 completion is claimed.
 
 ## What Tsubasa-Sharp is
 

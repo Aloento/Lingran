@@ -19,7 +19,7 @@ QUIC-L3/1 是**显式启用、默认关闭**的原始 IP TUN 主机路径。它�
 | :--- | :--- | :--- |
 | **Linux** | Linux TUN 路由/地址后端。全路径 E2E 在已审查提交 `0b99e044` 上于 2026-12-30 通过，包含真实 TUN、`L3TunHost`、QUIC、内核网关、TCP/UDP/ICMP 目标和干净的 `StopAsync` 回滚。 | Linux 内核网关（`L3LinuxGatewayBackend`），需要 root、nftables/conntrack/iproute2，支持 IPv4+IPv6。 |
 | **Windows** | 提权的 Wintun 后端；通过真实地址/路由事务门禁。经 WSL2 Linux 内核网关的双栈套接字级 E2E 在 CI `52966391122`（提交 `afe19e14`）和合并后的 CI `52969721498` 通过。生产客户端平台将限域入站 ICMPv4 type 3 / ICMPv6 type 1 防火墙允许规则纳入自有隧道适配器与租约的持久化日志事务，按规则 Name/Description/精确后缀校验自有规则身份，并在某地址族缺少非 Wintun 默认路由时不安装非中继受保护 bypass 路由（中继端点仍失败关闭）。更新后的管理员 WSL2 E2E 在 tip `ca387695` 的运行 `53005375937`（双栈）与 `53006158244`（仅 IPv4），以及 tip `7082db93` 的运行 `53006749549` 通过，含 68 项聚焦测试，且不使用测试自有防火墙规则或 IPv6 默认路径 fixture（`WSL_E2E_IPV6_DEFAULT_PATH_NOT_ADDED`）。 | WinDivert Model R2 网关（`L3WindowsWinDivertGatewayBackend`），需要操作者提供 WinDivert 2.2.2 目录。配合 WSL2 Linux 客户端的真实双栈主机路径门禁在 CI `52957182717`（提交 `10541758`）和 CI `52969721541` 通过。不是 WFP 内核 NAT；发布/LGPL 批准待定。 |
-| **macOS** | 提权的 utun 后端；通过真实地址/路由门禁（CI `52734662828`：157/157 非特权 + 3/3 特权测试；在 main `650bcc98` 重跑 `52740444092`）。 | macOS 14+ 内核网关，支持双栈 NAT44/NAT66、PF 锚点和范围受限的 IPv4 Fragmentation Needed 回退（真实门禁运行 `52879994546`；服务端网关加 MsQuic 客户端会话原始数据包切片在运行 `52956904443` 通过）。 |
+| **macOS** | 提权的 utun 后端；通过真实地址/路由门禁（CI `52734662828`：157/157 非特权 + 3/3 特权测试；在 main `650bcc98` 重跑 `52740444092`）。 | macOS 14+ 内核网关，支持双栈 NAT44/NAT66、PF 锚点和范围受限的 IPv4 Fragmentation Needed 回退（真实门禁运行 `52879994546`；服务端网关加 MsQuic 客户端会话原始数据包切片在运行 `52956904443` 通过）。未签名的 C# LaunchDaemon 辅助功能及受控的真实 root ServerHost launchd 生命周期门禁在 tip `ab9f1072` 的 CI `53011403330` 通过（见下文）。 |
 
 ## 服务端配置
 
@@ -73,6 +73,23 @@ TsubasaSharp.ServerHost serve --config /abs/path/server.json --allow-external-ce
 
 在 Linux 或 macOS 14+ 上，主机会选择该平台的内核后端。在 Windows 上，当 `l3` 段提供适配器别名 `egressInterface` 和绝对 `winDivertDllDirectory` 时，主机会选择 WinDivert Model R2 网关；随后 `serve` 会在变更 TUN/WFP/路由状态之前校验操作者提供的 WinDivert 2.2.2 DLL/SYS 哈希和驱动 Authenticode。缺失或无效的 Windows WinDivert 供给会失败关闭。其他主机，或没有可用 WinDivert 配置的 Windows 文档，会报告 `host.l3_platform_unsupported`（或具体的后端预检错误），除非嵌入调用者提供文档化的测试/嵌入工厂。启动失败会回滚自有状态；关闭时先释放 QUIC 服务器再回滚网关。租约清理失败会把租约隔离，而不是静默遗忘。
 
+## macOS LaunchDaemon 服务辅助命令
+
+`ServerHost service` 是针对 macOS L3 网关的有边界、未签名 LaunchDaemon 辅助功能。它不是通用服务管理器，也不会安装 PKG。
+
+```text
+TsubasaSharp.ServerHost service render    --config /path/server.json [--allow-external-certificate-files] [--secret-file-root <dir>] [--label <label>] [--server-executable <file>]
+TsubasaSharp.ServerHost service install   --config /path/server.json [--allow-external-certificate-files] [--secret-file-root <dir>] [--label <label>]
+TsubasaSharp.ServerHost service status    [--label <label>]
+TsubasaSharp.ServerHost service uninstall [--label <label>]
+```
+
+- `render` 与 `install` 执行与 `check-config` 相同的严格服务端文档、证书、令牌存储及 macOS 网关选项映射校验。`render` 先校验，只把 plist XML 写到 stdout，警告/诊断写到 stderr；`--server-executable` 仅是 render 的覆盖参数。`install` 使用正在运行的自包含 ServerHost 可执行文件。两者都要求规范的绝对 macOS 路径；不复制配置文件和可执行文件，卸载也不会删除配置、日志、令牌存储或网关状态。
+- 默认 label 为 `com.tsubasasharp.l3-gateway`，plist 路径为 `/Library/LaunchDaemons/<label>.plist`，所有权记录（schema 版本、label、plist SHA-256）位于 `/Library/Application Support/TsubasaSharp/launchd/<label>.json`。守护进程以 `root:wheel` 运行，启用 `RunAtLoad`、`KeepAlive`、`ThrottleInterval=10`、`Umask=0077`，标准日志写到 `/Library/Logs/TsubasaSharp/`，并设置 `DOTNET_EnableDiagnostics=0`。
+- `install`、`status` 与 `uninstall` 在 macOS 上需要 root，并操作系统 launchd 域。全新安装以及在缺失自有 plist 时自动修复前，先要求 `launchctl print` 报告 label 未加载；若 label 已加载，会在写入或删除任何文件前以 `l3.macos_launchd_unmanaged` 失败关闭。全新安装先写所有权记录再写 plist，用 `plutil -lint` 校验，通过 `launchctl bootstrap system <plist>` 加载，并用 `launchctl print` 验证 label。若安装或 bootstrap 后验证失败，只 bootout 本次尝试中 bootstrap 确实成功的项，并且只移除本次新写入的自有文件对；bootstrap 失败时绝不会卸载可能复用同一 label 的既有已加载任务。若回滚无法验证，则保留所有权记录并以 `l3.macos_launchd_rollback_failed` 失败关闭。
+- 已存在但不属于本安装器或已被修改的文件永远不会被覆盖、卸载或删除。若已归本安装器所有但定义不同，会以 `l3.macos_launchd_definition_changed` 拒绝；更换定义前必须先显式执行 `service uninstall`。`uninstall` 会 bootout 已加载服务、验证其已卸载，然后只删除归本安装器所有的 plist 与所有权记录。
+- 该契约由伪 launchctl 单元测试以及受控真实 launchctl 工作流 `.github/workflows/l3-macos-service.yml` 覆盖。该门禁安装唯一 label、运行 `/bin/sleep` 的生成 plist，以验证 plist 被接受、权限/属主、实时状态、修改后拒绝以及干净卸载；同时使用合成 PKI、bearer 令牌存储和 IPv4 L3 配置，以 root 身份在 launchd 下运行已发布的自包含 ServerHost。真实 ServerHost 门禁验证 `launchctl print` 的 running 状态/PID、root 所有的 `serve --config` 参数、已绑定的 TCP cover（LISTEN）与 UDP L3 套接字、`serve: listening`/listener/`carrier: QUIC-L3/1`/`quic-l3` 日志、SIGTERM 触发的 `serve: stopping`/`stopped` 优雅退出、干净卸载以及进程/监听消失。它有意不断言 TCP TLS 1.3 cover 握手：macOS 上的 .NET 11 `SslStream` 默认使用 SecureTransport（最高 TLS 1.2），而 Network.framework 的 TLS 1.3 可选提供程序存在进程内握手停顿缺陷（`dotnet/runtime#138774`，仅在 .NET 12 修复）。该门禁不让客户端 `L3TunHost` 流量经过守护进程，也不证明签名/公证 PKG 或完整监管资格。
+- 通过证据：运行 `53011403330`（macOS 26.7.3 arm64、.NET SDK 11.0.101）在 tip `ab9f1072` 通过 `L3.Hosts.Tests` 307/307、`ServerHostMacOsServiceTests` 7/7、特权 `/bin/sleep` launchctl 门禁 1/1、受控 render 门禁 1/1 以及真实 launchd 下 ServerHost 1/1（标记 `[macos-service-gate] real-serverhost-under-launchd completed`）。保留的产物 `macos-l3-service-gate-53011403330-1` 记录 launchd 运行中 pid `2201`、root 所有的 `serve --config` 参数、TCP cover LISTEN `127.0.0.1:49237`、UDP L3 套接字 `:59151`（macOS lsof 将 MsQuic 套接字显示为 IPv6 通配符 `*:59151`；服务器日志报告 `127.0.0.1:59151`）、协议日志、`bootoutExit=0`、`serve: stopping`/`stopped` 优雅退出、`uninstallExit=0`、最终 `plist=false record=false ownership=absent loaded=false`、`pidGone=true`、`portsFreed=true`，以及始终运行的清理未留下任何测试 plist、所有权记录、日志或 root-host 暂存目录。
 ## 客户端配置与命令
 
 在有效的客户端文档中添加 `l3` 段。引用的节点提供端点主机、可选 `serverName` 和 bearer 令牌 `credential`。以下全捕获示例捕获两个地址族：
@@ -151,7 +168,8 @@ WinDivert 不是 WFP 内核 NAT。发布/LGPL 批准待定，也不生成合成 
 | Windows 客户端 → Windows WinDivert 服务端同拓扑 | **未验证。** 托管容器拒绝 Wintun/WinDivert；单台 Windows 主机的租约与服务器 TUN 路径冲突。需要第二台主机/VM 才能测试此路径。 |
 | Windows/macOS 全隧道路由 | 仅计划/假系统覆盖；Windows 真实 full-tunnel 安装与系统级 VPN 资格仍未证明。Windows 无物理默认路径绕过行为仅为伪系统/计划覆盖。 |
 | macOS 客户端后端 | 通过提权的真实 utun 地址/路由门禁（CI `52734662828`：157/157 非特权 + 3/3 特权；在 main `650bcc98` 重跑 `52740444092`）。 |
-| macOS 服务端网关 | 支持双栈，并针对 XNU 实现范围受限的 C# IPv4 Fragmentation Needed 回退（真实门禁运行 `52879994546`）；服务端网关加 MsQuic 客户端会话原始数据包切片在运行 `52956904443` 通过。单台 macOS 主机上路由的 `L3TunHost` 客户端加网关 E2E 受单一 XNU FIB 阻塞，LaunchDaemon 打包/签名未验证。尚未作为 M2-M 被接受。 |
+| macOS 服务端网关 | 支持双栈，并针对 XNU 实现范围受限的 C# IPv4 Fragmentation Needed 回退（真实门禁运行 `52879994546`）；服务端网关加 MsQuic 客户端会话原始数据包切片在运行 `52956904443` 通过。单台 macOS 主机上路由的 `L3TunHost` 客户端加网关 E2E 受单一 XNU FIB 阻塞，签名 LaunchDaemon 打包仍未验证。尚未作为 M2-M 被接受。 |
+| macOS LaunchDaemon ServerHost 门禁 | **通过**：运行 `53011403330`，tip `ab9f1072`（macOS 26.7.3 arm64、.NET SDK 11.0.101；工作流 `.github/workflows/l3-macos-service.yml`）。非特权 `L3.Hosts.Tests` 307/307 与 `ServerHostMacOsServiceTests` 7/7；特权 `/bin/sleep` launchctl 门禁 1/1、受控 render 1/1、真实 launchd 下 ServerHost 1/1。生产 C# 安装器使用合成 PKI、bearer 令牌存储和 IPv4 L3 配置安装以 root 运行的已发布 ServerHost；保留证据显示 `launchctl print` 运行中 pid `2201`、root 所有的 `serve --config` 参数、TCP cover LISTEN `127.0.0.1:49237`、UDP L3 套接字 `:59151`（lsof 显示 IPv6 通配符 `*:59151`；服务器日志为 `quic-l3: address=127.0.0.1 port=59151`）、`serve: listening`/listener/`carrier: QUIC-L3/1` 日志、SIGTERM 触发的 `serve: stopping`/`stopped`、已发布 `service uninstall`/`status` 干净状态、进程/监听消失，以及始终运行的清理未留下任何测试 plist、所有权记录、日志或暂存目录。产物 `macos-l3-service-gate-53011403330-1`。该门禁有意不断言 TCP TLS 1.3 cover 握手（macOS 上的 .NET 11 `SslStream` 默认使用 SecureTransport，最高 TLS 1.2；Network.framework 的 TLS 1.3 可选提供程序存在 `dotnet/runtime#138774` 进程内握手停顿缺陷，仅在 .NET 12 修复），不在守护进程下运行路由化 `L3TunHost` 客户端流量，也不证明签名/公证 PKG 或完整监管资格。 |
 | Windows WinDivert 发布条款 | 操作者提供驱动；发布/LGPL 批准待定。Windows L3 客户端平台仅自有其限域入站 ICMP 防火墙允许规则；Windows WinDivert 服务端网关不管理防火墙/WFP，也不合成 ICMP。 |
 | 旧版 Windows `tun` 功能切片 | 独立于 L3；仅注入替身测试，没有真实 Wintun/路由变更。见 [Windows TUN 显式启用](windows-tun.md)。 |
 

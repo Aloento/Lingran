@@ -69,7 +69,7 @@ python smoke.py
 
 Android 与 iOS 预览 zip 是独立产物，各自包含 `manifest.json`、`sbom.cdx.json`、`SHA256SUMS`、`licenses/` 与 README，不属于桌面归档。配置方式与全部运行时限制见 [Android 客户端基础](android-client.md) 与 [iOS 客户端基础](ios-client.md)。
 
-任何归档都不会安装 systemd 单元、Windows 服务、安装器、卸载器、自动更新、防火墙规则，也不会修改操作系统代理或 DNS。接下来请看[快速开始](quick-start.md)。
+任何归档都不会安装 systemd 单元、Windows 服务、安装器、卸载器、自动更新、防火墙规则，也不会修改操作系统代理或 DNS。macOS L3 LaunchDaemon 辅助功能是显式的操作者命令，解压时不会安装任何内容。接下来请看[快速开始](quick-start.md)。
 
 ## 方式 B：从源码构建与打包
 
@@ -152,7 +152,7 @@ Unix 上使用 `./cli/tsubasa help` 与 `./server/TsubasaSharp.ServerHost --help
 - **QUIC-L3/1 原始 IP 宿主：** 客户端使用显式 `l3` 配置与 `--l3 --l3-state-dir`；服务端使用 Linux 或 macOS 14+ 内核网关，或带操作者提供 WinDivert 2.2.2 的 Windows WinDivert Model R2 网关。见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
 - **系统代理：** 不需要额外二进制；需要配置与单次运行的同意标志。尚未验证真实操作系统代理变更。
 - **Linux 网络调优：** `network-tuning apply/restore` 需要 root 加 `--consent`；见[协议与模式](protocols.md#linux-网络调优)。
-- **系统服务：** 不提供。ServerHost 与 CLI 都是前台进程；仅在你审阅其前台生命周期与安全要求后，才使用自己的服务管理器。
+- **系统服务：** 不预装；ServerHost 与 CLI 默认是前台进程。在 macOS 上，`ServerHost service render|install|status|uninstall` 是未签名、显式启用且仅针对 L3 的 LaunchDaemon 辅助功能（见 [L3 宿主](l3-host.md#macos-launchdaemon-服务辅助命令)）；其受控真实 launchd ServerHost 生命周期门禁已在 CI `53011403330` 通过，但守护进程下的路由化客户端流量、签名软件包与通用服务管理仍未证明。
 
 ## 后续步骤
 

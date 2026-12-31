@@ -215,7 +215,7 @@ TsubasaSharp.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifet
 
 - **端口：** LegacyV0 需要伪装 TCP 端口（例如 443）和独立的 `quicStream` UDP 端口（例如 8443）。`http3Exit` 在匹配的伪装端口上同时提供两者。请在主机防火墙打开对应的 TCP 和 UDP 端口。
 - **出口不做 DNS：** 客户端发送数字目的地；服务端只授权并连接这些数字地址。使用时，名称解析在客户端通过自定义 DNS 完成。
-- **仅前台：** 没有系统服务、看门狗、守护进程模式或安装程序。进程退出时服务器停止。
+- **默认为仅前台：** 没有通用系统服务、看门狗、守护进程模式或安装程序。进程退出时服务器停止。在 macOS 上，单独的未签名 `ServerHost service render|install|status|uninstall` 辅助命令可安装、查看和卸载带所有权记录的 L3 LaunchDaemon plist，从而在 launchd 下启动已配置的 ServerHost；受控 macOS CI 门禁在运行 `53011403330` 中通过真实 launchd 生命周期（root 进程、TCP cover LISTEN + UDP L3 套接字、协议日志、SIGTERM 优雅停止、干净卸载），但在 macOS .NET 11 上不断言 TCP TLS 1.3 cover 握手，也不运行路由化 L3 流量。它不是通用服务管理器或签名安装器（见 [L3 宿主](l3-host.md#macos-launchdaemon-服务辅助命令)）。
 - **失败关闭：** 没有匹配的允许规则，或证书/令牌存储无效时，服务器拒绝启动或拒绝流转发。没有开放中继或直连回退。
 - **下一步：** 配置[客户端](client.md)，阅读[安全与信任](security.md)，或在[故障排查](troubleshooting.md)中排查错误。
 

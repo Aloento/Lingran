@@ -9,7 +9,7 @@
 **简体中文** | [English](README.md) · [文档](docs/zh-CN/index.md) · [快速开始](docs/zh-CN/quick-start.md)
 
 > [!IMPORTANT]
-> **v1.0.0 是打包候选，尚未正式发布。** CI 会构建 Windows x64、Linux x64/arm64 与 macOS x64/arm64 的未签名便携归档，以及分别标注的 Android 调试签名预览和未签名 iOS 模拟器预览。目前没有带标签的 GitHub Release、签名安装器/MSI/DEB/RPM/PKG、系统服务或生产资格验证。默认载体家族是 QUIC-STREAM/1 家族（LegacyV0 与显式启用的 QUIC-FEC/1）。QUIC-L3/1 原始 IP 隧道是独立的显式启用项。证据与未完成项见[状态与限制](docs/zh-CN/status.md)；不声明 v1 已完成。
+> **v1.0.0 是打包候选，尚未正式发布。** CI 会构建 Windows x64、Linux x64/arm64 与 macOS x64/arm64 的未签名便携归档，以及分别标注的 Android 调试签名预览和未签名 iOS 模拟器预览。目前没有带标签的 GitHub Release、签名安装器/MSI/DEB/RPM/PKG、通用系统服务或生产资格验证；macOS 仅提供未签名、显式启用的 L3 LaunchDaemon 辅助功能（`ServerHost service`），其受控真实 root ServerHost launchd 生命周期门禁已在 CI `53011403330` 通过（见 [QUIC-L3/1 宿主](docs/zh-CN/l3-host.md#macos-launchdaemon-服务辅助命令)）。默认载体家族是 QUIC-STREAM/1 家族（LegacyV0 与显式启用的 QUIC-FEC/1）。QUIC-L3/1 原始 IP 隧道是独立的显式启用项。证据与未完成项见[状态与限制](docs/zh-CN/status.md)；不声明 v1 已完成。
 
 ## 它是什么
 
@@ -29,7 +29,7 @@ Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 T
 | **Windows TUN** | 显式启用的前台 CLI 切片 | 仅数值 IPv4 TCP。需要 `tun` 配置段加 `run --tun-adapter ... --tun-state-dir ...`、Wintun 0.14.1 与提升权限。自动化测试使用注入替身；未验证真实 Wintun 或路由变更。它不是 L3 客户端后端。 |
 | **回环代理入口与自定义 DNS** | 已接入 | HTTP CONNECT 与 SOCKS5 CONNECT；仅当协商了 DATAGRAM 才提供 SOCKS5 UDP ASSOCIATE。仅限回环；拒绝局域网共享。进程内 DNS 上游支持 UDP、TCP、DoH 与 DoT；加密 DNS 需要 `--dns-trust-root`；主机名形式的 DoH/DoT 当前失败关闭，请使用 IP 字面量。 |
 | **策略与规则集** | 已接入 | 有序首个匹配、池、保护底线、无直连回退。内嵌目录 `v20261227` 含 16 个规则集；订阅使用 GitHub HTTPS 与摘要，没有离线发布者签名。更新在下次启动生效。 |
-| **平台与打包** | 在 Windows、Linux、macOS 上构建/发布 | 固定 MsQuic 2.6.5 OpenSSL 产物覆盖 win-x64/win-arm64/linux-x64/linux-arm64/osx-arm64/osx-x64。CI 有 9 个任务定义，展开为 17 个任务，包括 Windows/Ubuntu/macOS 原生腿、ARM64 交叉构建、五个桌面 RID 的打包、移动预览与汇总发布索引。不提供安装器、签名软件包或系统服务。 |
+| **平台与打包** | 在 Windows、Linux、macOS 上构建/发布 | 固定 MsQuic 2.6.5 OpenSSL 产物覆盖 win-x64/win-arm64/linux-x64/linux-arm64/osx-arm64/osx-x64。CI 有 9 个任务定义，展开为 17 个任务，包括 Windows/Ubuntu/macOS 原生腿、ARM64 交叉构建、五个桌面 RID 的打包、移动预览与汇总发布索引。不提供安装器、签名软件包或通用系统服务；macOS 仅提供未签名、显式启用的 L3 LaunchDaemon 辅助功能。 |
 | **Android 客户端基础** | 构建已验证；Android 运行时未验证 | 调试签名预览 APK 从应用私有 `files/l3` 加载配置到共享 L3 QUIC 客户端与感知捕获的 VPN 服务。未验证设备/模拟器运行、设备端原生库加载、VPN 授权、DNS 代理、Keystore 凭据存储或发布签名。见 [Android 客户端](docs/zh-CN/android-client.md)。 |
 | **iOS 客户端基础** | 未签名模拟器构建；设备运行时未验证 | Avalonia 外壳配合基于 `NEPacketTunnelFlow` 的真实 `NEPacketTunnelProvider` 与 App Group 配置加载；55 个托管测试通过；静态链接固定 MsQuic/OpenSSL 归档。没有设备/模拟器运行时、签名、provisioning 或配置 UI。见 [iOS 客户端](docs/zh-CN/ios-client.md)。 |
 
