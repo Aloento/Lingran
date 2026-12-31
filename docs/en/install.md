@@ -12,7 +12,7 @@
 | **Portable archive** | `tsubasa-sharp-1.0.0-<rid>.zip` on Windows x64, or `.tar.gz` on Linux/macOS. Each archive carries a self-contained CLI, ServerHost and Desktop preview at version 1.0.0, so the target machine does not need a separate .NET runtime install. |
 | **.NET SDK 11.0.101** | Pinned by `global.json`; projects target `net11.0`. Needed only to build or package from source. |
 | **Python 3.10+** | Used by `smoke.py` in every archive, `scripts/ci/stage-msquic.py`, documentation checks, and the packaging helpers. Standard library only for archive smoke. |
-| **PowerShell 7** (`pwsh`) | Optional: only for the legacy `packaging/windows-x64/build.ps1` and `smoke.ps1` wrappers. |
+| **PowerShell 7** (`pwsh`) | Optional: only for the Windows archive `smoke.ps1` script (the cross-platform `smoke.py` uses Python). |
 | **MsQuic 2.6.5 OpenSSL runtime** | Bundled app-locally in every desktop archive: `msquic.dll`, `libmsquic*.so*`, or `libmsquic*.dylib`. Not committed to git. Linux also needs system `libssl3t64` and `libnuma1` (Ubuntu 24.04 names). The pinned macOS dylibs have a macOS 13 deployment target. |
 | **TLS material** | Server certificate and private key, plus a PEM trust-root bundle for clients. See [Server configuration](server.md#certificates). |
 | **Wintun 0.14.1** (optional) | Windows archives stage `wintun.dll` beside each app for the explicit Windows TUN opt-in; ordinary proxy use and archive smoke do not load it. |
@@ -98,14 +98,13 @@ python packaging/release/smoke.py \
 
 `--rid` accepts `win-x64`, `linux-x64`, `linux-arm64`, `osx-x64` or `osx-arm64`. The builder stages and verifies pinned MsQuic inputs via `scripts/ci/stage-msquic.py`, publishes each app self-contained (`DebugType=None`, `DebugSymbols=false`, `PublishReadyToRun=false`), replaces any runtime-pack MsQuic binary with the pinned files, copies licenses/templates/docs, and emits `manifest.json`, `sbom.cdx.json`, `SHA256SUMS`, a deterministic archive and `.sha256` sidecar. `--native-dir`, `--offline`, `--archive` and `--dotnet` are available for controlled environments. A dirty tree is refused unless `--allow-dirty` is used for a local non-redistributable trial.
 
-The existing Windows entry point remains available as a compatibility wrapper:
+The Windows x64 archive is built directly by the same builder (step 2 above):
 
 ```powershell
-pwsh -NoProfile -File packaging/windows-x64/build.ps1 `
-  -MsQuicPackage C:\path\to\Microsoft.Native.Quic.MsQuic.OpenSSL.2.6.5.nupkg
+python packaging/release/build.py --rid win-x64 --output-dir artifacts/windows-x64
 ```
 
-It forwards to the same builder with `--rid win-x64` and writes under `artifacts/windows-x64/` by default. Outputs are ignored by git. See [packaging/release/README.md](../../packaging/release/README.md) for the asset matrix, reproducibility notes, manual native staging, mobile preview packaging and aggregate index.
+Outputs are ignored by git. See [packaging/release/README.md](../../packaging/release/README.md) for the asset matrix, reproducibility notes, manual native staging, mobile preview packaging and aggregate index.
 
 ### 3. Manual publish and staging (single app)
 

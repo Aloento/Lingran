@@ -58,7 +58,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNative
 
 原生门控用例是回环测试。CI 会暂存固定运行时，并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控套件。`macos-native` 任务在 macOS 15 arm64（`osx-arm64`）与 Intel（`osx-x64`）上使用固定 dylib，完整运行 `QuicStreams.Tests` 与 `CLI.Tests` 项目以及选中的 ServerHost 原生组（4 项测试），并断言选中的测试无跳过。H3 `ServerHostHttp3NativeTests` 组与 Cover HTTP/3 原生测试在 Windows/Ubuntu x64 原生任务上运行，不在 `macos-native` 筛选范围内。`build-test` 的 macOS 任务运行纯托管套件，包括单独的 Network.framework TLS 1.3 显式启用步骤。CI 还会使用暂存库交叉构建 `win-arm64` 与 `linux-arm64` 的 CLI/ServerHost 输出，但不执行它们。Linux L3 网关真实 netns 门禁（`scripts/v1/l3-linux-netns-test.sh`，需要 root）、`src/TsubasaSharp.L3.Hosts/README.md` 记录的 macOS 网关真实内核门禁，以及独立的 `.github/workflows/v1-macos-l3-client-gate.yml` macOS 客户端 utun 门禁（CI 运行 `52734662828`；并在 main `650bcc98` 的运行 `52740444092` 中再次通过）均独立于这些主 CI 回环任务，也不计入主 CI 矩阵。这些测试不覆盖远程节点、有损网络、移动平台或 OpenWrt，也不是生产资格验证。
 
-本代码树（iOS L3 切片，已合并 main `ced5a8bb`，其后合并 main `267e82ba`）包含 **102 个项目**（`TsubasaSharp.slnx` 中 95 个：51 个源码、44 个测试；`TsubasaSharp.Mobile.slnx` 中 7 个：5 个源码、2 个测试）。其 iOS 托管套件记录 **55 个测试通过、0 失败、0 跳过**。CI run `52771984168`（代码提交 `9db1e6a4`，已合并 main `ced5a8bb`）**成功**，全部 12 个展开任务通过：`ios-native-build`（job `163339073560`）重新构建并按清单校验两个固定的 `ios-arm64`/`iossimulator-arm64` 静态归档，`ios-build`（job `163341725214`）运行 55 个测试并构建未签名模拟器应用及内嵌 `.appex`（静态链接模拟器归档；12 条既有 RuleSets.Tool 警告、0 错误，构建耗时 00:06:51.37）。该 run 之后分支合并了当前 main `267e82ba`（有界 HARQ 反馈修复，不涉及 iOS 代码）并做纯文档引用更新；该最终 tip 的仓库检查另行运行。最近一次可用的本地完整套件快照来自 2026-12-30 合并 main `79bdb9de` 后的 l3-host 代码树（`v1/agent/l3-host`），早于 Windows L3 客户端、QuicLook M4、iOS 基础与测试同步修复的合并：桌面解决方案构建 0 警告、0 错误，其 Windows x64 Debug 原生门控串行运行（`TSUBASHARP_MSQUIC_INTEGRATION=1`、暂存 MsQuic 2.6.5 DLL、`-m:1`）记录 44 个程序集共 **4,076 个测试：4,064 通过、12 跳过、0 失败**。同一工作站的全并行尝试遇到了不相关的负载敏感偶发失败（ACME ALPN 握手超时、DNS 宿主 DoH 超时、诊断 TLS 探测超时、ServerHost 固定端口绑定，以及已知的 `L3QuicSmokeTests` 握手超时）；受影响测试在定向/单独重跑中通过，串行全量运行全绿。单独的移动核心测试项目历史快照记录 **66 个测试：64 通过、2 跳过、0 失败**。不声明当前已合并的 102 项目 tip 有完整套件快照。跳过不等于通过。main `650bcc98` 的 CI 运行 `52740443952` 在 `ios-native-build` 之前的七任务工作流中全部 11 个任务通过（该快照时工作流有 8 个任务定义，展开后 12 个任务；当前工作流有 9 个任务定义，展开后 17 个任务）；日期快照与 CI 证据见[状态与限制](status.md)。
+本代码树包含两个解决方案共 **94 个项目**：`TsubasaSharp.slnx` 有 87 个（47 个源码、40 个测试），`TsubasaSharp.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试）。带日期的测试套件与 CI 快照记录在[状态与限制](status.md)；跳过测试不计为通过。iOS 托管套件与原生门控测试仍按下文说明显式启用。
 
 组合服务端的本地主动探测基线可通过 [ADR-0001](../adr/ADR-0001-anti-detect-hardening.md) 所述的原生门控验收测试复现：
 
@@ -97,14 +97,13 @@ python packaging/release/smoke.py \
 
 `--rid` 接受 `win-x64`、`linux-x64`、`linux-arm64`、`osx-x64` 与 `osx-arm64`。`build.py` 校验版本一致性（`packaging/release/inputs.json`、`Directory.Build.props`、移动显示版本），默认拒绝有未提交改动的受跟踪代码树（除非 `--allow-dirty`），通过 `scripts/ci/stage-msquic.py` 暂存并校验哈希的 MsQuic 2.6.5 OpenSSL，自包含发布 CLI、ServerHost 与 Desktop（`DebugType=None`、`DebugSymbols=false`、`PublishReadyToRun=false`），用固定文件替换运行时包自带的 MsQuic，并复制许可证、配置模板与 `smoke.py`。组装步骤会把逐包 NuGet 许可证/声明文本与规范 SPDX 文本收集到 `licenses/NuGet/`，拒绝未解析的包许可证元数据，并把归档文本输入/输出统一规范化为 LF。输出写入 `artifacts/release/`（被 git 忽略）：包目录、确定性归档（Windows ZIP；Linux/macOS tar.gz）与 `.sha256` 旁文件。包内包含 `manifest.json`、`sbom.cdx.json`、`SHA256SUMS`、`licenses/`、`config/`、`README.md` 与 `smoke.py`；Windows 归档还在所有应用旁带有 `smoke.ps1` 与 `wintun.dll`。
 
-现有 Windows 命令仍作为同一流水线的兼容包装：
+Windows x64 归档由同一构建器直接构建：
 
 ```powershell
-pwsh -NoProfile -File packaging/windows-x64/build.ps1 `
-  -MsQuicPackage C:\path\to\Microsoft.Native.Quic.MsQuic.OpenSSL.2.6.5.nupkg
+python packaging/release/build.py --rid win-x64 --output-dir artifacts/windows-x64
 ```
 
-它们默认写入 `artifacts/windows-x64/`；`-MsQuicPath <msquic.dll>` 仍可用，输入由 `native/msquic/manifest.json` 固定。生成清单/校验和之后不要手工修改包内文件。
+构建器按 `native/msquic/manifest.json` 暂存并校验固定 MsQuic 输入（默认输出目录为 `artifacts/release/`）；`--archive <nupkg>` 与 `--native-dir <dir>` 仍可用于受控离线输入。生成清单/校验和之后不要手工修改包内文件。
 
 `smoke.py` 不依赖第三方库（仅 Python 标准库），覆盖 `SHA256SUMS` 与清单覆盖范围、源码提交/干净状态、PE/ELF/Mach-O 架构、原生 MsQuic 固定值、Windows 上的 Wintun、逐包 NuGet 许可证文本与非 `NOASSERTION` 的 SBOM 声明、配置模板 schema、CycloneDX 1.5 SBOM 一致性、归档旁文件/成员/Unix 可执行权限、归档内 CLI `help`、ServerHost `--help`、CLI 对客户端模板的 `check-config`，以及（除非 `--skip-loopback`）真实归档回环流程：合成 PKI/令牌、临时监听端口、SOCKS5 -> QUIC-STREAM/1 -> TCP echo（8193 字节）、令牌泄漏检查与清理。`--skip-run` 仅用于跨平台构建的静态校验；`--skip-loopback` 只跳过本地流程。CI 中使用 `--expected-commit <sha>`。
 
@@ -131,9 +130,8 @@ CI（`ci.yml`）有 9 个任务定义、展开后共 17 个任务。仓库 `chec
 | `scripts/ci/` | 仓库检查、清单校验、固定原生运行时暂存与 macOS dylib 构建脚本 |
 | `scripts/v1/` | 隐私扫描与验收探测脚本 |
 | `packaging/release/` | v1.0.0 便携归档流水线（CLI/ServerHost/Desktop）、移动预览打包、发布索引、smoke 与单元测试 |
-| `packaging/windows-x64/` | Windows x64 归档构建兼容包装与 PowerShell smoke |
+| `packaging/windows-x64/` | 随 Windows 归档打包的 PowerShell `smoke.ps1` 源码（静态包/原生/校验和检查与回环 smoke） |
 | `native/` | 原生二进制来源、许可证文本与固定清单（不提交 MsQuic 二进制文件） |
-| `tools/` | 桌面/应用资源与辅助工具 |
 
 ## 贡献规则
 

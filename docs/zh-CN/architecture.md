@@ -21,7 +21,7 @@ Windows TUN 显式启用：Wintun IPv4 TCP 数据包 → TunPipeline → TCP 终
 
 | 平面 | 主要项目 | 职责与边界 |
 | :--- | :--- | :--- |
-| **客户端入口** | `Entry`、`Socks5` | 接受回环 HTTP CONNECT、SOCKS5 CONNECT 与协商后的 SOCKS5 UDP ASSOCIATE，生成有类型的流请求。不做 DNS、策略或拨号。 |
+| **客户端入口** | `Entry` | 接受回环 HTTP CONNECT、SOCKS5 CONNECT 与协商后的 SOCKS5 UDP ASSOCIATE，生成有类型的流请求。不做 DNS、策略或拨号。 |
 | **客户端宿主与策略** | `ClientHost`、`Policy`、`Policy.RuleSets`、`RuleSets.*` | 编译并求值有序策略、池、出口选择器与保护底线；提供运行时健康、逐地址 DNS 重新求值与选中出口。只调度被允许的 `route`；无直连回退。 |
 | **DNS** | `Dns`、`Dns.Host` | 为 CLI 域名目标提供 DoH/DoT/UDP/TCP 上游、缓存与进程内解析。CLI 不启动 DNS 监听器。Fake-IP 仍仅存在于 schema，CLI 会拒绝。 |
 | **传输** | `QuicStreams`、`QuicFec`、`MsQuic`、`MsQuic.Hosting`、`QuicLook`、`Auth` | QUIC-STREAM/1 的 `legacyV0` 与 `http3Exit` 配置，以及显式启用的仅 TCP `QUIC-FEC/1` 配置（ALPN `ts1-quic-fec/1`，默认关闭；RFC 9221 DATAGRAM 承载载荷/修复符号并配可靠控制流，系统 Cauchy Reed-Solomon 编码，接收端信用；UDP CDF 未实现）。bearer 准入、TLS 1.3 校验、TCP 流、可选 LegacyV0 UDP DATAGRAM、有界流与超时。`QuicLook` 是为显式 `http3Exit` + `lookProfile: u2Look` 提供的受管、仅客户端 U2 外观栈（M4 加固与基准测试已合入；测得回环吞吐在大流量下仍比原生 MsQuic 慢约 2 倍，不声明速度优势或最终抗检测资格，且 u2Look 的抗检测评估尚未通过）；服务端 schema 与出口语义不变。没有静默回退配置或载体；QUIC-FEC/1 的显式仅客户端 `allowPlainFallback` 只可在发送 bearer 前因 ALPN `0x178` 被拒时重试普通 v1。 |
