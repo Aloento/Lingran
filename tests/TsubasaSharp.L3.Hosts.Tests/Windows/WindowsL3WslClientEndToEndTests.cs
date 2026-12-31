@@ -424,6 +424,9 @@ public sealed class WindowsL3WslClientEndToEndTests
         string firewallRuleName = "TsubasaSharp-L3-Wsl-E2E-" + suffix;
         bool firewallRuleAdded = false;
         bool testCompleted = false;
+        bool ipv6DefaultFixtureAdded = false;
+        const string ipv6FixtureAddress = "fd00:300:fe::1";
+        const string ipv6FixtureGateway = "fd00:300:fe::2";
         try
         {
             Emit($"WSL_E2E_ACTIVE OS={RuntimeInformation.OSDescription} elevated={Environment.IsPrivilegedProcess} msquic=1 wintun={wintunDll} stateDir={stateDir} dualStack={dualStack}");
@@ -443,6 +446,28 @@ public sealed class WindowsL3WslClientEndToEndTests
             string serverName = ready.RootElement.GetProperty("serverName").GetString() ?? throw new XunitException("ready.json has no serverName.");
             string bearerToken = ready.RootElement.GetProperty("bearerToken").GetString() ?? throw new XunitException("ready.json has no bearerToken.");
             using X509Certificate2 trustRoot = X509Certificate2.CreateFromPem(await File.ReadAllTextAsync(Path.Combine(stateDir, "root.pem")));
+            if (dualStack)
+            {
+                // The production Windows client platform refuses to capture IPv6 without an active non-Wintun IPv6
+                // default path to preserve bypass routes. The hosted runner has no IPv6 default. Add a scoped ULA link
+                // between the existing WSL vEthernet adapter and the WSL gateway namespace eth0 (a real non-Wintun
+                // adapter and gateway), plus a temporary IPv6 default route through it. Captured target /128 routes
+                // still win over this default, so IPv6 tunnel traffic uses the client Wintun; the fixture is removed and
+                // verified in finally. It does not fake the tested tunnel or NAT66 path.
+                (int wslExit, string wslOutput) = await RunProcessAsync("wsl.exe", "-d", "Ubuntu-24.04", "-u", "root", "--", "ip", "-n", "tsl3e2egw", "-6", "addr", "replace", ipv6FixtureGateway + "/64", "dev", "eth0", "nodad");
+                if (wslExit != 0) throw new XunitException("Could not add the IPv6 default-path fixture address inside the WSL gateway namespace (exit=" + wslExit + "): " + wslOutput);
+                ipv6DefaultFixtureAdded = true;
+                string fixtureOutput = await RunPowerShellAsync(
+                    "$ErrorActionPreference='Stop'; "
+                    + "$alias = (Get-NetAdapter | Where-Object { $_.Name -like '*WSL*' } | Select-Object -First 1).Name; "
+                    + "if (-not $alias) { throw 'No WSL vEthernet adapter was found for the IPv6 default-path fixture.' }; "
+                    + "New-NetIPAddress -InterfaceAlias $alias -IPAddress '" + ipv6FixtureAddress + "' -PrefixLength 64 -AddressFamily IPv6 -ErrorAction Stop | Out-Null; "
+                    + "New-NetRoute -InterfaceAlias $alias -DestinationPrefix '::/0' -NextHop '" + ipv6FixtureGateway + "' -AddressFamily IPv6 -RouteMetric 6000 -ErrorAction Stop | Out-Null; "
+                    + "(Get-NetRoute -AddressFamily IPv6 -DestinationPrefix '::/0' | Where-Object { $_.NextHop -eq '" + ipv6FixtureGateway + "' } | Select-Object InterfaceAlias,NextHop,RouteMetric | Format-Table -AutoSize | Out-String)", required: true);
+                string routeCheck = await RunPowerShellAsync("$r = Get-NetRoute -AddressFamily IPv6 -DestinationPrefix '::/0' -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -eq '" + ipv6FixtureGateway + "' }; if ($r) { 'present' } else { 'missing' }");
+                if (!routeCheck.Contains("present", StringComparison.Ordinal)) throw new XunitException("IPv6 default-path fixture route did not appear: " + fixtureOutput + " " + routeCheck);
+                Emit($"WSL_E2E_IPV6_DEFAULT_PATH_FIXTURE_ADDED non_wintun_adapter=WSL address={ipv6FixtureAddress}/64 default=::/0 via={ipv6FixtureGateway} metric=6000 scope=test_only");
+            }
             var capturePrefixes = new List<IpPrefix> { IpPrefix.Parse(AllowedV4 + "/32"), IpPrefix.Parse(DeniedV4 + "/32") };
             if (dualStack)
             {
@@ -816,12 +841,66 @@ public sealed class WindowsL3WslClientEndToEndTests
                     firewallCleanup = "cleanup_error:" + exception.GetType().Name;
                 }
             }
+            string ipv6FixtureCleanup = ipv6DefaultFixtureAdded ? "not_removed" : "not_added";
+            if (ipv6DefaultFixtureAdded)
+            {
+                try
+                {
+                    await RunPowerShellAsync(
+                        "Remove-NetRoute -AddressFamily IPv6 -DestinationPrefix '::/0' -NextHop '" + ipv6FixtureGateway + "' -Confirm:$false -ErrorAction SilentlyContinue; "
+                        + "$a = Get-NetIPAddress -AddressFamily IPv6 -IPAddress '" + ipv6FixtureAddress + "' -ErrorAction SilentlyContinue; "
+                        + "if ($a) { Remove-NetIPAddress -InterfaceIndex $a.InterfaceIndex -IPAddress '" + ipv6FixtureAddress + "' -AddressFamily IPv6 -Confirm:$false -ErrorAction SilentlyContinue }");
+                    string fixtureState = await RunPowerShellAsync("$r = Get-NetRoute -AddressFamily IPv6 -DestinationPrefix '::/0' -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -eq '" + ipv6FixtureGateway + "' }; $a = Get-NetIPAddress -AddressFamily IPv6 -IPAddress '" + ipv6FixtureAddress + "' -ErrorAction SilentlyContinue; if ($r -or $a) { 'present' } else { 'absent' }");
+                    if (fixtureState.Contains("absent", StringComparison.Ordinal))
+                    {
+                        ipv6FixtureCleanup = "removed_verified";
+                        Emit($"WSL_E2E_IPV6_DEFAULT_PATH_FIXTURE_REMOVED route=::/0 next_hop={ipv6FixtureGateway} address={ipv6FixtureAddress} absent=True");
+                    }
+                    else
+                    {
+                        ipv6FixtureCleanup = "still_present";
+                    }
+                }
+                catch (Exception exception)
+                {
+                    ipv6FixtureCleanup = "cleanup_error:" + exception.GetType().Name;
+                }
+                try
+                {
+                    _ = await RunProcessAsync("wsl.exe", "-d", "Ubuntu-24.04", "-u", "root", "--", "ip", "-n", "tsl3e2egw", "-6", "addr", "del", ipv6FixtureGateway + "/64", "dev", "eth0");
+                }
+                catch (Exception) { }
+            }
             try { Directory.Delete(clientStateDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             if (testCompleted && firewallRuleAdded && firewallCleanup != "removed_verified")
             {
                 throw new XunitException($"Temporary ICMPv4 firewall rule '{firewallRuleName}' cleanup was not verified (state={firewallCleanup}).");
             }
+            if (testCompleted && ipv6DefaultFixtureAdded && ipv6FixtureCleanup != "removed_verified")
+            {
+                throw new XunitException($"Temporary IPv6 default-path fixture cleanup was not verified (state={ipv6FixtureCleanup}).");
+            }
         }
+    }
+
+    private static async Task<(int ExitCode, string Output)> RunProcessAsync(string fileName, params string[] arguments)
+    {
+        using var process = new Process
+        {
+            StartInfo = new ProcessStartInfo(fileName)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            },
+        };
+        foreach (string argument in arguments) process.StartInfo.ArgumentList.Add(argument);
+        if (!process.Start()) throw new XunitException("Could not start " + fileName + ".");
+        Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+        Task<string> stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        return (process.ExitCode, ((await stdout) + " " + (await stderr)).Trim());
     }
 
     // Fresh Wintun adapters can add APIPA/link-local addresses and Local routes several seconds after creation.
