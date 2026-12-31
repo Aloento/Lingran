@@ -42,7 +42,7 @@ sudo mkdir -p /etc/tsubasa-sharp/pki
 sudo chmod 600 /etc/tsubasa-sharp/pki/server.pem /etc/tsubasa-sharp/pki/server-key.pem
 ```
 
-令牌存储目录也要仅属主可访问（手工创建时 `chmod 700 /etc/tsubasa-sharp/tokens`；`token issue` 会以私有权限创建它）。Windows 上的存储路径是 `C:\ProgramData\TsubasaSharp\tokens`。
+令牌存储目录也要仅属主可访问（手工创建时 `chmod 700 /etc/tsubasa-sharp/tokens`；`token issue` 会以私有权限创建它）。Windows 上的存储路径是 `C:\ProgramData\TsubasaSharp\tokens`。请保持 `ca.pem` 对客户端用户可读（它是公开信任材料）；只有 `server.pem` 与 `server-key.pem` 限制为服务端属主可读。
 
 ## 1. 复制服务器配置
 
@@ -82,11 +82,13 @@ Windows 上在提升权限的 PowerShell 中使用 `New-Item -ItemType Directory
 ## 2. 签发令牌并启动服务器
 
 ```bash
-./server/TsubasaSharp.ServerHost token issue --store /etc/tsubasa-sharp/tokens --label quickstart
+sudo ./server/TsubasaSharp.ServerHost token issue --store /etc/tsubasa-sharp/tokens --label quickstart
 export TSUBASA_EDGE_A_TOKEN='<粘贴令牌>'
-./server/TsubasaSharp.ServerHost check-config --config /etc/tsubasa-sharp/server.json --allow-external-certificate-files
-./server/TsubasaSharp.ServerHost serve --config /etc/tsubasa-sharp/server.json --allow-external-certificate-files
+sudo ./server/TsubasaSharp.ServerHost check-config --config /etc/tsubasa-sharp/server.json --allow-external-certificate-files
+sudo ./server/TsubasaSharp.ServerHost serve --config /etc/tsubasa-sharp/server.json --allow-external-certificate-files
 ```
+
+Unix 上这些服务端命令使用 `sudo`，因为模板把配置、PKI 与令牌存放在 root 拥有的 `/etc/tsubasa-sharp` 下，且监听 443/8443 特权端口；下方的客户端命令仍保持非特权运行。如果改用用户拥有的绝对目录与高端口，请去掉 `sudo` 并保持所有服务端路径与端口一致。
 
 Windows 上把可执行文件路径换成 `.\server\TsubasaSharp.ServerHost.exe`，使用 Windows 路径，并用 PowerShell 语法设置变量：
 

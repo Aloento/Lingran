@@ -49,7 +49,9 @@ open the GUI and no installer or desktop integration is provided.
 The bundled server template uses absolute paths under `{{SERVER_ROOT}}`: the certificate and key
 are expected at `{{PKI_DIR}}/server.pem` and `{{PKI_DIR}}/server-key.pem`, and the token store is
 `{{TOKEN_STORE}}`. If you place those files elsewhere, change all three paths in the server
-configuration to your own absolute paths and use the same paths in the commands below.
+configuration to your own absolute paths and use the same paths in the commands below. On Unix the
+template's deployment root is root-owned and ports 443/8443 are privileged, so the server commands
+below run with `sudo`; the client commands remain unprivileged.
 
 1. Keep this folder as your working directory. Create `{{PKI_DIR}}` and put `ca.pem`,
    `server.pem` and the matching `server-key.pem` there. The leaf certificate must cover the
@@ -58,7 +60,7 @@ configuration to your own absolute paths and use the same paths in the commands 
    on Windows allow only your account, SYSTEM and Administrators).
 2. Copy `config/server.example.json` to `{{SERVER_CONFIG}}`; replace `edge.example.com` with your
    hostname and adjust `allow` (the example permits only `1.1.1.1:443`). Issue a token (the store
-   path must match `quicStream.tokenStoreDirectory`):
+   path must match `quicStream.tokenStoreDirectory`; use `sudo` for server-side commands on Unix):
    `{{TOKEN_ISSUE}}`
 3. Validate and start the server using the absolute configuration path:
    `{{SERVER_CHECK}}`

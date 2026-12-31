@@ -212,15 +212,24 @@ class ServerExampleTemplateTests(unittest.TestCase):
             readme = build.render_bundle_readme(REPO_ROOT, inputs, rid, platform, "e" * 40)
             self.assertNotIn("{{", readme, rid)
             root = "C:/ProgramData/TsubasaSharp" if platform["os"] == "windows" else "/etc/tsubasa-sharp"
-            self.assertIn(f'token issue --store "{root}/tokens" --label quickstart', readme, rid)
-            self.assertIn(f'check-config --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
-            self.assertIn(f'serve --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
+            prefix = "" if platform["os"] == "windows" else "sudo "
+            server_executable = ("server\\TsubasaSharp.ServerHost.exe" if platform["os"] == "windows"
+                                 else "./server/TsubasaSharp.ServerHost")
+            self.assertIn(f'{prefix}{server_executable} token issue --store "{root}/tokens" --label quickstart', readme, rid)
+            self.assertIn(f'{prefix}{server_executable} check-config --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
+            self.assertIn(f'{prefix}{server_executable} serve --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
             self.assertIn(f'--trust-root "{root}/pki/ca.pem"', readme, rid)
             self.assertNotIn("--store example-tokens", readme, rid)
             self.assertNotIn("--config server.json", readme, rid)
             self.assertNotIn("--trust-root pki/", readme, rid)
-            if platform["os"] != "windows":
+            if platform["os"] == "windows":
+                self.assertNotIn("sudo ", readme, rid)
+            else:
                 self.assertIn(f"chmod 600 {root}/pki/server.pem {root}/pki/server-key.pem", readme, rid)
+                self.assertIn(f'sudo ./server/TsubasaSharp.ServerHost token issue --store "{root}/tokens" --label quickstart', readme, rid)
+                self.assertIn(f'sudo ./server/TsubasaSharp.ServerHost check-config --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
+                self.assertIn(f'sudo ./server/TsubasaSharp.ServerHost serve --config "{root}/server.json" --allow-external-certificate-files', readme, rid)
+                self.assertNotIn('sudo ./cli/', readme, rid)
 
 class ServicePackagingTests(unittest.TestCase):
     def test_inputs_declare_platform_service_assets(self) -> None:

@@ -252,6 +252,10 @@ def render_bundle_readme(repo: Path, inputs: dict, rid: str, platform: dict, com
         "- `smoke.ps1` - optional Windows PowerShell wrapper for the same bundle verification.\n"
         if is_win else ""
     )
+    # The Unix template stores configuration/PKI/tokens under root-owned /etc/tsubasa-sharp and
+    # listens on privileged ports 443/8443. Keep server commands explicitly privileged and the
+    # client commands unprivileged.
+    server_prefix = "" if is_win else "sudo "
     replacements = {
         "{{VERSION}}": inputs["release"]["version"],
         "{{RID}}": rid,
@@ -267,9 +271,9 @@ def render_bundle_readme(repo: Path, inputs: dict, rid: str, platform: dict, com
         "{{TOKEN_STORE}}": token_store,
         "{{SERVER_CONFIG}}": server_config,
         "{{CA_FILE}}": ca_file,
-        "{{TOKEN_ISSUE}}": f'{server} token issue --store "{token_store}" --label quickstart',
-        "{{SERVER_CHECK}}": f'{server} check-config --config "{server_config}" --allow-external-certificate-files',
-        "{{SERVER_SERVE}}": f'{server} serve --config "{server_config}" --allow-external-certificate-files',
+        "{{TOKEN_ISSUE}}": f'{server_prefix}{server} token issue --store "{token_store}" --label quickstart',
+        "{{SERVER_CHECK}}": f'{server_prefix}{server} check-config --config "{server_config}" --allow-external-certificate-files',
+        "{{SERVER_SERVE}}": f'{server_prefix}{server} serve --config "{server_config}" --allow-external-certificate-files',
         "{{CLIENT_CHECK}}": f"{cli} check-config --config client.json",
         "{{CLIENT_RUN}}": f'{cli} run --config client.json --trust-root "{ca_file}"',
         "{{PLATFORM_NOTES}}": platform_notes,

@@ -42,7 +42,7 @@ sudo mkdir -p /etc/tsubasa-sharp/pki
 sudo chmod 600 /etc/tsubasa-sharp/pki/server.pem /etc/tsubasa-sharp/pki/server-key.pem
 ```
 
-Keep the token store directory owner-only too (`chmod 700 /etc/tsubasa-sharp/tokens` if you create it manually; `token issue` creates it with private permissions). On Windows the store is `C:\ProgramData\TsubasaSharp\tokens`.
+Keep the token store directory owner-only too (`chmod 700 /etc/tsubasa-sharp/tokens` if you create it manually; `token issue` creates it with private permissions). On Windows the store is `C:\ProgramData\TsubasaSharp\tokens`. Keep `ca.pem` readable by the client user (it is public trust material); only `server.pem` and `server-key.pem` are restricted to the server owner.
 
 ## 1. Copy the server configuration
 
@@ -82,11 +82,13 @@ The config validator requires every path to be absolute; edit these three paths 
 ## 2. Issue a token and start the server
 
 ```bash
-./server/TsubasaSharp.ServerHost token issue --store /etc/tsubasa-sharp/tokens --label quickstart
+sudo ./server/TsubasaSharp.ServerHost token issue --store /etc/tsubasa-sharp/tokens --label quickstart
 export TSUBASA_EDGE_A_TOKEN='<paste-token>'
-./server/TsubasaSharp.ServerHost check-config --config /etc/tsubasa-sharp/server.json --allow-external-certificate-files
-./server/TsubasaSharp.ServerHost serve --config /etc/tsubasa-sharp/server.json --allow-external-certificate-files
+sudo ./server/TsubasaSharp.ServerHost check-config --config /etc/tsubasa-sharp/server.json --allow-external-certificate-files
+sudo ./server/TsubasaSharp.ServerHost serve --config /etc/tsubasa-sharp/server.json --allow-external-certificate-files
 ```
+
+On Unix the server commands use `sudo` because the template stores configuration, PKI and tokens under root-owned `/etc/tsubasa-sharp` and listeners 443/8443 are privileged ports; the client commands below stay unprivileged. If you use a user-owned absolute directory and high ports instead, drop `sudo` and keep every server path and port consistent.
 
 On Windows replace the executable path with `.\server\TsubasaSharp.ServerHost.exe`, use the Windows paths, and set the variable with PowerShell syntax:
 
