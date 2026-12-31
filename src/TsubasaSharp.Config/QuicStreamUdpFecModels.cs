@@ -39,7 +39,7 @@ public sealed record QuicStreamUdpFecConfig
     public int BlockFlushMs { get; init; } = 5;
     /// <summary>Target residual block failure probability; range 0.0001..0.05, default 0.002.</summary>
     public double TargetResidual { get; init; } = 0.002;
-    /// <summary>Maximum repair-to-data ratio per block; range 0..1.25, default 1.25 (covers r=70 at k=64 for 40% loss).</summary>
+    /// <summary>Maximum repair-to-data ratio per block; range 0..1.25, default 1.25 (allows r=70 for a full k=64 block at exact 40% loss/0.002; partial or high-loss blocks are best effort).</summary>
     public double MaxOverheadRatio { get; init; } = 1.25;
     /// <summary>Reserved report interval for future UDP_FEC_REPORT; range 20..200 ms, default 50.</summary>
     public int ReportIntervalMs { get; init; } = 50;

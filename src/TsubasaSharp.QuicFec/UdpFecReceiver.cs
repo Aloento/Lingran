@@ -8,13 +8,16 @@ namespace TsubasaSharp.QuicFec;
 /// Best-effort QUIC-UDP-FEC/1 receiver for one flow direction. PLAIN and direct DATA payloads
 /// are delivered immediately. Opt-in block mode retains bounded DATA/parity state until its
 /// deadline, recovers only missing DATA symbols with the self-owned GF(256) Cauchy codec and
-/// never retransmits or orders datagrams. Every retained byte and tombstone is charged to a
+/// never retransmits or orders datagrams. Every retained buffer is charged at its ArrayPool
+/// bucket size (rounded up to the power-of-two array the pool returns) and every tombstone to a
 /// per-flow window and a shared per-connection ledger before allocation.
 /// </summary>
 public sealed class UdpFecReceiver : IDisposable
 {
     private const int BaseBlockBytes = 1024;
     private const int PerStoredSymbolOverheadBytes = 32;
+    private const int MinArrayPoolBucketBytes = 16;
+    private const int DataLengthsArrayOverheadBytes = 24;
     private const int TombstoneBytes = 32;
     private const int MaxClosedBlockIds = 1024;
     private const int MaxDecodeAttempts = 2;
@@ -92,7 +95,8 @@ public sealed class UdpFecReceiver : IDisposable
         _rMax = Math.Min(options.MaxParityR, negotiated.MaxParityR);
         _maxSymbolBytes = Math.Min(options.MaxSymbolBytes, negotiated.MaxSymbolBytes);
         _maxBlocksAhead = options.MaxBlocksAhead;
-        _blockReservationBytes = BaseBlockBytes + (_kMax + _rMax) * IntPtr.Size;
+        _blockReservationBytes = BaseBlockBytes + (_kMax + _rMax) * IntPtr.Size
+            + DataLengthsArrayOverheadBytes + _kMax * sizeof(ushort);
         _maxTombstones = UdpFecProtocol.MaxTailTombstones;
         _flowWindowBytes = Math.Min(options.FlowWindowBytes, connectionCredit.LimitBytes);
         _srtMs = srtMs;
@@ -291,7 +295,8 @@ public sealed class UdpFecReceiver : IDisposable
         if (block.W > 0 && vectorLength > block.W) { _malformedDrops++; return; }
         ulong bit = 1UL << symbol;
         if ((block.DataReceivedMask & bit) != 0) { _duplicateDrops++; return; }
-        if (!TryReserveForBlock(block, vectorLength + PerStoredSymbolOverheadBytes))
+        int symbolBucket = ArrayPoolBucketSize(vectorLength);
+        if (!TryReserveForBlock(block, symbolBucket + PerStoredSymbolOverheadBytes))
         {
             _memoryDrops++;
             block.DecodeDisabled = true;
@@ -303,7 +308,7 @@ public sealed class UdpFecReceiver : IDisposable
             }
             return;
         }
-        byte[] symbolBuffer = ArrayPool<byte>.Shared.Rent(vectorLength);
+        byte[] symbolBuffer = ArrayPool<byte>.Shared.Rent(symbolBucket);
         datagram.Slice(payloadOffset - 2, vectorLength).CopyTo(symbolBuffer);
         block.Data[symbol] = symbolBuffer;
         block.DataLengths[symbol] = (ushort)vectorLength;
@@ -367,12 +372,13 @@ public sealed class UdpFecReceiver : IDisposable
             return;
         }
         if (block!.Parity[row] is not null) { _duplicateDrops++; return; }
-        if (!TryReserveForBlock(block, w + PerStoredSymbolOverheadBytes))
+        int parityBucket = ArrayPoolBucketSize(w);
+        if (!TryReserveForBlock(block, parityBucket + PerStoredSymbolOverheadBytes))
         {
             _memoryDrops++;
             return;
         }
-        byte[] parityBuffer = ArrayPool<byte>.Shared.Rent(w);
+        byte[] parityBuffer = ArrayPool<byte>.Shared.Rent(parityBucket);
         payload.CopyTo(parityBuffer);
         block.Parity[row] = parityBuffer;
         block.ParityCount++;
@@ -393,7 +399,10 @@ public sealed class UdpFecReceiver : IDisposable
         if (block.DecodeAttempts >= MaxDecodeAttempts) return;
         int missing = k - BitOperations.PopCount(dataMask);
         if (block.ParityCount < missing) return;
-        int scratchBytes = (k + 2 * missing) * w;
+        int dataCompactBucket = ArrayPoolBucketSize(k * w);
+        int parityCompactBucket = ArrayPoolBucketSize(missing * w);
+        int workspaceBucket = ArrayPoolBucketSize(missing * w);
+        int scratchBytes = dataCompactBucket + parityCompactBucket + workspaceBucket;
         if (!TryReserveBytes(scratchBytes))
         {
             _memoryDrops++;
@@ -417,9 +426,9 @@ public sealed class UdpFecReceiver : IDisposable
         int recovered = 0;
         try
         {
-            dataCompact = ArrayPool<byte>.Shared.Rent(k * w);
-            parityCompact = ArrayPool<byte>.Shared.Rent(missing * w);
-            workspace = ArrayPool<byte>.Shared.Rent(missing * w);
+            dataCompact = ArrayPool<byte>.Shared.Rent(dataCompactBucket);
+            parityCompact = ArrayPool<byte>.Shared.Rent(parityCompactBucket);
+            workspace = ArrayPool<byte>.Shared.Rent(workspaceBucket);
             Span<byte> dataSpan = dataCompact.AsSpan(0, k * w);
             dataSpan.Clear();
             for (int i = 0; i < k; i++)
@@ -637,6 +646,19 @@ public sealed class UdpFecReceiver : IDisposable
         if (!TryReserveBytes(bytes)) return false;
         block.ReservedBytes += bytes;
         return true;
+    }
+
+    /// <summary>
+    /// Size returned by <see cref="ArrayPool{T}.Shared"/> for these buckets: the next power
+    /// of two at or above the request (minimum 16 bytes). Charging the bucket, not the logical
+    /// symbol length, keeps the ledger above the actually retained array bytes.
+    /// </summary>
+    private static int ArrayPoolBucketSize(int requested)
+    {
+        if (requested <= MinArrayPoolBucketBytes) return MinArrayPoolBucketBytes;
+        int bucket = MinArrayPoolBucketBytes;
+        while (bucket < requested) bucket <<= 1;
+        return bucket;
     }
 
     private bool TryReserveBytes(long bytes)

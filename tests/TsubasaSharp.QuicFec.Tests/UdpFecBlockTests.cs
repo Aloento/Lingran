@@ -1,5 +1,7 @@
+using System.Collections;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Reflection;
 using TsubasaSharp.QuicFec;
 
 namespace TsubasaSharp.QuicFec.Tests;
@@ -450,7 +452,8 @@ public sealed class UdpFecBlockTests
     public void Shared_connection_ledger_bounds_and_release_on_dispose_and_expiry()
     {
         UdpFecOptions options = Options(k: 64, symbolBytes: 1400);
-        var credit = new FecReceiveCredit(7000);
+        // Two first symbols cost 2 * 3512 = 7024, one more fits (8080 <= 8200), two more do not.
+        var credit = new FecReceiveCredit(8200);
         var delivered1 = new List<byte[]>();
         var delivered2 = new List<byte[]>();
         var receiver1 = NewReceiver(options, delivered1, credit);
@@ -464,11 +467,14 @@ public sealed class UdpFecBlockTests
         UdpFecDatagramCodec.EncodeRepair(0x010203, 10, 2, 64, 600, parity, repair2);
         receiver1.OnDatagram(repair0, 1000);
         receiver2.OnDatagram(repair0, 1000);
-        long blockBytes = 1024 + (64 + 96) * IntPtr.Size;
-        Assert.Equal(blockBytes + 600 + 32, receiver1.RetainedBytes);
+        // ArrayPool<byte>.Shared rounds a 600-byte request up to a 1024-byte bucket, so each
+        // stored parity symbol is charged 1024 + 32 bytes. The block reservation also includes
+        // the DataLengths array header and payload.
+        long blockBytes = 1024 + (64 + 96) * IntPtr.Size + 24 + 64 * sizeof(ushort);
+        Assert.Equal(blockBytes + 1024 + 32, receiver1.RetainedBytes);
         Assert.Equal(receiver1.RetainedBytes + receiver2.RetainedBytes, credit.UsedBytes);
         receiver1.OnDatagram(repair1, 1000);
-        Assert.Equal(blockBytes + 2 * (600 + 32), receiver1.RetainedBytes);
+        Assert.Equal(blockBytes + 2 * (1024 + 32), receiver1.RetainedBytes);
         receiver1.OnDatagram(repair2, 1000);
         Assert.True(receiver1.MemoryDrops >= 1);
         Assert.True(receiver1.RetainedBytes + receiver2.RetainedBytes <= credit.LimitBytes);
@@ -932,7 +938,7 @@ public sealed class UdpFecBlockTests
     }
 
     [Fact]
-    public void Default_parity_policy_meets_target_residual_up_to_40_percent_loss()
+    public void Default_parity_policy_meets_target_residual_for_full_k64_blocks_up_to_40_percent_loss()
     {
         UdpFecOptions defaults = new();
         Assert.Equal(UdpFecMode.Both, defaults.Mode);
@@ -1006,5 +1012,181 @@ public sealed class UdpFecBlockTests
         Assert.Equal(0, credit.UsedBytes);
         receiver.Dispose();
         Assert.Equal(0, credit.UsedBytes);
+    }
+
+    private static long LiveRentedSymbolBytes(UdpFecReceiver receiver, out int arrays)
+    {
+        FieldInfo blocksField = typeof(UdpFecReceiver).GetField("_blocks", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var blocks = (IDictionary)blocksField.GetValue(receiver)!;
+        long total = 0;
+        int count = 0;
+        foreach (DictionaryEntry entry in blocks)
+        {
+            object block = entry.Value!;
+            foreach (string propertyName in new[] { "Data", "Parity" })
+            {
+                PropertyInfo property = block.GetType().GetProperty(propertyName,
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
+                foreach (byte[]? buffer in (byte[]?[])property.GetValue(block)!)
+                {
+                    if (buffer is null) continue;
+                    total += buffer.Length;
+                    count++;
+                }
+            }
+        }
+        arrays = count;
+        return total;
+    }
+
+    [Fact]
+    public void Parity_symbols_are_charged_at_array_pool_bucket_size_for_1100_byte_payload()
+    {
+        UdpFecOptions options = Options(k: 64, symbolBytes: 1400, flowWindowBytes: 262144, connectionWindowBytes: 1024 * 1024);
+        var credit = new FecReceiveCredit(options.ConnectionWindowBytes);
+        var receiver = NewReceiver(options, new List<byte[]>(), credit);
+        // A 1100-byte payload plus its 2-byte length prefix is a 1102-byte symbol; ArrayPool
+        // returns a 2048-byte array for that request.
+        byte[] parity = Payload(7, 1102);
+        long blockBytes = 1024 + (64 + 96) * IntPtr.Size + 24 + 64 * sizeof(ushort);
+        for (int row = 0; row < 3; row++)
+        {
+            byte[] repair = new byte[UdpFecProtocol.CodedHeaderLength + parity.Length];
+            UdpFecDatagramCodec.EncodeRepair(0x010203, 20, (byte)row, 64, (ushort)parity.Length, parity, repair);
+            receiver.OnDatagram(repair, 1000);
+            long actual = LiveRentedSymbolBytes(receiver, out int arrays);
+            Assert.Equal(row + 1, arrays);
+            Assert.Equal(2048L * (row + 1), actual);
+            Assert.Equal(blockBytes + (row + 1) * (2048 + 32), receiver.RetainedBytes);
+            Assert.Equal(receiver.RetainedBytes, credit.UsedBytes);
+            Assert.True(receiver.RetainedBytes >= actual);
+        }
+        receiver.Dispose();
+        Assert.Equal(0, credit.UsedBytes);
+    }
+
+    [Fact]
+    public void Array_pool_bucket_widths_round_to_next_power_of_two_boundary()
+    {
+        (int Width, int Bucket)[] cases = { (1022, 1024), (1024, 1024), (1025, 2048), (1102, 2048), (1400, 2048) };
+        long blockBytes = 1024 + (64 + 96) * IntPtr.Size + 24 + 64 * sizeof(ushort);
+        foreach ((int width, int bucket) in cases)
+        {
+            UdpFecOptions options = Options(k: 64, symbolBytes: 1400, flowWindowBytes: 262144, connectionWindowBytes: 1024 * 1024);
+            var credit = new FecReceiveCredit(options.ConnectionWindowBytes);
+            var receiver = NewReceiver(options, new List<byte[]>(), credit);
+            byte[] parity = Payload(3, width);
+            byte[] repair = new byte[UdpFecProtocol.CodedHeaderLength + width];
+            UdpFecDatagramCodec.EncodeRepair(0x010203, 30, 0, 64, (ushort)width, parity, repair);
+            receiver.OnDatagram(repair, 1000);
+            long actual = LiveRentedSymbolBytes(receiver, out int arrays);
+            Assert.Equal(1, arrays);
+            Assert.Equal(bucket, actual);
+            Assert.Equal(blockBytes + bucket + 32, receiver.RetainedBytes);
+            Assert.Equal(receiver.RetainedBytes, credit.UsedBytes);
+            receiver.Dispose();
+            Assert.Equal(0, credit.UsedBytes);
+        }
+    }
+
+    [Fact]
+    public void Flow_window_bounds_bucket_charged_retained_arrays_for_1100_byte_data()
+    {
+        UdpFecOptions options = Options(k: 64, symbolBytes: 1400, flowWindowBytes: 262144, connectionWindowBytes: 1024 * 1024);
+        var delivered = new List<byte[]>();
+        var credit = new FecReceiveCredit(options.ConnectionWindowBytes);
+        UdpFecReceiver receiver = NewReceiver(options, delivered, credit, srtMs: 120, maxDatagrams: 512);
+        UdpFecSender sender = NewSender(options, initialLoss: 0.05);
+        DatagramSink sink = new();
+        byte[] payload = Payload(11, 1100);
+        for (int i = 0; i < 4 * 64; i++) Assert.True(sender.Send(payload, 1000, sink.Send));
+        Assert.Equal(4, sender.BlocksClosed);
+        foreach (byte[] datagram in sink.Datagrams)
+        {
+            Assert.True(UdpFecDatagramCodec.TryDecode(datagram, out UdpFecDatagramHeader header, out _, out _));
+            if (header.Kind == 1) receiver.OnDatagram(datagram, 2000);
+        }
+        Assert.Equal(256, delivered.Count);
+        Assert.Equal(256, receiver.DirectDelivered);
+        Assert.True(receiver.MemoryDrops >= 1);
+        Assert.InRange(receiver.RetainedBytes, 1L, 262144L);
+        Assert.Equal(receiver.RetainedBytes, credit.UsedBytes);
+        long rented = LiveRentedSymbolBytes(receiver, out int arrays);
+        Assert.True(arrays > 0);
+        Assert.InRange(rented, 1L, 262144L);
+        Assert.True(rented <= receiver.RetainedBytes);
+        receiver.Tick(100000);
+        Assert.Equal(0, receiver.RetainedBytes);
+        Assert.Equal(0, credit.UsedBytes);
+        Assert.Equal(0, LiveRentedSymbolBytes(receiver, out arrays));
+        Assert.Equal(0, arrays);
+        receiver.Dispose();
+        Assert.Equal(0, credit.UsedBytes);
+    }
+
+    [Fact]
+    public void Default_parity_budget_is_only_met_for_full_k64_blocks_at_40_percent_loss()
+    {
+        (int K, int R, bool Met, double Failure)[] cases =
+        {
+            (8, 10, false, 0.057647),
+            (16, 20, false, 0.019974),
+            (32, 40, false, 0.002697),
+            (64, 70, true, 0.001593),
+        };
+        foreach ((int k, int r, bool met, double failure) in cases)
+        {
+            int chosen = FecRedundancy.ChooseRepairCount(k, 0.40, 0.002, 96, 1.25, out bool targetMet);
+            Assert.Equal(r, chosen);
+            Assert.Equal(met, targetMet);
+            Assert.InRange(FecRedundancy.BlockFailureProbability(k, chosen, 0.40), failure - 2e-6, failure + 2e-6);
+        }
+        int r50 = FecRedundancy.ChooseRepairCount(64, 0.50, 0.002, 96, 1.25, out bool met50);
+        Assert.Equal(80, r50);
+        Assert.False(met50);
+        Assert.InRange(FecRedundancy.BlockFailureProbability(64, r50, 0.50), 0.07816, 0.07818);
+        // Even allowing the full maxParityR=96 at 50% loss leaves failure above the 0.002 target.
+        Assert.InRange(FecRedundancy.BlockFailureProbability(64, 96, 0.50), 0.0043, 0.0046);
+    }
+
+    [Fact]
+    public void Estimator_upper_bound_adds_parity_rows_and_half_loss_reports_target_unmet()
+    {
+        UdpFecOptions defaults = new() { Enabled = true };
+        UdpFecSender estimateSender = new(0x010203, defaults, defaults.ToCapabilities(), 1439,
+            initialLossProbability: 0.05, lossWindowBlocks: 8);
+        // Eight blocks of 13/64 losses: the Wilson upper bound is above the exact 20.3125% rate.
+        for (int i = 0; i < 8; i++) estimateSender.ObserveLossBlock(13, 64);
+        Assert.InRange(estimateSender.LossEstimate, 0.23, 0.25);
+        int estimatedRepairs = FecRedundancy.ChooseRepairCount(64, estimateSender.LossEstimate, defaults.TargetResidual,
+            estimateSender.EffectiveMaxParityR, defaults.MaxOverheadRatio, out bool estimatedTargetMet);
+        Assert.Equal(37, estimatedRepairs);
+        Assert.True(estimatedTargetMet);
+        DatagramSink estimateSink = new();
+        byte[][] payloads = Enumerable.Range(0, 64).Select(i => Payload((byte)(60 + i), 1100)).ToArray();
+        for (int i = 0; i < payloads.Length; i++)
+            Assert.True(estimateSender.Send(payloads[i], 1000, estimateSink.Send));
+        Assert.Equal(1, estimateSender.BlocksClosed);
+        Assert.Equal(37, estimateSender.RepairSymbolsSent);
+        Assert.Equal(64 + 37, estimateSink.Datagrams.Count);
+        Assert.Equal(0, estimateSender.TargetUnmetBlocks);
+
+        UdpFecOptions partialOptions = Options(k: 8, r: 96, symbolBytes: 600, overhead: 1.25);
+        UdpFecSender partialSender = NewSender(partialOptions, initialLoss: 0.40);
+        DatagramSink partialSink = new();
+        byte[] partialPayload = Payload(5, 500);
+        for (int i = 0; i < 8; i++) Assert.True(partialSender.Send(partialPayload, 1000, partialSink.Send));
+        Assert.Equal(1, partialSender.BlocksClosed);
+        Assert.Equal(10, partialSender.MaxParitySentInBlock);
+        Assert.Equal(1, partialSender.TargetUnmetBlocks);
+
+        UdpFecSender halfSender = new(0x010203, defaults, defaults.ToCapabilities(), 1439,
+            initialLossProbability: 0.50, lossWindowBlocks: 32);
+        DatagramSink halfSink = new();
+        for (int i = 0; i < 64; i++) Assert.True(halfSender.Send(payloads[i], 1000, halfSink.Send));
+        Assert.Equal(1, halfSender.BlocksClosed);
+        Assert.Equal(80, halfSender.MaxParitySentInBlock);
+        Assert.Equal(1, halfSender.TargetUnmetBlocks);
+        Assert.Equal(64 + 80, halfSink.Datagrams.Count);
     }
 }

@@ -41,6 +41,7 @@ public sealed class UdpFecSender
     private long _blocksClosedByFlush;
     private long _blockParitySymbolsSent;
     private long _maxParitySentInBlock;
+    private long _targetUnmetBlocks;
 
     /// <summary>
     /// Creates a sender for one flow direction with negotiated UDP-FEC capabilities.
@@ -115,6 +116,12 @@ public sealed class UdpFecSender
     public long BlockParitySymbolsSent { get { lock (_sync) return _blockParitySymbolsSent; } }
     /// <summary>Largest number of REPAIR symbols emitted for one closed block.</summary>
     public long MaxParitySentInBlock { get { lock (_sync) return _maxParitySentInBlock; } }
+    /// <summary>
+    /// Number of closed block-mode blocks whose bounded parity budget could not meet
+    /// <see cref="UdpFecOptions.TargetResidual"/> (for example partial blocks at high loss or
+    /// loss at or above the 1.25 overhead cap). Best-effort maximum parity is still emitted.
+    /// </summary>
+    public long TargetUnmetBlocks { get { lock (_sync) return _targetUnmetBlocks; } }
 
     /// <summary>Records one connection-level loss sample for future tail/block decisions.</summary>
     public void ObserveLossBlock(int lost, int total)
@@ -241,8 +248,13 @@ public sealed class UdpFecSender
         for (int i = 0; i < k; i++) width = Math.Max(width, _blockLengths[i]);
         for (int i = 0; i < k; i++)
             _blockBuffer.AsSpan(i * _maxSymbolBytes + _blockLengths[i], width - _blockLengths[i]).Clear();
-        int repairCount = _rMax <= 0 ? 0 : FecRedundancy.ChooseRepairCount(
-            k, _lossEstimate, _options.TargetResidual, _rMax, _options.MaxOverheadRatio);
+        int repairCount = 0;
+        if (_rMax > 0)
+        {
+            repairCount = FecRedundancy.ChooseRepairCount(
+                k, _lossEstimate, _options.TargetResidual, _rMax, _options.MaxOverheadRatio, out bool targetMet);
+            if (!targetMet) _targetUnmetBlocks++;
+        }
         Span<byte> repairHeader = stackalloc byte[UdpFecProtocol.CodedHeaderLength];
         for (int row = 0; row < repairCount; row++)
         {
