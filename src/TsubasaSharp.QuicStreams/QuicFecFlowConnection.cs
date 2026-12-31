@@ -67,7 +67,10 @@ internal sealed class QuicFecFlowConnection
     private long _urgentEnqueuedSeq;
     private long _urgentStartedSeq;
     private int _outWaiters;
-    private readonly Task[] _pumps;
+    private readonly object _pumpStartGate = new();
+    private Task[] _pumps = [];
+    private bool _pumpsStarted;
+    private bool _disposed;
     private TaskCompletionSource? _datagramPumpHoldForTesting;
     private TaskCompletionSource? _datagramPumpHoldAfterStartedForTesting;
     private int _datagramPumpPauseAfterStartedForTesting = -1;
@@ -104,7 +107,8 @@ internal sealed class QuicFecFlowConnection
         int srtMs,
         CancellationToken connectionToken,
         QuicFecSendCredit? connectionCredit = null,
-        FecReceiveCredit? receiveCredit = null)
+        FecReceiveCredit? receiveCredit = null,
+        bool startPumps = true)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(controlStream);
@@ -129,16 +133,28 @@ internal sealed class QuicFecFlowConnection
         // Start the causal feedback clock before any data block can close, so early
         // receiver reports already carry a nonzero echo and report metadata is ordered.
         _sender.SendInitialSync(Environment.TickCount64);
-        _pumps =
-        [
-            Task.Run(DatagramOutputPumpAsync),
-            Task.Run(ControlQueuePumpAsync),
-            Task.Run(UrgentOutputPumpAsync),
-            Task.Run(DatagramSendPumpAsync),
-            Task.Run(ControlOutPumpAsync),
-            Task.Run(ControlInPumpAsync),
-            Task.Run(TickLoopAsync),
-        ];
+        if (startPumps) StartPumps();
+    }
+
+    // Pump startup can be deferred so a caller can register this flow before the peer is
+    // allowed to send: all early output/feedback stays queued in memory until StartPumps().
+    internal void StartPumps()
+    {
+        lock (_pumpStartGate)
+        {
+            if (_pumpsStarted || _disposed) return;
+            _pumpsStarted = true;
+            _pumps =
+            [
+                Task.Run(DatagramOutputPumpAsync),
+                Task.Run(ControlQueuePumpAsync),
+                Task.Run(UrgentOutputPumpAsync),
+                Task.Run(DatagramSendPumpAsync),
+                Task.Run(ControlOutPumpAsync),
+                Task.Run(ControlInPumpAsync),
+                Task.Run(TickLoopAsync),
+            ];
+        }
     }
 
     internal uint FlowId => _flowId;
@@ -1567,11 +1583,17 @@ internal sealed class QuicFecFlowConnection
 
     public async ValueTask DisposeAsync()
     {
+        Task[] pumps;
+        lock (_pumpStartGate)
+        {
+            _disposed = true;
+            pumps = _pumps;
+        }
         if (Volatile.Read(ref _finished) == 0)
         {
             await AbortAsync(QuicStreamProtocol.ExitIoErrorCode).ConfigureAwait(false);
         }
-        try { await Task.WhenAll(_pumps).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); }
+        try { await Task.WhenAll(pumps).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); }
         catch (Exception)
         {
         }
