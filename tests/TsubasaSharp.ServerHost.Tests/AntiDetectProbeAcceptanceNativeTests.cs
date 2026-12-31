@@ -105,7 +105,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
         for (int attempt = 1; ; attempt++)
         {
             QuicStreamServerHost host = await QuicStreamServerHost.StartAsync(config, options, hostOptions);
-            TcpPortReservation? reservation = tryAcquire(host.DirectEndPoint.Port);
+            TcpPortReservation? reservation = tryAcquire(host.TunnelEndpoint.Port);
             if (attempt == maxAttempts || reservation is not null)
             {
                 report["hostStartAttempts"] = attempt;
@@ -214,7 +214,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             await StartHostWithExclusiveTcpPortAsync(config, created.Options!, hostOptions, report);
         Assert.True(report["tcpPortReservationHeld"]!.GetValue<bool>(),
             "The probe could not reserve the TCP namespace for the QUIC UDP port; a TCP listener already owns that numeric port.");
-        report["quicPort"] = host.DirectEndPoint.Port;
+        report["quicPort"] = host.TunnelEndpoint.Port;
         report["coverPort"] = host.Host.BoundPort;
         string stage = "setup";
         var probeWatch = Stopwatch.StartNew();
@@ -237,7 +237,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             try
             {
                 (MsQuicConnection connection, _) = await ConnectRawAsync(
-                    host.DirectEndPoint, HostConfigJson.Domain, "h3");
+                    host.TunnelEndpoint, HostConfigJson.Domain, "h3");
                 await using (connection)
                 {
                     h3Probe["unexpectedConnect"] = true;
@@ -267,7 +267,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             unsupported[14] = 0;
             // 5 s (not 1.2 s): the assertion is that MsQuic replies with VN, not how fast a cold
             // thread pool schedules the receive continuation during a full parallel test run.
-            (byte[]? versionReply, long versionElapsed) = await ExchangeUdpAsync(host.DirectEndPoint.Port, unsupported, 5000);
+            (byte[]? versionReply, long versionElapsed) = await ExchangeUdpAsync(host.TunnelEndpoint.Port, unsupported, 5000);
             var vnProbe = new JsonObject { ["replyPresent"] = versionReply is not null, ["elapsedMs"] = versionElapsed };
             if (versionReply is not null)
             {
@@ -289,7 +289,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             {
                 byte[] garbage = new byte[64];
                 RandomNumberGenerator.Fill(garbage);
-                (byte[]? garbageReply, long garbageElapsed) = await ExchangeUdpAsync(host.DirectEndPoint.Port, garbage, 800);
+                (byte[]? garbageReply, long garbageElapsed) = await ExchangeUdpAsync(host.TunnelEndpoint.Port, garbage, 800);
                 var entry = new JsonObject
                 {
                     ["trial"] = trial,
@@ -311,7 +311,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             try
             {
                 using var tcp = new TcpClient();
-                await tcp.ConnectAsync(IPAddress.Loopback, host.DirectEndPoint.Port).WaitAsync(TimeSpan.FromSeconds(1));
+                await tcp.ConnectAsync(IPAddress.Loopback, host.TunnelEndpoint.Port).WaitAsync(TimeSpan.FromSeconds(1));
                 tcpOnQuicError = "connected";
             }
             catch (Exception exception)
@@ -364,7 +364,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             EnterStage("malformed-admission-probe");
             var malformedProbe = new JsonObject();
             (MsQuicConnection malformedConnection, _) = await ConnectRawAsync(
-                host.DirectEndPoint, HostConfigJson.Domain, QuicStreamProtocol.AlpnText);
+                host.TunnelEndpoint, HostConfigJson.Domain, QuicStreamProtocol.AlpnText);
             await using (malformedConnection)
             {
                 await using MsQuicStream stream = await malformedConnection.OpenOutboundStreamAsync(MsQuicStreamType.Bidirectional);
@@ -399,7 +399,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             EnterStage("wrong-bearer-probe");
             var wrongTokenProbe = new JsonObject();
             (MsQuicConnection wrongTokenConnection, _) = await ConnectRawAsync(
-                host.DirectEndPoint, HostConfigJson.Domain, QuicStreamProtocol.AlpnText);
+                host.TunnelEndpoint, HostConfigJson.Domain, QuicStreamProtocol.AlpnText);
             await using (wrongTokenConnection)
             {
                 await using MsQuicStream stream = await wrongTokenConnection.OpenOutboundStreamAsync(MsQuicStreamType.Bidirectional);
@@ -422,7 +422,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             EnterStage("mismatched-sni-probe");
             var sniProbe = new JsonObject();
             (MsQuicConnection sniConnection, string sniFingerprint) = await ConnectRawAsync(
-                host.DirectEndPoint, "other.example", QuicStreamProtocol.AlpnText);
+                host.TunnelEndpoint, "other.example", QuicStreamProtocol.AlpnText);
             await using (sniConnection)
             {
                 sniProbe["handshakeSucceeded"] = true;

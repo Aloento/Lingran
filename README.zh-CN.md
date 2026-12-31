@@ -76,9 +76,9 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 python scripts/ci/check-docs.py
 ```
 
-截至 2026-12-30，本代码树（iOS L3 切片，已合并 main `ced5a8bb`，其后合并 main `267e82ba`）包含两个解决方案共 **102 个项目**：`TsubasaSharp.slnx` 有 95 个（51 个源码、44 个测试），`TsubasaSharp.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试）；`check-docs.py` 校验 17 对双语文档。`TsubasaSharp.Mobile.iOS.Tests` 记录 **55 个测试：55 通过、0 跳过、0 失败**。该快照中的工作流有 8 个任务定义，展开后共 12 个任务。CI 运行 `52771984168`（代码提交 `9db1e6a4`，已合并 main `ced5a8bb`）**成功**，全部 12 个展开任务通过，包括按清单校验的 iOS 静态归档、55/55 iOS 托管测试，以及含静态符号的未签名模拟器应用/内嵌 `.appex` 验证。main `ced5a8bb` 也在运行 `52767598576` 中全部 11 个任务通过（`ios-native-build` 之前的七任务工作流）；更早的 main `650bcc98` 在运行 `52740443952` 中全部 11 个任务通过，且同一 SHA 的 `v1 privacy gate` 运行 `52740443994`、CodeQL 运行 `52740493779`、macOS 客户端 utun 门禁运行 `52740444092` 与 L3 macOS 网关运行 `52740443989` 均成功。该 run 之后，分支合并了后续 main `267e82ba`（有界 HARQ 反馈修复，不涉及 iOS 代码）并更新文档；最终 tip 的检查另行运行。主分支 `adbc72cc` 最近的完整套件快照（在 Linux 网关与 QUIC-FEC/1 合并前）在 42 个程序集记录了 **3,832 个测试：3,699 通过、133 跳过、0 失败**，单独的 `TsubasaSharp.Mobile.Core.Tests` 记录 **66 个测试：64 通过、2 跳过、0 失败**。日期快照与 CI 矩阵见[状态与限制](docs/zh-CN/status.md)；QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。
+截至 2026-12-31，本代码树包含两个解决方案共 **94 个项目**：`TsubasaSharp.slnx` 有 87 个（47 个源码、40 个测试），`TsubasaSharp.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试）；`check-docs.py` 校验 18 对双语文档。带日期的测试与 CI 快照见[状态与限制](docs/zh-CN/status.md)，QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。
 
-构建要求、固定 SDK、暂存原生运行时与原生门控测试命令见[开发与测试](docs/zh-CN/development.md)。v1.0.0 便携发布流水线位于 [packaging/release](packaging/release/README.md)：为 Windows x64、Linux x64/arm64 与 macOS x64/arm64 构建 CLI、ServerHost 与 Desktop 预览的确定性归档，打包 CI 产出的带明确标注 Android 调试签名预览与未签名 iOS 模拟器预览，在对应原生运行器上验证，并汇总校验和/SBOM 来源。`packaging/windows-x64/` 脚本保留为兼容入口。这些是未签名便携归档，不是安装器、签名软件包，也不是带标签的 GitHub Release；`service/` 下可选的 ServerHost 服务辅助文件不会自动安装。
+构建要求、固定 SDK、暂存原生运行时与原生门控测试命令见[开发与测试](docs/zh-CN/development.md)。v1.0.0 便携发布流水线位于 [packaging/release](packaging/release/README.md)：为 Windows x64、Linux x64/arm64 与 macOS x64/arm64 构建 CLI、ServerHost 与 Desktop 预览的确定性归档，打包 CI 产出的带明确标注 Android 调试签名预览与未签名 iOS 模拟器预览，在对应原生运行器上验证，并汇总校验和/SBOM 来源。`packaging/windows-x64/` 仅保留随 Windows 归档打包的 PowerShell smoke 脚本；归档构建器为 `packaging/release/build.py`。这些是未签名便携归档，不是安装器、签名软件包，也不是带标签的 GitHub Release；`service/` 下可选的 ServerHost 服务辅助文件不会自动安装，其真实服务管理器安装与运行时也未经资格验证。
 
 ## 许可
 

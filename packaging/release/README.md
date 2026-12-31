@@ -200,8 +200,11 @@ Not delivered by this pipeline: Authenticode/notarization/Apple/Google credentia
 RPM/PKG, desktop app bundles, signed installers, auto-update channels, store uploads, Android/iOS
 device runtime qualification, TUN/root privilege qualification, production qualification, or a
 release-owner compliance sign-off. Service helpers are bundled as unsigned definitions/scripts only;
-their installation and runtime are operator actions and are not exercised by archive smoke or CI.
-The `packaging/windows-x64/` scripts remain as
-compatibility wrappers around the same builder and Windows smoke. Android/iOS preview archives remain
+they are not installed or started automatically, and their real service-manager installation and
+runtime are operator actions not exercised or qualified by archive smoke or CI. `packaging/windows-x64/`
+holds the PowerShell `smoke.ps1` script carried by Windows archives; the only archive builder is
+`packaging/release/build.py`. Android/iOS preview archives remain
+preview-labeled and do not use the desktop `licenses/NuGet` bundle; do not promote them to release
+artifacts without a separate mobile license/compliance pass.
 preview-labeled and do not use the desktop `licenses/NuGet` bundle; do not promote them to release
 artifacts without a separate mobile license/compliance pass.

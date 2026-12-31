@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using TsubasaSharp.RuleSets;
 
 namespace TsubasaSharp.Policy.RuleSets.Tests;
 
@@ -111,7 +112,7 @@ public sealed class RuleSetCatalogTests
             new RuleSetAsset("alpha", "1.0.0", TestRuleSets.Payload(RuleSetFixture.UnsupportedVersion)),
             new RuleSetAsset("Alpha", "3.0.0", TestRuleSets.Payload(RuleSetFixture.AdGuard)),
             new RuleSetAsset("bravo", "4.0.0", TestRuleSets.Payload(RuleSetFixture.Corrupt)),
-        ]);
+        ], RuleSetLimits.Default);
 
         Assert.Equal(["Alpha", "alpha", "bravo", "zeta"], catalog.Entries.Select(e => e.Id).ToArray());
         Assert.Equal(
@@ -134,7 +135,7 @@ public sealed class RuleSetCatalogTests
     public void Asset_list_is_snapshotted_and_entries_cannot_be_changed_by_the_caller()
     {
         List<RuleSetAsset> assets = [TestRuleSets.Asset()];
-        RuleSetCatalog catalog = new(assets);
+        RuleSetCatalog catalog = new(assets, RuleSetLimits.Default);
         assets.Clear();
 
         Assert.Single(catalog.Entries);
@@ -163,9 +164,9 @@ public sealed class RuleSetCatalogTests
     {
         RuleSetAsset[] duplicate = [TestRuleSets.Asset(), TestRuleSets.Asset(version: "2.0.0")];
 
-        Assert.Throws<ArgumentException>(() => new RuleSetCatalog(duplicate));
-        Assert.Throws<ArgumentException>(() => new RuleSetCatalog(new RuleSetAsset[] { null! }));
-        Assert.Throws<ArgumentNullException>(() => new RuleSetCatalog((IEnumerable<RuleSetAsset>)null!));
+        Assert.Throws<ArgumentException>(() => new RuleSetCatalog(duplicate, RuleSetLimits.Default));
+        Assert.Throws<ArgumentException>(() => new RuleSetCatalog(new RuleSetAsset[] { null! }, RuleSetLimits.Default));
+        Assert.Throws<ArgumentNullException>(() => new RuleSetCatalog((IEnumerable<RuleSetAsset>)null!, RuleSetLimits.Default));
         Assert.Throws<ArgumentException>(() => new RuleSetAsset(" ", "1.0.0", TestRuleSets.Payload(RuleSetFixture.Valid)));
         Assert.Throws<ArgumentException>(() => new RuleSetAsset(TestRuleSets.Id, " ", TestRuleSets.Payload(RuleSetFixture.Valid)));
         Assert.Throws<ArgumentNullException>(() => TestRuleSets.Catalog().Resolve(null!, null));

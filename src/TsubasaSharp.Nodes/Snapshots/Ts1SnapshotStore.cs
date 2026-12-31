@@ -7,8 +7,8 @@ namespace TsubasaSharp.Nodes;
 /// <summary>
 /// Append-only local store for immutable TS1 snapshots. Each confirmed version is one checksummed file written
 /// through a same-directory temporary file and an atomic no-overwrite move, guarded by an in-process gate and
-/// an exclusive cross-process lock file. It never persists credentials, subscription URLs, validators, share URIs,
-/// request headers, policy bodies or runtime health.
+/// an exclusive cross-process lock file. It never persists credentials, authorization headers, policy bodies or
+/// runtime health.
 /// </summary>
 public sealed class Ts1SnapshotStore
 {

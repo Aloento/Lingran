@@ -1,4 +1,5 @@
 using System.Net;
+using TsubasaSharp.RuleSets;
 
 namespace TsubasaSharp.Policy.RuleSets.Tests;
 
@@ -41,7 +42,7 @@ internal static class TestRuleSets
     public static RuleSetAsset Asset(RuleSetFixture fixture = RuleSetFixture.Valid, string version = Version) =>
         new(Id, version, Payload(fixture));
 
-    public static RuleSetCatalog Catalog(RuleSetFixture fixture = RuleSetFixture.Valid) => new([Asset(fixture)]);
+    public static RuleSetCatalog Catalog(RuleSetFixture fixture = RuleSetFixture.Valid) => new([Asset(fixture)], RuleSetLimits.Default);
 
     public static FlowFacts Facts(string? domain)
     {

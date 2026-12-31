@@ -21,7 +21,9 @@ REMOVED_PROJECTS = ("Protocol", "Carrier", "DatagramCarrier", "Transport", "Clie
     "TS1", "Session", "HttpLane", "HttpLane.Hosting", "HttpLane.Bond",
     "ClientHost.Http2", "Exit.Hosting", "MsQuic.Hosting.Tests",
     # Retired in v1: unwired gateway, kernel-gateway, relay and firewall fragments.
-    "Gateway", "KernelGateway", "Relay", "Firewall")
+    "Gateway", "KernelGateway", "Relay", "Firewall",
+    # Retired dead islands: old local proxy, share/mesh identity, self-update rollout and QR.
+    "Socks5", "Identity", "Rollout", "Qr")
 
 # The Go HTTP/3 sidecar/client-helper stack and its managed adapters were
 # removed under the single-language rule. Their module names stay retired.
@@ -71,6 +73,13 @@ REMOVED_DIRECTORIES = (
     "src/TsubasaSharp.KernelGateway", "tests/TsubasaSharp.KernelGateway.Tests",
     "src/TsubasaSharp.Relay", "tests/TsubasaSharp.Relay.Tests",
     "src/TsubasaSharp.Firewall", "tests/TsubasaSharp.Firewall.Tests",
+    # Retired dead islands: old local proxy, share/mesh identity, self-update rollout,
+    # share QR renderer, and the removed node share/subscription locales.
+    "src/TsubasaSharp.Socks5", "tests/TsubasaSharp.Socks5.Tests",
+    "src/TsubasaSharp.Identity", "tests/TsubasaSharp.Identity.Tests",
+    "src/TsubasaSharp.Rollout", "tests/TsubasaSharp.Rollout.Tests",
+    "src/TsubasaSharp.Qr", "tests/TsubasaSharp.Qr.Tests",
+    "src/TsubasaSharp.Nodes/Share", "src/TsubasaSharp.Nodes/Subscriptions",
 )
 
 
