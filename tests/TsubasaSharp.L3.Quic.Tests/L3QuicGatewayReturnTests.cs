@@ -151,7 +151,7 @@ public sealed class L3QuicGatewayReturnTests
         Assert.False(AcceptsIcmpError(options, lease, policy, Ipv6IcmpError(gateway, leaseText, 1, 4, 0, quoted)));
         Assert.False(AcceptsIcmpError(options, lease, policy, Ipv6IcmpError(gateway, leaseText, 2, 0, 1280, L3TestPackets.Ipv6(otherLeaseText, L3TestPackets.PublicV6, 17, udp))));
         Assert.False(AcceptsIcmpError(options, lease, policy, Ipv6IcmpError(gateway, leaseText, 2, 0, 1280, L3TestPackets.Ipv6(leaseText, otherLeaseText, 17, udp))));
-        Assert.False(AcceptsIcmpError(options, lease, policy, Ipv6IcmpError(gateway, leaseText, 2, 0, 1280, L3TestPackets.Ipv6(leaseText, "2606:4700:4700::1112", 17, udp))));
+        Assert.False(AcceptsIcmpError(options, lease, policy, Ipv6IcmpError(gateway, leaseText, 2, 0, 1280, L3TestPackets.Ipv6(leaseText, "2001:db8::1112", 17, udp))));
         Assert.False(AcceptsIcmpError(options, lease, policy, Ipv6IcmpError(gateway, otherLeaseText, 2, 0, 1280, quoted)));
         Assert.False(AcceptsIcmpError(options, lease, policy, Ipv6IcmpError(otherLeaseText, leaseText, 2, 0, 1280, quoted)));
         Assert.False(AcceptsIcmpError(options, lease, policy, L3TestPackets.Ipv6IcmpEcho(gateway, leaseText, 32, reply: true)));
