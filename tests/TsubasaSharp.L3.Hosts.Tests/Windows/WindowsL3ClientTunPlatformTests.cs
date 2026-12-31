@@ -1269,7 +1269,8 @@ public sealed class WindowsL3ClientTunPlatformTests
     public void WorkerScriptScansOwnedRulesByNameAndReadsDescription()
     {
         string script = WindowsL3ClientTunBackend.PowerShellWorkerScript;
-        Assert.Contains("-Filter \"Name LIKE 'TsubasaSharp-L3-%'\"", script, StringComparison.Ordinal);
+        Assert.Contains("-Filter \"ElementName LIKE 'TsubasaSharp-L3-%'\"", script, StringComparison.Ordinal);
+        Assert.Contains("$ruleName = [string]$rule.ElementName", script, StringComparison.Ordinal);
         Assert.DoesNotContain("DisplayName LIKE 'TsubasaSharp-L3-%'", script, StringComparison.Ordinal);
         Assert.Contains("description = [string]$typedRule.Description", script, StringComparison.Ordinal);
     }
