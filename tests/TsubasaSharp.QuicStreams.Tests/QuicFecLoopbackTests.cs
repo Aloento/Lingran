@@ -273,20 +273,43 @@ public sealed class QuicFecLoopbackTests
             new ThinServerSpec { Fec = fec }, connector: connector, cancellationToken: ct);
         await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: harness.ClientOptions(fec: FecOptions(maxBlockK: 16, maxSymbolBytes: 1200)));
         await session.StartAsync(ct);
-        IEntryTcpFlow raw = await session.OpenTcpExitAsync(Request(), ct);
-        QuicFecTcpFlow flow = Assert.IsType<QuicFecTcpFlow>(raw);
-        QuicFecFlowConnection connection = flow.Flow;
         byte[] payload = ThinQuicTestData.Payload(500_000);
-        connection.PauseDatagramOutputPumpAfterStartedForTesting(3);
+        harness.Server.PauseFecFlowOpenResponseForTesting();
+        QuicFecFlowConnection? connection = null;
         try
         {
+            IEntryTcpFlow raw = await session.OpenTcpExitAsync(Request(), ct);
+            QuicFecTcpFlow flow = Assert.IsType<QuicFecTcpFlow>(raw);
+            connection = flow.Flow;
+            connection.PauseDatagramOutputPumpAfterStartedForTesting(3);
             Task writeTask = flow.WriteAsync(payload, ct).AsTask();
             Assert.True(await ThinQuicTestData.WaitUntilAsync(
                 () => connection.BufferedDatagramOutputCount >= 32 && connection.DataSymbolsSent >= 32 && connection.UnackedBlocks > 0,
                 TimeSpan.FromSeconds(15)),
                 "Writer did not queue data while the datagram output pump was paused after three sends.");
             Assert.False(writeTask.IsCompleted);
-            await Task.Delay(350, ct);
+            // The server holds its flow-open continuation after acknowledging the exit status.
+            // DATA sent by the client in that window must already find its registered FEC flow
+            // instead of being silently dropped by the server datagram pump.
+            bool serverReceived = await ThinQuicTestData.WaitUntilAsync(
+                () =>
+                {
+                    QuicFecFlowStatistics[] flows = [.. harness.Server.GetFecFlowStatisticsSnapshots()];
+                    return flows.Length == 1 && flows[0].DataSymbolsReceived > 0;
+                },
+                TimeSpan.FromSeconds(15));
+            QuicFecFlowStatistics[] serverFlows = [.. harness.Server.GetFecFlowStatisticsSnapshots()];
+            Assert.True(serverReceived,
+                $"Early client DATA was dropped while the server open-response continuation was held: serverFlows={serverFlows.Length} serverDataRx={(serverFlows.Length == 1 ? serverFlows[0].DataSymbolsReceived : -1)} buffered={connection.BufferedDatagramOutputCount} dataSent={connection.DataSymbolsSent} unacked={connection.UnackedBlocks}.");
+            QuicFecFlowStatistics serverPaused = Assert.Single(serverFlows);
+            Assert.InRange(serverPaused.DataSymbolsReceived, 1L, 15L);
+            harness.Server.ResumeFecFlowOpenResponseForTesting();
+            // Wait until the server's periodic REPORT_V2 actually reached the sender; then the
+            // feedback-gating assertions below are known to have observed real feedback while the
+            // datagram output pump was still paused after three started sends.
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(
+                () => connection.GetStatistics().ReportsReceived > 0,
+                TimeSpan.FromSeconds(15)), "No receiver feedback reached the sender while its datagram output pump was paused.");
             QuicFecFlowStatistics paused = connection.GetStatistics();
             Assert.True(paused.DataSymbolsSent >= 32, "The client sender did not emit the queued initial block symbols.");
             Assert.True(paused.UnackedBlocks > 0);
@@ -295,26 +318,120 @@ public sealed class QuicFecLoopbackTests
             Assert.Equal(0L, paused.HarqRounds);
             Assert.Equal(0L, paused.HarqRepairSymbolsSent);
             Assert.Equal(0L, paused.DirectRetransmits);
-            QuicFecFlowStatistics serverPaused = Assert.Single(harness.Server.GetFecFlowStatisticsSnapshots());
-            Assert.InRange(serverPaused.DataSymbolsReceived, 1L, 15L);
+            QuicFecFlowStatistics serverStillPaused = Assert.Single(harness.Server.GetFecFlowStatisticsSnapshots());
+            Assert.InRange(serverStillPaused.DataSymbolsReceived, 1L, 15L);
             connection.ResumeDatagramOutputPumpForTesting();
             await writeTask.WaitAsync(TimeSpan.FromSeconds(30), ct);
+            byte[] echoed = await ReadExactlyFlowAsync(flow, payload.Length, ct);
+            Assert.True(payload.AsSpan().SequenceEqual(echoed), "The FEC echo payload differs after resuming started-output gating.");
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(
+                () => connection.GetStatistics().CompletedEntrySamples > 0 && connection.GetStatistics().CompletedRawSamplesRecorded > 0,
+                TimeSpan.FromSeconds(10)), "No authoritative completed raw samples flowed after the pause was released.");
+            QuicFecFlowStatistics final = connection.GetStatistics();
+            Assert.True(final.LossSamplesObserved > 0);
+            Assert.Equal(0L, final.DirectRetransmits);
+            Assert.Equal(0L, final.LossWindowLost);
+            await flow.CompleteWritesAsync(ct);
+            await flow.DisposeAsync();
         }
         finally
         {
-            connection.ResumeDatagramOutputPumpForTesting();
+            harness.Server.ResumeFecFlowOpenResponseForTesting();
+            connection?.ResumeDatagramOutputPumpForTesting();
         }
-        byte[] echoed = await ReadExactlyFlowAsync(flow, payload.Length, ct);
-        Assert.True(payload.AsSpan().SequenceEqual(echoed), "The FEC echo payload differs after resuming started-output gating.");
-        Assert.True(await ThinQuicTestData.WaitUntilAsync(
-            () => connection.GetStatistics().CompletedEntrySamples > 0 && connection.GetStatistics().CompletedRawSamplesRecorded > 0,
-            TimeSpan.FromSeconds(10)), "No authoritative completed raw samples flowed after the pause was released.");
-        QuicFecFlowStatistics final = connection.GetStatistics();
-        Assert.True(final.LossSamplesObserved > 0);
-        Assert.Equal(0L, final.DirectRetransmits);
-        Assert.Equal(0L, final.LossWindowLost);
-        await flow.CompleteWritesAsync(ct);
-        await flow.DisposeAsync();
+    }
+
+    [ThinQuicFact]
+    public async Task Fec_server_registers_flow_before_acknowledging_open()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        QuicFecOptions fec = FecOptions();
+        var connector = new TestConnector();
+        connector.Handler = (_, _) => ValueTask.FromResult<ITcpExitConnection>(new ScriptedExitConnection(echo: true));
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = fec }, connector: connector, cancellationToken: ct);
+        await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: harness.ClientOptions(fec: FecOptions()));
+        await session.StartAsync(ct);
+        byte[] payload = ThinQuicTestData.Payload(4096);
+        harness.Server.PauseFecFlowOpenResponseForTesting();
+        try
+        {
+            IEntryTcpFlow raw = await session.OpenTcpExitAsync(Request(), ct);
+            QuicFecTcpFlow flow = Assert.IsType<QuicFecTcpFlow>(raw);
+            Task writeTask = flow.WriteAsync(payload, ct).AsTask();
+            bool serverReceived = await ThinQuicTestData.WaitUntilAsync(
+                () =>
+                {
+                    QuicFecFlowStatistics[] flows = [.. harness.Server.GetFecFlowStatisticsSnapshots()];
+                    return flows.Length == 1 && flows[0].DataSymbolsReceived > 0;
+                },
+                TimeSpan.FromSeconds(15));
+            QuicFecFlowStatistics[] serverFlows = [.. harness.Server.GetFecFlowStatisticsSnapshots()];
+            Assert.True(serverReceived,
+                $"The server dropped early DATA sent after acknowledging open while its continuation was held: serverFlows={serverFlows.Length} serverDataRx={(serverFlows.Length == 1 ? serverFlows[0].DataSymbolsReceived : -1)}.");
+            harness.Server.ResumeFecFlowOpenResponseForTesting();
+            await writeTask.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            byte[] echoed = await ReadExactlyFlowAsync(flow, payload.Length, ct);
+            Assert.True(payload.AsSpan().SequenceEqual(echoed), "The FEC echo payload differs after holding the server open continuation.");
+            await flow.CompleteWritesAsync(ct);
+            await flow.DisposeAsync();
+        }
+        finally
+        {
+            harness.Server.ResumeFecFlowOpenResponseForTesting();
+        }
+    }
+
+    [ThinQuicFact]
+    public async Task Fec_server_first_data_survives_held_client_open_continuation()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        QuicFecOptions fec = FecOptions(maxBlockK: 16, maxSymbolBytes: 1200);
+        byte[] payload = ThinQuicTestData.Payload(4096);
+        var connector = new TestConnector();
+        var exit = new ScriptedExitConnection(echo: false);
+        exit.EnqueueData(payload);
+        connector.Handler = (_, _) => ValueTask.FromResult<ITcpExitConnection>(exit);
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = fec }, connector: connector, cancellationToken: ct);
+        await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: harness.ClientOptions(fec: FecOptions(maxBlockK: 16, maxSymbolBytes: 1200)));
+        await session.StartAsync(ct);
+        session.PauseFecFlowOpenAfterResponseForTesting();
+        try
+        {
+            Task<IEntryTcpFlow> openTask = session.OpenTcpExitAsync(Request(), ct).AsTask();
+            bool serverFirstAccepted = await ThinQuicTestData.WaitUntilAsync(
+                () =>
+                {
+                    QuicFecFlowStatistics[] flows = [.. session.GetFecFlowStatisticsSnapshots()];
+                    // 4096 bytes require at least four DATA symbols (each symbol carries at
+                    // most 1200 payload bytes). Observing them before StartPumps and while the
+                    // open continuation is held proves the early server-first symbols arrived
+                    // through the registered flow rather than being dropped.
+                    return flows.Length == 1 && flows[0].DataSymbolsReceived >= 4;
+                },
+                TimeSpan.FromSeconds(15));
+            QuicFecFlowStatistics[] clientFlows = [.. session.GetFecFlowStatisticsSnapshots()];
+            Assert.True(serverFirstAccepted,
+                $"Server-first DATA was dropped while the client open continuation was held: clientFlows={clientFlows.Length} clientDataRx={(clientFlows.Length == 1 ? clientFlows[0].DataSymbolsReceived : -1)} openCompleted={openTask.IsCompleted} serverFlows={harness.Server.GetFecFlowStatisticsSnapshots().Count}.");
+            Assert.False(openTask.IsCompleted, "The client open completed while its post-response continuation was held.");
+            session.ResumeFecFlowOpenAfterResponseForTesting();
+            IEntryTcpFlow raw = await openTask.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            QuicFecTcpFlow flow = Assert.IsType<QuicFecTcpFlow>(raw);
+            byte[] received = await ReadExactlyFlowAsync(flow, payload.Length, ct);
+            Assert.True(payload.AsSpan().SequenceEqual(received), "The server-first FEC payload differs after holding the client open continuation.");
+            exit.CompleteTargetWrites();
+            await flow.CompleteWritesAsync(ct);
+            Assert.Equal(0, await flow.ReadAsync(new byte[1], ct));
+            await exit.ClientFin.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            await flow.DisposeAsync();
+        }
+        finally
+        {
+            session.ResumeFecFlowOpenAfterResponseForTesting();
+        }
     }
 
     [ThinQuicFact]
