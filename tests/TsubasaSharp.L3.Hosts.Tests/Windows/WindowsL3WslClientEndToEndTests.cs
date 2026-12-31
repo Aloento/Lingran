@@ -891,7 +891,16 @@ public sealed class WindowsL3WslClientEndToEndTests
             IReadOnlyList<L3WindowsRouteInfo> finalRoutes4 = await host.GetRoutesAsync(false);
             Assert.DoesNotContain(finalRoutes4, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == AllowedV4 + "/32");
             Assert.DoesNotContain(finalRoutes4, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == DeniedV4 + "/32");
-            WindowsL3Snapshot rolledBackSnapshot = await readinessBackend.ReadSnapshotForTestingAsync();
+            // The platform owns and disposes the pre-warmed session it was handed on stop; verify rollback through a fresh
+            // product snapshot session rather than reusing the disposed readiness session.
+            WindowsL3Snapshot rolledBackSnapshot;
+            await using (var rollbackReadSession = new WindowsL3PowerShellSession(WindowsL3ClientTunBackend.DefaultPowerShellExecutable, WindowsL3ClientTunBackend.PowerShellWorkerScript))
+            {
+                using var rollbackReadTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                await rollbackReadSession.WarmupAsync(rollbackReadTimeout.Token);
+                var rollbackReadBackend = new WindowsL3ClientTunBackend(rollbackReadSession, options: null);
+                rolledBackSnapshot = await rollbackReadBackend.ReadSnapshotForTestingAsync();
+            }
             Assert.True(rolledBackSnapshot.FirewallAccessible, "Windows Firewall state was unexpectedly inaccessible after client rollback: " + rolledBackSnapshot.FirewallError);
             Assert.DoesNotContain(rolledBackSnapshot.FirewallRules, r => productFirewallRuleNames.Contains(r.Name, StringComparer.Ordinal));
             string firewallAbsence = await RunPowerShellAsync("$rules = @(Get-CimInstance -Namespace 'root/StandardCimv2' -ClassName 'MSFT_NetFirewallRule' -ErrorAction Stop | Where-Object { $_.DisplayName -like 'TsubasaSharp-L3-*' } | Where-Object { @((Get-NetFirewallInterfaceFilter -AssociatedNetFirewallRule $_ -ErrorAction Stop).InterfaceAlias) -contains '" + clientTunName + "' }); if ($rules.Count -eq 0) { 'absent' } else { 'present:' + ($rules.Name -join ',') }", required: true);
