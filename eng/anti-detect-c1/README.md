@@ -1,7 +1,7 @@
 # C1 anti-detect evaluation harness (implementation preparation only)
 
 **Status: C1 IMPLEMENTATION PREPARATION — NOT A GATE CLAIM.**
-Branch: `v1/eval/anti-detect-c1-generator-v2` (worktree `C:/Codes/Lingran-wt/anti-detect-c1-generator-v2`, based on reviewed `7a427072`); prior branch `v1/eval/anti-detect-c1` at `7a427072` remains untouched.
+Branch: `v1/eval/anti-detect-c1-generator-v2` (isolated worktree, based on reviewed `7a427072`); prior branch `v1/eval/anti-detect-c1` at `7a427072` remains untouched.
 Controlling design: `tmp/v1.0.0-run/reports/anti-detect-eval-c1-design.md` SHA-256
 `38388c0be0ba00210233297a4c73012f3d6d72f02164156c7d0cfaa93fc3933a`; plan v1.2
 `fcdc8031dd613ffbcc766dfc81700fd4b6c2150d6ea0dd60ca03892d675f7344`.
