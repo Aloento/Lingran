@@ -860,11 +860,14 @@ public sealed class L3QuicClientSession : IAsyncDisposable
                     await FaultLeaseExpiredAsync().ConfigureAwait(false);
                     return;
                 }
-                ValueTask renewWrite = _writer.WriteAsync(_controlStream, new L3Renew(lease.Value.LeaseId), _lifetimeCts.Token);
-                // Account for the submission before awaiting its send completion. The server can reject the
-                // renewal and close the session immediately after reading this frame; Terminate then cancels
-                // the pending write completion, so incrementing after the await could lose a RENEW that was sent.
+                // Account for the attempt before handing the frame to the control writer. The server can reject
+                // the renewal and close the session before WriteAsync returns or its send completion is awaited;
+                // Terminate completes Closed and cancels the pending write, so incrementing after the call could
+                // let a Closed observer read Renewals == 0 for a RENEW the server already processed.
                 Interlocked.Increment(ref _counters.Renewals);
+                ValueTask renewWrite = _writer.WriteAsync(_controlStream, new L3Renew(lease.Value.LeaseId), _lifetimeCts.Token);
+                if (_options.AfterRenewWriteSubmitted is { } afterRenewWriteSubmitted)
+                    await afterRenewWriteSubmitted().ConfigureAwait(false);
                 await renewWrite.ConfigureAwait(false);
             }
         }
