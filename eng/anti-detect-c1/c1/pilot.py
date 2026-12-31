@@ -59,6 +59,20 @@ from .common import (
     write_json,
     write_jsonl,
 )
+
+_PILOT_ROOT = Path(__file__).resolve().parents[1]
+_VENDOR_SITE = _PILOT_ROOT.parents[1] / "python"
+if (_VENDOR_SITE / "numpy").is_dir() and str(_VENDOR_SITE) not in sys.path:
+    sys.path.insert(0, str(_VENDOR_SITE))
+
+
+def _pilot_pythonpath() -> str:
+    parts = [str(_PILOT_ROOT)]
+    if (_VENDOR_SITE / "numpy").is_dir():
+        parts.append(str(_VENDOR_SITE))
+    return os.pathsep.join(parts)
+
+
 from .features import extract_raw_file, validate_feature_row
 from .normal import run_normal_profile
 from .target import TargetServer, UdpEchoServer
@@ -1418,7 +1432,7 @@ def _capture_and_run_session(man: dict[str, Any], out: Path, topo: NetnsTopology
         else:
             wargs += ["--workload", row["workload"], "--target-host", str(ctx["tunnel_target_host"]), "--target-port", str(man["topology"]["target"]["port"]),
                       "--proxy-host", "127.0.0.1", "--proxy-port", str(ctx["proxy_port"])]
-        env = {"PYTHONPATH": str(Path(__file__).resolve().parents[1]), "PYTHONDONTWRITEBYTECODE": "1"}
+        env = {"PYTHONPATH": _pilot_pythonpath(), "PYTHONDONTWRITEBYTECODE": "1"}
         worker = ManagedProc("worker", ns_exec(topo.ns_c, wargs), worker_log, env=env, cwd=Path(__file__).resolve().parents[1])
         worker.start()
         timeout_s = float(ctx["window_s"]) + 45.0
@@ -1600,7 +1614,7 @@ def _phase_proc_start(phase: str, man: dict[str, Any], topo: NetnsTopology, out:
     """Start phase-specific candidate processes into caller-owned procs for guaranteed cleanup."""
     target_proc = ManagedProc("target", ns_exec(topo.ns_s, [py, "-m", "c1.pilot", "target", "--tcp-port", str(man["topology"]["target"]["port"]),
                                                                             "--udp-port", str(man["topology"]["target"]["udp_port"]), "--ready-file", str(target_ready)]),
-                              out / "logs" / phase / "target.log", env={"PYTHONPATH": str(pilot_root), "PYTHONDONTWRITEBYTECODE": "1"}, cwd=pilot_root)
+                              out / "logs" / phase / "target.log", env={"PYTHONPATH": _pilot_pythonpath(), "PYTHONDONTWRITEBYTECODE": "1"}, cwd=pilot_root)
     target_proc.start(); procs["target"] = target_proc
     _verify_target_ready(target_ready, timeout=10.0)
     if not _ns_tcp_check(topo.ns_c, topo.server_ip, int(man["topology"]["target"]["port"]), timeout_s=6.0):
@@ -1618,13 +1632,13 @@ def _phase_proc_start(phase: str, man: dict[str, Any], topo: NetnsTopology, out:
             raise C1Error("S2 token issue failed or produced no token line (details redacted)")
         procs["secret_values"] = [token]
         server = ManagedProc("s2-server", ns_exec(topo.ns_s, [server_host, "serve", "--config", ctx["server_config"], "--allow-external-certificate-files"]),
-                             out / "logs" / phase / "s2-server.log", env={"PYTHONPATH": str(pilot_root)}, cwd=pilot_root)
+                             out / "logs" / phase / "s2-server.log", env={"PYTHONPATH": _pilot_pythonpath()}, cwd=pilot_root)
         server.start(); procs["candidate"].append(server)
         if not _wait_log_regex(server, r"serve:\s*listening", 25.0) or not server.alive():
             raise C1Error("S2 server not ready: " + server.tail(500))
         if not _wait_log_regex(server, r"http3Exit|alpn=h3", 5.0):
             raise C1Error("S2 server did not report http3Exit/alpn=h3 profile")
-        env = {"PYTHONPATH": str(pilot_root), ctx["token_env_name"]: token}
+        env = {"PYTHONPATH": _pilot_pythonpath(), ctx["token_env_name"]: token}
         client = ManagedProc("s2-client", ns_exec(topo.ns_c, [cli, "run", "--config", ctx["client_config"], "--trust-root", ctx["pki"]["root_pem"]]),
                              out / "logs" / phase / "s2-client.log", env=env, cwd=pilot_root)
         client.start(); procs["candidate"].append(client)
@@ -1647,13 +1661,13 @@ def _phase_proc_start(phase: str, man: dict[str, Any], topo: NetnsTopology, out:
         server_argv = [upstream_server, "-mode", "server", "-listen", f"{topo.server_ip}:{ctx['listener_port']}", "-tun", "tsbup0",
                        "-tun-addr", "10.252.0.1/24", "-fec", "-streams", "-transport", "udp"]
         server = ManagedProc("u2-server", ns_exec(topo.ns_s, server_argv), out / "logs" / phase / "u2-server.log",
-                             env={"PYTHONPATH": str(pilot_root), ctx["password_env_name"]: password}, cwd=pilot_root)
+                             env={"PYTHONPATH": _pilot_pythonpath(), ctx["password_env_name"]: password}, cwd=pilot_root)
         server.start(); procs["candidate"].append(server)
         time.sleep(0.8)
         if not server.alive():
             raise C1Error("U2 server exited early: " + server.tail(500))
         client = ManagedProc("u2-client", ns_exec(topo.ns_c, [yamabiko, "-config", ctx["client_config"]]), out / "logs" / phase / "u2-client.log",
-                             env={"PYTHONPATH": str(pilot_root), ctx["password_env_name"]: password}, cwd=pilot_root)
+                             env={"PYTHONPATH": _pilot_pythonpath(), ctx["password_env_name"]: password}, cwd=pilot_root)
         client.start(); procs["candidate"].append(client)
         if not _wait_log_regex(client, r"the exit takes streams", 30.0) or not client.alive():
             raise C1Error("U2 yamabiko did not reach stream mode: " + client.tail(500))
@@ -1758,7 +1772,7 @@ def run_pilot(manifest_path: Path | str, approval_path: Path | str, out_override
                     ctx["proxy_port"] = None
                     target_proc = ManagedProc("target", ns_exec(topo.ns_s, [py, "-m", "c1.pilot", "target", "--tcp-port", str(man["topology"]["target"]["port"]),
                                                                                     "--udp-port", str(man["topology"]["target"]["udp_port"]), "--ready-file", str(target_ready)]),
-                                              out / "logs" / phase / "target.log", env={"PYTHONPATH": str(pilot_root), "PYTHONDONTWRITEBYTECODE": "1"}, cwd=pilot_root)
+                                              out / "logs" / phase / "target.log", env={"PYTHONPATH": _pilot_pythonpath(), "PYTHONDONTWRITEBYTECODE": "1"}, cwd=pilot_root)
                     target_proc.start()
                     procs["target"] = target_proc
                     _verify_target_ready(target_ready, timeout=10.0)
