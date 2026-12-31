@@ -6,6 +6,10 @@ name: L3 macOS gateway
 # uses test pools 100.64.10.0/24 and fd00:10::/64 with PF anchors tsl3gate[_scrub|_nat], never modifies any default
 # route, and restores the baseline in an EXIT trap. Dual-stack tests use a harness-owned second utun as a controlled
 # upstream egress with only two target host routes (1.1.1.1/32 and 2606:4700:4700::1111/128) and raw packet stimuli.
+# The live slice runs the real L3GatewayHost + L3MacOsGatewayBackend (real utun/PF/NAT/forwarding) with the real
+# L3QuicServer and L3QuicClientSession over pinned MsQuic, driven by raw packets on a separate real client utun
+# adapter. It is not the L3TunHost routed client platform: a single XNU FIB cannot simultaneously hold the client
+# capture routes/lease and the server gateway's pool route/forwarding (documented in src/TsubasaSharp.L3.Hosts/README.md).
 
 on:
   push:
@@ -32,10 +36,16 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Stage pinned MsQuic native runtime (macOS arm64, fail if unavailable or mismatched)
+        run: python scripts/ci/stage-msquic.py --rid osx-arm64 --out-dir tmp/native-staged
       - name: Restore L3 host tests
-        run: dotnet restore tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj
+        run: dotnet restore tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
       - name: Build L3 host tests
-        run: dotnet build tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-restore --nologo
+        run: dotnet build tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
       - name: Unit tests (no privileges)
         run: dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo --filter "FullyQualifiedName!~MacOsGatewayIntegrationTests" --logger "console;verbosity=normal"
       - name: Real macOS kernel gate (sudo, guarded harness)
@@ -86,6 +96,7 @@ jobs:
           sudo -E env \
             TSUBASHARP_L3_MACOS_GATEWAY_TEST=1 \
             TSUBASHARP_L3_MACOS_GATEWAY_DEBUG=1 \
+            TSUBASHARP_MSQUIC_INTEGRATION=1 \
             TSUBASHARP_L3_MACOS_EGRESS="$egress" \
             DOTNET_ROOT="$DOTNET_ROOT_DIR" \
             DOTNET_CLI_HOME=/tmp/tsl3-dotnet-root \
@@ -93,5 +104,6 @@ jobs:
             DOTNET_NOLOGO=1 \
             "$DOTNET_BIN" test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj \
               -c Release --no-build --no-restore --nologo \
+              -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib \
               --filter "FullyQualifiedName~MacOsGatewayIntegrationTests|FullyQualifiedName~MacOsGatewayDualStackIntegrationTests" \
               --logger "console;verbosity=detailed"
