@@ -390,7 +390,12 @@ public sealed class L3QuicNegativeTests
             byte[] valid = L3TestPackets.Ipv4IcmpError(gateway, firstV4, 3, 4, quoted, nextHopMtu: 1280);
             Assert.True(harness.Server.Tun.EnqueueInbound(valid));
             Assert.Equal(valid, await L3TestPackets.ReadWithTimeoutAsync(firstTun, TimeSpan.FromSeconds(5), timeout.Token));
+            // The packet is writable to the client TUN before the outbound pump records it as delivered.
+            // Wait for the server counter to settle so the baseline cannot be captured as zero.
+            Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.Statistics.PacketsToClients == 1, TimeSpan.FromSeconds(5), timeout.Token),
+                $"server outbound counter did not settle. Server: {harness.Server.Statistics}.");
             long deliveredBefore = harness.Server.Statistics.PacketsToClients;
+            Assert.Equal(1, deliveredBefore);
             byte[] badChecksum = (byte[])valid.Clone();
             badChecksum[^1] ^= 0x01;
             byte[] wrongCode = L3TestPackets.Ipv4IcmpError(gateway, firstV4, 3, 3, quoted, nextHopMtu: 1280);
@@ -401,6 +406,8 @@ public sealed class L3QuicNegativeTests
             byte[][] invalid = [badChecksum, wrongCode, wrongQuoteSource, echoFromGateway, mtuTooLarge, spoofedPoolSource];
             foreach (byte[] packet in invalid) Assert.True(harness.Server.Tun.EnqueueInbound(packet));
             Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.Statistics.ReturnInvalidDropped == invalid.Length, TimeSpan.FromSeconds(5), timeout.Token));
+            Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.Statistics.PacketsToClients == deliveredBefore, TimeSpan.FromSeconds(5), timeout.Token),
+                $"server outbound counter changed while rejecting returns. Server: {harness.Server.Statistics}.");
             await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token);
             Assert.False(firstTun.TryReadOutbound(out _));
             Assert.False(secondTun.TryReadOutbound(out _));
