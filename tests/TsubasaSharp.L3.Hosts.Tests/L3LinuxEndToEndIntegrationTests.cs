@@ -106,10 +106,6 @@ public sealed class L3LinuxEndToEndIntegrationTests
             Authenticator = tokens,
             Policy = policy,
             LeaseOptions = leaseOptions,
-            // The Windows client CONTROL window includes the real NetTCPIP snapshot/apply/verify PowerShell work, which
-            // can take longer than the 10 s Linux ip-command default on a shared CI runner; keep the server's OFFER
-            // reservation open long enough for the client to finish applying its TUN before CONFIRM.
-            OfferToConfirmTimeout = TimeSpan.FromSeconds(180),
         };
 
         L3GatewayHost? gateway = null;

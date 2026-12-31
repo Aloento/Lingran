@@ -12,6 +12,7 @@ using TsubasaSharp.Client.Net;
 using TsubasaSharp.L3;
 using TsubasaSharp.L3.Hosts;
 using TsubasaSharp.SplitTun.Addressing;
+using TsubasaSharp.SplitTun.Platform;
 using TsubasaSharp.SplitTun.Routing;
 using TsubasaSharp.Tun.Primitives;
 using Xunit;
@@ -417,7 +418,10 @@ public sealed class WindowsL3WslClientEndToEndTests
         L3TunHost? clientHost = null;
         ITunDevice? preOpenedTun = null;
         var clientTunWrites = new ConcurrentQueue<string>();
+        WindowsL3WslObservedClientPlatform? platformObserver = null;
         string firewallRuleName = "TsubasaSharp-L3-Wsl-E2E-" + suffix;
+        bool firewallRuleAdded = false;
+        bool testCompleted = false;
         try
         {
             Emit($"WSL_E2E_ACTIVE OS={RuntimeInformation.OSDescription} elevated={Environment.IsPrivilegedProcess} msquic=1 wintun={wintunDll} stateDir={stateDir} dualStack={dualStack}");
@@ -483,16 +487,18 @@ public sealed class WindowsL3WslClientEndToEndTests
                     preOpenedTun = null;
                     return new WindowsL3WslObservedClientTun(handoff, clientTunWrites);
                 },
-                HandshakeTimeout = TimeSpan.FromSeconds(20),
-                AuthenticationTimeout = TimeSpan.FromSeconds(20),
-                // The CONTROL window covers the real Windows NetTCPIP snapshot/apply/verify PowerShell work on a shared CI runner.
-                ControlTimeout = TimeSpan.FromSeconds(150),
-                IdleTimeout = TimeSpan.FromMinutes(2),
+                CreatePlatform = request => platformObserver = new WindowsL3WslObservedClientPlatform(L3ClientTunPlatforms.Create(request)),
             };
             using var startTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(210));
             clientHost = await L3TunHost.StartAsync(clientOptions, startTimeout.Token);
             Assert.Equal(L3TunHostState.Running, clientHost.State);
             Assert.True(clientHost.PlatformApplied, "client platform was not applied.");
+            Assert.NotNull(platformObserver);
+            Assert.True(platformObserver!.ApplySucceeded, "observed Windows client platform apply did not complete successfully.");
+            Assert.Equal(1, platformObserver.ApplyCount);
+            Assert.True(platformObserver.ApplyElapsed < TimeSpan.FromSeconds(10),
+                $"Windows client platform apply took {platformObserver.ApplyElapsed.TotalMilliseconds:F0} ms, exceeding the fixed 10-second lease reservation/control budget.");
+            Emit($"WSL_E2E_PLATFORM_APPLY_VERIFIED elapsed_ms={platformObserver.ApplyElapsed.TotalMilliseconds:F0} apply_count=1 default_reservation_ms=10000 default_control_timeout_ms=10000 default_offer_to_confirm_ms=10000 timeout_overrides=none warm_worker=True");
             L3LeaseSnapshot lease = clientHost.Lease ?? throw new XunitException("client did not receive a lease.");
             Assert.True(L3AddressFamilies.Contains(lease.FamilyMask, L3AddressFamilies.IPv4), "lease has no IPv4 family.");
             IPAddress leaseV4 = lease.Ipv4Address ?? throw new XunitException("lease has no IPv4 address.");
@@ -523,6 +529,7 @@ public sealed class WindowsL3WslClientEndToEndTests
             // temporary test rule models exactly that prerequisite on the owned adapter/lease and is removed in finally.
             string firewallRule = await RunPowerShellAsync($"New-NetFirewallRule -Name '{firewallRuleName}' -DisplayName '{firewallRuleName}' -Description 'Temporary L3 WSL E2E inbound Destination Unreachable allowance scoped to the client tunnel lease' -Direction Inbound -Action Allow -Protocol ICMPv4 -IcmpType 3 -InterfaceAlias '{clientTunName}' -LocalAddress '{leaseV4}' -Profile Any -Enabled True -ErrorAction Stop | Out-String", required: true);
             Assert.Matches(@"Enabled\s*:\s*True", firewallRule);
+            firewallRuleAdded = true;
             Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_ADDED name={firewallRuleName} protocol=ICMPv4 icmp_type=3 direction=Inbound interface={clientTunName} local_address={leaseV4} temporary=True");
             Emit($"WSL_E2E_CLIENT_READY interface='{clientHost.InterfaceName}' index={clientIndex} status='{clientStatus}' leaseV4={leaseV4} leaseV6={leaseV6} mtu={lease.Mtu} platformApplied=True server={wslIp}:{port} capture=target-and-denied-split");
 
@@ -764,6 +771,7 @@ public sealed class WindowsL3WslClientEndToEndTests
             Emit("WSL_E2E_CLIENT_ROLLBACK_VERIFIED adapter_removed=True capture_routes_removed=True lease_addresses_removed=True");
             WriteMarker(stateDir, "client-done", "client-done");
             Emit($"WSL_E2E_FULL_VERIFIED client_tun=True client_platform=True quic=True server_stack=wsl2_linux_kernel gateway_linux=True nat44=True tcp4_echo=True udp4_echo=True icmp4_echo=True icmp4_error=True policy_deny4=True client_rollback=True ipv6_host_e2e={dualStack} ipv6_gateway_wsl={dualStack} firewall_prerequisite=test_scoped_icmpv4_type3_allow_rule windows_windivert_gateway_host_path=E2E_STAGE_B_ONLY windows_server_same_topology=blocked_container_driver_install_single_host_lease_local");
+            testCompleted = true;
         }
         catch (Exception exception)
         {
@@ -774,8 +782,33 @@ public sealed class WindowsL3WslClientEndToEndTests
         {
             if (preOpenedTun is not null) { try { await preOpenedTun.DisposeAsync(); } catch (Exception) { } }
             if (clientHost is not null) { try { await clientHost.DisposeAsync(); } catch (Exception) { } }
-            try { await RunPowerShellAsync("Remove-NetFirewallRule -Name '" + firewallRuleName + "' -ErrorAction SilentlyContinue"); } catch (Exception) { }
+            string firewallCleanup = "not_added";
+            if (firewallRuleAdded)
+            {
+                try
+                {
+                    await RunPowerShellAsync("Remove-NetFirewallRule -Name '" + firewallRuleName + "' -ErrorAction SilentlyContinue");
+                    string firewallState = await RunPowerShellAsync("if (Get-NetFirewallRule -Name '" + firewallRuleName + "' -ErrorAction SilentlyContinue) { 'present' } else { 'absent' }");
+                    if (firewallState.Contains("absent", StringComparison.Ordinal))
+                    {
+                        firewallCleanup = "removed_verified";
+                        Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_REMOVED name={firewallRuleName} absent=True");
+                    }
+                    else
+                    {
+                        firewallCleanup = "still_present";
+                    }
+                }
+                catch (Exception exception)
+                {
+                    firewallCleanup = "cleanup_error:" + exception.GetType().Name;
+                }
+            }
             try { Directory.Delete(clientStateDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            if (testCompleted && firewallRuleAdded && firewallCleanup != "removed_verified")
+            {
+                throw new XunitException($"Temporary ICMPv4 firewall rule '{firewallRuleName}' cleanup was not verified (state={firewallCleanup}).");
+            }
         }
     }
 }
@@ -822,6 +855,47 @@ internal sealed class WindowsL3WslObservedClientTun(ITunDevice inner, Concurrent
         writes.Enqueue(description.ToString());
         return inner.WritePacketAsync(packet, cancellationToken);
     }
+
+    public ValueTask DisposeAsync() => inner.DisposeAsync();
+}
+
+/// <summary>Non-owning observer of the production Windows client platform used only to measure the apply transaction duration.</summary>
+internal sealed class WindowsL3WslObservedClientPlatform(IL3ClientTunPlatform inner) : IL3ClientTunPlatform
+{
+    private readonly object _lock = new();
+
+    public int ApplyCount { get; private set; }
+    public bool ApplySucceeded { get; private set; }
+    public TimeSpan ApplyElapsed { get; private set; }
+
+    public async ValueTask ApplyAsync(L3LeaseSnapshot lease, PlatformTunPlan plan, CancellationToken cancellationToken = default)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        try
+        {
+            await inner.ApplyAsync(lease, plan, cancellationToken).ConfigureAwait(false);
+            stopwatch.Stop();
+            lock (_lock)
+            {
+                ApplyCount++;
+                ApplyElapsed = stopwatch.Elapsed;
+                ApplySucceeded = true;
+            }
+        }
+        catch
+        {
+            stopwatch.Stop();
+            lock (_lock)
+            {
+                ApplyCount++;
+                ApplyElapsed = stopwatch.Elapsed;
+                ApplySucceeded = false;
+            }
+            throw;
+        }
+    }
+
+    public ValueTask RollbackAsync(CancellationToken cancellationToken = default) => inner.RollbackAsync(cancellationToken);
 
     public ValueTask DisposeAsync() => inner.DisposeAsync();
 }
