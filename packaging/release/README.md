@@ -206,5 +206,3 @@ holds the PowerShell `smoke.ps1` script carried by Windows archives; the only ar
 `packaging/release/build.py`. Android/iOS preview archives remain
 preview-labeled and do not use the desktop `licenses/NuGet` bundle; do not promote them to release
 artifacts without a separate mobile license/compliance pass.
-preview-labeled and do not use the desktop `licenses/NuGet` bundle; do not promote them to release
-artifacts without a separate mobile license/compliance pass.
