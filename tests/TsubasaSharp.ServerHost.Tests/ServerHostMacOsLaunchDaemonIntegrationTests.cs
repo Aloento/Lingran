@@ -121,11 +121,28 @@ public sealed class ServerHostMacOsLaunchDaemonIntegrationTests
                 "https://" + HostConfigJson.Domain + ":" + coverPort.ToString(CultureInfo.InvariantCulture) + "/",
             ];
             CommandResult lastCurl = new(1, string.Empty, string.Empty);
-            await WaitUntilAsync(async () =>
+            try
             {
-                lastCurl = await RunCommandAsync("/usr/bin/curl", curlArguments, TimeSpan.FromSeconds(10));
-                return lastCurl.ExitCode == 0 && lastCurl.StandardOutput.Contains(BrandName, StringComparison.Ordinal);
-            }, TimeSpan.FromSeconds(90), "The launchd-managed ServerHost did not serve the HTTPS cover page within 90 seconds.");
+                await WaitUntilAsync(async () =>
+                {
+                    lastCurl = await RunCommandAsync("/usr/bin/curl", curlArguments, TimeSpan.FromSeconds(10));
+                    return lastCurl.ExitCode == 0 && lastCurl.StandardOutput.Contains(BrandName, StringComparison.Ordinal);
+                }, TimeSpan.FromSeconds(90), "The launchd-managed ServerHost did not serve the HTTPS cover page within 90 seconds.");
+            }
+            catch (TimeoutException exception)
+            {
+                CommandResult printedAtFailure = await TryRunAsync("/bin/launchctl", ["print", "system/" + label]);
+                string diagnostics = "launchctl print exit=" + printedAtFailure.ExitCode.ToString(CultureInfo.InvariantCulture)
+                    + "\n" + Tail(printedAtFailure.StandardOutput + printedAtFailure.StandardError, 4000)
+                    + "\nlast curl exit=" + lastCurl.ExitCode.ToString(CultureInfo.InvariantCulture)
+                    + "\nlast curl stdout=" + Tail(lastCurl.StandardOutput, 1000)
+                    + "\nlast curl stderr=" + Tail(lastCurl.StandardError, 1000)
+                    + "\nserver stdout:\n" + Tail(ReadTextOrEmpty(outputLog), 6000)
+                    + "\nserver stderr:\n" + Tail(ReadTextOrEmpty(errorLog), 6000);
+                CaptureLogs(outputLog, errorLog, evidenceDirectory);
+                WriteEvidence(evidenceDirectory, "timeout-diagnostics.txt", diagnostics);
+                throw new TimeoutException(exception.Message + "\n" + diagnostics, exception);
+            }
             Assert.Contains(BrandName, lastCurl.StandardOutput, StringComparison.Ordinal);
 
             await WaitUntilAsync(() => Task.FromResult(
@@ -362,6 +379,9 @@ public sealed class ServerHostMacOsLaunchDaemonIntegrationTests
         catch (IOException) { return string.Empty; }
         catch (UnauthorizedAccessException) { return string.Empty; }
     }
+
+    private static string Tail(string value, int maxLength)
+        => value.Length <= maxLength ? value : value[^maxLength..];
 
     private static void CaptureLogs(string outputLog, string errorLog, string evidenceDirectory)
     {

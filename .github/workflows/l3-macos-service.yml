@@ -120,6 +120,22 @@ jobs:
           rm -rf artifacts/macos-service-e2e
           mkdir -p artifacts/macos-service-e2e
 
+      - name: Stage root-owned ServerHost for LaunchDaemon
+        shell: bash
+        run: |
+          set -euo pipefail
+          root_host="/Library/Application Support/TsubasaSharp/e2e-host-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          sudo rm -rf "$root_host"
+          sudo mkdir -p "$root_host"
+          sudo cp -R artifacts/l3-service-host/. "$root_host/"
+          sudo chown -R root:wheel "$root_host"
+          sudo chmod -R go-w "$root_host"
+          sudo chmod 0755 "$root_host" "$root_host/TsubasaSharp.ServerHost"
+          test -x "$root_host/TsubasaSharp.ServerHost"
+          test -f "$root_host/libmsquic.dylib"
+          ls -ld "$root_host"
+          ls -l "$root_host/TsubasaSharp.ServerHost" "$root_host/libmsquic.dylib"
+
       - name: Real macOS launchctl LaunchDaemon gate (sudo, guarded harness)
         shell: bash
         run: |
@@ -186,7 +202,7 @@ jobs:
           set -euo pipefail
           e2e_dir="$GITHUB_WORKSPACE/artifacts/macos-service-e2e"
           egress="$(cat "$e2e_dir/egress.txt")"
-          host="$GITHUB_WORKSPACE/artifacts/l3-service-host/TsubasaSharp.ServerHost"
+          host="/Library/Application Support/TsubasaSharp/e2e-host-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/TsubasaSharp.ServerHost"
           DOTNET_BIN="$(command -v dotnet)"
           sudo env \
             TSUBASA_MACOS_L3_SERVICE_E2E=1 \
@@ -259,6 +275,8 @@ jobs:
           if [ -f "$e2e_dir/pf.disabled.before" ] && [ "$(cat "$e2e_dir/pf.disabled.before")" = "1" ]; then sudo pfctl -d >/dev/null 2>&1 || true; fi
           sudo pfctl -si 2>&1 | sed -n '1,6p' > "$e2e_dir/pfsi.after.txt" 2>/dev/null || true
           route -n get default > "$e2e_dir/default-route.after.txt" 2>&1 || true
+          sudo rm -rf "/Library/Application Support/TsubasaSharp/e2e-host-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" 2>/dev/null || true
+          sudo chown -R "$(id -un):$(id -gn)" "$e2e_dir" 2>/dev/null || true
           if [ -n "$label" ] && sudo launchctl print "system/$label" >/dev/null 2>&1; then
             echo "::error title=macOS L3 service E2E::Test LaunchDaemon job remains loaded: $label"
             exit 1
@@ -282,13 +300,20 @@ jobs:
             '/Library/LaunchDaemons/com.tsubasasharp.l3gate.*.plist' \
             '/Library/LaunchDaemons/com.tsubasasharp.l3serve.*.plist' \
             '/Library/Application Support/TsubasaSharp/launchd/com.tsubasasharp.l3gate.*.json' \
-            '/Library/Application Support/TsubasaSharp/launchd/com.tsubasasharp.l3serve.*.json'; do
+            '/Library/Application Support/TsubasaSharp/launchd/com.tsubasasharp.l3serve.*.json' \
+            '/Library/Logs/TsubasaSharp/com.tsubasasharp.l3gate.*.log' \
+            '/Library/Logs/TsubasaSharp/com.tsubasasharp.l3serve.*.log'; do
             if compgen -G "$pattern" > /dev/null; then
               echo "::error title=macOS L3 service gate::A test LaunchDaemon file remains after the gate: $pattern"
               ls -l "$pattern" || true
               exit 1
             fi
           done
+          root_host="/Library/Application Support/TsubasaSharp/e2e-host-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if [ -e "$root_host" ]; then
+            echo "::error title=macOS L3 service gate::The root-owned E2E ServerHost staging directory remains: $root_host"
+            exit 1
+          fi
           echo 'No test LaunchDaemon plist or ownership record remains.'
 
       - name: Upload macOS service gate evidence
