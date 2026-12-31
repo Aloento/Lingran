@@ -50,7 +50,8 @@ tsubasa-sharp-1.0.0-<rid>/
   server/    TsubasaSharp.ServerHost[.exe] + self-contained runtime + pinned MsQuic files
   desktop/   TsubasaSharp.Desktop[.exe] + self-contained runtime + pinned MsQuic files
   config/    server.example.json, client.example.json
-  licenses/  AGPL-3.0-only license, third-party notices, MsQuic/OpenSSL provenance
+  licenses/  AGPL-3.0-only license, THIRD-PARTY-NOTICES, MsQuic/OpenSSL provenance,
+             NuGet/INDEX.md + NuGet/<package>/<version>/ license texts and NOTICE.txt
   manifest.json, sbom.cdx.json, SHA256SUMS
   README.md, smoke.py
 ```
@@ -61,7 +62,7 @@ Windows archives also contain `smoke.ps1`; desktop archives contain `wintun.dll`
 python smoke.py
 ```
 
-This checks every `SHA256SUMS` entry, manifest payload hashes, licenses, config templates, CycloneDX SBOM references, native pins and binary architecture, then runs packaged CLI `help`, ServerHost `--help`, client-template `check-config` and a local SOCKS5 -> QUIC-STREAM/1 -> TCP echo loopback flow using only temporary synthetic PKI/tokens. Use `python smoke.py --skip-loopback` for static/command checks without starting local processes. The Desktop preview is statically verified here but not launched by smoke; start it from a graphical session (and run the Desktop test projects as described in Development).
+This checks every `SHA256SUMS` entry, manifest payload hashes, bundled per-package NuGet licenses/SBOM assertions (no `NOASSERTION`), config templates, CycloneDX SBOM references, native pins and binary architecture, then runs packaged CLI `help`, ServerHost `--help`, client-template `check-config` and a local SOCKS5 -> QUIC-STREAM/1 -> TCP echo loopback flow using only temporary synthetic PKI/tokens. Use `python smoke.py --skip-loopback` for static/command checks without starting local processes. The Desktop preview is statically verified here but not launched by smoke; start it from a graphical session (and run the Desktop test projects as described in Development).
 
 The Android and iOS preview zips are separate artifacts with their own `manifest.json`, `sbom.cdx.json`, `SHA256SUMS`, `licenses/` and README. They are not part of the desktop archives. See [Android client foundation](android-client.md) and [iOS client foundation](ios-client.md) for configuration and all runtime limits.
 

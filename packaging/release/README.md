@@ -21,6 +21,9 @@ Every desktop archive has one top-level directory containing `cli/`, `server/`, 
 `config/{server,client}.example.json`, `licenses/`, `README.md`, `smoke.py`, `manifest.json`,
 `sbom.cdx.json` and `SHA256SUMS`. Windows archives additionally carry `smoke.ps1` for backward
 compatibility. The manifest pins the exact commit, SDK, native inputs and every payload file.
+`licenses/NuGet/INDEX.md` and `licenses/NuGet/<package-id>/<version>/` carry per-package license and
+notice texts for every shipped NuGet package (including runtime packs); `manifest.json` lists these
+under `licenses` and records one `nugetPackages` entry per package.
 
 The Desktop GUI is published and statically verified (executable format/architecture, runtime
 deps/config presence, native pin) on every desktop RID, but the archive smoke does not launch a
@@ -65,7 +68,9 @@ standard library. From the extracted folder run `python smoke.py`. It checks:
   `totalBytes` match;
 - source commit/cleanliness and optional `--expected-commit`;
 - PE/ELF/Mach-O format and architecture of all apphosts and native libraries, pinned MsQuic
-  hashes, Wintun 0.14.1 on Windows, licenses, config-template schema and CycloneDX 1.5 SBOM refs;
+  hashes, Wintun 0.14.1 on Windows, bundled NuGet license texts, config-template schema and
+  CycloneDX 1.5 SBOM refs; every NuGet SBOM component must have a non-`NOASSERTION` license
+  assertion plus existing `tsubasa:licenseFiles` and `tsubasa:licenseNotice` paths;
 - when `--archive` is supplied, the archive SHA-256 sidecar, member set/contents, and Unix
   executable modes;
 - packaged CLI `help`, ServerHost `--help`, and plain `cli check-config` against
@@ -74,7 +79,9 @@ standard library. From the extracted folder run `python smoke.py`. It checks:
   issuance, ephemeral listener ports, and a real packaged `ServerHost` + `tsubasa` loopback flow:
   SOCKS5 -> QUIC-STREAM/1 -> TCP echo of 8193 bytes, with token-leak checks and cleanup. It uses no
   external network, no real credentials and no root/TUN privileges. Windows PKI file ACLs are
-  restricted for the test; Unix files are chmod 600.
+  replaced with an exact DACL for the current token user, SYSTEM and Administrators (using the
+  current Windows token SID, independent of `USERDOMAIN`/`USERNAME`) and read back before use;
+  Unix files are chmod 600.
 
 `--skip-run` performs static/archive/format checks only for a cross-built bundle; it does not
 replace the native runner smoke. `--skip-loopback` skips only the loopback flow.
@@ -114,15 +121,39 @@ aggregate index. Nothing is signed or published automatically.
 
 ## Reproducibility and limits
 
-Manifest, SBOM and checksums use sorted JSON keys/lists and no timestamps. ZIP entries are sorted,
-use the fixed 1980-01-01 timestamp and fixed Unix mode; tar.gz entries use sorted names, uid/gid 0,
-empty owner names, mtime 0 and deterministic executable modes (0755 for apphosts/native libraries,
-0644 otherwise). Identical staged inputs produce identical archive bytes on the same Python/zlib
-runtime; compiled assemblies and cross-host archives are not claimed bit-identical. `manifest.json`
-always records the actual commit, SDK, staged native inputs and file hashes.
+Manifest, SBOM and checksums use sorted JSON keys/lists, LF line endings and no timestamps. ZIP
+entries are sorted, use the fixed 1980-01-01 timestamp and fixed Unix mode; tar.gz entries use
+sorted names, uid/gid 0, empty owner names, mtime 0 and deterministic executable modes (0755 for
+apphosts/native libraries, 0644 otherwise). `.gitattributes` checks `packaging/release/**` out as LF,
+and the builder normalizes every copied repository text input and generated README/JSON/SHA256SUMS
+to LF, so a fresh checkout with `core.autocrlf=true` yields the same logical bundle inputs. The
+vendored SPDX texts are also normalized to LF. Original NuGet package license/notice files are copied
+verbatim from the restored package cache. Identical staged inputs produce identical archive bytes on
+the same Python/zlib runtime; compiled assemblies and cross-host archives are not claimed
+bit-identical. `manifest.json` always records the actual commit, SDK, staged native inputs and file
+hashes.
+
+## Third-party license bundle and compliance
+
+For every NuGet package referenced by the three apps' `deps.json` (including runtime packs),
+`assemble.py` reads the restored `.nuspec` and copies its license file and top-level license/notice
+files into `licenses/NuGet/<lowercase-id>/<version>/`. For SPDX-expression packages it also copies
+the canonical SPDX text for each identifier from `packaging/release/spdx/` (currently `MIT` and
+`LGPL-2.1-only`; `spdx/README.md` records sources and hashes) and writes a deterministic `NOTICE.txt`
+with package id, version, authors, copyright, license declaration and URLs. Missing package metadata,
+a missing declared license file, or a missing vendored SPDX identifier fails the build rather than
+emitting an incomplete archive. The Avalonia.Angle.Windows.Natives package uses a file-based
+`LICENSE`; it is bundled and represented in the SBOM as a `license.name` referencing that file plus
+`tsubasa:licenseFile`/`tsubasa:licenseFiles` properties, never `NOASSERTION`. `licenses/NuGet/INDEX.md`
+maps every package to its texts. The generated desktop archives include the four `LGPL-2.1-only`
+VpnHood package notices and the MIT texts; the release owner must still review the compliance
+posture (including LGPL obligations) before any public or tagged distribution. This is not legal
+advice.
 
 Not delivered by this pipeline: Authenticode/notarization/Apple/Google credentials, signed MSI/DEB/
 RPM/PKG, desktop app bundles, systemd units, Windows services, installers, uninstallers,
 auto-update channels, store uploads, Android/iOS device runtime qualification, TUN/root privilege
-qualification, or production qualification. The `packaging/windows-x64/` scripts remain as
-compatibility wrappers around the same builder and Windows smoke.
+qualification, production qualification, or a release-owner compliance sign-off. The `packaging/windows-x64/` scripts remain as
+compatibility wrappers around the same builder and Windows smoke. Android/iOS preview archives remain
+preview-labeled and do not use the desktop `licenses/NuGet` bundle; do not promote them to release
+artifacts without a separate mobile license/compliance pass.

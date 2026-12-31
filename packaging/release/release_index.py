@@ -10,7 +10,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-from release_common import load_json, sha256_file, write_json
+from release_common import copy_normalized_text, load_json, sha256_file, write_json
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_VERSION = "1.0.0"
@@ -127,7 +127,7 @@ def main() -> int:
             "sourceCommit": source["commit"],
         })
     for source_name, target_name in (("LICENSE", "LICENSE"), ("THIRD-PARTY-NOTICES.md", "THIRD-PARTY-NOTICES.md")):
-        shutil.copyfile(REPO_ROOT / source_name, dist / target_name)
+        copy_normalized_text(REPO_ROOT / source_name, dist / target_name)
     release_manifest = {
         "schemaVersion": 1,
         "kind": "tsubasa-sharp-release-candidate-index",
@@ -157,7 +157,7 @@ def main() -> int:
     for path in sorted(dist.iterdir(), key=lambda entry: entry.name):
         if path.is_file() and path.name != "SHA256SUMS":
             checksums.append(f"{sha256_file(path)}  {path.name}")
-    (dist / "SHA256SUMS").write_text("\n".join(checksums) + "\n", encoding="utf-8")
+    (dist / "SHA256SUMS").write_bytes(("\n".join(checksums) + "\n").encode("utf-8"))
     print(f"release manifest: {dist / 'release-manifest.json'}")
     print(f"assets: {len(assets)}")
     print(f"checksums: {dist / 'SHA256SUMS'}")

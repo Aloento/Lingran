@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tarfile
@@ -86,6 +87,26 @@ class InputsTests(unittest.TestCase):
         self.assertTrue((REPO_ROOT / inputs["bundleReadme"]["template"]).is_file())
         for item in inputs["configTemplates"]:
             json.loads((REPO_ROOT / item["source"]).read_text(encoding="utf-8"))
+        for name in ("MIT.txt", "LGPL-2.1-only.txt"):
+            canonical = PACKAGING_DIR / "spdx" / name
+            self.assertTrue(canonical.is_file(), canonical)
+            self.assertNotIn(b"\r", canonical.read_bytes())
+        attributes = (REPO_ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
+        self.assertIn("packaging/release/** text eol=lf", attributes)
+
+    def test_lf_normalization_is_checkout_independent(self) -> None:
+        self.assertEqual(release_common.normalize_text_bytes(b"a\r\nb\rc\n"), b"a\nb\nc\n")
+        self.assertEqual(release_common.normalize_text_bytes(b"already\nlf\n"), b"already\nlf\n")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "template.json"
+            source.write_bytes(b"{\r\n  \"version\": 1\r\n}\r\n")
+            destination = root / "bundle" / "config" / "template.json"
+            release_common.copy_normalized_text(source, destination)
+            self.assertEqual(destination.read_bytes(), b"{\n  \"version\": 1\n}\n")
+            metadata = root / "metadata.json"
+            release_common.write_json(metadata, {"b": 1, "a": 2})
+            self.assertNotIn(b"\r", metadata.read_bytes())
 
     def test_binary_header_detection(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -134,16 +155,29 @@ class AssembleTests(unittest.TestCase):
             write(cli / "tsubasa.exe", b"MZ" + b"\x00" * 200)
             write(cli / "msquic.dll", b"MZ" + b"\x00" * 200)
             write(cli / "wintun.dll", b"MZ" + b"\x00" * 200)
+            nuget_root = root / "nuget"
+            write(nuget_root / "example.pkg" / "2.3.4" / "example.pkg.nuspec",
+                  '<package><metadata><id>Example.Pkg</id><version>2.3.4</version>'
+                  '<authors>Example Authors</authors><license type="expression">MIT</license>'
+                  '<projectUrl>https://example.invalid/pkg</projectUrl>'
+                  '<copyright>Copyright Example</copyright></metadata></package>')
+            write(nuget_root / "example.filepkg" / "1.2.3" / "example.filepkg.nuspec",
+                  '<package><metadata><id>Example.FilePkg</id><version>1.2.3</version>'
+                  '<authors>Example File Authors</authors><license type="file">LICENSE</license>'
+                  '<projectUrl>https://example.invalid/filepkg</projectUrl></metadata></package>')
+            write(nuget_root / "example.filepkg" / "1.2.3" / "LICENSE", "Example file license text\n")
             app_name = inputs["applications"][0]["executable"]
             deps = {
                 "runtimeTarget": {"name": ".NETCoreApp,Version=v11.0/win-x64"},
                 "targets": {".NETCoreApp,Version=v11.0/win-x64": {
-                    f"{app_name}/1.0.0": {"dependencies": {"Example.Pkg/2.3.4": "2.3.4"}},
+                    f"{app_name}/1.0.0": {"dependencies": {"Example.Pkg/2.3.4": "2.3.4", "Example.FilePkg/1.2.3": "1.2.3"}},
                     "Example.Pkg/2.3.4": {},
+                    "Example.FilePkg/1.2.3": {},
                 }},
                 "libraries": {
                     f"{app_name}/1.0.0": {"type": "project"},
                     "Example.Pkg/2.3.4": {"type": "package", "sha512": "synthetic"},
+                    "Example.FilePkg/1.2.3": {"type": "package", "sha512": "synthetic-file"},
                 },
             }
             write(cli / "tsubasa.deps.json", json.dumps(deps))
@@ -170,7 +204,7 @@ class AssembleTests(unittest.TestCase):
                 "--bundle", str(bundle), "--inputs", str(inputs_path), "--native-metadata", str(metadata_path),
                 "--rid", "win-x64", "--source-commit", "a" * 40, "--sdk-version", "11.0.101",
                 "--output-archive", str(archive_path),
-            ], text=True, capture_output=True, env={**__import__("os").environ, "NUGET_PACKAGES": str(root / "nuget")})
+            ], text=True, capture_output=True, env={**os.environ, "NUGET_PACKAGES": str(nuget_root)})
             self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
             manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["version"], "1.0.0")
@@ -181,7 +215,24 @@ class AssembleTests(unittest.TestCase):
             refs = {component["bom-ref"] for component in sbom["components"]}
             self.assertIn("app:cli", refs)
             self.assertIn("pkg:nuget/Example.Pkg@2.3.4", refs)
+            self.assertIn("pkg:nuget/Example.FilePkg@1.2.3", refs)
             self.assertTrue(any(ref.startswith("native:msquic:win-x64:") for ref in refs))
+            self.assertNotIn("NOASSERTION", (bundle / "sbom.cdx.json").read_text(encoding="utf-8"))
+            by_ref = {component["bom-ref"]: component for component in sbom["components"]}
+            self.assertEqual(by_ref["pkg:nuget/Example.Pkg@2.3.4"]["licenses"], [{"expression": "MIT"}])
+            self.assertEqual(by_ref["pkg:nuget/Example.FilePkg@1.2.3"]["licenses"],
+                             [{"license": {"name": "Package license file: LICENSE"}}])
+            expression_dir = bundle / "licenses" / "NuGet" / "example.pkg" / "2.3.4"
+            file_dir = bundle / "licenses" / "NuGet" / "example.filepkg" / "1.2.3"
+            self.assertTrue((expression_dir / "SPDX-MIT.txt").is_file())
+            self.assertTrue((expression_dir / "NOTICE.txt").is_file())
+            self.assertEqual((file_dir / "LICENSE").read_text(encoding="utf-8"), "Example file license text\n")
+            self.assertTrue((file_dir / "NOTICE.txt").is_file())
+            self.assertTrue((bundle / "licenses" / "NuGet" / "INDEX.md").is_file())
+            self.assertEqual(len(manifest["nugetPackages"]), 2)
+            self.assertIn("licenses/NuGet/INDEX.md", manifest["licenses"])
+            self.assertIn("licenses/NuGet/example.pkg/2.3.4/SPDX-MIT.txt", manifest["licenses"])
+            self.assertIn("licenses/NuGet/example.filepkg/1.2.3/LICENSE", manifest["licenses"])
             checksum_lines = (bundle / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
             listed = {line.split("  ", 1)[1] for line in checksum_lines}
             self.assertIn("manifest.json", listed)
@@ -190,6 +241,26 @@ class AssembleTests(unittest.TestCase):
             self.assertTrue(archive_path.is_file())
             sidecar = Path(str(archive_path) + ".sha256").read_text(encoding="utf-8").split()
             self.assertEqual(sidecar, [release_common.sha256_file(archive_path), archive_path.name])
+
+
+@unittest.skipUnless(os.name == "nt", "Windows ACL helper regression")
+class WindowsAclTests(unittest.TestCase):
+    def test_acl_helper_removes_unexpected_allow_ace_and_verifies_readback(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "server-cert.pem"
+            write(path, "synthetic cert\n")
+            completed = subprocess.run([
+                "icacls", str(path), "/inheritance:r", "/grant:r", "*S-1-1-0:F", "*S-1-5-18:F",
+                "*S-1-5-32-544:F", "/Q",
+            ], text=True, capture_output=True)
+            self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+            result = smoke.restrict_windows_acl(path)
+            rules = result["rules"]
+            self.assertTrue(result["protected"])
+            self.assertEqual(len(rules), 3)
+            self.assertEqual({rule["sid"] for rule in rules},
+                             {result["current"], "S-1-5-18", "S-1-5-32-544"})
+            self.assertTrue(all(rule["type"] == "Allow" and not rule["inherited"] for rule in rules))
 
 
 class MobileAndIndexTests(unittest.TestCase):

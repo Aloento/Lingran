@@ -50,7 +50,8 @@ tsubasa-sharp-1.0.0-<rid>/
   server/    TsubasaSharp.ServerHost[.exe] + 自包含运行时 + 固定的 MsQuic 文件
   desktop/   TsubasaSharp.Desktop[.exe] + 自包含运行时 + 固定的 MsQuic 文件
   config/    server.example.json、client.example.json
-  licenses/  AGPL-3.0-only 许可证、第三方声明、MsQuic/OpenSSL 来源
+  licenses/  AGPL-3.0-only 许可证、THIRD-PARTY-NOTICES、MsQuic/OpenSSL 来源、
+             NuGet/INDEX.md 与 NuGet/<package>/<version>/ 许可证文本及 NOTICE.txt
   manifest.json、sbom.cdx.json、SHA256SUMS
   README.md、smoke.py
 ```
@@ -61,7 +62,7 @@ Windows 归档还包含 `smoke.ps1`；桌面归档在每个 Windows 应用旁带
 python smoke.py
 ```
 
-它会检查每个 `SHA256SUMS` 条目、清单负载哈希、许可证、配置模板、CycloneDX SBOM 引用、原生固定值与二进制架构，随后运行归档内 CLI `help`、ServerHost `--help`、客户端模板 `check-config`，以及仅使用临时合成 PKI/令牌的本地 SOCKS5 -> QUIC-STREAM/1 -> TCP echo 回环流程。使用 `python smoke.py --skip-loopback` 可只做静态与命令检查，不启动本地进程。Desktop 预览在这里只做静态验证，smoke 不会启动 GUI；请在图形会话中启动它（并按开发文档运行 Desktop 测试项目）。
+它会检查每个 `SHA256SUMS` 条目、清单负载哈希、逐包 NuGet 许可证与 SBOM 声明（不允许 `NOASSERTION`）、配置模板、CycloneDX SBOM 引用、原生固定值与二进制架构，随后运行归档内 CLI `help`、ServerHost `--help`、客户端模板 `check-config`，以及仅使用临时合成 PKI/令牌的本地 SOCKS5 -> QUIC-STREAM/1 -> TCP echo 回环流程。使用 `python smoke.py --skip-loopback` 可只做静态与命令检查，不启动本地进程。Desktop 预览在这里只做静态验证，smoke 不会启动 GUI；请在图形会话中启动它（并按开发文档运行 Desktop 测试项目）。
 
 Android 与 iOS 预览 zip 是独立产物，各自包含 `manifest.json`、`sbom.cdx.json`、`SHA256SUMS`、`licenses/` 与 README，不属于桌面归档。配置方式与全部运行时限制见 [Android 客户端基础](android-client.md) 与 [iOS 客户端基础](ios-client.md)。
 

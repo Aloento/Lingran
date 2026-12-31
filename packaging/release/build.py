@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from release_common import load_json, sha256_file, write_json
+from release_common import copy_normalized_text, load_json, sha256_file, write_json
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -374,8 +374,7 @@ def main() -> int:
             if not source.is_file():
                 fail(f"missing bundle input: {source}")
             destination = staged_bundle / relative_target
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, destination)
+            copy_normalized_text(source, destination)
 
         for item in inputs["bundleLicenses"]:
             if item.get("platforms") and args.rid not in item["platforms"]:
@@ -388,7 +387,7 @@ def main() -> int:
                 continue
             copy_input(item["source"], item["target"])
         readme = render_bundle_readme(repo, inputs, args.rid, platform, commit)
-        (staged_bundle / inputs["bundleReadme"]["target"]).write_text(readme, encoding="utf-8")
+        (staged_bundle / inputs["bundleReadme"]["target"]).write_bytes(readme.encode("utf-8"))
 
         print("==> Assembling manifest, SBOM, SHA256SUMS and deterministic archive")
         assemble_command = [

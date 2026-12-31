@@ -33,7 +33,18 @@ def load_json(path: Path):
 
 def write_json(path: Path, value) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2, sort_keys=True, ensure_ascii=True) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(value, indent=2, sort_keys=True, ensure_ascii=True) + "\n", encoding="utf-8", newline="\n")
+
+
+def normalize_text_bytes(data: bytes) -> bytes:
+    """Normalize CRLF/CR to LF for bundle text inputs independent of Git checkout settings."""
+    return data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+
+
+def copy_normalized_text(source: Path, destination: Path) -> None:
+    """Copy a repository text input into a bundle with LF line endings."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(normalize_text_bytes(source.read_bytes()))
 
 
 def bundle_files(bundle: Path) -> list[tuple[str, Path]]:
@@ -127,5 +138,5 @@ def write_archive(bundle: Path, bundle_name: str, archive_path: Path, archive_fo
 def write_sidecar(archive_path: Path) -> str:
     digest = sha256_file(archive_path)
     sidecar = archive_path.parent / (archive_path.name + ".sha256")
-    sidecar.write_text(f"{digest}  {archive_path.name}\n", encoding="utf-8")
+    sidecar.write_text(f"{digest}  {archive_path.name}\n", encoding="utf-8", newline="\n")
     return digest

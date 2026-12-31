@@ -13,6 +13,7 @@ from release_common import (
     EXCLUDED_FROM_PAYLOAD,
     METADATA_FILES,
     bundle_files,
+    copy_normalized_text,
     load_json,
     sha256_bytes,
     sha256_file,
@@ -52,8 +53,7 @@ def copy_licenses(repo: Path, bundle: Path) -> list[str]:
     targets = []
     for source, target in mapping:
         destination = bundle / target
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(repo / source, destination)
+        copy_normalized_text(repo / source, destination)
         targets.append(target)
     return targets
 
@@ -159,7 +159,7 @@ def android_package(repo: Path, apk_path: Path, bundle: Path, commit: str, dirty
         "- **Not included:** signing release, Play upload, provisioning UI, DNS proxy or derived native library source.\n"
         "- `licenses/`, `manifest.json`, `sbom.cdx.json` and `SHA256SUMS` describe this preview artifact.\n"
     )
-    (bundle / "README.md").write_text(readme, encoding="utf-8")
+    (bundle / "README.md").write_bytes(readme.encode("utf-8"))
     files = []
     for relative, path in bundle_files(bundle):
         if relative in METADATA_FILES:
@@ -215,7 +215,7 @@ def android_package(repo: Path, apk_path: Path, bundle: Path, commit: str, dirty
         if relative == "SHA256SUMS":
             continue
         checksums.append(f"{sha256_file(path)}  {relative}")
-    (bundle / "SHA256SUMS").write_text("\n".join(checksums) + "\n", encoding="utf-8")
+    (bundle / "SHA256SUMS").write_bytes(("\n".join(checksums) + "\n").encode("utf-8"))
     return "tsubasa-sharp-" + version + "-android-preview", {"runtimeIdentifier": "android", "kind": "android-preview-artifact"}
 
 
@@ -271,7 +271,7 @@ def ios_package(repo: Path, app_path: Path, bundle: Path, commit: str, dirty: bo
         "- **Not included:** signed IPA, device archive, App Store/TestFlight delivery, provisioning profile or notarization.\n"
         "- `licenses/`, `manifest.json`, `sbom.cdx.json` and `SHA256SUMS` describe this preview artifact.\n"
     )
-    (bundle / "README.md").write_text(readme, encoding="utf-8")
+    (bundle / "README.md").write_bytes(readme.encode("utf-8"))
     files = []
     for relative, path in bundle_files(bundle):
         if relative in METADATA_FILES:
@@ -345,7 +345,7 @@ def ios_package(repo: Path, app_path: Path, bundle: Path, commit: str, dirty: bo
         if relative == "SHA256SUMS":
             continue
         checksums.append(f"{sha256_file(path)}  {relative}")
-    (bundle / "SHA256SUMS").write_text("\n".join(checksums) + "\n", encoding="utf-8")
+    (bundle / "SHA256SUMS").write_bytes(("\n".join(checksums) + "\n").encode("utf-8"))
     return "tsubasa-sharp-" + version + "-ios-simulator-unsigned", {"runtimeIdentifier": "iossimulator-arm64",
                                                                          "kind": "ios-simulator-unsigned-artifact", "modes": modes}
 

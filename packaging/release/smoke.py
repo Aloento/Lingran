@@ -269,6 +269,18 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
     required_licenses = {"licenses/Tsubasa-Sharp-LICENSE.txt", "licenses/THIRD-PARTY-NOTICES.md",
                          "licenses/MsQuic-LICENSE.txt", "licenses/OpenSSL-LICENSE.txt"}
     check(required_licenses <= set(licenses), "bundle is missing required license notices")
+    check("licenses/NuGet/INDEX.md" in licenses, "bundle is missing the NuGet license index")
+    nuget_license_files = [relative for relative in licenses if relative.startswith("licenses/NuGet/")]
+    check(len(nuget_license_files) > 1, "bundle has no collected NuGet license texts")
+    manifest_packages = manifest.get("nugetPackages", [])
+    check(isinstance(manifest_packages, list) and len(manifest_packages) >= 1, "manifest has no NuGet license records")
+    for package in manifest_packages:
+        package_files = package.get("licenseFiles", [])
+        check(bool(package_files), f"manifest NuGet record {package.get('id')} has no license files")
+        for relative in package_files + [package.get("notice", "")]:
+            check(relative in licenses, f"manifest NuGet record {package.get('id')} references an unbundled file: {relative}")
+        check(package.get("license") and package.get("license") != "NOASSERTION",
+              f"manifest NuGet record {package.get('id')} lacks a license assertion")
 
     templates = manifest.get("configTemplates", [])
     check(templates == ["config/server.example.json", "config/client.example.json"], "unexpected config template list")
@@ -295,6 +307,27 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
     check(isinstance(root_ref, str) and root.get("version") == EXPECTED_VERSION, "SBOM root component is malformed")
     components = {component.get("bom-ref"): component for component in sbom.get("components", [])}
     check(len(components) == len(sbom.get("components", [])) and len(components) >= 15, "SBOM components are incomplete or duplicated")
+    check("NOASSERTION" not in (bundle / "sbom.cdx.json").read_text(encoding="utf-8"),
+          "SBOM contains an unresolved NOASSERTION license")
+    for ref, component in components.items():
+        assertions = component.get("licenses") or []
+        check(bool(assertions), f"SBOM component lacks a license assertion: {ref}")
+        for assertion in assertions:
+            check(isinstance(assertion, dict) and (assertion.get("expression") or assertion.get("license", {}).get("name")),
+                  f"SBOM component has a malformed license assertion: {ref}")
+        if ref.startswith("pkg:nuget/"):
+            component_properties = {item.get("name"): item.get("value") for item in component.get("properties", [])}
+            bundled = [item for item in str(component_properties.get("tsubasa:licenseFiles", "")).split(",") if item]
+            check(bool(bundled), f"SBOM NuGet component has no bundled license files: {ref}")
+            for relative in bundled:
+                check(relative in licenses, f"SBOM NuGet license file is not in the manifest license list: {relative}")
+                check(resolve_path(bundle, relative).is_file(), f"SBOM NuGet license file is missing: {relative}")
+            notice = component_properties.get("tsubasa:licenseNotice")
+            check(isinstance(notice, str) and notice in licenses and resolve_path(bundle, notice).is_file(),
+                  f"SBOM NuGet component has no bundled NOTICE.txt: {ref}")
+            if component_properties.get("tsubasa:licenseFile"):
+                check(any(item.get("license", {}).get("name") for item in assertions),
+                      f"file-licensed NuGet component is not represented as a named license file: {ref}")
     for app in apps:
         ref = f"app:{app['id']}"
         check(ref in components and components[ref].get("type") == "application", f"SBOM lacks application component {ref}")
@@ -671,18 +704,61 @@ def create_synthetic_pki(directory: Path, server_name: str = "localhost") -> Non
         os.chmod(key_path, 0o600)
 
 
-def restrict_windows_acl(path: Path) -> None:
-    username = os.environ.get("USERNAME")
-    if not username:
-        raise SmokeFailure("USERNAME is not set; cannot restrict the synthetic PKI file ACLs")
-    domain = os.environ.get("USERDOMAIN")
-    account = f"{domain}\\{username}" if domain else username
+_WINDOWS_ACL_SCRIPT = r'''
+$ErrorActionPreference = 'Stop'
+$path = $env:TSUBASA_SMOKE_ACL_PATH
+if ([string]::IsNullOrEmpty($path)) { throw 'TSUBASA_SMOKE_ACL_PATH is not set' }
+$current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$system = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::LocalSystemSid, $null)
+$admins = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null)
+$allowed = @($current, $system, $admins)
+$info = New-Object System.IO.FileInfo $path
+$acl = $info.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access)
+$acl.SetAccessRuleProtection($true, $false)
+foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) { [void]$acl.RemoveAccessRuleSpecific($rule) }
+foreach ($identity in $allowed) {
+  $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity, [System.Security.AccessControl.FileSystemRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Allow)
+  $acl.AddAccessRule($rule)
+}
+$info.SetAccessControl($acl)
+$finalInfo = New-Object System.IO.FileInfo $path
+$final = $finalInfo.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access)
+$rules = @($final.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object {
+  [pscustomobject]@{ sid = $_.IdentityReference.Value; type = [string]$_.AccessControlType; inherited = [bool]$_.IsInherited }
+})
+[pscustomobject]@{ current = $current.Value; protected = [bool]$final.AreAccessRulesProtected; rules = $rules } | ConvertTo-Json -Depth 4 -Compress
+'''
+
+
+def restrict_windows_acl(path: Path) -> dict:
+    """Replace a synthetic-PKI file DACL with exactly the current token user, SYSTEM and Administrators."""
+    shell = shutil.which("powershell.exe") or shutil.which("powershell")
+    check(shell is not None, "Windows PowerShell is required to restrict the synthetic PKI file ACLs")
+    environment = os.environ.copy()
+    environment["TSUBASA_SMOKE_ACL_PATH"] = str(path.resolve())
     completed = subprocess.run(
-        ["icacls", str(path), "/inheritance:r", "/grant:r", f"{account}:F", "*S-1-5-18:F", "*S-1-5-32-544:F", "/Q"],
-        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", _WINDOWS_ACL_SCRIPT],
+        env=environment, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     if completed.returncode != 0:
-        raise SmokeFailure(f"icacls failed for {path.name}: {completed.stdout} {completed.stderr}")
+        raise SmokeFailure(f"ACL update failed for {path.name}: {completed.stdout.strip()} {completed.stderr.strip()}")
+    output = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+    if not output:
+        raise SmokeFailure(f"ACL update for {path.name} produced no readback")
+    try:
+        data = json.loads(output[-1])
+    except json.JSONDecodeError as exc:
+        raise SmokeFailure(f"ACL readback for {path.name} is not valid JSON: {exc}") from exc
+    rules = data.get("rules") or []
+    if isinstance(rules, dict):
+        rules = [rules]
+    current = data.get("current")
+    expected = {current, "S-1-5-18", "S-1-5-32-544"}
+    actual = {rule.get("sid") for rule in rules}
+    check(data.get("protected") is True, f"ACL inheritance is not disabled for synthetic PKI file {path.name}")
+    check(len(rules) == 3 and actual == expected and all(rule.get("type") == "Allow" and not rule.get("inherited") for rule in rules),
+          f"ACL readback for synthetic PKI file {path.name} is not limited to the current token SID, SYSTEM and Administrators")
+    return data
 
 
 def run_loopback(bundle: Path, manifest: dict, cli: Path, server: Path, temp_root: Path) -> None:

@@ -95,7 +95,7 @@ python packaging/release/smoke.py \
   --archive artifacts/release/tsubasa-sharp-1.0.0-linux-x64.tar.gz
 ```
 
-`--rid` 接受 `win-x64`、`linux-x64`、`linux-arm64`、`osx-x64` 与 `osx-arm64`。`build.py` 校验版本一致性（`packaging/release/inputs.json`、`Directory.Build.props`、移动显示版本），默认拒绝有未提交改动的受跟踪代码树（除非 `--allow-dirty`），通过 `scripts/ci/stage-msquic.py` 暂存并校验哈希的 MsQuic 2.6.5 OpenSSL，自包含发布 CLI、ServerHost 与 Desktop（`DebugType=None`、`DebugSymbols=false`、`PublishReadyToRun=false`），用固定文件替换运行时包自带的 MsQuic，并复制许可证、配置模板与 `smoke.py`。输出写入 `artifacts/release/`（被 git 忽略）：包目录、确定性归档（Windows ZIP；Linux/macOS tar.gz）与 `.sha256` 旁文件。包内包含 `manifest.json`、`sbom.cdx.json`、`SHA256SUMS`、`licenses/`、`config/`、`README.md` 与 `smoke.py`；Windows 归档还在所有应用旁带有 `smoke.ps1` 与 `wintun.dll`。
+`--rid` 接受 `win-x64`、`linux-x64`、`linux-arm64`、`osx-x64` 与 `osx-arm64`。`build.py` 校验版本一致性（`packaging/release/inputs.json`、`Directory.Build.props`、移动显示版本），默认拒绝有未提交改动的受跟踪代码树（除非 `--allow-dirty`），通过 `scripts/ci/stage-msquic.py` 暂存并校验哈希的 MsQuic 2.6.5 OpenSSL，自包含发布 CLI、ServerHost 与 Desktop（`DebugType=None`、`DebugSymbols=false`、`PublishReadyToRun=false`），用固定文件替换运行时包自带的 MsQuic，并复制许可证、配置模板与 `smoke.py`。组装步骤会把逐包 NuGet 许可证/声明文本与规范 SPDX 文本收集到 `licenses/NuGet/`，拒绝未解析的包许可证元数据，并把归档文本输入/输出统一规范化为 LF。输出写入 `artifacts/release/`（被 git 忽略）：包目录、确定性归档（Windows ZIP；Linux/macOS tar.gz）与 `.sha256` 旁文件。包内包含 `manifest.json`、`sbom.cdx.json`、`SHA256SUMS`、`licenses/`、`config/`、`README.md` 与 `smoke.py`；Windows 归档还在所有应用旁带有 `smoke.ps1` 与 `wintun.dll`。
 
 现有 Windows 命令仍作为同一流水线的兼容包装：
 
@@ -106,7 +106,7 @@ pwsh -NoProfile -File packaging/windows-x64/build.ps1 `
 
 它们默认写入 `artifacts/windows-x64/`；`-MsQuicPath <msquic.dll>` 仍可用，输入由 `native/msquic/manifest.json` 固定。生成清单/校验和之后不要手工修改包内文件。
 
-`smoke.py` 不依赖第三方库（仅 Python 标准库），覆盖 `SHA256SUMS` 与清单覆盖范围、源码提交/干净状态、PE/ELF/Mach-O 架构、原生 MsQuic 固定值、Windows 上的 Wintun、许可证、配置模板 schema、CycloneDX 1.5 SBOM 一致性、归档旁文件/成员/Unix 可执行权限、归档内 CLI `help`、ServerHost `--help`、CLI 对客户端模板的 `check-config`，以及（除非 `--skip-loopback`）真实归档回环流程：合成 PKI/令牌、临时监听端口、SOCKS5 -> QUIC-STREAM/1 -> TCP echo（8193 字节）、令牌泄漏检查与清理。`--skip-run` 仅用于跨平台构建的静态校验；`--skip-loopback` 只跳过本地流程。CI 中使用 `--expected-commit <sha>`。
+`smoke.py` 不依赖第三方库（仅 Python 标准库），覆盖 `SHA256SUMS` 与清单覆盖范围、源码提交/干净状态、PE/ELF/Mach-O 架构、原生 MsQuic 固定值、Windows 上的 Wintun、逐包 NuGet 许可证文本与非 `NOASSERTION` 的 SBOM 声明、配置模板 schema、CycloneDX 1.5 SBOM 一致性、归档旁文件/成员/Unix 可执行权限、归档内 CLI `help`、ServerHost `--help`、CLI 对客户端模板的 `check-config`，以及（除非 `--skip-loopback`）真实归档回环流程：合成 PKI/令牌、临时监听端口、SOCKS5 -> QUIC-STREAM/1 -> TCP echo（8193 字节）、令牌泄漏检查与清理。`--skip-run` 仅用于跨平台构建的静态校验；`--skip-loopback` 只跳过本地流程。CI 中使用 `--expected-commit <sha>`。
 
 移动预览打包是独立步骤，并保留明确的签名/运行时标注：
 

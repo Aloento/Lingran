@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
+import shutil
 import sys
 from pathlib import Path
 from urllib.parse import quote
@@ -16,6 +18,7 @@ from release_common import (
     bundle_files,
     executable_relpaths,
     load_json,
+    normalize_text_bytes,
     sha256_bytes,
     sha256_file,
     write_archive,
@@ -38,7 +41,8 @@ def app_entry(inputs: dict, platform: dict, app: dict) -> dict:
 
 def build_manifest(inputs: dict, rid: str, platform: dict, native_stage: dict,
                    source_commit: str, source_dirty: bool, sdk_version: str,
-                   file_records: list[dict]) -> dict:
+                   file_records: list[dict], nuget_license_files: list[str] | None = None,
+                   nuget_packages: list[dict] | None = None) -> dict:
     release = inputs["release"]
     apps = [app_entry(inputs, platform, app) for app in inputs["applications"]]
     staged = sorted(native_stage["staged"], key=lambda entry: entry["name"])
@@ -83,6 +87,7 @@ def build_manifest(inputs: dict, rid: str, platform: dict, native_stage: dict,
         }
     license_targets = [entry["target"] for entry in inputs["bundleLicenses"]
                        if not entry.get("platforms") or rid in entry["platforms"]]
+    license_targets += sorted(set(nuget_license_files or []))
     config_targets = [entry["target"] for entry in inputs["configTemplates"]]
     tool_targets = [entry["target"] for entry in inputs["bundleTools"]
                     if not entry.get("platforms") or rid in entry["platforms"]]
@@ -112,6 +117,7 @@ def build_manifest(inputs: dict, rid: str, platform: dict, native_stage: dict,
         "applications": apps,
         "native": native,
         "licenses": license_targets,
+        "nugetPackages": nuget_packages or [],
         "configTemplates": config_targets,
         "tools": tool_targets,
         "sbom": {"file": "sbom.cdx.json", "format": "CycloneDX", "specVersion": "1.5"},
@@ -139,20 +145,32 @@ def package_metadata(package_id: str, version: str, packages_root: Path) -> dict
     def element(tag: str):
         return root.find(f".//{prefix}{tag}")
 
-    metadata = {"license_expression": None, "license_file": None, "authors": None, "project_url": None}
+    def field(tag: str) -> str | None:
+        node = element(tag)
+        return node.text.strip() if node is not None and node.text and node.text.strip() else None
+
+    metadata = {
+        "id": package_id,
+        "version": version,
+        "license_expression": None,
+        "license_file": None,
+        "license_url": field("licenseUrl"),
+        "authors": field("authors"),
+        "owners": field("owners"),
+        "copyright": field("copyright"),
+        "project_url": field("projectUrl"),
+        "repository": None,
+    }
     license_element = element("license")
     if license_element is not None and license_element.text:
-        text = license_element.text.strip()
+        license_text = license_element.text.strip()
         if license_element.attrib.get("type") == "file":
-            metadata["license_file"] = text
+            metadata["license_file"] = license_text
         else:
-            metadata["license_expression"] = text
-    authors_element = element("authors")
-    if authors_element is not None and authors_element.text:
-        metadata["authors"] = authors_element.text.strip()
-    project_element = element("projectUrl")
-    if project_element is not None and project_element.text:
-        metadata["project_url"] = project_element.text.strip()
+            metadata["license_expression"] = license_text
+    repository_element = element("repository")
+    if repository_element is not None:
+        metadata["repository"] = {key: repository_element.attrib[key] for key in ("type", "url", "commit") if repository_element.attrib.get(key)}
     return metadata
 
 
@@ -163,16 +181,180 @@ def split_library_key(key: str) -> tuple[str, str]:
     return name, version
 
 
+SPDX_ROOT = Path(__file__).resolve().parent / "spdx"
+LICENSE_FILE_PATTERN = re.compile(
+    r"^(?:LICEN[CS]E|COPYING|NOTICE|NOTICES|THIRD[-_ ]?PARTY(?:[-_ ]?NOTICES?)?|COPYRIGHT)(?:\.(?:txt|md|rst|html?|rtf))?$",
+    re.IGNORECASE,
+)
+
+
+def iter_bundled_packages(inputs: dict, bundle: Path) -> dict[tuple[str, str], dict]:
+    """Return every non-project NuGet package (including runtime packs) referenced by the apps."""
+    packages: dict[tuple[str, str], dict] = {}
+    for app in inputs["applications"]:
+        deps_path = bundle / app["id"] / app["depsFile"]
+        if not deps_path.is_file():
+            raise FileNotFoundError(f"missing deps file for application {app['id']}: {deps_path}")
+        deps = load_json(deps_path)
+        for key, library in sorted(deps.get("libraries", {}).items()):
+            library_type = library.get("type", "package")
+            if library_type == "project":
+                continue
+            name, version = split_library_key(key)
+            if library_type == "runtimepack" and name.startswith("runtimepack."):
+                name = name[len("runtimepack."):]
+            entry = packages.setdefault((name, version), {"name": name, "version": version, "types": set(), "apps": set()})
+            entry["types"].add(library_type)
+            entry["apps"].add(app["id"])
+    return packages
+
+
+def license_identifiers(expression: str) -> list[str]:
+    return [token for token in re.split(r"\s+(?:AND|OR|WITH)\s+|[()]", expression) if token]
+
+
+def collect_nuget_licenses(bundle: Path, inputs: dict) -> dict[tuple[str, str], dict]:
+    """Collect per-package licence/notice texts from restored NuGet packages into the bundle."""
+    packages_root = Path(os.environ.get("NUGET_PACKAGES", str(Path.home() / ".nuget" / "packages")))
+    packages = iter_bundled_packages(inputs, bundle)
+    nuget_root = bundle / "licenses" / "NuGet"
+    if nuget_root.exists():
+        shutil.rmtree(nuget_root)
+    nuget_root.mkdir(parents=True)
+    catalog: dict[tuple[str, str], dict] = {}
+    index_rows: list[str] = []
+    for (package_id, version), info in sorted(packages.items(), key=lambda item: (item[0][0].lower(), item[0][1])):
+        metadata = package_metadata(package_id, version, packages_root)
+        if not metadata:
+            raise ValueError(f"NuGet package metadata not found in {packages_root} for {package_id} {version}; restore packages before assembling")
+        source_dir = packages_root / package_id.lower() / version
+        directory_name = package_id.lower()
+        if directory_name in ("", ".", "..") or any(separator in directory_name for separator in ("/", "\\")):
+            raise ValueError(f"unsafe NuGet package id: {package_id}")
+        if version in ("", ".", "..") or any(separator in version for separator in ("/", "\\")):
+            raise ValueError(f"unsafe NuGet package version for {package_id}: {version}")
+        package_dir = nuget_root / directory_name / version
+        package_dir.mkdir(parents=True)
+        sources: list[tuple[Path, str]] = []
+        seen: set[str] = set()
+
+        def add_source(source: Path, relative: str) -> None:
+            if relative.lower() in seen:
+                return
+            seen.add(relative.lower())
+            sources.append((source, relative))
+
+        if metadata.get("license_file"):
+            relative = metadata["license_file"].replace("\\", "/")
+            rel_path = Path(relative)
+            if rel_path.is_absolute() or any(part in ("", ".", "..") for part in rel_path.parts):
+                raise ValueError(f"unsafe license file path for {package_id} {version}: {relative}")
+            source = source_dir.joinpath(*rel_path.parts)
+            if not source.is_file():
+                raise ValueError(f"declared license file is missing for {package_id} {version}: {relative}")
+            add_source(source, rel_path.as_posix())
+        for child in sorted(source_dir.iterdir(), key=lambda path: path.name):
+            if child.is_file() and LICENSE_FILE_PATTERN.match(child.name):
+                add_source(child, child.name)
+        copied_files: list[str] = []
+        for source, relative in sources:
+            destination = package_dir / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(source.read_bytes())
+            copied_files.append(destination.relative_to(bundle).as_posix())
+        expression = metadata.get("license_expression")
+        if expression:
+            identifiers = license_identifiers(expression)
+            if not identifiers:
+                raise ValueError(f"empty license expression for {package_id} {version}")
+            for identifier in identifiers:
+                canonical = SPDX_ROOT / f"{identifier}.txt"
+                if not canonical.is_file():
+                    raise ValueError(f"missing vendored SPDX license text for {identifier} required by {package_id} {version} ({SPDX_ROOT})")
+                destination = package_dir / f"SPDX-{identifier}.txt"
+                destination.write_bytes(normalize_text_bytes(canonical.read_bytes()))
+                copied_files.append(destination.relative_to(bundle).as_posix())
+        elif not metadata.get("license_file"):
+            raise ValueError(f"NuGet package {package_id} {version} declares neither a license expression nor a license file")
+        if not copied_files:
+            raise ValueError(f"no license text collected for NuGet package {package_id} {version}")
+        declared = f"SPDX expression: {expression}" if expression else f"License file: {metadata['license_file']}"
+        notice_lines = [
+            "Tsubasa-Sharp portable release - third-party NuGet package notice",
+            "",
+            f"Package: {package_id}",
+            f"Version: {version}",
+            f"Authors: {metadata.get('authors') or 'not declared in package metadata'}",
+            f"Copyright: {metadata.get('copyright') or 'not declared in package metadata'}",
+            f"License: {declared}",
+            f"Project URL: {metadata.get('project_url') or 'not declared in package metadata'}",
+            f"Upstream license URL: {metadata.get('license_url') or 'not declared in package metadata'}",
+            f"Present in applications: {', '.join(sorted(info['apps']))}",
+            "",
+            "Bundled license and notice texts (paths relative to this directory):",
+        ]
+        for collected in sorted(path.relative_to(package_dir).as_posix() for path in package_dir.rglob("*") if path.is_file()):
+            notice_lines.append(f"- {collected}")
+        notice_lines += [
+            "",
+            "Package metadata is transcribed from the restored .nuspec; original package license/notice files are copied verbatim.",
+            "Canonical SPDX texts are bundled from packaging/release/spdx and normalized to LF.",
+            "",
+        ]
+        notice_path = package_dir / "NOTICE.txt"
+        notice_path.write_bytes("\n".join(notice_lines).encode("utf-8"))
+        notice_relative = notice_path.relative_to(bundle).as_posix()
+        catalog[(directory_name, version)] = {
+            "id": package_id,
+            "version": version,
+            "license": expression if expression else f"file:{metadata['license_file']}",
+            "license_expression": expression,
+            "license_file": metadata.get("license_file"),
+            "license_files": copied_files,
+            "notice": notice_relative,
+            "metadata": metadata,
+            "apps": sorted(info["apps"]),
+        }
+        label = f"`{expression}`" if expression else f"file: `{metadata['license_file']}`"
+        index_rows.append(f"| `{package_id}` | `{version}` | {label} | [NOTICE.txt]({directory_name}/{version}/NOTICE.txt) |")
+    index_lines = [
+        "# Bundled NuGet third-party license texts",
+        "",
+        "Generated by `packaging/release/assemble.py` for every NuGet package (including runtime packs) shipped in this archive's apps.",
+        "Each `<package-id>/<version>/` directory contains the package's own license/notice files when shipped, canonical SPDX texts for its declared expression, and a generated `NOTICE.txt` with nuspec metadata.",
+        "File-based package licenses are copied from the restored package and represented in `sbom.cdx.json` as a named license file rather than an SPDX expression.",
+        "Canonical SPDX texts were vendored from https://github.com/spdx/license-list-data (MIT.txt and LGPL-2.1-only.txt); see `packaging/release/spdx/README.md`.",
+        "The release owner remains responsible for reviewing the resulting compliance posture; this bundle is not legal advice.",
+        "",
+        "| Package | Version | Declared license | Notice |",
+        "| --- | --- | --- | --- |",
+    ]
+    index_lines.extend(index_rows)
+    (nuget_root / "INDEX.md").write_bytes(("\n".join(index_lines) + "\n").encode("utf-8"))
+    return catalog
+
+
 def license_entry(value: str) -> dict:
     if "(" not in value and ";" not in value:
         return {"expression": value}
     return {"name": value}
 
 
+def sbom_package_licenses(entry: dict) -> list[dict]:
+    metadata = entry["metadata"]
+    expression = metadata.get("license_expression")
+    if expression:
+        return [license_entry(expression)]
+    license_file = metadata.get("license_file")
+    if license_file:
+        return [{"license": {"name": f"Package license file: {license_file}"}}]
+    raise ValueError(f"NuGet package {entry['id']} {entry['version']} has no license assertion")
+
+
 def build_sbom(inputs: dict, platform: dict, rid: str, native_stage: dict, bundle: Path,
-               source_commit: str, source_dirty: bool, sdk_version: str) -> dict:
+               source_commit: str, source_dirty: bool, sdk_version: str,
+               license_catalog: dict[tuple[str, str], dict]) -> dict:
     release = inputs["release"]
-    packages_root = Path(os.environ.get("NUGET_PACKAGES", str(Path.home() / ".nuget" / "packages")))
     root_ref = f"bundle:{release['name']}@{release['version']}:{rid}"
     components: dict[str, dict] = {}
     depends: dict[str, set[str]] = {root_ref: set()}
@@ -231,32 +413,48 @@ def build_sbom(inputs: dict, platform: dict, rid: str, native_stage: dict, bundl
                 elif library_type == "runtimepack":
                     package_name = name[len("runtimepack."):] if name.startswith("runtimepack.") else name
                     ref = f"pkg:nuget/{quote(package_name, safe='')}@{version}"
-                    metadata = package_metadata(package_name, version, packages_root)
+                    license_info = license_catalog.get((package_name.lower(), version))
+                    if license_info is None:
+                        raise ValueError(f"no collected license files for NuGet package {package_name} {version}")
+                    metadata = license_info["metadata"]
                     component = {
                         "type": "framework",
                         "bom-ref": ref,
                         "name": package_name,
                         "version": version,
                         "purl": f"pkg:nuget/{quote(package_name, safe='')}@{version}",
-                        "licenses": [{"expression": metadata.get("license_expression") or "NOASSERTION"}],
-                        "properties": [],
+                        "licenses": sbom_package_licenses(license_info),
+                        "properties": [
+                            {"name": "tsubasa:licenseFiles", "value": ",".join(license_info["license_files"])},
+                            {"name": "tsubasa:licenseNotice", "value": license_info["notice"]},
+                        ],
                     }
+                    if metadata.get("license_file"):
+                        component["properties"].append({"name": "tsubasa:licenseFile", "value": metadata["license_file"]})
                     if metadata.get("authors"):
                         component["supplier"] = {"name": metadata["authors"]}
                     if metadata.get("project_url"):
                         component["externalReferences"] = [{"type": "website", "url": metadata["project_url"]}]
                 else:
                     ref = f"pkg:nuget/{quote(name, safe='')}@{version}"
-                    metadata = package_metadata(name, version, packages_root)
+                    license_info = license_catalog.get((name.lower(), version))
+                    if license_info is None:
+                        raise ValueError(f"no collected license files for NuGet package {name} {version}")
+                    metadata = license_info["metadata"]
                     component = {
                         "type": "library",
                         "bom-ref": ref,
                         "name": name,
                         "version": version,
                         "purl": f"pkg:nuget/{quote(name, safe='')}@{version}",
-                        "licenses": [{"expression": metadata.get("license_expression") or "NOASSERTION"}],
-                        "properties": [],
+                        "licenses": sbom_package_licenses(license_info),
+                        "properties": [
+                            {"name": "tsubasa:licenseFiles", "value": ",".join(license_info["license_files"])},
+                            {"name": "tsubasa:licenseNotice", "value": license_info["notice"]},
+                        ],
                     }
+                    if metadata.get("license_file"):
+                        component["properties"].append({"name": "tsubasa:licenseFile", "value": metadata["license_file"]})
                     if metadata.get("authors"):
                         component["supplier"] = {"name": metadata["authors"]}
                     if metadata.get("project_url"):
@@ -420,23 +618,38 @@ def main() -> int:
         if path.exists():
             path.unlink()
 
+    license_catalog = collect_nuget_licenses(bundle, inputs)
+    nuget_root = bundle / "licenses" / "NuGet"
+    nuget_license_files = sorted(path.relative_to(bundle).as_posix() for path in nuget_root.rglob("*") if path.is_file())
+    nuget_packages = [
+        {
+            "id": entry["id"],
+            "version": entry["version"],
+            "license": entry["license"],
+            "licenseFiles": entry["license_files"],
+            "notice": entry["notice"],
+            "applications": entry["apps"],
+        }
+        for _, entry in sorted(license_catalog.items())
+    ]
     payload: list[dict] = []
     for relative, path in bundle_files(bundle):
         if relative in EXCLUDED_FROM_PAYLOAD:
             continue
         payload.append({"path": relative, "bytes": path.stat().st_size, "sha256": sha256_file(path)})
     manifest = build_manifest(inputs, arguments.rid, platform, native_stage, arguments.source_commit,
-                              arguments.source_dirty, arguments.sdk_version, payload)
+                              arguments.source_dirty, arguments.sdk_version, payload,
+                              nuget_license_files=nuget_license_files, nuget_packages=nuget_packages)
     write_json(bundle / "manifest.json", manifest)
     sbom = build_sbom(inputs, platform, arguments.rid, native_stage, bundle, arguments.source_commit,
-                      arguments.source_dirty, arguments.sdk_version)
+                      arguments.source_dirty, arguments.sdk_version, license_catalog)
     write_json(bundle / "sbom.cdx.json", sbom)
     checksum_lines = []
     for relative, path in bundle_files(bundle):
         if relative == "SHA256SUMS":
             continue
         checksum_lines.append(f"{sha256_file(path)}  {relative}")
-    (bundle / "SHA256SUMS").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
+    (bundle / "SHA256SUMS").write_bytes(("\n".join(checksum_lines) + "\n").encode("utf-8"))
 
     bundle_name = bundle.name
     archive_path = arguments.output_archive.resolve()
