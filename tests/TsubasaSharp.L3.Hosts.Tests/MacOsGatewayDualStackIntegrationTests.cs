@@ -20,7 +20,8 @@ public sealed class MacOsGatewayRealKernelCollection
 /// root on macOS 14+. The harness owns a second utun as a controlled upstream egress, assigns documentation/global
 /// addresses to it, adds ONLY host routes for the two target addresses and never touches any default route. The
 /// production macOS backend forwards/NATs the traffic; the harness only plays the remote host/router (echo replies,
-/// TCP SYN-ACKs, and upstream ICMP errors). No user-space NAT/ICMP code exists in the product.
+/// TCP SYN-ACKs, and upstream ICMP errors). The only user-space ICMP in the product is the root-authorized, bounded
+/// IPv4 PMTU fallback (RFC 792 type 3 code 4 for oversized DF lease packets); NAT and all other ICMP are kernel/PF.
 /// </summary>
 [Collection("MacOsGatewayRealKernel")]
 [SupportedOSPlatform("macos")]
@@ -495,9 +496,9 @@ public sealed class MacOsGatewayDualStackIntegrationTests
                 Console.WriteLine("DIAG local TTL1 TimeExceeded delivered: " + DescribePacket(localTime4));
             }
 
-            // IPv4 Fragmentation Needed is tracked separately in
-            // Real_macos_gateway_ipv4_frag_needed_xnu_mcopy_limitation because XNU currently discards that kernel error
-            // before PF; this test covers the gates the kernel delivers.
+            // IPv4 Fragmentation Needed is covered by the scoped fallback test
+            // Real_macos_gateway_ipv4_pmtu_fallback_delivers_frag_needed_for_tcp_udp_icmp_and_cleans_up because XNU
+            // discards its kernel-generated kernel error before PF; this test covers the gates the kernel delivers.
             // 1. Kernel-generated IPv6 Packet Too Big: an oversized IPv6 datagram from the lease to an egress MTU 1280
             //    must produce ICMPv6 type 2 code 0 with MTU 1280, translated back to the lease's original tuple.
             byte[] largeV6Payload = new byte[1400];
@@ -602,7 +603,7 @@ public sealed class MacOsGatewayDualStackIntegrationTests
     }
 
     [Fact]
-    public async Task Real_macos_gateway_ipv4_frag_needed_xnu_mcopy_limitation()
+    public async Task Real_macos_gateway_ipv4_pmtu_fallback_delivers_frag_needed_for_tcp_udp_icmp_and_cleans_up()
     {
         if (!RealGateEnabled) return;
         Assert.True(OperatingSystem.IsMacOS(), "Real test requires macOS.");
@@ -620,39 +621,113 @@ public sealed class MacOsGatewayDualStackIntegrationTests
         try
         {
             Assert.Equal(L3GatewayBackendState.Running, h.Backend.State);
-            // Required gate (currently UNSATISFIED by macOS XNU): an oversized IPv4 DF datagram from the lease (TUN
-            // MTU 1500) routed to an egress utun with MTU 1280 must be dropped and an ICMPv4 type 3 code 4 with
-            // next-hop MTU 1280 returned to the original lease tuple by the kernel/PF, never forwarded or fragmented.
-            // XNU 12377.101.15 ip_forward() has `m_dup_pkthdr(mcopy, m, M_DONTWAIT) == 0` while m_tag_copy_chain()
-            // returns 1 on success and m_tag_copy_chain()/m_dup_pkthdr() return 0 only on tag-copy failure. Normal
-            // success therefore skips mcopy->m_len/m_copydata, leaving m_len == 0; icmp_error() drops the message at
-            // bsd/netinet/ip_icmp.c:228 before ICMP output. This test records that limitation and will fail if XNU
-            // fixes the bug so the mandatory Fragmentation Needed gate can be restored.
-            byte[] largeV4Payload = new byte[1400];
-            for (int i = 0; i < largeV4Payload.Length; i++) largeV4Payload[i] = (byte)(i * 13 + 5);
-            Dictionary<string, int> countersBefore = await NetstatCounterSnapshotAsync();
-            await h.Backend.TunDevice.WritePacketAsync(RawPackets.Ipv4Udp(Lease2V4, TargetV4, 40901, 33434, largeV4Payload, 64));
-            byte[]? fragNeeded = await ReadMatchingTunAsync(h.Backend.TunDevice, packet =>
+            var fallback = Assert.IsType<L3MacOsPmtuFallbackTunDevice>(h.Backend.TunDevice);
+            // XNU 12377.101.15 ip_forward() drops its kernel-generated IPv4 Fragmentation Needed because
+            // m_dup_pkthdr returns 1 on success while the caller only copies the header when it returns 0. The
+            // root-authorized scoped fallback intercepts complete oversized IPv4 DF lease packets before the kernel
+            // TUN write and queues one RFC 792 type 3 code 4 (MTU 1280, original header + 8 bytes) for the TUN return
+            // path. These real macOS checks prove UDP, TCP and ICMPv4 echo delivery, no oversized egress leak,
+            // compliant forwarding through kernel NAT/PF, per-lease cleanup, rate limiting and full rollback.
+            byte[] largePayload = new byte[1400];
+            for (int i = 0; i < largePayload.Length; i++) largePayload[i] = (byte)(i * 13 + 5);
+
+            // 1. Oversized DF UDP: fallback type 3 code 4 with MTU 1280 and exact original header + 8 quote.
+            byte[] originalUdp = RawPackets.Ipv4Udp(Lease2V4, TargetV4, 40901, 33434, largePayload, 64);
+            await fallback.WritePacketAsync(originalUdp);
+            byte[]? icmpUdp = await ReadMatchingTunAsync(fallback, packet => PacketMatchesFallback(packet, Lease2V4, TargetV4, 17, originalUdp.AsSpan(20, 8).ToArray()), TimeSpan.FromSeconds(3));
+            Assert.NotNull(icmpUdp);
+            AssertFallbackFragNeeded(icmpUdp!, originalUdp, Lease2V4);
+            Assert.Null(await ReadMatchingMacTunAsync(h.Egress, packet => PacketMatchesV4Egress(packet, TargetV4, 17, 33434), TimeSpan.FromMilliseconds(350)));
+
+            // 2. A compliant (total 1228 <= 1280) UDP datagram is still forwarded unchanged by the kernel/NAT path.
+            byte[] smallPayload = new byte[1200];
+            for (int i = 0; i < smallPayload.Length; i++) smallPayload[i] = (byte)(i * 7 + 11);
+            await fallback.WritePacketAsync(RawPackets.Ipv4Udp(Lease2V4, TargetV4, 40902, 33434, smallPayload, 64));
+            byte[]? forwardedSmallUdp = await ReadMatchingMacTunAsync(h.Egress, packet =>
+                DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info info) && info.Destination.Equals(TargetV4) && info.Protocol == 17
+                && info.Payload.Length >= 8 && BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(2, 2)) == 33434
+                && info.Payload.Length - 8 == smallPayload.Length && info.Payload.AsSpan(8).SequenceEqual(smallPayload), TimeSpan.FromSeconds(3));
+            Assert.NotNull(forwardedSmallUdp);
+
+            // 3. Oversized DF TCP segment: fallback quotes its TCP header while the original never reaches egress.
+            byte[] tcpPayload = new byte[1400];
+            for (int i = 0; i < tcpPayload.Length; i++) tcpPayload[i] = (byte)(i * 3 + 7);
+            byte[] originalTcp = DualStackPackets.Ipv4TcpData(Lease2V4, TargetV4, 40701, 443, 0x11223344, 0x55667788, 0x18, 64240, 64, tcpPayload);
+            await fallback.WritePacketAsync(originalTcp);
+            byte[]? icmpTcp = await ReadMatchingTunAsync(fallback, packet => PacketMatchesFallback(packet, Lease2V4, TargetV4, 6, originalTcp.AsSpan(20, 8).ToArray()), TimeSpan.FromSeconds(3));
+            Assert.NotNull(icmpTcp);
+            AssertFallbackFragNeeded(icmpTcp!, originalTcp, Lease2V4);
+            Assert.Null(await ReadMatchingMacTunAsync(h.Egress, packet => PacketMatchesV4Egress(packet, TargetV4, 6, 443), TimeSpan.FromMilliseconds(350)));
+
+            // 4. A compliant TCP SYN (MSS 1460) is forwarded and the kernel PF scrub still clamps MSS to 1240.
+            await fallback.WritePacketAsync(DualStackPackets.Ipv4Tcp(Lease2V4, TargetV4, 40702, 443, 0x11223345, 0, 0x02, 64240, 64, mss: 1460));
+            byte[]? wireSyn = await ReadMatchingMacTunAsync(h.Egress, packet => PacketMatchesV4Egress(packet, TargetV4, 6, 443), TimeSpan.FromSeconds(3));
+            Assert.NotNull(wireSyn);
+            Assert.True(DualStackPackets.TryParseIpv4(wireSyn!, out DualStackPackets.Ipv4Info wireSynInfo));
+            Assert.Equal(6, wireSynInfo.Protocol);
+            Assert.Equal((ushort?)1240, DualStackPackets.ParseTcp(wireSynInfo.Payload).Mss);
+
+            // 5. Oversized DF ICMPv4 echo request: fallback quotes its ICMP header; no oversized echo reaches egress.
+            byte[] icmpPayload = new byte[1400];
+            for (int i = 0; i < icmpPayload.Length; i++) icmpPayload[i] = (byte)(i * 17 + 9);
+            byte[] originalIcmp = DualStackPackets.Ipv4IcmpEchoData(Lease2V4, TargetV4, 0x1234, 9, icmpPayload);
+            await fallback.WritePacketAsync(originalIcmp);
+            byte[]? icmpEchoError = await ReadMatchingTunAsync(fallback, packet => PacketMatchesFallback(packet, Lease2V4, TargetV4, 1, originalIcmp.AsSpan(20, 8).ToArray()), TimeSpan.FromSeconds(3));
+            Assert.NotNull(icmpEchoError);
+            AssertFallbackFragNeeded(icmpEchoError!, originalIcmp, Lease2V4);
+            Assert.Null(await ReadMatchingMacTunAsync(h.Egress, packet =>
+                DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info info) && info.Destination.Equals(TargetV4) && info.Protocol == 1 && info.Payload.Length >= 8 && info.Payload[0] == 8, TimeSpan.FromMilliseconds(350)));
+
+            // 6. A small ICMPv4 echo request is forwarded by the kernel.
+            await fallback.WritePacketAsync(RawPackets.Ipv4IcmpEcho(Lease2V4, TargetV4, 0x4321, 3, 64));
+            byte[]? wireEcho = await ReadMatchingMacTunAsync(h.Egress, packet =>
+                DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info info) && info.Destination.Equals(TargetV4) && info.Protocol == 1
+                && info.Payload.Length >= 8 && info.Payload[0] == 8 && BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(4, 2)) == 0x4321, TimeSpan.FromSeconds(3));
+            Assert.NotNull(wireEcho);
+
+            // 7. An oversized DF packet to a denied pool destination gets no ICMP response and is never forwarded.
+            await fallback.WritePacketAsync(RawPackets.Ipv4Udp(Lease2V4, Lease3V4, 40910, 33434, largePayload, 64));
+            Assert.Null(await ReadMatchingTunAsync(fallback, packet =>
+                DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info info) && info.Protocol == 1 && info.Destination.Equals(Lease2V4)
+                && info.Payload.Length >= 8 && info.Payload[0] == 3 && info.Payload[1] == 4, TimeSpan.FromMilliseconds(350)));
+            Assert.Null(await ReadMatchingMacTunAsync(h.Egress, packet => PacketMatchesV4Egress(packet, Lease3V4, 17, 33434), TimeSpan.FromMilliseconds(350)));
+
+            // 8. Per-lease cleanup removes a queued fallback response before it can reach the TUN/QUIC server.
+            var lease3V4 = new L3LeaseSnapshot(3, L3LeaseState.Active, L3AddressFamilies.IPv4, 1500, 60, Lease3V4, IPAddress.IPv6Any, TimeSpan.Zero, TimeSpan.FromSeconds(60));
+            await fallback.WritePacketAsync(RawPackets.Ipv4Udp(Lease3V4, TargetV4, 40911, 33434, largePayload, 64));
+            Assert.True(await h.Backend.ClearLeaseAsync(lease3V4), "ClearLeaseAsync failed for IPv4 lease 100.64.10.3; states:\n" + await PfStatesAsync());
+            long staleBefore = fallback.StaleDroppedCount;
+            Assert.Null(await ReadMatchingTunAsync(fallback, packet =>
+                DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info info) && info.Protocol == 1 && info.Destination.Equals(Lease3V4), TimeSpan.FromMilliseconds(500)));
+            Assert.True(fallback.StaleDroppedCount > staleBefore, "Queued fallback response for the cleared lease was not discarded as stale.");
+
+            // 9. Per-lease rate limiting: a 48-packet burst is capped by the 16-token bucket (plus measured refill).
+            long generatedBefore = fallback.GeneratedCount;
+            long rateLimitedBefore = fallback.RateLimitedCount;
+            var burstWatch = Stopwatch.StartNew();
+            for (int i = 0; i < 48; i++)
             {
-                if (!DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info outer) || outer.Protocol != 1 || !outer.Destination.Equals(Lease2V4)) return false;
-                if (outer.Payload.Length < 8 + 20 || outer.Payload[0] != 3 || outer.Payload[1] != 4) return false;
-                ushort nextHopMtu = BinaryPrimitives.ReadUInt16BigEndian(outer.Payload.AsSpan(6));
-                if (nextHopMtu != 1280) return false;
-                if (!DualStackPackets.TryParseIpv4(outer.Payload[8..], out DualStackPackets.Ipv4Info inner) || inner.Protocol != 17 || !inner.Source.Equals(Lease2V4) || !inner.Destination.Equals(TargetV4)) return false;
-                if (inner.Payload.Length < 8) return false;
-                return BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(0)) == 40901 && BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(2)) == 33434;
-            }, TimeSpan.FromMilliseconds(1200));
-            byte[]? leaked = await ReadMatchingMacTunAsync(h.Egress, packet =>
-            {
-                if (!DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info info) || info.Protocol != 17 || !info.Destination.Equals(TargetV4)) return false;
-                if (info.Payload.Length < 8 || BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(2)) != 33434) return false;
-                return info.Payload.Length - 8 == largeV4Payload.Length && info.Payload.AsSpan(8).SequenceEqual(largeV4Payload);
-            }, TimeSpan.FromMilliseconds(300));
-            string delta = await NetstatDeltaAsync(countersBefore);
-            string states = await PfStatesAsync();
-            Console.WriteLine("XNU IPv4 FragNeeded limitation: delivered=" + (fragNeeded is not null) + " egressOversized=" + (leaked is null ? "none" : leaked.Length.ToString()) + "\nNETSTAT DELTA:\n" + delta + "\npf states:\n" + states);
-            Assert.True(leaked is null, "An oversized DF datagram was forwarded to egress instead of being dropped.");
-            Assert.True(fragNeeded is null, "XNU delivered IPv4 Fragmentation Needed, contradicting the recorded XNU 12377 ip_forward mcopy limitation. Restore the mandatory Fragmentation Needed check in Real_macos_gateway_kernel_pmtu_and_time_exceeded_dual_stack and remove this known-limitation test.");
+                long g0 = fallback.GeneratedCount;
+                byte[] burstOriginal = RawPackets.Ipv4Udp(Lease3V4, TargetV4, (ushort)(41200 + i), 33434, largePayload, 64);
+                await fallback.WritePacketAsync(burstOriginal);
+                if (fallback.GeneratedCount > g0)
+                {
+                    byte[]? response = await ReadMatchingTunAsync(fallback, packet =>
+                        DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info info) && info.Protocol == 1 && info.Destination.Equals(Lease3V4)
+                        && info.Payload.Length >= 8 && info.Payload[0] == 3 && info.Payload[1] == 4, TimeSpan.FromSeconds(1));
+                    Assert.NotNull(response);
+                    AssertFallbackFragNeeded(response!, burstOriginal, Lease3V4);
+                }
+            }
+            burstWatch.Stop();
+            long generatedDelta = fallback.GeneratedCount - generatedBefore;
+            long rateLimitedDelta = fallback.RateLimitedCount - rateLimitedBefore;
+            Console.WriteLine($"PMTU fallback burst: generated={generatedDelta} rateLimited={rateLimitedDelta} elapsedMs={burstWatch.ElapsedMilliseconds} pending={fallback.PendingSyntheticCount}");
+            Assert.True(generatedDelta >= 1);
+            Assert.True(rateLimitedDelta >= 1, "A 48-packet fallback burst was not rate-limited.");
+            long allowedByTime = L3MacOsPmtuFallbackTunDevice.PmtuBurstCapacity + (long)Math.Ceiling(burstWatch.Elapsed.TotalSeconds * L3MacOsPmtuFallbackTunDevice.PmtuRefillPerSecond);
+            Assert.True(generatedDelta <= allowedByTime, $"Generated {generatedDelta} responses in {burstWatch.ElapsedMilliseconds} ms, exceeding burst+refill bound {allowedByTime}.");
+            Assert.Null(await ReadMatchingMacTunAsync(h.Egress, packet => PacketMatchesV4Egress(packet, TargetV4, 17, 33434), TimeSpan.FromMilliseconds(300)));
 
             bool rolledBack = await h.Backend.RollbackAsync();
             Assert.True(rolledBack, "Gateway rollback failed: " + h.Backend.LastError);
@@ -669,6 +744,42 @@ public sealed class MacOsGatewayDualStackIntegrationTests
             await h.DisposeAsync();
         }
         Assert.Empty(h.CleanupErrors);
+    }
+
+    private static bool PacketMatchesFallback(byte[] packet, IPAddress lease, IPAddress target, byte innerProtocol, byte[] quotedFirst8)
+    {
+        if (!DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info outer)) return false;
+        if (!outer.Source.Equals(GatewayV4) || !outer.Destination.Equals(lease) || outer.Protocol != 1) return false;
+        if (outer.Payload.Length != 8 + 28 || outer.Payload[0] != 3 || outer.Payload[1] != 4) return false;
+        if (BinaryPrimitives.ReadUInt16BigEndian(outer.Payload.AsSpan(6, 2)) != 1280) return false;
+        byte[] quote = outer.Payload[8..];
+        if (quote[9] != innerProtocol) return false;
+        return new IPAddress(quote.AsSpan(12, 4)).Equals(lease) && new IPAddress(quote.AsSpan(16, 4)).Equals(target)
+            && quote.AsSpan(20, 8).SequenceEqual(quotedFirst8);
+    }
+
+    private static void AssertFallbackFragNeeded(byte[] response, byte[] original, IPAddress lease)
+    {
+        Assert.True(DualStackPackets.TryParseIpv4(response, out DualStackPackets.Ipv4Info outer));
+        Assert.Equal(GatewayV4, outer.Source);
+        Assert.Equal(lease, outer.Destination);
+        Assert.Equal((byte)1, outer.Protocol);
+        Assert.Equal((byte)64, outer.Ttl);
+        Assert.Equal(0, L3IpPacket.ComputeIpv4HeaderChecksum(response.AsSpan(0, 20)));
+        Assert.Equal(56, response.Length);
+        Assert.Equal(8 + 28, outer.Payload.Length);
+        Assert.Equal((byte)3, outer.Payload[0]);
+        Assert.Equal((byte)4, outer.Payload[1]);
+        Assert.Equal((ushort)1280, BinaryPrimitives.ReadUInt16BigEndian(outer.Payload.AsSpan(6, 2)));
+        Assert.Equal(0, L3IpPacket.ComputeIpv4HeaderChecksum(outer.Payload));
+        Assert.Equal(original[..28], outer.Payload[8..]);
+    }
+
+    private static bool PacketMatchesV4Egress(byte[] packet, IPAddress target, byte protocol, ushort destinationPort)
+    {
+        if (!DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info info)) return false;
+        return info.Destination.Equals(target) && info.Protocol == protocol && info.Payload.Length >= 8
+            && BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(2, 2)) == destinationPort;
     }
 
     private static bool PacketMatchesEgressIpv6(byte[] packet, IPAddress destination, byte nextHeader, Func<byte[], bool> payloadPredicate)
@@ -1006,5 +1117,34 @@ internal static class DualStackPackets
         ushort checksum = Checksum(PseudoV6(src, dst, 58, icmp));
         BinaryPrimitives.WriteUInt16BigEndian(icmp.AsSpan(2), checksum == 0 ? (ushort)0xFFFF : checksum);
         return Ipv6(src, dst, 58, 64, icmp);
+    }
+
+    internal static byte[] Ipv4TcpData(IPAddress src, IPAddress dst, ushort sourcePort, ushort destinationPort, uint sequence, uint ack, byte flags, ushort window, byte ttl, byte[] payload)
+    {
+        byte[] tcp = new byte[20 + payload.Length];
+        BinaryPrimitives.WriteUInt16BigEndian(tcp.AsSpan(0), sourcePort);
+        BinaryPrimitives.WriteUInt16BigEndian(tcp.AsSpan(2), destinationPort);
+        BinaryPrimitives.WriteUInt32BigEndian(tcp.AsSpan(4), sequence);
+        BinaryPrimitives.WriteUInt32BigEndian(tcp.AsSpan(8), ack);
+        tcp[12] = 0x50;
+        tcp[13] = flags;
+        BinaryPrimitives.WriteUInt16BigEndian(tcp.AsSpan(14), window);
+        payload.CopyTo(tcp, 20);
+        byte[] pseudo = PseudoV4(src, dst, 6, tcp.Length);
+        tcp.CopyTo(pseudo, 12);
+        BinaryPrimitives.WriteUInt16BigEndian(tcp.AsSpan(16), Checksum(pseudo));
+        return Ipv4(src, dst, 6, ttl, tcp);
+    }
+
+    internal static byte[] Ipv4IcmpEchoData(IPAddress src, IPAddress dst, ushort id, ushort sequence, byte[] payload)
+    {
+        byte[] icmp = new byte[8 + payload.Length];
+        icmp[0] = 8;
+        icmp[1] = 0;
+        BinaryPrimitives.WriteUInt16BigEndian(icmp.AsSpan(4), id);
+        BinaryPrimitives.WriteUInt16BigEndian(icmp.AsSpan(6), sequence);
+        payload.CopyTo(icmp, 8);
+        BinaryPrimitives.WriteUInt16BigEndian(icmp.AsSpan(2), Checksum(icmp));
+        return Ipv4(src, dst, 1, 64, icmp);
     }
 }
