@@ -176,11 +176,10 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
             throw new WindowsPlatformBackendException("write.plan-collision", "The Windows L3 TUN plan changed between journal preparation and apply: the current snapshot would reach a different desired state. Refusing to apply a stale plan; no command was sent.");
         }
         IReadOnlyList<WindowsL3MutationOperation> operations = WindowsL3ClientTunPlanner.BuildApplyOperations(payload.Baseline!, payload.Desired!);
-        if (operations.Count != 0)
-        {
-            await RunMutationAsync(operations, "write.apply", cancellationToken).ConfigureAwait(false);
-        }
-        WindowsL3Snapshot after = await ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        WindowsL3Snapshot? afterMutation = operations.Count != 0
+            ? await RunMutationAsync(operations, "write.apply", cancellationToken).ConfigureAwait(false)
+            : null;
+        WindowsL3Snapshot after = afterMutation ?? await ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
         WindowsL3ClientTunPlanner.PostVerifyApply(after, payload.Baseline!, payload.Desired!, payload.Requirements!);
     }
 
@@ -188,13 +187,12 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
     {
         WindowsL3Snapshot snapshot = await ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
         IReadOnlyList<WindowsL3MutationOperation> operations = WindowsL3ClientTunPlanner.BuildRestoreOperations(snapshot, payload.Baseline!, payload.Desired!, payload.Requirements!);
-        if (operations.Count != 0)
-        {
-            await RunMutationAsync(operations, "write.restore", cancellationToken).ConfigureAwait(false);
-        }
+        WindowsL3Snapshot? afterMutation = operations.Count != 0
+            ? await RunMutationAsync(operations, "write.restore", cancellationToken).ConfigureAwait(false)
+            : null;
         // Always verify against a fresh snapshot, including the zero-mutation path: an identity lookup or empty
         // cleanup plan must never mark a transaction RolledBack without proving owned routes/addresses/fields are gone.
-        WindowsL3Snapshot after = await ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        WindowsL3Snapshot after = afterMutation ?? await ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
         WindowsL3ClientTunPlanner.PostVerifyRestore(after, payload.Baseline!, payload.Desired!);
     }
 
@@ -277,11 +275,24 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
         return NormalizeSnapshot(document);
     }
 
-    private async ValueTask RunMutationAsync(IReadOnlyList<WindowsL3MutationOperation> operations, string operation, CancellationToken cancellationToken)
+    private async ValueTask<WindowsL3Snapshot?> RunMutationAsync(IReadOnlyList<WindowsL3MutationOperation> operations, string operation, CancellationToken cancellationToken)
     {
         CommandRequest request = BuildRequest("mutate", operations);
         CommandResult result = await RunRequestAsync(request, cancellationToken).ConfigureAwait(false);
         if (result.ExitCode != 0) throw CommandFailure(operation, result);
+        string output = result.StandardOutput.Trim();
+        if (output.Length == 0) return null;
+        MutationDto? document;
+        try
+        {
+            document = JsonSerializer.Deserialize<MutationDto>(output, JsonOptions);
+        }
+        catch (JsonException exception)
+        {
+            throw new WindowsPlatformBackendException("write.parse", "Could not parse the JSON result returned by the Windows NetTCPIP mutation: " + exception.Message, innerException: exception);
+        }
+        if (document is null || !document.Ok) throw new WindowsPlatformBackendException("write.apply", "The Windows NetTCPIP mutation result was empty or did not report success.");
+        return document.Snapshot is null ? null : NormalizeSnapshot(document.Snapshot);
     }
 
     private async ValueTask<CommandResult> RunRequestAsync(CommandRequest request, CancellationToken cancellationToken)
@@ -482,6 +493,12 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
 
     private sealed record ParsedKey(string Alias, string BaselineHash, string DesiredHash);
 
+    private sealed class MutationDto
+    {
+        public bool Ok { get; init; }
+        public SnapshotDto? Snapshot { get; init; }
+    }
+
     private sealed class SnapshotDto
     {
         public List<AdapterDto>? Adapters { get; init; }
@@ -547,27 +564,24 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
         $requestText = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('__REQUEST_BASE64__'))
         $request = ConvertFrom-Json -InputObject $requestText
 
-        if ([string]$request.op -eq 'snapshot') {
+        # Query both address families in one NetTCPIP call per object type. The previous per-family loops started
+        # seven separate CIM queries per snapshot; the client lease reservation window is fixed at 10 seconds, so
+        # every redundant round trip directly reduced the time available for the OFFER/CONFIRM platform apply.
+        function Get-Tsl3Snapshot {
             $adapters = @(Get-NetAdapter -ErrorAction Stop | Select-Object Name, InterfaceIndex, InterfaceDescription, DriverDescription, ComponentID, Status, InterfaceGuid)
-            $ipInterfaces = @()
-            foreach ($family in @('IPv4', 'IPv6')) {
-                $ipInterfaces += @(Get-NetIPInterface -AddressFamily $family -PolicyStore ActiveStore -ErrorAction Stop | Select-Object InterfaceIndex, InterfaceAlias, @{Name='AddressFamily';Expression={$family}}, NlMtu, InterfaceMetric, @{Name='ConnectionState';Expression={[string]$_.ConnectionState}}, @{Name='Dhcp';Expression={[string]$_.Dhcp}}, @{Name='RouterDiscovery';Expression={[string]$_.RouterDiscovery}}, @{Name='AutomaticMetric';Expression={[string]$_.AutomaticMetric}}, @{Name='ManagedAddressConfiguration';Expression={[string]$_.ManagedAddressConfiguration}}, @{Name='OtherStatefulConfiguration';Expression={[string]$_.OtherStatefulConfiguration}}, DadTransmits)
-            }
-            $addresses = @()
-            foreach ($family in @('IPv4', 'IPv6')) {
-                $addresses += @(Get-NetIPAddress -AddressFamily $family -PolicyStore ActiveStore -ErrorAction Stop | Select-Object InterfaceIndex, InterfaceAlias, @{Name='AddressFamily';Expression={$family}}, IPAddress, PrefixLength, @{Name='PrefixOrigin';Expression={[string]$_.PrefixOrigin}}, @{Name='SuffixOrigin';Expression={[string]$_.SuffixOrigin}}, @{Name='AddressState';Expression={[string]$_.AddressState}}, SkipAsSource)
-            }
-            $routes = @()
-            foreach ($family in @('IPv4', 'IPv6')) {
-                $routes += @(Get-NetRoute -AddressFamily $family -PolicyStore ActiveStore -ErrorAction Stop | Select-Object DestinationPrefix, InterfaceIndex, @{Name='AddressFamily';Expression={$family}}, NextHop, RouteMetric, @{Name='Protocol';Expression={[string]$_.Protocol}})
-            }
-            $result = [ordered]@{
+            $ipInterfaces = @(Get-NetIPInterface -PolicyStore ActiveStore -ErrorAction Stop | Select-Object InterfaceIndex, InterfaceAlias, @{Name='AddressFamily';Expression={[string]$_.AddressFamily}}, NlMtu, InterfaceMetric, @{Name='ConnectionState';Expression={[string]$_.ConnectionState}}, @{Name='Dhcp';Expression={[string]$_.Dhcp}}, @{Name='RouterDiscovery';Expression={[string]$_.RouterDiscovery}}, @{Name='AutomaticMetric';Expression={[string]$_.AutomaticMetric}}, @{Name='ManagedAddressConfiguration';Expression={[string]$_.ManagedAddressConfiguration}}, @{Name='OtherStatefulConfiguration';Expression={[string]$_.OtherStatefulConfiguration}}, DadTransmits)
+            $addresses = @(Get-NetIPAddress -PolicyStore ActiveStore -ErrorAction Stop | Select-Object InterfaceIndex, InterfaceAlias, @{Name='AddressFamily';Expression={[string]$_.AddressFamily}}, IPAddress, PrefixLength, @{Name='PrefixOrigin';Expression={[string]$_.PrefixOrigin}}, @{Name='SuffixOrigin';Expression={[string]$_.SuffixOrigin}}, @{Name='AddressState';Expression={[string]$_.AddressState}}, SkipAsSource)
+            $routes = @(Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop | Select-Object DestinationPrefix, InterfaceIndex, @{Name='AddressFamily';Expression={[string]$_.AddressFamily}}, NextHop, RouteMetric, @{Name='Protocol';Expression={[string]$_.Protocol}})
+            return [ordered]@{
                 adapters = @($adapters)
                 ipInterfaces = @($ipInterfaces)
                 addresses = @($addresses)
                 routes = @($routes)
             }
-            $result | ConvertTo-Json -Depth 5 -Compress
+        }
+
+        if ([string]$request.op -eq 'snapshot') {
+            Get-Tsl3Snapshot | ConvertTo-Json -Depth 5 -Compress
             exit 0
         }
 
@@ -604,7 +618,10 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
                     default { throw ('Unsupported Windows L3 client TUN mutation: ' + $kind) }
                 }
             }
-            '{"ok":true}'
+            # Return the post-mutation snapshot from the same PowerShell process: the verification read reuses the
+            # warm CIM session and saves a full PowerShell start plus four NetTCPIP queries inside the 10-second
+            # OFFER/CONFIRM window.
+            [ordered]@{ ok = $true; snapshot = (Get-Tsl3Snapshot) } | ConvertTo-Json -Depth 6 -Compress
             exit 0
         }
 
