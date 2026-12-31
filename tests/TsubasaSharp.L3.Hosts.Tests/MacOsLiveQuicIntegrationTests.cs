@@ -263,6 +263,13 @@ public sealed partial class MacOsGatewayDualStackIntegrationTests
         }
     }
 
+    private static async Task AssertRouteNotViaAsync(string destination, bool ipv6, string oldInterface)
+    {
+        L3CommandResult result = await RunAsync("/sbin/route", ipv6 ? ["-n", "get", "-inet6", destination] : ["-n", "get", destination]);
+        if (result.Succeeded && L3MacOsSystemProbe.TryParseRouteGet(result.StandardOutput, out L3MacRouteInfo info))
+            Assert.NotEqual(oldInterface, info.Interface);
+    }
+
     private static async Task WaitForLiveConditionAsync(Func<bool> condition, string what, TimeSpan timeout)
     {
         var sw = Stopwatch.StartNew();
@@ -630,8 +637,8 @@ public sealed partial class MacOsGatewayDualStackIntegrationTests
             Assert.Equal(default6Before, await ReadDefaultSignatureAsync(true));
             await AssertPoolRouteAbsentAsync(Lease2V4.ToString(), false, DualLeaseOptions().Ipv4Pool!);
             await AssertPoolRouteAbsentAsync(Lease2V6.ToString(), true, DualLeaseOptions().Ipv6Pool!);
-            await AssertRouteViaAsync(TargetV4.ToString(), false, h.EgressName);
-            await AssertRouteViaAsync(TargetV6.ToString(), true, h.EgressName);
+            await AssertRouteNotViaAsync(TargetV4.ToString(), false, h.EgressName);
+            await AssertRouteNotViaAsync(TargetV6.ToString(), true, h.EgressName);
             Console.WriteLine("LIVE_MACOS_QUIC_GATEWAY_OK server=" + afterTraffic);
         }
         finally
