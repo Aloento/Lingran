@@ -285,7 +285,7 @@ public sealed class WindowsL3WslClientEndToEndTests
         return last;
     }
 
-    private static async Task<string> RunPowerShellAsync(string command)
+    private static async Task<string> RunPowerShellAsync(string command, bool required = false)
     {
         try
         {
@@ -293,9 +293,16 @@ public sealed class WindowsL3WslClientEndToEndTests
             string stdout = await process.StandardOutput.ReadToEndAsync();
             string stderr = await process.StandardError.ReadToEndAsync();
             await process.WaitForExitAsync();
-            return (stdout + " " + stderr).Trim();
+            string combined = (stdout + " " + stderr).Trim();
+            if (required && process.ExitCode != 0) throw new XunitException("PowerShell command failed (exit=" + process.ExitCode + "): " + combined);
+            return combined;
         }
-        catch (Exception exception) { return "powershell_error=" + exception.GetType().Name + ":" + exception.Message; }
+        catch (XunitException) { throw; }
+        catch (Exception exception)
+        {
+            if (required) throw new XunitException("PowerShell command failed to start: " + exception.GetType().Name + ":" + exception.Message);
+            return "powershell_error=" + exception.GetType().Name + ":" + exception.Message;
+        }
     }
 
     private static async Task AssertUdpSilentAsync(IPAddress lease, IPAddress target, int port, int timeoutMs)
@@ -395,6 +402,7 @@ public sealed class WindowsL3WslClientEndToEndTests
         L3TunHost? clientHost = null;
         ITunDevice? preOpenedTun = null;
         var clientTunWrites = new ConcurrentQueue<string>();
+        string firewallRuleName = "TsubasaSharp-L3-Wsl-E2E-" + suffix;
         try
         {
             Emit($"WSL_E2E_ACTIVE OS={RuntimeInformation.OSDescription} elevated={Environment.IsPrivilegedProcess} msquic=1 wintun={wintunDll} stateDir={stateDir} dualStack={dualStack}");
@@ -493,6 +501,14 @@ public sealed class WindowsL3WslClientEndToEndTests
                 Assert.Contains(routes6, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix.StartsWith("2606:4700:4700::1111", StringComparison.OrdinalIgnoreCase));
                 Assert.Contains(routes6, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix.StartsWith("2606:4700:4700::1112", StringComparison.OrdinalIgnoreCase));
             }
+            // Windows Server 2025 default inbound firewall has no ICMPv4 Destination Unreachable allow rule (only
+            // Fragmentation Needed and ICMPv6), so translated port-unreachable errors are dropped before the UDP/raw
+            // sockets. The production Windows client platform deliberately does not manage firewall/WFP state; a real
+            // deployment (service/installer) must add an inbound ICMPv4 error allowance scoped to the tunnel. This
+            // temporary test rule models exactly that prerequisite on the owned adapter/lease and is removed in finally.
+            string firewallRule = await RunPowerShellAsync($"New-NetFirewallRule -Name '{firewallRuleName}' -DisplayName '{firewallRuleName}' -Description 'Temporary L3 WSL E2E inbound Destination Unreachable allowance scoped to the client tunnel lease' -Direction Inbound -Action Allow -Protocol ICMPv4 -IcmpType 3 -InterfaceAlias '{clientTunName}' -LocalAddress '{leaseV4}' -Profile Any -Enabled True -ErrorAction Stop | Out-String", required: true);
+            Assert.Matches(@"Enabled\s*:\s*True", firewallRule);
+            Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_ADDED name={firewallRuleName} protocol=ICMPv4 icmp_type=3 direction=Inbound interface={clientTunName} local_address={leaseV4} temporary=True");
             Emit($"WSL_E2E_CLIENT_READY interface='{clientHost.InterfaceName}' index={clientIndex} status='{clientStatus}' leaseV4={leaseV4} leaseV6={leaseV6} mtu={lease.Mtu} platformApplied=True server={wslIp}:{port} capture=target-and-denied-split");
 
             // ================= IPv4 UDP echo: normal Windows socket -> production capture route -> client Wintun -> QUIC -> WSL Linux gateway -> target
@@ -732,7 +748,7 @@ public sealed class WindowsL3WslClientEndToEndTests
             Assert.DoesNotContain(finalRoutes4, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == DeniedV4 + "/32");
             Emit("WSL_E2E_CLIENT_ROLLBACK_VERIFIED adapter_removed=True capture_routes_removed=True lease_addresses_removed=True");
             WriteMarker(stateDir, "client-done", "client-done");
-            Emit($"WSL_E2E_FULL_VERIFIED client_tun=True client_platform=True quic=True server_stack=wsl2_linux_kernel gateway_linux=True nat44=True tcp4_echo=True udp4_echo=True icmp4_echo=True icmp4_error=True policy_deny4=True client_rollback=True ipv6_host_e2e={dualStack} ipv6_gateway_wsl={dualStack} windows_windivert_gateway_host_path=E2E_STAGE_B_ONLY windows_server_same_topology=blocked_container_driver_install_single_host_lease_local");
+            Emit($"WSL_E2E_FULL_VERIFIED client_tun=True client_platform=True quic=True server_stack=wsl2_linux_kernel gateway_linux=True nat44=True tcp4_echo=True udp4_echo=True icmp4_echo=True icmp4_error=True policy_deny4=True client_rollback=True ipv6_host_e2e={dualStack} ipv6_gateway_wsl={dualStack} firewall_prerequisite=test_scoped_icmpv4_type3_allow_rule windows_windivert_gateway_host_path=E2E_STAGE_B_ONLY windows_server_same_topology=blocked_container_driver_install_single_host_lease_local");
         }
         catch (Exception exception)
         {
@@ -743,6 +759,7 @@ public sealed class WindowsL3WslClientEndToEndTests
         {
             if (preOpenedTun is not null) { try { await preOpenedTun.DisposeAsync(); } catch (Exception) { } }
             if (clientHost is not null) { try { await clientHost.DisposeAsync(); } catch (Exception) { } }
+            try { await RunPowerShellAsync("Remove-NetFirewallRule -Name '" + firewallRuleName + "' -ErrorAction SilentlyContinue"); } catch (Exception) { }
             try { Directory.Delete(clientStateDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
