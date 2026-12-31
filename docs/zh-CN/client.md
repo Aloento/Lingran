@@ -2,18 +2,21 @@
 
 [English](../en/client.md) | **简体中文** · [文档索引](index.md) · [快速开始](quick-start.md)
 
-`tsubasa` 是前台代理客户端。默认只监听回环地址，提供 HTTP CONNECT、SOCKS5 CONNECT，并且仅在协商成功时提供 SOCKS5 UDP ASSOCIATE。被允许的流经 QUIC-STREAM/1 送到选中的节点；没有直连回退。Windows TUN 模式单独提供，需要显式参数。
+`tsubasa` 是前台代理客户端。默认只监听回环地址，提供 HTTP CONNECT、SOCKS5 CONNECT，以及仅在协商成功后提供的 SOCKS5 UDP ASSOCIATE。允许的流通过 QUIC-STREAM/1 或显式启用的原始 IP QUIC-L3/1 路径发送到选中的节点。没有直连回退。TUN、系统代理集成和 L3 都需要显式启用参数。
+
+完整命令和参数见 [CLI 参考](cli.md)。
 
 ## 配置文件规则
 
-- UTF-8 的版本 1 JSON，至多 262,144 字节，嵌套深度至多 32。
-- 拒绝未知字段、重复字段、大小写错误的名称、注释、尾随逗号，以及需要整数处的非整数值。
-- 路径必须是绝对路径。凭据使用引用，不能直接写入令牌。
-- 除非另有说明，校验是静态的；修改配置后重启客户端。
+- UTF-8、`version: 1` 的 JSON，最大 262,144 字节，嵌套深度 32。
+- 拒绝未知字段、重复字段、大小写错误、注释、尾随逗号，以及整数字段中的非整数。
+- 所有路径必须是绝对路径。在 Windows JSON 中反斜杠写成 `\\`。
+- 密钥使用引用，绝不写原始令牌。
+- 除特别说明外，校验是静态的。修改配置后需重启客户端。
 
 ## 最小 LegacyV0 配置
 
-与[快速开始](quick-start.md)一致；按你的服务器调整路径与节点 endpoint。
+以下配置与[快速开始](quick-start.md)相同。请把路径和节点端点调整为你的服务器。
 
 ```json
 {
@@ -40,77 +43,79 @@
 | :--- | :--- | :--- |
 | `version` | 是 | 整数 `1`。 |
 | `localProxy` | 是 | 回环 HTTP/SOCKS5 入口。默认 `127.0.0.1:7890`。 |
-| `nodes` | 是 | 1–256 个远程出口节点。 |
-| `pools` | 是 | 1–64 个池，成员为已有节点 ID。 |
-| `policy` | 是 | 默认池与有序路由规则。 |
-| `dns` | 否 | 用于域名目标的显式进程内 DNS 设置。默认模式为 `system`。 |
-| `tun` | 否 | Windows TUN 捕获设置。需要显式 `run` 参数；见 [Windows TUN](windows-tun.md)。 |
-| `systemProxy` | 否 | 显式启用操作系统代理集成的开关。见[系统代理](protocols.md#系统代理)。 |
-| `lanShare` | 否 | 仅存在于 schema。CLI 拒绝启用，且不支持该功能。 |
-| `quicStream` | 否 | QUIC-STREAM/1 客户端的配置与传输调优。 |
+| `nodes` | 是 | 1–256 个远端出口节点。 |
+| `pools` | 是 | 1–64 个节点池，成员为已有节点 ID。 |
+| `policy` | 是 | 默认节点池和有序路由规则。 |
+| `dns` | 否 | 进程内显式 DNS 设置。默认模式 `system`。 |
+| `tun` | 否 | 旧版 Windows TUN 捕获设置。需要显式 `run` 参数；见 [Windows TUN 显式启用](windows-tun.md)。 |
+| `systemProxy` | 否 | 操作系统代理集成的显式开关。见[系统代理](protocols.md#系统代理)。 |
+| `lanShare` | 否 | 仅存在于 schema。启用会被拒绝，不受支持。 |
+| `quicStream` | 否 | QUIC-STREAM/1 客户端的配置档案和传输设置。 |
+| `l3` | 否 | 原始 IP QUIC-L3/1 设置。需要显式 `--l3` 参数；见 [QUIC-L3/1 主机显式启用](l3-host.md)。 |
 
 ## 本地代理
 
-`localProxy.bind` 必须是回环 IP 字面量（默认 `127.0.0.1`）；`localProxy.port` 默认 7890。客户端不是局域网共享代理。应用可以把它用作 HTTP 代理（CONNECT）或 SOCKS5 代理。只有当客户端设置了 `quicStream.enableDatagrams: true`、选中的节点在服务端设置了 `quicStream.udpExit.allow`，并且 QUIC 关联成功协商 DATAGRAM 时，才声明 SOCKS5 UDP ASSOCIATE；否则 UDP 不可用并失败关闭，TCP 不受影响。这条 UDP 路径仅限 LegacyV0；QUIC-FEC/1 只在内部用 DATAGRAM 承载 TCP 出口，不启用 UDP 出口。
+`localProxy.bind` 必须是回环 IP 字面量（默认 `127.0.0.1`）；`localProxy.port` 默认 7890。客户端不是局域网共享代理。应用可以把它用作 HTTP 代理（CONNECT）或 SOCKS5 代理。
+
+只有客户端设置 `quicStream.enableDatagrams: true`、选中的服务端通过 `quicStream.udpExit.allow` 允许 UDP，并且 QUIC 关联协商了 DATAGRAM 时，才通告 SOCKS5 UDP ASSOCIATE。否则 UDP 不可用并失败关闭；TCP 不受影响。该路径仅限 LegacyV0。QUIC-FEC/1 在内部使用 DATAGRAM 承载 TCP 出口，不开放 UDP 出口。
 
 ## 节点
 
 | 字段 | 规则 |
 | :--- | :--- |
-| `id` | 供池引用的唯一节点标识符。 |
+| `id` | 节点池引用的唯一节点标识符。 |
 | `name` | 可选显示名称。 |
-| `endpoint` | 不含 userinfo、查询或片段的 HTTPS URL。端口取决于下方配置。 |
-| `serverName` | 可选的证书校验与 SNI 主机名覆盖。默认为 endpoint 主机名。endpoint 是 IP 字面量而证书写的是主机名时使用。 |
-| `credential` | 密钥引用 `{ "kind": "environment|file|store", "name": "..." }`，保存服务端签发的 bearer 令牌。 |
+| `endpoint` | 无用户信息、查询或片段的 HTTPS URL。端口取决于配置档案。 |
+| `serverName` | 可选的证书校验和 SNI 主机名覆盖。默认使用端点主机。端点使用 IP 字面量但证书为某个主机名签发时使用。 |
+| `credential` | 保存服务端签发 bearer 令牌的密钥引用 `{ "kind": "environment\|file", "name": "..." }`。schema 标记为可选，但 CLI 主机要求每个已配置节点都有密钥引用。 |
 
-| 配置 | 节点 `endpoint` |
+| 配置档案 | 节点 `endpoint` |
 | :--- | :--- |
-| `legacyV0`（默认） | 服务端 `quicStream` 的 UDP 端点，例如 `https://edge.example.com:8443/`。它不是 cover 的 TCP 端口。 |
-| `http3Exit` | 共享 TCP/UDP 端口上的公共 cover 端点，例如 `https://edge.example.com/` 或 `https://edge.example.com:443/`。 |
+| `legacyV0`（默认） | 服务端 `quicStream` 的 UDP 端点，例如 `https://edge.example.com:8443/`。它不是伪装 TCP 端口。 |
+| `http3Exit` | 共享 TCP/UDP 端口上的公网伪装端点，例如 `https://edge.example.com/`。 |
+| `l3` | 服务端 `l3.port` 端点，例如 `https://edge.example.com:9443/`。 |
 
-CLI 支持 `environment` 与 `file` 凭据引用。`file` 需要 `--secret-file-root <dir>`；文件必须是该根目录下单个、至多 4096 字节且仅所有者可访问的文件。CLI 不支持 `store`。绝不要把原始令牌写进配置。
+CLI 支持 `environment` 和 `file` 密钥引用。`kind: "file"` 需要 `--secret-file-root <dir>`；该文件必须是根目录下仅所有者可读的单个文件，最大 4096 字节。CLI 不支持 `store` 类型。绝不把原始令牌写入配置。
 
-## 池与选择器
+## 节点池与选择器
 
-每个池有唯一 `id`、`members`（1–64 个已有节点 ID）和 `selector`：
+每个节点池有唯一 `id`、`members`（1–64 个已有节点 ID）和 `selector`：
 
 | 选择器 | 说明 |
 | :--- | :--- |
 | `auto` | 默认选择器。 |
-| `smart` | 根据出口健康与可用测量值选择。 |
-| `manual` | 固定一个节点。需要 `manualNodeId`，且必须是该池成员。 |
+| `smart` | 根据实时出口健康状态和可用测量选择。 |
+| `manual` | 固定一个节点。需要 `manualNodeId`，且必须是池成员。 |
 | `failover` | 按成员顺序使用第一个健康成员。 |
-| `loadBalance` | 在健康成员之间分配流。 |
+| `loadBalance` | 在健康成员之间分散流。 |
 
-出口健康状态来自运行时真实出口。新流会跳过不健康的出口；已有流不会在中途改道。策略始终选择池与节点；池成员关系在加载时校验。
+出口健康状态来自实时运行中的出口。新流跳过不健康出口；已有流不会在中途改路由。策略总是先选择节点池再选择节点；加载时校验池成员关系。
 
 ## 策略与规则
 
-`policy` 字段：
-
 | 字段 | 规则 |
 | :--- | :--- |
-| `defaultPool` | 必填；必须引用已有池。隐式终点路由把未匹配流量送到这里。 |
-| `ruleSetIds` | 可选；0–64 个规则使用的规则集 ID。 |
-| `rulesVersion` | `rules` 非空时必填且必须为 `1`。 |
+| `defaultPool` | 必填；必须引用已有节点池。未匹配流量发送到这里。 |
+| `ruleSetIds` | 可选；0–64 个规则引用的规则集 ID。 |
+| `rulesVersion` | 当 `rules` 非空时必填，且必须为 `1`。 |
 | `rules` | 可选；1–128 条规则。每条有唯一 `id`、非空 `match` 和 `action`。 |
 
-`action` 为 `block`、`reject` 或 `route`。`route` 需要 `pool`；`block` 与 `reject` 不能带 `pool`。规则按顺序求值，首个匹配生效。缺失或未知的事实会让规则被跳过，而不是匹配。
+`action` 为 `block`、`reject` 或 `route`。`route` 需要 `pool`；`block` 与 `reject` 不得带 `pool`。规则按顺序求值，第一条匹配者生效。缺失或未知的事实会使规则被跳过，而不是匹配。
 
-`match` 是一个对象，可包含以下一个或多个字段（同一列表内的值取 OR；不同字段之间取 AND）：
+`match` 包含一个或多个字段。同一列表内的值取 OR；不同字段取 AND：
 
 | 匹配字段 | 值 |
 | :--- | :--- |
-| `domainExact` | 至多 64 个精确域名。 |
-| `domainSuffix` | 至多 64 个域名后缀。 |
-| `destinationCidr` | 至多 64 个 CIDR 前缀。 |
-| `destinationPorts` | 至多 64 个端口，每个 1–65535。 |
+| `domainExact` | 最多 64 个精确域名。 |
+| `domainSuffix` | 最多 64 个域名后缀。 |
+| `destinationCidr` | 最多 64 个 CIDR 前缀。 |
+| `destinationPorts` | 最多 64 个端口，每个 1–65535。 |
 | `transport` | `tcp` 或 `udp`。 |
 | `ruleSet` | 在 `ruleSetIds` 中声明的规则集 ID；可选 `ruleSetVersion`。 |
 
-每个列表都必须非空且值不重复。内置安全保护：回环、链路本地、组播、广播、源/本机地址和平台保留范围受保护且仅直连；私有范围（`10.0.0.0/8`、`100.64.0.0/10`、`172.16.0.0/12`、`192.168.0.0/16`、`fc00::/7`）默认直连，除非更早的显式 RuleBased 路由覆盖它们。CLI 宿主只会把选中出口的 `route` 决策交给连接层；受保护、`block` 与 `reject` 决策绝不会成为直连绕过。
+每个列表必须非空且值互异。内置保护使回环、链路本地、多播、广播、源/本地地址和平台保留范围保持受保护或仅直连。私有范围（`10.0.0.0/8`、`100.64.0.0/10`、`172.16.0.0/12`、`192.168.0.0/16`、`fc00::/7`）默认直连，除非更早的显式 `route` 规则覆盖它们。CLI 主机只会把 `route` 决策发往选中的出口；受保护、`block` 和 `reject` 决策绝不会成为直连绕过。
 
-使用内嵌 `airlane-ads` 规则集的策略示例：
+使用内置规则集的策略示例（插入顶层对象）：
 
 ```json
 "policy": {
@@ -135,15 +140,15 @@ CLI 支持 `environment` 与 `file` 凭据引用。`file` 需要 `--secret-file-
 
 ### 规则集
 
-内嵌目录为发布 `v20261227`，含 16 个规则集：`airlane-cn`、`airlane-ads`、`airlane-gfw`、`airlane-google`、`airlane-microsoft`、`airlane-apple`、`airlane-ai`、`airlane-streaming`、`airlane-gaming`、`airlane-social`、`airlane-dev`、`airlane-private`、`airlane-iran`、`airlane-iran-blocked`、`airlane-russia`、`airlane-ru-blocked`。规则集订阅使用 GitHub HTTPS 与摘要；不使用离线发布者签名或固定签名密钥。规则集匹配基于证据，缺少事实的规则会被跳过。
+内置目录为版本 `v20261227`，共 16 个规则集：`airlane-cn`、`airlane-ads`、`airlane-gfw`、`airlane-google`、`airlane-microsoft`、`airlane-apple`、`airlane-ai`、`airlane-streaming`、`airlane-gaming`、`airlane-social`、`airlane-dev`、`airlane-private`、`airlane-iran`、`airlane-iran-blocked`、`airlane-russia`、`airlane-ru-blocked`。规则源使用 GitHub HTTPS 和摘要；没有离线发布者签名或固定签名密钥。匹配基于证据，缺少事实的规则会被跳过。
 
-- `tsubasa rule-sets-bootstrap --store <dir>` 离线使用内嵌目录初始化本地存储。
+- `tsubasa rule-sets-bootstrap --store <dir>` 从内置目录离线初始化本地存储。
 - `--rule-set-store <dir>` 在 `check-config` 与 `simulate-policy` 中以只读方式加载持久化存储，在 `run` 启动时加载。
-- `run` 运行期间，订阅调度器在到期时检查获授权的 GitHub 订阅源；被采纳的更新在下次启动生效，不支持热重载。每个存储只能有一个写入者（没有操作系统锁）。
+- `run` 期间，规则源调度器到期时检查授权的 GitHub 源。采用的更新在下次启动生效；没有热重载。每个存储只保留一个写入者（没有 OS 锁）。
 
 ## DNS
 
-`dns.mode` 为 `system`（默认）或 `custom`。CLI 中域名目标需要 `custom` DNS；使用 `system` 模式时请使用 IP 字面量或配置自定义 DNS。显式自定义 DNS 绝不回退到操作系统解析器；解析出的每个 A/AAAA 地址都会重新经过策略求值。解析在进程内完成，不启动 DNS 监听器。
+`dns.mode` 为 `system`（默认）或 `custom`。CLI 中域名目标需要 `custom` DNS；使用 `system` 模式时请用 IP 字面量，或配置自定义 DNS。显式自定义 DNS 配置绝不回退到 OS 解析器，解析出的每个 A/AAAA 地址都会重新按策略评估。解析在进程内进行；不启动 DNS 监听器。
 
 `custom` 模式需要 1–16 个 `pools`、一个 `defaultPool`，以及每个池 1–8 个 `upstreams`：
 
@@ -153,9 +158,9 @@ CLI 支持 `environment` 与 `file` 凭据引用。`file` 需要 `--secret-file-
 | `dot` | `host`：主机名或 IP 字面量；可选 `port`（默认 853）。 |
 | `udp` / `tcp` | `address`：IP 字面量；可选 `port`（默认 53）。 |
 
-加密 DNS（`doh` 与 `dot`）需要 `--dns-trust-root <file>`。该信任包会替换加密 DNS 的平台信任根，必须能验证 DNS 端点服务器的 TLS 证书；它与 QUIC 的 `--trust-root` 是分开的。CLI schema 没有 DNS bootstrap 地址字段，因此基于主机名的 DoH/DoT 端点会以 `bootstrap_required` 失败关闭；当前请在 `doh` URL 或 `dot.host` 中使用 IP 字面量。`fakeIp` 仅存在于 schema：CLI 会以 `cli.dns_fakeip_unsupported` 拒绝它。
+加密 DNS（`doh` 与 `dot`）需要 `--dns-trust-root <file>`。该包为加密 DNS 替换平台信任根，必须能校验 DNS 端点的 TLS 证书；QUIC 的 `--trust-root` 与之独立。CLI schema 没有 DNS bootstrap 地址字段，因此基于主机名的 DoH/DoT 端点会以 `bootstrap_required` 失败关闭；请在 `doh` URL 或 `dot.host` 中使用 IP 字面量。`fakeIp` 仅存在于 schema，会被 `cli.dns_fakeip_unsupported` 拒绝。
 
-使用 IP 字面量 DoT 上游的自定义 DNS 示例。请通过 `--dns-trust-root <file>` 传入单独为 DoT 服务器准备的 PEM 信任包；对 `1.1.1.1:853`，该信任包必须信任 Cloudflare 的 DoT 证书（例如包含其证书链对应的公共根 CA）。不要传入快速开始中为 QUIC 服务器创建的私有 `ca.pem`，除非它确实签发了该 DoT 服务器的证书。
+使用 IP 字面量上游的自定义 DNS 示例。为 DoT 服务器单独传入 PEM 信任包 `--dns-trust-root <file>`；对于 `1.1.1.1:853`，它必须信任 Cloudflare 的 DoT 证书。除非快速开始中的私有服务端 CA 确实签发了 DNS 服务器证书，否则不要传入它。
 
 ```json
 "dns": {
@@ -175,22 +180,38 @@ CLI 支持 `environment` 与 `file` 凭据引用。`file` 需要 `--secret-file-
 
 ## QUIC-STREAM/1 设置
 
-| 字段 | 默认值 | 允许值 |
+| 字段 | 默认值 | 规则 |
 | :--- | :--- | :--- |
-| `profile` | `legacyV0` | `legacyV0`、`http3Exit`。必须与服务端一致；没有回退。 |
-| `lookProfile` | 省略（平台 MsQuic 外观） | `u2Look` 仅允许与 `profile: http3Exit` 搭配；选择受管、仅客户端的 QUIC 外观栈（QuicLook M4），不会静默回退。它拒绝显式接收窗口/缓冲调优、`congestionControl: bbr` 与 `enableDatagrams`。测得回环吞吐在大流量下仍比原生 MsQuic 慢约 2 倍；不声明速度优势或最终抗检测资格，且 u2Look 的抗检测评估尚未通过。 |
-| `enableDatagrams` | `false` | `true` 为 LegacyV0 UDP 出口显式启用客户端 DATAGRAM 协商，且 `fec.enabled: true` 时必须设置。它本身不会开启 UDP：UDP 还需服务端 `udpExit.allow`；QUIC-FEC/1 还需两端 `fec.enabled`。`http3Exit` 下被拒绝。 |
-| `fec` | 省略；`enabled: false` | QUIC-FEC/1 设置（`enabled`、`tcpFec`、`udpFec` 与调优字段）。`enabled: true` 进入独立的仅 TCP `ts1-quic-fec/1` 配置，需要 `enableDatagrams: true` 且服务端 `fec.enabled: true`。`tcpFec` 必须保持 `true`；`udpFec` 必须保持 `false`（UDP CDF 未实现）。仅客户端的 `allowPlainFallback` 只可在发送 bearer 前因 ALPN `0x178` 被拒时重试普通 v1。字段与范围见 [QUIC-FEC/1](quic-fec.md)。 |
-| `streamReceiveWindowBytes` | 16777216 | 2 的幂，1 MiB 至 64 MiB。 |
-| `streamReceiveBufferBytes` | 65536 | 4 KiB 至 1 MiB。 |
-| `connectionFlowControlWindowBytes` | 67108864 | 2 的幂，4 KiB 至 256 MiB；不小于流窗口。 |
-| `congestionControl` | `cubic` | `cubic`、`bbr`。 |
+| `profile` | `legacyV0` | `legacyV0` 或 `http3Exit`。必须与服务端配置档案一致；没有回退。 |
+| `lookProfile` | 省略 | `u2Look` 只能与 `profile: http3Exit` 一起使用。它选择仅客户端受管的 look 栈，没有静默回退，固定接收窗口、缓冲和连接窗口值，只允许 `cubic`，并拒绝 `enableDatagrams`。大文件回环吞吐仍比原生 MsQuic 慢约 2 倍；反探测资格尚未通过。 |
+| `enableDatagrams` | `false` | 为 LegacyV0 UDP 出口启用客户端 DATAGRAM 协商，也是 `fec.enabled` 或 `udpFec.enabled` 为 true 时的必需项。UDP 仍需服务端 `udpExit.allow`。与 `http3Exit` 一起被拒绝。 |
+| `fec` | 省略；`enabled: false` | QUIC-FEC/1 TCP 配置档案。`enabled: true` 需要 `enableDatagrams: true` 和服务端 `fec.enabled: true`。`tcpFec` 必须保持 `true`，`udpFec` 必须保持 `false`。仅客户端的 `allowPlainFallback` 只在服务端于 bearer 之前拒绝 FEC ALPN 时重试普通 v1。调优见 [QUIC-FEC/1](quic-fec.md)。 |
+| `udpFec` | 省略；`enabled: false` | QUIC-UDP-FEC/1 修复。`enabled: true` 需要 `enableDatagrams: true`、服务端 `udpFec.enabled: true` 和 `udpExit.allow`，与 `http3Exit` 一起被拒绝。不能与 `fec.enabled` 组合。调优见 [QUIC-UDP-FEC/1](quic-udp-fec.md)。 |
+| `streamReceiveWindowBytes` | 16777216 | 1 MiB 到 64 MiB 的 2 的幂。 |
+| `streamReceiveBufferBytes` | 65536 | 4 KiB 到 1 MiB。 |
+| `connectionFlowControlWindowBytes` | 67108864 | 4 KiB 到 256 MiB 的 2 的幂；不小于流窗口。 |
+| `congestionControl` | `cubic` | `cubic` 或 `bbr`。 |
 
-配置契约与 UDP 上限见[协议与功能](protocols.md)。QUIC-FEC/1 未接入 Desktop。`run` 与 `check-config` 接受 `--quic-fec`/`--no-quic-fec` 与 `--quic-fec-*` 调优参数，覆盖本次运行的 `quicStream.fec`；`--quic-fec-udp` 与 `--no-quic-fec-tcp` 失败关闭。不声明吞吐或抗检测优势。
+配置档案行为见[协议与模式](protocols.md)。`run` 和 `check-config` 接受 `--quic-fec`/`--no-quic-fec`、`--quic-udp-fec`/`--no-quic-udp-fec` 及其调优参数，按次覆盖 `quicStream.fec` 与 `quicStream.udpFec`。未知或不支持的 FEC 开关会失败关闭。不声明吞吐或反探测优势。
 
-## TUN（需要显式参数）
+## QUIC-L3/1 原始 IP 显式启用
 
-schema 接受 `tun` 段，但普通 `run` 与 `check-config` 会拒绝它（`client_host.unsupported_capability`）。TUN 只能通过显式 `run --tun-adapter <name> --tun-state-dir <dir>` 参数运行，配置必须是数值 IPv4 的 split 或 full 且 `includeIpv6: false`，并需要 Wintun DLL 与提升权限。TUN 拒绝自定义 DNS、`systemProxy.enabled` 与 `--rule-set-store`。它只承载数值 IPv4 TCP；见 [Windows TUN 显式启用](windows-tun.md)。另有一条独立的显式启用 QUIC-L3/1 原始 IP 路径，使用 `l3` 段加 `run --l3 --l3-state-dir <dir>`（不是 `tun` 段）；见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
+`l3` 段是独立的原始 IP 主机路径，不使用旧版 `tun` 段。配置 `l3` 时，`check-config` 和 `run` 必须带 `--l3 --l3-state-dir <absolute-directory>`，且 `run` 还需要 `--trust-root <file>`。没有 `l3` 段却提供这些参数会被拒绝。`l3` 与已配置的 `tun`、`systemProxy.enabled`、非 system DNS 和 Fake-IP 冲突；不与 `quicStream` 冲突。
+
+```json
+"l3": {
+  "nodeId": "edge-a",
+  "port": 9443,
+  "capture": { "mode": "split", "routes": ["203.0.113.0/24"] },
+  "interfaceName": "tsl3c0"
+}
+```
+
+`capture.mode` 为 `split`（默认；1–128 条规范且唯一的路线）或 `full`（不允许 `routes`；捕获 `0.0.0.0/0` 和 `::/0`）。`requestedMtu` 默认 1500（1280–1500）；`captureTable` 默认 51820；`bypassRuleBasePriority` 默认 16000，`dispatchRulePriority` 默认 17000。Linux、Windows 和 macOS 都有客户端地址/路由后端，但测试证据和限制各不相同；见 [QUIC-L3/1 主机显式启用](l3-host.md)。
+
+## Windows TUN 显式启用
+
+schema 接受 `tun` 段，但普通 `run` 和 `check-config` 会拒绝它（`client_host.unsupported_capability`）。旧版 TUN 仅在 Windows 上通过显式 `run --tun-adapter <name> --tun-state-dir <dir>` 参数运行，可选 `--tun-create` 和 `--tun-wintun-dll <file>`，要求数字 IPv4 的 split 或 full 配置且 `includeIpv6: false`、Wintun 0.14.1 和提权终端。TUN 拒绝自定义 DNS、`systemProxy.enabled` 和 `--rule-set-store`。它只承载数字 IPv4 TCP。自动化测试仅使用注入替身；没有验证真实 Wintun 或路由变更。见 [Windows TUN 显式启用](windows-tun.md)。
 
 ```json
 "tun": {
@@ -202,34 +223,37 @@ schema 接受 `tun` 段，但普通 `run` 与 `check-config` 会拒绝它（`cli
 
 ## 系统代理
 
-设置 `systemProxy.enabled: true` 需要按次同意参数：`--system-proxy-consent <windows|linux-gnome|macos>` 与 `--system-proxy-app-data <已存在的绝对目录>`；macOS 还需要 `--system-proxy-service <name>`。在 `systemProxy.enabled` 为 false 时提供这些参数会被拒绝。正常退出会恢复原设置；`system-proxy-restore` 与 `system-proxy-recover` 是显式维护命令。尚未验证真实操作系统代理变更。见[系统代理](protocols.md#系统代理)。
+设置 `systemProxy.enabled: true` 需要按次同意参数：`--system-proxy-consent <windows|linux-gnome|macos>` 与 `--system-proxy-app-data <existing-absolute-directory>`；macOS 还需要 `--system-proxy-service <name>`。在 `systemProxy.enabled` 为 false 时提供这些参数会被拒绝。正常退出会恢复原设置；`system-proxy-restore` 与 `system-proxy-recover` 是显式维护命令。尚未验证真实操作系统代理变更。见[系统代理](protocols.md#系统代理)。
 
 ## 命令参考
 
 ```text
 tsubasa help
-tsubasa check-config --config <file> [--secret-file-root <dir>] [--rule-set-store <dir>]
-tsubasa check-config --config <file> --check-secrets --trust-root <file>
-tsubasa run --config <file> --trust-root <file> [--dns-trust-root <file>]
+tsubasa check-config --config <file> [options]
+tsubasa run --config <file> [options]
 tsubasa simulate-policy --config <file> --facts <file> [--rule-set-store <dir>]
 tsubasa rule-sets-bootstrap --store <dir>
-tsubasa system-proxy-restore  --system-proxy-consent <mode> --system-proxy-app-data <dir> [--system-proxy-service <name>]
-tsubasa system-proxy-recover  --system-proxy-consent <mode> --system-proxy-app-data <dir> [--system-proxy-service <name>]
+tsubasa network-tuning status
+tsubasa network-tuning apply --consent [--persist]
+tsubasa network-tuning restore --consent
+tsubasa system-proxy-restore --system-proxy-consent <mode> --system-proxy-app-data <dir> [--system-proxy-service <name>]
+tsubasa system-proxy-recover --system-proxy-consent <mode> --system-proxy-app-data <dir> [--system-proxy-service <name>]
 ```
 
 | 命令 | 行为 |
 | :--- | :--- |
-| `check-config` | 校验配置但不绑定套接字。普通模式不解析凭据也不检查 TLS 连接。`--check-secrets` 会解析凭据并组合真实客户端宿主，因此需要 `--trust-root`；使用加密 DNS 时还需要 `--dns-trust-root`。 |
-| `run` | 启动回环代理（或显式 TUN 模式）。需要 `--trust-root`。信任根文件是包含 1–64 个 `CERTIFICATE` 块的 UTF-8 PEM，至多 1 MiB，会替换平台信任，绝不存入配置。 |
-| `simulate-policy` | 对合成流量事实做离线 what-if 求值；不打开套接字、不做 DNS、不读取密钥，也不运行规则集订阅。 |
-| `rule-sets-bootstrap` | 离线从内嵌目录初始化规则集存储。 |
+| `check-config` | 校验配置但不绑定套接字。普通模式不解析密钥，也不检查 TLS 连接。`--check-secrets` 解析密钥并组合真实主机，因此需要 `--trust-root <file>`；加密 DNS 还需要 `--dns-trust-root <file>`。 |
+| `run` | 启动回环代理，或显式 TUN/L3 路径。需要 `--trust-root <file>`。信任根文件是 UTF-8 PEM，包含 1–64 个 `CERTIFICATE` 块，最大 1 MiB，并替换平台信任。 |
+| `simulate-policy` | 对合成流事实做离线假设评估；不打开套接字、不访问 DNS 或密钥，也不运行规则源。 |
+| `rule-sets-bootstrap` | 不访问网络，从内置目录初始化规则集存储。 |
+| `network-tuning` | 仅 Linux 的状态、应用和恢复；见 [Linux 网络调优](protocols.md#linux-网络调优)。 |
 | `system-proxy-restore` / `system-proxy-recover` | 使用显式同意参数恢复正常或中断的操作系统代理事务。 |
 
-退出码：成功或正常退出为 `0`，配置/运行时失败为 `1`，用法错误为 `2`。错误以 `error: <code> [<json-path>]: <message>` 写入 stderr。按 Ctrl+C 后客户端停止并释放监听器。
+退出码：`0` 表示成功或干净关闭，`1` 表示配置/运行失败，`2` 表示用法错误。错误以 `error: <code> [<json-path>]: <message>` 输出到 stderr。完整参数列表见 [CLI 参考](cli.md)。Ctrl+C 时客户端停止并释放监听器。常见失败见[故障排查](troubleshooting.md)。
 
 ## 离线模拟策略
 
-`simulate-policy` 使用严格流量事实：版本 1，1–256 条流，至多 262,144 字节。每条流可包含 `domain`、`destinationAddress`、`sourceAddress`、`destinationPort`、`sourcePort` 和 `transport`（`tcp` 或 `udp`）；不接受其他字段。
+`simulate-policy` 使用严格的流事实文件，版本 1，1–256 条流，最大 262,144 字节。流可包含 `domain`、`destinationAddress`、`sourceAddress`、`destinationPort`、`sourcePort` 和 `transport`（`tcp` 或 `udp`）；不接受其他字段。
 
 ```json
 {
@@ -241,14 +265,15 @@ tsubasa system-proxy-recover  --system-proxy-consent <mode> --system-proxy-app-d
 }
 ```
 
-报告会列出决策、选择器结果与规则解释。它假定所有合成出口健康、测量值未知，并为每条流使用全新的粘性状态。模拟得到的 `route` 不是连接授权；只有真实运行时调度才使用实时出口健康。
+报告列出决策、选择器结果和规则解释。它假定合成出口健康且测量未知，并为每条流使用全新的粘性状态。模拟的 `route` 不是连接授权；只有真实运行时调度才使用实时出口健康状态。
 
-## 此客户端不提供的内容
+## 此客户端尚不支持
 
 - 局域网共享：`lanShare.enabled` 会被拒绝。
-- CLI 上的 Fake-IP：schema 有该字段，但会被拒绝。
-- 系统级默认 VPN 或透明代理：默认只运行回环代理；TUN 与系统代理模式均为显式启用。
-- 中继跳、L3 转发与完整的移动 VPN 应用：见[状态与限制](status.md)。独立的显式启用 QUIC-L3/1 原始 IP 宿主路径（IPv4/IPv6、内核处理 ICMP、Linux/macOS 14+ 内核服务端网关与 Windows WinDivert Model R2 网关、Linux/Windows/macOS 客户端路由/地址后端）见 [QUIC-L3/1 宿主显式启用](l3-host.md)；macOS 网关为双栈，并针对 XNU 丢弃 IPv4 Fragmentation Needed 的问题提供范围受控的有界 C# 回退（真实门禁运行 52879994546 通过；macOS 真实服务端网关 + MsQuic 客户端会话原始包切片已在运行 52956904443 通过，路由化 L3TunHost 客户端 + 网关端到端仍受单一 XNU FIB 阻塞，不接受为 M2-M），Windows 网关使用操作者提供的 WinDivert 2.2.2（不是 WFP 内核 NAT；LGPL/发布批准仍待完成）。Linux 客户端全链端到端门禁已在评审 tip `0b99e044` 于 2026-12-30 通过（真实 TUN + `L3TunHost` + QUIC + 内核网关 + 真实 TCP/UDP/ICMP 目标，含干净 `StopAsync` 回滚）。Windows 与 macOS 客户端后端有真实 Wintun/utun 地址/路由事务门禁；Windows 客户端经 WSL2 Linux 内核网关在 CI `52966391122`（tip `afe19e14`）通过双栈 IPv4+IPv6 套接字级端到端（UDP4/TCP4/ICMPv4 echo 与转换 ICMPv4 差错；UDP6/TCP6/ICMPv6 echo 与转换 ICMPv6 差错；策略拒绝与干净回滚；带测试限域 IPv6 默认路径 fixture 与已校验移除的限域 ICMPv4 type 3 / ICMPv6 type 1 防火墙规则），Windows WinDivert 服务端网关在 CI `52957182717`（tip `10541758`）中通过与 WSL2 Linux 客户端的真实双栈宿主路径门禁（相同协议覆盖、策略拒绝与客户端/网关回滚）。历史单宿主部分运行 `52821799186` 记录在 l3-host.md。Windows 客户端 -> Windows WinDivert 服务端同拓扑路径与 Windows/macOS full-tunnel 仍未证明；这两个平台的 full-tunnel/IPv6 绕过路由仅有计划/伪系统覆盖，不声明路由化 macOS `L3TunHost` 客户端 + 网关流量运行（实时服务端网关 + MsQuic 客户端会话原始包切片已在运行 52956904443 通过），且 macOS 不增加签名或 DNS 接管。Relay 与面向用户的非显式启用 L3 转发运行时未交付。Android 客户端基础仅构建已验证（共享客户端 v1 配置加载、真实 `L3QuicTunClient`/`L3QuicClientSession` 接线、感知捕获的 TUN 计划与有界重连；CI run `52746219529`），尚未在 Android 上做运行时验证，配置缺失/无效或原生预检失败时失败关闭。iOS 客户端基础把操作者置入 App Group 的 L3 配置、信任根与凭据文件接入共享 QUIC-L3/1 客户端（`L3QuicTunClient`/`L3QuicClientSession`）、生产 `NETunnelProviderManager` 控制器与基于 `NEPacketTunnelFlow` 的 `NEPacketTunnelProvider`，并链接 CI 构建的固定静态 MsQuic/OpenSSL 归档；它只通过未签名模拟器构建与 55 个托管测试验证。尚未在设备或模拟器上运行，未签名也未配置 provisioning，没有配置导入 UI；配置缺失或无效时在启动隧道前失败关闭。
+- CLI 的 Fake-IP：schema 字段存在，但会被拒绝。
+- 系统级默认 VPN 或透明代理：默认只运行回环代理；TUN、L3 和系统代理模式均为显式启用。
+- 中继跳数和完整的移动端 VPN 应用：见[状态与限制](status.md)。
+- Windows/macOS 全隧道 L3 或 Windows 客户端到 Windows 服务端 L3 已获证明的说法：这些路径仍未资格验证。见 [QUIC-L3/1 主机显式启用](l3-host.md)。
 
 ---
 

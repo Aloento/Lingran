@@ -2,19 +2,22 @@
 
 [English](../en/server.md) | **简体中文** · [文档索引](index.md) · [快速开始](quick-start.md)
 
-`TsubasaSharp.ServerHost` 是参考出口服务器。它在 1–8 个 HTTPS **cover**（伪装）监听器上提供站点，并在配置了 `quicStream` 时接受经过认证的 QUIC 出口流。没有 `quicStream` 时服务器只提供 cover，不是代理出口。服务器以前台进程运行，没有系统服务包装或安装器。
+`TsubasaSharp.ServerHost` 是参考出口服务器。它始终提供 HTTPS **伪装站点**，并可开放 QUIC-STREAM/1 出口（`quicStream`）或原始 IP 的 QUIC-L3/1 出口（`l3`）。两个配置段互斥；两者都未配置时，服务器只提供伪装站点，不是代理出口。服务器在前台运行，没有服务包装器或安装程序。
+
+完整参数和退出码见 [CLI 参考](cli.md)。原始 IP 路由见 [QUIC-L3/1 主机显式启用](l3-host.md)。
 
 ## 配置文件规则
 
-- UTF-8 的版本 1 JSON，至多 262,144 字节，嵌套深度至多 32。
-- 拒绝未知字段、重复字段、大小写错误的名称、注释、尾随逗号，以及需要整数处的非整数值。
-- 路径必须是绝对路径。密钥只能写成引用，不能把原始值放进文档。
-- 除非另有说明，校验是静态的；修改文件后重启服务器才会生效。
-- 失败时 CLI 向 stderr 打印 `error: <code> [<json-path>]: <message>` 并以非零状态退出。
+- UTF-8、`version: 1` 的 JSON，最大 262,144 字节，嵌套深度 32。
+- 拒绝未知字段、重复字段、大小写错误、注释、尾随逗号，以及整数字段中的非整数。
+- 所有路径必须是绝对路径。在 Windows JSON 中反斜杠写成 `\\`，例如 `C:\\tsubasa\\pki\\server.pem`。
+- 密钥只使用引用，绝不把原始值写进配置。
+- 除特别说明外，校验是静态的。修改文件后需重启服务器才会生效。
+- 失败时 CLI 向 stderr 输出 `error: <code> [<json-path>]: <message>`，并以非零码退出。
 
-## 完整的 LegacyV0 示例
+## 完整 LegacyV0 示例
 
-此示例与[快速开始](quick-start.md)结构相同，使用 Windows 路径；请替换成主机上的绝对路径。下文的 [HTTP/3](#http3-cover-配置) 与 [UDP](#udp-datagram-显式启用) 小节展示显式启用的片段。
+以下结构与[快速开始](quick-start.md)相同，使用 Windows 路径。请替换为你主机上的绝对路径。下文的 [HTTP/3 伪装配置](#http3-伪装配置)、[UDP](#udp-datagram-显式启用) 和 [FEC](#quic-fec1-tcp-显式启用) 小节给出显式启用片段。
 
 ```json
 {
@@ -45,79 +48,81 @@
 
 ## 顶层字段
 
-| 字段 | 必填 | 类型与规则 |
+| 字段 | 必填 | 规则 |
 | :--- | :--- | :--- |
 | `version` | 是 | 整数 `1`。 |
-| `domains` | 是 | 1–32 个不重复的小写 ASCII 主机名，每个至多 253 个字符。把客户端使用的公共主机名放在这里。 |
-| `listeners` | 是 | 1–8 个 HTTPS cover 监听器。每个包含唯一的 `id`、IP 字面量 `bind` 和 1–65535 的 `port`。两个监听器不能使用相同的绑定地址和端口。允许 `0.0.0.0`。 |
-| `certificate` | 是 | 证书来源。见[证书](#证书)。 |
-| `cover` | 是 | 未认证的 HTTPS 请求看到的内容。见[cover 模式](#cover-模式)。 |
-| `quicStream` | 否 | 启用 QUIC-STREAM/1 出口服务。见 [QUIC-STREAM/1 出口](#quic-stream1-出口)。省略时服务器只提供 cover。 |
+| `domains` | 是 | 1–32 个唯一的小写 ASCII 主机名，每个最多 253 个字符。填写客户端使用的公网主机名。 |
+| `listeners` | 是 | 1–8 个 HTTPS 伪装站点监听器。每个有唯一 `id`、IP 字面量 `bind` 和 1–65535 的 `port`。两个监听器不得使用相同的绑定地址和端口。允许 `0.0.0.0`。 |
+| `certificate` | 是 | 证书来源；见[证书](#证书)。 |
+| `cover` | 是 | 未认证 HTTPS 请求看到什么；见[伪装站点](#伪装站点)。 |
+| `quicStream` | 否 | QUIC-STREAM/1 出口服务，包括 TCP/UDP 和可选配置档案。与 `l3` 互斥。 |
+| `l3` | 否 | 原始 IP 的 QUIC-L3/1 出口。与 `quicStream` 互斥。见 [QUIC-L3/1 主机显式启用](l3-host.md)。 |
 
 ## 证书
 
-`certificate.kind` 选择一种结构：
+`certificate.kind` 选择一种形式：
 
 | 类型 | 字段 | 说明 |
 | :--- | :--- | :--- |
-| `manualPem` | `certificate`（文件引用）、`privateKey`（文件引用），可选 `privateKeyPassword`（密钥引用） | 当前 CLI 的实用方式。`check-config` 与 `serve` 都必须带 `--allow-external-certificate-files`。 |
-| `manualPfx` | `file`（文件引用），可选 `password`（密钥引用） | 当前 CLI 的实用方式。同样需要上述参数并通过权限检查。 |
-| `selfSigned` | `acknowledgeRisk: true` | 每次启动都会生成新的临时证书。风险高，不适合需要跨重启固定信任的客户端。 |
-| `acme` | ACME 账户、目录、状态、验证与续期字段 | ServerHost 中显式启用的宿主自持 ACME 生命周期。需要显式 `termsOfServiceAgreed: true`、`allowIssuance: true`、账户密钥引用、HTTPS `directoryUrl`、私有 `stateDirectory`、验证与续期设置。公共 CA 签发与实时 DNS 验证尚未经过资格验证；没有专用的 ACME CLI 管理命令。本指南使用手动 PEM/PFX。字段细节见 [Config README](../../src/TsubasaSharp.Config/README.md)。 |
+| `manualPem` | `certificate`（文件引用）、`privateKey`（文件引用）、可选 `privateKeyPassword`（密钥引用） | 实用的 CLI 路径。`check-config` 和 `serve` 都必须带 `--allow-external-certificate-files`。 |
+| `manualPfx` | `file`（文件引用）、可选 `password`（密钥引用） | 实用的 CLI 路径。需要相同的参数和权限检查。 |
+| `selfSigned` | `acknowledgeRisk: true` | 每次启动生成临时的全新证书。风险高；不适合需要跨重启固定信任的客户端。 |
+| `acme` | 账户、目录、状态、质询和续期字段 | 默认关闭的宿主自有 ACME 生命周期。需要显式 `termsOfServiceAgreed: true`、`allowIssuance: true`、账户密钥引用、HTTPS `directoryUrl`、私有 `stateDirectory`、质询和续期设置。公共 CA 签发与实时 DNS 验证尚未资格验证，也没有专用 ACME CLI 管理。本指南使用手动 PEM/PFX。字段见 [Config README](../../src/TsubasaSharp.Config/README.md)。 |
 
-证书字段接受两种引用形式。文件引用为 `{ "path": "<绝对路径>" }`：直接读取该绝对路径，不会在 `--secret-file-root` 下解析。密钥引用为 `{ "kind": "environment|file", "name": "..." }`；`manualPem` 与 `manualPfx` 可用它代替路径，`privateKeyPassword` 与 `password` 始终使用这种形式。CLI 支持 `environment` 与 `file` 密钥类型，拒绝 `store`。使用 `kind: "file"` 时必须传入 `--secret-file-root <dir>`；该密钥必须是根目录下单个、至多 4096 字节且仅所有者可访问的文件。`manualPem` 与 `manualPfx` 无论使用路径还是密钥引用，都需要 `--allow-external-certificate-files`。
+文件引用是 `{ "path": "<absolute path>" }`：直接读取，不在 `--secret-file-root` 下解析。密钥引用是 `{ "kind": "environment|file", "name": "..." }`。手动证书材料接受两种形式；密码字段总是使用密钥引用。CLI 解析 `environment` 和 `file`，拒绝 `store`。`kind: "file"` 需传 `--secret-file-root <dir>`；密钥必须是该根目录下仅所有者可读的单个文件，最大 4096 字节。
 
-证书和私钥文件都必须仅所有者可访问。在 Windows 上 ACL 只能允许当前用户、`SYSTEM` 和 `Administrators`；在 Unix 上清除组和其他用户权限（`chmod 600`）。服务器会直接检查两个文件，而不只是文件夹；任一文件权限过宽都会报告 `host.certificate_preflight_failed`。证书必须对客户端使用的主机名有效（SAN 与 `serverAuth` EKU）。复制即用命令见[快速开始：保护 TLS 文件](quick-start.md#保护-tls-文件)。
+证书和私钥文件都必须仅所有者可访问。Windows 上 ACL 只能授予当前用户、`SYSTEM` 和 `Administrators`；Unix 上清除所有组和其他用户权限位（`chmod 600`）。服务器会直接检查两个文件，任一权限过宽即报告 `host.certificate_preflight_failed`。证书必须对客户端使用的主机名有效（SAN 和 `serverAuth` EKU）。复制粘贴命令见[快速开始：保护 TLS 文件](quick-start.md#保护-tls-文件)。
 
-当证书链不被主机操作系统信任时，`check-config` 会打印 `certificate: source=manual-pem trust=UntrustedChain ...` 和警告。该警告不阻止启动，但意味着除非浏览器或探测端信任你的 CA，否则它们会拒绝该证书；这不是就绪或抗检测声明。
+`check-config` 会输出 `certificate: source=manual-pem trust=UntrustedChain ...`；主机 OS 不信任该链时还会给出警告。警告不阻止启动，但浏览器和主动探测会拒绝证书，除非它们信任你的 CA。这不是就绪或反探测声明。
 
-## cover 模式
+## 伪装站点
 
-| `cover.mode` | 对应对象 | 字段 |
+| `cover.mode` | 匹配对象 | 字段 |
 | :--- | :--- | :--- |
-| `welcome` | `welcome` | 可选的 `brandName`、`tagline`、`description`、`contactEmail`、`language`。 |
-| `static` | `static` | `rootDirectory`：静态文件目录的绝对路径。 |
-| `mirror` | `mirror` | `upstreamUrl`：HTTPS URL，不能包含 userinfo、查询或片段，也不能是私有或回环字面量。 |
+| `welcome` | `welcome` | 可选 `brandName`、`tagline`、`description`、`contactEmail`、`language`。 |
+| `static` | `static` | `rootDirectory`：静态文件的绝对目录。 |
+| `mirror` | `mirror` | `upstreamUrl`：无用户信息、查询或片段的 HTTPS URL，且不能是私有或回环字面量。 |
 
-只允许与 `mode` 匹配的对象。cover 在每个 `listeners` 上以 HTTPS 提供。无效或缺失 bearer 令牌的 cover 请求会按普通 cover 流量处理；在 `http3Exit` 下，HTTP/3 请求同样如此。
+只允许与 `mode` 匹配的对象。每个 `listeners` 条目都通过 HTTPS 提供伪装站点。伪装请求中无效或缺失的 bearer 令牌会按普通伪装流量处理；在 `http3Exit` 中，HTTP/3 请求也是如此。
 
 ## QUIC-STREAM/1 出口
 
-`quicStream` 可选；存在时以下字段均为必填（另有说明除外）：
+`quicStream` 是可选的。出现时，除非标记为可选，以下字段均必填：
 
-| 字段 | 默认值 / 范围 | 用途 |
+| 字段 | 默认值/范围 | 用途 |
 | :--- | :--- | :--- |
-| `bind` | 必填；IP 字面量 | QUIC 套接字的绑定地址。 |
-| `port` | 必填；1–65535 | LegacyV0 使用独立 UDP 端口；`http3Exit` 下必须与某个 cover 监听器的绑定地址和端口一致。 |
-| `tokenStoreDirectory` | 必填；已存在的绝对目录 | 保存 `bearer-tokens.json` 的目录。它必须在服务端 `check-config` 或 `serve` 之前存在；权限允许时 `token issue` 会创建它。 |
-| `allow` | 必填；1–32 条规则 | 数值 TCP 目标允许列表。每条规则是 `{ "cidr": "<规范数值 CIDR>", "ports": [1..64 个不同端口] }`。拒绝 `/0`。默认拒绝；不支持通配符或主机名。 |
-| `udpExit` | 可选；省略即关闭 | `{ "allow": [ ... ], "socketReceiveBufferBytes": 4194304 }`。`allow` 使用相同规则结构允许 UDP；可选 `socketReceiveBufferBytes` 是已连接 UDP 出口套接字请求的接收缓冲，范围 64 KiB 到 16 MiB（默认 4 MiB）。客户端也显式启用时，它的存在开启尽力而为的 UDP DATAGRAM 出口。`http3Exit` 禁止此项。 |
-| `fec` | 可选；省略即关闭 | QUIC-FEC/1 设置。`{ "enabled": true }` 让该监听器进入独立的仅 TCP `ts1-quic-fec/1` 配置，并自动为其开启 DATAGRAM。`tcpFec` 必须保持 `true`；`udpFec` 必须保持 `false`（UDP CDF 未实现）。调优字段与范围见 [QUIC-FEC/1](quic-fec.md)。在 `http3Exit` 下启用 FEC 会被拒绝（该配置也拒绝 DATAGRAM）。 |
-| `profile` | `legacyV0`（默认）或 `http3Exit` | 选择协议配置。两者之间没有协商或回退。 |
+| `bind` | 必填；IP 字面量 | QUIC 套接字地址。 |
+| `port` | 必填；1–65535 | `legacyV0` 使用独立 UDP 端口。`http3Exit` 下必须与某个伪装监听器的绑定地址和端口一致。 |
+| `tokenStoreDirectory` | 必填；已存在的绝对目录 | 存放 `bearer-tokens.json` 的目录。`check-config` 或 `serve` 前必须存在；权限允许时 `token issue` 会创建它。 |
+| `allow` | 必填；1–32 条规则 | 数字 TCP 目的地允许列表。每条规则是 `{ "cidr": "<canonical numeric CIDR>", "ports": [1..64 distinct ports] }`。拒绝 `/0`。默认拒绝；不支持通配符或主机名。 |
+| `udpExit` | 可选；省略即关闭 | `{ "allow": [ ... ], "socketReceiveBufferBytes": 4194304 }`。`allow` 使用相同规则结构授权 UDP；可选 `socketReceiveBufferBytes` 把已连接出口套接字的请求接收缓冲限制在 64 KiB 到 16 MiB（默认 4 MiB）。与 `http3Exit` 冲突。 |
+| `fec` | 可选；省略即关闭 | `{ "enabled": true }` 启用仅 TCP 的 `ts1-quic-fec/1` 配置档案。`tcpFec` 必须为 `true`，`udpFec` 必须为 `false`；UDP CDF 未实现。与 `http3Exit` 冲突。调优见 [QUIC-FEC/1](quic-fec.md)。 |
+| `udpFec` | 可选；省略即关闭 | `{ "enabled": true }` 启用尽力而为 UDP 修复。需要 `udpExit.allow`，不得与 `fec.enabled` 组合，且与 `http3Exit` 冲突。调优见 [QUIC-UDP-FEC/1](quic-udp-fec.md)。 |
+| `profile` | `legacyV0`（默认）或 `http3Exit` | 选择协议配置档案。配置档案之间不协商、不回退。 |
 
 ### 允许列表
 
-出口只会连接与相应传输和端口匹配的数值目标。TCP 与 UDP 独立授权：TCP 规则绝不授权 UDP。出口路径不做 DNS 解析。没有规则匹配时，流会被拒绝。
+出口只连接匹配对应传输和端口允许规则的数字目的地。TCP 和 UDP 独立授权：TCP 规则绝不授权 UDP。出口路径不做 DNS 查询。没有规则匹配时，流被拒绝。
 
 ### 配置与调优
 
 | 字段 | 默认值 | 允许值 |
 | :--- | :--- | :--- |
 | `profile` | `legacyV0` | `legacyV0`、`http3Exit` |
-| `streamReceiveWindowBytes` | 16777216（16 MiB） | 2 的幂，1 MiB 至 64 MiB |
-| `streamReceiveBufferBytes` | 65536（64 KiB） | 4 KiB 至 1 MiB |
-| `connectionFlowControlWindowBytes` | 67108864（64 MiB） | 2 的幂，4 KiB 至 256 MiB；不小于流窗口 |
+| `streamReceiveWindowBytes` | 16777216（16 MiB） | 1 MiB 到 64 MiB 的 2 的幂 |
+| `streamReceiveBufferBytes` | 65536（64 KiB） | 4 KiB 到 1 MiB |
+| `connectionFlowControlWindowBytes` | 67108864（64 MiB） | 4 KiB 到 256 MiB 的 2 的幂；不小于流窗口 |
 | `receiveWindowBudgetBytes` | 268435456（256 MiB） | 至少 64 MiB；`maxConcurrentSessions × connectionFlowControlWindowBytes` 不得超过它 |
 | `congestionControl` | `cubic` | `cubic`、`bbr` |
 | `maxConcurrentSessions` | 4 | 1–32 |
 | `maxConcurrentFlowsPerConnection` | 64 | 1–256 |
 | `maxConcurrentFlows` | 64 | 1–4096 |
 
-QUIC 传输只使用 TLS 1.3，且从不提供 0-RTT。`--tls12-compatibility` 是仅用于 cover 的选项，存在 `quicStream` 时会被拒绝。`--ephemeral-ports-for-testing` 仅供测试；不要在部署中使用。
+QUIC 传输只使用 TLS 1.3，绝不提供 0-RTT。`--tls12-compatibility` 仅用于伪装站点，配置 `quicStream` 或 `l3` 时会被拒绝。`--ephemeral-ports-for-testing` 仅供测试，请勿用于部署。
 
 ### UDP DATAGRAM 显式启用
 
-在 `quicStream` 下添加 `udpExit` 才允许 UDP 数据报。双方都必须显式启用：服务端有 `udpExit.allow`，客户端设置 `quicStream.enableDatagrams: true`。UDP 允许列表独立于 `allow`。
+在 `quicStream` 下添加 `udpExit` 以允许 UDP 数据报。两端都必须启用：服务端有 `udpExit.allow`，客户端设置 `quicStream.enableDatagrams: true`。UDP 允许列表独立于 TCP 的 `allow` 列表。
 
 ```json
 "quicStream": {
@@ -132,21 +137,31 @@ QUIC 传输只使用 TLS 1.3，且从不提供 0-RTT。`--tls12-compatibility` �
 }
 ```
 
-UDP DATAGRAM 仅在 `legacyV0` 可用，属于尽力而为，不提供排序、重传、去重、FEC、分片或可靠回退。未协商它的客户端会看到 UDP 不可用。协议上限见[协议与功能](protocols.md#udp-datagram-显式启用)。
+UDP DATAGRAM 仅在 `legacyV0` 可用，属于尽力而为，不提供排序、重传、去重、FEC、分片或可靠回退。未协商它的客户端会看到 UDP 不可用。上限见[协议与模式](protocols.md#udp-datagram-显式启用)。
 
-### QUIC-FEC/1 TCP 配置（显式启用）
+### QUIC-FEC/1 TCP 显式启用
 
-QUIC-FEC/1 在服务端通过 `quicStream.fec.enabled: true` 选择，而不是通过 `profile`。它默认关闭，且仅在 `legacyV0` 可用；客户端还必须设置 `quicStream.fec.enabled: true` 与 `quicStream.enableDatagrams: true`。启用 FEC 的服务端会自行对该监听器开启 DATAGRAM；服务端 schema 没有 `enableDatagrams` 字段。在已有的 `quicStream` 对象内加入以下片段（上方的必填监听字段仍然适用）：
+QUIC-FEC/1 通过 `quicStream.fec.enabled: true` 选择，而不是 `profile`。它默认关闭，仅在 `legacyV0` 可用。客户端还必须设置 `quicStream.fec.enabled: true` 和 `quicStream.enableDatagrams: true`。启用 FEC 的服务端会自行给监听器启用 DATAGRAM；服务端 schema 没有 `enableDatagrams` 字段。在已有的 `quicStream` 对象内添加：
 
 ```json
 "fec": { "enabled": true }
 ```
 
-`tcpFec` 必须保持 `true`，`udpFec` 必须保持 `false`；UDP CDF 失败关闭。启用 FEC 时，`maxConcurrentSessions × fec.connectionWindowBytes` 不得超过 `receiveWindowBudgetBytes`。`check-config` 与 `serve` 会打印解析后的 `quic-fec: enabled=...` 行。`--quic-fec`/`--no-quic-fec` 与 `--quic-fec-*` 调优参数会覆盖本次运行的配置文件。不声明吞吐或抗检测优势。见 [QUIC-FEC/1](quic-fec.md)。
+`tcpFec` 必须保持 `true`，`udpFec` 必须保持 `false`；UDP CDF 失败关闭。启用 FEC 时，`maxConcurrentSessions × fec.connectionWindowBytes` 不得超过 `receiveWindowBudgetBytes`。`check-config` 和 `serve` 会输出解析后的 `quic-fec: enabled=...` 行。`--quic-fec`/`--no-quic-fec` 与 `--quic-fec-*` 调优参数会覆盖本次运行的文件配置。不声明吞吐或反探测优势。见 [QUIC-FEC/1](quic-fec.md)。
 
-### HTTP/3 cover 配置
+### QUIC-UDP-FEC/1 显式启用
 
-设置 `profile: http3Exit`，并让 `quicStream.bind` 与 `quicStream.port` 和某个 `listeners` 条目完全一致。该监听器随后在同一地址和端口上用 TCP 提供 HTTP/1.1 与 HTTP/2、用 UDP 提供 HTTP/3；此配置没有独立的 QUIC 监听器。
+尽力而为 UDP 修复通过 `quicStream.udpFec.enabled: true` 选择，并且需要 `udpExit.allow`。它默认关闭，仅在 `legacyV0` 可用，与 `fec.enabled` 或 `http3Exit` 一起会被拒绝。客户端必须设置 `quicStream.udpFec.enabled: true` 和 `quicStream.enableDatagrams: true`。在已有的 `quicStream` 对象内添加，并保留 `udpExit` 配置：
+
+```json
+"udpFec": { "enabled": true }
+```
+
+`udpFec` 段接受 [QUIC-UDP-FEC/1](quic-udp-fec.md) 中的调优字段。`--quic-udp-fec`/`--no-quic-udp-fec` 与 `--quic-udp-fec-*` 参数会覆盖本次运行的文件配置。
+
+### HTTP/3 伪装配置
+
+设置 `profile: http3Exit`，并让 `quicStream.bind` 和 `quicStream.port` 与某个 `listeners` 条目完全一致。该监听器随后在同一地址和端口上通过 TCP 提供 HTTP/1.1 与 HTTP/2，通过 UDP 提供 HTTP/3；此配置档案没有独立的 QUIC 监听器。
 
 ```json
 "listeners": [
@@ -161,47 +176,48 @@ QUIC-FEC/1 在服务端通过 `quicStream.fec.enabled: true` 选择，而不是�
 }
 ```
 
-`http3Exit` 仅支持 TCP 出口。它拒绝 `udpExit` 与 `enableDatagrams`，也不能与 `--tls12-compatibility` 组合。此时 `check-config` 会报告 `profile: http3Exit`、监听器 HTTP 版本包含 `HTTP/3`，以及 QUIC `alpn=h3`。未实现 WebTransport、0-RTT 与 HTTP/3 数据报。请求处理细节见[协议与功能](protocols.md#http3-cover-配置)。
+`http3Exit` 仅支持 TCP 出口。它拒绝 `udpExit`、`enableDatagrams`、`fec` 和 `udpFec`，也不能与 `--tls12-compatibility` 组合。`check-config` 会报告 `profile: http3Exit`、包含 `HTTP/3` 的监听器 HTTP 版本，以及 QUIC `alpn=h3`。未实现 WebTransport、0-RTT 和 HTTP/3 数据报。请求处理见[协议与模式](protocols.md#http3-伪装配置)。
 
 ## Bearer 令牌
 
-使用 `token` 命令针对同一存储目录管理令牌：
+通过 `token` 命令管理同一存储目录中的令牌：
 
 ```text
-TsubasaSharp.ServerHost token issue  --store <dir> --label <label> [--lifetime-days 1-90] [--output <absolute-new-file>]
-TsubasaSharp.ServerHost token list   --store <dir>
-TsubasaSharp.ServerHost token revoke --store <dir> --id <guid>
-TsubasaSharp.ServerHost token rotate --store <dir> --id <guid> [--lifetime-days 1-90] [--output <absolute-new-file>]
+TsubasaSharp.ServerHost token issue  --store <absolute-dir> --label <label> [--lifetime-days 1-90] [--output <absolute-new-file>]
+TsubasaSharp.ServerHost token list   --store <absolute-dir>
+TsubasaSharp.ServerHost token revoke --store <absolute-dir> --id <guid>
+TsubasaSharp.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-days 1-90] [--output <absolute-new-file>]
 ```
 
-- `issue` 会打印凭据描述和一次性明文 bearer 令牌。丢失后只能签发新令牌或轮换旧令牌，无法从存储中恢复明文。
-- `--output` 把新令牌写入一个新的受保护文件，而不是只打印出来。
-- 存储在 `bearer-tokens.json` 中只保存摘要，不保存明文令牌。目录必须私有（Unix 模式 700；Windows 限制 ACL）。
-- `rotate` 为 `--id` 指定的凭据生成替代令牌；`revoke` 禁用 `--id` 指定的凭据。
-- 在客户端配置中通过 `credential` 引用令牌——例如环境变量，或 `--secret-file-root` 下仅所有者可访问的文件。不要把令牌直接粘贴进配置文档。
+- `--store` 必须是绝对目录路径。权限允许时 `issue` 会创建缺失目录；`list`、`revoke` 和 `rotate` 要求存储已存在。
+- `issue` 会打印一次凭证描述符和明文 bearer 令牌。丢失后只能签发新令牌或轮换旧令牌；无法从存储中恢复明文。
+- `--output` 把新令牌写入新建的受保护文件，而不是只打印到终端。
+- 存储把 SHA-256 摘要保存在 `bearer-tokens.json` 中，不保存明文令牌。目录必须私有（Unix 模式 700；Windows 使用受限 ACL）。
+- `rotate` 为 `--id` 标识的凭证替换新令牌；`revoke` 禁用该凭证。
+- 在客户端配置中通过 `credential` 引用令牌，例如环境变量或 `--secret-file-root` 下仅所有者可读的文件。不要把令牌粘贴进配置文档。
 
 ## 命令参考
 
 | 命令 | 作用 |
 | :--- | :--- |
-| `check-config --config <file>` | 严格 schema 校验、证书预检、令牌存储存在性与配置检查。不绑定套接字。接受返回 0，拒绝返回 1。 |
-| `serve --config <file>` | 在前台启动 cover 监听器和可选的 QUIC 出口。Ctrl+C 停止。 |
-| `token issue\|list\|revoke\|rotate` | 管理配置存储中的 bearer 凭据。 |
-| `--allow-external-certificate-files` | `manualPem` 与 `manualPfx` 证书和私钥文件的必需参数。 |
-| `--secret-file-root <dir>` | 仅用于 `kind: "file"` 的密钥引用根目录；不适用于证书/私钥的 `{ "path": ... }` 文件引用。 |
-| `--tls12-compatibility` | 仅 cover 的兼容开关；存在 `quicStream` 时被拒绝。 |
-| `--quic-fec`、`--no-quic-fec` | 按次运行启用或禁用 QUIC-FEC/1 TCP 监听器配置；客户端也必须显式启用。 |
-| `--quic-fec-block-k`、`--quic-fec-parity-r`、`--quic-fec-flow-window-bytes` 及其他 `--quic-fec-*` 参数 | 按次运行覆盖 `quicStream.fec` 调优（块/校验/符号上限、窗口、HARQ、直接重传与报告/刷新时序）。`--quic-fec-udp` 与 `--no-quic-fec-tcp` 失败关闭。完整列表与范围见 [QUIC-FEC/1](quic-fec.md)。 |
-| `--ephemeral-ports-for-testing` | 仅用于测试。 |
+| `check-config --config <file> [options]` | 严格 schema 校验、证书预检、令牌存储存在性和配置档案检查。不绑定套接字。接受返回 0，拒绝返回 1。 |
+| `serve --config <file> [options]` | 在前台启动伪装监听器和可选出口。Ctrl+C 停止。 |
+| `token issue\|list\|revoke\|rotate --store <absolute-dir>` | 管理所配置存储中的 bearer 凭证。 |
+| `--allow-external-certificate-files` | `manualPem` 与 `manualPfx` 证书/密钥材料必需。 |
+| `--secret-file-root <dir>` | 仅用于 `kind: "file"` 密钥引用的根目录。不适用于证书/密钥的 `{ "path": ... }` 引用。 |
+| `--tls12-compatibility` | 仅用于伪装站点的兼容开关；配置 `quicStream` 或 `l3` 时被拒绝。 |
+| `--quic-fec`、`--no-quic-fec`、`--quic-fec-*` | 按次覆盖 QUIC-FEC/1 TCP 监听器配置档案及其调优。客户端也必须显式启用。完整列表见 [CLI 参考](cli.md)。 |
+| `--quic-udp-fec`、`--no-quic-udp-fec`、`--quic-udp-fec-*` | 按次覆盖 QUIC-UDP-FEC/1 配置档案及其调优。完整列表见 [CLI 参考](cli.md)。 |
+| `--ephemeral-ports-for-testing` | 仅供测试。 |
 | `--help` | 打印命令用法。 |
 
 ## 运行说明
 
-- **端口：** LegacyV0 需要 cover 的 TCP 端口（例如 443）和独立的 `quicStream` UDP 端口（例如 8443）。`http3Exit` 在匹配的 cover 端口上同时服务两者。请在主机防火墙放行对应的 TCP 与 UDP 端口。
-- **出口不做 DNS：** 客户端发送数值目标，服务端只授权并连接这些数值。需要域名解析时，由客户端通过自定义 DNS 配置完成。
-- **仅前台：** 没有系统服务、看门狗、守护进程模式或安装器。进程退出，服务器即停止。
-- **失败关闭：** 没有匹配的允许规则，或证书/令牌存储配置无效时，服务器拒绝启动或拒绝流。没有开放中继或直连回退。
-- **后续：** 配置[客户端](client.md)，查看[安全与信任](security.md)，或在[故障排查](troubleshooting.md)中查找错误原因。
+- **端口：** LegacyV0 需要伪装 TCP 端口（例如 443）和独立的 `quicStream` UDP 端口（例如 8443）。`http3Exit` 在匹配的伪装端口上同时提供两者。请在主机防火墙打开对应的 TCP 和 UDP 端口。
+- **出口不做 DNS：** 客户端发送数字目的地；服务端只授权并连接这些数字地址。使用时，名称解析在客户端通过自定义 DNS 完成。
+- **仅前台：** 没有系统服务、看门狗、守护进程模式或安装程序。进程退出时服务器停止。
+- **失败关闭：** 没有匹配的允许规则，或证书/令牌存储无效时，服务器拒绝启动或拒绝流转发。没有开放中继或直连回退。
+- **下一步：** 配置[客户端](client.md)，阅读[安全与信任](security.md)，或在[故障排查](troubleshooting.md)中排查错误。
 
 ---
 

@@ -12,6 +12,19 @@ namespace TsubasaSharp.QuicStreams;
 /// <summary>Server-side QUIC-FEC/1 admission, DATAGRAM pump and TCP CDRL flow relay.</summary>
 public sealed partial class QuicStreamSessionServer
 {
+    private TaskCompletionSource? _fecFlowOpenResponseHoldForTesting;
+
+    internal void PauseFecFlowOpenResponseForTesting()
+    {
+        Interlocked.Exchange(ref _fecFlowOpenResponseHoldForTesting, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+    }
+
+    internal void ResumeFecFlowOpenResponseForTesting()
+    {
+        TaskCompletionSource? hold = Interlocked.Exchange(ref _fecFlowOpenResponseHoldForTesting, null);
+        hold?.TrySetResult();
+    }
+
     internal readonly record struct FecReceiveDiagnostics(
         long CreditUsed, long BlockRetainedBytes, long QueuedReservedBytes, int FlowCount, int FlowsWithQueuedBytes);
 
@@ -417,6 +430,18 @@ public sealed partial class QuicStreamSessionServer
             }
             Interlocked.Increment(ref _acceptedFlows);
             int srtMs = (int)Math.Clamp(Math.Round(state.Connection.GetStatistics().SmoothedRoundTripTime.TotalMilliseconds), 0d, 65535d);
+            // Register the flow before the exit-status acknowledgement can let the client send
+            // DATA datagrams for it. Pumps stay deferred until that status has been written so
+            // the stream still begins with the TcpExit response bytes. On any failure below the
+            // finally block removes and disposes the registered flow.
+            fecFlow = new QuicFecFlowConnection(
+                state.Connection, stream, flowId, _options.Fec, negotiated, symbolBytes, srtMs, flowCts.Token, state.FecSendCredit, state.FecReceiveCredit, startPumps: false);
+            if (!state.FecFlows.TryAdd(flowId, fecFlow))
+            {
+                failureCode = QuicStreamProtocol.ExitIoErrorCode;
+                Interlocked.Increment(ref _exitIoErrors);
+                return;
+            }
             try
             {
                 await stream.WriteAsync(TcpExitProtocol.EncodeResponse(TcpExitStatus.Success), completeWrites: false, flowCts.Token).ConfigureAwait(false);
@@ -438,14 +463,19 @@ public sealed partial class QuicStreamSessionServer
                 return;
             }
 
-            fecFlow = new QuicFecFlowConnection(
-                state.Connection, stream, flowId, _options.Fec, negotiated, symbolBytes, srtMs, flowCts.Token, state.FecSendCredit, state.FecReceiveCredit);
-            if (!state.FecFlows.TryAdd(flowId, fecFlow))
+            TaskCompletionSource? openResponseHold = Volatile.Read(ref _fecFlowOpenResponseHoldForTesting);
+            if (openResponseHold is not null)
             {
-                failureCode = QuicStreamProtocol.ExitIoErrorCode;
-                Interlocked.Increment(ref _exitIoErrors);
-                return;
+                try
+                {
+                    await openResponseHold.Task.WaitAsync(flowCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (flowCts.IsCancellationRequested)
+                {
+                    return;
+                }
             }
+            fecFlow.StartPumps();
             using var relayCts = CancellationTokenSource.CreateLinkedTokenSource(flowCts.Token);
             var failure = new FlowFailure();
             Task toExit = PumpFecToExitAsync(fecFlow, exitConnection, relayCts, failure);

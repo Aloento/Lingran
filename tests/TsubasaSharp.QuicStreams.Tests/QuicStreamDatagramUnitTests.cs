@@ -461,9 +461,11 @@ public sealed class QuicStreamDatagramUnitTests
             {
                 if (!all.IsCompleted)
                 {
+                    roundCts.Cancel();
                     await connection.DisposeAsync();
                     try { await all.WaitAsync(TimeSpan.FromSeconds(3)); } catch (Exception) { }
                 }
+                _ = all.Exception; // Observe teardown faults so cleanup never leaves unobserved task exceptions.
             }
             Assert.Equal(datagramsPerRound, Volatile.Read(ref seen));
             Assert.Equal(datagramsPerRound, seenIds.Count);
@@ -527,6 +529,103 @@ public sealed class QuicStreamDatagramUnitTests
         Assert.Equal("canceled", await firstResult.Task);
         secondCts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await second);
+    }
+
+    [Fact]
+    public void Canceled_receive_aborts_translate_to_operation_canceled_without_masking_other_socket_errors()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        using var notCanceled = new CancellationTokenSource();
+
+        foreach (SocketError abort in new[] { SocketError.OperationAborted, SocketError.Interrupted, SocketError.NotSocket })
+        {
+            var original = new SocketException((int)abort);
+            Exception translated = SocketUdpExitConnector.TranslateCanceledReceive(original, cancellation.Token);
+            OperationCanceledException canceled = Assert.IsType<OperationCanceledException>(translated);
+            Assert.Equal(cancellation.Token, canceled.CancellationToken);
+            Assert.Same(original, canceled.InnerException);
+            Assert.Same(original, SocketUdpExitConnector.TranslateCanceledReceive(original, notCanceled.Token));
+        }
+
+        foreach (SocketError unrelated in new[] { SocketError.ConnectionReset, SocketError.MessageSize, SocketError.TimedOut })
+        {
+            var original = new SocketException((int)unrelated);
+            Assert.Same(original, SocketUdpExitConnector.TranslateCanceledReceive(original, cancellation.Token));
+        }
+
+        var nonSocket = new InvalidOperationException("not a socket failure");
+        Assert.Same(nonSocket, SocketUdpExitConnector.TranslateCanceledReceive(nonSocket, cancellation.Token));
+    }
+
+    [Fact]
+    public async Task Socket_udp_exit_connection_cancellation_racing_receive_setup_reports_operation_canceled()
+    {
+        const int workers = 4;
+        const int iterationsPerWorker = 20_000;
+        int aborted = 0;
+        int canceled = 0;
+        string firstAbort = string.Empty;
+        Task[] tasks = new Task[workers];
+        for (int worker = 0; worker < workers; worker++)
+        {
+            int seed = worker;
+            tasks[worker] = Task.Run(async () =>
+            {
+                using var peer = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                peer.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                int peerPort = ((IPEndPoint)peer.LocalEndPoint!).Port;
+                await using IUdpExitConnection connection = await new SocketUdpExitConnector().ConnectAsync(
+                    new UdpExitRequest(IPAddress.Loopback, peerPort), CancellationToken.None);
+                var exitEndPoint = (IPEndPoint)connection.LocalEndPoint;
+                byte[] buffer = new byte[2048];
+                var random = new Random(0x5eed + seed);
+                for (int i = 0; i < iterationsPerWorker; i++)
+                {
+                    using var receiveCts = new CancellationTokenSource();
+                    CancellationToken token = receiveCts.Token;
+                    using var gate = new ManualResetEventSlim(false);
+                    Task canceller = Task.Run(() =>
+                    {
+                        gate.Wait();
+                        int spin = random.Next(0, 4096);
+                        if (spin > 0) Thread.SpinWait(spin);
+                        receiveCts.Cancel();
+                    });
+                    gate.Set();
+                    try
+                    {
+                        try
+                        {
+                            _ = await connection.ReceiveAsync(buffer, token);
+                        }
+                        catch (OperationCanceledException exception)
+                        {
+                            Assert.Equal(token, exception.CancellationToken);
+                            Interlocked.Increment(ref canceled);
+                        }
+                        catch (SocketException exception)
+                        {
+                            if (Interlocked.Increment(ref aborted) == 1)
+                                Volatile.Write(ref firstAbort, $"{exception.SocketErrorCode}: {exception.Message}");
+                        }
+                    }
+                    finally
+                    {
+                        await canceller;
+                    }
+                }
+
+                // A canceled race must not poison the socket or the pooled receive slots.
+                peer.SendTo("after-race"u8, SocketFlags.None, exitEndPoint);
+                UdpExitReceiveResult probe = await connection.ReceiveAsync(buffer, CancellationToken.None)
+                    .AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal("after-race"u8.ToArray(), buffer.AsSpan(0, probe.Length).ToArray());
+            });
+        }
+        await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(90));
+        Assert.True(Volatile.Read(ref aborted) == 0, $"{aborted} canceled receives surfaced SocketException; first={firstAbort}");
+        Assert.True(Volatile.Read(ref canceled) > 0, "The stress loop did not observe any canceled receives.");
     }
 
     private sealed class QueueingSynchronizationContext : SynchronizationContext
