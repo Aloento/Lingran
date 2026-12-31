@@ -85,6 +85,13 @@ public sealed class QuicFecLoopbackTests
         Assert.True(flow.Flow.DataSymbolsReceived > 0);
         Assert.True(flow.Flow.BlocksCompleted > 0);
         Assert.Equal(0, flow.Flow.DirectRetransmits);
+        QuicFecFlowStatistics clientFec = Assert.Single(session.GetFecFlowStatisticsSnapshots());
+        Assert.Equal(flow.Flow.DataSymbolsSent, clientFec.DataSymbolsSent);
+        Assert.Equal(flow.Flow.BlocksCompleted, clientFec.BlocksCompleted);
+        QuicFecFlowStatistics serverFec = Assert.Single(harness.Server.GetFecFlowStatisticsSnapshots());
+        Assert.True(serverFec.DataSymbolsSent > 0);
+        Assert.Equal(1, harness.Server.Statistics.FecLiveFlows);
+        Assert.Equal(serverFec.DataSymbolsSent, harness.Server.Statistics.FecDataSymbolsSent);
 
         await flow.CompleteWritesAsync(ct);
         await exit.ClientFin.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
@@ -103,6 +110,52 @@ public sealed class QuicFecLoopbackTests
         Assert.Equal(0, stats.ExitIoErrors);
         await session.CloseAsync();
         Assert.Equal(ClientRuntimeState.Closed, session.State);
+    }
+
+    [ThinQuicFact]
+    public async Task Fec_adapter_bounds_paused_datagram_output_and_keeps_control_frames_moving()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        QuicFecOptions fec = FecOptions();
+        var connector = new TestConnector();
+        connector.Handler = (_, _) => ValueTask.FromResult<ITcpExitConnection>(new ScriptedExitConnection(echo: true));
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = fec }, connector: connector, cancellationToken: ct);
+        await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: harness.ClientOptions(fec: FecOptions()));
+        await session.StartAsync(ct);
+        IEntryTcpFlow raw = await session.OpenTcpExitAsync(Request(), ct);
+        QuicFecTcpFlow flow = Assert.IsType<QuicFecTcpFlow>(raw);
+        QuicFecFlowConnection connection = flow.Flow;
+        // With clean, unbiased feedback the sender plans zero parity while output is paused and
+        // no completed raw samples exist; use enough DATA symbols to reach the 256 high-water
+        // mark without relying on previously mis-sampled live reports.
+        byte[] payload = ThinQuicTestData.Payload(500_000);
+        connection.PauseDatagramOutputPumpForTesting();
+        try
+        {
+            Task writeTask = flow.WriteAsync(payload, ct).AsTask();
+            bool reachedHighWater = await ThinQuicTestData.WaitUntilAsync(
+                () => connection.BufferedDatagramOutputCount >= 256, TimeSpan.FromSeconds(15));
+            Assert.True(reachedHighWater,
+                $"Writer did not reach the datagram output high-water mark while the pump was paused: buffered={connection.BufferedDatagramOutputCount} writeCompleted={writeTask.IsCompleted} dataSent={connection.DataSymbolsSent} unacked={connection.UnackedBlocks} ctrl={connection.BufferedControlOutputCount} reports={connection.BufferedReportOutputCount}.");
+            Assert.InRange(connection.BufferedDatagramOutputCount, 256, 2048);
+            Assert.False(writeTask.IsCompleted, "Writer completed despite the bounded datagram output hold.");
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(
+                () => connection.BufferedControlOutputCount == 0 && connection.BufferedReportOutputCount == 0,
+                TimeSpan.FromSeconds(5)), "Control or report frames were blocked behind paused datagrams.");
+            Assert.True(connection.BufferedDatagramOutputCount > 0);
+            connection.ResumeDatagramOutputPumpForTesting();
+            await writeTask.WaitAsync(TimeSpan.FromSeconds(30), ct);
+        }
+        finally
+        {
+            connection.ResumeDatagramOutputPumpForTesting();
+        }
+        byte[] echoed = await ReadExactlyFlowAsync(flow, payload.Length, ct);
+        Assert.True(payload.AsSpan().SequenceEqual(echoed), "The FEC echo payload differs after resuming the paused output pump.");
+        await flow.CompleteWritesAsync(ct);
+        await flow.DisposeAsync();
     }
 
     [ThinQuicFact]
@@ -155,6 +208,177 @@ public sealed class QuicFecLoopbackTests
         Assert.Equal(0, stats.ClientAborts);
         Assert.Equal(0, stats.ExitIoErrors);
         await session.CloseAsync();
+    }
+
+    [ThinQuicFact]
+    public async Task Fec_feedback_waits_for_started_outputs_while_the_datagram_pump_is_paused()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        QuicFecOptions fec = FecOptions(maxBlockK: 16, maxSymbolBytes: 1200);
+        var connector = new TestConnector();
+        connector.Handler = (_, _) => ValueTask.FromResult<ITcpExitConnection>(new ScriptedExitConnection(echo: true));
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = fec }, connector: connector, cancellationToken: ct);
+        await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: harness.ClientOptions(fec: FecOptions(maxBlockK: 16, maxSymbolBytes: 1200)));
+        await session.StartAsync(ct);
+        IEntryTcpFlow raw = await session.OpenTcpExitAsync(Request(), ct);
+        QuicFecTcpFlow flow = Assert.IsType<QuicFecTcpFlow>(raw);
+        QuicFecFlowConnection connection = flow.Flow;
+        byte[] payload = ThinQuicTestData.Payload(500_000);
+        connection.PauseDatagramOutputPumpAfterStartedForTesting(3);
+        try
+        {
+            Task writeTask = flow.WriteAsync(payload, ct).AsTask();
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(
+                () => connection.BufferedDatagramOutputCount >= 32 && connection.DataSymbolsSent >= 32 && connection.UnackedBlocks > 0,
+                TimeSpan.FromSeconds(15)),
+                "Writer did not queue data while the datagram output pump was paused after three sends.");
+            Assert.False(writeTask.IsCompleted);
+            await Task.Delay(350, ct);
+            QuicFecFlowStatistics paused = connection.GetStatistics();
+            Assert.True(paused.DataSymbolsSent >= 32, "The client sender did not emit the queued initial block symbols.");
+            Assert.True(paused.UnackedBlocks > 0);
+            Assert.Equal(0L, paused.LossSamplesObserved);
+            Assert.Equal(0L, paused.CompletedEntrySamples);
+            Assert.Equal(0L, paused.HarqRounds);
+            Assert.Equal(0L, paused.HarqRepairSymbolsSent);
+            Assert.Equal(0L, paused.DirectRetransmits);
+            QuicFecFlowStatistics serverPaused = Assert.Single(harness.Server.GetFecFlowStatisticsSnapshots());
+            Assert.InRange(serverPaused.DataSymbolsReceived, 1L, 15L);
+            connection.ResumeDatagramOutputPumpForTesting();
+            await writeTask.WaitAsync(TimeSpan.FromSeconds(30), ct);
+        }
+        finally
+        {
+            connection.ResumeDatagramOutputPumpForTesting();
+        }
+        byte[] echoed = await ReadExactlyFlowAsync(flow, payload.Length, ct);
+        Assert.True(payload.AsSpan().SequenceEqual(echoed), "The FEC echo payload differs after resuming started-output gating.");
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => connection.GetStatistics().CompletedEntrySamples > 0 && connection.GetStatistics().CompletedRawSamplesRecorded > 0,
+            TimeSpan.FromSeconds(10)), "No authoritative completed raw samples flowed after the pause was released.");
+        QuicFecFlowStatistics final = connection.GetStatistics();
+        Assert.True(final.LossSamplesObserved > 0);
+        Assert.Equal(0L, final.DirectRetransmits);
+        Assert.Equal(0L, final.LossWindowLost);
+        await flow.CompleteWritesAsync(ct);
+        await flow.DisposeAsync();
+    }
+
+    [ThinQuicFact]
+    public async Task Fec_paused_after_data_starts_discards_raw_sample_captured_before_initial_parity_starts()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        QuicFecOptions fec = FecOptions(maxBlockK: 16, maxSymbolBytes: 1200);
+        var connector = new TestConnector();
+        connector.Handler = (_, _) => ValueTask.FromResult<ITcpExitConnection>(new ScriptedExitConnection(echo: true));
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = fec }, connector: connector, cancellationToken: ct);
+        await using var proxy = new LossyUdpProxy(harness.Server.LocalEndPoint);
+        var endpoint = new Uri("https://127.0.0.1:" + proxy.FrontEndPoint.Port + "/", UriKind.Absolute);
+        QuicStreamClientOptions options = harness.ClientOptions(fec: FecOptions(maxBlockK: 16, maxSymbolBytes: 1200));
+        await using var session = new QuicStreamExitSession(
+            ThinQuicTestData.NodeA, endpoint, ThinServerHarness.Hostname,
+            Ts1Credential.FromToken(ThinQuicTestData.NodeA, harness.Token), options);
+        await session.StartAsync(ct);
+        Assert.Equal(ClientRuntimeState.Connected, session.State);
+        proxy.SetDropEveryNth(17);
+        IEntryTcpFlow raw = await session.OpenTcpExitAsync(Request(), ct);
+        QuicFecTcpFlow flow = Assert.IsType<QuicFecTcpFlow>(raw);
+        QuicFecFlowConnection connection = flow.Flow;
+        int blockBytes = 16 * connection.SymbolBytes;
+
+        // First establish a real nonzero loss estimate from completed raw samples under loss.
+        byte[] seedPayload = ThinQuicTestData.Payload(20 * blockBytes);
+        using var seedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        seedCts.CancelAfter(TimeSpan.FromSeconds(30));
+        await WriteChunkedAsync(flow, seedPayload, seedCts.Token);
+        byte[] seedEcho;
+        try
+        {
+            seedEcho = await ReadExactlyFlowAsync(flow, seedPayload.Length, seedCts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            QuicFecFlowStatistics diagnostic = connection.GetStatistics();
+            QuicFecFlowStatistics serverDiagnostic = Assert.Single(harness.Server.GetFecFlowStatisticsSnapshots());
+            Assert.Fail($"seed echo stalled: dropped={proxy.Dropped} client dataSent={diagnostic.DataSymbolsSent} repair={diagnostic.RepairSymbolsSent} direct={diagnostic.DirectRetransmits} unacked={diagnostic.UnackedBlocks} samples={diagnostic.LossSamplesObserved} completed={diagnostic.CompletedEntrySamples} rawProcessed={diagnostic.CompletedRawSamplesProcessed} finished={connection.IsFinished} blocksCompleted={diagnostic.BlocksCompleted} rx={diagnostic.DataSymbolsReceived} serverDataRx={serverDiagnostic.DataSymbolsReceived} serverCompleted={serverDiagnostic.BlocksCompleted}");
+            throw;
+        }
+        Assert.True(seedPayload.AsSpan().SequenceEqual(seedEcho), "The preliminary lossy FEC payload differed.");
+        Assert.True(proxy.Dropped > 0, "The preliminary proxy phase dropped no client->server packets.");
+        proxy.SetDropEveryNth(0);
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => connection.UnackedBlocks == 0 && connection.BufferedDatagramOutputCount == 0 && connection.BufferedControlOutputCount == 0,
+            TimeSpan.FromSeconds(15)), "The preliminary lossy flow did not become idle.");
+        await Task.Delay(250, ct);
+        QuicFecFlowStatistics baseline = connection.GetStatistics();
+        Assert.True(baseline.LossSamplesObserved > 0, "No raw loss observations were applied during the preliminary phase.");
+        Assert.True(baseline.CompletedRawSamplesProcessed >= 20, "The preliminary blocks did not all yield completed raw reports.");
+        Assert.True(baseline.LossEstimate > 0.005, "The preliminary phase did not establish a nonzero loss estimate.");
+
+        // Arm the pause after exactly the 16 DATA symbols of the next full block start. Its
+        // deferred initial parity rows (the sender has a nonzero estimate now) remain queued.
+        connection.PauseDatagramOutputPumpAfterStartedForTesting(16);
+        byte[] blockPayload = ThinQuicTestData.Payload(blockBytes);
+        try
+        {
+            Task writeTask = flow.WriteAsync(blockPayload, ct).AsTask();
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(
+                () => connection.BufferedDatagramOutputCount > 0
+                    && connection.GetStatistics().InitialRepairSymbolsSent > baseline.InitialRepairSymbolsSent,
+                TimeSpan.FromSeconds(15)), "The block did not pause after DATA started with deferred initial parity queued.");
+            Assert.False(writeTask.IsCompleted, "Writer completed although initial parity datagrams had not started.");
+            QuicFecFlowStatistics queued = connection.GetStatistics();
+            Assert.True(queued.RepairSymbolsSent > baseline.RepairSymbolsSent, "Initial parity jobs were not encoded/enqueued before the pause.");
+            // Wait for the server receiver to settle and send its completed raw report (rawParity=0)
+            // while this sender still has initial parity rows unstarted.
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(
+                () => connection.GetStatistics().CompletedRawSamplesProcessed > baseline.CompletedRawSamplesProcessed,
+                TimeSpan.FromSeconds(10)), "No completed raw report arrived while initial parity was still unstarted.");
+            QuicFecFlowStatistics paused = connection.GetStatistics();
+            Assert.Equal(baseline.CompletedRawSamplesProcessed + 1, paused.CompletedRawSamplesProcessed);
+            Assert.Equal(baseline.LossSamplesObserved, paused.LossSamplesObserved);
+            Assert.Equal(baseline.CompletedEntrySamples, paused.CompletedEntrySamples);
+            Assert.Equal(baseline.LossWindowLost, paused.LossWindowLost);
+            Assert.Equal(baseline.LossWindowTotal, paused.LossWindowTotal);
+            Assert.Equal(baseline.HarqRounds, paused.HarqRounds);
+            Assert.Equal(baseline.DirectRetransmits, paused.DirectRetransmits);
+            Assert.True(paused.LossEstimate < baseline.LossEstimate + 0.05,
+                "A raw sample captured before initial parity started was applied as loss.");
+            connection.ResumeDatagramOutputPumpForTesting();
+            await writeTask.WaitAsync(TimeSpan.FromSeconds(30), ct);
+        }
+        finally
+        {
+            connection.ResumeDatagramOutputPumpForTesting();
+        }
+        byte[] blockEcho = await ReadExactlyFlowAsync(flow, blockPayload.Length, ct);
+        Assert.True(blockPayload.AsSpan().SequenceEqual(blockEcho), "The FEC block echo differed after resuming initial parity.");
+        QuicFecFlowStatistics after = connection.GetStatistics();
+        Assert.Equal(baseline.CompletedRawSamplesProcessed + 1, after.CompletedRawSamplesProcessed);
+        Assert.Equal(baseline.LossSamplesObserved, after.LossSamplesObserved);
+        Assert.Equal(baseline.LossWindowLost, after.LossWindowLost);
+        Assert.Equal(baseline.LossWindowTotal, after.LossWindowTotal);
+        // A subsequent normally-started block must produce a post-start raw report that is
+        // accepted by the sender (the pre-start raw above was discarded, not held).
+        byte[] postStartPayload = ThinQuicTestData.Payload(blockBytes);
+        await flow.WriteAsync(postStartPayload, ct);
+        byte[] postStartEcho = await ReadExactlyFlowAsync(flow, postStartPayload.Length, ct);
+        Assert.True(postStartPayload.AsSpan().SequenceEqual(postStartEcho), "The post-start FEC block echo differed.");
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () =>
+            {
+                QuicFecFlowStatistics s = connection.GetStatistics();
+                return s.LossSamplesObserved > baseline.LossSamplesObserved
+                    && s.CompletedEntrySamples > baseline.CompletedEntrySamples
+                    && s.LossWindowTotal > baseline.LossWindowTotal;
+            },
+            TimeSpan.FromSeconds(10)), "No post-start raw sample was applied after resuming initial parity output.");
+        await flow.CompleteWritesAsync(ct);
+        await flow.DisposeAsync();
     }
 
     [ThinQuicFact]
@@ -351,6 +575,21 @@ public sealed class QuicFecLoopbackTests
             await admission.WriteAsync(hello, completeWrites: true, ct);
             Assert.Equal(QuicFecProtocol.AdmissionCapabilityMismatch, Assert.Single(await RawIo.ReadExactlyAsync(admission, 1, ct)));
             MsQuicException closed = await incompatible.WaitClosedAsync(ct);
+            Assert.Equal(QuicStreamProtocol.ProtocolViolationCloseCode, closed.ApplicationErrorCode);
+        }
+
+        // A pre-FeedbackV2 peer used the same ALPN/version without the flag. It must be
+        // rejected at admission rather than receive SYNC/REPORT_V2 frames it cannot decode.
+        await using (RawThinClient legacy = await harness.ConnectRawAsync(
+            alpn: QuicFecProtocol.AlpnText, enableDatagrams: true, cancellationToken: ct))
+        {
+            MsQuicStream admission = await legacy.OpenBidiAsync(ct);
+            await MsQuicHostProtocol.WriteAdmissionRequestAsync(admission, harness.Token, ct);
+            byte[] hello = new byte[6];
+            Assert.True(new FecCapabilities(QuicFecProtocol.Version, FecCapabilityFlags.TcpFec, 64, 96, 1400).TryEncode(hello, out _));
+            await admission.WriteAsync(hello, completeWrites: true, ct);
+            Assert.Equal(QuicFecProtocol.AdmissionCapabilityMismatch, Assert.Single(await RawIo.ReadExactlyAsync(admission, 1, ct)));
+            MsQuicException closed = await legacy.WaitClosedAsync(ct);
             Assert.Equal(QuicStreamProtocol.ProtocolViolationCloseCode, closed.ApplicationErrorCode);
         }
         Assert.Equal(0, harness.Server.Statistics.AcceptedConnections);

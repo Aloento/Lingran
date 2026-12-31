@@ -306,4 +306,40 @@ public sealed record QuicStreamServerStatistics(
 
     /// <summary>Upstream exit datagrams that were oversized or otherwise could not be forwarded to the client.</summary>
     public long DatagramExitDropped { get; init; }
+
+    /// <summary>Number of live TCP QUIC-FEC/1 flows included in the aggregate FEC counters below.</summary>
+    public int FecLiveFlows { get; init; }
+
+    /// <summary>Aggregate DATA symbols emitted by live FEC flows.</summary>
+    public long FecDataSymbolsSent { get; init; }
+    /// <summary>Aggregate parity/repair symbols emitted by live FEC flows.</summary>
+    public long FecRepairSymbolsSent { get; init; }
+    /// <summary>Aggregate initial parity symbols emitted by live FEC flows.</summary>
+    public long FecInitialRepairSymbolsSent { get; init; }
+    /// <summary>Aggregate feedback-triggered parity symbols emitted by live FEC flows.</summary>
+    public long FecHarqRepairSymbolsSent { get; init; }
+    /// <summary>Aggregate direct DATA retransmissions.</summary>
+    public long FecDirectRetransmits { get; init; }
+    /// <summary>Aggregate residual-target misses.</summary>
+    public long FecTargetMisses { get; init; }
+    /// <summary>Aggregate reports processed by senders.</summary>
+    public long FecReportsReceived { get; init; }
+    /// <summary>Aggregate fresh reports accepted by senders.</summary>
+    public long FecFreshReportsAccepted { get; init; }
+    /// <summary>Aggregate stale reports rejected by senders.</summary>
+    public long FecStaleReportsRejected { get; init; }
+    /// <summary>Aggregate unbiased loss samples observed.</summary>
+    public long FecLossSamplesObserved { get; init; }
+    /// <summary>Aggregate completed raw pre-decode samples recorded by receivers.</summary>
+    public long FecCompletedRawSamplesRecorded { get; init; }
+    /// <summary>Aggregate SYNCHRONIZE frames processed by receivers.</summary>
+    public long FecSyncFramesReceived { get; init; }
+    /// <summary>Aggregate blocks delivered in order by receivers.</summary>
+    public long FecBlocksCompleted { get; init; }
+    /// <summary>Aggregate blocks reconstructed by FEC receivers.</summary>
+    public long FecBlocksDecoded { get; init; }
+    /// <summary>Aggregate DATA symbols received.</summary>
+    public long FecDataSymbolsReceived { get; init; }
+    /// <summary>Aggregate REPAIR symbols received.</summary>
+    public long FecParitySymbolsReceived { get; init; }
 }

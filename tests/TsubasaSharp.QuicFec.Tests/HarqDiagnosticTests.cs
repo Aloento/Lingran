@@ -75,12 +75,13 @@ public sealed class HarqDiagnosticTests
             ControlFramesSent++;
             if (frame is FecBlockFrame block) InitialParityPlanned += block.ParityPlanned;
             if (frame is FecReportFrame report) { ReportFramesSent++; ReportEntriesSent += report.Entries.Length; }
+            else if (frame is FecReportV2Frame reportV2) { ReportFramesSent++; ReportEntriesSent += reportV2.Entries.Length; }
             _controls.Add((Now + _oneWayMs, frame));
         }
 
         private void DeliverControl(FecControlFrame frame)
         {
-            if (frame is FecReportFrame) Sender.OnControlFrame(frame, Now);
+            if (frame is FecReportFrame or FecReportV2Frame) Sender.OnControlFrame(frame, Now);
             else if (frame is FecAbortFrame)
             {
                 Sender.OnControlFrame(frame, Now);

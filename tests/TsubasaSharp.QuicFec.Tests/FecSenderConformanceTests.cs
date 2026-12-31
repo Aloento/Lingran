@@ -55,7 +55,9 @@ public sealed class FecSenderConformanceTests
         Assert.Equal((ushort)1, repairHeader.SymbolIndex);
         Assert.Equal(5, repairPayload.Length);
 
-        FecBlockFrame block = Assert.IsType<FecBlockFrame>(Assert.Single(controls));
+        FecBlockFrame block = Assert.IsType<FecBlockFrame>(controls[0]);
+        FecSyncFrame sync = Assert.IsType<FecSyncFrame>(controls[1]);
+        Assert.NotEqual(0u, sync.SentAtMs);
         Assert.Equal((uint)0, block.BlockId);
         Assert.Equal((byte)1, block.BlockK);
         Assert.Equal((byte)1, block.ParityPlanned);
@@ -149,7 +151,8 @@ public sealed class FecSenderConformanceTests
         Assert.Equal(source, dataPayload);
         FecBlockFrame block = Assert.IsType<FecBlockFrame>(controls[0]);
         Assert.Equal((byte)1, block.BlockK);
-        FecFinFrame fin = Assert.IsType<FecFinFrame>(controls[1]);
+        Assert.IsType<FecSyncFrame>(controls[1]);
+        FecFinFrame fin = Assert.IsType<FecFinFrame>(controls[2]);
         Assert.Equal((uint)0, fin.LastBlockId);
         Assert.Equal((ushort)0, fin.LastSymbolIndex);
         Assert.Equal((ushort)source.Length, fin.LastDataLen);

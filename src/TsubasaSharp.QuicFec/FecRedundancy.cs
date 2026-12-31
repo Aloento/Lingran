@@ -35,19 +35,29 @@ public static class FecRedundancy
     /// design deliberately caps initial parity at one symbol and relies on HARQ.
     /// </summary>
     public static int ChooseRepairCount(int k, double p, double epsilon, int maxParityR, double maxOverheadRatio)
+        => ChooseRepairCount(k, p, epsilon, maxParityR, maxOverheadRatio, out _);
+
+    /// <summary>
+    /// Same selection as <see cref="ChooseRepairCount(int,double,double,int,double)"/>, and reports
+    /// whether a repair count within the bounded budget actually met <paramref name="epsilon"/>.
+    /// When the target is infeasible the budget-limited maximum is still returned so the block
+    /// gets the strongest protection allowed, but callers must not mistake it for target success.
+    /// </summary>
+    public static int ChooseRepairCount(int k, double p, double epsilon, int maxParityR, double maxOverheadRatio, out bool targetMet)
     {
+        targetMet = false;
         if (k is < 1 or > CauchyReedSolomon.MaxBlockK) throw new ArgumentOutOfRangeException(nameof(k));
         if (double.IsNaN(p) || p is < 0 or > 1) throw new ArgumentOutOfRangeException(nameof(p));
         if (double.IsNaN(epsilon) || epsilon is <= 0 or >= 1) throw new ArgumentOutOfRangeException(nameof(epsilon));
         if (maxParityR is < 0 or > CauchyReedSolomon.MaxParityR) throw new ArgumentOutOfRangeException(nameof(maxParityR));
         if (double.IsNaN(maxOverheadRatio) || maxOverheadRatio is < 0 or > 1.5) throw new ArgumentOutOfRangeException(nameof(maxOverheadRatio));
-        if (p == 0 || maxParityR == 0 || maxOverheadRatio == 0) return 0;
+        if (p == 0 || maxParityR == 0 || maxOverheadRatio == 0) { targetMet = true; return 0; }
         int limit = Math.Min(maxParityR, Math.Min((int)Math.Floor(maxOverheadRatio * k + 1e-9), 255 - k));
         if (limit <= 0) return 0;
-        if (k < 4) return 1;
+        if (k < 4) { targetMet = BlockFailureProbability(k, 1, p) <= epsilon; return 1; }
         for (int r = 0; r <= limit; r++)
         {
-            if (BlockFailureProbability(k, r, p) <= epsilon) return r;
+            if (BlockFailureProbability(k, r, p) <= epsilon) { targetMet = true; return r; }
         }
         return limit;
     }

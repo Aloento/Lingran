@@ -10,6 +10,8 @@ public enum FecCapabilityFlags : byte
     TcpFec = QuicFecProtocol.TcpFecFlag,
     /// <summary>UDP CDF associations are offered.</summary>
     UdpFec = QuicFecProtocol.UdpFecFlag,
+    /// <summary>SYNC/REPORT_V2 raw-feedback semantics are required.</summary>
+    FeedbackV2 = QuicFecProtocol.FeedbackV2Flag,
 }
 
 /// <summary>The 6-byte client or server FecHello record, big-endian on the wire.</summary>
@@ -25,6 +27,9 @@ public readonly record struct FecCapabilities(
 
     /// <summary>Returns true when UDP CDF is offered.</summary>
     public bool SupportsUdp => (Flags & FecCapabilityFlags.UdpFec) != 0;
+
+    /// <summary>Returns true when SYNC/REPORT_V2 feedback semantics were negotiated.</summary>
+    public bool SupportsFeedbackV2 => (Flags & FecCapabilityFlags.FeedbackV2) != 0;
 
     /// <summary>Encodes this record into exactly 6 bytes after validating every field.</summary>
     public bool TryEncode(Span<byte> destination, out FecProtocolError error)
@@ -70,7 +75,7 @@ public readonly record struct FecCapabilities(
     public FecProtocolError Validate()
     {
         if (Version != QuicFecProtocol.Version) return FecProtocolError.InvalidVersion;
-        if (((byte)Flags & ~(QuicFecProtocol.TcpFecFlag | QuicFecProtocol.UdpFecFlag)) != 0) return FecProtocolError.InvalidFlags;
+        if (((byte)Flags & ~(QuicFecProtocol.TcpFecFlag | QuicFecProtocol.UdpFecFlag | QuicFecProtocol.FeedbackV2Flag)) != 0) return FecProtocolError.InvalidFlags;
         if (MaxBlockK is < QuicFecProtocol.MinHelloBlockK or > QuicFecProtocol.MaxHelloBlockK) return FecProtocolError.InvalidBlockSize;
         if (MaxParityR > CauchyReedSolomon.MaxParityR) return FecProtocolError.InvalidField;
         if (MaxSymbolBytes is < QuicFecProtocol.MinHelloSymbolBytes or > QuicFecProtocol.MaxHelloSymbolBytes) return FecProtocolError.InvalidSymbolSize;
@@ -95,8 +100,13 @@ public readonly record struct FecCapabilities(
             error = FecProtocolError.InvalidVersion;
             return false;
         }
+        if (!client.SupportsFeedbackV2 || !server.SupportsFeedbackV2)
+        {
+            error = FecProtocolError.MissingFeedbackV2;
+            return false;
+        }
         var flags = (FecCapabilityFlags)((byte)client.Flags & (byte)server.Flags);
-        if (flags == FecCapabilityFlags.None)
+        if ((flags & (FecCapabilityFlags.TcpFec | FecCapabilityFlags.UdpFec)) == FecCapabilityFlags.None)
         {
             error = FecProtocolError.NoCommonCapability;
             return false;

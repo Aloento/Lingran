@@ -15,9 +15,13 @@ public enum FecControlFrameType : byte
     UdpReport = 0x04,
     /// <summary>TCP block closure metadata.</summary>
     Block = 0x05,
+    /// <summary>Sender clock sample used to reject stale feedback snapshots.</summary>
+    Sync = 0x06,
+    /// <summary>TCP feedback v2: available/raw counts and completed raw block samples.</summary>
+    ReportV2 = 0x07,
 }
 
-/// <summary>Base type for the five QUIC-FEC/1 control frames.</summary>
+/// <summary>Base type for QUIC-FEC/1 control frames.</summary>
 public abstract record FecControlFrame;
 
 /// <summary>FIN: lastBlockId, lastSymbolIndex, lastDataLen, reserved.</summary>
@@ -60,6 +64,54 @@ public sealed record FecUdpReportFrame(uint BlocksCompleted, uint BlocksFailed, 
 
 /// <summary>BLOCK: final block size and planned repair count for a closed TCP block.</summary>
 public sealed record FecBlockFrame(uint BlockId, byte BlockK, byte ParityPlanned) : FecControlFrame;
+
+/// <summary>SYNC: sender monotonic clock in milliseconds, offset by one so zero means absent.</summary>
+public sealed record FecSyncFrame(uint SentAtMs) : FecControlFrame;
+
+/// <summary>One live block entry in a TCP REPORT_V2 (16 bytes on the wire).</summary>
+public readonly record struct FecReportV2Entry(
+    uint BlockId,
+    ulong DataReceivedMask,
+    ushort ParityReceivedCount,
+    byte RawDataReceivedCount,
+    byte RawParityReceivedCount);
+
+/// <summary>One completed raw block sample in a TCP REPORT_V2 (16 bytes on the wire).</summary>
+public readonly record struct FecRawBlockReport(uint BlockId, ulong RawDataReceivedMask, ushort RawParityReceivedCount, ushort Reserved = 0);
+
+/// <summary>
+/// REPORT_V2: consumed/delivered credit, cumulative cursor, receiver RTT, echoed sender clock,
+/// live block state for HARQ and raw completed samples used for unbiased loss estimation.
+/// </summary>
+public sealed record FecReportV2Frame(
+    ulong DeliveredBytes,
+    uint CumBlockId,
+    ushort RttMs,
+    uint EchoSentAtMs,
+    FecReportV2Entry[] Entries,
+    FecRawBlockReport[] CompletedEntries) : FecControlFrame
+{
+    /// <summary>Structural equality including both entry arrays.</summary>
+    public bool Equals(FecReportV2Frame? other)
+    {
+        if (other is null || Entries is null || other.Entries is null || CompletedEntries is null || other.CompletedEntries is null)
+            return ReferenceEquals(this, other);
+        return DeliveredBytes == other.DeliveredBytes && CumBlockId == other.CumBlockId && RttMs == other.RttMs
+            && EchoSentAtMs == other.EchoSentAtMs
+            && Entries.AsSpan().SequenceEqual(other.Entries)
+            && CompletedEntries.AsSpan().SequenceEqual(other.CompletedEntries);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(DeliveredBytes); hash.Add(CumBlockId); hash.Add(RttMs); hash.Add(EchoSentAtMs);
+        if (Entries is not null) foreach (FecReportV2Entry entry in Entries) hash.Add(entry);
+        if (CompletedEntries is not null) foreach (FecRawBlockReport entry in CompletedEntries) hash.Add(entry);
+        return hash.ToHashCode();
+    }
+}
 
 /// <summary>Strict codec for QUIC-FEC/1 control frames: u16 frameLen, u8 type, u8 flags=0, body.</summary>
 public static class FecControlFrameCodec
@@ -126,6 +178,38 @@ public static class FecControlFrameCodec
                 body[4] = block.BlockK;
                 body[5] = block.ParityPlanned;
                 BinaryPrimitives.WriteUInt16BigEndian(body[6..8], 0);
+                break;
+            case FecSyncFrame sync:
+                BinaryPrimitives.WriteUInt32BigEndian(body[..4], sync.SentAtMs);
+                break;
+            case FecReportV2Frame report:
+                BinaryPrimitives.WriteUInt64BigEndian(body[..8], report.DeliveredBytes);
+                BinaryPrimitives.WriteUInt32BigEndian(body[8..12], report.CumBlockId);
+                BinaryPrimitives.WriteUInt16BigEndian(body[12..14], (ushort)report.Entries.Length);
+                BinaryPrimitives.WriteUInt16BigEndian(body[14..16], report.RttMs);
+                BinaryPrimitives.WriteUInt16BigEndian(body[16..18], (ushort)report.CompletedEntries.Length);
+                BinaryPrimitives.WriteUInt16BigEndian(body[18..20], 0);
+                BinaryPrimitives.WriteUInt32BigEndian(body[20..24], report.EchoSentAtMs);
+                int offset = 24;
+                for (int i = 0; i < report.Entries.Length; i++, offset += 16)
+                {
+                    FecReportV2Entry entry = report.Entries[i];
+                    Span<byte> e = body.Slice(offset, 16);
+                    BinaryPrimitives.WriteUInt32BigEndian(e[..4], entry.BlockId);
+                    BinaryPrimitives.WriteUInt64BigEndian(e[4..12], entry.DataReceivedMask);
+                    BinaryPrimitives.WriteUInt16BigEndian(e[12..14], entry.ParityReceivedCount);
+                    e[14] = entry.RawDataReceivedCount;
+                    e[15] = entry.RawParityReceivedCount;
+                }
+                for (int i = 0; i < report.CompletedEntries.Length; i++, offset += 16)
+                {
+                    FecRawBlockReport entry = report.CompletedEntries[i];
+                    Span<byte> e = body.Slice(offset, 16);
+                    BinaryPrimitives.WriteUInt32BigEndian(e[..4], entry.BlockId);
+                    BinaryPrimitives.WriteUInt64BigEndian(e[4..12], entry.RawDataReceivedMask);
+                    BinaryPrimitives.WriteUInt16BigEndian(e[12..14], entry.RawParityReceivedCount);
+                    BinaryPrimitives.WriteUInt16BigEndian(e[14..16], entry.Reserved);
+                }
                 break;
         }
         return totalLength;
@@ -226,6 +310,54 @@ public static class FecControlFrameCodec
                 if (blockK + parityPlanned > CauchyReedSolomon.MaxTotalSymbols) { error = FecProtocolError.InvalidField; break; }
                 frame = new FecBlockFrame(BinaryPrimitives.ReadUInt32BigEndian(body[..4]), blockK, parityPlanned);
                 break;
+            case FecControlFrameType.Sync:
+                if (body.Length != 4) { error = FecProtocolError.InvalidBodyLength; break; }
+                frame = new FecSyncFrame(BinaryPrimitives.ReadUInt32BigEndian(body[..4]));
+                break;
+            case FecControlFrameType.ReportV2:
+                if (body.Length < 24) { error = FecProtocolError.InvalidBodyLength; break; }
+                int liveCount = BinaryPrimitives.ReadUInt16BigEndian(body[12..14]);
+                int rawCount = BinaryPrimitives.ReadUInt16BigEndian(body[16..18]);
+                if (BinaryPrimitives.ReadUInt16BigEndian(body[18..20]) != 0) { error = FecProtocolError.ReservedNonZero; break; }
+                if (liveCount > QuicFecProtocol.MaxReportEntries || rawCount > QuicFecProtocol.MaxRawReportEntries) { error = FecProtocolError.InvalidField; break; }
+                if (body.Length != 24 + (liveCount + rawCount) * 16) { error = FecProtocolError.InvalidBodyLength; break; }
+                var liveEntries = new FecReportV2Entry[liveCount];
+                var rawEntries = new FecRawBlockReport[rawCount];
+                bool v2Error = false;
+                for (int i = 0, o = 24; i < liveCount; i++, o += 16)
+                {
+                    ReadOnlySpan<byte> e = body.Slice(o, 16);
+                    ushort parityReceived = BinaryPrimitives.ReadUInt16BigEndian(e[12..14]);
+                    byte rawData = e[14];
+                    byte rawParity = e[15];
+                    if (parityReceived > CauchyReedSolomon.MaxParityR || rawData > CauchyReedSolomon.MaxBlockK || rawParity > CauchyReedSolomon.MaxParityR)
+                    { error = FecProtocolError.InvalidField; v2Error = true; break; }
+                    liveEntries[i] = new FecReportV2Entry(
+                        BinaryPrimitives.ReadUInt32BigEndian(e[..4]),
+                        BinaryPrimitives.ReadUInt64BigEndian(e[4..12]),
+                        parityReceived, rawData, rawParity);
+                }
+                if (v2Error) break;
+                for (int i = 0, o = 24 + liveCount * 16; i < rawCount; i++, o += 16)
+                {
+                    ReadOnlySpan<byte> e = body.Slice(o, 16);
+                    ushort rawParity = BinaryPrimitives.ReadUInt16BigEndian(e[12..14]);
+                    ushort rawReserved = BinaryPrimitives.ReadUInt16BigEndian(e[14..16]);
+                    if (rawReserved != 0) { error = FecProtocolError.ReservedNonZero; v2Error = true; break; }
+                    if (rawParity > CauchyReedSolomon.MaxParityR) { error = FecProtocolError.InvalidField; v2Error = true; break; }
+                    rawEntries[i] = new FecRawBlockReport(
+                        BinaryPrimitives.ReadUInt32BigEndian(e[..4]),
+                        BinaryPrimitives.ReadUInt64BigEndian(e[4..12]),
+                        rawParity, rawReserved);
+                }
+                if (v2Error) break;
+                frame = new FecReportV2Frame(
+                    BinaryPrimitives.ReadUInt64BigEndian(body[..8]),
+                    BinaryPrimitives.ReadUInt32BigEndian(body[8..12]),
+                    BinaryPrimitives.ReadUInt16BigEndian(body[14..16]),
+                    BinaryPrimitives.ReadUInt32BigEndian(body[20..24]),
+                    liveEntries, rawEntries);
+                break;
             default:
                 error = FecProtocolError.UnknownFrameType;
                 break;
@@ -242,6 +374,8 @@ public static class FecControlFrameCodec
         FecReportFrame => FecControlFrameType.Report,
         FecUdpReportFrame => FecControlFrameType.UdpReport,
         FecBlockFrame => FecControlFrameType.Block,
+        FecSyncFrame => FecControlFrameType.Sync,
+        FecReportV2Frame => FecControlFrameType.ReportV2,
         _ => throw new ArgumentException("Unknown control frame type.", nameof(frame)),
     };
 
@@ -252,6 +386,8 @@ public static class FecControlFrameCodec
         FecReportFrame report => 16 + report.Entries.Length * 16,
         FecUdpReportFrame => 20,
         FecBlockFrame => 8,
+        FecSyncFrame => 4,
+        FecReportV2Frame report => 24 + (report.Entries.Length + report.CompletedEntries.Length) * 16,
         _ => 0,
     };
 
@@ -284,6 +420,23 @@ public static class FecControlFrameCodec
                 if (block.BlockK is < 1 or > CauchyReedSolomon.MaxBlockK) return FecProtocolError.InvalidBlockSize;
                 if (block.ParityPlanned > CauchyReedSolomon.MaxParityR) return FecProtocolError.InvalidField;
                 if (block.BlockK + block.ParityPlanned > CauchyReedSolomon.MaxTotalSymbols) return FecProtocolError.InvalidField;
+                return FecProtocolError.None;
+            case FecSyncFrame:
+                return FecProtocolError.None;
+            case FecReportV2Frame report:
+                if (report.Entries is null || report.CompletedEntries is null) return FecProtocolError.InvalidField;
+                if (report.Entries.Length > QuicFecProtocol.MaxReportEntries || report.CompletedEntries.Length > QuicFecProtocol.MaxRawReportEntries) return FecProtocolError.InvalidField;
+                if (24 + (report.Entries.Length + report.CompletedEntries.Length) * 16 > QuicFecProtocol.MaxControlFramePayload) return FecProtocolError.InvalidFrameLength;
+                foreach (FecReportV2Entry entry in report.Entries)
+                {
+                    if (entry.ParityReceivedCount > CauchyReedSolomon.MaxParityR || entry.RawDataReceivedCount > CauchyReedSolomon.MaxBlockK || entry.RawParityReceivedCount > CauchyReedSolomon.MaxParityR)
+                        return FecProtocolError.InvalidField;
+                }
+                foreach (FecRawBlockReport entry in report.CompletedEntries)
+                {
+                    if (entry.Reserved != 0) return FecProtocolError.ReservedNonZero;
+                    if (entry.RawParityReceivedCount > CauchyReedSolomon.MaxParityR) return FecProtocolError.InvalidField;
+                }
                 return FecProtocolError.None;
             default:
                 return FecProtocolError.UnknownFrameType;

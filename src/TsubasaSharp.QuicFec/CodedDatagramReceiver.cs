@@ -25,13 +25,31 @@ public sealed class CodedDatagramReceiver : IDisposable
         public byte[]? Data;
         public ushort[]? DataLengths;
         public ulong DataMask;
+        public ulong DecodedDataMask;
         public byte[]? Parity;
         public int ParityCapacity;
         public int[]? ParityRows;
         public int ParityCount;
         public int ParityPlanned;
+        public ulong RawParityMaskLow;
+        public ulong RawParityMaskHigh;
+        public bool MetadataKnown;
         public int NextDeliverSymbol;
         public long AllocatedBytes;
+    }
+
+    private sealed class CompletedSample
+    {
+        public uint BlockId;
+        public ulong RawDataMask;
+        public ulong RawParityMaskLow;
+        public ulong RawParityMaskHigh;
+        public int RawParityCount;
+        public int ParityPlanned;
+        public int KActual;
+        public bool MetadataKnown;
+        public long CapturedAtMs;
+        public uint CapturedSyncEcho;
     }
 
     private readonly uint _flowId;
@@ -43,7 +61,7 @@ public sealed class CodedDatagramReceiver : IDisposable
     private readonly int _rMax;
     private readonly int _maxSymbolBytes;
     private readonly int _reportIntervalMs;
-    private readonly int _srtMs;
+    private int _srtMs;
     private readonly int _maxBlocksAhead;
     private readonly long _receiveBlockBudgetBytes;
     private readonly long _nextBlockReserveBytes;
@@ -51,6 +69,15 @@ public sealed class CodedDatagramReceiver : IDisposable
     private readonly object _sync = new();
     private readonly byte[] _decodeWorkspace;
     private readonly Dictionary<uint, ReceiveBlock> _blocks = new();
+    private readonly Dictionary<uint, CompletedSample> _shadowSamples = new();
+    private readonly Queue<uint> _shadowOrder = new();
+    private readonly List<CompletedSample> _readyCompletedSamples = new();
+    private const int MaxShadowSamples = 1024;
+    private const int MaxReadyCompletedSamples = 512;
+    private uint _lastSyncedSentAtMs;
+    private long _completedRawSamplesRecorded;
+    private long _syncFramesReceived;
+    private long _lastEventNowMs;
     private uint _nextDeliverBlockId;
     private long _highestSeenBlockId = -1;
     private FecFinFrame? _fin;
@@ -121,6 +148,30 @@ public sealed class CodedDatagramReceiver : IDisposable
     /// <summary>Hard accounting of block data, data-length, parity-row and parity buffers currently retained.</summary>
     public long RetainedBlockBytes => _retainedBlockBytes;
 
+    /// <summary>Number of receive block states currently retained.</summary>
+    public int RetainedBlockCount
+    {
+        get { lock (_sync) return _blocks.Count; }
+    }
+
+    /// <summary>Number of delivered blocks currently waiting in the raw-sample shadow ledger.</summary>
+    public int PendingShadowSampleCount
+    {
+        get { lock (_sync) return _shadowSamples.Count; }
+    }
+
+    /// <summary>Number of ids in the shadow settle queue; must equal PendingShadowSampleCount.</summary>
+    public int PendingShadowOrderCount
+    {
+        get { lock (_sync) return _shadowOrder.Count; }
+    }
+
+    /// <summary>Number of raw samples ready to be carried by a report.</summary>
+    public int ReadyRawSampleCount
+    {
+        get { lock (_sync) return _readyCompletedSamples.Count; }
+    }
+
     /// <summary>Configured per-flow hard block-memory budget (FlowWindowBytes, additionally capped by the shared connection ledger).</summary>
     public long ReceiveBlockBudgetBytes => _receiveBlockBudgetBytes;
 
@@ -172,6 +223,28 @@ public sealed class CodedDatagramReceiver : IDisposable
     /// <summary>Number of REPORT frames emitted.</summary>
     public long ReportCount { get; private set; }
 
+    /// <summary>Current receiver clock estimate used in REPORT_V2 freshness arithmetic (diagnostics).</summary>
+    public int CurrentSrtMs => _srtMs;
+
+    /// <summary>Latest sender SYNC timestamp received, echoed in REPORT_V2 (diagnostics).</summary>
+    public uint LastSyncedSentAtMs => _lastSyncedSentAtMs;
+
+    /// <summary>Total completed raw block samples captured before block-buffer release (diagnostics).</summary>
+    public long CompletedRawSamplesRecorded => _completedRawSamplesRecorded;
+
+    /// <summary>Completed raw samples awaiting their next REPORT_V2 (diagnostics).</summary>
+    public int CompletedRawSamplesPending => _shadowSamples.Count + _readyCompletedSamples.Count;
+
+    /// <summary>Number of SYNC control frames received (diagnostics).</summary>
+    public long SyncFramesReceived => _syncFramesReceived;
+
+    /// <summary>Updates the measured connection RTT used for report freshness/RTT fields.</summary>
+    public void UpdateRttMs(int srtMs)
+    {
+        if (srtMs < 0) throw new ArgumentOutOfRangeException(nameof(srtMs));
+        lock (_sync) _srtMs = Math.Min(srtMs, ushort.MaxValue);
+    }
+
     /// <summary>Processes one RFC 9221 DATAGRAM payload for this flow direction.</summary>
     public void OnDatagram(ReadOnlySpan<byte> datagram, long nowMs)
     {
@@ -180,6 +253,7 @@ public sealed class CodedDatagramReceiver : IDisposable
 
     private void OnDatagramCore(ReadOnlySpan<byte> datagram, long nowMs)
     {
+        _lastEventNowMs = nowMs;
         if (Volatile.Read(ref _disposed) != 0 || _peerAborted) return;
         if (_eofDelivered) { OutOfWindowDrops++; return; }
         if (!FecDatagramCodec.TryDecode(datagram, out FecDatagramHeader header, out _))
@@ -215,7 +289,14 @@ public sealed class CodedDatagramReceiver : IDisposable
                 return;
             }
         }
-        if (header.BlockId < _nextDeliverBlockId || (long)header.BlockId > _nextDeliverBlockId + _maxBlocksAhead - 1)
+        if (header.BlockId < _nextDeliverBlockId)
+        {
+            // Late initial symbols for a just-delivered block still belong to the raw loss
+            // observation. Count them in the bounded shadow without recreating block state.
+            if (!TryAccumulateShadow(header)) OutOfWindowDrops++;
+            return;
+        }
+        if ((long)header.BlockId > _nextDeliverBlockId + _maxBlocksAhead - 1)
         {
             OutOfWindowDrops++;
             return;
@@ -289,6 +370,7 @@ public sealed class CodedDatagramReceiver : IDisposable
         block.DataLengths![header.SymbolIndex] = header.DataLen;
         datagram.Slice(FecDatagramHeader.Length, header.DataLen).CopyTo(block.Data.AsSpan(header.SymbolIndex * block.W));
         block.DataMask |= bit;
+        block.DecodedDataMask |= bit;
         if ((long)header.BlockId > _highestSeenBlockId) _highestSeenBlockId = header.BlockId;
         DataSymbolsReceived++;
         AttemptDecode(block);
@@ -320,7 +402,20 @@ public sealed class CodedDatagramReceiver : IDisposable
         }
         int k = block.KActual;
         ulong fullMask = k == 64 ? ulong.MaxValue : (1UL << k) - 1;
-        if ((block.DataMask & fullMask) == fullMask) return;
+        ulong parityBit = paritySeq < 64 ? 1UL << paritySeq : 0UL;
+        ulong parityBitHigh = paritySeq >= 64 ? 1UL << (paritySeq - 64) : 0UL;
+        bool rawParitySeen = parityBit != 0 ? (block.RawParityMaskLow & parityBit) != 0 : (block.RawParityMaskHigh & parityBitHigh) != 0;
+        if ((block.DecodedDataMask & fullMask) == fullMask)
+        {
+            // The DATA equations already completed this block, but initial parity symbols may
+            // still be in flight. Track their raw arrival for the unbiased loss sample without
+            // allocating or decoding more parity.
+            if (rawParitySeen) { DuplicateDrops++; return; }
+            if (parityBit != 0) block.RawParityMaskLow |= parityBit; else block.RawParityMaskHigh |= parityBitHigh;
+            if ((long)header.BlockId > _highestSeenBlockId) _highestSeenBlockId = header.BlockId;
+            ParitySymbolsReceived++;
+            return;
+        }
         for (int i = 0; i < block.ParityCount; i++)
         {
             if (block.ParityRows![i] == paritySeq)
@@ -329,6 +424,7 @@ public sealed class CodedDatagramReceiver : IDisposable
                 return;
             }
         }
+        if (rawParitySeen) { DuplicateDrops++; return; }
         if (block.ParityCount >= _rMax) return;
         if (!EnsureParityCapacity(block, block.ParityCount + 1))
         {
@@ -339,6 +435,7 @@ public sealed class CodedDatagramReceiver : IDisposable
         datagram.Slice(FecDatagramHeader.Length, block.W).CopyTo(block.Parity.AsSpan(block.ParityCount * block.W));
         block.ParityRows![block.ParityCount] = paritySeq;
         block.ParityCount++;
+        if (parityBit != 0) block.RawParityMaskLow |= parityBit; else block.RawParityMaskHigh |= parityBitHigh;
         if ((long)header.BlockId > _highestSeenBlockId) _highestSeenBlockId = header.BlockId;
         ParitySymbolsReceived++;
         AttemptDecode(block);
@@ -500,7 +597,7 @@ public sealed class CodedDatagramReceiver : IDisposable
                 out int recovered);
             if (ok && recovered == missing)
             {
-                block.DataMask = k == 64 ? ulong.MaxValue : (1UL << k) - 1;
+                block.DecodedDataMask = k == 64 ? ulong.MaxValue : (1UL << k) - 1;
                 BlocksDecoded++;
             }
             else DecodeFailures++;
@@ -520,12 +617,17 @@ public sealed class CodedDatagramReceiver : IDisposable
 
     private void OnControlFrameCore(FecControlFrame frame, long nowMs)
     {
+        _lastEventNowMs = nowMs;
         ArgumentNullException.ThrowIfNull(frame);
         if (Volatile.Read(ref _disposed) != 0 || _peerAborted || _fatalProtocolError) return;
         switch (frame)
         {
             case FecAbortFrame:
                 _peerAborted = true;
+                break;
+            case FecSyncFrame sync:
+                _lastSyncedSentAtMs = sync.SentAtMs;
+                _syncFramesReceived++;
                 break;
             case FecBlockFrame blockFrame:
                 if (blockFrame.BlockK is < 1 or > 64 || blockFrame.BlockK > _kMax || blockFrame.ParityPlanned > _rMax)
@@ -534,12 +636,18 @@ public sealed class CodedDatagramReceiver : IDisposable
                     MalformedDrops++;
                     break;
                 }
-                if (blockFrame.BlockId < _nextDeliverBlockId) break;
+                if (blockFrame.BlockId < _nextDeliverBlockId)
+                {
+                    if (UpdateCompletedSampleMetadata(blockFrame.BlockId, blockFrame.BlockK, blockFrame.ParityPlanned))
+                        _reportNeeded = true;
+                    break;
+                }
                 if ((long)blockFrame.BlockId > _nextDeliverBlockId + _maxBlocksAhead - 1) { OutOfWindowDrops++; break; }
                 ReceiveBlock block = GetOrCreateBlock(blockFrame.BlockId);
                 if (LearnK(block, blockFrame.BlockK) != 0) { _fatalProtocolError = true; MalformedDrops++; break; }
                 if (block.KActual < 64 && (block.DataMask >> block.KActual) != 0) { _fatalProtocolError = true; MalformedDrops++; break; }
                 block.ParityPlanned = blockFrame.ParityPlanned;
+                block.MetadataKnown = true;
                 if ((long)blockFrame.BlockId > _highestSeenBlockId) _highestSeenBlockId = blockFrame.BlockId;
                 _reportNeeded = true;
                 break;
@@ -582,13 +690,27 @@ public sealed class CodedDatagramReceiver : IDisposable
 
     private void TickCore(long nowMs)
     {
+        _lastEventNowMs = nowMs;
         if (Volatile.Read(ref _disposed) != 0 || _fatalProtocolError || _peerAborted) return;
         if (!_eofDelivered && (_fin is not null || _deliveryBlocked)) TryDeliver();
+        SettleCompletedSamples(nowMs);
         if (_eofDelivered)
         {
             if (_eofReportPending)
             {
-                SendReport(nowMs);
+                // No further datagrams are accepted after EOF delivery; finalize every raw
+                // sample and drain all reportable samples across as many bounded reports as
+                // needed (each REPORT_V2 carries at most MaxRawReportEntries).
+                FlushShadowsToReady();
+                for (int i = _readyCompletedSamples.Count - 1; i >= 0; i--)
+                {
+                    if (!_readyCompletedSamples[i].MetadataKnown) _readyCompletedSamples.RemoveAt(i);
+                }
+                do
+                {
+                    SendReport(nowMs);
+                }
+                while (_readyCompletedSamples.Count > 0 && _lastSyncedSentAtMs != 0);
                 _eofReportPending = false;
                 _lastReportAtMs = nowMs;
             }
@@ -603,9 +725,17 @@ public sealed class CodedDatagramReceiver : IDisposable
                 break;
             }
         }
-        if (!pending && _nextDeliverBlockId == _lastReportedCumBlockId) return;
+        bool hasRawSample = false;
+        if (!pending)
+        {
+            for (int i = 0; i < _readyCompletedSamples.Count; i++)
+            {
+                if (_readyCompletedSamples[i].MetadataKnown) { hasRawSample = true; break; }
+            }
+        }
+        if (!pending && !hasRawSample && _nextDeliverBlockId == _lastReportedCumBlockId) return;
         long elapsed = nowMs - _lastReportAtMs;
-        if (elapsed >= _reportIntervalMs || (_reportNeeded && elapsed >= 5))
+        if (elapsed >= _reportIntervalMs || ((_reportNeeded || hasRawSample) && elapsed >= 5))
         {
             SendReport(nowMs);
             _reportNeeded = false;
@@ -613,10 +743,25 @@ public sealed class CodedDatagramReceiver : IDisposable
         }
     }
 
-    private void SendReport(long nowMs)
+    /// <summary>Emits a REPORT_V2 carrying a higher consumed-byte credit without waiting for a data tick.</summary>
+    public void SendCreditReport(long nowMs, ulong consumedBytes)
+    {
+        lock (_sync)
+        {
+            _lastEventNowMs = nowMs;
+            if (Volatile.Read(ref _disposed) != 0 || _fatalProtocolError || _peerAborted) return;
+            SettleCompletedSamples(nowMs);
+            SendReport(nowMs, consumedBytes, _nextDeliverBlockId);
+            _reportNeeded = false;
+            _lastReportAtMs = nowMs;
+        }
+    }
+
+    private void SendReport(long nowMs, ulong? deliveredOverride = null, uint? cumulativeOverride = null)
     {
         _ = nowMs;
-        _lastReportedCumBlockId = _nextDeliverBlockId;
+        uint cumulative = cumulativeOverride ?? _nextDeliverBlockId;
+        _lastReportedCumBlockId = cumulative;
         var candidates = new List<ReceiveBlock>();
         foreach (ReceiveBlock block in _blocks.Values)
         {
@@ -625,14 +770,221 @@ public sealed class CodedDatagramReceiver : IDisposable
         }
         candidates.Sort((a, b) => a.BlockId.CompareTo(b.BlockId));
         int count = Math.Min(candidates.Count, QuicFecProtocol.MaxReportEntries);
-        var entries = new FecReportEntry[count];
+        var entries = new FecReportV2Entry[count];
         for (int i = 0; i < count; i++)
         {
             ReceiveBlock block = candidates[i];
-            entries[i] = new FecReportEntry(block.BlockId, block.DataMask, (ushort)Math.Min(block.ParityCount, _rMax));
+            int rawParity = block.MetadataKnown
+                ? CountParityBelow(block.RawParityMaskLow, block.RawParityMaskHigh, block.ParityPlanned)
+                : block.ParityCount;
+            entries[i] = new FecReportV2Entry(
+                block.BlockId,
+                block.DecodedDataMask,
+                (ushort)Math.Min(block.ParityCount, _rMax),
+                (byte)BitOperations.PopCount(block.DataMask),
+                (byte)Math.Min(rawParity, CauchyReedSolomon.MaxParityR));
         }
-        _sendControl(new FecReportFrame((ulong)_deliveredBytes, _nextDeliverBlockId, (ushort)Math.Clamp(_srtMs, 0, 65535), entries));
+        var rawEntries = new List<FecRawBlockReport>();
+        uint reportEcho = _lastSyncedSentAtMs;
+        // Each raw sample is stamped with the SYNC it had actually observed when the block
+        // was delivered. Only samples captured at this report's live echo may share this
+        // frame; older-capture samples are sent in raw-only frames below with their own echo,
+        // never relabeled with a newer SYNC received while the sample was settling.
+        for (int i = 0; i < _readyCompletedSamples.Count && rawEntries.Count < QuicFecProtocol.MaxRawReportEntries; )
+        {
+            CompletedSample sample = _readyCompletedSamples[i];
+            if (!sample.MetadataKnown) { i++; continue; }
+            if (sample.CapturedSyncEcho == 0)
+            {
+                // No SYNC existed at capture time, so the sample can never be bound to a
+                // causal epoch; discard instead of burning reports or retaining it forever.
+                _readyCompletedSamples.RemoveAt(i);
+                continue;
+            }
+            if (sample.CapturedSyncEcho != reportEcho) { i++; continue; }
+            rawEntries.Add(new FecRawBlockReport(
+                sample.BlockId,
+                sample.RawDataMask,
+                (ushort)Math.Min(CountParityBelow(sample.RawParityMaskLow, sample.RawParityMaskHigh, sample.ParityPlanned), CauchyReedSolomon.MaxParityR)));
+            _readyCompletedSamples.RemoveAt(i);
+        }
+        _sendControl(new FecReportV2Frame(
+            deliveredOverride ?? (ulong)_deliveredBytes,
+            cumulative,
+            (ushort)Math.Clamp(_srtMs, 0, 65535),
+            reportEcho,
+            entries,
+            rawEntries.ToArray()));
         ReportCount++;
+        // Drain remaining completed raw samples in groups sharing their exact capture echo.
+        // These frames carry no live entries (so an older echo cannot drive HARQ/absence) but
+        // preserve credit/cumulative delivery and let the sender validate each group against
+        // the per-block post-start epoch using the capture-time echo.
+        int groupGuard = _readyCompletedSamples.Count + 1;
+        while (_readyCompletedSamples.Count > 0 && groupGuard-- > 0)
+        {
+            uint groupEcho = 0;
+            for (int i = 0; i < _readyCompletedSamples.Count; )
+            {
+                CompletedSample sample = _readyCompletedSamples[i];
+                if (!sample.MetadataKnown) { i++; continue; }
+                if (sample.CapturedSyncEcho == 0) { _readyCompletedSamples.RemoveAt(i); continue; }
+                groupEcho = sample.CapturedSyncEcho;
+                break;
+            }
+            if (groupEcho == 0) break;
+            var groupEntries = new List<FecRawBlockReport>();
+            for (int i = 0; i < _readyCompletedSamples.Count && groupEntries.Count < QuicFecProtocol.MaxRawReportEntries; )
+            {
+                CompletedSample sample = _readyCompletedSamples[i];
+                if (!sample.MetadataKnown) { i++; continue; }
+                if (sample.CapturedSyncEcho == 0) { _readyCompletedSamples.RemoveAt(i); continue; }
+                if (sample.CapturedSyncEcho != groupEcho) { i++; continue; }
+                groupEntries.Add(new FecRawBlockReport(
+                    sample.BlockId,
+                    sample.RawDataMask,
+                    (ushort)Math.Min(CountParityBelow(sample.RawParityMaskLow, sample.RawParityMaskHigh, sample.ParityPlanned), CauchyReedSolomon.MaxParityR)));
+                _readyCompletedSamples.RemoveAt(i);
+            }
+            if (groupEntries.Count == 0) break;
+            _sendControl(new FecReportV2Frame(
+                deliveredOverride ?? (ulong)_deliveredBytes,
+                cumulative,
+                (ushort)Math.Clamp(_srtMs, 0, 65535),
+                groupEcho,
+                Array.Empty<FecReportV2Entry>(),
+                groupEntries.ToArray()));
+            ReportCount++;
+        }
+    }
+
+    private static int CountParityBelow(ulong low, ulong high, int planned)
+    {
+        if (planned <= 0) return 0;
+        int count;
+        if (planned >= 64)
+        {
+            count = BitOperations.PopCount(low);
+            int remaining = Math.Min(planned - 64, 32);
+            ulong highMask = remaining >= 32 ? 0xFFFFFFFFUL : (1UL << remaining) - 1UL;
+            count += BitOperations.PopCount(high & highMask);
+        }
+        else
+        {
+            count = BitOperations.PopCount(low & ((1UL << planned) - 1UL));
+        }
+        return count;
+    }
+
+    private void RecordCompletedSample(ReceiveBlock block)
+    {
+        if (block.KActual <= 0 || _shadowSamples.ContainsKey(block.BlockId)) return;
+        var sample = new CompletedSample
+        {
+            BlockId = block.BlockId,
+            RawDataMask = block.DataMask,
+            RawParityMaskLow = block.RawParityMaskLow,
+            RawParityMaskHigh = block.RawParityMaskHigh,
+            RawParityCount = block.ParityCount,
+            ParityPlanned = block.ParityPlanned,
+            KActual = block.KActual,
+            MetadataKnown = block.MetadataKnown,
+            CapturedAtMs = _lastEventNowMs,
+            CapturedSyncEcho = _lastSyncedSentAtMs,
+        };
+        _shadowSamples.Add(sample.BlockId, sample);
+        _shadowOrder.Enqueue(sample.BlockId);
+        _completedRawSamplesRecorded++;
+        while (_shadowSamples.Count > MaxShadowSamples)
+        {
+            uint oldest = _shadowOrder.Dequeue();
+            if (_shadowSamples.Remove(oldest, out CompletedSample? old)) AddReadySample(old);
+        }
+    }
+
+    private void AddReadySample(CompletedSample sample)
+    {
+        _readyCompletedSamples.Add(sample);
+        if (_readyCompletedSamples.Count > MaxReadyCompletedSamples) _readyCompletedSamples.RemoveAt(0);
+    }
+
+    private void SettleCompletedSamples(long nowMs)
+    {
+        long settleDelay = Math.Min(3000L, Math.Max(30L, (long)_srtMs + _reportIntervalMs + 10L));
+        // CapturedAtMs is non-decreasing because RecordCompletedSample runs in delivery
+        // order. The queue stays exactly as long as the shadow dictionary: settled (or
+        // otherwise missing) ids are dequeued at settle time instead of accumulating forever.
+        while (_shadowOrder.Count > 0)
+        {
+            uint blockId = _shadowOrder.Peek();
+            if (!_shadowSamples.TryGetValue(blockId, out CompletedSample? sample))
+            {
+                _shadowOrder.Dequeue();
+                continue;
+            }
+            if (nowMs - sample.CapturedAtMs < settleDelay) break;
+            _shadowOrder.Dequeue();
+            if (_shadowSamples.Remove(blockId)) AddReadySample(sample);
+        }
+    }
+
+    private void FlushShadowsToReady()
+    {
+        foreach (CompletedSample sample in _shadowSamples.Values) AddReadySample(sample);
+        _shadowSamples.Clear();
+        _shadowOrder.Clear();
+    }
+
+    private bool TryAccumulateShadow(in FecDatagramHeader header)
+    {
+        if (!_shadowSamples.TryGetValue(header.BlockId, out CompletedSample? sample)) return false;
+        if (header.Type == FecDatagramType.Data)
+        {
+            if (header.SymbolIndex >= sample.KActual) return false;
+            ulong bit = 1UL << header.SymbolIndex;
+            if ((sample.RawDataMask & bit) == 0)
+            {
+                sample.RawDataMask |= bit;
+                if (header.BlockId < _nextDeliverBlockId) { /* late initial DATA remains raw-only */ }
+            }
+            return true;
+        }
+        if (header.BlockK != sample.KActual) return false;
+        int paritySeq = header.SymbolIndex - header.BlockK;
+        if (paritySeq < 0 || paritySeq >= CauchyReedSolomon.MaxParityR) return false;
+        if (paritySeq < 64)
+        {
+            ulong bit = 1UL << paritySeq;
+            if ((sample.RawParityMaskLow & bit) == 0) { sample.RawParityMaskLow |= bit; sample.RawParityCount++; }
+        }
+        else
+        {
+            ulong bit = 1UL << (paritySeq - 64);
+            if ((sample.RawParityMaskHigh & bit) == 0) { sample.RawParityMaskHigh |= bit; sample.RawParityCount++; }
+        }
+        return true;
+    }
+
+    private bool UpdateCompletedSampleMetadata(uint blockId, int k, int parityPlanned)
+    {
+        bool found = false;
+        if (_shadowSamples.TryGetValue(blockId, out CompletedSample? shadow))
+        {
+            shadow.KActual = k;
+            shadow.ParityPlanned = parityPlanned;
+            shadow.MetadataKnown = true;
+            found = true;
+        }
+        for (int i = 0; i < _readyCompletedSamples.Count; i++)
+        {
+            CompletedSample ready = _readyCompletedSamples[i];
+            if (ready.BlockId != blockId) continue;
+            ready.KActual = k;
+            ready.ParityPlanned = parityPlanned;
+            ready.MetadataKnown = true;
+            found = true;
+        }
+        return found;
     }
 
     private void TryDeliver()
@@ -660,7 +1012,7 @@ public sealed class CodedDatagramReceiver : IDisposable
             if (block.KActual <= 0 || block.W == 0 || block.Data is null || block.DataLengths is null) break;
             int k = block.KActual;
             ulong fullMask = k == 64 ? ulong.MaxValue : (1UL << k) - 1;
-            if ((block.DataMask & fullMask) != fullMask) break;
+            if ((block.DecodedDataMask & fullMask) != fullMask) break;
             bool isFinal = _fin is not null && _fin.LastBlockId == block.BlockId;
             // Validate every directly received non-final symbol before emitting any byte of this block.
             for (int s = 0; s < k - 1; s++)
@@ -690,6 +1042,7 @@ public sealed class CodedDatagramReceiver : IDisposable
                     if (!Deliver(block.Data.AsSpan(s * block.W, len))) return;
                     block.NextDeliverSymbol = s + 1;
                 }
+                RecordCompletedSample(block);
                 RemoveBlock(block);
                 _nextDeliverBlockId++;
                 BlocksCompleted++;
@@ -714,6 +1067,7 @@ public sealed class CodedDatagramReceiver : IDisposable
                     return;
                 }
                 if (!Deliver(block.Data.AsSpan(0, block.W))) return;
+                RecordCompletedSample(block);
                 RemoveBlock(block);
                 _nextDeliverBlockId++;
                 BlocksCompleted++;
@@ -747,6 +1101,7 @@ public sealed class CodedDatagramReceiver : IDisposable
             }
             if (block.NextDeliverSymbol >= k)
             {
+                RecordCompletedSample(block);
                 RemoveBlock(block);
                 _nextDeliverBlockId++;
                 BlocksCompleted++;
