@@ -38,6 +38,7 @@ engineering checks only. They can never satisfy, weaken, replace, or count towar
 | `c1/gate.py` | Release-grade gate manifest/approval/planning/preflight and Linux routed capture: per-session macvlan client namespaces, client-edge tcpdump, fresh tunnel candidate process per session, whole-block infrastructure retry, host-load monitor, capture ledger; never writes approvals/verdicts |
 | `c1/package.py` | Release-grade capture validation, encrypted D/B/custodian package build + attestation, package verification, role-separated blind red-team handoff, score-submission ID validation |
 | `RELEASE-GATE-PREREGISTRATION.md` | Frozen pre-registration contract for the release-grade C1 gate candidate path (schema, budgets, protocol, R1/R2, verdict, resources, blockers) |
+| `MAIN-CANDIDATE-REREVIEW-AND-ARM64-REBUILD.md` | Offline plan for re-reviewing the final merged main candidate (f955a02b) and rebuilding on A1 native ARM64 before release-grade runs |
 | `tests/test_c1.py` | Unit/regression tests; slow local workload/mechanics tests gated by `C1_SLOW_TESTS=1` |
 | `tests/test_generator_v2.py` | Generator v2 unit tests (frozen caps, bucket bounds/deadline, campaign manifest cap validation) and short local all-profile mechanics tests |
 | `tests/test_pilot.py` | Unit tests for pilot manifest/approval gating, counts, envelopes, projection pass/fail-closed rules, PCAP TCP/QUIC observations and U2 config (no capture) |
