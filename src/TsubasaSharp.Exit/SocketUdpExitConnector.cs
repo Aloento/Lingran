@@ -68,6 +68,23 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
         }
     }
 
+    /// <summary>
+    /// Maps abort errors a canceled socket receive can surface to <see cref="OperationCanceledException"/>. .NET's
+    /// Socket.ReceiveAsync normally translates these errors, but its synchronous-completion path (taken when the
+    /// cancellation callback races operation setup) returns the raw SocketException. Only abort codes observed after
+    /// the caller's token requested cancellation are mapped; unrelated socket failures stay untouched.
+    /// </summary>
+    internal static Exception TranslateCanceledReceive(Exception exception, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested
+            && exception is SocketException socketException
+            && socketException.SocketErrorCode is SocketError.OperationAborted or SocketError.Interrupted or SocketError.NotSocket)
+        {
+            return new OperationCanceledException("The UDP receive was canceled.", exception, cancellationToken);
+        }
+        return exception;
+    }
+
     private sealed class SocketUdpExitConnection : IUdpExitConnection
     {
         private sealed class ReceiveSlot : IValueTaskSource<UdpExitReceiveResult>
@@ -79,6 +96,7 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
 
             internal ManualResetValueTaskSourceCore<UdpExitReceiveResult> Source = new();
             internal ValueTask<int> Pending;
+            internal CancellationToken CancellationToken;
             internal readonly Action OnCompleted;
             internal int State;
 
@@ -102,9 +120,10 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
                 catch (Exception exception)
                 {
                     result = default;
-                    error = exception;
+                    error = TranslateCanceledReceive(exception, CancellationToken);
                 }
                 Pending = default;
+                CancellationToken = default;
                 if (error is not null)
                 {
                     // Cancellation and teardown errors are not delivered inline on the socket completion thread.
@@ -183,7 +202,7 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
             catch (Exception exception)
             {
                 ReleaseUnusedSlot(slot);
-                return FailedOrOversized(exception);
+                return FailedOrOversized(exception, cancellationToken);
             }
             if (pending.IsCompleted)
             {
@@ -193,7 +212,7 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
                 }
                 catch (Exception exception)
                 {
-                    return FailedOrOversized(exception);
+                    return FailedOrOversized(exception, cancellationToken);
                 }
                 finally
                 {
@@ -201,6 +220,7 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
                 }
             }
             slot.Pending = pending;
+            slot.CancellationToken = cancellationToken;
             try
             {
                 pending.GetAwaiter().UnsafeOnCompleted(slot.OnCompleted);
@@ -208,8 +228,9 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
             catch (Exception exception)
             {
                 slot.Pending = default;
+                slot.CancellationToken = default;
                 ReleaseUnusedSlot(slot);
-                return FailedOrOversized(exception);
+                return FailedOrOversized(exception, cancellationToken);
             }
             return new ValueTask<UdpExitReceiveResult>(slot, version);
         }
@@ -234,10 +255,12 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
             }
         }
 
-        private static ValueTask<UdpExitReceiveResult> FailedOrOversized(Exception exception) =>
-            exception is SocketException { SocketErrorCode: SocketError.MessageSize }
-                ? new ValueTask<UdpExitReceiveResult>(new UdpExitReceiveResult(0, true))
-                : ValueTask.FromException<UdpExitReceiveResult>(exception);
+        private static ValueTask<UdpExitReceiveResult> FailedOrOversized(Exception exception, CancellationToken cancellationToken)
+        {
+            if (exception is SocketException { SocketErrorCode: SocketError.MessageSize })
+                return new ValueTask<UdpExitReceiveResult>(new UdpExitReceiveResult(0, true));
+            return ValueTask.FromException<UdpExitReceiveResult>(TranslateCanceledReceive(exception, cancellationToken));
+        }
 
         /// <inheritdoc />
         public ValueTask DisposeAsync()
