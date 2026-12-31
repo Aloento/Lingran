@@ -20,6 +20,8 @@ public static class ServerHostCommandLine
         "  TsubasaSharp.ServerHost serve --config <file> [options]\n" +
         "  TsubasaSharp.ServerHost check-config --config <file> [options]\n" +
         "  TsubasaSharp.ServerHost token <issue|list|revoke|rotate> --store <directory> [options]\n" +
+        "  TsubasaSharp.ServerHost service install|uninstall|status [options]   (systemd/launchd/SCM service management)\n" +
+        "  TsubasaSharp.ServerHost service render|install|status|uninstall [options]   (macOS L3 LaunchDaemon helper)\n" +
         "\n" +
         "Options:\n" +
         "  --config <file>                     Explicit ServerConfig JSON file (required)\n" +
@@ -32,6 +34,11 @@ public static class ServerHostCommandLine
         "  QUIC-FEC/1 tuning flags (optional; keep config/default values when omitted):\n" +
         QuicFecCommandLine.HelpText +
         UdpFecCommandLine.HelpText +
+        "\n" +
+        "Windows launcher options (before the command):\n" +
+        "  --windows-service <name>            Run serve under the Windows Service Control Manager (SCM)\n" +
+        "  --windows-service-log <file>        Append service stdout/stderr to a UTF-8 log file (absolute path)\n" +
+        "\n" +
         "  --help, -h                          Show this help\n" +
         "\n" +
         "No ACME issuance is implemented. The host never falls back to plaintext or an upstream site.\n" +
@@ -43,6 +50,54 @@ public static class ServerHostCommandLine
         "WinDivert directory in l3.winDivertDllDirectory); unsupported platforms and missing supply fail closed.\n" +
         "--tls12-compatibility is rejected with quicStream or l3.\n";
 
+
+    private static bool PreferMacOsL3ServiceCommandLine(string[] args)
+    {
+        if (args.Length < 2)
+        {
+            return true;
+        }
+        string operation = args[1];
+        if (operation == "render")
+        {
+            return true;
+        }
+        ReadOnlySpan<string> options = args.AsSpan(2);
+        bool genericOption = false;
+        bool hasConfig = false;
+        foreach (string option in options)
+        {
+            if (option is "--label" or "--secret-file-root" or "--server-executable")
+            {
+                return true;
+            }
+            if (option == "--config")
+            {
+                hasConfig = true;
+            }
+            else if (option is "--name" or "--user" or "--group" or "--log" or "--no-start" or "--dry-run")
+            {
+                genericOption = true;
+            }
+        }
+        if (operation is not ("install" or "status" or "uninstall"))
+        {
+            return true;
+        }
+        if (operation == "install")
+        {
+            if (!hasConfig)
+            {
+                return true;
+            }
+            return OperatingSystem.IsMacOS() && !genericOption;
+        }
+        if (hasConfig)
+        {
+            return true;
+        }
+        return !genericOption;
+    }
 
     public static async Task<int> RunAsync(
         string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken = default)
@@ -74,6 +129,22 @@ public static class ServerHostCommandLine
         }
 
         var command = args[0];
+        if (command == "service")
+        {
+            if (args.Skip(1).Any(static argument => argument is "--help" or "-h"))
+            {
+                output.Write(ServerServiceCommandLine.Usage);
+                output.Write('\n');
+                output.Write(ServerHostMacOsServiceCommandLine.Usage);
+                output.Flush();
+                return 0;
+            }
+            if (PreferMacOsL3ServiceCommandLine(args))
+            {
+                return await ServerHostMacOsServiceCommandLine.RunAsync(args, output, error, suppliedOptions, cancellationToken).ConfigureAwait(false);
+            }
+            return await ServerServiceCommandLine.RunAsync(args, output, error, cancellationToken).ConfigureAwait(false);
+        }
         if (command == "token")
         {
             return await ServerHostTokenCommandLine.RunAsync(args, output, error, cancellationToken).ConfigureAwait(false);

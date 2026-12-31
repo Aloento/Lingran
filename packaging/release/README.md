@@ -3,7 +3,11 @@
 This directory is the reproducible distribution pipeline for the real v1.0.0 products:
 the CLI, ServerHost and Desktop preview. It also packages the Android preview APK and the
 unsigned iOS simulator app produced by the existing CI jobs. It does **not** create signed
-installers, OS service definitions, a device IPA, or a GitHub Release.
+installers, a device IPA, or a GitHub Release. Desktop archives additionally carry
+`service/README.md`, which documents optional operating-system service management implemented
+as the C# ServerHost `service install|uninstall|status` commands (systemd on Linux, launchd on
+macOS, Service Control Manager on Windows). They are explained below and are not installed or
+started by the archive; no shell or PowerShell helper is bundled.
 
 ## Asset matrix
 
@@ -24,6 +28,14 @@ compatibility. The manifest pins the exact commit, SDK, native inputs and every 
 `licenses/NuGet/INDEX.md` and `licenses/NuGet/<package-id>/<version>/` carry per-package license and
 notice texts for every shipped NuGet package (including runtime packs); `manifest.json` lists these
 under `licenses` and records one `nugetPackages` entry per package.
+
+The server config template is rendered per platform with absolute deployment paths:
+`/etc/tsubasa-sharp/{pki/server.pem,pki/server-key.pem,tokens}` on Linux/macOS and
+`C:/ProgramData/TsubasaSharp/{pki/server.pem,pki/server-key.pem,tokens}` on Windows (the same roots
+the service helper examples use). `README.md` inside the archive is rendered with those same
+absolute paths for `token issue --store`, `check-config --config`, `serve --config` and the client
+`--trust-root`. The config validator requires absolute paths, so the commands match the template
+without a relative-path edit step.
 
 The Desktop GUI is published and statically verified (executable format/architecture, runtime
 deps/config presence, native pin) on every desktop RID, but the archive smoke does not launch a
@@ -59,6 +71,45 @@ from `stage-msquic.py` lives, or the exact pinned file names for a simple local 
 locally built source-build archive. `--dotnet <path>` selects the pinned SDK. Outputs are written
 under `artifacts/release/` by default and are git-ignored. Failed builds retain `.work-<rid>/`.
 
+## Server service management
+
+Every desktop archive contains a `service/` directory selected by RID (listed in
+`manifest.json` under `serviceAssets` and covered by `SHA256SUMS`):
+
+| Platform | Files |
+| --- | --- |
+| `linux-x64`, `linux-arm64` | `README.md` (C# ServerHost `service` systemd commands: install/uninstall/status/dry-run) |
+| `osx-x64`, `osx-arm64` | `README.md` (C# ServerHost `service` launchd commands: install/uninstall/status/dry-run) |
+| `win-x64` | `README.md` (C# ServerHost `service` SCM commands: install/uninstall/status/dry-run) |
+
+Service management is implemented entirely in C# in `ServerHost` (`ServerServiceDefinition.cs`,
+`ServerServiceInstallers.cs`, `ServerServiceCommandLine.cs`): Linux systemd via `systemctl`, macOS
+launchd via `launchctl`/`plutil`/`chown`, and Windows SCM via `sc.exe`. Commands invoke the
+existing managed `L3ProcessCommandRunner` with explicit argument vectors, check exit codes and read
+back written files and service state. Linux install detects an already-active unit and explicitly
+restarts it so the new definition takes effect; an inactive unit is enabled and started. macOS
+install verifies a loaded job is booted out before replacing the plist, then bootstraps, enables and
+verifies loaded state. Windows install refuses an existing service, registers automatic startup and
+failure recovery, optionally starts it and verifies `RUNNING` with `sc.exe query`. Uninstall is
+fail-closed on all three platforms: if stop/unload fails or readback shows the service still running,
+the unit/plist/service definition is kept and the command returns nonzero. `service install
+--dry-run` renders the systemd unit, launchd plist or Windows registration preview without touching
+the host or requiring elevation.
+
+On Windows the same binary keeps the native C# SCM launcher mode (`WindowsServiceHost.cs`):
+`--windows-service <name>` and `--windows-service-log <absolute file>` before `serve` report SCM
+states, map stop/shutdown controls to the host cancellation token, and fail closed with
+`windows_service_unavailable` (Win32 1063) outside the SCM. Defaults are `root`/`LocalSystem`
+service accounts (use `--user`/`--group` on Linux/macOS for a dedicated account), the archive
+directory is referenced in place (no copy) and no users, groups, configuration, certificates, tokens
+or firewall rules are created. No shell or PowerShell helper script is generated or shipped.
+`service/README.md` is the only `service/` asset (listed in the manifest under `serviceAssets` and
+covered by `SHA256SUMS`). `smoke.py` validates the manifest/README and ServerHost service help, and
+C# unit tests in `tests/TsubasaSharp.ServerHost.Tests/ServerServiceManagerTests.cs` cover renderers
+and success/failure/restart/readback lifecycle with a fake process runner and filesystem. Real
+systemd, launchd or SCM installation, privilege elevation and runtime are not executed by CI or
+claimed qualified; no real service is installed, loaded, started, stopped or uninstalled by smoke.
+
 ## Verify an archive
 
 `packaging/release/smoke.py` is copied into every desktop archive and needs only the Python
@@ -73,8 +124,11 @@ standard library. From the extracted folder run `python smoke.py`. It checks:
   assertion plus existing `tsubasa:licenseFiles` and `tsubasa:licenseNotice` paths;
 - when `--archive` is supplied, the archive SHA-256 sidecar, member set/contents, and Unix
   executable modes;
-- packaged CLI `help`, ServerHost `--help`, and plain `cli check-config` against
-  `config/client.example.json`;
+- packaged CLI `help`, ServerHost `--help`, plain `cli check-config` against
+  `config/client.example.json`, and real packaged `ServerHost check-config` against a temporary
+  copy of `config/server.example.json` whose documented deployment root is relocated to a
+  temporary directory with synthetic PKI and an issued token store (asserted accepted with
+  `carrier: QUIC-STREAM/1`);
 - unless `--skip-loopback`, a temporary synthetic CA/leaf (pure Python DER/RSA), ServerHost token
   issuance, ephemeral listener ports, and a real packaged `ServerHost` + `tsubasa` loopback flow:
   SOCKS5 -> QUIC-STREAM/1 -> TCP echo of 8193 bytes, with token-leak checks and cleanup. It uses no
@@ -151,9 +205,11 @@ posture (including LGPL obligations) before any public or tagged distribution. T
 advice.
 
 Not delivered by this pipeline: Authenticode/notarization/Apple/Google credentials, signed MSI/DEB/
-RPM/PKG, desktop app bundles, systemd units, Windows services, installers, uninstallers,
-auto-update channels, store uploads, Android/iOS device runtime qualification, TUN/root privilege
-qualification, production qualification, or a release-owner compliance sign-off. `packaging/windows-x64/`
+RPM/PKG, desktop app bundles, signed installers, auto-update channels, store uploads, Android/iOS
+device runtime qualification, TUN/root privilege qualification, production qualification, or a
+release-owner compliance sign-off. Service helpers are bundled as unsigned definitions/scripts only;
+they are not installed or started automatically, and their real service-manager installation and
+runtime are operator actions not exercised or qualified by archive smoke or CI. `packaging/windows-x64/`
 holds the PowerShell `smoke.ps1` script carried by Windows archives; the only archive builder is
 `packaging/release/build.py`. Android/iOS preview archives remain
 preview-labeled and do not use the desktop `licenses/NuGet` bundle; do not promote them to release

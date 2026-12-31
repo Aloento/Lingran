@@ -48,6 +48,7 @@ Measured loopback throughput with `u2Look` remains about 2× slower than native 
 
 ## Operational security checklist
 
+- **Service management:** Optional C# ServerHost `service install|uninstall|status` commands manage systemd, launchd or Windows SCM and require elevation; nothing is auto-installed. `service/` contains only `service/README.md`, with no shell or PowerShell helper. Archive smoke validates README/help and C# unit tests use a fake runner/filesystem; real service-manager installation and runtime are not qualified.
 - Keep certificates, private keys, token stores, and state directories owner-only and outside the repository.
 - Replace example hostnames, endpoints, allowlists, and paths before any real deployment.
 - Use the narrowest destination CIDRs and ports that work; keep TCP and UDP allowlists separate; rotate tokens on client loss or suspicion.
@@ -57,7 +58,7 @@ Measured loopback throughput with `u2Look` remains about 2× slower than native 
 
 ## What is not claimed
 
-This tree has no completed independent security audit, production qualification, signed installer, or v1 completion. Anti-detection superiority is not established, and six-platform delivery is not complete: Android and iOS are previews with build evidence, not runtime-qualified VPN apps. See [Status and limits](status.md) and [QUIC-L3/1 host opt-in](l3-host.md) for the full boundary.
+This tree has no completed independent security audit, production qualification, signed installer, general OS service, or v1 completion (macOS has only an unsigned opt-in L3 LaunchDaemon helper, documented in [QUIC-L3/1 host opt-in](l3-host.md#macos-launchdaemon-service-helper)). Anti-detection superiority is not established, and six-platform delivery is not complete: Android and iOS are previews with build evidence, not runtime-qualified VPN apps. See [Status and limits](status.md) and [QUIC-L3/1 host opt-in](l3-host.md) for the full boundary.
 
 ---
 

@@ -91,6 +91,7 @@ def build_manifest(inputs: dict, rid: str, platform: dict, native_stage: dict,
     config_targets = [entry["target"] for entry in inputs["configTemplates"]]
     tool_targets = [entry["target"] for entry in inputs["bundleTools"]
                     if not entry.get("platforms") or rid in entry["platforms"]]
+    service_targets = sorted(target for target in tool_targets if target.startswith("service/"))
     payload_bytes = sum(entry["bytes"] for entry in file_records)
     for key in ("fileVersion", "productVersion"):
         if key in inputs["nativePins"]["msquic"]:
@@ -120,6 +121,7 @@ def build_manifest(inputs: dict, rid: str, platform: dict, native_stage: dict,
         "nugetPackages": nuget_packages or [],
         "configTemplates": config_targets,
         "tools": tool_targets,
+        "serviceAssets": service_targets,
         "sbom": {"file": "sbom.cdx.json", "format": "CycloneDX", "specVersion": "1.5"},
         "checksums": {"file": "SHA256SUMS", "algorithm": "SHA-256"},
         "files": file_records,
