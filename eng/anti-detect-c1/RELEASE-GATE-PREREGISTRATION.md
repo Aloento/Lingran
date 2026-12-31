@@ -42,14 +42,27 @@ and recursive placeholder rejection:
 - `schema`, `mode="gate_candidate"`, `gate_status="C1_GATE_CANDIDATE"`, unique route-safe
   `run_id`; governing plan/design/preregistration hashes.
 - `platform`: Linux, normalized arch `x86_64` or `aarch64` (x86_64 x64 and ARM64 both
-  supported by the wrapper), hostname, integer `cpu_count >= 4`, `ns_uplink`, `prefix_len`,
-  non-loopback IPv4 `gateway_ip`, IPv4 `ipv4_pool` (unique, non-loopback, inside gateway subnet,
+  supported by the wrapper), concrete RFC-1123 `hostname` (null/placeholder rejected with an
+  explicit error; set the real Linux hostname then re-freeze), integer `cpu_count >= 4`,
+  `ns_uplink`, `prefix_len`, non-loopback IPv4 `gateway_ip`, IPv4 `ipv4_pool` (unique, non-loopback, inside gateway subnet,
   excluding gateway; at least `normal.slots` addresses). No loopback/on-host path is accepted.
 - `runtime`: absolute non-`/tmp` Linux `deploy_root`, `output_root == deploy_root + "/results"`,
   `host_load_policy == host_load_limits(cpu_count)` (frozen pilot thresholds, fail-closed).
 - `path`: `routed_external_peer`; `peer_host == target_host`, external (non-loopback),
   TCP + UDP target ports. Single routed peer hosts the deterministic target and candidate
   endpoints; client namespaces capture at the client edge.
+- `peer`: `bind_host` (external IPv4 or `0.0.0.0`), optional `namespace`, and exact `s2`/`u2`
+  blocks. `s2` names the ServerHost binary (must be in `artifacts.candidates.S2.binaries`), a
+  listener port distinct from target ports, fresh relative `server_config`, `client_config`,
+  `root_cert`, `pki_dir`, `token_store_dir`, token label/lifetime, and `token_env`; `u2` names
+  the `tsubasa-tun` binary (must be in `artifacts.upstream.binaries`), listener port,
+  `client_config`, `password_env`, `tun_name`, `tun_addr`. Generated paths must be inside
+  `deploy_root`, currently absent, distinct, and must not collide with frozen artifact binaries;
+  candidate launch commands must reference the generated client config/trust root and `ENV:`
+  references for token/password. At run time the gate generates ephemeral PKI/configs, issues a
+  short-lived S2 token, generates a random U2 password, starts the target/S2/U2 peer processes
+  (optionally inside `peer.namespace`), probes readiness, injects secrets only into fresh client
+  environments, redacts peer logs, and stops/cleans generated files on failure or completion.
 - `candidates`: exactly `S2` and `U2`; absolute `launch_cmd` under `deploy_root` whose
   entrypoint is listed in that candidate's frozen artifact binaries; proxy on `127.0.0.1`
   inside the session namespace; per-session fresh process; env values are literals (non-placeholder)
@@ -136,10 +149,16 @@ exact-hash lead GO.** A1 is currently exclusive to bench-a1.
 
 ## 4. Budget and resource/time projections
 
-- **Pre-freeze measurement:** on the authorized Linux host, after smoke/preflight, measure at least
-  3 sessions per normal profile and all six tunnel workloads (or a documented larger smoke) with
-  the frozen harness; populate `measured_profile_bytes`, `measured_tunnel_bytes`, smoke count,
-  `wire_overhead_factor` and `projected_disk_bytes_target` in the manifest. Placeholders/guesses
+- **Pre-freeze measurement:** on the authorized Linux host, `python -m c1.gate smoke
+  --manifest-draft <draft> --out <new-dir> --deploy-root <deploy> --code-root <eng/anti-detect-c1>`
+  executes this measurement-only stage (NOT_A_GATE; never writes a manifest or approval). It uses
+  the same per-session macvlan/tcpdump/candidate path and peer runtime as gate capture, requires
+  Linux/root and a structurally valid draft (budget/roles/window may be absent), and runs at
+  least 3 sessions per normal profile and 1 per candidate/workload cell. It writes
+  `gate-smoke-measurements.json` only when every session succeeds and host load stays clean.
+  Populate a fresh full manifest with the recommended `measured_profile_bytes`,
+  `measured_tunnel_bytes`, smoke count, `wire_overhead_factor` and `projected_disk_bytes_target`.
+  Placeholders/guesses
   are rejected. `projected_disk_bytes_target` must come from a documented measured disk envelope
   (features/raw-shape/packages/models/logs + reserve) and include the headroom rule.
 - **Code-enforced transfer math:** app bytes = sum over scheduled sessions (profile/workload
@@ -230,9 +249,10 @@ exact-hash lead GO.** A1 is currently exclusive to bench-a1.
   merged build (not only `c61def00`), record archive/binary hashes; plan/perform A1-native ARM64
   rebuild where required (x64 local build alone is insufficient for ARM64 A1 claims).
 - [ ] Assign exclusive authorized routed Linux host (not A1 until explicit grant), provision
-  uplink/gateway/IP pool, routed target peer, candidate S2/U2 server configs and runtime ENV
-  secrets, Linux tcpdump/iproute2/root/CAP_NET_ADMIN/CAP_NET_RAW; validate macvlan/tcpdump/netns
-  path and all six workloads + U2 tunnel path; measure smoke bytes, disk envelope and timings.
+  uplink/gateway/IP pool, `peer` block/concrete hostname/openssl, Linux root/CAP_NET_ADMIN/
+  CAP_NET_RAW and TUN support for the peer-side U2 server, tcpdump/iproute2; validate macvlan/
+  tcpdump/netns path and all six workloads + U2 tunnel path; run the Linux smoke measurement
+  stage and record measured bytes, disk envelope and timings in a fresh manifest.
 - [ ] Name custodian + R1/R2, obtain independence attestations and protocol document hash; verify
   pinned LightGBM/cryptography/scipy/numpy environment and real Fernet round-trip on host.
 - [ ] Build final manifest from frozen main artifacts/code/prereg/assignments/host/budget/window;
@@ -246,7 +266,8 @@ exact-hash lead GO.** A1 is currently exclusive to bench-a1.
 ## 7. Known release blockers / gaps (honest, as of 2026-12-31)
 
 1. **Linux capture path never executed.** The new macvlan/client-namespace/tcpdump/round-retry
-   orchestrator is offline-tested only (Windows). Real routed-path smoke must validate macvlan
+   orchestrator plus peer target/S2/U2 startup, PKI/config/token generation, readiness probes,
+   secret redaction and cleanup are offline-tested only (Windows). Real routed-path smoke must validate macvlan
    driver/mode, gateway/ARP/reverse-path filtering, IPv4 pool size vs `normal.slots`, tcpdump
    permissions/drop counters/tail gap, namespace cleanup, candidate startup/ENV refs, concurrent
    load, netns teardown, and end-to-end W1–W6/U2 behavior before any gate GO.
@@ -254,7 +275,9 @@ exact-hash lead GO.** A1 is currently exclusive to bench-a1.
    Windows prep host; tests use sklearn fallback (non-gate) and injected Fernet double. Pin exact
    versions (requirements.txt ranges) on the authorized host; real train/evaluate/adjudicate and
    real Fernet package round-trip still need host verification.
-3. **Candidate deployment artifacts/configs not frozen for release gate.** Current local real W6
+3. **Final candidate deployment artifacts not re-frozen for release gate.** Peer configs/PKI/token
+   store are now generated at runtime by `c1.gate`; candidate binaries/source archive and upstream
+   binaries still must be rebuilt/frozen from final merged main. Current local real W6
    evidence was at `c61def00` (pre-merge legacy cleanup); release gate needs final merged main
    deterministic builds, server/client configs, target peer deployment, upstream official Linux
    assets and ARM64-native rebuild plan executed; token issuance/ENV secret handling must be

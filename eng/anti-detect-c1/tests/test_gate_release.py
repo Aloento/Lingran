@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import json
 import os
+import platform as py_platform
+import subprocess
 import sys
 import tempfile
 import types
@@ -27,8 +30,12 @@ from c1.features import FEATURE_NAMES
 from c1.gate import (
     GATE_APPROVAL_DECISION, GATE_APPROVAL_SCHEMA, GATE_BPF_TEMPLATE, GATE_CANDIDATE_STATUS,
     GATE_CAPTURE_SCHEMA, GATE_CAPTURE_STATUS, GATE_DRAIN_S, GATE_MANIFEST_SCHEMA, GATE_PLAN_SCHEMA, GATE_SESSION_SCHEMA,
-    MacvlanClient, _execute_block_with_retry, _managed_harness_env, evaluator_file_entries,
+    GATE_SMOKE_SCHEMA, GATE_SMOKE_STATUS,
+    MacvlanClient, _PeerRuntime, _aggregate_smoke_measurements, _cleanup_generated_paths,
+    _execute_block_with_retry, _generate_peer_assets, _issue_s2_token, _managed_harness_env,
+    _resolved_candidate_env, evaluator_file_entries,
     host_load_limits, plan_gate_capture, validate_gate_approval, validate_gate_manifest,
+    validate_gate_smoke_manifest, run_gate_smoke,
     verify_gate_artifacts, verify_gate_code_freeze,
 )
 from c1.package import (
@@ -45,7 +52,9 @@ CODE_ROOT = ROOT
 def _make_deploy(root: Path) -> dict:
     files = {
         "bin/s2-cli": b"fake s2 client binary\n",
+        "bin/s2-server": b"fake s2 server binary\n",
         "bin/u2-cli": b"fake u2 client binary\n",
+        "bin/u2-server": b"fake u2 server binary\n",
         "bin/upstream-u2": b"fake upstream u2 linux binary\n",
         "lib/libmsquic.so": b"fake msquic shared library\n",
     }
@@ -97,12 +106,12 @@ def make_manifest(deploy_root: Path) -> dict:
             "target_host": "203.0.113.10", "target_tcp_port": 18443, "target_udp_port": 18444,
         },
         "candidates": {
-            "S2": {"launch_cmd": ["/home/ubuntu/c1-release/bin/s2-cli", "--config", "/home/ubuntu/c1-release/config/s2.json"],
+            "S2": {"launch_cmd": ["/home/ubuntu/c1-release/bin/s2-cli", "--config", "/home/ubuntu/c1-release/config/s2-client.json", "--trust-root", "/home/ubuntu/c1-release/config/root.pem"],
                    "proxy_host": "127.0.0.1", "proxy_port": 1080, "ready_timeout_s": 30,
-                   "env": {"LINGRAN_S2_TOKEN": "ENV:C1_S2_TOKEN"}},
-            "U2": {"launch_cmd": ["/home/ubuntu/c1-release/bin/u2-cli", "--config", "/home/ubuntu/c1-release/config/u2.json"],
+                   "env": {"LINGRAN_C1_TOKEN": "ENV:LINGRAN_C1_TOKEN"}},
+            "U2": {"launch_cmd": ["/home/ubuntu/c1-release/bin/u2-cli", "-config", "/home/ubuntu/c1-release/config/u2-yamabiko.toml"],
                    "proxy_host": "127.0.0.1", "proxy_port": 1080, "ready_timeout_s": 30,
-                   "env": {"U2_PASSWORD": "ENV:C1_U2_PASSWORD"}},
+                   "env": {"TSUBASA_PASSWORD": "ENV:TSUBASA_PASSWORD"}},
         },
         "capture": {
             "isolation": "per_session_netns", "vantage": "client_edge_macvlan",
@@ -111,6 +120,15 @@ def make_manifest(deploy_root: Path) -> dict:
             "bpf_template": GATE_BPF_TEMPLATE, "tcpdump_bin": "/usr/bin/tcpdump",
             "fresh_candidate_process_per_session": True, "require_kernel_drops_zero": True,
             "tail_gap_gate_condition": False, "max_block_attempts": 3,
+        },
+        "peer": {
+            "bind_host": "0.0.0.0", "namespace": None,
+            "s2": {"server_binary": "bin/s2-server", "listener_port": 19443,
+                   "server_config": "config/s2-server.json", "client_config": "config/s2-client.json",
+                   "root_cert": "config/root.pem", "pki_dir": "runtime/pki", "token_store_dir": "runtime/s2-tokens",
+                   "token_label": "c1-release-test", "token_lifetime_days": 1, "token_env": "LINGRAN_C1_TOKEN", "ready_timeout_s": 30},
+            "u2": {"server_binary": "bin/u2-server", "listener_port": 19444, "client_config": "config/u2-yamabiko.toml",
+                   "password_env": "TSUBASA_PASSWORD", "tun_name": "tsbup0", "tun_addr": "10.252.0.1/24", "ready_timeout_s": 30},
         },
         "tunnel": {
             "candidates": ["S2", "U2"], "workloads": list(WORKLOADS.keys()),
@@ -151,13 +169,13 @@ def make_manifest(deploy_root: Path) -> dict:
         "artifacts": {
             "candidates": {
                 "S2": {"commit": "800e7cca" + "0" * 32, "archive_sha256": "c" * 64,
-                       "binaries": {"bin/s2-cli": bins["bin/s2-cli"]}},
+                       "binaries": {"bin/s2-cli": bins["bin/s2-cli"], "bin/s2-server": bins["bin/s2-server"]}},
                 "U2": {"commit": "c61def00" + "0" * 32, "archive_sha256": "d" * 64,
                        "binaries": {"bin/u2-cli": bins["bin/u2-cli"]}},
             },
             "upstream": {"version": "v314.03-official-linux",
                          "archive_sha256": "e" * 64,
-                         "binaries": {"bin/upstream-u2": bins["bin/upstream-u2"], "lib/libmsquic.so": bins["lib/libmsquic.so"]}},
+                         "binaries": {"bin/upstream-u2": bins["bin/upstream-u2"], "bin/u2-server": bins["bin/u2-server"], "lib/libmsquic.so": bins["lib/libmsquic.so"]}},
         },
         "window_request": {
             "earliest_start_utc": "2027-01-01T00:00:00Z", "latest_end_utc": "2027-01-07T00:00:00Z",
@@ -618,6 +636,230 @@ class GateReleaseTests(unittest.TestCase):
         self.assertEqual({r["session_id"] for r in holdout_scores}, {r["session_id"] for r in blind_rows})
         self.assertEqual({r["session_id"] for r in cal_scores}, {r["session_id"] for r in cal_rows})
         self.assertTrue(all(set(r.keys()) == {"session_id", "score"} for r in cal_scores))
+
+
+    def _fake_openssl(self, peer_host: str = "203.0.113.10", calls: list | None = None):
+        def fake_must(argv, timeout=30.0, env=None, what=""):
+            if calls is not None: calls.append(list(argv))
+            self.assertEqual(argv[0], "fake-openssl")
+            def arg(flag): return Path(argv[argv.index(flag) + 1])
+            if argv[1] == "req" and "-x509" in argv:
+                arg("-keyout").write_text("FAKE-CA-KEY\n", encoding="utf-8"); arg("-out").write_text("FAKE-ROOT\n", encoding="utf-8")
+            elif argv[1] == "req":
+                arg("-keyout").write_text("FAKE-LEAF-KEY\n", encoding="utf-8"); arg("-out").write_text("FAKE-CSR\n", encoding="utf-8")
+            elif argv[1] == "x509" and "-req" in argv:
+                arg("-out").write_text("FAKE-CERT\n", encoding="utf-8")
+            elif argv[1] == "x509" and "-noout" in argv:
+                san = f"X509v3 Subject Alternative Name:\n DNS:localhost, IP Address:127.0.0.1, IP Address:{peer_host}\n"
+                return subprocess.CompletedProcess(argv, 0, stdout=san, stderr="")
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        return fake_must
+
+    def test_hostname_placeholder_null_rejected_and_valid_hostname_accepted(self) -> None:
+        cases = [(None, "missing/null"), ("", "placeholder"), ("TBD", "placeholder"), ("placeholder", "placeholder"), ("<hostname>", "placeholder"), ("localhost", "localhost"), ("bad host", "rfc-1123"), ("-bad.example", "rfc-1123")]
+        for value, needle in cases:
+            m = copy.deepcopy(self.man); m["platform"]["hostname"] = value
+            with self.subTest(value=value):
+                with self.assertRaises(C1Error) as cm:
+                    validate_gate_manifest(m)
+                self.assertIn(needle, str(cm.exception).lower())
+        ok = copy.deepcopy(self.man); ok["platform"]["hostname"] = "c1-gate-host.example.org"
+        validate_gate_manifest(ok)
+
+    def test_peer_manifest_validation_negative_cases(self) -> None:
+        cases = []
+        def mut(label, fn):
+            m = copy.deepcopy(self.man); fn(m); cases.append((label, m))
+        mut("missing_peer", lambda m: m.pop("peer"))
+        mut("peer_extra", lambda m: m["peer"].__setitem__("extra", "x"))
+        mut("bind_loopback", lambda m: m["peer"].__setitem__("bind_host", "127.0.0.1"))
+        mut("namespace_bad", lambda m: m["peer"].__setitem__("namespace", "BAD NS"))
+        mut("namespace_collision", lambda m: m["peer"].__setitem__("namespace", "c1g-abc123"))
+        mut("s2_server_unlisted", lambda m: m["peer"]["s2"].__setitem__("server_binary", "bin/not-listed"))
+        mut("s2_port_target", lambda m: m["peer"]["s2"].__setitem__("listener_port", 18443))
+        mut("s2_port_u2", lambda m: m["peer"]["s2"].__setitem__("listener_port", 19444))
+        mut("s2_client_cfg_not_in_launch", lambda m: m["peer"]["s2"].__setitem__("client_config", "config/other.json"))
+        mut("s2_root_cert_not_in_launch", lambda m: m["peer"]["s2"].__setitem__("root_cert", "config/other-root.pem"))
+        mut("s2_generated_path_is_artifact", lambda m: m["peer"]["s2"].__setitem__("server_config", "bin/s2-server"))
+        mut("s2_token_literal", lambda m: m["candidates"]["S2"]["env"].__setitem__("LINGRAN_C1_TOKEN", "literal-secret"))
+        mut("u2_server_unlisted", lambda m: m["peer"]["u2"].__setitem__("server_binary", "bin/other-u2-server"))
+        mut("u2_client_cfg_not_in_launch", lambda m: m["peer"]["u2"].__setitem__("client_config", "config/other-u2.toml"))
+        mut("u2_password_env_missing", lambda m: m["peer"]["u2"].__setitem__("password_env", "OTHER_PASSWORD"))
+        mut("u2_tun_addr_bad", lambda m: m["peer"]["u2"].__setitem__("tun_addr", "not-an-ip"))
+        mut("u2_tun_name_bad", lambda m: m["peer"]["u2"].__setitem__("tun_name", "bad tun!"))
+        for label, m in cases:
+            with self.subTest(label=label):
+                with self.assertRaises(C1Error):
+                    validate_gate_manifest(m)
+        with_ns = copy.deepcopy(self.man); with_ns["peer"]["namespace"] = "c1-peer"; with_ns["peer"]["bind_host"] = "203.0.113.10"
+        validate_gate_manifest(with_ns)
+
+    def test_smoke_manifest_allows_unmeasured_draft_but_gate_manifest_rejects(self) -> None:
+        draft = copy.deepcopy(self.man)
+        draft["budget"] = {}; draft["custodian"] = {"name": None}; draft["red_team"] = None
+        draft["window_request"] = None; draft["approval_request"] = None
+        validate_gate_smoke_manifest(draft)
+        with self.assertRaises(C1Error):
+            validate_gate_manifest(draft)
+        with mock.patch.object(py_platform, "system", return_value="Windows"):
+            mp = self.tmp / "smoke-manifest.json"; write_json(mp, self.man)
+            out = self.tmp / "smoke-out"
+            with self.assertRaises(C1Error) as cm:
+                run_gate_smoke(mp, self.deploy, out, CODE_ROOT, sessions_per_profile=3)
+            self.assertIn("requires linux", str(cm.exception).lower())
+            self.assertFalse(out.exists())
+
+    def test_gate_peer_asset_generation_configs_pki_and_cleanup(self) -> None:
+        calls: list = []
+        with mock.patch("c1.gate._must", side_effect=self._fake_openssl(calls=calls)):
+            assets = _generate_peer_assets(self.man, self.deploy, openssl_bin="fake-openssl")
+            self.assertGreaterEqual(len(calls), 4)
+            s2_cfg = read_json(self.deploy / "config/s2-server.json")
+            self.assertEqual(s2_cfg["quicStream"]["profile"], "http3Exit")
+            self.assertEqual(s2_cfg["quicStream"]["allow"], [{"cidr": "203.0.113.10/32", "ports": [18443]}])
+            self.assertEqual(s2_cfg["certificate"]["privateKey"]["path"], str((self.deploy / "runtime/pki/key.pem").resolve()))
+            self.assertEqual(s2_cfg["quicStream"]["tokenStoreDirectory"], str((self.deploy / "runtime/s2-tokens").resolve()))
+            cli_cfg = read_json(self.deploy / "config/s2-client.json")
+            self.assertEqual(cli_cfg["nodes"][0]["endpoint"], "https://203.0.113.10:19443/")
+            self.assertEqual(cli_cfg["nodes"][0]["credential"], {"kind": "environment", "name": "LINGRAN_C1_TOKEN"})
+            self.assertEqual(cli_cfg["localProxy"]["port"], 1080)
+            self.assertEqual(cli_cfg["quicStream"]["lookProfile"], "u2Look")
+            u2_toml = (self.deploy / "config/u2-yamabiko.toml").read_text(encoding="utf-8")
+            self.assertIn('exits = ["c1=203.0.113.10:19444"]', u2_toml)
+            self.assertIn('socks-listen = "127.0.0.1:1080"', u2_toml)
+            self.assertEqual((self.deploy / "config/root.pem").read_text(encoding="utf-8"), (self.deploy / "runtime/pki/root.pem").read_text(encoding="utf-8"))
+            self.assertTrue((self.deploy / "runtime/pki/key.pem").is_file())
+            self.assertFalse((self.deploy / "runtime/pki/ca-key.pem").exists())
+            self.assertEqual(set(assets["files"]), {"config/root.pem", "config/s2-server.json", "config/s2-client.json", "config/u2-yamabiko.toml"})
+            self.assertEqual(assets["files"]["config/s2-client.json"]["sha256"], sha256_file(self.deploy / "config/s2-client.json"))
+            with self.assertRaises(C1Error):
+                _generate_peer_assets(self.man, self.deploy, openssl_bin="fake-openssl")
+        cleanup = _cleanup_generated_paths(self.deploy, assets["created_files"], assets["created_dirs"], [assets["pki_dir"]])
+        self.assertEqual(cleanup["errors"], [])
+        self.assertFalse((self.deploy / "config").exists())
+        self.assertFalse((self.deploy / "runtime").exists())
+        self.assertTrue((self.deploy / "bin/s2-cli").is_file())
+
+    def test_s2_token_issue_parses_and_redacts_failure(self) -> None:
+        ok = subprocess.CompletedProcess([], 0, stdout="info\ntoken: secret-token-value\ndone\n", stderr="")
+        with mock.patch("c1.gate._run", return_value=ok) as mrun:
+            token, meta = _issue_s2_token(self.man, self.deploy, self.deploy / "runtime/s2-tokens")
+            self.assertEqual(token, "secret-token-value")
+            self.assertNotIn("secret-token-value", json.dumps(meta))
+            argv = mrun.call_args.args[0]
+            self.assertIn("token", argv); self.assertIn("issue", argv)
+        bad = subprocess.CompletedProcess([], 1, stdout="secret-token-value", stderr="secret-token-value")
+        with mock.patch("c1.gate._run", return_value=bad):
+            with self.assertRaises(C1Error) as cm:
+                _issue_s2_token(self.man, self.deploy, self.deploy / "runtime/s2-tokens")
+            self.assertNotIn("secret-token-value", str(cm.exception))
+        no_line = subprocess.CompletedProcess([], 0, stdout="secret-token-value-without-prefix\n", stderr="")
+        with mock.patch("c1.gate._run", return_value=no_line):
+            with self.assertRaises(C1Error) as cm:
+                _issue_s2_token(self.man, self.deploy, self.deploy / "runtime/s2-tokens")
+            self.assertNotIn("secret-token-value", str(cm.exception))
+
+    def test_runtime_candidate_env_uses_peer_secret_overrides(self) -> None:
+        cfg = {"env": {"LINGRAN_C1_TOKEN": "ENV:LINGRAN_C1_TOKEN"}}
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LINGRAN_C1_TOKEN", None)
+            with self.assertRaises(C1Error):
+                _resolved_candidate_env(cfg)
+            env = _resolved_candidate_env(cfg, {"LINGRAN_C1_TOKEN": "issued-token"})
+            self.assertEqual(env["LINGRAN_C1_TOKEN"], "issued-token")
+            env2 = _resolved_candidate_env({"env": {}}, {"EXTRA_SECRET": "v"})
+            self.assertEqual(env2["EXTRA_SECRET"], "v")
+
+    def test_peer_runtime_readiness_secrets_and_cleanup(self) -> None:
+        capture = self.tmp / "peer-capture"; capture.mkdir()
+        rt = _PeerRuntime(copy.deepcopy(self.man), self.deploy, capture); rt.openssl_bin = "fake-openssl"
+        spawned = []
+        class FakeProc:
+            def __init__(self, name, log_path):
+                self.name = name; self.log_path = Path(log_path); self.stopped = False
+                self.proc = types.SimpleNamespace(pid=4000 + len(spawned), poll=lambda: None)
+            def alive(self): return True
+            def stop(self, timeout=5.0):
+                self.stopped = True; return 0
+        def fake_spawn(name, argv, log_name, env=None, cwd=None):
+            log_path = Path(rt.capture_dir) / "logs" / log_name; log_path.parent.mkdir(parents=True, exist_ok=True)
+            if name == "target":
+                ready = Path(argv[argv.index("--ready-file") + 1]); ready.parent.mkdir(parents=True, exist_ok=True)
+                write_json(ready, {"pid": 111, "tcp_port": 18443, "udp_port": 18444})
+                log_path.write_text("READY token=token-secret-X\n", encoding="utf-8")
+            elif name == "u2-server":
+                log_path.write_text("READY password=" + str((env or {}).get("TSUBASA_PASSWORD", "")) + "\n", encoding="utf-8")
+            else:
+                log_path.write_text("READY serve: listening http3Exit\n", encoding="utf-8")
+            fp = FakeProc(name, log_path); spawned.append((name, fp)); rt.procs.append((name, fp)); return fp
+        rt._spawn = fake_spawn
+        token_meta = {"token_issued": True, "token_value_recorded": False, "store_path": "runtime/s2-tokens"}
+        with mock.patch("c1.gate._must", side_effect=self._fake_openssl()), \
+             mock.patch("c1.gate._issue_s2_token", return_value=("token-secret-X", token_meta)), \
+             mock.patch("c1.gate._probe_tcp_ready", return_value=True), \
+             mock.patch("c1.gate._probe_udp_ready", return_value=True), \
+             mock.patch("c1.gate._wait_log_regex", return_value=True), \
+             mock.patch("c1.gate._wait_peer_udp_bound", return_value=True):
+            rt.start()
+        self.assertTrue(rt.status()["ready"])
+        self.assertEqual(set(rt.readiness), {"target", "s2", "u2"})
+        self.assertEqual(rt.candidate_env("S2"), {"LINGRAN_C1_TOKEN": "token-secret-X"})
+        u2_env = rt.candidate_env("U2"); self.assertEqual(set(u2_env), {"TSUBASA_PASSWORD"}); self.assertTrue(u2_env["TSUBASA_PASSWORD"])
+        self.assertNotIn("token-secret-X", json.dumps(rt.status()))
+        self.assertNotIn(u2_env["TSUBASA_PASSWORD"], json.dumps(rt.status()))
+        cleanup = rt.stop(); self.assertTrue(all(p.stopped for _, p in spawned))
+        self.assertGreaterEqual(cleanup["log_secret_redaction"]["occurrences_redacted"], 2)
+        for f in Path(capture / "logs").glob("*.log"):
+            text = f.read_text(encoding="utf-8")
+            self.assertNotIn("token-secret-X", text); self.assertNotIn(u2_env["TSUBASA_PASSWORD"], text)
+        self.assertEqual(cleanup["generated_cleanup"]["errors"], [])
+        self.assertFalse((self.deploy / "config").exists()); self.assertFalse((self.deploy / "runtime").exists())
+        self.assertEqual(rt.stop(), cleanup)
+
+    def test_peer_runtime_start_failure_redacts_logs_and_removes_generated_files(self) -> None:
+        deploy = self.tmp / "deploy-fail"; man = make_manifest(deploy)
+        capture = self.tmp / "peer-fail-cap"; capture.mkdir()
+        rt = _PeerRuntime(man, deploy, capture); rt.openssl_bin = "fake-openssl"
+        def fake_issue(_man, _deploy, store):
+            (Path(store) / "issued-token.txt").write_text("token-secret-Y\n", encoding="utf-8")
+            return "token-secret-Y", {"token_issued": True, "token_value_recorded": False, "store_path": str(store)}
+        def fail_target():
+            logs = Path(rt.capture_dir) / "logs"; logs.mkdir(parents=True, exist_ok=True)
+            (logs / "peer-target.log").write_text("starting token=token-secret-Y\n", encoding="utf-8")
+            raise C1Error("simulated peer target readiness failure")
+        rt._start_target = fail_target
+        with mock.patch("c1.gate._must", side_effect=self._fake_openssl()), \
+             mock.patch("c1.gate._issue_s2_token", side_effect=fake_issue):
+            with self.assertRaises(C1Error) as cm:
+                rt.start()
+        self.assertIn("simulated peer target readiness failure", str(cm.exception))
+        st = rt.status(); self.assertFalse(st["ready"])
+        cleanup = st["stop"]
+        self.assertGreaterEqual(cleanup["log_secret_redaction"]["occurrences_redacted"], 1)
+        self.assertNotIn("token-secret-Y", (capture / "logs/peer-target.log").read_text(encoding="utf-8"))
+        self.assertFalse((deploy / "config").exists()); self.assertFalse((deploy / "runtime").exists())
+        self.assertFalse(list(deploy.rglob("*.pem")))
+
+    def test_smoke_aggregation_requires_all_profiles_and_cells(self) -> None:
+        records = []
+        for pi, profile in enumerate(NORMAL_PROFILES):
+            for j in range(3):
+                records.append({"session_id": f"smoke-normal-{profile}-{j}", "kind": "normal", "profile": profile, "ok": True,
+                                "worker": {"bytes_total": 1000 * (pi + 1) + j}})
+        for wi, w in enumerate(WORKLOADS):
+            for ci, cand in enumerate(("S2", "U2")):
+                records.append({"session_id": f"smoke-tunnel-{cand}-{w}", "kind": "tunnel", "candidate": cand, "workload": w, "ok": True,
+                                "worker": {"bytes_sent": 100 + wi, "bytes_received": 200 + wi + 50 * ci, "bytes_total": 300 + 2 * wi + 50 * ci}})
+        agg = _aggregate_smoke_measurements(records, 3)
+        self.assertEqual(agg["measured_profile_bytes"], {p: 1000 * (i + 1) + 2 for i, p in enumerate(NORMAL_PROFILES)})
+        self.assertEqual(agg["measured_tunnel_bytes"]["W1"], 300 + 2 * 0 + 50)
+        self.assertEqual(agg["normal_stats"]["web"]["n"], 3)
+        self.assertEqual(set(agg["tunnel_stats"]["W6"]), {"S2", "U2"})
+        bad = [r for r in records if not (r["kind"] == "tunnel" and r.get("candidate") == "U2" and r.get("workload") == "W1")]
+        with self.assertRaises(C1Error):
+            _aggregate_smoke_measurements(bad, 3)
+        with self.assertRaises(C1Error):
+            _aggregate_smoke_measurements(records, 4)
 
 
 if __name__ == "__main__":

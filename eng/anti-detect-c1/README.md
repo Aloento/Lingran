@@ -164,7 +164,7 @@ manifest. The normal runner is sequential synthetic templates without concurrent
 profiles or per-session namespaces, so gate capture is intentionally blocked until the approved
 gate orchestration is implemented and validated on the Linux testbed.
 
-+## Release-grade gate candidate path (implemented offline; NOT RUN, NOT VALIDATED ON LINUX)
+## Release-grade gate candidate path (implemented offline; NOT RUN, NOT VALIDATED ON LINUX)
 
 The release wrapper is separate from the non-gate runners and preserves every frozen gate,
 threshold, workload, split and sample count. It requires a lead-issued exact-hash approval and
@@ -175,7 +175,8 @@ non-frozen rate caps, insufficient slots/pool, and any host-load anomaly.
     python -m c1.gate validate --manifest <gate-manifest.json>
     python -m c1.gate plan --manifest <gate-manifest.json> --out <new-plan-dir>
     python -m c1.gate preflight --manifest <manifest> --approval <lead-approval.json> --code-root <eng/anti-detect-c1> --deploy-root <host-deploy-root> --offline-only
-    # Linux routed capture host only, after separate exact-hash lead GO
+    # Linux routed capture host only, after separate exact-hash lead GO; the gate runtime starts
+    # and cleans up the peer target plus S2/U2 servers itself (fresh generated paths required)
     python -m c1.gate run --manifest <manifest> --approval <lead-approval.json> --plan-dir <plan> --code-root <eng/anti-detect-c1> --deploy-root <host-deploy-root>
     # Package (Fernet key env only, never in files/logs)
     C1_CUSTODIAN_KEY_HEX=<hex> python -m c1.package build --manifest <manifest> --approval <approval> --capture-dir <capture> --out <new-package-dir> --code-root <eng/anti-detect-c1> --deploy-root <host-deploy-root>
@@ -191,6 +192,28 @@ retry the whole round block up to `capture.max_block_attempts`; workload-integri
 never retried and invalidate the candidate corpus. A global host-load monitor fails the entire
 capture closed on any anomaly. Tail-gap (`captured != received - dropped`) is recorded as a
 descriptive diagnostic with zero kernel drops required, consistent with attempt3.
+
+Gate peer orchestration: `c1.gate` generates ephemeral PKI/configs into fresh paths under
+`deploy_root`, refuses reuse, issues the S2 token with `ServerHost token issue`, generates a
+random U2 password, and starts the routed peer's TCP/UDP target, S2 ServerHost and U2
+`tsubasa-tun` server (optionally inside `peer.namespace`). Secrets are injected only into fresh
+candidate launch environments (`ENV:` references are satisfied by these runtime overrides, never
+written to configs), peer logs are redacted, and generated files/processes are cleaned up on
+failure. `platform.hostname` must be a concrete RFC-1123 hostname; null/placeholders are rejected
+with an explicit error. `peer` config paths are fresh relative paths under `deploy_root`; S2/U2
+listener ports must differ from target ports and generated paths must not shadow frozen binaries.
+
+Pre-freeze Linux smoke measurement (NOT_A_GATE; never writes a manifest or approval):
+
+    python -m c1.gate smoke --manifest-draft <draft.json> --out <new-smoke-dir> --deploy-root <host-deploy-root> --code-root <eng/anti-detect-c1>
+
+The draft validator intentionally skips budget/roles/window fields so an unmeasured draft can be
+used, but still validates operational platform/path/candidates/capture/schedules/artifacts/peer/
+evaluator fields. Smoke runs real routed sessions through the same per-session macvlan/tcpdump/
+candidate path: at least 3 sessions per normal profile and 1 per candidate/workload cell; writes
+`gate-smoke-measurements.json` with recommended measured byte fields only after all sessions
+succeed and host-load stays clean. A human must populate a fresh full manifest and re-freeze; the
+full gate manifest validator still rejects missing/null budget, roles, window or hostname fields.
 
 `c1.package build` validates every scheduled session, ledger/session/feature file hash, BPF
 attribution, zero kernel drops, host-load cleanliness, split/count structure, and frozen minima
