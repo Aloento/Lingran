@@ -324,20 +324,53 @@ public sealed class TcpFecFeedbackTests
     }
 
     [Fact]
-    public void Absence_inference_requires_later_block_progress_and_handles_a_long_missing_cursor()
+    public void Absence_inference_recovers_an_unobserved_cursor_block_and_still_tracks_later_progress()
     {
         var controls = new List<FecControlFrame>();
         var sender = new CodedDatagramSender(7, Options(direct: false), Negotiated, 64, 120, _ => { }, controls.Add, initialLossProbability: 0.0);
         sender.Write(new byte[2 * 64 * 64], 0);
         FecSyncFrame sync = controls.OfType<FecSyncFrame>().Last();
+        // A fresh SYNC reply with an empty live list proves the receiver's cursor is still at
+        // block 0; the absent cursor block must enter HARQ even though no later block exists.
         sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, sync.SentAtMs, [], []), 160);
-        Assert.Equal(0L, sender.AbsenceSamples);
+        Assert.Equal(1L, sender.AbsenceSamples);
         Assert.Equal(0L, sender.LossSamplesObserved);
+        Assert.Equal(1L, sender.HarqRounds);
+        Assert.True(sender.HarqRepairSymbolsSent > 0);
         FecReportV2Entry[] later = [new FecReportV2Entry(1, ulong.MaxValue, 0, 64, 0)];
         sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, sync.SentAtMs, later, []), 160);
         Assert.Equal(1L, sender.AbsenceSamples);
         Assert.Equal(0L, sender.LossSamplesObserved);
         Assert.Equal(0L, sender.CompletedEntrySamples);
+    }
+
+    [Fact]
+    public void Lost_final_block_is_recovered_from_cursor_reports_while_waiting_for_fin()
+    {
+        var options = Options(maxBlockK: 16, symbolBytes: 1400);
+        const int blockBytes = 16 * 1400;
+        byte[] payload = new byte[2 * blockBytes];
+        new Random(4242).NextBytes(payload);
+        var sim = new FeedbackSim(options, symbolBytes: 1400, rttMs: 120, seed: 20261231,
+            dataLoss: 0.0, controlLoss: 0.0, retransmitMs: 120,
+            dropPredicate: header => header.BlockId == 1 && header.Type == FecDatagramType.Data);
+        sim.Sender.Write(payload, 0);
+        // No FIN yet: the final block is absent from every live list (it was never retained).
+        // Sender SYNCs must still elicit empty cursor reports and drive absence HARQ before FIN.
+        for (int i = 0; i < 1000 && sim.Sender.HarqRounds == 0; i++) sim.Advance(1);
+        Assert.True(sim.Sender.HarqRounds > 0, "No cursor absence HARQ was triggered while waiting for FIN.");
+        Assert.False(sim.Eof);
+        sim.Sender.CompleteWrite(sim.Now);
+        for (int i = 0; i < 2000 && !(sim.Eof && sim.Sender.UnackedBlockCount == 0); i++) sim.Advance(1);
+        string diag = $"eof={sim.Eof} unacked={sim.Sender.UnackedBlockCount} received={sim.Received.Length} dropped={sim.DatagramsDropped} harq={sim.Sender.HarqRounds} absence={sim.Sender.AbsenceSamples} syncs={sim.Receiver.SyncFramesReceived} reports={sim.ReportFramesSent}";
+        Assert.True(payload.AsSpan().SequenceEqual(sim.Received), diag);
+        Assert.True(sim.Eof, diag);
+        Assert.Equal(0, sim.Sender.UnackedBlockCount);
+        Assert.True(sim.DatagramsDropped > 0, diag);
+        Assert.True(sim.Sender.HarqRounds > 0, diag);
+        Assert.True(sim.Sender.LiveEntrySamples > 0 || sim.Sender.AbsenceSamples > 0, diag);
+        Assert.True(sim.ReportEntriesSent > 0, diag);
+        Assert.True(sim.Sender.HarqRepairSymbolsSent >= 16, diag);
     }
 
     [Fact]
@@ -563,7 +596,22 @@ public sealed class TcpFecFeedbackTests
         Assert.Equal(8 + block.ParityPlanned, sender.LastObservedTotal);
         Assert.Equal(0.0, sender.LossEstimate);
 
-        sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, post.SentAtMs, partial, []), 370);
+        // The preceding fresh report at t=360 had an empty live list with the cursor at block 0,
+        // so cursor absence recovery already scheduled one HARQ round after all outputs started.
+        Assert.Equal(1L, sender.HarqRounds);
+        // The clean raw sample already sampled this block, so the absence recovery path must
+        // schedule HARQ without double-counting AbsenceSamples or the estimator observation.
+        Assert.Equal(0L, sender.AbsenceSamples);
+        FecRepairJob[] recoveryJobs = sender.TakeDeferredRepairs();
+        Assert.NotEmpty(recoveryJobs);
+        foreach (FecRepairJob job in recoveryJobs) sender.MarkRepairOutputStarted(job.BlockId, job.K, job.ParitySeq, 365);
+        sender.CompleteDeferredRepairs(365, recoveryJobs.Length);
+        sender.Tick(370);
+        FecSyncFrame recoverySync = controls.OfType<FecSyncFrame>().Last();
+        Assert.NotEqual(post.SentAtMs, recoverySync.SentAtMs);
+        // The partial live list now echoes a SYNC after that HARQ round, so it is sampled; the
+        // next HARQ round is still gated by the feedback round trip.
+        sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, recoverySync.SentAtMs, partial, []), 410);
         Assert.Equal(1L, sender.HarqRounds);
         Assert.Equal(1L, sender.LiveEntrySamples);
         Assert.Equal(1L, sender.LossSamplesObserved);

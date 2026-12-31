@@ -622,36 +622,8 @@ public sealed class CodedDatagramSender
             // have even left the local output queue. Require the block's DATA and all parity
             // sent so far (including the latest HARQ round) to be marked output-started.
             if (!IsBlockFullyStarted(block)) continue;
-            block.HasSettledFeedback = true;
-            block.PendingMissingMask = missingMask;
             SampleLiveEntry(block, entry);
-            if (_options.HarqEnabled && nowMs >= block.NextHarqAtMs)
-            {
-                int needed = missingCount - parityReceived;
-                if (needed > 0)
-                {
-                    int limitByMax = block.ParityBudget - paritySent;
-                    int limitByTotal = CauchyReedSolomon.MaxTotalSymbols - k - paritySent;
-                    int newParity = Math.Min(needed, Math.Min(16, Math.Min(limitByMax, limitByTotal)));
-                    if (newParity > 0)
-                    {
-                        for (int n = 0; n < newParity; n++)
-                        {
-                            int paritySeq = block.ParitySentHighWater;
-                            block.ParitySentHighWater++;
-                            EmitRepair(block, paritySeq);
-                        }
-                        block.LastHarqParitySentAtMs = NextCausalTimestamp(nowMs);
-                        block.HarqRounds++;
-                        HarqRounds++;
-                        HarqRepairSymbolsSent += newParity;
-                        long nextFeedbackMs = nowMs + FeedbackRoundTripMs;
-                        block.NextHarqAtMs = nextFeedbackMs;
-                        if (block.NextDirectRetransmitAtMs < nextFeedbackMs)
-                            block.NextDirectRetransmitAtMs = nextFeedbackMs;
-                    }
-                }
-            }
+            ApplyRecoveryFeedback(block, missingMask, parityReceived, nowMs);
         }
 
         if (fresh && hasEcho)
@@ -679,16 +651,57 @@ public sealed class CodedDatagramSender
                 if (listed) continue;
                 if (!_lossHistory.TryGetValue(candidate.BlockId, out LossBlockInfo? candidateInfo)
                     || !IsBlockFullyStarted(candidate)) continue;
-                // Absence is evidence of a lost block only after the receiver has demonstrated
-                // progress past it (a later live block is already present). Without that proof a
-                // block ahead of the receiver's current receive position (local send-queue backlog
-                // or simple reordering) is merely not observed yet, not lost.
-                if (!laterBlockSeen) continue;
-                candidate.HasSettledFeedback = true;
-                candidate.PendingMissingMask = candidate.KActual == 64 ? ulong.MaxValue : (1UL << candidate.KActual) - 1;
+                // A fresh post-settlement SYNC reply proves the receiver's cursor even
+                // when no later block exists. The receiver emits a report for every SYNC while
+                // this sender still has open/unacked data, including an empty live list when
+                // the terminal cursor block never reached it. If that report has reached the
+                // normal fresh/echo/settled/started checks and the cursor block is absent, it is
+                // lost; allowing the cursor itself (not only a listed later block) closes the
+                // terminal-block report-starvation case. Unlisted non-cursor blocks still
+                // require evidence that a later block was retained.
+                bool cursorBlockMissing = candidate.BlockId == report.CumBlockId;
+                if (!laterBlockSeen && !cursorBlockMissing) continue;
+                ulong fullMask = candidate.KActual == 64 ? ulong.MaxValue : (1UL << candidate.KActual) - 1;
+                ApplyRecoveryFeedback(candidate, fullMask, parityReceived: 0, nowMs);
                 // Absence drives recovery policy but is not a final loss sample. Only the
                 // receiver's completed raw pre-decode count is authoritative for the estimator.
                 if (!candidateInfo.Sampled) AbsenceSamples++;
+            }
+        }
+    }
+
+    private void ApplyRecoveryFeedback(SendBlock block, ulong missingMask, int parityReceived, long nowMs)
+    {
+        int k = block.KActual;
+        int missingCount = BitOperations.PopCount(missingMask);
+        block.HasSettledFeedback = true;
+        block.PendingMissingMask = missingMask;
+        if (_options.HarqEnabled && nowMs >= block.NextHarqAtMs)
+        {
+            int needed = missingCount - parityReceived;
+            if (needed > 0)
+            {
+                int paritySent = block.ParitySentHighWater;
+                int limitByMax = block.ParityBudget - paritySent;
+                int limitByTotal = CauchyReedSolomon.MaxTotalSymbols - k - paritySent;
+                int newParity = Math.Min(needed, Math.Min(16, Math.Min(limitByMax, limitByTotal)));
+                if (newParity > 0)
+                {
+                    for (int n = 0; n < newParity; n++)
+                    {
+                        int paritySeq = block.ParitySentHighWater;
+                        block.ParitySentHighWater++;
+                        EmitRepair(block, paritySeq);
+                    }
+                    block.LastHarqParitySentAtMs = NextCausalTimestamp(nowMs);
+                    block.HarqRounds++;
+                    HarqRounds++;
+                    HarqRepairSymbolsSent += newParity;
+                    long nextFeedbackMs = nowMs + FeedbackRoundTripMs;
+                    block.NextHarqAtMs = nextFeedbackMs;
+                    if (block.NextDirectRetransmitAtMs < nextFeedbackMs)
+                        block.NextDirectRetransmitAtMs = nextFeedbackMs;
+                }
             }
         }
     }
