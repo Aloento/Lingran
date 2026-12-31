@@ -995,6 +995,185 @@ public sealed class WindowsL3ClientTunPlatformTests
         }
     }
 
+    [Fact]
+    public async Task OneShotMutationReturningPostSnapshotAppliesAndRollsBackWithoutExtraSnapshot()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner { MutationReturnsSnapshot = true };
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            string[] baselineAddresses = fake.AddressLines();
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+
+            await platform.ApplyAsync(Lease(3), Planned(3));
+            AssertAppliedDualStack(fake);
+            Assert.Equal(3, fake.SnapshotCount);
+            Assert.Equal(1, fake.MutationCount);
+
+            await platform.RollbackAsync();
+            AssertBaseBaseline(fake);
+            Assert.Equal(baselineRoutes, fake.RouteLines());
+            Assert.Equal(baselineAddresses, fake.AddressLines());
+            Assert.Equal(4, fake.SnapshotCount);
+            Assert.Equal(2, fake.MutationCount);
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task OneShotMalformedMutationReturnFailsApplyClosedAndCompensates()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        string dir = NewStateDirectory();
+        try
+        {
+            fake.MutationOutputOverrides.Enqueue("not-json");
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+
+            L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.ApplyAsync(Lease(3), Planned(3)));
+            Assert.Equal("l3.platform_apply_failed", failure.Code);
+            WindowsPlatformBackendException? backendFailure = FindBackendFailure(failure);
+            Assert.NotNull(backendFailure);
+            Assert.Equal("write.parse", backendFailure!.Operation);
+            AssertBaseBaseline(fake);
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task OneShotMutationOkFalseLabelsRestoreAndRetainsJournalUntilRetry()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        string dir = NewStateDirectory();
+        try
+        {
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            await platform.ApplyAsync(Lease(3), Planned(3));
+            fake.MutationOutputOverrides.Enqueue("{\"ok\":false}");
+
+            L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.RollbackAsync());
+            Assert.Equal("l3.rollback_failed", failure.Code);
+            WindowsPlatformBackendException? backendFailure = FindBackendFailure(failure);
+            Assert.NotNull(backendFailure);
+            Assert.Equal("write.restore", backendFailure!.Operation);
+            Assert.Contains("did not report success", backendFailure.Message);
+            Assert.Equal(new[] { "RollbackFailed" }, JournalStatuses(dir));
+
+            await platform.RollbackAsync();
+            AssertBaseBaseline(fake);
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SessionBackedPlatformApplyAndRollbackReuseOneWarmWorker()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        var session = new FakeWindowsL3PowerShellSession(fake);
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            string[] baselineAddresses = fake.AddressLines();
+            WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir, session);
+            try
+            {
+                await platform.ApplyAsync(Lease(3), Planned(3));
+                AssertAppliedDualStack(fake);
+                Assert.Equal(4, session.SendCount);
+                Assert.Equal(new[] { "snapshot", "snapshot", "snapshot", "mutate" }, session.Ops.ToArray());
+                Assert.Equal(1, fake.MutationCount);
+
+                await platform.RollbackAsync();
+                AssertBaseBaseline(fake);
+                Assert.Equal(baselineRoutes, fake.RouteLines());
+                Assert.Equal(baselineAddresses, fake.AddressLines());
+                Assert.Equal(6, session.SendCount);
+                Assert.Equal(new[] { "snapshot", "snapshot", "snapshot", "mutate", "snapshot", "mutate" }, session.Ops.ToArray());
+                Assert.Equal(2, fake.MutationCount);
+                Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+            }
+            finally
+            {
+                await platform.DisposeAsync();
+            }
+            Assert.Equal(1, session.DisposeCount);
+            Assert.True(session.Disposed);
+            await Assert.ThrowsAsync<ObjectDisposedException>(async () => await session.SendAsync("{\"op\":\"snapshot\"}"));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SessionBackedMalformedMutationReturnFailsApplyClosedAndCompensates()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        var session = new FakeWindowsL3PowerShellSession(fake);
+        string dir = NewStateDirectory();
+        try
+        {
+            session.MutationResponseOverrides.Enqueue("not-json");
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir, session);
+            L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.ApplyAsync(Lease(3), Planned(3)));
+            Assert.Equal("l3.platform_apply_failed", failure.Code);
+            WindowsPlatformBackendException? backendFailure = FindBackendFailure(failure);
+            Assert.NotNull(backendFailure);
+            Assert.Equal("write.parse", backendFailure!.Operation);
+            AssertBaseBaseline(fake);
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SessionBackedMutationOkFalseLabelsRestoreAndRetainsJournalUntilRetry()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        var session = new FakeWindowsL3PowerShellSession(fake);
+        string dir = NewStateDirectory();
+        try
+        {
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir, session);
+            await platform.ApplyAsync(Lease(3), Planned(3));
+            session.MutationResponseOverrides.Enqueue("{\"ok\":false}");
+
+            L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.RollbackAsync());
+            Assert.Equal("l3.rollback_failed", failure.Code);
+            WindowsPlatformBackendException? backendFailure = FindBackendFailure(failure);
+            Assert.NotNull(backendFailure);
+            Assert.Equal("write.restore", backendFailure!.Operation);
+            Assert.Contains("did not report success", backendFailure.Message);
+            Assert.Equal(new[] { "RollbackFailed" }, JournalStatuses(dir));
+
+            await platform.RollbackAsync();
+            AssertBaseBaseline(fake);
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
     private static async Task AssertRollbackFailsClosedThenRetryAfterRevertAsync(
         Func<FakeWindowsL3PowerShellRunner, Action> disrupt,
         string expectedOperation)
@@ -1041,8 +1220,8 @@ public sealed class WindowsL3ClientTunPlatformTests
     private static L3ClientPlatformRequest Request(string stateDirectory)
         => new(FakeWindowsL3PowerShellRunner.TunAlias, stateDirectory, "/usr/sbin/ip", new LinuxPlatformOptions());
 
-    private static WindowsL3ClientTunPlatform CreatePlatform(FakeWindowsL3PowerShellRunner fake, string stateDirectory)
-        => WindowsL3ClientTunPlatform.CreateForTesting(Request(stateDirectory), fake);
+    private static WindowsL3ClientTunPlatform CreatePlatform(FakeWindowsL3PowerShellRunner fake, string stateDirectory, IWindowsL3ClientTunPowerShellSession? session = null)
+        => WindowsL3ClientTunPlatform.CreateForTesting(Request(stateDirectory), fake, session: session);
 
     private static L3LeaseSnapshot Lease(int mask = 3, ushort mtu = 1400, IPAddress? v4 = null, IPAddress? v6 = null,
         L3LeaseState state = L3LeaseState.Reserved, ulong leaseId = 0x10203040)

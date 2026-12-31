@@ -26,6 +26,7 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
     internal const string PlatformIdValue = "windows-l3-client-tun";
     internal const string StateArea = "windows.l3.state";
     internal const string DefaultPowerShellExecutable = @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+    internal const string ResponsePrefix = "__TSL3_RESPONSE__";
     private const string RequestPlaceholder = "__REQUEST_BASE64__";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -34,8 +35,9 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    private readonly ICommandRunner _runner;
-    private readonly string _powerShellPath;
+    private readonly ICommandRunner? _runner;
+    private readonly string? _powerShellPath;
+    private readonly IWindowsL3ClientTunPowerShellSession? _session;
     private readonly WindowsPlatformOptions _options;
     private PreparedState? _prepared;
 
@@ -47,6 +49,18 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
         WindowsL3ClientTunPlanner.ValidateOptions(validated);
         _runner = runner;
         _powerShellPath = powerShellExecutablePath;
+        _session = null;
+        _options = validated;
+    }
+
+    internal WindowsL3ClientTunBackend(IWindowsL3ClientTunPowerShellSession session, WindowsPlatformOptions? options)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        WindowsPlatformOptions validated = options ?? new WindowsPlatformOptions();
+        WindowsL3ClientTunPlanner.ValidateOptions(validated);
+        _runner = null;
+        _powerShellPath = null;
+        _session = session;
         _options = validated;
     }
 
@@ -259,6 +273,24 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
 
     private async ValueTask<WindowsL3Snapshot> ReadSnapshotAsync(CancellationToken cancellationToken)
     {
+        if (_session is not null)
+        {
+            string responseText = await _session.SendAsync("{\"op\":\"snapshot\"}", cancellationToken).ConfigureAwait(false);
+            MutationDto? response;
+            try
+            {
+                response = JsonSerializer.Deserialize<MutationDto>(responseText, JsonOptions);
+            }
+            catch (JsonException exception)
+            {
+                throw new WindowsPlatformBackendException("snapshot.parse", "Could not parse the JSON snapshot returned by the Windows NetTCPIP worker: " + exception.Message, innerException: exception);
+            }
+            if (response is null || !response.Ok || response.Snapshot is null)
+            {
+                throw new WindowsPlatformBackendException("snapshot.parse", "The Windows NetTCPIP worker returned a snapshot response without snapshot data.");
+            }
+            return NormalizeSnapshot(response.Snapshot);
+        }
         CommandRequest request = BuildRequest("snapshot", null);
         CommandResult result = await RunRequestAsync(request, cancellationToken).ConfigureAwait(false);
         if (result.ExitCode != 0) throw CommandFailure("snapshot.read", result);
@@ -277,6 +309,24 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
 
     private async ValueTask<WindowsL3Snapshot?> RunMutationAsync(IReadOnlyList<WindowsL3MutationOperation> operations, string operation, CancellationToken cancellationToken)
     {
+        if (_session is not null)
+        {
+            string responseText = await _session.SendAsync(SerializeRequest("mutate", operations), cancellationToken).ConfigureAwait(false);
+            MutationDto? response;
+            try
+            {
+                response = JsonSerializer.Deserialize<MutationDto>(responseText, JsonOptions);
+            }
+            catch (JsonException exception)
+            {
+                throw new WindowsPlatformBackendException("write.parse", "Could not parse the JSON result returned by the Windows NetTCPIP worker mutation: " + exception.Message, innerException: exception);
+            }
+            if (response is null || !response.Ok)
+            {
+                throw new WindowsPlatformBackendException(operation, "The Windows NetTCPIP worker mutation result was empty or did not report success.");
+            }
+            return response.Snapshot is null ? null : NormalizeSnapshot(response.Snapshot);
+        }
         CommandRequest request = BuildRequest("mutate", operations);
         CommandResult result = await RunRequestAsync(request, cancellationToken).ConfigureAwait(false);
         if (result.ExitCode != 0) throw CommandFailure(operation, result);
@@ -291,7 +341,7 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
         {
             throw new WindowsPlatformBackendException("write.parse", "Could not parse the JSON result returned by the Windows NetTCPIP mutation: " + exception.Message, innerException: exception);
         }
-        if (document is null || !document.Ok) throw new WindowsPlatformBackendException("write.apply", "The Windows NetTCPIP mutation result was empty or did not report success.");
+        if (document is null || !document.Ok) throw new WindowsPlatformBackendException(operation, "The Windows NetTCPIP mutation result was empty or did not report success.");
         return document.Snapshot is null ? null : NormalizeSnapshot(document.Snapshot);
     }
 
@@ -299,7 +349,8 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
     {
         try
         {
-            return await _runner.RunAsync(request, cancellationToken).ConfigureAwait(false);
+            ICommandRunner runner = _runner ?? throw new InvalidOperationException("The one-shot command runner is unavailable on a persistent-session backend.");
+            return await runner.RunAsync(request, cancellationToken).ConfigureAwait(false);
         }
         catch (CommandRunnerException exception)
         {
@@ -313,15 +364,20 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
 
     private CommandRequest BuildRequest(string op, IReadOnlyList<WindowsL3MutationOperation>? operations)
     {
-        Dictionary<string, object?> payload = new(StringComparer.Ordinal) { ["op"] = op };
-        if (operations is not null) payload["operations"] = operations;
-        string requestJson = JsonSerializer.Serialize(payload, JsonOptions);
+        string requestJson = SerializeRequest(op, operations);
         string requestBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(requestJson));
         string script = PowerShellScriptTemplate.Replace(RequestPlaceholder, requestBase64, StringComparison.Ordinal);
         string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
         return new CommandRequest(
-            _powerShellPath,
+            _powerShellPath ?? throw new InvalidOperationException("The one-shot PowerShell path is unavailable on a persistent-session backend."),
             ImmutableArray.Create("-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded));
+    }
+
+    private static string SerializeRequest(string op, IReadOnlyList<WindowsL3MutationOperation>? operations)
+    {
+        Dictionary<string, object?> payload = new(StringComparer.Ordinal) { ["op"] = op };
+        if (operations is not null) payload["operations"] = operations;
+        return JsonSerializer.Serialize(payload, JsonOptions);
     }
 
     private static WindowsPlatformBackendException CommandFailure(string operation, CommandResult result)
@@ -557,16 +613,71 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
         public JsonElement Protocol { get; init; }
     }
 
-    private const string PowerShellScriptTemplate = """
-        $ErrorActionPreference = 'Stop'
-        $ProgressPreference = 'SilentlyContinue'
-        $WarningPreference = 'SilentlyContinue'
+    internal static string PowerShellWorkerScript { get; } = BuildPowerShellWorkerScript();
+
+    private static readonly string PowerShellScriptTemplate = PowerShellFunctions + "\n" + """
         $requestText = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('__REQUEST_BASE64__'))
         $request = ConvertFrom-Json -InputObject $requestText
 
-        # Query both address families in one NetTCPIP call per object type. The previous per-family loops started
-        # seven separate CIM queries per snapshot; the client lease reservation window is fixed at 10 seconds, so
-        # every redundant round trip directly reduced the time available for the OFFER/CONFIRM platform apply.
+        if ([string]$request.op -eq 'snapshot') {
+            Get-Tsl3Snapshot | ConvertTo-Json -Depth 6 -Compress
+            exit 0
+        }
+
+        if ([string]$request.op -eq 'mutate') {
+            Invoke-Tsl3Mutations -Operations @($request.operations) | ConvertTo-Json -Depth 6 -Compress
+            exit 0
+        }
+
+        throw 'Unsupported Windows L3 client TUN platform operation.'
+        """;
+
+    private static string BuildPowerShellWorkerScript()
+        => PowerShellFunctions + "\n" + """
+        while ($true) {
+            $line = [Console]::In.ReadLine()
+            if ($null -eq $line) { break }
+            if ($line -ceq 'QUIT') { break }
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            try {
+                $requestText = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($line))
+                $request = ConvertFrom-Json -InputObject $requestText
+                $op = [string]$request.op
+                if ($op -eq 'warmup') {
+                    $null = Get-Tsl3Snapshot
+                    $response = [ordered]@{ ok = $true }
+                }
+                elseif ($op -eq 'snapshot') {
+                    $response = [ordered]@{ ok = $true; snapshot = (Get-Tsl3Snapshot) }
+                }
+                elseif ($op -eq 'mutate') {
+                    $response = Invoke-Tsl3Mutations -Operations @($request.operations)
+                }
+                else {
+                    throw ('Unsupported Windows L3 client TUN platform operation: ' + $op)
+                }
+            }
+            catch {
+                $response = [ordered]@{ ok = $false; error = [string]$_.Exception.Message }
+            }
+            $json = $response | ConvertTo-Json -Depth 6 -Compress
+            $encoded = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($json))
+            [Console]::Out.WriteLine('__TSL3_RESPONSE__' + $encoded)
+            [Console]::Out.Flush()
+        }
+        """.Replace("__TSL3_RESPONSE__", ResponsePrefix, StringComparison.Ordinal);
+
+    // One request/snapshot or mutate implementation shared by the one-shot script (fake-runner path) and the
+    // persistent pre-warmed worker used by the production Windows platform. Mutation and verification semantics are identical.
+    private const string PowerShellFunctions = """
+        $ErrorActionPreference = 'Stop'
+        $ProgressPreference = 'SilentlyContinue'
+        $WarningPreference = 'SilentlyContinue'
+        $VerbosePreference = 'SilentlyContinue'
+        $InformationPreference = 'SilentlyContinue'
+
+        # Query both address families in one NetTCPIP call per object type. The pre-warmed worker amortizes module
+        # import once per platform instead of paying a cold process plus four CIM queries inside every request.
         function Get-Tsl3Snapshot {
             $adapters = @(Get-NetAdapter -ErrorAction Stop | Select-Object Name, InterfaceIndex, InterfaceDescription, DriverDescription, ComponentID, Status, InterfaceGuid)
             $ipInterfaces = @(Get-NetIPInterface -PolicyStore ActiveStore -ErrorAction Stop | Select-Object InterfaceIndex, InterfaceAlias, @{Name='AddressFamily';Expression={[string]$_.AddressFamily}}, NlMtu, InterfaceMetric, @{Name='ConnectionState';Expression={[string]$_.ConnectionState}}, @{Name='Dhcp';Expression={[string]$_.Dhcp}}, @{Name='RouterDiscovery';Expression={[string]$_.RouterDiscovery}}, @{Name='AutomaticMetric';Expression={[string]$_.AutomaticMetric}}, @{Name='ManagedAddressConfiguration';Expression={[string]$_.ManagedAddressConfiguration}}, @{Name='OtherStatefulConfiguration';Expression={[string]$_.OtherStatefulConfiguration}}, DadTransmits)
@@ -580,13 +691,10 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
             }
         }
 
-        if ([string]$request.op -eq 'snapshot') {
-            Get-Tsl3Snapshot | ConvertTo-Json -Depth 5 -Compress
-            exit 0
-        }
-
-        if ([string]$request.op -eq 'mutate') {
-            foreach ($operation in @($request.operations)) {
+        function Invoke-Tsl3Mutations {
+            param([object[]]$Operations)
+            foreach ($operation in @($Operations)) {
+                if ($null -eq $operation) { continue }
                 $kind = [string]$operation.kind
                 $propertyNames = @($operation.PSObject.Properties | ForEach-Object { $_.Name })
                 switch ($kind) {
@@ -618,13 +726,7 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
                     default { throw ('Unsupported Windows L3 client TUN mutation: ' + $kind) }
                 }
             }
-            # Return the post-mutation snapshot from the same PowerShell process: the verification read reuses the
-            # warm CIM session and saves a full PowerShell start plus four NetTCPIP queries inside the 10-second
-            # OFFER/CONFIRM window.
-            [ordered]@{ ok = $true; snapshot = (Get-Tsl3Snapshot) } | ConvertTo-Json -Depth 6 -Compress
-            exit 0
+            return [ordered]@{ ok = $true; snapshot = (Get-Tsl3Snapshot) }
         }
-
-        throw 'Unsupported Windows L3 client TUN platform operation.'
         """;
 }
