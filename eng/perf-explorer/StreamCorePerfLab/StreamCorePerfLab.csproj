@@ -10,7 +10,7 @@
     <RootNamespace>StreamCorePerfLab</RootNamespace>
     <AssemblyName>StreamCorePerfLab</AssemblyName>
     <!-- Read-only link to the existing StreamCore engine source (override with -p:StreamCoreRoot=...). -->
-    <StreamCoreRoot Condition="'$(StreamCoreRoot)' == ''">C:/Codes/Tsubasa-Sharp-wt/streamcore-product/src/TsubasaSharp.StreamCore</StreamCoreRoot>
+    <StreamCoreRoot Condition="'$(StreamCoreRoot)' == ''">$(MSBuildThisFileDirectory)../../src/Lingran.StreamCore</StreamCoreRoot>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(StreamCoreRoot)/Gf256.cs" Link="Engine/Gf256.cs" />
