@@ -113,7 +113,7 @@ CLI 参数 `--quic-udp-fec-mode` 选择 `tail`（默认）、`block` 或 `both`�
   "bind": "0.0.0.0",
   "port": 443,
   "profile": "http3Exit",
-  "tokenStoreDirectory": "C:\\\\tsubasa\\\\example-tokens",
+  "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
   "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ]
 }
 ```

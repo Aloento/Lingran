@@ -10,7 +10,7 @@
 
 - UTF-8、`version: 1` 的 JSON，最大 262,144 字节，嵌套深度 32。
 - 拒绝未知字段、重复字段、大小写错误、注释、尾随逗号，以及整数字段中的非整数。
-- 所有路径必须是绝对路径。在 Windows JSON 中反斜杠写成 `\\`，例如 `C:\\\\tsubasa\\\\pki\\\\server.pem`。
+- 所有路径必须是绝对路径。在 Windows JSON 中反斜杠写成 `\\`，例如 `C:\\tsubasa\\pki\\server.pem`。
 - 密钥只使用引用，绝不把原始值写进配置。
 - 除特别说明外，校验是静态的。修改文件后需重启服务器才会生效。
 - 失败时 CLI 向 stderr 输出 `error: <code> [<json-path>]: <message>`，并以非零码退出。
@@ -28,8 +28,8 @@
   ],
   "certificate": {
     "kind": "manualPem",
-    "certificate": { "path": "C:\\\\tsubasa\\\\pki\\\\server.pem" },
-    "privateKey": { "path": "C:\\\\tsubasa\\\\pki\\\\server-key.pem" }
+    "certificate": { "path": "C:\\tsubasa\\pki\\server.pem" },
+    "privateKey": { "path": "C:\\tsubasa\\pki\\server-key.pem" }
   },
   "cover": {
     "mode": "welcome",
@@ -38,7 +38,7 @@
   "quicStream": {
     "bind": "0.0.0.0",
     "port": 8443,
-    "tokenStoreDirectory": "C:\\\\tsubasa\\\\example-tokens",
+    "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
     "allow": [
       { "cidr": "1.1.1.1/32", "ports": [443] }
     ]
@@ -128,7 +128,7 @@ QUIC 传输只使用 TLS 1.3，绝不提供 0-RTT。`--tls12-compatibility` 仅�
 "quicStream": {
   "bind": "0.0.0.0",
   "port": 8443,
-  "tokenStoreDirectory": "C:\\\\tsubasa\\\\example-tokens",
+  "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
   "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ],
   "udpExit": {
     "allow": [ { "cidr": "1.1.1.1/32", "ports": [53] } ],
@@ -171,7 +171,7 @@ QUIC-FEC/1 通过 `quicStream.fec.enabled: true` 选择，而不是 `profile`。
   "bind": "0.0.0.0",
   "port": 443,
   "profile": "http3Exit",
-  "tokenStoreDirectory": "C:\\\\tsubasa\\\\example-tokens",
+  "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
   "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ]
 }
 ```
@@ -202,7 +202,7 @@ TsubasaSharp.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifet
 | :--- | :--- |
 | `check-config --config <file> [options]` | 严格 schema 校验、证书预检、令牌存储存在性和配置档案检查。不绑定套接字。接受返回 0，拒绝返回 1。 |
 | `serve --config <file> [options]` | 在前台启动伪装监听器和可选出口。Ctrl+C 停止。 |
-| `token issue\\|list\\|revoke\\|rotate --store <absolute-dir>` | 管理所配置存储中的 bearer 凭证。 |
+| `token issue\|list\|revoke\|rotate --store <absolute-dir>` | 管理所配置存储中的 bearer 凭证。 |
 | `--allow-external-certificate-files` | `manualPem` 与 `manualPfx` 证书/密钥材料必需。 |
 | `--secret-file-root <dir>` | 仅用于 `kind: "file"` 密钥引用的根目录。不适用于证书/密钥的 `{ "path": ... }` 引用。 |
 | `--tls12-compatibility` | 仅用于伪装站点的兼容开关；配置 `quicStream` 或 `l3` 时被拒绝。 |

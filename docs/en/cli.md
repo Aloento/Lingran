@@ -59,7 +59,7 @@ tsubasa network-tuning restore --consent
 
 | Option | Meaning |
 | :--- | :--- |
-| `--system-proxy-consent <windows\\|linux-gnome\\|macos>` | Explicit consent platform. Valid only when `systemProxy.enabled` is true, or for the restore/recover commands. |
+| `--system-proxy-consent <windows\|linux-gnome\|macos>` | Explicit consent platform. Valid only when `systemProxy.enabled` is true, or for the restore/recover commands. |
 | `--system-proxy-app-data <directory>` | Existing absolute directory holding system-proxy transaction journals. Required with `--system-proxy-consent`. |
 | `--system-proxy-service <name>` | macOS `networksetup` service name; valid only with `macos` consent. |
 
@@ -109,7 +109,7 @@ These options apply to `run` and `check-config` and override `quicStream.udpFec`
 | Option | Range / default | Meaning |
 | :--- | :--- | :--- |
 | `--quic-udp-fec` / `--no-quic-udp-fec` | default off | Explicitly enable or disable the UDP-only QUIC-UDP-FEC/1 profile. |
-| `--quic-udp-fec-mode <tail\\|block\\|both>` | default `tail` | Tail repetition, adaptive block parity, or both. |
+| `--quic-udp-fec-mode <tail\|block\|both>` | default `tail` | Tail repetition, adaptive block parity, or both. |
 | `--quic-udp-fec-small-bytes <0..1400>` | default 128 | Largest payload eligible for k=1 tail repetition; `0` disables it. |
 | `--quic-udp-fec-small-pps <1..10000>` | default 200 | Per-flow tail-repetition token bucket in packets per second. |
 | `--quic-udp-fec-tail-min-loss <0..0.2>` | default 0.005 | Minimum loss estimate that enables tail/block protection. |

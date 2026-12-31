@@ -10,7 +10,7 @@ For all flags and exit codes, see the [CLI reference](cli.md). For raw-IP routin
 
 - UTF-8, `version: 1` JSON, at most 262,144 bytes and nesting depth 32.
 - Unknown fields, duplicate fields, wrong-case names, comments, trailing commas, and non-integer values where integers are required are rejected.
-- Every path must be absolute. On Windows write backslashes as `\\` in JSON, for example `C:\\\\tsubasa\\\\pki\\\\server.pem`.
+- Every path must be absolute. On Windows write backslashes as `\\` in JSON, for example `C:\\tsubasa\\pki\\server.pem`.
 - Secrets are references, never raw values inside the document.
 - Validation is static unless noted. Change the file and restart the server to apply it.
 - On failure the CLI prints `error: <code> [<json-path>]: <message>` to stderr and exits nonzero.
@@ -28,8 +28,8 @@ This is the same shape as the [Quick start](quick-start.md), using Windows paths
   ],
   "certificate": {
     "kind": "manualPem",
-    "certificate": { "path": "C:\\\\tsubasa\\\\pki\\\\server.pem" },
-    "privateKey": { "path": "C:\\\\tsubasa\\\\pki\\\\server-key.pem" }
+    "certificate": { "path": "C:\\tsubasa\\pki\\server.pem" },
+    "privateKey": { "path": "C:\\tsubasa\\pki\\server-key.pem" }
   },
   "cover": {
     "mode": "welcome",
@@ -38,7 +38,7 @@ This is the same shape as the [Quick start](quick-start.md), using Windows paths
   "quicStream": {
     "bind": "0.0.0.0",
     "port": 8443,
-    "tokenStoreDirectory": "C:\\\\tsubasa\\\\example-tokens",
+    "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
     "allow": [
       { "cidr": "1.1.1.1/32", "ports": [443] }
     ]
@@ -128,7 +128,7 @@ Add `udpExit` under `quicStream` to allow UDP datagrams. Both peers must opt in:
 "quicStream": {
   "bind": "0.0.0.0",
   "port": 8443,
-  "tokenStoreDirectory": "C:\\\\tsubasa\\\\example-tokens",
+  "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
   "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ],
   "udpExit": {
     "allow": [ { "cidr": "1.1.1.1/32", "ports": [53] } ],
@@ -171,7 +171,7 @@ Set `profile: http3Exit` and make `quicStream.bind` and `quicStream.port` identi
   "bind": "0.0.0.0",
   "port": 443,
   "profile": "http3Exit",
-  "tokenStoreDirectory": "C:\\\\tsubasa\\\\example-tokens",
+  "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
   "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ]
 }
 ```
@@ -202,7 +202,7 @@ TsubasaSharp.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifet
 | :--- | :--- |
 | `check-config --config <file> [options]` | Strict schema validation, certificate preflight, token-store existence, and profile checks. Does not bind sockets. Returns 0 when accepted, 1 when rejected. |
 | `serve --config <file> [options]` | Starts the cover listeners and the optional exit in the foreground. Stop with Ctrl+C. |
-| `token issue\\|list\\|revoke\\|rotate --store <absolute-dir>` | Manages bearer credentials in the configured store. |
+| `token issue\|list\|revoke\|rotate --store <absolute-dir>` | Manages bearer credentials in the configured store. |
 | `--allow-external-certificate-files` | Required for `manualPem` and `manualPfx` certificate/key material. |
 | `--secret-file-root <dir>` | Root for `kind: "file"` secret references only. Does not apply to certificate/key `{ "path": ... }` references. |
 | `--tls12-compatibility` | Cover-only compatibility switch; rejected with `quicStream` or `l3`. |

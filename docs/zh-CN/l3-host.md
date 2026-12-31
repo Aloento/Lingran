@@ -71,7 +71,7 @@ TsubasaSharp.ServerHost check-config --config /abs/path/server.json --allow-exte
 TsubasaSharp.ServerHost serve --config /abs/path/server.json --allow-external-certificate-files
 ```
 
-在 Linux 或 macOS 14+ 上，主机会选择该平台后端。其他主机的 `check-config` 和 `serve` 会报告 `host.l3_platform_unsupported`，除非嵌入调用者提供文档化的测试/嵌入工厂。启动失败会回滚自有状态；关闭时先释放 QUIC 服务器再回滚网关。租约清理失败会把租约隔离，而不是静默遗忘。
+在 Linux 或 macOS 14+ 上，主机会选择该平台的内核后端。在 Windows 上，当 `l3` 段提供适配器别名 `egressInterface` 和绝对 `winDivertDllDirectory` 时，主机会选择 WinDivert Model R2 网关；随后 `serve` 会在变更 TUN/WFP/路由状态之前校验操作者提供的 WinDivert 2.2.2 DLL/SYS 哈希和驱动 Authenticode。缺失或无效的 Windows WinDivert 供给会失败关闭。其他主机，或没有可用 WinDivert 配置的 Windows 文档，会报告 `host.l3_platform_unsupported`（或具体的后端预检错误），除非嵌入调用者提供文档化的测试/嵌入工厂。启动失败会回滚自有状态；关闭时先释放 QUIC 服务器再回滚网关。租约清理失败会把租约隔离，而不是静默遗忘。
 
 ## 客户端配置与命令
 
@@ -102,7 +102,7 @@ TsubasaSharp.ServerHost serve --config /abs/path/server.json --allow-external-ce
 | `nodeId`、`port` | `nodeId` 必须引用已配置节点；`port` 为 1–65535，与节点端点主机组合为专用 QUIC-L3/1 UDP 端点。 |
 | `capture.mode` | `split`（默认）只捕获列出的 `routes`；`full` 捕获 `0.0.0.0/0` 与 `::/0`，并禁止 `routes`。所需租约地址族掩码来自捕获计划。 |
 | `capture.routes` | 仅 split：1–128 个规范且唯一的 CIDR。full 模式：省略或为空。 |
-| `interfaceName` | 可选 TUN 名称（1–127 个字符，不含控制字符或 `|`）。Linux 默认 `tsl3c0`。 |
+| `interfaceName` | 可选 TUN 名称（1–127 个字符，不含控制字符或 `\|`）。Linux 默认 `tsl3c0`。 |
 | `requestedMtu` | 1280–1500，默认 1500。服务端 OFFER 必须至少 1280 且不超过请求值；接受的 OFFER MTU 绑定到 TUN 并用于接口/路由设置。 |
 | `captureTable`、`bypassRuleBasePriority`、`dispatchRulePriority` | Linux 策略路由输入。表默认 `51820`（1–2,000,000,000，排除 253/254/255）；bypass 基础默认 `16000`，dispatch 默认 `17000`，均为 1–32765 且 bypass 严格小于 dispatch。 |
 

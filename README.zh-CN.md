@@ -40,7 +40,7 @@ Tsubasa-Sharp 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 T
 1. 获取 [v1.0.0 便携归档或从源码构建](docs/zh-CN/install.md)，校验 `SHA256SUMS`，并运行 `python smoke.py`。
 2. 在服务器上把 `ca.pem`、`server.pem` 与 `server-key.pem` 放入 `pki/`，并让证书与私钥仅属主可访问。
 3. 复制 `config/server.example.json` 为 `server.json`；替换 `edge.example.com`，把模板中的相对路径替换为绝对路径（配置校验器要求绝对路径），并按需调整 `allow`。用绝对 `--store` 签发令牌，然后带 `--allow-external-certificate-files` 运行 `check-config` 与 `serve`。
-4. 复制 `config/client.example.json` 为 `client.json`；设置服务器域名，导出 `TSUBASA_EDGE_A_TOKEN`，用 `tsubasa check-config --check-secrets --trust-root pki/ca.pem` 校验，再运行 `tsubasa run --config client.json --trust-root pki/ca.pem`，把应用指向 `127.0.0.1:7890`。
+4. 复制 `config/client.example.json` 为 `client.json`；设置服务器域名，导出 `TSUBASA_EDGE_A_TOKEN`，用 `tsubasa check-config --config client.json --check-secrets --trust-root pki/ca.pem` 校验，再运行 `tsubasa run --config client.json --trust-root pki/ca.pem`，把应用指向 `127.0.0.1:7890`。
 
 ## 文档
 

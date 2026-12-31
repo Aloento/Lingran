@@ -18,7 +18,7 @@ TsubasaSharp.ServerHost check-config --config /abs/path/server.json --allow-exte
 
 ## 配置与绝对路径
 
-- `config.path_not_absolute`：路径字段是相对路径或格式错误。JSON 中的所有路径必须是绝对路径。在 Windows JSON 字符串中使用正斜杠或双反斜杠，例如 `C:\\\\tsubasa\\\\pki\\\\server.pem`。
+- `config.path_not_absolute`：路径字段是相对路径或格式错误。JSON 中的所有路径必须是绝对路径。在 Windows JSON 字符串中使用正斜杠或双反斜杠，例如 `C:\\tsubasa\\pki\\server.pem`。
 - `error: --store must be an absolute directory path.`：`token` 命令收到相对 `--store`。请使用绝对目录，并在 `quicStream.tokenStoreDirectory` 中填写同一个路径。
 - 未知字段、大小写错误、重复键、注释或尾随逗号：JSON 是严格的。请对照[服务端](server.md)或[客户端](client.md)示例，而不是额外添加字段。
 - `client_host.unsupported_capability`：提供了 `tun` 段但没有显式 TUN 参数。普通 `run` 与 `check-config` 会拒绝它；见 [Windows TUN](windows-tun.md)，或使用独立的 `l3` 路径。

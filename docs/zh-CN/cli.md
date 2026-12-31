@@ -59,7 +59,7 @@ tsubasa network-tuning restore --consent
 
 | 参数 | 含义 |
 | :--- | :--- |
-| `--system-proxy-consent <windows\\|linux-gnome\\|macos>` | 显式同意的平台。仅在 `systemProxy.enabled` 为 true 或 restore/recover 命令中有效。 |
+| `--system-proxy-consent <windows\|linux-gnome\|macos>` | 显式同意的平台。仅在 `systemProxy.enabled` 为 true 或 restore/recover 命令中有效。 |
 | `--system-proxy-app-data <directory>` | 存放系统代理事务 journal 的已存在绝对目录。与 `--system-proxy-consent` 一起必需。 |
 | `--system-proxy-service <name>` | macOS `networksetup` 服务名；仅在 `macos` 同意下有效。 |
 
@@ -109,7 +109,7 @@ tsubasa network-tuning restore --consent
 | 参数 | 范围/默认值 | 含义 |
 | :--- | :--- | :--- |
 | `--quic-udp-fec` / `--no-quic-udp-fec` | 默认关闭 | 显式启用或禁用仅 UDP 的 QUIC-UDP-FEC/1 配置档案。 |
-| `--quic-udp-fec-mode <tail\\|block\\|both>` | 默认 `tail` | tail 重复、自适应块校验或两者。 |
+| `--quic-udp-fec-mode <tail\|block\|both>` | 默认 `tail` | tail 重复、自适应块校验或两者。 |
 | `--quic-udp-fec-small-bytes <0..1400>` | 默认 128 | 可进行 k=1 tail 重复的最大载荷；`0` 禁用它。 |
 | `--quic-udp-fec-small-pps <1..10000>` | 默认 200 | 每流 tail 重复令牌桶，单位为包每秒。 |
 | `--quic-udp-fec-tail-min-loss <0..0.2>` | 默认 0.005 | 启用 tail/块保护的最小丢包估计。 |

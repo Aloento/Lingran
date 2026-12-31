@@ -18,7 +18,7 @@ If the error is about credentials, encrypted DNS, a TUN adapter, or L3, add the 
 
 ## Configuration and absolute paths
 
-- `config.path_not_absolute`: a path field is relative or malformed. Every path in the JSON must be absolute. On Windows use forward slashes or doubled backslashes inside JSON string literals, for example `C:\\\\tsubasa\\\\pki\\\\server.pem`.
+- `config.path_not_absolute`: a path field is relative or malformed. Every path in the JSON must be absolute. On Windows use forward slashes or doubled backslashes inside JSON string literals, for example `C:\\tsubasa\\pki\\server.pem`.
 - `error: --store must be an absolute directory path.`: the `token` command was given a relative `--store`. Use an absolute directory and the same path in `quicStream.tokenStoreDirectory`.
 - Unknown field, wrong-case name, duplicate key, comment, or trailing comma: the JSON is strict. Compare against the [server](server.md) or [client](client.md) examples instead of adding extra fields.
 - `client_host.unsupported_capability`: a `tun` section was supplied without explicit TUN flags. Plain `run` and `check-config` reject it; see [Windows TUN](windows-tun.md) or use the separate `l3` path.

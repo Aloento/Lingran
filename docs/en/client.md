@@ -67,7 +67,7 @@ SOCKS5 UDP ASSOCIATE is advertised only when the client sets `quicStream.enableD
 | `name` | Optional display name. |
 | `endpoint` | HTTPS URL with no userinfo, query, or fragment. Its port depends on the profile. |
 | `serverName` | Optional hostname override for certificate validation and SNI. Defaults to the endpoint host. Use it when the endpoint is an IP literal but the certificate names a host. |
-| `credential` | Secret reference `{ "kind": "environment|file", "name": "..." }` holding a bearer token issued by the server. The schema marks it optional, but the CLI host requires a credential reference on every configured node. |
+| `credential` | Secret reference `{ "kind": "environment\|file", "name": "..." }` holding a bearer token issued by the server. The schema marks it optional, but the CLI host requires a credential reference on every configured node. |
 
 | Profile | Node `endpoint` |
 | :--- | :--- |

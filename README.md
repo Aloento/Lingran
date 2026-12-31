@@ -40,7 +40,7 @@ Follow the full [Quick start: server and client](docs/en/quick-start.md). In sho
 1. Get the [v1.0.0 portable archive or build from source](docs/en/install.md), verify `SHA256SUMS`, and run `python smoke.py`.
 2. Put `ca.pem`, `server.pem` and `server-key.pem` in `pki/` on the server and make the certificate and key owner-only.
 3. Copy `config/server.example.json` to `server.json`; replace `edge.example.com`, replace the template's relative paths with absolute paths (the config validator requires absolute paths), and adjust `allow`. Issue a token with an absolute `--store`, then run `check-config` and `serve` with `--allow-external-certificate-files`.
-4. Copy `config/client.example.json` to `client.json`; set your endpoint hostname, export the token as `TSUBASA_EDGE_A_TOKEN`, validate with `tsubasa check-config --check-secrets --trust-root pki/ca.pem`, then `tsubasa run --config client.json --trust-root pki/ca.pem` and point an application at `127.0.0.1:7890`.
+4. Copy `config/client.example.json` to `client.json`; set your endpoint hostname, export the token as `TSUBASA_EDGE_A_TOKEN`, validate with `tsubasa check-config --config client.json --check-secrets --trust-root pki/ca.pem`, then `tsubasa run --config client.json --trust-root pki/ca.pem` and point an application at `127.0.0.1:7890`.
 
 ## Documentation
 

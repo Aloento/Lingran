@@ -67,7 +67,7 @@
 | `name` | 可选显示名称。 |
 | `endpoint` | 无用户信息、查询或片段的 HTTPS URL。端口取决于配置档案。 |
 | `serverName` | 可选的证书校验和 SNI 主机名覆盖。默认使用端点主机。端点使用 IP 字面量但证书为某个主机名签发时使用。 |
-| `credential` | 保存服务端签发 bearer 令牌的密钥引用 `{ "kind": "environment|file", "name": "..." }`。schema 标记为可选，但 CLI 主机要求每个已配置节点都有密钥引用。 |
+| `credential` | 保存服务端签发 bearer 令牌的密钥引用 `{ "kind": "environment\|file", "name": "..." }`。schema 标记为可选，但 CLI 主机要求每个已配置节点都有密钥引用。 |
 
 | 配置档案 | 节点 `endpoint` |
 | :--- | :--- |

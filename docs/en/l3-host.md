@@ -71,7 +71,7 @@ TsubasaSharp.ServerHost check-config --config /abs/path/server.json --allow-exte
 TsubasaSharp.ServerHost serve --config /abs/path/server.json --allow-external-certificate-files
 ```
 
-On Linux or macOS 14+ the host selects that platform's backend. On other hosts `check-config` and `serve` report `host.l3_platform_unsupported` unless an embedding caller supplies the documented test/embedding factory. Startup failure rolls back owned state; shutdown disposes the QUIC server before gateway rollback. A failed lease cleanup quarantines the lease rather than silently forgetting it.
+On Linux or macOS 14+ the host selects that platform's kernel backend. On Windows, the host selects the WinDivert Model R2 gateway when the `l3` section supplies an adapter-alias `egressInterface` and an absolute `winDivertDllDirectory`; `serve` then verifies the operator-supplied WinDivert 2.2.2 DLL/SYS hashes and driver Authenticode before mutating TUN/WFP/routing state. Missing or invalid Windows WinDivert supply fails closed. Other hosts, or Windows documents without a usable WinDivert configuration, report `host.l3_platform_unsupported` (or the specific backend preflight error) unless an embedding caller supplies the documented test/embedding factory. Startup failure rolls back owned state; shutdown disposes the QUIC server before gateway rollback. A failed lease cleanup quarantines the lease rather than silently forgetting it.
 
 ## Client configuration and commands
 
@@ -102,7 +102,7 @@ For split capture, replace `capture` with an explicit non-empty list (1–128 ca
 | `nodeId`, `port` | `nodeId` must reference a configured node; `port` is 1–65535 and is combined with the node endpoint host for the dedicated QUIC-L3/1 UDP endpoint. |
 | `capture.mode` | `split` (default) captures only listed `routes`; `full` captures both `0.0.0.0/0` and `::/0` and forbids `routes`. The required lease family mask comes from the capture plan. |
 | `capture.routes` | Split only: 1–128 canonical unique CIDRs. Full mode: omitted or empty. |
-| `interfaceName` | Optional TUN name (1–127 characters, no control characters or `|`). Linux default `tsl3c0`. |
+| `interfaceName` | Optional TUN name (1–127 characters, no control characters or `\|`). Linux default `tsl3c0`. |
 | `requestedMtu` | 1280–1500, default 1500. The server OFFER must be at least 1280 and must not exceed the request; the accepted OFFER MTU is bound to the TUN and used for interface/route setup. |
 | `captureTable`, `bypassRuleBasePriority`, `dispatchRulePriority` | Linux policy-routing inputs. Table default `51820` (1–2,000,000,000, excluding 253/254/255); bypass base default `16000` and dispatch default `17000`, both 1–32765 with bypass strictly below dispatch. |
 
