@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Reflection;
 using System.Text;
 using TsubasaSharp.QuicLook;
 
@@ -72,5 +73,91 @@ public sealed class KeepAliveIdleTests
         }
         Assert.Contains("idle timeout expired", connection.FailureForTests?.Message, StringComparison.Ordinal);
         Assert.True(connection.KeepAlivePingsSentForTests >= 1, "The client did not attempt a bounded keepalive PING before expiry.");
+    }
+
+    [Fact]
+    public async Task KeepAlivePing_CoalescedWithOtherFrames_ClearsOutstandingWhenAcked()
+    {
+        using var server = new SyntheticQuicServer(new SyntheticServerOptions());
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using LookQuicConnection connection = await LookQuicConnection.ConnectAsync(
+            "127.0.0.1", server.Port, server.CreateClientOptions(),
+            new LookQuicConnectionOptions { HandshakeTimeout = TimeSpan.FromSeconds(10) }, cts.Token);
+
+        lock (GetGate(connection))
+        {
+            // A coalesced packet carries PING together with control frames or stream data, so
+            // KeepAliveOnly is false while CarriesKeepAlivePing is true. ACK handling must still
+            // clear the one-outstanding-PING gate; otherwise no later keepalive PING can ever be sent.
+            EncapsulateSentPacket(connection, new SentPacketState(77, CarriesKeepAlivePing: true, KeepAliveOnly: false));
+            SetField(connection, "_keepAlivePingOutstanding", true);
+            AckPacket(connection, 77);
+        }
+
+        Assert.False(connection.KeepAlivePingOutstandingForTests,
+            "ACKing a packet that carried PING with other frames left the keepalive PING outstanding forever.");
+        Assert.Null(connection.FailureForTests);
+    }
+
+    [Fact]
+    public async Task KeepAlivePing_CoalescedWithOtherFrames_IsRequeuedByPto()
+    {
+        using var server = new SyntheticQuicServer(new SyntheticServerOptions());
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using LookQuicConnection connection = await LookQuicConnection.ConnectAsync(
+            "127.0.0.1", server.Port, server.CreateClientOptions(),
+            new LookQuicConnectionOptions { HandshakeTimeout = TimeSpan.FromSeconds(10) }, cts.Token);
+
+        lock (GetGate(connection))
+        {
+            EncapsulateSentPacket(connection, new SentPacketState(88, CarriesKeepAlivePing: true, KeepAliveOnly: false));
+            SetField(connection, "_keepAlivePingOutstanding", true);
+            SetField(connection, "_keepAlivePingPending", false);
+            InvokePrivate(connection, "PtoResendUnackedLocked");
+        }
+
+        Assert.True(connection.KeepAlivePingPendingForTests,
+            "PTO requeue of a packet carrying PING with other frames did not schedule a replacement keepalive PING.");
+        Assert.Null(connection.FailureForTests);
+    }
+
+    private readonly record struct SentPacketState(ulong PacketNumber, bool CarriesKeepAlivePing, bool KeepAliveOnly);
+
+    private static object GetGate(LookQuicConnection connection)
+        => typeof(LookQuicConnection).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(connection)!;
+
+    private static void SetField(LookQuicConnection connection, string name, object value)
+        => typeof(LookQuicConnection).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(connection, value);
+
+    private static void InvokePrivate(LookQuicConnection connection, string name, params object[] arguments)
+        => typeof(LookQuicConnection).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(connection, arguments);
+
+    private static void EncapsulateSentPacket(LookQuicConnection connection, SentPacketState state)
+    {
+        Type connectionType = typeof(LookQuicConnection);
+        Type spaceType = connectionType.GetNestedType("PacketSpace", BindingFlags.NonPublic)!;
+        object space = connectionType.GetField("_appSpace", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(connection)!;
+        Type sentType = connectionType.GetNestedType("SentPacket", BindingFlags.NonPublic)!;
+        object sent = Activator.CreateInstance(sentType, nonPublic: true)!;
+        sentType.GetProperty("PacketNumber", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(sent, state.PacketNumber);
+        sentType.GetProperty("AckEliciting", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(sent, true);
+        sentType.GetProperty("Size", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(sent, 1200);
+        sentType.GetProperty("KeepAliveOnly", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(sent, state.KeepAliveOnly);
+        sentType.GetProperty("CarriesKeepAlivePing", BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(sent, state.CarriesKeepAlivePing);
+        spaceType.GetMethod("EnqueueSent", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(space, [sent]);
+    }
+
+    private static void AckPacket(LookQuicConnection connection, ulong packetNumber)
+    {
+        Type connectionType = typeof(LookQuicConnection);
+        Type spaceType = connectionType.GetNestedType("PacketSpace", BindingFlags.NonPublic)!;
+        object space = connectionType.GetField("_appSpace", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(connection)!;
+        Type rangeType = connectionType.GetNestedType("AckRangeValue", BindingFlags.NonPublic)!;
+        object range = Activator.CreateInstance(rangeType,
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
+            new object[] { packetNumber, packetNumber }, null)!;
+        MethodInfo process = connectionType.GetMethod("ProcessAckRangesLocked", BindingFlags.Instance | BindingFlags.NonPublic,
+            null, [spaceType, typeof(ulong), rangeType], null)!;
+        process.Invoke(connection, [space, packetNumber, range]);
     }
 }

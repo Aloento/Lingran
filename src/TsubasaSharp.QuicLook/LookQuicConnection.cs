@@ -120,6 +120,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         internal int Size { get; set; }
         internal required bool AckEliciting { get; init; }
         internal bool KeepAliveOnly { get; set; }
+        internal bool CarriesKeepAlivePing { get; set; }
         internal List<LookQuicStream.StreamChunk>? Chunks { get; set; }
         internal List<byte[]>? ControlFrames { get; set; }
         internal SentPacket? Older;
@@ -1027,7 +1028,7 @@ Fallback:
             if (IsPacketAcknowledged(packet.PacketNumber, ranges))
             {
                 space.RemoveSent(packet);
-                if (packet.KeepAliveOnly) _keepAlivePingOutstanding = false;
+                if (packet.CarriesKeepAlivePing) _keepAlivePingOutstanding = false;
                 if (packet.Chunks is not null)
                     foreach (LookQuicStream.StreamChunk chunk in packet.Chunks) chunk.ReturnData();
                 _controller.OnPacketAcked(packet.Size, (long)now);
@@ -1077,7 +1078,7 @@ Fallback:
 
     private void RequeueSentPacketLocked(SentPacket sent)
     {
-        if (sent.KeepAliveOnly) _keepAlivePingPending = true;
+        if (sent.CarriesKeepAlivePing) _keepAlivePingPending = true;
         if (sent.Chunks is not null)
         {
             foreach (LookQuicStream.StreamChunk chunk in sent.Chunks)
@@ -1760,6 +1761,7 @@ Fallback:
                 break;
             }
             if (controlSent is not null) sent.ControlFrames = controlSent;
+            sent.CarriesKeepAlivePing = keepAliveFrameIncluded;
             sent.KeepAliveOnly = keepAliveFrameIncluded && controlSent is null && sent.Chunks is null;
             plaintextLength = EnsureMinimumPlaintextLength(plaintext, plaintextLength, pnLength);
             int packetLength = QuicPacketProtection.ProtectShortHeaderInto(_sendPacketBuffer, _serverConnectionId, nextPacketNumber, pnLength, false, plaintext.Slice(0, plaintextLength), _clientApplicationKeys, _suite);
