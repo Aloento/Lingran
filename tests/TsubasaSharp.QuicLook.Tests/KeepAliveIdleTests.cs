@@ -89,14 +89,15 @@ public sealed class KeepAliveIdleTests
             // A coalesced packet carries PING together with control frames or stream data, so
             // KeepAliveOnly is false while CarriesKeepAlivePing is true. ACK handling must still
             // clear the one-outstanding-PING gate; otherwise no later keepalive PING can ever be sent.
-            EncapsulateSentPacket(connection, new SentPacketState(77, CarriesKeepAlivePing: true, KeepAliveOnly: false));
+            // Isolate the injected packet as the only outstanding app-space packet and assert while
+            // still holding the gate lock, so the sender/timer threads cannot consume the state first.
+            InstallOnlySentPacketLocked(connection, new SentPacketState(77, CarriesKeepAlivePing: true, KeepAliveOnly: false));
             SetField(connection, "_keepAlivePingOutstanding", true);
             AckPacket(connection, 77);
+            Assert.False(connection.KeepAlivePingOutstandingForTests,
+                "ACKing a packet that carried PING with other frames left the keepalive PING outstanding forever.");
+            Assert.Null(connection.FailureForTests);
         }
-
-        Assert.False(connection.KeepAlivePingOutstandingForTests,
-            "ACKing a packet that carried PING with other frames left the keepalive PING outstanding forever.");
-        Assert.Null(connection.FailureForTests);
     }
 
     [Fact]
@@ -110,15 +111,18 @@ public sealed class KeepAliveIdleTests
 
         lock (GetGate(connection))
         {
-            EncapsulateSentPacket(connection, new SentPacketState(88, CarriesKeepAlivePing: true, KeepAliveOnly: false));
+            // The production PTO path always probes _appSpace.OldestSent. Install the injected packet
+            // as the sole/oldest outstanding packet so real traffic cannot change which packet is probed.
+            InstallOnlySentPacketLocked(connection, new SentPacketState(88, CarriesKeepAlivePing: true, KeepAliveOnly: false));
             SetField(connection, "_keepAlivePingOutstanding", true);
             SetField(connection, "_keepAlivePingPending", false);
             InvokePrivate(connection, "PtoResendUnackedLocked");
+            // Still under the gate lock: once released, the sender thread may immediately emit the
+            // replacement PING and clear _keepAlivePingPending before an unlocked assertion can read it.
+            Assert.True(connection.KeepAlivePingPendingForTests,
+                "PTO requeue of a packet carrying PING with other frames did not schedule a replacement keepalive PING.");
+            Assert.Null(connection.FailureForTests);
         }
-
-        Assert.True(connection.KeepAlivePingPendingForTests,
-            "PTO requeue of a packet carrying PING with other frames did not schedule a replacement keepalive PING.");
-        Assert.Null(connection.FailureForTests);
     }
 
     private readonly record struct SentPacketState(ulong PacketNumber, bool CarriesKeepAlivePing, bool KeepAliveOnly);
@@ -132,7 +136,7 @@ public sealed class KeepAliveIdleTests
     private static void InvokePrivate(LookQuicConnection connection, string name, params object[] arguments)
         => typeof(LookQuicConnection).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(connection, arguments);
 
-    private static void EncapsulateSentPacket(LookQuicConnection connection, SentPacketState state)
+    private static void InstallOnlySentPacketLocked(LookQuicConnection connection, SentPacketState state)
     {
         Type connectionType = typeof(LookQuicConnection);
         Type spaceType = connectionType.GetNestedType("PacketSpace", BindingFlags.NonPublic)!;
@@ -144,7 +148,12 @@ public sealed class KeepAliveIdleTests
         sentType.GetProperty("Size", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(sent, 1200);
         sentType.GetProperty("KeepAliveOnly", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(sent, state.KeepAliveOnly);
         sentType.GetProperty("CarriesKeepAlivePing", BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(sent, state.CarriesKeepAlivePing);
-        spaceType.GetMethod("EnqueueSent", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(space, [sent]);
+        // Test-only isolation from the live connection: the injected packet is the entire sent set and
+        // therefore unambiguously _appSpace.OldestSent for the PTO probe. The connection is disposed by
+        // the test immediately after the locked call.
+        spaceType.GetField("OldestSent", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(space, sent);
+        spaceType.GetField("NewestSent", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(space, sent);
+        spaceType.GetField("SentCount", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(space, 1);
     }
 
     private static void AckPacket(LookQuicConnection connection, ulong packetNumber)
