@@ -42,7 +42,7 @@
 
 ## 当前代码树的验证快照
 
-以下数字将当前仓库检查与最近一次可用的本地完整套件快照合并列出。该快照日期为 2026-12-30，位于合并 main `79bdb9de` 后的 l3-host 代码树（`v1/agent/l3-host`），早于之后合入的 Windows L3 客户端、QuicLook M4、iOS 基础与测试同步修复：Windows x64 Debug、原生门控（暂存 MsQuic 2.6.5 DLL），并以串行方式（`-m:1`）运行，因为本工作站的全并行尝试遇到了不相关的负载敏感偶发失败。不声明当前已合并的 102 项目 tip 有完整套件运行；CI 结果另行列出，且只在核实后记录。
+以下数字将当前仓库检查与最近一次可用的本地完整套件快照合并列出。该快照日期为 2026-12-30，位于合并 main `79bdb9de` 后的 l3-host 代码树（`v1/agent/l3-host`），早于之后合入的 Windows L3 客户端、QuicLook M4、iOS 基础与测试同步修复：Windows x64 Debug、原生门控（暂存 MsQuic 2.6.5 DLL），并以串行方式（`-m:1`）运行，因为本工作站的全并行尝试遇到了不相关的负载敏感偶发失败。不声明当前已合并的 94 项目 tip 有完整套件运行；CI 结果另行列出，且只在核实后记录。
 
 - 当前合并代码树的仓库检查：`check-v1-tree.py` 报告 **94 个项目**（`TsubasaSharp.slnx` 中 87 个：47 个源码、40 个测试；`TsubasaSharp.Mobile.slnx` 中 7 个：5 个源码、2 个测试），且无已移除的旧项目引用；`check-docs.py` 报告 **18 对双语文档**且链接可解析；`privacy-scan.py --tracked` 报告 0 条发现。
 - 合并后 l3-host 代码树上的本地 Windows x64 Debug 原生门控测试（`TSUBASHARP_MSQUIC_INTEGRATION=1`、`-p:MsQuicNativeDll=<path>`、`-m:1`）：构建 0 警告、0 错误；44 个程序集共 **4,076 个测试：4,064 通过、12 跳过、0 失败**。代表性套件：Config 328/328、CLI 134 通过/0 跳过（含 `CliL3Tests` 13/13 与原生 `CliL3EndToEndTests` 2/2）、L3.Hosts 95/95、L3.Quic 46/46、QuicStreams 102/102、QuicFec 72/72、ServerHost 146 通过/1 跳过（含原生 `ServerHostL3Tests` 12/12）、Desktop.Tests 84/84。同一代码树的全并行运行遇到了不相关的负载敏感偶发失败（ACME ALPN 握手超时、DNS 宿主 DoH UDP 超时、诊断 TLS 探测超时、ServerHost 固定端口绑定，以及已知的 L3 QUIC smoke 握手超时）；受影响测试在单独/定向重跑中通过，串行全量运行全绿。12 个跳过项是平台/环境门控的非 L3 检查；跳过不等于通过。`TsubasaSharp.Mobile.Core.Tests` 在 main `adbc72cc` 的快照为 **66 个测试：64 通过、2 跳过、0 失败**（历史）；当前移动 L3 接线提交 `e7e0beae` 在 CI run `52746219529` 中记录 **106 托管通过/4 跳过** 与 **110 原生门控通过/0 跳过**；不声明在 Android 设备或模拟器上运行过。

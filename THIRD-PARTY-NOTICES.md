@@ -10,7 +10,6 @@ Tsubasa-Sharp is under active development and has no tagged or published v1.0.0 
 
 | Component | Version | Use | License | License text / provenance |
 | --- | --- | --- | --- | --- |
-| QRCoder | 1.10.0 | QR code rendering in the Qr library | MIT | [src/TsubasaSharp.Qr/TsubasaSharp.Qr.csproj](src/TsubasaSharp.Qr/TsubasaSharp.Qr.csproj) and the NuGet package metadata |
 | Avalonia, Avalonia.Desktop, Avalonia.Themes.Fluent, Avalonia.Fonts.Inter | 12.2.2 | UI framework and desktop host packages referenced by the TsubasaSharp.Desktop experimental shell | MIT | [src/TsubasaSharp.Desktop/TsubasaSharp.Desktop.csproj](src/TsubasaSharp.Desktop/TsubasaSharp.Desktop.csproj) and the NuGet package metadata |
 | Yarp.ReverseProxy | 2.3.0 | HTTP forwarding in the TsubasaSharp.Cover reverse-proxy library | MIT | [src/TsubasaSharp.Cover/TsubasaSharp.Cover.csproj](src/TsubasaSharp.Cover/TsubasaSharp.Cover.csproj) and the NuGet package metadata |
 | VpnHood.Net.TcpStack, VpnHood.Net.TcpStack.Abstractions, VpnHood.Net.Packets, VpnHood.Net.Toolkit | 9.1.908 | Managed TCP/IP stack packages referenced by the TcpStack project | LGPL-2.1-only | [src/TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj](src/TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj) and the package metadata |
