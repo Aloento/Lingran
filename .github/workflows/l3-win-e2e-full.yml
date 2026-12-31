@@ -203,7 +203,7 @@ jobs:
           }
           if (-not (Test-Path (Join-Path $stateDir 'gateway-stopped'))) { Write-Host 'gateway-stopped marker missing'; exit 1 }
           $gwLog = Get-Content (Join-Path $stateDir 'gateway-test.log') -Raw -ErrorAction SilentlyContinue
-          if ($gwLog -notmatch 'Passed!') { Write-Host 'gateway-test.log does not report a passed gateway role test'; exit 1 }
+          if ($gwLog -notmatch 'Passed!' -and $gwLog -notmatch 'Test Run Successful\.') { Write-Host 'gateway-test.log does not report a passed gateway role test'; exit 1 }
           Write-Host 'WSL2_LINUX_GATEWAY_ROLE_VERIFIED target_log_nat44=True gateway_cleanup_rollback=True'
           Write-Host 'All required Windows-client -> WSL2 Linux kernel gateway socket-level E2E markers present.'
 
