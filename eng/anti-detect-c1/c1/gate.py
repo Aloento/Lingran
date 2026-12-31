@@ -117,6 +117,7 @@ def _validate_hostname(value: Any, where: str = "platform.hostname") -> str:
     host = value.strip()
     if not host or host.lower() in _PLACEHOLDER_VALUES or "<" in host or ">" in host:
         raise C1Error(f"{where} must be a concrete host name; placeholder values are rejected")
+    # privacy-scan: allow-next-line domain.internal reason="Conventional localhost.localdomain alias explicitly rejected as a capture hostname; not an internal deployment host"
     if host.lower() in ("localhost", "localhost.localdomain"):
         raise C1Error(f"{where} must be the capture host's external hostname, not localhost")
     if len(host) > 253 or any(not _HOSTNAME_LABEL.fullmatch(label) for label in host.rstrip(".").split(".")):
@@ -178,6 +179,7 @@ def _normalize_arch(arch: str) -> str:
 
 def _is_loopback_host(value: str) -> bool:
     low = value.strip().lower()
+    # privacy-scan: allow-next-line domain.internal reason="Conventional localhost.localdomain alias explicitly rejected as a bind host; not an internal deployment host"
     if low in ("localhost", "localhost.localdomain", "0.0.0.0", "::", "::1"):
         return True
     try:

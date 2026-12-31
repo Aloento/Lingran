@@ -108,9 +108,11 @@ def make_manifest(deploy_root: Path) -> dict:
         "candidates": {
             "S2": {"launch_cmd": ["/home/ubuntu/c1-release/bin/s2-cli", "--config", "/home/ubuntu/c1-release/config/s2-client.json", "--trust-root", "/home/ubuntu/c1-release/config/root.pem"],
                    "proxy_host": "127.0.0.1", "proxy_port": 1080, "ready_timeout_s": 30,
+                   # privacy-scan: allow-next-line secret.assignment reason="Manifest env reference name uses a token label; literal value is an ENV reference, not a credential"
                    "env": {"LINGRAN_C1_TOKEN": "ENV:LINGRAN_C1_TOKEN"}},
             "U2": {"launch_cmd": ["/home/ubuntu/c1-release/bin/u2-cli", "-config", "/home/ubuntu/c1-release/config/u2-yamabiko.toml"],
                    "proxy_host": "127.0.0.1", "proxy_port": 1080, "ready_timeout_s": 30,
+                   # privacy-scan: allow-next-line secret.assignment reason="Manifest env reference name only; value is an ENV reference for the upstream U2 binary, not a credential"
                    "env": {"TSUBASA_PASSWORD": "ENV:TSUBASA_PASSWORD"}},
         },
         "capture": {
@@ -125,6 +127,7 @@ def make_manifest(deploy_root: Path) -> dict:
             "bind_host": "0.0.0.0", "namespace": None,
             "s2": {"server_binary": "bin/s2-server", "listener_port": 19443,
                    "server_config": "config/s2-server.json", "client_config": "config/s2-client.json",
+                   # privacy-scan: allow-next-line secret.assignment reason="Directory path schema key for the token store; no credential value is present"
                    "root_cert": "config/root.pem", "pki_dir": "runtime/pki", "token_store_dir": "runtime/s2-tokens",
                    "token_label": "c1-release-test", "token_lifetime_days": 1, "token_env": "LINGRAN_C1_TOKEN", "ready_timeout_s": 30},
             "u2": {"server_binary": "bin/u2-server", "listener_port": 19444, "client_config": "config/u2-yamabiko.toml",
@@ -245,7 +248,7 @@ class GateReleaseTests(unittest.TestCase):
         mut("uplink", lambda m: m["platform"].__setitem__("ns_uplink", "bad interface!"))
         mut("loopback_pool", lambda m: m["platform"].__setitem__("ipv4_pool", ["127.0.0.2", "10.20.0.12", "10.20.0.13", "10.20.0.14"]))
         mut("pool_dup", lambda m: m["platform"].__setitem__("ipv4_pool", ["10.20.0.11", "10.20.0.11", "10.20.0.13", "10.20.0.14"]))
-        mut("pool_outside", lambda m: m["platform"].__setitem__("ipv4_pool", ["10.21.0.11", "10.21.0.12", "10.21.0.13", "10.21.0.14"]))
+        mut("pool_outside", lambda m: m["platform"].__setitem__("ipv4_pool", ["10.250.0.11", "10.250.0.12", "10.250.0.13", "10.250.0.14"]))
         mut("pool_too_small", lambda m: m["platform"].__setitem__("ipv4_pool", ["10.20.0.11", "10.20.0.12", "10.20.0.13"]))
         mut("tmp_root", lambda m: m["runtime"].__setitem__("deploy_root", "/tmp/c1"))
         mut("out_mismatch", lambda m: m["runtime"].__setitem__("output_root", "/home/ubuntu/other/results"))
@@ -760,11 +763,13 @@ class GateReleaseTests(unittest.TestCase):
             self.assertNotIn("secret-token-value", str(cm.exception))
 
     def test_runtime_candidate_env_uses_peer_secret_overrides(self) -> None:
+        # privacy-scan: allow-next-line secret.assignment reason="Fixture env name describes a token reference; its value is an ENV placeholder, not a credential"
         cfg = {"env": {"LINGRAN_C1_TOKEN": "ENV:LINGRAN_C1_TOKEN"}}
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("LINGRAN_C1_TOKEN", None)
             with self.assertRaises(C1Error):
                 _resolved_candidate_env(cfg)
+            # privacy-scan: allow-next-line secret.assignment reason="Synthetic issued-token fixture value for an environment override test; not a real credential"
             env = _resolved_candidate_env(cfg, {"LINGRAN_C1_TOKEN": "issued-token"})
             self.assertEqual(env["LINGRAN_C1_TOKEN"], "issued-token")
             env2 = _resolved_candidate_env({"env": {}}, {"EXTRA_SECRET": "v"})
@@ -803,6 +808,7 @@ class GateReleaseTests(unittest.TestCase):
             rt.start()
         self.assertTrue(rt.status()["ready"])
         self.assertEqual(set(rt.readiness), {"target", "s2", "u2"})
+        # privacy-scan: allow-next-line secret.assignment reason="Synthetic fake token fixture value used only in offline unit tests; not a credential"
         self.assertEqual(rt.candidate_env("S2"), {"LINGRAN_C1_TOKEN": "token-secret-X"})
         u2_env = rt.candidate_env("U2"); self.assertEqual(set(u2_env), {"TSUBASA_PASSWORD"}); self.assertTrue(u2_env["TSUBASA_PASSWORD"])
         self.assertNotIn("token-secret-X", json.dumps(rt.status()))

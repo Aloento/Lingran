@@ -23,10 +23,10 @@ def make_manifest(run_id: str = "pilot-unit-test") -> dict:
         "platform": {"os": "linux", "arch": "aarch64", "hostname": "unit", "cpu_count": 4}, "governing": {}, "candidate": {},
         "upstream": {}, "evaluator": {"files": {}},
         "capture": {"snaplen": 96, "orig_len_preserved": True, "keep_audit_pcap": False,
-                    "bpf_filter": "ip and host 172.31.50.2 and host 172.31.50.1",
-                    "bpf_filter_values": {"client_ip": "172.31.50.2", "server_ip": "172.31.50.1"},
+                    "bpf_filter": "ip and host 10.250.0.2 and host 10.250.0.1",
+                    "bpf_filter_values": {"client_ip": "10.250.0.2", "server_ip": "10.250.0.1"},
                     "post_worker_drain_s": 0.5},
-        "topology": {"client_ip": "172.31.50.2", "server_ip": "172.31.50.1", "prefix_len": 30,
+        "topology": {"client_ip": "10.250.0.2", "server_ip": "10.250.0.1", "prefix_len": 30,
                      "target": {"tcp_port": 19001, "udp_port": 19001}},
         "pilot": {
             "kind": "resource_only_routed_arm64", "no_u1": True, "no_holdout": True,
@@ -184,10 +184,10 @@ class PilotTests(unittest.TestCase):
         with self.assertRaises(P.C1Error): P.validate_manifest(bad)
         self.assertNotIn("port", man["topology"]["target"])
         self.assertEqual(P.target_tcp_port(man), 19001)
-        self.assertEqual(P.pilot_bpf_filter("172.31.50.2", "172.31.50.1"), "ip and host 172.31.50.2 and host 172.31.50.1")
+        self.assertEqual(P.pilot_bpf_filter("10.250.0.2", "10.250.0.1"), "ip and host 10.250.0.2 and host 10.250.0.1")
         self.assertEqual(P.PILOT_CAPTURE_DRAIN_S, 0.5)
-        for old, new in (("bpf_filter", "host 172.31.50.2 and host 172.31.50.1"),
-                         ("bpf_filter_values", {"client_ip": "172.31.50.2", "server_ip": "172.31.50.9"}),
+        for old, new in (("bpf_filter", "host 10.250.0.2 and host 10.250.0.1"),
+                         ("bpf_filter_values", {"client_ip": "10.250.0.2", "server_ip": "10.250.0.9"}),
                          ("post_worker_drain_s", 0.0), ("post_worker_drain_s", 0.5)):
             bad = copy.deepcopy(man); bad["capture"][old] = new
             if old == "post_worker_drain_s" and new == 0.5:
@@ -298,7 +298,7 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(pr5["status"], "BLOCKED_RESOURCE_PROJECTION"); self.assertFalse(pr5["checks"]["host_load_clean"])
 
     def test_analyze_pcap_tcp_and_quic_fields(self):
-        c, s = "172.31.50.2", "172.31.50.1"
+        c, s = "10.250.0.2", "10.250.0.1"
         cp, sp = 40000, 19001
         t_syn = eth_ipv4(c, s, 6, tcp_seg(cp, sp, 100, 0x02))
         t_synack = eth_ipv4(s, c, 6, tcp_seg(sp, cp, 500, 0x12))
@@ -330,12 +330,12 @@ class PilotTests(unittest.TestCase):
         self.assertIsNone(P._quic_long_header_info(b"\x00" * 10))
 
     def test_arp_and_mismatched_ip_are_fail_closed_attribution(self):
-        c, s = "172.31.50.2", "172.31.50.1"
+        c, s = "10.250.0.2", "10.250.0.1"
         u1 = eth_ipv4(c, s, 17, udp_seg(51000, 19001, b"a" * 30))
         u2 = eth_ipv4(s, c, 17, udp_seg(19001, 51000, b"b" * 30))
         arp_req = arp_frame(c, s, op=1)
         arp_rep = arp_frame(s, c, op=2)
-        other = eth_ipv4("172.31.50.9", s, 6, tcp_seg(40000, 19001, 1, 0x02))
+        other = eth_ipv4("10.250.0.9", s, 6, tcp_seg(40000, 19001, 1, 0x02))
         frames = [u1, u2, arp_req, arp_rep, other]
         data = bytearray(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 96, 1))
         for i, f in enumerate(frames):
@@ -362,7 +362,7 @@ class PilotTests(unittest.TestCase):
 
     def test_u2_config_has_look_quic_and_no_secret(self):
         man = make_manifest()
-        class Topo: server_ip = "172.31.50.1"
+        class Topo: server_ip = "10.250.0.1"
         with tempfile.TemporaryDirectory() as td:
             out = Path(td)
             ctx = P._phase_configs(man, "u2", out, Topo(), 21080, 24443)
@@ -375,7 +375,7 @@ class PilotTests(unittest.TestCase):
     def test_s2_config_uses_manifest_tcp_port_not_legacy_port_key(self):
         man = make_manifest()
         self.assertNotIn("port", man["topology"]["target"])
-        class Topo: server_ip = "172.31.50.1"
+        class Topo: server_ip = "10.250.0.1"
         with tempfile.TemporaryDirectory() as td, mock.patch.object(
                 P, "_make_pki", return_value={"cert_pem": "/x/cert.pem", "key_pem": "/x/key.pem", "root_pem": "/x/root.pem"}):
             P._phase_configs(man, "s2", Path(td), Topo(), 21080, 24443)
