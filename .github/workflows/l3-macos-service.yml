@@ -5,10 +5,12 @@ name: L3 macOS LaunchDaemon service
 # installer, verifies real launchctl status and plist ownership, proves modified-plist refusal, and uninstalls completely.
 # The second guarded sudo step publishes the real self-contained ServerHost (with pinned MsQuic), installs it as a
 # LaunchDaemon with a temporary manual-PEM certificate/key, token store and IPv4 L3 configuration under an absolute
-# path, verifies launchd owns a running ServerHost process serving the HTTPS cover page and a TCP cover + UDP L3
-# listener, processes SIGTERM sent by launchctl bootout with serve: stopping/stopped (gateway rollback), and uninstalls
-# cleanly with no process, plist, ownership record or test listener left behind. It does not run routed client traffic,
-# prove a signed PKG or notarization, or qualify production anti-detection.
+# path, verifies launchd owns a running root ServerHost process with bound loopback TCP cover (LISTEN) and UDP L3
+# sockets plus serve/listener/carrier protocol logs, processes SIGTERM sent by launchctl bootout with serve:
+# stopping/stopped (gateway rollback), and uninstalls cleanly with no process, plist, ownership record or test listener
+# left behind. It deliberately does not assert a TCP TLS 1.3 cover handshake: macOS .NET 11 defaults to SecureTransport
+# (TLS 1.2 maximum) and the Network.framework opt-in has an in-process handshake stall fixed only in .NET 12. It does not
+# run routed client traffic, prove a signed PKG or notarization, or qualify production anti-detection.
 
 on:
   push:

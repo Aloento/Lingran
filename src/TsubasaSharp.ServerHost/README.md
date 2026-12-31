@@ -13,7 +13,7 @@
 | Credentials | `TsubasaSharp.Auth` bearer-token issue, list, revoke and rotate over an atomic JSON token store |
 | Optional exit listener | Separate native MsQuic listener for `ts1-quic-stream/1` (QUIC v1 + TLS 1.3); TCP exit always, optional RFC 9221 DATAGRAM UDP exit when `quicStream.udpExit` is configured |
 | Optional L3 listener (explicit opt-in) | Separate QUIC-L3/1 listener (`l3`, ALPN `ts1-quic-l3/1`, TLS 1.3) composed with the Linux/macOS 14+ kernel gateway or Windows WinDivert Model R2 gateway backend (operator-supplied WinDivert 2.2.2; not WFP kernel NAT); unsupported platforms fail closed |
-| macOS L3 service helper (unsigned) | `service render`/`install`/`status`/`uninstall` for an ownership-recorded L3 LaunchDaemon plist on macOS; not a general service manager or packaged installer |
+| macOS L3 service helper (unsigned) | `service render`/`install`/`status`/`uninstall` for an ownership-recorded L3 LaunchDaemon plist on macOS; guarded CI runs the published ServerHost under launchd and verifies listeners, graceful SIGTERM stop and clean uninstall; not a general service manager or packaged installer |
 | Certificates | Cover certificate shared by cover TCP and new QUIC handshakes with live reload; optional host-owned ACME lifecycle |
 | State | Atomic JSON files for tokens and scalar state; keys unencrypted at rest in this pre-release |
 
@@ -75,7 +75,11 @@ overwritten, unloaded or deleted; a changed definition requires `service uninsta
 record before the plist, runs `plutil -lint`, `launchctl bootstrap system <plist>` and verifies with `launchctl print`;
 failure boots out only what it loaded and removes only its owned pair, or retains ownership and fails with
 `l3.macos_launchd_rollback_failed` if cleanup cannot be verified. Uninstall boots out a loaded service, verifies it is
-unloaded, then deletes only the owned plist and record. See
+unloaded, then deletes only the owned plist and record. A guarded macOS CI gate (run `53011403330`, tip `ab9f1072`) started
+the published self-contained ServerHost under launchd and verified the root-owned process, bound loopback TCP cover and
+UDP L3 sockets, protocol logs, graceful SIGTERM `serve: stopping`/`stopped` and clean uninstall. That gate does not
+assert a TCP TLS 1.3 cover handshake: on macOS .NET 11 `SslStream` defaults to SecureTransport (TLS 1.2 maximum) and
+the Network.framework TLS 1.3 opt-in has an in-process handshake stall fixed only in .NET 12 (dotnet/runtime#138774). See
 [QUIC-L3/1 host opt-in](../../docs/en/l3-host.md#macos-launchdaemon-service-helper) for the complete contract and limits.
 
 ## ACME and tokens
@@ -86,7 +90,7 @@ unloaded, then deletes only the owned plist and record. See
 
 ## Boundaries
 
-- Bounded development host: not a general installer or service manager, admin UI or production-qualified server. The macOS `service` helper is limited to the unsigned L3 LaunchDaemon plist lifecycle.
+- Bounded development host: not a general installer or service manager, admin UI or production-qualified server. The macOS `service` helper is unsigned and limited to the L3 LaunchDaemon lifecycle; its real launchd ServerHost CI gate proves process/listener lifecycle only, not routed L3 traffic or an HTTPS cover handshake on macOS .NET 11.
 - Not an independent security audit, remote-node qualification or throughput/anti-detection claim.
 - No legacy `tun` section or system-proxy runtime is composed here; the optional `l3` gateway runtime is composed only when configured.
 

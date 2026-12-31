@@ -14,7 +14,7 @@ in real-kernel run `52956904443` (`Real_macos_live_quic_gateway_dual_stack_and_p
 TCP/UDP/ICMP echo, kernel/translated errors, scoped IPv4 Fragmentation Needed and IPv6 PTB over the live QUIC return
 path, lease cleanup and rollback. A routed `L3TunHost` client + server gateway on one macOS host is blocked by XNU's
 single FIB (see the macOS section); on macOS (as on Windows) full-tunnel and IPv6 bypass routes are plan/fake-system
-coverage only, and it adds no signing or DNS takeover. The separate unsigned macOS LaunchDaemon helper (`L3MacOsLaunchDaemonDefinition`/`L3MacOsLaunchDaemonInstaller` and `ServerHost service`) manages only plist lifecycle; see “macOS LaunchDaemon helper” below.
+coverage only, and it adds no signing or DNS takeover. The separate unsigned macOS LaunchDaemon helper (`L3MacOsLaunchDaemonDefinition`/`L3MacOsLaunchDaemonInstaller` and `ServerHost service`) renders/installs/owns the plist lifecycle and starts the configured ServerHost under launchd; a guarded macOS CI gate ran the published real ServerHost under launchd (`ab9f1072`, run `53011403330`) and verified listeners, protocol logs, graceful SIGTERM stop and clean uninstall (no routed L3 traffic or TLS 1.3 cover handshake assertion); see “macOS LaunchDaemon helper” below.
 An elevated Windows host run (CI run `52821799186` at reviewed tip `e16aff657`) remains historical partial evidence for the
 single-host Windows WinDivert topology (real UDP4 socket forward through client Wintun, QUIC, server TUN and WinDivert NAT44,
 policy deny, per-lease cleanup and rollback, plus an injected return to the client TUN). Later real gates: the Windows client over
@@ -498,11 +498,16 @@ configuration, logs, token store or gateway state. Default label `com.tsubasasha
 Tests: `TsubasaSharp.L3.Hosts.Tests/MacOsLaunchDaemonDefinitionTests.cs`, `MacOsLaunchDaemonInstallerTests.cs` (fake
 filesystem/launchctl: validation, deterministic plist, modes/ownership, refusal, repair, rollback failure retention),
 `MacOsLaunchDaemonIntegrationTests.cs` (guarded by `TSUBASA_MACOS_L3_SERVICE_GATE=1` on macOS root; real
-install/status/modified/refusal/uninstall of a unique `/bin/sleep` label) and
-`TsubasaSharp.ServerHost.Tests/ServerHostMacOsServiceTests.cs` (command errors, config preflight, gated render).
-Workflow `.github/workflows/l3-macos-service.yml` runs these and verifies no test plist/ownership files remain. This
-helper does not start ServerHost or prove live L3 traffic under launchd, a signed/notarized PKG or supervisor
-qualification; see [QUIC-L3/1 host opt-in](../../docs/en/l3-host.md#macos-launchdaemon-service-helper).
+install/status/modified/refusal/uninstall of a unique `/bin/sleep` label),
+`TsubasaSharp.ServerHost.Tests/ServerHostMacOsServiceTests.cs` (command errors, config preflight, gated render) and
+`TsubasaSharp.ServerHost.Tests/ServerHostMacOsLaunchDaemonIntegrationTests.cs` (guarded real launchd ServerHost
+lifecycle: root-owned `serve --config`, `launchctl print` running PID, loopback TCP cover LISTEN + UDP L3 sockets,
+`serve: listening`/listener/`carrier: QUIC-L3/1` logs, graceful SIGTERM stop and clean uninstall).
+Workflow `.github/workflows/l3-macos-service.yml` runs these and verifies no test plist/ownership files remain. The real
+ServerHost gate passed in macOS CI run `53011403330` (tip `ab9f1072`). It does not assert a TCP TLS 1.3 cover handshake
+(macOS .NET 11 defaults to SecureTransport, TLS 1.2 maximum; the Network.framework TLS 1.3 opt-in has
+`dotnet/runtime#138774`, fixed in .NET 12), route client `L3TunHost` traffic through the daemon, or prove a
+signed/notarized PKG or full supervisor qualification; see [QUIC-L3/1 host opt-in](../../docs/en/l3-host.md#macos-launchdaemon-service-helper).
 
 ## Explicitly not in this slice / still open
 
@@ -528,8 +533,9 @@ qualification; see [QUIC-L3/1 host opt-in](../../docs/en/l3-host.md#macos-launch
   WINDOWS-GATEWAY-PHASE2-ARCH.md. The macOS gateway backend supports dual-stack NAT44/NAT66/ICMPv6/MSS and delivers
   IPv4 Fragmentation Needed through the root-authorized scoped C# fallback for the XNU bug documented above; its
   live server-gateway + MsQuic client-session raw-packet slice passed (run `52956904443`), while routed `L3TunHost`
-  client + gateway on one macOS host is blocked by the single-FIB topology, serving real L3 traffic under launchd is
-  unproven (the unsigned LaunchDaemon helper is separate), and signed packaging remains open, so this is not v1 completion. The Linux full-path E2E, the Windows packet/host gates and the macOS gateway gates
+  client + gateway on one macOS host is blocked by the single-FIB topology, serving routed L3 client traffic under
+  launchd is unproven (the unsigned LaunchDaemon helper started a real root ServerHost with bound TCP/UDP listeners and
+  graceful stop in CI run `53011403330`, tip `ab9f1072`), and signed packaging remains open, so this is not v1 completion. The Linux full-path E2E, the Windows packet/host gates and the macOS gateway gates
   are not by themselves cross-platform v1 completion.
 - Desktop UI does not expose or wire `l3`; there is no signing/packaged installer or general service
   manager yet; the macOS L3 LaunchDaemon helper is unsigned and not production-qualified.
