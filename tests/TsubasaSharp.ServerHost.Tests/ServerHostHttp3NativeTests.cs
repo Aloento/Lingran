@@ -374,7 +374,7 @@ public sealed class ServerHostHttp3NativeTests
         await using Fixture fixture = await Fixture.StartAsync([echo.Port], ct: ct);
         Assert.True(fixture.Host.IsHttp3Exit);
         Assert.Null(fixture.Host.DirectServer);
-        Assert.Equal(fixture.Endpoint, fixture.Host.DirectEndPoint);
+        Assert.Equal(fixture.Endpoint, fixture.Host.TunnelEndpoint);
         CoverServerStatus coverStatus = fixture.Host.Host.GetStatus();
         Assert.Contains("HTTP/3", Assert.Single(coverStatus.Listeners).HttpProtocols);
 

@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/modules.md) · [Documentation index](index.md)
 
-This page maps the main projects by role. Project-level READMEs are the engineering notes; the curated user guides explain how to run the system. A project existing in `src/` does not mean a host wires it — check [Status and limits](status.md). Other supporting projects under `src/` without a dedicated README contain helpers, models, or research tools. The legacy TS1/HTTP-lane stack and the unwired Firewall, Gateway, KernelGateway, and Relay projects and tests were removed in v1; the Linux and macOS kernel gateways and the L3 client host now live in `TsubasaSharp.L3.Hosts` and are composed by CLI and ServerHost only through the explicit `l3` opt-in; Relay is not delivered.
+This page maps the main projects by role. Project-level READMEs are the engineering notes; the curated user guides explain how to run the system. A project existing in `src/` does not mean a host wires it — check [Status and limits](status.md). Other supporting projects under `src/` without a dedicated README contain helpers, models, or research tools. The legacy TS1/HTTP-lane stack, the unwired Firewall, Gateway, KernelGateway, and Relay projects, and the old Socks5 proxy, Identity, Rollout, Qr, and Nodes share/subscription projects and tests were removed in v1; the Linux and macOS kernel gateways and the L3 client host now live in `TsubasaSharp.L3.Hosts` and are composed by CLI and ServerHost only through the explicit `l3` opt-in; Relay is not delivered.
 
 ## Hosts and user-facing projects
 
@@ -66,18 +66,18 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 | **TsubasaSharp.SystemProxy.Host / TsubasaSharp.SystemTuning** | System-proxy transaction helpers; Linux TCP autotuning commands | [SystemProxy.Host](../../src/TsubasaSharp.SystemProxy.Host/README.md) · [SystemTuning](../../src/TsubasaSharp.SystemTuning/README.md) |
 | **TsubasaSharp.Diagnostics / TsubasaSharp.Diagnostics.Host** | Diagnostic catalog, redacted reports, host adapters | [Diagnostics](../../src/TsubasaSharp.Diagnostics/README.md) · [Diagnostics.Host](../../src/TsubasaSharp.Diagnostics.Host/README.md) |
 | **TsubasaSharp.Acme** | ACME library composed by ServerHost's opt-in host-owned lifecycle; no dedicated ACME CLI management | [README](../../src/TsubasaSharp.Acme/README.md) |
-| **TsubasaSharp.Nodes** | Node manifests, local snapshots, share URIs; library only | [README](../../src/TsubasaSharp.Nodes/README.md) |
+| **TsubasaSharp.Nodes** | Node manifests, credentials, local snapshots, and Desktop import models; library only | [README](../../src/TsubasaSharp.Nodes/README.md) |
 | **TsubasaSharp.Policy.Entry** | Entry-facing policy gate; not wired into ClientHost | [README](../../src/TsubasaSharp.Policy.Entry/README.md) |
 
 ## Solutions and verification
 
 | Path | Purpose |
 | :--- | :--- |
-| `TsubasaSharp.slnx` | Desktop solution of 95 projects (51 source, 44 test) |
+| `TsubasaSharp.slnx` | Desktop solution of 87 projects (47 source, 40 test) |
 | `TsubasaSharp.Mobile.slnx` | Mobile solution of 7 projects (5 source, 2 test): `Mobile.Core`, `Mobile.Android`, `Mobile.iOS`, `Mobile.iOS.Core`, `Mobile.iOS.Tunnel`, `Mobile.Core.Tests` and `Mobile.iOS.Tests`; the app projects need the Android or iOS workload respectively |
 | `TsubasaSharp.Core.slnf` | Core source/test filter kept in sync with the tree check |
 | `packaging/release/` | v1.0.0 cross-platform portable archive builder (CLI/ServerHost/Desktop), mobile preview packager, release index and smoke tests; [README](../../packaging/release/README.md) |
-| `packaging/windows-x64/` | Compatibility wrappers for the Windows x64 archive and PowerShell smoke; [README](../../packaging/windows-x64/README.md) |
+| `packaging/windows-x64/` | PowerShell `smoke.ps1` source bundled into Windows archives; [README](../../packaging/windows-x64/README.md) |
 | `scripts/ci/` | Tree and documentation checks, MsQuic manifest/staging, and the macOS dylib build script |
 | `scripts/v1/` | Privacy scan and acceptance probe scripts |
 | `tests/` | Unit, loopback, and end-to-end suites; native-gated cases require the pinned MsQuic runtime |

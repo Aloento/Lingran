@@ -15,7 +15,7 @@ namespace TsubasaSharp.Policy.RuleSets;
 /// </summary>
 public sealed class ActiveBundlePolicyRuleSetCatalog : IRuleSetCatalog
 {
-    /// <summary>Manifest read limit used by the legacy overload; matches the shipped feed default upper bound.</summary>
+    /// <summary>Default manifest read limit; matches the shipped feed default upper bound.</summary>
     public const long DefaultMaxManifestBytes = 1024 * 1024;
     /// <summary>Largest manifest read limit accepted by FeedOptions/UpdateOptions (16 MiB).</summary>
     public const long MaximumManifestBytes = 16 * 1024 * 1024;

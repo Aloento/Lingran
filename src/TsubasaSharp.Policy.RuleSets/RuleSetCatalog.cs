@@ -5,9 +5,8 @@ namespace TsubasaSharp.Policy.RuleSets;
 
 /// <summary>
 /// Immutable, eager-loading catalog of compiled SRS v5 rule sets. Assets are decoded exactly once at
-/// construction with the caller-supplied limits (or <see cref="RuleSetLimits.Default"/> for the legacy
-/// constructor); later resolution performs no I/O, parsing, or network access. A future built-in asset
-/// loader plugs in by supplying <see cref="RuleSetAsset"/> values.
+/// construction with the caller-supplied limits; later resolution performs no I/O, parsing, or network
+/// access. A future built-in asset loader plugs in by supplying <see cref="RuleSetAsset"/> values.
 /// </summary>
 public sealed class RuleSetCatalog : IRuleSetCatalog
 {
@@ -17,21 +16,15 @@ public sealed class RuleSetCatalog : IRuleSetCatalog
     private readonly ImmutableArray<RuleSetCatalogEntry> _entries;
 
     /// <summary>A catalog with no assets; every lookup is NotFound.</summary>
-    public static RuleSetCatalog Empty { get; } = new(Array.Empty<RuleSetAsset>());
+    public static RuleSetCatalog Empty { get; } = new(Array.Empty<RuleSetAsset>(), RuleSetLimits.Default);
 
     /// <summary>
-    /// Loads every asset atomically. Asset ids are ordinal and must be unique; load failures are recorded
-    /// instead of thrown. Only <see cref="RuleSetErrorCode.UnsupportedVersion"/>,
-    /// <see cref="RuleSetErrorCode.UnsupportedFeature"/>, and <see cref="RuleSetErrorCode.UnsupportedRegex"/>
-    /// are classified as Unsupported; every other decoding or unexpected failure is Unavailable.
-    /// </summary>
-    public RuleSetCatalog(IEnumerable<RuleSetAsset> assets) : this(assets, RuleSetLimits.Default)
-    {
-    }
-
-    /// <summary>
-    /// Loads every asset with the supplied resource limits. Use this overload when the caller's
-    /// store was validated under non-default limits so activation uses the same decode contract.
+    /// Loads every asset atomically with the supplied resource limits. Asset ids are ordinal and must
+    /// be unique; load failures are recorded instead of thrown. Only
+    /// <see cref="RuleSetErrorCode.UnsupportedVersion"/>, <see cref="RuleSetErrorCode.UnsupportedFeature"/>,
+    /// and <see cref="RuleSetErrorCode.UnsupportedRegex"/> are classified as Unsupported; every other
+    /// decoding or unexpected failure is Unavailable. Use the caller's store limits so activation uses
+    /// the same decode contract.
     /// </summary>
     public RuleSetCatalog(IEnumerable<RuleSetAsset> assets, RuleSetLimits limits)
     {

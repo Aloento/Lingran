@@ -153,7 +153,8 @@ advice.
 Not delivered by this pipeline: Authenticode/notarization/Apple/Google credentials, signed MSI/DEB/
 RPM/PKG, desktop app bundles, systemd units, Windows services, installers, uninstallers,
 auto-update channels, store uploads, Android/iOS device runtime qualification, TUN/root privilege
-qualification, production qualification, or a release-owner compliance sign-off. The `packaging/windows-x64/` scripts remain as
-compatibility wrappers around the same builder and Windows smoke. Android/iOS preview archives remain
+qualification, production qualification, or a release-owner compliance sign-off. `packaging/windows-x64/`
+holds the PowerShell `smoke.ps1` script carried by Windows archives; the only archive builder is
+`packaging/release/build.py`. Android/iOS preview archives remain
 preview-labeled and do not use the desktop `licenses/NuGet` bundle; do not promote them to release
 artifacts without a separate mobile license/compliance pass.
