@@ -50,6 +50,9 @@ public sealed record StreamCoreSessionStats
     public long BatchSendmmsgCalls { get; init; }
     public long BatchRecvmmsgCalls { get; init; }
     public long BatchPartialSends { get; init; }
+    public long PlanCacheHits { get; init; }
+    public long PlanCacheMisses { get; init; }
+    public int PlanCacheCount { get; init; }
 }
 
 internal sealed class SocketDatagramTransport : IStreamCoreDatagramTransport
@@ -725,6 +728,9 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 BatchSendmmsgCalls = _batchIo?.SendmmsgCalls ?? 0,
                 BatchRecvmmsgCalls = _batchIo?.RecvmmsgCalls ?? 0,
                 BatchPartialSends = _batchIo?.PartialSends ?? 0,
+                PlanCacheHits = _receiver.PlanCacheHits,
+                PlanCacheMisses = _receiver.PlanCacheMisses,
+                PlanCacheCount = _receiver.PlanCacheCount,
             };
         }
     }

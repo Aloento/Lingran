@@ -72,6 +72,63 @@ public sealed class G5EquivalenceTests
     }
 
     [Fact]
+    public void RecoveryPlanReusedAcrossBlocksWithSimdInverseCombine()
+    {
+        const int k = 64, r = 4, symbolBytes = 1400;
+        int[] missing = { 3, 17, 40 };
+        var reference = new OwnFecBlock(k, r, symbolBytes);
+        RecoveryPlan? plan = null;
+        for (int iteration = 0; iteration < 4; iteration++)
+        {
+            byte[][] symbols = new byte[k][];
+            var encoder = new OwnFecBlock(k, r, symbolBytes);
+            for (int i = 0; i < k; i++)
+            {
+                symbols[i] = TestSupport.MakePattern(300 + iteration * 100 + i, symbolBytes);
+                encoder.SetSymbol(i, symbols[i]);
+            }
+            encoder.EncodeBatch();
+            var decoder = new OwnFecBlock(k, r, symbolBytes);
+            bool[] present = new bool[k];
+            Array.Fill(present, true);
+            foreach (int index in missing)
+            {
+                present[index] = false;
+                decoder.SetSymbol(index, Array.Empty<byte>());
+            }
+            int[] parityRows = { 0, 1, 2 };
+            for (int i = 0; i < k; i++)
+                if (present[i]) decoder.SetSymbol(i, symbols[i]);
+            foreach (int row in parityRows)
+                encoder.Parity.AsSpan(row * encoder.Stride, encoder.Stride).CopyTo(decoder.Parity.AsSpan(row * decoder.Stride, decoder.Stride));
+            plan ??= decoder.TryCreateRecoveryPlan(present, parityRows);
+            Assert.NotNull(plan);
+            Assert.True(decoder.Recover(plan!));
+            foreach (int index in missing)
+                Assert.Equal(symbols[index], decoder.Data.AsSpan(index * decoder.Stride, symbolBytes).ToArray());
+            Assert.True(G0Gf256.Acceleration.Length > 0);
+        }
+    }
+
+    [Fact]
+    public void ReceiverReusesCanonicalRecoveryPlanWhenParityCoverageVaries()
+    {
+        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 4, extraRows: 2);
+        var (sender, receiver, sendRing, recvRing, _, _) = TestSupport.CreateDirectPair(cfg);
+        byte[] payload = TestSupport.MakePattern(51, 120_000);
+        sendRing.Write(payload);
+        sendRing.CompleteWriting();
+        TestSupport.PumpUntil(sender, receiver, cfg, () => sender.IsFullyDelivered && receiver.OutputCompleted, maxIterations: 40000,
+            drop: p => (p.Kind == StreamCorePacketKind.Data && p.SymbolIndex == 1)
+                || (p.Kind == StreamCorePacketKind.Parity && p.SymbolIndex == 3 && (p.BlockId % 2 == 0)));
+        Assert.Equal(payload, Drain(recvRing));
+        Assert.True(receiver.BlocksRecoveredWithFec > 50, $"recovered={receiver.BlocksRecoveredWithFec}");
+        Assert.True(receiver.PlanCacheHits > 50, $"hits={receiver.PlanCacheHits} misses={receiver.PlanCacheMisses}");
+        Assert.InRange(receiver.PlanCacheMisses, 1, 3);
+        Assert.Equal(0, receiver.InvalidPackets + receiver.DuplicatePackets);
+    }
+
+    [Fact]
     public void HarqRepairArrivingAfterDeliveryIsRedundantNotDuplicate()
     {
         var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 4, extraRows: 2, flowWindowBytes: 1 << 20);

@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace Lingran.StreamCore;
 
 /// <summary>
@@ -488,7 +490,22 @@ internal sealed class StreamReceiver
         {
             Array.Clear(block.Data, slot.DataCount * block.Stride, (_cfg.K - slot.DataCount) * block.Stride);
         }
-        PlanKey key = new() { DataMask = slot.DataMask, ParityMask = slot.ParityMask, DataCount = slot.DataCount };
+        // RecoveryPlan depends on which data symbols are missing and on the first missingCount received parity
+        // rows (the only rows TryCreateRecoveryPlan selects), not on extraneous higher received parity bits. Keying on
+        // the canonical selected-row mask lets blocks with different parity coverage but the same low rows share a plan.
+        ulong validDataMask = slot.DataCount >= 64 ? ulong.MaxValue : (1UL << slot.DataCount) - 1UL;
+        int missingCount = BitOperations.PopCount((~slot.DataMask) & validDataMask);
+        uint selectedParityMask = 0;
+        int needRows = missingCount;
+        for (int row = 0; row < _cfg.TotalParityRows && row < 32 && needRows > 0; row++)
+        {
+            if ((slot.ParityMask & (1u << row)) != 0)
+            {
+                selectedParityMask |= 1u << row;
+                needRows--;
+            }
+        }
+        PlanKey key = new() { DataMask = slot.DataMask, ParityMask = selectedParityMask, DataCount = slot.DataCount };
         if (!_planCache.TryGetValue(key, out RecoveryPlan? plan))
         {
             plan = block.TryCreateRecoveryPlan(_presentScratch, _parityRowsScratch);

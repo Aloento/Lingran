@@ -13,7 +13,7 @@ public network performance claim. All measurements in this README are local loop
   bounded datagram transports and handshake processor adapter.
 - `src/Lingran.StreamCore.Security` — TLS 1.3-only/ALPN `ts1-streamcore/1` layer with explicit roots/EKU/hostname
   validation and in-TLS TS1Q bearer admission; see its own README for scope and tests.
-- `tests/Lingran.StreamCore.Tests` — engine unit/loopback/G5-equivalence tests (47, including Linux batch/managed IO-mode cases, bounded batch-retry state-machine tests and a forced close-timeout path).
+- `tests/Lingran.StreamCore.Tests` — engine unit/loopback/G5-equivalence tests (49, including Linux batch/managed IO-mode cases, bounded batch-retry state-machine tests, a forced close-timeout path, SIMD FEC recovery reuse and canonical plan-cache reuse).
 - `tests/Lingran.StreamCore.Blackbox.Tests` — independent black-box/adversarial QA (32) with `run-qa.ps1`.
 - `tests/Lingran.StreamCore.Carrier.Tests` — carrier tests (37).
 - `tests/Lingran.StreamCore.Security.Tests` — security tests (84).
@@ -31,7 +31,7 @@ public network performance claim. All measurements in this README are local loop
 - `StreamCoreHandshakeServer` / `StreamCoreHandshake`: cookie Retry/Accept helpers for connected UDP sockets;
   `Cleanup(nowMs)` reclaims expired pending entries, consumed-Accept tombstones and idle IP buckets.
 - `StreamCoreSessionStats`: byte/packet/block/FEC/repair/report/security counters plus pacing, RTT p50, current base
-  parity rows and partial/zero-parity block counts.
+  parity rows, partial/zero-parity block counts, plan-cache hits/misses/count and Linux batch IO counters.
 
 ## Wire v2 and byte stream
 
@@ -53,6 +53,11 @@ public network performance claim. All measurements in this README are local loop
   `max(RepairMinIntervalMs, 2*ReportIntervalMs, 1.25*SRTT)`; the report watermark must cover the block, with a bounded
   second age (`2 * guard`) so a permanently lost final sequence cannot stall the tail. This prevents reordered/in-flight
   symbols from triggering immediate extra parity.
+- FEC recovery: `OwnFecBlock.Recover` combines the inverse matrix with the existing AVX2/AdvSimd nibble-table kernel
+  (`G0Gf256.AddMulRow`) instead of a scalar per-byte GF multiply. The receiver's `RecoveryPlan` cache key is
+  canonicalized to `(DataMask, DataCount, first missingCount received parity rows)` rather than the full parity mask,
+  so blocks with different extraneous parity coverage share a plan; hits/misses/count are exposed in
+  `StreamCoreSessionStats`. Cache capacity remains bounded at 256 plans with clear-on-full behavior.
 - Optional Linux batch I/O: `ProtocolConfig.EnableLinuxBatchIo` defaults true; for an owned connected UDP socket on
   Linux with available `sendmmsg`/`recvmmsg` the session batches complete packet/report/keepalive sends and drains
   received datagrams in batches (1 ms poll when empty). The batch socket is non-blocking; `SendBatch` retries
@@ -81,7 +86,7 @@ public network performance claim. All measurements in this README are local loop
 
 ## Local validation (Windows 10 19045, .NET 11.0.1, SOAR-ECS, 2026-12-31 / 2027-01-01)
 
-- Engine tests: 47/47 passed (Windows, Release); 47/47 on non-A1 Linux VM including `linux-sendmmsg-recvmmsg` and managed
+- Engine tests: 49/49 passed (Windows, Release; Linux VM revalidation recorded in the accompanying C5 report); includes `linux-sendmmsg-recvmmsg` and managed
   loopback exact-byte cases. Carrier tests: 37/37 (real handshake loopback enabled). Blackbox QA via
   `run-qa.ps1 -Configuration Release`: 32/32 PASS, 0 FAILED/BLOCKED/SKIPPED.
 - Security tests on Windows 10 Schannel (no TLS 1.3): 71 passed, 13 skipped, 0 failed (12 positive TLS 1.3 tests + real
