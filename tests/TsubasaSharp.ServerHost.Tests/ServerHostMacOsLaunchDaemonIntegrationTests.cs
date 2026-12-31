@@ -2,7 +2,10 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -50,7 +53,6 @@ public sealed class ServerHostMacOsLaunchDaemonIntegrationTests
         using var authority = TestCertificateAuthority.CreateRoot();
         using var leaf = authority.IssueLeaf([HostConfigJson.Domain]);
         TestPkiFiles pki = TestPkiFilesFactory.Write(workspace, authority, leaf, prefix: "launchd-cover");
-        string rootPemPath = workspace.WriteText("root.pem", authority.Certificate.ExportCertificatePem().TrimEnd() + "\n");
         string tokenStore = workspace.DirectoryOf("tokens");
         var tokens = new BearerTokenService(new JsonFileBearerTokenStore(tokenStore));
         using IssuedBearerToken issued = await tokens.IssueAsync("launchd-e2e", TimeSpan.FromMinutes(30));
@@ -113,20 +115,14 @@ public sealed class ServerHostMacOsLaunchDaemonIntegrationTests
             Assert.Equal(L3MacOsLaunchDaemonOwnership.Owned, status.Ownership);
             Assert.True(status.Loaded);
 
-            string[] curlArguments =
-            [
-                "--noproxy", "*", "--silent", "--show-error", "--fail", "--max-time", "5",
-                "--cacert", rootPemPath,
-                "--resolve", HostConfigJson.Domain + ":" + coverPort.ToString(CultureInfo.InvariantCulture) + ":127.0.0.1",
-                "https://" + HostConfigJson.Domain + ":" + coverPort.ToString(CultureInfo.InvariantCulture) + "/",
-            ];
-            CommandResult lastCurl = new(1, string.Empty, string.Empty);
+            string lastProbe = "not attempted";
             try
             {
                 await WaitUntilAsync(async () =>
                 {
-                    lastCurl = await RunCommandAsync("/usr/bin/curl", curlArguments, TimeSpan.FromSeconds(10));
-                    return lastCurl.ExitCode == 0 && lastCurl.StandardOutput.Contains(BrandName, StringComparison.Ordinal);
+                    (bool success, string detail) = await ProbeHttpsCoverAsync(coverPort, authority.Certificate, CancellationToken.None);
+                    lastProbe = detail;
+                    return success;
                 }, TimeSpan.FromSeconds(90), "The launchd-managed ServerHost did not serve the HTTPS cover page within 90 seconds.");
             }
             catch (TimeoutException exception)
@@ -134,16 +130,13 @@ public sealed class ServerHostMacOsLaunchDaemonIntegrationTests
                 CommandResult printedAtFailure = await TryRunAsync("/bin/launchctl", ["print", "system/" + label]);
                 string diagnostics = "launchctl print exit=" + printedAtFailure.ExitCode.ToString(CultureInfo.InvariantCulture)
                     + "\n" + Tail(printedAtFailure.StandardOutput + printedAtFailure.StandardError, 4000)
-                    + "\nlast curl exit=" + lastCurl.ExitCode.ToString(CultureInfo.InvariantCulture)
-                    + "\nlast curl stdout=" + Tail(lastCurl.StandardOutput, 1000)
-                    + "\nlast curl stderr=" + Tail(lastCurl.StandardError, 1000)
+                    + "\nlast cover probe=" + lastProbe
                     + "\nserver stdout:\n" + Tail(ReadTextOrEmpty(outputLog), 6000)
                     + "\nserver stderr:\n" + Tail(ReadTextOrEmpty(errorLog), 6000);
                 CaptureLogs(outputLog, errorLog, evidenceDirectory);
                 WriteEvidence(evidenceDirectory, "timeout-diagnostics.txt", diagnostics);
                 throw new TimeoutException(exception.Message + "\n" + diagnostics, exception);
             }
-            Assert.Contains(BrandName, lastCurl.StandardOutput, StringComparison.Ordinal);
 
             await WaitUntilAsync(() => Task.FromResult(
                 ReadTextOrEmpty(outputLog).Contains("serve: listening", StringComparison.Ordinal)),
@@ -342,6 +335,53 @@ public sealed class ServerHostMacOsLaunchDaemonIntegrationTests
             await Task.Delay(250);
         }
         throw new TimeoutException(failureMessage);
+    }
+
+    private static async Task<(bool Success, string Detail)> ProbeHttpsCoverAsync(
+        int port, X509Certificate2 rootCertificate, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            using var tcp = new TcpClient();
+            await tcp.ConnectAsync(IPAddress.Loopback, port, timeout.Token);
+            await using var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false,
+                (_, certificate, _, sslPolicyErrors) => ValidateCoverCertificate(certificate, sslPolicyErrors, rootCertificate));
+            await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = HostConfigJson.Domain,
+                EnabledSslProtocols = SslProtocols.Tls13,
+                CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+            }, timeout.Token);
+            if (ssl.SslProtocol != SslProtocols.Tls13)
+                return (false, "unexpected TLS protocol " + ssl.SslProtocol);
+            byte[] request = Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nHost: " + HostConfigJson.Domain + "\r\nConnection: close\r\n\r\n");
+            await ssl.WriteAsync(request, timeout.Token);
+            await ssl.FlushAsync(timeout.Token);
+            using var reader = new StreamReader(ssl, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
+            string response = await reader.ReadToEndAsync(timeout.Token);
+            bool success = response.Contains(" 200 ", StringComparison.Ordinal) && response.Contains(BrandName, StringComparison.Ordinal);
+            return (success, success ? "TLS 1.3 HTTPS cover response OK" : "unexpected response: " + Tail(response, 300));
+        }
+        catch (Exception exception) when (exception is IOException or SocketException or OperationCanceledException or AuthenticationException)
+        {
+            return (false, exception.GetType().Name + ": " + exception.Message);
+        }
+    }
+
+    private static bool ValidateCoverCertificate(
+        X509Certificate? certificate, SslPolicyErrors sslPolicyErrors, X509Certificate2 rootCertificate)
+    {
+        if (certificate is null) return false;
+        if ((sslPolicyErrors & (SslPolicyErrors.RemoteCertificateNameMismatch | SslPolicyErrors.RemoteCertificateNotAvailable)) != 0)
+            return false;
+        using X509Certificate2 presented = X509CertificateLoader.LoadCertificate(certificate.GetRawCertData());
+        using var chain = new X509Chain();
+        chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        chain.ChainPolicy.CustomTrustStore.Add(rootCertificate);
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        return chain.Build(presented);
     }
 
     private static string RequiredVariable(string name)
