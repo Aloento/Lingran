@@ -306,25 +306,6 @@ internal sealed class StreamSender
         return added;
     }
 
-    /// <summary>Effective sender flow-window budget: max of the configured base FlowWindowBytes and automatic
-    /// FlowWindowBdpMultiple * (pacingRateBps/8 * SRTT), capped by MaxFlowWindowBytes and the slot ring's byte capacity.
-    /// This lets high-RTT/high-rate sessions hold roughly 2x BDP while low-RTT sessions stay at the base window.</summary>
-    internal static long EffectiveFlowWindowBytes(ProtocolConfig cfg, double srttMs, double pacingRateBps)
-    {
-        long blockCapacity = checked((long)cfg.WindowBlocks * cfg.AppBytesPerBlock);
-        long window = Math.Min(cfg.FlowWindowBytes, blockCapacity);
-        if (cfg.FlowWindowBdpMultiple > 0 && srttMs > 0 && pacingRateBps > 0)
-        {
-            double target = pacingRateBps / 8.0 * (srttMs / 1000.0) * cfg.FlowWindowBdpMultiple;
-            if (target > window)
-            {
-                long capped = target >= cfg.MaxFlowWindowBytes ? cfg.MaxFlowWindowBytes : (long)Math.Ceiling(target);
-                window = Math.Min(capped, blockCapacity);
-            }
-        }
-        return Math.Max(1, window);
-    }
-
     private void FillPendingAndSeal(long nowUs)
     {
         if (_sourceEnded)
@@ -337,7 +318,7 @@ internal sealed class StreamSender
         {
             if (_pendingBytes == 0 && (long)_nextBlockId - _releasedBlockId >= _cfg.WindowBlocks) break;
             long outstanding = _generatedAppBytes + _pendingBytes - _consumedAppBytes;
-            long room = EffectiveFlowWindowBytes(_cfg, _controller.SrttMs, _controller.PacingRateBps) - outstanding;
+            long room = _cfg.FlowWindowBytes - outstanding;
             if (room <= 0)
             {
                 if (_pendingBytes == 0) _flowWindowBlockedCount++;

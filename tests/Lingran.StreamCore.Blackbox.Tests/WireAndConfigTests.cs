@@ -202,7 +202,7 @@ public sealed class WireAndConfigTests
         Assert.Equal(1500, config.MtuBytes);
         Assert.Equal(12, config.BaseParityRows);
         Assert.Equal(8, config.MaxExtraRepairRows);
-        Assert.Equal(1024, config.WindowBlocks);
+        Assert.Equal(512, config.WindowBlocks);
         Assert.Equal(32L << 20, config.FlowWindowBytes);
         Assert.Equal(28, config.TotalParityRows);
         Assert.Equal(12, config.InitialBaseParityRows);

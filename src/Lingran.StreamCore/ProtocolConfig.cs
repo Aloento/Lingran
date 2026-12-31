@@ -8,12 +8,8 @@ public sealed class ProtocolConfig
     public int MtuBytes { get; init; } = 1500;
     public int BaseParityRows { get; init; } = 12;
     public int MaxExtraRepairRows { get; init; } = 8;
-    public int WindowBlocks { get; init; } = 1024;
+    public int WindowBlocks { get; init; } = 512;
     public long FlowWindowBytes { get; init; } = 32L << 20;
-    /// <summary>Automatic high-RTT flow-window multiplier over pacing-rate x SRTT; 0 disables automatic expansion.</summary>
-    public double FlowWindowBdpMultiple { get; init; } = 2.0;
-    /// <summary>Upper bound for the automatic 2x-BDP flow window (default 64 MiB). Effective bytes are also capped by WindowBlocks*AppBytesPerBlock.</summary>
-    public long MaxFlowWindowBytes { get; init; } = 64L << 20;
     public int PrequeuePackets { get; init; } = 192;
     public int BurstPackets { get; init; } = 128;
     public int ReportIntervalMs { get; init; } = 5;
@@ -109,8 +105,6 @@ public sealed class ProtocolConfig
         if (K + TotalParityRows > 255) throw new ArgumentOutOfRangeException(nameof(BaseParityRows), "K + rows must be <= 255.");
         if (WindowBlocks < 4 || (WindowBlocks & (WindowBlocks - 1)) != 0) throw new ArgumentOutOfRangeException(nameof(WindowBlocks), "WindowBlocks must be a power of two >= 4.");
         if (FlowWindowBytes < AppBytesPerBlock) throw new ArgumentOutOfRangeException(nameof(FlowWindowBytes));
-        if (FlowWindowBdpMultiple < 0 || FlowWindowBdpMultiple > 16) throw new ArgumentOutOfRangeException(nameof(FlowWindowBdpMultiple));
-        if (MaxFlowWindowBytes < FlowWindowBytes || MaxFlowWindowBytes > 1L << 30) throw new ArgumentOutOfRangeException(nameof(MaxFlowWindowBytes), "MaxFlowWindowBytes must be >= FlowWindowBytes and <= 1 GiB.");
         if (PrequeuePackets < K + (AdaptiveParity ? AdaptiveMaxBaseParityRows : BaseParityRows)) throw new ArgumentOutOfRangeException(nameof(PrequeuePackets));
         if (BurstPackets < 1 || BurstPackets > 1024) throw new ArgumentOutOfRangeException(nameof(BurstPackets));
         if (ReportIntervalMs < 1 || ReportIntervalMs > 1000) throw new ArgumentOutOfRangeException(nameof(ReportIntervalMs));
