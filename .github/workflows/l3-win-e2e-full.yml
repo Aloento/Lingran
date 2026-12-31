@@ -95,7 +95,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
-          dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll --filter "FullyQualifiedName~WindowsL3ClientTunPlatformTests|FullyQualifiedName~WindowsL3ClientTunPowerShellSessionTests" --logger "console;verbosity=normal" 2>&1 | Tee-Object -FilePath tmp/l3-win-unit-tests.log
+          dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/msquic.dll --filter "FullyQualifiedName~WindowsL3ClientTunPlatformTests|FullyQualifiedName~WindowsL3ClientTunPowerShellSessionTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath tmp/l3-win-unit-tests.log
           exit $LASTEXITCODE
 
       - name: Install WSL2 Ubuntu-24.04, Linux tools and .NET SDK 11.0.101
@@ -230,4 +230,5 @@ jobs:
           path: |
             tmp/l3-wsl-*
             tmp/l3-wsl-e2e-state/**
+            tmp/l3-win-unit-tests.log
           if-no-files-found: warn
