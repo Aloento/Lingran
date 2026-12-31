@@ -61,3 +61,9 @@ Status: NON-GATE preparation only. C1 has NOT been run; no gate claim is made; A
 ### Interim review fix (2026-12-31, still NOT RUN; NON-GATE)
 
 - Reviewer caught `validate_approval` comparing `granted_at_utc > now` before `now = now or _now_dt()`, so production `run_pilot` (which omits `now`) would raise `TypeError` before preflight/output. Moved default-now initialization before the comparison; added regression `test_approval_default_now_and_production_run_pilot_call_path`, which validates without `now` and calls `run_pilot` through its real entry path until evaluator-file verification (C1Error) without creating output. Manifest/plan/request/freeze regenerated after this commit; no capture/A1 writes.
+
+### Attempt 1 pre-capture failure and target-port fix (2026-12-31, NON-GATE)
+
+- Frozen manifest 56d53953 (commit cd5e646a) passed root approval, A1 preflight and host/approval/hash checks at 10:00:15Z, then stopped before any capture: `phase normal: KeyError: 'port'`, status BLOCKED_PREFLIGHT_OR_STARTUP exit 4, 0/210 sessions.
+- Root cause: the real approved manifest topology has `target: {bind, tcp_port, udp_port, implementation}` (no `port`), while unit fixture `make_manifest()` used `target: {port, udp_port}`, masking seven legacy `target['port']` reads in pilot.py.
+- Fix: `validate_manifest` requires integer `topology.target.tcp_port` and `udp_port` in 1..65535; helper `target_tcp_port(man)` is used by S2 config, tunnel/normal target startup and namespace checks; fixture uses real `tcp_port` shape; regressions assert legacy `port` key is rejected and S2 generated server/client configs use 19001 from `tcp_port`. No capture, population, window or gate change.

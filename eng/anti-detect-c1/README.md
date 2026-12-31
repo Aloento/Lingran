@@ -237,3 +237,7 @@ Commands (from `eng/anti-detect-c1`):
     sudo -n /usr/bin/python3 -m c1.pilot run --manifest <deploy-root>/pilot-manifest.json --approval <deploy-root>/pilot-approval.json
 
 No capture has been run by this branch; event/plan/approval/freeze material is in `tmp/v1.0.0-run/runs/c1-pilot-routed-arm64-prep-20261231/`.
+
+### Target manifest contract fix (attempt 1 pre-capture failure)
+
+Attempt 1 (`56d53953…`, commit `cd5e646a…`) stopped at 0/210 sessions with `phase normal: KeyError: 'port'`. The approved manifest uses the real topology shape `target: {bind, tcp_port, udp_port, implementation}`; the unit fixture had `{port, udp_port}`. `pilot.py` now validates integer `tcp_port`/`udp_port`, exposes `target_tcp_port(man)`, uses it for S2 config and every namespace target start/check, and the fixture uses `tcp_port`. Regression tests reject a manifest with only legacy `port` and assert generated S2 server/client configs reference 19001. Attempt 2 uses fresh deploy root `/home/ubuntu/c1-pilot-arm64-20261231-02` / out_dir `.../results`; no gate/capture change.

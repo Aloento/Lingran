@@ -23,7 +23,7 @@ def make_manifest(run_id: str = "pilot-unit-test") -> dict:
         "upstream": {}, "evaluator": {"files": {}},
         "capture": {"snaplen": 96, "orig_len_preserved": True, "keep_audit_pcap": False},
         "topology": {"client_ip": "172.31.50.2", "server_ip": "172.31.50.1", "prefix_len": 30,
-                     "target": {"port": 19001, "udp_port": 19001}},
+                     "target": {"tcp_port": 19001, "udp_port": 19001}},
         "pilot": {
             "kind": "resource_only_routed_arm64", "no_u1": True, "no_holdout": True,
             "never_enters_c1_dataset": True, "total_sessions": 210, "seed": 20261231,
@@ -165,6 +165,13 @@ class PilotTests(unittest.TestCase):
         bad = copy.deepcopy(man); bad["runtime"]["out_dir"] = "/home/ubuntu/wrong/results"
         with self.assertRaises(P.C1Error): P.validate_manifest(bad)
         bad = copy.deepcopy(man); bad["runtime"]["host_load_policy"]["during"]["cpu_busy_percent_max"] = 95.0
+        with self.assertRaises(P.C1Error): P.validate_manifest(bad)
+        self.assertNotIn("port", man["topology"]["target"])
+        self.assertEqual(P.target_tcp_port(man), 19001)
+        bad = copy.deepcopy(man); bad["topology"]["target"] = {"port": 19001, "udp_port": 19001}
+        with self.assertRaises(P.C1Error): P.validate_manifest(bad)
+        with self.assertRaises(P.C1Error): P.target_tcp_port(bad)
+        bad = copy.deepcopy(man); bad["topology"]["target"]["tcp_port"] = "19001"
         with self.assertRaises(P.C1Error): P.validate_manifest(bad)
         bad = copy.deepcopy(man); bad["pilot"]["extra"] = "U1"
         with self.assertRaises(P.C1Error): P.validate_manifest(bad)
@@ -308,6 +315,18 @@ class PilotTests(unittest.TestCase):
             self.assertIn('socks-listen = "127.0.0.1:21080"', txt); self.assertIn("[obfs]\nenabled = false", txt)
             self.assertNotIn("password", txt.lower())
             self.assertEqual(ctx["tunnel_target_host"], "10.252.0.1"); self.assertEqual(ctx["password_env_name"], "TSUBASA_PASSWORD")
+
+    def test_s2_config_uses_manifest_tcp_port_not_legacy_port_key(self):
+        man = make_manifest()
+        self.assertNotIn("port", man["topology"]["target"])
+        class Topo: server_ip = "172.31.50.1"
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(
+                P, "_make_pki", return_value={"cert_pem": "/x/cert.pem", "key_pem": "/x/key.pem", "root_pem": "/x/root.pem"}):
+            P._phase_configs(man, "s2", Path(td), Topo(), 21080, 24443)
+            sc = json.loads((Path(td) / "configs" / "s2-server.json").read_text(encoding="utf-8"))
+            cc = json.loads((Path(td) / "configs" / "s2-client.json").read_text(encoding="utf-8"))
+        self.assertEqual(sc["quicStream"]["allow"][0]["ports"], [19001])
+        self.assertEqual(cc["policy"]["rules"][0]["match"]["destinationPorts"], [19001])
 
     def test_host_load_thresholds_and_baseline_fail_closed(self):
         limits = P.host_load_limits(4)

@@ -210,6 +210,13 @@ def validate_manifest(man: dict[str, Any]) -> dict[str, Any]:
     topo = man["topology"]
     if topo.get("client_ip") == topo.get("server_ip"):
         raise C1Error("topology client_ip/server_ip must differ")
+    target = topo.get("target")
+    if not isinstance(target, dict):
+        raise C1Error("topology.target must be an object")
+    for port_key in ("tcp_port", "udp_port"):
+        pv = target.get(port_key)
+        if isinstance(pv, bool) or not isinstance(pv, int) or not (1 <= pv <= 65535):
+            raise C1Error(f"topology.target.{port_key} must be an integer in 1..65535")
     runtime = man["runtime"]
     deploy_root = str(runtime.get("deploy_root", ""))
     if not deploy_root.startswith("/home/ubuntu/") or deploy_root.startswith("/tmp/"):
@@ -227,6 +234,15 @@ def validate_manifest(man: dict[str, Any]) -> dict[str, Any]:
     if runtime.get("host_load_policy") != host_load_limits(cpu_count):
         raise C1Error("runtime.host_load_policy must equal the frozen host-load limits for platform.cpu_count")
     return man
+
+
+def target_tcp_port(man: dict[str, Any]) -> int:
+    """Return the validated target TCP port from the real manifest topology shape."""
+    target = man.get("topology", {}).get("target")
+    port = target.get("tcp_port") if isinstance(target, dict) else None
+    if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+        raise C1Error("topology.target.tcp_port must be an integer in 1..65535")
+    return port
 
 
 def planned_sessions(man: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1375,7 +1391,7 @@ def _phase_configs(man: dict[str, Any], phase: str, out: Path, topo: NetnsTopolo
             "certificate": {"kind": "manualPem", "certificate": {"path": pki["cert_pem"]}, "privateKey": {"path": pki["key_pem"]}},
             "cover": {"mode": "welcome", "welcome": {"brandName": "Anti-Detect Eval Pilot Cover"}},
             "quicStream": {"bind": server_ip, "port": listener_port, "profile": "http3Exit", "tokenStoreDirectory": str(store),
-                           "allow": [{"cidr": f"{server_ip}/32", "ports": [int(target["port"])]}], "congestionControl": "cubic"},
+                           "allow": [{"cidr": f"{server_ip}/32", "ports": [target_tcp_port(man)]}], "congestionControl": "cubic"},
         }
         _write_mode(cfg_dir / "s2-server.json", server_cfg, 0o600)
         client_cfg = {
@@ -1384,7 +1400,7 @@ def _phase_configs(man: dict[str, Any], phase: str, out: Path, topo: NetnsTopolo
                        "credential": {"kind": "environment", "name": "TSUBASA_PILOT_TOKEN"}}],
             "pools": [{"id": "primary", "members": ["pilot-edge"], "selector": "failover"}],
             "policy": {"defaultPool": "primary", "rulesVersion": 1, "rules": [
-                {"id": "pilot-target", "match": {"destinationCidr": [f"{server_ip}/32"], "destinationPorts": [int(target["port"])], "transport": "tcp"},
+                {"id": "pilot-target", "match": {"destinationCidr": [f"{server_ip}/32"], "destinationPorts": [target_tcp_port(man)], "transport": "tcp"},
                  "action": "route", "pool": "primary"}]},
             "quicStream": {"profile": "http3Exit", "lookProfile": "u2Look", "congestionControl": "cubic"},
         }
@@ -1430,7 +1446,7 @@ def _capture_and_run_session(man: dict[str, Any], out: Path, topo: NetnsTopology
             wargs += ["--profile", row["profile"], "--target-host", topo.server_ip, "--target-port", str(target_cfg["tcp_port"]),
                       "--duration-s", str(ctx["window_s"]), "--udp-host", topo.server_ip, "--udp-port", str(target_cfg["udp_port"])]
         else:
-            wargs += ["--workload", row["workload"], "--target-host", str(ctx["tunnel_target_host"]), "--target-port", str(man["topology"]["target"]["port"]),
+            wargs += ["--workload", row["workload"], "--target-host", str(ctx["tunnel_target_host"]), "--target-port", str(target_tcp_port(man)),
                       "--proxy-host", "127.0.0.1", "--proxy-port", str(ctx["proxy_port"])]
         env = {"PYTHONPATH": _pilot_pythonpath(), "PYTHONDONTWRITEBYTECODE": "1"}
         worker = ManagedProc("worker", ns_exec(topo.ns_c, wargs), worker_log, env=env, cwd=Path(__file__).resolve().parents[1])
@@ -1612,12 +1628,12 @@ def _verify_target_ready(path: Path, timeout: float = 10.0) -> dict[str, Any]:
 
 def _phase_proc_start(phase: str, man: dict[str, Any], topo: NetnsTopology, out: Path, ctx: dict[str, Any], target_ready: Path, py: str, pilot_root: Path, procs: dict[str, Any]) -> None:
     """Start phase-specific candidate processes into caller-owned procs for guaranteed cleanup."""
-    target_proc = ManagedProc("target", ns_exec(topo.ns_s, [py, "-m", "c1.pilot", "target", "--tcp-port", str(man["topology"]["target"]["port"]),
+    target_proc = ManagedProc("target", ns_exec(topo.ns_s, [py, "-m", "c1.pilot", "target", "--tcp-port", str(target_tcp_port(man)),
                                                                             "--udp-port", str(man["topology"]["target"]["udp_port"]), "--ready-file", str(target_ready)]),
                               out / "logs" / phase / "target.log", env={"PYTHONPATH": _pilot_pythonpath(), "PYTHONDONTWRITEBYTECODE": "1"}, cwd=pilot_root)
     target_proc.start(); procs["target"] = target_proc
     _verify_target_ready(target_ready, timeout=10.0)
-    if not _ns_tcp_check(topo.ns_c, topo.server_ip, int(man["topology"]["target"]["port"]), timeout_s=6.0):
+    if not _ns_tcp_check(topo.ns_c, topo.server_ip, target_tcp_port(man), timeout_s=6.0):
         raise C1Error("routed topology preflight failed: client ns cannot reach server target")
     if phase == "s2":
         bins = man["candidate"]["binaries"]
@@ -1770,13 +1786,13 @@ def run_pilot(manifest_path: Path | str, approval_path: Path | str, out_override
                 load_state = _load_monitor(out / "load", phase, phase_stop)
                 if phase == "normal":
                     ctx["proxy_port"] = None
-                    target_proc = ManagedProc("target", ns_exec(topo.ns_s, [py, "-m", "c1.pilot", "target", "--tcp-port", str(man["topology"]["target"]["port"]),
+                    target_proc = ManagedProc("target", ns_exec(topo.ns_s, [py, "-m", "c1.pilot", "target", "--tcp-port", str(target_tcp_port(man)),
                                                                                     "--udp-port", str(man["topology"]["target"]["udp_port"]), "--ready-file", str(target_ready)]),
                                               out / "logs" / phase / "target.log", env={"PYTHONPATH": _pilot_pythonpath(), "PYTHONDONTWRITEBYTECODE": "1"}, cwd=pilot_root)
                     target_proc.start()
                     procs["target"] = target_proc
                     _verify_target_ready(target_ready, timeout=10.0)
-                    if not _ns_tcp_check(topo.ns_c, topo.server_ip, int(man["topology"]["target"]["port"]), timeout_s=6.0):
+                    if not _ns_tcp_check(topo.ns_c, topo.server_ip, target_tcp_port(man), timeout_s=6.0):
                         raise C1Error("routed topology preflight failed for normal phase")
                 else:
                     if phase == "s2":
