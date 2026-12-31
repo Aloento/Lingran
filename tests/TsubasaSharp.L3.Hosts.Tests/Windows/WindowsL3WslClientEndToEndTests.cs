@@ -459,7 +459,9 @@ public sealed class WindowsL3WslClientEndToEndTests
         var clientTunWrites = new ConcurrentQueue<string>();
         WindowsL3WslObservedClientPlatform? platformObserver = null;
         string firewallRuleName = "TsubasaSharp-L3-Wsl-E2E-" + suffix;
+        string firewallRuleV6Name = "TsubasaSharp-L3-Wsl-E2E-v6-" + suffix;
         bool firewallRuleAdded = false;
+        bool firewallRuleV6Added = false;
         bool testCompleted = false;
         bool ipv6DefaultFixtureAdded = false;
         const string ipv6FixtureAddress = "fd00:300:fe::1";
@@ -604,6 +606,17 @@ public sealed class WindowsL3WslClientEndToEndTests
             string firewallRule = await RunPowerShellAsync($"New-NetFirewallRule -Name '{firewallRuleName}' -DisplayName '{firewallRuleName}' -Description 'Temporary L3 WSL E2E inbound Destination Unreachable allowance scoped to the client tunnel lease' -Direction Inbound -Action Allow -Protocol ICMPv4 -IcmpType 3 -InterfaceAlias '{clientTunName}' -LocalAddress '{leaseV4}' -Profile Any -Enabled True -ErrorAction Stop | Out-String", required: true);
             Assert.Matches(@"Enabled\s*:\s*True", firewallRule);
             Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_ADDED name={firewallRuleName} protocol=ICMPv4 icmp_type=3 direction=Inbound interface={clientTunName} local_address={leaseV4} temporary=True");
+            if (dualStack && leaseV6 is not null)
+            {
+                // The default enabled Core Networking ICMPv6 Destination Unreachable inbound rule was not
+                // sufficient on the hosted Wintun interface: the valid translated ICMPv6 type 1 code 4 written
+                // by the client TUN did not reach the connected UDP socket. Model the deployment prerequisite
+                // with a scoped inbound ICMPv6 type 1 allowance on the owned adapter and lease; remove in finally.
+                firewallRuleV6Added = true;
+                string firewallRule6 = await RunPowerShellAsync($"New-NetFirewallRule -Name '{firewallRuleV6Name}' -DisplayName '{firewallRuleV6Name}' -Description 'Temporary L3 WSL E2E inbound ICMPv6 Destination Unreachable allowance scoped to the client tunnel IPv6 lease' -Direction Inbound -Action Allow -Protocol ICMPv6 -IcmpType 1 -InterfaceAlias '{clientTunName}' -LocalAddress '{leaseV6}' -Profile Any -Enabled True -ErrorAction Stop | Out-String", required: true);
+                Assert.Matches(@"Enabled\s*:\s*True", firewallRule6);
+                Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_ADDED name={firewallRuleV6Name} protocol=ICMPv6 icmp_type=1 direction=Inbound interface={clientTunName} local_address={leaseV6} temporary=True");
+            }
             Emit($"WSL_E2E_CLIENT_READY interface='{clientHost.InterfaceName}' index={clientIndex} status='{clientStatus}' leaseV4={leaseV4} leaseV6={leaseV6} mtu={lease.Mtu} platformApplied=True server={wslIp}:{port} capture=target-and-denied-split");
 
             // ================= IPv4 UDP echo: normal Windows socket -> production capture route -> client Wintun -> QUIC -> WSL Linux gateway -> target
@@ -874,7 +887,7 @@ public sealed class WindowsL3WslClientEndToEndTests
             Assert.DoesNotContain(finalRoutes4, r => r.InterfaceIndex == clientIndex && r.DestinationPrefix == DeniedV4 + "/32");
             Emit("WSL_E2E_CLIENT_ROLLBACK_VERIFIED adapter_removed=True capture_routes_removed=True lease_addresses_removed=True");
             WriteMarker(stateDir, "client-done", "client-done");
-            Emit($"WSL_E2E_FULL_VERIFIED client_tun=True client_platform=True quic=True server_stack=wsl2_linux_kernel gateway_linux=True nat44=True tcp4_echo=True udp4_echo=True icmp4_echo=True icmp4_error=True policy_deny4=True client_rollback=True ipv6_host_e2e={dualStack} ipv6_gateway_wsl={dualStack} firewall_prerequisite=test_scoped_icmpv4_type3_allow_rule windows_windivert_gateway_host_path=E2E_STAGE_B_ONLY windows_server_same_topology=blocked_container_driver_install_single_host_lease_local");
+            Emit($"WSL_E2E_FULL_VERIFIED client_tun=True client_platform=True quic=True server_stack=wsl2_linux_kernel gateway_linux=True nat44=True tcp4_echo=True udp4_echo=True icmp4_echo=True icmp4_error=True policy_deny4=True client_rollback=True ipv6_host_e2e={dualStack} ipv6_gateway_wsl={dualStack} firewall_prerequisite=test_scoped_icmpv4_type3_and_icmpv6_type1_allow_rules windows_windivert_gateway_host_path=E2E_STAGE_B_ONLY windows_server_same_topology=blocked_container_driver_install_single_host_lease_local");
             testCompleted = true;
         }
         catch (Exception exception)
@@ -907,6 +920,28 @@ public sealed class WindowsL3WslClientEndToEndTests
                 catch (Exception exception)
                 {
                     firewallCleanup = "cleanup_error:" + exception.GetType().Name;
+                }
+            }
+            string firewallCleanupV6 = "not_added";
+            if (firewallRuleV6Added)
+            {
+                try
+                {
+                    await RunPowerShellAsync("Remove-NetFirewallRule -Name '" + firewallRuleV6Name + "' -ErrorAction SilentlyContinue");
+                    string firewallStateV6 = await RunPowerShellAsync("if (Get-NetFirewallRule -Name '" + firewallRuleV6Name + "' -ErrorAction SilentlyContinue) { 'present' } else { 'absent' }");
+                    if (firewallStateV6.Contains("absent", StringComparison.Ordinal))
+                    {
+                        firewallCleanupV6 = "removed_verified";
+                        Emit($"WSL_E2E_CLIENT_FIREWALL_RULE_REMOVED name={firewallRuleV6Name} absent=True");
+                    }
+                    else
+                    {
+                        firewallCleanupV6 = "still_present";
+                    }
+                }
+                catch (Exception exception)
+                {
+                    firewallCleanupV6 = "cleanup_error:" + exception.GetType().Name;
                 }
             }
             string ipv6FixtureCleanup = ipv6DefaultFixtureAdded ? "not_removed" : "not_added";
@@ -943,6 +978,10 @@ public sealed class WindowsL3WslClientEndToEndTests
             if (testCompleted && firewallRuleAdded && firewallCleanup != "removed_verified")
             {
                 throw new XunitException($"Temporary ICMPv4 firewall rule '{firewallRuleName}' cleanup was not verified (state={firewallCleanup}).");
+            }
+            if (testCompleted && firewallRuleV6Added && firewallCleanupV6 != "removed_verified")
+            {
+                throw new XunitException($"Temporary ICMPv6 firewall rule '{firewallRuleV6Name}' cleanup was not verified (state={firewallCleanupV6}).");
             }
             if (testCompleted && ipv6DefaultFixtureAdded && ipv6FixtureCleanup != "removed_verified")
             {
