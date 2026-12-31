@@ -186,6 +186,13 @@ def verify_archive(bundle: Path, archive_path: Path, files: dict[str, Path], man
     print(f"SMOKE PASS: archive hash, sidecar and {len(seen)} member contents verified")
 
 
+def manifest_executable_paths(manifest: dict, apps: list[dict], delivered_paths: set[str]) -> set[str]:
+    paths = {app["executable"] for app in apps} | delivered_paths
+    if manifest["platform"] != "windows":
+        paths.add("service/tsubasa-server-service.sh")
+    return paths
+
+
 def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) -> None:
     check(manifest.get("schemaVersion") == 1, "unsupported manifest schemaVersion")
     check(manifest.get("kind") == EXPECTED_KIND, f"unexpected manifest kind: {manifest.get('kind')}")
@@ -247,7 +254,7 @@ def verify_manifest(bundle: Path, files: dict[str, Path], manifest: dict, args) 
         entry = next(item for item in msquic_files if relative.endswith("/" + item["name"]))
         check(path.stat().st_size == entry["bytes"] and sha256_file(path) == entry["sha256"],
               f"MsQuic native pin mismatch: {relative}")
-    executable_paths = {app["executable"] for app in apps} | expected_delivered
+    executable_paths = manifest_executable_paths(manifest, apps, expected_delivered)
     if rid.startswith("win-"):
         wintun = native.get("wintun", {})
         check(wintun.get("version") == "0.14.1", "Windows manifest does not pin Wintun 0.14.1")

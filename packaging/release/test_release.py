@@ -74,6 +74,29 @@ class ArchiveTests(unittest.TestCase):
                 self.assertEqual(tool.uname, "")
                 self.assertEqual(tool.gname, "")
 
+    def test_archive_verification_requires_unix_service_helper_executable(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = root / "bundle"
+            write(bundle / "README.md", "hello\n")
+            write(bundle / "service" / "tsubasa-server-service.sh", "#!/bin/sh\n")
+            files = {"README.md": bundle / "README.md",
+                     "service/tsubasa-server-service.sh": bundle / "service" / "tsubasa-server-service.sh"}
+            manifest = {"platform": "linux"}
+            executable_paths = smoke.manifest_executable_paths(manifest, [{"executable": "cli/tsubasa"}], set())
+            self.assertIn("service/tsubasa-server-service.sh", executable_paths)
+            windows_paths = smoke.manifest_executable_paths({"platform": "windows"}, [{"executable": "cli/tsubasa.exe"}], set())
+            self.assertNotIn("service/tsubasa-server-service.sh", windows_paths)
+            archive = root / "bundle.tar.gz"
+            for mode, should_pass in ((0o644, False), (0o755, True)):
+                release_common.write_tar_gz(bundle, bundle.name, archive, {"service/tsubasa-server-service.sh": mode})
+                write(root / (archive.name + ".sha256"),
+                      hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + archive.name + "\n")
+                if should_pass:
+                    smoke.verify_archive(bundle, archive, files, manifest, executable_paths)
+                else:
+                    with self.assertRaises(smoke.SmokeFailure):
+                        smoke.verify_archive(bundle, archive, files, manifest, executable_paths)
 
 class InputsTests(unittest.TestCase):
     def test_release_inputs_are_consistent_with_repositories(self) -> None:
