@@ -1,84 +1,79 @@
 # Troubleshooting
 
-**English** | [简体中文](../zh-CN/troubleshooting.md) · [Documentation index](index.md)
+**English** | [简体中文](../zh-CN/troubleshooting.md) · [Documentation index](index.md) · [Quick start](quick-start.md)
 
-Use the error code and JSON path first. `tsubasa` exits `0` on success or clean shutdown, `1` for rejected configuration or runtime failure, and `2` for usage errors. Diagnostics have the form `error: <code> [<json-path>]: <message>` on stderr. Keep server and client in separate terminals while diagnosing.
+Start with the exact error code and JSON path printed on stderr: `error: <code> [<json-path>]: <message>`. Most failures are caught by `check-config` before any socket is bound. For complete flags see the [CLI reference](cli.md).
 
 ## First checks
 
-```text
-tsubasa help
-tsubasa check-config --config client.json
-tsubasa check-config --config client.json --check-secrets --trust-root ca.pem
-TsubasaSharp.ServerHost check-config --config server.json --allow-external-certificate-files
-TsubasaSharp.ServerHost token list --store tokens
+```bash
+tsubasa --help
+tsubasa check-config --config /abs/path/client.json
+tsubasa check-config --config /abs/path/client.json --check-secrets --trust-root /abs/path/ca.pem
+TsubasaSharp.ServerHost check-config --config /abs/path/server.json --allow-external-certificate-files
+TsubasaSharp.ServerHost check-config --config /abs/path/server.json --allow-external-certificate-files --secret-file-root /abs/path/secrets
 ```
 
-Plain `check-config` checks the document, not the live TLS connection. `--check-secrets` adds credential resolution and host composition for the client; the server does not need it. Add `--secret-file-root <dir>` only for secret references with `kind: "file"` (for example the client credential, server `privateKeyPassword`/`password`, or a certificate/key supplied as a secret); it does not apply to certificate/key `{ "path": "..." }` file references. Those paths are absolute. For `manualPem`/`manualPfx`, add `--allow-external-certificate-files` to server `check-config` and `serve` whether the material comes from a path or a secret. Add `--dns-trust-root <file>` for encrypted DNS.
+If the error is about credentials, encrypted DNS, a TUN adapter, or L3, add the corresponding flags shown in the [CLI reference](cli.md). `check-config` does not bind listeners or test connectivity.
 
-## Configuration errors
+## Configuration and absolute paths
 
-- **Unknown, duplicate, or malformed field:** the message includes `[$.path.to.field]`. Compare it with [Server configuration](server.md) or [Client configuration](client.md). JSON must be UTF-8, version 1, with no comments, trailing commas, wrong-case names, or raw secrets. The limit is 262,144 bytes and depth 32.
-- **A path is rejected:** paths must be absolute, and certificate/key files must pass the owner-only check.
-- **A flag is rejected:** `--tls12-compatibility` is cover-only and conflicts with `quicStream`; `--ephemeral-ports-for-testing` is not for deployment. The server needs `--allow-external-certificate-files` for `manualPem` and `manualPfx`. FEC switches that request unsupported modes (`tcpFec: false`/`--no-quic-fec-tcp` or `udpFec: true`/`--quic-fec-udp`) are rejected at validation.
+- `config.path_not_absolute`: a path field is relative or malformed. Every path in the JSON must be absolute. On Windows use forward slashes or doubled backslashes inside JSON string literals, for example `C:\\\\tsubasa\\\\pki\\\\server.pem`.
+- `error: --store must be an absolute directory path.`: the `token` command was given a relative `--store`. Use an absolute directory and the same path in `quicStream.tokenStoreDirectory`.
+- Unknown field, wrong-case name, duplicate key, comment, or trailing comma: the JSON is strict. Compare against the [server](server.md) or [client](client.md) examples instead of adding extra fields.
+- `client_host.unsupported_capability`: a `tun` section was supplied without explicit TUN flags. Plain `run` and `check-config` reject it; see [Windows TUN](windows-tun.md) or use the separate `l3` path.
+- Port or listener conflict: the cover listener must not collide on bind address and port. In `http3Exit`, `quicStream.bind:port` must equal one cover listener; in `legacyV0`, the QUIC UDP port is separate from the cover TCP port.
 
 ## Certificates and tokens
 
-**`host.quic_stream_credential_store_unavailable [$.quicStream.tokenStoreDirectory]`** — the token store directory does not exist. Issue a token before server `check-config` or `serve`; `token issue` creates the store when the parent permits private permissions. The server does not create it during config validation.
+| Symptom or code | What to check |
+| :--- | :--- |
+| `host.certificate_preflight_failed` | Certificate and private key are not owner-only, or unreadable. On Unix run `chmod 600` on both files. On Windows allow only the current user, `SYSTEM`, and `Administrators`. |
+| Manual certificate rejected | Pass `--allow-external-certificate-files` to both ServerHost `check-config` and `serve`. `manualPem` and `manualPfx` both need it. |
+| File secret rejected | Pass `--secret-file-root <dir>`. The secret must be a single owner-only file of at most 4096 bytes under that root. `store` references are not supported by the CLI. |
+| `host.quic_stream_credential_store_unavailable` | The `tokenStoreDirectory` does not exist or is not usable. Run `TsubasaSharp.ServerHost token issue --store <absolute-dir> --label <label>` first and use the same absolute directory in the config. |
+| Client authentication fails | Issue a new bearer token or rotate the old one, update the environment variable or secret file referenced by `credential`, and confirm the client `serverName` / endpoint host matches the certificate SAN. |
+| `UntrustedChain` from `check-config` | The host does not trust the private CA. Browsers and active probes will reject the certificate unless they trust that CA. This warning is not a readiness claim. |
 
-**`host.certificate_preflight_failed [$.certificate]`** — a certificate or key file is readable by another account or group. Restrict both files: on Unix run `chmod 600 /path/to/tsubasa/pki/server.pem /path/to/tsubasa/pki/server-key.pem` for the walkthrough layout; on Windows use the `icacls` commands in [Quick start: Protect the TLS files](quick-start.md#protect-the-tls-files). Allow only the current user, `SYSTEM`, and `Administrators`. ServerHost checks both the certificate and key ACLs, and the message can mention the private key even when the certificate file is the one with broad access; restricting only the folder is not enough.
+See [Server: Certificates](server.md#certificates) and [Quick start: Protect the TLS files](quick-start.md#protect-the-tls-files). ServerHost `--tls12-compatibility` is rejected with `quicStream` or `l3`; do not use it for a QUIC listener.
 
-**`check-config` warns `trust=UntrustedChain`** — this is expected for a private test CA. It does not stop the server, but browsers or probes that do not trust your CA reject the site. Clients must also receive your CA root with `--trust-root`; the leaf must match the hostname in the node endpoint (or `serverName`) and carry the `serverAuth` EKU.
+## Network and proxy failures
 
-**Missing `--allow-external-certificate-files`** — add it to both server `check-config` and `serve` when using `manualPem` or `manualPfx`.
-
-**Token rejected or `client_host.secret_invalid_format`** — make sure the environment variable or file contains the exact token printed by `server token issue` for that server, with no extra characters. If it was lost, issue a new token or rotate an existing credential and update the client reference.
-
-**Token store operation fails or is denied** — put the store in a private directory (Unix mode 700; Windows owner-only ACL) that your account controls. Shared repository or temp directories with broad inherited ACLs are refused. The store holds digests only; plaintext tokens cannot be recovered from it.
-
-**File secret rejected** — a secret reference with `kind: "file"` needs `--secret-file-root <dir>`; the file must be a single owner-only file of at most 4096 bytes under that root. Certificate/key `{ "path": ... }` references are absolute paths and do not use this root. The `store` secret kind is not supported by the CLI.
-
-## Transport and runtime
-
-**`cli.quic_stream_runtime_unavailable`** — the pinned MsQuic 2.6.5 OpenSSL runtime was not loaded. On Windows use the portable archive or a self-contained publish with `msquic.dll` copied beside the executable. A framework-dependent build may load an older `msquic.dll` from the .NET shared runtime before the app-local copy. On Linux use the portable archive (or place the staged `libmsquic.so.2` beside a self-contained publish) and install `libssl3t64` and `libnuma1`. On macOS use the matching `osx-arm64` or `osx-x64` portable archive (or place `libmsquic.dylib` plus its versioned aliases beside a self-contained publish). See [Install](install.md).
-
-**Client cannot connect or handshake fails** — check, in order: both sides use the same `quicStream.profile`; the LegacyV0 node endpoint uses the server `quicStream` UDP port (for example 8443), not the TCP cover port; the `http3Exit` endpoint uses the shared public cover host and port; TCP/UDP ports are open on the firewall; the client `--trust-root` matches the server certificate issuer; and the endpoint host or `serverName` matches the certificate SAN. For `http3Exit`, the client must first pass an unauthenticated cover GET probe; its TLS and HTTP/3 path has no fallback to TCP or HTTP/2.
-
-**QUIC-FEC/1 connection fails or a flow stalls** — both sides must opt in (`quicStream.fec.enabled: true` or `--quic-fec`), and the client must also set `quicStream.enableDatagrams: true`. The handshake must negotiate DATAGRAM with `MaxDatagramSendSize - 20 >= 64`; otherwise the connection fails closed before any bearer is sent. `tcpFec` must stay `true` and `udpFec` must stay `false` — UDP FEC is rejected at validation and UDP associations fail closed. `allowPlainFallback` retries plain v1 only when explicitly enabled and only on ALPN `0x178` before bearer. If both sides are configured and bulk flows still stall or fail, check the FEC reliability follow-up in [Status and limits](status.md) and see [QUIC-FEC/1](quic-fec.md).
-
-**`cli.dns_trust_root_required`** — encrypted DNS (`doh` or `dot`) needs `--dns-trust-root <file>`. The DNS trust root is separate from the QUIC `--trust-root`.
-
-**`cli.dns_host_rejected ... (bootstrap_required)`** — the CLI DNS schema has no bootstrap address for a hostname-based DoH/DoT upstream. Use an IP literal in the `doh` URL or `dot.host` today. The client never falls back to the OS resolver.
-
-**Domain targets fail while IP targets work** — domain targets require `dns.mode: custom`; in the default `system` mode use absolute IP destinations (SOCKS5 may send IP literals). Every resolved A/AAAA is re-evaluated by policy. If a rule needs a fact that is missing, it is skipped. `fakeIp` is schema-only and is rejected with `cli.dns_fakeip_unsupported`.
-
-**UDP does not work** — both peers must opt in: client `quicStream.enableDatagrams: true` and server `quicStream.udpExit.allow`, both on `legacyV0`; `http3Exit` rejects UDP. The server UDP allowlist is separate from the TCP list. If DATAGRAM is not negotiated, SOCKS5 UDP ASSOCIATE is unavailable and fails closed. Even when enabled, loss, reordering, and drops are expected because there is no retry or fragmentation; there is no reliable fallback. On Linux set `net.core.rmem_max >= 32 MiB` for high-throughput UDP.
+- **Connection refused or timed out:** confirm the server is running, the client endpoint uses the correct profile and port, and the host firewall allows TCP and UDP as required. `legacyV0` uses the cover TCP port and a separate QUIC UDP port; `http3Exit` uses one shared port.
+- **TLS or certificate name error:** check the endpoint host, `serverName`, certificate SAN/`serverAuth` EKU, and the exact `--trust-root` passed to `run` or `check-config --check-secrets`.
+- **HTTP 407 or SOCKS5 authentication required:** the local proxy has no user/password layer; only applications configured to use it reach the loopback listener. Bind is loopback-only and not a LAN-sharing proxy.
+- **Domain names fail under `dns.mode: system`:** domain targets require `dns.mode: custom` in the CLI. With `system` mode use IP literals. See [Client: DNS](client.md#dns).
+- **Encrypted DNS fails with `bootstrap_required`:** hostname-based DoH/DoT has no bootstrap address field. Use an IP literal in the `doh` URL or `dot.host`. Pass a separate `--dns-trust-root` that actually trusts the DNS endpoint certificate.
+- **`cli.dns_fakeip_unsupported`:** Fake-IP is schema-only and rejected by the CLI.
+- **UDP unavailable:** UDP requires LegacyV0, client `quicStream.enableDatagrams: true`, server `quicStream.udpExit.allow` matching the destination and port, and successful DATAGRAM negotiation. `http3Exit` and `quicStream.fec.enabled` do not open UDP exits.
+- **QUIC-FEC/1 not connecting:** both sides need `fec.enabled: true`, the client also needs `enableDatagrams: true`, and `tcpFec`/`udpFec` must stay `true`/`false`. A failed plain retry is not automatic. See [QUIC-FEC/1](quic-fec.md).
+- **QUIC-UDP-FEC/1 rejected:** it is LegacyV0 only, cannot be combined with `fec.enabled` or `http3Exit`, and needs `udpExit.allow`. See [QUIC-UDP-FEC/1](quic-udp-fec.md).
 
 ## TUN, system proxy, and tuning
 
-**`client_host.unsupported_capability [$.tun]`** — plain `run` and `check-config` reject a configured `tun` section. Use TUN only with `run --tun-adapter <name> --tun-state-dir <dir>` plus a valid IPv4 `split` or `full` config with `includeIpv6: false`, Wintun, and elevation. TUN also rejects custom DNS (`cli.tun_dns_unsupported`), `systemProxy.enabled` (`cli.tun_system_proxy_unsupported`), and `--rule-set-store` (`cli.tun_rule_set_unsupported`). It is numeric IPv4 TCP only.
+- **`client_host.unsupported_capability` with `tun`:** legacy TUN needs Windows plus explicit `run --tun-adapter <name> --tun-state-dir <abs-dir>`, a valid Wintun 0.14.1 DLL, and elevation. TUN rejects custom DNS, `systemProxy.enabled`, and `--rule-set-store`. All automated TUN tests are injected-double only; no live Wintun/route path is qualified. See [Windows TUN](windows-tun.md).
+- **TUN state or adapter errors:** use an absolute, non-reparse `--tun-state-dir`, ensure the named adapter exists or pass `--tun-create` with the official DLL, and do not run two clients against the same state directory. See the [Windows TUN](windows-tun.md) and [Client: Windows TUN opt-in](client.md#windows-tun-opt-in).
+- **System proxy flags rejected:** `--system-proxy-consent` and `--system-proxy-app-data` are valid only when `systemProxy.enabled` is true or for restore/recover. macOS also requires `--system-proxy-service`. An interrupted transaction may block a new start until `tsubasa system-proxy-recover` is run with the same consent arguments. Real OS proxy mutation is not verified. See [Protocols and modes: System proxy](protocols.md#system-proxy).
+- **`network-tuning` fails:** it is Linux-only; `apply` and `restore` require effective root plus `--consent`. It changes only `net.ipv4.tcp_wmem` and `net.ipv4.tcp_rmem` maxima (up to 32 MiB) and never touches `net.core.*`. If the host changed sysctls externally, status may report `applied_inactive`; apply again or restore. See [Linux network tuning](protocols.md#linux-network-tuning).
+- **High UDP throughput is clipped:** on Linux set `net.core.rmem_max >= 32 MiB` yourself. Tsubasa-Sharp never writes `net.core.*`; `network-tuning` manages only TCP memory settings.
 
-**`cli.tun_relay_unavailable`** — the selected exit has not reported a connected relay endpoint yet, so TUN has nothing to protect. Ensure the client can connect first and retry. **`tun.state_locked`** means another TUN host is using the state directory. **Rollback or recovery failure** retains the journal and exits nonzero; rerun explicitly with the same state directory while the adapter exists. There is no service or crash auto-restore. Full details: [Windows TUN opt-in](windows-tun.md).
+## L3
 
-**System proxy consent error** — set `systemProxy.enabled: true` and pass both `--system-proxy-consent <windows|linux-gnome|macos>` and `--system-proxy-app-data <existing-absolute-directory>`; macOS also needs `--system-proxy-service <name>`. Do not pass consent flags when the config disables systemProxy. If a previous run left a journal, start is refused until you run `system-proxy-recover` with the same arguments. Real OS proxy mutation is not verified.
+| Code or symptom | What to check |
+| :--- | :--- |
+| `cli.l3_config_required` / `cli.l3_opt_in_required` | An `l3` section and the flags must agree. Pass `--l3 --l3-state-dir <absolute-directory>` to `check-config` and `run`; `run` also needs `--trust-root`. |
+| `host.l3_tls12_conflict` | Remove `--tls12-compatibility` when `l3` is configured. |
+| `host.l3_platform_unsupported` | Server L3 is only composed for Linux, macOS 14+, and Windows with a WinDivert directory. Check the platform and required fields. |
+| `l3.rollback_failed` / `l3.recovery_failed` | Stop and resolve the reported TUN/route/journal transaction before starting again. Do not delete an active state directory. |
+| Windows server L3 fails preflight | Supply an absolute `l3.winDivertDllDirectory` containing WinDivert 2.2.2. `serve` verifies the pinned DLL/SYS digests and Authenticode; `check-config` checks syntax only. WinDivert is not WFP kernel NAT and release/LGPL approval is pending. |
+| L3 does not pass on one machine or full-tunnel is unproven | Read the platform limits and evidence in [QUIC-L3/1 host opt-in](l3-host.md) and [Status and limits](status.md). Do not use `tun` flags for L3. |
 
-**`network-tuning` fails** — it is Linux-only, and `apply`/`restore` need effective root plus `--consent`. It only changes `net.ipv4.tcp_wmem` and `net.ipv4.tcp_rmem` maxima (up to 32 MiB), never `net.core.*`, never runs from `run` or `check-config`, and has no automatic restore. Run `network-tuning status` to inspect the current state; tests use a fake filesystem only.
+## Getting more detail
 
-## Policy and proxy use
-
-**Server refuses a destination** — server allowlists accept numeric CIDRs and ports only, default-deny, and have no wildcard or `/0`. TCP and UDP are authorized independently. Add the exact destination range and port, or test with an allowed destination. No DNS is performed at the exit.
-
-**Client policy blocks or routes unexpectedly** — rules are ordered first-match; `route` needs a valid pool, while `block`/`reject` forbid a pool. `ruleSet` must be declared in `ruleSetIds`. Protected ranges cannot be sent to a remote exit. Reproduce with `tsubasa simulate-policy --config client.json --facts facts.json`; the offline report explains matched and skipped rules. Synthetic facts are caller-supplied and do not perform DNS; a simulated route is not authorization to connect.
-
-**Application ignores the proxy** — Tsubasa-Sharp does not transparently capture traffic by default. Configure the application with HTTP proxy or SOCKS5 proxy `127.0.0.1:7890`, or test with `curl.exe -x http://127.0.0.1:7890 -I https://1.1.1.1/`. The listener is loopback-only; LAN sharing is rejected. TUN capture is a separate explicit Windows mode.
-
-**`curl` reports a certificate error for the destination** — that TLS session is between `curl` and the destination through the tunnel; Tsubasa-Sharp carries raw TCP bytes and does not replace the destination certificate. Use a destination whose certificate matches its name, or use `-k` only for a deliberate test.
-
-## Reporting a problem
-
-Include the command, exit code, the `error: <code> [<json-path>]: ...` line, operating system and architecture, whether you used a portable archive or a source build, and the relevant non-secret config snippet. **Redact** bearer tokens, private keys, certificate passwords, and environment values. Do not attach token plaintext or a `bearer-tokens.json` store.
-
-For limits on what has actually been verified, see [Status and limits](status.md).
+- [CLI reference](cli.md) for every flag and range.
+- [Server configuration](server.md) and [Client configuration](client.md) for schema details.
+- [Security and trust](security.md) for permissions, tokens, and trust limits.
+- [Status and limits](status.md) for what is verified and what is not.
 
 ---
 

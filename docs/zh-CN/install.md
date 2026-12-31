@@ -3,7 +3,7 @@
 **简体中文** | [English](../en/install.md) · [文档索引](index.md)
 
 > [!IMPORTANT]
-> 版本元数据现为 **1.0.0**，并已提供 Windows x64、Linux x64/arm64 与 macOS x64/arm64 的可复现便携归档。它们是未签名便携归档，不是安装器、MSI/DEB/RPM/PKG 软件包、系统服务，也不是带标签/已发布的 GitHub Release。Android 与 iOS 是分别标注的预览产物：调试签名 APK 与未签名模拟器应用，不声明设备运行时验证。不声明生产资格。
+> 版本元数据为 **1.0.0**，CI 会构建 Windows x64、Linux x64/arm64 与 macOS x64/arm64 的可复现便携归档，以及分别标注的 Android 调试签名预览和 iOS 模拟器预览。它们是未签名便携归档，不是安装器、MSI/DEB/RPM/PKG 软件包、系统服务，也不是带标签/已发布的 GitHub Release。不声明生产资格。
 
 ## 需要什么
 
@@ -12,25 +12,25 @@
 | **便携归档** | Windows x64 为 `tsubasa-sharp-1.0.0-<rid>.zip`，Linux/macOS 为 `.tar.gz`。每个归档包含版本 1.0.0 的自包含 CLI、ServerHost 与 Desktop 预览，目标机无需另行安装 .NET 运行时。 |
 | **.NET SDK 11.0.101** | 由 `global.json` 固定；项目目标为 `net11.0`。仅在从源码构建或打包时需要。 |
 | **Python 3.10+** | 每个归档内的 `smoke.py`、`scripts/ci/stage-msquic.py`、文档检查与打包辅助脚本使用。归档 smoke 仅用标准库。 |
-| **PowerShell 7**（`pwsh`） | 可选：仅用于兼容保留的 `packaging/windows-x64/build.ps1` 与 `smoke.ps1`。 |
+| **PowerShell 7**（`pwsh`） | 可选：仅用于兼容保留的 `packaging/windows-x64/build.ps1` 与 `smoke.ps1` 包装脚本。 |
 | **MsQuic 2.6.5 OpenSSL 运行时** | 每个桌面归档都在应用本地附带 `msquic.dll`、`libmsquic*.so*` 或 `libmsquic*.dylib`；不提交到 git。Linux 还需要系统包 `libssl3t64` 与 `libnuma1`（Ubuntu 24.04 名称）。固定的 macOS dylib 部署目标为 macOS 13。 |
-| **TLS 材料** | 服务器证书与私钥，以及给客户端使用的 PEM 信任根包。见[服务器配置](server.md#certificates)。 |
-| **Wintun 0.14.1**（可选） | Windows 归档在每个应用旁暂存 `wintun.dll`，供显式 Windows TUN 启用；普通代理使用与归档 smoke 不会加载它。 |
+| **TLS 材料** | 服务器证书与私钥，以及给客户端使用的 PEM 信任根包。见[服务器配置](server.md#证书)。 |
+| **Wintun 0.14.1**（可选） | Windows 归档在每个应用旁暂存 `wintun.dll`，供显式旧版 Windows TUN 启用；普通代理使用与归档 smoke 不会加载它。L3 Windows 客户端后端通过自己的显式 L3 启用项使用同一驱动。 |
 
 ### 平台状态
 
 | 平台 | 分发与支持 |
 | :--- | :--- |
-| **Windows x64** | `tsubasa-sharp-1.0.0-win-x64.zip`（CLI、ServerHost、Desktop 预览），应用本地附带 MsQuic 2.6.5 OpenSSL 与 Wintun 0.14.1。本分支上的 v1.0.0 本地验证运行了完整 Windows 归档 smoke 与回环流程；见[状态与限制](status.md)。不是安装器或系统服务。 |
-| **Linux x64 / arm64** | `tsubasa-sharp-1.0.0-linux-x64.tar.gz` 与 `tsubasa-sharp-1.0.0-linux-arm64.tar.gz`（CLI、ServerHost、Desktop 预览），附带固定的 MsQuic `.so` 文件与可执行权限。需要 `libssl3t64` 与 `libnuma1`。`packaging` CI 任务会在对应的 Ubuntu 运行器上运行 x64 与 arm64 归档。不声明 Linux 运维/生产资格。 |
-| **macOS x64 / arm64** | `tsubasa-sharp-1.0.0-osx-x64.tar.gz` 与 `tsubasa-sharp-1.0.0-osx-arm64.tar.gz`（CLI、ServerHost、Desktop 预览），附带固定、自构建的 MsQuic 2.6.5 dylib（macOS 13 部署目标）。`packaging` CI 任务会在 macOS 15 arm64/Intel 上分别运行两者。归档未签名且未公证；不提供 `.app` 应用包、安装器或服务。 |
-| **Windows ARM64** | 不在 v1.0.0 分发矩阵内。源码构建/交叉构建支持仍见开发文档。 |
-| **Android 预览** | CI 将现有 Release APK 打包为 `tsubasa-sharp-1.0.0-android-preview.zip`，明确标注为 `android-debug-signature`，不是发布签名，也不可用于 Play 上架。仅执行构建、签名、16 KB 对齐、badging 与固定原生库检查；**不声明设备或模拟器运行时验证**。 |
-| **iOS 模拟器预览** | CI 将现有未签名 `iossimulator-arm64` `.app` 与内嵌数据包隧道 `.appex` 打包为 `tsubasa-sharp-1.0.0-ios-simulator-unsigned.zip`。仅托管测试/构建/静态 bundle 检查；**不声明 Apple 签名、provisioning profile、真机 IPA、App Store 上传或设备/模拟器运行时验证**。 |
+| **Windows x64** | `tsubasa-sharp-1.0.0-win-x64.zip`（CLI、ServerHost、Desktop 预览），应用本地附带 MsQuic 2.6.5 OpenSSL 与 Wintun 0.14.1。`packaging` CI 任务运行完整 Windows 归档 smoke，包括回环流程。不是安装器或系统服务。 |
+| **Linux x64 / arm64** | `tsubasa-sharp-1.0.0-linux-x64.tar.gz` 与 `tsubasa-sharp-1.0.0-linux-arm64.tar.gz`（CLI、ServerHost、Desktop 预览），附带固定的 MsQuic `.so` 文件与可执行权限。需要 `libssl3t64` 与 `libnuma1`。`packaging` CI 任务在对应 Ubuntu 运行器上运行两个 RID。不声明 Linux 运维/生产资格。 |
+| **macOS x64 / arm64** | `tsubasa-sharp-1.0.0-osx-x64.tar.gz` 与 `tsubasa-sharp-1.0.0-osx-arm64.tar.gz`（CLI、ServerHost、Desktop 预览），附带固定、自构建的 MsQuic 2.6.5 dylib（macOS 13 部署目标）。`packaging` CI 任务在 macOS 15 arm64/Intel 上分别运行两者。归档未签名且未公证；不提供 `.app` 应用包、安装器或服务。 |
+| **Windows ARM64** | 不在 v1.0.0 分发矩阵内。源码构建/交叉构建支持仍见[开发与测试](development.md)。 |
+| **Android 预览** | CI 将 Release APK 打包为 `tsubasa-sharp-1.0.0-android-preview.zip`，明确标注为 `android-debug-signature`，不是发布签名，也不可用于 Play 上架。仅执行构建、签名、16 KB 对齐、badging 与固定原生库检查；**不声明设备或模拟器运行时验证**。 |
+| **iOS 模拟器预览** | CI 将未签名 `iossimulator-arm64` `.app` 与内嵌数据包隧道 `.appex` 打包为 `tsubasa-sharp-1.0.0-ios-simulator-unsigned.zip`。仅托管测试/构建/静态 bundle 检查；**不声明 Apple 签名、provisioning profile、真机 IPA、App Store 上传或设备/模拟器运行时验证**。 |
 
 ## 方式 A：使用便携归档（推荐）
 
-v1.0.0 打包流水线受跟踪于 [`packaging/release/`](../../packaging/release/README.md)。CI 由 `packaging`、`android-build` 与 `ios-build` 任务上传产物，`release-index` 任务校验全部七个资产并生成 `release-manifest.json` 与顶层 `SHA256SUMS`。请从你准备使用的确切提交对应的工作流运行中下载当前 RID 的产物。
+v1.0.0 打包流水线受跟踪于 [packaging/release](../../packaging/release/README.md)。目前没有可下载的带标签发布版本；请从你准备使用的确切提交对应的 CI 运行的 `release-index` 产物中取得当前 RID 的归档。`packaging`、`android-build` 与 `ios-build` 任务上传产物，`release-index` 校验全部七个资产并生成 `release-manifest.json` 与顶层 `SHA256SUMS`。
 
 | 目标 | 归档 |
 | :--- | :--- |
@@ -46,14 +46,14 @@ v1.0.0 打包流水线受跟踪于 [`packaging/release/`](../../packaging/releas
 
 ```text
 tsubasa-sharp-1.0.0-<rid>/
-  cli/       tsubasa[.exe] + 自包含运行时 + 固定的 MsQuic 文件
-  server/    TsubasaSharp.ServerHost[.exe] + 自包含运行时 + 固定的 MsQuic 文件
-  desktop/   TsubasaSharp.Desktop[.exe] + 自包含运行时 + 固定的 MsQuic 文件
-  config/    server.example.json、client.example.json
-  licenses/  AGPL-3.0-only 许可证、THIRD-PARTY-NOTICES、MsQuic/OpenSSL 来源、
-             NuGet/INDEX.md 与 NuGet/<package>/<version>/ 许可证文本及 NOTICE.txt
-  manifest.json、sbom.cdx.json、SHA256SUMS
-  README.md、smoke.py
+  cli/       tsubasa[.exe] + self-contained runtime + pinned MsQuic files
+  server/    TsubasaSharp.ServerHost[.exe] + self-contained runtime + pinned MsQuic files
+  desktop/   TsubasaSharp.Desktop[.exe] + self-contained runtime + pinned MsQuic files
+  config/    server.example.json, client.example.json
+  licenses/  AGPL-3.0-only license, THIRD-PARTY-NOTICES, MsQuic/OpenSSL provenance,
+             NuGet/INDEX.md + NuGet/<package>/<version>/ license texts and NOTICE.txt
+  manifest.json, sbom.cdx.json, SHA256SUMS
+  README.md, smoke.py
 ```
 
 Windows 归档还包含 `smoke.ps1`；桌面归档在每个 Windows 应用旁带有 `wintun.dll`。在解压目录内验证：
@@ -62,11 +62,14 @@ Windows 归档还包含 `smoke.ps1`；桌面归档在每个 Windows 应用旁带
 python smoke.py
 ```
 
-它会检查每个 `SHA256SUMS` 条目、清单负载哈希、逐包 NuGet 许可证与 SBOM 声明（不允许 `NOASSERTION`）、配置模板、CycloneDX SBOM 引用、原生固定值与二进制架构，随后运行归档内 CLI `help`、ServerHost `--help`、客户端模板 `check-config`，以及仅使用临时合成 PKI/令牌的本地 SOCKS5 -> QUIC-STREAM/1 -> TCP echo 回环流程。使用 `python smoke.py --skip-loopback` 可只做静态与命令检查，不启动本地进程。Desktop 预览在这里只做静态验证，smoke 不会启动 GUI；请在图形会话中启动它（并按开发文档运行 Desktop 测试项目）。
+它会检查每个 `SHA256SUMS` 条目、清单负载哈希、逐包 NuGet 许可证与 SBOM 声明（不允许 `NOASSERTION`）、配置模板、CycloneDX SBOM 引用、原生固定值与二进制架构，随后运行归档内 CLI `help`、ServerHost `--help`、客户端模板 `check-config`，以及仅使用临时合成 PKI/令牌的本地 SOCKS5 -> QUIC-STREAM/1 -> TCP echo 回环流程。使用 `python smoke.py --skip-loopback` 可只做静态与命令检查，不启动本地进程。Desktop 预览在这里只做静态验证，smoke 不会启动 GUI；请在图形会话中启动它。
+
+> [!WARNING]
+> 随附的 `server.example.json` 只是起始模板。其中相对的 `pki/...` 与 `example-tokens` 值**不是合法配置路径**：`check-config` 与 `serve` 要求绝对路径。运行 ServerHost 前请把三处都替换为绝对路径。客户端模板没有路径字段。
 
 Android 与 iOS 预览 zip 是独立产物，各自包含 `manifest.json`、`sbom.cdx.json`、`SHA256SUMS`、`licenses/` 与 README，不属于桌面归档。配置方式与全部运行时限制见 [Android 客户端基础](android-client.md) 与 [iOS 客户端基础](ios-client.md)。
 
-任何归档都不会安装 systemd 单元、Windows 服务、安装器、卸载器、自动更新、防火墙规则或修改操作系统代理。接下来请看[快速开始](quick-start.md)。
+任何归档都不会安装 systemd 单元、Windows 服务、安装器、卸载器、自动更新、防火墙规则，也不会修改操作系统代理或 DNS。接下来请看[快速开始](quick-start.md)。
 
 ## 方式 B：从源码构建与打包
 
@@ -96,12 +99,12 @@ python packaging/release/smoke.py \
   --archive artifacts/release/tsubasa-sharp-1.0.0-linux-x64.tar.gz
 ```
 
-`--rid` 接受 `win-x64`、`linux-x64`、`linux-arm64`、`osx-x64` 或 `osx-arm64`。构建器通过 `scripts/ci/stage-msquic.py` 暂存并校验固定的 MsQuic 输入，将每个应用自包含发布（`DebugType=None`、`DebugSymbols=false`、`PublishReadyToRun=false`），用固定文件替换运行时包自带的任何 MsQuic 二进制，复制许可证/模板/文档，并生成 `manifest.json`、`sbom.cdx.json`、`SHA256SUMS`、确定性归档与 `.sha256` 旁文件。`--native-dir`、`--offline`、`--archive` 与 `--dotnet` 供受控环境使用。代码树有未提交改动时默认拒绝构建；仅本地非再分发试验可传 `--allow-dirty`。
+`--rid` 接受 `win-x64`、`linux-x64`、`linux-arm64`、`osx-x64` 或 `osx-arm64`。构建器通过 `scripts/ci/stage-msquic.py` 暂存并校验固定的 MsQuic 输入，将每个应用自包含发布（`DebugType=None`、`DebugSymbols=false`、`PublishReadyToRun=false`），用固定文件替换运行时包自带的任何 MsQuic 二进制，复制许可证/模板，并生成 `manifest.json`、`sbom.cdx.json`、`SHA256SUMS`、确定性归档与 `.sha256` 旁文件。`--native-dir`、`--offline`、`--archive` 与 `--dotnet` 供受控环境使用。代码树有未提交改动时默认拒绝构建；仅本地非再分发试验可传 `--allow-dirty`。
 
 旧 Windows 入口保留为兼容包装：
 
 ```powershell
-pwsh -NoProfile -File packaging/windows-x64/build.ps1 `
+pwsh -NoProfile -File packaging/windows-x64/build.ps1 \
   -MsQuicPackage C:\path\to\Microsoft.Native.Quic.MsQuic.OpenSSL.2.6.5.nupkg
 ```
 
@@ -129,9 +132,11 @@ Copy-Item tmp/native-staged/msquic.dll out/cli/msquic.dll -Force
 | `server-key.pem` | `server.pem` 的私钥。 | 仅属主可读。 |
 | 令牌存储目录 | 保存仅含摘要的 `bearer-tokens.json`。 | 仅属主可访问（目录 700）。 |
 
-在 Unix 上运行 `chmod 600 pki/server.pem pki/server-key.pem` 并保持令牌目录为 `700`。在 Windows 上，把两个 TLS 文件与令牌存储 ACL 限制为当前用户、`SYSTEM` 与 `Administrators`；ServerHost 会直接检查证书与密钥权限，并拒绝过宽的 ACL（即使证书文件权限过宽，错误也可能指向私钥）。可直接复制的 `icacls` 命令见[快速开始：保护 TLS 文件](quick-start.md#protect-the-tls-files)。
+服务端 JSON 中的路径（`certificate.certificate.path`、`certificate.privateKey.path`、`quicStream.tokenStoreDirectory`、`l3.tokenStoreDirectory`、`l3.stateDirectory`，以及适用时的 cover `rootDirectory` 与 `stateDirectory`）必须是**绝对路径**。证书/私钥路径直接解析，不使用 `--secret-file-root`。`token issue --store` 参数也必须是绝对路径。
 
-为本演练从自有 CA 或公共 CA 获取证书（manual PEM 文件）。schema 也支持 `acme`，ServerHost 也组合了带显式同意设置的宿主自有 ACME 生命周期，但公共 CA 签发与实时 DNS 验证尚未资格验证，也没有专用 ACME CLI 管理。见[服务器配置](server.md#certificates)。
+在 Unix 上运行 `chmod 600 pki/server.pem pki/server-key.pem` 并保持令牌目录为 `700`。在 Windows 上，把两个 TLS 文件与令牌存储 ACL 限制为当前用户、`SYSTEM` 与 `Administrators`；ServerHost 会直接检查证书与密钥权限并拒绝过宽的 ACL（即使证书文件权限过宽，错误也可能指向私钥）。可直接复制的 `icacls` 命令见[快速开始：保护 TLS 文件](quick-start.md#保护-tls-文件)。
+
+为本演练从自有 CA 或公共 CA 获取证书（manual PEM 文件）。schema 也支持 `manualPfx`、`selfSigned`（`acknowledgeRisk: true`，临时且高风险）与 `acme`；ServerHost 组合了带显式同意设置的宿主自有 ACME 生命周期，但公共 CA 签发与实时 DNS 验证尚未资格验证，也没有专用 ACME CLI 管理。见[服务器配置](server.md#证书)。
 
 ## 验证二进制
 
@@ -140,18 +145,19 @@ Copy-Item tmp/native-staged/msquic.dll out/cli/msquic.dll -Force
 .\server\TsubasaSharp.ServerHost.exe --help
 ```
 
-Unix 上使用 `./cli/tsubasa help` 与 `./server/TsubasaSharp.ServerHost --help`。`tsubasa` 成功或干净退出返回 `0`，配置或运行时检查失败返回 `1`，用法错误返回 `2`。错误以 `error: <code> [<json-path>]: <message>` 写到 stderr。
+Unix 上使用 `./cli/tsubasa help` 与 `./server/TsubasaSharp.ServerHost --help`。`tsubasa` 成功或干净退出返回 `0`，配置或运行时检查失败返回 `1`，用法错误返回 `2`。错误以 `error: <code> [<json-path>]: <message>` 写到 stderr。完整命令与参数列表见 [CLI 参考](cli.md)。
 
 ## 可选扩展
 
-- **Windows TUN：** `wintun.dll`（0.14.1）已暂存在每个 Windows 应用旁；显式 TUN 模式仍需管理员权限终端、配置和系统侧设置。归档 smoke 不会执行它。见 [Windows TUN 启用](windows-tun.md)。
+- **Windows TUN（旧版）：** `wintun.dll`（0.14.1）已暂存在每个 Windows 应用旁；显式 TUN 模式仍需管理员权限终端、配置和系统侧设置。归档 smoke 不会执行它。见 [Windows TUN 显式启用](windows-tun.md)。
+- **QUIC-L3/1 原始 IP 宿主：** 客户端使用显式 `l3` 配置与 `--l3 --l3-state-dir`；服务端使用 Linux 或 macOS 14+ 内核网关，或带操作者提供 WinDivert 2.2.2 的 Windows WinDivert Model R2 网关。见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
 - **系统代理：** 不需要额外二进制；需要配置与单次运行的同意标志。尚未验证真实操作系统代理变更。
-- **Linux 网络调优：** `network-tuning apply/restore` 需要 root 加 `--consent`；见[协议与平台辅助](protocols.md#platform-helpers-explicit-opt-in)。
+- **Linux 网络调优：** `network-tuning apply/restore` 需要 root 加 `--consent`；见[协议与模式](protocols.md#linux-网络调优)。
 - **系统服务：** 不提供。ServerHost 与 CLI 都是前台进程；仅在你审阅其前台生命周期与安全要求后，才使用自己的服务管理器。
 
 ## 后续步骤
 
-继续阅读[快速开始](quick-start.md)，或阅读[服务器配置](server.md)与[客户端配置](client.md)。
+继续阅读[快速开始](quick-start.md)，在 [CLI 参考](cli.md)中查询参数，或阅读[服务器配置](server.md)与[客户端配置](client.md)。
 
 ---
 
