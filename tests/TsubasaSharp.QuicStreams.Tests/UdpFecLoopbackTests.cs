@@ -116,6 +116,14 @@ public sealed class UdpFecLoopbackTests
         Assert.Equal(1, internalFlow.UdpFecSender.RepairSymbolsSent);
         Assert.Equal(1, internalFlow.UdpFecReceiver.PlainDelivered);
         Assert.Equal(1, internalFlow.UdpFecReceiver.DirectDelivered + internalFlow.UdpFecReceiver.RecoveredDelivered);
+        // ReceiveAsync completes when the first copy is delivered; the independent replicated copy can
+        // still be in the QUIC receive path. Wait for both receivers to process it before inspecting
+        // the counters, otherwise the duplicate-drop assertions race the second datagram.
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => internalFlow.UdpFecReceiver.DuplicateDrops >= 1
+                && harness.Server.GetUdpFecDiagnosticsForTesting(flowTag)?.DuplicateDrops >= 1,
+            TimeSpan.FromSeconds(5)),
+            "Both receivers did not process the replicated tail copy in time.");
         Assert.Equal(1, internalFlow.UdpFecReceiver.DuplicateDrops);
         Assert.Equal(0, internalFlow.UdpFecReceiver.MalformedDrops);
         QuicStreamSessionServer.UdpFecFlowDiagnostics server = harness.Server.GetUdpFecDiagnosticsForTesting(flowTag)!.Value;
