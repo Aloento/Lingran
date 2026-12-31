@@ -118,7 +118,24 @@ public sealed class L3LinuxEndToEndIntegrationTests
 
             string phase1Result = await WaitForFirstFileAsync([phase1Path, clientFailurePath], "client traffic phase marker", 180_000);
             if (phase1Result == clientFailurePath)
-                Assert.Fail("Client role failed during traffic:\n" + await ReadTextBoundedAsync(clientFailurePath) + "\nGateway server statistics: " + gateway.Server.Statistics);
+            {
+                string diagnostics = "\nGateway server statistics: " + gateway.Server.Statistics;
+                try
+                {
+                    L3CommandResult nft = await RunAsync(nftPath, "list", "ruleset");
+                    string nftText = nft.StandardOutput + nft.StandardError;
+                    diagnostics += "\nGateway nft ruleset (tail): " + (nftText.Length <= 3000 ? nftText : nftText[^3000..]);
+                }
+                catch (Exception diagnosticError) { diagnostics += "\nnft_diag_error=" + diagnosticError.GetType().Name; }
+                try
+                {
+                    L3CommandResult probe = await RunAsync("/bin/sh", "-c", "cat /proc/net/nf_conntrack 2>/dev/null | tail -n 25; echo __SNMP6__; grep -E '^(Icmp6|Udp6)' /proc/net/snmp6 2>/dev/null; echo __MODULES__; ls /lib/modules/$(uname -r)/kernel/net/netfilter 2>/dev/null | head -n 40");
+                    string probeText = probe.StandardOutput + probe.StandardError;
+                    diagnostics += "\nConntrack/SNMP6/modules: " + (probeText.Length <= 3000 ? probeText : probeText[^3000..]);
+                }
+                catch (Exception diagnosticError) { diagnostics += "\nnet_diag_error=" + diagnosticError.GetType().Name; }
+                Assert.Fail("Client role failed during traffic:\n" + await ReadTextBoundedAsync(clientFailurePath) + diagnostics);
+            }
 
             L3QuicServerStatistics stats = gateway.Server.Statistics;
             await WaitUntilAsync(() =>

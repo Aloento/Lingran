@@ -138,6 +138,15 @@ jobs:
           & wsl.exe -d Ubuntu-24.04 -- bash $setup --root /opt/tsubasa --archive $archive --msquic $msquic
           if ($LASTEXITCODE -ne 0) { throw "Linux test build failed: $LASTEXITCODE" }
 
+      - name: Probe WSL2 kernel IPv6 conntrack and nft NAT facilities
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $cmd = "uname -r; K=/boot/config-`$(uname -r); (zcat /proc/config.gz 2>/dev/null || cat `$K 2>/dev/null || true) | grep -E '^CONFIG_(NF_CONNTRACK|NF_NAT|NF_TABLES|NFT_|IP6_NF_|NF_DEFRAG_IPV6)' | sort; echo __MODULES__; ls /lib/modules/`$(uname -r)/kernel/net/netfilter 2>/dev/null | head -60; echo __SNMP6__; grep -E '^(Icmp6|Udp6)' /proc/net/snmp6 2>/dev/null | head -20"
+          & wsl.exe -d Ubuntu-24.04 -- bash -lc $cmd
+          exit 0
+
       - name: Run Windows client socket E2E against WSL2 Linux kernel gateway
         shell: pwsh
         env:

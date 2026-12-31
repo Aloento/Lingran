@@ -287,6 +287,43 @@ public sealed class WindowsL3WslClientEndToEndTests
         return last;
     }
 
+    private static async Task<string> CaptureRawIcmp6Async(Socket raw, CancellationToken cancellationToken)
+    {
+        byte[] buffer = new byte[4096];
+        string last = "no_icmpv6_received";
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            int length;
+            try { length = await raw.ReceiveAsync(buffer, SocketFlags.None, cancellationToken); }
+            catch (OperationCanceledException) { return last + " (capture_timeout)"; }
+            catch (SocketException exception) { return "raw_receive_error=" + exception.SocketErrorCode; }
+            int offset = 0;
+            if (length >= 40 && (buffer[0] >> 4) == 6) offset = 40;
+            if (length < offset + 8) { last = "short_icmpv6_len=" + length; continue; }
+            byte type = buffer[offset];
+            byte code = buffer[offset + 1];
+            var description = new StringBuilder();
+            description.Append("len=").Append(length).Append(" icmpv6_offset=").Append(offset)
+                .Append(" type=").Append(type).Append(" code=").Append(code);
+            int quoted = offset + 8;
+            if (quoted + 40 <= length && (buffer[quoted] >> 4) == 6)
+            {
+                description.Append(" quoted_src=").Append(new IPAddress(buffer.AsSpan(quoted + 8, 16)))
+                    .Append(" quoted_dst=").Append(new IPAddress(buffer.AsSpan(quoted + 24, 16)))
+                    .Append(" quoted_proto=").Append(buffer[quoted + 6]);
+                if (quoted + 44 <= length)
+                {
+                    int sports = quoted + 40;
+                    description.Append(" quoted_sport=").Append((buffer[sports] << 8) | buffer[sports + 1])
+                        .Append(" quoted_dport=").Append((buffer[sports + 2] << 8) | buffer[sports + 3]);
+                }
+            }
+            last = description.ToString();
+            if (type == 1 && code == 4) return last;
+        }
+        return last;
+    }
+
     private static async Task<string> RunPowerShellAsync(string command, bool required = false)
     {
         try
@@ -742,19 +779,50 @@ public sealed class WindowsL3WslClientEndToEndTests
                     errorSocket6.Bind(new IPEndPoint(leaseV6, 0));
                     errorSocket6.Connect(new IPEndPoint(IPAddress.Parse(AllowedV6), UdpClosedPort));
                     byte[] buffer6 = new byte[128];
+                    Socket? rawIcmp6 = null;
+                    CancellationTokenSource? rawCts6 = null;
+                    Task<string>? rawTask6 = null;
+                    try
+                    {
+                        rawIcmp6 = new Socket(AddressFamily.InterNetworkV6, SocketType.Raw, (ProtocolType)58);
+                        rawIcmp6.Bind(new IPEndPoint(leaseV6, 0));
+                        rawCts6 = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                        rawTask6 = CaptureRawIcmp6Async(rawIcmp6, rawCts6.Token);
+                    }
+                    catch (SocketException exception)
+                    {
+                        rawTask6 = Task.FromResult("raw_socket_unavailable=" + exception.SocketErrorCode);
+                    }
+                    string udp6ErrorOutcome;
                     try
                     {
                         await errorSocket6.SendAsync(Encoding.UTF8.GetBytes("win-wsl-closed-port-v6"), SocketFlags.None);
                         using var cts6 = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                         _ = await errorSocket6.ReceiveAsync(buffer6, SocketFlags.None, cts6.Token);
+                        udp6ErrorOutcome = "unexpected_udp_reply";
                     }
-                    catch (SocketException exception) when (exception.SocketErrorCode == SocketError.ConnectionReset)
+                    catch (SocketException exception)
                     {
-                        icmpv6ErrorDelivered = true;
+                        udp6ErrorOutcome = "socket_error=" + exception.SocketErrorCode + ":" + exception.NativeErrorCode;
+                        icmpv6ErrorDelivered = exception.SocketErrorCode == SocketError.ConnectionReset;
                     }
                     catch (OperationCanceledException)
                     {
-                        throw new XunitException("Connected IPv6 UDP socket did not receive the translated ICMPv6 port-unreachable within 10s.");
+                        udp6ErrorOutcome = "receive_timeout_10s";
+                    }
+                    string rawObservation6 = "not_started";
+                    if (rawTask6 is not null)
+                    {
+                        try { rawObservation6 = await rawTask6.WaitAsync(TimeSpan.FromSeconds(3)); }
+                        catch (TimeoutException) { rawObservation6 = "raw_capture_still_waiting"; }
+                    }
+                    rawCts6?.Cancel();
+                    rawIcmp6?.Dispose();
+                    if (!icmpv6ErrorDelivered)
+                    {
+                        string fw6 = await RunPowerShellAsync("Get-NetFirewallRule -DisplayName '*ICMPv6*' | Select-Object DisplayName,Enabled,Profile,Direction,Action | Format-Table -AutoSize | Out-String -Width 240");
+                        string writes6 = string.Join(" || ", clientTunWrites.Where(w => w.Contains(" v6 ", StringComparison.Ordinal) && w.Contains("proto=58", StringComparison.Ordinal)).TakeLast(6));
+                        throw new XunitException($"Connected IPv6 UDP socket did not receive the translated ICMPv6 port-unreachable as WSAECONNRESET within 10s (outcome={udp6ErrorOutcome}; raw_icmpv6={rawObservation6}; client_tun_icmpv6_writes=[{writes6}]; client_stats={clientHost.Statistics}; firewall_icmpv6_rules={fw6.Trim()}).");
                     }
                 }
                 Assert.True(icmpv6ErrorDelivered, "Translated ICMPv6 port-unreachable was not surfaced to the Windows UDP socket as WSAECONNRESET.");
@@ -1024,6 +1092,30 @@ internal sealed class WindowsL3WslObservedClientTun(ITunDevice inner, Concurrent
                     if (quoted + quotedIhl + 4 <= data.Length)
                     {
                         int sports = quoted + quotedIhl;
+                        description.Append(" quoted_sport=").Append((data[sports] << 8) | data[sports + 1])
+                            .Append(" quoted_dport=").Append((data[sports + 2] << 8) | data[sports + 3]);
+                    }
+                }
+            }
+        }
+        else if (data.Length >= 40 && (data[0] >> 4) == 6)
+        {
+            byte next = data[6];
+            description.Append(" v6 src=").Append(new IPAddress(data.Slice(8, 16)))
+                .Append(" dst=").Append(new IPAddress(data.Slice(24, 16)))
+                .Append(" proto=").Append(next);
+            if (next == 58 && data.Length >= 44)
+            {
+                description.Append(" icmp_type=").Append(data[40]).Append(" icmp_code=").Append(data[41]);
+                int quoted = 48;
+                if (quoted + 40 <= data.Length && (data[quoted] >> 4) == 6)
+                {
+                    description.Append(" quoted_src=").Append(new IPAddress(data.Slice(quoted + 8, 16)))
+                        .Append(" quoted_dst=").Append(new IPAddress(data.Slice(quoted + 24, 16)))
+                        .Append(" quoted_proto=").Append(data[quoted + 6]);
+                    if (quoted + 44 <= data.Length)
+                    {
+                        int sports = quoted + 40;
                         description.Append(" quoted_sport=").Append((data[sports] << 8) | data[sports + 1])
                             .Append(" quoted_dport=").Append((data[sports + 2] << 8) | data[sports + 3]);
                     }
