@@ -355,13 +355,28 @@ public sealed class WindowsL3WslClientEndToEndTests
         while (stopwatch.Elapsed < TimeSpan.FromSeconds(5))
         {
             kinds.Clear();
-            foreach (string line in await File.ReadAllLinesAsync(path))
+            // The Linux target helper keeps target.jsonl open for append through the WSL 9p share; File.ReadAllLinesAsync
+            // requests a restrictive share mode and fails with a sharing violation on Windows. Open explicitly with
+            // FileShare.ReadWrite and tolerate a partially appended final line while polling.
+            string text;
+            try
+            {
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(file, Encoding.UTF8);
+                text = await reader.ReadToEndAsync();
+            }
+            catch (IOException) { await Task.Delay(100); continue; }
+            foreach (string line in text.Split('\n'))
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
-                using JsonDocument document = JsonDocument.Parse(line);
-                JsonElement root = document.RootElement;
-                kinds.Add((root.GetProperty("kind").GetString() ?? string.Empty, root.GetProperty("family").GetInt32(),
-                    root.GetProperty("local").GetString() ?? string.Empty, root.GetProperty("peer").GetString() ?? string.Empty));
+                try
+                {
+                    using JsonDocument document = JsonDocument.Parse(line);
+                    JsonElement root = document.RootElement;
+                    kinds.Add((root.GetProperty("kind").GetString() ?? string.Empty, root.GetProperty("family").GetInt32(),
+                        root.GetProperty("local").GetString() ?? string.Empty, root.GetProperty("peer").GetString() ?? string.Empty));
+                }
+                catch (JsonException) { /* partial line from the still-running writer */ }
             }
             bool v4Tcp = kinds.Any(e => e.Kind == "tcp" && e.Family == 4 && e.Local == AllowedV4 && e.Peer == "203.0.113.1");
             bool v4Udp = kinds.Any(e => e.Kind == "udp" && e.Family == 4 && e.Local == AllowedV4 && e.Peer == "203.0.113.1");
