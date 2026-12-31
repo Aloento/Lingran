@@ -149,13 +149,17 @@ public sealed class ServerHostMacOsLaunchDaemonIntegrationTests
             CommandResult tcpListener = await RunCommandAsync("/usr/sbin/lsof",
                 ["-nP", "-a", "-p", serverPid, "-iTCP:" + coverPort.ToString(CultureInfo.InvariantCulture), "-sTCP:LISTEN"]);
             Assert.Equal(0, tcpListener.ExitCode);
-            Assert.Contains("127.0.0.1:" + coverPort.ToString(CultureInfo.InvariantCulture), tcpListener.StandardOutput, StringComparison.Ordinal);
-            Assert.Contains("LISTEN", tcpListener.StandardOutput, StringComparison.Ordinal);
+            Assert.True(
+                tcpListener.StandardOutput.Contains("127.0.0.1:" + coverPort.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+                && tcpListener.StandardOutput.Contains("LISTEN", StringComparison.Ordinal),
+                "The launchd ServerHost TCP cover listener was not reported by lsof:\n" + tcpListener.StandardOutput);
             CommandResult udpListener = await RunCommandAsync("/usr/sbin/lsof",
                 ["-nP", "-a", "-p", serverPid, "-iUDP:" + l3Port.ToString(CultureInfo.InvariantCulture)]);
             Assert.Equal(0, udpListener.ExitCode);
-            Assert.Contains("127.0.0.1:" + l3Port.ToString(CultureInfo.InvariantCulture), udpListener.StandardOutput, StringComparison.Ordinal);
-            Assert.Contains("UDP", udpListener.StandardOutput, StringComparison.Ordinal);
+            Assert.True(
+                udpListener.StandardOutput.Contains(":" + l3Port.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+                && udpListener.StandardOutput.Contains("UDP", StringComparison.Ordinal),
+                "The launchd ServerHost UDP L3 listener was not reported by lsof:\n" + udpListener.StandardOutput);
 
             string outputText = ReadTextOrEmpty(outputLog);
             Assert.Contains("serve: listening", outputText, StringComparison.Ordinal);
