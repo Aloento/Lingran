@@ -25,6 +25,7 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
 
     private int _mutateOperationCounter;
     private readonly Queue<string> _scheduledMutateFailures = new();
+    private readonly Dictionary<string, int> _mutateKindSeen = new(StringComparer.Ordinal);
 
     public FakeWindowsL3PowerShellRunner(bool withAutoLinkLocal = false)
     {
@@ -105,6 +106,7 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
     public List<InterfaceState> Interfaces { get; } = new();
     public List<AddressRecord> Addresses { get; } = new();
     public List<RouteState> Routes { get; } = new();
+    public List<FirewallRuleState> FirewallRules { get; } = new();
 
     /// <summary>Request operation names (snapshot/mutate) and mutation operation kinds in execution order.</summary>
     public List<string> Operations { get; } = new();
@@ -123,6 +125,15 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
         _scheduledMutateFailures.Clear();
         foreach (string kind in kinds) _scheduledMutateFailures.Enqueue(kind);
     }
+
+    /// <summary>Fails one mutate batch at the Nth occurrence of a kind (1-based), before that operation mutates state.</summary>
+    public (string Kind, int Occurrence)? FailOnMutateKindOccurrenceOnce { get; set; }
+
+    /// <summary>When non-empty, the fake snapshot reports firewall readback unavailable with this error.</summary>
+    public string FirewallError { get; set; } = "";
+
+    /// <summary>Optional raw JSON snapshot override used to test malformed DTO readbacks without touching real OS state.</summary>
+    public string? SnapshotOutputOverride { get; set; }
 
     /// <summary>Fails snapshot requests while set; used to test retained-journal/failed-read behavior.</summary>
     public bool FailSnapshots { get; set; }
@@ -177,9 +188,11 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
     public void RenameAdapter(int interfaceIndex, string newName)
     {
         AdapterState adapter = Adapters.Single(candidate => candidate.InterfaceIndex == interfaceIndex);
+        string oldName = adapter.Name;
         adapter.Name = newName;
         foreach (InterfaceState row in Interfaces.Where(row => row.InterfaceIndex == interfaceIndex)) row.InterfaceAlias = newName;
         foreach (AddressRecord address in Addresses.Where(address => address.InterfaceIndex == interfaceIndex)) address.InterfaceAlias = newName;
+        foreach (FirewallRuleState rule in FirewallRules.Where(rule => string.Equals(rule.InterfaceAlias, oldName, StringComparison.OrdinalIgnoreCase))) rule.InterfaceAlias = newName;
     }
 
     public void ReplaceAdapterIdentity(int interfaceIndex, string newName, string newGuid)
@@ -224,7 +237,7 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
             if (FailSnapshots) return new ValueTask<CommandResult>(new CommandResult(1, "", "fake snapshot failure"));
             SnapshotCount++;
             if (FailSnapshotAtCount == SnapshotCount) return new ValueTask<CommandResult>(new CommandResult(1, "", "fake snapshot failure"));
-            return new ValueTask<CommandResult>(new CommandResult(0, SnapshotJson(), ""));
+            return new ValueTask<CommandResult>(new CommandResult(0, SnapshotOutputOverride ?? SnapshotJson(), ""));
         }
         if (op == "mutate")
         {
@@ -234,7 +247,16 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
                 foreach (JsonElement operation in document.RootElement.GetProperty("operations").EnumerateArray())
                 {
                     string kind = GetString(operation, "Kind");
+                    int kindOccurrence = _mutateKindSeen.TryGetValue(kind, out int kindSeen) ? kindSeen + 1 : 1;
+                    _mutateKindSeen[kind] = kindOccurrence;
                     _mutateOperationCounter++;
+                    if (FailOnMutateKindOccurrenceOnce is { } occurrenceFailure
+                        && string.Equals(occurrenceFailure.Kind, kind, StringComparison.Ordinal)
+                        && occurrenceFailure.Occurrence == kindOccurrence)
+                    {
+                        FailOnMutateKindOccurrenceOnce = null;
+                        return new ValueTask<CommandResult>(new CommandResult(1, "", $"fake injected failure at {kind} occurrence {kindOccurrence}"));
+                    }
                     if (_scheduledMutateFailures.Count != 0 && string.Equals(_scheduledMutateFailures.Peek(), kind, StringComparison.Ordinal))
                     {
                         _scheduledMutateFailures.Dequeue();
@@ -246,11 +268,12 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
                         return new ValueTask<CommandResult>(new CommandResult(1, "", $"fake injected failure before {kind}"));
                     }
                     Operations.Add(kind);
-                    string family = GetString(operation, "AddressFamily");
+                    string family = Has(operation, "AddressFamily") ? GetString(operation, "AddressFamily") : Has(operation, "Protocol") ? GetString(operation, "Protocol") : "";
                     string target = kind switch
                     {
                         "addRoute" or "removeRoute" => GetString(operation, "DestinationPrefix"),
                         "addAddress" or "removeAddress" => GetString(operation, "IpAddress"),
+                        "addFirewallRule" or "removeFirewallRule" => GetString(operation, "Name"),
                         _ => family,
                     };
                     MutationDetails.Add($"{kind}:{family}:{target}");
@@ -273,8 +296,8 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
 
     private void ApplyOperation(string kind, JsonElement operation)
     {
-        int ifIndex = GetInt(operation, "IfIndex");
-        string family = GetString(operation, "AddressFamily");
+        int ifIndex = Has(operation, "IfIndex") ? GetInt(operation, "IfIndex") : 0;
+        string family = Has(operation, "AddressFamily") ? GetString(operation, "AddressFamily") : "";
         switch (kind)
         {
             case "setInterface":
@@ -327,6 +350,36 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
                     && route.DestinationPrefix == prefix && Canonical(route.NextHop) == Canonical(nextHop)
                     && route.RouteMetric == metric && route.Protocol == "NetMgmt");
                 if (removed == 0) throw new InvalidOperationException("owned NetMgmt route not found");
+                break;
+            }
+            case "addFirewallRule":
+            {
+                string name = GetString(operation, "Name");
+                if (FirewallRules.Any(rule => string.Equals(rule.Name, name, StringComparison.Ordinal)))
+                {
+                    throw new InvalidOperationException("firewall rule already exists");
+                }
+                FirewallRules.Add(new FirewallRuleState
+                {
+                    Name = name,
+                    DisplayName = GetString(operation, "DisplayName"),
+                    Description = GetString(operation, "Description"),
+                    Direction = GetString(operation, "Direction"),
+                    Action = GetString(operation, "Action"),
+                    Protocol = GetString(operation, "Protocol"),
+                    IcmpType = GetInt(operation, "IcmpType"),
+                    InterfaceAlias = GetString(operation, "InterfaceAlias"),
+                    LocalAddress = Canonical(GetString(operation, "LocalAddress")),
+                    Profile = GetString(operation, "Profile"),
+                    Enabled = GetBool(operation, "Enabled"),
+                });
+                break;
+            }
+            case "removeFirewallRule":
+            {
+                string name = GetString(operation, "Name");
+                int removed = FirewallRules.RemoveAll(rule => string.Equals(rule.Name, name, StringComparison.Ordinal));
+                if (removed == 0) throw new InvalidOperationException("owned firewall rule not found");
                 break;
             }
             default:
@@ -384,6 +437,21 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
                 route.RouteMetric,
                 route.Protocol,
             }).ToArray(),
+            firewallRules = FirewallRules.Select(rule => new
+            {
+                rule.Name,
+                rule.DisplayName,
+                rule.Description,
+                rule.Direction,
+                rule.Action,
+                rule.Protocol,
+                rule.IcmpType,
+                rule.InterfaceAlias,
+                rule.LocalAddress,
+                rule.Profile,
+                rule.Enabled,
+            }).ToArray(),
+            firewallError = FirewallError,
         };
         return JsonSerializer.Serialize(document);
     }
@@ -419,6 +487,15 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
         foreach (JsonProperty property in element.EnumerateObject())
         {
             if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)) return property.Value.GetInt32();
+        }
+        throw new InvalidOperationException($"missing property {name}");
+    }
+
+    private static bool GetBool(JsonElement element, string name)
+    {
+        foreach (JsonProperty property in element.EnumerateObject())
+        {
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)) return property.Value.GetBoolean();
         }
         throw new InvalidOperationException($"missing property {name}");
     }
@@ -471,5 +548,20 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
         public string NextHop { get; set; } = "";
         public int RouteMetric { get; set; }
         public string Protocol { get; set; } = "";
+    }
+
+    internal sealed class FirewallRuleState
+    {
+        public string Name { get; set; } = "";
+        public string DisplayName { get; set; } = "";
+        public string Description { get; set; } = "";
+        public string Direction { get; set; } = "";
+        public string Action { get; set; } = "";
+        public string Protocol { get; set; } = "";
+        public int IcmpType { get; set; }
+        public string InterfaceAlias { get; set; } = "";
+        public string LocalAddress { get; set; } = "";
+        public string Profile { get; set; } = "";
+        public bool Enabled { get; set; }
     }
 }

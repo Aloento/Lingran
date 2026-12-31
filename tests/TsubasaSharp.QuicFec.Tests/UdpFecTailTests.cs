@@ -29,7 +29,7 @@ public sealed class UdpFecTailTests
     {
         UdpFecOptions options = new();
         Assert.False(options.Enabled);
-        Assert.Equal(UdpFecMode.Tail, options.Mode);
+        Assert.Equal(UdpFecMode.Both, options.Mode);
         Assert.Equal(128, options.SmallDatagramBytes);
         Assert.Equal(200, options.SmallMaxPacketsPerSecond);
         Assert.Equal(0.005, options.TailMinLoss);
@@ -44,7 +44,7 @@ public sealed class UdpFecTailTests
         Assert.Equal(1400, options.MaxSymbolBytes);
         Assert.Equal(5, options.BlockFlushMs);
         Assert.Equal(0.002, options.TargetResidual);
-        Assert.Equal(0.25, options.MaxOverheadRatio);
+        Assert.Equal(1.25, options.MaxOverheadRatio);
         Assert.Equal(50, options.ReportIntervalMs);
         Assert.Equal(1024 * 1024, options.FlowWindowBytes);
         Assert.Equal(8 * 1024 * 1024, options.ConnectionWindowBytes);

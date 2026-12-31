@@ -57,9 +57,6 @@ public sealed class QuicStreamServerHost : IAsyncDisposable
         ?? _http3TunnelEndpoint
         ?? throw new InvalidOperationException("The QUIC exit endpoint is not available before the host starts.");
 
-    /// <summary>Compatibility alias for <see cref="TunnelEndpoint"/>.</summary>
-    public IPEndPoint DirectEndPoint => TunnelEndpoint;
-
     internal Http3ExitTunnelHandler? Http3Handler => _http3Handler;
 
     /// <summary>The options supplied by the caller; the certificate fields remain unset because the host owns the copy.</summary>

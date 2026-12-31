@@ -2,9 +2,6 @@
   <Project Path="src/TsubasaSharp.Client.Net/TsubasaSharp.Client.Net.csproj" />
   <Project Path="src/TsubasaSharp.Dns/TsubasaSharp.Dns.csproj" />
   <Project Path="src/TsubasaSharp.NetemBench/TsubasaSharp.NetemBench.csproj" />
-  <Project Path="src/TsubasaSharp.Qr/TsubasaSharp.Qr.csproj" />
-  <Project Path="src/TsubasaSharp.Rollout/TsubasaSharp.Rollout.csproj" />
-  <Project Path="src/TsubasaSharp.Socks5/TsubasaSharp.Socks5.csproj" />
   <Project Path="src/TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj" />
   <Project Path="src/TsubasaSharp.Tun.Primitives/TsubasaSharp.Tun.Primitives.csproj" />
   <Project Path="src/TsubasaSharp.UdpIoBench/TsubasaSharp.UdpIoBench.csproj" />
@@ -16,9 +13,6 @@
   <Project Path="src/TsubasaSharp.Dns.Host/TsubasaSharp.Dns.Host.csproj" />
   <Project Path="tests/TsubasaSharp.Client.Net.Tests/TsubasaSharp.Client.Net.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Dns.Tests/TsubasaSharp.Dns.Tests.csproj" />
-  <Project Path="tests/TsubasaSharp.Qr.Tests/TsubasaSharp.Qr.Tests.csproj" />
-  <Project Path="tests/TsubasaSharp.Rollout.Tests/TsubasaSharp.Rollout.Tests.csproj" />
-  <Project Path="tests/TsubasaSharp.Socks5.Tests/TsubasaSharp.Socks5.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.TcpStack.Tests/TsubasaSharp.TcpStack.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Tun.Primitives.Tests/TsubasaSharp.Tun.Primitives.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Acme.Tests/TsubasaSharp.Acme.Tests.csproj" />
@@ -38,8 +32,6 @@
   <Project Path="tests/TsubasaSharp.RuleSets.Tool.Tests/TsubasaSharp.RuleSets.Tool.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.RuleSets.Update.Tests/TsubasaSharp.RuleSets.Update.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Acme.Hosting/TsubasaSharp.Acme.Hosting.csproj" />
-  <Project Path="src/TsubasaSharp.Identity/TsubasaSharp.Identity.csproj" />
-  <Project Path="tests/TsubasaSharp.Identity.Tests/TsubasaSharp.Identity.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Diagnostics/TsubasaSharp.Diagnostics.csproj" />
   <Project Path="tests/TsubasaSharp.Diagnostics.Tests/TsubasaSharp.Diagnostics.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Diagnostics.Host/TsubasaSharp.Diagnostics.Host.csproj" />

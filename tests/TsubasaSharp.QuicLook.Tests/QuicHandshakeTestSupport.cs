@@ -29,7 +29,8 @@ internal sealed record SyntheticServerOptions(
     bool SendForgedInitialBeforeFinished = false,
     bool SendForgedHandshakeBeforeFinished = false,
     SyntheticHttp3Mode Http3Mode = SyntheticHttp3Mode.None,
-    int? ReceiveTimeoutMs = null);
+    int? ReceiveTimeoutMs = null,
+    ulong MaxIdleTimeoutMs = 0);
 
 public enum SyntheticHttp3Mode
 {
@@ -43,6 +44,7 @@ public enum SyntheticHttp3Mode
     ServerBidiStream,
     ServerPushStream,
     WrappedStaticResponseHeaders,
+    KeepAliveResume,
 }
 
 internal sealed record SyntheticServerOutcome(
@@ -73,12 +75,34 @@ internal sealed class SyntheticQuicServer : IDisposable
     private int _nextServerInitialPn = 1;
     private int _nextServerHandshakePn = 1;
     private int _nextServerOneRttPn = 1;
+    private int _clientPingFramesObserved;
+    private int _requestStreamsHandled;
+    private bool _resumeChunkReady;
+    private ulong _resumeStreamId;
+    private ulong _resumeStreamOffset;
 
     public int Port { get; }
     public X509Certificate2Collection TrustRoots { get; }
     public Task<SyntheticServerOutcome> Completion => _completion;
     internal QuicPacketProtectionKeys? StoredClientApplicationKeysForTests => _storedClientApplicationKeys;
     internal Tls13CipherSuiteInfo? StoredSuiteForTests => _storedSuite;
+    internal int ClientPingFramesObserved => Volatile.Read(ref _clientPingFramesObserved);
+    internal int RequestStreamsHandled => Volatile.Read(ref _requestStreamsHandled);
+
+    internal void SendKeepAliveResumeChunk()
+    {
+        ulong streamId;
+        ulong offset;
+        lock (_sendGate)
+        {
+            if (!_resumeChunkReady) throw new InvalidOperationException("The synthetic server has not sent the first resume response chunk yet.");
+            _resumeChunkReady = false;
+            streamId = _resumeStreamId;
+            offset = _resumeStreamOffset;
+        }
+        byte[] data = Http3Protocol.BuildFrame(Http3Protocol.DataFrameType, Encoding.ASCII.GetBytes("second"));
+        SendServerStreamData(streamId, offset, true, data);
+    }
 
     public SyntheticQuicServer(SyntheticServerOptions options)
     {
@@ -444,10 +468,13 @@ internal sealed class SyntheticQuicServer : IDisposable
         long largestClientPacketNumber = -1;
         bool settingsSent = false;
         bool injected = false;
+        bool keepAliveMode = _options.Http3Mode == SyntheticHttp3Mode.KeepAliveResume;
+        bool resumeResponseStarted = false;
         ulong controlOffset = 0;
         int[] serverInitialOffsets = new int[4];
         _socket.ReceiveTimeout = 100;
         long lastActivity = Environment.TickCount64;
+        long started = lastActivity;
         try
         {
             while (true)
@@ -474,6 +501,11 @@ internal sealed class SyntheticQuicServer : IDisposable
                     foreach (QuicFrame frame in QuicFrameParser.Parse(packet.Plaintext))
                     {
                         if (frame is QuicConnectionCloseFrame) { clientClosing = true; continue; }
+                        if (frame is QuicPingFrame && keepAliveMode)
+                        {
+                            Interlocked.Increment(ref _clientPingFramesObserved);
+                            continue;
+                        }
                         if (frame is not QuicStreamFrame streamFrame) continue;
                         if (streamFrame.StreamId == 2 && streamFrame.Data.Length > 0 && !settingsSent)
                         {
@@ -488,10 +520,34 @@ internal sealed class SyntheticQuicServer : IDisposable
                             SendServerStreamData(11, 0, false, qpackDecoder);
                             serverInitialOffsets[2] = qpackDecoder.Length;
                         }
-                        if (streamFrame.StreamId == 0 && streamFrame.Data.Length > 0) requestStarted = true;
+                        if (keepAliveMode)
+                        {
+                            if ((streamFrame.StreamId & 3UL) == 0 && streamFrame.Data.Length > 0 && !resumeResponseStarted)
+                            {
+                                Interlocked.Increment(ref _requestStreamsHandled);
+                                resumeResponseStarted = true;
+                                byte[] headers = Http3Protocol.BuildFrame(Http3Protocol.HeadersFrameType,
+                                    QpackCodec.EncodeFieldSection([new KeyValuePair<string, string>(":status", "200"), new KeyValuePair<string, string>("content-type", "text/plain")]));
+                                byte[] firstData = Http3Protocol.BuildFrame(Http3Protocol.DataFrameType, Encoding.ASCII.GetBytes("first"));
+                                byte[] firstChunk = Concat(headers, firstData);
+                                SendServerStreamData(streamFrame.StreamId, 0, false, firstChunk);
+                                lock (_sendGate)
+                                {
+                                    _resumeStreamId = streamFrame.StreamId;
+                                    _resumeStreamOffset = (ulong)firstChunk.Length;
+                                    _resumeChunkReady = true;
+                                }
+                            }
+                        }
+                        else if (streamFrame.StreamId == 0 && streamFrame.Data.Length > 0) requestStarted = true;
                     }
                     if (clientClosing) return;
-                    if (requestStarted && settingsSent && !injected)
+                    if (keepAliveMode)
+                    {
+                        if (largestClientPacketNumber >= 0)
+                            SendServerOneRttPacket(QuicFrameParser.BuildAckFrame((ulong)largestClientPacketNumber));
+                    }
+                    if (!keepAliveMode && requestStarted && settingsSent && !injected)
                     {
                         injected = true;
                         switch (_options.Http3Mode)
@@ -540,11 +596,15 @@ internal sealed class SyntheticQuicServer : IDisposable
                             }
                         }
                     }
-                    if (injected && Environment.TickCount64 - lastActivity > 250) return;
+                    if (!keepAliveMode && injected && Environment.TickCount64 - lastActivity > 250) return;
                 }
                 catch (SocketException exception) when (exception.SocketErrorCode == SocketError.TimedOut)
                 {
-                    if (injected || Environment.TickCount64 - lastActivity > 1500) return;
+                    if (keepAliveMode)
+                    {
+                        if (Environment.TickCount64 - started > 120000) return;
+                    }
+                    else if (injected || Environment.TickCount64 - lastActivity > 1500) return;
                 }
             }
         }
@@ -630,6 +690,7 @@ internal sealed class SyntheticQuicServer : IDisposable
         if (_options.InitialMaxStreamDataBidiRemote > 0) WriteVarIntParameter(parameters, 0x06, _options.InitialMaxStreamDataBidiRemote);
         if (_options.InitialMaxStreamDataUni > 0) WriteVarIntParameter(parameters, 0x07, _options.InitialMaxStreamDataUni);
         if (_options.MaxUdpPayloadSize > 0) WriteVarIntParameter(parameters, 0x03, _options.MaxUdpPayloadSize);
+        if (_options.MaxIdleTimeoutMs > 0) WriteVarIntParameter(parameters, 0x01, _options.MaxIdleTimeoutMs);
         byte[] transportParameters = parameters.ToArray();
         byte[] quicTransportParameters = Concat(U16(0x0039), Vec16(transportParameters));
         byte[] extensions = Concat(alpn, quicTransportParameters);

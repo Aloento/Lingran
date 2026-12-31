@@ -5,9 +5,6 @@ namespace TsubasaSharp.Nodes.Tests;
 
 internal static class TestData
 {
-    public const string MediaType = "application/ts1-manifest+json";
-    public const string SubscriptionUri = "https://subscription.example.test/ts1/manifest?token=synthetic-route-token";
-
     public static string Token(int seed = 0)
     {
         byte[] bytes = SHA256.HashData(Encoding.UTF8.GetBytes("synthetic-ts1-node-test-token:" + seed.ToString(CultureInfo.InvariantCulture)));
@@ -84,30 +81,4 @@ internal sealed class MutableTimeProvider : TimeProvider
     public override DateTimeOffset GetUtcNow() => UtcNow;
 
     public void Advance(TimeSpan delta) => UtcNow = UtcNow.Add(delta);
-}
-
-internal sealed class FakeSubscriptionTransport : ISubscriptionTransport
-{
-    private readonly Queue<Func<SubscriptionTransportRequest, CancellationToken, ValueTask<SubscriptionTransportResponse>>> _handlers = new();
-    private readonly List<SubscriptionTransportRequest> _requests = new();
-
-    public IReadOnlyList<SubscriptionTransportRequest> Requests => _requests;
-
-    public int PendingResponses => _handlers.Count;
-
-    public void EnqueueResponse(SubscriptionTransportResponse response)
-        => _handlers.Enqueue((_, _) => ValueTask.FromResult(response));
-
-    public void Enqueue(Func<SubscriptionTransportRequest, CancellationToken, ValueTask<SubscriptionTransportResponse>> handler)
-        => _handlers.Enqueue(handler);
-
-    public void EnqueueFailure(Exception exception)
-        => _handlers.Enqueue((_, _) => ValueTask.FromException<SubscriptionTransportResponse>(exception));
-
-    public ValueTask<SubscriptionTransportResponse> SendAsync(SubscriptionTransportRequest request, CancellationToken cancellationToken)
-    {
-        _requests.Add(request);
-        if (!_handlers.TryDequeue(out var handler)) throw new InvalidOperationException("The test transport has no scripted response remaining.");
-        return handler(request, cancellationToken);
-    }
 }

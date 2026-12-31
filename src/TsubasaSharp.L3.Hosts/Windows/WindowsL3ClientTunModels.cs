@@ -9,7 +9,24 @@ internal sealed record WindowsL3Snapshot(
     ImmutableArray<WindowsL3Adapter> Adapters,
     ImmutableArray<WindowsL3IpInterface> IpInterfaces,
     ImmutableArray<WindowsL3Address> Addresses,
-    ImmutableArray<WindowsL3Route> Routes);
+    ImmutableArray<WindowsL3Route> Routes,
+    ImmutableArray<WindowsL3FirewallRule> FirewallRules,
+    bool FirewallAccessible,
+    string FirewallError);
+
+/// <summary>An owned, platform-scoped inbound ICMP error allowance read back from Windows Firewall.</summary>
+internal sealed record WindowsL3FirewallRule(
+    string Name,
+    string DisplayName,
+    string Description,
+    string Direction,
+    string Action,
+    string Protocol,
+    int IcmpType,
+    string InterfaceAlias,
+    string LocalAddress,
+    string Profile,
+    bool Enabled);
 
 internal sealed record WindowsL3Adapter(
     string Name,
@@ -70,6 +87,7 @@ internal sealed class WindowsL3Requirements
     public List<WindowsL3AddressRequest> Addresses { get; init; } = new();
     public List<WindowsL3PrefixRequirement> Captures { get; init; } = new();
     public List<WindowsL3PrefixRequirement> Bypasses { get; init; } = new();
+    public List<string> RelayEndpoints { get; init; } = new();
 }
 
 internal sealed class WindowsL3AddressRequest
@@ -152,6 +170,22 @@ internal sealed class WindowsL3Desired
     public List<WindowsL3OwnedRoute> BypassRoutes { get; init; } = new();
     public List<WindowsL3OwnedRoute> CaptureRoutes { get; init; } = new();
     public List<WindowsL3BypassDecision> BypassDecisions { get; init; } = new();
+    public List<WindowsL3OwnedFirewallRule> FirewallRules { get; init; } = new();
+}
+
+internal sealed class WindowsL3OwnedFirewallRule
+{
+    public string Name { get; init; } = "";
+    public string DisplayName { get; init; } = "";
+    public string Description { get; init; } = "";
+    public string Direction { get; init; } = "";
+    public string Action { get; init; } = "";
+    public string Protocol { get; init; } = "";
+    public int IcmpType { get; init; }
+    public string InterfaceAlias { get; init; } = "";
+    public string LocalAddress { get; init; } = "";
+    public string Profile { get; init; } = "";
+    public bool Enabled { get; init; }
 }
 
 internal sealed class WindowsL3InterfaceDesired
@@ -209,4 +243,15 @@ internal sealed class WindowsL3MutationOperation
     public string? DestinationPrefix { get; init; }
     public string? NextHop { get; init; }
     public int? RouteMetric { get; init; }
+    public string? Name { get; init; }
+    public string? DisplayName { get; init; }
+    public string? Description { get; init; }
+    public string? Direction { get; init; }
+    public string? Action { get; init; }
+    public string? Protocol { get; init; }
+    public int? IcmpType { get; init; }
+    public string? InterfaceAlias { get; init; }
+    public string? LocalAddress { get; init; }
+    public string? Profile { get; init; }
+    public bool? Enabled { get; init; }
 }

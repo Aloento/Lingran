@@ -2,18 +2,21 @@
 
 **English** | [简体中文](../zh-CN/client.md) · [Documentation index](index.md) · [Quick start](quick-start.md)
 
-`tsubasa` is the foreground proxy client. By default it listens only on loopback and offers HTTP CONNECT, SOCKS5 CONNECT, and — only when negotiated — SOCKS5 UDP ASSOCIATE. Allowed flows go to a selected node over QUIC-STREAM/1; there is no direct fallback. The Windows TUN mode is separate and requires explicit flags.
+`tsubasa` is the foreground proxy client. By default it listens only on loopback and offers HTTP CONNECT, SOCKS5 CONNECT, and — only when negotiated — SOCKS5 UDP ASSOCIATE. Allowed flows go to a selected node over QUIC-STREAM/1 or the explicit raw-IP QUIC-L3/1 path. There is no direct fallback. TUN, system-proxy integration, and L3 require explicit opt-in flags.
+
+For every command and flag, see the [CLI reference](cli.md).
 
 ## Configuration file rules
 
-- UTF-8 version-1 JSON, at most 262,144 bytes and nesting depth 32.
+- UTF-8, `version: 1` JSON, at most 262,144 bytes and nesting depth 32.
 - Unknown fields, duplicate fields, wrong-case names, comments, trailing commas, and non-integer values where integers are required are rejected.
-- Paths are absolute. Credentials use references, never raw tokens.
-- Validation is static unless noted; restart the client after editing the configuration.
+- Every path must be absolute. On Windows write backslashes as `\\` in JSON.
+- Credentials use references, never raw tokens.
+- Validation is static unless noted. Restart the client after editing the configuration.
 
 ## Minimal LegacyV0 configuration
 
-This matches the [Quick start](quick-start.md); adjust paths and the node endpoint to your server.
+This matches the [Quick start](quick-start.md). Adjust paths and the node endpoint to your server.
 
 ```json
 {
@@ -43,15 +46,18 @@ This matches the [Quick start](quick-start.md); adjust paths and the node endpoi
 | `nodes` | Yes | 1–256 remote exit nodes. |
 | `pools` | Yes | 1–64 pools of existing node IDs. |
 | `policy` | Yes | Default pool and ordered routing rules. |
-| `dns` | No | Explicit in-process DNS settings for domain targets. Default mode is `system`. |
-| `tun` | No | Windows TUN capture settings. Requires explicit `run` flags; see [Windows TUN](windows-tun.md). |
-| `systemProxy` | No | Explicit OS proxy integration flag. See [System proxy](protocols.md#system-proxy). |
-| `lanShare` | No | Present in the schema only. Enabling it is rejected by the CLI and is not supported. |
-| `quicStream` | No | Profile and transport tuning for the QUIC-STREAM/1 client. |
+| `dns` | No | Explicit in-process DNS settings. Default mode is `system`. |
+| `tun` | No | Legacy Windows TUN capture settings. Requires explicit `run` flags; see [Windows TUN opt-in](windows-tun.md). |
+| `systemProxy` | No | Explicit OS proxy integration switch. See [System proxy](protocols.md#system-proxy). |
+| `lanShare` | No | Present in the schema only. Enabling it is rejected and it is not supported. |
+| `quicStream` | No | Profile and transport settings for the QUIC-STREAM/1 client. |
+| `l3` | No | Raw-IP QUIC-L3/1 settings. Requires explicit `--l3` flags; see [QUIC-L3/1 host opt-in](l3-host.md). |
 
 ## Local proxy
 
-`localProxy.bind` must be a loopback IP literal (default `127.0.0.1`); `localProxy.port` defaults to 7890. The client is not a LAN-sharing proxy. Applications can use it as an HTTP proxy (CONNECT) or SOCKS5 proxy. SOCKS5 UDP ASSOCIATE is advertised only when the client opted in with `quicStream.enableDatagrams: true`, the selected node opted in on the server with `quicStream.udpExit.allow`, and the QUIC association negotiated DATAGRAM; otherwise UDP is unavailable and fails closed. TCP is unaffected. This UDP path is LegacyV0 only; QUIC-FEC/1 uses DATAGRAM internally for TCP exits and does not open UDP exits.
+`localProxy.bind` must be a loopback IP literal (default `127.0.0.1`); `localProxy.port` defaults to 7890. The client is not a LAN-sharing proxy. Applications can use it as an HTTP proxy (CONNECT) or SOCKS5 proxy.
+
+SOCKS5 UDP ASSOCIATE is advertised only when the client sets `quicStream.enableDatagrams: true`, the selected server allows UDP with `quicStream.udpExit.allow`, and the QUIC association negotiated DATAGRAM. Otherwise UDP is unavailable and fails closed; TCP is unaffected. This path is LegacyV0 only. QUIC-FEC/1 uses DATAGRAM internally for TCP exits and does not open UDP exits.
 
 ## Nodes
 
@@ -59,16 +65,17 @@ This matches the [Quick start](quick-start.md); adjust paths and the node endpoi
 | :--- | :--- |
 | `id` | Unique node identifier referenced by pools. |
 | `name` | Optional display name. |
-| `endpoint` | HTTPS URL with no userinfo, query, or fragment. Its port depends on the profile below. |
+| `endpoint` | HTTPS URL with no userinfo, query, or fragment. Its port depends on the profile. |
 | `serverName` | Optional hostname override for certificate validation and SNI. Defaults to the endpoint host. Use it when the endpoint is an IP literal but the certificate names a host. |
-| `credential` | Secret reference `{ "kind": "environment|file|store", "name": "..." }`. Holds a bearer token issued by the server. |
+| `credential` | Secret reference `{ "kind": "environment\|file", "name": "..." }` holding a bearer token issued by the server. The schema marks it optional, but the CLI host requires a credential reference on every configured node. |
 
 | Profile | Node `endpoint` |
 | :--- | :--- |
 | `legacyV0` (default) | The server `quicStream` UDP endpoint, for example `https://edge.example.com:8443/`. It is not the cover TCP port. |
-| `http3Exit` | The public cover endpoint on the shared TCP/UDP port, for example `https://edge.example.com/` or `https://edge.example.com:443/`. |
+| `http3Exit` | The public cover endpoint on the shared TCP/UDP port, for example `https://edge.example.com/`. |
+| `l3` | The server `l3.port` endpoint, for example `https://edge.example.com:9443/`. |
 
-The CLI supports `environment` and `file` credential references. The `file` kind requires `--secret-file-root <dir>`; the named file must be a single owner-only file of at most 4096 bytes under that root. The `store` kind is not supported by the CLI. Never put a raw token in the configuration.
+The CLI supports `environment` and `file` credential references. `kind: "file"` requires `--secret-file-root <dir>`; the named file must be a single owner-only file of at most 4096 bytes under that root. The `store` kind is not supported by the CLI. Never put a raw token in the configuration.
 
 ## Pools and selectors
 
@@ -82,22 +89,20 @@ Each pool has a unique `id`, `members` (1–64 existing node IDs), and a `select
 | `failover` | Uses the first healthy member in member order. |
 | `loadBalance` | Distributes flows across healthy members. |
 
-Exit health is derived from the live runtime exit. New flows skip unhealthy exits; an existing flow is never rerouted mid-stream. The policy always selects a pool and a node; pool membership is validated at load time.
+Exit health comes from the live runtime exit. New flows skip unhealthy exits; an existing flow is never rerouted mid-stream. The policy always selects a pool and a node; pool membership is validated at load time.
 
 ## Policy and rules
 
-`policy` fields:
-
 | Field | Rules |
 | :--- | :--- |
-| `defaultPool` | Required; must name an existing pool. The implicit terminal route sends unmatched traffic here. |
+| `defaultPool` | Required; must name an existing pool. Unmatched traffic is sent here. |
 | `ruleSetIds` | Optional; 0–64 rule-set IDs used by rules. |
 | `rulesVersion` | Required and must be `1` when `rules` is non-empty. |
 | `rules` | Optional; 1–128 rules. Each has a unique `id`, a non-empty `match`, and an `action`. |
 
-`action` is `block`, `reject`, or `route`. A `route` action requires `pool`; `block` and `reject` must not have one. Rules are evaluated in order and the first match wins. Missing or unknown facts cause a rule to be skipped, not to match.
+`action` is `block`, `reject`, or `route`. `route` requires `pool`; `block` and `reject` must not have one. Rules are evaluated in order and the first match wins. Missing or unknown facts cause a rule to be skipped, not to match.
 
-`match` is an object with one or more of these fields (values inside a list are ORed; different fields are ANDed):
+`match` contains one or more fields. Values inside a list are ORed; different fields are ANDed:
 
 | Match field | Values |
 | :--- | :--- |
@@ -108,9 +113,9 @@ Exit health is derived from the live runtime exit. New flows skip unhealthy exit
 | `transport` | `tcp` or `udp`. |
 | `ruleSet` | A rule-set ID declared in `ruleSetIds`; optional `ruleSetVersion`. |
 
-Each list must be non-empty with distinct values. Security protections are built in: loopback, link-local, multicast, broadcast, the source/local address, and platform-reserved ranges are protected/direct-only; private ranges (`10.0.0.0/8`, `100.64.0.0/10`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) are direct by default unless an earlier explicit RuleBased route covers them. The CLI host dispatches only a `route` to a selected exit; protected, `block`, and `reject` decisions are never a direct bypass.
+Each list must be non-empty with distinct values. Built-in protections keep loopback, link-local, multicast, broadcast, the source/local address, and platform-reserved ranges protected or direct-only. Private ranges (`10.0.0.0/8`, `100.64.0.0/10`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) are direct by default unless an earlier explicit `route` rule covers them. The CLI host dispatches only a `route` decision to a selected exit; protected, `block`, and `reject` decisions are never a direct bypass.
 
-Example policy using the embedded `airlane-ads` rule set:
+Example policy using an embedded rule set (insert into the top-level object):
 
 ```json
 "policy": {
@@ -135,7 +140,7 @@ Example policy using the embedded `airlane-ads` rule set:
 
 ### Rule sets
 
-Embedded catalog: release `v20261227` with 16 sets: `airlane-cn`, `airlane-ads`, `airlane-gfw`, `airlane-google`, `airlane-microsoft`, `airlane-apple`, `airlane-ai`, `airlane-streaming`, `airlane-gaming`, `airlane-social`, `airlane-dev`, `airlane-private`, `airlane-iran`, `airlane-iran-blocked`, `airlane-russia`, `airlane-ru-blocked`. The rule-set feed uses GitHub HTTPS and digests; it does not use an offline publisher signature or pinned signing key. Rule-set matching is evidence-based and skips rules with missing facts.
+The embedded catalog is release `v20261227` with 16 sets: `airlane-cn`, `airlane-ads`, `airlane-gfw`, `airlane-google`, `airlane-microsoft`, `airlane-apple`, `airlane-ai`, `airlane-streaming`, `airlane-gaming`, `airlane-social`, `airlane-dev`, `airlane-private`, `airlane-iran`, `airlane-iran-blocked`, `airlane-russia`, `airlane-ru-blocked`. The feed uses GitHub HTTPS and digests; it has no offline publisher signature or pinned signing key. Matching is evidence-based and skips rules with missing facts.
 
 - `tsubasa rule-sets-bootstrap --store <dir>` initializes a local store offline from the embedded catalog.
 - `--rule-set-store <dir>` loads a persisted store read-only for `check-config` and `simulate-policy`, and at startup for `run`.
@@ -153,9 +158,9 @@ Embedded catalog: release `v20261227` with 16 sets: `airlane-cn`, `airlane-ads`,
 | `dot` | `host`: hostname or IP literal; optional `port` (default 853). |
 | `udp` / `tcp` | `address`: IP literal; optional `port` (default 53). |
 
-Encrypted DNS (`doh` and `dot`) requires `--dns-trust-root <file>`. The bundle replaces platform trust roots for encrypted DNS and must validate the DNS endpoint's TLS certificate; the QUIC `--trust-root` is separate. The CLI schema has no DNS bootstrap address field, so hostname-based DoH/DoT endpoints fail closed with `bootstrap_required`; use an IP literal in the `doh` URL or `dot.host` today. `fakeIp` exists in the schema only: the CLI rejects it with `cli.dns_fakeip_unsupported`.
+Encrypted DNS (`doh` and `dot`) requires `--dns-trust-root <file>`. That bundle replaces platform trust roots for encrypted DNS and must validate the DNS endpoint's TLS certificate; the QUIC `--trust-root` is separate. The CLI schema has no DNS bootstrap address field, so hostname-based DoH/DoT endpoints fail closed with `bootstrap_required`; use an IP literal in the `doh` URL or `dot.host`. `fakeIp` exists in the schema only and is rejected with `cli.dns_fakeip_unsupported`.
 
-Example custom DNS using an IP-literal DoT upstream. Pass a separate PEM trust bundle for the DoT server with `--dns-trust-root <file>`; for `1.1.1.1:853` it must trust Cloudflare's DoT certificate (for example, it must contain the relevant public root CA). Do not pass the private `ca.pem` created for the QUIC server in Quick start unless it actually issued the DoT server's certificate.
+Custom DNS example using IP-literal upstreams. Pass a separate PEM trust bundle for the DoT server with `--dns-trust-root <file>`; for `1.1.1.1:853` it must trust Cloudflare's DoT certificate. Do not pass the private server CA from Quick start unless it actually issued the DNS server's certificate.
 
 ```json
 "dns": {
@@ -175,22 +180,38 @@ Example custom DNS using an IP-literal DoT upstream. Pass a separate PEM trust b
 
 ## QUIC-STREAM/1 settings
 
-| Field | Default | Allowed values |
+| Field | Default | Rules |
 | :--- | :--- | :--- |
-| `profile` | `legacyV0` | `legacyV0`, `http3Exit`. Must match the server profile; there is no fallback. |
-| `lookProfile` | omitted (platform MsQuic look) | `u2Look` is accepted only with `profile: http3Exit`; it selects the managed client-only QUIC look stack (QuicLook M4) with no silent fallback. It rejects explicit receive-window/buffer tuning, `congestionControl: bbr`, and `enableDatagrams`. Measured loopback throughput remains about 2x slower than native MsQuic on large transfers; no speed-win or final anti-detection qualification is claimed, and the u2Look anti-detection evaluation has not passed. |
-| `enableDatagrams` | `false` | `true` enables client DATAGRAM negotiation for the LegacyV0 UDP exit opt-in and is required when `fec.enabled: true`. It does not enable UDP by itself: UDP needs server `udpExit.allow`; QUIC-FEC/1 needs both sides' `fec.enabled`. Rejected with `http3Exit`. |
-| `fec` | omitted; `enabled: false` | QUIC-FEC/1 settings (`enabled`, `tcpFec`, `udpFec`, and tuning fields). `enabled: true` opts into the separate TCP-only `ts1-quic-fec/1` profile and requires `enableDatagrams: true` and a server with `fec.enabled: true`. `tcpFec` must stay `true`; `udpFec` must stay `false` (UDP CDF is not implemented). Client-only `allowPlainFallback` retries plain v1 only on ALPN `0x178` before bearer. Fields and ranges: [QUIC-FEC/1](quic-fec.md). |
+| `profile` | `legacyV0` | `legacyV0` or `http3Exit`. Must match the server profile; there is no fallback. |
+| `lookProfile` | omitted | `u2Look` is accepted only with `profile: http3Exit`. It selects the managed client-only look stack with no silent fallback, fixes receive-window, buffer, and connection-window values, allows only `cubic`, and rejects `enableDatagrams`. Loopback throughput remains about 2× slower than native MsQuic on large transfers; anti-detection qualification has not passed. |
+| `enableDatagrams` | `false` | Enables client DATAGRAM negotiation for the LegacyV0 UDP exit and is required when `fec.enabled` or `udpFec.enabled` is true. UDP still needs server `udpExit.allow`. Rejected with `http3Exit`. |
+| `fec` | omitted; `enabled: false` | QUIC-FEC/1 TCP profile. `enabled: true` requires `enableDatagrams: true` and a server with `fec.enabled: true`. `tcpFec` must stay `true` and `udpFec` must stay `false`. Client-only `allowPlainFallback` retries plain v1 only when the server refuses the FEC ALPN before bearer. Tuning: [QUIC-FEC/1](quic-fec.md). |
+| `udpFec` | omitted; `enabled: false` | QUIC-UDP-FEC/1 repair. `enabled: true` requires `enableDatagrams: true`, a server with `udpFec.enabled: true` and `udpExit.allow`, and is rejected with `http3Exit`. Cannot be combined with `fec.enabled`. Tuning: [QUIC-UDP-FEC/1](quic-udp-fec.md). |
 | `streamReceiveWindowBytes` | 16777216 | Power of two from 1 MiB to 64 MiB. |
 | `streamReceiveBufferBytes` | 65536 | 4 KiB to 1 MiB. |
 | `connectionFlowControlWindowBytes` | 67108864 | Power of two from 4 KiB to 256 MiB; at least the stream window. |
-| `congestionControl` | `cubic` | `cubic`, `bbr`. |
+| `congestionControl` | `cubic` | `cubic` or `bbr`. |
 
-See [Protocols and features](protocols.md) for the profile contracts and UDP limits. QUIC-FEC/1 is not wired into Desktop. `run` and `check-config` accept `--quic-fec`/`--no-quic-fec` and the `--quic-fec-*` tuning flags to override `quicStream.fec` for that run; `--quic-fec-udp` and `--no-quic-fec-tcp` fail closed. No throughput or anti-detection superiority is claimed.
+See [Protocols and modes](protocols.md) for profile behavior. `run` and `check-config` accept `--quic-fec`/`--no-quic-fec`, `--quic-udp-fec`/`--no-quic-udp-fec`, and their tuning flags to override `quicStream.fec` and `quicStream.udpFec` for that run. Unknown or unsupported FEC switches fail closed. No throughput or anti-detection superiority is claimed.
 
-## TUN (explicit flags required)
+## QUIC-L3/1 raw-IP opt-in
 
-The schema accepts a `tun` section, but plain `run` and `check-config` reject it (`client_host.unsupported_capability`). TUN runs only with explicit `run --tun-adapter <name> --tun-state-dir <dir>` flags, a numeric IPv4 split or full configuration with `includeIpv6: false`, the Wintun DLL, and elevation. TUN rejects custom DNS, `systemProxy.enabled`, and `--rule-set-store`. It carries numeric IPv4 TCP only; see [Windows TUN opt-in](windows-tun.md). A separate explicit opt-in QUIC-L3/1 raw-IP path uses an `l3` section plus `run --l3 --l3-state-dir <dir>` (not the `tun` section); see [QUIC-L3/1 host opt-in](l3-host.md).
+An `l3` section is a separate raw-IP host path; it does not use the legacy `tun` section. Configuring `l3` requires `--l3 --l3-state-dir <absolute-directory>` on `check-config` and `run`, and `run` also requires `--trust-root <file>`. The flags without an `l3` section are rejected. `l3` conflicts with a configured `tun`, `systemProxy.enabled`, non-system DNS, and Fake-IP; it does not conflict with `quicStream`.
+
+```json
+"l3": {
+  "nodeId": "edge-a",
+  "port": 9443,
+  "capture": { "mode": "split", "routes": ["203.0.113.0/24"] },
+  "interfaceName": "tsl3c0"
+}
+```
+
+`capture.mode` is `split` (default; 1–128 canonical unique routes) or `full` (no `routes`; captures `0.0.0.0/0` and `::/0`). `requestedMtu` defaults to 1500 (1280–1500); `captureTable` defaults to 51820; `bypassRuleBasePriority` defaults to 16000 and `dispatchRulePriority` to 17000. Linux, Windows, and macOS client route/address backends exist, with different test evidence and limits; see [QUIC-L3/1 host opt-in](l3-host.md).
+
+## Windows TUN opt-in
+
+The schema accepts a `tun` section, but plain `run` and `check-config` reject it (`client_host.unsupported_capability`). Legacy TUN runs only on Windows with explicit `run --tun-adapter <name> --tun-state-dir <dir>` flags, optional `--tun-create` and `--tun-wintun-dll <file>`, a numeric IPv4 split or full configuration with `includeIpv6: false`, Wintun 0.14.1, and elevation. TUN rejects custom DNS, `systemProxy.enabled`, and `--rule-set-store`. It carries numeric IPv4 TCP only. Automated tests use injected doubles only; no live Wintun or route mutation is verified. See [Windows TUN opt-in](windows-tun.md).
 
 ```json
 "tun": {
@@ -202,30 +223,33 @@ The schema accepts a `tun` section, but plain `run` and `check-config` reject it
 
 ## System proxy
 
-Setting `systemProxy.enabled: true` requires per-run consent flags; `--system-proxy-consent <windows|linux-gnome|macos>` and `--system-proxy-app-data <existing-absolute-directory>`, plus `--system-proxy-service <name>` on macOS. Supplying the flags while `systemProxy.enabled` is false is rejected. Normal exit restores the previous settings; `system-proxy-restore` and `system-proxy-recover` are explicit maintenance commands. Real OS proxy mutation is not verified. See [System proxy](protocols.md#system-proxy).
+Setting `systemProxy.enabled: true` requires per-run consent flags: `--system-proxy-consent <windows|linux-gnome|macos>` and `--system-proxy-app-data <existing-absolute-directory>`, plus `--system-proxy-service <name>` on macOS. Supplying the flags while `systemProxy.enabled` is false is rejected. Normal exit restores the previous settings; `system-proxy-restore` and `system-proxy-recover` are explicit maintenance commands. Real OS proxy mutation is not verified. See [System proxy](protocols.md#system-proxy).
 
 ## Command reference
 
 ```text
 tsubasa help
-tsubasa check-config --config <file> [--secret-file-root <dir>] [--rule-set-store <dir>]
-tsubasa check-config --config <file> --check-secrets --trust-root <file>
-tsubasa run --config <file> --trust-root <file> [--dns-trust-root <file>]
+tsubasa check-config --config <file> [options]
+tsubasa run --config <file> [options]
 tsubasa simulate-policy --config <file> --facts <file> [--rule-set-store <dir>]
 tsubasa rule-sets-bootstrap --store <dir>
-tsubasa system-proxy-restore  --system-proxy-consent <mode> --system-proxy-app-data <dir> [--system-proxy-service <name>]
-tsubasa system-proxy-recover  --system-proxy-consent <mode> --system-proxy-app-data <dir> [--system-proxy-service <name>]
+tsubasa network-tuning status
+tsubasa network-tuning apply --consent [--persist]
+tsubasa network-tuning restore --consent
+tsubasa system-proxy-restore --system-proxy-consent <mode> --system-proxy-app-data <dir> [--system-proxy-service <name>]
+tsubasa system-proxy-recover --system-proxy-consent <mode> --system-proxy-app-data <dir> [--system-proxy-service <name>]
 ```
 
 | Command | Behaviour |
 | :--- | :--- |
-| `check-config` | Validates the config without binding sockets. Plain mode does not resolve credentials or check the TLS connection. `--check-secrets` resolves the credential and composes the real client host, so it requires `--trust-root`; `--dns-trust-root` is additionally required for encrypted DNS. |
-| `run` | Starts the loopback proxy (or explicit TUN mode). Requires `--trust-root`. The trust-root file is UTF-8 PEM with 1–64 `CERTIFICATE` blocks, at most 1 MiB, and replaces platform trust. It is never stored in the config. |
+| `check-config` | Validates the config without binding sockets. Plain mode does not resolve credentials or check the TLS connection. `--check-secrets` resolves the credential and composes the real host, so it requires `--trust-root <file>`; encrypted DNS also needs `--dns-trust-root <file>`. |
+| `run` | Starts the loopback proxy, or an explicit TUN/L3 path. Requires `--trust-root <file>`. The trust-root file is UTF-8 PEM with 1–64 `CERTIFICATE` blocks, at most 1 MiB, and replaces platform trust. |
 | `simulate-policy` | Offline what-if evaluation of synthetic flow facts; opens no socket, performs no DNS or secret access, and does not run the rule-set feed. |
 | `rule-sets-bootstrap` | Initializes a rule-set store from the embedded catalog without network access. |
+| `network-tuning` | Linux-only status, apply, and restore; see [Linux network tuning](protocols.md#linux-network-tuning). |
 | `system-proxy-restore` / `system-proxy-recover` | Restores normal or interrupted OS proxy transactions with explicit consent arguments. |
 
-Exit codes: `0` for success or clean shutdown, `1` for configuration/runtime failures, `2` for usage errors. Errors go to stderr as `error: <code> [<json-path>]: <message>`. On Ctrl+C, the client stops and releases its listener.
+Exit codes: `0` for success or clean shutdown, `1` for configuration/runtime failures, `2` for usage errors. Errors go to stderr as `error: <code> [<json-path>]: <message>`. Full option list: [CLI reference](cli.md). On Ctrl+C the client stops and releases its listener. See [Troubleshooting](troubleshooting.md) for common failures.
 
 ## Simulating policy offline
 
@@ -241,14 +265,15 @@ Exit codes: `0` for success or clean shutdown, `1` for configuration/runtime fai
 }
 ```
 
-The report lists decisions, selector results, and rule explanations. It uses synthetic healthy exits with unknown measurements and fresh sticky state per flow. A simulated `route` is not authorization to connect; only real runtime dispatch uses live exit health.
+The report lists decisions, selector results, and rule explanations. It assumes synthetic healthy exits with unknown measurements and fresh sticky state per flow. A simulated `route` is not authorization to connect; only real runtime dispatch uses live exit health.
 
 ## Not available on this client
 
 - LAN sharing: `lanShare.enabled` is rejected.
 - Fake-IP on the CLI: the schema field exists but is rejected.
-- A system-wide default VPN or transparent proxy: only the loopback proxy runs by default; TUN and system-proxy modes are explicit opt-ins.
-- Relay hops, L3 forwarding, and a complete mobile VPN app: see [Status and limits](status.md). The separate explicit opt-in QUIC-L3/1 raw-IP host path (IPv4/IPv6, kernel-handled ICMP, Linux/macOS 14+ kernel server gateways and Windows WinDivert Model R2 gateway, Linux/Windows/macOS client route/address backend) is documented in [QUIC-L3/1 host opt-in](l3-host.md); the macOS gateway is dual-stack with a scoped bounded C# IPv4 Fragmentation Needed fallback for the XNU dropped-error bug (real gate run 52879994546; live macOS server-gateway + MsQuic client-session raw-packet slice passed in run 52956904443, routed L3TunHost client + gateway E2E on one host remains blocked by the single XNU FIB, not accepted M2-M), and the Windows gateway uses operator-supplied WinDivert 2.2.2 (not WFP kernel NAT; release/LGPL approval pending). The Linux client full-path E2E gate passed at reviewed tip `0b99e044` on 2026-12-30 (real TUN + `L3TunHost` + QUIC + kernel gateway + real TCP/UDP/ICMP targets, including clean `StopAsync` rollback). The Windows and macOS client backends have real Wintun/utun address/route transaction gates; the Windows client over a WSL2 Linux kernel gateway passed dual-stack IPv4+IPv6 socket-level E2E in CI `52966391122` at tip `afe19e14` (UDP4/TCP4/ICMPv4 echo and translated ICMPv4 errors; UDP6/TCP6/ICMPv6 echo and translated ICMPv6 errors; policy deny and clean rollback; with a test-scoped IPv6 default-path fixture and scoped ICMPv4 type 3 / ICMPv6 type 1 firewall rules verified removed), and the Windows WinDivert server gateway passed a real dual-stack host-path gate with a WSL2 Linux client in CI `52957182717` at tip `10541758` (same protocol coverage, policy deny and client/gateway rollback). The historical single-host partial run `52821799186` is recorded in l3-host.md. The Windows client -> Windows WinDivert server same-topology path and Windows/macOS full-tunnel remain unproven; on Windows/macOS full-tunnel/IPv6 bypass routes are plan/fake-system only, no routed macOS L3TunHost client TUN + QUIC + server gateway traffic run is claimed (the live server-gateway + MsQuic client-session raw-packet slice passed in run 52956904443), and macOS adds no signing or DNS takeover. Relay and a user-facing non-opt-in L3 forwarding runtime are not delivered. The Android client foundation is build-verified only (shared client-v1 configuration loader, real `L3QuicTunClient`/`L3QuicClientSession` wiring, capture-aware TUN planning and bounded reconnect; CI run `52746219529`), runtime-unverified on Android, and fails closed on missing/invalid configuration or a failed native preflight. The iOS client foundation wires operator-provisioned App Group L3 configuration, trust roots and credential files into the shared QUIC-L3/1 client (`L3QuicTunClient`/`L3QuicClientSession`), a production `NETunnelProviderManager` controller and a `NEPacketTunnelProvider` over `NEPacketTunnelFlow`, and links CI-built pinned static MsQuic/OpenSSL archives; it is verified only by an unsigned simulator build and 55 managed tests. It has not run on a device or simulator, is not signed or provisioned, has no configuration import UI, and a missing/invalid configuration fails closed before the tunnel starts.
+- A system-wide default VPN or transparent proxy: only the loopback proxy runs by default; TUN, L3, and system-proxy modes are explicit opt-ins.
+- Relay hops and a complete mobile VPN app: see [Status and limits](status.md).
+- A claim that Windows/macOS full-tunnel L3 or Windows client-to-Windows L3 is proven: those paths remain unqualified. See [QUIC-L3/1 host opt-in](l3-host.md).
 
 ---
 

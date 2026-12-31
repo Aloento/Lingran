@@ -15,10 +15,4 @@ public static class Ts1Formats
 
     /// <summary>Identifier for a persisted local snapshot.</summary>
     public const string Snapshot = "ts1-snapshot";
-
-    /// <summary>Prefix of this project's own share URI format.</summary>
-    public const string ShareUriPrefix = "ts1://share/1/";
-
-    /// <summary>The only accepted subscription response media type.</summary>
-    public const string SubscriptionMediaType = "application/ts1-manifest+json";
 }

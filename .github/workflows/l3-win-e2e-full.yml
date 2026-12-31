@@ -2,13 +2,16 @@ name: Windows L3 full host end-to-end (WSL2 second stack)
 
 # Branch-scoped elevated windows-latest gate. Real Windows client Wintun + L3TunHost + Windows client TUN
 # platform + MsQuic QUIC-L3/1 -> WSL2 Linux kernel gateway (netns + TUN + nftables NAT44/NAT66 + L3QuicServer)
-# -> Linux target namespace. The WSL2 kernel is the second stack: it is NOT the Windows WinDivert/Wintun server
-# gateway (that gateway has separate packet-level Stage B gates, and containers reject Wintun/WinDivert drivers).
+# -> Linux target namespace. The scoped inbound ICMPv4 type 3 / ICMPv6 type 1 firewall allowances are owned,
+# verified, journaled and rolled back by the production Windows client platform (the test creates no temporary
+# firewall rules). The WSL2 kernel is the second stack: it is NOT the Windows WinDivert/Wintun server gateway
+# (that gateway has separate packet-level Stage B gates, and containers reject Wintun/WinDivert drivers).
 
 on:
   push:
     branches:
       - v1/agent/l3-win-e2e-full
+      - v1/agent/l3-windows-next
   workflow_dispatch:
 
 permissions:
@@ -216,6 +219,9 @@ jobs:
           foreach ($marker in $markers) {
             if ($evidenceText -notmatch [regex]::Escape($marker)) { Write-Host "Missing WSL E2E evidence marker: $marker"; exit 1 }
           }
+          if ($evidenceText -notmatch 'owner=windows_l3_client_platform') { Write-Host 'Evidence does not attribute ICMP firewall allowances to the production Windows client platform'; exit 1 }
+          if ($evidenceText -notmatch 'product_owned_firewall_rules_removed=True') { Write-Host 'Evidence does not verify product-owned firewall rollback'; exit 1 }
+          if ($evidenceText -match 'FIREWALL_RULE_ADDED[^\r\n]*temporary=True') { Write-Host 'Evidence still relies on temporary test-owned firewall rules'; exit 1 }
           if (-not (Test-Path (Join-Path $stateDir 'gateway-stopped'))) { Write-Host 'gateway-stopped marker missing'; exit 1 }
           $gwLog = Get-Content (Join-Path $stateDir 'gateway-test.log') -Raw -ErrorAction SilentlyContinue
           if ($gwLog -notmatch 'Passed!' -and $gwLog -notmatch 'Test Run Successful\.') { Write-Host 'gateway-test.log does not report a passed gateway role test'; exit 1 }
