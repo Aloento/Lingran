@@ -50,7 +50,7 @@ dotnet test Lingran.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=t
 
 原生门控用例是回环测试。CI 会暂存固定运行时，并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控套件。`macos-native` 任务在 macOS 15 arm64（`osx-arm64`）与 Intel（`osx-x64`）上使用固定 dylib，完整运行 `QuicStreams.Tests` 与 `CLI.Tests` 项目以及选中的 ServerHost 原生组（4 项测试），并断言选中的测试无跳过。H3 `ServerHostHttp3NativeTests` 组与 Cover HTTP/3 原生测试在 Windows/Ubuntu x64 原生任务上运行，不在 `macos-native` 筛选范围内。`build-test` 的 macOS 任务运行纯托管套件，包括单独的 Network.framework TLS 1.3 显式启用步骤。CI 还会使用暂存库交叉构建 `win-arm64` 与 `linux-arm64` 的 CLI/ServerHost 输出，但不执行它们。Linux L3 网关真实 netns 门禁（`scripts/v1/l3-linux-netns-test.sh`，需要 root）、`src/Lingran.L3.Hosts/README.md` 记录的 macOS 网关真实内核门禁，以及独立的 `.github/workflows/v1-macos-l3-client-gate.yml` macOS 客户端 utun 门禁（CI 运行 `52734662828`；并在 main `650bcc98` 的运行 `52740444092` 中再次通过）均独立于这些主 CI 回环任务，也不计入主 CI 矩阵。这些测试不覆盖远程节点、有损网络、移动平台或 OpenWrt，也不是生产资格验证。
 
-本代码树包含两个解决方案共 **94 个项目**：`Lingran.slnx` 有 87 个（47 个源码、40 个测试），`Lingran.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试）。带日期的测试套件与 CI 快照记录在[状态与限制](status.md)；跳过测试不计为通过。iOS 托管套件与原生门控测试仍按下文说明显式启用。
+本代码树包含两个解决方案共 **102 个项目**：`Lingran.slnx` 有 95 个（50 个源码、45 个测试），`Lingran.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试），合计 55 个源码、47 个测试。带日期的测试套件与 CI 快照记录在[状态与限制](status.md)；跳过测试不计为通过。iOS 托管套件与原生门控测试仍按下文说明显式启用。
 
 组合服务端的本地主动探测基线可通过 [ADR-0001](../adr/ADR-0001-anti-detect-hardening.md) 所述的原生门控验收测试复现：
 
@@ -68,7 +68,7 @@ python scripts/ci/stage-msquic.py --check-manifest
 python scripts/v1/privacy-scan.py --tracked
 ```
 
-- `check-v1-tree.py` 校验解决方案和筛选器恰好列出已跟踪的 `*.csproj` 文件，没有已退休项目引用或目录。代码树当前有 **94 个项目**：`Lingran.slnx` 中 87 个（47 个源码、40 个测试），移动解决方案中 7 个（5 个源码、2 个测试）。
+- `check-v1-tree.py` 校验解决方案和筛选器恰好列出已跟踪的 `*.csproj` 文件，没有已退休项目引用或目录。代码树当前有 **102 个项目**：`Lingran.slnx` 中 95 个（50 个源码、45 个测试），`Lingran.Mobile.slnx` 中 7 个（5 个源码、2 个测试）。
 - `check-docs.py` 校验中英文页面集合一致、两个 README 都参与检查、本地行内/HTML/引用式链接与定义（含 Markdown 锚点）可解析，以及每对页面具有相同的有序标题级别结构、围栏代码块语言序列、表格形态（行数与列数）、链接数量和引用定义数量；还会拒绝未闭合或不匹配的围栏、损坏的表格行和过度转义的 Windows 盘符路径。代码树当前有 **19 对页面**；`python -m unittest scripts/ci/test_check_docs.py -v` 运行检查器回归自测。
 - `privacy-scan.py --tracked` 扫描已跟踪文件中的禁止私有/密钥内容，必须无发现。
 - `stage-msquic.py --check-manifest` 在不访问网络的情况下校验固定 MsQuic 产物 manifest。
@@ -76,7 +76,7 @@ python scripts/v1/privacy-scan.py --tracked
 ## CI 与当前证据
 
 - `.github/workflows/ci.yml` 有 **九个任务定义，展开为十七个任务**，覆盖仓库检查、Windows/Ubuntu/macOS 构建与测试、原生 MsQuic 任务、ARM64 交叉构建、Android 与 iOS 预览、五个桌面 RID 打包和汇总发布索引。
-- 当前代码树合并了 main `469e56b1`（`v1/agent/legacy-next` 合并，包含旧项目移除与陈旧计数清理）、后续的 `a9bb571c`（FEC 回环测试稳定性修复，固定服务端 FEC 时钟）以及 `f955a02b`（UDP-FEC 默认值/按桶计费的内存核算，以及产品自有 Windows L3 客户端 ICMP 防火墙允许规则）。`origin/main` 最后记录的托管全绿 CI 是 **运行 52965820860，提交 `4c610085`**（所有任务，包括 iOS、隐私、macOS 门禁和 CodeQL），早于旧项目移除。**这里没有记录这些合并或本文档分支 tip 的托管 CI 运行**；提交前会运行本地项目树、文档、隐私、manifest 与检查器自测。
+- 当前代码树基于 main `2096020f`（包含 StreamCore 迁移与 Lingran 改名）。`origin/main` 最后记录的托管全绿 CI 是 **运行 52965820860，提交 `4c610085`**（所有任务，包括 iOS、隐私、macOS 门禁和 CodeQL），早于旧项目移除。**这里没有记录 `2096020f` 或本文档分支 tip 的托管 CI 运行**；提交前会运行本地项目树、文档、隐私、manifest 与检查器自测。
 - 移动端证据：Android CI `52746219529`，提交 `e7e0beae`（11/11 任务；共享移动核心 106 个受管 + 4 个原生门控 = 110 个测试）和 iOS CI `52771984168`，提交 `9db1e6a4`（12 个任务；未签名模拟器构建，55 个受管测试）。两者都没有设备运行时、iOS 签名/描述文件、VPN 同意、Keystore 或商店资格。
 - 打包运行 `52912422508`（提交 `00f51fe1`）通过 17/17。产物是未签名便携归档和带标签的移动预览；没有带标签的 GitHub Release、签名安装程序/包或 OS 服务。
 - 分平台 L3 证据与缺口见 [QUIC-L3/1 主机显式启用](l3-host.md)和[状态与限制](status.md)。

@@ -29,6 +29,9 @@
 | 项目 | 职责 | README |
 | :--- | :--- | :--- |
 | **Lingran.QuicStreams** | LegacyV0、显式启用的 QUIC-FEC/1 与 http3Exit 配置、QUIC-STREAM/1 客户端/服务端、可选 UDP DATAGRAM；FEC 流适配器与 CLI/ServerHost 覆盖项（不含 Desktop） | [README](../../src/Lingran.QuicStreams/README.md) |
+| **Lingran.StreamCore** | 洁净室 C# StreamCore wire v2 引擎：GF(256)/Cauchy FEC 块、自适应速率/校验控制、按节拍的发送/接收器与全双工会话；已合入的引擎切片，尚未接入 ClientHost/ServerHost/CLI 或 Linux batch I/O；仅有本地回环证据，不作 A1 或公网性能声明。 | [README](../../src/Lingran.StreamCore/README.md) |
+| **Lingran.StreamCore.Carrier** | 单套接字共享 UDP 载波，含 endpoint+SessionId 解复用、有界的每会话数据报传输与握手处理器适配；独立载波切片，尚未接入宿主或 Linux batch I/O。 | — |
+| **Lingran.StreamCore.Security** | 仅 TLS 1.3 的 `ts1-streamcore/1` SslStream 安全层，带显式信任根/EKU/主机名校验与 TLS 内 TS1Q bearer 准入；独立库/测试切片，尚未接入 ClientHost/ServerHost/Config/CLI。 | [README](../../src/Lingran.StreamCore.Security/README.md) |
 | **Lingran.QuicFec** | GF(2^8) 系统 Cauchy Reed-Solomon 编解码、编码 DATAGRAM 发送/接收、FEC 控制帧、丢包估计器与接收信用，供 QUIC-FEC/1 流适配器使用；已接入 CLI 与 ServerHost，未接入 Desktop。`Lingran.QuicFec.Bench` 仅是开发用基准辅助；不声明性能优势。 | — |
 | **Lingran.MsQuic / Lingran.MsQuic.Hosting** | 原生运行时加载、证书校验、宿主辅助与 bearer 准入协议 | [MsQuic](../../src/Lingran.MsQuic/README.md) · [MsQuic.Hosting](../../src/Lingran.MsQuic.Hosting/README.md) |
 | **Lingran.QuicLook** | 为显式 `http3Exit` + `lookProfile: u2Look` 提供的受管、仅客户端 U2 外观栈；无静默回退；仅 CUBIC。M4 加固与基准测试已合入；大流量下比原生 MsQuic 慢约 2 倍；不声明速度优势或最终抗检测资格（u2Look 抗检测评估尚未通过）。 | — |
@@ -73,7 +76,7 @@
 
 | 路径 | 用途 |
 | :--- | :--- |
-| `Lingran.slnx` | 含 87 个项目（47 个源码、40 个测试）的桌面解决方案 |
+| `Lingran.slnx` | 含 95 个项目（50 个源码、45 个测试）的桌面解决方案 |
 | `Lingran.Mobile.slnx` | 含 7 个项目（5 个源码、2 个测试）的移动解决方案：`Mobile.Core`、`Mobile.Android`、`Mobile.iOS`、`Mobile.iOS.Core`、`Mobile.iOS.Tunnel`、`Mobile.Core.Tests` 与 `Mobile.iOS.Tests`；应用项目分别需要 Android 或 iOS 工作负载 |
 | `Lingran.Core.slnf` | 与树检查保持同步的核心源码/测试筛选器 |
 | `packaging/release/` | v1.0.0 跨平台便携归档构建器（CLI/ServerHost/Desktop）、移动预览打包、发布索引与 smoke 测试；[README](../../packaging/release/README.md) |
