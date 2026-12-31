@@ -17,6 +17,7 @@ PACKAGING_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGING_DIR.parents[1]
 sys.path.insert(0, str(PACKAGING_DIR))
 
+import assemble  # noqa: E402
 import release_common  # noqa: E402
 import smoke  # noqa: E402
 
@@ -107,6 +108,11 @@ class InputsTests(unittest.TestCase):
             metadata = root / "metadata.json"
             release_common.write_json(metadata, {"b": 1, "a": 2})
             self.assertNotIn(b"\r", metadata.read_bytes())
+
+    def test_native_license_entry_is_always_valid_cyclonedx(self) -> None:
+        self.assertEqual(assemble.license_entry("MIT AND Apache-2.0"), {"expression": "MIT AND Apache-2.0"})
+        complex_value = "MIT (Ubuntu 24.04 package; links system libssl3t64 and libnuma1)"
+        self.assertEqual(assemble.license_entry(complex_value), {"license": {"name": complex_value}})
 
     def test_binary_header_detection(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

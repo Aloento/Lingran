@@ -337,7 +337,7 @@ def collect_nuget_licenses(bundle: Path, inputs: dict) -> dict[tuple[str, str], 
 def license_entry(value: str) -> dict:
     if "(" not in value and ";" not in value:
         return {"expression": value}
-    return {"name": value}
+    return {"license": {"name": value}}
 
 
 def sbom_package_licenses(entry: dict) -> list[dict]:
