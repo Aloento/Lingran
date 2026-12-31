@@ -14,6 +14,7 @@ public sealed partial class QuicStreamExitSession
     private readonly object _udpFecTagGate = new();
     private readonly HashSet<uint> _udpFecPendingTags = new();
     private readonly Dictionary<uint, long> _udpFecQuarantine = new();
+    private long _udpFecQuarantineClockOverrideMs = long.MinValue;
 
     internal bool IsUdpFecProfile => _udpFecProfile;
 
@@ -35,6 +36,17 @@ public sealed partial class QuicStreamExitSession
     internal void SweepUdpFecQuarantineForTesting(long nowMs)
     {
         lock (_udpFecTagGate) QuicUdpFecSupport.PruneUdpFecQuarantine(_udpFecQuarantine, nowMs);
+    }
+
+    internal void SetUdpFecQuarantineClockForTesting(long? nowMs)
+    {
+        Volatile.Write(ref _udpFecQuarantineClockOverrideMs, nowMs ?? long.MinValue);
+    }
+
+    private long GetUdpFecQuarantineNowMs()
+    {
+        long value = Volatile.Read(ref _udpFecQuarantineClockOverrideMs);
+        return value == long.MinValue ? Environment.TickCount64 : value;
     }
 
     internal bool TryReserveUdpFecTagForTesting(uint flowTag) => TryReserveUdpFecTag(flowTag);
@@ -74,7 +86,7 @@ public sealed partial class QuicStreamExitSession
 
     private bool TryReserveUdpFecTag(uint flowTag)
     {
-        long now = Environment.TickCount64;
+        long now = GetUdpFecQuarantineNowMs();
         lock (_udpFecTagGate)
         {
             QuicUdpFecSupport.PruneUdpFecQuarantine(_udpFecQuarantine, now);
@@ -93,7 +105,7 @@ public sealed partial class QuicStreamExitSession
             _udpFecPendingTags.Remove(flowTag);
             if (quarantine)
             {
-                long now = Environment.TickCount64;
+                long now = GetUdpFecQuarantineNowMs();
                 QuicUdpFecSupport.PruneUdpFecQuarantine(_udpFecQuarantine, now);
                 int srt = _connection is null ? 0 : QuicUdpFecSupport.GetSrtMs(_connection);
                 _udpFecQuarantine[flowTag] = now + UdpFecProtocol.GetFlowTagQuarantineMs(srt);
@@ -115,7 +127,7 @@ public sealed partial class QuicStreamExitSession
         lock (_udpFecTagGate)
         {
             flow.MarkClosed(removeFromRegistry: true);
-            long now = Environment.TickCount64;
+            long now = GetUdpFecQuarantineNowMs();
             QuicUdpFecSupport.PruneUdpFecQuarantine(_udpFecQuarantine, now);
             int srt = _connection is null ? 0 : QuicUdpFecSupport.GetSrtMs(_connection);
             _udpFecQuarantine[flow.FlowId] = now + UdpFecProtocol.GetFlowTagQuarantineMs(srt);
@@ -160,7 +172,8 @@ public sealed partial class QuicStreamExitSession
             {
                 await Task.Delay(5, cancellationToken).ConfigureAwait(false);
                 long nowMs = Environment.TickCount64;
-                lock (_udpFecTagGate) QuicUdpFecSupport.PruneUdpFecQuarantine(_udpFecQuarantine, nowMs);
+                long quarantineNowMs = GetUdpFecQuarantineNowMs();
+                lock (_udpFecTagGate) QuicUdpFecSupport.PruneUdpFecQuarantine(_udpFecQuarantine, quarantineNowMs);
                 foreach (QuicStreamUdpFlow flow in _udpFlows.Values)
                 {
                     try { flow.TickUdpFec(nowMs); }
