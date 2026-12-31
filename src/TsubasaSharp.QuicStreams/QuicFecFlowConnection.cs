@@ -622,23 +622,29 @@ internal sealed class QuicFecFlowConnection
                             throw;
                         }
                         started = true;
-                        if (decoded && header.Mode == FecDatagramMode.Tcp)
-                        {
-                            long now = Environment.TickCount64;
-                            lock (_sendGate)
-                            {
-                                if (header.Type == FecDatagramType.Data)
-                                    _sender.MarkDataOutputStarted(header.BlockId, header.SymbolIndex, now);
-                                else if (header.Type == FecDatagramType.Repair)
-                                    _sender.MarkRepairOutputStarted(header.BlockId, header.BlockK, header.SymbolIndex - header.BlockK, now);
-                            }
-                        }
                         lock (_datagramQueueGate)
                         {
                             Interlocked.Increment(ref _datagramOutstanding);
                             _startedDatagrams.Enqueue(pending);
                         }
-                        _datagramSignal.Release();
+                        try
+                        {
+                            if (decoded && header.Mode == FecDatagramMode.Tcp)
+                            {
+                                long now = Environment.TickCount64;
+                                lock (_sendGate)
+                                {
+                                    if (header.Type == FecDatagramType.Data)
+                                        _sender.MarkDataOutputStarted(header.BlockId, header.SymbolIndex, now);
+                                    else if (header.Type == FecDatagramType.Repair)
+                                        _sender.MarkRepairOutputStarted(header.BlockId, header.BlockK, header.SymbolIndex - header.BlockK, now);
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            _datagramSignal.Release();
+                        }
                     }
                     finally
                     {

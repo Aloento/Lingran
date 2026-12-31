@@ -28,9 +28,6 @@ public sealed class CodedDatagramSender
         public bool Sampled;
         public ulong DataStartedMask;
         public int ParityStartedHighWater;
-        public bool InitialSamplePending;
-        public int PendingRawDataCount;
-        public int PendingRawParityCount;
     }
     private sealed class SendBlock
     {
@@ -189,7 +186,6 @@ public sealed class CodedDatagramSender
             if (symbolIndex < info.K)
             {
                 info.DataStartedMask |= 1UL << symbolIndex;
-                TryApplyPendingRawSample(info);
             }
             TryFlushDeferredSync(nowMs);
             return;
@@ -213,7 +209,6 @@ public sealed class CodedDatagramSender
         if (k > 0 && k != info.K) return;
         if (paritySeq + 1 > info.ParityStartedHighWater)
             info.ParityStartedHighWater = paritySeq + 1;
-        TryApplyPendingRawSample(info);
         TryFlushDeferredSync(nowMs);
     }
 
@@ -700,29 +695,12 @@ public sealed class CodedDatagramSender
         int rawParity = Math.Min((int)raw.RawParityReceivedCount, info.InitialParity);
         if (!IsInitialTransmissionStarted(info))
         {
-            // The receiver may finish a block from DATA while its initial parity is still queued
-            // locally. Keep this final count provisional in the bounded block history and apply
-            // it only once every initial DATA and initial parity datagram has actually started.
-            info.InitialSamplePending = true;
-            info.PendingRawDataCount = rawData;
-            info.PendingRawParityCount = rawParity;
+            // A raw count captured while some initial DATA or parity datagrams had not even
+            // started cannot distinguish locally queued symbols from network loss. Discard it;
+            // never carry the stale count forward and apply it once the remaining outputs start.
             return;
         }
         CompletedEntrySamples++;
-        ApplyRawSample(info, rawData, rawParity);
-    }
-
-    private void TryApplyPendingRawSample(LossBlockInfo info)
-    {
-        if (!info.InitialSamplePending || info.Sampled || !IsInitialTransmissionStarted(info)) return;
-        info.InitialSamplePending = false;
-        CompletedEntrySamples++;
-        ApplyRawSample(info, info.PendingRawDataCount, info.PendingRawParityCount);
-    }
-
-    private void ApplyRawSample(LossBlockInfo info, int rawData, int rawParity)
-    {
-        if (info.Sampled) return;
         int totalSent = info.K + info.InitialParity;
         int received = Math.Min(totalSent, rawData + rawParity);
         RecordLoss(info, totalSent - received, totalSent);
