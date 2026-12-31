@@ -240,12 +240,7 @@ public sealed class UdpFecReceiver : IDisposable
         bool kOne = header.BlockK == 1;
         if (HasActiveTombstone(blockId)) { _duplicateDrops++; return; }
         bool hasExisting = _blocks.TryGetValue(blockId, out BlockState? existingBlock);
-        if (kOne && !hasExisting)
-        {
-            if (header.SymbolIndex != 0 || header.BlockW != (ushort)(header.InnerLength + 2)) { _malformedDrops++; return; }
-            DeliverSingleSymbol(blockId, datagram.Slice(payloadOffset, header.InnerLength), nowMs, fromRepair: false);
-            return;
-        }
+        if (kOne && (header.SymbolIndex != 0 || header.BlockW != (ushort)(header.InnerLength + 2))) { _malformedDrops++; return; }
         if (IsTooOld(blockId))
         {
             _outOfWindowDrops++;
@@ -257,6 +252,11 @@ public sealed class UdpFecReceiver : IDisposable
             // Late DATA for a completed/expired/closed block is still delivered best-effort, but must not
             // recreate retained block state (which could later decode and re-deliver this symbol).
             DeliverDirectWithoutState(datagram.Slice(payloadOffset, header.InnerLength));
+            return;
+        }
+        if (kOne && !hasExisting)
+        {
+            DeliverSingleSymbol(blockId, datagram.Slice(payloadOffset, header.InnerLength), nowMs, fromRepair: false);
             return;
         }
         NoteSeenBlock(blockId);
@@ -317,6 +317,8 @@ public sealed class UdpFecReceiver : IDisposable
             int innerLength = BinaryPrimitives.ReadUInt16BigEndian(payload);
             if (innerLength != w - 2) { _malformedDrops++; return; }
             if (HasActiveTombstone(blockId)) { _duplicateDrops++; return; }
+            if (IsTooOld(blockId) || IsClosedBlock(blockId)) { _outOfWindowDrops++; return; }
+            NoteSeenBlock(blockId);
             if (TryGetExistingBlock(blockId, out BlockState? existing))
             {
                 if (existing!.K > 1 || (existing.K == 1 && existing.W != w) || existing.W > w)
@@ -547,8 +549,9 @@ public sealed class UdpFecReceiver : IDisposable
 
     private void DeliverSingleSymbol(uint blockId, ReadOnlySpan<byte> payload, long nowMs, bool fromRepair)
     {
-        if (fromRepair && _closedBlocks.Contains(blockId)) { _duplicateDrops++; return; }
         if (!TryAddTombstone(blockId, nowMs + _tSmallMs, countDrop: true)) return;
+        MarkClosedBlock(blockId);
+        NoteSeenBlock(blockId);
         if (fromRepair) _recoveredDelivered++; else _directDelivered++;
         _onData(payload);
     }

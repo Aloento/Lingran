@@ -766,6 +766,88 @@ public sealed class UdpFecBlockTests
     }
 
     [Fact]
+    public void Single_symbol_late_and_too_old_datagrams_follow_closed_and_window_gates()
+    {
+        const uint tag = 0x010203;
+        const int payloadLength = 60;
+        ushort w = (ushort)(payloadLength + 2);
+        byte[] payload = Payload(9, payloadLength);
+        byte[] data = new byte[UdpFecProtocol.DataHeaderLength + payloadLength];
+        UdpFecDatagramCodec.EncodeData(tag, 0, 0, 1, w, payload, data);
+        byte[] parity = new byte[w];
+        BinaryPrimitives.WriteUInt16BigEndian(parity.AsSpan(0, 2), (ushort)payloadLength);
+        payload.CopyTo(parity.AsSpan(2));
+        byte[] repair = new byte[UdpFecProtocol.CodedHeaderLength + w];
+        UdpFecDatagramCodec.EncodeRepair(tag, 0, 0, 1, w, parity, repair);
+
+        var delivered = new List<byte[]>();
+        var credit = new FecReceiveCredit(8 * 1024 * 1024);
+        UdpFecReceiver receiver = NewReceiver(Options(k: 8, symbolBytes: 128), delivered, credit, srtMs: 120);
+        receiver.OnDatagram(data, 1000);
+        Assert.Single(delivered);
+        Assert.Equal(1, receiver.DirectDelivered);
+        Assert.Equal(1, receiver.TombstoneCount);
+        Assert.True(receiver.ConnectionCreditUsed > 0);
+        receiver.Tick(1000 + receiver.RecoveryWindowMs + 1);
+        Assert.Equal(0, receiver.TombstoneCount);
+        Assert.Equal(0, receiver.ConnectionCreditUsed);
+        Assert.Equal(0, receiver.RetainedBytes);
+        long outOfWindow = receiver.OutOfWindowDrops;
+
+        // After tombstone expiry a late k=1 DATA is direct-only: no new tombstone, block, or credit.
+        receiver.OnDatagram(data, 1400);
+        Assert.Equal(2, delivered.Count);
+        Assert.Equal(2, receiver.DirectDelivered);
+        Assert.Equal(0, receiver.TombstoneCount);
+        Assert.Equal(0, receiver.ActiveBlockCount);
+        Assert.Equal(0, receiver.ConnectionCreditUsed);
+        Assert.Equal(0, receiver.DuplicateDrops);
+
+        // A late k=1 REPAIR for the closed block must not resurrect or re-deliver it.
+        receiver.OnDatagram(repair, 1401);
+        Assert.Equal(2, delivered.Count);
+        Assert.Equal(0, receiver.RecoveredDelivered);
+        Assert.Equal(0, receiver.BlocksDecoded);
+        Assert.Equal(0, receiver.TombstoneCount);
+        Assert.Equal(0, receiver.ActiveBlockCount);
+        Assert.Equal(0, receiver.ConnectionCreditUsed);
+        Assert.Equal(outOfWindow + 1, receiver.OutOfWindowDrops);
+        receiver.Dispose();
+        Assert.Equal(0, receiver.ConnectionCreditUsed);
+
+        // Too-old k=1 DATA/REPAIR for a block that was never delivered/closed: DATA is best-effort
+        // direct without state/tombstone; REPAIR is dropped out of window.
+        var oldDelivered = new List<byte[]>();
+        UdpFecReceiver windowed = NewReceiver(Options(k: 8, symbolBytes: 128, maxBlocksAhead: 8), oldDelivered, credit, srtMs: 120);
+        byte[] newest = new byte[UdpFecProtocol.DataHeaderLength + payloadLength];
+        UdpFecDatagramCodec.EncodeData(tag, 20, 0, 1, w, payload, newest);
+        windowed.OnDatagram(newest, 2000);
+        Assert.Single(oldDelivered);
+        Assert.Equal(1, windowed.TombstoneCount);
+        long oldOut = windowed.OutOfWindowDrops;
+        byte[] tooOldData = new byte[UdpFecProtocol.DataHeaderLength + payloadLength];
+        UdpFecDatagramCodec.EncodeData(tag, 1, 0, 1, w, payload, tooOldData);
+        byte[] tooOldRepair = new byte[UdpFecProtocol.CodedHeaderLength + w];
+        UdpFecDatagramCodec.EncodeRepair(tag, 1, 0, 1, w, parity, tooOldRepair);
+        windowed.OnDatagram(tooOldData, 2001);
+        Assert.Equal(2, oldDelivered.Count);
+        Assert.Equal(2, windowed.DirectDelivered);
+        Assert.Equal(oldOut + 1, windowed.OutOfWindowDrops);
+        Assert.Equal(1, windowed.TombstoneCount);
+        Assert.Equal(0, windowed.ActiveBlockCount);
+        windowed.OnDatagram(tooOldRepair, 2002);
+        Assert.Equal(2, oldDelivered.Count);
+        Assert.Equal(0, windowed.RecoveredDelivered);
+        Assert.Equal(0, windowed.BlocksDecoded);
+        Assert.Equal(oldOut + 2, windowed.OutOfWindowDrops);
+        Assert.Equal(1, windowed.TombstoneCount);
+        Assert.Equal(0, windowed.ActiveBlockCount);
+        windowed.Tick(2000 + windowed.RecoveryWindowMs + 1);
+        Assert.Equal(0, windowed.ConnectionCreditUsed);
+        windowed.Dispose();
+    }
+
+    [Fact]
     public void Late_data_for_completed_expired_or_closed_blocks_is_delivered_directly_without_state_or_credit()
     {
         const uint tag = 0x010203;
