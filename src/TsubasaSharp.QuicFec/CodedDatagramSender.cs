@@ -26,6 +26,11 @@ public sealed class CodedDatagramSender
         public int InitialParity { get; }
         public long CloseTimeMs { get; }
         public bool Sampled;
+        public ulong DataStartedMask;
+        public int ParityStartedHighWater;
+        public bool InitialSamplePending;
+        public int PendingRawDataCount;
+        public int PendingRawParityCount;
     }
     private sealed class SendBlock
     {
@@ -47,6 +52,7 @@ public sealed class CodedDatagramSender
         public long CloseTimeMs;
         public long WallCloseTimeMs;
         public int ParitySentHighWater;
+        public ulong DataStartedMask;
         public ulong PendingMissingMask;
         public long NextDirectRetransmitAtMs;
         public int DirectAttempts;
@@ -167,6 +173,48 @@ public sealed class CodedDatagramSender
             block.SettledAtMs = block.WallCloseTimeMs + feedback;
             if (block.NextDirectRetransmitAtMs < block.SettledAtMs) block.NextDirectRetransmitAtMs = block.SettledAtMs;
         }
+    }
+
+    /// <summary>
+    /// Marks one DATA DATAGRAM as started by the transport (handed to MsQuic by the adapter).
+    /// The caller must serialize this with other sender operations. Feedback that names a block
+    /// whose initial transmission has not started is never admitted as loss evidence.
+    /// </summary>
+    public void MarkDataOutputStarted(uint blockId, ushort symbolIndex, long nowMs)
+    {
+        _ = nowMs;
+        if (_aborted || _peerAborted) return;
+        if (_lossHistory.TryGetValue(blockId, out LossBlockInfo? info))
+        {
+            if (symbolIndex < info.K)
+            {
+                info.DataStartedMask |= 1UL << symbolIndex;
+                TryApplyPendingRawSample(info);
+            }
+            TryFlushDeferredSync(nowMs);
+            return;
+        }
+        SendBlock? open = _openBlock;
+        if (open is not null && open.BlockId == blockId && symbolIndex < 64)
+            open.DataStartedMask |= 1UL << symbolIndex;
+        TryFlushDeferredSync(nowMs);
+    }
+
+    /// <summary>
+    /// Marks one REPAIR DATAGRAM row as started by the transport. Initial and HARQ parity
+    /// must be acknowledged here before feedback can admit a live sample/HARQ or trigger a
+    /// direct retransmission for the block.
+    /// </summary>
+    public void MarkRepairOutputStarted(uint blockId, int k, int paritySeq, long nowMs)
+    {
+        _ = nowMs;
+        if (_aborted || _peerAborted || paritySeq < 0) return;
+        if (!_lossHistory.TryGetValue(blockId, out LossBlockInfo? info)) return;
+        if (k > 0 && k != info.K) return;
+        if (paritySeq + 1 > info.ParityStartedHighWater)
+            info.ParityStartedHighWater = paritySeq + 1;
+        TryApplyPendingRawSample(info);
+        TryFlushDeferredSync(nowMs);
     }
 
     /// <summary>REPORT_V2 snapshots accepted as fresh (diagnostics).</summary>
@@ -301,6 +349,7 @@ public sealed class CodedDatagramSender
         {
             SendBlock block = _unacked[i];
             if (!block.HasSettledFeedback || block.PendingMissingMask == 0 || nowMs < block.NextDirectRetransmitAtMs || nowMs < block.SettledAtMs || nowMs < block.NextHarqAtMs || block.DirectAttempts >= MaxDirectRetransmits) continue;
+            if (!IsBlockFullyStarted(block)) continue;
             int missing = BitOperations.PopCount(block.PendingMissingMask);
             int k = block.KActual;
             if (k < 64) missing &= (1 << k) - 1;
@@ -444,6 +493,7 @@ public sealed class CodedDatagramSender
         {
             SendBlock block = _unacked[i];
             if (!block.HasSettledFeedback || block.PendingMissingMask == 0 || nowMs < block.NextDirectRetransmitAtMs || nowMs < block.SettledAtMs || nowMs < block.NextHarqAtMs) continue;
+            if (!IsBlockFullyStarted(block)) continue;
             if (block.DirectAttempts >= MaxDirectRetransmits)
             {
                 _sendControl(new FecAbortFrame(0x2002));
@@ -566,6 +616,10 @@ public sealed class CodedDatagramSender
             // happens to arrive after the settlement instant.
             if (!EchoIsAtOrAfter(echoSentMsForEntry, block.CloseTimeMs)) continue;
             if (block.LastHarqParitySentAtMs >= 0 && !EchoIsAtOrAfter(echoSentMsForEntry, block.LastHarqParitySentAtMs)) continue;
+            // A control echo alone is not proof that the data/parity symbols it refers to
+            // have even left the local output queue. Require the block's DATA and all parity
+            // sent so far (including the latest HARQ round) to be marked output-started.
+            if (!IsBlockFullyStarted(block)) continue;
             block.HasSettledFeedback = true;
             block.PendingMissingMask = missingMask;
             SampleLiveEntry(block, entry);
@@ -622,6 +676,8 @@ public sealed class CodedDatagramSender
                     if (entry.BlockId > candidate.BlockId) laterBlockSeen = true;
                 }
                 if (listed) continue;
+                if (!_lossHistory.TryGetValue(candidate.BlockId, out LossBlockInfo? candidateInfo)
+                    || !IsBlockFullyStarted(candidate)) continue;
                 // Absence is evidence of a lost block only after the receiver has demonstrated
                 // progress past it (a later live block is already present). Without that proof a
                 // block ahead of the receiver's current receive position (local send-queue backlog
@@ -629,11 +685,9 @@ public sealed class CodedDatagramSender
                 if (!laterBlockSeen) continue;
                 candidate.HasSettledFeedback = true;
                 candidate.PendingMissingMask = candidate.KActual == 64 ? ulong.MaxValue : (1UL << candidate.KActual) - 1;
-                if (_lossHistory.TryGetValue(candidate.BlockId, out LossBlockInfo? info) && !info.Sampled)
-                {
-                    AbsenceSamples++;
-                    RecordLoss(info, info.K + info.InitialParity, info.K + info.InitialParity);
-                }
+                // Absence drives recovery policy but is not a final loss sample. Only the
+                // receiver's completed raw pre-decode count is authoritative for the estimator.
+                if (!candidateInfo.Sampled) AbsenceSamples++;
             }
         }
     }
@@ -641,28 +695,63 @@ public sealed class CodedDatagramSender
     private void ProcessRawReport(FecRawBlockReport raw)
     {
         if (!_lossHistory.TryGetValue(raw.BlockId, out LossBlockInfo? info) || info.Sampled) return;
-        ulong mask = info.K == 64 ? ulong.MaxValue : (1UL << info.K) - 1;
+        ulong mask = DataMaskForK(info.K);
         int rawData = Math.Min(info.K, BitOperations.PopCount(raw.RawDataReceivedMask & mask));
         int rawParity = Math.Min((int)raw.RawParityReceivedCount, info.InitialParity);
+        if (!IsInitialTransmissionStarted(info))
+        {
+            // The receiver may finish a block from DATA while its initial parity is still queued
+            // locally. Keep this final count provisional in the bounded block history and apply
+            // it only once every initial DATA and initial parity datagram has actually started.
+            info.InitialSamplePending = true;
+            info.PendingRawDataCount = rawData;
+            info.PendingRawParityCount = rawParity;
+            return;
+        }
+        CompletedEntrySamples++;
+        ApplyRawSample(info, rawData, rawParity);
+    }
+
+    private void TryApplyPendingRawSample(LossBlockInfo info)
+    {
+        if (!info.InitialSamplePending || info.Sampled || !IsInitialTransmissionStarted(info)) return;
+        info.InitialSamplePending = false;
+        CompletedEntrySamples++;
+        ApplyRawSample(info, info.PendingRawDataCount, info.PendingRawParityCount);
+    }
+
+    private void ApplyRawSample(LossBlockInfo info, int rawData, int rawParity)
+    {
+        if (info.Sampled) return;
         int totalSent = info.K + info.InitialParity;
         int received = Math.Min(totalSent, rawData + rawParity);
-        CompletedEntrySamples++;
         RecordLoss(info, totalSent - received, totalSent);
     }
 
     private void SampleLiveEntry(SendBlock block, FecReportV2Entry entry)
     {
-        if (!_lossHistory.TryGetValue(block.BlockId, out LossBlockInfo? info) || info.Sampled) return;
+        // Live entries are provisional in-flight snapshots: they drive missing-mask/HARQ
+        // recovery only and never consume the one-shot estimator sample. The completed raw
+        // entry (initial k + initial parity) remains authoritative even if it arrives later
+        // and reports that all remaining symbols eventually arrived cleanly.
         LastLiveRawData = entry.RawDataReceivedCount;
         LastLiveRawParity = entry.RawParityReceivedCount;
         LastLiveParityReceived = entry.ParityReceivedCount;
-        LastLiveMissing = BitOperations.PopCount((block.KActual == 64 ? ulong.MaxValue : (1UL << block.KActual) - 1) & ~entry.DataReceivedMask);
-        int rawData = Math.Min(block.KActual, (int)entry.RawDataReceivedCount);
-        int rawParity = Math.Min(info.InitialParity, (int)entry.RawParityReceivedCount);
-        int totalSent = info.K + info.InitialParity;
-        int received = Math.Min(totalSent, rawData + rawParity);
+        LastLiveMissing = BitOperations.PopCount(DataMaskForK(block.KActual) & ~entry.DataReceivedMask);
         LiveEntrySamples++;
-        RecordLoss(info, totalSent - received, totalSent);
+    }
+
+    private static ulong DataMaskForK(int k) => k >= 64 ? ulong.MaxValue : (1UL << k) - 1;
+
+    private static bool IsInitialTransmissionStarted(LossBlockInfo info)
+        => (info.DataStartedMask & DataMaskForK(info.K)) == DataMaskForK(info.K)
+            && info.ParityStartedHighWater >= info.InitialParity;
+
+    private bool IsBlockFullyStarted(SendBlock block)
+    {
+        if (!_lossHistory.TryGetValue(block.BlockId, out LossBlockInfo? info)) return false;
+        return (info.DataStartedMask & DataMaskForK(info.K)) == DataMaskForK(info.K)
+            && info.ParityStartedHighWater >= block.ParitySentHighWater;
     }
 
     private void RecordLoss(LossBlockInfo info, int lost, int total)
@@ -675,7 +764,10 @@ public sealed class CodedDatagramSender
 
     private void RegisterLossBlock(SendBlock block, long nowMs)
     {
-        var info = new LossBlockInfo(block.BlockId, block.KActual, block.InitialParity, nowMs);
+        var info = new LossBlockInfo(block.BlockId, block.KActual, block.InitialParity, nowMs)
+        {
+            DataStartedMask = block.DataStartedMask,
+        };
         _lossHistory[block.BlockId] = info;
         _lossHistoryOrder.Enqueue(block.BlockId);
         while (_lossHistoryOrder.Count > MaxLossHistoryBlocks)
@@ -712,14 +804,47 @@ public sealed class CodedDatagramSender
 
     private void SendSync(long nowMs)
     {
-        if (_deferRepairEncoding && (_deferredRepairs.Count > 0 || _deferredRepairInFlight > 0))
+        if (_deferRepairEncoding)
         {
             _deferredSyncRequested = true;
+            TryFlushDeferredSync(nowMs);
             return;
         }
+        EmitSync(nowMs);
+    }
+
+    private void EmitSync(long nowMs)
+    {
         long sentAt = NextCausalTimestamp(nowMs);
         _lastSyncSentMs = nowMs;
         _sendControl(new FecSyncFrame(unchecked((uint)(sentAt + 1))));
+    }
+
+    private bool AreAllEmittedDatagramsStarted()
+    {
+        if (_openBlock is { } open)
+        {
+            ulong openMask = DataMaskForK(open.KActual);
+            if ((open.DataStartedMask & openMask) != openMask) return false;
+        }
+        for (int i = 0; i < _unacked.Count; i++)
+        {
+            SendBlock block = _unacked[i];
+            if (!_lossHistory.TryGetValue(block.BlockId, out LossBlockInfo? info)) return false;
+            ulong mask = DataMaskForK(block.KActual);
+            if ((info.DataStartedMask & mask) != mask) return false;
+            if (info.ParityStartedHighWater < block.ParitySentHighWater) return false;
+        }
+        return true;
+    }
+
+    private void TryFlushDeferredSync(long nowMs)
+    {
+        if (!_deferRepairEncoding || !_deferredSyncRequested) return;
+        if (_deferredRepairs.Count > 0 || _deferredRepairInFlight > 0) return;
+        if (!AreAllEmittedDatagramsStarted()) return;
+        _deferredSyncRequested = false;
+        EmitSync(nowMs);
     }
 
     /// <summary>Emits an initial SYNC if none has been sent yet (adapter calls at flow open).</summary>
@@ -748,11 +873,7 @@ public sealed class CodedDatagramSender
             _deferredRepairInFlight = Math.Max(0, _deferredRepairInFlight - completedJobs);
             RepairSymbolsSent += completedJobs;
         }
-        if (_deferredRepairInFlight == 0 && _deferredRepairs.Count == 0 && _deferredSyncRequested)
-        {
-            _deferredSyncRequested = false;
-            if (!_aborted && !_peerAborted) SendSync(nowMs);
-        }
+        if (!_aborted && !_peerAborted) TryFlushDeferredSync(nowMs);
     }
 
     private void HandleReport(FecReportFrame report, long nowMs)
@@ -940,6 +1061,11 @@ public sealed class CodedDatagramSender
         ReadOnlySpan<byte> payload = block.Data.AsSpan(symbolIndex * block.W, dataLen);
         FecDatagramCodec.Encode(header, payload, _datagramScratch);
         _sendDatagram(_datagramScratch.AsSpan(0, header.TotalLength));
+        if (!_deferRepairEncoding)
+        {
+            if (symbolIndex < 64) block.DataStartedMask |= 1UL << symbolIndex;
+            MarkDataOutputStarted(block.BlockId, (ushort)symbolIndex, 0);
+        }
         DataSymbolsSent++;
     }
 
@@ -972,6 +1098,7 @@ public sealed class CodedDatagramSender
             0);
         FecDatagramCodec.Encode(header, parity, _datagramScratch);
         _sendDatagram(_datagramScratch.AsSpan(0, header.TotalLength));
+        if (!_deferRepairEncoding) MarkRepairOutputStarted(block.BlockId, block.KActual, paritySeq, 0);
         RepairSymbolsSent++;
         if (block.ParitySentHighWater > MaxParitySentPerBlock) MaxParitySentPerBlock = block.ParitySentHighWater;
     }

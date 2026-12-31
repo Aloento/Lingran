@@ -2,7 +2,7 @@ namespace TsubasaSharp.QuicFec.Tests;
 
 public sealed class TcpFecFeedbackTests
 {
-    private static readonly FecCapabilities Negotiated = new(1, FecCapabilityFlags.TcpFec, 64, 96, 1400);
+    private static readonly FecCapabilities Negotiated = new(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.FeedbackV2, 64, 96, 1400);
 
     private static QuicFecOptions Options(int maxBlockK = 64, int maxParityR = 96, int symbolBytes = 1400, int reportIntervalMs = 20, bool direct = true)
         => new()
@@ -139,7 +139,7 @@ public sealed class TcpFecFeedbackTests
         }
     }
 
-    private static (FeedbackSim Sim, byte[] Payload) RunScenario(double loss, int rttMs, double controlLoss, int blocks = 96, int intervalMs = 10, double initialLoss = 0.0)
+    private static (FeedbackSim Sim, byte[] Payload) RunScenario(double loss, int rttMs, double controlLoss, int blocks = 160, int intervalMs = 10, double initialLoss = 0.0)
     {
         var options = Options();
         var sim = new FeedbackSim(options, symbolBytes: 1400, rttMs, seed: 20261231, loss, controlLoss, retransmitMs: rttMs, initialLoss);
@@ -226,23 +226,22 @@ public sealed class TcpFecFeedbackTests
         FecReportV2Entry[] missing = [new FecReportV2Entry(0, 0, 10, 0, 0)];
         sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, firstSync.SentAtMs, missing, []), 160);
         Assert.Equal(1L, sender.HarqRounds);
-        Assert.Equal(1L, sender.LossSamplesObserved);
-        Assert.Equal(74, sender.LastObservedLost);
-        Assert.Equal(74, sender.LastObservedTotal);
+        Assert.Equal(0L, sender.LossSamplesObserved);
+        Assert.Equal(1L, sender.LiveEntrySamples);
         long repairsAfterFirst = sender.RepairSymbolsSent;
         // A report carrying the same old SYNC echo arriving after an extra HOL delay is stale.
         sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, firstSync.SentAtMs, missing, []), 300);
         Assert.Equal(1L, sender.StaleReportsRejected);
         Assert.Equal(1L, sender.HarqRounds);
         Assert.Equal(repairsAfterFirst, sender.RepairSymbolsSent);
-        Assert.Equal(1L, sender.LossSamplesObserved);
+        Assert.Equal(0L, sender.LossSamplesObserved);
         sender.Tick(300);
         FecSyncFrame latestSync = controls.OfType<FecSyncFrame>().Last();
         Assert.True(latestSync.SentAtMs != firstSync.SentAtMs);
         sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, latestSync.SentAtMs, missing, []), 320);
         Assert.Equal(2L, sender.HarqRounds);
         Assert.True(sender.FreshReportsAccepted >= 2);
-        Assert.Equal(1L, sender.LossSamplesObserved);
+        Assert.Equal(0L, sender.LossSamplesObserved);
     }
 
     [Fact]
@@ -285,7 +284,7 @@ public sealed class TcpFecFeedbackTests
         Assert.Equal(0L, sender.LossSamplesObserved);
         sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, postCloseSync.SentAtMs, missing, []), 320);
         Assert.Equal(1L, sender.HarqRounds);
-        Assert.Equal(1L, sender.LossSamplesObserved);
+        Assert.Equal(0L, sender.LossSamplesObserved);
     }
 
     [Fact]
@@ -301,9 +300,8 @@ public sealed class TcpFecFeedbackTests
         FecReportV2Entry[] later = [new FecReportV2Entry(1, ulong.MaxValue, 0, 64, 0)];
         sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, sync.SentAtMs, later, []), 160);
         Assert.Equal(1L, sender.AbsenceSamples);
-        Assert.Equal(1L, sender.LossSamplesObserved);
-        Assert.Equal(64, sender.LastObservedLost);
-        Assert.Equal(64, sender.LastObservedTotal);
+        Assert.Equal(0L, sender.LossSamplesObserved);
+        Assert.Equal(0L, sender.CompletedEntrySamples);
     }
 
     [Fact]
@@ -456,6 +454,12 @@ public sealed class TcpFecFeedbackTests
         }
         sender.CompleteDeferredRepairs(30, jobs.Length);
         Assert.Equal(block.ParityPlanned, sender.RepairSymbolsSent);
+        // DATA and repair datagrams have only been enqueued, not started. SYNC must wait
+        // for every emitted initial symbol, including the deferred repair rows.
+        Assert.Single(controls.OfType<FecSyncFrame>());
+        for (int symbol = 0; symbol < 64; symbol++) sender.MarkDataOutputStarted(0, (ushort)symbol, 31);
+        Assert.Single(controls.OfType<FecSyncFrame>());
+        foreach (FecRepairJob job in jobs) sender.MarkRepairOutputStarted(job.BlockId, job.K, job.ParitySeq, 32);
         FecSyncFrame post = controls.OfType<FecSyncFrame>().Last();
         Assert.NotEqual(initialSync.SentAtMs, post.SentAtMs);
         Assert.True(controls.IndexOf(block) < controls.IndexOf(post));
@@ -466,4 +470,88 @@ public sealed class TcpFecFeedbackTests
             Assert.Equal(0u, header.BlockId);
         }
     }
+
+    [Fact]
+    public void Feedback_and_raw_samples_wait_for_initial_outputs_to_start_and_authoritative_raw_replaces_live()
+    {
+        var controls = new List<FecControlFrame>();
+        var wire = new List<byte[]>();
+        var negotiated = new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.FeedbackV2, 8, 96, 64);
+        var sender = new CodedDatagramSender(7, Options(maxBlockK: 8, symbolBytes: 64, direct: false), negotiated, 64, 120,
+            span => wire.Add(span.ToArray()), controls.Add, initialLossProbability: 0.05, deferRepairEncoding: true);
+        sender.SendInitialSync(1);
+        FecSyncFrame initialSync = Assert.Single(controls.OfType<FecSyncFrame>());
+        sender.Write(new byte[8 * 64], 2);
+        FecBlockFrame block = Assert.Single(controls.OfType<FecBlockFrame>());
+        Assert.True(block.ParityPlanned > 0);
+        Assert.Single(controls.OfType<FecSyncFrame>());
+        FecRepairJob[] jobs = sender.TakeDeferredRepairs();
+        Assert.Equal(block.ParityPlanned, jobs.Length);
+        Span<byte> buffer = stackalloc byte[QuicFecProtocol.DatagramHeaderLength + 64];
+        foreach (FecRepairJob job in jobs) Assert.Equal(job.EncodedLength, job.Encode(buffer));
+        sender.CompleteDeferredRepairs(10, jobs.Length);
+        Assert.Single(controls.OfType<FecSyncFrame>());
+        sender.Tick(50);
+        Assert.Single(controls.OfType<FecSyncFrame>());
+
+        FecReportV2Entry[] partial = [new FecReportV2Entry(0, 0, 0, 0, 0)];
+        FecRawBlockReport[] clean = [new FecRawBlockReport(0, 0xFF, (ushort)block.ParityPlanned)];
+        // Even a fabricate-fresh post-close echo cannot trigger HARQ until every emitted initial
+        // DATA and parity datagram has started. The raw sample stays provisional for the same reason.
+        sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, unchecked((uint)(310 + 1)), partial, clean), 320);
+        Assert.Equal(0L, sender.HarqRounds);
+        Assert.Equal(0L, sender.LiveEntrySamples);
+        Assert.Equal(0L, sender.CompletedEntrySamples);
+        Assert.Equal(0L, sender.LossSamplesObserved);
+        Assert.Equal(0L, sender.AbsenceSamples + sender.LiveEntrySamples + sender.HarqRounds);
+
+        for (int symbol = 0; symbol < 7; symbol++) sender.MarkDataOutputStarted(0, (ushort)symbol, 330);
+        Assert.Single(controls.OfType<FecSyncFrame>());
+        Assert.Equal(0L, sender.CompletedEntrySamples);
+        sender.MarkDataOutputStarted(0, 7, 330);
+        Assert.Single(controls.OfType<FecSyncFrame>());
+        Assert.Equal(0L, sender.CompletedEntrySamples);
+        foreach (FecRepairJob job in jobs) sender.MarkRepairOutputStarted(job.BlockId, job.K, job.ParitySeq, 340);
+        FecSyncFrame post = Assert.Single(controls.OfType<FecSyncFrame>(), sync => sync.SentAtMs != initialSync.SentAtMs);
+        Assert.True(post.SentAtMs != initialSync.SentAtMs);
+        Assert.Equal(1L, sender.CompletedEntrySamples);
+        Assert.Equal(1L, sender.LossSamplesObserved);
+        Assert.Equal(0, sender.LastObservedLost);
+        Assert.Equal(8 + block.ParityPlanned, sender.LastObservedTotal);
+        Assert.Equal(0.0, sender.LossEstimate);
+
+        sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, post.SentAtMs, partial, []), 360);
+        Assert.Equal(1L, sender.HarqRounds);
+        Assert.Equal(1L, sender.LiveEntrySamples);
+        Assert.Equal(1L, sender.LossSamplesObserved);
+        Assert.Equal(0.0, sender.LossEstimate);
+    }
+
+    [Fact]
+    public void Completed_raw_sample_is_authoritative_after_a_partial_live_sample()
+    {
+        var controls = new List<FecControlFrame>();
+        var negotiated = new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.FeedbackV2, 8, 96, 64);
+        var sender = new CodedDatagramSender(7, Options(maxBlockK: 8, symbolBytes: 64, direct: false), negotiated, 64, 120,
+            _ => { }, controls.Add, initialLossProbability: 0.05);
+        sender.Write(new byte[8 * 64], 0);
+        FecBlockFrame block = Assert.Single(controls.OfType<FecBlockFrame>());
+        FecSyncFrame sync = controls.OfType<FecSyncFrame>().Last();
+        FecReportV2Entry[] partial = [new FecReportV2Entry(0, 0x3, 0, 2, 0)];
+        sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, sync.SentAtMs, partial, []), 200);
+        Assert.Equal(1L, sender.HarqRounds);
+        Assert.Equal(1L, sender.LiveEntrySamples);
+        Assert.Equal(0L, sender.LossSamplesObserved);
+        Assert.Equal(0.05, sender.LossEstimate);
+        FecRawBlockReport[] clean = [new FecRawBlockReport(0, 0xFF, (ushort)block.ParityPlanned)];
+        // A stale report still carries authoritative completed raw counts; stale live/absence/HARQ do not apply.
+        sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, sync.SentAtMs, partial, clean), 1000);
+        Assert.Equal(1L, sender.CompletedEntrySamples);
+        Assert.Equal(1L, sender.LossSamplesObserved);
+        Assert.Equal(0, sender.LastObservedLost);
+        Assert.Equal(8 + block.ParityPlanned, sender.LastObservedTotal);
+        Assert.Equal(0.0, sender.LossEstimate);
+        Assert.True(sender.StaleReportsRejected >= 1);
+    }
+
 }

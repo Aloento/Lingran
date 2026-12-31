@@ -69,6 +69,14 @@ internal sealed class QuicFecFlowConnection
     private int _outWaiters;
     private readonly Task[] _pumps;
     private TaskCompletionSource? _datagramPumpHoldForTesting;
+    private TaskCompletionSource? _datagramPumpHoldAfterStartedForTesting;
+    private int _datagramPumpPauseAfterStartedForTesting = -1;
+    private int _datagramPumpStartedSincePauseForTesting;
+    private byte[]? _pendingSyncControl;
+    private long _pendingSyncSequence;
+    private long _pendingSyncBarrierSequence;
+    private long _lastEnqueuedDatagramSequence;
+    private long _lastStartedDatagramSequence;
     private byte[]? _readLeftover;
     private int _readLeftoverOffset;
     private int _datagramOutstanding;
@@ -335,6 +343,7 @@ internal sealed class QuicFecFlowConnection
         }
         byte[] encoded = FecControlFrameCodec.Encode(frame);
         if (isReport) EnqueueUrgentControl(encoded);
+        else if (frame is FecSyncFrame) EnqueueSyncOutput(encoded);
         else EnqueueControlOutput(encoded);
     }
 
@@ -348,8 +357,9 @@ internal sealed class QuicFecFlowConnection
         lock (_outGate)
         {
             if (_datagramOutQueue.Count >= MaxBufferedDatagrams)
-                throw new InvalidOperationException("QUIC-FEC outbound datagram queue is full; failing the flow rather than growing without bound.");
+                throw new QuicFecOutputQueueFullException("QUIC-FEC outbound datagram queue is full; failing the flow rather than growing without bound.");
             sequence = ++_outEnqueuedSeq;
+            _lastEnqueuedDatagramSequence = sequence;
             _outstandingOutputs.Add(sequence);
             _datagramOutQueue.Enqueue(new DatagramItem(buffer, length, sequence));
         }
@@ -362,7 +372,7 @@ internal sealed class QuicFecFlowConnection
         lock (_outGate)
         {
             if (_controlOutQueue.Count >= MaxBufferedControls)
-                throw new InvalidOperationException("QUIC-FEC outbound control queue is full; failing the flow rather than growing without bound.");
+                throw new QuicFecOutputQueueFullException("QUIC-FEC outbound control queue is full; failing the flow rather than growing without bound.");
             long sequence = ++_outEnqueuedSeq;
             _outstandingOutputs.Add(sequence);
             _controlOutQueue.Enqueue(new ControlItem(encoded, sequence));
@@ -370,12 +380,47 @@ internal sealed class QuicFecFlowConnection
         _controlOutSignal.Release();
     }
 
+    // Bounded local output failure, distinct from a malformed peer datagram/control frame.
+    private sealed class QuicFecOutputQueueFullException : InvalidOperationException
+    {
+        internal QuicFecOutputQueueFullException(string message) : base(message) { }
+    }
+
+    private void EnqueueSyncOutput(byte[] encoded)
+    {
+        bool released = false;
+        lock (_outGate)
+        {
+            if (_pendingSyncControl is null)
+            {
+                _pendingSyncSequence = ++_outEnqueuedSeq;
+                _outstandingOutputs.Add(_pendingSyncSequence);
+            }
+            _pendingSyncControl = encoded;
+            // Every datagram enqueued before this SYNC must reach the output pump's started
+            // watermark before the SYNC is allowed onto the reliable control stream.
+            _pendingSyncBarrierSequence = _lastEnqueuedDatagramSequence;
+            released = ReleasePendingSyncLocked();
+        }
+        if (released) _controlOutSignal.Release();
+    }
+
+    private bool ReleasePendingSyncLocked()
+    {
+        if (_pendingSyncControl is null || _pendingSyncBarrierSequence > _lastStartedDatagramSequence) return false;
+        if (_controlOutQueue.Count >= MaxBufferedControls)
+            throw new QuicFecOutputQueueFullException("QUIC-FEC outbound control queue is full; failing the flow rather than growing without bound.");
+        _controlOutQueue.Enqueue(new ControlItem(_pendingSyncControl, _pendingSyncSequence));
+        _pendingSyncControl = null;
+        return true;
+    }
+
     private void EnqueueUrgentControl(byte[] encoded)
     {
         lock (_outGate)
         {
             if (_urgentControls.Count >= MaxBufferedReports)
-                throw new InvalidOperationException("QUIC-FEC report queue is full; failing the flow rather than growing without bound.");
+                throw new QuicFecOutputQueueFullException("QUIC-FEC report queue is full; failing the flow rather than growing without bound.");
             _urgentControls.Enqueue(encoded);
             _urgentEnqueuedSeq++;
         }
@@ -404,8 +449,21 @@ internal sealed class QuicFecFlowConnection
 
     internal void ResumeDatagramOutputPumpForTesting()
     {
+        Interlocked.Exchange(ref _datagramPumpPauseAfterStartedForTesting, -1);
+        TaskCompletionSource? afterStarted = Interlocked.Exchange(ref _datagramPumpHoldAfterStartedForTesting, null);
+        afterStarted?.TrySetResult();
         TaskCompletionSource? hold = Interlocked.Exchange(ref _datagramPumpHoldForTesting, null);
         hold?.TrySetResult();
+    }
+
+    // Deterministic pause point for output-start gating tests: allow exactly the requested
+    // number of DATAGRAM sends to start, then hold the pump before dequeuing the next item.
+    internal void PauseDatagramOutputPumpAfterStartedForTesting(int startedCount)
+    {
+        if (startedCount < 0) throw new ArgumentOutOfRangeException(nameof(startedCount));
+        Interlocked.Exchange(ref _datagramPumpHoldAfterStartedForTesting, NewCompletion());
+        Interlocked.Exchange(ref _datagramPumpStartedSincePauseForTesting, 0);
+        Interlocked.Exchange(ref _datagramPumpPauseAfterStartedForTesting, startedCount);
     }
 
     private bool IsOutputIdle
@@ -415,8 +473,8 @@ internal sealed class QuicFecFlowConnection
             lock (_outGate)
             {
                 return _datagramOutQueue.Count == 0 && _controlOutQueue.Count == 0
-                    && _urgentControls.Count == 0 && _outstandingOutputs.Count == 0
-                    && _urgentStartedSeq == _urgentEnqueuedSeq;
+                    && _pendingSyncControl is null && _urgentControls.Count == 0
+                    && _outstandingOutputs.Count == 0 && _urgentStartedSeq == _urgentEnqueuedSeq;
             }
         }
     }
@@ -455,6 +513,25 @@ internal sealed class QuicFecFlowConnection
                 _outChanged = NewCompletion();
             }
         }
+        signal?.TrySetResult();
+    }
+
+    private void MarkDatagramOutputStarted(long sequence)
+    {
+        bool releasedSync = false;
+        TaskCompletionSource? signal = null;
+        lock (_outGate)
+        {
+            if (sequence > _lastStartedDatagramSequence) _lastStartedDatagramSequence = sequence;
+            _outstandingOutputs.Remove(sequence);
+            releasedSync = ReleasePendingSyncLocked();
+            if (_outWaiters > 0)
+            {
+                signal = _outChanged;
+                _outChanged = NewCompletion();
+            }
+        }
+        if (releasedSync) _controlOutSignal.Release();
         signal?.TrySetResult();
     }
 
@@ -513,6 +590,12 @@ internal sealed class QuicFecFlowConnection
             {
                 TaskCompletionSource? hold = Volatile.Read(ref _datagramPumpHoldForTesting);
                 if (hold is not null) await hold.Task.WaitAsync(_cts.Token).ConfigureAwait(false);
+                int pauseAfter = Volatile.Read(ref _datagramPumpPauseAfterStartedForTesting);
+                if (pauseAfter >= 0 && Volatile.Read(ref _datagramPumpStartedSincePauseForTesting) >= pauseAfter)
+                {
+                    TaskCompletionSource? startedHold = Volatile.Read(ref _datagramPumpHoldAfterStartedForTesting);
+                    if (startedHold is not null) await startedHold.Task.WaitAsync(_cts.Token).ConfigureAwait(false);
+                }
                 await _datagramOutSignal.WaitAsync(_cts.Token).ConfigureAwait(false);
                 DatagramItem item;
                 lock (_outGate)
@@ -521,6 +604,7 @@ internal sealed class QuicFecFlowConnection
                     item = _datagramOutQueue.Dequeue();
                 }
                 bool started = false;
+                bool decoded = FecDatagramCodec.TryDecode(item.Buffer.AsSpan(0, item.Length), out FecDatagramHeader header, out _);
                 try
                 {
                     await _datagramSlots.WaitAsync(_cts.Token).ConfigureAwait(false);
@@ -537,13 +621,24 @@ internal sealed class QuicFecFlowConnection
                             _datagramSlots.Release();
                             throw;
                         }
+                        started = true;
+                        if (decoded && header.Mode == FecDatagramMode.Tcp)
+                        {
+                            long now = Environment.TickCount64;
+                            lock (_sendGate)
+                            {
+                                if (header.Type == FecDatagramType.Data)
+                                    _sender.MarkDataOutputStarted(header.BlockId, header.SymbolIndex, now);
+                                else if (header.Type == FecDatagramType.Repair)
+                                    _sender.MarkRepairOutputStarted(header.BlockId, header.BlockK, header.SymbolIndex - header.BlockK, now);
+                            }
+                        }
                         lock (_datagramQueueGate)
                         {
                             Interlocked.Increment(ref _datagramOutstanding);
                             _startedDatagrams.Enqueue(pending);
                         }
                         _datagramSignal.Release();
-                        started = true;
                     }
                     finally
                     {
@@ -554,7 +649,9 @@ internal sealed class QuicFecFlowConnection
                 {
                     // SendDatagramPooledSpanAsync copies synchronously before returning.
                     ArrayPool<byte>.Shared.Return(item.Buffer);
-                    if (started) MarkOutputStarted(item.Sequence);
+                    if (started) MarkDatagramOutputStarted(item.Sequence);
+                    if (started && Volatile.Read(ref _datagramPumpPauseAfterStartedForTesting) >= 0)
+                        Interlocked.Increment(ref _datagramPumpStartedSincePauseForTesting);
                 }
             }
         }
@@ -985,7 +1082,12 @@ internal sealed class QuicFecFlowConnection
         }
         if (receiverException is not null)
         {
-            _ = FailAsync(QuicStreamProtocol.FlowOpenMalformedCode, new IOException("The QUIC-FEC receiver rejected a malformed datagram.", receiverException));
+            bool localOutputFailure = receiverException is QuicFecOutputQueueFullException;
+            _ = FailAsync(
+                localOutputFailure ? QuicStreamProtocol.ExitIoErrorCode : QuicStreamProtocol.FlowOpenMalformedCode,
+                new IOException(localOutputFailure
+                    ? "The QUIC-FEC flow failed because a local output queue overflowed."
+                    : "The QUIC-FEC receiver rejected a malformed datagram.", receiverException));
         }
         else if (violation)
         {
