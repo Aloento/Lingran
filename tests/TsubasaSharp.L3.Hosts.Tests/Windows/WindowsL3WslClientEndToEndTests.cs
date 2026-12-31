@@ -1107,6 +1107,10 @@ internal sealed class WindowsL3WslObservedClientTun(ITunDevice inner, Concurrent
             if (next == 58 && data.Length >= 44)
             {
                 description.Append(" icmp_type=").Append(data[40]).Append(" icmp_code=").Append(data[41]);
+                if (data[40] == 1)
+                {
+                    description.Append(" hop_limit=").Append(data[7]).Append(" hex=").Append(Convert.ToHexString(data));
+                }
                 int quoted = 48;
                 if (quoted + 40 <= data.Length && (data[quoted] >> 4) == 6)
                 {
