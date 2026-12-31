@@ -24,6 +24,26 @@ public sealed class ThinQuicUdpLoopbackTests
 
     private static UdpExitRequest LoopbackRequest(int port = 5353) => new(IPAddress.Loopback, port);
 
+    private static async Task<QuicStreamClientStatistics> WaitForClientDatagramStatisticsAsync(
+        QuicStreamExitSession session, long received)
+    {
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => session.Statistics.DatagramsReceived == received,
+            TimeSpan.FromSeconds(5)),
+            $"Timed out waiting for client DatagramsReceived={received}.");
+        return session.Statistics;
+    }
+
+    private static async Task<QuicStreamServerStatistics> WaitForServerDatagramStatisticsAsync(
+        ThinServerHarness harness, long received)
+    {
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => harness.Server.Statistics.DatagramsReceived == received,
+            TimeSpan.FromSeconds(5)),
+            $"Timed out waiting for server DatagramsReceived={received}.");
+        return harness.Server.Statistics;
+    }
+
     private static readonly IPAddress SocksDestination = IPAddress.Parse("203.0.113.10");
 
     private static TestUdpExitConnector EchoConnector(ConcurrentQueue<ScriptedUdpExitConnection> created)
@@ -132,9 +152,10 @@ public sealed class ThinQuicUdpLoopbackTests
         EntryDatagram? reply = await flow.ReceiveAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.NotNull(reply);
         Assert.Equal(payload, reply!.Value.Payload.ToArray());
-        Assert.Equal(1, session.Statistics.DatagramsReceived);
-        Assert.Equal(0, session.Statistics.DatagramIngressDropped);
-        Assert.Equal(0, session.Statistics.DatagramQueueDropped);
+        QuicStreamClientStatistics clientStats = await WaitForClientDatagramStatisticsAsync(session, 1);
+        Assert.Equal(1, clientStats.DatagramsReceived);
+        Assert.Equal(0, clientStats.DatagramIngressDropped);
+        Assert.Equal(0, clientStats.DatagramQueueDropped);
 
         byte[] sent = await connection.SentReader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(payload, sent);
@@ -143,9 +164,10 @@ public sealed class ThinQuicUdpLoopbackTests
         EntryDatagram? empty = await flow.ReceiveAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.NotNull(empty);
         Assert.Empty(empty!.Value.Payload.ToArray());
-        Assert.Equal(2, session.Statistics.DatagramsReceived);
-        Assert.Equal(0, session.Statistics.DatagramIngressDropped);
-        Assert.Equal(0, session.Statistics.DatagramQueueDropped);
+        clientStats = await WaitForClientDatagramStatisticsAsync(session, 2);
+        Assert.Equal(2, clientStats.DatagramsReceived);
+        Assert.Equal(0, clientStats.DatagramIngressDropped);
+        Assert.Equal(0, clientStats.DatagramQueueDropped);
 
         await flow.DisposeAsync();
         Assert.True(await ThinQuicTestData.WaitUntilAsync(() => connection.IsDisposed, TimeSpan.FromSeconds(5)));
@@ -395,7 +417,7 @@ public sealed class ThinQuicUdpLoopbackTests
             Assert.Equal("after-noise"u8.ToArray(), secondPayload);
             Assert.Equal(2, connection.ReceivedCount);
             Assert.True(await ThinQuicTestData.WaitUntilAsync(() => harness.Server.Statistics.DatagramIngressDropped >= 8, TimeSpan.FromSeconds(5)));
-            QuicStreamServerStatistics datagramStats = harness.Server.Statistics;
+            QuicStreamServerStatistics datagramStats = await WaitForServerDatagramStatisticsAsync(harness, 2);
             Assert.Equal(2, datagramStats.DatagramsReceived);
             Assert.Equal(0, datagramStats.DatagramQueueDropped);
 
@@ -777,7 +799,7 @@ public sealed class ThinQuicUdpLoopbackTests
         Assert.Equal(0, harness.Connector.Calls);
         ScriptedUdpExitConnection connection = Assert.Single(created);
         Assert.Equal(2, connection.ReceivedCount);
-        QuicStreamServerStatistics datagramStats = harness.Server.Statistics;
+        QuicStreamServerStatistics datagramStats = await WaitForServerDatagramStatisticsAsync(harness, 2);
         Assert.Equal(2, datagramStats.DatagramsReceived);
         Assert.Equal(0, datagramStats.DatagramIngressDropped);
         Assert.Equal(0, datagramStats.DatagramQueueDropped);

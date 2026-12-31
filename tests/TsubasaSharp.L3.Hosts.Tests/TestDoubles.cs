@@ -324,7 +324,7 @@ internal static class HostTestOptions
         sysctl.Values["net.ipv4.conf.tsl3s0.rp_filter"] = "1";
         sysctl.Values["net.ipv6.conf.tsl3s0.accept_ra"] = "1";
         sysctl.Values["net.ipv6.conf.tsl3s0.autoconf"] = "1";
-        sysctl.Values["net.ipv4.conf.tsl3s0.disable_ipv6"] = "0";
+        sysctl.Values["net.ipv6.conf.tsl3s0.disable_ipv6"] = "0";
         return sysctl;
     }
 

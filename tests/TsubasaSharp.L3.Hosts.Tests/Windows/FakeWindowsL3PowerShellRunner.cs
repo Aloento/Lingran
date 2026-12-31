@@ -127,6 +127,12 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
     /// <summary>Fails snapshot requests while set; used to test retained-journal/failed-read behavior.</summary>
     public bool FailSnapshots { get; set; }
 
+    /// <summary>When true, a successful mutate returns the post-mutation snapshot in the same response, like the real PowerShell worker.</summary>
+    public bool MutationReturnsSnapshot { get; set; }
+
+    /// <summary>Optional raw stdout overrides consumed by the next mutate requests, in order (to test parse/ok=false handling).</summary>
+    public Queue<string> MutationOutputOverrides { get; } = new();
+
     /// <summary>Fails the snapshot whose post-increment SnapshotCount equals this value; zero disables.</summary>
     public int FailSnapshotAtCount { get; set; }
 
@@ -254,6 +260,11 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
             catch (Exception exception)
             {
                 return new ValueTask<CommandResult>(new CommandResult(1, "", "fake mutate failure: " + exception.Message));
+            }
+            if (MutationOutputOverrides.Count != 0) return new ValueTask<CommandResult>(new CommandResult(0, MutationOutputOverrides.Dequeue(), ""));
+            if (MutationReturnsSnapshot)
+            {
+                return new ValueTask<CommandResult>(new CommandResult(0, "{\"ok\":true,\"snapshot\":" + SnapshotJson() + "}", ""));
             }
             return new ValueTask<CommandResult>(new CommandResult(0, "{\"ok\":true}", ""));
         }

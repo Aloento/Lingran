@@ -580,16 +580,24 @@ public sealed class UdpFecLoopbackTests
         Assert.True(harness.Server.TryReserveUdpFecTagForTesting(0x200000));
         harness.Server.CancelUdpFecTagReservationForTesting(0x200000);
 
-        // A live flow tag cannot be concurrently reserved during close and stays quarantined afterwards.
+        // A live flow tag cannot be reserved while open, during close, or while quarantine
+        // is active. A deterministic per-connection clock removes scheduler-delay flakiness:
+        // without it, a delayed assertion after close can legitimately outlive the <=1s
+        // production quarantine window and make reuse look like a race.
+        long closeNow = Environment.TickCount64;
+        session.SetUdpFecQuarantineClockForTesting(closeNow);
+        harness.Server.SetUdpFecQuarantineClockForTesting(closeNow);
         await using IEntryUdpFlow flow = await session.OpenUdpExitAsync(LoopbackRequest(), ct);
         UdpExitAuthorizationContext context = Assert.Single(harness.UdpAuthorizer.Contexts);
         uint liveTag = context.FlowId;
         using var stop = new CancellationTokenSource();
         int races = 0;
+        int attempts = 0;
         Task probe = Task.Run(() =>
         {
             while (!stop.IsCancellationRequested)
             {
+                Interlocked.Increment(ref attempts);
                 if (harness.Server.TryReserveUdpFecTagForTesting(liveTag))
                 {
                     Interlocked.Increment(ref races);
@@ -597,6 +605,9 @@ public sealed class UdpFecLoopbackTests
                 }
             }
         });
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(() => Volatile.Read(ref attempts) > 0, TimeSpan.FromSeconds(5)));
+        Assert.False(harness.Server.TryReserveUdpFecTagForTesting(liveTag));
+        Assert.False(session.TryReserveUdpFecTagForTesting(liveTag));
         await flow.DisposeAsync();
         Assert.True(await ThinQuicTestData.WaitUntilAsync(
             () => harness.Server.Statistics.ActiveFlows == 0 && harness.Server.Statistics.CompletedFlows == 1, TimeSpan.FromSeconds(10)));
@@ -604,7 +615,55 @@ public sealed class UdpFecLoopbackTests
         await probe;
         Assert.Equal(0, races);
         Assert.False(harness.Server.TryReserveUdpFecTagForTesting(liveTag));
+        Assert.False(session.TryReserveUdpFecTagForTesting(liveTag));
         Assert.True(harness.Server.GetUdpFecQuarantineCountForTesting() >= 1);
+        Assert.True(session.UdpFecQuarantineCountForTesting >= 1);
+
+        // Expiry uses the same clock: after advancing beyond the quarantine window the
+        // tag is reusable again, while a pending reservation still blocks concurrent reuse.
+        long afterExpiry = closeNow + 60_000;
+        harness.Server.SetUdpFecQuarantineClockForTesting(afterExpiry);
+        session.SetUdpFecQuarantineClockForTesting(afterExpiry);
+        Assert.True(harness.Server.TryReserveUdpFecTagForTesting(liveTag));
+        Assert.False(harness.Server.TryReserveUdpFecTagForTesting(liveTag));
+        harness.Server.CancelUdpFecTagReservationForTesting(liveTag);
+        Assert.True(session.TryReserveUdpFecTagForTesting(liveTag));
+        Assert.False(session.TryReserveUdpFecTagForTesting(liveTag));
+        session.CancelUdpFecTagReservationForTesting(liveTag);
+        Assert.Equal(0, harness.Server.GetUdpFecQuarantineCountForTesting());
+        Assert.Equal(0, session.UdpFecQuarantineCountForTesting);
+
+        // Stress repeated live/close transitions with concurrent reservation attempts under
+        // the frozen clock; any success while the flow or quarantine is active is a bug.
+        for (int iteration = 0; iteration < 8; iteration++)
+        {
+            await using IEntryUdpFlow cycleFlow = await session.OpenUdpExitAsync(LoopbackRequest(), ct);
+            uint cycleTag = harness.UdpAuthorizer.Contexts.Last().FlowId;
+            int cycleRaces = 0;
+            int cycleAttempts = 0;
+            using var cycleStop = new CancellationTokenSource();
+            Task cycleProbe = Task.Run(() =>
+            {
+                while (!cycleStop.IsCancellationRequested)
+                {
+                    Interlocked.Increment(ref cycleAttempts);
+                    if (harness.Server.TryReserveUdpFecTagForTesting(cycleTag))
+                    {
+                        Interlocked.Increment(ref cycleRaces);
+                        harness.Server.CancelUdpFecTagReservationForTesting(cycleTag);
+                    }
+                }
+            });
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(() => Volatile.Read(ref cycleAttempts) > 0, TimeSpan.FromSeconds(5)));
+            await cycleFlow.DisposeAsync();
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(
+                () => harness.Server.Statistics.ActiveFlows == 0 && harness.Server.Statistics.CompletedFlows == iteration + 2, TimeSpan.FromSeconds(10)));
+            cycleStop.Cancel();
+            await cycleProbe;
+            Assert.Equal(0, cycleRaces);
+            Assert.False(harness.Server.TryReserveUdpFecTagForTesting(cycleTag));
+            Assert.False(session.TryReserveUdpFecTagForTesting(cycleTag));
+        }
     }
 
     [Fact]

@@ -56,6 +56,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
         internal object UdpFecTagGate { get; } = new();
         internal HashSet<uint> UdpFecPendingTags { get; } = new();
         internal Dictionary<uint, long> UdpFecQuarantine { get; } = new();
+        internal long UdpFecQuarantineClockOverrideMs = long.MinValue;
 
         internal void SetCloseCode(long code)
         {
