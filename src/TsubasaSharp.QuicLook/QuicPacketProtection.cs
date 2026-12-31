@@ -94,6 +94,23 @@ public static class QuicPacketProtection
         Tls13CipherSuiteInfo suite)
     {
         ArgumentNullException.ThrowIfNull(destinationConnectionId);
+        int totalLength = checked(1 + destinationConnectionId.Length + packetNumberLength + plaintext.Length + 16);
+        byte[] packet = new byte[totalLength];
+        ProtectShortHeaderInto(packet, destinationConnectionId, packetNumber, packetNumberLength, keyPhase, plaintext, keys, suite);
+        return packet;
+    }
+
+    /// <summary>Writes a protected short-header packet into a caller-supplied scratch buffer and returns its length.</summary>
+    internal static int ProtectShortHeaderInto(
+        Span<byte> packet,
+        ReadOnlySpan<byte> destinationConnectionId,
+        ulong packetNumber,
+        int packetNumberLength,
+        bool keyPhase,
+        ReadOnlySpan<byte> plaintext,
+        QuicPacketProtectionKeys keys,
+        Tls13CipherSuiteInfo suite)
+    {
         ArgumentNullException.ThrowIfNull(keys);
         ArgumentNullException.ThrowIfNull(suite);
         if (destinationConnectionId.Length > 20) throw new ArgumentException("QUIC destination connection ID exceeds 20 bytes.", nameof(destinationConnectionId));
@@ -101,24 +118,25 @@ public static class QuicPacketProtection
         if (packetNumber >= (1UL << 62)) throw new ArgumentOutOfRangeException(nameof(packetNumber));
         int prefixLength = 1 + destinationConnectionId.Length;
         int payloadLength = checked(packetNumberLength + plaintext.Length + 16);
-        byte[] packet = new byte[checked(prefixLength + payloadLength)];
+        int totalLength = checked(prefixLength + payloadLength);
+        if (packet.Length < totalLength) throw new ArgumentException("Destination packet buffer is too small.", nameof(packet));
         packet[0] = (byte)(0x40 | (keyPhase ? 0x04 : 0x00) | (packetNumberLength - 1));
-        destinationConnectionId.CopyTo(packet, 1);
+        destinationConnectionId.CopyTo(packet.Slice(1));
         int pnOffset = prefixLength;
         for (int i = 0; i < packetNumberLength; i++) packet[pnOffset + packetNumberLength - 1 - i] = (byte)(packetNumber >> (8 * i));
-        if (pnOffset + 4 + 16 > packet.Length)
+        if (pnOffset + 4 + 16 > totalLength)
             throw new ArgumentException("QUIC packet is too short for header protection sample; add PADDING to plaintext.", nameof(plaintext));
         Span<byte> nonce = stackalloc byte[12];
         BuildNonce(keys.Iv, packetNumber, nonce);
-        ReadOnlySpan<byte> aad = packet.AsSpan(0, pnOffset + packetNumberLength);
-        Span<byte> ciphertext = packet.AsSpan(pnOffset + packetNumberLength, plaintext.Length);
-        Span<byte> tag = packet.AsSpan(pnOffset + packetNumberLength + plaintext.Length, 16);
+        ReadOnlySpan<byte> aad = packet.Slice(0, pnOffset + packetNumberLength);
+        Span<byte> ciphertext = packet.Slice(pnOffset + packetNumberLength, plaintext.Length);
+        Span<byte> tag = packet.Slice(pnOffset + packetNumberLength + plaintext.Length, 16);
         EncryptAead(suite, keys, nonce, plaintext, aad, ciphertext, tag);
         Span<byte> mask = stackalloc byte[16];
-        HeaderProtectionMask(suite, keys, packet.AsSpan(pnOffset + 4, 16), mask);
+        HeaderProtectionMask(suite, keys, packet.Slice(pnOffset + 4, 16), mask);
         packet[0] ^= (byte)(mask[0] & 0x1f);
         for (int i = 0; i < packetNumberLength; i++) packet[pnOffset + i] ^= mask[1 + i];
-        return packet;
+        return totalLength;
     }
 
     public static QuicDecryptedLongHeaderPacket UnprotectLongHeader(
@@ -196,6 +214,22 @@ public static class QuicPacketProtection
         Tls13CipherSuiteInfo suite,
         long largestReceivedPacketNumber = -1)
     {
+        byte[] buffer = new byte[packet.Length];
+        ulong packetNumber = UnprotectShortHeaderInto(packet, destinationConnectionIdLength, keys, suite, largestReceivedPacketNumber, buffer, out int plaintextLength);
+        byte[] plaintext = plaintextLength == buffer.Length ? buffer : buffer.AsSpan(0, plaintextLength).ToArray();
+        return new QuicDecryptedShortHeaderPacket(packetNumber, plaintext);
+    }
+
+    /// <summary>Decrypts a short-header packet into a caller-supplied plaintext buffer without allocating.</summary>
+    internal static ulong UnprotectShortHeaderInto(
+        ReadOnlySpan<byte> packet,
+        int destinationConnectionIdLength,
+        QuicPacketProtectionKeys keys,
+        Tls13CipherSuiteInfo suite,
+        long largestReceivedPacketNumber,
+        Span<byte> plaintext,
+        out int plaintextLength)
+    {
         ArgumentNullException.ThrowIfNull(keys);
         ArgumentNullException.ThrowIfNull(suite);
         if (destinationConnectionIdLength < 0 || destinationConnectionIdLength > 20) throw new ArgumentOutOfRangeException(nameof(destinationConnectionIdLength));
@@ -211,7 +245,8 @@ public static class QuicPacketProtection
         if ((firstUnmasked & 0x18) != 0) throw new QuicProtocolException("Server QUIC short header reserved bits are non-zero.");
         int pnLength = (firstUnmasked & 0x03) + 1;
         if (pnOffset + pnLength + 16 > packet.Length) throw new QuicProtocolException("Truncated QUIC short header packet number or tag.");
-        byte[] header = packet.Slice(0, pnOffset + pnLength).ToArray();
+        Span<byte> header = stackalloc byte[1 + 20 + 4];
+        packet.Slice(0, pnOffset + pnLength).CopyTo(header);
         header[0] = firstUnmasked;
         ulong truncatedPacketNumber = 0;
         for (int i = 0; i < pnLength; i++)
@@ -226,8 +261,10 @@ public static class QuicPacketProtection
         ReadOnlySpan<byte> tag = packet.Slice(packet.Length - 16, 16);
         Span<byte> nonce = stackalloc byte[12];
         BuildNonce(keys.Iv, packetNumber, nonce);
-        byte[] plaintext = DecryptAead(suite, keys, nonce, ciphertext, tag, header);
-        return new QuicDecryptedShortHeaderPacket(packetNumber, plaintext);
+        plaintextLength = ciphertext.Length;
+        if (plaintext.Length < plaintextLength) throw new ArgumentException("Plaintext buffer is too small.", nameof(plaintext));
+        DecryptAeadInto(suite, keys, nonce, ciphertext, tag, header.Slice(0, pnOffset + pnLength), plaintext.Slice(0, plaintextLength));
+        return packetNumber;
     }
 
     public static ulong DecodePacketNumber(long largestReceivedPacketNumber, ulong truncatedPacketNumber, int packetNumberLength)
@@ -283,8 +320,14 @@ public static class QuicPacketProtection
 
     private static byte[] DecryptAead(Tls13CipherSuiteInfo suite, QuicPacketProtectionKeys keys, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> tag, ReadOnlySpan<byte> aad)
     {
-        if (keys.Key.Length != suite.AeadKeyLength) throw new ArgumentException("QUIC AEAD key length does not match cipher suite.", nameof(keys));
         byte[] plaintext = new byte[ciphertext.Length];
+        DecryptAeadInto(suite, keys, nonce, ciphertext, tag, aad, plaintext);
+        return plaintext;
+    }
+
+    private static void DecryptAeadInto(Tls13CipherSuiteInfo suite, QuicPacketProtectionKeys keys, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> tag, ReadOnlySpan<byte> aad, Span<byte> plaintext)
+    {
+        if (keys.Key.Length != suite.AeadKeyLength) throw new ArgumentException("QUIC AEAD key length does not match cipher suite.", nameof(keys));
         try
         {
             if (suite.IsChaCha20Poly1305)
@@ -299,7 +342,7 @@ public static class QuicPacketProtection
                 length += chacha.DoFinal(output, length);
                 if (length != ciphertext.Length) throw new QuicProtocolException("ChaCha20-Poly1305 produced an unexpected plaintext length.");
                 output.AsSpan(0, length).CopyTo(plaintext);
-                return plaintext;
+                return;
             }
             keys.DecryptGcm(nonce, ciphertext, tag, aad, plaintext);
         }
@@ -311,7 +354,6 @@ public static class QuicPacketProtection
         {
             throw new QuicProtocolException("QUIC packet AEAD authentication failed.", ex);
         }
-        return plaintext;
     }
 
     private static void HeaderProtectionMask(Tls13CipherSuiteInfo suite, QuicPacketProtectionKeys keys, ReadOnlySpan<byte> sample, Span<byte> mask)
