@@ -632,10 +632,27 @@ internal sealed class QuicFecFlowConnection
                 }
                 await _datagramOutSignal.WaitAsync(_cts.Token).ConfigureAwait(false);
                 DatagramItem item;
+                TaskCompletionSource? deferredHold = null;
                 lock (_outGate)
                 {
-                    if (_datagramOutQueue.Count == 0) continue;
-                    item = _datagramOutQueue.Dequeue();
+                    // Recheck the deterministic test hold at the dequeue point. A pump already
+                    // waiting on the signal when PauseDatagramOutputPumpForTesting() runs must
+                    // not slip one extra item through before observing the hold.
+                    deferredHold = Volatile.Read(ref _datagramPumpHoldForTesting);
+                    if (deferredHold is not null) { item = default; }
+                    else
+                    {
+                        if (_datagramOutQueue.Count == 0) continue;
+                        item = _datagramOutQueue.Dequeue();
+                    }
+                }
+                if (deferredHold is not null)
+                {
+                    await deferredHold.Task.WaitAsync(_cts.Token).ConfigureAwait(false);
+                    // Restore the signal consumed above so the queued item is still dequeued
+                    // after the hold is released.
+                    _datagramOutSignal.Release();
+                    continue;
                 }
                 bool started = false;
                 bool decoded = FecDatagramCodec.TryDecode(item.Buffer.AsSpan(0, item.Length), out FecDatagramHeader header, out _);

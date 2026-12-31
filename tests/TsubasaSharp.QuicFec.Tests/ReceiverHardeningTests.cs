@@ -58,6 +58,26 @@ public sealed class ReceiverHardeningTests
     }
 
     [Fact]
+    public void Sync_request_with_no_retained_blocks_emits_a_cursor_report()
+    {
+        QuicFecOptions options = Options(maxBlockK: 8, maxParityR: 8);
+        FecCapabilities negotiated = Negotiated(maxBlockK: 8, maxParityR: 8);
+        var reports = new List<FecReportV2Frame>();
+        var receiver = new CodedDatagramReceiver(7, options, negotiated, 60, _ => true, null,
+            frame => reports.Add(Assert.IsType<FecReportV2Frame>(frame)), new FecReceiveCredit(options.ConnectionWindowBytes));
+        Assert.Equal(0, receiver.ReportCount);
+        receiver.OnControlFrame(new FecSyncFrame(123), 10);
+        Assert.Empty(reports);
+        receiver.Tick(15);
+        FecReportV2Frame report = Assert.Single(reports);
+        Assert.Equal(0u, report.CumBlockId);
+        Assert.Empty(report.Entries);
+        Assert.Empty(report.CompletedEntries);
+        Assert.Equal(123u, report.EchoSentAtMs);
+        Assert.Equal(1, receiver.ReportCount);
+    }
+
+    [Fact]
     public void Memory_dropped_delivery_cursor_is_reported_and_recovered_after_pressure_eases()
     {
         QuicFecOptions options = Options(maxBlockK: 8, maxParityR: 8);

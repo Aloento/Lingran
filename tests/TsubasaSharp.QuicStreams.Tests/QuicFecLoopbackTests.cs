@@ -228,7 +228,18 @@ public sealed class QuicFecLoopbackTests
         QuicFecTcpFlow flow = Assert.IsType<QuicFecTcpFlow>(raw);
         byte[] payload = ThinQuicTestData.Payload(3 * 1024 * 1024 + 123);
         await WriteChunkedAsync(flow, payload, ct);
-        byte[] echoed = await ReadExactlyFlowAsync(flow, payload.Length, ct);
+        byte[] echoed;
+        try
+        {
+            echoed = await ReadExactlyFlowAsync(flow, payload.Length, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            QuicStreamServerStatistics serverStats = harness.Server.Statistics;
+            string diagnostic = $"serverActive={serverStats.ActiveFlows} serverCompleted={serverStats.CompletedFlows} exitIoErrors={serverStats.ExitIoErrors} clientAborts={serverStats.ClientAborts} serverRx={harness.Server.GetFecReceiveDiagnostics()} serverFlows=[{string.Join(" | ", harness.Server.GetFecFlowDiagnosticSnapshots())}] clientFlows=[{string.Join(" | ", session.GetFecFlowDiagnosticSnapshots())}]";
+            Assert.Fail("Bulk FEC echo stalled: " + diagnostic);
+            throw;
+        }
         Assert.True(payload.AsSpan().SequenceEqual(echoed), "The FEC echo payload differs from the sent bytes.");
         Assert.True(flow.Flow.DataSymbolsSent > 0);
         Assert.True(flow.Flow.BlocksCompleted > 0);

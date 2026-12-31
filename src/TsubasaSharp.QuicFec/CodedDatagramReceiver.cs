@@ -635,6 +635,12 @@ public sealed class CodedDatagramReceiver : IDisposable
             case FecSyncFrame sync:
                 _lastSyncedSentAtMs = sync.SentAtMs;
                 _syncFramesReceived++;
+                // Reply to each sender SYNC through the normal report path. This is a liveness
+                // signal for the current delivery cursor even when the receiver holds no block
+                // state at all (for example the final DATA datagram was dropped below QUIC).
+                // The sender only sends SYNC while it has an open/unacked block or pending data,
+                // so idle flows do not generate periodic traffic.
+                _reportNeeded = true;
                 break;
             case FecBlockFrame blockFrame:
                 if (blockFrame.BlockK is < 1 or > 64 || blockFrame.BlockK > _kMax || blockFrame.ParityPlanned > _rMax)
@@ -746,7 +752,7 @@ public sealed class CodedDatagramReceiver : IDisposable
         // this cursor has no symbols and can repair/retransmit it. Without this, an idle
         // receiver whose only remaining work is a dropped block never emits another report.
         bool missingCursorBlock = _highestSeenBlockId >= _nextDeliverBlockId;
-        if (!pending && !hasRawSample && !missingCursorBlock && _nextDeliverBlockId == _lastReportedCumBlockId) return;
+        if (!pending && !hasRawSample && !missingCursorBlock && !_reportNeeded && _nextDeliverBlockId == _lastReportedCumBlockId) return;
         long elapsed = nowMs - _lastReportAtMs;
         if (elapsed >= _reportIntervalMs || ((_reportNeeded || hasRawSample) && elapsed >= 5))
         {
