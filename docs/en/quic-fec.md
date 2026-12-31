@@ -37,7 +37,7 @@ All integers are big-endian unless stated otherwise.
 | 3 | maxParityR | u8 | 0..96. Negotiated value is the minimum of both peers. |
 | 4..5 | maxSymbolBytes | u16 | 64..1400. Negotiated value is the minimum of both peers. |
 
-Negotiation requires equal version 1, both peers to offer `FeedbackV2` (bit 2; otherwise `MissingFeedbackV2` and admission fails closed), at least one common flow-type flag with bit 0 for TCP flows (`NoCommonCapability`), field-wise minima and revalidation. Because SYNC/REPORT_V2 are only valid under this capability, a peer that does not offer bit 2 is rejected at admission rather than sending or accepting ambiguous wire frames under the same ALPN.
+Negotiation requires equal version 1, at least one common flow-type flag (`NoCommonCapability`), field-wise minima and revalidation. When the negotiated flow flags include TCP FEC (bit 0), both peers must also offer `FeedbackV2` (bit 2; otherwise `MissingFeedbackV2` and admission fails closed), because SYNC/REPORT_V2 are only valid under that capability and a peer without bit 2 must not receive or accept ambiguous wire frames under the same ALPN. UDP-only profiles use PLAIN/DATA/REPAIR frames and negotiate without `FeedbackV2` (their UDP_FEC_REPORT remains reserved).
 
 ## 4. Flow presentation
 

@@ -37,7 +37,7 @@
 | 3 | maxParityR | u8 | 0..96，取双方最小值。 |
 | 4..5 | maxSymbolBytes | u16 | 64..1400，取双方最小值。 |
 
-协商要求 version 均为 1、双方都必须提供 `FeedbackV2`（bit2，否则 `MissingFeedbackV2` 并准入失败关闭）；flow 类型位交集不能为空（TCP flow 要求 bit0，否则 `NoCommonCapability`）；字段逐项取最小并再次校验。SYNC/REPORT_V2 仅在该能力下有效，因此未提供 bit2 的对端在准入即被拒绝，不会在同一 ALPN 下误读或发送模糊线帧。
+协商要求 version 均为 1、flow 类型位交集不能为空（否则 `NoCommonCapability`）、字段逐项取最小并再次校验。当协商出的 flow 类型位包含 TCP FEC（bit0）时，双方还必须提供 `FeedbackV2`（bit2，否则 `MissingFeedbackV2` 并准入失败关闭），因为 SYNC/REPORT_V2 仅在该能力下有效，未提供 bit2 的对端不得在同一 ALPN 下收到或接受模糊线帧。仅 UDP 的 profile 使用 PLAIN/DATA/REPAIR 帧，无需 `FeedbackV2` 即可协商（其 UDP_FEC_REPORT 仍保留未实现）。
 
 ## 4. Flow 呈现
 
