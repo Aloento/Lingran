@@ -147,5 +147,9 @@ if [[ "$RC" != 0 ]]; then
   tail -n 160 "$STATE_DIR/gateway-test.log" >&2 || true
   echo '--- target.jsonl (tail) ---' >&2
   tail -n 40 "$STATE_DIR/target.jsonl" >&2 || true
+  echo '--- target icmp stats ---' >&2
+  ip netns exec "$TARGET_NS" cat /proc/net/snmp 2>/dev/null | grep -E '^(Icmp|Udp):' >&2 || true
+  echo '--- gateway nft ruleset (tail) ---' >&2
+  ip netns exec "$GW_NS" nft list ruleset 2>/dev/null | tail -n 120 >&2 || true
 fi
 exit "$RC"

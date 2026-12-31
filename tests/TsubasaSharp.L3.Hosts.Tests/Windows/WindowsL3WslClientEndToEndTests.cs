@@ -206,6 +206,59 @@ public sealed class WindowsL3WslClientEndToEndTests
         catch (OperationCanceledException) { throw new XunitException("Timed out waiting for UDP reply from " + target + ":" + port + "."); }
     }
 
+    private static async Task<string> CaptureRawIcmp4Async(Socket raw, CancellationToken cancellationToken)
+    {
+        byte[] buffer = new byte[2048];
+        string last = "no_icmp_received";
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            int length;
+            try { length = await raw.ReceiveAsync(buffer, SocketFlags.None, cancellationToken); }
+            catch (OperationCanceledException) { return last + " (capture_timeout)"; }
+            catch (SocketException exception) { return "raw_receive_error=" + exception.SocketErrorCode; }
+            int offset = 0;
+            if (length >= 20 && (buffer[0] >> 4) == 4) offset = (buffer[0] & 0x0f) * 4;
+            if (length < offset + 8) { last = "short_icmp_len=" + length; continue; }
+            byte type = buffer[offset];
+            byte code = buffer[offset + 1];
+            var description = new StringBuilder();
+            description.Append("len=").Append(length).Append(" icmp_offset=").Append(offset)
+                .Append(" type=").Append(type).Append(" code=").Append(code);
+            int quoted = offset + 8;
+            if (quoted + 20 <= length && (buffer[quoted] >> 4) == 4)
+            {
+                int quotedIhl = (buffer[quoted] & 0x0f) * 4;
+                IPAddress quotedSource = new(buffer.AsSpan(quoted + 12, 4));
+                IPAddress quotedDestination = new(buffer.AsSpan(quoted + 16, 4));
+                description.Append(" quoted_src=").Append(quotedSource).Append(" quoted_dst=").Append(quotedDestination)
+                    .Append(" quoted_proto=").Append(buffer[quoted + 9]);
+                if (quoted + quotedIhl + 4 <= length)
+                {
+                    int sports = quoted + quotedIhl;
+                    int quotedSport = (buffer[sports] << 8) | buffer[sports + 1];
+                    int quotedDport = (buffer[sports + 2] << 8) | buffer[sports + 3];
+                    description.Append(" quoted_sport=").Append(quotedSport).Append(" quoted_dport=").Append(quotedDport);
+                }
+            }
+            last = description.ToString();
+            if (type == 3 && code == 3) return last;
+        }
+        return last;
+    }
+
+    private static async Task<string> RunPowerShellAsync(string command)
+    {
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -Command " + "\"" + command.Replace("\"", "\\\"") + "\"") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false })!;
+            string stdout = await process.StandardOutput.ReadToEndAsync();
+            string stderr = await process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            return (stdout + " " + stderr).Trim();
+        }
+        catch (Exception exception) { return "powershell_error=" + exception.GetType().Name + ":" + exception.Message; }
+    }
+
     private static async Task AssertUdpSilentAsync(IPAddress lease, IPAddress target, int port, int timeoutMs)
     {
         using var socket = new Socket(target.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
@@ -444,24 +497,57 @@ public sealed class WindowsL3WslClientEndToEndTests
 
             // ================= Translated ICMPv4 port-unreachable for connected UDP (closed port 9 is allowed by policy)
             bool icmpErrorDelivered = false;
+            string udpErrorOutcome;
             using (var errorSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
             {
                 errorSocket.Bind(new IPEndPoint(leaseV4, 0));
                 errorSocket.Connect(new IPEndPoint(IPAddress.Parse(AllowedV4), UdpClosedPort));
                 byte[] buffer = new byte[128];
+                // Diagnostic observer: capture the raw ICMPv4 error (if any) the Windows stack receives on the lease
+                // address, so a timeout distinguishes "not delivered to Windows" from "delivered but not matched to the
+                // connected UDP socket". It does not alter packet handling and the gate still requires WSAECONNRESET.
+                Socket? rawIcmp = null;
+                CancellationTokenSource? rawCts = null;
+                Task<string>? rawTask = null;
+                try
+                {
+                    rawIcmp = new Socket(AddressFamily.InterNetwork, SocketType.Raw, ProtocolType.Icmp);
+                    rawIcmp.Bind(new IPEndPoint(leaseV4, 0));
+                    rawCts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                    rawTask = CaptureRawIcmp4Async(rawIcmp, rawCts.Token);
+                }
+                catch (SocketException exception)
+                {
+                    rawTask = Task.FromResult("raw_socket_unavailable=" + exception.SocketErrorCode);
+                }
                 try
                 {
                     await errorSocket.SendAsync(Encoding.UTF8.GetBytes("win-wsl-closed-port"), SocketFlags.None);
                     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                     _ = await errorSocket.ReceiveAsync(buffer, SocketFlags.None, cts.Token);
+                    udpErrorOutcome = "unexpected_udp_reply";
                 }
-                catch (SocketException exception) when (exception.SocketErrorCode == SocketError.ConnectionReset)
+                catch (SocketException exception)
                 {
-                    icmpErrorDelivered = true;
+                    udpErrorOutcome = "socket_error=" + exception.SocketErrorCode + ":" + exception.NativeErrorCode;
+                    icmpErrorDelivered = exception.SocketErrorCode == SocketError.ConnectionReset;
                 }
                 catch (OperationCanceledException)
                 {
-                    throw new XunitException("Connected UDP socket did not receive the translated ICMPv4 port-unreachable within 10s.");
+                    udpErrorOutcome = "receive_timeout_10s";
+                }
+                string rawObservation = "not_started";
+                if (rawTask is not null)
+                {
+                    try { rawObservation = await rawTask.WaitAsync(TimeSpan.FromSeconds(3)); }
+                    catch (TimeoutException) { rawObservation = "raw_capture_still_waiting"; }
+                }
+                rawCts?.Cancel();
+                rawIcmp?.Dispose();
+                if (!icmpErrorDelivered)
+                {
+                    string firewall = await RunPowerShellAsync("Get-NetFirewallProfile | Select-Object Name,Enabled,DefaultInboundAction | Format-Table -AutoSize | Out-String -Width 200");
+                    throw new XunitException($"Connected UDP socket did not receive the translated ICMPv4 port-unreachable as WSAECONNRESET within 10s (outcome={udpErrorOutcome}; raw_icmp={rawObservation}; firewall={firewall.Trim()}).");
                 }
             }
             Assert.True(icmpErrorDelivered, "Translated ICMPv4 port-unreachable was not surfaced to the Windows UDP socket as WSAECONNRESET.");
