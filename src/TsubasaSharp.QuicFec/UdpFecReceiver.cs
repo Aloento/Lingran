@@ -28,6 +28,7 @@ public sealed class UdpFecReceiver : IDisposable
     private readonly int _rMax;
     private readonly int _maxSymbolBytes;
     private readonly int _maxBlocksAhead;
+    private readonly int _blockReservationBytes;
     private readonly int _maxTombstones;
     private readonly long _flowWindowBytes;
     private readonly Dictionary<uint, BlockState> _blocks = new();
@@ -89,6 +90,7 @@ public sealed class UdpFecReceiver : IDisposable
         _rMax = Math.Min(options.MaxParityR, negotiated.MaxParityR);
         _maxSymbolBytes = Math.Min(options.MaxSymbolBytes, negotiated.MaxSymbolBytes);
         _maxBlocksAhead = options.MaxBlocksAhead;
+        _blockReservationBytes = BaseBlockBytes + (_kMax + _rMax) * IntPtr.Size;
         _maxTombstones = UdpFecProtocol.MaxTailTombstones;
         _flowWindowBytes = Math.Min(options.FlowWindowBytes, connectionCredit.LimitBytes);
         _srtMs = srtMs;
@@ -177,6 +179,11 @@ public sealed class UdpFecReceiver : IDisposable
             }
             if (header.Kind == 0)
             {
+                if (header.FlowTag != _flowTag)
+                {
+                    _foreignFlowTagDrops++;
+                    return;
+                }
                 _plainDelivered++;
                 _onData(datagram.Slice(payloadOffset));
                 return;
@@ -245,10 +252,20 @@ public sealed class UdpFecReceiver : IDisposable
             DeliverDirectWithoutState(datagram.Slice(payloadOffset, header.InnerLength));
             return;
         }
+        if (IsClosedBlock(blockId))
+        {
+            // Late DATA for a completed/expired/closed block is still delivered best-effort, but must not
+            // recreate retained block state (which could later decode and re-deliver this symbol).
+            DeliverDirectWithoutState(datagram.Slice(payloadOffset, header.InnerLength));
+            return;
+        }
         NoteSeenBlock(blockId);
         BlockState? block = existingBlock;
         if (block is null && !TryCreateBlock(blockId, nowMs, out block))
         {
+            // Remember that this block id was already delivered without retained state. Later REPAIR for the
+            // same id must not allocate a fresh block and decode/deliver this symbol a second time.
+            MarkClosedBlock(blockId);
             DeliverDirectWithoutState(datagram.Slice(payloadOffset, header.InnerLength));
             return;
         }
@@ -376,13 +393,16 @@ public sealed class UdpFecReceiver : IDisposable
                 if (rowCount == missing) break;
             }
         }
-        byte[] dataCompact = ArrayPool<byte>.Shared.Rent(k * w);
-        byte[] parityCompact = ArrayPool<byte>.Shared.Rent(missing * w);
-        byte[] workspace = ArrayPool<byte>.Shared.Rent(missing * w);
-        bool decoded;
-        int recovered;
+        byte[]? dataCompact = null;
+        byte[]? parityCompact = null;
+        byte[]? workspace = null;
+        bool decoded = false;
+        int recovered = 0;
         try
         {
+            dataCompact = ArrayPool<byte>.Shared.Rent(k * w);
+            parityCompact = ArrayPool<byte>.Shared.Rent(missing * w);
+            workspace = ArrayPool<byte>.Shared.Rent(missing * w);
             Span<byte> dataSpan = dataCompact.AsSpan(0, k * w);
             dataSpan.Clear();
             for (int i = 0; i < k; i++)
@@ -418,9 +438,9 @@ public sealed class UdpFecReceiver : IDisposable
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(dataCompact);
-            ArrayPool<byte>.Shared.Return(parityCompact);
-            ArrayPool<byte>.Shared.Return(workspace);
+            if (dataCompact is not null) ArrayPool<byte>.Shared.Return(dataCompact);
+            if (parityCompact is not null) ArrayPool<byte>.Shared.Return(parityCompact);
+            if (workspace is not null) ArrayPool<byte>.Shared.Return(workspace);
             ReleaseBytes(scratchBytes);
         }
         if (decoded)
@@ -486,14 +506,14 @@ public sealed class UdpFecReceiver : IDisposable
             _capacityDrops++;
             return false;
         }
-        if (!TryReserveBytes(BaseBlockBytes))
+        if (!TryReserveBytes(_blockReservationBytes))
         {
             _memoryDrops++;
             return false;
         }
         block = new BlockState(blockId, _kMax, _rMax, BaseBlockBytes,
             nowMs + UdpFecProtocol.GetBlockDeadlineMs(_srtMs, _options.BlockFlushMs));
-        block.ReservedBytes = BaseBlockBytes;
+        block.ReservedBytes = _blockReservationBytes;
         _blocks.Add(blockId, block);
         return true;
     }

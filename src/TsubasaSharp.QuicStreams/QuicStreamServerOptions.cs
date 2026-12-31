@@ -151,7 +151,6 @@ public sealed record QuicStreamServerOptions
         Fec.Validate();
         if (Fec.Enabled)
         {
-            if (!EnableDatagrams) throw new ArgumentException("EnableDatagrams must be true when FEC is enabled.", nameof(EnableDatagrams));
             if (!Fec.TcpFec) throw new NotSupportedException("The M2 QUIC-FEC/1 profile supports TCP FEC only.");
             if (Fec.UdpFec) throw new NotSupportedException("UDP FEC (CDF) is not implemented in this profile.");
             if ((long)MaxConcurrentSessions * Fec.ConnectionWindowBytes > ReceiveWindowBudgetBytes)
@@ -161,7 +160,6 @@ public sealed record QuicStreamServerOptions
         UdpFec.Validate();
         if (UdpFec.Enabled)
         {
-            if (!EnableDatagrams) throw new ArgumentException("EnableDatagrams must be true when UDP FEC is enabled.", nameof(EnableDatagrams));
             if (Profile == QuicStreamProfile.Http3Exit)
                 throw new ArgumentException("UDP FEC is not supported with the Http3Exit profile.", nameof(UdpFec));
             if (Fec.Enabled)

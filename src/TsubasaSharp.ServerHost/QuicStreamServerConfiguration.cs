@@ -106,7 +106,7 @@ internal static class QuicStreamServerConfiguration
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
                 Connector = new SocketTcpExitConnector(),
-                EnableDatagrams = configured.UdpExit is not null || fecOptions.Enabled || udpFecOptions.Enabled,
+                EnableDatagrams = configured.UdpExit is not null,
                 Fec = fecOptions,
                 UdpFec = udpFecOptions,
                 UdpAuthorizer = configured.UdpExit is null

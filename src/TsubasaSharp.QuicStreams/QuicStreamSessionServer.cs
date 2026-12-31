@@ -174,7 +174,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
         {
             ListenEndPoint = options.ListenEndPoint,
             ListenBacklog = Math.Max(64, options.MaxConcurrentSessions * 4),
-            ConnectionOptionsCallback = connectionOptions.GetAsync,
+            ConnectionOptionsWithAlpnCallback = connectionOptions.GetAsync,
         };
         listenerOptions.ApplicationProtocols.Add(QuicStreamProtocol.Alpn);
         if (options.Fec.Enabled) listenerOptions.ApplicationProtocols.Add(QuicFecProtocol.Alpn);
@@ -244,17 +244,59 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
 
     internal static MsQuicServerConnectionOptions CreateConnectionOptions(
         QuicStreamServerOptions options, X509Certificate2 certificate, SslStreamCertificateContext? certificateContext)
+        => CreateConnectionOptions(options, certificate, certificateContext, profile: null);
+
+    private enum ConnectionProfile
     {
-        List<SslApplicationProtocol> applicationProtocols = [QuicStreamProtocol.Alpn];
-        if (options.Fec.Enabled) applicationProtocols.Add(QuicFecProtocol.Alpn);
-        if (options.UdpFec.Enabled) applicationProtocols.Add(UdpFecProtocol.Alpn);
+        Plain,
+        TcpFec,
+        UdpFec,
+    }
+
+    private static MsQuicServerConnectionOptions CreateConnectionOptions(
+        QuicStreamServerOptions options, X509Certificate2 certificate, SslStreamCertificateContext? certificateContext, ConnectionProfile? profile)
+    {
+        List<SslApplicationProtocol> applicationProtocols = profile switch
+        {
+            ConnectionProfile.Plain => [QuicStreamProtocol.Alpn],
+            ConnectionProfile.TcpFec => [QuicFecProtocol.Alpn],
+            ConnectionProfile.UdpFec => [UdpFecProtocol.Alpn],
+            _ => [QuicStreamProtocol.Alpn],
+        };
+        if (profile is null)
+        {
+            if (options.Fec.Enabled) applicationProtocols.Add(QuicFecProtocol.Alpn);
+            if (options.UdpFec.Enabled) applicationProtocols.Add(UdpFecProtocol.Alpn);
+        }
+        bool enableDatagrams;
+        int receivedDatagramQueueCapacity;
+        if (profile is null)
+        {
+            enableDatagrams = options.EnableDatagrams || options.Fec.Enabled || options.UdpFec.Enabled;
+            receivedDatagramQueueCapacity = options.Fec.Enabled ? QuicFecProtocol.ReceiveQueueCapacity
+                : options.UdpFec.Enabled ? UdpFecProtocol.ReceiveQueueCapacity : QuicStreamDatagramProtocol.ReceiveQueueCapacity;
+        }
+        else
+        {
+            // Connection options are selected before the handshake from the ALPN protocols the peer offered.
+            // Plain ts1-quic-stream/1 connections keep the listener's configured DATAGRAM policy and 32-slot queue;
+            // the FEC profiles opt into DATAGRAM only on their own connections.
+            enableDatagrams = profile == ConnectionProfile.Plain
+                ? options.EnableDatagrams
+                : profile == ConnectionProfile.TcpFec ? options.Fec.Enabled : options.UdpFec.Enabled;
+            receivedDatagramQueueCapacity = profile switch
+            {
+                ConnectionProfile.TcpFec => QuicFecProtocol.ReceiveQueueCapacity,
+                ConnectionProfile.UdpFec => UdpFecProtocol.ReceiveQueueCapacity,
+                _ => QuicStreamDatagramProtocol.ReceiveQueueCapacity,
+            };
+        }
         return new MsQuicServerConnectionOptions
         {
             MaxInboundBidirectionalStreams = QuicStreamProtocol.GetServerMaxInboundBidirectionalStreams(options.MaxConcurrentFlowsPerConnection),
             MaxInboundUnidirectionalStreams = QuicStreamProtocol.MaxInboundUnidirectionalStreams,
-            EnableDatagrams = options.EnableDatagrams || options.Fec.Enabled || options.UdpFec.Enabled,
-            ReceivedDatagramQueueCapacity = options.Fec.Enabled ? QuicFecProtocol.ReceiveQueueCapacity
-                : options.UdpFec.Enabled ? UdpFecProtocol.ReceiveQueueCapacity : QuicStreamDatagramProtocol.ReceiveQueueCapacity,
+            EnableDatagrams = enableDatagrams,
+            ReceivedDatagramQueueCapacity = receivedDatagramQueueCapacity,
             IdleTimeout = options.IdleTimeout,
             HandshakeTimeout = options.HandshakeTimeout,
             StreamReceiveWindowBytes = options.StreamReceiveWindowBytes,
@@ -274,35 +316,78 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
         };
     }
 
+    private static bool OffersProtocol(IReadOnlyList<SslApplicationProtocol> offered, SslApplicationProtocol protocol)
+    {
+        for (int i = 0; i < offered.Count; i++)
+        {
+            if (offered[i].Protocol.Span.SequenceEqual(protocol.Protocol.Span)) return true;
+        }
+        return false;
+    }
+
+    private static ConnectionProfile SelectConnectionProfile(QuicStreamServerOptions options, IReadOnlyList<SslApplicationProtocol> offered)
+    {
+        // A connection offering the plain ALPN keeps plain semantics even when FEC profiles are also offered.
+        if (OffersProtocol(offered, QuicStreamProtocol.Alpn)) return ConnectionProfile.Plain;
+        if (options.Fec.Enabled && OffersProtocol(offered, QuicFecProtocol.Alpn)) return ConnectionProfile.TcpFec;
+        if (options.UdpFec.Enabled && OffersProtocol(offered, UdpFecProtocol.Alpn)) return ConnectionProfile.UdpFec;
+        return ConnectionProfile.Plain;
+    }
+
+    internal static MsQuicServerConnectionOptions CreateConnectionOptionsForOfferedProtocols(
+        QuicStreamServerOptions options, IReadOnlyList<SslApplicationProtocol> offered)
+        => CreateConnectionOptions(options, options.ServerCertificate!, options.ServerCertificateContext,
+            SelectConnectionProfile(options, offered));
+
     private sealed class ConnectionOptionsProvider
     {
         private readonly QuicStreamServerOptions _options;
-        private readonly MsQuicServerConnectionOptions? _staticOptions;
+        private readonly MsQuicServerConnectionOptions? _staticPlainOptions;
+        private readonly MsQuicServerConnectionOptions? _staticTcpFecOptions;
+        private readonly MsQuicServerConnectionOptions? _staticUdpFecOptions;
         private readonly object _gate = new();
-        private MsQuicServerConnectionOptions? _cachedOptions;
-        private string? _cachedFingerprint;
+        private readonly Dictionary<(ConnectionProfile Profile, string Fingerprint), MsQuicServerConnectionOptions> _cachedOptions = [];
 
         internal ConnectionOptionsProvider(QuicStreamServerOptions options)
         {
             _options = options;
             if (options.CertificateSource is null)
-                _staticOptions = CreateConnectionOptions(options);
+            {
+                _staticPlainOptions = CreateConnectionOptions(options, options.ServerCertificate!, options.ServerCertificateContext, ConnectionProfile.Plain);
+                if (options.Fec.Enabled)
+                    _staticTcpFecOptions = CreateConnectionOptions(options, options.ServerCertificate!, options.ServerCertificateContext, ConnectionProfile.TcpFec);
+                if (options.UdpFec.Enabled)
+                    _staticUdpFecOptions = CreateConnectionOptions(options, options.ServerCertificate!, options.ServerCertificateContext, ConnectionProfile.UdpFec);
+            }
         }
 
-        internal async ValueTask<MsQuicServerConnectionOptions> GetAsync(SslClientHelloInfo clientHello, CancellationToken cancellationToken)
+        private ConnectionProfile SelectProfile(IReadOnlyList<SslApplicationProtocol> offered)
+            => SelectConnectionProfile(_options, offered);
+
+        private MsQuicServerConnectionOptions? GetStaticOptions(ConnectionProfile profile) => profile switch
         {
-            if (_staticOptions is not null) return _staticOptions;
+            ConnectionProfile.TcpFec => _staticTcpFecOptions,
+            ConnectionProfile.UdpFec => _staticUdpFecOptions,
+            _ => _staticPlainOptions,
+        };
+
+        internal async ValueTask<MsQuicServerConnectionOptions> GetAsync(
+            SslClientHelloInfo clientHello, IReadOnlyList<SslApplicationProtocol> offeredProtocols, CancellationToken cancellationToken)
+        {
+            ConnectionProfile profile = SelectProfile(offeredProtocols);
+            MsQuicServerConnectionOptions? staticOptions = GetStaticOptions(profile);
+            if (staticOptions is not null) return staticOptions;
             QuicStreamServerCertificate certificate = await _options.CertificateSource!(cancellationToken).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("The QUIC-STREAM/1 certificate source returned null.");
             lock (_gate)
             {
-                if (_cachedOptions is null || !string.Equals(_cachedFingerprint, certificate.Fingerprint, StringComparison.Ordinal))
+                var key = (profile, certificate.Fingerprint);
+                if (!_cachedOptions.TryGetValue(key, out MsQuicServerConnectionOptions? next))
                 {
-                    MsQuicServerConnectionOptions next = CreateConnectionOptions(_options, certificate.Certificate, certificate.CertificateContext);
-                    _cachedOptions = next;
-                    _cachedFingerprint = certificate.Fingerprint;
+                    next = CreateConnectionOptions(_options, certificate.Certificate, certificate.CertificateContext, profile);
+                    _cachedOptions[key] = next;
                 }
-                return _cachedOptions;
+                return next;
             }
         }
     }
@@ -919,7 +1004,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
     {
         CancellationToken cancellationToken = flowCts.Token;
         bool udpFec = Volatile.Read(ref state.UdpFecProfile) != 0;
-        if (!_options.EnableDatagrams
+        if ((!udpFec && !_options.EnableDatagrams)
             || !state.Connection.IsDatagramSendEnabled
             || stream.Id < 0
             || stream.Id > uint.MaxValue
@@ -1100,11 +1185,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
             }
             finally
             {
-                Volatile.Write(ref association.Closed, 1);
-                state.UdpFlows.TryRemove(flowId, out _);
-                if (udpFec) RecordUdpFecTagClosed(state, flowId);
-                association.Pending.CompleteAndDrain();
-                association.FecReceiver?.Dispose();
+                CloseUdpAssociation(state, flowId, association, udpFec);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -1133,11 +1214,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
             if (tagReserved) ReleaseUdpFecTagReservation(state, flowId, quarantine: true);
             if (association is not null)
             {
-                Volatile.Write(ref association.Closed, 1);
-                state.UdpFlows.TryRemove(flowId, out _);
-                if (udpFec) RecordUdpFecTagClosed(state, flowId);
-                association.Pending.CompleteAndDrain();
-                association.FecReceiver?.Dispose();
+                CloseUdpAssociation(state, flowId, association, udpFec);
             }
             if (failureCode != 0)
             {

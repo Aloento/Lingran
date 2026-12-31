@@ -90,6 +90,11 @@ public sealed class UdpFecTailReceiver
             }
             if (header.Kind == 0)
             {
+                if (header.FlowTag != _flowTag)
+                {
+                    _foreignFlowTagDrops++;
+                    return;
+                }
                 _plainDelivered++;
                 _onData(datagram.Slice(payloadOffset));
                 return;

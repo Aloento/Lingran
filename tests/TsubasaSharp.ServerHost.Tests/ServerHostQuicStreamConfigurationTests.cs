@@ -129,7 +129,7 @@ public sealed class ServerHostQuicStreamConfigurationTests
         Assert.True(enabled.Options!.Fec.Enabled);
         Assert.Equal(32, enabled.Options.Fec.MaxBlockK);
         Assert.Equal(1200, enabled.Options.Fec.MaxSymbolBytes);
-        Assert.True(enabled.Options.EnableDatagrams);
+        Assert.False(enabled.Options.EnableDatagrams);
         Assert.False(enabled.Options.Fec.UdpFec);
 
         QuicStreamConfiguredOptions disabled = await QuicStreamServerConfiguration.CreateAsync(
@@ -143,7 +143,7 @@ public sealed class ServerHostQuicStreamConfigurationTests
             new ServerHostOptions { EnableQuicFec = true }, CancellationToken.None);
         Assert.True(forced.Succeeded, HostConfigJson.Describe(forced.Diagnostics));
         Assert.True(forced.Options!.Fec.Enabled);
-        Assert.True(forced.Options.EnableDatagrams);
+        Assert.False(forced.Options.EnableDatagrams);
 
         var enabledResult = await RunAsync(workspace, document);
         Assert.Equal(0, enabledResult.ExitCode);
@@ -218,7 +218,7 @@ public sealed class ServerHostQuicStreamConfigurationTests
         Assert.Equal(75, enabled.Options.UdpFec.SmallMaxPacketsPerSecond);
         Assert.Equal(0.02, enabled.Options.UdpFec.TailMinLoss);
         Assert.False(enabled.Options.UdpFec.AllowPlainFallback);
-        Assert.True(enabled.Options.EnableDatagrams);
+        Assert.False(enabled.Options.EnableDatagrams);
         Assert.Same(DenyAllUdpExitAuthorizer.Instance, enabled.Options.UdpAuthorizer);
 
         QuicStreamConfiguredOptions disabled = await QuicStreamServerConfiguration.CreateAsync(
@@ -232,7 +232,7 @@ public sealed class ServerHostQuicStreamConfigurationTests
             new ServerHostOptions { UdpFec = new UdpFecOverrides { Enabled = true } }, CancellationToken.None);
         Assert.True(forced.Succeeded, HostConfigJson.Describe(forced.Diagnostics));
         Assert.True(forced.Options!.UdpFec.Enabled);
-        Assert.True(forced.Options.EnableDatagrams);
+        Assert.False(forced.Options.EnableDatagrams);
         Assert.Same(DenyAllUdpExitAuthorizer.Instance, forced.Options.UdpAuthorizer);
 
         var enabledResult = await RunAsync(workspace, document);

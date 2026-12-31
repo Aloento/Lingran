@@ -414,7 +414,7 @@ internal sealed class ThinServerHarness : IAsyncDisposable
                 Authenticator = tokens,
                 Authorizer = effectiveAuthorizer,
                 Connector = effectiveConnector,
-                EnableDatagrams = spec.EnableDatagrams || (spec.Fec?.Enabled ?? false) || (spec.UdpFec?.Enabled ?? false),
+                EnableDatagrams = spec.EnableDatagrams,
                 Fec = spec.Fec ?? new QuicFecOptions(),
                 UdpFec = spec.UdpFec ?? new UdpFecOptions(),
                 UdpOptions = spec.UdpOptions,

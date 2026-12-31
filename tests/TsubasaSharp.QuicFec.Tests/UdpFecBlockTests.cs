@@ -450,7 +450,7 @@ public sealed class UdpFecBlockTests
     public void Shared_connection_ledger_bounds_and_release_on_dispose_and_expiry()
     {
         UdpFecOptions options = Options(k: 64, symbolBytes: 1400);
-        var credit = new FecReceiveCredit(4096);
+        var credit = new FecReceiveCredit(7000);
         var delivered1 = new List<byte[]>();
         var delivered2 = new List<byte[]>();
         var receiver1 = NewReceiver(options, delivered1, credit);
@@ -464,10 +464,11 @@ public sealed class UdpFecBlockTests
         UdpFecDatagramCodec.EncodeRepair(0x010203, 10, 2, 64, 600, parity, repair2);
         receiver1.OnDatagram(repair0, 1000);
         receiver2.OnDatagram(repair0, 1000);
-        Assert.Equal(1024 + 600 + 32, receiver1.RetainedBytes);
+        long blockBytes = 1024 + (64 + 96) * IntPtr.Size;
+        Assert.Equal(blockBytes + 600 + 32, receiver1.RetainedBytes);
         Assert.Equal(receiver1.RetainedBytes + receiver2.RetainedBytes, credit.UsedBytes);
         receiver1.OnDatagram(repair1, 1000);
-        Assert.Equal(1024 + 2 * (600 + 32), receiver1.RetainedBytes);
+        Assert.Equal(blockBytes + 2 * (600 + 32), receiver1.RetainedBytes);
         receiver1.OnDatagram(repair2, 1000);
         Assert.True(receiver1.MemoryDrops >= 1);
         Assert.True(receiver1.RetainedBytes + receiver2.RetainedBytes <= credit.LimitBytes);
@@ -686,5 +687,165 @@ public sealed class UdpFecBlockTests
         Assert.Throws<ArgumentOutOfRangeException>(() => receiver.UpdateSmoothedRtt(70000));
         receiver.Dispose();
         receiver.Dispose();
+    }
+
+    [Fact]
+    public void Blocked_direct_data_is_never_redelivered_by_later_parity_for_capacity_or_ledger_failure()
+    {
+        const uint tag = 0x010203;
+        const int k = 8;
+        const int w = 102;
+        byte[][] payloads = Enumerable.Range(0, k).Select(i => Payload((byte)(30 + i), 100)).ToArray();
+        byte[] vectors = new byte[k * w];
+        for (int i = 0; i < k; i++)
+        {
+            BinaryPrimitives.WriteUInt16BigEndian(vectors.AsSpan(i * w, 2), 100);
+            payloads[i].CopyTo(vectors.AsSpan(i * w + 2, 100));
+        }
+        byte[] parity = new byte[k * w];
+        CauchyReedSolomon.Encode(k, k, w, vectors, parity);
+        byte[] MakeData(uint blockId, byte symbol)
+        {
+            byte[] datagram = new byte[UdpFecProtocol.DataHeaderLength + 100];
+            UdpFecDatagramCodec.EncodeData(tag, blockId, symbol, 0, 0, payloads[symbol], datagram);
+            return datagram;
+        }
+        byte[] MakeRepair(uint blockId, byte row)
+        {
+            byte[] datagram = new byte[UdpFecProtocol.CodedHeaderLength + w];
+            UdpFecDatagramCodec.EncodeRepair(tag, blockId, row, k, w, parity.AsSpan(row * w, w), datagram);
+            return datagram;
+        }
+
+        // Capacity failure: a dummy block occupies the only slot when DATA arrives. The direct
+        // delivery is still remembered as closed, so REPAIR after the slot frees cannot decode
+        // and deliver the same symbol a second time.
+        UdpFecOptions oneSlot = Options(k: k, symbolBytes: 600, maxBlocksAhead: 1);
+        var capacityDelivered = new List<byte[]>();
+        var capacityCredit = new FecReceiveCredit(8 * 1024 * 1024);
+        var capacityReceiver = NewReceiver(oneSlot, capacityDelivered, capacityCredit, srtMs: 120);
+        byte[] dummy = new byte[UdpFecProtocol.CodedHeaderLength + 102];
+        UdpFecDatagramCodec.EncodeRepair(tag, 1, 0, k, 102, new byte[102], dummy);
+        capacityReceiver.OnDatagram(dummy, 1000);
+        Assert.Equal(1, capacityReceiver.ActiveBlockCount);
+        capacityReceiver.OnDatagram(MakeData(2, 0), 1000);
+        Assert.True(capacityReceiver.CapacityDrops >= 1);
+        Assert.Single(capacityDelivered);
+        Assert.Equal(payloads[0], capacityDelivered[0]);
+        capacityReceiver.Tick(1000 + UdpFecProtocol.GetBlockDeadlineMs(120, 5));
+        Assert.Equal(0, capacityReceiver.ActiveBlockCount);
+        long outOfWindow = capacityReceiver.OutOfWindowDrops;
+        for (int row = 0; row < k; row++) capacityReceiver.OnDatagram(MakeRepair(2, (byte)row), 1300);
+        Assert.Single(capacityDelivered);
+        Assert.Equal(0, capacityReceiver.ActiveBlockCount);
+        Assert.Equal(0, capacityReceiver.RetainedBytes);
+        Assert.Equal(0, capacityReceiver.RecoveredDelivered);
+        Assert.Equal(0, capacityReceiver.BlocksDecoded);
+        Assert.True(capacityReceiver.OutOfWindowDrops >= outOfWindow + k);
+        capacityReceiver.Dispose();
+        Assert.Equal(0, capacityCredit.UsedBytes);
+
+        // Ledger failure: the block metadata reservation itself exceeds the tiny shared ledger.
+        var ledgerDelivered = new List<byte[]>();
+        var tinyCredit = new FecReceiveCredit(1024);
+        var ledgerReceiver = NewReceiver(oneSlot, ledgerDelivered, tinyCredit, srtMs: 120);
+        ledgerReceiver.OnDatagram(MakeData(1, 0), 1000);
+        Assert.True(ledgerReceiver.MemoryDrops >= 1);
+        Assert.Single(ledgerDelivered);
+        Assert.Equal(payloads[0], ledgerDelivered[0]);
+        long ledgerOutOfWindow = ledgerReceiver.OutOfWindowDrops;
+        for (int row = 0; row < k; row++) ledgerReceiver.OnDatagram(MakeRepair(1, (byte)row), 1000);
+        Assert.Single(ledgerDelivered);
+        Assert.Equal(0, ledgerReceiver.ActiveBlockCount);
+        Assert.Equal(0, ledgerReceiver.RetainedBytes);
+        Assert.Equal(0, ledgerReceiver.RecoveredDelivered);
+        Assert.Equal(0, tinyCredit.UsedBytes);
+        Assert.True(ledgerReceiver.OutOfWindowDrops >= ledgerOutOfWindow + k);
+        ledgerReceiver.Dispose();
+        Assert.Equal(0, tinyCredit.UsedBytes);
+    }
+
+    [Fact]
+    public void Late_data_for_completed_expired_or_closed_blocks_is_delivered_directly_without_state_or_credit()
+    {
+        const uint tag = 0x010203;
+        const int k = 8;
+        const int w = 102;
+        byte[][] payloads = Enumerable.Range(0, k).Select(i => Payload((byte)(50 + i), 100)).ToArray();
+        byte[][] data = new byte[k][];
+        for (int i = 0; i < k; i++)
+        {
+            data[i] = new byte[UdpFecProtocol.DataHeaderLength + 100];
+            UdpFecDatagramCodec.EncodeData(tag, 0, (byte)i, 0, 0, payloads[i], data[i]);
+        }
+        byte[] repair = new byte[UdpFecProtocol.CodedHeaderLength + w];
+        UdpFecDatagramCodec.EncodeRepair(tag, 0, 0, k, w, new byte[w], repair);
+        UdpFecOptions options = Options(k: k, symbolBytes: 600);
+        var delivered = new List<byte[]>();
+        var credit = new FecReceiveCredit(8 * 1024 * 1024);
+        var receiver = NewReceiver(options, delivered, credit, srtMs: 120);
+        for (int i = 0; i < k; i++) receiver.OnDatagram(data[i], 1000);
+        // Before any known-shape REPAIR, k/W is unknown so DATA alone cannot complete/release the block.
+        Assert.Equal(1, receiver.ActiveBlockCount);
+        Assert.Equal(0, receiver.BlocksCompleted);
+        Assert.True(receiver.RetainedBytes > 0);
+        receiver.OnDatagram(repair, 1000);
+        Assert.Equal(0, receiver.ActiveBlockCount);
+        Assert.Equal(1, receiver.BlocksCompleted);
+        Assert.Equal(k, delivered.Count);
+        long deadline = 1000 + UdpFecProtocol.GetBlockDeadlineMs(120, 5);
+        receiver.Tick(deadline + 1);
+        Assert.Equal(0, receiver.RetainedBytes);
+        Assert.Equal(0, credit.UsedBytes);
+        long outBefore = receiver.OutOfWindowDrops;
+        byte[] late = new byte[UdpFecProtocol.DataHeaderLength + 100];
+        UdpFecDatagramCodec.EncodeData(tag, 0, 3, k, w, payloads[3], late);
+        receiver.OnDatagram(late, deadline + 10);
+        receiver.OnDatagram(late, deadline + 11);
+        receiver.OnDatagram(late, deadline + 12);
+        Assert.Equal(k + 3, delivered.Count);
+        Assert.Equal(0, receiver.ActiveBlockCount);
+        Assert.Equal(0, receiver.RetainedBytes);
+        Assert.Equal(0, credit.UsedBytes);
+        Assert.Equal(outBefore, receiver.OutOfWindowDrops);
+        Assert.Equal(0, receiver.BlocksDecoded);
+
+        // Expired block: DATA creates state, expiry releases it; late DATA must not recreate it.
+        byte[] lateBlock1 = new byte[UdpFecProtocol.DataHeaderLength + 100];
+        UdpFecDatagramCodec.EncodeData(tag, 1, 0, 0, 0, payloads[0], lateBlock1);
+        receiver.OnDatagram(lateBlock1, 2000);
+        Assert.Equal(1, receiver.ActiveBlockCount);
+        Assert.True(receiver.RetainedBytes > 0);
+        receiver.Tick(2000 + UdpFecProtocol.GetBlockDeadlineMs(120, 5) + 1);
+        Assert.Equal(0, receiver.ActiveBlockCount);
+        Assert.Equal(0, receiver.RetainedBytes);
+        Assert.Equal(0, credit.UsedBytes);
+        int deliveredBeforeExpired = delivered.Count;
+        receiver.OnDatagram(lateBlock1, 2300);
+        Assert.Equal(deliveredBeforeExpired + 1, delivered.Count);
+        Assert.Equal(0, receiver.ActiveBlockCount);
+        Assert.Equal(0, receiver.RetainedBytes);
+        Assert.Equal(0, credit.UsedBytes);
+
+        // Invalid/conflicting shape drops the block and marks it closed; late DATA stays direct-only.
+        byte[] conflictData = new byte[UdpFecProtocol.DataHeaderLength + 100];
+        UdpFecDatagramCodec.EncodeData(tag, 2, 7, 0, 0, payloads[0], conflictData);
+        byte[] conflictRepair = new byte[UdpFecProtocol.CodedHeaderLength + w];
+        UdpFecDatagramCodec.EncodeRepair(tag, 2, 0, 4, w, new byte[w], conflictRepair);
+        receiver.OnDatagram(conflictData, 3000);
+        receiver.OnDatagram(conflictRepair, 3000);
+        Assert.True(receiver.BlockConflicts >= 1);
+        Assert.Equal(0, receiver.ActiveBlockCount);
+        Assert.Equal(0, receiver.RetainedBytes);
+        Assert.Equal(0, credit.UsedBytes);
+        int deliveredBeforeReplay = delivered.Count;
+        receiver.OnDatagram(conflictData, 3100);
+        receiver.OnDatagram(conflictData, 3101);
+        Assert.Equal(deliveredBeforeReplay + 2, delivered.Count);
+        Assert.Equal(0, receiver.ActiveBlockCount);
+        Assert.Equal(0, receiver.RetainedBytes);
+        Assert.Equal(0, credit.UsedBytes);
+        receiver.Dispose();
+        Assert.Equal(0, credit.UsedBytes);
     }
 }

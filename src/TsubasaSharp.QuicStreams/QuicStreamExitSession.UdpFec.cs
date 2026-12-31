@@ -22,6 +22,28 @@ public sealed partial class QuicStreamExitSession
     internal bool TryGetUdpFecFlowForTesting(uint flowTag, out QuicStreamUdpFlow? flow)
         => _udpFlows.TryGetValue(flowTag, out flow);
 
+    internal int UdpFecQuarantineCountForTesting
+    {
+        get { lock (_udpFecTagGate) return _udpFecQuarantine.Count; }
+    }
+
+    internal void SetUdpFecQuarantineForTesting(uint flowTag, long expiry)
+    {
+        lock (_udpFecTagGate) _udpFecQuarantine[flowTag] = expiry;
+    }
+
+    internal void SweepUdpFecQuarantineForTesting(long nowMs)
+    {
+        lock (_udpFecTagGate) QuicUdpFecSupport.PruneUdpFecQuarantine(_udpFecQuarantine, nowMs);
+    }
+
+    internal bool TryReserveUdpFecTagForTesting(uint flowTag) => TryReserveUdpFecTag(flowTag);
+
+    internal void CancelUdpFecTagReservationForTesting(uint flowTag)
+    {
+        lock (_udpFecTagGate) _udpFecPendingTags.Remove(flowTag);
+    }
+
     private async ValueTask<FecCapabilities> AdmitUdpFecAsync(MsQuicStream admission, string token, CancellationToken cancellationToken)
     {
         FecCapabilities client = _options.UdpFec.ToCapabilities();
@@ -55,12 +77,10 @@ public sealed partial class QuicStreamExitSession
         long now = Environment.TickCount64;
         lock (_udpFecTagGate)
         {
+            QuicUdpFecSupport.PruneUdpFecQuarantine(_udpFecQuarantine, now);
             if (_udpFecPendingTags.Contains(flowTag) || _udpFlows.ContainsKey(flowTag)) return false;
-            if (_udpFecQuarantine.TryGetValue(flowTag, out long expiry))
-            {
-                if (expiry > now) return false;
-                _udpFecQuarantine.Remove(flowTag);
-            }
+            if (_udpFecQuarantine.ContainsKey(flowTag)) return false;
+            if (_udpFecQuarantine.Count >= QuicUdpFecSupport.MaxUdpFecQuarantineEntries) return false;
             _udpFecPendingTags.Add(flowTag);
             return true;
         }
@@ -73,8 +93,10 @@ public sealed partial class QuicStreamExitSession
             _udpFecPendingTags.Remove(flowTag);
             if (quarantine)
             {
+                long now = Environment.TickCount64;
+                QuicUdpFecSupport.PruneUdpFecQuarantine(_udpFecQuarantine, now);
                 int srt = _connection is null ? 0 : QuicUdpFecSupport.GetSrtMs(_connection);
-                _udpFecQuarantine[flowTag] = Environment.TickCount64 + UdpFecProtocol.GetFlowTagQuarantineMs(srt);
+                _udpFecQuarantine[flowTag] = now + UdpFecProtocol.GetFlowTagQuarantineMs(srt);
             }
         }
     }
@@ -93,8 +115,10 @@ public sealed partial class QuicStreamExitSession
         lock (_udpFecTagGate)
         {
             flow.MarkClosed(removeFromRegistry: true);
+            long now = Environment.TickCount64;
+            QuicUdpFecSupport.PruneUdpFecQuarantine(_udpFecQuarantine, now);
             int srt = _connection is null ? 0 : QuicUdpFecSupport.GetSrtMs(_connection);
-            _udpFecQuarantine[flow.FlowId] = Environment.TickCount64 + UdpFecProtocol.GetFlowTagQuarantineMs(srt);
+            _udpFecQuarantine[flow.FlowId] = now + UdpFecProtocol.GetFlowTagQuarantineMs(srt);
         }
     }
 
@@ -136,6 +160,7 @@ public sealed partial class QuicStreamExitSession
             {
                 await Task.Delay(5, cancellationToken).ConfigureAwait(false);
                 long nowMs = Environment.TickCount64;
+                lock (_udpFecTagGate) QuicUdpFecSupport.PruneUdpFecQuarantine(_udpFecQuarantine, nowMs);
                 foreach (QuicStreamUdpFlow flow in _udpFlows.Values)
                 {
                     try { flow.TickUdpFec(nowMs); }

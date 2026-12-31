@@ -56,17 +56,56 @@ public sealed partial class QuicStreamSessionServer
         return null;
     }
 
+    internal int GetUdpFecQuarantineCountForTesting()
+    {
+        int count = 0;
+        foreach (ConnectionState state in _connections.Keys)
+        {
+            lock (state.UdpFecTagGate) count += state.UdpFecQuarantine.Count;
+        }
+        return count;
+    }
+
+    internal void SetUdpFecQuarantineForTesting(uint flowTag, long expiry)
+    {
+        foreach (ConnectionState state in _connections.Keys)
+        {
+            lock (state.UdpFecTagGate) state.UdpFecQuarantine[flowTag] = expiry;
+        }
+    }
+
+    internal void SweepUdpFecQuarantineForTesting(long nowMs)
+    {
+        foreach (ConnectionState state in _connections.Keys)
+        {
+            lock (state.UdpFecTagGate) QuicUdpFecSupport.PruneUdpFecQuarantine(state.UdpFecQuarantine, nowMs);
+        }
+    }
+
+    internal bool TryReserveUdpFecTagForTesting(uint flowTag)
+    {
+        foreach (ConnectionState state in _connections.Keys)
+            return TryReserveUdpFecTag(state, flowTag);
+        return false;
+    }
+
+    internal void CancelUdpFecTagReservationForTesting(uint flowTag)
+    {
+        foreach (ConnectionState state in _connections.Keys)
+        {
+            lock (state.UdpFecTagGate) state.UdpFecPendingTags.Remove(flowTag);
+        }
+    }
+
     private bool TryReserveUdpFecTag(ConnectionState state, uint flowTag)
     {
         long now = Environment.TickCount64;
         lock (state.UdpFecTagGate)
         {
+            QuicUdpFecSupport.PruneUdpFecQuarantine(state.UdpFecQuarantine, now);
             if (state.UdpFecPendingTags.Contains(flowTag) || state.UdpFlows.ContainsKey(flowTag)) return false;
-            if (state.UdpFecQuarantine.TryGetValue(flowTag, out long expiry))
-            {
-                if (expiry > now) return false;
-                state.UdpFecQuarantine.Remove(flowTag);
-            }
+            if (state.UdpFecQuarantine.ContainsKey(flowTag)) return false;
+            if (state.UdpFecQuarantine.Count >= QuicUdpFecSupport.MaxUdpFecQuarantineEntries) return false;
             state.UdpFecPendingTags.Add(flowTag);
             return true;
         }
@@ -78,7 +117,11 @@ public sealed partial class QuicStreamSessionServer
         {
             state.UdpFecPendingTags.Remove(flowTag);
             if (quarantine)
-                state.UdpFecQuarantine[flowTag] = Environment.TickCount64 + UdpFecProtocol.GetFlowTagQuarantineMs(QuicUdpFecSupport.GetSrtMs(state.Connection));
+            {
+                long now = Environment.TickCount64;
+                QuicUdpFecSupport.PruneUdpFecQuarantine(state.UdpFecQuarantine, now);
+                state.UdpFecQuarantine[flowTag] = now + UdpFecProtocol.GetFlowTagQuarantineMs(QuicUdpFecSupport.GetSrtMs(state.Connection));
+            }
         }
     }
 
@@ -90,7 +133,35 @@ public sealed partial class QuicStreamSessionServer
     private static void RecordUdpFecTagClosed(ConnectionState state, uint flowTag)
     {
         lock (state.UdpFecTagGate)
-            state.UdpFecQuarantine[flowTag] = Environment.TickCount64 + UdpFecProtocol.GetFlowTagQuarantineMs(QuicUdpFecSupport.GetSrtMs(state.Connection));
+        {
+            long now = Environment.TickCount64;
+            QuicUdpFecSupport.PruneUdpFecQuarantine(state.UdpFecQuarantine, now);
+            state.UdpFecQuarantine[flowTag] = now + UdpFecProtocol.GetFlowTagQuarantineMs(QuicUdpFecSupport.GetSrtMs(state.Connection));
+        }
+    }
+
+    private static void CloseUdpAssociation(ConnectionState state, uint flowId, UdpAssociation association, bool udpFec)
+    {
+        Volatile.Write(ref association.Closed, 1);
+        if (udpFec)
+        {
+            long now = Environment.TickCount64;
+            lock (state.UdpFecTagGate)
+            {
+                if (state.UdpFlows.TryGetValue(flowId, out UdpAssociation? current) && ReferenceEquals(current, association))
+                {
+                    state.UdpFlows.TryRemove(flowId, out _);
+                    state.UdpFecQuarantine[flowId] = now + UdpFecProtocol.GetFlowTagQuarantineMs(QuicUdpFecSupport.GetSrtMs(state.Connection));
+                }
+                QuicUdpFecSupport.PruneUdpFecQuarantine(state.UdpFecQuarantine, now);
+            }
+        }
+        else
+        {
+            state.UdpFlows.TryRemove(flowId, out _);
+        }
+        association.Pending.CompleteAndDrain();
+        association.FecReceiver?.Dispose();
     }
 
     private async Task<long> ServeUdpFecConnectionAsync(ConnectionState state)
@@ -158,8 +229,13 @@ public sealed partial class QuicStreamSessionServer
                     return QuicStreamProtocol.ProtocolViolationCloseCode;
                 }
 
-                bool helloValid = FecCapabilities.TryDecode(helloBytes, out FecCapabilities clientHello, out _)
-                    && clientHello.Flags == FecCapabilityFlags.UdpFec;
+                if (!FecCapabilities.TryDecode(helloBytes, out FecCapabilities clientHello, out _))
+                {
+                    // Malformed capability records are protocol failures and never receive a capability reply.
+                    Interlocked.Increment(ref _deniedConnections);
+                    return QuicStreamProtocol.ProtocolViolationCloseCode;
+                }
+                bool helloValid = clientHello.Flags == FecCapabilityFlags.UdpFec;
                 FecCapabilities serverCapabilities = _options.UdpFec.ToCapabilities();
                 FecCapabilities negotiated = default;
                 bool negotiatedOk = helloValid
@@ -317,6 +393,7 @@ public sealed partial class QuicStreamSessionServer
             {
                 await Task.Delay(5, state.Cts.Token).ConfigureAwait(false);
                 long nowMs = Environment.TickCount64;
+                lock (state.UdpFecTagGate) QuicUdpFecSupport.PruneUdpFecQuarantine(state.UdpFecQuarantine, nowMs);
                 foreach (UdpAssociation association in state.UdpFlows.Values)
                 {
                     if (Volatile.Read(ref association.Closed) != 0) continue;

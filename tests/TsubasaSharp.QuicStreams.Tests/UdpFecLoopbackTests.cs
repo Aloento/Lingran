@@ -422,6 +422,191 @@ public sealed class UdpFecLoopbackTests
     }
 
 
+    [ThinQuicFact]
+    public async Task Udp_fec_listener_keeps_plain_v1_without_datagram_transport_or_plain_udp_exit()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        var created = new ConcurrentQueue<ScriptedUdpExitConnection>();
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { EnableDatagrams = false, UdpFec = TailOptions(), UdpOptions = FastUdp() },
+            udpConnector: EchoConnector(created), cancellationToken: ct);
+
+        // Even a plain v1 peer that requests DATAGRAM does not get it from a TCP-UDP-FEC-only listener.
+        await using (RawThinClient rawPlain = await RawThinClient.ConnectAsync(
+            harness.EndPoint, ThinServerHarness.Hostname, harness.Certificates.Root, QuicStreamProtocol.AlpnText, ct, enableDatagrams: true))
+        {
+            Assert.False(rawPlain.Connection.IsDatagramSendEnabled);
+            Assert.Equal(0, rawPlain.Connection.MaxDatagramSendSize);
+        }
+
+        // Plain UDP exits stay disabled when only udpFec enabled the listener: no handler/transport on v1.
+        var plainOptions = harness.ClientOptions(enableDatagrams: true, udpOptions: FastUdp());
+        await using (QuicStreamExitSession plain = harness.CreateSession(harness.Token, options: plainOptions))
+        {
+            await plain.StartAsync(ct);
+            Assert.Equal(ClientRuntimeState.Connected, plain.State);
+            Assert.False(plain.IsUdpFecProfile);
+            EntryFlowDispatchException failure = await Assert.ThrowsAsync<EntryFlowDispatchException>(
+                async () => await plain.OpenUdpExitAsync(LoopbackRequest(), ct));
+            Assert.Equal(EntryFlowFailure.Unavailable, failure.Failure);
+            Assert.Equal(0, harness.UdpAuthorizer.Calls);
+            Assert.Equal(0, harness.UdpConnector.Calls);
+        }
+
+        // Options for each offered ALPN stay isolated: plain keeps configured policy and 32 slots; profiles opt in.
+        var serverOptions = new QuicStreamServerOptions
+        {
+            ServerCertificate = harness.Certificates.Leaf,
+            Authenticator = harness.Tokens,
+            EnableDatagrams = false,
+            UdpFec = TailOptions(),
+            ReceiveWindowBudgetBytes = QuicStreamProtocol.DefaultReceiveWindowBudgetBytes,
+        };
+        MsQuicServerConnectionOptions plainConnection = QuicStreamSessionServer.CreateConnectionOptionsForOfferedProtocols(
+            serverOptions, [QuicStreamProtocol.Alpn]);
+        Assert.False(plainConnection.EnableDatagrams);
+        Assert.Equal(32, plainConnection.ReceivedDatagramQueueCapacity);
+        MsQuicServerConnectionOptions udpFecConnection = QuicStreamSessionServer.CreateConnectionOptionsForOfferedProtocols(
+            serverOptions, [UdpFecProtocol.Alpn]);
+        Assert.True(udpFecConnection.EnableDatagrams);
+        Assert.Equal(UdpFecProtocol.ReceiveQueueCapacity, udpFecConnection.ReceivedDatagramQueueCapacity);
+        MsQuicServerConnectionOptions mixedPlainConnection = QuicStreamSessionServer.CreateConnectionOptionsForOfferedProtocols(
+            serverOptions, [UdpFecProtocol.Alpn, QuicStreamProtocol.Alpn]);
+        Assert.False(mixedPlainConnection.EnableDatagrams);
+
+        // The UDP-FEC profile itself still negotiates DATAGRAM on the same listener and carries traffic.
+        var fecOptions = harness.ClientOptions(enableDatagrams: true, udpOptions: FastUdp(), udpFec: TailOptions());
+        await using QuicStreamExitSession fec = harness.CreateSession(harness.Token, options: fecOptions);
+        await fec.StartAsync(ct);
+        Assert.Equal(ClientRuntimeState.Connected, fec.State);
+        Assert.True(fec.IsUdpFecProfile);
+        await using IEntryUdpFlow flow = await fec.OpenUdpExitAsync(LoopbackRequest(), ct);
+        byte[] payload = ThinQuicTestData.Payload(48);
+        await flow.SendAsync(payload, ct);
+        EntryDatagram? reply = await flow.ReceiveAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.NotNull(reply);
+        Assert.Equal(payload, reply!.Value.Payload.ToArray());
+        await flow.DisposeAsync();
+    }
+
+    [ThinQuicFact]
+    public async Task Udp_fec_malformed_hello_records_get_no_capability_reply_and_close_with_protocol_violation()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { UdpFec = TailOptions() }, cancellationToken: ct);
+
+        byte[][] malformed =
+        [
+            [99, 0x02, 64, 96, 0x05, 0x78],
+            [1, 0x02, 64, 96, 0x05],
+            [1, 0x02, 64, 96, 0x05, 0x78, 0x00],
+        ];
+        foreach (byte[] hello in malformed)
+        {
+            await using RawThinClient raw = await RawThinClient.ConnectAsync(
+                harness.EndPoint, ThinServerHarness.Hostname, harness.Certificates.Root, UdpFecProtocol.AlpnText, ct, enableDatagrams: true);
+            MsQuicStream admission = await raw.OpenBidiAsync(ct);
+            await MsQuicHostProtocol.WriteAdmissionRequestAsync(admission, harness.Token, ct);
+            await admission.WriteAsync(hello, completeWrites: true, ct);
+            byte[] first = new byte[1];
+            int bytesRead = 0;
+            try
+            {
+                bytesRead = await admission.ReadAsync(first, ct);
+            }
+            catch (MsQuicException)
+            {
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+            }
+            Assert.Equal(0, bytesRead);
+            MsQuicException closed = await raw.WaitClosedAsync(ct);
+            Assert.Equal(QuicStreamProtocol.ProtocolViolationCloseCode, closed.ApplicationErrorCode);
+        }
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(() => harness.Server.Statistics.AcceptedConnections == 0, TimeSpan.FromSeconds(5)));
+    }
+
+    [ThinQuicFact]
+    public async Task Udp_fec_quarantine_is_swept_bounded_and_flow_close_quarantines_atomically()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        var created = new ConcurrentQueue<ScriptedUdpExitConnection>();
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { EnableDatagrams = true, UdpFec = TailOptions(), UdpOptions = FastUdp() },
+            udpConnector: EchoConnector(created), cancellationToken: ct);
+        var options = harness.ClientOptions(enableDatagrams: true, udpOptions: FastUdp(), udpFec: TailOptions());
+        await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: options);
+        await session.StartAsync(ct);
+        Assert.Equal(ClientRuntimeState.Connected, session.State);
+        long now = Environment.TickCount64;
+
+        // Both pumps sweep expired quarantine entries without any new flow reserving that tag.
+        session.SetUdpFecQuarantineForTesting(0x00F001, now - 1000);
+        harness.Server.SetUdpFecQuarantineForTesting(0x00F001, now - 1000);
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => session.UdpFecQuarantineCountForTesting == 0 && harness.Server.GetUdpFecQuarantineCountForTesting() == 0,
+            TimeSpan.FromSeconds(5)));
+
+        // Explicit expiry checks preserve unexpired tags and admit a tag once its quarantine elapsed.
+        session.SetUdpFecQuarantineForTesting(0x00F002, now - 1000);
+        session.SetUdpFecQuarantineForTesting(0x00F003, now + 60000);
+        session.SweepUdpFecQuarantineForTesting(now);
+        Assert.Equal(1, session.UdpFecQuarantineCountForTesting);
+        Assert.True(session.TryReserveUdpFecTagForTesting(0x00F002));
+        session.CancelUdpFecTagReservationForTesting(0x00F002);
+        Assert.False(session.TryReserveUdpFecTagForTesting(0x00F003));
+
+        // Filling the bounded map denies further reservations until expired entries are swept.
+        for (uint i = 0; i < QuicUdpFecSupport.MaxUdpFecQuarantineEntries; i++)
+        {
+            session.SetUdpFecQuarantineForTesting(0x100000 + i, now + 60000);
+            harness.Server.SetUdpFecQuarantineForTesting(0x100000 + i, now + 60000);
+        }
+        Assert.True(session.UdpFecQuarantineCountForTesting >= QuicUdpFecSupport.MaxUdpFecQuarantineEntries);
+        Assert.True(harness.Server.GetUdpFecQuarantineCountForTesting() >= QuicUdpFecSupport.MaxUdpFecQuarantineEntries);
+        Assert.False(session.TryReserveUdpFecTagForTesting(0x200000));
+        Assert.False(harness.Server.TryReserveUdpFecTagForTesting(0x200000));
+        session.SweepUdpFecQuarantineForTesting(now + 120000);
+        harness.Server.SweepUdpFecQuarantineForTesting(now + 120000);
+        Assert.Equal(0, session.UdpFecQuarantineCountForTesting);
+        Assert.Equal(0, harness.Server.GetUdpFecQuarantineCountForTesting());
+        Assert.True(session.TryReserveUdpFecTagForTesting(0x200000));
+        session.CancelUdpFecTagReservationForTesting(0x200000);
+        Assert.True(harness.Server.TryReserveUdpFecTagForTesting(0x200000));
+        harness.Server.CancelUdpFecTagReservationForTesting(0x200000);
+
+        // A live flow tag cannot be concurrently reserved during close and stays quarantined afterwards.
+        await using IEntryUdpFlow flow = await session.OpenUdpExitAsync(LoopbackRequest(), ct);
+        UdpExitAuthorizationContext context = Assert.Single(harness.UdpAuthorizer.Contexts);
+        uint liveTag = context.FlowId;
+        using var stop = new CancellationTokenSource();
+        int races = 0;
+        Task probe = Task.Run(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                if (harness.Server.TryReserveUdpFecTagForTesting(liveTag))
+                {
+                    Interlocked.Increment(ref races);
+                    harness.Server.CancelUdpFecTagReservationForTesting(liveTag);
+                }
+            }
+        });
+        await flow.DisposeAsync();
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => harness.Server.Statistics.ActiveFlows == 0 && harness.Server.Statistics.CompletedFlows == 1, TimeSpan.FromSeconds(10)));
+        stop.Cancel();
+        await probe;
+        Assert.Equal(0, races);
+        Assert.False(harness.Server.TryReserveUdpFecTagForTesting(liveTag));
+        Assert.True(harness.Server.GetUdpFecQuarantineCountForTesting() >= 1);
+    }
+
     [Fact]
     public void Udp_fec_runtime_options_require_explicit_datagrams_and_validate_m2_modes_and_budgets()
     {
@@ -435,7 +620,9 @@ public sealed class UdpFecLoopbackTests
         Assert.ThrowsAny<ArgumentException>(() => new QuicStreamClientOptions { EnableDatagrams = true, UdpFec = new UdpFecOptions { Enabled = true, FlowWindowBytes = 2 * 1024 * 1024, ConnectionWindowBytes = 1024 * 1024 } }.Validate());
         Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { UdpFec = null! }.Validate());
         BearerTokenService tokens = new(new InMemoryBearerTokenStore());
-        Assert.Throws<ArgumentException>(() => new QuicStreamServerOptions { Authenticator = tokens, UdpFec = TailOptions() }.Validate(requireCertificate: false));
+        var serverOnlyUdpFec = new QuicStreamServerOptions { Authenticator = tokens, UdpFec = TailOptions() };
+        serverOnlyUdpFec.Validate(requireCertificate: false);
+        Assert.False(serverOnlyUdpFec.EnableDatagrams);
         new QuicStreamServerOptions { Authenticator = tokens, EnableDatagrams = true, UdpFec = TailOptions() }.Validate(requireCertificate: false);
         Assert.Throws<ArgumentException>(() => new QuicStreamServerOptions { Authenticator = tokens, EnableDatagrams = true, Profile = QuicStreamProfile.Http3Exit, UdpFec = TailOptions() }.Validate(requireCertificate: false));
         Assert.Throws<ArgumentException>(() => new QuicStreamServerOptions { Authenticator = tokens, EnableDatagrams = true, Fec = new QuicFecOptions { Enabled = true }, UdpFec = TailOptions() }.Validate(requireCertificate: false));
