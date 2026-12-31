@@ -25,7 +25,7 @@ internal sealed class WindowsL3PowerShellSession : IWindowsL3ClientTunPowerShell
 {
     private const int MaxStandardErrorCharacters = 8192;
     private readonly string _powerShellPath;
-    private readonly string _workerScript;
+    private readonly string _workerScriptPath;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _stateLock = new();
     private Process? _process;
@@ -40,7 +40,11 @@ internal sealed class WindowsL3PowerShellSession : IWindowsL3ClientTunPowerShell
         WindowsL3ClientTunBackend.ValidatePowerShellPath(powerShellExecutablePath);
         ArgumentException.ThrowIfNullOrEmpty(workerScript);
         _powerShellPath = powerShellExecutablePath;
-        _workerScript = workerScript;
+        // Launch through a private per-session script file instead of -EncodedCommand. The worker script is now
+        // larger than the Windows CreateProcess command-line limit once UTF-16/base64 encoded; -File keeps startup
+        // bounded and removes the command-line length ceiling as the transactional worker grows.
+        _workerScriptPath = Path.Combine(Path.GetTempPath(), "tsl3-worker-" + Guid.NewGuid().ToString("N") + ".ps1");
+        File.WriteAllText(_workerScriptPath, workerScript, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
     }
 
     internal int ProcessStartCount => Volatile.Read(ref _processStarts);
@@ -124,7 +128,15 @@ internal sealed class WindowsL3PowerShellSession : IWindowsL3ClientTunPowerShell
         finally
         {
             _gate.Release();
+            TryDeleteWorkerScript();
         }
+    }
+
+    private void TryDeleteWorkerScript()
+    {
+        try { File.Delete(_workerScriptPath); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private bool IsDisposed
@@ -248,7 +260,6 @@ internal sealed class WindowsL3PowerShellSession : IWindowsL3ClientTunPowerShell
 
     private Process StartProcessLocked()
     {
-        string encodedScript = Convert.ToBase64String(Encoding.Unicode.GetBytes(_workerScript));
         ProcessStartInfo startInfo = new()
         {
             FileName = _powerShellPath,
@@ -261,7 +272,7 @@ internal sealed class WindowsL3PowerShellSession : IWindowsL3ClientTunPowerShell
             StandardErrorEncoding = Encoding.UTF8,
             StandardInputEncoding = new UTF8Encoding(false),
         };
-        foreach (string argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodedScript })
+        foreach (string argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", _workerScriptPath })
         {
             startInfo.ArgumentList.Add(argument);
         }

@@ -843,15 +843,32 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
                 try {
                 switch ($kind) {
                     'setInterface' {
-                        $parameters = @{ InterfaceIndex = [int]$operation.ifIndex; AddressFamily = [string]$operation.addressFamily; PolicyStore = 'ActiveStore'; ErrorAction = 'Stop' }
-                        if ($propertyNames -contains 'mtu' -and $null -ne $operation.mtu) { $parameters['NlMtuBytes'] = [int]$operation.mtu }
-                        if ($propertyNames -contains 'metric' -and $null -ne $operation.metric) { $parameters['InterfaceMetric'] = [int]$operation.metric }
-                        if ($propertyNames -contains 'dhcp' -and $null -ne $operation.dhcp) { $parameters['Dhcp'] = [string]$operation.dhcp }
-                        if ($propertyNames -contains 'routerDiscovery' -and $null -ne $operation.routerDiscovery) { $parameters['RouterDiscovery'] = [string]$operation.routerDiscovery }
-                        if ($propertyNames -contains 'managedAddressConfiguration' -and $null -ne $operation.managedAddressConfiguration) { $parameters['ManagedAddressConfiguration'] = [string]$operation.managedAddressConfiguration }
-                        if ($propertyNames -contains 'automaticMetric' -and $null -ne $operation.automaticMetric) { $parameters['AutomaticMetric'] = [string]$operation.automaticMetric }
-                        if ($propertyNames -contains 'dadTransmits' -and $null -ne $operation.dadTransmits) { $parameters['DadTransmits'] = [int]$operation.dadTransmits }
-                        Set-NetIPInterface @parameters | Out-Null
+                        # Apply non-metric interface properties separately from metric/automatic-metric policy. Restoring a
+                        # fresh Wintun baseline (MTU 65535, AutomaticMetric Enabled, metric 5) after a full-tunnel apply
+                        # that lowered the interface metric must not send MTU, InterfaceMetric and AutomaticMetric=Enabled
+                        # in one Set-NetIPInterface call: Windows rejects that combination with 'The parameter is incorrect.'
+                        # Enabling AutomaticMetric recomputes the interface metric, so an explicit InterfaceMetric is
+                        # omitted from the enabling call (the journaled baseline was observed with automatic metric on).
+                        $baseParameters = @{ InterfaceIndex = [int]$operation.ifIndex; AddressFamily = [string]$operation.addressFamily; PolicyStore = 'ActiveStore'; ErrorAction = 'Stop' }
+                        $metricParameters = @{ InterfaceIndex = [int]$operation.ifIndex; AddressFamily = [string]$operation.addressFamily; PolicyStore = 'ActiveStore'; ErrorAction = 'Stop' }
+                        $hasBaseChange = $false
+                        $hasMetricChange = $false
+                        if ($propertyNames -contains 'mtu' -and $null -ne $operation.mtu) { $baseParameters['NlMtuBytes'] = [int]$operation.mtu; $hasBaseChange = $true }
+                        if ($propertyNames -contains 'dhcp' -and $null -ne $operation.dhcp) { $baseParameters['Dhcp'] = [string]$operation.dhcp; $hasBaseChange = $true }
+                        if ($propertyNames -contains 'routerDiscovery' -and $null -ne $operation.routerDiscovery) { $baseParameters['RouterDiscovery'] = [string]$operation.routerDiscovery; $hasBaseChange = $true }
+                        if ($propertyNames -contains 'managedAddressConfiguration' -and $null -ne $operation.managedAddressConfiguration) { $baseParameters['ManagedAddressConfiguration'] = [string]$operation.managedAddressConfiguration; $hasBaseChange = $true }
+                        if ($propertyNames -contains 'dadTransmits' -and $null -ne $operation.dadTransmits) { $baseParameters['DadTransmits'] = [int]$operation.dadTransmits; $hasBaseChange = $true }
+                        $automaticMetric = $null
+                        if ($propertyNames -contains 'automaticMetric' -and $null -ne $operation.automaticMetric) {
+                            $automaticMetric = [string]$operation.automaticMetric
+                            $metricParameters['AutomaticMetric'] = $automaticMetric
+                            $hasMetricChange = $true
+                        }
+                        if ($propertyNames -contains 'metric' -and $null -ne $operation.metric) {
+                            if ($automaticMetric -ne 'Enabled') { $metricParameters['InterfaceMetric'] = [int]$operation.metric; $hasMetricChange = $true }
+                        }
+                        if ($hasBaseChange) { Set-NetIPInterface @baseParameters | Out-Null }
+                        if ($hasMetricChange) { Set-NetIPInterface @metricParameters | Out-Null }
                     }
                     'addAddress' {
                         New-NetIPAddress -InterfaceIndex ([int]$operation.ifIndex) -AddressFamily ([string]$operation.addressFamily) -IPAddress ([string]$operation.ipAddress) -PrefixLength ([int]$operation.prefixLength) -SkipAsSource $false -PolicyStore ActiveStore -ErrorAction Stop | Out-Null

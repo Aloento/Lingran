@@ -1473,6 +1473,15 @@ public sealed class WindowsL3ClientTunPlatformTests
     }
 
     [Fact]
+    public void WorkerScriptSeparatesNonMetricInterfaceRestoreFromAutomaticMetricEnable()
+    {
+        string script = WindowsL3ClientTunBackend.PowerShellWorkerScript;
+        Assert.Contains("if ($hasBaseChange) { Set-NetIPInterface @baseParameters | Out-Null }", script, StringComparison.Ordinal);
+        Assert.Contains("if ($hasMetricChange) { Set-NetIPInterface @metricParameters | Out-Null }", script, StringComparison.Ordinal);
+        Assert.Contains("if ($automaticMetric -ne 'Enabled') { $metricParameters['InterfaceMetric'] = [int]$operation.metric; $hasMetricChange = $true }", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ApplyFailsClosedWithoutMutationWhenOwnedRuleDisplayNameChangedExternally()
     {
         var fake = new FakeWindowsL3PowerShellRunner();
