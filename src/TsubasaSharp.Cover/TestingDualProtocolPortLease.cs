@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 
-namespace TsubasaSharp.ServerHost;
+namespace TsubasaSharp.Cover;
 
 /// <summary>
 /// Test-only reservation for a concrete TCP/UDP port used by an HTTP/3 listener.
