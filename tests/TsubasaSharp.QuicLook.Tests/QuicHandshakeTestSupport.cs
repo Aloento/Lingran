@@ -28,7 +28,8 @@ internal sealed record SyntheticServerOptions(
     ulong MaxUdpPayloadSize = 0,
     bool SendForgedInitialBeforeFinished = false,
     bool SendForgedHandshakeBeforeFinished = false,
-    SyntheticHttp3Mode Http3Mode = SyntheticHttp3Mode.None);
+    SyntheticHttp3Mode Http3Mode = SyntheticHttp3Mode.None,
+    int? ReceiveTimeoutMs = null);
 
 public enum SyntheticHttp3Mode
 {
@@ -89,8 +90,9 @@ internal sealed class SyntheticQuicServer : IDisposable
         Port = ((IPEndPoint)_socket.LocalEndPoint!).Port;
         // Negative-handshake tests stop the server as soon as it has sent its server flight,
         // so the synthetic server must not impose a short receive timeout that can fire first
-        // when a busy CI runner delays the client.
-        _socket.ReceiveTimeout = options.ExpectClientReject ? 0 : 5000;
+        // when a busy CI runner delays the client. Positive-handshake tests that span many
+        // loopback connections can opt out of the receive timeout entirely with ReceiveTimeoutMs = 0.
+        _socket.ReceiveTimeout = options.ReceiveTimeoutMs ?? (options.ExpectClientReject ? 0 : 5000);
         _completion = Task.Run(Run);
     }
 
