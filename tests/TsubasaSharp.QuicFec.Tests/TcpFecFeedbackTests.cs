@@ -616,4 +616,52 @@ public sealed class TcpFecFeedbackTests
         Assert.Equal(0.0, sender.LossEstimate);
     }
 
+
+    [Fact]
+    public void Raw_report_captured_before_start_but_delivered_after_parity_starts_is_rejected_by_echo_epoch()
+    {
+        var controls = new List<FecControlFrame>();
+        var negotiated = new FecCapabilities(1, FecCapabilityFlags.TcpFec | FecCapabilityFlags.FeedbackV2, 8, 96, 64);
+        var sender = new CodedDatagramSender(7, Options(maxBlockK: 8, symbolBytes: 64, direct: false), negotiated, 64, 120,
+            _ => { }, controls.Add, initialLossProbability: 0.05, deferRepairEncoding: true);
+        sender.SendInitialSync(1);
+        FecSyncFrame preStartSync = Assert.Single(controls.OfType<FecSyncFrame>());
+        sender.Write(new byte[8 * 64], 2);
+        FecBlockFrame block = Assert.Single(controls.OfType<FecBlockFrame>());
+        Assert.Equal(3, block.ParityPlanned);
+        FecRepairJob[] jobs = sender.TakeDeferredRepairs();
+        Span<byte> buffer = stackalloc byte[QuicFecProtocol.DatagramHeaderLength + 64];
+        foreach (FecRepairJob job in jobs) Assert.Equal(job.EncodedLength, job.Encode(buffer));
+        sender.CompleteDeferredRepairs(10, jobs.Length);
+        sender.Tick(21);
+        Assert.Single(controls.OfType<FecSyncFrame>());
+        for (int symbol = 0; symbol < 8; symbol++) sender.MarkDataOutputStarted(0, (ushort)symbol, 100);
+        Assert.Single(controls.OfType<FecSyncFrame>());
+        foreach (FecRepairJob job in jobs) sender.MarkRepairOutputStarted(job.BlockId, job.K, job.ParitySeq, 120);
+        FecSyncFrame postStartSync = Assert.Single(controls.OfType<FecSyncFrame>(), sync => sync.SentAtMs != preStartSync.SentAtMs);
+
+        // Probe J: the raw report (8 DATA, 0 parity) was captured at the pre-start SYNC, but
+        // control HOL/retransmission delays it until after parity has started. The report is
+        // still fresh by wall-clock age, yet its echo predates the post-start causal epoch.
+        FecRawBlockReport[] early = [new FecRawBlockReport(0, 0xFF, 0)];
+        sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, preStartSync.SentAtMs, [], early), 125);
+        Assert.Equal(1L, sender.CompletedRawSamplesProcessed);
+        Assert.Equal(0L, sender.CompletedEntrySamples);
+        Assert.Equal(0L, sender.LossSamplesObserved);
+        Assert.Equal(0L, sender.LossWindowLost);
+        Assert.Equal(0L, sender.LossWindowTotal);
+        Assert.Equal(0.05, sender.LossEstimate);
+
+        FecRawBlockReport[] clean = [new FecRawBlockReport(0, 0xFF, (ushort)block.ParityPlanned)];
+        sender.OnControlFrame(new FecReportV2Frame(0, 0, 120, postStartSync.SentAtMs, [], clean), 130);
+        Assert.Equal(2L, sender.CompletedRawSamplesProcessed);
+        Assert.Equal(1L, sender.CompletedEntrySamples);
+        Assert.Equal(1L, sender.LossSamplesObserved);
+        Assert.Equal(0, sender.LastObservedLost);
+        Assert.Equal(8 + block.ParityPlanned, sender.LastObservedTotal);
+        Assert.Equal(0L, sender.LossWindowLost);
+        Assert.Equal(8 + block.ParityPlanned, sender.LossWindowTotal);
+        Assert.Equal(0.0, sender.LossEstimate);
+    }
+
 }

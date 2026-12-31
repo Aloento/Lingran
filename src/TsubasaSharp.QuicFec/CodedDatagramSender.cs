@@ -28,6 +28,7 @@ public sealed class CodedDatagramSender
         public bool Sampled;
         public ulong DataStartedMask;
         public int ParityStartedHighWater;
+        public long InitialOutputsStartedCausalMs = long.MinValue / 4;
     }
     private sealed class SendBlock
     {
@@ -187,6 +188,7 @@ public sealed class CodedDatagramSender
             {
                 info.DataStartedMask |= 1UL << symbolIndex;
             }
+            NoteInitialTransmissionStarted(info, nowMs);
             TryFlushDeferredSync(nowMs);
             return;
         }
@@ -209,6 +211,7 @@ public sealed class CodedDatagramSender
         if (k > 0 && k != info.K) return;
         if (paritySeq + 1 > info.ParityStartedHighWater)
             info.ParityStartedHighWater = paritySeq + 1;
+        NoteInitialTransmissionStarted(info, nowMs);
         TryFlushDeferredSync(nowMs);
     }
 
@@ -572,7 +575,8 @@ public sealed class CodedDatagramSender
         // Completed raw entries are final pre-decode counts of finished blocks, not
         // in-flight snapshots. A report with a nonzero causal echo may contribute them;
         // echo-less reports returned above and never reach this loop.
-        foreach (FecRawBlockReport raw in report.CompletedEntries) ProcessRawReport(raw);
+        uint echoSentMs = unchecked((uint)(report.EchoSentAtMs - 1));
+        foreach (FecRawBlockReport raw in report.CompletedEntries) ProcessRawReport(raw, echoSentMs);
         if (fresh) FreshReportsAccepted++;
         else
         {
@@ -649,7 +653,6 @@ public sealed class CodedDatagramSender
 
         if (fresh && hasEcho)
         {
-            uint echoSentMs = unchecked((uint)(report.EchoSentAtMs - 1));
             for (int i = 0; i < _unacked.Count; i++)
             {
                 SendBlock candidate = _unacked[i];
@@ -687,7 +690,7 @@ public sealed class CodedDatagramSender
         }
     }
 
-    private void ProcessRawReport(FecRawBlockReport raw)
+    private void ProcessRawReport(FecRawBlockReport raw, uint echoSentMs)
     {
         if (!_lossHistory.TryGetValue(raw.BlockId, out LossBlockInfo? info) || info.Sampled) return;
         ulong mask = DataMaskForK(info.K);
@@ -700,6 +703,11 @@ public sealed class CodedDatagramSender
             // never carry the stale count forward and apply it once the remaining outputs start.
             return;
         }
+        // Arrival after start is not enough: a report captured earlier can be delayed by control
+        // HOL/retransmission. Only accept an echo of a SYNC emitted after every initial DATA and
+        // parity symbol of this block had actually started output (the causal post-start epoch).
+        if (info.InitialOutputsStartedCausalMs == long.MinValue / 4
+            || !EchoIsAtOrAfter(echoSentMs, info.InitialOutputsStartedCausalMs)) return;
         CompletedEntrySamples++;
         int totalSent = info.K + info.InitialParity;
         int received = Math.Min(totalSent, rawData + rawParity);
@@ -725,6 +733,13 @@ public sealed class CodedDatagramSender
         => (info.DataStartedMask & DataMaskForK(info.K)) == DataMaskForK(info.K)
             && info.ParityStartedHighWater >= info.InitialParity;
 
+    private void NoteInitialTransmissionStarted(LossBlockInfo info, long nowMs)
+    {
+        if (info.InitialOutputsStartedCausalMs != long.MinValue / 4) return;
+        if (IsInitialTransmissionStarted(info))
+            info.InitialOutputsStartedCausalMs = NextCausalTimestamp(nowMs);
+    }
+
     private bool IsBlockFullyStarted(SendBlock block)
     {
         if (!_lossHistory.TryGetValue(block.BlockId, out LossBlockInfo? info)) return false;
@@ -747,6 +762,8 @@ public sealed class CodedDatagramSender
             DataStartedMask = block.DataStartedMask,
         };
         _lossHistory[block.BlockId] = info;
+        // closeEventMs is already a fresh causal timestamp after all prior SYNCs.
+        if (IsInitialTransmissionStarted(info)) info.InitialOutputsStartedCausalMs = nowMs;
         _lossHistoryOrder.Enqueue(block.BlockId);
         while (_lossHistoryOrder.Count > MaxLossHistoryBlocks)
         {
@@ -1017,9 +1034,11 @@ public sealed class CodedDatagramSender
             block.ParitySentHighWater = paritySeq + 1;
             EmitRepair(block, paritySeq);
         }
-        // SYNC follows BLOCK and the initial parity on the reliable stream: an echo of this
-        // SYNC proves BLOCK metadata was processed and the initial parity batch was emitted.
-        if (nowMs - _lastSyncSentMs >= Math.Max(5, _reportIntervalMs)) SendSync(nowMs);
+        // Always emit a post-close SYNC backed by the block's initial outputs. In deferred mode
+        // SendSync holds it until the repair jobs are encoded and every emitted initial datagram
+        // has started; an echo at/after this causal epoch proves a raw count was captured after
+        // the block's initial DATA and parity were exposed to the network.
+        SendSync(nowMs);
     }
 
     private void EmitData(SendBlock block, int symbolIndex, ushort dataLen, bool closed)
