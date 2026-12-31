@@ -189,7 +189,7 @@ Options:
   --quic-udp-fec-symbol-bytes <64..1400> (run, check-config) Maximum symbol width in bytes.
   --quic-udp-fec-block-flush-ms <1..20> (run, check-config) Block flush delay from first DATA symbol.
   --quic-udp-fec-target-residual <0.0001..0.05> (run, check-config) Target residual block failure probability.
-  --quic-udp-fec-max-overhead-ratio <0..1.25> (run, check-config) Maximum repair/data ratio per block (default 0.25).
+  --quic-udp-fec-max-overhead-ratio <0..1.25> (run, check-config) Maximum repair/data ratio per block (default 1.25).
   --quic-udp-fec-report-interval-ms <20..200> (run, check-config) Reserved UDP_FEC_REPORT interval (no report frames yet).
   --quic-udp-fec-flow-window-bytes <262144..16777216> (run, check-config) Per-flow per-direction receive memory window.
   --quic-udp-fec-connection-window-bytes <1048576..67108864> (run, check-config) Per-connection shared receive memory window.

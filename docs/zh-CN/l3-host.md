@@ -18,7 +18,7 @@ QUIC-L3/1 是**显式启用、默认关闭**的原始 IP TUN 主机路径。它�
 | 平台 | 客户端后端 | 服务端网关 |
 | :--- | :--- | :--- |
 | **Linux** | Linux TUN 路由/地址后端。全路径 E2E 在已审查提交 `0b99e044` 上于 2026-12-30 通过，包含真实 TUN、`L3TunHost`、QUIC、内核网关、TCP/UDP/ICMP 目标和干净的 `StopAsync` 回滚。 | Linux 内核网关（`L3LinuxGatewayBackend`），需要 root、nftables/conntrack/iproute2，支持 IPv4+IPv6。 |
-| **Windows** | 提权的 Wintun 后端；通过真实地址/路由事务门禁。经 WSL2 Linux 内核网关的双栈套接字级 E2E 在 CI `52966391122`（提交 `afe19e14`）和合并后的 CI `52969721498` 通过。 | WinDivert Model R2 网关（`L3WindowsWinDivertGatewayBackend`），需要操作者提供 WinDivert 2.2.2 目录。配合 WSL2 Linux 客户端的真实双栈主机路径门禁在 CI `52957182717`（提交 `10541758`）和 CI `52969721541` 通过。不是 WFP 内核 NAT；发布/LGPL 批准待定。 |
+| **Windows** | 提权的 Wintun 后端；通过真实地址/路由事务门禁。经 WSL2 Linux 内核网关的双栈套接字级 E2E 在 CI `52966391122`（提交 `afe19e14`）和合并后的 CI `52969721498` 通过。生产客户端平台现将限域入站 ICMPv4 type 3 / ICMPv6 type 1 防火墙允许规则纳入自有隧道适配器与租约的持久化日志事务；更新后的管理员 WSL2 E2E 在 tip `1802a6bd` 的运行 `52994456547`（双栈）与 `52994456584`（仅 IPv4）通过。 | WinDivert Model R2 网关（`L3WindowsWinDivertGatewayBackend`），需要操作者提供 WinDivert 2.2.2 目录。配合 WSL2 Linux 客户端的真实双栈主机路径门禁在 CI `52957182717`（提交 `10541758`）和 CI `52969721541` 通过。不是 WFP 内核 NAT；发布/LGPL 批准待定。 |
 | **macOS** | 提权的 utun 后端；通过真实地址/路由门禁（CI `52734662828`：157/157 非特权 + 3/3 特权测试；在 main `650bcc98` 重跑 `52740444092`）。 | macOS 14+ 内核网关，支持双栈 NAT44/NAT66、PF 锚点和范围受限的 IPv4 Fragmentation Needed 回退（真实门禁运行 `52879994546`；服务端网关加 MsQuic 客户端会话原始数据包切片在运行 `52956904443` 通过）。 |
 
 ## 服务端配置
@@ -118,6 +118,14 @@ tsubasa check-config --config /abs/path/client.json --l3 --l3-state-dir /abs/pat
 tsubasa run --config /abs/path/client.json --l3 --l3-state-dir /abs/path/l3-state --trust-root /abs/path/ca.pem
 ```
 
+## Windows 客户端 ICMP 防火墙允许规则
+
+生产 Windows L3 客户端 TUN 平台现已自有管理转换 ICMP 差错所需的两条限域入站允许规则：ICMPv4 type 3 与 ICMPv6 type 1，并限定到自有隧道适配器别名与租约地址。它们与路由、地址处于同一持久化 `PlatformTunTransactionManager` 日志事务：应用时规划并校验；回滚时先于路由/地址移除并校验不存在；部分应用与回滚失败会补偿或恢复，必要时保留日志。过期的自有前缀规则、不可访问的防火墙状态或被替换的规则会失败关闭且不继续变更（被替换的规则会被拒绝而不是删除）。
+
+证据：本地非提权验证通过 58/58 项 `WindowsL3ClientTun` 测试，构建 0 警告/0 错误。更新后的管理员 WSL2 E2E 门禁在 tip `1802a6bdb97e1d785f3a026bef8229cdce7c217c` 通过运行 `52994456547`（双栈，工作流 `.github/workflows/l3-win-client-v6-wsl-e2e.yml`：Windows E2E 1/1、Linux `GatewayRole` 1/1、58 项聚焦托管测试；产品自有 `TsubasaSharp-L3-63d41c2a4923e2de-ICMPv4`（type 3）与 `...-ICMPv6`（type 1）规则以 `temporary=False owner=windows_l3_client_platform` 添加，转换差错以 `WSAECONNRESET` 上报（`nat44`/`nat66`），规则移除并校验不存在 `WSL_E2E_CLIENT_FIREWALL_RULE_REMOVED ... absent=True owner=windows_l3_client_platform`，回滚后 `WSL_E2E_CLIENT_ROLLBACK_VERIFIED ... product_owned_firewall_rules_removed=True`，以及 `WSL_E2E_FULL_VERIFIED ... firewall_allowance=product_owned_scoped_icmpv4_type3_and_icmpv6_type1`；`elapsed_ms=1874`）与运行 `52994456584`（仅 IPv4，工作流 `.github/workflows/l3-win-e2e-full.yml`：Windows E2E 1/1、Linux `GatewayRole` 1/1、58 项聚焦测试；产品自有 ICMPv4 规则添加/移除及相同的回滚标记；`elapsed_ms=2185`）。较早的运行 `52966391122`（tip `afe19e14`）使用测试临时创建的规则，证明了同一套接字级双栈路径。
+
+WFP、DNS、OS kill switch、full-tunnel 路由与安装器/服务打包仍未管理/未证明；这些允许规则是限域防火墙规则，不是 WFP 集成。
+
 ## Windows WinDivert 服务端字段
 
 在 Windows 上，服务端需要操作者提供的 WinDivert 2.2.2 目录；除上述通用字段外，还需要以下 `l3` 字段：
@@ -137,13 +145,13 @@ WinDivert 不是 WFP 内核 NAT。发布/LGPL 批准待定，也不生成合成 
 | 声明或路径 | 状态 |
 | :--- | :--- |
 | Linux 客户端全路径 | 已审查提交 `0b99e044` 于 2026-12-30 通过，包括干净的 `StopAsync` 回滚（journal `RolledBack`，265 条记录）。 |
-| Windows 客户端 Wintun 后端 | 通过提权的真实地址/路由事务门禁。针对 WSL2 Linux 内核网关的双栈 E2E 在 CI `52966391122`（提交 `afe19e14`）和合并后的 CI `52969721498` 通过；测试安装并验证移除了仅测试用的 IPv6 默认路径夹具和范围受限的 ICMPv4 type 3/ICMPv6 type 1 防火墙规则。 |
+| Windows 客户端 Wintun 后端 | 通过提权的真实地址/路由事务门禁。针对 WSL2 Linux 内核网关的双栈 E2E 在 CI `52966391122`（提交 `afe19e14`）和合并后的 CI `52969721498` 通过；该运行使用测试临时创建的限域 ICMPv4 type 3/ICMPv6 type 1 防火墙规则。生产客户端平台现已自有并记录这些允许规则（见上文）；更新后的管理员 E2E 在 tip `1802a6bd` 的运行 `52994456547`（双栈）与 `52994456584`（仅 IPv4）通过，均含 58 项聚焦测试。 |
 | Windows WinDivert 服务端网关 | 配合 WSL2 Linux 客户端的真实双栈主机路径门禁在 CI `52957182717`（提交 `10541758`）和 CI `52969721541` 通过，包含策略拒绝和客户端/网关回滚。 |
 | Windows 客户端 → Windows WinDivert 服务端同拓扑 | **未验证。** 托管容器拒绝 Wintun/WinDivert；单台 Windows 主机的租约与服务器 TUN 路径冲突。需要第二台主机/VM 才能测试此路径。 |
 | Windows/macOS 全隧道路由 | 仅计划/假系统覆盖；未作为系统级 VPN 通过资格验证。 |
 | macOS 客户端后端 | 通过提权的真实 utun 地址/路由门禁（CI `52734662828`：157/157 非特权 + 3/3 特权；在 main `650bcc98` 重跑 `52740444092`）。 |
 | macOS 服务端网关 | 支持双栈，并针对 XNU 实现范围受限的 C# IPv4 Fragmentation Needed 回退（真实门禁运行 `52879994546`）；服务端网关加 MsQuic 客户端会话原始数据包切片在运行 `52956904443` 通过。单台 macOS 主机上路由的 `L3TunHost` 客户端加网关 E2E 受单一 XNU FIB 阻塞，LaunchDaemon 打包/签名未验证。尚未作为 M2-M 被接受。 |
-| Windows WinDivert 发布条款 | 操作者提供驱动；发布/LGPL 批准待定。Windows 平台代码不管理防火墙/WFP，也不合成 ICMP。 |
+| Windows WinDivert 发布条款 | 操作者提供驱动；发布/LGPL 批准待定。Windows L3 客户端平台仅自有其限域入站 ICMP 防火墙允许规则；Windows WinDivert 服务端网关不管理防火墙/WFP，也不合成 ICMP。 |
 | 旧版 Windows `tun` 功能切片 | 独立于 L3；仅注入替身测试，没有真实 Wintun/路由变更。见 [Windows TUN 显式启用](windows-tun.md)。 |
 
 ## 相关页面

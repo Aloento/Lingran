@@ -18,7 +18,7 @@ QUIC-L3/1 is an **explicit opt-in, off-by-default** raw-IP TUN host path. It is 
 | Platform | Client backend | Server gateway |
 | :--- | :--- | :--- |
 | **Linux** | Linux TUN route/address backend. Full-path E2E passed at reviewed tip `0b99e044` on 2026-12-30 with real TUN, `L3TunHost`, QUIC, kernel gateway, TCP/UDP/ICMP targets, and clean `StopAsync` rollback. | Linux kernel gateway (`L3LinuxGatewayBackend`), root, nftables/conntrack/iproute2, IPv4+IPv6. |
-| **Windows** | Wintun backend with elevation; real address/route transaction gate passed. Dual-stack socket-level E2E over a WSL2 Linux kernel gateway passed in CI `52966391122` (tip `afe19e14`) and CI `52969721498` after merge. | WinDivert Model R2 gateway (`L3WindowsWinDivertGatewayBackend`) with operator-supplied WinDivert 2.2.2 directory. Real dual-stack host-path gate with a WSL2 Linux client passed in CI `52957182717` (tip `10541758`) and CI `52969721541`. Not WFP kernel NAT; release/LGPL approval pending. |
+| **Windows** | Wintun backend with elevation; real address/route transaction gate passed. Dual-stack socket-level E2E over a WSL2 Linux kernel gateway passed in CI `52966391122` (tip `afe19e14`) and CI `52969721498` after merge. The production client platform now owns and journals scoped inbound ICMPv4 type 3 / ICMPv6 type 1 firewall allowances on its own tunnel adapter and lease; the updated elevated WSL2 E2E passed runs `52994456547` (dual-stack) and `52994456584` (IPv4) at tip `1802a6bd`. | WinDivert Model R2 gateway (`L3WindowsWinDivertGatewayBackend`) with operator-supplied WinDivert 2.2.2 directory. Real dual-stack host-path gate with a WSL2 Linux client passed in CI `52957182717` (tip `10541758`) and CI `52969721541`. Not WFP kernel NAT; release/LGPL approval pending. |
 | **macOS** | utun backend with privileges; real address/route gate passed (CI `52734662828`: 157/157 unprivileged + 3/3 privileged tests; rerun `52740444092` at main `650bcc98`). | macOS 14+ kernel gateway with dual-stack NAT44/NAT66, PF anchors, and the scoped IPv4 Fragmentation Needed fallback (real gate run `52879994546`; live server-gateway + MsQuic client-session raw-packet slice passed in run `52956904443`). |
 
 ## Server configuration
@@ -118,6 +118,14 @@ tsubasa check-config --config /abs/path/client.json --l3 --l3-state-dir /abs/pat
 tsubasa run --config /abs/path/client.json --l3 --l3-state-dir /abs/path/l3-state --trust-root /abs/path/ca.pem
 ```
 
+## Windows client ICMP firewall allowances
+
+The production Windows L3 client TUN platform now owns the two scoped inbound allowances needed for translated ICMP errors: ICMPv4 type 3 and ICMPv6 type 1, bound to its tunnel adapter alias and lease address. They are part of the same durable `PlatformTunTransactionManager` journal as routes and addresses: apply plans and verifies them; rollback removes them before routes/addresses and verifies absence; partial-apply and rollback failures compensate or recover while retaining the journal when needed. A stale owned-prefix rule, inaccessible firewall state, or replaced rule fails closed without mutation (a replaced rule is refused rather than deleted).
+
+Evidence: local non-elevated verification passed 58/58 `WindowsL3ClientTun` tests with a 0 warnings/0 errors build. The updated elevated WSL2 E2E gate at tip `1802a6bdb97e1d785f3a026bef8229cdce7c217c` passed run `52994456547` (dual-stack, workflow `.github/workflows/l3-win-client-v6-wsl-e2e.yml`: Windows E2E 1/1, Linux `GatewayRole` 1/1, 58 focused managed tests; product-owned `TsubasaSharp-L3-63d41c2a4923e2de-ICMPv4` type 3 and `...-ICMPv6` type 1 rules added with `temporary=False owner=windows_l3_client_platform`, translated errors surfaced as `WSAECONNRESET` (`nat44`/`nat66`), rules removed and verified absent with `WSL_E2E_CLIENT_FIREWALL_RULE_REMOVED ... absent=True owner=windows_l3_client_platform`, `WSL_E2E_CLIENT_ROLLBACK_VERIFIED ... product_owned_firewall_rules_removed=True`, and `WSL_E2E_FULL_VERIFIED ... firewall_allowance=product_owned_scoped_icmpv4_type3_and_icmpv6_type1`; `elapsed_ms=1874`) and run `52994456584` (IPv4-only, workflow `.github/workflows/l3-win-e2e-full.yml`: Windows E2E 1/1, Linux `GatewayRole` 1/1, 58 focused tests; product-owned ICMPv4 rule added/removed with the same rollback markers; `elapsed_ms=2185`). The earlier run `52966391122` (tip `afe19e14`) used test-created rules and proved the same socket-level dual-stack path.
+
+WFP, DNS, OS kill switch, full-tunnel routes and installer/service packaging remain unmanaged/unproven; these allowances are scoped firewall rules, not a WFP integration.
+
 ## Windows WinDivert server fields
 
 On Windows the server needs an operator-supplied WinDivert 2.2.2 directory and these `l3` fields in addition to the common fields above:
@@ -137,13 +145,13 @@ WinDivert is not WFP kernel NAT. Release/LGPL approval is pending, and no synthe
 | Claim or path | Status |
 | :--- | :--- |
 | Linux client full path | Passed reviewed tip `0b99e044` on 2026-12-30, including clean `StopAsync` rollback (journal `RolledBack`, 265 entries). |
-| Windows client Wintun backend | Elevated real address/route transaction gate passed. Dual-stack E2E against a WSL2 Linux kernel gateway passed in CI `52966391122` (tip `afe19e14`) and CI `52969721498` after merge; the test installed and verified removal of a test-only IPv6 default-path fixture and scoped ICMPv4 type 3/ICMPv6 type 1 firewall rules. |
+| Windows client Wintun backend | Elevated real address/route transaction gate passed. Dual-stack E2E against a WSL2 Linux kernel gateway passed in CI `52966391122` (tip `afe19e14`) and CI `52969721498` after merge; that run used test-created scoped ICMPv4 type 3/ICMPv6 type 1 firewall rules. The production client platform now owns and journals those allowances (see above); the updated elevated E2E passed runs `52994456547` (dual-stack) and `52994456584` (IPv4) at tip `1802a6bd` with 58 focused tests. |
 | Windows WinDivert server gateway | Real dual-stack host-path gate with a WSL2 Linux client passed in CI `52957182717` (tip `10541758`) and CI `52969721541`, with policy deny and client/gateway rollback. |
 | Windows client → Windows WinDivert server, same topology | **Unproven.** Hosted containers reject Wintun/WinDivert; a single Windows host lease shadows the server TUN. A second host/VM is needed to test this path. |
 | Windows/macOS full-tunnel routes | Plan/fake-system coverage only; not qualified as a system-wide VPN. |
 | macOS client backend | Privileged real-utun address/route gate passed (CI `52734662828`: 157/157 unprivileged + 3/3 privileged; rerun `52740444092` at main `650bcc98`). |
 | macOS server gateway | Dual-stack with scoped bounded C# IPv4 Fragmentation Needed fallback for XNU (real gate run `52879994546`); live server-gateway + MsQuic client-session raw-packet slice passed run `52956904443`. Routed `L3TunHost` client + gateway E2E on one macOS host is blocked by the single XNU FIB and LaunchDaemon packaging/signing is unproven. Not accepted as M2-M. |
-| Windows WinDivert release terms | Operator supplies the driver; release/LGPL approval is pending. Windows platform code does not manage firewall/WFP or synthesize ICMP. |
+| Windows WinDivert release terms | Operator supplies the driver; release/LGPL approval is pending. The Windows L3 client platform owns only its scoped inbound ICMP firewall allowances; the Windows WinDivert server gateway does not manage firewall/WFP and does not synthesize ICMP. |
 | Legacy Windows `tun` slice | Separate from L3; injected-double tests only and no live Wintun/route mutation. See [Windows TUN opt-in](windows-tun.md). |
 
 ## Related pages

@@ -238,7 +238,7 @@ public sealed class ServerHostQuicStreamConfigurationTests
         var enabledResult = await RunAsync(workspace, document);
         Assert.Equal(0, enabledResult.ExitCode);
         Assert.Contains(
-            "quic-udp-fec: enabled=true mode=tail smallDatagramBytes=100 smallMaxPacketsPerSecond=75 tailMinLoss=0.02 maxBlockK=64 maxParityR=96 maxSymbolBytes=1400 blockFlushMs=5 targetResidual=0.002 maxOverheadRatio=0.25 reportIntervalMs=50 flowWindowBytes=1048576 connectionWindowBytes=8388608 maxBlocksAhead=8 allowPlainFallback=false",
+            "quic-udp-fec: enabled=true mode=tail smallDatagramBytes=100 smallMaxPacketsPerSecond=75 tailMinLoss=0.02 maxBlockK=64 maxParityR=96 maxSymbolBytes=1400 blockFlushMs=5 targetResidual=0.002 maxOverheadRatio=1.25 reportIntervalMs=50 flowWindowBytes=1048576 connectionWindowBytes=8388608 maxBlocksAhead=8 allowPlainFallback=false",
             enabledResult.StandardOutput, StringComparison.Ordinal);
         var disabledResult = await RunAsync(workspace, document, "--no-quic-udp-fec");
         Assert.Equal(0, disabledResult.ExitCode);
@@ -248,7 +248,7 @@ public sealed class ServerHostQuicStreamConfigurationTests
         var defaultsResult = await RunAsync(workspace, defaultsDocument);
         Assert.Equal(0, defaultsResult.ExitCode);
         Assert.Contains(
-            "quic-udp-fec: enabled=false mode=tail smallDatagramBytes=128 smallMaxPacketsPerSecond=200 tailMinLoss=0.005 maxBlockK=64 maxParityR=96 maxSymbolBytes=1400 blockFlushMs=5 targetResidual=0.002 maxOverheadRatio=0.25 reportIntervalMs=50 flowWindowBytes=1048576 connectionWindowBytes=8388608 maxBlocksAhead=8 allowPlainFallback=false",
+            "quic-udp-fec: enabled=false mode=both smallDatagramBytes=128 smallMaxPacketsPerSecond=200 tailMinLoss=0.005 maxBlockK=64 maxParityR=96 maxSymbolBytes=1400 blockFlushMs=5 targetResidual=0.002 maxOverheadRatio=1.25 reportIntervalMs=50 flowWindowBytes=1048576 connectionWindowBytes=8388608 maxBlocksAhead=8 allowPlainFallback=false",
             defaultsResult.StandardOutput, StringComparison.Ordinal);
 
         var tunedResult = await RunAsync(workspace, defaultsDocument,

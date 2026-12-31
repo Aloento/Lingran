@@ -76,7 +76,7 @@ python scripts/v1/privacy-scan.py --tracked
 ## CI 与当前证据
 
 - `.github/workflows/ci.yml` 有 **九个任务定义，展开为十七个任务**，覆盖仓库检查、Windows/Ubuntu/macOS 构建与测试、原生 MsQuic 任务、ARM64 交叉构建、Android 与 iOS 预览、五个桌面 RID 打包和汇总发布索引。
-- 当前代码树合并了 main `469e56b1`（`v1/agent/legacy-next` 合并，包含旧项目移除与陈旧计数清理），以及后续的 `a9bb571c`（FEC 回环测试稳定性修复，固定服务端 FEC 时钟）。`origin/main` 最后记录的托管全绿 CI 是 **运行 52965820860，提交 `4c610085`**（所有任务，包括 iOS、隐私、macOS 门禁和 CodeQL），早于旧项目移除。复审时 main 已推进到 `8fd405dd`，之后又继续前进。**这里没有记录 `469e56b1`、`a9bb571c`、`8fd405dd` 或本文档分支 tip 的托管 CI 运行**；提交前会运行本地项目树、文档、隐私、manifest 与检查器自测。
+- 当前代码树合并了 main `469e56b1`（`v1/agent/legacy-next` 合并，包含旧项目移除与陈旧计数清理）、后续的 `a9bb571c`（FEC 回环测试稳定性修复，固定服务端 FEC 时钟）以及 `f955a02b`（UDP-FEC 默认值/按桶计费的内存核算，以及产品自有 Windows L3 客户端 ICMP 防火墙允许规则）。`origin/main` 最后记录的托管全绿 CI 是 **运行 52965820860，提交 `4c610085`**（所有任务，包括 iOS、隐私、macOS 门禁和 CodeQL），早于旧项目移除。**这里没有记录这些合并或本文档分支 tip 的托管 CI 运行**；提交前会运行本地项目树、文档、隐私、manifest 与检查器自测。
 - 移动端证据：Android CI `52746219529`，提交 `e7e0beae`（11/11 任务；共享移动核心 106 个受管 + 4 个原生门控 = 110 个测试）和 iOS CI `52771984168`，提交 `9db1e6a4`（12 个任务；未签名模拟器构建，55 个受管测试）。两者都没有设备运行时、iOS 签名/描述文件、VPN 同意、Keystore 或商店资格。
 - 打包运行 `52912422508`（提交 `00f51fe1`）通过 17/17。产物是未签名便携归档和带标签的移动预览；没有带标签的 GitHub Release、签名安装程序/包或 OS 服务。
 - 分平台 L3 证据与缺口见 [QUIC-L3/1 主机显式启用](l3-host.md)和[状态与限制](status.md)。
