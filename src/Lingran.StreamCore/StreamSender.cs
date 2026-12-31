@@ -644,7 +644,13 @@ internal sealed class StreamSender
                 bool gap = (entry.Flags & WireFormat.EntryFlagGap) != 0;
                 if (!gap && entry.DataCount != slot.DataCount) continue;
                 if (slot.ParitySent < slot.BaseRows) continue;
-                bool settled = report.LargestPacketSeq >= slot.LastSeq || (nowUs - slot.LastSendTimeUs) >= repairIntervalUs;
+                // A receiver report can overtake reordered/lost packets and expose a transient mask that still has
+                // symbols in flight. Wait at least one RTT-plus-margin (or the configured repair floor) before acting
+                // on missing bits; require the report watermark to cover the block when possible, with a bounded
+                // second age threshold so a permanently lost final sequence cannot stall the tail forever.
+                long settleGuardUs = Math.Max(Math.Max(_cfg.RepairMinIntervalMs * 1000L, 2L * _cfg.ReportIntervalMs * 1000L), (long)(_controller.SrttMs * 1250.0));
+                long blockAgeUs = nowUs - slot.LastSendTimeUs;
+                bool settled = blockAgeUs >= settleGuardUs && (report.LargestPacketSeq >= slot.LastSeq || blockAgeUs >= settleGuardUs * 2);
                 if (!settled) continue;
                 ulong validData = slot.DataCount >= 64 ? ulong.MaxValue : (1UL << slot.DataCount) - 1UL;
                 ulong missing = gap ? validData : ((~entry.DataMask) & validData);

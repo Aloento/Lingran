@@ -176,9 +176,14 @@ public sealed class ForgedReportTests
             pair.TransportA.OutgoingTap = datagram =>
             {
                 if (!StreamCoreWire.TryParsePacketInfo(datagram, out StreamCorePacketInfo info) || info.Direction != StreamCoreRole.Initiator) return;
-                lock (gate)
+                // Only data-plane packets carry datagram sequence numbers; Report packets reuse the header
+                // sequence field for their own report sequence and must not raise the forged largest-seq watermark.
+                if (info.Kind is StreamCorePacketKind.Data or StreamCorePacketKind.Parity or StreamCorePacketKind.RepairData or StreamCorePacketKind.End)
                 {
-                    if (info.Sequence > maxSequence) maxSequence = info.Sequence;
+                    lock (gate)
+                    {
+                        if (info.Sequence > maxSequence) maxSequence = info.Sequence;
+                    }
                 }
                 if (info.Kind == StreamCorePacketKind.RepairData)
                 {
@@ -246,6 +251,24 @@ public sealed class ForgedReportTests
                 pair.TransportA.InjectInbound(forged);
             }
 
+            // The sender's settle guard intentionally ignores missing-symbol claims until the block has aged
+            // past one RTT-plus-margin (here the 25 ms repair floor). Keep presenting fresh forged reports
+            // beyond that floor so the rate/queue limiters are exercised by reports the sender may act on.
+            uint postFloodSeq = originalSeq + 1u + (uint)forgedCount;
+            var postFloodWatch = Stopwatch.StartNew();
+            while (postFloodWatch.Elapsed < TimeSpan.FromSeconds(3))
+            {
+                long seen = Interlocked.Read(ref maxSequence);
+                uint largest = (uint)Math.Max(originalLargest, seen);
+                pair.TransportA.InjectInbound(WithReportSeq(report, postFloodSeq++, largest));
+                StreamCoreSessionStats s = pair.A.GetStats();
+                if (s.RepairBytesQueued > 0
+                    && s.RepairQueueHighWatermarkBytes > 0
+                    && (s.RepairBytesRateLimited + s.RepairBytesReportLimited + s.RepairQueueDropped) > 0)
+                    break;
+                await Task.Delay(5);
+            }
+
             await TestWait.UntilAsync(
                 () =>
                 {
@@ -297,7 +320,7 @@ public sealed class ForgedReportTests
                 return combined;
             });
 
-            uint nextForgedSeq = originalSeq + 1u + forgedCount;
+            uint nextForgedSeq = postFloodSeq;
             var recoveryWatch = Stopwatch.StartNew();
             while (!readTask.IsCompleted && recoveryWatch.Elapsed < TimeSpan.FromSeconds(15))
             {

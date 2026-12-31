@@ -46,6 +46,10 @@ public sealed record StreamCoreSessionStats
     public int CurrentBaseParityRows { get; init; }
     public long BlocksSealedWithZeroParity { get; init; }
     public long BlocksSealedPartial { get; init; }
+    public string IoMode { get; init; } = "managed";
+    public long BatchSendmmsgCalls { get; init; }
+    public long BatchRecvmmsgCalls { get; init; }
+    public long BatchPartialSends { get; init; }
 }
 
 internal sealed class SocketDatagramTransport : IStreamCoreDatagramTransport
@@ -60,6 +64,16 @@ internal sealed class SocketDatagramTransport : IStreamCoreDatagramTransport
     }
     internal int ReceiveBlocking(Span<byte> buffer) => _socket.Receive(buffer);
     internal void SendBlocking(ReadOnlySpan<byte> datagram) => _socket.Send(datagram);
+    internal bool PollRead(int microseconds) => _socket.Poll(microseconds, SelectMode.SelectRead);
+    internal LinuxUdpBatchSocket? TryCreateBatchIo(int maxBatch, int sendSlotBytes, int recvSlotBytes)
+    {
+        if (LeaveOpen) return null;
+        try { return LinuxUdpBatchSocket.TryCreate(_socket, maxBatch, sendSlotBytes, recvSlotBytes); }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or PlatformNotSupportedException or InvalidOperationException or IOException)
+        {
+            return null;
+        }
+    }
     public ValueTask DisposeAsync()
     {
         if (!LeaveOpen) _socket.Dispose();
@@ -261,6 +275,8 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     private readonly byte[] _keepAliveBuffer = new byte[StreamCoreWire.HeaderBytes];
     private readonly List<OutgoingPacket> _batch = new();
     private readonly List<int> _sendLengths = new();
+    private readonly LinuxUdpBatchSocket? _batchIo;
+    private readonly SocketDatagramTransport? _batchSocketTransport;
     private int _pendingReportLength;
     private bool _reportPending;
     private bool _keepAlivePending;
@@ -295,6 +311,15 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         _stream = new StreamCoreStream(this, _writeQueue, _readQueue);
         _recvBuffer = new byte[Math.Max(2048, _cfg.PacketWireBytes + StreamCoreWire.ReportFixedBytes + StreamCoreWire.MaxReportEntries * StreamCoreWire.ReportEntryBytes + 64)];
         _sendBuffer = new byte[_cfg.BurstPackets * _cfg.PacketWireBytes];
+        if (_cfg.EnableLinuxBatchIo && _transport is SocketDatagramTransport socketTransport && !socketTransport.LeaveOpen)
+        {
+            int maxBatch = Math.Clamp(_cfg.BurstPackets + 2, 8, 256);
+            int reportSlotBytes = Math.Max(2048, _cfg.PacketWireBytes + StreamCoreWire.ReportFixedBytes + StreamCoreWire.MaxReportEntries * StreamCoreWire.ReportEntryBytes + 64);
+            // Send slots must hold both full data packets and the largest diagnostic report (reports can be
+            // larger than a data packet for small-symbol test configurations).
+            _batchIo = socketTransport.TryCreateBatchIo(maxBatch, reportSlotBytes, reportSlotBytes);
+            if (_batchIo is not null) _batchSocketTransport = socketTransport;
+        }
         _pendingReport = new byte[StreamCoreWire.ReportLength(_cfg.MaxReportEntries)];
         _sendReportBuffer = new byte[_pendingReport.Length];
         _startTicks = Stopwatch.GetTimestamp();
@@ -386,7 +411,8 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 if (_stopping != 0) break;
                 long nowUs = NowUs();
                 _batch.Clear();
-                _sender.CollectSendBatch(nowUs, _cfg.BurstPackets, _batch);
+                int collectMax = _batchIo is null ? _cfg.BurstPackets : Math.Min(_cfg.BurstPackets, _batchIo.MaxBatch - 2);
+                _sender.CollectSendBatch(nowUs, collectMax, _batch);
                 foreach (OutgoingPacket packet in _batch)
                 {
                     int length = StreamCoreWire.HeaderBytes + packet.PayloadLength;
@@ -414,21 +440,40 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             {
                 try
                 {
-                    for (int i = 0; i < packetCount; i++)
+                    if (_batchIo is not null)
                     {
-                        SendDatagram(_sendBuffer.AsSpan(i * _cfg.PacketWireBytes, _sendLengths[i]));
-                        Interlocked.Increment(ref _datagramsSent);
+                        int slot = 0;
+                        for (int i = 0; i < packetCount; i++)
+                        {
+                            int len = _sendLengths[i];
+                            _sendBuffer.AsSpan(i * _cfg.PacketWireBytes, len).CopyTo(_batchIo.SendSlot(slot++, len));
+                        }
+                        if (reportLength > 0)
+                            _sendReportBuffer.AsSpan(0, reportLength).CopyTo(_batchIo.SendSlot(slot++, reportLength));
+                        if (keepAlive)
+                            _keepAliveBuffer.AsSpan(0, StreamCoreWire.HeaderBytes).CopyTo(_batchIo.SendSlot(slot++, StreamCoreWire.HeaderBytes));
+                        _batchIo.SendBatch(slot);
+                        Interlocked.Add(ref _datagramsSent, slot);
+                        if (reportLength > 0) Interlocked.Increment(ref _reportsSent);
                     }
-                    if (reportLength > 0)
+                    else
                     {
-                        SendDatagram(_sendReportBuffer.AsSpan(0, reportLength));
-                        Interlocked.Increment(ref _datagramsSent);
-                        Interlocked.Increment(ref _reportsSent);
-                    }
-                    if (keepAlive)
-                    {
-                        SendDatagram(_keepAliveBuffer.AsSpan(0, StreamCoreWire.HeaderBytes));
-                        Interlocked.Increment(ref _datagramsSent);
+                        for (int i = 0; i < packetCount; i++)
+                        {
+                            SendDatagram(_sendBuffer.AsSpan(i * _cfg.PacketWireBytes, _sendLengths[i]));
+                            Interlocked.Increment(ref _datagramsSent);
+                        }
+                        if (reportLength > 0)
+                        {
+                            SendDatagram(_sendReportBuffer.AsSpan(0, reportLength));
+                            Interlocked.Increment(ref _datagramsSent);
+                            Interlocked.Increment(ref _reportsSent);
+                        }
+                        if (keepAlive)
+                        {
+                            SendDatagram(_keepAliveBuffer.AsSpan(0, StreamCoreWire.HeaderBytes));
+                            Interlocked.Increment(ref _datagramsSent);
+                        }
                     }
                 }
                 catch (Exception ex) when (ex is SocketException or ObjectDisposedException or OperationCanceledException or IOException)
@@ -470,6 +515,11 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
 
     private void ReceiveLoop()
     {
+        if (_batchIo is not null)
+        {
+            ReceiveLoopBatch(_batchIo, _batchSocketTransport!);
+            return;
+        }
         while (Volatile.Read(ref _stopping) == 0 && !_cts.IsCancellationRequested)
         {
             int length;
@@ -502,6 +552,48 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             if (length <= 0) continue;
             Interlocked.Increment(ref _datagramsReceived);
             HandleDatagram(_recvBuffer.AsSpan(0, length));
+        }
+    }
+
+    private void ReceiveLoopBatch(LinuxUdpBatchSocket batchIo, SocketDatagramTransport socketTransport)
+    {
+        while (Volatile.Read(ref _stopping) == 0 && !_cts.IsCancellationRequested)
+        {
+            int received;
+            try { received = batchIo.ReceiveBatch(batchIo.MaxBatch); }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException || Volatile.Read(ref _stopping) != 0) { break; }
+            catch (Exception ex) when (ex is SocketException or IOException)
+            {
+                if (Volatile.Read(ref _stopping) != 0) break;
+                Interlocked.Increment(ref _receiveErrors);
+                Thread.Sleep(1);
+                continue;
+            }
+            catch (Exception)
+            {
+                if (Volatile.Read(ref _stopping) != 0) break;
+                Interlocked.Increment(ref _receiveErrors);
+                Thread.Sleep(1);
+                continue;
+            }
+            if (received > 0)
+            {
+                for (int i = 0; i < received; i++)
+                {
+                    ReadOnlySpan<byte> datagram = batchIo.ReceivedSpan(i, out int length);
+                    if (length <= 0) continue;
+                    Interlocked.Increment(ref _datagramsReceived);
+                    HandleDatagram(datagram);
+                }
+                continue;
+            }
+            // recvmmsg is non-blocking; wait for readability without a busy spin and wake promptly on disposal.
+            try
+            {
+                if (!socketTransport.PollRead(1000)) Thread.Sleep(0);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException || Volatile.Read(ref _stopping) != 0) { break; }
+            catch (Exception ex) when (ex is SocketException or IOException) { if (Volatile.Read(ref _stopping) != 0) break; }
         }
     }
 
@@ -596,6 +688,10 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 CurrentBaseParityRows = _sender.CurrentBaseParityRows,
                 BlocksSealedWithZeroParity = _sender.BlocksSealedWithZeroParity,
                 BlocksSealedPartial = _sender.BlocksSealedPartial,
+                IoMode = _batchIo is null ? "managed" : "linux-sendmmsg-recvmmsg",
+                BatchSendmmsgCalls = _batchIo?.SendmmsgCalls ?? 0,
+                BatchRecvmmsgCalls = _batchIo?.RecvmmsgCalls ?? 0,
+                BatchPartialSends = _batchIo?.PartialSends ?? 0,
             };
         }
     }
@@ -655,6 +751,8 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 _sendBuffer = Array.Empty<byte>();
                 _sendReportBuffer = Array.Empty<byte>();
             }
+            // Native batch slots are referenced by both loops; release them only after both threads are known stopped.
+            if (receiveStopped && sendStopped) _batchIo?.Dispose();
             _cts.Dispose();
             _sendSignal.Dispose();
         }
