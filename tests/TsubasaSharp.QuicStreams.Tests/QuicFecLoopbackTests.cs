@@ -382,6 +382,52 @@ public sealed class QuicFecLoopbackTests
     }
 
     [ThinQuicFact]
+    public async Task Fec_last_data_symbol_recovered_by_parity_is_retransmitted_before_fin()
+    {
+        // A recovered last symbol has no length metadata: parity carries only bytes. Without
+        // FIN or a later block the receiver must keep reporting that symbol missing so the
+        // sender directly resends DATA. This deterministic single-packet loss reproduces the
+        // CI stall (partial K=7 echo, sender unacked=0, direct=0) without waiting for FIN.
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        QuicFecOptions fec = FecOptions(maxBlockK: 8, maxSymbolBytes: 1200);
+        var connector = new TestConnector();
+        connector.Handler = (_, _) => ValueTask.FromResult<ITcpExitConnection>(new ScriptedExitConnection(echo: true));
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { Fec = fec }, connector: connector, cancellationToken: ct);
+        QuicStreamClientOptions options = harness.ClientOptions(fec: FecOptions(maxBlockK: 8, maxSymbolBytes: 1200));
+        await using QuicStreamExitSession session = harness.CreateSession(harness.Token, options: options);
+        await session.StartAsync(ct);
+        Assert.Equal(ClientRuntimeState.Connected, session.State);
+        IEntryTcpFlow raw = await session.OpenTcpExitAsync(Request(), ct);
+        QuicFecTcpFlow flow = Assert.IsType<QuicFecTcpFlow>(raw);
+        QuicFecFlowConnection connection = flow.Flow;
+        bool dropped = false;
+        connection.DropMatchingDatagramOutputForTesting(header =>
+        {
+            if (dropped || header.Mode != FecDatagramMode.Tcp || header.Type != FecDatagramType.Data
+                || header.BlockId != 0 || header.SymbolIndex != 7) return false;
+            dropped = true;
+            return true;
+        });
+        byte[] payload = ThinQuicTestData.Payload(8 * connection.SymbolBytes);
+        Task writeTask = flow.WriteAsync(payload, ct).AsTask();
+        byte[] echo = await ReadExactlyFlowAsync(flow, payload.Length, ct);
+        await writeTask;
+        Assert.Equal(payload, echo);
+        Assert.True(dropped, "The deterministic loss hook did not drop the last DATA symbol of block 0.");
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () =>
+            {
+                QuicFecFlowStatistics s = connection.GetStatistics();
+                return s.DirectRetransmits > 0 && s.UnackedBlocks == 0 && s.BlocksCompleted >= 1;
+            },
+            TimeSpan.FromSeconds(10)), "The sender did not directly resend the length-carrying DATA symbol and release the block.");
+        await flow.CompleteWritesAsync(ct);
+        await flow.DisposeAsync();
+    }
+
+    [ThinQuicFact]
     public async Task Fec_two_flows_share_connection_credit_without_deadlock_or_byte_loss()
     {
         using var timeout = new CancellationTokenSource(ScenarioTimeout);

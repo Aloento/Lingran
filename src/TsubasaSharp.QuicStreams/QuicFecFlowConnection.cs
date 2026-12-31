@@ -72,6 +72,7 @@ internal sealed class QuicFecFlowConnection
     private TaskCompletionSource? _datagramPumpHoldAfterStartedForTesting;
     private int _datagramPumpPauseAfterStartedForTesting = -1;
     private int _datagramPumpStartedSincePauseForTesting;
+    private Func<FecDatagramHeader, bool>? _dropDatagramOutputForTesting;
     private byte[]? _pendingSyncControl;
     private long _pendingSyncSequence;
     private long _pendingSyncBarrierSequence;
@@ -466,6 +467,15 @@ internal sealed class QuicFecFlowConnection
         Interlocked.Exchange(ref _datagramPumpPauseAfterStartedForTesting, startedCount);
     }
 
+    // Test-only network-loss injection after local output is admitted: the matching datagram
+    // is not handed to MsQuic, but still advances the local output-start watermark exactly as a
+    // packet lost on the wire would after leaving the sender.
+    internal void DropMatchingDatagramOutputForTesting(Func<FecDatagramHeader, bool> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        Volatile.Write(ref _dropDatagramOutputForTesting, predicate);
+    }
+
     private bool IsOutputIdle
     {
         get
@@ -607,48 +617,68 @@ internal sealed class QuicFecFlowConnection
                 bool decoded = FecDatagramCodec.TryDecode(item.Buffer.AsSpan(0, item.Length), out FecDatagramHeader header, out _);
                 try
                 {
-                    await _datagramSlots.WaitAsync(_cts.Token).ConfigureAwait(false);
-                    Interlocked.Increment(ref _datagramProducers);
-                    try
+                    bool droppedForTesting = decoded && header.Mode == FecDatagramMode.Tcp
+                        && Volatile.Read(ref _dropDatagramOutputForTesting)?.Invoke(header) == true;
+                    if (droppedForTesting)
                     {
-                        ValueTask pending;
-                        try
-                        {
-                            pending = _connection.SendDatagramPooledSpanAsync(item.Buffer.AsSpan(0, item.Length));
-                        }
-                        catch
-                        {
-                            _datagramSlots.Release();
-                            throw;
-                        }
                         started = true;
-                        lock (_datagramQueueGate)
+                        if (header.Mode == FecDatagramMode.Tcp)
                         {
-                            Interlocked.Increment(ref _datagramOutstanding);
-                            _startedDatagrams.Enqueue(pending);
+                            long now = Environment.TickCount64;
+                            lock (_sendGate)
+                            {
+                                if (header.Type == FecDatagramType.Data)
+                                    _sender.MarkDataOutputStarted(header.BlockId, header.SymbolIndex, now);
+                                else if (header.Type == FecDatagramType.Repair)
+                                    _sender.MarkRepairOutputStarted(header.BlockId, header.BlockK, header.SymbolIndex - header.BlockK, now);
+                            }
                         }
+                    }
+                    else
+                    {
+                        await _datagramSlots.WaitAsync(_cts.Token).ConfigureAwait(false);
+                        Interlocked.Increment(ref _datagramProducers);
                         try
                         {
-                            if (decoded && header.Mode == FecDatagramMode.Tcp)
+                            ValueTask pending;
+                            try
                             {
-                                long now = Environment.TickCount64;
-                                lock (_sendGate)
+                                pending = _connection.SendDatagramPooledSpanAsync(item.Buffer.AsSpan(0, item.Length));
+                            }
+                            catch
+                            {
+                                _datagramSlots.Release();
+                                throw;
+                            }
+                            started = true;
+                            lock (_datagramQueueGate)
+                            {
+                                Interlocked.Increment(ref _datagramOutstanding);
+                                _startedDatagrams.Enqueue(pending);
+                            }
+                            try
+                            {
+                                if (decoded && header.Mode == FecDatagramMode.Tcp)
                                 {
-                                    if (header.Type == FecDatagramType.Data)
-                                        _sender.MarkDataOutputStarted(header.BlockId, header.SymbolIndex, now);
-                                    else if (header.Type == FecDatagramType.Repair)
-                                        _sender.MarkRepairOutputStarted(header.BlockId, header.BlockK, header.SymbolIndex - header.BlockK, now);
+                                    long now = Environment.TickCount64;
+                                    lock (_sendGate)
+                                    {
+                                        if (header.Type == FecDatagramType.Data)
+                                            _sender.MarkDataOutputStarted(header.BlockId, header.SymbolIndex, now);
+                                        else if (header.Type == FecDatagramType.Repair)
+                                            _sender.MarkRepairOutputStarted(header.BlockId, header.BlockK, header.SymbolIndex - header.BlockK, now);
+                                    }
                                 }
+                            }
+                            finally
+                            {
+                                _datagramSignal.Release();
                             }
                         }
                         finally
                         {
-                            _datagramSignal.Release();
+                            Interlocked.Decrement(ref _datagramProducers);
                         }
-                    }
-                    finally
-                    {
-                        Interlocked.Decrement(ref _datagramProducers);
                     }
                 }
                 finally
