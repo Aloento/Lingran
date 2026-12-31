@@ -237,7 +237,7 @@ connections for both families with gateway NAT peers `203.0.113.1` and `fd00:300
 `RolledBack`, has 265 entries and `needsRecovery=False`; the gateway state directory has no journal after
 cleanup. A post-run check (19:52:33Z) found no owned namespaces, links, nft tables, rules, route entries or
 processes, and the host sysctl baseline was restored. Evidence is retained at
-`C:\Codes\Lingran\tmp\l3-e2e-0b99e044-evidence` (`notes.md`, `final-summary.md`, `run-gate.log`, both
+`tmp/l3-e2e-0b99e044-evidence` (`notes.md`, `final-summary.md`, `run-gate.log`, both
 role logs, `target.jsonl`, source and state archives). The separate Windows host gates cover: the Windows client over
 WSL2 Linux kernel gateway dual-stack IPv4+IPv6 socket-level E2E (CI `52966391122` at tip `afe19e14`; UDP/TCP/ICMP echo and
 translated errors, policy deny, rollback, test-scoped IPv6 default-path fixture and firewall rules removed), and the Windows
