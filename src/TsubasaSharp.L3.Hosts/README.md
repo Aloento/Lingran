@@ -14,7 +14,7 @@ in real-kernel run `52956904443` (`Real_macos_live_quic_gateway_dual_stack_and_p
 TCP/UDP/ICMP echo, kernel/translated errors, scoped IPv4 Fragmentation Needed and IPv6 PTB over the live QUIC return
 path, lease cleanup and rollback. A routed `L3TunHost` client + server gateway on one macOS host is blocked by XNU's
 single FIB (see the macOS section); on macOS (as on Windows) full-tunnel and IPv6 bypass routes are plan/fake-system
-coverage only, and it adds no signing or DNS takeover.
+coverage only, and it adds no signing or DNS takeover. The separate unsigned macOS LaunchDaemon helper (`L3MacOsLaunchDaemonDefinition`/`L3MacOsLaunchDaemonInstaller` and `ServerHost service`) renders/installs/owns the plist lifecycle and starts the configured ServerHost under launchd; a guarded macOS CI gate ran the published real ServerHost under launchd (`ab9f1072`, run `53011403330`) and verified listeners, protocol logs, graceful SIGTERM stop and clean uninstall (no routed L3 traffic or TLS 1.3 cover handshake assertion); see “macOS LaunchDaemon helper” below.
 An elevated Windows host run (CI run `52821799186` at reviewed tip `e16aff657`) remains historical partial evidence for the
 single-host Windows WinDivert topology (real UDP4 socket forward through client Wintun, QUIC, server TUN and WinDivert NAT44,
 policy deny, per-lease cleanup and rollback, plus an injected return to the client TUN). Later real gates: the Windows client over
@@ -125,7 +125,7 @@ not use any legacy gateway, relay, firewall or TunPipeline code.
   through client Wintun, QUIC, server TUN and WinDivert NAT44, policy deny, cleanup and rollback plus an
   injected return to the client TUN; normal single-host socket-level echo receive, TCP4, ICMP4, ICMPv6/IPv6
   host paths and Windows/macOS full-tunnel remain unproven, and macOS remains an address/route gate only.
-  On Windows and macOS, full-tunnel routes and IPv6 bypass routes are plan/fake-system coverage only, and macOS adds no signing. DNS and OS
+  On Windows and macOS, full-tunnel routes and IPv6 bypass routes are plan/fake-system coverage only, and macOS adds no signing (the separate unsigned LaunchDaemon helper is documented under “macOS LaunchDaemon helper”). DNS and OS
   proxy settings are deliberately outside this contract.
 - `L3OfferedTunDevice`: binds the accepted OFFER MTU once before pumps start, checks read lengths and bounds
   writes to the accepted MTU, and surfaces a closed TUN as an I/O error.
@@ -472,15 +472,48 @@ remain kernel/PF.
     A full routed client-to-gateway macOS E2E therefore requires two macOS network stacks/hosts and remains unproven
     in this environment; the live slice above is the maximum single-host proof and is not a distributed E2E claim.
 - **Other unproven/out-of-scope items:** recovery in the tiny window between `pfctl -E` returning and its token being
-  journaled fails closed with manual-cleanup guidance; LaunchDaemon packaging remains not included. The live
+  journaled fails closed with manual-cleanup guidance; signed LaunchDaemon packaging remains not included (the unsigned helper is described under “macOS LaunchDaemon helper”). The live
   server-gateway + MsQuic client-session slice above used raw packets on a real client utun adapter, not routed
   `L3TunHost` client sockets; no full routed `L3TunHost` + QUIC + real server gateway traffic run on macOS is claimed.
+
+## macOS LaunchDaemon helper
+
+`L3MacOsLaunchDaemonDefinition` and `L3MacOsLaunchDaemonInstaller` provide an unsigned, C#-only LaunchDaemon
+helper for the macOS L3 gateway, exposed through `ServerHost service render|install|status|uninstall`. It renders a
+deterministic validated plist and records ownership (label + plist SHA-256) before mutating launchd.
+Unmanaged or modified files fail closed without being overwritten, unloaded or deleted; a changed definition for an
+owned service requires an explicit `service uninstall`. `render`/`install` run the same strict L3 server document,
+certificate, token-store and macOS gateway option checks as `check-config`; `install` requires root, the self-contained
+ServerHost executable, canonical absolute paths, `plutil`, `launchctl` and `chown`. Fresh install writes the ownership
+record (0600) before the plist (0644), runs `plutil -lint`, `launchctl bootstrap system <plist>` and verifies
+`launchctl print system/<label>`. Fresh install and missing-owned-plist repair first require `launchctl print` to report
+the label not loaded; an already-loaded label fails closed with `l3.macos_launchd_unmanaged` before any file mutation.
+On failure the installer boots out only a job whose bootstrap succeeded in this attempt and removes only its owned pair;
+a failed bootstrap never unloads an existing job. An unverifiable rollback retains the ownership record and reports
+`l3.macos_launchd_rollback_failed`. `uninstall` boots out
+a loaded service, verifies it unloaded, then removes only the owned plist and ownership record; it never deletes
+configuration, logs, token store or gateway state. Default label `com.tsubasasharp.l3-gateway`; default plist
+`/Library/LaunchDaemons/<label>.plist`; ownership record `/Library/Application Support/TsubasaSharp/launchd/<label>.json`.
+
+Tests: `TsubasaSharp.L3.Hosts.Tests/MacOsLaunchDaemonDefinitionTests.cs`, `MacOsLaunchDaemonInstallerTests.cs` (fake
+filesystem/launchctl: validation, deterministic plist, modes/ownership, refusal, repair, rollback failure retention),
+`MacOsLaunchDaemonIntegrationTests.cs` (guarded by `TSUBASA_MACOS_L3_SERVICE_GATE=1` on macOS root; real
+install/status/modified/refusal/uninstall of a unique `/bin/sleep` label),
+`TsubasaSharp.ServerHost.Tests/ServerHostMacOsServiceTests.cs` (command errors, config preflight, gated render) and
+`TsubasaSharp.ServerHost.Tests/ServerHostMacOsLaunchDaemonIntegrationTests.cs` (guarded real launchd ServerHost
+lifecycle: root-owned `serve --config`, `launchctl print` running PID, loopback TCP cover LISTEN + UDP L3 sockets,
+`serve: listening`/listener/`carrier: QUIC-L3/1` logs, graceful SIGTERM stop and clean uninstall).
+Workflow `.github/workflows/l3-macos-service.yml` runs these and verifies no test plist/ownership files remain. The real
+ServerHost gate passed in macOS CI run `53011403330` (tip `ab9f1072`). It does not assert a TCP TLS 1.3 cover handshake
+(macOS .NET 11 defaults to SecureTransport, TLS 1.2 maximum; the Network.framework TLS 1.3 opt-in has
+`dotnet/runtime#138774`, fixed in .NET 12), route client `L3TunHost` traffic through the daemon, or prove a
+signed/notarized PKG or full supervisor qualification; see [QUIC-L3/1 host opt-in](../../docs/en/l3-host.md#macos-launchdaemon-service-helper).
 
 ## Explicitly not in this slice / still open
 
 - The Windows (`WindowsL3ClientTunPlatform`) and macOS (`MacOsL3ClientTunPlatform`) client route/address
-  backends are present in this tree. macOS adds no signing, installer, LaunchDaemon packaging, DNS or OS
-  proxy takeover.
+  backends are present in this tree. macOS adds no signing, packaged installer, DNS or OS proxy takeover;
+  its separate LaunchDaemon helper is unsigned and, while its real launchd ServerHost lifecycle gate passed (run `53011403330`, tip `ab9f1072`), routed L3 traffic under the daemon and signed packaging remain unproven.
 - The Linux client full-path E2E gate (real client `/dev/net/tun` + `L3TunHost`/`L3QuicClientSession` + QUIC +
   kernel gateway + real TCP/UDP/ICMP targets) passed at reviewed tip `0b99e044` on 2026-12-30, including clean
   `StopAsync` rollback (client journal `RolledBack`, 265 entries, `needsRecovery=False`); see the Linux E2E
@@ -500,11 +533,12 @@ remain kernel/PF.
   WINDOWS-GATEWAY-PHASE2-ARCH.md. The macOS gateway backend supports dual-stack NAT44/NAT66/ICMPv6/MSS and delivers
   IPv4 Fragmentation Needed through the root-authorized scoped C# fallback for the XNU bug documented above; its
   live server-gateway + MsQuic client-session raw-packet slice passed (run `52956904443`), while routed `L3TunHost`
-  client + gateway on one macOS host is blocked by the single-FIB topology and LaunchDaemon packaging remains open,
-  so this is not v1 completion. The Linux full-path E2E, the Windows packet/host gates and the macOS gateway gates
+  client + gateway on one macOS host is blocked by the single-FIB topology, serving routed L3 client traffic under
+  launchd is unproven (the unsigned LaunchDaemon helper started a real root ServerHost with bound TCP/UDP listeners and
+  graceful stop in CI run `53011403330`, tip `ab9f1072`), and signed packaging remains open, so this is not v1 completion. The Linux full-path E2E, the Windows packet/host gates and the macOS gateway gates
   are not by themselves cross-platform v1 completion.
-- Desktop UI does not expose or wire `l3`; there is no signing/LaunchDaemon packaging, installer or service
-  manager yet.
+- Desktop UI does not expose or wire `l3`; there is no signing/packaged installer or general service
+  manager yet; the macOS L3 LaunchDaemon helper is unsigned and not production-qualified.
 - No OS-level kill switch (D1 open).
 - The real-root Linux netns gate is verified on A1 (Ubuntu aarch64 kernel 7.0.0-1013-oracle, 4 cores, root
   passwordless sudo, iproute2 6.19.0, nftables 1.1.6): `Real_linux_netns_gateway_handles_l3_icmp_nat_policy_mss_conntrack_and_recovery`
@@ -529,7 +563,7 @@ packet-level gates; see `WINDOWS-GATEWAY-PHASE2-ARCH.md` for proven vs unproven 
 
 **Windows WinDivert server gateway real dual-stack host-path gate (CI run `52957182717`, tip `10541758`, workflow `.github/workflows/l3-win-windivert-wsl-e2e.yml`).** Elevated `windows-latest` ran the production Windows `L3GatewayHost` + `L3QuicServer` + `L3WindowsWinDivertGatewayBackend` (real WAN and gateway Wintun TUNs, owned pool routes, IPv4/IPv6 forwarding readback, WFP deny-only backstop, WinDivert forward/inbound handles, NAT44/NAT66, WFP/routes/forwarding rollback) against a WSL2 Ubuntu-24.04 production Linux `L3TunHost` + `/dev/net/tun` + Linux client platform (FullTunnel); a raw WAN-Wintun responder answered the target protocol. Real WSL client sockets proved UDP4/TCP4/ICMPv4 echo, translated ICMPv4 port-unreachable, UDP6/TCP6/ICMPv6 echo, translated ICMPv6 port-unreachable, IPv4+IPv6 policy deny, target-log isolation and client `Faulted` blackhole retention; the temporary UDP inbound firewall rule was verified removed. Evidence: `CLIENT_PHASE1_VERIFIED accepted=1 leases=1 from_clients=32 to_tun=24 from_tun=59 to_clients=16 policy_denied=8 return_invalid_dropped=3 peer_events=18 unexpected_wan=0`; `GATEWAY_ROLLBACK_VERIFIED state=RolledBack journal_removed=True wfp_tun_routes_removed=True forwarding_restored=True`; `CLIENT_ROLLBACK_VERIFIED blackhole=True adapter_removed=True capture_routes_removed=True lease_addresses_removed=True`; `FULL_VERIFIED windows_windivert_gateway=True windows_quic_server=True wsl_linux_client=True dual_stack=True tcp4=True udp4=True icmp4_echo=True icmp4_error=True tcp6=True udp6=True icmp6_echo=True icmp6_error=True policy_deny=True nat44=True nat66=True client_rollback=True gateway_rollback=True`. This is a Windows server + WSL2 Linux client topology, not Windows client -> Windows server same topology; the WAN peer is a raw adapter responder, not a second host target stack.
 
-**Windows client WSL2 dual-stack socket-level E2E (CI run `52966391122`, tip `afe19e14`, workflow `.github/workflows/l3-win-client-v6-wsl-e2e.yml`).** Elevated `windows-latest` passed `WindowsL3WslClientEndToEndTests` 1/1, Linux `GatewayRole` 1/1 and 47 focused managed tests (platform + real PowerShell session protocol). Real Windows `L3TunHost` + Wintun + production client TUN platform + MsQuic -> QUIC -> WSL2 Linux kernel gateway (real TUN, nftables NAT44/NAT66/conntrack) -> Linux target. Real Windows sockets proved UDP4/TCP4/ICMPv4 echo, translated ICMPv4 port-unreachable, UDP6/TCP6/ICMPv6 echo, translated ICMPv6 port-unreachable, IPv4+IPv6 policy deny, blackhole retention and clean rollback; `WSL_E2E_PLATFORM_APPLY_VERIFIED elapsed_ms=986 ... timeout_overrides=none warm_worker=True worker_process_starts=1`. The runner has no ordinary non-Wintun IPv6 default, so the test added and verified removal of a scoped test-only IPv6 default-path fixture (WSL vEthernet `fd00:300:fe::1/64`, `::/0` via `fd00:300:fe::2` metric 6000); the production platform still rejects IPv6 bypass beside a Wintun WAN default. Temporary inbound firewall rules scoped to the client TUN alias/lease for ICMPv4 type 3 and ICMPv6 type 1 were verified removed; the default Core Networking ICMPv6 rule was insufficient on the hosted Wintun (the client TUN wrote a valid 118-byte translated ICMPv6 type 1 code 4 packet with verified outer `D1F8` and embedded UDP `EB65` checksums). That run used temporary test-owned rules because the client platform at that tip did not manage firewall state. On branch `v1/agent/l3-windows-next` the production Windows client platform now owns both scoped inbound ICMP allowances (ICMPv4 type 3 / ICMPv6 type 1, bound to the owned tunnel adapter alias and lease address) inside the durable `PlatformTunTransactionManager` journal: apply plans and verifies them, rollback removes them before routes/addresses and verifies absence, partial-apply and rollback failures compensate/recover while retaining the journal when needed, a stale owned-prefix rule or inaccessible firewall state fails closed without mutation, and a replaced rule is refused rather than deleted. The updated E2E test no longer creates temporary ICMP rules; it asserts product-owned rules from both the production snapshot and raw Windows Firewall. The updated elevated WSL2 E2E gate was rerun at tip `1802a6bdb97e1d785f3a026bef8229cdce7c217c`: run `52994456547` (dual-stack, `.github/workflows/l3-win-client-v6-wsl-e2e.yml`) passed `WindowsL3WslClientEndToEndTests` 1/1, Linux `GatewayRole` 1/1 and 58 focused managed tests, emitting product-owned ICMPv4 type 3 / ICMPv6 type 1 `WSL_E2E_CLIENT_FIREWALL_RULE_ADDED ... temporary=False owner=windows_l3_client_platform`, removal markers after rollback, `WSL_E2E_CLIENT_ROLLBACK_VERIFIED ... product_owned_firewall_rules_removed=True`, and `WSL_E2E_FULL_VERIFIED ... ipv6_host_e2e=True ipv6_gateway_wsl=True`, with `WSL_E2E_PLATFORM_APPLY_VERIFIED elapsed_ms=1874 ... timeout_overrides=none`; run `52994456584` (IPv4-only, `.github/workflows/l3-win-e2e-full.yml`) passed the Windows E2E 1/1, Linux `GatewayRole` 1/1 and 58 focused tests with the product-owned ICMPv4 rule, identical removal/rollback markers, and `elapsed_ms=2185`. Local non-elevated verification: 58/58 `WindowsL3ClientTun` tests passed with 0 warnings/0 errors build. WFP, DNS, OS kill switch, full-tunnel routes and installer/service packaging remain unmanaged/unproven.
+**Windows client WSL2 dual-stack socket-level E2E (CI run `52966391122`, tip `afe19e14`, workflow `.github/workflows/l3-win-client-v6-wsl-e2e.yml`).** Elevated `windows-latest` passed `WindowsL3WslClientEndToEndTests` 1/1, Linux `GatewayRole` 1/1 and 47 focused managed tests (platform + real PowerShell session protocol). Real Windows `L3TunHost` + Wintun + production client TUN platform + MsQuic -> QUIC -> WSL2 Linux kernel gateway (real TUN, nftables NAT44/NAT66/conntrack) -> Linux target. Real Windows sockets proved UDP4/TCP4/ICMPv4 echo, translated ICMPv4 port-unreachable, UDP6/TCP6/ICMPv6 echo, translated ICMPv6 port-unreachable, IPv4+IPv6 policy deny, blackhole retention and clean rollback; `WSL_E2E_PLATFORM_APPLY_VERIFIED elapsed_ms=986 ... timeout_overrides=none warm_worker=True worker_process_starts=1`. The runner has no ordinary non-Wintun IPv6 default, so the test added and verified removal of a scoped test-only IPv6 default-path fixture (WSL vEthernet `fd00:300:fe::1/64`, `::/0` via `fd00:300:fe::2` metric 6000); the production platform still rejects IPv6 bypass beside a Wintun WAN default. Temporary inbound firewall rules scoped to the client TUN alias/lease for ICMPv4 type 3 and ICMPv6 type 1 were verified removed; the default Core Networking ICMPv6 rule was insufficient on the hosted Wintun (the client TUN wrote a valid 118-byte translated ICMPv6 type 1 code 4 packet with verified outer `D1F8` and embedded UDP `EB65` checksums). That run used temporary test-owned rules because the client platform at that tip did not manage firewall state. On branch `v1/agent/l3-windows-next` the production Windows client platform now owns both scoped inbound ICMP allowances (ICMPv4 type 3 / ICMPv6 type 1, bound to the owned tunnel adapter alias and lease address) inside the durable `PlatformTunTransactionManager` journal: apply plans and verifies them, rollback removes them before routes/addresses and verifies absence, partial-apply and rollback failures compensate/recover while retaining the journal when needed, a stale owned-prefix rule or inaccessible firewall state fails closed without mutation, and a replaced rule is refused rather than deleted. The updated E2E test no longer creates temporary ICMP rules; it asserts product-owned rules from both the production snapshot and raw Windows Firewall. The updated elevated WSL2 E2E gate was rerun at tip `1802a6bdb97e1d785f3a026bef8229cdce7c217c`: run `52994456547` (dual-stack, `.github/workflows/l3-win-client-v6-wsl-e2e.yml`) passed `WindowsL3WslClientEndToEndTests` 1/1, Linux `GatewayRole` 1/1 and 58 focused managed tests, emitting product-owned ICMPv4 type 3 / ICMPv6 type 1 `WSL_E2E_CLIENT_FIREWALL_RULE_ADDED ... temporary=False owner=windows_l3_client_platform`, removal markers after rollback, `WSL_E2E_CLIENT_ROLLBACK_VERIFIED ... product_owned_firewall_rules_removed=True`, and `WSL_E2E_FULL_VERIFIED ... ipv6_host_e2e=True ipv6_gateway_wsl=True`, with `WSL_E2E_PLATFORM_APPLY_VERIFIED elapsed_ms=1874 ... timeout_overrides=none`; run `52994456584` (IPv4-only, `.github/workflows/l3-win-e2e-full.yml`) passed the Windows E2E 1/1, Linux `GatewayRole` 1/1 and 58 focused tests with the product-owned ICMPv4 rule, identical removal/rollback markers, and `elapsed_ms=2185`. Local non-elevated verification: 58/58 `WindowsL3ClientTun` tests passed with 0 warnings/0 errors build. WFP, DNS, OS kill switch, full-tunnel routes and installer/service packaging remain unmanaged/unproven. Follow-up slice on branch `v1/agent/l3-windows-fulltunnel` (code `ca387695`, elevated dual-stack run `53005375937`, 68 focused tests + Linux GatewayRole 1/1 + Windows E2E 1/1) hardened firewall Name/Description identity readback, left non-relay protected IPv6 bypass prefixes unrouted without a physical IPv6 default, removed the test-owned IPv6 default-path fixture (`WSL_E2E_IPV6_DEFAULT_PATH_NOT_ADDED`, `ipv6_host_e2e=True`, `ipv6_gateway_wsl=True`), and kept product-owned firewall allow/remove/rollback markers; apply `elapsed_ms=2122`. Local non-elevated: 299/299 L3.Hosts tests, 68/68 focused, full solution build 0 warnings/0 errors. Same-topology Windows client -> Windows server, OS kill switch, DNS takeover, real full-tunnel routes and installer/service remain unproven.
 
 **Historical single-host partial run (CI run `52821799186`, reviewed tip `e16aff657`).**
 

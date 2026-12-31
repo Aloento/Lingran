@@ -70,7 +70,7 @@ This checks every `SHA256SUMS` entry, manifest payload hashes, bundled per-packa
 
 The Android and iOS preview zips are separate artifacts with their own `manifest.json`, `sbom.cdx.json`, `SHA256SUMS`, `licenses/` and README. They are not part of the desktop archives. See [Android client foundation](android-client.md) and [iOS client foundation](ios-client.md).
 
-No archive installs or starts a service automatically, and no signed installer, uninstaller, auto-updater, firewall rule, OS proxy mutation, DNS change, systemd unit, Windows service or launchd job is installed by simply extracting or running smoke. Optional C# ServerHost `service` commands for systemd, launchd and the Windows Service Control Manager are documented in `service/README.md` and must be run explicitly; archive smoke validates only `service/README.md` and `service --help` (C# unit tests use a fake runner/filesystem), not a real service installation or runtime. Continue with the [Quick start](quick-start.md).
+No systemd unit, Windows service, installer, uninstaller, auto-updater, firewall rule, OS proxy mutation or DNS change is installed by any archive. The macOS L3 LaunchDaemon helper is an explicit operator command and installs nothing during extraction. Optional C# ServerHost `service install|uninstall|status` commands for systemd, launchd and Windows SCM are documented in `service/README.md` and must be run explicitly; archive smoke validates only `service/README.md` and `service --help` (C# unit tests use a fake runner/filesystem), not a real service installation or runtime. Continue with the [Quick start](quick-start.md).
 
 ## Option B: Build and package from source
 
@@ -153,7 +153,7 @@ On Unix use `./cli/tsubasa help` and `./server/TsubasaSharp.ServerHost --help`. 
 - **QUIC-L3/1 raw-IP host:** explicit `l3` configuration and `--l3 --l3-state-dir` on the client; on the server a Linux or macOS 14+ kernel gateway, or the Windows WinDivert Model R2 gateway with operator-supplied WinDivert 2.2.2. See [QUIC-L3/1 host opt-in](l3-host.md).
 - **System proxy:** no extra binary is needed; configuration and per-run consent flags are required. Real OS proxy mutation is not verified.
 - **Linux network tuning:** root plus `--consent` is required for `network-tuning apply/restore`; see [Protocols and modes](protocols.md#linux-network-tuning).
-- **System services:** ServerHost and the CLI are foreground processes by default and no service is installed automatically. Optional C# ServerHost `service install|uninstall|status` commands handle systemd, launchd and Windows SCM (see `service/README.md`); no shell or PowerShell helper is bundled. Real service-manager installation and runtime are not qualified by archive smoke.
+- **System services:** none are preinstalled; ServerHost and the CLI run in the foreground. On macOS, `ServerHost service render|install|status|uninstall` is an unsigned, opt-in L3-only LaunchDaemon helper (see [L3 host](l3-host.md#macos-launchdaemon-service-helper)); its guarded real launchd ServerHost lifecycle gate passed CI `53011403330`, while routed client traffic under the daemon, signed packages and general service management remain unproven. Optional C# ServerHost `service install|uninstall|status` commands manage systemd, launchd and the Windows SCM (see `service/README.md`); no shell or PowerShell helper is bundled. Real service-manager installation and runtime are not qualified by archive smoke.
 
 ## Next steps
 

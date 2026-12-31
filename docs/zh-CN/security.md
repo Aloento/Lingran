@@ -58,7 +58,7 @@ TsubasaSharp.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifet
 
 ## 未声明事项
 
-本代码树没有完成独立安全审计、生产资格验证、签名安装程序或 v1 完成声明。反探测优势尚未确立，六平台交付也未完成：Android 和 iOS 是仅有构建证据的预览，不是经过运行时资格验证的 VPN 应用。完整边界见[状态与限制](status.md)和 [QUIC-L3/1 主机显式启用](l3-host.md)。
+本代码树没有完成独立安全审计、生产资格验证、签名安装程序、通用系统服务或 v1 完成声明（macOS 仅提供未签名、显式启用的 L3 LaunchDaemon 辅助功能，见 [QUIC-L3/1 主机显式启用](l3-host.md#macos-launchdaemon-服务辅助命令)）。反探测优势尚未确立，六平台交付也未完成：Android 和 iOS 是仅有构建证据的预览，不是经过运行时资格验证的 VPN 应用。完整边界见[状态与限制](status.md)和 [QUIC-L3/1 主机显式启用](l3-host.md)。
 
 ---
 

@@ -228,7 +228,7 @@ def render_bundle_readme(repo: Path, inputs: dict, rid: str, platform: dict, com
             "Linux runtime note: install the system libraries required by the pinned MsQuic package "
             "(`libssl3t64` and `libnuma1` on Ubuntu 24.04). Run "
             f"`chmod 600 {pki_dir}/server.pem {pki_dir}/server-key.pem`. Optional ServerHost systemd service "
-            f"management is built into the C# ServerHost command: `sudo {server} service install --config {server_config} --dry-run` "
+            f"management is built into the C# ServerHost command: `sudo {server} service install --config {server_config} --name tsubasa-sharp-server --dry-run` "
             "previews the unit; omit `--dry-run` to install it (see `service/README.md`). "
             "The archive does not install or start a service itself."
         )
@@ -238,7 +238,7 @@ def render_bundle_readme(repo: Path, inputs: dict, rid: str, platform: dict, com
             f"(macOS 13 deployment target). Run `chmod 600 {pki_dir}/server.pem {pki_dir}/server-key.pem`. The "
             "GUI is unsigned and not notarized; no app bundle or installer is provided. Optional "
             "ServerHost launchd service management is built into the C# ServerHost command: "
-            f"`sudo {server} service install --config {server_config} --dry-run` previews the plist; "
+            f"`sudo {server} service install --config {server_config} --name tsubasa-sharp-server --dry-run` previews the plist; "
             "omit `--dry-run` to install it (see `service/README.md`). "
             "The archive does not install or start a service itself."
         )
@@ -247,7 +247,7 @@ def render_bundle_readme(repo: Path, inputs: dict, rid: str, platform: dict, com
             "Windows runtime note: `wintun.dll` is staged beside each app for the explicit Windows TUN "
             "opt-in, but ordinary proxy use and this smoke do not load it. Windows SmartScreen may warn "
             "because the archive is unsigned. Optional ServerHost Windows service management is built into "
-            f"the C# ServerHost command: `{server} service install --config {server_config} --dry-run` "
+            f"the C# ServerHost command: `{server} service install --config {server_config} --name tsubasa-sharp-server --dry-run` "
             "previews the registration; omit `--dry-run` to install it (see `service/README.md`). "
             "The archive does not install or start a service itself."
         )

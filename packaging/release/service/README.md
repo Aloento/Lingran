@@ -31,7 +31,7 @@ Install writes the unit atomically with mode 0644, reads it back, runs `systemct
 - restarts an already-active unit (`systemctl restart`) so the new definition takes effect, or
 - enables and starts an inactive unit (`systemctl enable --now`),
 
-followed by a `systemctl is-active --quiet` readback. Failures return nonzero with an explicit message; a failed
+followed by a `systemctl is-active` readback (active/reloading counts as active; inactive/failed/unknown counts as inactive; command errors or unrecognized output fail closed). Failures return nonzero with an explicit message; a failed
 restart leaves the updated unit in place for inspection. The unit passes `--allow-external-certificate-files`,
 restarts on failure after 5 seconds, and sends `SIGINT` for graceful shutdown; output goes to the systemd journal
 (`journalctl -u <name>.service`). Uninstall reports a missing unit without changing the host; otherwise it runs
@@ -97,6 +97,10 @@ queries service state, runs `sc.exe stop` when not already stopped, verifies `ST
 readback failure keeps the service definition and returns nonzero. Install and uninstall require administrator
 rights; `--dry-run` validates and prints the exact command line and `sc.exe` arguments without changing the host.
 `--user`/`--group` are Linux/macOS-only; `--log`/`--no-start` are Windows-only.
+
+## Sharing `service` on macOS
+
+On macOS the same `service` command also exposes the separate L3 LaunchDaemon helper (`service render`, `--label`, `--secret-file-root`, `--server-executable`, and bare `service install|status|uninstall` without generic options). Pass `--name <name>` (or another generic option such as `--user`, `--group`, `--dry-run`, `--log`, `--no-start`) to select the generic systemd/launchd/SCM service management documented above; the examples in this README include `--name tsubasa-sharp-server` for that reason. Keep `--name` when omitting `--dry-run` so preview and install select the same service manager.
 
 ## Limits
 

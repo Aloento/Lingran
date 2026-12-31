@@ -18,6 +18,7 @@ internal sealed record WindowsL3Snapshot(
 internal sealed record WindowsL3FirewallRule(
     string Name,
     string DisplayName,
+    string Description,
     string Direction,
     string Action,
     string Protocol,
@@ -86,6 +87,7 @@ internal sealed class WindowsL3Requirements
     public List<WindowsL3AddressRequest> Addresses { get; init; } = new();
     public List<WindowsL3PrefixRequirement> Captures { get; init; } = new();
     public List<WindowsL3PrefixRequirement> Bypasses { get; init; } = new();
+    public List<string> RelayEndpoints { get; init; } = new();
 }
 
 internal sealed class WindowsL3AddressRequest

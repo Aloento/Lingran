@@ -260,7 +260,7 @@ class ServicePackagingTests(unittest.TestCase):
         for forbidden in ("tsubasa-server-service.sh", "install-server-service.ps1",
                           "uninstall-server-service.ps1", "systemd unit template", "launchd plist template"):
             self.assertNotIn(forbidden, readme)
-        for needle in ("server\\TsubasaSharp.ServerHost.exe service install --config C:/ProgramData/TsubasaSharp/server.json --dry-run",
+        for needle in ("server\\TsubasaSharp.ServerHost.exe service install --config C:/ProgramData/TsubasaSharp/server.json --name tsubasa-sharp-server --dry-run",
                        "C# ServerHost command", "service/README.md"):
             self.assertIn(needle, readme)
 

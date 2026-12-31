@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace TsubasaSharp.ServerHost;
 
 /// <summary>Executable entry point for serve/check-config composition around CoverServer.</summary>
@@ -27,6 +29,18 @@ public static class Program
             catch (ObjectDisposedException) { }
         };
         Console.CancelKeyPress += handler;
+        PosixSignalRegistration? sigterm = null;
+        if (!OperatingSystem.IsWindows())
+        {
+            // LaunchDaemon/systemd stop sends SIGTERM. Convert it into the same cooperative cancellation path as Ctrl+C so
+            // hosted listeners and the L3 gateway roll back before the process exits instead of being terminated abruptly.
+            sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+            {
+                context.Cancel = true;
+                try { cancellation.Cancel(); }
+                catch (ObjectDisposedException) { }
+            });
+        }
         try
         {
             return await ServerHostCommandLine.RunAsync(hostArgs, Console.Out, Console.Error, cancellation.Token).ConfigureAwait(false);
@@ -42,6 +56,7 @@ public static class Program
         }
         finally
         {
+            sigterm?.Dispose();
             Console.CancelKeyPress -= handler;
         }
     }

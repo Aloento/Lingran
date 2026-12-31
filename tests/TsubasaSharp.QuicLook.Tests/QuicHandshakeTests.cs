@@ -141,6 +141,45 @@ public sealed class QuicHandshakeTests
     }
 
     [Fact]
+    public async Task SyntheticServer_WaitsForLateClientInsteadOfAbandoningHandshake()
+    {
+        // Regression for the CI flake where two synthetic-server tests failed together with
+        // "QUIC handshake timed out after 10000 ms (serverHello=False, ...=False)". The fixture
+        // used to set a 5 s socket ReceiveTimeout on every handshake wait; when a saturated CI
+        // runner delayed the client beyond that, the server exited silently. An idle handshake
+        // wait must only end when the server is disposed.
+        using var server = new SyntheticQuicServer(new SyntheticServerOptions());
+        await Task.Delay(TimeSpan.FromMilliseconds(5300));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        await using LookQuicConnection connection = await LookQuicConnection.ConnectAsync(
+            "127.0.0.1", server.Port, server.CreateClientOptions(), cancellationToken: cts.Token);
+        SyntheticServerOutcome outcome = await server.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(connection.IsHandshakeDone);
+        Assert.True(outcome.ClientInitialAckReceived);
+        Assert.True(outcome.ClientFinishedValid);
+        Assert.True(outcome.HandshakeDoneSent);
+        Assert.Null(outcome.Error);
+    }
+
+    [Fact]
+    public async Task SyntheticServer_RetransmitsServerHelloWhenClientRepeatsInitial()
+    {
+        // Directed loss injection: the server drops its first ServerHello response. The client
+        // retransmits its Initial flight and the server must answer it again, as a real QUIC
+        // server does, instead of waiting for an ACK that can never arrive.
+        using var server = new SyntheticQuicServer(new SyntheticServerOptions(DropServerInitialResponseOnce: true));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        await using LookQuicConnection connection = await LookQuicConnection.ConnectAsync(
+            "127.0.0.1", server.Port, server.CreateClientOptions(), cancellationToken: cts.Token);
+        SyntheticServerOutcome outcome = await server.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(connection.IsHandshakeDone);
+        Assert.True(outcome.ClientInitialAckReceived);
+        Assert.True(outcome.ClientFinishedValid);
+        Assert.True(outcome.HandshakeDoneSent);
+        Assert.Null(outcome.Error);
+    }
+
+    [Fact]
     public async Task SyntheticServer_WrongTrustRoot_FailsClosed()
     {
         using var server = new SyntheticQuicServer(new SyntheticServerOptions(ExpectClientReject: true));

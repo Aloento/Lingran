@@ -29,8 +29,8 @@ internal sealed record SyntheticServerOptions(
     bool SendForgedInitialBeforeFinished = false,
     bool SendForgedHandshakeBeforeFinished = false,
     SyntheticHttp3Mode Http3Mode = SyntheticHttp3Mode.None,
-    int? ReceiveTimeoutMs = null,
-    ulong MaxIdleTimeoutMs = 0);
+    ulong MaxIdleTimeoutMs = 0,
+    bool DropServerInitialResponseOnce = false);
 
 public enum SyntheticHttp3Mode
 {
@@ -53,7 +53,8 @@ internal sealed record SyntheticServerOutcome(
     bool ClientFinishedValid,
     bool HandshakeDoneSent,
     ushort CipherSuiteId,
-    ushort KeyShareGroup);
+    ushort KeyShareGroup,
+    string? Error = null);
 
 /// <summary>Minimal loopback QUIC/TLS server used only by unit tests to exercise the real client state machine and failures.</summary>
 internal sealed class SyntheticQuicServer : IDisposable
@@ -80,6 +81,9 @@ internal sealed class SyntheticQuicServer : IDisposable
     private bool _resumeChunkReady;
     private ulong _resumeStreamId;
     private ulong _resumeStreamOffset;
+    private const int ReceivePollMilliseconds = 50;
+    private volatile bool _disposing;
+    private bool _serverInitialResponseDropped;
 
     public int Port { get; }
     public X509Certificate2Collection TrustRoots { get; }
@@ -112,12 +116,14 @@ internal sealed class SyntheticQuicServer : IDisposable
         _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         _socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         Port = ((IPEndPoint)_socket.LocalEndPoint!).Port;
-        // Negative-handshake tests stop the server as soon as it has sent its server flight,
-        // so the synthetic server must not impose a short receive timeout that can fire first
-        // when a busy CI runner delays the client. Positive-handshake tests that span many
-        // loopback connections can opt out of the receive timeout entirely with ReceiveTimeoutMs = 0.
-        _socket.ReceiveTimeout = options.ReceiveTimeoutMs ?? (options.ExpectClientReject ? 0 : 5000);
-        _completion = Task.Run(Run);
+        // Socket receive timeouts must never act as a handshake deadline: when a busy CI runner
+        // delays the client, an idle synthetic server would exit silently and the client would
+        // hang until its own handshake timeout. Poll(SelectRead) only bounds how quickly Dispose
+        // can stop the loop; the datagram itself is read with an untimed ReceiveFrom after Poll
+        // reports it ready. LongRunning keeps the blocking receive loop off the thread pool that
+        // also schedules the in-process client.
+        _socket.ReceiveTimeout = 0;
+        _completion = Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     public LookCertificateValidationOptions CreateClientOptions(string expectedServerName = "localhost") =>
@@ -135,10 +141,49 @@ internal sealed class SyntheticQuicServer : IDisposable
 
     public void Dispose()
     {
+        _disposing = true;
         _socket.Dispose();
+        try { _completion.Wait(TimeSpan.FromSeconds(2)); }
+        catch (AggregateException) { }
         _leafKey.Dispose();
         _leafCertificate.Dispose();
         _caCertificate.Dispose();
+    }
+
+    private bool TryReceive(byte[] receiveBuffer, ref EndPoint remote, out int received)
+    {
+        while (!_disposing)
+        {
+            try
+            {
+                // Wait for readiness with a disposable poll interval, then take the datagram with
+                // an untimed receive. Polling with a socket receive timeout was observed to lose
+                // an arriving client Finished datagram under heavy CI scheduling load.
+                if (!_socket.Poll(ReceivePollMilliseconds * 1000, SelectMode.SelectRead)) continue;
+                received = _socket.ReceiveFrom(receiveBuffer, ref remote);
+                return true;
+            }
+            catch (SocketException) when (_disposing)
+            {
+                break;
+            }
+            catch (ObjectDisposedException) when (_disposing)
+            {
+                break;
+            }
+        }
+        received = 0;
+        return false;
+    }
+
+    private void SendServerInitialResponse(byte[] serverInitialPacket, EndPoint remote)
+    {
+        if (_options.DropServerInitialResponseOnce && !_serverInitialResponseDropped)
+        {
+            _serverInitialResponseDropped = true;
+            return;
+        }
+        _socket.SendTo(serverInitialPacket, remote);
     }
 
     public void SendServerInitialPacket(byte[] plaintext)
@@ -260,11 +305,13 @@ internal sealed class SyntheticQuicServer : IDisposable
         bool clientFinishedValid = false;
         bool handshakeDoneSent = false;
         Tls13CipherSuiteInfo? chosenSuite = null;
+        string? error = null;
         try
         {
             while (clientHello is null)
             {
-                int received = _socket.ReceiveFrom(receiveBuffer, ref remote);
+                if (!TryReceive(receiveBuffer, ref remote, out int received))
+                    return new SyntheticServerOutcome(0, initialAckReceived, clientFinishedValid, handshakeDoneSent, chosenSuite?.Id ?? _options.CipherSuiteId, _options.KeyShareGroup);
                 byte[] datagram = receiveBuffer.AsSpan(0, received).ToArray();
                 if (originalDcid is null)
                 {
@@ -387,7 +434,7 @@ internal sealed class SyntheticQuicServer : IDisposable
             serverHelloFrame.CopyTo(serverHelloPlaintext, 0);
             byte[] serverInitialPacket = QuicPacketProtection.ProtectLongHeader(
                 QuicLongHeaderPacketType.Initial, [], _serverCid, [], 0, 1, serverHelloPlaintext, serverInitialKeys, initialSuite);
-            _socket.SendTo(serverInitialPacket, remote);
+            SendServerInitialResponse(serverInitialPacket, remote);
 
             byte[] handshakeFlight = Concat(encryptedExtensions, certificate, certificateVerify, serverFinished);
             byte[] handshakeFrame = QuicFrameParser.BuildCryptoFrame(0, handshakeFlight);
@@ -403,19 +450,28 @@ internal sealed class SyntheticQuicServer : IDisposable
             }
 
             // Wait for the client's padded Initial ACK, then send the Handshake flight.
+            // A repeated ClientHello means the client has not seen our ServerHello (UDP loss or a
+            // late start), so retransmit the server Initial instead of giving up silently.
             while (!initialAckReceived)
             {
-                int received = _socket.ReceiveFrom(receiveBuffer, ref remote);
+                if (!TryReceive(receiveBuffer, ref remote, out int received))
+                    return new SyntheticServerOutcome(clientHello.Length, initialAckReceived, clientFinishedValid, handshakeDoneSent, suiteId, _options.KeyShareGroup);
                 byte[] datagram = receiveBuffer.AsSpan(0, received).ToArray();
                 if ((datagram[0] & 0x80) == 0) continue;
                 int type = (datagram[0] >> 4) & 0x03;
                 if (type != 0) continue;
                 QuicDecryptedLongHeaderPacket ackPacket = QuicPacketProtection.UnprotectLongHeader(datagram, clientInitialKeys, initialSuite, largestClientInitialPn);
                 largestClientInitialPn = Math.Max(largestClientInitialPn, (long)ackPacket.PacketNumber);
+                bool acknowledgesInitial = false;
                 foreach (QuicFrame frame in QuicFrameParser.Parse(ackPacket.Plaintext))
                 {
-                    if (frame is QuicAckFrame) initialAckReceived = true;
+                    if (frame is QuicAckFrame)
+                    {
+                        initialAckReceived = true;
+                        acknowledgesInitial = true;
+                    }
                 }
+                if (!acknowledgesInitial) _socket.SendTo(serverInitialPacket, remote);
             }
 
             if (_options.SendForgedInitialBeforeFinished)
@@ -428,10 +484,17 @@ internal sealed class SyntheticQuicServer : IDisposable
 
             while (!clientFinishedValid && !handshakeDoneSent)
             {
-                int received = _socket.ReceiveFrom(receiveBuffer, ref remote);
+                if (!TryReceive(receiveBuffer, ref remote, out int received))
+                    return new SyntheticServerOutcome(clientHello.Length, initialAckReceived, clientFinishedValid, handshakeDoneSent, suiteId, _options.KeyShareGroup);
                 byte[] datagram = receiveBuffer.AsSpan(0, received).ToArray();
                 if ((datagram[0] & 0x80) == 0) continue;
                 int type = (datagram[0] >> 4) & 0x03;
+                if (type == 0)
+                {
+                    // The client still has not received our ServerHello; resend the Initial flight.
+                    _socket.SendTo(serverInitialPacket, remote);
+                    continue;
+                }
                 if (type != 2) continue;
                 QuicDecryptedLongHeaderPacket finishedPacket = QuicPacketProtection.UnprotectLongHeader(datagram, clientHandshakeKeys, chosenSuite, -1);
                 if (finishedPacket.PacketType != QuicLongHeaderPacketType.Handshake) continue;
@@ -440,7 +503,14 @@ internal sealed class SyntheticQuicServer : IDisposable
                 {
                     if (frame is QuicCryptoFrame crypto && crypto.Offset == 0) clientFinishedMessage = crypto.Data;
                 }
-                if (clientFinishedMessage is null || clientFinishedMessage.Length < 4 + chosenSuite.HashLength) throw new InvalidOperationException("Client Finished message is missing.");
+                if (clientFinishedMessage is null)
+                {
+                    // A Handshake-level ACK or retransmission from a client that has not seen the
+                    // server Handshake flight yet: retransmit the flight.
+                    _socket.SendTo(serverHandshakePacket, remote);
+                    continue;
+                }
+                if (clientFinishedMessage.Length < 4 + chosenSuite.HashLength) throw new InvalidOperationException("Client Finished message is missing.");
                 if (clientFinishedMessage[0] != 20) throw new InvalidOperationException("Client Finished type is not 20.");
                 ReadOnlySpan<byte> verifyData = clientFinishedMessage.AsSpan(4);
                 if (verifyData.Length != chosenSuite.HashLength) throw new InvalidOperationException("Client Finished verify_data length is invalid.");
@@ -455,11 +525,13 @@ internal sealed class SyntheticQuicServer : IDisposable
             if (_options.Http3Mode != SyntheticHttp3Mode.None && clientFinishedValid)
                 RunHttp3Session(clientApplicationKeys, chosenSuite);
         }
-        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
+        catch (Exception exception) when (exception is SocketException or ObjectDisposedException or QuicProtocolException)
         {
-            // Expected when the client rejects a deliberately corrupted server flight.
+            // The client may reject or close deliberately corrupted flights; report that in the
+            // outcome instead of failing Dispose through an unobserved task exception.
+            if (!_disposing) error = exception.GetType().Name + ": " + exception.Message;
         }
-        return new SyntheticServerOutcome(clientHello?.Length ?? 0, initialAckReceived, clientFinishedValid, handshakeDoneSent, _options.CipherSuiteId, _options.KeyShareGroup);
+        return new SyntheticServerOutcome(clientHello?.Length ?? 0, initialAckReceived, clientFinishedValid, handshakeDoneSent, chosenSuite?.Id ?? _options.CipherSuiteId, _options.KeyShareGroup, error);
     }
 
     private void RunHttp3Session(QuicPacketProtectionKeys clientApplicationKeys, Tls13CipherSuiteInfo suite)

@@ -1232,6 +1232,7 @@ stream buffer, 64 MiB connection window, CUBIC).
             "l3: node=" + plan.NodeId + " port=" + plan.Port.ToString(CultureInfo.InvariantCulture) +
             " capture=" + capture + " routes=" + routes.ToString(CultureInfo.InvariantCulture) +
             " requestedMtu=" + configured.RequestedMtu.ToString(CultureInfo.InvariantCulture));
+        output.WriteLine("l3-protection: dns_takeover=False dns_policy=system_untouched os_kill_switch=False fault_policy=blackhole_retain_tun_routes");
     }
 
     private static async Task<int> RunL3HostAsync(
@@ -1301,6 +1302,7 @@ stream buffer, 64 MiB connection window, CUBIC).
                 " mtu=" + lease.Mtu.ToString(CultureInfo.InvariantCulture) +
                 " ttl=" + lease.TtlSeconds.ToString(CultureInfo.InvariantCulture) +
                 " lease=" + lease.LeaseId.ToString(CultureInfo.InvariantCulture));
+            output.WriteLine("l3-protection: dns_takeover=False dns_policy=system_untouched os_kill_switch=False fault_policy=blackhole_retain_tun_routes");
             output.WriteLine("run: ready");
             output.Flush();
             bool faulted = false;
