@@ -1,13 +1,15 @@
-# Main-build candidate re-review and A1-native ARM64 rebuild plan
+# Main-build candidate re-review and A1-native ARM64 rebuild plan (HISTORICAL pre-rename)
 
-Date: 2026-12-31. Status: **offline preparation only — no A1 contact, no A1 execution, no approval file written, no gate verdict.** This plan supersedes attempt4 cross-published candidate preparation for release-grade conclusions; attempt4 remains an offline, NOT_A_GATE artifact unless explicitly approved.
+> **HISTORICAL / VOID for the current Lingran freeze (2026-12-31 migration):** This plan targeted pre-rename main `f955a02b` and old pre-rename project artifacts. All candidate commits, bundle/archive/binary hashes, paths and local evidence in this file are historical and **VOID** for the current Lingran tree on main `a882e873` / branch `v1/agent/anti-detect-orch-migrate`. Rebuild and re-review new Lingran artifacts and re-freeze manifests from the final Lingran commit; do not reuse these hashes. Paths below are repository-relative where possible.
+
+Date: 2026-12-31 (pre-rename). Status: **offline preparation only — no A1 contact, no A1 execution, no approval file written, no gate verdict.** This plan superseded attempt4 cross-published candidate preparation for release-grade conclusions; attempt4 remains an offline, NOT_A_GATE artifact unless explicitly approved.
 
 ## 1. Final-candidate identity and local evidence
 
-- Repository: `C:/Codes/Lingran`; candidate main commit: `f955a02bb5f2d8c8b0aad372227ec66b3d15bd14`.
+- Repository-relative prep (historical pre-rename candidate); candidate main commit: `f955a02bb5f2d8c8b0aad372227ec66b3d15bd14`.
 - Requires the two reviewed W6 fixes as ancestors: B1 keepalive tracking `800e7cca` and Kestrel authenticated-tunnel min-rate disable `c61def00`, merged through `d35015ac`; test-race determinism fix `7818b482` is also in main. Confirmed both `800e7cca` and `c61def00` are ancestors of `f955a02b`.
-- Clean portable win-x64 bundle built with `python packaging/release/build.py --rid win-x64 --output-dir C:/Codes/Lingran/tmp/anti-detect-release-candidate/win-x64 --dotnet C:/Users/Aloento/.dotnet/dotnet.exe` (source_commit `f955a02b`, dirty=false, SDK 11.0.101, pinned MsQuic 2.6.5 OpenSSL `msquic.dll` 4,196,136 B SHA-256 `7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9`):
-  - Bundle: `C:/Codes/Lingran/tmp/anti-detect-release-candidate/win-x64/lingran-1.0.0-win-x64`.
+- Clean portable win-x64 bundle built with `python packaging/release/build.py --rid win-x64 --output-dir tmp/anti-detect-release-candidate/win-x64 --dotnet <dotnet>` (source_commit `f955a02b`, dirty=false, SDK 11.0.101, pinned MsQuic 2.6.5 OpenSSL `msquic.dll` 4,196,136 B SHA-256 `7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9`):
+  - Bundle: `tmp/anti-detect-release-candidate/win-x64/lingran-1.0.0-win-x64`.
   - Archive: `lingran-1.0.0-win-x64.zip`, 188,881,912 B, SHA-256 `95faa872d4a1f51b687d5212ff6e6d2bedf5f554ca28cc0e4f3a8fdd9ae9863b`.
   - Local smoke: PASS (SHA256SUMS 1238 entries / 1239 files, manifest/native pins/licenses/SBOM/config, archive and member contents, packaged CLI/ServerHost help, real SOCKS5 -> QUIC-STREAM/1 -> ServerHost -> TCP echo 8193 B exact, token absent from output).
   - Local real CLI+ServerHost W6 on packaged bundle (`tmp/v1.0.0-run/runs/anti-detect-w6-local-20261231/candidate-f955a02b/report.json`, SHA-256 `6cfa2c59314df2420ec4c3ffa57e180f70b601628f2c8b5f55121db6ad2c21e6`): completed=true, integrity_ok=true, timed_out=false, flow_count=1, bytes_received=1,048,576, bytes_sent=0, elapsed 32,064.573 ms, both 512 KiB digests match (`dc008f3e...`, `7a778cf8...`), errors=[], client/server alive after W6, 0 token occurrences in logs.

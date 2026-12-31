@@ -1,6 +1,6 @@
 # C1 implementation notes — round-2 review fixes and frozen clarifications
 
-Status: NON-GATE preparation only. C1 has NOT been run; no gate claim is made; A1 was not contacted. This note records changes made in response to the independent round-2 review and the lead's frozen interpretation (2026-12-30). The accepted design and gate thresholds are unchanged; this file is implementation/interpretation notes, not a design amendment or gate approval.
+Status: NON-GATE preparation only. C1 has NOT been run; no gate claim is made; A1 was not contacted. This note records changes made in response to the independent round-2 review and the lead's frozen interpretation (2026-12-30). The accepted design and gate thresholds are unchanged; this file is implementation/interpretation notes, not a design amendment or gate approval. **Lingran migration note (2026-12-31):** pre-rename candidate/archive/binary hashes and pilot evidence mentioned below (for example `650bcc98`) are **HISTORICAL / VOID** for the current Lingran freeze on main `a882e873`; official upstream `tsubasa-tun`/`yamabiko` references are retained only for upstream comparison.
 
 ## Lead-frozen interpretation (no threshold/gate change)
 

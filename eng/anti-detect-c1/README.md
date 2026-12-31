@@ -1,8 +1,10 @@
 # C1 anti-detect evaluation harness (implementation preparation only)
 
 **Status: C1 IMPLEMENTATION PREPARATION — NOT A GATE CLAIM.**
-Release-grade gate wrapper (`c1/gate.py`, `c1/package.py`, `RELEASE-GATE-PREREGISTRATION.md`) is integrated from `v1/agent/anti-detect-c1-final` @ `91330510`; its Linux capture path has not yet been executed on a routed testbed and no gate run is authorized.
+Migrated to the Lingran/泠然 tree on main `a882e873` by branch `v1/agent/anti-detect-orch-migrate`: merge `280ea12f` of `v1/agent/anti-detect-c1-final` @ `91330510` plus orchestration `ee5d66eb`. Its Linux capture path has not yet been executed on a routed testbed and no gate run is authorized.
 Prior generator v2 branch: isolated worktree, based on reviewed `7a427072`; prior `v1/eval/anti-detect-c1` at `7a427072` remains untouched.
+
+**Rename / hash notice:** historical hashes, archive names and candidate commits mentioned below (for example `650bcc98`, `f955a02b`, `4fa40b8f`, and pre-rename win-x64/ARM64 tmp archives) are **HISTORICAL / VOID** for the current Lingran freeze and must not be used as current gate artifacts or evidence. Old tmp frozen packages are read-only historical material. Current Lingran evaluator freeze and prep drafts live in a fresh `tmp/v1.0.0-run/runs/lingran-anti-detect-c1-orch-prep-20261231/` directory and are rebuilt from the current Lingran commit. Upstream comparison references retained only where required: official `tsubasa-tun`/`yamabiko` assets and `tsubasa_tun` artifact keys, `TSUBASA_PASSWORD` (the official upstream binaries read this environment variable; verified from v313.43 assets), `TSUBASA_U2_EVAL_ROOT`, `TSUBASA_upstreamSessionKey`, and `tsubasa-client`.
 Controlling design: `tmp/v1.0.0-run/reports/anti-detect-eval-c1-design.md` SHA-256
 `38388c0be0ba00210233297a4c73012f3d6d72f02164156c7d0cfaa93fc3933a`; plan v1.2
 `fcdc8031dd613ffbcc766dfc81700fd4b6c2150d6ea0dd60ca03892d675f7344`.
@@ -36,7 +38,7 @@ engineering checks only. They can never satisfy, weaken, replace, or count towar
 | `c1/gate.py` | Release-grade gate manifest/approval/planning/preflight and Linux routed capture: per-session macvlan client namespaces, client-edge tcpdump, fresh tunnel candidate process per session, whole-block infrastructure retry, host-load monitor, capture ledger; never writes approvals/verdicts |
 | `c1/package.py` | Release-grade capture validation, encrypted D/B/custodian package build + attestation, package verification, role-separated blind red-team handoff, score-submission ID validation |
 | `RELEASE-GATE-PREREGISTRATION.md` | Frozen pre-registration contract for the release-grade C1 gate candidate path (schema, budgets, protocol, R1/R2, verdict, resources, blockers) |
-| `MAIN-CANDIDATE-REREVIEW-AND-ARM64-REBUILD.md` | Offline plan for re-reviewing the final merged main candidate (f955a02b) and rebuilding on A1 native ARM64 before release-grade runs |
+| `MAIN-CANDIDATE-REREVIEW-AND-ARM64-REBUILD.md` | Historical pre-rename candidate plan (`f955a02b`, hashes VOID for current Lingran freeze); Lingran final candidate rebuild/review pending |
 | `tests/test_c1.py` | Unit/regression tests; slow local workload/mechanics tests gated by `C1_SLOW_TESTS=1` |
 | `tests/test_generator_v2.py` | Generator v2 unit tests (frozen caps, bucket bounds/deadline, campaign manifest cap validation) and short local all-profile mechanics tests |
 | `tests/test_pilot.py` | Unit tests for pilot manifest/approval gating, counts, envelopes, projection pass/fail-closed rules, PCAP TCP/QUIC observations and U2 config (no capture) |
@@ -162,7 +164,7 @@ gate-like status, or declared isolation fails closed before an output directory 
 Output progress/session/result labels are always hard-coded `NOT_A_GATE`, never copied from the
 manifest. The normal runner is sequential synthetic templates without concurrent background
 profiles or per-session namespaces, so gate capture is intentionally blocked until the approved
-gate orchestration is implemented and validated on the Linux testbed.
+gate orchestration is validated on the Linux testbed and an exact-hash approval is issued.
 
 ## Release-grade gate candidate path (implemented offline; NOT RUN, NOT VALIDATED ON LINUX)
 
@@ -194,9 +196,11 @@ capture closed on any anomaly. Tail-gap (`captured != received - dropped`) is re
 descriptive diagnostic with zero kernel drops required, consistent with attempt3.
 
 Gate peer orchestration: `c1.gate` generates ephemeral PKI/configs into fresh paths under
-`deploy_root`, refuses reuse, issues the S2 token with `ServerHost token issue`, generates a
-random U2 password, and starts the routed peer's TCP/UDP target, S2 ServerHost and U2
-`tsubasa-tun` server (optionally inside `peer.namespace`). Secrets are injected only into fresh
+`deploy_root`, refuses reuse, issues the S2 token with Lingran `ServerHost token issue`, generates a
+random U2 password, and starts the routed peer's TCP/UDP target, Lingran S2 ServerHost and upstream
+`tsubasa-tun` server (optionally inside `peer.namespace`). Harness-generated secret environment
+names are `LINGRAN_C1_TOKEN` (S2 gate) and `LINGRAN_PILOT_TOKEN` (pilot); the retained
+`TSUBASA_PASSWORD` env name exists only because the official upstream U2 binaries read it. Secrets are injected only into fresh
 candidate launch environments (`ENV:` references are satisfied by these runtime overrides, never
 written to configs), peer logs are redacted, and generated files/processes are cleaned up on
 failure. `platform.hostname` must be a concrete RFC-1123 hostname; null/placeholders are rejected
@@ -209,7 +213,9 @@ Pre-freeze Linux smoke measurement (NOT_A_GATE; never writes a manifest or appro
 
 The draft validator intentionally skips budget/roles/window fields so an unmeasured draft can be
 used, but still validates operational platform/path/candidates/capture/schedules/artifacts/peer/
-evaluator fields. Smoke runs real routed sessions through the same per-session macvlan/tcpdump/
+evaluator fields; operational platform/hostname/path/peer must therefore be concrete before smoke,
+and the incomplete prep drafts (null host/path) still fail validation until a human fills them.
+Smoke runs real routed sessions through the same per-session macvlan/tcpdump/
 candidate path: at least 3 sessions per normal profile and 1 per candidate/workload cell; writes
 `gate-smoke-measurements.json` with recommended measured byte fields only after all sessions
 succeed and host-load stays clean. A human must populate a fresh full manifest and re-freeze; the
@@ -288,7 +294,7 @@ written once and cumulative bytes equal the final file size (~102 MB for 50,000 
   2026-12-30. These clarifications do not change gates or thresholds and were implemented in the
   round-2 review-fix commit; independent re-review is still required before any C1 execution.
 
-## R2 section 2.4 routed ARM64 resource-only pilot (prepared, NOT RUN)
+## R2 section 2.4 routed ARM64 resource-only pilot (historical pre-rename pilot contract; NOT RUN on Lingran)
 
 Branch `v1/eval/anti-detect-c1-pilot` (base `13d70e23`, genv2 tree). `c1/pilot.py` implements ONLY the preregistered non-gate resource pilot requested by lead after R2 review; it does not implement or authorize full C1 gate execution.
 

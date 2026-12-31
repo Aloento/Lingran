@@ -5,15 +5,28 @@ contract for the release-grade C1 corpus/classifier/custodian/independent red-te
 operationalises the controlling design and plan without changing any gate, threshold, workload,
 sample minimum, split rule, classifier specification, or verdict rule.
 
+**Lingran migration and hash notice (2026-12-31):** this contract is now integrated into the
+Lingran/泠然 tree on main `a882e873` by local branch `v1/agent/anti-detect-orch-migrate` (merge
+`280ea12f` of `v1/agent/anti-detect-c1-final` @ `91330510`, orchestration `ee5d66eb`). Old candidate,
+archive, binary and evaluator hashes mentioned below or in old tmp prep packages (for example
+`650bcc98`, `f955a02b`, `a99cd143`, `91330510`, `ae4fd750`) were produced for the pre-rename Tsubasa
+tree and are **HISTORICAL / VOID** for the current Lingran freeze; old tmp frozen packages are
+read-only and must not be modified or reused as current gate artifacts. A fresh Lingran evaluator
+freeze (17 `c1/**/*.py` files + tree hash), artifacts and incomplete manifest drafts are prepared
+under `tmp/v1.0.0-run/runs/lingran-anti-detect-c1-orch-prep-20261231/`. Only explicit upstream
+comparison identifiers are retained (`tsubasa-tun`/`yamabiko`, `tsubasa_tun`, `TSUBASA_PASSWORD`
+required by the official upstream binaries, `TSUBASA_U2_EVAL_ROOT`, `TSUBASA_upstreamSessionKey`,
+`tsubasa-client`); harness-generated secrets use `LINGRAN_C1_TOKEN` and `LINGRAN_PILOT_TOKEN`.
+
 - Governing plan v1.2: `anti-detect-eval-plan-v1.2.md`, SHA-256
   `fcdc8031dd613ffbcc766dfc81700fd4b6c2150d6ea0dd60ca03892d675f7344` (H1–H6, C1 thresholds).
 - Governing C1 design: `anti-detect-eval-c1-design.md`, SHA-256
   `38388c0be0ba00210233297a4c73012f3d6d72f02164156c7d0cfaa93fc3933a`.
 - Execution wrapper plan: `anti-detect-eval-c1-execution-plan-r2.md` (counts, budget, §4.1
   wrapper requirements, §5 parallel rules, §8 approval decisions).
-- Implementation: branch `v1/agent/anti-detect-c1-release`, `eng/anti-detect-c1/c1/gate.py`,
+- Implementation: Lingran branch `v1/agent/anti-detect-orch-migrate`, `eng/anti-detect-c1/c1/gate.py`,
   `c1/package.py`, `c1/model.py`, `c1/custody.py`; this preregistration is itself hashed into
-  the final manifest (`governing.preregistration_sha256`).
+  the final manifest (`governing.preregistration_sha256`) from its committed Lingran blob.
 - `NOT_A_GATE` / attempt4 distinction: the routed ARM64 resource pilot (attempt3, and any
   attempt4 harness branch `v1/agent/anti-detect-c1-attempt4` at `63f2a628`) is resource-only
   engineering evidence and can never count toward C1. Release-grade anti-detection conclusions
@@ -63,6 +76,8 @@ and recursive placeholder rejection:
   short-lived S2 token, generates a random U2 password, starts the target/S2/U2 peer processes
   (optionally inside `peer.namespace`), probes readiness, injects secrets only into fresh client
   environments, redacts peer logs, and stops/cleans generated files on failure or completion.
+  Harness-generated secret env names are `LINGRAN_C1_TOKEN` (S2 gate) and `LINGRAN_PILOT_TOKEN`
+  (pilot); `TSUBASA_PASSWORD` remains only because the official upstream U2 binaries read it.
 - `candidates`: exactly `S2` and `U2`; absolute `launch_cmd` under `deploy_root` whose
   entrypoint is listed in that candidate's frozen artifact binaries; proxy on `127.0.0.1`
   inside the session namespace; per-session fresh process; env values are literals (non-placeholder)
@@ -153,7 +168,9 @@ exact-hash lead GO.** A1 is currently exclusive to bench-a1.
   --manifest-draft <draft> --out <new-dir> --deploy-root <deploy> --code-root <eng/anti-detect-c1>`
   executes this measurement-only stage (NOT_A_GATE; never writes a manifest or approval). It uses
   the same per-session macvlan/tcpdump/candidate path and peer runtime as gate capture, requires
-  Linux/root and a structurally valid draft (budget/roles/window may be absent), and runs at
+  Linux/root and a structurally valid draft (budget/roles/window may be absent, but operational
+  platform/hostname/path/peer must be concrete; included drafts intentionally still fail until a
+  human fills them), and runs at
   least 3 sessions per normal profile and 1 per candidate/workload cell. It writes
   `gate-smoke-measurements.json` only when every session succeeds and host load stays clean.
   Populate a fresh full manifest with the recommended `measured_profile_bytes`,
@@ -241,13 +258,15 @@ exact-hash lead GO.** A1 is currently exclusive to bench-a1.
 
 ## 6. Release freeze and execution checklist (all still pending unless stated)
 
-- [x] Offline release wrapper code + tests on branch `v1/agent/anti-detect-c1-release`
-  (includes pilot N1/N2 fixes commit `1628c6dd`); no product/main merge/push by this task.
-- [ ] Independent review/merge of the release harness branch; fix any findings.
-- [ ] Freeze final main candidate commit (main was `f955a02b` during preparation; it contains `c61def00` W6 fixes + `469e56b1` legacy cleanup plus later reviewed merges) and produce deterministic C# builds; re-review the final
-  fixes + `469e56b1` legacy cleanup) and produce deterministic C# builds; re-review the final
-  merged build (not only `c61def00`), record archive/binary hashes; plan/perform A1-native ARM64
-  rebuild where required (x64 local build alone is insufficient for ARM64 A1 claims).
+- [x] Offline release wrapper code + tests integrated into Lingran main branch
+  `v1/agent/anti-detect-orch-migrate` (local merge `280ea12f` of `91330510`; orchestration
+  `ee5d66eb`); no product/main merge/push by this task.
+- [ ] Independent review/merge of the Lingran release harness branch; fix any findings.
+- [ ] Freeze final Lingran main candidate commit (`a882e873` was main at migration start; it
+  contains the full-repo Lingran rename plus later fixes) and produce deterministic Lingran C#
+  builds; re-review the final merged build, record new archive/binary hashes. Pre-rename
+  `f955a02b`/`c61def00` hashes in historical notes are **VOID** for this freeze. Plan/perform
+  A1-native ARM64 rebuild where required (x64 local build alone is insufficient for ARM64 A1 claims).
 - [ ] Assign exclusive authorized routed Linux host (not A1 until explicit grant), provision
   uplink/gateway/IP pool, `peer` block/concrete hostname/openssl, Linux root/CAP_NET_ADMIN/
   CAP_NET_RAW and TUN support for the peer-side U2 server, tcpdump/iproute2; validate macvlan/
@@ -275,20 +294,21 @@ exact-hash lead GO.** A1 is currently exclusive to bench-a1.
    Windows prep host; tests use sklearn fallback (non-gate) and injected Fernet double. Pin exact
    versions (requirements.txt ranges) on the authorized host; real train/evaluate/adjudicate and
    real Fernet package round-trip still need host verification.
-3. **Final candidate deployment artifacts not re-frozen for release gate.** Peer configs/PKI/token
-   store are now generated at runtime by `c1.gate`; candidate binaries/source archive and upstream
-   binaries still must be rebuilt/frozen from final merged main. Current local real W6
-   evidence was at `c61def00` (pre-merge legacy cleanup); release gate needs final merged main
-   deterministic builds, server/client configs, target peer deployment, upstream official Linux
-   assets and ARM64-native rebuild plan executed; token issuance/ENV secret handling must be
-   documented for the target host. A1 is currently reserved for perf/bench-a1; no contact/run.
+3. **Final Lingran candidate deployment artifacts not frozen for release gate.** Peer configs/PKI/token
+   store are generated at runtime by `c1.gate`; candidate binaries/source archive and upstream
+   binaries must be rebuilt/frozen from the final merged Lingran main. Old pre-rename artifacts
+   and hashes (`c61def00`, `f955a02b`, `a99cd143`, old tmp archives) are **HISTORICAL / VOID**
+   for this freeze. Release gate needs new Lingran deterministic builds, target peer deployment,
+   official upstream Linux assets and ARM64-native rebuild plan executed; token issuance/ENV
+   secret handling must be validated on the target host. A1 is currently reserved for
+   perf/bench-a1; no contact/run.
 4. **People/process not in place.** Custodian and independent R1/R2 are not named; protocol doc
    hash/attestations and lead exact-hash approval do not exist yet. No approval file may be
    written before those.
-5. **Superiority evidence beyond current gates is incomplete:** H1–H4 were tied to older commit
-   `4fa40b8f`; H5 x64 passed at `650bcc98` and ARM64 parity PASS is non-gate at that time;
-   H6 (vs silent U1) is informational/unrun; C1 full gate and independent blind red-team are not
-   run. C1 corpus/classifier/custodian/red-team code is now offline release-grade, but until
+5. **Superiority evidence beyond current gates is incomplete:** historical H1–H4 were tied to
+   pre-rename `4fa40b8f`; historical H5 x64 passed at `650bcc98` and ARM64 parity PASS was
+   non-gate; H1–H6 are all UNBOUND on the current Lingran build and must be re-run/signed.
+   H6 (vs silent U1) is unrun; C1 full gate and independent blind red-team are not run. C1 corpus/classifier/custodian/red-team code is now offline release-grade, but until
    capture + evaluation + R1/R2 + H1–H6 rebind pass, overall status remains
    **SUPERIOR-ELIGIBLE / NOT PROVEN** (and `NO-GO` is not an endpoint).
 6. **Resource budget still an estimate:** ~100 GB transfer/disk target is policy cap <=128 GiB;
