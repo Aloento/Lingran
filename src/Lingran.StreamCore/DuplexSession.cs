@@ -69,7 +69,7 @@ internal sealed class SocketDatagramTransport : IStreamCoreDatagramTransport
     {
         if (LeaveOpen) return null;
         try { return LinuxUdpBatchSocket.TryCreate(_socket, maxBatch, sendSlotBytes, recvSlotBytes); }
-        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or PlatformNotSupportedException or InvalidOperationException or IOException)
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or PlatformNotSupportedException or InvalidOperationException or IOException or SocketException)
         {
             return null;
         }
@@ -448,13 +448,35 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                             int len = _sendLengths[i];
                             _sendBuffer.AsSpan(i * _cfg.PacketWireBytes, len).CopyTo(_batchIo.SendSlot(slot++, len));
                         }
+                        bool reportIncluded = reportLength > 0;
                         if (reportLength > 0)
                             _sendReportBuffer.AsSpan(0, reportLength).CopyTo(_batchIo.SendSlot(slot++, reportLength));
                         if (keepAlive)
                             _keepAliveBuffer.AsSpan(0, StreamCoreWire.HeaderBytes).CopyTo(_batchIo.SendSlot(slot++, StreamCoreWire.HeaderBytes));
-                        _batchIo.SendBatch(slot);
-                        Interlocked.Add(ref _datagramsSent, slot);
-                        if (reportLength > 0) Interlocked.Increment(ref _reportsSent);
+                        int totalSlots = slot;
+                        int sentSlots;
+                        int sentDatagrams;
+                        int sentReports;
+                        try
+                        {
+                            sentSlots = _batchIo.SendBatch(totalSlots, () => Volatile.Read(ref _stopping) != 0);
+                            (sentDatagrams, sentReports) = BatchSendAccounting.FromProgress(totalSlots, sentSlots, packetCount, reportIncluded);
+                        }
+                        catch (BatchSendException ex)
+                        {
+                            // Account exactly the datagrams handed to the kernel before backpressure timeout,
+                            // error or stop abort. Remaining collected slots are treated as dropped (recoverable
+                            // through reports/FEC/HARQ) rather than retried after the sender state advanced.
+                            (sentDatagrams, sentReports) = BatchSendAccounting.FromProgress(totalSlots, ex.DatagramsSent, packetCount, reportIncluded);
+                            Interlocked.Add(ref _datagramsSent, sentDatagrams);
+                            if (sentReports != 0) Interlocked.Increment(ref _reportsSent);
+                            if (Volatile.Read(ref _stopping) != 0 || ex.Aborted) break;
+                            Interlocked.Increment(ref _sendErrors);
+                            Thread.Sleep(1);
+                            continue;
+                        }
+                        Interlocked.Add(ref _datagramsSent, sentDatagrams);
+                        if (sentReports != 0) Interlocked.Increment(ref _reportsSent);
                     }
                     else
                     {
@@ -593,7 +615,18 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 if (!socketTransport.PollRead(1000)) Thread.Sleep(0);
             }
             catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException || Volatile.Read(ref _stopping) != 0) { break; }
-            catch (Exception ex) when (ex is SocketException or IOException) { if (Volatile.Read(ref _stopping) != 0) break; }
+            catch (Exception ex) when (ex is SocketException or IOException)
+            {
+                if (Volatile.Read(ref _stopping) != 0) break;
+                Interlocked.Increment(ref _receiveErrors);
+                Thread.Sleep(1);
+            }
+            catch (Exception)
+            {
+                if (Volatile.Read(ref _stopping) != 0) break;
+                Interlocked.Increment(ref _receiveErrors);
+                Thread.Sleep(1);
+            }
         }
     }
 
@@ -738,23 +771,22 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             bool sendStopped = Thread.CurrentThread == _sendThread || _sendThread.Join(2000);
             var disposed = new ObjectDisposedException(nameof(StreamCoreDuplexSession));
             _stream.MarkDisposed();
-            _writeQueue.Abort(disposed);
-            _readQueue.Abort(disposed);
-            // Threads are joined (or bounded); drop references to session-sized transport buffers for prompt GC.
-            if (receiveStopped)
+            if (receiveStopped && sendStopped)
             {
+                _writeQueue.Abort(disposed);
+                _readQueue.Abort(disposed);
+                // Both loops are joined; drop session-sized transport buffers and native batch slots for prompt GC.
                 _recvBuffer = Array.Empty<byte>();
                 _pendingReport = Array.Empty<byte>();
-            }
-            if (sendStopped)
-            {
                 _sendBuffer = Array.Empty<byte>();
                 _sendReportBuffer = Array.Empty<byte>();
+                _batchIo?.Dispose();
+                _cts.Dispose();
+                _sendSignal.Dispose();
             }
-            // Native batch slots are referenced by both loops; release them only after both threads are known stopped.
-            if (receiveStopped && sendStopped) _batchIo?.Dispose();
-            _cts.Dispose();
-            _sendSignal.Dispose();
+            // On a bounded join timeout keep every object a live loop can still touch (rings, buffers, CTS,
+            // wait handle, native batch slots) allocated; the loop sees _stopping/_cts at its next check and exits.
+            // This intentionally trades a rare bounded leak for avoiding use-after-free against a running thread.
         }
     }
 }

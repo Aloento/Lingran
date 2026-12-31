@@ -13,7 +13,7 @@ public network performance claim. All measurements in this README are local loop
   bounded datagram transports and handshake processor adapter.
 - `src/Lingran.StreamCore.Security` — TLS 1.3-only/ALPN `ts1-streamcore/1` layer with explicit roots/EKU/hostname
   validation and in-TLS TS1Q bearer admission; see its own README for scope and tests.
-- `tests/Lingran.StreamCore.Tests` — engine unit/loopback/G5-equivalence tests (33, including Linux batch/managed IO-mode cases).
+- `tests/Lingran.StreamCore.Tests` — engine unit/loopback/G5-equivalence tests (47, including Linux batch/managed IO-mode cases, bounded batch-retry state-machine tests and a forced close-timeout path).
 - `tests/Lingran.StreamCore.Blackbox.Tests` — independent black-box/adversarial QA (32) with `run-qa.ps1`.
 - `tests/Lingran.StreamCore.Carrier.Tests` — carrier tests (37).
 - `tests/Lingran.StreamCore.Security.Tests` — security tests (84).
@@ -55,7 +55,13 @@ public network performance claim. All measurements in this README are local loop
   symbols from triggering immediate extra parity.
 - Optional Linux batch I/O: `ProtocolConfig.EnableLinuxBatchIo` defaults true; for an owned connected UDP socket on
   Linux with available `sendmmsg`/`recvmmsg` the session batches complete packet/report/keepalive sends and drains
-  received datagrams in batches (1 ms poll when empty). Explicit transports, `leaveOpen`, non-Linux hosts, or missing
+  received datagrams in batches (1 ms poll when empty). The batch socket is non-blocking; `SendBatch` retries
+  EAGAIN/ENOBUFS only within a retry-count and wall-clock budget (defaults 256 retries / 50 ms), aborts promptly on
+  session stop, and throws `BatchSendException` carrying the exact successfully sent prefix on partial failure/timeout.
+  Session `DatagramsSent`/`ReportsSent` count only that actual prefix, and the collected-but-unsent tail is treated as
+  dropped (recoverable through reports/FEC/HARQ). On a bounded close join timeout, cleanup leaves rings, buffers,
+  wait primitives and native slots allocated rather than disposing objects a live thread may still touch. Explicit
+  transports, `leaveOpen`, non-Linux hosts, or missing
   native entry points fall back to the managed path. `StreamCoreSessionStats.IoMode` / `BatchSendmmsgCalls` /
   `BatchRecvmmsgCalls` / `BatchPartialSends` expose the effective path; native slots are disposed only after both
   session threads are known stopped.
@@ -75,7 +81,7 @@ public network performance claim. All measurements in this README are local loop
 
 ## Local validation (Windows 10 19045, .NET 11.0.1, SOAR-ECS, 2026-12-31 / 2027-01-01)
 
-- Engine tests: 33/33 passed (Windows, Release); 33/33 on non-A1 Linux VM including `linux-sendmmsg-recvmmsg` and managed
+- Engine tests: 47/47 passed (Windows, Release); 47/47 on non-A1 Linux VM including `linux-sendmmsg-recvmmsg` and managed
   loopback exact-byte cases. Carrier tests: 37/37 (real handshake loopback enabled). Blackbox QA via
   `run-qa.ps1 -Configuration Release`: 32/32 PASS, 0 FAILED/BLOCKED/SKIPPED.
 - Security tests on Windows 10 Schannel (no TLS 1.3): 71 passed, 13 skipped, 0 failed (12 positive TLS 1.3 tests + real
@@ -92,14 +98,15 @@ public network performance claim. All measurements in this README are local loop
     repair queues stayed bounded (client high-water 5,760 B, server 4,320 B).
   - Earlier run of the same benchmark measured 1503.42 Mbps one-way / 1900.53 Mbps aggregate, CPU 12.50/13.38 s/GB;
     local loopback throughput is not lossy-network or upstream-comparison evidence.
-- Perf update on non-A1 Linux VM (`.NET SDK 11.0.101`, 1 vCPU, `384 256 1200 <mode>` benchmark, four alternating runs
-  per mode): batch/`linux-sendmmsg-recvmmsg` path active with sendmmsg+recvmmsg counters > 0, exact lengths, zero
-  invalid/duplicate packets and zero failed tests (Engine 33/33, Blackbox 32/32, Carrier 37/37, Security 83 pass/1
-  Windows-only skip). Loopback throughput was highly variable on the single vCPU: one-way batch 1096/2000/1939/833
-  Mbps (median 1518, CPU 4.28-7.21 s/GB) vs managed 1461/1547/1518/1612 Mbps (median 1532, CPU 5.31-5.81 s/GB);
-  duplex aggregate batch 1013/1000/1111/1245 Mbps (median 1056) vs managed 1759/915/1157/847 Mbps (median 1036).
-  This confirms functional correctness and lower median CPU, not a throughput win or WAN/lossy-network claim; a larger
-  Linux loopback/pipeline evaluation is still needed.
+- Perf update on non-A1 Linux VM (`.NET SDK 11.0.101`, 1 vCPU, `384 256 1200 <mode>` benchmark): an earlier unpinned
+  four-run-per-mode sample was highly variable (one-way batch median 1518 vs managed 1532 Mbps; duplex 1056 vs 1036)
+  and did not show a throughput win. A pinned-CPU sample (`taskset -c 0`, five alternating batch/managed pairs, raw data
+  under `tmp/v1.0.0-run/reports/streamcore-perf-pinned-20270101/`) measured one-way batch 1725.5-2042.3 Mbps (median
+  1874.4, CPU 4.53 s/GB median) vs managed 1587.2-1680.6 Mbps (median 1622.0, CPU 5.28 s/GB median); duplex aggregate
+  batch 964.4-1943.2 Mbps (median 1856.9, CPU 4.61) vs managed 507.3-1824.9 Mbps (median 1641.1, CPU 5.22). All runs
+  were exact-byte with zero invalid/duplicate packets and partial sends zero; batch IoMode counters confirmed. These are
+  single-vCPU loopback measurements only, with heavy duplex variance; they are local functional/CPU evidence, not a WAN,
+  lossy-network, A1 or public performance claim.
 
 ## Known gaps / next integration work
 
