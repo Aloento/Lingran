@@ -34,37 +34,6 @@ public sealed class CoverHttp3Tests
         public required string? AltSvc { get; init; }
     }
 
-    private static int AllocateDualProtocolPort(IPAddress address)
-    {
-        for (int attempt = 0; attempt < 32; attempt++)
-        {
-            var probe = new TcpListener(address, 0);
-            probe.Start();
-            int port = ((IPEndPoint)probe.LocalEndpoint).Port;
-            try
-            {
-                using (var udp = new UdpClient(new IPEndPoint(address, port))) { }
-            }
-            catch (SocketException)
-            {
-                probe.Stop();
-                continue;
-            }
-            probe.Stop();
-            try
-            {
-                var tcp = new TcpListener(address, port);
-                tcp.Start();
-                tcp.Stop();
-                return port;
-            }
-            catch (SocketException)
-            {
-            }
-        }
-        throw new InvalidOperationException("Unable to reserve a dual-protocol loopback port.");
-    }
-
     private static string AuthorityUri(int port) => $"https://127.0.0.1:{port}/";
 
     private static string Fingerprint(X509Certificate2 certificate)
@@ -266,7 +235,8 @@ public sealed class CoverHttp3Tests
     public async Task Welcome_H3_responses_match_HTTP11_and_carry_AltSvc()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        int port = AllocateDualProtocolPort(IPAddress.Loopback);
+        using TestingDualProtocolPortLease lease = TestingDualProtocolPortLease.Acquire(IPAddress.Loopback);
+        int port = lease.Port;
         await using ServerFixture fixture = await StartAsync(Options(port, CoverSiteMode.Welcome, new WelcomeSiteOptions { BrandName = "H3 Parity Studio" }), timeout.Token);
         foreach (string path in new[] { "/", "/about", "/missing-page" }) await AssertParityAsync(fixture, path, timeout.Token);
     }
@@ -278,7 +248,8 @@ public sealed class CoverHttp3Tests
         using var site = new TestDirectory();
         site.WriteText("site/index.html", "<html><body>h3 static index</body></html>");
         site.WriteText("site/asset.txt", "h3 static asset");
-        int port = AllocateDualProtocolPort(IPAddress.Loopback);
+        using TestingDualProtocolPortLease lease = TestingDualProtocolPortLease.Acquire(IPAddress.Loopback);
+        int port = lease.Port;
         await using ServerFixture fixture = await StartAsync(Options(port, CoverSiteMode.Static, staticSite: new StaticSiteOptions { RootDirectory = site.PathOf("site") }), timeout.Token);
         foreach (string path in new[] { "/", "/index.html", "/asset.txt", "/missing.txt" }) await AssertParityAsync(fixture, path, timeout.Token);
     }
@@ -297,7 +268,8 @@ public sealed class CoverHttp3Tests
                 ["X-Upstream-Debug"] = "must-not-relay",
             }, cancellationToken: ct);
         });
-        int port = AllocateDualProtocolPort(IPAddress.Loopback);
+        using TestingDualProtocolPortLease lease = TestingDualProtocolPortLease.Acquire(IPAddress.Loopback);
+        int port = lease.Port;
         MirrorSiteOptions mirror = MirrorTestKit.Options(
             "http://upstream.example/", MirrorTestKit.SingleAnswer(MirrorTestKit.PublicAddress), MirrorTestKit.Loopback(upstream));
         await using ServerFixture fixture = await StartAsync(Options(port, CoverSiteMode.Mirror, mirror: mirror), timeout.Token);
@@ -309,12 +281,14 @@ public sealed class CoverHttp3Tests
     public async Task Raw_TCP_HTTP11_AltSvc_has_exact_h3_and_ma_and_is_absent_without_HTTP3()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        int port = AllocateDualProtocolPort(IPAddress.Loopback);
+        using TestingDualProtocolPortLease lease = TestingDualProtocolPortLease.Acquire(IPAddress.Loopback);
+        int port = lease.Port;
         await using ServerFixture fixture = await StartAsync(Options(port), timeout.Token);
         string responseHead = await SendRawHttp11AndReadHeadAsync(port, timeout.Token);
         Assert.Contains("Alt-Svc: h3=\":" + port + "\"; ma=86400", responseHead, StringComparison.OrdinalIgnoreCase);
 
-        int plainPort = AllocateDualProtocolPort(IPAddress.Loopback);
+        using TestingDualProtocolPortLease plainLease = TestingDualProtocolPortLease.Acquire(IPAddress.Loopback);
+        int plainPort = plainLease.Port;
         using var root = TestCertificateAuthority.CreateRoot();
         using var leaf = root.IssueLeaf([Domain]);
         var source = new TestCertificateSource("plain", CertificateSourceKind.SelfSigned,
@@ -370,7 +344,8 @@ public sealed class CoverHttp3Tests
         CertificateLoadResult current = CertificateLoadResult.Success(preparedA, new X509Certificate2Collection { X509CertificateLoader.LoadCertificate(authority.Certificate.RawData) });
         var source = new TestCertificateSource("rotating-h3", CertificateSourceKind.SelfSigned, () => current);
         using var trustRoot = X509CertificateLoader.LoadCertificate(authority.Certificate.RawData);
-        int port = AllocateDualProtocolPort(IPAddress.Loopback);
+        using TestingDualProtocolPortLease lease = TestingDualProtocolPortLease.Acquire(IPAddress.Loopback);
+        int port = lease.Port;
         await using var server = new CoverServer(new CoverServerOptions
         {
             ListenAddress = IPAddress.Loopback,
