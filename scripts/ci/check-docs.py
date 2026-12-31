@@ -10,13 +10,9 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 TICK = chr(96)
-INLINE_LINK = re.compile(r"!?\[[^\]]*\]\(\s*<?([^\s)>]+)>?(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)")
-HTML = re.compile(r"(?:src|href)=\"([^\"]+)\"")
-REF_LINK = re.compile(r"!?\[([^\]\n]+)\]\[([^\]\n]*)\]")
-SHORTCUT_REF = re.compile(r"!?\[([^\]\n]+)\]")
+HTML = re.compile(r"""(?i)(?<![\w-])(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))""")
 REF_DEF = re.compile(r"^[ \t]{0,3}\[([^\]]+)\]:[ \t]*(?:<([^>]+)>|(\S+))(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?[ \t]*$")
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
-TABLE_ROW = re.compile(r"^[ \t]*\|")
 SEPARATOR_CELL = re.compile(r"^:?-{3,}:?$")
 FENCE_OPEN = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 OVER_ESCAPED_DRIVE = re.compile(r"[A-Za-z]:\\\\\\\\")
@@ -73,6 +69,199 @@ def strip_inline_code(line: str) -> str:
             out.append(" " * run)
             i = j
     return "".join(out)
+
+
+def strip_blockquote_prefix(line: str) -> str:
+    """Drop leading Markdown blockquote markers so fences inside quotes are recognized."""
+    text = line
+    while True:
+        match = re.match(r"^ {0,3}> ?", text)
+        if not match:
+            return text
+        text = text[match.end():]
+
+
+def has_unescaped_pipe(line: str) -> bool:
+    i = 0
+    while i < len(line):
+        if line[i] == "\\":
+            i += 2
+            continue
+        if line[i] == "|":
+            return True
+        i += 1
+    return False
+
+
+def find_label_end(text: str, open_pos: int, end: int | None = None) -> int | None:
+    limit = len(text) if end is None else end
+    depth = 0
+    i = open_pos
+    while i < limit:
+        char = text[i]
+        if char == "\\":
+            i += 2
+            continue
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def parse_inline_destination(text: str, open_paren: int, end: int) -> tuple[str, int] | None:
+    i = open_paren + 1
+    while i < end and text[i] in " \t":
+        i += 1
+    if i >= end:
+        return None
+    if text[i] == "<":
+        i += 1
+        start = i
+        closed = -1
+        while i < end:
+            if text[i] == "\\" and i + 1 < end:
+                i += 2
+                continue
+            if text[i] == ">":
+                closed = i
+                break
+            if text[i] in "\r\n":
+                return None
+            i += 1
+        if closed < 0:
+            return None
+        dest = text[start:closed]
+        i = closed + 1
+    else:
+        start = i
+        depth = 0
+        while i < end:
+            char = text[i]
+            if char == "\\" and i + 1 < end:
+                i += 2
+                continue
+            if char == "(":
+                depth += 1
+                i += 1
+                continue
+            if char == ")":
+                if depth == 0:
+                    break
+                depth -= 1
+                i += 1
+                continue
+            if char in " \t":
+                break
+            i += 1
+        if i == start:
+            return None
+        dest = text[start:i]
+    had_space = False
+    while i < end and text[i] in " \t":
+        had_space = True
+        i += 1
+    if had_space and i < end and text[i] in "\"'(":
+        closing = ")" if text[i] == "(" else text[i]
+        i += 1
+        while i < end:
+            if text[i] == "\\" and i + 1 < end:
+                i += 2
+                continue
+            if text[i] == closing:
+                i += 1
+                break
+            i += 1
+        else:
+            return None
+        while i < end and text[i] in " \t":
+            i += 1
+    if i < end and text[i] == ")":
+        return dest, i + 1
+    return None
+
+
+def extract_line_links(number: int, masked: str, definitions: dict[str, str],
+                       links: list[tuple[int, str]], failures: list[tuple[int, str]]) -> int:
+    """Extract Markdown/HTML links from one non-fenced line, respecting escapes and nesting."""
+    occupied = [False] * len(masked)
+    count = 0
+
+    def mark(start: int, end: int) -> None:
+        for index in range(start, min(end, len(masked))):
+            occupied[index] = True
+
+    def is_free(match: re.Match[str]) -> bool:
+        return not any(occupied[match.start():match.end()])
+
+    def walk(start: int, end: int) -> None:
+        nonlocal count
+        i = start
+        while i < end:
+            char = masked[i]
+            if char == "\\":
+                i += 2
+                continue
+            if char == "!" and i + 1 < end and masked[i + 1] == "[":
+                bracket = i + 1
+            elif char == "[":
+                bracket = i
+            else:
+                i += 1
+                continue
+            close = find_label_end(masked, bracket, end)
+            if close is None:
+                i = bracket + 1
+                continue
+            after_label = close + 1
+            if after_label < end and masked[after_label] == "(":
+                parsed = parse_inline_destination(masked, after_label, end)
+                if parsed is None:
+                    i = bracket + 1
+                    continue
+                dest, after = parsed
+                links.append((number, dest))
+                count += 1
+                mark(i, after)
+                walk(bracket + 1, close)
+                i = after
+                continue
+            if after_label < end and masked[after_label] == "[":
+                ref_close = find_label_end(masked, after_label, end)
+                if ref_close is not None:
+                    raw_ref = masked[after_label + 1:ref_close]
+                    label_source = raw_ref if raw_ref.strip() else masked[bracket + 1:close]
+                    label = normalize_label(label_source)
+                    mark(i, ref_close + 1)
+                    if label in definitions:
+                        links.append((number, definitions[label]))
+                        count += 1
+                        walk(bracket + 1, close)
+                    else:
+                        failures.append((number, f"reference link [..][{raw_ref}] has no matching reference definition"))
+                    i = ref_close + 1
+                    continue
+            label = normalize_label(masked[bracket + 1:close])
+            if label and label in definitions:
+                links.append((number, definitions[label]))
+                count += 1
+                mark(i, close + 1)
+                walk(bracket + 1, close)
+                i = close + 1
+                continue
+            i = bracket + 1
+
+    walk(0, len(masked))
+    for match in HTML.finditer(masked):
+        if is_free(match):
+            value = match.group(1) or match.group(2) or match.group(3) or ""
+            links.append((number, value))
+            count += 1
+            mark(match.start(), match.end())
+    return count
 
 
 def open_fence(line: str) -> tuple[str, int, str] | None:
@@ -162,25 +351,30 @@ def scan_document(path: Path) -> dict:
     for number, line in enumerate(lines, 1):
         if OVER_ESCAPED_DRIVE.search(line):
             failures.append((number, "over-escaped Windows drive path: four backslashes in a path example; use two backslashes in Markdown/JSON source"))
+        fence_content = strip_blockquote_prefix(line)
         if fence is not None:
-            if closes_fence(line, fence[0], fence[1]):
+            if closes_fence(fence_content, fence[0], fence[1]):
                 fence = None
             continue
-        opened = open_fence(line)
+        opened = open_fence(fence_content)
         if opened is not None:
             flush_table()
             char, length, info = opened
             fence = (char, length, info, number)
             fence_languages.append(info.split()[0] if info else "")
             continue
-        if TABLE_ROW.match(line):
-            table_block.append((number, line))
-            continue
-        flush_table()
         heading = HEADING.match(line)
         if heading:
+            flush_table()
             heading_levels.append(len(heading.group(1)))
             headings.append(heading.group(2))
+            normal_lines.append((number, line))
+            continue
+        if has_unescaped_pipe(line):
+            table_block.append((number, line))
+            normal_lines.append((number, line))
+            continue
+        flush_table()
         normal_lines.append((number, line))
     flush_table()
     if fence is not None:
@@ -202,42 +396,7 @@ def scan_document(path: Path) -> dict:
     for number, masked in cleaned_lines:
         if masked is None:
             continue
-        occupied = [False] * len(masked)
-
-        def is_free(match: re.Match[str]) -> bool:
-            return not any(occupied[match.start():match.end()])
-
-        def mark(match: re.Match[str]) -> None:
-            for index in range(match.start(), match.end()):
-                occupied[index] = True
-
-        for match in INLINE_LINK.finditer(masked):
-            links.append((number, match.group(1)))
-            link_count += 1
-            mark(match)
-        for match in HTML.finditer(masked):
-            if is_free(match):
-                links.append((number, match.group(1)))
-                link_count += 1
-                mark(match)
-        for match in REF_LINK.finditer(masked):
-            if not is_free(match):
-                continue
-            label = normalize_label(match.group(2) or match.group(1))
-            if label not in definitions:
-                failures.append((number, f"reference link [..][{match.group(2)}] has no matching reference definition"))
-            else:
-                links.append((number, definitions[label]))
-                link_count += 1
-            mark(match)
-        for match in SHORTCUT_REF.finditer(masked):
-            if not is_free(match):
-                continue
-            label = normalize_label(match.group(1))
-            if label in definitions:
-                links.append((number, definitions[label]))
-                link_count += 1
-                mark(match)
+        link_count += extract_line_links(number, masked, definitions, links, failures)
 
     anchors: set[str] = set()
     seen: dict[str, int] = defaultdict(int)

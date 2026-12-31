@@ -75,7 +75,7 @@ python scripts/ci/check-docs.py
 python scripts/v1/privacy-scan.py --tracked
 ```
 
-截至 2026-12-31，本代码树包含两个解决方案共 **94 个项目**：`TsubasaSharp.slnx` 有 87 个（47 个源码、40 个测试），`TsubasaSharp.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试）。`check-v1-tree.py` 校验项目/代码树边界并拒绝已移除的旧项目引用；`check-docs.py` 校验 **19 对双语文档页面**的链接、锚点、引用定义、围栏代码块、表格形态与中英文结构对齐，并自带检查器自测。带日期的测试与 CI 快照见[状态与限制](docs/zh-CN/status.md)，QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。`origin/main` 最后记录的托管全绿 CI 是**提交 4c610085 的 run 52965820860**，早于旧项目移除；当前 main 基线 `469e56b1` 或本文档分支尚无托管运行记录。
+截至 2026-12-31，本代码树包含两个解决方案共 **94 个项目**：`TsubasaSharp.slnx` 有 87 个（47 个源码、40 个测试），`TsubasaSharp.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试）。`check-v1-tree.py` 校验项目/代码树边界并拒绝已移除的旧项目引用；`check-docs.py` 校验 **19 对双语文档页面**的链接、锚点、引用定义、围栏代码块、表格形态与中英文结构对齐，并自带检查器自测。带日期的测试与 CI 快照见[状态与限制](docs/zh-CN/status.md)，QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。`origin/main` 最后记录的托管全绿 CI 是**提交 4c610085 的 run 52965820860**，早于旧项目移除。本文档代码树合并了 main `469e56b1` 以及后续的 `a9bb571c`（FEC 回环测试稳定性修复，固定服务端 FEC 时钟）；这里没有记录这些合并或本文档分支的托管 CI 运行（复审时 main 已推进到 `8fd405dd`，之后又继续前进）。
 
 构建要求、固定 SDK、暂存原生运行时与原生门控测试命令见[开发与测试](docs/zh-CN/development.md)。v1.0.0 便携发布流水线位于 [packaging/release](packaging/release/README.md)：为 Windows x64、Linux x64/arm64 与 macOS x64/arm64 构建 CLI、ServerHost 与 Desktop 预览的确定性归档，打包 CI 产出的带明确标注 Android 调试签名预览与未签名 iOS 模拟器预览，在对应原生运行器上验证，并汇总校验和/SBOM 来源。`packaging/windows-x64/` 仅保留随 Windows 归档打包的 PowerShell smoke 脚本；归档构建器为 `packaging/release/build.py`。这些是未签名便携归档，不是安装器、签名软件包、系统服务，也不是带标签的 GitHub Release。
 

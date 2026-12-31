@@ -149,6 +149,100 @@ class DocumentationCheckerTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("link counts differ", output)
 
+    def test_table_cell_links_are_validated_and_counted(self) -> None:
+        self.pair("# Target\n", "# 目标\n", "target.md")
+        table = "# A\n\n| Col | Link |\n| :--- | :--- |\n| one | [x](target.md) |\n"
+        en_path, _ = self.pair(table, table.replace("# A", "# 甲"))
+        code, output = self.run_check()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(check_docs.scan_document(en_path)["link_count"], 1)
+        broken = table.replace("target.md", "missing.md")
+        self.pair(broken, broken.replace("# A", "# 甲"))
+        code, output = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("missing target: missing.md", output)
+        missing_anchor = table.replace("target.md", "target.md#missing")
+        self.pair(missing_anchor, missing_anchor.replace("# A", "# 甲"))
+        code, output = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("missing anchor #missing", output)
+
+    def test_table_cell_link_count_parity(self) -> None:
+        self.pair("# Target\n", "# 目标\n", "target.md")
+        en = "# A\n\n| Col | Link |\n| :--- | :--- |\n| one | [x](target.md) |\n"
+        zh = "# 甲\n\n| Col | Link |\n| :--- | :--- |\n| one | plain |\n"
+        self.pair(en, zh)
+        code, output = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("link counts differ", output)
+
+    def test_escaped_literal_link_is_not_a_link(self) -> None:
+        doc = "# A\n\n\\[label](missing.md)\n"
+        self.pair(doc, doc.replace("# A", "# 甲"))
+        code, output = self.run_check()
+        self.assertEqual(code, 0, output)
+
+    def test_linked_image_validates_outer_and_inner_targets(self) -> None:
+        self.write("docs/en/img.png", "x")
+        self.write("docs/zh-CN/img.png", "x")
+        self.write("docs/en/target.md", "# Target\n")
+        self.write("docs/zh-CN/target.md", "# 目标\n")
+        good_en = "# A\n\n[![alt](img.png)](target.md)\n"
+        good_zh = "# 甲\n\n[![alt](img.png)](target.md)\n"
+        en_path, _ = self.pair(good_en, good_zh)
+        code, output = self.run_check()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(check_docs.scan_document(en_path)["link_count"], 2)
+        bad = "# A\n\n[![alt](img.png)](missing.md)\n"
+        self.pair(bad, bad.replace("# A", "# 甲"))
+        code, output = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("missing target: missing.md", output)
+
+    def test_link_target_with_balanced_parentheses(self) -> None:
+        self.write("docs/en/foo(bar).md", "# Foo\n")
+        self.write("docs/zh-CN/foo(bar).md", "# 甲\n")
+        doc = "# A\n\n[x](foo(bar).md)\n"
+        self.pair(doc, doc.replace("# A", "# 甲"))
+        code, output = self.run_check()
+        self.assertEqual(code, 0, output)
+        bad = "# A\n\n[x](foo(baz).md)\n"
+        self.pair(bad, bad.replace("# A", "# 甲"))
+        code, output = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("missing target: foo(baz).md", output)
+
+    def test_single_quoted_html_link_is_checked(self) -> None:
+        doc = "# A\n\n<a href='missing.md'>x</a>\n"
+        self.pair(doc, doc.replace("# A", "# 甲"))
+        code, output = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("missing target: missing.md", output)
+        self.write("docs/en/target.md", "# Target\n")
+        self.write("docs/zh-CN/target.md", "# 目标\n")
+        good = "# A\n\n<a href='target.md'>x</a>\n"
+        self.pair(good, good.replace("# A", "# 甲"))
+        code, output = self.run_check()
+        self.assertEqual(code, 0, output)
+
+    def test_fence_inside_blockquote_ignores_links(self) -> None:
+        doc = "# A\n\n> ```text\n> [x](missing.md)\n> ```\n"
+        en_path, _ = self.pair(doc, doc.replace("# A", "# 甲"))
+        code, output = self.run_check()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(check_docs.scan_document(en_path)["fence_languages"], ("text",))
+        self.assertEqual(check_docs.scan_document(en_path)["link_count"], 0)
+
+    def test_gfm_table_without_leading_pipe_detects_extra_cell(self) -> None:
+        doc = "# A\n\nA | B\n--- | ---\n1 | 2 | 3\n"
+        self.pair(doc, doc.replace("# A", "# 甲"))
+        code, output = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("table row has 3 columns; header has 2", output)
+        good = "# A\n\nA | B\n--- | ---\n1 | 2\n"
+        self.pair(good, good.replace("# A", "# 甲"))
+        code, output = self.run_check()
+        self.assertEqual(code, 0, output)
 
 if __name__ == "__main__":
     unittest.main()
