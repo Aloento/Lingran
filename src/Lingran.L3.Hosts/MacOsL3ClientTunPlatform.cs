@@ -75,7 +75,40 @@ public sealed class MacOsL3ClientTunPlatform : IL3ClientTunPlatform
                     "An incomplete macOS client TUN transaction journal could not be recovered; refusing to apply new routes.");
             }
             prepared = await manager.PrepareAsync(plan, cancellationToken).ConfigureAwait(false);
+            MacOsTunPlatformBackend.MacOsRouteBaseline baseline = await _backend.CaptureRouteBaselineAsync(cancellationToken).ConfigureAwait(false);
             _journal = await manager.ApplyAsync(prepared, cancellationToken).ConfigureAwait(false);
+            PlatformResourceKey[] installedKeys = _journal.Entries
+                .Where(static entry => entry.NewValue is not null)
+                .Select(static entry => entry.Key)
+                .ToArray();
+            try
+            {
+                await _backend.VerifyAppliedAsync(baseline, plan, installedKeys, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception verifyException)
+            {
+                PlatformTransactionJournal rolledBack;
+                try
+                {
+                    rolledBack = await manager.RollbackAsync(_journal, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception rollbackException)
+                {
+                    _journal = await LoadRetainedJournalAsync(store, prepared, _journal.TransactionId).ConfigureAwait(false);
+                    throw new L3TunHostException("l3.rollback_failed",
+                        "The macOS client TUN apply failed post-apply route verification and compensation also failed; the durable journal was retained for explicit recovery.", rollbackException);
+                }
+                if (rolledBack.Status != PlatformTransactionStatus.RolledBack)
+                {
+                    _journal = rolledBack;
+                    throw new L3TunHostException("l3.rollback_failed",
+                        "The macOS client TUN apply failed post-apply route verification and compensation did not reach a rolled-back journal state; the durable journal was retained for explicit recovery.", verifyException);
+                }
+                _journal = null;
+                await DisposeStoreAsync().ConfigureAwait(false);
+                throw new L3TunHostException("l3.apply_verify_failed",
+                    "The macOS client TUN apply failed post-apply route verification; all owned capture routes were rolled back.", verifyException);
+            }
         }
         catch (L3TunHostException)
         {
