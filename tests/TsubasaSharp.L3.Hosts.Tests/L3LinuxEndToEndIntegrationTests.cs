@@ -204,8 +204,11 @@ public sealed class L3LinuxEndToEndIntegrationTests
                 ?? throw new InvalidOperationException("The gateway readiness file did not contain a ready record.");
             Assert.True(ready.Port is > 0 and <= 65535, "gateway readiness must contain a bound UDP port");
             Assert.Equal(Hostname, ready.ServerName);
-            Assert.True(File.Exists(ready.TrustRootPemPath), "gateway trust root PEM must exist");
-            using X509Certificate2 trustRoot = X509Certificate2.CreateFromPem(await File.ReadAllTextAsync(ready.TrustRootPemPath));
+            string trustRootPath = Path.IsPathFullyQualified(ready.TrustRootPemPath)
+                ? ready.TrustRootPemPath
+                : Path.Combine(stateDir, ready.TrustRootPemPath);
+            Assert.True(File.Exists(trustRootPath), "gateway trust root PEM must exist: " + trustRootPath);
+            using X509Certificate2 trustRoot = X509Certificate2.CreateFromPem(await File.ReadAllTextAsync(trustRootPath));
             string clientStateDir = Path.Combine(stateDir, "client-state");
             Directory.CreateDirectory(clientStateDir);
             IPAddress underlay = resolveUnderlayFromDefaultRoute
