@@ -8,6 +8,7 @@ using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using Meziantou.Framework.MsQuic;
 using TsubasaSharp.Auth;
+using TsubasaSharp.Entry;
 using TsubasaSharp.Exit;
 using TsubasaSharp.MsQuic;
 using TsubasaSharp.MsQuic.Hosting;
@@ -1297,7 +1298,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
         {
             while (true)
             {
-                (byte[] Buffer, int Length)? item;
+                EntryDatagram? item;
                 try
                 {
                     item = await association.Pending.ReceiveAsync(relayCts.Token).ConfigureAwait(false);
@@ -1308,31 +1309,23 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
                 }
                 if (item is null) return;
 
-                byte[] buffer = item.Value.Buffer;
+                if (relayCts.IsCancellationRequested) return;
                 try
                 {
-                    if (relayCts.IsCancellationRequested) return;
-                    try
-                    {
-                        await association.Connection.SendAsync(
-                            buffer.AsMemory(0, item.Value.Length), relayCts.Token).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        return;
-                    }
-                    catch (Exception)
-                    {
-                        failure.Report(QuicStreamProtocol.ExitIoErrorCode);
-                        await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
-                        return;
-                    }
-                    Volatile.Write(ref association.LastActivityTicks, Environment.TickCount64);
+                    await association.Connection.SendAsync(
+                        item.Value.Payload, relayCts.Token).ConfigureAwait(false);
                 }
-                finally
+                catch (OperationCanceledException)
                 {
-                    UdpDatagramQueue.Return(buffer);
+                    return;
                 }
+                catch (Exception)
+                {
+                    failure.Report(QuicStreamProtocol.ExitIoErrorCode);
+                    await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                    return;
+                }
+                Volatile.Write(ref association.LastActivityTicks, Environment.TickCount64);
             }
         }
         catch (OperationCanceledException)

@@ -35,6 +35,10 @@ each later client-initiated bidirectional stream is one reliable TCP exit flow.
   `EnableDatagrams` is negotiated, the session also implements `IClientHostDirectUdpExit`, and
   `OpenUdpExitAsync(UdpExitRequest, CancellationToken)` opens one UDP association over a tagged
   reliable control stream plus best-effort sibling DATAGRAMs.
+  `QuicStreamExitSession.Statistics` snapshots its server-to-client UDP DATAGRAM counters
+  (`DatagramsReceived`, `DatagramIngressDropped`, `DatagramQueueDropped`), complementing the
+  existing server `QuicStreamSessionServer.Statistics` and both sides'
+  `GetConnectionStatisticsSnapshots()`.
 - **Exit seam** — each flow is authorized through the existing `ITcpExitAuthorizer` with the new
   `TcpExitAuthorizationContext(uint FlowId, TcpExitRequest Request)` (no TS1 session; `FlowId` is the
   QUIC stream id) and dialed through the existing exit connector with its `ConnectTimeout`.

@@ -68,6 +68,16 @@ public interface IEntryUdpFlow : IAsyncDisposable
     ValueTask<EntryDatagram?> ReceiveAsync(CancellationToken cancellationToken = default);
 }
 
+/// <summary>
+/// Optional capability for an in-process UDP flow whose transport can resume a receive continuation on the
+/// thread that delivers the datagram. The consumer's continuation must therefore never block or synchronously
+/// wait on the transport.
+/// </summary>
+internal interface IEntryUdpFlowInlineReceive
+{
+    ValueTask<EntryDatagram?> ReceiveInlineAsync(CancellationToken cancellationToken = default);
+}
+
 /// <summary>Machine-readable reason a dispatcher rejected or could not open a flow.</summary>
 public enum EntryFlowFailure
 {
