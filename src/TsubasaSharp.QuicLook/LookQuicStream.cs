@@ -14,7 +14,14 @@ public sealed class LookQuicStream : IAsyncDisposable
         internal required LookQuicStream Stream { get; init; }
         internal required ulong Offset { get; init; }
         internal required byte[] Data { get; init; }
+        internal required int Length { get; init; }
         internal required bool Fin { get; init; }
+        internal bool Pooled { get; init; }
+
+        internal void ReturnData()
+        {
+            if (Pooled) System.Buffers.ArrayPool<byte>.Shared.Return(Data);
+        }
     }
 
     private const int MaximumWriteBufferBytes = 1024 * 1024;
@@ -40,6 +47,12 @@ public sealed class LookQuicStream : IAsyncDisposable
         }
     }
     internal readonly SortedDictionary<ulong, StreamChunk> Retransmit = new();
+
+    internal void ClearRetransmit()
+    {
+        foreach (StreamChunk chunk in Retransmit.Values) chunk.ReturnData();
+        Retransmit.Clear();
+    }
     internal ulong NextNewOffset;
     internal ulong PeerStreamMaxData;
     internal bool FinRequested;
@@ -57,6 +70,7 @@ public sealed class LookQuicStream : IAsyncDisposable
     private ulong? _finalSize;
     private bool _finReceived;
     private ulong? _recvResetError;
+    private TaskCompletionSource? _change;
     internal ulong ConsumedBytes;
     internal ulong StreamFlowLimit = U2LookSpec.InitialMaxStreamData;
 
@@ -65,6 +79,16 @@ public sealed class LookQuicStream : IAsyncDisposable
         _connection = connection;
         Id = id;
         PeerStreamMaxData = peerStreamMaxData;
+    }
+
+    internal Task GetChangeTaskLocked() => (_change ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+    internal void SignalLocked()
+    {
+        TaskCompletionSource? previous = _change;
+        if (previous is null) return;
+        _change = null;
+        previous.TrySetResult();
     }
 
     public ulong Id { get; }
@@ -137,7 +161,7 @@ public sealed class LookQuicStream : IAsyncDisposable
                     {
                         _recvBaseOffset = _recvBufferEndOffset;
                         _recvBuffer.Clear();
-                        if (_recvBuffer.Capacity > 65536) _recvBuffer.Capacity = 0;
+                        if (_recvBuffer.Capacity > 1024 * 1024) _recvBuffer.Capacity = 0;
                         _recvReadIndex = 0;
                     }
                     _connection.NotifyStreamConsumedLocked(this, count);
@@ -147,7 +171,7 @@ public sealed class LookQuicStream : IAsyncDisposable
                     throw new QuicStreamException(errorCode, "The QUIC stream was reset by the peer.");
                 if (_finReceived || ReceiveStopped) return 0;
                 _connection.ThrowIfClosedLocked();
-                wait = _connection.GetChangeTaskLocked();
+                wait = GetChangeTaskLocked();
             }
             await wait!.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -168,6 +192,7 @@ public sealed class LookQuicStream : IAsyncDisposable
                 _connection.RequestStopSendingLocked(this, errorCode);
             }
             _connection.SignalLocked();
+            SignalLocked();
             _connection.FlushLocked();
         }
     }
@@ -184,13 +209,14 @@ public sealed class LookQuicStream : IAsyncDisposable
             WriteBuffer.Clear();
             WriteBuffer.Capacity = 0;
             WriteBufferOffset = 0;
-            Retransmit.Clear();
+            ClearRetransmit();
             _recvChunks.Clear();
             _recvBuffer.Clear();
             _recvBuffer.Capacity = 0;
             _recvReadIndex = 0;
             _connection.RemoveStreamLocked(this);
             _connection.SignalLocked();
+            SignalLocked();
             _connection.FlushLocked();
         }
         await ValueTask.CompletedTask.ConfigureAwait(false);
@@ -254,6 +280,7 @@ public sealed class LookQuicStream : IAsyncDisposable
         DrainPendingLocked();
         if (_recvResetError is null && _finalSize is ulong finalSize && _recvBufferEndOffset == finalSize && _recvChunks.Count == 0)
             _finReceived = true;
+        if (data.Length > 0 || fin || _finReceived) SignalLocked();
     }
 
     private void AccountDiscardedChunkLocked(ulong offset, bool fin, int length)
@@ -299,6 +326,7 @@ public sealed class LookQuicStream : IAsyncDisposable
         _recvBuffer.Clear();
         _recvReadIndex = 0;
         ReceiveStopped = true;
+        SignalLocked();
     }
 
     internal void HandleStopSendingLocked(ulong errorCode)
@@ -347,7 +375,6 @@ public sealed class LookQuicStream : IAsyncDisposable
         if (overlapping.Count == 0)
         {
             _recvChunks[offset] = data;
-            MergeAdjacentLocked();
             return;
         }
         ulong mergedStart = offset;
@@ -377,44 +404,15 @@ public sealed class LookQuicStream : IAsyncDisposable
             _recvChunks.Remove(pair.Key);
         }
         _recvChunks[mergedStart] = merged;
-        MergeAdjacentLocked();
-    }
-
-    private void MergeAdjacentLocked()
-    {
-        if (_recvChunks.Count < 2) return;
-        var items = _recvChunks.ToList();
-        _recvChunks.Clear();
-        ulong currentStart = 0;
-        List<byte>? current = null;
-        foreach (var pair in items)
-        {
-            if (current is null)
-            {
-                currentStart = pair.Key;
-                current = new List<byte>(pair.Value);
-                continue;
-            }
-            if (currentStart + (ulong)current.Count == pair.Key)
-            {
-                current.AddRange(pair.Value);
-            }
-            else
-            {
-                _recvChunks[currentStart] = current.ToArray();
-                currentStart = pair.Key;
-                current = new List<byte>(pair.Value);
-            }
-        }
-        if (current is not null) _recvChunks[currentStart] = current.ToArray();
     }
 
     private void DrainPendingLocked()
     {
-        while (_recvChunks.TryGetValue(_recvBufferEndOffset, out byte[]? chunk) && chunk is not null)
+        while (_recvChunks.Remove(_recvBufferEndOffset, out byte[]? chunk) && chunk is not null)
         {
-            _recvChunks.Remove(_recvBufferEndOffset);
-            _recvBuffer.AddRange(chunk);
+            int previousCount = _recvBuffer.Count;
+            System.Runtime.InteropServices.CollectionsMarshal.SetCount(_recvBuffer, previousCount + chunk.Length);
+            chunk.CopyTo(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_recvBuffer).Slice(previousCount, chunk.Length));
             _recvBufferEndOffset += (ulong)chunk.Length;
         }
     }

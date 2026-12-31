@@ -289,6 +289,61 @@ public static class QuicFrameParser
         return BuildAckFrame(selected, ackDelay);
     }
 
+    /// <summary>Writes an ACK frame directly into a scratch buffer, selecting the largest prefix that fits the budget.</summary>
+    internal static int BuildBoundedAckFrameInto(Span<byte> destination, ReadOnlySpan<QuicAckRange> rangesLargestFirst, int maxFrameBytes, ulong ackDelay = 0)
+    {
+        if (rangesLargestFirst.Length == 0) throw new ArgumentException("At least one ACK range is required.", nameof(rangesLargestFirst));
+        if (maxFrameBytes < 32) throw new ArgumentOutOfRangeException(nameof(maxFrameBytes));
+        QuicAckRange first = rangesLargestFirst[0];
+        if (first.Smallest > first.Largest) throw new ArgumentException("Invalid ACK range.", nameof(rangesLargestFirst));
+        int budget = maxFrameBytes - (1 + QuicVarInt.GetLength(first.Largest) + QuicVarInt.GetLength(ackDelay) + 8 + QuicVarInt.GetLength(first.Largest - first.Smallest));
+        int count = 1;
+        ulong previousSmallest = first.Smallest;
+        for (int i = 1; i < rangesLargestFirst.Length; i++)
+        {
+            QuicAckRange range = rangesLargestFirst[i];
+            if (range.Smallest > range.Largest || range.Largest >= previousSmallest || range.Largest + 2 > previousSmallest) break;
+            int cost = QuicVarInt.GetLength(previousSmallest - range.Largest - 2) + QuicVarInt.GetLength(range.Largest - range.Smallest);
+            if (cost > budget) break;
+            count++;
+            budget -= cost;
+            previousSmallest = range.Smallest;
+        }
+        return WriteAckFrameCore(destination, rangesLargestFirst, count, ackDelay);
+    }
+
+    /// <summary>Writes an ACK frame directly into a scratch buffer.</summary>
+    internal static int BuildAckFrameInto(Span<byte> destination, ReadOnlySpan<QuicAckRange> rangesLargestFirst, ulong ackDelay = 0)
+    {
+        if (rangesLargestFirst.Length == 0) throw new ArgumentException("At least one ACK range is required.", nameof(rangesLargestFirst));
+        QuicAckRange first = rangesLargestFirst[0];
+        if (first.Smallest > first.Largest) throw new ArgumentException("Invalid ACK range.", nameof(rangesLargestFirst));
+        return WriteAckFrameCore(destination, rangesLargestFirst, rangesLargestFirst.Length, ackDelay);
+    }
+
+    private static int WriteAckFrameCore(Span<byte> destination, ReadOnlySpan<QuicAckRange> ranges, int count, ulong ackDelay)
+    {
+        QuicAckRange first = ranges[0];
+        int position = 0;
+        destination[position++] = 0x02;
+        position += QuicVarInt.Write(first.Largest, destination[position..]);
+        position += QuicVarInt.Write(ackDelay, destination[position..]);
+        position += QuicVarInt.Write((ulong)(count - 1), destination[position..]);
+        position += QuicVarInt.Write(first.Largest - first.Smallest, destination[position..]);
+        ulong previousSmallest = first.Smallest;
+        for (int i = 1; i < count; i++)
+        {
+            QuicAckRange range = ranges[i];
+            if (range.Smallest > range.Largest || range.Largest >= previousSmallest) throw new ArgumentException("ACK ranges must be descending and disjoint.");
+            if (range.Largest + 2 > previousSmallest) throw new ArgumentException("ACK ranges must be separated by at least one missing packet.");
+            ulong gap = previousSmallest - range.Largest - 2;
+            position += QuicVarInt.Write(gap, destination[position..]);
+            position += QuicVarInt.Write(range.Largest - range.Smallest, destination[position..]);
+            previousSmallest = range.Smallest;
+        }
+        return position;
+    }
+
     public static byte[] BuildAckFrame(IReadOnlyList<QuicAckRange> rangesLargestFirst, ulong ackDelay = 0)
     {
         ArgumentNullException.ThrowIfNull(rangesLargestFirst);
@@ -319,13 +374,26 @@ public static class QuicFrameParser
     {
         bool hasOffset = offset != 0;
         byte type = (byte)(0x0a | (hasOffset ? 0x04 : 0) | (fin ? 0x01 : 0));
-        using var stream = new MemoryStream();
-        stream.WriteByte(type);
-        stream.Write(QuicVarInt.Encode(streamId));
-        if (hasOffset) stream.Write(QuicVarInt.Encode(offset));
-        stream.Write(QuicVarInt.Encode((ulong)data.Length));
-        stream.Write(data);
-        return stream.ToArray();
+        int length = 1 + QuicVarInt.GetLength(streamId) + (hasOffset ? QuicVarInt.GetLength(offset) : 0) + QuicVarInt.GetLength((ulong)data.Length) + data.Length;
+        byte[] frame = new byte[length];
+        int written = BuildStreamFrameInto(frame, streamId, offset, fin, data);
+        if (written != length) throw new InvalidOperationException("STREAM frame length calculation diverged.");
+        return frame;
+    }
+
+    /// <summary>Writes a STREAM frame directly into a scratch buffer and returns the bytes written.</summary>
+    internal static int BuildStreamFrameInto(Span<byte> destination, ulong streamId, ulong offset, bool fin, ReadOnlySpan<byte> data)
+    {
+        bool hasOffset = offset != 0;
+        int length = 1 + QuicVarInt.GetLength(streamId) + (hasOffset ? QuicVarInt.GetLength(offset) : 0) + QuicVarInt.GetLength((ulong)data.Length) + data.Length;
+        if (destination.Length < length) throw new ArgumentException("Destination STREAM frame buffer is too small.", nameof(destination));
+        int position = 0;
+        destination[position++] = (byte)(0x0a | (hasOffset ? 0x04 : 0) | (fin ? 0x01 : 0));
+        position += QuicVarInt.Write(streamId, destination[position..]);
+        if (hasOffset) position += QuicVarInt.Write(offset, destination[position..]);
+        position += QuicVarInt.Write((ulong)data.Length, destination[position..]);
+        data.CopyTo(destination[position..]);
+        return length;
     }
 
     public static byte[] BuildResetStreamFrame(ulong streamId, ulong errorCode, ulong finalSize)
