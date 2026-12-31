@@ -47,7 +47,7 @@ jobs:
       - name: Build L3 host tests
         run: dotnet build tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib
       - name: Unit tests (no privileges)
-        run: dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo --filter "FullyQualifiedName!~MacOsGatewayIntegrationTests" --logger "console;verbosity=normal"
+        run: dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/libmsquic.dylib --filter "FullyQualifiedName!~MacOsGatewayIntegrationTests" --logger "console;verbosity=normal"
       - name: Real macOS kernel gate (sudo, guarded harness)
         shell: bash
         run: |
