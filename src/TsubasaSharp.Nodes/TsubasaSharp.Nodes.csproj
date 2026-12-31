@@ -5,9 +5,6 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../TsubasaSharp.Qr/TsubasaSharp.Qr.csproj" />
-  </ItemGroup>
-  <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.Nodes.Tests" />
   </ItemGroup>
 </Project>
