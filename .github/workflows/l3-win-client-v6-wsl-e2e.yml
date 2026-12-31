@@ -68,7 +68,7 @@ jobs:
           Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object Name,VirtualizationFirmwareEnabled,SecondLevelAddressTranslationExtensions,VMMonitorModeExtensions | Format-List | Out-String | Write-Host
           Get-Command New-VM,Get-VM -ErrorAction SilentlyContinue | Select-Object Name,Source | Format-Table -AutoSize | Out-String | Write-Host
           Get-Service vmms,vmcompute -ErrorAction SilentlyContinue | Select-Object Name,Status,StartType | Format-Table -AutoSize | Out-String | Write-Host
-          Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All,HypervisorPlatform,Containers -ErrorAction SilentlyContinue | Select-Object FeatureName,State | Format-Table -AutoSize | Out-String | Write-Host
+          'Microsoft-Hyper-V-All','HypervisorPlatform','Containers' | ForEach-Object { Get-WindowsOptionalFeature -Online -FeatureName $_ -ErrorAction SilentlyContinue } | Select-Object FeatureName,State | Format-Table -AutoSize | Out-String | Write-Host
           wsl.exe --status 2>&1 | Out-String | Write-Host
           docker info --format '{{.OSType}} {{.Isolation}}' 2>&1 | Out-String | Write-Host
           exit 0
