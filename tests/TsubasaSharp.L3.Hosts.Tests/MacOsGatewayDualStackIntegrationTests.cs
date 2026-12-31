@@ -678,11 +678,13 @@ public sealed class MacOsGatewayDualStackIntegrationTests
             Assert.Null(await ReadMatchingMacTunAsync(h.Egress, packet =>
                 DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info info) && info.Destination.Equals(TargetV4) && info.Protocol == 1 && info.Payload.Length >= 8 && info.Payload[0] == 8, TimeSpan.FromMilliseconds(350)));
 
-            // 6. A small ICMPv4 echo request is forwarded by the kernel.
+            // 6. A small ICMPv4 echo request is forwarded by the kernel. PF NAT may remap the ICMP identifier on the
+            //    wire (like UDP/TCP ports), so the egress probe matches the echo type and original sequence, not the ID.
             await fallback.WritePacketAsync(RawPackets.Ipv4IcmpEcho(Lease2V4, TargetV4, 0x4321, 3, 64));
             byte[]? wireEcho = await ReadMatchingMacTunAsync(h.Egress, packet =>
                 DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info info) && info.Destination.Equals(TargetV4) && info.Protocol == 1
-                && info.Payload.Length >= 8 && info.Payload[0] == 8 && BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(4, 2)) == 0x4321, TimeSpan.FromSeconds(3));
+                && info.Payload.Length >= 8 && info.Payload[0] == 8 && info.Payload[1] == 0
+                && BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(6, 2)) == 3, TimeSpan.FromSeconds(3));
             Assert.NotNull(wireEcho);
 
             // 7. An oversized DF packet to a denied pool destination gets no ICMP response and is never forwarded.
