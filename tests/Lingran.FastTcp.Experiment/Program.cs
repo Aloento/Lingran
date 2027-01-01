@@ -64,6 +64,9 @@ public static class Program
         Console.WriteLine("  appearance-transparent-client --interface name --fixtures-dir dir [--intercept-ip 10.77.0.99] [--intercept-port 80]");
         Console.WriteLine("      [--local-ip 10.77.0.1] [--server-ip 10.77.0.2] [--port n] [--exit-port n] [--base-port n] [--max-connections n]");
         Console.WriteLine("      [--timeout-seconds n] [--profile default|big] [--initial-rate-mbps n] [--stats path] — Linux TUN raw-TCP capture for curl -> local FastTcp terminator -> pseudo-TCP appearance -> StreamCore TLS1.3/TS1Q/TcpExit.");
+        Console.WriteLine("  layer-bench --layer terminator|appearance|streamcore|full [--bytes n] [--initial-rate-mbps n] [--out path]");
+        Console.WriteLine("      Local single-run attribution (both endpoints/share one process, not a gate benchmark): synthetic TCP terminator,");
+        Console.WriteLine("      synthetic 1439B appearance datagrams, StreamCore over loopback UDP, or kernel-TCP-listener entry -> shared session full path.");
         return 0;
     }
 
