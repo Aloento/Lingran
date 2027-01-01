@@ -41,6 +41,8 @@ public static class WeakNetBench
         public double RepairBytesPerSecond = 8 << 20;
         public int RepairBytesPerReport = 8 << 10;
         public int RepairMaxPerReport = 4;
+        public int RepairRedundancyRows = 1;
+        public double RepairRedundancyMinLoss = 0.03;
         public int RepairMinIntervalMs = 25;
         public double RepairSettleRttFraction = 0.5;
         public double FailureTarget = 0.02;
@@ -96,7 +98,9 @@ public static class WeakNetBench
                 case "--timer-reports": o.LoopDrivenReports = false; break;
                 case "--repair-bytes-per-second": o.RepairBytesPerSecond = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--repair-bytes-per-report": o.RepairBytesPerReport = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
-                case "--repair-max-per-report": o.RepairMaxPerReport = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+        case "--repair-max-per-report": o.RepairMaxPerReport = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+        case "--repair-redundancy": o.RepairRedundancyRows = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+        case "--repair-redundancy-min-loss": o.RepairRedundancyMinLoss = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--repair-min-ms": o.RepairMinIntervalMs = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--repair-settle-rtt-fraction": o.RepairSettleRttFraction = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--failure-target": o.FailureTarget = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
@@ -172,6 +176,8 @@ public static class WeakNetBench
             RepairBytesPerSecond = checked((int)Math.Round(o.RepairBytesPerSecond)),
             RepairBytesPerReport = o.RepairBytesPerReport,
             RepairMaxPerReport = o.RepairMaxPerReport,
+            RepairRedundancyRows = o.RepairRedundancyRows,
+            RepairRedundancyMinLoss = o.RepairRedundancyMinLoss,
             RepairMinIntervalMs = o.RepairMinIntervalMs,
             RepairSettleRttFraction = o.RepairSettleRttFraction,
             // auto/on try Linux sendmmsg/recvmmsg when available and transparently fall back to managed sends on
@@ -753,7 +759,7 @@ public static class WeakNetBench
             latencyP50Ms = p50,
             latencyP95Ms = p95,
             latencyMaxMs = max,
-            config = new { o.Mode, o.BatchIo, o.LinkMbps, o.RateMbps, o.RttMs, o.LossPct, o.ReverseLossPct, o.BytesMiB, o.WarmupMiB, o.ChunkKiB, o.QueueKiB, o.Parity, o.ParityRows, o.MaxParityRows, o.ExtraRepairRows, o.InitialLossEstimate, o.ReportMs, o.LoopDrivenReports, o.RepairBytesPerSecond, o.RepairBytesPerReport, o.RepairMaxPerReport, o.RepairMinIntervalMs, o.RepairSettleRttFraction, o.FailureTarget, o.LossEwmaAlpha, o.LossMinDeltaPackets, o.ProbeRows, o.FlowWindowRttFactor, o.FlowWindowMinKiB, o.TailFlushMs, o.BurstPackets, o.FloorMbps, o.Seed },
+            config = new { o.Mode, o.BatchIo, o.LinkMbps, o.RateMbps, o.RttMs, o.LossPct, o.ReverseLossPct, o.BytesMiB, o.WarmupMiB, o.ChunkKiB, o.QueueKiB, o.Parity, o.ParityRows, o.MaxParityRows, o.ExtraRepairRows, o.InitialLossEstimate, o.ReportMs, o.LoopDrivenReports, o.RepairBytesPerSecond, o.RepairBytesPerReport, o.RepairMaxPerReport, o.RepairMinIntervalMs, o.RepairSettleRttFraction, o.RepairRedundancyRows, o.RepairRedundancyMinLoss, o.FailureTarget, o.LossEwmaAlpha, o.LossMinDeltaPackets, o.ProbeRows, o.FlowWindowRttFactor, o.FlowWindowMinKiB, o.TailFlushMs, o.BurstPackets, o.FloorMbps, o.Seed },
             client = clientStats,
             server = serverStats,
             network = networkSnapshot,
