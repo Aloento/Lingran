@@ -62,7 +62,8 @@ public static class StreamCoreTlsSecurity
             StreamCoreDuplexSession session;
             try
             {
-                session = new StreamCoreDuplexSession(connectedUdpSocket, context, options.ProtocolConfig);
+                session = new StreamCoreDuplexSession(connectedUdpSocket, context, options.ProtocolConfig, leaveOpen: false,
+                    requireReportAuthentication: true);
             }
             catch (OperationCanceledException)
             {
@@ -131,7 +132,8 @@ public static class StreamCoreTlsSecurity
             StreamCoreDuplexSession session;
             try
             {
-                session = new StreamCoreDuplexSession(transport, context, options.ProtocolConfig);
+                session = new StreamCoreDuplexSession(transport, context, options.ProtocolConfig, leaveTransportOpen: false,
+                    requireReportAuthentication: true);
             }
             catch (OperationCanceledException)
             {
@@ -177,7 +179,8 @@ public static class StreamCoreTlsSecurity
             StreamCoreDuplexSession session;
             try
             {
-                session = new StreamCoreDuplexSession(transport, context, options.ProtocolConfig);
+                session = new StreamCoreDuplexSession(transport, context, options.ProtocolConfig, leaveTransportOpen: false,
+                    requireReportAuthentication: true);
             }
             catch (OperationCanceledException)
             {

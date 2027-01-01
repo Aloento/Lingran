@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading.Channels;
@@ -46,9 +47,15 @@ public sealed record FakeTcpAppearanceTransportStats(
 /// for a single caller thread concurrently with the receive side and the internal ordered send pump.
 /// </summary>
 public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTransport, IStreamCoreSyncSendTransport,
-    IStreamCoreFairRateRequiredTransport, IStreamCoreClosedAwareTransport
+    IStreamCoreFairRateRequiredTransport, IStreamCoreClosedAwareTransport, IStreamCoreSyncBatchReceiveTransport
 {
     private sealed record OutboundItem(byte[] Packet, int PayloadLength);
+    private readonly struct InboundItem
+    {
+        public InboundItem(byte[] buffer, int length) { Buffer = buffer; Length = length; }
+        public byte[] Buffer { get; }
+        public int Length { get; }
+    }
 
     private readonly FakeTcpAppearanceSessionOptions _options;
     private readonly Action<byte[]> _sendPacket;
@@ -58,7 +65,8 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
     private readonly CancellationTokenSource _receiveStop = new();
     private readonly object _sequenceGate = new();
     private readonly object _inboundGate = new();
-    private readonly Queue<byte[]> _inbound = new();
+    private readonly Queue<InboundItem> _inbound = new();
+    private int _inboundQueued;
     private readonly SemaphoreSlim _inboundSignal = new(0, int.MaxValue);
     private uint _sendSequence;
     private uint _acknowledgmentSequence;
@@ -202,14 +210,22 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
     {
         lock (_inboundGate)
         {
+            int discarded = 0;
+            long discardedBytes = 0;
             while (_inbound.Count > 0)
             {
-                byte[] payload = _inbound.Dequeue();
-                _inboundBytes -= payload.Length;
-                Interlocked.Increment(ref _discardedDatagrams);
-                Interlocked.Add(ref _discardedBytes, payload.Length);
+                InboundItem item = _inbound.Dequeue();
+                ArrayPool<byte>.Shared.Return(item.Buffer);
+                discarded++;
+                discardedBytes += item.Length;
             }
+            _inboundQueued = 0;
             _inboundBytes = 0;
+            if (discarded > 0)
+            {
+                Interlocked.Add(ref _discardedDatagrams, discarded);
+                Interlocked.Add(ref _discardedBytes, discardedBytes);
+            }
         }
     }
 
@@ -219,45 +235,29 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
         if (IsClosed) return false;
         lock (_sequenceGate) _acknowledgmentSequence = unchecked(sequenceNumber + (uint)payload.Length);
         if (payload.Length == 0) return true;
+        byte[] rented = ArrayPool<byte>.Shared.Rent(payload.Length);
+        payload.CopyTo(rented);
         lock (_inboundGate)
         {
-            if (_inbound.Count >= _options.MaxInboundDatagrams || _inboundBytes + payload.Length > _options.MaxInboundBytes)
+            if (IsClosed)
             {
+                ArrayPool<byte>.Shared.Return(rented);
+                return false;
+            }
+            if (_inboundQueued >= _options.MaxInboundDatagrams || _inboundBytes + payload.Length > _options.MaxInboundBytes)
+            {
+                ArrayPool<byte>.Shared.Return(rented);
                 Interlocked.Increment(ref _droppedInboundFull);
                 return false;
             }
-            _inbound.Enqueue(payload.ToArray());
+            _inbound.Enqueue(new InboundItem(rented, payload.Length));
+            _inboundQueued++;
             _inboundBytes += payload.Length;
         }
         Interlocked.Increment(ref _datagramsReceived);
         Interlocked.Add(ref _bytesReceived, payload.Length);
         _inboundSignal.Release();
         return true;
-    }
-
-    public async ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (Volatile.Read(ref _peerAborted) != 0) throw new IOException("The fake-TCP appearance session was reset by its peer.");
-        using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _receiveStop.Token);
-        while (true)
-        {
-            await _inboundSignal.WaitAsync(linked.Token).ConfigureAwait(false);
-            byte[]? payload = null;
-            lock (_inboundGate)
-            {
-                if (_inbound.Count > 0)
-                {
-                    payload = _inbound.Dequeue();
-                    _inboundBytes -= payload.Length;
-                }
-            }
-            if (payload is null) continue;
-            if (payload.Length > buffer.Length)
-                throw new InvalidOperationException($"The receive buffer ({buffer.Length} bytes) is smaller than the delivered datagram ({payload.Length} bytes).");
-            payload.AsSpan().CopyTo(buffer.Span);
-            return payload.Length;
-        }
     }
 
     /// <summary>Marks a peer RST: buffered datagrams are discarded and waiting receives fail.</summary>
@@ -268,6 +268,93 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
         _pumpCts.Cancel();
         _outbound.Writer.TryComplete(new IOException("The fake-TCP appearance session was reset by its peer."));
         _receiveStop.Cancel();
+        // Wake synchronous batch receivers; they re-check the closed flags above before waiting again.
+        _inboundSignal.Release(2);
+    }
+
+    /// <summary>Sends an explicit RST for this flow to the peer (used when a pending handshake expires).</summary>
+    public void SendReset()
+    {
+        try
+        {
+            byte[] packet;
+            lock (_sequenceGate)
+            {
+                packet = FakeTcpAppearanceCodec.BuildPacket(_options.LocalEndPoint, _options.RemoteEndPoint,
+                    _sendSequence, _acknowledgmentSequence, FastTcpFlags.Rst | FastTcpFlags.Ack, default, _options.ReceiveWindow);
+            }
+            _sendPacket(packet);
+        }
+        catch (Exception) { }
+    }
+
+    public async ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (Volatile.Read(ref _peerAborted) != 0) throw new IOException("The fake-TCP appearance session was reset by its peer.");
+        using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _receiveStop.Token);
+        while (true)
+        {
+            await _inboundSignal.WaitAsync(linked.Token).ConfigureAwait(false);
+            InboundItem item = default;
+            bool got = false;
+            lock (_inboundGate)
+            {
+                if (_inbound.Count > 0)
+                {
+                    item = _inbound.Dequeue();
+                    _inboundQueued--;
+                    _inboundBytes -= item.Length;
+                    got = true;
+                }
+            }
+            if (!got) continue;
+            try
+            {
+                if (item.Length > buffer.Length)
+                    throw new InvalidOperationException($"The receive buffer ({buffer.Length} bytes) is smaller than the delivered datagram ({item.Length} bytes).");
+                item.Buffer.AsSpan(0, item.Length).CopyTo(buffer.Span);
+                return item.Length;
+            }
+            finally { ArrayPool<byte>.Shared.Return(item.Buffer); }
+        }
+    }
+
+    /// <summary>
+    /// Synchronous zero-copy batch receive for the StreamCore shared-batch loop. Returns pooled-buffer leases up to
+    /// destination.Length; each lease must be released exactly once through <see cref="Release"/> or
+    /// <see cref="StreamCoreInboundDatagram.Release"/>. Close/peer-RST wakes a blocked receiver and fails closed.
+    /// </summary>
+    public int ReceiveBatch(StreamCoreInboundDatagram[] destination, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        if (destination.Length == 0) throw new ArgumentException("Destination must hold at least one datagram.", nameof(destination));
+        cancellationToken.ThrowIfCancellationRequested();
+        while (true)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (Volatile.Read(ref _peerAborted) != 0) throw new IOException("The fake-TCP appearance session was reset by its peer.");
+            int count = 0;
+            lock (_inboundGate)
+            {
+                while (count < destination.Length && _inbound.Count > 0)
+                {
+                    InboundItem item = _inbound.Dequeue();
+                    _inboundQueued--;
+                    _inboundBytes -= item.Length;
+                    destination[count++] = new StreamCoreInboundDatagram(this, item.Buffer, item.Length);
+                }
+            }
+            if (count > 0) return count;
+            _inboundSignal.Wait(cancellationToken);
+        }
+    }
+
+    /// <summary>Returns the pooled buffer behind a batch-receive lease.</summary>
+    public void Release(StreamCoreInboundDatagram datagram)
+    {
+        byte[]? buffer = datagram.Buffer;
+        if (buffer is not null) ArrayPool<byte>.Shared.Return(buffer);
     }
 
     public async ValueTask DisposeAsync()
@@ -280,5 +367,6 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
         DrainOutbound();
         ClearInbound();
         _receiveStop.Cancel();
+        _inboundSignal.Release(2);
     }
 }

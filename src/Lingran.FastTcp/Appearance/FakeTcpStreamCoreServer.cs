@@ -10,33 +10,54 @@ public sealed record FakeTcpStreamCoreAcceptedSession(
 
 /// <summary>
 /// Glue between the fake-TCP appearance server and the existing StreamCore cookie-handshake server. Accepted
-/// pseudo-TCP transports remain owned by this server until the caller takes them; the caller then passes the transport
-/// and session context to StreamCore.Security (CreateServerAsync) and the existing TLS 1.3 / TS1Q / TcpExit path.
+/// pseudo-TCP transports are handed off as soon as Accept is sent. Because Accept travels over the unreliable
+/// appearance channel, a per-flow bounded replay entry intercepts retransmitted valid-cookie Hello datagrams at the
+/// appearance layer and resends Accept until the first post-handshake datagram proves the client received it; after
+/// the pending window expires without progress the flow is reset (RST) and aborted on the server side as well.
 /// </summary>
 public sealed class FakeTcpStreamCoreServer : IAsyncDisposable
 {
+    private sealed class AcceptReplay
+    {
+        public required byte[] Response;
+        public required long ExpiresAtMs;
+    }
+
     private readonly FakeTcpAppearanceServer _appearance;
     private readonly StreamCoreHandshakeServer _handshake;
     private readonly Channel<FakeTcpStreamCoreAcceptedSession> _accepted = Channel.CreateUnbounded<FakeTcpStreamCoreAcceptedSession>();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Task _acceptLoop;
+    private readonly Task _replayLoop;
     private readonly List<Task> _handshakeTasks = [];
+    private readonly Dictionary<FakeTcpAppearanceSessionTransport, AcceptReplay> _replays = new();
+    private readonly object _replaysGate = new();
+    private readonly int _pendingHandshakeTimeoutMs;
     private readonly object _tasksGate = new();
     private int _disposed;
-    private long _handshakeDrops;
+    private long _handshakeDrops, _handshakeAcceptReplays, _handshakeTimeouts, _handshakeCompletions;
     private Exception? _lastHandshakeError;
 
     public FakeTcpStreamCoreServer(FakeTcpAppearanceServerOptions options, Action<byte[]> sendPacket,
         StreamCoreHandshakeServerOptions? handshakeOptions = null)
     {
+        _pendingHandshakeTimeoutMs = (handshakeOptions ?? new StreamCoreHandshakeServerOptions()).PendingHandshakeTimeoutMs;
         _appearance = new FakeTcpAppearanceServer(options, sendPacket);
+        _appearance.DataPacketInterceptor = InterceptDataPacket;
         _handshake = new StreamCoreHandshakeServer(handshakeOptions);
         _acceptLoop = Task.Run(AcceptLoopAsync);
+        _replayLoop = Task.Run(ReplayLoopAsync);
     }
 
     public FakeTcpAppearanceServer Appearance => _appearance;
     public StreamCoreHandshakeServer HandshakeServer => _handshake;
     public long HandshakeDroppedDatagrams => Interlocked.Read(ref _handshakeDrops);
+    /// <summary>Accept frames resent in response to duplicate valid-cookie Hello retransmissions while pending.</summary>
+    public long HandshakeAcceptReplays => Interlocked.Read(ref _handshakeAcceptReplays);
+    /// <summary>Pending handshakes that never produced a post-handshake datagram and were reset and aborted.</summary>
+    public long HandshakeTimeouts => Interlocked.Read(ref _handshakeTimeouts);
+    /// <summary>Handshakes completed by observing the first post-handshake datagram.</summary>
+    public long HandshakeCompletions => Interlocked.Read(ref _handshakeCompletions);
     public Exception? LastHandshakeError => Volatile.Read(ref _lastHandshakeError);
 
     public void ProcessIncomingPacket(ReadOnlyMemory<byte> raw, bool loopbackHint = false)
@@ -70,6 +91,7 @@ public sealed class FakeTcpStreamCoreServer : IAsyncDisposable
             while (!_lifetime.IsCancellationRequested)
             {
                 int length = await client.Transport.ReceiveAsync(buffer, _lifetime.Token).ConfigureAwait(false);
+                if (length <= 0) continue;
                 StreamCoreHandshakeDecision decision = _handshake.ProcessDatagram(buffer.AsSpan(0, length), client.RemoteEndPoint, Environment.TickCount64, response);
                 if (decision.Action == StreamCoreHandshakeAction.Drop)
                 {
@@ -79,8 +101,30 @@ public sealed class FakeTcpStreamCoreServer : IAsyncDisposable
                 await client.Transport.SendAsync(response.AsMemory(0, decision.ResponseLength), _lifetime.Token).ConfigureAwait(false);
                 if (decision.Action == StreamCoreHandshakeAction.SendAccept && decision.AcceptedContext is { } context)
                 {
-                    var accepted = new FakeTcpStreamCoreAcceptedSession(client.Transport, context, client.RemoteEndPoint, client.LocalEndPoint);
-                    if (_accepted.Writer.TryWrite(accepted)) { handedOff = true; return; }
+                    if (!_handshake.TryTakePending(context.SessionId, out StreamCoreSessionContext taken))
+                    {
+                        client.Transport.SendReset();
+                        return;
+                    }
+                    byte[] replay = response.AsSpan(0, decision.ResponseLength).ToArray();
+                    lock (_replaysGate)
+                    {
+                        _replays[client.Transport] = new AcceptReplay
+                        {
+                            Response = replay,
+                            ExpiresAtMs = Environment.TickCount64 + _pendingHandshakeTimeoutMs,
+                        };
+                    }
+                    var accepted = new FakeTcpStreamCoreAcceptedSession(client.Transport, taken, client.RemoteEndPoint, client.LocalEndPoint);
+                    if (_accepted.Writer.TryWrite(accepted))
+                    {
+                        handedOff = true;
+                    }
+                    else
+                    {
+                        lock (_replaysGate) _replays.Remove(client.Transport);
+                        client.Transport.SendReset();
+                    }
                     return;
                 }
             }
@@ -97,18 +141,80 @@ public sealed class FakeTcpStreamCoreServer : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Appearance-layer interceptor for an accepted flow. Duplicate valid-cookie Hello retransmissions are consumed
+    /// and answered with the identical signed Accept payload; any other datagram is the first post-handshake data and
+    /// completes the replay window, then continues into the transport FIFO untouched.
+    /// </summary>
+    private bool InterceptDataPacket(FakeTcpAppearanceSessionTransport transport, ReadOnlyMemory<byte> payload)
+    {
+        AcceptReplay? replay;
+        lock (_replaysGate) _replays.TryGetValue(transport, out replay);
+        if (replay is null) return false;
+        if (!IsHelloDatagram(payload.Span))
+        {
+            lock (_replaysGate) _replays.Remove(transport);
+            Interlocked.Increment(ref _handshakeCompletions);
+            return false;
+        }
+        if (Environment.TickCount64 >= replay.ExpiresAtMs) return false;
+        try
+        {
+            transport.Send(replay.Response);
+            Interlocked.Increment(ref _handshakeAcceptReplays);
+        }
+        catch (Exception) { }
+        return true;
+    }
+
+    private async Task ReplayLoopAsync()
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(25));
+            while (await timer.WaitForNextTickAsync(_lifetime.Token).ConfigureAwait(false))
+            {
+                List<FakeTcpAppearanceSessionTransport>? expired = null;
+                long nowMs = Environment.TickCount64;
+                lock (_replaysGate)
+                {
+                    foreach (KeyValuePair<FakeTcpAppearanceSessionTransport, AcceptReplay> pair in _replays)
+                        if (nowMs >= pair.Value.ExpiresAtMs) (expired ??= []).Add(pair.Key);
+                    if (expired is not null) foreach (FakeTcpAppearanceSessionTransport transport in expired) _replays.Remove(transport);
+                }
+                if (expired is null) continue;
+                foreach (FakeTcpAppearanceSessionTransport transport in expired)
+                {
+                    Interlocked.Increment(ref _handshakeTimeouts);
+                    transport.SendReset();
+                    // The caller owns the accepted transport; abort it so its TLS handshake fails promptly instead
+                    // of waiting for a full handshake timeout after the client has already been reset.
+                    transport.AbortFromPeer();
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private static bool IsHelloDatagram(ReadOnlySpan<byte> datagram)
+        => datagram.Length >= 4 && datagram[0] == (byte)'T' && datagram[1] == (byte)'S'
+            && datagram[2] == StreamCoreWire.Version && datagram[3] == (byte)StreamCorePacketKind.Hello;
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _lifetime.Cancel();
         _accepted.Writer.TryComplete();
+        _appearance.DataPacketInterceptor = null;
         try { await _appearance.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
         try { await _acceptLoop.ConfigureAwait(false); } catch (Exception) { }
+        try { await _replayLoop.ConfigureAwait(false); } catch (Exception) { }
         Task[] tasks;
         lock (_tasksGate) tasks = [.. _handshakeTasks];
         foreach (Task task in tasks) { try { await task.ConfigureAwait(false); } catch (Exception) { } }
         while (_accepted.Reader.TryRead(out FakeTcpStreamCoreAcceptedSession? pending))
             try { await pending.Transport.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+        lock (_replaysGate) _replays.Clear();
         _handshake.Dispose();
         _lifetime.Dispose();
     }

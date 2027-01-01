@@ -90,6 +90,9 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
     public long FinPackets => Interlocked.Read(ref _fins);
     public long PendingLimitDrops => Interlocked.Read(ref _pendingLimitDrops);
     public int ActiveTransportCount { get { lock (_gate) return _sessions.Values.Count(item => item.Transport is not null); } }
+    /// <summary>Optional StreamCore glue hook: invoked for every appearance data packet of an existing session before
+    /// it enters the transport FIFO. Returning true consumes the packet (for example, to replay a lost handshake Accept).</summary>
+    internal Func<FakeTcpAppearanceSessionTransport, ReadOnlyMemory<byte>, bool>? DataPacketInterceptor { get; set; }
 
     public async ValueTask<FakeTcpAppearanceAcceptedClient> AcceptAsync(CancellationToken cancellationToken = default)
         => await _accepted.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
@@ -161,6 +164,7 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
                 }
             }
             if (transport is null) return;
+            if (DataPacketInterceptor?.Invoke(transport, packet.Payload) == true) return;
             transport.DeliverPayload(packet.Payload.Span, packet.SequenceNumber);
             if (fresh)
             {

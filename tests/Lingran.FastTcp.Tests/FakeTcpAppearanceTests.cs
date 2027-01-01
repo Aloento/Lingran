@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -19,9 +20,18 @@ internal sealed class AppearanceWirePump
     private int _symbolPacketsSeen, _droppedSymbolPackets, _deliveredToServer, _deliveredToClient;
     public int DropEveryNthSymbol { get; init; }
     public int SymbolPayloadBytes { get; init; }
+    /// <summary>Optional targeted drop after symbol-loss filtering; return true to drop the packet.</summary>
+    public Func<byte[], bool>? DropToServer { get; set; }
+    public Func<byte[], bool>? DropToClient { get; set; }
+    /// <summary>Observes each downstream packet before delivery (e.g. to arm a loss scenario).</summary>
+    public Action<byte[]>? ObserveToClient { get; set; }
+    /// <summary>Number of additional copies delivered downstream (duplicate packet scenarios).</summary>
+    public Func<byte[], int>? ExtraDeliveriesToClient { get; set; }
     public Action<ReadOnlyMemory<byte>>? DeliverToServer { get; set; }
     public Action<ReadOnlyMemory<byte>>? DeliverToClient { get; set; }
     public int DroppedSymbolPackets => Volatile.Read(ref _droppedSymbolPackets);
+    private int _droppedByHook;
+    public int DroppedByHook => Volatile.Read(ref _droppedByHook);
     public int DeliveredToServer => Volatile.Read(ref _deliveredToServer);
     public int DeliveredToClient => Volatile.Read(ref _deliveredToClient);
     public void ClientSend(byte[] packet) => _toServer.Enqueue(packet);
@@ -31,7 +41,20 @@ internal sealed class AppearanceWirePump
     {
         if (DropEveryNthSymbol <= 0 || SymbolPayloadBytes <= 0) return false;
         if (!FakeTcpAppearanceCodec.TryParse(raw, out FastTcpPacket packet, out _)) return false;
-        if (!FakeTcpAppearanceCodec.IsAppearanceData(packet) || packet.Payload.Length != SymbolPayloadBytes) return false;
+        if (!FakeTcpAppearanceCodec.IsAppearanceData(packet)) return false;
+        ReadOnlySpan<byte> streamCore = packet.Payload.Span;
+        if (streamCore.Length < 4 || streamCore[0] != (byte)'T' || streamCore[1] != (byte)'S') return false;
+        int headerBytes = streamCore[2] switch
+        {
+            StreamCoreWire.Version => StreamCoreWire.HeaderBytes,
+            StreamCoreWire.Version3 => StreamCoreWire.CompactHeaderBytes,
+            _ => 0,
+        };
+        if (headerBytes == 0) return false;
+        byte kind = streamCore[3];
+        if (kind is not ((byte)StreamCorePacketKind.Data or (byte)StreamCorePacketKind.Parity or (byte)StreamCorePacketKind.RepairData))
+            return false;
+        if (streamCore.Length - headerBytes != SymbolPayloadBytes) return false;
         int seen = Interlocked.Increment(ref _symbolPacketsSeen);
         if (seen % DropEveryNthSymbol != 0) return false;
         Interlocked.Increment(ref _droppedSymbolPackets);
@@ -46,13 +69,30 @@ internal sealed class AppearanceWirePump
             while (_toClient.TryDequeue(out byte[]? downstream))
             {
                 did = true;
+                ObserveToClient?.Invoke(downstream);
+                if (DropToClient?.Invoke(downstream) == true)
+                {
+                    Interlocked.Increment(ref _droppedByHook);
+                    continue;
+                }
                 Interlocked.Increment(ref _deliveredToClient);
                 DeliverToClient?.Invoke(downstream);
+                int extra = ExtraDeliveriesToClient?.Invoke(downstream) ?? 0;
+                for (int copy = 0; copy < extra; copy++)
+                {
+                    Interlocked.Increment(ref _deliveredToClient);
+                    DeliverToClient?.Invoke(downstream);
+                }
             }
             while (_toServer.TryDequeue(out byte[]? upstream))
             {
                 did = true;
                 if (ShouldDropForward(upstream)) continue;
+                if (DropToServer?.Invoke(upstream) == true)
+                {
+                    Interlocked.Increment(ref _droppedByHook);
+                    continue;
+                }
                 Interlocked.Increment(ref _deliveredToServer);
                 DeliverToServer?.Invoke(upstream);
             }
@@ -234,6 +274,48 @@ public sealed class FakeTcpAppearanceTests
         return buffer;
     }
 
+    private static bool IsStreamCoreKind(FastTcpPacket packet, StreamCorePacketKind kind)
+    {
+        ReadOnlySpan<byte> payload = packet.Payload.Span;
+        return payload.Length >= 4 && payload[0] == (byte)'T' && payload[1] == (byte)'S'
+            && payload[2] is StreamCoreWire.Version or StreamCoreWire.Version3 && payload[3] == (byte)kind;
+    }
+
+    private static async Task RunAppearanceTlsEchoAsync(
+        FakeTcpStreamCoreServer server, FakeTcpAppearanceClient client, AppearanceWirePump wire,
+        StreamCoreTlsServerOptions serverOptions, StreamCoreTlsClientOptions clientOptions,
+        ushort localPort, byte[] payload, CancellationTokenSource cts)
+    {
+        wire.DeliverToServer = raw => server.ProcessIncomingPacket(raw);
+        wire.DeliverToClient = raw => client.ProcessIncomingPacket(raw);
+        Task pump = wire.RunAsync(cts.Token);
+        try
+        {
+            var (clientTlsTask, serverTlsTask, _) = await StartTlsAsync(server, client, serverOptions, clientOptions, localPort, cts.Token);
+            await using StreamCoreTlsSession clientTls = await clientTlsTask.WaitAsync(cts.Token);
+            await using StreamCoreTlsSession serverTls = await serverTlsTask.WaitAsync(cts.Token);
+            Assert.Equal(SslProtocols.Tls13, clientTls.SslProtocol);
+            Assert.Equal(SslProtocols.Tls13, serverTls.SslProtocol);
+            Assert.Equal(StreamCoreTlsProtocol.AlpnText, clientTls.NegotiatedApplicationProtocol.ToString());
+            Assert.Equal("fake-tcp-v2-device", serverTls.Identity!.Label);
+            await clientTls.WriteAsync(payload, cts.Token);
+            await clientTls.FlushAsync(cts.Token);
+            byte[] received = await ReadExactAsync(serverTls, payload.Length, cts.Token);
+            Assert.Equal(payload, received);
+            await serverTls.WriteAsync(received, cts.Token);
+            await serverTls.FlushAsync(cts.Token);
+            byte[] echoed = await ReadExactAsync(clientTls, payload.Length, cts.Token);
+            Assert.Equal(payload, echoed);
+            Assert.True(clientTlsTask.IsCompletedSuccessfully);
+            Assert.True(serverTlsTask.IsCompletedSuccessfully);
+        }
+        finally
+        {
+            cts.Cancel();
+            try { await pump; } catch (OperationCanceledException) { }
+        }
+    }
+
     [Fact]
     public void CoverResponder_UnauthenticatedSynGetsStaticHttpCover_AndNoSession()
     {
@@ -337,7 +419,7 @@ public sealed class FakeTcpAppearanceTests
             ReportIntervalMs = 5, InitialRateMbps = 50, TailFlushMs = 5,
         };
         protocol.Validate();
-        var wire = new AppearanceWirePump { DropEveryNthSymbol = 13, SymbolPayloadBytes = protocol.PacketWireBytes };
+        var wire = new AppearanceWirePump { DropEveryNthSymbol = 13, SymbolPayloadBytes = protocol.SymbolBytes };
         await using var server = new FakeTcpStreamCoreServer(new FakeTcpAppearanceServerOptions
         {
             ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = true,
@@ -390,6 +472,154 @@ public sealed class FakeTcpAppearanceTests
         Assert.True(wire.DeliveredToServer > 0);
         Assert.True(clientTlsTask.IsCompletedSuccessfully);
         Assert.True(serverTlsTask.IsCompletedSuccessfully);
+        cts.Cancel();
+        try { await pump; } catch (OperationCanceledException) { }
+    }
+
+    [Fact]
+    public async Task Handshake_FirstAcceptLost_ReplaysOnRetransmittedHelloAndCompletesTls()
+    {
+        using var pki = new FastTcpTestPki("localhost");
+        var store = new InMemoryBearerTokenStore();
+        var tokens = new BearerTokenService(store);
+        using IssuedBearerToken issued = await tokens.IssueAsync("fake-tcp-v2-device", TimeSpan.FromMinutes(10));
+        string token = issued.RevealSecret();
+        byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
+        var protocol = new ProtocolConfig { K = 16, SymbolBytes = 1200, MtuBytes = 1300, AdaptiveMaxBaseParityRows = 8, ReportIntervalMs = 5, InitialRateMbps = 50, TailFlushMs = 5 };
+        protocol.Validate();
+        var wire = new AppearanceWirePump();
+        int acceptsObserved = 0;
+        wire.DropToClient = raw =>
+        {
+            if (!FakeTcpAppearanceCodec.TryParse(raw, out FastTcpPacket packet, out _)) return false;
+            if (!FakeTcpAppearanceCodec.IsAppearanceData(packet) || !IsStreamCoreKind(packet, StreamCorePacketKind.Accept)) return false;
+            return Interlocked.Increment(ref acceptsObserved) == 1;
+        };
+        await using var server = new FakeTcpStreamCoreServer(new FakeTcpAppearanceServerOptions { ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = true }, wire.ServerSend);
+        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = admissionKey }, wire.ClientSend);
+        var clientOptions = new StreamCoreTlsClientOptions { TargetHost = "localhost", TrustRoots = [pki.Root], BearerToken = token, ProtocolConfig = protocol, HandshakeTimeout = TimeSpan.FromSeconds(10), AdmissionTimeout = TimeSpan.FromSeconds(10) };
+        var serverOptions = new StreamCoreTlsServerOptions { ServerCertificate = pki.Leaf, Authenticator = tokens, ProtocolConfig = protocol, HandshakeTimeout = TimeSpan.FromSeconds(10), AdmissionTimeout = TimeSpan.FromSeconds(10) };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await RunAppearanceTlsEchoAsync(server, client, wire, serverOptions, clientOptions, 42011, RandomNumberGenerator.GetBytes(4096), cts);
+        Assert.True(acceptsObserved >= 2, "Expected the lost Accept to be replayed on a retransmitted cookie Hello.");
+        Assert.True(server.HandshakeAcceptReplays > 0);
+        Assert.Equal(1, wire.DroppedByHook);
+    }
+
+    [Fact]
+    public async Task Handshake_FirstPostAcceptDataLost_RecoversViaParityAndCompletesTls()
+    {
+        using var pki = new FastTcpTestPki("localhost");
+        var store = new InMemoryBearerTokenStore();
+        var tokens = new BearerTokenService(store);
+        using IssuedBearerToken issued = await tokens.IssueAsync("fake-tcp-v2-device", TimeSpan.FromMinutes(10));
+        string token = issued.RevealSecret();
+        byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
+        var protocol = new ProtocolConfig { K = 16, SymbolBytes = 1200, MtuBytes = 1300, AdaptiveMaxBaseParityRows = 8, ReportIntervalMs = 5, InitialRateMbps = 50, TailFlushMs = 5 };
+        protocol.Validate();
+        var wire = new AppearanceWirePump();
+        bool acceptDelivered = false;
+        int droppedData = 0;
+        wire.ObserveToClient = raw =>
+        {
+            if (FakeTcpAppearanceCodec.TryParse(raw, out FastTcpPacket packet, out _)
+                && FakeTcpAppearanceCodec.IsAppearanceData(packet) && IsStreamCoreKind(packet, StreamCorePacketKind.Accept))
+                acceptDelivered = true;
+        };
+        wire.DropToServer = raw =>
+        {
+            if (!acceptDelivered) return false;
+            if (!FakeTcpAppearanceCodec.TryParse(raw, out FastTcpPacket packet, out _)) return false;
+            if (!FakeTcpAppearanceCodec.IsAppearanceData(packet) || !IsStreamCoreKind(packet, StreamCorePacketKind.Data)) return false;
+            if (droppedData != 0) return false;
+            droppedData = 1;
+            return true;
+        };
+        await using var server = new FakeTcpStreamCoreServer(new FakeTcpAppearanceServerOptions { ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = true }, wire.ServerSend);
+        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = admissionKey }, wire.ClientSend);
+        var clientOptions = new StreamCoreTlsClientOptions { TargetHost = "localhost", TrustRoots = [pki.Root], BearerToken = token, ProtocolConfig = protocol, HandshakeTimeout = TimeSpan.FromSeconds(10), AdmissionTimeout = TimeSpan.FromSeconds(10) };
+        var serverOptions = new StreamCoreTlsServerOptions { ServerCertificate = pki.Leaf, Authenticator = tokens, ProtocolConfig = protocol, HandshakeTimeout = TimeSpan.FromSeconds(10), AdmissionTimeout = TimeSpan.FromSeconds(10) };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await RunAppearanceTlsEchoAsync(server, client, wire, serverOptions, clientOptions, 42012, RandomNumberGenerator.GetBytes(4096), cts);
+        Assert.Equal(1, droppedData);
+        Assert.Equal(1, wire.DroppedByHook);
+    }
+
+    [Fact]
+    public async Task Handshake_DuplicateAcceptDeliveredToClient_DoesNotBreakEstablishedSession()
+    {
+        using var pki = new FastTcpTestPki("localhost");
+        var store = new InMemoryBearerTokenStore();
+        var tokens = new BearerTokenService(store);
+        using IssuedBearerToken issued = await tokens.IssueAsync("fake-tcp-v2-device", TimeSpan.FromMinutes(10));
+        string token = issued.RevealSecret();
+        byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
+        var protocol = new ProtocolConfig { K = 16, SymbolBytes = 1200, MtuBytes = 1300, AdaptiveMaxBaseParityRows = 8, ReportIntervalMs = 5, InitialRateMbps = 50, TailFlushMs = 5 };
+        protocol.Validate();
+        var wire = new AppearanceWirePump();
+        int duplicated = 0;
+        wire.ExtraDeliveriesToClient = raw =>
+        {
+            if (!FakeTcpAppearanceCodec.TryParse(raw, out FastTcpPacket packet, out _)) return 0;
+            if (!FakeTcpAppearanceCodec.IsAppearanceData(packet) || !IsStreamCoreKind(packet, StreamCorePacketKind.Accept)) return 0;
+            return Interlocked.Exchange(ref duplicated, 1) == 0 ? 1 : 0;
+        };
+        await using var server = new FakeTcpStreamCoreServer(new FakeTcpAppearanceServerOptions { ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = true }, wire.ServerSend);
+        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = admissionKey }, wire.ClientSend);
+        var clientOptions = new StreamCoreTlsClientOptions { TargetHost = "localhost", TrustRoots = [pki.Root], BearerToken = token, ProtocolConfig = protocol, HandshakeTimeout = TimeSpan.FromSeconds(10), AdmissionTimeout = TimeSpan.FromSeconds(10) };
+        var serverOptions = new StreamCoreTlsServerOptions { ServerCertificate = pki.Leaf, Authenticator = tokens, ProtocolConfig = protocol, HandshakeTimeout = TimeSpan.FromSeconds(10), AdmissionTimeout = TimeSpan.FromSeconds(10) };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await RunAppearanceTlsEchoAsync(server, client, wire, serverOptions, clientOptions, 42013, RandomNumberGenerator.GetBytes(4096), cts);
+        Assert.Equal(1, duplicated);
+        Assert.Equal(0, wire.DroppedByHook);
+    }
+
+    [Fact]
+    public async Task Handshake_AllAcceptsLost_TimesOutBoundedlyAndResetsBothSides()
+    {
+        using var pki = new FastTcpTestPki("localhost");
+        var store = new InMemoryBearerTokenStore();
+        var tokens = new BearerTokenService(store);
+        using IssuedBearerToken issued = await tokens.IssueAsync("fake-tcp-v2-device", TimeSpan.FromMinutes(10));
+        string token = issued.RevealSecret();
+        byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
+        var protocol = new ProtocolConfig { K = 16, SymbolBytes = 1200, MtuBytes = 1300, AdaptiveMaxBaseParityRows = 8, ReportIntervalMs = 5, InitialRateMbps = 50, TailFlushMs = 5 };
+        protocol.Validate();
+        var wire = new AppearanceWirePump();
+        int acceptsObserved = 0;
+        wire.DropToClient = raw =>
+        {
+            if (!FakeTcpAppearanceCodec.TryParse(raw, out FastTcpPacket packet, out _)) return false;
+            if (!FakeTcpAppearanceCodec.IsAppearanceData(packet) || !IsStreamCoreKind(packet, StreamCorePacketKind.Accept)) return false;
+            Interlocked.Increment(ref acceptsObserved);
+            return true;
+        };
+        await using var server = new FakeTcpStreamCoreServer(new FakeTcpAppearanceServerOptions { ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = true }, wire.ServerSend,
+            new StreamCoreHandshakeServerOptions { PendingHandshakeTimeoutMs = 250 });
+        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = admissionKey }, wire.ClientSend);
+        wire.DeliverToServer = raw => server.ProcessIncomingPacket(raw);
+        wire.DeliverToClient = raw => client.ProcessIncomingPacket(raw);
+        var clientOptions = new StreamCoreTlsClientOptions { TargetHost = "localhost", TrustRoots = [pki.Root], BearerToken = token, ProtocolConfig = protocol, HandshakeTimeout = TimeSpan.FromSeconds(5), AdmissionTimeout = TimeSpan.FromSeconds(5) };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Task pump = wire.RunAsync(cts.Token);
+        Task<FakeTcpStreamCoreAcceptedSession> acceptTask = server.AcceptAsync(cts.Token).AsTask();
+        FakeTcpAppearanceSessionTransport transport = await client.ConnectAsync(42014, cts.Token);
+        var stopwatch = Stopwatch.StartNew();
+        Exception? failure = await Record.ExceptionAsync(async () =>
+        {
+            await using StreamCoreTlsSession session = await StreamCoreTlsSecurity.CreateClientAsync(transport, clientOptions, cts.Token);
+        });
+        stopwatch.Stop();
+        Assert.NotNull(failure);
+        Assert.IsNotType<TimeoutException>(failure);
+        Assert.True(stopwatch.ElapsedMilliseconds < 1500, $"Expected bounded reset within 1.5 s, took {stopwatch.ElapsedMilliseconds} ms: {failure!.Message}");
+        for (int i = 0; i < 100 && server.HandshakeTimeouts == 0; i++) await Task.Delay(5);
+        Assert.True(acceptsObserved >= 1);
+        Assert.True(server.HandshakeTimeouts >= 1);
+        Assert.True(client.Resets >= 1);
+        Assert.True(acceptTask.IsCompletedSuccessfully);
+        FakeTcpStreamCoreAcceptedSession accepted = await acceptTask;
+        Assert.True(accepted.Transport.IsClosed);
         cts.Cancel();
         try { await pump; } catch (OperationCanceledException) { }
     }

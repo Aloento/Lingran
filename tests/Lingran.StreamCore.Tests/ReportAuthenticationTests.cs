@@ -62,13 +62,15 @@ public sealed class ReportAuthenticationTests
         Assert.Equal(1, h.sender.ReportAuthenticationFailures);
         // Untagged report after authentication was enabled.
         h.sender.ProcessReport(40_000, buffer.AsSpan(0, len).ToArray());
-        Assert.Equal(2, h.sender.ReportAuthenticationFailures);
+        Assert.Equal(1, h.sender.ReportAuthenticationFailures);
+        Assert.Equal(1, h.sender.ReportAuthenticationPreKeyRejections);
         // Truncated tag and trailing extra bytes are both rejected before any state change.
         h.sender.ProcessReport(50_000, valid.AsSpan(0, valid.Length - 1).ToArray());
-        Assert.Equal(3, h.sender.ReportAuthenticationFailures);
+        Assert.Equal(2, h.sender.ReportAuthenticationFailures);
         byte[] extended = valid.Concat(new byte[] { 0 }).ToArray();
         h.sender.ProcessReport(60_000, extended);
-        Assert.Equal(4, h.sender.ReportAuthenticationFailures);
+        Assert.Equal(3, h.sender.ReportAuthenticationFailures);
+        Assert.Equal(1, h.sender.ReportAuthenticationPreKeyRejections);
         Assert.Equal(1, h.sender.ReportsReceived);
         Assert.Equal(0, h.sender.RepairQueueCount);
         // A fresh signed report with the next sequence and valid tag is still accepted.
@@ -76,7 +78,7 @@ public sealed class ReportAuthenticationTests
         int nextLen = h.receiver.BuildReport(nextUnsigned);
         h.sender.ProcessReport(70_000, Signed(nextUnsigned, nextLen));
         Assert.Equal(2, h.sender.ReportsReceived);
-        Assert.Equal(4, h.sender.ReportAuthenticationFailures);
+        Assert.Equal(3, h.sender.ReportAuthenticationFailures);
         // Signing buffer validation and wrong-key verification.
         Assert.Throws<ArgumentException>(() => ReportAuthentication.SignReport(new byte[10], 5, Key));
         Assert.Throws<ArgumentException>(() => ReportAuthentication.SignReport(new byte[len + 16], len, new byte[31]));
@@ -108,7 +110,8 @@ public sealed class ReportAuthenticationTests
         // Same untagged forged END ack after enable is rejected.
         byte[] afterUnsigned = BuildUnsignedReport(h.cfg, h.receiverCtx, 6, WireFormat.FlagEndAcknowledged, 0, h.sender.EndBlockIdExclusive, (ulong)h.sender.GeneratedAppBytes);
         h.sender.ProcessReport(20_000, afterUnsigned.AsSpan(0, StreamCoreWire.ReportLength(0)));
-        Assert.Equal(1, h.sender.ReportAuthenticationFailures);
+        Assert.Equal(0, h.sender.ReportAuthenticationFailures);
+        Assert.Equal(1, h.sender.ReportAuthenticationPreKeyRejections);
         Assert.False(h.sender.PeerEndAcknowledged);
         Assert.False(h.sender.IsFullyDelivered);
         // A signed END ack with sequence 1 is accepted after the reset even though bootstrap saw sequence 5.
@@ -116,13 +119,14 @@ public sealed class ReportAuthenticationTests
         byte[] signedFrame = Signed(signedAck, StreamCoreWire.ReportLength(0));
         // Waiting age/watermark is not needed for ack-only zero-entry report; sender processes ack directly.
         h.sender.ProcessReport(30_000, signedFrame);
-        Assert.Equal(1, h.sender.ReportAuthenticationFailures);
+        Assert.Equal(0, h.sender.ReportAuthenticationFailures);
         Assert.True(h.sender.PeerEndAcknowledged);
         Assert.True(h.sender.IsFullyDelivered);
         // Tampered signed END ack after ack reset cannot blindly be replayed with another sequence.
         byte[] badTag = (byte[])signedFrame.Clone(); badTag[^1] ^= 0x80;
         h.sender.ProcessReport(40_000, badTag);
-        Assert.Equal(2, h.sender.ReportAuthenticationFailures);
+        Assert.Equal(1, h.sender.ReportAuthenticationFailures);
+        Assert.Equal(1, h.sender.ReportAuthenticationPreKeyRejections);
     }
 
     [Fact]
@@ -133,7 +137,8 @@ public sealed class ReportAuthenticationTests
         byte[] flagged = BuildUnsignedReport(h.cfg, h.receiverCtx, 1, 0, 0, 0, 0);
         byte[] preSigned = Signed(flagged, StreamCoreWire.ReportLength(0));
         h.sender.ProcessReport(10_000, preSigned);
-        Assert.Equal(1, h.sender.ReportAuthenticationFailures);
+        Assert.Equal(0, h.sender.ReportAuthenticationFailures);
+        Assert.Equal(1, h.sender.ReportAuthenticationPreKeyRejections);
         Assert.Equal(0, h.sender.ReportsReceived);
         // A single unauthenticated bootstrap packet with ReportSeq=uint.MaxValue must not poison bootstrap reports.
         byte[] poison = BuildUnsignedReport(h.cfg, h.receiverCtx, uint.MaxValue, 0, 0, 0, 0);
@@ -161,6 +166,43 @@ public sealed class ReportAuthenticationTests
         h.sender.ProcessReport(70_000, Signed(unsignedNext, StreamCoreWire.ReportLength(0)));
         Assert.Equal(2, h.sender.ReplayReports);
         Assert.Equal(1, h.sender.InvalidReports);
+    }
+
+    [Fact]
+    public async Task GatedSession_SendsNoReportsBeforeEnable_ThenAuthenticatesAfterKeyInstalled()
+    {
+        var cfg = new ProtocolConfig
+        {
+            K = 16, SymbolBytes = 512, BaseParityRows = 4, MaxExtraRepairRows = 4, AdaptiveParity = false,
+            TailFlushMs = 1, KeepAliveIntervalMs = 0, WarmupDurationMs = 0, ReportIntervalMs = 5,
+            BurstPackets = 32, PrequeuePackets = 192, MaxSendBufferBytes = 1 << 20, MaxReceiveBufferBytes = 1 << 20,
+            FlowWindowBytes = 4 << 20, CloseTimeoutMs = 2000, InitialRateMbps = 200, FloorMbps = 100,
+        };
+        cfg.Validate();
+        var id = StreamCoreSessionId.CreateRandom();
+        var tx = new MemoryTransport(); var ty = new MemoryTransport(); tx.Peer = ty; ty.Peer = tx;
+        await using var client = new StreamCoreDuplexSession(tx, new StreamCoreSessionContext(id, StreamCoreRole.Initiator),
+            cfg, leaveTransportOpen: false, requireReportAuthentication: true);
+        await using var server = new StreamCoreDuplexSession(ty, new StreamCoreSessionContext(id, StreamCoreRole.Responder),
+            cfg, leaveTransportOpen: false, requireReportAuthentication: true);
+        byte[] payload = TestSupport.MakePattern(93, 4000);
+        await client.Stream.WriteAsync(payload);
+        await client.Stream.FlushAsync();
+        await Task.Delay(60);
+        var beforeC = client.GetStats(); var beforeS = server.GetStats();
+        // Without reports the FEC/data path still carries data, but no REPORT is built or transmitted pre-enable.
+        Assert.Equal(0, beforeC.ReportsBuilt + beforeS.ReportsBuilt);
+        Assert.Equal(0, beforeC.ReportsReceived + beforeS.ReportsReceived);
+        Assert.True(beforeS.AppBytesReceived == payload.Length);
+        client.EnableReportAuthentication(Key);
+        server.EnableReportAuthentication(Key);
+        await Task.Delay(100);
+        var afterC = client.GetStats(); var afterS = server.GetStats();
+        Assert.True(afterC.ReportAuthenticationEnabled && afterS.ReportAuthenticationEnabled);
+        Assert.True(afterC.ReportsBuilt > 0 && afterS.ReportsBuilt > 0);
+        Assert.True(afterC.ReportsReceived > 0 && afterS.ReportsReceived > 0);
+        Assert.Equal(0, afterC.ReportAuthenticationFailures + afterS.ReportAuthenticationFailures);
+        Assert.Equal(0, afterC.InvalidReports + afterS.InvalidReports);
     }
 
     private sealed class MemoryTransport : IStreamCoreDatagramTransport

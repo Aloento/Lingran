@@ -146,6 +146,7 @@ internal sealed class StreamSender
     private const uint MaxUntrustedReportSeqAdvance = 1u << 20;
     private readonly ReportAuthentication _reportAuth;
     private long _reportAuthenticationFailures;
+    private long _reportAuthenticationPreKeyRejections;
 
     public StreamSender(ProtocolConfig config, IStreamCoreByteSource source, IRateController controller, StreamCoreSessionContext context, ReportAuthentication? reportAuth = null)
     {
@@ -178,6 +179,9 @@ internal sealed class StreamSender
     public long InvalidReports => _invalidReports;
     public long ReplayReports => _replayReports;
     public long ReportAuthenticationFailures => _reportAuthenticationFailures;
+    /// <summary>Reports rejected only because they belonged to the pre-key phase on one side (untagged after local
+    /// enable or authenticated-flagged before local enable), not because an HMAC failed.</summary>
+    public long ReportAuthenticationPreKeyRejections => _reportAuthenticationPreKeyRejections;
     public uint SealedBlocks => _nextBlockId;
     public uint DeliveredBlockId => _deliveredBlockId;
     public long ConsumedAppBytes => _consumedAppBytes;
@@ -599,6 +603,12 @@ internal sealed class StreamSender
         bool authenticationEnabled = _reportAuth.IsEnabled;
         if (authenticationEnabled)
         {
+            if (!WireFormat.IsReportAuthenticatedFlagged(packet))
+            {
+                // Untagged bootstrap/transition report: rejected fail-closed, but not an authentication failure.
+                _reportAuthenticationPreKeyRejections++;
+                return;
+            }
             byte[]? authKey = _reportAuth.KeySnapshot;
             if (authKey is null || !ReportAuthentication.TryVerifyReport(packet, authKey))
             {
@@ -608,8 +618,9 @@ internal sealed class StreamSender
         }
         else if (WireFormat.IsReportAuthenticatedFlagged(packet))
         {
-            // An authenticated-flagged report cannot be trusted by a session with no key configured.
-            _reportAuthenticationFailures++;
+            // The peer enabled its post-handshake key before ours was installed: this is a transition rejection,
+            // not evidence of a bad HMAC (no local key exists yet to verify it).
+            _reportAuthenticationPreKeyRejections++;
             return;
         }
         if (!WireFormat.TryParseReport(packet, out ReportData report))

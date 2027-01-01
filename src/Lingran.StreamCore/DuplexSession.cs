@@ -77,6 +77,9 @@ public sealed record StreamCoreSessionStats
     public int PlanCacheCount { get; init; }
     public bool ReportAuthenticationEnabled { get; init; }
     public long ReportAuthenticationFailures { get; init; }
+    /// <summary>REPORT frames dropped only because the sender/receiver authentication transition had not completed
+    /// (untagged report after local enable, or authenticated-flagged report before local enable).</summary>
+    public long ReportAuthenticationPreKeyRejections { get; init; }
     public bool PeerSupportsWireV3 { get; init; }
     public long V3PacketsSent { get; init; }
     public long V3PacketsReceived { get; init; }
@@ -328,6 +331,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     private long _batchReceiveCalls, _batchReceiveEmptyCalls, _batchReceivePackets;
     private int _batchReceiveMaxBatch;
     private readonly ReportAuthentication _reportAuth = new();
+    private bool _reportsBlockedUntilAuthentication;
     private int _pendingReportLength;
     private bool _reportPending;
     private long _lastReportBuildUs;
@@ -352,7 +356,25 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             throw new ArgumentException("A connected UDP socket is required; use the transport constructor for shared listeners.", nameof(connectedSocket));
     }
 
+    internal StreamCoreDuplexSession(Socket connectedSocket, StreamCoreSessionContext context, ProtocolConfig? config,
+        bool leaveOpen, bool requireReportAuthentication)
+        : this(new SocketDatagramTransport(connectedSocket ?? throw new ArgumentNullException(nameof(connectedSocket)), leaveOpen),
+            context, config, leaveOpen, requireReportAuthentication)
+    {
+        if (connectedSocket.SocketType != SocketType.Dgram || !connectedSocket.Connected)
+            throw new ArgumentException("A connected UDP socket is required; use the transport constructor for shared listeners.", nameof(connectedSocket));
+    }
+
     public StreamCoreDuplexSession(IStreamCoreDatagramTransport transport, StreamCoreSessionContext context, ProtocolConfig? config = null, bool leaveTransportOpen = false)
+        : this(transport, context, config, leaveTransportOpen, requireReportAuthentication: false)
+    {
+    }
+
+    /// <summary>When <paramref name="requireReportAuthentication"/> is true no REPORT is built or sent until
+    /// <see cref="EnableReportAuthentication"/> installs the post-TLS key. Used by the TLS/TS1Q security layer so
+    /// bootstrap reports never race the local key transition.</summary>
+    internal StreamCoreDuplexSession(IStreamCoreDatagramTransport transport, StreamCoreSessionContext context, ProtocolConfig? config,
+        bool leaveTransportOpen, bool requireReportAuthentication)
     {
         ArgumentNullException.ThrowIfNull(transport);
         context.Validate();
@@ -361,6 +383,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         if (transport is IStreamCoreFairRateRequiredTransport)
             StreamCoreFairRatePolicy.EnsureFairCapacity(_cfg);
         _context = context;
+        _reportsBlockedUntilAuthentication = requireReportAuthentication;
         _v3Tag = StreamCoreWire.DeriveSessionTag(context.SessionId);
         _v3AnnouncementsRemaining = _cfg.EnableWireV3 && _v3Tag != 0 ? 8 : 0;
         _transport = transport;
@@ -445,12 +468,14 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     private void QueueReportIfDue(bool force)
     {
         if (Volatile.Read(ref _stopping) != 0) return;
+        if (_reportsBlockedUntilAuthentication) return;
         long nowUs = NowUs();
         if (!force && nowUs - _lastReportBuildUs < (long)_cfg.ReportIntervalMs * 1000L) return;
         bool built = false;
         lock (_gate)
         {
             if (_stopping != 0) return;
+            if (_reportsBlockedUntilAuthentication) return;
             nowUs = NowUs();
             if (!force && nowUs - _lastReportBuildUs < (long)_cfg.ReportIntervalMs * 1000L) return;
             BuildPendingReportLocked(nowUs);
@@ -461,6 +486,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
 
     private void BuildPendingReportLocked(long nowUs)
     {
+        if (_reportsBlockedUntilAuthentication) return;
         byte version = _v3Tag != 0 && Volatile.Read(ref _peerSupportsV3) != 0 ? StreamCoreWire.Version3 : StreamCoreWire.Version;
         _pendingReportLength = _receiver.BuildReport(_pendingReport, version, _v3Tag);
         if (_reportAuth.IsEnabled)
@@ -485,9 +511,11 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         {
             if (Volatile.Read(ref _stopping) != 0) throw new ObjectDisposedException(nameof(StreamCoreDuplexSession));
             _sender.EnableReportAuthentication(key);
+            _reportsBlockedUntilAuthentication = false;
             _reportPending = false;
             _pendingReportLength = 0;
         }
+        SignalSend();
     }
 
     internal bool IsReportAuthenticationEnabled => _reportAuth.IsEnabled;
@@ -523,7 +551,8 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 sendV3 = _cfg.EnableWireV3 && _v3Tag != 0 && Volatile.Read(ref _peerSupportsV3) != 0;
                 byte sendVersion = sendV3 ? StreamCoreWire.Version3 : StreamCoreWire.Version;
                 int headerBytes = sendV3 ? StreamCoreWire.CompactHeaderBytes : StreamCoreWire.HeaderBytes;
-                if (_cfg.LoopDrivenReports && !_reportPending && nowUs - _lastReportBuildUs >= (long)_cfg.ReportIntervalMs * 1000L)
+                if (_cfg.LoopDrivenReports && !_reportsBlockedUntilAuthentication && !_reportPending
+                    && nowUs - _lastReportBuildUs >= (long)_cfg.ReportIntervalMs * 1000L)
                     BuildPendingReportLocked(nowUs);
                 _batch.Clear();
                 int collectMax = _batchIo is null ? _cfg.BurstPackets : Math.Min(_cfg.BurstPackets, _batchIo.MaxBatch - 2);
@@ -815,11 +844,22 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             int count;
             Interlocked.Increment(ref _batchReceiveCalls);
             try { count = transport.ReceiveBatch(_inboundScratch, _cts.Token); }
-            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException || Volatile.Read(ref _stopping) != 0) { break; }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException || Volatile.Read(ref _stopping) != 0)
+            {
+                // A closed-aware carrier can wake a blocked batch receive with cancellation/disposal when its peer
+                // resets or its own lifetime ends. Tear the session down instead of silently leaving streams pending.
+                if (Volatile.Read(ref _stopping) == 0 && IsTransportClosed())
+                {
+                    Interlocked.Increment(ref _receiveErrors);
+                    FailTransport(ex);
+                }
+                break;
+            }
             catch (Exception ex) when (ex is SocketException or IOException)
             {
                 if (Volatile.Read(ref _stopping) != 0) break;
                 Interlocked.Increment(ref _receiveErrors);
+                if (IsTransportClosed()) { FailTransport(ex); break; }
                 Thread.Sleep(1);
                 continue;
             }
@@ -827,6 +867,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             {
                 if (Volatile.Read(ref _stopping) != 0) break;
                 Interlocked.Increment(ref _receiveErrors);
+                if (IsTransportClosed()) { FailTransport(new IOException("The StreamCore transport closed.")); break; }
                 Thread.Sleep(1);
                 continue;
             }
@@ -1124,6 +1165,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 PlanCacheCount = _receiver.PlanCacheCount,
                 ReportAuthenticationEnabled = _reportAuth.IsEnabled,
                 ReportAuthenticationFailures = _sender.ReportAuthenticationFailures,
+                ReportAuthenticationPreKeyRejections = _sender.ReportAuthenticationPreKeyRejections,
                 PeerSupportsWireV3 = Volatile.Read(ref _peerSupportsV3) != 0,
                 BatchReceiveCalls = Interlocked.Read(ref _batchReceiveCalls),
                 BatchReceiveEmptyCalls = Interlocked.Read(ref _batchReceiveEmptyCalls),
