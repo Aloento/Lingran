@@ -21,15 +21,15 @@ public sealed class TlsTcpStripedStreamTests
     }
 
     [Fact]
-    public void Carrier_tuning_defaults_to_four_and_honours_bounded_override()
+    public void Carrier_tuning_defaults_to_one_and_honours_bounded_override()
     {
-        Assert.Equal(4, TlsTcpCarrierTuning.Carriers(static _ => null));
-        Assert.Equal(4, TlsTcpCarrierTuning.Carriers(static _ => ""));
+        Assert.Equal(1, TlsTcpCarrierTuning.Carriers(static _ => null));
+        Assert.Equal(1, TlsTcpCarrierTuning.Carriers(static _ => ""));
         Assert.Equal(1, TlsTcpCarrierTuning.Carriers(static _ => "1"));
         Assert.Equal(2, TlsTcpCarrierTuning.Carriers(static _ => "2"));
         Assert.Equal(8, TlsTcpCarrierTuning.Carriers(static _ => "8"));
         foreach (string invalid in new[] { "0", "9", "-1", "abc", "100" })
-            Assert.Equal(4, TlsTcpCarrierTuning.Carriers(_ => invalid));
+            Assert.Equal(1, TlsTcpCarrierTuning.Carriers(_ => invalid));
     }
 
     [Fact]

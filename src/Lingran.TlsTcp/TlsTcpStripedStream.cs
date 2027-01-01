@@ -7,16 +7,18 @@ using System.Threading.Channels;
 namespace Lingran.TlsTcp;
 
 /// <summary>
-/// Opt-in A/B and default tuning for the number of parallel standard TLS 1.3 / kernel TCP carriers used by one
-/// logical T1 tunnel session. Each carrier is an independent ordinary TCP connection with its own kernel
-/// congestion control and TLS 1.3 record layer; no 0-RTT, no custom TCP header, no packet duplication.
+/// Opt-in tuning for the number of parallel standard TLS 1.3 / kernel TCP carriers used by one logical T1 tunnel
+/// session. Each carrier is an independent ordinary TCP connection with its own kernel congestion control and
+/// TLS 1.3 record layer; no 0-RTT, no custom TCP header, no packet duplication. The default is one carrier:
+/// A1 v2 evidence (1b7fbb55, 33 runs) showed that striping across 2/4/8 carriers did not beat a single TLS/TCP
+/// connection at 120 ms with 1% or 5% loss, so more than one carrier is available only as an explicit opt-in.
 /// </summary>
 internal static class TlsTcpCarrierTuning
 {
     internal const string CarriersVariable = "LINGRAN_T1_CARRIERS";
     internal const int MinCarriers = 1;
     internal const int MaxCarriers = 8;
-    internal const int DefaultCarriers = 4;
+    internal const int DefaultCarriers = 1;
 
     internal static int Carriers() => Carriers(Environment.GetEnvironmentVariable);
 
