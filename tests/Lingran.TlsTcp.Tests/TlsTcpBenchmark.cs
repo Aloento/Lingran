@@ -15,7 +15,9 @@ namespace Lingran.TlsTcp.Tests;
 /// SocketTcpExitConnector -> real TCP echo target. All peers live in this process, so CPU-s/GiB is the combined
 /// client + server + echo + harness CPU and excludes kernel network shaping (for example tc netem).
 /// Enable with LINGRAN_T1_BENCH=1; optional LINGRAN_T1_BENCH_MIB (total MiB, default 16),
-/// LINGRAN_T1_BENCH_WARMUP_MIB (default 2), LINGRAN_T1_BENCH_CHUNK_KIB (default 64), LINGRAN_T1_BENCH_LABEL.
+/// LINGRAN_T1_BENCH_WARMUP_MIB (default 2), LINGRAN_T1_BENCH_CHUNK_KIB (default 64),
+/// LINGRAN_T1_BENCH_FLOWS (concurrent SOCKS5 flows over one TLS/TCP mux session, default 1),
+/// LINGRAN_T1_BENCH_FLOW_WINDOW_KIB (default 4096) and LINGRAN_T1_BENCH_LABEL.
 /// </summary>
 public sealed class TlsTcpBenchmark
 {
@@ -27,12 +29,21 @@ public sealed class TlsTcpBenchmark
         int warmupMiB = EnvInt("LINGRAN_T1_BENCH_WARMUP_MIB", 2);
         int chunkKiB = EnvInt("LINGRAN_T1_BENCH_CHUNK_KIB", 64);
         int flowWindowKiB = EnvInt("LINGRAN_T1_BENCH_FLOW_WINDOW_KIB", 4096);
+        int flows = EnvInt("LINGRAN_T1_BENCH_FLOWS", 1);
         string label = Environment.GetEnvironmentVariable("LINGRAN_T1_BENCH_LABEL") ?? "t1-loopback";
-        if (totalMiB < 1 || warmupMiB < 0 || warmupMiB >= totalMiB || chunkKiB < 4 || flowWindowKiB < 4 || flowWindowKiB > 16384)
+        if (totalMiB < 1 || warmupMiB < 0 || warmupMiB >= totalMiB || chunkKiB < 4 || flowWindowKiB < 4 || flowWindowKiB > 16384 || flows < 1 || flows > 16)
             throw new ArgumentException("Invalid LINGRAN_T1_BENCH parameters.");
         int chunkBytes = chunkKiB * 1024;
         long warmupBytes = (long)warmupMiB * 1024 * 1024;
         long measuredBytes = (long)(totalMiB - warmupMiB) * 1024 * 1024;
+        if (warmupBytes % flows != 0 || measuredBytes % flows != 0)
+            throw new ArgumentException("Warmup and measured bytes must divide evenly across LINGRAN_T1_BENCH_FLOWS.");
+        long warmupPerFlow = warmupBytes / flows;
+        long measuredPerFlow = measuredBytes / flows;
+        if (warmupPerFlow % chunkBytes != 0 || measuredPerFlow % chunkBytes != 0)
+            throw new ArgumentException("Per-flow warmup and measured bytes must be a multiple of LINGRAN_T1_BENCH_CHUNK_KIB.");
+        int warmupChunksPerFlow = (int)(warmupPerFlow / chunkBytes);
+        int measuredChunksPerFlow = (int)(measuredPerFlow / chunkBytes);
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
         IPAddress targetAddress = T1TestData.LocalNonLoopbackIPv4();
         var echoListener = new TcpListener(targetAddress, 0);
@@ -56,65 +67,75 @@ public sealed class TlsTcpBenchmark
                 MaxConnections = 16,
                 MaxConnectionsPerSource = 8,
             });
+        var sockets = new List<Socket>();
+        var streams = new List<NetworkStream>();
         try
         {
             await host.StartAsync(ct);
             IPEndPoint proxy = host.Status.LocalProxyEndPoint!;
-            using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-            await socket.ConnectAsync(proxy, ct);
-            await using NetworkStream stream = new(socket, ownsSocket: true);
-            await SocksConnectAsync(stream, targetAddress, echoPort, ct);
-            byte[] sendBuffer = new byte[chunkBytes];
-            byte[] expectedBuffer = new byte[chunkBytes];
-            long nextChunkIndex = 0;
-            async Task TransferAsync(long bytes, bool measure, ConcurrentQueue<long>? stamps, List<double>? latencies)
+            for (int flow = 0; flow < flows; flow++)
             {
-                long first = nextChunkIndex;
-                int chunks = (int)((bytes + chunkBytes - 1) / chunkBytes);
-                nextChunkIndex = first + chunks;
+                var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+                await socket.ConnectAsync(proxy, ct);
+                sockets.Add(socket);
+                var network = new NetworkStream(socket, ownsSocket: true);
+                streams.Add(network);
+                await SocksConnectAsync(network, targetAddress, echoPort, ct);
+            }
+            async Task RunFlowAsync(int flow, long phaseBase, int chunks, bool measure, List<double>? latencies)
+            {
+                NetworkStream stream = streams[flow];
+                var stamps = measure ? new ConcurrentQueue<long>() : null;
+                byte[] sendBuffer = new byte[chunkBytes];
+                byte[] expectedBuffer = new byte[chunkBytes];
                 async Task WriteAsync()
                 {
-                    long sent = 0;
                     for (int i = 0; i < chunks; i++)
                     {
-                        int count = (int)Math.Min(chunkBytes, bytes - sent);
-                        FillChunk(sendBuffer, count, first + i);
+                        long chunkIndex = phaseBase + (long)flow * chunks + i;
+                        FillChunk(sendBuffer, chunkBytes, chunkIndex);
                         if (measure) stamps!.Enqueue(Stopwatch.GetTimestamp());
-                        await stream.WriteAsync(sendBuffer.AsMemory(0, count), ct);
-                        sent += count;
+                        await stream.WriteAsync(sendBuffer, ct);
                     }
                     await stream.FlushAsync(ct);
                 }
                 Task write = WriteAsync();
-                // Exact-byte check: sendBuffer holds chunk i while read waits for that echo; regenerate expected separately
-                // because the writer may advance while the reader is still comparing.
                 async Task ReadAndVerifyAsync()
                 {
-                    long received = 0;
                     byte[] check = new byte[chunkBytes];
                     for (int i = 0; i < chunks; i++)
                     {
-                        int count = (int)Math.Min(chunkBytes, bytes - received);
-                        await stream.ReadExactlyAsync(check.AsMemory(0, count), ct);
-                        FillChunk(expectedBuffer, count, first + i);
-                        if (!check.AsSpan(0, count).SequenceEqual(expectedBuffer.AsSpan(0, count)))
-                            throw new InvalidDataException("T1 benchmark echo mismatch at chunk " + (first + i));
+                        long chunkIndex = phaseBase + (long)flow * chunks + i;
+                        await stream.ReadExactlyAsync(check, ct);
+                        FillChunk(expectedBuffer, chunkBytes, chunkIndex);
+                        if (!check.AsSpan().SequenceEqual(expectedBuffer.AsSpan()))
+                            throw new InvalidDataException("T1 benchmark echo mismatch at chunk " + chunkIndex);
                         if (measure && stamps!.TryDequeue(out long stamp))
                             latencies!.Add((Stopwatch.GetTimestamp() - stamp) * 1000.0 / Stopwatch.Frequency);
-                        received += count;
                     }
                 }
                 await Task.WhenAll(write, ReadAndVerifyAsync());
             }
-            if (warmupBytes > 0) await TransferAsync(warmupBytes, false, null, null);
-            var stamps = new ConcurrentQueue<long>();
+            async Task RunPhaseAsync(long phaseBase, int chunksPerFlow, List<double>? latencies)
+            {
+                var perFlow = new List<double>[flows];
+                for (int flow = 0; flow < flows; flow++) perFlow[flow] = new List<double>();
+                var tasks = new List<Task>(flows);
+                for (int flow = 0; flow < flows; flow++)
+                    tasks.Add(RunFlowAsync(flow, phaseBase, chunksPerFlow, latencies is not null, perFlow[flow]));
+                await Task.WhenAll(tasks);
+                if (latencies is not null)
+                    for (int flow = 0; flow < flows; flow++) latencies.AddRange(perFlow[flow]);
+            }
+            long measuredPhaseBase = (long)flows * warmupChunksPerFlow;
+            if (warmupBytes > 0) await RunPhaseAsync(0, warmupChunksPerFlow, null);
             var latencies = new List<double>();
             GC.Collect(); GC.WaitForPendingFinalizers();
             Process process = Process.GetCurrentProcess();
             process.Refresh();
             TimeSpan cpuBefore = process.TotalProcessorTime;
             long start = Stopwatch.GetTimestamp();
-            await TransferAsync(measuredBytes, true, stamps, latencies);
+            await RunPhaseAsync(measuredPhaseBase, measuredChunksPerFlow, latencies);
             long end = Stopwatch.GetTimestamp();
             process.Refresh();
             TimeSpan cpuAfter = process.TotalProcessorTime;
@@ -132,6 +153,7 @@ public sealed class TlsTcpBenchmark
                 os = RuntimeInformation.OSDescription,
                 arch = RuntimeInformation.ProcessArchitecture.ToString(),
                 dotnet = RuntimeInformation.FrameworkDescription,
+                flows,
                 warmupMiB,
                 measuredMiB = measuredBytes / (1024 * 1024),
                 chunkKiB,
@@ -149,13 +171,15 @@ public sealed class TlsTcpBenchmark
             };
             Console.WriteLine("T1BENCH_JSON:" + JsonSerializer.Serialize(report));
             TlsTcpServerStats stats = server.Server.GetStats();
-            Assert.True(stats.AcceptedSessions >= 1 && stats.FlowsOpened >= 1, "T1 session/flow was not opened.");
+            Assert.True(stats.AcceptedSessions >= 1 && stats.FlowsOpened >= flows, "T1 session/flow was not opened for every benchmark flow.");
             Assert.True(stats.BytesToExit >= warmupBytes + measuredBytes, "Exit bytes below payload.");
             Assert.True(stats.BytesToClient >= warmupBytes + measuredBytes, "Client bytes below payload.");
-            Assert.True(sorted.Length == (measuredBytes + chunkBytes - 1) / chunkBytes, "Missing latency samples.");
+            Assert.True(sorted.Length == flows * measuredChunksPerFlow, "Missing latency samples.");
         }
         finally
         {
+            foreach (NetworkStream stream in streams) { try { await stream.DisposeAsync(); } catch (Exception) { } }
+            foreach (Socket socket in sockets) { try { socket.Dispose(); } catch (Exception) { } }
             try { await host.StopAsync(); } catch (Exception) { }
             cts.Cancel();
             echoListener.Stop();
