@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />
@@ -16,6 +17,8 @@
     <ProjectReference Include="../../src/Lingran.FastTcp/Lingran.FastTcp.csproj" />
     <ProjectReference Include="../../src/Lingran.TcpStack/Lingran.TcpStack.csproj" />
     <ProjectReference Include="../../src/Lingran.Auth/Lingran.Auth.csproj" />
+    <ProjectReference Include="../../src/Lingran.Cover/Lingran.Cover.csproj" />
+    <ProjectReference Include="../../src/Lingran.TlsPortable/Lingran.TlsPortable.csproj" />
     <ProjectReference Include="../../src/Lingran.Exit/Lingran.Exit.csproj" />
     <ProjectReference Include="../../src/Lingran.StreamCore.Security/Lingran.StreamCore.Security.csproj" />
   </ItemGroup>

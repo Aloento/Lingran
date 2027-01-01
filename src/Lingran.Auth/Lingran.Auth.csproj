@@ -8,6 +8,9 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="../Lingran.FastTcp/Lingran.FastTcp.csproj" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="Lingran.Auth.Tests" />
     <InternalsVisibleTo Include="Lingran.QuicStreams" />
   </ItemGroup>

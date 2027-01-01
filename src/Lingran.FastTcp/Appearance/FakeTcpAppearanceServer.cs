@@ -43,6 +43,8 @@ public sealed class FakeTcpAppearanceServerOptions
     public int MtuBytes { get; init; } = FakeTcpTlsRecordLook.StandardMtuBytes;
     /// <summary>Optional real cover backend. When set, unauthenticated/failed flows are relayed over a real TCP connection to this backend instead of the static HTTP cover responder. No TLS certificate is forged by this layer.</summary>
     public IFakeTcpCoverBackend? CoverBackend { get; init; }
+    /// <summary>When true, construction fails unless a real <see cref="CoverBackend"/> is configured, so unauthenticated flows can never fall back to the synthetic static HTTP responder. Public deployment profiles set this.</summary>
+    public bool RequireRealCoverBackend { get; init; }
     /// <summary>Idle lifetime of an active cover-backend proxy flow before it is aborted (1..600 s).</summary>
     public TimeSpan CoverProxyIdleTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
@@ -82,6 +84,10 @@ public sealed class FakeTcpAppearanceServerOptions
         }
         if (EnableTlsRecordLook && (AdmissionKey is null || AdmissionKey.Length < 16))
             throw new ArgumentException("EnableTlsRecordLook requires a 16+ byte AdmissionKey for flow mask derivation.", nameof(AdmissionKey));
+        if (RequireRealCoverBackend && CoverBackend is null)
+            throw new ArgumentException("RequireRealCoverBackend requires a real CoverBackend; the static HTTP cover fallback is not permitted in the public deployment profile.", nameof(CoverBackend));
+        if (RequireRealCoverBackend && RequireAdmission)
+            throw new ArgumentException("The public real-cover profile cannot enable the legacy SYN-token admission path.", nameof(RequireAdmission));
         if (MtuBytes is < 576 or > 65535) throw new ArgumentOutOfRangeException(nameof(MtuBytes));
     }
 }
@@ -142,7 +148,34 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
         public Task RunTask = Task.CompletedTask;
         public bool Closed;
         public bool FinSent;
+        public bool Draining;
+        public long FinishedUtcTicks;
+        // Inbound byte-stream reassembly state, all offsets relative to ClientIsn + 1.
+        public uint InitialReceiveSequence;
+        public long ReceiveNextOffset;
+        public long? FinOffset;
+        public SortedDictionary<long, byte[]>? OutOfOrder;
+        public long BufferedOutOfOrderBytes;
+        public bool WriterCompleted;
+        // Outbound retransmission state (bounded in-flight segments).
+        public readonly List<CoverProxySegment> Unacked = [];
+        public int DuplicateAckCount;
     }
+
+    private sealed class CoverProxySegment
+    {
+        public required uint Sequence;
+        public required byte[] Payload;
+        public long LastSentTimestamp;
+        public int Attempts;
+    }
+
+    private const int CoverProxyMaxBufferedBytes = 256 * 1024;
+    private const int CoverProxyMaxOutOfOrderSegments = 256;
+    private const int CoverProxyMaxUnackedSegments = 512;
+    private const int CoverProxyMaxRetransmitAttempts = 8;
+    private static readonly TimeSpan CoverProxyRetransmitTimeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan CoverProxyDrainRetention = TimeSpan.FromSeconds(2);
 
     private static readonly byte[] BadRequestBody = "<!doctype html><html><head><title>400 Bad Request</title></head><body><h1>400 Bad Request</h1></body></html>"u8.ToArray();
     private static readonly byte[] MethodNotAllowedBody = "<!doctype html><html><head><title>405 Method Not Allowed</title></head><body><h1>405 Method Not Allowed</h1></body></html>"u8.ToArray();
@@ -551,9 +584,12 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
         long timeout = _options.CoverProxyIdleTimeout.Ticks;
         List<CoverProxySession>? expired = null;
         List<FlowKey>? expiredKeys = null;
+        long finishedTicks = CoverProxyDrainRetention.Ticks;
         foreach (KeyValuePair<FlowKey, CoverProxySession> item in _proxies)
         {
-            if (now - Volatile.Read(ref item.Value.LastActivityUtcTicks) > timeout)
+            long finished = Volatile.Read(ref item.Value.FinishedUtcTicks);
+            if (now - Volatile.Read(ref item.Value.LastActivityUtcTicks) > timeout
+                || (finished != 0 && now - finished > finishedTicks))
             {
                 (expired ??= []).Add(item.Value);
                 (expiredKeys ??= []).Add(item.Key);
@@ -569,8 +605,6 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
 
     private void StartCoverBackendProxy(PendingEntry pending, FlowKey key, FastTcpPacket packet, IPEndPoint remote)
     {
-        byte[] initial = packet.Payload.ToArray();
-        bool fin = packet.HasFlag(FastTcpFlags.Fin);
         var proxy = new CoverProxySession
         {
             Key = key,
@@ -578,7 +612,8 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
             RemoteEndPoint = remote,
             Timestamps = pending.Timestamps,
             SendSequence = unchecked(pending.ServerIsn + 1),
-            AcknowledgmentSequence = unchecked(packet.SequenceNumber + (uint)packet.Payload.Length + (fin ? 1u : 0u)),
+            InitialReceiveSequence = unchecked(pending.ClientIsn + 1),
+            AcknowledgmentSequence = unchecked(pending.ClientIsn + 1),
             ServerTimestamp = pending.ServerTimestamp,
             PeerTimestamp = packet.TimestampValue ?? pending.PeerTimestamp,
             LastActivityUtcTicks = _options.TimeProvider.GetUtcNow().UtcTicks,
@@ -592,15 +627,16 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
             if (!_pending.Remove(key)) return;
             _proxies[key] = proxy;
         }
-        if (!proxy.Outbound.Writer.TryWrite(initial)) { AbortCoverProxy(proxy); return; }
-        if (fin) proxy.Outbound.Writer.TryComplete();
         proxy.RunTask = Task.Run(() => RunCoverProxyAsync(proxy));
+        // Feed the first segment through the same ordered byte-stream path as every later segment.
+        HandleCoverProxyPacket(proxy, key, packet, remote);
     }
 
     private async Task RunCoverProxyAsync(CoverProxySession proxy)
     {
         IFakeTcpCoverConnection? connection = null;
         Task writeTask = Task.CompletedTask;
+        Task retransmitTask = Task.CompletedTask;
         try
         {
             connection = await _options.CoverBackend!.ConnectAsync(
@@ -612,6 +648,7 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
             }
             Interlocked.Increment(ref _coverBackendConnections);
             writeTask = WriteCoverProxyToBackendAsync(proxy, connection);
+            retransmitTask = RetransmitCoverProxyAsync(proxy);
             byte[] buffer = new byte[CoverChunkPayloadBytes(proxy.Timestamps)];
             while (true)
             {
@@ -633,13 +670,24 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
         }
         finally
         {
-            lock (proxy.Gate) proxy.Closed = true;
-            lock (_gate)
+            bool gracefulFin;
+            lock (proxy.Gate)
             {
-                if (_proxies.TryGetValue(proxy.Key, out CoverProxySession? current) && ReferenceEquals(current, proxy)) _proxies.Remove(proxy.Key);
+                gracefulFin = proxy.FinSent && !proxy.Closed;
+                if (gracefulFin)
+                {
+                    // TCP keeps the flow state after FIN until the peer acknowledges it (and for a bounded
+                    // drain period). Retransmissions and duplicate ACKs stay valid during FIN-WAIT/TIME-WAIT.
+                    proxy.Draining = true;
+                    proxy.FinishedUtcTicks = _options.TimeProvider.GetUtcNow().UtcTicks;
+                    _ = DrainCoverProxyAsync(proxy);
+                }
+                else proxy.Closed = true;
             }
+            if (!gracefulFin) RemoveCoverProxyFromTable(proxy);
             try { proxy.Lifetime.Cancel(); } catch (ObjectDisposedException) { }
             proxy.Outbound.Writer.TryComplete();
+            try { await retransmitTask.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch (Exception) { }
             if (connection is not null)
             {
                 try { await writeTask.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch (Exception) { }
@@ -682,17 +730,257 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
         bool fin = packet.HasFlag(FastTcpFlags.Fin);
         if (fin) Interlocked.Increment(ref _fins);
         ReadOnlySpan<byte> payload = packet.Payload.Span;
-        if (payload.Length == 0 && !fin) return;
+        if (payload.Length == 0 && !fin && !packet.HasFlag(FastTcpFlags.Ack)) return;
+        List<byte[]>? ready = null;
+        bool sendDuplicateAck = false;
+        bool abort = false;
+        bool drainComplete = false;
         lock (proxy.Gate)
         {
             if (proxy.Closed) return;
             if (packet.TimestampValue.HasValue) proxy.PeerTimestamp = packet.TimestampValue.Value;
-            uint candidate = unchecked(packet.SequenceNumber + (uint)payload.Length + (fin ? 1u : 0u));
-            if (unchecked((int)(candidate - proxy.AcknowledgmentSequence)) > 0) proxy.AcknowledgmentSequence = candidate;
             Volatile.Write(ref proxy.LastActivityUtcTicks, _options.TimeProvider.GetUtcNow().UtcTicks);
+            if (packet.HasFlag(FastTcpFlags.Ack))
+                ProcessCoverProxyAckLocked(proxy, packet.AcknowledgmentNumber);
+            if (proxy.Closed) return;
+            if (proxy.Draining)
+            {
+                // The backend already sent FIN. Keep absorbing ACKs and retransmitting unacknowledged
+                // data; inbound duplicates get a duplicate ACK and are not appended to the backend.
+                if (proxy.Unacked.Count == 0 && packet.HasFlag(FastTcpFlags.Ack)
+                    && unchecked((int)(packet.AcknowledgmentNumber - unchecked(proxy.SendSequence + 1))) >= 0)
+                {
+                    proxy.Closed = true;
+                    drainComplete = true;
+                }
+                else if (payload.Length > 0 || fin) sendDuplicateAck = true;
+            }
+            else if (payload.Length > 0 || fin)
+            {
+                long offset = unchecked((int)(packet.SequenceNumber - proxy.InitialReceiveSequence));
+                if (!IngestCoverProxySegmentLocked(proxy, payload, offset, fin, out ready, out sendDuplicateAck))
+                    abort = true;
+                else
+                    TryCompleteCoverProxyWriterLocked(proxy);
+            }
         }
-        if (payload.Length > 0 && !proxy.Outbound.Writer.TryWrite(payload.ToArray())) { AbortCoverProxy(proxy); return; }
-        if (fin) proxy.Outbound.Writer.TryComplete();
+        if (drainComplete) { RemoveCoverProxyFromTable(proxy); return; }
+        if (abort) { AbortCoverProxy(proxy); return; }
+        if (ready is not null)
+        {
+            foreach (byte[] chunk in ready)
+            {
+                if (!proxy.Outbound.Writer.TryWrite(chunk)) { AbortCoverProxy(proxy); return; }
+            }
+        }
+        if (sendDuplicateAck) SendCoverProxyAck(proxy);
+    }
+
+    private bool IngestCoverProxySegmentLocked(CoverProxySession proxy, ReadOnlySpan<byte> payload, long offset,
+        bool fin, out List<byte[]>? ready, out bool sendDuplicateAck)
+    {
+        ready = null;
+        sendDuplicateAck = false;
+        if (offset > proxy.ReceiveNextOffset + CoverProxyMaxBufferedBytes || payload.Length > CoverProxyMaxBufferedBytes)
+            return false;
+        bool duplicate = false;
+        if (payload.Length > 0)
+        {
+            long start = offset;
+            int skip = 0;
+            if (start < proxy.ReceiveNextOffset)
+            {
+                long already = proxy.ReceiveNextOffset - start;
+                if (already >= payload.Length)
+                {
+                    duplicate = true;
+                    start = proxy.ReceiveNextOffset;
+                    skip = payload.Length;
+                }
+                else
+                {
+                    skip = (int)already;
+                    start = proxy.ReceiveNextOffset;
+                }
+            }
+            if (skip < payload.Length)
+            {
+                byte[] data = payload[skip..].ToArray();
+                if (start == proxy.ReceiveNextOffset)
+                {
+                    (ready ??= []).Add(data);
+                    proxy.ReceiveNextOffset += data.Length;
+                }
+                else if (!StoreCoverProxyOutOfOrderLocked(proxy, start, data))
+                {
+                    return false;
+                }
+            }
+        }
+        if (fin)
+        {
+            long finOffset = offset + payload.Length;
+            if (finOffset < proxy.ReceiveNextOffset) duplicate = true;
+            else if (proxy.FinOffset is null || finOffset < proxy.FinOffset) proxy.FinOffset = finOffset;
+        }
+        // Drain any buffered out-of-order segments that became contiguous.
+        while (proxy.OutOfOrder is { Count: > 0 })
+        {
+            KeyValuePair<long, byte[]> first = proxy.OutOfOrder.First();
+            if (first.Key > proxy.ReceiveNextOffset) break;
+            proxy.OutOfOrder.Remove(first.Key);
+            proxy.BufferedOutOfOrderBytes -= first.Value.Length;
+            long skip = proxy.ReceiveNextOffset - first.Key;
+            if (skip >= first.Value.Length) continue;
+            byte[] data = skip == 0 ? first.Value : first.Value[(int)skip..];
+            (ready ??= []).Add(data);
+            proxy.ReceiveNextOffset += data.Length;
+        }
+        proxy.AcknowledgmentSequence = unchecked(proxy.InitialReceiveSequence + (uint)proxy.ReceiveNextOffset);
+        sendDuplicateAck = duplicate || ready is null;
+        return true;
+    }
+
+    private static bool StoreCoverProxyOutOfOrderLocked(CoverProxySession proxy, long start, byte[] data)
+    {
+        proxy.OutOfOrder ??= new SortedDictionary<long, byte[]>();
+        if (proxy.OutOfOrder.TryGetValue(start, out byte[]? existing))
+        {
+            if (existing.Length >= data.Length) return true;
+            proxy.BufferedOutOfOrderBytes -= existing.Length;
+        }
+        proxy.OutOfOrder[start] = data;
+        proxy.BufferedOutOfOrderBytes += data.Length;
+        return proxy.OutOfOrder.Count <= CoverProxyMaxOutOfOrderSegments && proxy.BufferedOutOfOrderBytes <= CoverProxyMaxBufferedBytes;
+    }
+
+    private static void TryCompleteCoverProxyWriterLocked(CoverProxySession proxy)
+    {
+        if (proxy.WriterCompleted || proxy.FinOffset is not long finOffset || finOffset != proxy.ReceiveNextOffset) return;
+        if (proxy.OutOfOrder is { Count: > 0 }) return;
+        proxy.WriterCompleted = true;
+        proxy.Outbound.Writer.TryComplete();
+    }
+
+    private void ProcessCoverProxyAckLocked(CoverProxySession proxy, uint acknowledgment)
+    {
+        if (proxy.Unacked.Count == 0) return;
+        int removable = 0;
+        while (removable < proxy.Unacked.Count)
+        {
+            CoverProxySegment segment = proxy.Unacked[removable];
+            uint end = unchecked(segment.Sequence + (uint)segment.Payload.Length);
+            if (unchecked((int)(acknowledgment - end)) >= 0) removable++;
+            else break;
+        }
+        if (removable > 0)
+        {
+            proxy.Unacked.RemoveRange(0, removable);
+            proxy.DuplicateAckCount = 0;
+            return;
+        }
+        proxy.DuplicateAckCount++;
+        if (proxy.DuplicateAckCount >= 3)
+        {
+            proxy.DuplicateAckCount = 0;
+            RetransmitOldestCoverProxyLocked(proxy);
+        }
+    }
+
+    private void RetransmitOldestCoverProxyLocked(CoverProxySession proxy)
+    {
+        if (proxy.Unacked.Count == 0 || proxy.Closed) return;
+        CoverProxySegment segment = proxy.Unacked[0];
+        if (segment.Attempts >= CoverProxyMaxRetransmitAttempts)
+        {
+            SendCoverProxyReset(proxy);
+            return;
+        }
+        if (!SendCoverProxySegmentLocked(proxy, segment.Payload, segment.Sequence, recordNewSegment: false)) return;
+        segment.Attempts++;
+        segment.LastSentTimestamp = _options.TimeProvider.GetTimestamp();
+    }
+
+    private async Task RetransmitCoverProxyAsync(CoverProxySession proxy)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
+            while (await timer.WaitForNextTickAsync(proxy.Lifetime.Token).ConfigureAwait(false))
+            {
+                lock (proxy.Gate)
+                {
+                    if (proxy.Closed || proxy.Unacked.Count == 0) continue;
+                    CoverProxySegment segment = proxy.Unacked[0];
+                    if (_options.TimeProvider.GetElapsedTime(segment.LastSentTimestamp) < CoverProxyRetransmitTimeout) continue;
+                    RetransmitOldestCoverProxyLocked(proxy);
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    // Owns FIN-WAIT/TIME-WAIT after the backend reader has finished: retransmit the oldest unacknowledged
+    // server segment on RTO and drop the flow after the bounded drain period even if no further packet arrives.
+    private async Task DrainCoverProxyAsync(CoverProxySession proxy)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
+            while (await timer.WaitForNextTickAsync().ConfigureAwait(false))
+            {
+                bool expired = false;
+                lock (proxy.Gate)
+                {
+                    if (proxy.Closed || !proxy.Draining) return;
+                    long finished = Volatile.Read(ref proxy.FinishedUtcTicks);
+                    long now = _options.TimeProvider.GetUtcNow().UtcTicks;
+                    if (finished != 0 && now - finished > CoverProxyDrainRetention.Ticks)
+                    {
+                        proxy.Closed = true;
+                        expired = true;
+                    }
+                    else if (proxy.Unacked.Count > 0)
+                    {
+                        CoverProxySegment segment = proxy.Unacked[0];
+                        if (_options.TimeProvider.GetElapsedTime(segment.LastSentTimestamp) >= CoverProxyRetransmitTimeout)
+                            RetransmitOldestCoverProxyLocked(proxy);
+                    }
+                }
+                if (expired)
+                {
+                    RemoveCoverProxyFromTable(proxy);
+                    Interlocked.Increment(ref _expiredCoverProxies);
+                    return;
+                }
+            }
+        }
+        catch (ObjectDisposedException) { }
+    }
+
+    private void SendCoverProxyAck(CoverProxySession proxy)
+    {
+        lock (proxy.Gate)
+        {
+            if (proxy.Closed) return;
+            byte[] options = [];
+            if (proxy.Timestamps)
+            {
+                proxy.ServerTimestamp = unchecked(proxy.ServerTimestamp + 1);
+                options = FakeTcpAppearanceCodec.BuildTimestampOptions(proxy.ServerTimestamp, proxy.PeerTimestamp);
+            }
+            byte[] ack = FakeTcpAppearanceCodec.BuildPacket(proxy.LocalEndPoint, proxy.RemoteEndPoint,
+                proxy.SendSequence, proxy.AcknowledgmentSequence, FastTcpFlags.Ack, default, _profile.ServerWindow, options);
+            SafeSend(ack);
+        }
+    }
+
+    private void RemoveCoverProxyFromTable(CoverProxySession proxy)
+    {
+        lock (_gate)
+        {
+            if (_proxies.TryGetValue(proxy.Key, out CoverProxySession? current) && ReferenceEquals(current, proxy)) _proxies.Remove(proxy.Key);
+        }
     }
 
     private void AbortCoverProxy(CoverProxySession? proxy)
@@ -711,20 +999,40 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
     {
         lock (proxy.Gate)
         {
-            if (proxy.Closed || proxy.FinSent) return false;
-            byte[] options = [];
-            if (proxy.Timestamps)
-            {
-                proxy.ServerTimestamp = unchecked(proxy.ServerTimestamp + 1);
-                options = FakeTcpAppearanceCodec.BuildTimestampOptions(proxy.ServerTimestamp, proxy.PeerTimestamp);
-            }
-            byte[] packet = FakeTcpAppearanceCodec.BuildData(proxy.LocalEndPoint, proxy.RemoteEndPoint,
-                proxy.SendSequence, proxy.AcknowledgmentSequence, data, _profile.ServerWindow, options);
-            proxy.SendSequence = unchecked(proxy.SendSequence + (uint)data.Length);
-            Volatile.Write(ref proxy.LastActivityUtcTicks, _options.TimeProvider.GetUtcNow().UtcTicks);
-            SafeSend(packet);
-            return true;
+            if (proxy.Closed || proxy.FinSent || proxy.Draining) return false;
+            return SendCoverProxySegmentLocked(proxy, data, proxy.SendSequence, recordNewSegment: true);
         }
+    }
+
+    private bool SendCoverProxySegmentLocked(CoverProxySession proxy, ReadOnlySpan<byte> data, uint sequence, bool recordNewSegment)
+    {
+        if (proxy.Closed || (proxy.FinSent && !proxy.Draining)) return false;
+        if (recordNewSegment && proxy.Unacked.Count >= CoverProxyMaxUnackedSegments)
+        {
+            SendCoverProxyReset(proxy);
+            return false;
+        }
+        byte[] options = [];
+        if (proxy.Timestamps)
+        {
+            proxy.ServerTimestamp = unchecked(proxy.ServerTimestamp + 1);
+            options = FakeTcpAppearanceCodec.BuildTimestampOptions(proxy.ServerTimestamp, proxy.PeerTimestamp);
+        }
+        byte[] packet = FakeTcpAppearanceCodec.BuildData(proxy.LocalEndPoint, proxy.RemoteEndPoint,
+            sequence, proxy.AcknowledgmentSequence, data, _profile.ServerWindow, options);
+        if (recordNewSegment)
+        {
+            proxy.Unacked.Add(new CoverProxySegment
+            {
+                Sequence = sequence,
+                Payload = data.ToArray(),
+                LastSentTimestamp = _options.TimeProvider.GetTimestamp(),
+            });
+            proxy.SendSequence = unchecked(sequence + (uint)data.Length);
+        }
+        Volatile.Write(ref proxy.LastActivityUtcTicks, _options.TimeProvider.GetUtcNow().UtcTicks);
+        SafeSend(packet);
+        return true;
     }
 
     private void SendCoverProxyFin(CoverProxySession proxy)
