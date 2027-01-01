@@ -447,6 +447,115 @@ public sealed class StreamCoreServerHostTests
         Assert.Equal(StreamCoreTlsFailureKind.AdmissionRejected, rejected.Kind);
     }
 
+    [Fact]
+    public async Task StreamCore_udp_malformed_probes_are_dropped_without_response_and_do_not_disrupt_a_valid_tls13_session()
+    {
+        using var workspace = new TestDirectory();
+        await using var echo = new EchoTcpServer();
+        (string store, string token) = await CreateStoreAsync(workspace);
+        using var authority = TestCertificateAuthority.CreateRoot();
+        using IssuedTestCertificate leaf = authority.IssueLeaf([HostConfigJson.Domain]);
+        TestPkiFiles pki = TestPkiFilesFactory.Write(workspace, authority, leaf);
+        string certificate = new JsonObject
+        {
+            ["kind"] = "manualPem",
+            ["certificate"] = HostConfigJson.PathReference(pki.CertificatePath),
+            ["privateKey"] = HostConfigJson.PathReference(pki.KeyPath),
+        }.ToJsonString();
+        JsonObject document = StreamCoreDocument(store, echo.Port, certificate);
+        document["quicStream"]!["tlsBackend"] = "portable";
+        ServerConfig config = HostConfigJson.Parse(document);
+        var options = new ServerHostOptions
+        {
+            AllowExternalCertificateFiles = true,
+            UseEphemeralPortsForTesting = true,
+        };
+        await using StreamCoreServerHost host = await StreamCoreServerHost.StartAsync(config, options);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+
+        static byte[] HeaderProbe(byte kind, byte direction, ushort declaredPayloadLength)
+        {
+            byte[] packet = new byte[StreamCoreWire.HeaderBytes];
+            packet[0] = (byte)'T';
+            packet[1] = (byte)'S';
+            packet[2] = StreamCoreWire.Version;
+            packet[3] = kind;
+            for (int i = 0; i < StreamCoreWire.SessionIdBytes; i++) packet[4 + i] = (byte)(0x41 + i);
+            packet[20] = direction;
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(22, 2), declaredPayloadLength);
+            return packet;
+        }
+
+        using Socket probe = ConnectUdp(host.TunnelEndpoint);
+        byte[] tooShort = [1, 2, 3];
+        byte[] badMagic = HeaderProbe((byte)StreamCorePacketKind.KeepAlive, 0, 0);
+        badMagic[0] = (byte)'X';
+        byte[] badVersion = HeaderProbe((byte)StreamCorePacketKind.KeepAlive, 0, 0);
+        badVersion[2] = 1;
+        byte[] badKind = HeaderProbe(0x7f, 0, 0);
+        byte[] badDirection = HeaderProbe((byte)StreamCorePacketKind.KeepAlive, 2, 0);
+        byte[] badLength = HeaderProbe((byte)StreamCorePacketKind.KeepAlive, 0, 5);
+        byte[] zeroSession = HeaderProbe((byte)StreamCorePacketKind.KeepAlive, 0, 0);
+        Array.Clear(zeroSession, 4, StreamCoreWire.SessionIdBytes);
+        byte[] foreignData = HeaderProbe((byte)StreamCorePacketKind.Data, 0, 0);
+        byte[][] probes = [tooShort, badMagic, badVersion, badKind, badDirection, badLength, zeroSession, foreignData];
+        foreach (byte[] datagram in probes)
+        {
+            await probe.SendAsync(datagram, SocketFlags.None, cts.Token);
+        }
+
+        await WaitUntilAsync(() =>
+        {
+            StreamCoreUdpServerStats current = host.GetStats();
+            return current.DroppedTooShort >= 1 && current.DroppedBadMagic >= 1 && current.DroppedBadVersion >= 1
+                && current.DroppedBadKind >= 1 && current.DroppedBadDirection >= 1 && current.DroppedBadLength >= 1
+                && current.DroppedMalformed >= 1 && current.DroppedForeignSession >= 1;
+        }, "malformed UDP probe counters", cts.Token);
+
+        byte[] replyBuffer = new byte[512];
+        using (var noReply = CancellationTokenSource.CreateLinkedTokenSource(cts.Token))
+        {
+            noReply.CancelAfter(TimeSpan.FromMilliseconds(300));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                probe.ReceiveAsync(replyBuffer, SocketFlags.None, noReply.Token).AsTask());
+        }
+
+        StreamCoreUdpServerStats afterProbes = host.GetStats();
+        Assert.Equal(probes.Length, afterProbes.RxDatagrams);
+        Assert.Equal(0, afterProbes.TxDatagrams);
+        Assert.Equal(0, afterProbes.HandshakeRetryResponses);
+        Assert.Equal(0, afterProbes.HandshakeAcceptResponses);
+        Assert.Equal(0, afterProbes.SessionsAccepted);
+        Assert.Equal(0, afterProbes.ActiveSessions);
+        Assert.Equal(0, afterProbes.PendingSessions);
+
+        using Socket socket = ConnectUdp(host.TunnelEndpoint);
+        await using StreamCoreTlsSession session = await StreamCoreTlsSecurity.CreateClientAsync(socket, new StreamCoreTlsClientOptions
+        {
+            TargetHost = HostConfigJson.Domain,
+            TrustRoots = new X509Certificate2Collection { authority.Certificate },
+            BearerToken = token,
+            ProtocolConfig = TestProtocolConfig(),
+            HandshakeTimeout = TimeSpan.FromSeconds(15),
+            AdmissionTimeout = TimeSpan.FromSeconds(15),
+            TlsBackend = StreamCoreTlsBackend.Portable,
+        }, cts.Token);
+        Assert.True(session.IsAuthenticated);
+        await session.WriteAsync(TcpExitProtocol.EncodeRequest(new TcpExitRequest(IPAddress.Loopback, echo.Port)), cts.Token);
+        await session.FlushAsync(cts.Token);
+        byte[] statusBytes = new byte[2];
+        await ReadExactlyAsync(session, statusBytes, cts.Token);
+        Assert.True(TcpExitProtocol.TryDecodeResponse(statusBytes, out TcpExitStatus status, out TcpExitProtocolError error));
+        Assert.Equal(TcpExitProtocolError.None, error);
+        Assert.Equal(TcpExitStatus.Success, status);
+        byte[] payload = Encoding.ASCII.GetBytes("ok");
+        await session.WriteAsync(payload, cts.Token);
+        await session.FlushAsync(cts.Token);
+        byte[] echoed = new byte[payload.Length];
+        await ReadExactlyAsync(session, echoed, cts.Token);
+        Assert.Equal(payload, echoed);
+        await WaitUntilAsync(() => host.GetStats().SessionsAccepted == 1, "one valid TLS 1.3 session", cts.Token);
+    }
     private static Socket ConnectUdp(IPEndPoint endpoint)
     {
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
