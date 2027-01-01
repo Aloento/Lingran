@@ -13,6 +13,7 @@
     <ProjectReference Include="../../src/Lingran.Auth/Lingran.Auth.csproj" />
     <ProjectReference Include="../../src/Lingran.Exit/Lingran.Exit.csproj" />
     <ProjectReference Include="../../src/Lingran.StreamCore.Security/Lingran.StreamCore.Security.csproj" />
+    <ProjectReference Include="../../src/Lingran.TunnelCore/Lingran.TunnelCore.csproj" />
   </ItemGroup>
 
 </Project>

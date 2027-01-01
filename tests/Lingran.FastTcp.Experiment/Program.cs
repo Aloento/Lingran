@@ -24,6 +24,7 @@ public static class Program
                 "tun" or "linux-tun" => await WindivertExperiment.RunLinuxTunAsync(rest).ConfigureAwait(false),
                 "appearance-server" => await V2AppearanceExperiment.RunServerAsync(rest).ConfigureAwait(false),
                 "appearance-transparent-client" => await V2AppearanceExperiment.RunTransparentClientAsync(rest).ConfigureAwait(false),
+                "layer-bench" => await LayerBenchmarkExperiment.RunAsync(rest).ConfigureAwait(false),
                 "help" or "--help" or "-h" => Help(),
                 _ => Unknown(command),
             };
