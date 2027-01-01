@@ -25,6 +25,37 @@ public sealed record DiagnosticResultRowViewModel(
     public bool HasRationale => !string.IsNullOrWhiteSpace(RationaleText);
 }
 
+/// <summary>One sanitized lifecycle log entry from the shared runtime snapshot.</summary>
+public sealed record RuntimeLogRowViewModel(
+    string TimeText,
+    string LevelText,
+    string Code,
+    string Message,
+    bool IsInformation,
+    bool IsWarning,
+    bool IsError);
+
+/// <summary>One diagnostic attached to the current runtime snapshot.</summary>
+public sealed record RuntimeDiagnosticRowViewModel(
+    string Code,
+    string PathText,
+    string SeverityText,
+    string Message,
+    bool IsInformation,
+    bool IsWarning,
+    bool IsError);
+
+/// <summary>One compile-time capability of the desktop runtime with its availability and detail.</summary>
+public sealed record RuntimeFeatureRowViewModel(
+    string Id,
+    string Name,
+    string AvailabilityText,
+    string Detail,
+    bool IsAvailable)
+{
+    public bool IsUnavailable => !IsAvailable;
+}
+
 /// <summary>Inspection page: the real catalog plus explicitly requested, config-derived diagnostic results.</summary>
 public sealed class ToolsPageViewModel : PageViewModel
 {
@@ -38,6 +69,7 @@ public sealed class ToolsPageViewModel : PageViewModel
     private bool _configurationChanged;
     private string? _runError;
     private long _configurationVersion;
+    private long _observedRevision = -1;
     private long _generation;
     private CancellationTokenSource? _cancellation;
     private bool _disposed;
@@ -60,6 +92,7 @@ public sealed class ToolsPageViewModel : PageViewModel
         if (_runtime is not null)
         {
             _configurationVersion = _runtime.ConfigurationVersion;
+            _observedRevision = _runtime.Snapshot.Revision;
             _runtime.PropertyChanged += OnRuntimePropertyChanged;
         }
     }
@@ -69,6 +102,148 @@ public sealed class ToolsPageViewModel : PageViewModel
 
     /// <summary>Heading of the config-derived diagnostics card.</summary>
     public string DiagnosticsTitle => Text["tools.runtime.title"];
+
+    /// <summary>Whether a shared runtime session is attached.</summary>
+    public bool HasRuntime => _runtime is not null;
+
+    /// <summary>Whether no shared runtime session is attached.</summary>
+    public bool ShowNotAttached => !HasRuntime;
+
+    /// <summary>Shown when no shared runtime session is attached.</summary>
+    public string NotAttachedText => Text["tools.runtime.notAttached"];
+
+    /// <summary>Heading of the runtime snapshot card.</summary>
+    public string SnapshotTitle => Text["tools.snapshot.title"];
+
+    /// <summary>Explains where the snapshot values come from.</summary>
+    public string SnapshotNote => Text["tools.snapshot.note"];
+
+    /// <summary>Label for the current runtime state.</summary>
+    public string SnapshotStateLabel => Text["tools.snapshot.state"];
+
+    /// <summary>Current runtime lifecycle label from the shared session.</summary>
+    public string SnapshotStateText => _runtime?.StateText ?? Text["tools.snapshot.notAttached"];
+
+    /// <summary>Monotonic snapshot revision reported by the runtime.</summary>
+    public string SnapshotRevisionText => _runtime is null
+        ? string.Empty
+        : Text.Format("tools.snapshot.revision", _runtime.Snapshot.Revision);
+
+    /// <summary>UTC timestamp of the last state change.</summary>
+    public string SnapshotStateChangedText => _runtime is null
+        ? string.Empty
+        : Text.Format("tools.snapshot.stateChanged", FormatUtc(_runtime.Snapshot.StateChangedAtUtc));
+
+    /// <summary>UTC timestamp when the snapshot was captured.</summary>
+    public string SnapshotCapturedText => _runtime is null
+        ? string.Empty
+        : Text.Format("tools.snapshot.captured", FormatUtc(_runtime.Snapshot.CapturedAtUtc));
+
+    /// <summary>Configuration source kind and location, or the explicit no-configuration state.</summary>
+    public string SnapshotSourceText
+    {
+        get
+        {
+            if (_runtime?.Snapshot.ConfigSource is not { } source)
+            {
+                return Text["tools.snapshot.sourceNone"];
+            }
+
+            string value = string.IsNullOrWhiteSpace(source.Location) ? source.Kind : source.Kind + " · " + source.Location;
+            return Text.Format("tools.snapshot.source", value);
+        }
+    }
+
+    /// <summary>Heading of the runtime activity log card.</summary>
+    public string RuntimeLogTitle => Text["tools.log.title"];
+
+    /// <summary>Explains the bounded, sanitized nature of the runtime log.</summary>
+    public string RuntimeLogNote => Text["tools.log.note"];
+
+    /// <summary>Empty-state text before the runtime has recorded any activity.</summary>
+    public string RuntimeLogEmpty => Text["tools.log.empty"];
+
+    /// <summary>Whether the current snapshot carries runtime log entries.</summary>
+    public bool HasRuntimeLogs => _runtime is { Snapshot.LogEntries.Count: > 0 };
+
+    /// <summary>Inverse of <see cref="HasRuntimeLogs"/> for the empty state.</summary>
+    public bool HasNoRuntimeLogs => !HasRuntimeLogs;
+
+    /// <summary>Number of bounded log entries with ordering note.</summary>
+    public string RuntimeLogCountText => _runtime is { } runtime
+        ? Text.Format("tools.log.count", runtime.Snapshot.LogEntries.Count)
+        : string.Empty;
+
+    /// <summary>Real runtime log entries, newest first, with localized level labels.</summary>
+    public IReadOnlyList<RuntimeLogRowViewModel> RuntimeLogRows => _runtime is { Snapshot.LogEntries: { Count: > 0 } entries }
+        ? entries.Reverse().Select(entry => new RuntimeLogRowViewModel(
+            FormatUtc(entry.TimestampUtc),
+            LogLevelText(entry.Level),
+            entry.Code,
+            entry.Message,
+            entry.Level == DesktopRuntimeLogLevel.Information,
+            entry.Level == DesktopRuntimeLogLevel.Warning,
+            entry.Level == DesktopRuntimeLogLevel.Error)).ToArray()
+        : Array.Empty<RuntimeLogRowViewModel>();
+
+    /// <summary>Heading of the snapshot diagnostics card.</summary>
+    public string RuntimeDiagnosticsTitle => Text["tools.snapshotDiagnostics.title"];
+
+    /// <summary>Explains which diagnostics are shown and how they are localized.</summary>
+    public string RuntimeDiagnosticsNote => Text["tools.snapshotDiagnostics.note"];
+
+    /// <summary>Empty-state text when the snapshot carries no diagnostics.</summary>
+    public string RuntimeDiagnosticsEmpty => Text["tools.snapshotDiagnostics.empty"];
+
+    /// <summary>Whether the current runtime snapshot carries diagnostics.</summary>
+    public bool HasSnapshotDiagnostics => _runtime is { Snapshot.Diagnostics.Count: > 0 };
+
+    /// <summary>Inverse of <see cref="HasSnapshotDiagnostics"/> for the empty state.</summary>
+    public bool HasNoSnapshotDiagnostics => !HasSnapshotDiagnostics;
+
+    /// <summary>Diagnostics attached to the current runtime snapshot, with severity and localized text.</summary>
+    public IReadOnlyList<RuntimeDiagnosticRowViewModel> RuntimeDiagnosticRows => _runtime is { Snapshot.Diagnostics: { Count: > 0 } diagnostics }
+        ? diagnostics.Select(diagnostic => new RuntimeDiagnosticRowViewModel(
+            diagnostic.Code,
+            string.IsNullOrWhiteSpace(diagnostic.Path) ? "—" : diagnostic.Path,
+            DiagnosticSeverityText(diagnostic.Severity),
+            AppLocalizerCatalog.Texts.ContainsKey(diagnostic.Code) ? Text[diagnostic.Code] : diagnostic.Message,
+            diagnostic.Severity == DesktopRuntimeDiagnosticSeverity.Information,
+            diagnostic.Severity == DesktopRuntimeDiagnosticSeverity.Warning,
+            diagnostic.Severity == DesktopRuntimeDiagnosticSeverity.Error)).ToArray()
+        : Array.Empty<RuntimeDiagnosticRowViewModel>();
+
+    /// <summary>Heading of the compile-time capability boundary card.</summary>
+    public string CapabilitiesTitle => Text["tools.capabilities.title"];
+
+    /// <summary>Explains that available features are compile-time product boundaries, not connection results.</summary>
+    public string CapabilitiesNote => Text["tools.capabilities.note"];
+
+    /// <summary>Available and unavailable capability counts.</summary>
+    public string CapabilitiesSummaryText
+    {
+        get
+        {
+            IReadOnlyList<RuntimeFeatureRowViewModel> rows = CapabilityRows;
+            int available = rows.Count(static row => row.IsAvailable);
+            return Text.Format("tools.capabilities.summary", available, rows.Count - available);
+        }
+    }
+
+    /// <summary>Capabilities reported by the shared runtime, or the compile-time boundary before a session is attached.</summary>
+    public IReadOnlyList<RuntimeFeatureRowViewModel> CapabilityRows
+    {
+        get
+        {
+            IReadOnlyList<DesktopRuntimeFeature> features = _runtime?.Snapshot.Features ?? DesktopRuntimeCapabilities.All;
+            return features.Select(feature => new RuntimeFeatureRowViewModel(
+                feature.Id,
+                feature.Name,
+                Text[feature.Available ? "tools.capabilities.available" : "tools.capabilities.unavailable"],
+                feature.Detail,
+                feature.Available)).ToArray();
+        }
+    }
 
     /// <summary>Explains what is measured and what is deliberately not measured.</summary>
     public string DiagnosticsNote => Text["tools.runtime.note"];
@@ -264,6 +439,15 @@ public sealed class ToolsPageViewModel : PageViewModel
             }
             return;
         }
+        if (string.IsNullOrEmpty(args.PropertyName) || args.PropertyName == nameof(RuntimeSessionViewModel.Snapshot))
+        {
+            long revision = _runtime.Snapshot.Revision;
+            if (revision != _observedRevision)
+            {
+                _observedRevision = revision;
+                OnAllPropertiesChanged();
+            }
+        }
         if (!string.IsNullOrEmpty(args.PropertyName) && args.PropertyName != nameof(RuntimeSessionViewModel.ConfigurationVersion))
         {
             return;
@@ -291,6 +475,23 @@ public sealed class ToolsPageViewModel : PageViewModel
         OnAllPropertiesChanged();
         RunDiagnosticsCommand.RaiseCanExecuteChanged();
     }
+
+    private string LogLevelText(DesktopRuntimeLogLevel level) => level switch
+    {
+        DesktopRuntimeLogLevel.Warning => Text["tools.log.level.warning"],
+        DesktopRuntimeLogLevel.Error => Text["tools.log.level.error"],
+        _ => Text["tools.log.level.info"],
+    };
+
+    private string DiagnosticSeverityText(DesktopRuntimeDiagnosticSeverity severity) => severity switch
+    {
+        DesktopRuntimeDiagnosticSeverity.Warning => Text["tools.snapshotDiagnostics.severity.warning"],
+        DesktopRuntimeDiagnosticSeverity.Information => Text["tools.snapshotDiagnostics.severity.info"],
+        _ => Text["tools.snapshotDiagnostics.severity.error"],
+    };
+
+    private static string FormatUtc(DateTimeOffset value) =>
+        value.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
 
     private string RationaleText(DiagnosticCheckResult result)
     {

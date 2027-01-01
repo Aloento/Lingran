@@ -94,6 +94,12 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
     /// <summary>Whether the latest snapshot, or a recovered host failure, needs explaining.</summary>
     public bool HasError => _snapshot.Error is not null || _unexpectedFailure;
 
+    /// <summary>Whether the current state should be presented as a failure.</summary>
+    public bool IsFailed => HasError;
+
+    /// <summary>Whether the runtime is neither busy, connected nor reporting an error.</summary>
+    public bool IsIdle => !IsConnected && !IsBusy && !HasError;
+
     /// <summary>The localized connection state label shared across the shell.</summary>
     public string StateText => State switch
     {
@@ -232,15 +238,18 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    /// <summary>Loads a validated document into the real runtime and applies the resulting snapshot.</summary>
-    public async Task<DesktopRuntimeOperationResult> LoadConfigurationAsync(string configurationJson)
+    /// <summary>Loads a validated document and explicit runtime options into the real runtime and applies the resulting snapshot.</summary>
+    public async Task<DesktopRuntimeOperationResult> LoadConfigurationAsync(
+        string configurationJson,
+        DesktopRuntimeLoadOptions? options = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(configurationJson);
         _unexpectedFailure = false;
         DesktopRuntimeOperationResult result;
         try
         {
-            result = await _service.LoadAsync(configurationJson).ConfigureAwait(true);
+            result = await _service.LoadAsync(configurationJson, options, cancellationToken).ConfigureAwait(true);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {

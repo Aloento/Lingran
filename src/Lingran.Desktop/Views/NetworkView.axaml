@@ -34,6 +34,9 @@
                         <TextBlock Classes="badgeText badgeTextNeutral" Text="{Binding RuntimeBadge}" />
                     </Border>
                 </Grid>
+                <ProgressBar IsIndeterminate="True" Width="240" Height="4" HorizontalAlignment="Left"
+                             IsVisible="{Binding IsRuntimeBusy}"
+                             AutomationProperties.Name="{Binding RuntimeBadge}" />
                 <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasConnectionActions}">
                     <Button Classes="app primary" Command="{Binding ConnectCommand}" IsVisible="{Binding CanConnect}">
                         <StackPanel Orientation="Horizontal" Spacing="8">

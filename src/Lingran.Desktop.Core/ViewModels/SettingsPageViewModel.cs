@@ -36,8 +36,14 @@ public sealed class SettingsPageViewModel : PageViewModel
     private readonly RuntimeSessionViewModel? _runtime;
     private string? _loadedFileName;
     private string? _loadedRuntimeText;
+    private string? _loadedRuntimeOptionsKey;
     private bool _runtimeRejected;
     private ConfigFileError? _fileError;
+    private string _trustRootPath = string.Empty;
+    private string _dnsTrustRootPath = string.Empty;
+    private string _secretFileRoot = string.Empty;
+    private string _ruleSetStorePath = string.Empty;
+    private string _invalidOptionsKey = string.Empty;
 
     /// <summary>Creates the settings page.</summary>
     public SettingsPageViewModel(
@@ -73,6 +79,9 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     /// <summary>Whether this view is connected to a shared runtime session.</summary>
     public bool HasRuntime => _runtime is not null;
+
+    /// <summary>Whether the shared runtime is loading, connecting or disconnecting.</summary>
+    public bool IsRuntimeBusy => _runtime?.IsBusy ?? false;
 
     /// <summary>Heading of the runtime preparation card.</summary>
     public string RuntimeTitle => Text["settings.runtime.title"];
@@ -110,8 +119,8 @@ public sealed class SettingsPageViewModel : PageViewModel
     /// <summary>Label for the load-into-runtime action.</summary>
     public string RuntimeLoadText => Text["settings.runtime.load"];
 
-    /// <summary>Whether the current validated document can be loaded into the runtime now.</summary>
-    public bool CanLoadIntoRuntime => _runtime is not null && IsValidResult && !IsCurrentDocumentLoaded && _runtime.CanLoadConfiguration;
+    /// <summary>Whether the current validated document and options can be loaded into the runtime now.</summary>
+    public bool CanLoadIntoRuntime => _runtime is not null && IsValidResult && !IsCurrentDocumentLoaded && !HasOptionsError && _runtime.CanLoadConfiguration;
 
     /// <summary>Explains the next runtime step or why loading is unavailable.</summary>
     public string RuntimeLoadHint
@@ -133,6 +142,11 @@ public sealed class SettingsPageViewModel : PageViewModel
                 return Text["settings.runtime.hint.busy"];
             }
 
+            if (HasOptionsError)
+            {
+                return OptionsErrorText;
+            }
+
             if (IsCurrentDocumentLoaded)
             {
                 return Text["settings.runtime.loaded"];
@@ -152,7 +166,81 @@ public sealed class SettingsPageViewModel : PageViewModel
         }
     }
 
-    private bool IsCurrentDocumentLoaded => _loadedRuntimeText is not null && string.Equals(_loadedRuntimeText, _editorText, StringComparison.Ordinal);
+    private bool IsCurrentDocumentLoaded => _loadedRuntimeText is not null
+        && string.Equals(_loadedRuntimeText, _editorText, StringComparison.Ordinal)
+        && string.Equals(_loadedRuntimeOptionsKey, CurrentOptionsKey(), StringComparison.Ordinal);
+
+    /// <summary>Heading of the runtime loading options card.</summary>
+    public string OptionsTitle => Text["settings.options.title"];
+
+    /// <summary>Explains that option paths correspond to client CLI flags.</summary>
+    public string OptionsNote => Text["settings.options.note"];
+
+    /// <summary>Explains that options do not rewrite or persist the document.</summary>
+    public string OptionsBoundary => Text["settings.options.boundary"];
+
+    /// <summary>Explains process-environment credential resolution and secret-file roots.</summary>
+    public string OptionsEnvironmentNote => Text["settings.options.environment"];
+
+    /// <summary>Label for the QUIC trust root PEM path.</summary>
+    public string TrustRootLabel => Text["settings.options.trustRoot.label"];
+
+    /// <summary>Help text for the QUIC trust root PEM path.</summary>
+    public string TrustRootHelp => Text["settings.options.trustRoot.help"];
+
+    /// <summary>Label for the encrypted-DNS trust root PEM path.</summary>
+    public string DnsTrustRootLabel => Text["settings.options.dnsTrustRoot.label"];
+
+    /// <summary>Help text for the encrypted-DNS trust root PEM path.</summary>
+    public string DnsTrustRootHelp => Text["settings.options.dnsTrustRoot.help"];
+
+    /// <summary>Label for the secret file root directory.</summary>
+    public string SecretFileRootLabel => Text["settings.options.secretFileRoot.label"];
+
+    /// <summary>Help text for the secret file root directory.</summary>
+    public string SecretFileRootHelp => Text["settings.options.secretFileRoot.help"];
+
+    /// <summary>Label for the rule-set store directory.</summary>
+    public string RuleSetStoreLabel => Text["settings.options.ruleSetStore.label"];
+
+    /// <summary>Help text for the rule-set store directory.</summary>
+    public string RuleSetStoreHelp => Text["settings.options.ruleSetStore.help"];
+
+    /// <summary>Preferred QUIC trust root PEM path; blank means no explicit trust option.</summary>
+    public string TrustRootPath
+    {
+        get => _trustRootPath;
+        set => SetOptionPath(ref _trustRootPath, value, nameof(TrustRootPath));
+    }
+
+    /// <summary>Preferred encrypted DNS trust root PEM path; blank means no explicit DNS trust option.</summary>
+    public string DnsTrustRootPath
+    {
+        get => _dnsTrustRootPath;
+        set => SetOptionPath(ref _dnsTrustRootPath, value, nameof(DnsTrustRootPath));
+    }
+
+    /// <summary>Preferred secret file root directory; blank means file credentials are not resolvable.</summary>
+    public string SecretFileRoot
+    {
+        get => _secretFileRoot;
+        set => SetOptionPath(ref _secretFileRoot, value, nameof(SecretFileRoot));
+    }
+
+    /// <summary>Preferred rule-set store directory; blank uses the built-in rule-set catalog.</summary>
+    public string RuleSetStorePath
+    {
+        get => _ruleSetStorePath;
+        set => SetOptionPath(ref _ruleSetStorePath, value, nameof(RuleSetStorePath));
+    }
+
+    /// <summary>Whether one or more runtime option paths are not absolute.</summary>
+    public bool HasOptionsError => _invalidOptionsKey.Length > 0;
+
+    /// <summary>Localized explanation naming the first invalid runtime option field.</summary>
+    public string OptionsErrorText => HasOptionsError
+        ? Text.Format("settings.options.error.absolute", Text[OptionLabelKey(_invalidOptionsKey)])
+        : string.Empty;
 
     /// <summary>Small uppercase eyebrow text.</summary>
     public string Eyebrow => Text["settings.eyebrow"];
@@ -413,21 +501,25 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     private async Task LoadIntoRuntimeAsync()
     {
-        if (_runtime is null || !CanLoadIntoRuntime)
+        if (_runtime is null || !CanLoadIntoRuntime || HasOptionsError)
         {
             return;
         }
 
         string candidate = _editorText;
-        DesktopRuntimeOperationResult result = await _runtime.LoadConfigurationAsync(candidate);
+        DesktopRuntimeLoadOptions options = BuildRuntimeLoadOptions();
+        string optionsKey = CurrentOptionsKey();
+        DesktopRuntimeOperationResult result = await _runtime.LoadConfigurationAsync(candidate, options);
         if (result.Succeeded)
         {
             _loadedRuntimeText = candidate;
+            _loadedRuntimeOptionsKey = optionsKey;
             _runtimeRejected = false;
         }
         else
         {
             _loadedRuntimeText = null;
+            _loadedRuntimeOptionsKey = null;
             _state = SettingsValidationState.Invalid;
             _diagnostics = Array.Empty<ConfigDiagnostic>();
             _runtimeRejected = true;
@@ -445,6 +537,78 @@ public sealed class SettingsPageViewModel : PageViewModel
     {
         OnAllPropertiesChanged();
         LoadIntoRuntimeCommand.RaiseCanExecuteChanged();
+    }
+
+    private void SetOptionPath(ref string field, string? value, string propertyName)
+    {
+        if (!SetProperty(ref field, value ?? string.Empty, propertyName))
+        {
+            return;
+        }
+
+        string invalid = FindInvalidOptionsKey();
+        _invalidOptionsKey = invalid;
+        OnAllPropertiesChanged();
+        LoadIntoRuntimeCommand.RaiseCanExecuteChanged();
+    }
+
+    private string FindInvalidOptionsKey()
+    {
+        string invalid = InvalidOptionKey("trustRoot", _trustRootPath);
+        if (invalid.Length == 0) invalid = InvalidOptionKey("dnsTrustRoot", _dnsTrustRootPath);
+        if (invalid.Length == 0) invalid = InvalidOptionKey("secretFileRoot", _secretFileRoot);
+        if (invalid.Length == 0) invalid = InvalidOptionKey("ruleSetStore", _ruleSetStorePath);
+        return invalid;
+    }
+
+    private static string InvalidOptionKey(string fieldKey, string value)
+    {
+        string candidate = value.Trim();
+        if (candidate.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            return Path.IsPathFullyQualified(candidate) && Path.GetFullPath(candidate) is { Length: > 0 }
+                ? string.Empty
+                : fieldKey;
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException or System.Security.SecurityException)
+        {
+            return fieldKey;
+        }
+    }
+
+    private static string OptionLabelKey(string fieldKey) => fieldKey switch
+    {
+        "trustRoot" => "settings.options.trustRoot.label",
+        "dnsTrustRoot" => "settings.options.dnsTrustRoot.label",
+        "secretFileRoot" => "settings.options.secretFileRoot.label",
+        "ruleSetStore" => "settings.options.ruleSetStore.label",
+        _ => "settings.options.title",
+    };
+
+    private DesktopRuntimeLoadOptions BuildRuntimeLoadOptions() => new()
+    {
+        TrustRootPath = NullIfBlank(_trustRootPath),
+        DnsTrustRootPath = NullIfBlank(_dnsTrustRootPath),
+        SecretFileRoot = NullIfBlank(_secretFileRoot),
+        RuleSetStorePath = NullIfBlank(_ruleSetStorePath),
+    };
+
+    private string CurrentOptionsKey() => string.Join(
+        "\u001f",
+        _trustRootPath.Trim(),
+        _dnsTrustRootPath.Trim(),
+        _secretFileRoot.Trim(),
+        _ruleSetStorePath.Trim());
+
+    private static string? NullIfBlank(string value)
+    {
+        string trimmed = value.Trim();
+        return trimmed.Length == 0 ? null : trimmed;
     }
 }
 

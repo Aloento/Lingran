@@ -5,6 +5,43 @@
              x:Class="Lingran.Desktop.Views.ToolsView"
              x:DataType="vm:ToolsPageViewModel">
     <StackPanel Spacing="16">
+        <Border Classes="card" IsVisible="{Binding HasRuntime}">
+            <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <StackPanel Spacing="3" Margin="0,0,12,0">
+                        <TextBlock Classes="h2" Text="{Binding SnapshotTitle}" />
+                        <TextBlock Classes="muted" Text="{Binding SnapshotNote}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Border Grid.Column="1" Classes="badgeNeutral" VerticalAlignment="Top">
+                        <TextBlock Classes="badgeText badgeTextNeutral" Text="{Binding SnapshotRevisionText}" />
+                    </Border>
+                </Grid>
+                <Grid ColumnDefinitions="*,*,*" ColumnSpacing="12" RowSpacing="12">
+                    <Border Grid.Column="0" Classes="tile" Padding="14,12">
+                        <StackPanel Spacing="4">
+                            <TextBlock Classes="metricLabel" Text="{Binding SnapshotStateLabel}" />
+                            <TextBlock Classes="h3" Text="{Binding SnapshotStateText}" AutomationProperties.LiveSetting="Polite" />
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Column="1" Classes="tile" Padding="14,12">
+                        <StackPanel Spacing="4">
+                            <TextBlock Classes="small" Text="{Binding SnapshotStateChangedText}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Column="2" Classes="tile" Padding="14,12">
+                        <StackPanel Spacing="4">
+                            <TextBlock Classes="small" Text="{Binding SnapshotCapturedText}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+                <Border Classes="subcard" Padding="12,9">
+                    <TextBlock Classes="caption mono" Text="{Binding SnapshotSourceText}" TextWrapping="Wrap" />
+                </Border>
+            </StackPanel>
+        </Border>
+        <Border Classes="notice" IsVisible="{Binding ShowNotAttached}">
+            <TextBlock Classes="body" Text="{Binding NotAttachedText}" TextWrapping="Wrap" />
+        </Border>
         <Border Classes="card">
             <StackPanel Spacing="10">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
@@ -75,6 +112,137 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                 </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <Border Classes="card" IsVisible="{Binding HasRuntime}">
+            <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <StackPanel Spacing="3" Margin="0,0,12,0">
+                        <TextBlock Classes="h2" Text="{Binding RuntimeLogTitle}" />
+                        <TextBlock Classes="muted" Text="{Binding RuntimeLogNote}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Border Grid.Column="1" Classes="badgeNeutral" VerticalAlignment="Top" IsVisible="{Binding HasRuntimeLogs}">
+                        <TextBlock Classes="badgeText badgeTextNeutral" Text="{Binding RuntimeLogCountText}" />
+                    </Border>
+                </Grid>
+                <Border Classes="notice" IsVisible="{Binding HasNoRuntimeLogs}">
+                    <TextBlock Classes="body" Text="{Binding RuntimeLogEmpty}" TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Polite" />
+                </Border>
+                <Border Classes="codeBlock" Padding="0" IsVisible="{Binding HasRuntimeLogs}">
+                    <ScrollViewer MaxHeight="340" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <ItemsControl ItemsSource="{Binding RuntimeLogRows}"
+                                      AutomationProperties.AutomationId="tools.log.rows"
+                                      AutomationProperties.Name="{Binding RuntimeLogTitle}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:RuntimeLogRowViewModel">
+                                    <Border Padding="12,8" BorderBrush="{DynamicResource FluentDividerBrush}" BorderThickness="0,0,0,1">
+                                        <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="10">
+                                            <TextBlock Classes="small mono" Text="{Binding TimeText}" VerticalAlignment="Top" />
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                                                <Border Classes="badgeNeutral" IsVisible="{Binding IsInformation}">
+                                                    <TextBlock Classes="badgeText badgeTextNeutral" Text="{Binding LevelText}" />
+                                                </Border>
+                                                <Border Classes="badgeWarn" IsVisible="{Binding IsWarning}">
+                                                    <TextBlock Classes="badgeText badgeTextWarn" Text="{Binding LevelText}" />
+                                                </Border>
+                                                <Border Classes="badgeError" IsVisible="{Binding IsError}">
+                                                    <TextBlock Classes="badgeText badgeTextError" Text="{Binding LevelText}" />
+                                                </Border>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2" Spacing="2">
+                                                <TextBlock Classes="caption mono" Text="{Binding Code}" TextWrapping="Wrap" />
+                                                <TextBlock Classes="body" Text="{Binding Message}" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </Border>
+            </StackPanel>
+        </Border>
+
+        <Border Classes="card" IsVisible="{Binding HasRuntime}">
+            <StackPanel Spacing="10">
+                <StackPanel Spacing="3">
+                    <TextBlock Classes="h2" Text="{Binding RuntimeDiagnosticsTitle}" />
+                    <TextBlock Classes="muted" Text="{Binding RuntimeDiagnosticsNote}" TextWrapping="Wrap" />
+                </StackPanel>
+                <Border Classes="notice" IsVisible="{Binding HasNoSnapshotDiagnostics}">
+                    <TextBlock Classes="body" Text="{Binding RuntimeDiagnosticsEmpty}" TextWrapping="Wrap" />
+                </Border>
+                <ItemsControl ItemsSource="{Binding RuntimeDiagnosticRows}" IsVisible="{Binding HasSnapshotDiagnostics}"
+                              AutomationProperties.AutomationId="tools.snapshotDiagnostics.rows"
+                              AutomationProperties.Name="{Binding RuntimeDiagnosticsTitle}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:RuntimeDiagnosticRowViewModel">
+                            <Border Classes="subcard" Padding="12" Margin="0,0,0,6">
+                                <StackPanel Spacing="4">
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                        <TextBlock Classes="h4 mono" Text="{Binding Code}" TextWrapping="Wrap" />
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                            <Border Classes="badgeNeutral" IsVisible="{Binding IsInformation}">
+                                                <TextBlock Classes="badgeText badgeTextNeutral" Text="{Binding SeverityText}" />
+                                            </Border>
+                                            <Border Classes="badgeWarn" IsVisible="{Binding IsWarning}">
+                                                <TextBlock Classes="badgeText badgeTextWarn" Text="{Binding SeverityText}" />
+                                            </Border>
+                                            <Border Classes="badgeError" IsVisible="{Binding IsError}">
+                                                <TextBlock Classes="badgeText badgeTextError" Text="{Binding SeverityText}" />
+                                            </Border>
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock Classes="caption mono" Text="{Binding PathText}" TextWrapping="Wrap" />
+                                    <TextBlock Classes="body" Text="{Binding Message}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </Border>
+
+        <Border Classes="card">
+            <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <StackPanel Spacing="3" Margin="0,0,12,0">
+                        <TextBlock Classes="h2" Text="{Binding CapabilitiesTitle}" />
+                        <TextBlock Classes="muted" Text="{Binding CapabilitiesNote}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Border Grid.Column="1" Classes="badgeNeutral" VerticalAlignment="Top">
+                        <TextBlock Classes="badgeText badgeTextNeutral" Text="{Binding CapabilitiesSummaryText}" />
+                    </Border>
+                </Grid>
+                <ScrollViewer MaxHeight="420" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <ItemsControl ItemsSource="{Binding CapabilityRows}"
+                                  AutomationProperties.AutomationId="tools.capabilities.list"
+                                  AutomationProperties.Name="{Binding CapabilitiesTitle}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:RuntimeFeatureRowViewModel">
+                                <Border Classes="subcard" Padding="12" Margin="0,0,0,6">
+                                    <StackPanel Spacing="4">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                            <TextBlock Classes="h3" Text="{Binding Name}" TextWrapping="Wrap" />
+                                            <Grid Grid.Column="1" VerticalAlignment="Top">
+                                                <Border Classes="badgeSuccess" IsVisible="{Binding IsAvailable}">
+                                                    <TextBlock Classes="badgeText badgeTextSuccess" Text="{Binding AvailabilityText}" />
+                                                </Border>
+                                                <Border Classes="badgeWarn" IsVisible="{Binding IsUnavailable}">
+                                                    <TextBlock Classes="badgeText badgeTextWarn" Text="{Binding AvailabilityText}" />
+                                                </Border>
+                                            </Grid>
+                                        </Grid>
+                                        <TextBlock Classes="small mono" Text="{Binding Id}" TextWrapping="Wrap" />
+                                        <TextBlock Classes="small" Text="{Binding Detail}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
             </StackPanel>
         </Border>
         <Border Classes="card">

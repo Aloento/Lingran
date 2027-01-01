@@ -24,6 +24,9 @@
                     <TextBlock Classes="heroTitle" Text="{Binding ConnectionState}" AutomationProperties.Name="{Binding ConnectionState}" />
                     <TextBlock Classes="body" Text="{Binding ConnectionDetail}" MaxWidth="760"
                                HorizontalAlignment="Left" TextWrapping="Wrap" />
+                    <ProgressBar IsIndeterminate="True" Width="240" Height="4" HorizontalAlignment="Left"
+                                 IsVisible="{Binding IsConnectionBusy}" Margin="0,2,0,0"
+                                 AutomationProperties.Name="{Binding ConnectionState}" />
                     <Border Classes="subcard" Padding="12,9" IsVisible="{Binding HasRuntimeConfigurationText}" Margin="0,4,0,0" HorizontalAlignment="Left">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Path Classes="icon iconBrand" Data="{StaticResource IconCheckCircle}" VerticalAlignment="Center" />

@@ -88,6 +88,9 @@ public sealed class NetworkPageViewModel : PageViewModel
     /// <summary>Whether the runtime reports a live listener.</summary>
     public bool IsRuntimeConnected => _runtime?.IsConnected ?? false;
 
+    /// <summary>Whether the runtime is loading, connecting or disconnecting.</summary>
+    public bool IsRuntimeBusy => _runtime?.IsBusy ?? false;
+
     /// <summary>Inverse of <see cref="IsRuntimeConnected"/> for the not-listening badge.</summary>
     public bool IsRuntimeNotConnected => !IsRuntimeConnected;
 

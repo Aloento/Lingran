@@ -61,13 +61,22 @@ public sealed class MainWindowViewModel : ObservableObject
         UseSystemThemeCommand = new RelayCommand(() => Appearance.SetPreference(AppThemePreference.System));
         UseLightThemeCommand = new RelayCommand(() => Appearance.SetPreference(AppThemePreference.Light));
         UseDarkThemeCommand = new RelayCommand(() => Appearance.SetPreference(AppThemePreference.Dark));
+        NavigateCommand = new ParameterizedRelayCommand(ExecuteNavigation);
+        RefreshRuntimeCommand = new RelayCommand(() => Runtime.Tick());
         _navigation.CurrentSectionChanged += (_, _) => SyncSelectionFromNavigation();
         _text.LanguageChanged += OnLanguageChanged;
         Runtime.PropertyChanged += (_, args) =>
         {
-            if (string.IsNullOrEmpty(args.PropertyName) || args.PropertyName == nameof(RuntimeSessionViewModel.StateText))
+            if (string.IsNullOrEmpty(args.PropertyName)
+                || args.PropertyName == nameof(RuntimeSessionViewModel.StateText)
+                || args.PropertyName == nameof(RuntimeSessionViewModel.Snapshot))
             {
                 OnPropertyChanged(nameof(ConnectionStateText));
+                OnPropertyChanged(nameof(IsRuntimeConnected));
+                OnPropertyChanged(nameof(IsRuntimeBusy));
+                OnPropertyChanged(nameof(IsRuntimeFailed));
+                OnPropertyChanged(nameof(IsRuntimeIdle));
+                OnPropertyChanged(nameof(ShowShortcutsHint));
             }
         };
     }
@@ -92,6 +101,12 @@ public sealed class MainWindowViewModel : ObservableObject
 
     /// <summary>Use the dark appearance.</summary>
     public RelayCommand UseDarkThemeCommand { get; }
+
+    /// <summary>Navigates to a module by section name or <see cref="AppSection"/> value; used by keyboard shortcuts.</summary>
+    public ParameterizedRelayCommand NavigateCommand { get; }
+
+    /// <summary>Reads the current host status once and refreshes uptime; bound to F5.</summary>
+    public RelayCommand RefreshRuntimeCommand { get; }
 
     /// <summary>Session-scoped appearance preference; the desktop host applies it to the window.</summary>
     public AppearanceState Appearance { get; }
@@ -194,6 +209,27 @@ public sealed class MainWindowViewModel : ObservableObject
 
     /// <summary>Connection state shown in the global status area.</summary>
     public string ConnectionStateText => Runtime.StateText;
+
+    /// <summary>Whether the runtime is connected, used for the global status indicator.</summary>
+    public bool IsRuntimeConnected => Runtime.IsConnected;
+
+    /// <summary>Whether the runtime is loading, connecting or disconnecting.</summary>
+    public bool IsRuntimeBusy => Runtime.IsBusy;
+
+    /// <summary>Whether the runtime reports an error, used for the global status indicator.</summary>
+    public bool IsRuntimeFailed => Runtime.IsFailed;
+
+    /// <summary>Whether the runtime is idle without an error, used for the global status indicator.</summary>
+    public bool IsRuntimeIdle => Runtime.IsIdle;
+
+    /// <summary>Accessible name for the shell runtime command bar.</summary>
+    public string RuntimeCommandsLabel => _text["shell.commands"];
+
+    /// <summary>Keyboard shortcut reminder shown at the end of the command bar.</summary>
+    public string ShortcutsHint => _text["shell.shortcuts"];
+
+    /// <summary>Hides the shortcut reminder while a progress indicator needs the room.</summary>
+    public bool ShowShortcutsHint => !Runtime.IsBusy;
 
     /// <summary>Group label for the appearance selector.</summary>
     public string AppearanceLabel => _text["appearance.label"];
@@ -308,6 +344,20 @@ public sealed class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSystemTheme));
         OnPropertyChanged(nameof(IsLightTheme));
         OnPropertyChanged(nameof(IsDarkTheme));
+    }
+
+    private void ExecuteNavigation(object? parameter)
+    {
+        AppSection? target = parameter switch
+        {
+            AppSection section => section,
+            string text when Enum.TryParse(text, ignoreCase: true, out AppSection section) => section,
+            _ => null,
+        };
+        if (target is { } sectionTarget)
+        {
+            SelectedItem = NavigationItems.First(item => item.Section == sectionTarget);
+        }
     }
 
     private object PageFor(AppSection section) => section switch

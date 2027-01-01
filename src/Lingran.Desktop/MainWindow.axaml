@@ -11,13 +11,25 @@
         MinHeight="640"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource FluentCanvasBrush}">
+    <Window.KeyBindings>
+        <KeyBinding Gesture="Ctrl+D1" Command="{Binding NavigateCommand}" CommandParameter="Dashboard" />
+        <KeyBinding Gesture="Ctrl+D2" Command="{Binding NavigateCommand}" CommandParameter="Network" />
+        <KeyBinding Gesture="Ctrl+D3" Command="{Binding NavigateCommand}" CommandParameter="Nodes" />
+        <KeyBinding Gesture="Ctrl+D4" Command="{Binding NavigateCommand}" CommandParameter="Policy" />
+        <KeyBinding Gesture="Ctrl+D5" Command="{Binding NavigateCommand}" CommandParameter="Insights" />
+        <KeyBinding Gesture="Ctrl+D6" Command="{Binding NavigateCommand}" CommandParameter="Tools" />
+        <KeyBinding Gesture="Ctrl+D7" Command="{Binding NavigateCommand}" CommandParameter="Settings" />
+        <KeyBinding Gesture="Ctrl+B" Command="{Binding ToggleSidebarCommand}" />
+        <KeyBinding Gesture="F5" Command="{Binding RefreshRuntimeCommand}" />
+        <KeyBinding Gesture="Ctrl+Enter" Command="{Binding Runtime.ConnectCommand}" />
+    </Window.KeyBindings>
     <Grid ColumnDefinitions="Auto,*">
         <Border Grid.Column="0" Classes="sidebar" Width="{Binding NavWidth}">
             <Grid RowDefinitions="Auto,*,Auto" ClipToBounds="True">
                 <Grid Grid.Row="0" ColumnDefinitions="Auto,*" Margin="16,18,14,12">
                     <Border Width="36" Height="36" CornerRadius="8" Background="{DynamicResource FluentLogoBrush}"
                             HorizontalAlignment="Left" VerticalAlignment="Center" AutomationProperties.Name="{Binding AppName}">
-                        <TextBlock Text="T" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource FluentTextOnBrandBrush}"
+                        <TextBlock Text="L" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource FluentTextOnBrandBrush}"
                                    HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
                     <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center" Spacing="1"
@@ -93,7 +105,7 @@
             </Grid>
         </Border>
 
-        <Grid Grid.Column="1" RowDefinitions="Auto,Auto,*" Background="{DynamicResource FluentCanvasBrush}">
+        <Grid Grid.Column="1" RowDefinitions="Auto,Auto,Auto,*" Background="{DynamicResource FluentCanvasBrush}">
             <Border Grid.Row="0" Classes="topBar" Padding="16,10,18,10"
                     AutomationProperties.AutomationId="shell.topbar">
                 <Grid ColumnDefinitions="Auto,*,Auto">
@@ -117,7 +129,13 @@
                                 AutomationProperties.AutomationId="shell.connection">
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                 <Ellipse Width="8" Height="8" Fill="{DynamicResource FluentWarningAccentBrush}"
-                                         VerticalAlignment="Center" />
+                                         VerticalAlignment="Center" IsVisible="{Binding IsRuntimeBusy}" />
+                                <Ellipse Width="8" Height="8" Fill="{DynamicResource FluentSuccessAccentBrush}"
+                                         VerticalAlignment="Center" IsVisible="{Binding IsRuntimeConnected}" />
+                                <Ellipse Width="8" Height="8" Fill="{DynamicResource FluentErrorAccentBrush}"
+                                         VerticalAlignment="Center" IsVisible="{Binding IsRuntimeFailed}" />
+                                <Ellipse Width="8" Height="8" Fill="{DynamicResource FluentTextTertiaryBrush}"
+                                         VerticalAlignment="Center" IsVisible="{Binding IsRuntimeIdle}" />
                                 <StackPanel Spacing="0">
                                     <TextBlock Text="{Binding ConnectionLabel}" FontSize="10.5"
                                                Foreground="{DynamicResource FluentTextTertiaryBrush}" TextWrapping="NoWrap" />
@@ -178,7 +196,53 @@
                 </Grid>
             </Border>
 
-            <Border Grid.Row="1" Classes="noticeWarn" Margin="24,12,24,0"
+            <Border Grid.Row="1" Classes="commandBar" Padding="16,8,18,8"
+                    AutomationProperties.AutomationId="shell.commandBar"
+                    AutomationProperties.Name="{Binding RuntimeCommandsLabel}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button Classes="app primary compact" Command="{Binding Runtime.ConnectCommand}"
+                                IsVisible="{Binding Runtime.CanConnect}"
+                                AutomationProperties.AutomationId="shell.connect"
+                                AutomationProperties.Name="{Binding Runtime.ConnectText}"
+                                ToolTip.Tip="{Binding Runtime.ConnectText}">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Path Classes="icon iconOnBrand" Data="{StaticResource IconPlay}" Width="14" Height="14" />
+                                <TextBlock Text="{Binding Runtime.ConnectText}" FontSize="12" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button Classes="app compact" Command="{Binding Runtime.DisconnectCommand}"
+                                IsVisible="{Binding Runtime.CanDisconnect}"
+                                AutomationProperties.AutomationId="shell.disconnect"
+                                AutomationProperties.Name="{Binding Runtime.DisconnectText}"
+                                ToolTip.Tip="{Binding Runtime.DisconnectText}">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Path Classes="icon" Data="{StaticResource IconStop}" Width="14" Height="14" />
+                                <TextBlock Text="{Binding Runtime.DisconnectText}" FontSize="12" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button Classes="app subtle compact" Command="{Binding Runtime.CancelCommand}"
+                                IsVisible="{Binding Runtime.CanCancel}"
+                                AutomationProperties.AutomationId="shell.cancel"
+                                AutomationProperties.Name="{Binding Runtime.CancelText}"
+                                ToolTip.Tip="{Binding Runtime.CancelText}">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Path Classes="icon iconMuted" Data="{StaticResource IconClose}" Width="14" Height="14" />
+                                <TextBlock Text="{Binding Runtime.CancelText}" FontSize="12" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <ProgressBar IsIndeterminate="True" Width="112" Height="4" IsVisible="{Binding Runtime.IsBusy}"
+                                     VerticalAlignment="Center" AutomationProperties.Name="{Binding Runtime.StateText}" />
+                        <TextBlock Classes="small" Text="{Binding Runtime.StateDetail}" IsVisible="{Binding Runtime.IsBusy}"
+                                   VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxWidth="300" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="2" Classes="small" Text="{Binding ShortcutsHint}"
+                               IsVisible="{Binding ShowShortcutsHint}" VerticalAlignment="Center"
+                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,0,0,0" />
+                </Grid>
+            </Border>
+
+            <Border Grid.Row="2" Classes="noticeWarn" Margin="24,12,24,0"
                     AutomationProperties.AutomationId="shell.hostBanner">
                 <Grid ColumnDefinitions="Auto,*">
                     <Path Grid.Column="0" Classes="icon iconWarning" Data="{StaticResource IconWarning}"
@@ -189,7 +253,7 @@
                 </Grid>
             </Border>
 
-            <ScrollViewer x:Name="PageScrollViewer" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <ScrollViewer x:Name="PageScrollViewer" Grid.Row="3" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Margin="28,22,28,32" Spacing="16">
                     <StackPanel Spacing="5" Margin="2,0,2,0">
                         <TextBlock Classes="eyebrow eyebrowBrand" Text="{Binding ModulesLabel}" />
