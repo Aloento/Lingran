@@ -2,7 +2,7 @@
 
 [English](../en/protocols.md) | **简体中文** · [文档索引](index.md)
 
-Lingran 在 QUIC-STREAM/1 家族中提供三种显式配置档案——LegacyV0（默认）、QUIC-FEC/1（显式启用的 TCP 配置档案）和 http3Exit（显式启用的 HTTP/3 伪装配置档案）——另有独立的显式 StreamCoreV1 与 T1/TLS-TCP 载体，以及两种显式启用的主机模式：旧版 Windows TUN 和原始 IP QUIC-L3/1。T2 FastTCP 是未接入产品的独立 C# 实验原型；T1 仍是当前首选研究候选，T2 评估可以管理员/系统服务权限并通过 C# P/Invoke 使用已有且许可证兼容的驱动/内核接口（除非另行获批，不编写新的 C/内核驱动）。纯 C# 便携 TLS 1.3 后端为 Windows 10 等缺少原生 TLS 1.3 的平台支撑 T1。`src/Lingran.UdpCarrier` 下的实验性 LUC/1 UDP 载体是独立原型，不是产品配置档案，也未接入任何宿主。配置档案之间不协商，也没有静默回退：客户端和服务端必须使用同一配置档案。唯一的显式重试是仅客户端的 QUIC-FEC/1 `fec.allowPlainFallback`，它只在服务端于任何 bearer 字节之前拒绝 FEC ALPN 时重试普通 v1。本页是概览；完整参数见 [CLI 参考](cli.md)。
+Lingran 在 QUIC-STREAM/1 家族中提供三种显式配置档案——LegacyV0（默认）、QUIC-FEC/1（显式启用的 TCP 配置档案）和 http3Exit（显式启用的 HTTP/3 伪装配置档案）——另有独立的显式 StreamCoreV1 与 T1/TLS-TCP 载体，以及两种显式启用的主机模式：旧版 Windows TUN 和原始 IP QUIC-L3/1。T2 FastTCP 是未接入产品的独立 C# 实验原型；T1 仍是当前首选研究候选，T2 评估可以管理员/系统服务权限并通过 C# P/Invoke 使用已有且许可证兼容的驱动/内核接口（除非另行获批，不编写新的 C/内核驱动）。纯 C# 便携 TLS 1.3 后端为 Windows 10 等缺少原生 TLS 1.3 的平台支撑 T1。配置档案之间不协商，也没有静默回退：客户端和服务端必须使用同一配置档案。唯一的显式重试是仅客户端的 QUIC-FEC/1 `fec.allowPlainFallback`，它只在服务端于任何 bearer 字节之前拒绝 FEC ALPN 时重试普通 v1。本页是概览；完整参数见 [CLI 参考](cli.md)。
 
 | 能力 | 本代码树中的状态 | 默认？ | 关键条件 |
 | :--- | :--- | :--- | :--- |
@@ -157,7 +157,7 @@ T1/TLS-TCP 是独立的显式启用 TCP 出口载体，不属于 QUIC-STREAM/1 �
 
 ## LUC/1 实验性 UDP 载体（未接入产品）
 
-`src/Lingran.UdpCarrier` 是仅 C# 的独立实验性原型，定义独立的 `luc/1` 线协议；它不由 `quicStream.profile` 选择，不是 `TS1`/`ts1-*` 配置档案，也没有任何产品项目引用它。它提供模拟器、真实套接字回环工具和一个小型 CLI（`sim`、`loopback`、`policy`）。当前证据仅限于确定性虚拟时间模型，以及单 CPU 驱动线程、无损伤的本机内核 UDP 回环；没有真实网络、HTB/netem、A1 或 Hysteria2 对比，不声明性能或抗检测优势，也没有前向保密（所有密钥轮换 epoch 均派生自静态 PSK）。托管批量 I/O 现缓存发送/接收委托并跳过空轮询；已记录的本地回环分配从约 361 MB/GB 降至 15.7–20.3 MB/GB，而 AEAD 中位吞吐没有提升（因此不声明吞吐或 CPU 优势），双语 [LUC/1 公平测量预案](luc1-fair-measurement.md)仅为计划、尚未执行。见 [UdpCarrier README](../../src/Lingran.UdpCarrier/README.md)。
+`src/Lingran.UdpCarrier` 是仅 C# 的独立实验性原型，定义独立的 `luc/1` 线协议；它不由 `quicStream.profile` 选择，不是 `TS1`/`ts1-*` 配置档案，也没有任何产品项目引用它。它提供模拟器、真实套接字回环工具和一个小型 CLI（`sim`、`loopback`、`policy`）。当前证据仅限于确定性虚拟时间模型，以及单 CPU 驱动线程、无损伤的本机内核 UDP 回环；没有真实网络、HTB/netem、A1 或 Hysteria2 对比，不声明性能或抗检测优势，也没有前向保密（所有密钥轮换 epoch 均派生自静态 PSK）。托管批量 I/O 现缓存发送/接收委托并跳过空轮询；已记录的本地回环分配从约 361 MB/GB 降至 15.7–20.3 MB/GB，而 AEAD 中位吞吐没有提升（因此不声明吞吐或 CPU 优势），双语 [LUC/1 公平测量预案](luc1-fair-measurement.md)仅为计划、尚未执行。
 
 ## Windows TUN
 
