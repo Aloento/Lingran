@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 
 namespace Lingran.StreamCore.Carrier.Tests;
@@ -157,6 +158,26 @@ public sealed class StreamCoreSessionDatagramTransportTests
         await transport.DisposeAsync();
         await Assert.ThrowsAsync<ObjectDisposedException>(() => again.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Throws<ObjectDisposedException>(() => transport.ReceiveBatch(batch, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task SyncBatchReceive_wakes_immediately_for_single_datagram_without_waiting_for_full_batch()
+    {
+        await using StreamCoreSessionDatagramTransport transport = Create(maxDatagrams: 64, maxBytes: 64 * 1024);
+        var batch = new StreamCoreInboundDatagram[32];
+        for (int i = 0; i < 5; i++)
+        {
+            Task<int> blocked = Task.Run(() => transport.ReceiveBatch(batch, CancellationToken.None));
+            await Task.Delay(20);
+            Assert.False(blocked.IsCompleted);
+            var sw = Stopwatch.StartNew();
+            Assert.Equal(InboundEnqueueResult.Enqueued, transport.TryEnqueue([(byte)(i + 1)]));
+            Assert.Equal(1, await blocked.WaitAsync(TimeSpan.FromSeconds(2)));
+            sw.Stop();
+            Assert.True(sw.ElapsedMilliseconds < 1000, $"single-datagram ReceiveBatch wake took {sw.ElapsedMilliseconds} ms");
+            Assert.Equal(new byte[] { (byte)(i + 1) }, batch[0].Span.ToArray());
+            batch[0].Release();
+        }
     }
 
     [Fact]

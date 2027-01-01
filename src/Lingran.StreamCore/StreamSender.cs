@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Numerics;
 
 namespace Lingran.StreamCore;
@@ -21,6 +22,16 @@ internal struct OutgoingPacket
 /// </summary>
 internal sealed class StreamSender
 {
+    // Diagnostic override for local/A1 single-variable sweeps (removed once the winning quantum becomes the
+    // documented default): LINGRAN_STREAMCORE_DIAG_PACING_MS selects the pacer quantum in milliseconds.
+    private static readonly double DiagnosticPacingQuantumMs = ParseDiagnosticPacingQuantumMs();
+
+    private static double ParseDiagnosticPacingQuantumMs()
+    {
+        string? raw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_PACING_MS");
+        return double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double ms) && ms is >= 0.5 and <= 50.0 ? ms : 4.0;
+    }
+
     // In-flight sealed blocks await a peer report; at multi-hundred-Mbps rates and a coarse Windows timer tick
     // that can exceed a handful of blocks, so the sender keeps a larger bounded pool than the receiver.
     private const int MaxPooledBlocks = 32;
@@ -345,7 +356,7 @@ internal sealed class StreamSender
         // tens of microseconds, which at a 1 ms cadence silently removed ~5% of the configured Brutal rate.
         // A 4 ms quantum stays a small, bounded burst (about 50 KiB at 100 Mbps) while amortizing wake jitter.
         long target = Math.Min((long)_cfg.BurstPackets * _cfg.PacketWireBytes,
-            Math.Max(_cfg.PacketWireBytes, (long)(rateBps / 2000.0)));
+            Math.Max(_cfg.PacketWireBytes, (long)(rateBps * (DiagnosticPacingQuantumMs / 1000.0) / 8.0)));
         if (tokens >= target) return 0;
         return (target - tokens) / (rateBps / 8.0) * 1000.0;
     }

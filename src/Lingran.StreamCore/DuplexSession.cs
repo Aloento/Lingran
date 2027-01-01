@@ -315,8 +315,15 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     private readonly List<int> _sendLengths = new();
     private readonly LinuxUdpBatchSocket? _batchIo;
     private readonly SocketDatagramTransport? _batchSocketTransport;
-    private const int SharedReceiveBatchSize = 32;
+    // Diagnostic override LINGRAN_STREAMCORE_DIAG_BATCH_SIZE (1..64, default 32) for receive-batch sweeps.
+    private static readonly int SharedReceiveBatchSize = ParseDiagnosticBatchSize();
     private readonly StreamCoreInboundDatagram[] _inboundScratch = new StreamCoreInboundDatagram[SharedReceiveBatchSize];
+
+    private static int ParseDiagnosticBatchSize()
+    {
+        string? raw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_BATCH_SIZE");
+        return int.TryParse(raw, out int size) ? Math.Clamp(size, 1, 64) : 32;
+    }
     private static volatile bool _forceSharedReceiveFastPathForTests;
     private long _batchReceiveCalls, _batchReceiveEmptyCalls, _batchReceivePackets;
     private int _batchReceiveMaxBatch;
@@ -831,28 +838,44 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 bool signal = false;
                 lock (_gate)
                 {
-                    if (Volatile.Read(ref _stopping) != 0) break;
-                    long nowUs = NowUs();
-                    for (int i = 0; i < count; i++)
+                    if (Volatile.Read(ref _stopping) == 0)
                     {
-                        if (_inboundScratch[i].Length <= 0) continue;
-                        ReadOnlySpan<byte> datagram = _inboundScratch[i].Span;
-                        bool dispatch = TryPrepareDatagram(datagram, out PacketHeader header, out bool isReport, out bool packetSignal);
-                        signal |= packetSignal;
-                        if (!dispatch) continue;
-                        Interlocked.Increment(ref _datagramsReceived);
-                        DispatchLocked(datagram, header, isReport, nowUs);
-                        if (isReport || header.Kind == StreamCorePacketKind.End) signal = true;
+                        long nowUs = NowUs();
+                        for (int i = 0; i < count; i++)
+                        {
+                            StreamCoreInboundDatagram lease = _inboundScratch[i];
+                            _inboundScratch[i] = default;
+                            try
+                            {
+                                if (lease.Length <= 0) continue;
+                                ReadOnlySpan<byte> datagram = lease.Span;
+                                bool dispatch = TryPrepareDatagram(datagram, out PacketHeader header, out bool isReport, out bool packetSignal);
+                                signal |= packetSignal;
+                                if (!dispatch) continue;
+                                Interlocked.Increment(ref _datagramsReceived);
+                                DispatchLocked(datagram, header, isReport, nowUs);
+                                if (isReport || header.Kind == StreamCorePacketKind.End) signal = true;
+                            }
+                            finally
+                            {
+                                // The lease is only needed for this datagram: return it to the pool as soon as its
+                                // synchronous dispatch (which copies payloads/HMAC-verifies) returns, never after the
+                                // whole batch or on a later wakeup.
+                                transport.Release(lease);
+                            }
+                        }
                     }
                 }
                 if (signal) SignalSend();
             }
             finally
             {
+                // Only leases left over after an abort/exception (stopping or dispatch failure) reach this loop.
                 for (int i = 0; i < count; i++)
                 {
-                    transport.Release(_inboundScratch[i]);
+                    StreamCoreInboundDatagram lease = _inboundScratch[i];
                     _inboundScratch[i] = default;
+                    if (lease.Buffer is not null || lease.Length > 0) transport.Release(lease);
                 }
             }
             if (_cfg.LoopDrivenReports) QueueReportIfDue(force: false);
