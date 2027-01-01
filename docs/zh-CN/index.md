@@ -3,7 +3,7 @@
 **简体中文** | [English](../en/index.md) · [README](../../README.zh-CN.md)
 
 > [!NOTE]
-> 本手册描述当前 main `d882324f`（2027-01-01）。v1.0.0 归档是未签名打包候选；没有带标签/已发布版本、签名安装器或经资格验证的通用系统服务，macOS 仅提供未签名、显式启用的 L3 LaunchDaemon 辅助功能（见 [L3 宿主](l3-host.md#macos-launchdaemon-服务辅助命令)）。当前配置为 `streamCoreV1`（默认 UDP 载体）、`tlsTcpV1`（直接 T1）和显式 `http3Exit` cover；已移除的 LUC/1、QUIC-FEC/1、QUIC-UDP-FEC/1、LegacyV0 与 thin-QUIC 配置不再可选。QUIC-L3/1 是独立的显式启用项。移动产物是预览。已核实证据与未解决缺口见[状态与限制](status.md)。不声明 v1 已完成。
+> 本手册描述当前 main `22b3286b`（2027-01-01）。v1.0.0 归档是未签名打包候选；没有带标签/已发布版本、签名安装器或经资格验证的通用系统服务，macOS 仅提供未签名、显式启用的 L3 LaunchDaemon 辅助功能（见 [L3 宿主](l3-host.md#macos-launchdaemon-服务辅助命令)）。当前配置为 `streamCoreV1`（默认 UDP 载体）、`tlsTcpV1`（直接 T1）和显式 `http3Exit` cover；已移除的 LUC/1、QUIC-FEC/1、QUIC-UDP-FEC/1、LegacyV0 与 thin-QUIC 配置不再可选。QUIC-L3/1 是独立的显式启用项。移动产物是预览。已核实证据与未解决缺口见[状态与限制](status.md)。不声明 v1 已完成。
 
 ## 它是什么
 
@@ -26,6 +26,7 @@ Lingran 把 TCP 流从回环 HTTP CONNECT 或 SOCKS5 CONNECT 代理经策略/池
 | 修复错误或被拒绝的连接 | [故障排查](troubleshooting.md) |
 | 检查哪些已核实或缺失 | [状态与限制](status.md) |
 | 构建、测试或打包项目 | [开发与测试](development.md) |
+| 复核 Linux 共享 UDP 批处理与可选 GSO/GRO offload 证据（非性能门禁） | [StreamCoreV1 Linux UDP offload](streamcore-linux-udp-offload.md) |
 | 复核 T2 FastTCP 研究与限制（未接入产品） | [FastTCP 实验](fasttcp-experiment.md) |
 | 设计 StreamCoreV1 UDP、FastTCP 与 T1 的共享核心与固定三级回落（仅文档设计研究） | [传输研究：三级隧道与共享核心](transport-research.md) |
 | 构建移动基础 | [Android 客户端](android-client.md) · [iOS 客户端](ios-client.md) |

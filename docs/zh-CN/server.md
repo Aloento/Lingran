@@ -140,6 +140,7 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 | `--secret-file-root <dir>` | 仅用于 `kind: "file"` 密钥引用；不用于证书/密钥路径引用。 |
 | `--tls12-compatibility` | 仅 cover 的兼容开关；对 `quicStream` 或 `l3` 拒绝；不可用于抗检测资格。 |
 | `--streamcore-rate-control`、`--streamcore-rate-mbps` | 按次 StreamCoreV1 速率控制模式与 Brutal 速率；其他配置拒绝。 |
+| `--streamcore-udp-offload` | 在共享 StreamCoreV1 UDP 监听器上显式启用 Linux `UDP_SEGMENT`（GSO）与 `UDP_GRO`；默认关闭，不支持的内核回退。 |
 | `--ephemeral-ports-for-testing` | 仅测试。 |
 | `--help` | 打印命令用法。 |
 

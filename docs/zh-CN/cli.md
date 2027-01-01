@@ -49,6 +49,7 @@ lingran network-tuning restore --consent
 | `--rule-set-store <dir>` | `check-config`、`simulate-policy`、`run` | 使用已初始化本地规则集存储的活动包替代内嵌目录。 |
 | `--streamcore-rate-control <fate\|brutal\|bbr>` | `check-config --check-secrets`、`run` | 显式 StreamCoreV1 速率控制模式，默认 `fate`；非 StreamCore 配置拒绝。 |
 | `--streamcore-rate-mbps <n>` | `check-config --check-secrets`、`run` | Brutal 固定发送速率，`0 < n <= 100000`；只在 `brutal` 下有效。 |
+| `--streamcore-udp-offload` | `check-config --check-secrets`、`run` | 在自有 StreamCoreV1 已连接 UDP socket 上显式启用 Linux `UDP_SEGMENT`（GSO）与 `UDP_GRO`；默认关闭，不支持的内核回退。非 StreamCore 配置拒绝。 |
 | `--store <dir>` | `rule-sets-bootstrap` | 离线初始化目标。 |
 | `--consent` / `--persist` | `network-tuning` | 主机级 TCP 内存变更的必需确认；`--persist` 安装 sysctl.d 文件。 |
 | `-h`、`--help` | 所有客户端命令 | 打印用法。 |
@@ -113,6 +114,7 @@ Lingran.ServerHost token rotate --store <absolute-directory> --id <guid> [--life
 | `--ephemeral-ports-for-testing` | 将公共监听器绑定到未使用测试端口；仅测试。 |
 | `--streamcore-rate-control <fate\|brutal\|bbr>` | 显式 StreamCoreV1 速率控制模式，默认 `fate`；其他配置拒绝。 |
 | `--streamcore-rate-mbps <n>` | Brutal 发送速率（Mbps），`0 < n <= 100000`；仅与 `brutal` 一起有效。 |
+| `--streamcore-udp-offload` | 在共享 StreamCoreV1 监听器上显式启用 Linux `UDP_SEGMENT`（GSO）与 `UDP_GRO`；默认关闭，不支持的内核回退。 |
 | `--help` / `-h` | 打印服务端用法。 |
 
 ### 令牌命令

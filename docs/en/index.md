@@ -3,7 +3,7 @@
 **English** | [简体中文](../zh-CN/index.md) · [README](../../README.md)
 
 > [!NOTE]
-> This handbook describes current main `d882324f` (2027-01-01). v1.0.0 archives are unsigned packaging candidates; there is no tagged/published release, signed installer or qualified general OS service, and macOS ships only an unsigned opt-in L3 LaunchDaemon helper (see [L3 host](l3-host.md#macos-launchdaemon-service-helper)). Current profiles are `streamCoreV1` (default UDP carrier), `tlsTcpV1` (direct T1), and explicit `http3Exit` cover; the removed LUC/1, QUIC-FEC/1, QUIC-UDP-FEC/1, LegacyV0 and thin-QUIC profiles are not configuration choices. QUIC-L3/1 is a separate explicit opt-in. Mobile artifacts are previews. See [Status and limits](status.md) for verified evidence and open gaps. No v1 completion is claimed.
+> This handbook describes current main `22b3286b` (2027-01-01). v1.0.0 archives are unsigned packaging candidates; there is no tagged/published release, signed installer or qualified general OS service, and macOS ships only an unsigned opt-in L3 LaunchDaemon helper (see [L3 host](l3-host.md#macos-launchdaemon-service-helper)). Current profiles are `streamCoreV1` (default UDP carrier), `tlsTcpV1` (direct T1), and explicit `http3Exit` cover; the removed LUC/1, QUIC-FEC/1, QUIC-UDP-FEC/1, LegacyV0 and thin-QUIC profiles are not configuration choices. QUIC-L3/1 is a separate explicit opt-in. Mobile artifacts are previews. See [Status and limits](status.md) for verified evidence and open gaps. No v1 completion is claimed.
 
 ## What Lingran is
 
@@ -26,6 +26,7 @@ Lingran carries TCP flows from a loopback HTTP CONNECT or SOCKS5 CONNECT proxy t
 | Fix an error or refused connection | [Troubleshooting](troubleshooting.md) |
 | Check what is verified or missing | [Status and limits](status.md) |
 | Build, test or package the project | [Development and testing](development.md) |
+| Review Linux shared UDP batch and opt-in GSO/GRO offload evidence (not a performance gate) | [StreamCoreV1 Linux UDP offload](streamcore-linux-udp-offload.md) |
 | Review T2 FastTCP research and limits (not product-wired) | [FastTCP experiment](fasttcp-experiment.md) |
 | Design the shared core and fixed three-tier fallback across StreamCoreV1 UDP, FastTCP and T1 (desktop design study) | [Transport research: three-tier tunnel and shared core](transport-research.md) |
 | Build mobile foundations | [Android client](android-client.md) · [iOS client](ios-client.md) |

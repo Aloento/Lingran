@@ -33,7 +33,7 @@ Fallback: non-Linux OS, missing libc exports, ABI-size mismatch or fast-path con
 ## What is verified on Windows (2027-01-01, author)
 
 - Release builds: `Lingran.StreamCore`, `Lingran.StreamCore.Carrier`, `Lingran.Cli`, `Lingran.ServerHost`, bench and test projects (0 warnings / 0 errors).
-- Tests: `Lingran.StreamCore.Tests` 95 passed; `Lingran.StreamCore.Carrier.Tests` 53 passed; StreamCore CLI tests and `Lingran.ServerHost.Tests` filtered StreamCore tests passed; all new Windows runs exercise only managed fallback, option defaults, GSO run planning, batch pump accounting and span demux accounting.
+- Tests (recorded delivery handoff): `Lingran.StreamCore.Tests` 95 passed; `Lingran.StreamCore.Carrier.Tests` 53 passed; StreamCore CLI tests 8 passed; `Lingran.ServerHost.Tests` 206 passed. All new Windows runs exercise only managed fallback, option defaults, GSO run planning, batch pump accounting and span demux accounting.
 - Privacy/tree checks are run before commit and reported with the handoff.
 
 ## A1 Linux connected-engine verification (2027-01-01)
@@ -50,6 +50,7 @@ Fallback: non-Linux OS, missing libc exports, ABI-size mismatch or fast-path con
 | 64 Mbps offload | 352.55 | 1.187 / 4.75 | 351.84 | 0.988 / 5.27 | true / true | one-way client GSO calls 14204, one-way server GRO datagrams 268996; duplex client/server GSO calls 8134/8016, GRO datagrams 88859/89147 |
 
 - **Interpretation:** both `BatchGsoEnabled` and `BatchGroEnabled` became true only under the opt-in, and the native GSO-sendmsg / GRO-datagram counters are non-zero, proving the kernel accepted and used `UDP_SEGMENT` and `UDP_GRO` for the connected engine; `IoMode` was `linux-sendmmsg-recvmmsg` in every run and data was exact. These are single short loopback samples at initial rates 16/64 Mbps, not a quiet-window matrix or a performance gate; this bench JSON emits no p95, throughput/J or allocation fields. The shared Carrier listener's native offload counters were not exercised end-to-end in this window. Full raw JSON/logs are kept in the ignored operator reports directory `C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gso-a1-20270101/` on the build host.
+- **Latest A1 product-stack comparison (separate from this offload smoke):** reported results trail Hysteria2 across all lines — Brutal A 64.86 vs 87.48, wire/app 1.166, endpoint CPU 173 vs 97. No performance gate is met.
 
 ## A1 Linux verification commands and remaining matrix
 

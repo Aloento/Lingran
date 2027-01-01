@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/modules.md) · [Documentation index](index.md)
 
-This page maps the projects in current main `d882324f` by role. A project existing under `src/` does not mean a host wires it; check [Status and limits](status.md). The main solution has **103 projects (53 source, 50 test)** and the mobile solution has **7 projects (5 source, 2 test)**, for **110 projects (58 source, 52 test)** total. `Lingran.UdpCarrier`, `Lingran.QuicFec`, `Lingran.QuicFec.Bench` and their tests plus LegacyV0/thin-QUIC/LUC/FEC code and tests were removed by carrier convergence `bc0d059e`; the current data plane is StreamCoreV1 (default UDP) with T1/TLS-TCP fallback, plus explicit `http3Exit` cover and raw-IP L3.
+This page maps the projects in current main `22b3286b` by role. A project existing under `src/` does not mean a host wires it; check [Status and limits](status.md). The main solution has **103 projects (53 source, 50 test)** and the mobile solution has **7 projects (5 source, 2 test)**, for **110 projects (58 source, 52 test)** total. `Lingran.UdpCarrier`, `Lingran.QuicFec`, `Lingran.QuicFec.Bench` and their tests plus LegacyV0/thin-QUIC/LUC/FEC code and tests were removed by carrier convergence `bc0d059e`; the current data plane is StreamCoreV1 (default UDP) with T1/TLS-TCP fallback, plus explicit `http3Exit` cover and raw-IP L3.
 
 ## Hosts and user-facing projects
 
@@ -33,7 +33,7 @@ This page maps the projects in current main `d882324f` by role. A project existi
 | Project | Role |
 | :--- | :--- |
 | **Lingran.StreamCore** | Clean-room C# StreamCoreV1 wire-v2 engine: GF(256)/Cauchy FEC blocks, adaptive rate/parity control, paced sender/receiver, full-duplex session, outbound queues and Linux batch I/O hooks. RateControlMode `{Fate, Brutal, Bbr}` with BrutalRateMbps; default Fate. Local branch experiments are not gate results. |
-| **Lingran.StreamCore.Carrier** | Single shared-UDP listener with endpoint+SessionId demux, bounded per-session datagram transports and handshake adapter; wired into ServerHost/ClientHost. |
+| **Lingran.StreamCore.Carrier** | Single shared-UDP listener with endpoint+SessionId demux, bounded per-session datagram transports, handshake adapter and Linux `recvmmsg`/`sendmmsg` fast path with opt-in GSO/GRO; wired into ServerHost/ClientHost. Connected-engine A1 offload smoke engaged counters; shared-listener offload end-to-end remains unverified. |
 | **Lingran.StreamCore.Security** | TLS 1.3-only `ts1-streamcore/1` security layer with explicit roots/EKU/hostname validation and in-TLS TS1Q bearer admission; backend auto/platform/portable. |
 | **Lingran.StreamCore.Client** | Client-side StreamCoreV1 composer and `StreamCoreTcpFallbackClientHostComposer`: one connected UDP socket or same-port T1 per proxied TCP flow; readiness probe, bounded recovery/backoff, circuit breaker, no existing-flow migration; Desktop-wired. |
 | **Lingran.TlsTcp / TlsTcp.Portable / TlsPortable** | Sole TCP fallback and direct `tlsTcpV1` carrier: real TCP + TLS 1.3 mux, 10-byte frames, credit-windowed flows (4 MiB default), half-close, kernel TCP congestion control. `TlsPortable` is the pure C# TLS 1.3-only stream backend. Wired into CLI, ServerHost and Desktop Runtime. |

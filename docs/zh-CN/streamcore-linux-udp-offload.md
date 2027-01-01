@@ -33,7 +33,7 @@
 ## Windows 上已验证（2027-01-01，作者）
 
 - Release 构建：`Lingran.StreamCore`、`Lingran.StreamCore.Carrier`、`Lingran.Cli`、`Lingran.ServerHost`、bench 与测试工程（0 警告 / 0 错误）。
-- 测试：`Lingran.StreamCore.Tests` 95 通过；`Lingran.StreamCore.Carrier.Tests` 53 通过；`StreamCoreCliTests` 8 通过；ServerHost 的 StreamCore 过滤测试 14 通过。所有新增 Windows 运行只覆盖托管回退、选项默认值、GSO 分组规划、批量 pump 记账与 span demux 记账。
+- 测试（记录的交付交接）：`Lingran.StreamCore.Tests` 95 通过；`Lingran.StreamCore.Carrier.Tests` 53 通过；StreamCore CLI 测试 8 通过；`Lingran.ServerHost.Tests` 206 通过。所有新增 Windows 运行只覆盖托管回退、选项默认值、GSO 分组规划、批量 pump 记账与 span demux 记账。
 - privacy/tree 既有检查在提交前原样运行，结果随交接汇报。
 
 ## A1 Linux 已连接引擎验证（2027-01-01）
@@ -50,6 +50,7 @@
 | 64 Mbps offload | 352.55 | 1.187 / 4.75 | 351.84 | 0.988 / 5.27 | true / true | 单向 client GSO calls 14204、单向 server GRO datagrams 268996；双向 client/server GSO calls 8134/8016、GRO datagrams 88859/89147 |
 
 - **解释：** `BatchGsoEnabled` 与 `BatchGroEnabled` 只在显式 opt-in 后变为 true，且原生 GSO-sendmsg / GRO-datagram 计数非零，证明内核接受并使用了已连接引擎的 `UDP_SEGMENT` 与 `UDP_GRO`；每次 `IoMode` 都是 `linux-sendmmsg-recvmmsg`，数据精确。以上只是初始速率 16/64 Mbps 的单次短回环样本，不是安静窗口矩阵或性能门槛；当前 bench JSON 不输出 p95、吞吐/J 或分配字段。共享 Carrier 监听器的原生 offload 计数未在该窗口端到端验证。完整原始 JSON/日志保留在构建机的忽略目录 `C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gso-a1-20270101/`。
+- **最新 A1 产品栈对比（独立于本次 offload smoke）：** 报告全线落后 Hysteria2——Brutal A 64.86 对 87.48、wire/app 1.166、endpoint CPU 173 对 97；没有性能门槛通过。
 
 ## A1 Linux 验证命令与剩余矩阵
 

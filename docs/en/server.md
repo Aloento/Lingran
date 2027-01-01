@@ -140,6 +140,7 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 | `--secret-file-root <dir>` | Root for `kind: "file"` secret references only; not certificate/key path references. |
 | `--tls12-compatibility` | Cover-only compatibility switch; rejected with `quicStream` or `l3`; not anti-detection eligible. |
 | `--streamcore-rate-control`, `--streamcore-rate-mbps` | Per-run StreamCoreV1 rate-control mode and Brutal rate; rejected for other profiles. |
+| `--streamcore-udp-offload` | Opt in to Linux `UDP_SEGMENT` (GSO) and `UDP_GRO` on the shared StreamCoreV1 UDP listener; default off, unsupported kernels fall back. |
 | `--ephemeral-ports-for-testing` | Testing only. |
 | `--help` | Prints command usage. |
 

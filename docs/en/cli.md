@@ -49,6 +49,7 @@ lingran network-tuning restore --consent
 | `--rule-set-store <dir>` | `check-config`, `simulate-policy`, `run` | Use the active bundle of an initialized local rule-set store instead of the embedded catalog. |
 | `--streamcore-rate-control <fate\|brutal\|bbr>` | `check-config --check-secrets`, `run` | Explicit StreamCoreV1 rate-control mode, default `fate`; rejected for non-StreamCore profiles. |
 | `--streamcore-rate-mbps <n>` | `check-config --check-secrets`, `run` | Fixed Brutal send rate, `0 < n <= 100000`; valid only with `brutal`. |
+| `--streamcore-udp-offload` | `check-config --check-secrets`, `run` | Opt in to Linux `UDP_SEGMENT` (GSO) and `UDP_GRO` on owned StreamCoreV1 connected UDP sockets; default off; unsupported kernels fall back. Rejected for non-StreamCore profiles. |
 | `--store <dir>` | `rule-sets-bootstrap` | Destination for offline initialization. |
 | `--consent` / `--persist` | `network-tuning` | Required acknowledgement for host-global TCP memory changes; `--persist` installs a sysctl.d file. |
 | `-h`, `--help` | All client commands | Print usage. |
@@ -113,6 +114,7 @@ Lingran.ServerHost token rotate --store <absolute-directory> --id <guid> [--life
 | `--ephemeral-ports-for-testing` | Bind public listeners to unused test ports; testing only. |
 | `--streamcore-rate-control <fate\|brutal\|bbr>` | Explicit StreamCoreV1 rate-control mode, default `fate`; rejected for other profiles. |
 | `--streamcore-rate-mbps <n>` | Brutal send rate in Mbps, `0 < n <= 100000`; only with `brutal`. |
+| `--streamcore-udp-offload` | Opt in to Linux `UDP_SEGMENT` (GSO) and `UDP_GRO` on the shared StreamCoreV1 listener; default off, unsupported kernels fall back. |
 | `--help` / `-h` | Print server usage. |
 
 ### Token commands

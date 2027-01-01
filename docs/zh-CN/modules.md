@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/modules.md) · [文档索引](index.md)
 
-本页按职责映射当前 main `d882324f` 中的项目。项目存在于 `src/` 不代表宿主已接入；请查[状态与限制](status.md)。主解决方案有 **103 个项目（53 源码、50 测试）**，移动解决方案有 **7 个项目（5 源码、2 测试）**，合计 **110 个项目（58 源码、52 测试）**。载体收敛 `bc0d059e` 已移除 `Lingran.UdpCarrier`、`Lingran.QuicFec`、`Lingran.QuicFec.Bench` 及其测试，以及 LegacyV0/thin-QUIC/LUC/FEC 代码与测试；当前数据平面是带 T1/TLS-TCP 回退的 StreamCoreV1（默认 UDP），另有显式 `http3Exit` cover 与原始 IP L3。
+本页按职责映射当前 main `22b3286b` 中的项目。项目存在于 `src/` 不代表宿主已接入；请查[状态与限制](status.md)。主解决方案有 **103 个项目（53 源码、50 测试）**，移动解决方案有 **7 个项目（5 源码、2 测试）**，合计 **110 个项目（58 源码、52 测试）**。载体收敛 `bc0d059e` 已移除 `Lingran.UdpCarrier`、`Lingran.QuicFec`、`Lingran.QuicFec.Bench` 及其测试，以及 LegacyV0/thin-QUIC/LUC/FEC 代码与测试；当前数据平面是带 T1/TLS-TCP 回退的 StreamCoreV1（默认 UDP），另有显式 `http3Exit` cover 与原始 IP L3。
 
 ## 宿主与面向用户的项目
 
@@ -33,7 +33,7 @@
 | 项目 | 职责 |
 | :--- | :--- |
 | **Lingran.StreamCore** | 自研 C# StreamCoreV1 线协议 v2 引擎：GF(256)/Cauchy FEC 块、自适应速率/校验控制、paced 发送/接收、全双工会话、出站队列与 Linux 批量 I/O 钩子。RateControlMode `{Fate, Brutal, Bbr}` 与 BrutalRateMbps，默认 Fate。本地分支实验不是门槛结果。 |
-| **Lingran.StreamCore.Carrier** | 单一共享 UDP 监听器，按端点+SessionId 解复用，限界每会话数据报传输与握手适配器；接入 ServerHost/ClientHost。 |
+| **Lingran.StreamCore.Carrier** | 单一共享 UDP 监听器，按端点+SessionId 解复用，限界每会话数据报传输、握手适配器与 Linux `recvmmsg`/`sendmmsg` 快路径（可选 GSO/GRO）；接入 ServerHost/ClientHost。已连接引擎的 A1 offload smoke 已触发计数；共享监听器 offload 端到端仍未验证。 |
 | **Lingran.StreamCore.Security** | 仅 TLS 1.3 的 `ts1-streamcore/1` 安全层，显式信任根/EKU/主机名校验与 TLS 内 TS1Q bearer 准入；后端 auto/platform/portable。 |
 | **Lingran.StreamCore.Client** | 客户端 StreamCoreV1 组合器与 `StreamCoreTcpFallbackClientHostComposer`：每代理 TCP 流一个已连接 UDP 套接字或同端口 T1；就绪探测、有界恢复/退避、熔断器、不迁移已有流；已接入 Desktop。 |
 | **Lingran.TlsTcp / TlsTcp.Portable / TlsPortable** | 唯一 TCP 回退与直接 `tlsTcpV1` 载体：真实 TCP + TLS 1.3 多路复用、10 字节帧、credit 窗口流（默认 4 MiB）、半关闭、内核 TCP 拥塞控制。`TlsPortable` 是纯 C# 仅 TLS 1.3 流后端。已接入 CLI、ServerHost 与 Desktop Runtime。 |

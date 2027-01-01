@@ -36,7 +36,7 @@ dotnet test Lingran.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=t
 
 `-p:MsQuicNativeDll` makes only the native-test projects self-contained for the current host RID (or an explicitly supplied RID) and copies the library beside the test assembly. Relative paths resolve from the repository root. Without it, the build is managed-only and native tests are skipped. The helper verifies archives and members against `native/msquic/manifest.json`. Staging creates macOS aliases `libmsquic.2.dylib`/`libmsquic.2.6.5.dylib`; `libmsquic.dylib` is the name `System.Net.Quic` loads. Native-gated cases are loopback tests on Windows x64/Ubuntu 24.04 x64 and selected macOS legs; ARM64 is cross-built without native execution. They do not prove remote-node, lossy-network, mobile or production behavior. StreamCoreV1/T1 focused tests include real portable-TLS fallback and same-port dual-listener cases; TLS 1.3 platform gates still skip where the OS lacks TLS 1.3. Skipped tests are not passes.
 
-This tree has **110 projects** across two solutions: 103 in `Lingran.slnx` (53 source, 50 test) and 7 in `Lingran.Mobile.slnx` (5 source, 2 test), 58 source and 52 test in total. Dated test-suite and CI snapshots are recorded in [Status and limits](status.md); no full-suite or hosted-CI run is claimed for current main `d882324f` by this documentation pass.
+This tree has **110 projects** across two solutions: 103 in `Lingran.slnx` (53 source, 50 test) and 7 in `Lingran.Mobile.slnx` (5 source, 2 test), 58 source and 52 test in total. Dated test-suite and CI snapshots are recorded in [Status and limits](status.md); no full-suite or hosted-CI run is claimed for current main `22b3286b` by this documentation pass.
 
 ## Repository checks
 
@@ -49,7 +49,7 @@ python scripts/v1/privacy-scan.py --tracked
 ```
 
 - `check-v1-tree.py` verifies that solutions/filter exactly match tracked `*.csproj` files and rejects retired project references/directories. Current result: **110 projects**.
-- `check-docs.py` verifies English/Chinese page sets match, both READMEs participate, local inline/HTML/reference links and anchors resolve, and each page pair has the same ordered heading-level structure, fenced-code language sequence, table shapes (rows/cells), link count and reference-definition count. It rejects unclosed fences, malformed table rows and over-escaped Windows paths. Current tree: **19 paired pages**; checker self-tests: 17.
+- `check-docs.py` verifies English/Chinese page sets match, both READMEs participate, local inline/HTML/reference links and anchors resolve, and each page pair has the same ordered heading-level structure, fenced-code language sequence, table shapes (rows/cells), link count and reference-definition count. It rejects unclosed fences, malformed table rows and over-escaped Windows paths. Current tree: **26 paired pages**; checker self-tests: 17.
 - `privacy-scan.py --tracked` scans tracked files for forbidden private/secret content and must report no findings.
 - `stage-msquic.py --check-manifest` validates the pinned MsQuic artifact manifest without network access.
 - Packaging unit tests: `python -m unittest discover -s packaging/release -p 'test_*.py' -v` records 16/16. `git diff --check` guards whitespace.
@@ -59,7 +59,7 @@ python scripts/v1/privacy-scan.py --tracked
 Repository checks on the docs worktree are current (see the final delivery message for exact privacy counts). Product builds/tests and measurements below are delivery-commit records, not reruns by the docs pass:
 
 - T1/TLS-TCP and portable TLS were recorded on main: local Windows portable-TLS SOCKS5 E2E 42/42, Config 344/344, A1 TlsTcp 42/42, A1 T1-vs-Xray 24/24 valid/exact, and unshaped in-process loopback 1176.4 Mbps single-flow/1311.9 Mbps four-flow. These are not shaped-WAN or gate results. See [TLS 1.3 and T1/TLS-TCP](tls-tcp.md).
-- StreamCoreV1 real fallback/dual-listener and ClientHost failover race fixes are main commits `e54e2a35` and `1159bf3f`. StreamCore r3 product-stack work on its branch is non-A1; its A1 same-window Hysteria2 comparison is still in progress and not a gate result.
+- StreamCoreV1 real fallback/dual-listener and ClientHost failover race fixes are main commits `e54e2a35` and `1159bf3f`. Main `7d09261f` (with offload evidence `22b3286b`) adds the Linux shared UDP batch fast path and opt-in GSO/GRO offload: recorded focused results are StreamCore 95 passed, Carrier 53 passed, StreamCore CLI tests 8 passed and ServerHost 206 passed. A1 Linux 2027-01-01 executed the connected engine's `sendmmsg`/`recvmmsg` + opt-in `UDP_SEGMENT`/`UDP_GRO` path: `BatchGsoSendmsgCalls`/`BatchGroDatagrams` were non-zero and 16/64 Mbps short loopback samples were exact (not a performance gate; shared-listener offload end-to-end and full quiet-window matrix remain open). See [StreamCoreV1 Linux UDP offload](streamcore-linux-udp-offload.md). Latest reported A1 product-stack comparison trails Hysteria2 across all lines (Brutal A 64.86 vs 87.48, wire/app 1.166, endpoint CPU 173 vs 97); no gate pass is claimed.
 - L3 real Linux PMTU run on 2027-01-01 at `d882324f` passed unchanged script roles, IPv4/IPv6 target EMSGSIZE and cleanup on a generic x86_64 host; TCP/UDP-only nft isolation, Windows-to-Windows topology and macOS full-tunnel remain open. See [L3 host](l3-host.md).
 - T2 FastTCP records a 66-test Release suite, deterministic simulation and Linux netns TUN takeover/port-filter tests; Windows real capture was blocked by Win32 error 5 on a non-elevated host. T1 remains the preferred path. The final target is three-tier StreamCoreV1 → FastTCP → T1, but current code remains two-tier and FastTCP must pass the same-field elimination line before promotion.
 - Mobile recorded local Windows checks: Mobile.Core 110 managed passed/4 native-gated skipped and iOS 58/58; Android/iOS device runtime, signing/provisioning/VPN consent/Keystore are unverified. See [Android client](android-client.md) and [iOS client](ios-client.md).
@@ -90,7 +90,7 @@ Documentation lives in paired pages under `docs/en/` and `docs/zh-CN/` with matc
 | :--- | :--- |
 | `src/` | Libraries, CLI, ServerHost, Desktop preview and tools (110-project tree includes 58 source projects across two solutions) |
 | `tests/` | Unit, loopback and end-to-end test projects (52 test projects) |
-| `docs/en/`, `docs/zh-CN/` | Paired English and Chinese documentation (19 pairs) |
+| `docs/en/`, `docs/zh-CN/` | Paired English and Chinese documentation (26 pairs) |
 | `docs/legal/` | Third-party notices and provenance (`MsQuic-*`, `msquic-PROVENANCE.md`, `native-PROVENANCE.md`) |
 | `scripts/ci/`, `scripts/v1/` | Repository checks, manifest validation/staging, privacy scan and acceptance probes; not modified by docs passes |
 | `packaging/release/`, `packaging/windows-x64/` | Portable archive, mobile preview, release index, smoke and unit tests |

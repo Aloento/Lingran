@@ -3,7 +3,7 @@
 **简体中文** | [English](../en/status.md) · [文档索引](index.md)
 
 > [!IMPORTANT]
-> 本页描述载体收敛（`bc0d059e`）后的当前 main `d882324f`（2027-01-01）。v1.0.0 是打包候选，尚未正式发布。没有带标签的 GitHub Release、签名安装器/MSI/DEB/RPM/PKG、经资格验证的通用系统服务或生产资格验证。唯一默认 UDP 载体是 **StreamCoreV1**（`quicStream.profile` 默认 `streamCoreV1`），唯一 TCP 回退是 **T1/TLS-TCP**（`quicStream.tcpFallback` 默认 `true`），也可用 `tlsTcpV1` 直接选择。LUC/1、QUIC-FEC/1、QUIC-UDP-FEC/1、LegacyV0 与 thin-QUIC 已从配置与产品移除，其旧配置页面已删除。`http3Exit` 仍是显式启用的 TCP 出口 cover。最终目标是共享一个隧道核心的三级：**StreamCoreV1（UDP）→ FastTCP（fake-TCP）→ T1（内核 TCP + TLS 1.3）**。只有传输语义所必需的机制分叉，每个载体保留唯一容量权威，不允许上层绕过拥塞控制另铺恒定速率泵。当前代码仍为两级；T1 是当前首选路径，T2 FastTCP 仍是未接入产品的实验，必须通过同场淘汰线后才升级。不声明任何性能、公平性或抗检测门槛通过。“已记录”证据来自所列提交或分支，本次文档工作**没有重跑**；磁盘耗尽后的重建使较早 worktree、`tmp/v1.0.0-run` 报告与冻结包丢失，这些历史产物不可用，也不是当前 main 的实测。
+> 本页描述载体收敛（`bc0d059e`）及 Linux UDP 批处理/GSO-GRO 快路径更新（`7d09261f`、`22b3286b`）后的当前 main `22b3286b`（2027-01-01）。v1.0.0 是打包候选，尚未正式发布。没有带标签的 GitHub Release、签名安装器/MSI/DEB/RPM/PKG、经资格验证的通用系统服务或生产资格验证。唯一默认 UDP 载体是 **StreamCoreV1**（`quicStream.profile` 默认 `streamCoreV1`），唯一 TCP 回退是 **T1/TLS-TCP**（`quicStream.tcpFallback` 默认 `true`），也可用 `tlsTcpV1` 直接选择。LUC/1、QUIC-FEC/1、QUIC-UDP-FEC/1、LegacyV0 与 thin-QUIC 已从配置与产品移除，其旧配置页面已删除。`http3Exit` 仍是显式启用的 TCP 出口 cover。最终目标是共享一个隧道核心的三级：**StreamCoreV1（UDP）→ FastTCP（fake-TCP）→ T1（内核 TCP + TLS 1.3）**。只有传输语义所必需的机制分叉，每个载体保留唯一容量权威，不允许上层绕过拥塞控制另铺恒定速率泵。当前代码仍为两级；T1 是当前首选路径，T2 FastTCP 仍是未接入产品的实验，必须通过同场淘汰线后才升级。不声明任何性能、公平性或抗检测门槛通过。“已记录”证据来自所列提交或分支，本次文档工作**没有重跑**；磁盘耗尽后的重建使较早 worktree、`tmp/v1.0.0-run` 报告与冻结包丢失，这些历史产物不可用，也不是当前 main 的实测。
 
 ## 状态用语
 
@@ -19,7 +19,7 @@
 
 | 能力 | 状态 | 证据与边界 |
 | :--- | :--- | :--- |
-| **StreamCoreV1 + T1 回退** | 已接入；CLI、ServerHost 与 Desktop 运行时默认 | 一个共享 UDP 监听器严格按远端端点/会话 ID 解复用；每条 TCP 出口流一条 TLS 1.3 + TS1Q（TLS 内）会话（ALPN `ts1-streamcore/1`）与一个 StreamCore 会话，随后复用带允许列表的 TcpExit 连接器。先做真实 UDP 就绪探测；UDP 不可用/失联时以有界退避与熔断器把**新流**切换到同一绑定 IP 与数值端口的 T1 TLS 监听器。已有流不迁移、不重放。`tcpFallback=false` 禁用回退；省略或 null 默认 `true`；T1 需要调用方提供信任根。`TlsTcpFlowWindowBytes` 默认 4 MiB。真实回退与双监听器测试见 main 提交 `e54e2a35` 与 `1159bf3f`。StreamCore r3 产品栈缓冲/BBR 工作是进行中的分支实验：初始 Windows 结果不是 A1，其 A1 同窗 Hysteria2 对比仍在运行；这里不声明门槛结果或速度优势。后台恢复探测只影响新流。回退路径上没有当前配置承载 UDP 出口，因此 UDP ASSOCIATE 保持失败关闭。 |
+| **StreamCoreV1 + T1 回退** | 已接入；CLI、ServerHost 与 Desktop 运行时默认 | 一个共享 UDP 监听器严格按远端端点/会话 ID 解复用；每条 TCP 出口流一条 TLS 1.3 + TS1Q（TLS 内）会话（ALPN `ts1-streamcore/1`）与一个 StreamCore 会话，随后复用带允许列表的 TcpExit 连接器。先做真实 UDP 就绪探测；UDP 不可用/失联时以有界退避与熔断器把**新流**切换到同一绑定 IP 与数值端口的 T1 TLS 监听器。已有流不迁移、不重放。`tcpFallback=false` 禁用回退；省略或 null 默认 `true`；T1 需要调用方提供信任根。`TlsTcpFlowWindowBytes` 默认 4 MiB。真实回退与双监听器测试见 main 提交 `e54e2a35` 与 `1159bf3f`。Main `7d09261f` 新增 Linux 共享 UDP 批处理快路径与可选 GSO/GRO offload；记录的聚焦结果为 `Lingran.StreamCore.Tests` 95 通过、`Lingran.StreamCore.Carrier.Tests` 53 通过、StreamCore CLI 测试 8 通过、`Lingran.ServerHost.Tests` 206 通过。2027-01-01 在 A1 Linux 上，已连接引擎的 `sendmmsg`/`recvmmsg` + 可选 `UDP_SEGMENT`/`UDP_GRO` 路径在 16/64 Mbps 短回环样本中运行，`BatchGsoSendmsgCalls`/`BatchGroDatagrams` > 0 且负载精确；共享监听器 offload 端到端、完整安静窗口矩阵与性能资格仍未验证。StreamCore r3 产品栈工作是进行中的分支实验：最新 A1 对比报告全线落后 Hysteria2（Brutal A 64.86 对 87.48、wire/app 1.166、endpoint CPU 173 对 97）；这里不声明门槛结果或速度优势。详情见 [StreamCoreV1 Linux UDP offload](streamcore-linux-udp-offload.md)。后台恢复探测只影响新流。回退路径上没有当前配置承载 UDP 出口，因此 UDP ASSOCIATE 保持失败关闭。 |
 | **T1/TLS-TCP 载体与便携 TLS** | 已接入；回退与直接 `tlsTcpV1` | 真实 TCP + TLS 1.3（ALPN `ts1-tls-tcp/1`，TS1Q 位于 TLS 内）、10 字节大端帧、最大 64 KiB 数据载荷、按流 credit 窗口（默认 4 MiB）、严格失败关闭与半关闭；内核 TCP 负责可靠性与拥塞控制。纯 C# `Lingran.TlsPortable` 后端为便携/Desktop 路径提供仅 TLS 1.3 流（显式信任根、强制精确 ALPN；无 0-RTT/PSK/ticket/恢复/客户端证书/CRL/OCSP/CT）。已记录 T1 证据：本地 Windows 便携 TLS 的 SOCKS5 端到端 42/42 与 Config 344/344；A1 Ubuntu 26.04 aarch64 的 TlsTcp 42/42。在 A1 上，T1 对 Xray-core v26.12.31 VLESS/REALITY 有 24/24 有效且字节/SHA 精确的运行（3 次重复、seed 1-3、交替顺序、32+8 MiB、100 Mbps 链路、1 MiB netem 队列）：20 ms/0% 中位有效吞吐 74.41 对 73.79 Mbps，120 ms/0% 74.78 对 73.73，120 ms/1% 57.11 对 62.93，20 ms/1% 73.61 对 73.32；T1 CPU 是 Xray 的 1.3–2.2 倍，且 T1 在整形丢包格落后。这是命名空间/回环公平性证据，不是广域网或门槛通过。A1 上经真实 SOCKS5、T1 mux、ServerHost 与 TCP echo 的无整形进程内回环记录单流 1176.4 Mbps（15.50 CPU-s/GiB，p95 99.3 ms）、四流 1311.9 Mbps（15.34 CPU-s/GiB，p95 125.4 ms），字节精确；不是整形、完整产品、广域网或抗检测证据。见 [TLS 1.3 与 T1/TLS-TCP](tls-tcp.md)。 |
 | **HTTP/3 cover 与 u2Look** | 已接入；显式启用 | 两端 `http3Exit` 共享公共 cover 监听器/端口：TCP 提供 HTTP/1.1+HTTP/2，UDP 提供 HTTP/3；仅 TCP 出口，无 WebTransport、0-RTT、HTTP/3 数据报或 HTTP/2 回退。仅客户端的 `lookProfile: u2Look` 选择托管 QuicLook 栈且仅对 `http3Exit` 有效；已记录的回环大流量吞吐仍比原生 MsQuic 慢约 2 倍，不声明速度优势或抗检测资格。 |
 | **QUIC-L3/1 原始 IP 宿主** | 已接入；显式启用 | `Lingran.L3` 确定性核心、`L3.Quic` 严格 TLS 1.3 MsQuic TS1Q/DATAGRAM/租约/控制，以及 `L3.Hosts` 的 Linux/Windows/macOS 客户端路由后端、Linux/macOS 内核网关与 Windows WinDivert Model R2 网关。CLI 与 ServerHost 只在配置 `l3` 且带 `--l3 --l3-state-dir` 时组合它。较早记录的门禁覆盖 Linux netns、macOS 部分网关与特权 utun、Windows Wintun 地址/路由及 Windows 客户端经 WSL2 Linux 网关的端到端；这些是交付记录，不是当前 main 重跑。2027-01-01 未修改的 `pmtu` 场景在通用 Linux x86_64 服务器 Ubuntu 24.04.5（内核 6.8.0-155-generic、.NET 11.0.101、固定 MsQuic 2.6.5 x64）于 main `d882324f` 退出 0：GatewayRole 1/1（33 s）、ClientRole 1/1（30 s）、TargetProbeRole 1/1（26 s）；IPv4 target-probe 发送 60 字节，观测 `emsgsize`/`mtu=1280` 并恢复 `small_sent`；IPv6 观测 `receive_emsgsize(1280)`、`emsgsize(1280)` 与 `small_sent`；网关 PMTU/目标 ICMP 计数、清理与客户端回滚均通过。证据报告位于 `tmp/v1.0.0-run/reports/l3-real-pmtu-test-20270101/`（已忽略；更早证据目录在磁盘重建中丢失）。TCP/UDP-only nftables `related` 隔离仍未证明；Windows/macOS 特权 L3 路径未由本 Linux 运行重验；Windows 到 Windows 网关拓扑与 macOS full-tunnel 仍未证明。Windows WinDivert 网关不是 WFP 内核 NAT；WinDivert 2.2.2 官方打包/许可集成是后续单独任务，因此这里不声明已打包驱动。见 [L3 宿主](l3-host.md)。 |
@@ -40,18 +40,18 @@
 
 以下是本次文档工作在自己的 worktree 上运行的仓库检查，不是产品测试套件或网络结果：
 
-- `check-v1-tree.py`：**110 个项目**（主解决方案 103 = 53 源码 + 50 测试；移动 7 = 5 源码 + 2 测试），没有已移除旧项目引用。`check-docs.py`：**19 对页面**，链接/锚点有效且双语结构一致。检查器自测：17 项通过。
+- `check-v1-tree.py`：**110 个项目**（主解决方案 103 = 53 源码 + 50 测试；移动 7 = 5 源码 + 2 测试），没有已移除旧项目引用。`check-docs.py`：**26 对页面**，链接/锚点有效且双语结构一致。检查器自测：17 项通过。
 - `privacy-scan.py --tracked`：最终文档树 **0 条发现**（具体计数记录在最终交付消息中；这不是对历史被忽略 tmp 文件的隐私审计）。
 - 打包单元测试 **16/16 通过**（`python -m unittest discover -s packaging/release -p 'test_*.py' -v`）；`stage-msquic.py --check-manifest` 接受固定 MsQuic 2.6.5 manifest。这些检查打包代码/输入，不是新的归档构建。
-- 本次文档工作没有为 `d882324f` 构建或 smoke 新的 win-x64 归档。较早归档是在旧提交上构建的，其报告/冻结包属于历史，不能资格认定当前 main。较早的 `tmp/v1.0.0-run` 报告、worktree 与冻结包在磁盘耗尽时丢失；本检出中没有任何东西可以被引作那些丢失证据。
+- 本次文档工作没有为 `22b3286b` 构建或 smoke 新的 win-x64 归档。较早归档是在旧提交上构建的，其报告/冻结包属于历史，不能资格认定当前 main。较早的 `tmp/v1.0.0-run` 报告、worktree 与冻结包在磁盘耗尽时丢失；本检出中没有任何东西可以被引作那些丢失证据。
 - 交付提交上的聚焦产品构建/测试（T1、L3、StreamCore、Desktop、移动）在能力表和链接页面中标记为**已记录**。本次未重跑，未运行全量测试套件，也未运行托管 CI。
 
 ## v1.0.0 尚未满足的发布门禁
 
 - 没有签名、带标签或已发布的 v1.0.0 GitHub Release；没有签名安装器/MSI/DEB/RPM/PKG、公证或更新通道。
-- 没有从当前 main `d882324f` 构建并 smoke 的归档；本次只重跑了打包代码检查。release-index 与全部五个平台归档未在本次重验。
+- 没有从当前 main `22b3286b` 构建并 smoke 的归档；本次只重跑了打包代码检查。release-index 与全部五个平台归档未在本次重验。
 - 法律/合规签署未完成：WinDivert 2.2.2 声明/源码获取集成待办，移动预览声明与第三方许可义务需要复核，且没有发布负责人批准。
-- 性能、公平性与抗检测门禁未满足：StreamCoreV1 A1 产品栈与同窗 Hysteria2 对比尚未完成；T1 在丢包格落后于 Xray，且只有回环/命名空间证据；没有 Tsubasa 同栈结果；C1 未通过；没有受控损伤公平性结论。
+- 性能、公平性与抗检测门禁未满足：最新 A1 StreamCoreV1 产品栈对比全线落后 Hysteria2（Brutal A 64.86 对 87.48、wire/app 1.166、endpoint CPU 173 对 97），GSO/GRO 生效只是短回环正确性样本；T1 在丢包格落后于 Xray，且只有回环/命名空间证据；没有 Tsubasa 同栈结果；C1 未通过；没有受控损伤公平性结论。
 - StreamCoreV1 在 A1 上的完整产品 TLS/SOCKS5 证据、Windows/macOS 特权 L3 重验、TCP/UDP-only nft `related` 隔离、真实 Windows T2 抓包/损伤与打包驱动验证仍待完成。
 - Desktop 真实窗口原生验收、移动设备/模拟器运行时与签名移动交付仍未验证；没有 OS 级 kill switch、Fake-IP、经核验的系统代理或通用 OS 服务资格。
 - 证据留存未达到发布级：磁盘耗尽重建毁掉了较早报告/冻结归档，当前分支证据部分是本地的或被忽略的。最终候选需要冻结提交上的不可变、按哈希寻址的证据。

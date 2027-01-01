@@ -3,7 +3,7 @@
 **简体中文** | [English](../en/protocols.md) · [文档索引](index.md)
 
 > [!IMPORTANT]
-> 当前 main `d882324f` 只有一个默认 UDP 载体 **StreamCoreV1** 和一个 TCP 回退 **T1/TLS-TCP**（`quicStream.tcpFallback` 默认 `true`）。`tlsTcpV1` 直接选择 T1，`http3Exit` 是显式启用的 cover。已移除的 LUC/1、QUIC-FEC/1、QUIC-UDP-FEC/1、LegacyV0 与 thin-QUIC 配置不再被接受。最终目标是共享一个隧道核心的三级：StreamCoreV1（UDP）→ FastTCP（fake-TCP）→ T1（内核 TCP + TLS 1.3）；每个载体保留唯一容量权威，不允许上层绕过拥塞控制另铺恒定速率泵。当前代码仍为两级；T2 FastTCP 是研究原型，不是产品载体，必须通过同场淘汰线后才升级。
+> 当前 main `22b3286b` 只有一个默认 UDP 载体 **StreamCoreV1** 和一个 TCP 回退 **T1/TLS-TCP**（`quicStream.tcpFallback` 默认 `true`）。`tlsTcpV1` 直接选择 T1，`http3Exit` 是显式启用的 cover。已移除的 LUC/1、QUIC-FEC/1、QUIC-UDP-FEC/1、LegacyV0 与 thin-QUIC 配置不再被接受。最终目标是共享一个隧道核心的三级：StreamCoreV1（UDP）→ FastTCP（fake-TCP）→ T1（内核 TCP + TLS 1.3）；每个载体保留唯一容量权威，不允许上层绕过拥塞控制另铺恒定速率泵。当前代码仍为两级；T2 FastTCP 是研究原型，不是产品载体，必须通过同场淘汰线后才升级。
 
 ## 一览
 
@@ -22,7 +22,7 @@ StreamCoreV1 使用强制 ALPN `ts1-streamcore/1` 的 TLS 1.3、位于 TLS 内�
 
 客户端启动时执行真实 UDP 就绪探测。若 UDP 无法启动、握手失败或停止承载流量，有界指数恢复探测与熔断器会把 UDP 主用标记为不可用，并让**新流**走 T1。已有流不迁移、不重放；Open 失败不会在另一载体重试。后台探测只影响后续流；`tcpFallback: false` 禁用回退。T1 只接受 TCP 出口，因此回退期间 UDP ASSOCIATE 请求失败关闭。真实回退与双监听器行为由 main 的聚焦测试固定（`e54e2a35`，以及 failover 竞态修复 `1159bf3f`）。
 
-StreamCoreV1 通过 `--streamcore-rate-control`（或配置）提供 `fate`（默认）、`brutal` 与 `bbr` 速率控制模式，`--streamcore-rate-mbps` 仅对 `brutal` 有效。这些模式仍在测量中；这里不声明速度、公平性或抗检测优势。
+StreamCoreV1 通过 `--streamcore-rate-control`（或配置）提供 `fate`（默认）、`brutal` 与 `bbr` 速率控制模式，`--streamcore-rate-mbps` 仅对 `brutal` 有效。Linux 构建在客户端自有 socket 与服务端共享监听器上提供共享 UDP `recvmmsg`/`sendmmsg` 快路径和可选 `UDP_SEGMENT`（GSO）/`UDP_GRO` offload（`--streamcore-udp-offload`，默认关闭）；非 Linux 或探测失败时回退托管路径。2027-01-01 A1 Linux 执行了已连接引擎路径，`BatchGsoSendmsgCalls`/`BatchGroDatagrams` 非零，16/64 Mbps 短回环样本精确；共享监听器 offload 端到端与完整安静窗口矩阵仍未验证。最新 A1 产品栈对比报告落后 Hysteria2（Brutal A 64.86 对 87.48、wire/app 1.166、endpoint CPU 173 对 97）。这里不声明速度、公平性或抗检测通过。见 [StreamCoreV1 Linux UDP offload](streamcore-linux-udp-offload.md)。
 
 ## TLS 1.3 流后端
 
