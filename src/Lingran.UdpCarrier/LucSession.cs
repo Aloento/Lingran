@@ -68,6 +68,7 @@ public sealed partial class LucSession : IDisposable
         public uint StreamFinBlockCount;
         public bool RecvComplete;
         public bool RecvFinAckSent;
+        public long FinAckLastSentUs;
         public Dictionary<uint, RepairState>? Repairs;
         public long NextGapNackUs;
         public long GapTailThresholdUs;
@@ -194,7 +195,9 @@ public sealed partial class LucSession : IDisposable
     private readonly TokenBucketPacer _pacer;
     private readonly LucCongestionController _controller;
     private readonly Lingran.QuicFec.FecLossEstimator _lossEstimator;
-    private readonly Lingran.QuicFec.FecLossEstimator _randomLossEstimator;
+    private Lingran.QuicFec.FecLossEstimator _randomLossEstimator;
+    private long _lastDrainEvents;
+    private long _lossNormalizationHoldoffUntilUs;
     private readonly byte[] _txScratch;
     private readonly byte[] _rxScratch;
     private readonly byte[] _decodeWorkspace;
@@ -202,7 +205,8 @@ public sealed partial class LucSession : IDisposable
     private readonly Queue<PendingBlock> _pendingBlocks = new();
     private readonly Queue<RetransmitItem> _retransmits = new();
     private readonly PriorityQueue<SentBlockRec, long> _sentTimeouts = new();
-    private readonly ReplayWindow256 _replay = new();
+    private ReplayWindow256 _replay = new();
+    private ReplayWindow256 _prevReplay = new();
 
     private SessionState _state;
     private uint _sessionId;
@@ -212,9 +216,18 @@ public sealed partial class LucSession : IDisposable
     private byte[] _acceptTag = Array.Empty<byte>();
     private IPacketProtector? _txProtector;
     private IPacketProtector? _rxProtector;
+    private IPacketProtector? _prevTxProtector;
+    private IPacketProtector? _prevRxProtector;
     private int _txTagBytes;
     private int _rxTagBytes;
     private uint _txWireSeq;
+    private uint _txEpoch;
+    private uint _rxEpoch;
+    private uint _txEpochStartWireSeq;
+    private uint _rekeyNewEpoch;
+    private long _rekeyResendUntilUs;
+    private long _rekeyLastResendUs;
+    private long _prevRxValidUntilUs;
     private long _stateStartUs;
     private long _helloLastSentUs;
     private long _confirmLastSentUs;
@@ -259,6 +272,10 @@ public sealed partial class LucSession : IDisposable
     public long LossWindowLost => _lossEstimator.WindowLost;
     public long LossWindowTotal => _lossEstimator.WindowTotal;
     public int ActiveReceiveBlocks { get { int n = 0; if (_flows.Count > 0) foreach (FlowState f in _flows.Values) n += f.RecvBlocks?.Count ?? 0; return n; } }
+    public int ActiveReassemblyUnits { get { int n = 0; if (_flows.Count > 0) foreach (FlowState f in _flows.Values) n += f.StreamPending?.Count ?? 0; return n; } }
+    public uint TxWireSequence => _txWireSeq;
+    public uint TxEpoch => _txEpoch;
+    public uint RxEpoch => _rxEpoch;
 
     private long _inflightBlockBytes;
 
@@ -336,9 +353,21 @@ public sealed partial class LucSession : IDisposable
 
     private int FrameWireBytes => LucProtocol.HeaderLength + _symbolBytes + _txTagBytes;
 
+    /// <summary>Quarantines the random-loss estimator after a queue-drain event: losses from the
+    /// congestion burst settle up to a block deadline later and must not be normalized into pacing
+    /// (that would feed congestion loss back as extra send rate while the queue is already empty).</summary>
+    private void SyncLossNormalizationState(long nowUs)
+    {
+        if (_controller.DrainEvents == _lastDrainEvents) return;
+        _lastDrainEvents = _controller.DrainEvents;
+        _randomLossEstimator = new Lingran.QuicFec.FecLossEstimator(0.0, _options.LossWindowBlocks);
+        _lossNormalizationHoldoffUntilUs = nowUs + Math.Max(_options.LossNormalizationHoldoffUs, 4L * Math.Max(_controller.SrttUs, 10_000));
+    }
+
     private bool CanStartBlock()
     {
-        return _inflightBlockBytes + EstimateBlockWireBytes() <= _controller.CwndBytes + 1.0;
+        return _pendingBlocks.Count < LucProtocol.MaxPendingBlockEntries &&
+            _inflightBlockBytes + EstimateBlockWireBytes() <= _controller.CwndBytes + 1.0;
     }
 
     private bool TryGetFlow(uint flowId, out FlowState flow) => _flows.TryGetValue(flowId, out flow!);
@@ -740,7 +769,83 @@ public sealed partial class LucSession : IDisposable
     private void SendProtectedFrame(LucFrameType type, byte flags, ReadOnlySpan<byte> body, uint flowId, uint seq, uint aux, long nowUs)
     {
         if (_dead || !_established || _txProtector == null) return;
+        if (_useAead && !PrepareEpochForSend(nowUs)) return;
         SendRawFrame(type, flags, body, flowId, seq, aux, nowUs, protectedFrame: true);
+    }
+
+    /// <summary>
+    /// Rotates the sender key before the 32-bit wire sequence reaches its ceiling: emits an authenticated
+    /// Rekey frame under the old epoch, keeps the old protector briefly to retransmit Rekey idempotently,
+    /// then uses epoch+1 for all subsequent frames. Fails the session closed if no further epoch or wire
+    /// sequence value is available, so an AEAD nonce is never reused.
+    /// </summary>
+    private bool PrepareEpochForSend(long nowUs)
+    {
+        if (_txProtector == null) return false;
+        if (_txWireSeq - _txEpochStartWireSeq >= _options.RekeyThresholdPackets && _txEpoch < uint.MaxValue)
+        {
+            uint newEpoch = _txEpoch + 1;
+            byte[] body = new byte[4];
+            LucWire.WriteU32(body, 0, newEpoch);
+            if (!SendRekeyWith(_txProtector, _txEpoch, newEpoch, nowUs)) return false;
+            DisposeProtector(_prevTxProtector);
+            _prevTxProtector = _txProtector;
+            _txProtector = CreateDirectionProtector(serverToClient: !_isClient, newEpoch);
+            _txEpoch = newEpoch;
+            _txEpochStartWireSeq = _txWireSeq;
+            _rekeyNewEpoch = newEpoch;
+            _rekeyResendUntilUs = nowUs + _options.RekeyTxGraceUs;
+            _rekeyLastResendUs = nowUs;
+            Stats.RekeysSent++;
+        }
+        else if (_prevTxProtector != null && _txEpoch > 0 && nowUs < _rekeyResendUntilUs && nowUs - _rekeyLastResendUs >= _options.RekeyRetransmitUs)
+        {
+            if (!SendRekeyWith(_prevTxProtector, _txEpoch - 1, _rekeyNewEpoch, nowUs)) return false;
+            _rekeyLastResendUs = nowUs;
+            Stats.RekeyRetransmits++;
+        }
+        if (_prevTxProtector != null && nowUs >= _rekeyResendUntilUs)
+        {
+            DisposeProtector(_prevTxProtector);
+            _prevTxProtector = null;
+        }
+        if (_txWireSeq >= uint.MaxValue - 1)
+        {
+            Fail("wire sequence exhausted; refusing AEAD nonce reuse");
+            return false;
+        }
+        return true;
+    }
+
+    private bool SendRekeyWith(IPacketProtector protector, uint epoch, uint newEpoch, long nowUs)
+    {
+        if (_dead || _txWireSeq >= uint.MaxValue - 1)
+        {
+            Fail("wire sequence exhausted; refusing AEAD nonce reuse");
+            return false;
+        }
+        int bodyLen = 4;
+        int total = LucProtocol.HeaderLength + bodyLen + _txTagBytes;
+        uint wireSeq = _txWireSeq++;
+        LucFrameHeader.WriteHeader(_txScratch, LucFrameType.Rekey, 0, bodyLen, _sessionId, 0, 0, 0, wireSeq);
+        LucWire.WriteU32(_txScratch.AsSpan(LucProtocol.HeaderLength, bodyLen), 0, newEpoch);
+        protector.Seal(_sessionId, epoch, wireSeq, _txScratch.AsSpan(0, total), LucProtocol.HeaderLength, bodyLen);
+        Stats.PacketsSent++;
+        Stats.BytesSentWire += total;
+        _sendFrame(_txScratch.AsSpan(0, total), nowUs);
+        return true;
+    }
+
+    private IPacketProtector CreateDirectionProtector(bool serverToClient, uint epoch)
+    {
+        (byte[] c2s, byte[] s2c) = LucHandshakeCrypto.DeriveAeadKeys(_options.Psk, _sessionId, _clientNonce, _serverNonce, epoch);
+        return new AesGcmPacketProtector(serverToClient ? s2c : c2s);
+    }
+
+    private static void DisposeProtector(IPacketProtector? protector)
+    {
+        if (protector == null || ReferenceEquals(protector, NullPacketProtector.Instance)) return;
+        if (protector is IDisposable disposable) disposable.Dispose();
     }
 
     private void SendRawFrame(LucFrameType type, byte flags, ReadOnlySpan<byte> body, uint flowId, uint seq, uint aux, long nowUs, bool protectedFrame)
@@ -760,12 +865,17 @@ public sealed partial class LucSession : IDisposable
             }
             _bytesSentBeforeConfirm += total;
         }
+        if (protectedFrame && _txWireSeq >= uint.MaxValue - 1)
+        {
+            Fail("wire sequence exhausted; refusing AEAD nonce reuse");
+            return;
+        }
         uint wireSeq = _txWireSeq++;
         LucFrameHeader.WriteHeader(_txScratch, type, flags, bodyLen, _sessionId, flowId, seq, aux, wireSeq);
         body.CopyTo(_txScratch.AsSpan(LucProtocol.HeaderLength, bodyLen));
         if (protectedFrame)
         {
-            _txProtector!.Seal(_sessionId, wireSeq, _txScratch.AsSpan(0, total), LucProtocol.HeaderLength, bodyLen);
+            _txProtector!.Seal(_sessionId, _txEpoch, wireSeq, _txScratch.AsSpan(0, total), LucProtocol.HeaderLength, bodyLen);
         }
         Stats.PacketsSent++;
         Stats.BytesSentWire += total;
@@ -778,11 +888,15 @@ public sealed partial class LucSession : IDisposable
         _serverNonce = serverNonce;
         if (_useAead)
         {
-            (byte[] c2s, byte[] s2c) = LucHandshakeCrypto.DeriveAeadKeys(_options.Psk, _sessionId, clientNonce, serverNonce);
-            var c2sProtector = new AesGcmPacketProtector(c2s);
-            var s2cProtector = new AesGcmPacketProtector(s2c);
-            _txProtector = isServer ? s2cProtector : c2sProtector;
-            _rxProtector = isServer ? c2sProtector : s2cProtector;
+            _txEpoch = 0;
+            _rxEpoch = 0;
+            _txEpochStartWireSeq = _txWireSeq;
+            _prevTxProtector = null;
+            _prevRxProtector = null;
+            _replay = new ReplayWindow256();
+            _prevReplay = new ReplayWindow256();
+            _txProtector = CreateDirectionProtector(serverToClient: isServer, 0);
+            _rxProtector = CreateDirectionProtector(serverToClient: !isServer, 0);
             _txTagBytes = LucProtocol.AeadTagLength;
             _rxTagBytes = LucProtocol.AeadTagLength;
         }
@@ -831,8 +945,12 @@ public sealed partial class LucSession : IDisposable
 
     private void ReleaseProtectors()
     {
-        if (!ReferenceEquals(_txProtector, NullPacketProtector.Instance) && _txProtector is IDisposable td) td.Dispose();
-        if (!ReferenceEquals(_rxProtector, _txProtector) && !ReferenceEquals(_rxProtector, NullPacketProtector.Instance) && _rxProtector is IDisposable rd) rd.Dispose();
+        DisposeProtector(_prevTxProtector);
+        DisposeProtector(_prevRxProtector);
+        DisposeProtector(_txProtector);
+        DisposeProtector(_rxProtector);
+        _prevTxProtector = null;
+        _prevRxProtector = null;
         _txProtector = null;
         _rxProtector = null;
     }
@@ -933,6 +1051,13 @@ public sealed partial class LucSession : IDisposable
                     flow.FinLastSentUs = nowUs;
                     Stats.ControlRetransmits++;
                 }
+                if (flow.Kind == LucFlowKind.Stream && flow.StreamFinReceived && flow.RecvComplete && nowUs - flow.FinAckLastSentUs >= _options.ControlRetransmitUs)
+                {
+                    // FinAck is idempotent and must survive loss: keep answering until the peer stops retrying Fin.
+                    SendFin(flow, true, nowUs);
+                    flow.FinAckLastSentUs = nowUs;
+                    Stats.FinAckRetransmits++;
+                }
                 FlushFeedback(flow, nowUs, force: false);
             }
             if (remove != null)
@@ -946,10 +1071,18 @@ public sealed partial class LucSession : IDisposable
 
         if (_established)
         {
+            if (_options.IdleTimeoutUs > 0 && nowUs - _lastHeardUs >= _options.IdleTimeoutUs)
+            {
+                Stats.IdleTimeouts++;
+                Fail("idle timeout");
+                return;
+            }
             if (_state == SessionState.ClientConfirmSent && _peerProven) _state = SessionState.Established;
-            if (nowUs - _lastPingSentUs >= _options.PingIntervalUs) SendPing(nowUs);
+            if (_useAead && _prevTxProtector != null) PrepareEpochForSend(nowUs);
+            if (!_dead && nowUs - _lastPingSentUs >= _options.PingIntervalUs) SendPing(nowUs);
         }
         if (_controller.OnTick(nowUs, _inflightBlockBytes)) UpdatePacerRate(nowUs);
+        SyncLossNormalizationState(nowUs);
         DrainOutbound(nowUs);
     }
 
@@ -974,6 +1107,7 @@ public sealed partial class LucSession : IDisposable
                 else if (flow.HasPendingEcho)
                     best = Math.Min(best, flow.LastFeedbackSentUs + _options.FeedbackMinIntervalUs);
                 if (flow.Kind == LucFlowKind.Stream && flow.FinSent && !flow.FinAcked) best = Math.Min(best, flow.FinLastSentUs + _options.ControlRetransmitUs);
+                if (flow.Kind == LucFlowKind.Stream && flow.StreamFinReceived && flow.RecvComplete) best = Math.Min(best, flow.FinAckLastSentUs + _options.ControlRetransmitUs);
                 if (flow.Kind == LucFlowKind.Stream && flow.Repairs != null)
                 {
                     foreach (RepairState repair in flow.Repairs.Values) best = Math.Min(best, repair.NextRetryUs);
@@ -982,6 +1116,7 @@ public sealed partial class LucSession : IDisposable
             }
         }
         if (_established) best = Math.Min(best, _lastPingSentUs + _options.PingIntervalUs);
+        if (_established && _prevTxProtector != null && _rekeyLastResendUs + _options.RekeyRetransmitUs < _rekeyResendUntilUs) best = Math.Min(best, _rekeyLastResendUs + _options.RekeyRetransmitUs);
         if (_sentTimeouts.TryPeek(out _, out long recDue)) best = Math.Min(best, recDue);
         best = Math.Min(best, _controller.NextRoundDueUs);
         return best == long.MaxValue ? -1 : Math.Max(nowUs, best);
@@ -1003,6 +1138,7 @@ public sealed class LucSessionStats
     public long FeedbackSent, FeedbackReceived, NacksSent, NacksReceived, RetransmitFramesReceived;
     public long PingSent, PongSent, OpenAcksSent, FlowsRequested, FlowsOpened, FlowsRejected, FlowsClosed;
     public long HandshakeRetransmits, ControlRetransmits, SenderBlockTimeouts, BackpressureRejections, SenderBlockReports;
+    public long RekeysSent, RekeysReceived, RekeyRetransmits, FinAckRetransmits, IdleTimeouts;
     public bool HandshakeCompleted, HandshakeFailed;
     public readonly List<long> RttSamplesUs = new();
     public void AddRtt(long rttUs, int cap = 200_000) { if (RttSamplesUs.Count < cap) RttSamplesUs.Add(rttUs); }

@@ -88,6 +88,11 @@ public sealed class LucRunResult
     public long SenderBlockReports { get; set; }
     public long HandshakeRetransmits { get; set; }
     public long ControlRetransmits { get; set; }
+    public long RekeysSent { get; set; }
+    public long RekeysReceived { get; set; }
+    public long RekeyRetransmits { get; set; }
+    public long FinAckRetransmits { get; set; }
+    public long IdleTimeouts { get; set; }
     public long PacketsMalformed { get; set; }
     public long PacketsDroppedAuth { get; set; }
     public long PacketsDroppedReplay { get; set; }
@@ -130,6 +135,20 @@ public sealed class LucRunResult
     public long EffectiveSendBufferBytes { get; set; }
     public long EffectiveReceiveBufferBytes { get; set; }
     public long SocketSendWouldBlockDrops { get; set; }
+    // Loopback UDP I/O backend and batch counters (sum of both endpoints unless noted)
+    public string IoRequestedMode { get; set; } = "";
+    public string IoEffectiveMode { get; set; } = "";
+    public bool IoNativeBatchAvailable { get; set; }
+    public int IoBatchSize { get; set; }
+    public long IoSendCalls { get; set; }
+    public long IoSendMessages { get; set; }
+    public long IoRecvCalls { get; set; }
+    public long IoRecvMessages { get; set; }
+    public long IoPartialSendCalls { get; set; }
+    public long IoSendWouldBlock { get; set; }
+    public long IoSendRetries { get; set; }
+    public long IoSendQueueDrops { get; set; }
+    public long IoTruncatedDatagrams { get; set; }
     public bool PerByteVerified { get; set; }
     public string? Error { get; set; }
 

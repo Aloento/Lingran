@@ -44,6 +44,8 @@ public enum LucFrameType : byte
     Fin = 12,
     Reset = 13,
     Close = 14,
+    /// <summary>Authenticated key-rotation control frame (body: new epoch uint32 LE).</summary>
+    Rekey = 15,
 }
 
 public enum LucFlowKind : byte

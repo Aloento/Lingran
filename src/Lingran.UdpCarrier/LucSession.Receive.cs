@@ -43,15 +43,42 @@ public sealed partial class LucSession
         if (!_established || _rxProtector == null) { Stats.PacketsDroppedSession++; return; }
         if (header.SessionId != _sessionId) { Stats.PacketsDroppedSession++; return; }
         if (packet.Length != LucProtocol.HeaderLength + header.BodyLength + _rxTagBytes) { Stats.PacketsMalformed++; return; }
-        if (_useAead && !_replay.TryAccept(header.WireSeq)) { Stats.PacketsDroppedReplay++; return; }
         ReadOnlySpan<byte> body;
         if (_rxTagBytes > 0)
         {
+            // Authenticate first. Only a packet with a valid tag may touch the replay window, so a
+            // forged high wireSeq can never advance the window or block a later legitimate sequence.
+            bool opened = false;
+            bool usedPreviousEpoch = false;
             packet.CopyTo(_rxScratch);
-            if (!_rxProtector.TryOpen(_sessionId, header.WireSeq, _rxScratch.AsSpan(0, packet.Length), LucProtocol.HeaderLength, header.BodyLength))
+            if (_rxProtector.TryOpen(_sessionId, _rxEpoch, header.WireSeq, _rxScratch.AsSpan(0, packet.Length), LucProtocol.HeaderLength, header.BodyLength))
+            {
+                opened = true;
+            }
+            else if (_useAead && _prevRxProtector != null && nowUs <= _prevRxValidUntilUs && _rxEpoch > 0)
+            {
+                // Late frames (and retransmitted Rekey frames) from the previous epoch are accepted only
+                // during a bounded grace window and are tracked by that epoch's own replay window.
+                packet.CopyTo(_rxScratch);
+                if (_prevRxProtector.TryOpen(_sessionId, _rxEpoch - 1, header.WireSeq, _rxScratch.AsSpan(0, packet.Length), LucProtocol.HeaderLength, header.BodyLength))
+                {
+                    opened = true;
+                    usedPreviousEpoch = true;
+                }
+            }
+            if (!opened)
             {
                 Stats.PacketsDroppedAuth++;
                 return;
+            }
+            if (_useAead)
+            {
+                ReplayWindow256 window = usedPreviousEpoch ? _prevReplay : _replay;
+                if (!window.TryAccept(header.WireSeq))
+                {
+                    Stats.PacketsDroppedReplay++;
+                    return;
+                }
             }
             body = _rxScratch.AsSpan(LucProtocol.HeaderLength, header.BodyLength);
         }
@@ -181,6 +208,7 @@ public sealed partial class LucSession
             case LucFrameType.Fin: HandleFin(header, nowUs); break;
             case LucFrameType.Reset: HandleReset(header, body, nowUs); break;
             case LucFrameType.Close: HandlePeerClose(header.FlowId, nowUs); break;
+            case LucFrameType.Rekey: HandleRekey(body, nowUs); break;
             default: Stats.PacketsMalformed++; break;
         }
     }
@@ -270,6 +298,26 @@ public sealed partial class LucSession
         FlowOpened?.Invoke(flow.FlowId, flow.Kind);
     }
 
+    private void HandleRekey(ReadOnlySpan<byte> body, long nowUs)
+    {
+        if (!_useAead || body.Length != 4) { Stats.PacketsMalformed++; return; }
+        uint newEpoch = LucWire.ReadU32(body, 0);
+        if (newEpoch == _rxEpoch) return; // idempotent retransmission of an already-applied Rekey
+        if (newEpoch != _rxEpoch + 1)
+        {
+            Stats.PacketsMalformed++;
+            return;
+        }
+        DisposeProtector(_prevRxProtector);
+        _prevRxProtector = _rxProtector;
+        _prevReplay = _replay;
+        _replay = new ReplayWindow256();
+        _prevRxValidUntilUs = nowUs + _options.RekeyRxGraceUs;
+        _rxEpoch = newEpoch;
+        _rxProtector = CreateDirectionProtector(serverToClient: _isClient, newEpoch);
+        Stats.RekeysReceived++;
+    }
+
     private void HandleReset(in LucFrameHeader header, ReadOnlySpan<byte> body, long nowUs)
     {
         uint code = body.Length >= 4 ? LucWire.ReadU32(body, 0) : 0;
@@ -310,6 +358,13 @@ public sealed partial class LucSession
             // (a later block has already arrived), and two for tail blocks that may simply still be queued.
             flow.NextGapNackUs = nowUs + ReceiveBlockDeadlineUs();
             flow.GapTailThresholdUs = nowUs + 2 * ReceiveBlockDeadlineUs();
+        }
+        else if (flow.RecvComplete && nowUs - flow.FinAckLastSentUs >= _options.ControlRetransmitUs)
+        {
+            // Duplicate Fin means our FinAck was lost: answer again idempotently.
+            SendFin(flow, true, nowUs);
+            flow.FinAckLastSentUs = nowUs;
+            Stats.FinAckRetransmits++;
         }
         DrainStreamOrder(flow, nowUs);
     }
@@ -363,6 +418,7 @@ public sealed partial class LucSession
                     {
                         SendFin(flow, true, nowUs);
                         flow.RecvFinAckSent = true;
+                        flow.FinAckLastSentUs = nowUs;
                     }
                     StreamFinished?.Invoke(flow.FlowId);
                     TryCompleteStreamFlow(flow);
@@ -494,7 +550,7 @@ public sealed partial class LucSession
                 }
             }
             if (flow.KnownBlocks != null && flow.KnownBlocks.TryGetValue(blockId, out int knownK) && index >= knownK) return;
-            if (flow.RecvBlocks.Count >= _options.MaxActiveRecvBlocks) { Stats.PacketsDroppedOverflow++; return; }
+            if (ActiveReceiveBlocks >= _options.MaxActiveRecvBlocks) { Stats.PacketsDroppedOverflow++; return; }
             block = CreateRecvBlock(flow, blockId, kActual, rPlanned, nowUs);
         }
         if (block.Settled || block.DataBuf == null) return;
@@ -549,7 +605,7 @@ public sealed partial class LucSession
         {
             if (IsBlockSettled(flow, blockId)) { Stats.LatePackets++; return; }
             if (flow.Kind == LucFlowKind.Stream && flow.KnownBlocks != null && flow.KnownBlocks.ContainsKey(blockId)) { Stats.LatePackets++; return; }
-            if (flow.RecvBlocks.Count >= _options.MaxActiveRecvBlocks) { Stats.PacketsDroppedOverflow++; return; }
+            if (ActiveReceiveBlocks >= _options.MaxActiveRecvBlocks) { Stats.PacketsDroppedOverflow++; return; }
             block = CreateRecvBlock(flow, blockId, kActual, rPlanned, nowUs);
         }
         if (block.Settled || block.DataBuf == null) return;
@@ -592,7 +648,7 @@ public sealed partial class LucSession
         if (seq < flow.StreamNextDeliverSeq) return;
         flow.StreamPending ??= new Dictionary<uint, byte[]>();
         if (flow.StreamPending.ContainsKey(seq)) return;
-        if (flow.StreamPending.Count >= _options.MaxReassemblyUnits) { Stats.PacketsDroppedOverflow++; return; }
+        if (ActiveReassemblyUnits >= _options.MaxReassemblyUnits) { Stats.PacketsDroppedOverflow++; return; }
         flow.StreamPending[seq] = payload.ToArray();
     }
 
@@ -745,12 +801,17 @@ public sealed partial class LucSession
             flow.AckedDeliveredBytes = (long)deliveredBytes;
             PurgeStreamHistory(flow);
         }
-        if (TryGetSendTime(flow, header.Seq, out long sentUs))
+        // Echo 0 is the wire sentinel for "no pending echo" (heartbeat/block feedback sent between
+        // data arrivals). Sequence 0 is also the first DATA frame of every flow, so accepting it as
+        // an echo would age the first frame forever and inject huge bogus RTT samples / false
+        // queue alarms. Skip it; handshake, Ping/Pong and all later data echoes still sample RTT.
+        if (header.Seq != 0 && TryGetSendTime(flow, header.Seq, out long sentUs))
         {
             long rttUs = nowUs - sentUs;
             if (rttUs >= 0 && rttUs <= 10_000_000)
             {
                 _controller.OnRttSample(rttUs, nowUs);
+                SyncLossNormalizationState(nowUs);
                 Stats.AddRtt(rttUs);
             }
         }
@@ -765,7 +826,7 @@ public sealed partial class LucSession
             _lossEstimator.ObserveBlock(kActual - dataRx, kActual);
             // The (1-loss) rate-normalization estimator only learns from blocks settled while the
             // path shows no queue inflation; congestion loss must not inflate pacing (positive feedback).
-            if (!_controller.IsQueueInflated()) _randomLossEstimator.ObserveBlock(kActual - dataRx, kActual);
+            if (!_controller.IsQueueInflated() && nowUs >= _lossNormalizationHoldoffUntilUs) _randomLossEstimator.ObserveBlock(kActual - dataRx, kActual);
             if (flow.SentBlocks != null && flow.SentBlocks.Remove(blockId, out SentBlockRec? rec))
             {
                 _inflightBlockBytes -= rec.BytesCommitted;
@@ -794,10 +855,12 @@ public sealed partial class LucSession
             else if (aggregate > _lastAggRxWireBytes && dt >= _options.MinRateSampleIntervalUs)
             {
                 double randomLoss = _randomLossEstimator.WindowTotal >= 1024 ? (double)_randomLossEstimator.WindowLost / _randomLossEstimator.WindowTotal : 0.0;
-                double normalize = !_controller.IsQueueInflated() && _controller.MinRttUs > 0 ? 1.0 / Math.Max(0.5, 1.0 - randomLoss) : 1.0;
+                double normalize = !_controller.IsQueueInflated() && _controller.MinRttUs > 0 && nowUs >= _lossNormalizationHoldoffUntilUs
+                    ? Math.Min(_options.MaxLossNormalization, 1.0 / Math.Max(0.5, 1.0 - randomLoss))
+                    : 1.0;
                 long deltaBytes = aggregate - _lastAggRxWireBytes;
                 double rateBps = deltaBytes * 8e6 / dt * normalize;
-                _controller.OnRateSample(rateBps, nowUs);
+                _controller.OnRateSample(rateBps, nowUs, deltaBytes * 8e6 / dt);
                 // Advance the baseline only when a sample was actually taken, otherwise a short feedback
                 // interval would continually reset the window and starve the estimator of samples.
                 _lastAggRxWireBytes = aggregate;

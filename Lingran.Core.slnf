@@ -88,7 +88,9 @@
       "src/Lingran.L3.Quic/Lingran.L3.Quic.csproj",
       "tests/Lingran.L3.Quic.Tests/Lingran.L3.Quic.Tests.csproj",
       "src/Lingran.L3.Hosts/Lingran.L3.Hosts.csproj",
-      "tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj"
+      "tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj",
+      "src/Lingran.UdpCarrier/Lingran.UdpCarrier.csproj",
+      "tests/Lingran.UdpCarrier.Tests/Lingran.UdpCarrier.Tests.csproj"
     ]
   }
 }

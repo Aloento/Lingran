@@ -51,7 +51,7 @@ internal static class Program
         Console.WriteLine("  loopback [--label name] [--datagram-bytes 1100] [--symbol-bytes 1102] [--block-k 64]");
         Console.WriteLine("      [--warmup-ms 1000] [--measure-ms 3000] [--drain-ms 300] [--aead] [--cc auto|fixed]");
         Console.WriteLine("      [--fixed-rate-mbps 950] [--initial-rate-mbps 50] [--max-rate-mbps 2000] [--fec on|off] [--stream]");
-        Console.WriteLine("      [--socket-buffer-mb 16] [same CC tuning flags as sim] [--out file.json]");
+        Console.WriteLine("      [--socket-buffer-mb 16] [--io-mode auto|managed|batch] [--io-batch 64] [same CC tuning flags as sim] [--out file.json]");
         Console.WriteLine("  policy   print the FEC parity policy table at k=64");
     }
 
@@ -67,7 +67,7 @@ internal static class Program
         return 0;
     }
 
-    private static bool TryTune(string key, string value, Action<int> maxParity, Action<int> blockFlushUs, Action<long> feedbackIntervalUs, Action<double> minRateMbps, Action<double> startupGain, Action<double> drainGain, Action<double> cruiseGain, Action<double> probeGain, Action<int> cruiseRounds, Action<double> bwWindowRtts, Action<double> cwndGain, Action<double> queueDelayMs, Action<double> queueRttFraction, Action<double> targetResidual, Action<double> maxOverhead)
+    private static bool TryTune(string key, string value, Action<int> maxParity, Action<int> blockFlushUs, Action<long> feedbackIntervalUs, Action<double> minRateMbps, Action<double> startupGain, Action<double> drainGain, Action<double> cruiseGain, Action<double> probeGain, Action<int> cruiseRounds, Action<double> bwWindowRtts, Action<double> cwndGain, Action<double> startupCwndGain, Action<double> startupMinGrowth, Action<int> rekeyThreshold, Action<long> lossNormHoldoffUs, Action<double> maxLossNormalization, Action<double> queueDelayMs, Action<double> queueRttFraction, Action<double> targetResidual, Action<double> maxOverhead)
     {
         switch (key)
         {
@@ -82,6 +82,11 @@ internal static class Program
             case "--cruise-rounds": cruiseRounds(int.Parse(value, CultureInfo.InvariantCulture)); return true;
             case "--bw-window-rtts": bwWindowRtts(double.Parse(value, CultureInfo.InvariantCulture)); return true;
             case "--cwnd-gain": cwndGain(double.Parse(value, CultureInfo.InvariantCulture)); return true;
+            case "--startup-cwnd-gain": startupCwndGain(double.Parse(value, CultureInfo.InvariantCulture)); return true;
+            case "--startup-min-growth": startupMinGrowth(double.Parse(value, CultureInfo.InvariantCulture)); return true;
+            case "--rekey-threshold": rekeyThreshold(int.Parse(value, CultureInfo.InvariantCulture)); return true;
+            case "--loss-norm-holdoff-ms": lossNormHoldoffUs((long)(double.Parse(value, CultureInfo.InvariantCulture) * 1000)); return true;
+            case "--max-loss-normalization": maxLossNormalization(double.Parse(value, CultureInfo.InvariantCulture)); return true;
             case "--queue-delay-ms": queueDelayMs(double.Parse(value, CultureInfo.InvariantCulture)); return true;
             case "--queue-rtt-fraction": queueRttFraction(double.Parse(value, CultureInfo.InvariantCulture)); return true;
             case "--target-residual": targetResidual(double.Parse(value, CultureInfo.InvariantCulture)); return true;
@@ -90,13 +95,13 @@ internal static class Program
         }
     }
 
-    private static bool IsTuningKey(string key) => key is "--max-parity" or "--block-flush-us" or "--feedback-interval-us" or "--min-rate-mbps" or "--startup-gain" or "--drain-gain" or "--cruise-gain" or "--probe-gain" or "--cruise-rounds" or "--bw-window-rtts" or "--cwnd-gain" or "--queue-delay-ms" or "--queue-rtt-fraction" or "--target-residual" or "--max-overhead";
+    private static bool IsTuningKey(string key) => key is "--max-parity" or "--block-flush-us" or "--feedback-interval-us" or "--min-rate-mbps" or "--startup-gain" or "--drain-gain" or "--cruise-gain" or "--probe-gain" or "--cruise-rounds" or "--bw-window-rtts" or "--cwnd-gain" or "--startup-cwnd-gain" or "--startup-min-growth" or "--rekey-threshold" or "--loss-norm-holdoff-ms" or "--max-loss-normalization" or "--queue-delay-ms" or "--queue-rtt-fraction" or "--target-residual" or "--max-overhead";
 
     private static bool ApplyTuning(string key, string value, LucSimOptions sim)
-        => TryTune(key, value, v => sim.MaxParityR = v, v => sim.BlockFlushUs = v, v => sim.FeedbackMinIntervalUs = v, v => sim.MinRateMbps = v, v => sim.StartupGain = v, v => sim.DrainGain = v, v => sim.CruiseGain = v, v => sim.ProbeGain = v, v => sim.CruiseRounds = v, v => sim.BandwidthWindowRtts = v, v => sim.CwndGain = v, v => sim.QueueDelayMinUs = v * 1000.0, v => sim.QueueDelayMinRttFraction = v, v => sim.TargetResidual = v, v => sim.MaxOverheadRatio = v);
+        => TryTune(key, value, v => sim.MaxParityR = v, v => sim.BlockFlushUs = v, v => sim.FeedbackMinIntervalUs = v, v => sim.MinRateMbps = v, v => sim.StartupGain = v, v => sim.DrainGain = v, v => sim.CruiseGain = v, v => sim.ProbeGain = v, v => sim.CruiseRounds = v, v => sim.BandwidthWindowRtts = v, v => sim.CwndGain = v, v => sim.StartupCwndGain = v, v => sim.StartupMinGrowthFraction = v, v => sim.RekeyThresholdPackets = (uint)v, v => sim.LossNormalizationHoldoffUs = v, v => sim.MaxLossNormalization = v, v => sim.QueueDelayMinUs = v * 1000.0, v => sim.QueueDelayMinRttFraction = v, v => sim.TargetResidual = v, v => sim.MaxOverheadRatio = v);
 
     private static bool ApplyTuning(string key, string value, LucLoopbackOptions options)
-        => TryTune(key, value, v => options.MaxParityR = v, v => options.BlockFlushUs = v, v => options.FeedbackMinIntervalUs = v, v => options.MinRateMbps = v, v => options.StartupGain = v, v => options.DrainGain = v, v => options.CruiseGain = v, v => options.ProbeGain = v, v => options.CruiseRounds = v, v => options.BandwidthWindowRtts = v, v => options.CwndGain = v, v => options.QueueDelayMinUs = v * 1000.0, v => options.QueueDelayMinRttFraction = v, v => options.TargetResidual = v, v => options.MaxOverheadRatio = v);
+        => TryTune(key, value, v => options.MaxParityR = v, v => options.BlockFlushUs = v, v => options.FeedbackMinIntervalUs = v, v => options.MinRateMbps = v, v => options.StartupGain = v, v => options.DrainGain = v, v => options.CruiseGain = v, v => options.ProbeGain = v, v => options.CruiseRounds = v, v => options.BandwidthWindowRtts = v, v => options.CwndGain = v, v => options.StartupCwndGain = v, v => options.StartupMinGrowthFraction = v, v => options.RekeyThresholdPackets = (uint)v, v => options.LossNormalizationHoldoffUs = v, v => options.MaxLossNormalization = v, v => options.QueueDelayMinUs = v * 1000.0, v => options.QueueDelayMinRttFraction = v, v => options.TargetResidual = v, v => options.MaxOverheadRatio = v);
 
     private static int RunSim(string[] args)
     {
@@ -173,6 +178,8 @@ internal static class Program
                 case "--fec": options.FecEnabled = Next().Equals("on", StringComparison.OrdinalIgnoreCase); break;
                 case "--stream": options.FlowKind = LucFlowKind.Stream; break;
                 case "--socket-buffer-mb": options.SocketBufferMegabytes = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+                case "--io-mode": options.IoMode = Enum.Parse<LucUdpIoMode>(Next(), ignoreCase: true); break;
+                case "--io-batch": options.IoBatchSize = int.Parse(Next(), CultureInfo.InvariantCulture); break;
                 case "--out": outPath = Next(); break;
                 default: throw new ArgumentException("unknown loopback option: " + key);
             }

@@ -4,6 +4,7 @@
     <RootNamespace>Lingran.UdpCarrier</RootNamespace>
     <AssemblyName>Lingran.UdpCarrier</AssemblyName>
     <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Description>Experimental C#-only LUC/1 UDP proxy carrier prototype (opt-in experiment; not wired into the product, default QUIC-STREAM unchanged).</Description>
   </PropertyGroup>
   <ItemGroup>

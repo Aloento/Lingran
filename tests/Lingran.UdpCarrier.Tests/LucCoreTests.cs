@@ -8,12 +8,14 @@ public sealed class LucCoreTests
     private static readonly byte[] PskA = System.Text.Encoding.ASCII.GetBytes("luc1-unit-test-secret-token-AAAA");
     private static readonly byte[] PskB = System.Text.Encoding.ASCII.GetBytes("luc1-unit-test-secret-token-BBBB");
 
-    internal static LucCarrierOptions MakeOptions(bool client, byte[]? psk = null, Func<LucFlowOpenRequest, LucFlowOpenStatus>? authorizer = null, bool useAead = true)
+    internal static LucCarrierOptions MakeOptions(bool client, byte[]? psk = null, Func<LucFlowOpenRequest, LucFlowOpenStatus>? authorizer = null, bool useAead = true, uint rekeyThreshold = 0x20000000U, long rekeyRetransmitUs = 20_000)
     {
         return new LucCarrierOptions
         {
             Psk = psk ?? PskA,
             UseAead = useAead,
+            RekeyThresholdPackets = rekeyThreshold,
+            RekeyRetransmitUs = rekeyRetransmitUs,
             ClientSessionId = client ? 0x12345678U : 0U,
             FixedClientNonce = client ? 0x0102030405060708UL : null,
             FixedServerNonce = client ? null : 0x1112131415161718UL,
@@ -37,6 +39,9 @@ public sealed class LucCoreTests
         public long ClientBytesSent, ServerBytesSent;
         public bool TamperNextClientData, DuplicateNextClientData;
         public double MaxServerPerClientBytesBeforeEstablished;
+        public Func<byte[], bool>? DropClientPacket, DropServerPacket;
+        public readonly List<byte[]> CapturedClientData = new();
+        public readonly List<byte[]> CapturedServerData = new();
 
         public TestWire(Func<bool, LucCarrierOptions> build, long delayUs = 10_000)
         {
@@ -55,7 +60,9 @@ public sealed class LucCoreTests
             {
                 if (TamperNextClientData) { TamperNextClientData = false; copy[copy.Length - 1] ^= 0x5A; }
                 if (DuplicateNextClientData) { DuplicateNextClientData = false; _events.Add(((byte[])copy.Clone(), nowUs + _delayUs + 1, 1)); }
+                CapturedClientData.Add((byte[])copy.Clone());
             }
+            if (DropClientPacket?.Invoke(copy) == true) return;
             _events.Add((copy, nowUs + _delayUs, 1));
         }
 
@@ -63,6 +70,9 @@ public sealed class LucCoreTests
         {
             byte[] copy = packet.ToArray();
             ServerBytesSent += copy.Length;
+            int type = copy[0] & 0x0F;
+            if (type == (int)LucFrameType.Data || type == (int)LucFrameType.Fin) CapturedServerData.Add((byte[])copy.Clone());
+            if (DropServerPacket?.Invoke(copy) == true) return;
             _events.Add((copy, nowUs + _delayUs, 0));
         }
 

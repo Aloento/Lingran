@@ -11,7 +11,7 @@ public readonly record struct LucFrameHeader(byte Version, LucFrameType Type, by
         if (packet.Length < LucProtocol.HeaderLength) return false;
         byte version = (byte)(packet[0] >> 4);
         byte type = (byte)(packet[0] & 0x0F);
-        if (version != LucProtocol.Version || type is < 1 or > 14) return false;
+        if (version != LucProtocol.Version || type is < 1 or > 15) return false;
         ushort bodyLength = BinaryPrimitives.ReadUInt16LittleEndian(packet.Slice(2, 2));
         if (packet.Length < LucProtocol.HeaderLength + bodyLength) return false;
         header = new LucFrameHeader(

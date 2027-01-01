@@ -28,19 +28,26 @@ public sealed class LucLoopbackOptions
     public int BlockFlushUs { get; set; } = 4_000;
     public long FeedbackMinIntervalUs { get; set; } = 500;
     public double MinRateMbps { get; set; } = 2;
-    public double StartupGain { get; set; } = 1.65;
+    public double StartupGain { get; set; } = 1.12;
     public double DrainGain { get; set; } = 0.95;
     public double CruiseGain { get; set; } = 0.98;
     public double ProbeGain { get; set; } = 1.01;
     public int CruiseRounds { get; set; } = 6;
     public double BandwidthWindowRtts { get; set; } = 2.0;
     public double CwndGain { get; set; } = 2.0;
+    public double StartupCwndGain { get; set; } = 1.05;
+    public double StartupMinGrowthFraction { get; set; } = 0.05;
+    public uint RekeyThresholdPackets { get; set; } = 0x20000000U;
+    public long LossNormalizationHoldoffUs { get; set; } = 500_000;
+    public double MaxLossNormalization { get; set; } = 1.25;
     /// <summary>Loopback is sub-millisecond RTT; a larger inflight floor avoids feedback-timer quantization limiting throughput. WAN default stays 512 KiB.</summary>
     public double MinCwndBytes { get; set; } = 2 * 1024 * 1024;
     public double QueueDelayMinUs { get; set; } = 1_500;
     public double QueueDelayMinRttFraction { get; set; } = 0.015;
     public LucFlowKind FlowKind { get; set; } = LucFlowKind.Datagram;
     public int SocketBufferMegabytes { get; set; } = 16;
+    public LucUdpIoMode IoMode { get; set; } = LucUdpIoMode.Auto;
+    public int IoBatchSize { get; set; } = 64;
     public byte[] Psk { get; set; } = Encoding.ASCII.GetBytes("luc1-loopback-secret-token-012345");
 
     public LucCarrierOptions BuildCarrierOptions(bool isServer)
@@ -63,6 +70,11 @@ public sealed class LucLoopbackOptions
             CruiseRounds = CruiseRounds,
             BandwidthWindowRtts = BandwidthWindowRtts,
             CwndGain = CwndGain,
+            StartupCwndGain = StartupCwndGain,
+            StartupMinGrowthFraction = StartupMinGrowthFraction,
+            RekeyThresholdPackets = RekeyThresholdPackets,
+            LossNormalizationHoldoffUs = LossNormalizationHoldoffUs,
+            MaxLossNormalization = MaxLossNormalization,
             MinCwndBytes = MinCwndBytes,
             QueueDelayMinUs = QueueDelayMinUs,
             QueueDelayMinRttFraction = QueueDelayMinRttFraction,
@@ -150,7 +162,7 @@ public static class LucLoopback
         public long Corrupted, Duplicates;
     }
 
-    private static LbSnap TakeSnap(LucSession c, LucSession s, DatagramVerifier? dv, StreamVerifier? sv)
+    private static LbSnap TakeSnap(LucSession c, LucSession s, DatagramVerifier? clientDv, DatagramVerifier? serverDv, StreamVerifier? clientSv, StreamVerifier? serverSv)
     {
         return new LbSnap
         {
@@ -184,8 +196,8 @@ public static class LucLoopback
             SRecovered = s.Stats.FecRecoveredUnits,
             CFecFailed = c.Stats.FecFailedUnits,
             SFecFailed = s.Stats.FecFailedUnits,
-            Corrupted = dv?.Corrupted ?? sv?.CorruptedBytes ?? 0,
-            Duplicates = dv?.Duplicates ?? 0,
+            Corrupted = (clientDv?.Corrupted ?? 0) + (serverDv?.Corrupted ?? 0) + (clientSv?.CorruptedBytes ?? 0) + (serverSv?.CorruptedBytes ?? 0),
+            Duplicates = (clientDv?.Duplicates ?? 0) + (serverDv?.Duplicates ?? 0),
         };
     }
 
@@ -206,7 +218,10 @@ public static class LucLoopback
             ProcessArchitecture = RuntimeInformation.ProcessArchitecture.ToString(),
             ProcessorCount = Environment.ProcessorCount,
             HostCpuModel = Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER"),
-            MeasurementBoundary = "Single-process OS-socket loopback (127.0.0.1 UDP, both endpoints in-process, tight poll driver); no HTB/netem/loss/RTT injection; not an A1 host, not a real network and not a Hysteria2 comparison.",
+            MeasurementBoundary = $"Single-process OS-socket loopback (127.0.0.1 UDP, both endpoints in-process, tight poll driver, requested I/O {options.IoMode}); no HTB/netem/loss/RTT injection; not an A1 host, not a real network and not a Hysteria2 comparison.",
+            IoRequestedMode = options.IoMode.ToString().ToLowerInvariant(),
+            IoBatchSize = options.IoBatchSize,
+            IoNativeBatchAvailable = LucUdpBatchIo.IsNativeBatchAvailable,
             IsNetworkResult = false,
             IsProcessCpuMeasured = true,
             Protector = options.UseAead ? "aes-256-gcm" : "null-test-only",
@@ -239,19 +254,19 @@ public static class LucLoopback
         result.EffectiveReceiveBufferBytes = Math.Min(clientSocket.ReceiveBufferSize, serverSocket.ReceiveBufferSize);
         EndPoint clientEp = clientSocket.LocalEndPoint!;
         EndPoint serverEp = serverSocket.LocalEndPoint!;
-        long socketSendDrops = 0;
-
-        void SendTo(Socket socket, EndPoint ep, ReadOnlySpan<byte> packet, long nowUs)
-        {
-            _ = nowUs;
-            try { socket.SendTo(packet, SocketFlags.None, ep); }
-            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.WouldBlock) { socketSendDrops++; }
-        }
+        // Connected UDP sockets let the Linux batch path use sendmmsg/recvmmsg without per-message
+        // destination addresses; the managed fallback uses Socket.Send/Receive on the same sockets.
+        clientSocket.Connect(serverEp);
+        serverSocket.Connect(clientEp);
+        if (options.IoBatchSize is < 1 or > LucUdpBatchIo.MaxBatchLimit) throw new ArgumentException($"IoBatchSize must be 1..{LucUdpBatchIo.MaxBatchLimit}.");
+        using var clientIo = new LucUdpBatchIo(clientSocket, options.IoMode, options.IoBatchSize, 2048);
+        using var serverIo = new LucUdpBatchIo(serverSocket, options.IoMode, options.IoBatchSize, 2048);
+        result.IoEffectiveMode = clientIo.EffectiveMode;
 
         LucCarrierOptions clientOptions = options.BuildCarrierOptions(false);
         LucCarrierOptions serverOptions = options.BuildCarrierOptions(true);
-        var client = new LucSession(true, clientOptions, (packet, now) => SendTo(clientSocket, serverEp, packet, now), baseUs);
-        var server = new LucSession(false, serverOptions, (packet, now) => SendTo(serverSocket, clientEp, packet, now), baseUs);
+        var client = new LucSession(true, clientOptions, (packet, now) => { _ = now; clientIo.EnqueueSend(packet); }, baseUs);
+        var server = new LucSession(false, serverOptions, (packet, now) => { _ = now; serverIo.EnqueueSend(packet); }, baseUs);
         DatagramVerifier? datagramVerifier = options.FlowKind == LucFlowKind.Datagram ? new DatagramVerifier() : null;
         StreamVerifier? streamVerifier = options.FlowKind == LucFlowKind.Stream ? new StreamVerifier() : null;
         DatagramVerifier? serverDatagramVerifier = options.FlowKind == LucFlowKind.Datagram ? new DatagramVerifier() : null;
@@ -273,8 +288,6 @@ public static class LucLoopback
         }
 
         byte[] payloadBuffer = new byte[options.DatagramBytes];
-        byte[] rxBuffer = new byte[2048];
-        EndPoint receiveFrom = new IPEndPoint(IPAddress.Any, 0);
         ulong datagramCounter = 0;
         long streamSendOffset = 0;
         uint flowId = 0;
@@ -290,29 +303,16 @@ public static class LucLoopback
         long totalOffersAttempted = 0;
         long echoDropsAtStart = 0, echoDropsAtEnd = 0;
 
-        int DrainSocket(Socket socket, long nowUs)
-        {
-            int count = 0;
-            while (count < 256)
-            {
-                if (socket.Available == 0) break;
-                int n;
-                try { n = socket.ReceiveFrom(rxBuffer, 0, rxBuffer.Length, SocketFlags.None, ref receiveFrom); }
-                catch (SocketException ex) when (ex.SocketErrorCode == SocketError.WouldBlock) { break; }
-                if (socket == clientSocket) client.OnPacket(rxBuffer.AsSpan(0, n), nowUs);
-                else server.OnPacket(rxBuffer.AsSpan(0, n), nowUs);
-                count++;
-            }
-            return count;
-        }
+        int DrainIo(LucUdpBatchIo io, bool isClient, long nowUs)
+            => io.ReceiveBatch(nowUs, (packet, at) => { if (isClient) client.OnPacket(packet, at); else server.OnPacket(packet, at); });
 
         client.Start(NowUs());
         while (true)
         {
             long now = NowUs();
             if (now > deadlineUs) { timedOut = true; break; }
-            int received = DrainSocket(clientSocket, now);
-            received += DrainSocket(serverSocket, now);
+            int received = DrainIo(clientIo, true, now);
+            received += DrainIo(serverIo, false, now);
             client.Tick(now);
             server.Tick(now);
             if (flowId == 0 && client.IsEstablished)
@@ -329,7 +329,7 @@ public static class LucLoopback
             if (flowOpenUs != 0 && !started && now >= measureStartUs)
             {
                 started = true;
-                startSnap = TakeSnap(client, server, datagramVerifier, streamVerifier);
+                startSnap = TakeSnap(client, server, datagramVerifier, serverDatagramVerifier, streamVerifier, serverStreamVerifier);
                 echoDropsAtStart = echo.Drops;
                 proc.Refresh();
                 cpuStart = proc.TotalProcessorTime;
@@ -365,8 +365,8 @@ public static class LucLoopback
             }
             if (flowOpenUs != 0 && measureEndSnap == null && now >= measureEndUs)
             {
-                if (startSnap == null) { startSnap = TakeSnap(client, server, datagramVerifier, streamVerifier); started = true; }
-                measureEndSnap = TakeSnap(client, server, datagramVerifier, streamVerifier);
+                if (startSnap == null) { startSnap = TakeSnap(client, server, datagramVerifier, serverDatagramVerifier, streamVerifier, serverStreamVerifier); started = true; }
+                measureEndSnap = TakeSnap(client, server, datagramVerifier, serverDatagramVerifier, streamVerifier, serverStreamVerifier);
                 echoDropsAtEnd = echo.Drops;
                 result.FecLossEstimateAtMeasureEnd = client.LossEstimateUpper;
                 result.FecLossRawObservedAtMeasureEnd = client.LossRawObserved;
@@ -383,9 +383,11 @@ public static class LucLoopback
             echo.Flush();
             client.Tick(now);
             server.Tick(now);
+            clientIo.FlushSend();
+            serverIo.FlushSend();
             if (flowOpenUs != 0 && now >= runEndUs)
             {
-                endSnap = TakeSnap(client, server, datagramVerifier, streamVerifier);
+                endSnap = TakeSnap(client, server, datagramVerifier, serverDatagramVerifier, streamVerifier, serverStreamVerifier);
                 break;
             }
             bool progressed = received > 0 || (flowOpenUs != 0 && now < measureEndUs);
@@ -394,13 +396,24 @@ public static class LucLoopback
 
         if (timedOut) result.Error = "loopback run exceeded 120 s wall time";
         else if (flowOpenUs == 0) result.Error = "handshake/flow open did not complete within 120 s (client: " + (client.FailureReason ?? "no detail") + ")";
-        result.SocketSendWouldBlockDrops = socketSendDrops;
+        LucUdpIoCounters ci = clientIo.Snapshot();
+        LucUdpIoCounters si = serverIo.Snapshot();
+        result.IoSendCalls = ci.SendCalls + si.SendCalls;
+        result.IoSendMessages = ci.SendMessages + si.SendMessages;
+        result.IoRecvCalls = ci.RecvCalls + si.RecvCalls;
+        result.IoRecvMessages = ci.RecvMessages + si.RecvMessages;
+        result.IoPartialSendCalls = ci.PartialSendCalls + si.PartialSendCalls;
+        result.IoSendWouldBlock = ci.SendWouldBlock + si.SendWouldBlock;
+        result.IoSendRetries = ci.SendRetries + si.SendRetries;
+        result.IoSendQueueDrops = ci.SendQueueDrops + si.SendQueueDrops;
+        result.IoTruncatedDatagrams = ci.TruncatedDatagrams + si.TruncatedDatagrams;
+        result.SocketSendWouldBlockDrops = ci.SendWouldBlock + si.SendWouldBlock + ci.SendQueueDrops + si.SendQueueDrops;
         result.EchoBackpressureDrops = echo.Drops;
         result.EchoBackpressureDropsWindow = echoDropsAtEnd - echoDropsAtStart;
         result.OfferedUnitsTotalRun = client.Stats.AppDatagramsAccepted;
         result.AcceptedBytesTotalRun = client.Stats.AppBytesAccepted;
-        result.CorruptedUnitsTotalRun = datagramVerifier?.Corrupted ?? streamVerifier?.CorruptedBytes ?? 0;
-        result.DuplicateUnitsTotalRun = datagramVerifier?.Duplicates ?? 0;
+        result.CorruptedUnitsTotalRun = (datagramVerifier?.Corrupted ?? 0) + (serverDatagramVerifier?.Corrupted ?? 0) + (streamVerifier?.CorruptedBytes ?? 0) + (serverStreamVerifier?.CorruptedBytes ?? 0);
+        result.DuplicateUnitsTotalRun = (datagramVerifier?.Duplicates ?? 0) + (serverDatagramVerifier?.Duplicates ?? 0);
         result.PerByteVerified = true;
         if (startSnap != null && measureEndSnap != null && endSnap != null)
         {
@@ -485,6 +498,11 @@ public static class LucLoopback
         result.SenderBlockReports = c.SenderBlockReports + s.SenderBlockReports;
         result.HandshakeRetransmits = c.HandshakeRetransmits + s.HandshakeRetransmits;
         result.ControlRetransmits = c.ControlRetransmits + s.ControlRetransmits;
+        result.RekeysSent = c.RekeysSent + s.RekeysSent;
+        result.RekeysReceived = c.RekeysReceived + s.RekeysReceived;
+        result.RekeyRetransmits = c.RekeyRetransmits + s.RekeyRetransmits;
+        result.FinAckRetransmits = c.FinAckRetransmits + s.FinAckRetransmits;
+        result.IdleTimeouts = c.IdleTimeouts + s.IdleTimeouts;
         result.BlocksSettled = c.BlocksSettled + s.BlocksSettled;
         result.PacketsMalformed = c.PacketsMalformed + s.PacketsMalformed;
         result.PacketsDroppedAuth = c.PacketsDroppedAuth + s.PacketsDroppedAuth;

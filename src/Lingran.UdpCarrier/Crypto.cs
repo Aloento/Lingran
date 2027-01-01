@@ -9,9 +9,9 @@ public interface IPacketProtector
 {
     int TagBytes { get; }
     /// <summary>Protects packet[headerLength .. headerLength+bodyLength) in place and appends TagBytes.</summary>
-    void Seal(uint sessionId, uint wireSeq, Span<byte> packet, int headerLength, int bodyLength);
+    void Seal(uint sessionId, uint epoch, uint wireSeq, Span<byte> packet, int headerLength, int bodyLength);
     /// <summary>Authenticates/decrypts packet body in place; returns false on any authentication failure.</summary>
-    bool TryOpen(uint sessionId, uint wireSeq, Span<byte> packet, int headerLength, int bodyLength);
+    bool TryOpen(uint sessionId, uint epoch, uint wireSeq, Span<byte> packet, int headerLength, int bodyLength);
 }
 
 /// <summary>Test/benchmark-only no-op protector. It provides no confidentiality or integrity.</summary>
@@ -19,14 +19,15 @@ public sealed class NullPacketProtector : IPacketProtector
 {
     public static NullPacketProtector Instance { get; } = new();
     public int TagBytes => 0;
-    public void Seal(uint sessionId, uint wireSeq, Span<byte> packet, int headerLength, int bodyLength) { }
-    public bool TryOpen(uint sessionId, uint wireSeq, Span<byte> packet, int headerLength, int bodyLength) => true;
+    public void Seal(uint sessionId, uint epoch, uint wireSeq, Span<byte> packet, int headerLength, int bodyLength) { }
+    public bool TryOpen(uint sessionId, uint epoch, uint wireSeq, Span<byte> packet, int headerLength, int bodyLength) => true;
 }
 
 /// <summary>
-/// AES-256-GCM body protection (BCL cryptography only). Nonce = sessionId(4 LE) || wireSeq(8 LE);
-/// AAD = the 24-byte LUC/1 header; 16-byte tag. Direction keys are separate, so nonce reuse
-/// across directions cannot happen. This is a prototype AEAD seam, not a full TLS replacement.
+/// AES-256-GCM body protection (BCL cryptography only). Nonce = sessionId(4 LE) || epoch(4 LE) || wireSeq(4 LE);
+/// AAD = the 24-byte LUC/1 header; 16-byte tag. Direction keys are separate and each rekey epoch
+/// derives a fresh key, so nonces never repeat across directions or epochs. This is a prototype AEAD
+/// seam with PSK-derived keys (no forward secrecy), not a full TLS replacement.
 /// </summary>
 public sealed class AesGcmPacketProtector : IPacketProtector, IDisposable
 {
@@ -42,28 +43,28 @@ public sealed class AesGcmPacketProtector : IPacketProtector, IDisposable
 
     public int TagBytes => LucProtocol.AeadTagLength;
 
-    private void BuildNonce(uint sessionId, uint wireSeq)
+    private void BuildNonce(uint sessionId, uint epoch, uint wireSeq)
     {
         BinaryPrimitives.WriteUInt32LittleEndian(_nonce.AsSpan(0, 4), sessionId);
-        BinaryPrimitives.WriteUInt32LittleEndian(_nonce.AsSpan(4, 4), 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(_nonce.AsSpan(4, 4), epoch);
         BinaryPrimitives.WriteUInt32LittleEndian(_nonce.AsSpan(8, 4), wireSeq);
     }
 
-    public void Seal(uint sessionId, uint wireSeq, Span<byte> packet, int headerLength, int bodyLength)
+    public void Seal(uint sessionId, uint epoch, uint wireSeq, Span<byte> packet, int headerLength, int bodyLength)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (packet.Length < headerLength + bodyLength + TagBytes) throw new ArgumentException("Packet buffer too small for seal.", nameof(packet));
-        BuildNonce(sessionId, wireSeq);
+        BuildNonce(sessionId, epoch, wireSeq);
         Span<byte> plaintext = packet.Slice(headerLength, bodyLength);
         Span<byte> tag = packet.Slice(headerLength + bodyLength, TagBytes);
         _aes.Encrypt(_nonce.AsSpan(), plaintext, plaintext, tag, packet.Slice(0, headerLength));
     }
 
-    public bool TryOpen(uint sessionId, uint wireSeq, Span<byte> packet, int headerLength, int bodyLength)
+    public bool TryOpen(uint sessionId, uint epoch, uint wireSeq, Span<byte> packet, int headerLength, int bodyLength)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (packet.Length < headerLength + bodyLength + TagBytes) return false;
-        BuildNonce(sessionId, wireSeq);
+        BuildNonce(sessionId, epoch, wireSeq);
         Span<byte> ciphertext = packet.Slice(headerLength, bodyLength);
         ReadOnlySpan<byte> tag = packet.Slice(headerLength + bodyLength, TagBytes);
         try
@@ -127,15 +128,29 @@ public static class LucHandshakeCrypto
     }
 
     public static (byte[] ClientToServerKey, byte[] ServerToClientKey) DeriveAeadKeys(ReadOnlySpan<byte> psk, uint sessionId, ulong clientNonce, ulong serverNonce)
+        => DeriveAeadKeys(psk, sessionId, clientNonce, serverNonce, 0);
+
+    /// <summary>Direction keys for a rekey epoch. Epoch 0 keeps the original LUC/1 labels; later epochs bind the epoch into the HKDF info string so every key rotation yields independent keys (still PSK-rooted, no PFS).</summary>
+    public static (byte[] ClientToServerKey, byte[] ServerToClientKey) DeriveAeadKeys(ReadOnlySpan<byte> psk, uint sessionId, ulong clientNonce, ulong serverNonce, uint epoch)
     {
         byte[] salt = new byte[4 + 8 + 8];
         BinaryPrimitives.WriteUInt32LittleEndian(salt.AsSpan(0, 4), sessionId);
         BinaryPrimitives.WriteUInt64LittleEndian(salt.AsSpan(4, 8), clientNonce);
         BinaryPrimitives.WriteUInt64LittleEndian(salt.AsSpan(12, 8), serverNonce);
         byte[] ikm = psk.ToArray();
-        byte[] clientToServer = HKDF.DeriveKey(HashAlgorithmName.SHA256, ikm, 32, salt, Label("LUC1 c2s key"));
-        byte[] serverToClient = HKDF.DeriveKey(HashAlgorithmName.SHA256, ikm, 32, salt, Label("LUC1 s2c key"));
+        byte[] clientToServer = HKDF.DeriveKey(HashAlgorithmName.SHA256, ikm, 32, salt, EpochLabel("LUC1 c2s key", epoch));
+        byte[] serverToClient = HKDF.DeriveKey(HashAlgorithmName.SHA256, ikm, 32, salt, EpochLabel("LUC1 s2c key", epoch));
         return (clientToServer, serverToClient);
+    }
+
+    private static byte[] EpochLabel(string label, uint epoch)
+    {
+        byte[] baseLabel = Label(label);
+        if (epoch == 0) return baseLabel;
+        byte[] withEpoch = new byte[baseLabel.Length + 4];
+        baseLabel.CopyTo(withEpoch.AsSpan(0, baseLabel.Length));
+        BinaryPrimitives.WriteUInt32LittleEndian(withEpoch.AsSpan(baseLabel.Length, 4), epoch);
+        return withEpoch;
     }
 
     public static bool TagEquals(ReadOnlySpan<byte> expected, ReadOnlySpan<byte> actual)

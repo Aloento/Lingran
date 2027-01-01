@@ -25,19 +25,35 @@ UDP session multiplexing, authentication/anti-amplification boundaries) informed
   FEC settlement, feedback, reliable-stream reassembly and repair, metrics.
 - `Options.cs` — all tunables with defaults and validation.
 - `Simulation.cs` — deterministic virtual-time FIFO/loss link model driving the real session code.
-- `LoopbackRunner.cs` — real UDP sockets on 127.0.0.1, single-process tight poll loop.
+- `LucUdpBatchIo.cs` — connected-socket UDP I/O abstraction: Linux libc `sendmmsg`/`recvmmsg` via
+  `NativeLibrary` + `Marshal.GetDelegateForFunctionPointer`, with a managed non-blocking Socket fallback
+  (`auto`/`managed`/`batch` modes, bounded send queue, counters, truncation detection, cancellation).
+- `LoopbackRunner.cs` — real UDP sockets on 127.0.0.1 through `LucUdpBatchIo`, single-process tight poll loop.
 - `Program.cs` — `sim`, `loopback`, `policy` CLI; every run writes a JSON result row.
 
 ## Wire and session design (LUC/1)
 
 Header (24 bytes, LE): `verType` (version<<4 | type), `flags`, `bodyLength` (u16), `sessionId` (u32),
 `flowId` (u32), `seq` (u32), `aux` (u32), `wireSeq` (u32, AEAD nonce + replay). Frame types:
-Hello, Accept, Confirm, Open, OpenAck, Data, Parity, Feedback, Nack, Ping, Pong, Fin, Reset, Close.
+Hello, Accept, Confirm, Open, OpenAck, Data, Parity, Feedback, Nack, Ping, Pong, Fin, Reset, Close, Rekey.
 
 Handshake: client `Hello` carries a 16-byte HMAC tag over (label, sessionId, clientNonce, geometry).
 Server validates it and replies `Accept` with its nonce and tag; the client sends `Confirm`. Keys
-are HKDF-SHA256(PSK) → AES-256-GCM for each direction; nonce = sessionId(4) || 0(4) || wireSeq(8);
-AAD is the 24-byte header. A 256-bit sliding replay window is applied only after AEAD verification.
+are HKDF-SHA256(PSK) → AES-256-GCM for each direction; nonce = sessionId(4 LE) || epoch(4 LE) ||
+wireSeq(4 LE); AAD is the 24-byte header. The 256-entry sliding replay window is applied only
+**after** AEAD verification succeeds, so an unauthenticated packet with a forged high `wireSeq`
+cannot advance replay state or block a later genuine packet.
+
+Key rotation (`Rekey`): `wireSeq` is a uint32 (4,294,967,295 frames per epoch at most). Before it
+reaches the next epoch threshold (`RekeyThresholdPackets`, default 2^29 frames after the epoch
+base), the sender emits an AEAD-protected `Rekey` frame carrying `epoch+1`, switches its TX key and
+nonce epoch, and keeps the old key briefly (default 2 s, every 20 ms) to retransmit `Rekey`;
+`Rekey` retransmits are idempotent. The receiver installs the epoch+1 key immediately, keeps the
+epoch-1 key for a bounded grace window (4 s) with a separate replay window, and accepts late frames
+from either epoch only within that window. Each epoch key is HKDF(PSK, sessionId, clientNonce,
+serverNonce, label||epoch); nonces are never reused across epochs. If no further epoch or wire
+sequence remains, the session fails closed instead of wrapping. This is key rotation, **not**
+forward secrecy: all epochs derive from the static PSK.
 Before `Confirm` the server counts only bytes it sent/received and never exceeds 3× received bytes.
 Flow admission on the server goes through `Func<LucFlowOpenRequest, LucFlowOpenStatus>? Authorizer`;
 null denies all. Flows are bidirectionally usable, id-assigned by the client, max 256 per session.
@@ -68,11 +84,24 @@ are open. The sender uses entries to feed the FEC loss estimator, retire per-blo
 path is not queue-inflated. RTT samples come from echoed `seq` entries in a 65,536-slot ring.
 
 Congestion control (`auto`): receiver-rate samples are kept as a max over `max(300 ms, 2 RTT)`.
-Startup (gain 1.65, cwnd 1.05×BDP) ramps until two no-growth rounds or queue alarm; Drain (gain 0.95)
-until the queue signal clears; Cruise (gain 0.98) probes with gain 1.01 for one round every 6 rounds.
-Queue alarm: `srtt - minRtt > max(1.5 ms, 1.5% minRtt)`, evaluated on each RTT sample and each round.
-cwnd = `max(512 KiB, B*minRtt/8 * 2.0)` outside Startup. Random loss does not reduce pacing; only
-queue delay does. `FixedRate` mode (Brutal-like) is kept strictly as an ablation control.
+Startup (gain 1.12, cwnd 1.05×BDP) ramps until two no-growth rounds (raw wire-rate growth below
+`StartupMinGrowthFraction`, default 5%) or a queue alarm; Drain (gain 0.95) until the queue signal
+clears; Cruise (gain 0.98) probes with gain 1.01 for one round every 6 rounds. Queue alarm:
+`srtt - minRtt > max(1.5 ms, 1.5% minRtt)`, evaluated on each RTT sample and each round. cwnd =
+`min(64 MiB, max(512 KiB, B*minRtt/8 * 2.0))` outside Startup.
+
+Loss-normalization quarantine and conservative startup (phase 2): startup congestion loss used to
+feed the 64-block random-loss estimator after the queue drained, so `1/(1-loss)` inflated receiver
+rate samples and caused positive-feedback bursts. `LucCongestionController.DrainEvents` now
+invalidates the random-loss estimator at every Drain, and rate normalization is suppressed for
+`max(500 ms, 4×SRTT)` after a Drain and clamped to 1.25x. Startup gain 1.65 → 1.12 removes the
+lossless startup tail-drop burst. Echo `seq=0` is a wire sentinel for "no echo pending" and is no
+longer mistaken for the first DATA frame (which produced bogus 390 ms RTT samples and false queue
+alarms at low rate). Random loss raises pacing via normalization; only queue delay drains it.
+`FixedRate` mode (Brutal-like) is kept strictly as an ablation control.
+
+RTT samples: handshake, periodic Ping/Pong, and echoed DATA `seq` entries in a 65,536-slot ring
+(echo 0 is ignored). Feedback with no pending echo does not sample RTT.
 
 ## Public interface (integration seam for later productization)
 
@@ -80,7 +109,7 @@ queue delay does. `FixedRate` mode (Brutal-like) is kept strictly as an ablation
 var session = new LucSession(isClient, options, sendFrame, nowUs);
 session.Start(nowUs);
 session.OnPacket(packet, nowUs);      // from the UDP socket receive path
-session.Tick(nowUs);                  // timers: pacing, FEC deadlines, feedback, handshakes
+session.Tick(nowUs);                  // timers: pacing, FEC deadlines, feedback, handshakes, rekey, idle timeout
 long due = session.NextDueUs(nowUs);  // next suggested wake-up, or -1
 bool ok = session.TrySendDatagram(flowId, payload, nowUs);
 int n = session.WriteStream(flowId, data, nowUs);
@@ -90,7 +119,20 @@ session.CompleteStream(flowId, nowUs);
 has **no** product wiring: a future opt-in mode would sit behind an explicit new config/carrier
 selector and entry/socks dispatch, map Datagram flows to UDP association datagrams and Stream
 flows to TCP-like byte pipes, and must not become a fallback for QUIC-STREAM. The product
-constants and default stack were not touched.
+constants and default stack were not touched. A separate product-integration design note lives
+outside the repository (`tmp/v1.0.0-run/reports/lingran-udp-carrier-product-integration-20270101.md`).
+
+Threading/lifetime contract: `LucSession` and `LucUdpBatchIo` are single-owner-thread objects
+(one driver thread calls OnPacket/Tick/send/receive in order; callbacks are synchronous).
+`LucUdpBatchIo` locks around its own state so a different thread may `Dispose` it, but a receive
+callback must not dispose it or close the socket. `LucSession` has no internal lock; callers must
+serialize access. `LucUdpBatchIo.Dispose` frees only its native staging memory and never closes the
+owning `Socket`. Session memory is bounded by: max 256 flows, 1024 active receive FEC blocks
+(session-wide), 65,536 pending reassembly units (session-wide), 32 queued outgoing blocks, max cwnd
+64 MiB, send ring 65,536 slots per sending flow, and `IdleTimeoutUs` 120 s. Worst-case buffered
+receive-symbol memory at max geometry is ~90 MiB (1024 blocks × 64 × 1400 B) plus up to 65,536
+reassembly payload arrays, send rings ~0.75 MiB per sending flow and cwnd up to 64 MiB — hundreds of
+MiB per session worst case, not a small constant.
 
 ## CLI
 
@@ -99,7 +141,8 @@ dotnet run -c Release --project src/Lingran.UdpCarrier -- sim --label NAME --flo
   --loss-pct 5 --rtt-ms 120 --link-mbps 1000 --warmup-ms 2000 --measure-ms 3000 --drain-ms 1500 \
   --initial-rate-mbps 100 [--aead] [--fec on|off] [--cc auto|fixed --fixed-rate-mbps 950] --out result.json
 dotnet run -c Release --project src/Lingran.UdpCarrier -- loopback --label NAME --warmup-ms 1500 \
-  --measure-ms 4000 --drain-ms 500 [--aead] [--cc auto|fixed] [--initial-rate-mbps 200] --out result.json
+  --measure-ms 4000 --drain-ms 500 [--aead] [--cc auto|fixed] [--initial-rate-mbps 200] \
+  [--io-mode auto|managed|batch] [--io-batch 64] [--rekey-threshold N] --out result.json
 dotnet run -c Release --project src/Lingran.UdpCarrier -- policy
 ```
 
@@ -129,10 +172,11 @@ drops when `TrySendDatagram` returns false under cwnd backpressure (e.g. loss0: 
 with 10,885 sink drops; loss5 seed 1: 744.8 Mbps / 98.0%); with 1.5 s drain a returned datagram can
 also fall outside the window. Zero corrupted payloads in every arm.
 
-Windows loopback (real UDP sockets on 127.0.0.1, 16 MiB buffers, single-threaded poll driver,
-1500 ms warmup / 4000 ms measure / 500 ms drain, 3 repetitions per arm, CPU = in-window process CPU
-per delivered application GB including driver and both endpoints; **CPU-bound driver, no loss/RTT
-impairment, not an A1 or Hysteria2-comparable measurement**):
+Phase-1 Windows loopback (historical; real UDP sockets on 127.0.0.1, 16 MiB buffers, single-threaded
+poll driver, 1500 ms warmup / 4000 ms measure / 500 ms drain, 3 repetitions per arm, CPU = in-window
+process CPU per delivered application GB including driver and both endpoints; **CPU-bound driver, no
+loss/RTT impairment, not an A1 or Hysteria2-comparable measurement**). These phase-1 rows used the
+old startup gain 1.65 and per-frame SendTo/ReceiveFrom; phase-2 numbers are in the report addendum:
 
 | arm | app Mbps (3 reps) | strict CPU s/GB (3 reps) | RTT p50 / p95 ms | delivery |
 |---|---|---|---|---|
@@ -154,16 +198,44 @@ and flow open; wrong-PSK rejection; authorizer deny; anti-amplification bound be
 AEAD datagram rejection with recovery of later traffic; replay-window rejection; explicit null-protector
 mode; simulator datagram loss0 near capacity and zero parity in steady state; loss5 FEC recovery;
 loss20 FEC; loss5 reliable stream ordered delivery; fixed-seed deterministic repeat; AEAD loss5 sim;
-and a real-socket loopback smoke test.
+and a real-socket loopback smoke test. Phase 2 adds 9 regression tests (27 total): invalid-tag
+high-wireSeq replay non-interference, forced epoch rekey with old/new key and replay separation,
+lost Rekey retransmission under the old key, FinAck loss and idempotent retry, cold-start loss0
+zero tail drops, warmup loss5 auto convergence, managed batch queue/cancellation/dispose
+ownership, Linux batch/fallback selection and Linux truncation skip (platform-gated).
+
+## Phase-2 validation status
+
+- Cold-start loss0 (sim 1 Gbps / 120 ms RTT, seed 1, no warmup) with defaults now: forward
+  553.8 Mbps, forward delivery 1.0000, 0 queue drops, 0 failed blocks (was 718.9 Mbps / 0.9721 /
+  11,614 drops / 600 failed at a85a9e49). Warmup loss0 reaches 911.3 Mbps with delivery 1.0000;
+  warmup loss5 reaches 789.6 Mbps, delivery 1.0000, 0 queue drops, 2 failed blocks. The conservative
+  start ramps more slowly during the first ~2 s; long connections benefit from `WarmupUs`/measurement
+  windows of several seconds.
+- Linux loopback was run on a real x86-64 Ubuntu 24.04 VM (kernel 6.18.65, 1 vCPU, 984 MB RAM) using a
+  self-contained linux-x64 publish, 127.0.0.1 UDP, 8 MiB socket buffers, 1.5 s warmup / 3 s measure /
+  0.5 s drain, AES-256-GCM unless noted. Auto selected `linux-batch` (`sendmmsg`/`recvmmsg`), verified
+  by counters. Single exploratory run per arm (not A1, not impaired, not Hysteria2):
+  batch AEAD forward 422.4 Mbps / app 422.4 / strict CPU 18.91 s/GB vs managed AEAD 383.2 / 367.8 /
+  21.71 s/GB; batch Null 660.5 / 642.4 / 12.43 s/GB vs managed Null 638.1 / 611.6 / 13.06 s/GB.
+  The VM is a 1-vCPU user-space poll driver, so CPU is the bottleneck and these figures are not line
+  rate claims. Exact counters are in the evidence JSON (`ioSendCalls` vs `ioSendMessages`).
+- Windows loopback (managed fallback) is noisy run-to-run because of the best-effort echo sink; one
+  5 s-warmup auto+AEAD run delivered 678.0 Mbps forward / 678.1 Mbps app, delivery 0.9988, strict CPU
+  11.86 s/GB. Forward delivery is 1.0000 in all recorded runs; echo-return delivery varies with the
+  server-side startup ramp and is reported honestly rather than hidden.
+- Seal-fix regressions: tests cover invalid-tag high-wireSeq non-interference, forced early rekey with
+  old/new epoch key separation, lost Rekey retransmission, FinAck loss/retry, cold-start loss0, warm
+  loss5, managed batch queue/cancellation/dispose, Linux batch path and truncation (platform-gated).
 
 ## Known limitations
 
-- No real-network, Linux HTB/netem, A1 or Hysteria2 measurement exists for LUC/1. The simulator and
-  Windows loopback only validate protocol correctness, mechanism behavior and CPU plausibility.
-- Startup probing with a multiplier gain overshoots a shallow bottleneck queue before RTT feedback
-  arrives; measured cold-start loss0 loses ~2.8% of window datagrams (11,614 modeled tail drops,
-  600 failed blocks). Warmup hides this in steady-state rows; productization needs a gentler start
-  (or pacing-headroom ramp) and must measure cold-start fairness explicitly.
+- No real-network, HTB/netem, A1 or Hysteria2 loss/RTT measurement exists for LUC/1. Simulator results
+  are virtual-time model output; Windows and Linux VM loopback are real kernel UDP loopback without
+  impairment and with a CPU-bound single driver thread. None of this is evidence of beating Hysteria2.
+- Conservative startup gain 1.12 makes the first seconds slower than the old 1.65 probe on high-BDP
+  paths; it is a deliberate trade to eliminate the lossless startup overshoot. Startup still relies
+  on receiver-rate growth and queue-RTT alarms; no formal fairness proof or multi-flow testing exists.
 - At 20% random loss the FEC overhead cap (50%, max 32 parity per 64) is reached, the estimator
   saturates and auto mode degrades (139 Mbps, p95 RTT ~1.8 s). The prototype does not claim weak
   network superiority beyond ~10% loss.
@@ -172,7 +244,15 @@ and a real-socket loopback smoke test.
 - Feedback/timing rely on a shared or monotonic microsecond clock convention per endpoint; only
   timestamp deltas are compared, but sub-millisecond loopback RTTs interact with the 500 µs feedback
   timer and make the auto bandwidth estimator conservative.
-- Security: PSK is a static shared token (prototype); no forward secrecy/0-RTT/address migration,
-  no cookie exchange, no formal protocol review. AES-256-GCM and HMAC/HKDF use .NET primitives.
-- No P/Invoke was used; sending/receiving is one `SendTo`/`ReceiveFrom` syscall per frame in the
-  loopback driver and is therefore single-core limited. Batching or multi-threading is future work.
+- Security: PSK is a static shared token (prototype); keys are rotated with authenticated `Rekey`
+  frames and epoch-bound nonces, but there is **no forward secrecy** (all epochs derive from the
+  static PSK), no 0-RTT, no address migration, no cookie exchange and no formal protocol review.
+  AES-256-GCM and HMAC/HKDF use .NET primitives.
+- Batch I/O: only the Linux x64/arm64 glibc `sendmmsg`/`recvmmsg` path is validated (real Linux VM
+  loopback). Non-Linux platforms, non-glibc libc implementations, musl, ABI mismatches and missing
+  exports fall back to managed `Socket` calls; `--io-mode batch` throws `PlatformNotSupportedException`
+  when unavailable. Windows and this repo's build were not run with native batching. The driver is
+  still one thread; batching reduces syscall count, it does not add multi-core scaling.
+- Memory/lifecycle limits are bounded caps, not an allocator-level global budget: see the caps in
+  the threading/lifetime paragraph. Idle timeout closes an established session with no received
+  datagrams for 120 s; this is session-level, not per-flow idle eviction.

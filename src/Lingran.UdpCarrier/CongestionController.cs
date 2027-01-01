@@ -35,6 +35,7 @@ public sealed class LucCongestionController
     private long _roundCount;
     private long _phaseRounds;
     private double _roundMaxRateBps;
+    private double _roundMaxRawRateBps;
     private double _previousRoundMaxRateBps;
     private int _noGrowthRounds;
     private int _queueAlarmRounds;
@@ -78,6 +79,8 @@ public sealed class LucCongestionController
     public long PhaseRounds => _phaseRounds;
     public long RttSamples { get; private set; }
     public long RateSamples { get; private set; }
+    /// <summary>Incremented every time the controller enters Drain (queue alarm or startup exit); sessions use it to quarantine stale loss samples from rate normalization.</summary>
+    public long DrainEvents { get; private set; }
     public int NoGrowthRounds => _noGrowthRounds;
     public int QueueAlarmRounds => _queueAlarmRounds;
     public double LastSampleRateBps { get; private set; }
@@ -130,7 +133,7 @@ public sealed class LucCongestionController
     public bool IsQueueInflated() => !_options.FixedRate && QueueAlarm();
 
     /// <summary>Feeds a receiver-observed wire-arrival rate sample (bits/s, already normalized for loss).</summary>
-    public void OnRateSample(double rateBps, long nowUs)
+    public void OnRateSample(double rateBps, long nowUs, double rawRateBps = 0)
     {
         if (!(rateBps > 0) || double.IsNaN(rateBps) || double.IsInfinity(rateBps)) return;
         RateSamples++;
@@ -141,6 +144,7 @@ public sealed class LucCongestionController
         _sampleHead = (_sampleHead + 1) % MaxSamples;
         if (_sampleCount < MaxSamples) _sampleCount++;
         _roundMaxRateBps = Math.Max(_roundMaxRateBps, rateBps);
+        if (rawRateBps > 0) _roundMaxRawRateBps = Math.Max(_roundMaxRawRateBps, rawRateBps);
         RecomputeBandwidth(nowUs);
         RecomputeCwnd();
     }
@@ -169,12 +173,12 @@ public sealed class LucCongestionController
         if (_options.FixedRate)
         {
             long rtt = _minRttUs > 0 ? _minRttUs : (_srttUs > 0 ? _srttUs : 120_000);
-            _cwndBytes = Math.Max(_options.MinCwndBytes, _bandwidthBps * rtt / 8e6 * _options.CwndGain);
+            _cwndBytes = Math.Min(_options.MaxCwndBytes, Math.Max(_options.MinCwndBytes, _bandwidthBps * rtt / 8e6 * _options.CwndGain));
             return;
         }
         long useRtt = _minRttUs > 0 ? _minRttUs : (_srttUs > 0 ? _srttUs : 120_000);
         double gain = State == LucCcState.Startup ? _options.StartupCwndGain : _options.CwndGain;
-        _cwndBytes = Math.Max(_options.MinCwndBytes, _bandwidthBps * useRtt / 8e6 * gain);
+        _cwndBytes = Math.Min(_options.MaxCwndBytes, Math.Max(_options.MinCwndBytes, _bandwidthBps * useRtt / 8e6 * gain));
     }
 
     private bool QueueAlarm()
@@ -203,6 +207,7 @@ public sealed class LucCongestionController
             _roundCount++;
             AdvanceRound();
             _roundMaxRateBps = 0;
+            _roundMaxRawRateBps = 0;
         }
         RecomputeCwnd();
         return true;
@@ -216,11 +221,15 @@ public sealed class LucCongestionController
         switch (State)
         {
             case LucCcState.Startup:
-                if (_roundMaxRateBps > 0)
+                // Startup growth is judged on the receiver's raw wire-rate progress, not the
+                // loss-normalized estimate: loss normalization lags while its estimator fills and
+                // must not be mistaken for a bottleneck that ends the search.
+                double roundRate = _roundMaxRawRateBps > 0 ? _roundMaxRawRateBps : _roundMaxRateBps;
+                if (roundRate > 0)
                 {
-                    if (_previousRoundMaxRateBps > 0 && _roundMaxRateBps < _previousRoundMaxRateBps * 1.25) _noGrowthRounds++;
+                    if (_previousRoundMaxRateBps > 0 && roundRate < _previousRoundMaxRateBps * (1.0 + _options.StartupMinGrowthFraction)) _noGrowthRounds++;
                     else _noGrowthRounds = 0;
-                    _previousRoundMaxRateBps = _roundMaxRateBps;
+                    _previousRoundMaxRateBps = roundRate;
                 }
                 if (_noGrowthRounds >= 2 || _queueAlarmRounds >= 2) EnterDrain();
                 break;
@@ -244,6 +253,7 @@ public sealed class LucCongestionController
 
     private void EnterDrain()
     {
+        DrainEvents++;
         State = LucCcState.Drain;
         _pacingGain = _options.DrainGain;
         _phaseRounds = 0;
