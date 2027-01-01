@@ -1,0 +1,15 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Lingran.FastTcp.Experiment</RootNamespace>
+    <AssemblyName>Lingran.FastTcp.Experiment</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Lingran.FastTcp/Lingran.FastTcp.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -78,7 +78,7 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 
 | Path | Purpose |
 | :--- | :--- |
-| `Lingran.slnx` | Desktop solution of 98 projects (52 source, 46 test) |
+| `Lingran.slnx` | Desktop solution of 101 projects (53 source, 48 test) |
 | `Lingran.Mobile.slnx` | Mobile solution of 7 projects (5 source, 2 test): `Mobile.Core`, `Mobile.Android`, `Mobile.iOS`, `Mobile.iOS.Core`, `Mobile.iOS.Tunnel`, `Mobile.Core.Tests` and `Mobile.iOS.Tests`; the app projects need the Android or iOS workload respectively |
 | `Lingran.Core.slnf` | Core source/test filter kept in sync with the tree check |
 | `packaging/release/` | v1.0.0 cross-platform portable archive builder (CLI/ServerHost/Desktop), mobile preview packager, release index and smoke tests; [README](../../packaging/release/README.md) |

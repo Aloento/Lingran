@@ -29,6 +29,7 @@ Lingran carries TCP connections, and optionally UDP datagrams, from a loopback S
 | Build mobile foundations | [Android client](android-client.md) · [iOS client](ios-client.md) |
 | Build, test or package the project | [Development and testing](development.md) |
 | Plan a fair LUC/1 measurement (no network result yet) | [LUC/1 fair measurement plan](luc1-fair-measurement.md) |
+| Review the T2 FastTCP experiment, simulation and negative controls (not product-wired) | [FastTCP experiment](fasttcp-experiment.md) |
 
 ## Choose a mode
 

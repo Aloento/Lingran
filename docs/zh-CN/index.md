@@ -29,6 +29,7 @@ Lingran 把 TCP 连接（以及可选的 UDP 数据报）从回环 SOCKS5 或 HT
 | 构建移动客户端基础 | [Android 客户端](android-client.md) · [iOS 客户端](ios-client.md) |
 | 构建、测试或打包项目 | [开发与测试](development.md) |
 | 规划 LUC/1 公平测量（尚无网络结果） | [LUC/1 公平测量预案](luc1-fair-measurement.md) |
+| 查阅 T2 FastTCP 实验、模拟与负控（未接入产品） | [FastTCP 实验](fasttcp-experiment.md) |
 
 ## 选择模式
 

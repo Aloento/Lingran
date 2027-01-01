@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Lingran.FastTcp</RootNamespace>
+    <AssemblyName>Lingran.FastTcp</AssemblyName>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Lingran.Client.Net/Lingran.Client.Net.csproj" />
+  </ItemGroup>
+
+</Project>

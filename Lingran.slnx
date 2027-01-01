@@ -99,4 +99,7 @@
   <Project Path="tests/Lingran.StreamCore.Blackbox.Tests/Lingran.StreamCore.Blackbox.Tests.csproj" />
   <Project Path="tests/Lingran.StreamCore.Carrier.Tests/Lingran.StreamCore.Carrier.Tests.csproj" />
   <Project Path="tests/Lingran.StreamCore.Security.Tests/Lingran.StreamCore.Security.Tests.csproj" />
+  <Project Path="src/Lingran.FastTcp/Lingran.FastTcp.csproj" />
+  <Project Path="tests/Lingran.FastTcp.Tests/Lingran.FastTcp.Tests.csproj" />
+  <Project Path="tests/Lingran.FastTcp.Experiment/Lingran.FastTcp.Experiment.csproj" />
 </Solution>
