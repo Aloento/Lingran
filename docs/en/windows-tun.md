@@ -7,22 +7,22 @@
 
 ## What it does
 
-`run --tun-adapter <name> --tun-state-dir <dir>` attaches the CLI to a Wintun adapter. Accepted IPv4 TCP packets are terminated by the bounded TCP stack and dispatched through the same `ClientHost` policy and selected connected QUIC-STREAM/1 exit as proxy flows. There is no second policy engine, no direct fallback, and no new carrier.
+`run --tun-adapter <name> --tun-state-dir <dir>` attaches the CLI to a Wintun adapter. Accepted IPv4 TCP packets are terminated by the bounded TCP stack and dispatched through the same `ClientHost` policy and selected connected StreamCoreV1/T1 client-host exit as proxy flows. There is no second policy engine, no direct fallback, and no new carrier.
 
 ```text
 IPv4 TCP packet in Wintun
   → TunPipeline (IPv4 only; checksums checked; fragments/IPv6/protected destinations dropped)
   → TCP terminator
   → ClientHost policy evaluation + fresh exit health + selected exit
-  → QUIC-STREAM/1 (LegacyV0 TCP)
+  → selected ClientHost exit (StreamCoreV1 over UDP, or same-port T1 fallback)
 ```
 
-The TUN data path is **numeric IPv4 TCP only**. UDP (including UDP/53), ICMP, fragments, IPv6, and protected destinations are dropped or rejected. The loopback proxy still runs in the same process and keeps its own opt-in UDP DATAGRAM support, but TUN packets are never forwarded over UDP DATAGRAM.
+The TUN data path is **numeric IPv4 TCP only**. UDP (including UDP/53), ICMP, fragments, IPv6, and protected destinations are dropped or rejected. The loopback proxy still runs in the same process for TCP exits only; UDP ASSOCIATE and TUN UDP/DNS are not supported, and removed LegacyV0 DATAGRAM fields are rejected by current configuration validation.
 
 ## Requirements and usage
 
 1. **Windows** with the official Wintun **0.14.1** `wintun.dll` for the process architecture next to the executable, or its absolute path in `--tun-wintun-dll <file>`. The repository does not install a driver.
-2. A valid client configuration with a QUIC-STREAM/1 node, credential, trust root for `run`, and a `tun` section:
+2. A valid client configuration (default `quicStream.profile: streamCoreV1`, `tcpFallback: true`) with a StreamCoreV1 node, credential, trust root for `run`, and a `tun` section:
 
    ```json
    "tun": {
@@ -71,7 +71,7 @@ On success the CLI prints the usual listening/carrier lines plus `tun: starting 
 
 Automated tests inject a fake route backend, Wintun device, and TCP-flow opener into the real host, policy planner, journal state machine, packet pipeline, and TCP terminator. They cover split/full protection planning, apply-failure rollback, rollback-failure journal retention and next-start recovery, adapter-scoped newest-first recovery, normal cancellation cleanup, TCP handshake and data relay, and UDP/protected-destination drops. CLI tests cover option parsing, plain-run rejection, configuration gates, and error mappings.
 
-Not demonstrated: any live Wintun session, real Windows adapter/route/MTU/address mutation, driver installation or elevation flow, live system capture, a real remote QUIC-STREAM/1 connection over TUN, throughput, IPv6 capture, UDP/DNS/Fake-IP support, Desktop or ServerHost TUN integration, a Windows service, installer, packaging, or automatic crash recovery. The Windows route backend remains fake-runner tested plus a read-only snapshot probe.
+Not demonstrated: any live Wintun session, real Windows adapter/route/MTU/address mutation, driver installation or elevation flow, live system capture, a real remote StreamCoreV1/T1 connection over TUN, throughput, IPv6 capture, UDP/DNS/Fake-IP support, Desktop or ServerHost TUN integration, a Windows service, installer, packaging, or automatic crash recovery. The Windows route backend remains fake-runner tested plus a read-only snapshot probe.
 
 See [Status and limits](status.md) for the overall delivery boundary and [Troubleshooting](troubleshooting.md#tun-system-proxy-and-tuning) for error codes.
 

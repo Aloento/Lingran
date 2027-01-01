@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/client.md) · [Documentation index](index.md) · [Quick start](quick-start.md)
 
-`lingran` is the foreground proxy client. By default it listens only on loopback and offers HTTP CONNECT, SOCKS5 CONNECT, and — only when negotiated — SOCKS5 UDP ASSOCIATE. Allowed flows go to a selected node over QUIC-STREAM/1 or the explicit raw-IP QUIC-L3/1 path. There is no direct fallback. TUN, system-proxy integration, and L3 require explicit opt-in flags.
+`lingran` is the foreground proxy client. By default it listens only on loopback and offers HTTP CONNECT and SOCKS5 CONNECT. SOCKS5 UDP ASSOCIATE is accepted only when a direct exit advertises UDP; no current profile carries UDP exits, so it fails closed. Allowed TCP flows go to a selected node over the default StreamCoreV1 UDP carrier with T1/TLS-TCP fallback (or direct `tlsTcpV1`/`http3Exit`), or the explicit raw-IP QUIC-L3/1 path. There is no direct fallback. TUN, system-proxy integration and L3 require explicit opt-in flags.
 
 For every command and flag, see the [CLI reference](cli.md).
 
@@ -14,9 +14,9 @@ For every command and flag, see the [CLI reference](cli.md).
 - Credentials use references, never raw tokens.
 - Validation is static unless noted. Restart the client after editing the configuration.
 
-## Minimal LegacyV0 configuration
+## Default client configuration
 
-This matches the [Quick start](quick-start.md). Adjust paths and the node endpoint to your server.
+This matches the [Quick start](quick-start.md). Omitting `quicStream` selects `streamCoreV1` with `tcpFallback` defaulting to `true`, so the node endpoint's host and numeric port are used for StreamCoreV1 UDP and same-port T1 fallback. Adjust paths and the endpoint to your server, and pass explicit PEM trust roots.
 
 ```json
 {
@@ -48,16 +48,16 @@ This matches the [Quick start](quick-start.md). Adjust paths and the node endpoi
 | `policy` | Yes | Default pool and ordered routing rules. |
 | `dns` | No | Explicit in-process DNS settings. Default mode is `system`. |
 | `tun` | No | Legacy Windows TUN capture settings. Requires explicit `run` flags; see [Windows TUN opt-in](windows-tun.md). |
-| `systemProxy` | No | Explicit OS proxy integration switch. See [System proxy](protocols.md#system-proxy). |
+| `systemProxy` | No | Explicit OS proxy integration switch. See [System proxy](cli.md). |
 | `lanShare` | No | Present in the schema only. Enabling it is rejected and it is not supported. |
-| `quicStream` | No | Profile and transport settings for the QUIC-STREAM/1 client. |
+| `quicStream` | No | Carrier settings for StreamCoreV1 (default, T1 fallback), direct T1 or explicit HTTP/3 cover. |
 | `l3` | No | Raw-IP QUIC-L3/1 settings. Requires explicit `--l3` flags; see [QUIC-L3/1 host opt-in](l3-host.md). |
 
 ## Local proxy
 
 `localProxy.bind` must be a loopback IP literal (default `127.0.0.1`); `localProxy.port` defaults to 7890. The client is not a LAN-sharing proxy. Applications can use it as an HTTP proxy (CONNECT) or SOCKS5 proxy.
 
-SOCKS5 UDP ASSOCIATE is advertised only when the client sets `quicStream.enableDatagrams: true`, the selected server allows UDP with `quicStream.udpExit.allow`, and the QUIC association negotiated DATAGRAM. Otherwise UDP is unavailable and fails closed; TCP is unaffected. This path is LegacyV0 only. QUIC-FEC/1 uses DATAGRAM internally for TCP exits and does not open UDP exits.
+SOCKS5 UDP ASSOCIATE is accepted only when the direct exit actually advertises UDP. Current StreamCoreV1, T1 and `http3Exit` profiles carry TCP exits only, so UDP is unavailable and fails closed; TCP is unaffected. Removed LegacyV0 DATAGRAM/FEC fields are rejected by configuration validation.
 
 ## Nodes
 
@@ -71,9 +71,8 @@ SOCKS5 UDP ASSOCIATE is advertised only when the client sets `quicStream.enableD
 
 | Profile | Node `endpoint` |
 | :--- | :--- |
-| `legacyV0` (default) | The server `quicStream` UDP endpoint, for example `https://edge.example.com:8443/`. It is not the cover TCP port. |
+| `streamCoreV1` (default) | The server `quicStream` shared UDP endpoint and same-port T1 fallback, for example `https://edge.example.com:8443/`. Only host and port are used; there is no path, query, userinfo or fragment. |
 | `http3Exit` | The public cover endpoint on the shared TCP/UDP port, for example `https://edge.example.com/`. |
-| `streamCoreV1` | The server `quicStream` shared UDP listener endpoint, for example `https://edge.example.com:8443/`. Only host and port are used; there is no path, query, userinfo or fragment. |
 | `tlsTcpV1` | The server `quicStream` TCP endpoint, for example `https://edge.example.com:8443/`. It is a real TLS/TCP endpoint, not UDP or an HTTP/3 cover listener. |
 | `l3` | The server `l3.port` endpoint, for example `https://edge.example.com:9443/`. |
 
@@ -180,28 +179,21 @@ Custom DNS example using IP-literal upstreams. Pass a separate PEM trust bundle 
 }
 ```
 
-## QUIC-STREAM/1 settings
+## quicStream settings
 
 | Field | Default | Rules |
 | :--- | :--- | :--- |
-| `profile` | `legacyV0` | `legacyV0`, `http3Exit`, `streamCoreV1` or `tlsTcpV1`. Must match the server profile; there is no fallback except the explicit `legacyV0` + `tcpFallback` composite. |
-| `tcpFallback` | `false` | LegacyV0 only. With a server that also sets `tcpFallback: true`, QUIC remains primary; only new flows switch to T1/TLS-TCP when QUIC startup fails/times out or an open fails before the session is connected. Existing flows are never migrated or replayed; both carriers down fails closed, never DIRECT. |
-| `tlsTcpFlowWindowBytes` | 4194304 (4 MiB) | Per-flow T1 receive window, 4096–16777216 bytes; valid for `tlsTcpV1` or `legacyV0` + `tcpFallback`. This is not a QUIC stream window. |
-| `lookProfile` | omitted | `u2Look` is accepted only with `profile: http3Exit`. It selects the managed client-only look stack with no silent fallback, fixes receive-window, buffer, and connection-window values, allows only `cubic`, and rejects `enableDatagrams`. Loopback throughput remains about 2× slower than native MsQuic on large transfers; anti-detection qualification has not passed. |
-| `enableDatagrams` | `false` | Enables client DATAGRAM negotiation for the LegacyV0 UDP exit and is required when `fec.enabled` or `udpFec.enabled` is true. UDP still needs server `udpExit.allow`. Rejected with `http3Exit`. |
-| `fec` | omitted; `enabled: false` | QUIC-FEC/1 TCP profile. `enabled: true` requires `enableDatagrams: true` and a server with `fec.enabled: true`. `tcpFec` must stay `true` and `udpFec` must stay `false`. Client-only `allowPlainFallback` retries plain v1 only when the server refuses the FEC ALPN before bearer. Tuning: [QUIC-FEC/1](quic-fec.md). |
-| `udpFec` | omitted; `enabled: false` | QUIC-UDP-FEC/1 repair. `enabled: true` requires `enableDatagrams: true`, a server with `udpFec.enabled: true` and `udpExit.allow`, and is rejected with `http3Exit`. Cannot be combined with `fec.enabled`. Tuning: [QUIC-UDP-FEC/1](quic-udp-fec.md). |
-| `streamReceiveWindowBytes` | 16777216 | Power of two from 1 MiB to 64 MiB. |
-| `streamReceiveBufferBytes` | 65536 | 4 KiB to 1 MiB; QUIC only. A non-default value is rejected for `tlsTcpV1`; use `tlsTcpFlowWindowBytes`. |
-| `connectionFlowControlWindowBytes` | 67108864 | Power of two from 4 KiB to 256 MiB; at least the stream window. |
-| `congestionControl` | `bbr` on `legacyV0`; `cubic` on `http3Exit`/`u2Look`/`streamCoreV1` | `cubic` or `bbr`. The MsQuic `legacyV0`/FEC paths default to BBR; set `cubic` explicitly to opt out (`bbr` is not negotiated and has no automatic fallback). With `http3Exit`, only `cubic` is accepted (omitted resolves to `cubic`), and explicit `bbr` or non-default receive-window/buffer values are rejected (`config.option_not_allowed`) because the platform HTTP/3 client owns its transport parameters. `streamCoreV1` keeps its own CUBIC default and does not consume this knob. |
-| `bbrInflightGain` | omitted (automatic) | Optional `double?` gain for the sender-side BBR inflight guard. Omitted/null resolves to 1.5 only when the effective profile is `legacyV0` and `congestionControl` is `bbr`; otherwise the guard is off. `0` explicitly disables it (accepted on any profile as a no-op). An explicit finite gain must be in `[1.0, 2.0]`; non-finite or out-of-range values fail with `config.out_of_range`, wrong JSON types with `config.invalid_type`, and nonzero values outside `legacyV0` + `bbr` with `config.option_not_allowed`. The guard reads only native statistics (target = gain × estimated BDP, activates at BDP ≥ 512 KiB, clamps 256 KiB–256 MiB, fails open) and never changes wire format or native CC. It is not created for `http3Exit`, CUBIC, FEC or UDP-FEC flows; a nonzero LegacyV0+BBR value alongside FEC/UDP-FEC is inert. |
+| `profile` | `streamCoreV1` | `streamCoreV1`, `tlsTcpV1` or `http3Exit`; must match the server. Removed/unknown values fail validation. |
+| `tlsBackend` | `auto` | `auto`, `platform` or `portable`; only valid for `streamCoreV1`. `auto` uses platform TLS 1.3 when available and the portable backend on Windows 10; `platform` fails closed without TLS 1.3; `portable` forces pure C# TLS 1.3 with explicit roots. |
+| `tcpFallback` | `true` on `streamCoreV1` | Omitted/null means `true`; `false` disables fallback; `true` is valid only for `streamCoreV1`. The server must enable its same-port T1 listener. Existing flows are never migrated or replayed; both carriers down fails closed with no DIRECT path. |
+| `tlsTcpFlowWindowBytes` | 4194304 (4 MiB) | Per-flow T1 receive window, 4096–16777216 bytes; valid for `tlsTcpV1` or `streamCoreV1` fallback. This is not a QUIC stream window. |
+| `lookProfile` | omitted (`default`) | `u2Look` is accepted only with `profile: http3Exit`. It selects the managed client-only look stack with no silent fallback, allows only CUBIC and rejects conflicting tuning; loopback throughput remained about 2x slower than native MsQuic for large transfers and anti-detection has not passed. |
 
-`streamCoreV1` requires `--trust-root <file>` with explicit PEM anchors, an HTTPS node endpoint and a valid `serverName` (defaults to the endpoint host). The CLI composes `StreamCoreClientHostComposer` per plan node; each TCP exit flow opens a fresh connected UDP socket and one StreamCore + TLS 1.3 + TS1Q session (ALPN `ts1-streamcore/1`) to the selected server address, then sends the existing TcpExit open header. It rejects `lookProfile`, `enableDatagrams`, `fec`, `udpFec` and any QUIC-FEC CLI override. Runtime requires a TLS 1.3-capable platform provider; Windows 10 Schannel cannot negotiate TLS 1.3, so client `run` over TLS is not verified there (offline composition, credential checks and endpoint resolution are).
+`streamCoreV1` requires `--trust-root <file>` with explicit PEM anchors, an HTTPS node endpoint and a valid `serverName` (defaults to the endpoint host). CLI composes the real StreamCoreV1 client host or, when `tcpFallback` is enabled, `StreamCoreTcpFallbackClientHostComposer`. Each TCP exit flow uses one StreamCore + TLS 1.3 + TS1Q session (ALPN `ts1-streamcore/1`) to the selected server address. A real UDP readiness probe runs first; failure or loss of UDP moves only new flows to T1 on the same endpoint host and numeric port with bounded backoff and a circuit breaker, without replaying an Open failure. No current profile provides UDP exits. Removed FEC/DATAGRAM/UDP-exit settings and `--quic-fec-*`/`--quic-udp-fec-*` options are rejected. StreamCore rate control defaults to `fate`; `--streamcore-rate-control fate|brutal|bbr` and `--streamcore-rate-mbps` (Brutal only) are valid only with `streamCoreV1`.
 
-`tlsTcpV1` is a TCP-exit-only carrier: real TCP + TLS 1.3 with ALPN `ts1-tls-tcp/1`, TS1Q bearer admission inside TLS, and a length-framed credit-windowed flow mux (no custom TCP header or per-frame ACK/SACK/retransmission). It requires explicit `--trust-root` anchors, an HTTPS node endpoint and strict `serverName` validation; Windows 10 uses the C# portable TLS 1.3 backend. Defaults are a 4 MiB per-flow window and 64 concurrent flows; it rejects UDP exits, DATAGRAM, FEC, HTTP/3 cover co-binding and QUIC-only tuning. See [T1/TLS-TCP carrier](tls-tcp.md).
+`tlsTcpV1` is the TCP-exit-only direct carrier: real TCP + TLS 1.3 with ALPN `ts1-tls-tcp/1`, TS1Q bearer admission inside TLS, and a length-framed credit-windowed flow mux (no custom TCP header or per-frame ACK/SACK/retransmission). It requires explicit `--trust-root` anchors, an HTTPS endpoint and strict `serverName` validation; Windows 10 uses the C# portable TLS 1.3 backend. Defaults are a 4 MiB per-flow window and 64 concurrent flows; it rejects removed UDP/FEC/DATAGRAM settings, HTTP/3 cover co-binding and QUIC-only tuning. See [T1/TLS-TCP](tls-tcp.md).
 
-See [Protocols and modes](protocols.md) for profile behavior. `run` and `check-config` accept `--quic-fec`/`--no-quic-fec`, `--quic-udp-fec`/`--no-quic-udp-fec`, and their tuning flags to override `quicStream.fec` and `quicStream.udpFec` for that run. Unknown or unsupported FEC switches fail closed. No throughput or anti-detection superiority is claimed.
+**Final architecture direction:** the user-approved target is the three-tier fallback **StreamCoreV1 (UDP) → FastTCP (fake-TCP) → T1 (kernel TCP + TLS 1.3)**, with one shared tunnel core and shared session/flow/TS1Q/TcpExit/policy/failover/metrics/framing/buffer/scheduling code, and transport-specific code only where semantics require it. Each carrier has one unique capacity authority and no upper layer may bypass congestion control with a constant-rate pump. **Current code still implements only the two-tier StreamCoreV1 → T1 path**; FastTCP is not wired, has not passed the same-field elimination line and is not a middle tier yet.
 
 ## QUIC-L3/1 raw-IP opt-in
 
@@ -232,7 +224,7 @@ The schema accepts a `tun` section, but plain `run` and `check-config` reject it
 
 ## System proxy
 
-Setting `systemProxy.enabled: true` requires per-run consent flags: `--system-proxy-consent <windows|linux-gnome|macos>` and `--system-proxy-app-data <existing-absolute-directory>`, plus `--system-proxy-service <name>` on macOS. Supplying the flags while `systemProxy.enabled` is false is rejected. Normal exit restores the previous settings; `system-proxy-restore` and `system-proxy-recover` are explicit maintenance commands. Real OS proxy mutation is not verified. See [System proxy](protocols.md#system-proxy).
+Setting `systemProxy.enabled: true` requires per-run consent flags: `--system-proxy-consent <windows|linux-gnome|macos>` and `--system-proxy-app-data <existing-absolute-directory>`, plus `--system-proxy-service <name>` on macOS. Supplying the flags while `systemProxy.enabled` is false is rejected. Normal exit restores the previous settings; `system-proxy-restore` and `system-proxy-recover` are explicit maintenance commands. Real OS proxy mutation is not verified. See the [CLI reference](cli.md).
 
 ## Command reference
 
@@ -255,7 +247,7 @@ lingran system-proxy-recover --system-proxy-consent <mode> --system-proxy-app-da
 | `run` | Starts the loopback proxy, or an explicit TUN/L3 path. Requires `--trust-root <file>`. The trust-root file is UTF-8 PEM with 1–64 `CERTIFICATE` blocks, at most 1 MiB, and replaces platform trust. |
 | `simulate-policy` | Offline what-if evaluation of synthetic flow facts; opens no socket, performs no DNS or secret access, and does not run the rule-set feed. |
 | `rule-sets-bootstrap` | Initializes a rule-set store from the embedded catalog without network access. |
-| `network-tuning` | Linux-only status, apply, and restore; see [Linux network tuning](protocols.md#linux-network-tuning). |
+| `network-tuning` | Linux-only status, apply, and restore; see the [CLI reference](cli.md). |
 | `system-proxy-restore` / `system-proxy-recover` | Restores normal or interrupted OS proxy transactions with explicit consent arguments. |
 
 Exit codes: `0` for success or clean shutdown, `1` for configuration/runtime failures, `2` for usage errors. Errors go to stderr as `error: <code> [<json-path>]: <message>`. Full option list: [CLI reference](cli.md). On Ctrl+C the client stops and releases its listener. See [Troubleshooting](troubleshooting.md) for common failures.

@@ -4,11 +4,11 @@
 
 **English** | [简体中文](../zh-CN/l3-host.md) · [Documentation index](index.md) · [Quick start](quick-start.md)
 
-QUIC-L3/1 is an **explicit opt-in, off-by-default** raw-IP TUN host path. It is separate from the legacy `tun`/Windows TUN slice and does not replace or change the QUIC-STREAM/1 or UDP proxy paths. Configuring `l3` requires `--l3 --l3-state-dir <absolute-directory>` on the client; the server and client must both be configured for L3. This page covers the user-facing contract and the evidence boundary. Full flags are in the [CLI reference](cli.md). This is not a claim of complete or cross-platform-qualified L3.
+QUIC-L3/1 is an **explicit opt-in, off-by-default** raw-IP TUN host path. It is separate from the legacy `tun`/Windows TUN slice and does not replace or change the default StreamCoreV1/T1 UDP proxy paths. Configuring `l3` requires `--l3 --l3-state-dir <absolute-directory>` on the client; the server and client must both be configured for L3. This page covers the user-facing contract and the evidence boundary. Full flags are in the [CLI reference](cli.md). This is not a claim of complete or cross-platform-qualified L3.
 
 ## Scope and design
 
-- TLS 1.3 only, ALPN `ts1-quic-l3/1`, TS1Q bearer admission, QUIC DATAGRAM raw-IP transport with dynamic leases, and no fallback to QUIC-STREAM/1, HTTP/3, or UDP exit.
+- TLS 1.3 only, ALPN `ts1-quic-l3/1`, TS1Q bearer admission, QUIC DATAGRAM raw-IP transport with dynamic leases, and no fallback to StreamCoreV1, T1, HTTP/3, or UDP exit.
 - Linux and macOS 14+ kernel gateways handle forwarding, NAT (IPv4 and IPv6), and kernel ICMP/ICMPv6 errors. The macOS gateway adds a scoped, bounded C# IPv4 Fragmentation Needed (type 3 code 4) fallback for an XNU dropped-error bug; it does no other user-space NAT, forwarding, or ICMP. The Windows WinDivert Model R2 gateway is a bounded C# engine over the signed WinDivert driver for NAT/allowlist/state and translation of kernel-emitted ICMP errors/PTBs. It is not WFP kernel NAT and does not synthesize ICMP replies.
 - On the server, `l3` and `quicStream` are mutually exclusive. `--tls12-compatibility` is rejected with `l3` (`host.l3_tls12_conflict`). Unsupported platforms fail closed (`host.l3_platform_unsupported`).
 - Desktop is not wired to `l3`. The client never edits OS DNS, `/etc/resolv.conf`, or system-proxy settings in L3 mode.
@@ -71,7 +71,7 @@ Lingran.ServerHost check-config --config /abs/path/server.json --allow-external-
 Lingran.ServerHost serve --config /abs/path/server.json --allow-external-certificate-files
 ```
 
-On Linux or macOS 14+ the host selects that platform's kernel backend. On Windows, the host selects the WinDivert Model R2 gateway when the `l3` section supplies an adapter-alias `egressInterface` and an absolute `winDivertDllDirectory`; `serve` then verifies the operator-supplied WinDivert 2.2.2 DLL/SYS hashes and driver Authenticode before mutating TUN/WFP/routing state. Missing or invalid Windows WinDivert supply fails closed. Other hosts, or Windows documents without a usable WinDivert configuration, report `host.l3_platform_unsupported` (or the specific backend preflight error) unless an embedding caller supplies the documented test/embedding factory. Startup failure rolls back owned state; shutdown disposes the QUIC server before gateway rollback. A failed lease cleanup quarantines the lease rather than silently forgetting it.
+On Linux or macOS 14+ the host selects that platform's kernel backend. On Windows, the host selects the WinDivert Model R2 gateway when the `l3` section supplies an adapter-alias `egressInterface` and an absolute `winDivertDllDirectory`; `serve` then verifies the pinned WinDivert 2.2.2 DLL/SYS SHA-256 hashes and driver Authenticode before mutating TUN/WFP/routing state. Missing or invalid Windows WinDivert supply fails closed. Other hosts, or Windows documents without a usable WinDivert configuration, report `host.l3_platform_unsupported` (or the specific backend preflight error) unless an embedding caller supplies the documented test/embedding factory. Startup failure rolls back owned state; shutdown disposes the QUIC server before gateway rollback. A failed lease cleanup quarantines the lease rather than silently forgetting it.
 
 ## macOS LaunchDaemon service helper
 
@@ -170,7 +170,7 @@ Follow-up on branch `v1/agent/l3-real-pmtu-test`, 2027-01-01 (local managed veri
 
 ## Windows WinDivert server fields
 
-On Windows the server needs an operator-supplied WinDivert 2.2.2 directory and these `l3` fields in addition to the common fields above:
+On Windows the server needs a WinDivert 2.2.2 directory containing the official x64 DLL/SYS and these `l3` fields in addition to the common fields above. Official WinDivert 2.2.2 is LGPLv3/GPLv2 dual-licensed and is approved for distribution with Windows packages; notice, license text, corresponding-source offer and replaceable-library obligations are handled by packaging follow-up. Until that packaging lands and is verified, operators supply the directory themselves:
 
 | Field | Rule and default |
 | :--- | :--- |
@@ -180,7 +180,7 @@ On Windows the server needs an operator-supplied WinDivert 2.2.2 directory and t
 | `winDivertPortRangeStart`, `winDivertPortRangeEnd` | NAT port range; defaults 49152 and 65535. |
 | `winDivertWfpSublayerWeight` | WFP sublayer weight; default 32768. |
 
-WinDivert is not WFP kernel NAT. Release/LGPL approval is pending. The WinDivert engine itself does not synthesize ICMP: client-to-egress PMTU is still delegated to the Windows kernel, while the shared `L3QuicServer` separately synthesizes sender-directed downstream PMTU errors and the WinDivert forward error path admits only those exact type/code values (see [Downstream PMTU signaling](#downstream-pmtu-signaling)).
+WinDivert is not WFP kernel NAT. LGPL distribution approval is recorded, but packaging obligations/notices and bundled verification are not yet landed in this tree. The WinDivert engine itself does not synthesize ICMP: client-to-egress PMTU is still delegated to the Windows kernel, while the shared `L3QuicServer` separately synthesizes sender-directed downstream PMTU errors and the WinDivert forward error path admits only those exact type/code values (see [Downstream PMTU signaling](#downstream-pmtu-signaling)).
 
 ## Evidence and remaining gaps
 
@@ -195,12 +195,12 @@ WinDivert is not WFP kernel NAT. Release/LGPL approval is pending. The WinDivert
 | macOS client backend | Privileged real-utun address/route gate passed (CI `52734662828`: 157/157 unprivileged + 3/3 privileged; rerun `52740444092` at main `650bcc98`). |
 | macOS server gateway | Dual-stack with scoped bounded C# IPv4 Fragmentation Needed fallback for XNU (real gate run `52879994546`); live server-gateway + MsQuic client-session raw-packet slice passed run `52956904443`. Routed `L3TunHost` client + gateway E2E on one macOS host is blocked by the single XNU FIB, and signed LaunchDaemon packaging is unproven. Not accepted as M2-M. |
 | macOS LaunchDaemon ServerHost gate | **Passed** in run `53011403330` at tip `ab9f1072` (macOS 26.7.3 arm64, .NET SDK 11.0.101; workflow `.github/workflows/l3-macos-service.yml`): unprivileged `L3.Hosts.Tests` 307/307 and `ServerHostMacOsServiceTests` 7/7; privileged `/bin/sleep` launchctl gate 1/1, gated render 1/1, and real ServerHost under launchd 1/1. The production C# installer installed a root-owned published ServerHost with a synthetic PKI, bearer token store and IPv4 L3 config; retained evidence shows `launchctl print` running pid `2201`, root-owned `serve --config` arguments, TCP cover LISTEN `127.0.0.1:49237`, UDP L3 socket `:59151` (lsof IPv6 wildcard `*:59151`; server log `quic-l3: address=127.0.0.1 port=59151`), `serve: listening`/listener/`carrier: QUIC-L3/1` logs, graceful SIGTERM `serve: stopping`/`stopped`, published `service uninstall`/`status` clean state, process/listener disappearance and always-run cleanup with no test plist, ownership record, log or staging directory left. Artifact `macos-l3-service-gate-53011403330-1`. It deliberately does not assert a TCP TLS 1.3 cover handshake (macOS .NET 11 defaults `SslStream` to SecureTransport, TLS 1.2 maximum; the Network.framework TLS 1.3 opt-in has `dotnet/runtime#138774` in-process handshake stall fixed in .NET 12), route client `L3TunHost` traffic through the daemon, or prove a signed/notarized PKG or full supervisor qualification. |
-| Windows WinDivert release terms | Operator supplies the driver; release/LGPL approval is pending. The Windows L3 client platform owns only its scoped inbound ICMP firewall allowances; the Windows WinDivert server gateway does not manage firewall/WFP and the engine does not synthesize ICMP itself, though it admits the shared server's exact sender-directed PMTU error types (see [Downstream PMTU signaling](#downstream-pmtu-signaling)). |
+| Windows WinDivert release terms | WinDivert 2.2.2 is LGPLv3/GPLv2 dual-licensed (LGPLv3 chosen) and may be distributed with Windows packages after license/notice/source-offer/replaceable-library obligations are implemented and verified; packaging is pending, so the driver is currently operator-supplied. The Windows L3 client platform owns only its scoped inbound ICMP firewall allowances; the Windows WinDivert server gateway does not manage firewall/WFP and the engine does not synthesize ICMP itself, though it admits the shared server's exact sender-directed PMTU error types (see [Downstream PMTU signaling](#downstream-pmtu-signaling)). |
 | Legacy Windows `tun` slice | Separate from L3; injected-double tests only and no live Wintun/route mutation. See [Windows TUN opt-in](windows-tun.md). |
 
 ## Related pages
 
-- [Protocols and modes](protocols.md) for how L3 relates to the QUIC-STREAM/1 profiles.
+- [Protocols and modes](protocols.md) for how L3 relates to the StreamCoreV1/T1 profiles.
 - [Client configuration](client.md) and [Server configuration](server.md) for shared fields and non-L3 setup.
 - [Status and limits](status.md) for the overall delivery boundary.
 - [Troubleshooting](troubleshooting.md) for `cli.l3_*`, `host.l3_*`, and rollback errors.

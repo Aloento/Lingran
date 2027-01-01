@@ -1,7 +1,7 @@
 # MsQuic 2.6.5 OpenSSL runtime provenance
 
 `scripts/ci/stage-msquic.py` stages the pinned native runtime used by the native-gated
-QUIC-STREAM/1 tests and cross-builds. Native binaries are **not committed**; the
+cover (`http3Exit`) and raw-IP L3 tests, historical MsQuic/QUIC-STREAM native tests and cross-builds. It is not the default StreamCoreV1/T1 carrier. Native binaries are **not committed**; the
 manifest (`native/msquic/manifest.json`), this provenance record, and the upstream license
 texts are committed. For download artifacts the helper downloads the pinned archives into the
 ignored `tmp/native-supply-cache/` directory, verifies the archive size and SHA-256, reads only

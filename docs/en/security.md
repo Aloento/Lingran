@@ -6,8 +6,8 @@ This page states the security assumptions and limits of the current tree. It is 
 
 ## Trust model
 
-- **Transport:** QUIC v1 over TLS 1.3 only. 0-RTT is never offered or accepted. The client validates the server certificate against explicit trust roots (`--trust-root`), replacing platform trust for QUIC. Encrypted DNS uses a separate `--dns-trust-root`.
-- **Profiles:** LegacyV0, QUIC-FEC/1, `http3Exit`, legacy Windows TUN, and raw-IP QUIC-L3/1 are explicit choices. Profile mismatches fail closed. The only retry is the client-side QUIC-FEC/1 `allowPlainFallback`, and only when the server refuses the FEC ALPN before bearer bytes are sent.
+- **Transport:** TLS 1.3 only for StreamCoreV1 (UDP), T1/TLS-TCP and QUIC-L3/1; 0-RTT is never offered or accepted. The client validates the server certificate against explicit trust roots (`--trust-root`), replacing platform trust. Encrypted DNS uses a separate `--dns-trust-root`.
+- **Profiles:** `streamCoreV1` (default), `tlsTcpV1` (direct T1) and `http3Exit` (cover) are the supported `quicStream` values; legacy Windows TUN and raw-IP QUIC-L3/1 are separate explicit choices. Profile mismatches and removed LUC/QUIC-FEC/thin-QUIC configs fail closed. The only automatic carrier retry is StreamCoreV1 moving new flows to same-port T1 when UDP is unavailable or lost; existing flows and failed Opens are never replayed.
 - **Admission:** the exit authenticates a bearer token and authorizes the numeric destination and port. Missing authentication is not a bypass. On cover requests, missing or invalid tokens are handled as ordinary cover traffic, not as an error page that reveals the tunnel.
 - **No open relay:** server allowlists default to deny and contain numeric CIDRs, not hostnames. TCP and UDP allowlists are independent. QUIC-L3/1 has its own allowlist with protocols and optional ports.
 
@@ -33,18 +33,18 @@ Issue a separate token per client or device so it can be revoked or rotated inde
 
 ## Network behavior and fail-closed design
 
-- The local proxy listens on a loopback IP literal only; LAN sharing (`lanShare.enabled`) is rejected. HTTP CONNECT, SOCKS5 CONNECT, and negotiated SOCKS5 UDP ASSOCIATE are the only local entry points.
+- The local proxy listens on a loopback IP literal only; LAN sharing (`lanShare.enabled`) is rejected. HTTP CONNECT and SOCKS5 CONNECT are the supported entry points. SOCKS5 UDP ASSOCIATE fails closed because no current profile carries UDP exits.
 - There is no direct fallback for policy-allowed traffic when the selected exit fails. Protected, `block`, and `reject` decisions are never a direct bypass. New flows skip unhealthy exits; existing flows are not rerouted mid-stream.
 - The server exit performs no DNS lookup. Name resolution, when used, is in-process on the client under explicit `dns.mode: custom`; there is no OS resolver fallback and no DNS listener.
-- UDP DATAGRAM is best effort and exists only in LegacyV0 with both sides opted in. QUIC-FEC/1 protects TCP only; UDP CDF fails closed. QUIC-UDP-FEC/1 is experimental best-effort repair, not reliability.
+- UDP DATAGRAM exits, QUIC-FEC/1, QUIC-UDP-FEC/1, LUC/1 and LegacyV0/thin-QUIC profiles were removed; their fields/options are rejected and no UDP exit is offered. StreamCoreV1's internal recovery is not the removed QUIC-FEC product profile.
 - TUN, system-proxy integration, and L3 are explicit opt-ins with per-run flags or consent. System-proxy changes are journalled and must be restored or recovered; real OS proxy mutation is not verified in this tree. Linux `network-tuning` is never automatic, requires root and `--consent`, changes only `net.ipv4.tcp_wmem` and `net.ipv4.tcp_rmem` maxima up to 32 MiB, and never touches `net.core.*`.
-- The Windows L3 server gateway uses operator-supplied WinDivert 2.2.2 over the signed driver, not WFP kernel NAT; the engine does not synthesize ICMP replies or client-to-egress PMTU. The shared `L3QuicServer` separately synthesizes sender-directed IPv4 Fragmentation Needed / IPv6 Packet Too Big errors for oversized downstream lease packets with bounded per-lease rate limits and a bounded queue; the WinDivert forward ICMP-error path admits only those exact types/codes for allowlisted destinations (see [QUIC-L3/1 host opt-in](l3-host.md#downstream-pmtu-signaling)). Release/LGPL approval is pending. Legacy Windows TUN uses Wintun 0.14.1 with elevation and has injected-double tests only.
+- The Windows L3 server gateway uses WinDivert 2.2.2 over its signed driver, not WFP kernel NAT. Official WinDivert 2.2.2 is LGPLv3/GPLv2 with LGPLv3 selected for distribution; notice/source-offer obligations are handled as a packaging task and no bundled-driver claim is made until that work lands. The shared `L3QuicServer` synthesizes bounded sender-directed IPv4 Fragmentation Needed / IPv6 Packet Too Big errors for oversized downstream lease packets, and the WinDivert forward ICMP-error path admits only those exact types/codes for allowlisted destinations (see [QUIC-L3/1 host opt-in](l3-host.md#downstream-pmtu-signaling)). Legacy Windows TUN uses Wintun 0.14.1 with elevation and has injected-double tests only.
 
 ## Privacy and anti-detection limits
 
 `http3Exit` shares one cover port between HTTP/1.1, HTTP/2, and HTTP/3, and the client sends an unauthenticated cover probe before authenticated exit requests. The optional client-only `lookProfile: u2Look` selects a managed QUIC look stack; it does not change server semantics. These are protocol features, not proof of undetectability.
 
-Measured loopback throughput with `u2Look` remains about 2× slower than native MsQuic on large transfers. No speed advantage over VLESS, Hysteria2, or upstream Tsubasa is established. The u2Look anti-detection evaluation has not passed, final hardening is incomplete, and no production or anti-censorship guarantee is made. See [Protocols and modes](protocols.md), [QUIC-FEC/1](quic-fec.md), and [QUIC-UDP-FEC/1](quic-udp-fec.md) for the actual contracts.
+Measured loopback throughput with `u2Look` remains about 2× slower than native MsQuic on large transfers. T1 fairness runs against Xray are namespace/loopback evidence (T1 lost the 120 ms/1% cell), and no speed advantage over VLESS, Hysteria2 or upstream Tsubasa is established. The anti-detection C1 gate has not passed; convergence-surface tests only pin active-probe rejection and malformed-UDP handling in local loopback. Final hardening is incomplete and no production or anti-censorship guarantee is made. See [Protocols and modes](protocols.md) and [Status and limits](status.md) for the actual contracts and gaps.
 
 ## Operational security checklist
 
@@ -54,7 +54,7 @@ Measured loopback throughput with `u2Look` remains about 2× slower than native 
 - Use the narrowest destination CIDRs and ports that work; keep TCP and UDP allowlists separate; rotate tokens on client loss or suspicion.
 - Pass explicit `--trust-root` and, when needed, `--dns-trust-root`; never disable certificate validation or rely on `--tls12-compatibility` for QUIC.
 - Protect TUN/L3 state directories, do not delete active journals, and resolve `l3.rollback_failed` / `l3.recovery_failed` before restarting.
-- Check logs for best-effort UDP drops, FEC fallback, and failed authentication; follow [Troubleshooting](troubleshooting.md) instead of opening allowlists.
+- Check logs for failed authentication, carrier fallback/readiness failures and removed-profile validation errors; follow [Troubleshooting](troubleshooting.md) instead of opening allowlists.
 
 ## What is not claimed
 

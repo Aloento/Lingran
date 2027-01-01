@@ -3,7 +3,7 @@
 
 [English](../en/tls-tcp.md) | **简体中文** · [文档索引](index.md)
 
-T1 是显式启用的 TCP 出口回退载体：当 UDP 不可用或运维者主动选择 TCP 时使用。它用真实 TCP 连接承载 TLS 1.3，并在其上以长度帧和信用窗口多路复用现有 TcpExit 协议；它不是自定义 TCP 头，也不运行逐帧 ACK、SACK 或重传机制。默认配置保持 QUIC-STREAM/1 LegacyV0 UDP 路径不变。完整配置档案列表见[协议与模式](protocols.md)。
+T1 是默认 StreamCoreV1 UDP 路径的唯一 TCP 回退载体，也是仅 TCP 运行时的显式直接载体（`quicStream.profile: tlsTcpV1`）。它用真实 TCP 连接承载 TLS 1.3，并在其上以长度帧和信用窗口多路复用现有 TcpExit 协议；它不是自定义 TCP 头，也不运行逐帧 ACK、SACK 或重传机制。在 `streamCoreV1` 上 `tcpFallback` 默认 `true`，服务端在同一绑定 IP 与数值 UDP 端口监听 T1。已移除的 LegacyV0/thin-QUIC 配置不再被接受。完整配置列表见[协议与模式](protocols.md)。
 
 ## 架构
 
@@ -45,34 +45,30 @@ T1 是显式启用的 TCP 出口回退载体：当 UDP 不可用或运维者主�
 } ]
 ```
 
-在 `legacyV0` 上显式启用 UDP 优先、TCP 回退。服务端在同一绑定地址和数字端口上同时启动 QUIC UDP 监听器与 T1 TCP 监听器；客户端优先使用 QUIC，只有当 QUIC 启动失败/超时，或 QUIC 会话尚未连接时打开流失败，才把新流切换到 T1。
+在 `streamCoreV1` 上默认 UDP 优先并使用 T1 回退。两端使用相同绑定 IP 与数值端口；服务端启动共享 StreamCore UDP 监听器，并在启用 `tcpFallback` 时启动同端口 T1 TLS/TCP 监听器。省略 `profile` 即 `streamCoreV1`；省略或 null 的 `tcpFallback` 表示 `true`。
 
 ```json
-"quicStream": { "profile": "legacyV0", "tcpFallback": true }
+"quicStream": { "profile": "streamCoreV1", "tcpFallback": true }
 ```
 
-```json
-"quicStream": { "profile": "legacyV0", "tcpFallback": true }
-```
-
-回退激活时，已有 QUIC 流绝不迁移或重放；客户端不按流或按包探测 QUIC，而是由后台探测按指数退避重试 QUIC（初始 1 秒，×2，最大 60 秒）。两个载体都不可用时主机状态为 Unavailable，新打开请求失败关闭；没有 DIRECT 路径，也没有按丢包触发的重连。
+客户端首先要求真实 UDP 就绪探测。有界指数恢复探测与熔断器在 UDP 无法启动、握手失败或失联时把**新流**切换到 T1。已有流绝不迁移或重放，打开失败不会在另一载体重试，后台探测只影响后续流。回退启用时，UDP ASSOCIATE 请求失败关闭，因为 T1 仅承载 TCP 出口。两个载体都不可用时主机状态为 Unavailable，新打开请求失败关闭；没有 DIRECT 路径或按包重连。
 
 ## 限制与调优
 
 | 字段 | 默认值 | 允许值/规则 |
 | :--- | :--- | :--- |
-| `quicStream.profile` | `legacyV0` | `legacyV0`、`http3Exit`、`streamCoreV1`、`tlsTcpV1`。T1 绝不会隐式选择。 |
-| `quicStream.tcpFallback` | `false` | 布尔值；只能与两端的 `legacyV0` 组合。服务端启动额外 TCP 监听器；客户端组合 UDP 优先/TCP 回退主机。 |
-| `quicStream.tlsTcpFlowWindowBytes` | 4194304（4 MiB） | 4096–16777216 字节；适用于 `tlsTcpV1` 或 `legacyV0` + `tcpFallback`。服务端有效流数 × 窗口不得超过 `receiveWindowBudgetBytes`（默认 256 MiB）。 |
+| `quicStream.profile` | `streamCoreV1` | `http3Exit`、`streamCoreV1`、`tlsTcpV1`；已移除/未知值校验失败。T1 仅由 `tlsTcpV1` 直接选择。 |
+| `quicStream.tcpFallback` | 在 `streamCoreV1` 上默认 `true` | 布尔值；仅对 `streamCoreV1` 合法（省略/null 表示 `true`，`false` 禁用）。服务端启动额外同端口 TCP 监听器；客户端组合 UDP 优先/TCP 回退主机。 |
+| `quicStream.tlsTcpFlowWindowBytes` | 4194304（4 MiB） | 4096–16777216 字节；适用于 `tlsTcpV1` 或 `streamCoreV1` 回退。服务端有效流数 × 窗口不得超过 `receiveWindowBudgetBytes`（默认 256 MiB）。 |
 | `quicStream.streamReceiveBufferBytes` | 65536 | 仅用于 QUIC。`tlsTcpV1` 拒绝非默认值；请改用 `tlsTcpFlowWindowBytes`。 |
 | T1 并发 | 4 个会话、每连接 64 条流、总共 64 条流 | 受 `maxConcurrentSessions`、`maxConcurrentFlowsPerConnection`、`maxConcurrentFlows` 限制；服务端同时校验流与窗口上限。 |
 | T1 服务端接收窗口预算 | 268435456 字节（256 MiB） | 复用 `receiveWindowBudgetBytes`；提高每流窗口前需降低流上限或提高预算。 |
 
-T1 拒绝 `udpExit`、`enableDatagrams`、`fec`、`udpFec`、HTTP/3 伪装共用监听、`lookProfile`、QUIC 接收窗口/拥塞调优与 QUIC-FEC CLI 覆盖。它只承载 TCP 出口流；没有 UDP 出口、DATAGRAM、FEC、HTTP 伪装握手或 0-RTT。只要配置了 `quicStream`，TLS 1.2 兼容模式就会被拒绝。
+T1 拒绝已移除的 UDP 出口、DATAGRAM 与 FEC 设置、HTTP/3 伪装共用监听、`lookProfile`、QUIC 接收窗口/拥塞调优与 StreamCore 速率控制覆盖。它只承载 TCP 出口流；没有 UDP 出口、DATAGRAM、FEC、HTTP 伪装握手或 0-RTT。已移除/未知的配置名会使校验失败，只要配置了 `quicStream`，TLS 1.2 兼容模式就会被拒绝。
 
 ## 安全边界
 
-客户端要求显式信任根（`--trust-root`）、HTTPS 端点与严格的 `serverName` 校验；系统根证书绝不会被隐式信任。证书、TLS 或 bearer 准入失败会把 T1 会话转为 Faulted 并失败关闭，不会尝试另一个载体。TLS 1.3 与 ALPN 是强制项。TLS 内的 TS1Q 准入就是现有 bearer 协议。未知帧类型、非零 flags、非法长度、未来/乱序流 ID、OpenResult 之前的 DATA、重复 FIN 与信用溢出都会关闭整条连接；超额的窗口信用与超限并发会被拒绝。每流接收窗口、流数量、队列上限与服务端预算共同限制缓冲数据。不声明自定义 TCP 头、逐帧 ACK/SACK/重传、抗检测优势或抗审查能力。
+客户端要求显式信任根（`--trust-root`）、HTTPS 端点与严格的 `serverName` 校验；系统根证书绝不会被隐式信任。证书、TLS 或 bearer 准入失败会把 T1 会话转为 Faulted 并失败关闭，不会尝试另一个载体。TLS 1.3 与 ALPN 是强制项。TLS 内的 TS1Q 准入就是现有 bearer 协议。未知帧类型、非零 flags、非法长度、未来/乱序流 ID、OpenResult 之前的 DATA、重复 FIN 与信用溢出都会关闭整条连接；超额的窗口信用与超限并发会被拒绝。每流接收窗口、流数量、队列上限与服务端预算共同限制缓冲数据。不声明自定义 TCP 头、逐帧 ACK/SACK/重传、抗检测 C1 通过、优势或抗审查能力。
 
 ## 验证与测量
 

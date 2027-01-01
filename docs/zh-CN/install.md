@@ -63,7 +63,7 @@ Windows 归档还包含 `smoke.ps1`；各平台的 `service/` 目录只包含 `R
 python smoke.py
 ```
 
-它会检查每个 `SHA256SUMS` 条目、清单负载哈希、逐包 NuGet 许可证与 SBOM 声明（不允许 `NOASSERTION`）、配置模板、CycloneDX SBOM 引用、原生固定值与二进制架构，随后运行归档内 CLI `help`、ServerHost `--help`、客户端模板 `check-config`，以及仅使用临时合成 PKI/令牌的本地 SOCKS5 -> QUIC-STREAM/1 -> TCP echo 回环流程。使用 `python smoke.py --skip-loopback` 可只做静态与命令检查，不启动本地进程。程序还会校验 `service/README.md` 并运行 `service --help`（只校验 README/help，不执行真实服务安装）。Desktop 预览在这里只做静态验证，smoke 不会启动 GUI；请在图形会话中启动它。
+它会检查每个 `SHA256SUMS` 条目、清单负载哈希、逐包 NuGet 许可证与 SBOM 声明（不允许 `NOASSERTION`）、配置模板、CycloneDX SBOM 引用、原生固定值与二进制架构，随后运行归档内 CLI `help`、ServerHost `--help`、客户端模板 `check-config`，以及仅使用临时合成 PKI/令牌的本地 SOCKS5 -> QUIC-STREAM/1 -> TCP echo 回环流程。使用 `python smoke.py --skip-loopback` 可只做静态与命令检查，不启动本地进程。程序还会校验 `service/README.md` 并运行 `service --help`（只校验 README/help，不执行真实服务安装）。Desktop 预览在这里只做静态验证，smoke 不会启动 GUI；请在图形会话中启动它。**当前 main 注意（2027-01-01）：** 检出的 `smoke.py`/`release_index.py` 仍期望已退役的 `carrier: QUIC-STREAM/1` 回环与旧模板输出，而收敛后的默认配置是 StreamCoreV1。打包单元测试通过，但不声明当前 main 的归档 smoke 通过，发布前必须更新并实跑；不要把上面的旧描述当成 v1.0.0 门禁已通过。
 
 > [!WARNING]
 > 随附的 `server.example.json` 会按平台渲染为校验器要求的绝对部署路径（Linux/macOS 为 `/etc/lingran/...`，Windows 为 `C:/ProgramData/Lingran/...`）。请替换 `edge.example.com` 并提供自己的证书/令牌材料；如果选择其他部署根目录，请同步修改三处路径。`check-config` 与 `serve` 要求绝对路径。客户端模板没有路径字段。
@@ -150,9 +150,9 @@ Unix 上使用 `./cli/lingran help` 与 `./server/Lingran.ServerHost --help`。`
 ## 可选扩展
 
 - **Windows TUN（旧版）：** `wintun.dll`（0.14.1）已暂存在每个 Windows 应用旁；显式 TUN 模式仍需管理员权限终端、配置和系统侧设置。归档 smoke 不会执行它。见 [Windows TUN 显式启用](windows-tun.md)。
-- **QUIC-L3/1 原始 IP 宿主：** 客户端使用显式 `l3` 配置与 `--l3 --l3-state-dir`；服务端使用 Linux 或 macOS 14+ 内核网关，或带操作者提供 WinDivert 2.2.2 的 Windows WinDivert Model R2 网关。见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
+- **QUIC-L3/1 原始 IP 宿主：** 客户端使用显式 `l3` 配置与 `--l3 --l3-state-dir`；服务端使用 Linux 或 macOS 14+ 内核网关，或带 WinDivert 2.2.2 的 Windows WinDivert Model R2 网关。官方 WinDivert 2.2.2 采用 LGPLv3/GPLv2 双许可，获准在落实并验证许可文本/声明/源码获取/可替换库义务后随 Windows 包分发；本代码树的打包/声明尚待落地，在此之前目录仍由操作者提供。见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
 - **系统代理：** 不需要额外二进制；需要配置与单次运行的同意标志。尚未验证真实操作系统代理变更。
-- **Linux 网络调优：** `network-tuning apply/restore` 需要 root 加 `--consent`；见[协议与模式](protocols.md#linux-网络调优)。
+- **Linux 网络调优：** `network-tuning apply/restore` 需要 root 加 `--consent`；见 [CLI 参考](cli.md)。
 - **系统服务：** 不预装；ServerHost 与 CLI 默认是前台进程。在 macOS 上，`ServerHost service render|install|status|uninstall` 是未签名、显式启用且仅针对 L3 的 LaunchDaemon 辅助功能（见 [L3 宿主](l3-host.md#macos-launchdaemon-服务辅助命令)）；其受控真实 launchd ServerHost 生命周期门禁已在 CI `53011403330` 通过，但守护进程下的路由化客户端流量、签名软件包与通用服务管理仍未证明。 可选的 C# ServerHost `service install|uninstall|status` 命令管理 systemd、launchd 与 Windows SCM（见 `service/README.md`）；不附带 shell 或 PowerShell 辅助脚本。归档 smoke 不验证真实服务管理器安装与运行时。
 
 ## 后续步骤

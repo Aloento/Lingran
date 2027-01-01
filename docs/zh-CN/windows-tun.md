@@ -7,22 +7,22 @@
 
 ## 它做什么
 
-`run --tun-adapter <name> --tun-state-dir <dir>` 把 CLI 挂接到一个 Wintun 适配器。被接受的 IPv4 TCP 数据包由有界 TCP 栈终结，再通过与代理流相同的 `ClientHost` 策略和选中的已连接 QUIC-STREAM/1 出口调度。没有第二个策略引擎，没有直连回退，也没有新增载体。
+`run --tun-adapter <name> --tun-state-dir <dir>` 把 CLI 挂接到一个 Wintun 适配器。被接受的 IPv4 TCP 数据包由有界 TCP 栈终结，再通过与代理流相同的 `ClientHost` 策略和选中的已连接 StreamCoreV1/T1 客户端宿主出口调度。没有第二个策略引擎，没有直连回退，也没有新增载体。
 
 ```text
 Wintun 中的 IPv4 TCP 数据包
   → TunPipeline（仅 IPv4；校验和检查；丢弃分片/IPv6/受保护目标）
   → TCP 终结器
   → ClientHost 策略求值 + 最新出口健康 + 选中出口
-  → QUIC-STREAM/1（LegacyV0 TCP）
+  → 选中的 ClientHost 出口（UDP 上的 StreamCoreV1，或同端口 T1 回退）
 ```
 
-TUN 数据路径**仅承载数值 IPv4 TCP**。UDP（包括 UDP/53）、ICMP、分片、IPv6 与受保护目标会被丢弃或拒绝。回环代理仍在同一进程中运行，并保留其独立的按需 UDP DATAGRAM 支持，但 TUN 数据包绝不会经 UDP DATAGRAM 转发。
+TUN 数据路径**仅承载数值 IPv4 TCP**。UDP（包括 UDP/53）、ICMP、分片、IPv6 与受保护目标会被丢弃或拒绝。回环代理仍在同一进程中运行，但只承载 TCP 出口；UDP ASSOCIATE 与 TUN UDP/DNS 不受支持，已移除的 LegacyV0 DATAGRAM 字段会被当前配置校验拒绝。
 
 ## 要求与用法
 
 1. **Windows**，以及与进程架构匹配的官方 Wintun **0.14.1** `wintun.dll`，放在可执行文件旁边，或通过 `--tun-wintun-dll <file>` 指定绝对路径。仓库不安装驱动。
-2. 有效的客户端配置，包含 QUIC-STREAM/1 节点、凭据、供 `run` 使用的信任根，以及 `tun` 段：
+2. 有效的客户端配置，包含 StreamCoreV1 节点、凭据、供 `run` 使用的信任根，以及 `tun` 段（默认 `quicStream.profile: streamCoreV1`、`tcpFallback: true`）：
 
    ```json
    "tun": {
@@ -71,7 +71,7 @@ lingran run --config client.json --trust-root ./pki/ca.pem `
 
 自动化测试把伪造的路由后端、Wintun 设备和 TCP 流打开器注入真实宿主、策略规划器、日志状态机、数据包管线和 TCP 终结器。它们覆盖分流/全量保护规划、应用失败回滚、回滚失败日志保留与下次启动恢复、按适配器限定的最新优先恢复、正常取消清理、TCP 握手与数据中继，以及 UDP/受保护目标丢弃。CLI 测试覆盖参数解析、普通运行拒绝、配置门控与错误映射。
 
-尚未证明：任何真实 Wintun 会话、真实的 Windows 适配器/路由/MTU/地址变更、驱动安装或提权流程、实时系统捕获、通过 TUN 的真实远程 QUIC-STREAM/1 连接、吞吐、IPv6 捕获、UDP/DNS/Fake-IP 支持、Desktop 或 ServerHost 的 TUN 集成、Windows 系统服务、安装器、打包或崩溃自动恢复。Windows 路由后端仍然只有伪造运行器测试与只读快照探测。
+尚未证明：任何真实 Wintun 会话、真实的 Windows 适配器/路由/MTU/地址变更、驱动安装或提权流程、实时系统捕获、通过 TUN 的真实远程 StreamCoreV1/T1 连接、吞吐、IPv6 捕获、UDP/DNS/Fake-IP 支持、Desktop 或 ServerHost 的 TUN 集成、Windows 系统服务、安装器、打包或崩溃自动恢复。Windows 路由后端仍然只有伪造运行器测试与只读快照探测。
 
 总体交付边界见[状态与限制](status.md)，错误代码见[故障排查](troubleshooting.md#tun系统代理与调优)。
 

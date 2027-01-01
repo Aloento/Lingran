@@ -4,11 +4,11 @@
 
 [English](../en/l3-host.md) | **简体中文** · [文档索引](index.md) · [快速开始](quick-start.md)
 
-QUIC-L3/1 是**显式启用、默认关闭**的原始 IP TUN 主机路径。它独立于旧版 `tun`/Windows TUN 功能切片，不替换也不改变 QUIC-STREAM/1 或 UDP 代理路径。配置 `l3` 的客户端需要 `--l3 --l3-state-dir <absolute-directory>`；服务端和客户端都必须配置 L3。本页说明面向用户的契约和证据边界。完整参数见 [CLI 参考](cli.md)。本页不声明 L3 完整或已通过所有平台资格验证。
+QUIC-L3/1 是**显式启用、默认关闭**的原始 IP TUN 主机路径。它独立于旧版 `tun`/Windows TUN 功能切片，不替换也不改变默认 StreamCoreV1/T1 UDP 代理路径。配置 `l3` 的客户端需要 `--l3 --l3-state-dir <absolute-directory>`；服务端和客户端都必须配置 L3。本页说明面向用户的契约和证据边界。完整参数见 [CLI 参考](cli.md)。本页不声明 L3 完整或已通过所有平台资格验证。
 
 ## 范围与设计
 
-- 仅 TLS 1.3、ALPN `ts1-quic-l3/1`、TS1Q bearer 准入、带动态租约的 QUIC DATAGRAM 原始 IP 传输，不回退到 QUIC-STREAM/1、HTTP/3 或 UDP 出口。
+- 仅 TLS 1.3、ALPN `ts1-quic-l3/1`、TS1Q bearer 准入、带动态租约的 QUIC DATAGRAM 原始 IP 传输，不回退到 StreamCoreV1、T1、HTTP/3 或 UDP 出口。
 - Linux 与 macOS 14+ 内核网关处理转发、NAT（IPv4 与 IPv6）以及内核 ICMP/ICMPv6 错误。macOS 网关针对 XNU 丢弃错误 BUG 增加有界、范围受限的 C# IPv4 Fragmentation Needed（type 3 code 4）回退；不做其他用户态 NAT、转发或 ICMP。Windows WinDivert Model R2 网关是在签名 WinDivert 驱动之上的有界 C# 引擎，处理 NAT/允许列表/状态以及内核发出的 ICMP 错误/PTB 转换。它不是 WFP 内核 NAT，也不合成 ICMP 回复。
 - 服务端 `l3` 与 `quicStream` 互斥。`--tls12-compatibility` 与 `l3` 一起会被拒绝（`host.l3_tls12_conflict`）。不支持的平台失败关闭（`host.l3_platform_unsupported`）。
 - Desktop 未接入 `l3`。L3 模式下客户端绝不修改 OS DNS、`/etc/resolv.conf` 或系统代理设置。
@@ -71,7 +71,7 @@ Lingran.ServerHost check-config --config /abs/path/server.json --allow-external-
 Lingran.ServerHost serve --config /abs/path/server.json --allow-external-certificate-files
 ```
 
-在 Linux 或 macOS 14+ 上，主机会选择该平台的内核后端。在 Windows 上，当 `l3` 段提供适配器别名 `egressInterface` 和绝对 `winDivertDllDirectory` 时，主机会选择 WinDivert Model R2 网关；随后 `serve` 会在变更 TUN/WFP/路由状态之前校验操作者提供的 WinDivert 2.2.2 DLL/SYS 哈希和驱动 Authenticode。缺失或无效的 Windows WinDivert 供给会失败关闭。其他主机，或没有可用 WinDivert 配置的 Windows 文档，会报告 `host.l3_platform_unsupported`（或具体的后端预检错误），除非嵌入调用者提供文档化的测试/嵌入工厂。启动失败会回滚自有状态；关闭时先释放 QUIC 服务器再回滚网关。租约清理失败会把租约隔离，而不是静默遗忘。
+在 Linux 或 macOS 14+ 上，主机会选择该平台的内核后端。在 Windows 上，当 `l3` 段提供适配器别名 `egressInterface` 和绝对 `winDivertDllDirectory` 时，主机会选择 WinDivert Model R2 网关；随后 `serve` 会在变更 TUN/WFP/路由状态之前校验固定 WinDivert 2.2.2 DLL/SYS SHA-256 哈希和驱动 Authenticode。缺失或无效的 Windows WinDivert 供给会失败关闭。其他主机，或没有可用 WinDivert 配置的 Windows 文档，会报告 `host.l3_platform_unsupported`（或具体的后端预检错误），除非嵌入调用者提供文档化的测试/嵌入工厂。启动失败会回滚自有状态；关闭时先释放 QUIC 服务器再回滚网关。租约清理失败会把租约隔离，而不是静默遗忘。
 
 ## macOS LaunchDaemon 服务辅助命令
 
@@ -170,7 +170,7 @@ WFP、DNS 接管、OS 级 kill switch、安装器/服务打包与服务端/任�
 
 ## Windows WinDivert 服务端字段
 
-在 Windows 上，服务端需要操作者提供的 WinDivert 2.2.2 目录；除上述通用字段外，还需要以下 `l3` 字段：
+在 Windows 上，服务端需要一个包含官方 x64 DLL/SYS 的 WinDivert 2.2.2 目录；除上述通用字段外，还需要以下 `l3` 字段。官方 WinDivert 2.2.2 采用 LGPLv3/GPLv2 双许可，已获准随 Windows 包分发；声明、许可文本、对应源码获取方式与可替换库义务由后续打包处理。在该打包落地并验证前，目录仍由操作者提供：
 
 | 字段 | 规则与默认值 |
 | :--- | :--- |
@@ -180,7 +180,7 @@ WFP、DNS 接管、OS 级 kill switch、安装器/服务打包与服务端/任�
 | `winDivertPortRangeStart`、`winDivertPortRangeEnd` | NAT 端口范围；默认 49152 和 65535。 |
 | `winDivertWfpSublayerWeight` | WFP 子层权重；默认 32768。 |
 
-WinDivert 不是 WFP 内核 NAT。发布/LGPL 批准待定。WinDivert 引擎自身不合成 ICMP：客户端→出口方向的 PMTU 仍交给 Windows 内核；共享 `L3QuicServer` 另行合成面向发送方的下行 PMTU 错误，WinDivert 的 forward 错误路径只放行这两个精确 type/code 值（见[下行 PMTU 通告](#下行-pmtu-通告)）。
+WinDivert 不是 WFP 内核 NAT。LGPL 分发批准已记录，但打包义务/声明和随包验证尚未在本代码树落地。WinDivert 引擎自身不合成 ICMP：客户端→出口方向的 PMTU 仍交给 Windows 内核；共享 `L3QuicServer` 另行合成面向发送方的下行 PMTU 错误，WinDivert 的 forward 错误路径只放行这两个精确 type/code 值（见[下行 PMTU 通告](#下行-pmtu-通告)）。
 
 ## 证据与剩余缺口
 
@@ -195,12 +195,12 @@ WinDivert 不是 WFP 内核 NAT。发布/LGPL 批准待定。WinDivert 引擎自
 | macOS 客户端后端 | 通过提权的真实 utun 地址/路由门禁（CI `52734662828`：157/157 非特权 + 3/3 特权；在 main `650bcc98` 重跑 `52740444092`）。 |
 | macOS 服务端网关 | 支持双栈，并针对 XNU 实现范围受限的 C# IPv4 Fragmentation Needed 回退（真实门禁运行 `52879994546`）；服务端网关加 MsQuic 客户端会话原始数据包切片在运行 `52956904443` 通过。单台 macOS 主机上路由的 `L3TunHost` 客户端加网关 E2E 受单一 XNU FIB 阻塞，签名 LaunchDaemon 打包仍未验证。尚未作为 M2-M 被接受。 |
 | macOS LaunchDaemon ServerHost 门禁 | **通过**：运行 `53011403330`，tip `ab9f1072`（macOS 26.7.3 arm64、.NET SDK 11.0.101；工作流 `.github/workflows/l3-macos-service.yml`）。非特权 `L3.Hosts.Tests` 307/307 与 `ServerHostMacOsServiceTests` 7/7；特权 `/bin/sleep` launchctl 门禁 1/1、受控 render 1/1、真实 launchd 下 ServerHost 1/1。生产 C# 安装器使用合成 PKI、bearer 令牌存储和 IPv4 L3 配置安装以 root 运行的已发布 ServerHost；保留证据显示 `launchctl print` 运行中 pid `2201`、root 所有的 `serve --config` 参数、TCP cover LISTEN `127.0.0.1:49237`、UDP L3 套接字 `:59151`（lsof 显示 IPv6 通配符 `*:59151`；服务器日志为 `quic-l3: address=127.0.0.1 port=59151`）、`serve: listening`/listener/`carrier: QUIC-L3/1` 日志、SIGTERM 触发的 `serve: stopping`/`stopped`、已发布 `service uninstall`/`status` 干净状态、进程/监听消失，以及始终运行的清理未留下任何测试 plist、所有权记录、日志或暂存目录。产物 `macos-l3-service-gate-53011403330-1`。该门禁有意不断言 TCP TLS 1.3 cover 握手（macOS 上的 .NET 11 `SslStream` 默认使用 SecureTransport，最高 TLS 1.2；Network.framework 的 TLS 1.3 可选提供程序存在 `dotnet/runtime#138774` 进程内握手停顿缺陷，仅在 .NET 12 修复），不在守护进程下运行路由化 `L3TunHost` 客户端流量，也不证明签名/公证 PKG 或完整监管资格。 |
-| Windows WinDivert 发布条款 | 操作者提供驱动；发布/LGPL 批准待定。Windows L3 客户端平台仅自有其限域入站 ICMP 防火墙允许规则；Windows WinDivert 服务端网关不管理防火墙/WFP，引擎自身不合成 ICMP，但会放行共享服务端生成的精确发送方下行 PMTU 错误类型（见[下行 PMTU 通告](#下行-pmtu-通告)）。 |
+| Windows WinDivert 发布条款 | WinDivert 2.2.2 采用 LGPLv3/GPLv2 双许可（选 LGPLv3），在落实并验证许可文本/声明/源码获取/可替换库义务后可随 Windows 包分发；打包待落地，所以当前驱动仍由操作者提供。Windows L3 客户端平台仅自有其限域入站 ICMP 防火墙允许规则；Windows WinDivert 服务端网关不管理防火墙/WFP，引擎自身不合成 ICMP，但会放行共享服务端生成的精确发送方下行 PMTU 错误类型（见[下行 PMTU 通告](#下行-pmtu-通告)）。 |
 | 旧版 Windows `tun` 功能切片 | 独立于 L3；仅注入替身测试，没有真实 Wintun/路由变更。见 [Windows TUN 显式启用](windows-tun.md)。 |
 
 ## 相关页面
 
-- [协议与模式](protocols.md)：L3 与 QUIC-STREAM/1 配置档案的关系。
+- [协议与模式](protocols.md)：L3 与 StreamCoreV1/T1 配置档案的关系。
 - [客户端配置](client.md)与[服务端配置](server.md)：共享字段和非 L3 设置。
 - [状态与限制](status.md)：总体交付边界。
 - [故障排查](troubleshooting.md)：`cli.l3_*`、`host.l3_*` 和回滚错误。

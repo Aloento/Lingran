@@ -9,7 +9,7 @@ and [`../Lingran.MsQuic/LICENSES/`](../../src/Lingran.MsQuic/LICENSES/).
 | Component | Version | Publisher | License | Use |
 |---|---|---|---|---|
 | Meziantou.Framework.MsQuic | 1.0.4 (vendored source fork, modified) | Gérald Barré / Meziantou | MIT | P/Invoke binding source in `src/Meziantou.Framework.MsQuic`, referenced through Lingran.MsQuic |
-| MsQuic (official OpenSSL native runtime, operator-supplied; not committed) | 2.6.5 (pinned; never 2.5.12) | Microsoft Corporation | MIT; bundled third-party notices | Native QUIC/TLS 1.3 implementation loaded at runtime |
+| MsQuic (official OpenSSL native runtime, staged for native tests; not committed) | 2.6.5 (pinned; never 2.5.12) | Microsoft Corporation | MIT; bundled third-party notices | Native QUIC/TLS 1.3 implementation loaded at runtime |
 | OpenSSL | as shipped with the MsQuic 2.6.5 OpenSSL runtime | OpenSSL Software Foundation et al. | Apache-2.0 and bundled notices | Cryptography inside the runtime |
 
 - Upstream source: https://www.nuget.org/packages/Meziantou.Framework.MsQuic/1.0.4 —
