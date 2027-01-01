@@ -314,7 +314,30 @@ internal sealed class StreamSender
             });
             added++;
         }
+        // Application-limited means the pacer had tokens left but no queued bulk/repair data to fill them
+        // (stream writer idle, EOF/tail waiting for peer acknowledgement, or sparse HARQ repairs). Receivers'
+        // cumulative packet counters then measure the application's trickle, not path capacity; controllers use
+        // this hint to freeze bandwidth filtering and avoid turning a sparse tail into a rate collapse.
+        _controller.OnApplicationLimited(nowUs, added < maxPackets && _tokensBytes >= _cfg.PacketWireBytes);
         return added;
+    }
+
+    /// <summary>Milliseconds until the pacer has accumulated a small send quantum (about 1 ms of wire bytes, at least one packet).</summary>
+    internal double GetPacingWaitMs(long nowUs)
+    {
+        double rateBps = _controller.PacingRateBps;
+        if (rateBps <= 0) return 0;
+        long tokens = _tokensBytes;
+        if (nowUs > _lastRefillUs)
+        {
+            long capacity = (long)_cfg.BurstPackets * _cfg.PacketWireBytes;
+            long add = (long)(rateBps / 8.0 * ((nowUs - _lastRefillUs) / 1_000_000.0));
+            tokens = Math.Min(capacity, tokens + add);
+        }
+        long target = Math.Min((long)_cfg.BurstPackets * _cfg.PacketWireBytes,
+            Math.Max(_cfg.PacketWireBytes, (long)(rateBps / 8000.0)));
+        if (tokens >= target) return 0;
+        return (target - tokens) / (rateBps / 8.0) * 1000.0;
     }
 
     private void FillPendingAndSeal(long nowUs)

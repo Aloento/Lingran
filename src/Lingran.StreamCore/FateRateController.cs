@@ -49,6 +49,7 @@ internal sealed class FateRateController : IRateController
     private readonly double _adaptiveZeroLossPacingScale;
     private readonly int _cooldownRounds;
     private readonly int _startupMaxRounds;
+    private long _lastApplicationLimitedUs = -1;
 
     private readonly double[] _bwValues = new double[64];
     private readonly long[] _bwTimes = new long[64];
@@ -68,6 +69,8 @@ internal sealed class FateRateController : IRateController
     private int _cruiseRoundsSinceProbe;
     private int _cooldownRoundsLeft;
     private int _probeCooldownRoundsLeft;
+    private int _probeRoundsLeft;
+    private int _rttCongestedRounds;
     private long _minRttUs = long.MaxValue;
     private long _latestRttUs;
     private double _srttUs;
@@ -150,9 +153,22 @@ internal sealed class FateRateController : IRateController
     /// authoritative delivery signal is the cumulative receiver counter consumed by <see cref="OnDeliveryCounters"/>.</summary>
     public void OnBandwidthSample(long nowUs, double bitsPerSecond) { }
 
+    public void OnApplicationLimited(long nowUs, bool applicationLimited)
+    {
+        if (!applicationLimited) return;
+        _lastApplicationLimitedUs = nowUs;
+        _historyHead = 0;
+        _historyCount = 0;
+        _lastFilterSampleUs = -1;
+    }
+
+    private bool IsApplicationLimited(long nowUs) =>
+        _lastApplicationLimitedUs >= 0 && nowUs >= _lastApplicationLimitedUs && nowUs - _lastApplicationLimitedUs <= 2 * _roundUs;
+
     public void OnDeliveryCounters(long nowUs, uint receivedPackets)
     {
         _lastSeenNowUs = nowUs;
+        if (IsApplicationLimited(nowUs)) return;
         // Samples taken while draining describe the pre-drain queue, not sustainable path capacity.
         if (State == RateControlState.Drain) return;
         if (_historyCount > 0)
@@ -268,6 +284,7 @@ internal sealed class FateRateController : IRateController
         if (IsRttInflated())
         {
             RttAlarmCount++;
+            if (IsApplicationLimited(nowUs)) return;
             if (State == RateControlState.Startup)
             {
                 LastTransitionReason = "drain-startup-rtt";
@@ -367,10 +384,11 @@ internal sealed class FateRateController : IRateController
         LowLoss = lowSent > 0 ? (double)lowLost / lowSent : 0.0;
         HighLoss = highSent > 0 ? (double)highLost / highSent : 0.0;
         bool normalAlarm = lowSent >= _minLowRatePackets && highSent >= _minHighRatePackets && HighLoss > LowLoss + Math.Max(_lossAlarmFraction, LowLoss / 2.0);
-        bool startupExtreme = State == RateControlState.Startup && lowSent < _minLowRatePackets && highSent >= 100 && HighLoss > _startupExtremeLossFraction;
-        // A loss ratio above the extreme threshold at low offered rate is queue overflow, not a random path loss
-        // that should be answered by sending even faster. Cap loss compensation to the random-loss regime.
-        bool lossCeiling = lowSent >= _minLowRatePackets && LowLoss > _startupExtremeLossFraction;
+        bool startupExtreme = State == RateControlState.Startup && lowSent < _minLowRatePackets && highSent >= 100 && HighLoss > _startupExtremeLossFraction && IsRttInflated();
+        // High loss at a low offered rate is only treated as queue overflow when RTT also shows a standing queue.
+        // A steady 15-25% random-loss path with unchanged RTT must stay in the compensated random-loss regime;
+        // otherwise the controller labels every round congested and the cooldown ramp-down collapses the rate.
+        bool lossCeiling = lowSent >= _minLowRatePackets && LowLoss > _startupExtremeLossFraction && IsRttInflated();
         Congested = normalAlarm || startupExtreme || lossCeiling;
         LossFactor = !Congested && LowLoss > 0 && LowLoss < 1.0 ? Math.Min(1.0 / (1.0 - LowLoss), _maxLossFactor) : 1.0;
     }
@@ -388,10 +406,16 @@ internal sealed class FateRateController : IRateController
         _lastRoundUs += _roundUs;
         if (nowUs - _lastRoundUs > 10 * _roundUs) _lastRoundUs = nowUs;
         Rounds++;
+        bool appLimited = IsApplicationLimited(nowUs);
         ExpireBuckets(nowUs);
-        if (State != RateControlState.Drain) ExpireBandwidth(nowUs);
+        if (!appLimited && State != RateControlState.Drain) ExpireBandwidth(nowUs);
         if (_bestDeliveredBps > 0) _bestDeliveredBps = Math.Max(DeliveredRateMaxBps, _bestDeliveredBps * 0.995);
         RecomputeFate();
+        if (appLimited)
+        {
+            LastTransitionReason = "app-limited";
+            return;
+        }
         if (_cooldownRoundsLeft > 0) _cooldownRoundsLeft--;
         if (_probeCooldownRoundsLeft > 0) _probeCooldownRoundsLeft--;
         switch (State)
@@ -404,7 +428,9 @@ internal sealed class FateRateController : IRateController
                     break;
                 }
                 if (nowUs < _startupHoldUntilUs) break;
-                if (_hasRtt && _srttUs > 0 && _startupFreshDeliveredMaxBps <= 0) break; // wait for fresh feedback
+                // Never compound blind growth before the first RTT/feedback round-trip. At 120-200 ms RTT the
+                // old 50 ms holds multiplied 100 -> 150 -> 225 -> 337 Mbps before any report arrived.
+                if (!_hasRtt || _srttUs <= 0 || _startupFreshDeliveredMaxBps <= 0) break;
                 double startupReference = _startupFreshDeliveredMaxBps > 0 ? _startupFreshDeliveredMaxBps : DeliveredRateMaxBps;
                 if (startupReference > 0 && PacingRateBps > 0 && startupReference < PacingRateBps * _startupSaturationRatio)
                 {
@@ -429,8 +455,27 @@ internal sealed class FateRateController : IRateController
                 }
                 break;
             case RateControlState.Probe:
-                LastTransitionReason = "drain-probe-complete";
-                EnterDrain(1, 4);
+                if (Congested || IsRttInflated())
+                {
+                    LastTransitionReason = "drain-probe-congestion";
+                    EnterDrain(1, 4);
+                    _probeRoundsLeft = 0;
+                }
+                else
+                {
+                    _probeRoundsLeft--;
+                    if (_probeRoundsLeft <= 0)
+                    {
+                        State = RateControlState.Cruise;
+                        LastTransitionReason = "cruise-probe-complete";
+                        _stateRounds = 0;
+                        _cruiseRoundsSinceProbe = 0;
+                        _rttCongestedRounds = 0;
+                        ApplyCruiseWithDeadband();
+                    }
+                    // Otherwise keep the probe pacing until at least one RTT plus report delay has elapsed so
+                    // the delivery filter can observe whether the extra rate found spare capacity.
+                }
                 break;
             case RateControlState.Drain:
                 _drainRounds++;
@@ -467,9 +512,22 @@ internal sealed class FateRateController : IRateController
                     break;
                 }
                 if (Congested && _cooldownRoundsLeft == 0) _cooldownRoundsLeft = _cooldownRounds;
+                // RTT inflation in steady Cruise is a standing-queue signal even when rate-dependent loss does
+                // not fire. Require three consecutive rounds so report-timer jitter and a single late ACK cannot
+                // start a drain; the episode ends after the bounded cooldown instead of resetting every round.
+                if (IsRttInflated()) _rttCongestedRounds++; else _rttCongestedRounds = 0;
+                if (_cooldownRoundsLeft == 0 && _rttCongestedRounds >= 3)
+                {
+                    _cooldownRoundsLeft = _cooldownRounds;
+                    _rttCongestedRounds = 0;
+                    _lastCongestionUs = nowUs;
+                }
                 if (_cooldownRoundsLeft > 0)
                 {
-                    PacingRateBps = Math.Max(DeliveredRateMaxBps > 0 ? DeliveredRateMaxBps * 0.97 * _pacingScale : PacingRateBps * 0.97, _floorBps);
+                    double cooldownBase = DeliveredRateMaxBps > 0
+                        ? DeliveredRateMaxBps * LossFactor * _pacingScale
+                        : PacingRateBps;
+                    PacingRateBps = Math.Max(cooldownBase * 0.97, _floorBps);
                 }
                 else if (++_cruiseRoundsSinceProbe >= _probeIntervalRounds && _probeCooldownRoundsLeft == 0 && DeliveredRateMaxBps > 0)
                 {
@@ -477,11 +535,16 @@ internal sealed class FateRateController : IRateController
                     _stateRounds = 0;
                     _cruiseRoundsSinceProbe = 0;
                     ProbeCount++;
-                    PacingRateBps = Math.Max(DeliveredRateMaxBps * _probeGain, _floorBps);
+                    double probeBase = Math.Max(PacingRateBps, DeliveredRateMaxBps * LossFactor);
+                    PacingRateBps = Math.Max(probeBase * _probeGain, _floorBps);
+                    int probeRounds = _hasRtt && _srttUs > 0
+                        ? (int)Math.Ceiling((_srttUs + 60_000.0) / _roundUs)
+                        : 1;
+                    _probeRoundsLeft = Math.Clamp(probeRounds, 1, 8);
                 }
                 else
                 {
-                    PacingRateBps = CruiseRateBps();
+                    ApplyCruiseWithDeadband();
                 }
                 break;
         }
@@ -506,21 +569,39 @@ internal sealed class FateRateController : IRateController
         _pendingDrainMinRounds = minRounds;
         _pendingDrainMaxRounds = maxRounds;
         _startupHoldUntilUs = 0;
+        _rttCongestedRounds = 0;
         PacingRateBps = DrainRateBps();
     }
 
     private double CruiseRateBps()
     {
-        if (DeliveredRateMaxBps <= 0) return Math.Max(PacingRateBps, _minRateBps);
+        if (DeliveredRateMaxBps <= 0) return Math.Max(PacingRateBps * 0.98, _minRateBps);
         double scale = _pacingScale;
         if (_cfg.AdaptiveParity && !Congested && LowLoss < _cfg.AdaptiveZeroLossBelow) scale = _adaptiveZeroLossPacingScale;
         double rate = DeliveredRateMaxBps * LossFactor * scale;
         return Math.Max(rate, _floorBps);
     }
 
+    private void ApplyCruiseWithDeadband()
+    {
+        double target = CruiseRateBps();
+        // CruiseRateBps applies the safety margin, so re-applying it every round against a delivery estimate
+        // that itself equals offered*(1-loss) compounds 1.2% decay per 50 ms. That turned each 10% probe into
+        // mere maintenance and left startup-drained flows stuck near their post-drain rate at high loss/RTT.
+        // Hold inside a 5% band, only raise when the loss-compensated target rises, and fall when delivery drops.
+        if (target >= PacingRateBps * 0.95)
+        {
+            if (target > PacingRateBps) PacingRateBps = target;
+        }
+        else
+        {
+            PacingRateBps = target;
+        }
+    }
+
     private double DrainRateBps()
     {
-        if (DeliveredRateMaxBps <= 0) return Math.Max(PacingRateBps, _minRateBps);
+        if (DeliveredRateMaxBps <= 0) return Math.Max(PacingRateBps * _drainGain, _floorBps);
         return Math.Max(DeliveredRateMaxBps * _drainGain, _floorBps);
     }
 }

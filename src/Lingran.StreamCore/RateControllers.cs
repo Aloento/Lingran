@@ -12,6 +12,7 @@ internal interface IRateController
     void OnRttSample(long nowUs, long rttUs);
     void AddLossSample(long nowUs, long sentPackets, long lostPackets, bool highRate);
     void OnRound(long nowUs);
+    void OnApplicationLimited(long nowUs, bool applicationLimited);
 }
 
 internal static class RateControllerFactory
@@ -87,6 +88,7 @@ internal sealed class BrutalRateController : IRateController
     }
 
     public void OnRound(long nowUs) { }
+    public void OnApplicationLimited(long nowUs, bool applicationLimited) { }
 }
 
 /// <summary>
@@ -144,6 +146,7 @@ internal sealed class BbrRateController : IRateController
     private long _nextStartupUpdateUs = -1;
     private double _startupBestBps;
     private int _startupStallUpdates;
+    private long _lastApplicationLimitedUs = -1;
 
     public BbrRateController(ProtocolConfig config)
     {
@@ -181,6 +184,18 @@ internal sealed class BbrRateController : IRateController
 
     public void OnBandwidthSample(long nowUs, double bitsPerSecond) { }
 
+    public void OnApplicationLimited(long nowUs, bool applicationLimited)
+    {
+        if (!applicationLimited) return;
+        _lastApplicationLimitedUs = nowUs;
+        _historyHead = 0;
+        _historyCount = 0;
+        _lastFilterSampleUs = -1;
+    }
+
+    private bool IsApplicationLimited(long nowUs) =>
+        _lastApplicationLimitedUs >= 0 && nowUs >= _lastApplicationLimitedUs && nowUs - _lastApplicationLimitedUs <= 2 * _roundUs;
+
     /// <summary>Estimates delivery rate over a smoothed time window (at least 200 ms, about 1.5-2 RTT) from the
     /// receiver's cumulative packet counter. A per-report delta is far too noisy: timer bunching and the sender's
     /// own pacing bursts produce instantaneous spikes well above the physical link, which would make Startup
@@ -190,6 +205,7 @@ internal sealed class BbrRateController : IRateController
         // Packets measured while draining were serialized before the reduction (often while a queue was full).
         // Feeding that backlog drain-rate into the max filter would overestimate the path and re-inflate pacing.
         if (State == RateControlState.Drain) return;
+        if (IsApplicationLimited(nowUs)) return;
         if (_historyCount > 0)
         {
             uint lastPackets = _historyPackets[(_historyHead + _historyCount - 1) % HistoryCapacity];
@@ -423,7 +439,13 @@ internal sealed class BbrRateController : IRateController
         _lastRoundUs += _roundUs;
         if (nowUs - _lastRoundUs > 10 * _roundUs) _lastRoundUs = nowUs;
         Rounds++;
-        ExpireBandwidth(nowUs);
+        bool appLimited = IsApplicationLimited(nowUs);
+        if (!appLimited) ExpireBandwidth(nowUs);
+        if (appLimited && State != RateControlState.Drain)
+        {
+            LastTransitionReason = "app-limited";
+            return;
+        }
         switch (State)
         {
             case RateControlState.Startup:

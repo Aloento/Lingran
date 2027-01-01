@@ -205,7 +205,7 @@ public sealed class WireAndConfigTests
         Assert.Equal(512, config.WindowBlocks);
         Assert.Equal(32L << 20, config.FlowWindowBytes);
         Assert.Equal(28, config.TotalParityRows);
-        Assert.Equal(12, config.InitialBaseParityRows);
+        Assert.Equal(8, config.InitialBaseParityRows);
         Assert.Equal(1408, config.Stride);
         Assert.Equal(1440, config.PacketWireBytes);
         Assert.Equal(28, config.IpUdpHeaderBytes);

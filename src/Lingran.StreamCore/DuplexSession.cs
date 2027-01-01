@@ -283,7 +283,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     private readonly object _gate = new();
     private readonly object _disposeLock = new();
     private readonly CancellationTokenSource _cts = new();
-    private readonly AutoResetEvent _sendSignal = new(false);
+    private readonly SendWaiter _sendSignal = new();
     private readonly Thread _receiveThread;
     private readonly Thread _sendThread;
     private readonly Timer? _reportTimer;
@@ -447,7 +447,6 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
 
     private void SendLoop()
     {
-        int emptySpins = 0;
         int loops = 0;
         while (Volatile.Read(ref _stopping) == 0 && !_cts.IsCancellationRequested)
         {
@@ -557,23 +556,40 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                     Thread.Sleep(1);
                     continue;
                 }
-                emptySpins = 0;
-                if (packetCount == 0) { _sendSignal.WaitOne(1); }
-                else if ((++loops & 63) == 0) Thread.Sleep(0);
+                if ((++loops & 63) == 0) Thread.Sleep(0);
                 continue;
             }
+            int waitUs = 2000;
+            bool spinForTokens = false;
             bool pending;
-            lock (_gate) pending = _sender.HasPendingWork || _writeQueue.Available > 0;
-            if (pending && emptySpins < 128)
+            lock (_gate)
             {
-                emptySpins++;
-                Thread.SpinWait(64);
+                pending = _sender.HasPendingWork || _writeQueue.Available > 0;
+                if (pending)
+                {
+                    waitUs = 1000;
+                    if (_sender.HasPendingWork)
+                    {
+                        double delayMs = _sender.GetPacingWaitMs(NowUs());
+                        if (delayMs > 0)
+                        {
+                            waitUs = Math.Clamp((int)Math.Ceiling(delayMs * 1000.0), 50, 64_000);
+                            // At high pacing rates the refill quantum is the full burst (typically well under
+                            // 1 ms). A waitable-timer wake costs about a millisecond on Windows, so sleeping for
+                            // each burst would cap throughput below the configured rate (~300-400 Mbps in the
+                            // loopback smoke). Low/mid rates wait on the timer and keep CPU low; only sub-750 us
+                            // token deficits spin briefly for the full burst.
+                            spinForTokens = waitUs < 750;
+                        }
+                    }
+                }
             }
-            else
+            if (spinForTokens)
             {
-                emptySpins = 0;
-                _sendSignal.WaitOne(2);
+                Thread.SpinWait(32);
+                continue;
             }
+            _sendSignal.WaitMicroseconds(waitUs);
         }
     }
 

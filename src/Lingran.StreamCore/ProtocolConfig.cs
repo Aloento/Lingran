@@ -90,7 +90,9 @@ public sealed class ProtocolConfig
         if (!AdaptiveParity) return BaseParityRows;
         if (lossEstimate < AdaptiveZeroLossBelow) return 0;
         if (lossEstimate < AdaptiveLowLossBelow) return Math.Min(4, AdaptiveMaxBaseParityRows);
-        if (lossEstimate < AdaptiveMidLossBelow) return Math.Min(12, AdaptiveMaxBaseParityRows);
+        // Mid-loss (2–6%) uses 8 base rows (12.5% overhead) instead of 12 (18.75%): HARQ parity repairs cover the
+        // rare blocks with more than 8 losses, while measured 5% loss improves goodput without decode failures.
+        if (lossEstimate < AdaptiveMidLossBelow) return Math.Min(8, AdaptiveMaxBaseParityRows);
         if (lossEstimate < AdaptiveHighLossBelow) return Math.Min(18, AdaptiveMaxBaseParityRows);
         return AdaptiveMaxBaseParityRows;
     }

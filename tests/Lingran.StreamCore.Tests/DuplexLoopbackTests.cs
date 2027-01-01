@@ -339,7 +339,7 @@ public sealed class DuplexLoopbackTests
             Assert.True(ss.EndAnnounced && ss.EndReceived, $"server stats: {ss}");
             Assert.Equal(0, cs.InvalidPackets + cs.DuplicatePackets + cs.InvalidReports + cs.WindowEvictions);
             Assert.Equal(0, ss.InvalidPackets + ss.DuplicatePackets + ss.InvalidReports + ss.WindowEvictions);
-            Assert.True(mbps >= 1000.0, $"Loopback smoke measured {mbps:F2} Mbps app steady-window over {windowSeconds:F3} s (window {windowBytes} bytes; blocks sent {cs.BlocksSent}, received {ss.BlocksReceived}, recovered {ss.BlocksRecoveredWithFec})");
+            Assert.True(mbps >= 1000.0, $"Loopback smoke measured {mbps:F2} Mbps app steady-window over {windowSeconds:F3} s (window {windowBytes} bytes; blocks sent {cs.BlocksSent}, received {ss.BlocksReceived}, recovered {ss.BlocksRecoveredWithFec}; pacing {cs.PacingRateMbps:F1} Mbps, state {cs.ControlState}/{cs.ControlReason}, delivered max {cs.ControlDeliveredMaxMbps:F1} Mbps, srtt {cs.ControlSrttMs:F1} ms)");
         }
         finally
         {

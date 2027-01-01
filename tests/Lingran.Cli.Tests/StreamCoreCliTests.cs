@@ -116,4 +116,53 @@ public sealed class StreamCoreCliTests
         Assert.Contains("cli.quic_fec_config_invalid", result.StandardError);
         Assert.DoesNotContain("secrets: resolved", result.StandardOutput);
     }
+
+    [Fact]
+    public async Task Check_config_streamcore_accepts_rate_control_flags_and_rejects_invalid_combinations()
+    {
+        using var directory = new CliTempDirectory();
+        string path = directory.WriteConfig(StreamCoreClientDocument());
+
+        CliHarnessResult bbr = await CliHarness.RunAsync(
+            ["check-config", "--config", path, "--streamcore-rate-control", "bbr"]);
+        Assert.Equal(0, bbr.ExitCode);
+        Assert.Equal(string.Empty, bbr.StandardError);
+        Assert.Contains("carrier: StreamCoreV1", bbr.StandardOutput);
+
+        CliHarnessResult brutal = await CliHarness.RunAsync(
+            ["check-config", "--config", path, "--streamcore-rate-control", "brutal", "--streamcore-rate-mbps", "50"]);
+        Assert.Equal(0, brutal.ExitCode);
+        Assert.Equal(string.Empty, brutal.StandardError);
+        Assert.Contains("carrier: StreamCoreV1", brutal.StandardOutput);
+
+        CliHarnessResult missingRate = await CliHarness.RunAsync(
+            ["check-config", "--config", path, "--streamcore-rate-control", "brutal"]);
+        // Command-line usage violations exit 2 (same convention as other malformed flags); config semantic
+        // validation failures above exit 1.
+        Assert.Equal(2, missingRate.ExitCode);
+        Assert.Contains("--streamcore-rate-control brutal requires --streamcore-rate-mbps", missingRate.StandardError);
+
+        CliHarnessResult wrongRate = await CliHarness.RunAsync(
+            ["check-config", "--config", path, "--streamcore-rate-control", "bbr", "--streamcore-rate-mbps", "50"]);
+        Assert.Equal(2, wrongRate.ExitCode);
+        Assert.Contains("--streamcore-rate-mbps is valid only with --streamcore-rate-control brutal", wrongRate.StandardError);
+
+        CliHarnessResult badMode = await CliHarness.RunAsync(
+            ["check-config", "--config", path, "--streamcore-rate-control", "fixed"]);
+        Assert.Equal(2, badMode.ExitCode);
+        Assert.Contains("--streamcore-rate-control must be fate, brutal or bbr", badMode.StandardError);
+    }
+
+    [Fact]
+    public async Task Check_config_rejects_streamcore_rate_flags_for_non_streamcore_profile()
+    {
+        using var directory = new CliTempDirectory();
+        string path = directory.WriteConfig(CliTestConfig.SingleNode());
+        CliHarnessResult result = await CliHarness.RunAsync(
+            ["check-config", "--config", path, "--streamcore-rate-control", "bbr"]);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("cli.streamcore_rate_config_invalid", result.StandardError);
+        Assert.Contains("streamCoreV1", result.StandardError);
+    }
 }

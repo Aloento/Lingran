@@ -103,6 +103,38 @@ public sealed class StreamCoreServerHostTests
     }
 
     [Fact]
+    public async Task Check_config_streamcore_accepts_rate_control_flags_and_rejects_invalid_combinations()
+    {
+        using var workspace = new TestDirectory();
+        (string store, _) = await CreateStoreAsync(workspace);
+        JsonObject document = StreamCoreDocument(store, 443);
+
+        (int bbrExit, string bbrOut, string bbrErr) = await CheckConfigAsync(workspace, document,
+            "--streamcore-rate-control", "bbr");
+        Assert.Equal(0, bbrExit);
+        Assert.Equal(string.Empty, bbrErr);
+        Assert.Contains("check-config: accepted", bbrOut, StringComparison.Ordinal);
+        Assert.Contains("carrier: StreamCoreV1", bbrOut, StringComparison.Ordinal);
+
+        (int brutalExit, string brutalOut, string brutalErr) = await CheckConfigAsync(workspace, document,
+            "--streamcore-rate-control", "brutal", "--streamcore-rate-mbps", "50");
+        Assert.Equal(0, brutalExit);
+        Assert.Equal(string.Empty, brutalErr);
+        Assert.Contains("check-config: accepted", brutalOut, StringComparison.Ordinal);
+
+        (int missingExit, _, string missingErr) = await CheckConfigAsync(workspace, document,
+            "--streamcore-rate-control", "brutal");
+        // ServerHost parse/usage errors exit 2; config semantic validation errors exit 1.
+        Assert.Equal(2, missingExit);
+        Assert.Contains("--streamcore-rate-control brutal requires --streamcore-rate-mbps", missingErr, StringComparison.Ordinal);
+
+        (int wrongExit, _, string wrongErr) = await CheckConfigAsync(workspace, document,
+            "--streamcore-rate-control", "bbr", "--streamcore-rate-mbps", "50");
+        Assert.Equal(2, wrongExit);
+        Assert.Contains("--streamcore-rate-mbps is valid only with --streamcore-rate-control brutal", wrongErr, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Check_config_streamcore_rejects_missing_token_store_without_echoing_its_path()
     {
         using var workspace = new TestDirectory();

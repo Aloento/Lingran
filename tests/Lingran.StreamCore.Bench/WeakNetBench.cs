@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Diagnostics;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Lingran.StreamCore;
@@ -50,6 +51,7 @@ public static class WeakNetBench
         public double BbrProbeGain = 1.10;
         public int BbrFilterMs = 2000;
         public double BbrMargin = 0.04;
+        public bool ProfileNoHash = false;
     }
 
     private static Options Parse(string[] args)
@@ -94,6 +96,7 @@ public static class WeakNetBench
                 case "--json": o.JsonOut = Next(); break;
                 case "--seed": o.Seed = ulong.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--label": o.Label = Next(); break;
+                case "--profile-no-hash": o.ProfileNoHash = true; break;
                 default: throw new ArgumentException("Unknown weaknet option " + k);
             }
         }
@@ -388,6 +391,97 @@ public static class WeakNetBench
         return values[Math.Clamp(idx, 0, values.Length - 1)];
     }
 
+    private static Dictionary<string, double> CaptureThreadCpu(Process process)
+    {
+        var map = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (ProcessThread thread in process.Threads)
+        {
+            try
+            {
+                if (!TryGetThreadCpuSeconds(thread.Id, out double seconds)) continue;
+                string name = TryGetThreadName(thread.Id);
+                map.TryGetValue(name, out double current);
+                map[name] = current + seconds;
+            }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception) { }
+        }
+        return map;
+    }
+
+    private const uint ThreadQueryLimitedInformation = 0x0800;
+    private const uint ThreadQueryInformation = 0x0040;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileTime
+    {
+        public uint Low;
+        public uint High;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetThreadTimes(IntPtr threadHandle, out FileTime creationTime, out FileTime exitTime, out FileTime kernelTime, out FileTime userTime);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenThread(uint desiredAccess, bool inheritHandle, uint threadId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern int GetThreadDescription(IntPtr threadHandle, out IntPtr description);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr memory);
+
+    private static string TryGetThreadName(int threadId)
+    {
+        if (!OperatingSystem.IsWindows()) return "unnamed-threadpool";
+        IntPtr handle = IntPtr.Zero;
+        IntPtr description = IntPtr.Zero;
+        try
+        {
+            handle = OpenThread(ThreadQueryLimitedInformation, false, (uint)threadId);
+            if (handle == IntPtr.Zero) return "unnamed-threadpool";
+            if (GetThreadDescription(handle, out description) < 0 || description == IntPtr.Zero) return "unnamed-threadpool";
+            string? name = Marshal.PtrToStringUni(description);
+            return string.IsNullOrWhiteSpace(name) ? "unnamed-threadpool" : name;
+        }
+        catch
+        {
+            return "unnamed-threadpool";
+        }
+        finally
+        {
+            if (description != IntPtr.Zero) LocalFree(description);
+            if (handle != IntPtr.Zero) CloseHandle(handle);
+        }
+    }
+
+    private static bool TryGetThreadCpuSeconds(int threadId, out double seconds)
+    {
+        seconds = 0;
+        if (!OperatingSystem.IsWindows()) return false;
+        IntPtr handle = OpenThread(ThreadQueryLimitedInformation | ThreadQueryInformation, false, (uint)threadId);
+        if (handle == IntPtr.Zero) return false;
+        try
+        {
+            if (!GetThreadTimes(handle, out _, out _, out FileTime kernel, out FileTime user)) return false;
+            long kernelTicks = ((long)kernel.High << 32) | kernel.Low;
+            long userTicks = ((long)user.High << 32) | user.Low;
+            seconds = (kernelTicks + userTicks) / 10_000_000.0;
+            return seconds > 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
     private static async Task<object> RunOnceAsync(Options o, ProtocolConfig cfg, int runIndex)
     {
         const int MiB = 1024 * 1024;
@@ -414,10 +508,12 @@ public static class WeakNetBench
         long startTick = Stopwatch.GetTimestamp();
         process.Refresh();
         TimeSpan cpuStart = process.TotalProcessorTime;
+        Dictionary<string, double> threadCpuStart = CaptureThreadCpu(process);
         long allocStart = GC.GetTotalAllocatedBytes(precise: false);
         long endTick = 0;
         TimeSpan cpuEnd = default;
         long allocEnd = 0;
+        Dictionary<string, double> threadCpuEnd = new(StringComparer.Ordinal);
         long read = 0;
         int completedChunks = 0;
         bool warmupCaptured = warmupChunks == 0;
@@ -429,7 +525,7 @@ public static class WeakNetBench
         var writer = Task.Run(async () =>
         {
             byte[] buffer = new byte[chunkBytes];
-            using IncrementalHash sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            using IncrementalHash? sha = o.ProfileNoHash ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             for (int i = 0; i < chunkCount; i++)
             {
                 for (int j = 0; j < chunkBytes; j += 8)
@@ -438,24 +534,24 @@ public static class WeakNetBench
                     BitConverter.TryWriteBytes(buffer.AsSpan(j, 8), value);
                 }
                 submitTicks[i] = Stopwatch.GetTimestamp();
-                sha.AppendData(buffer, 0, chunkBytes);
+                if (sha is not null) sha.AppendData(buffer, 0, chunkBytes);
                 await client.Stream.WriteAsync(buffer.AsMemory(0, chunkBytes), cts.Token).ConfigureAwait(false);
             }
-            expectedHash = sha.GetHashAndReset();
+            expectedHash = sha is null ? Array.Empty<byte>() : sha.GetHashAndReset();
             await client.Stream.CompleteWritingAsync(cts.Token).ConfigureAwait(false);
         });
 
         var reader = Task.Run(async () =>
         {
             byte[] buffer = new byte[chunkBytes];
-            using IncrementalHash sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            using IncrementalHash? sha = o.ProfileNoHash ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             long nextBoundary = chunkBytes;
             while (read < totalBytes)
             {
                 int want = (int)Math.Min(chunkBytes, totalBytes - read);
                 int n = await server.Stream.ReadAsync(buffer.AsMemory(0, want), cts.Token).ConfigureAwait(false);
                 if (n <= 0) break;
-                sha.AppendData(buffer, 0, n);
+                if (sha is not null) sha.AppendData(buffer, 0, n);
                 long tick = Stopwatch.GetTimestamp();
                 read += n;
                 while (read >= nextBoundary && completedChunks < chunkCount)
@@ -470,6 +566,7 @@ public static class WeakNetBench
                     startTick = tick;
                     process.Refresh();
                     cpuStart = process.TotalProcessorTime;
+                    threadCpuStart = CaptureThreadCpu(process);
                     allocStart = GC.GetTotalAllocatedBytes(precise: false);
                 }
                 if (read >= totalBytes)
@@ -477,10 +574,11 @@ public static class WeakNetBench
                     endTick = tick;
                     process.Refresh();
                     cpuEnd = process.TotalProcessorTime;
+                    threadCpuEnd = CaptureThreadCpu(process);
                     allocEnd = GC.GetTotalAllocatedBytes(precise: false);
                 }
             }
-            actualHash = sha.GetHashAndReset();
+            actualHash = sha is null ? Array.Empty<byte>() : sha.GetHashAndReset();
             hashComputed = read == totalBytes;
         });
 
@@ -493,6 +591,7 @@ public static class WeakNetBench
             endTick = Stopwatch.GetTimestamp();
             process.Refresh();
             cpuEnd = process.TotalProcessorTime;
+            threadCpuEnd = CaptureThreadCpu(process);
             allocEnd = GC.GetTotalAllocatedBytes(precise: false);
             cts.Cancel();
         }
@@ -506,13 +605,14 @@ public static class WeakNetBench
             endTick = Stopwatch.GetTimestamp();
             process.Refresh();
             cpuEnd = process.TotalProcessorTime;
+            threadCpuEnd = CaptureThreadCpu(process);
             allocEnd = GC.GetTotalAllocatedBytes(precise: false);
         }
         StreamCoreSessionStats clientStats = client.GetStats();
         StreamCoreSessionStats serverStats = server.GetStats();
         object networkSnapshot = network.Snapshot();
         bool exact = read == totalBytes;
-        bool hashOk = hashComputed && expectedHash.Length > 0 && actualHash.AsSpan().SequenceEqual(expectedHash);
+        bool hashOk = o.ProfileNoHash || (hashComputed && expectedHash.Length > 0 && actualHash.AsSpan().SequenceEqual(expectedHash));
         if (error.Length == 0 && !exact) error = "short read";
         if (error.Length == 0 && !hashOk) error = "sha256 mismatch";
         try { await client.DisposeAsync().ConfigureAwait(false); } catch { }
@@ -528,6 +628,18 @@ public static class WeakNetBench
         double p50 = Percentile(completionTicks.Skip(warmupChunks).Select((t, i) => (t - submitTicks[i + warmupChunks]) * 1000.0 / freq).Where(v => v > 0).ToArray(), 0.50);
         double max = Percentile(completionTicks.Skip(warmupChunks).Select((t, i) => (t - submitTicks[i + warmupChunks]) * 1000.0 / freq).Where(v => v > 0).ToArray(), 1.0);
         bool valid = error.Length == 0 && exact && hashOk && windowBytes > 0 && windowSeconds > 0 && hasAllCompletions;
+        var threadCpu = new Dictionary<string, double>(StringComparer.Ordinal);
+        double threadCpuMeasured = 0;
+        foreach (var pair in threadCpuEnd)
+        {
+            threadCpuStart.TryGetValue(pair.Key, out double before);
+            double delta = Math.Max(0, pair.Value - before);
+            if (delta > 0)
+            {
+                threadCpu[pair.Key] = delta;
+                threadCpuMeasured += delta;
+            }
+        }
         return new
         {
             run = runIndex,
@@ -537,6 +649,7 @@ public static class WeakNetBench
             error,
             exactBytes = exact,
             sha256Match = hashOk,
+            sha256Skipped = o.ProfileNoHash,
             bytesRead = read,
             totalBytes,
             windowBytes,
@@ -548,6 +661,8 @@ public static class WeakNetBench
             cpuSecondsPerGiB = windowBytes > 0 ? cpuSeconds / (windowBytes / (double)(1L << 30)) : 0.0,
             allocMiB = (allocEnd - allocStart) / (double)MiB,
             allocBytesPerGiB = windowBytes > 0 ? (allocEnd - allocStart) / (double)windowBytes : 0.0,
+            threadCpuSeconds = threadCpu,
+            threadCpuMeasuredSeconds = threadCpuMeasured,
             latencyP50Ms = p50,
             latencyP95Ms = p95,
             latencyMaxMs = max,

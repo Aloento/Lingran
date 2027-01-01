@@ -263,22 +263,26 @@ public sealed class RateControlTests
     }
 
     [Fact]
-    public void Fate_QueueLossAboveCeilingIsCongestionNotCompensated()
+    public void Fate_QueueLossWithRttInflationIsCongestionNotCompensated()
     {
         var cfg = FateConfig();
         cfg.Validate();
         var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
         long now = 0; double packets = 0;
-        for (int i = 0; i < 80; i++) FeedFateStep(c, ref now, ref packets, 100e6, 20_000);
-        for (int i = 0; i < 8; i++)
+        for (int i = 0; i < 80 && c.State != RateControlState.Cruise; i++)
+            FeedFateStep(c, ref now, ref packets, 100e6, 20_000);
+        Assert.Equal(RateControlState.Cruise, c.State);
+        bool sawCongested = false;
+        for (int i = 0; i < 10; i++)
         {
             now += 120_000;
+            c.OnRttSample(now, 80_000);
             c.AddLossSample(now, 400, 150, false);
+            sawCongested |= c.Congested;
             c.OnDeliveryCounters(now, (uint)packets);
-            c.OnRttSample(now, 20_000);
             c.OnRound(now);
         }
-        Assert.True(c.Congested, "25% low-rate loss must be treated as queue congestion");
+        Assert.True(sawCongested, "25% low-rate loss with an inflated RTT must be treated as queue congestion");
         Assert.Equal(1.0, c.LossFactor);
     }
 
@@ -290,13 +294,14 @@ public sealed class RateControlTests
         var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
         long now = 0; double packets = 0;
         for (int i = 0; i < 80; i++) FeedFateStep(c, ref now, ref packets, 100e6, 20_000);
-        // Enter Probe by running Cruise, then the Probe round always drains (even without loss).
-        RateControlState entered = c.State;
-        for (int i = 0; i < 40 && c.State != RateControlState.Drain; i++)
+        // Enter Probe in lossless Cruise, then make the probe see RTT inflation so it drains.
+        for (int i = 0; i < 200 && c.State != RateControlState.Probe; i++)
         {
             FeedFateStep(c, ref now, ref packets, 100e6, 20_000);
-            entered = c.State;
         }
+        Assert.Equal(RateControlState.Probe, c.State);
+        now += 10_000;
+        c.OnRttSample(now, 200_000);
         Assert.Equal(RateControlState.Drain, c.State);
         for (int i = 0; i < 4; i++)
         {
@@ -313,6 +318,115 @@ public sealed class RateControlTests
             FeedFateStep(c, ref now, ref packets, 100e6, 20_000);
             if (recoveredRound is null && c.PacingRateBps >= 60e6 && c.DeliveredRateMaxBps >= 60e6) recoveredRound = i;
         }
+    }
+
+    [Fact]
+    public void Fate_PersistentTwentyPercentRandomLossAtStableRttDoesNotCollapse()
+    {
+        var cfg = FateConfig();
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0; double maxPace = 0;
+        for (int i = 0; i < 400; i++)
+        {
+            now += 50_000;
+            double offered = Math.Min(c.PacingRateBps, 100e6);
+            double sent = offered * 0.05 / 8.0 / Wire;
+            packets += sent * 0.8;
+            c.OnDeliveryCounters(now, (uint)packets);
+            c.AddLossSample(now, Math.Max(1, (long)Math.Round(sent)), (long)Math.Round(sent * 0.2), false);
+            c.OnRttSample(now, 20_000);
+            c.OnRound(now);
+            maxPace = Math.Max(maxPace, c.PacingRateBps);
+        }
+        Assert.InRange(c.LowLoss, 0.12, 0.28);
+        Assert.InRange(c.LossFactor, 1.10, 1.50);
+        Assert.False(c.Congested);
+        Assert.True(c.PacingRateBps >= 35e6, $"20% random loss collapsed pacing to {c.PacingRateBps / 1e6:F1} Mbps");
+        Assert.True(c.DeliveredRateMaxBps >= 28e6, $"20% random loss collapsed delivery to {c.DeliveredRateMaxBps / 1e6:F1} Mbps");
+        Assert.True(maxPace <= 200e6, $"unbounded pacing on 20% loss: {maxPace / 1e6:F1} Mbps");
+    }
+
+    [Fact]
+    public void Fate_StartupDoesNotGrowBeforeFirstRttFeedback()
+    {
+        var cfg = FateConfig(initialMbps: 100.0);
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0;
+        for (int i = 0; i < 20; i++)
+        {
+            now += 50_000;
+            packets += 100e6 * 0.05 / 8.0 / Wire;
+            c.OnDeliveryCounters(now, (uint)packets);
+            c.OnRound(now);
+        }
+        Assert.Equal(100e6, c.PacingRateBps, 6);
+        Assert.Equal(RateControlState.Startup, c.State);
+    }
+
+    [Fact]
+    public void Fate_ApplicationLimitedTailFreezesPacingAndResumes()
+    {
+        var cfg = FateConfig();
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0;
+        for (int i = 0; i < 120; i++) FeedFateStep(c, ref now, ref packets, 100e6, 20_000);
+        double beforePace = c.PacingRateBps;
+        Assert.True(beforePace >= 50e6, $"precondition pace={beforePace / 1e6:F1}");
+        for (int i = 0; i < 60; i++)
+        {
+            now += 50_000;
+            packets += 0.2e6 * 0.05 / 8.0 / Wire;
+            c.OnApplicationLimited(now, true);
+            c.OnDeliveryCounters(now, (uint)packets);
+            c.OnRttSample(now, 45_000);
+            c.OnRound(now);
+        }
+        Assert.Equal(beforePace, c.PacingRateBps, 6);
+        Assert.True(c.DeliveredRateMaxBps > 0, "application-limited tail must keep the last delivery estimate");
+        for (int i = 0; i < 80; i++) FeedFateStep(c, ref now, ref packets, 100e6, 20_000);
+        Assert.True(c.PacingRateBps >= 60e6, $"resume pace={c.PacingRateBps / 1e6:F1}");
+        Assert.True(c.DeliveredRateMaxBps >= 60e6, $"resume delivered={c.DeliveredRateMaxBps / 1e6:F1}");
+    }
+
+    [Fact]
+    public void Bbr_ApplicationLimitedTailFreezesPacingAndResumes()
+    {
+        var cfg = BbrConfig();
+        cfg.Validate();
+        var c = Assert.IsType<BbrRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0;
+        for (int i = 0; i < 240; i++) FeedBbrStep(c, cfg, ref now, ref packets, 100e6, 20_000, 0.05);
+        double beforePace = c.PacingRateBps;
+        RateControlState beforeState = c.State;
+        for (int i = 0; i < 60; i++)
+        {
+            now += 50_000;
+            packets += 0.2e6 * 0.05 / 8.0 / Wire;
+            c.OnApplicationLimited(now, true);
+            c.OnDeliveryCounters(now, (uint)packets);
+            c.OnRttSample(now, 20_000);
+            c.OnRound(now);
+        }
+        Assert.Equal(beforePace, c.PacingRateBps, 6);
+        Assert.Equal(beforeState, c.State);
+        for (int i = 0; i < 80; i++) FeedBbrStep(c, cfg, ref now, ref packets, 100e6, 20_000, 0.05);
+        Assert.True(c.PacingRateBps >= 60e6, $"resume pace={c.PacingRateBps / 1e6:F1}");
+    }
+
+    [Fact]
+    public void AdaptiveFecMidLossUsesEightRowsAndHighLossKeepsProtection()
+    {
+        var cfg = new ProtocolConfig();
+        cfg.Validate();
+        Assert.Equal(0, cfg.BaseRowsForLoss(0.0));
+        Assert.Equal(4, cfg.BaseRowsForLoss(0.01));
+        Assert.Equal(8, cfg.BaseRowsForLoss(0.05));
+        Assert.Equal(18, cfg.BaseRowsForLoss(0.10));
+        Assert.Equal(20, cfg.BaseRowsForLoss(0.20));
+        Assert.Equal(8, cfg.InitialBaseParityRows);
     }
 
     [Fact]
