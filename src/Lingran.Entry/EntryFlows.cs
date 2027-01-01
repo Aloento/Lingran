@@ -78,6 +78,16 @@ internal interface IEntryUdpFlowInlineReceive
     ValueTask<EntryDatagram?> ReceiveInlineAsync(CancellationToken cancellationToken = default);
 }
 
+/// <summary>
+/// Optional non-waiting drain capability used by the Linux relay send batching path. A returned datagram follows
+/// the normal single-reader lifetime: it stays valid only until the next receive or drain call. Returning false
+/// means no datagram is queued now; the caller must await the normal inline receive for the next item.
+/// </summary>
+internal interface IEntryUdpFlowBatchReceive
+{
+    bool TryReceiveOne(out EntryDatagram datagram);
+}
+
 /// <summary>Machine-readable reason a dispatcher rejected or could not open a flow.</summary>
 public enum EntryFlowFailure
 {

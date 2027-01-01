@@ -57,6 +57,7 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
     private int _disposed;
     private int _closing;
     private MsQuicConnection? _connection;
+    private long _udpTelemetryId;
     private MsQuicStream? _admissionStream;
     private Http3ExitClient? _http3;
     private LookHttp3ExitClient? _lookHttp3;
@@ -514,29 +515,38 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
         if (!QuicStreamDatagramProtocol.TryDecodeDatagram(datagram, out uint flowId, out int payloadOffset))
         {
             Interlocked.Increment(ref _datagramIngressDropped);
+            Interlocked.Increment(ref UdpRuntimeCounters.ClientIngressDropped);
             return;
         }
         ReadOnlySpan<byte> payload = datagram[payloadOffset..];
         if (payload.Length > _options.UdpOptions.MaxDatagramPayloadBytes)
         {
             Interlocked.Increment(ref _datagramIngressDropped);
+            Interlocked.Increment(ref UdpRuntimeCounters.ClientIngressDropped);
             return;
         }
         if (_udpFlows.TryGetValue(flowId, out QuicStreamUdpFlow? flow))
         {
             if (flow.OnDatagram(payload, out bool droppedOldest))
             {
-                if (droppedOldest) Interlocked.Increment(ref _datagramQueueDropped);
+                if (droppedOldest)
+                {
+                    Interlocked.Increment(ref _datagramQueueDropped);
+                    Interlocked.Increment(ref UdpRuntimeCounters.ClientQueueDropped);
+                }
                 Interlocked.Increment(ref _datagramReceived);
+                Interlocked.Increment(ref UdpRuntimeCounters.ClientIngressReceived);
             }
             else
             {
                 Interlocked.Increment(ref _datagramIngressDropped);
+                Interlocked.Increment(ref UdpRuntimeCounters.ClientIngressDropped);
             }
         }
         else
         {
             Interlocked.Increment(ref _datagramIngressDropped);
+            Interlocked.Increment(ref UdpRuntimeCounters.ClientIngressDropped);
         }
     }
 
@@ -565,6 +575,7 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
         }
         _udpFlows.Clear();
         MsQuicConnection? connection = Interlocked.Exchange(ref _connection, null);
+        UdpRuntimeTelemetry.Unregister(Interlocked.Exchange(ref _udpTelemetryId, 0));
         MsQuicStream? admission = Interlocked.Exchange(ref _admissionStream, null);
         Http3ExitClient? http3 = _http3;
         _http3 = null;
@@ -800,6 +811,7 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
             }
 
             _connection = candidate;
+            _udpTelemetryId = UdpRuntimeTelemetry.Register(candidate, "client");
             _admissionStream = admission;
             _fecProfile = fecProfile;
             _udpFecProfile = udpFecProfile;

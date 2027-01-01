@@ -176,6 +176,35 @@ internal sealed class UdpDatagramQueue
     internal ValueTask<EntryDatagram?> ReceiveAsync(CancellationToken cancellationToken, bool allowInlineContinuation)
         => ReceiveCore(cancellationToken, allowInlineContinuation);
 
+    /// <summary>Non-waiting single-reader drain used to fill one Linux sendmmsg batch; returns false when no datagram is queued.</summary>
+    internal bool TryReceiveOne(out EntryDatagram datagram)
+    {
+        byte[]? returnToPool = null;
+        EntryDatagram? item = null;
+        lock (_gate)
+        {
+            if (_waitPending)
+            {
+                datagram = default;
+                return false;
+            }
+            if (_delivered is { } previous)
+            {
+                _delivered = null;
+                if (TryGetBuffer(previous, out byte[]? previousBuffer))
+                    returnToPool = ReleaseBufferLocked(previousBuffer);
+            }
+            if (_count > 0)
+            {
+                item = PopLocked();
+                _delivered = item;
+            }
+        }
+        if (returnToPool is not null) ArrayPool<byte>.Shared.Return(returnToPool);
+        datagram = item.GetValueOrDefault();
+        return item is not null;
+    }
+
     private ValueTask<EntryDatagram?> ReceiveCore(CancellationToken cancellationToken, bool allowInlineContinuation)
     {
         cancellationToken.ThrowIfCancellationRequested();

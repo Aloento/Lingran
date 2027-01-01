@@ -153,6 +153,9 @@ public sealed partial class EntryServer
         private int _cachedHeaderLength;
         private UdpFlowState? _cachedState;
         private IPEndPoint? _pinnedClient;
+        private UdpRelayEndpointKey _pinnedKey;
+        private bool _hasPinnedKey;
+        private LinuxUdpRelayBatch? _linuxBatch;
 
         public Socks5UdpAssociation(
             EntryServer server,
@@ -172,6 +175,23 @@ public sealed partial class EntryServer
             _downloadLimiter = server._options.MaxDownloadBytesPerSecond > 0
                 ? new EntryBandwidthLimiter(server._options.MaxDownloadBytesPerSecond, server._timeProvider)
                 : null;
+            Interlocked.Increment(ref UdpRelayTelemetryCounters.AssociationsStarted);
+            Interlocked.Increment(ref UdpRelayTelemetryCounters.AssociationsActive);
+            LinuxUdpRelayBatch? linuxBatch = LinuxUdpRelayBatch.TryCreate(udp, server._options.MaxUdpDatagramBytes);
+            if (linuxBatch is not null)
+            {
+                try
+                {
+                    // SO_RCVTIMEO lets the raw recvmmsg loop wake at least every 100 ms to observe cancellation.
+                    udp.ReceiveTimeout = LinuxUdpRelayBatch.ReceiveTimeoutMs;
+                    _linuxBatch = linuxBatch;
+                }
+                catch (SocketException)
+                {
+                    linuxBatch.Dispose();
+                    Interlocked.Increment(ref UdpRelayTelemetryCounters.LinuxBatchFallbacks);
+                }
+            }
         }
 
         public async Task RunAsync(Socket control, EntryBufferedReader reader, CancellationToken cancellationToken)
@@ -179,7 +199,12 @@ public sealed partial class EntryServer
             using var associationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             CancellationToken token = associationCancellation.Token;
             Task controlTask = DiscardControlAsync(reader, token);
-            Task datagramTask = ReceiveDatagramsAsync(token);
+            bool rawBatchReceive = _linuxBatch is not null;
+            // The raw Linux receive loop blocks in recvmmsg for up to 100 ms; run it on its own task so
+            // RunAsync returns to its control-task wait before any blocking receive begins.
+            Task datagramTask = rawBatchReceive
+                ? Task.Factory.StartNew(() => ReceiveDatagramsLinuxBatchAsync(_linuxBatch!, token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()
+                : ReceiveDatagramsAsync(token);
             try
             {
                 await Task.WhenAny(controlTask, datagramTask).ConfigureAwait(false);
@@ -188,18 +213,34 @@ public sealed partial class EntryServer
             finally
             {
                 associationCancellation.Cancel();
-                // The receiver no longer passes a cancellation token to every socket call; closing the
-                // UDP socket wakes a pending receive with OperationAborted/direct completion during teardown.
-                try { _udp.Dispose(); } catch (Exception) { }
+                // Managed receive: closing the socket wakes a pending SAEA immediately.
+                if (!rawBatchReceive)
+                {
+                    try { _udp.Dispose(); } catch (Exception) { }
+                }
+                // Raw receive wakes on SO_RCVTIMEO within 100 ms or on cancellation; never wait forever.
+                Task inputs = Task.WhenAll(controlTask, datagramTask);
+                bool inputCompleted = false;
                 try
                 {
-                    await Task.WhenAll(controlTask, datagramTask).ConfigureAwait(false);
+                    Task finished = await Task.WhenAny(inputs, Task.Delay(1000)).ConfigureAwait(false);
+                    inputCompleted = ReferenceEquals(finished, inputs);
+                    if (inputCompleted) await inputs.ConfigureAwait(false);
                 }
                 catch
                 {
+                    inputCompleted = inputs.IsCompleted;
                 }
-
-                await CleanupAsync().ConfigureAwait(false);
+                if (!inputCompleted && rawBatchReceive)
+                    Interlocked.Increment(ref UdpRelayTelemetryCounters.RawCleanupTimeouts);
+                await CleanupAsync(LinuxUdpRelayBatch.PumpDrainTimeoutMs, canDisposeBatch: inputCompleted).ConfigureAwait(false);
+                if (rawBatchReceive && inputCompleted)
+                {
+                    // Pumps already drained/bounded above and the raw recvmmsg loop returned; closing the socket
+                    // now cannot invalidate an in-flight syscall. If the input loop timed out, the outer
+                    // association owner closes the socket after RunAsync returns (bounded cleanup never hangs).
+                    try { _udp.Dispose(); } catch (Exception) { }
+                }
             }
         }
 
@@ -279,15 +320,29 @@ public sealed partial class EntryServer
                         break;
                     int receivedBytes = receiveArgs.BytesTransferred;
                     if (receivedBytes > _server._options.MaxUdpDatagramBytes)
+                    {
+                        Interlocked.Increment(ref UdpRelayTelemetryCounters.OversizeDropped);
                         continue;
+                    }
                     if (receiveArgs.RemoteEndPoint is not IPEndPoint remoteEndPoint)
                         continue;
                     if (!AddressesEqualFast(remoteEndPoint.Address, _tcpPeer.Address, compareScope: true))
+                    {
+                        Interlocked.Increment(ref UdpRelayTelemetryCounters.SourceRejected);
                         continue;
+                    }
                     if (_requestedClientPort != 0 && remoteEndPoint.Port != _requestedClientPort)
+                    {
+                        Interlocked.Increment(ref UdpRelayTelemetryCounters.SourceRejected);
                         continue;
+                    }
                     if (_pinnedClient is { } pinned && !SameEndpoint(remoteEndPoint, pinned))
+                    {
+                        Interlocked.Increment(ref UdpRelayTelemetryCounters.SourceRejected);
                         continue;
+                    }
+                    Interlocked.Increment(ref UdpRelayTelemetryCounters.DatagramsFromClient);
+                    Interlocked.Add(ref UdpRelayTelemetryCounters.BytesFromClient, receivedBytes);
 
                     UdpFlowState? state;
                     int payloadOffset;
@@ -301,17 +356,24 @@ public sealed partial class EntryServer
                     {
                         state = cachedState;
                         payloadOffset = _cachedHeaderLength;
+                        Interlocked.Increment(ref UdpRelayTelemetryCounters.HeaderCacheHits);
                     }
                     else
                     {
+                        Interlocked.Increment(ref UdpRelayTelemetryCounters.HeaderCacheMisses);
                         if (!Socks5Codec.TryParseUdpDatagram(receiveBuffer.AsSpan(0, receivedBytes), out EntryDestination? destination, out payloadOffset)
                             || destination is null)
                         {
+                            Interlocked.Increment(ref UdpRelayTelemetryCounters.MalformedDropped);
                             continue;
                         }
 
                         if (_pinnedClient is null)
+                        {
                             _pinnedClient = remoteEndPoint;
+                            _pinnedKey = UdpRelayEndpointKey.FromEndPoint(remoteEndPoint);
+                            _hasPinnedKey = true;
+                        }
 
                         state = await GetOrCreateFlowAsync(destination, remoteEndPoint, cancellationToken).ConfigureAwait(false);
                         if (state is null || state.Flow is null || Volatile.Read(ref state.Closed) != 0)
@@ -368,6 +430,143 @@ public sealed partial class EntryServer
             internal void Complete() => Source.SetResult(true);
         }
 
+        /// <summary>
+        /// Linux-only relay receive loop: one recvmmsg fills up to 16 datagrams (and their source sockaddrs),
+        /// source filtering and the steady SOCKS5 header cache stay allocation-free, and the payload is copied
+        /// into one reusable managed buffer only when handing it to the transport flow (which requires Memory).
+        /// </summary>
+        private async Task ReceiveDatagramsLinuxBatchAsync(LinuxUdpRelayBatch batch, CancellationToken cancellationToken)
+        {
+            UdpRelayEndpointKey peerKey = UdpRelayEndpointKey.FromEndPoint(new IPEndPoint(_tcpPeer.Address, _requestedClientPort));
+            byte[] uploadBuffer = ArrayPool<byte>.Shared.Rent(_server._options.MaxUdpDatagramBytes);
+            byte[] datagramBuffer = ArrayPool<byte>.Shared.Rent(_server._options.MaxUdpDatagramBytes);
+            try
+            {
+                while (!cancellationToken.IsCancellationRequested)
+                {
+                    int batchCount;
+                    try
+                    {
+                        batchCount = batch.ReceiveBatch(cancellationToken);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        break;
+                    }
+                    catch
+                    {
+                        break;
+                    }
+                    if (batchCount == 0) continue;
+
+                    for (int i = 0; i < batchCount && !cancellationToken.IsCancellationRequested; i++)
+                    {
+                        if (!batch.RemoteKeyValid(i))
+                        {
+                            Interlocked.Increment(ref UdpRelayTelemetryCounters.SourceRejected);
+                            continue;
+                        }
+                        int datagramLength;
+                        UdpRelayEndpointKey remoteKey;
+                        {
+                            ReadOnlySpan<byte> received = batch.ReceivedSpan(i, out remoteKey, out _);
+                            datagramLength = received.Length;
+                            if (datagramLength > _server._options.MaxUdpDatagramBytes)
+                            {
+                                Interlocked.Increment(ref UdpRelayTelemetryCounters.OversizeDropped);
+                                continue;
+                            }
+                            received.CopyTo(datagramBuffer.AsSpan());
+                        }
+                        if (_hasPinnedKey)
+                        {
+                            if (!remoteKey.Equals(_pinnedKey))
+                            {
+                                Interlocked.Increment(ref UdpRelayTelemetryCounters.SourceRejected);
+                                continue;
+                            }
+                        }
+                        else if (!remoteKey.MatchesPeer(peerKey, _requestedClientPort))
+                        {
+                            Interlocked.Increment(ref UdpRelayTelemetryCounters.SourceRejected);
+                            continue;
+                        }
+                        Interlocked.Increment(ref UdpRelayTelemetryCounters.DatagramsFromClient);
+                        Interlocked.Add(ref UdpRelayTelemetryCounters.BytesFromClient, datagramLength);
+
+                        UdpFlowState? state;
+                        int payloadOffset;
+                        if (_cachedState is { } cachedState
+                            && _cachedHeaderLength > 0
+                            && datagramLength >= _cachedHeaderLength
+                            && datagramBuffer.AsSpan(0, _cachedHeaderLength).SequenceEqual(_cachedHeader.AsSpan(0, _cachedHeaderLength)))
+                        {
+                            state = cachedState;
+                            payloadOffset = _cachedHeaderLength;
+                            Interlocked.Increment(ref UdpRelayTelemetryCounters.HeaderCacheHits);
+                        }
+                        else
+                        {
+                            Interlocked.Increment(ref UdpRelayTelemetryCounters.HeaderCacheMisses);
+                            if (!Socks5Codec.TryParseUdpDatagram(datagramBuffer.AsSpan(0, datagramLength), out EntryDestination? destination, out payloadOffset)
+                                || destination is null)
+                            {
+                                Interlocked.Increment(ref UdpRelayTelemetryCounters.MalformedDropped);
+                                continue;
+                            }
+                            IPEndPoint remoteEndPoint;
+                            if (!_hasPinnedKey)
+                            {
+                                remoteEndPoint = remoteKey.ToEndPoint();
+                                _pinnedClient = remoteEndPoint;
+                                _pinnedKey = remoteKey;
+                                _hasPinnedKey = true;
+                                batch.ConfigureSendDestination(remoteEndPoint);
+                            }
+                            else
+                            {
+                                remoteEndPoint = _pinnedClient!;
+                            }
+                            state = await GetOrCreateFlowAsync(destination, remoteEndPoint, cancellationToken).ConfigureAwait(false);
+                            if (state is null || state.Flow is null || Volatile.Read(ref state.Closed) != 0)
+                                continue;
+                            if (payloadOffset <= _cachedHeader.Length)
+                            {
+                                datagramBuffer.AsSpan(0, payloadOffset).CopyTo(_cachedHeader);
+                                _cachedHeaderLength = payloadOffset;
+                                _cachedState = state;
+                            }
+                        }
+
+                        if (state is null || state.Flow is null || Volatile.Read(ref state.Closed) != 0)
+                            continue;
+                        IEntryUdpFlow flow = state.Flow;
+                        int payloadLength = datagramLength - payloadOffset;
+                        datagramBuffer.AsSpan(payloadOffset, payloadLength).CopyTo(uploadBuffer);
+                        try
+                        {
+                            if (_uploadLimiter is not null)
+                                await _uploadLimiter.AcquireAsync(payloadLength, cancellationToken).ConfigureAwait(false);
+                            await flow.SendAsync(uploadBuffer.AsMemory(0, payloadLength), cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                            break;
+                        }
+                        catch
+                        {
+                            Volatile.Write(ref state.Closed, 1);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(uploadBuffer);
+                ArrayPool<byte>.Shared.Return(datagramBuffer);
+            }
+        }
+
         private async ValueTask<UdpFlowState?> GetOrCreateFlowAsync(
             EntryDestination destination,
             IPEndPoint remoteEndPoint,
@@ -376,7 +575,11 @@ public sealed partial class EntryServer
             if (_flows.TryGetValue(destination, out UdpFlowState? existing))
                 return existing;
             if (_flows.Count >= _server._options.MaxUdpFlowsPerAssociation)
+            {
+                Interlocked.Increment(ref UdpRelayTelemetryCounters.FlowFailures);
                 return null;
+            }
+            Interlocked.Increment(ref UdpRelayTelemetryCounters.FlowDispatches);
 
             IPEndPoint requestSource = NormalizeEndPoint(remoteEndPoint);
             var request = new EntryFlowRequest(
@@ -390,6 +593,7 @@ public sealed partial class EntryServer
             byte[] header = Socks5Codec.BuildUdpHeader(destination);
             if (flow is null)
             {
+                Interlocked.Increment(ref UdpRelayTelemetryCounters.FlowFailures);
                 // Remember a failed destination for the life of the association. It consumes one
                 // slot so a failure cannot be retried into an amplification or dial loop.
                 var failed = new UdpFlowState(destination, header, null);
@@ -417,6 +621,11 @@ public sealed partial class EntryServer
             IEntryUdpFlow flow = state.Flow!;
             IEntryUdpFlowInlineReceive? inlineFlow = flow as IEntryUdpFlowInlineReceive;
             int headerLength = state.Header.Length;
+            if (inlineFlow is not null && _downloadLimiter is null && _linuxBatch is { } linuxBatch)
+            {
+                await PumpFlowLinuxBatchAsync(state, inlineFlow, linuxBatch, cancellationToken).ConfigureAwait(false);
+                return;
+            }
             byte[] packet = ArrayPool<byte>.Shared.Rent(_server._options.MaxUdpDatagramBytes);
             // Reusing one send operation avoids per-datagram awaitable and endpoint allocations on the
             // return path. The pump handles one datagram at a time and socket datagrams are atomic.
@@ -465,6 +674,8 @@ public sealed partial class EntryServer
                         throw new SocketException((int)sendArgs.SocketError);
                     if (sendArgs.BytesTransferred != packetLength)
                         throw new IOException("The UDP relay socket did not send the complete datagram.");
+                    Interlocked.Increment(ref UdpRelayTelemetryCounters.DatagramsToClient);
+                    Interlocked.Add(ref UdpRelayTelemetryCounters.BytesToClient, packetLength);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -482,7 +693,7 @@ public sealed partial class EntryServer
             }
         }
 
-        private async Task CleanupAsync()
+        private async Task CleanupAsync(int timeoutMs, bool canDisposeBatch)
         {
             var pumps = new List<Task>(_allFlows.Count);
             foreach (UdpFlowState state in _allFlows)
@@ -491,25 +702,119 @@ public sealed partial class EntryServer
                     pumps.Add(pump);
             }
 
+            bool pumpsCompleted = true;
             if (pumps.Count > 0)
             {
-                try
+                Task all = Task.WhenAll(pumps);
+                Task finished = await Task.WhenAny(all, Task.Delay(timeoutMs)).ConfigureAwait(false);
+                pumpsCompleted = ReferenceEquals(finished, all);
+                if (pumpsCompleted)
                 {
-                    await Task.WhenAll(pumps).ConfigureAwait(false);
+                    try { await all.ConfigureAwait(false); } catch { }
                 }
-                catch
+                else
                 {
+                    Interlocked.Increment(ref UdpRelayTelemetryCounters.RawCleanupTimeouts);
                 }
             }
 
-            foreach (UdpFlowState state in _allFlows)
+            if (pumpsCompleted)
             {
-                if (state.Flow is not null)
-                    await DisposeUdpFlowQuietlyAsync(state.Flow).ConfigureAwait(false);
+                foreach (UdpFlowState state in _allFlows)
+                {
+                    if (state.Flow is not null)
+                        await DisposeUdpFlowQuietlyAsync(state.Flow).ConfigureAwait(false);
+                }
             }
 
             _flows.Clear();
             _allFlows.Clear();
+            if (_linuxBatch is { } linuxBatch)
+            {
+                _linuxBatch = null;
+                if (pumpsCompleted && canDisposeBatch)
+                {
+                    linuxBatch.Dispose();
+                }
+                else
+                {
+                    // Fail-safe: never free native buffers or flow state still referenced by a timed-out
+                    // pump/receive. The outer owner closes the socket; the orphaned batch memory is an
+                    // intentional bounded-cleanup leak rather than a use-after-free or an unbounded wait.
+                    Interlocked.Increment(ref UdpRelayTelemetryCounters.LinuxBatchAbandoned);
+                }
+            }
+            Interlocked.Increment(ref UdpRelayTelemetryCounters.RelaysClosed);
+            Interlocked.Decrement(ref UdpRelayTelemetryCounters.AssociationsActive);
+        }
+
+        /// <summary>
+        /// Linux-only return path: drain up to one batch of already-queued flow datagrams and send them to the
+        /// pinned client endpoint with one sendmmsg under the association send gate. State.Header belongs to the
+        /// flow, so multiple flows can share one batch safely; the 100 ms recvmmsg wakeup and cancellation token
+        /// bound the first wait. The archive/header queue lifetime is unchanged: each payload is copied into the
+        /// batch slot before the next drain call releases its pooled buffer.
+        /// </summary>
+        private async Task PumpFlowLinuxBatchAsync(
+            UdpFlowState state,
+            IEntryUdpFlowInlineReceive inlineFlow,
+            LinuxUdpRelayBatch batch,
+            CancellationToken cancellationToken)
+        {
+            IEntryUdpFlowBatchReceive? drain = state.Flow as IEntryUdpFlowBatchReceive;
+            int headerLength = state.Header.Length;
+            int maxDatagramBytes = _server._options.MaxUdpDatagramBytes;
+            try
+            {
+                while (!cancellationToken.IsCancellationRequested)
+                {
+                    EntryDatagram? datagram;
+                    try
+                    {
+                        datagram = await inlineFlow.ReceiveInlineAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        break;
+                    }
+                    if (datagram is null) break;
+                    EntryDatagram current = datagram.Value;
+                    int sentCount = 0;
+                    int sentBytes = 0;
+                    lock (batch.SendGate)
+                    {
+                        while (true)
+                        {
+                            ReadOnlyMemory<byte> payload = current.Payload;
+                            if (payload.Length > maxDatagramBytes - headerLength)
+                                return;
+                            int packetLength = headerLength + payload.Length;
+                            Span<byte> slot = batch.SendSlot(sentCount);
+                            state.Header.CopyTo(slot);
+                            payload.Span.CopyTo(slot[headerLength..]);
+                            batch.SetSendLength(sentCount, packetLength);
+                            sentCount++;
+                            sentBytes += packetLength;
+                            if (sentCount >= LinuxUdpRelayBatch.BatchSize) break;
+                            if (drain is null || !drain.TryReceiveOne(out EntryDatagram next)) break;
+                            current = next;
+                        }
+                        batch.SendBatchLocked(sentCount, cancellationToken);
+                    }
+                    Interlocked.Add(ref UdpRelayTelemetryCounters.DatagramsToClient, sentCount);
+                    Interlocked.Add(ref UdpRelayTelemetryCounters.BytesToClient, sentBytes);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+            catch
+            {
+            }
+            finally
+            {
+                Volatile.Write(ref state.Closed, 1);
+            }
         }
 
         private static async ValueTask DisposeUdpFlowQuietlyAsync(IEntryUdpFlow flow)
