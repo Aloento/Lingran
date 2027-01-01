@@ -37,9 +37,19 @@ public static class WeakNetBench
         public int ExtraRepairRows = 8;
         public double InitialLossEstimate = 0.05;
         public int ReportMs = 5;
+        public bool LoopDrivenReports = true;
         public double RepairBytesPerSecond = 8 << 20;
         public int RepairBytesPerReport = 8 << 10;
         public int RepairMaxPerReport = 4;
+        public int RepairMinIntervalMs = 25;
+        public double RepairSettleRttFraction = 0.5;
+        public double FailureTarget = 0.02;
+        public double LossEwmaAlpha = 0.10;
+        public int LossMinDeltaPackets = 64;
+        public int ProbeRows = 1;
+        public double FlowWindowRttFactor = 1.25;
+        public int FlowWindowMinKiB = 0;
+        public int TailFlushMs = 1;
         public int BurstPackets = 128;
         public string JsonOut = "";
         public ulong Seed = 1;
@@ -82,9 +92,19 @@ public static class WeakNetBench
                 case "--extra-repair-rows": o.ExtraRepairRows = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--initial-loss": o.InitialLossEstimate = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--report-ms": o.ReportMs = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--timer-reports": o.LoopDrivenReports = false; break;
                 case "--repair-bytes-per-second": o.RepairBytesPerSecond = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--repair-bytes-per-report": o.RepairBytesPerReport = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--repair-max-per-report": o.RepairMaxPerReport = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--repair-min-ms": o.RepairMinIntervalMs = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--repair-settle-rtt-fraction": o.RepairSettleRttFraction = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--failure-target": o.FailureTarget = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--loss-ewma-alpha": o.LossEwmaAlpha = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--loss-min-delta": o.LossMinDeltaPackets = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--probe-rows": o.ProbeRows = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--flow-window-factor": o.FlowWindowRttFactor = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--flow-window-min-kib": o.FlowWindowMinKiB = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--tail-flush-ms": o.TailFlushMs = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--burst-packets": o.BurstPackets = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--floor-mbps": o.FloorMbps = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--bbr-rtt-alarm-ms": o.BbrRttAlarmMs = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
@@ -125,10 +145,15 @@ public static class WeakNetBench
             BaseParityRows = Math.Clamp(o.ParityRows, 1, 32),
             MaxExtraRepairRows = o.ExtraRepairRows,
             AdaptiveInitialLossEstimate = adaptive ? o.InitialLossEstimate : 0.05,
+            AdaptiveBlockFailureTarget = o.FailureTarget,
+            AdaptiveLossEwmaAlpha = o.LossEwmaAlpha,
+            AdaptiveMinDeltaPackets = o.LossMinDeltaPackets,
+            AdaptiveProbeBaseParityRows = o.ProbeRows,
             K = 64,
             SymbolBytes = 1400,
             ReportIntervalMs = o.ReportMs,
-            TailFlushMs = 1,
+            LoopDrivenReports = o.LoopDrivenReports,
+            TailFlushMs = o.TailFlushMs,
             KeepAliveIntervalMs = 0,
             WarmupDurationMs = 0,
             BurstPackets = o.BurstPackets,
@@ -136,6 +161,8 @@ public static class WeakNetBench
             MaxSendBufferBytes = 8 << 20,
             MaxReceiveBufferBytes = 8 << 20,
             FlowWindowBytes = 64L << 20,
+            FlowWindowRttFactor = o.FlowWindowRttFactor,
+            FlowWindowMinBytes = (long)o.FlowWindowMinKiB << 10,
             WindowBlocks = 512,
             CloseTimeoutMs = 400,
             InitialRateMbps = o.RateMbps,
@@ -143,6 +170,8 @@ public static class WeakNetBench
             RepairBytesPerSecond = checked((int)Math.Round(o.RepairBytesPerSecond)),
             RepairBytesPerReport = o.RepairBytesPerReport,
             RepairMaxPerReport = o.RepairMaxPerReport,
+            RepairMinIntervalMs = o.RepairMinIntervalMs,
+            RepairSettleRttFraction = o.RepairSettleRttFraction,
             // auto/on try Linux sendmmsg/recvmmsg when available and transparently fall back to managed sends on
             // Windows or when the native ABI is unavailable; off always selects the managed loop.
             EnableLinuxBatchIo = o.BatchIo != "off",
@@ -666,7 +695,7 @@ public static class WeakNetBench
             latencyP50Ms = p50,
             latencyP95Ms = p95,
             latencyMaxMs = max,
-            config = new { o.Mode, o.BatchIo, o.LinkMbps, o.RateMbps, o.RttMs, o.LossPct, o.ReverseLossPct, o.BytesMiB, o.WarmupMiB, o.ChunkKiB, o.QueueKiB, o.Parity, o.ParityRows, o.MaxParityRows, o.ExtraRepairRows, o.InitialLossEstimate, o.ReportMs, o.RepairBytesPerSecond, o.RepairBytesPerReport, o.RepairMaxPerReport, o.BurstPackets, o.FloorMbps, o.Seed },
+            config = new { o.Mode, o.BatchIo, o.LinkMbps, o.RateMbps, o.RttMs, o.LossPct, o.ReverseLossPct, o.BytesMiB, o.WarmupMiB, o.ChunkKiB, o.QueueKiB, o.Parity, o.ParityRows, o.MaxParityRows, o.ExtraRepairRows, o.InitialLossEstimate, o.ReportMs, o.LoopDrivenReports, o.RepairBytesPerSecond, o.RepairBytesPerReport, o.RepairMaxPerReport, o.RepairMinIntervalMs, o.RepairSettleRttFraction, o.FailureTarget, o.LossEwmaAlpha, o.LossMinDeltaPackets, o.ProbeRows, o.FlowWindowRttFactor, o.FlowWindowMinKiB, o.TailFlushMs, o.BurstPackets, o.FloorMbps, o.Seed },
             client = clientStats,
             server = serverStats,
             network = networkSnapshot,
