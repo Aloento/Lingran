@@ -444,3 +444,138 @@ sudo dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll ru
 SHA-256**. This proves the runner/fixture/config/SOCKS/TcpExit/SHA path and REALITY handshake against the real Xray
 v26.12.31 binary on loopback; it is **not** a shaped or WAN result and must not be compared with any Hysteria2 number.
 Raw JSON: ignored `tmp/fair/product-matrix/xray-loopback.json`.
+
+## 11. Phase 2 — independent thin-QUIC complete-stack cross-check (Windows 10, 2027-01-01)
+
+After the runner backup, the thin-QUIC product runner (section 9) and the Hysteria2 runner were re-run in the same
+FairBench process model and UDP shaper on the same Windows host (32 logical CPUs, Windows 10.0.19045, .NET 11.0.1),
+with 3 repetitions per cell, seed = repetition number, alternating arm order. Workload: 32 MiB total / 8 MiB warm-up,
+64 KiB chunks, 1 MiB shaper queue, 100 Mbps bidirectional shaper cap. Cells: A = 20 ms RTT / 0% forward loss,
+B = 120 ms RTT / 0% forward loss, C = 20 ms RTT / 1% forward loss. Product runner .NET self-contained binaries
+were published from the branch worktree after commit `2dcfed0d` (product projects unchanged from base `2beaf5b5`);
+the runner/report commit is `04ac8f0d`. `Lingran.ServerHost.exe` SHA-256 `6b1de02e22b47ff15d04539a66232e6c0a87184d68c9fa1058e7f61be9eb441c`,
+`lingran.exe` SHA-256 `c2c0130d6d84a0d052aff9d97e406e67bcccc6f7a9f5ab225aaf9694ab3eb9d9`; Hysteria2 v2.14.1 Windows
+binary SHA-256 `e7548e893a8af8e50126595795641201433ba820907ba63e8fd931899b39b84a`. Thin-QUIC exit target is the active
+overlay IPv4 of this host (policy protection forbids loopback); Hysteria2 exit target is loopback. Both targets are
+local TCP sinks in the bench harness.
+
+Configurations: thin-QUIC follows the CLI E2E recipe in section 9 (cubic congestion control, stream receive window
+16 MiB, stream receive buffer 64 KiB, connection flow-control window 64 MiB, explicit route for the exit target,
+welcome cover). Hysteria2 client declares `bandwidth.up/down = 100 mbps` (equal to the link cap) and keeps server
+defaults. No tuned profile is claimed for either side; the BBR thin-QUIC variant was not run here (it is not the
+committed example config).
+
+| Cell (100 Mbps, 32+8 MiB) | Reps valid | Arm | Goodput Mbps median [min..max] | p95 chunk ms median [min..max] | Total CPU-s/GiB median [min..max] | endpoint / shaper / harness median | Forward random-loss pkts / queue-drop pkts per rep | Exact bytes + SHA-256 |
+|---|---:|---|---:|---:|---:|---:|---|---|
+| A 20 ms / 0% | 3 | thin-QUIC cubic | 76.77 [76.70..76.86] | 998.2 [998.0..999.7] | 28.00 [26.67..40.00] | 20.0 / 2.7 / 7.3 | 0 / 1251, 1257, 1230 | 3/3 |
+| A 20 ms / 0% | 3 | Hysteria2 | 78.74 [78.04..78.93] | 566.4 [553.8..765.2] | 38.00 [30.67..48.67] | 17.3 / 4.7 / 16.0 | 0 / 0, 0, 0 | 3/3 |
+| B 120 ms / 0% | 3 | thin-QUIC cubic | 77.63 [77.06..78.20] | 1252.2 [1233.3..1258.1] | 30.00 [19.33..32.00] | 20.0 / 4.0 / 6.7 | 0 / 2502, 2508, 2635 | 3/3 |
+| B 120 ms / 0% | 3 | Hysteria2 | 75.37 [72.68..76.97] | 844.3 [589.3..912.5] | 52.67 [48.67..59.33] | 29.3 / 10.0 / 16.0 | 0 / 0, 0, 0 | 3/3 |
+| C 20 ms / 1% | 3 | thin-QUIC cubic | 4.60 [4.53..4.80] | 13838.6 [12938.4..14824.4] | 59.33 [46.00..61.33] | 30.7 / 7.3 / 21.3 | 225, 242, 255 / 0, 0, 0 | 3/3 |
+| C 20 ms / 1% | 3 | Hysteria2 | 79.22 [73.46..79.62] | 578.3 [567.9..590.4] | 32.67 [24.67..33.33] | 18.7 / 6.7 / 5.3 | 237, 252, 264 / 0, 0, 0 | 3/3 |
+
+Raw JSON per run: ignored `tmp/fair/product-matrix/thin-vs-hy-*.json`, aggregate `summary.json`, console log
+`console.log`, local (uncommitted) driver `tmp/fair/run-product-matrix.ps1`. Every run reported `valid=true`,
+`bytesExact=true`, matching receiver/sender/canonical SHA-256, and 0 failure. Sender-side canonical SHA-256 for seed 1,
+2, 3 were identical across both arms and all cells (canonical full-stream hashes recorded in each JSON).
+
+### What this shows (no gate pass)
+
+- **Lossless cells are near parity, not a strict win.** At 20 ms / 0% Hysteria2's median (78.74 Mbps) was higher than
+  thin-QUIC cubic (76.77 Mbps); both stayed below the 100 Mbps cap. At 120 ms / 0% the medians reversed
+  (thin-QUIC 77.63 vs Hysteria2 75.37 Mbps) but Hysteria2's range was wide (72.68-76.97) and the sample is 3 runs on
+  a shared, non-isolated host. Neither cell establishes a reproducible strict-superiority margin.
+- **Thin-QUIC cubic collapses under 1% forward loss.** All three C repetitions delivered only 4.53-4.80 Mbps with p95
+  chunk latency 12.9-14.8 s, while Hysteria2 delivered 73.5-79.6 Mbps with p95 0.57-0.59 s. This independently
+  reproduces the ~4.7 Mbps thin-Cubic C-cell result reported by the parallel speed-udp-luc runner and is a clear
+  gate failure for the current thin-QUIC cubic profile.
+- **Latency/buffering:** thin-QUIC p95 is ~1.0 s (A), ~1.25 s (B) and ~14 s (C), worse than Hysteria2 in every cell.
+  At A/B the shaper reports 1251-2635 forward queue-overflow drops per run for thin-QUIC but zero for Hysteria2:
+  the large stream/connection windows (16/64 MiB) and startup backlog overshoot the 1 MiB bottleneck queue, lose
+  packets, and then recover slowly (severely under random loss). Hysteria2's declared-bandwidth pacing avoids queue
+  drops at A/B/C.
+- **CPU:** reported totals include endpoint + userspace shaper + bench harness. Thin-QUIC totals are lower at B/C
+  (28-30 vs 38-53 s/GiB at A/B and 59 vs 33 at collapsed C), but Windows per-process CPU counters are coarse
+  (~15.6 ms) and windows are 3-5 s, so totals move in large quanta (e.g. 0.625 s => 26.67 s/GiB). Treat these as
+  coarse inclusive values, not protocol-only cost.
+- **Comparison with the parallel runner:** speed-udp-luc reported (100 Mbps, same 32/8 MiB workload) A
+  Hysteria2 77.15 / thin-Cubic 79.00 / thin-BBR 80.32, B 75.11 / 77.60 / 54.44, C (20 ms, 1%) 75.26 / 4.72 / 48.64.
+  This independent run agrees on the C cubic collapse and the absence of a robust A/B margin, but A/B ordering and
+  exact Mbps differ (our A has Hysteria2 ahead), consistent with host load, runner differences and small sample
+  count. Cite both raw sets; neither shows thin-QUIC cubic passing the strict gate. BBR's numbers also do not beat
+  Hysteria2 at B/C in that runner's data and would need its own same-harness re-run with the tuned/default
+  distinction made explicit.
+
+### Next-round parameter/architecture targets (from the measurements)
+
+1. Eliminate the startup overshoot and lossless queue drops: smaller initial stream/connection windows or
+   application-level pacing tied to the shaper/declared link rate; consider growing the receive window only after
+   the first RTT without loss. Target: zero shaper queue drops at A/B and p95 near Hysteria2's.
+2. Add a loss-resilient congestion/pacing profile (e.g. BBR-style rate model with loss-aware recovery) and test it
+   in this same FairBench runner; the current cubic 1% loss collapse (4.6 Mbps, ~14 s p95) is dominated by
+   timeout/retransmission behavior, not raw link capacity.
+3. Re-run on an isolated Linux host with the complete product stack (thin-QUIC first, then StreamCoreV1 when its
+   product path is fixed) and the same default/tuned matrix, including bidirectional workload and reverse loss.
+4. Keep raw-engine StreamCore diagnostics out of every comparison table; no TCP/VLESS/T1 shaped numbers exist yet
+   (section 10 code is ready, awaiting a Linux root window).
+
+## 12. Phase 2 — T1/TLS-TCP complete-stack product runner (Windows unshaped validation)
+
+T1 (profile `tlsTcpV1`, carrier `T1/TLS-TCP`) is Lingran's real-TCP + TLS 1.3 fallback carrier: ALPN
+`ts1-tls-tcp/1`, TS1Q bearer admission inside TLS, and a length-framed credit-windowed mux of TCP exit flows with
+the existing allow-list/connector. It carries TCP exit flows only (UDP exit/FEC/DATAGRAM and QUIC window or
+congestion tuning are rejected fail-closed; kernel TCP owns reliability and congestion control). The committed runner
+examples mirror that configuration surface:
+
+- `examples/t1.product.windows-amd64.runner.json` (exes `cli/lingran.exe`, `server/Lingran.ServerHost.exe`) and
+  `examples/t1.product.linux-arm64.runner.json` (exes `cli/lingran`, `server/Lingran.ServerHost`).
+- Fixtures: synthetic PKI (root trust anchor, leaf chain, owner-only private key) and a bearer-token store; the Auth
+  store creates its own protected directory (T1 requires that directory to exist before the server starts).
+- Server config: `quicStream.profile = tlsTcpV1`, bind `127.0.0.1:{serverPort}`, allow only `{exitHost}/32` port
+  `{targetPort}`, real cover certificate/welcome. QUIC-only fields (windows, congestion control, FEC, datagram, UDP exit)
+  are omitted, so defaults apply. Server readiness waits for `serve: listening`, `carrier: T1/TLS-TCP`,
+  `profile: tlsTcpV1`, `tls-tcp:`. The server is started without `--ephemeral-ports-for-testing` so the configured
+  TCP port is the one shaped by `tcp-netem`.
+- Client config: minimal `quicStream: {profile: tlsTcpV1}`, node endpoint
+  `https://127.0.0.1:{proxyPort}/` (so the same runner works with `--transport-shape none` and `tcp-netem`, where
+  `{proxyPort}` = `{serverPort}`; it is not a UDP-shaper runner), explicit route to `{exitHost}/32` port `{targetPort}`,
+  `targetHost = {exitHost}` (a local non-loopback IPv4 echo listener; T1 policy protects loopback exits), readiness
+  waits for `run: listening on 127.0.0.1:` and `carrier: T1/TLS-TCP`.
+- T1 uses the portable TLS 1.3 backend on both platforms and needs no MsQuic native library. Publish the T1-capable
+  product sources self-contained into ignored `tmp` (for example `dotnet publish src/Lingran.Cli/Lingran.Cli.csproj
+  -c Release -r win-x64 --self-contained true -p:NuGetAudit=false -p:PublishReadyToRun=false -p:DebugType=none
+  -o tmp/fair/t1-product/cli`, and the same for `src/Lingran.ServerHost` into `tmp/fair/t1-product/server`). The T1
+  product source is not on this branch at `04ac8f0d`; staging must use a commit that contains T1 (e.g. main `5deac5f4`).
+
+### Validation completed so far (Windows, unshaped loopback only)
+
+On 2027-01-01, T1 product binaries were published from main commit `5deac5f4` (`Lingran.ServerHost.exe` SHA-256
+`1472a8ace1cb75a4b58891dcfb7652d2f70b140c67b1a4c8f9875f48b8b78700`, `lingran.exe` SHA-256
+`dbb59a53b9d5aaeddc4fcbc0af2139cdd626a3b4ebfe6b99ef15a59bcc2c873f`) and run through
+`--transport-shape none` with the Windows T1 runner, 8 MiB total / 2 MiB warm-up, 64 KiB chunks, seed 1, 100 Mbps
+settings ignored because no shaper/netem was applied (`shaped=false`, `netem=null`, `shaperStats` null):
+**valid=true, 357.156 Mbps measured goodput, p95 chunk latency 96.81 ms, total CPU 50.67 s/GiB** (endpoint 45.33 +
+harness 5.33; no shaper process). Server log showed `carrier: T1/TLS-TCP`, `profile: tlsTcpV1`, `tls: TLS 1.3`, and the
+client connected with `carrier=T1/TLS-TCP`; bytes and SHA-256 matched exactly (8,388,608 bytes). Raw JSON: ignored
+`tmp/fair/product-matrix/t1-loopback-smoke.json`. This validates the runner/config/PKI/token/SOCKS/TcpExit/SHA path and
+the portable TLS 1.3 T1 stack on Windows, but it is **unshaped loopback and must not be compared** with any Hysteria2,
+VLESS/REALITY or shaped result.
+
+### Linux shaped command (pending A1 root window; not yet executed)
+
+```bash
+sudo dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --arm proxy \
+  --transport-shape tcp-netem --netem-address <non-loopback-ipv4> \
+  --runner tests/Lingran.FairBench/examples/t1.product.linux-arm64.runner.json \
+  --upstream-dir tmp/fair/t1-product \
+  --bytes-mib 32 --warmup-mib 8 --chunk-kib 64 --seed 1 \
+  --rtt-ms 120 --loss-pct 5 --mbps 100 --queue-kib 1024 --timeout-seconds 360 \
+  --label t1-tcpnetem-120-5-100-r1 \
+  --out tmp/fair/tcp-matrix/t1-tcpnetem-120-5-100-r1.json
+```
+
+`--netem-address` creates a dummy `lfair0` with that /32 IPv4 inside the private namespace so `{exitHost}` resolves to
+a reachable non-loopback target; the shaping `prio`/`u32` filters apply to loopback TCP ports of the proxy server only,
+not to the SOCKS5 ingress or exit-target dummy link. Kernel softirq/netem CPU remains excluded from totals and netem
+loss is not seed-controlled (section 10). Compare T1 only against Xray VLESS/REALITY measured with the same
+`tcp-netem` mode and the same rules; no shaped T1 or VLESS/REALITY result exists yet.

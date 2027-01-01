@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Lingran.FairBench;
 
 namespace Lingran.FairBench.Tests;
@@ -260,6 +261,57 @@ public sealed class FairBenchTests
         Assert.Equal("linux-arm64/xray", xrayLinux.Client.Exe);
         Assert.Equal("windows-64/xray.exe", xrayWindows.Server.Exe);
     }
+
+    [Fact]
+    public void CommittedT1ProductRunners_UseTlsTcpProfileAndShapedEndpointPlaceholder()
+    {
+        string bench = LocateBenchDll();
+        string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(bench)!, "..", "..", "..", "..", ".."));
+        string examples = Path.Combine(root, "tests", "Lingran.FairBench", "examples");
+        RunnerSpec win = RunnerSpec.Load(Path.Combine(examples, "t1.product.windows-amd64.runner.json"));
+        RunnerSpec linux = RunnerSpec.Load(Path.Combine(examples, "t1.product.linux-arm64.runner.json"));
+        Assert.Equal("cli/lingran.exe", win.Client.Exe);
+        Assert.Equal("server/Lingran.ServerHost.exe", win.Server.Exe);
+        Assert.Equal("cli/lingran", linux.Client.Exe);
+        Assert.Equal("server/Lingran.ServerHost", linux.Server.Exe);
+        foreach (RunnerSpec spec in new[] { win, linux })
+        {
+            Assert.NotNull(spec.Fixtures.Pki);
+            Assert.NotNull(spec.Fixtures.BearerTokenStore);
+            Assert.Equal("{exitHost}", spec.TargetHost);
+            Assert.Equal(4, spec.Server.ReadyLogs.Count);
+            Assert.Contains("carrier: T1/TLS-TCP", spec.Client.ReadyLogs);
+            Assert.Equal(2, spec.Files.Count);
+            Assert.DoesNotContain(spec.Server.Args, argument => argument.Contains("ephemeral", StringComparison.Ordinal));
+            string serverText = spec.Files.Single(file => file.Path == "{runDir}/server.json").Content;
+            string clientText = spec.Files.Single(file => file.Path == "{runDir}/client.json").Content;
+            Assert.Contains("\"profile\": \"tlsTcpV1\"", serverText);
+            Assert.Contains("\"port\": {serverPort}", serverText);
+            Assert.DoesNotContain("\"port\": \"{serverPort}\"", serverText);
+            Assert.Contains("{proxyPort}", clientText);
+            Assert.DoesNotContain("{shaperClientPort}", clientText);
+            using JsonDocument serverJson = JsonDocument.Parse(ResolveConfigPlaceholders(serverText));
+            using JsonDocument clientJson = JsonDocument.Parse(ResolveConfigPlaceholders(clientText));
+            JsonElement serverQuic = serverJson.RootElement.GetProperty("quicStream");
+            Assert.Equal("tlsTcpV1", serverQuic.GetProperty("profile").GetString());
+            Assert.Equal(54321, serverQuic.GetProperty("port").GetInt32());
+            Assert.False(serverQuic.TryGetProperty("congestionControl", out _));
+            Assert.False(serverQuic.TryGetProperty("streamReceiveWindowBytes", out _));
+            Assert.False(serverQuic.TryGetProperty("connectionFlowControlWindowBytes", out _));
+            JsonElement clientQuic = clientJson.RootElement.GetProperty("quicStream");
+            Assert.Equal("tlsTcpV1", clientQuic.GetProperty("profile").GetString());
+            Assert.False(clientQuic.TryGetProperty("congestionControl", out _));
+            Assert.False(clientQuic.TryGetProperty("streamReceiveWindowBytes", out _));
+            Assert.False(clientQuic.TryGetProperty("connectionFlowControlWindowBytes", out _));
+            Assert.Contains("https://127.0.0.1:54321/", clientJson.RootElement.GetProperty("nodes")[0].GetProperty("endpoint").GetString());
+        }
+    }
+
+    private static string ResolveConfigPlaceholders(string content) =>
+        Regex.Replace(content, "\\{([A-Za-z]+)\\}", match =>
+            match.Groups[1].Value is "listenerPort" or "serverPort" or "targetPort" or "socksPort" or "proxyPort"
+                ? "54321"
+                : "fixture-placeholder");
 
     private static string LocateBenchDll()
     {
