@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Security;
+using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using Lingran.Auth;
@@ -635,6 +636,198 @@ public sealed class FakeTcpAppearanceActiveProbeTests
         }, _ => { }));
     }
 
+    private static async Task<byte[]> RunTcpBackendOnceAsync(TcpListener listener, byte[] response)
+    {
+        using TcpClient backend = await listener.AcceptTcpClientAsync();
+        using NetworkStream stream = backend.GetStream();
+        byte[] buffer = new byte[8192];
+        int total = 0;
+        while (total < buffer.Length)
+        {
+            int read = await stream.ReadAsync(buffer.AsMemory(total));
+            if (read <= 0) break;
+            total += read;
+            if (System.Text.Encoding.ASCII.GetString(buffer, 0, total).Contains("\r\n\r\n", StringComparison.Ordinal)) break;
+        }
+        await stream.WriteAsync(response);
+        await stream.FlushAsync();
+        backend.Client.Shutdown(SocketShutdown.Send);
+        return buffer.AsSpan(0, total).ToArray();
+    }
+
+    private static async Task<List<FastTcpPacket>> CollectUntilFinOrResetAsync(ConcurrentQueue<byte[]> queue, int timeoutMs = 5000)
+    {
+        List<FastTcpPacket> packets = [];
+        DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (DateTime.UtcNow < deadline)
+        {
+            while (queue.TryDequeue(out byte[]? raw))
+            {
+                FastTcpPacket packet = Parse(raw);
+                packets.Add(packet);
+                if (packet.HasFlag(FastTcpFlags.Fin) || packet.HasFlag(FastTcpFlags.Rst)) return packets;
+            }
+            await Task.Delay(5);
+        }
+        throw new TimeoutException("Timed out waiting for cover FIN/RST; packets=" + packets.Count);
+    }
+
+    private static void AssertContiguousServerData(List<FastTcpPacket> packets, uint startSequence, uint expectedAck, int expectedWindow, ref byte[] assembled)
+    {
+        uint sequence = startSequence;
+        List<byte> all = [];
+        for (int index = 0; index < packets.Count; index++)
+        {
+            FastTcpPacket packet = packets[index];
+            Assert.False(packet.HasFlag(FastTcpFlags.Rst));
+            Assert.Equal(expectedWindow, packet.Window);
+            Assert.Equal(expectedAck, packet.AcknowledgmentNumber);
+            Assert.True(packet.Payload.Length <= 1400);
+            Assert.Equal(sequence, packet.SequenceNumber);
+            all.AddRange(packet.Payload.ToArray());
+            sequence = unchecked(sequence + (uint)packet.Payload.Length);
+            if (index == packets.Count - 1) Assert.True(packet.HasFlag(FastTcpFlags.Fin));
+            else Assert.Equal(FastTcpFlags.Ack | FastTcpFlags.Psh, packet.Flags);
+        }
+        assembled = all.ToArray();
+    }
+
+    [Fact]
+    public async Task CoverBackend_RelaysUnauthenticatedHttpFlowThroughRealTcpBackend_NotStaticCover()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            int backendPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+            byte[] body = new byte[3000];
+            Array.Fill(body, (byte)'b');
+            byte[] response = [.. System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nServer: real-cover/7\r\nContent-Length: 3000\r\nConnection: close\r\n\r\n"), .. body];
+            Task<byte[]> backendTask = RunTcpBackendOnceAsync(listener, response);
+            byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
+            var queue = new ConcurrentQueue<byte[]>();
+            await using var server = new FakeTcpAppearanceServer(new FakeTcpAppearanceServerOptions
+            {
+                ListenEndPoint = ServerV4, AdmissionKey = admissionKey, EnableCover = true,
+                CoverServerHeader = "lingran-static-should-not-appear",
+                CoverBackend = new TcpFakeTcpCoverBackend("127.0.0.1", backendPort),
+            }, raw => queue.Enqueue(raw));
+            var client = new IPEndPoint(ClientV4, 45801);
+            const uint clientIsn = 11000;
+            server.ProcessIncomingPacket(StandardSyn(client, ServerV4, clientIsn));
+            Assert.True(queue.TryDequeue(out byte[]? synAckRaw));
+            FastTcpPacket synAck = Parse(synAckRaw);
+            uint serverNext = unchecked(synAck.SequenceNumber + 1);
+            byte[] request = System.Text.Encoding.ASCII.GetBytes("GET /cover HTTP/1.1\r\nHost: example.invalid\r\nConnection: close\r\n\r\n");
+            server.ProcessIncomingPacket(BuildData(client, clientIsn + 1, serverNext, request));
+            List<FastTcpPacket> packets = await CollectUntilFinOrResetAsync(queue);
+            byte[] backendRequest = await backendTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Contains("GET /cover HTTP/1.1\r\n", System.Text.Encoding.ASCII.GetString(backendRequest));
+            Assert.Contains("Host: example.invalid\r\n", System.Text.Encoding.ASCII.GetString(backendRequest));
+            byte[] assembled = [];
+            AssertContiguousServerData(packets, serverNext, unchecked(clientIsn + 1u + (uint)request.Length), 43200, ref assembled);
+            Assert.Equal(response, assembled);
+            string text = System.Text.Encoding.ASCII.GetString(assembled);
+            Assert.Contains("Server: real-cover/7\r\n", text);
+            Assert.DoesNotContain("lingran", text, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(1, server.CoverBackendConnections);
+            Assert.Equal(1, server.CoverHandshakes);
+            Assert.Equal(0, server.CoverResponses);
+            Assert.Equal(0, server.AcceptedSessions);
+            Assert.Equal(0, server.PendingFlowCount);
+            DateTime deadline = DateTime.UtcNow.AddSeconds(3);
+            while (server.CoverProxyCount != 0 && DateTime.UtcNow < deadline) await Task.Delay(5);
+            Assert.Equal(0, server.CoverProxyCount);
+            Assert.Equal(1, server.CoverBackendResponses);
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task CoverBackend_Ipv6Relay_StaysWithinMtuAndHasNoSyntheticHeaders()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            int backendPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+            byte[] response = new byte[5000];
+            RandomNumberGenerator.Fill(response);
+            Task<byte[]> backendTask = RunTcpBackendOnceAsync(listener, response);
+            byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
+            var queue = new ConcurrentQueue<byte[]>();
+            await using var server = new FakeTcpAppearanceServer(new FakeTcpAppearanceServerOptions
+            {
+                ListenEndPoint = Server6, AdmissionKey = admissionKey, EnableCover = true,
+                CoverBackend = new TcpFakeTcpCoverBackend("127.0.0.1", backendPort),
+            }, raw => queue.Enqueue(raw));
+            var client = new IPEndPoint(Client6.Address, 46001);
+            const uint clientIsn = 12000;
+            server.ProcessIncomingPacket(StandardSyn(client, Server6, clientIsn));
+            Assert.True(queue.TryDequeue(out byte[]? synAckRaw));
+            Assert.True(synAckRaw.Length <= 1500);
+            FastTcpPacket synAck = Parse(synAckRaw);
+            Assert.True(synAck.IsIpv6);
+            Assert.Equal(18443, synAck.SourcePort);
+            uint serverNext = unchecked(synAck.SequenceNumber + 1);
+            byte[] request = System.Text.Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nHost: v6.invalid\r\n\r\n");
+            server.ProcessIncomingPacket(FakeTcpAppearanceCodec.BuildData(client, Server6, clientIsn + 1, serverNext, request));
+            List<FastTcpPacket> packets = await CollectUntilFinOrResetAsync(queue);
+            _ = await backendTask.WaitAsync(TimeSpan.FromSeconds(5));
+            byte[] assembled = [];
+            AssertContiguousServerData(packets, serverNext, unchecked(clientIsn + 1u + (uint)request.Length), 43200, ref assembled);
+            Assert.Equal(response, assembled);
+            Assert.True(packets.Count >= 4);
+            Assert.All(packets, packet => { Assert.True(packet.IsIpv6); Assert.True(packet.Payload.Length <= 1400); Assert.True(40 + 20 + packet.Payload.Length <= 1500); });
+            Assert.Equal(1, server.CoverBackendConnections);
+            Assert.Equal(1, server.CoverBackendResponses);
+            Assert.Equal(0, server.CoverResponses);
+            Assert.Equal(0, server.AcceptedSessions);
+            Assert.Equal(0, server.UnknownResets);
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task CoverBackend_ConnectFailure_ResetsFlowAndCountsFailure()
+    {
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        int closedPort = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
+        var queue = new ConcurrentQueue<byte[]>();
+        await using var server = new FakeTcpAppearanceServer(new FakeTcpAppearanceServerOptions
+        {
+            ListenEndPoint = ServerV4, AdmissionKey = admissionKey, EnableCover = true,
+            CoverBackend = new TcpFakeTcpCoverBackend("127.0.0.1", closedPort),
+        }, raw => queue.Enqueue(raw));
+        var client = new IPEndPoint(ClientV4, 45803);
+        const uint clientIsn = 13000;
+        server.ProcessIncomingPacket(StandardSyn(client, ServerV4, clientIsn));
+        Assert.True(queue.TryDequeue(out byte[]? synAckRaw));
+        FastTcpPacket synAck = Parse(synAckRaw);
+        byte[] request = System.Text.Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nHost: down.invalid\r\n\r\n");
+        server.ProcessIncomingPacket(BuildData(client, clientIsn + 1, unchecked(synAck.SequenceNumber + 1), request));
+        List<FastTcpPacket> packets = await CollectUntilFinOrResetAsync(queue);
+        Assert.Single(packets);
+        Assert.Equal(FastTcpFlags.Rst | FastTcpFlags.Ack, packets[0].Flags);
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (server.CoverBackendFailures == 0 && DateTime.UtcNow < deadline) await Task.Delay(5);
+        Assert.True(server.CoverBackendFailures >= 1);
+        Assert.Equal(0, server.CoverBackendConnections);
+        Assert.Equal(0, server.CoverBackendResponses);
+        Assert.Equal(0, server.CoverResponses);
+        Assert.Equal(0, server.AcceptedSessions);
+        while (server.CoverProxyCount != 0 && DateTime.UtcNow < deadline) await Task.Delay(5);
+        Assert.Equal(0, server.CoverProxyCount);
+    }
     private static async Task<(Task<StreamCoreTlsSession> ClientTask, Task<StreamCoreTlsSession> ServerTask)> StartDefaultTlsAsync(
         FakeTcpStreamCoreServer server, FakeTcpAppearanceClient client, StreamCoreTlsServerOptions serverOptions,
         StreamCoreTlsClientOptions clientOptions, ushort localPort, CancellationToken cancellationToken)
