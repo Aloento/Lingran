@@ -3,7 +3,7 @@
 **简体中文** | [English](../en/index.md) · [README](../../README.zh-CN.md)
 
 > [!NOTE]
-> 本手册描述当前 main `22b3286b`（2027-01-01）。v1.0.0 归档是未签名打包候选；没有带标签/已发布版本、签名安装器或经资格验证的通用系统服务，macOS 仅提供未签名、显式启用的 L3 LaunchDaemon 辅助功能（见 [L3 宿主](l3-host.md#macos-launchdaemon-服务辅助命令)）。当前配置为 `streamCoreV1`（默认 UDP 载体）、`tlsTcpV1`（直接 T1）和显式 `http3Exit` cover；已移除的 LUC/1、QUIC-FEC/1、QUIC-UDP-FEC/1、LegacyV0 与 thin-QUIC 配置不再可选。QUIC-L3/1 是独立的显式启用项。移动产物是预览。已核实证据与未解决缺口见[状态与限制](status.md)。不声明 v1 已完成。
+> 本手册描述当前 main `6cfde9c5`（2027-01-01）。v1.0.0 归档是未签名打包候选；没有带标签/已发布版本、签名安装器或经资格验证的通用系统服务，macOS 仅提供未签名、显式启用的 L3 LaunchDaemon 辅助功能（见 [L3 宿主](l3-host.md#macos-launchdaemon-服务辅助命令)）。当前配置为 `streamCoreV1`（默认 UDP 载体）、`tlsTcpV1`（直接 T1）和显式 `http3Exit` cover；已移除的 LUC/1、QUIC-FEC/1、QUIC-UDP-FEC/1、LegacyV0 与 thin-QUIC 配置不再可选。QUIC-L3/1 是独立的显式启用项。移动产物是预览。已核实证据与未解决缺口见[状态与限制](status.md)。不声明 v1 已完成。
 
 ## 它是什么
 

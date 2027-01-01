@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/modules.md) · [文档索引](index.md)
 
-本页按职责映射当前 main `22b3286b` 中的项目。项目存在于 `src/` 不代表宿主已接入；请查[状态与限制](status.md)。主解决方案有 **103 个项目（53 源码、50 测试）**，移动解决方案有 **7 个项目（5 源码、2 测试）**，合计 **110 个项目（58 源码、52 测试）**。载体收敛 `bc0d059e` 已移除 `Lingran.UdpCarrier`、`Lingran.QuicFec`、`Lingran.QuicFec.Bench` 及其测试，以及 LegacyV0/thin-QUIC/LUC/FEC 代码与测试；当前数据平面是带 T1/TLS-TCP 回退的 StreamCoreV1（默认 UDP），另有显式 `http3Exit` cover 与原始 IP L3。
+本页按职责映射当前 main `6cfde9c5` 中的项目。项目存在于 `src/` 不代表宿主已接入；请查[状态与限制](status.md)。主解决方案有 **103 个项目（53 源码、50 测试）**，移动解决方案有 **7 个项目（5 源码、2 测试）**，合计 **110 个项目（58 源码、52 测试）**。载体收敛 `bc0d059e` 已移除 `Lingran.UdpCarrier`、`Lingran.QuicFec`、`Lingran.QuicFec.Bench` 及其测试，以及 LegacyV0/thin-QUIC/LUC/FEC 代码与测试；当前数据平面是带 T1/TLS-TCP 回退的 StreamCoreV1（默认 UDP），另有显式 `http3Exit` cover 与原始 IP L3。
 
 ## 宿主与面向用户的项目
 
@@ -62,7 +62,7 @@
 | **Lingran.SystemProxy.Host / SystemTuning** | 系统代理事务辅助；Linux TCP 自动调优命令。 |
 | **Lingran.NetemBench / UdpIoBench** | netem 与 UDP I/O 基准辅助；研究工具。 |
 | **Lingran.Entry / Client.Net / TcpStack / Tun.Primitives** | 宿主/实验共享的入口、网络与传输原语。 |
-| **Lingran.FairBench（tests）** | C# 公平性工具，含产品栈、Hysteria2、Xray VLESS/REALITY、T1、tcp-netem 与 raw StreamCore runner；正在加入 Tsubasa v314.72 官方黑盒 runner；Tsubasa relay-only 与完整栈表保持分开，完整栈待完成。无门槛通过。 |
+| **Lingran.FairBench（tests）** | C# 公平性工具，含产品栈、Hysteria2、Xray VLESS/REALITY、T1、tcp-netem 与 raw StreamCore runner；main `6cfde9c5` 新增通用 runner 适配器、T2 schema 模板（不可运行）与 Linux x64 基线模板（schema 已测，未执行；FairBench 测试 19/19 通过）；正在加入 Tsubasa v314.72 官方黑盒 runner；Tsubasa relay-only 与完整栈表保持分开，完整栈待完成。无 T2 或性能门槛通过。 |
 
 ## 解决方案与验证
 
@@ -72,7 +72,7 @@
 | `Lingran.Mobile.slnx` | 移动解决方案：7 个项目（5 源码、2 测试）。 |
 | `Lingran.Core.slnf` | 与代码树检查保持同步的核心源码/测试筛选器。 |
 | `packaging/release/` | v1.0.0 便携归档构建器（CLI/ServerHost/Desktop）、移动预览打包器、发布索引与 smoke 测试。 |
-| `tests/Lingran.FairBench/` | 实验性公平性工具；T1/Xray 命名空间证据、Tsubasa runner 进行中；无性能门槛通过。 |
+| `tests/Lingran.FairBench/` | 实验性公平性工具；T1/Xray 命名空间证据；通用 T2 适配器/schema 与 Linux x64 模板记录 19/19 测试；没有 T2 可执行切片、没有完整栈结果，也没有性能门槛通过。 |
 | `eng/anti-detect-c1/` | 抗检测 C1 工具；r4 分支的低规格档与 StreamCoreV1+T1 驱动是非门禁准备；不存在抓包/批准/模型/红队/判决。 |
 | `scripts/ci/`、`scripts/v1/` | 代码树/文档/隐私检查、MsQuic manifest/暂存、验收探针。文档工作不改这些脚本。 |
 | `tmp/v1.0.0-run/` | 被忽略的本地报告；较早报告/冻结包已在磁盘耗尽重建中丢失，不属于仓库。 |

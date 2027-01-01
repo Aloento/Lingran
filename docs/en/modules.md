@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/modules.md) · [Documentation index](index.md)
 
-This page maps the projects in current main `22b3286b` by role. A project existing under `src/` does not mean a host wires it; check [Status and limits](status.md). The main solution has **103 projects (53 source, 50 test)** and the mobile solution has **7 projects (5 source, 2 test)**, for **110 projects (58 source, 52 test)** total. `Lingran.UdpCarrier`, `Lingran.QuicFec`, `Lingran.QuicFec.Bench` and their tests plus LegacyV0/thin-QUIC/LUC/FEC code and tests were removed by carrier convergence `bc0d059e`; the current data plane is StreamCoreV1 (default UDP) with T1/TLS-TCP fallback, plus explicit `http3Exit` cover and raw-IP L3.
+This page maps the projects in current main `6cfde9c5` by role. A project existing under `src/` does not mean a host wires it; check [Status and limits](status.md). The main solution has **103 projects (53 source, 50 test)** and the mobile solution has **7 projects (5 source, 2 test)**, for **110 projects (58 source, 52 test)** total. `Lingran.UdpCarrier`, `Lingran.QuicFec`, `Lingran.QuicFec.Bench` and their tests plus LegacyV0/thin-QUIC/LUC/FEC code and tests were removed by carrier convergence `bc0d059e`; the current data plane is StreamCoreV1 (default UDP) with T1/TLS-TCP fallback, plus explicit `http3Exit` cover and raw-IP L3.
 
 ## Hosts and user-facing projects
 
@@ -62,7 +62,7 @@ This page maps the projects in current main `22b3286b` by role. A project existi
 | **Lingran.SystemProxy.Host / SystemTuning** | System-proxy transaction helpers; Linux TCP autotuning commands. |
 | **Lingran.NetemBench / UdpIoBench** | Benchmark helpers for netem and UDP I/O; research tools. |
 | **Lingran.Entry / Client.Net / TcpStack / Tun.Primitives** | Entry, networking and transport primitives shared by hosts/experiments. |
-| **Lingran.FairBench (tests)** | C# fairness harness with product-stack, Hysteria2, Xray VLESS/REALITY, T1, tcp-netem and raw StreamCore runners; Tsubasa v314.72 official black-box runners are being added; Tsubasa relay-only and complete-stack tables remain separate, full stack pending. No gate pass. |
+| **Lingran.FairBench (tests)** | C# fairness harness with product-stack, Hysteria2, Xray VLESS/REALITY, T1, tcp-netem and raw StreamCore runners; main `6cfde9c5` adds generic runner adapter, T2 schema templates (not runnable) and Linux x64 baseline templates (schema-tested, not executed; 19/19 FairBench tests passed); Tsubasa v314.72 official black-box runners are being added; Tsubasa relay-only and complete-stack tables remain separate, full stack pending. No T2 or performance gate pass. |
 
 ## Solutions and verification
 
@@ -72,7 +72,7 @@ This page maps the projects in current main `22b3286b` by role. A project existi
 | `Lingran.Mobile.slnx` | Mobile solution: 7 projects (5 source, 2 test). |
 | `Lingran.Core.slnf` | Core source/test filter kept in sync with the tree check. |
 | `packaging/release/` | v1.0.0 portable archive builder (CLI/ServerHost/Desktop), mobile preview packager, release index and smoke tests. |
-| `tests/Lingran.FairBench/` | Experimental fairness harness; T1/Xray namespace evidence, Tsubasa runner work in progress; no performance gate passes. |
+| `tests/Lingran.FairBench/` | Experimental fairness harness; T1/Xray namespace evidence; generic T2 adapter/schema and Linux x64 templates recorded 19/19 tests; no T2 executable slice, no complete-stack result and no performance gate passes. |
 | `eng/anti-detect-c1/` | Anti-detection C1 harness; low-spec profile and StreamCoreV1+T1 driver on r4 branch are non-gate preparation; no capture/approval/model/red-team/verdict exists. |
 | `scripts/ci/`, `scripts/v1/` | Tree/docs/privacy checks, MsQuic manifest/staging, acceptance probes. Not edited by documentation passes. |
 | `tmp/v1.0.0-run/` | Ignored local reports; earlier reports/frozen bundles lost in disk-full rebuild and not part of the repository. |

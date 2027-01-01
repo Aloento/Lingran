@@ -3,7 +3,7 @@
 **简体中文** | [English](../en/protocols.md) · [文档索引](index.md)
 
 > [!IMPORTANT]
-> 当前 main `22b3286b` 只有一个默认 UDP 载体 **StreamCoreV1** 和一个 TCP 回退 **T1/TLS-TCP**（`quicStream.tcpFallback` 默认 `true`）。`tlsTcpV1` 直接选择 T1，`http3Exit` 是显式启用的 cover。已移除的 LUC/1、QUIC-FEC/1、QUIC-UDP-FEC/1、LegacyV0 与 thin-QUIC 配置不再被接受。最终目标是共享一个隧道核心的三级：StreamCoreV1（UDP）→ FastTCP（fake-TCP）→ T1（内核 TCP + TLS 1.3）；每个载体保留唯一容量权威，不允许上层绕过拥塞控制另铺恒定速率泵。当前代码仍为两级；T2 FastTCP 是研究原型，不是产品载体，必须通过同场淘汰线后才升级。
+> 当前 main `6cfde9c5` 只有一个默认 UDP 载体 **StreamCoreV1** 和一个 TCP 回退 **T1/TLS-TCP**（`quicStream.tcpFallback` 默认 `true`）。`tlsTcpV1` 直接选择 T1，`http3Exit` 是显式启用的 cover。已移除的 LUC/1、QUIC-FEC/1、QUIC-UDP-FEC/1、LegacyV0 与 thin-QUIC 配置不再被接受。最终目标是共享一个隧道核心的三级：StreamCoreV1（UDP）→ FastTCP（fake-TCP）→ T1（内核 TCP + TLS 1.3）；每个载体保留唯一容量权威，不允许上层绕过拥塞控制另铺恒定速率泵。当前代码仍为两级；T2 FastTCP 是研究原型，不是产品载体，必须通过同场淘汰线后才升级。
 
 ## 一览
 

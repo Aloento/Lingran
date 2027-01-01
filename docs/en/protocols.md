@@ -3,7 +3,7 @@
 **English** | [简体中文](../zh-CN/protocols.md) · [Documentation index](index.md)
 
 > [!IMPORTANT]
-> Current main `22b3286b` has one default UDP carrier, **StreamCoreV1**, and one TCP fallback, **T1/TLS-TCP** (`quicStream.tcpFallback` defaults to `true`). `tlsTcpV1` selects T1 directly and `http3Exit` is explicit opt-in cover. The removed LUC/1, QUIC-FEC/1, QUIC-UDP-FEC/1, LegacyV0 and thin-QUIC profiles are no longer accepted by configuration. The final target is three tiers sharing one tunnel core: StreamCoreV1 (UDP) → FastTCP (fake-TCP) → T1 (kernel TCP + TLS 1.3), with each carrier keeping the sole capacity authority and no upper-layer constant-rate pump bypassing congestion control. Current code remains two-tier; T2 FastTCP is a research prototype, not a product carrier, and must pass the same-field elimination line before promotion.
+> Current main `6cfde9c5` has one default UDP carrier, **StreamCoreV1**, and one TCP fallback, **T1/TLS-TCP** (`quicStream.tcpFallback` defaults to `true`). `tlsTcpV1` selects T1 directly and `http3Exit` is explicit opt-in cover. The removed LUC/1, QUIC-FEC/1, QUIC-UDP-FEC/1, LegacyV0 and thin-QUIC profiles are no longer accepted by configuration. The final target is three tiers sharing one tunnel core: StreamCoreV1 (UDP) → FastTCP (fake-TCP) → T1 (kernel TCP + TLS 1.3), with each carrier keeping the sole capacity authority and no upper-layer constant-rate pump bypassing congestion control. Current code remains two-tier; T2 FastTCP is a research prototype, not a product carrier, and must pass the same-field elimination line before promotion.
 
 ## At a glance
 

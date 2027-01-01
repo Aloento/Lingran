@@ -36,7 +36,7 @@ dotnet test Lingran.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=t
 
 `-p:MsQuicNativeDll` 只让原生测试项目为当前宿主 RID（或显式提供的 RID）自包含，并把库复制到测试程序集旁。相对路径从仓库根解析。省略时构建仅托管，原生测试跳过。辅助脚本按 `native/msquic/manifest.json` 校验归档与成员。暂存会创建 macOS 别名 `libmsquic.2.dylib`/`libmsquic.2.6.5.dylib`；`libmsquic.dylib` 是 `System.Net.Quic` 加载的名称。原生门控用例是 Windows x64/Ubuntu 24.04 x64 与选定 macOS 腿上的回环测试；ARM64 只交叉构建，不原生执行。它们不证明远程节点、弱网、移动或生产行为。StreamCoreV1/T1 聚焦测试包含真实便携 TLS 回退与同端口双监听器用例；OS 缺少 TLS 1.3 时平台门控仍会跳过。跳过的测试不是通过。
 
-本代码树在两个解决方案中共有 **110 个项目**：`Lingran.slnx` 103 个（53 源码、50 测试），`Lingran.Mobile.slnx` 7 个（5 源码、2 测试），合计 58 源码、52 测试。带日期的测试套件与 CI 快照见[状态与限制](status.md)；本次文档工作不为当前 main `22b3286b` 声明全量测试套件或托管 CI 结果。
+本代码树在两个解决方案中共有 **110 个项目**：`Lingran.slnx` 103 个（53 源码、50 测试），`Lingran.Mobile.slnx` 7 个（5 源码、2 测试），合计 58 源码、52 测试。带日期的测试套件与 CI 快照见[状态与限制](status.md)；本次文档工作不为当前 main `6cfde9c5` 声明全量测试套件或托管 CI 结果。
 
 ## 仓库检查
 
@@ -60,6 +60,7 @@ python scripts/v1/privacy-scan.py --tracked
 
 - T1/TLS-TCP 与便携 TLS 已记录在 main：本地 Windows 便携 TLS 的 SOCKS5 端到端 42/42、Config 344/344、A1 TlsTcp 42/42、A1 T1 对 Xray 24/24 有效且精确，以及无整形进程内回环单流 1176.4 Mbps/四流 1311.9 Mbps。这些不是整形广域网或门槛结果。见 [TLS 1.3 与 T1/TLS-TCP](tls-tcp.md)。
 - StreamCoreV1 真实回退/双监听器与 ClientHost 故障切换竞态修复见 main 提交 `e54e2a35` 与 `1159bf3f`。Main `7d09261f`（附 offload 证据 `22b3286b`）新增 Linux 共享 UDP 批处理快路径与可选 GSO/GRO offload：记录的聚焦结果为 StreamCore 95 通过、Carrier 53 通过、StreamCore CLI 测试 8 通过、ServerHost 206 通过。2027-01-01 A1 Linux 执行已连接引擎的 `sendmmsg`/`recvmmsg` + 可选 `UDP_SEGMENT`/`UDP_GRO` 路径：`BatchGsoSendmsgCalls`/`BatchGroDatagrams` 非零，16/64 Mbps 短回环样本精确（不是性能门槛；共享监听器 offload 端到端与完整安静窗口矩阵仍未完成）。见 [StreamCoreV1 Linux UDP offload](streamcore-linux-udp-offload.md)。最新 A1 产品栈对比报告全线落后 Hysteria2（Brutal A 64.86 对 87.48、wire/app 1.166、endpoint CPU 173 对 97）；不声明门槛通过。
+- FairBench main `6cfde9c5` 新增通用 runner 适配器、不可运行的 T2 schema 模板（Linux x64/Windows amd64）与 Linux x64 基线模板；记录 FairBench 测试 19/19 通过。没有运行 T2 可执行切片或 Linux x64 基准；本地适配器 smoke 只使用占位 SOCKS5 runner。不声明 T2 或门槛结果。
 - L3 在 2027-01-01 的 `d882324f` 真机 Linux PMTU 运行在通用 x86_64 主机通过未修改脚本的角色、IPv4/IPv6 目标 EMSGSIZE 与清理；TCP/UDP-only nft 隔离、Windows 到 Windows 拓扑与 macOS full-tunnel 仍未完成。见 [L3 宿主](l3-host.md)。
 - T2 FastTCP 记录 66 项 Release 套件、确定性模拟与 Linux netns TUN 接管/端口过滤测试；Windows 真实抓包在非提权主机因 Win32 error 5 受阻。T1 仍是首选路径。最终目标是三级 StreamCoreV1 → FastTCP → T1，但当前代码仍为两级，FastTCP 必须通过同场淘汰线后才升级。
 - 移动端记录本地 Windows 检查：Mobile.Core 110 个托管通过/4 个原生门控跳过，iOS 58/58；Android/iOS 设备运行时、签名/provisioning/VPN 同意/Keystore 未验证。见 [Android 客户端](android-client.md) 与 [iOS 客户端](ios-client.md)。
