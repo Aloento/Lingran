@@ -77,7 +77,13 @@ public network performance claim. All measurements in this README are local loop
 
 ## Bounds and security (transport layer)
 
-- Lazy ring allocation: idle sessions allocate no window buffers; dispose releases ring arrays and session buffers.
+- Lazy ring allocation: idle sessions allocate no ring/window buffers. A clean dispose (both engine loops joined)
+  releases ring arrays, internal datagram/report buffers and native batch slots, but the disposed
+  `StreamCoreDuplexSession` object still references the sender's preallocated fixed arrays
+  (`_seqTags uint[1<<18]`, `_seqTimesUs long[1<<18]`, RTT sample storage and pending state, about 3.3 MB total) until
+  the session object itself is garbage-collected. This is managed-object retention, not an unmanaged leak. On a
+  bounded close join timeout, ring arrays, buffers and native slots are also intentionally retained because a live
+  engine thread may still touch them; pending application Read/Write waiters are nevertheless completed immediately.
 - Bounded repair queue by count (1024) and bytes (2 MiB), data-repair priority with anti-starvation alternation, and
   per-report (8 KiB) and per-second (8 MiB) repair token buckets. Reports from the active slot must match DataCount,
   ValidAppBytes and parity masks; invalid/replayed reports are rejected and counted without repairs. In-flight HARQ

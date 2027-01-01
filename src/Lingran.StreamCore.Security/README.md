@@ -121,11 +121,14 @@ Namespace `Lingran.StreamCore.Security` (project references `Lingran.StreamCore`
 
 ## Resource boundaries and lifecycle
 
-- **Ownership:** after argument/options validation, `CreateClientAsync` owns the connected socket and
-  `CreateServerAsync` owns the demultiplexed transport; the carrier/stream overloads take ownership of what
-  they are given. Invalid arguments/options (and `CreateServerAsync` invalid context) throw before ownership
-  transfer. Once ownership is taken, any failure (including pre-cancellation inside the operation, timeout,
-  TLS/TS1Q failure) disposes the socket/transport/session/carrier exactly once. `StreamCoreTlsSession` owns the
+- **Ownership:** for the connected-socket `CreateClientAsync` and server-transport `CreateServerAsync` factories,
+  invalid arguments/options (and invalid server context) throw before ownership transfer; once validated, the
+  factory owns that socket/transport. The carrier/`Stream` overloads first wrap the caller-supplied carrier/stream
+  and then validate/run options inside the owning `try/finally`, so invalid options, pre-cancellation or any other
+  failure in those overloads disposes the supplied carrier/stream exactly once (the existing
+  `Already_cancelled_or_invalid_requests...` test asserts `DisposeCalls=1` / `STREAM_DISPOSED=True`). Once ownership
+  is taken, any failure (including pre-cancellation inside the operation, timeout, TLS/TS1Q failure or post-TLS
+  report-auth nonce exchange failure) disposes the socket/transport/session/carrier exactly once. `StreamCoreTlsSession` owns the
   `SslStream` and carrier (and therefore the `StreamCoreDuplexSession`, socket or transport); callers dispose the
   session only. Disposal is idempotent.
 - **Raw Stream carrier:** a plain `Stream` has no half-close API, so `CompleteWritingAsync` on that carrier only
