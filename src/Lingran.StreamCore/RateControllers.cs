@@ -231,7 +231,9 @@ internal sealed class BbrRateController : IRateController
         _historyPackets[tail] = receivedPackets;
         _historySent[tail] = _latestSentPackets;
         _historyCount++;
-        long windowUs = Math.Clamp(_hasRtt ? (long)(_srttUs * 2.0) : 200_000L, 200_000L, 500_000L);
+        // Match the Fate delivery window: scale with RTT down to 50 ms so low-RTT Startup growth is visible within
+        // one round instead of being averaged over 10+ RTTs of stale samples (which caused premature startup drains).
+        long windowUs = Math.Clamp(_hasRtt ? (long)(_srttUs * 2.0) : 100_000L, 50_000L, 500_000L);
         uint chosenPackets = 0;
         long chosenTime = 0;
         int chosenIndex = -1;
@@ -479,6 +481,11 @@ internal sealed class BbrRateController : IRateController
                 if (DeliveredRateMaxBps <= 0) break;
                 long intervalUs = Math.Max(_roundUs, _hasRtt ? (long)(_srttUs * 1.5) : _roundUs);
                 intervalUs = Math.Max(intervalUs, 100_000L);
+                // Wait for a delivery window plus half an RTT of feedback delay after each pacing change before
+                // judging growth/stall. Otherwise the max filter still contains only pre-change samples and two
+                // early 'stall' updates drain Startup back to the initial rate on both low- and high-RTT paths.
+                long deliveryWindowUs = Math.Clamp(_hasRtt ? (long)(_srttUs * 2.0) : 100_000L, 50_000L, 500_000L);
+                intervalUs = Math.Max(intervalUs, deliveryWindowUs + (_hasRtt ? (long)(_srttUs * 0.5) : 0) + 5_000L);
                 if (_nextStartupUpdateUs < 0) _nextStartupUpdateUs = nowUs + intervalUs;
                 if (nowUs < _nextStartupUpdateUs) break;
                 _nextStartupUpdateUs = nowUs + intervalUs;

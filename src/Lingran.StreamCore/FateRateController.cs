@@ -165,6 +165,9 @@ internal sealed class FateRateController : IRateController
     private bool IsApplicationLimited(long nowUs) =>
         _lastApplicationLimitedUs >= 0 && nowUs >= _lastApplicationLimitedUs && nowUs - _lastApplicationLimitedUs <= 2 * _roundUs;
 
+    private long DeliveryWindowUs() =>
+        Math.Clamp(_hasRtt ? (long)(_srttUs * 2.0) : 100_000L, 50_000L, 500_000L);
+
     public void OnDeliveryCounters(long nowUs, uint receivedPackets)
     {
         _lastSeenNowUs = nowUs;
@@ -189,7 +192,11 @@ internal sealed class FateRateController : IRateController
         _historyTimes[tail] = nowUs;
         _historyPackets[tail] = receivedPackets;
         _historyCount++;
-        long windowUs = Math.Clamp(_hasRtt ? (long)(_srttUs * 2.0) : 200_000L, 200_000L, 500_000L);
+        // Scale the delivery window with path RTT. A fixed 200 ms floor is ten RTTs on a 20 ms path and makes a
+        // Startup step (held for about one RTT) invisible until after the next round, so the controller mistakes the
+        // delayed sample for a delivery plateau and drains back to the initial rate. Keep >=50 ms of samples so the
+        // estimate still spans several 5 ms reports, and leave the 120 ms+ RTT window unchanged.
+        long windowUs = DeliveryWindowUs();
         uint chosenPackets = 0;
         long chosenTime = 0;
         bool found = false;
@@ -248,8 +255,11 @@ internal sealed class FateRateController : IRateController
         if (bps > _bestDeliveredBps) _bestDeliveredBps = bps;
         if (State == RateControlState.Startup && _hasRtt)
         {
-            long rttUs = (long)_srttUs + 5_000;
-            if (nowUs >= _startupPhaseStartUs + rttUs && bps > _startupFreshDeliveredMaxBps)
+            // The delivery sample spans the full window plus half an RTT of receiver-to-sender feedback delay.
+            // Waiting only one RTT let a sample taken after a pacing increase still average pre-increase send bursts,
+            // so Startup read its own stale rate as a plateau and drained back toward the initial rate.
+            long freshnessUs = DeliveryWindowUs() + (_hasRtt ? (long)(_srttUs * 0.5) : 0);
+            if (nowUs >= _startupPhaseStartUs + freshnessUs && bps > _startupFreshDeliveredMaxBps)
                 _startupFreshDeliveredMaxBps = bps;
         }
     }

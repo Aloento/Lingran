@@ -186,7 +186,10 @@ public sealed class RateControlTests
         // by 80ms/SRTT (1.1667x at 120 ms RTT for 1.25); a plateau then falls back to 1.05x instead of repeating
         // the overshoot for multiple 1.5-RTT intervals (which overflowed shallow queues at high RTT).
         Assert.InRange(maxPace, expectedPeak * 0.98, expectedPeak * 1.02);
-        Assert.InRange(overdriveSteps, 1, 5);
+        // At 120 ms RTT the startup update waits for one delivery window plus half an RTT of feedback delay
+        // (~325 ms), so the first growing interval spans about 7 rounds of 50 ms before the plateau update drops
+        // pacing to the 1.05x probe cap. It must still not repeat the 1.18x overshoot for several intervals.
+        Assert.InRange(overdriveSteps, 1, 8);
         Assert.NotEqual(RateControlState.Startup, c.State);
         Assert.True(c.PacingRateBps <= 110e6, $"pacing stayed in overshoot: {c.PacingRateBps / 1e6:F1} Mbps");
     }
