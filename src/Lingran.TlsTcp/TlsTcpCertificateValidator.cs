@@ -21,9 +21,32 @@ internal sealed class TlsTcpCertificateValidator
 
     internal bool Validate(object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
     {
-        if (certificate is not X509Certificate2 leaf) return false;
         if ((errors & SslPolicyErrors.RemoteCertificateNotAvailable) != 0) return false;
-        if ((errors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0 || !leaf.MatchesHostname(_expectedHost)) return false;
+        if ((errors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0) return false;
+        if (certificate is not X509Certificate2 leaf) return false;
+        List<X509Certificate2>? intermediates = null;
+        if (chain is not null)
+        {
+            foreach (X509ChainElement element in chain.ChainElements)
+            {
+                if (!ReferenceEquals(element.Certificate, leaf)
+                    && !element.Certificate.RawDataMemory.Span.SequenceEqual(leaf.RawDataMemory.Span))
+                {
+                    (intermediates ??= []).Add(element.Certificate);
+                }
+            }
+        }
+        return Validate(leaf, intermediates);
+    }
+
+    /// <summary>
+    /// Validates a peer leaf and optional intermediates that were extracted by a native TLS backend. The same
+    /// rules as the SslStream callback apply: explicit roots only, exact host, serverAuth EKU and supplied time.
+    /// </summary>
+    internal bool Validate(X509Certificate2? leaf, IReadOnlyList<X509Certificate2>? intermediates)
+    {
+        if (leaf is null) return false;
+        if (!leaf.MatchesHostname(_expectedHost)) return false;
         if (!HasServerAuthUsage(leaf)) return false;
         try
         {
@@ -39,16 +62,10 @@ internal sealed class TlsTcpCertificateValidator
                 customChain.ChainPolicy.CustomTrustStore.Add(root);
                 customChain.ChainPolicy.ExtraStore.Add(root);
             }
-            if (chain is not null)
+            if (intermediates is not null)
             {
-                foreach (X509ChainElement element in chain.ChainElements)
-                {
-                    if (!ReferenceEquals(element.Certificate, leaf)
-                        && !element.Certificate.RawDataMemory.Span.SequenceEqual(leaf.RawDataMemory.Span))
-                    {
-                        customChain.ChainPolicy.ExtraStore.Add(element.Certificate);
-                    }
-                }
+                foreach (X509Certificate2 certificate in intermediates)
+                    customChain.ChainPolicy.ExtraStore.Add(certificate);
             }
             return customChain.Build(leaf);
         }

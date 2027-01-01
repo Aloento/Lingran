@@ -1,0 +1,695 @@
+using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+
+namespace Lingran.TlsTcp;
+
+/// <summary>
+/// Opt-in native OpenSSL 3 backend for T1 (LINGRAN_T1_TLS_BACKEND=openssl). It performs a standard TLS 1.3
+/// handshake with ALPN ts1-tls-tcp/1 through the system libssl/libcrypto and can hand the record layer to the
+/// Linux kernel TLS ULP (LINGRAN_T1_KTLS=1, OpenSSL SSL_OP_ENABLE_KTLS). No early data / 0-RTT API is ever
+/// called, session tickets and renegotiation are disabled, and the presented certificate chain is validated
+/// by the same T1 explicit-root validator before any application byte is accepted or returned.
+/// This is a feasibility backend for measurement; it is never selected unless the environment requests it.
+/// </summary>
+internal static class NativeOpenSsl
+{
+    internal const string SslLibrary = "lingran-openssl-ssl";
+    internal const string CryptoLibrary = "lingran-openssl-crypto";
+    internal const int Tls13Version = 0x0304;
+    // OpenSSL 3.x ssl.h option bits. KTLS is opt-in per process through LINGRAN_T1_KTLS=1.
+    internal const ulong SslOpNoTicket = 0x00004000UL;
+    internal const ulong SslOpEnableKtls = 0x00008000UL;
+    internal const ulong SslOpNoRenegotiation = 0x40000000UL;
+    private const int BioNoClose = 0;
+    private const int SslVerifyNone = 0;
+    private const int SslErrorWantRead = 2;
+    private const int SslErrorWantWrite = 3;
+    private const int SslErrorSyscall = 5;
+    private const int SslErrorZeroReturn = 6;
+    private const int TlsTxOption = 1;
+    private const int TlsRxOption = 2;
+    private const int SolTls = 282;
+
+    private static readonly object ResolverGate = new();
+    private static bool _resolverInstalled;
+
+    static NativeOpenSsl()
+    {
+        // Keep the ALPN protocol bytes pinned for the lifetime of the process: OpenSSL's select callback
+        // returns a pointer into this buffer during every server handshake.
+        AlpnWire = BuildAlpnWire(TlsTcpProtocol.Alpn);
+        AlpnExpected = Encoding.ASCII.GetBytes(TlsTcpProtocol.Alpn);
+        AlpnPinned = GCHandle.Alloc(AlpnWire, GCHandleType.Pinned);
+        AlpnCallback = SelectAlpn;
+    }
+
+    internal static readonly byte[] AlpnWire;
+    internal static readonly byte[] AlpnExpected;
+    internal static readonly GCHandle AlpnPinned;
+    internal static readonly AlpnSelectCb AlpnCallback;
+
+    private static byte[] BuildAlpnWire(string protocol)
+    {
+        byte[] text = Encoding.ASCII.GetBytes(protocol);
+        if (text.Length is 0 or > 255) throw new ArgumentOutOfRangeException(nameof(protocol));
+        byte[] wire = new byte[text.Length + 1];
+        wire[0] = (byte)text.Length;
+        text.CopyTo(wire, 1);
+        return wire;
+    }
+
+    private sealed class ResolverMarker { }
+
+    internal static void EnsureResolver()
+    {
+        if (_resolverInstalled) return;
+        lock (ResolverGate)
+        {
+            if (_resolverInstalled) return;
+            NativeLibrary.SetDllImportResolver(typeof(NativeOpenSsl).Assembly, ResolveLibrary);
+            _resolverInstalled = true;
+        }
+    }
+
+    private static IntPtr ResolveLibrary(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
+    {
+        string? environment = libraryName switch
+        {
+            SslLibrary => "LINGRAN_T1_OPENSSL_SSL",
+            CryptoLibrary => "LINGRAN_T1_OPENSSL_CRYPTO",
+            _ => null,
+        };
+        if (environment is null) return IntPtr.Zero;
+        string? explicitPath = Environment.GetEnvironmentVariable(environment)?.Trim();
+        if (!string.IsNullOrEmpty(explicitPath)) return NativeLibrary.Load(explicitPath);
+        if (OperatingSystem.IsWindows())
+        {
+            // Windows is only supported for local non-kTLS PoC tests when the environment gives explicit paths.
+            return IntPtr.Zero;
+        }
+        string defaultName = libraryName == SslLibrary ? "libssl.so.3" : "libcrypto.so.3";
+        return NativeLibrary.Load(defaultName, assembly, searchPath);
+    }
+
+    internal static bool IsAvailable(out string? error)
+    {
+        error = null;
+        try
+        {
+            EnsureResolver();
+            Debug("IsAvailable: loading libs");
+            IntPtr version = OpenSSL_version(0);
+            Debug("IsAvailable: version=" + Marshal.PtrToStringAnsi(version));
+            if (version == IntPtr.Zero) { error = "OpenSSL_version returned null"; return false; }
+            return true;
+        }
+        catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or TypeInitializationException)
+        {
+            error = exception.GetBaseException().Message;
+            return false;
+        }
+    }
+
+    internal static bool KtlsRequested()
+    {
+        string? value = Environment.GetEnvironmentVariable("LINGRAN_T1_KTLS")?.Trim();
+        if (!(value == "1" || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase))) return false;
+        if (!OperatingSystem.IsLinux())
+        {
+            Console.Error.WriteLine("t1-native-tls: LINGRAN_T1_KTLS is only supported on Linux; ignored.");
+            return false;
+        }
+        return true;
+    }
+
+    internal static bool TryGetKtlsState(IntPtr socketHandle, out bool tx, out bool rx)
+    {
+        tx = false; rx = false;
+        if (!OperatingSystem.IsLinux()) return false;
+        try
+        {
+            int fd = unchecked((int)socketHandle.ToInt64());
+            byte[] buffer = new byte[8];
+            uint length = (uint)buffer.Length;
+            tx = getsockopt(fd, SolTls, TlsTxOption, buffer, ref length) == 0;
+            length = (uint)buffer.Length;
+            rx = getsockopt(fd, SolTls, TlsRxOption, buffer, ref length) == 0;
+            return true;
+        }
+        catch (Exception) { return false; }
+    }
+
+    internal static string LastError()
+    {
+        var builder = new StringBuilder();
+        byte[] text = new byte[256];
+        for (int i = 0; i < 8; i++)
+        {
+            ulong code = ERR_get_error();
+            if (code == 0) break;
+            ERR_error_string_n(code, text, (nuint)text.Length);
+            int zero = Array.IndexOf(text, (byte)0);
+            builder.Append(Encoding.ASCII.GetString(text, 0, zero < 0 ? text.Length : zero)).Append(" | ");
+        }
+        return builder.Length == 0 ? "no OpenSSL error" : builder.ToString();
+    }
+
+    internal static void Debug(string message)
+    {
+        if (Environment.GetEnvironmentVariable("LINGRAN_T1_NATIVE_DEBUG") == "1")
+            Console.Error.WriteLine("t1-native-debug: " + message);
+    }
+
+    internal static IntPtr ParseX509(byte[] der)
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(der.Length);
+        try
+        {
+            Marshal.Copy(der, 0, buffer, der.Length);
+            IntPtr cursor = buffer;
+            IntPtr certificate = d2i_X509(IntPtr.Zero, ref cursor, der.Length);
+            if (certificate == IntPtr.Zero) throw new CryptographicException("OpenSSL could not parse the X.509 certificate: " + LastError());
+            return certificate;
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    internal static IntPtr ParsePrivateKey(byte[] pkcs8)
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(pkcs8.Length);
+        try
+        {
+            Marshal.Copy(pkcs8, 0, buffer, pkcs8.Length);
+            IntPtr cursor = buffer;
+            IntPtr key = d2i_AutoPrivateKey(IntPtr.Zero, ref cursor, pkcs8.Length);
+            if (key == IntPtr.Zero) throw new CryptographicException("OpenSSL could not parse the private key: " + LastError());
+            return key;
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    internal static byte[] ExportX509(IntPtr certificate)
+    {
+        IntPtr none = IntPtr.Zero;
+        int length = i2d_X509(certificate, ref none);
+        if (length <= 0) throw new CryptographicException("OpenSSL could not encode the peer certificate: " + LastError());
+        IntPtr buffer = Marshal.AllocHGlobal(length);
+        try
+        {
+            IntPtr cursor = buffer;
+            int written = i2d_X509(certificate, ref cursor);
+            if (written <= 0) throw new CryptographicException("OpenSSL could not encode the peer certificate: " + LastError());
+            byte[] der = new byte[written];
+            Marshal.Copy(buffer, der, 0, written);
+            return der;
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int AlpnSelectCb(IntPtr ssl, IntPtr outputPointer, IntPtr outlenPointer, IntPtr input, uint inlen, IntPtr arg);
+
+    private static int SelectAlpn(IntPtr ssl, IntPtr outputPointer, IntPtr outlenPointer, IntPtr input, uint inlen, IntPtr arg)
+    {
+        int selected = SSL_select_next_proto(outputPointer, outlenPointer, input, inlen, AlpnPinned.AddrOfPinnedObject(), (uint)AlpnWire.Length);
+        Debug("alpn callback inlen=" + inlen + " selected=" + selected);
+        return selected == 1 ? 0 : 2;
+    }
+
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr TLS_client_method();
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr TLS_server_method();
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr SSL_CTX_new(IntPtr method);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr SSL_CTX_new_ex(IntPtr libctx, IntPtr propq, IntPtr method);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern void SSL_CTX_free(IntPtr ctx);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_CTX_set_min_proto_version(IntPtr ctx, int version);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_CTX_set_max_proto_version(IntPtr ctx, int version);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_CTX_ctrl(IntPtr ctx, int command, nint larg, IntPtr parg);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern ulong SSL_CTX_set_options(IntPtr ctx, ulong options);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern void SSL_CTX_set_verify(IntPtr ctx, int mode, IntPtr callback);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_CTX_set_max_early_data(IntPtr ctx, uint earlyData);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_CTX_use_certificate(IntPtr ctx, IntPtr certificate);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_CTX_use_PrivateKey(IntPtr ctx, IntPtr key);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_CTX_check_private_key(IntPtr ctx);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_CTX_add_extra_chain_cert(IntPtr ctx, IntPtr certificate);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern void SSL_CTX_set_alpn_select_cb(IntPtr ctx, AlpnSelectCb callback, IntPtr arg);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr SSL_new(IntPtr ctx);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern void SSL_free(IntPtr ssl);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_set_fd(IntPtr ssl, int fd);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern void SSL_set_bio(IntPtr ssl, IntPtr readBio, IntPtr writeBio);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern void SSL_set_connect_state(IntPtr ssl);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern void SSL_set_accept_state(IntPtr ssl);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_connect(IntPtr ssl);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_accept(IntPtr ssl);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_read(IntPtr ssl, byte[] buffer, int length);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_write(IntPtr ssl, byte[] buffer, int length);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_get_error(IntPtr ssl, int result);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_shutdown(IntPtr ssl);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_version(IntPtr ssl);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_get0_alpn_selected(IntPtr ssl, out IntPtr data, out uint length);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr SSL_get1_peer_certificate(IntPtr ssl);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr SSL_get_peer_cert_chain(IntPtr ssl);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_select_next_proto(IntPtr output, IntPtr outlen, IntPtr server, uint serverLen, IntPtr client, uint clientLen);
+    [DllImport(SslLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int SSL_set_alpn_protos(IntPtr ssl, byte[] protocols, uint length);
+    [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr BIO_new_socket(int socket, int closeFlag);
+    [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int BIO_free(IntPtr bio);
+    [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr d2i_X509(IntPtr target, ref IntPtr input, nint length);
+    [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int i2d_X509(IntPtr certificate, ref IntPtr output);
+    [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern void X509_free(IntPtr certificate);
+    [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr d2i_AutoPrivateKey(IntPtr target, ref IntPtr input, nint length);
+    [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern void EVP_PKEY_free(IntPtr key);
+    [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern int OPENSSL_sk_num(IntPtr stack);
+    [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr OPENSSL_sk_value(IntPtr stack, int index);
+    [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern ulong ERR_get_error();
+    [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern void ERR_error_string_n(ulong code, byte[] buffer, nuint length);
+    [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr OpenSSL_version(int type);
+    [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr OpenSSL_version_num();
+    [DllImport("libc", SetLastError = true)] private static extern int getsockopt(int socket, int level, int option, byte[] value, ref uint length);
+}
+
+internal sealed class NativeOpenSslTlsStream : Stream
+{
+    private readonly Stream _transport;
+    private readonly Socket _socket;
+    private IntPtr _ctx;
+    private IntPtr _ssl;
+    private int _disposed;
+    private int _activeOperations;
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly bool _ktls;
+    private readonly bool _isServer;
+
+    private NativeOpenSslTlsStream(Stream transport, Socket socket, IntPtr ctx, IntPtr ssl, bool ktls, bool isServer)
+    {
+        _transport = transport; _socket = socket; _ctx = ctx; _ssl = ssl; _ktls = ktls; _isServer = isServer;
+    }
+
+    internal static NativeOpenSslTlsStream Handshake(Stream transport, Socket socket, bool server, TlsTcpClientAuthenticationOptions? clientOptions, TlsTcpServerAuthenticationOptions? serverOptions, bool ktls, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        IntPtr ctx = IntPtr.Zero, ssl = IntPtr.Zero;
+        using CancellationTokenRegistration cancellation = cancellationToken.Register(static state =>
+        {
+            try { ((Socket)state!).Shutdown(SocketShutdown.Both); } catch (Exception) { }
+        }, socket);
+        try
+        {
+            IntPtr method = server ? NativeOpenSsl.TLS_server_method() : NativeOpenSsl.TLS_client_method();
+            NativeOpenSsl.Debug("handshake start server=" + server + " method=" + method.ToString("X"));
+            ctx = NativeOpenSsl.SSL_CTX_new_ex(IntPtr.Zero, IntPtr.Zero, method);
+            NativeOpenSsl.Debug("ctx=" + ctx.ToString("X"));
+            if (ctx == IntPtr.Zero) throw new TlsTcpAuthenticationException("tls.context_failed", "OpenSSL could not create a TLS context: " + NativeOpenSsl.LastError());
+            // SSL_CTX_set_min_proto_version / max are OpenSSL macros over SSL_CTX_ctrl (123 / 124).
+            if (NativeOpenSsl.SSL_CTX_ctrl(ctx, 123, NativeOpenSsl.Tls13Version, IntPtr.Zero) != 1
+                || NativeOpenSsl.SSL_CTX_ctrl(ctx, 124, NativeOpenSsl.Tls13Version, IntPtr.Zero) != 1)
+                throw new TlsTcpAuthenticationException("tls.version_rejected", "OpenSSL could not restrict the handshake to TLS 1.3.");
+            ulong options = NativeOpenSsl.SslOpNoTicket | NativeOpenSsl.SslOpNoRenegotiation | (ktls ? NativeOpenSsl.SslOpEnableKtls : 0UL);
+            NativeOpenSsl.SSL_CTX_set_options(ctx, options);
+            if (NativeOpenSsl.SSL_CTX_set_max_early_data(ctx, 0) != 1)
+                throw new TlsTcpAuthenticationException("tls.handshake_failed", "OpenSSL could not disable early data.");
+            NativeOpenSsl.SSL_CTX_set_verify(ctx, 0, IntPtr.Zero);
+            if (server)
+            {
+                TlsTcpServerAuthenticationOptions required = serverOptions ?? throw new ArgumentNullException(nameof(serverOptions));
+                InstallServerCertificate(ctx, required);
+                NativeOpenSsl.Debug("server cert installed");
+                NativeOpenSsl.SSL_CTX_set_alpn_select_cb(ctx, NativeOpenSsl.AlpnCallback, IntPtr.Zero);
+            }
+            ssl = NativeOpenSsl.SSL_new(ctx);
+            NativeOpenSsl.Debug("ssl=" + ssl.ToString("X"));
+            if (ssl == IntPtr.Zero) throw new TlsTcpAuthenticationException("tls.handshake_failed", "OpenSSL could not allocate a TLS session: " + NativeOpenSsl.LastError());
+            if (!server)
+            {
+                if (NativeOpenSsl.SSL_set_alpn_protos(ssl, NativeOpenSsl.AlpnWire, (uint)NativeOpenSsl.AlpnWire.Length) != 0)
+                    throw new TlsTcpAuthenticationException("tls.alpn_mismatch", "OpenSSL could not configure the T1 ALPN protocol.");
+            }
+            NativeOpenSsl.Debug("alpn configured");
+            int fd = unchecked((int)socket.Handle.ToInt64());
+            IntPtr bio = NativeOpenSsl.BIO_new_socket(fd, 0);
+            NativeOpenSsl.Debug("bio=" + bio.ToString("X") + " fd=" + fd);
+            if (bio == IntPtr.Zero) throw new TlsTcpAuthenticationException("tls.handshake_failed", "OpenSSL could not attach the TCP socket: " + NativeOpenSsl.LastError());
+            NativeOpenSsl.SSL_set_bio(ssl, bio, bio);
+            if (server) NativeOpenSsl.SSL_set_accept_state(ssl); else NativeOpenSsl.SSL_set_connect_state(ssl);
+            NativeOpenSsl.Debug("calling SSL_accept/connect");
+            int result = server ? NativeOpenSsl.SSL_accept(ssl) : NativeOpenSsl.SSL_connect(ssl);
+            NativeOpenSsl.Debug("handshake result=" + result);
+            if (result != 1)
+            {
+                int handshakeError = NativeOpenSsl.SSL_get_error(ssl, result);
+                NativeOpenSsl.Debug("handshake failed server=" + server + " ssl_error=" + handshakeError + " queue=" + NativeOpenSsl.LastError());
+                if (cancellationToken.IsCancellationRequested) throw new OperationCanceledException(cancellationToken);
+                throw new TlsTcpAuthenticationException("tls.handshake_failed", (server ? "OpenSSL server" : "OpenSSL client") + " TLS 1.3 handshake failed: " + NativeOpenSsl.LastError());
+            }
+            if (NativeOpenSsl.SSL_version(ssl) != NativeOpenSsl.Tls13Version)
+                throw new TlsTcpAuthenticationException("tls.version_rejected", "The T1 TLS peer did not negotiate TLS 1.3.");
+            VerifyAlpn(ssl);
+            NativeOpenSsl.Debug("version+alpn ok");
+            if (!server)
+            {
+                TlsTcpClientAuthenticationOptions required = clientOptions ?? throw new ArgumentNullException(nameof(clientOptions));
+                VerifyPeerCertificate(ssl, required);
+                NativeOpenSsl.Debug("peer certificate ok");
+            }
+            bool ktlsTx = false, ktlsRx = false;
+            if (ktls) NativeOpenSsl.TryGetKtlsState(socket.Handle, out ktlsTx, out ktlsRx);
+            string versionText = Marshal.PtrToStringAnsi(NativeOpenSsl.OpenSSL_version(0)) ?? "OpenSSL";
+            Console.Error.WriteLine("t1-native-tls: backend=openssl version=" + versionText.Replace(' ', '_') + " ktls_requested=" + (ktls ? 1 : 0) + " ktls_tx=" + (ktlsTx ? 1 : 0) + " ktls_rx=" + (ktlsRx ? 1 : 0));
+            var stream = new NativeOpenSslTlsStream(transport, socket, ctx, ssl, ktls, server);
+            ctx = IntPtr.Zero; ssl = IntPtr.Zero;
+            return stream;
+        }
+        catch (Exception exception)
+        {
+            NativeOpenSsl.Debug("handshake exception server=" + server + " " + exception.GetType().Name + ": " + exception.Message);
+            if (ssl != IntPtr.Zero) NativeOpenSsl.SSL_free(ssl);
+            if (ctx != IntPtr.Zero) NativeOpenSsl.SSL_CTX_free(ctx);
+            try { socket.Shutdown(SocketShutdown.Both); } catch (Exception) { }
+            try { transport.Dispose(); } catch (Exception) { }
+            try { socket.Dispose(); } catch (Exception) { }
+            if (exception is OperationCanceledException or TlsTcpAuthenticationException) throw;
+            throw new TlsTcpAuthenticationException("tls.handshake_failed", "The native OpenSSL TLS 1.3 handshake failed.", exception);
+        }
+    }
+
+    private static void InstallServerCertificate(IntPtr ctx, TlsTcpServerAuthenticationOptions options)
+    {
+        X509Certificate2 leafCertificate = options.ServerCertificate;
+        IntPtr certificate = NativeOpenSsl.ParseX509(leafCertificate.RawData);
+        try
+        {
+            if (NativeOpenSsl.SSL_CTX_use_certificate(ctx, certificate) != 1)
+                throw new TlsTcpAuthenticationException("tls.server_certificate_invalid", "OpenSSL rejected the T1 server certificate: " + NativeOpenSsl.LastError());
+            NativeOpenSsl.Debug("server leaf certificate accepted");
+        }
+        finally { NativeOpenSsl.X509_free(certificate); }
+        byte[] pkcs8;
+        NativeOpenSsl.Debug("exporting server private key");
+        using (ECDsa? ecdsa = leafCertificate.GetECDsaPrivateKey())
+        {
+            if (ecdsa is not null) pkcs8 = ecdsa.ExportPkcs8PrivateKey();
+            else
+            {
+                using RSA? rsa = leafCertificate.GetRSAPrivateKey();
+                if (rsa is null) throw new TlsTcpAuthenticationException("tls.server_certificate_invalid", "The T1 server certificate has no supported private key.");
+                pkcs8 = rsa.ExportPkcs8PrivateKey();
+            }
+        }
+        IntPtr key = IntPtr.Zero;
+        try
+        {
+            key = NativeOpenSsl.ParsePrivateKey(pkcs8);
+            if (NativeOpenSsl.SSL_CTX_use_PrivateKey(ctx, key) != 1)
+                throw new TlsTcpAuthenticationException("tls.server_certificate_invalid", "OpenSSL rejected the T1 server private key: " + NativeOpenSsl.LastError());
+            NativeOpenSsl.Debug("server private key accepted");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(pkcs8);
+            if (key != IntPtr.Zero) NativeOpenSsl.EVP_PKEY_free(key);
+        }
+        if (options.IntermediateCertificates is not null)
+        {
+            foreach (X509Certificate2 intermediate in options.IntermediateCertificates)
+            {
+                if (intermediate.RawDataMemory.Span.SequenceEqual(leafCertificate.RawDataMemory.Span)) continue;
+                IntPtr chainCertificate = NativeOpenSsl.ParseX509(intermediate.RawData);
+                // SSL_CTX_add_extra_chain_cert is a macro over SSL_CTX_ctrl(SSL_CTRL_EXTRA_CHAIN_CERT = 14).
+                if (NativeOpenSsl.SSL_CTX_ctrl(ctx, 14, 0, chainCertificate) != 1)
+                {
+                    NativeOpenSsl.X509_free(chainCertificate);
+                    throw new TlsTcpAuthenticationException("tls.server_certificate_invalid", "OpenSSL rejected an intermediate certificate: " + NativeOpenSsl.LastError());
+                }
+            }
+        }
+        if (NativeOpenSsl.SSL_CTX_check_private_key(ctx) != 1)
+            throw new TlsTcpAuthenticationException("tls.server_certificate_invalid", "The T1 server certificate and private key do not match: " + NativeOpenSsl.LastError());
+        NativeOpenSsl.Debug("server certificate setup complete");
+    }
+
+    private static void VerifyAlpn(IntPtr ssl)
+    {
+        NativeOpenSsl.SSL_get0_alpn_selected(ssl, out IntPtr data, out uint length);
+        if (length != (uint)NativeOpenSsl.AlpnExpected.Length || data == IntPtr.Zero)
+            throw new TlsTcpAuthenticationException("tls.alpn_mismatch", "The T1 TLS peer did not negotiate ALPN ts1-tls-tcp/1.");
+        byte[] selected = new byte[length];
+        Marshal.Copy(data, selected, 0, (int)length);
+        if (!selected.AsSpan().SequenceEqual(NativeOpenSsl.AlpnExpected))
+            throw new TlsTcpAuthenticationException("tls.alpn_mismatch", "The T1 TLS peer did not negotiate ALPN ts1-tls-tcp/1.");
+    }
+
+    private static void VerifyPeerCertificate(IntPtr ssl, TlsTcpClientAuthenticationOptions options)
+    {
+        IntPtr peerCertificate = NativeOpenSsl.SSL_get1_peer_certificate(ssl);
+        if (peerCertificate == IntPtr.Zero)
+            throw new TlsTcpAuthenticationException("tls.certificate_missing", "The T1 TLS server did not present a certificate.");
+        X509Certificate2 leaf;
+        try { leaf = X509CertificateLoader.LoadCertificate(NativeOpenSsl.ExportX509(peerCertificate)); }
+        finally { NativeOpenSsl.X509_free(peerCertificate); }
+        var intermediates = new List<X509Certificate2>();
+        try
+        {
+            IntPtr chain = NativeOpenSsl.SSL_get_peer_cert_chain(ssl);
+            if (chain != IntPtr.Zero)
+            {
+                int count = NativeOpenSsl.OPENSSL_sk_num(chain);
+                for (int i = 0; i < count; i++)
+                {
+                    IntPtr item = NativeOpenSsl.OPENSSL_sk_value(chain, i);
+                    if (item == IntPtr.Zero) continue;
+                    X509Certificate2 candidate = X509CertificateLoader.LoadCertificate(NativeOpenSsl.ExportX509(item));
+                    if (candidate.RawDataMemory.Span.SequenceEqual(leaf.RawDataMemory.Span)) { candidate.Dispose(); continue; }
+                    intermediates.Add(candidate);
+                }
+            }
+            var validator = new TlsTcpCertificateValidator(options.TrustRoots, options.TargetHost, options.TimeProvider);
+            if (!validator.Validate(leaf, intermediates))
+                throw new TlsTcpAuthenticationException("tls.certificate_rejected", "The T1 TLS server certificate was rejected by the explicit-root validator.");
+        }
+        finally
+        {
+            leaf.Dispose();
+            foreach (X509Certificate2 intermediate in intermediates) intermediate.Dispose();
+        }
+    }
+
+    private void ThrowIfClosed()
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (_ssl == IntPtr.Zero) throw new ObjectDisposedException(nameof(NativeOpenSslTlsStream));
+    }
+
+    private bool TryBeginOperation()
+    {
+        Interlocked.Increment(ref _activeOperations);
+        if (Volatile.Read(ref _disposed) == 0 && _ssl != IntPtr.Zero) return true;
+        Interlocked.Decrement(ref _activeOperations);
+        return false;
+    }
+
+    private void EndOperation() => Interlocked.Decrement(ref _activeOperations);
+
+    private static int SafeCount(int count) => Math.Clamp(count, 1, 1024 * 1024);
+
+    public override bool CanRead => true;
+    public override bool CanWrite => true;
+    public override bool CanSeek => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override void Flush() { }
+    public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        if (offset + count > buffer.Length) throw new ArgumentException("The buffer range is invalid.");
+        if (count == 0) return 0;
+        if (!TryBeginOperation()) throw new ObjectDisposedException(nameof(NativeOpenSslTlsStream));
+        try
+        {
+            return ReadCore(buffer, offset, SafeCount(count), CancellationToken.None);
+        }
+        finally { EndOperation(); }
+    }
+
+    private int ReadCore(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+    {
+        byte[] scratch = offset == 0 ? buffer : new byte[count];
+        while (true)
+        {
+            int result = NativeOpenSsl.SSL_read(_ssl, scratch, count);
+            if (result > 0)
+            {
+                if (!ReferenceEquals(scratch, buffer)) Buffer.BlockCopy(scratch, 0, buffer, offset, result);
+                return result;
+            }
+            int error = NativeOpenSsl.SSL_get_error(_ssl, result);
+            if (error is 2 or 3) continue;
+            if (error == 6) return 0;
+            NativeOpenSsl.Debug("read error server=" + _isServer + " result=" + result + " ssl_error=" + error + " queue=" + NativeOpenSsl.LastError());
+            if (Volatile.Read(ref _disposed) != 0 || cancellationToken.IsCancellationRequested) throw new OperationCanceledException(cancellationToken);
+            throw new IOException("TLS read failed: " + NativeOpenSsl.LastError());
+        }
+    }
+
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<int>(cancellationToken);
+        return Task.Run(() =>
+        {
+            if (!TryBeginOperation()) throw new ObjectDisposedException(nameof(NativeOpenSslTlsStream));
+            using CancellationTokenRegistration cancellation = cancellationToken.Register(static state =>
+            {
+                try { ((Socket)state!).Shutdown(SocketShutdown.Both); } catch (Exception) { }
+            }, _socket);
+            try { return ReadCore(buffer, offset, SafeCount(count), cancellationToken); }
+            finally { EndOperation(); }
+        }, CancellationToken.None);
+    }
+
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        if (!MemoryMarshal.TryGetArray(buffer, out ArraySegment<byte> segment) || segment.Array is null)
+            return ValueTask.FromResult(ReadManagedAsync(buffer, cancellationToken));
+        return new ValueTask<int>(ReadAsync(segment.Array, segment.Offset, segment.Count, cancellationToken));
+    }
+
+    private int ReadManagedAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        byte[] copy = new byte[buffer.Length];
+        int read = Read(copy, 0, copy.Length);
+        copy.AsSpan(0, read).CopyTo(buffer.Span);
+        return read;
+    }
+
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        if (offset + count > buffer.Length) throw new ArgumentException("The buffer range is invalid.");
+        if (count == 0) return;
+        _writeLock.Wait();
+        try
+        {
+            if (!TryBeginOperation()) throw new ObjectDisposedException(nameof(NativeOpenSslTlsStream));
+            try { WriteCore(buffer, offset, count, CancellationToken.None); }
+            finally { EndOperation(); }
+        }
+        finally { _writeLock.Release(); }
+    }
+
+    private void WriteCore(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+    {
+        int written = 0;
+        while (written < count)
+        {
+            int chunk = Math.Min(count - written, 1024 * 1024);
+            byte[] scratch = offset + written == 0 && chunk == buffer.Length ? buffer : new byte[chunk];
+            if (!ReferenceEquals(scratch, buffer)) Buffer.BlockCopy(buffer, offset + written, scratch, 0, chunk);
+            int result = NativeOpenSsl.SSL_write(_ssl, scratch, chunk);
+            if (result > 0) { written += result; continue; }
+            int error = NativeOpenSsl.SSL_get_error(_ssl, result);
+            if (error is 2 or 3) continue;
+            NativeOpenSsl.Debug("write error server=" + _isServer + " result=" + result + " ssl_error=" + error + " queue=" + NativeOpenSsl.LastError());
+            if (Volatile.Read(ref _disposed) != 0 || cancellationToken.IsCancellationRequested) throw new OperationCanceledException(cancellationToken);
+            throw new IOException("TLS write failed: " + NativeOpenSsl.LastError());
+        }
+    }
+
+    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+        return Task.Run(async () =>
+        {
+            await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (!TryBeginOperation()) throw new ObjectDisposedException(nameof(NativeOpenSslTlsStream));
+                using CancellationTokenRegistration cancellation = cancellationToken.Register(static state =>
+                {
+                    try { ((Socket)state!).Shutdown(SocketShutdown.Both); } catch (Exception) { }
+                }, _socket);
+                try { WriteCore(buffer, offset, SafeCount(count), cancellationToken); }
+                finally { EndOperation(); }
+            }
+            finally { _writeLock.Release(); }
+        }, CancellationToken.None);
+    }
+
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        if (!MemoryMarshal.TryGetArray(buffer, out ArraySegment<byte> segment) || segment.Array is null)
+        {
+            byte[] copy = buffer.ToArray();
+            return new ValueTask(WriteAsync(copy, 0, copy.Length, cancellationToken));
+        }
+        return new ValueTask(WriteAsync(segment.Array, segment.Offset, segment.Count, cancellationToken));
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        if (disposing)
+        {
+            try { _socket.Shutdown(SocketShutdown.Both); } catch (Exception) { }
+            try { _transport.Dispose(); } catch (Exception) { }
+            long deadline = Environment.TickCount64 + 2000;
+            while (Interlocked.CompareExchange(ref _activeOperations, 0, 0) != 0 && Environment.TickCount64 < deadline)
+                Thread.Sleep(1);
+            try { _socket.Dispose(); } catch (Exception) { }
+        }
+        IntPtr ssl = Interlocked.Exchange(ref _ssl, IntPtr.Zero);
+        IntPtr ctx = Interlocked.Exchange(ref _ctx, IntPtr.Zero);
+        if (ssl != IntPtr.Zero) NativeOpenSsl.SSL_free(ssl);
+        if (ctx != IntPtr.Zero) NativeOpenSsl.SSL_CTX_free(ctx);
+        _writeLock.Dispose();
+        base.Dispose(disposing);
+    }
+
+    public override ValueTask DisposeAsync()
+    {
+        Dispose(true);
+        GC.SuppressFinalize(this);
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>Opt-in factory over <see cref="NativeOpenSslTlsStream"/>; requires a connected NetworkStream/Socket transport.</summary>
+public sealed class NativeOpenSslTcpStreamFactory : ITlsTcpStreamFactory
+{
+    public static NativeOpenSslTcpStreamFactory Instance { get; } = new();
+
+    /// <summary>True when the OpenSSL 3 shared libraries can be loaded in this process.</summary>
+    public static bool IsAvailable(out string? error) => NativeOpenSsl.IsAvailable(out error);
+
+    public async ValueTask<Stream> AuthenticateAsClientAsync(Stream transport, TlsTcpClientAuthenticationOptions options, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        ArgumentNullException.ThrowIfNull(options);
+        Socket socket = RequireSocket(transport);
+        bool ktls = NativeOpenSsl.KtlsRequested();
+        return await Task.Run(() => NativeOpenSslTlsStream.Handshake(transport, socket, server: false, options, null, ktls, cancellationToken), CancellationToken.None).ConfigureAwait(false);
+    }
+
+    public async ValueTask<Stream> AuthenticateAsServerAsync(Stream transport, TlsTcpServerAuthenticationOptions options, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        ArgumentNullException.ThrowIfNull(options);
+        Socket socket = RequireSocket(transport);
+        bool ktls = NativeOpenSsl.KtlsRequested();
+        return await Task.Run(() => NativeOpenSslTlsStream.Handshake(transport, socket, server: true, null, options, ktls, cancellationToken), CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private static Socket RequireSocket(Stream transport)
+    {
+        if (transport is NetworkStream network && network.Socket is not null) return network.Socket;
+        throw new NotSupportedException("The native OpenSSL T1 backend requires a NetworkStream over a connected TCP socket.");
+    }
+}
