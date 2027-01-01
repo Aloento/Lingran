@@ -537,10 +537,15 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
             throw new IOException("Datagram length exceeds the per-session outbound queue byte capacity.");
     }
 
-    private static bool IsControlDatagram(ReadOnlySpan<byte> datagram)
+    internal static bool IsControlDatagram(ReadOnlySpan<byte> datagram)
     {
-        if (datagram.Length < StreamCoreWire.HeaderBytes) return false;
-        if (datagram[0] != (byte)'T' || datagram[1] != (byte)'S' || datagram[2] != StreamCoreWire.Version) return false;
+        if (datagram.Length < 4 || datagram[0] != (byte)'T' || datagram[1] != (byte)'S') return false;
+        byte version = datagram[2];
+        int headerBytes;
+        if (version == StreamCoreWire.Version) headerBytes = StreamCoreWire.HeaderBytes;
+        else if (version == StreamCoreWire.Version3) headerBytes = StreamCoreWire.CompactHeaderBytes;
+        else return false;
+        if (datagram.Length < headerBytes) return false;
         byte kind = datagram[3];
         return kind == (byte)StreamCorePacketKind.Report
             || kind == (byte)StreamCorePacketKind.End

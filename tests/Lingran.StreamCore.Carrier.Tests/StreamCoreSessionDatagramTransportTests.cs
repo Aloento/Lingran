@@ -486,4 +486,27 @@ public sealed class StreamCoreSessionDatagramTransportTests
         Assert.Equal(0, transport.OutboundDiscardedAfterClose);
         Assert.Equal(transport.OutboundEnqueuedDatagrams, transport.OutboundSentDatagrams + transport.OutboundSendFailures + transport.OutboundDiscardedAfterClose);
     }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void Control_datagram_classification_recognizes_both_wire_versions(byte version)
+    {
+        int header = version == 3 ? StreamCoreWire.CompactHeaderBytes : StreamCoreWire.HeaderBytes;
+        static byte[] Frame(int headerBytes, byte wireVersion, StreamCorePacketKind kind)
+        {
+            byte[] bytes = new byte[headerBytes];
+            bytes[0] = (byte)'T';
+            bytes[1] = (byte)'S';
+            bytes[2] = wireVersion;
+            bytes[3] = (byte)kind;
+            return bytes;
+        }
+        foreach (StreamCorePacketKind kind in new[] { StreamCorePacketKind.Report, StreamCorePacketKind.End, StreamCorePacketKind.KeepAlive })
+            Assert.True(StreamCoreSessionDatagramTransport.IsControlDatagram(Frame(header, version, kind)), $"{kind} v{version} must be control");
+        foreach (StreamCorePacketKind kind in new[] { StreamCorePacketKind.Data, StreamCorePacketKind.Parity, StreamCorePacketKind.RepairData })
+            Assert.False(StreamCoreSessionDatagramTransport.IsControlDatagram(Frame(header, version, kind)), $"{kind} v{version} must be data");
+        Assert.False(StreamCoreSessionDatagramTransport.IsControlDatagram(Frame(header, version, StreamCorePacketKind.Report).AsSpan(0, header - 1)));
+        Assert.False(StreamCoreSessionDatagramTransport.IsControlDatagram([(byte)'T', (byte)'S', 9, (byte)StreamCorePacketKind.Report, 0, 0, 0, 0]));
+    }
 }
