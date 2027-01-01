@@ -3,7 +3,7 @@
 
 **English** | [简体中文](../zh-CN/tls-tcp.md) · [Documentation index](index.md)
 
-T1 is the sole TCP fallback carrier for the default StreamCoreV1 UDP path and an explicit direct carrier (`quicStream.profile: tlsTcpV1`) for TCP-only operation. It uses a real TCP connection protected by TLS 1.3 and carries a length-framed, credit-windowed multiplexer for the existing TcpExit protocol; it is not a custom TCP header and does not run per-frame ACK, SACK or retransmission logic. With `streamCoreV1`, `tcpFallback` defaults to `true` and the server listens for T1 on the same bind IP and numeric UDP port. The removed LegacyV0/thin-QUIC profiles are no longer accepted. See [Protocols and modes](protocols.md) for the complete profile list.
+T1 is the sole TCP fallback carrier for the default StreamCoreV1 UDP path and an explicit direct carrier (`quicStream.profile: tlsTcpV1`) for TCP-only operation. It uses a real TCP connection protected by TLS 1.3 and carries a length-framed, credit-windowed multiplexer for the existing TcpExit protocol; it is not a custom TCP header and does not run per-frame ACK, SACK or retransmission logic. With `streamCoreV1`, `tcpFallback` defaults to `true` and the server listens for T1 on the same bind IP and numeric UDP port. The removed LegacyV0/thin-QUIC profiles are no longer accepted. The session and flow-mux engine is now shared with T2 through [Shared tunnel core](tunnel-core.md). See [Protocols and modes](protocols.md) for the complete profile list.
 
 ## Architecture
 

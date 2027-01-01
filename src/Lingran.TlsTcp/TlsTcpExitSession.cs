@@ -6,16 +6,17 @@ using Lingran.Entry;
 using Lingran.Exit;
 using Lingran.Nodes;
 using Lingran.StreamCore.Security;
+using Lingran.TunnelCore;
 
 namespace Lingran.TlsTcp;
 
 /// <summary>
-/// One explicit T1 client exit binding for a configured node. It opens one real TCP connection, performs a
-/// TLS 1.3 handshake (ALPN ts1-tls-tcp/1, strict certificate validation through the injected stream factory)
-/// and TS1Q admission inside TLS, then multiplexes TCP exit flows over that single session with
-/// <see cref="TlsTcpMuxConnection"/>. StartAsync establishes the session (and readiness) before the local entry
-/// is started; a failed handshake/admission leaves the carrier Faulted and a failed connection Unavailable.
-/// It never falls back to QUIC, plaintext, TLS 1.2 or DIRECT, and carries no UDP exit.
+/// One explicit T1 client exit binding for a configured node. It opens one real TCP connection, then delegates the
+/// TLS 1.3 handshake (ALPN ts1-tls-tcp/1, strict certificate validation through the injected stream factory), TS1Q
+/// admission inside TLS, flow multiplexing and TcpExit open to the shared <see cref="TunnelClientSession"/> over a
+/// <see cref="StreamTunnelByteTransport"/>. This class owns only DNS/address iteration, TCP connection timeouts,
+/// client state/binding and entry error mapping. It never falls back to QUIC, plaintext, TLS 1.2 or DIRECT, and
+/// carries no UDP exit.
 /// </summary>
 public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint
 {
@@ -27,9 +28,7 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
     private readonly X509Certificate2[] _trustRoots;
     private readonly CancellationTokenSource _lifetimeCts = new();
     private readonly CancellationToken _lifetimeToken;
-    private TlsTcpMuxConnection? _mux;
-    private TcpClient? _client;
-    private Stream? _stream;
+    private TunnelClientSession? _session;
     private IPEndPoint? _connectedRemoteEndPoint;
     private int _state = (int)ClientRuntimeState.Idle;
     private int _started;
@@ -106,8 +105,7 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
                 cancellationToken.ThrowIfCancellationRequested();
             }
             TcpClient? client = null;
-            Stream? raw = null;
-            Stream? stream = null;
+            TunnelClientSession? candidate = null;
             try
             {
                 client = new TcpClient(address.AddressFamily) { NoDelay = true };
@@ -116,41 +114,39 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
                     connectCts.CancelAfter(_options.ConnectTimeout);
                     await client.ConnectAsync(new IPEndPoint(address, _endpoint.Port), connectCts.Token).ConfigureAwait(false);
                 }
-                raw = client.GetStream();
-                using (var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeToken, cancellationToken))
+                TcpClient ownedClient = client;
+                Stream raw = ownedClient.GetStream();
+                var transport = new StreamTunnelByteTransport(raw, disposeAsync: () => { ownedClient.Dispose(); return ValueTask.CompletedTask; });
+                candidate = new TunnelClientSession(transport, new TunnelClientSessionOptions
                 {
-                    handshakeCts.CancelAfter(_options.HandshakeTimeout);
-                    stream = await _options.StreamFactory.AuthenticateAsClientAsync(raw,
-                        new TlsTcpClientAuthenticationOptions
-                        {
-                            TargetHost = _serverName,
-                            TrustRoots = _trustRoots,
-                            TimeProvider = _options.TimeProvider,
-                        }, handshakeCts.Token).ConfigureAwait(false);
+                    AuthenticateAsync = async (activeTransport, handshakeToken) =>
+                        await _options.StreamFactory.AuthenticateAsClientAsync(activeTransport.Stream,
+                            new TlsTcpClientAuthenticationOptions
+                            {
+                                TargetHost = _serverName,
+                                TrustRoots = _trustRoots,
+                                TimeProvider = _options.TimeProvider,
+                            }, handshakeToken).ConfigureAwait(false),
+                    MuxOptions = new TunnelFlowMuxOptions
+                    {
+                        FlowReceiveWindowBytes = _options.FlowReceiveWindowBytes,
+                        MaxConcurrentFlows = _options.MaxConcurrentFlows,
+                        IdleTimeout = _options.IdleTimeout,
+                        FlowOpenTimeout = _options.FlowOpenTimeout,
+                    },
+                    HandshakeTimeout = _options.HandshakeTimeout,
+                    AdmissionTimeout = _options.AdmissionTimeout,
+                    OnClosed = OnMuxClosed,
+                });
+                using (var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeToken, cancellationToken))
+                {
+                    await candidate.StartAsync(token, sessionCts.Token).ConfigureAwait(false);
                 }
-                using (var admissionCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeToken, cancellationToken))
-                {
-                    admissionCts.CancelAfter(_options.AdmissionTimeout);
-                    await StreamCoreTlsAdmission.ClientAdmitAsync(stream, token, admissionCts.Token).ConfigureAwait(false);
-                }
-                var muxOptions = new TlsTcpMuxOptions
-                {
-                    FlowReceiveWindowBytes = _options.FlowReceiveWindowBytes,
-                    MaxConcurrentFlows = _options.MaxConcurrentFlows,
-                    IdleTimeout = _options.IdleTimeout,
-                    FlowOpenTimeout = _options.FlowOpenTimeout,
-                };
-                Stream ownedStream = stream;
-                var mux = new TlsTcpMuxConnection(stream, true, muxOptions, null, OnMuxClosed, () => SafeDispose(ownedStream));
-                _client = client;
-                _stream = stream;
-                _mux = mux;
+                _session = candidate;
                 Volatile.Write(ref _connectedRemoteEndPoint, new IPEndPoint(address, _endpoint.Port));
                 client = null;
-                raw = null;
-                stream = null;
+                candidate = null;
                 StateSet(ClientRuntimeState.Connected);
-                mux.Start();
                 return;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -181,9 +177,14 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
             }
             finally
             {
-                if (stream is not null) SafeDispose(stream);
-                else if (raw is not null) SafeDispose(raw);
-                if (client is not null) { try { client.Dispose(); } catch (Exception) { } }
+                if (candidate is not null)
+                {
+                    try { await candidate.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                }
+                if (client is not null)
+                {
+                    try { client.Dispose(); } catch (Exception) { }
+                }
             }
         }
         if (securityFailure)
@@ -214,17 +215,17 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
         {
             throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The TCP destination is not a supported numeric unicast endpoint.", exception);
         }
-        TlsTcpMuxConnection? mux = Volatile.Read(ref _mux);
-        if (mux is null) throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The T1 session has no established transport.");
+        TunnelClientSession? session = Volatile.Read(ref _session);
+        if (session is null) throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The T1 session has no established transport.");
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeToken);
         try
         {
-            TlsTcpMuxFlow flow = await mux.OpenClientFlowAsync(open, linked.Token).ConfigureAwait(false);
+            TunnelFlow flow = await session.OpenFlowAsync(open, linked.Token).ConfigureAwait(false);
             return flow;
         }
-        catch (TlsTcpOpenRejectedException exception)
+        catch (TunnelOpenRejectedException exception)
         {
-            throw MapExitStatus(exception.Status, exception);
+            throw MapExitStatus(exception.Status, new TlsTcpOpenRejectedException(exception.Status));
         }
         catch (TimeoutException exception)
         {
@@ -240,7 +241,8 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
         }
         catch (IOException exception)
         {
-            if (mux.Completion.IsCompleted && Volatile.Read(ref _closing) == 0) StateSet(ClientRuntimeState.Unavailable);
+            TunnelFlowMuxConnection? mux = session.Mux;
+            if (mux is not null && mux.Completion.IsCompleted && Volatile.Read(ref _closing) == 0) StateSet(ClientRuntimeState.Unavailable);
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The T1 exit could not establish a TCP flow.", exception);
         }
     }
@@ -261,7 +263,7 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
     {
         if (Volatile.Read(ref _closing) != 0 || Volatile.Read(ref _disposed) != 0) return;
         if (State != ClientRuntimeState.Connected) return;
-        StateSet(exception is TlsTcpProtocolException ? ClientRuntimeState.Faulted : ClientRuntimeState.Unavailable);
+        StateSet(exception is TunnelProtocolException ? ClientRuntimeState.Faulted : ClientRuntimeState.Unavailable);
     }
 
     /// <summary>Closes the TLS/TCP session and fails all open flows; subsequent opens fail closed.</summary>
@@ -271,10 +273,11 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
         Volatile.Write(ref _state, (int)ClientRuntimeState.Closed);
         Volatile.Write(ref _connectedRemoteEndPoint, null);
         try { await _lifetimeCts.CancelAsync().ConfigureAwait(false); } catch (ObjectDisposedException) { }
-        TlsTcpMuxConnection? mux = Interlocked.Exchange(ref _mux, null);
-        if (mux is not null) { try { await mux.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
-        if (Interlocked.Exchange(ref _stream, null) is { } stream) SafeDispose(stream);
-        if (Interlocked.Exchange(ref _client, null) is { } client) { try { client.Dispose(); } catch (Exception) { } }
+        TunnelClientSession? session = Interlocked.Exchange(ref _session, null);
+        if (session is not null)
+        {
+            try { await session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
     }
 
     /// <summary>Closes the session, cancels its lifetime and releases cloned trust-root handles. Idempotent.</summary>
@@ -284,11 +287,6 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
         await CloseAsync().ConfigureAwait(false);
         try { _lifetimeCts.Dispose(); } catch (Exception) { }
         foreach (X509Certificate2 root in _trustRoots) { try { root.Dispose(); } catch (Exception) { } }
-    }
-
-    private static void SafeDispose(IDisposable disposable)
-    {
-        try { disposable.Dispose(); } catch (Exception) { }
     }
 
     private void StateSet(ClientRuntimeState state)

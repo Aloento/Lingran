@@ -2,6 +2,11 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using Lingran.Exit;
+using TlsTcpMuxConnection = Lingran.TunnelCore.TunnelFlowMuxConnection;
+using TlsTcpMuxFlow = Lingran.TunnelCore.TunnelFlow;
+using TlsTcpMuxOptions = Lingran.TunnelCore.TunnelFlowMuxOptions;
+using TlsTcpServerOpenOutcome = Lingran.TunnelCore.TunnelServerOpenOutcome;
+using TlsTcpProtocolException = Lingran.TunnelCore.TunnelProtocolException;
 
 namespace Lingran.TlsTcp.Tests;
 
@@ -85,7 +90,7 @@ public sealed class TlsTcpMuxTests
         {
             TlsTcpMuxFlow first = await client.OpenClientFlowAsync(OpenPayload(), timeout.Token);
             TlsTcpMuxFlow second = await client.OpenClientFlowAsync(OpenPayload(), timeout.Token);
-            TlsTcpOpenRejectedException rejected = await Assert.ThrowsAsync<TlsTcpOpenRejectedException>(
+            Lingran.TunnelCore.TunnelOpenRejectedException rejected = await Assert.ThrowsAsync<Lingran.TunnelCore.TunnelOpenRejectedException>(
                 async () => { await client.OpenClientFlowAsync(OpenPayload(), timeout.Token); });
             Assert.Equal(TcpExitStatus.LimitExceeded, rejected.Status);
             byte[] payload = Encoding.ASCII.GetBytes("still-works");

@@ -98,6 +98,8 @@
       "tests/Lingran.StreamCore.Security.Tests/Lingran.StreamCore.Security.Tests.csproj",
       "tests/Lingran.StreamCore.Tests/Lingran.StreamCore.Tests.csproj",
       "src/Lingran.TlsTcp/Lingran.TlsTcp.csproj",
+      "src/Lingran.TunnelCore/Lingran.TunnelCore.csproj",
+      "tests/Lingran.TunnelCore.Tests/Lingran.TunnelCore.Tests.csproj",
       "src/Lingran.TlsTcp.Portable/Lingran.TlsTcp.Portable.csproj",
       "tests/Lingran.TlsTcp.Tests/Lingran.TlsTcp.Tests.csproj",
       "src/Lingran.FastTcp/Lingran.FastTcp.csproj",

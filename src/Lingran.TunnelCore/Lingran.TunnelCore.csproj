@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.TunnelCore</RootNamespace>
+    <AssemblyName>Lingran.TunnelCore</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Lingran.Entry/Lingran.Entry.csproj" />
+    <ProjectReference Include="../Lingran.Exit/Lingran.Exit.csproj" />
+    <ProjectReference Include="../Lingran.Auth/Lingran.Auth.csproj" />
+    <ProjectReference Include="../Lingran.StreamCore.Security/Lingran.StreamCore.Security.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.TunnelCore.Tests" />
+    <InternalsVisibleTo Include="Lingran.TlsTcp.Tests" />
+  </ItemGroup>
+</Project>

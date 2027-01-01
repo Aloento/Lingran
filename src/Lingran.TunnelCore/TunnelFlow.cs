@@ -4,18 +4,18 @@ using System.Net.Security;
 using Lingran.Entry;
 using Lingran.Exit;
 
-namespace Lingran.TlsTcp;
+namespace Lingran.TunnelCore;
 
 /// <summary>
-/// One multiplexed T1 flow. It adapts the frame protocol to the existing <see cref="IEntryTcpFlow"/> relay
+/// One multiplexed tunnel flow. It adapts the frame protocol to the existing <see cref="IEntryTcpFlow"/> relay
 /// contract: exact ordered bytes, graceful EOF only after the peer FIN, half-close via <see cref="CompleteWritesAsync"/>,
 /// reset/cancellation via <see cref="DisposeAsync"/>, and credit-window backpressure. There is no per-frame ACK,
-/// SACK or retransmission: reliability and congestion control are owned by TCP.
+/// SACK or retransmission: reliability and congestion control are owned by the carrier transport.
 /// </summary>
-public sealed class TlsTcpMuxFlow : IEntryTcpFlow
+public sealed class TunnelFlow : IEntryTcpFlow
 {
     private readonly record struct Segment(byte[] Buffer, int Offset, int Length);
-    private readonly TlsTcpMuxConnection _owner;
+    private readonly TunnelFlowMuxConnection _owner;
     private readonly uint _id;
     private readonly int _windowBytes;
     private readonly int _creditThreshold;
@@ -43,7 +43,7 @@ public sealed class TlsTcpMuxFlow : IEntryTcpFlow
     private Action? _onClosed;
     private int _disposed;
 
-    internal TlsTcpMuxFlow(TlsTcpMuxConnection owner, uint id, int windowBytes, bool clientOpened)
+    internal TunnelFlow(TunnelFlowMuxConnection owner, uint id, int windowBytes, bool clientOpened)
     {
         _owner = owner;
         _id = id;
@@ -66,7 +66,7 @@ public sealed class TlsTcpMuxFlow : IEntryTcpFlow
 
     internal TcpExitStatus OpenStatus { get { lock (_gate) return _openStatus; } }
 
-    internal static TlsTcpProtocolException Violation(string code, string message) => new(code, message);
+    internal static TunnelProtocolException Violation(string code, string message) => new(code, message);
 
     private static TaskCompletionSource EnsurePulseLocked(ref TaskCompletionSource? pulse)
         => pulse ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -110,10 +110,10 @@ public sealed class TlsTcpMuxFlow : IEntryTcpFlow
             if (failed)
             {
                 _failed = true;
-                _failure ??= failure ?? new IOException("The T1 flow failed.");
+                _failure ??= failure ?? new IOException("The tunnel flow failed.");
             }
             PulseLocked();
-            if (failOpenResult) _openResult.TrySetException(_failure ?? new IOException("The T1 flow closed before open completed."));
+            if (failOpenResult) _openResult.TrySetException(_failure ?? new IOException("The tunnel flow closed before open completed."));
             changed = true;
         }
         if (changed)
@@ -157,7 +157,7 @@ public sealed class TlsTcpMuxFlow : IEntryTcpFlow
         {
             if (_removed) return;
             if (!_openResultPending || _openResultReceived)
-                throw Violation("flow.open_result_duplicate", "The T1 peer sent more than one OpenResult for a flow.");
+                throw Violation("flow.open_result_duplicate", "The tunnel peer sent more than one OpenResult for a flow.");
             _openResultReceived = true;
             _openResultPending = false;
             _openStatus = status;
@@ -205,9 +205,9 @@ public sealed class TlsTcpMuxFlow : IEntryTcpFlow
         {
             if (_removed || _failed) return DataDisposition.Ignore;
             if (!_acceptingData || _openResultPending || _peerFin)
-                throw Violation("flow.data_invalid_state", "The T1 peer sent DATA for a flow that is not open for reading.");
+                throw Violation("flow.data_invalid_state", "The tunnel peer sent DATA for a flow that is not open for reading.");
             if (length > _recvWindowRemaining)
-                throw Violation("flow.window_exceeded", "The T1 peer exceeded the advertised flow receive window.");
+                throw Violation("flow.window_exceeded", "The tunnel peer exceeded the advertised flow receive window.");
             return DataDisposition.Accept;
         }
     }
@@ -232,9 +232,9 @@ public sealed class TlsTcpMuxFlow : IEntryTcpFlow
         {
             if (_removed || _failed) return;
             if (!_open || _openResultPending)
-                throw Violation("flow.window_before_open", "The T1 peer sent a WindowUpdate before the flow was open.");
-            if (credit > TlsTcpProtocol.MaxFlowWindowBytes || _sendWindow + credit > TlsTcpProtocol.MaxFlowWindowBytes)
-                throw Violation("flow.window_overflow", "The T1 peer granted send credit above the protocol maximum.");
+                throw Violation("flow.window_before_open", "The tunnel peer sent a WindowUpdate before the flow was open.");
+            if (credit > TunnelProtocol.MaxFlowWindowBytes || _sendWindow + credit > TunnelProtocol.MaxFlowWindowBytes)
+                throw Violation("flow.window_overflow", "The tunnel peer granted send credit above the protocol maximum.");
             _sendWindow += credit;
             PulseLocked();
         }
@@ -246,14 +246,14 @@ public sealed class TlsTcpMuxFlow : IEntryTcpFlow
         {
             if (_removed || _failed) return;
             if (!_acceptingData || _openResultPending)
-                throw Violation("flow.fin_before_open", "The T1 peer sent FIN before the flow was open.");
-            if (_peerFin) throw Violation("flow.fin_duplicate", "The T1 peer sent FIN twice for the same flow.");
+                throw Violation("flow.fin_before_open", "The tunnel peer sent FIN before the flow was open.");
+            if (_peerFin) throw Violation("flow.fin_duplicate", "The tunnel peer sent FIN twice for the same flow.");
             _peerFin = true;
             PulseLocked();
         }
     }
 
-    internal void OnPeerReset() => Fail(new IOException("The T1 flow was reset by the peer."));
+    internal void OnPeerReset() => Fail(new IOException("The tunnel flow was reset by the peer."));
 
     /// <inheritdoc />
     public async ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellationToken = default)
@@ -271,7 +271,7 @@ public sealed class TlsTcpMuxFlow : IEntryTcpFlow
             {
                 if (_failed)
                 {
-                    Exception failure = _failure ?? new IOException("The T1 flow failed.");
+                    Exception failure = _failure ?? new IOException("The tunnel flow failed.");
                     throw new IOException(failure.Message, failure);
                 }
                 if (_recvQueue.Count > 0)
@@ -324,12 +324,12 @@ public sealed class TlsTcpMuxFlow : IEntryTcpFlow
                 {
                     try
                     {
-                        await _owner.WriteFrameAsync(TlsTcpFrameType.WindowUpdate, _id,
-                            TlsTcpProtocol.EncodeWindowUpdate(creditToSend), CancellationToken.None).ConfigureAwait(false);
+                        await _owner.WriteFrameAsync(TunnelFrameType.WindowUpdate, _id,
+                            TunnelProtocol.EncodeWindowUpdate(creditToSend), CancellationToken.None).ConfigureAwait(false);
                     }
                     catch (Exception exception) when (exception is IOException or ObjectDisposedException)
                     {
-                        throw new IOException("The T1 window update could not be sent.", exception);
+                        throw new IOException("The tunnel window update could not be sent.", exception);
                     }
                 }
                 return read;
@@ -355,17 +355,17 @@ public sealed class TlsTcpMuxFlow : IEntryTcpFlow
                 lock (_gate)
                 {
                     if (_failed)
-                        throw new IOException((_failure ?? new IOException("The T1 flow failed.")).Message, _failure);
-                    if (_removed) throw new IOException("The T1 flow is closed.");
-                    if (!_open || _openResultPending) throw new InvalidOperationException("The T1 flow is not open.");
-                    if (_localFin) throw new InvalidOperationException("Writes were already completed on this T1 flow.");
+                        throw new IOException((_failure ?? new IOException("The tunnel flow failed.")).Message, _failure);
+                    if (_removed) throw new IOException("The tunnel flow is closed.");
+                    if (!_open || _openResultPending) throw new InvalidOperationException("The tunnel flow is not open.");
+                    if (_localFin) throw new InvalidOperationException("Writes were already completed on this tunnel flow.");
                     if (_sendWindow <= 0)
                     {
                         wait = EnsurePulseLocked(ref _pulse);
                     }
                     else
                     {
-                        take = (int)Math.Min(Math.Min(source.Length - offset, _sendWindow), TlsTcpProtocol.MaxDataPayload);
+                        take = (int)Math.Min(Math.Min(source.Length - offset, _sendWindow), TunnelProtocol.MaxDataPayload);
                         _sendWindow -= take;
                     }
                 }
@@ -383,7 +383,7 @@ public sealed class TlsTcpMuxFlow : IEntryTcpFlow
                     }
                     continue;
                 }
-                await _owner.WriteFrameAsync(TlsTcpFrameType.Data, _id, source.Slice(offset, take), CancellationToken.None).ConfigureAwait(false);
+                await _owner.WriteFrameAsync(TunnelFrameType.Data, _id, source.Slice(offset, take), CancellationToken.None).ConfigureAwait(false);
                 offset += take;
             }
         }
@@ -403,13 +403,13 @@ public sealed class TlsTcpMuxFlow : IEntryTcpFlow
             cancellationToken.ThrowIfCancellationRequested();
             lock (_gate)
             {
-                if (_failed) throw new IOException((_failure ?? new IOException("The T1 flow failed.")).Message, _failure);
-                if (_removed) throw new IOException("The T1 flow is closed.");
-                if (!_open || _openResultPending) throw new InvalidOperationException("The T1 flow is not open.");
+                if (_failed) throw new IOException((_failure ?? new IOException("The tunnel flow failed.")).Message, _failure);
+                if (_removed) throw new IOException("The tunnel flow is closed.");
+                if (!_open || _openResultPending) throw new InvalidOperationException("The tunnel flow is not open.");
                 if (_localFin) return;
                 _localFin = true;
             }
-            await _owner.WriteFrameAsync(TlsTcpFrameType.Fin, _id, ReadOnlyMemory<byte>.Empty, CancellationToken.None).ConfigureAwait(false);
+            await _owner.WriteFrameAsync(TunnelFrameType.Fin, _id, ReadOnlyMemory<byte>.Empty, CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
@@ -431,7 +431,7 @@ public sealed class TlsTcpMuxFlow : IEntryTcpFlow
         if (alreadyRemoved) return;
         if (reset)
         {
-            try { await _owner.WriteFrameAsync(TlsTcpFrameType.Reset, _id, ReadOnlyMemory<byte>.Empty, CancellationToken.None).ConfigureAwait(false); }
+            try { await _owner.WriteFrameAsync(TunnelFrameType.Reset, _id, ReadOnlyMemory<byte>.Empty, CancellationToken.None).ConfigureAwait(false); }
             catch (Exception) { }
         }
         RemoveSilently();

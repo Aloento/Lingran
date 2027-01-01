@@ -1,10 +1,10 @@
 using Lingran.Exit;
 
-namespace Lingran.TlsTcp;
+namespace Lingran.TunnelCore;
 
 /// <summary>Server callback that opens a flow after the mux validated the OPEN frame payload.</summary>
-public delegate ValueTask<TlsTcpServerOpenOutcome> TlsTcpServerOpenHandler(
-    TlsTcpMuxFlow flow, uint flowId, TcpExitRequest request);
+public delegate ValueTask<TunnelServerOpenOutcome> TunnelServerOpenHandler(
+    TunnelFlow flow, uint flowId, TcpExitRequest request);
 
 /// <summary>
 /// Result of an exit admission attempt. Success carries the relay callback that owns the upstream connection;
@@ -12,11 +12,11 @@ public delegate ValueTask<TlsTcpServerOpenOutcome> TlsTcpServerOpenHandler(
 /// idempotent and releases the upstream connection if the OpenResult or initial window update cannot be delivered
 /// or if the relay could not start.
 /// </summary>
-public sealed class TlsTcpServerOpenOutcome
+public sealed class TunnelServerOpenOutcome
 {
-    public TlsTcpServerOpenOutcome(
+    public TunnelServerOpenOutcome(
         TcpExitStatus status,
-        Func<TlsTcpMuxFlow, CancellationToken, Task>? relayAsync = null,
+        Func<TunnelFlow, CancellationToken, Task>? relayAsync = null,
         Func<ValueTask>? releaseAsync = null)
     {
         Status = status;
@@ -25,8 +25,8 @@ public sealed class TlsTcpServerOpenOutcome
     }
 
     public TcpExitStatus Status { get; }
-    public Func<TlsTcpMuxFlow, CancellationToken, Task>? RelayAsync { get; }
+    public Func<TunnelFlow, CancellationToken, Task>? RelayAsync { get; }
     public Func<ValueTask>? ReleaseAsync { get; }
 
-    public static TlsTcpServerOpenOutcome Rejected(TcpExitStatus status) => new(status);
+    public static TunnelServerOpenOutcome Rejected(TcpExitStatus status) => new(status);
 }

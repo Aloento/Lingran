@@ -3,7 +3,7 @@
 
 [English](../en/tls-tcp.md) | **简体中文** · [文档索引](index.md)
 
-T1 是默认 StreamCoreV1 UDP 路径的唯一 TCP 回退载体，也是仅 TCP 运行时的显式直接载体（`quicStream.profile: tlsTcpV1`）。它用真实 TCP 连接承载 TLS 1.3，并在其上以长度帧和信用窗口多路复用现有 TcpExit 协议；它不是自定义 TCP 头，也不运行逐帧 ACK、SACK 或重传机制。在 `streamCoreV1` 上 `tcpFallback` 默认 `true`，服务端在同一绑定 IP 与数值 UDP 端口监听 T1。已移除的 LegacyV0/thin-QUIC 配置不再被接受。完整配置列表见[协议与模式](protocols.md)。
+T1 是默认 StreamCoreV1 UDP 路径的唯一 TCP 回退载体，也是仅 TCP 运行时的显式直接载体（`quicStream.profile: tlsTcpV1`）。它用真实 TCP 连接承载 TLS 1.3，并在其上以长度帧和信用窗口多路复用现有 TcpExit 协议；它不是自定义 TCP 头，也不运行逐帧 ACK、SACK 或重传机制。在 `streamCoreV1` 上 `tcpFallback` 默认 `true`，服务端在同一绑定 IP 与数值 UDP 端口监听 T1。已移除的 LegacyV0/thin-QUIC 配置不再被接受。会话与流复用引擎现已通过[共享隧道核心](tunnel-core.md)与 T2 共享。完整配置列表见[协议与模式](protocols.md)。
 
 ## 架构
 

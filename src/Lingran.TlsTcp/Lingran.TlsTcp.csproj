@@ -13,6 +13,7 @@
     <ProjectReference Include="../Lingran.Nodes/Lingran.Nodes.csproj" />
     <ProjectReference Include="../Lingran.Policy/Lingran.Policy.csproj" />
     <ProjectReference Include="../Lingran.StreamCore.Security/Lingran.StreamCore.Security.csproj" />
+    <ProjectReference Include="../Lingran.TunnelCore/Lingran.TunnelCore.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Lingran.TlsTcp.Tests" />

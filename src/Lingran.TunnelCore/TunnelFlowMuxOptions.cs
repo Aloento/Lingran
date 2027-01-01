@@ -1,11 +1,11 @@
-namespace Lingran.TlsTcp;
+namespace Lingran.TunnelCore;
 
-/// <summary>Bounded flow-multiplexing settings shared by both ends of one T1 TLS session.</summary>
-public sealed class TlsTcpMuxOptions
+/// <summary>Bounded flow-multiplexing settings shared by both ends of one authenticated tunnel session.</summary>
+public sealed class TunnelFlowMuxOptions
 {
     /// <summary>Per-flow receive window advertised to the peer (also the maximum queued bytes for that flow).</summary>
     public int FlowReceiveWindowBytes { get; init; } = 4 * 1024 * 1024;
-    /// <summary>Maximum simultaneously open flows on one TLS session.</summary>
+    /// <summary>Maximum simultaneously open flows on one tunnel session.</summary>
     public int MaxConcurrentFlows { get; init; } = 64;
     /// <summary>Session read inactivity timeout; zero disables it (not recommended).</summary>
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromSeconds(120);
@@ -15,13 +15,13 @@ public sealed class TlsTcpMuxOptions
     /// <summary>Validates all bounds and throws <see cref="ArgumentException"/> on an invalid setting.</summary>
     public void Validate()
     {
-        if (FlowReceiveWindowBytes is < 4096 or > TlsTcpProtocol.MaxFlowWindowBytes)
-            throw new ArgumentOutOfRangeException(nameof(FlowReceiveWindowBytes), "The T1 flow receive window must be in 4096..16777216 bytes.");
+        if (FlowReceiveWindowBytes is < 4096 or > TunnelProtocol.MaxFlowWindowBytes)
+            throw new ArgumentOutOfRangeException(nameof(FlowReceiveWindowBytes), "The tunnel flow receive window must be in 4096..16777216 bytes.");
         if (MaxConcurrentFlows is < 1 or > 1024)
-            throw new ArgumentOutOfRangeException(nameof(MaxConcurrentFlows), "The T1 per-session flow limit must be in 1..1024.");
+            throw new ArgumentOutOfRangeException(nameof(MaxConcurrentFlows), "The tunnel per-session flow limit must be in 1..1024.");
         if (IdleTimeout < TimeSpan.Zero || IdleTimeout > TimeSpan.FromDays(1))
-            throw new ArgumentOutOfRangeException(nameof(IdleTimeout), "The T1 idle timeout must be between zero and one day.");
+            throw new ArgumentOutOfRangeException(nameof(IdleTimeout), "The tunnel idle timeout must be between zero and one day.");
         if (FlowOpenTimeout <= TimeSpan.Zero || FlowOpenTimeout > TimeSpan.FromMinutes(10))
-            throw new ArgumentOutOfRangeException(nameof(FlowOpenTimeout), "The T1 flow-open timeout must be positive and at most ten minutes.");
+            throw new ArgumentOutOfRangeException(nameof(FlowOpenTimeout), "The tunnel flow-open timeout must be positive and at most ten minutes.");
     }
 }
