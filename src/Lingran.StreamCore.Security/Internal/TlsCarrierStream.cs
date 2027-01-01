@@ -45,9 +45,24 @@ internal sealed class TlsCarrierStream : Stream
         return read;
     }
 
-    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
         ThrowIfUnavailable();
+        // SslStream and the relay pumps almost always pass a non-cancelable token (or the session token); skip the
+        // per-call linked CancellationTokenSource allocation unless the caller token can actually be canceled.
+        if (!cancellationToken.CanBeCanceled) return ReadCoreAsync(buffer, _lifetime);
+        return ReadWithLinkedTokenAsync(buffer, cancellationToken);
+    }
+
+    private async ValueTask<int> ReadCoreAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        int read = await _inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+        if (read > 0) _observer?.Observe(buffer.Span[..read]);
+        return read;
+    }
+
+    private async ValueTask<int> ReadWithLinkedTokenAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+    {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime);
         int read = await _inner.ReadAsync(buffer, linked.Token).ConfigureAwait(false);
         if (read > 0) _observer?.Observe(buffer.Span[..read]);
@@ -69,9 +84,15 @@ internal sealed class TlsCarrierStream : Stream
         _inner.Write(buffer);
     }
 
-    public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
     {
         ThrowIfUnavailable();
+        if (!cancellationToken.CanBeCanceled) return _inner.WriteAsync(buffer, _lifetime);
+        return WriteWithLinkedTokenAsync(buffer, cancellationToken);
+    }
+
+    private async ValueTask WriteWithLinkedTokenAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken)
+    {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime);
         await _inner.WriteAsync(buffer, linked.Token).ConfigureAwait(false);
     }
@@ -85,9 +106,15 @@ internal sealed class TlsCarrierStream : Stream
         _inner.Flush();
     }
 
-    public override async Task FlushAsync(CancellationToken cancellationToken)
+    public override Task FlushAsync(CancellationToken cancellationToken)
     {
         ThrowIfUnavailable();
+        if (!cancellationToken.CanBeCanceled) return _inner.FlushAsync(_lifetime);
+        return FlushWithLinkedTokenAsync(cancellationToken);
+    }
+
+    private async Task FlushWithLinkedTokenAsync(CancellationToken cancellationToken)
+    {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime);
         await _inner.FlushAsync(linked.Token).ConfigureAwait(false);
     }
