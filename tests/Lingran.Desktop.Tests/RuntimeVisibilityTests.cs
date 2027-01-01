@@ -229,7 +229,8 @@ public sealed class RuntimeVisibilityTests
             session);
         try
         {
-            settings.SecretFileRoot = "not-absolute/secrets";
+            string relativeDirectory = "not-absolute/path";
+            settings.SecretFileRoot = relativeDirectory;
             Assert.True(settings.HasOptionsError);
             string english = settings.OptionsErrorText;
             Assert.Contains(settings.SecretFileRootLabel, english, StringComparison.Ordinal);
@@ -362,7 +363,7 @@ public sealed class RuntimeVisibilityTests
             Assert.Equal(text["tools.log.level.warning"], tools.RuntimeLogRows[1].LevelText);
             Assert.Equal("desktop_runtime.loading", tools.RuntimeLogRows[2].Code);
             Assert.True(tools.RuntimeLogRows[2].IsInformation);
-            Assert.Equal(text["tools.log.level.info"], tools.RuntimeLogRows[2].LevelText);
+            Assert.Equal(text["tools.log.level.information"], tools.RuntimeLogRows[2].LevelText);
             Assert.Equal(text.Format("tools.log.count", 3), tools.RuntimeLogCountText);
 
             Assert.Equal(text["runtime.state.failed"], tools.SnapshotStateText);

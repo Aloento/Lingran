@@ -480,7 +480,7 @@ public sealed class ToolsPageViewModel : PageViewModel
     {
         DesktopRuntimeLogLevel.Warning => Text["tools.log.level.warning"],
         DesktopRuntimeLogLevel.Error => Text["tools.log.level.error"],
-        _ => Text["tools.log.level.info"],
+        _ => Text["tools.log.level.information"],
     };
 
     private string DiagnosticSeverityText(DesktopRuntimeDiagnosticSeverity severity) => severity switch
