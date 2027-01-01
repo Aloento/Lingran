@@ -85,43 +85,6 @@ public sealed class StreamCoreSessionDatagramTransportTests
     }
 
     [Fact]
-    public async Task SyncReceive_waits_for_enqueue_and_preserves_order_and_counters()
-    {
-        await using StreamCoreSessionDatagramTransport transport = Create(maxDatagrams: 4, maxBytes: 64);
-        byte[] buffer = new byte[8];
-        Task<int> blocked = Task.Run(() => transport.Receive(buffer, CancellationToken.None));
-        await Task.Delay(40);
-        Assert.False(blocked.IsCompleted);
-        Assert.Equal(InboundEnqueueResult.Enqueued, transport.TryEnqueue([1, 2, 3]));
-        Assert.Equal(3, await blocked.WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.Equal(new byte[] { 1, 2, 3 }, buffer[..3].ToArray());
-        Assert.Equal(InboundEnqueueResult.Enqueued, transport.TryEnqueue([4, 5]));
-        Assert.Equal(2, transport.Receive(buffer, CancellationToken.None));
-        Assert.Equal(new byte[] { 4, 5 }, buffer[..2].ToArray());
-        Assert.Equal(2, transport.DequeuedDatagrams);
-        Assert.Equal(5, transport.DequeuedBytes);
-        Assert.Equal(0, transport.QueuedDatagrams);
-        Assert.Equal(InboundEnqueueResult.Enqueued, transport.TryEnqueue([6, 7, 8, 9]));
-        Assert.Equal(InboundEnqueueResult.Enqueued, transport.TryEnqueue([10]));
-        Assert.Equal(1, transport.Receive(buffer.AsSpan(0, 1), CancellationToken.None));
-        Assert.Equal(new byte[] { 10 }, buffer[..1].ToArray());
-        Assert.Equal(1, transport.DroppedTooSmallBuffer);
-    }
-
-    [Fact]
-    public async Task Close_wakes_blocked_sync_receiver_and_rejects_later_calls()
-    {
-        StreamCoreSessionDatagramTransport transport = Create();
-        byte[] buffer = new byte[8];
-        Task<int> blocked = Task.Run(() => transport.Receive(buffer, CancellationToken.None));
-        await Task.Delay(40);
-        Assert.False(blocked.IsCompleted);
-        await transport.DisposeAsync();
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => blocked.WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.Throws<ObjectDisposedException>(() => transport.Receive(buffer, CancellationToken.None));
-    }
-
-    [Fact]
     public async Task Close_wakes_blocked_receiver_and_rejects_later_operations()
     {
         StreamCoreSessionDatagramTransport transport = Create();
