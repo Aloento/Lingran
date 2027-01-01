@@ -140,11 +140,11 @@ public sealed class UdpR6RegressionTests
         byte[] buffer = new byte[UdpExitProtocol.MaxDatagramPayloadBytes];
         long receiveBytesBefore = Interlocked.Read(ref UdpExitTelemetryCounters.ReceiveBytes);
         long oversizedBefore = Interlocked.Read(ref UdpExitTelemetryCounters.ReceiveOversized);
-        UdpExitReceiveResult? result = fast.TryReceiveFast(buffer);
+        UdpExitReceiveResult? result = fast.TryReceiveFast(buffer, CancellationToken.None);
         for (int retry = 0; result is null && retry < 20; retry++)
         {
             await Task.Delay(10);
-            result = fast.TryReceiveFast(buffer);
+            result = fast.TryReceiveFast(buffer, CancellationToken.None);
         }
         Assert.NotNull(result);
         Assert.Equal(payload.Length, result!.Value.Length);
@@ -155,6 +155,33 @@ public sealed class UdpR6RegressionTests
         ValueTask<UdpExitReceiveResult> pending = connection.ReceiveAsync(new byte[128], cts.Token);
         cts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await pending);
+    }
+
+    [Fact]
+    public void Exit_receive_eintr_retry_is_bounded_by_deadline_and_cancellation()
+    {
+        long deadline = 1000 + LinuxUdpExitBatchReceiver.WaitTimeoutMs;
+        Assert.True(LinuxUdpExitBatchReceiver.ShouldRetryReceiveError(LinuxUdpExitNative.EINTR, 1000, deadline, CancellationToken.None));
+        Assert.True(LinuxUdpExitBatchReceiver.ShouldRetryReceiveError(LinuxUdpExitNative.EINTR, deadline - 1, deadline, CancellationToken.None));
+        Assert.False(LinuxUdpExitBatchReceiver.ShouldRetryReceiveError(LinuxUdpExitNative.EINTR, deadline, deadline, CancellationToken.None));
+        Assert.False(LinuxUdpExitBatchReceiver.ShouldRetryReceiveError(LinuxUdpExitNative.EINTR, deadline + 100, deadline, CancellationToken.None));
+        Assert.False(LinuxUdpExitBatchReceiver.ShouldRetryReceiveError(LinuxUdpExitNative.EAGAIN, 1000, deadline, CancellationToken.None));
+        long now = 1000;
+        int attempts = 0;
+        while (LinuxUdpExitBatchReceiver.ShouldRetryReceiveError(LinuxUdpExitNative.EINTR, now, deadline, CancellationToken.None))
+        {
+            attempts++;
+            Assert.InRange(attempts, 1, LinuxUdpExitBatchReceiver.WaitTimeoutMs + 1);
+            now++;
+        }
+        Assert.Equal(deadline, now);
+        Assert.Equal(LinuxUdpExitBatchReceiver.WaitTimeoutMs, attempts);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        Assert.Throws<OperationCanceledException>(() =>
+            LinuxUdpExitBatchReceiver.ShouldRetryReceiveError(LinuxUdpExitNative.EINTR, 1000, deadline, cts.Token));
+        Assert.Throws<OperationCanceledException>(() =>
+            LinuxUdpExitBatchReceiver.ShouldRetryReceiveError(LinuxUdpExitNative.EINTR, deadline + 100, deadline, cts.Token));
     }
 
     [Fact]
@@ -175,11 +202,11 @@ public sealed class UdpR6RegressionTests
         byte[] buffer = new byte[UdpExitProtocol.MaxDatagramPayloadBytes];
         long receiveBytesBefore = Interlocked.Read(ref UdpExitTelemetryCounters.ReceiveBytes);
         long oversizedBefore = Interlocked.Read(ref UdpExitTelemetryCounters.ReceiveOversized);
-        UdpExitReceiveResult? result = fast.TryReceiveFast(buffer);
+        UdpExitReceiveResult? result = fast.TryReceiveFast(buffer, CancellationToken.None);
         for (int retry = 0; result is null && retry < 20; retry++)
         {
             await Task.Delay(10);
-            result = fast.TryReceiveFast(buffer);
+            result = fast.TryReceiveFast(buffer, CancellationToken.None);
         }
         Assert.NotNull(result);
         Assert.True(result!.Value.Oversized);

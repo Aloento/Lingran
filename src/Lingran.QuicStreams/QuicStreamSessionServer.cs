@@ -1424,7 +1424,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
                 {
                     try
                     {
-                        UdpExitReceiveResult? fastResult = fast.TryReceiveFast(buffer);
+                        UdpExitReceiveResult? fastResult = fast.TryReceiveFast(buffer, relayCts.Token);
                         if (fastResult is null) continue;
                         result = fastResult.Value;
                     }

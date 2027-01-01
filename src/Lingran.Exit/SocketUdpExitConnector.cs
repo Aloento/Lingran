@@ -202,9 +202,10 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
 
         bool IUdpExitFastConnection.IsLinuxBatchReceive => Volatile.Read(ref _batchReceiver) is not null;
 
-        UdpExitReceiveResult? IUdpExitFastConnection.TryReceiveFast(Memory<byte> buffer)
+        UdpExitReceiveResult? IUdpExitFastConnection.TryReceiveFast(Memory<byte> buffer, CancellationToken cancellationToken)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            cancellationToken.ThrowIfCancellationRequested();
             if (buffer.Length < UdpExitProtocol.MaxDatagramPayloadBytes)
             {
                 // The server always passes its maximum-size pooled receive buffer. Keep smaller callers on
@@ -225,10 +226,11 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
             UdpExitReceiveResult result;
             if (batch is not null)
             {
-                if (!batch.TryReceiveNext(buffer.Span, out result)) return null;
+                if (!batch.TryReceiveNext(buffer.Span, cancellationToken, out result)) return null;
             }
             else
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
                     int received = _socket.Receive(buffer.Span, SocketFlags.None);
@@ -236,6 +238,7 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
                 }
                 catch (SocketException exception) when (exception.SocketErrorCode is SocketError.TimedOut or SocketError.WouldBlock or SocketError.Interrupted)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     return null;
                 }
                 catch (SocketException exception) when (exception.SocketErrorCode == SocketError.MessageSize)

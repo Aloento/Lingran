@@ -447,7 +447,7 @@ public sealed partial class EntryServer
                     int batchCount;
                     try
                     {
-                        batchCount = batch.ReceiveBatch();
+                        batchCount = batch.ReceiveBatch(cancellationToken);
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {

@@ -103,4 +103,31 @@ public sealed class UdpRelayBatchHelperTests
         Assert.InRange(LinuxUdpRelayBatch.PumpDrainTimeoutMs, 1, 5000);
         Assert.Equal(0x40, LinuxUdpRelayNative.MSG_DONTWAIT);
     }
+
+    [Fact]
+    public void Batch_receive_eintr_retry_is_bounded_by_deadline_and_cancellation()
+    {
+        long deadline = 1000 + LinuxUdpRelayBatch.ReceiveTimeoutMs;
+        Assert.True(LinuxUdpRelayBatch.ShouldRetryReceiveError(LinuxUdpRelayNative.EINTR, 1000, deadline, CancellationToken.None));
+        Assert.True(LinuxUdpRelayBatch.ShouldRetryReceiveError(LinuxUdpRelayNative.EINTR, deadline - 1, deadline, CancellationToken.None));
+        Assert.False(LinuxUdpRelayBatch.ShouldRetryReceiveError(LinuxUdpRelayNative.EINTR, deadline, deadline, CancellationToken.None));
+        Assert.False(LinuxUdpRelayBatch.ShouldRetryReceiveError(LinuxUdpRelayNative.EINTR, deadline + 100, deadline, CancellationToken.None));
+        Assert.False(LinuxUdpRelayBatch.ShouldRetryReceiveError(LinuxUdpRelayNative.EAGAIN, 1000, deadline, CancellationToken.None));
+        long now = 1000;
+        int attempts = 0;
+        while (LinuxUdpRelayBatch.ShouldRetryReceiveError(LinuxUdpRelayNative.EINTR, now, deadline, CancellationToken.None))
+        {
+            attempts++;
+            Assert.InRange(attempts, 1, LinuxUdpRelayBatch.ReceiveTimeoutMs + 1);
+            now++;
+        }
+        Assert.Equal(deadline, now);
+        Assert.Equal(LinuxUdpRelayBatch.ReceiveTimeoutMs, attempts);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        Assert.Throws<OperationCanceledException>(() =>
+            LinuxUdpRelayBatch.ShouldRetryReceiveError(LinuxUdpRelayNative.EINTR, 1000, deadline, cts.Token));
+        Assert.Throws<OperationCanceledException>(() =>
+            LinuxUdpRelayBatch.ShouldRetryReceiveError(LinuxUdpRelayNative.EINTR, deadline + 100, deadline, cts.Token));
+    }
 }

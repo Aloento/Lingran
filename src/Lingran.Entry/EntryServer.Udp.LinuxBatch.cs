@@ -328,11 +328,22 @@ internal sealed unsafe class LinuxUdpRelayBatch : IDisposable
         }
     }
 
-    internal int ReceiveBatch()
+    /// <summary>Bounded EINTR retry decision shared by ReceiveBatch and unit tests.</summary>
+    internal static bool ShouldRetryReceiveError(int errno, long nowMs, long deadlineMs, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (nowMs >= deadlineMs) return false;
+        return errno == LinuxUdpRelayNative.EINTR;
+    }
+
+    internal int ReceiveBatch(CancellationToken cancellationToken = default)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(LinuxUdpRelayBatch));
+        cancellationToken.ThrowIfCancellationRequested();
+        long deadline = Environment.TickCount64 + ReceiveTimeoutMs;
         while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             for (int i = 0; i < BatchSize; i++)
             {
                 _recvIov[i].Length = (nuint)_stride;
@@ -359,9 +370,10 @@ internal sealed unsafe class LinuxUdpRelayBatch : IDisposable
                 return n;
             }
             int errno = Marshal.GetLastPInvokeError();
-            if (n < 0 && errno == LinuxUdpRelayNative.EINTR) continue;
-            if (n == 0 || (n < 0 && errno == LinuxUdpRelayNative.EAGAIN))
+            if (n < 0 && ShouldRetryReceiveError(errno, Environment.TickCount64, deadline, cancellationToken)) continue;
+            if (n == 0 || (n < 0 && (errno == LinuxUdpRelayNative.EAGAIN || errno == LinuxUdpRelayNative.EINTR)))
             {
+                // EINTR retries share ReceiveTimeoutMs; after the deadline treat it as a bounded timeout.
                 Interlocked.Increment(ref UdpRelayTelemetryCounters.LinuxBatchRecvTimeouts);
                 return 0;
             }

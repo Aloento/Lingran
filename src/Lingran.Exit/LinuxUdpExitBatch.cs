@@ -28,7 +28,7 @@ internal interface IUdpExitFastConnection
 {
     bool IsFastReceiveAvailable { get; }
     bool IsLinuxBatchReceive { get; }
-    UdpExitReceiveResult? TryReceiveFast(Memory<byte> buffer);
+    UdpExitReceiveResult? TryReceiveFast(Memory<byte> buffer, CancellationToken cancellationToken);
 }
 
 internal static unsafe class LinuxUdpExitNative
@@ -161,14 +161,23 @@ internal sealed unsafe class LinuxUdpExitBatchReceiver : IDisposable
         }
     }
 
-    internal bool TryReceiveNext(Span<byte> destination, out UdpExitReceiveResult result)
+    /// <summary>Bounded EINTR retry decision shared by Fill and unit tests.</summary>
+    internal static bool ShouldRetryReceiveError(int errno, long nowMs, long deadlineMs, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (nowMs >= deadlineMs) return false;
+        return errno == LinuxUdpExitNative.EINTR;
+    }
+
+    internal bool TryReceiveNext(Span<byte> destination, CancellationToken cancellationToken, out UdpExitReceiveResult result)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(LinuxUdpExitBatchReceiver));
+        cancellationToken.ThrowIfCancellationRequested();
         if (_next >= _count)
         {
             _next = 0;
             _count = 0;
-            if (!Fill())
+            if (!Fill(cancellationToken))
             {
                 result = default;
                 return false;
@@ -187,12 +196,21 @@ internal sealed unsafe class LinuxUdpExitBatchReceiver : IDisposable
         return true;
     }
 
-    private bool Fill()
+    private bool Fill(CancellationToken cancellationToken)
     {
+        long deadline = Environment.TickCount64 + WaitTimeoutMs;
         while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            long remainingMs = deadline - Environment.TickCount64;
+            if (remainingMs <= 0) return false;
             // recvmmsg expects a relative timeout pointer and may update it; reinitialize for every wait.
-            var timeout = new LinuxUdpExitNative.TimeSpec { TvSec = 0, TvNsec = (long)WaitTimeoutMs * 1_000_000L };
+            // Retry time is charged against the same 100 ms deadline so continuous EINTR stays bounded.
+            var timeout = new LinuxUdpExitNative.TimeSpec
+            {
+                TvSec = remainingMs / 1000,
+                TvNsec = (remainingMs % 1000) * 1_000_000L,
+            };
             for (int i = 0; i < BatchSize; i++)
             {
                 _vec[i].Header.Control = null;
@@ -211,8 +229,8 @@ internal sealed unsafe class LinuxUdpExitBatchReceiver : IDisposable
             }
             if (n == 0) return false;
             int errno = Marshal.GetLastPInvokeError();
-            if (n < 0 && errno == LinuxUdpExitNative.EINTR) continue;
-            if (n < 0 && errno == LinuxUdpExitNative.EAGAIN) return false;
+            if (n < 0 && ShouldRetryReceiveError(errno, Environment.TickCount64, deadline, cancellationToken)) continue;
+            if (n < 0 && (errno == LinuxUdpExitNative.EINTR || errno == LinuxUdpExitNative.EAGAIN)) return false;
             if (n < 0 && errno == LinuxUdpExitNative.ECONNREFUSED)
                 throw new SocketException((int)SocketError.ConnectionRefused);
             throw new IOException("recvmmsg on the connected UDP exit socket failed: errno=" + errno + " (" + Marshal.GetPInvokeErrorMessage(errno) + ")");
