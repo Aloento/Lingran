@@ -58,6 +58,8 @@ public sealed class RunnerFixtures
     public RunnerPki? Pki { get; set; }
     /// <summary>When set, issues a fresh secret through Lingran.Auth JsonFileBearerTokenStore and exposes it as {credential}.</summary>
     public string? BearerTokenStore { get; set; }
+    /// <summary>When true, generates an ephemeral X25519 key pair for {realityPrivateKey}/{realityPublicKey}; the private key is never reported.</summary>
+    public bool X25519KeyPair { get; set; }
 }
 
 public sealed class RunnerPki

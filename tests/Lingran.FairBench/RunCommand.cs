@@ -12,7 +12,7 @@ using Lingran.Auth;
 namespace Lingran.FairBench;
 
 /// <summary>Orchestrates one fair shaped run and writes its raw JSON report.</summary>
-public static class RunCommand
+public static partial class RunCommand
 {
     private const long MiB = 1024L * 1024L;
 
@@ -233,9 +233,20 @@ public static class RunCommand
     {
         var bag = new OptionBag(args, 0);
         bag.AllowOnly("--arm", "--bytes-mib", "--warmup-mib", "--chunk-kib", "--seed", "--rtt-ms", "--loss-pct", "--reverse-loss-pct",
-            "--mbps", "--queue-kib", "--label", "--out", "--run-dir", "--runner", "--upstream-dir", "--initial-rate-mbps", "--floor-mbps", "--timeout-seconds", "--io-mode");
+            "--mbps", "--queue-kib", "--label", "--out", "--run-dir", "--runner", "--upstream-dir", "--initial-rate-mbps", "--floor-mbps", "--timeout-seconds", "--io-mode",
+            "--transport-shape", "--netem-address");
         string arm = bag.Required("--arm").ToLowerInvariant();
         if (arm is not ("streamcore" or "proxy" or "direct")) throw new ArgumentException("--arm must be streamcore, proxy or direct");
+        string transportShape = bag.String("--transport-shape", "udp").ToLowerInvariant();
+        if (transportShape is not ("udp" or "tcp-netem" or "none")) throw new ArgumentException("--transport-shape must be udp, tcp-netem or none");
+        if (transportShape != "udp" && arm != "proxy") throw new ArgumentException("--transport-shape tcp-netem/none applies only to --arm proxy");
+        bool tcpNetem = transportShape == "tcp-netem";
+        bool loopbackDirect = transportShape == "none";
+        string netemAddress = bag.String("--netem-address", "");
+        if (tcpNetem && netemAddress.Length > 0 && (!IPAddress.TryParse(netemAddress, out IPAddress? exitCandidate) || exitCandidate.AddressFamily != AddressFamily.InterNetwork))
+            throw new ArgumentException("--netem-address must be an IPv4 address for the netns dummy exit interface");
+        if (tcpNetem && Environment.GetEnvironmentVariable(NetemShaping.InsideEnvironment) != "1")
+            return await NetemShaping.RunInNetnsAsync(args, netemAddress).ConfigureAwait(false);
         int bytesMiB = bag.Int("--bytes-mib", 192);
         int warmupMiB = bag.Int("--warmup-mib", 64);
         int chunkKiB = bag.Int("--chunk-kib", 64);
@@ -272,7 +283,7 @@ public static class RunCommand
         string? outDirectory = Path.GetDirectoryName(outPath);
         if (!string.IsNullOrEmpty(outDirectory)) Directory.CreateDirectory(outDirectory);
         string startedUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
-        bool shaped = arm != "direct";
+        bool shaped = arm != "direct" && !loopbackDirect;
 
         int[] ports = AllocatePorts(7);
         int shaperClientPort = ports[0], shaperServerPort = ports[1], serverPort = ports[2], socksPort = ports[3], targetPort = ports[4];
@@ -301,6 +312,7 @@ public static class RunCommand
         object? upstreamInfo = null;
         object? streamCoreInfo = null;
         JsonElement? shaperStats = null;
+        NetemInfo? netemInfo = null;
         string? serverStatsPath = null, clientStatsPath = null;
         ChildProcess? shaper = null, serverProcess = null, clientProcess = null;
 
@@ -318,6 +330,9 @@ public static class RunCommand
                 placeholders.Set("serverPort", serverPort.ToString(CultureInfo.InvariantCulture));
                 placeholders.Set("socksPort", socksPort.ToString(CultureInfo.InvariantCulture));
                 placeholders.Set("targetPort", targetPort.ToString(CultureInfo.InvariantCulture));
+                placeholders.Set("proxyPort", (tcpNetem || loopbackDirect ? serverPort : shaperClientPort).ToString(CultureInfo.InvariantCulture));
+                placeholders.Set("uuid", Guid.NewGuid().ToString());
+                placeholders.Set("shortId", Guid.NewGuid().ToString("N")[..8]);
                 placeholders.Set("coverPort", coverPort.ToString(CultureInfo.InvariantCulture));
                 placeholders.Set("listenerPort", listenerPort.ToString(CultureInfo.InvariantCulture));
                 placeholders.Set("mbps", F(mbps));
@@ -354,6 +369,12 @@ public static class RunCommand
                     placeholderValue = issued.RevealSecret();
                 }
                 placeholders.Set("credential", placeholderValue);
+                if (spec.Fixtures.X25519KeyPair)
+                {
+                    (string realitySecret, string realityPublic) = RealityKeyFixture.Generate();
+                    placeholders.Set("realityPrivateKey", realitySecret);
+                    placeholders.Set("realityPublicKey", realityPublic);
+                }
                 var writtenFiles = new List<string>();
                 foreach (RunnerFile file in spec.Files)
                 {
@@ -397,14 +418,22 @@ public static class RunCommand
                     socksListen = "127.0.0.1:" + socksPort.ToString(CultureInfo.InvariantCulture),
                 };
 
-                shaper = StartTool("shaper", new[] { "shaper", "--listen", "127.0.0.1:" + shaperClientPort.ToString(CultureInfo.InvariantCulture),
-                    "--bind", "127.0.0.1:" + shaperServerPort.ToString(CultureInfo.InvariantCulture),
-                    "--server", "127.0.0.1:" + serverPort.ToString(CultureInfo.InvariantCulture),
-                    "--rtt-ms", F(rttMs), "--loss-pct", F(lossPct), "--reverse-loss-pct", F(reverseLossPct), "--mbps", F(mbps),
-                    "--seed", seedLong.ToString(CultureInfo.InvariantCulture), "--queue-kib", queueKiB.ToString(CultureInfo.InvariantCulture),
-                    "--stats", shaperStatsPath }, runDir, "shaper.log");
-                children.Add(shaper);
-                shaper.WaitForLog("SHAPER_READY", TimeSpan.FromSeconds(15));
+                if (tcpNetem)
+                {
+                    netemInfo = new NetemInfo();
+                    await NetemShaping.ApplyAsync(netemInfo, runDir, serverPort, rttMs, lossPct, reverseLossPct, mbps, queueKiB).ConfigureAwait(false);
+                }
+                else if (!loopbackDirect)
+                {
+                    shaper = StartTool("shaper", new[] { "shaper", "--listen", "127.0.0.1:" + shaperClientPort.ToString(CultureInfo.InvariantCulture),
+                        "--bind", "127.0.0.1:" + shaperServerPort.ToString(CultureInfo.InvariantCulture),
+                        "--server", "127.0.0.1:" + serverPort.ToString(CultureInfo.InvariantCulture),
+                        "--rtt-ms", F(rttMs), "--loss-pct", F(lossPct), "--reverse-loss-pct", F(reverseLossPct), "--mbps", F(mbps),
+                        "--seed", seedLong.ToString(CultureInfo.InvariantCulture), "--queue-kib", queueKiB.ToString(CultureInfo.InvariantCulture),
+                        "--stats", shaperStatsPath }, runDir, "shaper.log");
+                    children.Add(shaper);
+                    shaper.WaitForLog("SHAPER_READY", TimeSpan.FromSeconds(15));
+                }
 
                 using var listener = new TcpListener(targetAddress, targetPort);
                 listener.Start(1);
@@ -552,6 +581,7 @@ public static class RunCommand
                     child.Kill();
                 }
             }
+            if (tcpNetem) await NetemShaping.RemoveAsync(netemInfo, runDir).ConfigureAwait(false);
             if (shaper is not null)
             {
                 if (!shaper.HasExited)
@@ -686,7 +716,7 @@ public static class RunCommand
         var cpuDict = new Dictionary<string, object?>
         {
             ["available"] = cpuAvailable,
-            ["accounting"] = "Delta of process user+kernel CPU (OS process counters via Process.TotalProcessorTime: Windows GetProcessTimes, Linux procfs clock ticks) between the warmup-boundary completion snapshot and the final-chunk completion snapshot. total = endpoint proxy processes + shaper process + bench harness; nothing is hidden. For arm=streamcore the generator and receiver are inside the streamcore client/server processes and bench is orchestration/polling; for arm=proxy the bench also contains the TCP generator/target; for arm=direct the bench is generator+target. Counters include loopback kernel UDP/TCP handling, i.e. they are inclusive process CPU, not per-byte protocol CPU.",
+            ["accounting"] = "Delta of process user+kernel CPU (OS process counters via Process.TotalProcessorTime: Windows GetProcessTimes, Linux procfs clock ticks) between the warmup-boundary completion snapshot and the final-chunk completion snapshot. total = endpoint proxy processes + shaper process + bench harness; nothing is hidden. For arm=streamcore the generator and receiver are inside the streamcore client/server processes and bench is orchestration/polling; for arm=proxy the bench also contains the TCP generator/target; for arm=direct the bench is generator+target. For --transport-shape tcp-netem no userspace shaper process exists: tc/netem work runs in kernel softirq, is not attributed to any process here and is excluded from total; endpoint and harness processes are still included. Counters include loopback kernel UDP/TCP handling, i.e. they are inclusive process CPU, not per-byte protocol CPU.",
             ["windowStartSnapshot"] = cpuStart,
             ["windowEndSnapshot"] = cpuEnd,
             ["processes"] = cpuProcesses,
@@ -725,13 +755,17 @@ public static class RunCommand
             ["queueKiB"] = queueKiB,
             ["timeoutSeconds"] = timeoutSeconds,
             ["shaped"] = shaped,
-            ["shaper"] = shaped ? "Lingran.FairBench shaper: UDP payload relay, forward loss only unless reverse-loss-pct set, byte-serialization bandwidth cap and RTT/2 propagation each way, bounded in-system buffer" : null,
+            ["transportShape"] = arm == "proxy" ? transportShape : null,
+            ["shaper"] = shaped && !tcpNetem ? "Lingran.FairBench shaper: UDP payload relay, forward loss only unless reverse-loss-pct set, byte-serialization bandwidth cap and RTT/2 propagation each way, bounded in-system buffer" : null,
+            ["netem"] = tcpNetem ? "Linux tc netem inside a dedicated network namespace on lo (MTU 1500) with a prio root qdisc and u32 filters selecting only TCP packets to/from the proxy server port; forward dport band delay=RTT/2+loss+rate, reverse sport band delay=RTT/2+rate; queue limit is netem packet count derived from queue-kib using 1500-byte packets" : null,
             ["initialRateMbps"] = arm == "streamcore" ? initialRateMbps : null,
             ["floorMbps"] = arm == "streamcore" ? floorMbps : null,
             ["ioModeRequested"] = arm == "streamcore" ? ioMode : null,
             ["chunkLatencyDefinition"] = "per measured chunk: QPC timestamp when the receiver read loop first reaches byte (k+1)*chunkBytes minus QPC timestamp at application WriteAsync call start for chunk index k (k >= warmup chunks); includes protocol queueing, shaper delay/queue and TCP/QUIC/application buffering; nearest-rank p95 over measured chunks",
             ["goodputDefinition"] = "measured application bytes (total minus warmup bytes, SHA-256 verified at receiver) * 8 / seconds from the QPC timestamp at application WriteAsync call start of the first measured chunk to receiver completion of the final chunk; excludes handshake, warmup bytes and teardown; any warmup backlog ahead of the first measured chunk stays inside the window, so steady-state queue occupancy is not double-counted as throughput",
-            ["lossDefinition"] = "forward loss is random per UDP datagram seen by the shaper from client to server; reverse loss applies independently only if reverse-loss-pct is set; queue overflow drops are counted separately by the shaper",
+            ["lossDefinition"] = tcpNetem
+                ? "tc netem random loss applied to TCP packets filtered to the proxy server port inside the netns (forward = dport band, reverse = sport band); the kernel netem PRNG is not seed-controlled and TCP retransmits lost packets. Payload --seed controls only the deterministic application byte stream."
+                : "forward loss is random per UDP datagram seen by the shaper from client to server; reverse loss applies independently only if reverse-loss-pct is set; queue overflow drops are counted separately by the shaper",
         };
 
         var report = new Dictionary<string, object?>
@@ -759,6 +793,7 @@ public static class RunCommand
             ["result"] = resultDict,
             ["cpu"] = cpuDict,
             ["shaperStats"] = shaperStats,
+            ["netem"] = netemInfo,
             ["streamCore"] = streamCoreInfo,
             ["upstream"] = upstreamInfo,
             ["runnerName"] = runnerName,
@@ -766,8 +801,9 @@ public static class RunCommand
             {
                 runDir,
                 statePath,
-                shaperStatsPath = shaped ? (File.Exists(shaperStatsPath) ? shaperStatsPath : null) : null,
-                shaperLog = shaped ? Path.Combine(runDir, "shaper.log") : null,
+                shaperStatsPath = shaped && !tcpNetem ? (File.Exists(shaperStatsPath) ? shaperStatsPath : null) : null,
+                shaperLog = shaped && !tcpNetem ? Path.Combine(runDir, "shaper.log") : null,
+                netemLog = tcpNetem ? Path.Combine(runDir, "netem.log") : null,
                 streamCoreServerLog = arm == "streamcore" ? Path.Combine(runDir, "streamcore-server.log") : null,
                 streamCoreClientLog = arm == "streamcore" ? Path.Combine(runDir, "streamcore-client.log") : null,
                 upstreamServerLog = arm == "proxy" ? Path.Combine(runDir, "upstream-server.log") : null,

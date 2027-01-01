@@ -307,8 +307,9 @@ the official MsQuic 2.6.5 OpenSSL DLL beside the executable (overwriting the run
 ```powershell
 dotnet publish src/Lingran.Cli/Lingran.Cli.csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=false -o tmp/fair/product/cli
 dotnet publish src/Lingran.ServerHost/Lingran.ServerHost.csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=false -o tmp/fair/product/server
-Copy-Item -Force tmp/msquic-native/msquic.dll tmp/fair/product/cli/msquic.dll
-Copy-Item -Force tmp/msquic-native/msquic.dll tmp/fair/product/server/msquic.dll
+# path to the operator-staged official MsQuic 2.6.5 OpenSSL DLL:
+Copy-Item -Force $env:MSQUIC_DLL tmp/fair/product/cli/msquic.dll
+Copy-Item -Force $env:MSQUIC_DLL tmp/fair/product/server/msquic.dll
 ```
 
 MsQuic 2.6.5 OpenSSL (win-x64) staged DLL SHA-256: `7AAC9F083547518625A0838A0F6D5D8A5719696D8D0B000B127490EEAECE2CC9`
@@ -340,3 +341,106 @@ First valid shaped smoke on Windows 10 x64 (2027-01-01, ignored raw JSON under `
 **63.622 Mbps measured goodput, p95 chunk latency 530.41 ms, total CPU 93.33 s/GiB, valid=true with exact bytes and
 SHA-256**. This is a single harness-validation smoke; multi-repetition A/B/C cells and Hysteria2 re-runs under the same
 binary must be read from the raw JSON, not from this sentence.
+
+## 10. Phase 2 — Linux tcp-netem transport shaping and Xray VLESS/REALITY runner
+
+`run --arm proxy` accepts `--transport-shape udp|tcp-netem|none` (default `udp`) and an optional
+`--netem-address A.B.C.D`.
+
+- **`udp`** — the existing userspace FairBench UDP shaper (Hysteria2, and the thin-QUIC product runner in section 9).
+- **`none`** — no transport shaper; `{proxyPort}` equals `{serverPort}`. Intended only to validate a black-box runner
+  and its configuration end-to-end on loopback. Its JSON reports `shaped=false`; never cite it as a WAN result.
+- **`tcp-netem`** — Linux-only, root-required kernel packet shaping for TCP transports such as T1 and VLESS/REALITY.
+  `{proxyPort}` equals `{serverPort}`; no FairBench UDP shaper process is started.
+
+### Mechanism (isolated namespace)
+
+1. The outer FairBench process creates a fresh network namespace `lfair-xxxxxxxx` with `ip netns add`, brings up its
+   loopback at MTU 1500, and re-executes itself inside the namespace with `ip netns exec` (inheriting stdout/stderr so
+   `FAIRBENCH_RESULT` and the exit code propagate). With `--netem-address`, it also creates a dummy interface
+   `lfair0` with that /32 IPv4 address inside the namespace for runners whose exit policy requires a non-loopback
+   `{exitHost}`; the namespace is deleted in `finally`.
+2. The inner process runs the normal proxy arm (runner files, fixtures, server/client, SOCKS5 workload, SHA-256
+   validation, p95 and CPU snapshots) but first applies tc rules on the namespace loopback:
+   - root `prio` qdisc, 3 bands; band 1 is the unshaped default;
+   - `netem` on band 2 (forward, matched by TCP destination port = proxy server port):
+     `delay RTT/2 rate <mbps>mbit limit <packets> loss <loss>%` (loss omitted when 0);
+   - `netem` on band 3 (reverse, matched by TCP source port = proxy server port):
+     `delay RTT/2 rate <mbps>mbit limit <packets>` (reverse loss only if `--reverse-loss-pct` > 0);
+   - two `u32` filters (`match ip dport` / `match ip sport`, mask `0xffff`, `flowid 1:2` / `1:3`), so SOCKS5
+     ingress and the exit-target TCP connection are **not** shaped. Everything uses IPv4 loopback inside the namespace.
+3. `limit` is a netem **packet** count: `ceil(queue-kib * 1024 / 1500)`, minimum 16 (the default 1024 KiB queue is
+   700 packets). This is not the byte-serialization queue of the UDP shaper; ACK packets also consume packet slots.
+4. On teardown, the inner process deletes the root qdisc and records `tc qdisc show dev lo`; the outer process then
+   deletes the namespace. The report gains a `netem` object with netns name, port, RTT/loss/rate/limit, every tc argv
+   line, its output, qdisc/filter listings before and after apply, and after teardown; `netem.log` and the two process
+   logs are named under `artifacts`. `shaperStats` is null in this mode.
+
+### CPU, determinism and fairness caveats (must accompany any number)
+
+- **CPU:** no userspace shaper process exists in `tcp-netem` mode, but tc/netem executes in **kernel softirq context**,
+  which `Process.TotalProcessorTime` does not attribute to the endpoint or harness processes. The reported totals include
+  endpoint proxy processes and bench harness only and therefore **exclude kernel qdisc CPU**. This is stated in the JSON
+  `cpu.accounting` and `netem.limitation` fields. TCP-netem totals are comparable between TCP protocols measured the
+  same way; comparing them directly with Hysteria2 runs (whose userspace shaper CPU *is* included) is not apples-to-apples
+  on absolute CPU. Measuring softirq/ksoftirqd CPU for a future column is pending.
+- **Random loss:** tc netem uses the kernel PRNG; `--seed` controls the deterministic application byte stream and the
+  UDP shaper's loss stream, but **not** netem's loss draws. TCP retransmits lost packets, so valid runs must still end
+  with exact bytes and matching SHA-256; packet-level retransmission statistics are not extracted yet.
+- **Loopback MTU 1500** is configured inside the private namespace so TCP segments are Ethernet-sized, not 64 KiB
+  loopback-sized; the namespace's loopback is still a software path (no physical NIC, no NIC offload/IRQ variability).
+- **No WAN test yet:** the Linux tcp-netem path has unit-tested command construction and was compiled, but has **not**
+  been executed on A1 or any Linux host in this session (A1 was being used by other work). No T1/VLESS/REALITY shaped
+  result exists yet.
+
+### Xray-core VLESS/REALITY black box (provenance)
+
+- Release: **v26.12.31** (published 2026-12-31), Windows binary reports `Xray 26.12.31 (Xray, Penetrates Everything.)
+  b1ed35b (go1.27.5 windows/amd64)`. Extracted LICENSE: Mozilla Public License 2.0.
+- Linux arm64 archive: https://github.com/XTLS/Xray-core/releases/download/v26.12.31/Xray-linux-arm64-v8a.zip
+  — 15,645,047 bytes, SHA-256 `4ec39fc76592cc756f213157852600e2b973721367f84cae63015ddffa8b3b03`; extracted
+  `linux-arm64/xray` 34,406,524 bytes, SHA-256 `baa3c10832fd2c53b7a0c113c7130c3db373b7b1b9804bef9f82159cd9e76673`.
+- Windows amd64 archive: https://github.com/XTLS/Xray-core/releases/download/v26.12.31/Xray-windows-64.zip
+  — 17,187,063 bytes, SHA-256 `541f954e95784443e84a0fe5fd09d636d139e155273b095cd810adc008bcd4b3`; extracted
+  `windows-64/xray.exe` 36,475,392 bytes, SHA-256 `c23874c287c218c3371bb115a9e95d30fa722725899b7e1e11b3fcf3006b9a40`.
+- Both archives' downloaded `.dgst` files list `SHA2-256` equal to the computed archive hashes above. Binaries and
+  archives live only in ignored `tmp/fair/upstream/xray-v26.12.31/`; nothing is committed, built or referenced by product
+  projects. Only the unmodified official executables are used; no Xray source is read or copied.
+
+### Runner and configuration (examples/xray-vless-reality.{linux-arm64,windows-amd64}.runner.json)
+
+- Server: VLESS inbound on `127.0.0.1:{serverPort}`, flow `xtls-rprx-vision`, REALITY with
+  `dest`/`serverNames` = the public Microsoft www TLS/443 host written in the runner JSON (the host needs outbound
+  TLS/443 access to that REALITY target; change both sides of the runner if the operator prefers another benchmark target). Client: SOCKS5 no-auth inbound on
+  `127.0.0.1:{socksPort}`, VLESS outbound to `127.0.0.1:{proxyPort}`, same flow/REALITY server name with fingerprint
+  `chrome`.
+- Xray v26.12.31 specifics discovered while validating: the old `settings.vnext` VLESS outbound shape is rejected
+  ("has been removed and migrated to flat settings"); the runner uses flat `settings` (`address`, `port`, `id`,
+  `encryption`, `flow`). The legacy `freedom` outbound is now `direct` and applies a default firewall that blocks
+  private/loopback targets for proxy inbounds; the runner's server outbound therefore carries an explicit allow rule
+  limited to `tcp` on `127.0.0.1` port `{targetPort}` (the bench sink only).
+- Fixture `"x25519KeyPair": true`: FairBench generates a fresh X25519 key pair per run using BouncyCastle
+  (already pinned in `Directory.Packages.props`), exposing `{realityPrivateKey}` / `{realityPublicKey}` only as
+  placeholders in generated configs. The private key is never written to the report or logs and changes every run.
+  `{uuid}` and `{shortId}` are also fresh per run. The server has no readiness log substring configured, so the
+  runner uses the 400 ms fallback; client readiness is checked by TCP connect to its SOCKS5 port.
+- Run on Linux with a root window (not yet executed on A1):
+
+```bash
+sudo dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --arm proxy \
+  --transport-shape tcp-netem \
+  --runner tests/Lingran.FairBench/examples/xray-vless-reality.linux-arm64.runner.json \
+  --upstream-dir tmp/fair/upstream/xray-v26.12.31 \
+  --bytes-mib 32 --warmup-mib 8 --chunk-kib 64 --seed 1 \
+  --rtt-ms 120 --loss-pct 5 --mbps 100 --queue-kib 1024 --timeout-seconds 360 \
+  --label vless-reality-tcpnetem-120-5-100-r1 \
+  --out tmp/fair/tcp-matrix/vless-reality-tcpnetem-120-5-100-r1.json
+```
+
+### Validation completed so far (Windows, unshaped loopback only)
+
+`--transport-shape none` with the Windows Xray runner, 8 MiB total / 2 MiB warm-up, 64 KiB chunks, seed 1, no shaping:
+**974.145 Mbps measured goodput, p95 chunk latency 4.05 ms, total CPU 18.67 s/GiB, valid=true with exact bytes and
+SHA-256**. This proves the runner/fixture/config/SOCKS/TcpExit/SHA path and REALITY handshake against the real Xray
+v26.12.31 binary on loopback; it is **not** a shaped or WAN result and must not be compared with any Hysteria2 number.
+Raw JSON: ignored `tmp/fair/product-matrix/xray-loopback.json`.

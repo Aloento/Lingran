@@ -206,6 +206,61 @@ public sealed class FairBenchTests
         }
     }
 
+    [Fact]
+    public void NetemShaping_BuildTcCommands_ShapesOnlyProxyPortBothWays()
+    {
+        List<string[]> commands = NetemShaping.BuildTcCommands(43210, 120, 5, 0, 100, 1024);
+        List<string> lines = commands.Select(command => string.Join(" ", command)).ToList();
+        Assert.Equal(8, commands.Count);
+        Assert.Equal(700, NetemShaping.QueuePackets(1024));
+        Assert.Contains(lines, line => line.StartsWith("qdisc add dev lo root handle 1: prio bands 3 priomap ", StringComparison.Ordinal));
+        Assert.Contains(lines, line => line.Contains("parent 1:2", StringComparison.Ordinal)
+            && line.Contains("delay 60ms", StringComparison.Ordinal) && line.Contains("rate 100mbit", StringComparison.Ordinal)
+            && line.Contains("limit 700", StringComparison.Ordinal) && line.Contains("loss 5%", StringComparison.Ordinal));
+        Assert.Contains(lines, line => line.Contains("parent 1:3", StringComparison.Ordinal)
+            && line.Contains("delay 60ms", StringComparison.Ordinal) && line.Contains("rate 100mbit", StringComparison.Ordinal)
+            && line.Contains("limit 700", StringComparison.Ordinal) && !line.Contains("loss", StringComparison.Ordinal));
+        Assert.Contains(lines, line => line.EndsWith("match ip dport 43210 0xffff flowid 1:2", StringComparison.Ordinal));
+        Assert.Contains(lines, line => line.EndsWith("match ip sport 43210 0xffff flowid 1:3", StringComparison.Ordinal));
+        Assert.Equal(2, lines.Count(line => line.Contains(" match ip ", StringComparison.Ordinal)));
+        Assert.Equal(2, lines.Count(line => line.StartsWith("filter add ", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void RealityKeyFixture_GeneratesEphemeralX25519Pair()
+    {
+        (string privateKey, string publicKey) = RealityKeyFixture.Generate();
+        (string secondPrivateKey, string secondPublicKey) = RealityKeyFixture.Generate();
+        Assert.Equal(43, privateKey.Length);
+        Assert.Equal(43, publicKey.Length);
+        Assert.DoesNotContain('=', privateKey);
+        Assert.DoesNotContain('+', publicKey);
+        Assert.DoesNotContain('/', publicKey);
+        Assert.NotEqual(privateKey, publicKey);
+        Assert.NotEqual(privateKey, secondPrivateKey);
+        Assert.NotEqual(publicKey, secondPublicKey);
+    }
+
+    [Fact]
+    public void CommittedProductRunners_LoadWithExpectedFixtures()
+    {
+        string bench = LocateBenchDll();
+        string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(bench)!, "..", "..", "..", "..", ".."));
+        string examples = Path.Combine(root, "tests", "Lingran.FairBench", "examples");
+        RunnerSpec thin = RunnerSpec.Load(Path.Combine(examples, "thin-quic.product.runner.json"));
+        Assert.NotNull(thin.Fixtures.Pki);
+        Assert.NotNull(thin.Fixtures.BearerTokenStore);
+        Assert.Equal("{exitHost}", thin.TargetHost);
+        Assert.Equal(3, thin.Server.ReadyLogs.Count);
+        Assert.Equal(2, thin.Files.Count);
+        RunnerSpec xrayLinux = RunnerSpec.Load(Path.Combine(examples, "xray-vless-reality.linux-arm64.runner.json"));
+        RunnerSpec xrayWindows = RunnerSpec.Load(Path.Combine(examples, "xray-vless-reality.windows-amd64.runner.json"));
+        Assert.True(xrayLinux.Fixtures.X25519KeyPair);
+        Assert.True(xrayWindows.Fixtures.X25519KeyPair);
+        Assert.Equal("linux-arm64/xray", xrayLinux.Client.Exe);
+        Assert.Equal("windows-64/xray.exe", xrayWindows.Server.Exe);
+    }
+
     private static string LocateBenchDll()
     {
         string? overridePath = Environment.GetEnvironmentVariable("LINGRAN_FAIRBENCH_DLL");
