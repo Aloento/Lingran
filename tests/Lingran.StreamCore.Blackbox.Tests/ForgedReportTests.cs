@@ -85,7 +85,7 @@ public sealed class ForgedReportTests
         await InjectExpectRejectedAsync(pair, WithHeaderField(validEntryReport, 36, 1), "report index=1");
         await InjectExpectRejectedAsync(pair, WithHeaderField(validEntryReport, 32, 1), "report aux=1");
         await InjectExpectRejectedAsync(pair, WithHeaderField(validEntryReport, 39, 1), "report baseParityRows=1");
-        await InjectExpectRejectedAsync(pair, WithHeaderField(validEntryReport, 21, 0x02), "report unknown flags");
+        await InjectExpectRejectedAsync(pair, WithHeaderField(validEntryReport, 21, 0x04), "report unknown flags");
         await InjectExpectRejectedAsync(pair, WithHeaderField(validEntryReport, 38, 2), "report entry count/payload mismatch");
         await InjectExpectRejectedAsync(pair, ReplaceBodyReserved(validEntryReport, 7), "report reserved field != 0");
 
@@ -107,7 +107,7 @@ public sealed class ForgedReportTests
         await InjectExpectRejectedAsync(pair, SingleEntry(TestReportEntry.Valid(0, (byte)config.K, 1, 0, 1)), "entry ValidAppBytes too small");
         await InjectExpectRejectedAsync(pair, SingleEntry(TestReportEntry.Valid(0, (byte)config.K, 1, 0, uint.MaxValue)), "entry ValidAppBytes too large");
         await InjectExpectRejectedAsync(pair, SingleEntry(new TestReportEntry(0, (byte)config.K, 1, 33, 0, fullValid, 1, 0)), "entry ReceivedParity > 32");
-        await InjectExpectRejectedAsync(pair, SingleEntry(new TestReportEntry(0, (byte)config.K, 1, 0, 0, fullValid, 1, 0), reportFlags: 0x02), "entry second unknown flags");
+        await InjectExpectRejectedAsync(pair, SingleEntry(new TestReportEntry(0, (byte)config.K, 1, 0, 0, fullValid, 1, 0), reportFlags: 0x04), "entry second unknown flags");
 
         byte[] notAscending = WireTestPackets.ReportPacket(
             id, peer, 1, 1,
@@ -176,9 +176,14 @@ public sealed class ForgedReportTests
             pair.TransportA.OutgoingTap = datagram =>
             {
                 if (!StreamCoreWire.TryParsePacketInfo(datagram, out StreamCorePacketInfo info) || info.Direction != StreamCoreRole.Initiator) return;
-                lock (gate)
+                // Only data-plane packets carry datagram sequence numbers; Report packets reuse the header
+                // sequence field for their own report sequence and must not raise the forged largest-seq watermark.
+                if (info.Kind is StreamCorePacketKind.Data or StreamCorePacketKind.Parity or StreamCorePacketKind.RepairData or StreamCorePacketKind.End)
                 {
-                    if (info.Sequence > maxSequence) maxSequence = info.Sequence;
+                    lock (gate)
+                    {
+                        if (info.Sequence > maxSequence) maxSequence = info.Sequence;
+                    }
                 }
                 if (info.Kind == StreamCorePacketKind.RepairData)
                 {
@@ -246,6 +251,24 @@ public sealed class ForgedReportTests
                 pair.TransportA.InjectInbound(forged);
             }
 
+            // The sender's settle guard intentionally ignores missing-symbol claims until the block has aged
+            // past one RTT-plus-margin (here the 25 ms repair floor). Keep presenting fresh forged reports
+            // beyond that floor so the rate/queue limiters are exercised by reports the sender may act on.
+            uint postFloodSeq = originalSeq + 1u + (uint)forgedCount;
+            var postFloodWatch = Stopwatch.StartNew();
+            while (postFloodWatch.Elapsed < TimeSpan.FromSeconds(3))
+            {
+                long seen = Interlocked.Read(ref maxSequence);
+                uint largest = (uint)Math.Max(originalLargest, seen);
+                pair.TransportA.InjectInbound(WithReportSeq(report, postFloodSeq++, largest));
+                StreamCoreSessionStats s = pair.A.GetStats();
+                if (s.RepairBytesQueued > 0
+                    && s.RepairQueueHighWatermarkBytes > 0
+                    && (s.RepairBytesRateLimited + s.RepairBytesReportLimited + s.RepairQueueDropped) > 0)
+                    break;
+                await Task.Delay(5);
+            }
+
             await TestWait.UntilAsync(
                 () =>
                 {
@@ -297,7 +320,7 @@ public sealed class ForgedReportTests
                 return combined;
             });
 
-            uint nextForgedSeq = originalSeq + 1u + forgedCount;
+            uint nextForgedSeq = postFloodSeq;
             var recoveryWatch = Stopwatch.StartNew();
             while (!readTask.IsCompleted && recoveryWatch.Elapsed < TimeSpan.FromSeconds(15))
             {

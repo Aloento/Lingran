@@ -75,7 +75,7 @@ public sealed class MacOsL3ClientTunPlatform : IL3ClientTunPlatform
                     "An incomplete macOS client TUN transaction journal could not be recovered; refusing to apply new routes.");
             }
             prepared = await manager.PrepareAsync(plan, cancellationToken).ConfigureAwait(false);
-            MacOsTunPlatformBackend.MacOsRouteBaseline baseline = await _backend.CaptureRouteBaselineAsync(cancellationToken).ConfigureAwait(false);
+            MacOsTunPlatformBackend.MacOsRouteBaseline baseline = await _backend.CaptureRouteBaselineAsync(plan, cancellationToken).ConfigureAwait(false);
             _journal = await manager.ApplyAsync(prepared, cancellationToken).ConfigureAwait(false);
             PlatformResourceKey[] installedKeys = _journal.Entries
                 .Where(static entry => entry.NewValue is not null)

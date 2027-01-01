@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import copy
+import datetime as _dt
 import hashlib
 import json
 import os
@@ -33,9 +35,11 @@ from c1.gate import (
     GATE_SMOKE_SCHEMA, GATE_SMOKE_STATUS,
     MacvlanClient, _PeerRuntime, _aggregate_smoke_measurements, _cleanup_generated_paths,
     _execute_block_with_retry, _generate_peer_assets, _issue_s2_token, _managed_harness_env,
+    _peer_probe_tcp_ready, _peer_probe_udp_ready, _peer_stop_cleanup_ok,
     _resolved_candidate_env, evaluator_file_entries,
     host_load_limits, plan_gate_capture, validate_gate_approval, validate_gate_manifest,
     validate_gate_smoke_manifest, run_gate_smoke,
+    run_gate_capture,
     verify_gate_artifacts, verify_gate_code_freeze,
 )
 from c1.package import (
@@ -783,7 +787,7 @@ class GateReleaseTests(unittest.TestCase):
             def __init__(self, name, log_path):
                 self.name = name; self.log_path = Path(log_path); self.stopped = False
                 self.proc = types.SimpleNamespace(pid=4000 + len(spawned), poll=lambda: None)
-            def alive(self): return True
+            def alive(self): return not self.stopped
             def stop(self, timeout=5.0):
                 self.stopped = True; return 0
         def fake_spawn(name, argv, log_name, env=None, cwd=None):
@@ -814,11 +818,17 @@ class GateReleaseTests(unittest.TestCase):
         self.assertNotIn("token-secret-X", json.dumps(rt.status()))
         self.assertNotIn(u2_env["TSUBASA_PASSWORD"], json.dumps(rt.status()))
         cleanup = rt.stop(); self.assertTrue(all(p.stopped for _, p in spawned))
+        self.assertTrue(cleanup["ok"]); self.assertEqual(cleanup["errors"], [])
+        self.assertTrue(cleanup["all_processes_stopped"]); self.assertEqual(cleanup["processes_remaining"], 0)
+        self.assertTrue(_peer_stop_cleanup_ok(cleanup))
+        self.assertFalse(rt.status()["ready"])
+        self.assertTrue(rt.status()["stop"]["ok"])
         self.assertGreaterEqual(cleanup["log_secret_redaction"]["occurrences_redacted"], 2)
         for f in Path(capture / "logs").glob("*.log"):
             text = f.read_text(encoding="utf-8")
             self.assertNotIn("token-secret-X", text); self.assertNotIn(u2_env["TSUBASA_PASSWORD"], text)
         self.assertEqual(cleanup["generated_cleanup"]["errors"], [])
+        self.assertEqual(cleanup["generated_cleanup"]["remaining"], [])
         self.assertFalse((self.deploy / "config").exists()); self.assertFalse((self.deploy / "runtime").exists())
         self.assertEqual(rt.stop(), cleanup)
 
@@ -866,6 +876,218 @@ class GateReleaseTests(unittest.TestCase):
             _aggregate_smoke_measurements(bad, 3)
         with self.assertRaises(C1Error):
             _aggregate_smoke_measurements(records, 4)
+
+    def test_peer_namespace_target_probes_execute_inside_namespace(self) -> None:
+        m = copy.deepcopy(self.man); m["peer"]["namespace"] = "c1-peer"; m["peer"]["bind_host"] = "203.0.113.10"
+        calls: list[list[str]] = []
+        def fake_run(argv, timeout=30.0, env=None):
+            calls.append(list(argv)); return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        with mock.patch("c1.gate._run", side_effect=fake_run), \
+             mock.patch("c1.gate._probe_tcp_ready", side_effect=AssertionError("host TCP probe must not run in namespace mode")), \
+             mock.patch("c1.gate._probe_udp_ready", side_effect=AssertionError("host UDP probe must not run in namespace mode")):
+            self.assertTrue(_peer_probe_tcp_ready(m, "203.0.113.10", 18443))
+            self.assertTrue(_peer_probe_udp_ready(m, "203.0.113.10", 18444))
+        self.assertEqual(len(calls), 2)
+        for argv in calls:
+            self.assertEqual(argv[:4], ["ip", "netns", "exec", "c1-peer"])
+            self.assertEqual(argv[4], sys.executable)
+            self.assertEqual(argv[5], "-c")
+            self.assertIn("socket", argv[6])
+        with mock.patch("c1.gate._run", return_value=subprocess.CompletedProcess([], 1, stdout="", stderr="")):
+            self.assertFalse(_peer_probe_tcp_ready(m, "203.0.113.10", 18443))
+            self.assertFalse(_peer_probe_udp_ready(m, "203.0.113.10", 18444))
+        with mock.patch("c1.gate._probe_tcp_ready", return_value=True) as ht, \
+             mock.patch("c1.gate._probe_udp_ready", return_value=True) as hu:
+            self.assertTrue(_peer_probe_tcp_ready(self.man, "203.0.113.10", 18443))
+            self.assertTrue(_peer_probe_udp_ready(self.man, "203.0.113.10", 18444))
+            ht.assert_called_once(); hu.assert_called_once()
+        capture = self.tmp / "ns-probe-capture"; capture.mkdir()
+        rt = _PeerRuntime(m, self.deploy, capture)
+        class FakeTargetProc:
+            def __init__(self): self.proc = types.SimpleNamespace(pid=7001); self.log_path = capture / "peer/target.log"
+            def alive(self): return True
+        def fake_spawn(name, argv, log_name, env=None, cwd=None):
+            ready = Path(argv[argv.index("--ready-file") + 1])
+            write_json(ready, {"pid": 222, "tcp_port": 18443, "udp_port": 18444})
+            return FakeTargetProc()
+        rt._spawn = fake_spawn
+        ns_calls: list[list[str]] = []
+        def fake_run2(argv, timeout=30.0, env=None):
+            ns_calls.append(list(argv)); return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        with mock.patch("c1.gate._run", side_effect=fake_run2), \
+             mock.patch("c1.gate._probe_tcp_ready", side_effect=AssertionError("host TCP probe must not run in namespace mode")), \
+             mock.patch("c1.gate._probe_udp_ready", side_effect=AssertionError("host UDP probe must not run in namespace mode")):
+            rt._start_target()
+        self.assertEqual([c[:4] for c in ns_calls], [["ip", "netns", "exec", "c1-peer"]] * 2)
+        self.assertTrue(rt.readiness["target"]["tcp_probe_ok"])
+        self.assertTrue(rt.readiness["target"]["udp_echo_probe_ok"])
+
+    @staticmethod
+    def _fake_gate_session(man, row, ip, out_dir, ctx, peer_runtime=None):
+        return {"session_id": row["session_id"], "kind": row["kind"], "profile": row.get("profile"),
+                "candidate": row.get("candidate"), "workload": row.get("workload"), "ok": True, "failure_class": None, "errors": [],
+                "worker": {"bytes_total": 1234}, "_feature_row": {"session_id": row["session_id"], "dummy": 1}}
+
+    @staticmethod
+    def _fake_peer_start(self_rt):
+        self_rt.assets = {"files": {}, "pki": {}, "created_files": [], "created_dirs": [], "pki_dir": None}
+        self_rt.readiness = {"target": {"tcp_probe_ok": True}, "s2": {"udp_bound": True}, "u2": {"udp_bound": True}}
+        return self_rt
+
+    def _write_capture_inputs(self, name: str) -> tuple[Path, Path, Path, dict]:
+        man = copy.deepcopy(self.man)
+        man["runtime"]["output_root"] = str((self.tmp / f"results-{name}").resolve())
+        mp = self.tmp / f"manifest-{name}.json"; write_json(mp, man)
+        ap = self.tmp / f"approval-{name}.json"
+        write_json(ap, {"granted_window_utc": {"start": "2026-12-31T00:00:00Z", "end": "2027-01-03T00:00:00Z"}})
+        pdir = self.tmp / f"plan-{name}"
+        t = {"sessions": [{"session_id": "tunnel-row-1", "kind": "tunnel", "candidate": "S2", "workload": "W1", "round": 0,
+                           "order_in_block": 0, "split": "train", "dev_group": "TG-test", "capture_seed": 1}]}
+        n = {"sessions": [{"session_id": "normal-row-1", "kind": "normal", "profile": "web", "round": 0,
+                           "order_in_block": 0, "split": "train", "dev_group": "NG-test", "capture_seed": 2}]}
+        write_json(pdir / "schedules" / "tunnel-schedule.json", t)
+        write_json(pdir / "schedules" / "normal-schedule.json", n)
+        write_json(pdir / "GATE-PLAN.json", {
+            "schema": GATE_PLAN_SCHEMA, "manifest_sha256": sha256_file(mp),
+            "tunnel_schedule_sha256": sha256_file(pdir / "schedules" / "tunnel-schedule.json"),
+            "normal_schedule_sha256": sha256_file(pdir / "schedules" / "normal-schedule.json")})
+        return mp, ap, pdir, man
+
+    def _capture_environment(self, name: str, *, fail_session=False, cleanup_result=None, stop_raises=False):
+        mp, ap, pdir, man = self._write_capture_inputs(name)
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch("c1.gate.validate_gate_manifest", side_effect=lambda m: copy.deepcopy(m)))
+        stack.enter_context(mock.patch("c1.gate.preflight_gate", return_value={"ok": True}))
+        stack.enter_context(mock.patch("c1.gate.schedule_minima_failures", return_value=[]))
+        stack.enter_context(mock.patch("c1.gate._load_monitor", return_value=object()))
+        stack.enter_context(mock.patch("c1.gate._finish_load", return_value={"anomaly_detected": False, "anomalies": []}))
+        stack.enter_context(mock.patch.object(_PeerRuntime, "start", self._fake_peer_start))
+        if cleanup_result is not None:
+            stack.enter_context(mock.patch("c1.gate._cleanup_generated_paths", return_value=cleanup_result))
+        if stop_raises:
+            def raising_stop(self_rt):
+                raise RuntimeError("simulated peer stop exception")
+            stack.enter_context(mock.patch.object(_PeerRuntime, "stop", raising_stop))
+        if fail_session:
+            def bad_session(*a, **kw):
+                raise RuntimeError("simulated capture session failure")
+            stack.enter_context(mock.patch("c1.gate._run_one_gate_session", side_effect=bad_session))
+        else:
+            stack.enter_context(mock.patch("c1.gate._run_one_gate_session", side_effect=self._fake_gate_session))
+        return stack, mp, ap, pdir, man
+
+    def test_run_gate_capture_peer_lifecycle_success_uses_live_readiness(self) -> None:
+        stack, mp, ap, pdir, man = self._capture_environment("lifecycle-ok")
+        with stack:
+            res = run_gate_capture(mp, ap, pdir, CODE_ROOT, self.deploy, now=_dt.datetime.now(_dt.timezone.utc))
+        cap = Path(res["capture_dir"]); summary = read_json(cap / "capture-summary.json")
+        self.assertEqual(res["gate_status"], GATE_CAPTURE_STATUS)
+        self.assertTrue(summary["final"]); self.assertEqual(summary["features_rows"], 2)
+        self.assertFalse(summary["peer"]["ready"])
+        self.assertTrue(summary["peer"]["ready_before_stop"])
+        self.assertEqual(set(summary["peer"]["live_readiness"]), {"target", "s2", "u2"})
+        self.assertTrue(summary["peer"]["stop"]["ok"])
+        self.assertTrue(_peer_stop_cleanup_ok(summary["peer"]["stop"]))
+        self.assertEqual(len(read_json(cap / "capture-ledger.json")["sessions"]), 2)
+        peer_doc = read_json(cap / "peer-orchestration.json")
+        self.assertFalse(peer_doc["ready"]); self.assertTrue(peer_doc["ready_before_stop"])
+        self.assertEqual(peer_doc["stop"]["errors"], [])
+
+    def test_run_gate_capture_failures_write_fail_closed_summary(self) -> None:
+        stack, mp, ap, pdir, man = self._capture_environment("session-fail", fail_session=True)
+        with stack:
+            with self.assertRaises(RuntimeError) as cm:
+                run_gate_capture(mp, ap, pdir, CODE_ROOT, self.deploy, now=_dt.datetime.now(_dt.timezone.utc))
+        self.assertIn("simulated capture session failure", str(cm.exception))
+        cap = Path(man["runtime"]["output_root"]) / "capture"
+        summary = read_json(cap / "capture-summary.json")
+        self.assertFalse(summary["final"]); self.assertEqual(summary["reason"], "capture_failed_fail_closed")
+        self.assertIn("simulated capture session failure", summary["error"])
+        self.assertFalse(summary["peer"]["ready_before_stop"]); self.assertTrue(summary["peer"]["stop"]["ok"])
+        self.assertFalse((cap / "capture-ledger.json").exists())
+
+        bad = {"removed": [], "errors": ["simulated cleanup failure"], "remaining": ["config/root.pem"]}
+        stack, mp, ap, pdir, man = self._capture_environment("cleanup-fail", cleanup_result=bad)
+        with stack:
+            with self.assertRaises(C1Error) as cm:
+                run_gate_capture(mp, ap, pdir, CODE_ROOT, self.deploy, now=_dt.datetime.now(_dt.timezone.utc))
+        self.assertIn("cleanup failed", str(cm.exception))
+        cap = Path(man["runtime"]["output_root"]) / "capture"
+        summary = read_json(cap / "capture-summary.json")
+        self.assertFalse(summary["final"]); self.assertIn("cleanup failed", summary["error"])
+        self.assertTrue(summary["peer"]["ready_before_stop"])
+        self.assertFalse(summary["peer"]["stop"]["ok"])
+        self.assertIn("simulated cleanup failure", summary["peer"]["stop"]["errors"])
+        self.assertFalse((cap / "capture-ledger.json").exists())
+
+        stack, mp, ap, pdir, man = self._capture_environment("stop-raise", stop_raises=True)
+        with stack:
+            with self.assertRaises(C1Error) as cm:
+                run_gate_capture(mp, ap, pdir, CODE_ROOT, self.deploy, now=_dt.datetime.now(_dt.timezone.utc))
+        self.assertIn("simulated peer stop exception", str(cm.exception))
+        cap = Path(man["runtime"]["output_root"]) / "capture"
+        summary = read_json(cap / "capture-summary.json")
+        self.assertFalse(summary["final"]); self.assertIn("simulated peer stop exception", summary["error"])
+        self.assertFalse(summary["peer"]["stop"]["ok"])
+        self.assertFalse((cap / "capture-ledger.json").exists())
+
+    def _smoke_environment(self, name: str, *, cleanup_result=None, stop_raises=False):
+        deploy = self.tmp / f"smoke-deploy-{name}"; man = make_manifest(deploy)
+        man["runtime"]["deploy_root"] = str(deploy.resolve())
+        man["runtime"]["output_root"] = str((deploy / "results").resolve())
+        mp = self.tmp / f"smoke-manifest-{name}.json"; write_json(mp, man)
+        out = deploy / f"smoke-out-{name}"
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch("c1.gate.validate_gate_smoke_manifest", side_effect=lambda m: copy.deepcopy(m)))
+        stack.enter_context(mock.patch.object(py_platform, "system", return_value="Linux"))
+        stack.enter_context(mock.patch.object(py_platform, "machine", return_value="x86_64"))
+        stack.enter_context(mock.patch("c1.gate.os.geteuid", create=True, return_value=0))
+        stack.enter_context(mock.patch("c1.gate.verify_gate_code_freeze", return_value={"ok": True}))
+        stack.enter_context(mock.patch("c1.gate.verify_gate_artifacts", return_value={"ok": True}))
+        stack.enter_context(mock.patch("c1.pilot.host_snapshot", return_value={"hostname": "c1-gate-host", "ncpu": 4, "root_disk": {"free_bytes": 10 ** 12}}))
+        stack.enter_context(mock.patch("c1.gate.preflight_ncpu_matches", return_value=True))
+        stack.enter_context(mock.patch("c1.gate.evaluate_host_load_baseline", return_value={"anomalies": []}))
+        stack.enter_context(mock.patch("c1.gate._load_monitor", return_value=object()))
+        stack.enter_context(mock.patch("c1.gate._finish_load", return_value={"anomaly_detected": False, "anomalies": []}))
+        stack.enter_context(mock.patch("c1.gate._run_one_gate_session", side_effect=self._fake_gate_session))
+        stack.enter_context(mock.patch.object(_PeerRuntime, "start", self._fake_peer_start))
+        if cleanup_result is not None:
+            stack.enter_context(mock.patch("c1.gate._cleanup_generated_paths", return_value=cleanup_result))
+        if stop_raises:
+            def raising_stop(self_rt):
+                raise RuntimeError("simulated smoke stop exception")
+            stack.enter_context(mock.patch.object(_PeerRuntime, "stop", raising_stop))
+        return stack, mp, deploy, out
+
+    def test_smoke_success_requires_peer_cleanup_and_fails_closed(self) -> None:
+        stack, mp, deploy, out = self._smoke_environment("ok")
+        with stack:
+            res = run_gate_smoke(mp, deploy, out, CODE_ROOT, sessions_per_profile=3)
+        self.assertTrue(res["final"]); self.assertTrue(res["all_sessions_ok"])
+        self.assertEqual(res["gate_status"], GATE_SMOKE_STATUS)
+        self.assertTrue(res["peer_orchestration"]["stop"]["ok"])
+        self.assertTrue(read_json(out / "gate-smoke-measurements.json")["final"])
+        self.assertFalse((out / "gate-smoke-error.json").exists())
+
+        bad = {"removed": [], "errors": ["simulated smoke cleanup failure"], "remaining": ["config/root.pem"]}
+        stack, mp, deploy, out = self._smoke_environment("cleanup-fail", cleanup_result=bad)
+        with stack:
+            with self.assertRaises(C1Error) as cm:
+                run_gate_smoke(mp, deploy, out, CODE_ROOT, sessions_per_profile=3)
+        self.assertIn("cleanup failed", str(cm.exception))
+        self.assertFalse((out / "gate-smoke-measurements.json").exists())
+        err = read_json(out / "gate-smoke-error.json")
+        self.assertFalse(err["final"]); self.assertIn("cleanup failed", err["reason"])
+        self.assertFalse(read_json(out / "peer-orchestration.json")["stop"]["ok"])
+
+        stack, mp, deploy, out = self._smoke_environment("stop-raise", stop_raises=True)
+        with stack:
+            with self.assertRaises(C1Error) as cm:
+                run_gate_smoke(mp, deploy, out, CODE_ROOT, sessions_per_profile=3)
+        self.assertIn("simulated smoke stop exception", str(cm.exception))
+        self.assertFalse((out / "gate-smoke-measurements.json").exists())
+        err = read_json(out / "gate-smoke-error.json")
+        self.assertFalse(err["final"]); self.assertIn("simulated smoke stop exception", err["reason"])
 
 
 if __name__ == "__main__":

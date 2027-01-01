@@ -123,8 +123,11 @@ internal sealed class StreamSender
     private long _lastRepairRateRefillUs;
     private long _reportRepairTokens;
     private long _reportRepairTokensMax;
+    private const uint MaxUntrustedReportSeqAdvance = 1u << 20;
+    private readonly ReportAuthentication _reportAuth;
+    private long _reportAuthenticationFailures;
 
-    public StreamSender(ProtocolConfig config, IStreamCoreByteSource source, FateRateController controller, StreamCoreSessionContext context)
+    public StreamSender(ProtocolConfig config, IStreamCoreByteSource source, FateRateController controller, StreamCoreSessionContext context, ReportAuthentication? reportAuth = null)
     {
         _cfg = config ?? throw new ArgumentNullException(nameof(config));
         _source = source ?? throw new ArgumentNullException(nameof(source));
@@ -140,6 +143,7 @@ internal sealed class StreamSender
         _repairRateTokens = config.RepairBytesPerSecond;
         _reportRepairTokensMax = config.RepairBytesPerReport;
         _reportRepairTokens = _reportRepairTokensMax;
+        _reportAuth = reportAuth ?? new ReportAuthentication();
     }
 
     public FateRateController Controller => _controller;
@@ -153,6 +157,7 @@ internal sealed class StreamSender
     public long ReportsReceived => _reportsReceived;
     public long InvalidReports => _invalidReports;
     public long ReplayReports => _replayReports;
+    public long ReportAuthenticationFailures => _reportAuthenticationFailures;
     public uint SealedBlocks => _nextBlockId;
     public uint DeliveredBlockId => _deliveredBlockId;
     public long ConsumedAppBytes => _consumedAppBytes;
@@ -514,15 +519,42 @@ internal sealed class StreamSender
 
     public void ProcessReport(long nowUs, ReadOnlySpan<byte> packet)
     {
+        bool authenticationEnabled = _reportAuth.IsEnabled;
+        if (authenticationEnabled)
+        {
+            byte[]? authKey = _reportAuth.KeySnapshot;
+            if (authKey is null || !ReportAuthentication.TryVerifyReport(packet, authKey))
+            {
+                _reportAuthenticationFailures++;
+                return;
+            }
+        }
+        else if (packet.Length >= 22 && (packet[21] & WireFormat.FlagReportAuthenticated) != 0)
+        {
+            // An authenticated-flagged report cannot be trusted by a session with no key configured.
+            _reportAuthenticationFailures++;
+            return;
+        }
         if (!WireFormat.TryParseReport(packet, out ReportData report))
         {
             _invalidReports++;
             return;
         }
-        if (report.EntryCount > (uint)_cfg.MaxReportEntries || report.ReportSeq <= _lastReportSeq)
+        if (report.EntryCount > (uint)_cfg.MaxReportEntries)
         {
-            if (report.ReportSeq <= _lastReportSeq) _replayReports++;
-            else _invalidReports++;
+            _invalidReports++;
+            return;
+        }
+        if (report.ReportSeq <= _lastReportSeq)
+        {
+            _replayReports++;
+            return;
+        }
+        if (!authenticationEnabled && (ulong)report.ReportSeq - _lastReportSeq > MaxUntrustedReportSeqAdvance)
+        {
+            // A single unauthenticated bootstrap packet with an absurd future sequence (e.g. uint.MaxValue) must not
+            // poison replay tracking and block later legitimate bootstrap reports needed for weak-network TLS recovery.
+            _invalidReports++;
             return;
         }
         if (report.LargestPacketSeq > _packetSeq || report.ReceivedPackets > report.LargestPacketSeq
@@ -532,7 +564,7 @@ internal sealed class StreamSender
             return;
         }
         bool endAck = (report.Flags & WireFormat.FlagEndAcknowledged) != 0;
-        if (endAck && (!_endAnnounced || report.DeliveredBlockId < _endBlockIdExclusive || report.DeliveredAppBytes < _endTotalAppBytes))
+        if (endAck && (!_endAnnounced || report.DeliveredBlockId != _endBlockIdExclusive || report.DeliveredAppBytes != (ulong)_endTotalAppBytes))
         {
             _invalidReports++;
             return;
@@ -644,7 +676,13 @@ internal sealed class StreamSender
                 bool gap = (entry.Flags & WireFormat.EntryFlagGap) != 0;
                 if (!gap && entry.DataCount != slot.DataCount) continue;
                 if (slot.ParitySent < slot.BaseRows) continue;
-                bool settled = report.LargestPacketSeq >= slot.LastSeq || (nowUs - slot.LastSendTimeUs) >= repairIntervalUs;
+                // A receiver report can overtake reordered/lost packets and expose a transient mask that still has
+                // symbols in flight. Wait at least one RTT-plus-margin (or the configured repair floor) before acting
+                // on missing bits; require the report watermark to cover the block when possible, with a bounded
+                // second age threshold so a permanently lost final sequence cannot stall the tail forever.
+                long settleGuardUs = Math.Max(Math.Max(_cfg.RepairMinIntervalMs * 1000L, 2L * _cfg.ReportIntervalMs * 1000L), (long)(_controller.SrttMs * 1250.0));
+                long blockAgeUs = nowUs - slot.LastSendTimeUs;
+                bool settled = blockAgeUs >= settleGuardUs && (report.LargestPacketSeq >= slot.LastSeq || blockAgeUs >= settleGuardUs * 2);
                 if (!settled) continue;
                 ulong validData = slot.DataCount >= 64 ? ulong.MaxValue : (1UL << slot.DataCount) - 1UL;
                 ulong missing = gap ? validData : ((~entry.DataMask) & validData);
@@ -719,6 +757,34 @@ internal sealed class StreamSender
             slot.Block = null;
             _releasedBlockId++;
         }
+    }
+
+    /// <summary>Called when REPORT authentication is first enabled after TLS/TS1Q establishment. Untrusted bootstrap
+    /// reports may have poisoned replay/ack/progress/estimator state; reset all control-plane-derived state while
+    /// retaining actual sealed/sent data, slot lifetimes and packet sequence space. Already-released slots cannot be
+    /// un-released, so future recovery relies on receiver reports and FEC/HARQ for still-active slots.</summary>
+    public void ResetBootstrapControlState()
+    {
+        _lastReportSeq = 0;
+        _peerEndAcknowledged = false;
+        _deliveredBlockId = 0;
+        _consumedAppBytes = 0;
+        _havePrevReport = false;
+        _prevReportTimeUs = 0;
+        _prevRecvPackets = 0;
+        _prevLossLargestSeq = 0;
+        _lastRttSeq = 0;
+        _repairCursor = 0;
+        _adaptiveLossEwma = _cfg.AdaptiveInitialLossEstimate;
+        _adaptiveBaseRows = _cfg.InitialBaseParityRows;
+    }
+
+    /// <summary>Enables REPORT HMAC verification/signing for direct sender tests or callers holding the shared
+    /// ReportAuthentication state, and resets report-derived bootstrap state.</summary>
+    internal void EnableReportAuthentication(ReadOnlySpan<byte> key)
+    {
+        _reportAuth.Enable(key);
+        ResetBootstrapControlState();
     }
 
     public void WritePacket(in OutgoingPacket packet, Span<byte> destination)

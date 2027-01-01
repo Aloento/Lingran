@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-
 namespace Lingran.StreamCore;
 
 /// <summary>Clean-room systematic Cauchy block codec with a source-major batch encoder and small-loss recovery plan.</summary>
@@ -130,15 +128,9 @@ internal sealed class OwnFecBlock
         {
             int dataOffset = plan.Missing[m] * Stride;
             Array.Clear(Data, dataOffset, Stride);
-            ref byte destination = ref Data[dataOffset];
-            for (int q = 0; q < s; q++)
-            {
-                byte coefficient = plan.Inverse[(m * s) + q];
-                if (coefficient == 0) continue;
-                ref byte source = ref plan.Rhs[q * Stride];
-                for (int off = 0; off < Stride; off++)
-                    Unsafe.Add(ref destination, off) ^= G0Gf256.Multiply(coefficient, Unsafe.Add(ref source, off));
-            }
+            // Reuse the AVX2/AdvSimd nibble-table batch kernel for the inverse combination instead of a byte-wise
+            // scalar GF multiply. plan.Rhs rows are sources with stride Stride; plan.Inverse[m,*] selects weights.
+            G0Gf256.AddMulRow(plan.Rhs, s, Stride, Data, dataOffset, Stride, plan.Inverse, m * s);
         }
         return true;
     }

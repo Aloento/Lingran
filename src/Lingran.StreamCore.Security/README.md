@@ -30,12 +30,25 @@ for this phase and remain unchanged.
   sides, so every session performs a full TLS 1.3 handshake with a fresh server certificate validation.
 - **Failure classification:** `StreamCoreTlsException.Kind` distinguishes `StreamCoreError`, `Timeout`,
   `Tls13Unavailable`, `AlpnMismatch`, `CertificateUntrusted`, `CertificateInvalid`, `HostnameMismatch`,
-  `TlsHandshakeFailed`, the `Admission*` kinds and `Disposed`. A bounded passive TLS record observer
+  `TlsHandshakeFailed`, the `Admission*` kinds, `ControlAuthenticationFailed` (post-TLS nonce exchange failed,
+  timed out, was truncated or was malformed), and `Disposed`. A bounded passive TLS record observer
   (`TlsFlightObserver`) inspects the initial plaintext ClientHello/ServerHello supported_versions, ALPN
   and plaintext alerts to improve classification; it never changes bytes and its buffers are bounded.
   On Windows 10 Schannel (build < 22000) TLS 1.3 is unavailable and the client fails immediately with
   `SEC_E_ALGORITHM_MISMATCH` (-2146893007); this is reported as `Tls13Unavailable` with an explicit
   Windows 10 Schannel reason. It is never downgraded.
+- **Control-plane REPORT authentication:** after TLS 1.3 authentication and TS1Q admission succeed, both sides run a
+  sequential nonce exchange inside the same `SslStream`: the client writes a fresh 32-byte nonce C and reads the
+  server's fresh 32-byte nonce S; the server reads C then writes S. The 32-byte REPORT HMAC-SHA256 key is
+  `SHA-256("ts1-streamcore/report-auth/v1" || C || S || sessionId)`. Both sides enable HMAC verification on the
+  attached `StreamCoreDuplexSession` and zero nonces/key after enable; failure disposes the session/carrier once and
+  throws `ControlAuthenticationFailed` (or `Timeout`/`OperationCanceledException` as applicable), never returning a
+  half-authenticated session. This authenticates StreamCore REPORT frames after enable and resets all report-derived
+  bootstrap sender state. TLS itself encrypts only DATA application payloads; StreamCore wire headers and parity/FEC
+  metadata are not encrypted. Before the key is enabled, untagged bootstrap reports remain accepted for weak-network
+  recovery, but END acknowledgement requires exact local end block/byte totals and a single sequence jump above
+  1,048,576 is rejected without advancing the baseline. This is an engine-level control-plane protection, not a
+  replacement for TLS confidentiality/integrity of the protected payload.
 
 ## TS1Q bearer admission (inside TLS only)
 
@@ -101,17 +114,21 @@ Namespace `Lingran.StreamCore.Security` (project references `Lingran.StreamCore`
     and `StreamCoreDuplexSession` (test/integration seam without going through the StreamCore handshake).
 - `IStreamCoreTlsCarrier : IAsyncDisposable`: `Stream Stream`, `Task CompleteWritingAsync(CancellationToken)`.
 - `StreamCoreTlsSession : IAsyncDisposable, IDisposable`: `SslStream`, `Stream`, `SslProtocol`,
-  `NegotiatedApplicationProtocol`, `Identity`, `IsAuthenticated`, `IsWriteCompleted`, `ReadAsync`, `WriteAsync`,
+  `NegotiatedApplicationProtocol`, `Identity`, `ReportAuthenticationEnabled` (true when the attached StreamCore
+  session has the control-plane key enabled), `IsAuthenticated`, `IsWriteCompleted`, `ReadAsync`, `WriteAsync`,
   `FlushAsync`, `CompleteWriting`, `CompleteWritingAsync`, `DisposeAsync`, `Dispose`.
 - `StreamCoreTlsAdmission` (constants + codec/exchange helpers), `StreamCoreTlsException`, `StreamCoreTlsFailureKind`.
 
 ## Resource boundaries and lifecycle
 
-- **Ownership:** after argument/options validation, `CreateClientAsync` owns the connected socket and
-  `CreateServerAsync` owns the demultiplexed transport; the carrier/stream overloads take ownership of what
-  they are given. Invalid arguments/options (and `CreateServerAsync` invalid context) throw before ownership
-  transfer. Once ownership is taken, any failure (including pre-cancellation inside the operation, timeout,
-  TLS/TS1Q failure) disposes the socket/transport/session/carrier exactly once. `StreamCoreTlsSession` owns the
+- **Ownership:** for the connected-socket `CreateClientAsync` and server-transport `CreateServerAsync` factories,
+  invalid arguments/options (and invalid server context) throw before ownership transfer; once validated, the
+  factory owns that socket/transport. The carrier/`Stream` overloads first wrap the caller-supplied carrier/stream
+  and then validate/run options inside the owning `try/finally`, so invalid options, pre-cancellation or any other
+  failure in those overloads disposes the supplied carrier/stream exactly once (the existing
+  `Already_cancelled_or_invalid_requests...` test asserts `DisposeCalls=1` / `STREAM_DISPOSED=True`). Once ownership
+  is taken, any failure (including pre-cancellation inside the operation, timeout, TLS/TS1Q failure or post-TLS
+  report-auth nonce exchange failure) disposes the socket/transport/session/carrier exactly once. `StreamCoreTlsSession` owns the
   `SslStream` and carrier (and therefore the `StreamCoreDuplexSession`, socket or transport); callers dispose the
   session only. Disposal is idempotent.
 - **Raw Stream carrier:** a plain `Stream` has no half-close API, so `CompleteWritingAsync` on that carrier only
@@ -122,7 +139,8 @@ Namespace `Lingran.StreamCore.Security` (project references `Lingran.StreamCore`
   the read side, and further application writes throw `InvalidOperationException`. Reads keep returning peer
   data until the peer closes, then return 0. `CompleteWriting()` is the synchronous bridge.
 - **Timeouts and cancellation:** StreamCore cookie handshake and TLS handshake each get their own
-  `HandshakeTimeout` deadline (not one shared budget); TS1Q admission gets `AdmissionTimeout`. Caller cancellation
+  `HandshakeTimeout` deadline (not one shared budget); TS1Q admission and the post-TS1Q report-auth nonce exchange
+  each get `AdmissionTimeout`. Caller cancellation
   propagates `OperationCanceledException`; internally elapsed deadlines produce `StreamCoreTlsException(Timeout)`.
   Timeouts must be in `(0, 1 day]`. Synchronous `CompleteWriting()` blocks the calling thread.
 - **Concurrency and EOF:** writes and flushes are serialized by a semaphore; a single reader may run concurrently
@@ -139,8 +157,7 @@ Requirements: .NET 11 (`net11.0`, LangVersion 15, nullable, warnings as errors) 
 (`SslStream` with TLS 1.3: Linux/OpenSSL, Windows 11+ build >= 22000, or a macOS/.NET combination whose
 SslStream supports TLS 1.3). Windows 10 Schannel has no TLS 1.3 implementation.
 
-Local verification on the Windows 10 10.0.19045 host (no TLS 1.3 provider, engine not yet implemented at
-StreamCore commit `3e4b3016`):
+Local verification on the Windows 10 10.0.19045 host (no TLS 1.3 provider, current Lingran product worktree):
 
 ```
 dotnet test tests/Lingran.StreamCore.Security.Tests/Lingran.StreamCore.Security.Tests.csproj --nologo -v:m
@@ -162,7 +179,8 @@ Integration status (engine + QA/server merged locally, commit notes in product r
 - Linux x64 VM (.NET SDK 11.0.101, OpenSSL 3.0.13, 1 vCPU, non-A1): **83 passed, 1 skipped, 0 failed** (84 total). The
   single skip is the Windows 10 Schannel-only test. All 12 positive TLS 1.3 tests and the real-engine
   `StreamCoreEngineLoopbackTests` test pass, including TLS 1.3 + ALPN `ts1-streamcore/1`, in-TLS TS1Q admission,
-  bidirectional exact payloads, half-close and shared-socket cookie handshake/demux.
+  post-TS1Q REPORT nonce exchange/HMAC enablement, bidirectional exact payloads, half-close and shared-socket cookie
+  handshake/demux.
 - Windows 10 (Schannel without TLS 1.3): 71 passed, 13 skipped, 0 failed: 12 positive TLS 1.3 tests plus the
   real-engine loopback test skip by platform. Engine loopback now runs by default on TLS 1.3-capable hosts; set
   `LINGRAN_STREAMCORE_ENGINE_LOOPBACK=0` to opt out.

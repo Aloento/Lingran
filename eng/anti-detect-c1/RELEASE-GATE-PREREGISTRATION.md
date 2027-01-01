@@ -5,15 +5,23 @@ contract for the release-grade C1 corpus/classifier/custodian/independent red-te
 operationalises the controlling design and plan without changing any gate, threshold, workload,
 sample minimum, split rule, classifier specification, or verdict rule.
 
-**Lingran migration and hash notice (2026-12-31):** this contract is now integrated into the
-Lingran/泠然 tree on main `a882e873` by local branch `v1/agent/anti-detect-orch-migrate` (merge
-`280ea12f` of `v1/agent/anti-detect-c1-final` @ `91330510`, orchestration `ee5d66eb`). Old candidate,
-archive, binary and evaluator hashes mentioned below or in old tmp prep packages (for example
-`650bcc98`, `f955a02b`, `a99cd143`, `91330510`, `ae4fd750`) were produced for the pre-rename Tsubasa
-tree and are **HISTORICAL / VOID** for the current Lingran freeze; old tmp frozen packages are
-read-only and must not be modified or reused as current gate artifacts. A fresh Lingran evaluator
-freeze (17 `c1/**/*.py` files + tree hash), artifacts and incomplete manifest drafts are prepared
-under `tmp/v1.0.0-run/runs/lingran-anti-detect-c1-orch-prep-20261231/`. Only explicit upstream
+**Lingran migration and hash notice (updated 2027-01-01):** this contract is integrated into the
+Lingran/泠然 tree on main `d1c8dd63` (migration merge `280ea12f` of `v1/agent/anti-detect-c1-final`
+@ `91330510`, orchestration `ee5d66eb`, merged through `fb053e27`). Independent review on
+2026-12-31/2027-01-01 found blocking peer-lifecycle/readiness findings (B1, B2) and smoke cleanup
+gating (A3); local branch `v1/agent/anti-detect-orch-fix` from main `d1c8dd63` fixes them with
+regression tests. Old candidate, archive, binary, evaluator and prep-package hashes mentioned
+below or in old tmp prep packages (for example `650bcc98`, `f955a02b`, `a99cd143`, `91330510`,
+`ae4fd750`, and the entire `...prep-20261231/` package from branch `33737822`) are
+**HISTORICAL / VOID** for the current Lingran freeze; old tmp frozen packages are read-only and
+must not be modified or reused as current gate artifacts. A fresh Lingran evaluator freeze
+(17 `c1/**/*.py` files + tree hash), artifacts and incomplete manifest drafts are prepared under
+`tmp/v1.0.0-run/runs/lingran-anti-detect-c1-orch-prep-20270101/` (HEAD SHA, prep hashes and review
+result are in the dated report under `tmp/v1.0.0-run/reports/`). The LF-exact
+`lingran-c1-gate-eval-src.tar.gz` must be used as `--code-root`; the current candidate source
+archive is byte-exact to committed git blobs with normalized modes (15 committed CRLF blobs; not a
+code-root). The 192 CRLF-only variants and Windows modes caveat applies only to the older VOID
+`...prep-20261231/` candidate archive. Only explicit upstream
 comparison identifiers are retained (`tsubasa-tun`/`yamabiko`, `tsubasa_tun`, `TSUBASA_PASSWORD`
 required by the official upstream binaries, `TSUBASA_U2_EVAL_ROOT`, `TSUBASA_upstreamSessionKey`,
 `tsubasa-client`); harness-generated secrets use `LINGRAN_C1_TOKEN` and `LINGRAN_PILOT_TOKEN`.
@@ -24,7 +32,7 @@ required by the official upstream binaries, `TSUBASA_U2_EVAL_ROOT`, `TSUBASA_ups
   `38388c0be0ba00210233297a4c73012f3d6d72f02164156c7d0cfaa93fc3933a`.
 - Execution wrapper plan: `anti-detect-eval-c1-execution-plan-r2.md` (counts, budget, §4.1
   wrapper requirements, §5 parallel rules, §8 approval decisions).
-- Implementation: Lingran branch `v1/agent/anti-detect-orch-migrate`, `eng/anti-detect-c1/c1/gate.py`,
+- Implementation: Lingran branch `v1/agent/anti-detect-orch-fix` (from main `d1c8dd63`), `eng/anti-detect-c1/c1/gate.py`,
   `c1/package.py`, `c1/model.py`, `c1/custody.py`; this preregistration is itself hashed into
   the final manifest (`governing.preregistration_sha256`) from its committed Lingran blob.
 - `NOT_A_GATE` / attempt4 distinction: the routed ARM64 resource pilot (attempt3, and any
@@ -76,6 +84,12 @@ and recursive placeholder rejection:
   short-lived S2 token, generates a random U2 password, starts the target/S2/U2 peer processes
   (optionally inside `peer.namespace`), probes readiness, injects secrets only into fresh client
   environments, redacts peer logs, and stops/cleans generated files on failure or completion.
+  With `peer.namespace` set, target TCP/UDP readiness probes execute inside that namespace through
+  `ip netns exec <ns>`; with no namespace, preflight requires `peer_host` local on the capture
+  host. Capture records live readiness before stopping the peer and treats stopped status
+  (`ready=false`) as non-ready; success requires live readiness, all processes stopped and
+  generated cleanup with no errors or residual paths. Session/cleanup/readiness/window anomalies
+  write a `capture-summary.json` with `final=false` before raising.
   Harness-generated secret env names are `LINGRAN_C1_TOKEN` (S2 gate) and `LINGRAN_PILOT_TOKEN`
   (pilot); `TSUBASA_PASSWORD` remains only because the official upstream U2 binaries read it.
 - `candidates`: exactly `S2` and `U2`; absolute `launch_cmd` under `deploy_root` whose
@@ -109,8 +123,10 @@ and recursive placeholder rejection:
   against `deploy_root` at preflight/capture/package verification.
 - `window_request`: earliest start, latest end, max duration (<=168 h inclusive request;
   approval window must lie inside bounds and be <= max duration).
-- `approval_request`: schema `c1-release-gate-approval-v1`, decision
-  `APPROVE_C1_GATE_CAPTURE`, status `C1_GATE_CANDIDATE`, non-placeholder scope.
+- `approval_request`: a non-null four-field request template required by manifest validation
+  (`schema=c1-release-gate-approval-v1`, `decision=APPROVE_C1_GATE_CAPTURE`,
+  `status=C1_GATE_CANDIDATE`, non-placeholder `scope`). Prep drafts contain this template; it is
+  **not** an issued approval and has no manifest hash/approver/window/approval file.
 
 ### Exact-hash approval (lead-issued; never generated here)
 
@@ -172,7 +188,9 @@ exact-hash lead GO.** A1 is currently exclusive to bench-a1.
   platform/hostname/path/peer must be concrete; included drafts intentionally still fail until a
   human fills them), and runs at
   least 3 sessions per normal profile and 1 per candidate/workload cell. It writes
-  `gate-smoke-measurements.json` only when every session succeeds and host load stays clean.
+  `gate-smoke-measurements.json` only when every session succeeds, live peer readiness was true,
+  peer cleanup reports zero errors/residual paths and host load stays clean; peer stop/cleanup
+  errors write `gate-smoke-error.json` with `final=false` and no success measurement file.
   Populate a fresh full manifest with the recommended `measured_profile_bytes`,
   `measured_tunnel_bytes`, smoke count, `wire_overhead_factor` and `projected_disk_bytes_target`.
   Placeholders/guesses
@@ -261,10 +279,15 @@ exact-hash lead GO.** A1 is currently exclusive to bench-a1.
 - [x] Offline release wrapper code + tests integrated into Lingran main branch
   `v1/agent/anti-detect-orch-migrate` (local merge `280ea12f` of `91330510`; orchestration
   `ee5d66eb`); no product/main merge/push by this task.
-- [ ] Independent review/merge of the Lingran release harness branch; fix any findings.
-- [ ] Freeze final Lingran main candidate commit (`a882e873` was main at migration start; it
-  contains the full-repo Lingran rename plus later fixes) and produce deterministic Lingran C#
-  builds; re-review the final merged build, record new archive/binary hashes. Pre-rename
+- [x] Independent review of orchestration migration completed (`2027-01-01`, NEEDS); B1 capture
+  live-readiness/cleanup fail-closed, B2 namespace target probes, A3 smoke cleanup gating and A1/A2
+  report wording/native-caveat fixes prepared on local branch `v1/agent/anti-detect-orch-fix`
+  from main `d1c8dd63` with new offline regression tests.
+- [ ] Independent re-review/merge of the fixed Lingran release harness branch.
+- [ ] Freeze final Lingran main candidate commit (`d1c8dd63` is main at fix start; it contains
+  the full-repo Lingran rename plus later StreamCore product work; the migration archive at
+  `33737822` predates those 107 product-file changes and is VOID) and produce deterministic
+  Lingran C# builds; re-review the final merged build, record new archive/binary hashes. Pre-rename
   `f955a02b`/`c61def00` hashes in historical notes are **VOID** for this freeze. Plan/perform
   A1-native ARM64 rebuild where required (x64 local build alone is insufficient for ARM64 A1 claims).
 - [ ] Assign exclusive authorized routed Linux host (not A1 until explicit grant), provision
@@ -282,11 +305,13 @@ exact-hash lead GO.** A1 is currently exclusive to bench-a1.
 - [ ] Primary train/evaluate; freeze evaluator outputs; handoff; R1/R2 submissions locked and
   signed; custodian unblinds; adjudicate; lead/reviewer sign; rebind H1–H6 to final main build.
 
-## 7. Known release blockers / gaps (honest, as of 2026-12-31)
+## 7. Known release blockers / gaps (honest, as of 2027-01-01)
 
 1. **Linux capture path never executed.** The new macvlan/client-namespace/tcpdump/round-retry
-   orchestrator plus peer target/S2/U2 startup, PKI/config/token generation, readiness probes,
-   secret redaction and cleanup are offline-tested only (Windows). Real routed-path smoke must validate macvlan
+   orchestrator plus peer target/S2/U2 startup, PKI/config/token generation, readiness probes
+   (including `peer.namespace` `ip netns exec` target probes), capture live-readiness/cleanup
+   gating, secret redaction and cleanup are offline-tested only (Windows, mocked lifecycle).
+   Real routed-path smoke must validate macvlan
    driver/mode, gateway/ARP/reverse-path filtering, IPv4 pool size vs `normal.slots`, tcpdump
    permissions/drop counters/tail gap, namespace cleanup, candidate startup/ENV refs, concurrent
    load, netns teardown, and end-to-end W1–W6/U2 behavior before any gate GO.

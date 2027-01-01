@@ -228,6 +228,58 @@ public sealed class DuplexLoopbackTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LoopbackIoModeExactBytesAndBatchCounters(bool enableLinuxBatchIo)
+    {
+        var cfg = new ProtocolConfig
+        {
+            K = 16, SymbolBytes = 512, BaseParityRows = 4, MaxExtraRepairRows = 4, AdaptiveParity = false,
+            TailFlushMs = 1, KeepAliveIntervalMs = 0, WarmupDurationMs = 0, ReportIntervalMs = 5,
+            BurstPackets = 64, PrequeuePackets = 192, MaxSendBufferBytes = 8 << 20, MaxReceiveBufferBytes = 8 << 20,
+            FlowWindowBytes = 16L << 20, WindowBlocks = 256, CloseTimeoutMs = 3000,
+            InitialRateMbps = 800.0, FloorMbps = 100.0, EnableLinuxBatchIo = enableLinuxBatchIo,
+        };
+        cfg.Validate();
+        bool shouldBatch = enableLinuxBatchIo && OperatingSystem.IsLinux();
+        string expectedIoMode = shouldBatch ? "linux-sendmmsg-recvmmsg" : "managed";
+        var (client, server) = await TestSupport.CreateSessionPairAsync(cfg);
+        try
+        {
+            byte[] clientData = TestSupport.MakePattern(31, 600_000);
+            byte[] serverData = TestSupport.MakePattern(32, 450_000);
+            int[] chunks = { 1, 7, 64, 511, 3, 4096, 19, 17, 8192, 2, 1000 };
+            Task clientRead = Task.Run(async () => Assert.Equal(serverData, await TestSupport.ReadToEndAsync(client.Stream)));
+            Task serverRead = Task.Run(async () => Assert.Equal(clientData, await TestSupport.ReadToEndAsync(server.Stream)));
+            Task sendC = Task.Run(async () => { await WriteChunksAsync(client.Stream, clientData, chunks); await client.Stream.CompleteWritingAsync(); });
+            Task sendS = Task.Run(async () => { await WriteChunksAsync(server.Stream, serverData, chunks); await server.Stream.CompleteWritingAsync(); });
+            await Task.WhenAll(sendC, sendS, clientRead, serverRead).WaitAsync(TimeSpan.FromSeconds(25));
+            for (int i = 0; i < 200 && !(client.GetStats().IsFullyDelivered && server.GetStats().IsFullyDelivered); i++) await Task.Delay(5);
+            var cs = client.GetStats();
+            var ss = server.GetStats();
+            Assert.Equal(expectedIoMode, cs.IoMode);
+            Assert.Equal(expectedIoMode, ss.IoMode);
+            if (shouldBatch)
+            {
+                Assert.True(cs.BatchSendmmsgCalls > 0 && cs.BatchRecvmmsgCalls > 0, $"client batch counters missing: {cs}");
+                Assert.True(ss.BatchSendmmsgCalls > 0 && ss.BatchRecvmmsgCalls > 0, $"server batch counters missing: {ss}");
+            }
+            else
+            {
+                Assert.Equal(0, cs.BatchSendmmsgCalls + cs.BatchRecvmmsgCalls + ss.BatchSendmmsgCalls + ss.BatchRecvmmsgCalls);
+            }
+            Assert.Equal(0, cs.InvalidPackets + cs.DuplicatePackets + cs.InvalidReports + cs.WindowEvictions + cs.ReceiveErrors + cs.SendErrors);
+            Assert.Equal(0, ss.InvalidPackets + ss.DuplicatePackets + ss.InvalidReports + ss.WindowEvictions + ss.ReceiveErrors + ss.SendErrors);
+            Assert.True(cs.IsFullyDelivered && ss.IsFullyDelivered, $"client fully={cs.IsFullyDelivered}, server fully={ss.IsFullyDelivered}");
+        }
+        finally
+        {
+            await client.DisposeAsync();
+            await server.DisposeAsync();
+        }
+    }
+
     [Fact]
     public async Task WindowsLoopbackThroughputSmokeAtLeastOneGbpsClass()
     {

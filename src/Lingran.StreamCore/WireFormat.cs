@@ -45,6 +45,7 @@ internal struct ReportData
 internal static class WireFormat
 {
     public const byte FlagEndAcknowledged = StreamCoreWire.FlagEndAcknowledged;
+    public const byte FlagReportAuthenticated = StreamCoreWire.FlagReportAuthenticated;
     public const byte EntryFlagGap = StreamCoreWire.EntryFlagGap;
     public const int HeaderBytes = StreamCoreWire.HeaderBytes;
     public const int ReportFixedBytes = StreamCoreWire.ReportFixedBytes;
@@ -161,10 +162,12 @@ internal static class WireFormat
         if (!TryParseHeader(packet, out PacketHeader header)) return false;
         if (header.Kind != StreamCorePacketKind.Report) return false;
         if (header.Seq == 0 || header.Index != 0 || header.BaseParityRows != 0 || header.Aux != 0) return false;
-        if ((header.Flags & ~FlagEndAcknowledged) != 0) return false;
+        if ((header.Flags & ~(FlagEndAcknowledged | FlagReportAuthenticated)) != 0) return false;
+        bool authenticated = (header.Flags & FlagReportAuthenticated) != 0;
         int entryCount = header.DataCount;
         if (entryCount > MaxReportEntries) return false;
-        if (header.PayloadLength != ReportFixedBytes + entryCount * ReportEntryBytes) return false;
+        int expectedPayload = ReportFixedBytes + entryCount * ReportEntryBytes + (authenticated ? StreamCoreWire.ReportAuthTagBytes : 0);
+        if (header.PayloadLength != expectedPayload) return false;
         ReadOnlySpan<byte> body = packet.Slice(HeaderBytes);
         if (BinaryPrimitives.ReadUInt32LittleEndian(body.Slice(16, 4)) != 0) return false;
         uint previousBlockId = 0;

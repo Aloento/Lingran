@@ -414,8 +414,25 @@ public sealed class MacOsTunPlatformBackend : ITunPlatformBackend
                 continue;
             foreach (PlatformRouteRequirement bypass in familyBypasses)
             {
-                if (familyRoutes.Any(route => route.Prefix == bypass.Prefix))
+                RouteEntry[] exact = familyRoutes.Where(route => route.Prefix == bypass.Prefix).ToArray();
+                if (exact.Length > 0)
+                {
+                    if (exact.Length != 1 || IsUnusableRoute(exact[0]))
+                    {
+                        eligible = false;
+                        break;
+                    }
+                    try
+                    {
+                        _ = DescribeBypassModel(exact[0], bypass.Prefix, targetInterface);
+                    }
+                    catch (MacOsTunPlatformBackendException exception) when (exception.Operation is "route.unsupported-original" or "route.collision")
+                    {
+                        eligible = false;
+                        break;
+                    }
                     continue;
+                }
                 RouteModel? model;
                 try
                 {
@@ -520,22 +537,69 @@ public sealed class MacOsTunPlatformBackend : ITunPlatformBackend
         throw new ArgumentException($"Unknown macOS TUN platform resource key '{key}'.", nameof(key));
     }
 
-    /// <summary>Default-route identities observed immediately before a transaction is applied.</summary>
-    internal sealed record MacOsRouteBaseline(string[] DefaultV4, string[] DefaultV6);
+    /// <summary>
+    /// Route identities observed immediately before a transaction is applied: defaults for every configured family,
+    /// any pre-existing routes on the target utun, and the concrete non-TUN bypass model expected for every bypass in
+    /// each compact-eligible family. Flags are part of default and target baseline identities so a blackhole/reject
+    /// flag change is drift, not an unchanged route.
+    /// </summary>
+    internal sealed record MacOsRouteBaseline(
+        string[] DefaultV4,
+        string[] DefaultV6,
+        string[] TargetV4,
+        string[] TargetV6,
+        IReadOnlyList<RouteModel> ExpectedBypasses);
 
-    /// <summary>Reads the pre-apply default-route identities used to prove apply never replaced them.</summary>
-    internal async ValueTask<MacOsRouteBaseline> CaptureRouteBaselineAsync(CancellationToken cancellationToken = default)
+    /// <summary>Reads pre-apply identities only for the address families the plan actually configures.</summary>
+    internal async ValueTask<MacOsRouteBaseline> CaptureRouteBaselineAsync(PlatformTunPlan plan, CancellationToken cancellationToken = default)
     {
-        IReadOnlyList<RouteEntry> v4 = await ReadRoutesAsync(AddressFamily.InterNetwork, cancellationToken).ConfigureAwait(false);
-        IReadOnlyList<RouteEntry> v6 = await ReadRoutesAsync(AddressFamily.InterNetworkV6, cancellationToken).ConfigureAwait(false);
-        return new MacOsRouteBaseline(DefaultRouteKeys(v4), DefaultRouteKeys(v6));
+        ArgumentNullException.ThrowIfNull(plan);
+        TunInterfaceRequest target = plan.Interface
+            ?? throw BackendFailure("plan.invalid", "The platform plan has no TUN interface request.");
+        AddressFamily[] families = ConfiguredFamilies(plan);
+        Dictionary<AddressFamily, IReadOnlyList<RouteEntry>> routes = new();
+        foreach (AddressFamily family in families)
+            routes[family] = await ReadRoutesAsync(family, cancellationToken).ConfigureAwait(false);
+        List<PlatformRouteRequirement> bypasses = ValidateBypassRequirements(plan);
+        HashSet<AddressFamily> compactFamilies = ComputeCompactFullTunnelFamilies(plan, routes, target.Name, bypasses);
+        ImmutableArray<RouteModel>.Builder expectedBypasses = ImmutableArray.CreateBuilder<RouteModel>();
+        foreach (AddressFamily family in families)
+        {
+            if (!compactFamilies.Contains(family))
+                continue;
+            IReadOnlyList<RouteEntry> familyRoutes = routes[family];
+            foreach (PlatformRouteRequirement bypass in bypasses.Where(requirement => requirement.Prefix.Family == family))
+            {
+                RouteEntry[] exact = familyRoutes.Where(route => route.Prefix == bypass.Prefix).ToArray();
+                if (exact.Length == 1 && !IsUnusableRoute(exact[0]))
+                {
+                    expectedBypasses.Add(DescribeBypassModel(exact[0], bypass.Prefix, target.Name));
+                    continue;
+                }
+                RouteModel? model = SelectBypassModel(familyRoutes, bypass.Prefix, target.Name);
+                if (model is null)
+                {
+                    throw BackendFailure("route.bypass-unrealizable",
+                        $"Bypass prefix {bypass.Prefix} has no usable non-TUN original path to preserve outside the compact capture.");
+                }
+                expectedBypasses.Add(model);
+            }
+        }
+        return new MacOsRouteBaseline(
+            families.Contains(AddressFamily.InterNetwork) ? DefaultRouteKeys(routes[AddressFamily.InterNetwork]) : [],
+            families.Contains(AddressFamily.InterNetworkV6) ? DefaultRouteKeys(routes[AddressFamily.InterNetworkV6]) : [],
+            families.Contains(AddressFamily.InterNetwork) ? TargetRouteKeys(routes[AddressFamily.InterNetwork], target.Name) : [],
+            families.Contains(AddressFamily.InterNetworkV6) ? TargetRouteKeys(routes[AddressFamily.InterNetworkV6], target.Name) : [],
+            expectedBypasses.ToImmutable());
     }
 
     /// <summary>
-    /// Post-apply readback. Default routes (both families) must be identical to the pre-apply baseline. For each
-    /// family applied in compact full-tunnel form, both local /1 capture halves must be present, no non-TUN route more
-    /// specific than /1 may exist outside a protected bypass, no unexpected route may sit on the owned utun, and every
-    /// bypass must be fully covered by non-TUN routes more specific than /1.
+    /// Post-apply readback for the configured families. Default identities (including flags) must be identical to
+    /// the pre-apply baseline and usable. For each compact family, both local /1 capture halves must be present and
+    /// usable; the pre-existing target-utun baseline must be unchanged and no other route may appear on the target utun
+    /// except the owned /1 halves and the exact planned interface-address host route; no non-TUN route more specific
+    /// than /1 may exist outside a protected bypass; and every bypass must still have its expected single usable
+    /// direct-or-gateway non-TUN route with the expected interface and gateway.
     /// </summary>
     internal async ValueTask VerifyAppliedAsync(MacOsRouteBaseline baseline, PlatformTunPlan plan, IReadOnlyList<PlatformResourceKey> appliedKeys, CancellationToken cancellationToken = default)
     {
@@ -544,16 +608,25 @@ public sealed class MacOsTunPlatformBackend : ITunPlatformBackend
         ArgumentNullException.ThrowIfNull(appliedKeys);
         TunInterfaceRequest target = plan.Interface
             ?? throw BackendFailure("plan.invalid", "The platform plan has no TUN interface request.");
-        IReadOnlyList<RouteEntry> v4 = await ReadRoutesAsync(AddressFamily.InterNetwork, cancellationToken).ConfigureAwait(false);
-        IReadOnlyList<RouteEntry> v6 = await ReadRoutesAsync(AddressFamily.InterNetworkV6, cancellationToken).ConfigureAwait(false);
-        if (!baseline.DefaultV4.SequenceEqual(DefaultRouteKeys(v4)) || !baseline.DefaultV6.SequenceEqual(DefaultRouteKeys(v6)))
-            throw BackendFailure("route.apply-verify", "The IPv4/IPv6 default route set changed while the macOS client TUN transaction was applied; refusing to keep capture routes that no longer preserve the original default paths.");
-        foreach (AddressFamily family in new[] { AddressFamily.InterNetwork, AddressFamily.InterNetworkV6 })
+        AddressFamily[] families = ConfiguredFamilies(plan);
+        Dictionary<AddressFamily, IReadOnlyList<RouteEntry>> postRoutes = new();
+        foreach (AddressFamily family in families)
+            postRoutes[family] = await ReadRoutesAsync(family, cancellationToken).ConfigureAwait(false);
+        foreach (AddressFamily family in families)
+        {
+            IReadOnlyList<RouteEntry> current = postRoutes[family];
+            string[] baselineDefaults = family == AddressFamily.InterNetwork ? baseline.DefaultV4 : baseline.DefaultV6;
+            if (!baselineDefaults.SequenceEqual(DefaultRouteKeys(current)))
+                throw BackendFailure("route.apply-verify", "The IPv4/IPv6 default route set changed while the macOS client TUN transaction was applied; refusing to keep capture routes that no longer preserve the original default paths.");
+            if (current.Any(static route => route.Prefix.PrefixLength == 0 && IsUnusableRoute(route)))
+                throw BackendFailure("route.apply-verify", $"An IPv{(family == AddressFamily.InterNetwork ? 4 : 6)} default route has reject/blackhole or otherwise unusable flags after apply; refusing to keep capture routes with a non-forwarding default path.");
+        }
+        foreach (AddressFamily family in families)
         {
             string area = RouteArea(family);
             if (!appliedKeys.Any(key => key.Area == area && key.Name.StartsWith(CompactCaptureRole + "|", StringComparison.Ordinal)))
                 continue;
-            IReadOnlyList<RouteEntry> post = family == AddressFamily.InterNetwork ? v4 : v6;
+            IReadOnlyList<RouteEntry> post = postRoutes[family];
             PlatformRouteRequirement[] familyBypasses = plan.BypassRoutes.Where(requirement => requirement.Prefix.Family == family).ToArray();
             IpPrefix[] halves = CompactHalves(family);
             foreach (IpPrefix half in halves)
@@ -563,42 +636,69 @@ public sealed class MacOsTunPlatformBackend : ITunPlatformBackend
                 if (exact.Length != 1 || !RouteMatchesModel(exact[0], expected))
                     throw BackendFailure("route.apply-verify", $"The compact half-default capture route {half} on '{target.Name}' is missing or changed after apply: '{DescribeExact(exact)}'.");
             }
+            string[] baselineTarget = family == AddressFamily.InterNetwork ? baseline.TargetV4 : baseline.TargetV6;
+            RouteEntry[] postTarget = post.Where(route => string.Equals(route.Interface, target.Name, StringComparison.Ordinal)).ToArray();
+            if (postTarget.Count(route => baselineTarget.Contains(TargetRouteKey(route))) != baselineTarget.Length)
+                throw BackendFailure("route.apply-verify", $"The pre-existing routes on TUN interface '{target.Name}' changed while compact capture routes were applied; refusing an unverified compact full-tunnel state.");
+            foreach (RouteEntry route in postTarget)
+            {
+                if (baselineTarget.Contains(TargetRouteKey(route)))
+                    continue;
+                if (Array.Exists(halves, half => half == route.Prefix)
+                    && RouteMatchesModel(route, new RouteModel(CompactCaptureRole, route.Prefix, target.Name, true, null, null)))
+                    continue;
+                if (IsTunnelAddressHostRoute(route.Prefix, target) && route.IsDirectGateway && !IsUnusableRoute(route))
+                    continue;
+                throw BackendFailure("route.apply-verify", $"The TUN interface '{target.Name}' has unexpected route {route.Prefix} via '{route.Gateway}' (flags {route.Flags}) after apply; refusing an unverified compact full-tunnel state.");
+            }
             foreach (RouteEntry route in post)
             {
                 if (string.Equals(route.Interface, target.Name, StringComparison.Ordinal))
-                {
-                    if (route.IsDirectGateway && Array.Exists(halves, half => half == route.Prefix))
-                        continue;
-                    if (IsWhollyInsideAnyBypass(route.Prefix, familyBypasses))
-                        continue;
-                    if (IsTunnelAddressHostRoute(route.Prefix, target))
-                        continue;
-                    throw BackendFailure("route.apply-verify", $"The TUN interface '{target.Name}' has unexpected route {route.Prefix} after apply; refusing an unverified compact full-tunnel state.");
-                }
+                    continue;
                 if (route.Prefix.PrefixLength == 0)
                     continue;
                 if (IsWhollyInsideAnyBypass(route.Prefix, familyBypasses))
                     continue;
                 throw BackendFailure("route.apply-verify", $"Non-TUN route {route.Prefix} via '{route.Interface}' is more specific than the compact half-default capture and outside every protected bypass prefix; refusing a leaking capture configuration.");
             }
-            IpPrefix[] bypassCoverage = post
-                .Where(route => !string.Equals(route.Interface, target.Name, StringComparison.Ordinal) && route.Prefix.PrefixLength > 1)
-                .Select(static route => route.Prefix)
-                .ToArray();
             foreach (PlatformRouteRequirement bypass in familyBypasses)
             {
-                if (IpPrefixMath.Subtract([bypass.Prefix], bypassCoverage).Length != 0)
-                    throw BackendFailure("route.apply-verify", $"Protected bypass prefix {bypass.Prefix} is not fully covered by non-TUN routes more specific than the compact half-default capture after apply.");
+                RouteModel? expected = baseline.ExpectedBypasses.FirstOrDefault(model => model.Family == family && model.Prefix == bypass.Prefix);
+                RouteEntry[] exact = post.Where(route => route.Prefix == bypass.Prefix).ToArray();
+                if (expected is null || exact.Length != 1 || !RouteMatchesModel(exact[0], expected) || IsUnusableRoute(exact[0]))
+                    throw BackendFailure("route.apply-verify", $"Protected bypass prefix {bypass.Prefix} is not fully covered by the expected usable non-TUN route after apply: expected '{expected?.Descriptor ?? "<missing>"}', observed '{DescribeExact(exact)}'; refusing an unsafe compact capture configuration.");
             }
         }
+    }
+
+    private static AddressFamily[] ConfiguredFamilies(PlatformTunPlan plan)
+    {
+        HashSet<AddressFamily> families = [];
+        foreach (PlatformRouteRequirement capture in plan.CaptureRoutes)
+            families.Add(capture.Prefix.Family);
+        if (plan.Interface.IPv4Address is not null)
+            families.Add(AddressFamily.InterNetwork);
+        if (plan.Interface.IPv6Address is not null)
+            families.Add(AddressFamily.InterNetworkV6);
+        return [.. new[] { AddressFamily.InterNetwork, AddressFamily.InterNetworkV6 }.Where(families.Contains)];
     }
 
     private static string[] DefaultRouteKeys(IReadOnlyList<RouteEntry> routes)
         => routes
             .Where(static route => route.Prefix.PrefixLength == 0)
-            .Select(static route => route.Prefix + "|" + route.Gateway + "|" + route.Interface)
+            .Select(static route => route.Prefix + "|" + route.Gateway + "|" + route.Interface + "|" + route.Flags)
             .OrderBy(static key => key, StringComparer.Ordinal)
             .ToArray();
+
+    private static string[] TargetRouteKeys(IReadOnlyList<RouteEntry> routes, string targetInterface)
+        => routes
+            .Where(route => string.Equals(route.Interface, targetInterface, StringComparison.Ordinal))
+            .Select(static route => TargetRouteKey(route))
+            .OrderBy(static key => key, StringComparer.Ordinal)
+            .ToArray();
+
+    private static string TargetRouteKey(RouteEntry route)
+        => route.Prefix + "|" + route.Gateway + "|" + route.Interface + "|" + route.Flags;
 
     private static bool IsTunnelAddressHostRoute(IpPrefix prefix, TunInterfaceRequest target)
     {
@@ -1056,6 +1156,8 @@ public sealed class MacOsTunPlatformBackend : ITunPlatformBackend
     {
         if (route.Prefix != model.Prefix || !string.Equals(route.Interface, model.Interface, StringComparison.Ordinal))
             return false;
+        if (IsUnusableRoute(route))
+            return false;
         if (model.Role is CaptureRole or CompactCaptureRole || model.IsDirect)
             return route.IsDirectGateway;
         if (route.GatewayAddress is null || model.GatewayAddress is null)
@@ -1216,7 +1318,7 @@ public sealed class MacOsTunPlatformBackend : ITunPlatformBackend
         bool IsDirectGateway,
         IPAddress? GatewayAddress);
 
-    private sealed record RouteModel(
+    internal sealed record RouteModel(
         string Role,
         IpPrefix Prefix,
         string Interface,

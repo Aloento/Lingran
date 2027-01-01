@@ -62,7 +62,7 @@ internal static class TestConfigs
         {
             K = 16,
             SymbolBytes = 512,
-            MtuBytes = 580,
+            MtuBytes = 600,
             BaseParityRows = 4,
             MaxExtraRepairRows = 4,
             AdaptiveParity = false,
