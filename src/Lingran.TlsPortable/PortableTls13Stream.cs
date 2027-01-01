@@ -377,6 +377,15 @@ public sealed class PortableTls13Stream : Stream
                 static state => ((PortableTls13Stream)state!).AbortForCancellation(), this);
             try
             {
+                int required = segment.Count + ((segment.Count + 16383) / 16384 + 2) * 32 + 128;
+                if (_adapter.WritableBytes >= required)
+                {
+                    // The carrier has room for every ciphertext record this write can produce, so the
+                    // blocking BouncyCastle record write cannot block. Run it inline instead of paying
+                    // for a Task.Run hop + closure/Task allocation on every frame.
+                    WriteCore(segment.Array!, segment.Offset, segment.Count);
+                    return;
+                }
                 await Task.Run(() => WriteCore(segment.Array!, segment.Offset, segment.Count)).ConfigureAwait(false);
             }
             catch (Exception exception) when (cancellationToken.IsCancellationRequested)

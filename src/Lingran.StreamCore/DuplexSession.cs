@@ -144,6 +144,8 @@ public sealed class StreamCoreStream : Stream
     public override bool CanWrite => Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _writeCompleted) == 0;
     public override bool CanSeek => false;
     public override bool CanTimeout => false;
+    /// <summary>Bytes that can be queued on the send side without blocking for carrier drain.</summary>
+    internal int WritableBytes => _writeQueue.FreeSpace;
     public override long Length => throw new NotSupportedException();
     public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 

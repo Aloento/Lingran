@@ -10,5 +10,6 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Lingran.TlsPortable.Tests" />
+    <InternalsVisibleTo Include="Lingran.StreamCore.Security" />
   </ItemGroup>
 </Project>

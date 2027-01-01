@@ -7,7 +7,7 @@ namespace Lingran.StreamCore.Security;
 /// backend passes disposeInnerOnDispose=true so an aborted/canceled handshake or read unblocks by disposing the
 /// transport, matching PortableTls13's ownership rules (successful streams still leave the carrier to the session).
 /// </summary>
-internal sealed class TlsCarrierStream : Stream
+internal sealed class TlsCarrierStream : Stream, Lingran.TlsPortable.IPortableTlsWriteBuffered
 {
     private readonly Stream _inner;
     private readonly CancellationToken _lifetime;
@@ -26,6 +26,7 @@ internal sealed class TlsCarrierStream : Stream
     public override bool CanRead => _inner.CanRead;
     public override bool CanWrite => _inner.CanWrite;
     public override bool CanSeek => false;
+    public int WritableBytes => _inner is Lingran.StreamCore.StreamCoreStream stream ? stream.WritableBytes : -1;
     public override long Length => throw new NotSupportedException();
     public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 

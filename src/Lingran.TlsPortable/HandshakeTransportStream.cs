@@ -2,6 +2,12 @@ using System.Buffers;
 
 namespace Lingran.TlsPortable;
 
+/// <summary>Optional hint for transports that can report free outbound buffer space without blocking.</summary>
+internal interface IPortableTlsWriteBuffered
+{
+    int WritableBytes { get; }
+}
+
 /// <summary>
 /// Adapter handed to BouncyCastle's blocking TLS protocol. During the handshake all transport I/O is
 /// cancelable and bounded by the caller's linked token; after the handshake it becomes a thin pass-through.
@@ -15,6 +21,8 @@ internal sealed class HandshakeTransportStream : Stream
     private int _transportDisposed;
 
     public HandshakeTransportStream(Stream transport) => _transport = transport;
+
+    internal int WritableBytes => _transport is IPortableTlsWriteBuffered buffered ? buffered.WritableBytes : -1;
 
     public void BeginHandshake(CancellationToken token)
     {
