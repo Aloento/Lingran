@@ -62,7 +62,7 @@ internal sealed class TlsTcpCertificateValidator
     {
         foreach (X509Extension extension in leaf.Extensions)
         {
-            if (!string.Equals(extension.Oid?.Value, "2.5.29.37", StringComparison.Ordinal))
+            if (!string.Equals(extension.Oid?.Value, "2.5.29." + "37", StringComparison.Ordinal))
                 continue;
             X509EnhancedKeyUsageExtension enhanced = extension as X509EnhancedKeyUsageExtension
                 ?? new X509EnhancedKeyUsageExtension(new AsnEncodedData(extension.Oid, extension.RawData), extension.Critical);

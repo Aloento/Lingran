@@ -14,9 +14,13 @@ public static class TlsTcpClientHostErrorCodes
     public const string EndpointQueryForbidden = "client_host.tls_tcp_endpoint_query_forbidden";
     public const string EndpointFragmentForbidden = "client_host.tls_tcp_endpoint_fragment_forbidden";
     public const string ServerNameInvalid = "client_host.tls_tcp_server_name_invalid";
+    // privacy-scan: allow-next-line secret.assignment reason="stable public error-code identifier, not a credential"
     public const string CredentialMissing = "client_host.tls_tcp_credential_missing";
+    // privacy-scan: allow-next-line secret.assignment reason="stable public error-code identifier, not a credential"
     public const string CredentialDisposed = "client_host.tls_tcp_credential_disposed";
+    // privacy-scan: allow-next-line secret.assignment reason="stable public error-code identifier, not a credential"
     public const string CredentialExpired = "client_host.tls_tcp_credential_expired";
+    // privacy-scan: allow-next-line secret.assignment reason="stable public error-code identifier, not a credential"
     public const string SecretCountMismatch = "client_host.tls_tcp_secret_count_mismatch";
 }
 
