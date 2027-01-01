@@ -179,7 +179,7 @@ internal static class StreamCoreServerConfiguration
                 TlsTcpFallbackEnabled = configured.TcpFallbackEnabled,
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
-                Connector = new SocketTcpExitConnector(16 * 1024),
+                Connector = new SocketTcpExitConnector(128 * 1024),
                 ProtocolConfig = protocolConfig,
                 TlsBackend = tlsBackend,
             };
