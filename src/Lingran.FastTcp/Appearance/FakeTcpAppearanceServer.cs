@@ -1,10 +1,13 @@
+using System.Buffers;
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Channels;
 using Lingran.FastTcp;
+using Lingran.StreamCore;
 
 namespace Lingran.FastTcp.Appearance;
 
@@ -12,15 +15,46 @@ public sealed class FakeTcpAppearanceServerOptions
 {
     public IPEndPoint ListenEndPoint { get; init; } = null!;
     public byte[]? AdmissionKey { get; init; }
-    /// <summary>When true (default) a SYN must carry a valid <see cref="FastTcpSynToken"/> option; otherwise it is a cover probe.</summary>
-    public bool RequireAdmission { get; init; } = true;
+    /// <summary>Optional legacy SYN-token admission path. Default false: the SYN/SYN-ACK stay standard OS templates
+    /// with no custom TCP options and classification happens on the first appearance payload; unauthenticated flows
+    /// enter cover and StreamCore/TLS authentication still runs inside accepted sessions.</summary>
+    public bool RequireAdmission { get; init; }
     public bool EnableCover { get; init; } = true;
     public int TokenSlotSeconds { get; init; } = FastTcpSynToken.DefaultSlotSeconds;
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
-    public byte[] CoverBody { get; init; } = Encoding.UTF8.GetBytes("<!doctype html><html><head><title>Welcome</title></head><body><h1>Welcome</h1><p>This port is served by a standard TCP endpoint.</p></body></html>");
+    public byte[] CoverBody { get; init; } = Encoding.UTF8.GetBytes("<!doctype html><html><head><title>Welcome</title></head><body><h1>Welcome</h1><p>This site is under construction.</p></body></html>");
+    /// <summary>Maximum pending authenticated sessions. Unclassified/cover flows have their own isolated budget.</summary>
     public int MaxPendingSessions { get; init; } = 64;
-    /// <summary>Optional opaque outer framing bytes prepended to each accepted session datagram payload.</summary>
-    public int OuterFramingBytes { get; init; }
+    /// <summary>Maximum pending unclassified/cover flows; oldest entries are evicted first and never consume session capacity.</summary>
+    public int MaxCoverSessions { get; init; } = 64;
+    /// <summary>Maximum simultaneously pending unclassified flows per client IP; excess SYNs are silently dropped.</summary>
+    public int MaxPendingPerIp { get; init; } = 8;
+    /// <summary>Idle lifetime of a pending unclassified flow before its state is pruned (1..600 s).</summary>
+    public TimeSpan PendingFlowTimeout { get; init; } = TimeSpan.FromSeconds(15);
+    /// <summary>Server header used by the simulated HTTP cover response; empty omits the header.</summary>
+    public string CoverServerHeader { get; init; } = "nginx";
+    /// <summary>Optional destination port allow-list; defaults to the single listen port. Packets to other ports are ignored.</summary>
+    public IReadOnlySet<int>? AllowedDestinationPorts { get; init; }
+    /// <summary>Wrap each StreamCore payload in the outer TLS application-data record look (default true). Requires AdmissionKey.
+    /// The two endpoints negotiate this capability when the first payload arrives: a valid record-look datagram promotes
+    /// the pending flow to an authenticated session, otherwise the flow stays cover. No custom TCP option is emitted.</summary>
+    public bool EnableTlsRecordLook { get; init; } = true;
+    /// <summary>Optional TCP timestamps on SYN/SYN-ACK and every later segment (default false to keep the 1435-byte IPv6 budget).</summary>
+    public bool EnableTcpTimestamps { get; init; }
+    public FakeTcpAppearanceOsTemplate OsTemplate { get; init; } = FakeTcpAppearanceOsTemplate.Linux;
+    public int MtuBytes { get; init; } = FakeTcpTlsRecordLook.StandardMtuBytes;
+    /// <summary>Optional real cover backend. When set, unauthenticated/failed flows are relayed over a real TCP connection to this backend instead of the static HTTP cover responder. No TLS certificate is forged by this layer.</summary>
+    public IFakeTcpCoverBackend? CoverBackend { get; init; }
+    /// <summary>Idle lifetime of an active cover-backend proxy flow before it is aborted (1..600 s).</summary>
+    public TimeSpan CoverProxyIdleTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Builds a StreamCore protocol config sized for this endpoint's record-look geometry (symbol 1408, or 1396 with TCP timestamps, at MTU 1500).</summary>
+    public ProtocolConfig CreateSessionProtocolConfig(Func<int, ProtocolConfig> build)
+    {
+        Validate();
+        return FakeTcpStreamCoreGeometry.CreateSessionProtocolConfig(build,
+            ListenEndPoint.AddressFamily == AddressFamily.InterNetworkV6, EnableTlsRecordLook, EnableTcpTimestamps, MtuBytes);
+    }
 
     internal void Validate()
     {
@@ -33,7 +67,24 @@ public sealed class FakeTcpAppearanceServerOptions
         if (TimeProvider is null) throw new ArgumentException("TimeProvider must not be null.");
         if (CoverBody is null || CoverBody.Length is < 1 or > 64000) throw new ArgumentException("CoverBody must be 1..64000 bytes.");
         if (MaxPendingSessions < 1) throw new ArgumentOutOfRangeException(nameof(MaxPendingSessions));
-        if (OuterFramingBytes is < 0 or > 64) throw new ArgumentOutOfRangeException(nameof(OuterFramingBytes));
+        if (MaxCoverSessions < 1) throw new ArgumentOutOfRangeException(nameof(MaxCoverSessions));
+        if (MaxPendingPerIp is < 1 or > 65536) throw new ArgumentOutOfRangeException(nameof(MaxPendingPerIp));
+        if (PendingFlowTimeout < TimeSpan.FromSeconds(1) || PendingFlowTimeout > TimeSpan.FromSeconds(600)) throw new ArgumentOutOfRangeException(nameof(PendingFlowTimeout));
+        if (CoverProxyIdleTimeout < TimeSpan.FromSeconds(1) || CoverProxyIdleTimeout > TimeSpan.FromSeconds(600)) throw new ArgumentOutOfRangeException(nameof(CoverProxyIdleTimeout));
+        if (CoverServerHeader is null || CoverServerHeader.Length > 64 || CoverServerHeader.IndexOfAny(['\r', '\n']) >= 0)
+            throw new ArgumentException("CoverServerHeader must be a single-line header value of at most 64 characters.", nameof(CoverServerHeader));
+        if (AllowedDestinationPorts is not null)
+        {
+            if (!AllowedDestinationPorts.Contains(ListenEndPoint.Port))
+                throw new ArgumentException("AllowedDestinationPorts must include the listen port.", nameof(AllowedDestinationPorts));
+            foreach (int port in AllowedDestinationPorts)
+            {
+                if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(AllowedDestinationPorts), "Ports must be in 1..65535.");
+            }
+        }
+        if (EnableTlsRecordLook && (AdmissionKey is null || AdmissionKey.Length < 16))
+            throw new ArgumentException("EnableTlsRecordLook requires a 16+ byte AdmissionKey for flow mask derivation.", nameof(AdmissionKey));
+        if (MtuBytes is < 576 or > 65535) throw new ArgumentOutOfRangeException(nameof(MtuBytes));
     }
 }
 
@@ -41,38 +92,95 @@ public sealed record FakeTcpAppearanceAcceptedClient(
     FakeTcpAppearanceSessionTransport Transport, IPEndPoint LocalEndPoint, IPEndPoint RemoteEndPoint);
 
 /// <summary>
-/// Server-side pseudo-TCP appearance demultiplexer. It performs SYN/SYN-ACK appearance handshakes, SYN-token
-/// admission classification and a bounded static HTTP cover response. It owns no StreamCore/TLS logic and performs no
-/// TCP stream retransmission or congestion control. Each authenticated transport receives whole StreamCore datagrams.
+/// Server-side pseudo-TCP appearance demultiplexer. Standard OS-shaped SYN/SYN-ACK handshakes carry no custom TCP
+/// options. In the default (tokenless) mode a SYN creates a bounded pending flow; the first payload decides whether
+/// it is an outer TLS-record-wrapped StreamCore session (promoted to an authenticated session transport, where
+/// StreamCore TLS 1.3/TS1Q still authenticates) or unauthenticated cover traffic. Cover and session capacity are
+/// isolated: cover floods evict only older pending/cover entries and can never consume authenticated session slots.
+/// The legacy SYN-token path (<c>RequireAdmission=true</c>) is optional compatibility behavior, with a replay guard.
+/// Cover responses never identify the software as Lingran.
 /// </summary>
 public sealed class FakeTcpAppearanceServer : IAsyncDisposable
 {
     private readonly record struct FlowKey(ulong AddressHi, ulong AddressLo, ushort ClientPort, ushort ServerPort);
+    private ref struct ParsedPacket
+    {
+        public ReadOnlySpan<byte> SourceAddress;
+        public ReadOnlySpan<byte> DestinationAddress;
+        public ReadOnlyMemory<byte> Options;
+        public ReadOnlyMemory<byte> Payload;
+        public ushort SourcePort;
+        public ushort DestinationPort;
+        public uint SequenceNumber;
+        public uint AcknowledgmentNumber;
+        public FastTcpFlags Flags;
+        public uint? TimestampValue;
+        public readonly bool HasFlag(FastTcpFlags flag) => (Flags & flag) == flag;
+    }
     private sealed class SessionEntry
     {
         public required uint ServerIsn;
         public required byte[] SynAck;
+        public required uint ClientIsn;
+        public required bool RecordLook;
+        public required bool Timestamps;
+        public required uint ServerTimestamp;
+        public required uint PeerTimestamp;
         public FakeTcpAppearanceSessionTransport? Transport;
     }
-    private sealed class CoverEntry
+    private sealed class PendingEntry
     {
         public required uint ServerIsn;
         public required byte[] SynAck;
-        public bool Responded;
+        public required uint ClientIsn;
+        public required bool Timestamps;
+        public required uint ServerTimestamp;
+        public required uint PeerTimestamp;
+        public required long LastActivityUtcTicks;
+        public bool CoverClassified;
     }
 
+    private sealed class CoverProxySession
+    {
+        public required FlowKey Key;
+        public required IPEndPoint LocalEndPoint;
+        public required IPEndPoint RemoteEndPoint;
+        public required bool Timestamps;
+        public required Channel<byte[]> Outbound;
+        public readonly CancellationTokenSource Lifetime = new();
+        public readonly object Gate = new();
+        public uint SendSequence;
+        public uint AcknowledgmentSequence;
+        public uint ServerTimestamp;
+        public uint PeerTimestamp;
+        public long LastActivityUtcTicks;
+        public IFakeTcpCoverConnection? Connection;
+        public Task RunTask = Task.CompletedTask;
+        public bool Closed;
+        public bool FinSent;
+    }
+
+    private static readonly byte[] BadRequestBody = "<!doctype html><html><head><title>400 Bad Request</title></head><body><h1>400 Bad Request</h1></body></html>"u8.ToArray();
+    private static readonly byte[] MethodNotAllowedBody = "<!doctype html><html><head><title>405 Method Not Allowed</title></head><body><h1>405 Method Not Allowed</h1></body></html>"u8.ToArray();
+
     private readonly FakeTcpAppearanceServerOptions _options;
+    private readonly FakeTcpAppearanceOsProfile _profile;
     private readonly Action<byte[]>? _sendPacket;
     private readonly IFakeTcpPacketSink? _packetSink;
     private readonly byte[] _listenAddressBytes;
     private readonly object _gate = new();
     private readonly Dictionary<FlowKey, SessionEntry> _sessions = new();
-    private readonly Dictionary<FlowKey, CoverEntry> _covers = new();
+    private readonly Dictionary<FlowKey, PendingEntry> _pending = new();
+    private readonly Dictionary<FlowKey, CoverProxySession> _proxies = new();
+    private readonly HashSet<int> _allowedPorts;
+    private readonly FakeTcpSynReplayGuard _replayGuard;
     private readonly Channel<FakeTcpAppearanceAcceptedClient> _accepted = Channel.CreateUnbounded<FakeTcpAppearanceAcceptedClient>();
-    private readonly byte[] _coverResponse;
     private long _synReceived, _rejectedSyns, _acceptedSessions, _coverHandshakes, _coverResponses, _invalidPackets, _ignoredPackets, _dataPackets, _resets, _fins, _pendingLimitDrops;
+    private long _replayedSyns, _coverEvictions, _coverBadRequests, _coverMethodNotAllowed, _coverProtocolResets, _unknownResets;
+    private long _expiredPendingFlows, _perIpLimitDrops;
+    private long _coverBackendConnections, _coverBackendFailures, _coverBackendResponses, _expiredCoverProxies;
     private int _disposed;
-    private Func<FakeTcpAppearanceSessionTransport, ReadOnlyMemory<byte>, bool>? _dataPacketInterceptor;
+    private FakeTcpAppearanceDataInterceptor? _dataPacketInterceptor;
 
     public FakeTcpAppearanceServer(FakeTcpAppearanceServerOptions options, Action<byte[]> sendPacket)
         : this(options, sendPacket, null)
@@ -91,38 +199,18 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
         if (sendPacket is null && packetSink is null) throw new ArgumentNullException(nameof(packetSink));
         options.Validate();
         _options = options;
+        _profile = FakeTcpAppearanceOsProfile.For(options.OsTemplate);
         _sendPacket = sendPacket;
         _packetSink = packetSink;
         int addressLength = options.ListenEndPoint.Address.AddressFamily == AddressFamily.InterNetworkV6 ? 16 : 4;
         _listenAddressBytes = new byte[addressLength];
         if (!options.ListenEndPoint.Address.TryWriteBytes(_listenAddressBytes, out _))
             throw new ArgumentException("The appearance listen address could not be encoded.");
-        _coverResponse = BuildCoverResponse(options.CoverBody);
+        _allowedPorts = options.AllowedDestinationPorts is null
+            ? [options.ListenEndPoint.Port]
+            : [.. options.AllowedDestinationPorts];
+        _replayGuard = new FakeTcpSynReplayGuard(options.TimeProvider, options.TokenSlotSeconds);
     }
-
-    public IPEndPoint ListenEndPoint => _options.ListenEndPoint;
-    public long SynReceived => Interlocked.Read(ref _synReceived);
-    public long RejectedSyns => Interlocked.Read(ref _rejectedSyns);
-    public long AcceptedSessions => Interlocked.Read(ref _acceptedSessions);
-    public long CoverHandshakes => Interlocked.Read(ref _coverHandshakes);
-    public long CoverResponses => Interlocked.Read(ref _coverResponses);
-    public long InvalidPackets => Interlocked.Read(ref _invalidPackets);
-    public long IgnoredPackets => Interlocked.Read(ref _ignoredPackets);
-    public long DataPackets => Interlocked.Read(ref _dataPackets);
-    public long Resets => Interlocked.Read(ref _resets);
-    public long FinPackets => Interlocked.Read(ref _fins);
-    public long PendingLimitDrops => Interlocked.Read(ref _pendingLimitDrops);
-    public int ActiveTransportCount { get { lock (_gate) return _sessions.Values.Count(item => item.Transport is not null); } }
-    /// <summary>Optional StreamCore glue hook: invoked for every appearance data packet of an existing session before
-    /// it enters the transport FIFO. Returning true consumes the packet (for example, to replay a lost handshake Accept).</summary>
-    internal Func<FakeTcpAppearanceSessionTransport, ReadOnlyMemory<byte>, bool>? DataPacketInterceptor
-    {
-        get => Volatile.Read(ref _dataPacketInterceptor);
-        set => Volatile.Write(ref _dataPacketInterceptor, value);
-    }
-
-    public async ValueTask<FakeTcpAppearanceAcceptedClient> AcceptAsync(CancellationToken cancellationToken = default)
-        => await _accepted.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
 
     private static FlowKey CreateFlowKey(ReadOnlySpan<byte> sourceAddress, ushort clientPort, ushort serverPort)
     {
@@ -140,11 +228,73 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
         return new FlowKey(hi, lo, clientPort, serverPort);
     }
 
+    private static ParsedPacket CreatePacket(ReadOnlyMemory<byte> raw, FastTcpPacketCodec.FastTcpPacketView view)
+    {
+        bool hasTimestamp = FastTcpPacketCodec.TryGetTimestamp(view.Options, out uint timestamp, out _);
+        return new ParsedPacket
+        {
+            SourceAddress = view.SourceAddress,
+            DestinationAddress = view.DestinationAddress,
+            Options = raw.Slice(view.IpHeaderLength + 20, view.TcpHeaderLength - 20),
+            Payload = raw.Slice(view.PayloadOffset, view.PayloadLength),
+            SourcePort = view.SourcePort,
+            DestinationPort = view.DestinationPort,
+            SequenceNumber = view.SequenceNumber,
+            AcknowledgmentNumber = view.AcknowledgmentNumber,
+            Flags = view.Flags,
+            TimestampValue = hasTimestamp ? timestamp : null,
+        };
+    }
+
+    private static IPEndPoint CreateRemote(in ParsedPacket packet)
+        => new(new IPAddress(packet.SourceAddress), packet.SourcePort);
+
     private void SendControlPacket(byte[] packet)
     {
         if (_sendPacket is not null) _sendPacket(packet);
         else _packetSink!.Send(packet);
     }
+
+    public IPEndPoint ListenEndPoint => _options.ListenEndPoint;
+    private IPEndPoint LocalEndPointFor(FlowKey key) => new(_options.ListenEndPoint.Address, key.ServerPort);
+    public long SynReceived => Interlocked.Read(ref _synReceived);
+    public long RejectedSyns => Interlocked.Read(ref _rejectedSyns);
+    public long AcceptedSessions => Interlocked.Read(ref _acceptedSessions);
+    public long CoverHandshakes => Interlocked.Read(ref _coverHandshakes);
+    public long CoverResponses => Interlocked.Read(ref _coverResponses);
+    public long InvalidPackets => Interlocked.Read(ref _invalidPackets);
+    public long IgnoredPackets => Interlocked.Read(ref _ignoredPackets);
+    public long DataPackets => Interlocked.Read(ref _dataPackets);
+    public long Resets => Interlocked.Read(ref _resets);
+    public long FinPackets => Interlocked.Read(ref _fins);
+    public long PendingLimitDrops => Interlocked.Read(ref _pendingLimitDrops);
+    public long ReplayedSyns => Interlocked.Read(ref _replayedSyns);
+    public long ExpiredPendingFlows => Interlocked.Read(ref _expiredPendingFlows);
+    public long PerIpLimitDrops => Interlocked.Read(ref _perIpLimitDrops);
+    public long CoverBackendConnections => Interlocked.Read(ref _coverBackendConnections);
+    public long CoverBackendFailures => Interlocked.Read(ref _coverBackendFailures);
+    public long CoverBackendResponses => Interlocked.Read(ref _coverBackendResponses);
+    public long ExpiredCoverProxies => Interlocked.Read(ref _expiredCoverProxies);
+    public int CoverProxyCount { get { lock (_gate) return _proxies.Count; } }
+    public long CoverEvictions => Interlocked.Read(ref _coverEvictions);
+    public long CoverBadRequests => Interlocked.Read(ref _coverBadRequests);
+    public long CoverMethodNotAllowed => Interlocked.Read(ref _coverMethodNotAllowed);
+    public long CoverProtocolResets => Interlocked.Read(ref _coverProtocolResets);
+    public long UnknownResets => Interlocked.Read(ref _unknownResets);
+    public int ActiveTransportCount { get { lock (_gate) return _sessions.Values.Count(item => item.Transport is not null); } }
+    public int PendingSessionCount { get { lock (_gate) return _sessions.Count; } }
+    public int PendingFlowCount { get { lock (_gate) return _pending.Count; } }
+    public int CoverTableCount => PendingFlowCount;
+    /// <summary>Optional StreamCore glue hook: invoked for every appearance data packet of an existing session before
+    /// it enters the transport FIFO. Returning true consumes the packet (for example, to replay a lost handshake Accept).</summary>
+    internal FakeTcpAppearanceDataInterceptor? DataPacketInterceptor
+    {
+        get => Volatile.Read(ref _dataPacketInterceptor);
+        set => Volatile.Write(ref _dataPacketInterceptor, value);
+    }
+
+    public async ValueTask<FakeTcpAppearanceAcceptedClient> AcceptAsync(CancellationToken cancellationToken = default)
+        => await _accepted.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
 
     public void ProcessIncomingPacket(ReadOnlyMemory<byte> raw, bool loopbackHint = false)
     {
@@ -154,172 +304,699 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
             Interlocked.Increment(ref _invalidPackets);
             return;
         }
-        if (!view.DestinationAddress.SequenceEqual(_listenAddressBytes) || view.DestinationPort != _options.ListenEndPoint.Port)
+        if (!view.DestinationAddress.SequenceEqual(_listenAddressBytes) || !_allowedPorts.Contains(view.DestinationPort))
         {
             Interlocked.Increment(ref _ignoredPackets);
             return;
         }
-        FastTcpFlags flags = view.Flags;
-        FlowKey key = CreateFlowKey(view.SourceAddress, view.SourcePort, view.DestinationPort);
-        if ((flags & FastTcpFlags.Syn) != 0 && (flags & FastTcpFlags.Ack) == 0)
+        var key = CreateFlowKey(view.SourceAddress, view.SourcePort, view.DestinationPort);
+        ParsedPacket packet = CreatePacket(raw, view);
+        if (packet.HasFlag(FastTcpFlags.Syn) && !packet.HasFlag(FastTcpFlags.Ack))
         {
-            var remote = new IPEndPoint(new IPAddress(view.SourceAddress), view.SourcePort);
-            HandleSyn(view, remote, key);
+            HandleSyn(packet, new IPEndPoint(new IPAddress(view.SourceAddress), view.SourcePort), key);
             return;
         }
-        if ((flags & FastTcpFlags.Rst) != 0)
+        if (packet.HasFlag(FastTcpFlags.Rst))
         {
             Interlocked.Increment(ref _resets);
             FakeTcpAppearanceSessionTransport? aborted = null;
+            CoverProxySession? abortedProxy = null;
             lock (_gate)
             {
-                if (_sessions.TryGetValue(key, out SessionEntry? existing)) { aborted = existing.Transport; existing.Transport = null; _sessions.Remove(key); }
-                _covers.Remove(key);
+                if (_sessions.TryGetValue(key, out SessionEntry? existing))
+                {
+                    aborted = existing.Transport;
+                    existing.Transport = null;
+                    _sessions.Remove(key);
+                }
+                _pending.Remove(key);
+                if (_proxies.Remove(key, out CoverProxySession? existingProxy)) abortedProxy = existingProxy;
             }
             aborted?.AbortFromPeer();
+            AbortCoverProxy(abortedProxy);
             return;
         }
-        if ((flags & FastTcpFlags.Fin) != 0) Interlocked.Increment(ref _fins);
-        if (!FakeTcpAppearanceCodec.IsAppearanceData(flags, view.PayloadLength)) return;
-        Interlocked.Increment(ref _dataPackets);
         SessionEntry? session;
-        CoverEntry? cover;
+        PendingEntry? pending;
+        CoverProxySession? proxy;
+        List<CoverProxySession>? expiredProxies;
         lock (_gate)
         {
+            PruneExpiredPendingLocked();
+            expiredProxies = PruneExpiredCoverProxiesLocked();
             _sessions.TryGetValue(key, out session);
-            _covers.TryGetValue(key, out cover);
+            _pending.TryGetValue(key, out pending);
+            _proxies.TryGetValue(key, out proxy);
+        }
+        if (expiredProxies is not null)
+        {
+            foreach (CoverProxySession expiredProxy in expiredProxies) AbortCoverProxy(expiredProxy);
         }
         if (session is not null)
         {
-            FakeTcpAppearanceSessionTransport? transport = session.Transport;
-            IPEndPoint? remote = null;
-            bool fresh = false;
-            if (transport is null)
-            {
-                lock (_gate)
-                {
-                    if (session.Transport is null)
-                    {
-                        remote = new IPEndPoint(new IPAddress(view.SourceAddress), view.SourcePort);
-                        var sessionOptions = new FakeTcpAppearanceSessionOptions
-                        {
-                            LocalEndPoint = _options.ListenEndPoint,
-                            RemoteEndPoint = remote,
-                            InitialSendSequence = unchecked(session.ServerIsn + 1),
-                            InitialAcknowledgmentSequence = unchecked(view.SequenceNumber + 1),
-                            OuterFramingBytes = _options.OuterFramingBytes,
-                        };
-                        transport = _packetSink is not null
-                            ? new FakeTcpAppearanceSessionTransport(sessionOptions, _packetSink)
-                            : new FakeTcpAppearanceSessionTransport(sessionOptions, _sendPacket!);
-                        session.Transport = transport;
-                        fresh = true;
-                    }
-                    else transport = session.Transport;
-                }
-            }
-            if (transport is null) return;
-            Func<FakeTcpAppearanceSessionTransport, ReadOnlyMemory<byte>, bool>? interceptor = DataPacketInterceptor;
-            if (interceptor is not null && interceptor(transport, raw.Slice(view.PayloadOffset, view.PayloadLength))) return;
-            transport.DeliverPayload(view.Payload, view.SequenceNumber);
-            if (fresh)
-            {
-                Interlocked.Increment(ref _acceptedSessions);
-                var accepted = new FakeTcpAppearanceAcceptedClient(transport, _options.ListenEndPoint, remote!);
-                if (!_accepted.Writer.TryWrite(accepted)) transport.AbortFromPeer();
-            }
+            HandleSessionPacket(session, key, packet);
             return;
         }
-        if (cover is not null)
+        var remote = new IPEndPoint(new IPAddress(view.SourceAddress), view.SourcePort);
+        if (pending is not null)
         {
-            var remote = new IPEndPoint(new IPAddress(view.SourceAddress), view.SourcePort);
-            HandleCoverData(cover, key, view, remote);
+            HandlePendingPacket(pending, key, packet, remote);
+            return;
         }
+        if (proxy is not null)
+        {
+            HandleCoverProxyPacket(proxy, key, packet, remote);
+            return;
+        }
+        SendResetForUnknown(packet, key, remote);
     }
 
-    private void HandleSyn(FastTcpPacketCodec.FastTcpPacketView packet, IPEndPoint remote, FlowKey key)
+    private void HandleSessionPacket(SessionEntry session, FlowKey key, ParsedPacket packet)
+    {
+        if (packet.HasFlag(FastTcpFlags.Fin)) Interlocked.Increment(ref _fins);
+        if (!FakeTcpAppearanceCodec.IsAppearanceData(packet.Flags, packet.Payload.Length)) return;
+        Interlocked.Increment(ref _dataPackets);
+        FakeTcpAppearanceSessionTransport? transport = session.Transport;
+        IPEndPoint? remote = null;
+        bool fresh = false;
+        if (transport is null)
+        {
+            lock (_gate)
+            {
+                if (session.Transport is null)
+                {
+                    remote = CreateRemote(packet);
+                    byte[]? lookKey = session.RecordLook && _options.AdmissionKey is not null
+                        ? FakeTcpTlsRecordLook.DeriveFlowMaskKey(_options.AdmissionKey, session.ClientIsn, session.ServerIsn, remote, LocalEndPointFor(key))
+                        : null;
+                    var sessionOptions = new FakeTcpAppearanceSessionOptions
+                    {
+                        LocalEndPoint = LocalEndPointFor(key),
+                        RemoteEndPoint = remote,
+                        InitialSendSequence = unchecked(session.ServerIsn + 1),
+                        InitialAcknowledgmentSequence = unchecked(session.ClientIsn + 1),
+                        ReceiveWindow = _profile.ServerWindow,
+                        TlsRecordLookMaskKey = lookKey,
+                        EnableTimestamps = session.Timestamps,
+                        InitialSendTimestamp = session.ServerTimestamp,
+                        InitialPeerTimestamp = session.PeerTimestamp,
+                        MtuBytes = _options.MtuBytes,
+                    };
+                    var candidate = _packetSink is not null
+                        ? new FakeTcpAppearanceSessionTransport(sessionOptions, _packetSink)
+                        : new FakeTcpAppearanceSessionTransport(sessionOptions, _sendPacket!);
+                    if (lookKey is not null && !candidate.TryDecodeSegment(packet.Payload.Span, out _))
+                    {
+                        _ = candidate.DisposeAsync();
+                        return;
+                    }
+                    transport = candidate;
+                    session.Transport = transport;
+                    fresh = true;
+                }
+                else transport = session.Transport;
+            }
+        }
+        if (transport is null) return;
+        transport.DeliverTcpPayload(packet.Payload.Span, packet.SequenceNumber, packet.TimestampValue, DataPacketInterceptor);
+        if (fresh) EnqueueAcceptedLocked(session, key, transport, remote!);
+    }
+
+    private void EnqueueAcceptedLocked(SessionEntry session, FlowKey key, FakeTcpAppearanceSessionTransport transport, IPEndPoint remote)
+    {
+        Interlocked.Increment(ref _acceptedSessions);
+        var accepted = new FakeTcpAppearanceAcceptedClient(transport, LocalEndPointFor(key), remote);
+        if (!_accepted.Writer.TryWrite(accepted)) transport.AbortFromPeer();
+    }
+
+    private void HandleSyn(ParsedPacket packet, IPEndPoint remote, FlowKey key)
     {
         Interlocked.Increment(ref _synReceived);
         lock (_gate)
         {
+            PruneExpiredPendingLocked();
             if (_sessions.TryGetValue(key, out SessionEntry? existing))
             {
                 SafeSend(existing.SynAck);
                 return;
             }
-            if (_covers.TryGetValue(key, out CoverEntry? existingCover))
+            if (_pending.TryGetValue(key, out PendingEntry? existingPending))
             {
-                SafeSend(existingCover.SynAck);
+                existingPending.LastActivityUtcTicks = _options.TimeProvider.GetUtcNow().UtcTicks;
+                SafeSend(existingPending.SynAck);
                 return;
             }
-            if (_sessions.Count + _covers.Count >= _options.MaxPendingSessions)
+            byte[] tokenTag = new byte[FastTcpSynToken.TagBytes];
+            bool tokenValid = !_options.RequireAdmission;
+            if (_options.RequireAdmission)
             {
-                Interlocked.Increment(ref _pendingLimitDrops);
-                return;
+                tokenValid = _options.AdmissionKey is not null
+                    && FastTcpSynToken.Verify(packet.Options.Span, _options.AdmissionKey, _options.TimeProvider.GetUtcNow(), LocalEndPointFor(key), remote, _options.TokenSlotSeconds)
+                    && FastTcpSynToken.TryReadOption(packet.Options.Span, FastTcpSynToken.OptionKind, tokenTag, out int tagLength)
+                    && tagLength == FastTcpSynToken.TagBytes;
+                if (tokenValid)
+                {
+                    if (_sessions.Count >= _options.MaxPendingSessions)
+                    {
+                        Interlocked.Increment(ref _pendingLimitDrops);
+                        return;
+                    }
+                    if (!_replayGuard.TryAccept(tokenTag))
+                    {
+                        Interlocked.Increment(ref _replayedSyns);
+                        tokenValid = false;
+                    }
+                }
             }
-            bool valid = !_options.RequireAdmission || FastTcpSynToken.Verify(packet.Options, _options.AdmissionKey!,
-                _options.TimeProvider.GetUtcNow(), _options.ListenEndPoint, remote, _options.TokenSlotSeconds);
+            bool echoTimestamps = _options.EnableTcpTimestamps && packet.TimestampValue.HasValue;
+            uint serverTs = echoTimestamps ? NextTimestamp() : 0;
+            byte[] synOptions = FakeTcpAppearanceCodec.BuildSynOptions(
+                _profile.ServerMss, _profile.ServerWindowScale, sackPermitted: true,
+                echoTimestamps ? serverTs : null, echoTimestamps ? packet.TimestampValue : null);
             uint serverIsn = NextInitialSequence();
-            byte[] synAck = FakeTcpAppearanceCodec.BuildPacket(_options.ListenEndPoint, remote, serverIsn,
-                unchecked(packet.SequenceNumber + 1), FastTcpFlags.Syn | FastTcpFlags.Ack, default, FakeTcpAppearanceCodec.DefaultWindow,
-                FakeTcpAppearanceCodec.BuildSynOptions());
-            if (valid)
+            byte[] synAck = FakeTcpAppearanceCodec.BuildPacket(LocalEndPointFor(key), remote, serverIsn,
+                unchecked(packet.SequenceNumber + 1), FastTcpFlags.Syn | FastTcpFlags.Ack, default, _profile.ServerWindow,
+                synOptions);
+            if (_options.RequireAdmission && tokenValid)
             {
-                var entry = new SessionEntry { ServerIsn = serverIsn, SynAck = synAck };
+                var entry = new SessionEntry
+                {
+                    ServerIsn = serverIsn,
+                    SynAck = synAck,
+                    ClientIsn = packet.SequenceNumber,
+                    RecordLook = _options.EnableTlsRecordLook,
+                    Timestamps = echoTimestamps,
+                    ServerTimestamp = serverTs,
+                    PeerTimestamp = packet.TimestampValue ?? 0,
+                };
                 _sessions[key] = entry;
                 SafeSend(synAck);
                 return;
             }
-            Interlocked.Increment(ref _rejectedSyns);
-            if (!_options.EnableCover) return;
-            _covers[key] = new CoverEntry { ServerIsn = serverIsn, SynAck = synAck };
-            Interlocked.Increment(ref _coverHandshakes);
+            if (_options.RequireAdmission) Interlocked.Increment(ref _rejectedSyns);
+            if (_options.RequireAdmission && !_options.EnableCover) return;
+            // Tokenless mode (default) never authenticates on the SYN: every new flow is pending and the first
+            // payload classifies it as a record-look session or as cover. SYN/SYN-ACK stay identical either way.
+            if (CountPendingForAddressLocked(key) >= _options.MaxPendingPerIp)
+            {
+                Interlocked.Increment(ref _perIpLimitDrops);
+                return;
+            }
+            if (_pending.Count + _proxies.Count >= _options.MaxCoverSessions) EvictOldestPendingLocked();
+            if (_pending.Count + _proxies.Count >= _options.MaxCoverSessions)
+            {
+                Interlocked.Increment(ref _pendingLimitDrops);
+                return;
+            }
+            _pending[key] = new PendingEntry
+            {
+                ServerIsn = serverIsn,
+                SynAck = synAck,
+                ClientIsn = packet.SequenceNumber,
+                Timestamps = echoTimestamps,
+                ServerTimestamp = serverTs,
+                PeerTimestamp = packet.TimestampValue ?? 0,
+                LastActivityUtcTicks = _options.TimeProvider.GetUtcNow().UtcTicks,
+            };
+            if (_options.RequireAdmission) Interlocked.Increment(ref _coverHandshakes);
             SafeSend(synAck);
         }
     }
 
-    private void HandleCoverData(CoverEntry cover, FlowKey key, FastTcpPacketCodec.FastTcpPacketView packet, IPEndPoint remote)
+    private void PruneExpiredPendingLocked()
     {
-        ReadOnlySpan<byte> payload = packet.Payload;
-        bool looksHttp = payload.StartsWith("GET "u8) || payload.StartsWith("HEAD "u8) || payload.StartsWith("POST "u8);
-        if (!looksHttp) return;
-        bool respond;
+        if (_pending.Count == 0) return;
+        long now = _options.TimeProvider.GetUtcNow().UtcTicks;
+        long timeout = _options.PendingFlowTimeout.Ticks;
+        List<FlowKey>? expired = null;
+        foreach (KeyValuePair<FlowKey, PendingEntry> item in _pending)
+        {
+            if (now - item.Value.LastActivityUtcTicks > timeout) (expired ??= []).Add(item.Key);
+        }
+        if (expired is null) return;
+        foreach (FlowKey expiredKey in expired)
+        {
+            if (_pending.Remove(expiredKey)) Interlocked.Increment(ref _expiredPendingFlows);
+        }
+    }
+
+    private int CountPendingForAddressLocked(FlowKey source)
+    {
+        int count = 0;
+        foreach (FlowKey pendingKey in _pending.Keys)
+        {
+            if (pendingKey.AddressHi == source.AddressHi && pendingKey.AddressLo == source.AddressLo) count++;
+        }
+        return count;
+    }
+
+    private void EvictOldestPendingLocked()
+    {
+        FlowKey victimKey = default;
+        long victimTicks = long.MaxValue;
+        bool found = false;
+        foreach (KeyValuePair<FlowKey, PendingEntry> item in _pending)
+        {
+            if (item.Value.LastActivityUtcTicks < victimTicks)
+            {
+                victimTicks = item.Value.LastActivityUtcTicks;
+                victimKey = item.Key;
+                found = true;
+            }
+        }
+        if (found && _pending.Remove(victimKey)) Interlocked.Increment(ref _coverEvictions);
+    }
+
+    private void HandlePendingPacket(PendingEntry pending, FlowKey key, ParsedPacket packet, IPEndPoint remote)
+    {
+        lock (_gate) if (_pending.TryGetValue(key, out PendingEntry? current)) current.LastActivityUtcTicks = _options.TimeProvider.GetUtcNow().UtcTicks;
+        if (packet.TimestampValue.HasValue) pending.PeerTimestamp = packet.TimestampValue.Value;
+        if (packet.HasFlag(FastTcpFlags.Fin) && !FakeTcpAppearanceCodec.IsAppearanceData(packet.Flags, packet.Payload.Length))
+        {
+            Interlocked.Increment(ref _fins);
+            ClosePendingWithFin(pending, key, packet, remote);
+            return;
+        }
+        if (!FakeTcpAppearanceCodec.IsAppearanceData(packet.Flags, packet.Payload.Length)) return;
+        Interlocked.Increment(ref _dataPackets);
+        if (!_options.RequireAdmission)
+        {
+            byte[]? lookKey = _options.EnableTlsRecordLook && _options.AdmissionKey is not null
+                ? FakeTcpTlsRecordLook.DeriveFlowMaskKey(_options.AdmissionKey, pending.ClientIsn, pending.ServerIsn, remote, LocalEndPointFor(key))
+                : null;
+            bool looksLikeSession = false;
+            if (lookKey is not null)
+            {
+                byte[] rented = ArrayPool<byte>.Shared.Rent(packet.Payload.Length);
+                try
+                {
+                    looksLikeSession = FakeTcpTlsRecordLook.TryDecodeInto(packet.Payload.Span, lookKey, rented, out int decodedLength, out _)
+                        && LooksLikeStreamCore(rented.AsSpan(0, decodedLength));
+                }
+                finally { ArrayPool<byte>.Shared.Return(rented); }
+            }
+            else
+            {
+                looksLikeSession = LooksLikeStreamCore(packet.Payload.Span);
+            }
+            if (looksLikeSession)
+            {
+                PromotePendingToSession(pending, key, packet, remote);
+                return;
+            }
+            if (_options.EnableCover)
+            {
+                if (!pending.CoverClassified)
+                {
+                    pending.CoverClassified = true;
+                    Interlocked.Increment(ref _coverHandshakes);
+                }
+                if (_options.CoverBackend is not null) StartCoverBackendProxy(pending, key, packet, remote);
+                else HandleCoverData(pending, key, packet, remote);
+            }
+            else
+            {
+                SendCoverReset(pending, key, packet, remote);
+            }
+            return;
+        }
+        if (_options.EnableCover)
+        {
+            if (_options.CoverBackend is not null) StartCoverBackendProxy(pending, key, packet, remote);
+            else HandleCoverData(pending, key, packet, remote);
+        }
+    }
+
+    private List<CoverProxySession>? PruneExpiredCoverProxiesLocked()
+    {
+        if (_proxies.Count == 0) return null;
+        long now = _options.TimeProvider.GetUtcNow().UtcTicks;
+        long timeout = _options.CoverProxyIdleTimeout.Ticks;
+        List<CoverProxySession>? expired = null;
+        List<FlowKey>? expiredKeys = null;
+        foreach (KeyValuePair<FlowKey, CoverProxySession> item in _proxies)
+        {
+            if (now - Volatile.Read(ref item.Value.LastActivityUtcTicks) > timeout)
+            {
+                (expired ??= []).Add(item.Value);
+                (expiredKeys ??= []).Add(item.Key);
+            }
+        }
+        if (expiredKeys is not null)
+        {
+            foreach (FlowKey expiredKey in expiredKeys)
+                if (_proxies.Remove(expiredKey)) Interlocked.Increment(ref _expiredCoverProxies);
+        }
+        return expired;
+    }
+
+    private void StartCoverBackendProxy(PendingEntry pending, FlowKey key, ParsedPacket packet, IPEndPoint remote)
+    {
+        byte[] initial = packet.Payload.ToArray();
+        bool fin = packet.HasFlag(FastTcpFlags.Fin);
+        var proxy = new CoverProxySession
+        {
+            Key = key,
+            LocalEndPoint = LocalEndPointFor(key),
+            RemoteEndPoint = remote,
+            Timestamps = pending.Timestamps,
+            SendSequence = unchecked(pending.ServerIsn + 1),
+            AcknowledgmentSequence = unchecked(packet.SequenceNumber + (uint)packet.Payload.Length + (fin ? 1u : 0u)),
+            ServerTimestamp = pending.ServerTimestamp,
+            PeerTimestamp = packet.TimestampValue ?? pending.PeerTimestamp,
+            LastActivityUtcTicks = _options.TimeProvider.GetUtcNow().UtcTicks,
+            Outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(256)
+            {
+                SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.Wait,
+            }),
+        };
         lock (_gate)
         {
-            respond = !cover.Responded;
-            if (respond) { cover.Responded = true; _covers.Remove(key); }
+            if (!_pending.Remove(key)) return;
+            _proxies[key] = proxy;
         }
-        if (!respond) return;
-        uint sequence = unchecked(cover.ServerIsn + 1);
-        uint acknowledgment = unchecked(packet.SequenceNumber + (uint)payload.Length);
-        const int chunk = 1400;
-        for (int offset = 0; offset < _coverResponse.Length; offset += chunk)
+        if (!proxy.Outbound.Writer.TryWrite(initial)) { AbortCoverProxy(proxy); return; }
+        if (fin) proxy.Outbound.Writer.TryComplete();
+        proxy.RunTask = Task.Run(() => RunCoverProxyAsync(proxy));
+    }
+
+    private async Task RunCoverProxyAsync(CoverProxySession proxy)
+    {
+        IFakeTcpCoverConnection? connection = null;
+        Task writeTask = Task.CompletedTask;
+        try
         {
-            ReadOnlySpan<byte> part = _coverResponse.AsSpan(offset, Math.Min(chunk, _coverResponse.Length - offset));
-            byte[] data = FakeTcpAppearanceCodec.BuildData(_options.ListenEndPoint, remote, sequence, acknowledgment, part);
+            connection = await _options.CoverBackend!.ConnectAsync(
+                new FakeTcpCoverConnectRequest(proxy.LocalEndPoint, proxy.RemoteEndPoint), proxy.Lifetime.Token).ConfigureAwait(false);
+            lock (proxy.Gate)
+            {
+                if (proxy.Closed) return;
+                proxy.Connection = connection;
+            }
+            Interlocked.Increment(ref _coverBackendConnections);
+            writeTask = WriteCoverProxyToBackendAsync(proxy, connection);
+            byte[] buffer = new byte[CoverChunkPayloadBytes(proxy.Timestamps)];
+            while (true)
+            {
+                int read = await connection.ReceiveAsync(buffer, proxy.Lifetime.Token).ConfigureAwait(false);
+                if (read <= 0) break;
+                if (!SendCoverProxyData(proxy, buffer.AsSpan(0, read))) return;
+            }
+            SendCoverProxyFin(proxy);
+            Interlocked.Increment(ref _coverBackendResponses);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception)
+        {
+            if (!proxy.Closed)
+            {
+                Interlocked.Increment(ref _coverBackendFailures);
+                SendCoverProxyReset(proxy);
+            }
+        }
+        finally
+        {
+            lock (proxy.Gate) proxy.Closed = true;
+            lock (_gate)
+            {
+                if (_proxies.TryGetValue(proxy.Key, out CoverProxySession? current) && ReferenceEquals(current, proxy)) _proxies.Remove(proxy.Key);
+            }
+            try { proxy.Lifetime.Cancel(); } catch (ObjectDisposedException) { }
+            proxy.Outbound.Writer.TryComplete();
+            if (connection is not null)
+            {
+                try { await writeTask.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch (Exception) { }
+                try { await connection.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+            proxy.Lifetime.Dispose();
+        }
+    }
+
+    private async Task WriteCoverProxyToBackendAsync(CoverProxySession proxy, IFakeTcpCoverConnection connection)
+    {
+        try
+        {
+            await foreach (byte[] chunk in proxy.Outbound.Reader.ReadAllAsync(proxy.Lifetime.Token).ConfigureAwait(false))
+                await connection.SendAsync(chunk, proxy.Lifetime.Token).ConfigureAwait(false);
+            await connection.CompleteSendingAsync(proxy.Lifetime.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception)
+        {
+            if (!proxy.Closed)
+            {
+                Interlocked.Increment(ref _coverBackendFailures);
+                SendCoverProxyReset(proxy);
+                try { proxy.Lifetime.Cancel(); } catch (ObjectDisposedException) { }
+            }
+        }
+    }
+
+    private int CoverChunkPayloadBytes(bool timestamps)
+    {
+        int ipHeader = _options.ListenEndPoint.AddressFamily == AddressFamily.InterNetworkV6 ? 40 : 20;
+        int overhead = ipHeader + 20 + (timestamps ? FakeTcpTlsRecordLook.TcpTimestampOptionBytes : 0);
+        return Math.Max(1, Math.Min(1400, _options.MtuBytes - overhead));
+    }
+
+    private void HandleCoverProxyPacket(CoverProxySession proxy, FlowKey key, ParsedPacket packet, IPEndPoint remote)
+    {
+        if (Volatile.Read(ref proxy.Closed)) return;
+        bool fin = packet.HasFlag(FastTcpFlags.Fin);
+        if (fin) Interlocked.Increment(ref _fins);
+        ReadOnlySpan<byte> payload = packet.Payload.Span;
+        if (payload.Length == 0 && !fin) return;
+        lock (proxy.Gate)
+        {
+            if (proxy.Closed) return;
+            if (packet.TimestampValue.HasValue) proxy.PeerTimestamp = packet.TimestampValue.Value;
+            uint candidate = unchecked(packet.SequenceNumber + (uint)payload.Length + (fin ? 1u : 0u));
+            if (unchecked((int)(candidate - proxy.AcknowledgmentSequence)) > 0) proxy.AcknowledgmentSequence = candidate;
+            Volatile.Write(ref proxy.LastActivityUtcTicks, _options.TimeProvider.GetUtcNow().UtcTicks);
+        }
+        if (payload.Length > 0 && !proxy.Outbound.Writer.TryWrite(payload.ToArray())) { AbortCoverProxy(proxy); return; }
+        if (fin) proxy.Outbound.Writer.TryComplete();
+    }
+
+    private void AbortCoverProxy(CoverProxySession? proxy)
+    {
+        if (proxy is null) return;
+        lock (proxy.Gate)
+        {
+            if (proxy.Closed) return;
+            proxy.Closed = true;
+        }
+        proxy.Outbound.Writer.TryComplete();
+        try { proxy.Lifetime.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
+    private bool SendCoverProxyData(CoverProxySession proxy, ReadOnlySpan<byte> data)
+    {
+        lock (proxy.Gate)
+        {
+            if (proxy.Closed || proxy.FinSent) return false;
+            byte[] options = [];
+            if (proxy.Timestamps)
+            {
+                proxy.ServerTimestamp = unchecked(proxy.ServerTimestamp + 1);
+                options = FakeTcpAppearanceCodec.BuildTimestampOptions(proxy.ServerTimestamp, proxy.PeerTimestamp);
+            }
+            byte[] packet = FakeTcpAppearanceCodec.BuildData(proxy.LocalEndPoint, proxy.RemoteEndPoint,
+                proxy.SendSequence, proxy.AcknowledgmentSequence, data, _profile.ServerWindow, options);
+            proxy.SendSequence = unchecked(proxy.SendSequence + (uint)data.Length);
+            Volatile.Write(ref proxy.LastActivityUtcTicks, _options.TimeProvider.GetUtcNow().UtcTicks);
+            SafeSend(packet);
+            return true;
+        }
+    }
+
+    private void SendCoverProxyFin(CoverProxySession proxy)
+    {
+        lock (proxy.Gate)
+        {
+            if (proxy.Closed || proxy.FinSent) return;
+            byte[] options = [];
+            if (proxy.Timestamps)
+            {
+                proxy.ServerTimestamp = unchecked(proxy.ServerTimestamp + 1);
+                options = FakeTcpAppearanceCodec.BuildTimestampOptions(proxy.ServerTimestamp, proxy.PeerTimestamp);
+            }
+            byte[] fin = FakeTcpAppearanceCodec.BuildPacket(proxy.LocalEndPoint, proxy.RemoteEndPoint,
+                proxy.SendSequence, proxy.AcknowledgmentSequence, FastTcpFlags.Fin | FastTcpFlags.Ack, default, _profile.ServerWindow, options);
+            proxy.FinSent = true;
+            Volatile.Write(ref proxy.LastActivityUtcTicks, _options.TimeProvider.GetUtcNow().UtcTicks);
+            SafeSend(fin);
+        }
+    }
+
+    private void SendCoverProxyReset(CoverProxySession proxy)
+    {
+        lock (proxy.Gate)
+        {
+            if (proxy.Closed) return;
+            byte[] reset = FakeTcpAppearanceCodec.BuildPacket(proxy.LocalEndPoint, proxy.RemoteEndPoint,
+                proxy.SendSequence, proxy.AcknowledgmentSequence, FastTcpFlags.Rst | FastTcpFlags.Ack, default, _profile.ServerWindow);
+            proxy.Closed = true;
+            SafeSend(reset);
+        }
+    }
+    private static bool LooksLikeStreamCore(ReadOnlySpan<byte> payload)
+    {
+        return payload.Length >= FastTcpStreamCoreProbeBytes && payload[0] == (byte)'T' && payload[1] == (byte)'S' && payload[2] is 2 or 3;
+    }
+
+    private const int FastTcpStreamCoreProbeBytes = 4;
+
+    private void PromotePendingToSession(PendingEntry pending, FlowKey key, ParsedPacket packet, IPEndPoint remote)
+    {
+        SessionEntry entry;
+        lock (_gate)
+        {
+            if (_sessions.Count >= _options.MaxPendingSessions)
+            {
+                _pending.Remove(key);
+                Interlocked.Increment(ref _pendingLimitDrops);
+                SendCoverResetOutsideLock(packet, remote, key);
+                return;
+            }
+            entry = new SessionEntry
+            {
+                ServerIsn = pending.ServerIsn,
+                SynAck = pending.SynAck,
+                ClientIsn = pending.ClientIsn,
+                RecordLook = _options.EnableTlsRecordLook,
+                Timestamps = pending.Timestamps,
+                ServerTimestamp = pending.ServerTimestamp,
+                PeerTimestamp = pending.PeerTimestamp,
+            };
+            _pending.Remove(key);
+            _sessions[key] = entry;
+        }
+        HandleSessionPacket(entry, key, packet);
+    }
+
+    private void SendCoverResetOutsideLock(ParsedPacket packet, IPEndPoint remote, FlowKey key)
+    {
+        uint ack = unchecked(packet.SequenceNumber + (uint)packet.Payload.Length);
+        byte[] reset = FakeTcpAppearanceCodec.BuildPacket(LocalEndPointFor(key), remote, 0, ack, FastTcpFlags.Rst | FastTcpFlags.Ack, default);
+        SafeSend(reset);
+    }
+
+    private void ClosePendingWithFin(PendingEntry pending, FlowKey key, ParsedPacket packet, IPEndPoint remote)
+    {
+        lock (_gate) _pending.Remove(key);
+        uint ack = unchecked(packet.SequenceNumber + (uint)packet.Payload.Length + 1);
+        byte[] fin = FakeTcpAppearanceCodec.BuildPacket(LocalEndPointFor(key), remote, unchecked(pending.ServerIsn + 1), ack,
+            FastTcpFlags.Fin | FastTcpFlags.Ack, default, _profile.ServerWindow);
+        SafeSend(fin);
+    }
+
+    private void HandleCoverData(PendingEntry cover, FlowKey key, ParsedPacket packet, IPEndPoint remote)
+    {
+        ReadOnlySpan<byte> payload = packet.Payload.Span;
+        string text;
+        try { text = Encoding.ASCII.GetString(payload); } catch (Exception) { SendCoverReset(cover, key, packet, remote); return; }
+        int lineEnd = text.IndexOf("\r\n", StringComparison.Ordinal);
+        if (lineEnd <= 0 || !text.AsSpan(0, lineEnd).Contains("HTTP/1.", StringComparison.Ordinal))
+        {
+            SendCoverReset(cover, key, packet, remote);
+            return;
+        }
+        if (!text.Contains("\r\n\r\n", StringComparison.Ordinal)) return;
+        string requestLine = text[..lineEnd];
+        string[] parts = requestLine.Split(' ');
+        if (parts.Length != 3 || !parts[1].StartsWith('/') || parts[2] is not ("HTTP/1.0" or "HTTP/1.1"))
+        {
+            Interlocked.Increment(ref _coverBadRequests);
+            RespondCover(cover, key, packet, remote, 400, "Bad Request", BadRequestBody, sendBody: true);
+            return;
+        }
+        string method = parts[0];
+        if (method == "GET" || method == "HEAD")
+        {
+            RespondCover(cover, key, packet, remote, 200, "OK", _options.CoverBody, sendBody: method == "GET");
+            return;
+        }
+        Interlocked.Increment(ref _coverMethodNotAllowed);
+        RespondCover(cover, key, packet, remote, 405, "Method Not Allowed", MethodNotAllowedBody, sendBody: true);
+    }
+
+    private void SendCoverReset(PendingEntry cover, FlowKey key, ParsedPacket packet, IPEndPoint remote)
+    {
+        bool wasPending;
+        lock (_gate) wasPending = _pending.Remove(key);
+        Interlocked.Increment(ref _coverProtocolResets);
+        uint ack = unchecked(packet.SequenceNumber + (uint)packet.Payload.Length);
+        byte[] reset = FakeTcpAppearanceCodec.BuildPacket(LocalEndPointFor(key), remote, unchecked(cover.ServerIsn + 1), ack,
+            FastTcpFlags.Rst | FastTcpFlags.Ack, default);
+        SafeSend(reset);
+        _ = wasPending;
+    }
+
+    private void RespondCover(PendingEntry cover, FlowKey key, ParsedPacket packet, IPEndPoint remote,
+        int statusCode, string reason, byte[] body, bool sendBody)
+    {
+        lock (_gate) _pending.Remove(key);
+        string date = _options.TimeProvider.GetUtcNow().UtcDateTime.ToString("R", CultureInfo.InvariantCulture);
+        var header = new StringBuilder();
+        header.Append("HTTP/1.1 ").Append(statusCode.ToString(CultureInfo.InvariantCulture)).Append(' ').Append(reason).Append("\r\n");
+        if (_options.CoverServerHeader.Length > 0) header.Append("Server: ").Append(_options.CoverServerHeader).Append("\r\n");
+        header.Append("Date: ").Append(date).Append("\r\n");
+        header.Append("Content-Type: text/html; charset=utf-8\r\n");
+        header.Append("Content-Length: ").Append(body.Length.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
+        if (statusCode == 405) header.Append("Allow: GET, HEAD\r\n");
+        header.Append("Connection: close\r\n\r\n");
+        byte[] headerBytes = Encoding.ASCII.GetBytes(header.ToString());
+        byte[] response = sendBody ? [.. headerBytes, .. body] : headerBytes;
+        uint sequence = unchecked(cover.ServerIsn + 1);
+        uint acknowledgment = unchecked(packet.SequenceNumber + (uint)packet.Payload.Length);
+        uint sendTimestamp = cover.ServerTimestamp;
+        const int chunk = 1400;
+        for (int offset = 0; offset < response.Length; offset += chunk)
+        {
+            ReadOnlySpan<byte> part = response.AsSpan(offset, Math.Min(chunk, response.Length - offset));
+            byte[] options = cover.Timestamps ? FakeTcpAppearanceCodec.BuildTimestampOptions(unchecked(++sendTimestamp), cover.PeerTimestamp) : [];
+            byte[] data = FakeTcpAppearanceCodec.BuildData(LocalEndPointFor(key), remote, sequence, acknowledgment, part, _profile.ServerWindow, options: options);
             SafeSend(data);
             sequence = unchecked(sequence + (uint)part.Length);
         }
-        byte[] fin = FakeTcpAppearanceCodec.BuildPacket(_options.ListenEndPoint, remote, sequence, acknowledgment,
-            FastTcpFlags.Fin | FastTcpFlags.Ack, default);
+        byte[] finOptions = cover.Timestamps ? FakeTcpAppearanceCodec.BuildTimestampOptions(unchecked(++sendTimestamp), cover.PeerTimestamp) : [];
+        byte[] fin = FakeTcpAppearanceCodec.BuildPacket(LocalEndPointFor(key), remote, sequence, acknowledgment,
+            FastTcpFlags.Fin | FastTcpFlags.Ack, default, _profile.ServerWindow, finOptions);
         SafeSend(fin);
         Interlocked.Increment(ref _coverResponses);
     }
 
-    private static byte[] BuildCoverResponse(byte[] body)
+    private void SendResetForUnknown(ParsedPacket packet, FlowKey key, IPEndPoint remote)
     {
-        byte[] header = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nServer: lingran-cover\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + body.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\r\nConnection: close\r\n\r\n");
-        byte[] response = new byte[header.Length + body.Length];
-        header.CopyTo(response, 0);
-        body.CopyTo(response, header.Length);
-        return response;
+        Interlocked.Increment(ref _unknownResets);
+        byte[] reset;
+        if (packet.HasFlag(FastTcpFlags.Ack))
+        {
+            reset = FakeTcpAppearanceCodec.BuildPacket(LocalEndPointFor(key), remote, packet.AcknowledgmentNumber, 0, FastTcpFlags.Rst, default);
+        }
+        else
+        {
+            uint acknowledgment = unchecked(packet.SequenceNumber + (uint)packet.Payload.Length);
+            if (packet.HasFlag(FastTcpFlags.Syn)) acknowledgment = unchecked(acknowledgment + 1);
+            if (packet.HasFlag(FastTcpFlags.Fin)) acknowledgment = unchecked(acknowledgment + 1);
+            reset = FakeTcpAppearanceCodec.BuildPacket(LocalEndPointFor(key), remote, 0, acknowledgment, FastTcpFlags.Rst | FastTcpFlags.Ack, default);
+        }
+        SafeSend(reset);
     }
+
 
     private static uint NextInitialSequence()
     {
         Span<byte> bytes = stackalloc byte[4];
         RandomNumberGenerator.Fill(bytes);
-        return BinaryPrimitives.ReadUInt32BigEndian(bytes);
+        return System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes);
+    }
+
+    private static uint NextTimestamp()
+    {
+        uint value = unchecked((uint)(Environment.TickCount64 & 0xFFFFFFFF));
+        return value == 0 ? 1u : value;
     }
 
     private void SafeSend(byte[] packet)
@@ -334,11 +1011,20 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
         while (_accepted.Reader.TryRead(out FakeTcpAppearanceAcceptedClient? pending))
             try { await pending.Transport.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
         List<FakeTcpAppearanceSessionTransport> transports = [];
+        List<CoverProxySession> proxies;
         lock (_gate)
         {
             foreach (SessionEntry entry in _sessions.Values) if (entry.Transport is not null) transports.Add(entry.Transport);
+            proxies = [.. _proxies.Values];
+            _proxies.Clear();
             _sessions.Clear();
-            _covers.Clear();
+            _pending.Clear();
+        }
+        foreach (CoverProxySession proxy in proxies) AbortCoverProxy(proxy);
+        if (proxies.Count > 0)
+        {
+            Task proxyShutdown = Task.WhenAll(proxies.Select(proxy => proxy.RunTask));
+            await Task.WhenAny(proxyShutdown, Task.Delay(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
         }
         foreach (FakeTcpAppearanceSessionTransport transport in transports)
             try { await transport.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }

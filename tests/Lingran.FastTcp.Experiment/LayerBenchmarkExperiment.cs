@@ -24,8 +24,9 @@ internal static class LayerBenchmarkExperiment
     private const int ChunkBytes = 16 * 1024;
     private static bool Debug => Environment.GetEnvironmentVariable("LAYERBENCH_DEBUG") == "1";
     private static bool UsePooledWire = true;
+    private static bool UseRecordLook = false;
+    private static bool UseTcpTimestamps = false;
     private static int SymbolBytes = 1412;
-    private static int LookBytes = 0;
     private static int FlowWindowBytes = 256 * 1024;
     private static int RelayBufferBytes = 64 * 1024;
     private static int CopyBufferBytes = ChunkBytes;
@@ -55,7 +56,8 @@ internal static class LayerBenchmarkExperiment
                     };
                     break;
                 case "--symbol-bytes": SymbolBytes = int.Parse(Value(), CultureInfo.InvariantCulture); break;
-                case "--look-bytes": LookBytes = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--record-look": UseRecordLook = ParseBool(Value(), "--record-look"); break;
+                case "--tcp-timestamps": UseTcpTimestamps = ParseBool(Value(), "--tcp-timestamps"); break;
                 case "--flow-window-bytes": FlowWindowBytes = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--relay-buffer-bytes": RelayBufferBytes = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--copy-buffer-bytes": CopyBufferBytes = int.Parse(Value(), CultureInfo.InvariantCulture); break;
@@ -64,7 +66,8 @@ internal static class LayerBenchmarkExperiment
         }
         if (bytes < ChunkBytes) throw new ArgumentException("--bytes must be at least 16384.");
         if (SymbolBytes is < 64 or > StreamCoreWire.WireMaxSymbolBytes) throw new ArgumentException("--symbol-bytes must be 64..1412.");
-        if (LookBytes is < 0 or > 64) throw new ArgumentException("--look-bytes must be 0..64.");
+        if (UseRecordLook)
+            FakeTcpStreamCoreGeometry.ValidateForRecordLook(CreateProtocol(initialRateMbps), isIpv6: false, UseTcpTimestamps);
         if (FlowWindowBytes is < 512 or > TunnelProtocol.MaxFlowWindowBytes) throw new ArgumentException("--flow-window-bytes is out of range.");
         if (RelayBufferBytes is < 512 or > 1024 * 1024) throw new ArgumentException("--relay-buffer-bytes must be 512..1048576.");
         if (CopyBufferBytes is < 512 or > 1024 * 1024) throw new ArgumentException("--copy-buffer-bytes must be 512..1048576.");
@@ -100,6 +103,12 @@ internal static class LayerBenchmarkExperiment
     }
 
     private static long AlignChunks(long bytes) => bytes / ChunkBytes * ChunkBytes;
+    private static bool ParseBool(string value, string name) => value.ToLowerInvariant() switch
+    {
+        "on" or "true" or "1" => true,
+        "off" or "false" or "0" => false,
+        _ => throw new ArgumentException(name + " must be on or off."),
+    };
     private static byte[] MakeChunk()
     {
         byte[] chunk = new byte[ChunkBytes];
@@ -234,15 +243,16 @@ internal static class LayerBenchmarkExperiment
             : new LegacyWirePump(packet => clientRef!.ProcessIncomingPacket(packet), packet => serverRef!.ProcessIncomingPacket(packet));
         FakeTcpAppearanceServer server = new(new FakeTcpAppearanceServerOptions
         {
-            ListenEndPoint = serverEndPoint, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = false,
-            OuterFramingBytes = LookBytes,
+            ListenEndPoint = serverEndPoint, AdmissionKey = admissionKey, RequireAdmission = !UseRecordLook, EnableCover = false,
+            EnableTlsRecordLook = UseRecordLook, EnableTcpTimestamps = UseTcpTimestamps,
         }, wire.ServerSink);
         serverRef = server;
         FakeTcpAppearanceClient client = new(new FakeTcpAppearanceClientOptions
         {
             LocalAddress = IPAddress.Loopback, ServerEndPoint = serverEndPoint, AdmissionKey = admissionKey,
+            EnableTlsRecordLook = UseRecordLook, SendSynAdmissionToken = !UseRecordLook,
+            EnableTcpTimestamps = UseTcpTimestamps,
             SynRetryMs = 50, MaxSynAttempts = 10,
-            OuterFramingBytes = LookBytes,
         }, wire.ClientSink);
         clientRef = client;
         try
@@ -250,6 +260,13 @@ internal static class LayerBenchmarkExperiment
             FakeTcpAppearanceSessionTransport clientTransport = await client.ConnectAsync(0, timeout.Token).ConfigureAwait(false);
             byte[] payload = new byte[innerPayloadBytes];
             for (int i = 0; i < payload.Length; i++) payload[i] = (byte)(i * 17 + 3);
+            if (UseRecordLook)
+            {
+                // Tokenless hardened appearance classifies the first payload as a StreamCore-looking flow;
+                // the rest stays opaque lab data and is never handed to a StreamCore/TLS session.
+                payload[0] = (byte)'T'; payload[1] = (byte)'S';
+                payload[2] = StreamCoreWire.Version3; payload[3] = (byte)StreamCorePacketKind.Data;
+            }
             // Appearance accept is published on the first data packet; send one warm-up datagram and drain it.
             clientTransport.Send(payload);
             FakeTcpAppearanceAcceptedClient accepted = await server.AcceptAsync(timeout.Token).ConfigureAwait(false);
@@ -295,7 +312,7 @@ internal static class LayerBenchmarkExperiment
             if (received != count) throw new IOException("appearance received " + received + " of " + count + " datagrams.");
             string result = Result("appearance", bytes, timer.Elapsed.TotalMilliseconds, (cpuEnd - cpuStart).TotalMilliseconds,
                 PercentileMs(sendTicks, recvTicks), count, stats.WireBytesSent,
-                "in-process synthetic unreliable appearance wire, opaque " + innerPayloadBytes + "B payload (+ " + LookBytes + "B outer framing) per PSH|ACK segment, no StreamCore/TLS; " + (UsePooledWire ? "pooled batch wire pump" : "BlockingCollection pump") + " and batch receiver included; server inbound queue default limits may drop if receiver falls behind", stats);
+                "in-process synthetic unreliable appearance wire, " + innerPayloadBytes + "B inner payload per PSH|ACK segment, recordLook=" + UseRecordLook + ", tcpTimestamps=" + UseTcpTimestamps + ", no StreamCore/TLS; " + (UsePooledWire ? "pooled batch wire pump" : "BlockingCollection pump") + " and batch receiver included; server inbound queue default limits may drop if receiver falls behind", stats);
             return result;
         }
         finally
@@ -423,15 +440,16 @@ internal static class LayerBenchmarkExperiment
                 : new LegacyWirePump(packet => appClientRef!.ProcessIncomingPacket(packet), packet => streamServerRef!.ProcessIncomingPacket(packet));
             FakeTcpStreamCoreServer streamServer = new(new FakeTcpAppearanceServerOptions
             {
-                ListenEndPoint = serverEndPoint, AdmissionKey = fixtures.AdmissionKey, RequireAdmission = true, EnableCover = false,
-                OuterFramingBytes = LookBytes,
-            }, wire.ServerSink);
+                ListenEndPoint = serverEndPoint, AdmissionKey = fixtures.AdmissionKey, RequireAdmission = !UseRecordLook, EnableCover = false,
+                EnableTlsRecordLook = UseRecordLook, EnableTcpTimestamps = UseTcpTimestamps,
+            }, wire.ServerSink, protocolConfig: config);
             streamServerRef = streamServer;
             FakeTcpAppearanceClient appClient = new(new FakeTcpAppearanceClientOptions
             {
                 LocalAddress = IPAddress.Loopback, ServerEndPoint = serverEndPoint, AdmissionKey = fixtures.AdmissionKey,
+                EnableTlsRecordLook = UseRecordLook, SendSynAdmissionToken = !UseRecordLook,
+                EnableTcpTimestamps = UseTcpTimestamps,
                 SynRetryMs = 50, MaxSynAttempts = 10,
-                OuterFramingBytes = LookBytes,
             }, wire.ClientSink);
             appClientRef = appClient;
             tunnelServer = new TunnelSessionServer(new TunnelEstablishedServerOptions
@@ -537,7 +555,7 @@ internal static class LayerBenchmarkExperiment
             double p95 = PercentileMs(sendTicks, recvTicks);
             return Result("full", bytes, timer.Elapsed.TotalMilliseconds, (cpuEnd - cpuStart).TotalMilliseconds, p95,
                 appearanceStats.DatagramsSent, appearanceStats.WireBytesSent,
-                "local kernel TCP listener entry -> one appearance stream + one StreamCore TLS1.3/TS1Q -> TunnelCore shared session admitted -> one TcpExit flow -> loopback backend; both endpoints and synthetic wire in one process; kernel TCP entry replaces TUN terminator; wire=" + (UsePooledWire ? "pooled" : "legacy") + "; window=" + FlowWindowBytes + "; relay=" + RelayBufferBytes + "; copy=" + CopyBufferBytes, new { appearance = appearanceStats, streamCore = streamStats, tunnel = tunnelStats });
+                "local kernel TCP listener entry -> one appearance stream + one StreamCore TLS1.3/TS1Q -> TunnelCore shared session admitted -> one TcpExit flow -> loopback backend; both endpoints and synthetic wire in one process; kernel TCP entry replaces TUN terminator; wire=" + (UsePooledWire ? "pooled" : "legacy") + "; recordLook=" + UseRecordLook + "; tcpTimestamps=" + UseTcpTimestamps + "; symbol=" + SymbolBytes + "; window=" + FlowWindowBytes + "; relay=" + RelayBufferBytes + "; copy=" + CopyBufferBytes, new { appearance = appearanceStats, streamCore = streamStats, tunnel = tunnelStats });
         }
         finally
         {

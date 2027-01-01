@@ -260,7 +260,7 @@ public sealed record V2ClientConnectionResult(int Connection, int LocalPseudoPor
         await using var outgoing = new OrderedPacketSink(tun, lifetime.Token);
         await using var server = new FakeTcpStreamCoreServer(new FakeTcpAppearanceServerOptions
         {
-            ListenEndPoint = new IPEndPoint(serverIp, port), AdmissionKey = fixtures.AdmissionKey, RequireAdmission = true, EnableCover = cover,
+            ListenEndPoint = new IPEndPoint(serverIp, port), AdmissionKey = fixtures.AdmissionKey, RequireAdmission = true, EnableCover = cover, EnableTlsRecordLook = false,
         }, packet => outgoing.Enqueue(packet));
         Task pump = PumpServerChannelAsync(tun, server, lifetime.Token);
         var serverTlsOptions = new StreamCoreTlsServerOptions
@@ -494,7 +494,7 @@ public sealed record V2ClientConnectionResult(int Connection, int LocalPseudoPor
         await using var outgoing = new OrderedPacketSink(tun, lifetime.Token);
         await using var appearance = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions
         {
-            LocalAddress = localIp, ServerEndPoint = serverEndPoint, AdmissionKey = admissionKey, SynRetryMs = 200, MaxSynAttempts = 6,
+            LocalAddress = localIp, ServerEndPoint = serverEndPoint, AdmissionKey = admissionKey, EnableTlsRecordLook = false, SendSynAdmissionToken = true, SynRetryMs = 200, MaxSynAttempts = 6,
         }, packet => outgoing.Enqueue(packet));
         var relayChannel = new AppearanceTransparentChannel(tun, appearance, outgoing, serverIp, port, interceptIp, interceptPort);
         await using var frontEnd = new TransparentTcpFrontEnd(relayChannel, new FastTcpOptions());

@@ -40,23 +40,32 @@ public sealed class FakeTcpStreamCoreServer : IAsyncDisposable
     private Exception? _lastHandshakeError;
 
     public FakeTcpStreamCoreServer(FakeTcpAppearanceServerOptions options, Action<byte[]> sendPacket,
-        StreamCoreHandshakeServerOptions? handshakeOptions = null)
-        : this(options, sendPacket, null, handshakeOptions)
+        StreamCoreHandshakeServerOptions? handshakeOptions = null, ProtocolConfig? protocolConfig = null)
+        : this(options, sendPacket, null, handshakeOptions, protocolConfig)
     {
     }
 
     /// <summary>Creates a server whose appearance endpoints use pooled packet buffers and an inline span sink.</summary>
     public FakeTcpStreamCoreServer(FakeTcpAppearanceServerOptions options, IFakeTcpPacketSink packetSink,
-        StreamCoreHandshakeServerOptions? handshakeOptions = null)
-        : this(options, null, packetSink, handshakeOptions)
+        StreamCoreHandshakeServerOptions? handshakeOptions = null, ProtocolConfig? protocolConfig = null)
+        : this(options, null, packetSink, handshakeOptions, protocolConfig)
     {
     }
 
     private FakeTcpStreamCoreServer(FakeTcpAppearanceServerOptions options, Action<byte[]>? sendPacket,
-        IFakeTcpPacketSink? packetSink, StreamCoreHandshakeServerOptions? handshakeOptions)
+        IFakeTcpPacketSink? packetSink, StreamCoreHandshakeServerOptions? handshakeOptions, ProtocolConfig? protocolConfig)
     {
         ArgumentNullException.ThrowIfNull(options);
         if (sendPacket is null && packetSink is null) throw new ArgumentNullException(nameof(packetSink));
+        if (protocolConfig is not null && options.EnableTlsRecordLook)
+        {
+            // Fast-fail before any handshake packet is accepted: a 1412-byte symbol would exceed the IPv6 MTU
+            // once the 5-byte TLS record header and IP/TCP headers are added.
+            FakeTcpStreamCoreGeometry.ValidateForRecordLook(protocolConfig,
+                options.ListenEndPoint.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6,
+                options.EnableTcpTimestamps, options.MtuBytes);
+        }
+        ProtocolConfig = protocolConfig;
         _pendingHandshakeTimeoutMs = (handshakeOptions ?? new StreamCoreHandshakeServerOptions()).PendingHandshakeTimeoutMs;
         _appearance = sendPacket is not null
             ? new FakeTcpAppearanceServer(options, sendPacket)
@@ -69,6 +78,8 @@ public sealed class FakeTcpStreamCoreServer : IAsyncDisposable
 
     public FakeTcpAppearanceServer Appearance => _appearance;
     public StreamCoreHandshakeServer HandshakeServer => _handshake;
+    /// <summary>Optional StreamCore protocol config validated against the record-look geometry at construction; pass it to the TLS session factory.</summary>
+    public ProtocolConfig? ProtocolConfig { get; }
     public long HandshakeDroppedDatagrams => Interlocked.Read(ref _handshakeDrops);
     /// <summary>Accept frames resent in response to duplicate valid-cookie Hello retransmissions while pending.</summary>
     public long HandshakeAcceptReplays => Interlocked.Read(ref _handshakeAcceptReplays);
@@ -165,7 +176,7 @@ public sealed class FakeTcpStreamCoreServer : IAsyncDisposable
     /// and answered with the identical signed Accept payload; any other datagram is the first post-handshake data and
     /// completes the replay window, then continues into the transport FIFO untouched.
     /// </summary>
-    private bool InterceptDataPacket(FakeTcpAppearanceSessionTransport transport, ReadOnlyMemory<byte> payload)
+    private bool InterceptDataPacket(FakeTcpAppearanceSessionTransport transport, ReadOnlySpan<byte> payload)
     {
         if (Volatile.Read(ref _replayCount) == 0) return false;
         byte[]? response;
@@ -173,7 +184,7 @@ public sealed class FakeTcpStreamCoreServer : IAsyncDisposable
         lock (_replaysGate)
         {
             if (!_replays.TryGetValue(transport, out AcceptReplay? replay)) return false;
-            if (!IsHelloDatagram(payload.Span))
+            if (!IsHelloDatagram(payload))
             {
                 _replays.Remove(transport);
                 Volatile.Write(ref _replayCount, _replays.Count);
