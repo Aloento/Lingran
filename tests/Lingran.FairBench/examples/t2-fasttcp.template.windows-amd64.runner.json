@@ -1,6 +1,6 @@
 {
   "name": "T2-FastTCP-template-windows-amd64-NOT-YET-RUNNABLE",
-  "description": "Schema template for the T2 FastTCP experiment entry on Windows amd64. Replace every REPLACE_* value once t2-fasttcp publishes the exact entry. Windows capture needs an elevated Administrator token plus operator-supplied WinDivert.dll/WinDivert64.sys outside git beside the exe; non-elevated WinDivertOpen fails with Win32 error 5 (recorded host limitation). Do not report WinDivert loopback/unshaped runs as WAN or gate evidence; Linux tc-netem is the primary shaped T2 matrix path. The same runner-owned setup/cleanup/trigger/stats/observations fields work on Windows; root/netns placeholders are empty/not applicable. FairBench tcp-netem shaping is Linux-only; do not present unshaped WinDivert loopback numbers as constrained-path gate evidence.",
+  "description": "Schema template for the T2 FastTCP experiment entry on Windows amd64. Replace every REPLACE_* value once t2-fasttcp publishes the exact entry. Windows capture needs an elevated Administrator token plus operator-supplied WinDivert.dll/WinDivert64.sys outside git beside the exe; non-elevated WinDivertOpen fails with Win32 error 5 (recorded host limitation). Do not report WinDivert loopback/unshaped runs as WAN or gate evidence; Linux tc-netem is the primary shaped T2 matrix path. The same runner-owned setup/cleanup/trigger/stats/observations fields work on Windows; root/netns placeholders are empty/not applicable. FairBench tcp-netem shaping is Linux-only; do not present unshaped WinDivert loopback numbers as constrained-path gate evidence. The shaping block is present with shaped=false so an unshaped Windows run is explicit in raw JSON; declare runner-owned shaping metadata only when a real constrained path exists.",
   "template": true,
   "targetHost": "{exitHost}",
   "server": {
@@ -104,5 +104,18 @@
   "evidenceFiles": [
     "{runDir}/REPLACE_WITH_EXTRA_T2_EVIDENCE.json"
   ],
-  "files": []
+  "files": [],
+  "shaping": {
+    "owner": "none",
+    "kind": "none",
+    "shaped": false,
+    "topology": "",
+    "description": "Unshaped Windows WinDivert template by default. If an elevated runner later provides its own constrained path, declare owner=runner, shaped=true, kind, topology, commands, kernelSoftirqCpuExcluded and cpuAccounting and run FairBench with --transport-shape none.",
+    "commands": [],
+    "limitations": [
+      "FairBench tcp-netem shaping is Linux-only; do not present unshaped WinDivert loopback numbers as constrained-path or gate evidence"
+    ],
+    "kernelSoftirqCpuExcluded": null,
+    "cpuAccounting": ""
+  }
 }

@@ -1021,7 +1021,12 @@ with goodput-based automatic switching/failback between UDP and fake-TCP. `t2-fa
 experiment entry is not wired into the product CLI yet: its planned entry is `Lingran.FastTcp.Experiment` with Linux
 TUN server/client in an isolated netns/veth+TUN (root or preset netns) and a Windows WinDivert experimental path
 (operator-supplied `WinDivert.dll`/`WinDivert64.sys` beside the exe plus an elevated Administrator token). The shared
-switch core only switches new flows; observations come from runner stats JSON plus explicit log markers. No T2
+switch core only switches new flows; observations come from runner stats JSON plus explicit log markers.
+`t2-fasttcp` further clarified that the current slice is an isolated echo/cover/TLS1.3+TS1Q lab harness (not the
+product CLI/SOCKS entry yet), still being validated on `172.16.0.137`, and that its carrier experiment requires a
+runner-created isolated netns/veth/TUN topology (two netns each with TUN + veth, or an existing root host topology);
+it cannot run inside FairBench's default lo+dummy netns. The generic runner-owned shaping metadata below was added for
+that workflow. No T2
 throughput, switch, fallback or gate result exists yet and no T2 number belongs in a comparison table until its
 executable slice runs through this adapter.
 
@@ -1041,6 +1046,7 @@ sections 2-3. The adapter below reads everything runner-specific from a runner J
 | `observations.client` / `observations.server` | List of `{name, pattern, regex, ignoreCase, required}` watches over timestamped captured logs. Each match records count, first/last elapsed ms and line occurrences (up to 200 per pattern, then `truncated`). Any missing required watch invalidates the run. |
 | `stats` | `clientPath` and `serverPath` (placeholders allowed), `waitSeconds`, `fields` mapping output names to dotted/bracket JSON paths (for example `session.carrier`, `session.transitions[0].to`), and `requiredFields`. The report keeps each raw JSON, mapped values, SHA-256 and missing-field list; a required field missing from both client and server invalidates the run. |
 | `evidenceFiles` | Additional runner-produced files captured after cleanup: JSON is embedded, text up to 1 MiB is included, binary files get length/SHA-256 only. |
+| `shaping` | Runner-owned external shaping/topology declaration: `{owner: "runner"|"none", kind, shaped, topology, description, commands, limitations, kernelSoftirqCpuExcluded, cpuAccounting}`. When `shaped=true` validation requires `owner=runner`, non-empty `kind`/`topology`/`commands`, explicit `kernelSoftirqCpuExcluded` true/false and a non-empty `cpuAccounting` note; it also requires `--transport-shape none` and rejects combining it with FairBench's own UDP shaper or `tcp-netem` (no double shaping). Raw report then sets `config.shaped=true`, `config.shapingOwner=runner:<kind>`, `config.fairbenchShapingActive=false`, keeps `config.shaper`/`config.netem` null and adds top-level `runnerShaping` with declared and placeholder-resolved commands, limitations, `processCpuNote` and `kernelSoftirqCpuExcluded`; `cpu.accounting` appends the declared softirq/CPU caveat. Actual setup/trigger/cleanup command processes and logs remain in `runnerAux`/`evidenceFiles`; inspect them and tc state before citing a shaped result. |
 | placeholders | Existing tokens plus `{reverseLossPct}`, `{queueKiB}`, `{halfRttMs}`, `{netemQueuePackets}`, `{netns}` (current isolated netns name in inner `tcp-netem` mode), `{transportShape}`. Commands and env values are substituted; env values are never written to the report, only env names. |
 
 The raw report adds top-level `runnerAux` (`setup`, `cleanup`, `cleanupErrors`, `triggers`, `triggerErrors`),
@@ -1051,8 +1057,9 @@ fields are unchanged. `observations`/`stats`/`evidenceFiles` stay empty/null for
 
 - `examples/t2-fasttcp.template.linux-x64.runner.json` and
   `examples/t2-fasttcp.template.windows-amd64.runner.json` are schema templates, **not runnable runners**: every
-  executable, arg, readiness regex, stats path and stats field path begins with `REPLACE_WITH_`. They document Linux
-  root netns/veth/TUN setup+cleanup, Windows elevated WinDivert prerequisites, regex readiness, stats field mapping
+  executable, arg, readiness regex, stats path, stats field path and shaping metadata begins with `REPLACE_WITH_`.
+  They document Linux root netns/veth/TUN setup+cleanup with `shaping.shaped=true` runner-owned tc-netem metadata,
+  Windows elevated WinDivert prerequisites with `shaping.shaped=false` by default, regex readiness, stats field mapping
   for `carrier/state/goodputMbps/loss/retrans/srttMs/cwndBytes/upstreamBytes/downstreamBytes/selectionReason/transitions`,
   required switch/failback log watches, trigger and evidence-file capture. Tests load both templates and verify the
   generic adapter schema; they do not claim a T2 entry exists.
@@ -1077,7 +1084,10 @@ fields are unchanged. `observations`/`stats`/`evidenceFiles` stay empty/null for
   committed) was driven through `--arm proxy --transport-shape none` with setup/cleanup flags, regex readiness, two
   scheduled triggers, required switch/failback observations, nested stats mapping, `stopLine` flush and evidence
   capture. Raw `tmp/t2-adapter-smoke/result.json` had `valid=true`, exact 8,388,608 bytes and SHA-256 match, mapped
-  stats and both trigger/observation events. This validates the adapter mechanics only, not FastTCP or any shaping.
+  stats and both trigger/observation events. A second scratch runner declaring `shaping` metadata produced
+  `config.shaped=true`, `shapingOwner=runner:tc-netem`, placeholder-resolved command text, `runnerShaping` and the
+  appended CPU caveat; combining that runner with `--transport-shape udp` was rejected as double shaping. This
+  validates the adapter/metadata mechanics only, not FastTCP or any real shaping.
 - `t2-fasttcp` will send the exact command/args/JSON schema with its first runnable slice; the templates will then be
   replaced by concrete runner JSONs and no C# changes should be required unless a requested feature is missing.
 
@@ -1114,8 +1124,8 @@ releases into ignored `tmp/fair/upstream` only and are not committed.
 
 ## 19. FairBench test and schema check summary (this branch)
 
-- `dotnet test tests/Lingran.FairBench.Tests/Lingran.FairBench.Tests.csproj -c Release` passes **19/19** including
-  the generic log/observation evaluator, JSON field mapping, T2 templates, Linux x64 runner variants and all earlier
-  shaper/PKI/udp-relay tests.
+- `dotnet test tests/Lingran.FairBench.Tests/Lingran.FairBench.Tests.csproj -c Release` passes **20/20** including
+  the generic log/observation evaluator, JSON field mapping, runner-owned shaping validation, T2 templates, Linux x64
+  runner variants and all earlier shaper/PKI/udp-relay tests.
 - No product binaries, upstream sources/binaries or generated benchmark outputs are tracked; all staged artifacts
   and raw logs stay under ignored `tmp/`.

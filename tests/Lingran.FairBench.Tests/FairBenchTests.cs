@@ -669,7 +669,49 @@ public sealed class FairBenchTests
             Assert.NotEmpty(spec.EvidenceFiles);
             Assert.Equal(linux, spec.Setup.Count > 0);
             Assert.Equal(linux, spec.Cleanup.Count > 0);
+            Assert.Equal(linux, spec.Shaping.Shaped);
+            if (linux)
+            {
+                Assert.Equal("runner", spec.Shaping.Owner);
+                Assert.Equal("tc-netem", spec.Shaping.Kind);
+                Assert.True(spec.Shaping.KernelSoftirqCpuExcluded);
+                Assert.NotEmpty(spec.Shaping.Commands);
+                Assert.Contains("REPLACE_WITH_", spec.Shaping.Topology);
+                Assert.Contains("REPLACE_WITH_", spec.Shaping.CpuAccounting);
+                Assert.NotEmpty(spec.Shaping.Limitations);
+            }
+            else
+            {
+                Assert.Equal("none", spec.Shaping.Owner);
+                Assert.Null(spec.Shaping.KernelSoftirqCpuExcluded);
+                Assert.Empty(spec.Shaping.Commands);
+            }
         }
+    }
+
+    [Fact]
+    public void RunnerShapingValidation_RequiresExplicitMetadataAndRejectsDoubleShaping()
+    {
+        RunnerShaping valid = new()
+        {
+            Owner = "runner",
+            Kind = "tc-netem",
+            Shaped = true,
+            Topology = "two netns each with TUN plus veth pair",
+            Commands = new List<string> { "tc qdisc add dev lfair0 root netem delay 10ms" },
+            KernelSoftirqCpuExcluded = true,
+            CpuAccounting = "endpoint processes included; kernel softirq excluded",
+        };
+        RunnerShapingValidation.Validate(valid, false);
+        Assert.Throws<ArgumentException>(() => RunnerShapingValidation.Validate(valid, true));
+        Assert.Throws<ArgumentException>(() => RunnerShapingValidation.Validate(new RunnerShaping { Shaped = true, Owner = "none", Kind = "tc-netem", Topology = "x", Commands = new List<string> { "cmd" }, KernelSoftirqCpuExcluded = true, CpuAccounting = "x" }, false));
+        Assert.Throws<ArgumentException>(() => RunnerShapingValidation.Validate(new RunnerShaping { Shaped = true, Owner = "runner", Kind = "none", Topology = "x", Commands = new List<string> { "cmd" }, KernelSoftirqCpuExcluded = true, CpuAccounting = "x" }, false));
+        Assert.Throws<ArgumentException>(() => RunnerShapingValidation.Validate(new RunnerShaping { Shaped = true, Owner = "runner", Kind = "tc-netem", Topology = "", Commands = new List<string> { "cmd" }, KernelSoftirqCpuExcluded = true, CpuAccounting = "x" }, false));
+        Assert.Throws<ArgumentException>(() => RunnerShapingValidation.Validate(new RunnerShaping { Shaped = true, Owner = "runner", Kind = "tc-netem", Topology = "x", Commands = new List<string>(), KernelSoftirqCpuExcluded = true, CpuAccounting = "x" }, false));
+        Assert.Throws<ArgumentException>(() => RunnerShapingValidation.Validate(new RunnerShaping { Shaped = true, Owner = "runner", Kind = "tc-netem", Topology = "x", Commands = new List<string> { "cmd" }, KernelSoftirqCpuExcluded = null, CpuAccounting = "x" }, false));
+        Assert.Throws<ArgumentException>(() => RunnerShapingValidation.Validate(new RunnerShaping { Shaped = true, Owner = "runner", Kind = "tc-netem", Topology = "x", Commands = new List<string> { "cmd" }, KernelSoftirqCpuExcluded = true, CpuAccounting = "" }, false));
+        Assert.Throws<ArgumentException>(() => RunnerShapingValidation.Validate(new RunnerShaping { Shaped = false, Owner = "runner", Kind = "tc-netem" }, false));
+        RunnerShapingValidation.Validate(new RunnerShaping { Shaped = false, Owner = "none", Kind = "none" }, false);
     }
 
     private static string ResolveConfigPlaceholders(string content) =>

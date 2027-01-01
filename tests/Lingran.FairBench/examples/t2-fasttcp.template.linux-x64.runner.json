@@ -1,6 +1,6 @@
 {
   "name": "T2-FastTCP-template-linux-x64-NOT-YET-RUNNABLE",
-  "description": "Schema template for the T2 FastTCP experiment entry (t2-fasttcp). Replace every REPLACE_* value with the exact executable, args, readiness regex, setup/cleanup/trigger commands and stats paths once the experiment CLI lands. FairBench --arm proxy supplies the SOCKS5 byte stream, exact byte/SHA-256 validation, goodput/p95/CPU accounting and report; this template is not a runnable claim. Linux requires root for the runner-provided netns/veth/TUN/tc-netem setup; no WinDivert is used on Linux. Setup/cleanup/trigger args and server/client env support placeholders including {runDir}, {upstreamDir}, {serverPort}, {proxyPort}, {socksPort}, {targetPort}, {exitHost}, {mbps}, {rttMs}, {halfRttMs}, {lossPct}, {reverseLossPct}, {queueKiB}, {netemQueuePackets}, {netns}, {transportShape}, {seed}, {credential}. Prefer FairBench --transport-shape tcp-netem inside its isolated netns when possible so the raw report records netem commands and excludes kernel softirq CPU; if runner-owned netns/veth/TUN+tc is required, keep all commands in setup/cleanup/trigger logs and state the shaping ownership and excluded kernel CPU in the report.",
+  "description": "Schema template for the T2 FastTCP experiment entry (t2-fasttcp). Replace every REPLACE_* value with the exact executable, args, readiness regex, setup/cleanup/trigger commands and stats paths once the experiment CLI lands. FairBench --arm proxy supplies the SOCKS5 byte stream, exact byte/SHA-256 validation, goodput/p95/CPU accounting and report; this template is not a runnable claim. Linux requires root for the runner-provided netns/veth/TUN/tc-netem setup; no WinDivert is used on Linux. Setup/cleanup/trigger args and server/client env support placeholders including {runDir}, {upstreamDir}, {serverPort}, {proxyPort}, {socksPort}, {targetPort}, {exitHost}, {mbps}, {rttMs}, {halfRttMs}, {lossPct}, {reverseLossPct}, {queueKiB}, {netemQueuePackets}, {netns}, {transportShape}, {seed}, {credential}. Prefer FairBench --transport-shape tcp-netem inside its isolated netns when possible so the raw report records netem commands and excludes kernel softirq CPU; if runner-owned netns/veth/TUN+tc is required, keep all commands in setup/cleanup/trigger logs and state the shaping ownership and excluded kernel CPU in the report. The shaping block declares runner-owned topology/tc-netem metadata so config.shaped=true, config.shapingOwner=runner:tc-netem and top-level runnerShaping honestly state ownership and the softirq CPU caveat; it is rejected if combined with FairBench shaper/netem (pass --transport-shape none).",
   "template": true,
   "targetHost": "{exitHost}",
   "server": {
@@ -133,5 +133,20 @@
   "evidenceFiles": [
     "{runDir}/REPLACE_WITH_EXTRA_T2_EVIDENCE.json"
   ],
-  "files": []
+  "files": [],
+  "shaping": {
+    "owner": "runner",
+    "kind": "tc-netem",
+    "shaped": true,
+    "topology": "REPLACE_WITH_ISOLATED_NETNS_VETH_TUN_TOPOLOGY e.g. two network namespaces, each with a TUN device and a veth pair; root required",
+    "description": "Runner-owned tc-netem shaping on runner-created isolated netns/veth/TUN topology (FairBench cannot use its default lo+dummy netns for T2). Run FairBench with --transport-shape none; combining this declaration with FairBench's own UDP shaper or tcp-netem is rejected by validation.",
+    "commands": [
+      "REPLACE_WITH_RUNNER_TC_NETEM_COMMANDS using placeholders such as {rttMs}, {halfRttMs}, {lossPct}, {reverseLossPct}, {mbps}, {queueKiB}, {netemQueuePackets}, {seed}; list every tc qdisc/filter/change command here and keep actual outputs in evidenceFiles"
+    ],
+    "limitations": [
+      "REPLACE_WITH_SHAPING_LIMITATIONS: kernel netem softirq CPU is outside process counters; kernel PRNG loss is not seed-controlled; payload seed only controls application bytes"
+    ],
+    "kernelSoftirqCpuExcluded": true,
+    "cpuAccounting": "REPLACE_WITH_CPU_ACCOUNTING_NOTE: state which endpoint/shaper/helper processes are included, that runner-owned tc/netem commands are recorded under runnerAux/evidenceFiles, and that kernel softirq/qdisc CPU is excluded when kernelSoftirqCpuExcluded=true"
+  }
 }

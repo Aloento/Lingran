@@ -608,6 +608,8 @@ public static partial class RunCommand
         ChildProcess? shaper = null, serverProcess = null, clientProcess = null;
         RunnerSpec? runnerSpec = null;
         PlaceholderMap? runnerPlaceholders = null;
+        bool runnerShapingShaped = false;
+        Dictionary<string, object?>? runnerShapingReport = null;
         List<object> setupResults = new(), cleanupResults = new(), triggerResults = new();
         List<string> cleanupErrors = new(), triggerErrors = new();
         object triggerSync = new();
@@ -619,6 +621,7 @@ public static partial class RunCommand
             {
                 RunnerSpec spec = RunnerSpec.Load(runnerPath!);
                 runnerSpec = spec;
+                RunnerShapingValidation.Validate(spec.Shaping, shaped);
                 runnerName = spec.Name;
                 runnerMultiEndpoint = spec.MultiEndpoint;
                 var placeholders = new PlaceholderMap();
@@ -691,6 +694,25 @@ public static partial class RunCommand
                     if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
                     File.WriteAllText(path, placeholders.Substitute(file.Content), new UTF8Encoding(false));
                     writtenFiles.Add(path);
+                }
+                if (spec.Shaping.Shaped || !spec.Shaping.Owner.Equals("none", StringComparison.OrdinalIgnoreCase)
+                    || !spec.Shaping.Kind.Equals("none", StringComparison.OrdinalIgnoreCase) || spec.Shaping.Commands.Count > 0)
+                {
+                    runnerShapingShaped = spec.Shaping.Shaped;
+                    runnerShapingReport = new Dictionary<string, object?>
+                    {
+                        ["owner"] = spec.Shaping.Owner,
+                        ["kind"] = spec.Shaping.Kind,
+                        ["shaped"] = spec.Shaping.Shaped,
+                        ["topology"] = spec.Shaping.Topology,
+                        ["description"] = spec.Shaping.Description,
+                        ["declaredCommands"] = spec.Shaping.Commands.ToList(),
+                        ["resolvedCommands"] = spec.Shaping.Commands.Select(placeholders.Substitute).ToList(),
+                        ["limitations"] = spec.Shaping.Limitations.ToList(),
+                        ["kernelSoftirqCpuExcluded"] = spec.Shaping.KernelSoftirqCpuExcluded,
+                        ["cpuAccounting"] = spec.Shaping.CpuAccounting,
+                        ["processCpuNote"] = "Runner-declared shaping is outside FairBench's own UDP shaper/tc-netem: FairBench did not create or tear down this topology and its kernel softirq CPU is not visible in these process counters. Setup/trigger/cleanup command processes and logs are recorded under runnerAux and evidenceFiles; inspect those and runner tc state before citing a shaped result.",
+                    };
                 }
                 setupResults = await RunSetupAsync(spec, placeholders, upstreamDir, runDir).ConfigureAwait(false);
 
@@ -1108,10 +1130,16 @@ public static partial class RunCommand
                 });
             }
         }
+        string cpuAccountingText = "Delta of process user+kernel CPU (OS process counters via Process.TotalProcessorTime: Windows GetProcessTimes, Linux procfs clock ticks) between the warmup-boundary completion snapshot and the final-chunk completion snapshot. total = endpoint proxy processes + shaper process + bench harness; nothing is hidden. For arm=streamcore the generator and receiver are inside the streamcore client/server processes and bench is orchestration/polling; for arm=proxy the bench also contains the TCP generator/target; for arm=direct the bench is generator+target. For --transport-shape tcp-netem no userspace shaper process exists: tc/netem work runs in kernel softirq, is not attributed to any process here and is excluded from total; endpoint and harness processes are still included. Counters include loopback kernel UDP/TCP handling, i.e. they are inclusive process CPU, not per-byte protocol CPU.";
+        if (arm == "proxy" && runnerShapingShaped && runnerShapingReport is not null)
+        {
+            string excludedText = runnerShapingReport["kernelSoftirqCpuExcluded"] is bool excluded ? (excluded ? "true" : "false") : "unspecified";
+            cpuAccountingText += " Runner-declared external shaping (owner=" + runnerShapingReport["owner"] + ", kind=" + runnerShapingReport["kind"] + ", kernelSoftirqCpuExcluded=" + excludedText + "): " + runnerShapingReport["cpuAccounting"] + " FairBench did not create this shaping path; setup/trigger/cleanup command processes and logs are recorded under runnerAux and evidenceFiles, and kernel softirq/qdisc work is not attributed to any process here.";
+        }
         var cpuDict = new Dictionary<string, object?>
         {
             ["available"] = cpuAvailable,
-            ["accounting"] = "Delta of process user+kernel CPU (OS process counters via Process.TotalProcessorTime: Windows GetProcessTimes, Linux procfs clock ticks) between the warmup-boundary completion snapshot and the final-chunk completion snapshot. total = endpoint proxy processes + shaper process + bench harness; nothing is hidden. For arm=streamcore the generator and receiver are inside the streamcore client/server processes and bench is orchestration/polling; for arm=proxy the bench also contains the TCP generator/target; for arm=direct the bench is generator+target. For --transport-shape tcp-netem no userspace shaper process exists: tc/netem work runs in kernel softirq, is not attributed to any process here and is excluded from total; endpoint and harness processes are still included. Counters include loopback kernel UDP/TCP handling, i.e. they are inclusive process CPU, not per-byte protocol CPU.",
+            ["accounting"] = cpuAccountingText,
             ["windowStartSnapshot"] = cpuStart,
             ["windowEndSnapshot"] = cpuEnd,
             ["processes"] = cpuProcesses,
@@ -1132,6 +1160,8 @@ public static partial class RunCommand
             } : null,
         };
 
+        bool effectiveShaped = arm != "direct" && (shaped || (arm == "proxy" && runnerShapingShaped));
+        string shapingOwner = arm == "direct" ? "none" : tcpNetem ? "fairbench-tc-netem" : shaped ? "fairbench-udp-shaper" : runnerShapingShaped ? "runner:" + (runnerShapingReport?["kind"] ?? "declared") : "none";
         var configDict = new Dictionary<string, object?>
         {
             ["arm"] = arm,
@@ -1149,7 +1179,9 @@ public static partial class RunCommand
             ["mbpsBidirectional"] = mbps,
             ["queueKiB"] = queueKiB,
             ["timeoutSeconds"] = timeoutSeconds,
-            ["shaped"] = shaped,
+            ["shaped"] = effectiveShaped,
+            ["fairbenchShapingActive"] = shaped,
+            ["shapingOwner"] = shapingOwner,
             ["transportShape"] = arm == "proxy" ? transportShape : null,
             ["multiEndpoint"] = arm == "proxy" && runnerMultiEndpoint && shaped && !tcpNetem,
             ["shaper"] = shaped && !tcpNetem ? "Lingran.FairBench shaper: UDP payload relay, forward loss only unless reverse-loss-pct set, byte-serialization bandwidth cap and RTT/2 propagation each way, bounded in-system buffer" : null,
@@ -1199,6 +1231,7 @@ public static partial class RunCommand
             ["netem"] = netemInfo,
             ["streamCore"] = streamCoreInfo,
             ["upstream"] = upstreamInfo,
+            ["runnerShaping"] = runnerShapingReport,
             ["runnerAux"] = new Dictionary<string, object?>
             {
                 ["setup"] = setupResults,

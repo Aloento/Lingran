@@ -29,6 +29,8 @@ public sealed class RunnerSpec
     public RunnerStats Stats { get; set; } = new();
     /// <summary>Additional runner-produced evidence files (JSON, text or binary) captured after the run; paths support placeholders and are relative to runDir when not rooted.</summary>
     public List<string> EvidenceFiles { get; set; } = new();
+    /// <summary>Runner-declared external shaping/topology metadata (for example isolated netns/veth/TUN + tc-netem). Use with --transport-shape none; never combined with FairBench's own shaper/netem.</summary>
+    public RunnerShaping Shaping { get; set; } = new();
 
     public static RunnerSpec Load(string path)
     {
@@ -63,6 +65,9 @@ public sealed class RunnerSpec
         spec.Stats ??= new();
         spec.Stats.Fields ??= new(StringComparer.Ordinal);
         spec.Stats.RequiredFields ??= new();
+        spec.Shaping ??= new();
+        spec.Shaping.Commands ??= new();
+        spec.Shaping.Limitations ??= new();
         NormalizeProcess(spec.Server);
         NormalizeProcess(spec.Client);
     }
@@ -83,6 +88,58 @@ public sealed class RunnerSetup
     public Dictionary<string, string> Env { get; set; } = new(StringComparer.Ordinal);
     /// <summary>Command timeout; a timed-out command is terminated with its process tree.</summary>
     public double TimeoutSeconds { get; set; } = 60;
+}
+
+/// <summary>Runner-owned shaping/topology declaration so raw JSON never presents runner-shaped runs as unshaped.</summary>
+public sealed class RunnerShaping
+{
+    /// <summary>"none" (no runner shaping declared) or "runner" (runner owns the shaping path).</summary>
+    public string Owner { get; set; } = "none";
+    /// <summary>Shaping kind, for example "tc-netem".</summary>
+    public string Kind { get; set; } = "none";
+    public bool Shaped { get; set; }
+    public string Topology { get; set; } = "";
+    public string Description { get; set; } = "";
+    /// <summary>Tc/netem or other shaping command lines (placeholders allowed) recorded in the report after substitution.</summary>
+    public List<string> Commands { get; set; } = new();
+    public List<string> Limitations { get; set; } = new();
+    /// <summary>Explicitly declares whether kernel qdisc/netem softirq CPU is excluded from the process CPU totals; required when Shaped is true.</summary>
+    public bool? KernelSoftirqCpuExcluded { get; set; }
+    /// <summary>Human-readable CPU accounting note for runner-owned shaping; required when Shaped is true.</summary>
+    public string CpuAccounting { get; set; } = "";
+}
+
+public static class RunnerShapingValidation
+{
+    public static void Validate(RunnerShaping? shaping, bool fairBenchShapingActive)
+    {
+        if (shaping is null) return;
+        string owner = (shaping.Owner ?? "").Trim();
+        string kind = (shaping.Kind ?? "").Trim();
+        if (owner.Length == 0) owner = "none";
+        if (!owner.Equals("none", StringComparison.OrdinalIgnoreCase) && !owner.Equals("runner", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("shaping.owner must be 'none' or 'runner'");
+        if (!shaping.Shaped)
+        {
+            if (owner.Equals("runner", StringComparison.OrdinalIgnoreCase) && kind.Length > 0 && !kind.Equals("none", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("shaping.owner=runner with kind='" + kind + "' requires shaping.shaped=true (declare an unshaped runner as owner=none/kind=none/shaped=false)");
+            return;
+        }
+        if (!owner.Equals("runner", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("shaping.shaped=true requires shaping.owner='runner'");
+        if (fairBenchShapingActive)
+            throw new ArgumentException("runner-declared shaping requires --transport-shape none; it cannot be combined with FairBench's UDP shaper or tcp-netem");
+        if (kind.Length == 0 || kind.Equals("none", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("shaping.kind must name the runner-owned shaping method when shaped=true");
+        if (string.IsNullOrWhiteSpace(shaping.Topology))
+            throw new ArgumentException("shaping.topology must describe the isolated namespace/veth/TUN or host topology when shaped=true");
+        if (shaping.Commands is null || shaping.Commands.Count == 0 || shaping.Commands.Any(string.IsNullOrWhiteSpace))
+            throw new ArgumentException("shaping.commands must declare at least one non-empty shaping command when shaped=true");
+        if (shaping.KernelSoftirqCpuExcluded is null)
+            throw new ArgumentException("shaping.kernelSoftirqCpuExcluded must be explicitly true or false when shaped=true");
+        if (string.IsNullOrWhiteSpace(shaping.CpuAccounting))
+            throw new ArgumentException("shaping.cpuAccounting must explain how runner-owned shaping CPU is accounted or excluded when shaped=true");
+    }
 }
 
 public sealed class RunnerTrigger
