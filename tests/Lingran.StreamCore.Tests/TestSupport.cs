@@ -37,8 +37,10 @@ internal static class TestSupport
         CloseTimeoutMs = 800,
     };
 
-    public static ProtocolConfig LoopbackConfig(int coreCount = 64, int tailFlushMs = 2, int maxSendBytes = 4 << 20, int maxReceiveBytes = 4 << 20, long flowWindowBytes = 32L << 20, int keepAliveMs = 20) => new()
+    public static ProtocolConfig LoopbackConfig(int coreCount = 64, int tailFlushMs = 2, int maxSendBytes = 4 << 20, int maxReceiveBytes = 4 << 20, long flowWindowBytes = 32L << 20, int keepAliveMs = 20, bool enableWireV3 = true, bool enableSharedBatchReceive = true) => new()
     {
+        EnableWireV3 = enableWireV3,
+        EnableSharedBatchReceive = enableSharedBatchReceive,
         AdaptiveParity = true,
         AdaptiveMaxBaseParityRows = 20,
         K = coreCount,

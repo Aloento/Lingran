@@ -38,7 +38,7 @@ internal delegate int SessionSendBatchDelegate(IPEndPoint remoteEndPoint, IReadO
 /// or fail closed after close; nothing is silently dropped. Close/dispose is idempotent, releases queued buffers, wakes
 /// blocked receivers/senders with <see cref="ObjectDisposedException"/> and makes later calls fail instead of hanging.
 /// </summary>
-public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTransport, IStreamCoreSyncSendTransport
+public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTransport, IStreamCoreSyncSendTransport, IStreamCoreSyncBatchReceiveTransport
 {
     internal delegate ValueTask SessionSendDelegate(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken);
     private const int MaxOutboundBatch = 32;
@@ -81,6 +81,7 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
 
     private bool _closed;
     private int _waiters;
+    private int _blockingWaiters;
     private TaskCompletionSource? _waiterSignal;
     private int _queuedDatagrams;
     private int _queuedBytes;
@@ -227,9 +228,87 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
                 signal = _waiterSignal;
                 _waiterSignal = null;
             }
+            if (_blockingWaiters > 0) Monitor.PulseAll(_gate);
         }
         signal?.TrySetResult();
         return InboundEnqueueResult.Enqueued;
+    }
+
+    /// <summary>Synchronous zero-copy batched receive for the session receive thread. Blocks on the bounded inbound
+    /// queue until at least one datagram is available, then moves up to destination.Length queued datagrams (FIFO,
+    /// including whatever arrived while the caller was processing the previous batch) into destination without copying
+    /// the payload. Every returned entry is a lease on a pooled buffer that the caller must release exactly once via
+    /// <see cref="Release"/> (or <see cref="StreamCoreInboundDatagram.Release"/>). Same FIFO, byte accounting and close
+    /// semantics as ReceiveAsync. Not used on any product path (see the interface remarks).</summary>
+    public int ReceiveBatch(StreamCoreInboundDatagram[] destination, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        if (destination.Length == 0) throw new ArgumentException("Destination must hold at least one datagram.", nameof(destination));
+        cancellationToken.ThrowIfCancellationRequested();
+        // Fast path: data already queued (or closed) needs no cancellation registration at all.
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            if (_queue.Count > 0) return DrainBatchLocked(destination);
+        }
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // A blocked Monitor.Wait does not observe the token by itself: register a pulse so Cancel wakes the
+            // waiter, then re-check the queue/cancellation under the lock (registration happens before the check so a
+            // cancellation racing with the check cannot be lost). Dispose the registration only after releasing _gate
+            // because Dispose waits for a running callback, which itself takes _gate.
+            CancellationTokenRegistration registration = cancellationToken.CanBeCanceled
+                ? cancellationToken.UnsafeRegister(static state => ((StreamCoreSessionDatagramTransport)state!).PulseBlockedReceivers(), this)
+                : default;
+            try
+            {
+                lock (_gate)
+                {
+                    ObjectDisposedException.ThrowIf(_closed, this);
+                    if (_queue.Count > 0) return DrainBatchLocked(destination);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    _blockingWaiters++;
+                    try { Monitor.Wait(_gate); }
+                    finally { _blockingWaiters--; }
+                    ObjectDisposedException.ThrowIf(_closed, this);
+                    if (_queue.Count > 0) return DrainBatchLocked(destination);
+                }
+            }
+            finally
+            {
+                registration.Dispose();
+            }
+        }
+    }
+
+    private void PulseBlockedReceivers()
+    {
+        lock (_gate) Monitor.PulseAll(_gate);
+    }
+
+    private int DrainBatchLocked(StreamCoreInboundDatagram[] destination)
+    {
+        int count = 0;
+        long bytes = 0;
+        while (count < destination.Length && _queue.Count > 0)
+        {
+            InboundItem item = _queue.Dequeue();
+            _queuedDatagrams--;
+            _queuedBytes -= item.Length;
+            destination[count++] = new StreamCoreInboundDatagram(this, item.Buffer!, item.Length);
+            bytes += item.Length;
+        }
+        Interlocked.Add(ref _dequeuedDatagrams, count);
+        Interlocked.Add(ref _dequeuedBytes, bytes);
+        return count;
+    }
+
+    /// <summary>Returns the pooled buffer behind a lease from <see cref="ReceiveBatch"/> to the shared pool.</summary>
+    public void Release(StreamCoreInboundDatagram datagram)
+    {
+        byte[]? buffer = datagram.Buffer;
+        if (buffer is not null) ArrayPool<byte>.Shared.Return(buffer);
     }
 
     public async ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken)
@@ -390,6 +469,7 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
                 _queuedBytes = 0;
                 signal = _waiterSignal;
                 _waiterSignal = null;
+                if (_blockingWaiters > 0) Monitor.PulseAll(_gate);
             }
         }
         signal?.TrySetResult();
@@ -457,10 +537,15 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
             throw new IOException("Datagram length exceeds the per-session outbound queue byte capacity.");
     }
 
-    private static bool IsControlDatagram(ReadOnlySpan<byte> datagram)
+    internal static bool IsControlDatagram(ReadOnlySpan<byte> datagram)
     {
-        if (datagram.Length < StreamCoreWire.HeaderBytes) return false;
-        if (datagram[0] != (byte)'T' || datagram[1] != (byte)'S' || datagram[2] != StreamCoreWire.Version) return false;
+        if (datagram.Length < 4 || datagram[0] != (byte)'T' || datagram[1] != (byte)'S') return false;
+        byte version = datagram[2];
+        int headerBytes;
+        if (version == StreamCoreWire.Version) headerBytes = StreamCoreWire.HeaderBytes;
+        else if (version == StreamCoreWire.Version3) headerBytes = StreamCoreWire.CompactHeaderBytes;
+        else return false;
+        if (datagram.Length < headerBytes) return false;
         byte kind = datagram[3];
         return kind == (byte)StreamCorePacketKind.Report
             || kind == (byte)StreamCorePacketKind.End

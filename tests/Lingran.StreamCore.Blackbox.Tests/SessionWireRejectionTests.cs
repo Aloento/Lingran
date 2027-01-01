@@ -70,7 +70,7 @@ public sealed class SessionWireRejectionTests
             () =>
             {
                 byte[] packet = WireTestPackets.DataPacket(id, peer, 1, 0, 0, config.SymbolBytes, (byte)config.K, (byte)config.BaseParityRows);
-                packet[2] = 3;
+                packet[2] = (byte)(StreamCoreWire.Version3 + 1);
                 return packet;
             });
         await InjectExpectAsync(

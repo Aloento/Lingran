@@ -595,7 +595,7 @@ internal sealed class StreamSender
                 return;
             }
         }
-        else if (packet.Length >= 22 && (packet[21] & WireFormat.FlagReportAuthenticated) != 0)
+        else if (WireFormat.IsReportAuthenticatedFlagged(packet))
         {
             // An authenticated-flagged report cannot be trusted by a session with no key configured.
             _reportAuthenticationFailures++;
@@ -935,23 +935,29 @@ internal sealed class StreamSender
     }
 
     public void WritePacket(in OutgoingPacket packet, Span<byte> destination)
+        => WritePacket(packet, destination, WireFormat.Version, 0);
+
+    /// <summary>Writes a packet with the negotiated wire header (v2 40-byte or v3 27-byte compact); v3 carries the
+    /// derived 8-byte session tag instead of the full session id and has an implicit payload length.</summary>
+    public void WritePacket(in OutgoingPacket packet, Span<byte> destination, byte wireVersion, ulong sessionTag)
     {
+        int headerLength = wireVersion == WireFormat.Version3 ? StreamCoreWire.CompactHeaderBytes : StreamCoreWire.HeaderBytes;
         if (packet.Kind == StreamCorePacketKind.End)
         {
-            if (destination.Length < StreamCoreWire.HeaderBytes) throw new ArgumentException("Destination buffer too small.", nameof(destination));
-            WireFormat.WriteHeader(destination, StreamCorePacketKind.End, _context, 0, 0, packet.Seq, packet.BlockId, packet.ValidAppBytes, 0, packet.DataCount, 0);
+            if (destination.Length < headerLength) throw new ArgumentException("Destination buffer too small.", nameof(destination));
+            WireFormat.WriteHeaderForVersion(destination, wireVersion, StreamCorePacketKind.End, _context, sessionTag, 0, 0, packet.Seq, packet.BlockId, packet.ValidAppBytes, 0, packet.DataCount, 0);
             return;
         }
-        if (destination.Length < _cfg.PacketWireBytes) throw new ArgumentException("Destination buffer too small.", nameof(destination));
+        if (destination.Length < headerLength + _cfg.SymbolBytes) throw new ArgumentException("Destination buffer too small.", nameof(destination));
         SenderSlot? slot = packet.Slot >= 0 ? _slots[packet.Slot] : null;
         if (slot is null || slot.Block is null) throw new InvalidOperationException("Sender slot is not active.");
-        WireFormat.WriteHeader(destination, packet.Kind, _context, 0, packet.PayloadLength, packet.Seq, packet.BlockId, packet.ValidAppBytes,
-            packet.SymbolIndex, packet.DataCount, slot.BaseRows);
+        WireFormat.WriteHeaderForVersion(destination, wireVersion, packet.Kind, _context, sessionTag, 0, packet.PayloadLength, packet.Seq, packet.BlockId,
+            packet.ValidAppBytes, packet.SymbolIndex, packet.DataCount, slot.BaseRows);
         OwnFecBlock block = slot.Block;
         ReadOnlySpan<byte> payload = packet.Kind == StreamCorePacketKind.Parity
             ? block.Parity.AsSpan(packet.SymbolIndex * block.Stride, _cfg.SymbolBytes)
             : block.Data.AsSpan(packet.SymbolIndex * block.Stride, _cfg.SymbolBytes);
-        payload.CopyTo(destination.Slice(WireFormat.HeaderBytes));
+        payload.CopyTo(destination.Slice(headerLength));
     }
 
     public double RttPercentileMs(double percentile)

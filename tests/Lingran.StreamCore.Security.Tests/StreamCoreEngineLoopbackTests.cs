@@ -169,12 +169,21 @@ public sealed class StreamCoreEngineLoopbackTests
         {
             SocketReceiveFromResult received = await sharedSocket.ReceiveFromAsync(buffer, SocketFlags.None, anyRemote, cancellationToken);
             ReadOnlySpan<byte> datagram = buffer.AsSpan(0, received.ReceivedBytes);
-            if (!StreamCoreWire.TryParsePacketInfo(datagram, out StreamCorePacketInfo info))
+            bool compact = datagram.Length >= 3 && datagram[2] == StreamCoreWire.Version3;
+            StreamCorePacketInfo info;
+            if (compact ? !StreamCoreWire.TryParsePacketInfoV3(datagram, out info) : !StreamCoreWire.TryParsePacketInfo(datagram, out info))
                 continue;
-            if (info.SessionId != sessionId)
+            if (compact)
+            {
+                // Compact v3 frames carry the derived 8-byte tag instead of the full session id and have no
+                // direction byte; this pump only relays client->server frames to the server's transport.
+                if (info.SessionTag != StreamCoreWire.DeriveSessionTag(sessionId))
+                    continue;
+            }
+            else if (info.SessionId != sessionId || info.Direction != StreamCoreRole.Initiator)
+            {
                 continue;
-            if (info.Direction != StreamCoreRole.Initiator)
-                continue;
+            }
             await transport.EnqueueAsync(datagram.ToArray(), cancellationToken);
         }
     }

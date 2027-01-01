@@ -77,6 +77,16 @@ public sealed record StreamCoreSessionStats
     public int PlanCacheCount { get; init; }
     public bool ReportAuthenticationEnabled { get; init; }
     public long ReportAuthenticationFailures { get; init; }
+    public bool PeerSupportsWireV3 { get; init; }
+    public long V3PacketsSent { get; init; }
+    public long V3PacketsReceived { get; init; }
+    /// <summary>Number of ReceiveBatch calls made by the shared-listener batch receive path.</summary>
+    public long BatchReceiveCalls { get; init; }
+    /// <summary>ReceiveBatch calls that had to wait (or polled nothing); calls - empty = batches that drained datagrams.</summary>
+    public long BatchReceiveEmptyCalls { get; init; }
+    /// <summary>Datagrams drained through the shared-listener batch receive path.</summary>
+    public long BatchReceivePackets { get; init; }
+    public int BatchReceiveMaxBatch { get; init; }
 }
 
 internal sealed class SocketDatagramTransport : IStreamCoreDatagramTransport, IStreamCoreSyncSendTransport
@@ -305,6 +315,11 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     private readonly List<int> _sendLengths = new();
     private readonly LinuxUdpBatchSocket? _batchIo;
     private readonly SocketDatagramTransport? _batchSocketTransport;
+    private const int SharedReceiveBatchSize = 32;
+    private readonly StreamCoreInboundDatagram[] _inboundScratch = new StreamCoreInboundDatagram[SharedReceiveBatchSize];
+    private static volatile bool _forceSharedReceiveFastPathForTests;
+    private long _batchReceiveCalls, _batchReceiveEmptyCalls, _batchReceivePackets;
+    private int _batchReceiveMaxBatch;
     private readonly ReportAuthentication _reportAuth = new();
     private int _pendingReportLength;
     private bool _reportPending;
@@ -312,6 +327,12 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     private bool _keepAlivePending;
     private int _pendingWarmupPackets;
     private uint _keepAliveSeq;
+    private readonly ulong _v3Tag;
+    private int _peerSupportsV3;
+    private int _v3AnnouncementsRemaining;
+    private long _lastV3AnnounceUs;
+    private long _v3PacketsSent;
+    private long _v3PacketsReceived;
     private int _stopping;
     private Task? _disposeTask;
     private long _datagramsSent, _datagramsReceived, _rejectedVersion, _rejectedForeign, _rejectedWrongDirection;
@@ -333,6 +354,8 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         if (transport is IStreamCoreFairRateRequiredTransport)
             StreamCoreFairRatePolicy.EnsureFairCapacity(_cfg);
         _context = context;
+        _v3Tag = StreamCoreWire.DeriveSessionTag(context.SessionId);
+        _v3AnnouncementsRemaining = _cfg.EnableWireV3 && _v3Tag != 0 ? 8 : 0;
         _transport = transport;
         _ownsTransport = !leaveTransportOpen;
         _writeQueue = new ByteRingBuffer(_cfg.MaxSendBufferBytes);
@@ -431,7 +454,8 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
 
     private void BuildPendingReportLocked(long nowUs)
     {
-        _pendingReportLength = _receiver.BuildReport(_pendingReport);
+        byte version = _v3Tag != 0 && Volatile.Read(ref _peerSupportsV3) != 0 ? StreamCoreWire.Version3 : StreamCoreWire.Version;
+        _pendingReportLength = _receiver.BuildReport(_pendingReport, version, _v3Tag);
         if (_reportAuth.IsEnabled)
         {
             byte[]? authKey = _reportAuth.KeySnapshot;
@@ -482,12 +506,16 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         {
             int packetCount = 0;
             int reportLength = 0;
-            bool keepAlive = false;
+            int keepAliveLength = 0;
+            bool sendV3;
             _sendLengths.Clear();
             lock (_gate)
             {
                 if (_stopping != 0) break;
                 long nowUs = NowUs();
+                sendV3 = _cfg.EnableWireV3 && _v3Tag != 0 && Volatile.Read(ref _peerSupportsV3) != 0;
+                byte sendVersion = sendV3 ? StreamCoreWire.Version3 : StreamCoreWire.Version;
+                int headerBytes = sendV3 ? StreamCoreWire.CompactHeaderBytes : StreamCoreWire.HeaderBytes;
                 if (_cfg.LoopDrivenReports && !_reportPending && nowUs - _lastReportBuildUs >= (long)_cfg.ReportIntervalMs * 1000L)
                     BuildPendingReportLocked(nowUs);
                 _batch.Clear();
@@ -495,15 +523,15 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 _sender.CollectSendBatch(nowUs, collectMax, _batch);
                 foreach (OutgoingPacket packet in _batch)
                 {
-                    int length = StreamCoreWire.HeaderBytes + packet.PayloadLength;
+                    int length = headerBytes + packet.PayloadLength;
                     if (_batchIo is not null)
                     {
                         // Batch path: build the wire packet directly in its native send slot (no staging copy).
-                        _sender.WritePacket(packet, _batchIo.SendSlot(packetCount, length));
+                        _sender.WritePacket(packet, _batchIo.SendSlot(packetCount, length), sendVersion, _v3Tag);
                     }
                     else
                     {
-                        _sender.WritePacket(packet, _sendBuffer.AsSpan(packetCount * _cfg.PacketWireBytes, _cfg.PacketWireBytes));
+                        _sender.WritePacket(packet, _sendBuffer.AsSpan(packetCount * _cfg.PacketWireBytes, _cfg.PacketWireBytes), sendVersion, _v3Tag);
                         _sendLengths.Add(length);
                     }
                     packetCount++;
@@ -514,15 +542,38 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                     _pendingReport.AsSpan(0, reportLength).CopyTo(_sendReportBuffer);
                     _reportPending = false;
                 }
-                if (_keepAlivePending)
+                // v3 capability announcement: v2 KeepAlive frames with a reserved sequence value. Old v2 peers accept
+                // and ignore them (KeepAlive never validates Seq); new peers switch their send direction to v3. Each
+                // side announces independently until it hears the peer, spaced >= 20 ms, and receivers accept both
+                // versions forever, so a lost announcement only costs compact framing in one direction.
+                bool needAnnounce = _v3Tag != 0 && Volatile.Read(ref _peerSupportsV3) == 0 && _v3AnnouncementsRemaining > 0
+                    && (_lastV3AnnounceUs == 0 || nowUs - _lastV3AnnounceUs >= 20_000);
+                if (_keepAlivePending || needAnnounce)
                 {
-                    _keepAlivePending = false;
-                    WireFormat.WriteHeader(_keepAliveBuffer, StreamCorePacketKind.KeepAlive, _context, 0, 0, ++_keepAliveSeq, 0, 0, 0, 0, 0);
-                    if (_pendingWarmupPackets > 0) { _pendingWarmupPackets--; _warmupPacketsSent++; }
-                    else _keepAlivePacketsSent++;
-                    keepAlive = true;
+                    if (needAnnounce)
+                    {
+                        _lastV3AnnounceUs = nowUs;
+                        _v3AnnouncementsRemaining--;
+                        WireFormat.WriteHeader(_keepAliveBuffer, StreamCorePacketKind.KeepAlive, _context, 0, 0, StreamCoreWire.V3AnnounceSequence, 0, 0, 0, 0, 0);
+                        keepAliveLength = StreamCoreWire.HeaderBytes;
+                        if (_keepAlivePending)
+                        {
+                            _keepAlivePending = false;
+                            if (_pendingWarmupPackets > 0) _pendingWarmupPackets--;
+                        }
+                    }
+                    else
+                    {
+                        _keepAlivePending = false;
+                        WireFormat.WriteHeaderForVersion(_keepAliveBuffer, sendVersion, StreamCorePacketKind.KeepAlive, _context, _v3Tag, 0, 0, ++_keepAliveSeq, 0, 0, 0, 0, 0);
+                        keepAliveLength = headerBytes;
+                        if (_pendingWarmupPackets > 0) { _pendingWarmupPackets--; _warmupPacketsSent++; }
+                        else _keepAlivePacketsSent++;
+                    }
                 }
             }
+            bool keepAlive = keepAliveLength > 0;
+            if (sendV3 && packetCount > 0) Interlocked.Add(ref _v3PacketsSent, packetCount);
             bool any = packetCount > 0 || reportLength > 0 || keepAlive;
             if (any)
             {
@@ -535,7 +586,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                         if (reportLength > 0)
                             _sendReportBuffer.AsSpan(0, reportLength).CopyTo(_batchIo.SendSlot(slot++, reportLength));
                         if (keepAlive)
-                            _keepAliveBuffer.AsSpan(0, StreamCoreWire.HeaderBytes).CopyTo(_batchIo.SendSlot(slot++, StreamCoreWire.HeaderBytes));
+                            _keepAliveBuffer.AsSpan(0, keepAliveLength).CopyTo(_batchIo.SendSlot(slot++, keepAliveLength));
                         int totalSlots = slot;
                         int sentSlots;
                         int sentDatagrams;
@@ -576,7 +627,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                         }
                         if (keepAlive)
                         {
-                            SendDatagram(_keepAliveBuffer.AsSpan(0, StreamCoreWire.HeaderBytes));
+                            SendDatagram(_keepAliveBuffer.AsSpan(0, keepAliveLength));
                             Interlocked.Increment(ref _datagramsSent);
                         }
                     }
@@ -669,6 +720,14 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             ReceiveLoopBatch(_batchIo, _batchSocketTransport!);
             return;
         }
+        if (UseSharedReceiveFastPath && _transport is IStreamCoreSyncBatchReceiveTransport batchTransport)
+        {
+            ReceiveLoopSharedBatches(batchTransport);
+            return;
+        }
+        // Synchronous queued receive is deliberately NOT used on any product path: with it the full product stack
+        // dropped from ~83 to ~50 Mbps with ~2.1 s p95 on both A1 Linux and Windows, server CPU fell ~40% and the
+        // receive thread stalled in Monitor.Wait. Use ReceiveBlocking only for owned connected sockets, else ReceiveAsync.
         while (Volatile.Read(ref _stopping) == 0 && !_cts.IsCancellationRequested)
         {
             int length;
@@ -711,6 +770,91 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             if (length <= 0) continue;
             Interlocked.Increment(ref _datagramsReceived);
             HandleDatagram(_recvBuffer.AsSpan(0, length));
+            if (_cfg.LoopDrivenReports) QueueReportIfDue(force: false);
+        }
+    }
+
+    /// <summary>Test seam: forces the shared-listener batch receive path for fake transports in engine tests. Production
+    /// enablement is the per-session <see cref="ProtocolConfig.EnableSharedBatchReceive"/> flag plus the transport
+    /// interface check in ReceiveLoop.</summary>
+    internal static bool EnableSharedReceiveFastPathForTests
+    {
+        get => _forceSharedReceiveFastPathForTests;
+        set => _forceSharedReceiveFastPathForTests = value;
+    }
+
+    private bool UseSharedReceiveFastPath => _forceSharedReceiveFastPathForTests || _cfg.EnableSharedBatchReceive;
+
+    private void UpdateMaxBatchReceived(int count)
+    {
+        int current = Volatile.Read(ref _batchReceiveMaxBatch);
+        while (count > current)
+        {
+            int seen = Interlocked.CompareExchange(ref _batchReceiveMaxBatch, count, current);
+            if (seen == current) break;
+            current = seen;
+        }
+    }
+
+    /// <summary>Shared-listener batch receive path: one synchronous wait drains up to 32 queued datagrams as pooled-buffer
+    /// leases (no copy into _recvBuffer, no per-datagram async wait). Dispatch of the whole batch takes the session
+    /// gate and timestamp once; each lease is released back to the carrier after dispatch. A single Monitor.Wait per
+    /// empty queue avoids the per-packet PulseAll/futex wakeup stall measured with the old synchronous single-packet
+    /// receive path (A1 Linux and Windows product A dropped ~83->50 Mbps with p95 ~2.1 s).</summary>
+    private void ReceiveLoopSharedBatches(IStreamCoreSyncBatchReceiveTransport transport)
+    {
+        while (Volatile.Read(ref _stopping) == 0 && !_cts.IsCancellationRequested)
+        {
+            int count;
+            Interlocked.Increment(ref _batchReceiveCalls);
+            try { count = transport.ReceiveBatch(_inboundScratch, _cts.Token); }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException || Volatile.Read(ref _stopping) != 0) { break; }
+            catch (Exception ex) when (ex is SocketException or IOException)
+            {
+                if (Volatile.Read(ref _stopping) != 0) break;
+                Interlocked.Increment(ref _receiveErrors);
+                Thread.Sleep(1);
+                continue;
+            }
+            catch (Exception)
+            {
+                if (Volatile.Read(ref _stopping) != 0) break;
+                Interlocked.Increment(ref _receiveErrors);
+                Thread.Sleep(1);
+                continue;
+            }
+            if (count <= 0) { Interlocked.Increment(ref _batchReceiveEmptyCalls); continue; }
+            Interlocked.Add(ref _batchReceivePackets, count);
+            UpdateMaxBatchReceived(count);
+            try
+            {
+                bool signal = false;
+                lock (_gate)
+                {
+                    if (Volatile.Read(ref _stopping) != 0) break;
+                    long nowUs = NowUs();
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (_inboundScratch[i].Length <= 0) continue;
+                        ReadOnlySpan<byte> datagram = _inboundScratch[i].Span;
+                        bool dispatch = TryPrepareDatagram(datagram, out PacketHeader header, out bool isReport, out bool packetSignal);
+                        signal |= packetSignal;
+                        if (!dispatch) continue;
+                        Interlocked.Increment(ref _datagramsReceived);
+                        DispatchLocked(datagram, header, isReport, nowUs);
+                        if (isReport || header.Kind == StreamCorePacketKind.End) signal = true;
+                    }
+                }
+                if (signal) SignalSend();
+            }
+            finally
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    transport.Release(_inboundScratch[i]);
+                    _inboundScratch[i] = default;
+                }
+            }
             if (_cfg.LoopDrivenReports) QueueReportIfDue(force: false);
         }
     }
@@ -780,45 +924,83 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
 
     private void HandleDatagram(ReadOnlySpan<byte> datagram)
     {
-        if (datagram.Length < StreamCoreWire.HeaderBytes) { Interlocked.Increment(ref _invalidPackets); return; }
-        if (datagram[0] != (byte)'T' || datagram[1] != (byte)'S') { Interlocked.Increment(ref _invalidPackets); return; }
-        if (datagram[2] != StreamCoreWire.Version) { Interlocked.Increment(ref _rejectedVersion); return; }
-        if (!WireFormat.TryParseHeader(datagram, out PacketHeader header)) { Interlocked.Increment(ref _invalidPackets); return; }
+        bool dispatch = TryPrepareDatagram(datagram, out PacketHeader header, out bool isReport, out bool signal);
+        if (!dispatch)
+        {
+            if (signal) SignalSend();
+            return;
+        }
+        lock (_gate)
+        {
+            if (_stopping != 0) return;
+            DispatchLocked(datagram, header, isReport, NowUs());
+        }
+        if (isReport || header.Kind == StreamCorePacketKind.End) SignalSend();
+    }
+
+    /// <summary>Validates one datagram outside the session gate. Returns true when it must be dispatched under the gate;
+    /// otherwise it was dropped/ignored/counted as keepalive, with <paramref name="signal"/> set when the send loop must
+    /// be poked (v2 v3-capability announcement). Shared by the per-datagram and batch receive paths so both enforce the
+    /// exact same v2/v3 tag, direction, kind and length rules.</summary>
+    private bool TryPrepareDatagram(ReadOnlySpan<byte> datagram, out PacketHeader header, out bool isReport, out bool signal)
+    {
+        header = default;
+        isReport = false;
+        signal = false;
+        if (datagram.Length < StreamCoreWire.CompactHeaderBytes) { Interlocked.Increment(ref _invalidPackets); return false; }
+        if (datagram[0] != (byte)'T' || datagram[1] != (byte)'S') { Interlocked.Increment(ref _invalidPackets); return false; }
+        byte version = datagram[2];
+        if (version != StreamCoreWire.Version && version != StreamCoreWire.Version3) { Interlocked.Increment(ref _rejectedVersion); return false; }
+        if (version == StreamCoreWire.Version && datagram.Length < StreamCoreWire.HeaderBytes) { Interlocked.Increment(ref _invalidPackets); return false; }
+        if (!WireFormat.TryParseHeader(datagram, out header)) { Interlocked.Increment(ref _invalidPackets); return false; }
         if (header.Kind is StreamCorePacketKind.Hello or StreamCorePacketKind.Retry or StreamCorePacketKind.Accept)
         {
             Interlocked.Increment(ref _handshakeIgnored);
-            return;
+            return false;
         }
-        if (header.SessionId != _context.SessionId) { Interlocked.Increment(ref _rejectedForeign); return; }
-        if (header.Direction != _context.PeerRole) { Interlocked.Increment(ref _rejectedWrongDirection); return; }
+        if (header.Version == StreamCoreWire.Version3)
+        {
+            if (_v3Tag == 0 || header.SessionTag != _v3Tag) { Interlocked.Increment(ref _rejectedForeign); return false; }
+            // v3 has no direction byte: the remote-endpoint + derived-tag session binding supplies the peer role.
+            header.Direction = _context.PeerRole;
+            Interlocked.Increment(ref _v3PacketsReceived);
+            // Receiving any valid v3 frame proves the peer speaks v3; switch our send direction without waiting for
+            // its announcement (which may have been lost or queued behind data).
+            if (_cfg.EnableWireV3)
+            {
+                Volatile.Write(ref _peerSupportsV3, 1);
+                Interlocked.Exchange(ref _v3AnnouncementsRemaining, 0);
+            }
+        }
+        else
+        {
+            if (header.SessionId != _context.SessionId) { Interlocked.Increment(ref _rejectedForeign); return false; }
+            if (header.Direction != _context.PeerRole) { Interlocked.Increment(ref _rejectedWrongDirection); return false; }
+        }
         if (header.Kind == StreamCorePacketKind.KeepAlive)
         {
             if (header.PayloadLength != 0 || header.Flags != 0 || header.BlockId != 0 || header.Aux != 0 || header.Index != 0 || header.DataCount != 0 || header.BaseParityRows != 0)
             {
                 Interlocked.Increment(ref _invalidPackets);
-                return;
+                return false;
+            }
+            if (header.Version == StreamCoreWire.Version && header.Seq == StreamCoreWire.V3AnnounceSequence && _v3Tag != 0 && _cfg.EnableWireV3)
+            {
+                Volatile.Write(ref _peerSupportsV3, 1);
+                Interlocked.Exchange(ref _v3AnnouncementsRemaining, 0);
+                signal = true;
             }
             Interlocked.Increment(ref _keepAlivePacketsReceived);
-            return;
+            return false;
         }
-        bool isReport = header.Kind == StreamCorePacketKind.Report;
-        bool accepted = false;
-        lock (_gate)
-        {
-            if (_stopping != 0) return;
-            long nowUs = NowUs();
-            if (isReport)
-            {
-                _sender.ProcessReport(nowUs, datagram);
-                accepted = true;
-            }
-            else
-            {
-                _receiver.OnPacket(datagram, header, nowUs);
-                accepted = header.Kind is StreamCorePacketKind.Data or StreamCorePacketKind.Parity or StreamCorePacketKind.RepairData or StreamCorePacketKind.End;
-            }
-        }
-        if (accepted && (isReport || header.Kind == StreamCorePacketKind.End)) SignalSend();
+        isReport = header.Kind == StreamCorePacketKind.Report;
+        return true;
+    }
+
+    private void DispatchLocked(ReadOnlySpan<byte> datagram, in PacketHeader header, bool isReport, long nowUs)
+    {
+        if (isReport) _sender.ProcessReport(nowUs, datagram);
+        else _receiver.OnPacket(datagram, header, nowUs);
     }
 
     public StreamCoreSessionStats GetStats()
@@ -919,6 +1101,13 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 PlanCacheCount = _receiver.PlanCacheCount,
                 ReportAuthenticationEnabled = _reportAuth.IsEnabled,
                 ReportAuthenticationFailures = _sender.ReportAuthenticationFailures,
+                PeerSupportsWireV3 = Volatile.Read(ref _peerSupportsV3) != 0,
+                BatchReceiveCalls = Interlocked.Read(ref _batchReceiveCalls),
+                BatchReceiveEmptyCalls = Interlocked.Read(ref _batchReceiveEmptyCalls),
+                BatchReceivePackets = Interlocked.Read(ref _batchReceivePackets),
+                BatchReceiveMaxBatch = Volatile.Read(ref _batchReceiveMaxBatch),
+                V3PacketsSent = Interlocked.Read(ref _v3PacketsSent),
+                V3PacketsReceived = Interlocked.Read(ref _v3PacketsReceived),
             };
         }
     }

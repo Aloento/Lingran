@@ -21,8 +21,16 @@ public sealed class ProtocolConfig
     /// <summary>Steady-state pacing margin below the estimated delivered rate for the BBR-style controller.</summary>
     public double BbrPacingMargin { get; init; } = 0.04;
     public int K { get; init; } = 64;
-    public int SymbolBytes { get; init; } = 1400;
+    public int SymbolBytes { get; init; } = 1412;
     public int MtuBytes { get; init; } = 1500;
+    /// <summary>Enables wire-v3 negotiation (default true): the session announces v3 capability with a reserved-sequence
+    /// v2 KeepAlive and switches its own send direction to the compact 27-byte header once the peer announces too.
+    /// Receivers always accept v2 and v3 frames; false forces v2-only interop/fallback.</summary>
+    public bool EnableWireV3 { get; init; } = true;
+    /// <summary>Use the zero-copy shared-listener batch receive path when the transport implements
+    /// <see cref="IStreamCoreSyncBatchReceiveTransport"/> (default true). One wait drains up to 32 pooled-buffer
+    /// leases and dispatch takes the session gate/timestamp once per batch; false keeps async ReceiveAsync.</summary>
+    public bool EnableSharedBatchReceive { get; init; } = true;
     public int BaseParityRows { get; init; } = 12;
     public int MaxExtraRepairRows { get; init; } = 8;
     public int WindowBlocks { get; init; } = 512;
@@ -204,7 +212,8 @@ public sealed class ProtocolConfig
         if (!(BbrLossSpikeFraction > 0 && BbrLossSpikeFraction <= 0.5)) throw new ArgumentOutOfRangeException(nameof(BbrLossSpikeFraction));
         if (!(BbrPacingMargin >= 0 && BbrPacingMargin < 0.5)) throw new ArgumentOutOfRangeException(nameof(BbrPacingMargin));
         if (K < 1 || K > 64) throw new ArgumentOutOfRangeException(nameof(K), "K must be in 1..64 for the 64-bit mask layout.");
-        if (SymbolBytes < 32 || SymbolBytes > 1400) throw new ArgumentOutOfRangeException(nameof(SymbolBytes));
+        // 1412 is the largest payload that fits a 1500-byte IPv6+UDP path with the 40-byte v2 header (40+1412+48=1500); with the v3 compact header the IPv4 datagram is 27+1412+28=1467 bytes.
+        if (SymbolBytes < 32 || SymbolBytes > StreamCoreWire.WireMaxSymbolBytes) throw new ArgumentOutOfRangeException(nameof(SymbolBytes));
         if (MtuBytes < 576 || MtuBytes > 9000) throw new ArgumentOutOfRangeException(nameof(MtuBytes));
         if (DatagramBytes > MtuBytes) throw new ArgumentOutOfRangeException(nameof(SymbolBytes), $"IPv4+UDP datagram {DatagramBytes} exceeds MTU {MtuBytes}.");
         if (Ipv6DatagramBytes > MtuBytes) throw new ArgumentOutOfRangeException(nameof(SymbolBytes), $"IPv6+UDP datagram {Ipv6DatagramBytes} exceeds MTU {MtuBytes}.");

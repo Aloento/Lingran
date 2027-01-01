@@ -88,6 +88,7 @@ internal sealed class StreamReceiver
     private bool _haveDeliveredBlock;
     private long _lateAfterEnd;
     private long _rejectedEnd;
+    private readonly ulong _v3Tag;
 
     public StreamReceiver(ProtocolConfig config, ByteRingBuffer output, StreamCoreSessionContext context)
     {
@@ -95,6 +96,7 @@ internal sealed class StreamReceiver
         _output = output ?? throw new ArgumentNullException(nameof(output));
         context.Validate();
         _context = context;
+        _v3Tag = StreamCoreWire.DeriveSessionTag(context.SessionId);
         _cfg.Validate();
         _slots = new ReceiverSlot?[config.WindowBlocks];
         _presentScratch = new bool[config.K];
@@ -148,15 +150,28 @@ internal sealed class StreamReceiver
             RejectInvalid();
             return;
         }
-        if (h.SessionId != _context.SessionId)
+        if (h.Version == WireFormat.Version3)
         {
-            _rejectedForeign++;
-            return;
+            if (_v3Tag == 0 || h.SessionTag != _v3Tag)
+            {
+                _rejectedForeign++;
+                return;
+            }
+            // v3 carries no direction byte: the session binding (remote endpoint + derived tag) supplies it.
+            h.Direction = _context.PeerRole;
         }
-        if (h.Direction != _context.PeerRole)
+        else
         {
-            _rejectedWrongDirection++;
-            return;
+            if (h.SessionId != _context.SessionId)
+            {
+                _rejectedForeign++;
+                return;
+            }
+            if (h.Direction != _context.PeerRole)
+            {
+                _rejectedWrongDirection++;
+                return;
+            }
         }
         OnPacket(packet, in h, nowUs);
     }
@@ -297,7 +312,7 @@ internal sealed class StreamReceiver
             slot.AvailableMask |= bit;
             slot.ReceivedData++;
             int offset = h.Index * _cfg.Stride;
-            packet.Slice(WireFormat.HeaderBytes, _cfg.SymbolBytes).CopyTo(slot.Block!.Data.AsSpan(offset, _cfg.SymbolBytes));
+            packet.Slice(h.HeaderLength, _cfg.SymbolBytes).CopyTo(slot.Block!.Data.AsSpan(offset, _cfg.SymbolBytes));
             if (_cfg.Stride > _cfg.SymbolBytes) slot.Block.Data.AsSpan(offset + _cfg.SymbolBytes, _cfg.Stride - _cfg.SymbolBytes).Clear();
             if (slot.ReceivedData == slot.DataCount)
             {
@@ -328,7 +343,7 @@ internal sealed class StreamReceiver
             slot.ReceivedData++;
             _harqRepairPacketsReceived++;
             int offset = h.Index * _cfg.Stride;
-            packet.Slice(WireFormat.HeaderBytes, _cfg.SymbolBytes).CopyTo(slot.Block!.Data.AsSpan(offset, _cfg.SymbolBytes));
+            packet.Slice(h.HeaderLength, _cfg.SymbolBytes).CopyTo(slot.Block!.Data.AsSpan(offset, _cfg.SymbolBytes));
             if (_cfg.Stride > _cfg.SymbolBytes) slot.Block.Data.AsSpan(offset + _cfg.SymbolBytes, _cfg.Stride - _cfg.SymbolBytes).Clear();
             if (slot.ReceivedData == slot.DataCount)
             {
@@ -361,7 +376,7 @@ internal sealed class StreamReceiver
             slot.ParityMask |= bit;
             slot.ReceivedParity++;
             int offset = h.Index * _cfg.Stride;
-            packet.Slice(WireFormat.HeaderBytes, _cfg.SymbolBytes).CopyTo(slot.Block!.Parity.AsSpan(offset, _cfg.SymbolBytes));
+            packet.Slice(h.HeaderLength, _cfg.SymbolBytes).CopyTo(slot.Block!.Parity.AsSpan(offset, _cfg.SymbolBytes));
             if (_cfg.Stride > _cfg.SymbolBytes) slot.Block.Parity.AsSpan(offset + _cfg.SymbolBytes, _cfg.Stride - _cfg.SymbolBytes).Clear();
             if (h.Index >= slot.BaseRows) _extraRepairPacketsReceived++;
             if (!slot.Complete && slot.ReceivedData + slot.ReceivedParity >= slot.DataCount)
@@ -594,7 +609,7 @@ internal sealed class StreamReceiver
     /// <summary>Called when the application drains receive bytes, so complete blocks blocked by ring backpressure can be delivered and reported.</summary>
     public void RetryDeliver() => TryDeliver();
 
-    public int BuildReport(Span<byte> destination)
+    public int BuildReport(Span<byte> destination, byte wireVersion = WireFormat.Version, ulong sessionTag = 0)
     {
         int count = 0;
         int maxEntries = Math.Min(_cfg.MaxReportEntries, _entryScratch.Length);
@@ -622,12 +637,12 @@ internal sealed class StreamReceiver
             };
             count++;
         }
-        int length = WireFormat.ReportLength(count);
+        int length = WireFormat.ReportLength(count, wireVersion);
         if (destination.Length < length) throw new ArgumentException("Report destination too small.", nameof(destination));
         Span<byte> report = destination.Slice(0, length);
         byte flags = EndAcknowledged ? WireFormat.FlagEndAcknowledged : (byte)0;
         WireFormat.WriteReportFixed(report, count, _context, flags, ++_reportSeq, _largestPacketSeq,
-            (uint)Math.Min(_receivedPackets, uint.MaxValue), _nextDeliverBlockId, (ulong)_deliveredAppBytes);
+            (uint)Math.Min(_receivedPackets, uint.MaxValue), _nextDeliverBlockId, (ulong)_deliveredAppBytes, wireVersion, sessionTag);
         for (int i = 0; i < count; i++) WireFormat.WriteReportEntry(report, i, _entryScratch[i]);
         _reportsBuilt++;
         _reportsWireBytes += length;
