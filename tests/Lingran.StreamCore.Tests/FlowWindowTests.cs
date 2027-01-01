@@ -43,7 +43,7 @@ public sealed class FlowWindowTests
     {
         var config = new ProtocolConfig();
         config.Validate();
-        Assert.Equal(512 << 10, config.MaxSendBufferBytes);
+        Assert.Equal(128 << 10, config.MaxSendBufferBytes);
         Assert.Equal(0, config.FlowWindowMinBytes);
         Assert.Equal(1.25, config.FlowWindowRttFactor);
         Assert.Equal(32L << 20, config.FlowWindowBytes);
@@ -60,7 +60,7 @@ public sealed class FlowWindowTests
     {
         ProtocolConfig small = FlowConfig(max: 1 << 20, min: 0, factor: 1.25);
         StreamSender sender = CreateSender(small);
-        Assert.Equal(768 << 10, sender.CurrentFlowWindowBytes());
+        Assert.Equal(256 << 10, sender.CurrentFlowWindowBytes());
         sender.Controller.OnRttSample(0, 120_000);
         Assert.Equal(1 << 20, sender.CurrentFlowWindowBytes());
     }

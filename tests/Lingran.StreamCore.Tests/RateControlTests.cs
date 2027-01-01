@@ -509,11 +509,18 @@ public sealed class RateControlTests
         Assert.InRange(ProtocolConfig.BlockFailureBound(64, 8, 0.05), 0.009, 0.010);
         Assert.InRange(ProtocolConfig.BlockFailureBound(64, 3, 0.01), 0.004, 0.005);
         Assert.Equal(3, cfg.NextBaseRowsForLoss(0.01, 20.0, 8));
-        Assert.Equal(4, cfg.NextBaseRowsForLoss(0.01, 120.0, 8));
-        Assert.Equal(4, cfg.NextBaseRowsForLoss(0.01, 120.0, 4));
+        Assert.Equal(3, cfg.NextBaseRowsForLoss(0.01, 120.0, 8));
+        Assert.Equal(3, cfg.NextBaseRowsForLoss(0.01, 120.0, 4));
         Assert.Equal(0, cfg.NextBaseRowsForLoss(0.004, 120.0, 4));
         Assert.Equal(8, cfg.NextBaseRowsForLoss(0.05, 120.0, 8));
         Assert.Equal(20, cfg.NextBaseRowsForLoss(0.20, 120.0, 20));
+        var capped = new ProtocolConfig { AdaptiveLowLossMaxBaseRows = 2 };
+        capped.Validate();
+        Assert.Equal(2, capped.NextBaseRowsForLoss(0.01, 120.0, 8));
+        Assert.Equal(2, capped.NextBaseRowsForLoss(0.015, 20.0, 8));
+        Assert.Equal(8, capped.NextBaseRowsForLoss(0.05, 120.0, 8));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { AdaptiveLowLossMaxBaseRows = 0 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { AdaptiveLowLossMaxBaseRows = 21 }.Validate());
     }
 
     [Fact]

@@ -24,7 +24,7 @@ internal sealed class StreamSender
     // In-flight sealed blocks await a peer report; at multi-hundred-Mbps rates and a coarse Windows timer tick
     // that can exceed a handful of blocks, so the sender keeps a larger bounded pool than the receiver.
     private const int MaxPooledBlocks = 32;
-    private const long AutomaticFlowWindowFloorBytes = 768L << 10;
+    private const long AutomaticFlowWindowFloorBytes = 256L << 10;
 
     private sealed class SenderSlot
     {
