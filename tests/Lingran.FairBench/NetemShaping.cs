@@ -93,9 +93,7 @@ public static class NetemShaping
                 await IpAsync(new[] { "netns", "exec", netns, "ip", "link", "set", "lfair0", "up" }).ConfigureAwait(false);
             }
             // ip netns exec execs the command after setns, so this child is the inner FairBench process itself.
-            var arguments = new List<string> { "netns", "exec", netns, host };
-            if (Path.GetFileNameWithoutExtension(host).Equals("dotnet", StringComparison.OrdinalIgnoreCase)) arguments.Add(assembly);
-            arguments.AddRange(originalArgs);
+            List<string> arguments = BuildReexecArguments(host, assembly, netns, originalArgs);
             var startInfo = new ProcessStartInfo("ip")
             {
                 UseShellExecute = false,
@@ -123,6 +121,16 @@ public static class NetemShaping
     }
 
     public static int QueuePackets(int queueKiB) => Math.Max(16, (int)Math.Ceiling(queueKiB * 1024.0 / 1500.0));
+
+    /// <summary>Builds the inner-process argv; the "run" subcommand must be preserved after host/assembly.</summary>
+    public static List<string> BuildReexecArguments(string host, string assembly, string netns, IReadOnlyList<string> runArguments)
+    {
+        var arguments = new List<string> { "netns", "exec", netns, host };
+        if (Path.GetFileNameWithoutExtension(host).Equals("dotnet", StringComparison.OrdinalIgnoreCase)) arguments.Add(assembly);
+        arguments.Add("run");
+        arguments.AddRange(runArguments);
+        return arguments;
+    }
 
     /// <summary>Builds the tc argv list for an isolated namespace loopback (MTU 1500); exposed for unit tests without root.</summary>
     public static List<string[]> BuildTcCommands(int port, double rttMs, double lossPct, double reverseLossPct, double mbps, int queueKiB)

@@ -22,6 +22,11 @@ public sealed class TlsTcpMuxConnection : IAsyncDisposable
     private readonly Action _abortTransport;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly byte[] _headerBuffer = new byte[TlsTcpProtocol.HeaderSize];
+    private readonly byte[] _readBuffer = new byte[128 * 1024];
+    private int _readOffset;
+    private int _readCount;
+    private long _windowStallCount;
+    private long _windowStallTicks;
     private readonly CancellationTokenSource _lifetimeCts = new();
     private readonly CancellationToken _lifetimeToken;
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -428,12 +433,25 @@ public sealed class TlsTcpMuxConnection : IAsyncDisposable
         cancellationToken.ThrowIfCancellationRequested();
         await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         Exception? failure = null;
+        byte[]? pooled = null;
         try
         {
             if (Volatile.Read(ref _transportClosed) != 0) throw new IOException("The T1 session is closed.");
-            TlsTcpProtocol.WriteHeader(_headerBuffer, type, flowId, payload.Length);
-            await _stream.WriteAsync(_headerBuffer.AsMemory(0, TlsTcpProtocol.HeaderSize), _lifetimeToken).ConfigureAwait(false);
-            if (!payload.IsEmpty) await _stream.WriteAsync(payload, _lifetimeToken).ConfigureAwait(false);
+            if (payload.IsEmpty)
+            {
+                TlsTcpProtocol.WriteHeader(_headerBuffer, type, flowId, 0);
+                await _stream.WriteAsync(_headerBuffer.AsMemory(0, TlsTcpProtocol.HeaderSize), _lifetimeToken).ConfigureAwait(false);
+            }
+            else
+            {
+                // Coalesce the header and payload into one stream write so each DATA frame becomes one
+                // caller-side TLS write instead of a tiny header record plus a payload write.
+                int frameLength = TlsTcpProtocol.HeaderSize + payload.Length;
+                pooled = ArrayPool<byte>.Shared.Rent(frameLength);
+                TlsTcpProtocol.WriteHeader(pooled, type, flowId, payload.Length);
+                payload.Span.CopyTo(pooled.AsSpan(TlsTcpProtocol.HeaderSize, payload.Length));
+                await _stream.WriteAsync(pooled.AsMemory(0, frameLength), _lifetimeToken).ConfigureAwait(false);
+            }
             await _stream.FlushAsync(_lifetimeToken).ConfigureAwait(false);
             ResetIdleTimer();
         }
@@ -443,6 +461,7 @@ public sealed class TlsTcpMuxConnection : IAsyncDisposable
         }
         finally
         {
+            if (pooled is not null) ArrayPool<byte>.Shared.Return(pooled);
             _writeLock.Release();
         }
         if (failure is not null)
@@ -463,20 +482,43 @@ public sealed class TlsTcpMuxConnection : IAsyncDisposable
 
     private async ValueTask<bool> ReadExactlyAsync(Memory<byte> buffer, bool allowCleanEof = false)
     {
+        // Prefetch up to 64 KiB per underlying stream read. SslStream/PortableTls13 buffer decrypted
+        // records internally, but reading whole frames through one local window removes the per-header
+        // async round trip and lets several coalesced frames be served from one read.
         int offset = 0;
         while (offset < buffer.Length)
         {
-            int read = await _stream.ReadAsync(buffer[offset..], _lifetimeToken).ConfigureAwait(false);
-            if (read == 0)
+            if (_readOffset == _readCount)
             {
-                if (offset == 0 && allowCleanEof) return false;
-                throw Violation("frame.truncated", "The T1 stream ended in the middle of a frame.");
+                int read = await _stream.ReadAsync(_readBuffer, _lifetimeToken).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    if (offset == 0 && allowCleanEof) return false;
+                    throw Violation("frame.truncated", "The T1 stream ended in the middle of a frame.");
+                }
+                if (read < 0) throw Violation("frame.read_invalid", "The T1 stream returned an invalid read count.");
+                if (read > _readBuffer.Length) throw Violation("frame.read_invalid", "The T1 stream returned a read count above the supplied buffer.");
+                _readOffset = 0;
+                _readCount = read;
             }
-            if (read < 0) throw Violation("frame.read_invalid", "The T1 stream returned an invalid read count.");
-            offset += read;
+            int take = Math.Min(buffer.Length - offset, _readCount - _readOffset);
+            _readBuffer.AsSpan(_readOffset, take).CopyTo(buffer.Span.Slice(offset, take));
+            _readOffset += take;
+            offset += take;
         }
         return true;
     }
+
+    internal void RecordWindowStallStarted() => Interlocked.Increment(ref _windowStallCount);
+
+    internal void RecordWindowStallEnded(long startedAt)
+        => Interlocked.Add(ref _windowStallTicks, System.Diagnostics.Stopwatch.GetTimestamp() - startedAt);
+
+    /// <summary>Number of times a sender waited for peer flow credit (diagnostic counter for benchmarks).</summary>
+    public long FlowWindowStalls => Interlocked.Read(ref _windowStallCount);
+
+    /// <summary>Total sender wait time for peer flow credit, across all flows on this session.</summary>
+    public double FlowWindowStallMilliseconds => Interlocked.Read(ref _windowStallTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
     private async ValueTask SkipExactAsync(int length, byte[] scratch)
     {

@@ -696,7 +696,7 @@ UDP exits are never carried by T1 and fail closed while the TCP fallback is acti
                 {
                     PolicyContext = policy.RuntimeContext!,
                     DomainResolver = domainResolver,
-                    RelayBufferSize = 64 * 1024,
+                    RelayBufferSize = 256 * 1024,
                 });
             ownershipTransferred = true;
             return (host, []);
@@ -860,7 +860,7 @@ UDP exits are never carried by T1 and fail closed while the TCP fallback is acti
                 {
                     PolicyContext = policy.RuntimeContext!,
                     DomainResolver = domainResolver,
-                    RelayBufferSize = 64 * 1024,
+                    RelayBufferSize = 256 * 1024,
                 });
             ownershipTransferred = true;
             return (host, []);

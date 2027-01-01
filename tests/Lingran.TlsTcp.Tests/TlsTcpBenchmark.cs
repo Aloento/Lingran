@@ -52,7 +52,7 @@ public sealed class TlsTcpBenchmark
             {
                 FlowEstablishTimeout = TimeSpan.FromSeconds(15),
                 RelayPollInterval = TimeSpan.FromMilliseconds(1),
-                RelayBufferSize = 16 * 1024,
+                RelayBufferSize = 256 * 1024,
                 MaxConnections = 16,
                 MaxConnectionsPerSource = 8,
             });
@@ -187,7 +187,7 @@ public sealed class TlsTcpBenchmark
                 {
                     using Socket socket = client;
                     await using NetworkStream stream = new(socket, ownsSocket: false);
-                    byte[] buffer = new byte[64 * 1024];
+                    byte[] buffer = new byte[256 * 1024];
                     try
                     {
                         while (true)

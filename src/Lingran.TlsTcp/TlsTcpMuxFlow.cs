@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.Net.Security;
 using Lingran.Entry;
 using Lingran.Exit;
@@ -370,7 +371,16 @@ public sealed class TlsTcpMuxFlow : IEntryTcpFlow
                 }
                 if (wait is not null)
                 {
-                    await wait.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    long stallStarted = Stopwatch.GetTimestamp();
+                    _owner.RecordWindowStallStarted();
+                    try
+                    {
+                        await wait.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        _owner.RecordWindowStallEnded(stallStarted);
+                    }
                     continue;
                 }
                 await _owner.WriteFrameAsync(TlsTcpFrameType.Data, _id, source.Slice(offset, take), CancellationToken.None).ConfigureAwait(false);

@@ -170,7 +170,7 @@ public sealed class QuicStreamServerHost : IAsyncDisposable
                     AdmissionTimeout = directOptions.AuthenticationTimeout,
                     ConnectTimeout = directOptions.ConnectTimeout,
                     IdleTimeout = directOptions.IdleTimeout,
-                    RelayBufferSize = Math.Max(64 * 1024, directOptions.StreamBufferSize),
+                    RelayBufferSize = 256 * 1024,
                     CertificateProvider = async token => (await tlsTcpCertificateSource.GetCurrentAsync(token).ConfigureAwait(false)).Material,
                     StreamFactory = hostOptions?.TlsTcpStreamFactory ?? PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
                 };

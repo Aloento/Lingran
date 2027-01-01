@@ -114,7 +114,7 @@ internal static class TlsTcpServerConfiguration
                 MaxConcurrentFlowsPerConnection = configured.MaxConcurrentFlowsPerConnection,
                 MaxConcurrentFlows = configured.MaxConcurrentFlows,
                 FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
-                RelayBufferSize = 64 * 1024,
+                RelayBufferSize = 256 * 1024,
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
                 Connector = new SocketTcpExitConnector(),

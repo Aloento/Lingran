@@ -22,7 +22,13 @@ public sealed record TlsTcpServerStats(
     long FlowsRefused,
     long ActiveFlows,
     long BytesToExit,
-    long BytesToClient);
+    long BytesToClient)
+{
+    /// <summary>Sender-side waits for peer flow-window credit, summed over current and completed sessions.</summary>
+    public long FlowWindowStalls { get; init; }
+    /// <summary>Total sender wait time for peer flow-window credit in milliseconds, summed over sessions.</summary>
+    public double FlowWindowStallMilliseconds { get; init; }
+}
 
 /// <summary>
 /// Explicit T1 server engine: a real TCP listener whose connections are authenticated by TLS 1.3 with ALPN
@@ -58,6 +64,9 @@ public sealed class TlsTcpServer : IAsyncDisposable
     private long _activeFlows;
     private long _bytesToExit;
     private long _bytesToClient;
+    private readonly ConcurrentDictionary<TlsTcpMuxConnection, byte> _activeMuxes = new();
+    private long _completedWindowStalls;
+    private double _completedWindowStallMilliseconds;
 
     public TlsTcpServer(TlsTcpServerOptions options, BearerTokenService authenticator, ITcpExitAuthorizer authorizer, ITcpExitConnector connector)
     {
@@ -219,6 +228,7 @@ public sealed class TlsTcpServer : IAsyncDisposable
                 FlowOpenTimeout = TimeSpan.FromSeconds(10),
             };
             mux = new TlsTcpMuxConnection(stream, false, muxOptions, HandleOpenAsync, OnMuxClosed, () => SafeDispose(stream));
+            _activeMuxes[mux] = 0;
             mux.Start();
             try
             {
@@ -239,6 +249,9 @@ public sealed class TlsTcpServer : IAsyncDisposable
         {
             if (mux is not null)
             {
+                _activeMuxes.TryRemove(mux, out _);
+                _completedWindowStalls += mux.FlowWindowStalls;
+                _completedWindowStallMilliseconds += mux.FlowWindowStallMilliseconds;
                 try { await mux.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
             }
             else if (stream is not null)
@@ -412,19 +425,33 @@ public sealed class TlsTcpServer : IAsyncDisposable
     }
 
     /// <summary>Returns a consistent snapshot of engine-owned counters.</summary>
-    public TlsTcpServerStats GetStats() => new(
-        Interlocked.Read(ref _acceptedSessions),
-        Interlocked.Read(ref _activeSessions),
-        Interlocked.Read(ref _refusedSessions),
-        Interlocked.Read(ref _handshakeFailures),
-        Interlocked.Read(ref _admissionFailures),
-        Interlocked.Read(ref _protocolViolations),
-        Interlocked.Read(ref _transportFailures),
-        Interlocked.Read(ref _flowsOpened),
-        Interlocked.Read(ref _flowsRefused),
-        Interlocked.Read(ref _activeFlows),
-        Interlocked.Read(ref _bytesToExit),
-        Interlocked.Read(ref _bytesToClient));
+    public TlsTcpServerStats GetStats()
+    {
+        long windowStalls = Interlocked.Read(ref _completedWindowStalls);
+        double windowStallMs = _completedWindowStallMilliseconds;
+        foreach (TlsTcpMuxConnection mux in _activeMuxes.Keys)
+        {
+            windowStalls += mux.FlowWindowStalls;
+            windowStallMs += mux.FlowWindowStallMilliseconds;
+        }
+        return new TlsTcpServerStats(
+            Interlocked.Read(ref _acceptedSessions),
+            Interlocked.Read(ref _activeSessions),
+            Interlocked.Read(ref _refusedSessions),
+            Interlocked.Read(ref _handshakeFailures),
+            Interlocked.Read(ref _admissionFailures),
+            Interlocked.Read(ref _protocolViolations),
+            Interlocked.Read(ref _transportFailures),
+            Interlocked.Read(ref _flowsOpened),
+            Interlocked.Read(ref _flowsRefused),
+            Interlocked.Read(ref _activeFlows),
+            Interlocked.Read(ref _bytesToExit),
+            Interlocked.Read(ref _bytesToClient))
+        {
+            FlowWindowStalls = windowStalls,
+            FlowWindowStallMilliseconds = windowStallMs,
+        };
+    }
 
     /// <summary>Stops accepting, cancels sessions, closes every socket and waits for owned tasks to finish.</summary>
     public async ValueTask DisposeAsync()

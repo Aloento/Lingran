@@ -25,7 +25,7 @@ public sealed class TlsTcpServerOptions
     public TimeSpan AdmissionTimeout { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromSeconds(120);
-    public int RelayBufferSize { get; init; } = 64 * 1024;
+    public int RelayBufferSize { get; init; } = 256 * 1024;
     public required Func<CancellationToken, ValueTask<TlsTcpServerCertificate>> CertificateProvider { get; init; }
     public ITlsTcpStreamFactory StreamFactory { get; init; } = SslTcpStreamFactory.Instance;
 

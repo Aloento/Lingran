@@ -311,6 +311,16 @@ public sealed class FairBenchTests
     }
 
     [Fact]
+    public void NetemShaping_BuildReexecArguments_PreservesRunSubcommand()
+    {
+        List<string> dotnet = NetemShaping.BuildReexecArguments("dotnet", "/tmp/fair/Lingran.FairBench.dll", "lfair-test",
+            ["--arm", "proxy", "--transport-shape", "tcp-netem"]);
+        Assert.Equal(["netns", "exec", "lfair-test", "dotnet", "/tmp/fair/Lingran.FairBench.dll", "run", "--arm", "proxy", "--transport-shape", "tcp-netem"], dotnet);
+        List<string> direct = NetemShaping.BuildReexecArguments("/tmp/Lingran.FairBench", "/unused.dll", "lfair-test", ["--arm", "proxy"]);
+        Assert.Equal(["netns", "exec", "lfair-test", "/tmp/Lingran.FairBench", "run", "--arm", "proxy"], direct);
+    }
+
+    [Fact]
     public void RealityKeyFixture_GeneratesEphemeralX25519Pair()
     {
         (string privateKey, string publicKey) = RealityKeyFixture.Generate();
