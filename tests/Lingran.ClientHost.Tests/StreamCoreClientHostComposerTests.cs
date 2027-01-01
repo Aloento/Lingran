@@ -31,6 +31,37 @@ public sealed class StreamCoreClientHostComposerTests
         new(plan.LocalProxyEndPoint, nodes, plan.Pools, plan.DefaultPoolId, plan.RuleSetIds);
 
     [Fact]
+    public void Client_options_udp_socket_buffers_have_bounded_defaults_and_validate_overrides()
+    {
+        using X509Certificate2 root = CreateTrustRoot();
+        var defaults = new StreamCoreClientOptions { TrustRoots = [root] };
+        defaults.Validate();
+        Assert.Equal(4 << 20, defaults.SocketReceiveBufferBytes);
+        Assert.Equal(4 << 20, defaults.SocketSendBufferBytes);
+        var osDefault = new StreamCoreClientOptions { TrustRoots = [root], SocketReceiveBufferBytes = 0, SocketSendBufferBytes = 0 };
+        osDefault.Validate();
+        var custom = new StreamCoreClientOptions { TrustRoots = [root], SocketReceiveBufferBytes = 1 << 20, SocketSendBufferBytes = 2 << 20 };
+        custom.Validate();
+        Assert.Equal(1 << 20, custom.SocketReceiveBufferBytes);
+        Assert.Equal(2 << 20, custom.SocketSendBufferBytes);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new StreamCoreClientOptions { TrustRoots = [root], SocketReceiveBufferBytes = -1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new StreamCoreClientOptions { TrustRoots = [root], SocketReceiveBufferBytes = (1 << 30) + 1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new StreamCoreClientOptions { TrustRoots = [root], SocketSendBufferBytes = -1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new StreamCoreClientOptions { TrustRoots = [root], SocketSendBufferBytes = (1 << 30) + 1 }.Validate());
+    }
+
+    [Fact]
+    public void Relay_socket_buffer_option_is_optional_and_bounded()
+    {
+        var defaults = new ClientHostOptions();
+        defaults.Validate();
+        Assert.Equal(0, defaults.RelaySocketBufferBytes);
+        new ClientHostOptions { RelaySocketBufferBytes = 128 << 10 }.Validate();
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelaySocketBufferBytes = 1024 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelaySocketBufferBytes = (16 << 20) + 1 }.Validate());
+    }
+
+    [Fact]
     public async Task Composer_binds_streamcore_exit_and_same_credential_seam_per_node_without_network_io()
     {
         using X509Certificate2 root = CreateTrustRoot();

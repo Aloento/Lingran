@@ -265,6 +265,13 @@ public sealed class StreamCoreUdpServerLoopbackTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new StreamCoreUdpServerOptions { SessionHandler = probe.Handler, OutboundQueueMaxBytes = 0 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new StreamCoreUdpServerOptions { SessionHandler = probe.Handler, OutboundQueueMaxBytes = (256 << 20) + 1 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => TestOptions.Create(probe.Handler, shutdownTimeoutMs: 0).Validate());
+        var bufferDefaults = new StreamCoreUdpServerOptions();
+        Assert.Equal(8 << 20, bufferDefaults.SocketReceiveBufferBytes);
+        Assert.Equal(4 << 20, bufferDefaults.SocketSendBufferBytes);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new StreamCoreUdpServerOptions { SessionHandler = probe.Handler, SocketReceiveBufferBytes = -1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new StreamCoreUdpServerOptions { SessionHandler = probe.Handler, SocketReceiveBufferBytes = (1 << 30) + 1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new StreamCoreUdpServerOptions { SessionHandler = probe.Handler, SocketSendBufferBytes = -1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new StreamCoreUdpServerOptions { SessionHandler = probe.Handler, SocketSendBufferBytes = (1 << 30) + 1 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new StreamCoreUdpServerOptions { SessionHandler = probe.Handler, Port = 70000 }.Validate());
         Assert.Throws<ArgumentException>(() => new StreamCoreUdpServerOptions().Validate());
     }

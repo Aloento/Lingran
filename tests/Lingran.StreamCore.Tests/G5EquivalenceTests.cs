@@ -152,10 +152,80 @@ public sealed class G5EquivalenceTests
         Assert.Equal(payload, Drain(recvRing));
     }
 
-    private static ProtocolConfig CloneAdaptive(ProtocolConfig baseline) => new()
+    [Fact]
+    public void ProbeParityFloorHedgesHighRateRegimeZeroLossBlocks()
     {
+        var baseline = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 4, extraRows: 2);
+        // Fate/Probe and fixed-rate Brutal do not use BBR's Startup overdrive, so their zero-loss blocks keep zero
+        // parity and pay no probe hedge; only BBR in Startup/Probe hedges the bounded overdrive with one row.
+        var fate = CloneAdaptive(baseline, probeParityRows: 1, initialLossEstimate: 0.0);
+        var fateRing = new ByteRingBuffer(fate.MaxSendBufferBytes);
+        var fateSender = new StreamSender(fate, fateRing, RateControllerFactory.Create(fate),
+            new StreamCoreSessionContext(StreamCoreSessionId.CreateRandom(), StreamCoreRole.Initiator));
+        fateRing.Write(TestSupport.MakePattern(91, 800));
+        fateRing.CompleteWriting();
+        var fateBatch = new List<OutgoingPacket>();
+        fateSender.CollectSendBatch(1000, fate.BurstPackets, fateBatch);
+        Assert.Equal(0, fateSender.CurrentBaseParityRows);
+        Assert.DoesNotContain(fateBatch, p => p.Kind == StreamCorePacketKind.Parity);
+        Assert.True(fateSender.BlocksSealedWithZeroParity > 0);
+        var cfg = CloneAdaptive(baseline, probeParityRows: 1, initialLossEstimate: 0.0, mode: RateControlMode.Bbr);
+        var sendRing = new ByteRingBuffer(cfg.MaxSendBufferBytes);
+        var sender = new StreamSender(cfg, sendRing, RateControllerFactory.Create(cfg),
+            new StreamCoreSessionContext(StreamCoreSessionId.CreateRandom(), StreamCoreRole.Initiator));
+        sendRing.Write(TestSupport.MakePattern(93, 800));
+        sendRing.CompleteWriting();
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(1000, cfg.BurstPackets, batch);
+        Assert.Equal(0, sender.CurrentBaseParityRows);
+        Assert.Contains(batch, p => p.Kind == StreamCorePacketKind.Parity && p.SymbolIndex == 0 && p.DataCount == 8);
+        Assert.Equal(0, sender.BlocksSealedWithZeroParity);
+        var brutalBase = new ProtocolConfig
+        {
+            RateControlMode = RateControlMode.Brutal, BrutalRateMbps = 100.0, K = baseline.K, SymbolBytes = baseline.SymbolBytes,
+            BaseParityRows = baseline.BaseParityRows, MaxExtraRepairRows = baseline.MaxExtraRepairRows,
+            FlowWindowBytes = baseline.FlowWindowBytes, WindowBlocks = baseline.WindowBlocks,
+            MaxSendBufferBytes = baseline.MaxSendBufferBytes, MaxReceiveBufferBytes = baseline.MaxReceiveBufferBytes,
+            TailFlushMs = baseline.TailFlushMs, KeepAliveIntervalMs = baseline.KeepAliveIntervalMs,
+            WarmupDurationMs = baseline.WarmupDurationMs,
+        };
+        var brutal = CloneAdaptive(brutalBase, probeParityRows: 1, initialLossEstimate: 0.0);
+        var sendRing2 = new ByteRingBuffer(brutal.MaxSendBufferBytes);
+        var sender2 = new StreamSender(brutal, sendRing2, RateControllerFactory.Create(brutal),
+            new StreamCoreSessionContext(StreamCoreSessionId.CreateRandom(), StreamCoreRole.Initiator));
+        sendRing2.Write(TestSupport.MakePattern(92, 800));
+        sendRing2.CompleteWriting();
+        var batch2 = new List<OutgoingPacket>();
+        sender2.CollectSendBatch(1000, brutal.BurstPackets, batch2);
+        Assert.Equal(0, sender2.CurrentBaseParityRows);
+        Assert.DoesNotContain(batch2, p => p.Kind == StreamCorePacketKind.Parity);
+        Assert.True(sender2.BlocksSealedWithZeroParity > 0);
+    }
+
+    [Fact]
+    public void DuplicateRepairDataDoesNotInflateReceivedPackets()
+    {
+        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 4, extraRows: 2);
+        StreamCoreSessionId session = StreamCoreSessionId.CreateRandom();
+        var (_, receiver, _, _, senderCtx, _) = TestSupport.CreateDirectPair(cfg, session);
+        byte[] packet = new byte[StreamCoreWire.HeaderBytes + cfg.SymbolBytes];
+        WireFormat.WriteHeader(packet, StreamCorePacketKind.RepairData, senderCtx, 0, (ushort)cfg.SymbolBytes, 1, 0, 800, 0, 8, 4);
+        packet.AsSpan(StreamCoreWire.HeaderBytes).Fill(0x3C);
+        long beforeReceived = receiver.ReceivedPackets;
+        receiver.OnPacket(packet, 1000);
+        Assert.Equal(beforeReceived + 1, receiver.ReceivedPackets);
+        long redundantBefore = receiver.HarqRedundantRepairs;
+        receiver.OnPacket(packet, 2000);
+        Assert.Equal(beforeReceived + 1, receiver.ReceivedPackets);
+        Assert.Equal(redundantBefore + 1, receiver.HarqRedundantRepairs);
+    }
+
+    private static ProtocolConfig CloneAdaptive(ProtocolConfig baseline, int probeParityRows = 0, double initialLossEstimate = 0.05, RateControlMode? mode = null) => new()
+    {
+        RateControlMode = mode ?? baseline.RateControlMode, BrutalRateMbps = baseline.BrutalRateMbps,
         K = baseline.K, SymbolBytes = baseline.SymbolBytes, BaseParityRows = baseline.BaseParityRows, MaxExtraRepairRows = baseline.MaxExtraRepairRows,
-        AdaptiveParity = true, AdaptiveMaxBaseParityRows = 20, AdaptiveInitialLossEstimate = 0.05, AdaptiveLossEwmaAlpha = 0.10,
+        AdaptiveParity = true, AdaptiveMaxBaseParityRows = 20, AdaptiveInitialLossEstimate = initialLossEstimate, AdaptiveLossEwmaAlpha = 0.10,
+        AdaptiveBlockFailureTarget = baseline.AdaptiveBlockFailureTarget, AdaptiveProbeBaseParityRows = probeParityRows,
         AdaptiveMinDeltaPackets = 64, AdaptiveZeroLossBelow = 0.005, AdaptiveLowLossBelow = 0.02, AdaptiveMidLossBelow = 0.06,
         AdaptiveHighLossBelow = 0.12, AdaptiveZeroLossPacingMargin = 0.004,
         WindowBlocks = baseline.WindowBlocks, FlowWindowBytes = baseline.FlowWindowBytes, PrequeuePackets = Math.Max(192, 96),

@@ -37,6 +37,13 @@ public sealed class StreamCoreClientOptions
     /// </summary>
     public StreamCoreTlsBackend TlsBackend { get; init; } = StreamCoreTlsBackend.Auto;
 
+    /// <summary>Requested UDP receive buffer per flow socket in bytes; 0 leaves the OS default. Defaults to 4 MiB so
+    /// paced bursts are not dropped by a small platform default before the managed receive loop drains them.</summary>
+    public int SocketReceiveBufferBytes { get; init; } = 4 << 20;
+
+    /// <summary>Requested UDP send buffer per flow socket in bytes; 0 leaves the OS default. Defaults to 4 MiB.</summary>
+    public int SocketSendBufferBytes { get; init; } = 4 << 20;
+
     /// <summary>Validates trust roots, timeouts, the clock and the TLS backend.</summary>
     public void Validate()
     {
@@ -50,6 +57,10 @@ public sealed class StreamCoreClientOptions
             throw new ArgumentException("A time provider is required.", nameof(TimeProvider));
         if (!Enum.IsDefined(TlsBackend))
             throw new ArgumentOutOfRangeException(nameof(TlsBackend), TlsBackend, "TlsBackend must be Auto, Platform or Portable.");
+        if (SocketReceiveBufferBytes < 0 || SocketReceiveBufferBytes > 1 << 30)
+            throw new ArgumentOutOfRangeException(nameof(SocketReceiveBufferBytes), SocketReceiveBufferBytes, "SocketReceiveBufferBytes must be in 0..1073741824.");
+        if (SocketSendBufferBytes < 0 || SocketSendBufferBytes > 1 << 30)
+            throw new ArgumentOutOfRangeException(nameof(SocketSendBufferBytes), SocketSendBufferBytes, "SocketSendBufferBytes must be in 0..1073741824.");
         ProtocolConfig?.Validate();
     }
 }

@@ -1,11 +1,13 @@
 using System.Runtime.InteropServices;
+using System.Diagnostics;
 
 namespace Lingran.StreamCore;
 
 /// <summary>
 /// Wakeable pacing wait primitive. On Windows it pairs the auto-reset wake event with a high-resolution
 /// waitable timer so the send loop can sleep for sub-millisecond pacing intervals instead of busy-spinning;
-/// on other platforms it falls back to <see cref="AutoResetEvent.WaitOne(int)"/>.
+/// on Linux it uses nanosleep deadlines (checking the wake event in short slices) so sub-millisecond pacing
+/// does not round every wait up to a whole millisecond; other platforms fall back to the wait handle.
 /// </summary>
 internal sealed class SendWaiter : IDisposable
 {
@@ -14,11 +16,14 @@ internal sealed class SendWaiter : IDisposable
     private const uint Infinite = 0xFFFFFFFF;
     private const uint WaitObject0 = 0x00000000;
     private const uint WaitTimeout = 0x00000102;
+    private const long LinuxSliceUs = 4000;
+    private const int Interrupted = 4;
 
     private readonly AutoResetEvent _signal = new(false);
     private readonly IntPtr _timer;
     private readonly IntPtr[] _handles;
     private bool _disposed;
+    private bool _linuxNanosleepUnavailable;
 
     public SendWaiter()
     {
@@ -51,13 +56,55 @@ internal sealed class SendWaiter : IDisposable
     {
         if (timeoutUs < 0) timeoutUs = 0;
         int fallbackMs = (int)Math.Min(int.MaxValue, (timeoutUs + 999L) / 1000L);
-        if (_timer == IntPtr.Zero || timeoutUs == 0) return _signal.WaitOne(fallbackMs);
-        long dueTime = -timeoutUs * 10L;
-        if (!SetWaitableTimer(_timer, ref dueTime, 0, IntPtr.Zero, IntPtr.Zero, false)) return _signal.WaitOne(fallbackMs);
-        uint result = WaitForMultipleObjectsEx(2, _handles, false, Infinite, false);
-        if (result == WaitObject0) return true;
-        if (result == WaitObject0 + 1 || result == WaitTimeout) return false;
+        if (timeoutUs == 0) return _signal.WaitOne(0);
+        if (_timer != IntPtr.Zero)
+        {
+            long dueTime = -timeoutUs * 10L;
+            if (SetWaitableTimer(_timer, ref dueTime, 0, IntPtr.Zero, IntPtr.Zero, false))
+            {
+                uint result = WaitForMultipleObjectsEx(2, _handles, false, Infinite, false);
+                if (result == WaitObject0) return true;
+                if (result == WaitObject0 + 1 || result == WaitTimeout) return false;
+            }
+            return _signal.WaitOne(fallbackMs);
+        }
+        if (OperatingSystem.IsLinux() && !_linuxNanosleepUnavailable) return WaitLinuxNanosleep(timeoutUs, fallbackMs);
         return _signal.WaitOne(fallbackMs);
+    }
+
+    private bool WaitLinuxNanosleep(long timeoutUs, int fallbackMs)
+    {
+        // AutoResetEvent.WaitOne rounds the timeout up to whole milliseconds. At 100 Mbps the pacer asks for
+        // roughly 0.9 ms between ~1 ms wire quanta, so each rounded wait can remove 10%+ of the configured rate
+        // (and timer overshoot makes it worse under load). Sleep against a Stopwatch deadline in short slices,
+        // checking the wake event between slices so SignalSend/Dispose still wake the loop promptly.
+        long deadline = Stopwatch.GetTimestamp() + (long)Math.Ceiling(timeoutUs * (Stopwatch.Frequency / 1_000_000.0));
+        while (true)
+        {
+            if (_signal.WaitOne(0)) return true;
+            long remainingTicks = deadline - Stopwatch.GetTimestamp();
+            if (remainingTicks <= 0) return false;
+            long remainingUs = (long)Math.Ceiling(remainingTicks * 1_000_000.0 / Stopwatch.Frequency);
+            long sliceUs = Math.Min(remainingUs, LinuxSliceUs);
+            var request = new Timespec { Seconds = sliceUs / 1_000_000, Nanoseconds = (sliceUs % 1_000_000) * 1000 };
+            int rc;
+            try
+            {
+                rc = nanosleep(ref request, out _);
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+            {
+                // Non-glibc Linux images may not expose the libc shim; keep the wait-handle fallback usable.
+                _linuxNanosleepUnavailable = true;
+                return _signal.WaitOne(fallbackMs);
+            }
+            if (rc != 0)
+            {
+                int errno = Marshal.GetLastPInvokeError();
+                if (errno == Interrupted) continue;
+                return _signal.WaitOne((int)Math.Min(int.MaxValue, (remainingUs + 999L) / 1000L));
+            }
+        }
     }
 
     public void Dispose()
@@ -78,4 +125,14 @@ internal sealed class SendWaiter : IDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr handle);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Timespec
+    {
+        public long Seconds;
+        public long Nanoseconds;
+    }
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int nanosleep(ref Timespec request, out Timespec remaining);
 }

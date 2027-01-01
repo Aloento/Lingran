@@ -637,6 +637,7 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                 PolicyContext = policy.RuntimeContext!,
                 DomainResolver = domainResolver,
                 RelayBufferSize = 256 * 1024,
+                RelaySocketBufferBytes = 128 * 1024,
             };
             ClientHostType host;
             if (configured.TcpFallbackEnabled)

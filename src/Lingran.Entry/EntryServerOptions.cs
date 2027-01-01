@@ -71,6 +71,8 @@ public sealed class EntryServerOptions
 
     /// <summary>Size of the per-connection relay buffers. Defaults to 16 KiB.</summary>
     public int RelayBufferSize { get; init; } = 16 * 1024;
+    /// <summary>Optional fixed kernel socket buffer size (bytes) applied to accepted local proxy TCP connections; 0 keeps the OS default. Bounding this buffer prevents multiple megabytes of loopback TCP backlog from hiding application backpressure.</summary>
+    public int AcceptedSocketBufferBytes { get; init; } = 0;
 
     internal EntrySourceAcl EffectiveAllowedSources => AllowedSources ?? EntrySourceAcl.Loopback;
 
@@ -105,6 +107,7 @@ public sealed class EntryServerOptions
         RequireRange(MaxUdpFlowsPerAssociation, 1, 1024, nameof(MaxUdpFlowsPerAssociation));
         RequireRange(MaxUdpDatagramBytes, 512, 65507, nameof(MaxUdpDatagramBytes));
         RequireRange(RelayBufferSize, 512, 1024 * 1024, nameof(RelayBufferSize));
+        if (AcceptedSocketBufferBytes != 0) RequireRange(AcceptedSocketBufferBytes, 4096, 16 * 1024 * 1024, nameof(AcceptedSocketBufferBytes));
         if (MaxUploadBytesPerSecond < 0)
             throw new ArgumentOutOfRangeException(nameof(MaxUploadBytesPerSecond));
         if (MaxDownloadBytesPerSecond < 0)

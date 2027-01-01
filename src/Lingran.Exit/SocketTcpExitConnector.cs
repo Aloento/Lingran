@@ -9,6 +9,16 @@ namespace Lingran.Exit;
 /// </summary>
 public sealed class SocketTcpExitConnector : ITcpExitConnector
 {
+    private readonly int _socketBufferBytes;
+
+    /// <summary>Creates a connector with optional fixed kernel send/receive socket buffers; 0 keeps the OS defaults.</summary>
+    public SocketTcpExitConnector(int socketBufferBytes = 0)
+    {
+        if (socketBufferBytes != 0 && socketBufferBytes is < 4096 or > 16 * 1024 * 1024)
+            throw new ArgumentOutOfRangeException(nameof(socketBufferBytes));
+        _socketBufferBytes = socketBufferBytes;
+    }
+
     /// <inheritdoc />
     public async ValueTask<ITcpExitConnection> ConnectAsync(TcpExitRequest request, CancellationToken cancellationToken = default)
     {
@@ -18,6 +28,11 @@ public sealed class SocketTcpExitConnector : ITcpExitConnector
         try
         {
             socket.NoDelay = true;
+            if (_socketBufferBytes > 0)
+            {
+                socket.SendBufferSize = _socketBufferBytes;
+                socket.ReceiveBufferSize = _socketBufferBytes;
+            }
             await socket.ConnectAsync(
                 new IPEndPoint(request.DestinationAddress, request.DestinationPort), cancellationToken).ConfigureAwait(false);
             return new SocketTcpExitConnection(socket);

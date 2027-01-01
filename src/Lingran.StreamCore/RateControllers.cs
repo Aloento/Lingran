@@ -9,6 +9,9 @@ internal interface IRateController
     RateControlState State { get; }
     void OnBandwidthSample(long nowUs, double bitsPerSecond);
     void OnDeliveryCounters(long nowUs, uint receivedPackets);
+    /// <summary>Optional sender-side cumulative counter at the time a report is processed; controllers use it to
+    /// reject delivery-rate samples inflated by report/thread bunching beyond what the sender actually transmitted.</summary>
+    void OnSentCounters(long nowUs, long sentPackets) { }
     void OnRttSample(long nowUs, long rttUs);
     void AddLossSample(long nowUs, long sentPackets, long lostPackets, bool highRate);
     void OnRound(long nowUs);
@@ -119,6 +122,8 @@ internal sealed class BbrRateController : IRateController
     private readonly long[] _bwTimes = new long[FilterCapacity];
     private readonly long[] _historyTimes = new long[HistoryCapacity];
     private readonly uint[] _historyPackets = new uint[HistoryCapacity];
+    private readonly long[] _historySent = new long[HistoryCapacity];
+    private long _latestSentPackets;
     private int _historyHead;
     private int _historyCount;
     private long _lastFilterSampleUs = -1;
@@ -183,6 +188,7 @@ internal sealed class BbrRateController : IRateController
     public int DrainRoundsLeft => State == RateControlState.Drain ? Math.Max(0, _drainMaxRounds - _drainRounds) : 0;
 
     public void OnBandwidthSample(long nowUs, double bitsPerSecond) { }
+    public void OnSentCounters(long nowUs, long sentPackets) => _latestSentPackets = sentPackets;
 
     public void OnApplicationLimited(long nowUs, bool applicationLimited)
     {
@@ -223,10 +229,12 @@ internal sealed class BbrRateController : IRateController
         int tail = (_historyHead + _historyCount) % HistoryCapacity;
         _historyTimes[tail] = nowUs;
         _historyPackets[tail] = receivedPackets;
+        _historySent[tail] = _latestSentPackets;
         _historyCount++;
         long windowUs = Math.Clamp(_hasRtt ? (long)(_srttUs * 2.0) : 200_000L, 200_000L, 500_000L);
         uint chosenPackets = 0;
         long chosenTime = 0;
+        int chosenIndex = -1;
         bool found = false;
         for (int i = 0; i < _historyCount; i++)
         {
@@ -235,6 +243,7 @@ internal sealed class BbrRateController : IRateController
             {
                 chosenTime = _historyTimes[idx];
                 chosenPackets = _historyPackets[idx];
+                chosenIndex = idx;
                 found = true;
             }
         }
@@ -245,6 +254,7 @@ internal sealed class BbrRateController : IRateController
             {
                 chosenTime = _historyTimes[oldest];
                 chosenPackets = _historyPackets[oldest];
+                chosenIndex = oldest;
                 found = true;
             }
         }
@@ -255,6 +265,16 @@ internal sealed class BbrRateController : IRateController
         if (deltaPackets <= 0) return;
         double bps = deltaPackets * (double)_cfg.PacketWireBytes * 8.0 * 1_000_000.0 / dtUs;
         if (!(bps > 0) || !double.IsFinite(bps)) return;
+        // Receiver cumulative counters are sampled when reports are processed; a blocked receive thread or bunched
+        // report delivery can make one window look faster than the sender actually transmitted (seen as 111 Mbps
+        // samples on a 100 Mbps path). Cap by the sender's own packet counter over the same window so a single
+        // bunching spike cannot inflate the 2 s max filter and drive sustained queue-building overdrive.
+        long sentDelta = chosenIndex >= 0 ? _latestSentPackets - _historySent[chosenIndex] : 0;
+        if (sentDelta > 0)
+        {
+            double sentBps = sentDelta * (double)_cfg.PacketWireBytes * 8.0 * 1_000_000.0 / dtUs;
+            if (bps > sentBps * 1.02) bps = sentBps * 1.02;
+        }
         double sendCap = PacingRateBps * 1.05;
         if (bps > sendCap) bps = sendCap;
         ExpireBandwidth(nowUs);
@@ -320,7 +340,11 @@ internal sealed class BbrRateController : IRateController
         // Smoothed RTT is intentionally used here: report timers add up to a timer tick of ACK-delay jitter to
         // individual samples (about 15 ms on Windows), which must not be mistaken for a queued bottleneck.
         if (_minSrttUs == long.MaxValue) return false;
-        long threshold = Math.Max(_rttAlarmMinUs, (long)(_minSrttUs * _cfg.RttAlarmFraction));
+        // Bound the queueing-delay alarm to a fixed small delay instead of scaling it with propagation RTT. Scaling
+        // by 25% of RTT made a shallow 1 MiB queue invisible until it was almost full at 120-200 ms RTT, so Startup
+        // dropped packets before the first RTT alarm. SRTT smoothing (and the configurable minimum) still filter
+        // report-timer jitter, while the alarm now trips at the same queue depth at every RTT.
+        long threshold = _rttAlarmMinUs;
         return _srttUs > _minSrttUs + threshold;
     }
 
@@ -344,7 +368,8 @@ internal sealed class BbrRateController : IRateController
 
     private void FinishLossBucket()
     {
-        long total = _lossBucketSent + _lossBucketLost;
+        // _lossBucketSent already includes lost packets (AddLossSample's sentPackets spans both outcomes).
+        long total = _lossBucketSent;
         if (total <= 0) return;
         double instant = _lossBucketLost / (double)total;
         if (!_hasLossBaseline)
@@ -458,15 +483,18 @@ internal sealed class BbrRateController : IRateController
                 if (nowUs < _nextStartupUpdateUs) break;
                 _nextStartupUpdateUs = nowUs + intervalUs;
                 double delivered = DeliveredRateMaxBps;
+                bool deliveryGrowing = false;
                 if (_startupBestBps <= 0)
                 {
                     _startupBestBps = delivered;
                     _startupStallUpdates = 0;
+                    deliveryGrowing = true;
                 }
                 else if (delivered > _startupBestBps * 1.10)
                 {
                     _startupBestBps = delivered;
                     _startupStallUpdates = 0;
+                    deliveryGrowing = true;
                 }
                 else
                 {
@@ -481,7 +509,16 @@ internal sealed class BbrRateController : IRateController
                 double fromPrevious = PacingRateBps * _cfg.StartupGain;
                 double fromDelivered = delivered * factor * 1.05;
                 double next = Math.Max(fromPrevious, fromDelivered);
-                double cap = delivered * factor * _cfg.BbrStartupOvershootCapRatio;
+                // A startup overshoot is only productive while measured delivery is still growing, and its extra bytes
+                // per interval grow with RTT. Repeating 1.25x for several 1.5-RTT intervals on a plateau queued
+                // 0.25x link rate per interval and overflowed shallow bottleneck queues at 120-200 ms RTT, leaving
+                // zero-loss queue drops for slow HARQ. On a plateau use the 1.05x probe cap; while growing, scale the
+                // configured overshoot by min(1, 80ms/SRTT) so one interval's excess stays ~constant (~375 KB at
+                // 100 Mbps) instead of growing linearly with RTT. Low-RTT paths keep the full configured cap.
+                double overshoot = (_cfg.BbrStartupOvershootCapRatio - 1.0)
+                    * Math.Min(1.0, 80_000.0 / Math.Max(_roundUs, _hasRtt ? _srttUs : _roundUs));
+                double capRatio = deliveryGrowing ? 1.0 + overshoot : 1.05;
+                double cap = delivered * factor * capRatio;
                 if (cap > 0 && next > cap) next = cap;
                 PacingRateBps = Math.Max(next, _floorBps);
                 break;

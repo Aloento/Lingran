@@ -13,10 +13,10 @@ public sealed class StreamCoreUdpServerOptions
     public int Port { get; init; }
 
     /// <summary>Optional OS socket receive buffer size in bytes; 0 keeps the OS default.</summary>
-    public int SocketReceiveBufferBytes { get; init; }
+    public int SocketReceiveBufferBytes { get; init; } = 8 << 20;
 
     /// <summary>Optional OS socket send buffer size in bytes; 0 keeps the OS default.</summary>
-    public int SocketSendBufferBytes { get; init; }
+    public int SocketSendBufferBytes { get; init; } = 4 << 20;
 
     /// <summary>Maximum number of established sessions. Must be in 1..1024.</summary>
     public int MaxSessions { get; init; } = 64;

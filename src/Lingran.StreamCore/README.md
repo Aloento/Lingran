@@ -3,9 +3,9 @@
 Status: clean-room C# StreamCore wire v2 engine integrated with the independent QA, shared-UDP carrier, TLS 1.3/TS1Q
 security layer and the `streamCoreV1` Config/CLI/ServerHost profiles (ALPN `ts1-streamcore/1`). This slice makes
 **no** A1 or public network performance claim. All measurements in this README are local loopback on the
-development host unless explicitly labelled non-A1. Rate-control modes, CLI/ServerHost opt-ins, local weak-network
-results and their limits are documented in [RATECONTROL.md](RATECONTROL.md); the next comparison experiments are
-specified in [EXPERIMENTS.md](EXPERIMENTS.md).
+development host unless explicitly labelled non-A1. Loss-recovery mechanisms and local weak-network screening are
+summarized in the bullets below; the old RATECONTROL/EXPERIMENTS planning docs were removed by the carrier-convergence
+change, and gate evidence still requires a pre-registered A1 run.
 
 ## Layout
 
@@ -17,10 +17,10 @@ specified in [EXPERIMENTS.md](EXPERIMENTS.md).
   bounded datagram transports and handshake processor adapter.
 - `src/Lingran.StreamCore.Security` — TLS 1.3-only/ALPN `ts1-streamcore/1` layer with explicit roots/EKU/hostname
   validation and in-TLS TS1Q bearer admission; see its own README for scope and tests.
-- `tests/Lingran.StreamCore.Tests` — engine unit/loopback/G5-equivalence/rate-control tests (90 at this branch, including rate-control/weaknet and SendWaiter timer regression tests plus Linux batch/managed IO-mode cases, bounded batch-retry state-machine tests, forced close-timeout path plus pending ReadAsync/WriteAsync waiter unblocking, REPORT HMAC authentication, SIMD FEC recovery reuse, canonical plan-cache reuse, `LoadPending` block-seal equivalence, bounded `OwnFecBlock` pooling and synchronous-send transport fast-path regressions).
+- `tests/Lingran.StreamCore.Tests` — engine unit/loopback/G5-equivalence/rate-control tests (101 at this branch, including rate-control/weaknet and SendWaiter timer regression tests, adaptive parity/settle/extra-parity/HARQ and BBR delivery-sample regressions, duplicate-repair accounting, plus Linux batch/managed IO-mode cases, bounded batch-retry state-machine tests, forced close-timeout path plus pending ReadAsync/WriteAsync waiter unblocking, REPORT HMAC authentication, SIMD FEC recovery reuse, canonical plan-cache reuse, `LoadPending` block-seal equivalence, bounded `OwnFecBlock` pooling and synchronous-send transport fast-path regressions).
 - `tests/Lingran.StreamCore.Blackbox.Tests` — independent black-box/adversarial QA (32) with `run-qa.ps1`.
 - `tests/Lingran.StreamCore.Carrier.Tests` — carrier tests (46, including the real shared-socket `StreamCoreUdpServer` ↔ `StreamCoreDuplexSession` loopback, bounded per-session outbound queue unit tests for control priority/backpressure/cancellation/close/failure accounting, and a four-session real shared-socket echo test with exact counter conservation).
-- `tests/Lingran.StreamCore.Security.Tests` — security tests (84).
+- `tests/Lingran.StreamCore.Security.Tests` — security tests (90).
 - `tests/Lingran.StreamCore.Bench` — public-API loopback benchmark console (one-way + full-duplex).
 
 ## Public API summary
@@ -56,9 +56,29 @@ specified in [EXPERIMENTS.md](EXPERIMENTS.md).
 - Reports are built by a fixed `ReportIntervalMs` timer (default 5 ms), not by a busy loop. Sender loop is paced with a
   token bucket; receiver/send engines are serialized under a gate.
 - Settle guard: missing-symbol repairs from a report are acted on only after the block has aged at least
-  `max(RepairMinIntervalMs, 2*ReportIntervalMs, 1.25*SRTT)`; the report watermark must cover the block, with a bounded
-  second age (`2 * guard`) so a permanently lost final sequence cannot stall the tail. This prevents reordered/in-flight
-  symbols from triggering immediate extra parity.
+  `max(RepairMinIntervalMs, 2*ReportIntervalMs, RepairSettleRttFraction(0.5)*SRTT)`; the report watermark must cover
+  the block. A report without watermark coverage waits `max(2*guard, 1.25*SRTT + 2*ReportIntervalMs + 20ms)` so
+  reports built before an initial burst's packets were received cannot trigger bogus extra parity, while a permanently
+  lost final sequence cannot stall the tail. Extra parity rows already in flight are tracked from the block's parity
+  mask and presumed lost only after `max(RepairMinIntervalMs, 2*SRTT + 2*ReportIntervalMs + 30ms)`, preventing
+  duplicate repair rows on stale reports.
+- Adaptive base parity: `RowsForLossTarget` picks the smallest row count whose `BlockFailureBound` (binomial tail
+  P(Binomial(dataCount + parityRows, lossEstimate) > parityRows)) is at most `AdaptiveBlockFailureTarget` (default 0.02),
+  capped by `AdaptiveMaxBaseParityRows`. Initial rows use a stricter target (half) and drops need the stricter
+  `target * 0.25` bound, so loss around a threshold does not oscillate rows every block. Loss samples are evaluated
+  only after at least `AdaptiveMinDeltaPackets` sequence progress accumulates across reports; the evaluation
+  boundary advances only when a window is actually sampled (steady 5 ms reports at 100 Mbps carry ~8 packets, so
+  resetting per report previously starved adaptation and kept the initial 8 rows on A1 even with zero loss).
+  At SRTT >= 80 ms the 0.5-2%
+  loss band keeps at least 4 rows so a 3-row block failure does not add a repair RTT. Only BBR in Startup/Probe
+  (`HighRateRegime`) sends `AdaptiveProbeBaseParityRows` (default 1) parity row at zero loss to hedge its bounded
+  overdrive; Fate and fixed-rate Brutal pay no probe parity.
+- HARQ/repair ordering: phase 1 sends selective `RepairData` for missing data symbols first (block gaps, or blocks whose
+  extra-parity budget is exhausted), phase 2 batches missing extra parity rows (bounded per report). The receiver
+  checks duplicate active `RepairData` before `CountValidPacket`, so retransmitted repairs do not inflate delivery
+  estimates. BBR credits loss with sent+losts exactly once in its loss EWMA and caps delivery samples by the sender's
+  own packets sent over the same window; BBR Startup uses the 1.25x overshoot only while delivery is still growing,
+  otherwise 1.05x (scaled for high RTT), avoiding repeated zero-loss queue-building bursts.
 - FEC recovery: `OwnFecBlock.Recover` combines the inverse matrix with the existing AVX2/AdvSimd nibble-table kernel
   (`G0Gf256.AddMulRow`) instead of a scalar per-byte GF multiply. The receiver's `RecoveryPlan` cache key is
   canonicalized to `(DataMask, DataCount, first missingCount received parity rows)` rather than the full parity mask,
@@ -261,7 +281,7 @@ specified in [EXPERIMENTS.md](EXPERIMENTS.md).
   destinations. Server shutdown detaches/counts queued outbound datagrams synchronously but does not explicitly await
   each session's pump task; in-flight cancellation is bounded by socket close and the transport token. No server-side
   `sendmmsg` batching is implemented. No lossy-WAN, RTT-emulated, Tsubasa/Hysteria2 or A1 numbers are claimed; the next
-  single-variable matrix is in [EXPERIMENTS.md](EXPERIMENTS.md).
+  single-variable matrix requires a pre-registered A1 run.
 - Per-flow `StreamCoreDuplexSession` now uses optional Linux batch send/receive on owned connected sockets, but it still
   copies into batch slots inside the session loop and has no SPSC receive pipeline; the shared `StreamCoreUdpServer`
   carrier still uses its per-datagram receive/dispatch loop and per-session async send pumps. Lossy WAN throughput at

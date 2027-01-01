@@ -218,8 +218,9 @@ public sealed class DuplexLoopbackTests
             Assert.Equal(data, await readS);
             var cs = client.GetStats();
             var ss = server.GetStats();
-            Assert.Equal(0, cs.InvalidPackets + cs.DuplicatePackets + cs.InvalidReports + cs.WindowEvictions);
-            Assert.Equal(0, ss.InvalidPackets + ss.DuplicatePackets + ss.InvalidReports + ss.WindowEvictions);
+            string diag = $"client invalid={cs.InvalidPackets} dup={cs.DuplicatePackets} invalidReports={cs.InvalidReports} evictions={cs.WindowEvictions} extra={cs.ExtraRepairRowsSent} harq={cs.HarqRepairPacketsSent} fec={cs.BlocksRecoveredWithFec} reports={cs.ReportsBuilt} red={cs.HarqRedundantRepairs} sent={cs.DatagramsSent} recv={cs.DatagramsReceived}; server invalid={ss.InvalidPackets} dup={ss.DuplicatePackets} invalidReports={ss.InvalidReports} evictions={ss.WindowEvictions} extra={ss.ExtraRepairRowsSent} harq={ss.HarqRepairPacketsSent} fec={ss.BlocksRecoveredWithFec} reports={ss.ReportsBuilt} red={ss.HarqRedundantRepairs} sent={ss.DatagramsSent} recv={ss.DatagramsReceived}";
+            Assert.True(cs.InvalidPackets + cs.DuplicatePackets + cs.InvalidReports + cs.WindowEvictions == 0, diag);
+            Assert.True(ss.InvalidPackets + ss.DuplicatePackets + ss.InvalidReports + ss.WindowEvictions == 0, diag);
         }
         finally
         {
