@@ -129,6 +129,53 @@ internal static class LayerBenchmarkExperiment
         return samples[Math.Clamp((int)Math.Ceiling(samples.Count * 0.95) - 1, 0, samples.Count - 1)];
     }
 
+    private static void PrintLatencyDiagnostics(long[] sendTicks, long[] recvTicks, double elapsedMs)
+    {
+        int n = sendTicks.Length;
+        var lat = new double[n];
+        for (int i = 0; i < n; i++) lat[i] = (recvTicks[i] - sendTicks[i]) * 1000.0 / Stopwatch.Frequency;
+        var sorted = (double[])lat.Clone();
+        Array.Sort(sorted);
+        double P(double q) => sorted[Math.Clamp((int)Math.Ceiling(sorted.Length * q) - 1, 0, sorted.Length - 1)];
+        Console.Error.WriteLine(string.Format(CultureInfo.InvariantCulture,
+            "DIAG latency-ms min={0:F2} p10={1:F2} p50={2:F2} p75={3:F2} p90={4:F2} p95={5:F2} p99={6:F2} max={7:F2}",
+            sorted[0], P(0.10), P(0.50), P(0.75), P(0.90), P(0.95), P(0.99), sorted[^1]));
+        long t0 = sendTicks[0];
+        var sendOrder = Enumerable.Range(0, n).OrderBy(i => sendTicks[i]).ToArray();
+        var recvOrder = Enumerable.Range(0, n).OrderBy(i => recvTicks[i]).ToArray();
+        int recvCursor = 0;
+        var inFlightChunks = new int[n];
+        for (int rank = 0; rank < n; rank++)
+        {
+            int i = sendOrder[rank];
+            while (recvCursor < n && recvTicks[recvOrder[recvCursor]] <= sendTicks[i]) recvCursor++;
+            inFlightChunks[i] = rank + 1 - recvCursor;
+        }
+        Console.Error.WriteLine("DIAG slowest chunks: " + string.Join(", ", sendOrder.OrderByDescending(i => lat[i]).Take(6)
+            .Select(i => $"#{i}:send={(sendTicks[i]-t0)*1000.0/Stopwatch.Frequency:F1}ms lat={lat[i]:F1}ms inflight={inFlightChunks[i]}")));
+        Console.Error.WriteLine("DIAG first-chunks: " + string.Join(", ", Enumerable.Range(0, Math.Min(8, n)).Select(i => $"{lat[i]:F2}")));
+        for (int bucket = 0; bucket < 10; bucket++)
+        {
+            double lo = elapsedMs * bucket / 10.0, hi = elapsedMs * (bucket + 1) / 10.0;
+            var sendIdx = Enumerable.Range(0, n).Where(i => (sendTicks[i] - t0) * 1000.0 / Stopwatch.Frequency >= lo && (sendTicks[i] - t0) * 1000.0 / Stopwatch.Frequency < hi).ToArray();
+            var recvIdx = Enumerable.Range(0, n).Where(i => (recvTicks[i] - t0) * 1000.0 / Stopwatch.Frequency >= lo && (recvTicks[i] - t0) * 1000.0 / Stopwatch.Frequency < hi).ToArray();
+            if (sendIdx.Length == 0 && recvIdx.Length == 0) continue;
+            double sendP95 = 0;
+            if (sendIdx.Length > 0)
+            {
+                var sendLats = sendIdx.Select(i => lat[i]).OrderBy(v => v).ToArray();
+                sendP95 = sendLats[Math.Clamp((int)Math.Ceiling(sendLats.Length * 0.95) - 1, 0, sendLats.Length - 1)];
+            }
+            Console.Error.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "DIAG bucket {0,2}: send={1,4} recv={2,4} sendAvg={3,7:F2}ms sendP95={4,7:F2}ms recvAvgLat={5,7:F2}ms maxInflight={6,4}chunks ({7:F1}KiB) recvKiB/s={8:F0}",
+                bucket, sendIdx.Length, recvIdx.Length,
+                sendIdx.Length == 0 ? 0 : sendIdx.Average(i => lat[i]), sendP95,
+                recvIdx.Length == 0 ? 0 : recvIdx.Average(i => lat[i]),
+                sendIdx.Length == 0 ? 0 : sendIdx.Max(i => inFlightChunks[i]), (sendIdx.Length == 0 ? 0 : sendIdx.Max(i => inFlightChunks[i])) * ChunkBytes / 1024.0,
+                recvIdx.Length * ChunkBytes * 1024.0 / Math.Max(1.0, elapsedMs / 10.0)));
+        }
+    }
+
     private static string Result(string layer, long bytes, double elapsedMs, double cpuMs, double p95Ms,
         long datagrams, long wireBytes, string notes, object? stats = null)
     {
@@ -549,6 +596,8 @@ internal static class LayerBenchmarkExperiment
             }
             timer.Stop();
             TimeSpan cpuEnd = process.TotalProcessorTime;
+            if (Environment.GetEnvironmentVariable("LAYERBENCH_DIAG") == "1")
+                PrintLatencyDiagnostics(sendTicks, recvTicks, timer.Elapsed.TotalMilliseconds);
             FakeTcpAppearanceTransportStats appearanceStats = serverTransport!.GetStats();
             StreamCoreSessionStats? streamStats = serverTls?.GetStreamCoreStats();
             TunnelServerSessionStats tunnelStats = tunnelServer.GetStats();
