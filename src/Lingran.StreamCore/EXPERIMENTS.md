@@ -76,7 +76,7 @@ signed off, because those change two variables at once.
 ## Commands and environment capture
 
 - Local StreamCore loopback (functional/CPU sample only, not gate evidence):
-  `C:\Users\Aloento\.dotnet\dotnet.exe tests/Lingran.StreamCore.Bench/bin/Release/net11.0/Lingran.StreamCore.Bench.dll 384 256 1200 managed`
+  `dotnet tests/Lingran.StreamCore.Bench/bin/Release/net11.0/Lingran.StreamCore.Bench.dll 384 256 1200 managed`
   with arguments `windowMiB transfersMiB rateMbps ioMode(managed|batch)`; `batch` needs Linux and uses sendmmsg/recvmmsg.
 - Shaped-network runs use the same bench binary or the CLI/ServerHost `streamCoreV1` profile for host-path checks;
   the references use their normal upstream CLIs. Record `uname -a`, `nproc`, CPU model, `dotnet --info`, upstream
