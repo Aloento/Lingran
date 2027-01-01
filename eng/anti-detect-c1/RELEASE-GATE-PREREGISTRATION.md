@@ -18,9 +18,10 @@ must not be modified or reused as current gate artifacts. A fresh Lingran evalua
 (17 `c1/**/*.py` files + tree hash), artifacts and incomplete manifest drafts are prepared under
 `tmp/v1.0.0-run/runs/lingran-anti-detect-c1-orch-prep-20270101/` (HEAD SHA, prep hashes and review
 result are in the dated report under `tmp/v1.0.0-run/reports/`). The LF-exact
-`lingran-c1-gate-eval-src.tar.gz` must be used as `--code-root`; the candidate source archive has
-192 CRLF-only file variants and Windows modes, so it is not byte-identical to git and is not a
-code-root. Only explicit upstream
+`lingran-c1-gate-eval-src.tar.gz` must be used as `--code-root`; the current candidate source
+archive is byte-exact to committed git blobs with normalized modes (15 committed CRLF blobs; not a
+code-root). The 192 CRLF-only variants and Windows modes caveat applies only to the older VOID
+`...prep-20261231/` candidate archive. Only explicit upstream
 comparison identifiers are retained (`tsubasa-tun`/`yamabiko`, `tsubasa_tun`, `TSUBASA_PASSWORD`
 required by the official upstream binaries, `TSUBASA_U2_EVAL_ROOT`, `TSUBASA_upstreamSessionKey`,
 `tsubasa-client`); harness-generated secrets use `LINGRAN_C1_TOKEN` and `LINGRAN_PILOT_TOKEN`.
