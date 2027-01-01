@@ -263,6 +263,14 @@ public sealed class FakeTcpBootstrapWiringTests
         Assert.Equal(FastTcpFlags.Ack, tokenAck.Flags);
         Assert.Equal(clientNext, tokenAck.AcknowledgmentNumber);
         Assert.Equal(serverNext, tokenAck.SequenceNumber);
+        // A retransmitted token record after acceptance must not consume the ticket twice; it earns a cumulative ACK.
+        server.ProcessIncomingPacket(FakeTcpAppearanceCodec.BuildData(client, ServerV4, unchecked(clientIsn + 1), serverNext, tokenRecord));
+        FastTcpPacket duplicateAck = Parse(queue.Dequeue());
+        Assert.Equal(FastTcpFlags.Ack, duplicateAck.Flags);
+        Assert.Equal(clientNext, duplicateAck.AcknowledgmentNumber);
+        Assert.Equal(1, server.BootstrapTokensAccepted);
+        Assert.Equal(1, server.PendingFlowCount);
+        Assert.Equal(0, server.AcceptedSessions);
         byte[] helloRecord = Record(admissionKey, clientIsn, unchecked(serverNext - 1), client, StreamCoreHello());
         server.ProcessIncomingPacket(FakeTcpAppearanceCodec.BuildData(client, ServerV4, clientNext, serverNext, helloRecord));
         Assert.Equal(1, server.AcceptedSessions);

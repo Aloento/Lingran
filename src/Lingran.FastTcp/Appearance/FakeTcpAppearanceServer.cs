@@ -665,7 +665,7 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
                         if (packet.SequenceNumber != pending.NextClientSequence)
                         {
                             if (unchecked((int)(packet.SequenceNumber - pending.NextClientSequence)) < 0)
-                                SendBootstrapAck(pending, key, packet, remote, unchecked(packet.SequenceNumber + (uint)packet.Payload.Length));
+                                SendBootstrapAck(pending, key, packet, remote, pending.NextClientSequence);
                             return;
                         }
                         if (looksLikeSession)
