@@ -1,0 +1,480 @@
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Threading.Channels;
+
+namespace Lingran.TlsTcp;
+
+/// <summary>
+/// Opt-in A/B and default tuning for the number of parallel standard TLS 1.3 / kernel TCP carriers used by one
+/// logical T1 tunnel session. Each carrier is an independent ordinary TCP connection with its own kernel
+/// congestion control and TLS 1.3 record layer; no 0-RTT, no custom TCP header, no packet duplication.
+/// </summary>
+internal static class TlsTcpCarrierTuning
+{
+    internal const string CarriersVariable = "LINGRAN_T1_CARRIERS";
+    internal const int MinCarriers = 1;
+    internal const int MaxCarriers = 8;
+    internal const int DefaultCarriers = 4;
+
+    internal static int Carriers() => Carriers(Environment.GetEnvironmentVariable);
+
+    internal static int Carriers(Func<string, string?> environment)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+        string? configured = environment(CarriersVariable)?.Trim();
+        if (string.IsNullOrEmpty(configured)) return DefaultCarriers;
+        if (int.TryParse(configured, NumberStyles.None, CultureInfo.InvariantCulture, out int count)
+            && count >= MinCarriers && count <= MaxCarriers)
+        {
+            return count;
+        }
+        Console.Error.WriteLine("t1-carrier-tuning: invalid " + CarriersVariable + " value; using default " + DefaultCarriers.ToString(CultureInfo.InvariantCulture) + ".");
+        return DefaultCarriers;
+    }
+}
+
+/// <summary>Wire preamble carried inside each carrier's TLS 1.3 channel before the striped byte stream starts.</summary>
+internal static class TlsTcpBundleProtocol
+{
+    public const int PreambleLength = 24;
+    public static ReadOnlySpan<byte> Magic => "LTB1"u8;
+
+    public static byte[] EncodePreamble(int index, int count, ReadOnlySpan<byte> bundleId)
+    {
+        if ((uint)index >= (uint)count || count < 1 || count > TlsTcpCarrierTuning.MaxCarriers || bundleId.Length != 16)
+            throw new ArgumentOutOfRangeException(nameof(count));
+        byte[] preamble = new byte[PreambleLength];
+        Magic.CopyTo(preamble);
+        preamble[4] = 1;
+        preamble[5] = (byte)index;
+        preamble[6] = (byte)count;
+        preamble[7] = 0;
+        bundleId.CopyTo(preamble.AsSpan(8, 16));
+        return preamble;
+    }
+
+    public static bool TryDecodePreamble(ReadOnlySpan<byte> preamble, out int index, out int count, out Guid bundleId)
+    {
+        index = 0; count = 0; bundleId = Guid.Empty;
+        if (preamble.Length != PreambleLength || !preamble[..4].SequenceEqual(Magic)) return false;
+        if (preamble[4] != 1 || preamble[7] != 0) return false;
+        index = preamble[5]; count = preamble[6];
+        if (count < 1 || count > TlsTcpCarrierTuning.MaxCarriers || index >= count) return false;
+        bundleId = new Guid(preamble.Slice(8, 16));
+        return true;
+    }
+}
+
+/// <summary>Replays a few already-read bytes before an inner stream (used when the peer did not send a bundle preamble).</summary>
+internal sealed class TlsTcpPrefixedStream : Stream
+{
+    private readonly Stream _inner;
+    private readonly byte[] _prefix;
+    private int _prefixOffset;
+
+    public TlsTcpPrefixedStream(Stream inner, byte[] prefix)
+    {
+        _inner = inner;
+        _prefix = prefix;
+    }
+
+    public override bool CanRead => true;
+    public override bool CanWrite => true;
+    public override bool CanSeek => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override void Flush() => _inner.Flush();
+    public override Task FlushAsync(CancellationToken cancellationToken) => _inner.FlushAsync(cancellationToken);
+    public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        if (_prefixOffset < _prefix.Length && buffer.Length > 0)
+        {
+            int take = Math.Min(buffer.Length, _prefix.Length - _prefixOffset);
+            _prefix.AsSpan(_prefixOffset, take).CopyTo(buffer.Span);
+            _prefixOffset += take;
+            return take;
+        }
+        return await _inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+    }
+
+    public override void Write(byte[] buffer, int offset, int count) => _inner.Write(buffer, offset, count);
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => _inner.WriteAsync(buffer, cancellationToken);
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _inner.Dispose();
+        base.Dispose(disposing);
+    }
+
+    public override ValueTask DisposeAsync() => _inner.DisposeAsync();
+}
+
+/// <summary>
+/// Ordered, full-duplex byte stream striped across N independent standard TLS 1.3 carrier streams. Each carrier
+/// already carries its own TLS record layer; this stream assigns one monotonically increasing sequence number to
+/// every chunk, sends each chunk as exactly one TLS-sized record on one carrier (round-robin, skipping carriers
+/// whose bounded queue is full), and reorders chunks on the receiving side with a bounded amount of buffered data
+/// (bounded by the per-carrier queues plus kernel socket buffers). If any carrier fails the whole stream fails
+/// closed: there is no silent fallback, no duplication and no second reliability domain.
+/// </summary>
+internal sealed class TlsTcpStripedStream : Stream
+{
+    private const int ChunkHeaderSize = 12;
+    private const int TlsRecordPlaintextMax = 16354;
+    private const int MaxChunkPayload = TlsRecordPlaintextMax - ChunkHeaderSize;
+    private const int PerCarrierQueueChunks = 64;
+
+    private sealed class Carrier
+    {
+        public required Stream Stream { get; init; }
+        public required Action? Release { get; init; }
+        public Channel<OutboundChunk> Queue { get; } = Channel.CreateBounded<OutboundChunk>(new BoundedChannelOptions(PerCarrierQueueChunks)
+        {
+            SingleReader = true,
+            SingleWriter = false,
+            FullMode = BoundedChannelFullMode.Wait,
+        });
+        public int Alive = 1;
+    }
+
+    private sealed class OutboundChunk
+    {
+        public long Sequence;
+        public required byte[] Frame;
+        public int Length;
+        public readonly TaskCompletionSource Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+    private readonly record struct InboundChunk(byte[] Buffer, int Length);
+
+    private readonly Carrier[] _carriers;
+    private readonly Action? _onDispose;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly object _gate = new();
+    private readonly Dictionary<long, InboundChunk> _reorder = new();
+    private readonly List<OutboundChunk> _inflight = new();
+    private readonly Channel<InboundChunk> _delivery = Channel.CreateUnbounded<InboundChunk>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+    private readonly Channel<byte> _space = Channel.CreateUnbounded<byte>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+    private readonly Task[] _loops;
+    private long _nextSequence;
+    private long _nextDeliverSequence;
+    private int _nextCarrier;
+    private Exception? _fault;
+    private int _disposed;
+    private int _cleaned;
+    private byte[]? _currentRead;
+    private int _currentReadOffset;
+    private int _currentReadRemaining;
+
+    public TlsTcpStripedStream(IReadOnlyList<(Stream Stream, Action? Release)> carriers, Action? onDispose = null)
+    {
+        if (carriers.Count == 0) throw new ArgumentException("At least one carrier is required.", nameof(carriers));
+        _carriers = carriers.Select(static c => new Carrier { Stream = c.Stream, Release = c.Release }).ToArray();
+        _onDispose = onDispose;
+        var loops = new List<Task>(_carriers.Length * 2);
+        foreach (Carrier carrier in _carriers)
+        {
+            loops.Add(RunWriterAsync(carrier, _cts.Token));
+            loops.Add(RunReaderAsync(carrier, _cts.Token));
+        }
+        _loops = loops.ToArray();
+    }
+
+    public int CarrierCount => _carriers.Length;
+
+    public override bool CanRead => true;
+    public override bool CanWrite => true;
+    public override bool CanSeek => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+    private async Task RunWriterAsync(Carrier carrier, CancellationToken token)
+    {
+        try
+        {
+            while (await carrier.Queue.Reader.WaitToReadAsync(token).ConfigureAwait(false))
+            {
+                while (carrier.Queue.Reader.TryRead(out OutboundChunk? chunk))
+                {
+                    if (chunk is null) continue;
+                    _space.Writer.TryWrite(0);
+                    try
+                    {
+                        await carrier.Stream.WriteAsync(chunk.Frame.AsMemory(0, chunk.Length), token).ConfigureAwait(false);
+                        await carrier.Stream.FlushAsync(token).ConfigureAwait(false);
+                        chunk.Completion.TrySetResult();
+                    }
+                    catch (Exception exception)
+                    {
+                        chunk.Completion.TrySetException(exception);
+                        throw;
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            Fault(new IOException("A striped TLS carrier write failed.", exception));
+        }
+    }
+
+    private async Task RunReaderAsync(Carrier carrier, CancellationToken token)
+    {
+        byte[] header = new byte[ChunkHeaderSize];
+        try
+        {
+            while (true)
+            {
+                await ReadExactlyAsync(carrier.Stream, header, token).ConfigureAwait(false);
+                long sequence = BinaryPrimitives.ReadInt64BigEndian(header);
+                int length = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(8, 4));
+                if (length <= 0 || length > MaxChunkPayload)
+                    throw new IOException("A striped TLS carrier chunk length is invalid.");
+                byte[] payload = ArrayPool<byte>.Shared.Rent(length);
+                try
+                {
+                    await ReadExactlyAsync(carrier.Stream, payload.AsMemory(0, length), token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    ArrayPool<byte>.Shared.Return(payload);
+                    throw;
+                }
+                Deliver(sequence, payload, length);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            Fault(new IOException("A striped TLS carrier closed or failed.", exception));
+        }
+    }
+
+    private static async ValueTask ReadExactlyAsync(Stream stream, Memory<byte> buffer, CancellationToken token)
+    {
+        int offset = 0;
+        while (offset < buffer.Length)
+        {
+            int read = await stream.ReadAsync(buffer[offset..], token).ConfigureAwait(false);
+            if (read <= 0) throw new EndOfStreamException("The carrier stream ended.");
+            offset += read;
+        }
+    }
+
+    private void Deliver(long sequence, byte[] payload, int length)
+    {
+        bool accepted = false;
+        lock (_gate)
+        {
+            if (_fault is null && Volatile.Read(ref _disposed) == 0)
+            {
+                if (sequence < _nextDeliverSequence || _reorder.ContainsKey(sequence))
+                {
+                    // Duplicate or already delivered chunk: drop defensively.
+                }
+                else
+                {
+                    _reorder.Add(sequence, new InboundChunk(payload, length));
+                    accepted = true;
+                    while (_reorder.Remove(_nextDeliverSequence, out InboundChunk next))
+                    {
+                        _delivery.Writer.TryWrite(next);
+                        _nextDeliverSequence++;
+                    }
+                }
+            }
+        }
+        if (!accepted) ArrayPool<byte>.Shared.Return(payload);
+    }
+
+    public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        if (buffer.IsEmpty) return;
+        ThrowIfFaulted();
+        await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            int offset = 0;
+            var chunks = new List<OutboundChunk>();
+            while (offset < buffer.Length)
+            {
+                ThrowIfFaulted();
+                int take = Math.Min(MaxChunkPayload, buffer.Length - offset);
+                long sequence = _nextSequence++;
+                byte[] frame = new byte[ChunkHeaderSize + take];
+                BinaryPrimitives.WriteInt64BigEndian(frame, sequence);
+                BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(8, 4), take);
+                buffer.Slice(offset, take).CopyTo(frame.AsMemory(ChunkHeaderSize, take));
+                offset += take;
+                var chunk = new OutboundChunk { Sequence = sequence, Frame = frame, Length = frame.Length };
+                lock (_gate) _inflight.Add(chunk);
+                chunks.Add(chunk);
+                await EnqueueAsync(chunk, cancellationToken).ConfigureAwait(false);
+            }
+            await Task.WhenAll(chunks.Select(static c => c.Completion.Task)).WaitAsync(cancellationToken).ConfigureAwait(false);
+            lock (_gate)
+            {
+                foreach (OutboundChunk chunk in chunks) _inflight.Remove(chunk);
+            }
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    private async ValueTask EnqueueAsync(OutboundChunk chunk, CancellationToken token)
+    {
+        while (true)
+        {
+            ThrowIfFaulted();
+            int n = _carriers.Length;
+            int start = Volatile.Read(ref _nextCarrier);
+            for (int i = 0; i < n; i++)
+            {
+                int index = (start + i) % n;
+                Carrier carrier = _carriers[index];
+                if (Volatile.Read(ref carrier.Alive) != 0 && carrier.Queue.Writer.TryWrite(chunk))
+                {
+                    Volatile.Write(ref _nextCarrier, (index + 1) % n);
+                    return;
+                }
+            }
+            bool signaled = await _space.Reader.WaitToReadAsync(token).ConfigureAwait(false);
+            while (_space.Reader.TryRead(out _)) { }
+            if (!signaled) ThrowIfFaulted();
+        }
+    }
+
+    private void ThrowIfFaulted()
+    {
+        Exception? fault;
+        lock (_gate) fault = _fault;
+        if (fault is not null) throw new IOException("The striped TLS transport failed.", fault);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+    }
+
+    private void Fault(Exception exception)
+    {
+        bool first = false;
+        List<OutboundChunk> pending;
+        lock (_gate)
+        {
+            if (_fault is null && Volatile.Read(ref _disposed) == 0)
+            {
+                _fault = exception;
+                first = true;
+            }
+            pending = _inflight.ToList();
+            _inflight.Clear();
+            _delivery.Writer.TryComplete();
+            _space.Writer.TryComplete();
+        }
+        foreach (OutboundChunk chunk in pending) chunk.Completion.TrySetException(exception);
+        if (!first) return;
+        try { _cts.Cancel(); } catch (ObjectDisposedException) { }
+        foreach (Carrier carrier in _carriers)
+        {
+            Volatile.Write(ref carrier.Alive, 0);
+            carrier.Queue.Writer.TryComplete();
+        }
+        CleanupCarriers();
+    }
+
+    private void CleanupCarriers()
+    {
+        if (Interlocked.Exchange(ref _cleaned, 1) != 0) return;
+        foreach (Carrier carrier in _carriers)
+        {
+            try { carrier.Release?.Invoke(); } catch (Exception) { }
+            try { carrier.Stream.Dispose(); } catch (Exception) { }
+        }
+        try { _onDispose?.Invoke(); } catch (Exception) { }
+    }
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        if (buffer.IsEmpty) return 0;
+        while (true)
+        {
+            if (_currentReadRemaining > 0)
+            {
+                int take = Math.Min(buffer.Length, _currentReadRemaining);
+                _currentRead!.AsSpan(_currentReadOffset, take).CopyTo(buffer.Span);
+                _currentReadOffset += take;
+                _currentReadRemaining -= take;
+                if (_currentReadRemaining == 0)
+                {
+                    ArrayPool<byte>.Shared.Return(_currentRead!);
+                    _currentRead = null;
+                }
+                return take;
+            }
+            bool available = await _delivery.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false);
+            if (!available)
+            {
+                ThrowIfFaulted();
+                return 0;
+            }
+            if (_delivery.Reader.TryRead(out InboundChunk chunk))
+            {
+                _currentRead = chunk.Buffer;
+                _currentReadOffset = 0;
+                _currentReadRemaining = chunk.Length;
+            }
+        }
+    }
+
+    public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+    public override void Write(byte[] buffer, int offset, int count) => WriteAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+    public override void Flush() { }
+    public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    private void Shutdown()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        List<OutboundChunk> pending;
+        lock (_gate)
+        {
+            pending = _inflight.ToList();
+            _inflight.Clear();
+            _delivery.Writer.TryComplete();
+            _space.Writer.TryComplete();
+        }
+        foreach (OutboundChunk chunk in pending) chunk.Completion.TrySetException(new IOException("The striped TLS transport was closed."));
+        try { _cts.Cancel(); } catch (ObjectDisposedException) { }
+        foreach (Carrier carrier in _carriers)
+        {
+            Volatile.Write(ref carrier.Alive, 0);
+            carrier.Queue.Writer.TryComplete();
+        }
+        CleanupCarriers();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) Shutdown();
+        base.Dispose(disposing);
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        Shutdown();
+        try { await Task.WhenAll(_loops).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch (Exception) { }
+        _cts.Dispose();
+        GC.SuppressFinalize(this);
+    }
+}

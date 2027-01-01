@@ -11,6 +11,7 @@ namespace Lingran.TlsTcp;
 internal static class TlsTcpFlowTuning
 {
     internal const string WindowUpdateThresholdVariable = "LINGRAN_T1_FLOW_UPDATE_THRESHOLD_BYTES";
+    internal const int DefaultThresholdBytes = 256 * 1024;
     private const int MinThresholdBytes = 1024;
     private const int MaxThresholdBytes = 16 * 1024 * 1024;
 
@@ -21,12 +22,14 @@ internal static class TlsTcpFlowTuning
     {
         ArgumentNullException.ThrowIfNull(environment);
         string? configured = environment(WindowUpdateThresholdVariable)?.Trim();
-        if (string.IsNullOrEmpty(configured)) return 0;
+        // Default-best calibration (A1 ce34a3a1): return flow credit every 256 KiB instead of window/4.
+        int fallback = flowWindowBytes > 0 ? Math.Min(DefaultThresholdBytes, flowWindowBytes) : DefaultThresholdBytes;
+        if (string.IsNullOrEmpty(configured)) return fallback;
         if (!int.TryParse(configured, NumberStyles.None, CultureInfo.InvariantCulture, out int bytes)
             || bytes < MinThresholdBytes || bytes > MaxThresholdBytes)
         {
             Console.Error.WriteLine("t1-flow-tuning: invalid " + WindowUpdateThresholdVariable + " value; ignored.");
-            return 0;
+            return fallback;
         }
         int threshold = flowWindowBytes > 0 ? Math.Min(bytes, flowWindowBytes) : bytes;
         Console.Error.WriteLine("t1-flow-tuning: window_update_threshold=" + threshold.ToString(CultureInfo.InvariantCulture));

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Lingran.ClientHost;
 using Lingran.Entry;
@@ -122,14 +123,8 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
                 var transport = new StreamTunnelByteTransport(raw, disposeAsync: () => { ownedClient.Dispose(); return ValueTask.CompletedTask; });
                 candidate = new TunnelClientSession(transport, new TunnelClientSessionOptions
                 {
-                    AuthenticateAsync = async (activeTransport, handshakeToken) =>
-                        await _options.StreamFactory.AuthenticateAsClientAsync(activeTransport.Stream,
-                            new TlsTcpClientAuthenticationOptions
-                            {
-                                TargetHost = _serverName,
-                                TrustRoots = _trustRoots,
-                                TimeProvider = _options.TimeProvider,
-                            }, handshakeToken).ConfigureAwait(false),
+                    AuthenticateAsync = (activeTransport, handshakeToken) =>
+                        AuthenticateCarriersAsync(activeTransport.Stream, address, handshakeToken),
                     MuxOptions = new TunnelFlowMuxOptions
                     {
                         FlowReceiveWindowBytes = _options.FlowReceiveWindowBytes,
@@ -198,6 +193,94 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
         }
         if (Volatile.Read(ref _closing) == 0) StateSet(ClientRuntimeState.Unavailable);
         _ = lastFailure;
+    }
+
+    /// <summary>
+    /// Completes one standard TLS 1.3 handshake per carrier (same endpoint, server name, trust roots and ALPN),
+    /// writes the in-TLS bundle preamble on each carrier and returns one ordered striped stream over all of them.
+    /// The TS1Q admission then runs once over the aggregated stream, so authentication still covers the session.
+    /// </summary>
+    private async ValueTask<Stream> AuthenticateCarriersAsync(Stream primaryRaw, IPAddress address, CancellationToken handshakeToken)
+    {
+        var options = new TlsTcpClientAuthenticationOptions
+        {
+            TargetHost = _serverName,
+            TrustRoots = _trustRoots,
+            TimeProvider = _options.TimeProvider,
+        };
+        int count = TlsTcpCarrierTuning.Carriers();
+        byte[] bundleId = RandomNumberGenerator.GetBytes(16);
+        var established = new List<(Stream Tls, Action? Release)>(count);
+        try
+        {
+            Stream primaryTls = await _options.StreamFactory.AuthenticateAsClientAsync(primaryRaw, options, handshakeToken).ConfigureAwait(false);
+            established.Add((primaryTls, null));
+            if (count > 1)
+            {
+                Task<(Stream Tls, Action Release)>[] extras = new Task<(Stream, Action)>[count - 1];
+                for (int i = 0; i < extras.Length; i++)
+                    extras[i] = OpenExtraCarrierAsync(address, options, handshakeToken);
+                try
+                {
+                    (Stream Tls, Action Release)[] results = await Task.WhenAll(extras).ConfigureAwait(false);
+                    foreach ((Stream Tls, Action Release) result in results) established.Add(result);
+                }
+                catch
+                {
+                    foreach (Task<(Stream Tls, Action Release)> task in extras)
+                    {
+                        if (!task.IsCompletedSuccessfully) continue;
+                        try { task.Result.Release(); } catch (Exception) { }
+                        try { task.Result.Tls.Dispose(); } catch (Exception) { }
+                    }
+                    throw;
+                }
+            }
+            for (int i = 0; i < established.Count; i++)
+            {
+                byte[] preamble = TlsTcpBundleProtocol.EncodePreamble(i, established.Count, bundleId);
+                await established[i].Tls.WriteAsync(preamble, handshakeToken).ConfigureAwait(false);
+                await established[i].Tls.FlushAsync(handshakeToken).ConfigureAwait(false);
+            }
+            return new TlsTcpStripedStream(established);
+        }
+        catch
+        {
+            foreach ((Stream Tls, Action? Release) carrier in established)
+            {
+                try { carrier.Release?.Invoke(); } catch (Exception) { }
+                try { carrier.Tls.Dispose(); } catch (Exception) { }
+            }
+            throw;
+        }
+    }
+
+    private async Task<(Stream Tls, Action Release)> OpenExtraCarrierAsync(
+        IPAddress address, TlsTcpClientAuthenticationOptions options, CancellationToken handshakeToken)
+    {
+        var client = new TcpClient(address.AddressFamily) { NoDelay = true };
+        bool handover = false;
+        try
+        {
+            TlsTcpSocketTuning.Apply(client);
+            using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeToken, handshakeToken))
+            {
+                connectCts.CancelAfter(_options.ConnectTimeout);
+                await client.ConnectAsync(new IPEndPoint(address, _endpoint.Port), connectCts.Token).ConfigureAwait(false);
+            }
+            Stream raw = client.GetStream();
+            Stream tls = await _options.StreamFactory.AuthenticateAsClientAsync(raw, options, handshakeToken).ConfigureAwait(false);
+            TcpClient owned = client;
+            handover = true;
+            return (tls, () => { try { tls.Dispose(); } catch (Exception) { } try { owned.Dispose(); } catch (Exception) { } });
+        }
+        finally
+        {
+            if (!handover)
+            {
+                try { client.Dispose(); } catch (Exception) { }
+            }
+        }
     }
 
     /// <summary>Opens one multiplexed TCP exit flow over the established T1 session.</summary>

@@ -94,8 +94,9 @@ public sealed class TlsTcpTuningTests
     [Fact]
     public void Flow_tuning_parses_threshold_and_clamps_to_flow_window()
     {
-        Assert.Equal(0, TlsTcpFlowTuning.WindowUpdateThresholdBytes(4 * 1024 * 1024, static _ => null));
-        Assert.Equal(0, TlsTcpFlowTuning.WindowUpdateThresholdBytes(4 * 1024 * 1024, static _ => ""));
+        Assert.Equal(262144, TlsTcpFlowTuning.WindowUpdateThresholdBytes(4 * 1024 * 1024, static _ => null));
+        Assert.Equal(262144, TlsTcpFlowTuning.WindowUpdateThresholdBytes(4 * 1024 * 1024, static _ => ""));
+        Assert.Equal(4096, TlsTcpFlowTuning.WindowUpdateThresholdBytes(4096, static _ => null));
         var valid = new Dictionary<string, string?> { [TlsTcpFlowTuning.WindowUpdateThresholdVariable] = "262144" };
         Assert.Equal(262144, TlsTcpFlowTuning.WindowUpdateThresholdBytes(4 * 1024 * 1024, name => Env(valid, name)));
         var large = new Dictionary<string, string?> { [TlsTcpFlowTuning.WindowUpdateThresholdVariable] = "1048576" };
@@ -103,7 +104,7 @@ public sealed class TlsTcpTuningTests
         foreach (string invalid in new[] { "abc", "-1", "0", "1023", "16777217" })
         {
             var bad = new Dictionary<string, string?> { [TlsTcpFlowTuning.WindowUpdateThresholdVariable] = invalid };
-            Assert.Equal(0, TlsTcpFlowTuning.WindowUpdateThresholdBytes(4 * 1024 * 1024, name => Env(bad, name)));
+            Assert.Equal(262144, TlsTcpFlowTuning.WindowUpdateThresholdBytes(4 * 1024 * 1024, name => Env(bad, name)));
         }
     }
 }
