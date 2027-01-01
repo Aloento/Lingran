@@ -164,6 +164,8 @@ WFP、DNS 接管、OS 级 kill switch、安装器/服务打包与服务端/任�
 
 证据（2027-01-01，Windows 工作站，.NET SDK 11.0.101，暂存 MsQuic 2.6.5 OpenSSL）：Release 构建 0 警告/0 错误；`L3.Tests` 79/79、`L3.Hosts.Tests` 354/354、启用 `LINGRAN_MSQUIC_INTEGRATION=1` 的原生 `L3.Quic.Tests` 59/59（均 0 跳过）。测试覆盖 IPv4/IPv6 与 TCP/UDP/ICMP echo 的 1500/1280 和 1500/1400 不对称、校验和/引用/下一跳 MTU、恰好等于租约 MTU 的转发、IGMP/未知协议/ICMP 错误/扩展头/源地址伪造边界、每租约突发/补充/清理、并发租约独立 MTU、TUN 写阻塞时的有界队列，以及精确失败关闭的网关规则。限制：本轮未在特权真实 OS TUN、nft、PF 或 WinDivert 数据路径上运行；Linux nft 语法及 conntrack `related`/对引用包的 SNAT 处理、macOS PF 解析/有状态翻译、Windows 实时 WinDivert 对合成错误的拦截，仅由生成计划与单元测试覆盖。内核网关对超过服务端配置 TUN MTU 的包仍受内核/设备行为约束；Windows WinDivert 引擎仍会在服务端读到之前丢弃超过其 TUN MTU 的返回包，因此服务端 `mtu` 小于 1500 时仍保留这些既有边界。服务端不对超大 IPv4 包重新分片；符合条件的完整包会收到面向协商租约 MTU 的 Fragmentation Needed 或 Packet Too Big。
 
+2027-01-01 后续（同一工作站，.NET SDK 11.0.101）：`L3.Tests` 79/79、`L3.Hosts.Tests` 356/356、启用 `LINGRAN_MSQUIC_INTEGRATION=1` 且暂存 MsQuic 2.6.5 OpenSSL 的原生 `L3.Quic.Tests` 59/59（均 0 跳过；其中 `L3.Hosts.Tests` 新增 2 项离线 Linux E2E 用例）。为未改动的 `scripts/v1/l3-linux-e2e-test.sh` 增加了只读调用方环境变量 `LINGRAN_L3_E2E_SCENARIO=pmtu` 的 C# 场景（脚本与目标 helper 均未修改）：服务端 `mtu=1500`/客户端 `requestedMtu=1280` 下，精确 1280 字节的 IPv4/IPv6 ping、既有目标 helper 的最大 UDP 请求与超租约 MTU 下行回复、网关丢弃与计数、目标命名空间 `/proc/<pid>/net/snmp` 与 `snmp6` 的 ICMP 接收计数增量，以及丢弃后的小 UDP 回包均由 C# 角色断言；离线 `L3LinuxEndToEndIntegrationTests|LinuxGatewayIntegrationTests` 过滤运行 6/6 通过（特权角色在 Windows 提前返回）。该特权 `pmtu` 场景尚未在 Linux root 主机运行（A1 待交接）；它不证明目标 socket 收到 `EMSGSIZE`、主机路由 PMTU 下调，或仅 TCP/UDP 规则上的 `related` nft 路径。命令与证据边界见 [L3 Hosts README](../../src/Lingran.L3.Hosts/README.md)。
+
 ## Windows WinDivert 服务端字段
 
 在 Windows 上，服务端需要操作者提供的 WinDivert 2.2.2 目录；除上述通用字段外，还需要以下 `l3` 字段：

@@ -188,16 +188,59 @@ namespace. No client TUN/platform, gateway backend or QUIC server factory is inj
   destinations and the target log must contain no `denied-*` event. The gateway role requires
   `PolicyDenied > 0`, accepted/active session and lease counts, forwarding counters and zero
   authentication failures.
+
+  **Scenarios (`LINGRAN_L3_E2E_SCENARIO`, default `standard`).** The C# role tests read this environment
+  variable. `scripts/v1/l3-linux-e2e-test.sh` is used unchanged: it forwards the caller environment (minus
+  `LD_PRELOAD`) to both `dotnet test` roles, so prefixing the existing command with
+  `LINGRAN_L3_E2E_SCENARIO=pmtu` selects the scenario without any script or target-helper change.
+
+  - `standard` (default): server `mtu=1500`, client `requestedMtu=1500`. Runs the full matrix above,
+    including the 1400-byte IPv4/IPv6 echo payloads that cross the 1400-byte QUIC-L3 DATAGRAM chunk boundary
+    and are reassembled (client `FragmentsSent > 0` is required).
+  - `pmtu`: server `mtu=1500`, client `requestedMtu=1280`, so the accepted lease MTU is 1280 while the shared
+    gateway TUN remains 1500. The 1400-byte echoes are replaced by exact-maximum IPv4 payload 1252
+    (1280-byte packet) and IPv6 payload 1232 (1280-byte packet) pings; the rest of the TCP/UDP/ICMP echo,
+    port-unreachable, NAT and policy-deny matrix is unchanged, and client `FragmentsSent` is not required.
+    The client then sends maximum-size UDP requests to the existing allowed helper sockets
+    `8.8.8.8:5353` (1252-byte payload) and `2606:4700:4700::1111:5353` (1232-byte payload). The unchanged
+    target helper logs the requests with their gateway NAT peers and answers with its `udp peer=... data=...`
+    echo (26-byte prefix for both peers), producing 1306-byte IPv4/IPv6 downstream packets. Both exceed the
+    1280-byte lease MTU: the gateway QUIC server must drop them instead of forwarding, so the big probe
+    must time out on the client (1500 ms). A fresh small UDP echo to each target/port must then succeed.
+    The gateway role asserts `OversizedPacketsDropped >= 2`, `PmtuSignalsGenerated >= 2`, zero
+    skipped/rate-limited/queue-dropped signals and zero TUN write failures. It also reads the target
+    helper's `/proc/<pid>/net/snmp` and `/proc/<pid>/net/snmp6` (using the pid published in
+    `target-ready.json`) before client start and after the checks, and requires the target namespace's
+    `Icmp InDestUnreachs` and `Icmp6InPktTooBigs`/`Icmp6InType2` counters to increase, proving the
+    synthesized IPv4 Fragmentation Needed / IPv6 Packet Too Big actually traversed the gateway kernel/NAT
+    path and reached the target namespace. The target log must also contain the IPv4/IPv6 `udp` events
+    with `bytes=1252`/`1232` and gateway NAT peers. Limits: the unchanged helper has no PMTU/EMSGSIZE probe,
+    so this scenario does not prove target socket error delivery or host route-PMTU reduction, and because
+    the test policy already has explicit ICMP/ICMPv6 allow rules for these destinations it does not isolate
+    the conntrack-related PMTU nftables rule (its generated rules and ordering are covered by
+    `NftAndOptionsTests`, and server synthesis by `tests/Lingran.L3.Quic.Tests/L3QuicPmtuTests.cs`).
 - The lifecycle phase disposes the gateway host: the server closes the client session with
   `ServerShutdown`/0x1004, cleans lease conntrack, and rolls back the kernel gateway; the gateway role
   verifies journal/nft table/TUN/rule/route-table/sysctl cleanliness before writing a marker. The client
   role then verifies `L3TunHostState.Faulted` with `PlatformApplied == true`, retained TUN/capture routes
   and blackholed TCP/ICMP, then calls `StopAsync` and verifies the TUN, owned policy rules and capture
   route table are removed and the state is `Stopped`.
+  **Pre-state and cleanup.** The unchanged script refuses to start if an owned namespace or root link already
+  exists, and its `EXIT` trap terminates tracked role processes, deletes the owned namespaces and root links,
+  and removes the owner-only state directory (`/tmp/tsl3-e2e.XXXXXX`) only after a clean success; on failure
+  or with `LINGRAN_L3_E2E_KEEP=1` it prints the retained directory for diagnosis. The C# roles add no pre-state
+  snapshot. For a manual audit around a handoff run, record `ip netns list`, `ip -br link`, `nft list tables`,
+  `ip -4 rule show`, `ip -6 rule show` and `ls -d /tmp/tsl3-e2e.*` before and after, and remove only the
+  retained directory printed by the script.
 - Run (root, Linux host/VM with `/dev/net/tun`, iproute2, nftables, python3, nf_conntrack/nf_nat,
   IPv4+IPv6 in fresh namespaces, and a staged MsQuic 2.6.5 OpenSSL library):
 
 ```
+# standard scenario (unchanged baseline matrix, including fragmented 1400-byte echoes)
+LINGRAN_L3_E2E_MSQUIC_DLL=/path/to/libmsquic.so.2 \
+  bash scripts/v1/l3-linux-e2e-test.sh
+# asymmetric-MTU PMTU scenario, after the standard run has cleaned up:
+LINGRAN_L3_E2E_SCENARIO=pmtu LINGRAN_L3_E2E_SKIP_BUILD=1 \
 LINGRAN_L3_E2E_MSQUIC_DLL=/path/to/libmsquic.so.2 \
   bash scripts/v1/l3-linux-e2e-test.sh
 # already built: add LINGRAN_L3_E2E_SKIP_BUILD=1; keep LINGRAN_L3_E2E_KEEP=1 to retain logs
@@ -211,6 +254,18 @@ LINGRAN_L3_E2E_MSQUIC_DLL=/path/to/libmsquic.so.2 \
   `Lingran.L3.Hosts.Tests.csproj` imports `eng/MsQuicNative.targets`, so a build with
   `-p:MsQuicNativeDll=<path>` (as wired from `LINGRAN_L3_E2E_MSQUIC_DLL`) places the test assembly and
   native MsQuic library together in the host RID output directory (`bin/Release/net11.0/<rid>/`).
+
+  **Acceptance status (2027-01-01):** the C#-only `pmtu` scenario, client/server assertions and proc ICMP
+  counter parsers are implemented and compile. Managed tests `Scenario_selection_and_pmtu_payload_bounds_are_explicit`
+  and `Proc_icmp_counter_parser_reads_v4_columns_and_v6_named_or_per_type_counters` pass offline on the Windows
+  workstation (.NET SDK 11.0.101; filtered `L3LinuxEndToEndIntegrationTests|LinuxGatewayIntegrationTests` run:
+  6 passed, 0 failed, 0 skipped; the privileged role facts return early on Windows). The privileged `pmtu`
+  scenario has **not yet run on a Linux root host**: A1 is currently owned by `speed-fair-matrix`; run the
+  two commands above only after lead handoff. Expected pass evidence per run: gateway and client role tests
+  both pass with zero failures/skips, `phase1-done`, `gateway-stopped` and `client-done` markers exist, the
+  gateway role asserts its PMTU statistics and target SNMP counter increments before shutdown, and the target
+  log contains IPv4/IPv6 `udp` events with `bytes` 1252/1232 and gateway NAT peers while the script exits 0 and
+  removes the state directory (no retained `/tmp/tsl3-e2e.*` directory, no owned namespaces/links/processes).
 
 **Execution status:** four real Linux attempts have run on A1. The first (`9e86fa9e`) failed before any traffic
 assertion because the gateway role could not load app-local `libmsquic.so.2` (the test project lacked the
