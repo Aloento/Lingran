@@ -18,7 +18,8 @@ namespace Lingran.QuicStreams.Tests;
 /// with and without an in-process UDP delay/loss proxy and varies the thin-QUIC receive window,
 /// stream receive buffer and server relay buffer. Every round verifies the echoed payload and
 /// FIN. A small probe flow on the same QUIC connection measures application echo RTT
-/// (p50/p95 nearest-rank); this is not TCP RTT and not a remote or A1 measurement.
+/// (p50/p95 nearest-rank); this is not TCP RTT. The harness is local; an external host-level
+/// impairment (for example tc netem on lo on A1) can be applied outside the test.
 /// Set LINGRAN_MSQUIC_INTEGRATION=1 and LINGRAN_THINQUIC_BENCH=1, optionally
 /// LINGRAN_WEAKNET_PAYLOAD_MB (default 24), LINGRAN_WEAKNET_ROUNDS (default 3),
 /// LINGRAN_WEAKNET_CCS (default "cubic,bbr"), LINGRAN_WEAKNET_CONDITIONS
@@ -52,7 +53,7 @@ public sealed class ThinQuicWeakNetworkBenchmarkTests
         MsQuicCongestionControlAlgorithm[] algorithms = EnvList("LINGRAN_WEAKNET_CCS", "cubic,bbr").Select(ParseCc).ToArray();
         NetworkCondition[] conditions = EnvList("LINGRAN_WEAKNET_CONDITIONS", "loopback,delay,delay-loss").Select(ParseCondition).ToArray();
         TuningProfile[] tunings = EnvList("LINGRAN_WEAKNET_TUNINGS", "default,wide").Select(ParseTuning).ToArray();
-        _output.WriteLine($"[weak-plan] host=local-windows-x64 loopback-only payload={payloadBytes / MiB}MiB rounds={rounds} conditions=[{string.Join(",", conditions.Select(static c => c.Name))}] tunings=[{string.Join(",", tunings.Select(static t => t.Name))}] cc=[{string.Join(",", algorithms)}]");
+        _output.WriteLine($"[weak-plan] host={System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier} loopback-only payload={payloadBytes / MiB}MiB rounds={rounds} conditions=[{string.Join(",", conditions.Select(static c => c.Name))}] tunings=[{string.Join(",", tunings.Select(static t => t.Name))}] cc=[{string.Join(",", algorithms)}]");
 
         int block = 0;
         foreach (NetworkCondition condition in conditions)

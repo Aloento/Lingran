@@ -13,6 +13,8 @@ namespace Lingran.QuicStreams;
 /// <summary>Explicit options for one QUIC-STREAM/1 TCP exit listener (ALPN <c>ts1-quic-stream/1</c>).</summary>
 public sealed record QuicStreamServerOptions
 {
+    private readonly MsQuicCongestionControlAlgorithm? _congestionControlAlgorithm;
+
     /// <summary>Wire profile. Defaults to the frozen <see cref="QuicStreamProfile.LegacyV0"/>; HTTP/3 is explicit opt-in.</summary>
     public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.LegacyV0;
 
@@ -87,8 +89,15 @@ public sealed record QuicStreamServerOptions
     /// <summary>Aggregate receive-window budget that <c>MaxConcurrentSessions x ConnectionFlowControlWindowBytes</c> must not exceed. Default 256 MiB.</summary>
     public long ReceiveWindowBudgetBytes { get; init; } = QuicStreamProtocol.DefaultReceiveWindowBudgetBytes;
 
-    /// <summary>QUIC congestion control algorithm. Defaults to explicit CUBIC; BBR is an A/B experiment only.</summary>
-    public MsQuicCongestionControlAlgorithm CongestionControlAlgorithm { get; init; } = MsQuicCongestionControlAlgorithm.Cubic;
+    /// <summary>
+    /// QUIC congestion control algorithm. Defaults to BBR for the LegacyV0 MsQuic listener and CUBIC for the
+    /// Http3Exit profile. Set <see cref="MsQuicCongestionControlAlgorithm.Cubic"/> to opt out of BBR.
+    /// </summary>
+    public MsQuicCongestionControlAlgorithm CongestionControlAlgorithm
+    {
+        get => _congestionControlAlgorithm ?? (Profile == QuicStreamProfile.LegacyV0 ? MsQuicCongestionControlAlgorithm.Bbr : MsQuicCongestionControlAlgorithm.Cubic);
+        init => _congestionControlAlgorithm = value;
+    }
 
     /// <summary>Bound on unauthenticated plus active admission slots. Defaults to 4; valid range 1..32.</summary>
     public int MaxConcurrentSessions { get; init; } = QuicStreamProtocol.DefaultMaxConcurrentSessions;

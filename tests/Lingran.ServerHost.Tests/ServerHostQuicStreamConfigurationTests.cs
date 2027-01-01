@@ -110,16 +110,29 @@ public sealed class ServerHostQuicStreamConfigurationTests
     }
 
     [Fact]
-    public async Task Quic_stream_server_maps_bbr_for_legacy_v0_and_fails_closed_for_http3_exit()
+    public async Task Quic_stream_server_defaults_to_bbr_for_legacy_v0_allows_cubic_and_fails_closed_for_http3_exit()
     {
         using var workspace = new TestDirectory();
         string store = CreateStoreDirectory(workspace);
-        JsonObject legacy = WithQuicStream(HostConfigJson.SelfSigned(port: 18443), store, port: 4443);
-        legacy["quicStream"]!.AsObject()["congestionControl"] = "bbr";
-        QuicStreamConfiguredOptions mapped = await QuicStreamServerConfiguration.CreateAsync(
-            HostConfigJson.Parse(legacy), new ServerHostOptions(), CancellationToken.None);
-        Assert.True(mapped.Succeeded, HostConfigJson.Describe(mapped.Diagnostics));
-        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr, mapped.Options!.CongestionControlAlgorithm);
+        JsonObject legacyDefault = WithQuicStream(HostConfigJson.SelfSigned(port: 18443), store, port: 4443);
+        QuicStreamConfiguredOptions mappedDefault = await QuicStreamServerConfiguration.CreateAsync(
+            HostConfigJson.Parse(legacyDefault), new ServerHostOptions(), CancellationToken.None);
+        Assert.True(mappedDefault.Succeeded, HostConfigJson.Describe(mappedDefault.Diagnostics));
+        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr, mappedDefault.Options!.CongestionControlAlgorithm);
+
+        JsonObject legacyCubic = WithQuicStream(HostConfigJson.SelfSigned(port: 18443), store, port: 4443);
+        legacyCubic["quicStream"]!.AsObject()["congestionControl"] = "cubic";
+        QuicStreamConfiguredOptions mappedCubic = await QuicStreamServerConfiguration.CreateAsync(
+            HostConfigJson.Parse(legacyCubic), new ServerHostOptions(), CancellationToken.None);
+        Assert.True(mappedCubic.Succeeded, HostConfigJson.Describe(mappedCubic.Diagnostics));
+        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic, mappedCubic.Options!.CongestionControlAlgorithm);
+
+        JsonObject http3Default = WithQuicStream(HostConfigJson.SelfSigned(port: 18443), store, port: 18443);
+        http3Default["quicStream"]!.AsObject()["profile"] = "http3Exit";
+        QuicStreamConfiguredOptions mappedHttp3 = await QuicStreamServerConfiguration.CreateAsync(
+            HostConfigJson.Parse(http3Default), new ServerHostOptions(), CancellationToken.None);
+        Assert.True(mappedHttp3.Succeeded, HostConfigJson.Describe(mappedHttp3.Diagnostics));
+        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic, mappedHttp3.Options!.CongestionControlAlgorithm);
 
         JsonObject http3 = WithQuicStream(HostConfigJson.SelfSigned(port: 18443), store, port: 18443);
         http3["quicStream"]!.AsObject()["profile"] = "http3Exit";

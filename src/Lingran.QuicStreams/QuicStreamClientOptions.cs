@@ -8,11 +8,14 @@ namespace Lingran.QuicStreams;
 /// <summary>
 /// Explicit options for the QUIC-STREAM/1 client (ALPN <c>ts1-quic-stream/1</c>). Defaults are the
 /// measured profile defaults: 16 MiB stream receive window, 64 KiB stream receive buffer and
-/// 64 MiB connection flow-control window, CUBIC congestion control, TLS 1.3 only, no datagrams
+/// 64 MiB connection flow-control window, BBR congestion control on the MsQuic LegacyV0 carrier
+/// (CUBIC opt-out), TLS 1.3 only, no datagrams
 /// unless <see cref="EnableDatagrams"/> is explicitly opted in, no 0-RTT and no inbound streams.
 /// </summary>
 public sealed class QuicStreamClientOptions
 {
+    private readonly MsQuicCongestionControlAlgorithm? _congestionControlAlgorithm;
+
     /// <summary>Wire profile. Defaults to the frozen <see cref="QuicStreamProfile.LegacyV0"/>; HTTP/3 is explicit opt-in.</summary>
     public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.LegacyV0;
 
@@ -34,8 +37,15 @@ public sealed class QuicStreamClientOptions
     /// <summary>Connection-level QUIC flow-control window, in bytes. Power of two, at least the stream window and at most 256 MiB.</summary>
     public int ConnectionFlowControlWindowBytes { get; init; } = QuicStreamProtocol.DefaultConnectionFlowControlWindowBytes;
 
-    /// <summary>QUIC congestion control algorithm. CUBIC is the profile default.</summary>
-    public MsQuicCongestionControlAlgorithm CongestionControlAlgorithm { get; init; } = MsQuicCongestionControlAlgorithm.Cubic;
+    /// <summary>
+    /// QUIC congestion control algorithm. Defaults to BBR for the LegacyV0 MsQuic carrier and CUBIC for the
+    /// platform Http3Exit / u2Look profiles. Set <see cref="MsQuicCongestionControlAlgorithm.Cubic"/> to opt out.
+    /// </summary>
+    public MsQuicCongestionControlAlgorithm CongestionControlAlgorithm
+    {
+        get => _congestionControlAlgorithm ?? (Profile == QuicStreamProfile.LegacyV0 ? MsQuicCongestionControlAlgorithm.Bbr : MsQuicCongestionControlAlgorithm.Cubic);
+        init => _congestionControlAlgorithm = value;
+    }
 
     /// <summary>
     /// Opt-in RFC 9221 QUIC DATAGRAM offer for the optional UDP exit. Default false. UDP opens fail

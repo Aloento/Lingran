@@ -113,12 +113,12 @@
 | `streamReceiveBufferBytes` | 65536（64 KiB） | 4 KiB 到 1 MiB |
 | `connectionFlowControlWindowBytes` | 67108864（64 MiB） | 4 KiB 到 256 MiB 的 2 的幂；不小于流窗口 |
 | `receiveWindowBudgetBytes` | 268435456（256 MiB） | 至少 64 MiB；`maxConcurrentSessions × connectionFlowControlWindowBytes` 不得超过它 |
-| `congestionControl` | `cubic` | `cubic`、`bbr` |
+| `congestionControl` | `legacyV0` 下为 `bbr`；`http3Exit`/`streamCoreV1` 下为 `cubic` | `cubic`、`bbr` |
 | `maxConcurrentSessions` | 4 | 1–32 |
 | `maxConcurrentFlowsPerConnection` | 64 | 1–256 |
 | `maxConcurrentFlows` | 64 | 1–4096；`streamCoreV1` 下为 1–1024 |
 
-接收窗口字段与 `congestionControl` 调优独立的 MsQuic 监听器。使用 `profile: http3Exit` 时隧道由封面 Kestrel HTTP/3 监听器承载，QUIC 传输参数由该监听器决定：非默认的 `streamReceiveWindowBytes`、`streamReceiveBufferBytes`、`connectionFlowControlWindowBytes` 或 `congestionControl: bbr` 会导致校验失败（该字段路径的 `config.option_not_allowed`）。`receiveWindowBudgetBytes` 仍是 `maxConcurrentSessions × connectionFlowControlWindowBytes` 的校验预算。
+接收窗口字段与 `congestionControl` 调优独立的 MsQuic 监听器。LegacyV0 现在在客户端与服务端都默认 BBR；如需退出请显式设置 `congestionControl: "cubic"`（无自动回退）。使用 `profile: http3Exit` 时隧道由封面 Kestrel HTTP/3 监听器承载，QUIC 传输参数由该监听器决定：省略 `congestionControl` 解析为 `cubic`，而非默认的 `streamReceiveWindowBytes`、`streamReceiveBufferBytes`、`connectionFlowControlWindowBytes` 或 `congestionControl: bbr` 会导致校验失败（该字段路径的 `config.option_not_allowed`）。`receiveWindowBudgetBytes` 仍是 `maxConcurrentSessions × connectionFlowControlWindowBytes` 的校验预算。
 
 QUIC 传输只使用 TLS 1.3，绝不提供 0-RTT。`streamCoreV1` 还要求平台提供 TLS 1.3；Windows 10 Schannel 无法协商 TLS 1.3。`--tls12-compatibility` 仅用于伪装站点，配置 `quicStream` 或 `l3` 时会被拒绝。`--ephemeral-ports-for-testing` 仅供测试，请勿用于部署。
 

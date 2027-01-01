@@ -137,7 +137,7 @@ or replay onto a new connection.
 | `ConnectionFlowControlWindowBytes` | 64 MiB | power of two, at least the stream window, at most 256 MiB |
 | `StreamReceiveBufferBytes` | 64 KiB | 4 KiB–1 MiB |
 | `ReceiveWindowBudgetBytes` (server) | 256 MiB | at least 64 MiB; `MaxConcurrentSessions × ConnectionFlowControlWindowBytes` must not exceed it or options are rejected at startup |
-| `CongestionControlAlgorithm` | `Cubic` | `Default`, `Cubic`, `Bbr` |
+| `CongestionControlAlgorithm` | `Bbr` for `LegacyV0`; `Cubic` for `Http3Exit` (omitted value is profile-aware) | `Default`, `Cubic`, `Bbr` |
 | `MaxConcurrentSessions` (server) | 4 | 1–32, counting unauthenticated plus active admission slots |
 | `MaxConcurrentFlowsPerConnection` (server) | 64 | 1–256; the server advertises `max(66, this value + 2)` inbound bidirectional streams (66–258) |
 | `MaxConcurrentFlows` (server) | 64 | 1–4096, shared across connections |
@@ -162,7 +162,7 @@ or replay onto a new connection.
 | `UdpAuthorizer` (server) | `DenyAllUdpExitAuthorizer` | `IUdpExitAuthorizer`; ServerHost maps `quicStream.udpExit.allow` to `UdpExitAllowlistAuthorizer` |
 | `UdpConnector` (server) | `SocketUdpExitConnector` | `IUdpExitConnector` |
 
-`Profile = Http3Exit` serves the tunnel from the platform HTTP/3 stack (the cover Kestrel listener on the server, `SocketsHttpHandler` on the client), which owns its QUIC transport settings. `QuicStreamServerOptions.Validate` and `QuicStreamClientOptions.Validate` therefore reject non-default `StreamReceiveWindowBytes`, `StreamReceiveBufferBytes`, `ConnectionFlowControlWindowBytes` and `Bbr` for `Http3Exit`; the server's `StreamBufferSize` relay buffer is still honored by `Http3ExitTunnelHandler`. Only the MsQuic `LegacyV0`/FEC profiles apply the receive-window and congestion-control options. Pacing is left at the MsQuic default and is not configurable; `CongestionControlAlgorithm` applies independently to each endpoint's send direction (QUIC does not negotiate congestion control, so mixed peers interoperate, and both client and server must opt in to get BBR in both directions).
+`Profile = Http3Exit` serves the tunnel from the platform HTTP/3 stack (the cover Kestrel listener on the server, `SocketsHttpHandler` on the client), which owns its QUIC transport settings. `QuicStreamServerOptions.Validate` and `QuicStreamClientOptions.Validate` therefore reject non-default `StreamReceiveWindowBytes`, `StreamReceiveBufferBytes`, `ConnectionFlowControlWindowBytes` and `Bbr` for `Http3Exit`; the server's `StreamBufferSize` relay buffer is still honored by `Http3ExitTunnelHandler`. Only the MsQuic `LegacyV0`/FEC profiles apply the receive-window and congestion-control options. LegacyV0 now defaults to BBR on both client and server for binaries built from this revision; explicit `CongestionControlAlgorithm = Cubic` (or `quicStream.congestionControl: "cubic"` in config) is the opt-out, and `Http3Exit` still resolves an omitted value to CUBIC and rejects `Bbr`. Pacing is left at the MsQuic default and is not configurable; `CongestionControlAlgorithm` applies independently to each endpoint's send direction (QUIC does not negotiate congestion control, so mixed peers interoperate, no automatic fallback occurs, and both client and server must select the same preference to use it in both directions).
 
 Each relay direction uses one buffer of `StreamBufferSize` (16 KiB default) and keeps at most one
 outstanding `WriteAsync`; there is no additional send queue. Flow and admission caps release on
@@ -258,32 +258,37 @@ cover endpoint. Cover-only mode and the default LegacyV0 listener remain unchang
 
 ## Repeatable loopback benchmark (local evidence only)
 
-`tests/Lingran.QuicStreams.Tests/ThinQuicThroughputBenchmarkTests.cs` adds an opt-in in-process
-benchmark of the thin-QUIC TCP relay: a real `QuicStreamExitSession` and
-`QuicStreamSessionServer` over loopback MsQuic, with the production `SocketTcpExitConnector`
-forwarding to a local `127.0.0.1` TCP echo server. It sweeps server relay buffer and client chunk
-sizes, compares Cubic (default) with BBR (opt-in), and measures plain QUIC against QUIC-FEC/1
-through the test-only `LossyUdpProxy` (every 37th client-to-server packet dropped after admission).
-It prints echo MiB/s, process CPU seconds per GiB, managed allocation per GiB and native
-connection-statistics counters (RTT, lost packets, congestion events, cwnd). The three benchmark
-tests stay skipped unless `LINGRAN_MSQUIC_INTEGRATION=1` and
-`LINGRAN_THINQUIC_BENCH=1` are set; optional `LINGRAN_THINQUIC_BENCH_MB` (default 96) and
-`LINGRAN_THINQUIC_BENCH_ROUNDS` (default 2) tune it. The full audit, current numbers and the fair
-Tsubasa/VLESS weak-network validation plan are in
-[the thin-QUIC native audit](../../docs/en/thin-quic-native-audit.md); that page explicitly records
-that no remote, A1 or gate-eligible weak-network result exists.
+`tests/Lingran.QuicStreams.Tests/ThinQuicThroughputBenchmarkTests.cs` and
+`ThinQuicWeakNetworkBenchmarkTests.cs` add opt-in in-process benchmarks of the thin-QUIC TCP relay:
+a real `QuicStreamExitSession` and `QuicStreamSessionServer` over loopback MsQuic, with the production
+`SocketTcpExitConnector` forwarding to a local `127.0.0.1` TCP echo server. The throughput file sweeps
+server relay buffer and client chunk sizes, compares BBR (LegacyV0 default) with explicit Cubic opt-out,
+and measures plain QUIC against QUIC-FEC/1 through the test-only `LossyUdpProxy` (every 37th
+client-to-server packet dropped after admission). The weak-network file adds an in-process C# UDP
+delay/loss proxy and a second TCP flow that measures application echo RTT p50/p95, verifying every
+round's echoed payload and FIN. Both print echo MiB/s, process CPU seconds per GiB, managed allocation
+per GiB and native connection-statistics counters (RTT, lost packets, congestion events, cwnd).
+Benchmarks stay skipped unless `LINGRAN_MSQUIC_INTEGRATION=1` and `LINGRAN_THINQUIC_BENCH=1` are set;
+optional `LINGRAN_THINQUIC_BENCH_MB`/`LINGRAN_THINQUIC_BENCH_ROUNDS` and `LINGRAN_WEAKNET_*` variables
+tune them. The full audit, current numbers, the Linux arm64 A1 real UDP-only `tc netem` pre-screen and
+the fair Tsubasa/VLESS weak-network validation plan are in
+[the thin-QUIC native audit](../../docs/en/thin-quic-native-audit.md); that page records that the
+single-host loopback/proxy/tc results are pre-screens and that no two-host WAN or gate-eligible
+weak-network result exists.
 
-The vendored binding now pools its receive segments and reuses one send-operation slot per
+The vendored binding pools its receive segments and reuses one send-operation slot per
 stream, which cut measured managed allocation on this host from about 2.1 GiB per GiB of echo
-payload to roughly 50-110 MiB per GiB without changing the wire protocol, defaults or buffer
-sizes. `ThinQuicStreamSendSlotTests` covers many sequential writes across cancelable and
-non-cancelable tokens; `Lingran.MsQuic.Tests` has four managed unit tests for the pooled receive
-buffer. Throughput changed within the host's run-to-run noise; no speedup or remote claim is made.
+payload to roughly 50-110 MiB per GiB without changing the wire protocol or buffer sizes. The later
+`speed-bbr-default` change only sets the LegacyV0 congestion-control default to BBR (explicit `cubic`
+opt-out; `http3Exit`/`streamCoreV1` remain CUBIC). `ThinQuicStreamSendSlotTests` covers many
+sequential writes across cancelable and non-cancelable tokens; `Lingran.MsQuic.Tests` has four
+managed unit tests for the pooled receive buffer. Throughput on the shared Windows host changed
+within run-to-run noise; no speedup or remote claim is made.
 
 ## Runtime requirement
 
 The project loads the operator-supplied, approved MsQuic 2.6.5 OpenSSL native runtime from the
-application directory (Windows x64 for the recorded evidence). The DLL is not committed and the
+application directory (Windows x64 and Linux arm64 for the recorded evidence). The binary is not committed and the
 shared .NET runtime's older 2.5.12 is not an acceptable substitute; Schannel builds are rejected.
 This is the same native runtime requirement as `Lingran.MsQuic` and `Lingran.MsQuic.Hosting`.
 

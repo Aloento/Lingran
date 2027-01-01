@@ -61,7 +61,7 @@ public sealed class QuicStreamConfigTests
         Assert.Equal(64 * 1024, quic.StreamReceiveBufferBytes);
         Assert.Equal(64 * 1024 * 1024, quic.ConnectionFlowControlWindowBytes);
         Assert.Equal(256L * 1024 * 1024, quic.ReceiveWindowBudgetBytes);
-        Assert.Equal(QuicStreamCongestionControl.Cubic, quic.CongestionControl);
+        Assert.Equal(QuicStreamCongestionControl.Bbr, quic.CongestionControl);
         Assert.Equal(QuicStreamProfile.LegacyV0, quic.Profile);
         Assert.Equal(4, quic.MaxConcurrentSessions);
         Assert.Equal(64, quic.MaxConcurrentFlowsPerConnection);
@@ -75,7 +75,7 @@ public sealed class QuicStreamConfigTests
         Fixtures.AssertValid(server);
         var json = ConfigCodec.Serialize(server);
         Assert.Contains("\"quicStream\"", json, StringComparison.Ordinal);
-        Assert.Contains("\"congestionControl\": \"cubic\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"congestionControl\": \"bbr\"", json, StringComparison.Ordinal);
         var reparsed = Fixtures.Parse(ConfigCodec.ParseServer(json));
         Assert.Equal(server, reparsed);
         Assert.Equal(server.GetHashCode(), reparsed.GetHashCode());
@@ -119,7 +119,7 @@ public sealed class QuicStreamConfigTests
         Assert.Equal(16 * 1024 * 1024, defaults.StreamReceiveWindowBytes);
         Assert.Equal(64 * 1024, defaults.StreamReceiveBufferBytes);
         Assert.Equal(64 * 1024 * 1024, defaults.ConnectionFlowControlWindowBytes);
-        Assert.Equal(QuicStreamCongestionControl.Cubic, defaults.CongestionControl);
+        Assert.Equal(QuicStreamCongestionControl.Bbr, defaults.CongestionControl);
 
         var tunedJson = Fixtures.WithClientField(Fixtures.ClientJson, """
           "quicStream": {
@@ -528,6 +528,56 @@ public sealed class QuicStreamConfigTests
         string section = "\"quicStream\": { \"profile\": \"http3Exit\", \"bind\": \"0.0.0.0\", \"port\": 4433, \"tokenStoreDirectory\": \"/var/lib/lingran/example-tokens\", \"allow\": [{ \"cidr\": \"127.0.0.1/32\", \"ports\": [443] }], \"lookProfile\": \"u2Look\" }";
         var parsed = ConfigCodec.ParseServer(Fixtures.WithServerField(Fixtures.ServerJson, section));
         Assert.Contains(parsed.Diagnostics, d => d.Code == ConfigErrorCodes.UnknownField && d.Path == "$.quicStream.lookProfile");
+    }
+
+    [Fact]
+    public void Legacy_v0_defaults_to_bbr_with_cubic_opt_out_and_other_profiles_keep_cubic_defaults()
+    {
+        var serverDefault = ServerSection();
+        var clientDefault = new ClientQuicStreamConfig();
+        Assert.Equal(QuicStreamCongestionControl.Bbr, serverDefault.CongestionControl);
+        Assert.Equal(QuicStreamCongestionControl.Bbr, clientDefault.CongestionControl);
+        Assert.Equal(serverDefault, ServerSection() with { CongestionControl = QuicStreamCongestionControl.Bbr });
+        Assert.Equal(serverDefault.GetHashCode(), (ServerSection() with { CongestionControl = QuicStreamCongestionControl.Bbr }).GetHashCode());
+
+        var cubicServer = ServerSection() with { CongestionControl = QuicStreamCongestionControl.Cubic };
+        var cubicClient = new ClientQuicStreamConfig { CongestionControl = QuicStreamCongestionControl.Cubic };
+        Fixtures.AssertValid(WithQuic(cubicServer));
+        Fixtures.AssertValid(WithClientQuic(cubicClient));
+        Assert.Equal(QuicStreamCongestionControl.Cubic, cubicServer.CongestionControl);
+        Assert.Equal(QuicStreamCongestionControl.Cubic, cubicClient.CongestionControl);
+
+        var explicitServerJson = Fixtures.WithServerField(Fixtures.ServerJson, """
+            "quicStream": {
+              "bind": "0.0.0.0",
+              "port": 4433,
+              "tokenStoreDirectory": "/var/lib/lingran/example-tokens",
+              "allow": [{ "cidr": "127.0.0.1/32", "ports": [443] }],
+              "congestionControl": "cubic"
+            }
+            """);
+        var parsedCubicServer = Fixtures.Parse(ConfigCodec.ParseServer(explicitServerJson));
+        Assert.Equal(QuicStreamCongestionControl.Cubic, parsedCubicServer.QuicStream!.CongestionControl);
+        Assert.Contains("\"congestionControl\": \"cubic\"", ConfigCodec.Serialize(parsedCubicServer), StringComparison.Ordinal);
+        string explicitClientCubic = "\"quicStream\": { \"congestionControl\": \"cubic\" }";
+        var parsedCubicClient = Fixtures.Parse(ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, explicitClientCubic)));
+        Assert.Equal(QuicStreamCongestionControl.Cubic, parsedCubicClient.QuicStream!.CongestionControl);
+
+        // Omission is profile-aware: platform HTTP/3 and StreamCoreV1 configurations keep Cubic.
+        var http3Server = ServerSection() with { Port = 443, Profile = QuicStreamProfile.Http3Exit };
+        var http3Client = new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit };
+        Assert.Equal(QuicStreamCongestionControl.Cubic, http3Server.CongestionControl);
+        Assert.Equal(QuicStreamCongestionControl.Cubic, http3Client.CongestionControl);
+        Fixtures.AssertValid(WithQuic(http3Server));
+        Fixtures.AssertValid(WithClientQuic(http3Client));
+        string http3Json = "\"quicStream\": { \"profile\": \"http3Exit\" }";
+        var parsedHttp3 = Fixtures.Parse(ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, http3Json)));
+        Fixtures.AssertValid(parsedHttp3);
+        Assert.Equal(QuicStreamCongestionControl.Cubic, parsedHttp3.QuicStream!.CongestionControl);
+        Assert.Contains("\"congestionControl\": \"cubic\"", ConfigCodec.Serialize(parsedHttp3), StringComparison.Ordinal);
+        var streamCore = new ClientQuicStreamConfig { Profile = QuicStreamProfile.StreamCoreV1 };
+        Assert.Equal(QuicStreamCongestionControl.Cubic, streamCore.CongestionControl);
+        Fixtures.AssertValid(WithClientQuic(streamCore));
     }
 
     [Fact]

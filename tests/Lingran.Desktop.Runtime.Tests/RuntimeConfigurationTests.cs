@@ -236,6 +236,40 @@ public sealed class RuntimeConfigurationTests
     }
 
     [Fact]
+    public async Task LoadAsync_LegacyV0DefaultsToBbrAndExplicitCubicOptsOutInDesktopQuicOptions()
+    {
+        JsonObject document = RuntimeTestData.SingleNode();
+        document["quicStream"] = new JsonObject();
+        DesktopConfigLoadResult loaded = await DesktopRuntimeConfigLoader.LoadUtf8Async(
+            Encoding.UTF8.GetBytes(document.ToJsonString()), RuntimeTestData.ExplicitSecrets(), CancellationToken.None);
+        Assert.True(loaded.IsValid, string.Join(Environment.NewLine, loaded.Diagnostics));
+        Assert.NotNull(loaded.Config);
+        QuicStreamClientOptions defaultOptions = DesktopRuntimeComposition.BuildQuicOptions(loaded.Config!.Config, []);
+        Assert.Equal(QuicStreamProfile.LegacyV0, defaultOptions.Profile);
+        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr, defaultOptions.CongestionControlAlgorithm);
+        defaultOptions.Validate();
+
+        document["quicStream"] = new JsonObject { ["congestionControl"] = "cubic" };
+        DesktopConfigLoadResult cubicLoaded = await DesktopRuntimeConfigLoader.LoadUtf8Async(
+            Encoding.UTF8.GetBytes(document.ToJsonString()), RuntimeTestData.ExplicitSecrets(), CancellationToken.None);
+        Assert.True(cubicLoaded.IsValid, string.Join(Environment.NewLine, cubicLoaded.Diagnostics));
+        Assert.NotNull(cubicLoaded.Config);
+        QuicStreamClientOptions cubicOptions = DesktopRuntimeComposition.BuildQuicOptions(cubicLoaded.Config!.Config, []);
+        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic, cubicOptions.CongestionControlAlgorithm);
+        cubicOptions.Validate();
+
+        document["quicStream"] = new JsonObject { ["profile"] = "http3Exit" };
+        DesktopConfigLoadResult http3Loaded = await DesktopRuntimeConfigLoader.LoadUtf8Async(
+            Encoding.UTF8.GetBytes(document.ToJsonString()), RuntimeTestData.ExplicitSecrets(), CancellationToken.None);
+        Assert.True(http3Loaded.IsValid, string.Join(Environment.NewLine, http3Loaded.Diagnostics));
+        Assert.NotNull(http3Loaded.Config);
+        QuicStreamClientOptions http3Options = DesktopRuntimeComposition.BuildQuicOptions(http3Loaded.Config!.Config, []);
+        Assert.Equal(QuicStreamProfile.Http3Exit, http3Options.Profile);
+        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic, http3Options.CongestionControlAlgorithm);
+        http3Options.Validate();
+    }
+
+    [Fact]
     public async Task LoadAsync_Http3U2LookConfiguration_PreservesProfileInDesktopQuicOptions()
     {
         JsonObject document = RuntimeTestData.SingleNode();

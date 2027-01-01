@@ -365,7 +365,7 @@ internal sealed class ThinServerSpec
     public int ConnectionFlowControlWindowBytes { get; init; } = QuicStreamProtocol.DefaultConnectionFlowControlWindowBytes;
     public long ReceiveWindowBudgetBytes { get; init; } = QuicStreamProtocol.DefaultReceiveWindowBudgetBytes;
     public int StreamBufferSize { get; init; } = QuicStreamProtocol.DefaultStreamBufferSize;
-    public MsQuicCongestionControlAlgorithm CongestionControlAlgorithm { get; init; } = MsQuicCongestionControlAlgorithm.Cubic;
+    public MsQuicCongestionControlAlgorithm CongestionControlAlgorithm { get; init; } = MsQuicCongestionControlAlgorithm.Bbr;
 }
 
 internal sealed class ThinServerHarness : IAsyncDisposable
@@ -472,7 +472,7 @@ internal sealed class ThinServerHarness : IAsyncDisposable
         QuicStreamUdpOptions? udpOptions = null,
         QuicFecOptions? fec = null,
         UdpFecOptions? udpFec = null,
-        MsQuicCongestionControlAlgorithm congestion = MsQuicCongestionControlAlgorithm.Cubic) => new()
+        MsQuicCongestionControlAlgorithm congestion = MsQuicCongestionControlAlgorithm.Bbr) => new()
     {
         TrustRoots = [Certificates.Root],
         StreamReceiveWindowBytes = streamWindow,

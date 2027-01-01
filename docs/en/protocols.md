@@ -28,9 +28,9 @@ The default profile runs QUIC v1 over TLS 1.3 with ALPN `ts1-quic-stream/1` on n
 | Authorization | The server authorizes the numeric destination and port against `quicStream.allow` before dialing. No DNS lookup occurs at the exit. |
 | Timeouts | Handshake/auth 10 s; flow open header 5 s; exit connect 10 s. |
 | Flow limits | Server defaults: 4 sessions, 64 flows per connection, 64 flows total. |
-| Flow control | Defaults: 16 MiB stream window, 64 KiB buffer, 64 MiB connection window, 256 MiB budget, CUBIC. Server limits are in [Server configuration](server.md#profiles-and-tuning); client limits are in [Client configuration](client.md#quic-stream1-settings). |
+| Flow control | Defaults: 16 MiB stream window, 64 KiB buffer, 64 MiB connection window, 256 MiB budget, BBR on LegacyV0 (explicit `cubic` opt-out; CUBIC is the default for `http3Exit` and `streamCoreV1`). Server limits are in [Server configuration](server.md#profiles-and-tuning); client limits are in [Client configuration](client.md#quic-stream1-settings). |
 
-The vendored MsQuic binding pools 4–64 KiB receive segments and reuses one send-operation slot per stream; in recorded local Windows loopback, managed allocation fell from about 2.1 GiB to 49–111 MiB per GiB of echo payload while throughput/CPU differences stayed inside host noise. No wire change, default change, remote or speed claim is made.
+The vendored MsQuic binding pools 4–64 KiB receive segments and reuses one send-operation slot per stream; in recorded local Windows loopback, managed allocation fell from about 2.1 GiB to 49–111 MiB per GiB of echo payload while throughput/CPU differences stayed inside host noise. The later `speed-bbr-default` change only alters the LegacyV0 congestion-control default (BBR, explicit CUBIC opt-out); no wire change, remote or speed claim is made.
 
 Plain `run` composes this path with the configured profile. There is no protocol selector and no legacy TS1/HTTP-lane fallback.
 

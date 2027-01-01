@@ -18,6 +18,8 @@ public enum QuicStreamLookProfile
 /// </summary>
 public sealed record ClientQuicStreamConfig
 {
+    private readonly QuicStreamCongestionControl? _congestionControl;
+
     /// <summary>Carrier profile used for every configured node. Omitted in JSON means <see cref="QuicStreamProfile.LegacyV0"/>.</summary>
     /// <remarks>
     /// <see cref="QuicStreamProfile.StreamCoreV1"/> selects the explicit per-flow StreamCore+TLS carrier and
@@ -39,8 +41,15 @@ public sealed record ClientQuicStreamConfig
     /// <summary>Connection-level QUIC flow-control window; power of two in 4 KiB..256 MiB. Defaults to 64 MiB.</summary>
     public int ConnectionFlowControlWindowBytes { get; init; } = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
 
-    /// <summary>Bounded congestion control algorithm. Defaults to CUBIC; BBR is explicit A/B only.</summary>
-    public QuicStreamCongestionControl CongestionControl { get; init; } = QuicStreamCongestionControl.Cubic;
+    /// <summary>
+    /// Bounded congestion control algorithm. When omitted, <see cref="QuicStreamProfile.LegacyV0"/> uses BBR and
+    /// the other profiles use CUBIC. Set <see cref="QuicStreamCongestionControl.Cubic"/> explicitly to opt out of BBR.
+    /// </summary>
+    public QuicStreamCongestionControl CongestionControl
+    {
+        get => _congestionControl ?? (Profile == QuicStreamProfile.LegacyV0 ? QuicStreamCongestionControl.Bbr : QuicStreamCongestionControl.Cubic);
+        init => _congestionControl = value;
+    }
 
     /// <summary>Opt-in RFC 9221 QUIC DATAGRAM offer for the optional UDP exit. Default false.</summary>
     /// <remarks>Rejected when true under <see cref="QuicStreamProfile.Http3Exit"/> and <see cref="QuicStreamProfile.StreamCoreV1"/>.</remarks>

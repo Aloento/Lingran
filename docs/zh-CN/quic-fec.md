@@ -172,7 +172,7 @@ body[frameLen - 2]
 
 - 畸形 DATAGRAM 头、blockK 超过协商上限、短的非末尾 DATA、掩码位超出 k、k 冲突、重复 FIN/BLOCK、错误控制帧长度/类型、超长控制前缀、非法 REPORT 结构均被防御性拒绝，不会越界或打崩 pump。协议违规则使相关 flow 失败；flow 适配器让待决/后续读取返回 IOException。
 - 发送端在块无法恢复时中止，而不是静默丢字节；收到 ABORT 或 stream reset 的对端同样失败。连接级失败丢弃所有 flow，不在新连接重放应用字节。
-- FEC/ARQ 符号仍走 QUIC DATAGRAM，会触发 QUIC 丢包检测与拥塞响应（ACK-eliciting）。FEC 修复接收端丢包，但不会让 MsQuic 拥塞控制看不见丢包；CUBIC 塌缩仍是最高吞吐风险。本 profile 不包含 Brutal/固定速率绕过。
+- FEC/ARQ 符号仍走 QUIC DATAGRAM，会触发 QUIC 丢包检测与拥塞响应（ACK-eliciting）。FEC 修复接收端丢包，但不会让 MsQuic 拥塞控制看不见丢包；基于丢包的 CUBIC 塌缩仍是吞吐风险，因此 LegacyV0/FEC 的 MsQuic 路径现在默认 BBR，并保留显式 `cubic` opt-out。BBR/CUBIC 在 A1/WAN 上的交互仍未验证。本 profile 不包含 Brutal/固定速率绕过。
 - 符号载荷与控制帧只在通过认证、严格证书、ALPN 匹配的 TLS 1.3 连接内接受；flow ID 与块状态按连接隔离。内存受协商上限、接收窗口和队列约束；CPU 受 k/r/W 上限与队列容量约束。恶意对端仍可在上述边界内迫使自身 flow 中止/超时；除 QUIC 准入与既有配置预算外，不作防放大保证。
 
 ## 10. 验证证据与未完成工作

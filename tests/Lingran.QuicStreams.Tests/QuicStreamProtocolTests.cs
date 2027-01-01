@@ -72,7 +72,10 @@ public sealed class QuicStreamProtocolTests
         Assert.Equal(TimeSpan.FromSeconds(10), server.ShutdownTimeout);
         Assert.Equal(TimeSpan.FromSeconds(10), server.AuthenticationTimeout);
         Assert.Same(DenyAllTcpExitAuthorizer.Instance, server.Authorizer);
-        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic, server.CongestionControlAlgorithm);
+        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr, server.CongestionControlAlgorithm);
+        var cubicServer = server with { CongestionControlAlgorithm = Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic };
+        cubicServer.Validate();
+        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic, cubicServer.CongestionControlAlgorithm);
 
         var client = new QuicStreamClientOptions();
         client.Validate();
@@ -81,7 +84,10 @@ public sealed class QuicStreamProtocolTests
         Assert.Equal(TimeSpan.FromSeconds(10), client.AuthenticationTimeout);
         Assert.Equal(TimeSpan.FromSeconds(120), client.IdleTimeout);
         Assert.Equal(TimeSpan.FromSeconds(10), client.ShutdownTimeout);
-        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic, client.CongestionControlAlgorithm);
+        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr, client.CongestionControlAlgorithm);
+        var cubicClient = new QuicStreamClientOptions { CongestionControlAlgorithm = Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic };
+        cubicClient.Validate();
+        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic, cubicClient.CongestionControlAlgorithm);
         Assert.Same(TimeProvider.System, client.TimeProvider);
     }
 
@@ -155,6 +161,7 @@ public sealed class QuicStreamProtocolTests
         bbr.Validate();
 
         var http3 = Base(certificates, tokens) with { Profile = QuicStreamProfile.Http3Exit };
+        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic, http3.CongestionControlAlgorithm);
         http3.Validate();
         Assert.Throws<ArgumentException>(() => (http3 with { CongestionControlAlgorithm = Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr }).Validate());
         Assert.Throws<ArgumentException>(() => (http3 with { StreamReceiveWindowBytes = 1 << 20 }).Validate());
@@ -189,6 +196,8 @@ public sealed class QuicStreamProtocolTests
         Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, LookProfile = QuicStreamLookProfile.U2Look, CongestionControlAlgorithm = Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, LookProfile = (QuicStreamLookProfile)77 }.Validate());
         new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit }.Validate();
+        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic,
+            new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit }.CongestionControlAlgorithm);
         Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, CongestionControlAlgorithm = Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr }.Validate());
         Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, StreamReceiveWindowBytes = 1 << 20 }.Validate());
         Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, StreamReceiveBufferBytes = 1 << 20 }.Validate());
@@ -213,7 +222,7 @@ public sealed class QuicStreamProtocolTests
         Assert.Equal(16 * 1024 * 1024, connection.StreamReceiveWindowBytes);
         Assert.Equal(64 * 1024 * 1024, connection.ConnectionFlowControlWindowBytes);
         Assert.Equal(64 * 1024, connection.StreamReceiveBufferBytes);
-        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic, connection.CongestionControlAlgorithm);
+        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr, connection.CongestionControlAlgorithm);
         Assert.Equal(0x2002, connection.DefaultStreamErrorCode);
         Assert.Equal(0x1005, connection.DefaultCloseErrorCode);
         Assert.Equal(SslProtocols.Tls13, connection.ServerAuthenticationOptions.EnabledSslProtocols);
@@ -229,9 +238,9 @@ public sealed class QuicStreamProtocolTests
         var aboveMinimum = options with { MaxConcurrentFlowsPerConnection = 65 };
         Assert.Equal(67, QuicStreamSessionServer.CreateConnectionOptions(aboveMinimum).MaxInboundBidirectionalStreams);
 
-        Meziantou.Framework.MsQuic.MsQuicServerConnectionOptions bbrConnection =
-            QuicStreamSessionServer.CreateConnectionOptions(options with { CongestionControlAlgorithm = Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr });
-        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr, bbrConnection.CongestionControlAlgorithm);
+        Meziantou.Framework.MsQuic.MsQuicServerConnectionOptions cubicConnection =
+            QuicStreamSessionServer.CreateConnectionOptions(options with { CongestionControlAlgorithm = Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic });
+        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic, cubicConnection.CongestionControlAlgorithm);
     }
 
     [Fact]

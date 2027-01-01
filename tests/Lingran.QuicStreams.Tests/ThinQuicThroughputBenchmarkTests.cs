@@ -17,9 +17,9 @@ namespace Lingran.QuicStreams.Tests;
 /// native gate so ordinary native contract runs do not spend time on measurements:
 /// set LINGRAN_MSQUIC_INTEGRATION=1, LINGRAN_THINQUIC_BENCH=1 and optionally
 /// LINGRAN_THINQUIC_BENCH_MB (payload MiB per timed round, default 96) and
-/// LINGRAN_THINQUIC_BENCH_ROUNDS (default 2). It only measures the local Windows x64 loopback
-/// path (client session - MsQuic - server session - real 127.0.0.1 TCP echo socket) in one
-/// process; it is not a remote, A1 or Tsubasa/VLESS comparison.
+/// LINGRAN_THINQUIC_BENCH_ROUNDS (default 2). It only measures the local loopback path on the
+/// host RID (client session - MsQuic - server session - real 127.0.0.1 TCP echo socket) in one
+/// process; it is not a remote, WAN or Tsubasa/VLESS comparison.
 /// </summary>
 [AttributeUsage(AttributeTargets.Method)]
 internal sealed class ThinQuicBenchmarkFactAttribute : FactAttribute

@@ -28,9 +28,9 @@ Lingran 在 QUIC-STREAM/1 家族中提供三种显式配置档案——LegacyV0�
 | 授权 | 服务端拨号前按 `quicStream.allow` 授权数字目的地和端口。出口不做 DNS 查询。 |
 | 超时 | 握手/认证 10 秒；流打开头 5 秒；出口连接 10 秒。 |
 | 流限制 | 服务端默认：4 个会话、每连接 64 条流、总共 64 条流。 |
-| 流控 | 默认：16 MiB 流窗口、64 KiB 缓冲、64 MiB 连接窗口、256 MiB 预算、CUBIC。服务端限制见[服务端配置](server.md#配置与调优)；客户端限制见[客户端配置](client.md#quic-stream1-设置)。 |
+| 流控 | 默认：16 MiB 流窗口、64 KiB 缓冲、64 MiB 连接窗口、256 MiB 预算，LegacyV0 使用 BBR（显式 `cubic` 可退出；`http3Exit` 与 `streamCoreV1` 默认 CUBIC）。服务端限制见[服务端配置](server.md#配置与调优)；客户端限制见[客户端配置](client.md#quic-stream1-设置)。 |
 
-内置 MsQuic 绑定池化 4–64 KiB 接收段，并为每条流复用一个发送操作槽；已记录的本地 Windows 回环中，托管分配从约 2.1 GiB/GiB 回显载荷降至 49–111 MiB/GiB，而吞吐/CPU 差异仍在宿主噪声范围内。不改变线协议或默认值，也不声明远端或速度优势。
+内置 MsQuic 绑定池化 4–64 KiB 接收段，并为每条流复用一个发送操作槽；已记录的本地 Windows 回环中，托管分配从约 2.1 GiB/GiB 回显载荷降至 49–111 MiB/GiB，而吞吐/CPU 差异仍在宿主噪声范围内。之后的 `speed-bbr-default` 只改变 LegacyV0 的拥塞控制默认（BBR，显式 CUBIC 可退出）；不改变线协议，也不声明远端或速度优势。
 
 普通 `run` 把这条路径与配置档案组合起来。没有协议选择器，也没有旧版 TS1/HTTP-lane 回退。
 

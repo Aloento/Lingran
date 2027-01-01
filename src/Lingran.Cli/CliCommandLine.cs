@@ -488,6 +488,37 @@ QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
         }
     }
 
+    /// <summary>
+    /// Maps a validated client QUIC-STREAM/1 configuration to MsQuic options. LegacyV0 defaults to BBR
+    /// (BBR is never mapped implicitly for Http3Exit because the configuration validator rejects it).
+    /// </summary>
+    internal static QuicStreamClientOptions CreateThinQuicClientOptions(
+        ClientQuicStreamConfig configured,
+        IReadOnlyList<X509Certificate2> trustRoots,
+        QuicFecOptions fecOptions,
+        UdpFecOptions udpFecOptions)
+    {
+        ArgumentNullException.ThrowIfNull(configured);
+        ArgumentNullException.ThrowIfNull(trustRoots);
+        ArgumentNullException.ThrowIfNull(fecOptions);
+        ArgumentNullException.ThrowIfNull(udpFecOptions);
+        return new QuicStreamClientOptions
+        {
+            Profile = configured.Profile,
+            LookProfile = configured.LookProfile,
+            TrustRoots = trustRoots,
+            StreamReceiveWindowBytes = configured.StreamReceiveWindowBytes,
+            StreamReceiveBufferBytes = configured.StreamReceiveBufferBytes,
+            ConnectionFlowControlWindowBytes = configured.ConnectionFlowControlWindowBytes,
+            CongestionControlAlgorithm = configured.CongestionControl == QuicStreamCongestionControl.Bbr
+                ? Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr
+                : Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic,
+            EnableDatagrams = configured.EnableDatagrams,
+            Fec = fecOptions,
+            UdpFec = udpFecOptions,
+        };
+    }
+
     /// <summary>Resolves the declared secrets, then composes the real QUIC-STREAM/1 thin client host.</summary>
     internal static async Task<(ClientHostType? Host, IReadOnlyList<CliDiagnostic> Diagnostics)> ComposeHostAsync(
         ClientHostPlan plan,
@@ -550,21 +581,7 @@ QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
             return (null, [new CliDiagnostic("cli.udp_fec_config_invalid", "$.quicStream.udpFec",
                 "QUIC-FEC/1 and QUIC-UDP-FEC/1 cannot be enabled together.")]);
         }
-        var thinOptions = new QuicStreamClientOptions
-        {
-            Profile = configured.Profile,
-            LookProfile = configured.LookProfile,
-            TrustRoots = trustRoots,
-            StreamReceiveWindowBytes = configured.StreamReceiveWindowBytes,
-            StreamReceiveBufferBytes = configured.StreamReceiveBufferBytes,
-            ConnectionFlowControlWindowBytes = configured.ConnectionFlowControlWindowBytes,
-            CongestionControlAlgorithm = configured.CongestionControl == QuicStreamCongestionControl.Bbr
-                ? Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr
-                : Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic,
-            EnableDatagrams = configured.EnableDatagrams,
-            Fec = fecOptions,
-            UdpFec = udpFecOptions,
-        };
+        QuicStreamClientOptions thinOptions = CreateThinQuicClientOptions(configured, trustRoots, fecOptions, udpFecOptions);
 
         using CliSecretResolver resolver = await CliSecretResolver.PrepareAsync(plan, options.SecretFileRoot, cancellationToken).ConfigureAwait(false);
         if (!resolver.IsValid)

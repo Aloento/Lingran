@@ -379,7 +379,10 @@ public static class ConfigValidator
                 bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".streamReceiveBufferBytes");
             if (quicStream.ConnectionFlowControlWindowBytes != ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes)
                 bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".connectionFlowControlWindowBytes");
-            if (quicStream.CongestionControl != QuicStreamCongestionControl.Cubic)
+            // BBR is only a valid knob for the MsQuic Http3Exit carrier; when the profile itself is
+            // wrong, the lookProfile diagnostic above is the single actionable error.
+            if (quicStream.Profile == QuicStreamProfile.Http3Exit
+                && quicStream.CongestionControl != QuicStreamCongestionControl.Cubic)
                 bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".congestionControl");
         }
         else if (quicStream.Profile == QuicStreamProfile.Http3Exit)

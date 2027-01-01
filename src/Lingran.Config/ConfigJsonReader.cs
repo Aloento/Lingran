@@ -915,7 +915,7 @@ internal static class ConfigJsonReader
         var streamReceiveBufferBytes = ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
         var connectionFlowControlWindowBytes = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
         long receiveWindowBudgetBytes = ConfigDefaults.QuicStreamReceiveWindowBudgetBytes;
-        var congestionControl = QuicStreamCongestionControl.Cubic;
+        QuicStreamCongestionControl? congestionControl = null;
         var maxConcurrentSessions = ConfigDefaults.QuicStreamMaxConcurrentSessions;
         var maxConcurrentFlowsPerConnection = ConfigDefaults.QuicStreamMaxConcurrentFlowsPerConnection;
         var maxConcurrentFlows = ConfigDefaults.QuicStreamMaxConcurrentFlows;
@@ -1000,7 +1000,7 @@ internal static class ConfigJsonReader
             StreamReceiveBufferBytes = streamReceiveBufferBytes,
             ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
             ReceiveWindowBudgetBytes = receiveWindowBudgetBytes,
-            CongestionControl = congestionControl,
+            CongestionControl = congestionControl ?? (profile == QuicStreamProfile.LegacyV0 ? QuicStreamCongestionControl.Bbr : QuicStreamCongestionControl.Cubic),
             MaxConcurrentSessions = maxConcurrentSessions,
             MaxConcurrentFlowsPerConnection = maxConcurrentFlowsPerConnection,
             MaxConcurrentFlows = maxConcurrentFlows,
@@ -1018,7 +1018,7 @@ internal static class ConfigJsonReader
         var streamReceiveWindowBytes = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
         var streamReceiveBufferBytes = ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
         var connectionFlowControlWindowBytes = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
-        var congestionControl = QuicStreamCongestionControl.Cubic;
+        QuicStreamCongestionControl? congestionControl = null;
         var enableDatagrams = false;
         var fec = new QuicStreamFecConfig();
         var udpFec = new QuicStreamUdpFecConfig();
@@ -1079,7 +1079,7 @@ internal static class ConfigJsonReader
             StreamReceiveWindowBytes = streamReceiveWindowBytes,
             StreamReceiveBufferBytes = streamReceiveBufferBytes,
             ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
-            CongestionControl = congestionControl,
+            CongestionControl = congestionControl ?? (profile == QuicStreamProfile.LegacyV0 ? QuicStreamCongestionControl.Bbr : QuicStreamCongestionControl.Cubic),
             EnableDatagrams = enableDatagrams,
             Fec = fec,
             UdpFec = udpFec,

@@ -62,6 +62,8 @@ public sealed record ServerQuicStreamUdpExitConfig
 /// </summary>
 public sealed record ServerQuicStreamConfig
 {
+    private readonly QuicStreamCongestionControl? _congestionControl;
+
     /// <summary>Carrier profile. Omitted in JSON means <see cref="QuicStreamProfile.LegacyV0"/>.</summary>
     public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.LegacyV0;
 
@@ -101,8 +103,15 @@ public sealed record ServerQuicStreamConfig
     /// <summary>Receive-window budget across concurrent sessions, 64 MiB..long.MaxValue/2. Defaults to 256 MiB.</summary>
     public long ReceiveWindowBudgetBytes { get; init; } = ConfigDefaults.QuicStreamReceiveWindowBudgetBytes;
 
-    /// <summary>Bounded congestion control algorithm. Defaults to CUBIC; BBR is explicit A/B only.</summary>
-    public QuicStreamCongestionControl CongestionControl { get; init; } = QuicStreamCongestionControl.Cubic;
+    /// <summary>
+    /// Bounded congestion control algorithm. When omitted, <see cref="QuicStreamProfile.LegacyV0"/> uses BBR and
+    /// the other profiles use CUBIC. Set <see cref="QuicStreamCongestionControl.Cubic"/> explicitly to opt out of BBR.
+    /// </summary>
+    public QuicStreamCongestionControl CongestionControl
+    {
+        get => _congestionControl ?? (Profile == QuicStreamProfile.LegacyV0 ? QuicStreamCongestionControl.Bbr : QuicStreamCongestionControl.Cubic);
+        init => _congestionControl = value;
+    }
 
     /// <summary>Maximum concurrently admitted QUIC sessions, 1..32. Defaults to 4.</summary>
     public int MaxConcurrentSessions { get; init; } = ConfigDefaults.QuicStreamMaxConcurrentSessions;

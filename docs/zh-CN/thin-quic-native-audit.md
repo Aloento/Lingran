@@ -1,13 +1,13 @@
 # Thin QUIC-STREAM/1 TCP 中继：原生互操作审计、回环实测与弱网验证计划
 
-本页记录 `speed-tcp-native` 与 `speed-tcp-bbr` 分支对 LegacyV0 thin QUIC-STREAM/1 TCP 中继（`ts1-quic-stream/1`）、vendored MsQuic P/Invoke 绑定以及可选 QUIC-FEC/1 TCP 配置的审计与验证工作。第二轮迭代新增了拥塞控制/流控配置审计、对 `http3Exit` 栈静默忽略的调优执行 fail-closed 校验，以及可重复的本地时延/丢包代理基准：对比 CUBIC 与 BBR、多种窗口/缓冲组合，并测量 p50/p95 应用回显 RTT。它是审计与计划，不是生产资格认证。这里的全部测量都是单一 Windows x64 主机上的本地测量（真实回环或测试专用进程内 UDP 代理）；不存在远程节点、双主机 WAN、A1 或 gate-eligible 结论，本文也不作此类声明。
+本页记录 `speed-tcp-native`、`speed-tcp-bbr` 与 `speed-bbr-default` 分支对 LegacyV0 thin QUIC-STREAM/1 TCP 中继（`ts1-quic-stream/1`）、vendored MsQuic P/Invoke 绑定以及可选 QUIC-FEC/1 TCP 配置的审计与验证工作。第二轮迭代新增了拥塞控制/流控配置审计、对 `http3Exit` 栈静默忽略的调优执行 fail-closed 校验，以及可重复的本地时延/丢包代理基准：对比 CUBIC 与 BBR、多种窗口/缓冲组合，并测量 p50/p95 应用回显 RTT。第三轮迭代把两端 LegacyV0 默认拥塞控制改为 BBR，保留显式 CUBIC 作为 opt-out，复跑了本地回环与时延/丢包检查，并新增 Linux arm64 A1 单主机真实 `tc netem` 预筛。它是审计与计划，不是生产资格认证。全部测量均为单主机（Windows x64 本地回环/进程内 UDP 代理，或 Linux arm64 A1 回环上仅对 UDP 施加 `tc netem`）；不存在双主机 WAN、同场上游对比或 gate-eligible 结论，本文也不作此类声明。
 
 ## 1. 范围、证据与非声明
 
 - 审计代码：`src/Lingran.MsQuic`、`src/Lingran.MsQuic.Hosting`、`src/Lingran.QuicStreams`、`src/Lingran.QuicFec`、`src/Lingran.QuicLook`、`src/Lingran.ServerHost`、`src/Lingran.Cli` 以及 vendored 的 `src/Meziantou.Framework.MsQuic` 绑定。未修改 `StreamCoreV1`。
 - 运行时：由操作者提供的 MsQuic 2.6.5 OpenSSL x64，按 `native/msquic/manifest.json` 中带 SHA-256 固定的 NuGet 制品暂存（暂存 DLL 的 SHA-256 `7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9`），运行在 .NET 11.0.1、Windows x64、16 核 32 逻辑处理器上。原生 DLL 只留在被 Git 忽略的 `tmp/` 目录，不提交。
-- 已验证：托管单元测试与配置校验测试、聚焦的原生回环测试套件、可重复的进程内回环基准（测量吞吐、进程 CPU 时间、托管分配与 MsQuic 原生连接统计），以及本地 C# UDP 代理矩阵（单向 20 ms 时延，每方向 0% 或 1% 随机丢包）。原生测试仍由 `LINGRAN_MSQUIC_INTEGRATION=1` 加 `-p:MsQuicNativeDll=<path>` 门控；基准还要求 `LINGRAN_THINQUIC_BENCH=1`。
-- 未声明：本分支没有 Linux、macOS 或 ARM64 原生测量；没有真实 WAN 或双主机仿真 WAN 测量（单主机 UDP 代理没有共享带宽瓶颈，不具备 gate 资格）；没有与 Tsubasa 或 VLESS 的对比运行；没有 A1 gate；没有生产速度、反检测或服务资格结论；没有新增非 C# 产品代码或原生依赖。
+- 已验证：托管单元测试与配置校验测试、聚焦的原生回环测试套件、可重复的进程内回环基准（测量吞吐、进程 CPU 时间、托管分配与 MsQuic 原生连接统计）、本地 C# UDP 代理矩阵（单向 20 ms 时延，每方向 0% 或 1% 随机丢包），以及 Linux arm64 A1 单主机运行（14 项协议测试、完整原生套件 142 passed / 4 个基准跳过、Config 默认 BBR 测试）配合仅对 UDP 生效的真实 `tc netem`。原生测试仍由 `LINGRAN_MSQUIC_INTEGRATION=1` 加 `-p:MsQuicNativeDll=<path>` 门控；基准还要求 `LINGRAN_THINQUIC_BENCH=1`。
+- 未声明：除上述主机外没有 macOS 或更多 Windows/Linux 主机证明；没有真实 WAN 或双主机仿真 WAN 测量（单主机回环/代理/tc 没有共享带宽瓶颈，不具备 gate 资格）；没有与 Hysteria2、VLESS/REALITY 或 Tsubasa 的对比运行；没有 A1 gate；没有生产速度、反检测或服务资格结论；没有新增非 C# 产品代码或原生依赖。
 
 ## 2. 当前 thin-QUIC TCP 中继与原生互操作清单
 
@@ -15,7 +15,7 @@
 
 准入流之后，每个客户端发起的双向 QUIC 流对应一条可靠的 TCP exit 流（`QuicStreamSessionServer` 与 `QuicStreamExitSession`）。在 `TcpExitProtocol` 打开头与两字节 `Success` 状态之后，原始字节直接在流上传输。排序、重传、流控与拥塞控制由 QUIC 负责。每个中继方向使用一个池化的 `StreamBufferSize` 缓冲（服务端默认 16 KiB，允许 16 KiB 到 1 MiB），并最多保留一个未完成写入；客户端入口中继（`Lingran.Entry`，与其他载体共享）使用 `EntryServerOptions.RelayBufferSize`（默认 16 KiB）。exit 侧是 `ITcpExitConnection`；`SocketTcpExitConnector` 包装普通 TCP `Socket`，提供 `ReceiveAsync`/`SendAsync`。
 
-vendored 绑定把每次原生接收回调复制到 4 KiB 到 64 KiB 的托管分段中（最多缓冲 256 KiB；只有部分被消费时会暂停原生接收路径，直到读者排空分段），然后从这些分段的再复制到调用方缓冲。在本分支之前，每次写入会分配一个 `SendOperation`、一个 `TaskCompletionSource` 和一个原生 `QUIC_BUFFER`；每个接收分段都是新分配的托管数组。默认拥塞控制是 Cubic，BBR 是显式可选项。QUIC-FEC/1 配置（`ts1-quic-fec/1`，默认关闭）把 TCP 流数据放在 RFC 9221 DATAGRAM 帧中，由 C# 编码可靠层（CDRL、Cauchy Reed-Solomon 校验与尾部符号）负责恢复，而 QUIC 流只承载控制帧。
+vendored 绑定把每次原生接收回调复制到 4 KiB 到 64 KiB 的托管分段中（最多缓冲 256 KiB；只有部分被消费时会暂停原生接收路径，直到读者排空分段），然后从这些分段的再复制到调用方缓冲。在本分支之前，每次写入会分配一个 `SendOperation`、一个 `TaskCompletionSource` 和一个原生 `QUIC_BUFFER`；每个接收分段都是新分配的托管数组。自 `speed-bbr-default` 起，LegacyV0 在客户端与服务端都默认使用 BBR；`cubic` 仍是显式 opt-out，`http3Exit` 的缺省仍解析为 Cubic。QUIC-FEC/1 配置（`ts1-quic-fec/1`，默认关闭）把 TCP 流数据放在 RFC 9221 DATAGRAM 帧中，由 C# 编码可靠层（CDRL、Cauchy Reed-Solomon 校验与尾部符号）负责恢复，而 QUIC 流只承载控制帧。
 
 ### 2.2 原生互操作清单
 
@@ -37,11 +37,15 @@ vendored 绑定把每次原生接收回调复制到 4 KiB 到 64 KiB 的托管�
 
 配置审计发现，`quicStream.congestionControl` 和三个接收窗口字段在 `profile: http3Exit` 下也会通过校验，但平台 HTTP/3 客户端（`Http3ExitClient`，基于 `SocketsHttpHandler`）和封面 Kestrel HTTP/3 监听器自行决定 QUIC 传输参数。`Http3ExitTunnelHandler` 会使用认证、allow 规则、超时、`StreamBufferSize` 与会话/流上限，但不使用 thin-QUIC 接收窗口或拥塞控制。现在 `ConfigValidator` 对客户端与服务端 `http3Exit` 下每个非默认字段路径发出 `config.option_not_allowed`，`QuicStreamClientOptions.Validate` / `QuicStreamServerOptions.Validate` 对直接嵌入调用者也拒绝同样的组合。显式默认值仍可通过，`maxConcurrentSessions` 与 `receiveWindowBudgetBytes` 的变更也仍被接受（后者继续作为准入的校验预算）。`streamCoreV1` 的调优语义属于该载体，本次未改。
 
-测试：`Http3_exit_rejects_thin_quic_transport_tuning_that_the_cover_stack_ignores`（客户端与服务端配置路径及诊断）、`Client_u2look_options_require_http3_fixed_defaults_and_cubic`、`Server_options_reject_invalid_bounds_missing_dependencies_and_fail_closed_receive_budget`、`Server_connection_options_carry_exact_transport_parameters_and_no_datagrams`（新增服务端 BBR 选项传递断言），以及 `Lingran.ServerHost.Tests` 中的 `Quic_stream_server_maps_bbr_for_legacy_v0_and_fails_closed_for_http3_exit`（`legacyV0` 主机映射，加上 `http3Exit` 下 `check-config` 非零退出与 `config.option_not_allowed` 诊断）。没有改默认值：`ClientQuicStreamConfig`/`ServerQuicStreamConfig` 与 `QuicStreamClientOptions`/`QuicStreamServerOptions` 的默认仍是 CUBIC，BBR 为显式启用，无自动回退。
+测试：`Http3_exit_rejects_thin_quic_transport_tuning_that_the_cover_stack_ignores`（客户端与服务端配置路径及诊断）、`Client_u2look_profile_requires_http3_and_rejects_wire_tuning_and_bbr`、`Server_options_reject_invalid_bounds_missing_dependencies_and_fail_closed_receive_budget`、`Client_options_reject_invalid_receive_settings_timeouts_and_algorithms`、`Server_connection_options_carry_exact_transport_parameters_and_no_datagrams`（默认 BBR 与显式 CUBIC 的选项传递），以及 `Lingran.ServerHost.Tests` 中的 `Quic_stream_server_defaults_to_bbr_for_legacy_v0_allows_cubic_and_fails_closed_for_http3_exit`（`legacyV0` 默认 BBR 主机映射、显式 CUBIC opt-out，以及 `http3Exit` + BBR 的 `check-config` 非零退出与 `config.option_not_allowed` 诊断）。`http3Exit`、`u2Look` 或 `streamCoreV1` 下缺省 `congestionControl` 解析为 CUBIC，`legacyV0` 下缺省解析为 BBR；`http3Exit` 下显式 `bbr` 仍被拒绝，绝不会被静默降级或忽略。
 
 ### 3.4 测试专用 C# 时延/丢包代理与应用回显探针
 
 `tests/Lingran.QuicStreams.Tests/ThinQuicWeakNetworkBenchmarkTests.cs` 加入 C# 实现的本地回环 UDP 代理：在准入握手后施加可配置的固定单向时延与每方向确定性随机丢包；另加一条 TCP exit 流发送固定 8 字节探针并校验每次回显。探针在共享 QUIC 连接上报告应用回显 RTT 的 p50/p95（约 20 ms 间隔，nearest-rank）。吞吐轮次复用既有的模式字节与 FIN 校验。代理没有带宽上限，也没有竞争流，因此这只是单流丢包/时延预筛，不是公平 WAN 或 A1 证据。所有基准类仍由 `LINGRAN_MSQUIC_INTEGRATION=1` 和 `LINGRAN_THINQUIC_BENCH=1` 门控。
+
+### 3.5 LegacyV0 默认 BBR 与显式 CUBIC opt-out
+
+`speed-bbr-default` 把 BBR 从 A/B 可选提升为 MsQuic LegacyV0 thin-QUIC 载体的默认拥塞控制，客户端与服务端同时生效。`ClientQuicStreamConfig.CongestionControl` 与 `ServerQuicStreamConfig.CongestionControl` 在 `LegacyV0` 下把缺省值解析为 `Bbr`，在 `Http3Exit`、`StreamCoreV1` 与 u2Look 下解析为 `Cubic`（这些不消费该旋钮的平台/载体配置）。`QuicStreamClientOptions.CongestionControlAlgorithm` 与 `QuicStreamServerOptions.CongestionControlAlgorithm` 采用同样的按 profile 默认规则，因此直接嵌入调用者和默认的 `new QuicStreamClientOptions()` 使用 BBR，而 `Profile = Http3Exit` 缺省为 CUBIC，并且仍拒绝显式 `Bbr`。JSON、配置模型与底层选项仍支持显式 `cubic`（`quicStream.congestionControl: "cubic"` 是文档化的 opt-out），不改变线格式、TLS、ALPN 或分帧。JSON 读取器按 profile 决定缺省值，写入器总是输出生效值（默认 LegacyV0 写 `bbr`，默认 Http3Exit 写 `cubic`）；`packaging/release/templates/server.example.json` 现在显式写出 `"congestionControl": "bbr"`，不含 `quicStream` 段的客户端模板则继承 BBR。CLI 通过 `CliCommandLine.CreateThinQuicClientOptions` 映射；ServerHost 的 `QuicStreamServerConfiguration.CreateAsync` 与桌面 `DesktopRuntimeComposition.BuildQuicOptions` 映射配置的生效值。拥塞控制按发送方向生效、不协商：两端现在都默认 BBR，混合对端可互操作，并且没有从 BBR 到 CUBIC 的自动回退（要恢复旧默认请在两端显式选择 `cubic`）。新增/更新的测试：`Legacy_v0_defaults_to_bbr_with_cubic_opt_out_and_other_profiles_keep_cubic_defaults`、`Quic_stream_server_defaults_to_bbr_for_legacy_v0_allows_cubic_and_fails_closed_for_http3_exit`、`Thin_client_options_default_to_bbr_for_legacy_v0_and_allow_explicit_cubic_opt_out`、`Thin_client_options_keep_http3_exit_omitted_congestion_control_cubic_and_reject_explicit_bbr`、`LoadAsync_LegacyV0DefaultsToBbrAndExplicitCubicOptsOutInDesktopQuicOptions`，以及 `QuicStreamProtocolTests` 中更新的默认/opt-out 断言。
 
 ## 4. 本机回环实测
 
@@ -72,12 +76,12 @@ vendored 绑定把每次原生接收回调复制到 4 KiB 到 64 KiB 的托管�
 
 ### 4.3 拥塞控制：Cubic 与 BBR
 
-在 64 KiB 服务端缓冲、256 KiB 客户端分片、64 MiB 载荷、三轮的条件下：Cubic（默认）中位数 89.5 MiB/s（96.9、89.5、89.2），每 GiB 38.25 CPU 秒，每 GiB 分配 69.7 MiB；BBR 中位数 125.0 MiB/s（132.3、125.0、107.8），每 GiB 32.00 CPU 秒，每 GiB 分配 63.5 MiB。预热加三轮之后的原生统计显示，Cubic 的客户端/服务端平滑 RTT 为 268.07/152.72 ms，拥塞窗口为 102,172,936/102,154,364 字节；BBR 为 1.39/0.93 ms 与 436,209/636,071 字节；两者丢失报文与拥塞事件均为零。在这个回环上，Cubic 的大窗口与自诱导排队时延相符；BBR 做 pacing 并保持小窗口。这是单主机观察，不是 WAN 建议：Cubic 保持默认，BBR 保持可选。
+在 64 KiB 服务端缓冲、256 KiB 客户端分片、64 MiB 载荷、三轮的条件下（这是 `speed-bbr-default` 改变默认值之前的历史运行）：Cubic 中位数 89.5 MiB/s（96.9、89.5、89.2），每 GiB 38.25 CPU 秒，每 GiB 分配 69.7 MiB；BBR 中位数 125.0 MiB/s（132.3、125.0、107.8），每 GiB 32.00 CPU 秒，每 GiB 分配 63.5 MiB。预热加三轮之后的原生统计显示，Cubic 的客户端/服务端平滑 RTT 为 268.07/152.72 ms，拥塞窗口为 102,172,936/102,154,364 字节；BBR 为 1.39/0.93 ms 与 436,209/636,071 字节；两者丢失报文与拥塞事件均为零。在这个回环上，Cubic 的窗口与自诱导排队时延相符；BBR 做 pacing 并保持小窗口。这是单主机观察，不是 WAN 建议；默认策略决定记录在 4.6。
 
 | 算法 | 回显吞吐中位数 MiB/s | 每 GiB CPU 秒 | 客户端 RTT ms | 服务端 RTT ms | 客户端 cwnd 字节 | 服务端 cwnd 字节 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Cubic（默认） | 89.5 | 38.25 | 268.07 | 152.72 | 102172936 | 102154364 |
-| BBR（可选） | 125.0 | 32.00 | 1.39 | 0.93 | 436209 | 636071 |
+| Cubic（历史默认） | 89.5 | 38.25 | 268.07 | 152.72 | 102172936 | 102154364 |
+| BBR（历史可选） | 125.0 | 32.00 | 1.39 | 0.93 | 436209 | 636071 |
 
 ### 4.4 单向丢包：普通 QUIC 与 QUIC-FEC/1
 
@@ -118,11 +122,49 @@ vendored 绑定把每次原生接收回调复制到 4 KiB 到 64 KiB 的托管�
 
 发现与限制：
 
-- 干净回环上，各调优下 Cubic 与 BBR 处于主机噪声范围内（94.8 对 94.7、107.9 对 107.7、111.6 对 120.0 MiB/s）；没有一致的干净路径 BBR 优势，这些证据也不支持把默认从 CUBIC 改掉。
+- 干净回环上，各调优下 Cubic 与 BBR 处于主机噪声范围内（94.8 对 94.7、107.9 对 107.7、111.6 对 120.0 MiB/s）；没有一致的干净路径 BBR 优势，但干净路径持平也不是在丢包链路上继续保留 CUBIC 的理由。复核与默认决定见 4.6。
 - 仅时延代理上，Cubic 中位数 47.5–78.7 MiB/s，BBR 21.5–80.0 MiB/s 且存在很大的轮间离群值（default BBR 第 0 轮 2.8 MiB/s、探针 p95 5.5 s；wide BBR 第 0 轮 28.2 MiB/s；small BBR 各轮 2.8、21.5、45.4 MiB/s，全部运行范围 3.1–45.4）。代理自身丢包计数为零，但 MsQuic 在 default BBR 运行中报告 502 个客户端声明的丢失报文，与代理计数之外的 OS 套接字缓冲丢包或主机调度一致；该条件噪声很大，既不能确立仅时延下的 BBR 回退，也不能确立其优势。上面的五轮确认运行显示了同样的不稳定性。
 - 在每方向 1% 随机丢包加时延下，CUBIC 跌到 0.5–0.6 MiB/s（16 MiB 单轮 26.0–32.5 s），291–315 次拥塞事件，探针 p95 中位数 24.5–32.4 s；BBR 达到 15.8–23.8 MiB/s（单轮墙钟中位数 0.674–1.010 s），探针 p95 中位数 105–788 ms。所有轮次仍完成并通过校验；这一结果能推广到什么范围见下文限制。
 - 18 个配置全部通过载荷与 FIN 校验（`payloadVerified=true`），每个配置均报告 4 条服务端完成流、exit-I/O 错误为零、客户端中止为零；丢包运行中代理每方向丢弃 389–418 个报文，与 MsQuic 累计丢失计数每方向 389–418 个相吻合。default 丢包运行结束后的原生快照：Cubic 客户端/服务端 cwnd 96,293 / 63,860 字节，拥塞事件 289 / 299；BBR 17,341,759 / 2,160,078 字节，拥塞事件 356 / 377。全部丢包运行中 BBR 的兆字节级 cwnd 表明它在丢包时仍持续发送，而 Cubic 保持很小；该代理没有共享带宽瓶颈，因此这不构成 BBR 公平性或 AQM/竞争流行为的证据。在这个整进程 harness 中，BBR 丢包运行的每 GiB 托管分配也更高（2.3–3.1 GiB/GiB，Cubic 为 0.36–0.37 GiB/GiB），每 GiB CPU 也并非一致更低（56–62 对 60–128 CPU 秒/GiB）。
-- `small` 窗口设置降低了丢包下的 BBR（16.9 对 default 23.8 MiB/s），对 Cubic 没有帮助；`wide` 在丢包下没有优于 default（15.8 对 23.8 MiB/s，处于高噪声内）。这些证据不支持改变任何窗口或缓冲默认值：默认仍是 16 KiB 中继缓冲、64 KiB 流接收缓冲、16 MiB 流窗口和 64 MiB 连接窗口；CUBIC 保持默认，BBR 继续是两端显式启用（`quicStream.congestionControl: "bbr"`）。不涉及 TLS、ALPN、分帧或协议行为变化。
+- `small` 窗口设置降低了丢包下的 BBR（16.9 对 default 23.8 MiB/s），对 Cubic 没有帮助；`wide` 在丢包下没有优于 default（15.8 对 23.8 MiB/s，处于高噪声内）。这些证据不支持改变任何窗口或缓冲默认值：默认仍是 16 KiB 中继缓冲、64 KiB 流接收缓冲、16 MiB 流窗口和 64 MiB 连接窗口。`speed-bbr-default` 重新评估了拥塞控制默认值：LegacyV0 两端现在默认 BBR，显式 `cubic` 为 opt-out（4.6）；`http3Exit` 仍只接受 CUBIC。不涉及 TLS、ALPN、分帧或协议行为变化。
+
+### 4.6 `speed-bbr-default` 的 BBR 默认复核
+
+第三轮迭代在改变默认值之前，于同一台 Windows x64 主机（与其他构建代理共享；MsQuic 2.6.5 OpenSSL DLL 的 SHA-256 未变）复跑了本地检查。弱网基准参数为 `LINGRAN_WEAKNET_PAYLOAD_MB=16`、`LINGRAN_WEAKNET_ROUNDS=3`、`LINGRAN_WEAKNET_CONDITIONS=loopback,delay,delay-loss`、`LINGRAN_WEAKNET_TUNINGS=default` 与 `LINGRAN_WEAKNET_CCS=cubic,bbr`（耗时 2 分 02 秒，exit 0，全部轮次通过校验）。吞吐 filter `Thin_quic_relay_throughput_by_congestion_control` 使用 `LINGRAN_THINQUIC_BENCH_MB=64` 与 `LINGRAN_THINQUIC_BENCH_ROUNDS=3` 运行。
+
+| 条件（default 调优） | CC | 中位数 MiB/s | 各轮吞吐 MiB/s | 中位墙钟 s（16 MiB） | 每 GiB CPU 秒 | 每 GiB 分配 MiB | 回显 RTT 中位 p50/p95 ms |
+| :--- | :--- | ---: | :--- | ---: | ---: | ---: | :--- |
+| 回环 | Cubic | 97.6 | 98.9, 97.6, 97.5 | 0.164 | 39.00 | 110.5 | 145.93 / 145.93 |
+| 回环 | BBR（新默认） | 98.1 | 92.2, 102.3, 98.1 | 0.163 | 35.00 | 81.3 | 146.90 / 146.90 |
+| 每向 20 ms，无丢包 | Cubic | 74.0 | 67.2, 74.0, 84.0 | 0.216 | 66.00 | 2221.4 | 63.32 / 149.50 |
+| 每向 20 ms，无丢包 | BBR（新默认） | 77.7 | 74.5, 84.7, 77.7 | 0.206 | 74.00 | 2393.8 | 62.64 / 144.14 |
+| 每向 20 ms 时延 + 每向 1% 丢包 | Cubic | 0.6 | 0.6, 0.7, 0.6 | 26.790 | 82.00 | 368.2 | 382.26 / 14998.77 |
+| 每向 20 ms 时延 + 每向 1% 丢包 | BBR（新默认） | 22.0 | 2.9, 22.0, 34.2 | 0.727 | 80.00 | 3421.7 | 62.45 / 428.09 |
+
+单独吞吐对比（64 KiB 服务端中继缓冲、256 KiB 客户端分片、64 MiB 载荷、三轮）结果：Cubic 中位数 82.1 MiB/s（86.4、82.1、60.6）、每 GiB 40.50 CPU 秒、每 GiB 分配 68.4 MiB；BBR 中位数 121.9 MiB/s（124.5、121.9、69.6）、每 GiB 35.00 CPU 秒、每 GiB 分配 65.3 MiB。全部 6 个弱网配置均为 `payloadVerified=true`、4 条服务端完成流、exit-I/O 错误为零、客户端中止为零；丢包运行每方向代理丢弃 397–416 个报文，与 MsQuic 的丢失报文计数吻合。
+
+决定与权衡：干净回环与仅时延运行中 BBR 相对 CUBIC 没有超出主机噪声的回退（98.1 对 97.6、77.7 对 74.0 MiB/s），而每向 20 ms 时延加 1% 丢包把中位吞吐从 0.6 提升到 22.0 MiB/s、中位 p95 回显 RTT 从 14,998.77 降到 428.09 ms。由于目标就是高时延/丢包线路的开箱体验，且干净路径吞吐没有回退，LegacyV0 现在在客户端与服务端均默认 BBR；显式 `cubic` 可恢复旧控制器。BBR 在这个整进程 harness 的丢包运行中托管分配更高（3421.7 对 368.2 MiB/GiB），CPU 相近（80.00 对 82.00 s/GiB），因此内存/CPU 上限以及混合 CUBIC/AQM 公平性仍是 gate 项目。BBR 丢包首轮噪声较大（2.9 MiB/s，p95 4422.40 ms），之前的五轮仅时延确认中大小关系也不稳定，所以这是本地单流预筛，不是 A1/WAN/gate-eligible 证据。窗口与缓冲默认值未改。
+
+### 4.7 `speed-bbr-default` 的 Linux arm64 A1 真实 tc/netem 验证
+
+在获得独占使用共享 Linux arm64 A1 主机的明确许可后，本分支在该主机上构建并测量。主机：4 vCPU Neoverse-N1、23 GiB 内存、Ubuntu 内核 `7.0.0-1013-oracle` aarch64、.NET SDK `11.0.101`、MsQuic 2.6.5 OpenSSL `linux-arm64`（`libmsquic_2.6.5_arm64.deb` SHA-256 `88ae3c3087cdc6774b5eeea30471d79a21beaf94347d15b44192b7c1174d48ab`；暂存 `libmsquic.so` SHA-256 `b6f8f5ac5bf2f750549f9f2ee2b8a0d42961e1d6de0d67218d22bae6b48c7cfe`）。已记录前态（`tc qdisc show dev lo` 为 `noqueue`，`ip netns list` 为空）；所有文件位于自有的单个 `/tmp` 目录，结束后已删除，lo 已恢复为 `noqueue`。
+
+方法：弱网基准使用 `LINGRAN_WEAKNET_CONDITIONS=loopback`（进程内代理不施加损伤），由真实 `tc netem` 仅整形 lo 上的 UDP。根 qdisc 为四 band 的 `prio`（全零 `priomap`），普通流量走 band 1；band 4 挂 `netem ... limit 100000`，由 IPv4 `u32` 过滤（`protocol 17`）与 IPv6 `u32` 过滤（偏移 6 处 `u8 0x11`）选中，因此内层 TCP echo/exit socket 不受整形，对应外网 QUIC 路径受损而目标较近的场景。若把 netem 直接挂在整个 lo 上（不用过滤器），内层 TCP echo 也会受损并出现误导性的 2.2 MiB/s 平台；这些早期整 lo 运行已丢弃，不用于任何结论。netem 的 drop 计数是 GSO skb 数而非 QUIC 报文数，QUIC 丢包另由 MsQuic lost 计数报告。
+
+传输设置采用新的 LegacyV0 开箱默认值：服务端中继缓冲 16 KiB、流接收缓冲 64 KiB、流窗口 16 MiB、连接窗口 64 MiB。每次调用运行三轮计时加预热，并在基准 harness 中显式选择 `Cubic` 或 `Bbr`（默认解析为 BBR 另由 A1 上通过的 Config/QuicStreams 测试验证）。每个条件以交换 CC 顺序跑两次（A = Cubic→BBR，B = BBR→Cubic）；表内为每次调用的中位数。
+
+| 真实 tc netem 条件（回环） | CC | 中位 MiB/s（A；B） | 每 GiB CPU 秒（A；B） | 每 GiB 分配 MiB（A；B） | p95 回显 RTT ms（A；B） |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| 无整形（16 MiB 载荷） | Cubic | 104.4; 107.9 | 17.81; 19.16 | 40.5; 50.1 | 53.10; 28.60 |
+| 无整形（16 MiB 载荷） | BBR（新默认） | 102.5; 120.5 | 17.73; 18.48 | 40.1; 52.3 | 65.08; 47.64 |
+| UDP 时延 20 ms，无丢包（16 MiB） | Cubic | 101.2; 97.5 | 22.76; 24.96 | 49.0; 48.5 | 66.23; 54.19 |
+| UDP 时延 20 ms，无丢包（16 MiB） | BBR（新默认） | 80.3; 98.2 | 23.96; 25.00 | 38.4; 48.1 | 89.17; 75.73 |
+| UDP 时延 20 ms + 1% 丢包（8 MiB） | Cubic | 7.2; 6.1 | 72.78; 57.80 | 120.8; 114.8 | 1060.64; 1260.79 |
+| UDP 时延 20 ms + 1% 丢包（8 MiB） | BBR（新默认） | 39.5; 50.5 | 22.30; 23.86 | 55.3; 57.0 | 68.83; 68.09 |
+| UDP 时延 40 ms + 1% 丢包（8 MiB） | Cubic | 2.0; 2.8 | 94.51; 78.81 | 186.8; 149.2 | 3891.10; 2653.66 |
+| UDP 时延 40 ms + 1% 丢包（8 MiB） | BBR（新默认） | 30.4; 29.7 | 22.97; 27.74 | 56.8; 68.9 | 108.62; 90.64 |
+
+所有配置均报告 `payloadVerified=true`、4 条服务端完成流、exit-I/O 错误为零、客户端中止为零；完整原生 QuicStreams 套件通过 142 项并跳过 4 个基准，Config 默认 BBR 测试也在 A1 通过。MsQuic 统计与吞吐一致：20 ms 时延 + 1% 丢包顺序 A 下，Cubic 客户端/服务端丢失 254/169 个报文、拥塞事件 25/19、cwnd 0.26/0.47 MB，BBR 丢失 400/159、拥塞事件 26/15、cwnd 20.6/8.0 MB；40 ms 时延 + 1% 丢包顺序 A 下，Cubic 丢失 292/339、拥塞事件 64/60、cwnd 0.15/0.24 MB，BBR 丢失 235/237、拥塞事件 20/20、cwnd 22.9/4.4 MB。两次 20 ms + 1% 调用合计 netem 丢弃 274 个 GSO skb，两次 40 ms + 1% 合计 445 个。无整形与仅时延行没有可复现的 BBR 吞吐回退（20 ms 仅时延两种顺序结果混合），而丢包运行吞吐提升 5.5–15 倍、每 GiB CPU 降低 2.4–4.1 倍、p95 回显 RTT 降低 15–36 倍。A1 丢包运行的分配也偏向 BBR，与 Windows 进程内代理中 BBR 分配更高相反；不要跨 harness/主机泛化分配结论。这仍是单主机回环 + `tc netem`、单流，没有共享瓶颈、AQM、竞争 CUBIC/BBR 或上游对端，因此只作为支持默认决策的 Linux arm64 预筛，不具备 gate 资格。
 
 ## 5. 原生加速与 FEC/CC 可行性
 
@@ -132,8 +174,8 @@ vendored 绑定把每次原生接收回调复制到 4 KiB 到 64 KiB 的托管�
 | Linux `splice` / `sendfile` | 无本地封装；内核在管道/文件与套接字之间复制 | 不能跨越 QUIC/TLS 加密边界或托管流拷贝；仍需要用户态中继 | 没有重新设计前不成立 |
 | Linux `io_uring` | 仓库中没有本地托管绑定 | 需要新的 unsafe P/Invoke ABI（SQE/CQE 环、注册缓冲）与内核版本门控；MsQuic 拥有 UDP 传输；只有 exit TCP socket I/O 在范围内 | 暂缓：尚无可测的 Linux socket 瓶颈 |
 | Windows RIO / IOCP | `.NET Socket` 与 MsQuic 已经使用 IOCP；无本地 RIO 封装 | RIO 需要注册、完成队列与注册缓冲；exit 路径每条流是一个已连接/已接受的流，且基准没有测出系统调用瓶颈 | 目前不成立 |
-| MsQuic 原生统计 / 配置 | 通过 `GetStatistics` 读取 `QUIC_PARAM_CONN_STATISTICS_V2`；`CongestionControlAlgorithm`；流级与连接级接收窗口 | 只读诊断与显式调优（仅 LegacyV0/FEC）；BBR 映射到原生算法 id 1；pacing 保持 MsQuic 默认，未暴露 | 保持只读诊断与显式启用；未新增原生参数、pacing 开关或 helper |
-| FEC / CC 机制 | `Lingran.QuicFec` 中的 C# CDRL 与 Cauchy Reed-Solomon；Cubic 与 BBR 选项；4.3–4.5 的回环与时延/丢包代理结果 | 仅用 C# 即可工作；BBR 在本地代理中显示很大的单流丢包韧性收益，但公平性与 WAN 收益未证明 | 保持默认（Cubic、FEC 关闭）；BBR 显式启用；改默认前先做远程 gate |
+| MsQuic 原生统计 / 配置 | 通过 `GetStatistics` 读取 `QUIC_PARAM_CONN_STATISTICS_V2`；`CongestionControlAlgorithm`；流级与连接级接收窗口 | 只读诊断与显式调优（仅 LegacyV0/FEC）；BBR 映射到原生算法 id 1；pacing 保持 MsQuic 默认，未暴露 | 保持只读诊断；LegacyV0 现默认 BBR 并支持显式 CUBIC opt-out；未新增原生参数、pacing 开关或 helper |
+| FEC / CC 机制 | `Lingran.QuicFec` 中的 C# CDRL 与 Cauchy Reed-Solomon；Cubic 与 BBR 选项；4.3–4.6 的回环与时延/丢包代理结果，以及 4.7 的 Linux arm64 A1 真实仅 UDP `tc netem` 预筛 | 仅用 C# 即可工作；BBR 在本地代理与 A1 `tc netem` 中都显示很大的单流丢包韧性收益，但公平性与 WAN 收益未证明 | FEC 保持关闭；LegacyV0 默认 BBR（显式 CUBIC opt-out）；双主机公平性 gate 仍待做 |
 
 ### 5.1 Linux sendmmsg/recvmmsg、splice、io_uring
 
@@ -149,13 +191,15 @@ MsQuic 已用 IOCP 驱动其 UDP 套接字，Windows 上的 `.NET` 套接字使�
 
 ### 5.4 FEC 与拥塞控制
 
-两种机制都是 C# 实现。CDRL 的发送/接收、块校验与尾部校验、共享信用与反馈位于 `Lingran.QuicFec`，通过 `QuicFecFlowConnection` / `QuicFecTcpFlow` 接入；回环丢包测试确认 2 MiB 流在约 2.7% 单向丢包后完成且不会把损坏数据当作 EOF。拥塞控制是原生 MsQuic 设置（`Cubic` 默认，`Bbr` 可选），通过 `ClientQuicStreamConfig.CongestionControl` / `ServerQuicStreamConfig.CongestionControl` 暴露（默认值位于 `src/Lingran.Config/ClientQuicStreamModels.cs` 与 `ServerQuicStreamModels.cs`），由 CLI（`CliCommandLine.ComposeHostAsync`）、`ServerHost`（`QuicStreamServerConfiguration.CreateAsync`）和桌面运行时映射，并在 `QuicStreamClientOptions` / `QuicStreamServerOptions` 中再次校验。配置审计还发现 `http3Exit` 会静默忽略这些值；该缺口已按 3.3 关闭。本地时延/丢包代理显示随机丢包下 BBR 有明显优势，但没有共享瓶颈，不能替代双主机仿真 WAN 或混合 Cubic 公平性测量；没有改动默认值。公平对比计划见下一节。
+两种机制都是 C# 实现。CDRL 的发送/接收、块校验与尾部校验、共享信用与反馈位于 `Lingran.QuicFec`，通过 `QuicFecFlowConnection` / `QuicFecTcpFlow` 接入；回环丢包测试确认 2 MiB 流在约 2.7% 单向丢包后完成且不会把损坏数据当作 EOF。拥塞控制是原生 MsQuic 设置，通过 `ClientQuicStreamConfig.CongestionControl` / `ServerQuicStreamConfig.CongestionControl` 暴露（`src/Lingran.Config/ClientQuicStreamModels.cs` 与 `ServerQuicStreamModels.cs` 中按 profile 决定默认：LegacyV0 为 BBR，其余为 CUBIC），由 CLI（`CliCommandLine.CreateThinQuicClientOptions`）、`ServerHost`（`QuicStreamServerConfiguration.CreateAsync`）和桌面运行时映射，并在 `QuicStreamClientOptions` / `QuicStreamServerOptions` 中再次校验。配置审计还发现 `http3Exit` 会静默忽略这些值；该缺口已按 3.3 关闭，显式 `cubic` 仍是 LegacyV0 的 opt-out（3.5、4.6）。本地时延/丢包代理与 Linux arm64 A1 单主机仅 UDP `tc netem` 预筛（4.7）都显示随机丢包下 BBR 有明显优势；A1 丢包运行还显示更低的每 GiB CPU、p95 回显 RTT 与托管分配，而 Windows 代理中 BBR 分配更高。两者都没有共享瓶颈，不能替代双主机仿真 WAN 或混合 Cubic/AQM 公平性测量。公平对比计划见下一节。
 
 ## 6. 对 Tsubasa 与 VLESS 的公平 TCP 弱网验证计划
 
 ### 6.1 Gate 状态与规则
 
-状态：尚未进行远程或双主机仿真 WAN 运行；4.5 的单主机本地代理矩阵只是预筛，不具备 gate 资格。本分支与产品都没有 gate-eligible 结论。本计划是一份提案，必须在第一次运行前冻结（提交 SHA、配置、阈值与分析脚本）。不得嵌入、复制或翻译 Tsubasa 或 VLESS 源码；Tsubasa 只有在操作者提供并授权独立构建的黑盒对端时才作为对端使用，VLESS 使用其自身未修改的对端实现公开协议。Lingran 保持纯 C#。提交的配置中只能出现 RFC 5737 文档地址（`192.0.2.0/24`、`198.51.100.0/24`、`203.0.113.0/24`）与 example/test 令牌；不提交真实 IP、令牌、抓包或密钥。
+硬门目标（用户最新澄清）：最终产品必须在同场、可复现地严格快于 Hysteria2（UDP）与 VLESS/REALITY（TCP），相等或更慢都不通过；尽可能贴近 Tsubasa 的 UDP 与 fakeTCP 传输速度是次要的尽力目标。Lingran 必须使用真实标准栈（TLS 1.3/QUIC/MsQuic），不得自创假 TCP、假 QUIC 或自定义 TCP 头。本 thin-QUIC TCP 中继使用标准 QUIC/TLS 1.3，对照 VLESS/REALITY；UDP 侧由独立的公平载体矩阵决定。
+
+状态：尚未进行远程或双主机仿真 WAN 运行，也没有同场上游对比。4.5–4.6 的单主机本地代理矩阵与 4.7 的 Linux arm64 A1 单主机真实仅 UDP `tc netem` 预筛都只是预筛，不具备 gate 资格。本分支与产品都没有 gate-eligible 结论。本计划是一份提案，必须在第一次运行前冻结（提交 SHA、配置、阈值与分析脚本）。不得嵌入、复制或翻译 Tsubasa 或 VLESS 源码；Tsubasa 只有在操作者提供并授权独立构建的黑盒对端时才作为对端使用，VLESS 使用其自身未修改的对端实现公开协议。Lingran 保持纯 C#。提交的配置中只能出现 RFC 5737 文档地址（`192.0.2.0/24`、`198.51.100.0/24`、`203.0.113.0/24`）与 example/test 令牌；不提交真实 IP、令牌、抓包或密钥。
 
 ### 6.2 环境与参照设置
 
@@ -169,10 +213,10 @@ MsQuic 已用 IOCP 驱动其 UDP 套接字，Windows 上的 `.NET` 套接字使�
 | 随机丢包（双向与单向） | 0%、0.1%、1%、3%、5%；另加突发 Gilbert-Elliott 丢包 |
 | 链路速率与不对称 | 下行 10、50、200 Mbit/s；上行/下行比 1:1 与 1:8 |
 | 并发 TCP 流数 | 1、8、64，并在适用处使用固定的单流上限 |
-| 拥塞控制 / 公平性 | 两端 CUBIC/CUBIC、BBR/BBR 与混合 CUBIC/BBR；另设与竞争 CUBIC 流及 AQM 队列并存的混合流测试块 |
+| 拥塞控制 / 公平性 | 新默认 BBR/BBR、显式 CUBIC/CUBIC opt-out 与混合 CUBIC/BBR；另设与竞争 CUBIC 流及 AQM 队列并存的混合流测试块 |
 | 流大小 | 64 KiB、1 MiB、64 MiB；另加连接建立/关闭抖动与空闲超时恢复 |
 | 路径事件 | 乱序、重复、黑洞/PMTU、NAT 重绑定、空闲间隔 |
-| Lingran 配置 | 普通 `ts1-quic-stream/1`（Cubic 默认，以及 BBR 可选）、`ts1-quic-fec/1`（在配置启用时）；对比只用 LegacyV0 |
+| Lingran 配置 | 普通 `ts1-quic-stream/1`（LegacyV0 默认 BBR，显式 CUBIC opt-out）、`ts1-quic-fec/1`（在配置启用时）；对比只用 LegacyV0 |
 
 ### 6.4 指标与预注册验收
 
@@ -180,11 +224,11 @@ MsQuic 已用 IOCP 驱动其 UDP 套接字，Windows 上的 `.NET` 套接字使�
 
 | 拟议 gate | 第一次运行前要冻结的要求 | 当前状态 |
 | :--- | :--- | :--- |
-| 数据完整性 | 所有运行 100% 逐字节回显正确，EOF/半关闭干净 | 本地回环测试通过；远程矩阵未运行 |
+| 数据完整性 | 所有运行 100% 逐字节回显正确，EOF/半关闭干净 | 本地回环与 A1 单主机 `tc netem` 测试通过；远程矩阵未运行 |
 | 完成时间与停顿 | 每个丢包/时延点预注册的 p95 完成时间上界与 p95 停顿上界 | 未在任何远程或仿真 WAN 路径测量 |
-| 吞吐持平 | 每个矩阵点相对更快参照的预注册最低比例，并给出置信区间 | 尚无 Tsubasa/VLESS 对比运行 |
-| 效率 | 两端预注册的每 GiB CPU 秒与 RSS 上限 | 只有本地回环；无 WAN 测量 |
-| 丢包恢复 | 在各丢包点下，普通重传与可选 FEC 均 100% 完成，并报告开销 | 只有回环单点恢复 |
+| 严格吞吐胜出（硬门） | 每个矩阵点相对同场更快参照的预注册置信区间下界严格胜出——UDP 严格快于 Hysteria2、TCP 严格快于 VLESS/REALITY；相等或更慢均失败；Tsubasa UDP/fakeTCP 只作尽力参照 | 尚无 Hysteria2/VLESS/REALITY/Tsubasa 对比运行 |
+| 效率 | 两端预注册的每 GiB CPU 秒与 RSS 上限 | 只有单主机本地/A1 预筛；无 WAN 测量 |
+| 丢包恢复 | 在各丢包点下，普通重传与可选 FEC 均 100% 完成，并报告开销 | 只有回环与 A1 单点恢复 |
 | 可复现性 | 将冻结脚本、配置、哈希、原始输出与分析脚本随报告提交 | 尚未创建 |
 
 ### 6.5 流程、产物与报告
@@ -218,14 +262,33 @@ $env:LINGRAN_WEAKNET_CCS='cubic,bbr'
 dotnet test tests/Lingran.QuicStreams.Tests/Lingran.QuicStreams.Tests.csproj -c Release --no-build -p:MsQuicNativeDll=tmp/msquic-native/msquic.dll --filter 'FullyQualifiedName~ThinQuicWeakNetworkBenchmarkTests' --logger 'console;verbosity=detailed'
 ```
 
-吞吐基准 filter 会依次运行缓冲/分片扫描、Cubic/BBR 对比与普通/FEC 丢包测量；在共享主机上每项需要数十秒到几分钟。16 MiB 载荷、三轮、全部三个条件/调优/算法的弱网矩阵在这台共享主机上耗时 6.8 分钟。原生二进制与基准输出留在被忽略的 `tmp/` 或测试输出目录，绝不提交。
+
+Linux arm64 A1（bash；需独占主机，仅 `tc` 需要 root；结束后恢复状态）。`LINGRAN_WEAKNET_CONDITIONS=loopback` 让进程内代理保持中性，只由 `tc` 整形外层 UDP 路径；prio+u32 过滤器使内层 TCP echo 不受整形：
+
+```bash
+python3 scripts/ci/stage-msquic.py --rid linux-arm64 --out-dir tmp/msquic-native
+dotnet build tests/Lingran.QuicStreams.Tests/Lingran.QuicStreams.Tests.csproj -c Release -p:MsQuicNativeDll=tmp/msquic-native/libmsquic.so
+sudo tc qdisc add dev lo root handle 1: prio bands 4 priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+sudo tc qdisc add dev lo parent 1:4 handle 40: netem delay 20ms loss 1% limit 100000
+sudo tc filter add dev lo protocol ip parent 1:0 prio 4 u32 match ip protocol 17 0xff flowid 1:4
+sudo tc filter add dev lo protocol ipv6 parent 1:0 prio 5 u32 match u8 0x11 0xff at 6 flowid 1:4
+export LINGRAN_MSQUIC_INTEGRATION=1 LINGRAN_THINQUIC_BENCH=1
+export LINGRAN_WEAKNET_PAYLOAD_MB=8 LINGRAN_WEAKNET_ROUNDS=3 LINGRAN_WEAKNET_CONDITIONS=loopback LINGRAN_WEAKNET_TUNINGS=default LINGRAN_WEAKNET_CCS=cubic,bbr
+dotnet test tests/Lingran.QuicStreams.Tests/Lingran.QuicStreams.Tests.csproj -c Release --no-build --no-restore -p:MsQuicNativeDll=tmp/msquic-native/libmsquic.so --filter 'FullyQualifiedName~Thin_quic_relay_cubic_vs_bbr_under_emulated_weak_network' --logger 'console;verbosity=detailed'
+sudo tc qdisc del dev lo root
+```
+
+要对称检查顺序，使用 `LINGRAN_WEAKNET_CCS=bbr,cubic` 再跑一次；仅时延用 `netem delay 20ms limit 100000`（不带 `loss`），40 ms 丢包用 `delay 40ms loss 1%`。不要为该基准把 netem 直接挂到整个 lo：它也会损伤内层 TCP echo，造成人为吞吐瓶颈。A1 上 Python 的 IPv6 路由使下载卡住，因此用 `curl -4` 下载固定的 `.deb`、校验 SHA-256 后以 `--offline --archive <deb>` 传给暂存脚本。结束后用 `tc qdisc del dev lo root` 把 qdisc 恢复为 `noqueue`，netns 列表保持为空，删除自有 `/tmp` 目录，并用 `dotnet build-server shutdown` 停止 SDK 构建服务器后再归还主机。A1 原始日志只保存在被忽略的 `tmp/`，未提交。
+
+吞吐基准 filter 会依次运行缓冲/分片扫描、Cubic/BBR 对比与普通/FEC 丢包测量；在共享主机上每项需要数十秒到几分钟。16 MiB 载荷、三轮、全部三个条件/调优/算法的弱网矩阵在这台共享主机上耗时 6.8 分钟；4.6 的 BBR 默认复核使用 `LINGRAN_WEAKNET_TUNINGS='default'`，耗时 2 分 02 秒。原生二进制与基准输出留在被忽略的 `tmp/` 或测试输出目录，绝不提交。
 
 ## 8. 限制与下一步
 
-- 本分支只测了 Windows x64 本地回环与进程内 UDP 时延/丢包代理；Linux 原生 MsQuic、macOS、ARM64 与双主机仿真 WAN 运行仍待完成。
+- 本分支实测主机：Windows x64 本地回环/进程内 UDP 代理，以及一次独占 Linux arm64 A1 单主机会话的真实仅 UDP `tc netem`（4.7）。macOS、双主机仿真 WAN、跨主机 Linux/Windows 矩阵与任何远端/运营商路径仍未完成；未来使用 A1 仍需明确独占许可并记录前态/清理。
 - 本地基准在同一进程内运行客户端、服务端与 TCP 回显，不包含真实 SOCKS5/HTTP 入口中继；扫描中的客户端分片不是默认的 `EntryServerOptions.RelayBufferSize`（16 KiB），所以默认产品客户端路径会低于 256 KiB 分片的行。修改共享入口默认值被有意留在范围之外。
 - 主机与其他构建代理共享；吞吐与每 GiB CPU 数字噪声很大，不能当作加速声明。托管分配下降（改动前每 GiB 约 2.1 GiB 降到改动后每 GiB 49 到 111 MiB）是可复现的，也是主要的实测收益。
 - 在这个单点测试的小块与回环设置下，FEC/1 明显慢于普通 QUIC；尚无关于弱网收益或开销的 gate-eligible 结论。
-- 没有加入 Linux 原生加速或 Windows RIO 工作；上面的评估说明了原因。下一步是在改动任何默认值或声明速度/弱网收益之前，按第 6 节做双主机仿真 WAN 验证。
+- 没有加入 Linux 原生加速或 Windows RIO 工作；上面的评估说明了原因。基于本地与 A1 单主机单流预筛，LegacyV0 默认值现为 BBR；下一步是按第 6 节做带共享瓶颈、AQM 与混合 CUBIC/BBR 流的双主机仿真 WAN 验证，之后再声明生产速度/弱网收益。
 - `http3Exit` 校验修复有意采用 fail-closed：现有在 `profile: http3Exit` 下设置非默认接收窗口或 `bbr` 的配置现在会以 `config.option_not_allowed` 失败，而不是被静默忽略；请把该调优移到 `legacyV0`（或在 HTTP/3 下移除）。`streamCoreV1` 的调优语义仍归该载体所有，本次未改。
-- 弱网代理是单主机且没有共享瓶颈/AQM；仅时延结果噪声很大（BBR 低首轮与多秒探针 p95；代理零丢包时 MsQuic 仍声明丢失报文）。丢包矩阵是初步可复现性信号，不是 WAN/公平性 gate：改默认值或声明速度优势前，必须在两台主机上用 `tc netem` 与混合 CUBIC/BBR 流重复验证。
+- 弱网代理与 A1 `tc netem` 运行都是单主机单流，没有共享瓶颈/AQM；Windows 仅时延结果噪声很大（BBR 低首轮与多秒探针 p95；代理零丢包时 MsQuic 仍声明丢失报文）。丢包矩阵是推动 BBR 默认的初步可复现性信号，不是 WAN/公平性 gate。BBR 的分配方向在不同 harness/主机上相反（Windows 进程内代理更高、A1 丢包运行更低），竞争流/AQM 下的公平性影响仍未验证。在 A1 上基准 harness 显式选择了 Cubic 或 BBR；默认映射由 Config/QuicStreams 测试验证，并未用端到端产品 CLI/ServerHost 运行验证。
+- A1 的 `tc netem` 必须只过滤外层 QUIC UDP 路径：把 netem 直接挂在整个 lo 上也会整形内层 TCP echo，造成约 2.2 MiB/s 的人为平台（这些运行已丢弃）。netem 的 drop 计数是 GSO skb 数，不是逐 QUIC 报文丢包；后者使用 MsQuic lost 计数。A1 原始日志留在被忽略的 `tmp/`，不是已提交产物；本次预筛也没有运行 Hysteria2、VLESS/REALITY 或 Tsubasa 对端。
