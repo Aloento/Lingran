@@ -3,7 +3,7 @@
 **English** | [简体中文](../zh-CN/index.md) · [README](../../README.md)
 
 > [!NOTE]
-> This handbook describes current main `6cfde9c5` (2027-01-01). v1.0.0 archives are unsigned packaging candidates; there is no tagged/published release, signed installer or qualified general OS service, and macOS ships only an unsigned opt-in L3 LaunchDaemon helper (see [L3 host](l3-host.md#macos-launchdaemon-service-helper)). Current profiles are `streamCoreV1` (default UDP carrier), `tlsTcpV1` (direct T1), and explicit `http3Exit` cover; the removed LUC/1, QUIC-FEC/1, QUIC-UDP-FEC/1, LegacyV0 and thin-QUIC profiles are not configuration choices. QUIC-L3/1 is a separate explicit opt-in. Mobile artifacts are previews. See [Status and limits](status.md) for verified evidence and open gaps. No v1 completion is claimed.
+> This handbook describes current main `6b957a94` (2027-01-01). v1.0.0 archives are unsigned packaging candidates; there is no tagged/published release, signed installer or qualified general OS service, and macOS ships only an unsigned opt-in L3 LaunchDaemon helper (see [L3 host](l3-host.md#macos-launchdaemon-service-helper)). Current profiles are `streamCoreV1` (default UDP carrier), `tlsTcpV1` (direct T1), and explicit `http3Exit` cover; the removed LUC/1, QUIC-FEC/1, QUIC-UDP-FEC/1, LegacyV0 and thin-QUIC profiles are not configuration choices. QUIC-L3/1 is a separate explicit opt-in. Mobile artifacts are previews. See [Status and limits](status.md) for verified evidence and open gaps. No v1 completion is claimed.
 
 ## What Lingran is
 
