@@ -330,6 +330,8 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         context.Validate();
         _cfg = config ?? new ProtocolConfig();
         _cfg.Validate();
+        if (transport is IStreamCoreFairRateRequiredTransport)
+            StreamCoreFairRatePolicy.EnsureFairCapacity(_cfg);
         _context = context;
         _transport = transport;
         _ownsTransport = !leaveTransportOpen;
@@ -579,10 +581,11 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                         }
                     }
                 }
-                catch (Exception ex) when (ex is SocketException or ObjectDisposedException or OperationCanceledException or IOException)
+                catch (Exception ex) when (ex is SocketException or ObjectDisposedException or OperationCanceledException or IOException or InvalidOperationException)
                 {
-                    if (Volatile.Read(ref _stopping) != 0) break;
+                    if (Volatile.Read(ref _stopping) != 0 || _cts.IsCancellationRequested) break;
                     Interlocked.Increment(ref _sendErrors);
+                    if (IsTransportClosed()) { FailTransport(ex); break; }
                     Thread.Sleep(1);
                     continue;
                 }
@@ -641,6 +644,24 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         }
     }
 
+    private bool IsTransportClosed() =>
+        _transport is IStreamCoreClosedAwareTransport closed && closed.IsClosed;
+
+    /// <summary>
+    /// Terminal carrier failure (peer reset or closed appearance session): wake both loops and fail every pending
+    /// stream operation with an IOException. Transient errors on transports without the closed-aware capability keep
+    /// their existing retry path, so connected-UDP error bursts do not tear the session down.
+    /// </summary>
+    private void FailTransport(Exception failure)
+    {
+        if (Interlocked.CompareExchange(ref _stopping, 1, 0) != 0) return;
+        IOException error = failure as IOException ?? new IOException("The StreamCore transport closed.", failure);
+        _writeQueue.Abort(error);
+        _readQueue.Abort(error);
+        try { _cts.Cancel(); } catch (ObjectDisposedException) { }
+        _sendSignal.Set();
+    }
+
     private void ReceiveLoop()
     {
         if (_batchIo is not null)
@@ -662,11 +683,20 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                     length = _transport.ReceiveAsync(_recvBuffer, _cts.Token).GetAwaiter().GetResult();
                 }
             }
-            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException || Volatile.Read(ref _stopping) != 0) { break; }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException || Volatile.Read(ref _stopping) != 0)
+            {
+                if (Volatile.Read(ref _stopping) == 0 && ex is not OperationCanceledException && IsTransportClosed())
+                {
+                    Interlocked.Increment(ref _receiveErrors);
+                    FailTransport(ex);
+                }
+                break;
+            }
             catch (Exception ex) when (ex is SocketException or IOException)
             {
                 if (Volatile.Read(ref _stopping) != 0) break;
                 Interlocked.Increment(ref _receiveErrors);
+                if (IsTransportClosed()) { FailTransport(ex); break; }
                 Thread.Sleep(1);
                 continue;
             }
@@ -674,6 +704,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             {
                 if (Volatile.Read(ref _stopping) != 0) break;
                 Interlocked.Increment(ref _receiveErrors);
+                if (IsTransportClosed()) { FailTransport(new IOException("The StreamCore transport closed.")); break; }
                 Thread.Sleep(1);
                 continue;
             }

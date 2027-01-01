@@ -80,14 +80,16 @@ public sealed class ProtocolConfig
     public double AdaptiveZeroLossBelow { get; init; } = 0.005;
     /// <summary>Legacy tier boundary retained for configuration compatibility; adaptive base rows are selected by <see cref="AdaptiveBlockFailureTarget"/>.</summary>
     public double AdaptiveLowLossBelow { get; init; } = 0.02;
-    /// <summary>Legacy tier boundary retained for configuration compatibility; adaptive base rows are selected by <see cref="AdaptiveBlockFailureTarget"/>.</summary>
-    public double AdaptiveMidLossBelow { get; init; } = 0.06;
+    /// <summary>Upper bound of the mid-loss band that is capped by <see cref="AdaptiveMidLossMaxBaseRows"/>; default 0.075 leaves headroom above a 5% estimate so EWMA sampling noise cannot push the row count into the uncapped high-loss band.</summary>
+    public double AdaptiveMidLossBelow { get; init; } = 0.075;
     /// <summary>Legacy tier boundary retained for configuration compatibility; adaptive base rows are selected by <see cref="AdaptiveBlockFailureTarget"/>.</summary>
     public double AdaptiveHighLossBelow { get; init; } = 0.12;
     /// <summary>Target upper bound on the probability that a full block cannot be decoded from its received data plus base parity rows. Rows are the smallest count whose binomial tail P(Binomial(K+rows, loss) &gt; rows) meets this bound (up to AdaptiveMaxBaseParityRows).</summary>
     public double AdaptiveBlockFailureTarget { get; init; } = 0.30;
     /// <summary>Upper bound on adaptive base parity rows while the loss estimate is in [AdaptiveZeroLossBelow, AdaptiveLowLossBelow); default 3. At 1% loss a 3-row block has ~0.5% FEC miss rate and repairs via HARQ, saving one row (~1.5% wire) versus a 4-row high-RTT floor while keeping repair latency bounded.</summary>
     public int AdaptiveLowLossMaxBaseRows { get; init; } = 3;
+    /// <summary>Upper bound on adaptive base parity rows while the loss estimate is in [AdaptiveLowLossBelow, AdaptiveMidLossBelow); default 3. At 5% loss a 3-row block uses more extra repair rows than a 5-row block but sends 2-3 fewer base rows per block; local 10-seed WeakNetBench at 120 ms showed higher steady goodput and slightly lower receive CPU with 3 rows than with the target-driven 4-5 rows. The 1% band is unaffected (target-driven one row with the tuned target).</summary>
+    public int AdaptiveMidLossMaxBaseRows { get; init; } = 3;
     /// <summary>Base parity rows sealed while the rate controller is in a high-rate regime (Startup/Probe) and the loss-based count is zero. Hedges controller overshoot against zero-parity HARQ tail stalls without adding steady-state zero-loss overhead.</summary>
     public int AdaptiveProbeBaseParityRows { get; init; } = 1;
     public double AdaptiveZeroLossPacingMargin { get; init; } = 0.004;
@@ -129,6 +131,8 @@ public sealed class ProtocolConfig
         int desiredRows = BaseRowsForLoss(lossEstimate);
         bool lowLossBand = lossEstimate >= AdaptiveZeroLossBelow && lossEstimate < AdaptiveLowLossBelow;
         if (lowLossBand) desiredRows = Math.Min(desiredRows, Math.Max(1, AdaptiveLowLossMaxBaseRows));
+        else if (lossEstimate >= AdaptiveLowLossBelow && lossEstimate < AdaptiveMidLossBelow)
+            desiredRows = Math.Min(desiredRows, Math.Max(1, AdaptiveMidLossMaxBaseRows));
         return desiredRows;
     }
 
@@ -214,6 +218,7 @@ public sealed class ProtocolConfig
         if (AdaptiveParity && !(0 <= AdaptiveZeroLossBelow && AdaptiveZeroLossBelow <= AdaptiveLowLossBelow && AdaptiveLowLossBelow <= AdaptiveMidLossBelow && AdaptiveMidLossBelow <= AdaptiveHighLossBelow && AdaptiveHighLossBelow <= 1)) throw new ArgumentOutOfRangeException(nameof(AdaptiveZeroLossBelow), "Adaptive loss thresholds must be nondecreasing in [0,1].");
         if (AdaptiveParity && !(AdaptiveBlockFailureTarget > 0 && AdaptiveBlockFailureTarget < 1)) throw new ArgumentOutOfRangeException(nameof(AdaptiveBlockFailureTarget), "AdaptiveBlockFailureTarget must be in (0,1).");
         if (AdaptiveParity && (AdaptiveLowLossMaxBaseRows < 1 || AdaptiveLowLossMaxBaseRows > AdaptiveMaxBaseParityRows)) throw new ArgumentOutOfRangeException(nameof(AdaptiveLowLossMaxBaseRows), "AdaptiveLowLossMaxBaseRows must be in [1, AdaptiveMaxBaseParityRows].");
+        if (AdaptiveParity && (AdaptiveMidLossMaxBaseRows < 1 || AdaptiveMidLossMaxBaseRows > AdaptiveMaxBaseParityRows)) throw new ArgumentOutOfRangeException(nameof(AdaptiveMidLossMaxBaseRows), "AdaptiveMidLossMaxBaseRows must be in [1, AdaptiveMaxBaseParityRows].");
         if (AdaptiveParity && (AdaptiveProbeBaseParityRows < 0 || AdaptiveProbeBaseParityRows > AdaptiveMaxBaseParityRows)) throw new ArgumentOutOfRangeException(nameof(AdaptiveProbeBaseParityRows), "AdaptiveProbeBaseParityRows must be in [0, AdaptiveMaxBaseParityRows].");
         if (TotalParityRows > 32) throw new ArgumentOutOfRangeException(nameof(MaxExtraRepairRows), "Total parity rows must be <= 32 for the 32-bit parity mask.");
         if (K + TotalParityRows > 255) throw new ArgumentOutOfRangeException(nameof(BaseParityRows), "K + rows must be <= 255.");

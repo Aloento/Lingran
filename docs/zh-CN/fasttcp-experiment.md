@@ -4,6 +4,8 @@
 
 > [!WARNING]
 > 仅限研究原型。`Lingran.FastTcp` 未被任何产品宿主引用，不是产品配置档，也没有接入 UDP 到 TCP 的自动回退。本页没有任何速度胜出的证明：v1 硬门槛（相同环境下可复现地严格快于 Hysteria2 与 VLESS/REALITY，并使用真实标准协议栈）尚未执行。模拟器、回环垫片、WinDivert 预检、单元测试与隔离 Linux TUN 实验台只是正确性/风险证据，不是生产传输、TLS/封面、抗检测或公网资格验证。
+>
+> T2 v2 改变了设计边界：载体不可靠，恢复与拥塞控制交给共享 StreamCore，且只允许 Fate/Bbr。审计、退出路径与公平弱网验证计划见 [FastTcp v2：共享 StreamCore 之上的不可靠外观载体](fasttcp-streamcore-v2.md)。本页记录的是已退役的 v1 原型。
 
 ## 范围与可行性结论
 
