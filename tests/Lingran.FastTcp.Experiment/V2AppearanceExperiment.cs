@@ -23,12 +23,22 @@ public static class V2AppearanceExperiment
     public sealed record V2SessionResult(int Session, long BytesFromClient, long BytesToClient, double ElapsedMs, string? Error);
     public sealed record V2ClientConnectionResult(int Connection, int LocalPseudoPort, long BytesToExit, long BytesToClient, double ElapsedMs, string? Error);
 
-    internal static ProtocolConfig Protocol() => new()
+    internal static ProtocolConfig Protocol(string profile = "default", double initialRateMbps = 50)
     {
-        RateControlMode = RateControlMode.Bbr,
-        K = 16, SymbolBytes = 1200, MtuBytes = 1300, AdaptiveMaxBaseParityRows = 8,
-        ReportIntervalMs = 5, InitialRateMbps = 50, TailFlushMs = 5,
-    };
+        bool big = profile switch
+        {
+            "default" => false,
+            "big" => true,
+            _ => throw new ArgumentException("--profile must be default (K=16/Symbol=1200/MTU=1300) or big (K=64/Symbol=1400/MTU=1500)."),
+        };
+        if (double.IsNaN(initialRateMbps) || initialRateMbps <= 0 || initialRateMbps > 100000) throw new ArgumentOutOfRangeException(nameof(initialRateMbps));
+        return new()
+        {
+            RateControlMode = RateControlMode.Bbr,
+            K = big ? 64 : 16, SymbolBytes = big ? 1400 : 1200, MtuBytes = big ? 1500 : 1300,
+            AdaptiveMaxBaseParityRows = 8, ReportIntervalMs = 5, InitialRateMbps = initialRateMbps, TailFlushMs = 5,
+        };
+    }
 
     private static async Task ReadExactAsync(StreamCoreTlsSession session, byte[] destination, int offset, int count, CancellationToken cancellationToken)
     {
@@ -214,6 +224,7 @@ public static class V2AppearanceExperiment
     {
         string interfaceName = "", fixturesDirectory = "", serverIpText = "10.77.0.2";
         int port = 18080, httpPort = 18082, exitAfterSessions = 0;
+        string profile = "default"; double initialRateMbps = 50;
         bool cover = true; double maxSeconds = 45; string? statsPath = null;
         for (int index = 0; index < args.Length; index++)
         {
@@ -226,6 +237,8 @@ public static class V2AppearanceExperiment
                 case "--server-ip": serverIpText = Value(); break;
                 case "--port": port = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--http-port": httpPort = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--profile": profile = Value(); break;
+                case "--initial-rate-mbps": initialRateMbps = double.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--exit-after-sessions": exitAfterSessions = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--no-cover": cover = false; break;
                 case "--max-seconds": maxSeconds = double.Parse(Value(), CultureInfo.InvariantCulture); break;
@@ -250,7 +263,7 @@ public static class V2AppearanceExperiment
         Task pump = PumpServerChannelAsync(tun, server, lifetime.Token);
         var serverTlsOptions = new StreamCoreTlsServerOptions
         {
-            ServerCertificate = fixtures.Leaf, Authenticator = fixtures.Tokens, ProtocolConfig = Protocol(),
+            ServerCertificate = fixtures.Leaf, Authenticator = fixtures.Tokens, ProtocolConfig = Protocol(profile, initialRateMbps),
             HandshakeTimeout = TimeSpan.FromSeconds(10), AdmissionTimeout = TimeSpan.FromSeconds(10),
         };
         var results = new ConcurrentBag<V2SessionResult>();
@@ -438,6 +451,7 @@ public static class V2AppearanceExperiment
     {
         string interfaceName = "", fixturesDirectory = "", localIpText = "10.77.0.1", serverIpText = "10.77.0.2", interceptIpText = "10.77.0.99";
         int port = 18080, exitPort = 18082, interceptPort = 80, baseLocalPort = 41000, maxConnections = 8;
+        string profile = "default"; double initialRateMbps = 50;
         double timeoutSeconds = 40; string? statsPath = null;
         for (int index = 0; index < args.Length; index++)
         {
@@ -452,6 +466,8 @@ public static class V2AppearanceExperiment
                 case "--intercept-ip": interceptIpText = Value(); break;
                 case "--port": port = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--exit-port": exitPort = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--profile": profile = Value(); break;
+                case "--initial-rate-mbps": initialRateMbps = double.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--intercept-port": interceptPort = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--base-port": baseLocalPort = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--max-connections": maxConnections = int.Parse(Value(), CultureInfo.InvariantCulture); break;
@@ -504,7 +520,7 @@ public static class V2AppearanceExperiment
                     transport = await appearance.ConnectAsync((ushort)localPort, ct).ConfigureAwait(false);
                     var clientOptions = new StreamCoreTlsClientOptions
                     {
-                        TargetHost = "localhost", TrustRoots = [rootCertificate], BearerToken = token, ProtocolConfig = Protocol(),
+                        TargetHost = "localhost", TrustRoots = [rootCertificate], BearerToken = token, ProtocolConfig = Protocol(profile, initialRateMbps),
                         HandshakeTimeout = TimeSpan.FromSeconds(10), AdmissionTimeout = TimeSpan.FromSeconds(10),
                     };
                     tls = await StreamCoreTlsSecurity.CreateClientAsync(transport, clientOptions, ct).ConfigureAwait(false);
@@ -556,7 +572,17 @@ public static class V2AppearanceExperiment
                         await uploadTask.ConfigureAwait(false);
                         await downloadTask.ConfigureAwait(false);
                     }
+                    // The local TUN terminator owns a separate reliable TCP face toward curl. WriteAsync only queues into
+                    // that local connection: disposing it immediately after the relay can discard bytes still waiting for
+                    // local ACKs/window and leaves curl blocked until timeout. Complete the local FIN and wait until the
+                    // local connection is fully drained/closed before releasing it.
+                    await rawClient.CompleteWritingAsync(ct).ConfigureAwait(false);
+                    using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                    drainCts.CancelAfter(TimeSpan.FromSeconds(5));
+                    while (!string.Equals(rawClient.GetSnapshot().State, "Closed", StringComparison.Ordinal))
+                        await Task.Delay(5, drainCts.Token).ConfigureAwait(false);
                 }
+                catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { error = "connection lifetime elapsed"; }
                 catch (Exception ex) { error = ex.GetType().Name + ": " + ex.Message; }
                 finally
                 {
