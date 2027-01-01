@@ -266,7 +266,7 @@ public static class V2AppearanceExperiment
             long fromClient = 0, toClient = 0; string? error = null;
             StreamCoreTlsSession? tls = null;
             using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-            sessionCts.CancelAfter(TimeSpan.FromSeconds(25));
+            sessionCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(25, maxSeconds)));
             CancellationToken ct = sessionCts.Token;
             try
             {
@@ -497,7 +497,7 @@ public static class V2AppearanceExperiment
                 StreamCoreTlsSession? tls = null;
                 long uploaded = 0, downloaded = 0; string? error = null;
                 using var connectionCts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-                connectionCts.CancelAfter(TimeSpan.FromSeconds(20));
+                connectionCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(20, timeoutSeconds)));
                 CancellationToken ct = connectionCts.Token;
                 try
                 {
