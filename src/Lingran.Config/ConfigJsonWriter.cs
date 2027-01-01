@@ -169,6 +169,8 @@ internal static class ConfigJsonWriter
         writer.WriteNumber("connectionFlowControlWindowBytes", quicStream.ConnectionFlowControlWindowBytes);
         writer.WriteNumber("receiveWindowBudgetBytes", quicStream.ReceiveWindowBudgetBytes);
         writer.WriteString("congestionControl", WriteCongestionControl(quicStream.CongestionControl));
+        if (quicStream.BbrInflightGain is double bbrInflightGain)
+            writer.WriteNumber("bbrInflightGain", bbrInflightGain);
         writer.WriteNumber("maxConcurrentSessions", quicStream.MaxConcurrentSessions);
         writer.WriteNumber("maxConcurrentFlowsPerConnection", quicStream.MaxConcurrentFlowsPerConnection);
         writer.WriteNumber("maxConcurrentFlows", quicStream.MaxConcurrentFlows);
@@ -200,6 +202,8 @@ internal static class ConfigJsonWriter
         if (quicStream.TlsTcpFlowWindowBytes != ConfigDefaults.TlsTcpFlowWindowBytes)
             writer.WriteNumber("tlsTcpFlowWindowBytes", quicStream.TlsTcpFlowWindowBytes);
         writer.WriteString("congestionControl", WriteCongestionControl(quicStream.CongestionControl));
+        if (quicStream.BbrInflightGain is double bbrInflightGain)
+            writer.WriteNumber("bbrInflightGain", bbrInflightGain);
         if (quicStream.TcpFallback)
             writer.WriteBoolean("tcpFallback", true);
         writer.WriteBoolean("enableDatagrams", quicStream.EnableDatagrams);

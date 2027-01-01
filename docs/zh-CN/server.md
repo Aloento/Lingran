@@ -114,11 +114,12 @@
 | `connectionFlowControlWindowBytes` | 67108864（64 MiB） | 4 KiB 到 256 MiB 的 2 的幂；不小于流窗口 |
 | `receiveWindowBudgetBytes` | 268435456（256 MiB） | 至少 64 MiB；`maxConcurrentSessions × connectionFlowControlWindowBytes` 不得超过它 |
 | `congestionControl` | `legacyV0` 下为 `bbr`；`http3Exit`/`streamCoreV1` 下为 `cubic` | `cubic`、`bbr` |
+| `bbrInflightGain` | 省略（自动） | 发送端 BBR 在途守卫的可选 `double?` 增益。省略/null 仅在生效 profile 为 `legacyV0` 且拥塞控制为 `bbr` 时解析为 1.5，否则关闭。`0` 显式禁用（任何 profile 下均为 no-op）；显式有限值必须在 `[1.0, 2.0]`；LegacyV0+`bbr` 之外的非零值报 `config.option_not_allowed`（该字段路径），非有限/越界报 `config.out_of_range`，错误 JSON 类型报 `config.invalid_type`。守卫使用只读 MsQuic 网络统计限制 exit→client 流积压（BDP ≥ 512 KiB 激活，夹在 256 KiB–256 MiB，fail-open）；CUBIC/http3Exit/FEC/UDP-FEC 路径不创建守卫，不改变线格式或原生 CC。 |
 | `maxConcurrentSessions` | 4 | 1–32 |
 | `maxConcurrentFlowsPerConnection` | 64 | 1–256 |
 | `maxConcurrentFlows` | 64 | 1–4096；`streamCoreV1` 下为 1–1024 |
 
-接收窗口字段与 `congestionControl` 调优独立的 MsQuic 监听器。LegacyV0 现在在客户端与服务端都默认 BBR；如需退出请显式设置 `congestionControl: "cubic"`（无自动回退）。使用 `profile: http3Exit` 时隧道由封面 Kestrel HTTP/3 监听器承载，QUIC 传输参数由该监听器决定：省略 `congestionControl` 解析为 `cubic`，而非默认的 `streamReceiveWindowBytes`、`streamReceiveBufferBytes`、`connectionFlowControlWindowBytes` 或 `congestionControl: bbr` 会导致校验失败（该字段路径的 `config.option_not_allowed`）。`receiveWindowBudgetBytes` 仍是 `maxConcurrentSessions × connectionFlowControlWindowBytes` 的校验预算。
+接收窗口字段与 `congestionControl` 调优独立的 MsQuic 监听器。LegacyV0 现在在客户端与服务端都默认 BBR；如需退出请显式设置 `congestionControl: "cubic"`（无自动回退）。使用 `profile: http3Exit` 时隧道由封面 Kestrel HTTP/3 监听器承载，QUIC 传输参数由该监听器决定：省略 `congestionControl` 解析为 `cubic`，而非默认的 `streamReceiveWindowBytes`、`streamReceiveBufferBytes`、`connectionFlowControlWindowBytes` 或 `congestionControl: bbr` 会导致校验失败（该字段路径的 `config.option_not_allowed`）。`receiveWindowBudgetBytes` 仍是 `maxConcurrentSessions × connectionFlowControlWindowBytes` 的校验预算。在 LegacyV0 + BBR 下，省略/null 的 `bbrInflightGain` 自动以 gain 1.5 为 exit→client 批量流写入启用发送端 BBR 在途守卫（两端各自把本方配置值用于自己的出站批量流方向）；设置 `bbrInflightGain: 0` 可禁用，或选 `[1.0, 2.0]` 内有限值调优。LegacyV0 + BBR 之外的非零值、非有限/越界值以及错误 JSON 类型会校验失败；FEC/UDP-FEC 流不创建守卫。pacing 保持 MsQuic 默认。
 
 QUIC 传输只使用 TLS 1.3，绝不提供 0-RTT。`streamCoreV1` 还要求平台提供 TLS 1.3；Windows 10 Schannel 无法协商 TLS 1.3。`--tls12-compatibility` 仅用于伪装站点，配置 `quicStream` 或 `l3` 时会被拒绝。`--ephemeral-ports-for-testing` 仅供测试，请勿用于部署。
 

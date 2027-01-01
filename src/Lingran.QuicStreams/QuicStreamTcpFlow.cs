@@ -14,12 +14,14 @@ namespace Lingran.QuicStreams;
 internal sealed class QuicStreamTcpFlow : IEntryTcpFlow
 {
     private readonly MsQuicStream _stream;
+    private readonly BbrInflightGuard? _sendGuard;
     private int _disposed;
     private int _finSent;
 
-    internal QuicStreamTcpFlow(MsQuicStream stream)
+    internal QuicStreamTcpFlow(MsQuicStream stream, BbrInflightGuard? sendGuard = null)
     {
         _stream = stream;
+        _sendGuard = sendGuard;
     }
 
     public async ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellationToken = default)
@@ -36,7 +38,15 @@ internal sealed class QuicStreamTcpFlow : IEntryTcpFlow
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
         if (source.Length == 0) return;
+        if (_sendGuard is null)
+        {
+            await _stream.WriteAsync(source, completeWrites: false, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        using BbrInflightGuard.Lease lease = await _sendGuard.AcquireAsync(source.Length, cancellationToken).ConfigureAwait(false);
         await _stream.WriteAsync(source, completeWrites: false, cancellationToken).ConfigureAwait(false);
+        lease.Commit();
     }
 
     public ValueTask CompleteWritesAsync(CancellationToken cancellationToken = default)

@@ -133,6 +133,14 @@ public sealed record ServerQuicStreamConfig
         init => _congestionControl = value;
     }
 
+    /// <summary>
+    /// Optional BBR sender inflight-guard gain for plain legacyV0 QUIC-STREAM/1 TCP flows. Omitted selects
+    /// 1.5 when the effective congestion control is BBR; 0 explicitly disables the guard; 1.0..2.0 enables
+    /// it with that gain. The guard only limits how many application bytes the local sender queues in
+    /// MsQuic. Explicit non-zero values are rejected for non-legacy profiles or non-BBR congestion control.
+    /// </summary>
+    public double? BbrInflightGain { get; init; }
+
     /// <summary>Maximum concurrently admitted QUIC sessions, 1..32. Defaults to 4.</summary>
     public int MaxConcurrentSessions { get; init; } = ConfigDefaults.QuicStreamMaxConcurrentSessions;
 
@@ -159,6 +167,7 @@ public sealed record ServerQuicStreamConfig
         && ConnectionFlowControlWindowBytes == other.ConnectionFlowControlWindowBytes
         && ReceiveWindowBudgetBytes == other.ReceiveWindowBudgetBytes
         && CongestionControl == other.CongestionControl
+        && BbrInflightGain == other.BbrInflightGain
         && MaxConcurrentSessions == other.MaxConcurrentSessions
         && MaxConcurrentFlowsPerConnection == other.MaxConcurrentFlowsPerConnection
         && MaxConcurrentFlows == other.MaxConcurrentFlows;
@@ -181,6 +190,7 @@ public sealed record ServerQuicStreamConfig
         hash.Add(ConnectionFlowControlWindowBytes);
         hash.Add(ReceiveWindowBudgetBytes);
         hash.Add(CongestionControl);
+        hash.Add(BbrInflightGain);
         hash.Add(MaxConcurrentSessions);
         hash.Add(MaxConcurrentFlowsPerConnection);
         hash.Add(MaxConcurrentFlows);

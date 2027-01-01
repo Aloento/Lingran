@@ -52,6 +52,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
             CongestionControlAlgorithm = configured.CongestionControl == QuicStreamCongestionControl.Bbr
                 ? Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr
                 : Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic,
+            BbrInflightGain = configured.BbrInflightGain,
             EnableDatagrams = configured.EnableDatagrams,
         };
     }

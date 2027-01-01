@@ -9,6 +9,7 @@ internal static class QuicParameters
     public const uint ConnectionRemoteAddress = 0x05000002;
     public const uint ConnectionDatagramSendEnabled = 0x0500000E;
     public const uint ConnectionStatisticsV2 = 0x05000016;
+    public const uint ConnectionNetworkStatistics = 0x05000020;
     public const uint StreamId = 0x08000000;
     public const uint StreamPriority = 0x08000003;
 }

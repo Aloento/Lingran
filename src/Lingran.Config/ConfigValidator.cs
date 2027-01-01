@@ -302,6 +302,7 @@ public static class ConfigValidator
             quicStream.ConnectionFlowControlWindowBytes, quicStream.ReceiveWindowBudgetBytes,
             quicStream.MaxConcurrentSessions, path, bag);
         ValidateQuicStreamCongestion(quicStream.CongestionControl, path + ".congestionControl", bag);
+        ValidateQuicStreamBbrInflightGain(quicStream.BbrInflightGain, quicStream.Profile, quicStream.CongestionControl, path + ".bbrInflightGain", bag);
         if (quicStream.Profile == QuicStreamProfile.Http3Exit)
         {
             // Http3Exit serves the tunnel from the cover Kestrel HTTP/3 listener, which owns its
@@ -396,6 +397,7 @@ public static class ConfigValidator
         ValidateQuicStreamProfile(quicStream.Profile, path + ".profile", bag);
         if (quicStream.TcpFallback && quicStream.Profile != QuicStreamProfile.LegacyV0)
             bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".tcpFallback");
+        ValidateQuicStreamBbrInflightGain(quicStream.BbrInflightGain, quicStream.Profile, quicStream.CongestionControl, path + ".bbrInflightGain", bag);
         if (quicStream.Profile == QuicStreamProfile.StreamCoreV1)
         {
             ValidateClientStreamCoreQuicStream(quicStream, path, bag);
@@ -552,6 +554,23 @@ public static class ConfigValidator
             bag.Add(ConfigErrorCodes.OutOfRange, path + ".connectionWindowBytes");
         if (udpFec.MaxBlocksAhead is < 1 or > 32)
             bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxBlocksAhead");
+    }
+
+    private static void ValidateQuicStreamBbrInflightGain(
+        double? gain, QuicStreamProfile profile, QuicStreamCongestionControl congestionControl, string path, DiagnosticBag bag)
+    {
+        if (gain is null)
+            return;
+        if (!double.IsFinite(gain.Value)
+            || (gain.Value != 0
+                && (gain.Value < ConfigDefaults.MinQuicStreamBbrInflightGain || gain.Value > ConfigDefaults.MaxQuicStreamBbrInflightGain)))
+        {
+            bag.Add(ConfigErrorCodes.OutOfRange, path);
+            return;
+        }
+        if (gain.Value != 0
+            && (profile != QuicStreamProfile.LegacyV0 || congestionControl != QuicStreamCongestionControl.Bbr))
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path);
     }
 
     private static void ValidateQuicStreamFec(QuicStreamFecConfig? fec, string path, DiagnosticBag bag)

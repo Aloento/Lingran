@@ -192,6 +192,7 @@ CLI 支持 `environment` 和 `file` 密钥引用。`kind: "file"` 需要 `--secr
 | `streamReceiveBufferBytes` | 65536 | 4 KiB 到 1 MiB。 |
 | `connectionFlowControlWindowBytes` | 67108864 | 4 KiB 到 256 MiB 的 2 的幂；不小于流窗口。 |
 | `congestionControl` | `legacyV0` 下为 `bbr`；`http3Exit`/`u2Look`/`streamCoreV1` 下为 `cubic` | `cubic` 或 `bbr`。MsQuic `legacyV0`/FEC 路径默认 BBR；显式设置 `cubic` 可退出 BBR（BBR 不参与协商，也没有自动回退）。使用 `http3Exit` 时只接受 `cubic`（省略解析为 `cubic`），显式 `bbr` 或非默认接收窗口/缓冲值会被拒绝（`config.option_not_allowed`），因为平台 HTTP/3 客户端自行决定传输参数。`streamCoreV1` 保持自身 CUBIC 默认，不消费该旋钮。 |
+| `bbrInflightGain` | 省略（自动） | 发送端 BBR 在途守卫的可选 `double?` 增益。省略/null 仅在生效 profile 为 `legacyV0` 且 `congestionControl` 为 `bbr` 时解析为 1.5，其余组合关闭守卫。`0` 显式禁用（任何 profile 下均作为 no-op 接受）。显式有限增益必须在 `[1.0, 2.0]`；非有限或越界报 `config.out_of_range`，错误 JSON 类型报 `config.invalid_type`，LegacyV0 + BBR 之外的非零值报 `config.option_not_allowed`。守卫只读原生统计（target = gain × 估计 BDP，BDP ≥ 512 KiB 激活，目标夹在 256 KiB–256 MiB，估计不可用时 fail-open），不改变线格式或原生 CC。`http3Exit`、CUBIC、FEC 与 UDP-FEC 流不创建守卫；LegacyV0+BBR 下与 FEC/UDP-FEC 同设的非零值不生效。 |
 
 `streamCoreV1` 要求带显式 PEM 锚点的 `--trust-root <file>`、HTTPS 节点端点和有效 `serverName`（默认使用端点主机）。CLI 按计划节点组合 `StreamCoreClientHostComposer`；每条 TCP 出口流都向选中的服务端地址打开新的已连接 UDP 套接字与一条 StreamCore + TLS 1.3 + TS1Q 会话（ALPN `ts1-streamcore/1`），随后发送现有 TcpExit 打开头。它拒绝 `lookProfile`、`enableDatagrams`、`fec`、`udpFec` 以及任何 QUIC-FEC CLI 覆盖。运行期需要支持 TLS 1.3 的平台提供程序；Windows 10 Schannel 无法协商 TLS 1.3，因此在那里不声明客户端 `run` 经 TLS 已验证（离线组合、凭据校验与端点解析已验证）。
 

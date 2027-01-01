@@ -119,6 +119,24 @@ public sealed class ServerHostQuicStreamConfigurationTests
             HostConfigJson.Parse(legacyDefault), new ServerHostOptions(), CancellationToken.None);
         Assert.True(mappedDefault.Succeeded, HostConfigJson.Describe(mappedDefault.Diagnostics));
         Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr, mappedDefault.Options!.CongestionControlAlgorithm);
+        Assert.Null(mappedDefault.Options.BbrInflightGain);
+        Assert.Equal(1.5, mappedDefault.Options.EffectiveBbrInflightGain);
+
+        JsonObject legacyTuned = WithQuicStream(HostConfigJson.SelfSigned(port: 18443), store, port: 4443);
+        legacyTuned["quicStream"]!.AsObject()["bbrInflightGain"] = 1.25;
+        QuicStreamConfiguredOptions mappedTuned = await QuicStreamServerConfiguration.CreateAsync(
+            HostConfigJson.Parse(legacyTuned), new ServerHostOptions(), CancellationToken.None);
+        Assert.True(mappedTuned.Succeeded, HostConfigJson.Describe(mappedTuned.Diagnostics));
+        Assert.Equal(1.25, mappedTuned.Options!.BbrInflightGain);
+        Assert.Equal(1.25, mappedTuned.Options.EffectiveBbrInflightGain);
+
+        JsonObject legacyDisabled = WithQuicStream(HostConfigJson.SelfSigned(port: 18443), store, port: 4443);
+        legacyDisabled["quicStream"]!.AsObject()["bbrInflightGain"] = 0;
+        QuicStreamConfiguredOptions mappedDisabled = await QuicStreamServerConfiguration.CreateAsync(
+            HostConfigJson.Parse(legacyDisabled), new ServerHostOptions(), CancellationToken.None);
+        Assert.True(mappedDisabled.Succeeded, HostConfigJson.Describe(mappedDisabled.Diagnostics));
+        Assert.Equal(0, mappedDisabled.Options!.BbrInflightGain);
+        Assert.Null(mappedDisabled.Options.EffectiveBbrInflightGain);
 
         JsonObject legacyCubic = WithQuicStream(HostConfigJson.SelfSigned(port: 18443), store, port: 4443);
         legacyCubic["quicStream"]!.AsObject()["congestionControl"] = "cubic";

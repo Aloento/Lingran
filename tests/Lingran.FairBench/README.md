@@ -652,3 +652,16 @@ which cannot carry that per-flow model. The tracked C# implementation now suppor
    Record goodput, p95, exact bytes/SHA-256, endpoint+shaper+harness CPU, shaper loss/drop counters, versions, seeds
    and runner argv. StreamCoreV1 first needs a real valid product run (exact bytes + SHA) on A1; a hang, TLS failure
    or non-exact delivery is reported as a failure, not a throughput number.
+
+## 14. BBR inflight guard product-stack matrix (2027-01-01, pre-screen)
+
+For the `speed-thinquic-regression` branch, the tracked example `examples/thin-quic.product.bbr.runner.json` now sets `bbrInflightGain: 1.5` explicitly in both generated configurations; omitting the field still resolves to 1.5 automatically for LegacyV0 + BBR. The complete-stack matrix compared three runners under the same FairBench `--arm proxy` shaper and workload: guard-on (LegacyV0, BBR, omitted gain), guard-off (same configs with `bbrInflightGain: 0` on both sides), and the unmodified Hysteria2 v2.14.1 Windows amd64 peer. Each cell had three interleaved repetitions of 32 MiB measured plus 8 MiB warm-up, 64 KiB chunks, seed 1, 100 Mbit/s, 1024 KiB queue, forward-only `--loss-pct` random loss and the operator's non-loopback lab echo target (not committed). Full method, per-round ranges, CPU s/GiB, queue-drop counts, binary/native hashes and limitations are in [the thin-QUIC native audit](../../docs/en/thin-quic-native-audit.md) section 4.8 (the Chinese audit is at `../../docs/zh-CN/thin-quic-native-audit.md`).
+
+| Condition | Guard on median Mbit/s | Guard off median Mbit/s | Hysteria2 median Mbit/s | Guard on p95 ms | Guard off p95 ms | Hysteria2 p95 ms |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20 ms RTT; 0% loss | 82.89 | 80.87 | 75.70 | 808.30 | 805.54 | 549.19 |
+| 120 ms RTT; 0% loss | 76.41 | 47.27 | 75.71 | 860.45 | 1819.18 | 590.61 |
+| 20 ms RTT; 1% forward loss | 47.35 | 50.27 | 76.41 | 1389.38 | 1330.01 | 564.32 |
+| 120 ms RTT; 1% forward loss | 41.96 | 41.70 | 72.34 | 1757.18 | 2070.57 | 749.44 |
+
+All 36 final runs were valid, byte-exact and SHA-256 matched (33,554,432 bytes per run); the forward queue drops for guard-on/off were 0/0 at 20 ms clean, 0/6,122–38,523 at 120 ms clean, 0/0 at 20 ms loss and 897–2,206/13,212–19,514 at 120 ms loss. The guard removes queue drops at 120 ms clean and reduces them under loss, but gives no loss-throughput win and is below Hysteria2 in both loss cells; the hard gate is not met. This is a shared-host, single-flow, userspace-shaper pre-screen with forward-only loss and a temporary copy of the harness, not a two-host WAN, AQM, mixed-CUBIC/BBR or VLESS/REALITY result. Raw JSON/logs remain in ignored `tmp/` and are not committed.

@@ -92,6 +92,28 @@ public static class QuicStreamProtocol
     /// <summary>Default per-direction relay buffer size (16 KiB).</summary>
     public const int DefaultStreamBufferSize = 16 * 1024;
 
+    /// <summary>Default gain of the sender-side BBR inflight guard (1.5 times the estimated BDP).</summary>
+    public const double DefaultBbrInflightGain = 1.5;
+
+    /// <summary>Smallest configurable BBR inflight-guard gain (1.0).</summary>
+    public const double MinimumBbrInflightGain = 1.0;
+
+    /// <summary>Largest configurable BBR inflight-guard gain (2.0).</summary>
+    public const double MaximumBbrInflightGain = 2.0;
+
+    /// <summary>Smallest outstanding-byte target of the BBR inflight guard (256 KiB).</summary>
+    public const long BbrInflightGuardMinimumBytes = 256 * 1024;
+
+    /// <summary>Largest outstanding-byte target of the BBR inflight guard (256 MiB).</summary>
+    public const long BbrInflightGuardMaximumBytes = 256L * 1024 * 1024;
+
+    /// <summary>
+    /// Estimated BDP at or above which the guard engages (1 MiB). Below this the BBRv1 ProbeBW
+    /// window and its bursts stay small enough for an ordinary bottleneck queue and the guard would
+    /// only reduce utilization, especially on low-RTT links.
+    /// </summary>
+    public const long BbrInflightGuardActivationBdpBytes = 512 * 1024;
+
     /// <summary>Smallest permitted relay buffer size (16 KiB, matching the existing exit option range).</summary>
     public const int MinimumStreamBufferSize = 16 * 1024;
 
@@ -189,6 +211,22 @@ public static class QuicStreamProtocol
                 "MaxConcurrentSessions x ConnectionFlowControlWindowBytes exceeds the configured receive-window budget (" + receiveWindowBudgetBytes + " bytes).");
         }
     }
+
+    /// <summary>Validates an explicit BBR inflight-guard gain: omitted, 0 (disabled), or 1.0..2.0.</summary>
+    internal static void ValidateBbrInflightGain(double? gain)
+    {
+        if (gain is null)
+            return;
+        if (!double.IsFinite(gain.Value)
+            || (gain.Value != 0 && (gain.Value < MinimumBbrInflightGain || gain.Value > MaximumBbrInflightGain)))
+        {
+            throw new ArgumentOutOfRangeException(nameof(gain), gain,
+                "BbrInflightGain must be omitted for automatic selection, 0 to disable, or a finite value between 1.0 and 2.0.");
+        }
+    }
+
+    /// <summary>True when the caller explicitly enabled the guard rather than disabling or leaving it automatic.</summary>
+    internal static bool HasExplicitBbrInflightGain(double? gain) => gain is not null && gain.Value != 0;
 
     internal static bool IsPowerOfTwo(int value) => value > 0 && (value & (value - 1)) == 0;
 }

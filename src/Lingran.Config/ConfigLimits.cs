@@ -46,6 +46,15 @@ public static class ConfigDefaults
     /// <summary>Default QUIC receive-window budget across concurrent sessions (256 MiB).</summary>
     public const long QuicStreamReceiveWindowBudgetBytes = 256L * 1024 * 1024;
 
+    /// <summary>Default BBR sender inflight-guard gain for plain legacyV0 QUIC-STREAM/1 flows (1.5).</summary>
+    public const double QuicStreamBbrInflightGain = 1.5;
+
+    /// <summary>Smallest explicit BBR sender inflight-guard gain (1.0).</summary>
+    public const double MinQuicStreamBbrInflightGain = 1.0;
+
+    /// <summary>Largest explicit BBR sender inflight-guard gain (2.0).</summary>
+    public const double MaxQuicStreamBbrInflightGain = 2.0;
+
     /// <summary>Default maximum concurrently admitted QUIC-STREAM/1 sessions.</summary>
     public const int QuicStreamMaxConcurrentSessions = 4;
 

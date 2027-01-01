@@ -532,6 +532,7 @@ UDP exits are never carried by T1 and fail closed while the TCP fallback is acti
             CongestionControlAlgorithm = configured.CongestionControl == QuicStreamCongestionControl.Bbr
                 ? Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr
                 : Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic,
+            BbrInflightGain = configured.BbrInflightGain,
             EnableDatagrams = configured.EnableDatagrams,
             Fec = fecOptions,
             UdpFec = udpFecOptions,

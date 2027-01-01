@@ -127,6 +127,7 @@ internal static class QuicStreamServerConfiguration
                 ReceiveWindowBudgetBytes = configured.ReceiveWindowBudgetBytes,
                 CongestionControlAlgorithm = configured.CongestionControl == QuicStreamCongestionControl.Bbr
                     ? MsQuicAlgorithm.Bbr : MsQuicAlgorithm.Cubic,
+                BbrInflightGain = configured.BbrInflightGain,
                 MaxConcurrentSessions = configured.MaxConcurrentSessions,
                 MaxConcurrentFlowsPerConnection = configured.MaxConcurrentFlowsPerConnection,
                 MaxConcurrentFlows = configured.MaxConcurrentFlows,

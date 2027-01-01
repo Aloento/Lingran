@@ -660,6 +660,34 @@ public sealed class MsQuicConnection : IAsyncDisposable
         };
     }
 
+    /// <summary>
+    /// Gets the sender-side congestion-control estimates of the connection (delivery-rate estimate,
+    /// bytes in flight, send-buffer target and congestion window). This is the BBR network-statistics
+    /// snapshot provided by <c>QUIC_PARAM_CONN_NETWORK_STATISTICS</c>; it is a point-in-time copy.
+    /// </summary>
+    public MsQuicNetworkStatistics GetNetworkStatistics()
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        using var handle = _handle.Acquire();
+        ObjectDisposedException.ThrowIf(!handle.IsOpen, this);
+        var statistics = default(QuicNetworkStatistics);
+        unsafe
+        {
+            var length = (uint)sizeof(QuicNetworkStatistics);
+            MsQuicApi.ThrowIfFailure(_api.Table->GetParam(handle.Value, QuicParameters.ConnectionNetworkStatistics, &length, &statistics), "GetParam(CONN_NETWORK_STATISTICS)");
+        }
+
+        return new MsQuicNetworkStatistics
+        {
+            BytesInFlight = statistics.BytesInFlight,
+            PostedBytes = (long)statistics.PostedBytes,
+            IdealBytes = (long)statistics.IdealBytes,
+            SmoothedRoundTripTime = TimeSpan.FromMicroseconds(statistics.SmoothedRttUs),
+            CongestionWindow = statistics.CongestionWindow,
+            BandwidthBytesPerSecond = (long)statistics.BandwidthBytesPerSecond,
+        };
+    }
+
     /// <summary>Closes the connection with an application error code, and waits until the peer is notified.</summary>
     /// <param name="errorCode">The application error code, from 0 to 2^62-1.</param>
     /// <param name="cancellationToken">The token to stop waiting.</param>

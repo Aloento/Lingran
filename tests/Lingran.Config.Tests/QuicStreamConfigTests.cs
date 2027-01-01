@@ -612,4 +612,97 @@ public sealed class QuicStreamConfigTests
         string explicitDefaults = "\"quicStream\": { \"profile\": \"http3Exit\", \"congestionControl\": \"cubic\", \"streamReceiveWindowBytes\": 16777216, \"streamReceiveBufferBytes\": 65536, \"connectionFlowControlWindowBytes\": 67108864 }";
         Fixtures.AssertValid(Fixtures.Parse(ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, explicitDefaults))));
     }
+
+    [Fact]
+    public void Bbr_inflight_gain_roundtrips_and_rejects_out_of_range_values()
+    {
+        var server = ServerSection();
+        var client = new ClientQuicStreamConfig();
+        Assert.Null(server.BbrInflightGain);
+        Assert.Null(client.BbrInflightGain);
+        string defaultServerJson = ConfigCodec.Serialize(WithQuic(server));
+        string defaultClientJson = ConfigCodec.Serialize(WithClientQuic(client));
+        Assert.DoesNotContain("bbrInflightGain", defaultServerJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("bbrInflightGain", defaultClientJson, StringComparison.Ordinal);
+
+        foreach (double gain in new[] { 0.0, 1.0, 1.5, 2.0 })
+        {
+            var tunedServer = server with { BbrInflightGain = gain };
+            var tunedClient = client with { BbrInflightGain = gain };
+            Fixtures.AssertValid(WithQuic(tunedServer));
+            Fixtures.AssertValid(WithClientQuic(tunedClient));
+            string serverJson = ConfigCodec.Serialize(WithQuic(tunedServer));
+            string clientJson = ConfigCodec.Serialize(WithClientQuic(tunedClient));
+            Assert.Contains("\"bbrInflightGain\": " + gain.ToString(System.Globalization.CultureInfo.InvariantCulture), serverJson, StringComparison.Ordinal);
+            Assert.Contains("\"bbrInflightGain\": " + gain.ToString(System.Globalization.CultureInfo.InvariantCulture), clientJson, StringComparison.Ordinal);
+            var reparsedServer = Fixtures.Parse(ConfigCodec.ParseServer(serverJson));
+            var reparsedClient = Fixtures.Parse(ConfigCodec.ParseClient(clientJson));
+            Assert.Equal(tunedServer, reparsedServer.QuicStream);
+            Assert.Equal(tunedServer.GetHashCode(), reparsedServer.QuicStream!.GetHashCode());
+            Assert.Equal(tunedClient, reparsedClient.QuicStream);
+            Assert.Equal(tunedClient.GetHashCode(), reparsedClient.QuicStream!.GetHashCode());
+            Assert.Equal(serverJson, ConfigCodec.Serialize(reparsedServer));
+            Assert.Equal(clientJson, ConfigCodec.Serialize(reparsedClient));
+        }
+
+        foreach (double gain in new[] { -1.0, 0.5, 0.999, 2.001, double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+        {
+            Fixtures.AssertSingle(WithQuic(server with { BbrInflightGain = gain }),
+                ConfigErrorCodes.OutOfRange, "$.quicStream.bbrInflightGain");
+            Fixtures.AssertSingle(WithClientQuic(client with { BbrInflightGain = gain }),
+                ConfigErrorCodes.OutOfRange, "$.quicStream.bbrInflightGain");
+        }
+
+        string explicitJson = Fixtures.WithServerField(Fixtures.ServerJson, """
+            "quicStream": {
+              "bind": "0.0.0.0",
+              "port": 4433,
+              "tokenStoreDirectory": "/var/lib/lingran/example-tokens",
+              "allow": [{ "cidr": "127.0.0.1/32", "ports": [443] }],
+              "bbrInflightGain": 1.25
+            }
+            """);
+        var parsed = Fixtures.Parse(ConfigCodec.ParseServer(explicitJson));
+        Assert.Equal(1.25, parsed.QuicStream!.BbrInflightGain);
+        string clientExplicit = "\"quicStream\": { \"bbrInflightGain\": 0 }";
+        var parsedClient = Fixtures.Parse(ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, clientExplicit)));
+        Assert.Equal(0.0, parsedClient.QuicStream!.BbrInflightGain);
+        string wrongType = "\"quicStream\": { \"bbrInflightGain\": \"1.5\" }";
+        Assert.Contains(ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, wrongType)).Diagnostics,
+            d => d.Code == ConfigErrorCodes.InvalidType && d.Path == "$.quicStream.bbrInflightGain");
+    }
+
+    [Fact]
+    public void Bbr_inflight_gain_fails_closed_for_non_bbr_and_non_legacy_profiles()
+    {
+        var server = ServerSection();
+        var client = new ClientQuicStreamConfig();
+        Fixtures.AssertSingle(WithQuic(server with { CongestionControl = QuicStreamCongestionControl.Cubic, BbrInflightGain = 1.5 }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.bbrInflightGain");
+        Fixtures.AssertValid(WithQuic(server with { CongestionControl = QuicStreamCongestionControl.Cubic, BbrInflightGain = 0 }));
+        Fixtures.AssertSingle(WithClientQuic(client with { CongestionControl = QuicStreamCongestionControl.Cubic, BbrInflightGain = 1.5 }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.bbrInflightGain");
+        Fixtures.AssertValid(WithClientQuic(client with { CongestionControl = QuicStreamCongestionControl.Cubic, BbrInflightGain = 0 }));
+
+        var http3Server = ServerSection() with { Port = 443, Profile = QuicStreamProfile.Http3Exit };
+        Fixtures.AssertSingle(WithQuic(http3Server with { BbrInflightGain = 1.5 }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.bbrInflightGain");
+        Fixtures.AssertValid(WithQuic(http3Server with { BbrInflightGain = 0 }));
+        foreach (QuicStreamProfile profile in new[] { QuicStreamProfile.StreamCoreV1, QuicStreamProfile.TlsTcpV1 })
+        {
+            Fixtures.AssertSingle(WithQuic(server with { Profile = profile, BbrInflightGain = 1.5 }),
+                ConfigErrorCodes.OptionNotAllowed, "$.quicStream.bbrInflightGain");
+            Fixtures.AssertValid(WithQuic(server with { Profile = profile, BbrInflightGain = 0 }));
+            Fixtures.AssertSingle(WithClientQuic(new ClientQuicStreamConfig { Profile = profile, BbrInflightGain = 1.5 }),
+                ConfigErrorCodes.OptionNotAllowed, "$.quicStream.bbrInflightGain");
+            Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { Profile = profile, BbrInflightGain = 0 }));
+        }
+
+        Fixtures.AssertSingle(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit, BbrInflightGain = 1.5 }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.bbrInflightGain");
+        Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit, BbrInflightGain = 0 }));
+        string json = "\"quicStream\": { \"profile\": \"http3Exit\", \"bbrInflightGain\": 1.5 }";
+        Assert.Contains(ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, json)).Diagnostics,
+            d => d.Code == ConfigErrorCodes.OptionNotAllowed && d.Path == "$.quicStream.bbrInflightGain");
+    }
 }

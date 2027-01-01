@@ -13,7 +13,18 @@ public sealed class CliQuicStreamOptionsTests
             new ClientQuicStreamConfig(), [], new QuicFecOptions(), new UdpFecOptions());
         Assert.Equal(QuicStreamProfile.LegacyV0, defaultOptions.Profile);
         Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr, defaultOptions.CongestionControlAlgorithm);
+        Assert.Null(defaultOptions.BbrInflightGain);
         defaultOptions.Validate();
+
+        QuicStreamClientOptions tunedOptions = CliCommandLine.CreateThinQuicClientOptions(
+            new ClientQuicStreamConfig { BbrInflightGain = 1.25 }, [], new QuicFecOptions(), new UdpFecOptions());
+        Assert.Equal(1.25, tunedOptions.BbrInflightGain);
+        tunedOptions.Validate();
+
+        QuicStreamClientOptions disabledOptions = CliCommandLine.CreateThinQuicClientOptions(
+            new ClientQuicStreamConfig { BbrInflightGain = 0 }, [], new QuicFecOptions(), new UdpFecOptions());
+        Assert.Equal(0, disabledOptions.BbrInflightGain);
+        disabledOptions.Validate();
 
         QuicStreamClientOptions cubicOptions = CliCommandLine.CreateThinQuicClientOptions(
             new ClientQuicStreamConfig { CongestionControl = QuicStreamCongestionControl.Cubic }, [], new QuicFecOptions(), new UdpFecOptions());

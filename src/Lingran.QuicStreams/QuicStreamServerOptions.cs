@@ -110,6 +110,21 @@ public sealed record QuicStreamServerOptions
         init => _congestionControlAlgorithm = value;
     }
 
+    /// <summary>
+    /// Optional BBR sender inflight-guard gain for plain legacyV0 QUIC-STREAM/1 TCP flows. Omitted selects
+    /// 1.5 when the effective algorithm is BBR; 0 explicitly disables the guard; 1.0..2.0 enables it with
+    /// that gain. Explicit non-zero values require the legacyV0 profile with BBR.
+    /// </summary>
+    public double? BbrInflightGain { get; init; }
+
+    /// <summary>Resolved guard gain, or null when the guard is disabled for this listener.</summary>
+    internal double? EffectiveBbrInflightGain =>
+        BbrInflightGain == 0
+            ? null
+            : BbrInflightGain ?? (Profile == QuicStreamProfile.LegacyV0 && CongestionControlAlgorithm == MsQuicCongestionControlAlgorithm.Bbr
+                ? QuicStreamProtocol.DefaultBbrInflightGain
+                : null);
+
     /// <summary>Bound on unauthenticated plus active admission slots. Defaults to 4; valid range 1..32.</summary>
     public int MaxConcurrentSessions { get; init; } = QuicStreamProtocol.DefaultMaxConcurrentSessions;
 
@@ -202,6 +217,10 @@ public sealed record QuicStreamServerOptions
         }
         if (!Enum.IsDefined(CongestionControlAlgorithm))
             throw new ArgumentOutOfRangeException(nameof(CongestionControlAlgorithm), CongestionControlAlgorithm, "CongestionControlAlgorithm must be Default, Cubic or Bbr.");
+        QuicStreamProtocol.ValidateBbrInflightGain(BbrInflightGain);
+        if (QuicStreamProtocol.HasExplicitBbrInflightGain(BbrInflightGain)
+            && (Profile != QuicStreamProfile.LegacyV0 || CongestionControlAlgorithm != MsQuicCongestionControlAlgorithm.Bbr))
+            throw new ArgumentException("BbrInflightGain is supported only for plain legacyV0 QUIC-STREAM/1 flows using BBR; set 0 to disable or omit it for automatic selection.", nameof(BbrInflightGain));
         if (Profile == QuicStreamProfile.Http3Exit)
         {
             // Http3Exit serves the tunnel from the cover Kestrel HTTP/3 listener. Kestrel owns
@@ -262,6 +281,7 @@ public sealed record QuicStreamServerOptions
             ConnectionFlowControlWindowBytes = ConnectionFlowControlWindowBytes,
             ReceiveWindowBudgetBytes = ReceiveWindowBudgetBytes,
             CongestionControlAlgorithm = CongestionControlAlgorithm,
+            BbrInflightGain = BbrInflightGain,
             MaxConcurrentSessions = MaxConcurrentSessions,
             MaxConcurrentFlowsPerConnection = MaxConcurrentFlowsPerConnection,
             MaxConcurrentFlows = MaxConcurrentFlows,
@@ -302,6 +322,7 @@ public sealed record QuicStreamServerOptions
             ConnectionFlowControlWindowBytes = ConnectionFlowControlWindowBytes,
             ReceiveWindowBudgetBytes = ReceiveWindowBudgetBytes,
             CongestionControlAlgorithm = CongestionControlAlgorithm,
+            BbrInflightGain = BbrInflightGain,
             MaxConcurrentSessions = MaxConcurrentSessions,
             MaxConcurrentFlowsPerConnection = MaxConcurrentFlowsPerConnection,
             MaxConcurrentFlows = MaxConcurrentFlows,

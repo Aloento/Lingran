@@ -48,6 +48,21 @@ public sealed class QuicStreamClientOptions
     }
 
     /// <summary>
+    /// Optional BBR sender inflight-guard gain for plain legacyV0 QUIC-STREAM/1 TCP flows. Omitted selects
+    /// 1.5 when the effective algorithm is BBR; 0 explicitly disables the guard; 1.0..2.0 enables it with
+    /// that gain. Explicit non-zero values require the legacyV0 profile with BBR.
+    /// </summary>
+    public double? BbrInflightGain { get; init; }
+
+    /// <summary>Resolved guard gain, or null when the guard is disabled for this session.</summary>
+    internal double? EffectiveBbrInflightGain =>
+        BbrInflightGain == 0
+            ? null
+            : BbrInflightGain ?? (Profile == QuicStreamProfile.LegacyV0 && CongestionControlAlgorithm == MsQuicCongestionControlAlgorithm.Bbr
+                ? QuicStreamProtocol.DefaultBbrInflightGain
+                : null);
+
+    /// <summary>
     /// Opt-in RFC 9221 QUIC DATAGRAM offer for the optional UDP exit. Default false. UDP opens fail
     /// closed as Unavailable before any control stream is created when this is false or the peer does
     /// not negotiate DATAGRAM.
@@ -125,6 +140,10 @@ public sealed class QuicStreamClientOptions
             maxConcurrentSessions: 1, receiveWindowBudgetBytes: QuicStreamProtocol.DefaultReceiveWindowBudgetBytes);
         if (!Enum.IsDefined(CongestionControlAlgorithm))
             throw new ArgumentOutOfRangeException(nameof(CongestionControlAlgorithm), CongestionControlAlgorithm, "CongestionControlAlgorithm must be Default, Cubic or Bbr.");
+        QuicStreamProtocol.ValidateBbrInflightGain(BbrInflightGain);
+        if (QuicStreamProtocol.HasExplicitBbrInflightGain(BbrInflightGain)
+            && (Profile != QuicStreamProfile.LegacyV0 || CongestionControlAlgorithm != MsQuicCongestionControlAlgorithm.Bbr))
+            throw new ArgumentException("BbrInflightGain is supported only for plain legacyV0 QUIC-STREAM/1 flows using BBR; set 0 to disable or omit it for automatic selection.", nameof(BbrInflightGain));
         if (UdpOptions is null)
             throw new ArgumentException("UDP options are required.", nameof(UdpOptions));
         UdpOptions.Validate();

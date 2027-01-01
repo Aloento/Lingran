@@ -918,6 +918,7 @@ internal static class ConfigJsonReader
         var connectionFlowControlWindowBytes = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
         long receiveWindowBudgetBytes = ConfigDefaults.QuicStreamReceiveWindowBudgetBytes;
         QuicStreamCongestionControl? congestionControl = null;
+        double? bbrInflightGain = null;
         var maxConcurrentSessions = ConfigDefaults.QuicStreamMaxConcurrentSessions;
         var maxConcurrentFlowsPerConnection = ConfigDefaults.QuicStreamMaxConcurrentFlowsPerConnection;
         var maxConcurrentFlows = ConfigDefaults.QuicStreamMaxConcurrentFlows;
@@ -974,6 +975,9 @@ internal static class ConfigJsonReader
                 case "congestionControl":
                     congestionControl = ReadCongestionControl(field.Value, field.Path, bag);
                     break;
+                case "bbrInflightGain":
+                    bbrInflightGain = ReadOptionalDouble(field, bag);
+                    break;
                 case "maxConcurrentSessions":
                     maxConcurrentSessions = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamMaxConcurrentSessions;
                     break;
@@ -1011,6 +1015,7 @@ internal static class ConfigJsonReader
             ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
             ReceiveWindowBudgetBytes = receiveWindowBudgetBytes,
             CongestionControl = congestionControl ?? (profile == QuicStreamProfile.LegacyV0 ? QuicStreamCongestionControl.Bbr : QuicStreamCongestionControl.Cubic),
+            BbrInflightGain = bbrInflightGain,
             MaxConcurrentSessions = maxConcurrentSessions,
             MaxConcurrentFlowsPerConnection = maxConcurrentFlowsPerConnection,
             MaxConcurrentFlows = maxConcurrentFlows,
@@ -1030,6 +1035,7 @@ internal static class ConfigJsonReader
         var tlsTcpFlowWindowBytes = ConfigDefaults.TlsTcpFlowWindowBytes;
         var connectionFlowControlWindowBytes = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
         QuicStreamCongestionControl? congestionControl = null;
+        double? bbrInflightGain = null;
         var tcpFallback = false;
         var enableDatagrams = false;
         var fec = new QuicStreamFecConfig();
@@ -1065,6 +1071,9 @@ internal static class ConfigJsonReader
                 case "congestionControl":
                     congestionControl = ReadCongestionControl(field.Value, field.Path, bag);
                     break;
+                case "bbrInflightGain":
+                    bbrInflightGain = ReadOptionalDouble(field, bag);
+                    break;
                 case "tcpFallback":
                     tcpFallback = ReadBoolean(field.Value, field.Path, bag);
                     break;
@@ -1099,6 +1108,7 @@ internal static class ConfigJsonReader
             TlsTcpFlowWindowBytes = tlsTcpFlowWindowBytes,
             ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
             CongestionControl = congestionControl ?? (profile == QuicStreamProfile.LegacyV0 ? QuicStreamCongestionControl.Bbr : QuicStreamCongestionControl.Cubic),
+            BbrInflightGain = bbrInflightGain,
             TcpFallback = tcpFallback,
             EnableDatagrams = enableDatagrams,
             Fec = fec,

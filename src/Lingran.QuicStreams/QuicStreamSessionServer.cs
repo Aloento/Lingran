@@ -39,6 +39,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
         internal MsQuicConnection Connection { get; }
         internal CancellationTokenSource Cts { get; }
         internal MsQuicStream? AdmissionStream { get; set; }
+        internal BbrInflightGuard? SendGuard { get; set; }
         internal CancellationTokenSource? AdmissionWatchCts { get; set; }
         internal int LiveFlows;
         internal int MalformedOpenHeaders;
@@ -657,6 +658,12 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
             return QuicStreamProtocol.ProtocolViolationCloseCode;
         }
 
+        if (_options.EffectiveBbrInflightGain is double gain)
+        {
+            state.SendGuard = new BbrInflightGuard(connection, gain,
+                QuicStreamProtocol.BbrInflightGuardMinimumBytes, QuicStreamProtocol.BbrInflightGuardMaximumBytes);
+        }
+
         if (_options.EnableDatagrams)
         {
             connection.SetDatagramReceiveHandler(datagram => HandleDatagram(state, datagram));
@@ -1001,7 +1008,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
             using var relayCts = CancellationTokenSource.CreateLinkedTokenSource(flowCts.Token);
             var failure = new FlowFailure();
             Task toExit = PumpClientToExitAsync(stream, exitConnection, relayCts, failure);
-            Task toClient = PumpExitToClientAsync(exitConnection, stream, relayCts, failure);
+            Task toClient = PumpExitToClientAsync(exitConnection, stream, state.SendGuard, relayCts, failure);
             await Task.WhenAll(toExit, toClient).ConfigureAwait(false);
             if (failure.Code != 0)
             {
@@ -1862,7 +1869,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
         }
     }
 
-    private async Task PumpExitToClientAsync(ITcpExitConnection connection, MsQuicStream stream, CancellationTokenSource relayCts, FlowFailure failure)
+    private async Task PumpExitToClientAsync(ITcpExitConnection connection, MsQuicStream stream, BbrInflightGuard? sendGuard, CancellationTokenSource relayCts, FlowFailure failure)
     {
         byte[] buffer = ArrayPool<byte>.Shared.Rent(_options.StreamBufferSize);
         try
@@ -1899,7 +1906,11 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
 
                 try
                 {
+                    using BbrInflightGuard.Lease lease = sendGuard is null
+                        ? default
+                        : await sendGuard.AcquireAsync(read, relayCts.Token).ConfigureAwait(false);
                     await stream.WriteAsync(buffer.AsMemory(0, read), completeWrites: false, relayCts.Token).ConfigureAwait(false);
+                    lease.Commit();
                 }
                 catch (OperationCanceledException)
                 {

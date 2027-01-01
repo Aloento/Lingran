@@ -57,6 +57,7 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
     private int _disposed;
     private int _closing;
     private MsQuicConnection? _connection;
+    private BbrInflightGuard? _sendGuard;
     private long _udpTelemetryId;
     private MsQuicStream? _admissionStream;
     private Http3ExitClient? _http3;
@@ -300,7 +301,7 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
                 await DisposeFlowQuietlyAsync(failed).ConfigureAwait(false);
                 throw QuicStreamExitErrors.Map(status);
             }
-            var flow = new QuicStreamTcpFlow(stream);
+            var flow = new QuicStreamTcpFlow(stream, _sendGuard);
             stream = null;
             return flow;
         }
@@ -811,6 +812,11 @@ public sealed partial class QuicStreamExitSession : IClientHostDirectTcpExit, IC
             }
 
             _connection = candidate;
+            if (!fecProfile && !udpFecProfile && _options.EffectiveBbrInflightGain is double gain)
+            {
+                _sendGuard = new BbrInflightGuard(candidate, gain,
+                    QuicStreamProtocol.BbrInflightGuardMinimumBytes, QuicStreamProtocol.BbrInflightGuardMaximumBytes);
+            }
             _udpTelemetryId = UdpRuntimeTelemetry.Register(candidate, "client");
             _admissionStream = admission;
             _fecProfile = fecProfile;

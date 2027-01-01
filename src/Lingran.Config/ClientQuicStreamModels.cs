@@ -55,6 +55,14 @@ public sealed record ClientQuicStreamConfig
     }
 
     /// <summary>
+    /// Optional BBR sender inflight-guard gain for plain legacyV0 QUIC-STREAM/1 TCP flows. Omitted selects
+    /// 1.5 when the effective congestion control is BBR; 0 explicitly disables the guard; 1.0..2.0 enables
+    /// it with that gain. The guard only limits how many application bytes the local sender queues in
+    /// MsQuic. Explicit non-zero values are rejected for non-legacy profiles or non-BBR congestion control.
+    /// </summary>
+    public double? BbrInflightGain { get; init; }
+
+    /// <summary>
     /// Explicit UDP-unavailable TCP fallback policy for the legacy QUIC-STREAM/1 primary: when true, the
     /// client composes a QUIC primary exit and a T1/TLS-TCP fallback exit for every node. Fallback is used
     /// only when the UDP carrier is unavailable or loses connectivity (with bounded recovery probes), never
@@ -84,6 +92,7 @@ public sealed record ClientQuicStreamConfig
         && TlsTcpFlowWindowBytes == other.TlsTcpFlowWindowBytes
         && ConnectionFlowControlWindowBytes == other.ConnectionFlowControlWindowBytes
         && CongestionControl == other.CongestionControl
+        && BbrInflightGain == other.BbrInflightGain
         && TcpFallback == other.TcpFallback
         && EnableDatagrams == other.EnableDatagrams
         && Equals(Fec, other.Fec)
@@ -99,6 +108,7 @@ public sealed record ClientQuicStreamConfig
         hash.Add(TlsTcpFlowWindowBytes);
         hash.Add(ConnectionFlowControlWindowBytes);
         hash.Add(CongestionControl);
+        hash.Add(BbrInflightGain);
         hash.Add(TcpFallback);
         hash.Add(EnableDatagrams);
         hash.Add(Fec);

@@ -338,9 +338,10 @@ public sealed class QuicStreamProtocolTests
     [Fact]
     public void Client_carrier_kinds_are_append_only_and_quic_stream_keeps_default_ordinal()
     {
-        Assert.Equal([ClientCarrierKind.QuicStream, ClientCarrierKind.StreamCore], Enum.GetValues<ClientCarrierKind>());
+        Assert.Equal([ClientCarrierKind.QuicStream, ClientCarrierKind.StreamCore, ClientCarrierKind.TlsTcp], Enum.GetValues<ClientCarrierKind>());
         Assert.Equal(0, (int)ClientCarrierKind.QuicStream);
         Assert.Equal(1, (int)ClientCarrierKind.StreamCore);
+        Assert.Equal(2, (int)ClientCarrierKind.TlsTcp);
         Assert.Equal(ClientCarrierKind.QuicStream, default);
         Assert.Equal("ts1-quic-stream/1", QuicStreamProtocol.AlpnText);
     }

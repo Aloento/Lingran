@@ -247,7 +247,17 @@ public sealed class RuntimeConfigurationTests
         QuicStreamClientOptions defaultOptions = DesktopRuntimeComposition.BuildQuicOptions(loaded.Config!.Config, []);
         Assert.Equal(QuicStreamProfile.LegacyV0, defaultOptions.Profile);
         Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr, defaultOptions.CongestionControlAlgorithm);
+        Assert.Null(defaultOptions.BbrInflightGain);
         defaultOptions.Validate();
+
+        document["quicStream"] = new JsonObject { ["bbrInflightGain"] = 1.25 };
+        DesktopConfigLoadResult tunedLoaded = await DesktopRuntimeConfigLoader.LoadUtf8Async(
+            Encoding.UTF8.GetBytes(document.ToJsonString()), RuntimeTestData.ExplicitSecrets(), CancellationToken.None);
+        Assert.True(tunedLoaded.IsValid, string.Join(Environment.NewLine, tunedLoaded.Diagnostics));
+        Assert.NotNull(tunedLoaded.Config);
+        QuicStreamClientOptions tunedOptions = DesktopRuntimeComposition.BuildQuicOptions(tunedLoaded.Config!.Config, []);
+        Assert.Equal(1.25, tunedOptions.BbrInflightGain);
+        tunedOptions.Validate();
 
         document["quicStream"] = new JsonObject { ["congestionControl"] = "cubic" };
         DesktopConfigLoadResult cubicLoaded = await DesktopRuntimeConfigLoader.LoadUtf8Async(
