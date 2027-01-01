@@ -334,14 +334,7 @@ internal sealed class StreamCoreUdpDemux
         long nowMs,
         CancellationToken cancellationToken)
     {
-        bool duplicateActive = false;
         ulong tag = StreamCoreWire.DeriveSessionTag(key.SessionId);
-        lock (_gate) duplicateActive = _active.ContainsKey(key) || (tag != 0 && _activeTags.ContainsKey(new SessionTagKey(key.Ip, key.Port, tag)));
-        if (duplicateActive)
-        {
-            Interlocked.Increment(ref _counters.DroppedDuplicateSession);
-            return;
-        }
 
         byte[] responseBuffer = ArrayPool<byte>.Shared.Rent(HandshakeResponseBufferBytes);
         try
@@ -395,6 +388,27 @@ internal sealed class StreamCoreUdpDemux
                 }
                 if (await TrySendHandshakeResponseAsync(remoteEndPoint, responseBuffer.AsMemory(0, responseLength), cancellationToken).ConfigureAwait(false))
                     Interlocked.Increment(ref _counters.HandshakeRetryResponses);
+                return;
+            }
+
+            // SendAccept with no accepted context is a response-only replay of an Accept whose original Hello+cookie
+            // already created the active session. The handshake processor revalidated the cookie; resend the identical
+            // Accept only for an active session at this exact endpoint, without taking another pending context or
+            // launching a second handler. This recovers a lost Accept that the client keeps retransmitting.
+            if (decision.AcceptedContext is null)
+            {
+                bool activeExists;
+                lock (_gate)
+                {
+                    activeExists = _active.ContainsKey(key) || (tag != 0 && _activeTags.ContainsKey(new SessionTagKey(key.Ip, key.Port, tag)));
+                }
+                if (!activeExists)
+                {
+                    Interlocked.Increment(ref _counters.DroppedHandshakeRejected);
+                    return;
+                }
+                if (await TrySendHandshakeResponseAsync(remoteEndPoint, responseBuffer.AsMemory(0, responseLength), cancellationToken).ConfigureAwait(false))
+                    Interlocked.Increment(ref _counters.HandshakeAcceptRetransmits);
                 return;
             }
 
@@ -912,6 +926,7 @@ internal sealed class StreamCoreUdpDemux
             PendingExpirations = Interlocked.Read(ref c.PendingExpirations),
             HandshakeRetryResponses = Interlocked.Read(ref c.HandshakeRetryResponses),
             HandshakeAcceptResponses = Interlocked.Read(ref c.HandshakeAcceptResponses),
+            HandshakeAcceptRetransmits = Interlocked.Read(ref c.HandshakeAcceptRetransmits),
             HandshakeResponseFailures = Interlocked.Read(ref c.HandshakeResponseFailures),
             HandshakeProtocolViolations = Interlocked.Read(ref c.HandshakeProtocolViolations),
             HandshakeProcessorErrors = Interlocked.Read(ref c.HandshakeProcessorErrors),

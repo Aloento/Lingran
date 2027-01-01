@@ -51,10 +51,14 @@ public sealed class StreamCoreHandshakeServerOptions
 /// gets an Accept (88 B); Retry is always <= 3x request bytes, no pre-cookie TLS bytes are allowed, per-IP token
 /// buckets bound handshake work and accepted sessions occupy a bounded, expiring pending table until taken.
 /// Allocation is one-shot: a valid-cookie Hello allocates at most one pending entry. Retransmitted Hello+cookie
-/// while pending resends the identical Accept without reallocating; after TryTakePending the consumed SessionId is kept
-/// as a bounded expiry tombstone so a replayed valid-cookie Hello is dropped instead of re-allocating a second session.
-/// Dispatchers must still deduplicate sessions by SessionId across hosts. Call Cleanup(nowMs) periodically to reclaim
-/// expired pending entries and consumed-Accept tombstones without waiting for new traffic.
+/// while pending resends the identical Accept without reallocating. After TryTakePending the consumed SessionId is kept
+/// as a bounded expiry tombstone. A valid-cookie retransmission that arrives while the tombstone is live regenerates the
+/// identical Accept with AcceptedContext=null (response-only replay: no pending allocation and no second session), so a
+/// dispatcher that already created the active session can retransmit an Accept lost on the path. Invalid cookies and
+/// requests from another endpoint are still dropped. Dispatchers must reject a null-context replay unless an active
+/// session already exists for the exact SessionId and remote endpoint, and must still deduplicate sessions across hosts.
+/// Call Cleanup(nowMs) periodically to reclaim expired pending entries and consumed-Accept tombstones without waiting
+/// for new traffic.
 /// </summary>
 public sealed class StreamCoreHandshakeServer : IDisposable
 {
@@ -133,11 +137,11 @@ public sealed class StreamCoreHandshakeServer : IDisposable
                 return new StreamCoreHandshakeDecision(StreamCoreHandshakeAction.Drop, 0, null);
             expectedCookie = matchedCookie;
             bool alreadyPending = _pending.TryGetValue(h.SessionId, out PendingEntry? existingPending);
-            // A valid-cookie Hello replayed after the host took the pending session is a stale replay, not a new
-            // allocation. Tombstones do not consume pending capacity, so accepting other sessions is not starved.
-            if (!alreadyPending && _recentAccept.ContainsKey(h.SessionId))
-                return new StreamCoreHandshakeDecision(StreamCoreHandshakeAction.Drop, 0, null);
-            if (!alreadyPending && _pending.Count >= _options.MaxPendingHandshakes)
+            // A valid-cookie Hello replayed after the host took the pending session must not allocate again. While its
+            // bounded tombstone is live, regenerate the identical Accept as a response-only replay (null context): the
+            // client's cookie hello may simply have lost its original Accept. Tombstones hold no pending capacity.
+            bool replayAfterTake = !alreadyPending && _recentAccept.ContainsKey(h.SessionId);
+            if (!alreadyPending && !replayAfterTake && _pending.Count >= _options.MaxPendingHandshakes)
                 return new StreamCoreHandshakeDecision(StreamCoreHandshakeAction.Drop, 0, null);
             StreamCoreSessionContext context = existingPending?.Context ?? new(h.SessionId, StreamCoreRole.Responder);
             int acceptLength = StreamCoreWire.HeaderBytes + NonceBytes + CookieBytes + ProofBytes;
@@ -148,9 +152,9 @@ public sealed class StreamCoreHandshakeServer : IDisposable
             expectedCookie.CopyTo(outPayload.Slice(NonceBytes, CookieBytes));
             byte[] proof = ComputeAcceptProof(h.SessionId, nonce, expectedCookie);
             proof.CopyTo(outPayload.Slice(NonceBytes + CookieBytes, ProofBytes));
-            if (!alreadyPending)
+            if (!alreadyPending && !replayAfterTake)
                 _pending[h.SessionId] = new PendingEntry { Context = context, ExpiresMs = nowMs + _options.PendingHandshakeTimeoutMs };
-            return new StreamCoreHandshakeDecision(StreamCoreHandshakeAction.SendAccept, acceptLength, context);
+            return new StreamCoreHandshakeDecision(StreamCoreHandshakeAction.SendAccept, acceptLength, replayAfterTake ? null : context);
         }
     }
 

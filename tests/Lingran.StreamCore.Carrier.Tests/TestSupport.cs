@@ -86,17 +86,21 @@ internal sealed class FakeHandshakeProcessor : IStreamCoreHandshakeProcessor
     private int _disposeCalls;
     private int _retryResponses;
     private int _acceptResponses;
+    private int _acceptReplayResponses;
 
     public int ProcessCalls => Volatile.Read(ref _processCalls);
     public int TryTakeCalls => Volatile.Read(ref _tryTakeCalls);
     public int DisposeCalls => Volatile.Read(ref _disposeCalls);
     public int RetryResponses => Volatile.Read(ref _retryResponses);
     public int AcceptResponses => Volatile.Read(ref _acceptResponses);
+    public int AcceptReplayResponses => Volatile.Read(ref _acceptReplayResponses);
     public IPEndPoint? LastRemoteEndPoint { get; private set; }
     public long LastNowMs { get; private set; }
     public Exception? ProcessException { get; set; }
     public int? RetryResponseLengthOverride { get; set; }
     public bool DropNextAccept { get; set; }
+    /// <summary>When set, the next valid-cookie Hello returns a response-only SendAccept replay (null context) without allocating pending state.</summary>
+    public bool ReplayNextAccept { get; set; }
     public int PendingHandshakes { get { lock (_gate) return _pending.Count; } }
 
     public StreamCoreHandshakeDecision ProcessDatagram(ReadOnlySpan<byte> datagram, IPEndPoint remoteEndPoint, long nowMs, Span<byte> response)
@@ -125,6 +129,14 @@ internal sealed class FakeHandshakeProcessor : IStreamCoreHandshakeProcessor
             {
                 DropNextAccept = false;
                 return new StreamCoreHandshakeDecision(StreamCoreHandshakeAction.Drop, 0, null);
+            }
+            if (ReplayNextAccept)
+            {
+                ReplayNextAccept = false;
+                byte[] replay = TestWire.Response(StreamCorePacketKind.Accept, info.SessionId, StreamCoreRole.Responder, 48);
+                replay.CopyTo(response);
+                Interlocked.Increment(ref _acceptReplayResponses);
+                return new StreamCoreHandshakeDecision(StreamCoreHandshakeAction.SendAccept, replay.Length, null);
             }
             var context = new StreamCoreSessionContext(info.SessionId, StreamCoreRole.Responder);
             lock (_gate) _pending[info.SessionId] = context;

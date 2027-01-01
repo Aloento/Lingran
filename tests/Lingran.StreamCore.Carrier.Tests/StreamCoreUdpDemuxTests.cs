@@ -301,7 +301,7 @@ public sealed class StreamCoreUdpDemuxTests
     }
 
     [Fact]
-    public async Task Duplicate_active_handshake_is_dropped_before_handshake_processing()
+    public async Task Active_session_handshake_replay_reemits_identical_accept_without_new_session()
     {
         var probe = new SessionProbe();
         TaskCompletionSource gate = Hold(probe);
@@ -309,17 +309,132 @@ public sealed class StreamCoreUdpDemuxTests
         StreamCoreSessionId sid = TestWire.SessionId(1);
         await harness.HandshakeAsync(probe, sid, EndpointA);
         int processBefore = harness.Handshake.ProcessCalls;
+        int takeBefore = harness.Handshake.TryTakeCalls;
         int sentBefore = harness.SentCount;
+        SentDatagram firstAccept = harness.SentSnapshot()[sentBefore - 1];
+        Assert.Equal((byte)StreamCorePacketKind.Accept, firstAccept.Bytes[3]);
         await harness.SendAsync(TestWire.Packet(StreamCorePacketKind.Hello, sid, StreamCoreRole.Initiator, 16), EndpointA);
+        harness.Handshake.ReplayNextAccept = true;
         await harness.SendAsync(TestWire.Packet(StreamCorePacketKind.Hello, sid, StreamCoreRole.Initiator, 32), EndpointA);
         StreamCoreUdpServerStats stats = harness.Demux.GetStats();
-        Assert.Equal(2, stats.DroppedDuplicateSession);
-        Assert.Equal(processBefore, harness.Handshake.ProcessCalls);
-        Assert.Equal(sentBefore, harness.SentCount);
+        // The cookie-less duplicate Hello is still rejected after admission; the valid-cookie replay re-emits the
+        // identical Accept bytes to the same endpoint, without taking a pending context or starting a second handler.
+        Assert.Equal(1, stats.DroppedDuplicateSession);
+        Assert.Equal(2, harness.Handshake.ProcessCalls - processBefore);
+        Assert.Equal(takeBefore, harness.Handshake.TryTakeCalls);
+        Assert.Equal(0, harness.Handshake.PendingHandshakes);
+        Assert.Equal(1, harness.Handshake.AcceptReplayResponses);
+        Assert.Equal(sentBefore + 1, harness.SentCount);
+        SentDatagram replayedAccept = harness.SentSnapshot()[^1];
+        Assert.Equal(firstAccept.RemoteEndPoint, replayedAccept.RemoteEndPoint);
+        Assert.Equal(firstAccept.Bytes, replayedAccept.Bytes);
+        Assert.Equal(1, stats.HandshakeAcceptRetransmits);
+        Assert.Equal(1, stats.HandshakeAcceptResponses);
+        Assert.Equal(1, stats.SessionsAccepted);
         Assert.Equal(0, harness.Demux.PendingSessionCount);
         Assert.Equal(1, harness.Demux.ActiveSessionCount);
+        Assert.Single(probe.Calls);
         gate.TrySetResult();
         await harness.Demux.WaitForDrainAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task Replay_accept_without_active_session_is_rejected_without_sending()
+    {
+        var probe = new SessionProbe();
+        TaskCompletionSource gate = Hold(probe);
+        await using var harness = new DemuxHarness(TestOptions.Create(probe.Handler));
+        StreamCoreSessionId sid = TestWire.SessionId(11);
+        await harness.SendAsync(TestWire.Packet(StreamCorePacketKind.Hello, sid, StreamCoreRole.Initiator, 16), EndpointA);
+        int sentBefore = harness.SentCount;
+        harness.Handshake.ReplayNextAccept = true;
+        await harness.SendAsync(TestWire.Packet(StreamCorePacketKind.Hello, sid, StreamCoreRole.Initiator, 32), EndpointA);
+        StreamCoreUdpServerStats stats = harness.Demux.GetStats();
+        Assert.Equal(1, stats.DroppedHandshakeRejected);
+        Assert.Equal(0, stats.SessionsAccepted);
+        Assert.Equal(0, stats.HandshakeAcceptRetransmits);
+        Assert.Equal(sentBefore, harness.SentCount);
+        Assert.Empty(probe.Calls);
+        // A fresh, normal SendAccept with a real accepted context still works afterwards.
+        await harness.SendAsync(TestWire.Packet(StreamCorePacketKind.Hello, sid, StreamCoreRole.Initiator, 32), EndpointA);
+        await probe.WaitStartedAsync(sid, EndpointA);
+        stats = harness.Demux.GetStats();
+        Assert.Equal(1, stats.SessionsAccepted);
+        Assert.Equal(1, stats.ActiveSessions);
+        Assert.Single(probe.Calls);
+        gate.TrySetResult();
+        await harness.Demux.WaitForDrainAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task Real_handshake_server_replays_identical_accept_for_lost_accept_without_second_session()
+    {
+        var probe = new SessionProbe();
+        TaskCompletionSource gate = Hold(probe);
+        using var adapter = new StreamCoreHandshakeServerAdapter(new StreamCoreHandshakeServer(new StreamCoreHandshakeServerOptions
+        {
+            MaxRequestsPerIpPerSecond = 1000,
+            PerIpBurst = 1000,
+        }));
+        StreamCoreUdpServerOptions options = TestOptions.Create(probe.Handler, handshakeProcessor: adapter);
+        var counters = new StreamCoreUdpCounters();
+        var sent = new List<SentDatagram>();
+        using var shutdown = new CancellationTokenSource();
+        var demux = new StreamCoreUdpDemux(options, adapter, counters, (remote, datagram, _) =>
+        {
+            lock (sent) sent.Add(new SentDatagram(new IPEndPoint(remote.Address, remote.Port), datagram.ToArray()));
+            return ValueTask.CompletedTask;
+        }, shutdown.Token);
+        try
+        {
+            StreamCoreSessionId sid = TestWire.SessionId(9);
+            byte[] nonce = new byte[16];
+            for (int i = 0; i < nonce.Length; i++) nonce[i] = (byte)(i + 1);
+            await demux.ProcessDatagramAsync(TestWire.PacketWithPayload(StreamCorePacketKind.Hello, sid, StreamCoreRole.Initiator, nonce, sequence: 1), EndpointA, 10_000);
+            Assert.Single(sent);
+            Assert.Equal((byte)StreamCorePacketKind.Retry, sent[0].Bytes[3]);
+            byte[] cookie = sent[0].Bytes.AsSpan(StreamCoreWire.HeaderBytes, 16).ToArray();
+            byte[] payload = new byte[32];
+            nonce.CopyTo(payload, 0);
+            cookie.CopyTo(payload, 16);
+            byte[] cookieHello = TestWire.PacketWithPayload(StreamCorePacketKind.Hello, sid, StreamCoreRole.Initiator, payload, sequence: 1);
+            await demux.ProcessDatagramAsync(cookieHello, EndpointA, 10_000);
+            StreamCoreUdpServerStats afterCookie = demux.GetStats();
+            Assert.True(sent.Count == 2, $"expected Accept send; sent={sent.Count} dropHandshake={afterCookie.DroppedHandshake} reject={afterCookie.DroppedHandshakeRejected} violations={afterCookie.HandshakeProtocolViolations} procErr={afterCookie.HandshakeProcessorErrors} rx={afterCookie.RxDatagrams} pending={demux.PendingSessionCount} accepted={afterCookie.SessionsAccepted}");
+            await probe.WaitStartedAsync(sid, EndpointA);
+            Assert.Equal(2, sent.Count);
+            byte[] firstAccept = sent[1].Bytes;
+            Assert.Equal((byte)StreamCorePacketKind.Accept, firstAccept[3]);
+            // The client never saw firstAccept and keeps retransmitting Hello+cookie: the server must resend the
+            // identical Accept while keeping the single active session and not allocating pending state again.
+            await demux.ProcessDatagramAsync(cookieHello, EndpointA, 10_000);
+            Assert.Equal(3, sent.Count);
+            Assert.Equal(firstAccept, sent[2].Bytes);
+            StreamCoreUdpServerStats stats = demux.GetStats();
+            Assert.Equal(1, stats.SessionsAccepted);
+            Assert.Equal(1, stats.HandshakeAcceptResponses);
+            Assert.Equal(1, stats.HandshakeAcceptRetransmits);
+            Assert.Equal(0, stats.DroppedDuplicateSession);
+            Assert.Equal(0, stats.DroppedHandshakeRejected);
+            Assert.Equal(0, demux.PendingSessionCount);
+            Assert.Equal(1, demux.ActiveSessionCount);
+            Assert.Single(probe.Calls);
+            Assert.Equal(0, adapter.PendingHandshakes);
+            // A cookie-less Hello is still a duplicate admission against the active session and sends nothing.
+            await demux.ProcessDatagramAsync(TestWire.Packet(StreamCorePacketKind.Hello, sid, StreamCoreRole.Initiator, 16, sequence: 1), EndpointA, 10_000);
+            stats = demux.GetStats();
+            Assert.Equal(1, stats.DroppedDuplicateSession);
+            Assert.Equal(3, sent.Count);
+            gate.TrySetResult();
+            await demux.WaitForDrainAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            demux.BeginShutdown();
+            demux.AbortAllSessions();
+            shutdown.Cancel();
+            await demux.WaitForDrainAsync(TimeSpan.FromSeconds(5));
+        }
     }
 
     [Fact]
