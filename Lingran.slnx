@@ -5,6 +5,8 @@
   <Project Path="src/Lingran.TcpStack/Lingran.TcpStack.csproj" />
   <Project Path="src/Lingran.Tun.Primitives/Lingran.Tun.Primitives.csproj" />
   <Project Path="src/Lingran.UdpIoBench/Lingran.UdpIoBench.csproj" />
+  <Project Path="src/Lingran.UdpCarrier/Lingran.UdpCarrier.csproj" />
+  <Project Path="tests/Lingran.UdpCarrier.Tests/Lingran.UdpCarrier.Tests.csproj" />
   <Project Path="src/Lingran.Acme/Lingran.Acme.csproj" />
   <Project Path="src/Lingran.Auth/Lingran.Auth.csproj" />
   <Project Path="src/Lingran.Cover/Lingran.Cover.csproj" />
