@@ -201,7 +201,7 @@ namespace. No client TUN/platform, gateway backend or QUIC server factory is inj
     gateway TUN remains 1500. The 1400-byte echoes are replaced by exact-maximum IPv4 payload 1252
     (1280-byte packet) and IPv6 payload 1232 (1280-byte packet) pings; the rest of the TCP/UDP/ICMP echo,
     port-unreachable, NAT and policy-deny matrix is unchanged, and client `FragmentsSent` is not required.
-    Before those helper requests, the client runs a C#-only target-side PMTU probe
+    The client runs a C#-only target-side PMTU probe
     (`TargetProbeRole_observes_target_emsgsize_route_mtu_and_small_recovery`). The gateway role starts that
     fact inside the existing target namespace with `ip netns exec tsl3e2etarget env -u LD_PRELOAD ...
     "$DOTNET" test ... --no-build --no-restore --filter FullyQualifiedName~TargetProbeRole` (using exported
@@ -212,32 +212,32 @@ namespace. No client TUN/platform, gateway backend or QUIC server factory is inj
     1306-byte downstream reply while the target route MTU is still 1500 (the gateway drops it and synthesizes
     the PMTU signal); attempt 2 reads `IP_MTU`/`IPV6_MTU` and expects the 1306-byte reply send to return
     `EMSGSIZE` with path MTU 1280; attempt 3 sends a 32-byte recovery reply (60-byte IPv4 / 80-byte IPv6 IP
-    packet). The probe writes camelCase `target-probe.jsonl` events (`sent`, `emsgsize`, `small_sent`). The
+    packet). On Linux the connected UDP socket may first report the queued ICMP error as a pending
+    `EMSGSIZE` on the next receive rather than only from the send; the probe consumes and records that as an
+    auxiliary `receive_emsgsize` event, then receives the next request and measures the send path as well.
+    The probe writes camelCase `target-probe.jsonl` events (`sent`, `receive_emsgsize`, `emsgsize`, `small_sent`). The
     gateway waits for the probe to exit (20 s), asserts exit code 0 and the complete per-family event contract,
     and terminates the probe process tree on failure or cleanup; the client asserts attempts 1/2 time out
-    (1500 ms) and attempt 3 returns the 32-byte reply. The probe must run before the existing helper's big
-    replies because those replies themselves lower the target route PMTU to 1280; the unchanged helper still
-    logs both `bytes=1252`/`1232` requests and silently catches its own `OSError` once its big replies no
-    longer fit.
-    After the probe, the client sends maximum-size UDP requests to the existing allowed helper sockets
-    `8.8.8.8:5353` (1252-byte payload) and `2606:4700:4700::1111:5353` (1232-byte payload). The unchanged
-    target helper logs the requests with their gateway NAT peers and answers with its `udp peer=... data=...`
-    echo (26-byte prefix for both peers), producing 1306-byte IPv4/IPv6 downstream packets. Both exceed the
-    1280-byte lease MTU: the gateway QUIC server must drop them instead of forwarding, so the big probe
-    must time out on the client (1500 ms). A fresh small UDP echo to each target/port must then succeed.
+    (1500 ms) and attempt 3 returns the 32-byte reply. This probe replaces the earlier pmtu-scenario helper
+    big-reply drop check. In the old check the unchanged Python helper sent a 1306-byte reply from its
+    default-PMTU socket; after the probe lowers the target route PMTU to 1280, Linux can fragment that reply
+    into fragments that each fit the lease MTU, so the gateway forwards and the client reassembles it. The
+    probe instead deterministically proves the gateway drops the first oversized replies and that the target
+    socket observes EMSGSIZE with route MTU 1280 and then recovers. Normal TCP/UDP echo, port-unreachable, NAT
+    and the policy-deny matrix (including small UDP echo to helper port 5353) remain.
     The gateway role asserts `OversizedPacketsDropped >= 2`, `PmtuSignalsGenerated >= 2`, zero
     skipped/rate-limited/queue-dropped signals and zero TUN write failures. It also reads the target
     helper's `/proc/<pid>/net/snmp` and `/proc/<pid>/net/snmp6` (using the pid published in
     `target-ready.json`) before client start and after the checks, and requires the target namespace's
     `Icmp InDestUnreachs` and `Icmp6InPktTooBigs`/`Icmp6InType2` counters to increase, proving the
     synthesized IPv4 Fragmentation Needed / IPv6 Packet Too Big actually traversed the gateway kernel/NAT
-    path and reached the target namespace. The target log must also contain the IPv4/IPv6 `udp` events
-    with `bytes=1252`/`1232` and gateway NAT peers. Limits: the new target probe has offline coverage only
-    through the managed payload/event-contract test
-    (`Pmtu_probe_event_contract_requires_emsgsize_route_mtu_and_small_recovery`) and the early-return role
-    fact on Windows; it has not yet run on a privileged Linux host in this branch, so target socket
-    `EMSGSIZE`, host route-PMTU reduction and TCP/UDP-only conntrack-related PMTU isolation remain unproven
-    until that A1 run is completed. The test policy still has explicit ICMP/ICMPv6 allow rules for these
+    path and reached the target namespace. The target helper log still verifies TCP/UDP NAT peers and no
+    denied events, but no longer asserts `bytes=1252`/`1232` events in pmtu mode. Limits: the target probe
+    has offline coverage through the managed payload/event-contract test
+    (`Pmtu_probe_event_contract_requires_emsgsize_route_mtu_and_small_recovery`, now including the auxiliary
+    `receive_emsgsize` event) and the early-return role fact on Windows. A generic Linux x86_64 privileged run
+    (below) passed the unchanged pmtu script with target IPv4/IPv6 socket EMSGSIZE, `IP_MTU`=1280 and recovery.
+    TCP/UDP-only conntrack-related PMTU isolation is still not proven. The test policy still has explicit ICMP/ICMPv6 allow rules for these
     destinations, so it does not isolate the conntrack-related PMTU nftables rule either (generated rules and
     ordering are covered by `NftAndOptionsTests`, and server synthesis by
     `tests/Lingran.L3.Quic.Tests/L3QuicPmtuTests.cs`).
@@ -298,19 +298,15 @@ LINGRAN_L3_E2E_MSQUIC_DLL=/path/to/libmsquic.so.2 \
   `TargetProbeRole` fact returns early on Windows and therefore is not a privileged pass). Both A1 runs copied their own retained state directories for
   log collection, removed them, and verified no owned namespaces, links, TUNs, routes, qdiscs, nft tables or
   compiler processes remained; the four pre-existing `/tmp/tsl3-e2e.*` directories were left untouched.
-  Limits remain as listed above: target socket `EMSGSIZE`, host route-PMTU reduction, TCP/UDP-only nftables
-  `related` isolation, and Windows/macOS privileged paths are not proven by these Linux runs. The new C#
-  target probe is ready for the next bounded A1 run, but that run is pending and not claimed here.
+  Limits remain as listed above: TCP/UDP-only nftables `related` isolation and Windows/macOS privileged paths
+  are not proven by these Linux runs. The new C# target probe passed on generic Linux x86_64 (below); that
+  A1 standard/pmtu record above is from the pre-probe revision and no A1 rerun is claimed for it.
 
-  **Pending privileged verification of the target PMTU probe (not yet run in this branch).** Use the unchanged
-  script with the caller environment `DOTNET` exported to the host's dotnet path,
-  `LINGRAN_L3_E2E_SCENARIO=pmtu`, `LINGRAN_L3_E2E_SKIP_BUILD=1`, and the staged `LINGRAN_L3_E2E_MSQUIC_DLL`;
-  keep `LINGRAN_L3_E2E_KEEP=1` for evidence collection. Expected: script exit 0; GatewayRole and ClientRole
-  1/1; `target-probe.jsonl` contains per-family `sent`, `emsgsize` with `mtu=1280` and `small_sent`; gateway
-  asserts probe exit code 0, target-namespace ICMP counter increments and zero skipped/rate-limited/queue-dropped
-  signals; after cleanup no owned namespace, link, TUN, route, qdisc, nftables table or probe process remains.
-  Record `ip netns list`, `ip -br link`, `nft list tables`, `ip -4 rule show`, `ip -6 rule show` and
-  `ls -d /tmp/tsl3-e2e.*` before and after, and remove only the retained directory printed by the script.
+  **Generic Linux x86_64 privileged run (PASS, 2027-01-01, `ubuntu@172.16.0.137`; Ubuntu 24.04.5, kernel 6.8.0-155-generic, x86_64):** .NET SDK 11.0.101 was staged into the owned directory `/home/ubuntu/l3-real-pmtu-test-20270101`, MsQuic 2.6.5 x64 was verified and staged with the unchanged `scripts/ci/stage-msquic.py` from the pinned amd64 deb (sha256 `b28f00c7816375ef1983f48883ed9cdff74fa6f7504756fb85d7b8be48d24cc5`), and the single target test project was built with 0 warnings/0 errors. The host began with ~3.3 GiB available memory, briefly went unreachable/restarted, and was upgraded to 7.7 GiB/58 GiB free (7.265 GiB available) before the final run. The unchanged script ran with exported `DOTNET`, `LINGRAN_L3_E2E_SCENARIO=pmtu`, `LINGRAN_L3_E2E_SKIP_BUILD=1`, `LINGRAN_L3_E2E_MSQUIC_DLL=<staged libmsquic.so.2>` and `LINGRAN_L3_E2E_KEEP=1`.
+  - Final run: script exit 0; GatewayRole 1/1 (33 s), ClientRole 1/1 (30 s), TargetProbeRole 1/1 (26 s); markers `phase1-done`, `gateway-stopped`, `client-done` present. `target-probe.jsonl`: IPv4 `sent`(1306), `emsgsize`(1306, mtu=1280), `small_sent`(60); IPv6 `sent`(1306), `receive_emsgsize`(1306, mtu=1280), `emsgsize`(1306, mtu=1280), `small_sent`(80). `target.jsonl` contains TCP/UDP events with gateway NAT peers `203.0.113.1`/`fd00:300::1` and no denied events. Gateway assertions passed, including `OversizedPacketsDropped >= 2`, `PmtuSignalsGenerated >= 2`, zero skipped/rate-limited/queue-dropped signals, zero TUN write failures, target-namespace `Icmp InDestUnreachs` and `Icmp6InPktTooBigs`/`Icmp6InType2` increases, gateway cleanup, client fault blackhole and clean `StopAsync` rollback.
+  - Two real findings were fixed before the final pass: (1) after the first oversized reply and synthesized IPv6 Packet Too Big, Linux reported the queued `EMSGSIZE` on the connected socket's next `ReceiveAsync` (`SocketException : Message too long`); the probe now consumes and records `receive_emsgsize`, then receives the next request and observes `EMSGSIZE` from the send path too. (2) Once the probe lowered the target route PMTU to 1280, Linux default PMTU discovery fragmented the unchanged Python helper's 1306-byte reply so the client reassembled 1278 bytes; the obsolete helper big-reply drop check was removed from pmtu mode in C# tests only (`scripts/` and target helper remain unchanged).
+  - Evidence was archived and downloaded to `C:/Codes/Lingran/tmp/v1.0.0-run/reports/l3-real-pmtu-test-20270101/` (final-run raw logs, `target-probe.jsonl`, evidence tarballs, pre/post state snapshots). Cleanup verified after archiving: removed own `/tmp/tsl3-e2e.INDrAp` and `/home/ubuntu/l3-real-pmtu-test-20270101`; `ip netns list` empty, links only `lo`/`enp0s3`, IPv4/IPv6 rules only the default entries, `nft list tables` empty, no `/tmp/tsl3-e2e.*`, no dotnet/VBCSCompiler/MSBuild/l3 processes, no own `/home/ubuntu/l3-*` directories, forwarding sysctls unchanged at 0; the host was released to anti-detect.
+  - Remaining limits: TCP/UDP-only nftables `related` PMTU isolation is still unproven (the policy has explicit ICMP/ICMPv6 allow rules); Windows/macOS privileged full-tunnel, DNS takeover/OS kill switch, same-topology Windows server and signed/packaged service qualification remain open. No A1 rerun is needed for the target probe; the earlier A1 standard/pmtu evidence at `0a98108c` remains from the pre-probe revision.
 
 **Execution status:** four real Linux attempts have run on A1. The first (`9e86fa9e`) failed before any traffic
 assertion because the gateway role could not load app-local `libmsquic.so.2` (the test project lacked the

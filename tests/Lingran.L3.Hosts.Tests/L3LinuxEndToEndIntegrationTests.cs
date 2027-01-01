@@ -68,12 +68,6 @@ public sealed class L3LinuxEndToEndIntegrationTests
     private const int UdpClosedPort = 9;
     private const int UdpPolicyDeniedPort = 5354;
     private const int TcpPolicyDeniedPort = 8081;
-    // Max UDP payloads whose request packets fit the 1280-byte lease MTU exactly: IPv4 20+8+1252 and
-    // IPv6 40+8+1232. The unchanged target helper prefixes every echo with "udp peer=<gateway egress> data="
-    // (26 bytes for 203.0.113.1 and fd00:300::1), so each downstream reply is a 1306-byte IP packet: larger
-    // than the lease MTU, so the gateway QUIC server must drop it and synthesize the PMTU signal.
-    private const int PmtuUdpPayloadV4 = 1252;
-    private const int PmtuUdpPayloadV6 = 1232;
     private const int PmtuProbePort = 5355;
     private const int PmtuProbeReplyIpLength = 1306;
     private const int PmtuProbeSmallReplyPayloadBytes = 32;
@@ -122,10 +116,6 @@ public sealed class L3LinuxEndToEndIntegrationTests
         Assert.Throws<InvalidOperationException>(() => ParseScenario("both"));
         Assert.Equal((ushort)1500, RequestedClientMtu(E2eScenario.Standard));
         Assert.Equal((ushort)1280, RequestedClientMtu(E2eScenario.Pmtu));
-        Assert.Equal(1280, 20 + 8 + PmtuUdpPayloadV4);
-        Assert.Equal(1280, 40 + 8 + PmtuUdpPayloadV6);
-        Assert.True(20 + 8 + PmtuUdpPayloadV4 + 26 > 1280);
-        Assert.True(40 + 8 + PmtuUdpPayloadV6 + 26 > 1280);
 
         L3PolicyTable all = CreatePolicy(L3AddressFamilies.All);
         Assert.Contains(all.Rules, rule => rule.Destination.Equals(new L3IpPrefix(IPAddress.Parse(AllowedV4), 32))
@@ -155,15 +145,17 @@ public sealed class L3LinuxEndToEndIntegrationTests
             JsonSerializer.Serialize(new PmtuProbeEvent(4, 2, "emsgsize", PmtuProbeReplyIpLength, PmtuProbeTargetMtu), ReadyJson),
             JsonSerializer.Serialize(new PmtuProbeEvent(4, 3, "small_sent", PmtuProbeSmallReplyIpLengthV4, null), ReadyJson),
             JsonSerializer.Serialize(new PmtuProbeEvent(6, 1, "sent", PmtuProbeReplyIpLength, null), ReadyJson),
+            JsonSerializer.Serialize(new PmtuProbeEvent(6, 2, "receive_emsgsize", PmtuProbeReplyIpLength, PmtuProbeTargetMtu), ReadyJson),
             JsonSerializer.Serialize(new PmtuProbeEvent(6, 2, "emsgsize", PmtuProbeReplyIpLength, PmtuProbeTargetMtu), ReadyJson),
             JsonSerializer.Serialize(new PmtuProbeEvent(6, 3, "small_sent", PmtuProbeSmallReplyIpLengthV6, null), ReadyJson),
         ];
         List<PmtuProbeEvent> events = ParsePmtuProbeEvents(lines);
-        Assert.Equal(6, events.Count);
+        Assert.Equal(7, events.Count);
         Assert.True(PmtuProbeEventsComplete(events, expectIpv6: true));
+        Assert.True(PmtuProbeEventsComplete(events.Where(item => item.Result != "receive_emsgsize"), expectIpv6: true));
         Assert.False(PmtuProbeEventsComplete(events.Where(item => item.Family == 4), expectIpv6: true));
         Assert.True(PmtuProbeEventsComplete(events.Where(item => item.Family == 4), expectIpv6: false));
-        Assert.False(PmtuProbeEventsComplete(events.Where(item => !(item.Family == 6 && item.Attempt == 2)), expectIpv6: true));
+        Assert.False(PmtuProbeEventsComplete(events.Where(item => !(item.Family == 6 && item.Attempt == 2 && item.Result == "emsgsize")), expectIpv6: true));
         Assert.False(PmtuProbeEventsComplete(events.Select(item => item.Family == 4 && item.Attempt == 2 ? item with { Mtu = 1500 } : item), expectIpv6: true));
         Assert.False(PmtuProbeEventsComplete(events.Select(item => item.Family == 6 && item.Attempt == 2 ? item with { Result = "sent" } : item), expectIpv6: true));
         Assert.False(PmtuProbeEventsComplete(events.Select(item => item.Family == 4 && item.Attempt == 3 ? item with { Bytes = PmtuProbeReplyIpLength } : item), expectIpv6: true));
@@ -331,6 +323,22 @@ public sealed class L3LinuxEndToEndIntegrationTests
             File.AppendAllText(logPath, line);
     }
 
+    private static async Task ReceiveTargetProbeRequestAsync(Socket socket, byte[] buffer, string logPath, int family, int attempt, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await socket.ReceiveAsync(buffer, SocketFlags.None, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SocketException exception) when (exception.SocketErrorCode == SocketError.MessageSize)
+        {
+            // Linux can surface the ICMP PTB/Fragmentation Needed EMSGSIZE as a pending error on a connected
+            // UDP socket before the next request is readable. Consume and record that delivery, then receive the
+            // request and probe the subsequent send path as well.
+            AppendPmtuProbeEvent(logPath, new PmtuProbeEvent(family, attempt, "receive_emsgsize", PmtuProbeReplyIpLength, TryGetTargetProbePathMtu(socket, family)));
+            await socket.ReceiveAsync(buffer, SocketFlags.None, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private static async Task RunTargetProbeFamilyAsync(int family, Socket socket, string logPath, CancellationToken cancellationToken)
     {
         var receiveBuffer = new byte[2048];
@@ -357,7 +365,7 @@ public sealed class L3LinuxEndToEndIntegrationTests
             socket.Connect(peer);
 
             var secondRequest = new byte[2048];
-            await socket.ReceiveAsync(secondRequest, SocketFlags.None, cancellationToken).ConfigureAwait(false);
+            await ReceiveTargetProbeRequestAsync(socket, secondRequest, logPath, family, 2, cancellationToken).ConfigureAwait(false);
             int? pathMtu = TryGetTargetProbePathMtu(socket, family);
             try
             {
@@ -547,7 +555,7 @@ public sealed class L3LinuxEndToEndIntegrationTests
             string clientResult = await WaitForFirstFileAsync([clientDonePath, clientFailurePath], "client fault/blackhole/cleanup marker", 120_000);
             if (clientResult == clientFailurePath)
                 Assert.Fail("Client role failed after gateway shutdown:\n" + await ReadTextBoundedAsync(clientFailurePath));
-            await AssertTargetLogAsync(Path.Combine(stateDir, TargetLogFileName), L3AddressFamilies.Contains(families, L3AddressFamilies.IPv6), scenario);
+            await AssertTargetLogAsync(Path.Combine(stateDir, TargetLogFileName), L3AddressFamilies.Contains(families, L3AddressFamilies.IPv6));
         }
         catch (Exception exception)
         {
@@ -898,11 +906,10 @@ public sealed class L3LinuxEndToEndIntegrationTests
         await AssertUdpSilentAsync(AddressFamily.InterNetworkV6, IPAddress.Parse(DeniedV6), UdpEchoPort, 2000).ConfigureAwait(false);
         if (scenario == E2eScenario.Pmtu)
         {
-            // Run the target-side PMTU/EMSGSIZE probe before the unchanged Python helper starts sending
-            // 1306-byte downstream replies: those replies lower the target namespace's route MTU to 1280 as
-            // well, so the probe's first attempt must run while the target route MTU is still 1500.
+            // The target-side PMTU/EMSGSIZE probe replaces the old helper big-reply drop check: once the probe
+            // has lowered the target route PMTU to 1280, Linux fragments the unchanged helper's 1306-byte
+            // replies (default PMTU discovery) and the gateway forwards fragments that fit the lease MTU.
             await RunTargetPmtuProbeAsync().ConfigureAwait(false);
-            await RunOversizedDownstreamDropChecksAsync(lease).ConfigureAwait(false);
         }
     }
 
@@ -950,37 +957,6 @@ public sealed class L3LinuxEndToEndIntegrationTests
             byte[] expectedPrefix = Encoding.ASCII.GetBytes("pmtu-probe-ok-" + label);
             Assert.True(smallReply.AsSpan(0, expectedPrefix.Length).SequenceEqual(expectedPrefix),
                 "Unexpected small PMTU probe recovery payload from " + target + ".");
-        }
-    }
-
-    private static async Task RunOversizedDownstreamDropChecksAsync(L3LeaseSnapshot lease)
-    {
-        foreach ((AddressFamily family, IPAddress target, string expectedPeer, int payloadBytes) in new[]
-        {
-            (AddressFamily.InterNetwork, IPAddress.Parse(AllowedV4), GatewayEgressV4, PmtuUdpPayloadV4),
-            (AddressFamily.InterNetworkV6, IPAddress.Parse(AllowedV6), GatewayEgressV6, PmtuUdpPayloadV6),
-        })
-        {
-            using var udp = new UdpClient(family);
-            const string prefix = "l3-e2e-pmtu-drop-";
-            byte[] request = Encoding.ASCII.GetBytes(prefix + new string('x', payloadBytes - prefix.Length));
-            Assert.Equal(payloadBytes, request.Length);
-            await udp.SendAsync(request, request.Length, new IPEndPoint(target, UdpEchoPort)).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-            try
-            {
-                // The target answers with a 1306-byte IP packet that exceeds the 1280-byte lease MTU. The gateway
-                // QUIC server must drop that downstream packet and synthesize the PMTU signal toward the target;
-                // the client therefore receives no echo reply on this probe socket.
-                UdpReceiveResult result = await udp.ReceiveAsync().WaitAsync(TimeSpan.FromMilliseconds(1500)).ConfigureAwait(false);
-                Assert.Fail("Expected the oversized downstream UDP reply to " + target + " to be dropped, but received "
-                    + result.Buffer.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + " bytes.");
-            }
-            catch (TimeoutException)
-            {
-            }
-            // The same flow must still deliver ordinary replies after the oversized packet was dropped. This
-            // also gives the target log a second UDP event with the same peer but a small byte count.
-            await RunAllowedUdpAsync(family, target, expectedPeer, family == AddressFamily.InterNetwork ? lease.Ipv4Address.ToString() : lease.Ipv6Address.ToString(), "l3-e2e-after-pmtu-drop-" + (family == AddressFamily.InterNetwork ? "v4" : "v6")).ConfigureAwait(false);
         }
     }
 
@@ -1184,17 +1160,14 @@ public sealed class L3LinuxEndToEndIntegrationTests
             ParseSnmp6Counter(File.ReadLines(Path.Combine(procNet, "snmp6")), "Icmp6InPktTooBigs", "Icmp6InType2"));
     }
 
-    private static async Task AssertTargetLogAsync(string logPath, bool expectIpv6, E2eScenario scenario)
+    private static async Task AssertTargetLogAsync(string logPath, bool expectIpv6)
     {
         await WaitUntilAsync(() =>
         {
             if (!File.Exists(logPath)) return false;
             string text = File.ReadAllText(logPath);
             bool baseEvents = text.Contains("\"kind\":\"tcp\"", StringComparison.Ordinal) && text.Contains("\"kind\":\"udp\"", StringComparison.Ordinal);
-            if (!baseEvents) return false;
-            if (scenario != E2eScenario.Pmtu) return true;
-            return text.Contains("\"bytes\":" + PmtuUdpPayloadV4.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
-                && text.Contains("\"bytes\":" + PmtuUdpPayloadV6.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+            return baseEvents;
         }, "target helper traffic log", 5000).ConfigureAwait(false);
         var events = new List<TargetEvent>();
         foreach (string line in await File.ReadAllLinesAsync(logPath).ConfigureAwait(false))
@@ -1218,16 +1191,6 @@ public sealed class L3LinuxEndToEndIntegrationTests
         }
         Assert.DoesNotContain(events, item => item.Kind.StartsWith("denied", StringComparison.Ordinal));
         Assert.DoesNotContain(events, item => item.Peer.StartsWith("100.64.10.", StringComparison.Ordinal) || item.Peer.StartsWith("fd00:10:", StringComparison.Ordinal));
-        if (scenario == E2eScenario.Pmtu)
-        {
-            // The unchanged target helper received both maximum-size UDP requests that fit the 1280-byte lease
-            // MTU and logged NAT-translated peers. Its replies grew to 1306 bytes; the gateway-side statistics
-            // assertion above proves the QUIC server dropped them and generated the synthesized PMTU signals.
-            Assert.Contains(events, item => item.Kind == "udp" && item.Family == 4 && item.Local == AllowedV4
-                && item.Peer == GatewayEgressV4 && item.Bytes == PmtuUdpPayloadV4);
-            Assert.Contains(events, item => item.Kind == "udp" && item.Family == 6 && item.Local == AllowedV6
-                && item.Peer == GatewayEgressV6 && item.Bytes == PmtuUdpPayloadV6);
-        }
     }
 
     private static async Task<L3CommandResult> RunAsync(string executable, params string[] arguments)
