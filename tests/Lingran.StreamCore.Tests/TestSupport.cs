@@ -6,7 +6,7 @@ namespace Lingran.StreamCore.Tests;
 
 internal static class TestSupport
 {
-    public static ProtocolConfig DirectConfig(int symbolBytes = 1400, int symbolCount = 64, int baseRows = 12, int extraRows = 8, int tailFlushMs = 10, int maxReceiveBytes = 4 << 20, int maxSendBytes = 4 << 20, long flowWindowBytes = 32L << 20, int repairMaxPerReport = 4, int repairBytesPerReport = 8192, int repairBytesPerSecond = 8 << 20, int maxRepairQueueItems = 1024, int maxRepairQueueBytes = 2 << 20) => new()
+    public static ProtocolConfig DirectConfig(int symbolBytes = 1400, int symbolCount = 64, int baseRows = 12, int extraRows = 8, int tailFlushMs = 10, int maxReceiveBytes = 4 << 20, int maxSendBytes = 4 << 20, long flowWindowBytes = 32L << 20, int repairMaxPerReport = 4, int repairBytesPerReport = 8192, int repairBytesPerSecond = 8 << 20, int maxRepairQueueItems = 1024, int maxRepairQueueBytes = 2 << 20, long flowWindowMinBytes = 0, double flowWindowRttFactor = 1.25) => new()
     {
         K = symbolCount,
         SymbolBytes = symbolBytes,
@@ -15,6 +15,8 @@ internal static class TestSupport
         AdaptiveParity = false,
         WindowBlocks = 512,
         FlowWindowBytes = flowWindowBytes,
+        FlowWindowMinBytes = flowWindowMinBytes,
+        FlowWindowRttFactor = flowWindowRttFactor,
         PrequeuePackets = Math.Max(192, symbolCount + baseRows + extraRows),
         BurstPackets = 128,
         ReportIntervalMs = 5,

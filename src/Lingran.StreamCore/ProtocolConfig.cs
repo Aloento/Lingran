@@ -27,6 +27,10 @@ public sealed class ProtocolConfig
     public int MaxExtraRepairRows { get; init; } = 8;
     public int WindowBlocks { get; init; } = 512;
     public long FlowWindowBytes { get; init; } = 32L << 20;
+    /// <summary>Minimum sender-side application flow window in bytes; 0 selects the automatic floor (768 KiB, clamped to <see cref="FlowWindowBytes"/>). The effective window grows with pacing rate x SRTT x <see cref="FlowWindowRttFactor"/> up to <see cref="FlowWindowBytes"/>, bounding warmup/application backlog on short paths while keeping high-BDP paths full.</summary>
+    public long FlowWindowMinBytes { get; init; } = 0;
+    /// <summary>Multiplier applied to pacing-rate x SRTT (BDP) when growing the sender flow window above its floor; must be in [1,4].</summary>
+    public double FlowWindowRttFactor { get; init; } = 1.25;
     public int PrequeuePackets { get; init; } = 192;
     public int BurstPackets { get; init; } = 128;
     public int ReportIntervalMs { get; init; } = 5;
@@ -81,7 +85,7 @@ public sealed class ProtocolConfig
     /// <summary>Fixed warm-up/keepalive cadence in milliseconds; 0 disables the keepalive timer.</summary>
     public int KeepAliveIntervalMs { get; init; } = 20;
     public int WarmupDurationMs { get; init; } = 1000;
-    public int MaxSendBufferBytes { get; init; } = 4 << 20;
+    public int MaxSendBufferBytes { get; init; } = 512 << 10;
     public int MaxReceiveBufferBytes { get; init; } = 4 << 20;
     public int MaxRepairQueueItems { get; init; } = 1024;
     public int MaxRepairQueueBytes { get; init; } = 2 << 20;
@@ -202,6 +206,9 @@ public sealed class ProtocolConfig
         if (K + TotalParityRows > 255) throw new ArgumentOutOfRangeException(nameof(BaseParityRows), "K + rows must be <= 255.");
         if (WindowBlocks < 4 || (WindowBlocks & (WindowBlocks - 1)) != 0) throw new ArgumentOutOfRangeException(nameof(WindowBlocks), "WindowBlocks must be a power of two >= 4.");
         if (FlowWindowBytes < AppBytesPerBlock) throw new ArgumentOutOfRangeException(nameof(FlowWindowBytes));
+        if (FlowWindowMinBytes < 0 || FlowWindowMinBytes > FlowWindowBytes) throw new ArgumentOutOfRangeException(nameof(FlowWindowMinBytes));
+        if (FlowWindowMinBytes > 0 && FlowWindowMinBytes < AppBytesPerBlock) throw new ArgumentOutOfRangeException(nameof(FlowWindowMinBytes), "Explicit flow-window floor must hold at least one complete block.");
+        if (!(FlowWindowRttFactor >= 1.0 && FlowWindowRttFactor <= 4.0)) throw new ArgumentOutOfRangeException(nameof(FlowWindowRttFactor));
         if (PrequeuePackets < K + (AdaptiveParity ? AdaptiveMaxBaseParityRows : BaseParityRows)) throw new ArgumentOutOfRangeException(nameof(PrequeuePackets));
         if (BurstPackets < 1 || BurstPackets > 1024) throw new ArgumentOutOfRangeException(nameof(BurstPackets));
         if (ReportIntervalMs < 1 || ReportIntervalMs > 1000) throw new ArgumentOutOfRangeException(nameof(ReportIntervalMs));

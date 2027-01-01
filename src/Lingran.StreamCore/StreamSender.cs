@@ -24,6 +24,7 @@ internal sealed class StreamSender
     // In-flight sealed blocks await a peer report; at multi-hundred-Mbps rates and a coarse Windows timer tick
     // that can exceed a handful of blocks, so the sender keeps a larger bounded pool than the receiver.
     private const int MaxPooledBlocks = 32;
+    private const long AutomaticFlowWindowFloorBytes = 768L << 10;
 
     private sealed class SenderSlot
     {
@@ -353,7 +354,7 @@ internal sealed class StreamSender
         {
             if (_pendingBytes == 0 && (long)_nextBlockId - _releasedBlockId >= _cfg.WindowBlocks) break;
             long outstanding = _generatedAppBytes + _pendingBytes - _consumedAppBytes;
-            long room = _cfg.FlowWindowBytes - outstanding;
+            long room = CurrentFlowWindowBytes() - outstanding;
             if (room <= 0)
             {
                 if (_pendingBytes == 0) _flowWindowBlockedCount++;
@@ -389,6 +390,30 @@ internal sealed class StreamSender
             SealPending(nowUs);
         }
         if (_sourceEnded && _pendingBytes == 0) AnnounceEndIfNeeded();
+    }
+
+    /// <summary>Effective sender-side application flow window: a small automatic floor (or explicit minimum)
+    /// grown to cover roughly one BDP plus margin at the controller's current pacing rate and SRTT, bounded by
+    /// <see cref="ProtocolConfig.FlowWindowBytes"/>. This keeps warmup/shared-link backlog bounded instead of
+    /// absorbing many megabytes into sealed blocks before the peer has delivered them.</summary>
+    internal long CurrentFlowWindowBytes()
+    {
+        long max = _cfg.FlowWindowBytes;
+        long window = _cfg.FlowWindowMinBytes > 0
+            ? _cfg.FlowWindowMinBytes
+            : Math.Min(AutomaticFlowWindowFloorBytes, max);
+        double srttMs = _controller.SrttMs;
+        double rateBps = _controller.PacingRateBps;
+        if (srttMs > 0 && rateBps > 0 && double.IsFinite(srttMs) && double.IsFinite(rateBps))
+        {
+            // Receiver credit arrives through periodic reports, so size the window for the RTT plus two report
+            // intervals; otherwise a fast loopback path with a 5 ms report cadence stalls on credit updates.
+            double controlRttMs = srttMs + 2.0 * _cfg.ReportIntervalMs;
+            double bdpBytes = rateBps * (controlRttMs / 1000.0) / 8.0;
+            long dynamic = (long)Math.Ceiling(bdpBytes * _cfg.FlowWindowRttFactor);
+            if (dynamic > window) window = dynamic;
+        }
+        return Math.Min(window, max);
     }
 
     private void SealPending(long nowUs)
