@@ -313,7 +313,9 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         _ownsTransport = !leaveTransportOpen;
         _writeQueue = new ByteRingBuffer(_cfg.MaxSendBufferBytes);
         _readQueue = new ByteRingBuffer(_cfg.MaxReceiveBufferBytes);
-        _controller = new FateRateController(_cfg);
+        _controller = _cfg.FixedRateMbps > 0
+            ? new FateRateController(_cfg, fixedMode: true, fixedRateBps: _cfg.FixedRateMbps * 1_000_000.0)
+            : new FateRateController(_cfg);
         _sender = new StreamSender(_cfg, _writeQueue, _controller, context, _reportAuth);
         _receiver = new StreamReceiver(_cfg, _readQueue, context);
         _stream = new StreamCoreStream(this, _writeQueue, _readQueue);

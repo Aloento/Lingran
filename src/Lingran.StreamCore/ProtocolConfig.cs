@@ -20,6 +20,8 @@ public sealed class ProtocolConfig
     public int RoundMs { get; init; } = 50;
     public double InitialRateMbps { get; init; } = 50.0;
     public double FloorMbps { get; init; } = 1.0;
+    /// <summary>Opt-in fixed pacing rate in Mbps for fair-rate experiments; 0 uses the adaptive controller.</summary>
+    public double FixedRateMbps { get; init; }
     public double LossAlarmFraction { get; init; } = 0.02;
     public double RttAlarmFraction { get; init; } = 0.25;
     public double RttAlarmMinMs { get; init; } = 15.0;
@@ -114,6 +116,7 @@ public sealed class ProtocolConfig
         if (ProbeIntervalRounds < 2 || ProbeIntervalRounds > 1000) throw new ArgumentOutOfRangeException(nameof(ProbeIntervalRounds));
         if (RoundMs < 5 || RoundMs > 1000) throw new ArgumentOutOfRangeException(nameof(RoundMs));
         if (!(InitialRateMbps > 0) || !(FloorMbps > 0)) throw new ArgumentOutOfRangeException(nameof(InitialRateMbps));
+        if (!(FixedRateMbps >= 0) || !(FixedRateMbps <= 1_000_000.0)) throw new ArgumentOutOfRangeException(nameof(FixedRateMbps), "FixedRateMbps must be 0 (disabled) or in (0, 1000000].");
         if (!(LossAlarmFraction > 0 && LossAlarmFraction < 1)) throw new ArgumentOutOfRangeException(nameof(LossAlarmFraction));
         if (!(RttAlarmFraction >= 0 && RttAlarmFraction < 2)) throw new ArgumentOutOfRangeException(nameof(RttAlarmFraction));
         if (!(RttAlarmMinMs >= 0)) throw new ArgumentOutOfRangeException(nameof(RttAlarmMinMs));
