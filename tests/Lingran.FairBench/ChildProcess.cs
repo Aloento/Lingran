@@ -29,7 +29,8 @@ public sealed class ChildProcess : IDisposable
         };
     }
 
-    public static ChildProcess Start(string label, string fileName, IReadOnlyList<string> arguments, string workingDirectory, string logPath)
+    public static ChildProcess Start(string label, string fileName, IReadOnlyList<string> arguments, string workingDirectory, string logPath,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
         string fullLog = Path.GetFullPath(logPath);
         string? directory = Path.GetDirectoryName(fullLog);
@@ -45,6 +46,8 @@ public sealed class ChildProcess : IDisposable
             CreateNoWindow = true,
         };
         foreach (string argument in arguments) startInfo.ArgumentList.Add(argument);
+        if (environment is not null)
+            foreach (KeyValuePair<string, string> pair in environment) startInfo.Environment[pair.Key] = pair.Value;
         var process = new Process { StartInfo = startInfo };
         try
         {

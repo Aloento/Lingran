@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Lingran.StreamCore\Lingran.StreamCore.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.Auth\Lingran.Auth.csproj" />
   </ItemGroup>
 </Project>

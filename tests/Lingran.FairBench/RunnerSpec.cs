@@ -11,6 +11,10 @@ public sealed class RunnerSpec
     public RunnerProcess Client { get; set; } = new();
     public RunnerSocks5 Socks5 { get; set; } = new();
     public List<RunnerFile> Files { get; set; } = new();
+    /// <summary>Optional target address requested through SOCKS5 and used for the bench TCP listener; supports {tokens}.</summary>
+    public string TargetHost { get; set; } = "127.0.0.1";
+    /// <summary>Benchmark-only generated fixtures (synthetic PKI, bearer token store). Never production trust material.</summary>
+    public RunnerFixtures Fixtures { get; set; } = new();
 
     public static RunnerSpec Load(string path)
     {
@@ -41,7 +45,28 @@ public sealed class RunnerProcess
     public string Exe { get; set; } = "";
     public List<string> Args { get; set; } = new();
     public string? ReadyLog { get; set; }
+    /// <summary>Additional log substrings that must all appear before the process is considered ready.</summary>
+    public List<string> ReadyLogs { get; set; } = new();
     public string? ReadyTcp { get; set; }
+    /// <summary>Extra environment variables for this process (values allow {tokens}; names are recorded, values are never logged).</summary>
+    public Dictionary<string, string> Env { get; set; } = new(StringComparer.Ordinal);
+}
+
+public sealed class RunnerFixtures
+{
+    /// <summary>When set, generates a synthetic self-signed root CA and a serverAuth leaf (PEM files) for the run.</summary>
+    public RunnerPki? Pki { get; set; }
+    /// <summary>When set, issues a fresh secret through Lingran.Auth JsonFileBearerTokenStore and exposes it as {credential}.</summary>
+    public string? BearerTokenStore { get; set; }
+}
+
+public sealed class RunnerPki
+{
+    public string Root { get; set; } = "";
+    public string Certificate { get; set; } = "";
+    public string PrivateKey { get; set; } = "";
+    public string CommonName { get; set; } = "localhost";
+    public List<string> SubjectAlternativeNames { get; set; } = new();
 }
 
 public sealed class RunnerSocks5

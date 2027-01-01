@@ -5,6 +5,11 @@ It is C#-only, lives under `tests/Lingran.FairBench`, and is registered in `Ling
 No upstream protocol source was read, copied, translated or modified; official Hysteria2 binaries are used only as unmodified
 black-box peers from ignored `tmp/` and are never referenced by any product or build project.
 
+> **Phase 2 update (section 9):** the harness can now drive a complete Lingran thin-QUIC product stack
+> (`lingran run` -> SOCKS5 -> TLS 1.3/TS1Q -> QUIC-STREAM/1 -> `Lingran.ServerHost` -> TcpExit -> echo) as a `--arm proxy`
+> runner, with benchmark-only PKI and bearer-token fixtures generated per run. Sections 1-8 are the round-1 record and
+> keep their original numbers; statements there about missing product-stack glue describe round 1 only.
+
 ## 1. Scope and non-claims (read before using any number)
 
 This round validates the harness and produces reproducible shaped-network measurements on Windows 10 and on an
@@ -19,11 +24,12 @@ or any other protocol.** In particular:
   with the Hysteria2 arm. Its numbers are internal diagnostics of rate control/pacing/FEC under the shaper and must
   never be placed in a comparison table or used to claim superiority.
 - `--arm direct` is an unshaped loopback sanity floor for the harness itself.
-- **Not implemented in this round:** a complete Lingran product-stack arm (`ClientHost` SOCKS5 -> TLS 1.3/TS1Q
+- **Not implemented in round 1 (sections 1-8):** a complete Lingran product-stack arm (`ClientHost` SOCKS5 -> TLS 1.3/TS1Q
   admission -> StreamCore carrier -> `ServerHost` shared UDP listener -> `Exit` TcpExit -> local TCP echo), thin-QUIC
   (MsQuic), LUC/1, Xray-core VLESS/REALITY, T1, Tsubasa (no authorized binary; operator-supplied only and absent),
   and any TCP impairment shaping. The shaper is UDP-only. The workload is a single-direction upload; reverse
-  traffic is transport/ACK/control only, so bidirectional workloads are also pending.
+  traffic is transport/ACK/control only, so bidirectional workloads are also pending. Phase 2 adds the thin-QUIC
+  product-stack runner (section 9); the other items remain pending.
 
 ### Why the complete Lingran UDP stack was not measured this round
 
@@ -261,3 +267,76 @@ it as a protocol speed result. Payload settings are the same as section 6.1, `--
    Linux; consider larger measurement windows to reduce counter quantisation.
 4. Do not present raw-engine diagnostics as a gate result; any gate needs full-stack, same-scope, alternating-order
    repetitions and an explicit default/tuned configuration matrix.
+
+## 9. Phase 2 — complete thin-QUIC product stack through the same UDP shaper
+
+FairBench now has enough runner plumbing to launch the shipped Lingran CLI and ServerHost as unmodified external
+processes under `--arm proxy`, with the same shaper, workload generator, exact-byte/SHA-256 validation and CPU
+accounting used for Hysteria2. The runner spec (`tests/Lingran.FairBench/examples/thin-quic.product.runner.json`)
+describes the complete product path:
+
+`lingran run` local SOCKS5 -> TLS 1.3 / TS1Q admission (synthetic root passed with `--trust-root`) -> QUIC-STREAM/1
+(MsQuic, app-local official 2.6.5 OpenSSL) -> shaper UDP relay -> `Lingran.ServerHost serve` shared listener ->
+TcpExit -> TCP echo target on an active non-loopback IPv4 address of this host.
+
+New runner-spec fields (all optional; existing Hysteria2 specs are unchanged):
+
+- `targetHost`: address requested through SOCKS5 and bound by the bench TCP listener; supports `{exitHost}`.
+  `{exitHost}` resolves to the first active non-loopback IPv4 interface (same selection rule as the CLI thin-QUIC
+  end-to-end test; on the Windows host used here that was its active overlay interface address). This keeps the exit target off loopback, as the
+  product policy protection requires.
+- New placeholders: `{exitHost}`, `{coverPort}`, `{listenerPort}` (all allocated per run alongside the existing ports).
+- `fixtures.pki`: generates a synthetic self-signed root CA and a serverAuth leaf with the listed
+  `subjectAlternativeNames` (DNS names and IP addresses), writing root, leaf+root chain and PKCS#8 private key PEM files.
+  These files are benchmark fixtures only, never a production trust anchor. On Windows each PEM is restricted to the
+  current user, SYSTEM and Administrators; on Unix the mode is 0600.
+- `fixtures.bearerTokenStore`: issues a fresh 30-minute token through `Lingran.Auth.BearerTokenService` with
+  `JsonFileBearerTokenStore` in that directory. Its secret replaces `{credential}` in file contents and environment
+  values. The store creates the dedicated directory itself (with its protected ACL); the report records only fixture
+  paths and environment variable names, never secret values.
+- `server.env` / `client.env`: extra environment variables (values support placeholders). When FairBench itself is
+  launched through a non-default `dotnet` host, it adds `DOTNET_ROOT` for framework-dependent apphosts unless set.
+- `readyLogs`: an array of log substrings that must all appear before readiness (checked together with `readyLog`).
+
+### Staging the product binaries (ignored tmp, not committed)
+
+The framework-dependent project output cannot use the app-local MsQuic DLL: `Meziantou.Framework.MsQuic` tries the
+shared runtime's `msquic.dll` (Schannel) before the application directory. Publish self-contained instead, then place
+the official MsQuic 2.6.5 OpenSSL DLL beside the executable (overwriting the runtime's copy):
+
+```powershell
+dotnet publish src/Lingran.Cli/Lingran.Cli.csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=false -o tmp/fair/product/cli
+dotnet publish src/Lingran.ServerHost/Lingran.ServerHost.csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=false -o tmp/fair/product/server
+Copy-Item -Force tmp/msquic-native/msquic.dll tmp/fair/product/cli/msquic.dll
+Copy-Item -Force tmp/msquic-native/msquic.dll tmp/fair/product/server/msquic.dll
+```
+
+MsQuic 2.6.5 OpenSSL (win-x64) staged DLL SHA-256: `7AAC9F083547518625A0838A0F6D5D8A5719696D8D0B000B127490EEAECE2CC9`
+(NuGet package `Microsoft.Native.Quic.MsQuic.OpenSSL` 2.6.5, package SHA-256 `60b524e059bd6be05838171866f3da9f8b16746fbb4d07688836ee113415c20a`,
+MIT AND Apache-2.0; never committed). The ServerHost runner deliberately omits `--ephemeral-ports-for-testing` so the
+listener binds the configured `quicStream.port`, which is the shaper's forward target; the CLI test flag would make the
+server pick an unrelated ephemeral port.
+
+### Running one shaped complete-stack thin-QUIC cell
+
+```powershell
+dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --arm proxy `
+  --runner tests/Lingran.FairBench/examples/thin-quic.product.runner.json `
+  --upstream-dir tmp/fair/product `
+  --bytes-mib 8 --warmup-mib 2 --chunk-kib 64 --seed 1 `
+  --rtt-ms 20 --loss-pct 0 --mbps 100 --queue-kib 1024 `
+  --timeout-seconds 90 --label thin-quic-smoke `
+  --out tmp/fair/product-matrix/thin-quic-smoke.json
+```
+
+Product configuration in that example follows the repository's thin-QUIC CLI end-to-end test recipe: QUIC cubic,
+stream receive window 16 MiB, stream buffer 64 KiB, connection window 64 MiB, explicit route for the echo target,
+ServerHost welcome cover, 30-minute issued token. It is a valid complete-stack configuration, not a tuned default
+profile; both product and Hysteria2 settings must be reported with any comparison. The bench TCP generator and echo
+target remain part of the harness CPU bucket, as for Hysteria2.
+
+First valid shaped smoke on Windows 10 x64 (2027-01-01, ignored raw JSON under `tmp/fair/product-matrix/`):
+100 Mbps / 20 ms RTT / 0% forward loss / 1 MiB queue, seed 1, 8 MiB total (2 MiB warm-up), 64 KiB chunks:
+**63.622 Mbps measured goodput, p95 chunk latency 530.41 ms, total CPU 93.33 s/GiB, valid=true with exact bytes and
+SHA-256**. This is a single harness-validation smoke; multi-repetition A/B/C cells and Hysteria2 re-runs under the same
+binary must be read from the raw JSON, not from this sentence.

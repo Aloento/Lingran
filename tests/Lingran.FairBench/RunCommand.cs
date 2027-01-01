@@ -1,11 +1,13 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Lingran.Auth;
 
 namespace Lingran.FairBench;
 
@@ -177,6 +179,56 @@ public static class RunCommand
         return Path.GetFullPath(Path.Combine(upstreamDir, substituted));
     }
 
+    private static IPAddress FindNonLoopbackIPv4()
+    {
+        foreach (NetworkInterface networkInterface in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (networkInterface.OperationalStatus != OperationalStatus.Up
+                || networkInterface.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                continue;
+            foreach (UnicastIPAddressInformation unicast in networkInterface.GetIPProperties().UnicastAddresses)
+            {
+                if (unicast.Address.AddressFamily != AddressFamily.InterNetwork || IPAddress.IsLoopback(unicast.Address))
+                    continue;
+                if (unicast.Address.ToString().StartsWith("169.254.", StringComparison.Ordinal))
+                    continue;
+                return unicast.Address;
+            }
+        }
+        throw new InvalidOperationException("The runner needs one active non-loopback IPv4 interface for the {exitHost} exit target.");
+    }
+
+    private static Dictionary<string, string> ResolveEnvironment(IReadOnlyDictionary<string, string>? environment, PlaceholderMap placeholders)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (environment is not null)
+            foreach (KeyValuePair<string, string> pair in environment)
+                result[placeholders.Substitute(pair.Key)] = placeholders.Substitute(pair.Value);
+        // Framework-dependent apphosts launched from a non-default dotnet install need DOTNET_ROOT to locate the runtime.
+        if (!result.ContainsKey("DOTNET_ROOT") && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNET_ROOT")))
+        {
+            string? host = Environment.ProcessPath;
+            string? hostDirectory = host is null ? null : Path.GetDirectoryName(host);
+            string? hostName = host is null ? null : Path.GetFileNameWithoutExtension(host);
+            if (!string.IsNullOrEmpty(hostDirectory) && string.Equals(hostName, "dotnet", StringComparison.OrdinalIgnoreCase))
+                result["DOTNET_ROOT"] = hostDirectory;
+        }
+        return result;
+    }
+
+    private static async Task WaitReadyLogsAsync(ChildProcess child, RunnerProcess process, PlaceholderMap placeholders, TimeSpan timeout, bool delayWhenEmpty)
+    {
+        var logs = new List<string>();
+        if (!string.IsNullOrWhiteSpace(process.ReadyLog)) logs.Add(process.ReadyLog!);
+        logs.AddRange(process.ReadyLogs);
+        if (logs.Count == 0)
+        {
+            if (delayWhenEmpty) await Task.Delay(400).ConfigureAwait(false);
+            return;
+        }
+        foreach (string log in logs) child.WaitForLog(placeholders.Substitute(log), timeout);
+    }
+
     private static async Task<int> RunAsync(string[] args)
     {
         var bag = new OptionBag(args, 0);
@@ -222,8 +274,9 @@ public static class RunCommand
         string startedUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
         bool shaped = arm != "direct";
 
-        int[] ports = AllocatePorts(5);
+        int[] ports = AllocatePorts(7);
         int shaperClientPort = ports[0], shaperServerPort = ports[1], serverPort = ports[2], socksPort = ports[3], targetPort = ports[4];
+        int coverPort = ports[5], listenerPort = ports[6];
         string shaperStatsPath = Path.Combine(runDir, "shaper.json");
         string statePath = Path.Combine(runDir, "state.bin");
         using RunState state = RunState.Create(statePath, totalBytes, warmupBytes, chunkBytes);
@@ -265,6 +318,8 @@ public static class RunCommand
                 placeholders.Set("serverPort", serverPort.ToString(CultureInfo.InvariantCulture));
                 placeholders.Set("socksPort", socksPort.ToString(CultureInfo.InvariantCulture));
                 placeholders.Set("targetPort", targetPort.ToString(CultureInfo.InvariantCulture));
+                placeholders.Set("coverPort", coverPort.ToString(CultureInfo.InvariantCulture));
+                placeholders.Set("listenerPort", listenerPort.ToString(CultureInfo.InvariantCulture));
                 placeholders.Set("mbps", F(mbps));
                 placeholders.Set("rttMs", F(rttMs));
                 placeholders.Set("lossPct", F(lossPct));
@@ -272,7 +327,33 @@ public static class RunCommand
                 placeholders.Set("bytesMiB", bytesMiB.ToString(CultureInfo.InvariantCulture));
                 placeholders.Set("warmupMiB", warmupMiB.ToString(CultureInfo.InvariantCulture));
                 placeholders.Set("chunkKiB", chunkKiB.ToString(CultureInfo.InvariantCulture));
-                placeholders.Set("credential", "lf-" + Guid.NewGuid().ToString("N")[..16]);
+                string placeholderValue = "lf-" + Guid.NewGuid().ToString("N")[..16];
+                if (File.ReadAllText(Path.GetFullPath(runnerPath!)).Contains("{exitHost}", StringComparison.Ordinal))
+                    placeholders.Set("exitHost", FindNonLoopbackIPv4().ToString());
+                object? fixtureInfo = null;
+                if (spec.Fixtures.Pki is { } pki)
+                {
+                    var resolvedPki = new RunnerPki
+                    {
+                        Root = placeholders.Substitute(pki.Root),
+                        Certificate = placeholders.Substitute(pki.Certificate),
+                        PrivateKey = placeholders.Substitute(pki.PrivateKey),
+                        CommonName = pki.CommonName,
+                        SubjectAlternativeNames = pki.SubjectAlternativeNames,
+                    };
+                    PkiFixture.Generate(resolvedPki);
+                    fixtureInfo = new { pkiRoot = resolvedPki.Root, pkiCertificate = resolvedPki.Certificate, pkiPrivateKey = resolvedPki.PrivateKey };
+                }
+                string? tokenStoreDirectory = null;
+                if (!string.IsNullOrWhiteSpace(spec.Fixtures.BearerTokenStore))
+                {
+                    tokenStoreDirectory = placeholders.Substitute(spec.Fixtures.BearerTokenStore!);
+                    // The store creates the dedicated directory itself with its protected ACL; pre-creating it would force a DACL rewrite.
+                    var tokens = new BearerTokenService(new JsonFileBearerTokenStore(tokenStoreDirectory));
+                    using IssuedBearerToken issued = await tokens.IssueAsync("fairbench-" + spec.Name, TimeSpan.FromMinutes(30)).ConfigureAwait(false);
+                    placeholderValue = issued.RevealSecret();
+                }
+                placeholders.Set("credential", placeholderValue);
                 var writtenFiles = new List<string>();
                 foreach (RunnerFile file in spec.Files)
                 {
@@ -292,6 +373,9 @@ public static class RunCommand
                 List<string> clientArgs = spec.Client.Args.Select(placeholders.Substitute).ToList();
                 string serverLog = Path.Combine(runDir, "upstream-server.log");
                 string clientLog = Path.Combine(runDir, "upstream-client.log");
+                string targetHost = placeholders.Substitute(spec.TargetHost);
+                if (!IPAddress.TryParse(targetHost, out IPAddress? targetAddress) || targetAddress.AddressFamily != AddressFamily.InterNetwork)
+                    throw new ArgumentException("runner targetHost must resolve to an IPv4 address: " + targetHost);
                 upstreamInfo = new
                 {
                     runnerName = spec.Name,
@@ -302,6 +386,11 @@ public static class RunCommand
                     clientExeSha256 = File.Exists(clientExe) ? Hex(SHA256.HashData(File.ReadAllBytes(clientExe))) : null,
                     serverArgs,
                     clientArgs,
+                    serverEnvNames = spec.Server.Env.Keys.ToArray(),
+                    clientEnvNames = spec.Client.Env.Keys.ToArray(),
+                    targetHost,
+                    fixtures = fixtureInfo,
+                    bearerTokenStoreDirectory = tokenStoreDirectory,
                     writtenFiles,
                     serverLog,
                     clientLog,
@@ -317,24 +406,20 @@ public static class RunCommand
                 children.Add(shaper);
                 shaper.WaitForLog("SHAPER_READY", TimeSpan.FromSeconds(15));
 
-                using var listener = new TcpListener(IPAddress.Loopback, targetPort);
+                using var listener = new TcpListener(targetAddress, targetPort);
                 listener.Start(1);
 
-                serverProcess = ChildProcess.Start("server", serverExe, serverArgs, runDir, serverLog);
+                serverProcess = ChildProcess.Start("server", serverExe, serverArgs, runDir, serverLog, ResolveEnvironment(spec.Server.Env, placeholders));
                 children.Add(serverProcess);
-                if (!string.IsNullOrWhiteSpace(spec.Server.ReadyLog))
-                    serverProcess.WaitForLog(placeholders.Substitute(spec.Server.ReadyLog!), TimeSpan.FromSeconds(25));
-                else
-                    await Task.Delay(400).ConfigureAwait(false);
-                clientProcess = ChildProcess.Start("client", clientExe, clientArgs, runDir, clientLog);
+                await WaitReadyLogsAsync(serverProcess, spec.Server, placeholders, TimeSpan.FromSeconds(25), delayWhenEmpty: true).ConfigureAwait(false);
+                clientProcess = ChildProcess.Start("client", clientExe, clientArgs, runDir, clientLog, ResolveEnvironment(spec.Client.Env, placeholders));
                 children.Add(clientProcess);
-                if (!string.IsNullOrWhiteSpace(spec.Client.ReadyLog))
-                    clientProcess.WaitForLog(placeholders.Substitute(spec.Client.ReadyLog!), TimeSpan.FromSeconds(25));
+                await WaitReadyLogsAsync(clientProcess, spec.Client, placeholders, TimeSpan.FromSeconds(25), delayWhenEmpty: false).ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(spec.Client.ReadyTcp))
                     await ChildProcess.WaitForTcpAsync(placeholders.Substitute(spec.Client.ReadyTcp!), TimeSpan.FromSeconds(25)).ConfigureAwait(false);
                 await Task.Delay(250).ConfigureAwait(false);
 
-                using var socksClient = await ConnectSocks5Async(spec.Socks5.Host, socksPort, "127.0.0.1", targetPort, new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token).ConfigureAwait(false);
+                using var socksClient = await ConnectSocks5Async(spec.Socks5.Host, socksPort, targetHost, targetPort, new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token).ConfigureAwait(false);
                 socksClient.NoDelay = true;
                 using var targetClient = await listener.AcceptTcpClientAsync(new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token).ConfigureAwait(false);
                 targetClient.NoDelay = true;
@@ -454,6 +539,7 @@ public static class RunCommand
         catch (Exception ex)
         {
             failure = ex.GetType().Name + ": " + ex.Message;
+            Console.Error.WriteLine("fairbench run failed: " + ex);
             CaptureEnd();
         }
         finally

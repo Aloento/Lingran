@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Lingran.FairBench;
 
@@ -130,6 +131,78 @@ public sealed class FairBenchTests
             lossyShaper?.Dispose();
             echo?.Dispose();
             try { Directory.Delete(tmp, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    [Fact]
+    public void PkiFixture_GeneratesVerifiableSyntheticChain()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "lingran-pki-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var spec = new RunnerPki
+            {
+                Root = Path.Combine(dir, "root.pem"),
+                Certificate = Path.Combine(dir, "nested", "chain.pem"),
+                PrivateKey = Path.Combine(dir, "nested", "key.pem"),
+                CommonName = "localhost",
+                SubjectAlternativeNames = ["localhost", "127.0.0.1"],
+            };
+            PkiFixture.Generate(spec);
+            using X509Certificate2 root = X509Certificate2.CreateFromPem(File.ReadAllText(spec.Root));
+            using X509Certificate2 leaf = X509Certificate2.CreateFromPem(File.ReadAllText(spec.Certificate), File.ReadAllText(spec.PrivateKey));
+            Assert.True(leaf.HasPrivateKey);
+            Assert.Contains("localhost", leaf.Subject);
+            string extensionText = string.Join("\n", leaf.Extensions.Cast<X509Extension>().Select(extension => extension.Format(false)));
+            Assert.Contains("localhost", extensionText);
+            Assert.Contains("127.0.0.1", extensionText);
+            Assert.True(root.Extensions.OfType<X509BasicConstraintsExtension>().Single().CertificateAuthority);
+            using var chain = new X509Chain();
+            chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+            chain.ChainPolicy.CustomTrustStore.Add(root);
+            chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            Assert.True(chain.Build(leaf), string.Join("; ", chain.ChainStatus.Select(s => s.Status + ": " + s.StatusInformation)));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    [Fact]
+    public void RunnerSpec_LoadsProductFixturesEnvironmentAndReadyLogs()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "lingran-runner-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir, "runner.json");
+        try
+        {
+            File.WriteAllText(path, """
+                {
+                  // comments and trailing commas are tolerated
+                  "name": "product", "targetHost": "{exitHost}",
+                  "fixtures": {
+                    "pki": { "root": "{runDir}/root.pem", "certificate": "{runDir}/chain.pem", "privateKey": "{runDir}/key.pem", "subjectAlternativeNames": ["localhost", "127.0.0.1"], },
+                    "bearerTokenStore": "{runDir}/tokens",
+                  },
+                  "server": { "exe": "server.exe", "args": ["serve"], "readyLogs": ["serve: listening", "carrier: QUIC-STREAM/1"], "readyLog": "quic-stream:" },
+                  "client": { "exe": "client.exe", "args": ["run"], "env": { "EDGE_TOKEN": "{credential}" }, "readyLogs": ["carrier: QUIC-STREAM/1"] },
+                  "socks5": { "port": "{socksPort}" },
+                }
+                """);
+            RunnerSpec spec = RunnerSpec.Load(path);
+            Assert.Equal("product", spec.Name);
+            Assert.Equal("{exitHost}", spec.TargetHost);
+            Assert.Equal(2, spec.Server.ReadyLogs.Count);
+            Assert.Equal("quic-stream:", spec.Server.ReadyLog);
+            Assert.Equal("{credential}", spec.Client.Env["EDGE_TOKEN"]);
+            Assert.Equal("{runDir}/tokens", spec.Fixtures.BearerTokenStore);
+            Assert.Equal(2, spec.Fixtures.Pki!.SubjectAlternativeNames.Count);
+            Assert.Equal("localhost", spec.Fixtures.Pki.CommonName);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
 
