@@ -23,6 +23,7 @@ internal sealed class SendWaiter : IDisposable
     private readonly IntPtr _timer;
     private readonly IntPtr[] _handles;
     private bool _disposed;
+    private bool _linuxNanosleepUnavailable;
 
     public SendWaiter()
     {
@@ -67,11 +68,11 @@ internal sealed class SendWaiter : IDisposable
             }
             return _signal.WaitOne(fallbackMs);
         }
-        if (OperatingSystem.IsLinux()) return WaitLinuxNanosleep(timeoutUs);
+        if (OperatingSystem.IsLinux() && !_linuxNanosleepUnavailable) return WaitLinuxNanosleep(timeoutUs, fallbackMs);
         return _signal.WaitOne(fallbackMs);
     }
 
-    private bool WaitLinuxNanosleep(long timeoutUs)
+    private bool WaitLinuxNanosleep(long timeoutUs, int fallbackMs)
     {
         // AutoResetEvent.WaitOne rounds the timeout up to whole milliseconds. At 100 Mbps the pacer asks for
         // roughly 0.9 ms between ~1 ms wire quanta, so each rounded wait can remove 10%+ of the configured rate
@@ -86,7 +87,17 @@ internal sealed class SendWaiter : IDisposable
             long remainingUs = (long)Math.Ceiling(remainingTicks * 1_000_000.0 / Stopwatch.Frequency);
             long sliceUs = Math.Min(remainingUs, LinuxSliceUs);
             var request = new Timespec { Seconds = sliceUs / 1_000_000, Nanoseconds = (sliceUs % 1_000_000) * 1000 };
-            int rc = nanosleep(ref request, out _);
+            int rc;
+            try
+            {
+                rc = nanosleep(ref request, out _);
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+            {
+                // Non-glibc Linux images may not expose the libc shim; keep the wait-handle fallback usable.
+                _linuxNanosleepUnavailable = true;
+                return _signal.WaitOne(fallbackMs);
+            }
             if (rc != 0)
             {
                 int errno = Marshal.GetLastPInvokeError();
