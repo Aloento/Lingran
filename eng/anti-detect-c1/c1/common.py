@@ -16,6 +16,12 @@ from typing import Any, Iterable
 
 GATE_STATUS_NONGATE = "NOT_A_GATE"
 GATE_STATUS_PREP = "C1_PREP_ONLY"
+# Evaluation profiles select host-resource floors only; they never change the C1 corpus,
+# feature extraction, statistical thresholds, or verdict rule. A low-spec manifest must
+# say so explicitly and its outputs carry a distinct, non-original-C1 status.
+EVALUATION_PROFILE_STANDARD = "standard"
+EVALUATION_PROFILE_LOW_SPEC = "low-spec"
+EVALUATION_PROFILES = (EVALUATION_PROFILE_STANDARD, EVALUATION_PROFILE_LOW_SPEC)
 DESIGN_SHA256 = "38388c0be0ba00210233297a4c73012f3d6d72f02164156c7d0cfaa93fc3933a"
 PLAN_V12_SHA256 = "fcdc8031dd613ffbcc766dfc81700fd4b6c2150d6ea0dd60ca03892d675f7344"
 FEATURE_VERSION = "c1-shape-v1"

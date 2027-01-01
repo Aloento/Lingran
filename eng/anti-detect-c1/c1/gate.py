@@ -34,14 +34,16 @@ from typing import Any, Callable
 from .campaign import _validated_rate_caps, execution_order
 from .capture import shape_records_from_pcap_file
 from .common import (
-    C1Error, CANDIDATES_PRIMARY, DESIGN_SHA256, FEATURE_VERSION, NORMAL_PROFILES,
+    C1Error, CANDIDATES_PRIMARY, DESIGN_SHA256, EVALUATION_PROFILE_LOW_SPEC,
+    EVALUATION_PROFILE_STANDARD, EVALUATION_PROFILES, FEATURE_VERSION, NORMAL_PROFILES,
     NORMAL_RATE_CAP_VERSION, PLAN_V12_SHA256, WORKLOADS,
     canonical_json, feature_window_us_for_workload, read_json, read_jsonl, sha256_file,
     sha256_text, utc_now, write_json, write_jsonl,
 )
 from .features import FEATURE_NAMES_SHA256, extract_raw_file, validate_feature_row
 from .pilot import (
-    _finish_load, _load_monitor, evaluate_host_load_baseline, host_load_limits,
+    LOW_SPEC_START_FREE_MIN_BYTES, _finish_load, _load_monitor,
+    evaluate_host_load_baseline, host_load_limits,
     parse_tcpdump_summary, preflight_ncpu_matches,
 )
 from .schedule import make_normal_schedule, make_tunnel_schedule, schedule_minima_failures
@@ -57,8 +59,12 @@ GATE_CAPTURE_STATUS = "C1_GATE_CAPTURE_CANDIDATE_NOT_A_VERDICT"
 GATE_PACKAGE_STATUS = "C1_GATE_CANDIDATE_PACKAGE_AWAIT_REDTEAM"
 GATE_SMOKE_SCHEMA = "c1-release-gate-smoke-v1"
 GATE_SMOKE_STATUS = "C1_GATE_SMOKE_MEASUREMENT_ONLY_NOT_A_GATE"
+GATE_LOW_SPEC_CAPTURE_STATUS = "C1_LOW_SPEC_CAPTURE_CANDIDATE_NOT_ORIGINAL_C1"
+GATE_LOW_SPEC_SMOKE_STATUS = "C1_LOW_SPEC_SMOKE_MEASUREMENT_ONLY_NOT_A_GATE"
+GATE_LOW_SPEC_PLAN_STATUS = "C1_LOW_SPEC_PLAN_ONLY_AWAIT_APPROVAL_NOT_A_RESULT"
 GATE_BLOCK_RETRY_LIMIT_MAX = 5
 GATE_MIN_CPU_COUNT = 4
+GATE_LOW_SPEC_MIN_CPU_COUNT = 2
 GATE_REQUIRED_WORKLOADS = ("W1", "W2", "W3", "W4", "W5", "W6")
 GATE_REQUIRED_CANDIDATES = ("S2", "U2")
 GATE_POLICY_MAX_TRANSFER_CAP_BYTES = 128 * 1024 * 1024 * 1024  # 128 GiB
@@ -69,6 +75,11 @@ GATE_DEFAULT_TCPDUMP = "/usr/bin/tcpdump"
 GATE_PEER_TARGET_READY_TIMEOUT_S = 15.0
 GATE_U2_LOOK_NAME = "a.site.example"
 GATE_SMOKE_MIN_FREE_BYTES = 4 * 1024 * 1024 * 1024
+GATE_LOW_SPEC_PROFILE_NOTICE = (
+    "Low-spec reduced-resource profile: 2+ vCPU, >=1 GiB MemAvailable, >=10 GiB root disk free at start, "
+    ">=8 GiB root free during load. This is explicitly NOT the original C1 host specification; "
+    "its artifacts must not be reported as original C1, a completed C1 gate, or a superiority verdict."
+)
 GATE_EVALUATOR_CRITICAL_FILES = (
     "c1/__init__.py", "c1/campaign.py", "c1/capture.py", "c1/cli.py", "c1/common.py",
     "c1/custody.py", "c1/features.py", "c1/gate.py", "c1/model.py", "c1/normal.py",
@@ -97,6 +108,31 @@ def _is_num(v: Any) -> bool:
 def _require(cond: Any, msg: str) -> None:
     if not cond:
         raise C1Error(msg)
+
+
+def evaluation_profile(man: Any) -> str:
+    """Return the explicit evaluation profile; omitted means the original standard profile."""
+    if not isinstance(man, dict):
+        raise C1Error("manifest must be an object to select an evaluation profile")
+    raw = man.get("evaluation_profile", EVALUATION_PROFILE_STANDARD)
+    _require(raw in EVALUATION_PROFILES, f"manifest.evaluation_profile must be one of {list(EVALUATION_PROFILES)}")
+    return str(raw)
+
+
+def _profile_notice(profile: str) -> str | None:
+    return GATE_LOW_SPEC_PROFILE_NOTICE if profile == EVALUATION_PROFILE_LOW_SPEC else None
+
+
+def capture_status_for_profile(profile: str) -> str:
+    return GATE_LOW_SPEC_CAPTURE_STATUS if profile == EVALUATION_PROFILE_LOW_SPEC else GATE_CAPTURE_STATUS
+
+
+def smoke_status_for_profile(profile: str) -> str:
+    return GATE_LOW_SPEC_SMOKE_STATUS if profile == EVALUATION_PROFILE_LOW_SPEC else GATE_SMOKE_STATUS
+
+
+def plan_status_for_profile(profile: str) -> str:
+    return GATE_LOW_SPEC_PLAN_STATUS if profile == EVALUATION_PROFILE_LOW_SPEC else "C1_GATE_PLAN_ONLY_AWAIT_APPROVAL_NOT_A_RESULT"
 
 
 def _nonempty_str(value: Any, where: str) -> str:
@@ -196,7 +232,9 @@ def _validate_platform(man: dict[str, Any]) -> None:
     _require(_normalize_arch(plat.get("arch", "")) in ("x86_64", "aarch64"), "platform.arch must be x86_64/amd64 or aarch64/arm64")
     _validate_hostname(plat.get("hostname"), "platform.hostname")
     ncpu = plat.get("cpu_count")
-    _require(_is_int(ncpu) and ncpu >= GATE_MIN_CPU_COUNT, f"platform.cpu_count must be an integer >= {GATE_MIN_CPU_COUNT}")
+    profile = evaluation_profile(man)
+    min_cpu = GATE_LOW_SPEC_MIN_CPU_COUNT if profile == EVALUATION_PROFILE_LOW_SPEC else GATE_MIN_CPU_COUNT
+    _require(_is_int(ncpu) and ncpu >= min_cpu, f"platform.cpu_count must be an integer >= {min_cpu} for evaluation_profile={profile}")
     uplink = plat.get("ns_uplink")
     _require(isinstance(uplink, str) and bool(_UPLINK.fullmatch(uplink)), "platform.ns_uplink must be a valid Linux interface name")
     prefix_len = plat.get("prefix_len")
@@ -232,7 +270,7 @@ def _validate_runtime(man: dict[str, Any]) -> None:
     _require(deploy.startswith("/") and out.startswith("/"), "runtime.deploy_root and runtime.output_root must be absolute Linux paths")
     _require(not deploy.startswith("/tmp") and not out.startswith("/tmp"), "runtime paths must not be on /tmp (tmpfs)")
     _require(out.rstrip("/") == deploy.rstrip("/") + "/results", "runtime.output_root must equal runtime.deploy_root + '/results'")
-    expected_policy = host_load_limits(int(man["platform"]["cpu_count"]))
+    expected_policy = host_load_limits(int(man["platform"]["cpu_count"]), evaluation_profile(man))
     _require(rt.get("host_load_policy") == expected_policy, "runtime.host_load_policy must equal the frozen host-load limits for platform.cpu_count")
 
 
@@ -574,7 +612,7 @@ def validate_gate_manifest(man: Any) -> dict[str, Any]:
     _require(isinstance(man, dict), "gate manifest must be an object")
     allowed_top = {"schema", "mode", "gate_status", "run_id", "governing", "platform", "runtime", "path",
                    "candidates", "capture", "peer", "tunnel", "normal", "budget", "evaluator", "custodian", "red_team",
-                   "artifacts", "window_request", "approval_request"}
+                   "artifacts", "window_request", "approval_request", "evaluation_profile"}
     extra_keys = sorted(set(man) - allowed_top)
     _require(not extra_keys, f"manifest has unrecognized top-level keys: {extra_keys}")
     _require(man.get("schema") == GATE_MANIFEST_SCHEMA, f"manifest.schema must be {GATE_MANIFEST_SCHEMA}")
@@ -582,6 +620,7 @@ def validate_gate_manifest(man: Any) -> dict[str, Any]:
     _require(man.get("gate_status") == GATE_CANDIDATE_STATUS, f"manifest.gate_status must be {GATE_CANDIDATE_STATUS}")
     run_id = man.get("run_id")
     _require(isinstance(run_id, str) and bool(_RUN_ID.fullmatch(run_id)), "manifest.run_id must be 3..80 safe characters")
+    evaluation_profile(man)
     _reject_placeholders(man)
     gov = man.get("governing")
     _require(isinstance(gov, dict), "governing must be an object")
@@ -633,7 +672,7 @@ def validate_gate_smoke_manifest(man: Any) -> dict[str, Any]:
     _require(isinstance(man, dict), "gate smoke draft must be an object")
     allowed_top = {"schema", "mode", "gate_status", "run_id", "governing", "platform", "runtime", "path",
                    "candidates", "capture", "peer", "tunnel", "normal", "budget", "evaluator", "custodian", "red_team",
-                   "artifacts", "window_request", "approval_request"}
+                   "artifacts", "window_request", "approval_request", "evaluation_profile"}
     extra = sorted(set(man) - allowed_top)
     _require(not extra, f"smoke manifest has unrecognized top-level keys: {extra}")
     _require(man.get("schema") == GATE_MANIFEST_SCHEMA, f"manifest.schema must be {GATE_MANIFEST_SCHEMA}")
@@ -641,6 +680,7 @@ def validate_gate_smoke_manifest(man: Any) -> dict[str, Any]:
     _require(man.get("gate_status") == GATE_CANDIDATE_STATUS, f"manifest.gate_status must be {GATE_CANDIDATE_STATUS}")
     run_id = man.get("run_id")
     _require(isinstance(run_id, str) and bool(_RUN_ID.fullmatch(run_id)), "manifest.run_id must be 3..80 safe characters")
+    evaluation_profile(man)
     _reject_placeholders(man)
     gov = man.get("governing")
     _require(isinstance(gov, dict), "governing must be an object")
@@ -775,8 +815,10 @@ def plan_gate_capture(manifest_path: Path | str, out_dir: Path | str) -> dict[st
     write_json(out / "schedules" / "tunnel-schedule.json", t_sched)
     write_json(out / "schedules" / "normal-schedule.json", n_sched)
     manifest_sha = sha256_file(mp)
+    profile = evaluation_profile(man)
     plan = {
-        "schema": GATE_PLAN_SCHEMA, "gate_status": "C1_GATE_PLAN_ONLY_AWAIT_APPROVAL_NOT_A_RESULT",
+        "schema": GATE_PLAN_SCHEMA, "gate_status": plan_status_for_profile(profile),
+        "evaluation_profile": profile, "profile_notice": _profile_notice(profile),
         "status": "PLAN_ONLY", "run_id": man["run_id"], "manifest_sha256": manifest_sha,
         "created_at_utc": utc_now(), "projection": projection,
         "tunnel_counts": t_sched["counts"], "normal_counts": n_sched["counts"],
@@ -784,7 +826,8 @@ def plan_gate_capture(manifest_path: Path | str, out_dir: Path | str) -> dict[st
         "tunnel_schedule_sha256": sha256_file(out / "schedules" / "tunnel-schedule.json"),
         "governing": man["governing"], "custodian": man["custodian"], "red_team": man["red_team"],
         "approval_request": man["approval_request"], "window_request": man["window_request"],
-        "note": "Plan only; no capture or gate verdict. Running requires a lead-issued exact-hash approval matching manifest_sha256 and an exclusive window.",
+        "note": ("Plan only; no capture or gate verdict. Running requires a lead-issued exact-hash approval matching manifest_sha256 and an exclusive window."
+                 + (f" {GATE_LOW_SPEC_PROFILE_NOTICE}" if profile == EVALUATION_PROFILE_LOW_SPEC else "")),
     }
     write_json(out / "GATE-PLAN.json", plan)
     return plan
@@ -1030,6 +1073,23 @@ def _peer_stop_cleanup_ok(stop: Any) -> bool:
     return stop.get("processes_remaining", 1) == 0 and stop.get("all_processes_stopped") is True
 
 
+def _s2_cover_listener_port(man: dict[str, Any]) -> int:
+    """Deterministic cover TCP listener port distinct from S2/T1, U2, target and proxy ports.
+
+    StreamCoreV1 starts the cover host alongside the StreamCoreV1 UDP listener and T1/TLS-TCP
+    fallback; the fallback owns the TCP port equal to peer.s2.listener_port, so the cover
+    listener must not bind that same TCP port.
+    """
+    s2 = man["peer"]["s2"]; u2 = man["peer"]["u2"]; p = man["path"]
+    reserved = {int(s2["listener_port"]), int(u2["listener_port"]), int(p["target_tcp_port"]), int(p["target_udp_port"]),
+                int(man["candidates"]["S2"]["proxy_port"]), int(man["candidates"]["U2"]["proxy_port"])}
+    port = int(s2["listener_port"]) + 1
+    while port <= 65535 and port in reserved:
+        port += 1
+    _require(port <= 65535, "no deterministic S2 cover listener port remains above peer.s2.listener_port")
+    return port
+
+
 def _generate_peer_assets(man: dict[str, Any], deploy_root: Path | str, openssl_bin: str | None = None) -> dict[str, Any]:
     """Generate S2 PKI/configs and U2 client config into fresh deploy_root paths (no secrets)."""
     deploy = Path(deploy_root).resolve()
@@ -1068,13 +1128,15 @@ def _generate_peer_assets(man: dict[str, Any], deploy_root: Path | str, openssl_
             created_files.append(path)
         bind_host = str(peer["bind_host"])
         s2_port = int(s2["listener_port"]); u2_port = int(u2["listener_port"])
+        cover_port = _s2_cover_listener_port(man)
         s2_cfg = {
             "version": 1, "domains": ["localhost"],
-            "listeners": [{"id": "primary", "bind": bind_host, "port": s2_port}],
+            "listeners": [{"id": "primary", "bind": bind_host, "port": cover_port}],
             "certificate": {"kind": "manualPem", "certificate": {"path": str(cert)}, "privateKey": {"path": str(key)}},
             "cover": {"mode": "welcome", "welcome": {"brandName": "Anti-Detect C1 Release Gate Cover"}},
-            "quicStream": {"bind": bind_host, "port": s2_port, "profile": "http3Exit", "tokenStoreDirectory": str(token_store),
-                           "allow": [{"cidr": f"{peer_host}/32", "ports": [int(man["path"]["target_tcp_port"])]}], "congestionControl": "cubic"},
+            "quicStream": {"bind": bind_host, "port": s2_port, "profile": "streamCoreV1", "tcpFallback": True,
+                           "tokenStoreDirectory": str(token_store),
+                           "allow": [{"cidr": f"{peer_host}/32", "ports": [int(man["path"]["target_tcp_port"])]}]},
         }
         s2_client_cfg = {
             "version": 1, "localProxy": {"bind": "127.0.0.1", "port": int(man["candidates"]["S2"]["proxy_port"])},
@@ -1084,7 +1146,7 @@ def _generate_peer_assets(man: dict[str, Any], deploy_root: Path | str, openssl_
             "policy": {"defaultPool": "primary", "rulesVersion": 1, "rules": [
                 {"id": "c1-target", "match": {"destinationCidr": [f"{peer_host}/32"], "destinationPorts": [int(man["path"]["target_tcp_port"])], "transport": "tcp"},
                  "action": "route", "pool": "primary"}]},
-            "quicStream": {"profile": "http3Exit", "lookProfile": "u2Look", "congestionControl": "cubic"},
+            "quicStream": {"profile": "streamCoreV1", "tcpFallback": True},
         }
         u2_toml = (f"exits = [\"c1={peer_host}:{u2_port}\"]\nsocks-listen = \"127.0.0.1:{int(man['candidates']['U2']['proxy_port'])}\"\ntransport = \"udp\"\n"
                    f"look = \"quic\"\nlook-name = \"{GATE_U2_LOOK_NAME}\"\n[fec]\nenabled = true\n[streams]\ntcp = true\n[obfs]\nenabled = false\n")
@@ -1130,6 +1192,25 @@ def _issue_s2_token(man: dict[str, Any], deploy_root: Path | str, store_dir: Pat
 def _peer_run_argv(man: dict[str, Any], argv: list[str]) -> list[str]:
     ns = man["peer"].get("namespace")
     return (["ip", "netns", "exec", str(ns)] if ns else []) + list(argv)
+
+
+def _peer_tcp_port_bound(man: dict[str, Any], port: int) -> bool:
+    """Check a LISTEN TCP socket for the numeric port inside the peer namespace (if any)."""
+    code = ("import sys\n"
+            "port=int(sys.argv[1])\n"
+            "want=':%04X' % port\n"
+            "for path in ('/proc/net/tcp','/proc/net/tcp6'):\n"
+            "    try:\n"
+            "        lines=open(path).read().splitlines()[1:]\n"
+            "    except OSError:\n"
+            "        continue\n"
+            "    for line in lines:\n"
+            "        p=line.split()\n"
+            "        if len(p)>=4 and p[1].endswith(want) and p[3]=='0A':\n"
+            "            sys.exit(0)\n"
+            "sys.exit(1)\n")
+    cp = _run(_peer_run_argv(man, [sys.executable, "-c", code, str(int(port))]), timeout=4.0)
+    return cp.returncode == 0
 
 
 def _peer_udp_port_bound(man: dict[str, Any], port: int) -> bool:
@@ -1232,6 +1313,17 @@ def _wait_peer_udp_bound(proc: _ManagedProc, man: dict[str, Any], port: int, tim
     return _peer_udp_port_bound(man, port)
 
 
+def _wait_peer_tcp_bound(proc: _ManagedProc, man: dict[str, Any], port: int, timeout_s: float) -> bool:
+    deadline = time.monotonic() + float(timeout_s)
+    while time.monotonic() < deadline:
+        if not proc.alive():
+            return False
+        if _peer_tcp_port_bound(man, port):
+            return True
+        time.sleep(0.1)
+    return _peer_tcp_port_bound(man, port)
+
+
 class _PeerRuntime:
     """Owns generated peer PKI/config/token, peer target and S2/U2 server processes."""
     def __init__(self, man: dict[str, Any], deploy_root: Path | str, capture_dir: Path | str, openssl_bin: str | None = None) -> None:
@@ -1290,11 +1382,19 @@ class _PeerRuntime:
         proc = self._spawn("s2-server", _peer_run_argv(self.man, [str(binary), "serve", "--config", str(cfg), "--allow-external-certificate-files"]), "peer-s2-server.log", cwd=self.deploy_root)
         if not _wait_log_regex(proc, r"serve:\s*listening", timeout_s) or not proc.alive():
             raise C1Error("S2 ServerHost not ready (serve:listening not observed): " + self._safe_tail(proc))
-        if not _wait_log_regex(proc, r"http3Exit|alpn=h3", min(5.0, max(1.0, timeout_s))) or not proc.alive():
-            raise C1Error("S2 ServerHost did not report http3Exit/alpn=h3 readiness: " + self._safe_tail(proc))
+        if not _wait_log_regex(proc, r"profile:\s*streamCoreV1", min(5.0, max(1.0, timeout_s))) or not proc.alive():
+            raise C1Error("S2 ServerHost did not report profile=streamCoreV1 readiness: " + self._safe_tail(proc))
+        if not _wait_log_regex(proc, r"streamcore:.*alpn=ts1-streamcore/1", min(5.0, max(1.0, timeout_s))) or not proc.alive():
+            raise C1Error("S2 ServerHost did not report the StreamCoreV1 ALPN listener: " + self._safe_tail(proc))
+        if not _wait_log_regex(proc, r"tcp-fallback:\s*carrier=T1/TLS-TCP", min(5.0, max(1.0, timeout_s))) or not proc.alive():
+            raise C1Error("S2 ServerHost did not report the T1/TLS-TCP fallback listener: " + self._safe_tail(proc))
         if not _wait_peer_udp_bound(proc, self.man, port, min(5.0, max(1.0, timeout_s))):
             raise C1Error(f"S2 ServerHost UDP listener port {port} not bound: " + self._safe_tail(proc))
-        self.readiness["s2"] = {"listener_port": port, "udp_bound": True, "ready_log": ["serve:listening", "http3Exit|alpn=h3"], "pid": proc.proc.pid if proc.proc else None}
+        if not _wait_peer_tcp_bound(proc, self.man, port, min(5.0, max(1.0, timeout_s))):
+            raise C1Error(f"S2 ServerHost T1/TLS-TCP fallback port {port} not listening: " + self._safe_tail(proc))
+        self.readiness["s2"] = {"listener_port": port, "udp_bound": True, "tcp_fallback_bound": True,
+                                "ready_log": ["serve: listening", "profile: streamCoreV1", "streamcore: alpn=ts1-streamcore/1",
+                                              "tcp-fallback: carrier=T1/TLS-TCP"], "pid": proc.proc.pid if proc.proc else None}
 
     def _start_u2(self) -> None:
         u2 = self.man["peer"]["u2"]; port = int(u2["listener_port"]); timeout_s = float(u2["ready_timeout_s"])
@@ -1573,10 +1673,13 @@ def _run_one_gate_session(man: dict[str, Any], row: dict[str, Any], client_ip: s
     """
     cap = man["capture"]; plat = man["platform"]; path_cfg = man["path"]; rt = man["runtime"]
     sid = row["session_id"]; kind = row["kind"]
+    profile = evaluation_profile(man)
+    capture_status = capture_status_for_profile(profile)
     attempt_no = max(1, int(schedule_context.get("attempt", 1) or 1))
     artifact_id = f"{sid}-a{attempt_no}"
     attempt_tag = f"{kind}-r{int(row['round']):02d}-{row['order_in_block']:06d}-{secrets.token_hex(3)}"
-    topology = MacvlanClient(attempt_tag, client_ip, int(plat["prefix_len"]), str(plat["gateway_ip"]), str(plat["ns_uplink"]))
+    macvlan_tag = secrets.token_hex(4)
+    topology = MacvlanClient(macvlan_tag, client_ip, int(plat["prefix_len"]), str(plat["gateway_ip"]), str(plat["ns_uplink"]))
     pcap_path = out_dir / "pcap-temp" / f"{artifact_id}.pcap"
     result_path = out_dir / "worker-results" / f"{artifact_id}.json"
     worker_log = out_dir / "logs" / f"worker-{artifact_id}.log"
@@ -1704,7 +1807,8 @@ def _run_one_gate_session(man: dict[str, Any], row: dict[str, Any], client_ip: s
     ok = failure_class is None and feat is not None and attribution_ok
     feature_sha = sha256_text(canonical_json(feat) + "\n") if feat is not None else None
     ledger = {
-        "schema": GATE_SESSION_SCHEMA, "gate_status": GATE_CAPTURE_STATUS, "run_id": man["run_id"],
+        "schema": GATE_SESSION_SCHEMA, "gate_status": capture_status, "run_id": man["run_id"],
+        "evaluation_profile": profile,
         "session_id": sid, "kind": kind, "label": row.get("label", "tunnel" if kind == "tunnel" else "normal"),
         "candidate": row.get("candidate"), "workload": row.get("workload"),
         "profile": row.get("profile"), "round": int(row["round"]), "split": row["split"],
@@ -1787,7 +1891,8 @@ def preflight_gate(man: dict[str, Any], manifest_path: Path | str, approval_path
     snap = host_snapshot("gate-preflight")
     _require(preflight_ncpu_matches(man, snap), "host CPU count differs from frozen manifest platform.cpu_count")
     _require(str(snap.get("hostname", socket.gethostname())) == man["platform"]["hostname"], "host hostname differs from frozen manifest platform.hostname")
-    base = evaluate_host_load_baseline(snap, int(man["platform"]["cpu_count"]))
+    profile = evaluation_profile(man)
+    base = evaluate_host_load_baseline(snap, int(man["platform"]["cpu_count"]), profile=profile)
     _require(not base["anomalies"], f"host baseline load anomalies: {base['anomalies'][:3]}")
     free = int(snap["root_disk"]["free_bytes"])
     needed = int(man["budget"]["hard_disk_cap_bytes"]) + int(man["budget"]["disk_reserve_bytes"])
@@ -1810,7 +1915,8 @@ def preflight_gate(man: dict[str, Any], manifest_path: Path | str, approval_path
         _require(str(man["path"]["peer_host"]) in local_ips, "peer.namespace is null but path.peer_host is not an IPv4 address on this host; c1.gate starts peer services locally or in a pre-created peer namespace, not on a remote machine")
     for rel in (peer["s2"]["server_config"], peer["s2"]["client_config"], peer["s2"]["root_cert"], peer["s2"]["pki_dir"], peer["s2"]["token_store_dir"], peer["u2"]["client_config"]):
         _require(not (Path(deploy_root) / rel).exists(), f"refusing to reuse existing generated peer path {rel}; use a fresh deploy_root")
-    checks.update({"linux_host": True, "ncpu": int(man["platform"]["cpu_count"]), "hostname": man["platform"]["hostname"],
+    checks.update({"evaluation_profile": profile, "profile_notice": _profile_notice(profile),
+                   "linux_host": True, "ncpu": int(man["platform"]["cpu_count"]), "hostname": man["platform"]["hostname"],
                    "baseline_anomalies": [], "root_free_bytes": free, "needed_free_bytes": needed,
                    "peer_prerequisites": {"namespace": peer_ns or "local_host", "openssl": True, "generated_paths_absent": True}})
     return checks
@@ -1821,6 +1927,8 @@ def _assemble_success(capture_dir: Path, man: dict[str, Any], manifest_sha: str,
                       load_summary: dict[str, Any], preflight: dict[str, Any], started: str, ended: str,
                       peer: dict[str, Any] | None = None) -> dict[str, Any]:
     """Write final capture ledger + features file from successful block attempts."""
+    profile = evaluation_profile(man)
+    capture_status = capture_status_for_profile(profile)
     all_sessions: list[dict[str, Any]] = []
     features_rows = 0
     for kind, sched in (("tunnel", schedules["tunnel"]), ("normal", schedules["normal"])):
@@ -1852,7 +1960,8 @@ def _assemble_success(capture_dir: Path, man: dict[str, Any], manifest_sha: str,
             f.write(canonical_json(feat) + "\n")
     features_sha = sha256_file(features_path)
     ledger = {
-        "schema": GATE_CAPTURE_SCHEMA + "-ledger", "gate_status": GATE_CAPTURE_STATUS, "run_id": man["run_id"],
+        "schema": GATE_CAPTURE_SCHEMA + "-ledger", "gate_status": capture_status, "run_id": man["run_id"],
+        "evaluation_profile": profile, "profile_notice": _profile_notice(profile),
         "manifest_sha256": manifest_sha, "approval_sha256": approval_sha,
         "tunnel_schedule_sha256": sha256_file(capture_dir / "schedules" / "tunnel-schedule.json"),
         "normal_schedule_sha256": sha256_file(capture_dir / "schedules" / "normal-schedule.json"),
@@ -1860,7 +1969,8 @@ def _assemble_success(capture_dir: Path, man: dict[str, Any], manifest_sha: str,
     }
     write_json(capture_dir / "capture-ledger.json", ledger)
     summary = {
-        "schema": GATE_CAPTURE_SCHEMA, "gate_status": GATE_CAPTURE_STATUS, "run_id": man["run_id"],
+        "schema": GATE_CAPTURE_SCHEMA, "gate_status": capture_status, "run_id": man["run_id"],
+        "evaluation_profile": profile, "profile_notice": _profile_notice(profile),
         "manifest_sha256": manifest_sha, "approval_sha256": approval_sha,
         "started_at_utc": started, "ended_at_utc": ended, "final": True,
         "schedules": {"tunnel": "schedules/tunnel-schedule.json", "normal": "schedules/normal-schedule.json"},
@@ -1868,7 +1978,8 @@ def _assemble_success(capture_dir: Path, man: dict[str, Any], manifest_sha: str,
         "capture_ledger_sha256": sha256_file(capture_dir / "capture-ledger.json"),
         "selected_blocks": {k: {"dir": str(v[0].relative_to(capture_dir)).replace(os.sep, "/"), "attempt": v[1]} for k, v in sorted(selected.items())},
         "host_load": load_summary, "preflight": preflight, "peer": peer or {"ready": False, "note": "peer orchestration status not recorded"},
-        "note": "Capture candidate only; not a gate verdict. Packaging/validation, primary evaluation, custodian and independent R1/R2 are still required.",
+        "note": ("Capture candidate only; not a gate verdict. Packaging/validation, primary evaluation, custodian and independent R1/R2 are still required."
+                 + (f" {GATE_LOW_SPEC_PROFILE_NOTICE}" if profile == EVALUATION_PROFILE_LOW_SPEC else "")),
     }
     write_json(capture_dir / "capture-summary.json", summary)
     return summary
@@ -1915,6 +2026,7 @@ def run_gate_smoke(manifest_path: Path | str, deploy_root: Path | str, out_dir: 
     gate capture, starting target/S2/U2 peers and validating readiness. It writes measured bytes only as
     a recommendation for a human to populate a fresh manifest and re-freeze it."""
     mp = Path(manifest_path); man = validate_gate_smoke_manifest(read_json(mp)); manifest_sha = sha256_file(mp)
+    profile = evaluation_profile(man)
     _require(platform.system() == "Linux", "gate smoke measurement requires Linux (cannot be run on Windows)")
     _require(os.geteuid() == 0, "gate smoke measurement requires root/CAP_NET_ADMIN/CAP_NET_RAW")
     _require(_normalize_arch(platform.machine()) == _normalize_arch(man["platform"]["arch"]), "host architecture differs from frozen manifest")
@@ -1926,10 +2038,11 @@ def run_gate_smoke(manifest_path: Path | str, deploy_root: Path | str, out_dir: 
     snap = host_snapshot("gate-smoke")
     _require(preflight_ncpu_matches(man, snap), "host CPU count differs from frozen manifest platform.cpu_count")
     _require(str(snap.get("hostname", socket.gethostname())) == man["platform"]["hostname"], "host hostname differs from frozen manifest platform.hostname")
-    base = evaluate_host_load_baseline(snap, int(man["platform"]["cpu_count"]))
+    base = evaluate_host_load_baseline(snap, int(man["platform"]["cpu_count"]), profile=profile)
     _require(not base["anomalies"], f"host baseline load anomalies: {base['anomalies'][:3]}")
     free = int(snap["root_disk"]["free_bytes"])
-    _require(free >= GATE_SMOKE_MIN_FREE_BYTES, f"root disk free {free} < smoke minimum {GATE_SMOKE_MIN_FREE_BYTES}")
+    min_free = LOW_SPEC_START_FREE_MIN_BYTES if profile == EVALUATION_PROFILE_LOW_SPEC else GATE_SMOKE_MIN_FREE_BYTES
+    _require(free >= min_free, f"root disk free {free} < smoke minimum {min_free} for evaluation_profile={profile}")
     out = Path(out_dir).resolve()
     try:
         out.relative_to(deploy)
@@ -1941,7 +2054,7 @@ def run_gate_smoke(manifest_path: Path | str, deploy_root: Path | str, out_dir: 
     out.mkdir(parents=True, exist_ok=False)
     peer = _PeerRuntime(man, deploy, out)
     load_dir = out / "load"; stop_event = threading.Event()
-    load_state = _load_monitor(load_dir, "gate-smoke", stop_event, sample_interval_s=5.0)
+    load_state = _load_monitor(load_dir, "gate-smoke", stop_event, sample_interval_s=5.0, profile=profile)
     records: list[dict[str, Any]] = []
     peer_cleanup: dict[str, Any] = {}
     peer_live_ready = False
@@ -1953,10 +2066,10 @@ def run_gate_smoke(manifest_path: Path | str, deploy_root: Path | str, out_dir: 
             write_json(out / "peer-orchestration.json", peer.status())
             pool = [str(x) for x in man["platform"]["ipv4_pool"]]
             normal_rows: list[dict[str, Any]] = []
-            for pi, profile in enumerate(NORMAL_PROFILES):
+            for pi, normal_profile in enumerate(NORMAL_PROFILES):
                 for i in range(int(sessions_per_profile)):
-                    normal_rows.append({"session_id": f"smoke-normal-{profile}-{i:02d}", "kind": "normal", "profile": profile, "round": 0,
-                                        "order_in_block": i, "split": "smoke", "dev_group": f"smoke-normal-{profile}",
+                    normal_rows.append({"session_id": f"smoke-normal-{normal_profile}-{i:02d}", "kind": "normal", "profile": normal_profile, "round": 0,
+                                        "order_in_block": i, "split": "smoke", "dev_group": f"smoke-normal-{normal_profile}",
                                         "capture_seed": int(man["normal"]["seed"]) + pi * 100 + i, "candidate": None, "workload": None, "label": "normal"})
             import queue
             ip_pool: "queue.Queue[str]" = queue.Queue()
@@ -2021,7 +2134,8 @@ def run_gate_smoke(manifest_path: Path | str, deploy_root: Path | str, out_dir: 
         raw_bytes = sum(p.stat().st_size for p in (out / "raw-shape").glob("*.jsonl")) if (out / "raw-shape").is_dir() else 0
         feature_bytes = sum(p.stat().st_size for p in (out / "features").glob("*.json")) if (out / "features").is_dir() else 0
         result = {
-            "schema": GATE_SMOKE_SCHEMA, "gate_status": GATE_SMOKE_STATUS, "final": True, "measured_only": True,
+            "schema": GATE_SMOKE_SCHEMA, "gate_status": smoke_status_for_profile(profile),
+            "evaluation_profile": profile, "profile_notice": _profile_notice(profile), "final": True, "measured_only": True,
             "manifest_draft_sha256": manifest_sha, "created_at_utc": utc_now(), "code_freeze": code, "artifacts": artifacts,
             "host": {"hostname": snap.get("hostname"), "arch": platform.machine(), "cpu_count": int(man["platform"]["cpu_count"])},
             "peer_orchestration": peer_status, "host_load": load_summary,
@@ -2029,17 +2143,21 @@ def run_gate_smoke(manifest_path: Path | str, deploy_root: Path | str, out_dir: 
             "normal_stats": agg["normal_stats"], "tunnel_stats": agg["tunnel_stats"],
             "recommended_manifest_fields": {"measured_profile_bytes": agg["measured_profile_bytes"],
                                              "measured_tunnel_bytes": agg["measured_tunnel_bytes"],
-                                             "smoke_sessions_per_profile": int(sessions_per_profile)},
+                                             "smoke_sessions_per_profile": int(sessions_per_profile),
+                                             "evaluation_profile": profile,
+                                             "host_load_policy": host_load_limits(int(man["platform"]["cpu_count"]), profile)},
             "measured_disk_observation": {"raw_shape_bytes": raw_bytes, "feature_bytes": feature_bytes, "smoke_output_bytes_total": sum(p.stat().st_size for p in out.rglob("*") if p.is_file())},
             "all_sessions_ok": True,
-            "note": "Pre-freeze Linux smoke measurement only: NOT_A_GATE, not an approval, never C1 corpus. Human must populate a fresh manifest with measured bytes, wire factor/headroom/disk caps and roles/window, then re-freeze; this command writes no manifest and no approval.",
+            "note": ("Pre-freeze Linux smoke measurement only: NOT_A_GATE, not an approval, never C1 corpus. Human must populate a fresh manifest with measured bytes, wire factor/headroom/disk caps and roles/window, then re-freeze; this command writes no manifest and no approval."
+                     + (f" {GATE_LOW_SPEC_PROFILE_NOTICE}" if profile == EVALUATION_PROFILE_LOW_SPEC else "")),
         }
         write_json(out / "gate-smoke-measurements.json", result)
         return result
     except Exception as exc:
         try:
             reason = _redact_text(f"{type(exc).__name__}: {exc}", peer.secrets)[0]
-            write_json(out / "gate-smoke-error.json", {"schema": GATE_SMOKE_SCHEMA, "gate_status": GATE_SMOKE_STATUS,
+            write_json(out / "gate-smoke-error.json", {"schema": GATE_SMOKE_SCHEMA, "gate_status": smoke_status_for_profile(profile),
+                                                         "evaluation_profile": profile, "profile_notice": _profile_notice(profile),
                                                          "final": False, "measured_only": True, "manifest_draft_sha256": manifest_sha,
                                                          "reason": reason[:2000], "peer_orchestration": peer.status(peer_cleanup)})
         except Exception:
@@ -2053,12 +2171,15 @@ def run_gate_capture(manifest_path: Path | str, approval_path: Path | str, plan_
     mp = Path(manifest_path)
     man = validate_gate_manifest(read_json(mp))
     man.pop("_validated_projection", None)
+    profile = evaluation_profile(man)
+    capture_status = capture_status_for_profile(profile)
     manifest_sha = sha256_file(mp)
     approval_sha = sha256_file(approval_path)
     preflight = preflight_gate(man, mp, approval_path, code_root, deploy_root, now=now, require_linux_host=True)
     pdir = Path(plan_dir)
     plan = read_json(pdir / "GATE-PLAN.json")
     _require(plan.get("schema") == GATE_PLAN_SCHEMA and plan.get("manifest_sha256") == manifest_sha, "plan does not belong to this frozen manifest SHA")
+    _require(plan.get("evaluation_profile", EVALUATION_PROFILE_STANDARD) == profile, "plan evaluation_profile differs from frozen manifest")
     for name in ("tunnel", "normal"):
         src = pdir / "schedules" / f"{name}-schedule.json"
         _require(src.is_file(), f"plan missing {name} schedule")
@@ -2088,7 +2209,7 @@ def run_gate_capture(manifest_path: Path | str, approval_path: Path | str, plan_
         started_at = now
     load_dir = capture_dir / "load"
     stop_event = threading.Event()
-    load_state = _load_monitor(load_dir, "gate", stop_event, sample_interval_s=5.0)
+    load_state = _load_monitor(load_dir, "gate", stop_event, sample_interval_s=5.0, profile=profile)
     selected: dict[str, tuple[Path, int, list[dict[str, Any]]]] = {}
     peer = _PeerRuntime(man, deploy_root, capture_dir)
     peer_summary: dict[str, Any] = {"ready": False}
@@ -2103,7 +2224,8 @@ def run_gate_capture(manifest_path: Path | str, approval_path: Path | str, plan_
         if not capture_dir.exists() or (capture_dir / "capture-summary.json").exists():
             return
         doc: dict[str, Any] = {
-            "schema": GATE_CAPTURE_SCHEMA, "gate_status": GATE_CAPTURE_STATUS, "run_id": man["run_id"],
+            "schema": GATE_CAPTURE_SCHEMA, "gate_status": capture_status, "run_id": man["run_id"],
+            "evaluation_profile": profile, "profile_notice": _profile_notice(profile),
             "manifest_sha256": manifest_sha, "approval_sha256": approval_sha, "final": False,
             "host_load": load_summary, "peer": peer_summary, "reason": reason,
         }
@@ -2207,7 +2329,8 @@ def run_gate_capture(manifest_path: Path | str, approval_path: Path | str, plan_
         summary = _assemble_success(capture_dir, man, manifest_sha, approval_sha,
                                     {"tunnel": t_sched, "normal": n_sched}, selected, load_summary, preflight,
                                     _iso(started_at), _iso(ended_at), peer=peer_summary)
-        return {"gate_status": GATE_CAPTURE_STATUS, "capture_dir": str(capture_dir), "summary": summary}
+        return {"gate_status": capture_status, "evaluation_profile": profile,
+                "profile_notice": _profile_notice(profile), "capture_dir": str(capture_dir), "summary": summary}
     except Exception as exc:
         write_failure_summary("capture_failed_fail_closed", f"{type(exc).__name__}: {exc}")
         raise
@@ -2256,7 +2379,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(res, indent=2)); return 0
         if args.cmd == "smoke":
             res = run_gate_smoke(args.manifest_draft, args.deploy_root, args.out, args.code_root, sessions_per_profile=args.sessions_per_profile)
-            print(json.dumps({"gate_status": res["gate_status"], "out": str(Path(args.out).resolve()), "recommended_manifest_fields": res["recommended_manifest_fields"], "sessions_per_profile": res["sessions_per_profile"], "note": res["note"]}, indent=2)); return 0
+            print(json.dumps({"gate_status": res["gate_status"], "evaluation_profile": res["evaluation_profile"], "profile_notice": res.get("profile_notice"), "out": str(Path(args.out).resolve()), "recommended_manifest_fields": res["recommended_manifest_fields"], "sessions_per_profile": res["sessions_per_profile"], "note": res["note"]}, indent=2)); return 0
         raise C1Error("unknown command")
     except C1Error as e:
         print(f"C1_ERROR: {e}", file=sys.stderr); return 2

@@ -43,6 +43,9 @@ from .capture import (
 from .common import (
     C1Error,
     DEFAULT_SEED,
+    EVALUATION_PROFILE_LOW_SPEC,
+    EVALUATION_PROFILE_STANDARD,
+    EVALUATION_PROFILES,
     GATE_STATUS_NONGATE,
     JsonlStreamWriter,
     NORMAL_PROFILES,
@@ -432,6 +435,9 @@ def verify_evaluator_files(man: dict[str, Any], package_parent: Path | str) -> d
 # Host/load snapshots (no secrets, no cmdline/environ reads)
 
 MEM_AVAILABLE_MIN_BYTES = 4 * 1024 * 1024 * 1024  # keep >= 4 GiB available at peak
+LOW_SPEC_MEM_AVAILABLE_MIN_BYTES = 1 * 1024 * 1024 * 1024  # low-spec host floor (>= 1 GiB available)
+LOW_SPEC_ROOT_FREE_MIN_BYTES = 8 * 1024 * 1024 * 1024     # low-spec load-policy reserve floor (>= 8 GiB free)
+LOW_SPEC_START_FREE_MIN_BYTES = 10 * 1024 * 1024 * 1024   # low-spec pre-capture free disk floor (>= 10 GiB free)
 FORBIDDEN_PROC_SUBSTRINGS = ("bench-lab", "bench_lab", "benchlab", "lingran-bench")
 HOST_CPU_BUSY_ABORT_PERCENT = 85.0
 
@@ -558,9 +564,17 @@ def host_snapshot(label: str) -> dict[str, Any]:
     }
 
 
-def host_load_limits(ncpu: int) -> dict[str, Any]:
-    """Predeclared host-load fail-closed thresholds (documented in manifest/report)."""
+def host_load_limits(ncpu: int, profile: str = EVALUATION_PROFILE_STANDARD) -> dict[str, Any]:
+    """Predeclared host-load fail-closed thresholds (documented in manifest/report).
+
+    Profiles change only the host resource floors. The standard profile keeps the
+    original 4 GiB available-memory and 25 GB root-reserve limits; low-spec uses
+    1 GiB and 8 GiB and is named explicitly on manifest/plan/capture/smoke artifacts.
+    """
+    if profile not in EVALUATION_PROFILES:
+        raise C1Error(f"unknown evaluation profile {profile!r}")
     n = max(1, int(ncpu))
+    low = profile == EVALUATION_PROFILE_LOW_SPEC
     return {
         "ncpu": n,
         "baseline": {
@@ -572,8 +586,8 @@ def host_load_limits(ncpu: int) -> dict[str, Any]:
             "loadavg1_max": max(2.0, 0.75 * n),
             "psi_some_avg10_max": {"cpu": 10.0, "io": 20.0, "memory": 10.0},
         },
-        "mem_available_min_bytes": MEM_AVAILABLE_MIN_BYTES,
-        "root_free_min_bytes": RESERVE_BYTES,
+        "mem_available_min_bytes": LOW_SPEC_MEM_AVAILABLE_MIN_BYTES if low else MEM_AVAILABLE_MIN_BYTES,
+        "root_free_min_bytes": LOW_SPEC_ROOT_FREE_MIN_BYTES if low else RESERVE_BYTES,
     }
 
 
@@ -654,15 +668,16 @@ def preflight_ncpu_matches(man: dict[str, Any], snap: Any) -> bool:
     return bool(type(expected) is int and isinstance(snap, dict) and type(snap.get("ncpu")) is int and snap["ncpu"] == expected)
 
 
-def evaluate_host_load_baseline(snapshot: Any, ncpu: int | None = None) -> dict[str, Any]:
+def evaluate_host_load_baseline(snapshot: Any, ncpu: int | None = None, profile: str = EVALUATION_PROFILE_STANDARD) -> dict[str, Any]:
     n = int(ncpu or (snapshot.get("ncpu") if isinstance(snapshot, dict) else None) or os.cpu_count() or 1)
-    limits = host_load_limits(n)
+    limits = host_load_limits(n, profile)
     return {"ncpu": n, "limits": limits, "anomalies": _common_host_anomalies(snapshot, "before", limits, True)}
 
 
-def evaluate_host_load_phase(before: Any, samples: list[Any], after: Any, ncpu: int, check_baseline: bool = True) -> dict[str, Any]:
+def evaluate_host_load_phase(before: Any, samples: list[Any], after: Any, ncpu: int, check_baseline: bool = True,
+                             profile: str = EVALUATION_PROFILE_STANDARD) -> dict[str, Any]:
     """Pure host-load evaluator over before/during/after snapshots; any anomaly fails closed."""
-    limits = host_load_limits(ncpu)
+    limits = host_load_limits(ncpu, profile)
     anomalies: list[dict[str, Any]] = []
     anomalies.extend(_common_host_anomalies(before, "before", limits, bool(check_baseline)))
     prev = before
@@ -694,10 +709,13 @@ def evaluate_host_load_phase(before: Any, samples: list[Any], after: Any, ncpu: 
             "cpu_util_percent_before_to_after": agg["busy_percent"]}
 
 
-def _load_monitor(load_dir: Path, phase: str, stop_event: threading.Event, sample_interval_s: float = 5.0) -> dict[str, Any]:
+def _load_monitor(load_dir: Path, phase: str, stop_event: threading.Event, sample_interval_s: float = 5.0,
+                  profile: str = EVALUATION_PROFILE_STANDARD) -> dict[str, Any]:
     """Background sampler. Every evaluation uses before/during/after checks and fails closed."""
+    if profile not in EVALUATION_PROFILES:
+        raise C1Error(f"unknown evaluation profile {profile!r}")
     load_dir.mkdir(parents=True, exist_ok=True)
-    state: dict[str, Any] = {"snapshots": [], "anomalies": [], "sample_errors": [], "lock": threading.Lock(), "stop": stop_event}
+    state: dict[str, Any] = {"snapshots": [], "anomalies": [], "sample_errors": [], "lock": threading.Lock(), "stop": stop_event, "profile": profile}
     before = host_snapshot(f"before-{phase}")
     write_json(load_dir / f"before-{phase}.json", before)
     state["before"] = before
@@ -719,7 +737,7 @@ def _load_monitor(load_dir: Path, phase: str, stop_event: threading.Event, sampl
             snap = host_snapshot(f"during-{phase}")
             with state["lock"]:
                 prior = list(state["snapshots"])
-                ev = evaluate_host_load_phase(before, prior, snap, ncpu, check_baseline=True)
+                ev = evaluate_host_load_phase(before, prior, snap, ncpu, check_baseline=True, profile=profile)
                 state["snapshots"].append(snap)
                 # A later successful snapshot recomputes anomalies from snapshots only; retain
                 # structured fail-closed anomalies for every earlier transient monitor error.
@@ -762,7 +780,8 @@ def _finish_load(state: dict[str, Any], load_dir: Path, phase: str, stop_flag: b
         snaps = list(state["snapshots"])
         sample_errors = list(state.get("sample_errors", []))
         ncpu = int(state.get("ncpu") or before.get("ncpu") or os.cpu_count() or 1)
-    evaluation = evaluate_host_load_phase(before, snaps, after, ncpu, check_baseline=True)
+    profile = state.get("profile", EVALUATION_PROFILE_STANDARD)
+    evaluation = evaluate_host_load_phase(before, snaps, after, ncpu, check_baseline=True, profile=profile)
     anomalies = list(evaluation["anomalies"])
     # Preserve monitor failures even if a later successful snapshot recomputed anomalies.
     for entry in sample_errors:

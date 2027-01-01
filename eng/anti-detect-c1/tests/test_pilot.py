@@ -398,6 +398,34 @@ class PilotTests(unittest.TestCase):
         unavailable = fake_host_snapshot(); unavailable["psi"]["available"] = False
         self.assertIn("psi_unavailable", {a["kind"] for a in P.evaluate_host_load_baseline(unavailable, 4)["anomalies"]})
 
+    def test_low_spec_profile_thresholds_are_explicit_and_fail_closed(self):
+        standard = P.host_load_limits(4)
+        self.assertEqual(standard["mem_available_min_bytes"], 4 * 1024 ** 3)
+        self.assertEqual(standard["root_free_min_bytes"], 25_000_000_000)
+        low = P.host_load_limits(4, "low-spec")
+        self.assertEqual(low["mem_available_min_bytes"], 1 * 1024 ** 3)
+        self.assertEqual(low["root_free_min_bytes"], 8 * 1024 ** 3)
+        self.assertEqual(low["baseline"], standard["baseline"])
+        self.assertEqual(low["during"], standard["during"])
+        self.assertEqual(low["ncpu"], 4)
+        self.assertEqual(P.host_load_limits(2, "low-spec")["during"]["loadavg1_max"], 2.0)
+        with self.assertRaises(P.C1Error):
+            P.host_load_limits(4, "tiny")
+        small = fake_host_snapshot(mem_avail=1_100_000_000, root_free=9_000_000_000)
+        self.assertEqual(P.evaluate_host_load_baseline(small, 4, profile="low-spec")["anomalies"], [])
+        std_kinds = {a["kind"] for a in P.evaluate_host_load_baseline(small, 4)["anomalies"]}
+        self.assertIn("low_mem_available", std_kinds)
+        self.assertIn("root_free_below_reserve", std_kinds)
+        too_small = fake_host_snapshot(mem_avail=1 * 1024 ** 3 - 1, root_free=8 * 1024 ** 3 - 1)
+        low_kinds = {a["kind"] for a in P.evaluate_host_load_baseline(too_small, 4, profile="low-spec")["anomalies"]}
+        self.assertIn("low_mem_available", low_kinds)
+        self.assertIn("root_free_below_reserve", low_kinds)
+        before = fake_host_snapshot(cpu_total=1000, cpu_idle=800, mem_avail=1_100_000_000, root_free=9_000_000_000)
+        during = fake_host_snapshot(cpu_total=1500, cpu_idle=1250, mem_avail=1_100_000_000, root_free=9_000_000_000)
+        after = fake_host_snapshot(cpu_total=2000, cpu_idle=1700, mem_avail=1_100_000_000, root_free=9_000_000_000)
+        self.assertEqual(P.evaluate_host_load_phase(before, [during], after, 4, profile="low-spec")["anomalies"], [])
+        self.assertIn("low_mem_available", {a["kind"] for a in P.evaluate_host_load_phase(before, [during], after, 4)["anomalies"]})
+
     def test_host_load_phase_clean_and_anomalies_including_after(self):
         before = fake_host_snapshot(cpu_total=1000, cpu_idle=800)
         s1 = fake_host_snapshot(cpu_total=1500, cpu_idle=1250)

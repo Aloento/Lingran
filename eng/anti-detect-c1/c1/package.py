@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .common import (
-    C1Error, CANDIDATES_PRIMARY, FEATURE_VERSION, NORMAL_PROFILES, WORKLOADS,
+    C1Error, CANDIDATES_PRIMARY, EVALUATION_PROFILE_STANDARD, FEATURE_VERSION, NORMAL_PROFILES, WORKLOADS,
     canonical_json, feature_window_us_for_workload, read_json, read_jsonl, sha256_file,
     sha256_text, utc_now, write_json, write_jsonl,
 )
@@ -34,6 +34,7 @@ from .gate import (
     GATE_CAPTURE_SCHEMA, GATE_CAPTURE_STATUS, GATE_DRAIN_S, GATE_EVALUATOR_CRITICAL_FILES,
     GATE_MANIFEST_SCHEMA, GATE_PACKAGE_STATUS, GATE_REQUIRED_CANDIDATES,
     GATE_REQUIRED_WORKLOADS, GATE_SESSION_SCHEMA, _parse_utc, _is_int, _is_num, _require,
+    capture_status_for_profile, evaluation_profile, _profile_notice,
     validate_gate_approval, validate_gate_manifest, verify_gate_artifacts,
     verify_gate_code_freeze,
 )
@@ -167,6 +168,8 @@ def validate_gate_capture(man: dict[str, Any], manifest_path: Path | str, approv
                           load_features: bool = False) -> dict[str, Any]:
     """Fail-closed validation of a captured release-gate candidate corpus."""
     mp = Path(manifest_path); cap = Path(capture_dir)
+    profile = evaluation_profile(man)
+    expected_capture_status = capture_status_for_profile(profile)
     manifest_sha = sha256_file(mp); approval_sha = sha256_file(approval_path)
     approval = read_json(approval_path)
     validate_gate_approval(man, manifest_sha, approval, check_now=False)
@@ -179,7 +182,8 @@ def validate_gate_capture(man: dict[str, Any], manifest_path: Path | str, approv
     summary_path = cap / "capture-summary.json"; ledger_path = cap / "capture-ledger.json"
     _require(summary_path.is_file() and ledger_path.is_file(), "capture-summary.json/capture-ledger.json missing")
     summary = read_json(summary_path); ledger = read_json(ledger_path)
-    _require(summary.get("schema") == GATE_CAPTURE_SCHEMA and summary.get("gate_status") == GATE_CAPTURE_STATUS, "capture-summary schema/status invalid")
+    _require(summary.get("schema") == GATE_CAPTURE_SCHEMA and summary.get("gate_status") == expected_capture_status, "capture-summary schema/status invalid for manifest evaluation_profile")
+    _require(summary.get("evaluation_profile", EVALUATION_PROFILE_STANDARD) == profile, "capture-summary evaluation_profile differs from manifest")
     _require(summary.get("final") is True, "capture summary is not final/complete")
     _require(summary.get("run_id") == man["run_id"] and summary.get("manifest_sha256") == manifest_sha and summary.get("approval_sha256") == approval_sha,
              "capture summary manifest/approval/run mismatch")
@@ -192,7 +196,8 @@ def validate_gate_capture(man: dict[str, Any], manifest_path: Path | str, approv
     win = approval["granted_window_utc"]
     ws = _parse_utc(win["start"], "granted window start"); we = _parse_utc(win["end"], "granted window end")
     _require(ws <= started and ended <= we, "capture timestamps fall outside granted window")
-    _require(ledger.get("schema") == GATE_CAPTURE_SCHEMA + "-ledger" and ledger.get("gate_status") == GATE_CAPTURE_STATUS, "capture-ledger schema/status invalid")
+    _require(ledger.get("schema") == GATE_CAPTURE_SCHEMA + "-ledger" and ledger.get("gate_status") == expected_capture_status, "capture-ledger schema/status invalid for manifest evaluation_profile")
+    _require(ledger.get("evaluation_profile", EVALUATION_PROFILE_STANDARD) == profile, "capture-ledger evaluation_profile differs from manifest")
     _require(ledger.get("manifest_sha256") == manifest_sha and ledger.get("approval_sha256") == approval_sha and ledger.get("run_id") == man["run_id"], "capture ledger manifest/approval/run mismatch")
     t_sched_path = cap / "schedules" / "tunnel-schedule.json"; n_sched_path = cap / "schedules" / "normal-schedule.json"
     _require(t_sched_path.is_file() and n_sched_path.is_file(), "capture schedules missing")
@@ -207,7 +212,8 @@ def validate_gate_capture(man: dict[str, Any], manifest_path: Path | str, approv
     _require(isinstance(entries, list) and len(entries) == len(rows_by_sid), f"capture ledger session count {len(entries) if isinstance(entries, list) else None} != schedule {len(rows_by_sid)}")
     by_sid: dict[str, dict[str, Any]] = {}
     for ent in entries:
-        _require(isinstance(ent, dict) and ent.get("schema") == GATE_SESSION_SCHEMA and ent.get("gate_status") == GATE_CAPTURE_STATUS, "capture ledger session schema/status invalid")
+        _require(isinstance(ent, dict) and ent.get("schema") == GATE_SESSION_SCHEMA and ent.get("gate_status") == expected_capture_status, "capture ledger session schema/status invalid for manifest evaluation_profile")
+        _require(ent.get("evaluation_profile", EVALUATION_PROFILE_STANDARD) == profile, "capture ledger session evaluation_profile differs from manifest")
         sid = ent.get("session_id")
         _require(sid in rows_by_sid and sid not in by_sid, "capture ledger unknown/duplicate session_id")
         row = rows_by_sid[sid]
@@ -302,6 +308,7 @@ def validate_gate_capture(man: dict[str, Any], manifest_path: Path | str, approv
                 tail_total += max(0, c["packets_received_by_filter"] - c["packets_dropped_by_kernel"] - c["packets_captured"])
     result = {
         "ok": True, "manifest_sha256": manifest_sha, "approval_sha256": approval_sha,
+        "evaluation_profile": profile, "profile_notice": _profile_notice(profile),
         "capture_summary_sha256": sha256_file(summary_path), "capture_ledger_sha256": sha256_file(ledger_path),
         "features_sha256": sha256_file(fpath), "tunnel_schedule_sha256": sha256_file(t_sched_path),
         "normal_schedule_sha256": sha256_file(n_sched_path), "code_freeze": code_info, "artifacts": art_info,
@@ -391,6 +398,7 @@ def build_gate_packages(manifest_path: Path | str, approval_path: Path | str, ca
     custody_check = _validate_custody_package_files(out, holdout, devids, ledger_by_sid, custodian_key_hex)
     attestation = {
         "schema": GATE_PACKAGE_ATTESTATION_SCHEMA, "gate_status": GATE_PACKAGE_STATUS,
+        "evaluation_profile": evaluation_profile(man), "profile_notice": _profile_notice(evaluation_profile(man)),
         "verdict": "NOT_A_VERDICT_AWAIT_PRIMARY_EVALUATION_AND_INDEPENDENT_R1_R2",
         "created_at_utc": utc_now(), "run_id": man["run_id"],
         "manifest_sha256": validation["manifest_sha256"], "approval_sha256": validation["approval_sha256"],
@@ -420,6 +428,7 @@ def build_gate_packages(manifest_path: Path | str, approval_path: Path | str, ca
             files[rel] = {"sha256": sha256_file(p), "bytes": p.stat().st_size}
     release_manifest = {
         "schema": GATE_PACKAGE_MANIFEST_SCHEMA, "gate_status": GATE_PACKAGE_STATUS,
+        "evaluation_profile": evaluation_profile(man), "profile_notice": _profile_notice(evaluation_profile(man)),
         "created_at_utc": utc_now(), "run_id": man["run_id"], "manifest_sha256": validation["manifest_sha256"],
         "approval_sha256": validation["approval_sha256"], "files": files,
         "file_table_sha256": sha256_text(canonical_json(files)),
@@ -436,6 +445,7 @@ def verify_gate_package(package_dir: Path | str, manifest_path: Path | str, appr
     """Independently verify package file hashes, custody privacy and capture binding."""
     pkg = Path(package_dir); mp = Path(manifest_path)
     man = validate_gate_manifest(read_json(mp)); man.pop("_validated_projection", None)
+    profile = evaluation_profile(man)
     manifest_sha = sha256_file(mp); approval_sha = sha256_file(approval_path)
     approval = read_json(approval_path)
     validate_gate_approval(man, manifest_sha, approval, check_now=False)
@@ -445,6 +455,7 @@ def verify_gate_package(package_dir: Path | str, manifest_path: Path | str, appr
     _require(rel_path.is_file(), "GATE-PACKAGE-MANIFEST.json missing")
     rel = read_json(rel_path)
     _require(rel.get("schema") == GATE_PACKAGE_MANIFEST_SCHEMA and rel.get("gate_status") == GATE_PACKAGE_STATUS, "package manifest schema/status invalid")
+    _require(rel.get("evaluation_profile", EVALUATION_PROFILE_STANDARD) == profile, "package manifest evaluation_profile differs from manifest")
     _require(rel.get("manifest_sha256") == manifest_sha and rel.get("approval_sha256") == approval_sha and rel.get("run_id") == man["run_id"], "package manifest binding mismatch")
     files = rel.get("files") or {}
     _require(files and rel.get("file_table_sha256") == sha256_text(canonical_json(files)), "package file table digest mismatch")
@@ -457,6 +468,7 @@ def verify_gate_package(package_dir: Path | str, manifest_path: Path | str, appr
     _require(sha256_file(pkg / "GATE-PACKAGE-ATTESTATION.json") == rel.get("attestation_sha256"), "attestation hash mismatch")
     att = read_json(pkg / "GATE-PACKAGE-ATTESTATION.json")
     _require(att.get("schema") == GATE_PACKAGE_ATTESTATION_SCHEMA and att.get("gate_status") == GATE_PACKAGE_STATUS, "attestation schema/status invalid")
+    _require(att.get("evaluation_profile", EVALUATION_PROFILE_STANDARD) == profile, "attestation evaluation_profile differs from manifest")
     _require(att.get("manifest_sha256") == manifest_sha and att.get("approval_sha256") == approval_sha, "attestation manifest/approval binding mismatch")
     custody = read_json(pkg / "PACKAGE-MANIFEST.json")
     _require(custody.get("gate_status") == GATE_PACKAGE_STATUS and custody.get("custodian_bundle_encrypted") is True and custody.get("label_strip_check", {}).get("ok") is True, "custody manifest gate/encryption/label-strip invalid")
@@ -511,6 +523,7 @@ def verify_gate_package(package_dir: Path | str, manifest_path: Path | str, appr
     counts = att.get("counts", {})
     _require(counts.get("sessions") == len(dev_ids_expected) + len(holdout_ids_expected), "attestation session count differs from package rows")
     return {"ok": True, "gate_status": GATE_PACKAGE_STATUS, "capture_reverified": capture_reverified,
+            "evaluation_profile": profile, "profile_notice": _profile_notice(profile),
             "manifest_sha256": manifest_sha, "approval_sha256": approval_sha,
             "code_freeze": code_info, "artifacts": art_info, "custody_package_check": custody_check,
             "corpus_tier": att.get("corpus_tier"), "counts": counts,

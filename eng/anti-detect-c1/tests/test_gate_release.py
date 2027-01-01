@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import platform as py_platform
+import re
 import subprocess
 import sys
 import tempfile
@@ -32,11 +33,12 @@ from c1.features import FEATURE_NAMES
 from c1.gate import (
     GATE_APPROVAL_DECISION, GATE_APPROVAL_SCHEMA, GATE_BPF_TEMPLATE, GATE_CANDIDATE_STATUS,
     GATE_CAPTURE_SCHEMA, GATE_CAPTURE_STATUS, GATE_DRAIN_S, GATE_MANIFEST_SCHEMA, GATE_PLAN_SCHEMA, GATE_SESSION_SCHEMA,
-    GATE_SMOKE_SCHEMA, GATE_SMOKE_STATUS,
+    GATE_LOW_SPEC_CAPTURE_STATUS, GATE_LOW_SPEC_PLAN_STATUS, GATE_LOW_SPEC_PROFILE_NOTICE,
+    GATE_LOW_SPEC_SMOKE_STATUS, GATE_SMOKE_SCHEMA, GATE_SMOKE_STATUS,
     MacvlanClient, _PeerRuntime, _aggregate_smoke_measurements, _cleanup_generated_paths,
     _execute_block_with_retry, _generate_peer_assets, _issue_s2_token, _managed_harness_env,
     _peer_probe_tcp_ready, _peer_probe_udp_ready, _peer_stop_cleanup_ok,
-    _resolved_candidate_env, evaluator_file_entries,
+    _resolved_candidate_env, _s2_cover_listener_port, evaluator_file_entries,
     host_load_limits, plan_gate_capture, validate_gate_approval, validate_gate_manifest,
     validate_gate_smoke_manifest, run_gate_smoke,
     run_gate_capture,
@@ -488,19 +490,27 @@ class GateReleaseTests(unittest.TestCase):
         with self.assertRaises(C1Error):
             prepare_redteam_handoff(pkg, self.tmp / "handoff", model_dir=model)  # refuse overwrite
 
-    def _make_capture_fixture(self) -> tuple[Path, Path, dict, dict]:
+    def _make_capture_fixture(self, *, low_spec: bool = False) -> tuple[Path, Path, dict, dict]:
         """Full ledger/capture/feature files for a small schedule; schedule minima check is patched."""
-        mp = self.tmp / "fixture-manifest.json"; write_json(mp, self.man)
+        man = copy.deepcopy(self.man)
+        if low_spec:
+            man["evaluation_profile"] = "low-spec"
+            man["runtime"]["host_load_policy"] = host_load_limits(int(man["platform"]["cpu_count"]), "low-spec")
+        suffix = "-low" if low_spec else ""
+        mp = self.tmp / f"fixture-manifest{suffix}.json"; write_json(mp, man)
         msha = sha256_file(mp)
-        appr = make_approval(msha, self.man["approval_request"]["scope"])
-        ap = self.tmp / "fixture-approval.json"; write_json(ap, appr)
+        appr = make_approval(msha, man["approval_request"]["scope"])
+        ap = self.tmp / f"fixture-approval{suffix}.json"; write_json(ap, appr)
         asha = sha256_file(ap)
-        t = make_tunnel_schedule(self.man["run_id"], rounds=1, per_cell_per_round=2, seed=1)
-        n = make_normal_schedule(self.man["run_id"], total=50, rounds=10, seed=1)
-        cap = self.tmp / "fixture-capture"; (cap / "schedules").mkdir(parents=True)
+        t = make_tunnel_schedule(man["run_id"], rounds=1, per_cell_per_round=2, seed=1)
+        n = make_normal_schedule(man["run_id"], total=50, rounds=10, seed=1)
+        cap = self.tmp / f"fixture-capture{suffix}"; (cap / "schedules").mkdir(parents=True)
         write_json(cap / "schedules/tunnel-schedule.json", t)
         write_json(cap / "schedules/normal-schedule.json", n)
-        pool = self.man["platform"]["ipv4_pool"]
+        pool = man["platform"]["ipv4_pool"]
+        status = GATE_LOW_SPEC_CAPTURE_STATUS if low_spec else GATE_CAPTURE_STATUS
+        eval_profile = "low-spec" if low_spec else "standard"
+        notice = GATE_LOW_SPEC_PROFILE_NOTICE if low_spec else None
         entries = []
         feat_rows_by_sid = {}
         sec = 0
@@ -516,19 +526,19 @@ class GateReleaseTests(unittest.TestCase):
             end_dt = start_dt + __import__("datetime").timedelta(seconds=max(1, dur))
             ip = pool[idx % len(pool)]
             ns = f"c1g-fixture{idx:04d}"
-            bpf = GATE_BPF_TEMPLATE.format(client_ip=ip, peer_host=self.man["path"]["peer_host"])
+            bpf = GATE_BPF_TEMPLATE.format(client_ip=ip, peer_host=man["path"]["peer_host"])
             feat = {"session_id": sid, "extractor_version": "c1-shape-v1", "feature_names_sha256": FEATURE_NAMES_SHA256,
                     "features": [0.0] * len(FEATURE_NAMES)}
             validate_feature_row(feat)
             feature_sha = sha256_text(canonical_json(feat) + "\n")
             rec = {
-                "schema": GATE_SESSION_SCHEMA, "gate_status": GATE_CAPTURE_STATUS, "run_id": self.man["run_id"],
+                "schema": GATE_SESSION_SCHEMA, "gate_status": status, "evaluation_profile": eval_profile, "run_id": man["run_id"],
                 "session_id": sid, "kind": row["kind"], "label": row["label"], "candidate": row["candidate"], "workload": row["workload"],
                 "profile": row["profile"], "round": row["round"], "split": row["split"], "dev_group": row["dev_group"],
                 "order_in_block": row["order_in_block"], "capture_seed": row["capture_seed"],
                 "ok": True, "failure_class": None, "errors": [],
                 "topology": {"ns": ns, "iface": "c1mfix", "isolation": "per_session_netns", "vantage": "client_edge_macvlan",
-                             "client_ip": ip, "peer_host": self.man["path"]["peer_host"], "uplink": "eth0", "prefix_len": 24},
+                             "client_ip": ip, "peer_host": man["path"]["peer_host"], "uplink": "eth0", "prefix_len": 24},
                 "bpf_filter": bpf, "candidate_fresh_process": True if row["kind"] == "tunnel" else None,
                 "capture": {"snaplen": 96, "buffer_kib": 4096, "post_worker_drain_s": GATE_DRAIN_S,
                             "packets_captured": 100, "packets_received_by_filter": 100, "packets_dropped_by_kernel": 0,
@@ -552,12 +562,14 @@ class GateReleaseTests(unittest.TestCase):
             entries.append(ent); feat_rows_by_sid[sid] = feat
         feat_path = cap / "features/all.jsonl"
         write_jsonl(feat_path, [feat_rows_by_sid[e["session_id"]] for e in entries])
-        ledger = {"schema": GATE_CAPTURE_SCHEMA + "-ledger", "gate_status": GATE_CAPTURE_STATUS, "run_id": self.man["run_id"],
+        ledger = {"schema": GATE_CAPTURE_SCHEMA + "-ledger", "gate_status": status, "evaluation_profile": eval_profile,
+                  "profile_notice": notice, "run_id": man["run_id"],
                   "manifest_sha256": msha, "approval_sha256": asha,
                   "tunnel_schedule_sha256": sha256_file(cap / "schedules/tunnel-schedule.json"),
                   "normal_schedule_sha256": sha256_file(cap / "schedules/normal-schedule.json"), "sessions": entries}
         write_json(cap / "capture-ledger.json", ledger)
-        summary = {"schema": GATE_CAPTURE_SCHEMA, "gate_status": GATE_CAPTURE_STATUS, "run_id": self.man["run_id"],
+        summary = {"schema": GATE_CAPTURE_SCHEMA, "gate_status": status, "evaluation_profile": eval_profile,
+                   "profile_notice": notice, "run_id": man["run_id"],
                    "manifest_sha256": msha, "approval_sha256": asha,
                    "started_at_utc": "2027-01-02T01:00:00Z", "ended_at_utc": "2027-01-02T06:00:00Z", "final": True,
                    "schedules": {"tunnel": "schedules/tunnel-schedule.json", "normal": "schedules/normal-schedule.json"},
@@ -723,7 +735,12 @@ class GateReleaseTests(unittest.TestCase):
             assets = _generate_peer_assets(self.man, self.deploy, openssl_bin="fake-openssl")
             self.assertGreaterEqual(len(calls), 4)
             s2_cfg = read_json(self.deploy / "config/s2-server.json")
-            self.assertEqual(s2_cfg["quicStream"]["profile"], "http3Exit")
+            self.assertEqual(s2_cfg["listeners"][0]["port"], _s2_cover_listener_port(self.man))
+            self.assertNotEqual(s2_cfg["listeners"][0]["port"], s2_cfg["quicStream"]["port"])
+            self.assertNotIn(s2_cfg["listeners"][0]["port"], {18443, 18444, 19444})
+            self.assertEqual(s2_cfg["quicStream"]["profile"], "streamCoreV1")
+            self.assertIs(s2_cfg["quicStream"]["tcpFallback"], True)
+            self.assertNotIn("http3Exit", json.dumps(s2_cfg))
             self.assertEqual(s2_cfg["quicStream"]["allow"], [{"cidr": "203.0.113.10/32", "ports": [18443]}])
             self.assertEqual(s2_cfg["certificate"]["privateKey"]["path"], str((self.deploy / "runtime/pki/key.pem").resolve()))
             self.assertEqual(s2_cfg["quicStream"]["tokenStoreDirectory"], str((self.deploy / "runtime/s2-tokens").resolve()))
@@ -731,7 +748,8 @@ class GateReleaseTests(unittest.TestCase):
             self.assertEqual(cli_cfg["nodes"][0]["endpoint"], "https://203.0.113.10:19443/")
             self.assertEqual(cli_cfg["nodes"][0]["credential"], {"kind": "environment", "name": "LINGRAN_C1_TOKEN"})
             self.assertEqual(cli_cfg["localProxy"]["port"], 1080)
-            self.assertEqual(cli_cfg["quicStream"]["lookProfile"], "u2Look")
+            self.assertEqual(cli_cfg["quicStream"], {"profile": "streamCoreV1", "tcpFallback": True})
+            self.assertNotIn("u2Look", json.dumps(cli_cfg))
             u2_toml = (self.deploy / "config/u2-yamabiko.toml").read_text(encoding="utf-8")
             self.assertIn('exits = ["c1=203.0.113.10:19444"]', u2_toml)
             self.assertIn('socks-listen = "127.0.0.1:1080"', u2_toml)
@@ -800,7 +818,7 @@ class GateReleaseTests(unittest.TestCase):
             elif name == "u2-server":
                 log_path.write_text("READY password=" + str((env or {}).get("TSUBASA_PASSWORD", "")) + "\n", encoding="utf-8")
             else:
-                log_path.write_text("READY serve: listening http3Exit\n", encoding="utf-8")
+                log_path.write_text("serve: listening\nprofile: streamCoreV1\nstreamcore: alpn=ts1-streamcore/1 tls=TLS 1.3\ntcp-fallback: carrier=T1/TLS-TCP alpn=ts1-tls-tcp/1\n", encoding="utf-8")
             fp = FakeProc(name, log_path); spawned.append((name, fp)); rt.procs.append((name, fp)); return fp
         rt._spawn = fake_spawn
         token_meta = {"token_issued": True, "token_value_recorded": False, "store_path": "runtime/s2-tokens"}
@@ -809,10 +827,12 @@ class GateReleaseTests(unittest.TestCase):
              mock.patch("c1.gate._probe_tcp_ready", return_value=True), \
              mock.patch("c1.gate._probe_udp_ready", return_value=True), \
              mock.patch("c1.gate._wait_log_regex", return_value=True), \
-             mock.patch("c1.gate._wait_peer_udp_bound", return_value=True):
+             mock.patch("c1.gate._wait_peer_udp_bound", return_value=True), \
+             mock.patch("c1.gate._wait_peer_tcp_bound", return_value=True):
             rt.start()
         self.assertTrue(rt.status()["ready"])
         self.assertEqual(set(rt.readiness), {"target", "s2", "u2"})
+        self.assertTrue(rt.readiness["s2"]["tcp_fallback_bound"])
         # privacy-scan: allow-next-line secret.assignment reason="Synthetic fake token fixture value used only in offline unit tests; not a credential"
         self.assertEqual(rt.candidate_env("S2"), {"LINGRAN_C1_TOKEN": "token-secret-X"})
         u2_env = rt.candidate_env("U2"); self.assertEqual(set(u2_env), {"TSUBASA_PASSWORD"}); self.assertTrue(u2_env["TSUBASA_PASSWORD"])
@@ -927,6 +947,7 @@ class GateReleaseTests(unittest.TestCase):
     def _fake_gate_session(man, row, ip, out_dir, ctx, peer_runtime=None):
         return {"session_id": row["session_id"], "kind": row["kind"], "profile": row.get("profile"),
                 "candidate": row.get("candidate"), "workload": row.get("workload"), "ok": True, "failure_class": None, "errors": [],
+                "evaluation_profile": man.get("evaluation_profile", "standard"),
                 "worker": {"bytes_total": 1234}, "_feature_row": {"session_id": row["session_id"], "dummy": 1}}
 
     @staticmethod
@@ -935,9 +956,12 @@ class GateReleaseTests(unittest.TestCase):
         self_rt.readiness = {"target": {"tcp_probe_ok": True}, "s2": {"udp_bound": True}, "u2": {"udp_bound": True}}
         return self_rt
 
-    def _write_capture_inputs(self, name: str) -> tuple[Path, Path, Path, dict]:
+    def _write_capture_inputs(self, name: str, *, low_spec: bool = False) -> tuple[Path, Path, Path, dict]:
         man = copy.deepcopy(self.man)
         man["runtime"]["output_root"] = str((self.tmp / f"results-{name}").resolve())
+        if low_spec:
+            man["evaluation_profile"] = "low-spec"
+            man["runtime"]["host_load_policy"] = host_load_limits(int(man["platform"]["cpu_count"]), "low-spec")
         mp = self.tmp / f"manifest-{name}.json"; write_json(mp, man)
         ap = self.tmp / f"approval-{name}.json"
         write_json(ap, {"granted_window_utc": {"start": "2026-12-31T00:00:00Z", "end": "2027-01-03T00:00:00Z"}})
@@ -950,12 +974,13 @@ class GateReleaseTests(unittest.TestCase):
         write_json(pdir / "schedules" / "normal-schedule.json", n)
         write_json(pdir / "GATE-PLAN.json", {
             "schema": GATE_PLAN_SCHEMA, "manifest_sha256": sha256_file(mp),
+            "evaluation_profile": "low-spec" if low_spec else "standard",
             "tunnel_schedule_sha256": sha256_file(pdir / "schedules" / "tunnel-schedule.json"),
             "normal_schedule_sha256": sha256_file(pdir / "schedules" / "normal-schedule.json")})
         return mp, ap, pdir, man
 
-    def _capture_environment(self, name: str, *, fail_session=False, cleanup_result=None, stop_raises=False):
-        mp, ap, pdir, man = self._write_capture_inputs(name)
+    def _capture_environment(self, name: str, *, fail_session=False, cleanup_result=None, stop_raises=False, low_spec: bool = False):
+        mp, ap, pdir, man = self._write_capture_inputs(name, low_spec=low_spec)
         stack = contextlib.ExitStack()
         stack.enter_context(mock.patch("c1.gate.validate_gate_manifest", side_effect=lambda m: copy.deepcopy(m)))
         stack.enter_context(mock.patch("c1.gate.preflight_gate", return_value={"ok": True}))
@@ -1054,6 +1079,8 @@ class GateReleaseTests(unittest.TestCase):
 
         class FakeTopology:
             def __init__(self, tag, client_ip, prefix_len, gateway_ip, uplink):
+                if not re.fullmatch(r"[a-z0-9]{2,10}", tag):
+                    raise C1Error("invalid macvlan session tag")
                 self.ns = "c1-test-ns"; self.iface = "c1-test-if"
             def setup(self): pass
             def teardown(self): return {"errors": [], "remaining": []}
@@ -1115,10 +1142,13 @@ class GateReleaseTests(unittest.TestCase):
         self.assertEqual(bad["worker"]["bytes_total"], 0)
         self.assertEqual(bad["worker"]["worker_rc"], 3)
 
-    def _smoke_environment(self, name: str, *, cleanup_result=None, stop_raises=False):
+    def _smoke_environment(self, name: str, *, cleanup_result=None, stop_raises=False, low_spec: bool = False, root_free_bytes: int = 10 ** 12):
         deploy = self.tmp / f"smoke-deploy-{name}"; man = make_manifest(deploy)
         man["runtime"]["deploy_root"] = str(deploy.resolve())
         man["runtime"]["output_root"] = str((deploy / "results").resolve())
+        if low_spec:
+            man["evaluation_profile"] = "low-spec"
+            man["runtime"]["host_load_policy"] = host_load_limits(int(man["platform"]["cpu_count"]), "low-spec")
         mp = self.tmp / f"smoke-manifest-{name}.json"; write_json(mp, man)
         out = deploy / f"smoke-out-{name}"
         stack = contextlib.ExitStack()
@@ -1128,7 +1158,7 @@ class GateReleaseTests(unittest.TestCase):
         stack.enter_context(mock.patch("c1.gate.os.geteuid", create=True, return_value=0))
         stack.enter_context(mock.patch("c1.gate.verify_gate_code_freeze", return_value={"ok": True}))
         stack.enter_context(mock.patch("c1.gate.verify_gate_artifacts", return_value={"ok": True}))
-        stack.enter_context(mock.patch("c1.pilot.host_snapshot", return_value={"hostname": "c1-gate-host", "ncpu": 4, "root_disk": {"free_bytes": 10 ** 12}}))
+        stack.enter_context(mock.patch("c1.pilot.host_snapshot", return_value={"hostname": "c1-gate-host", "ncpu": 4, "root_disk": {"free_bytes": root_free_bytes}}))
         stack.enter_context(mock.patch("c1.gate.preflight_ncpu_matches", return_value=True))
         stack.enter_context(mock.patch("c1.gate.evaluate_host_load_baseline", return_value={"anomalies": []}))
         stack.enter_context(mock.patch("c1.gate._load_monitor", return_value=object()))
@@ -1173,6 +1203,150 @@ class GateReleaseTests(unittest.TestCase):
         err = read_json(out / "gate-smoke-error.json")
         self.assertFalse(err["final"]); self.assertIn("simulated smoke stop exception", err["reason"])
 
+
+    def test_low_spec_manifest_and_plan_are_distinct_non_original_c1(self) -> None:
+        low = copy.deepcopy(self.man)
+        low["evaluation_profile"] = "low-spec"
+        low["platform"]["cpu_count"] = 2
+        low["runtime"]["host_load_policy"] = host_load_limits(2, "low-spec")
+        validated = validate_gate_manifest(low)
+        projection = validated.pop("_validated_projection")
+        self.assertEqual(projection["tunnel_sessions"], 720)
+        standard = copy.deepcopy(low); standard.pop("evaluation_profile")
+        standard["runtime"]["host_load_policy"] = host_load_limits(2)
+        with self.assertRaisesRegex(C1Error, ">= 4"):
+            validate_gate_manifest(standard)
+        wrong_policy = copy.deepcopy(low)
+        wrong_policy["runtime"]["host_load_policy"] = host_load_limits(2)
+        with self.assertRaisesRegex(C1Error, "host_load_policy"):
+            validate_gate_manifest(wrong_policy)
+        for bad in ("tiny", "", None):
+            m = copy.deepcopy(low); m["evaluation_profile"] = bad
+            with self.assertRaisesRegex(C1Error, "evaluation_profile"):
+                validate_gate_manifest(m)
+        mp = self.tmp / "manifest-low-spec.json"; write_json(mp, low)
+        plan = plan_gate_capture(mp, self.tmp / "plan-low-spec")
+        self.assertEqual(plan["gate_status"], GATE_LOW_SPEC_PLAN_STATUS)
+        self.assertNotIn(plan["gate_status"], {"C1_GATE", "C1_GATE_PLAN_ONLY_AWAIT_APPROVAL_NOT_A_RESULT"})
+        self.assertEqual(plan["evaluation_profile"], "low-spec")
+        self.assertEqual(plan["profile_notice"], GATE_LOW_SPEC_PROFILE_NOTICE)
+        self.assertIn(GATE_LOW_SPEC_PROFILE_NOTICE, plan["note"])
+        t = read_json(self.tmp / "plan-low-spec/schedules/tunnel-schedule.json")
+        n = read_json(self.tmp / "plan-low-spec/schedules/normal-schedule.json")
+        info = _validate_schedules_against_manifest(low, t, n)
+        self.assertEqual(info["counts"], {"tunnel": 720, "normal": 30000})
+
+    def test_s2_readiness_requires_streamcore_and_t1_fallback_fail_closed(self) -> None:
+        def make_rt(name: str):
+            capture = self.tmp / name; capture.mkdir()
+            rt = _PeerRuntime(copy.deepcopy(self.man), self.deploy, capture)
+            class FakeProc:
+                def __init__(self):
+                    self.log_path = capture / "peer-s2-server.log"
+                    self.log_path.write_text("starting server\n", encoding="utf-8")
+                    self.proc = types.SimpleNamespace(pid=9001)
+                def alive(self): return True
+            rt._spawn = lambda *a, **kw: FakeProc()
+            return rt
+        rt = make_rt("s2-ready-a"); patterns = []
+        def log_ok(proc, pattern, timeout_s):
+            patterns.append(pattern); return True
+        with mock.patch("c1.gate._wait_log_regex", side_effect=log_ok), \
+             mock.patch("c1.gate._wait_peer_udp_bound", return_value=True), \
+             mock.patch("c1.gate._wait_peer_tcp_bound", return_value=True) as tcp:
+            rt._start_s2()
+        self.assertEqual(patterns, [r"serve:\s*listening", r"profile:\s*streamCoreV1",
+                                    r"streamcore:.*alpn=ts1-streamcore/1", r"tcp-fallback:\s*carrier=T1/TLS-TCP"])
+        tcp.assert_called_once()
+        self.assertEqual(rt.readiness["s2"]["listener_port"], 19443)
+        self.assertTrue(rt.readiness["s2"]["tcp_fallback_bound"])
+        rt2 = make_rt("s2-ready-b")
+        with mock.patch("c1.gate._wait_log_regex", return_value=True), \
+             mock.patch("c1.gate._wait_peer_udp_bound", return_value=True), \
+             mock.patch("c1.gate._wait_peer_tcp_bound", return_value=False):
+            with self.assertRaisesRegex(C1Error, "T1/TLS-TCP fallback port 19443 not listening"):
+                rt2._start_s2()
+        self.assertNotIn("s2", rt2.readiness)
+        rt3 = make_rt("s2-ready-c")
+        def missing_fallback(proc, pattern, timeout_s): return "tcp-fallback" not in pattern
+        with mock.patch("c1.gate._wait_log_regex", side_effect=missing_fallback), \
+             mock.patch("c1.gate._wait_peer_udp_bound", return_value=True), \
+             mock.patch("c1.gate._wait_peer_tcp_bound", return_value=True):
+            with self.assertRaisesRegex(C1Error, "T1/TLS-TCP fallback listener"):
+                rt3._start_s2()
+        self.assertNotIn("s2", rt3.readiness)
+
+    def test_low_spec_smoke_status_and_free_floor_fail_closed(self) -> None:
+        stack, mp, deploy, out = self._smoke_environment("low-spec", low_spec=True)
+        with stack:
+            res = run_gate_smoke(mp, deploy, out, CODE_ROOT, sessions_per_profile=3)
+        self.assertEqual(res["gate_status"], GATE_LOW_SPEC_SMOKE_STATUS)
+        self.assertNotEqual(res["gate_status"], GATE_SMOKE_STATUS)
+        self.assertEqual(res["evaluation_profile"], "low-spec")
+        self.assertEqual(res["profile_notice"], GATE_LOW_SPEC_PROFILE_NOTICE)
+        self.assertEqual(res["recommended_manifest_fields"]["evaluation_profile"], "low-spec")
+        self.assertEqual(res["recommended_manifest_fields"]["host_load_policy"], host_load_limits(4, "low-spec"))
+        self.assertIn(GATE_LOW_SPEC_PROFILE_NOTICE, res["note"])
+        on_disk = read_json(out / "gate-smoke-measurements.json")
+        self.assertEqual(on_disk["gate_status"], GATE_LOW_SPEC_SMOKE_STATUS)
+        self.assertEqual(on_disk["evaluation_profile"], "low-spec")
+        stack, mp, deploy, out = self._smoke_environment("low-spec-lowdisk", low_spec=True, root_free_bytes=10 * 1024 ** 3 - 1)
+        with stack:
+            with self.assertRaisesRegex(C1Error, "smoke minimum"):
+                run_gate_smoke(mp, deploy, out, CODE_ROOT, sessions_per_profile=3)
+        self.assertFalse(out.exists())
+
+    def test_low_spec_capture_is_labeled_not_original_c1(self) -> None:
+        stack, mp, ap, pdir, man = self._capture_environment("low-spec-capture", low_spec=True)
+        with stack:
+            res = run_gate_capture(mp, ap, pdir, CODE_ROOT, self.deploy, now=_dt.datetime.now(_dt.timezone.utc))
+        self.assertEqual(res["gate_status"], GATE_LOW_SPEC_CAPTURE_STATUS)
+        self.assertNotEqual(res["gate_status"], GATE_CAPTURE_STATUS)
+        self.assertEqual(res["evaluation_profile"], "low-spec")
+        self.assertEqual(res["profile_notice"], GATE_LOW_SPEC_PROFILE_NOTICE)
+        cap = Path(res["capture_dir"])
+        summary = read_json(cap / "capture-summary.json"); ledger = read_json(cap / "capture-ledger.json")
+        self.assertEqual(summary["gate_status"], GATE_LOW_SPEC_CAPTURE_STATUS)
+        self.assertEqual(summary["evaluation_profile"], "low-spec")
+        self.assertEqual(summary["profile_notice"], GATE_LOW_SPEC_PROFILE_NOTICE)
+        self.assertIn(GATE_LOW_SPEC_PROFILE_NOTICE, summary["note"])
+        self.assertEqual(ledger["gate_status"], GATE_LOW_SPEC_CAPTURE_STATUS)
+        self.assertEqual(ledger["evaluation_profile"], "low-spec")
+        self.assertEqual(ledger["profile_notice"], GATE_LOW_SPEC_PROFILE_NOTICE)
+        self.assertTrue(all(s["evaluation_profile"] == "low-spec" for s in ledger["sessions"]))
+
+    def test_run_gate_capture_rejects_plan_profile_mismatch_before_peer_start(self) -> None:
+        mp, ap, pdir, man = self._write_capture_inputs("profile-mismatch", low_spec=True)
+        plan_path = pdir / "GATE-PLAN.json"; plan = read_json(plan_path)
+        plan["evaluation_profile"] = "standard"; write_json(plan_path, plan)
+        out_root = Path(man["runtime"]["output_root"])
+        with mock.patch("c1.gate.validate_gate_manifest", side_effect=lambda m: copy.deepcopy(m)), \
+             mock.patch("c1.gate.preflight_gate", return_value={"ok": True}), \
+             mock.patch.object(_PeerRuntime, "start", side_effect=AssertionError("peer must not start for a mismatched plan profile")):
+            with self.assertRaisesRegex(C1Error, "plan evaluation_profile differs"):
+                run_gate_capture(mp, ap, pdir, CODE_ROOT, self.deploy, now=_dt.datetime.now(_dt.timezone.utc))
+        self.assertFalse(out_root.exists())
+
+    def test_low_spec_capture_validation_and_package_are_labeled(self) -> None:
+        cap, ap, t, n = self._make_capture_fixture(low_spec=True)
+        mp = self.tmp / "fixture-manifest-low.json"
+        man = validate_gate_manifest(read_json(mp)); man.pop("_validated_projection", None)
+        fake = {"ok": True, "corpus_tier": "test-small", "target_failures": [],
+                "counts": {"tunnel": len(t["sessions"]), "normal": len(n["sessions"])}}
+        with mock.patch("c1.package._validate_schedules_against_manifest", return_value=fake):
+            val = validate_gate_capture(man, mp, ap, cap, CODE_ROOT, deploy_root=self.deploy)
+            self.assertTrue(val["ok"]); self.assertEqual(val["evaluation_profile"], "low-spec")
+            self.assertEqual(val["profile_notice"], GATE_LOW_SPEC_PROFILE_NOTICE)
+            out = self.tmp / "gate-package-low"; key = "33" * 32
+            with mock.patch.dict(sys.modules, self._fake_crypto()):
+                rel = build_gate_packages(mp, ap, cap, out, CODE_ROOT, key, deploy_root=self.deploy)
+                self.assertEqual(rel["gate_status"], GATE_PACKAGE_STATUS)
+                self.assertEqual(rel["evaluation_profile"], "low-spec")
+                self.assertEqual(rel["profile_notice"], GATE_LOW_SPEC_PROFILE_NOTICE)
+                ver = verify_gate_package(out, mp, ap, CODE_ROOT, deploy_root=self.deploy, capture_dir=cap, custodian_key_hex=key)
+                self.assertTrue(ver["ok"]); self.assertTrue(ver["capture_reverified"])
+                self.assertEqual(ver["evaluation_profile"], "low-spec")
+                self.assertEqual(ver["profile_notice"], GATE_LOW_SPEC_PROFILE_NOTICE)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
