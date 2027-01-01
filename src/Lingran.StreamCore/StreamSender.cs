@@ -837,8 +837,13 @@ internal sealed class StreamSender
                 if (inFlightExtraRows > 0 && ((slot.LastExtraParitySeq != 0 && report.LargestPacketSeq >= slot.LastExtraParitySeq) || nowUs - slot.LastExtraRepairAtUs >= extraRowAckTimeoutUs)) inFlightExtraRows = 0;
                 int deficit = missingCount - receivedParityCount - inFlightExtraRows;
                 if (deficit <= 0) continue;
+                // A repair parity packet can itself be lost; in that case a later report asks again and the block
+                // waits another full RTT before it can be delivered in order. Once loss is measured above the
+                // configured threshold, add a bounded number of parity rows to the first repair wave so one lost
+                // repair does not add a whole recovery round trip while keeping low-loss paths byte-exact.
+                int repairBudget = deficit + (_adaptiveLossEwma >= _cfg.RepairRedundancyMinLoss ? _cfg.RepairRedundancyRows : 0);
                 int candidate = slot.BaseRows + slot.ExtraRowsEmitted;
-                for (int n = 0; n < deficit && repairs < _cfg.RepairMaxPerReport && slot.ExtraRowsEmitted < _cfg.MaxExtraRepairRows; n++)
+                for (int n = 0; n < repairBudget && repairs < _cfg.RepairMaxPerReport && slot.ExtraRowsEmitted < _cfg.MaxExtraRepairRows; n++)
                 {
                     while (candidate < _cfg.TotalParityRows && (entry.ParityMask & (1u << candidate)) != 0) candidate++;
                     if (candidate >= _cfg.TotalParityRows) break;

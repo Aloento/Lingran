@@ -110,6 +110,16 @@ public sealed class RateControlTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { AdaptiveProbeBaseParityRows = 21 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { RepairSettleRttFraction = -0.01 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { RepairSettleRttFraction = 4.01 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { RepairRedundancyRows = -1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { RepairRedundancyRows = 5 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { RepairRedundancyMinLoss = -0.01 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { RepairRedundancyMinLoss = 1.01 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { RepairRedundancyMinLoss = double.NaN }.Validate());
+        var repairDefaults = new ProtocolConfig();
+        Assert.Equal(1, repairDefaults.RepairRedundancyRows);
+        Assert.Equal(0.03, repairDefaults.RepairRedundancyMinLoss);
+        new ProtocolConfig { RepairRedundancyRows = 0, RepairRedundancyMinLoss = 0 }.Validate();
+        new ProtocolConfig { RepairRedundancyRows = 4, RepairRedundancyMinLoss = 1 }.Validate();
         new ProtocolConfig { AdaptiveBlockFailureTarget = 0.05, AdaptiveProbeBaseParityRows = 0, RepairSettleRttFraction = 0.25 }.Validate();
     }
 

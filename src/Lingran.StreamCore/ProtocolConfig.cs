@@ -65,6 +65,13 @@ public sealed class ProtocolConfig
     /// <summary>Fraction of SRTT used by the repair settle guard; the guard is max(RepairMinIntervalMs, 2*ReportIntervalMs, this*SRTT).</summary>
     public double RepairSettleRttFraction { get; init; } = 0.5;
     public int RepairMaxPerReport { get; init; } = 8;
+    /// <summary>Additional parity rows emitted with a reported extra-repair deficit so one lost repair packet does
+    /// not force another full round trip. Active only when the adaptive loss estimate is at least
+    /// <see cref="RepairRedundancyMinLoss"/>; zero disables the hedge.</summary>
+    public int RepairRedundancyRows { get; init; } = 1;
+    /// <summary>Minimum adaptive loss EWMA for <see cref="RepairRedundancyRows"/>; default 0.03 keeps zero/one-percent
+    /// paths on exact-deficit repair while hedging lossy links where repair packets can themselves be dropped.</summary>
+    public double RepairRedundancyMinLoss { get; init; } = 0.03;
     public bool AdaptiveParity { get; init; } = true;
     public int AdaptiveMaxBaseParityRows { get; init; } = 20;
     public double AdaptiveInitialLossEstimate { get; init; } = 0.02;
@@ -249,6 +256,8 @@ public sealed class ProtocolConfig
         if (RepairMinIntervalMs < 1) throw new ArgumentOutOfRangeException(nameof(RepairMinIntervalMs));
         if (!(RepairSettleRttFraction >= 0 && RepairSettleRttFraction <= 4)) throw new ArgumentOutOfRangeException(nameof(RepairSettleRttFraction));
         if (RepairMaxPerReport < 1) throw new ArgumentOutOfRangeException(nameof(RepairMaxPerReport));
+        if (RepairRedundancyRows < 0 || RepairRedundancyRows > 4) throw new ArgumentOutOfRangeException(nameof(RepairRedundancyRows));
+        if (!(RepairRedundancyMinLoss >= 0 && RepairRedundancyMinLoss <= 1)) throw new ArgumentOutOfRangeException(nameof(RepairRedundancyMinLoss));
         if (TailFlushMs < 0 || TailFlushMs > 5000) throw new ArgumentOutOfRangeException(nameof(TailFlushMs));
         if (KeepAliveIntervalMs < 0 || KeepAliveIntervalMs > 60000) throw new ArgumentOutOfRangeException(nameof(KeepAliveIntervalMs));
         if (WarmupDurationMs < 0 || WarmupDurationMs > 600000) throw new ArgumentOutOfRangeException(nameof(WarmupDurationMs));
