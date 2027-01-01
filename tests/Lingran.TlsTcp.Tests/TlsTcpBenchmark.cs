@@ -26,9 +26,9 @@ public sealed class TlsTcpBenchmark
         int totalMiB = EnvInt("LINGRAN_T1_BENCH_MIB", 16);
         int warmupMiB = EnvInt("LINGRAN_T1_BENCH_WARMUP_MIB", 2);
         int chunkKiB = EnvInt("LINGRAN_T1_BENCH_CHUNK_KIB", 64);
-        int flowWindowKiB = EnvInt("LINGRAN_T1_BENCH_FLOW_WINDOW_KIB", 64);
+        int flowWindowKiB = EnvInt("LINGRAN_T1_BENCH_FLOW_WINDOW_KIB", 4096);
         string label = Environment.GetEnvironmentVariable("LINGRAN_T1_BENCH_LABEL") ?? "t1-loopback";
-        if (totalMiB < 1 || warmupMiB < 0 || warmupMiB >= totalMiB || chunkKiB < 4 || flowWindowKiB < 4 || flowWindowKiB > 1024)
+        if (totalMiB < 1 || warmupMiB < 0 || warmupMiB >= totalMiB || chunkKiB < 4 || flowWindowKiB < 4 || flowWindowKiB > 16384)
             throw new ArgumentException("Invalid LINGRAN_T1_BENCH parameters.");
         int chunkBytes = chunkKiB * 1024;
         long warmupBytes = (long)warmupMiB * 1024 * 1024;

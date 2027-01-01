@@ -79,10 +79,13 @@ internal static class TlsTcpServerConfiguration
             return TlsTcpConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.maxConcurrentFlowsPerConnection", "The T1 maxConcurrentFlowsPerConnection value is outside the supported range.");
         if (configured.MaxConcurrentFlows is < ConfigLimits.MinQuicStreamFlows or > ConfigLimits.MaxQuicStreamFlows)
             return TlsTcpConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.maxConcurrentFlows", "The T1 maxConcurrentFlows value is outside the supported range.");
-        if (configured.StreamReceiveBufferBytes is < ConfigLimits.MinQuicStreamReceiveBufferBytes or > ConfigLimits.MaxQuicStreamReceiveBufferBytes)
-            return TlsTcpConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.streamReceiveBufferBytes", "The T1 flow receive window is outside the supported range.");
-        if ((long)configured.MaxConcurrentSessions * configured.MaxConcurrentFlowsPerConnection * configured.StreamReceiveBufferBytes > configured.ReceiveWindowBudgetBytes)
-            return TlsTcpConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.receiveWindowBudgetBytes", "The T1 flow receive-window budget is exceeded by sessions x flowsPerConnection x streamReceiveBufferBytes.");
+        if (configured.StreamReceiveBufferBytes != ConfigDefaults.QuicStreamStreamReceiveBufferBytes)
+            return TlsTcpConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.streamReceiveBufferBytes", "T1 does not use the QUIC stream receive buffer; set tlsTcpFlowWindowBytes for the T1 flow window.");
+        if (configured.TlsTcpFlowWindowBytes is < ConfigLimits.MinTlsTcpFlowWindowBytes or > ConfigLimits.MaxTlsTcpFlowWindowBytes)
+            return TlsTcpConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.tlsTcpFlowWindowBytes", "The T1 flow receive window must be in 4096..16777216 bytes.");
+        long effectiveFlows = Math.Min(configured.MaxConcurrentFlows, (long)configured.MaxConcurrentSessions * configured.MaxConcurrentFlowsPerConnection);
+        if (effectiveFlows * configured.TlsTcpFlowWindowBytes > configured.ReceiveWindowBudgetBytes)
+            return TlsTcpConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.receiveWindowBudgetBytes", "The T1 flow receive-window budget is exceeded by max concurrent flows x tlsTcpFlowWindowBytes.");
         JsonFileBearerTokenStore store;
         try
         {
@@ -110,7 +113,8 @@ internal static class TlsTcpServerConfiguration
                 MaxConcurrentSessions = configured.MaxConcurrentSessions,
                 MaxConcurrentFlowsPerConnection = configured.MaxConcurrentFlowsPerConnection,
                 MaxConcurrentFlows = configured.MaxConcurrentFlows,
-                FlowReceiveWindowBytes = configured.StreamReceiveBufferBytes,
+                FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
+                RelayBufferSize = 64 * 1024,
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
                 Connector = new SocketTcpExitConnector(),

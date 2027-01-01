@@ -91,6 +91,9 @@ public sealed record QuicStreamServerOptions
     /// <summary>Initial QUIC per-stream receive buffer. Default 64 KiB.</summary>
     public int StreamReceiveBufferBytes { get; init; } = QuicStreamProtocol.DefaultStreamReceiveBufferBytes;
 
+    /// <summary>T1/TLS-TCP fallback per-flow receive window used only when <see cref="TcpFallback"/> is true. 4 KiB..16 MiB; defaults to 4 MiB.</summary>
+    public int TlsTcpFlowWindowBytes { get; init; } = ConfigDefaults.TlsTcpFlowWindowBytes;
+
     /// <summary>Initial QUIC connection-level receive window. Default 64 MiB.</summary>
     public int ConnectionFlowControlWindowBytes { get; init; } = QuicStreamProtocol.DefaultConnectionFlowControlWindowBytes;
 
@@ -189,8 +192,14 @@ public sealed record QuicStreamServerOptions
         QuicStreamProtocol.ValidateReceiveSettings(
             StreamReceiveWindowBytes, StreamReceiveBufferBytes, ConnectionFlowControlWindowBytes,
             MaxConcurrentSessions, ReceiveWindowBudgetBytes);
-        if (TcpFallback && (long)MaxConcurrentSessions * MaxConcurrentFlowsPerConnection * StreamReceiveBufferBytes > ReceiveWindowBudgetBytes)
-            throw new ArgumentException("TcpFallback: MaxConcurrentSessions * MaxConcurrentFlowsPerConnection * StreamReceiveBufferBytes must not exceed ReceiveWindowBudgetBytes.", nameof(ReceiveWindowBudgetBytes));
+        if (TcpFallback)
+        {
+            if (TlsTcpFlowWindowBytes is < ConfigLimits.MinTlsTcpFlowWindowBytes or > ConfigLimits.MaxTlsTcpFlowWindowBytes)
+                throw new ArgumentOutOfRangeException(nameof(TlsTcpFlowWindowBytes), "TcpFallback: TlsTcpFlowWindowBytes must be in 4096..16777216 bytes.");
+            long effectiveFlows = Math.Min(MaxConcurrentFlows, (long)MaxConcurrentSessions * MaxConcurrentFlowsPerConnection);
+            if (effectiveFlows * TlsTcpFlowWindowBytes > ReceiveWindowBudgetBytes)
+                throw new ArgumentException("TcpFallback: max concurrent flows * TlsTcpFlowWindowBytes must not exceed ReceiveWindowBudgetBytes.", nameof(ReceiveWindowBudgetBytes));
+        }
         if (!Enum.IsDefined(CongestionControlAlgorithm))
             throw new ArgumentOutOfRangeException(nameof(CongestionControlAlgorithm), CongestionControlAlgorithm, "CongestionControlAlgorithm must be Default, Cubic or Bbr.");
         if (Profile == QuicStreamProfile.Http3Exit)
@@ -249,6 +258,7 @@ public sealed record QuicStreamServerOptions
             UdpConnector = UdpConnector,
             StreamReceiveWindowBytes = StreamReceiveWindowBytes,
             StreamReceiveBufferBytes = StreamReceiveBufferBytes,
+            TlsTcpFlowWindowBytes = TlsTcpFlowWindowBytes,
             ConnectionFlowControlWindowBytes = ConnectionFlowControlWindowBytes,
             ReceiveWindowBudgetBytes = ReceiveWindowBudgetBytes,
             CongestionControlAlgorithm = CongestionControlAlgorithm,
@@ -288,6 +298,7 @@ public sealed record QuicStreamServerOptions
             UdpConnector = UdpConnector,
             StreamReceiveWindowBytes = StreamReceiveWindowBytes,
             StreamReceiveBufferBytes = StreamReceiveBufferBytes,
+            TlsTcpFlowWindowBytes = TlsTcpFlowWindowBytes,
             ConnectionFlowControlWindowBytes = ConnectionFlowControlWindowBytes,
             ReceiveWindowBudgetBytes = ReceiveWindowBudgetBytes,
             CongestionControlAlgorithm = CongestionControlAlgorithm,

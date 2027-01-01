@@ -270,8 +270,7 @@ public sealed class TlsTcpFallbackConfigTests
     public void Server_tcpFallback_enforces_T1_receive_window_budget()
     {
         ConfigResult<ServerConfig> result = ConfigCodec.ParseServer(ServerJson(ServerQuicStreamJson(
-            "\"tcpFallback\": true, \"maxConcurrentSessions\": 4, \"maxConcurrentFlowsPerConnection\": 256, "
-            + "\"streamReceiveBufferBytes\": 1048576, \"receiveWindowBudgetBytes\": 268435456")));
+            "\"tcpFallback\": true, \"maxConcurrentFlows\": 128, \"receiveWindowBudgetBytes\": 268435456")));
         Assert.False(result.IsValid);
         Assert.Contains(result.Diagnostics, d => d.Path == "$.quicStream.receiveWindowBudgetBytes");
     }
@@ -293,16 +292,68 @@ public sealed class TlsTcpFallbackConfigTests
         var nonLegacy = valid with { Profile = QuicStreamProfile.Http3Exit };
         Assert.Throws<ArgumentException>(() => nonLegacy.Validate());
 
+        Assert.Equal(4 * 1024 * 1024, valid.TlsTcpFlowWindowBytes);
         var tooLarge = valid with
         {
-            StreamReceiveBufferBytes = 1024 * 1024,
-            MaxConcurrentFlowsPerConnection = 256,
-            MaxConcurrentSessions = 4,
+            TlsTcpFlowWindowBytes = 8 * 1024 * 1024,
             ReceiveWindowBudgetBytes = 256L * 1024 * 1024,
         };
         Assert.Throws<ArgumentException>(() => tooLarge.Validate());
+        var tooSmallWindow = valid with { TlsTcpFlowWindowBytes = 1024 };
+        Assert.Throws<ArgumentOutOfRangeException>(() => tooSmallWindow.Validate());
         var defaultOff = valid with { TcpFallback = false };
         defaultOff.Validate();
         Assert.False(defaultOff.TcpFallback);
+    }
+
+    [Fact]
+    public void Client_tlsTcpFlowWindowBytes_is_configurable_up_to_16MiB_and_legacy_rejects_quic_buffer_knob_for_T1()
+    {
+        ConfigResult<ClientConfig> parsed = ConfigCodec.ParseClient(WithQuicStream(
+            "{ \"profile\": \"tlsTcpV1\", \"tlsTcpFlowWindowBytes\": 8388608 }"));
+        Assert.True(parsed.IsValid, string.Join(" | ", parsed.Diagnostics));
+        Assert.Equal(8 * 1024 * 1024, parsed.Document!.QuicStream!.TlsTcpFlowWindowBytes);
+        string serialized = ConfigCodec.Serialize(parsed.Document);
+        Assert.Contains("\"tlsTcpFlowWindowBytes\": 8388608", serialized);
+        ConfigResult<ClientConfig> roundTripped = ConfigCodec.ParseClient(serialized);
+        Assert.True(roundTripped.IsValid, string.Join(" | ", roundTripped.Diagnostics));
+        Assert.Equal(8 * 1024 * 1024, roundTripped.Document!.QuicStream!.TlsTcpFlowWindowBytes);
+
+        ConfigResult<ClientConfig> tooLarge = ConfigCodec.ParseClient(WithQuicStream(
+            "{ \"profile\": \"tlsTcpV1\", \"tlsTcpFlowWindowBytes\": 16777217 }"));
+        Assert.False(tooLarge.IsValid);
+        Assert.Contains(tooLarge.Diagnostics, d => d.Path == "$.quicStream.tlsTcpFlowWindowBytes");
+
+        ConfigResult<ClientConfig> ignoredKnob = ConfigCodec.ParseClient(WithQuicStream(
+            "{ \"profile\": \"tlsTcpV1\", \"streamReceiveBufferBytes\": 131072 }"));
+        Assert.False(ignoredKnob.IsValid);
+        Assert.Contains(ignoredKnob.Diagnostics, d => d.Path == "$.quicStream.streamReceiveBufferBytes");
+
+        ConfigResult<ClientConfig> fallback = ConfigCodec.ParseClient(WithQuicStream(
+            "{ \"tcpFallback\": true, \"tlsTcpFlowWindowBytes\": 8388608 }"));
+        Assert.True(fallback.IsValid, string.Join(" | ", fallback.Diagnostics));
+        Assert.Equal(8 * 1024 * 1024, fallback.Document!.QuicStream!.TlsTcpFlowWindowBytes);
+    }
+
+    [Fact]
+    public void Server_tlsTcp_profile_accepts_multi_MiB_window_and_rejects_QUIC_buffer_knob()
+    {
+        string profile = "\"profile\": \"tlsTcpV1\"";
+        ConfigResult<ServerConfig> parsed = ConfigCodec.ParseServer(ServerJson(ServerQuicStreamJson(
+            profile + ", \"tlsTcpFlowWindowBytes\": 8388608, \"receiveWindowBudgetBytes\": 536870912")));
+        Assert.True(parsed.IsValid, string.Join(" | ", parsed.Diagnostics));
+        Assert.Equal(8 * 1024 * 1024, parsed.Document!.QuicStream!.TlsTcpFlowWindowBytes);
+        string serialized = ConfigCodec.Serialize(parsed.Document);
+        Assert.Contains("\"tlsTcpFlowWindowBytes\": 8388608", serialized);
+
+        ConfigResult<ServerConfig> ignoredKnob = ConfigCodec.ParseServer(ServerJson(ServerQuicStreamJson(
+            profile + ", \"streamReceiveBufferBytes\": 131072")));
+        Assert.False(ignoredKnob.IsValid);
+        Assert.Contains(ignoredKnob.Diagnostics, d => d.Path == "$.quicStream.streamReceiveBufferBytes");
+
+        ConfigResult<ServerConfig> tooLarge = ConfigCodec.ParseServer(ServerJson(ServerQuicStreamJson(
+            profile + ", \"tlsTcpFlowWindowBytes\": 16777217")));
+        Assert.False(tooLarge.IsValid);
+        Assert.Contains(tooLarge.Diagnostics, d => d.Path == "$.quicStream.tlsTcpFlowWindowBytes");
     }
 }

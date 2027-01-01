@@ -616,7 +616,7 @@ UDP exits are never carried by T1 and fail closed while the TCP fallback is acti
             var fallbackOptions = new TlsTcpClientOptions
             {
                 TrustRoots = trustRoots,
-                FlowReceiveWindowBytes = configured.StreamReceiveBufferBytes,
+                FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
                 StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
             };
             return await ComposeQuicWithTcpFallbackHostAsync(plan, policy, options, thinOptions, fallbackOptions, domainResolver, cancellationToken).ConfigureAwait(false);
@@ -692,7 +692,12 @@ UDP exits are never carried by T1 and fail closed while the TCP fallback is acti
         {
             ClientHostType host = QuicStreamTcpFallbackClientHostComposer.CreateHost(
                 plan, policy.Snapshot!, secrets, primaryOptions, fallbackOptions, compositeOptions: null,
-                new ClientHostOptions { PolicyContext = policy.RuntimeContext!, DomainResolver = domainResolver });
+                new ClientHostOptions
+                {
+                    PolicyContext = policy.RuntimeContext!,
+                    DomainResolver = domainResolver,
+                    RelayBufferSize = 64 * 1024,
+                });
             ownershipTransferred = true;
             return (host, []);
         }
@@ -817,12 +822,13 @@ UDP exits are never carried by T1 and fail closed while the TCP fallback is acti
         }
         if (configured.LookProfile != QuicStreamLookProfile.Default || configured.EnableDatagrams ||
             !configured.Fec.Equals(new QuicStreamFecConfig()) || !configured.UdpFec.Equals(new QuicStreamUdpFecConfig()) ||
+            configured.StreamReceiveBufferBytes != ConfigDefaults.QuicStreamStreamReceiveBufferBytes ||
             configured.StreamReceiveWindowBytes != ConfigDefaults.QuicStreamStreamReceiveWindowBytes ||
             configured.ConnectionFlowControlWindowBytes != ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes ||
             configured.CongestionControl != QuicStreamCongestionControl.Cubic)
         {
             return (null, [new CliDiagnostic("cli.host_composition_failed", "$.quicStream",
-                "The tlsTcpV1 profile does not support look profiles, QUIC DATAGRAM, QUIC-FEC/1, QUIC-UDP-FEC/1 or QUIC window/congestion tuning (kernel TCP owns reliability and congestion control).")]);
+                "The tlsTcpV1 profile does not support look profiles, QUIC DATAGRAM, QUIC-FEC/1, QUIC-UDP-FEC/1 or QUIC window/congestion tuning (including streamReceiveBufferBytes; use tlsTcpFlowWindowBytes for the T1 flow window).")]);
         }
         using CliSecretResolver resolver = await CliSecretResolver.PrepareAsync(plan, options.SecretFileRoot, cancellationToken).ConfigureAwait(false);
         if (!resolver.IsValid)
@@ -842,7 +848,7 @@ UDP exits are never carried by T1 and fail closed while the TCP fallback is acti
             var tlsTcpOptions = new TlsTcpClientOptions
             {
                 TrustRoots = trustRoots,
-                FlowReceiveWindowBytes = configured.StreamReceiveBufferBytes,
+                FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
                 StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
             };
             ClientHostType host = TlsTcpClientHostComposer.CreateHost(
@@ -850,7 +856,12 @@ UDP exits are never carried by T1 and fail closed while the TCP fallback is acti
                 policy.Snapshot!,
                 secrets,
                 tlsTcpOptions,
-                new ClientHostOptions { PolicyContext = policy.RuntimeContext!, DomainResolver = domainResolver });
+                new ClientHostOptions
+                {
+                    PolicyContext = policy.RuntimeContext!,
+                    DomainResolver = domainResolver,
+                    RelayBufferSize = 64 * 1024,
+                });
             ownershipTransferred = true;
             return (host, []);
         }

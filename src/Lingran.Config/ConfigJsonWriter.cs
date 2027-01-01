@@ -164,6 +164,8 @@ internal static class ConfigJsonWriter
         }
         writer.WriteNumber("streamReceiveWindowBytes", quicStream.StreamReceiveWindowBytes);
         writer.WriteNumber("streamReceiveBufferBytes", quicStream.StreamReceiveBufferBytes);
+        if (quicStream.TlsTcpFlowWindowBytes != ConfigDefaults.TlsTcpFlowWindowBytes)
+            writer.WriteNumber("tlsTcpFlowWindowBytes", quicStream.TlsTcpFlowWindowBytes);
         writer.WriteNumber("connectionFlowControlWindowBytes", quicStream.ConnectionFlowControlWindowBytes);
         writer.WriteNumber("receiveWindowBudgetBytes", quicStream.ReceiveWindowBudgetBytes);
         writer.WriteString("congestionControl", WriteCongestionControl(quicStream.CongestionControl));
@@ -195,6 +197,8 @@ internal static class ConfigJsonWriter
             writer.WriteNumber("streamReceiveBufferBytes", quicStream.StreamReceiveBufferBytes);
             writer.WriteNumber("connectionFlowControlWindowBytes", quicStream.ConnectionFlowControlWindowBytes);
         }
+        if (quicStream.TlsTcpFlowWindowBytes != ConfigDefaults.TlsTcpFlowWindowBytes)
+            writer.WriteNumber("tlsTcpFlowWindowBytes", quicStream.TlsTcpFlowWindowBytes);
         writer.WriteString("congestionControl", WriteCongestionControl(quicStream.CongestionControl));
         if (quicStream.TcpFallback)
             writer.WriteBoolean("tcpFallback", true);

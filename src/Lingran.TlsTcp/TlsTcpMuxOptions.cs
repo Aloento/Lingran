@@ -4,7 +4,7 @@ namespace Lingran.TlsTcp;
 public sealed class TlsTcpMuxOptions
 {
     /// <summary>Per-flow receive window advertised to the peer (also the maximum queued bytes for that flow).</summary>
-    public int FlowReceiveWindowBytes { get; init; } = 64 * 1024;
+    public int FlowReceiveWindowBytes { get; init; } = 4 * 1024 * 1024;
     /// <summary>Maximum simultaneously open flows on one TLS session.</summary>
     public int MaxConcurrentFlows { get; init; } = 64;
     /// <summary>Session read inactivity timeout; zero disables it (not recommended).</summary>
@@ -15,8 +15,8 @@ public sealed class TlsTcpMuxOptions
     /// <summary>Validates all bounds and throws <see cref="ArgumentException"/> on an invalid setting.</summary>
     public void Validate()
     {
-        if (FlowReceiveWindowBytes is < 4096 or > 1024 * 1024)
-            throw new ArgumentOutOfRangeException(nameof(FlowReceiveWindowBytes), "The T1 flow receive window must be in 4096..1048576 bytes.");
+        if (FlowReceiveWindowBytes is < 4096 or > TlsTcpProtocol.MaxFlowWindowBytes)
+            throw new ArgumentOutOfRangeException(nameof(FlowReceiveWindowBytes), "The T1 flow receive window must be in 4096..16777216 bytes.");
         if (MaxConcurrentFlows is < 1 or > 1024)
             throw new ArgumentOutOfRangeException(nameof(MaxConcurrentFlows), "The T1 per-session flow limit must be in 1..1024.");
         if (IdleTimeout < TimeSpan.Zero || IdleTimeout > TimeSpan.FromDays(1))

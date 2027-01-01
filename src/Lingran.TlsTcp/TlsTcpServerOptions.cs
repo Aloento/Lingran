@@ -20,12 +20,12 @@ public sealed class TlsTcpServerOptions
     public int MaxConcurrentSessions { get; init; } = 4;
     public int MaxConcurrentFlowsPerConnection { get; init; } = 64;
     public int MaxConcurrentFlows { get; init; } = 64;
-    public int FlowReceiveWindowBytes { get; init; } = 64 * 1024;
+    public int FlowReceiveWindowBytes { get; init; } = 4 * 1024 * 1024;
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan AdmissionTimeout { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromSeconds(120);
-    public int RelayBufferSize { get; init; } = 16 * 1024;
+    public int RelayBufferSize { get; init; } = 64 * 1024;
     public required Func<CancellationToken, ValueTask<TlsTcpServerCertificate>> CertificateProvider { get; init; }
     public ITlsTcpStreamFactory StreamFactory { get; init; } = SslTcpStreamFactory.Instance;
 
@@ -38,9 +38,12 @@ public sealed class TlsTcpServerOptions
         if (MaxConcurrentSessions is < 1 or > 1024) throw new ArgumentOutOfRangeException(nameof(MaxConcurrentSessions));
         if (MaxConcurrentFlowsPerConnection is < 1 or > 1024) throw new ArgumentOutOfRangeException(nameof(MaxConcurrentFlowsPerConnection));
         if (MaxConcurrentFlows is < 1 or > 65536) throw new ArgumentOutOfRangeException(nameof(MaxConcurrentFlows));
-        if ((long)MaxConcurrentSessions * MaxConcurrentFlowsPerConnection * FlowReceiveWindowBytes > 256L * 1024 * 1024)
+        if (FlowReceiveWindowBytes is < 4096 or > TlsTcpProtocol.MaxFlowWindowBytes) throw new ArgumentOutOfRangeException(nameof(FlowReceiveWindowBytes));
+        // The listener enforces MaxConcurrentFlows globally; the per-connection limit bounds how many of
+        // those flows can be active at once, so this is the actual worst-case advertised-credit memory.
+        long effectiveFlows = Math.Min(MaxConcurrentFlows, (long)MaxConcurrentSessions * MaxConcurrentFlowsPerConnection);
+        if (effectiveFlows * FlowReceiveWindowBytes > 256L * 1024 * 1024)
             throw new ArgumentOutOfRangeException(nameof(FlowReceiveWindowBytes), "The T1 server receive-window budget exceeds 256 MiB.");
-        if (FlowReceiveWindowBytes is < 4096 or > 1024 * 1024) throw new ArgumentOutOfRangeException(nameof(FlowReceiveWindowBytes));
         if (HandshakeTimeout <= TimeSpan.Zero || HandshakeTimeout > TimeSpan.FromMinutes(5)) throw new ArgumentOutOfRangeException(nameof(HandshakeTimeout));
         if (AdmissionTimeout <= TimeSpan.Zero || AdmissionTimeout > TimeSpan.FromMinutes(5)) throw new ArgumentOutOfRangeException(nameof(AdmissionTimeout));
         if (ConnectTimeout <= TimeSpan.Zero || ConnectTimeout > TimeSpan.FromMinutes(5)) throw new ArgumentOutOfRangeException(nameof(ConnectTimeout));

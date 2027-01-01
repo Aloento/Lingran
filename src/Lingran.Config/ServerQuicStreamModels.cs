@@ -111,8 +111,11 @@ public sealed record ServerQuicStreamConfig
     /// <summary>Per-stream QUIC receive window; power of two in 1..64 MiB. Defaults to 16 MiB.</summary>
     public int StreamReceiveWindowBytes { get; init; } = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
 
-    /// <summary>Per-stream receive buffer in 4 KiB..1 MiB. Defaults to 64 KiB.</summary>
+    /// <summary>Per-stream QUIC receive buffer in 4 KiB..1 MiB. Defaults to 64 KiB. Unused by T1 (tlsTcpV1 rejects a non-default value; the legacyV0 primary still consumes it when tcpFallback is true).</summary>
     public int StreamReceiveBufferBytes { get; init; } = ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
+
+    /// <summary>T1/TLS-TCP per-flow credit window in 4 KiB..16 MiB. Defaults to 4 MiB. Used only with tlsTcpV1 or legacyV0+tcpFallback; bounded by receiveWindowBudgetBytes across concurrent flows.</summary>
+    public int TlsTcpFlowWindowBytes { get; init; } = ConfigDefaults.TlsTcpFlowWindowBytes;
 
     /// <summary>Connection-level QUIC flow-control window; power of two in 4 KiB..256 MiB. Defaults to 64 MiB.</summary>
     public int ConnectionFlowControlWindowBytes { get; init; } = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
@@ -152,6 +155,7 @@ public sealed record ServerQuicStreamConfig
         && Equals(UdpFec, other.UdpFec)
         && StreamReceiveWindowBytes == other.StreamReceiveWindowBytes
         && StreamReceiveBufferBytes == other.StreamReceiveBufferBytes
+        && TlsTcpFlowWindowBytes == other.TlsTcpFlowWindowBytes
         && ConnectionFlowControlWindowBytes == other.ConnectionFlowControlWindowBytes
         && ReceiveWindowBudgetBytes == other.ReceiveWindowBudgetBytes
         && CongestionControl == other.CongestionControl
@@ -173,6 +177,7 @@ public sealed record ServerQuicStreamConfig
         hash.Add(UdpFec);
         hash.Add(StreamReceiveWindowBytes);
         hash.Add(StreamReceiveBufferBytes);
+        hash.Add(TlsTcpFlowWindowBytes);
         hash.Add(ConnectionFlowControlWindowBytes);
         hash.Add(ReceiveWindowBudgetBytes);
         hash.Add(CongestionControl);

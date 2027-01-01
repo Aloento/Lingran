@@ -37,6 +37,9 @@ public static class ConfigDefaults
     /// <summary>Default per-stream QUIC receive buffer for QUIC-STREAM/1 (64 KiB).</summary>
     public const int QuicStreamStreamReceiveBufferBytes = 64 * 1024;
 
+    /// <summary>Default T1/TLS-TCP per-flow receive window (4 MiB). Applies only when T1 is selected (tlsTcpV1 or tcpFallback).</summary>
+    public const int TlsTcpFlowWindowBytes = 4 * 1024 * 1024;
+
     /// <summary>Default QUIC connection flow-control window for QUIC-STREAM/1 (64 MiB).</summary>
     public const int QuicStreamConnectionFlowControlWindowBytes = 64 * 1024 * 1024;
 
@@ -92,6 +95,8 @@ public static class ConfigLimits
     public const int MaxQuicStreamReceiveWindowBytes = 64 * 1024 * 1024;
     public const int MinQuicStreamReceiveBufferBytes = 4 * 1024;
     public const int MaxQuicStreamReceiveBufferBytes = 1 * 1024 * 1024;
+    public const int MinTlsTcpFlowWindowBytes = 4 * 1024;
+    public const int MaxTlsTcpFlowWindowBytes = 16 * 1024 * 1024;
     public const int MinQuicStreamConnectionFlowControlWindowBytes = 4 * 1024;
     public const int MaxQuicStreamConnectionFlowControlWindowBytes = 256 * 1024 * 1024;
     public const long MinQuicStreamReceiveWindowBudgetBytes = 64L * 1024 * 1024;

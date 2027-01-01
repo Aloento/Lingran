@@ -42,7 +42,7 @@ public sealed class TlsTcpClientOptions
     public TimeSpan FlowOpenTimeout { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromSeconds(120);
     /// <summary>Per-flow receive window advertised to the server; also the maximum queued bytes per flow.</summary>
-    public int FlowReceiveWindowBytes { get; init; } = 64 * 1024;
+    public int FlowReceiveWindowBytes { get; init; } = 4 * 1024 * 1024;
     /// <summary>Maximum concurrently open flows on the single TLS/TCP session.</summary>
     public int MaxConcurrentFlows { get; init; } = 64;
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
@@ -58,8 +58,8 @@ public sealed class TlsTcpClientOptions
         ValidateTimeout(AdmissionTimeout, nameof(AdmissionTimeout), TimeSpan.FromMinutes(5), allowZero: false);
         ValidateTimeout(FlowOpenTimeout, nameof(FlowOpenTimeout), TimeSpan.FromMinutes(10), allowZero: false);
         ValidateTimeout(IdleTimeout, nameof(IdleTimeout), TimeSpan.FromDays(1), allowZero: true);
-        if (FlowReceiveWindowBytes is < 4096 or > 1024 * 1024)
-            throw new ArgumentOutOfRangeException(nameof(FlowReceiveWindowBytes), "The T1 flow receive window must be in 4096..1048576 bytes.");
+        if (FlowReceiveWindowBytes is < 4096 or > TlsTcpProtocol.MaxFlowWindowBytes)
+            throw new ArgumentOutOfRangeException(nameof(FlowReceiveWindowBytes), "The T1 flow receive window must be in 4096..16777216 bytes.");
         if (MaxConcurrentFlows is < 1 or > 1024)
             throw new ArgumentOutOfRangeException(nameof(MaxConcurrentFlows), "The T1 per-session flow limit must be in 1..1024.");
         if (TimeProvider is null) throw new ArgumentNullException(nameof(TimeProvider));

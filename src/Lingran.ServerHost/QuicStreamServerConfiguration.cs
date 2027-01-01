@@ -122,6 +122,7 @@ internal static class QuicStreamServerConfiguration
                     ?? SocketUdpExitConnector.DefaultSocketReceiveBufferBytes),
                 StreamReceiveWindowBytes = configured.StreamReceiveWindowBytes,
                 StreamReceiveBufferBytes = configured.StreamReceiveBufferBytes,
+                TlsTcpFlowWindowBytes = configured.TlsTcpFlowWindowBytes,
                 ConnectionFlowControlWindowBytes = configured.ConnectionFlowControlWindowBytes,
                 ReceiveWindowBudgetBytes = configured.ReceiveWindowBudgetBytes,
                 CongestionControlAlgorithm = configured.CongestionControl == QuicStreamCongestionControl.Bbr

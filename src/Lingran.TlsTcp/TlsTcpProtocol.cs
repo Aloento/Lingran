@@ -60,7 +60,8 @@ public static class TlsTcpProtocol
     public const int MaxDataPayload = 64 * 1024;
 
     /// <summary>Upper bound on credit either side may grant to a single flow (matches the largest configurable window).</summary>
-    public const int MaxFlowWindowBytes = 1024 * 1024;
+    // Advertised flow credit is capped at 16 MiB per flow; config/options may choose 4 KiB..16 MiB.
+    public const int MaxFlowWindowBytes = 16 * 1024 * 1024;
 
     /// <summary>Exact payload length of a WindowUpdate frame (u32 big-endian credit).</summary>
     public const int WindowUpdatePayloadLength = 4;

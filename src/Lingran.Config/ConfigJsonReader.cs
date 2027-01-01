@@ -914,6 +914,7 @@ internal static class ConfigJsonReader
         var hasAllow = false;
         var streamReceiveWindowBytes = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
         var streamReceiveBufferBytes = ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
+        var tlsTcpFlowWindowBytes = ConfigDefaults.TlsTcpFlowWindowBytes;
         var connectionFlowControlWindowBytes = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
         long receiveWindowBudgetBytes = ConfigDefaults.QuicStreamReceiveWindowBudgetBytes;
         QuicStreamCongestionControl? congestionControl = null;
@@ -961,6 +962,9 @@ internal static class ConfigJsonReader
                 case "streamReceiveBufferBytes":
                     streamReceiveBufferBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
                     break;
+                case "tlsTcpFlowWindowBytes":
+                    tlsTcpFlowWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.TlsTcpFlowWindowBytes;
+                    break;
                 case "connectionFlowControlWindowBytes":
                     connectionFlowControlWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
                     break;
@@ -1003,6 +1007,7 @@ internal static class ConfigJsonReader
             UdpFec = udpFec,
             StreamReceiveWindowBytes = streamReceiveWindowBytes,
             StreamReceiveBufferBytes = streamReceiveBufferBytes,
+            TlsTcpFlowWindowBytes = tlsTcpFlowWindowBytes,
             ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
             ReceiveWindowBudgetBytes = receiveWindowBudgetBytes,
             CongestionControl = congestionControl ?? (profile == QuicStreamProfile.LegacyV0 ? QuicStreamCongestionControl.Bbr : QuicStreamCongestionControl.Cubic),
@@ -1022,6 +1027,7 @@ internal static class ConfigJsonReader
         var lookProfile = QuicStreamLookProfile.Default;
         var streamReceiveWindowBytes = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
         var streamReceiveBufferBytes = ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
+        var tlsTcpFlowWindowBytes = ConfigDefaults.TlsTcpFlowWindowBytes;
         var connectionFlowControlWindowBytes = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
         QuicStreamCongestionControl? congestionControl = null;
         var tcpFallback = false;
@@ -1048,6 +1054,9 @@ internal static class ConfigJsonReader
                 case "streamReceiveBufferBytes":
                     explicitStreamReceiveBuffer = true;
                     streamReceiveBufferBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
+                    break;
+                case "tlsTcpFlowWindowBytes":
+                    tlsTcpFlowWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.TlsTcpFlowWindowBytes;
                     break;
                 case "connectionFlowControlWindowBytes":
                     explicitConnectionFlowControlWindow = true;
@@ -1087,6 +1096,7 @@ internal static class ConfigJsonReader
             LookProfile = lookProfile,
             StreamReceiveWindowBytes = streamReceiveWindowBytes,
             StreamReceiveBufferBytes = streamReceiveBufferBytes,
+            TlsTcpFlowWindowBytes = tlsTcpFlowWindowBytes,
             ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
             CongestionControl = congestionControl ?? (profile == QuicStreamProfile.LegacyV0 ? QuicStreamCongestionControl.Bbr : QuicStreamCongestionControl.Cubic),
             TcpFallback = tcpFallback,
