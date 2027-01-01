@@ -545,12 +545,12 @@ internal sealed class StreamReceiver
             _blocksAllocated++;
             return new OwnFecBlock(_cfg.K, _cfg.TotalParityRows, _cfg.SymbolBytes);
         }
-        OwnFecBlock block = _freeBlocks.Pop();
-        // Receiver blocks are written symbol-by-symbol from the wire; start every reused block from a clean slate
-        // so stale symbols can never participate in FEC recovery.
-        Array.Clear(block.Data);
-        Array.Clear(block.Parity);
-        return block;
+        // Reused blocks are safe without a full-area clear: every received symbol overwrites its full Stride
+        // (the tail padding is cleared right after the payload copy), TryDecode zeroes unused source symbols beyond
+        // DataCount before recovery, and Recover zeroes and rewrites each missing symbol from parity. Parity rows are
+        // only ever read for rows whose mask bit was set by a full-symbol copy. Removing the old Data+Parity clear
+        // saves ~130 KiB of memset per delivered block (~1.4x the application bytes at the default geometry).
+        return _freeBlocks.Pop();
     }
 
     private void ReturnBlock(OwnFecBlock? block)

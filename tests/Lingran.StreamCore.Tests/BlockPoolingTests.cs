@@ -54,4 +54,29 @@ public sealed class BlockPoolingTests
         }
         return ms.ToArray();
     }
+
+    [Fact]
+    public void Reused_receiver_block_with_stale_symbols_recovers_missing_symbol_exactly()
+    {
+        // Block 0 fills the receiver pool with non-zero symbols. Block 1 is partial and loses its first data
+        // symbol so FEC must recover it from parity; stale bytes from block 0 must not leak into the result.
+        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 4, baseRows: 2, extraRows: 1, flowWindowBytes: 1 << 20);
+        var (sender, receiver, sendRing, recvRing, _, _) = TestSupport.CreateDirectPair(cfg);
+        byte[] payload = TestSupport.MakePattern(501, 4 * 100 + 150);
+        sendRing.Write(payload);
+        sendRing.CompleteWriting();
+        int dataPackets = 0;
+        TestSupport.PumpUntil(sender, receiver, cfg, () => sender.IsFullyDelivered && receiver.OutputCompleted,
+            maxIterations: 4000,
+            drop: p =>
+            {
+                if (p.Kind != StreamCorePacketKind.Data) return false;
+                dataPackets++;
+                return p.BlockId == 1 && p.SymbolIndex == 0;
+            });
+        Assert.Equal(1, receiver.BlocksAllocated);
+        Assert.True(receiver.BlocksRecoveredWithFec >= 1);
+        Assert.Equal(payload, Drain(recvRing));
+        Assert.Equal(0, receiver.InvalidPackets + receiver.DuplicatePackets);
+    }
 }
