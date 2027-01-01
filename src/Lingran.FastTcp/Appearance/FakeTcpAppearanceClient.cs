@@ -24,6 +24,9 @@ public sealed class FakeTcpAppearanceClientOptions
     public bool EnableTcpTimestamps { get; init; }
     public FakeTcpAppearanceOsTemplate OsTemplate { get; init; } = FakeTcpAppearanceOsTemplate.Linux;
     public int MtuBytes { get; init; } = FakeTcpTlsRecordLook.StandardMtuBytes;
+    /// <summary>Optional short-lived bootstrap Bearer token obtained from the HTTPS cover front door. It is
+    /// sent once as the first appearance payload before the upper layer's StreamCore handshake.</summary>
+    public string? BootstrapToken { get; init; }
 
     /// <summary>Builds a StreamCore protocol config sized for this endpoint's record-look geometry (symbol 1408, or 1396 with TCP timestamps, at MTU 1500).</summary>
     public ProtocolConfig CreateSessionProtocolConfig(Func<int, ProtocolConfig> build)
@@ -48,6 +51,8 @@ public sealed class FakeTcpAppearanceClientOptions
         if (SynRetryMs is < 10 or > 60000) throw new ArgumentOutOfRangeException(nameof(SynRetryMs));
         if (MaxSynAttempts is < 1 or > 20) throw new ArgumentOutOfRangeException(nameof(MaxSynAttempts));
         if (MtuBytes is < 576 or > 65535) throw new ArgumentOutOfRangeException(nameof(MtuBytes));
+        if (BootstrapToken is not null && !FakeTcpBootstrapWire.IsValidEncodedToken(BootstrapToken))
+            throw new ArgumentException("BootstrapToken must be a 43-character base64url token from the HTTPS bootstrap endpoint.", nameof(BootstrapToken));
     }
 }
 
@@ -168,7 +173,10 @@ public sealed class FakeTcpAppearanceClient : IAsyncDisposable
                 SendControlPacket(entry.Syn);
                 try
                 {
-                    return await entry.Completion.Task.WaitAsync(TimeSpan.FromMilliseconds(_options.SynRetryMs), cancellationToken).ConfigureAwait(false);
+                    FakeTcpAppearanceSessionTransport transport = await entry.Completion.Task.WaitAsync(TimeSpan.FromMilliseconds(_options.SynRetryMs), cancellationToken).ConfigureAwait(false);
+                    if (_options.BootstrapToken is { } bootstrapToken)
+                        await transport.SendAsync(FakeTcpBootstrapWire.Encode(bootstrapToken), cancellationToken).ConfigureAwait(false);
+                    return transport;
                 }
                 catch (TimeoutException) { }
             }

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Authentication;
 using Microsoft.AspNetCore.Http;
+using Lingran.Auth;
 using Lingran.Config;
 using Lingran.Cover;
 using Lingran.Cover.Certificates;
@@ -351,6 +352,14 @@ internal static class ServerHostPlanBuilder
                 },
                 ManagementPort = null,
             };
+            if (options.FastTcpBootstrap is { } fastTcpBootstrap)
+            {
+                if (fastTcpBootstrap.Authority is null)
+                    throw new ArgumentException("FastTcpBootstrap.Authority must not be null.");
+                coverOptions = FastTcpBootstrapCoverFrontDoor.AddFastTcpBootstrap(
+                    coverOptions, fastTcpBootstrap.Authority, fastTcpBootstrap.TargetPort,
+                    fastTcpBootstrap.TimeProvider, fastTcpBootstrap.Path, fastTcpBootstrap.BearerTokenStore);
+            }
             testingPortLease = leases.Count switch
             {
                 0 => null,

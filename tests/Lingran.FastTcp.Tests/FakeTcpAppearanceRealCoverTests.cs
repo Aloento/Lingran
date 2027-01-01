@@ -261,6 +261,71 @@ public sealed class FakeTcpAppearanceRealCoverTests
     }
 
     [Fact]
+    public async Task RealKestrel_WithBootstrapAuthority_MissingInvalidAndNonStreamCoreFollowUpsStayCover()
+    {
+        await using RealCoverTlsFixture cover = await RealCoverTlsFixture.StartAsync();
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        var authority = new FakeTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));
+
+        // A normal browser-like TLS probe with no bootstrap token still receives the real certificate and site.
+        await using RealCoverFlow browser = RealCoverFlow.Create(new TcpFakeTcpCoverBackend("127.0.0.1", cover.Port), key, clientPort: 46010, bootstrapTokens: authority);
+        await browser.ConnectAsync();
+        using var browserTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var observation = new TlsObservation();
+        await using Stream tls = await ConnectTlsAsync(browser, cover, RealCoverTlsFixture.Host, "http/1.1", observation, browserTimeout.Token);
+        Assert.Equal(cover.ExpectedTlsVersion, GetTlsVersion(tls));
+        string response = await SendHttp11Async(tls, browserTimeout.Token);
+        Assert.StartsWith("HTTP/1.1 200", response, StringComparison.Ordinal);
+        Assert.Contains("Example Studio", response, StringComparison.Ordinal);
+        Assert.Equal(0, browser.ServerStats.BootstrapTokensAccepted);
+        Assert.Equal(0, browser.ServerStats.BootstrapTokenRejections);
+        Assert.Equal(0, browser.ServerStats.CoverResponses);
+        Assert.Equal(0, browser.ServerStats.AcceptedSessions);
+        await WaitUntilAsync(() => browser.ServerStats.CoverBackendConnections >= 1);
+
+        // A token-shaped first record with an unissued token must be relayed to Kestrel unchanged, never promoted.
+        await using RealCoverFlow invalid = RealCoverFlow.Create(new TcpFakeTcpCoverBackend("127.0.0.1", cover.Port), key, clientPort: 46011, bootstrapTokens: authority);
+        await invalid.ConnectAsync();
+        byte[] invalidTokenWire = RecordLookFrame(invalid, key, FakeTcpBootstrapWire.Encode(new string('A', 43)));
+        await invalid.WriteAsync(invalidTokenWire);
+        await invalid.Stream.WriteAsync("GET / HTTP/1.1\r\nHost: cover.example\r\nConnection: close\r\n\r\n"u8.ToArray());
+        byte[] invalidReceived = await ReadToEndAsync(invalid.Stream, new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token);
+        string invalidText = Encoding.ASCII.GetString(invalidReceived);
+        Assert.DoesNotContain("Example Studio", invalidText, StringComparison.Ordinal);
+        Assert.DoesNotContain("lingran", invalidText, StringComparison.OrdinalIgnoreCase);
+        await WaitUntilAsync(() => invalid.ServerStats.BootstrapTokenRejections >= 1 && invalid.ServerStats.CoverBackendConnections >= 1);
+        Assert.Equal(0, invalid.ServerStats.BootstrapTokensAccepted);
+        Assert.Equal(0, invalid.ServerStats.AcceptedSessions);
+        Assert.Equal(0, invalid.ServerStats.CoverResponses);
+
+        // A valid token is consumed once; a non-StreamCore follow-up replays the complete client byte stream to cover.
+        await using RealCoverFlow followUp = RealCoverFlow.Create(new TcpFakeTcpCoverBackend("127.0.0.1", cover.Port), key, clientPort: 46012, bootstrapTokens: authority);
+        await followUp.ConnectAsync();
+        FakeTcpBootstrapTokenIssueResult issued = authority.Issue(followUp.ClientEndPoint.Address, followUp.ServerEndPoint.Port);
+        Assert.Equal(FakeTcpBootstrapTokenIssueStatus.Issued, issued.Status);
+        byte[] validTokenWire = RecordLookFrame(followUp, key, FakeTcpBootstrapWire.Encode(issued.Ticket!.Token));
+        await followUp.WriteAsync(validTokenWire);
+        await WaitUntilAsync(() => followUp.ServerStats.BootstrapTokensAccepted >= 1);
+        await followUp.Stream.WriteAsync("GET / HTTP/1.1\r\nHost: cover.example\r\nConnection: close\r\n\r\n"u8.ToArray());
+        byte[] followUpReceived = await ReadToEndAsync(followUp.Stream, new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token);
+        string followUpText = Encoding.ASCII.GetString(followUpReceived);
+        Assert.DoesNotContain("Example Studio", followUpText, StringComparison.Ordinal);
+        Assert.DoesNotContain("lingran", followUpText, StringComparison.OrdinalIgnoreCase);
+        await WaitUntilAsync(() => followUp.ServerStats.CoverBackendConnections >= 1);
+        Assert.Equal(0, followUp.ServerStats.AcceptedSessions);
+        Assert.Equal(0, followUp.ServerStats.CoverResponses);
+    }
+
+    private static byte[] RecordLookFrame(RealCoverFlow flow, byte[] admissionKey, byte[] inner)
+    {
+        byte[] lookKey = FakeTcpTlsRecordLook.DeriveFlowMaskKey(admissionKey, flow.ClientInitialSequence, flow.ServerInitialSequence,
+            flow.ClientEndPoint, flow.ServerEndPoint);
+        byte[] record = new byte[FakeTcpTlsRecordLook.GetEncodedLength(inner.Length)];
+        FakeTcpTlsRecordLook.EncodeInto(record, inner, lookKey, isIpv6: false, sequence: flow.ClientSequenceSnapshot.Sequence);
+        return record;
+    }
+
+    [Fact]
     public async Task CoverProxy_ReassemblesOutOfOrderOverlappingRetransmittedSegments_AndHonorsFinOrder()
     {
         byte[] key = RandomNumberGenerator.GetBytes(32);
@@ -740,11 +805,12 @@ internal sealed class RealCoverFlow : IAsyncDisposable
         _stream = new AppearanceTcpStream(this);
     }
 
-    public static RealCoverFlow Create(IFakeTcpCoverBackend backend, byte[] admissionKey, ushort clientPort = 46000, int maxWriteSegment = 1400)
+    public static RealCoverFlow Create(IFakeTcpCoverBackend backend, byte[] admissionKey, ushort clientPort = 46000, int maxWriteSegment = 1400,
+        FakeTcpBootstrapTokenAuthority? bootstrapTokens = null)
     {
         FakeTcpAppearanceServerOptions options = FakeTcpAppearancePublicProfile.CreateServerOptions(
             new IPEndPoint(IPAddress.Parse("10.77.0.2"), 18443), admissionKey, backend,
-            osTemplate: FakeTcpAppearanceOsTemplate.Linux);
+            osTemplate: FakeTcpAppearanceOsTemplate.Linux, bootstrapTokens: bootstrapTokens);
         return new RealCoverFlow(options, clientPort, maxWriteSegment);
     }
 
@@ -752,6 +818,8 @@ internal sealed class RealCoverFlow : IAsyncDisposable
     public FakeTcpAppearanceServer ServerStats => _server;
     public IPEndPoint ClientEndPoint { get; }
     public IPEndPoint ServerEndPoint { get; }
+    public uint ClientInitialSequence { get; private set; }
+    public uint ServerInitialSequence { get; private set; }
     public long SegmentsWritten => Interlocked.Read(ref _segmentsWritten);
     public (uint Sequence, uint Acknowledgment) ClientSequenceSnapshot { get { lock (_stateGate) return (_clientNext, _serverNext); } }
 
@@ -771,6 +839,8 @@ internal sealed class RealCoverFlow : IAsyncDisposable
         Assert.Equal(unchecked(clientIsn + 1), synAck.AcknowledgmentNumber);
         _clientNext = unchecked(clientIsn + 1);
         _serverNext = unchecked(synAck.SequenceNumber + 1);
+        ClientInitialSequence = clientIsn;
+        ServerInitialSequence = synAck.SequenceNumber;
         SendAck();
         _receiveTask = Task.Run(ReceiveLoopAsync);
     }
