@@ -97,9 +97,13 @@ public static class StreamCoreClientHostComposer
         {
             options.Validate();
         }
-        catch (ArgumentException exception)
+        catch (ArgumentException exception) when (string.Equals(exception.ParamName, nameof(StreamCoreClientOptions.TrustRoots), StringComparison.Ordinal))
         {
             throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.TrustRootsInvalid, exception.Message);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.OptionsInvalid, exception.Message);
         }
         X509Certificate2[] trustRoots = options.TrustRoots is null ? [] : options.TrustRoots.ToArray();
         if (trustRoots.Length == 0 || trustRoots.Any(static root => root is null))

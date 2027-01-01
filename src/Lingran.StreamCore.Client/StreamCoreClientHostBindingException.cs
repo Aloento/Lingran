@@ -4,6 +4,7 @@ namespace Lingran.StreamCore.Client;
 public static class StreamCoreClientHostErrorCodes
 {
     public const string TrustRootsInvalid = "streamcore.trust_roots_invalid";
+    public const string OptionsInvalid = "streamcore.options_invalid";
     public const string DuplicateNodeId = "streamcore.duplicate_node_id";
     public const string EndpointInvalid = "streamcore.endpoint_invalid";
     public const string EndpointNotHttps = "streamcore.endpoint_not_https";

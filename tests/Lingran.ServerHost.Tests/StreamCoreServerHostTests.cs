@@ -7,7 +7,9 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Lingran.Auth;
 using Lingran.Config;
+using Lingran.Cover.Certificates;
 using Lingran.Exit;
+using Lingran.QuicStreams;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Carrier;
 using Lingran.StreamCore.Security;
@@ -114,6 +116,49 @@ public sealed class StreamCoreServerHostTests
         Assert.DoesNotContain(missing, stdout + stderr, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("--quic-fec")]
+    [InlineData("--no-quic-fec")]
+    [InlineData("--quic-udp-fec")]
+    [InlineData("--quic-fec-parity-r 8")]
+    public async Task Check_config_and_serve_reject_streamcore_quic_fec_overrides_before_accepting_or_listening(string flags)
+    {
+        using var workspace = new TestDirectory();
+        (string store, _) = await CreateStoreAsync(workspace);
+        JsonObject document = StreamCoreDocument(store, 443);
+        string path = HostConfigJson.Write(workspace, document);
+        string[] extra = flags.Split(' ');
+
+        (int defaultExit, string defaultOut, string defaultErr) = await CheckConfigAsync(workspace, document);
+        Assert.Equal(0, defaultExit);
+        Assert.Equal(string.Empty, defaultErr);
+        Assert.Contains("check-config: accepted", defaultOut, StringComparison.Ordinal);
+
+        (int checkExit, string checkOut, string checkErr) = await CheckConfigAsync(workspace, document, extra);
+        Assert.Equal(1, checkExit);
+        Assert.Contains("check-config: rejected", checkOut, StringComparison.Ordinal);
+        Assert.DoesNotContain("check-config: accepted", checkOut, StringComparison.Ordinal);
+        Assert.DoesNotContain("streamcore:", checkOut, StringComparison.Ordinal);
+        Assert.Contains(HostErrorCodes.QuicStreamOptionsInvalid, checkErr, StringComparison.Ordinal);
+        Assert.Contains("$.quicStream", checkErr, StringComparison.Ordinal);
+        Assert.Contains("QUIC-FEC/QUIC-UDP-FEC", checkErr, StringComparison.Ordinal);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        int serveExit = await ServerHostCommandLine.RunAsync(["serve", "--config", path, .. extra], output, error, timeout.Token);
+        string serveOut = output.ToString();
+        string serveErr = error.ToString();
+        Assert.Equal(1, serveExit);
+        Assert.Contains("serve: rejected", serveOut, StringComparison.Ordinal);
+        Assert.DoesNotContain("serve: listening", serveOut, StringComparison.Ordinal);
+        Assert.DoesNotContain("listener:", serveOut, StringComparison.Ordinal);
+        Assert.DoesNotContain("streamcore:", serveOut, StringComparison.Ordinal);
+        Assert.Contains(HostErrorCodes.QuicStreamOptionsInvalid, serveErr, StringComparison.Ordinal);
+        Assert.Contains("$.quicStream", serveErr, StringComparison.Ordinal);
+        Assert.Contains("QUIC-FEC/QUIC-UDP-FEC", serveErr, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task StreamCore_server_configuration_maps_explicit_profile_and_fails_closed()
     {
@@ -135,6 +180,22 @@ public sealed class StreamCoreServerHostTests
             config, new ServerHostOptions { UseEphemeralPortsForTesting = true }, CancellationToken.None);
         Assert.True(ephemeral.Succeeded, HostConfigJson.Describe(ephemeral.Diagnostics));
         Assert.Equal(0, ephemeral.Settings!.Port);
+
+        foreach (ServerHostOptions fecOptions in new ServerHostOptions[]
+        {
+            new() { EnableQuicFec = false },
+            new() { EnableQuicFec = true },
+            new() { QuicFec = new QuicFecOverrides() },
+            new() { UdpFec = new UdpFecOverrides() },
+        })
+        {
+            StreamCoreConfiguredSettings rejected = await StreamCoreServerConfiguration.CreateAsync(
+                config, fecOptions, CancellationToken.None);
+            Assert.False(rejected.Succeeded);
+            HostDiagnostic diagnostic = Assert.Single(rejected.Diagnostics);
+            Assert.Equal(HostErrorCodes.QuicStreamOptionsInvalid, diagnostic.Code);
+            Assert.Equal("$.quicStream", diagnostic.Path);
+        }
 
         StreamCoreConfiguredSettings tls12 = await StreamCoreServerConfiguration.CreateAsync(
             config, new ServerHostOptions { AllowTls12Compatibility = true }, CancellationToken.None);
@@ -170,6 +231,50 @@ public sealed class StreamCoreServerHostTests
         ServerConfig legacy = HostConfigJson.Parse(
             ServerHostQuicStreamConfigurationTests.WithQuicStream(HostConfigJson.SelfSigned(port: 18443), store, port: 4443));
         Assert.Equal("$.quicStream.profile", Assert.Single((await StreamCoreServerConfiguration.CreateAsync(legacy, new ServerHostOptions(), CancellationToken.None)).Diagnostics).Path);
+    }
+
+    [Fact]
+    public async Task StreamCore_fingerprint_reports_only_the_held_clone_and_refreshes_with_the_next_selected_cover_snapshot()
+    {
+        using var workspace = new TestDirectory();
+        (string store, _) = await CreateStoreAsync(workspace);
+        var initial = await ScriptedCertificates.CreateSelfSignedAsync();
+        var replacement = await ScriptedCertificates.CreateSelfSignedAsync();
+        var source = new ScriptedCertificateSource(CertificateSourceKind.SelfSigned, initial, "scripted-synthetic");
+        var provider = new StubCertificateMaterialProvider(_ => CertificateMaterialResult.Success(source));
+        ServerConfig config = HostConfigJson.Parse(StreamCoreDocument(store, 443));
+        var options = new ServerHostOptions
+        {
+            UseEphemeralPortsForTesting = true,
+            CertificateMaterialProvider = provider,
+        };
+        await using StreamCoreServerHost host = await StreamCoreServerHost.StartAsync(config, options);
+        string? initialFingerprint = host.CurrentCertificateFingerprint;
+        Assert.False(string.IsNullOrWhiteSpace(initialFingerprint));
+        Assert.Equal(initialFingerprint, host.Host.CoverServer.CurrentCertificateSnapshot?.Sha256Fingerprint);
+
+        await using var held = new StreamCoreCoverCertificateSource(host.Host.CoverServer);
+        StreamCoreServerCertificate first = await held.GetCurrentAsync(CancellationToken.None);
+        StreamCoreServerCertificate again = await held.GetCurrentAsync(CancellationToken.None);
+        Assert.Same(first, again);
+        Assert.Equal(initialFingerprint, held.CurrentFingerprint);
+
+        source.SetNext(replacement);
+        var reloaded = await host.ReloadCertificateAsync();
+        Assert.True(reloaded.HasActiveCertificate);
+        string? replacementFingerprint = reloaded.Sha256Fingerprint;
+        Assert.NotNull(replacementFingerprint);
+        Assert.NotEqual(initialFingerprint, replacementFingerprint);
+        Assert.Equal(replacementFingerprint, host.Host.CoverServer.CurrentCertificateSnapshot?.Sha256Fingerprint);
+
+        // The host and any other certificate source report the clone they actually hold until the
+        // next StreamCore session selects the reloaded cover snapshot.
+        Assert.Equal(initialFingerprint, host.CurrentCertificateFingerprint);
+        Assert.Equal(initialFingerprint, held.CurrentFingerprint);
+        StreamCoreServerCertificate refreshed = await held.GetCurrentAsync(CancellationToken.None);
+        Assert.NotSame(first, refreshed);
+        Assert.Equal(replacementFingerprint, refreshed.Fingerprint);
+        Assert.Equal(replacementFingerprint, held.CurrentFingerprint);
     }
 
     [Fact]

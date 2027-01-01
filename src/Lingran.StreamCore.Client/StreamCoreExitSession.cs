@@ -307,7 +307,7 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
     private ValueTask<IPAddress[]> ResolveAddressesAsync(CancellationToken cancellationToken)
         => ResolveAddressesAsync(_endpoint, cancellationToken);
 
-    private static bool IsSecurityFailure(StreamCoreTlsFailureKind kind) => kind is
+    internal static bool IsSecurityFailure(StreamCoreTlsFailureKind kind) => kind is
         StreamCoreTlsFailureKind.AlpnMismatch
         or StreamCoreTlsFailureKind.CertificateUntrusted
         or StreamCoreTlsFailureKind.CertificateInvalid
@@ -318,7 +318,8 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
         or StreamCoreTlsFailureKind.AdmissionOversized
         or StreamCoreTlsFailureKind.AdmissionTruncated
         or StreamCoreTlsFailureKind.AdmissionMalformed
-        or StreamCoreTlsFailureKind.AdmissionRejected;
+        or StreamCoreTlsFailureKind.AdmissionRejected
+        or StreamCoreTlsFailureKind.ControlAuthenticationFailed;
 
     private static async ValueTask DisposeQuietlyAsync(StreamCoreTlsSession session)
     {

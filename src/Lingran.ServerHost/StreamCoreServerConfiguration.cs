@@ -63,6 +63,11 @@ internal static class StreamCoreServerConfiguration
             return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamTls12Conflict, "$.quicStream",
                 "StreamCoreV1 requires TLS 1.3; disable AllowTls12Compatibility or omit quicStream.");
         }
+        if (options.EnableQuicFec is not null || options.QuicFec is not null || options.UdpFec is not null)
+        {
+            return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream",
+                "QUIC-FEC/QUIC-UDP-FEC flags or overrides are not supported with the streamCoreV1 profile.");
+        }
         if (configured.UdpExit is not null)
         {
             return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.udpExit",

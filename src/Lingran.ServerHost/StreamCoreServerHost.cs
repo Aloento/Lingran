@@ -80,6 +80,8 @@ internal sealed class StreamCoreServerCertificate : IDisposable
 /// snapshot adds no per-session chain-building work; retired clones stay alive until the listener is disposed
 /// so an in-flight TLS handshake never observes a disposed certificate. A cover certificate reload is visible
 /// to subsequent StreamCore sessions without restarting the listener; established sessions keep their leaf.
+/// <see cref="CurrentFingerprint"/> reports only the clone actually held for StreamCore handshakes (the single
+/// authority), so it changes when the next session refreshes the clone rather than when the cover snapshot reloads.
 /// </summary>
 internal sealed class StreamCoreCoverCertificateSource : IAsyncDisposable
 {
@@ -91,8 +93,7 @@ internal sealed class StreamCoreCoverCertificateSource : IAsyncDisposable
 
     internal StreamCoreCoverCertificateSource(CoverServer coverServer) => _coverServer = coverServer;
 
-    internal string? CurrentFingerprint =>
-        _coverServer.CurrentCertificateSnapshot?.Sha256Fingerprint ?? Volatile.Read(ref _current)?.Fingerprint;
+    internal string? CurrentFingerprint => Volatile.Read(ref _current)?.Fingerprint;
 
     internal async ValueTask<StreamCoreServerCertificate> GetCurrentAsync(CancellationToken cancellationToken)
     {
@@ -199,9 +200,11 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
     /// <summary>The actual bound StreamCore UDP endpoint.</summary>
     public IPEndPoint TunnelEndpoint => UdpServer.LocalEndPoint;
 
-    /// <summary>Lowercase SHA-256 fingerprint of the certificate currently selected for new StreamCore handshakes.</summary>
-    public string? CurrentCertificateFingerprint =>
-        _certificateSource.CurrentFingerprint ?? Host.CoverServer.CurrentCertificateSnapshot?.Sha256Fingerprint;
+    /// <summary>
+    /// Lowercase SHA-256 fingerprint of the StreamCore certificate clone last selected for handshakes. After a cover
+    /// certificate reload it keeps reporting that clone until the next StreamCore session refreshes it from the cover snapshot.
+    /// </summary>
+    public string? CurrentCertificateFingerprint => _certificateSource.CurrentFingerprint;
 
     /// <summary>Reloads the cover host certificate; the next StreamCore session uses the same new certificate.</summary>
     public Task<CertificateStatus> ReloadCertificateAsync(CancellationToken cancellationToken = default)

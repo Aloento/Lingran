@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Lingran.ClientHost;
 using Lingran.StreamCore.Client;
+using Lingran.StreamCore.Security;
 
 namespace Lingran.ClientHost.Tests;
 
@@ -129,6 +130,72 @@ public sealed class StreamCoreClientHostComposerTests
             secrets.Dispose();
         }
     }
+
+    [Fact]
+    public async Task Composer_reports_non_trust_root_option_errors_as_options_invalid_with_original_message()
+    {
+        using X509Certificate2 root = CreateTrustRoot();
+        (ClientHostPlan plan, ClientHostSecrets secrets, _) = await LoadAsync();
+        try
+        {
+            StreamCoreClientHostBindingException handshake = Assert.Throws<StreamCoreClientHostBindingException>(
+                () => StreamCoreClientHostComposer.Bind(plan, secrets, new StreamCoreClientOptions
+                {
+                    TrustRoots = [root],
+                    HandshakeTimeout = TimeSpan.Zero,
+                }));
+            Assert.Equal(StreamCoreClientHostErrorCodes.OptionsInvalid, handshake.Code);
+            Assert.NotEqual(StreamCoreClientHostErrorCodes.TrustRootsInvalid, handshake.Code);
+            Assert.Contains("HandshakeTimeout", handshake.Message, StringComparison.Ordinal);
+
+            StreamCoreClientHostBindingException admission = Assert.Throws<StreamCoreClientHostBindingException>(
+                () => StreamCoreClientHostComposer.Bind(plan, secrets, new StreamCoreClientOptions
+                {
+                    TrustRoots = [root],
+                    AdmissionTimeout = TimeSpan.FromMinutes(6),
+                }));
+            Assert.Equal(StreamCoreClientHostErrorCodes.OptionsInvalid, admission.Code);
+            Assert.Contains("AdmissionTimeout", admission.Message, StringComparison.Ordinal);
+
+            StreamCoreClientHostBindingException clock = Assert.Throws<StreamCoreClientHostBindingException>(
+                () => StreamCoreClientHostComposer.Bind(plan, secrets, new StreamCoreClientOptions
+                {
+                    TrustRoots = [root],
+                    TimeProvider = null!,
+                }));
+            Assert.Equal(StreamCoreClientHostErrorCodes.OptionsInvalid, clock.Code);
+            Assert.Contains("TimeProvider", clock.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            secrets.Dispose();
+        }
+    }
+
+    // OpenTcpExitAsync stops trying further addresses as soon as IsSecurityFailure returns true, so
+    // ControlAuthenticationFailed (post-TS1Q REPORT nonce failure) must be classified as a security failure.
+    [Theory]
+    [InlineData(StreamCoreTlsFailureKind.AlpnMismatch)]
+    [InlineData(StreamCoreTlsFailureKind.CertificateUntrusted)]
+    [InlineData(StreamCoreTlsFailureKind.CertificateInvalid)]
+    [InlineData(StreamCoreTlsFailureKind.HostnameMismatch)]
+    [InlineData(StreamCoreTlsFailureKind.Tls13Unavailable)]
+    [InlineData(StreamCoreTlsFailureKind.TlsHandshakeFailed)]
+    [InlineData(StreamCoreTlsFailureKind.AdmissionMissingToken)]
+    [InlineData(StreamCoreTlsFailureKind.AdmissionOversized)]
+    [InlineData(StreamCoreTlsFailureKind.AdmissionTruncated)]
+    [InlineData(StreamCoreTlsFailureKind.AdmissionMalformed)]
+    [InlineData(StreamCoreTlsFailureKind.AdmissionRejected)]
+    [InlineData(StreamCoreTlsFailureKind.ControlAuthenticationFailed)]
+    public void StreamCore_security_failures_including_control_authentication_are_not_retried_on_another_address(StreamCoreTlsFailureKind kind)
+        => Assert.True(StreamCoreExitSession.IsSecurityFailure(kind));
+
+    [Theory]
+    [InlineData(StreamCoreTlsFailureKind.StreamCoreError)]
+    [InlineData(StreamCoreTlsFailureKind.Timeout)]
+    [InlineData(StreamCoreTlsFailureKind.Disposed)]
+    public void StreamCore_non_security_failures_remain_retryable(StreamCoreTlsFailureKind kind)
+        => Assert.False(StreamCoreExitSession.IsSecurityFailure(kind));
 
     [Fact]
     public async Task Composer_rejects_duplicate_nodes_and_missing_or_disposed_credentials()

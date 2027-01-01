@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.ClientHost.Tests" />
     <ProjectReference Include="..\Lingran.Config\Lingran.Config.csproj" />
     <ProjectReference Include="..\Lingran.ClientHost\Lingran.ClientHost.csproj" />
     <ProjectReference Include="..\Lingran.Nodes\Lingran.Nodes.csproj" />

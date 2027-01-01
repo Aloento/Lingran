@@ -193,7 +193,7 @@ QUIC-FEC/1 通过 `quicStream.fec.enabled: true` 选择，而不是 `profile`。
 }
 ```
 
-服务端在 `bind`/`port` 启动一个共享 UDP 监听器，使用 StreamCore 引擎的严格远端端点/会话 ID demux。每条获准的流对应一条 StreamCore 会话；生产路径以 TLS 1.3、ALPN `ts1-streamcore/1`、TLS 内的 TS1Q bearer 准入与服务端伪装证书保护它，随后执行现有 TcpExit 打开头、数字允许列表与连接器。一条 TLS/StreamCore 会话只承载一条被代理的 TCP 流：没有 mux。`maxConcurrentFlows` 限定并发会话数（1–1024）。该配置档案拒绝 `udpExit`、非默认 `fec` 与 `udpFec`、HTTP/3 伪装共用监听以及 `--tls12-compatibility`；令牌存储目录必须已存在。客户端必须提供 `--trust-root`、HTTPS 端点和严格 `serverName` 校验，并拒绝 `lookProfile`、`enableDatagrams`、`fec`、`udpFec` 以及 QUIC-FEC CLI 参数与覆盖。`check-config` 会报告 `profile: streamCoreV1`、`carrier: StreamCoreV1` 与 `streamcore: bind=... port=... alpn=ts1-streamcore/1 tls=TLS 1.3 allowRules=... maxConcurrentFlows=...`，但不绑定端口也不输出存储路径。
+服务端在 `bind`/`port` 启动一个共享 UDP 监听器，使用 StreamCore 引擎的严格远端端点/会话 ID demux。每条获准的流对应一条 StreamCore 会话；生产路径以 TLS 1.3、ALPN `ts1-streamcore/1`、TLS 内的 TS1Q bearer 准入与服务端伪装证书保护它，随后执行现有 TcpExit 打开头、数字允许列表与连接器。一条 TLS/StreamCore 会话只承载一条被代理的 TCP 流：没有 mux。`maxConcurrentFlows` 限定并发会话数（1–1024）。该配置档案拒绝 `udpExit`、非默认 `fec` 与 `udpFec`、HTTP/3 伪装共用监听以及 `--tls12-compatibility`；在 `check-config` 与 `serve` 中，任何 `--quic-fec`、`--no-quic-fec`、`--quic-fec-*`、`--quic-udp-fec`、`--no-quic-udp-fec` 或 `--quic-udp-fec-*` 参数都会在绑定之前以 `host.quic_stream_options_invalid` 被拒绝；令牌存储目录必须已存在。客户端必须提供 `--trust-root`、HTTPS 端点和严格 `serverName` 校验，并拒绝 `lookProfile`、`enableDatagrams`、`fec`、`udpFec` 以及 QUIC-FEC CLI 参数与覆盖。`check-config` 会报告 `profile: streamCoreV1`、`carrier: StreamCoreV1` 与 `streamcore: bind=... port=... alpn=ts1-streamcore/1 tls=TLS 1.3 allowRules=... maxConcurrentFlows=...`，但不绑定端口也不输出存储路径。
 
 运行期强制使用平台提供的 TLS 1.3。在 Windows 10（Schannel 无 TLS 1.3）上，仓库测试验证配置、离线宿主/CLI 组合，以及经仅测试用会话接缝、基于真实 StreamCore cookie 握手与 demux 的共享监听器与 TcpExit 路径环回中继；真实 TLS 1.3 + TS1Q 环回测试在该平台跳过。不声明吞吐或抗检测优势。
 
@@ -226,8 +226,8 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 | `--allow-external-certificate-files` | `manualPem` 与 `manualPfx` 证书/密钥材料必需。 |
 | `--secret-file-root <dir>` | 仅用于 `kind: "file"` 密钥引用的根目录。不适用于证书/密钥的 `{ "path": ... }` 引用。 |
 | `--tls12-compatibility` | 仅用于伪装站点的兼容开关；配置 `quicStream` 或 `l3` 时被拒绝。 |
-| `--quic-fec`、`--no-quic-fec`、`--quic-fec-*` | 按次覆盖 QUIC-FEC/1 TCP 监听器配置档案及其调优。客户端也必须显式启用。完整列表见 [CLI 参考](cli.md)。 |
-| `--quic-udp-fec`、`--no-quic-udp-fec`、`--quic-udp-fec-*` | 按次覆盖 QUIC-UDP-FEC/1 配置档案及其调优。完整列表见 [CLI 参考](cli.md)。 |
+| `--quic-fec`、`--no-quic-fec`、`--quic-fec-*` | 按次覆盖 QUIC-FEC/1 TCP 监听器配置档案及其调优。客户端也必须显式启用。`quicStream.profile` 为 `streamCoreV1` 时会在绑定前以 `host.quic_stream_options_invalid` 被拒绝。完整列表见 [CLI 参考](cli.md)。 |
+| `--quic-udp-fec`、`--no-quic-udp-fec`、`--quic-udp-fec-*` | 按次覆盖 QUIC-UDP-FEC/1 配置档案及其调优。`quicStream.profile` 为 `streamCoreV1` 时会在绑定前以 `host.quic_stream_options_invalid` 被拒绝。完整列表见 [CLI 参考](cli.md)。 |
 | `--ephemeral-ports-for-testing` | 仅供测试。 |
 | `--help` | 打印命令用法。 |
 
