@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
@@ -136,6 +137,88 @@ public sealed class FairBenchTests
     }
 
     [Fact]
+    public async Task Shaper_MultiEndpoint_RelaysDistinctClientSocketsThroughDistinctServerFacingPorts()
+    {
+        string benchDll = LocateBenchDll();
+        string host = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+        string tmp = Path.Combine(Path.GetTempPath(), "lingran-fairbench-multi-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        int[] ports = AllocatePorts(3);
+        int echoPort = ports[0], listenPort = ports[1], bindPort = ports[2];
+        Child? shaper = null;
+        using var echo = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        echo.Bind(new IPEndPoint(IPAddress.Loopback, echoPort));
+        using var cts = new CancellationTokenSource();
+        var serverSideSources = new ConcurrentDictionary<string, byte>();
+        Task echoTask = Task.Run(async () =>
+        {
+            byte[] buffer = new byte[2048];
+            try
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    EndPoint replyTo = new IPEndPoint(IPAddress.Any, 0);
+                    SocketReceiveFromResult result = await echo.ReceiveFromAsync(buffer, SocketFlags.None, replyTo, cts.Token);
+                    serverSideSources[result.RemoteEndPoint.ToString()!] = 1;
+                    await echo.SendToAsync(buffer.AsMemory(0, result.ReceivedBytes), SocketFlags.None, result.RemoteEndPoint, cts.Token);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            catch (SocketException) when (cts.IsCancellationRequested) { }
+        });
+        try
+        {
+            string statsPath = Path.Combine(tmp, "shaper-multi.json");
+            shaper = new Child(host, benchDll, "shaper", "--listen", "127.0.0.1:" + listenPort.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--bind", "127.0.0.1:" + bindPort.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--server", "127.0.0.1:" + echoPort.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--rtt-ms", "20", "--loss-pct", "0", "--mbps", "100", "--seed", "3", "--multi-endpoint", "--stats", statsPath);
+            await shaper.WaitForStdoutAsync("SHAPER_READY");
+            using var c1 = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            using var c2 = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            c1.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            c2.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            c1.ReceiveTimeout = 5000;
+            c2.ReceiveTimeout = 5000;
+            var target = new IPEndPoint(IPAddress.Loopback, listenPort);
+            string Exchange(Socket client, string text)
+            {
+                byte[] payload = System.Text.Encoding.ASCII.GetBytes(text);
+                client.SendTo(payload, target);
+                byte[] reply = new byte[2048];
+                EndPoint from = new IPEndPoint(IPAddress.Any, 0);
+                int received = client.ReceiveFrom(reply, ref from);
+                return System.Text.Encoding.ASCII.GetString(reply, 0, received);
+            }
+            Assert.Equal("alpha-1", Exchange(c1, "alpha-1"));
+            Assert.Equal("beta-1", Exchange(c2, "beta-1"));
+            Assert.Equal("alpha-2", Exchange(c1, "alpha-2"));
+            Assert.Equal("beta-2", Exchange(c2, "beta-2"));
+            Assert.Equal(2, serverSideSources.Count);
+            shaper.StdinLine("stop");
+            Assert.True(shaper.WaitForExit(5000));
+            using JsonDocument stats = JsonDocument.Parse(File.ReadAllText(statsPath));
+            JsonElement config = stats.RootElement.GetProperty("config");
+            Assert.True(config.GetProperty("multiEndpoint").GetBoolean());
+            Assert.Equal(2, config.GetProperty("clientEndpointCount").GetInt32());
+            JsonElement[] endpoints = stats.RootElement.GetProperty("clientEndpoints").EnumerateArray().ToArray();
+            Assert.Equal(2, endpoints.Length);
+            Assert.Equal(2, endpoints.Select(endpoint => endpoint.GetProperty("serverFacing").GetString()).Distinct().Count());
+            Assert.True(stats.RootElement.GetProperty("forward").GetProperty("PacketsIn").GetInt64() >= 4);
+            Assert.True(stats.RootElement.GetProperty("reverse").GetProperty("PacketsOut").GetInt64() >= 4);
+        }
+        finally
+        {
+            cts.Cancel();
+            echo.Close();
+            shaper?.Dispose();
+            try { await echoTask.WaitAsync(TimeSpan.FromSeconds(3)); } catch { }
+            try { Directory.Delete(tmp, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    [Fact]
     public void PkiFixture_GeneratesVerifiableSyntheticChain()
     {
         string dir = Path.Combine(Path.GetTempPath(), "lingran-pki-" + Guid.NewGuid().ToString("N"));
@@ -260,6 +343,37 @@ public sealed class FairBenchTests
         Assert.True(xrayWindows.Fixtures.X25519KeyPair);
         Assert.Equal("linux-arm64/xray", xrayLinux.Client.Exe);
         Assert.Equal("windows-64/xray.exe", xrayWindows.Server.Exe);
+    }
+
+    [Fact]
+    public void CommittedStreamCoreV1Runner_UsesMultiEndpointAndRateArgsToken()
+    {
+        string bench = LocateBenchDll();
+        string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(bench)!, "..", "..", "..", "..", ".."));
+        string examples = Path.Combine(root, "tests", "Lingran.FairBench", "examples");
+        RunnerSpec streamCore = RunnerSpec.Load(Path.Combine(examples, "streamcore-v1.product.linux-arm64.runner.json"));
+        Assert.True(streamCore.MultiEndpoint);
+        Assert.Equal("cli/lingran", streamCore.Client.Exe);
+        Assert.Equal("server/Lingran.ServerHost", streamCore.Server.Exe);
+        Assert.NotNull(streamCore.Fixtures.Pki);
+        Assert.NotNull(streamCore.Fixtures.BearerTokenStore);
+        Assert.Equal("{exitHost}", streamCore.TargetHost);
+        Assert.Contains("{streamcoreRateArgs}", streamCore.Server.Args);
+        Assert.Contains("{streamcoreRateArgs}", streamCore.Client.Args);
+        Assert.Equal(4, streamCore.Server.ReadyLogs.Count);
+        Assert.Contains("carrier: StreamCoreV1", streamCore.Client.ReadyLogs);
+        string serverText = streamCore.Files.Single(file => file.Path == "{runDir}/server.json").Content;
+        string clientText = streamCore.Files.Single(file => file.Path == "{runDir}/client.json").Content;
+        Assert.Contains("\"profile\": \"streamCoreV1\"", serverText);
+        Assert.Contains("\"profile\": \"streamCoreV1\"", clientText);
+        Assert.Contains("\"port\": {serverPort}", serverText);
+        Assert.Contains("{proxyPort}", clientText);
+        using JsonDocument serverJson = JsonDocument.Parse(ResolveConfigPlaceholders(serverText));
+        using JsonDocument clientJson = JsonDocument.Parse(ResolveConfigPlaceholders(clientText));
+        Assert.Equal("streamCoreV1", serverJson.RootElement.GetProperty("quicStream").GetProperty("profile").GetString());
+        Assert.Equal("streamCoreV1", clientJson.RootElement.GetProperty("quicStream").GetProperty("profile").GetString());
+        Assert.Equal(54321, serverJson.RootElement.GetProperty("quicStream").GetProperty("port").GetInt32());
+        Assert.Contains("https://127.0.0.1:54321/", clientJson.RootElement.GetProperty("nodes")[0].GetProperty("endpoint").GetString());
     }
 
     [Fact]

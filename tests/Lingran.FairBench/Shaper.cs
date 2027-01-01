@@ -36,10 +36,17 @@ public static class Shaper
         public required IPEndPoint Destination;
     }
 
+    private sealed class RelayEndpoint
+    {
+        public required IPEndPoint Client;
+        public required Socket ServerFacing;
+        public required string ServerFacingText;
+    }
+
     public static int Run(string[] args)
     {
-        var bag = new OptionBag(args, 0);
-        bag.AllowOnly("--listen", "--bind", "--server", "--rtt-ms", "--loss-pct", "--reverse-loss-pct", "--mbps", "--seed", "--queue-kib", "--stats");
+        var bag = new OptionBag(args, 0, "--multi-endpoint");
+        bag.AllowOnly("--listen", "--bind", "--server", "--rtt-ms", "--loss-pct", "--reverse-loss-pct", "--mbps", "--seed", "--queue-kib", "--stats", "--multi-endpoint");
         IPEndPoint listen = ArgUtil.ParseEndpoint(bag.Required("--listen"), "--listen");
         IPEndPoint bind = ArgUtil.ParseEndpoint(bag.Required("--bind"), "--bind");
         IPEndPoint server = ArgUtil.ParseEndpoint(bag.Required("--server"), "--server");
@@ -50,6 +57,7 @@ public static class Shaper
         long seed = bag.Long("--seed", 1);
         int queueKiB = bag.Int("--queue-kib", 1024);
         string statsPath = bag.Required("--stats");
+        bool multiEndpoint = bag.Has("--multi-endpoint");
         if (rttMs < 0 || rttMs > 10000) throw new ArgumentException("--rtt-ms must be in 0..10000");
         if (lossPct is < 0 or > 100) throw new ArgumentException("--loss-pct must be in 0..100");
         if (reverseLossPct is < 0 or > 100) throw new ArgumentException("--reverse-loss-pct must be in 0..100");
@@ -80,7 +88,47 @@ public static class Shaper
         };
         var queue = new PriorityQueue<Pending, (long Due, long Seq)>();
         long sequence = 0;
-        IPEndPoint? clientEndPoint = null;
+        var relays = new List<RelayEndpoint>();
+        var relaysByClient = new Dictionary<IPEndPoint, RelayEndpoint>();
+        var dynamicSockets = new List<Socket>();
+
+        bool TryGetOrCreateRelay(IPEndPoint endpoint, out RelayEndpoint? relay)
+        {
+            var key = new IPEndPoint(endpoint.Address, endpoint.Port);
+            if (relaysByClient.TryGetValue(key, out relay)) return true;
+            if (!multiEndpoint && relaysByClient.Count > 0)
+            {
+                relay = null;
+                return false;
+            }
+            Socket serverFacing;
+            if (relaysByClient.Count == 0)
+            {
+                // Preserve the historical single-endpoint wire: the first client endpoint uses the requested bind port.
+                serverFacing = facingServer;
+            }
+            else
+            {
+                // StreamCoreV1 opens one UDP socket per proxied TCP flow. Each distinct client source endpoint needs a
+                // distinct server-facing source port so the server can demultiplex replies back to the right flow.
+                serverFacing = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp)
+                {
+                    ReceiveBufferSize = 16 << 20,
+                    SendBufferSize = 16 << 20,
+                };
+                serverFacing.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                dynamicSockets.Add(serverFacing);
+            }
+            relay = new RelayEndpoint
+            {
+                Client = key,
+                ServerFacing = serverFacing,
+                ServerFacingText = ArgUtil.FormatEndpoint((IPEndPoint)serverFacing.LocalEndPoint!),
+            };
+            relaysByClient.Add(key, relay);
+            relays.Add(relay);
+            return true;
+        }
         byte[] receiveBuffer = new byte[65535];
         int stopRequested = 0;
         bool timerRaised = false;
@@ -121,7 +169,7 @@ public static class Shaper
                 + " seed=" + seed);
             Console.Out.Flush();
 
-            void Enqueue(DirectionState direction, ReadOnlySpan<byte> payload, bool forwardDirection)
+            void Enqueue(DirectionState direction, ReadOnlySpan<byte> payload, bool forwardDirection, RelayEndpoint relay)
             {
                 long now = Stopwatch.GetTimestamp();
                 direction.PacketsIn++;
@@ -132,13 +180,7 @@ public static class Shaper
                     direction.RandomLossBytes += payload.Length;
                     return;
                 }
-                IPEndPoint? destination = forwardDirection ? server : clientEndPoint;
-                if (destination is null)
-                {
-                    direction.QueueDropPackets++;
-                    direction.QueueDropBytes += payload.Length;
-                    return;
-                }
+                IPEndPoint destination = forwardDirection ? server : relay.Client;
                 long serializationTicks = (long)Math.Ceiling(payload.Length * 8.0 * freq / (mbps * 1e6));
                 long start = Math.Max(now, direction.NextFreeTicks);
                 long finish = start + serializationTicks;
@@ -158,13 +200,37 @@ public static class Shaper
                 {
                     Direction = direction,
                     Data = copy,
-                    Target = forwardDirection ? facingServer : facingClient,
+                    Target = forwardDirection ? relay.ServerFacing : facingClient,
                     Destination = destination,
                 }, (finish + (long)delayTicks, sequence++));
             }
 
-            void Drain(Socket socket, bool fromClient)
+            void DrainClient()
             {
+                while (facingClient.Available > 0)
+                {
+                    EndPoint remote = new IPEndPoint(IPAddress.Any, 0);
+                    int received;
+                    try
+                    {
+                        received = facingClient.ReceiveFrom(receiveBuffer, ref remote);
+                    }
+                    catch (SocketException ex) when (ex.SocketErrorCode is SocketError.WouldBlock or SocketError.ConnectionReset or SocketError.MessageSize or SocketError.Interrupted or SocketError.NoBufferSpaceAvailable)
+                    {
+                        // Never spin on a pending ICMP error (ConnectionReset) while Available stays non-zero:
+                        // the main loop retries on the next iteration and can observe stdin stop promptly.
+                        break;
+                    }
+                    if (received <= 0) continue;
+                    var endpoint = (IPEndPoint)remote;
+                    if (!TryGetOrCreateRelay(endpoint, out RelayEndpoint? relay)) continue;
+                    Enqueue(forward, receiveBuffer.AsSpan(0, received), forwardDirection: true, relay!);
+                }
+            }
+
+            void DrainRelay(RelayEndpoint relay)
+            {
+                Socket socket = relay.ServerFacing;
                 while (socket.Available > 0)
                 {
                     EndPoint remote = new IPEndPoint(IPAddress.Any, 0);
@@ -175,23 +241,11 @@ public static class Shaper
                     }
                     catch (SocketException ex) when (ex.SocketErrorCode is SocketError.WouldBlock or SocketError.ConnectionReset or SocketError.MessageSize or SocketError.Interrupted or SocketError.NoBufferSpaceAvailable)
                     {
-                        // Never spin on a pending ICMP error (ConnectionReset) while Available stays non-zero:
-                        // the main loop retries on the next iteration and can observe stdin stop promptly.
                         break;
                     }
                     if (received <= 0) continue;
-                    var endpoint = (IPEndPoint)remote;
-                    if (fromClient)
-                    {
-                        if (clientEndPoint is null) clientEndPoint = new IPEndPoint(endpoint.Address, endpoint.Port);
-                        else if (!clientEndPoint.Equals(endpoint)) continue;
-                        Enqueue(forward, receiveBuffer.AsSpan(0, received), forwardDirection: true);
-                    }
-                    else
-                    {
-                        if (!endpoint.Equals(server)) continue;
-                        Enqueue(reverse, receiveBuffer.AsSpan(0, received), forwardDirection: false);
-                    }
+                    if (!((IPEndPoint)remote).Equals(server)) continue;
+                    Enqueue(reverse, receiveBuffer.AsSpan(0, received), forwardDirection: false, relay);
                 }
             }
 
@@ -209,7 +263,7 @@ public static class Shaper
                 }
             }
 
-            List<Socket> readable = new(2);
+            List<Socket> readable = new(4);
             List<Socket> writable = new();
             while (true)
             {
@@ -219,15 +273,15 @@ public static class Shaper
                     queue.Dequeue();
                     Deliver(pending);
                 }
-                Drain(facingClient, fromClient: true);
-                Drain(facingServer, fromClient: false);
+                DrainClient();
+                for (int index = 0; index < relays.Count; index++) DrainRelay(relays[index]);
                 if (Volatile.Read(ref stopRequested) != 0 && queue.Count == 0) break;
                 long wakeAt = queue.TryPeek(out _, out var next) ? next.Due : now + freq;
                 long waitTicks = Math.Max(0, wakeAt - Stopwatch.GetTimestamp());
                 int timeoutMicroseconds = (int)Math.Clamp(waitTicks * 1_000_000L / freq, 0, 1000);
                 readable.Clear();
                 readable.Add(facingClient);
-                readable.Add(facingServer);
+                foreach (RelayEndpoint relay in relays) readable.Add(relay.ServerFacing);
                 writable.Clear();
                 try
                 {
@@ -240,6 +294,10 @@ public static class Shaper
         }
         finally
         {
+            foreach (Socket socket in dynamicSockets)
+            {
+                try { socket.Dispose(); } catch { }
+            }
             if (timerRaised) TimeEndPeriod(1);
         }
 
@@ -260,8 +318,15 @@ public static class Shaper
                 mbpsBidirectional = mbps,
                 seed,
                 queueLimitBytes,
+                multiEndpoint,
+                clientEndpointCount = relays.Count,
                 model = "byte-serialization at mbps + RTT/2 propagation each way; forward random loss applies to client->server only unless reverse-loss-pct is set; queue limit bounds bytes awaiting serialization at the bottleneck (propagation-delayed bytes are excluded); byte counters are UDP payload bytes",
             },
+            clientEndpoints = relays.Select(relay => new
+            {
+                client = ArgUtil.FormatEndpoint(relay.Client),
+                serverFacing = relay.ServerFacingText,
+            }).ToArray(),
             forward = new
             {
                 direction = forward.Name,

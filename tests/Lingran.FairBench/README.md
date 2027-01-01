@@ -579,3 +579,76 @@ a reachable non-loopback target; the shaping `prio`/`u32` filters apply to loopb
 not to the SOCKS5 ingress or exit-target dummy link. Kernel softirq/netem CPU remains excluded from totals and netem
 loss is not seed-controlled (section 10). Compare T1 only against Xray VLESS/REALITY measured with the same
 `tcp-netem` mode and the same rules; no shaped T1 or VLESS/REALITY result exists yet.
+
+## 13. StreamCoreV1 complete-stack runner preparation: multi-endpoint UDP shaper and rate-control flags
+
+StreamCoreV1 is a UDP carrier that opens a new client UDP socket per proxied TCP flow and uses one shared server
+listener. The original FairBench UDP shaper pinned the first client UDP source endpoint to one server-facing socket,
+which cannot carry that per-flow model. The tracked C# implementation now supports it:
+
+- `shaper --multi-endpoint`: the first distinct client source endpoint keeps using the configured `--bind` port
+  (preserving the historical single-endpoint wire and raw-peer behavior); every additional distinct client endpoint
+  gets its own server-facing UDP socket bound to an ephemeral loopback port. Forward packets for that flow leave from
+  that socket and replies from the configured server endpoint arrive on it; the shaper forwards them back to the exact
+  client source endpoint through the listen socket. In default (non-multi) mode the shaper still pins the first client
+  endpoint and ignores others.
+- Mapping boundaries: mappings are keyed by the full client UDP endpoint (address + port) and live for the shaper
+  process lifetime (no idle expiry); there is no hard-coded endpoint count, so the practical bound is OS file
+  descriptors/socket memory (one extra UDP socket per additional client endpoint). The receive loop is single-threaded;
+  `Socket.Select` watches the listen socket plus every relay socket. Bandwidth serialization, the configured queue limit,
+  RTT/2 delay and the forward/reverse loss streams are **global** across endpoints, so per-flow sockets share one shaped
+  link rather than each getting an independent budget. Each forwarded datagram is still copied once; pending packets
+  share the same per-direction `PriorityQueue`. Packets from unknown/non-server endpoints are ignored; the relay
+  sockets are disposed after the queue drains and stats are written. Stats JSON gains `config.multiEndpoint`,
+  `config.clientEndpointCount`, and a `clientEndpoints[{client,serverFacing}]` map; byte/packet/loss/drop counters remain
+  aggregate for the link.
+- Runner field `multiEndpoint: true` (e.g. `examples/streamcore-v1.product.linux-arm64.runner.json`) makes
+  `run --arm proxy` pass `--multi-endpoint` to the shaper and records `config.multiEndpoint=true`. The example uses
+  synthetic PKI + bearer-token fixtures, `targetHost: {exitHost}`, server and client configs with
+  `quicStream.profile=streamCoreV1`, server allow-list `{exitHost}/32:{targetPort}`, minimal client
+  `quicStream: {profile: streamCoreV1}`, trust root `{runDir}/fixtures/root.pem`, and node endpoint
+  `https://127.0.0.1:{proxyPort}/` (`{proxyPort}` is the shaper listen port under `--transport-shape udp`, and the
+  proxy port under `none`). Server readiness waits for `serve: listening`, `carrier: StreamCoreV1`,
+  `profile: streamCoreV1`, `streamcore:`; client readiness waits for `run: listening on 127.0.0.1:` and
+  `carrier: StreamCoreV1`. Server and client executable names are `server/Lingran.ServerHost` and `cli/lingran`
+  (Linux arm64 build of a StreamCoreV1-capable commit, published into ignored `tmp`).
+- StreamCoreV1 rate-control flags: `run --arm proxy` now accepts `--streamcore-rate-control fate|brutal|bbr` and
+  `--streamcore-rate-mbps <n>`. The runner's server and client args contain the token `{streamcoreRateArgs}`; it
+  expands to zero arguments when neither option is given (product default `fate`), to `--streamcore-rate-control
+  <mode>` when a mode is given, and additionally `--streamcore-rate-mbps <n>` for `brutal` (required, finite,
+  `0 < n <= 100000`). `--streamcore-rate-mbps` with any other mode and rate options on a runner without the token are
+  rejected. The expanded argv is recorded in `upstream.serverArgs`/`clientArgs` so tuned runs are auditable. Both proxy
+  ends receive the same rate-control flags; product-side StreamCoreV1 rate control must be validated before claiming a
+  tuned win. OS-level `--transport-shape udp` is the intended shaping mode for this UDP carrier; `tcp-netem` shapes
+  TCP-filtered ports only and is not a valid way to shape StreamCoreV1.
+
+### Tests and what is not yet measured
+
+- `Shaper_MultiEndpoint_RelaysDistinctClientSocketsThroughDistinctServerFacingPorts` launches the real shaper child with
+  two client UDP sockets against a local echo server and asserts both payloads round-trip, the server observes exactly
+  two distinct source endpoints, and stats report `multiEndpoint`, two endpoints, distinct relay ports and four
+  forwarded/reverse packets. `CommittedStreamCoreV1Runner_UsesMultiEndpointAndRateArgsToken` validates the committed
+  Linux runner JSON. `dotnet test tests/Lingran.FairBench.Tests -c Release` passes **12/12**.
+- **No complete-stack StreamCoreV1 product result exists yet.** Windows 10 Schannel cannot provide TLS 1.3 for the
+  current StreamCore `SslStream` path (a parallel portable-TLS backend is being wired for StreamCore); A1 remains
+  reserved for T1 until the lead gives a window. The runner's product path and `{streamcoreRateArgs}` expansion have
+  not yet been executed end-to-end against the StreamCoreV1 product binaries. The existing raw `--arm streamcore`
+  diagnostics remain raw-engine-only and must never be placed in a comparison table.
+
+### Planned A1 run order (only after the lead signals the A1 window)
+
+1. Stage ignored binaries on A1: official Xray-core `linux-arm64/xray` (SHA-256 in section 10), T1 product binaries
+   from a T1-capable main commit, and StreamCoreV1-capable product binaries built for `linux-arm64`; record commits and
+   executable SHA-256s per run. Use `--transport-shape tcp-netem --netem-address <non-loopback-ipv4>` for TCP runners.
+2. Xray VLESS/REALITY black-box baseline first under `tcp-netem` (cells such as 100 Mbps / 20 ms / 0%, 120 ms / 0%,
+   120 ms / 5%; default and tuned server/client configurations where applicable; 3 reps, seed = rep, alternating arm
+   order; keep raw JSON and `netem.log`). Unshaped loopback Xray validation in section 10 is not a baseline result.
+3. T1 product stack under the same `tcp-netem` rules and configurations, then compare complete stack vs complete stack.
+   Report kernel-softirq CPU exclusion explicitly; never compare tcp-netem totals directly against userspace-shaper
+   Hysteria2 totals without that caveat.
+4. StreamCoreV1 product stack vs Hysteria2 under the same FairBench UDP shaper (`--multi-endpoint`, 32/8 MiB, 64 KiB,
+   seed = rep, alternating order), default/fate and tuned rate-control profiles (e.g. `--streamcore-rate-control bbr`;
+   `brutal` only with a declared fixed rate inside the cap), plus Hysteria2 default/declared-bandwidth configurations.
+   Record goodput, p95, exact bytes/SHA-256, endpoint+shaper+harness CPU, shaper loss/drop counters, versions, seeds
+   and runner argv. StreamCoreV1 first needs a real valid product run (exact bytes + SHA) on A1; a hang, TLS failure
+   or non-exact delivery is reported as a failure, not a throughput number.

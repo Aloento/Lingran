@@ -234,7 +234,7 @@ public static partial class RunCommand
         var bag = new OptionBag(args, 0);
         bag.AllowOnly("--arm", "--bytes-mib", "--warmup-mib", "--chunk-kib", "--seed", "--rtt-ms", "--loss-pct", "--reverse-loss-pct",
             "--mbps", "--queue-kib", "--label", "--out", "--run-dir", "--runner", "--upstream-dir", "--initial-rate-mbps", "--floor-mbps", "--timeout-seconds", "--io-mode",
-            "--transport-shape", "--netem-address");
+            "--transport-shape", "--netem-address", "--streamcore-rate-control", "--streamcore-rate-mbps");
         string arm = bag.Required("--arm").ToLowerInvariant();
         if (arm is not ("streamcore" or "proxy" or "direct")) throw new ArgumentException("--arm must be streamcore, proxy or direct");
         string transportShape = bag.String("--transport-shape", "udp").ToLowerInvariant();
@@ -271,6 +271,30 @@ public static partial class RunCommand
         if (rttMs < 0 || rttMs > 10000) throw new ArgumentException("--rtt-ms out of range");
         if (lossPct is < 0 or > 100 || reverseLossPct is < 0 or > 100) throw new ArgumentException("loss percentage out of range");
         if (!(mbps > 0)) throw new ArgumentException("--mbps must be positive");
+        string? streamCoreRateControl = bag.Get("--streamcore-rate-control")?.ToLowerInvariant();
+        if (streamCoreRateControl is not (null or "fate" or "brutal" or "bbr"))
+            throw new ArgumentException("--streamcore-rate-control must be fate, brutal or bbr");
+        double? streamCoreRateMbps = bag.Has("--streamcore-rate-mbps") ? bag.Double("--streamcore-rate-mbps", 0) : null;
+        if (streamCoreRateControl == "brutal")
+        {
+            if (streamCoreRateMbps is not { } brutalRate || !double.IsFinite(brutalRate) || brutalRate <= 0 || brutalRate > 100000)
+                throw new ArgumentException("--streamcore-rate-mbps must be in (0, 100000] with --streamcore-rate-control brutal");
+        }
+        else if (streamCoreRateMbps is not null)
+        {
+            throw new ArgumentException("--streamcore-rate-mbps requires --streamcore-rate-control brutal");
+        }
+        var streamCoreRateArgs = new List<string>();
+        if (streamCoreRateControl is not null)
+        {
+            streamCoreRateArgs.Add("--streamcore-rate-control");
+            streamCoreRateArgs.Add(streamCoreRateControl);
+        }
+        if (streamCoreRateMbps is { } configuredRate)
+        {
+            streamCoreRateArgs.Add("--streamcore-rate-mbps");
+            streamCoreRateArgs.Add(F(configuredRate));
+        }
 
         long totalBytes = bytesMiB * MiB;
         long warmupBytes = warmupMiB * MiB;
@@ -309,6 +333,7 @@ public static partial class RunCommand
 
         string failure = "";
         string? runnerName = null;
+        bool runnerMultiEndpoint = false;
         object? upstreamInfo = null;
         object? streamCoreInfo = null;
         JsonElement? shaperStats = null;
@@ -322,6 +347,7 @@ public static partial class RunCommand
             {
                 RunnerSpec spec = RunnerSpec.Load(runnerPath!);
                 runnerName = spec.Name;
+                runnerMultiEndpoint = spec.MultiEndpoint;
                 var placeholders = new PlaceholderMap();
                 placeholders.Set("runDir", runDir.Replace('\\', '/'));
                 placeholders.Set("upstreamDir", upstreamDir.Replace('\\', '/'));
@@ -390,8 +416,21 @@ public static partial class RunCommand
 
                 string serverExe = ResolveExe(spec.Server.Exe, upstreamDir, placeholders);
                 string clientExe = ResolveExe(spec.Client.Exe, upstreamDir, placeholders);
-                List<string> serverArgs = spec.Server.Args.Select(placeholders.Substitute).ToList();
-                List<string> clientArgs = spec.Client.Args.Select(placeholders.Substitute).ToList();
+                bool runnerAcceptsRateArgs = spec.Server.Args.Contains("{streamcoreRateArgs}") || spec.Client.Args.Contains("{streamcoreRateArgs}");
+                if (streamCoreRateArgs.Count > 0 && !runnerAcceptsRateArgs)
+                    throw new ArgumentException("--streamcore-rate-control/--streamcore-rate-mbps require a StreamCoreV1 runner whose args contain {streamcoreRateArgs}");
+                List<string> ExpandArgs(List<string> rawArgs)
+                {
+                    var expanded = new List<string>();
+                    foreach (string raw in rawArgs)
+                    {
+                        if (raw == "{streamcoreRateArgs}") expanded.AddRange(streamCoreRateArgs);
+                        else expanded.Add(placeholders.Substitute(raw));
+                    }
+                    return expanded;
+                }
+                List<string> serverArgs = ExpandArgs(spec.Server.Args);
+                List<string> clientArgs = ExpandArgs(spec.Client.Args);
                 string serverLog = Path.Combine(runDir, "upstream-server.log");
                 string clientLog = Path.Combine(runDir, "upstream-client.log");
                 string targetHost = placeholders.Substitute(spec.TargetHost);
@@ -425,12 +464,14 @@ public static partial class RunCommand
                 }
                 else if (!loopbackDirect)
                 {
-                    shaper = StartTool("shaper", new[] { "shaper", "--listen", "127.0.0.1:" + shaperClientPort.ToString(CultureInfo.InvariantCulture),
+                    var shaperArgs = new List<string> { "shaper", "--listen", "127.0.0.1:" + shaperClientPort.ToString(CultureInfo.InvariantCulture),
                         "--bind", "127.0.0.1:" + shaperServerPort.ToString(CultureInfo.InvariantCulture),
                         "--server", "127.0.0.1:" + serverPort.ToString(CultureInfo.InvariantCulture),
                         "--rtt-ms", F(rttMs), "--loss-pct", F(lossPct), "--reverse-loss-pct", F(reverseLossPct), "--mbps", F(mbps),
                         "--seed", seedLong.ToString(CultureInfo.InvariantCulture), "--queue-kib", queueKiB.ToString(CultureInfo.InvariantCulture),
-                        "--stats", shaperStatsPath }, runDir, "shaper.log");
+                        "--stats", shaperStatsPath };
+                    if (spec.MultiEndpoint) shaperArgs.Add("--multi-endpoint");
+                    shaper = StartTool("shaper", shaperArgs, runDir, "shaper.log");
                     children.Add(shaper);
                     shaper.WaitForLog("SHAPER_READY", TimeSpan.FromSeconds(15));
                 }
@@ -756,6 +797,7 @@ public static partial class RunCommand
             ["timeoutSeconds"] = timeoutSeconds,
             ["shaped"] = shaped,
             ["transportShape"] = arm == "proxy" ? transportShape : null,
+            ["multiEndpoint"] = arm == "proxy" && runnerMultiEndpoint && shaped && !tcpNetem,
             ["shaper"] = shaped && !tcpNetem ? "Lingran.FairBench shaper: UDP payload relay, forward loss only unless reverse-loss-pct set, byte-serialization bandwidth cap and RTT/2 propagation each way, bounded in-system buffer" : null,
             ["netem"] = tcpNetem ? "Linux tc netem inside a dedicated network namespace on lo (MTU 1500) with a prio root qdisc and u32 filters selecting only TCP packets to/from the proxy server port; forward dport band delay=RTT/2+loss+rate, reverse sport band delay=RTT/2+rate; queue limit is netem packet count derived from queue-kib using 1500-byte packets" : null,
             ["initialRateMbps"] = arm == "streamcore" ? initialRateMbps : null,

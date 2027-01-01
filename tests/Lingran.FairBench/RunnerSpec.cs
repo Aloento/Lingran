@@ -15,6 +15,8 @@ public sealed class RunnerSpec
     public string TargetHost { get; set; } = "127.0.0.1";
     /// <summary>Benchmark-only generated fixtures (synthetic PKI, bearer token store). Never production trust material.</summary>
     public RunnerFixtures Fixtures { get; set; } = new();
+    /// <summary>For UDP transports that open one socket per proxied flow (StreamCoreV1): relay each distinct client UDP endpoint through its own server-facing socket in the shaper.</summary>
+    public bool MultiEndpoint { get; set; }
 
     public static RunnerSpec Load(string path)
     {
