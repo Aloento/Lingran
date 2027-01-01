@@ -13,8 +13,8 @@ from pathlib import Path
 from unittest import mock
 
 from c1.common import (
-    C1Error, CANDIDATES_PRIMARY, DEFAULT_BOOTSTRAP_REPLICATES, GATE_STATUS_NONGATE, JsonlStreamWriter, NORMAL_PROFILES,
-    RAW_SHAPE_KEYS, WORKLOADS, canonical_json, read_json, read_jsonl, sha256_text,
+    C1Error, CANDIDATES_PRIMARY, DEFAULT_BOOTSTRAP_REPLICATES, EVALUATION_PROFILE_CI_SMALL, GATE_STATUS_NONGATE, JsonlStreamWriter, NORMAL_PROFILES,
+    RAW_SHAPE_KEYS, WORKLOADS, canonical_json, profile_alpha_grid, profile_minima, read_json, read_jsonl, sha256_text,
     feature_window_us_for_workload, write_json, write_jsonl,
 )
 from c1.features import (
@@ -24,9 +24,9 @@ from c1.features import (
 from c1.capture import shape_records_from_pcap_bytes
 from c1.custody import build_packages, blind_check, decrypt_custodian_bundle
 from c1.model import (
-    adjudicate_redteam, alpha_key, average_precision_binary, calibrate_threshold,
-    clopper_pearson, gate_eligibility_failures, gate_minima_failures, grouped_folds, primary_gate_status,
-    roc_auc_binary, search_candidates,
+    _primary_model_check, adjudicate_redteam, alpha_key, alpha_keys_for_profile, average_precision_binary,
+    calibrate_threshold, clopper_pearson, evaluate_model, gate_eligibility_failures, gate_minima_failures,
+    grouped_folds, primary_gate_status, roc_auc_binary, search_candidates, train_primary,
 )
 from c1.schedule import make_tunnel_schedule, make_normal_schedule, opaque_session_id, schedule_minima_failures
 from c1 import __version__
@@ -379,6 +379,145 @@ class StatsTests(unittest.TestCase):
         self.assertNotIn("AWAIT", primary_gate_status(True, True, False))
         self.assertEqual(primary_gate_status(True, True, True), "C1_PRIMARY_STATISTICS_ONLY_AWAIT_R1_R2")
 
+    def test_ci_small_profile_constants_and_status_labels(self):
+        self.assertEqual(profile_alpha_grid("standard"), (0.001, 0.01))
+        self.assertEqual(profile_alpha_grid("low-spec"), (0.001, 0.01))
+        self.assertEqual(profile_alpha_grid("ci-small"), (0.05, 0.10))
+        self.assertEqual(alpha_keys_for_profile("ci-small"), ("0.050", "0.100"))
+        self.assertEqual(alpha_key(0.05), "0.050")
+        self.assertEqual(alpha_key(0.10), "0.100")
+        self.assertEqual(profile_minima("ci-small"), {"evaluation_profile": "ci-small", "tier": "ci-small-only",
+                                                    "normal_total": 3000, "normal_calibration": 600,
+                                                    "normal_holdout": 600, "tunnel_per_cell": 15})
+        standard = profile_minima("standard")
+        self.assertEqual((standard["normal_total"], standard["normal_calibration"], standard["normal_holdout"], standard["tunnel_per_cell"]),
+                         (30000, 6000, 6000, 30))
+        self.assertEqual(profile_minima("low-spec"), {**standard, "evaluation_profile": "low-spec"})
+        target = profile_minima("standard", target=True)
+        self.assertEqual((target["normal_total"], target["normal_calibration"], target["normal_holdout"], target["tunnel_per_cell"]),
+                         (50000, 10000, 10000, 60))
+        self.assertEqual(primary_gate_status(False, False, False, EVALUATION_PROFILE_CI_SMALL), "C1_CI_SMALL_NOT_A_GATE")
+        self.assertEqual(primary_gate_status(True, False, True, "ci-small"), "C1_CI_SMALL_NOT_PROVEN_BLOCKED")
+        self.assertEqual(primary_gate_status(True, True, False, "ci-small"), "C1_CI_SMALL_NOT_PROVEN_PRIMARY_CRITERION_NOT_MET")
+        self.assertEqual(primary_gate_status(True, True, True, "ci-small"), "C1_CI_SMALL_PRIMARY_STATISTICS_ONLY_AWAIT_R1_R2")
+        self.assertEqual(primary_gate_status(True, True, True), "C1_PRIMARY_STATISTICS_ONLY_AWAIT_R1_R2")
+        with self.assertRaises(C1Error):
+            profile_alpha_grid("tiny")
+
+    def test_ci_small_minima_exact_corpus_and_fail_closed(self):
+        ts = make_tunnel_schedule("ci-small-t", rounds=15, per_cell_per_round=2, seed=3)
+        ns = make_normal_schedule("ci-small-n", total=3000, rounds=15, seed=3)
+        self.assertEqual(len(ts["sessions"]), 360)
+        self.assertEqual(len(ns["sessions"]), 3000)
+        self.assertEqual(schedule_minima_failures(ts["sessions"], ns["sessions"], profile="ci-small"), [])
+        self.assertEqual(schedule_minima_failures(ts["sessions"], ns["sessions"], target=True, profile="ci-small"), [])
+        self.assertTrue(schedule_minima_failures(ts["sessions"], ns["sessions"]))
+        dev_rows = []
+        hold_meta = {}
+        train_groups = {}
+        for row in ns["sessions"]:
+            if row["split"] in ("train", "calibration"):
+                dev_rows.append({"label": "normal", "split": row["split"], "group_id": row["dev_group"], "round": row["round"]})
+            else:
+                hold_meta[row["session_id"]] = {"label": "normal", "round": row["round"], "dev_group": row["dev_group"]}
+        for row in ts["sessions"]:
+            if row["split"] == "train":
+                dev_rows.append({"label": "tunnel", "split": "train", "group_id": row["dev_group"], "round": row["round"]})
+                train_groups[row["dev_group"]] = {"candidate": row["candidate"], "workload": row["workload"]}
+            else:
+                hold_meta[row["session_id"]] = {"label": "tunnel", "round": row["round"], "candidate": row["candidate"], "workload": row["workload"]}
+        self.assertEqual(gate_minima_failures(dev_rows, hold_meta, train_groups, evaluation_profile="ci-small"), [])
+        self.assertTrue(gate_minima_failures(dev_rows, hold_meta, train_groups))
+        missing_map = gate_minima_failures(dev_rows, hold_meta, None, evaluation_profile="ci-small")
+        self.assertTrue(any("train_group_map missing" in x for x in missing_map))
+        target_gid = next(g for g, v in train_groups.items() if v == {"candidate": "S2", "workload": "W1"})
+        rows_short = list(dev_rows)
+        idx = next(i for i, r in enumerate(rows_short) if r.get("label") == "tunnel" and r.get("split") == "train" and r.get("group_id") == target_gid)
+        rows_short.pop(idx)
+        fails = gate_minima_failures(rows_short, hold_meta, train_groups, evaluation_profile="ci-small")
+        self.assertTrue(any("train S2/W1 n=14 < 15" in x for x in fails), fails)
+        cal_idx = next(i for i, r in enumerate(dev_rows) if r["label"] == "normal" and r["split"] == "calibration")
+        rows_low_cal = list(dev_rows); rows_low_cal.pop(cal_idx)
+        fails = gate_minima_failures(rows_low_cal, hold_meta, train_groups, evaluation_profile="ci-small")
+        self.assertTrue(any("calibration negatives 599 < 600" in x for x in fails), fails)
+        hold_short = dict(hold_meta)
+        nk = next(k for k, m in hold_short.items() if m["label"] == "normal")
+        hold_short.pop(nk)
+        fails = gate_minima_failures(dev_rows, hold_short, train_groups, evaluation_profile="ci-small")
+        self.assertTrue(any("normal holdout 599 < 600" in x for x in fails), fails)
+
+    def test_primary_model_check_binds_evaluation_profile_and_alpha_grid(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "model-meta.json"
+            base = {"model_type": "lightgbm", "gate_eligible": True, "cv_folds": 5, "cv_folds_requested": 5,
+                    "search_evals": 24, "feature_names_sha256": FEATURE_NAMES_SHA256,
+                    "evaluation_profile": "ci-small", "calibration_alpha_grid": [0.05, 0.10],
+                    "thresholds": {"0.050": 0.5, "0.100": 0.4}, "gate_eligibility_failures": []}
+            write_json(p, base)
+            thr = {"0.050": 0.5, "0.100": 0.4}
+            ok = _primary_model_check(p, thr, 1e-9, evaluation_profile="ci-small")
+            self.assertTrue(ok["gate_eligible"], ok)
+            wrong = _primary_model_check(p, thr, 1e-9, evaluation_profile="standard")
+            self.assertFalse(wrong["gate_eligible"])
+            self.assertTrue(any("evaluation_profile" in f for f in wrong["failures"]), wrong["failures"])
+            bad_thr = _primary_model_check(p, {"0.050": 0.51, "0.100": 0.4}, 1e-9, evaluation_profile="ci-small")
+            self.assertFalse(bad_thr["gate_eligible"])
+            self.assertTrue(any("threshold 0.050" in f for f in bad_thr["failures"]), bad_thr["failures"])
+            bad_grid = dict(base); bad_grid["calibration_alpha_grid"] = [0.001, 0.01]; write_json(p, bad_grid)
+            self.assertFalse(_primary_model_check(p, None, 1e-9, evaluation_profile="ci-small")["gate_eligible"])
+            legacy = dict(base); legacy.pop("evaluation_profile"); legacy.pop("calibration_alpha_grid")
+            legacy["thresholds"] = {"0.001": 0.5, "0.010": 0.4}; write_json(p, legacy)
+            self.assertTrue(_primary_model_check(p, {"0.001": 0.5, "0.010": 0.4}, 1e-9)["gate_eligible"])
+
+    def test_train_evaluate_ci_small_alpha_grid_end_to_end(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            def feat(sid, tunnel):
+                vals = [0.0] * len(FEATURE_NAMES); vals[0] = 100.0 if tunnel else 1.0
+                row = {"session_id": sid, "extractor_version": FEATURE_VERSION,
+                       "feature_names_sha256": FEATURE_NAMES_SHA256, "features": vals}
+                validate_feature_row(row); return row
+            dev_rows = []; blind_rows = []; hold_meta = {}
+            for i in range(30):
+                r = feat(f"train-n-{i}", False); r.update({"label": "normal", "split": "train", "group_id": "NG-web", "round": i % 5})
+                dev_rows.append(r)
+            for i in range(30):
+                r = feat(f"train-t-{i}", True); r.update({"label": "tunnel", "split": "train", "group_id": "TG-s2w1", "round": i % 5})
+                dev_rows.append(r)
+            for i in range(20):
+                r = feat(f"cal-n-{i}", False); r.update({"label": "normal", "split": "calibration", "group_id": "NG-web", "round": 0})
+                dev_rows.append(r)
+            for i in range(10):
+                r = feat(f"hold-n-{i}", False); blind_rows.append(r)
+                hold_meta[r["session_id"]] = {"label": "normal", "round": 5, "dev_group": "NG-web", "split": "holdout"}
+            for i in range(10):
+                r = feat(f"hold-t-{i}", True); blind_rows.append(r)
+                hold_meta[r["session_id"]] = {"label": "tunnel", "round": 5, "candidate": "S2", "workload": "W1", "split": "holdout"}
+            devp = d / "dev.jsonl"; blindp = d / "blind.jsonl"
+            write_jsonl(devp, dev_rows); write_jsonl(blindp, blind_rows)
+            model_dir = d / "model-ci-small"
+            meta = train_primary(devp, model_dir, search_evals=1, seed=1, allow_fallback=True, n_folds=2, n_jobs=1,
+                                 evaluation_profile="ci-small")
+            self.assertEqual(meta["evaluation_profile"], "ci-small")
+            self.assertEqual(meta["calibration_alpha_grid"], [0.05, 0.10])
+            self.assertEqual(set(meta["thresholds"]), {"0.050", "0.100"})
+            res = evaluate_model(model_dir, devp, blindp, hold_meta, d / "eval-ci-small", replicates=5, seed=1,
+                                 enforce_minima=False, gate_requested=False)
+            self.assertEqual(res["evaluation_profile"], "ci-small")
+            self.assertEqual(res["gate_status"], "C1_CI_SMALL_NOT_A_GATE")
+            self.assertEqual(res["alpha_grid"], [0.05, 0.10])
+            self.assertEqual(set(res["thresholds"]), {"0.050", "0.100"})
+            self.assertEqual(set(res["delta_U2_minus_S2"]), {"0.050", "0.100"})
+            self.assertEqual(set(res["normal_holdout_fpr"]), {"0.050", "0.100"})
+            with self.assertRaisesRegex(C1Error, "differs from model metadata profile"):
+                evaluate_model(model_dir, devp, blindp, hold_meta, d / "eval-wrong", replicates=2, seed=1,
+                               evaluation_profile="standard")
+            model_std = d / "model-standard"
+            meta_std = train_primary(devp, model_std, search_evals=1, seed=1, allow_fallback=True, n_folds=2, n_jobs=1)
+            self.assertEqual(meta_std["evaluation_profile"], "standard")
+            self.assertEqual(meta_std["calibration_alpha_grid"], [0.001, 0.01])
+            self.assertEqual(set(meta_std["thresholds"]), {"0.001", "0.010"})
+
 
 class GateDefaultsTests(unittest.TestCase):
     def test_default_schedule_meets_target_minima_with_clean_round_splits(self):
@@ -587,6 +726,44 @@ class AdjudicationTests(unittest.TestCase):
         bad_map["TG-extra"] = {"candidate": "S2", "workload": "W1"}
         extra_failures = gate_minima_failures(dev_rows, labels, bad_map)
         self.assertTrue(any("S2/W1 requires exactly one" in x for x in extra_failures), extra_failures)
+
+    def test_ci_small_adjudication_uses_050_100_and_distinct_labels(self):
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            sources, dev, labels, _ = _tiny_adjudication_fixture(tdp)
+            out = adjudicate_redteam(dev, labels, sources, tdp / "adj-ci-small.json", replicates=10, seed=1,
+                                     allow_small_nongate=True, evaluation_profile="ci-small")
+            self.assertEqual(out["evaluation_profile"], "ci-small")
+            self.assertIn("CI-small", out["profile_notice"])
+            self.assertEqual(out["gate_status"], "C1_CI_SMALL_NOT_PROVEN_BLOCKED")
+            self.assertEqual(out["adjudication_status"], "C1_CI_SMALL_NOT_PROVEN_BLOCKED")
+            self.assertEqual(out["alpha_grid"], [0.05, 0.10])
+            ev = out["sources"]["evaluator"]
+            self.assertEqual(set(ev["thresholds"]), {"0.050", "0.100"})
+            self.assertEqual(set(ev["delta_U2_minus_S2"]), {"0.050", "0.100"})
+            self.assertEqual(set(ev["normal_holdout_fpr"]), {"0.050", "0.100"})
+            self.assertNotIn("0.001", ev["delta_U2_minus_S2"])
+            self.assertTrue(out["gate_minima_failures"])
+            self.assertFalse(out["gate_redteam_clause_supported"])
+            # A ci-small model meta whose alpha grid/thresholds match makes only the model check pass;
+            # minima, replicates and independent sign-off remain fail-closed.
+            meta = {"model_type": "lightgbm", "gate_eligible": True, "cv_folds": 5, "cv_folds_requested": 5,
+                    "search_evals": 24, "feature_names_sha256": FEATURE_NAMES_SHA256,
+                    "evaluation_profile": "ci-small", "calibration_alpha_grid": [0.05, 0.10],
+                    "thresholds": dict(ev["thresholds"]), "gate_eligibility_failures": []}
+            meta_path = tdp / "model-meta-ci-small.json"; write_json(meta_path, meta)
+            out2 = adjudicate_redteam(dev, labels, sources, tdp / "adj-ci-small-model.json", replicates=10, seed=1,
+                                      allow_small_nongate=True, model_meta_path=meta_path,
+                                      evaluation_profile="ci-small")
+            self.assertTrue(out2["primary_model_gate_check"]["gate_eligible"], out2["primary_model_gate_check"])
+            self.assertFalse(out2["gate_redteam_clause_supported"])
+            self.assertEqual(out2["gate_status"], "C1_CI_SMALL_NOT_PROVEN_BLOCKED")
+            # The same model metadata cannot silently pass when the caller selects the standard profile.
+            out3 = adjudicate_redteam(dev, labels, sources, tdp / "adj-ci-small-mismatch.json", replicates=5, seed=1,
+                                      allow_small_nongate=True, model_meta_path=meta_path, evaluation_profile="standard")
+            self.assertFalse(out3["primary_model_gate_check"]["gate_eligible"])
+            self.assertTrue(any("evaluation_profile" in f for f in out3["primary_model_gate_check"]["failures"]))
+            self.assertEqual(out3["gate_status"], "C1_NOT_PROVEN_BLOCKED")
 
 
 class EncryptionCustodyTests(unittest.TestCase):

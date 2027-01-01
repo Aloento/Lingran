@@ -425,6 +425,18 @@ class PilotTests(unittest.TestCase):
         after = fake_host_snapshot(cpu_total=2000, cpu_idle=1700, mem_avail=1_100_000_000, root_free=9_000_000_000)
         self.assertEqual(P.evaluate_host_load_phase(before, [during], after, 4, profile="low-spec")["anomalies"], [])
         self.assertIn("low_mem_available", {a["kind"] for a in P.evaluate_host_load_phase(before, [during], after, 4)["anomalies"]})
+        # ci-small is a separate statistical profile but shares the explicit low-resource host floors.
+        ci = P.host_load_limits(4, "ci-small")
+        self.assertEqual(ci["mem_available_min_bytes"], low["mem_available_min_bytes"])
+        self.assertEqual(ci["root_free_min_bytes"], low["root_free_min_bytes"])
+        self.assertEqual(ci["baseline"], standard["baseline"])
+        self.assertEqual(ci["during"], standard["during"])
+        self.assertEqual(P.host_load_limits(2, "ci-small")["during"]["loadavg1_max"], 2.0)
+        self.assertEqual(P.evaluate_host_load_baseline(small, 4, profile="ci-small")["anomalies"], [])
+        ci_kinds = {a["kind"] for a in P.evaluate_host_load_baseline(too_small, 4, profile="ci-small")["anomalies"]}
+        self.assertIn("low_mem_available", ci_kinds)
+        self.assertIn("root_free_below_reserve", ci_kinds)
+        self.assertEqual(P.evaluate_host_load_phase(before, [during], after, 4, profile="ci-small")["anomalies"], [])
 
     def test_host_load_phase_clean_and_anomalies_including_after(self):
         before = fake_host_snapshot(cpu_total=1000, cpu_idle=800)

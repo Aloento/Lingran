@@ -21,7 +21,7 @@ from typing import Any
 
 from .common import (
     C1Error, CANDIDATES_PRIMARY, EVALUATION_PROFILE_STANDARD, FEATURE_VERSION, NORMAL_PROFILES, WORKLOADS,
-    canonical_json, feature_window_us_for_workload, read_json, read_jsonl, sha256_file,
+    canonical_json, feature_window_us_for_workload, profile_alpha_grid, profile_minima, read_json, read_jsonl, sha256_file,
     sha256_text, utc_now, write_json, write_jsonl,
 )
 from .custody import (
@@ -34,7 +34,7 @@ from .gate import (
     GATE_CAPTURE_SCHEMA, GATE_CAPTURE_STATUS, GATE_DRAIN_S, GATE_EVALUATOR_CRITICAL_FILES,
     GATE_MANIFEST_SCHEMA, GATE_PACKAGE_STATUS, GATE_REQUIRED_CANDIDATES,
     GATE_REQUIRED_WORKLOADS, GATE_SESSION_SCHEMA, _parse_utc, _is_int, _is_num, _require,
-    capture_status_for_profile, evaluation_profile, _profile_notice,
+    capture_status_for_profile, evaluation_profile, package_status_for_profile, _profile_notice,
     validate_gate_approval, validate_gate_manifest, verify_gate_artifacts,
     verify_gate_code_freeze,
 )
@@ -56,6 +56,7 @@ def _hash(value: Any, where: str) -> str:
 
 def _validate_schedules_against_manifest(man: dict[str, Any], t_sched: dict[str, Any], n_sched: dict[str, Any]) -> dict[str, Any]:
     """Validate stored schedules structurally without regenerating CSPRNG session IDs."""
+    profile = evaluation_profile(man)
     tcfg = man["tunnel"]; ncfg = man["normal"]
     _require(t_sched.get("run_id") == man["run_id"] and n_sched.get("run_id") == man["run_id"], "schedule run_id mismatch")
     _require(t_sched.get("candidates") == list(GATE_REQUIRED_CANDIDATES), "tunnel schedule candidates mismatch")
@@ -153,9 +154,9 @@ def _validate_schedules_against_manifest(man: dict[str, Any], t_sched: dict[str,
             alloc = _alloc_round_session_counts(expected[split], exp_split_rounds[split])
             for r, cnt in alloc.items():
                 _require(profile_round_split_counts[(p, r, split)] == cnt, f"normal round allocation mismatch {p}/r{r}/{split}")
-    min_fail = schedule_minima_failures(trows, nrows, target=False)
-    _require(not min_fail, f"frozen schedules fail C1 minima: {'; '.join(min_fail[:5])}")
-    target_fail = schedule_minima_failures(trows, nrows, target=True)
+    min_fail = schedule_minima_failures(trows, nrows, target=False, profile=profile)
+    _require(not min_fail, f"frozen schedules fail {profile} minima: {'; '.join(min_fail[:5])}")
+    target_fail = schedule_minima_failures(trows, nrows, target=True, profile=profile)
     tier = "target" if not target_fail else "minimum"
     return {"ok": True, "corpus_tier": tier, "target_failures": target_fail,
             "tunnel_train_groups": tunnel_groups, "normal_groups": normal_groups,
@@ -387,18 +388,21 @@ def build_gate_packages(manifest_path: Path | str, approval_path: Path | str, ca
     out = Path(out_dir)
     if out.exists() and any(out.iterdir()):
         raise C1Error(f"refusing to write gate packages into non-empty directory {out}")
+    profile = evaluation_profile(man)
+    package_status = package_status_for_profile(profile)
     custody_manifest = build_packages(out, t_sched, n_sched, features_by_sid, raw_shape_dir=None,
                                       encrypt=True, custodian_key_hex=custodian_key_hex,
-                                      gate_status=GATE_PACKAGE_STATUS)
+                                      gate_status=package_status)
     _require(custody_manifest.get("custodian_bundle_encrypted") is True, "custody package did not encrypt labels")
     _require(custody_manifest.get("label_strip_check", {}).get("ok") is True, "custody label strip check failed")
     ledger_by_sid = {e["session_id"]: e for e in entries}
     holdout = {e["session_id"] for e in entries if e["split"] == "holdout"}
     devids = {e["session_id"] for e in entries if e["split"] != "holdout"}
     custody_check = _validate_custody_package_files(out, holdout, devids, ledger_by_sid, custodian_key_hex)
+    minima = profile_minima(profile)
     attestation = {
-        "schema": GATE_PACKAGE_ATTESTATION_SCHEMA, "gate_status": GATE_PACKAGE_STATUS,
-        "evaluation_profile": evaluation_profile(man), "profile_notice": _profile_notice(evaluation_profile(man)),
+        "schema": GATE_PACKAGE_ATTESTATION_SCHEMA, "gate_status": package_status,
+        "evaluation_profile": profile, "profile_notice": _profile_notice(profile),
         "verdict": "NOT_A_VERDICT_AWAIT_PRIMARY_EVALUATION_AND_INDEPENDENT_R1_R2",
         "created_at_utc": utc_now(), "run_id": man["run_id"],
         "manifest_sha256": validation["manifest_sha256"], "approval_sha256": validation["approval_sha256"],
@@ -415,8 +419,10 @@ def build_gate_packages(manifest_path: Path | str, approval_path: Path | str, ca
         "custody_package_check": custody_check,
         "feature_version": FEATURE_VERSION, "feature_names_sha256": FEATURE_NAMES_SHA256,
         "approved_window_utc": validation["approved_window_utc"],
-        "release_requirements": {"min_normal_total": 30000, "min_normal_holdout": 6000, "min_tunnel_holdout_per_cell": 30,
-                                 "min_tunnel_train_per_cell": 30, "primary_model": "lightgbm frozen spec",
+        "release_requirements": {"min_normal_total": int(minima["normal_total"]), "min_normal_holdout": int(minima["normal_holdout"]),
+                                 "min_normal_calibration": int(minima["normal_calibration"]), "min_tunnel_holdout_per_cell": int(minima["tunnel_per_cell"]),
+                                 "min_tunnel_train_per_cell": int(minima["tunnel_per_cell"]), "calibration_alpha_grid": list(profile_alpha_grid(profile)),
+                                 "primary_model": "lightgbm frozen spec",
                                  "r1_reproduction": True, "r2_independent_blind": True, "bootstrap_replicates_min": 10000},
     }
     att_path = out / "GATE-PACKAGE-ATTESTATION.json"
@@ -427,8 +433,8 @@ def build_gate_packages(manifest_path: Path | str, approval_path: Path | str, ca
             rel = p.relative_to(out).as_posix()
             files[rel] = {"sha256": sha256_file(p), "bytes": p.stat().st_size}
     release_manifest = {
-        "schema": GATE_PACKAGE_MANIFEST_SCHEMA, "gate_status": GATE_PACKAGE_STATUS,
-        "evaluation_profile": evaluation_profile(man), "profile_notice": _profile_notice(evaluation_profile(man)),
+        "schema": GATE_PACKAGE_MANIFEST_SCHEMA, "gate_status": package_status,
+        "evaluation_profile": profile, "profile_notice": _profile_notice(profile),
         "created_at_utc": utc_now(), "run_id": man["run_id"], "manifest_sha256": validation["manifest_sha256"],
         "approval_sha256": validation["approval_sha256"], "files": files,
         "file_table_sha256": sha256_text(canonical_json(files)),
@@ -446,6 +452,7 @@ def verify_gate_package(package_dir: Path | str, manifest_path: Path | str, appr
     pkg = Path(package_dir); mp = Path(manifest_path)
     man = validate_gate_manifest(read_json(mp)); man.pop("_validated_projection", None)
     profile = evaluation_profile(man)
+    expected_package_status = package_status_for_profile(profile)
     manifest_sha = sha256_file(mp); approval_sha = sha256_file(approval_path)
     approval = read_json(approval_path)
     validate_gate_approval(man, manifest_sha, approval, check_now=False)
@@ -454,7 +461,7 @@ def verify_gate_package(package_dir: Path | str, manifest_path: Path | str, appr
     rel_path = pkg / "GATE-PACKAGE-MANIFEST.json"
     _require(rel_path.is_file(), "GATE-PACKAGE-MANIFEST.json missing")
     rel = read_json(rel_path)
-    _require(rel.get("schema") == GATE_PACKAGE_MANIFEST_SCHEMA and rel.get("gate_status") == GATE_PACKAGE_STATUS, "package manifest schema/status invalid")
+    _require(rel.get("schema") == GATE_PACKAGE_MANIFEST_SCHEMA and rel.get("gate_status") == expected_package_status, "package manifest schema/status invalid for manifest evaluation_profile")
     _require(rel.get("evaluation_profile", EVALUATION_PROFILE_STANDARD) == profile, "package manifest evaluation_profile differs from manifest")
     _require(rel.get("manifest_sha256") == manifest_sha and rel.get("approval_sha256") == approval_sha and rel.get("run_id") == man["run_id"], "package manifest binding mismatch")
     files = rel.get("files") or {}
@@ -467,11 +474,11 @@ def verify_gate_package(package_dir: Path | str, manifest_path: Path | str, appr
     _require(sha256_file(pkg / "PACKAGE-MANIFEST.json") == rel.get("custody_manifest_sha256"), "custody PACKAGE-MANIFEST hash mismatch")
     _require(sha256_file(pkg / "GATE-PACKAGE-ATTESTATION.json") == rel.get("attestation_sha256"), "attestation hash mismatch")
     att = read_json(pkg / "GATE-PACKAGE-ATTESTATION.json")
-    _require(att.get("schema") == GATE_PACKAGE_ATTESTATION_SCHEMA and att.get("gate_status") == GATE_PACKAGE_STATUS, "attestation schema/status invalid")
+    _require(att.get("schema") == GATE_PACKAGE_ATTESTATION_SCHEMA and att.get("gate_status") == expected_package_status, "attestation schema/status invalid for manifest evaluation_profile")
     _require(att.get("evaluation_profile", EVALUATION_PROFILE_STANDARD) == profile, "attestation evaluation_profile differs from manifest")
     _require(att.get("manifest_sha256") == manifest_sha and att.get("approval_sha256") == approval_sha, "attestation manifest/approval binding mismatch")
     custody = read_json(pkg / "PACKAGE-MANIFEST.json")
-    _require(custody.get("gate_status") == GATE_PACKAGE_STATUS and custody.get("custodian_bundle_encrypted") is True and custody.get("label_strip_check", {}).get("ok") is True, "custody manifest gate/encryption/label-strip invalid")
+    _require(custody.get("gate_status") == expected_package_status and custody.get("custodian_bundle_encrypted") is True and custody.get("label_strip_check", {}).get("ok") is True, "custody manifest gate/encryption/label-strip invalid for manifest evaluation_profile")
     _require(custody.get("manifest_digest") == sha256_text(canonical_json(custody.get("files", {}))), "custody manifest digest mismatch")
     for relp, ent in custody.get("files", {}).items():
         p = pkg / relp
@@ -522,7 +529,7 @@ def verify_gate_package(package_dir: Path | str, manifest_path: Path | str, appr
         custody_check = {"d_rows": len(dev_rows), "blind_rows": len(blind_rows), "custodian_encrypted": True, "custodian_decrypted_checked": bool(custodian_key_hex), "blind_check": chk}
     counts = att.get("counts", {})
     _require(counts.get("sessions") == len(dev_ids_expected) + len(holdout_ids_expected), "attestation session count differs from package rows")
-    return {"ok": True, "gate_status": GATE_PACKAGE_STATUS, "capture_reverified": capture_reverified,
+    return {"ok": True, "gate_status": expected_package_status, "capture_reverified": capture_reverified,
             "evaluation_profile": profile, "profile_notice": _profile_notice(profile),
             "manifest_sha256": manifest_sha, "approval_sha256": approval_sha,
             "code_freeze": code_info, "artifacts": art_info, "custody_package_check": custody_check,
@@ -561,8 +568,12 @@ def prepare_redteam_handoff(package_dir: Path | str, out_dir: Path | str, model_
             _require(p.is_file(), f"evaluator outputs missing {name}")
             shutil.copy2(p, dst / name)
             copied[(dst / name).relative_to(out).as_posix()] = {"sha256": sha256_file(p), "bytes": p.stat().st_size}
+    pkg_rel_path = pkg / "GATE-PACKAGE-MANIFEST.json"
+    pkg_rel = read_json(pkg_rel_path) if pkg_rel_path.is_file() else {}
     handoff = {
-        "schema": GATE_REDTEAM_HANDOFF_SCHEMA, "gate_status": GATE_PACKAGE_STATUS,
+        "schema": GATE_REDTEAM_HANDOFF_SCHEMA, "gate_status": pkg_rel.get("gate_status", GATE_PACKAGE_STATUS),
+        "evaluation_profile": pkg_rel.get("evaluation_profile", EVALUATION_PROFILE_STANDARD),
+        "profile_notice": pkg_rel.get("profile_notice"),
         "created_at_utc": utc_now(), "note": "Role-separated handoff; custodian-only labels and keys are deliberately excluded.",
         "r1_inputs": {"development_D": "r1-inputs/development-D", "blind_B": "r1-inputs/blind-B",
                       "model": "r1-inputs/model" if model_dir else None,

@@ -33,6 +33,8 @@ from c1.features import FEATURE_NAMES
 from c1.gate import (
     GATE_APPROVAL_DECISION, GATE_APPROVAL_SCHEMA, GATE_BPF_TEMPLATE, GATE_CANDIDATE_STATUS,
     GATE_CAPTURE_SCHEMA, GATE_CAPTURE_STATUS, GATE_DRAIN_S, GATE_MANIFEST_SCHEMA, GATE_PLAN_SCHEMA, GATE_SESSION_SCHEMA,
+    GATE_CI_SMALL_CAPTURE_STATUS, GATE_CI_SMALL_PACKAGE_STATUS, GATE_CI_SMALL_PLAN_STATUS,
+    GATE_CI_SMALL_PROFILE_NOTICE, GATE_CI_SMALL_SMOKE_STATUS,
     GATE_LOW_SPEC_CAPTURE_STATUS, GATE_LOW_SPEC_PLAN_STATUS, GATE_LOW_SPEC_PROFILE_NOTICE,
     GATE_LOW_SPEC_SMOKE_STATUS, GATE_SMOKE_SCHEMA, GATE_SMOKE_STATUS,
     MacvlanClient, _PeerRuntime, _aggregate_smoke_measurements, _cleanup_generated_paths,
@@ -490,13 +492,18 @@ class GateReleaseTests(unittest.TestCase):
         with self.assertRaises(C1Error):
             prepare_redteam_handoff(pkg, self.tmp / "handoff", model_dir=model)  # refuse overwrite
 
-    def _make_capture_fixture(self, *, low_spec: bool = False) -> tuple[Path, Path, dict, dict]:
+    def _make_capture_fixture(self, *, low_spec: bool = False, ci_small: bool = False) -> tuple[Path, Path, dict, dict]:
         """Full ledger/capture/feature files for a small schedule; schedule minima check is patched."""
         man = copy.deepcopy(self.man)
         if low_spec:
             man["evaluation_profile"] = "low-spec"
             man["runtime"]["host_load_policy"] = host_load_limits(int(man["platform"]["cpu_count"]), "low-spec")
-        suffix = "-low" if low_spec else ""
+        if ci_small:
+            man["evaluation_profile"] = "ci-small"
+            man["normal"]["total"] = 3000
+            man["tunnel"]["per_cell_per_round"] = 2
+            man["runtime"]["host_load_policy"] = host_load_limits(int(man["platform"]["cpu_count"]), "ci-small")
+        suffix = "-low" if low_spec else "-ci-small" if ci_small else ""
         mp = self.tmp / f"fixture-manifest{suffix}.json"; write_json(mp, man)
         msha = sha256_file(mp)
         appr = make_approval(msha, man["approval_request"]["scope"])
@@ -508,9 +515,9 @@ class GateReleaseTests(unittest.TestCase):
         write_json(cap / "schedules/tunnel-schedule.json", t)
         write_json(cap / "schedules/normal-schedule.json", n)
         pool = man["platform"]["ipv4_pool"]
-        status = GATE_LOW_SPEC_CAPTURE_STATUS if low_spec else GATE_CAPTURE_STATUS
-        eval_profile = "low-spec" if low_spec else "standard"
-        notice = GATE_LOW_SPEC_PROFILE_NOTICE if low_spec else None
+        status = GATE_LOW_SPEC_CAPTURE_STATUS if low_spec else GATE_CI_SMALL_CAPTURE_STATUS if ci_small else GATE_CAPTURE_STATUS
+        eval_profile = "low-spec" if low_spec else "ci-small" if ci_small else "standard"
+        notice = GATE_LOW_SPEC_PROFILE_NOTICE if low_spec else GATE_CI_SMALL_PROFILE_NOTICE if ci_small else None
         entries = []
         feat_rows_by_sid = {}
         sec = 0
@@ -956,12 +963,17 @@ class GateReleaseTests(unittest.TestCase):
         self_rt.readiness = {"target": {"tcp_probe_ok": True}, "s2": {"udp_bound": True}, "u2": {"udp_bound": True}}
         return self_rt
 
-    def _write_capture_inputs(self, name: str, *, low_spec: bool = False) -> tuple[Path, Path, Path, dict]:
+    def _write_capture_inputs(self, name: str, *, low_spec: bool = False, ci_small: bool = False) -> tuple[Path, Path, Path, dict]:
         man = copy.deepcopy(self.man)
         man["runtime"]["output_root"] = str((self.tmp / f"results-{name}").resolve())
         if low_spec:
             man["evaluation_profile"] = "low-spec"
             man["runtime"]["host_load_policy"] = host_load_limits(int(man["platform"]["cpu_count"]), "low-spec")
+        if ci_small:
+            man["evaluation_profile"] = "ci-small"
+            man["normal"]["total"] = 3000
+            man["tunnel"]["per_cell_per_round"] = 2
+            man["runtime"]["host_load_policy"] = host_load_limits(int(man["platform"]["cpu_count"]), "ci-small")
         mp = self.tmp / f"manifest-{name}.json"; write_json(mp, man)
         ap = self.tmp / f"approval-{name}.json"
         write_json(ap, {"granted_window_utc": {"start": "2026-12-31T00:00:00Z", "end": "2027-01-03T00:00:00Z"}})
@@ -974,13 +986,13 @@ class GateReleaseTests(unittest.TestCase):
         write_json(pdir / "schedules" / "normal-schedule.json", n)
         write_json(pdir / "GATE-PLAN.json", {
             "schema": GATE_PLAN_SCHEMA, "manifest_sha256": sha256_file(mp),
-            "evaluation_profile": "low-spec" if low_spec else "standard",
+            "evaluation_profile": "low-spec" if low_spec else "ci-small" if ci_small else "standard",
             "tunnel_schedule_sha256": sha256_file(pdir / "schedules" / "tunnel-schedule.json"),
             "normal_schedule_sha256": sha256_file(pdir / "schedules" / "normal-schedule.json")})
         return mp, ap, pdir, man
 
-    def _capture_environment(self, name: str, *, fail_session=False, cleanup_result=None, stop_raises=False, low_spec: bool = False):
-        mp, ap, pdir, man = self._write_capture_inputs(name, low_spec=low_spec)
+    def _capture_environment(self, name: str, *, fail_session=False, cleanup_result=None, stop_raises=False, low_spec: bool = False, ci_small: bool = False):
+        mp, ap, pdir, man = self._write_capture_inputs(name, low_spec=low_spec, ci_small=ci_small)
         stack = contextlib.ExitStack()
         stack.enter_context(mock.patch("c1.gate.validate_gate_manifest", side_effect=lambda m: copy.deepcopy(m)))
         stack.enter_context(mock.patch("c1.gate.preflight_gate", return_value={"ok": True}))
@@ -1142,13 +1154,18 @@ class GateReleaseTests(unittest.TestCase):
         self.assertEqual(bad["worker"]["bytes_total"], 0)
         self.assertEqual(bad["worker"]["worker_rc"], 3)
 
-    def _smoke_environment(self, name: str, *, cleanup_result=None, stop_raises=False, low_spec: bool = False, root_free_bytes: int = 10 ** 12):
+    def _smoke_environment(self, name: str, *, cleanup_result=None, stop_raises=False, low_spec: bool = False, ci_small: bool = False, root_free_bytes: int = 10 ** 12):
         deploy = self.tmp / f"smoke-deploy-{name}"; man = make_manifest(deploy)
         man["runtime"]["deploy_root"] = str(deploy.resolve())
         man["runtime"]["output_root"] = str((deploy / "results").resolve())
         if low_spec:
             man["evaluation_profile"] = "low-spec"
             man["runtime"]["host_load_policy"] = host_load_limits(int(man["platform"]["cpu_count"]), "low-spec")
+        if ci_small:
+            man["evaluation_profile"] = "ci-small"
+            man["normal"]["total"] = 3000
+            man["tunnel"]["per_cell_per_round"] = 2
+            man["runtime"]["host_load_policy"] = host_load_limits(int(man["platform"]["cpu_count"]), "ci-small")
         mp = self.tmp / f"smoke-manifest-{name}.json"; write_json(mp, man)
         out = deploy / f"smoke-out-{name}"
         stack = contextlib.ExitStack()
@@ -1347,6 +1364,161 @@ class GateReleaseTests(unittest.TestCase):
                 self.assertTrue(ver["ok"]); self.assertTrue(ver["capture_reverified"])
                 self.assertEqual(ver["evaluation_profile"], "low-spec")
                 self.assertEqual(ver["profile_notice"], GATE_LOW_SPEC_PROFILE_NOTICE)
+
+    def test_ci_small_manifest_plan_projection_and_negative_guards(self) -> None:
+        ci = copy.deepcopy(self.man)
+        ci["evaluation_profile"] = "ci-small"
+        ci["normal"]["total"] = 3000
+        ci["tunnel"]["per_cell_per_round"] = 2
+        ci["runtime"]["host_load_policy"] = host_load_limits(4, "ci-small")
+        validated = validate_gate_manifest(ci)
+        proj = validated.pop("_validated_projection")
+        self.assertEqual(proj["evaluation_profile"], "ci-small")
+        self.assertEqual(proj["alpha_grid"], [0.05, 0.10])
+        self.assertEqual(proj["normal_training_corpus_sessions"], 3000)
+        self.assertEqual(proj["tunnel_sessions"], 360)
+        self.assertEqual(proj["minimum_normal_sessions"], 3000)
+        self.assertEqual(proj["minimum_tunnel_sessions"], 360)
+        self.assertEqual(proj["projection_target"], proj["projection_minimum"])
+        self.assertAlmostEqual(proj["estimated_normal_wall_hours"], 6.25)
+        self.assertAlmostEqual(proj["estimated_tunnel_wall_hours"], 7.0)
+        self.assertAlmostEqual(proj["estimated_total_pure_capture_hours"], 13.25)
+        ci8 = copy.deepcopy(ci)
+        ci8["normal"]["slots"] = 8
+        ci8["platform"]["ipv4_pool"] = [f"10.20.0.{i}" for i in range(11, 19)]
+        v8 = validate_gate_manifest(ci8); p8 = v8.pop("_validated_projection")
+        self.assertAlmostEqual(p8["estimated_normal_wall_hours"], 3.125)
+        self.assertAlmostEqual(p8["estimated_tunnel_wall_hours"], 7.0)
+        self.assertAlmostEqual(p8["estimated_total_pure_capture_hours"], 10.125)
+        self.assertEqual(validate_gate_smoke_manifest(ci)["evaluation_profile"], "ci-small")
+        mp = self.tmp / "manifest-ci-small.json"; write_json(mp, ci)
+        plan = plan_gate_capture(mp, self.tmp / "plan-ci-small")
+        self.assertEqual(plan["gate_status"], GATE_CI_SMALL_PLAN_STATUS)
+        self.assertNotEqual(plan["gate_status"], GATE_LOW_SPEC_PLAN_STATUS)
+        self.assertNotEqual(plan["gate_status"], "C1_GATE_PLAN_ONLY_AWAIT_APPROVAL_NOT_A_RESULT")
+        self.assertEqual(plan["evaluation_profile"], "ci-small")
+        self.assertEqual(plan["profile_notice"], GATE_CI_SMALL_PROFILE_NOTICE)
+        self.assertIn(GATE_CI_SMALL_PROFILE_NOTICE, plan["note"])
+        t = read_json(self.tmp / "plan-ci-small/schedules/tunnel-schedule.json")
+        n = read_json(self.tmp / "plan-ci-small/schedules/normal-schedule.json")
+        info = _validate_schedules_against_manifest(ci, t, n)
+        self.assertEqual(info["counts"], {"tunnel": 360, "normal": 3000})
+        self.assertEqual(info["corpus_tier"], "target")
+        self.assertEqual(info["target_failures"], [])
+        for value in (30000, 3001, 2999):
+            bad = copy.deepcopy(ci); bad["normal"]["total"] = value
+            with self.assertRaisesRegex(C1Error, r"normal\.total must be 3000"):
+                validate_gate_manifest(bad)
+        for per in (4, 8, 1):
+            bad = copy.deepcopy(ci); bad["tunnel"]["per_cell_per_round"] = per
+            with self.assertRaisesRegex(C1Error, r"per_cell_per_round must be 2"):
+                validate_gate_manifest(bad)
+        bad = copy.deepcopy(ci); bad["platform"]["cpu_count"] = 1
+        bad["runtime"]["host_load_policy"] = host_load_limits(1, "ci-small")
+        with self.assertRaisesRegex(C1Error, r">= 2"):
+            validate_gate_manifest(bad)
+        bad = copy.deepcopy(ci); bad["runtime"]["host_load_policy"] = host_load_limits(4, "standard")
+        with self.assertRaisesRegex(C1Error, "host_load_policy"):
+            validate_gate_manifest(bad)
+        bad = copy.deepcopy(ci); bad["evaluation_profile"] = "ci-large"
+        with self.assertRaisesRegex(C1Error, "evaluation_profile"):
+            validate_gate_manifest(bad)
+
+    def test_ci_small_smoke_status_free_floor_and_recommended_fields(self) -> None:
+        stack, mp, deploy, out = self._smoke_environment("ci-small", ci_small=True)
+        with stack:
+            res = run_gate_smoke(mp, deploy, out, CODE_ROOT, sessions_per_profile=3)
+        self.assertEqual(res["gate_status"], GATE_CI_SMALL_SMOKE_STATUS)
+        self.assertNotEqual(res["gate_status"], GATE_SMOKE_STATUS)
+        self.assertNotEqual(res["gate_status"], GATE_LOW_SPEC_SMOKE_STATUS)
+        self.assertEqual(res["evaluation_profile"], "ci-small")
+        self.assertEqual(res["profile_notice"], GATE_CI_SMALL_PROFILE_NOTICE)
+        rec = res["recommended_manifest_fields"]
+        self.assertEqual(rec["evaluation_profile"], "ci-small")
+        self.assertEqual(rec["host_load_policy"], host_load_limits(4, "ci-small"))
+        self.assertEqual(rec["normal_total"], 3000)
+        self.assertEqual(rec["normal_rounds"], 15)
+        self.assertEqual(rec["tunnel_rounds"], 15)
+        self.assertEqual(rec["per_cell_per_round"], 2)
+        self.assertIn("CI-small", res["note"])
+        self.assertIn(GATE_CI_SMALL_PROFILE_NOTICE, res["note"])
+        on_disk = read_json(out / "gate-smoke-measurements.json")
+        self.assertEqual(on_disk["gate_status"], GATE_CI_SMALL_SMOKE_STATUS)
+        self.assertEqual(on_disk["evaluation_profile"], "ci-small")
+        self.assertEqual(on_disk["recommended_manifest_fields"], rec)
+        stack, mp, deploy, out = self._smoke_environment("ci-small-lowdisk", ci_small=True, root_free_bytes=10 * 1024 ** 3 - 1)
+        with stack:
+            with self.assertRaisesRegex(C1Error, "smoke minimum"):
+                run_gate_smoke(mp, deploy, out, CODE_ROOT, sessions_per_profile=3)
+        self.assertFalse(out.exists())
+
+    def test_ci_small_capture_run_labels_and_profile_mismatch_guard(self) -> None:
+        stack, mp, ap, pdir, man = self._capture_environment("ci-small-capture", ci_small=True)
+        with stack:
+            res = run_gate_capture(mp, ap, pdir, CODE_ROOT, self.deploy, now=_dt.datetime.now(_dt.timezone.utc))
+        self.assertEqual(res["gate_status"], GATE_CI_SMALL_CAPTURE_STATUS)
+        self.assertNotEqual(res["gate_status"], GATE_CAPTURE_STATUS)
+        self.assertNotEqual(res["gate_status"], GATE_LOW_SPEC_CAPTURE_STATUS)
+        self.assertEqual(res["evaluation_profile"], "ci-small")
+        self.assertEqual(res["profile_notice"], GATE_CI_SMALL_PROFILE_NOTICE)
+        cap = Path(res["capture_dir"])
+        summary = read_json(cap / "capture-summary.json"); ledger = read_json(cap / "capture-ledger.json")
+        self.assertEqual(summary["gate_status"], GATE_CI_SMALL_CAPTURE_STATUS)
+        self.assertEqual(summary["evaluation_profile"], "ci-small")
+        self.assertEqual(summary["profile_notice"], GATE_CI_SMALL_PROFILE_NOTICE)
+        self.assertIn(GATE_CI_SMALL_PROFILE_NOTICE, summary["note"])
+        self.assertEqual(ledger["gate_status"], GATE_CI_SMALL_CAPTURE_STATUS)
+        self.assertEqual(ledger["evaluation_profile"], "ci-small")
+        self.assertEqual(ledger["profile_notice"], GATE_CI_SMALL_PROFILE_NOTICE)
+        self.assertTrue(all(s["evaluation_profile"] == "ci-small" for s in ledger["sessions"]))
+        mp, ap, pdir, man = self._write_capture_inputs("ci-small-mismatch", ci_small=True)
+        plan_path = pdir / "GATE-PLAN.json"; plan = read_json(plan_path)
+        plan["evaluation_profile"] = "low-spec"; write_json(plan_path, plan)
+        out_root = Path(man["runtime"]["output_root"])
+        with mock.patch("c1.gate.validate_gate_manifest", side_effect=lambda m: copy.deepcopy(m)), \
+             mock.patch("c1.gate.preflight_gate", return_value={"ok": True}), \
+             mock.patch.object(_PeerRuntime, "start", side_effect=AssertionError("peer must not start for a mismatched ci-small plan")):
+            with self.assertRaisesRegex(C1Error, "plan evaluation_profile differs"):
+                run_gate_capture(mp, ap, pdir, CODE_ROOT, self.deploy, now=_dt.datetime.now(_dt.timezone.utc))
+        self.assertFalse(out_root.exists())
+
+    def test_ci_small_capture_validation_package_and_handoff_labels(self) -> None:
+        cap, ap, t, n = self._make_capture_fixture(ci_small=True)
+        mp = self.tmp / "fixture-manifest-ci-small.json"
+        man = validate_gate_manifest(read_json(mp)); man.pop("_validated_projection", None)
+        fake = {"ok": True, "corpus_tier": "test-small", "target_failures": [],
+                "counts": {"tunnel": len(t["sessions"]), "normal": len(n["sessions"])}}
+        with mock.patch("c1.package._validate_schedules_against_manifest", return_value=fake):
+            val = validate_gate_capture(man, mp, ap, cap, CODE_ROOT, deploy_root=self.deploy)
+            self.assertTrue(val["ok"]); self.assertEqual(val["evaluation_profile"], "ci-small")
+            self.assertEqual(val["profile_notice"], GATE_CI_SMALL_PROFILE_NOTICE)
+            out = self.tmp / "gate-package-ci-small"; key = "44" * 32
+            with mock.patch.dict(sys.modules, self._fake_crypto()):
+                rel = build_gate_packages(mp, ap, cap, out, CODE_ROOT, key, deploy_root=self.deploy)
+                self.assertEqual(rel["gate_status"], GATE_CI_SMALL_PACKAGE_STATUS)
+                self.assertNotEqual(rel["gate_status"], GATE_PACKAGE_STATUS)
+                self.assertEqual(rel["evaluation_profile"], "ci-small")
+                self.assertEqual(rel["profile_notice"], GATE_CI_SMALL_PROFILE_NOTICE)
+                att = read_json(out / "GATE-PACKAGE-ATTESTATION.json")
+                self.assertEqual(att["gate_status"], GATE_CI_SMALL_PACKAGE_STATUS)
+                req = att["release_requirements"]
+                self.assertEqual(req["min_normal_total"], 3000)
+                self.assertEqual(req["min_normal_holdout"], 600)
+                self.assertEqual(req["min_normal_calibration"], 600)
+                self.assertEqual(req["min_tunnel_holdout_per_cell"], 15)
+                self.assertEqual(req["min_tunnel_train_per_cell"], 15)
+                self.assertEqual(req["calibration_alpha_grid"], [0.05, 0.10])
+                self.assertEqual(req["bootstrap_replicates_min"], 10000)
+                ver = verify_gate_package(out, mp, ap, CODE_ROOT, deploy_root=self.deploy, capture_dir=cap, custodian_key_hex=key)
+                self.assertTrue(ver["ok"]); self.assertTrue(ver["capture_reverified"])
+                self.assertEqual(ver["gate_status"], GATE_CI_SMALL_PACKAGE_STATUS)
+                self.assertEqual(ver["evaluation_profile"], "ci-small")
+                self.assertEqual(ver["profile_notice"], GATE_CI_SMALL_PROFILE_NOTICE)
+                hd = prepare_redteam_handoff(out, self.tmp / "handoff-ci-small")
+                self.assertEqual(hd["gate_status"], GATE_CI_SMALL_PACKAGE_STATUS)
+                self.assertEqual(hd["evaluation_profile"], "ci-small")
+                self.assertEqual(hd["profile_notice"], GATE_CI_SMALL_PROFILE_NOTICE)
+                self.assertFalse(any("custodian" in k for k in hd["files"]))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

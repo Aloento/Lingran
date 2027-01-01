@@ -2205,6 +2205,14 @@ def run_gate_smoke(manifest_path: Path | str, deploy_root: Path | str, out_dir: 
                 write_json(out / "features" / f"{sid}.json", rec["_feature_row"])
         raw_bytes = sum(p.stat().st_size for p in (out / "raw-shape").glob("*.jsonl")) if (out / "raw-shape").is_dir() else 0
         feature_bytes = sum(p.stat().st_size for p in (out / "features").glob("*.json")) if (out / "features").is_dir() else 0
+        recommended_fields = {"measured_profile_bytes": agg["measured_profile_bytes"],
+                              "measured_tunnel_bytes": agg["measured_tunnel_bytes"],
+                              "smoke_sessions_per_profile": int(sessions_per_profile),
+                              "evaluation_profile": profile,
+                              "host_load_policy": host_load_limits(int(man["platform"]["cpu_count"]), profile)}
+        if profile == EVALUATION_PROFILE_CI_SMALL:
+            recommended_fields.update({"normal_total": CI_SMALL_NORMAL_TOTAL, "normal_rounds": CI_SMALL_ROUNDS,
+                                       "tunnel_rounds": CI_SMALL_ROUNDS, "per_cell_per_round": CI_SMALL_TUNNEL_PER_CELL_PER_ROUND})
         result = {
             "schema": GATE_SMOKE_SCHEMA, "gate_status": smoke_status_for_profile(profile),
             "evaluation_profile": profile, "profile_notice": _profile_notice(profile), "final": True, "measured_only": True,
@@ -2213,11 +2221,7 @@ def run_gate_smoke(manifest_path: Path | str, deploy_root: Path | str, out_dir: 
             "peer_orchestration": peer_status, "host_load": load_summary,
             "sessions_per_profile": int(sessions_per_profile), "sessions_per_workload_per_candidate": 1,
             "normal_stats": agg["normal_stats"], "tunnel_stats": agg["tunnel_stats"],
-            "recommended_manifest_fields": {"measured_profile_bytes": agg["measured_profile_bytes"],
-                                             "measured_tunnel_bytes": agg["measured_tunnel_bytes"],
-                                             "smoke_sessions_per_profile": int(sessions_per_profile),
-                                             "evaluation_profile": profile,
-                                             "host_load_policy": host_load_limits(int(man["platform"]["cpu_count"]), profile)},
+            "recommended_manifest_fields": recommended_fields,
             "measured_disk_observation": {"raw_shape_bytes": raw_bytes, "feature_bytes": feature_bytes, "smoke_output_bytes_total": sum(p.stat().st_size for p in out.rglob("*") if p.is_file())},
             "all_sessions_ok": True,
             "note": ("Pre-freeze Linux smoke measurement only: NOT_A_GATE, not an approval, never C1 corpus. Human must populate a fresh manifest with measured bytes, wire factor/headroom/disk caps and roles/window, then re-freeze; this command writes no manifest and no approval."
