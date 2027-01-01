@@ -121,6 +121,54 @@ public interface IStreamCoreSyncSendTransport
     void Send(ReadOnlySpan<byte> datagram);
 }
 
+/// <summary>
+/// One datagram leased to a session receive thread without an intermediate copy. The buffer stays owned by the
+/// transport until <see cref="Release"/> is called; the span is only valid until then and must not be retained.
+/// </summary>
+public readonly struct StreamCoreInboundDatagram
+{
+    private readonly IStreamCoreSyncBatchReceiveTransport? _owner;
+    private readonly byte[]? _buffer;
+    /// <summary>Creates a lease; transports call this from <see cref="IStreamCoreSyncBatchReceiveTransport.ReceiveBatch"/>.</summary>
+    public StreamCoreInboundDatagram(IStreamCoreSyncBatchReceiveTransport owner, byte[] buffer, int length)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(buffer);
+        if ((uint)length > (uint)buffer.Length) throw new ArgumentOutOfRangeException(nameof(length));
+        _owner = owner;
+        _buffer = buffer;
+        Length = length;
+    }
+    /// <summary>Number of valid bytes in <see cref="Span"/>.</summary>
+    public int Length { get; }
+    /// <summary>The transport's pooled buffer. Do not retain or mutate; it is returned to the pool by <see cref="Release"/>.</summary>
+    public byte[]? Buffer => _buffer;
+    /// <summary>The datagram bytes; valid only until <see cref="Release"/>.</summary>
+    public ReadOnlySpan<byte> Span => _buffer.AsSpan(0, Length);
+    /// <summary>Returns the leased buffer to the transport. Must be called exactly once per received datagram.</summary>
+    public void Release()
+    {
+        if (_owner is not null && _buffer is not null) _owner.Release(this);
+    }
+}
+
+/// <summary>
+/// Optional synchronous zero-copy, batched receive protocol for an <see cref="IStreamCoreDatagramTransport"/>.
+/// <see cref="ReceiveBatch"/> blocks until at least one datagram is queued, then moves up to destination.Length queued
+/// datagrams in FIFO order into destination and returns the count; every returned entry stays owned by the caller and
+/// must be released exactly once (buffer pool reuse), under the same FIFO, byte accounting and close semantics as
+/// ReceiveAsync. It throws ObjectDisposedException when closed (including while a caller is blocked), and an
+/// OperationCanceledException when the token is canceled before or during the wait. A single receiver may call it while
+/// other threads send or enqueue. NOTE: not enabled on any product path yet - the blocking Monitor.Wait receive path
+/// stalled the full product stack on A1 Linux and Windows (82.8 -> 49.6 Mbps, p95 ~2.1 s) and is only exercised by
+/// tests through DuplexSession.EnableSharedReceiveFastPathForTests.
+/// </summary>
+public interface IStreamCoreSyncBatchReceiveTransport
+{
+    int ReceiveBatch(StreamCoreInboundDatagram[] destination, CancellationToken cancellationToken);
+    void Release(StreamCoreInboundDatagram datagram);
+}
+
 /// <summary>Parsed wire-v2 header, safe for dispatcher/demux use after TryParsePacketInfo succeeds.</summary>
 public readonly record struct StreamCorePacketInfo(
     byte Version, StreamCorePacketKind Kind, StreamCoreSessionId SessionId, StreamCoreRole Direction,

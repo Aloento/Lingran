@@ -102,6 +102,64 @@ public sealed class StreamCoreSessionDatagramTransportTests
     }
 
     [Fact]
+    public async Task SyncBatchReceive_drains_fifo_leases_and_tracks_counters()
+    {
+        await using StreamCoreSessionDatagramTransport transport = Create(maxDatagrams: 8, maxBytes: 1024);
+        StreamCoreInboundDatagram[] batch = new StreamCoreInboundDatagram[3];
+        Assert.Equal(InboundEnqueueResult.Enqueued, transport.TryEnqueue([1, 2, 3]));
+        Assert.Equal(InboundEnqueueResult.Enqueued, transport.TryEnqueue([4, 5]));
+        Assert.Equal(InboundEnqueueResult.Enqueued, transport.TryEnqueue([6, 7, 8, 9]));
+        Assert.Equal(InboundEnqueueResult.Enqueued, transport.TryEnqueue([10]));
+        Assert.Equal(3, transport.ReceiveBatch(batch, CancellationToken.None));
+        byte[][] expected = [[1, 2, 3], [4, 5], [6, 7, 8, 9]];
+        byte[]?[] identities = new byte[]?[3];
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.Equal(expected[i], batch[i].Span.ToArray());
+            Assert.Equal(expected[i].Length, batch[i].Length);
+            identities[i] = batch[i].Buffer;
+            Assert.NotNull(identities[i]);
+            batch[i].Release();
+        }
+        Assert.Equal(3, transport.DequeuedDatagrams);
+        Assert.Equal(9, transport.DequeuedBytes);
+        Assert.Equal(1, transport.QueuedDatagrams);
+        Assert.Equal(1, transport.QueuedBytes);
+        Assert.Equal(1, transport.ReceiveBatch(batch, CancellationToken.None));
+        Assert.Equal(new byte[] { 10 }, batch[0].Span.ToArray());
+        batch[0].Release();
+        Assert.Equal(4, transport.DequeuedDatagrams);
+        Assert.Equal(10, transport.DequeuedBytes);
+        Assert.Equal(0, transport.QueuedDatagrams);
+        Assert.Equal(0, transport.QueuedBytes);
+        Assert.Throws<ArgumentException>(() => transport.ReceiveBatch([], CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task SyncBatchReceive_honors_cancellation_and_close()
+    {
+        StreamCoreSessionDatagramTransport transport = Create(maxDatagrams: 4, maxBytes: 64);
+        StreamCoreInboundDatagram[] batch = new StreamCoreInboundDatagram[2];
+        using var cts = new CancellationTokenSource();
+        Task<int> canceled = Task.Run(() => transport.ReceiveBatch(batch, cts.Token));
+        await Task.Delay(40);
+        Assert.False(canceled.IsCompleted);
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceled.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(InboundEnqueueResult.Enqueued, transport.TryEnqueue([7, 8]));
+        Task<int> blocked = Task.Run(() => transport.ReceiveBatch(batch, CancellationToken.None));
+        Assert.Equal(1, await blocked.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(new byte[] { 7, 8 }, batch[0].Span.ToArray());
+        batch[0].Release();
+        Task<int> again = Task.Run(() => transport.ReceiveBatch(batch, CancellationToken.None));
+        await Task.Delay(40);
+        Assert.False(again.IsCompleted);
+        await transport.DisposeAsync();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => again.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Throws<ObjectDisposedException>(() => transport.ReceiveBatch(batch, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task Close_releases_queued_datagrams_and_keeps_peak_counters()
     {
         StreamCoreSessionDatagramTransport transport = Create(maxDatagrams: 4, maxBytes: 64);

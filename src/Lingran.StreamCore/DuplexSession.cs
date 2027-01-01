@@ -305,6 +305,8 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     private readonly List<int> _sendLengths = new();
     private readonly LinuxUdpBatchSocket? _batchIo;
     private readonly SocketDatagramTransport? _batchSocketTransport;
+    private readonly StreamCoreInboundDatagram[] _inboundScratch = new StreamCoreInboundDatagram[1];
+    private static volatile bool _forceSharedReceiveFastPathForTests;
     private readonly ReportAuthentication _reportAuth = new();
     private int _pendingReportLength;
     private bool _reportPending;
@@ -669,6 +671,14 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             ReceiveLoopBatch(_batchIo, _batchSocketTransport!);
             return;
         }
+        if (UseSharedReceiveFastPath && _transport is IStreamCoreSyncBatchReceiveTransport batchTransport)
+        {
+            ReceiveLoopSharedBatches(batchTransport);
+            return;
+        }
+        // Synchronous queued receive is deliberately NOT used on any product path: with it the full product stack
+        // dropped from ~83 to ~50 Mbps with ~2.1 s p95 on both A1 Linux and Windows, server CPU fell ~40% and the
+        // receive thread stalled in Monitor.Wait. Use ReceiveBlocking only for owned connected sockets, else ReceiveAsync.
         while (Volatile.Read(ref _stopping) == 0 && !_cts.IsCancellationRequested)
         {
             int length;
@@ -711,6 +721,62 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             if (length <= 0) continue;
             Interlocked.Increment(ref _datagramsReceived);
             HandleDatagram(_recvBuffer.AsSpan(0, length));
+            if (_cfg.LoopDrivenReports) QueueReportIfDue(force: false);
+        }
+    }
+
+    /// <summary>Test seam: lets engine tests exercise the experimental shared-listener receive path. It is never
+    /// enabled on the product path (on any OS): the synchronous receive wait stalled the full stack on A1 Linux and
+    /// Windows, so production sessions always use ReceiveAsync unless an owned connected socket batches natively.</summary>
+    internal static bool EnableSharedReceiveFastPathForTests
+    {
+        get => _forceSharedReceiveFastPathForTests;
+        set => _forceSharedReceiveFastPathForTests = value;
+    }
+
+    private static bool UseSharedReceiveFastPath => _forceSharedReceiveFastPathForTests;
+
+    /// <summary>Experimental shared-listener receive path (test-only): one synchronous dequeue per wakeup hands over
+    /// pooled buffers without copying them into _recvBuffer; each lease is released back to the carrier after dispatch.</summary>
+    private void ReceiveLoopSharedBatches(IStreamCoreSyncBatchReceiveTransport transport)
+    {
+        while (Volatile.Read(ref _stopping) == 0 && !_cts.IsCancellationRequested)
+        {
+            int count;
+            try { count = transport.ReceiveBatch(_inboundScratch, _cts.Token); }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException || Volatile.Read(ref _stopping) != 0) { break; }
+            catch (Exception ex) when (ex is SocketException or IOException)
+            {
+                if (Volatile.Read(ref _stopping) != 0) break;
+                Interlocked.Increment(ref _receiveErrors);
+                Thread.Sleep(1);
+                continue;
+            }
+            catch (Exception)
+            {
+                if (Volatile.Read(ref _stopping) != 0) break;
+                Interlocked.Increment(ref _receiveErrors);
+                Thread.Sleep(1);
+                continue;
+            }
+            if (count <= 0) continue;
+            try
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    if (_inboundScratch[i].Length <= 0) continue;
+                    Interlocked.Increment(ref _datagramsReceived);
+                    HandleDatagram(_inboundScratch[i].Span);
+                }
+            }
+            finally
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    transport.Release(_inboundScratch[i]);
+                    _inboundScratch[i] = default;
+                }
+            }
             if (_cfg.LoopDrivenReports) QueueReportIfDue(force: false);
         }
     }
