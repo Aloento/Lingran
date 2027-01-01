@@ -41,6 +41,7 @@ internal sealed class StreamSender
         public long LastExtraRepairAtUs;
         public ulong HarqInFlightMask;
         public long LastHarqRepairAtUs;
+        public uint LastExtraParitySeq;
         public OwnFecBlock? Block;
     }
 
@@ -248,7 +249,11 @@ internal sealed class StreamSender
                 uint seq = ++_packetSeq;
                 RecordSent(repairSlot, seq, nowUs);
                 if (item.IsData) _harqRepairPacketsSent++;
-                else _extraRepairRowsSent++;
+                else
+                {
+                    _extraRepairRowsSent++;
+                    repairSlot.LastExtraParitySeq = seq;
+                }
                 output.Add(new OutgoingPacket
                 {
                     Kind = item.IsData ? StreamCorePacketKind.RepairData : StreamCorePacketKind.Parity,
@@ -463,6 +468,7 @@ internal sealed class StreamSender
         slot.LastExtraRepairAtUs = 0;
         slot.HarqInFlightMask = 0;
         slot.LastHarqRepairAtUs = 0;
+        slot.LastExtraParitySeq = 0;
         _lastSealedDataCount = (byte)dataCount;
         _lastSealedValidAppBytes = (uint)_pendingBytes;
         _nextBlockId++;
@@ -740,6 +746,9 @@ internal sealed class StreamSender
             // block was sent before a packet that already arrived, so watermark-covered losses need only the short
             // reorder guard (the old 1.25*SRTT wait delayed repairs by hundreds of ms at high RTT). Without the
             // watermark a bounded second age (2*guard) keeps a lost final sequence from stalling the tail forever.
+            // The settle guard doubles as a reorder guard: keep its 25 ms floor independent of the repair pacing
+            // interval so a loaded loopback or the public Internet cannot turn queued-but-not-yet-processed symbols into
+            // premature repairs (which showed up as duplicate data/parity packets in zero-loss loopback tests).
             long settleGuardUs = Math.Max(Math.Max(_cfg.RepairMinIntervalMs * 1000L, 2L * _cfg.ReportIntervalMs * 1000L), (long)(_controller.SrttMs * 1000.0 * _cfg.RepairSettleRttFraction));
             // When the watermark does not yet cover the block, the report may have been built before the block's
             // packets finished arriving (an early report can arrive one full RTT after the sender burst). Keep the
@@ -760,6 +769,7 @@ internal sealed class StreamSender
                 if (slot is null || !slot.Active || slot.BlockId != entry.BlockId) continue;
                 bool gap = (entry.Flags & WireFormat.EntryFlagGap) != 0;
                 if (!gap && entry.DataCount != slot.DataCount) continue;
+                if (slot.DataSent < slot.DataCount || slot.LastSeq == 0) continue; // block not fully dispatched to the wire yet
                 if (slot.ParitySent < slot.BaseRows) continue;
                 long blockAgeUs = nowUs - slot.LastSendTimeUs;
                 bool settled = blockAgeUs >= settleGuardUs && (report.LargestPacketSeq >= slot.LastSeq || blockAgeUs >= noWatermarkAgeUs);
@@ -807,6 +817,7 @@ internal sealed class StreamSender
                 if (slot is null || !slot.Active || slot.BlockId != entry.BlockId) continue;
                 bool gap = (entry.Flags & WireFormat.EntryFlagGap) != 0;
                 if (gap || entry.DataCount != slot.DataCount) continue;
+                if (slot.DataSent < slot.DataCount || slot.LastSeq == 0) continue; // block not fully dispatched to the wire yet
                 if (slot.ParitySent < slot.BaseRows) continue;
                 long blockAgeUs = nowUs - slot.LastSendTimeUs;
                 bool settled = blockAgeUs >= settleGuardUs && (report.LargestPacketSeq >= slot.LastSeq || blockAgeUs >= noWatermarkAgeUs);
@@ -819,7 +830,11 @@ internal sealed class StreamSender
                 if (slot.ExtraRowsEmitted >= _cfg.MaxExtraRepairRows || receivedParityCount >= missingCount) continue;
                 int receivedExtraRows = slot.BaseRows >= 32 ? 0 : BitOperations.PopCount(entry.ParityMask >> slot.BaseRows);
                 int inFlightExtraRows = Math.Max(0, slot.ExtraRowsEmitted - receivedExtraRows);
-                if (inFlightExtraRows > 0 && nowUs - slot.LastExtraRepairAtUs >= extraRowAckTimeoutUs) inFlightExtraRows = 0;
+                // A report whose largest sequence already covers this slot was built after every packet the sender
+                // emitted for it (including extra parity rows) either arrived or was lost. Treat unreceived extra rows
+                // as lost at that watermark instead of waiting the full conservative ack timeout; otherwise a single
+                // dropped extra row stalled in-order delivery for 80 ms at 20 ms RTT and ~280 ms at 120 ms RTT.
+                if (inFlightExtraRows > 0 && ((slot.LastExtraParitySeq != 0 && report.LargestPacketSeq >= slot.LastExtraParitySeq) || nowUs - slot.LastExtraRepairAtUs >= extraRowAckTimeoutUs)) inFlightExtraRows = 0;
                 int deficit = missingCount - receivedParityCount - inFlightExtraRows;
                 if (deficit <= 0) continue;
                 int candidate = slot.BaseRows + slot.ExtraRowsEmitted;
