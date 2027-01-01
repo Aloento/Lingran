@@ -1091,6 +1091,73 @@ fields are unchanged. `observations`/`stats`/`evidenceFiles` stay empty/null for
 - `t2-fasttcp` will send the exact command/args/JSON schema with its first runnable slice; the templates will then be
   replaced by concrete runner JSONs and no C# changes should be required unless a requested feature is missing.
 
+### 17.3 Same-host T2/Xray/T1/Tsubasa matrix recipe and staging bundle (prepared 2027-01-01; not run)
+
+**Staging bundle (ignored, never committed).** The cached Linux x64 upstream artifacts were re-hashed and copied to
+`C:/Codes/Lingran/tmp/t2-staging/upstream/`; the machine-readable list is
+`C:/Codes/Lingran/tmp/t2-staging/manifest.json` (paths, sizes, SHA-256, archive provenance/licence, expected
+`--upstream-dir`). Contents: `hysteria-linux-amd64` (under `upstream/`), `xray-v26.12.31/linux-64/xray` (pass
+`--upstream-dir .../upstream/xray-v26.12.31`), `tsubasa-v314.72/linux-amd64/tsubasa-314.72-linux-amd64/{tsubasa-server,
+tsubasa-client,tsubasa-tun,tsubasa-middle}`, `yamabiko-v314.72/linux-amd64/yamabiko-314.72-linux-amd64/yamabiko`,
+and licence/checksum files. Exact hashes match section 18.1 and the official checksum files:
+`hysteria-linux-amd64` 25,333,920 B `365d2ad2...200115`; `xray` 36,991,100 B `ef3092f3...cb8d956` (archive
+17,227,484 B `0bbcb820...2b6dd`, `.dgst` SHA2-256 match); `tsubasa-tun` 15,925,408 B `0e0050f4...2045516`
+(archive 23,557,397 B `bcc472db...8cba02`, official `SHA256SUMS-314.72` match); `yamabiko` 19,755,168 B
+`06a9cef5...aeb2c28a` (archive 8,341,992 B `d726ba16...d7cda`, official match). Tsubasa `.sig` remains not
+cryptographically verified (no pinned release key; PolyForm Noncommercial 1.0.0).
+On the target host run `chmod +x` on staged executables and record `sha256sum`; stage the FairBench build and the
+self-contained product binaries built from the exact commit under test separately (T1/StreamCore `cli/lingran` +
+`server/Lingran.ServerHost`, plus T2 lab executables from t2-fasttcp once delivered; record their SHA-256 in raw JSON).
+
+**Rules for any T2 vs T1/Xray/Tsubasa row:**
+
+1. **Same host, build and conditions:** Linux x64 host `172.16.0.137` (only after t2-fasttcp finishes its fix and the
+   lead coordinates access), root required for TUN/netns/tc. Record uname/kernel, CPU count, commit, FairBench build,
+   every binary version/SHA-256 and raw JSON. T2's current entry is the `Lingran.FastTcp.Experiment` lab harness (not a
+   product CLI/SOCKS stack); label it `T2 lab` and keep it separate from complete T1/Xray/Tsubasa rows. Do not claim
+   T2 product parity until a real product entry exists. Do not mix raw engine diagnostics or relay-only rows into this table.
+2. **Workload parity:** match direction, flow count and concurrency. T2's first lab check was 4-flow ~202 Mbps;
+   if its harness drives 4 concurrent flows while a baseline runner drives one FairBench bulk flow, the numbers are
+   not comparable - either configure the same flow count/direction for every arm or keep T2 lab in a separate
+   diagnostic table. Record chunks/payload bytes, total and warmup (baseline 32+8 MiB; long-run 128+8 and 256+8 MiB
+   for T2/T1/Xray/Tsubasa arms that support bulk transfer), fixed payload seed, and per-run exact bytes/SHA-256.
+3. **Profiles (3 reps each, seed = rep 1,2,3, alternating or rotating arm order by rep; report median and [min..max]):**
+   P1 clean 100 Mbps / RTT 20 ms / loss 0%; P2 long-RTT 100 Mbps / 120 ms / 0%; P3 weak/lossy 100 Mbps / 120 ms /
+   5% forward; optional P4 capacity 500 Mbps / 20 ms / 0%. Use the same forward/reverse definition for both arms;
+   for baseline tcp-netem arms use the same packet-level tc netem parameters (delay RTT/2 each way, rate, loss,
+   queue derived from queue-kib) and record the exact commands. Never compare a shaped arm against an unshaped one.
+4. **Topology and runner-owned shaping:** T2 Linux requires a runner-created isolated netns/veth/TUN topology
+   (two namespaces each with TUN plus veth; root or preset netns). Declare it in the runner JSON `shaping` block:
+   `owner=runner`, `kind=tc-netem`, `shaped=true`, nonempty `topology`, `commands` (resolved tc commands),
+   `limitations`, explicit `kernelSoftirqCpuExcluded=true`, and `cpuAccounting`. Invoke FairBench with
+   `--transport-shape none` so shaping is never applied twice; setup/trigger/cleanup failures are invalid (`required`
+   triggers), and tc/setup output logs are captured as evidence. For T1/Xray/Tsubasa, use FairBench's own
+   `--transport-shape tcp-netem` where its isolated lo+dummy netns is sufficient (and it records `netem` commands),
+   or the same routed veth+NAT namespace recipe from section 16.3 for Xray REALITY. If a baseline is forced to use a
+   different shaping owner/topology than T2, keep CPU rows separate and state the difference; do not silently mix
+   userspace UDP-shaper, kernel-netem and TUN/tc rows in one CPU comparison.
+5. **Metrics and validity:** every included row must have `valid=true`, exact total bytes and matching sender/
+   receiver/canonical SHA-256 (T2 lab stats must expose equivalent exactness evidence; otherwise mark diagnostic and
+   not comparable). Record throughput (official app goodput and, once available on the build, the additive
+   `--steady-state --steady-state-skip-percent 10` postWarmup/tail fields from the FairBench audit section), p95,
+   CPU-s/GiB. CPU accounting: endpoint TUN/proxy/client/server processes included via process counters; FairBench
+   harness and userspace shaper included when present; runner setup/cleanup/tc command CPU is recorded under
+   `runnerAux`/evidence and is not in the endpoint totals; **kernel tc netem/TUN softirq CPU is excluded** when
+   `kernelSoftirqCpuExcluded=true` and must be stated alongside every CPU number. Do not pair auxiliary goodput
+   with official-window CPU-s/GiB. Kernel netem random loss is not seed-controlled; `--seed` controls only the
+   deterministic application payload (and userspace UDP shaper loss), stated in raw JSON.
+6. **Switch/failback (T2 auto-switch):** the shared core only switches new flows, so exercise a sequence of three
+   complete flows/runs per rep: UDP-favorable baseline (both carriers available) -> UDP-degraded condition that
+   should select fake-TCP for the next flow -> UDP-restored condition that should fail back for a later new flow.
+   Record per-run `carrier`, `selectionReason`, `transitions`, required observation counts and stats JSON fields;
+   report the transition sequence across runs, never claim in-flow switching; synthetic trigger log lines are not
+   T2 protocol evidence. Waiting for t2-fasttcp to supply the concrete experiment exe/args/fixtures/ready markers/
+   stats JSON/trigger/cleanup commands; the committed templates remain placeholders and must not be guessed.
+7. **Pending gate blockers:** T2's first shared-TunnelCore lab run reached ~202 Mbps with 4 flows but had an
+   unexplained server-side retransmission anomaly; wait for the t2-fasttcp fix and its exact runner keys before
+   running. Do not occupy 172.16.0.137 or A1 from this branch; the audit worktree (v1/agent/fair-window-audit) holds
+   the FairBench steady-state window changes and must be built/cherry-picked into the runner used for long runs.
+
 ## 18. Linux x64 baseline runners (prepared 2027-01-01; not yet executed on a Linux x64 host)
 
 The current Windows 10 x64 workstation has no WSL distribution installed (`wsl -l -v` reports none), so these
