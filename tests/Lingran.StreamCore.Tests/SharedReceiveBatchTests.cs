@@ -145,6 +145,58 @@ public sealed class SharedReceiveBatchTests
         }
     }
 
+    [Fact]
+    public async Task Product_default_uses_batch_receive_when_transport_supports_it_without_test_seam()
+    {
+        // EnableSharedBatchReceive defaults to true: fake shared transports implementing the batch interface must take
+        // the zero-copy batch path with no static test seam set.
+        var cfg = TestSupport.LoopbackConfig();
+        Assert.True(cfg.EnableSharedBatchReceive);
+        StreamCoreSessionId id = StreamCoreSessionId.CreateRandom();
+        var clientT = new SharedBatchTransport();
+        var serverT = new SharedBatchTransport();
+        clientT.Peer = serverT;
+        serverT.Peer = clientT;
+        await using var client = new StreamCoreDuplexSession(clientT, new StreamCoreSessionContext(id, StreamCoreRole.Initiator), cfg);
+        await using var server = new StreamCoreDuplexSession(serverT, new StreamCoreSessionContext(id, StreamCoreRole.Responder), cfg);
+        byte[] payload = TestSupport.MakePattern(31, 96_000);
+        Task read = Task.Run(async () => Assert.Equal(payload, await TestSupport.ReadToEndAsync(server.Stream)));
+        await WriteChunksAsync(client.Stream, payload);
+        await client.Stream.CompleteWritingAsync();
+        await read.WaitAsync(TimeSpan.FromSeconds(20));
+        StreamCoreSessionStats stats = server.GetStats();
+        Assert.True(stats.BatchReceivePackets >= 10, $"batch packets {stats.BatchReceivePackets}");
+        Assert.True(stats.BatchReceiveCalls > 0);
+        Assert.InRange(stats.BatchReceiveMaxBatch, 1, 32);
+        Assert.True(stats.BatchReceivePackets >= 32 && stats.BatchReceiveMaxBatch >= 2, $"expected multi-packet batches, max={stats.BatchReceiveMaxBatch} packets={stats.BatchReceivePackets}");
+        var sw = Stopwatch.StartNew();
+        while ((clientT.Outstanding != 0 || serverT.Outstanding != 0) && sw.ElapsedMilliseconds < 5000) await Task.Delay(10);
+        Assert.Equal(0, clientT.Outstanding);
+        Assert.Equal(0, serverT.Outstanding);
+    }
+
+    [Fact]
+    public async Task Disabling_shared_batch_receive_keeps_async_receive_fallback()
+    {
+        var cfg = TestSupport.LoopbackConfig(enableSharedBatchReceive: false);
+        StreamCoreSessionId id = StreamCoreSessionId.CreateRandom();
+        var clientT = new SharedBatchTransport();
+        var serverT = new SharedBatchTransport();
+        clientT.Peer = serverT;
+        serverT.Peer = clientT;
+        await using var client = new StreamCoreDuplexSession(clientT, new StreamCoreSessionContext(id, StreamCoreRole.Initiator), cfg);
+        await using var server = new StreamCoreDuplexSession(serverT, new StreamCoreSessionContext(id, StreamCoreRole.Responder), cfg);
+        byte[] payload = TestSupport.MakePattern(32, 32_000);
+        Task read = Task.Run(async () => Assert.Equal(payload, await TestSupport.ReadToEndAsync(server.Stream)));
+        await WriteChunksAsync(client.Stream, payload);
+        await client.Stream.CompleteWritingAsync();
+        await read.WaitAsync(TimeSpan.FromSeconds(20));
+        StreamCoreSessionStats stats = server.GetStats();
+        Assert.Equal(0, stats.BatchReceiveCalls);
+        Assert.Equal(0, stats.BatchReceivePackets);
+        Assert.True(stats.DatagramsReceived > 0);
+    }
+
     private static async Task WriteChunksAsync(Stream stream, byte[] data)
     {
         using var cts = new CancellationTokenSource(20000);

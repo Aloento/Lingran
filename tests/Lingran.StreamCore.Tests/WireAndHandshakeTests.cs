@@ -25,18 +25,21 @@ public sealed class WireAndHandshakeTests
         var cfg = new ProtocolConfig();
         cfg.Validate();
         Assert.Equal(40, StreamCoreWire.HeaderBytes);
-        Assert.Equal(1440, cfg.PacketWireBytes);
-        Assert.Equal(1468, cfg.DatagramBytes);
+        Assert.Equal(1412, cfg.SymbolBytes);
+        Assert.Equal(1452, cfg.PacketWireBytes);
+        Assert.Equal(1480, cfg.DatagramBytes);
         Assert.True(cfg.DatagramBytes <= cfg.MtuBytes);
         Assert.Equal(48, cfg.Ipv6UdpHeaderBytes);
-        Assert.Equal(1488, cfg.Ipv6DatagramBytes);
+        Assert.Equal(1500, cfg.Ipv6DatagramBytes);
         Assert.True(cfg.Ipv6DatagramBytes <= cfg.MtuBytes);
-        Assert.Equal(89600, cfg.AppBytesPerBlock);
+        Assert.Equal(90368, cfg.AppBytesPerBlock);
         Assert.True(cfg.AdaptiveParity);
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { SymbolBytes = 1500 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { SymbolBytes = 1413 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { MaxReceiveBufferBytes = 1000 }.Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { MtuBytes = 1487 }.Validate());
-        new ProtocolConfig { MtuBytes = 1488 }.Validate();
+        // v2 IPv6 framing needs 1500 bytes at the new symbol size: anything below the MTU is rejected.
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { MtuBytes = 1499 }.Validate());
+        new ProtocolConfig { MtuBytes = 1500 }.Validate();
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { BaseParityRows = 1, MaxExtraRepairRows = 32, AdaptiveParity = false }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { FlowWindowBytes = 1000 }.Validate());
     }

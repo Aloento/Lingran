@@ -948,7 +948,7 @@ internal sealed class StreamSender
             WireFormat.WriteHeaderForVersion(destination, wireVersion, StreamCorePacketKind.End, _context, sessionTag, 0, 0, packet.Seq, packet.BlockId, packet.ValidAppBytes, 0, packet.DataCount, 0);
             return;
         }
-        if (destination.Length < _cfg.PacketWireBytes) throw new ArgumentException("Destination buffer too small.", nameof(destination));
+        if (destination.Length < headerLength + _cfg.SymbolBytes) throw new ArgumentException("Destination buffer too small.", nameof(destination));
         SenderSlot? slot = packet.Slot >= 0 ? _slots[packet.Slot] : null;
         if (slot is null || slot.Block is null) throw new InvalidOperationException("Sender slot is not active.");
         WireFormat.WriteHeaderForVersion(destination, wireVersion, packet.Kind, _context, sessionTag, 0, packet.PayloadLength, packet.Seq, packet.BlockId,

@@ -52,6 +52,40 @@ public sealed class WireV3Tests
     }
 
     [Fact]
+    public void Default_1412_symbols_fit_mtu_and_parse_as_compact_v3_data()
+    {
+        var cfg = new ProtocolConfig();
+        cfg.Validate();
+        Assert.Equal(1412, cfg.SymbolBytes);
+        Assert.Equal(1472, cfg.Stride);
+        Assert.Equal(1452, cfg.PacketWireBytes);
+        Assert.Equal(1480, cfg.DatagramBytes);
+        Assert.Equal(1500, cfg.Ipv6DatagramBytes);
+        Assert.Equal(90368, cfg.AppBytesPerBlock);
+        Assert.Equal(1467, StreamCoreWire.CompactHeaderBytes + cfg.SymbolBytes + cfg.IpUdpHeaderBytes);
+        Assert.Equal(1487, StreamCoreWire.CompactHeaderBytes + cfg.SymbolBytes + cfg.Ipv6UdpHeaderBytes);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { SymbolBytes = 1413 }.Validate());
+        StreamCoreSessionId sid = StreamCoreSessionId.CreateRandom();
+        ulong tag = StreamCoreWire.DeriveSessionTag(sid);
+        byte[] packet = new byte[StreamCoreWire.CompactHeaderBytes + cfg.SymbolBytes];
+        WireFormat.WriteCompactHeader(packet, StreamCorePacketKind.Data, tag, 0, seq: 1, blockId: 0, aux: 1412, index: 0, dataCount: 1, baseParityRows: 2);
+        Assert.True(WireFormat.TryParseHeader(packet, out PacketHeader header));
+        Assert.Equal(StreamCoreWire.Version3, header.Version);
+        Assert.Equal(1412, header.PayloadLength);
+        Assert.Equal(tag, header.SessionTag);
+        Assert.Equal(1439, packet.Length);
+        // Receiver accepts a 1412-byte compact symbol with the new default block geometry.
+        ProtocolConfig direct = TestSupport.DirectConfig(symbolBytes: 1412, symbolCount: 4, baseRows: 2, extraRows: 1);
+        var receiver = new StreamReceiver(direct, new ByteRingBuffer(direct.MaxReceiveBufferBytes), new StreamCoreSessionContext(sid, StreamCoreRole.Responder));
+        byte[] frame = new byte[StreamCoreWire.CompactHeaderBytes + direct.SymbolBytes];
+        WireFormat.WriteCompactHeader(frame, StreamCorePacketKind.Data, tag, 0, seq: 2, blockId: 0, aux: 4 * 1412, index: 0, dataCount: 4, baseParityRows: 2);
+        receiver.OnPacket(frame, 1000);
+        Assert.Equal(1, receiver.ReceivedPackets);
+        Assert.Equal(0, receiver.InvalidPackets);
+        Assert.Equal(0, receiver.RejectedForeignPackets);
+    }
+
+    [Fact]
     public void Compact_report_entries_parse_and_authenticate_for_v2_and_v3()
     {
         StreamCoreSessionId sid = StreamCoreSessionId.CreateRandom();

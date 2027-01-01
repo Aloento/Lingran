@@ -198,7 +198,7 @@ public sealed class WireAndConfigTests
         var config = new ProtocolConfig();
         config.Validate();
         Assert.Equal(64, config.K);
-        Assert.Equal(1400, config.SymbolBytes);
+        Assert.Equal(1412, config.SymbolBytes);
         Assert.Equal(1500, config.MtuBytes);
         Assert.Equal(12, config.BaseParityRows);
         Assert.Equal(8, config.MaxExtraRepairRows);
@@ -207,12 +207,17 @@ public sealed class WireAndConfigTests
         Assert.Equal(28, config.TotalParityRows);
         // 2% initial loss with half the 0.30 block-failure target: the binomial tail for K=64 reaches <=0.15 at 2 rows.
         Assert.Equal(2, config.InitialBaseParityRows);
-        Assert.Equal(1408, config.Stride);
-        Assert.Equal(1440, config.PacketWireBytes);
+        Assert.Equal(1472, config.Stride);
+        Assert.Equal(1452, config.PacketWireBytes);
         Assert.Equal(28, config.IpUdpHeaderBytes);
-        Assert.Equal(1468, config.DatagramBytes);
-        Assert.Equal(1482, config.EthernetFrameBytes);
-        Assert.Equal(89600, config.AppBytesPerBlock);
+        Assert.Equal(1480, config.DatagramBytes);
+        Assert.Equal(1494, config.EthernetFrameBytes);
+        Assert.Equal(90368, config.AppBytesPerBlock);
+        // v3 compact framing: IPv4 27+1412+28=1467, IPv6 27+1412+48=1487; v2 IPv6 is exactly the 1500 MTU.
+        Assert.Equal(1467, StreamCoreWire.CompactHeaderBytes + config.SymbolBytes + config.IpUdpHeaderBytes);
+        Assert.Equal(1487, StreamCoreWire.CompactHeaderBytes + config.SymbolBytes + config.Ipv6UdpHeaderBytes);
+        Assert.Equal(1500, config.Ipv6DatagramBytes);
+        Assert.Equal(1500, config.MtuBytes);
         Assert.Equal(10, config.TailFlushMs);
         Assert.Equal(20, config.KeepAliveIntervalMs);
         Assert.Equal(2000, config.CloseTimeoutMs);
@@ -228,7 +233,9 @@ public sealed class WireAndConfigTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { K = 0 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { K = 65 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { SymbolBytes = 31 }.Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { SymbolBytes = 1401 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { SymbolBytes = 1413 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { SymbolBytes = 1412, K = 16, MtuBytes = 1499 }.Validate());
+        new ProtocolConfig { SymbolBytes = 1412, K = 16, MtuBytes = 1500 }.Validate();
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { MtuBytes = 575 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { MtuBytes = 1467 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { MtuBytes = 9001 }.Validate());

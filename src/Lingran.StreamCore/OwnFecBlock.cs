@@ -16,7 +16,7 @@ internal sealed class OwnFecBlock
         if (k is < 1 or > 64) throw new ArgumentOutOfRangeException(nameof(k));
         if (r is < 1 or > 96) throw new ArgumentOutOfRangeException(nameof(r));
         if (k + r > 255) throw new ArgumentOutOfRangeException(nameof(r), "k + r must not exceed 255.");
-        if (symbolBytes is < 1 or > 1400) throw new ArgumentOutOfRangeException(nameof(symbolBytes));
+        if (symbolBytes is < 1 or > StreamCoreWire.WireMaxSymbolBytes) throw new ArgumentOutOfRangeException(nameof(symbolBytes));
         K = k;
         R = r;
         SymbolBytes = symbolBytes;
