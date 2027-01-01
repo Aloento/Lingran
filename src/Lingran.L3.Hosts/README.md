@@ -255,17 +255,27 @@ LINGRAN_L3_E2E_MSQUIC_DLL=/path/to/libmsquic.so.2 \
   `-p:MsQuicNativeDll=<path>` (as wired from `LINGRAN_L3_E2E_MSQUIC_DLL`) places the test assembly and
   native MsQuic library together in the host RID output directory (`bin/Release/net11.0/<rid>/`).
 
-  **Acceptance status (2027-01-01):** the C#-only `pmtu` scenario, client/server assertions and proc ICMP
-  counter parsers are implemented and compile. Managed tests `Scenario_selection_and_pmtu_payload_bounds_are_explicit`
-  and `Proc_icmp_counter_parser_reads_v4_columns_and_v6_named_or_per_type_counters` pass offline on the Windows
-  workstation (.NET SDK 11.0.101; filtered `L3LinuxEndToEndIntegrationTests|LinuxGatewayIntegrationTests` run:
-  6 passed, 0 failed, 0 skipped; the privileged role facts return early on Windows). The privileged `pmtu`
-  scenario has **not yet run on a Linux root host**: A1 is currently owned by `speed-fair-matrix`; run the
-  two commands above only after lead handoff. Expected pass evidence per run: gateway and client role tests
-  both pass with zero failures/skips, `phase1-done`, `gateway-stopped` and `client-done` markers exist, the
-  gateway role asserts its PMTU statistics and target SNMP counter increments before shutdown, and the target
-  log contains IPv4/IPv6 `udp` events with `bytes` 1252/1232 and gateway NAT peers while the script exits 0 and
-  removes the state directory (no retained `/tmp/tsl3-e2e.*` directory, no owned namespaces/links/processes).
+  **Acceptance status (2027-01-01, A1 Ubuntu 26.04 aarch64, kernel 7.0.0-1013-oracle, .NET SDK 11.0.101):**
+  both scenarios passed on the real Linux host with the unchanged scripts, at main
+  `0a98108c21035931a8c917714104af967c43f148` with the manifest-pinned MsQuic 2.6.5 arm64 runtime staged
+  offline from the existing `/tmp/l3-msquic-arm64.deb` (sha256 `88ae3c3087cdc6774b5eeea30471d79a21beaf94347d15b44192b7c1174d48ab`;
+  staged `libmsquic.so.2` sha256 `b6f8f5ac5bf2f750549f9f2ee2b8a0d42961e1d6de0d67218d22bae6b48c7cfe`). The test
+  project was restored and built separately (`dotnet restore ... -p:NuGetAudit=false`, then `dotnet build -c Release
+  --no-restore`, 0 warnings/0 errors) and both scripts ran with `LINGRAN_L3_E2E_SKIP_BUILD=1`.
+  - `standard`: script exit 0; GatewayRole 1/1 (27 s), ClientRole 1/1 (25 s); target log contained 4 TCP/UDP
+    events with NAT peers.
+  - `pmtu`: script exit 0; GatewayRole 1/1 (31 s), ClientRole 1/1 (28 s); gateway PMTU counters, zero
+    skipped/rate-limited/queue-dropped signals, zero TUN write failures and the target namespace's
+    `Icmp InDestUnreachs` plus `Icmp6InPktTooBigs`/`Icmp6InType2` increments all passed. The target log
+    contained IPv4 `bytes=1252` and IPv6 `bytes=1232` UDP events plus a 25-byte post-drop UDP event for
+    each family, all with gateway NAT peers.
+  The offline managed tests (`Scenario_selection_and_pmtu_payload_bounds_are_explicit` and
+  `Proc_icmp_counter_parser_reads_v4_columns_and_v6_named_or_per_type_counters`) still pass on the Windows
+  workstation (filtered Linux E2E run: 6/6). Both A1 runs copied their own retained state directories for
+  log collection, removed them, and verified no owned namespaces, links, TUNs, routes, qdiscs, nft tables or
+  compiler processes remained; the four pre-existing `/tmp/tsl3-e2e.*` directories were left untouched.
+  Limits remain as listed above: target socket `EMSGSIZE`, host route-PMTU reduction, TCP/UDP-only nftables
+  `related` isolation, and Windows/macOS privileged paths are not proven by these Linux runs.
 
 **Execution status:** four real Linux attempts have run on A1. The first (`9e86fa9e`) failed before any traffic
 assertion because the gateway role could not load app-local `libmsquic.so.2` (the test project lacked the
