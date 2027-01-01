@@ -183,13 +183,13 @@ public sealed class ReportSecurityTests
         parityTrigger.DataMask = 1; parityTrigger.ReceivedData = 1;
         report = BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, parityTrigger, Gap(1));
         sender.ProcessReport(20_000, report);
-        Assert.Equal(2, sender.RepairQueueCount);
+        Assert.Equal(4, sender.RepairQueueCount);
         var batch = new List<OutgoingPacket>();
         sender.CollectSendBatch(21_000, cfg.BurstPackets, batch);
         var repairs = batch.Where(p => p.Kind is StreamCorePacketKind.RepairData or StreamCorePacketKind.Parity).Select(p => p.Kind).ToList();
-        Assert.Equal(2, repairs.Count);
+        Assert.Equal(4, repairs.Count);
         Assert.Equal(StreamCorePacketKind.RepairData, repairs[0]);
-        Assert.Equal(StreamCorePacketKind.Parity, repairs[1]);
+        Assert.Equal(3, repairs.Count(k => k == StreamCorePacketKind.Parity));
     }
 
     [Fact]
@@ -212,8 +212,8 @@ public sealed class ReportSecurityTests
         Assert.Equal(0, sender.HarqRepairPacketsSent);
         // After the guard, a still-missing symbol is genuinely lost and triggers a repair.
         sender.ProcessReport(40_000, BuildReport(cfg, receiverCtx, 4, largest, largest, 0, 0, 0, partial));
-        Assert.Equal(1, sender.RepairQueueCount);
-        Assert.Equal(1, sender.ExtraRepairRowsQueued);
+        Assert.Equal(2, sender.RepairQueueCount);
+        Assert.Equal(2, sender.ExtraRepairRowsQueued);
     }
 
     [Fact]
@@ -233,5 +233,92 @@ public sealed class ReportSecurityTests
         sender.CollectSendBatch(61_000, cfg.BurstPackets, batch);
         Assert.Equal(1, sender.HarqRepairPacketsSent);
         Assert.Contains(batch, p => p.Kind == StreamCorePacketKind.RepairData);
+    }
+
+    [Fact]
+    public void SettleGuardUsesConfiguredRttFractionForWatermarkCoveredRepairs()
+    {
+        const int packet = 140;
+        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 4, extraRows: 2, repairMaxPerReport: 4, repairBytesPerReport: 20 * packet, repairBytesPerSecond: 200 * packet);
+        var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg);
+        // The block was sent at t=0; a report at t=100ms echoing the largest sent sequence yields a 100ms RTT sample.
+        sender.ProcessReport(100_000, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        ReportEntry partial = new() { BlockId = 0, DataCount = 8, ValidAppBytes = 800, DataMask = 1, ParityMask = 0, ReceivedData = 1, ReceivedParity = 0 };
+        // At a 120ms block age the old 1.25*SRTT guard (125ms) still suppressed repairs; the default 0.5*SRTT guard
+        // (50ms) is settled because the report watermark covers the block, so both missing parity rows are queued.
+        sender.ProcessReport(120_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, partial));
+        Assert.Equal(2, sender.ExtraRepairRowsQueued);
+        Assert.Equal(2, sender.RepairQueueCount);
+        Assert.Equal(0, sender.HarqRepairPacketsSent);
+    }
+
+    [Fact]
+    public void ExtraParityRowsBatchWithinPerReportAndPerBlockBudgets()
+    {
+        const int packet = 140;
+        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 4, extraRows: 6, repairMaxPerReport: 3, repairBytesPerReport: 20 * packet, repairBytesPerSecond: 200 * packet);
+        var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg);
+        sender.ProcessReport(0, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        // Seven data symbols missing, zero parity received: deficit 7, extra budget 6, per-report budget 3.
+        ReportEntry partial = new() { BlockId = 0, DataCount = 8, ValidAppBytes = 800, DataMask = 1, ParityMask = 0, ReceivedData = 1, ReceivedParity = 0 };
+        sender.ProcessReport(30_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, partial));
+        Assert.Equal(3, sender.ExtraRepairRowsQueued);
+        Assert.Equal(3, sender.RepairQueueCount);
+        // The receiver acknowledges rows 4..6 (received parity 3, still 7 missing data): deficit 4 and 3 rows of
+        // extra budget remain, so the second report queues all 3 remaining rows without waiting for another round.
+        ReportEntry partial2 = new() { BlockId = 0, DataCount = 8, ValidAppBytes = 800, DataMask = 1, ParityMask = (1u << 4) | (1u << 5) | (1u << 6), ReceivedData = 1, ReceivedParity = 3 };
+        sender.ProcessReport(35_000, BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, partial2));
+        Assert.Equal(6, sender.ExtraRepairRowsQueued);
+        Assert.Equal(6, sender.RepairQueueCount);
+        // With the extra-parity budget exhausted, the next report falls back to a selective data retransmit.
+        sender.ProcessReport(40_000, BuildReport(cfg, receiverCtx, 4, largest, largest, 0, 0, 0, partial2));
+        Assert.Equal(7, sender.RepairQueueCount);
+        Assert.Equal(6, sender.ExtraRepairRowsQueued);
+    }
+
+    [Fact]
+    public void ExtraParityRowInFlightIsNotRequeuedOnStaleReports()
+    {
+        const int packet = 140;
+        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 64, baseRows: 8, extraRows: 2, repairMaxPerReport: 4, repairBytesPerReport: 20 * packet, repairBytesPerSecond: 200 * packet);
+        var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg, payloadBytes: 6400);
+        sender.ProcessReport(0, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        // 55 of 64 data symbols and all 8 base parity rows received: missing 9, deficit 1.
+        ReportEntry partial = new()
+        {
+            BlockId = 0, DataCount = 64, ValidAppBytes = 6400, DataMask = (1UL << 55) - 1UL,
+            ParityMask = 0xFF, ReceivedData = 55, ReceivedParity = 8,
+        };
+        sender.ProcessReport(30_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, partial));
+        Assert.Equal(1, sender.ExtraRepairRowsQueued);
+        Assert.Equal(1, sender.RepairQueueCount);
+        // Same stale mask before the repair arrives: the one in-flight extra row already covers the deficit, so no
+        // duplicate row is queued. (Before in-flight accounting, every report re-emitted the whole deficit.)
+        sender.ProcessReport(32_000, BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, partial));
+        Assert.Equal(1, sender.ExtraRepairRowsQueued);
+        Assert.Equal(1, sender.RepairQueueCount);
+        // If the repair is still unacknowledged after one RTT plus report margin, it is presumed lost and replaced.
+        sender.ProcessReport(120_000, BuildReport(cfg, receiverCtx, 4, largest, largest, 0, 0, 0, partial));
+        Assert.Equal(2, sender.ExtraRepairRowsQueued);
+    }
+
+    [Fact]
+    public void SettleGuardDoesNotActOnStaleReportBeforeWatermarkCoversBlock()
+    {
+        const int packet = 140;
+        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 4, extraRows: 2, repairMaxPerReport: 4, repairBytesPerReport: 20 * packet, repairBytesPerSecond: 200 * packet);
+        var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg);
+        // t=120ms report echoing the block's largest sequence gives a 120ms RTT sample (all symbols sent at t=0).
+        sender.ProcessReport(120_000, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        ReportEntry partial = new() { BlockId = 0, DataCount = 8, ValidAppBytes = 800, DataMask = 1, ParityMask = 0, ReceivedData = 1, ReceivedParity = 0 };
+        // An early report built before the block's symbols arrived arrives one RTT after the send burst: its watermark
+        // is only 1 while the block's last sent sequence is 12. At 130ms block age the short guard (60ms) is exceeded,
+        // but the non-watermark fallback (max(2*60ms, 1.25*120ms + 2*5ms + 20ms) = 180ms) must suppress repairs.
+        sender.ProcessReport(130_000, BuildReport(cfg, receiverCtx, 2, 1, 1, 0, 0, 0, partial));
+        Assert.Equal(0, sender.ExtraRepairRowsQueued);
+        Assert.Equal(0, sender.RepairQueueCount);
+        // Once the bounded fallback age passes, the still-missing symbols trigger the batched extra parity rows.
+        sender.ProcessReport(190_000, BuildReport(cfg, receiverCtx, 3, 1, 1, 0, 0, 0, partial));
+        Assert.Equal(2, sender.ExtraRepairRowsQueued);
     }
 }

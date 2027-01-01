@@ -103,6 +103,17 @@ public sealed class RateControlTests
     }
 
     [Fact]
+    public void ProtocolConfig_RejectsInvalidAdaptiveFecAndRepairBounds()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { AdaptiveBlockFailureTarget = 0.0 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { AdaptiveBlockFailureTarget = 1.0 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { AdaptiveProbeBaseParityRows = 21 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { RepairSettleRttFraction = -0.01 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { RepairSettleRttFraction = 4.01 }.Validate());
+        new ProtocolConfig { AdaptiveBlockFailureTarget = 0.05, AdaptiveProbeBaseParityRows = 0, RepairSettleRttFraction = 0.25 }.Validate();
+    }
+
+    [Fact]
     public void Brutal_IgnoresAllFeedbackAndKeepsExactRate()
     {
         var cfg = new ProtocolConfig { RateControlMode = RateControlMode.Brutal, BrutalRateMbps = 42.5, InitialRateMbps = 100, FloorMbps = 1 };
@@ -142,6 +153,57 @@ public sealed class RateControlTests
         Assert.InRange(c.PacingRateBps, 70e6, 126e6);
         Assert.NotEqual(RateControlState.Startup, c.State);
         Assert.True(c.Rounds >= 200);
+    }
+
+    [Fact]
+    public void Bbr_StartupPlateauDropsOvershootToProbeCap()
+    {
+        var cfg = BbrConfig();
+        cfg.Validate();
+        var c = Assert.IsType<BbrRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0; double maxPace = 0; int overdriveSteps = 0;
+        for (int i = 0; i < 240; i++)
+        {
+            FeedBbrStep(c, cfg, ref now, ref packets, 100e6, 120_000);
+            maxPace = Math.Max(maxPace, c.PacingRateBps);
+            if (c.PacingRateBps > 110e6) overdriveSteps++;
+        }
+        // While delivery is growing/first measured, one startup interval uses the 1.25x cap scaled by 80ms/SRTT
+        // (1.1667x at 120 ms RTT); a plateau then falls back to 1.05x instead of repeating the overshoot for
+        // multiple 1.5-RTT intervals (which overflowed shallow queues at high RTT). Such an interval spans at most
+        // about four 50 ms steps above 110 Mbps.
+        Assert.InRange(maxPace, 112e6, 118e6);
+        Assert.InRange(overdriveSteps, 1, 5);
+        Assert.NotEqual(RateControlState.Startup, c.State);
+        Assert.True(c.PacingRateBps <= 110e6, $"pacing stayed in overshoot: {c.PacingRateBps / 1e6:F1} Mbps");
+    }
+
+    [Fact]
+    public void Bbr_DeliverySampleIsCappedBySenderCounter()
+    {
+        var cfg = BbrConfig();
+        cfg.Validate();
+        var c = Assert.IsType<BbrRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; long sent = 0; double received = 0;
+        for (int i = 0; i < 12; i++)
+        {
+            now += 50_000;
+            sent += 434; // 100 Mbps at 1440 B/packet over 50 ms
+            received += 434;
+            c.OnSentCounters(now, sent);
+            c.OnDeliveryCounters(now, (uint)received);
+            c.OnRttSample(now, 120_000);
+            c.OnRound(now);
+        }
+        Assert.InRange(c.DeliveredRateMaxBps, 85e6, 105e6);
+        // A bunched receiver-counter jump (+2000 packets) while the sender sent only 434 looks like ~160 Mbps over
+        // the measurement window. The sender-counter cap must keep the delivered estimate near the send rate.
+        now += 50_000;
+        sent += 434;
+        received += 2000;
+        c.OnSentCounters(now, sent);
+        c.OnDeliveryCounters(now, (uint)received);
+        Assert.True(c.DeliveredRateMaxBps <= 115e6, $"delivery spike leaked: {c.DeliveredRateMaxBps / 1e6:F1} Mbps");
     }
 
     [Theory]
@@ -417,16 +479,50 @@ public sealed class RateControlTests
     }
 
     [Fact]
-    public void AdaptiveFecMidLossUsesEightRowsAndHighLossKeepsProtection()
+    public void AdaptiveFecUsesBinomialBlockFailureTarget()
     {
         var cfg = new ProtocolConfig();
         cfg.Validate();
         Assert.Equal(0, cfg.BaseRowsForLoss(0.0));
-        Assert.Equal(4, cfg.BaseRowsForLoss(0.01));
+        Assert.Equal(0, cfg.BaseRowsForLoss(0.004));
+        Assert.Equal(3, cfg.BaseRowsForLoss(0.01));
         Assert.Equal(8, cfg.BaseRowsForLoss(0.05));
-        Assert.Equal(18, cfg.BaseRowsForLoss(0.10));
+        Assert.Equal(13, cfg.BaseRowsForLoss(0.10));
         Assert.Equal(20, cfg.BaseRowsForLoss(0.20));
         Assert.Equal(8, cfg.InitialBaseParityRows);
+        foreach (double loss in new[] { 0.005, 0.01, 0.02, 0.05, 0.08, 0.10 })
+        {
+            int rows = cfg.BaseRowsForLoss(loss);
+            double bound = ProtocolConfig.BlockFailureBound(cfg.K, rows, loss);
+            Assert.True(rows >= 1);
+            Assert.True(bound <= cfg.AdaptiveBlockFailureTarget, $"loss={loss} rows={rows} bound={bound}");
+            if (rows > 1)
+            {
+                double previous = ProtocolConfig.BlockFailureBound(cfg.K, rows - 1, loss);
+                Assert.True(previous > cfg.AdaptiveBlockFailureTarget, $"loss={loss} rows={rows} previous={previous}");
+            }
+        }
+        Assert.Equal(0.0, ProtocolConfig.BlockFailureBound(64, 8, 0.0));
+        Assert.InRange(ProtocolConfig.BlockFailureBound(64, 8, 0.05), 0.009, 0.010);
+        Assert.InRange(ProtocolConfig.BlockFailureBound(64, 3, 0.01), 0.004, 0.005);
+        Assert.Equal(3, cfg.NextBaseRowsForLoss(0.01, 20.0, 8));
+        Assert.Equal(4, cfg.NextBaseRowsForLoss(0.01, 120.0, 8));
+        Assert.Equal(4, cfg.NextBaseRowsForLoss(0.01, 120.0, 4));
+        Assert.Equal(0, cfg.NextBaseRowsForLoss(0.004, 120.0, 4));
+        Assert.Equal(8, cfg.NextBaseRowsForLoss(0.05, 120.0, 8));
+        Assert.Equal(20, cfg.NextBaseRowsForLoss(0.20, 120.0, 20));
+    }
+
+    [Fact]
+    public void Bbr_LossEwmaUsesSentIncludingLostAsDenominator()
+    {
+        var cfg = BbrConfig();
+        cfg.Validate();
+        var c = Assert.IsType<BbrRateController>(RateControllerFactory.Create(cfg));
+        c.AddLossSample(0, 100, 10, false);
+        c.AddLossSample(100_000, 100, 10, false);
+        Assert.Equal(0.10, c.LossEwma, 6);
+        Assert.Equal(0.10, c.LossBaseline, 6);
     }
 
     [Fact]

@@ -315,12 +315,14 @@ internal sealed class StreamReceiver
                 AcceptLateOrDuplicate(slot, false, true, h.Index, packet, h.Seq);
                 return;
             }
-            CountValidPacket(packet, h.Seq);
             if ((slot.DataMask & bit) != 0)
             {
                 _harqRedundantRepairs++;
                 return;
             }
+            // Count only unique symbols. A duplicate RepairData used to inflate ReceivedPackets, biasing both the
+            // receiver-loss estimate used for adaptive parity and the controller's delivery-rate feedback upward.
+            CountValidPacket(packet, h.Seq);
             slot.DataMask |= bit;
             slot.AvailableMask |= bit;
             slot.ReceivedData++;
