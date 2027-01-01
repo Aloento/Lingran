@@ -1,0 +1,702 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace Lingran.FairBench;
+
+/// <summary>Orchestrates one fair shaped run and writes its raw JSON report.</summary>
+public static class RunCommand
+{
+    private const long MiB = 1024L * 1024L;
+
+    public static int Run(string[] args) => RunAsync(args).GetAwaiter().GetResult();
+
+    private static string F(double value) => value.ToString("R", CultureInfo.InvariantCulture);
+    private static string Hex(byte[] bytes) => Convert.ToHexStringLower(bytes);
+
+    private static string SafeFileName(string value)
+    {
+        StringBuilder builder = new();
+        foreach (char ch in value)
+            builder.Append(char.IsLetterOrDigit(ch) || ch is '-' or '_' or '.' ? ch : '-');
+        return builder.ToString();
+    }
+
+    private static int[] AllocatePorts(int count)
+    {
+        var used = new HashSet<int>();
+        int[] result = new int[count];
+        for (int i = 0; i < count; i++)
+        {
+            while (true)
+            {
+                int port;
+                if (i % 2 == 0)
+                {
+                    using var listener = new TcpListener(IPAddress.Loopback, 0);
+                    listener.Start();
+                    port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                    listener.Stop();
+                }
+                else
+                {
+                    using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                    socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                    port = ((IPEndPoint)socket.LocalEndPoint!).Port;
+                }
+                if (used.Add(port)) { result[i] = port; break; }
+            }
+        }
+        // Give every role a distinct port.
+        var distinct = new HashSet<int>();
+        for (int i = 0; i < result.Length; i++)
+        {
+            while (!distinct.Add(result[i]))
+            {
+                using var listener = new TcpListener(IPAddress.Loopback, 0);
+                listener.Start();
+                result[i] = ((IPEndPoint)listener.LocalEndpoint).Port;
+                listener.Stop();
+            }
+        }
+        return result;
+    }
+
+    private static ChildProcess StartTool(string label, IReadOnlyList<string> toolArgs, string runDir, string logName)
+    {
+        string host = Environment.ProcessPath ?? "dotnet";
+        string dll = typeof(RunCommand).Assembly.Location;
+        var arguments = new List<string>();
+        if (string.Equals(Path.GetFileNameWithoutExtension(host), "dotnet", StringComparison.OrdinalIgnoreCase))
+            arguments.Add(dll);
+        arguments.AddRange(toolArgs);
+        return ChildProcess.Start(label, host, arguments, runDir, Path.Combine(runDir, logName));
+    }
+
+    private static async Task<TcpClient> ConnectSocks5Async(string host, int port, string targetHost, int targetPort, CancellationToken cancellationToken)
+    {
+        var client = new TcpClient { NoDelay = true };
+        try
+        {
+            await client.ConnectAsync(host, port, cancellationToken).ConfigureAwait(false);
+            NetworkStream stream = client.GetStream();
+            await stream.WriteAsync(new byte[] { 5, 1, 0 }, cancellationToken).ConfigureAwait(false);
+            byte[] greeting = new byte[2];
+            await stream.ReadExactlyAsync(greeting, cancellationToken).ConfigureAwait(false);
+            if (greeting[0] != 5 || greeting[1] != 0)
+                throw new IOException("SOCKS5 no-auth greeting rejected, method=" + greeting[1]);
+            byte[] ip = IPAddress.Parse(targetHost).GetAddressBytes();
+            byte[] request = new byte[4 + ip.Length + 2];
+            request[0] = 5; request[1] = 1; request[2] = 0; request[3] = 1;
+            ip.CopyTo(request, 4);
+            request[4 + ip.Length] = (byte)(targetPort >> 8);
+            request[5 + ip.Length] = (byte)(targetPort & 0xFF);
+            await stream.WriteAsync(request, cancellationToken).ConfigureAwait(false);
+            byte[] reply = new byte[4];
+            await stream.ReadExactlyAsync(reply, cancellationToken).ConfigureAwait(false);
+            if (reply[0] != 5 || reply[1] != 0)
+                throw new IOException("SOCKS5 CONNECT failed, code=" + reply[1]);
+            int addressLength = reply[3] switch
+            {
+                1 => 4,
+                4 => 16,
+                3 => await ReadSingleByteAsync(stream, cancellationToken).ConfigureAwait(false),
+                _ => throw new IOException("SOCKS5 CONNECT returned unknown address type " + reply[3]),
+            };
+            byte[] trailer = new byte[addressLength + 2];
+            await stream.ReadExactlyAsync(trailer, cancellationToken).ConfigureAwait(false);
+            return client;
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
+    }
+
+    private static async Task<int> ReadSingleByteAsync(NetworkStream stream, CancellationToken cancellationToken)
+    {
+        byte[] one = new byte[1];
+        await stream.ReadExactlyAsync(one, cancellationToken).ConfigureAwait(false);
+        return one[0];
+    }
+
+    private static JsonElement? ReadJson(string path)
+    {
+        if (!File.Exists(path)) return null;
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
+            return document.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<JsonElement?> RunSetupAsync(RunnerSpec spec, PlaceholderMap placeholders, string upstreamDir, string runDir)
+    {
+        int index = 0;
+        foreach (RunnerSetup setup in spec.Setup)
+        {
+            string exe = ResolveExe(setup.Exe, upstreamDir, placeholders);
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = exe,
+                WorkingDirectory = runDir,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            foreach (string argument in setup.Args) startInfo.ArgumentList.Add(placeholders.Substitute(argument));
+            using Process? process = Process.Start(startInfo) ?? throw new InvalidOperationException("failed to start setup command " + exe);
+            Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+            Task<string> stderr = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync().ConfigureAwait(false);
+            string log = await stdout.ConfigureAwait(false) + await stderr.ConfigureAwait(false);
+            string logPath = Path.Combine(runDir, "setup-" + index.ToString(CultureInfo.InvariantCulture) + ".log");
+            File.WriteAllText(logPath, log);
+            if (process.ExitCode != 0)
+                throw new InvalidOperationException("setup command exited " + process.ExitCode + ": " + exe + Environment.NewLine + log);
+            index++;
+        }
+        return null;
+    }
+
+    private static string ResolveExe(string exe, string upstreamDir, PlaceholderMap placeholders)
+    {
+        string substituted = placeholders.Substitute(exe);
+        if (Path.IsPathRooted(substituted)) return substituted;
+        return Path.GetFullPath(Path.Combine(upstreamDir, substituted));
+    }
+
+    private static async Task<int> RunAsync(string[] args)
+    {
+        var bag = new OptionBag(args, 0);
+        bag.AllowOnly("--arm", "--bytes-mib", "--warmup-mib", "--chunk-kib", "--seed", "--rtt-ms", "--loss-pct", "--reverse-loss-pct",
+            "--mbps", "--queue-kib", "--label", "--out", "--run-dir", "--runner", "--upstream-dir", "--initial-rate-mbps", "--floor-mbps", "--timeout-seconds", "--io-mode");
+        string arm = bag.Required("--arm").ToLowerInvariant();
+        if (arm is not ("streamcore" or "proxy" or "direct")) throw new ArgumentException("--arm must be streamcore, proxy or direct");
+        int bytesMiB = bag.Int("--bytes-mib", 192);
+        int warmupMiB = bag.Int("--warmup-mib", 64);
+        int chunkKiB = bag.Int("--chunk-kib", 64);
+        long seedLong = bag.Long("--seed", 1);
+        ulong seed = unchecked((ulong)seedLong);
+        double rttMs = bag.Double("--rtt-ms", 20);
+        double lossPct = bag.Double("--loss-pct", 0);
+        double reverseLossPct = bag.Double("--reverse-loss-pct", 0);
+        double mbps = bag.Double("--mbps", 100);
+        int queueKiB = bag.Int("--queue-kib", 1024);
+        string label = bag.String("--label", arm);
+        string outPath = Path.GetFullPath(bag.Required("--out"));
+        string? runnerPath = bag.Get("--runner");
+        string upstreamDir = Path.GetFullPath(bag.String("--upstream-dir", Path.Combine(Environment.CurrentDirectory, "tmp", "fair", "upstream")));
+        double initialRateMbps = bag.Double("--initial-rate-mbps", 50.0);
+        double floorMbps = bag.Double("--floor-mbps", 1.0);
+        string ioMode = bag.String("--io-mode", "auto").ToLowerInvariant();
+        if (ioMode is not ("auto" or "managed" or "batch")) throw new ArgumentException("--io-mode must be auto, managed or batch");
+        if (bytesMiB <= warmupMiB || warmupMiB < 1) throw new ArgumentException("--bytes-mib must exceed --warmup-mib >= 1");
+        if (chunkKiB < 4 || warmupMiB * 1024 % chunkKiB != 0 || bytesMiB * 1024 % chunkKiB != 0) throw new ArgumentException("MiB sizes must be multiples of --chunk-kib");
+        if (arm == "proxy" && string.IsNullOrWhiteSpace(runnerPath)) throw new ArgumentException("--arm proxy requires --runner PATH");
+        if (rttMs < 0 || rttMs > 10000) throw new ArgumentException("--rtt-ms out of range");
+        if (lossPct is < 0 or > 100 || reverseLossPct is < 0 or > 100) throw new ArgumentException("loss percentage out of range");
+        if (!(mbps > 0)) throw new ArgumentException("--mbps must be positive");
+
+        long totalBytes = bytesMiB * MiB;
+        long warmupBytes = warmupMiB * MiB;
+        long chunkBytes = chunkKiB * 1024L;
+        double timeoutSeconds = bag.Double("--timeout-seconds", Math.Max(120.0, totalBytes * 8.0 / 1.5e6 + 30.0));
+        if (!(timeoutSeconds > 0)) throw new ArgumentException("--timeout-seconds must be positive");
+        string runDir = Path.GetFullPath(bag.Get("--run-dir") ?? Path.Combine(Environment.CurrentDirectory, "tmp", "fair", "runs",
+            SafeFileName(label) + "-" + DateTime.UtcNow.ToString("yyyyMMddTHHmmssfffZ", CultureInfo.InvariantCulture)));
+        Directory.CreateDirectory(runDir);
+        string? outDirectory = Path.GetDirectoryName(outPath);
+        if (!string.IsNullOrEmpty(outDirectory)) Directory.CreateDirectory(outDirectory);
+        string startedUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        bool shaped = arm != "direct";
+
+        int[] ports = AllocatePorts(5);
+        int shaperClientPort = ports[0], shaperServerPort = ports[1], serverPort = ports[2], socksPort = ports[3], targetPort = ports[4];
+        string shaperStatsPath = Path.Combine(runDir, "shaper.json");
+        string statePath = Path.Combine(runDir, "state.bin");
+        using RunState state = RunState.Create(statePath, totalBytes, warmupBytes, chunkBytes);
+
+        var children = new List<ChildProcess>();
+        var benchProcess = Process.GetCurrentProcess();
+        double BenchCpu() { benchProcess.Refresh(); return benchProcess.TotalProcessorTime.TotalSeconds; }
+        Dictionary<string, double> Snapshot()
+        {
+            var snapshot = new Dictionary<string, double>(StringComparer.Ordinal);
+            foreach (ChildProcess child in children) snapshot[child.Label] = child.CpuSeconds();
+            snapshot["bench"] = BenchCpu();
+            return snapshot;
+        }
+        var snapshotLock = new object();
+        Dictionary<string, double>? cpuStart = null, cpuEnd = null;
+        void CaptureStart() { lock (snapshotLock) { cpuStart ??= Snapshot(); } }
+        void CaptureEnd() { lock (snapshotLock) { cpuEnd ??= Snapshot(); } }
+
+        string failure = "";
+        string? runnerName = null;
+        object? upstreamInfo = null;
+        object? streamCoreInfo = null;
+        JsonElement? shaperStats = null;
+        string? serverStatsPath = null, clientStatsPath = null;
+        ChildProcess? shaper = null, serverProcess = null, clientProcess = null;
+
+        try
+        {
+            if (arm == "proxy")
+            {
+                RunnerSpec spec = RunnerSpec.Load(runnerPath!);
+                runnerName = spec.Name;
+                var placeholders = new PlaceholderMap();
+                placeholders.Set("runDir", runDir.Replace('\\', '/'));
+                placeholders.Set("upstreamDir", upstreamDir.Replace('\\', '/'));
+                placeholders.Set("shaperClientPort", shaperClientPort.ToString(CultureInfo.InvariantCulture));
+                placeholders.Set("shaperServerPort", shaperServerPort.ToString(CultureInfo.InvariantCulture));
+                placeholders.Set("serverPort", serverPort.ToString(CultureInfo.InvariantCulture));
+                placeholders.Set("socksPort", socksPort.ToString(CultureInfo.InvariantCulture));
+                placeholders.Set("targetPort", targetPort.ToString(CultureInfo.InvariantCulture));
+                placeholders.Set("mbps", F(mbps));
+                placeholders.Set("rttMs", F(rttMs));
+                placeholders.Set("lossPct", F(lossPct));
+                placeholders.Set("seed", seedLong.ToString(CultureInfo.InvariantCulture));
+                placeholders.Set("bytesMiB", bytesMiB.ToString(CultureInfo.InvariantCulture));
+                placeholders.Set("warmupMiB", warmupMiB.ToString(CultureInfo.InvariantCulture));
+                placeholders.Set("chunkKiB", chunkKiB.ToString(CultureInfo.InvariantCulture));
+                placeholders.Set("credential", "lf-" + Guid.NewGuid().ToString("N")[..16]);
+                var writtenFiles = new List<string>();
+                foreach (RunnerFile file in spec.Files)
+                {
+                    string path = placeholders.Substitute(file.Path);
+                    if (!Path.IsPathRooted(path)) path = Path.Combine(runDir, path);
+                    path = Path.GetFullPath(path);
+                    string? directory = Path.GetDirectoryName(path);
+                    if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+                    File.WriteAllText(path, placeholders.Substitute(file.Content), new UTF8Encoding(false));
+                    writtenFiles.Add(path);
+                }
+                await RunSetupAsync(spec, placeholders, upstreamDir, runDir).ConfigureAwait(false);
+
+                string serverExe = ResolveExe(spec.Server.Exe, upstreamDir, placeholders);
+                string clientExe = ResolveExe(spec.Client.Exe, upstreamDir, placeholders);
+                List<string> serverArgs = spec.Server.Args.Select(placeholders.Substitute).ToList();
+                List<string> clientArgs = spec.Client.Args.Select(placeholders.Substitute).ToList();
+                string serverLog = Path.Combine(runDir, "upstream-server.log");
+                string clientLog = Path.Combine(runDir, "upstream-client.log");
+                upstreamInfo = new
+                {
+                    runnerName = spec.Name,
+                    runnerPath = Path.GetFullPath(runnerPath!),
+                    serverExe,
+                    serverExeSha256 = File.Exists(serverExe) ? Hex(SHA256.HashData(File.ReadAllBytes(serverExe))) : null,
+                    clientExe,
+                    clientExeSha256 = File.Exists(clientExe) ? Hex(SHA256.HashData(File.ReadAllBytes(clientExe))) : null,
+                    serverArgs,
+                    clientArgs,
+                    writtenFiles,
+                    serverLog,
+                    clientLog,
+                    socksListen = "127.0.0.1:" + socksPort.ToString(CultureInfo.InvariantCulture),
+                };
+
+                shaper = StartTool("shaper", new[] { "shaper", "--listen", "127.0.0.1:" + shaperClientPort.ToString(CultureInfo.InvariantCulture),
+                    "--bind", "127.0.0.1:" + shaperServerPort.ToString(CultureInfo.InvariantCulture),
+                    "--server", "127.0.0.1:" + serverPort.ToString(CultureInfo.InvariantCulture),
+                    "--rtt-ms", F(rttMs), "--loss-pct", F(lossPct), "--reverse-loss-pct", F(reverseLossPct), "--mbps", F(mbps),
+                    "--seed", seedLong.ToString(CultureInfo.InvariantCulture), "--queue-kib", queueKiB.ToString(CultureInfo.InvariantCulture),
+                    "--stats", shaperStatsPath }, runDir, "shaper.log");
+                children.Add(shaper);
+                shaper.WaitForLog("SHAPER_READY", TimeSpan.FromSeconds(15));
+
+                using var listener = new TcpListener(IPAddress.Loopback, targetPort);
+                listener.Start(1);
+
+                serverProcess = ChildProcess.Start("server", serverExe, serverArgs, runDir, serverLog);
+                children.Add(serverProcess);
+                if (!string.IsNullOrWhiteSpace(spec.Server.ReadyLog))
+                    serverProcess.WaitForLog(placeholders.Substitute(spec.Server.ReadyLog!), TimeSpan.FromSeconds(25));
+                else
+                    await Task.Delay(400).ConfigureAwait(false);
+                clientProcess = ChildProcess.Start("client", clientExe, clientArgs, runDir, clientLog);
+                children.Add(clientProcess);
+                if (!string.IsNullOrWhiteSpace(spec.Client.ReadyLog))
+                    clientProcess.WaitForLog(placeholders.Substitute(spec.Client.ReadyLog!), TimeSpan.FromSeconds(25));
+                if (!string.IsNullOrWhiteSpace(spec.Client.ReadyTcp))
+                    await ChildProcess.WaitForTcpAsync(placeholders.Substitute(spec.Client.ReadyTcp!), TimeSpan.FromSeconds(25)).ConfigureAwait(false);
+                await Task.Delay(250).ConfigureAwait(false);
+
+                using var socksClient = await ConnectSocks5Async(spec.Socks5.Host, socksPort, "127.0.0.1", targetPort, new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token).ConfigureAwait(false);
+                socksClient.NoDelay = true;
+                using var targetClient = await listener.AcceptTcpClientAsync(new CancellationTokenSource(TimeSpan.FromSeconds(15)).Token).ConfigureAwait(false);
+                targetClient.NoDelay = true;
+                NetworkStream ingress = socksClient.GetStream();
+                NetworkStream targetStream = targetClient.GetStream();
+                Task<ReceiveResult> receiveTask = ChunkIo.ReceiveAsync(targetStream, state, CaptureStart, CaptureEnd, CancellationToken.None);
+                try
+                {
+                    await ChunkIo.UploadAsync(ingress, state, seed, CancellationToken.None).ConfigureAwait(false);
+                    socksClient.Client.Shutdown(SocketShutdown.Send);
+                }
+                catch (Exception ex) { failure = "upload: " + ex.GetType().Name + ": " + ex.Message; }
+                try { await receiveTask.WaitAsync(TimeSpan.FromSeconds(timeoutSeconds)).ConfigureAwait(false); }
+                catch (Exception ex) { if (failure.Length == 0) failure = "receive: " + ex.GetType().Name + ": " + ex.Message; }
+                CaptureEnd();
+            }
+            else if (arm == "streamcore")
+            {
+                shaper = StartTool("shaper", new[] { "shaper", "--listen", "127.0.0.1:" + shaperClientPort.ToString(CultureInfo.InvariantCulture),
+                    "--bind", "127.0.0.1:" + shaperServerPort.ToString(CultureInfo.InvariantCulture),
+                    "--server", "127.0.0.1:" + serverPort.ToString(CultureInfo.InvariantCulture),
+                    "--rtt-ms", F(rttMs), "--loss-pct", F(lossPct), "--reverse-loss-pct", F(reverseLossPct), "--mbps", F(mbps),
+                    "--seed", seedLong.ToString(CultureInfo.InvariantCulture), "--queue-kib", queueKiB.ToString(CultureInfo.InvariantCulture),
+                    "--stats", shaperStatsPath }, runDir, "shaper.log");
+                children.Add(shaper);
+                shaper.WaitForLog("SHAPER_READY", TimeSpan.FromSeconds(15));
+
+                serverStatsPath = Path.Combine(runDir, "streamcore-server.json");
+                clientStatsPath = Path.Combine(runDir, "streamcore-client.json");
+                serverProcess = StartTool("streamcore-server", new[] { "streamcore-server",
+                    "--bind", "127.0.0.1:" + serverPort.ToString(CultureInfo.InvariantCulture),
+                    "--peer", "127.0.0.1:" + shaperServerPort.ToString(CultureInfo.InvariantCulture),
+                    "--shm", statePath, "--stats", serverStatsPath,
+                    "--initial-rate-mbps", F(initialRateMbps), "--floor-mbps", F(floorMbps), "--io-mode", ioMode }, runDir, "streamcore-server.log");
+                children.Add(serverProcess);
+                serverProcess.WaitForLog("SC_SERVER_READY", TimeSpan.FromSeconds(15));
+                clientProcess = StartTool("streamcore-client", new[] { "streamcore-client",
+                    "--server", "127.0.0.1:" + shaperClientPort.ToString(CultureInfo.InvariantCulture),
+                    "--shm", statePath, "--stats", clientStatsPath, "--seed", seedLong.ToString(CultureInfo.InvariantCulture),
+                    "--initial-rate-mbps", F(initialRateMbps), "--floor-mbps", F(floorMbps), "--io-mode", ioMode }, runDir, "streamcore-client.log");
+                children.Add(clientProcess);
+                clientProcess.WaitForLog("SC_CLIENT_START", TimeSpan.FromSeconds(15));
+
+                // Independent CPU sampler aligned to the receiver QPC ticks; robust when the orchestration
+                // thread is not scheduled exactly at warmup/completion boundaries.
+                var samples = new List<(long Ticks, Dictionary<string, double> Cpu)>();
+                int sampling = 1;
+                var sampler = new Thread(() =>
+                {
+                    while (Volatile.Read(ref sampling) != 0)
+                    {
+                        var snapshot = Snapshot();
+                        lock (samples) samples.Add((Stopwatch.GetTimestamp(), snapshot));
+                        Thread.Sleep(20);
+                    }
+                })
+                { IsBackground = true, Name = "fairbench-cpu-sampler" };
+                sampler.Start();
+
+                var watch = Stopwatch.StartNew();
+                while (!state.IsWarmupDone && !state.IsDone && watch.Elapsed.TotalSeconds < timeoutSeconds) Thread.Sleep(1);
+                if (state.IsWarmupDone) CaptureStart();
+                while (!state.IsDone && watch.Elapsed.TotalSeconds < timeoutSeconds) Thread.Sleep(1);
+                if (!state.IsDone) failure = "timed out waiting for StreamCore transfer";
+                CaptureEnd();
+                Volatile.Write(ref sampling, 0);
+                sampler.Join(1000);
+                long warmupTick = state.GetWindowStartTicks();
+                long finalTick = state.GetWindowEndTicks();
+                Dictionary<string, double>? PickNearest(long target)
+                {
+                    lock (samples)
+                    {
+                        Dictionary<string, double>? best = null;
+                        long bestDistance = long.MaxValue;
+                        foreach (var sample in samples)
+                        {
+                            long distance = Math.Abs(sample.Ticks - target);
+                            if (distance < bestDistance) { bestDistance = distance; best = sample.Cpu; }
+                        }
+                        return best;
+                    }
+                }
+                if (warmupTick > 0 && finalTick > warmupTick)
+                {
+                    Dictionary<string, double>? sampledStart = PickNearest(warmupTick);
+                    Dictionary<string, double>? sampledEnd = PickNearest(finalTick);
+                    if (sampledStart is not null && sampledEnd is not null)
+                    {
+                        cpuStart = sampledStart;
+                        cpuEnd = sampledEnd;
+                    }
+                }
+            }
+            else
+            {
+                using var listener = new TcpListener(IPAddress.Loopback, targetPort);
+                listener.Start(1);
+                using var client = new TcpClient { NoDelay = true };
+                await client.ConnectAsync(IPAddress.Loopback, targetPort).ConfigureAwait(false);
+                using var targetClient = await listener.AcceptTcpClientAsync().ConfigureAwait(false);
+                targetClient.NoDelay = true;
+                NetworkStream ingress = client.GetStream();
+                NetworkStream targetStream = targetClient.GetStream();
+                Task<ReceiveResult> receiveTask = ChunkIo.ReceiveAsync(targetStream, state, CaptureStart, CaptureEnd, CancellationToken.None);
+                try
+                {
+                    await ChunkIo.UploadAsync(ingress, state, seed, CancellationToken.None).ConfigureAwait(false);
+                    client.Client.Shutdown(SocketShutdown.Send);
+                }
+                catch (Exception ex) { failure = "upload: " + ex.GetType().Name + ": " + ex.Message; }
+                try { await receiveTask.WaitAsync(TimeSpan.FromSeconds(timeoutSeconds)).ConfigureAwait(false); }
+                catch (Exception ex) { if (failure.Length == 0) failure = "receive: " + ex.GetType().Name + ": " + ex.Message; }
+                CaptureEnd();
+            }
+        }
+        catch (Exception ex)
+        {
+            failure = ex.GetType().Name + ": " + ex.Message;
+            CaptureEnd();
+        }
+        finally
+        {
+            foreach (ChildProcess child in children)
+            {
+                if (child.Label is "client" or "server")
+                {
+                    CaptureEnd();
+                    child.Kill();
+                }
+            }
+            if (shaper is not null)
+            {
+                if (!shaper.HasExited)
+                {
+                    shaper.SendLine("stop");
+                    shaper.WaitForExit(TimeSpan.FromSeconds(20));
+                }
+                if (shaper.HasExited)
+                {
+                    shaperStats = ReadJson(shaperStatsPath);
+                }
+            }
+            if (arm == "streamcore" && clientProcess is not null)
+            {
+                clientProcess.SendLine("exit");
+                clientProcess.WaitForExit(TimeSpan.FromSeconds(8));
+            }
+            if (arm == "streamcore" && serverProcess is not null)
+            {
+                serverProcess.SendLine("exit");
+                serverProcess.WaitForExit(TimeSpan.FromSeconds(8));
+            }
+            foreach (ChildProcess child in children) child.Dispose();
+        }
+
+        // Give peer stats files a short moment to land after the completion flag.
+        if (arm == "streamcore")
+        {
+            var wait = Stopwatch.StartNew();
+            while (wait.Elapsed.TotalSeconds < 10 && (serverStatsPath is null || !File.Exists(serverStatsPath) || clientStatsPath is null || !File.Exists(clientStatsPath)))
+                await Task.Delay(50).ConfigureAwait(false);
+            var info = new Dictionary<string, object?>
+            {
+                ["serverStats"] = serverStatsPath is null ? null : ReadJson(serverStatsPath),
+                ["clientStats"] = clientStatsPath is null ? null : ReadJson(clientStatsPath),
+                ["serverStatsPath"] = serverStatsPath,
+                ["clientStatsPath"] = clientStatsPath,
+                ["initialRateMbps"] = initialRateMbps,
+                ["floorMbps"] = floorMbps,
+            };
+            // Check peer processes' own errors.
+            JsonElement? serverJson = serverStatsPath is not null ? ReadJson(serverStatsPath) : null;
+            JsonElement? clientJson = clientStatsPath is not null ? ReadJson(clientStatsPath) : null;
+            if (serverJson is { } sj && sj.TryGetProperty("complete", out JsonElement sc) && !sc.GetBoolean() && failure.Length == 0)
+                failure = "streamcore server: " + (sj.TryGetProperty("error", out JsonElement se) ? se.GetString() : "incomplete");
+            if (clientJson is { } cj && cj.TryGetProperty("complete", out JsonElement cc) && !cc.GetBoolean() && failure.Length == 0)
+                failure = "streamcore client: " + (cj.TryGetProperty("error", out JsonElement ce) ? ce.GetString() : "incomplete");
+            streamCoreInfo = info;
+        }
+
+        // Validate end-to-end exactness and SHA-256 against an independent regeneration of the seeded stream.
+        byte[] senderHash = state.GetExpectedHash();
+        byte[] receiverHash = state.GetHash();
+        byte[] canonicalHash = ChunkIo.ComputeExpectedHash(seed, totalBytes);
+        long receivedBytes = state.GetBytesReceived();
+        bool bytesExact = receivedBytes == totalBytes;
+        bool hashMatch = receiverHash.AsSpan().SequenceEqual(canonicalHash);
+        bool senderHashMatch = senderHash.AsSpan().SequenceEqual(canonicalHash);
+        bool stateValid = state.IsDone && state.GetError() == 0 && state.IsWarmupDone;
+        bool valid = failure.Length == 0 && stateValid && bytesExact && hashMatch && senderHashMatch;
+
+        var resultDict = new Dictionary<string, object?>
+        {
+            ["valid"] = valid,
+            ["failure"] = failure.Length == 0 ? null : failure,
+            ["stateDone"] = state.IsDone,
+            ["stateError"] = state.GetError(),
+            ["warmupDone"] = state.IsWarmupDone,
+            ["receivedBytes"] = receivedBytes,
+            ["expectedBytes"] = totalBytes,
+            ["bytesExact"] = bytesExact,
+            ["receiverSha256"] = Hex(receiverHash),
+            ["senderExpectedSha256"] = Hex(senderHash),
+            ["canonicalSha256"] = Hex(canonicalHash),
+            ["sha256Match"] = hashMatch,
+            ["senderExpectedMatchesCanonical"] = senderHashMatch,
+        };
+
+        double measuredBytes = totalBytes - warmupBytes;
+        double measuredGiB = measuredBytes / (double)(1L << 30);
+        LatencySummary? latency = null;
+        double windowSeconds = 0, goodputMbps = 0;
+        long windowStartTicks = state.WarmupChunks < state.ChunkCount ? state.GetSubmitTick(state.WarmupChunks) : 0;
+        long windowEndTicks = state.GetWindowEndTicks();
+        if (windowStartTicks > 0 && windowEndTicks > windowStartTicks && state.IsDone && state.GetError() == 0)
+        {
+            windowSeconds = (windowEndTicks - windowStartTicks) / (double)Stopwatch.Frequency;
+            goodputMbps = measuredBytes * 8.0 / windowSeconds / 1e6;
+        }
+        try
+        {
+            if (state.IsDone && state.GetError() == 0 && state.IsWarmupDone) latency = ChunkIo.MeasureLatency(state);
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (failure.Length == 0) failure = ex.Message;
+            valid = false;
+        }
+        resultDict["windowSeconds"] = windowSeconds > 0 ? windowSeconds : null;
+        resultDict["goodputMbps"] = windowSeconds > 0 ? goodputMbps : null;
+        resultDict["chunkLatencyMs"] = latency;
+        resultDict["measuredChunks"] = state.ChunkCount - state.WarmupChunks;
+        resultDict["measuredBytes"] = measuredBytes;
+
+        // CPU accounting. Missing snapshots make the CPU rows null and invalidate only the CPU claim.
+        List<object> cpuProcesses = new();
+        double totalCpu = 0, endpointCpu = 0, shaperCpu = 0, harnessCpu = 0;
+        bool cpuAvailable = cpuStart is not null && cpuEnd is not null && measuredGiB > 0;
+        if (cpuAvailable)
+        {
+            foreach (KeyValuePair<string, double> pair in cpuStart!)
+            {
+                double end = cpuEnd!.TryGetValue(pair.Key, out double value) ? value : pair.Value;
+                double seconds = Math.Max(0, end - pair.Value);
+                string role = pair.Key == "bench" ? "harness" : pair.Key == "shaper" ? "shaper" : "endpoint";
+                double perGb = seconds / measuredGiB;
+                totalCpu += seconds;
+                if (role == "endpoint") endpointCpu += seconds;
+                else if (role == "shaper") shaperCpu += seconds;
+                else harnessCpu += seconds;
+                cpuProcesses.Add(new
+                {
+                    name = pair.Key,
+                    role,
+                    startCpuSeconds = pair.Value,
+                    endCpuSeconds = end,
+                    cpuSeconds = seconds,
+                    cpuSecondsPerGB = perGb,
+                });
+            }
+        }
+        var cpuDict = new Dictionary<string, object?>
+        {
+            ["available"] = cpuAvailable,
+            ["accounting"] = "Delta of process user+kernel CPU (OS process counters via Process.TotalProcessorTime: Windows GetProcessTimes, Linux procfs clock ticks) between the warmup-boundary completion snapshot and the final-chunk completion snapshot. total = endpoint proxy processes + shaper process + bench harness; nothing is hidden. For arm=streamcore the generator and receiver are inside the streamcore client/server processes and bench is orchestration/polling; for arm=proxy the bench also contains the TCP generator/target; for arm=direct the bench is generator+target. Counters include loopback kernel UDP/TCP handling, i.e. they are inclusive process CPU, not per-byte protocol CPU.",
+            ["windowStartSnapshot"] = cpuStart,
+            ["windowEndSnapshot"] = cpuEnd,
+            ["processes"] = cpuProcesses,
+            ["summary"] = cpuAvailable ? new
+            {
+                endpointCpuSeconds = endpointCpu,
+                shaperCpuSeconds = shaperCpu,
+                harnessCpuSeconds = harnessCpu,
+                totalCpuSeconds = totalCpu,
+                endpointCpuSecondsPerGB = endpointCpu / measuredGiB,
+                shaperCpuSecondsPerGB = shaperCpu / measuredGiB,
+                harnessCpuSecondsPerGB = harnessCpu / measuredGiB,
+                totalCpuSecondsPerGB = totalCpu / measuredGiB,
+                totalCpuSecondsPerGiB = totalCpu / measuredGiB,
+                endpointCpuSecondsPerGiB = endpointCpu / measuredGiB,
+                shaperCpuSecondsPerGiB = shaperCpu / measuredGiB,
+                harnessCpuSecondsPerGiB = harnessCpu / measuredGiB,
+            } : null,
+        };
+
+        var configDict = new Dictionary<string, object?>
+        {
+            ["arm"] = arm,
+            ["bytesMiB"] = bytesMiB,
+            ["warmupMiB"] = warmupMiB,
+            ["chunkKiB"] = chunkKiB,
+            ["totalBytes"] = totalBytes,
+            ["warmupBytes"] = warmupBytes,
+            ["measuredBytes"] = (long)measuredBytes,
+            ["seed"] = seedLong,
+            ["rttMs"] = rttMs,
+            ["delayEachWayMs"] = rttMs / 2.0,
+            ["lossPctForward"] = lossPct,
+            ["lossPctReverse"] = reverseLossPct,
+            ["mbpsBidirectional"] = mbps,
+            ["queueKiB"] = queueKiB,
+            ["timeoutSeconds"] = timeoutSeconds,
+            ["shaped"] = shaped,
+            ["shaper"] = shaped ? "Lingran.FairBench shaper: UDP payload relay, forward loss only unless reverse-loss-pct set, byte-serialization bandwidth cap and RTT/2 propagation each way, bounded in-system buffer" : null,
+            ["initialRateMbps"] = arm == "streamcore" ? initialRateMbps : null,
+            ["floorMbps"] = arm == "streamcore" ? floorMbps : null,
+            ["ioModeRequested"] = arm == "streamcore" ? ioMode : null,
+            ["chunkLatencyDefinition"] = "per measured chunk: QPC timestamp when the receiver read loop first reaches byte (k+1)*chunkBytes minus QPC timestamp at application WriteAsync call start for chunk index k (k >= warmup chunks); includes protocol queueing, shaper delay/queue and TCP/QUIC/application buffering; nearest-rank p95 over measured chunks",
+            ["goodputDefinition"] = "measured application bytes (total minus warmup bytes, SHA-256 verified at receiver) * 8 / seconds from the QPC timestamp at application WriteAsync call start of the first measured chunk to receiver completion of the final chunk; excludes handshake, warmup bytes and teardown; any warmup backlog ahead of the first measured chunk stays inside the window, so steady-state queue occupancy is not double-counted as throughput",
+            ["lossDefinition"] = "forward loss is random per UDP datagram seen by the shaper from client to server; reverse loss applies independently only if reverse-loss-pct is set; queue overflow drops are counted separately by the shaper",
+        };
+
+        var report = new Dictionary<string, object?>
+        {
+            ["kind"] = "lingran-fair-run",
+            ["version"] = 1,
+            ["label"] = label,
+            ["arm"] = arm,
+            ["valid"] = valid,
+            ["failure"] = failure.Length == 0 ? null : failure,
+            ["startedUtc"] = startedUtc,
+            ["timestampUtc"] = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+            ["environment"] = new
+            {
+                machine = Environment.MachineName,
+                os = RuntimeInformation.OSDescription,
+                framework = RuntimeInformation.FrameworkDescription,
+                processorCount = Environment.ProcessorCount,
+                processArchitecture = RuntimeInformation.ProcessArchitecture.ToString(),
+                commit = Environment.GetEnvironmentVariable("LINGRAN_FAIR_COMMIT") ?? "unset",
+                workingDirectory = Environment.CurrentDirectory,
+                user = Environment.UserName,
+            },
+            ["config"] = configDict,
+            ["result"] = resultDict,
+            ["cpu"] = cpuDict,
+            ["shaperStats"] = shaperStats,
+            ["streamCore"] = streamCoreInfo,
+            ["upstream"] = upstreamInfo,
+            ["runnerName"] = runnerName,
+            ["artifacts"] = new
+            {
+                runDir,
+                statePath,
+                shaperStatsPath = shaped ? (File.Exists(shaperStatsPath) ? shaperStatsPath : null) : null,
+                shaperLog = shaped ? Path.Combine(runDir, "shaper.log") : null,
+                streamCoreServerLog = arm == "streamcore" ? Path.Combine(runDir, "streamcore-server.log") : null,
+                streamCoreClientLog = arm == "streamcore" ? Path.Combine(runDir, "streamcore-client.log") : null,
+                upstreamServerLog = arm == "proxy" ? Path.Combine(runDir, "upstream-server.log") : null,
+                upstreamClientLog = arm == "proxy" ? Path.Combine(runDir, "upstream-client.log") : null,
+            },
+            ["arguments"] = Environment.GetCommandLineArgs(),
+        };
+        string json = JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true });
+        File.WriteAllText(outPath, json);
+        string goodputText = windowSeconds > 0 ? goodputMbps.ToString("F3", CultureInfo.InvariantCulture) : "n/a";
+        string p95Text = latency is not null ? latency.P95Ms.ToString("F2", CultureInfo.InvariantCulture) : "n/a";
+        string totalCpuText = cpuAvailable ? (totalCpu / measuredGiB).ToString("F2", CultureInfo.InvariantCulture) : "n/a";
+        Console.WriteLine("FAIRBENCH_RESULT label=" + label + " arm=" + arm + " valid=" + (valid ? "true" : "false")
+            + " goodput_mbps=" + goodputText + " p95_ms=" + p95Text + " total_cpu_s_per_gib=" + totalCpuText + " out=" + outPath);
+        Console.Out.Flush();
+        return valid ? 0 : 1;
+    }
+}

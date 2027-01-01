@@ -94,6 +94,8 @@
   <Project Path="src/Lingran.StreamCore.Client/Lingran.StreamCore.Client.csproj" />
   <Project Path="tests/Lingran.StreamCore.Tests/Lingran.StreamCore.Tests.csproj" />
   <Project Path="tests/Lingran.StreamCore.Bench/Lingran.StreamCore.Bench.csproj" />
+  <Project Path="tests/Lingran.FairBench/Lingran.FairBench.csproj" />
+  <Project Path="tests/Lingran.FairBench.Tests/Lingran.FairBench.Tests.csproj" />
   <Project Path="tests/Lingran.StreamCore.Blackbox.Tests/Lingran.StreamCore.Blackbox.Tests.csproj" />
   <Project Path="tests/Lingran.StreamCore.Carrier.Tests/Lingran.StreamCore.Carrier.Tests.csproj" />
   <Project Path="tests/Lingran.StreamCore.Security.Tests/Lingran.StreamCore.Security.Tests.csproj" />

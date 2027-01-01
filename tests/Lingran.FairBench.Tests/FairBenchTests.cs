@@ -1,0 +1,241 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using Lingran.FairBench;
+
+namespace Lingran.FairBench.Tests;
+
+public sealed class FairBenchTests
+{
+    [Fact]
+    public void PayloadGenerator_IsIndependentOfFillBoundaries()
+    {
+        var whole = new PayloadGenerator(42);
+        byte[] big = new byte[100_003];
+        whole.Fill(big);
+        var pieces = new PayloadGenerator(42);
+        var collected = new List<byte>();
+        byte[] small = new byte[13];
+        while (collected.Count < big.Length)
+        {
+            int n = Math.Min(small.Length, big.Length - collected.Count);
+            pieces.Fill(small.AsSpan(0, n));
+            collected.AddRange(small.AsSpan(0, n).ToArray());
+        }
+        Assert.Equal(big, collected.ToArray());
+        Assert.Equal(ChunkIo.ComputeExpectedHash(42, big.Length, 4096), ChunkIo.ComputeExpectedHash(42, big.Length, 65536));
+        var other = new PayloadGenerator(43);
+        byte[] otherBytes = new byte[64];
+        other.Fill(otherBytes);
+        Assert.NotEqual(big.AsSpan(0, 64).ToArray(), otherBytes);
+    }
+
+    [Fact]
+    public void RunState_RoundTripsAcrossHandles()
+    {
+        string name = Path.Combine(Path.GetTempPath(), "LingranFairBenchTest_" + Guid.NewGuid().ToString("N") + ".bin");
+        using var creator = RunState.Create(name, 1024 * 1024, 64 * 1024, 64 * 1024);
+        using var opener = RunState.Open(name);
+        opener.SetSubmitTick(10, 123456789);
+        opener.SetCompletionTick(10, 123456999);
+        Assert.Equal(123456789, creator.GetSubmitTick(10));
+        Assert.Equal(123456999, creator.GetCompletionTick(10));
+        byte[] hash = Enumerable.Repeat((byte)7, 32).ToArray();
+        creator.SetExpectedHash(hash);
+        Assert.Equal(hash, opener.GetExpectedHash());
+        creator.SetDone();
+        Assert.True(opener.IsDone);
+        opener.Dispose();
+        creator.Dispose();
+        try { File.Delete(name); } catch (IOException) { }
+    }
+
+    [Fact]
+    public void Percentile_UsesNearestRank()
+    {
+        double[] values = [1, 2, 3, 4, 100];
+        Assert.Equal(3, ArgUtil.Percentile(values, 0.50));
+        Assert.Equal(100, ArgUtil.Percentile(values, 0.95));
+        Assert.Equal(100, ArgUtil.Percentile(values, 1.0));
+    }
+
+    [Fact]
+    public async Task Shaper_AppliesRttAndForwardLoss()
+    {
+        string benchDll = LocateBenchDll();
+        string host = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+        string tmp = Path.Combine(Path.GetTempPath(), "lingran-fairbench-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        int[] ports = AllocatePorts(5);
+        int echoPort = ports[0], listenA = ports[1], bindA = ports[2], listenB = ports[3], bindB = ports[4];
+        Child? shaper = null, lossyShaper = null, echo = null;
+        try
+        {
+            echo = new Child(host, benchDll, "udp-echo", "--listen", "127.0.0.1:" + echoPort.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            await echo.WaitForStdoutAsync("UDP_ECHO_READY");
+            string statsA = Path.Combine(tmp, "shaper-a.json");
+            shaper = new Child(host, benchDll, "shaper", "--listen", "127.0.0.1:" + listenA.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--bind", "127.0.0.1:" + bindA.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--server", "127.0.0.1:" + echoPort.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--rtt-ms", "40", "--loss-pct", "0", "--mbps", "100", "--seed", "7", "--stats", statsA);
+            await shaper.WaitForStdoutAsync("SHAPER_READY");
+            string probeA = Path.Combine(tmp, "probe-a.json");
+            await RunToolAsync(host, benchDll, "probe", "--target", "127.0.0.1:" + listenA.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--count", "12", "--interval-ms", "25", "--timeout-ms", "500", "--out", probeA);
+            using (JsonDocument probe = JsonDocument.Parse(File.ReadAllText(probeA)))
+            {
+                JsonElement ping = probe.RootElement.GetProperty("ping");
+                Assert.Equal(12, ping.GetProperty("received").GetInt32());
+                Assert.Equal(0.0, ping.GetProperty("lossFraction").GetDouble());
+                double mean = ping.GetProperty("rttMs").GetProperty("mean").GetDouble();
+                Assert.InRange(mean, 34.0, 90.0);
+            }
+            shaper.StdinLine("stop");
+            Assert.True(shaper.WaitForExit(5000));
+            using (JsonDocument stats = JsonDocument.Parse(File.ReadAllText(statsA)))
+            {
+                JsonElement forward = stats.RootElement.GetProperty("forward");
+                Assert.True(forward.GetProperty("PacketsIn").GetInt64() >= 12);
+                Assert.Equal(0, forward.GetProperty("RandomLossPackets").GetInt64());
+                Assert.Equal(0, forward.GetProperty("QueueDropPackets").GetInt64());
+                Assert.True(stats.RootElement.GetProperty("reverse").GetProperty("PacketsOut").GetInt64() >= 12);
+            }
+
+            string statsB = Path.Combine(tmp, "shaper-b.json");
+            lossyShaper = new Child(host, benchDll, "shaper", "--listen", "127.0.0.1:" + listenB.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--bind", "127.0.0.1:" + bindB.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--server", "127.0.0.1:" + echoPort.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--rtt-ms", "20", "--loss-pct", "100", "--mbps", "100", "--seed", "7", "--stats", statsB);
+            await lossyShaper.WaitForStdoutAsync("SHAPER_READY");
+            string probeB = Path.Combine(tmp, "probe-b.json");
+            await RunToolAsync(host, benchDll, "probe", "--target", "127.0.0.1:" + listenB.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--count", "5", "--interval-ms", "10", "--timeout-ms", "150", "--out", probeB);
+            using (JsonDocument probe = JsonDocument.Parse(File.ReadAllText(probeB)))
+            {
+                JsonElement ping = probe.RootElement.GetProperty("ping");
+                Assert.Equal(0, ping.GetProperty("received").GetInt32());
+                Assert.Equal(1.0, ping.GetProperty("lossFraction").GetDouble());
+            }
+            lossyShaper.StdinLine("stop");
+            Assert.True(lossyShaper.WaitForExit(5000));
+            using (JsonDocument stats = JsonDocument.Parse(File.ReadAllText(statsB)))
+            {
+                Assert.True(stats.RootElement.GetProperty("forward").GetProperty("RandomLossPackets").GetInt64() >= 5);
+            }
+        }
+        finally
+        {
+            shaper?.Dispose();
+            lossyShaper?.Dispose();
+            echo?.Dispose();
+            try { Directory.Delete(tmp, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private static string LocateBenchDll()
+    {
+        string? overridePath = Environment.GetEnvironmentVariable("LINGRAN_FAIRBENCH_DLL");
+        if (!string.IsNullOrWhiteSpace(overridePath)) return Path.GetFullPath(overridePath);
+        string assembly = typeof(PayloadGenerator).Assembly.Location;
+        string directory = Path.GetDirectoryName(assembly)!;
+        string configuration = directory.Contains(Path.DirectorySeparatorChar + "Release" + Path.DirectorySeparatorChar, StringComparison.Ordinal) ? "Release" : "Debug";
+        string root = Path.GetFullPath(Path.Combine(directory, "..", "..", "..", ".."));
+        string candidate = Path.Combine(root, "Lingran.FairBench", "bin", configuration, "net11.0", "Lingran.FairBench.dll");
+        if (!File.Exists(candidate)) throw new FileNotFoundException("FairBench.dll not found; set LINGRAN_FAIRBENCH_DLL", candidate);
+        return candidate;
+    }
+
+    private static int[] AllocatePorts(int count)
+    {
+        var used = new HashSet<int>();
+        int[] result = new int[count];
+        for (int i = 0; i < count; i++)
+        {
+            while (true)
+            {
+                using var listener = new TcpListener(IPAddress.Loopback, 0);
+                listener.Start();
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                listener.Stop();
+                if (used.Add(port)) { result[i] = port; break; }
+            }
+        }
+        return result;
+    }
+
+    private static async Task RunToolAsync(string host, string benchDll, params string[] args)
+    {
+        var startInfo = new ProcessStartInfo(host)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        startInfo.ArgumentList.Add(benchDll);
+        foreach (string argument in args) startInfo.ArgumentList.Add(argument);
+        using Process? process = Process.Start(startInfo);
+        Assert.NotNull(process);
+        string stdout = await process.StandardOutput.ReadToEndAsync();
+        string stderr = await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.True(process.ExitCode == 0, "tool failed: " + stdout + Environment.NewLine + stderr);
+    }
+
+    private sealed class Child : IDisposable
+    {
+        private readonly Process _process;
+
+        public Child(string host, string benchDll, params string[] args)
+        {
+            var startInfo = new ProcessStartInfo(host)
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                RedirectStandardInput = true,
+                CreateNoWindow = true,
+            };
+            startInfo.ArgumentList.Add(benchDll);
+            foreach (string argument in args) startInfo.ArgumentList.Add(argument);
+            _process = Process.Start(startInfo) ?? throw new InvalidOperationException("failed to start test child");
+        }
+
+        public void StdinLine(string line)
+        {
+            _process.StandardInput.Write(line);
+            _process.StandardInput.Write('\n');
+            _process.StandardInput.Flush();
+        }
+
+        public async Task WaitForStdoutAsync(string prefix, int timeoutMs = 15000)
+        {
+            using var cts = new CancellationTokenSource(timeoutMs);
+            while (true)
+            {
+                string? line = await _process.StandardOutput.ReadLineAsync(cts.Token);
+                if (line is null) throw new InvalidOperationException("child exited before logging " + prefix);
+                if (line.StartsWith(prefix, StringComparison.Ordinal)) return;
+            }
+        }
+
+        public bool WaitForExit(int timeoutMs) => _process.WaitForExit(timeoutMs);
+
+        public void Dispose()
+        {
+            try
+            {
+                if (!_process.HasExited)
+                {
+                    _process.Kill(entireProcessTree: true);
+                    _process.WaitForExit(3000);
+                }
+            }
+            catch (InvalidOperationException)
+            {
+            }
+            _process.Dispose();
+        }
+    }
+}

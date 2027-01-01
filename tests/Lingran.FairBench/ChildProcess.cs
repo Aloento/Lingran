@@ -1,0 +1,210 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+
+namespace Lingran.FairBench;
+
+/// <summary>Spawned helper/endpoint process with captured stdout+stderr, stdin control and CPU sampling.</summary>
+public sealed class ChildProcess : IDisposable
+{
+    private readonly Process _process;
+    private readonly StreamWriter _log;
+    private readonly StreamWriter _stdin;
+    private readonly object _sync = new();
+    private readonly List<string> _lines = new();
+    private bool _disposed;
+
+    public string Label { get; }
+    public string LogPath { get; }
+
+    private ChildProcess(string label, Process process, StreamWriter stdin, string logPath)
+    {
+        Label = label;
+        _process = process;
+        _stdin = stdin;
+        LogPath = logPath;
+        _log = new StreamWriter(new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+        {
+            AutoFlush = true,
+        };
+    }
+
+    public static ChildProcess Start(string label, string fileName, IReadOnlyList<string> arguments, string workingDirectory, string logPath)
+    {
+        string fullLog = Path.GetFullPath(logPath);
+        string? directory = Path.GetDirectoryName(fullLog);
+        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = fileName,
+            WorkingDirectory = workingDirectory,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            CreateNoWindow = true,
+        };
+        foreach (string argument in arguments) startInfo.ArgumentList.Add(argument);
+        var process = new Process { StartInfo = startInfo };
+        try
+        {
+            if (!process.Start()) throw new InvalidOperationException("failed to start " + label);
+        }
+        catch
+        {
+            process.Dispose();
+            throw;
+        }
+        var child = new ChildProcess(label, process, process.StandardInput, fullLog);
+        process.OutputDataReceived += (_, e) => { if (e.Data is not null) child.Append(e.Data); };
+        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) child.Append(e.Data); };
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+        return child;
+    }
+
+    private void Append(string line)
+    {
+        lock (_sync)
+        {
+            _lines.Add(line);
+            try { _log.WriteLine(line); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    public string Tail(int maxLines = 12)
+    {
+        lock (_sync)
+        {
+            return string.Join(Environment.NewLine, _lines.Skip(Math.Max(0, _lines.Count - maxLines)));
+        }
+    }
+
+    public bool ContainsLog(string text)
+    {
+        lock (_sync)
+        {
+            foreach (string line in _lines)
+                if (line.Contains(text, StringComparison.Ordinal)) return true;
+            return false;
+        }
+    }
+
+    public void WaitForLog(string text, TimeSpan timeout)
+    {
+        var watch = Stopwatch.StartNew();
+        while (watch.Elapsed < timeout)
+        {
+            if (ContainsLog(text)) return;
+            if (HasExited) break;
+            Thread.Sleep(25);
+        }
+        throw new TimeoutException(Label + ": did not log '" + text + "' within " + timeout.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) + "s; tail: " + Tail());
+    }
+
+    public bool HasExited
+    {
+        get
+        {
+            try { return _process.HasExited; }
+            catch (InvalidOperationException) { return true; }
+        }
+    }
+
+    public int ExitCode
+    {
+        get
+        {
+            try { return _process.ExitCode; }
+            catch (InvalidOperationException) { return -1; }
+        }
+    }
+
+    public void SendLine(string line)
+    {
+        lock (_sync)
+        {
+            try
+            {
+                _stdin.Write(line);
+                _stdin.Write('\n');
+                _stdin.Flush();
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
+            {
+            }
+        }
+    }
+
+    public bool WaitForExit(TimeSpan timeout)
+    {
+        try { return _process.WaitForExit((int)Math.Min(int.MaxValue, timeout.TotalMilliseconds)); }
+        catch (InvalidOperationException) { return true; }
+    }
+
+    public bool StopGracefully(string command, TimeSpan timeout)
+    {
+        SendLine(command);
+        return WaitForExit(timeout);
+    }
+
+    public void Kill()
+    {
+        try
+        {
+            if (!_process.HasExited)
+            {
+                _process.Kill(entireProcessTree: true);
+                _process.WaitForExit(5000);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+        }
+    }
+
+    public double CpuSeconds()
+    {
+        try
+        {
+            _process.Refresh();
+            return _process.TotalProcessorTime.TotalSeconds;
+        }
+        catch (InvalidOperationException)
+        {
+            return 0;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Kill();
+        try { _log.Dispose(); } catch (ObjectDisposedException) { }
+        _process.Dispose();
+    }
+
+    public static async Task WaitForTcpAsync(string endpointText, TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        IPEndPoint endpoint = ArgUtil.ParseEndpoint(endpointText, "readyTcp");
+        var watch = Stopwatch.StartNew();
+        while (watch.Elapsed < timeout)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var client = new TcpClient();
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            attempt.CancelAfter(300);
+            try
+            {
+                await client.ConnectAsync(endpoint.Address, endpoint.Port, attempt.Token).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (ex is SocketException or OperationCanceledException or System.IO.IOException)
+            {
+                await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        throw new TimeoutException("TCP endpoint not ready within timeout: " + endpointText);
+    }
+}

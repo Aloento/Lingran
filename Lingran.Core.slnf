@@ -94,6 +94,8 @@
       "src/Lingran.StreamCore.Security/Lingran.StreamCore.Security.csproj",
       "src/Lingran.StreamCore.Client/Lingran.StreamCore.Client.csproj",
       "tests/Lingran.StreamCore.Bench/Lingran.StreamCore.Bench.csproj",
+      "tests/Lingran.FairBench/Lingran.FairBench.csproj",
+      "tests/Lingran.FairBench.Tests/Lingran.FairBench.Tests.csproj",
       "tests/Lingran.StreamCore.Blackbox.Tests/Lingran.StreamCore.Blackbox.Tests.csproj",
       "tests/Lingran.StreamCore.Carrier.Tests/Lingran.StreamCore.Carrier.Tests.csproj",
       "tests/Lingran.StreamCore.Security.Tests/Lingran.StreamCore.Security.Tests.csproj",
