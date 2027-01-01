@@ -18,9 +18,11 @@ internal enum InboundEnqueueResult
 /// idempotent, releases queued buffers, wakes blocked receivers with <see cref="ObjectDisposedException"/> and makes
 /// later SendAsync/ReceiveAsync calls fail instead of hanging or enqueueing.
 /// </summary>
-public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTransport
+public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTransport, IStreamCoreSyncSendTransport
 {
     internal delegate ValueTask SessionSendDelegate(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken);
+    internal delegate void SessionSyncSendDelegate(ReadOnlySpan<byte> datagram);
+    internal delegate void SessionDatagramSyncSender(IPEndPoint remoteEndPoint, ReadOnlySpan<byte> datagram);
 
     private readonly struct InboundItem
     {
@@ -40,6 +42,7 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
     private readonly int _maxBytes;
     private readonly IPEndPoint _remoteEndPoint;
     private readonly SessionSendDelegate _sendAsync;
+    private readonly SessionSyncSendDelegate? _sendSync;
 
     private bool _closed;
     private int _closedFlag;
@@ -58,7 +61,7 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
     private long _droppedFullBytes;
     private long _droppedSmallBuffer;
 
-    internal StreamCoreSessionDatagramTransport(IPEndPoint remoteEndPoint, int maxDatagrams, int maxBytes, SessionSendDelegate sendAsync)
+    internal StreamCoreSessionDatagramTransport(IPEndPoint remoteEndPoint, int maxDatagrams, int maxBytes, SessionSendDelegate sendAsync, SessionSyncSendDelegate? sendSync = null)
     {
         ArgumentNullException.ThrowIfNull(remoteEndPoint);
         ArgumentNullException.ThrowIfNull(sendAsync);
@@ -68,6 +71,7 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
         _maxDatagrams = maxDatagrams;
         _maxBytes = maxBytes;
         _sendAsync = sendAsync;
+        _sendSync = sendSync;
     }
 
     /// <summary>Remote endpoint of the session (a defensive copy, not the caller's mutable instance).</summary>
@@ -218,6 +222,21 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
             _waiterSignal = null;
         }
         signal?.TrySetResult();
+    }
+
+    /// <summary>Synchronous send fast path used by the StreamCore send thread through
+    /// <see cref="IStreamCoreSyncSendTransport"/>: no per-datagram byte array copy or async state machine. Throws on
+    /// failure like <see cref="SendAsync"/>; a transport built with an async sender only falls back to blocking on it.</summary>
+    public void Send(ReadOnlySpan<byte> datagram)
+    {
+        if (Volatile.Read(ref _closedFlag) != 0)
+            throw new ObjectDisposedException(nameof(StreamCoreSessionDatagramTransport));
+        if (_sendSync is not null)
+        {
+            _sendSync(datagram);
+            return;
+        }
+        _sendAsync(datagram.ToArray(), CancellationToken.None).GetAwaiter().GetResult();
     }
 
     public ValueTask DisposeAsync()

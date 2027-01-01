@@ -1,8 +1,10 @@
 # Lingran.StreamCore — product engine slice (local integration)
 
-Status: clean-room C# StreamCore wire v2 engine integrated locally with the independent QA, shared-UDP carrier and
-TLS 1.3/TS1Q security slices. This is **not** wired into ClientHost/ServerHost/Config/CLI yet and makes **no** A1 or
-public network performance claim. All measurements in this README are local loopback on the development host.
+Status: clean-room C# StreamCore wire v2 engine integrated with the independent QA, shared-UDP carrier, TLS 1.3/TS1Q
+security layer and the `streamCoreV1` Config/CLI/ServerHost profiles (ALPN `ts1-streamcore/1`). This slice makes
+**no** A1 or public network performance claim. All measurements in this README are local loopback on the
+development host unless explicitly labelled non-A1. The next comparison experiments are specified in
+[EXPERIMENTS.md](EXPERIMENTS.md).
 
 ## Layout
 
@@ -13,9 +15,9 @@ public network performance claim. All measurements in this README are local loop
   bounded datagram transports and handshake processor adapter.
 - `src/Lingran.StreamCore.Security` — TLS 1.3-only/ALPN `ts1-streamcore/1` layer with explicit roots/EKU/hostname
   validation and in-TLS TS1Q bearer admission; see its own README for scope and tests.
-- `tests/Lingran.StreamCore.Tests` — engine unit/loopback/G5-equivalence tests (54, including Linux batch/managed IO-mode cases, bounded batch-retry state-machine tests, forced close-timeout path plus pending ReadAsync/WriteAsync waiter unblocking, REPORT HMAC authentication, SIMD FEC recovery reuse and canonical plan-cache reuse).
+- `tests/Lingran.StreamCore.Tests` — engine unit/loopback/G5-equivalence tests (60, including Linux batch/managed IO-mode cases, bounded batch-retry state-machine tests, forced close-timeout path plus pending ReadAsync/WriteAsync waiter unblocking, REPORT HMAC authentication, SIMD FEC recovery reuse, canonical plan-cache reuse, `LoadPending` block-seal equivalence, bounded `OwnFecBlock` pooling and synchronous-send transport fast-path regressions).
 - `tests/Lingran.StreamCore.Blackbox.Tests` — independent black-box/adversarial QA (32) with `run-qa.ps1`.
-- `tests/Lingran.StreamCore.Carrier.Tests` — carrier tests (37).
+- `tests/Lingran.StreamCore.Carrier.Tests` — carrier tests (41, including a real shared-socket `StreamCoreUdpServer` ↔ `StreamCoreDuplexSession` loopback and synchronous send delegate coverage).
 - `tests/Lingran.StreamCore.Security.Tests` — security tests (84).
 - `tests/Lingran.StreamCore.Bench` — public-API loopback benchmark console (one-way + full-duplex).
 
@@ -24,6 +26,7 @@ public network performance claim. All measurements in this README are local loop
 - `StreamCoreDuplexSession(Socket connectedSocket, StreamCoreSessionContext context, ProtocolConfig? config = null, bool leaveOpen = false)`
 - `StreamCoreDuplexSession(IStreamCoreDatagramTransport transport, StreamCoreSessionContext context, ProtocolConfig? config = null, bool leaveTransportOpen = false)`
 - `IStreamCoreDatagramTransport`: `ReceiveAsync(Memory<byte>, CancellationToken)`, `SendAsync(ReadOnlyMemory<byte>, CancellationToken)`, `IAsyncDisposable`.
+- `IStreamCoreSyncSendTransport` (optional companion interface): `void Send(ReadOnlySpan<byte>)`. A session prefers this synchronous path when its transport implements it; failures must throw rather than silently drop a datagram, and `SendAsync` remains the asynchronous entry point.
 - `StreamCoreStream : Stream`: sync/async read/write, cancellation-aware blocked reads backpressure the receiver;
   writes backpressure on the bounded send ring. `CompleteWriting()` / `CompleteWritingAsync()` close only the local
   write direction after sealing a partial tail and queueing END; the async form waits until END is locally announced
@@ -75,6 +78,33 @@ public network performance claim. All measurements in this README are local loop
   `BatchRecvmmsgCalls` / `BatchPartialSends` expose the effective path; native slots are disposed only after both
   session threads are known stopped.
 
+## Send/receive hot path (branch `v1/agent/speed-streamcore`)
+
+- Optional synchronous send fast path: `IStreamCoreSyncSendTransport.Send(ReadOnlySpan<byte>)` is implemented by the
+  owned-socket `SocketDatagramTransport` (blocking `Socket.Send`) and by the carrier's
+  `StreamCoreSessionDatagramTransport` (delegates to `StreamCoreUdpServer.SendDatagramSync`, a blocking `SendTo`
+  sharing the existing `_sendGate`, closed check and Tx counters with the async path). The session send thread
+  therefore no longer allocates an array and runs `SendAsync(...).AsTask().GetAwaiter().GetResult()` per datagram
+  for those transports. Transports without the interface fall back to a `ArrayPool<byte>.Shared`-rented copy and
+  await the returned `ValueTask` directly (no per-datagram `ToArray()`/`AsTask()` heap object).
+- Linux batch path writes each engine packet straight into `_batchIo.SendSlot(...)` (no managed staging copy and no
+  `_sendBuffer` allocation while batch IO is active); report and keepalive slots still start after the data packets.
+- `StreamSender.WritePacket` now requires only the 40-byte header for END packets (previously it demanded
+  `PacketWireBytes`, which is impossible for a short batch slot) while data/parity/repair packets still require a
+  full packet slot.
+- `StreamReceiver.OnPacket(in PacketHeader)` lets the session reuse the header it already parsed and validated
+  instead of parsing every wire datagram twice.
+- `OwnFecBlock.LoadPending` seals a block without clearing the whole `K * Stride` data area (~90 KiB at the default
+  geometry): it copies only pending bytes and clears each symbol's tail padding plus unused source symbols. Reused
+  blocks encode bit-identically to fresh blocks (covered by `FecBlockLoadTests`).
+- Bounded `OwnFecBlock` reuse: released sender blocks (report-confirmed delivery, bounded pool of 32) and delivered or
+  evicted receiver blocks (bounded pool of 8, `Data`/`Parity` cleared before reuse) are recycled instead of
+  allocating and collecting ~130 KiB per block (~90 KiB of which is LOH-sized). This cut measured managed allocation
+  on a 128 MiB one-way loopback transfer from 3.29 GB/GiB to 0.215–0.244 GB/GiB (see Local validation).
+- Loopback caveat: the development host is shared and noisy; in the alternating A/B benchmark below the allocation
+  win did not translate into a statistically distinguishable throughput or CPU-s/GB win at this managed-socket
+  configuration. Report allocation numbers as allocation evidence, not as a speed claim.
+
 ## Bounds and security (transport layer)
 
 - Lazy ring allocation: idle sessions allocate no ring/window buffers. A clean dispose (both engine loops joined)
@@ -84,6 +114,10 @@ public network performance claim. All measurements in this README are local loop
   the session object itself is garbage-collected. This is managed-object retention, not an unmanaged leak. On a
   bounded close join timeout, ring arrays, buffers and native slots are also intentionally retained because a live
   engine thread may still touch them; pending application Read/Write waiters are nevertheless completed immediately.
+  After blocks are released or evicted each session keeps a bounded reuse pool of at most 32 sender-side and 8
+  receiver-side `OwnFecBlock` instances (≈5 MiB total at the default adaptive geometry: Data 90,112 B + Parity 39,424 B
+  per block), empty until the session actually seals or receives blocks; blocks are never shared across sessions and
+  are reachable only through that session object.
 - Bounded repair queue by count (1024) and bytes (2 MiB), data-repair priority with anti-starvation alternation, and
   per-report (8 KiB) and per-second (8 MiB) repair token buckets. Reports from the active slot must match DataCount,
   ValidAppBytes and parity masks; invalid/replayed reports are rejected and counted without repairs. In-flight HARQ
@@ -110,11 +144,31 @@ public network performance claim. All measurements in this README are local loop
 
 ## Local validation (Windows 10 19045, .NET 11.0.1, SOAR-ECS; non-A1 Linux VM; 2027-01-01)
 
-- Windows Release (current B1 code): Engine tests 54/54 passed; Carrier 37/37 passed; Blackbox QA 32/32 passed;
-  Security 71 passed, 13 skipped (12 positive TLS 1.3 tests + real engine loopback skipped because Windows 10 Schannel
-  lacks TLS 1.3), 0 failed.
-- Non-A1 Linux x64 VM (1 vCPU, .NET SDK 11.0.101, OpenSSL 3.0.13, host weeny.mesh.aloen.to; no A1 contact; final
-  commit `77e4a651`): Engine 54/54 passed including real Linux `linux-sendmmsg-recvmmsg` cases and report-auth session
+- Windows Release on branch `v1/agent/speed-streamcore` (base `1dc36de7`): Engine 60/60 passed; Carrier 41/41 passed;
+  Blackbox QA 32/32 passed; Security 71 passed, 13 skipped (12 positive TLS 1.3 tests + real engine loopback skipped
+  because Windows 10 Schannel lacks TLS 1.3), 0 failed. StreamCore-filtered integration tests: ServerHost 11 passed /
+  1 skipped (the real TLS 1.3 + TS1Q + TcpExit loopback is the skipped case on this host), CLI 6/6, ClientHost 27/27,
+  Config 10/10, 0 failed. New tests cover the real shared-socket `StreamCoreUdpServer` ↔ `StreamCoreDuplexSession`
+  bidirectional loopback (96,000 B request / 64,000 B response, exact bytes, `SessionsFaulted=0`,
+  `DroppedQueueFullPackets=0`), synchronous send transport usage (zero `SendAsync` calls), `LoadPending` parity
+  equivalence and bounded block pooling (`BlocksAllocated` far below blocks transferred, with and without 1-in-17 data
+  packet loss recovered by FEC).
+- Managed-allocation probe (Release, 128 MiB one-way, `384/256/1200 managed` geometry, in-process connected UDP pair,
+  3 rounds per process, rounds 1–2): baseline `1dc36de7` allocated **411,589,176–411,625,624 B** (**3.293 GB/GiB**,
+  4,416 B/datagram); branch allocated **26,848,440–30,461,208 B** (**0.215–0.244 GB/GiB**, 288–327 B/datagram), a
+  **92.7–93.5 %** reduction. This is a local heap-allocation probe, not a network performance claim.
+- Loopback benchmark on Windows 10 (`.NET 11.0.1`, managed IO, `384 256 1200`, one final run on the branch):
+  one-way **1488.58 Mbps** app, CPU 2.9219 s = **11.688 CPU-s/GB**, exact 402,653,184 bytes, zero invalid packets;
+  full duplex aggregate **1942.49 Mbps**, CPU 5.3125 s = **14.179 CPU-s/GB**, exact bytes both directions.
+  In an alternating 4-pair A/B against base `1dc36de7` on the same host (shared with other workload), base medians
+  were one-way 1506.04 Mbps / 11.563 CPU-s/GB and duplex 1987.30 Mbps / 14.023 CPU-s/GB; branch medians were
+  one-way 1551.60 Mbps / 11.938 CPU-s/GB and duplex 1938.83 Mbps / 13.875 CPU-s/GB, with overlapping ranges. No
+  loopback throughput or CPU-s/GB improvement is claimed beyond the allocation reduction; the host was noisy.
+- Earlier Windows baseline at `77e4a651` (before this branch): Engine 54/54, Carrier 37/37, Blackbox 32/32, Security
+  71 passed / 13 skipped; managed `384 256 1200` one-way 1499.98 Mbps / 12.011 CPU-s/GB, duplex aggregate
+  1905.48 Mbps / 10.255 CPU-s/GB.
+- Non-A1 Linux x64 VM (1 vCPU, .NET SDK 11.0.101, OpenSSL 3.0.13; no A1 contact; pre-optimization baseline at
+  `77e4a651`, **not re-run on this branch**, so Linux batch IO claims remain historical): Engine 54/54 passed including real Linux `linux-sendmmsg-recvmmsg` cases and report-auth session
   loopback (one earlier attempt hit the shared-VM loopback throughput smoke at 722.55 Mbps under load, then passed);
   Carrier 37/37; Blackbox QA 32/32 with `DOTNET_ThreadPool_ForceMinWorkerThreads=32` (cold 1-vCPU thread-pool
   starvation in the pre-existing 8-client ConcurrentHandshakes test caused two 5 s handshake timeouts otherwise; no
@@ -126,17 +180,30 @@ public network performance claim. All measurements in this README are local loop
   packets (batch disabled on Windows); full duplex 256 MiB each direction in 1.68974 s = aggregate **1905.48 Mbps**
   (952.74 per direction), CPU 3.84375 s = **10.255 CPU-s/GB**, exact bytes both directions, zero invalid/duplicate,
   END/ack delivered on both sides.
-- Final commit `77e4a651` on the non-A1 Linux VM (`taskset -c 0`, 3 alternating batch/managed pairs, `384 256 1200`):
+- Pre-optimization commit `77e4a651` on the non-A1 Linux VM (`taskset -c 0`, 3 alternating batch/managed pairs, `384 256 1200`; not re-run on this branch):
   one-way batch 1186.98 / 1870.95 / 1946.95 Mbps (CPU 4.39 / 4.58 / 4.40 s/GB) vs managed 1089.85 / 1454.83 / 1650.33
   Mbps (CPU 5.89 / 5.57 / 5.19 s/GB); duplex aggregate batch 943.27 / 1862.65 / 2001.07 Mbps (CPU 4.53 / 4.41 / 4.28)
   vs managed 848.55 / 1741.03 / 1403.67 Mbps (CPU 9.62 / 4.91 / 5.74). All runs exact-byte with zero invalid packets,
-  zero partial sends and confirmed effective IoMode. Raw logs are under
-  `tmp/v1.0.0-run/reports/streamcore-product-lingran-b1-20270101/`; these are single-vCPU loopback functional/CPU
-  samples with high variance (not a WAN, lossy-network, A1 or public performance claim).
+  zero partial sends and confirmed effective IoMode. Raw logs from that earlier run lived under
+  `tmp/v1.0.0-run/reports/streamcore-product-lingran-b1-20270101/`; that directory was lost when the disk filled during
+  the v1.0.0 rebuild and is not present on this branch. These are single-vCPU loopback functional/CPU samples with
+  high variance (not a WAN, lossy-network, A1 or public performance claim). No Linux run was performed on
+  `v1/agent/speed-streamcore`; Linux batch and pooled-block equivalence still need re-measurement there.
 
 ## Known gaps / next integration work
 
-- No ClientHost/ServerHost/Config/CLI integration, no default protocol change, no package/release wiring in this slice.
+- `streamCoreV1` is an explicit opt-in profile in Config/CLI/ServerHost/ClientHost; no default protocol change and no
+  package/release wiring. This branch audited and exercised that wiring: CLI `check-config`/`check-secrets` tests 6/6;
+  ServerHost `StreamCoreServerConfiguration` rejection paths and `StreamCoreServerHost` forwarding with an injected
+  session factory 11 passed / 1 skipped; ClientHost composer 27/27; Config profile tests 10/10. The skipped ServerHost
+  case is the real TLS 1.3 + TS1Q + TcpExit loopback (Windows 10 Schannel lacks TLS 1.3); it needs a TLS 1.3-capable
+  host and was **not** re-run on this branch. The branch's local end-to-end loopback evidence is the non-TLS
+  shared-socket real-server engine test above, not a CLI process launch or a TLS/TS1Q session.
+- Shared `StreamCoreUdpServer` still dispatches received datagrams synchronously from one receive loop, and the new
+  synchronous `SendTo` path holds the server-wide `_sendGate` across each blocking send. A stalled send buffer for one
+  destination can delay other sessions' sends; per-session send queues or server-side Linux `sendmmsg` batching are not
+  implemented. No lossy-WAN, RTT-emulated, Tsubasa/Hysteria2 or A1 numbers are claimed; the next single-variable matrix
+  is in [EXPERIMENTS.md](EXPERIMENTS.md).
 - Per-flow `StreamCoreDuplexSession` now uses optional Linux batch send/receive on owned connected sockets, but it still
   copies into batch slots inside the session loop and has no SPSC receive pipeline; the shared `StreamCoreUdpServer`
   carrier still uses its per-datagram receive/dispatch loop. Lossy WAN throughput at

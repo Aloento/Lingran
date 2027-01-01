@@ -72,7 +72,7 @@ public sealed class StreamCoreUdpServer : IAsyncDisposable
             throw;
         }
 
-        _demux = new StreamCoreUdpDemux(options, _handshake, _counters, SendDatagramAsync, _shutdownCts.Token);
+        _demux = new StreamCoreUdpDemux(options, _handshake, _counters, SendDatagramAsync, _shutdownCts.Token, SendDatagramSync);
     }
 
     /// <summary>The actual bound endpoint (useful when <see cref="StreamCoreUdpServerOptions.Port"/> is 0).</summary>
@@ -213,6 +213,32 @@ public sealed class StreamCoreUdpServer : IAsyncDisposable
             Interlocked.Add(ref _counters.TxBytes, datagram.Length);
         }
         catch (Exception ex) when (ex is SocketException or ObjectDisposedException or OperationCanceledException)
+        {
+            Interlocked.Increment(ref _counters.TxFailures);
+            throw;
+        }
+        finally
+        {
+            _sendGate.Release();
+        }
+    }
+
+    /// <summary>Synchronous shared-socket send fast path for session send threads. It serializes with the async send
+    /// path on the same gate and applies the same closed-socket checks, counters and failure accounting; a blocking
+    /// send applies natural kernel backpressure and is bounded by the session close timeout like the connected-socket path.</summary>
+    private void SendDatagramSync(IPEndPoint remoteEndPoint, ReadOnlySpan<byte> datagram)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _socketClosed) != 0, this);
+        _sendGate.Wait();
+        try
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _socketClosed) != 0, this);
+            int sent = _socket.SendTo(datagram, SocketFlags.None, remoteEndPoint);
+            if (sent != datagram.Length) throw new SocketException((int)SocketError.MessageSize);
+            Interlocked.Increment(ref _counters.TxDatagrams);
+            Interlocked.Add(ref _counters.TxBytes, datagram.Length);
+        }
+        catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
         {
             Interlocked.Increment(ref _counters.TxFailures);
             throw;

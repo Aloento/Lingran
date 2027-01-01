@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Net.Sockets;
 
@@ -57,7 +58,7 @@ public sealed record StreamCoreSessionStats
     public long ReportAuthenticationFailures { get; init; }
 }
 
-internal sealed class SocketDatagramTransport : IStreamCoreDatagramTransport
+internal sealed class SocketDatagramTransport : IStreamCoreDatagramTransport, IStreamCoreSyncSendTransport
 {
     private readonly Socket _socket;
     public SocketDatagramTransport(Socket socket, bool leaveOpen) { _socket = socket; LeaveOpen = leaveOpen; }
@@ -68,7 +69,8 @@ internal sealed class SocketDatagramTransport : IStreamCoreDatagramTransport
         await _socket.SendAsync(datagram, SocketFlags.None, cancellationToken).ConfigureAwait(false);
     }
     internal int ReceiveBlocking(Span<byte> buffer) => _socket.Receive(buffer);
-    internal void SendBlocking(ReadOnlySpan<byte> datagram) => _socket.Send(datagram);
+    public void Send(ReadOnlySpan<byte> datagram) => _socket.Send(datagram);
+    internal void SendBlocking(ReadOnlySpan<byte> datagram) => Send(datagram);
     internal bool PollRead(int microseconds) => _socket.Poll(microseconds, SelectMode.SelectRead);
     internal LinuxUdpBatchSocket? TryCreateBatchIo(int maxBatch, int sendSlotBytes, int recvSlotBytes)
     {
@@ -316,7 +318,6 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         _receiver = new StreamReceiver(_cfg, _readQueue, context);
         _stream = new StreamCoreStream(this, _writeQueue, _readQueue);
         _recvBuffer = new byte[Math.Max(2048, _cfg.PacketWireBytes + StreamCoreWire.ReportFixedBytes + StreamCoreWire.MaxReportEntries * StreamCoreWire.ReportEntryBytes + 64)];
-        _sendBuffer = new byte[_cfg.BurstPackets * _cfg.PacketWireBytes];
         if (_cfg.EnableLinuxBatchIo && _transport is SocketDatagramTransport socketTransport && !socketTransport.LeaveOpen)
         {
             int maxBatch = Math.Clamp(_cfg.BurstPackets + 2, 8, 256);
@@ -326,6 +327,9 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             _batchIo = socketTransport.TryCreateBatchIo(maxBatch, reportSlotBytes, reportSlotBytes);
             if (_batchIo is not null) _batchSocketTransport = socketTransport;
         }
+        // The Linux batch path writes each wire packet straight into its native send slot; only the managed
+        // per-datagram path needs the contiguous managed staging buffer.
+        _sendBuffer = _batchIo is null ? new byte[_cfg.BurstPackets * _cfg.PacketWireBytes] : Array.Empty<byte>();
         _pendingReport = new byte[StreamCoreWire.ReportLength(_cfg.MaxReportEntries) + StreamCoreWire.ReportAuthTagBytes];
         _sendReportBuffer = new byte[_pendingReport.Length];
         _startTicks = Stopwatch.GetTimestamp();
@@ -447,8 +451,16 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 foreach (OutgoingPacket packet in _batch)
                 {
                     int length = StreamCoreWire.HeaderBytes + packet.PayloadLength;
-                    _sender.WritePacket(packet, _sendBuffer.AsSpan(packetCount * _cfg.PacketWireBytes, _cfg.PacketWireBytes));
-                    _sendLengths.Add(length);
+                    if (_batchIo is not null)
+                    {
+                        // Batch path: build the wire packet directly in its native send slot (no staging copy).
+                        _sender.WritePacket(packet, _batchIo.SendSlot(packetCount, length));
+                    }
+                    else
+                    {
+                        _sender.WritePacket(packet, _sendBuffer.AsSpan(packetCount * _cfg.PacketWireBytes, _cfg.PacketWireBytes));
+                        _sendLengths.Add(length);
+                    }
                     packetCount++;
                 }
                 if (_reportPending)
@@ -473,12 +485,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 {
                     if (_batchIo is not null)
                     {
-                        int slot = 0;
-                        for (int i = 0; i < packetCount; i++)
-                        {
-                            int len = _sendLengths[i];
-                            _sendBuffer.AsSpan(i * _cfg.PacketWireBytes, len).CopyTo(_batchIo.SendSlot(slot++, len));
-                        }
+                        int slot = packetCount;
                         bool reportIncluded = reportLength > 0;
                         if (reportLength > 0)
                             _sendReportBuffer.AsSpan(0, reportLength).CopyTo(_batchIo.SendSlot(slot++, reportLength));
@@ -558,12 +565,22 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
 
     private void SendDatagram(ReadOnlySpan<byte> datagram)
     {
-        if (_transport is SocketDatagramTransport socketTransport)
+        if (_transport is IStreamCoreSyncSendTransport syncTransport)
         {
-            socketTransport.SendBlocking(datagram);
+            syncTransport.Send(datagram);
             return;
         }
-        _transport.SendAsync(datagram.ToArray(), _cts.Token).AsTask().GetAwaiter().GetResult();
+        // Transports without a synchronous fast path still avoid a per-datagram GC allocation.
+        byte[] rented = ArrayPool<byte>.Shared.Rent(datagram.Length);
+        try
+        {
+            datagram.CopyTo(rented);
+            _transport.SendAsync(rented.AsMemory(0, datagram.Length), _cts.Token).GetAwaiter().GetResult();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     private void ReceiveLoop()
@@ -584,7 +601,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 }
                 else
                 {
-                    length = _transport.ReceiveAsync(_recvBuffer, _cts.Token).AsTask().GetAwaiter().GetResult();
+                    length = _transport.ReceiveAsync(_recvBuffer, _cts.Token).GetAwaiter().GetResult();
                 }
             }
             catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException || Volatile.Read(ref _stopping) != 0) { break; }
@@ -697,7 +714,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             }
             else
             {
-                _receiver.OnPacket(datagram, nowUs);
+                _receiver.OnPacket(datagram, header, nowUs);
                 accepted = header.Kind is StreamCorePacketKind.Data or StreamCorePacketKind.Parity or StreamCorePacketKind.RepairData or StreamCorePacketKind.End;
             }
         }

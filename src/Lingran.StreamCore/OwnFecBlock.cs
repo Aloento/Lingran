@@ -45,6 +45,30 @@ internal sealed class OwnFecBlock
         symbol.CopyTo(Data.AsSpan(offset, symbol.Length));
     }
 
+    /// <summary>
+    /// Copies contiguous application bytes into strided source symbols, zeroing each symbol's tail padding and
+    /// every unused source symbol. A reused block is therefore encoded exactly like a freshly allocated one without
+    /// clearing the whole K*Stride data area up front.
+    /// </summary>
+    public void LoadPending(ReadOnlySpan<byte> pending, int dataCount)
+    {
+        if (dataCount < 1 || dataCount > K) throw new ArgumentOutOfRangeException(nameof(dataCount));
+        if (pending.Length < 1 || pending.Length > dataCount * SymbolBytes) throw new ArgumentOutOfRangeException(nameof(pending));
+        int offset = 0;
+        for (int i = 0; i < dataCount; i++)
+        {
+            int length = Math.Min(SymbolBytes, pending.Length - offset);
+            int dataOffset = i * Stride;
+            if (length > 0)
+            {
+                pending.Slice(offset, length).CopyTo(Data.AsSpan(dataOffset, length));
+                offset += length;
+            }
+            if (length < Stride) Data.AsSpan(dataOffset + length, Stride - length).Clear();
+        }
+        if (dataCount < K) Data.AsSpan(dataCount * Stride, (K - dataCount) * Stride).Clear();
+    }
+
     public void EncodeBatch()
     {
         Array.Clear(Parity);

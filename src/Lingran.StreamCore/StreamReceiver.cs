@@ -38,11 +38,14 @@ internal sealed class StreamReceiver
     }
 
     private const int PlanCacheCapacity = 256;
+    private const int MaxPooledBlocks = 8;
 
     private readonly ProtocolConfig _cfg;
     private readonly ByteRingBuffer _output;
     private readonly StreamCoreSessionContext _context;
     private readonly ReceiverSlot?[] _slots;
+    private readonly Stack<OwnFecBlock> _freeBlocks = new();
+    private long _blocksAllocated;
     private readonly bool[] _presentScratch;
     private readonly int[] _parityRowsScratch;
     private readonly ReportEntry[] _entryScratch;
@@ -140,7 +143,6 @@ internal sealed class StreamReceiver
 
     public void OnPacket(ReadOnlySpan<byte> packet, long nowUs)
     {
-        _ = nowUs;
         if (!WireFormat.TryParseHeader(packet, out PacketHeader h))
         {
             RejectInvalid();
@@ -156,6 +158,14 @@ internal sealed class StreamReceiver
             _rejectedWrongDirection++;
             return;
         }
+        OnPacket(packet, in h, nowUs);
+    }
+
+    /// <summary>Processes an already-parsed header whose session id and direction the session receive loop has
+    /// validated, so each datagram header is parsed once rather than twice.</summary>
+    public void OnPacket(ReadOnlySpan<byte> packet, in PacketHeader h, long nowUs)
+    {
+        _ = nowUs;
         if (h.Kind == StreamCorePacketKind.End)
         {
             HandleEnd(packet, h);
@@ -245,8 +255,10 @@ internal sealed class StreamReceiver
             {
                 _windowEvictions++;
                 if (!existing.Complete) _incompleteBlocks--;
+                OwnFecBlock? evictedBlock = existing.Block;
                 existing.Block = null;
                 existing.Active = false;
+                ReturnBlock(evictedBlock);
             }
             slot = existing ?? new ReceiverSlot();
             _slots[slotIndex] = slot;
@@ -263,7 +275,7 @@ internal sealed class StreamReceiver
             slot.Complete = false;
             slot.Recovered = false;
             slot.Delivered = false;
-            slot.Block ??= new OwnFecBlock(_cfg.K, _cfg.TotalParityRows, _cfg.SymbolBytes);
+            slot.Block ??= RentBlock();
             _incompleteBlocks++;
             if (!_haveHighestBlock || blockId > _highestBlockIdSeen)
             {
@@ -524,6 +536,31 @@ internal sealed class StreamReceiver
         return true;
     }
 
+    private OwnFecBlock RentBlock()
+    {
+        if (_freeBlocks.Count == 0)
+        {
+            _blocksAllocated++;
+            return new OwnFecBlock(_cfg.K, _cfg.TotalParityRows, _cfg.SymbolBytes);
+        }
+        OwnFecBlock block = _freeBlocks.Pop();
+        // Receiver blocks are written symbol-by-symbol from the wire; start every reused block from a clean slate
+        // so stale symbols can never participate in FEC recovery.
+        Array.Clear(block.Data);
+        Array.Clear(block.Parity);
+        return block;
+    }
+
+    private void ReturnBlock(OwnFecBlock? block)
+    {
+        // Bounded per-session free list: avoids allocating and collecting ~130 KiB of Data+Parity per delivered
+        // block (the default Data array is LOH-sized) while capping retention at MaxPooledBlocks per session.
+        if (block is not null && _freeBlocks.Count < MaxPooledBlocks) _freeBlocks.Push(block);
+    }
+
+    internal long BlocksAllocated => _blocksAllocated;
+    internal int PooledBlocks => _freeBlocks.Count;
+
     private void TryDeliver()
     {
         while (true)
@@ -540,7 +577,9 @@ internal sealed class StreamReceiver
             slot.Active = false;
             slot.Complete = true;
             slot.Delivered = true;
+            OwnFecBlock? deliveredBlock = slot.Block;
             slot.Block = null;
+            ReturnBlock(deliveredBlock);
             _nextDeliverBlockId++;
         }
         if (_endKnown && !_outputCompleted && _nextDeliverBlockId >= _endBlockIdExclusive)

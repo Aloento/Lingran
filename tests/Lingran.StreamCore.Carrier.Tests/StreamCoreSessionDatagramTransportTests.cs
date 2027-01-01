@@ -185,4 +185,39 @@ public sealed class StreamCoreSessionDatagramTransportTests
         byte[] actual = received.OrderBy(x => x).ToArray();
         Assert.Equal(expected, actual);
     }
+
+    [Fact]
+    public void Send_uses_injected_synchronous_sender_and_not_the_async_path()
+    {
+        int asyncCalls = 0, syncCalls = 0;
+        byte[] captured = [];
+        StreamCoreSessionDatagramTransport transport = new(Remote, 2, 64,
+            (_, _) => { asyncCalls++; return ValueTask.CompletedTask; },
+            datagram => { syncCalls++; captured = datagram.ToArray(); });
+        byte[] payload = [3, 1, 4, 1, 5];
+        transport.Send(payload);
+        Assert.Equal(1, syncCalls);
+        Assert.Equal(0, asyncCalls);
+        Assert.Equal(payload, captured);
+    }
+
+    [Fact]
+    public async Task Send_without_injected_sync_sender_falls_back_to_async_delegate_and_throws_after_close()
+    {
+        var sent = new List<byte[]>();
+        StreamCoreSessionDatagramTransport transport = Create(sent: sent);
+        transport.Send([1, 2, 3]);
+        Assert.Single(sent);
+        Assert.Equal(new byte[] { 1, 2, 3 }, sent[0]);
+        await transport.DisposeAsync();
+        Assert.Throws<ObjectDisposedException>(() => transport.Send([4]));
+        Assert.Single(sent);
+    }
+
+    [Fact]
+    public async Task Send_surfaces_synchronous_sender_failures_directly()
+    {
+        await using var transport = new StreamCoreSessionDatagramTransport(Remote, 2, 64, (_, _) => ValueTask.CompletedTask, _ => throw new InvalidOperationException("sync-boom"));
+        Assert.Throws<InvalidOperationException>(() => transport.Send([1]));
+    }
 }

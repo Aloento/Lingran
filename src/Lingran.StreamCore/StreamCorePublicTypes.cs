@@ -108,6 +108,17 @@ public interface IStreamCoreDatagramTransport : IAsyncDisposable
     ValueTask SendAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// Optional synchronous send fast path for an <see cref="IStreamCoreDatagramTransport"/>. A session send thread calls
+/// <see cref="Send"/> for every packet when the transport implements this interface, avoiding a per-datagram array
+/// copy and async state machine. Implementations must throw on failure (never silently drop) and must be safe for a
+/// single caller thread concurrently with the transport's receive side.
+/// </summary>
+public interface IStreamCoreSyncSendTransport
+{
+    void Send(ReadOnlySpan<byte> datagram);
+}
+
 /// <summary>Parsed wire-v2 header, safe for dispatcher/demux use after TryParsePacketInfo succeeds.</summary>
 public readonly record struct StreamCorePacketInfo(
     byte Version, StreamCorePacketKind Kind, StreamCoreSessionId SessionId, StreamCoreRole Direction,

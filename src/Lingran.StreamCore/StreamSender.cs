@@ -16,11 +16,15 @@ internal struct OutgoingPacket
 
 /// <summary>
 /// Single-owner product sender: explicit Data/NeedMoreData/EndOfStream source, partial-block tail-timer sealing,
-/// exact valid app bytes per block, explicit retransmitted END descriptor, lazy OwnFecBlock allocation, bounded
+/// exact valid app bytes per block, explicit retransmitted END descriptor, bounded OwnFecBlock reuse, bounded
 /// data-priority repair queue and report validation / replay rejection / repair token buckets.
 /// </summary>
 internal sealed class StreamSender
 {
+    // In-flight sealed blocks await a peer report; at multi-hundred-Mbps rates and a coarse Windows timer tick
+    // that can exceed a handful of blocks, so the sender keeps a larger bounded pool than the receiver.
+    private const int MaxPooledBlocks = 32;
+
     private sealed class SenderSlot
     {
         public bool Active;
@@ -57,6 +61,8 @@ internal sealed class StreamSender
     private readonly StreamCoreSessionContext _context;
     private readonly LossAttribution _attribution = new();
     private readonly SenderSlot?[] _slots;
+    private readonly Stack<OwnFecBlock> _freeBlocks = new();
+    private long _blocksAllocated;
     private readonly Queue<RepairItem> _dataRepairs = new(16);
     private readonly Queue<RepairItem> _parityRepairs = new(16);
     private readonly byte[] _pending;
@@ -375,14 +381,11 @@ internal sealed class StreamSender
             _slots[slotIndex] = slot;
         }
         if (slot.Active) throw new InvalidOperationException("Sender slot still active at seal time.");
-        slot.Block ??= new OwnFecBlock(_cfg.K, _cfg.TotalParityRows, _cfg.SymbolBytes);
+        slot.Block ??= RentBlock();
         OwnFecBlock block = slot.Block;
-        Array.Clear(block.Data, 0, block.Data.Length);
-        for (int i = 0; i < dataCount; i++)
-        {
-            int length = Math.Min(_cfg.SymbolBytes, _pendingBytes - i * _cfg.SymbolBytes);
-            _pending.AsSpan(i * _cfg.SymbolBytes, length).CopyTo(block.Data.AsSpan(i * block.Stride, length));
-        }
+        // Copy only the bytes that changed: symbol tail padding and unused source symbols are zeroed per seal,
+        // instead of clearing the whole K-symbol data area on every block (was K*Stride bytes, ~90 KiB).
+        block.LoadPending(_pending.AsSpan(0, _pendingBytes), dataCount);
         int baseRows = _adaptiveBaseRows;
         if (baseRows > 0)
         {
@@ -741,6 +744,9 @@ internal sealed class StreamSender
         }
     }
 
+    internal long BlocksAllocated => _blocksAllocated;
+    internal int PooledBlocks => _freeBlocks.Count;
+
     private void ReleaseDelivered()
     {
         while (_releasedBlockId < _nextBlockId)
@@ -754,9 +760,27 @@ internal sealed class StreamSender
             if (_releasedBlockId >= _deliveredBlockId) break;
             if (slot.DataSent < slot.DataCount || slot.ParitySent < slot.BaseRows) break;
             slot.Active = false;
+            OwnFecBlock? releasedBlock = slot.Block;
             slot.Block = null;
+            ReturnBlock(releasedBlock);
             _releasedBlockId++;
         }
+    }
+
+    private OwnFecBlock RentBlock()
+    {
+        if (_freeBlocks.Count > 0) return _freeBlocks.Pop();
+        _blocksAllocated++;
+        return new OwnFecBlock(_cfg.K, _cfg.TotalParityRows, _cfg.SymbolBytes);
+    }
+
+    private void ReturnBlock(OwnFecBlock? block)
+    {
+        // Keep only a small bounded free list per session: steady-state transfers recycle the large Data/Parity
+        // arrays instead of allocating and collecting ~130 KiB per block (the Data array is LOH-sized at the
+        // default geometry), while idle sessions retain at most MaxPooledBlocks blocks. A rented sender block is
+        // reinitialized by LoadPending on its next seal, including tail padding and unused source symbols.
+        if (block is not null && _freeBlocks.Count < MaxPooledBlocks) _freeBlocks.Push(block);
     }
 
     /// <summary>Called when REPORT authentication is first enabled after TLS/TS1Q establishment. Untrusted bootstrap
@@ -789,12 +813,13 @@ internal sealed class StreamSender
 
     public void WritePacket(in OutgoingPacket packet, Span<byte> destination)
     {
-        if (destination.Length < _cfg.PacketWireBytes) throw new ArgumentException("Destination buffer too small.", nameof(destination));
         if (packet.Kind == StreamCorePacketKind.End)
         {
+            if (destination.Length < StreamCoreWire.HeaderBytes) throw new ArgumentException("Destination buffer too small.", nameof(destination));
             WireFormat.WriteHeader(destination, StreamCorePacketKind.End, _context, 0, 0, packet.Seq, packet.BlockId, packet.ValidAppBytes, 0, packet.DataCount, 0);
             return;
         }
+        if (destination.Length < _cfg.PacketWireBytes) throw new ArgumentException("Destination buffer too small.", nameof(destination));
         SenderSlot? slot = packet.Slot >= 0 ? _slots[packet.Slot] : null;
         if (slot is null || slot.Block is null) throw new InvalidOperationException("Sender slot is not active.");
         WireFormat.WriteHeader(destination, packet.Kind, _context, 0, packet.PayloadLength, packet.Seq, packet.BlockId, packet.ValidAppBytes,

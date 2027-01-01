@@ -80,6 +80,7 @@ internal sealed class StreamCoreUdpDemux
     private readonly IStreamCoreHandshakeProcessor _handshake;
     private readonly StreamCoreUdpCounters _counters;
     private readonly Func<IPEndPoint, ReadOnlyMemory<byte>, CancellationToken, ValueTask> _sendDatagramAsync;
+    private readonly StreamCoreSessionDatagramTransport.SessionDatagramSyncSender? _sendDatagramSync;
     private readonly StreamCoreSessionHandler _handler;
     private readonly CancellationToken _shutdownToken;
     private readonly object _gate = new();
@@ -98,12 +99,14 @@ internal sealed class StreamCoreUdpDemux
         IStreamCoreHandshakeProcessor handshake,
         StreamCoreUdpCounters counters,
         Func<IPEndPoint, ReadOnlyMemory<byte>, CancellationToken, ValueTask> sendDatagramAsync,
-        CancellationToken shutdownToken)
+        CancellationToken shutdownToken,
+        StreamCoreSessionDatagramTransport.SessionDatagramSyncSender? sendDatagramSync = null)
     {
         _options = options;
         _handshake = handshake;
         _counters = counters;
         _sendDatagramAsync = sendDatagramAsync;
+        _sendDatagramSync = sendDatagramSync;
         _handler = options.SessionHandler;
         _shutdownToken = shutdownToken;
     }
@@ -396,7 +399,8 @@ internal sealed class StreamCoreUdpDemux
                 sessionRemote,
                 _options.InboundQueueMaxDatagrams,
                 _options.InboundQueueMaxBytes,
-                (datagram, ct) => _sendDatagramAsync(sessionRemote, datagram, ct));
+                (datagram, ct) => _sendDatagramAsync(sessionRemote, datagram, ct),
+                _sendDatagramSync is null ? null : (StreamCoreSessionDatagramTransport.SessionSyncSendDelegate)(datagram => _sendDatagramSync(sessionRemote, datagram)));
             var cts = CancellationTokenSource.CreateLinkedTokenSource(_shutdownToken);
             var session = new ActiveSession(key, context, transport, sessionRemote, cts, nowMs);
             _active.Add(key, session);
