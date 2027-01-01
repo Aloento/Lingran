@@ -317,6 +317,83 @@ public static class StreamCoreHandshake
         return Task.Run(() => ConnectSync(connectedSocket, options, cancellationToken), cancellationToken);
     }
 
+    /// <summary>
+    /// Cookie handshake over an arbitrary per-session datagram transport (for carriers such as the FastTCP v2
+    /// pseudo-TCP appearance channel). Wire format, timeout, retransmission cadence and proof checks are identical to
+    /// <see cref="ConnectAsync(Socket, StreamCoreHandshakeOptions?, CancellationToken)"/>; each datagram is sent and
+    /// received whole through <see cref="IStreamCoreDatagramTransport"/>. The transport is borrowed, not owned.
+    /// </summary>
+    public static async Task<StreamCoreSessionContext> ConnectAsync(
+        IStreamCoreDatagramTransport transport,
+        StreamCoreHandshakeOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        options ??= new StreamCoreHandshakeOptions();
+        options.Validate();
+        byte[] sessionIdBytes = new byte[StreamCoreWire.SessionIdBytes];
+        do RandomNumberGenerator.Fill(sessionIdBytes); while (IsAllZero(sessionIdBytes));
+        StreamCoreSessionId sessionId = new(sessionIdBytes);
+        byte[] nonce = RandomNumberGenerator.GetBytes(NonceBytes);
+        byte[] hello = new byte[StreamCoreWire.HeaderBytes + NonceBytes];
+        WriteHandshakeHeader(hello, StreamCorePacketKind.Hello, sessionId, StreamCoreRole.Initiator, NonceBytes);
+        nonce.CopyTo(hello.AsSpan(StreamCoreWire.HeaderBytes, NonceBytes));
+        byte[] helloWithCookie = new byte[StreamCoreWire.HeaderBytes + NonceBytes + CookieBytes];
+        byte[]? cookie = null;
+        byte[] receive = new byte[2048];
+        long startMs = Environment.TickCount64;
+        long lastSendMs = long.MinValue / 2;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            long nowMs = Environment.TickCount64;
+            if (nowMs - startMs >= options.HandshakeTimeoutMs) throw new TimeoutException("StreamCore handshake timed out.");
+            if (nowMs - lastSendMs >= options.RetransmitMs)
+            {
+                await transport.SendAsync(cookie is null ? hello : helloWithCookie, cancellationToken).ConfigureAwait(false);
+                lastSendMs = Environment.TickCount64;
+            }
+            long untilRetransmit = Math.Max(1L, options.RetransmitMs - (Environment.TickCount64 - lastSendMs));
+            long remaining = options.HandshakeTimeoutMs - (Environment.TickCount64 - startMs);
+            if (remaining <= 0) throw new TimeoutException("StreamCore handshake timed out.");
+            using var receiveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            receiveCts.CancelAfter((int)Math.Min(remaining, untilRetransmit));
+            int length;
+            try
+            {
+                length = await transport.ReceiveAsync(receive.AsMemory(), receiveCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                continue;
+            }
+            if (length < StreamCoreWire.HeaderBytes || receive[0] != (byte)'T' || receive[1] != (byte)'S' || receive[2] != StreamCoreWire.Version) continue;
+            if (!WireFormat.TryParseHeader(receive.AsSpan(0, length), out PacketHeader header) || header.SessionId != sessionId || header.Direction != StreamCoreRole.Responder)
+                continue;
+            if (header.Seq != 1 || header.Flags != 0 || header.BlockId != 0 || header.Aux != 0 || header.Index != 0 || header.DataCount != 0 || header.BaseParityRows != 0)
+                continue;
+            ReadOnlySpan<byte> payload = receive.AsSpan(StreamCoreWire.HeaderBytes, length - StreamCoreWire.HeaderBytes);
+            if (header.Kind == StreamCorePacketKind.Retry)
+            {
+                if (payload.Length != CookieBytes) continue;
+                cookie = payload.Slice(0, CookieBytes).ToArray();
+                WriteHandshakeHeader(helloWithCookie, StreamCorePacketKind.Hello, sessionId, StreamCoreRole.Initiator, NonceBytes + CookieBytes);
+                nonce.CopyTo(helloWithCookie.AsSpan(StreamCoreWire.HeaderBytes, NonceBytes));
+                cookie.CopyTo(helloWithCookie.AsSpan(StreamCoreWire.HeaderBytes + NonceBytes, CookieBytes));
+                await transport.SendAsync(helloWithCookie, cancellationToken).ConfigureAwait(false);
+                lastSendMs = Environment.TickCount64;
+                continue;
+            }
+            if (header.Kind != StreamCorePacketKind.Accept || cookie is null) continue;
+            if (payload.Length != NonceBytes + CookieBytes + ProofBytes) continue;
+            if (!CryptographicOperations.FixedTimeEquals(payload.Slice(0, NonceBytes), nonce)) continue;
+            if (!CryptographicOperations.FixedTimeEquals(payload.Slice(NonceBytes, CookieBytes), cookie)) continue;
+            byte[] expectedProof = ComputeAcceptProof(sessionId, nonce, cookie);
+            if (!CryptographicOperations.FixedTimeEquals(payload.Slice(NonceBytes + CookieBytes, ProofBytes), expectedProof)) continue;
+            return new StreamCoreSessionContext(sessionId, StreamCoreRole.Initiator);
+        }
+    }
+
     public static Task<StreamCoreSessionContext> AcceptAsync(Socket connectedSocket, StreamCoreHandshakeServerOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(connectedSocket);

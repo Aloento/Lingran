@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../Lingran.Client.Net/Lingran.Client.Net.csproj" />
+    <ProjectReference Include="../Lingran.StreamCore/Lingran.StreamCore.csproj" />
   </ItemGroup>
 
 </Project>

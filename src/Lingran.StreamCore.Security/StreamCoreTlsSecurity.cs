@@ -86,6 +86,75 @@ public static class StreamCoreTlsSecurity
     }
 
     /// <summary>
+    /// Creates a client session over an arbitrary per-session datagram transport: StreamCore cookie handshake,
+    /// StreamCoreDuplexSession creation, TLS 1.3 client authentication with explicit roots/SNI/ALPN, then TS1Q
+    /// admission. Wire behavior mirrors <see cref="CreateClientAsync(Socket, StreamCoreTlsClientOptions, CancellationToken)"/>
+    /// and every StreamCore datagram is passed whole through the transport. Ownership of
+    /// <paramref name="transport"/> is transferred to this call; it is disposed if creation fails and when the returned
+    /// session is disposed.
+    /// </summary>
+    public static async Task<StreamCoreTlsSession> CreateClientAsync(
+        IStreamCoreDatagramTransport transport,
+        StreamCoreTlsClientOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
+        bool sessionCreated = false;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            StreamCoreSessionContext context;
+            using (var streamCoreCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                streamCoreCts.CancelAfter(options.HandshakeTimeout);
+                try
+                {
+                    context = await StreamCoreHandshake.ConnectAsync(transport, options.HandshakeOptions, streamCoreCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException exception) when (streamCoreCts.IsCancellationRequested)
+                {
+                    throw new StreamCoreTlsException(StreamCoreTlsFailureKind.Timeout, "The StreamCore cookie handshake timed out.", exception);
+                }
+                catch (Exception exception)
+                {
+                    throw new StreamCoreTlsException(StreamCoreTlsFailureKind.StreamCoreError, "The StreamCore cookie handshake failed.", exception);
+                }
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            StreamCoreDuplexSession session;
+            try
+            {
+                session = new StreamCoreDuplexSession(transport, context, options.ProtocolConfig);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                throw new StreamCoreTlsException(StreamCoreTlsFailureKind.StreamCoreError, "The StreamCore duplex session could not be created.", exception);
+            }
+            sessionCreated = true;
+            return await AuthenticateAsClientAsync(session, options, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            if (!sessionCreated)
+            {
+                try { await transport.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+            throw;
+        }
+    }
+
+    /// <summary>
     /// Creates a server session from a shared-socket demultiplexed transport and an accepted StreamCore session context:
     /// owns the transport, constructs StreamCoreDuplexSession, performs TLS 1.3 server authentication, then TS1Q admission.
     /// After argument/options validation, ownership of <paramref name="transport"/> is transferred to this call; it is disposed
