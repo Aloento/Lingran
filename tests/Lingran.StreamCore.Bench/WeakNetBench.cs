@@ -66,6 +66,8 @@ public static class WeakNetBench
         public int BbrFilterMs = 2000;
         public double BbrMargin = 0.04;
         public bool ProfileNoHash = false;
+        public int FlowRounds = 0;
+        public int FlowBytes = 4096;
     }
 
     private static Options Parse(string[] args)
@@ -125,6 +127,8 @@ public static class WeakNetBench
                 case "--seed": o.Seed = ulong.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--label": o.Label = Next(); break;
                 case "--profile-no-hash": o.ProfileNoHash = true; break;
+                case "--flow-rounds": o.FlowRounds = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--flow-bytes": o.FlowBytes = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 default: throw new ArgumentException("Unknown weaknet option " + k);
             }
         }
@@ -656,6 +660,11 @@ public static class WeakNetBench
                                 repairQueueBytes = cs.RepairQueueBytes,
                                 repairQueueHighWatermark = cs.RepairQueueHighWatermarkBytes,
                                 srttMs = cs.ControlSrttMs,
+                                pacingMbps = cs.PacingRateMbps,
+                                deliveredMaxMbps = cs.ControlDeliveredMaxMbps,
+                                controlState = cs.ControlState,
+                                controlReason = cs.ControlReason,
+                                controlProbes = cs.ControlProbes,
                                 serverPackets = ss.DatagramsReceived,
                                 serverBlocks = ss.BlocksReceived,
                                 serverDirect = ss.BlocksCompletedDirect,
@@ -769,6 +778,110 @@ public static class WeakNetBench
         };
     }
 
+    private static async Task<object> RunFlowOnceAsync(Options o, ProtocolConfig cfg, int runIndex)
+    {
+        // Small request/response rounds over a fresh StreamCore session (TLS-handshake-shaped: a few KB per
+        // direction, one RTT apart). Measures first-flow establishment latency and high-loss tail stalls, which a
+        // bulk throughput number hides.
+        int bytes = Math.Max(1, o.FlowBytes);
+        int rounds = Math.Max(1, o.FlowRounds);
+        using var network = new EmulatedNetwork(o.LinkMbps, o.RttMs, o.LossPct, o.ReverseLossPct, (long)o.QueueKiB * 1024, o.Seed + (ulong)runIndex);
+        var clientTransport = new EndpointTransport(network, network.A);
+        var serverTransport = new EndpointTransport(network, network.B);
+        var id = StreamCoreSessionId.CreateRandom();
+        var clientCtx = new StreamCoreSessionContext(id, StreamCoreRole.Initiator);
+        var serverCtx = new StreamCoreSessionContext(id, StreamCoreRole.Responder);
+        var client = new StreamCoreDuplexSession(clientTransport, clientCtx, cfg, leaveTransportOpen: false);
+        var server = new StreamCoreDuplexSession(serverTransport, serverCtx, cfg, leaveTransportOpen: false);
+        var roundLatency = new List<double>();
+        int completed = 0;
+        string error = "";
+        bool exact = true;
+        double firstRoundMs = 0;
+        double totalMs = 0;
+        var freq = Stopwatch.Frequency;
+        long totalStart = Stopwatch.GetTimestamp();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(o.TimeoutSeconds));
+        byte[] send = new byte[bytes];
+        byte[] recv = new byte[bytes];
+        async Task<int> ReadExactAsync(Stream stream, byte[] buffer, CancellationToken ct)
+        {
+            int got = 0;
+            while (got < buffer.Length)
+            {
+                int n = await stream.ReadAsync(buffer.AsMemory(got, buffer.Length - got), ct).ConfigureAwait(false);
+                if (n <= 0) break;
+                got += n;
+            }
+            return got;
+        }
+        try
+        {
+            for (int r = 0; r < rounds; r++)
+            {
+                for (int i = 0; i < bytes; i++) send[i] = unchecked((byte)(r * 31 + i * 7 + 3));
+                long roundStart = Stopwatch.GetTimestamp();
+                await client.Stream.WriteAsync(send.AsMemory(0, bytes), cts.Token).ConfigureAwait(false);
+                int got = await ReadExactAsync(server.Stream, recv, cts.Token).ConfigureAwait(false);
+                if (got != bytes) { error = "server short read round " + r + ": " + got + "/" + bytes; exact = false; break; }
+                for (int i = 0; i < bytes; i++) if (recv[i] != send[i]) { error = "server byte mismatch round " + r + " at " + i; exact = false; break; }
+                if (!exact) break;
+                for (int i = 0; i < bytes; i++) send[i] = unchecked((byte)(r * 17 + i * 11 + 5));
+                await server.Stream.WriteAsync(send.AsMemory(0, bytes), cts.Token).ConfigureAwait(false);
+                got = await ReadExactAsync(client.Stream, recv, cts.Token).ConfigureAwait(false);
+                if (got != bytes) { error = "client short read round " + r + ": " + got + "/" + bytes; exact = false; break; }
+                for (int i = 0; i < bytes; i++) if (recv[i] != send[i]) { error = "client byte mismatch round " + r + " at " + i; exact = false; break; }
+                if (!exact) break;
+                double ms = (Stopwatch.GetTimestamp() - roundStart) * 1000.0 / freq;
+                roundLatency.Add(ms);
+                if (r == 0) firstRoundMs = ms;
+                completed++;
+            }
+            totalMs = (Stopwatch.GetTimestamp() - totalStart) * 1000.0 / freq;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or IOException)
+        {
+            totalMs = (Stopwatch.GetTimestamp() - totalStart) * 1000.0 / freq;
+            error = ex.GetType().Name + ": " + ex.Message + " after " + completed + " rounds";
+            exact = false;
+        }
+        StreamCoreSessionStats clientStats;
+        StreamCoreSessionStats serverStats;
+        try { clientStats = client.GetStats(); } catch { clientStats = new StreamCoreSessionStats(); }
+        try { serverStats = server.GetStats(); } catch { serverStats = new StreamCoreSessionStats(); }
+        object networkSnapshot = network.Snapshot();
+        try { await client.DisposeAsync().ConfigureAwait(false); } catch { }
+        try { await server.DisposeAsync().ConfigureAwait(false); } catch { }
+        double[] lat = roundLatency.ToArray();
+        Array.Sort(lat);
+        double p50 = lat.Length == 0 ? 0 : lat[Math.Clamp((int)Math.Ceiling(0.5 * lat.Length) - 1, 0, lat.Length - 1)];
+        double p95 = lat.Length == 0 ? 0 : lat[Math.Clamp((int)Math.Ceiling(0.95 * lat.Length) - 1, 0, lat.Length - 1)];
+        double max = lat.Length == 0 ? 0 : lat[^1];
+        bool valid = error.Length == 0 && exact && completed == rounds;
+        return new
+        {
+            run = runIndex,
+            label = o.Label,
+            mode = "flow",
+            valid,
+            error,
+            rounds = rounds,
+            completedRounds = completed,
+            flowBytes = bytes,
+            exactBytes = exact,
+            firstRoundMs,
+            p50Ms = p50,
+            p95Ms = p95,
+            maxMs = max,
+            totalMs,
+            roundLatencyMs = roundLatency.ToArray(),
+            config = new { o.Mode, o.LinkMbps, o.RttMs, o.LossPct, o.ReverseLossPct, o.QueueKiB, o.InitialLossEstimate, o.FailureTarget, o.LossEwmaAlpha, o.FlowWindowRttFactor, o.TailFlushMs, o.FlowRounds, o.FlowBytes, o.Seed },
+            client = clientStats,
+            server = serverStats,
+            network = networkSnapshot,
+        };
+    }
+
     public static async Task<int> RunAsync(string[] args)
     {
         Options o = Parse(args);
@@ -776,7 +889,7 @@ public static class WeakNetBench
         var results = new List<object>();
         for (int r = 0; r < o.Runs; r++)
         {
-            object result = await RunOnceAsync(o, cfg, r).ConfigureAwait(false);
+            object result = await (o.FlowRounds > 0 ? RunFlowOnceAsync(o, cfg, r) : RunOnceAsync(o, cfg, r)).ConfigureAwait(false);
             results.Add(result);
             Console.WriteLine(JsonSerializer.Serialize(result));
         }

@@ -772,9 +772,14 @@ internal sealed class StreamSender
             bool tokenLimited = false;
             // Phase 1: selective data retransmits (gaps, or blocks whose extra-parity budget is exhausted) first.
             // Two phases keep data priority across entries even when phase 2 batches several parity rows for one block.
-            for (int k = 0; k < entries && repairs < _cfg.RepairMaxPerReport; k++)
+            // Reports list entries in ascending block id from the receiver's next in-order block, and delivery is
+            // strictly in-order. Fill the repair budget for the earliest reported block before moving on instead of
+            // spreading one symbol per block across a rotating cursor: at 20% loss a first block sealed with two
+            // base rows needs ~10 HARQ symbols, and sharing the 8-repair-per-report budget with newer blocks that
+            // already have 15-20 base rows held that first block (and therefore all later blocks) for hundreds of ms.
+            for (int k = 0; k < entries && repairs < _cfg.RepairMaxPerReport && !tokenLimited; k++)
             {
-                ReportEntry entry = parsed[(start + k) % entries];
+                ReportEntry entry = parsed[k];
                 int slotIndex = (int)(entry.BlockId % (uint)_cfg.WindowBlocks);
                 SenderSlot? slot = _slots[slotIndex];
                 if (slot is null || !slot.Active || slot.BlockId != entry.BlockId) continue;
@@ -791,8 +796,17 @@ internal sealed class StreamSender
                 slot.HarqInFlightMask &= missing;
                 int missingCount = BitOperations.PopCount(missing);
                 int receivedParityCount = gap ? 0 : BitOperations.PopCount(entry.ParityMask);
-                if (!gap && slot.ExtraRowsEmitted < _cfg.MaxExtraRepairRows && receivedParityCount < missingCount)
-                    continue; // extra parity rows still available: phase 2 handles this block
+                bool highLossHarq = _adaptiveLossEwma >= _cfg.AdaptiveMidLossBelow;
+                // Defer to extra parity only when the remaining extra parity budget can actually close the deficit.
+                // At high loss (for example a block sealed with 2 base rows on a 20% path) the missing symbols exceed
+                // base parity + MaxExtraRepairRows indefinitely; emitting parity anyway spends a full report round on
+                // rows that cannot decode the block and delays the targeted RepairData that can. In that regime send
+                // RepairData directly so one report per RTT repairs missing symbols instead of waiting for parity to
+                // be exhausted and then starting HARQ.
+                int extraRowsRemaining = Math.Max(0, _cfg.MaxExtraRepairRows - slot.ExtraRowsEmitted);
+                if (!gap && extraRowsRemaining > 0 && receivedParityCount < missingCount
+                    && (!highLossHarq || missingCount - receivedParityCount <= extraRowsRemaining))
+                    continue; // remaining extra parity can close this block, or low-loss paths keep the parity-first policy
                 ulong harqCandidates = missing & ~slot.HarqInFlightMask;
                 if (harqCandidates == 0 && slot.HarqInFlightMask != 0 && nowUs - slot.LastHarqRepairAtUs >= repairIntervalUs)
                 {
@@ -806,16 +820,25 @@ internal sealed class StreamSender
                     _repairBytesReportLimited += _cfg.PacketWireBytes;
                     continue;
                 }
-                int row = BitOperations.TrailingZeroCount(harqCandidates);
-                if (!TryConsumeRepairTokens()) { tokenLimited = true; break; }
-                if (!EnqueueRepair(new RepairItem { Slot = slotIndex, BlockId = slot.BlockId, Row = row, IsData = true }, true))
+                // Outside the high-loss regime keep the one-symbol-per-entry-per-report fairness policy so gaps and
+                // parity work share the budget (and remain compatible with MaxDataRepairsBeforeParity ordering).
+                // At high loss the earliest block needs many data symbols before it can decode, so fill the report
+                // budget for that block now rather than spending a full RTT on a single symbol.
+                int symbolsForBlock = highLossHarq ? _cfg.RepairMaxPerReport : 1;
+                for (int n = 0; n < symbolsForBlock && harqCandidates != 0 && repairs < _cfg.RepairMaxPerReport; n++)
                 {
-                    RefundRepairTokens();
-                    continue;
+                    int row = BitOperations.TrailingZeroCount(harqCandidates);
+                    if (!TryConsumeRepairTokens()) { tokenLimited = true; break; }
+                    if (!EnqueueRepair(new RepairItem { Slot = slotIndex, BlockId = slot.BlockId, Row = row, IsData = true }, true))
+                    {
+                        RefundRepairTokens();
+                        break;
+                    }
+                    slot.HarqInFlightMask |= 1UL << row;
+                    slot.LastHarqRepairAtUs = nowUs;
+                    repairs++;
+                    harqCandidates &= harqCandidates - 1;
                 }
-                slot.HarqInFlightMask |= 1UL << row;
-                slot.LastHarqRepairAtUs = nowUs;
-                repairs++;
             }
             // Phase 2: emit the whole reported extra-parity deficit up to the per-report/per-block budgets in one
             // report instead of one row per report round. Each row repairs one lost symbol; batching cuts the
@@ -839,6 +862,9 @@ internal sealed class StreamSender
                 int missingCount = BitOperations.PopCount(missing);
                 int receivedParityCount = BitOperations.PopCount(entry.ParityMask);
                 if (slot.ExtraRowsEmitted >= _cfg.MaxExtraRepairRows || receivedParityCount >= missingCount) continue;
+                // If even all remaining extra parity rows cannot cover the missing data, extra parity cannot decode
+                // this block on its own; phase 1 has already requested targeted RepairData symbols for the deficit.
+                if (_adaptiveLossEwma >= _cfg.AdaptiveMidLossBelow && missingCount - receivedParityCount > _cfg.MaxExtraRepairRows - slot.ExtraRowsEmitted) continue;
                 int receivedExtraRows = slot.BaseRows >= 32 ? 0 : BitOperations.PopCount(entry.ParityMask >> slot.BaseRows);
                 int inFlightExtraRows = Math.Max(0, slot.ExtraRowsEmitted - receivedExtraRows);
                 // A report whose largest sequence already covers this slot was built after every packet the sender

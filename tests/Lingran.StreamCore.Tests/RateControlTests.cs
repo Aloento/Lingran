@@ -426,6 +426,55 @@ public sealed class RateControlTests
     }
 
     [Fact]
+    public void Fate_HighRateBucketRandomLossIsCompensatedWithoutRttInflation()
+    {
+        var cfg = FateConfig(initialMbps: 50.0);
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0;
+        // Both Startup and Probe attribute their losses to the high-rate bucket. With the old LowLoss-only
+        // LossFactor the controller saw HighLoss but kept LossFactor at 1.0, comparing raw delivered bytes
+        // against the loss-free saturation threshold and unable to hold a probe gain on a random-loss path.
+        for (int i = 0; i < 8; i++)
+        {
+            now += 50_000;
+            c.OnRttSample(now, 120_000);
+            c.AddLossSample(now, 1000, 200, highRate: true);
+            c.OnDeliveryCounters(now, (uint)packets);
+            c.OnRound(now);
+        }
+        Assert.InRange(c.HighLoss, 0.15, 0.25);
+        Assert.InRange(c.LossFactor, 1.15, 1.30);
+        Assert.False(c.Congested);
+    }
+
+    [Fact]
+    public void Fate_TwentyPercentRandomLossAt120msStartupGrowsPastInitialRate()
+    {
+        var cfg = FateConfig(initialMbps: 50.0);
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0; double maxPace = 0;
+        for (int i = 0; i < 240; i++)
+        {
+            now += 50_000;
+            double offered = Math.Min(c.PacingRateBps, 100e6);
+            double sent = offered * 0.05 / 8.0 / Wire;
+            packets += sent * 0.8;
+            c.OnDeliveryCounters(now, (uint)packets);
+            c.AddLossSample(now, Math.Max(1, (long)Math.Round(sent)), (long)Math.Round(sent * 0.2), highRate: true);
+            c.OnRttSample(now, 120_000);
+            c.OnRound(now);
+            maxPace = Math.Max(maxPace, c.PacingRateBps);
+        }
+        Assert.InRange(c.HighLoss, 0.12, 0.28);
+        Assert.InRange(c.LossFactor, 1.10, 1.50);
+        Assert.False(c.Congested);
+        Assert.True(maxPace >= 90e6, $"20% loss at 120 ms RTT never grew past {maxPace / 1e6:F1} Mbps");
+        Assert.True(c.PacingRateBps >= 70e6, $"20% loss at 120 ms RTT collapsed pacing to {c.PacingRateBps / 1e6:F1} Mbps");
+    }
+
+    [Fact]
     public void Fate_StartupDoesNotGrowBeforeFirstRttFeedback()
     {
         var cfg = FateConfig(initialMbps: 100.0);
