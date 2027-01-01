@@ -23,6 +23,10 @@ public sealed class ProtocolConfig
     public int K { get; init; } = 64;
     public int SymbolBytes { get; init; } = 1400;
     public int MtuBytes { get; init; } = 1500;
+    /// <summary>Enables wire-v3 negotiation (default true): the session announces v3 capability with a reserved-sequence
+    /// v2 KeepAlive and switches its own send direction to the compact 27-byte header once the peer announces too.
+    /// Receivers always accept v2 and v3 frames; false forces v2-only interop/fallback.</summary>
+    public bool EnableWireV3 { get; init; } = true;
     public int BaseParityRows { get; init; } = 12;
     public int MaxExtraRepairRows { get; init; } = 8;
     public int WindowBlocks { get; init; } = 512;

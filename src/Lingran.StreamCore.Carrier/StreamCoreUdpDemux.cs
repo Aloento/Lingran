@@ -48,11 +48,25 @@ internal sealed class StreamCoreUdpDemux
         public long ExpiresAtMs { get; }
     }
 
+    /// <summary>Wire-v3 routing key: v3 packets carry only the derived 8-byte session tag (no full session id and no
+    /// direction byte), so they are resolved by remote IP:port + tag. Tag is deterministic from the 16-byte SessionId.</summary>
+    private readonly struct SessionTagKey : IEquatable<SessionTagKey>
+    {
+        public SessionTagKey(in IpKey ip, int port, ulong tag) { Ip = ip; Port = port; Tag = tag; }
+        public IpKey Ip { get; }
+        public int Port { get; }
+        public ulong Tag { get; }
+        public bool Equals(SessionTagKey other) => Tag == other.Tag && Port == other.Port && Ip.Equals(other.Ip);
+        public override bool Equals(object? obj) => obj is SessionTagKey other && Equals(other);
+        public override int GetHashCode() => HashCode.Combine(Ip, Port, Tag);
+    }
+
     private sealed class ActiveSession
     {
         public ActiveSession(SessionKey key, StreamCoreSessionContext context, StreamCoreSessionDatagramTransport transport, IPEndPoint remoteEndPoint, CancellationTokenSource cts, long acceptedAtMs)
         {
             Key = key;
+            Tag = StreamCoreWire.DeriveSessionTag(context.SessionId);
             Context = context;
             Transport = transport;
             RemoteEndPoint = remoteEndPoint;
@@ -61,6 +75,7 @@ internal sealed class StreamCoreUdpDemux
         }
 
         public SessionKey Key { get; }
+        public ulong Tag { get; }
         public StreamCoreSessionContext Context { get; }
         public StreamCoreSessionDatagramTransport Transport { get; }
         public IPEndPoint RemoteEndPoint { get; }
@@ -86,6 +101,7 @@ internal sealed class StreamCoreUdpDemux
     private readonly object _gate = new();
     private readonly Dictionary<SessionKey, PendingRecord> _pending = new();
     private readonly Dictionary<SessionKey, ActiveSession> _active = new();
+    private readonly Dictionary<SessionTagKey, ActiveSession> _activeTags = new();
     private readonly Dictionary<IpKey, IpCounters> _ipCounters = new();
     private int _pendingCount;
     private int _activeCount;
@@ -114,6 +130,43 @@ internal sealed class StreamCoreUdpDemux
     internal int ActiveSessionCount { get { lock (_gate) return _activeCount; } }
     internal int PendingSessionCount { get { lock (_gate) return _pendingCount; } }
 
+    private static bool TryParsePacket(ReadOnlySpan<byte> datagram, out StreamCorePacketInfo info, out bool isV3)
+    {
+        isV3 = datagram.Length >= 3 && datagram[0] == (byte)'T' && datagram[1] == (byte)'S' && datagram[2] == StreamCoreWire.Version3;
+        return isV3 ? StreamCoreWire.TryParsePacketInfoV3(datagram, out info) : StreamCoreWire.TryParsePacketInfo(datagram, out info);
+    }
+
+    /// <summary>Routes a wire-v3 packet by remote endpoint + derived 8-byte session tag. v3 frames are never handshake
+    /// frames and carry no direction byte; the session binding (validated cookie handshake + remote endpoint + tag)
+    /// supplies the direction, and the session engine still authenticates TLS/TS1Q/reports with the full SessionId.</summary>
+    private void ProcessEstablishedV3(in StreamCorePacketInfo info, ReadOnlySpan<byte> datagram, in SessionTagKey key)
+    {
+        StreamCoreSessionDatagramTransport? transport = null;
+        lock (_gate)
+        {
+            if (_activeTags.TryGetValue(key, out ActiveSession? session)) transport = session.Transport;
+        }
+        if (transport is null)
+        {
+            Interlocked.Increment(ref _counters.DroppedForeignSession);
+            return;
+        }
+        switch (transport.TryEnqueue(datagram))
+        {
+            case InboundEnqueueResult.Enqueued:
+                break;
+            case InboundEnqueueResult.Closed:
+                Interlocked.Increment(ref _counters.DroppedClosed);
+                break;
+            case InboundEnqueueResult.FullPackets:
+                Interlocked.Increment(ref _counters.DroppedQueueFullPackets);
+                break;
+            case InboundEnqueueResult.FullBytes:
+                Interlocked.Increment(ref _counters.DroppedQueueFullBytes);
+                break;
+        }
+    }
+
     internal async ValueTask ProcessDatagramAsync(ReadOnlyMemory<byte> datagram, IPEndPoint remoteEndPoint, long nowMs, CancellationToken cancellationToken = default)
     {
         int length = datagram.Length;
@@ -132,9 +185,19 @@ internal sealed class StreamCoreUdpDemux
             Interlocked.Increment(ref _counters.DroppedMalformed);
             return;
         }
-        if (!StreamCoreWire.TryParsePacketInfo(datagram.Span, out StreamCorePacketInfo info))
+        if (!TryParsePacket(datagram.Span, out StreamCorePacketInfo info, out bool isV3))
         {
             CountMalformed(datagram.Span);
+            return;
+        }
+        if (isV3)
+        {
+            if (!StreamCoreEndpointKey.TryCreateIpKey(remoteEndPoint.Address, out IpKey v3Ip) || remoteEndPoint.Port is < 0 or > 65535 || info.SessionTag == 0)
+            {
+                Interlocked.Increment(ref _counters.DroppedMalformed);
+                return;
+            }
+            ProcessEstablishedV3(info, datagram.Span, new SessionTagKey(v3Ip, remoteEndPoint.Port, info.SessionTag));
             return;
         }
         if (!StreamCoreEndpointKey.TryCreateSessionKey(remoteEndPoint, info.SessionId, out SessionKey key))
@@ -175,9 +238,19 @@ internal sealed class StreamCoreUdpDemux
             Interlocked.Increment(ref _counters.DroppedMalformed);
             return ValueTask.CompletedTask;
         }
-        if (!StreamCoreWire.TryParsePacketInfo(datagram, out StreamCorePacketInfo info))
+        if (!TryParsePacket(datagram, out StreamCorePacketInfo info, out bool isV3))
         {
             CountMalformed(datagram);
+            return ValueTask.CompletedTask;
+        }
+        if (isV3)
+        {
+            if (!StreamCoreEndpointKey.TryCreateIpKey(remoteEndPoint.Address, out IpKey v3Ip) || remoteEndPoint.Port is < 0 or > 65535 || info.SessionTag == 0)
+            {
+                Interlocked.Increment(ref _counters.DroppedMalformed);
+                return ValueTask.CompletedTask;
+            }
+            ProcessEstablishedV3(info, datagram, new SessionTagKey(v3Ip, remoteEndPoint.Port, info.SessionTag));
             return ValueTask.CompletedTask;
         }
         if (!StreamCoreEndpointKey.TryCreateSessionKey(remoteEndPoint, info.SessionId, out SessionKey key))
@@ -262,7 +335,8 @@ internal sealed class StreamCoreUdpDemux
         CancellationToken cancellationToken)
     {
         bool duplicateActive = false;
-        lock (_gate) duplicateActive = _active.ContainsKey(key);
+        ulong tag = StreamCoreWire.DeriveSessionTag(key.SessionId);
+        lock (_gate) duplicateActive = _active.ContainsKey(key) || (tag != 0 && _activeTags.ContainsKey(new SessionTagKey(key.Ip, key.Port, tag)));
         if (duplicateActive)
         {
             Interlocked.Increment(ref _counters.DroppedDuplicateSession);
@@ -394,7 +468,8 @@ internal sealed class StreamCoreUdpDemux
         lock (_gate)
         {
             if (_stopping != 0) return PendingAdmissionResult.RejectedStopped;
-            if (_active.ContainsKey(key)) return PendingAdmissionResult.RejectedDuplicateActive;
+            ulong tag = StreamCoreWire.DeriveSessionTag(key.SessionId);
+            if (_active.ContainsKey(key) || (tag != 0 && _activeTags.ContainsKey(new SessionTagKey(key.Ip, key.Port, tag)))) return PendingAdmissionResult.RejectedDuplicateActive;
             if (_pending.TryGetValue(key, out PendingRecord? existing))
             {
                 if (existing.ExpiresAtMs > nowMs) return PendingAdmissionResult.AlreadyPending;
@@ -445,7 +520,8 @@ internal sealed class StreamCoreUdpDemux
             }
             // The reservation is consumed even when an active-table limit rejects the accept.
             RemovePendingLocked(key, pending);
-            if (_active.ContainsKey(key))
+            ulong tag = StreamCoreWire.DeriveSessionTag(context.SessionId);
+            if (_active.ContainsKey(key) || (tag != 0 && _activeTags.ContainsKey(new SessionTagKey(key.Ip, key.Port, tag))))
             {
                 result = ActiveAdmissionResult.RejectedDuplicateActive;
                 return null;
@@ -471,6 +547,7 @@ internal sealed class StreamCoreUdpDemux
             var cts = CancellationTokenSource.CreateLinkedTokenSource(_shutdownToken);
             var session = new ActiveSession(key, context, transport, sessionRemote, cts, nowMs);
             _active.Add(key, session);
+            if (session.Tag != 0) _activeTags.Add(new SessionTagKey(key.Ip, key.Port, session.Tag), session);
             _activeCount++;
             ip.Active++;
             if (_activeCount > _peakActive) _peakActive = _activeCount;
@@ -550,6 +627,7 @@ internal sealed class StreamCoreUdpDemux
             if (_active.TryGetValue(session.Key, out ActiveSession? current) && ReferenceEquals(current, session))
             {
                 _active.Remove(session.Key);
+                if (session.Tag != 0) _activeTags.Remove(new SessionTagKey(session.Key.Ip, session.Key.Port, session.Tag));
                 _activeCount--;
                 ReleaseIpActiveLocked(session.Key.Ip);
             }
@@ -580,6 +658,7 @@ internal sealed class StreamCoreUdpDemux
             if (_active.TryGetValue(session.Key, out ActiveSession? current) && ReferenceEquals(current, session))
             {
                 _active.Remove(session.Key);
+                if (session.Tag != 0) _activeTags.Remove(new SessionTagKey(session.Key.Ip, session.Key.Port, session.Tag));
                 _activeCount--;
                 ReleaseIpActiveLocked(session.Key.Ip);
             }
@@ -650,6 +729,7 @@ internal sealed class StreamCoreUdpDemux
             Interlocked.Exchange(ref _stopping, 1);
             foreach (ActiveSession session in _active.Values) sessions.Add(session);
             _active.Clear();
+            _activeTags.Clear();
             _ipCounters.Clear();
             _activeCount = 0;
             _pending.Clear();

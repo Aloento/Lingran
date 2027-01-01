@@ -29,6 +29,9 @@ internal static class TestConfigs
             K = k,
             SymbolBytes = symbolBytes,
             MtuBytes = Math.Max(576, packetWire + 28),
+            // Blackbox wire-injection/capture helpers craft raw v2 frames (40-byte header, payload length in the
+            // header); keep these harnesses on the v2 fallback. WireV3Tests covers the compact v3 path.
+            EnableWireV3 = false,
             BaseParityRows = baseParityRows,
             MaxExtraRepairRows = maxExtraRepairRows,
             AdaptiveParity = adaptiveParity,
@@ -63,6 +66,7 @@ internal static class TestConfigs
             K = 16,
             SymbolBytes = 512,
             MtuBytes = 600,
+            EnableWireV3 = false,
             BaseParityRows = 4,
             MaxExtraRepairRows = 4,
             AdaptiveParity = false,
@@ -96,6 +100,7 @@ internal static class TestConfigs
         {
             WarmupDurationMs = 0,
             KeepAliveIntervalMs = 0,
+            EnableWireV3 = false,
             CloseTimeoutMs = 500,
         };
         config.Validate();

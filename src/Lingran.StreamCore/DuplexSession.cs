@@ -77,6 +77,9 @@ public sealed record StreamCoreSessionStats
     public int PlanCacheCount { get; init; }
     public bool ReportAuthenticationEnabled { get; init; }
     public long ReportAuthenticationFailures { get; init; }
+    public bool PeerSupportsWireV3 { get; init; }
+    public long V3PacketsSent { get; init; }
+    public long V3PacketsReceived { get; init; }
 }
 
 internal sealed class SocketDatagramTransport : IStreamCoreDatagramTransport, IStreamCoreSyncSendTransport
@@ -314,6 +317,12 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     private bool _keepAlivePending;
     private int _pendingWarmupPackets;
     private uint _keepAliveSeq;
+    private readonly ulong _v3Tag;
+    private int _peerSupportsV3;
+    private int _v3AnnouncementsRemaining;
+    private long _lastV3AnnounceUs;
+    private long _v3PacketsSent;
+    private long _v3PacketsReceived;
     private int _stopping;
     private Task? _disposeTask;
     private long _datagramsSent, _datagramsReceived, _rejectedVersion, _rejectedForeign, _rejectedWrongDirection;
@@ -335,6 +344,8 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         if (transport is IStreamCoreFairRateRequiredTransport)
             StreamCoreFairRatePolicy.EnsureFairCapacity(_cfg);
         _context = context;
+        _v3Tag = StreamCoreWire.DeriveSessionTag(context.SessionId);
+        _v3AnnouncementsRemaining = _cfg.EnableWireV3 && _v3Tag != 0 ? 8 : 0;
         _transport = transport;
         _ownsTransport = !leaveTransportOpen;
         _writeQueue = new ByteRingBuffer(_cfg.MaxSendBufferBytes);
@@ -433,7 +444,8 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
 
     private void BuildPendingReportLocked(long nowUs)
     {
-        _pendingReportLength = _receiver.BuildReport(_pendingReport);
+        byte version = _v3Tag != 0 && Volatile.Read(ref _peerSupportsV3) != 0 ? StreamCoreWire.Version3 : StreamCoreWire.Version;
+        _pendingReportLength = _receiver.BuildReport(_pendingReport, version, _v3Tag);
         if (_reportAuth.IsEnabled)
         {
             byte[]? authKey = _reportAuth.KeySnapshot;
@@ -484,12 +496,16 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         {
             int packetCount = 0;
             int reportLength = 0;
-            bool keepAlive = false;
+            int keepAliveLength = 0;
+            bool sendV3;
             _sendLengths.Clear();
             lock (_gate)
             {
                 if (_stopping != 0) break;
                 long nowUs = NowUs();
+                sendV3 = _cfg.EnableWireV3 && _v3Tag != 0 && Volatile.Read(ref _peerSupportsV3) != 0;
+                byte sendVersion = sendV3 ? StreamCoreWire.Version3 : StreamCoreWire.Version;
+                int headerBytes = sendV3 ? StreamCoreWire.CompactHeaderBytes : StreamCoreWire.HeaderBytes;
                 if (_cfg.LoopDrivenReports && !_reportPending && nowUs - _lastReportBuildUs >= (long)_cfg.ReportIntervalMs * 1000L)
                     BuildPendingReportLocked(nowUs);
                 _batch.Clear();
@@ -497,15 +513,15 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 _sender.CollectSendBatch(nowUs, collectMax, _batch);
                 foreach (OutgoingPacket packet in _batch)
                 {
-                    int length = StreamCoreWire.HeaderBytes + packet.PayloadLength;
+                    int length = headerBytes + packet.PayloadLength;
                     if (_batchIo is not null)
                     {
                         // Batch path: build the wire packet directly in its native send slot (no staging copy).
-                        _sender.WritePacket(packet, _batchIo.SendSlot(packetCount, length));
+                        _sender.WritePacket(packet, _batchIo.SendSlot(packetCount, length), sendVersion, _v3Tag);
                     }
                     else
                     {
-                        _sender.WritePacket(packet, _sendBuffer.AsSpan(packetCount * _cfg.PacketWireBytes, _cfg.PacketWireBytes));
+                        _sender.WritePacket(packet, _sendBuffer.AsSpan(packetCount * _cfg.PacketWireBytes, _cfg.PacketWireBytes), sendVersion, _v3Tag);
                         _sendLengths.Add(length);
                     }
                     packetCount++;
@@ -516,15 +532,38 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                     _pendingReport.AsSpan(0, reportLength).CopyTo(_sendReportBuffer);
                     _reportPending = false;
                 }
-                if (_keepAlivePending)
+                // v3 capability announcement: v2 KeepAlive frames with a reserved sequence value. Old v2 peers accept
+                // and ignore them (KeepAlive never validates Seq); new peers switch their send direction to v3. Each
+                // side announces independently until it hears the peer, spaced >= 20 ms, and receivers accept both
+                // versions forever, so a lost announcement only costs compact framing in one direction.
+                bool needAnnounce = _v3Tag != 0 && Volatile.Read(ref _peerSupportsV3) == 0 && _v3AnnouncementsRemaining > 0
+                    && (_lastV3AnnounceUs == 0 || nowUs - _lastV3AnnounceUs >= 20_000);
+                if (_keepAlivePending || needAnnounce)
                 {
-                    _keepAlivePending = false;
-                    WireFormat.WriteHeader(_keepAliveBuffer, StreamCorePacketKind.KeepAlive, _context, 0, 0, ++_keepAliveSeq, 0, 0, 0, 0, 0);
-                    if (_pendingWarmupPackets > 0) { _pendingWarmupPackets--; _warmupPacketsSent++; }
-                    else _keepAlivePacketsSent++;
-                    keepAlive = true;
+                    if (needAnnounce)
+                    {
+                        _lastV3AnnounceUs = nowUs;
+                        _v3AnnouncementsRemaining--;
+                        WireFormat.WriteHeader(_keepAliveBuffer, StreamCorePacketKind.KeepAlive, _context, 0, 0, StreamCoreWire.V3AnnounceSequence, 0, 0, 0, 0, 0);
+                        keepAliveLength = StreamCoreWire.HeaderBytes;
+                        if (_keepAlivePending)
+                        {
+                            _keepAlivePending = false;
+                            if (_pendingWarmupPackets > 0) _pendingWarmupPackets--;
+                        }
+                    }
+                    else
+                    {
+                        _keepAlivePending = false;
+                        WireFormat.WriteHeaderForVersion(_keepAliveBuffer, sendVersion, StreamCorePacketKind.KeepAlive, _context, _v3Tag, 0, 0, ++_keepAliveSeq, 0, 0, 0, 0, 0);
+                        keepAliveLength = headerBytes;
+                        if (_pendingWarmupPackets > 0) { _pendingWarmupPackets--; _warmupPacketsSent++; }
+                        else _keepAlivePacketsSent++;
+                    }
                 }
             }
+            bool keepAlive = keepAliveLength > 0;
+            if (sendV3 && packetCount > 0) Interlocked.Add(ref _v3PacketsSent, packetCount);
             bool any = packetCount > 0 || reportLength > 0 || keepAlive;
             if (any)
             {
@@ -537,7 +576,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                         if (reportLength > 0)
                             _sendReportBuffer.AsSpan(0, reportLength).CopyTo(_batchIo.SendSlot(slot++, reportLength));
                         if (keepAlive)
-                            _keepAliveBuffer.AsSpan(0, StreamCoreWire.HeaderBytes).CopyTo(_batchIo.SendSlot(slot++, StreamCoreWire.HeaderBytes));
+                            _keepAliveBuffer.AsSpan(0, keepAliveLength).CopyTo(_batchIo.SendSlot(slot++, keepAliveLength));
                         int totalSlots = slot;
                         int sentSlots;
                         int sentDatagrams;
@@ -578,7 +617,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                         }
                         if (keepAlive)
                         {
-                            SendDatagram(_keepAliveBuffer.AsSpan(0, StreamCoreWire.HeaderBytes));
+                            SendDatagram(_keepAliveBuffer.AsSpan(0, keepAliveLength));
                             Interlocked.Increment(ref _datagramsSent);
                         }
                     }
@@ -846,23 +885,48 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
 
     private void HandleDatagram(ReadOnlySpan<byte> datagram)
     {
-        if (datagram.Length < StreamCoreWire.HeaderBytes) { Interlocked.Increment(ref _invalidPackets); return; }
+        if (datagram.Length < StreamCoreWire.CompactHeaderBytes) { Interlocked.Increment(ref _invalidPackets); return; }
         if (datagram[0] != (byte)'T' || datagram[1] != (byte)'S') { Interlocked.Increment(ref _invalidPackets); return; }
-        if (datagram[2] != StreamCoreWire.Version) { Interlocked.Increment(ref _rejectedVersion); return; }
+        byte version = datagram[2];
+        if (version != StreamCoreWire.Version && version != StreamCoreWire.Version3) { Interlocked.Increment(ref _rejectedVersion); return; }
+        if (version == StreamCoreWire.Version && datagram.Length < StreamCoreWire.HeaderBytes) { Interlocked.Increment(ref _invalidPackets); return; }
         if (!WireFormat.TryParseHeader(datagram, out PacketHeader header)) { Interlocked.Increment(ref _invalidPackets); return; }
         if (header.Kind is StreamCorePacketKind.Hello or StreamCorePacketKind.Retry or StreamCorePacketKind.Accept)
         {
             Interlocked.Increment(ref _handshakeIgnored);
             return;
         }
-        if (header.SessionId != _context.SessionId) { Interlocked.Increment(ref _rejectedForeign); return; }
-        if (header.Direction != _context.PeerRole) { Interlocked.Increment(ref _rejectedWrongDirection); return; }
+        if (header.Version == StreamCoreWire.Version3)
+        {
+            if (_v3Tag == 0 || header.SessionTag != _v3Tag) { Interlocked.Increment(ref _rejectedForeign); return; }
+            // v3 has no direction byte: the remote-endpoint + derived-tag session binding supplies the peer role.
+            header.Direction = _context.PeerRole;
+            Interlocked.Increment(ref _v3PacketsReceived);
+            // Receiving any valid v3 frame proves the peer speaks v3; switch our send direction without waiting for
+            // its announcement (which may have been lost or queued behind data).
+            if (_cfg.EnableWireV3)
+            {
+                Volatile.Write(ref _peerSupportsV3, 1);
+                Interlocked.Exchange(ref _v3AnnouncementsRemaining, 0);
+            }
+        }
+        else
+        {
+            if (header.SessionId != _context.SessionId) { Interlocked.Increment(ref _rejectedForeign); return; }
+            if (header.Direction != _context.PeerRole) { Interlocked.Increment(ref _rejectedWrongDirection); return; }
+        }
         if (header.Kind == StreamCorePacketKind.KeepAlive)
         {
             if (header.PayloadLength != 0 || header.Flags != 0 || header.BlockId != 0 || header.Aux != 0 || header.Index != 0 || header.DataCount != 0 || header.BaseParityRows != 0)
             {
                 Interlocked.Increment(ref _invalidPackets);
                 return;
+            }
+            if (header.Version == StreamCoreWire.Version && header.Seq == StreamCoreWire.V3AnnounceSequence && _v3Tag != 0 && _cfg.EnableWireV3)
+            {
+                Volatile.Write(ref _peerSupportsV3, 1);
+                Interlocked.Exchange(ref _v3AnnouncementsRemaining, 0);
+                SignalSend();
             }
             Interlocked.Increment(ref _keepAlivePacketsReceived);
             return;
@@ -985,6 +1049,9 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 PlanCacheCount = _receiver.PlanCacheCount,
                 ReportAuthenticationEnabled = _reportAuth.IsEnabled,
                 ReportAuthenticationFailures = _sender.ReportAuthenticationFailures,
+                PeerSupportsWireV3 = Volatile.Read(ref _peerSupportsV3) != 0,
+                V3PacketsSent = Interlocked.Read(ref _v3PacketsSent),
+                V3PacketsReceived = Interlocked.Read(ref _v3PacketsReceived),
             };
         }
     }

@@ -28,7 +28,7 @@ public sealed class StreamCoreUdpDemuxTests
         byte[] badMagic = (byte[])valid.Clone();
         badMagic[0] = (byte)'X';
         byte[] badVersion = (byte[])valid.Clone();
-        badVersion[2] = (byte)(StreamCoreWire.Version + 1);
+        badVersion[2] = (byte)(StreamCoreWire.Version3 + 1);
         byte[] badKind = (byte[])valid.Clone();
         badKind[3] = 0x7F;
         byte[] badDirection = (byte[])valid.Clone();

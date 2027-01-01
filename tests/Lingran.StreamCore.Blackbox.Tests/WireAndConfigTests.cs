@@ -205,7 +205,8 @@ public sealed class WireAndConfigTests
         Assert.Equal(512, config.WindowBlocks);
         Assert.Equal(32L << 20, config.FlowWindowBytes);
         Assert.Equal(28, config.TotalParityRows);
-        Assert.Equal(8, config.InitialBaseParityRows);
+        // 2% initial loss with half the 0.30 block-failure target: the binomial tail for K=64 reaches <=0.15 at 2 rows.
+        Assert.Equal(2, config.InitialBaseParityRows);
         Assert.Equal(1408, config.Stride);
         Assert.Equal(1440, config.PacketWireBytes);
         Assert.Equal(28, config.IpUdpHeaderBytes);
@@ -215,8 +216,8 @@ public sealed class WireAndConfigTests
         Assert.Equal(10, config.TailFlushMs);
         Assert.Equal(20, config.KeepAliveIntervalMs);
         Assert.Equal(2000, config.CloseTimeoutMs);
-        Assert.Equal(8192, config.RepairBytesPerReport);
-        Assert.Equal(8 << 20, config.RepairBytesPerSecond);
+        Assert.Equal(32 << 10, config.RepairBytesPerReport);
+        Assert.Equal(32 << 20, config.RepairBytesPerSecond);
         Assert.Equal(2 << 20, config.MaxRepairQueueBytes);
         Assert.Equal(1024, config.MaxRepairQueueItems);
     }

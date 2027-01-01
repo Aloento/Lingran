@@ -16,6 +16,9 @@ internal struct PacketHeader
     public byte Flags;
     public StreamCoreSessionId SessionId;
     public StreamCoreRole Direction;
+    public byte Version;
+    public int HeaderLength;
+    public ulong SessionTag;
 }
 
 internal struct ReportEntry
@@ -41,20 +44,25 @@ internal struct ReportData
     public byte Flags;
 }
 
-/// <summary>Wire v2 header/report codec. See public StreamCoreWire constants for the 40-byte layout.</summary>
+/// <summary>Wire v2/v3 header and report codec. v2 is the 40-byte header (full 16-byte session id, handshake and
+/// fallback); v3 is the 27-byte compact header (8-byte derived session tag, no direction/length fields: the payload
+/// length is the datagram length minus the compact header). REPORT flags move into the aux field for v3.</summary>
 internal static class WireFormat
 {
     public const byte FlagEndAcknowledged = StreamCoreWire.FlagEndAcknowledged;
     public const byte FlagReportAuthenticated = StreamCoreWire.FlagReportAuthenticated;
     public const byte EntryFlagGap = StreamCoreWire.EntryFlagGap;
     public const int HeaderBytes = StreamCoreWire.HeaderBytes;
+    public const int CompactHeaderBytes = StreamCoreWire.CompactHeaderBytes;
+    public const byte Version = StreamCoreWire.Version;
+    public const byte Version3 = StreamCoreWire.Version3;
     public const int ReportFixedBytes = StreamCoreWire.ReportFixedBytes;
     public const int ReportEntryBytes = StreamCoreWire.ReportEntryBytes;
     public const int MaxReportEntries = StreamCoreWire.MaxReportEntries;
     public const int ReportHeaderTotalBytes = HeaderBytes + ReportFixedBytes;
-    public const int WireMaxSymbolBytes = 1400;
+    public const int WireMaxSymbolBytes = StreamCoreWire.WireMaxSymbolBytes;
 
-    public static int ReportLength(int entryCount) => StreamCoreWire.ReportLength(entryCount);
+    public static int ReportLength(int entryCount, byte version = Version) => (version == Version3 ? CompactHeaderBytes : HeaderBytes) + ReportFixedBytes + entryCount * ReportEntryBytes;
 
     public static bool IsKnownKind(byte kind) => kind is (byte)StreamCorePacketKind.Data or (byte)StreamCorePacketKind.Parity
         or (byte)StreamCorePacketKind.Report or (byte)StreamCorePacketKind.RepairData or (byte)StreamCorePacketKind.End
@@ -81,8 +89,50 @@ internal static class WireFormat
         destination[39] = baseParityRows;
     }
 
+    /// <summary>Writes the 27-byte compact v3 header. Data/Parity/RepairData/End/KeepAlive/Report only; the payload
+    /// length is implicit in the datagram length. REPORT flags are stored in the low byte of aux (other kinds carry
+    /// flags = 0). Index/dataCount/baseParityRows must fit in one byte (index &lt; 256, dataCount/baseParityRows &lt; 256).</summary>
+    public static void WriteCompactHeader(Span<byte> destination, StreamCorePacketKind kind, ulong sessionTag, byte flags,
+        uint seq, uint blockId, uint aux, ushort index, byte dataCount, byte baseParityRows)
+    {
+        if (destination.Length < CompactHeaderBytes) throw new ArgumentException("Destination too small.", nameof(destination));
+        if (kind is StreamCorePacketKind.Hello or StreamCorePacketKind.Retry or StreamCorePacketKind.Accept) throw new ArgumentException("Handshake frames are always wire v2.", nameof(kind));
+        if (sessionTag == 0) throw new ArgumentException("Session tag must not be zero.", nameof(sessionTag));
+        if (index > byte.MaxValue) throw new ArgumentOutOfRangeException(nameof(index));
+        if (kind == StreamCorePacketKind.Report)
+        {
+            if (aux != 0) throw new ArgumentException("REPORT aux must be zero in v3 (flags travel there).", nameof(aux));
+            aux = flags;
+        }
+        else if (flags != 0)
+        {
+            throw new ArgumentException("Only REPORT frames carry flags.", nameof(flags));
+        }
+        destination[0] = (byte)'T';
+        destination[1] = (byte)'S';
+        destination[2] = Version3;
+        destination[3] = (byte)kind;
+        BinaryPrimitives.WriteUInt64BigEndian(destination.Slice(4, 8), sessionTag);
+        BinaryPrimitives.WriteUInt32LittleEndian(destination.Slice(12, 4), seq);
+        BinaryPrimitives.WriteUInt32LittleEndian(destination.Slice(16, 4), blockId);
+        BinaryPrimitives.WriteUInt32LittleEndian(destination.Slice(20, 4), aux);
+        destination[24] = (byte)index;
+        destination[25] = dataCount;
+        destination[26] = baseParityRows;
+    }
+
+    public static void WriteHeaderForVersion(Span<byte> destination, byte version, StreamCorePacketKind kind, StreamCoreSessionContext context,
+        ulong sessionTag, byte flags, ushort payloadLength, uint seq, uint blockId, uint aux, ushort index, byte dataCount, byte baseParityRows)
+    {
+        if (version == Version3)
+            WriteCompactHeader(destination, kind, sessionTag, flags, seq, blockId, aux, index, dataCount, baseParityRows);
+        else
+            WriteHeader(destination, kind, context, flags, payloadLength, seq, blockId, aux, index, dataCount, baseParityRows);
+    }
+
     public static bool TryParseHeader(ReadOnlySpan<byte> packet, out PacketHeader header)
     {
+        if (packet.Length >= 3 && packet[2] == Version3) return TryParseCompactHeader(packet, out header);
         header = default;
         if (packet.Length < HeaderBytes) return false;
         if (packet[0] != (byte)'T' || packet[1] != (byte)'S' || packet[2] != StreamCoreWire.Version) return false;
@@ -105,18 +155,78 @@ internal static class WireFormat
             Flags = packet[21],
             SessionId = new StreamCoreSessionId(packet.Slice(4, 16)),
             Direction = (StreamCoreRole)direction,
+            Version = Version,
+            HeaderLength = HeaderBytes,
         };
         return true;
     }
 
-    public static void WriteReportFixed(Span<byte> report, int entryCount, StreamCoreSessionContext context, byte flags,
-        uint reportSeq, uint largestPacketSeq, uint receivedPackets, uint deliveredBlockId, ulong deliveredAppBytes)
+    /// <summary>Parses a compact v3 packet header. Does not validate the session tag against a session (callers do),
+    /// only rejects zero tags, unknown/handshake kinds and malformed field widths.</summary>
+    public static bool TryParseCompactHeader(ReadOnlySpan<byte> packet, out PacketHeader header)
     {
-        if (report.Length != ReportLength(entryCount)) throw new ArgumentException("Report buffer size does not match entry count.", nameof(report));
+        header = default;
+        if (packet.Length < CompactHeaderBytes) return false;
+        if (packet[0] != (byte)'T' || packet[1] != (byte)'S' || packet[2] != Version3) return false;
+        byte kind = packet[3];
+        if (!IsKnownKind(kind)) return false;
+        if (kind is (byte)StreamCorePacketKind.Hello or (byte)StreamCorePacketKind.Retry or (byte)StreamCorePacketKind.Accept) return false;
+        ulong tag = BinaryPrimitives.ReadUInt64BigEndian(packet.Slice(4, 8));
+        if (tag == 0) return false;
+        int payloadLength = packet.Length - CompactHeaderBytes;
+        if (payloadLength > ushort.MaxValue) return false;
+        uint rawAux = BinaryPrimitives.ReadUInt32LittleEndian(packet.Slice(20, 4));
+        byte flags = 0;
+        uint aux = rawAux;
+        if (kind == (byte)StreamCorePacketKind.Report)
+        {
+            if (rawAux > byte.MaxValue) return false;
+            flags = (byte)rawAux;
+            aux = 0;
+        }
+        header = new PacketHeader
+        {
+            Kind = (StreamCorePacketKind)kind,
+            DataCount = packet[25],
+            PayloadLength = (ushort)payloadLength,
+            Seq = BinaryPrimitives.ReadUInt32LittleEndian(packet.Slice(12, 4)),
+            BlockId = BinaryPrimitives.ReadUInt32LittleEndian(packet.Slice(16, 4)),
+            Aux = aux,
+            Index = packet[24],
+            BaseParityRows = packet[26],
+            Flags = flags,
+            SessionTag = tag,
+            Version = Version3,
+            HeaderLength = CompactHeaderBytes,
+        };
+        return true;
+    }
+
+    /// <summary>Returns true when a REPORT frame (v2 or v3) carries the authenticated flag.</summary>
+    public static bool IsReportAuthenticatedFlagged(ReadOnlySpan<byte> packet)
+    {
+        if (packet.Length >= 3 && packet[2] == Version3)
+            return packet.Length >= CompactHeaderBytes && (packet[20] & FlagReportAuthenticated) != 0;
+        return packet.Length >= 22 && (packet[21] & FlagReportAuthenticated) != 0;
+    }
+
+    private static int ReportHeaderLength(ReadOnlySpan<byte> report) => report.Length >= 3 && report[2] == Version3 ? CompactHeaderBytes : HeaderBytes;
+    private static int ReportEntryCount(ReadOnlySpan<byte> report) => report.Length >= 3 && report[2] == Version3 ? report[25] : report[38];
+
+    public static void WriteReportFixed(Span<byte> report, int entryCount, StreamCoreSessionContext context, byte flags,
+        uint reportSeq, uint largestPacketSeq, uint receivedPackets, uint deliveredBlockId, ulong deliveredAppBytes,
+        byte version = Version, ulong sessionTag = 0)
+    {
+        int headerLength = version == Version3 ? CompactHeaderBytes : HeaderBytes;
+        int length = headerLength + ReportFixedBytes + entryCount * ReportEntryBytes;
+        if (report.Length != length) throw new ArgumentException("Report buffer size does not match entry count.", nameof(report));
         if (entryCount < 0 || entryCount > MaxReportEntries) throw new ArgumentOutOfRangeException(nameof(entryCount));
-        WriteHeader(report, StreamCorePacketKind.Report, context, flags, (ushort)(ReportFixedBytes + entryCount * ReportEntryBytes), reportSeq,
-            largestPacketSeq, 0, 0, (byte)entryCount, 0);
-        Span<byte> body = report.Slice(HeaderBytes);
+        if (version == Version3)
+            WriteCompactHeader(report, StreamCorePacketKind.Report, sessionTag, flags, reportSeq, largestPacketSeq, 0, 0, (byte)entryCount, 0);
+        else
+            WriteHeader(report, StreamCorePacketKind.Report, context, flags, (ushort)(ReportFixedBytes + entryCount * ReportEntryBytes), reportSeq,
+                largestPacketSeq, 0, 0, (byte)entryCount, 0);
+        Span<byte> body = report.Slice(headerLength);
         BinaryPrimitives.WriteUInt32LittleEndian(body.Slice(0, 4), receivedPackets);
         BinaryPrimitives.WriteUInt32LittleEndian(body.Slice(4, 4), deliveredBlockId);
         BinaryPrimitives.WriteUInt64LittleEndian(body.Slice(8, 8), deliveredAppBytes);
@@ -125,8 +235,8 @@ internal static class WireFormat
 
     public static void WriteReportEntry(Span<byte> report, int entryIndex, in ReportEntry entry)
     {
-        if (entryIndex < 0 || entryIndex >= report[38]) throw new ArgumentOutOfRangeException(nameof(entryIndex));
-        int offset = ReportHeaderTotalBytes + entryIndex * ReportEntryBytes;
+        if (entryIndex < 0 || entryIndex >= ReportEntryCount(report)) throw new ArgumentOutOfRangeException(nameof(entryIndex));
+        int offset = ReportHeaderLength(report) + ReportFixedBytes + entryIndex * ReportEntryBytes;
         BinaryPrimitives.WriteUInt32LittleEndian(report.Slice(offset, 4), entry.BlockId);
         report[offset + 4] = entry.DataCount;
         report[offset + 5] = entry.ReceivedData;
@@ -139,9 +249,9 @@ internal static class WireFormat
 
     public static ReportEntry ReadReportEntry(ReadOnlySpan<byte> packet, int entryIndex)
     {
-        int count = packet[38];
+        int count = ReportEntryCount(packet);
         if (entryIndex < 0 || entryIndex >= count) throw new ArgumentOutOfRangeException(nameof(entryIndex));
-        int offset = ReportHeaderTotalBytes + entryIndex * ReportEntryBytes;
+        int offset = ReportHeaderLength(packet) + ReportFixedBytes + entryIndex * ReportEntryBytes;
         return new ReportEntry
         {
             BlockId = BinaryPrimitives.ReadUInt32LittleEndian(packet.Slice(offset, 4)),
@@ -155,7 +265,7 @@ internal static class WireFormat
         };
     }
 
-    /// <summary>Parses and structurally validates a REPORT: header, flags, exact length, every entry's masks/counters/metadata.</summary>
+    /// <summary>Parses and structurally validates a v2 or v3 REPORT: header, flags, exact length, every entry's masks/counters/metadata.</summary>
     public static bool TryParseReport(ReadOnlySpan<byte> packet, out ReportData report)
     {
         report = default;
@@ -168,7 +278,7 @@ internal static class WireFormat
         if (entryCount > MaxReportEntries) return false;
         int expectedPayload = ReportFixedBytes + entryCount * ReportEntryBytes + (authenticated ? StreamCoreWire.ReportAuthTagBytes : 0);
         if (header.PayloadLength != expectedPayload) return false;
-        ReadOnlySpan<byte> body = packet.Slice(HeaderBytes);
+        ReadOnlySpan<byte> body = packet.Slice(header.HeaderLength);
         if (BinaryPrimitives.ReadUInt32LittleEndian(body.Slice(16, 4)) != 0) return false;
         uint previousBlockId = 0;
         bool havePrevious = false;
