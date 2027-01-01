@@ -50,6 +50,7 @@ public static class WeakNetBench
         public double FlowWindowRttFactor = 1.25;
         public int FlowWindowMinKiB = 0;
         public int TailFlushMs = 1;
+        public int TimelineMs = 0;
         public int BurstPackets = 128;
         public string JsonOut = "";
         public ulong Seed = 1;
@@ -105,6 +106,7 @@ public static class WeakNetBench
                 case "--flow-window-factor": o.FlowWindowRttFactor = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--flow-window-min-kib": o.FlowWindowMinKiB = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--tail-flush-ms": o.TailFlushMs = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--timeline-ms": o.TimelineMs = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--burst-packets": o.BurstPackets = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--floor-mbps": o.FloorMbps = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--bbr-rtt-alarm-ms": o.BbrRttAlarmMs = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
@@ -612,6 +614,55 @@ public static class WeakNetBench
         });
 
         var transfer = Task.WhenAll(writer, reader);
+        List<object>? timeline = null;
+        Task? timelineTask = null;
+        if (o.TimelineMs > 0)
+        {
+            timeline = new List<object>();
+            long timelineStartTick = Stopwatch.GetTimestamp();
+            int timelineMs = o.TimelineMs;
+            timelineTask = Task.Run(async () =>
+            {
+                while (!transfer.IsCompleted)
+                {
+                    await Task.Delay(timelineMs).ConfigureAwait(false);
+                    if (transfer.IsCompleted) break;
+                    try
+                    {
+                        StreamCoreSessionStats cs = client.GetStats();
+                        StreamCoreSessionStats ss = server.GetStats();
+                        double elapsedMs = (Stopwatch.GetTimestamp() - timelineStartTick) * 1000.0 / freq;
+                        lock (timeline)
+                        {
+                            timeline.Add(new
+                            {
+                                tMs = elapsedMs,
+                                readBytes = read,
+                                appBytesSent = cs.AppBytesSent,
+                                largestSeq = cs.DatagramsSent,
+                                lossEwma = cs.AdaptiveLossEwma,
+                                baseRows = cs.CurrentBaseParityRows,
+                                extraRowsSent = cs.ExtraRepairRowsSent,
+                                harqSent = cs.HarqRepairPacketsSent,
+                                repairQueueBytes = cs.RepairQueueBytes,
+                                repairQueueHighWatermark = cs.RepairQueueHighWatermarkBytes,
+                                srttMs = cs.ControlSrttMs,
+                                serverPackets = ss.DatagramsReceived,
+                                serverBlocks = ss.BlocksReceived,
+                                serverDirect = ss.BlocksCompletedDirect,
+                                serverFec = ss.BlocksRecoveredWithFec,
+                                serverDecodeFailures = ss.DecodeFailures,
+                                serverAppBytes = ss.AppBytesReceived,
+                                serverExtraRepairPackets = ss.ExtraRepairPacketsReceived,
+                                serverHarqRepairPackets = ss.HarqRepairPacketsReceived,
+                            });
+                        }
+                    }
+                    catch (ObjectDisposedException) { break; }
+                    catch (InvalidOperationException) { break; }
+                }
+            });
+        }
         Task finished = await Task.WhenAny(transfer, Task.Delay(TimeSpan.FromSeconds(o.TimeoutSeconds))).ConfigureAwait(false);
         bool timedOut = finished != transfer;
         if (timedOut)
@@ -669,6 +720,12 @@ public static class WeakNetBench
                 threadCpuMeasured += delta;
             }
         }
+        object[]? timelineSnapshot = null;
+        if (timeline is not null)
+        {
+            await Task.WhenAny(timelineTask!, Task.Delay(250)).ConfigureAwait(false);
+            lock (timeline) timelineSnapshot = timeline.ToArray();
+        }
         return new
         {
             run = runIndex,
@@ -692,6 +749,7 @@ public static class WeakNetBench
             allocBytesPerGiB = windowBytes > 0 ? (allocEnd - allocStart) / (double)windowBytes : 0.0,
             threadCpuSeconds = threadCpu,
             threadCpuMeasuredSeconds = threadCpuMeasured,
+            timeline = timelineSnapshot,
             latencyP50Ms = p50,
             latencyP95Ms = p95,
             latencyMaxMs = max,
