@@ -103,6 +103,17 @@ public interface IClientHostDirectTcpExit : IAsyncDisposable
 }
 
 /// <summary>
+/// Optional readiness probe implemented by a direct exit whose StartAsync only validates local state
+/// (for example the per-flow StreamCoreV1 exit). The composite adapter calls this after StartAsync for
+/// initial carrier start and recovery attempts; true means the real transport handshake/admission
+/// succeeded and the exit may serve new flows. A false result never replays or migrates existing flows.
+/// </summary>
+public interface IClientHostDirectTcpExitProbe
+{
+    ValueTask<bool> ProbeAsync(TimeSpan timeout, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// Optional UDP capability implemented by a direct exit that can open best-effort UDP associations
 /// (for example QUIC-STREAM/1 with RFC 9221 DATAGRAM negotiated). ClientHost consults it only after
 /// the same plan, policy and runtime-health checks as TCP flows.

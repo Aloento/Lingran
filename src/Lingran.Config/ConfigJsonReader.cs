@@ -899,27 +899,19 @@ internal static class ConfigJsonReader
         if (fields is null)
             return null;
 
-        var profile = QuicStreamProfile.LegacyV0;
+        var profile = QuicStreamProfile.StreamCoreV1;
         var tlsBackend = QuicStreamTlsBackend.Auto;
-        var tcpFallback = false;
+        bool? tcpFallback = null;
         var bind = string.Empty;
         var port = 0;
         var tokenStoreDirectory = string.Empty;
         var allow = ImmutableArray<ExitAllowRuleConfig>.Empty;
-        ServerQuicStreamUdpExitConfig? udpExit = null;
-        var fec = new QuicStreamFecConfig();
-        var udpFec = new QuicStreamUdpFecConfig();
         var hasBind = false;
         var hasPort = false;
         var hasTokenStoreDirectory = false;
         var hasAllow = false;
-        var streamReceiveWindowBytes = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
-        var streamReceiveBufferBytes = ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
         var tlsTcpFlowWindowBytes = ConfigDefaults.TlsTcpFlowWindowBytes;
-        var connectionFlowControlWindowBytes = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
         long receiveWindowBudgetBytes = ConfigDefaults.QuicStreamReceiveWindowBudgetBytes;
-        QuicStreamCongestionControl? congestionControl = null;
-        double? bbrInflightGain = null;
         var maxConcurrentSessions = ConfigDefaults.QuicStreamMaxConcurrentSessions;
         var maxConcurrentFlowsPerConnection = ConfigDefaults.QuicStreamMaxConcurrentFlowsPerConnection;
         var maxConcurrentFlows = ConfigDefaults.QuicStreamMaxConcurrentFlows;
@@ -952,35 +944,11 @@ internal static class ConfigJsonReader
                     hasAllow = true;
                     allow = ReadExitAllowRules(field.Value, field.Path, bag);
                     break;
-                case "udpExit":
-                    udpExit = ReadServerQuicStreamUdpExit(field.Value, field.Path, bag);
-                    break;
-                case "fec":
-                    fec = ReadQuicStreamFec(field.Value, field.Path, bag) ?? fec;
-                    break;
-                case "udpFec":
-                    udpFec = ReadQuicStreamUdpFec(field.Value, field.Path, bag) ?? udpFec;
-                    break;
-                case "streamReceiveWindowBytes":
-                    streamReceiveWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
-                    break;
-                case "streamReceiveBufferBytes":
-                    streamReceiveBufferBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
-                    break;
                 case "tlsTcpFlowWindowBytes":
                     tlsTcpFlowWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.TlsTcpFlowWindowBytes;
                     break;
-                case "connectionFlowControlWindowBytes":
-                    connectionFlowControlWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
-                    break;
                 case "receiveWindowBudgetBytes":
                     receiveWindowBudgetBytes = ReadOptionalInt64(field, bag) ?? ConfigDefaults.QuicStreamReceiveWindowBudgetBytes;
-                    break;
-                case "congestionControl":
-                    congestionControl = ReadCongestionControl(field.Value, field.Path, bag);
-                    break;
-                case "bbrInflightGain":
-                    bbrInflightGain = ReadOptionalDouble(field, bag);
                     break;
                 case "maxConcurrentSessions":
                     maxConcurrentSessions = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamMaxConcurrentSessions;
@@ -1011,16 +979,8 @@ internal static class ConfigJsonReader
             Port = port,
             TokenStoreDirectory = tokenStoreDirectory,
             Allow = allow,
-            UdpExit = udpExit,
-            Fec = fec,
-            UdpFec = udpFec,
-            StreamReceiveWindowBytes = streamReceiveWindowBytes,
-            StreamReceiveBufferBytes = streamReceiveBufferBytes,
             TlsTcpFlowWindowBytes = tlsTcpFlowWindowBytes,
-            ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
             ReceiveWindowBudgetBytes = receiveWindowBudgetBytes,
-            CongestionControl = congestionControl ?? (profile == QuicStreamProfile.LegacyV0 ? QuicStreamCongestionControl.Bbr : QuicStreamCongestionControl.Cubic),
-            BbrInflightGain = bbrInflightGain,
             MaxConcurrentSessions = maxConcurrentSessions,
             MaxConcurrentFlowsPerConnection = maxConcurrentFlowsPerConnection,
             MaxConcurrentFlows = maxConcurrentFlows,
@@ -1033,22 +993,11 @@ internal static class ConfigJsonReader
         if (fields is null)
             return null;
 
-        var profile = QuicStreamProfile.LegacyV0;
+        var profile = QuicStreamProfile.StreamCoreV1;
         var tlsBackend = QuicStreamTlsBackend.Auto;
         var lookProfile = QuicStreamLookProfile.Default;
-        var streamReceiveWindowBytes = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
-        var streamReceiveBufferBytes = ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
         var tlsTcpFlowWindowBytes = ConfigDefaults.TlsTcpFlowWindowBytes;
-        var connectionFlowControlWindowBytes = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
-        QuicStreamCongestionControl? congestionControl = null;
-        double? bbrInflightGain = null;
-        var tcpFallback = false;
-        var enableDatagrams = false;
-        var fec = new QuicStreamFecConfig();
-        var udpFec = new QuicStreamUdpFecConfig();
-        var explicitStreamReceiveWindow = false;
-        var explicitStreamReceiveBuffer = false;
-        var explicitConnectionFlowControlWindow = false;
+        bool? tcpFallback = null;
         foreach (var field in fields)
         {
             switch (field.Name)
@@ -1062,50 +1011,16 @@ internal static class ConfigJsonReader
                 case "lookProfile":
                     lookProfile = ReadQuicStreamLookProfile(field.Value, field.Path, bag);
                     break;
-                case "streamReceiveWindowBytes":
-                    explicitStreamReceiveWindow = true;
-                    streamReceiveWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
-                    break;
-                case "streamReceiveBufferBytes":
-                    explicitStreamReceiveBuffer = true;
-                    streamReceiveBufferBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
-                    break;
                 case "tlsTcpFlowWindowBytes":
                     tlsTcpFlowWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.TlsTcpFlowWindowBytes;
                     break;
-                case "connectionFlowControlWindowBytes":
-                    explicitConnectionFlowControlWindow = true;
-                    connectionFlowControlWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
-                    break;
-                case "congestionControl":
-                    congestionControl = ReadCongestionControl(field.Value, field.Path, bag);
-                    break;
-                case "bbrInflightGain":
-                    bbrInflightGain = ReadOptionalDouble(field, bag);
-                    break;
                 case "tcpFallback":
                     tcpFallback = ReadBoolean(field.Value, field.Path, bag);
-                    break;
-                case "enableDatagrams":
-                    enableDatagrams = ReadBoolean(field.Value, field.Path, bag);
-                    break;
-                case "fec":
-                    fec = ReadQuicStreamFec(field.Value, field.Path, bag) ?? fec;
-                    break;
-                case "udpFec":
-                    udpFec = ReadQuicStreamUdpFec(field.Value, field.Path, bag) ?? udpFec;
                     break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
             }
-        }
-
-        if (lookProfile == QuicStreamLookProfile.U2Look)
-        {
-            if (explicitStreamReceiveWindow) bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".streamReceiveWindowBytes");
-            if (explicitStreamReceiveBuffer) bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".streamReceiveBufferBytes");
-            if (explicitConnectionFlowControlWindow) bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".connectionFlowControlWindowBytes");
         }
 
         return new ClientQuicStreamConfig
@@ -1113,220 +1028,9 @@ internal static class ConfigJsonReader
             Profile = profile,
             TlsBackend = tlsBackend,
             LookProfile = lookProfile,
-            StreamReceiveWindowBytes = streamReceiveWindowBytes,
-            StreamReceiveBufferBytes = streamReceiveBufferBytes,
             TlsTcpFlowWindowBytes = tlsTcpFlowWindowBytes,
-            ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
-            CongestionControl = congestionControl ?? (profile == QuicStreamProfile.LegacyV0 ? QuicStreamCongestionControl.Bbr : QuicStreamCongestionControl.Cubic),
-            BbrInflightGain = bbrInflightGain,
             TcpFallback = tcpFallback,
-            EnableDatagrams = enableDatagrams,
-            Fec = fec,
-            UdpFec = udpFec,
         };
-    }
-
-    private static QuicStreamFecConfig? ReadQuicStreamFec(JsonElement value, string path, DiagnosticBag bag)
-    {
-        var fields = ReadFields(value, path, bag);
-        if (fields is null)
-            return null;
-
-        var fec = new QuicStreamFecConfig();
-        foreach (var field in fields)
-        {
-            switch (field.Name)
-            {
-                case "enabled":
-                    fec = fec with { Enabled = ReadBoolean(field.Value, field.Path, bag) };
-                    break;
-                case "tcpFec":
-                    fec = fec with { TcpFec = ReadBoolean(field.Value, field.Path, bag) };
-                    break;
-                case "udpFec":
-                    fec = fec with { UdpFec = ReadBoolean(field.Value, field.Path, bag) };
-                    break;
-                case "maxBlockK":
-                    fec = fec with { MaxBlockK = ReadOptionalInt32(field, bag) ?? fec.MaxBlockK };
-                    break;
-                case "maxParityR":
-                    fec = fec with { MaxParityR = ReadOptionalInt32(field, bag) ?? fec.MaxParityR };
-                    break;
-                case "maxSymbolBytes":
-                    fec = fec with { MaxSymbolBytes = ReadOptionalInt32(field, bag) ?? fec.MaxSymbolBytes };
-                    break;
-                case "blockFlushMs":
-                    fec = fec with { BlockFlushMs = ReadOptionalInt32(field, bag) ?? fec.BlockFlushMs };
-                    break;
-                case "targetResidual":
-                    fec = fec with { TargetResidual = ReadOptionalDouble(field, bag) ?? fec.TargetResidual };
-                    break;
-                case "maxOverheadRatio":
-                    fec = fec with { MaxOverheadRatio = ReadOptionalDouble(field, bag) ?? fec.MaxOverheadRatio };
-                    break;
-                case "reportIntervalMs":
-                    fec = fec with { ReportIntervalMs = ReadOptionalInt32(field, bag) ?? fec.ReportIntervalMs };
-                    break;
-                case "harqEnabled":
-                    fec = fec with { HarqEnabled = ReadBoolean(field.Value, field.Path, bag) };
-                    break;
-                case "directRetransmitEnabled":
-                    fec = fec with { DirectRetransmitEnabled = ReadBoolean(field.Value, field.Path, bag) };
-                    break;
-                case "flowWindowBytes":
-                    fec = fec with { FlowWindowBytes = ReadOptionalInt32(field, bag) ?? fec.FlowWindowBytes };
-                    break;
-                case "connectionWindowBytes":
-                    fec = fec with { ConnectionWindowBytes = ReadOptionalInt32(field, bag) ?? fec.ConnectionWindowBytes };
-                    break;
-                case "maxBlocksAhead":
-                    fec = fec with { MaxBlocksAhead = ReadOptionalInt32(field, bag) ?? fec.MaxBlocksAhead };
-                    break;
-                case "allowPlainFallback":
-                    fec = fec with { AllowPlainFallback = ReadBoolean(field.Value, field.Path, bag) };
-                    break;
-                default:
-                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
-                    break;
-            }
-        }
-        return fec;
-    }
-
-    private static QuicStreamUdpFecConfig? ReadQuicStreamUdpFec(JsonElement value, string path, DiagnosticBag bag)
-    {
-        var fields = ReadFields(value, path, bag);
-        if (fields is null)
-            return null;
-
-        var udpFec = new QuicStreamUdpFecConfig();
-        foreach (var field in fields)
-        {
-            switch (field.Name)
-            {
-                case "enabled":
-                    udpFec = udpFec with { Enabled = ReadBoolean(field.Value, field.Path, bag) };
-                    break;
-                case "mode":
-                    udpFec = udpFec with { Mode = ReadQuicStreamUdpFecMode(field.Value, field.Path, bag) };
-                    break;
-                case "smallDatagramBytes":
-                    udpFec = udpFec with { SmallDatagramBytes = ReadOptionalInt32(field, bag) ?? udpFec.SmallDatagramBytes };
-                    break;
-                case "smallMaxPacketsPerSecond":
-                    udpFec = udpFec with { SmallMaxPacketsPerSecond = ReadOptionalInt32(field, bag) ?? udpFec.SmallMaxPacketsPerSecond };
-                    break;
-                case "tailMinLoss":
-                    udpFec = udpFec with { TailMinLoss = ReadOptionalDouble(field, bag) ?? udpFec.TailMinLoss };
-                    break;
-                case "allowPlainFallback":
-                    udpFec = udpFec with { AllowPlainFallback = ReadBoolean(field.Value, field.Path, bag) };
-                    break;
-                case "maxBlockK":
-                    udpFec = udpFec with { MaxBlockK = ReadOptionalInt32(field, bag) ?? udpFec.MaxBlockK };
-                    break;
-                case "maxParityR":
-                    udpFec = udpFec with { MaxParityR = ReadOptionalInt32(field, bag) ?? udpFec.MaxParityR };
-                    break;
-                case "maxSymbolBytes":
-                    udpFec = udpFec with { MaxSymbolBytes = ReadOptionalInt32(field, bag) ?? udpFec.MaxSymbolBytes };
-                    break;
-                case "blockFlushMs":
-                    udpFec = udpFec with { BlockFlushMs = ReadOptionalInt32(field, bag) ?? udpFec.BlockFlushMs };
-                    break;
-                case "targetResidual":
-                    udpFec = udpFec with { TargetResidual = ReadOptionalDouble(field, bag) ?? udpFec.TargetResidual };
-                    break;
-                case "maxOverheadRatio":
-                    udpFec = udpFec with { MaxOverheadRatio = ReadOptionalDouble(field, bag) ?? udpFec.MaxOverheadRatio };
-                    break;
-                case "reportIntervalMs":
-                    udpFec = udpFec with { ReportIntervalMs = ReadOptionalInt32(field, bag) ?? udpFec.ReportIntervalMs };
-                    break;
-                case "flowWindowBytes":
-                    udpFec = udpFec with { FlowWindowBytes = ReadOptionalInt32(field, bag) ?? udpFec.FlowWindowBytes };
-                    break;
-                case "connectionWindowBytes":
-                    udpFec = udpFec with { ConnectionWindowBytes = ReadOptionalInt32(field, bag) ?? udpFec.ConnectionWindowBytes };
-                    break;
-                case "maxBlocksAhead":
-                    udpFec = udpFec with { MaxBlocksAhead = ReadOptionalInt32(field, bag) ?? udpFec.MaxBlocksAhead };
-                    break;
-                default:
-                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
-                    break;
-            }
-        }
-        return udpFec;
-    }
-
-    private static QuicStreamUdpFecMode ReadQuicStreamUdpFecMode(JsonElement value, string path, DiagnosticBag bag)
-    {
-        if (value.ValueKind != JsonValueKind.String)
-        {
-            bag.Add(ConfigErrorCodes.InvalidType, path);
-            return QuicStreamUdpFecMode.Tail;
-        }
-        return value.GetString() switch
-        {
-            "tail" => QuicStreamUdpFecMode.Tail,
-            "block" => QuicStreamUdpFecMode.Block,
-            "both" => QuicStreamUdpFecMode.Both,
-            _ => AddInvalidEnum<QuicStreamUdpFecMode>(path, bag),
-        };
-    }
-
-    private static ServerQuicStreamUdpExitConfig? ReadServerQuicStreamUdpExit(JsonElement value, string path, DiagnosticBag bag)
-    {
-        var fields = ReadFields(value, path, bag);
-        if (fields is null)
-            return null;
-
-        var allow = ImmutableArray<ExitAllowRuleConfig>.Empty;
-        var socketReceiveBufferBytes = ConfigDefaults.UdpExitSocketReceiveBufferBytes;
-        var hasAllow = false;
-        foreach (var field in fields)
-        {
-            switch (field.Name)
-            {
-                case "allow":
-                    hasAllow = true;
-                    allow = ReadExitAllowRules(field.Value, field.Path, bag);
-                    break;
-                case "socketReceiveBufferBytes":
-                    socketReceiveBufferBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.UdpExitSocketReceiveBufferBytes;
-                    break;
-                default:
-                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
-                    break;
-            }
-        }
-
-        if (!hasAllow)
-            bag.Add(ConfigErrorCodes.MissingField, path + ".allow");
-
-        return new ServerQuicStreamUdpExitConfig { Allow = allow, SocketReceiveBufferBytes = socketReceiveBufferBytes };
-    }
-
-    private static QuicStreamCongestionControl ReadCongestionControl(JsonElement value, string path, DiagnosticBag bag)
-    {
-        if (value.ValueKind != JsonValueKind.String)
-        {
-            bag.Add(ConfigErrorCodes.InvalidType, path);
-            return QuicStreamCongestionControl.Cubic;
-        }
-        var parsed = value.GetString() switch
-        {
-            "cubic" => QuicStreamCongestionControl.Cubic,
-            "bbr" => QuicStreamCongestionControl.Bbr,
-            _ => (QuicStreamCongestionControl?)null,
-        };
-        if (parsed is null)
-        {
-            bag.Add(ConfigErrorCodes.InvalidEnum, path);
-            return QuicStreamCongestionControl.Cubic;
-        }
-        return parsed.Value;
     }
 
     private static QuicStreamProfile ReadQuicStreamProfile(JsonElement value, string path, DiagnosticBag bag)
@@ -1334,11 +1038,10 @@ internal static class ConfigJsonReader
         if (value.ValueKind != JsonValueKind.String)
         {
             bag.Add(ConfigErrorCodes.InvalidType, path);
-            return QuicStreamProfile.LegacyV0;
+            return QuicStreamProfile.StreamCoreV1;
         }
         var parsed = value.GetString() switch
         {
-            "legacyV0" => QuicStreamProfile.LegacyV0,
             "http3Exit" => QuicStreamProfile.Http3Exit,
             "streamCoreV1" => QuicStreamProfile.StreamCoreV1,
             "tlsTcpV1" => QuicStreamProfile.TlsTcpV1,
@@ -1347,7 +1050,7 @@ internal static class ConfigJsonReader
         if (parsed is null)
         {
             bag.Add(ConfigErrorCodes.InvalidEnum, path);
-            return QuicStreamProfile.LegacyV0;
+            return QuicStreamProfile.StreamCoreV1;
         }
         return parsed.Value;
     }

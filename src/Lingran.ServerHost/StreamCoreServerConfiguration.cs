@@ -13,6 +13,10 @@ internal sealed class StreamCoreServerSettings
     internal required IPAddress BindAddress { get; init; }
     internal required int Port { get; init; }
     internal required int MaxConcurrentFlows { get; init; }
+    internal int MaxConcurrentSessions { get; init; } = ConfigDefaults.QuicStreamMaxConcurrentSessions;
+    internal int MaxConcurrentFlowsPerConnection { get; init; } = ConfigDefaults.QuicStreamMaxConcurrentFlowsPerConnection;
+    internal int TlsTcpFlowWindowBytes { get; init; } = ConfigDefaults.TlsTcpFlowWindowBytes;
+    internal bool TlsTcpFallbackEnabled { get; init; }
     internal required BearerTokenService Authenticator { get; init; }
     internal required ITcpExitAuthorizer Authorizer { get; init; }
     internal required ITcpExitConnector Connector { get; init; }
@@ -79,25 +83,35 @@ internal static class StreamCoreServerConfiguration
             return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamTls12Conflict, "$.quicStream",
                 "StreamCoreV1 requires TLS 1.3; disable AllowTls12Compatibility or omit quicStream.");
         }
-        if (options.EnableQuicFec is not null || options.QuicFec is not null || options.UdpFec is not null)
+        if (configured.TcpFallback == false && configured.TlsTcpFlowWindowBytes != ConfigDefaults.TlsTcpFlowWindowBytes)
         {
-            return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream",
-                "QUIC-FEC/QUIC-UDP-FEC flags or overrides are not supported with the streamCoreV1 profile.");
+            return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.tlsTcpFlowWindowBytes",
+                "tlsTcpFlowWindowBytes is only consumed when streamCoreV1 TCP fallback is enabled.");
         }
-        if (configured.UdpExit is not null)
+        if (configured.MaxConcurrentSessions is < ConfigLimits.MinQuicStreamConcurrentSessions or > ConfigLimits.MaxQuicStreamConcurrentSessions)
         {
-            return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.udpExit",
-                "StreamCoreV1 has no UDP exit; quicStream.udpExit is not allowed.");
+            return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.maxConcurrentSessions",
+                "The StreamCoreV1 maxConcurrentSessions value is outside the supported range.");
         }
-        if (!Equals(configured.Fec, new QuicStreamFecConfig()))
+        if (configured.MaxConcurrentFlowsPerConnection is < ConfigLimits.MinQuicStreamFlowsPerConnection or > ConfigLimits.MaxQuicStreamFlowsPerConnection)
         {
-            return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.fec",
-                "StreamCoreV1 does not use QUIC-FEC/1; quicStream.fec must keep its defaults.");
+            return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.maxConcurrentFlowsPerConnection",
+                "The StreamCoreV1 maxConcurrentFlowsPerConnection value is outside the supported range.");
         }
-        if (!Equals(configured.UdpFec, new QuicStreamUdpFecConfig()))
+        if (configured.TcpFallbackEnabled)
         {
-            return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.udpFec",
-                "StreamCoreV1 does not use QUIC-UDP-FEC/1; quicStream.udpFec must keep its defaults.");
+            if (configured.TlsTcpFlowWindowBytes is < ConfigLimits.MinTlsTcpFlowWindowBytes or > ConfigLimits.MaxTlsTcpFlowWindowBytes)
+            {
+                return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.tlsTcpFlowWindowBytes",
+                    "The T1 fallback flow receive window must be in 4096..16777216 bytes.");
+            }
+            long effectiveFlows = Math.Min(configured.MaxConcurrentFlows, (long)configured.MaxConcurrentSessions * configured.MaxConcurrentFlowsPerConnection);
+            long t1Budget = Math.Min(configured.ReceiveWindowBudgetBytes, 256L * 1024 * 1024);
+            if (effectiveFlows * configured.TlsTcpFlowWindowBytes > t1Budget)
+            {
+                return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.receiveWindowBudgetBytes",
+                    "The T1 fallback flow receive-window budget is exceeded by max concurrent flows x tlsTcpFlowWindowBytes (T1 server budget is capped at 256 MiB).");
+            }
         }
         if (configured.Port is < 1 or > 65535)
         {
@@ -159,6 +173,10 @@ internal static class StreamCoreServerConfiguration
                 BindAddress = address,
                 Port = options.UseEphemeralPortsForTesting ? 0 : configured.Port,
                 MaxConcurrentFlows = configured.MaxConcurrentFlows,
+                MaxConcurrentSessions = configured.MaxConcurrentSessions,
+                MaxConcurrentFlowsPerConnection = configured.MaxConcurrentFlowsPerConnection,
+                TlsTcpFlowWindowBytes = configured.TlsTcpFlowWindowBytes,
+                TlsTcpFallbackEnabled = configured.TcpFallbackEnabled,
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
                 Connector = new SocketTcpExitConnector(),

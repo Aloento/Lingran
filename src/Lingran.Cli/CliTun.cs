@@ -15,7 +15,7 @@ internal sealed record CliTunPlan(
     string? WintunDllPath,
     CaptureConfiguration Capture);
 
-/// <summary>Test seam for composing the existing QUIC-STREAM/1 client host and the Windows TUN host.</summary>
+/// <summary>Test seam for composing the configured client host and the Windows TUN host.</summary>
 internal sealed class CliTunRuntime
 {
     internal static CliTunRuntime Live { get; } = new();

@@ -12,6 +12,8 @@ using Lingran.Exit;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Carrier;
 using Lingran.StreamCore.Security;
+using Lingran.TlsTcp;
+using Lingran.TlsTcp.Portable;
 using ServerHostType = Lingran.ServerHost.ServerHost;
 
 namespace Lingran.ServerHost;
@@ -179,16 +181,21 @@ internal sealed class StreamCoreCoverCertificateSource : IAsyncDisposable
 public sealed class StreamCoreServerHost : IAsyncDisposable
 {
     private readonly StreamCoreCoverCertificateSource _certificateSource;
+    private readonly TlsTcpServer? _tlsTcpFallback;
+    private readonly TlsTcpCoverCertificateSource? _tlsTcpCertificateSource;
     private readonly CancellationTokenSource _stopCts = new();
     private readonly Task _runTask;
     private int _disposed;
 
     private StreamCoreServerHost(
-        ServerHostType host, StreamCoreUdpServer udpServer, StreamCoreCoverCertificateSource certificateSource)
+        ServerHostType host, StreamCoreUdpServer udpServer, StreamCoreCoverCertificateSource certificateSource,
+        TlsTcpServer? tlsTcpFallback, TlsTcpCoverCertificateSource? tlsTcpCertificateSource)
     {
         Host = host;
         UdpServer = udpServer;
         _certificateSource = certificateSource;
+        _tlsTcpFallback = tlsTcpFallback;
+        _tlsTcpCertificateSource = tlsTcpCertificateSource;
         _runTask = udpServer.RunAsync(_stopCts.Token);
     }
 
@@ -200,6 +207,18 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
 
     /// <summary>The actual bound StreamCore UDP endpoint.</summary>
     public IPEndPoint TunnelEndpoint => UdpServer.LocalEndPoint;
+
+    /// <summary>Whether the T1/TLS-TCP fallback listener is enabled for this host.</summary>
+    public bool IsTlsTcpFallbackEnabled => _tlsTcpFallback is not null;
+
+    /// <summary>The T1/TLS-TCP fallback listener, or null when quicStream.tcpFallback=false.</summary>
+    public TlsTcpServer? TlsTcpFallbackServer => _tlsTcpFallback;
+
+    /// <summary>The actual bound T1/TLS-TCP fallback endpoint, or null when it is not enabled.</summary>
+    public IPEndPoint? TlsTcpFallbackEndpoint => _tlsTcpFallback?.LocalEndPoint;
+
+    /// <summary>Engine-owned T1 fallback listener and session counters, or null when it is not enabled.</summary>
+    public TlsTcpServerStats? GetTlsTcpFallbackStats() => _tlsTcpFallback?.GetStats();
 
     /// <summary>
     /// Lowercase SHA-256 fingerprint of the StreamCore certificate clone last selected for handshakes. After a cover
@@ -248,6 +267,8 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
         ServerHostType host = result.Host!;
         StreamCoreCoverCertificateSource? certificateSource = null;
         StreamCoreUdpServer? udpServer = null;
+        TlsTcpServer? tlsTcpFallback = null;
+        TlsTcpCoverCertificateSource? tlsTcpCertificateSource = null;
         try
         {
             await host.StartAsync(cancellationToken).ConfigureAwait(false);
@@ -268,10 +289,41 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                 MaxPendingPerIp = Math.Min(1024, Math.Max(16, settings.MaxConcurrentFlows)),
                 SessionHandler = processor.HandleAsync,
             });
-            return new StreamCoreServerHost(host, udpServer, certificateSource);
+            if (settings.TlsTcpFallbackEnabled)
+            {
+                tlsTcpCertificateSource = new TlsTcpCoverCertificateSource(host.CoverServer);
+                _ = await tlsTcpCertificateSource.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+                int numericPort = settings.Port == 0 ? udpServer.LocalEndPoint!.Port : settings.Port;
+                var tcpOptions = new TlsTcpServerOptions
+                {
+                    BindAddress = settings.BindAddress,
+                    Port = numericPort,
+                    MaxConcurrentSessions = settings.MaxConcurrentSessions,
+                    MaxConcurrentFlowsPerConnection = settings.MaxConcurrentFlowsPerConnection,
+                    MaxConcurrentFlows = settings.MaxConcurrentFlows,
+                    FlowReceiveWindowBytes = settings.TlsTcpFlowWindowBytes,
+                    HandshakeTimeout = settings.HandshakeTimeout,
+                    AdmissionTimeout = settings.AdmissionTimeout,
+                    ConnectTimeout = settings.ConnectTimeout,
+                    RelayBufferSize = 256 * 1024,
+                    CertificateProvider = async token => (await tlsTcpCertificateSource.GetCurrentAsync(token).ConfigureAwait(false)).Material,
+                    StreamFactory = hostOptions.TlsTcpStreamFactory ?? PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
+                };
+                tlsTcpFallback = new TlsTcpServer(tcpOptions, settings.Authenticator, settings.Authorizer, settings.Connector);
+                await tlsTcpFallback.StartAsync(cancellationToken).ConfigureAwait(false);
+            }
+            return new StreamCoreServerHost(host, udpServer, certificateSource, tlsTcpFallback, tlsTcpCertificateSource);
         }
         catch
         {
+            if (tlsTcpFallback is not null)
+            {
+                try { await tlsTcpFallback.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+            if (tlsTcpCertificateSource is not null)
+            {
+                try { await tlsTcpCertificateSource.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
             if (udpServer is not null)
             {
                 try { await udpServer.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
@@ -289,8 +341,16 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        var failures = new List<Exception>(4);
+        var failures = new List<Exception>(6);
         try { await _stopCts.CancelAsync().ConfigureAwait(false); } catch (Exception) { }
+        if (_tlsTcpFallback is not null)
+        {
+            try { await _tlsTcpFallback.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
+        }
+        if (_tlsTcpCertificateSource is not null)
+        {
+            try { await _tlsTcpCertificateSource.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
+        }
         try { await UdpServer.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
         try { await _runTask.ConfigureAwait(false); }
         catch (OperationCanceledException) { }

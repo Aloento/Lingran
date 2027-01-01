@@ -26,7 +26,7 @@ public sealed class CliDnsTests
         Assert.Equal(0, check.ExitCode);
         Assert.Equal("", check.StandardError);
         Assert.Contains("check-config: accepted", check.StandardOutput);
-        Assert.Contains("carrier: QUIC-STREAM/1", check.StandardOutput);
+        Assert.Contains("carrier: StreamCoreV1 + T1/TLS-TCP fallback (UDP unavailable)", check.StandardOutput);
         Assert.Contains("dns: custom in-process", check.StandardOutput);
         Assert.Equal(0, dnsServer.QueryCount);
         ClientHostTestData.AssertLoopbackPortAvailable(port);

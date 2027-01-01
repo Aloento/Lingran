@@ -4,7 +4,7 @@
     <AssemblyName>Lingran.QuicStreams</AssemblyName>
     <IsPackable>false</IsPackable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <Description>QUIC-STREAM/1 (ALPN ts1-quic-stream/1): one QUIC bidirectional stream per reliable TCP exit flow, with strict TLS 1.3, bearer admission, existing TcpExit policy/connector and no TS1 framing.</Description>
+    <Description>Explicit opt-in HTTP/3 cover/anti-detection exit profile (ALPN h3, platform HTTP/3 or managed u2Look) with strict TLS 1.3, bearer admission, existing TcpExit policy/connector. The former QUIC-STREAM/1 data plane and QUIC-FEC/QUIC-UDP-FEC profiles have been removed.</Description>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
@@ -13,15 +13,12 @@
     <ProjectReference Include="../Lingran.Config/Lingran.Config.csproj" />
     <ProjectReference Include="../Lingran.QuicLook/Lingran.QuicLook.csproj" />
     <ProjectReference Include="../Lingran.MsQuic/Lingran.MsQuic.csproj" />
-    <ProjectReference Include="../Meziantou.Framework.MsQuic/Meziantou.Framework.MsQuic.csproj" />
     <ProjectReference Include="../Lingran.MsQuic.Hosting/Lingran.MsQuic.Hosting.csproj" />
     <ProjectReference Include="../Lingran.Exit/Lingran.Exit.csproj" />
     <ProjectReference Include="../Lingran.Entry/Lingran.Entry.csproj" />
     <ProjectReference Include="../Lingran.ClientHost/Lingran.ClientHost.csproj" />
     <ProjectReference Include="../Lingran.Auth/Lingran.Auth.csproj" />
     <ProjectReference Include="../Lingran.Nodes/Lingran.Nodes.csproj" />
-    <ProjectReference Include="../Lingran.QuicFec/Lingran.QuicFec.csproj" />
-    <ProjectReference Include="../Lingran.TlsTcp/Lingran.TlsTcp.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Lingran.QuicStreams.Tests" />

@@ -102,11 +102,8 @@ public static class QuicStreamClientHostComposer
     {
         ArgumentNullException.ThrowIfNull(policySnapshot);
         bindings = Bind(plan, secrets, options);
-        if (options.Profile == Lingran.Config.QuicStreamProfile.Http3Exit
-            && options.LookProfile != Lingran.Config.QuicStreamLookProfile.U2Look)
+        if (options.LookProfile != Lingran.Config.QuicStreamLookProfile.U2Look)
             Http3NativeRuntime.EnsureSupported();
-        else if (options.Profile != Lingran.Config.QuicStreamProfile.Http3Exit)
-            MsQuicHostRuntime.EnsureSupported();
         return ClientHostType.Create(plan, policySnapshot, ExitsOf(bindings), secrets, hostOptions);
     }
 

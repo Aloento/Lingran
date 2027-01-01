@@ -47,23 +47,9 @@ public sealed class CliCommandLineTests
             (["check-config", "--config", "client.json", "--secret-file-root"], "--secret-file-root requires a non-empty directory path."),
             (["check-config", "--config", "client.json", "--secret-file-root", "a", "--secret-file-root", "b"], "--secret-file-root may be specified only once."),
             (["check-config", "--config", "client.json", "--check-secrets", "--check-secrets"], "--check-secrets may be specified only once."),
-            (["check-config", "--config", "client.json", "--quic-fec", "--quic-fec"], "--quic-fec may be specified only once."),
-            (["check-config", "--config", "client.json", "--no-quic-fec", "--no-quic-fec"], "--no-quic-fec may be specified only once."),
             (["run", "--config", "client.json", "--check-secrets"], "unknown option."),
-            (["check-config", "--config", "client.json", "--quic-fec-block-k", "7"], "--quic-fec-block-k must be an integer between 8 and 64."),
-            (["check-config", "--config", "client.json", "--quic-fec-block-k", "65"], "--quic-fec-block-k must be an integer between 8 and 64."),
-            (["check-config", "--config", "client.json", "--quic-fec-symbol-bytes", "abc"], "--quic-fec-symbol-bytes must be an integer between 64 and 1400."),
-            (["check-config", "--config", "client.json", "--quic-fec-target-residual", "0.5"], "--quic-fec-target-residual must be a number between 0.0001 and 0.05."),
-            (["check-config", "--config", "client.json", "--quic-fec-harq", "--no-quic-fec-harq"], "--no-quic-fec-harq conflicts with an earlier QUIC-FEC tuning flag"),
-            (["check-config", "--config", "client.json", "--quic-fec-flow-window-bytes"], "--quic-fec-flow-window-bytes requires a value."),
-            (["check-config", "--config", "client.json", "--quic-fec-udp", "--no-quic-fec-udp"], "--no-quic-fec-udp conflicts with an earlier QUIC-FEC tuning flag"),
-            (["check-config", "--config", "client.json", "--quic-udp-fec", "--no-quic-udp-fec"], "--no-quic-udp-fec conflicts with an earlier QUIC-UDP-FEC tuning flag"),
-            (["check-config", "--config", "client.json", "--quic-udp-fec-mode"], "--quic-udp-fec-mode requires a value."),
-            (["check-config", "--config", "client.json", "--quic-udp-fec-mode", "always"], "--quic-udp-fec-mode must be one of tail, block or both."),
-            (["check-config", "--config", "client.json", "--quic-udp-fec-small-bytes", "1401"], "--quic-udp-fec-small-bytes must be an integer between 0 and 1400."),
-            (["check-config", "--config", "client.json", "--quic-udp-fec-small-pps", "0"], "--quic-udp-fec-small-pps must be an integer between 1 and 10000."),
-            (["check-config", "--config", "client.json", "--quic-udp-fec-tail-min-loss", "0.5"], "--quic-udp-fec-tail-min-loss must be a number between 0 and 0.2."),
-            (["check-config", "--config", "client.json", "--quic-udp-fec-allow-plain-fallback", "--no-quic-udp-fec-allow-plain-fallback"], "--no-quic-udp-fec-allow-plain-fallback conflicts with an earlier QUIC-UDP-FEC tuning flag"),
+            (["check-config", "--config", "client.json", "--streamcore-rate-control", "cubic"], "--streamcore-rate-control must be fate, brutal or bbr."),
+            (["check-config", "--config", "client.json", "--streamcore-rate-mbps", "0"], "--streamcore-rate-mbps must be a finite number in (0, 100000]."),
         };
 
         foreach ((string[] args, string expected) in cases)
@@ -87,6 +73,20 @@ public sealed class CliCommandLineTests
         Assert.Equal(2, result.ExitCode);
         Assert.Contains("error: unknown option.", result.StandardError);
         Assert.DoesNotContain("UNKNOWN_SECRET_SENTINEL", result.AllOutput);
+    }
+
+    [Fact]
+    public async Task Removed_thin_and_fec_options_are_unknown_before_config_is_opened()
+    {
+        string[] removed = ["--quic-fec", "--no-quic-fec", "--quic-fec-block-k", "--quic-fec-udp", "--quic-udp-fec", "--no-quic-udp-fec", "--quic-udp-fec-mode", "--quic-udp-fec-small-bytes"];
+        foreach (string option in removed)
+        {
+            CliHarnessResult result = await CliHarness.RunAsync(["check-config", "--config", "missing-removed-option.json", option]);
+            Assert.Equal(2, result.ExitCode);
+            Assert.Equal("", result.StandardOutput);
+            Assert.Contains("error: unknown option.", result.StandardError);
+            Assert.DoesNotContain(option, result.AllOutput);
+        }
     }
 
     [Fact]
@@ -121,56 +121,30 @@ public sealed class CliCommandLineTests
     }
 
     [Fact]
-    public async Task Check_config_echoes_all_effective_quic_fec_values_and_cli_overrides()
+    public async Task Check_config_echoes_streamcore_default_and_explicit_tcp_fallback_opt_out()
     {
         using var directory = new CliTempDirectory();
-        using var datagramsOffDirectory = new CliTempDirectory();
-        string datagramsOffPath = datagramsOffDirectory.WriteConfig(CliTestConfig.SingleNode());
-        JsonObject fecDocument = CliTestConfig.SingleNode();
-        fecDocument["quicStream"] = new JsonObject { ["enableDatagrams"] = true };
-        string path = directory.WriteConfig(fecDocument);
-
-        CliHarnessResult datagramsOff = await CliHarness.RunAsync(["check-config", "--config", datagramsOffPath, "--quic-fec"]);
-        Assert.Equal(1, datagramsOff.ExitCode);
-        Assert.Contains("cli.quic_fec_config_invalid", datagramsOff.StandardError, StringComparison.Ordinal);
-        Assert.Contains("$.quicStream.enableDatagrams", datagramsOff.StandardError, StringComparison.Ordinal);
-        Assert.Contains("EnableDatagrams must be true when QUIC-FEC/1 is enabled.", datagramsOff.StandardError, StringComparison.Ordinal);
-
-        CliHarnessResult defaults = await CliHarness.RunAsync(["check-config", "--config", path]);
+        string defaultsPath = directory.WriteConfig(CliTestConfig.SingleNode());
+        CliHarnessResult defaults = await CliHarness.RunAsync(["check-config", "--config", defaultsPath]);
         Assert.Equal(0, defaults.ExitCode);
-        Assert.Contains(
-            "quic-fec: enabled=false alpn=none tcpFec=true udpFec=false maxBlockK=64 maxParityR=96 maxSymbolBytes=1400 blockFlushMs=10 targetResidual=0.002 maxOverheadRatio=1.25 reportIntervalMs=20 harqEnabled=true directRetransmitEnabled=true flowWindowBytes=33554432 connectionWindowBytes=67108864 maxBlocksAhead=512 allowPlainFallback=false",
-            defaults.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("carrier: StreamCoreV1 + T1/TLS-TCP fallback (UDP unavailable)", defaults.StandardOutput, StringComparison.Ordinal);
+        Assert.DoesNotContain("quic-fec:", defaults.StandardOutput, StringComparison.Ordinal);
+        Assert.DoesNotContain("quic-udp-fec:", defaults.StandardOutput, StringComparison.Ordinal);
 
-        CliHarnessResult tuned = await CliHarness.RunAsync([
-            "check-config", "--config", path, "--quic-fec",
-            "--quic-fec-block-k", "16", "--quic-fec-parity-r", "12", "--quic-fec-symbol-bytes", "1000",
-            "--quic-fec-block-flush-ms", "7", "--quic-fec-target-residual", "0.005", "--quic-fec-max-overhead-ratio", "1.1",
-            "--quic-fec-report-interval-ms", "15", "--no-quic-fec-harq", "--no-quic-fec-direct-retransmit",
-            "--quic-fec-flow-window-bytes", "2097152", "--quic-fec-connection-window-bytes", "4194304",
-            "--quic-fec-max-blocks-ahead", "64", "--quic-fec-allow-plain-fallback",
-            "--quic-fec-tcp", "--no-quic-fec-udp"]);
-        Assert.Equal(0, tuned.ExitCode);
-        Assert.Contains(
-            "quic-fec: enabled=true alpn=ts1-quic-fec/1 tcpFec=true udpFec=false maxBlockK=16 maxParityR=12 maxSymbolBytes=1000 blockFlushMs=7 targetResidual=0.005 maxOverheadRatio=1.1 reportIntervalMs=15 harqEnabled=false directRetransmitEnabled=false flowWindowBytes=2097152 connectionWindowBytes=4194304 maxBlocksAhead=64 allowPlainFallback=true",
-            tuned.StandardOutput, StringComparison.Ordinal);
+        JsonObject disabled = CliTestConfig.SingleNode();
+        disabled["quicStream"] = new JsonObject { ["profile"] = "streamCoreV1", ["tcpFallback"] = false };
+        string disabledPath = directory.WriteConfig(disabled);
+        CliHarnessResult noFallback = await CliHarness.RunAsync(["check-config", "--config", disabledPath]);
+        Assert.Equal(0, noFallback.ExitCode);
+        Assert.Contains("carrier: StreamCoreV1", noFallback.StandardOutput, StringComparison.Ordinal);
+        Assert.DoesNotContain("T1/TLS-TCP fallback", noFallback.StandardOutput, StringComparison.Ordinal);
 
-        CliHarnessResult badCombo = await CliHarness.RunAsync([
-            "check-config", "--config", path, "--quic-fec", "--quic-fec-flow-window-bytes", "2097152", "--quic-fec-connection-window-bytes", "1048576"]);
-        Assert.Equal(1, badCombo.ExitCode);
-        Assert.Contains("cli.quic_fec_config_invalid", badCombo.StandardError, StringComparison.Ordinal);
-
-        CliHarnessResult udpFec = await CliHarness.RunAsync([
-            "check-config", "--config", path, "--quic-fec", "--quic-fec-udp"]);
-        Assert.Equal(1, udpFec.ExitCode);
-        Assert.Contains("cli.quic_fec_config_invalid", udpFec.StandardError, StringComparison.Ordinal);
-        Assert.Contains("udpFec must be false", udpFec.StandardError, StringComparison.Ordinal);
-
-        CliHarnessResult tcpDisabled = await CliHarness.RunAsync([
-            "check-config", "--config", path, "--no-quic-fec-tcp"]);
-        Assert.Equal(1, tcpDisabled.ExitCode);
-        Assert.Contains("cli.quic_fec_config_invalid", tcpDisabled.StandardError, StringComparison.Ordinal);
-        Assert.Contains("tcpFec must be true", tcpDisabled.StandardError, StringComparison.Ordinal);
+        JsonObject tcpOnly = CliTestConfig.SingleNode();
+        tcpOnly["quicStream"] = new JsonObject { ["profile"] = "tlsTcpV1" };
+        string tcpOnlyPath = directory.WriteConfig(tcpOnly);
+        CliHarnessResult t1 = await CliHarness.RunAsync(["check-config", "--config", tcpOnlyPath]);
+        Assert.Equal(0, t1.ExitCode);
+        Assert.Contains("carrier: T1/TLS-TCP", t1.StandardOutput, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -183,77 +157,5 @@ public sealed class CliCommandLineTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             CliHarness.RunAsync(["check-config", "--config", path, "--check-secrets"], cancellation.Token));
-    }
-
-    [Fact]
-    public async Task Check_config_echoes_all_effective_quic_udp_fec_values_and_cli_overrides()
-    {
-        using var directory = new CliTempDirectory();
-        using var datagramsOffDirectory = new CliTempDirectory();
-        string datagramsOffPath = datagramsOffDirectory.WriteConfig(CliTestConfig.SingleNode());
-        JsonObject document = CliTestConfig.SingleNode();
-        document["quicStream"] = new JsonObject { ["enableDatagrams"] = true };
-        string path = directory.WriteConfig(document);
-
-        CliHarnessResult datagramsOff = await CliHarness.RunAsync(["check-config", "--config", datagramsOffPath, "--quic-udp-fec"]);
-        Assert.Equal(1, datagramsOff.ExitCode);
-        Assert.Contains("cli.udp_fec_config_invalid", datagramsOff.StandardError, StringComparison.Ordinal);
-        Assert.Contains("$.quicStream.enableDatagrams", datagramsOff.StandardError, StringComparison.Ordinal);
-        Assert.Contains("EnableDatagrams must be true when QUIC-UDP-FEC/1 is enabled.", datagramsOff.StandardError, StringComparison.Ordinal);
-
-        CliHarnessResult defaults = await CliHarness.RunAsync(["check-config", "--config", path]);
-        Assert.Equal(0, defaults.ExitCode);
-        Assert.Contains(
-            "quic-udp-fec: enabled=false mode=both smallDatagramBytes=128 smallMaxPacketsPerSecond=200 tailMinLoss=0.005 maxBlockK=64 maxParityR=96 maxSymbolBytes=1400 blockFlushMs=5 targetResidual=0.002 maxOverheadRatio=1.25 reportIntervalMs=50 flowWindowBytes=1048576 connectionWindowBytes=8388608 maxBlocksAhead=8 allowPlainFallback=false",
-            defaults.StandardOutput, StringComparison.Ordinal);
-
-        JsonObject enabledDocument = CliTestConfig.SingleNode();
-        enabledDocument["quicStream"] = new JsonObject
-        {
-            ["enableDatagrams"] = true,
-            ["udpFec"] = new JsonObject { ["enabled"] = true, ["smallDatagramBytes"] = 96 },
-        };
-        using var enabledDirectory = new CliTempDirectory();
-        string enabledPath = enabledDirectory.WriteConfig(enabledDocument);
-        CliHarnessResult fromConfig = await CliHarness.RunAsync(["check-config", "--config", enabledPath]);
-        Assert.Equal(0, fromConfig.ExitCode);
-        Assert.Contains(
-            "quic-udp-fec: enabled=true mode=both smallDatagramBytes=96 smallMaxPacketsPerSecond=200 tailMinLoss=0.005 maxBlockK=64 maxParityR=96 maxSymbolBytes=1400 blockFlushMs=5 targetResidual=0.002 maxOverheadRatio=1.25 reportIntervalMs=50 flowWindowBytes=1048576 connectionWindowBytes=8388608 maxBlocksAhead=8 allowPlainFallback=false",
-            fromConfig.StandardOutput, StringComparison.Ordinal);
-
-        CliHarnessResult disabledByFlag = await CliHarness.RunAsync(["check-config", "--config", enabledPath, "--no-quic-udp-fec"]);
-        Assert.Equal(0, disabledByFlag.ExitCode);
-        Assert.Contains("quic-udp-fec: enabled=false mode=both smallDatagramBytes=96", disabledByFlag.StandardOutput, StringComparison.Ordinal);
-
-        CliHarnessResult tuned = await CliHarness.RunAsync([
-            "check-config", "--config", path, "--quic-udp-fec",
-            "--quic-udp-fec-mode", "both", "--quic-udp-fec-small-bytes", "64",
-            "--quic-udp-fec-small-pps", "50", "--quic-udp-fec-tail-min-loss", "0.01",
-            "--quic-udp-fec-block-k", "16", "--quic-udp-fec-parity-r", "12",
-            "--quic-udp-fec-symbol-bytes", "1000", "--quic-udp-fec-block-flush-ms", "7",
-            "--quic-udp-fec-target-residual", "0.005", "--quic-udp-fec-max-overhead-ratio", "1.1",
-            "--quic-udp-fec-report-interval-ms", "25", "--quic-udp-fec-flow-window-bytes", "524288",
-            "--quic-udp-fec-connection-window-bytes", "2097152", "--quic-udp-fec-max-blocks-ahead", "4",
-            "--quic-udp-fec-allow-plain-fallback"]);
-        Assert.Equal(0, tuned.ExitCode);
-        Assert.Contains(
-            "quic-udp-fec: enabled=true mode=both smallDatagramBytes=64 smallMaxPacketsPerSecond=50 tailMinLoss=0.01 maxBlockK=16 maxParityR=12 maxSymbolBytes=1000 blockFlushMs=7 targetResidual=0.005 maxOverheadRatio=1.1 reportIntervalMs=25 flowWindowBytes=524288 connectionWindowBytes=2097152 maxBlocksAhead=4 allowPlainFallback=true",
-            tuned.StandardOutput, StringComparison.Ordinal);
-
-        CliHarnessResult blockMode = await CliHarness.RunAsync(["check-config", "--config", path, "--quic-udp-fec-mode", "block"]);
-        Assert.Equal(0, blockMode.ExitCode);
-        Assert.Contains("quic-udp-fec: enabled=false mode=block", blockMode.StandardOutput, StringComparison.Ordinal);
-
-        CliHarnessResult badFlowWindow = await CliHarness.RunAsync([
-            "check-config", "--config", path, "--quic-udp-fec",
-            "--quic-udp-fec-flow-window-bytes", "2097152", "--quic-udp-fec-connection-window-bytes", "1048576"]);
-        Assert.Equal(1, badFlowWindow.ExitCode);
-        Assert.Contains("cli.udp_fec_config_invalid", badFlowWindow.StandardError, StringComparison.Ordinal);
-        Assert.Contains("$.quicStream.udpFec", badFlowWindow.StandardError, StringComparison.Ordinal);
-
-        CliHarnessResult bothProfiles = await CliHarness.RunAsync(["check-config", "--config", path, "--quic-fec", "--quic-udp-fec"]);
-        Assert.Equal(1, bothProfiles.ExitCode);
-        Assert.Contains("cli.udp_fec_config_invalid", bothProfiles.StandardError, StringComparison.Ordinal);
-        Assert.Contains("cannot be enabled together", bothProfiles.StandardError, StringComparison.Ordinal);
     }
 }

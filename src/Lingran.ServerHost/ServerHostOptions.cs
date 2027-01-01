@@ -25,15 +25,6 @@ public sealed class ServerHostOptions
     /// </summary>
     public bool UseEphemeralPortsForTesting { get; init; }
 
-    /// <summary>Optional CLI override for quicStream.fec.enabled (--quic-fec / --no-quic-fec).</summary>
-    public bool? EnableQuicFec { get; init; }
-
-    /// <summary>Optional per-knob CLI overrides (--quic-fec-*) applied after the config fec section.</summary>
-    public QuicFecOverrides? QuicFec { get; init; }
-
-    /// <summary>Optional CLI overrides (--quic-udp-fec*) applied after the config udpFec section.</summary>
-    public UdpFecOverrides? UdpFec { get; init; }
-
     /// <summary>Explicit StreamCoreV1 rate-control mode (--streamcore-rate-control); null keeps Fate.</summary>
     public RateControlMode? StreamCoreRateControlMode { get; init; }
 

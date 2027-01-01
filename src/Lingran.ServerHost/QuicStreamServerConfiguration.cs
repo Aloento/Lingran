@@ -3,8 +3,6 @@ using Lingran.Auth;
 using Lingran.Config;
 using Lingran.Exit;
 using Lingran.QuicStreams;
-using Lingran.QuicFec;
-using MsQuicAlgorithm = Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm;
 
 namespace Lingran.ServerHost;
 
@@ -16,14 +14,15 @@ internal sealed record QuicStreamConfiguredOptions(
 }
 
 /// <summary>
-/// Maps the explicit server quicStream section to the QUIC-STREAM/1 listener options. The token store
-/// must already exist and be readable; the bearer authenticator, origin allow-list authorizer and
-/// TCP exit connector are the existing unchanged services. Diagnostics are value-free.
+/// Maps the explicit server quicStream http3Exit cover profile to the embedded HTTP/3 tunnel handler
+/// options. The former QUIC-STREAM/1 listener, BBR/FEC/UDP exit and T1 fallback options have been removed.
+/// The token store must already exist and be readable; the bearer authenticator, origin allow-list
+/// authorizer and TCP exit connector are the existing unchanged services. Diagnostics are value-free.
 /// </summary>
 internal static class QuicStreamServerConfiguration
 {
-    internal const string CarrierName = "QUIC-STREAM/1";
-    internal const string AlpnText = "ts1-quic-stream/1";
+    internal const string CarrierName = "HTTP/3 exit (cover profile)";
+    internal const string AlpnText = "h3";
 
     internal static async Task<QuicStreamConfiguredOptions> CreateAsync(
         ServerConfig configuration, ServerHostOptions options, CancellationToken cancellationToken = default)
@@ -37,16 +36,15 @@ internal static class QuicStreamServerConfiguration
                 "A quicStream server configuration section is required.")]);
         }
 
-
-        if (configured.Profile == QuicStreamProfile.StreamCoreV1)
+        if (configured.Profile != QuicStreamProfile.Http3Exit)
         {
             return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.profile",
-                "The streamCoreV1 profile is not served by the QUIC-STREAM/1 MsQuic host; use StreamCoreServerHost.")]);
+                "Only the explicit http3Exit cover profile is served by QuicStreamServerHost; use StreamCoreServerHost (streamCoreV1) or TlsTcpServerHost (tlsTcpV1) for product carriers.")]);
         }
         if (options.AllowTls12Compatibility)
         {
             return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamTls12Conflict, "$.quicStream",
-                "QUIC-STREAM/1 requires TLS 1.3; disable AllowTls12Compatibility or omit quicStream.")]);
+                "HTTP/3 requires TLS 1.3; disable AllowTls12Compatibility or omit quicStream.")]);
         }
 
         JsonFileBearerTokenStore store;
@@ -78,56 +76,17 @@ internal static class QuicStreamServerConfiguration
             if (!IPAddress.TryParse(configured.Bind, out IPAddress? address) || address is null)
             {
                 return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid,
-                    "$.quicStream.bind", "The QUIC-STREAM/1 listener address must be an IP literal.")]);
+                    "$.quicStream.bind", "The HTTP/3 exit listener address must be an IP literal.")]);
             }
 
             var listenPort = options.UseEphemeralPortsForTesting ? 0 : configured.Port;
-            QuicFecOptions fecOptions = QuicFecConfiguration.Resolve(configured.Fec, options.EnableQuicFec, options.QuicFec, out string? fecError);
-            if (fecError is not null)
-            {
-                return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid,
-                    "$.quicStream.fec", "The QUIC-FEC/1 options were rejected: " + fecError)]);
-            }
-            Lingran.QuicFec.UdpFecOptions udpFecOptions = UdpFecConfiguration.Resolve(configured.UdpFec, options.UdpFec, out string? udpFecError);
-            if (udpFecError is not null)
-            {
-                return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid,
-                    "$.quicStream.udpFec", "The QUIC-UDP-FEC/1 options were rejected: " + udpFecError)]);
-            }
-            if (udpFecOptions.Enabled && configured.Profile == QuicStreamProfile.Http3Exit)
-            {
-                return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid,
-                    "$.quicStream.udpFec", "QUIC-UDP-FEC/1 is not supported with the http3Exit profile.")]);
-            }
-            if (fecOptions.Enabled && udpFecOptions.Enabled)
-            {
-                return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid,
-                    "$.quicStream.udpFec", "QUIC-FEC/1 and QUIC-UDP-FEC/1 cannot be enabled together.")]);
-            }
             var thinOptions = new QuicStreamServerOptions
             {
-                Profile = configured.Profile,
-                TcpFallback = configured.TcpFallback,
+                Profile = QuicStreamProfile.Http3Exit,
                 ListenEndPoint = new IPEndPoint(address, listenPort),
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
                 Connector = new SocketTcpExitConnector(),
-                EnableDatagrams = configured.UdpExit is not null,
-                Fec = fecOptions,
-                UdpFec = udpFecOptions,
-                UdpAuthorizer = configured.UdpExit is null
-                    ? DenyAllUdpExitAuthorizer.Instance
-                    : new UdpExitAllowlistAuthorizer(configured.UdpExit.Allow),
-                UdpConnector = new SocketUdpExitConnector(configured.UdpExit?.SocketReceiveBufferBytes
-                    ?? SocketUdpExitConnector.DefaultSocketReceiveBufferBytes),
-                StreamReceiveWindowBytes = configured.StreamReceiveWindowBytes,
-                StreamReceiveBufferBytes = configured.StreamReceiveBufferBytes,
-                TlsTcpFlowWindowBytes = configured.TlsTcpFlowWindowBytes,
-                ConnectionFlowControlWindowBytes = configured.ConnectionFlowControlWindowBytes,
-                ReceiveWindowBudgetBytes = configured.ReceiveWindowBudgetBytes,
-                CongestionControlAlgorithm = configured.CongestionControl == QuicStreamCongestionControl.Bbr
-                    ? MsQuicAlgorithm.Bbr : MsQuicAlgorithm.Cubic,
-                BbrInflightGain = configured.BbrInflightGain,
                 MaxConcurrentSessions = configured.MaxConcurrentSessions,
                 MaxConcurrentFlowsPerConnection = configured.MaxConcurrentFlowsPerConnection,
                 MaxConcurrentFlows = configured.MaxConcurrentFlows,
@@ -142,7 +101,7 @@ internal static class QuicStreamServerConfiguration
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or NotSupportedException)
         {
             return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid,
-                "$.quicStream", "The QUIC-STREAM/1 options were rejected (" + exception.GetType().Name + ").")]);
+                "$.quicStream", "The HTTP/3 exit cover options were rejected (" + exception.GetType().Name + ").")]);
         }
     }
 }

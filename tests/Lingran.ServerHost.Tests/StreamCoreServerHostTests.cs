@@ -46,7 +46,7 @@ public sealed class StreamCoreServerHostTests
 
     private static JsonObject StreamCoreDocument(string store, int exitPort, string? certificateJson = null)
     {
-        JsonObject document = ServerHostQuicStreamConfigurationTests.WithQuicStream(
+        JsonObject document = ServerHostCarrierTestSupport.WithQuicStream(
             HostConfigJson.SelfSigned(port: 18443), store, bind: "127.0.0.1", port: 4443, exitPort);
         JsonObject quic = document["quicStream"]!.AsObject();
         quic["profile"] = "streamCoreV1";
@@ -153,7 +153,7 @@ public sealed class StreamCoreServerHostTests
     [InlineData("--no-quic-fec")]
     [InlineData("--quic-udp-fec")]
     [InlineData("--quic-fec-parity-r 8")]
-    public async Task Check_config_and_serve_reject_streamcore_quic_fec_overrides_before_accepting_or_listening(string flags)
+    public async Task Check_config_and_serve_reject_removed_fec_flags_before_listening(string flags)
     {
         using var workspace = new TestDirectory();
         (string store, _) = await CreateStoreAsync(workspace);
@@ -161,34 +161,18 @@ public sealed class StreamCoreServerHostTests
         string path = HostConfigJson.Write(workspace, document);
         string[] extra = flags.Split(' ');
 
-        (int defaultExit, string defaultOut, string defaultErr) = await CheckConfigAsync(workspace, document);
-        Assert.Equal(0, defaultExit);
-        Assert.Equal(string.Empty, defaultErr);
-        Assert.Contains("check-config: accepted", defaultOut, StringComparison.Ordinal);
-
         (int checkExit, string checkOut, string checkErr) = await CheckConfigAsync(workspace, document, extra);
-        Assert.Equal(1, checkExit);
-        Assert.Contains("check-config: rejected", checkOut, StringComparison.Ordinal);
+        Assert.Equal(2, checkExit);
         Assert.DoesNotContain("check-config: accepted", checkOut, StringComparison.Ordinal);
-        Assert.DoesNotContain("streamcore:", checkOut, StringComparison.Ordinal);
-        Assert.Contains(HostErrorCodes.QuicStreamOptionsInvalid, checkErr, StringComparison.Ordinal);
-        Assert.Contains("$.quicStream", checkErr, StringComparison.Ordinal);
-        Assert.Contains("QUIC-FEC/QUIC-UDP-FEC", checkErr, StringComparison.Ordinal);
+        Assert.Contains("unknown option", checkErr, StringComparison.Ordinal);
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         using var output = new StringWriter();
         using var error = new StringWriter();
         int serveExit = await ServerHostCommandLine.RunAsync(["serve", "--config", path, .. extra], output, error, timeout.Token);
-        string serveOut = output.ToString();
-        string serveErr = error.ToString();
-        Assert.Equal(1, serveExit);
-        Assert.Contains("serve: rejected", serveOut, StringComparison.Ordinal);
-        Assert.DoesNotContain("serve: listening", serveOut, StringComparison.Ordinal);
-        Assert.DoesNotContain("listener:", serveOut, StringComparison.Ordinal);
-        Assert.DoesNotContain("streamcore:", serveOut, StringComparison.Ordinal);
-        Assert.Contains(HostErrorCodes.QuicStreamOptionsInvalid, serveErr, StringComparison.Ordinal);
-        Assert.Contains("$.quicStream", serveErr, StringComparison.Ordinal);
-        Assert.Contains("QUIC-FEC/QUIC-UDP-FEC", serveErr, StringComparison.Ordinal);
+        Assert.Equal(2, serveExit);
+        Assert.DoesNotContain("serve: listening", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("unknown option", error.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -215,27 +199,17 @@ public sealed class StreamCoreServerHostTests
         HostDiagnostic badBackendDiagnostic = Assert.Single(badBackend.Diagnostics);
         Assert.Equal(HostErrorCodes.QuicStreamOptionsInvalid, badBackendDiagnostic.Code);
         Assert.Equal("$.quicStream.tlsBackend", badBackendDiagnostic.Path);
+        Assert.True(settings.TlsTcpFallbackEnabled);
+        var noFallback = await StreamCoreServerConfiguration.CreateAsync(
+            config with { QuicStream = config.QuicStream! with { TcpFallback = false } },
+            new ServerHostOptions(), CancellationToken.None);
+        Assert.True(noFallback.Succeeded, HostConfigJson.Describe(noFallback.Diagnostics));
+        Assert.False(noFallback.Settings!.TlsTcpFallbackEnabled);
 
         StreamCoreConfiguredSettings ephemeral = await StreamCoreServerConfiguration.CreateAsync(
             config, new ServerHostOptions { UseEphemeralPortsForTesting = true }, CancellationToken.None);
         Assert.True(ephemeral.Succeeded, HostConfigJson.Describe(ephemeral.Diagnostics));
         Assert.Equal(0, ephemeral.Settings!.Port);
-
-        foreach (ServerHostOptions fecOptions in new ServerHostOptions[]
-        {
-            new() { EnableQuicFec = false },
-            new() { EnableQuicFec = true },
-            new() { QuicFec = new QuicFecOverrides() },
-            new() { UdpFec = new UdpFecOverrides() },
-        })
-        {
-            StreamCoreConfiguredSettings rejected = await StreamCoreServerConfiguration.CreateAsync(
-                config, fecOptions, CancellationToken.None);
-            Assert.False(rejected.Succeeded);
-            HostDiagnostic diagnostic = Assert.Single(rejected.Diagnostics);
-            Assert.Equal(HostErrorCodes.QuicStreamOptionsInvalid, diagnostic.Code);
-            Assert.Equal("$.quicStream", diagnostic.Path);
-        }
 
         StreamCoreConfiguredSettings tls12 = await StreamCoreServerConfiguration.CreateAsync(
             config, new ServerHostOptions { AllowTls12Compatibility = true }, CancellationToken.None);
@@ -250,27 +224,8 @@ public sealed class StreamCoreServerHostTests
             missingStore, new ServerHostOptions(), CancellationToken.None);
         Assert.Equal(HostErrorCodes.QuicStreamCredentialStoreUnavailable, Assert.Single(missing.Diagnostics).Code);
 
-        ServerConfig withUdpExit = config with
-        {
-            QuicStream = config.QuicStream! with
-            {
-                UdpExit = new ServerQuicStreamUdpExitConfig
-                {
-                    Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [53] }],
-                },
-            },
-        };
-        Assert.False((await StreamCoreServerConfiguration.CreateAsync(withUdpExit, new ServerHostOptions(), CancellationToken.None)).Succeeded);
-
-        ServerConfig withFec = config with { QuicStream = config.QuicStream! with { Fec = new QuicStreamFecConfig { Enabled = true } } };
-        Assert.Equal("$.quicStream.fec", Assert.Single((await StreamCoreServerConfiguration.CreateAsync(withFec, new ServerHostOptions(), CancellationToken.None)).Diagnostics).Path);
-
-        ServerConfig withTooManyFlows = config with { QuicStream = config.QuicStream! with { MaxConcurrentFlows = 1025 } };
+        ServerConfig withTooManyFlows = config with { QuicStream = config.QuicStream! with { MaxConcurrentFlows = 1025, TcpFallback = false } };
         Assert.Equal("$.quicStream.maxConcurrentFlows", Assert.Single((await StreamCoreServerConfiguration.CreateAsync(withTooManyFlows, new ServerHostOptions(), CancellationToken.None)).Diagnostics).Path);
-
-        ServerConfig legacy = HostConfigJson.Parse(
-            ServerHostQuicStreamConfigurationTests.WithQuicStream(HostConfigJson.SelfSigned(port: 18443), store, port: 4443));
-        Assert.Equal("$.quicStream.profile", Assert.Single((await StreamCoreServerConfiguration.CreateAsync(legacy, new ServerHostOptions(), CancellationToken.None)).Diagnostics).Path);
     }
 
     [Fact]
@@ -323,10 +278,9 @@ public sealed class StreamCoreServerHostTests
         using var workspace = new TestDirectory();
         (string store, _) = await CreateStoreAsync(workspace);
         ServerConfig streamCore = HostConfigJson.Parse(StreamCoreDocument(store, 443));
-        ServerConfig legacy = HostConfigJson.Parse(
-            ServerHostQuicStreamConfigurationTests.WithQuicStream(HostConfigJson.SelfSigned(port: 18443), store, port: 4443));
+        ServerConfig nonStreamCore = streamCore with { QuicStream = streamCore.QuicStream! with { Profile = QuicStreamProfile.TlsTcpV1 } };
 
-        await Assert.ThrowsAsync<ArgumentException>(() => StreamCoreServerHost.StartAsync(legacy));
+        await Assert.ThrowsAsync<ArgumentException>(() => StreamCoreServerHost.StartAsync(nonStreamCore));
         var conflict = await Assert.ThrowsAsync<InvalidOperationException>(() => StreamCoreServerHost.StartAsync(
             streamCore, new ServerHostOptions { AllowTls12Compatibility = true, UseEphemeralPortsForTesting = true }));
         Assert.Contains(HostErrorCodes.QuicStreamTls12Conflict, conflict.Message, StringComparison.Ordinal);
@@ -698,3 +652,4 @@ public sealed class StreamCoreServerHostTests
         }
     }
 }
+

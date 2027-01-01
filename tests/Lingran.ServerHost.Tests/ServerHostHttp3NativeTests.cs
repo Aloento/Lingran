@@ -324,7 +324,7 @@ public sealed class ServerHostHttp3NativeTests
                 var provider = new StubCertificateMaterialProvider(_ => CertificateMaterialResult.Success(source));
                 var hostOptions = new ServerHostOptions { UseEphemeralPortsForTesting = true, CertificateMaterialProvider = provider };
                 JsonObject document = HostConfigJson.SelfSigned(port: 18443, bind: bind, mode: mode, staticRoot: staticRoot);
-                document = ServerHostQuicStreamConfigurationTests.WithQuicStream(document, store, bind, 18443);
+                document = ServerHostCarrierTestSupport.WithQuicStream(document, store, bind, 18443);
                 bool ipv6 = IPAddress.TryParse(bind, out IPAddress? bindAddress) && bindAddress.AddressFamily == AddressFamily.InterNetworkV6;
                 var allowedPortNodes = new JsonArray();
                 foreach (int allowedPort in allowedPorts) allowedPortNodes.Add(allowedPort);
@@ -377,7 +377,6 @@ public sealed class ServerHostHttp3NativeTests
         await using EchoTarget echo = EchoTarget.Start();
         await using Fixture fixture = await Fixture.StartAsync([echo.Port], ct: ct);
         Assert.True(fixture.Host.IsHttp3Exit);
-        Assert.Null(fixture.Host.DirectServer);
         Assert.Equal(fixture.Endpoint, fixture.Host.TunnelEndpoint);
         CoverServerStatus coverStatus = fixture.Host.Host.GetStatus();
         Assert.Contains("HTTP/3", Assert.Single(coverStatus.Listeners).HttpProtocols);
@@ -385,7 +384,6 @@ public sealed class ServerHostHttp3NativeTests
         await using var session = fixture.CreateSession(fixture.Token);
         await session.StartAsync(ct);
         Assert.Equal(ClientRuntimeState.Connected, session.State);
-        Assert.Empty(session.GetConnectionStatisticsSnapshots());
 
         IEntryTcpFlow flow = await session.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, echo.Port), ct);
         byte[] payload = Encoding.ASCII.GetBytes("hello-http3-exit");
@@ -411,11 +409,9 @@ public sealed class ServerHostHttp3NativeTests
         await using Fixture fixture = await Fixture.StartAsync([echo.Port], ct: ct);
 
         await using var session = fixture.CreateSession(fixture.Token);
-        Assert.False(session.IsUdpEnabled);
         Assert.Null(session.ConnectedRemoteEndPoint);
         await session.StartAsync(ct);
         Assert.Equal(ClientRuntimeState.Connected, session.State);
-        Assert.False(session.IsUdpEnabled);
         Assert.Equal(fixture.Endpoint, Assert.IsType<IPEndPoint>(session.ConnectedRemoteEndPoint));
 
         EntryFlowDispatchException udpFailure = await Assert.ThrowsAsync<EntryFlowDispatchException>(async () =>
@@ -1021,91 +1017,6 @@ public sealed class ServerHostHttp3NativeTests
         }
         stallingListener.Stop();
         try { await targetAccept.WaitAsync(TimeSpan.FromSeconds(5)); } catch (Exception) { }
-    }
-
-    [ThinQuicFact]
-    public async Task Legacy_v0_and_http3_profiles_fail_cleanly_against_each_other()
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-        CancellationToken ct = timeout.Token;
-        await using EchoTarget echo = EchoTarget.Start();
-        await using Fixture h3 = await Fixture.StartAsync([echo.Port], ct: ct);
-        await using (var legacySession = h3.CreateSession(h3.Token, options: new QuicStreamClientOptions
-        {
-            Profile = QuicStreamProfile.LegacyV0,
-            TrustRoots = [h3.RootCertificate],
-            HandshakeTimeout = TimeSpan.FromSeconds(5),
-            AuthenticationTimeout = TimeSpan.FromSeconds(5),
-            IdleTimeout = TimeSpan.FromSeconds(5),
-            ShutdownTimeout = TimeSpan.FromSeconds(5),
-        }))
-        {
-            await legacySession.StartAsync(ct);
-            Assert.NotEqual(ClientRuntimeState.Connected, legacySession.State);
-        }
-        await Task.Delay(100, ct);
-        Assert.Equal(0, h3.Handler.AcceptedFlows);
-        Assert.Equal(0, h3.Handler.MalformedOpens);
-        Assert.Equal(0, h3.Handler.RefusedFlows);
-        Assert.Equal(0, echo.Accepted);
-
-        // Legacy v0 server defaults when profile is omitted; the HTTP/3 client must not fall back to TCP or v0.
-        var legacyWorkspace = new TestDirectory();
-        try
-        {
-            string legacyStore = legacyWorkspace.PathOf("tokens");
-            _ = new JsonFileBearerTokenStore(legacyStore);
-            var legacyTokens = new BearerTokenService(new JsonFileBearerTokenStore(legacyStore));
-            using IssuedBearerToken legacyIssued = await legacyTokens.IssueAsync("legacy", TimeSpan.FromMinutes(10), ct);
-            using var legacyAuthority = TestCertificateAuthority.CreateRoot("Legacy Cross Root " + Guid.NewGuid().ToString("N"));
-            using var legacyLeaf = legacyAuthority.IssueLeaf([HostConfigJson.Domain]);
-            X509Certificate2 legacyServerLeaf = TestCertificates.PrepareForServer(legacyLeaf.Certificate);
-            X509Certificate2 legacyChainRoot = X509CertificateLoader.LoadCertificate(legacyAuthority.Certificate.RawData);
-            using var legacyTrustRoot = X509CertificateLoader.LoadCertificate(legacyAuthority.Certificate.RawData);
-            var legacySource = new ScriptedCertificateSource(CertificateSourceKind.SelfSigned,
-                CertificateLoadResult.Success(legacyServerLeaf, new X509Certificate2Collection { legacyChainRoot }));
-            var legacyProvider = new StubCertificateMaterialProvider(_ => CertificateMaterialResult.Success(legacySource));
-            var legacyHostOptions = new ServerHostOptions { UseEphemeralPortsForTesting = true, CertificateMaterialProvider = legacyProvider };
-            JsonObject legacyDocument = ServerHostQuicStreamConfigurationTests.WithQuicStream(
-                HostConfigJson.SelfSigned(port: 18443), legacyStore, "127.0.0.1", 4443, echo.Port);
-            Assert.False(legacyDocument["quicStream"]!.AsObject().ContainsKey("profile"));
-            ServerConfig legacyConfig = HostConfigJson.Parse(legacyDocument);
-            var legacyCreated = await QuicStreamServerConfiguration.CreateAsync(legacyConfig, legacyHostOptions, CancellationToken.None);
-            Assert.True(legacyCreated.Succeeded, HostConfigJson.Describe(legacyCreated.Diagnostics));
-            QuicStreamServerHost legacyHost = await QuicStreamServerHost.StartAsync(legacyConfig, legacyCreated.Options!, legacyHostOptions);
-            try
-            {
-                Assert.False(legacyHost.IsHttp3Exit);
-                Assert.NotNull(legacyHost.DirectServer);
-                var options = new QuicStreamClientOptions
-                {
-                    Profile = QuicStreamProfile.Http3Exit,
-                    TrustRoots = [legacyTrustRoot],
-                    HandshakeTimeout = TimeSpan.FromSeconds(5),
-                    AuthenticationTimeout = TimeSpan.FromSeconds(5),
-                    IdleTimeout = TimeSpan.FromSeconds(5),
-                    ShutdownTimeout = TimeSpan.FromSeconds(5),
-                };
-                await using var h3Client = new QuicStreamExitSession(
-                    "node-a", new Uri(AuthorityUri(legacyHost.TunnelEndpoint)), HostConfigJson.Domain,
-                    Ts1Credential.FromToken("node-a", legacyIssued.RevealSecret()), options);
-                await h3Client.StartAsync(ct);
-                Assert.NotEqual(ClientRuntimeState.Connected, h3Client.State);
-                await Task.Delay(100, ct);
-                Assert.Equal(0, legacyHost.DirectServer!.Statistics.AcceptedConnections);
-                Assert.Equal(0, legacyHost.DirectServer!.Statistics.DeniedConnections);
-                Assert.Equal(0, legacyHost.DirectServer!.Statistics.AcceptedFlows);
-                Assert.Equal(0, echo.Accepted);
-            }
-            finally
-            {
-                await legacyHost.DisposeAsync();
-            }
-        }
-        finally
-        {
-            legacyWorkspace.Dispose();
-        }
     }
 
     [ThinQuicFact]

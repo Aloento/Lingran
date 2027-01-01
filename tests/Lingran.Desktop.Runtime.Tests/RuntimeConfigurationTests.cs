@@ -1,3 +1,4 @@
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -46,7 +47,8 @@ public sealed class RuntimeConfigurationTests
         Assert.Null(snapshot.ConnectedAtUtc);
         Assert.Null(snapshot.Uptime);
         Assert.Equal(DesktopRuntimeCapabilities.All, snapshot.Features);
-        Assert.Contains(snapshot.Features, feature => feature.Id == "transport.quic-stream-tls13" && feature.Available);
+        Assert.Contains(snapshot.Features, feature => feature.Id == "transport.streamcore-tls13" && feature.Available);
+        Assert.Contains(snapshot.Features, feature => feature.Id == "transport.tls-tcp-t1" && feature.Available);
         Assert.Contains(snapshot.Features, feature => feature.Id == "system-proxy" && !feature.Available);
         Assert.Contains(snapshot.Features, feature => feature.Id == "http3" && feature.Available);
         Assert.NotEmpty(snapshot.LogEntries);
@@ -236,7 +238,7 @@ public sealed class RuntimeConfigurationTests
     }
 
     [Fact]
-    public async Task LoadAsync_LegacyV0DefaultsToBbrAndExplicitCubicOptsOutInDesktopQuicOptions()
+    public async Task LoadAsync_DefaultQuicStreamIsStreamCoreWithT1FallbackAndThinFieldsFailClosed()
     {
         JsonObject document = RuntimeTestData.SingleNode();
         document["quicStream"] = new JsonObject();
@@ -244,39 +246,27 @@ public sealed class RuntimeConfigurationTests
             Encoding.UTF8.GetBytes(document.ToJsonString()), RuntimeTestData.ExplicitSecrets(), CancellationToken.None);
         Assert.True(loaded.IsValid, string.Join(Environment.NewLine, loaded.Diagnostics));
         Assert.NotNull(loaded.Config);
-        QuicStreamClientOptions defaultOptions = DesktopRuntimeComposition.BuildQuicOptions(loaded.Config!.Config, []);
-        Assert.Equal(QuicStreamProfile.LegacyV0, defaultOptions.Profile);
-        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr, defaultOptions.CongestionControlAlgorithm);
-        Assert.Null(defaultOptions.BbrInflightGain);
-        defaultOptions.Validate();
+        ClientQuicStreamConfig configured = loaded.Config!.Config.QuicStream!;
+        Assert.Equal(QuicStreamProfile.StreamCoreV1, configured.Profile);
+        Assert.True(configured.TcpFallbackEnabled);
+        Assert.Equal(ConfigDefaults.TlsTcpFlowWindowBytes, configured.TlsTcpFlowWindowBytes);
 
-        document["quicStream"] = new JsonObject { ["bbrInflightGain"] = 1.25 };
-        DesktopConfigLoadResult tunedLoaded = await DesktopRuntimeConfigLoader.LoadUtf8Async(
-            Encoding.UTF8.GetBytes(document.ToJsonString()), RuntimeTestData.ExplicitSecrets(), CancellationToken.None);
-        Assert.True(tunedLoaded.IsValid, string.Join(Environment.NewLine, tunedLoaded.Diagnostics));
-        Assert.NotNull(tunedLoaded.Config);
-        QuicStreamClientOptions tunedOptions = DesktopRuntimeComposition.BuildQuicOptions(tunedLoaded.Config!.Config, []);
-        Assert.Equal(1.25, tunedOptions.BbrInflightGain);
-        tunedOptions.Validate();
-
-        document["quicStream"] = new JsonObject { ["congestionControl"] = "cubic" };
-        DesktopConfigLoadResult cubicLoaded = await DesktopRuntimeConfigLoader.LoadUtf8Async(
-            Encoding.UTF8.GetBytes(document.ToJsonString()), RuntimeTestData.ExplicitSecrets(), CancellationToken.None);
-        Assert.True(cubicLoaded.IsValid, string.Join(Environment.NewLine, cubicLoaded.Diagnostics));
-        Assert.NotNull(cubicLoaded.Config);
-        QuicStreamClientOptions cubicOptions = DesktopRuntimeComposition.BuildQuicOptions(cubicLoaded.Config!.Config, []);
-        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic, cubicOptions.CongestionControlAlgorithm);
-        cubicOptions.Validate();
-
-        document["quicStream"] = new JsonObject { ["profile"] = "http3Exit" };
-        DesktopConfigLoadResult http3Loaded = await DesktopRuntimeConfigLoader.LoadUtf8Async(
-            Encoding.UTF8.GetBytes(document.ToJsonString()), RuntimeTestData.ExplicitSecrets(), CancellationToken.None);
-        Assert.True(http3Loaded.IsValid, string.Join(Environment.NewLine, http3Loaded.Diagnostics));
-        Assert.NotNull(http3Loaded.Config);
-        QuicStreamClientOptions http3Options = DesktopRuntimeComposition.BuildQuicOptions(http3Loaded.Config!.Config, []);
+        using X509Certificate2 rootCertificate = X509Certificate2.CreateFromPem(File.ReadAllText(RuntimeTestData.TrustRootPath));
+        X509Certificate2[] trustRoots = [rootCertificate];
+        QuicStreamClientOptions http3Options = DesktopRuntimeComposition.BuildHttp3ExitOptions(loaded.Config.Config, trustRoots);
         Assert.Equal(QuicStreamProfile.Http3Exit, http3Options.Profile);
-        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic, http3Options.CongestionControlAlgorithm);
+        Assert.Equal(trustRoots, http3Options.TrustRoots);
+        Assert.Equal(QuicStreamLookProfile.Default, http3Options.LookProfile);
         http3Options.Validate();
+
+        foreach (string field in new[] { "bbrInflightGain", "congestionControl", "streamReceiveWindowBytes", "fec", "udpFec", "enableDatagrams" })
+        {
+            document["quicStream"] = new JsonObject { [field] = field is "bbrInflightGain" ? 1.25 : field is "streamReceiveWindowBytes" ? 8_388_608 : field is "congestionControl" ? "cubic" : field is "enableDatagrams" ? true : new JsonObject() };
+            DesktopConfigLoadResult rejected = await DesktopRuntimeConfigLoader.LoadUtf8Async(
+                Encoding.UTF8.GetBytes(document.ToJsonString()), RuntimeTestData.ExplicitSecrets(), CancellationToken.None);
+            Assert.False(rejected.IsValid, field);
+            Assert.Contains(rejected.Diagnostics, diagnostic => diagnostic.Path == "$.quicStream." + field);
+        }
     }
 
     [Fact]
@@ -293,7 +283,8 @@ public sealed class RuntimeConfigurationTests
             Encoding.UTF8.GetBytes(json), RuntimeTestData.ExplicitSecrets(), CancellationToken.None);
         Assert.True(loaded.IsValid, string.Join(Environment.NewLine, loaded.Diagnostics));
         Assert.NotNull(loaded.Config);
-        QuicStreamClientOptions quicOptions = DesktopRuntimeComposition.BuildQuicOptions(loaded.Config!.Config, []);
+        using X509Certificate2 rootCertificate = X509Certificate2.CreateFromPem(File.ReadAllText(RuntimeTestData.TrustRootPath));
+        QuicStreamClientOptions quicOptions = DesktopRuntimeComposition.BuildHttp3ExitOptions(loaded.Config!.Config, [rootCertificate]);
         Assert.Equal(QuicStreamProfile.Http3Exit, quicOptions.Profile);
         Assert.Equal(QuicStreamLookProfile.U2Look, quicOptions.LookProfile);
         quicOptions.Validate();
@@ -322,15 +313,13 @@ public sealed class RuntimeConfigurationTests
     }
 
     [Fact]
-    public async Task LoadAsync_DesktopRejectsEnableDatagrams()
+    public async Task LoadAsync_DesktopRejectsRemovedEnableDatagramsField()
     {
         JsonObject document = RuntimeTestData.SingleNode();
         document["quicStream"] = new JsonObject { ["enableDatagrams"] = true };
         DesktopConfigLoadResult loaded = await DesktopRuntimeConfigLoader.LoadUtf8Async(
             Encoding.UTF8.GetBytes(document.ToJsonString()), RuntimeTestData.ExplicitSecrets(), CancellationToken.None);
         Assert.False(loaded.IsValid);
-        Assert.Contains(loaded.Diagnostics, diagnostic =>
-            diagnostic.Code == DesktopRuntimeConfigLoader.UnsupportedCode &&
-            diagnostic.Path == "$.quicStream.enableDatagrams");
+        Assert.Contains(loaded.Diagnostics, diagnostic => diagnostic.Path == "$.quicStream.enableDatagrams");
     }
 }

@@ -17,7 +17,7 @@ namespace Lingran.StreamCore.Client;
 /// header, reads the two-byte [1, TcpExitStatus] response and returns the relay flow only for Success.
 /// It never falls back to QUIC-STREAM/1, plaintext, TLS 1.2, UDP exit, DATAGRAM or FEC.
 /// </summary>
-public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint
+public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint, IClientHostDirectTcpExitProbe
 {
     private readonly string _nodeId;
     private readonly Uri _endpoint;
@@ -117,6 +117,110 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
         Volatile.Write(ref _addresses, addresses);
         Volatile.Write(ref _connectedRemoteEndPoint, new IPEndPoint(addresses[0], _endpoint.Port));
         StateSet(ClientRuntimeState.Connected);
+    }
+
+    /// <summary>
+    /// Performs a real readiness probe for the composite adapter: one fresh connected UDP socket plus
+    /// the StreamCore cookie handshake, TLS 1.3 with explicit roots/SNI/ALPN and TS1Q admission. No
+    /// TcpExit flow is opened and no bearer outside TLS is sent. The probe never touches established
+    /// flows; a failed probe marks this session Unavailable (or Faulted for security/admission failures).
+    /// </summary>
+    public async ValueTask<bool> ProbeAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        if (timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(timeout));
+        if (Volatile.Read(ref _disposed) != 0 || State != ClientRuntimeState.Connected) return false;
+        if (_credential.IsDisposed || _credential.IsExpired(_options.TimeProvider.GetUtcNow()))
+        {
+            StateSet(ClientRuntimeState.Faulted);
+            return false;
+        }
+        string token;
+        try
+        {
+            token = _credential.RevealToken();
+        }
+        catch (ObjectDisposedException)
+        {
+            StateSet(ClientRuntimeState.Faulted);
+            return false;
+        }
+        IPAddress[] addresses = Volatile.Read(ref _addresses) ?? [];
+        if (addresses.Length == 0) return false;
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeToken);
+        probeCts.CancelAfter(timeout);
+        TimeSpan handshakeTimeout = timeout < _options.HandshakeTimeout ? timeout : _options.HandshakeTimeout;
+        TimeSpan admissionTimeout = timeout < _options.AdmissionTimeout ? timeout : _options.AdmissionTimeout;
+        bool securityFailure = false;
+        try
+        {
+            foreach (IPAddress address in addresses)
+            {
+                probeCts.Token.ThrowIfCancellationRequested();
+                Socket? socket = null;
+                StreamCoreTlsSession? session = null;
+                try
+                {
+                    socket = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                    socket.Bind(new IPEndPoint(
+                        address.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
+                    socket.Connect(new IPEndPoint(address, _endpoint.Port));
+                    var clientOptions = new StreamCoreTlsClientOptions
+                    {
+                        TargetHost = _serverName,
+                        TrustRoots = new X509Certificate2Collection(_trustRoots),
+                        BearerToken = token,
+                        HandshakeTimeout = handshakeTimeout,
+                        AdmissionTimeout = admissionTimeout,
+                        TimeProvider = _options.TimeProvider,
+                        ProtocolConfig = _options.ProtocolConfig,
+                    };
+                    session = await StreamCoreTlsSecurity.CreateClientAsync(socket, clientOptions, probeCts.Token).ConfigureAwait(false);
+                    socket = null;
+                    // Successful cookie handshake + TLS 1.3 + TS1Q admission is the readiness proof.
+                    return true;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    // Probe deadline / session close: try remaining addresses if the deadline has not expired.
+                }
+                catch (StreamCoreTlsException exception)
+                {
+                    if (IsSecurityFailure(exception.Kind))
+                    {
+                        securityFailure = true;
+                        break;
+                    }
+                }
+                catch (SocketException)
+                {
+                }
+                catch (IOException)
+                {
+                }
+                finally
+                {
+                    if (session is not null) await DisposeQuietlyAsync(session).ConfigureAwait(false);
+                    if (socket is not null)
+                    {
+                        try { socket.Dispose(); } catch (Exception) { }
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        if (Volatile.Read(ref _closing) == 0)
+            StateSet(securityFailure ? ClientRuntimeState.Faulted : ClientRuntimeState.Unavailable);
+        return false;
     }
 
     /// <summary>

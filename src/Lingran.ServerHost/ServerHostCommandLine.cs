@@ -30,13 +30,8 @@ public static class ServerHostCommandLine
         "  --secret-file-root <directory>      Root directory for SecretReference kind=file\n" +
         "  --tls12-compatibility               Enable TLS 1.2 for legacy/test use (not anti-detection eligible)\n" +
         "  --ephemeral-ports-for-testing       Bind public listeners to unused test ports (testing only)\n" +
-        "  --quic-fec                          Explicitly enable the opt-in QUIC-FEC/1 ALPN and TCP CDRL profile\n" +
-        "  --no-quic-fec                       Explicitly disable QUIC-FEC/1 even if quicStream.fec.enabled is true\n" +
         "  --streamcore-rate-control <fate|brutal|bbr>  Explicit StreamCoreV1 rate-control strategy (default fate)\n" +
         "  --streamcore-rate-mbps <n>          Fixed StreamCoreV1 send rate in Mbps for brutal mode, 0 < n <= 100000\n" +
-        "  QUIC-FEC/1 tuning flags (optional; keep config/default values when omitted):\n" +
-        QuicFecCommandLine.HelpText +
-        UdpFecCommandLine.HelpText +
         "\n" +
         "Windows launcher options (before the command):\n" +
         "  --windows-service <name>            Run serve under the Windows Service Control Manager (SCM)\n" +
@@ -46,18 +41,16 @@ public static class ServerHostCommandLine
         "\n" +
         "No ACME issuance is implemented. The host never falls back to plaintext or an upstream site.\n" +
         "A self-signed certificate requires acknowledgeRisk=true and reports HIGH RISK; it is for local development only.\n" +
-        "When the server document contains quicStream, serve and check-config validate and use the\n" +
-        "QUIC-STREAM/1 TLS 1.3 listener (ALPN ts1-quic-stream/1) beside the cover host.\n" +
-        "quicStream.profile=streamCoreV1 selects the explicit StreamCoreV1 carrier instead: one StreamCore+TLS 1.3\n" +
-        "session per proxied TCP flow over a shared UDP listener (ALPN ts1-streamcore/1, TS1Q inside TLS, existing\n" +
-        "TcpExit allow-list/connector; no mux, HTTP/3 cover, UDP exit, DATAGRAM or QUIC FEC; default stays legacyV0).\n" +
-        "quicStream.profile=tlsTcpV1 selects the explicit T1/TLS-TCP carrier: real TCP with TLS 1.3 (ALPN\n" +
-        "ts1-tls-tcp/1), TS1Q admission inside TLS and a length-framed credit-windowed mux of TCP exit flows\n" +
-        "(existing TcpExit allow-list/connector; no custom TCP header, per-frame ACK/retransmit, UDP exit, DATAGRAM\n" +
-        "or QUIC FEC; T1 cannot carry UDP datagrams). Platform Schannel needs TLS 1.3 (Windows 11/Server 2022+).\n" +
-        "With the legacyV0 profile, quicStream.tcpFallback=true additionally listens for T1/TLS-TCP on the same\n" +
-        "bind IP literal and numeric TCP port, sharing the certificate, bearer store, TCP allow-list and limits\n" +
-        "(UDP exits remain on the QUIC listener; enable this on the server when clients set tcpFallback=true).\n" +
+        "When the server document contains quicStream, serve and check-config use the default StreamCoreV1\n" +
+        "carrier: one StreamCore+TLS 1.3 session per proxied TCP flow over a shared UDP listener\n" +
+        "(ALPN ts1-streamcore/1, TS1Q inside TLS, existing TcpExit allow-list/connector; no mux, HTTP/3 cover,\n" +
+        "UDP exit, DATAGRAM or QUIC FEC). By default the server also listens for T1/TLS-TCP on the same bind IP\n" +
+        "literal and numeric TCP port, sharing the certificate, bearer store, TCP allow-list and limits; set\n" +
+        "quicStream.tcpFallback=false for UDP-only StreamCore. quicStream.profile=tlsTcpV1 selects T1-only:\n" +
+        "real TCP with TLS 1.3 (ALPN ts1-tls-tcp/1), TS1Q admission inside TLS and a length-framed credit-windowed\n" +
+        "mux of TCP exit flows (T1 cannot carry UDP datagrams). quicStream.profile=http3Exit is the explicit\n" +
+        "opt-in HTTP/3 cover/anti-detection profile and is never the default data plane. The former legacyV0\n" +
+        "QUIC-STREAM/1 profile, thin QUIC data plane, LUC/1 and QUIC FEC/UDP FEC have been removed.\n" +
         "When it contains l3, they validate and use the explicit QUIC-L3/1 kernel gateway listener\n" +
         "(ALPN ts1-quic-l3/1) beside the cover host on Linux, macOS 14+ or Windows (with an operator-supplied pinned\n" +
         "WinDivert directory in l3.winDivertDllDirectory); unsupported platforms and missing supply fail closed.\n" +
@@ -207,39 +200,7 @@ public static class ServerHostCommandLine
                     AllowExternalCertificateFiles = parsed.AllowExternalCertificateFiles || suppliedOptions.AllowExternalCertificateFiles,
                     AllowTls12Compatibility = parsed.Tls12Compatibility || suppliedOptions.AllowTls12Compatibility,
                     UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting || suppliedOptions.UseEphemeralPortsForTesting,
-                    StreamCoreRateControlMode = parsed.StreamCoreRateControl ?? suppliedOptions.StreamCoreRateControlMode,
-                    StreamCoreBrutalRateMbps = parsed.StreamCoreRateMbps ?? suppliedOptions.StreamCoreBrutalRateMbps,
-                    FileSecretResolver = parsed.SecretFileRoot is null ? suppliedOptions.FileSecretResolver : new FileSecretResolver(parsed.SecretFileRoot),
-                    EnvironmentSecretResolver = suppliedOptions.EnvironmentSecretResolver,
-                    CertificateMaterialProvider = suppliedOptions.CertificateMaterialProvider,
-                    LoggerFactory = suppliedOptions.LoggerFactory,
-                    Acme = suppliedOptions.Acme,
-                    L3GatewayBackendFactory = suppliedOptions.L3GatewayBackendFactory,
-                    L3MacOsGatewayBackendFactory = suppliedOptions.L3MacOsGatewayBackendFactory,
-                    L3WindowsGatewayBackendFactory = suppliedOptions.L3WindowsGatewayBackendFactory,
-                };
-            options = suppliedOptions is null
-                ? new ServerHostOptions
-                {
-                    AllowExternalCertificateFiles = parsed.AllowExternalCertificateFiles,
-                    AllowTls12Compatibility = parsed.Tls12Compatibility,
-                    UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting,
-                    EnableQuicFec = parsed.EnableQuicFec,
-                    QuicFec = parsed.QuicFecOverrides,
-                    UdpFec = parsed.UdpFecOverrides,
-                    StreamCoreRateControlMode = parsed.StreamCoreRateControl,
-                    StreamCoreBrutalRateMbps = parsed.StreamCoreRateMbps,
-                    FileSecretResolver = parsed.SecretFileRoot is null ? null : new FileSecretResolver(parsed.SecretFileRoot),
-                }
-                : new ServerHostOptions
-                {
-                    AllowExternalCertificateFiles = parsed.AllowExternalCertificateFiles || suppliedOptions.AllowExternalCertificateFiles,
-                    AllowTls12Compatibility = parsed.Tls12Compatibility || suppliedOptions.AllowTls12Compatibility,
-                    UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting || suppliedOptions.UseEphemeralPortsForTesting,
                     TlsTcpStreamFactory = suppliedOptions.TlsTcpStreamFactory,
-                    EnableQuicFec = parsed.EnableQuicFec ?? suppliedOptions.EnableQuicFec,
-                    QuicFec = parsed.QuicFecOverrides ?? suppliedOptions.QuicFec,
-                    UdpFec = parsed.UdpFecOverrides ?? suppliedOptions.UdpFec,
                     StreamCoreRateControlMode = parsed.StreamCoreRateControl ?? suppliedOptions.StreamCoreRateControlMode,
                     StreamCoreBrutalRateMbps = parsed.StreamCoreRateMbps ?? suppliedOptions.StreamCoreBrutalRateMbps,
                     FileSecretResolver = parsed.SecretFileRoot is null ? suppliedOptions.FileSecretResolver : new FileSecretResolver(parsed.SecretFileRoot),
@@ -364,7 +325,7 @@ public static class ServerHostCommandLine
                 " maxConcurrentSessions=" + configured.MaxConcurrentSessions.ToString(CultureInfo.InvariantCulture) +
                 " maxConcurrentFlowsPerConnection=" + configured.MaxConcurrentFlowsPerConnection.ToString(CultureInfo.InvariantCulture) +
                 " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture) +
-                " flowReceiveWindowBytes=" + configured.StreamReceiveBufferBytes.ToString(CultureInfo.InvariantCulture) +
+                " flowReceiveWindowBytes=" + configured.TlsTcpFlowWindowBytes.ToString(CultureInfo.InvariantCulture) +
                 " udpExit=none");
             return;
         }
@@ -379,33 +340,36 @@ public static class ServerHostCommandLine
                 " allowRules=" + configured.Allow.Length.ToString(CultureInfo.InvariantCulture) +
                 " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture) +
                 " tlsBackend=" + configured.TlsBackend.ToString().ToLowerInvariant());
+            if (configured.TcpFallbackEnabled)
+            {
+                output.WriteLine("tcp-fallback: carrier=" + TlsTcpServerConfiguration.CarrierName +
+                    " bind=" + SingleLine(configured.Bind) +
+                    " port=" + configured.Port.ToString(CultureInfo.InvariantCulture) +
+                    " alpn=" + TlsTcpServerConfiguration.AlpnText +
+                    " tls=TLS 1.3" +
+                    " allowRules=" + configured.Allow.Length.ToString(CultureInfo.InvariantCulture) +
+                    " maxConcurrentSessions=" + configured.MaxConcurrentSessions.ToString(CultureInfo.InvariantCulture) +
+                    " maxConcurrentFlowsPerConnection=" + configured.MaxConcurrentFlowsPerConnection.ToString(CultureInfo.InvariantCulture) +
+                    " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture) +
+                    " flowReceiveWindowBytes=" + configured.TlsTcpFlowWindowBytes.ToString(CultureInfo.InvariantCulture) +
+                    " udpExit=none");
+            }
+            else
+            {
+                output.WriteLine("tcp-fallback: disabled");
+            }
             return;
         }
-        bool http3 = configured.Profile == QuicStreamProfile.Http3Exit;
-        if (http3) output.WriteLine("profile: http3Exit");
-        output.WriteLine("carrier: " + QuicStreamServerConfiguration.CarrierName);
-        output.WriteLine("quic-stream: bind=" + SingleLine(configured.Bind) +
-            " port=" + configured.Port.ToString(CultureInfo.InvariantCulture) +
-            " alpn=" + (http3 ? "h3" : QuicStreamServerConfiguration.AlpnText) +
-            " tls=TLS 1.3" +
-            " allowRules=" + configured.Allow.Length.ToString(CultureInfo.InvariantCulture) +
-            " maxConcurrentSessions=" + configured.MaxConcurrentSessions.ToString(CultureInfo.InvariantCulture) +
-            " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture));
-        output.WriteLine(QuicFecConfiguration.Describe(configured.Fec, options.EnableQuicFec, options.QuicFec));
-        output.WriteLine(UdpFecConfiguration.Describe(configured.UdpFec, options.UdpFec));
-        if (configured.TcpFallback)
+        if (configured.Profile == QuicStreamProfile.Http3Exit)
         {
-            output.WriteLine("tcp-fallback: carrier=" + TlsTcpServerConfiguration.CarrierName +
-                " bind=" + SingleLine(configured.Bind) +
+            output.WriteLine("profile: http3Exit");
+            output.WriteLine("carrier: " + QuicStreamServerConfiguration.CarrierName);
+            output.WriteLine("http3-exit: bind=" + SingleLine(configured.Bind) +
                 " port=" + configured.Port.ToString(CultureInfo.InvariantCulture) +
-                " alpn=" + TlsTcpServerConfiguration.AlpnText +
-                " tls=TLS 1.3" +
+                " alpn=h3 tls=TLS 1.3" +
                 " allowRules=" + configured.Allow.Length.ToString(CultureInfo.InvariantCulture) +
                 " maxConcurrentSessions=" + configured.MaxConcurrentSessions.ToString(CultureInfo.InvariantCulture) +
-                " maxConcurrentFlowsPerConnection=" + configured.MaxConcurrentFlowsPerConnection.ToString(CultureInfo.InvariantCulture) +
-                " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture) +
-                " flowReceiveWindowBytes=" + configured.StreamReceiveBufferBytes.ToString(CultureInfo.InvariantCulture) +
-                " udpExit=none");
+                " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture));
         }
     }
 
@@ -526,10 +490,10 @@ public static class ServerHostCommandLine
             Flush(output, error);
             return 1;
         }
-        catch (MsQuicHostRuntimeException)
+        catch (Exception exception) when (exception is PlatformNotSupportedException or NotSupportedException)
         {
             WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamRuntimeUnavailable, "$",
-                "The QUIC-STREAM/1 native runtime is unavailable; no listener was started.")]);
+                "The HTTP/3 exit native runtime is unavailable; no listener was started.")]);
             output.WriteLine("serve: rejected");
             Flush(output, error);
             return 1;
@@ -537,7 +501,7 @@ public static class ServerHostCommandLine
         catch (ArgumentException)
         {
             WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream",
-                "The QUIC-STREAM/1 listener options were rejected; no listener was started.")]);
+                "The HTTP/3 exit cover options were rejected; no listener was started.")]);
             output.WriteLine("serve: rejected");
             Flush(output, error);
             return 1;
@@ -545,7 +509,7 @@ public static class ServerHostCommandLine
         catch (InvalidOperationException)
         {
             WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamStartFailed, "$",
-                "The QUIC-STREAM/1 server host could not be composed; no thin listener was started.")]);
+                "The HTTP/3 exit server host could not be composed; no listener was started.")]);
             output.WriteLine("serve: rejected");
             Flush(output, error);
             return 1;
@@ -561,21 +525,10 @@ public static class ServerHostCommandLine
                 " http=" + string.Join(",", listener.HttpProtocols));
         }
         output.WriteLine("carrier: " + QuicStreamServerConfiguration.CarrierName);
-        if (host.IsHttp3Exit) output.WriteLine("profile: http3Exit");
-        output.WriteLine("quic-stream: address=" + SingleLine(host.TunnelEndpoint.Address.ToString()) +
+        output.WriteLine("profile: http3Exit");
+        output.WriteLine("http3-exit: address=" + SingleLine(host.TunnelEndpoint.Address.ToString()) +
             " port=" + host.TunnelEndpoint.Port.ToString(CultureInfo.InvariantCulture) +
-            " alpn=" + (host.IsHttp3Exit ? "h3" : QuicStreamServerConfiguration.AlpnText) +
-            " tls=TLS 1.3");
-        if (host.TlsTcpFallbackEndpoint is { } fallbackEndpoint)
-        {
-            output.WriteLine("tcp-fallback: carrier=" + TlsTcpServerConfiguration.CarrierName +
-                " address=" + SingleLine(fallbackEndpoint.Address.ToString()) +
-                " port=" + fallbackEndpoint.Port.ToString(CultureInfo.InvariantCulture) +
-                " alpn=" + TlsTcpServerConfiguration.AlpnText +
-                " tls=TLS 1.3 udpExit=none");
-        }
-        output.WriteLine(QuicFecConfiguration.Describe(configuration.QuicStream!.Fec, options.EnableQuicFec, options.QuicFec));
-        output.WriteLine(UdpFecConfiguration.Describe(configuration.QuicStream.UdpFec, options.UdpFec));
+            " alpn=h3 tls=TLS 1.3");
         output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
         output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());
         WriteCertificateLine(output, status.Certificate, status.AntiDetectionEligible);
@@ -599,7 +552,7 @@ public static class ServerHostCommandLine
         catch (Exception exception)
         {
             var diagnostic = new HostDiagnostic(HostErrorCodes.StopFailed, "$.quicStream",
-                "The QUIC-STREAM/1 server could not be stopped (" + exception.GetType().Name + ").");
+                "The HTTP/3 exit server could not be stopped (" + exception.GetType().Name + ").");
             WriteDiagnostics(error, [diagnostic]);
             Flush(output, error);
             return 1;
@@ -674,6 +627,18 @@ public static class ServerHostCommandLine
             " port=" + host.TunnelEndpoint.Port.ToString(CultureInfo.InvariantCulture) +
             " alpn=" + StreamCoreServerConfiguration.AlpnText + " tls=TLS 1.3" +
             " tlsBackend=" + configuration.QuicStream?.TlsBackend.ToString().ToLowerInvariant());
+        if (host.TlsTcpFallbackEndpoint is { } fallbackEndpoint)
+        {
+            output.WriteLine("tcp-fallback: carrier=" + TlsTcpServerConfiguration.CarrierName +
+                " address=" + SingleLine(fallbackEndpoint.Address.ToString()) +
+                " port=" + fallbackEndpoint.Port.ToString(CultureInfo.InvariantCulture) +
+                " alpn=" + TlsTcpServerConfiguration.AlpnText +
+                " tls=TLS 1.3 udpExit=none");
+        }
+        else
+        {
+            output.WriteLine("tcp-fallback: disabled");
+        }
         output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
         output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());
         WriteCertificateLine(output, status.Certificate, status.AntiDetectionEligible);
@@ -988,22 +953,6 @@ public static class ServerHostCommandLine
                 case "--ephemeral-ports-for-testing":
                     parsed.EphemeralPortsForTesting = true;
                     break;
-                case "--quic-fec":
-                    if (parsed.EnableQuicFec == true)
-                    {
-                        error = "--quic-fec may be specified only once.";
-                        return false;
-                    }
-                    parsed.EnableQuicFec = true;
-                    break;
-                case "--no-quic-fec":
-                    if (parsed.EnableQuicFec == false)
-                    {
-                        error = "--no-quic-fec may be specified only once.";
-                        return false;
-                    }
-                    parsed.EnableQuicFec = false;
-                    break;
                 case "--streamcore-rate-control":
                     if (!TryTakeValue(args, ref index, "--streamcore-rate-control", out var rateModeValue))
                     {
@@ -1042,30 +991,8 @@ public static class ServerHostCommandLine
                     parsed.StreamCoreRateMbps = rateMbps;
                     break;
                 default:
-                {
-                    QuicFecOverrides? fecOverrides = parsed.QuicFecOverrides;
-                    QuicFecOptionParseResult fecResult = QuicFecCommandLine.TryParse(
-                        argument, args, ref index, ref fecOverrides, parsed.QuicFecSeen, out var fecError);
-                    parsed.QuicFecOverrides = fecOverrides;
-                    if (fecResult == QuicFecOptionParseResult.Parsed) break;
-                    if (fecResult == QuicFecOptionParseResult.Error)
-                    {
-                        error = fecError ?? "invalid QUIC-FEC option.";
-                        return false;
-                    }
-                    UdpFecOverrides? udpFecOverrides = parsed.UdpFecOverrides;
-                    QuicFecOptionParseResult udpFecResult = UdpFecCommandLine.TryParse(
-                        argument, args, ref index, ref udpFecOverrides, parsed.UdpFecSeen, out var udpFecError);
-                    parsed.UdpFecOverrides = udpFecOverrides;
-                    if (udpFecResult == QuicFecOptionParseResult.Parsed) break;
-                    if (udpFecResult == QuicFecOptionParseResult.Error)
-                    {
-                        error = udpFecError ?? "invalid QUIC-UDP-FEC option.";
-                        return false;
-                    }
                     error = "unknown option.";
                     return false;
-                }
             }
         }
         if (parsed.StreamCoreRateControl is null && parsed.StreamCoreRateMbps is not null)
@@ -1115,11 +1042,6 @@ public static class ServerHostCommandLine
         public bool AllowExternalCertificateFiles { get; set; }
         public bool Tls12Compatibility { get; set; }
         public bool EphemeralPortsForTesting { get; set; }
-        public bool? EnableQuicFec { get; set; }
-        public QuicFecOverrides? QuicFecOverrides { get; set; }
-        public HashSet<string> QuicFecSeen { get; } = new(StringComparer.Ordinal);
-        public UdpFecOverrides? UdpFecOverrides { get; set; }
-        public HashSet<string> UdpFecSeen { get; } = new(StringComparer.Ordinal);
         public RateControlMode? StreamCoreRateControl { get; set; }
         public double? StreamCoreRateMbps { get; set; }
         public bool HelpRequested { get; set; }

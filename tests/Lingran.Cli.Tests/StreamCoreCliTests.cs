@@ -94,10 +94,11 @@ public sealed class StreamCoreCliTests
 
         CliHarnessResult result = await CliHarness.RunAsync(["check-config", "--config", path, "--quic-fec"]);
 
-        Assert.Equal(1, result.ExitCode);
-        Assert.Contains("cli.quic_fec_config_invalid", result.StandardError);
-        Assert.Contains("not supported with the streamCoreV1 profile", result.StandardError);
-        Assert.Contains("check-config: rejected", result.StandardError);
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal("", result.StandardOutput);
+        Assert.Contains("error: unknown option.", result.StandardError);
+        Assert.Contains("Usage:", result.StandardError);
+        Assert.DoesNotContain("check-config: rejected", result.AllOutput);
     }
 
     [Fact]
@@ -112,9 +113,10 @@ public sealed class StreamCoreCliTests
         CliHarnessResult result = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot, "--quic-udp-fec"]);
 
-        Assert.Equal(1, result.ExitCode);
-        Assert.Contains("cli.quic_fec_config_invalid", result.StandardError);
-        Assert.DoesNotContain("secrets: resolved", result.StandardOutput);
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal("", result.StandardOutput);
+        Assert.Contains("error: unknown option.", result.StandardError);
+        Assert.DoesNotContain("secrets: resolved", result.AllOutput);
     }
 
     [Fact]

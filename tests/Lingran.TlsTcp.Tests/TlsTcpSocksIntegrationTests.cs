@@ -162,16 +162,21 @@ public sealed class TlsTcpFallbackConfigTests
     }
 
     [Fact]
-    public void TcpFallback_defaults_off_and_roundtrips_only_when_enabled()
+    public void TcpFallback_defaults_on_for_streamcore_and_roundtrips_explicit_values()
     {
         ConfigResult<ClientConfig> baseline = ConfigCodec.ParseClient(ClientJson);
         Assert.True(baseline.IsValid);
         Assert.Null(baseline.Document!.QuicStream);
 
+        ConfigResult<ClientConfig> implicitStreamCore = ConfigCodec.ParseClient(WithQuicStream("{}"));
+        Assert.True(implicitStreamCore.IsValid, string.Join(" | ", implicitStreamCore.Diagnostics));
+        Assert.Equal(QuicStreamProfile.StreamCoreV1, implicitStreamCore.Document!.QuicStream!.Profile);
+        Assert.True(implicitStreamCore.Document.QuicStream.TcpFallbackEnabled);
+
         ConfigResult<ClientConfig> parsed = ConfigCodec.ParseClient(WithQuicStream("{ \"tcpFallback\": true }"));
         Assert.True(parsed.IsValid, string.Join(" | ", parsed.Diagnostics));
         Assert.True(parsed.Document!.QuicStream!.TcpFallback);
-        Assert.Equal(QuicStreamProfile.LegacyV0, parsed.Document.QuicStream.Profile);
+        Assert.Equal(QuicStreamProfile.StreamCoreV1, parsed.Document.QuicStream.Profile);
         string serialized = ConfigCodec.Serialize(parsed.Document);
         Assert.Contains("\"tcpFallback\": true", serialized);
         ConfigResult<ClientConfig> roundTripped = ConfigCodec.ParseClient(serialized);
@@ -181,10 +186,9 @@ public sealed class TlsTcpFallbackConfigTests
     }
 
     [Theory]
-    [InlineData("\"streamCoreV1\"")]
     [InlineData("\"tlsTcpV1\"")]
     [InlineData("\"http3Exit\"")]
-    public void TcpFallback_is_rejected_for_non_legacy_profiles(string profile)
+    public void TcpFallback_is_rejected_for_non_streamcore_profiles(string profile)
     {
         string json = WithQuicStream("{ \"profile\": " + profile + ", \"tcpFallback\": true }");
         ConfigResult<ClientConfig> result = ConfigCodec.ParseClient(json);
@@ -199,7 +203,8 @@ public sealed class TlsTcpFallbackConfigTests
         ConfigResult<ClientConfig> parsed = ConfigCodec.ParseClient(WithQuicStream("{ \"profile\": \"tlsTcpV1\" }"));
         Assert.True(parsed.IsValid, string.Join(" | ", parsed.Diagnostics));
         Assert.Equal(QuicStreamProfile.TlsTcpV1, parsed.Document!.QuicStream!.Profile);
-        Assert.False(parsed.Document.QuicStream.TcpFallback);
+        Assert.Null(parsed.Document.QuicStream.TcpFallback);
+        Assert.False(parsed.Document.QuicStream.TcpFallbackEnabled);
     }
 
     private static string ServerJson(string quicStream)
@@ -238,29 +243,34 @@ public sealed class TlsTcpFallbackConfigTests
     }
 
     [Fact]
-    public void Server_tcpFallback_defaults_off_and_roundtrips_only_when_enabled()
+    public void Server_tcpFallback_defaults_on_for_streamcore_and_roundtrips_explicit_values()
     {
         ConfigResult<ServerConfig> baseline = ConfigCodec.ParseServer(ServerJson(ServerQuicStreamJson("")));
         Assert.True(baseline.IsValid, string.Join(" | ", baseline.Diagnostics));
-        Assert.False(baseline.Document!.QuicStream!.TcpFallback);
+        Assert.Null(baseline.Document!.QuicStream!.TcpFallback);
+        Assert.True(baseline.Document.QuicStream.TcpFallbackEnabled);
+        Assert.Equal(QuicStreamProfile.StreamCoreV1, baseline.Document.QuicStream.Profile);
         Assert.DoesNotContain("tcpFallback", ConfigCodec.Serialize(baseline.Document));
+
+        ConfigResult<ServerConfig> disabled = ConfigCodec.ParseServer(ServerJson(ServerQuicStreamJson("\"tcpFallback\": false")));
+        Assert.True(disabled.IsValid, string.Join(" | ", disabled.Diagnostics));
+        Assert.False(disabled.Document!.QuicStream!.TcpFallbackEnabled);
+        Assert.Contains("\"tcpFallback\": false", ConfigCodec.Serialize(disabled.Document));
 
         ConfigResult<ServerConfig> parsed = ConfigCodec.ParseServer(ServerJson(ServerQuicStreamJson("\"tcpFallback\": true")));
         Assert.True(parsed.IsValid, string.Join(" | ", parsed.Diagnostics));
-        Assert.True(parsed.Document!.QuicStream!.TcpFallback);
-        Assert.Equal(QuicStreamProfile.LegacyV0, parsed.Document.QuicStream.Profile);
+        Assert.True(parsed.Document!.QuicStream!.TcpFallbackEnabled);
         string serialized = ConfigCodec.Serialize(parsed.Document);
         Assert.Contains("\"tcpFallback\": true", serialized);
         ConfigResult<ServerConfig> roundTripped = ConfigCodec.ParseServer(serialized);
         Assert.True(roundTripped.IsValid, string.Join(" | ", roundTripped.Diagnostics));
-        Assert.True(roundTripped.Document!.QuicStream!.TcpFallback);
+        Assert.True(roundTripped.Document!.QuicStream!.TcpFallbackEnabled);
     }
 
     [Theory]
-    [InlineData("\"streamCoreV1\"")]
     [InlineData("\"tlsTcpV1\"")]
     [InlineData("\"http3Exit\"")]
-    public void Server_tcpFallback_is_rejected_for_non_legacy_profiles(string profile)
+    public void Server_tcpFallback_is_rejected_for_non_streamcore_profiles(string profile)
     {
         ConfigResult<ServerConfig> result = ConfigCodec.ParseServer(
             ServerJson(ServerQuicStreamJson("\"profile\": " + profile + ", \"tcpFallback\": true")));
@@ -276,37 +286,6 @@ public sealed class TlsTcpFallbackConfigTests
             "\"tcpFallback\": true, \"maxConcurrentFlows\": 128, \"receiveWindowBudgetBytes\": 268435456")));
         Assert.False(result.IsValid);
         Assert.Contains(result.Diagnostics, d => d.Path == "$.quicStream.receiveWindowBudgetBytes");
-    }
-
-    [Fact]
-    public void QuicStreamServerOptions_tcpFallback_requires_legacy_profile_and_T1_budget()
-    {
-        using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
-        BearerTokenService authenticator = new(new InMemoryBearerTokenStore());
-        var valid = new QuicStreamServerOptions
-        {
-            TcpFallback = true,
-            Authenticator = authenticator,
-            ServerCertificate = cert.Leaf,
-        };
-        valid.Validate();
-        Assert.True(valid.TcpFallback);
-
-        var nonLegacy = valid with { Profile = QuicStreamProfile.Http3Exit };
-        Assert.Throws<ArgumentException>(() => nonLegacy.Validate());
-
-        Assert.Equal(4 * 1024 * 1024, valid.TlsTcpFlowWindowBytes);
-        var tooLarge = valid with
-        {
-            TlsTcpFlowWindowBytes = 8 * 1024 * 1024,
-            ReceiveWindowBudgetBytes = 256L * 1024 * 1024,
-        };
-        Assert.Throws<ArgumentException>(() => tooLarge.Validate());
-        var tooSmallWindow = valid with { TlsTcpFlowWindowBytes = 1024 };
-        Assert.Throws<ArgumentOutOfRangeException>(() => tooSmallWindow.Validate());
-        var defaultOff = valid with { TcpFallback = false };
-        defaultOff.Validate();
-        Assert.False(defaultOff.TcpFallback);
     }
 
     [Fact]
@@ -343,7 +322,7 @@ public sealed class TlsTcpFallbackConfigTests
     {
         string profile = "\"profile\": \"tlsTcpV1\"";
         ConfigResult<ServerConfig> parsed = ConfigCodec.ParseServer(ServerJson(ServerQuicStreamJson(
-            profile + ", \"tlsTcpFlowWindowBytes\": 8388608, \"receiveWindowBudgetBytes\": 536870912")));
+            profile + ", \"tlsTcpFlowWindowBytes\": 8388608, \"receiveWindowBudgetBytes\": 536870912, \"maxConcurrentFlows\": 32")));
         Assert.True(parsed.IsValid, string.Join(" | ", parsed.Diagnostics));
         Assert.Equal(8 * 1024 * 1024, parsed.Document!.QuicStream!.TlsTcpFlowWindowBytes);
         string serialized = ConfigCodec.Serialize(parsed.Document);

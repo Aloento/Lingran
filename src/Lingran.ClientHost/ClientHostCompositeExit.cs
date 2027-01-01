@@ -241,6 +241,17 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeToken, callerToken);
             if (timeout is { } limit) cts.CancelAfter(limit);
             await exit.StartAsync(cts.Token).AsTask().WaitAsync(cts.Token).ConfigureAwait(false);
+            if (exit.State == ClientRuntimeState.Connected && exit is IClientHostDirectTcpExitProbe probe)
+            {
+                TimeSpan probeTimeout = timeout ?? _options.AttemptTimeout;
+                bool ready = await probe.ProbeAsync(probeTimeout, cts.Token).AsTask().WaitAsync(cts.Token).ConfigureAwait(false);
+                if (!ready || exit.State != ClientRuntimeState.Connected)
+                {
+                    faulted = exit.State == ClientRuntimeState.Faulted;
+                    await SafeDisposeExitAsync(exit).ConfigureAwait(false);
+                    return new CarrierStartResult(null, faulted, ready ? "probe_state_changed" : "probe_failed", kind);
+                }
+            }
             if (exit.State == ClientRuntimeState.Connected)
                 return new CarrierStartResult(exit, false, role == PrimaryRole ? "primary_ready" : "fallback_ready", kind);
             faulted = exit.State == ClientRuntimeState.Faulted;

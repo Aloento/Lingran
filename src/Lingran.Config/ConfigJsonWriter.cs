@@ -148,44 +148,19 @@ internal static class ConfigJsonWriter
         writer.WriteString("profile", WriteQuicStreamProfile(quicStream.Profile));
         if (quicStream.TlsBackend != QuicStreamTlsBackend.Auto)
             writer.WriteString("tlsBackend", WriteQuicStreamTlsBackend(quicStream.TlsBackend));
-        if (quicStream.TcpFallback)
-            writer.WriteBoolean("tcpFallback", true);
+        if (quicStream.TcpFallback is bool tcpFallback)
+            writer.WriteBoolean("tcpFallback", tcpFallback);
         writer.WriteString("bind", quicStream.Bind);
         writer.WriteNumber("port", quicStream.Port);
         writer.WriteString("tokenStoreDirectory", quicStream.TokenStoreDirectory);
         writer.WritePropertyName("allow");
         WriteAllowRules(writer, quicStream.Allow);
-        if (quicStream.UdpExit is not null)
-        {
-            writer.WritePropertyName("udpExit");
-            writer.WriteStartObject();
-            writer.WritePropertyName("allow");
-            WriteAllowRules(writer, quicStream.UdpExit.Allow);
-            writer.WriteNumber("socketReceiveBufferBytes", quicStream.UdpExit.SocketReceiveBufferBytes);
-            writer.WriteEndObject();
-        }
-        writer.WriteNumber("streamReceiveWindowBytes", quicStream.StreamReceiveWindowBytes);
-        writer.WriteNumber("streamReceiveBufferBytes", quicStream.StreamReceiveBufferBytes);
         if (quicStream.TlsTcpFlowWindowBytes != ConfigDefaults.TlsTcpFlowWindowBytes)
             writer.WriteNumber("tlsTcpFlowWindowBytes", quicStream.TlsTcpFlowWindowBytes);
-        writer.WriteNumber("connectionFlowControlWindowBytes", quicStream.ConnectionFlowControlWindowBytes);
         writer.WriteNumber("receiveWindowBudgetBytes", quicStream.ReceiveWindowBudgetBytes);
-        writer.WriteString("congestionControl", WriteCongestionControl(quicStream.CongestionControl));
-        if (quicStream.BbrInflightGain is double bbrInflightGain)
-            writer.WriteNumber("bbrInflightGain", bbrInflightGain);
         writer.WriteNumber("maxConcurrentSessions", quicStream.MaxConcurrentSessions);
         writer.WriteNumber("maxConcurrentFlowsPerConnection", quicStream.MaxConcurrentFlowsPerConnection);
         writer.WriteNumber("maxConcurrentFlows", quicStream.MaxConcurrentFlows);
-        if (!quicStream.Fec.Equals(new QuicStreamFecConfig()))
-        {
-            writer.WritePropertyName("fec");
-            WriteQuicStreamFec(writer, quicStream.Fec);
-        }
-        if (!quicStream.UdpFec.Equals(new QuicStreamUdpFecConfig()))
-        {
-            writer.WritePropertyName("udpFec");
-            WriteQuicStreamUdpFec(writer, quicStream.UdpFec);
-        }
         writer.WriteEndObject();
     }
 
@@ -197,80 +172,10 @@ internal static class ConfigJsonWriter
             writer.WriteString("tlsBackend", WriteQuicStreamTlsBackend(quicStream.TlsBackend));
         if (quicStream.LookProfile != QuicStreamLookProfile.Default)
             writer.WriteString("lookProfile", WriteQuicStreamLookProfile(quicStream.LookProfile));
-        if (quicStream.LookProfile != QuicStreamLookProfile.U2Look)
-        {
-            writer.WriteNumber("streamReceiveWindowBytes", quicStream.StreamReceiveWindowBytes);
-            writer.WriteNumber("streamReceiveBufferBytes", quicStream.StreamReceiveBufferBytes);
-            writer.WriteNumber("connectionFlowControlWindowBytes", quicStream.ConnectionFlowControlWindowBytes);
-        }
         if (quicStream.TlsTcpFlowWindowBytes != ConfigDefaults.TlsTcpFlowWindowBytes)
             writer.WriteNumber("tlsTcpFlowWindowBytes", quicStream.TlsTcpFlowWindowBytes);
-        writer.WriteString("congestionControl", WriteCongestionControl(quicStream.CongestionControl));
-        if (quicStream.BbrInflightGain is double bbrInflightGain)
-            writer.WriteNumber("bbrInflightGain", bbrInflightGain);
-        if (quicStream.TcpFallback)
-            writer.WriteBoolean("tcpFallback", true);
-        writer.WriteBoolean("enableDatagrams", quicStream.EnableDatagrams);
-        if (!quicStream.Fec.Equals(new QuicStreamFecConfig()))
-        {
-            writer.WritePropertyName("fec");
-            WriteQuicStreamFec(writer, quicStream.Fec);
-        }
-        if (!quicStream.UdpFec.Equals(new QuicStreamUdpFecConfig()))
-        {
-            writer.WritePropertyName("udpFec");
-            WriteQuicStreamUdpFec(writer, quicStream.UdpFec);
-        }
-        writer.WriteEndObject();
-    }
-
-    private static void WriteQuicStreamFec(Utf8JsonWriter writer, QuicStreamFecConfig fec)
-    {
-        writer.WriteStartObject();
-        writer.WriteBoolean("enabled", fec.Enabled);
-        writer.WriteBoolean("tcpFec", fec.TcpFec);
-        writer.WriteBoolean("udpFec", fec.UdpFec);
-        writer.WriteNumber("maxBlockK", fec.MaxBlockK);
-        writer.WriteNumber("maxParityR", fec.MaxParityR);
-        writer.WriteNumber("maxSymbolBytes", fec.MaxSymbolBytes);
-        writer.WriteNumber("blockFlushMs", fec.BlockFlushMs);
-        writer.WriteNumber("targetResidual", fec.TargetResidual);
-        writer.WriteNumber("maxOverheadRatio", fec.MaxOverheadRatio);
-        writer.WriteNumber("reportIntervalMs", fec.ReportIntervalMs);
-        writer.WriteBoolean("harqEnabled", fec.HarqEnabled);
-        writer.WriteBoolean("directRetransmitEnabled", fec.DirectRetransmitEnabled);
-        writer.WriteNumber("flowWindowBytes", fec.FlowWindowBytes);
-        writer.WriteNumber("connectionWindowBytes", fec.ConnectionWindowBytes);
-        writer.WriteNumber("maxBlocksAhead", fec.MaxBlocksAhead);
-        writer.WriteBoolean("allowPlainFallback", fec.AllowPlainFallback);
-        writer.WriteEndObject();
-    }
-
-    private static void WriteQuicStreamUdpFec(Utf8JsonWriter writer, QuicStreamUdpFecConfig udpFec)
-    {
-        writer.WriteStartObject();
-        writer.WriteBoolean("enabled", udpFec.Enabled);
-        writer.WriteString("mode", udpFec.Mode switch
-        {
-            QuicStreamUdpFecMode.Tail => "tail",
-            QuicStreamUdpFecMode.Block => "block",
-            QuicStreamUdpFecMode.Both => "both",
-            _ => "tail",
-        });
-        writer.WriteNumber("smallDatagramBytes", udpFec.SmallDatagramBytes);
-        writer.WriteNumber("smallMaxPacketsPerSecond", udpFec.SmallMaxPacketsPerSecond);
-        writer.WriteNumber("tailMinLoss", udpFec.TailMinLoss);
-        writer.WriteBoolean("allowPlainFallback", udpFec.AllowPlainFallback);
-        writer.WriteNumber("maxBlockK", udpFec.MaxBlockK);
-        writer.WriteNumber("maxParityR", udpFec.MaxParityR);
-        writer.WriteNumber("maxSymbolBytes", udpFec.MaxSymbolBytes);
-        writer.WriteNumber("blockFlushMs", udpFec.BlockFlushMs);
-        writer.WriteNumber("targetResidual", udpFec.TargetResidual);
-        writer.WriteNumber("maxOverheadRatio", udpFec.MaxOverheadRatio);
-        writer.WriteNumber("reportIntervalMs", udpFec.ReportIntervalMs);
-        writer.WriteNumber("flowWindowBytes", udpFec.FlowWindowBytes);
-        writer.WriteNumber("connectionWindowBytes", udpFec.ConnectionWindowBytes);
-        writer.WriteNumber("maxBlocksAhead", udpFec.MaxBlocksAhead);
+        if (quicStream.TcpFallback is bool tcpFallback)
+            writer.WriteBoolean("tcpFallback", tcpFallback);
         writer.WriteEndObject();
     }
 
@@ -342,16 +247,8 @@ internal static class ConfigJsonWriter
         writer.WriteEndObject();
     }
 
-    private static string WriteCongestionControl(QuicStreamCongestionControl algorithm) => algorithm switch
-    {
-        QuicStreamCongestionControl.Cubic => "cubic",
-        QuicStreamCongestionControl.Bbr => "bbr",
-        _ => algorithm.ToString(),
-    };
-
     private static string WriteQuicStreamProfile(QuicStreamProfile profile) => profile switch
     {
-        QuicStreamProfile.LegacyV0 => "legacyV0",
         QuicStreamProfile.Http3Exit => "http3Exit",
         QuicStreamProfile.StreamCoreV1 => "streamCoreV1",
         QuicStreamProfile.TlsTcpV1 => "tlsTcpV1",

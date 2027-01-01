@@ -31,16 +31,21 @@ public sealed class CliH3RemovalTests
     }
 
     [Fact]
-    public async Task Help_advertises_the_thin_cli_and_no_removed_h3_options()
+    public async Task Help_advertises_streamcore_with_t1_fallback_and_opt_in_http3_cover_without_removed_options()
     {
         CliHarnessResult result = await CliHarness.RunAsync(["help"]);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("--trust-root <file>", result.StandardOutput);
+        Assert.Contains("StreamCoreV1", result.StandardOutput);
+        Assert.Contains("T1/TLS-TCP", result.StandardOutput);
+        Assert.Contains("opt-in HTTP/3 cover", result.StandardOutput);
         Assert.DoesNotContain("--carrier", result.StandardOutput);
         Assert.DoesNotContain("--h3-helper", result.StandardOutput);
         Assert.DoesNotContain("--h3-server-name", result.StandardOutput);
-        Assert.DoesNotContain("HTTP/3", result.StandardOutput, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("--quic-fec", result.StandardOutput);
+        Assert.DoesNotContain("--quic-udp-fec", result.StandardOutput);
+        Assert.Contains("removed", result.StandardOutput, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

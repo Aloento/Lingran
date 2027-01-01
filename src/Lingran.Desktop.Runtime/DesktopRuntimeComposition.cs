@@ -3,6 +3,10 @@ using Lingran.Config;
 using Lingran.MsQuic.Hosting;
 using Lingran.Policy;
 using Lingran.QuicStreams;
+using Lingran.StreamCore;
+using Lingran.StreamCore.Client;
+using Lingran.TlsTcp;
+using Lingran.TlsTcp.Portable;
 
 namespace Lingran.Desktop.Runtime;
 
@@ -13,7 +17,8 @@ internal sealed record DesktopCompositionResult(DesktopRuntimeComposition? Compo
 
 /// <summary>
 /// Owns everything created for one host: trust anchors, explicit DNS host, resolved secrets (via the host),
-/// and the real ClientHost bound by QuicStreamClientHostComposer. Disposal stops the ClientHost first
+/// and the real ClientHost bound by the configured carrier composer (default StreamCoreV1 with T1/TLS-TCP
+/// fallback, explicit tlsTcpV1, or explicit opt-in http3Exit). Disposal stops the ClientHost first
 /// (which stops EntryServer and its runtimes), then releases the DNS host and trust anchors.
 /// </summary>
 internal sealed class DesktopRuntimeComposition : IAsyncDisposable
@@ -24,7 +29,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
     private DesktopTrustRootStore? _dnsTrust;
     private int _disposed;
 
-    private DesktopRuntimeComposition(global::Lingran.ClientHost.ClientHost host, DesktopDnsRuntime? dns, DesktopTrustRootStore? httpTrust, DesktopTrustRootStore? dnsTrust, QuicStreamClientOptions quicOptions)
+    private DesktopRuntimeComposition(global::Lingran.ClientHost.ClientHost host, DesktopDnsRuntime? dns, DesktopTrustRootStore? httpTrust, DesktopTrustRootStore? dnsTrust, QuicStreamClientOptions? quicOptions)
     {
         _host = host;
         _dns = dns;
@@ -34,26 +39,18 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
     }
 
     internal global::Lingran.ClientHost.ClientHost Host => _host ?? throw new ObjectDisposedException(nameof(DesktopRuntimeComposition));
-    internal QuicStreamClientOptions QuicOptions { get; }
+    internal QuicStreamClientOptions? QuicOptions { get; }
 
-    internal static QuicStreamClientOptions BuildQuicOptions(ClientConfig config, IReadOnlyList<System.Security.Cryptography.X509Certificates.X509Certificate2> trustRoots)
+    internal static QuicStreamClientOptions BuildHttp3ExitOptions(ClientConfig config, IReadOnlyList<System.Security.Cryptography.X509Certificates.X509Certificate2> trustRoots)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(trustRoots);
         ClientQuicStreamConfig configured = config.QuicStream ?? new ClientQuicStreamConfig();
         return new QuicStreamClientOptions
         {
-            Profile = configured.Profile,
+            Profile = QuicStreamProfile.Http3Exit,
             LookProfile = configured.LookProfile,
             TrustRoots = trustRoots,
-            StreamReceiveWindowBytes = configured.StreamReceiveWindowBytes,
-            StreamReceiveBufferBytes = configured.StreamReceiveBufferBytes,
-            ConnectionFlowControlWindowBytes = configured.ConnectionFlowControlWindowBytes,
-            CongestionControlAlgorithm = configured.CongestionControl == QuicStreamCongestionControl.Bbr
-                ? Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr
-                : Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic,
-            BbrInflightGain = configured.BbrInflightGain,
-            EnableDatagrams = configured.EnableDatagrams,
         };
     }
 
@@ -126,25 +123,81 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            QuicStreamClientOptions quicOptions = BuildQuicOptions(loaded.Config, httpTrust?.Certificates ?? []);
+            IReadOnlyList<System.Security.Cryptography.X509Certificates.X509Certificate2> trustRoots = httpTrust?.Certificates ?? [];
+            ClientQuicStreamConfig configured = loaded.Config.QuicStream ?? new ClientQuicStreamConfig();
+            QuicStreamClientOptions? quicOptions = null;
             var hostOptions = new ClientHostOptions
             {
                 PolicyContext = new PolicyEvaluationContext { Sticky = new ExitStickyState() },
                 DomainResolver = dnsRuntime?.Resolver,
+                RelayBufferSize = 256 * 1024,
             };
 
             try
             {
-                // Bind the exact QUIC-STREAM/1 exits and compose the real ClientHost without the eager
-                // native runtime gate: validation composes without the app-local DLL and the gate runs
-                // when Connect starts each exit session.
-                IReadOnlyList<QuicStreamNodeBinding> bindings = QuicStreamClientHostComposer.Bind(
-                    loaded.Plan, secrets, quicOptions);
+                // Bind the configured exits and compose the real ClientHost without the eager native
+                // runtime gate: validation composes without an app-local native runtime and the gate
+                // runs when Connect starts each exit session. The UDP primary probe decides fallback.
+                IReadOnlyList<ClientHostExit> exits;
+                if (configured.Profile == QuicStreamProfile.StreamCoreV1)
+                {
+                    var primaryOptions = new StreamCoreClientOptions { TrustRoots = trustRoots };
+                    if (configured.TcpFallbackEnabled)
+                    {
+                        var fallbackOptions = new TlsTcpClientOptions
+                        {
+                            TrustRoots = trustRoots,
+                            FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
+                            StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
+                        };
+                        exits = StreamCoreTcpFallbackClientHostComposer.Bind(
+                            loaded.Plan, secrets, primaryOptions, fallbackOptions)
+                            .Select(static binding => binding.Exit).ToArray();
+                    }
+                    else
+                    {
+                        exits = StreamCoreClientHostComposer.Bind(loaded.Plan, secrets, primaryOptions)
+                            .Select(static binding => binding.Exit).ToArray();
+                    }
+                }
+                else if (configured.Profile == QuicStreamProfile.TlsTcpV1)
+                {
+                    var tlsTcpOptions = new TlsTcpClientOptions
+                    {
+                        TrustRoots = trustRoots,
+                        FlowReceiveWindowBytes = configured.TlsTcpFlowWindowBytes,
+                        StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
+                    };
+                    exits = TlsTcpClientHostComposer.Bind(loaded.Plan, secrets, tlsTcpOptions)
+                        .Select(static binding => binding.Exit).ToArray();
+                }
+                else if (configured.Profile == QuicStreamProfile.Http3Exit)
+                {
+                    quicOptions = BuildHttp3ExitOptions(loaded.Config, trustRoots);
+                    exits = QuicStreamClientHostComposer.Bind(loaded.Plan, secrets, quicOptions)
+                        .Select(static binding => binding.Exit).ToArray();
+                }
+                else
+                {
+                    return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
+                        "desktop_runtime.host_composition_failed", "$.quicStream.profile",
+                        "The configured carrier profile is not supported by the desktop runtime.")]);
+                }
                 host = global::Lingran.ClientHost.ClientHost.Create(
-                    loaded.Plan, loaded.PolicySnapshot, bindings.Select(static binding => binding.Exit).ToArray(), secrets, hostOptions);
+                    loaded.Plan, loaded.PolicySnapshot, exits, secrets, hostOptions);
                 secrets = null; // Ownership transferred to the real ClientHost.
             }
             catch (MsQuicHostBindingException exception)
+            {
+                return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
+                    exception.Code, "$", exception.Message)]);
+            }
+            catch (StreamCoreClientHostBindingException exception)
+            {
+                return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
+                    exception.Code, "$", exception.Message)]);
+            }
+            catch (TlsTcpClientHostBindingException exception)
             {
                 return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
                     exception.Code, "$", exception.Message)]);
@@ -156,12 +209,12 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
             catch (ArgumentException)
             {
                 return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
-                    "desktop_runtime.host_composition_failed", "$", "The validated configuration was rejected during QUIC-STREAM/1 host composition.")]);
+                    "desktop_runtime.host_composition_failed", "$", "The validated configuration was rejected during client host composition.")]);
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
                 return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
-                    "desktop_runtime.host_composition_failed", "$", "The QUIC-STREAM/1 host could not be composed.")]);
+                    "desktop_runtime.host_composition_failed", "$", "The client host could not be composed.")]);
             }
 
             var composition = new DesktopRuntimeComposition(host, dnsRuntime, httpTrust, dnsTrust, quicOptions);
