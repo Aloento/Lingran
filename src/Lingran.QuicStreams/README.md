@@ -263,8 +263,8 @@ forwarding to a local `127.0.0.1` TCP echo server. It sweeps server relay buffer
 sizes, compares Cubic (default) with BBR (opt-in), and measures plain QUIC against QUIC-FEC/1
 through the test-only `LossyUdpProxy` (every 37th client-to-server packet dropped after admission).
 It prints echo MiB/s, process CPU seconds per GiB, managed allocation per GiB and native
-connection-statistics counters (RTT, lost packets, congestion events, cwnd). The benchmark and all
-three native tests stay skipped unless `LINGRAN_MSQUIC_INTEGRATION=1` and
+connection-statistics counters (RTT, lost packets, congestion events, cwnd). The three benchmark
+tests stay skipped unless `LINGRAN_MSQUIC_INTEGRATION=1` and
 `LINGRAN_THINQUIC_BENCH=1` are set; optional `LINGRAN_THINQUIC_BENCH_MB` (default 96) and
 `LINGRAN_THINQUIC_BENCH_ROUNDS` (default 2) tune it. The full audit, current numbers and the fair
 Tsubasa/VLESS weak-network validation plan are in
@@ -274,7 +274,7 @@ that no remote, A1 or gate-eligible weak-network result exists.
 The vendored binding now pools its receive segments and reuses one send-operation slot per
 stream, which cut measured managed allocation on this host from about 2.1 GiB per GiB of echo
 payload to roughly 50-110 MiB per GiB without changing the wire protocol, defaults or buffer
-sizes. `ThinQuicStreamSendSlotTests` covers hundreds of sequential writes across cancelable and
+sizes. `ThinQuicStreamSendSlotTests` covers many sequential writes across cancelable and
 non-cancelable tokens; `Lingran.MsQuic.Tests` has four managed unit tests for the pooled receive
 buffer. Throughput changed within the host's run-to-run noise; no speedup or remote claim is made.
 
