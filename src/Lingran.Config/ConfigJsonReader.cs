@@ -1300,6 +1300,7 @@ internal static class ConfigJsonReader
         {
             "legacyV0" => QuicStreamProfile.LegacyV0,
             "http3Exit" => QuicStreamProfile.Http3Exit,
+            "streamCoreV1" => QuicStreamProfile.StreamCoreV1,
             _ => (QuicStreamProfile?)null,
         };
         if (parsed is null)

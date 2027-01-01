@@ -4,7 +4,21 @@ namespace Lingran.QuicLook.Tests;
 
 public sealed class ReferenceEvidenceVerifierTests
 {
-    private const string DefaultRoot = "C:/Codes/Lingran/tmp/v1.0.0-run";
+    private static string DefaultRoot
+    {
+        get
+        {
+            for (DirectoryInfo? dir = new(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+            {
+                if (File.Exists(Path.Combine(dir.FullName, "Lingran.slnx")))
+                {
+                    return Path.Combine(dir.FullName, "tmp", "v1.0.0-run");
+                }
+            }
+
+            return Path.Combine(Directory.GetCurrentDirectory(), "tmp", "v1.0.0-run");
+        }
+    }
 
     [Fact]
     public void Verify_MissingInputs_FailsClosed()

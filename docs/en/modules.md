@@ -29,6 +29,9 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 | Project | Role | README |
 | :--- | :--- | :--- |
 | **Lingran.QuicStreams** | LegacyV0, opt-in QUIC-FEC/1, and http3Exit profiles, QUIC-STREAM/1 client/server, optional UDP DATAGRAM; FEC flow adapters and CLI/ServerHost overrides (not Desktop) | [README](../../src/Lingran.QuicStreams/README.md) |
+| **Lingran.StreamCore** | Clean-room C# StreamCore wire-v2 engine: GF(256)/Cauchy FEC blocks, adaptive rate/parity control, paced sender/receiver and full-duplex session; merged engine slice, not yet wired into ClientHost/ServerHost/CLI or Linux batch I/O; local loopback evidence only, no A1 or public-network performance claim. | [README](../../src/Lingran.StreamCore/README.md) |
+| **Lingran.StreamCore.Carrier** | Single-socket shared-UDP carrier with endpoint+SessionId demux, bounded per-session datagram transports and handshake processor adapter; standalone carrier slice, not yet wired into hosts or Linux batch I/O. | — |
+| **Lingran.StreamCore.Security** | TLS 1.3-only `ts1-streamcore/1` SslStream security layer with explicit roots/EKU/hostname validation and in-TLS TS1Q bearer admission; standalone library/test slice, not yet wired into ClientHost/ServerHost/Config/CLI. | [README](../../src/Lingran.StreamCore.Security/README.md) |
 | **Lingran.QuicFec** | GF(2^8) systematic Cauchy Reed-Solomon codec, coded DATAGRAM sender/receiver, FEC control frames, loss estimator, and receive credit used by the QUIC-FEC/1 flow adapters; wired into CLI and ServerHost, not Desktop. `Lingran.QuicFec.Bench` is a development benchmark helper only; no performance claim. | — |
 | **Lingran.MsQuic / Lingran.MsQuic.Hosting** | Native runtime loading, certificate validation, host helpers, bearer admission protocol | [MsQuic](../../src/Lingran.MsQuic/README.md) · [MsQuic.Hosting](../../src/Lingran.MsQuic.Hosting/README.md) |
 | **Lingran.QuicLook** | Managed client-only U2 look stack for explicit `http3Exit` + `lookProfile: u2Look`; no silent fallback; CUBIC only. M4 hardening and benchmarks merged; about 2x slower than native MsQuic on large transfers; no speed-win or final anti-detection qualification (u2Look anti-detection evaluation not passed). | — |
@@ -73,7 +76,7 @@ This page maps the main projects by role. Project-level READMEs are the engineer
 
 | Path | Purpose |
 | :--- | :--- |
-| `Lingran.slnx` | Desktop solution of 87 projects (47 source, 40 test) |
+| `Lingran.slnx` | Desktop solution of 95 projects (50 source, 45 test) |
 | `Lingran.Mobile.slnx` | Mobile solution of 7 projects (5 source, 2 test): `Mobile.Core`, `Mobile.Android`, `Mobile.iOS`, `Mobile.iOS.Core`, `Mobile.iOS.Tunnel`, `Mobile.Core.Tests` and `Mobile.iOS.Tests`; the app projects need the Android or iOS workload respectively |
 | `Lingran.Core.slnf` | Core source/test filter kept in sync with the tree check |
 | `packaging/release/` | v1.0.0 cross-platform portable archive builder (CLI/ServerHost/Desktop), mobile preview packager, release index and smoke tests; [README](../../packaging/release/README.md) |

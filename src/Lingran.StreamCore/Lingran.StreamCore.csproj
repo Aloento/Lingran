@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Lingran.StreamCore</RootNamespace>
+    <AssemblyName>Lingran.StreamCore</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.StreamCore.Tests" />
+    <InternalsVisibleTo Include="Lingran.StreamCore.Security" />
+  </ItemGroup>
+
+</Project>

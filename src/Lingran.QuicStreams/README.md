@@ -152,7 +152,7 @@ or replay onto a new connection.
 | `ShutdownTimeout` | 10 s | bounded positive |
 | `EnableDatagrams` (client/server) | `false` | opt-in RFC 9221 DATAGRAM; server config `udpExit` enables it |
 | `UdpOptions.MaxDatagramPayloadBytes` | 65507 | 1..65507, intersected with the negotiated `MaxDatagramSendSize - 6` |
-| `UdpOptions.MaxPendingDatagramsPerFlow` | 16 | 1..1024, drop-oldest best-effort queue |
+| `UdpOptions.MaxPendingDatagramsPerFlow` | 512 | 1..1024, drop-oldest best-effort queue |
 | `UdpOptions.OpenTimeout` | 5 s | bounded positive; UDP open-header deadline |
 | `UdpOptions.AuthorizationTimeout` | 5 s | bounded positive |
 | `UdpOptions.ConnectTimeout` | 10 s | bounded positive |

@@ -1,0 +1,834 @@
+using System.Diagnostics;
+using System.Net.Sockets;
+
+namespace Lingran.StreamCore;
+
+/// <summary>Immutable stats snapshot for a StreamCore session.</summary>
+public sealed record StreamCoreSessionStats
+{
+    public long AppBytesSent { get; init; }
+    public long AppBytesReceived { get; init; }
+    public long DatagramsSent { get; init; }
+    public long DatagramsReceived { get; init; }
+    public long ReportsBuilt { get; init; }
+    public long ReportsReceived { get; init; }
+    public long InvalidReports { get; init; }
+    public long ReplayReports { get; init; }
+    public long RejectedForeignPackets { get; init; }
+    public long RejectedWrongDirection { get; init; }
+    public long RejectedVersion { get; init; }
+    public long RepairBytesQueued { get; init; }
+    public long RepairBytesRateLimited { get; init; }
+    public long RepairBytesReportLimited { get; init; }
+    public long RepairQueueDropped { get; init; }
+    public int RepairQueueCount { get; init; }
+    public long RepairQueueBytes { get; init; }
+    public long RepairQueueHighWatermarkBytes { get; init; }
+    public long BlocksSent { get; init; }
+    public long BlocksReceived { get; init; }
+    public long BlocksRecoveredWithFec { get; init; }
+    public long DuplicatePackets { get; init; }
+    public long InvalidPackets { get; init; }
+    public long WindowEvictions { get; init; }
+    public bool EndAnnounced { get; init; }
+    public bool PeerEndAcknowledged { get; init; }
+    public bool EndReceived { get; init; }
+    public bool IsFullyDelivered { get; init; }
+    public long WarmupPacketsSent { get; init; }
+    public long WarmupPacketsReceived { get; init; }
+    public long KeepAlivePacketsSent { get; init; }
+    public long KeepAlivePacketsReceived { get; init; }
+    public long SendErrors { get; init; }
+    public long ReceiveErrors { get; init; }
+    public long HandshakePacketsIgnored { get; init; }
+    public double PacingRateMbps { get; init; }
+    public double RttP50Ms { get; init; }
+    public int CurrentBaseParityRows { get; init; }
+    public long BlocksSealedWithZeroParity { get; init; }
+    public long BlocksSealedPartial { get; init; }
+    public string IoMode { get; init; } = "managed";
+    public long BatchSendmmsgCalls { get; init; }
+    public long BatchRecvmmsgCalls { get; init; }
+    public long BatchPartialSends { get; init; }
+    public long PlanCacheHits { get; init; }
+    public long PlanCacheMisses { get; init; }
+    public int PlanCacheCount { get; init; }
+    public bool ReportAuthenticationEnabled { get; init; }
+    public long ReportAuthenticationFailures { get; init; }
+}
+
+internal sealed class SocketDatagramTransport : IStreamCoreDatagramTransport
+{
+    private readonly Socket _socket;
+    public SocketDatagramTransport(Socket socket, bool leaveOpen) { _socket = socket; LeaveOpen = leaveOpen; }
+    public bool LeaveOpen { get; }
+    public ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken) => _socket.ReceiveAsync(buffer, SocketFlags.None, cancellationToken);
+    public async ValueTask SendAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken)
+    {
+        await _socket.SendAsync(datagram, SocketFlags.None, cancellationToken).ConfigureAwait(false);
+    }
+    internal int ReceiveBlocking(Span<byte> buffer) => _socket.Receive(buffer);
+    internal void SendBlocking(ReadOnlySpan<byte> datagram) => _socket.Send(datagram);
+    internal bool PollRead(int microseconds) => _socket.Poll(microseconds, SelectMode.SelectRead);
+    internal LinuxUdpBatchSocket? TryCreateBatchIo(int maxBatch, int sendSlotBytes, int recvSlotBytes)
+    {
+        if (LeaveOpen) return null;
+        try { return LinuxUdpBatchSocket.TryCreate(_socket, maxBatch, sendSlotBytes, recvSlotBytes); }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or PlatformNotSupportedException or InvalidOperationException or IOException or SocketException)
+        {
+            return null;
+        }
+    }
+    public ValueTask DisposeAsync()
+    {
+        if (!LeaveOpen) _socket.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>
+/// SslStream-compatible full-duplex byte stream backed by StreamCore. Exact bytes only (padding never exposed).
+/// CompleteWriting/CompleteWritingAsync half-closes only the local write direction; Read remains open for the peer direction.
+/// Disposing the stream performs the session's bounded graceful close.
+/// </summary>
+public sealed class StreamCoreStream : Stream
+{
+    private readonly StreamCoreDuplexSession _session;
+    private readonly ByteRingBuffer _writeQueue;
+    private readonly ByteRingBuffer _readQueue;
+    private int _writeCompleted;
+    private int _disposed;
+
+    internal StreamCoreStream(StreamCoreDuplexSession session, ByteRingBuffer writeQueue, ByteRingBuffer readQueue)
+    {
+        _session = session; _writeQueue = writeQueue; _readQueue = readQueue;
+    }
+
+    public override bool CanRead => Volatile.Read(ref _disposed) == 0;
+    public override bool CanWrite => Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _writeCompleted) == 0;
+    public override bool CanSeek => false;
+    public override bool CanTimeout => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+    public override void Flush() { ThrowIfDisposed(); }
+    public override Task FlushAsync(CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+        ThrowIfDisposed();
+        return Task.CompletedTask;
+    }
+
+    private void ThrowIfDisposed()
+    {
+        if (Volatile.Read(ref _disposed) != 0) throw new ObjectDisposedException(nameof(StreamCoreStream));
+    }
+
+    internal void MarkDisposed() => Volatile.Write(ref _disposed, 1);
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        if (offset + count > buffer.Length) throw new ArgumentException("Offset/count outside buffer.");
+        ThrowIfDisposed();
+        int read = _readQueue.Read(buffer.AsSpan(offset, count));
+        if (read > 0) _session.NotifyReceiveConsumed();
+        return read;
+    }
+
+    public override int Read(Span<byte> buffer)
+    {
+        ThrowIfDisposed();
+        int read = _readQueue.Read(buffer);
+        if (read > 0) _session.NotifyReceiveConsumed();
+        return read;
+    }
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        int read = await _readQueue.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+        if (read > 0) _session.NotifyReceiveConsumed();
+        return read;
+    }
+
+    public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        if (offset + count > buffer.Length) throw new ArgumentException("Offset/count outside buffer.");
+        ThrowIfDisposed();
+        int read = await _readQueue.ReadAsync(buffer.AsMemory(offset, count), cancellationToken).ConfigureAwait(false);
+        if (read > 0) _session.NotifyReceiveConsumed();
+        return read;
+    }
+
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        if (offset + count > buffer.Length) throw new ArgumentException("Offset/count outside buffer.");
+        ThrowIfDisposed();
+        if (Volatile.Read(ref _writeCompleted) != 0) throw new IOException("The StreamCore write side has been completed.");
+        _writeQueue.Write(buffer.AsSpan(offset, count));
+        _session.SignalSend();
+    }
+
+    public override void Write(ReadOnlySpan<byte> buffer)
+    {
+        ThrowIfDisposed();
+        if (Volatile.Read(ref _writeCompleted) != 0) throw new IOException("The StreamCore write side has been completed.");
+        _writeQueue.Write(buffer);
+        _session.SignalSend();
+    }
+
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        if (Volatile.Read(ref _writeCompleted) != 0) return ValueTask.FromException(new IOException("The StreamCore write side has been completed."));
+        return WriteCoreAsync(buffer, cancellationToken);
+    }
+
+    private async ValueTask WriteCoreAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken)
+    {
+        await _writeQueue.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+        _session.SignalSend();
+    }
+
+    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        if (offset + count > buffer.Length) throw new ArgumentException("Offset/count outside buffer.");
+        return WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    /// <summary>Half-close local write direction only; buffered bytes flush, partial block tail-flushes, END is sent/retransmitted; Read stays open.</summary>
+    public void CompleteWriting()
+    {
+        ThrowIfDisposed();
+        if (Interlocked.Exchange(ref _writeCompleted, 1) != 0) return;
+        _writeQueue.CompleteWriting();
+        _session.SignalSend();
+    }
+
+    public Task CompleteWritingAsync(CancellationToken cancellationToken = default)
+    {
+        return CompleteWritingCoreAsync(cancellationToken);
+    }
+
+    private async Task CompleteWritingCoreAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        CompleteWriting();
+        await _session.WaitForLocalEndAnnouncedAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        Volatile.Write(ref _disposed, 1);
+        if (disposing) _session.Dispose();
+        base.Dispose(disposing);
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try { await _session.DisposeAsync().ConfigureAwait(false); }
+        finally { GC.SuppressFinalize(this); }
+    }
+}
+
+/// <summary>
+/// Full-duplex StreamCore session. One receive thread, one paced send thread, fixed-cadence report and warm-up timers.
+/// Reports are built on a 5 ms System.Threading.Timer (no busy-wait); send/receive engines are single-writer under a gate.
+/// </summary>
+public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
+{
+    private readonly ProtocolConfig _cfg;
+    private readonly StreamCoreSessionContext _context;
+    private readonly IStreamCoreDatagramTransport _transport;
+    private readonly bool _ownsTransport;
+    private readonly ByteRingBuffer _writeQueue;
+    private readonly ByteRingBuffer _readQueue;
+    private readonly StreamCoreStream _stream;
+    private readonly FateRateController _controller;
+    private readonly StreamSender _sender;
+    private readonly StreamReceiver _receiver;
+    private readonly object _gate = new();
+    private readonly object _disposeLock = new();
+    private readonly CancellationTokenSource _cts = new();
+    private readonly AutoResetEvent _sendSignal = new(false);
+    private readonly Thread _receiveThread;
+    private readonly Thread _sendThread;
+    private readonly Timer? _reportTimer;
+    private readonly Timer? _warmupTimer;
+    private readonly long _startTicks;
+    private byte[] _recvBuffer;
+    private byte[] _sendBuffer;
+    private byte[] _pendingReport;
+    private byte[] _sendReportBuffer;
+    private readonly byte[] _keepAliveBuffer = new byte[StreamCoreWire.HeaderBytes];
+    private readonly List<OutgoingPacket> _batch = new();
+    private readonly List<int> _sendLengths = new();
+    private readonly LinuxUdpBatchSocket? _batchIo;
+    private readonly SocketDatagramTransport? _batchSocketTransport;
+    private readonly ReportAuthentication _reportAuth = new();
+    private int _pendingReportLength;
+    private bool _reportPending;
+    private bool _keepAlivePending;
+    private int _pendingWarmupPackets;
+    private uint _keepAliveSeq;
+    private int _stopping;
+    private Task? _disposeTask;
+    private long _datagramsSent, _datagramsReceived, _rejectedVersion, _rejectedForeign, _rejectedWrongDirection;
+    private long _reportsSent, _sendErrors, _receiveErrors, _invalidPackets, _warmupPacketsSent, _keepAlivePacketsSent, _keepAlivePacketsReceived, _handshakeIgnored;
+
+    public StreamCoreDuplexSession(Socket connectedSocket, StreamCoreSessionContext context, ProtocolConfig? config = null, bool leaveOpen = false)
+        : this(new SocketDatagramTransport(connectedSocket ?? throw new ArgumentNullException(nameof(connectedSocket)), leaveOpen), context, config, leaveTransportOpen: leaveOpen)
+    {
+        if (connectedSocket.SocketType != SocketType.Dgram || !connectedSocket.Connected)
+            throw new ArgumentException("A connected UDP socket is required; use the transport constructor for shared listeners.", nameof(connectedSocket));
+    }
+
+    public StreamCoreDuplexSession(IStreamCoreDatagramTransport transport, StreamCoreSessionContext context, ProtocolConfig? config = null, bool leaveTransportOpen = false)
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        context.Validate();
+        _cfg = config ?? new ProtocolConfig();
+        _cfg.Validate();
+        _context = context;
+        _transport = transport;
+        _ownsTransport = !leaveTransportOpen;
+        _writeQueue = new ByteRingBuffer(_cfg.MaxSendBufferBytes);
+        _readQueue = new ByteRingBuffer(_cfg.MaxReceiveBufferBytes);
+        _controller = new FateRateController(_cfg);
+        _sender = new StreamSender(_cfg, _writeQueue, _controller, context, _reportAuth);
+        _receiver = new StreamReceiver(_cfg, _readQueue, context);
+        _stream = new StreamCoreStream(this, _writeQueue, _readQueue);
+        _recvBuffer = new byte[Math.Max(2048, _cfg.PacketWireBytes + StreamCoreWire.ReportFixedBytes + StreamCoreWire.MaxReportEntries * StreamCoreWire.ReportEntryBytes + 64)];
+        _sendBuffer = new byte[_cfg.BurstPackets * _cfg.PacketWireBytes];
+        if (_cfg.EnableLinuxBatchIo && _transport is SocketDatagramTransport socketTransport && !socketTransport.LeaveOpen)
+        {
+            int maxBatch = Math.Clamp(_cfg.BurstPackets + 2, 8, 256);
+            int reportSlotBytes = Math.Max(2048, _cfg.PacketWireBytes + StreamCoreWire.ReportFixedBytes + StreamCoreWire.MaxReportEntries * StreamCoreWire.ReportEntryBytes + 64);
+            // Send slots must hold both full data packets and the largest diagnostic report (reports can be
+            // larger than a data packet for small-symbol test configurations).
+            _batchIo = socketTransport.TryCreateBatchIo(maxBatch, reportSlotBytes, reportSlotBytes);
+            if (_batchIo is not null) _batchSocketTransport = socketTransport;
+        }
+        _pendingReport = new byte[StreamCoreWire.ReportLength(_cfg.MaxReportEntries) + StreamCoreWire.ReportAuthTagBytes];
+        _sendReportBuffer = new byte[_pendingReport.Length];
+        _startTicks = Stopwatch.GetTimestamp();
+        _reportTimer = new Timer(static state => ((StreamCoreDuplexSession)state!).OnReportTimer(), this, _cfg.ReportIntervalMs, _cfg.ReportIntervalMs);
+        if (_cfg.KeepAliveIntervalMs > 0 && _cfg.WarmupDurationMs > 0)
+            _warmupTimer = new Timer(static state => ((StreamCoreDuplexSession)state!).OnWarmupTimer(), this, _cfg.KeepAliveIntervalMs, _cfg.KeepAliveIntervalMs);
+        _receiveThread = new Thread(ReceiveLoop) { IsBackground = true, Name = "StreamCore-receive" };
+        _sendThread = new Thread(SendLoop) { IsBackground = true, Name = "StreamCore-send" };
+        _receiveThread.Start();
+        _sendThread.Start();
+    }
+
+    public StreamCoreStream Stream => _stream;
+    public StreamCoreSessionId SessionId => _context.SessionId;
+    public StreamCoreRole LocalRole => _context.LocalRole;
+    public ProtocolConfig Config => _cfg;
+    public StreamCoreSessionContext Context => _context;
+
+    internal void SignalSend()
+    {
+        if (Volatile.Read(ref _stopping) == 0) _sendSignal.Set();
+    }
+
+    /// <summary>Waits until the local sender has sealed any buffered tail and queued the END announcement; this is local completion, not peer acknowledgement.</summary>
+    internal async Task WaitForLocalEndAnnouncedAsync(CancellationToken cancellationToken)
+    {
+        while (!_sender.EndAnnounced)
+        {
+            if (Volatile.Read(ref _stopping) != 0) throw new ObjectDisposedException(nameof(StreamCoreDuplexSession));
+            cancellationToken.ThrowIfCancellationRequested();
+            await Task.Delay(1, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    internal void NotifyReceiveConsumed()
+    {
+        if (Volatile.Read(ref _stopping) != 0) return;
+        lock (_gate)
+        {
+            if (_stopping != 0) return;
+            _receiver.RetryDeliver();
+        }
+        SignalSend();
+    }
+
+    private long NowUs() => (long)((Stopwatch.GetTimestamp() - _startTicks) * (1_000_000.0 / Stopwatch.Frequency));
+
+    public Task CompleteWritingAsync(CancellationToken cancellationToken = default) => _stream.CompleteWritingAsync(cancellationToken);
+    public void CompleteWriting() => _stream.CompleteWriting();
+
+    private void OnReportTimer()
+    {
+        if (Volatile.Read(ref _stopping) != 0) return;
+        lock (_gate)
+        {
+            if (_stopping != 0) return;
+            _pendingReportLength = _receiver.BuildReport(_pendingReport);
+            if (_reportAuth.IsEnabled)
+            {
+                byte[]? authKey = _reportAuth.KeySnapshot;
+                if (authKey is null) throw new InvalidOperationException("Report authentication key disappeared while enabled.");
+                ReportAuthentication.SignReport(_pendingReport, _pendingReportLength, authKey);
+                _pendingReportLength += StreamCoreWire.ReportAuthTagBytes;
+            }
+            _reportPending = true;
+        }
+        SignalSend();
+    }
+
+    /// <summary>Enables HMAC-SHA256 authentication of the REPORT control plane using a 32-byte key. Called by the
+    /// TLS 1.3/TS1Q security layer after the authenticated nonce exchange; also usable by engine tests. Resets all
+    /// report-derived bootstrap state and discards any pending untagged report so no pre-enable state survives.</summary>
+    internal void EnableReportAuthentication(ReadOnlySpan<byte> key)
+    {
+        if (key.Length != StreamCoreWire.ReportAuthKeyBytes)
+            throw new ArgumentException($"Report authentication key must be exactly {StreamCoreWire.ReportAuthKeyBytes} bytes.", nameof(key));
+        lock (_gate)
+        {
+            if (Volatile.Read(ref _stopping) != 0) throw new ObjectDisposedException(nameof(StreamCoreDuplexSession));
+            _sender.EnableReportAuthentication(key);
+            _reportPending = false;
+            _pendingReportLength = 0;
+        }
+    }
+
+    internal bool IsReportAuthenticationEnabled => _reportAuth.IsEnabled;
+
+    private void OnWarmupTimer()
+    {
+        if (Volatile.Read(ref _stopping) != 0) return;
+        double elapsedMs = (Stopwatch.GetTimestamp() - _startTicks) * (1000.0 / Stopwatch.Frequency);
+        if (elapsedMs >= _cfg.WarmupDurationMs) return;
+        lock (_gate)
+        {
+            if (_stopping != 0 || _keepAlivePending) return;
+            _keepAlivePending = true;
+            _pendingWarmupPackets++;
+        }
+        SignalSend();
+    }
+
+    private void SendLoop()
+    {
+        int emptySpins = 0;
+        int loops = 0;
+        while (Volatile.Read(ref _stopping) == 0 && !_cts.IsCancellationRequested)
+        {
+            int packetCount = 0;
+            int reportLength = 0;
+            bool keepAlive = false;
+            _sendLengths.Clear();
+            lock (_gate)
+            {
+                if (_stopping != 0) break;
+                long nowUs = NowUs();
+                _batch.Clear();
+                int collectMax = _batchIo is null ? _cfg.BurstPackets : Math.Min(_cfg.BurstPackets, _batchIo.MaxBatch - 2);
+                _sender.CollectSendBatch(nowUs, collectMax, _batch);
+                foreach (OutgoingPacket packet in _batch)
+                {
+                    int length = StreamCoreWire.HeaderBytes + packet.PayloadLength;
+                    _sender.WritePacket(packet, _sendBuffer.AsSpan(packetCount * _cfg.PacketWireBytes, _cfg.PacketWireBytes));
+                    _sendLengths.Add(length);
+                    packetCount++;
+                }
+                if (_reportPending)
+                {
+                    reportLength = _pendingReportLength;
+                    _pendingReport.AsSpan(0, reportLength).CopyTo(_sendReportBuffer);
+                    _reportPending = false;
+                }
+                if (_keepAlivePending)
+                {
+                    _keepAlivePending = false;
+                    WireFormat.WriteHeader(_keepAliveBuffer, StreamCorePacketKind.KeepAlive, _context, 0, 0, ++_keepAliveSeq, 0, 0, 0, 0, 0);
+                    if (_pendingWarmupPackets > 0) { _pendingWarmupPackets--; _warmupPacketsSent++; }
+                    else _keepAlivePacketsSent++;
+                    keepAlive = true;
+                }
+            }
+            bool any = packetCount > 0 || reportLength > 0 || keepAlive;
+            if (any)
+            {
+                try
+                {
+                    if (_batchIo is not null)
+                    {
+                        int slot = 0;
+                        for (int i = 0; i < packetCount; i++)
+                        {
+                            int len = _sendLengths[i];
+                            _sendBuffer.AsSpan(i * _cfg.PacketWireBytes, len).CopyTo(_batchIo.SendSlot(slot++, len));
+                        }
+                        bool reportIncluded = reportLength > 0;
+                        if (reportLength > 0)
+                            _sendReportBuffer.AsSpan(0, reportLength).CopyTo(_batchIo.SendSlot(slot++, reportLength));
+                        if (keepAlive)
+                            _keepAliveBuffer.AsSpan(0, StreamCoreWire.HeaderBytes).CopyTo(_batchIo.SendSlot(slot++, StreamCoreWire.HeaderBytes));
+                        int totalSlots = slot;
+                        int sentSlots;
+                        int sentDatagrams;
+                        int sentReports;
+                        try
+                        {
+                            sentSlots = _batchIo.SendBatch(totalSlots, () => Volatile.Read(ref _stopping) != 0);
+                            (sentDatagrams, sentReports) = BatchSendAccounting.FromProgress(totalSlots, sentSlots, packetCount, reportIncluded);
+                        }
+                        catch (BatchSendException ex)
+                        {
+                            // Account exactly the datagrams handed to the kernel before backpressure timeout,
+                            // error or stop abort. Remaining collected slots are treated as dropped (recoverable
+                            // through reports/FEC/HARQ) rather than retried after the sender state advanced.
+                            (sentDatagrams, sentReports) = BatchSendAccounting.FromProgress(totalSlots, ex.DatagramsSent, packetCount, reportIncluded);
+                            Interlocked.Add(ref _datagramsSent, sentDatagrams);
+                            if (sentReports != 0) Interlocked.Increment(ref _reportsSent);
+                            if (Volatile.Read(ref _stopping) != 0 || ex.Aborted) break;
+                            Interlocked.Increment(ref _sendErrors);
+                            Thread.Sleep(1);
+                            continue;
+                        }
+                        Interlocked.Add(ref _datagramsSent, sentDatagrams);
+                        if (sentReports != 0) Interlocked.Increment(ref _reportsSent);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < packetCount; i++)
+                        {
+                            SendDatagram(_sendBuffer.AsSpan(i * _cfg.PacketWireBytes, _sendLengths[i]));
+                            Interlocked.Increment(ref _datagramsSent);
+                        }
+                        if (reportLength > 0)
+                        {
+                            SendDatagram(_sendReportBuffer.AsSpan(0, reportLength));
+                            Interlocked.Increment(ref _datagramsSent);
+                            Interlocked.Increment(ref _reportsSent);
+                        }
+                        if (keepAlive)
+                        {
+                            SendDatagram(_keepAliveBuffer.AsSpan(0, StreamCoreWire.HeaderBytes));
+                            Interlocked.Increment(ref _datagramsSent);
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is SocketException or ObjectDisposedException or OperationCanceledException or IOException)
+                {
+                    if (Volatile.Read(ref _stopping) != 0) break;
+                    Interlocked.Increment(ref _sendErrors);
+                    Thread.Sleep(1);
+                    continue;
+                }
+                emptySpins = 0;
+                if (packetCount == 0) { _sendSignal.WaitOne(1); }
+                else if ((++loops & 63) == 0) Thread.Sleep(0);
+                continue;
+            }
+            bool pending;
+            lock (_gate) pending = _sender.HasPendingWork || _writeQueue.Available > 0;
+            if (pending && emptySpins < 128)
+            {
+                emptySpins++;
+                Thread.SpinWait(64);
+            }
+            else
+            {
+                emptySpins = 0;
+                _sendSignal.WaitOne(2);
+            }
+        }
+    }
+
+    private void SendDatagram(ReadOnlySpan<byte> datagram)
+    {
+        if (_transport is SocketDatagramTransport socketTransport)
+        {
+            socketTransport.SendBlocking(datagram);
+            return;
+        }
+        _transport.SendAsync(datagram.ToArray(), _cts.Token).AsTask().GetAwaiter().GetResult();
+    }
+
+    private void ReceiveLoop()
+    {
+        if (_batchIo is not null)
+        {
+            ReceiveLoopBatch(_batchIo, _batchSocketTransport!);
+            return;
+        }
+        while (Volatile.Read(ref _stopping) == 0 && !_cts.IsCancellationRequested)
+        {
+            int length;
+            try
+            {
+                if (_transport is SocketDatagramTransport socketTransport && !socketTransport.LeaveOpen)
+                {
+                    length = socketTransport.ReceiveBlocking(_recvBuffer);
+                }
+                else
+                {
+                    length = _transport.ReceiveAsync(_recvBuffer, _cts.Token).AsTask().GetAwaiter().GetResult();
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException || Volatile.Read(ref _stopping) != 0) { break; }
+            catch (Exception ex) when (ex is SocketException or IOException)
+            {
+                if (Volatile.Read(ref _stopping) != 0) break;
+                Interlocked.Increment(ref _receiveErrors);
+                Thread.Sleep(1);
+                continue;
+            }
+            catch (Exception)
+            {
+                if (Volatile.Read(ref _stopping) != 0) break;
+                Interlocked.Increment(ref _receiveErrors);
+                Thread.Sleep(1);
+                continue;
+            }
+            if (length <= 0) continue;
+            Interlocked.Increment(ref _datagramsReceived);
+            HandleDatagram(_recvBuffer.AsSpan(0, length));
+        }
+    }
+
+    private void ReceiveLoopBatch(LinuxUdpBatchSocket batchIo, SocketDatagramTransport socketTransport)
+    {
+        while (Volatile.Read(ref _stopping) == 0 && !_cts.IsCancellationRequested)
+        {
+            int received;
+            try { received = batchIo.ReceiveBatch(batchIo.MaxBatch); }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException || Volatile.Read(ref _stopping) != 0) { break; }
+            catch (Exception ex) when (ex is SocketException or IOException)
+            {
+                if (Volatile.Read(ref _stopping) != 0) break;
+                Interlocked.Increment(ref _receiveErrors);
+                Thread.Sleep(1);
+                continue;
+            }
+            catch (Exception)
+            {
+                if (Volatile.Read(ref _stopping) != 0) break;
+                Interlocked.Increment(ref _receiveErrors);
+                Thread.Sleep(1);
+                continue;
+            }
+            if (received > 0)
+            {
+                for (int i = 0; i < received; i++)
+                {
+                    ReadOnlySpan<byte> datagram = batchIo.ReceivedSpan(i, out int length);
+                    if (length <= 0) continue;
+                    Interlocked.Increment(ref _datagramsReceived);
+                    HandleDatagram(datagram);
+                }
+                continue;
+            }
+            // recvmmsg is non-blocking; wait for readability without a busy spin and wake promptly on disposal.
+            try
+            {
+                if (!socketTransport.PollRead(1000)) Thread.Sleep(0);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException || Volatile.Read(ref _stopping) != 0) { break; }
+            catch (Exception ex) when (ex is SocketException or IOException)
+            {
+                if (Volatile.Read(ref _stopping) != 0) break;
+                Interlocked.Increment(ref _receiveErrors);
+                Thread.Sleep(1);
+            }
+            catch (Exception)
+            {
+                if (Volatile.Read(ref _stopping) != 0) break;
+                Interlocked.Increment(ref _receiveErrors);
+                Thread.Sleep(1);
+            }
+        }
+    }
+
+    private void HandleDatagram(ReadOnlySpan<byte> datagram)
+    {
+        if (datagram.Length < StreamCoreWire.HeaderBytes) { Interlocked.Increment(ref _invalidPackets); return; }
+        if (datagram[0] != (byte)'T' || datagram[1] != (byte)'S') { Interlocked.Increment(ref _invalidPackets); return; }
+        if (datagram[2] != StreamCoreWire.Version) { Interlocked.Increment(ref _rejectedVersion); return; }
+        if (!WireFormat.TryParseHeader(datagram, out PacketHeader header)) { Interlocked.Increment(ref _invalidPackets); return; }
+        if (header.Kind is StreamCorePacketKind.Hello or StreamCorePacketKind.Retry or StreamCorePacketKind.Accept)
+        {
+            Interlocked.Increment(ref _handshakeIgnored);
+            return;
+        }
+        if (header.SessionId != _context.SessionId) { Interlocked.Increment(ref _rejectedForeign); return; }
+        if (header.Direction != _context.PeerRole) { Interlocked.Increment(ref _rejectedWrongDirection); return; }
+        if (header.Kind == StreamCorePacketKind.KeepAlive)
+        {
+            if (header.PayloadLength != 0 || header.Flags != 0 || header.BlockId != 0 || header.Aux != 0 || header.Index != 0 || header.DataCount != 0 || header.BaseParityRows != 0)
+            {
+                Interlocked.Increment(ref _invalidPackets);
+                return;
+            }
+            Interlocked.Increment(ref _keepAlivePacketsReceived);
+            return;
+        }
+        bool isReport = header.Kind == StreamCorePacketKind.Report;
+        bool accepted = false;
+        lock (_gate)
+        {
+            if (_stopping != 0) return;
+            long nowUs = NowUs();
+            if (isReport)
+            {
+                _sender.ProcessReport(nowUs, datagram);
+                accepted = true;
+            }
+            else
+            {
+                _receiver.OnPacket(datagram, nowUs);
+                accepted = header.Kind is StreamCorePacketKind.Data or StreamCorePacketKind.Parity or StreamCorePacketKind.RepairData or StreamCorePacketKind.End;
+            }
+        }
+        if (accepted && (isReport || header.Kind == StreamCorePacketKind.End)) SignalSend();
+    }
+
+    public StreamCoreSessionStats GetStats()
+    {
+        lock (_gate)
+        {
+            return new StreamCoreSessionStats
+            {
+                AppBytesSent = _sender.GeneratedAppBytes,
+                AppBytesReceived = _receiver.DeliveredAppBytes,
+                DatagramsSent = Interlocked.Read(ref _datagramsSent),
+                DatagramsReceived = Interlocked.Read(ref _datagramsReceived),
+                ReportsBuilt = _receiver.ReportsBuilt,
+                ReportsReceived = _sender.ReportsReceived,
+                InvalidReports = _sender.InvalidReports,
+                ReplayReports = _sender.ReplayReports,
+                RejectedForeignPackets = Interlocked.Read(ref _rejectedForeign) + _receiver.RejectedForeignPackets,
+                RejectedWrongDirection = Interlocked.Read(ref _rejectedWrongDirection) + _receiver.RejectedWrongDirection,
+                RejectedVersion = Interlocked.Read(ref _rejectedVersion),
+                RepairBytesQueued = _sender.RepairBytesQueued,
+                RepairBytesRateLimited = _sender.RepairBytesRateLimited,
+                RepairBytesReportLimited = _sender.RepairBytesReportLimited,
+                RepairQueueDropped = _sender.RepairQueueDropped,
+                RepairQueueCount = _sender.RepairQueueCount,
+                RepairQueueBytes = _sender.RepairQueueBytes,
+                RepairQueueHighWatermarkBytes = _sender.RepairQueueHighWatermarkBytes,
+                BlocksSent = _sender.BlocksSealed,
+                BlocksReceived = _receiver.DeliveredBlocks,
+                BlocksRecoveredWithFec = _receiver.BlocksRecoveredWithFec,
+                DuplicatePackets = _receiver.DuplicatePackets,
+                InvalidPackets = _receiver.InvalidPackets + Interlocked.Read(ref _invalidPackets),
+                WindowEvictions = _receiver.WindowEvictions,
+                EndAnnounced = _sender.EndAnnounced,
+                PeerEndAcknowledged = _sender.PeerEndAcknowledged,
+                EndReceived = _receiver.EndKnown,
+                // Outbound is fully delivered once our END is acknowledged; inbound is fully delivered once the peer's
+                // END is known and every receive block through the END boundary has been delivered to the byte stream.
+                IsFullyDelivered = _sender.IsFullyDelivered || (_receiver.EndKnown && _receiver.EndAcknowledged),
+                WarmupPacketsSent = _warmupPacketsSent,
+                WarmupPacketsReceived = Interlocked.Read(ref _keepAlivePacketsReceived),
+                KeepAlivePacketsSent = _keepAlivePacketsSent,
+                KeepAlivePacketsReceived = Interlocked.Read(ref _keepAlivePacketsReceived),
+                SendErrors = Interlocked.Read(ref _sendErrors),
+                ReceiveErrors = Interlocked.Read(ref _receiveErrors),
+                HandshakePacketsIgnored = Interlocked.Read(ref _handshakeIgnored),
+                PacingRateMbps = _controller.PacingRateBps / 1_000_000.0,
+                RttP50Ms = _sender.RttPercentileMs(0.5),
+                CurrentBaseParityRows = _sender.CurrentBaseParityRows,
+                BlocksSealedWithZeroParity = _sender.BlocksSealedWithZeroParity,
+                BlocksSealedPartial = _sender.BlocksSealedPartial,
+                IoMode = _batchIo is null ? "managed" : "linux-sendmmsg-recvmmsg",
+                BatchSendmmsgCalls = _batchIo?.SendmmsgCalls ?? 0,
+                BatchRecvmmsgCalls = _batchIo?.RecvmmsgCalls ?? 0,
+                BatchPartialSends = _batchIo?.PartialSends ?? 0,
+                PlanCacheHits = _receiver.PlanCacheHits,
+                PlanCacheMisses = _receiver.PlanCacheMisses,
+                PlanCacheCount = _receiver.PlanCacheCount,
+                ReportAuthenticationEnabled = _reportAuth.IsEnabled,
+                ReportAuthenticationFailures = _sender.ReportAuthenticationFailures,
+            };
+        }
+    }
+
+    public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
+
+    public ValueTask DisposeAsync()
+    {
+        Task task;
+        lock (_disposeLock)
+        {
+            _disposeTask ??= CloseCoreAsync();
+            task = _disposeTask;
+        }
+        return new ValueTask(task);
+    }
+
+    private async Task CloseCoreAsync()
+    {
+        var disposed = new ObjectDisposedException(nameof(StreamCoreDuplexSession));
+        _stream.MarkDisposed();
+        // Complete pending application Read/Write waiters immediately with ObjectDisposedException, even before
+        // graceful outbound draining and regardless of whether a later bounded thread Join times out. AbortWaiters
+        // only pulses waiters and records the disposed marker; it never clears storage or marks the data path aborted
+        // while a live engine loop might still use this ring.
+        _writeQueue.AbortWaiters(disposed);
+        _readQueue.AbortWaiters(disposed);
+        try
+        {
+            _writeQueue.CompleteWriting();
+            SignalSend();
+            long deadline = Stopwatch.GetTimestamp() + (long)(_cfg.CloseTimeoutMs * (Stopwatch.Frequency / 1000.0));
+            while (!_sender.IsFullyDelivered && Volatile.Read(ref _stopping) == 0 && Stopwatch.GetTimestamp() < deadline)
+            {
+                long remaining = deadline - Stopwatch.GetTimestamp();
+                long delayMs = Math.Clamp((long)(remaining * 1000.0 / Stopwatch.Frequency), 1, 10);
+                await Task.Delay((int)delayMs).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _stopping, 1);
+            _sendSignal.Set();
+            if (_ownsTransport)
+            {
+                try { await _transport.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+            try { _cts.Cancel(); } catch (ObjectDisposedException) { }
+            _reportTimer?.Dispose();
+            _warmupTimer?.Dispose();
+            bool receiveStopped = Thread.CurrentThread == _receiveThread || _receiveThread.Join(2000);
+            bool sendStopped = Thread.CurrentThread == _sendThread || _sendThread.Join(2000);
+            if (receiveStopped && sendStopped)
+            {
+                _writeQueue.Abort(disposed);
+                _readQueue.Abort(disposed);
+                // Both loops are joined; drop session-sized transport buffers and native batch slots for prompt GC.
+                _recvBuffer = Array.Empty<byte>();
+                _pendingReport = Array.Empty<byte>();
+                _sendBuffer = Array.Empty<byte>();
+                _sendReportBuffer = Array.Empty<byte>();
+                _batchIo?.Dispose();
+                _cts.Dispose();
+                _sendSignal.Dispose();
+            }
+            // On a bounded join timeout keep every object a live loop can still touch (rings, buffers, CTS,
+            // wait handle, native batch slots) allocated; the loop sees _stopping/_cts at its next check and exits.
+            // This intentionally trades a rare bounded leak for avoiding use-after-free against a running thread.
+        }
+    }
+}

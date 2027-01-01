@@ -1,8 +1,11 @@
+using System.Net;
 using Microsoft.Extensions.Logging;
 using Lingran.Config;
 using Lingran.Cover.Certificates;
 using Lingran.L3.Hosts;
 using Lingran.QuicStreams;
+using Lingran.StreamCore;
+using Lingran.StreamCore.Carrier;
 
 namespace Lingran.ServerHost;
 
@@ -66,6 +69,13 @@ public sealed class ServerHostOptions
     /// The real Windows backend still validates its pinned WinDivert supply directory before loading native code.
     /// </summary>
     public Func<L3WindowsGatewayOptions, IL3GatewayBackend>? L3WindowsGatewayBackendFactory { get; init; }
+
+    /// <summary>
+    /// Test-only seam replacing the per-session TLS/TS1Q establishment of <see cref="StreamCoreServerHost"/>
+    /// with an in-process StreamCore session. Production leaves this null and always runs
+    /// <c>StreamCoreTlsSecurity.CreateServerAsync</c> (TLS 1.3 + ALPN ts1-streamcore/1 + TS1Q).
+    /// </summary>
+    internal Func<IStreamCoreDatagramTransport, StreamCoreSessionContext, IPEndPoint, CancellationToken, ValueTask<IStreamCoreHostSession>>? StreamCoreSessionFactory { get; init; }
 }
 
 /// <summary>Input supplied to an <see cref="ICertificateMaterialProvider"/> after config validation.</summary>

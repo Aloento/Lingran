@@ -19,6 +19,12 @@ public enum QuicStreamLookProfile
 public sealed record ClientQuicStreamConfig
 {
     /// <summary>Carrier profile used for every configured node. Omitted in JSON means <see cref="QuicStreamProfile.LegacyV0"/>.</summary>
+    /// <remarks>
+    /// <see cref="QuicStreamProfile.StreamCoreV1"/> selects the explicit per-flow StreamCore+TLS carrier and
+    /// rejects QUIC-only opt-ins (<c>enableDatagrams</c>, <c>fec</c>, <c>udpFec</c>, <c>lookProfile</c>);
+    /// strict trust anchors still come from the host/CLI <c>--trust-root</c> input and node TLS fields
+    /// (<c>endpoint</c>, <c>serverName</c>) are validated exactly as for the other profiles.
+    /// </remarks>
     public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.LegacyV0;
 
     /// <summary>Optional client-only wire-look profile. Omitted in JSON means <see cref="QuicStreamLookProfile.Default"/>; <c>u2Look</c> requires <see cref="QuicStreamProfile.Http3Exit"/>.</summary>
@@ -37,12 +43,15 @@ public sealed record ClientQuicStreamConfig
     public QuicStreamCongestionControl CongestionControl { get; init; } = QuicStreamCongestionControl.Cubic;
 
     /// <summary>Opt-in RFC 9221 QUIC DATAGRAM offer for the optional UDP exit. Default false.</summary>
+    /// <remarks>Rejected when true under <see cref="QuicStreamProfile.Http3Exit"/> and <see cref="QuicStreamProfile.StreamCoreV1"/>.</remarks>
     public bool EnableDatagrams { get; init; }
 
     /// <summary>Opt-in QUIC-FEC/1 tuning; disabled by default.</summary>
+    /// <remarks>Any non-default value or enablement is rejected under <see cref="QuicStreamProfile.StreamCoreV1"/>.</remarks>
     public QuicStreamFecConfig Fec { get; init; } = new();
 
     /// <summary>Opt-in QUIC-UDP-FEC/1 tuning for best-effort UDP exit datagrams; disabled by default.</summary>
+    /// <remarks>Any non-default value or enablement is rejected under <see cref="QuicStreamProfile.StreamCoreV1"/>.</remarks>
     public QuicStreamUdpFecConfig UdpFec { get; init; } = new();
 
     public bool Equals(ClientQuicStreamConfig? other) =>

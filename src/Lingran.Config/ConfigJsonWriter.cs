@@ -337,6 +337,7 @@ internal static class ConfigJsonWriter
     {
         QuicStreamProfile.LegacyV0 => "legacyV0",
         QuicStreamProfile.Http3Exit => "http3Exit",
+        QuicStreamProfile.StreamCoreV1 => "streamCoreV1",
         _ => profile.ToString(),
     };
 

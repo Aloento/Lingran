@@ -12,6 +12,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Lingran.ClientHost\Lingran.ClientHost.csproj" />
+    <ProjectReference Include="..\..\src\Lingran.StreamCore.Client\Lingran.StreamCore.Client.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

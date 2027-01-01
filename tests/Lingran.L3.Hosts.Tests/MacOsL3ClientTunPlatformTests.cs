@@ -193,7 +193,7 @@ public sealed class MacOsL3ClientTunPlatformTests : IDisposable
     }
 
     [Fact]
-    public async Task Prepare_AndApply_FullTunnel_UseCarvedEffectiveRoutes_NeverDefaultOrForeignRoutes()
+    public async Task Prepare_AndApply_FullTunnel_UsesCompactHalfDefaults_NeverDefaultOrForeignRoutes()
     {
         FakeMacOsSystem system = new();
         string baseline = system.RouteSnapshotKey();
@@ -202,32 +202,36 @@ public sealed class MacOsL3ClientTunPlatformTests : IDisposable
         PlatformTunTransaction prepared = await manager.PrepareAsync(plan);
         PlatformResourceChange[] captureChanges = prepared.Journal.Entries
             .Where(static entry => entry.Key.Area == MacOsTunPlatformBackend.RouteV4Area || entry.Key.Area == MacOsTunPlatformBackend.RouteV6Area)
-            .Where(static entry => entry.Key.Name.StartsWith("capture|", StringComparison.Ordinal))
+            .Where(static entry => entry.Key.Name.StartsWith("compact|", StringComparison.Ordinal))
             .Select(static entry => new PlatformResourceChange { Key = entry.Key, Value = entry.NewValue! })
             .ToArray();
-        Assert.True(captureChanges.Length > 2);
-        Assert.Contains(captureChanges, static change => change.Key.Area == MacOsTunPlatformBackend.RouteV4Area);
-        Assert.Contains(captureChanges, static change => change.Key.Area == MacOsTunPlatformBackend.RouteV6Area);
-        Assert.DoesNotContain(captureChanges, static change => change.Key.Name.StartsWith("capture|0.0.0.0/0|", StringComparison.Ordinal) || change.Key.Name.StartsWith("capture|::/0|", StringComparison.Ordinal));
-        foreach (PlatformResourceChange capture in captureChanges)
-        {
-            string prefixText = capture.Key.Name.Split('|')[1];
-            IpPrefix prefix = IpPrefix.Parse(prefixText);
-            Assert.True(prefix.PrefixLength > 0);
-            Assert.Equal(prefix, IpPrefixMath.Coalesce([prefix])[0]);
-        }
-        Assert.Contains(captureChanges, static change => IpPrefix.Parse(change.Key.Name.Split('|')[1]).Contains(IPAddress.Parse("203.0.113.10")));
-        Assert.Contains(captureChanges, static change => IpPrefix.Parse(change.Key.Name.Split('|')[1]).Contains(IPAddress.Parse("2001:db8::10")));
-        Assert.DoesNotContain(captureChanges, static change => IpPrefix.Parse(change.Key.Name.Split('|')[1]).Contains(IPAddress.Parse("10.0.0.1")));
+        Assert.Equal(4, captureChanges.Length);
+        Assert.Equal(
+            new[]
+            {
+                "compact|0.0.0.0/1|utun4",
+                "compact|128.0.0.0/1|utun4",
+                "compact|8000::/1|utun4",
+                "compact|::/1|utun4",
+            },
+            captureChanges.Select(static change => change.Key.Name).OrderBy(static name => name, StringComparer.Ordinal).ToArray());
+        Assert.DoesNotContain(prepared.Journal.Entries, static entry => entry.Key.Name.StartsWith("capture|", StringComparison.Ordinal));
+        Assert.Contains("compact full-tunnel half-defaults: IPv4=True, IPv6=True", prepared.Journal.Description, StringComparison.Ordinal);
 
         PlatformTransactionJournal applied = await manager.ApplyAsync(prepared);
+        foreach (string half in new[] { "0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1" })
+        {
+            IpPrefix expected = IpPrefix.Parse(half);
+            FakeMacOsSystem.FakeRoute route = Assert.Single(system.Routes, candidate => candidate.Prefix == expected);
+            Assert.Equal(FakeMacOsSystem.Iface, route.Interface);
+            Assert.StartsWith("link#", route.Gateway, StringComparison.Ordinal);
+        }
         Assert.Single(system.Routes, route => route.Prefix == IpPrefix.IPv4All && route.Gateway == FakeMacOsSystem.PhysicalGatewayV4 && route.Interface == FakeMacOsSystem.PhysicalIface);
         Assert.Single(system.Routes, route => route.Prefix == IpPrefix.IPv6All && route.Gateway == FakeMacOsSystem.PhysicalGatewayV6 + "%en0" && route.Interface == FakeMacOsSystem.PhysicalIface);
         Assert.DoesNotContain(system.Commands, static command => command.Executable == FakeMacOsSystem.RoutePath
             && command.Arguments.Contains("0.0.0.0/0"));
         Assert.DoesNotContain(system.Commands, static command => command.Executable == FakeMacOsSystem.RoutePath
             && command.Arguments.Contains("::/0"));
-        Assert.Contains(system.Routes, static route => route.Prefix == IpPrefix.IPv4All && route.Interface == "en0");
 
         await manager.RollbackAsync(applied);
         Assert.Equal(baseline, system.RouteSnapshotKey());
@@ -657,5 +661,516 @@ public sealed class MacOsL3ClientTunPlatformTests : IDisposable
         IReadOnlyList<MacOsTunPlatformBackend.RouteEntry> parsed = MacOsTunPlatformBackend.ParseNetstat(valid, v4);
         Assert.Equal(3, parsed.Count);
         Assert.Contains(parsed, static route => route.Interface == "en0" && route.Prefix == IpPrefix.Parse("169.254.0.0/16"));
+    }
+
+    [Fact]
+    public async Task FullTunnel_WithRelay_InstallsCompactHalfDefaults_AfterBypasses_AndRollsBackExactly()
+    {
+        FakeMacOsSystem system = new();
+        string baseline = system.RouteSnapshotKey();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.FullTunnel, WithRelay(), TunnelV4, TunnelV6, 1400);
+        PlatformChangeSet set = await Backend(system).PrepareAsync(plan);
+        PlatformResourceChange[] changes = set.Changes.ToArray();
+        Assert.Empty(system.MutationCommands());
+        Assert.Contains(changes, static change => change.Key.Name == "compact|0.0.0.0/1|utun4");
+        Assert.Contains(changes, static change => change.Key.Name == "compact|128.0.0.0/1|utun4");
+        Assert.Contains(changes, static change => change.Key.Name == "compact|::/1|utun4");
+        Assert.Contains(changes, static change => change.Key.Name == "compact|8000::/1|utun4");
+        Assert.DoesNotContain(changes, static change => change.Key.Name.StartsWith("capture|", StringComparison.Ordinal));
+        Assert.Contains(changes, static change => change.Key.Name == "bypass|198.51.100.10/32|en0|gw=192.0.2.1");
+        string[] routeKeys = changes
+            .Where(static change => change.Key.Area is MacOsTunPlatformBackend.RouteV4Area or MacOsTunPlatformBackend.RouteV6Area)
+            .Select(static change => change.Key.Name)
+            .ToArray();
+        int lastBypass = Array.FindLastIndex(routeKeys, static key => key.StartsWith("bypass|", StringComparison.Ordinal));
+        int firstCompact = Array.FindIndex(routeKeys, static key => key.StartsWith("compact|", StringComparison.Ordinal));
+        Assert.True(lastBypass >= 0 && firstCompact > lastBypass, "Every bypass route must be installed before the compact half-default capture routes.");
+        Assert.Contains("compact full-tunnel half-defaults: IPv4=True, IPv6=True", set.Description, StringComparison.Ordinal);
+        Assert.DoesNotContain("198.51.100.10/32", routeKeys.Where(static key => key.StartsWith("compact|", StringComparison.Ordinal)));
+
+        string directory = NewStateDirectory();
+        await using MacOsL3ClientTunPlatform platform = MacOsL3ClientTunPlatform.CreateForTesting(
+            Request(directory), system, FakeMacOsSystem.RoutePath, FakeMacOsSystem.IfconfigPath, FakeMacOsSystem.NetstatPath);
+        await platform.ApplyAsync(LeaseFor(plan), plan);
+        Assert.Equal(4, system.Routes.Count(static route => route.Interface == FakeMacOsSystem.Iface && route.Prefix.PrefixLength == 1));
+        Assert.Single(system.Routes, static route => route.Prefix == IpPrefix.Parse("198.51.100.10/32") && route.Interface == FakeMacOsSystem.PhysicalIface && route.Gateway == FakeMacOsSystem.PhysicalGatewayV4);
+        Assert.Single(system.Routes, static route => route.Prefix == IpPrefix.IPv4All && route.Interface == FakeMacOsSystem.PhysicalIface);
+        Assert.Single(system.Routes, static route => route.Prefix == IpPrefix.IPv6All && route.Interface == FakeMacOsSystem.PhysicalIface);
+        Assert.DoesNotContain(system.Commands, static command => command.Executable is not (FakeMacOsSystem.RoutePath or FakeMacOsSystem.IfconfigPath or FakeMacOsSystem.NetstatPath));
+
+        await platform.RollbackAsync();
+        Assert.Equal(baseline, system.RouteSnapshotKey());
+        Assert.Equal(1500, system.Interfaces[FakeMacOsSystem.Iface].Mtu);
+        Assert.Empty(system.Interfaces[FakeMacOsSystem.Iface].Addresses);
+    }
+
+    [Fact]
+    public async Task FullTunnel_Ipv4Only_UsesCompactIpv4_AndLeavesIpv6Untouched()
+    {
+        FakeMacOsSystem system = new();
+        string baseline = system.RouteSnapshotKey();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.Split(IpPrefix.IPv4All), protections: null, TunnelV4, null, 1400);
+        PlatformChangeSet set = await Backend(system).PrepareAsync(plan);
+        Assert.Contains(set.Changes, static change => change.Key.Name == "compact|0.0.0.0/1|utun4");
+        Assert.Contains(set.Changes, static change => change.Key.Name == "compact|128.0.0.0/1|utun4");
+        Assert.DoesNotContain(set.Changes, static change => change.Key.Name.StartsWith("capture|", StringComparison.Ordinal));
+        Assert.DoesNotContain(set.Changes, static change => change.Key.Area is MacOsTunPlatformBackend.RouteV6Area or MacOsTunPlatformBackend.AddressV6Area);
+        Assert.Contains("compact full-tunnel half-defaults: IPv4=True, IPv6=False", set.Description, StringComparison.Ordinal);
+        PlatformTunTransactionManager manager = new(Backend(system), new InMemoryPlatformJournalStore());
+        PlatformTransactionJournal applied = await manager.ApplyAsync(await manager.PrepareAsync(plan));
+        Assert.Single(system.Routes, static route => route.Prefix == IpPrefix.IPv6All && route.Interface == FakeMacOsSystem.PhysicalIface && route.Gateway == FakeMacOsSystem.PhysicalGatewayV6 + "%en0");
+        Assert.DoesNotContain(system.Commands, static command => command.Executable == FakeMacOsSystem.RoutePath && (command.Arguments.Contains("::/1") || command.Arguments.Contains("8000::/1") || command.Arguments.Contains("::/0")));
+        await manager.RollbackAsync(applied);
+        Assert.Equal(baseline, system.RouteSnapshotKey());
+    }
+
+    [Fact]
+    public async Task FullTunnel_WithPreExistingForeignHalfDefault_FallsBackToCarvedCaptures_AndPreservesForeignRoute()
+    {
+        FakeMacOsSystem system = new();
+        IpPrefix foreignHalf = IpPrefix.Parse("0.0.0.0/1");
+        system.Routes.Add(new FakeMacOsSystem.FakeRoute(foreignHalf, "192.0.2.1", FakeMacOsSystem.PhysicalIface, "UGSc"));
+        string baseline = system.RouteSnapshotKey();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.FullTunnel, protections: null, TunnelV4, TunnelV6, 1400);
+        PlatformChangeSet set = await Backend(system).PrepareAsync(plan);
+        Assert.Contains(set.Changes, static change => change.Key.Name.StartsWith("capture|", StringComparison.Ordinal));
+        Assert.DoesNotContain(set.Changes, static change => change.Key.Name.StartsWith("compact|0.0.0.0/1", StringComparison.Ordinal) || change.Key.Name.StartsWith("compact|128.0.0.0/1", StringComparison.Ordinal));
+        // The IPv6 family remains eligible and compact even when IPv4 falls back to carved capture prefixes.
+        Assert.Contains(set.Changes, static change => change.Key.Name == "compact|::/1|utun4");
+        Assert.Contains(set.Changes, static change => change.Key.Name == "compact|8000::/1|utun4");
+        Assert.Contains("compact full-tunnel half-defaults: IPv4=False, IPv6=True", set.Description, StringComparison.Ordinal);
+        PlatformTunTransactionManager manager = new(Backend(system), new InMemoryPlatformJournalStore());
+        PlatformTransactionJournal applied = await manager.ApplyAsync(await manager.PrepareAsync(plan));
+        Assert.Single(system.Routes, route => route.Prefix == foreignHalf && route.Gateway == "192.0.2.1" && route.Interface == FakeMacOsSystem.PhysicalIface);
+        await manager.RollbackAsync(applied);
+        Assert.Equal(baseline, system.RouteSnapshotKey());
+    }
+
+    [Fact]
+    public async Task FullTunnel_FailsClosed_BeforeMutation_WhenForeignRouteOutsideBypassWouldPierceCapture()
+    {
+        FakeMacOsSystem system = new();
+        system.Routes.Add(new FakeMacOsSystem.FakeRoute(IpPrefix.Parse("203.0.113.0/24"), FakeMacOsSystem.PhysicalGatewayV4, FakeMacOsSystem.PhysicalIface, "UGSc"));
+        string baseline = system.RouteSnapshotKey();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.FullTunnel, protections: null, TunnelV4, TunnelV6, 1400);
+        MacOsTunPlatformBackendException failure = await Assert.ThrowsAsync<MacOsTunPlatformBackendException>(async () => await Backend(system).PrepareAsync(plan));
+        Assert.Equal("route.collision", failure.Operation);
+        Assert.Empty(system.MutationCommands());
+        Assert.Equal(baseline, system.RouteSnapshotKey());
+    }
+
+    [Fact]
+    public async Task FullTunnel_WithAmbiguousOriginalDefaults_FallsBackToCarvedCaptures_AndLeavesBothDefaultsUntouched()
+    {
+        FakeMacOsSystem system = new();
+        system.Routes.Add(new FakeMacOsSystem.FakeRoute(IpPrefix.IPv4All, "192.0.2.2", "en1", "UGScg"));
+        string baseline = system.RouteSnapshotKey();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.FullTunnel, protections: null, TunnelV4, TunnelV6, 1400);
+        PlatformChangeSet set = await Backend(system).PrepareAsync(plan);
+        // IPv4 cannot realize compact /1 capture halves without guessing which of the two original default paths
+        // owns each protected bypass, so it keeps the carved effective routes and leaves both foreign defaults alone.
+        Assert.Contains(set.Changes, static change => change.Key.Name.StartsWith("capture|", StringComparison.Ordinal));
+        Assert.DoesNotContain(set.Changes, static change => change.Key.Name.StartsWith("compact|0.0.0.0/1", StringComparison.Ordinal) || change.Key.Name.StartsWith("compact|128.0.0.0/1", StringComparison.Ordinal));
+        Assert.DoesNotContain(set.Changes, static change => change.Key.Area == MacOsTunPlatformBackend.RouteV4Area && change.Key.Name.StartsWith("bypass|", StringComparison.Ordinal));
+        Assert.Contains(set.Changes, static change => change.Key.Name == "compact|::/1|utun4");
+        Assert.Contains(set.Changes, static change => change.Key.Name == "compact|8000::/1|utun4");
+        Assert.Contains("compact full-tunnel half-defaults: IPv4=False, IPv6=True", set.Description, StringComparison.Ordinal);
+        Assert.Empty(system.MutationCommands());
+        Assert.Equal(baseline, system.RouteSnapshotKey());
+
+        PlatformTunTransactionManager manager = new(Backend(system), new InMemoryPlatformJournalStore());
+        PlatformTransactionJournal applied = await manager.ApplyAsync(await manager.PrepareAsync(plan));
+        Assert.Equal(2, system.Routes.Count(static route => route.Prefix == IpPrefix.IPv4All && route.Interface != FakeMacOsSystem.Iface));
+        Assert.Single(system.Routes, static route => route.Prefix == IpPrefix.IPv4All && route.Interface == FakeMacOsSystem.PhysicalIface && route.Gateway == FakeMacOsSystem.PhysicalGatewayV4);
+        Assert.Single(system.Routes, static route => route.Prefix == IpPrefix.IPv4All && route.Interface == "en1" && route.Gateway == "192.0.2.2");
+        await manager.RollbackAsync(applied);
+        Assert.Equal(baseline, system.RouteSnapshotKey());
+    }
+
+    [Fact]
+    public async Task Platform_CompactFullTunnel_PostApplyLeakRoute_FailsVerification_RollsBackOwnedState_AndKeepsForeignRoute()
+    {
+        FakeMacOsSystem system = new();
+        string baseline = system.RouteSnapshotKey();
+        string directory = NewStateDirectory();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.FullTunnel, protections: null, TunnelV4, TunnelV6, 1400);
+        IpPrefix leak = IpPrefix.Parse("203.0.113.0/24");
+        bool injected = false;
+        system.Interceptor = (executable, arguments) =>
+        {
+            if (!injected && executable == FakeMacOsSystem.NetstatPath && arguments.Contains("inet")
+                && system.Routes.Any(static route => route.Prefix == IpPrefix.Parse("0.0.0.0/1") && route.Interface == FakeMacOsSystem.Iface))
+            {
+                system.Routes.Add(new FakeMacOsSystem.FakeRoute(leak, FakeMacOsSystem.PhysicalGatewayV4, FakeMacOsSystem.PhysicalIface, "UGSc"));
+                injected = true;
+            }
+            return null;
+        };
+        await using MacOsL3ClientTunPlatform platform = MacOsL3ClientTunPlatform.CreateForTesting(
+            Request(directory), system, FakeMacOsSystem.RoutePath, FakeMacOsSystem.IfconfigPath, FakeMacOsSystem.NetstatPath);
+        L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.ApplyAsync(LeaseFor(plan), plan));
+        Assert.Equal("l3.apply_verify_failed", failure.Code);
+        Assert.True(injected);
+        Assert.Contains(leak.ToString(), failure.InnerException?.Message ?? string.Empty, StringComparison.Ordinal);
+        Assert.Contains(system.Routes, route => route.Prefix == leak && route.Interface == FakeMacOsSystem.PhysicalIface && route.Gateway == FakeMacOsSystem.PhysicalGatewayV4);
+        Assert.DoesNotContain(system.Routes, static route => route.Interface == FakeMacOsSystem.Iface);
+        Assert.Single(system.Routes, static route => route.Prefix == IpPrefix.IPv4All && route.Interface == FakeMacOsSystem.PhysicalIface);
+        Assert.Equal(1500, system.Interfaces[FakeMacOsSystem.Iface].Mtu);
+        Assert.Empty(system.Interfaces[FakeMacOsSystem.Iface].Addresses);
+        string journalFile = Assert.Single(Directory.GetFiles(Path.Combine(directory, "journals"), "*.json"));
+        Assert.Contains("\"Status\":\"RolledBack\"", await File.ReadAllTextAsync(journalFile));
+        system.Routes.RemoveAll(route => route.Prefix == leak);
+        Assert.Equal(baseline, system.RouteSnapshotKey());
+    }
+
+    [Fact]
+    public async Task Platform_CompactFullTunnel_PostApplyDefaultRouteDrift_FailsVerification_AndRollsBackOwnedState()
+    {
+        FakeMacOsSystem system = new();
+        string directory = NewStateDirectory();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.FullTunnel, protections: null, TunnelV4, TunnelV6, 1400);
+        bool injected = false;
+        system.Interceptor = (executable, arguments) =>
+        {
+            if (!injected && executable == FakeMacOsSystem.NetstatPath
+                && system.Routes.Any(static route => route.Prefix == IpPrefix.Parse("0.0.0.0/1") && route.Interface == FakeMacOsSystem.Iface))
+            {
+                int index = system.Routes.FindIndex(static route => route.Prefix == IpPrefix.IPv4All && route.Interface == FakeMacOsSystem.PhysicalIface);
+                Assert.True(index >= 0);
+                system.Routes[index] = system.Routes[index] with { Gateway = "192.0.2.254" };
+                injected = true;
+            }
+            return null;
+        };
+        await using MacOsL3ClientTunPlatform platform = MacOsL3ClientTunPlatform.CreateForTesting(
+            Request(directory), system, FakeMacOsSystem.RoutePath, FakeMacOsSystem.IfconfigPath, FakeMacOsSystem.NetstatPath);
+        L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.ApplyAsync(LeaseFor(plan), plan));
+        Assert.Equal("l3.apply_verify_failed", failure.Code);
+        Assert.True(injected);
+        Assert.Contains("default route set changed", failure.InnerException?.Message ?? string.Empty, StringComparison.Ordinal);
+        Assert.Contains(system.Routes, static route => route.Prefix == IpPrefix.IPv4All && route.Gateway == "192.0.2.254");
+        Assert.DoesNotContain(system.Routes, static route => route.Interface == FakeMacOsSystem.Iface);
+        Assert.Equal(1500, system.Interfaces[FakeMacOsSystem.Iface].Mtu);
+        Assert.Empty(system.Interfaces[FakeMacOsSystem.Iface].Addresses);
+        string journalFile = Assert.Single(Directory.GetFiles(Path.Combine(directory, "journals"), "*.json"));
+        Assert.Contains("\"Status\":\"RolledBack\"", await File.ReadAllTextAsync(journalFile));
+    }
+
+    [Fact]
+    public async Task Platform_CompactFullTunnel_PostApplyBypassCoverageDrift_FailsVerification_AndRollsBackOwnedState()
+    {
+        FakeMacOsSystem system = new();
+        string directory = NewStateDirectory();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.FullTunnel, protections: null, TunnelV4, TunnelV6, 1400);
+        IpPrefix preexistingBypass = IpPrefix.Parse("127.0.0.0/8");
+        bool injected = false;
+        system.Interceptor = (executable, arguments) =>
+        {
+            if (!injected && executable == FakeMacOsSystem.NetstatPath
+                && system.Routes.Any(static route => route.Prefix == IpPrefix.Parse("0.0.0.0/1") && route.Interface == FakeMacOsSystem.Iface))
+            {
+                int removed = system.Routes.RemoveAll(route => route.Prefix == preexistingBypass && route.Interface == "lo0");
+                Assert.Equal(1, removed);
+                injected = true;
+            }
+            return null;
+        };
+        await using MacOsL3ClientTunPlatform platform = MacOsL3ClientTunPlatform.CreateForTesting(
+            Request(directory), system, FakeMacOsSystem.RoutePath, FakeMacOsSystem.IfconfigPath, FakeMacOsSystem.NetstatPath);
+        L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.ApplyAsync(LeaseFor(plan), plan));
+        Assert.Equal("l3.apply_verify_failed", failure.Code);
+        Assert.True(injected);
+        Assert.Contains("Protected bypass prefix 127.0.0.0/8 is not fully covered", failure.InnerException?.Message ?? string.Empty, StringComparison.Ordinal);
+        // Compensation removes only owned state; a pre-existing (unowned) bypass route that drifted away is not recreated.
+        Assert.DoesNotContain(system.Routes, route => route.Prefix == preexistingBypass);
+        Assert.DoesNotContain(system.Routes, static route => route.Interface == FakeMacOsSystem.Iface);
+        Assert.Equal(1500, system.Interfaces[FakeMacOsSystem.Iface].Mtu);
+        Assert.Empty(system.Interfaces[FakeMacOsSystem.Iface].Addresses);
+        string journalFile = Assert.Single(Directory.GetFiles(Path.Combine(directory, "journals"), "*.json"));
+        Assert.Contains("\"Status\":\"RolledBack\"", await File.ReadAllTextAsync(journalFile));
+    }
+
+    [Fact]
+    public async Task Platform_CompactFullTunnel_PostApplyVerificationRollbackFailure_RetainsJournal_ThenRetryRestoresOwnedState()
+    {
+        FakeMacOsSystem system = new();
+        string baseline = system.RouteSnapshotKey();
+        string directory = NewStateDirectory();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.FullTunnel, protections: null, TunnelV4, TunnelV6, 1400);
+        IpPrefix leak = IpPrefix.Parse("203.0.113.0/24");
+        bool injected = false;
+        bool blockDelete = true;
+        system.Interceptor = (executable, arguments) =>
+        {
+            if (!injected && executable == FakeMacOsSystem.NetstatPath && arguments.Contains("inet")
+                && system.Routes.Any(static route => route.Prefix == IpPrefix.Parse("0.0.0.0/1") && route.Interface == FakeMacOsSystem.Iface))
+            {
+                system.Routes.Add(new FakeMacOsSystem.FakeRoute(leak, FakeMacOsSystem.PhysicalGatewayV4, FakeMacOsSystem.PhysicalIface, "UGSc"));
+                injected = true;
+            }
+            if (blockDelete && executable == FakeMacOsSystem.RoutePath && arguments.Contains("delete") && arguments.Contains("0.0.0.0/1"))
+                return new L3CommandResult(1, string.Empty, "injected compensation delete failure");
+            return null;
+        };
+        MacOsL3ClientTunPlatform platform = MacOsL3ClientTunPlatform.CreateForTesting(
+            Request(directory), system, FakeMacOsSystem.RoutePath, FakeMacOsSystem.IfconfigPath, FakeMacOsSystem.NetstatPath);
+        await using (platform)
+        {
+            L3TunHostException failed = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.ApplyAsync(LeaseFor(plan), plan));
+            Assert.Equal("l3.rollback_failed", failed.Code);
+            Assert.True(injected);
+            string journalFile = Assert.Single(Directory.GetFiles(Path.Combine(directory, "journals"), "*.json"));
+            Assert.Contains("\"Status\":\"RollbackFailed\"", await File.ReadAllTextAsync(journalFile));
+            Assert.NotEqual(baseline, system.RouteSnapshotKey());
+
+            blockDelete = false;
+            system.Interceptor = null;
+            await platform.RollbackAsync();
+            Assert.DoesNotContain(system.Routes, static route => route.Interface == FakeMacOsSystem.Iface);
+            Assert.Equal(1500, system.Interfaces[FakeMacOsSystem.Iface].Mtu);
+            Assert.Empty(system.Interfaces[FakeMacOsSystem.Iface].Addresses);
+            Assert.Contains("\"Status\":\"RolledBack\"", await File.ReadAllTextAsync(journalFile));
+        }
+        system.Routes.RemoveAll(route => route.Prefix == leak);
+        Assert.Equal(baseline, system.RouteSnapshotKey());
+    }
+
+    [Fact]
+    public async Task Platform_CompactFullTunnel_PostApplyTunRouteInsideBypass_FailsVerification_AndRollsBackOwnedState()
+    {
+        FakeMacOsSystem system = new();
+        string baseline = system.RouteSnapshotKey();
+        string directory = NewStateDirectory();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.FullTunnel, protections: null, TunnelV4, TunnelV6, 1400);
+        IpPrefix injected = IpPrefix.Parse("127.0.0.0/16");
+        bool injectedRoute = false;
+        system.Interceptor = (executable, arguments) =>
+        {
+            if (!injectedRoute && executable == FakeMacOsSystem.NetstatPath && arguments.Contains("inet")
+                && system.Routes.Any(static route => route.Prefix == IpPrefix.Parse("0.0.0.0/1") && route.Interface == FakeMacOsSystem.Iface))
+            {
+                system.Routes.Add(new FakeMacOsSystem.FakeRoute(injected, "link#4", FakeMacOsSystem.Iface, "USc"));
+                injectedRoute = true;
+            }
+            return null;
+        };
+        await using MacOsL3ClientTunPlatform platform = MacOsL3ClientTunPlatform.CreateForTesting(
+            Request(directory), system, FakeMacOsSystem.RoutePath, FakeMacOsSystem.IfconfigPath, FakeMacOsSystem.NetstatPath);
+        L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.ApplyAsync(LeaseFor(plan), plan));
+        Assert.Equal("l3.apply_verify_failed", failure.Code);
+        Assert.True(injectedRoute);
+        Assert.Contains("unexpected route 127.0.0.0/16", failure.InnerException?.Message ?? string.Empty, StringComparison.Ordinal);
+        Assert.Single(system.Routes, route => route.Prefix == injected && route.Interface == FakeMacOsSystem.Iface);
+        Assert.DoesNotContain(system.Routes, route => route.Interface == FakeMacOsSystem.Iface && route.Prefix != injected);
+        Assert.Equal(1500, system.Interfaces[FakeMacOsSystem.Iface].Mtu);
+        Assert.Empty(system.Interfaces[FakeMacOsSystem.Iface].Addresses);
+        string journalFile = Assert.Single(Directory.GetFiles(Path.Combine(directory, "journals"), "*.json"));
+        Assert.Contains("\"Status\":\"RolledBack\"", await File.ReadAllTextAsync(journalFile));
+        system.Routes.RemoveAll(route => route.Prefix == injected);
+        Assert.Equal(baseline, system.RouteSnapshotKey());
+    }
+
+    [Fact]
+    public async Task Platform_CompactFullTunnel_PostApplyPreexistingBypassReplacedWithWrongGateway_FailsVerification_AndRollsBackOwnedState()
+    {
+        FakeMacOsSystem system = new();
+        string baseline = system.RouteSnapshotKey();
+        string directory = NewStateDirectory();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.FullTunnel, protections: null, TunnelV4, TunnelV6, 1400);
+        IpPrefix bypass = IpPrefix.Parse("127.0.0.0/8");
+        FakeMacOsSystem.FakeRoute original = Assert.Single(system.Routes, route => route.Prefix == bypass && route.Interface == "lo0");
+        bool injected = false;
+        system.Interceptor = (executable, arguments) =>
+        {
+            if (!injected && executable == FakeMacOsSystem.NetstatPath && arguments.Contains("inet")
+                && system.Routes.Any(static route => route.Prefix == IpPrefix.Parse("0.0.0.0/1") && route.Interface == FakeMacOsSystem.Iface))
+            {
+                int index = system.Routes.FindIndex(route => route.Prefix == bypass && route.Interface == "lo0");
+                Assert.True(index >= 0);
+                system.Routes[index] = new FakeMacOsSystem.FakeRoute(bypass, "192.0.2.1", "en0", "UGSc");
+                injected = true;
+            }
+            return null;
+        };
+        await using MacOsL3ClientTunPlatform platform = MacOsL3ClientTunPlatform.CreateForTesting(
+            Request(directory), system, FakeMacOsSystem.RoutePath, FakeMacOsSystem.IfconfigPath, FakeMacOsSystem.NetstatPath);
+        L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.ApplyAsync(LeaseFor(plan), plan));
+        Assert.Equal("l3.apply_verify_failed", failure.Code);
+        Assert.True(injected);
+        Assert.Contains("Protected bypass prefix 127.0.0.0/8 is not fully covered", failure.InnerException?.Message ?? string.Empty, StringComparison.Ordinal);
+        Assert.Single(system.Routes, route => route.Prefix == bypass && route.Gateway == "192.0.2.1" && route.Interface == "en0");
+        Assert.DoesNotContain(system.Routes, static route => route.Interface == FakeMacOsSystem.Iface);
+        Assert.Equal(1500, system.Interfaces[FakeMacOsSystem.Iface].Mtu);
+        Assert.Empty(system.Interfaces[FakeMacOsSystem.Iface].Addresses);
+        string journalFile = Assert.Single(Directory.GetFiles(Path.Combine(directory, "journals"), "*.json"));
+        Assert.Contains("\"Status\":\"RolledBack\"", await File.ReadAllTextAsync(journalFile));
+        system.Routes.RemoveAll(route => route.Prefix == bypass && route.Interface == "en0");
+        system.Routes.Add(original);
+        Assert.Equal(baseline, system.RouteSnapshotKey());
+    }
+
+    [Fact]
+    public async Task Platform_CompactFullTunnel_PostApplyOwnedRelayBypassChanged_FailsVerification_AndRetryRollsBackAfterOwnershipRestored()
+    {
+        FakeMacOsSystem system = new();
+        string baseline = system.RouteSnapshotKey();
+        string directory = NewStateDirectory();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.FullTunnel, WithRelay(), TunnelV4, TunnelV6, 1400);
+        IpPrefix relay = IpPrefix.Parse("198.51.100.10/32");
+        bool injected = false;
+        system.Interceptor = (executable, arguments) =>
+        {
+            if (!injected && executable == FakeMacOsSystem.NetstatPath && arguments.Contains("inet")
+                && system.Routes.Any(static route => route.Prefix == IpPrefix.Parse("0.0.0.0/1") && route.Interface == FakeMacOsSystem.Iface))
+            {
+                int index = system.Routes.FindIndex(route => route.Prefix == relay && route.Interface == "en0");
+                Assert.True(index >= 0);
+                system.Routes[index] = new FakeMacOsSystem.FakeRoute(relay, "192.0.2.254", "en0", "UGSc");
+                injected = true;
+            }
+            return null;
+        };
+        MacOsL3ClientTunPlatform platform = MacOsL3ClientTunPlatform.CreateForTesting(
+            Request(directory), system, FakeMacOsSystem.RoutePath, FakeMacOsSystem.IfconfigPath, FakeMacOsSystem.NetstatPath);
+        await using (platform)
+        {
+            L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.ApplyAsync(LeaseFor(plan), plan));
+            Assert.Equal("l3.rollback_failed", failure.Code);
+            Assert.True(injected);
+            string journalFile = Assert.Single(Directory.GetFiles(Path.Combine(directory, "journals"), "*.json"));
+            Assert.Contains("\"Status\":\"RollbackFailed\"", await File.ReadAllTextAsync(journalFile));
+            Assert.DoesNotContain(system.Routes, static route => route.Interface == FakeMacOsSystem.Iface);
+            Assert.Single(system.Routes, route => route.Prefix == relay && route.Gateway == "192.0.2.254" && route.Interface == "en0");
+
+            system.Interceptor = null;
+            system.Routes.RemoveAll(route => route.Prefix == relay && route.Interface == "en0");
+            system.Routes.Add(new FakeMacOsSystem.FakeRoute(relay, "192.0.2.1", "en0", "UGSc"));
+            await platform.RollbackAsync();
+            Assert.DoesNotContain(system.Routes, route => route.Prefix == relay);
+            Assert.DoesNotContain(system.Routes, static route => route.Interface == FakeMacOsSystem.Iface);
+            Assert.Equal(1500, system.Interfaces[FakeMacOsSystem.Iface].Mtu);
+            Assert.Empty(system.Interfaces[FakeMacOsSystem.Iface].Addresses);
+            Assert.Contains("\"Status\":\"RolledBack\"", await File.ReadAllTextAsync(journalFile));
+        }
+        Assert.Equal(baseline, system.RouteSnapshotKey());
+    }
+
+    [Fact]
+    public async Task Platform_CompactFullTunnel_PostApplyBypassMarkedBlackhole_FailsVerification_AndRollsBackOwnedState()
+    {
+        FakeMacOsSystem system = new();
+        string baseline = system.RouteSnapshotKey();
+        string directory = NewStateDirectory();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.FullTunnel, protections: null, TunnelV4, TunnelV6, 1400);
+        IpPrefix bypass = IpPrefix.Parse("127.0.0.0/8");
+        FakeMacOsSystem.FakeRoute original = Assert.Single(system.Routes, route => route.Prefix == bypass && route.Interface == "lo0");
+        bool injected = false;
+        system.Interceptor = (executable, arguments) =>
+        {
+            if (!injected && executable == FakeMacOsSystem.NetstatPath && arguments.Contains("inet")
+                && system.Routes.Any(static route => route.Prefix == IpPrefix.Parse("0.0.0.0/1") && route.Interface == FakeMacOsSystem.Iface))
+            {
+                int index = system.Routes.FindIndex(route => route.Prefix == bypass && route.Interface == "lo0");
+                Assert.True(index >= 0);
+                system.Routes[index] = system.Routes[index] with { Flags = "UScb" };
+                injected = true;
+            }
+            return null;
+        };
+        await using MacOsL3ClientTunPlatform platform = MacOsL3ClientTunPlatform.CreateForTesting(
+            Request(directory), system, FakeMacOsSystem.RoutePath, FakeMacOsSystem.IfconfigPath, FakeMacOsSystem.NetstatPath);
+        L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.ApplyAsync(LeaseFor(plan), plan));
+        Assert.Equal("l3.apply_verify_failed", failure.Code);
+        Assert.True(injected);
+        Assert.Contains("Protected bypass prefix 127.0.0.0/8 is not fully covered", failure.InnerException?.Message ?? string.Empty, StringComparison.Ordinal);
+        Assert.Single(system.Routes, route => route.Prefix == bypass && route.Interface == "lo0" && route.Flags == "UScb");
+        Assert.DoesNotContain(system.Routes, static route => route.Interface == FakeMacOsSystem.Iface);
+        Assert.Equal(1500, system.Interfaces[FakeMacOsSystem.Iface].Mtu);
+        Assert.Empty(system.Interfaces[FakeMacOsSystem.Iface].Addresses);
+        string journalFile = Assert.Single(Directory.GetFiles(Path.Combine(directory, "journals"), "*.json"));
+        Assert.Contains("\"Status\":\"RolledBack\"", await File.ReadAllTextAsync(journalFile));
+        int restoreIndex = system.Routes.FindIndex(route => route.Prefix == bypass && route.Interface == "lo0");
+        Assert.True(restoreIndex >= 0);
+        system.Routes[restoreIndex] = original;
+        Assert.Equal(baseline, system.RouteSnapshotKey());
+    }
+
+    [Fact]
+    public async Task Platform_CompactFullTunnel_PostApplyDefaultRouteMarkedBlackhole_FailsVerification_AndRollsBackOwnedState()
+    {
+        FakeMacOsSystem system = new();
+        string baseline = system.RouteSnapshotKey();
+        string directory = NewStateDirectory();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.FullTunnel, protections: null, TunnelV4, TunnelV6, 1400);
+        bool injected = false;
+        system.Interceptor = (executable, arguments) =>
+        {
+            if (!injected && executable == FakeMacOsSystem.NetstatPath && arguments.Contains("inet")
+                && system.Routes.Any(static route => route.Prefix == IpPrefix.Parse("0.0.0.0/1") && route.Interface == FakeMacOsSystem.Iface))
+            {
+                int index = system.Routes.FindIndex(static route => route.Prefix == IpPrefix.IPv4All && route.Interface == FakeMacOsSystem.PhysicalIface);
+                Assert.True(index >= 0);
+                system.Routes[index] = system.Routes[index] with { Flags = "UGScgb" };
+                injected = true;
+            }
+            return null;
+        };
+        await using MacOsL3ClientTunPlatform platform = MacOsL3ClientTunPlatform.CreateForTesting(
+            Request(directory), system, FakeMacOsSystem.RoutePath, FakeMacOsSystem.IfconfigPath, FakeMacOsSystem.NetstatPath);
+        L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.ApplyAsync(LeaseFor(plan), plan));
+        Assert.Equal("l3.apply_verify_failed", failure.Code);
+        Assert.True(injected);
+        Assert.Contains("default route set changed", failure.InnerException?.Message ?? string.Empty, StringComparison.Ordinal);
+        Assert.Single(system.Routes, static route => route.Prefix == IpPrefix.IPv4All && route.Flags == "UGScgb");
+        Assert.DoesNotContain(system.Routes, static route => route.Interface == FakeMacOsSystem.Iface);
+        Assert.Equal(1500, system.Interfaces[FakeMacOsSystem.Iface].Mtu);
+        Assert.Empty(system.Interfaces[FakeMacOsSystem.Iface].Addresses);
+        string journalFile = Assert.Single(Directory.GetFiles(Path.Combine(directory, "journals"), "*.json"));
+        Assert.Contains("\"Status\":\"RolledBack\"", await File.ReadAllTextAsync(journalFile));
+        int restoreIndex = system.Routes.FindIndex(static route => route.Prefix == IpPrefix.IPv4All && route.Interface == FakeMacOsSystem.PhysicalIface);
+        Assert.True(restoreIndex >= 0);
+        system.Routes[restoreIndex] = system.Routes[restoreIndex] with { Flags = "UGScg" };
+        Assert.Equal(baseline, system.RouteSnapshotKey());
+    }
+
+    [Fact]
+    public async Task Backend_VerifyApplied_RejectsBlackholedOwnedHalfDefault_WithoutMutatingForeignRoute()
+    {
+        FakeMacOsSystem system = new();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.FullTunnel, protections: null, TunnelV4, TunnelV6, 1400);
+        MacOsTunPlatformBackend backend = Backend(system);
+        PlatformChangeSet changes = await backend.PrepareAsync(plan);
+        MacOsTunPlatformBackend.MacOsRouteBaseline baseline = await backend.CaptureRouteBaselineAsync(plan);
+        foreach (PlatformResourceChange change in changes.Changes)
+            await backend.WriteAsync(change.Key, change.Value);
+        IpPrefix half = IpPrefix.Parse("0.0.0.0/1");
+        int index = system.Routes.FindIndex(route => route.Prefix == half && route.Interface == FakeMacOsSystem.Iface);
+        Assert.True(index >= 0);
+        system.Routes[index] = system.Routes[index] with { Flags = "UScb" };
+        MacOsTunPlatformBackendException failure = await Assert.ThrowsAsync<MacOsTunPlatformBackendException>(async () =>
+            await backend.VerifyAppliedAsync(baseline, plan, changes.Changes.Select(static change => change.Key).ToArray()));
+        Assert.Equal("route.apply-verify", failure.Operation);
+        Assert.Contains("compact half-default capture route 0.0.0.0/1", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FullTunnel_Ipv4Only_DoesNotReadOrRequireIpv6NetstatTable()
+    {
+        FakeMacOsSystem system = new();
+        system.NetstatOverrideV6 = "";
+        string baseline = system.RouteSnapshotKey();
+        string directory = NewStateDirectory();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.Split(IpPrefix.IPv4All), protections: null, TunnelV4, null, 1400);
+        await using MacOsL3ClientTunPlatform platform = MacOsL3ClientTunPlatform.CreateForTesting(
+            Request(directory), system, FakeMacOsSystem.RoutePath, FakeMacOsSystem.IfconfigPath, FakeMacOsSystem.NetstatPath);
+        await platform.ApplyAsync(LeaseFor(plan), plan);
+        Assert.Contains(system.Routes, static route => route.Prefix == IpPrefix.Parse("0.0.0.0/1") && route.Interface == FakeMacOsSystem.Iface);
+        Assert.Contains(system.Routes, static route => route.Prefix == IpPrefix.Parse("128.0.0.0/1") && route.Interface == FakeMacOsSystem.Iface);
+        Assert.DoesNotContain(system.Commands, static command => command.Executable == FakeMacOsSystem.NetstatPath && command.Arguments.Contains("inet6"));
+        Assert.DoesNotContain(system.Commands, static command => command.Executable == FakeMacOsSystem.RoutePath && command.Arguments.Contains("-inet6"));
+        await platform.RollbackAsync();
+        Assert.Equal(baseline, system.RouteSnapshotKey());
+        Assert.Equal(1500, system.Interfaces[FakeMacOsSystem.Iface].Mtu);
+        Assert.Empty(system.Interfaces[FakeMacOsSystem.Iface].Addresses);
     }
 }

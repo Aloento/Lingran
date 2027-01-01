@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Lingran.StreamCore.Carrier</RootNamespace>
+    <AssemblyName>Lingran.StreamCore.Carrier</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Lingran.StreamCore/Lingran.StreamCore.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.StreamCore.Carrier.Tests" />
+  </ItemGroup>
+
+</Project>

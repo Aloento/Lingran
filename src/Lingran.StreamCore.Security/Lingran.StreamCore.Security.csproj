@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.StreamCore.Security</RootNamespace>
+    <AssemblyName>Lingran.StreamCore.Security</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Lingran.StreamCore/Lingran.StreamCore.csproj" />
+    <ProjectReference Include="../Lingran.Auth/Lingran.Auth.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.StreamCore.Security.Tests" />
+  </ItemGroup>
+</Project>

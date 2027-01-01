@@ -10,6 +10,7 @@ using Lingran.SplitTun.Routing;
 using Lingran.Config;
 using Lingran.QuicStreams;
 using Lingran.QuicFec;
+using Lingran.StreamCore.Client;
 using Lingran.MsQuic.Hosting;
 using Lingran.Dns.Host;
 using Lingran.Policy;
@@ -242,12 +243,16 @@ to the exact recorded baseline and exits nonzero. Runtime-only apply does not su
 boot-time sysctl loader and is not a guarantee; Lingran never schedules an automatic restore
 at logout or reboot. Run network-tuning restore --consent to revert explicitly. status is
 read-only and needs no consent or root; apply/restore require effective root plus --consent.
-Explicit trust roots still require HTTPS, TLS 1.3 and hostname validation. The TS1 carrier is
-QUIC-STREAM/1 (ALPN ts1-quic-stream/1) only: one QUIC bidirectional stream per TCP exit flow,
-with a mandatory caller-supplied trust anchor, strict server-name validation and no legacy
-carrier fallback. Optional client quicStream tuning in the config selects the receive windows
-and congestion control; defaults match the measured profile (16 MiB stream window, 64 KiB
-stream buffer, 64 MiB connection window, CUBIC).
+Explicit trust roots still require HTTPS, TLS 1.3 and hostname validation. By default the TS1
+carrier is QUIC-STREAM/1 (ALPN ts1-quic-stream/1) only: one QUIC bidirectional stream per TCP
+exit flow, with a mandatory caller-supplied trust anchor, strict server-name validation and no
+legacy carrier fallback. Optional client quicStream tuning in the config selects the receive
+windows and congestion control; defaults match the measured profile (16 MiB stream window,
+64 KiB stream buffer, 64 MiB connection window, CUBIC). Setting quicStream.profile to
+streamCoreV1 explicitly selects the StreamCoreV1 carrier instead: one StreamCore + TLS 1.3
+session per TCP exit flow over a shared UDP listener, ALPN ts1-streamcore/1, TS1Q admission
+inside TLS, mandatory caller-supplied trust anchors, and no QUIC DATAGRAM, QUIC-FEC/1,
+QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
 """;
 
     internal static async Task<int> RunAsync(
@@ -356,7 +361,8 @@ stream buffer, 64 MiB connection window, CUBIC).
             return 1;
         }
         output.WriteLine($"run: listening on {status.LocalProxyEndPoint}");
-        output.WriteLine("carrier: QUIC-STREAM/1");
+        ClientCarrierKind? composedCarrier = status.Exits.Select(static exit => exit.CurrentCarrier).FirstOrDefault(static carrier => carrier is not null);
+        output.WriteLine("carrier: " + FormatCarrier(composedCarrier));
         if (fecSummary is not null) output.WriteLine(fecSummary);
         foreach (var exit in status.Exits)
             output.WriteLine($"exit: {exit.NodeId} state={exit.State} carrier={FormatCarrier(exit.CurrentCarrier)} health={exit.Health}");
@@ -505,11 +511,15 @@ stream buffer, 64 MiB connection window, CUBIC).
 
         if (trustRoots is null || trustRoots.Count == 0)
         {
-            return (null, [new CliDiagnostic("cli.trust_root_required", "$",
-                "QUIC-STREAM/1 requires --trust-root <file> with at least one PEM CA anchor.")]);
+            string requirement = quicStream?.Profile == QuicStreamProfile.StreamCoreV1
+                ? "The streamCoreV1 profile requires --trust-root <file> with at least one PEM trust anchor."
+                : "QUIC-STREAM/1 requires --trust-root <file> with at least one PEM CA anchor.";
+            return (null, [new CliDiagnostic("cli.trust_root_required", "$", requirement)]);
         }
 
         var configured = quicStream ?? new ClientQuicStreamConfig();
+        if (configured.Profile == QuicStreamProfile.StreamCoreV1)
+            return await ComposeStreamCoreHostAsync(plan, policy, options, trustRoots, configured, domainResolver, cancellationToken).ConfigureAwait(false);
         Lingran.QuicFec.QuicFecOptions fecOptions = QuicFecConfiguration.Resolve(configured.Fec, options.QuicFec, options.QuicFecOverrides, out string? fecError);
         if (fecError is not null)
         {
@@ -590,6 +600,69 @@ stream buffer, 64 MiB connection window, CUBIC).
         {
             return (null, [new CliDiagnostic("cli.quic_stream_runtime_unavailable", "$",
                 "The QUIC-STREAM/1 native runtime is unavailable; no client host was composed.")]);
+        }
+        catch (ArgumentException)
+        {
+            return (null, [new CliDiagnostic("cli.host_composition_failed", "$", "The validated plan could not be composed into a client host.")]);
+        }
+        finally
+        {
+            if (!ownershipTransferred)
+                secrets.Dispose();
+        }
+    }
+
+    private static async Task<(ClientHostType? Host, IReadOnlyList<CliDiagnostic> Diagnostics)> ComposeStreamCoreHostAsync(
+        ClientHostPlan plan,
+        CliPolicyBuild policy,
+        CliOptions options,
+        IReadOnlyList<X509Certificate2> trustRoots,
+        ClientQuicStreamConfig configured,
+        IClientHostDomainResolver? domainResolver,
+        CancellationToken cancellationToken)
+    {
+        if (options.QuicFec is not null || options.QuicFecOverrides is not null || options.QuicUdpFecOverrides is not null)
+        {
+            return (null, [new CliDiagnostic("cli.quic_fec_config_invalid", "$.quicStream.fec",
+                "QUIC-FEC/1 options and overrides are not supported with the streamCoreV1 profile.")]);
+        }
+        if (configured.LookProfile != QuicStreamLookProfile.Default || configured.EnableDatagrams ||
+            !configured.Fec.Equals(new QuicStreamFecConfig()) || !configured.UdpFec.Equals(new QuicStreamUdpFecConfig()))
+        {
+            return (null, [new CliDiagnostic("cli.host_composition_failed", "$.quicStream",
+                "The streamCoreV1 profile does not support look profiles, QUIC DATAGRAM, QUIC-FEC/1 or QUIC-UDP-FEC/1.")]);
+        }
+
+        using CliSecretResolver resolver = await CliSecretResolver.PrepareAsync(plan, options.SecretFileRoot, cancellationToken).ConfigureAwait(false);
+        if (!resolver.IsValid)
+            return (null, resolver.Diagnostics);
+
+        ClientHostSecretResult secretResult = await ClientHostSecretLoader.ResolveAsync(plan, resolver, cancellationToken).ConfigureAwait(false);
+        if (!secretResult.IsValid || secretResult.Secrets is null)
+        {
+            IReadOnlyList<CliDiagnostic> secretDiagnostics = secretResult.Diagnostics
+                .Select(static diagnostic => new CliDiagnostic(diagnostic.Code, diagnostic.Path, diagnostic.Message))
+                .ToArray();
+            return (null, secretDiagnostics);
+        }
+
+        ClientHostSecrets secrets = secretResult.Secrets;
+        bool ownershipTransferred = false;
+        try
+        {
+            var streamCoreOptions = new StreamCoreClientOptions { TrustRoots = trustRoots };
+            ClientHostType host = StreamCoreClientHostComposer.CreateHost(
+                plan,
+                policy.Snapshot!,
+                secrets,
+                streamCoreOptions,
+                new ClientHostOptions { PolicyContext = policy.RuntimeContext!, DomainResolver = domainResolver });
+            ownershipTransferred = true;
+            return (host, []);
+        }
+        catch (StreamCoreClientHostBindingException exception)
+        {
+            return (null, [new CliDiagnostic(exception.Code, "$", exception.Message)]);
         }
         catch (ArgumentException)
         {
@@ -757,7 +830,7 @@ stream buffer, 64 MiB connection window, CUBIC).
                 await host.DisposeAsync().ConfigureAwait(false);
                 output.WriteLine("check-config: accepted");
                 WritePlanSummary(output, plan);
-                output.WriteLine("carrier: QUIC-STREAM/1");
+                output.WriteLine("carrier: " + FormatConfiguredCarrier(loaded.QuicStream));
                 if (fecSummary is not null) output.WriteLine(fecSummary);
                 if (ruleSetActivation is not null)
                     WriteRuleSetActivation(output, ruleSetActivation);
@@ -772,7 +845,7 @@ stream buffer, 64 MiB connection window, CUBIC).
 
             output.WriteLine("check-config: accepted");
             WritePlanSummary(output, plan);
-            output.WriteLine("carrier: QUIC-STREAM/1");
+            output.WriteLine("carrier: " + FormatConfiguredCarrier(loaded.QuicStream));
             if (fecSummary is not null) output.WriteLine(fecSummary);
             if (ruleSetActivation is not null)
                 WriteRuleSetActivation(output, ruleSetActivation);
@@ -1099,7 +1172,8 @@ stream buffer, 64 MiB connection window, CUBIC).
                 return 1;
             }
             output.WriteLine($"run: listening on {hostStatus.LocalProxyEndPoint}");
-            output.WriteLine("carrier: QUIC-STREAM/1");
+            ClientCarrierKind? tunCarrier = hostStatus.Exits.Select(static exit => exit.CurrentCarrier).FirstOrDefault(static carrier => carrier is not null);
+            output.WriteLine("carrier: " + FormatCarrier(tunCarrier));
             if (fecSummary is not null) output.WriteLine(fecSummary);
             foreach (var exit in hostStatus.Exits)
                 output.WriteLine($"exit: {exit.NodeId} state={exit.State} carrier={FormatCarrier(exit.CurrentCarrier)} health={exit.Health}");
@@ -1220,8 +1294,12 @@ stream buffer, 64 MiB connection window, CUBIC).
     {
         null => "none",
         ClientCarrierKind.QuicStream => "QUIC-STREAM/1",
+        ClientCarrierKind.StreamCore => "StreamCoreV1",
         _ => carrier.Value.ToString(),
     };
+
+    private static string FormatConfiguredCarrier(ClientQuicStreamConfig? quicStream) =>
+        quicStream?.Profile == QuicStreamProfile.StreamCoreV1 ? "StreamCoreV1" : "QUIC-STREAM/1";
 
     private static void WriteL3Summary(TextWriter output, ClientL3Config configured, CliL3Plan plan)
     {
@@ -1968,6 +2046,12 @@ stream buffer, 64 MiB connection window, CUBIC).
 
     private static (string? Summary, string? Error, string ErrorPath, string ErrorCode) DescribeQuicFec(ClientQuicStreamConfig? quicStream, CliOptions options)
     {
+        if (quicStream?.Profile == QuicStreamProfile.StreamCoreV1)
+        {
+            if (options.QuicFec is not null || options.QuicFecOverrides is not null || options.QuicUdpFecOverrides is not null)
+                return (null, "QUIC-FEC/1 options and overrides are not supported with the streamCoreV1 profile.", "$.quicStream.fec", "cli.quic_fec_config_invalid");
+            return (null, null, "$.quicStream.fec", "");
+        }
         QuicStreamFecConfig fec = quicStream?.Fec ?? new QuicStreamFecConfig();
         QuicStreamUdpFecConfig udpFec = quicStream?.UdpFec ?? new QuicStreamUdpFecConfig();
         QuicFecOptions resolved = QuicFecConfiguration.Resolve(fec, options.QuicFec, options.QuicFecOverrides, out string? error);

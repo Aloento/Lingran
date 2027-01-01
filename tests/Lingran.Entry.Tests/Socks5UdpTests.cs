@@ -379,6 +379,42 @@ public sealed class Socks5UdpTests
         return new UdpAssociation(client, stream, relay);
     }
 
+    [Fact]
+    public async Task Alternating_ipv4_destination_headers_route_to_their_own_flows()
+    {
+        var flowA = new ChannelUdpFlow();
+        var flowB = new ChannelUdpFlow();
+        var available = new Queue<ChannelUdpFlow>([flowA, flowB]);
+        var dispatcher = new TestDispatcher
+        {
+            OnUdp = (_, _) => ValueTask.FromResult<IEntryUdpFlow?>(available.Dequeue()),
+        };
+        await using var harness = await EntryTestHarness.StartAsync(dispatcher: dispatcher);
+        using UdpAssociation association = await AssociateAsync(harness);
+        using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        IPEndPoint relay = association.Relay;
+
+        byte[] payloadA1 = Encoding.ASCII.GetBytes("A1");
+        byte[] payloadB1 = Encoding.ASCII.GetBytes("B1");
+        byte[] payloadA2 = Encoding.ASCII.GetBytes("A2");
+        byte[] payloadB2 = Encoding.ASCII.GetBytes("B2");
+        await udp.SendAsync(BuildDatagram(EntryTargetKind.IPv4, "192.0.2.10", 53, payloadA1), relay);
+        Assert.Equal(payloadA1, await TestIo.ReadBytesFromChannelAsync(flowA.Sent, payloadA1.Length));
+        await udp.SendAsync(BuildDatagram(EntryTargetKind.IPv4, "192.0.2.10", 5353, payloadB1), relay);
+        Assert.Equal(payloadB1, await TestIo.ReadBytesFromChannelAsync(flowB.Sent, payloadB1.Length));
+        // Returning to A must miss the last-header cache, reuse the existing A flow, and refresh the cache.
+        await udp.SendAsync(BuildDatagram(EntryTargetKind.IPv4, "192.0.2.10", 53, payloadA2), relay);
+        Assert.Equal(payloadA2, await TestIo.ReadBytesFromChannelAsync(flowA.Sent, payloadA2.Length));
+        await udp.SendAsync(BuildDatagram(EntryTargetKind.IPv4, "192.0.2.10", 5353, payloadB2), relay);
+        Assert.Equal(payloadB2, await TestIo.ReadBytesFromChannelAsync(flowB.Sent, payloadB2.Length));
+        Assert.Equal(2, dispatcher.UdpCallCount);
+        Assert.False(flowA.Sent.TryRead(out _));
+        Assert.False(flowB.Sent.TryRead(out _));
+
+        association.Tcp.Close();
+        await TestWait.UntilAsync(() => flowA.DisposeCount == 1 && flowB.DisposeCount == 1);
+    }
+
     private static byte[] BuildDatagram(EntryTargetKind kind, string host, int port, ReadOnlySpan<byte> payload)
     {
         var packet = new List<byte> { 0, 0, 0 };

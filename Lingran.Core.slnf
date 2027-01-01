@@ -89,6 +89,15 @@
       "tests/Lingran.L3.Quic.Tests/Lingran.L3.Quic.Tests.csproj",
       "src/Lingran.L3.Hosts/Lingran.L3.Hosts.csproj",
       "tests/Lingran.L3.Hosts.Tests/Lingran.L3.Hosts.Tests.csproj",
+      "src/Lingran.StreamCore/Lingran.StreamCore.csproj",
+      "src/Lingran.StreamCore.Carrier/Lingran.StreamCore.Carrier.csproj",
+      "src/Lingran.StreamCore.Security/Lingran.StreamCore.Security.csproj",
+      "src/Lingran.StreamCore.Client/Lingran.StreamCore.Client.csproj",
+      "tests/Lingran.StreamCore.Bench/Lingran.StreamCore.Bench.csproj",
+      "tests/Lingran.StreamCore.Blackbox.Tests/Lingran.StreamCore.Blackbox.Tests.csproj",
+      "tests/Lingran.StreamCore.Carrier.Tests/Lingran.StreamCore.Carrier.Tests.csproj",
+      "tests/Lingran.StreamCore.Security.Tests/Lingran.StreamCore.Security.Tests.csproj",
+      "tests/Lingran.StreamCore.Tests/Lingran.StreamCore.Tests.csproj",
       "src/Lingran.UdpCarrier/Lingran.UdpCarrier.csproj",
       "tests/Lingran.UdpCarrier.Tests/Lingran.UdpCarrier.Tests.csproj"
     ]

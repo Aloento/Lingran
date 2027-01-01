@@ -11,6 +11,7 @@
     <ProjectReference Include="..\Lingran.Config\Lingran.Config.csproj" />
     <ProjectReference Include="..\Lingran.ClientHost\Lingran.ClientHost.csproj" />
     <ProjectReference Include="..\Lingran.QuicStreams\Lingran.QuicStreams.csproj" />
+    <ProjectReference Include="..\Lingran.StreamCore.Client\Lingran.StreamCore.Client.csproj" />
     <ProjectReference Include="..\Lingran.Dns.Host\Lingran.Dns.Host.csproj" />
     <ProjectReference Include="..\Lingran.Policy\Lingran.Policy.csproj" />
     <ProjectReference Include="..\Lingran.Policy.RuleSets\Lingran.Policy.RuleSets.csproj" />

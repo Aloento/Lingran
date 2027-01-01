@@ -1,0 +1,260 @@
+using Lingran.StreamCore;
+
+namespace Lingran.StreamCore.Tests;
+
+public sealed class ByteStreamAndTailTests
+{
+    private static byte[] Drain(ByteRingBuffer ring)
+    {
+        var ms = new MemoryStream();
+        byte[] buf = new byte[4096];
+        while (true)
+        {
+            int n = ring.Read(buf);
+            if (n == 0) break;
+            ms.Write(buf, 0, n);
+        }
+        return ms.ToArray();
+    }
+
+    [Fact]
+    public void ByteSourceDistinguishesDataNeedMoreDataAndEof()
+    {
+        var ring = new ByteRingBuffer(16);
+        Span<byte> buf = stackalloc byte[8];
+        Assert.Equal(StreamCoreReadStatus.NeedMoreData, ring.Poll(buf).Status);
+        Assert.True(ring.TryAppend("ab"u8));
+        StreamCoreReadResult data = ring.Poll(buf);
+        Assert.Equal(StreamCoreReadStatus.Data, data.Status);
+        Assert.Equal(2, data.BytesRead);
+        Assert.Equal("ab", System.Text.Encoding.ASCII.GetString(buf.Slice(0, 2)));
+        Assert.Equal(StreamCoreReadStatus.NeedMoreData, ring.Poll(buf).Status);
+        ring.CompleteWriting();
+        Assert.Equal(StreamCoreReadStatus.EndOfStream, ring.Poll(buf).Status);
+    }
+
+    [Fact]
+    public void ShortPartialBlockTailFlushesWithoutTreatingAsEof()
+    {
+        var cfg = TestSupport.DirectConfig();
+        var (sender, receiver, sendRing, recvRing, _, _) = TestSupport.CreateDirectPair(cfg);
+        sendRing.Write("abc"u8);
+        TestSupport.PumpOnce(sender, receiver, cfg, 0);
+        Assert.Equal(0u, sender.SealedBlocks);
+        Assert.Equal(0, receiver.DeliveredAppBytes);
+        Assert.Equal(3, sender.PendingBufferedBytes);
+        Assert.Equal(0, sendRing.Available);
+        sendRing.Write("defgh"u8);
+        TestSupport.PumpOnce(sender, receiver, cfg, 5_000);
+        Assert.Equal(0u, sender.SealedBlocks);
+        TestSupport.PumpOnce(sender, receiver, cfg, 11_000);
+        Assert.Equal(1u, sender.SealedBlocks);
+        Assert.Equal(1, sender.BlocksSealedPartial);
+        Assert.Equal(8, receiver.DeliveredAppBytes);
+        Assert.False(recvRing.IsCompleted);
+        byte[] first = new byte[8];
+        Assert.Equal(8, recvRing.Read(first));
+        Assert.Equal("abcdefgh", System.Text.Encoding.ASCII.GetString(first));
+        sendRing.Write("ijklmnopq"u8);
+        TestSupport.PumpOnce(sender, receiver, cfg, 36_000);
+        TestSupport.PumpOnce(sender, receiver, cfg, 47_000);
+        Assert.Equal(2u, sender.SealedBlocks);
+        sendRing.CompleteWriting();
+        TestSupport.PumpUntil(sender, receiver, cfg, () => receiver.OutputCompleted && sender.IsFullyDelivered, startUs: 40_000);
+        Assert.Equal(17, receiver.DeliveredAppBytes);
+        Assert.Equal("ijklmnopq", System.Text.Encoding.ASCII.GetString(Drain(recvRing)));
+        Assert.True(sender.EndAnnounced);
+        Assert.True(sender.PeerEndAcknowledged);
+        Assert.True(sender.IsFullyDelivered);
+        Assert.Equal(0, receiver.InvalidPackets);
+        Assert.Equal(0, receiver.DuplicatePackets);
+        Assert.Equal(0, receiver.BlocksRecoveredWithFec);
+    }
+
+    [Fact]
+    public void EmptyStreamHasExplicitEndAndEof()
+    {
+        var cfg = TestSupport.DirectConfig();
+        var (sender, receiver, sendRing, recvRing, _, _) = TestSupport.CreateDirectPair(cfg);
+        sendRing.CompleteWriting();
+        TestSupport.PumpUntil(sender, receiver, cfg, () => sender.IsFullyDelivered && receiver.OutputCompleted);
+        Assert.Equal(0u, sender.EndBlockIdExclusive);
+        Assert.True(sender.EndAnnounced);
+        Assert.Equal(0, receiver.DeliveredAppBytes);
+        Assert.True(recvRing.IsCompleted);
+        Assert.Equal(StreamCoreReadStatus.EndOfStream, recvRing.Poll(stackalloc byte[16]).Status);
+        Assert.True(receiver.EndKnown);
+        Assert.True(receiver.EndAcknowledged);
+        Assert.True(sender.PeerEndAcknowledged);
+        Assert.Equal(0, receiver.InvalidPackets + receiver.DuplicatePackets);
+    }
+
+    [Fact]
+    public void FullyLostTailBlockAndFirstEndPacketsRecoveredByHarqEndGap()
+    {
+        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 1, extraRows: 1, tailFlushMs: 1, flowWindowBytes: 1 << 20);
+        var (sender, receiver, sendRing, recvRing, _, _) = TestSupport.CreateDirectPair(cfg);
+        byte[] payload = TestSupport.MakePattern(7, 1200);
+        sendRing.Write(payload);
+        sendRing.CompleteWriting();
+        int endDropped = 0;
+        int finalBlockDropped = 0;
+        bool sawEndKnown = false;
+        bool finalWasDelivered = false;
+        byte[] report = TestSupport.ReportBuffer(cfg);
+        long nowUs = 0;
+        bool Drop(OutgoingPacket p)
+        {
+            if (p.Kind == StreamCorePacketKind.End && endDropped < 5) { endDropped++; return true; }
+            if (p.BlockId == 1 && finalBlockDropped < 40) { finalBlockDropped++; return true; }
+            return false;
+        }
+        for (int i = 0; i < 20000 && !(sender.IsFullyDelivered && receiver.OutputCompleted); i++)
+        {
+            TestSupport.PumpOnce(sender, receiver, cfg, nowUs, Drop, deliverReports: true, reportBuffer: report);
+            nowUs += 5000;
+            if (!sawEndKnown && receiver.EndKnown)
+            {
+                sawEndKnown = true;
+                Assert.Equal(1u, receiver.NextDeliverBlockId);
+                Assert.Equal(800, receiver.DeliveredAppBytes);
+                Assert.False(sender.IsFullyDelivered);
+            }
+            if (!finalWasDelivered && receiver.DeliveredAppBytes == 1200)
+            {
+                finalWasDelivered = true;
+            }
+        }
+        Assert.True(sawEndKnown);
+        Assert.True(sender.IsFullyDelivered);
+        Assert.True(receiver.OutputCompleted);
+        Assert.Equal(1200, receiver.DeliveredAppBytes);
+        Assert.True(sender.HarqRepairPacketsSent > 0);
+        Assert.True(endDropped == 5);
+        Assert.Equal(40, finalBlockDropped);
+        Assert.Equal(0, receiver.InvalidPackets + receiver.DuplicatePackets);
+        Assert.Equal(payload, Drain(recvRing));
+    }
+
+    [Fact]
+    public void LostReportsAndDataRecoveredWithFeclossReorderDuplicate()
+    {
+        var cfg = TestSupport.DirectConfig();
+        var (sender, receiver, sendRing, recvRing, _, _) = TestSupport.CreateDirectPair(cfg);
+        byte[] payload = TestSupport.MakePattern(42, 350_000);
+        sendRing.Write(payload);
+        sendRing.CompleteWriting();
+        int packetNo = 0;
+        int reportNo = 0;
+        int reportsSent = 0;
+        var pendingDuplicate = new List<(byte[] packet, int len)>();
+        long nowUs = 0;
+        var batch = new List<OutgoingPacket>();
+        byte[] packet = new byte[cfg.PacketWireBytes];
+        byte[] report = TestSupport.ReportBuffer(cfg);
+        for (int i = 0; i < 30000 && !(sender.IsFullyDelivered && receiver.OutputCompleted); i++)
+        {
+            batch.Clear();
+            sender.CollectSendBatch(nowUs, cfg.BurstPackets, batch);
+            foreach (OutgoingPacket p in batch)
+            {
+                sender.WritePacket(p, packet);
+                int len = StreamCoreWire.HeaderBytes + p.PayloadLength;
+                packetNo++;
+                // 5% deterministic loss, plus duplicates and occasional reorder.
+                if (packetNo % 23 == 0) continue;
+                if (packetNo % 31 == 0) pendingDuplicate.Add((packet.AsSpan(0, len).ToArray(), len));
+                receiver.OnPacket(packet.AsSpan(0, len), nowUs);
+                if (p.Kind != StreamCorePacketKind.End && packetNo % 19 == 0)
+                {
+                    receiver.OnPacket(packet.AsSpan(0, len), nowUs);
+                }
+                if (pendingDuplicate.Count > 0 && packetNo % 7 == 0)
+                {
+                    var dup = pendingDuplicate[0];
+                    pendingDuplicate.RemoveAt(0);
+                    receiver.OnPacket(dup.packet, nowUs);
+                }
+            }
+            reportNo++;
+            int rlen = receiver.BuildReport(report);
+            if (reportNo % 5 != 0)
+            {
+                sender.ProcessReport(nowUs + 100, report.AsSpan(0, rlen));
+                reportsSent++;
+            }
+            nowUs += 2000;
+        }
+        Assert.True(sender.IsFullyDelivered);
+        Assert.True(receiver.OutputCompleted);
+        Assert.Equal(payload.Length, receiver.DeliveredAppBytes);
+        Assert.True(receiver.BlocksRecoveredWithFec > 0);
+        Assert.True(receiver.DuplicatePackets > 0);
+        Assert.True(receiver.LatePackets > 0);
+        Assert.Equal(0, receiver.InvalidPackets);
+        Assert.Equal(0, receiver.WindowEvictions);
+        Assert.Equal(payload, Drain(recvRing));
+        Assert.True(reportsSent > 0);
+    }
+
+    [Fact]
+    public void HarqRepairsBeyondParityBudgetWithLostRepairsAndReports()
+    {
+        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 4, extraRows: 2, flowWindowBytes: 1 << 20);
+        var (sender, receiver, sendRing, recvRing, _, _) = TestSupport.CreateDirectPair(cfg);
+        byte[] expected = TestSupport.MakePattern(123, 1600);
+        sendRing.Write(expected);
+        sendRing.CompleteWriting();
+        int droppedData = 0;
+        int droppedRepair = 0;
+        int reportNo = 0;
+        long nowUs = 0;
+        bool Drop(OutgoingPacket p)
+        {
+            if (p.BlockId == 0 && droppedData < 7 && p.Kind == StreamCorePacketKind.Data) { droppedData++; return true; }
+            if (p.Kind == StreamCorePacketKind.RepairData && droppedRepair < 3) { droppedRepair++; return true; }
+            return false;
+        }
+        var batch = new List<OutgoingPacket>();
+        byte[] packet = new byte[cfg.PacketWireBytes];
+        byte[] report = TestSupport.ReportBuffer(cfg);
+        for (int i = 0; i < 30000 && !(sender.IsFullyDelivered && receiver.OutputCompleted); i++)
+        {
+            batch.Clear();
+            sender.CollectSendBatch(nowUs, cfg.BurstPackets, batch);
+            foreach (OutgoingPacket p in batch)
+            {
+                sender.WritePacket(p, packet);
+                if (Drop(p)) continue;
+                receiver.OnPacket(packet.AsSpan(0, StreamCoreWire.HeaderBytes + p.PayloadLength), nowUs);
+            }
+            reportNo++;
+            int rlen = receiver.BuildReport(report);
+            if (reportNo % 4 != 0) sender.ProcessReport(nowUs + 100, report.AsSpan(0, rlen));
+            nowUs += 3000;
+        }
+        Assert.True(sender.IsFullyDelivered);
+        Assert.True(receiver.OutputCompleted);
+        Assert.Equal(7, droppedData);
+        Assert.Equal(3, droppedRepair);
+        Assert.True(sender.HarqRepairPacketsSent > 0);
+        Assert.True(sender.ExtraRepairRowsSent > 0);
+        Assert.Equal(0, receiver.InvalidPackets + receiver.DuplicatePackets + receiver.DecodeFailures);
+        Assert.Equal(expected, Drain(recvRing));
+    }
+
+    [Fact]
+    public void FlowWindowOneBlockStillDeliversAndAdvances()
+    {
+        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 4, extraRows: 2, flowWindowBytes: 800);
+        byte[] payload = TestSupport.MakePattern(9, 5000);
+        var (sender, receiver, sendRing, recvRing, _, _) = TestSupport.CreateDirectPair(cfg);
+        sendRing.Write(payload);
+        sendRing.CompleteWriting();
+        TestSupport.PumpUntil(sender, receiver, cfg, () => sender.IsFullyDelivered && receiver.OutputCompleted, maxIterations: 40000);
+        Assert.True(sender.FlowWindowBlockedCount > 0);
+        Assert.Equal(payload.Length, receiver.DeliveredAppBytes);
+        Assert.Equal(payload, Drain(recvRing));
+        Assert.Equal(0, receiver.WindowEvictions);
+    }
+}

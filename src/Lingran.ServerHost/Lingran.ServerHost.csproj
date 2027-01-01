@@ -17,6 +17,9 @@
     <ProjectReference Include="..\Lingran.QuicStreams\Lingran.QuicStreams.csproj" />
     <ProjectReference Include="..\Lingran.L3.Hosts\Lingran.L3.Hosts.csproj" />
     <ProjectReference Include="..\Lingran.L3.Quic\Lingran.L3.Quic.csproj" />
+    <ProjectReference Include="..\Lingran.StreamCore\Lingran.StreamCore.csproj" />
+    <ProjectReference Include="..\Lingran.StreamCore.Carrier\Lingran.StreamCore.Carrier.csproj" />
+    <ProjectReference Include="..\Lingran.StreamCore.Security\Lingran.StreamCore.Security.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Lingran.ServerHost.Tests" />

@@ -175,7 +175,7 @@ Lingran.ServerHost token rotate --store <absolute-directory> --id <guid> [--life
 
 ## 说明与失败行为
 
-- **按次覆盖：** FEC 与 UDP-FEC CLI 参数只覆盖本次调用的配置，不会改写 JSON 文件。两端必须就所选功能达成一致。
+- **按次覆盖：** FEC 与 UDP-FEC CLI 参数只覆盖本次调用的配置，不会改写 JSON 文件。两端必须就所选功能达成一致。使用 `quicStream.profile: streamCoreV1` 时，客户端 CLI 会拒绝这些参数（`cli.quic_fec_config_invalid`），ServerHost 的 `check-config` 与 `serve` 会在绑定前以 `host.quic_stream_options_invalid` 拒绝所有 QUIC-FEC/UDP-FEC 参数与覆盖；`check-config` 与 `run` 输出 `carrier: StreamCoreV1`，且 `run` 与 `check-config --check-secrets` 必须提供 `--trust-root`（1–64 个 PEM 锚点）。StreamCoreV1 组合会离线校验信任根、HTTPS 端点、严格服务端名称与凭据；真实 TLS 1.3 连接需要平台提供程序支持 TLS 1.3（Windows 10 Schannel 不支持）。
 - **配置档案互斥：** 服务端 `quicStream` 与 `l3` 互斥。客户端中 `l3` 与已配置的 `tun`、`systemProxy.enabled`、非 system DNS、Fake-IP 和 `--rule-set-store` 冲突。
 - **TUN/L3 显式启用：** 普通 `check-config` 和 `run` 会拒绝 `tun` 段。`--l3` 与 `--l3-state-dir` 必须一起提供，且只能配合 `l3` 段。带 L3 的 `run` 还需要 `--trust-root`。
 - **系统代理与调优：** 系统代理变更需要显式同意和 app-data 参数。`network-tuning apply` 与 `restore` 需要有效 root 和 `--consent`；它们绝不触碰 `net.core.*`，也绝不会由 `run` 或 `check-config` 自动调用。
