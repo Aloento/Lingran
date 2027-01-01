@@ -484,7 +484,8 @@ public sealed class RateControlTests
     [Fact]
     public void AdaptiveFecUsesBinomialBlockFailureTarget()
     {
-        var cfg = new ProtocolConfig();
+        // Pin the original target/initial/alpha so this test checks the binomial selection independent of tuned defaults.
+        var cfg = new ProtocolConfig { AdaptiveBlockFailureTarget = 0.02, AdaptiveInitialLossEstimate = 0.05, AdaptiveLossEwmaAlpha = 0.10 };
         cfg.Validate();
         Assert.Equal(0, cfg.BaseRowsForLoss(0.0));
         Assert.Equal(0, cfg.BaseRowsForLoss(0.004));
@@ -514,7 +515,7 @@ public sealed class RateControlTests
         Assert.Equal(0, cfg.NextBaseRowsForLoss(0.004, 120.0, 4));
         Assert.Equal(8, cfg.NextBaseRowsForLoss(0.05, 120.0, 8));
         Assert.Equal(20, cfg.NextBaseRowsForLoss(0.20, 120.0, 20));
-        var capped = new ProtocolConfig { AdaptiveLowLossMaxBaseRows = 2 };
+        var capped = new ProtocolConfig { AdaptiveLowLossMaxBaseRows = 2, AdaptiveBlockFailureTarget = 0.02, AdaptiveInitialLossEstimate = 0.05, AdaptiveLossEwmaAlpha = 0.10 };
         capped.Validate();
         Assert.Equal(2, capped.NextBaseRowsForLoss(0.01, 120.0, 8));
         Assert.Equal(2, capped.NextBaseRowsForLoss(0.015, 20.0, 8));

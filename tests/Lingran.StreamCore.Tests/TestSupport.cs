@@ -33,6 +33,7 @@ internal static class TestSupport
         RepairBytesPerReport = repairBytesPerReport,
         RepairBytesPerSecond = repairBytesPerSecond,
         RepairMaxPerReport = repairMaxPerReport,
+        RepairMinIntervalMs = 25,
         CloseTimeoutMs = 800,
     };
 

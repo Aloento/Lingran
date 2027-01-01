@@ -45,7 +45,7 @@ public sealed class FlowWindowTests
         config.Validate();
         Assert.Equal(128 << 10, config.MaxSendBufferBytes);
         Assert.Equal(0, config.FlowWindowMinBytes);
-        Assert.Equal(1.25, config.FlowWindowRttFactor);
+        Assert.Equal(3.0, config.FlowWindowRttFactor);
         Assert.Equal(32L << 20, config.FlowWindowBytes);
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { FlowWindowMinBytes = -1 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { FlowWindowMinBytes = 1024 }.Validate());

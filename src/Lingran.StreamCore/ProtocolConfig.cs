@@ -30,7 +30,7 @@ public sealed class ProtocolConfig
     /// <summary>Minimum sender-side application flow window in bytes; 0 selects the automatic floor (256 KiB, clamped to <see cref="FlowWindowBytes"/>). The effective window grows with pacing rate x SRTT x <see cref="FlowWindowRttFactor"/> up to <see cref="FlowWindowBytes"/>, bounding warmup/application backlog on short paths while keeping high-BDP paths full.</summary>
     public long FlowWindowMinBytes { get; init; } = 0;
     /// <summary>Multiplier applied to pacing-rate x SRTT (BDP) when growing the sender flow window above its floor; must be in [1,4].</summary>
-    public double FlowWindowRttFactor { get; init; } = 1.25;
+    public double FlowWindowRttFactor { get; init; } = 3.0;
     public int PrequeuePackets { get; init; } = 192;
     public int BurstPackets { get; init; } = 128;
     public int ReportIntervalMs { get; init; } = 5;
@@ -61,14 +61,14 @@ public sealed class ProtocolConfig
     public int LossBucketMs { get; init; } = 100;
     public int StartupMaxRounds { get; init; } = 12;
     public int CongestionCooldownRounds { get; init; } = 4;
-    public int RepairMinIntervalMs { get; init; } = 25;
+    public int RepairMinIntervalMs { get; init; } = 10;
     /// <summary>Fraction of SRTT used by the repair settle guard; the guard is max(RepairMinIntervalMs, 2*ReportIntervalMs, this*SRTT).</summary>
     public double RepairSettleRttFraction { get; init; } = 0.5;
-    public int RepairMaxPerReport { get; init; } = 4;
+    public int RepairMaxPerReport { get; init; } = 8;
     public bool AdaptiveParity { get; init; } = true;
     public int AdaptiveMaxBaseParityRows { get; init; } = 20;
-    public double AdaptiveInitialLossEstimate { get; init; } = 0.05;
-    public double AdaptiveLossEwmaAlpha { get; init; } = 0.10;
+    public double AdaptiveInitialLossEstimate { get; init; } = 0.02;
+    public double AdaptiveLossEwmaAlpha { get; init; } = 0.20;
     public int AdaptiveMinDeltaPackets { get; init; } = 64;
     public double AdaptiveZeroLossBelow { get; init; } = 0.005;
     /// <summary>Legacy tier boundary retained for configuration compatibility; adaptive base rows are selected by <see cref="AdaptiveBlockFailureTarget"/>.</summary>
@@ -78,7 +78,7 @@ public sealed class ProtocolConfig
     /// <summary>Legacy tier boundary retained for configuration compatibility; adaptive base rows are selected by <see cref="AdaptiveBlockFailureTarget"/>.</summary>
     public double AdaptiveHighLossBelow { get; init; } = 0.12;
     /// <summary>Target upper bound on the probability that a full block cannot be decoded from its received data plus base parity rows. Rows are the smallest count whose binomial tail P(Binomial(K+rows, loss) &gt; rows) meets this bound (up to AdaptiveMaxBaseParityRows).</summary>
-    public double AdaptiveBlockFailureTarget { get; init; } = 0.02;
+    public double AdaptiveBlockFailureTarget { get; init; } = 0.30;
     /// <summary>Upper bound on adaptive base parity rows while the loss estimate is in [AdaptiveZeroLossBelow, AdaptiveLowLossBelow); default 3. At 1% loss a 3-row block has ~0.5% FEC miss rate and repairs via HARQ, saving one row (~1.5% wire) versus a 4-row high-RTT floor while keeping repair latency bounded.</summary>
     public int AdaptiveLowLossMaxBaseRows { get; init; } = 3;
     /// <summary>Base parity rows sealed while the rate controller is in a high-rate regime (Startup/Probe) and the loss-based count is zero. Hedges controller overshoot against zero-parity HARQ tail stalls without adding steady-state zero-loss overhead.</summary>
@@ -93,8 +93,8 @@ public sealed class ProtocolConfig
     public int MaxReceiveBufferBytes { get; init; } = 4 << 20;
     public int MaxRepairQueueItems { get; init; } = 1024;
     public int MaxRepairQueueBytes { get; init; } = 2 << 20;
-    public int RepairBytesPerReport { get; init; } = 8 << 10;
-    public int RepairBytesPerSecond { get; init; } = 8 << 20;
+    public int RepairBytesPerReport { get; init; } = 32 << 10;
+    public int RepairBytesPerSecond { get; init; } = 32 << 20;
     public int MaxDataRepairsBeforeParity { get; init; } = 4;
     public int CloseTimeoutMs { get; init; } = 2000;
     /// <summary>Use Linux sendmmsg/recvmmsg batching for owned connected UDP sockets when the native ABI is available; otherwise fall back to managed per-datagram socket calls.</summary>
