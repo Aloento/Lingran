@@ -1,6 +1,6 @@
 # StreamCoreV1 rate control and weak-network regression (local, non-A1)
 
-Status: local Windows validation of the clean-room C# implementation on branch `v1/agent/speed-streamcore`,
+Status: local Windows validation of the clean-room C# implementation, merged into main in `195121f4`,
 .NET 11.0.1. Nothing here is A1, Linux product-stack, Tsubasa or Hysteria2 comparison evidence; see
 [EXPERIMENTS.md](EXPERIMENTS.md) for the next single-variable experiments. The mechanisms are implemented from
 public congestion-control ideas with original C# code; no upstream protocol source was copied or translated.
@@ -19,9 +19,9 @@ public congestion-control ideas with original C# code; no upstream protocol sour
   `--streamcore-rate-mbps`, mapped to `ServerHostOptions.StreamCoreRateControlMode` /
   `StreamCoreBrutalRateMbps` and then `StreamCoreTlsServerOptions.ProtocolConfig`. Omitted flags keep Fate.
 - No JSON schema change: these are explicit host/CLI opt-ins for existing StreamCoreV1 sessions.
-- Merge note: another branch prototype used `ProtocolConfig.FixedRateMbps` + `FateRateController(fixedMode)`.
-  That field is deliberately not duplicated here. Use `RateControlMode = Brutal; BrutalRateMbps = <n>` as the
-  single fixed-rate API; keep `fixedMode` only as an internal test seam if that branch needs it.
+- Merge note: the earlier `ProtocolConfig.FixedRateMbps` prototype was removed when this branch merged; use
+  `RateControlMode = Brutal; BrutalRateMbps = <n>` as the single public fixed-rate API and keep `fixedMode` only
+  as an internal test seam in `FateRateController`.
 
 ## Semantics, bounds and fairness
 
