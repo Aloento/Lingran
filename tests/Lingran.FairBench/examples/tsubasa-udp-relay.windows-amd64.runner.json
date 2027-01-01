@@ -1,0 +1,35 @@
+{
+  "name": "tsubasa-v314.72-windows-amd64-udp-relay",
+  "udpRelay": true,
+  "targetHost": "127.0.0.1",
+  "server": {
+    "exe": "tsubasa-v314.72/windows-amd64/tsubasa-314.72-windows-amd64/tsubasa-server.exe",
+    "args": [
+      "-listen",
+      "127.0.0.1:{serverPort}",
+      "-upstream",
+      "127.0.0.1:{targetPort}"
+    ],
+    "env": {
+      "TSUBASA_PASSWORD": "{credential}"
+    },
+    "readyLogs": [
+      "tsubasa-server [udp]:"
+    ]
+  },
+  "client": {
+    "exe": "tsubasa-v314.72/windows-amd64/tsubasa-314.72-windows-amd64/tsubasa-client.exe",
+    "args": [
+      "-listen",
+      "127.0.0.1:{relayListenPort}",
+      "-server",
+      "127.0.0.1:{proxyPort}"
+    ],
+    "env": {
+      "TSUBASA_PASSWORD": "{credential}"
+    },
+    "readyLogs": [
+      "tsubasa-client:"
+    ]
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "tsubasa-v314.72-linux-arm64-udp-relay-fec",
+  "udpRelay": true,
+  "targetHost": "127.0.0.1",
+  "server": {
+    "exe": "tsubasa-v314.72/linux-arm64/tsubasa-314.72-linux-arm64/tsubasa-server",
+    "args": [
+      "-listen",
+      "127.0.0.1:{serverPort}",
+      "-upstream",
+      "127.0.0.1:{targetPort}",
+      "-fec"
+    ],
+    "env": {
+      "TSUBASA_PASSWORD": "{credential}"
+    },
+    "readyLogs": [
+      "tsubasa-server [udp]:"
+    ]
+  },
+  "client": {
+    "exe": "tsubasa-v314.72/linux-arm64/tsubasa-314.72-linux-arm64/tsubasa-client",
+    "args": [
+      "-listen",
+      "127.0.0.1:{relayListenPort}",
+      "-server",
+      "127.0.0.1:{proxyPort}",
+      "-fec"
+    ],
+    "env": {
+      "TSUBASA_PASSWORD": "{credential}"
+    },
+    "readyLogs": [
+      "tsubasa-client:"
+    ]
+  }
+}

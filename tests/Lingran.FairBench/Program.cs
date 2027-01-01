@@ -36,7 +36,7 @@ internal static class Program
                 "probe" => Probe.RunProbe(rest),
                 "streamcore-server" => StreamCorePeer.RunServer(rest).GetAwaiter().GetResult(),
                 "streamcore-client" => StreamCorePeer.RunClient(rest).GetAwaiter().GetResult(),
-                "run" => RunCommand.Run(rest),
+                "run" => IsUdpRelayRun(rest) ? UdpRelayCommand.Run(rest) : RunCommand.Run(rest),
                 _ => Unknown(args[0]),
             };
         }
@@ -50,6 +50,13 @@ internal static class Program
             Console.Error.WriteLine("fairbench fatal: " + ex);
             return 1;
         }
+    }
+
+    private static bool IsUdpRelayRun(string[] rest)
+    {
+        for (int i = 0; i + 1 < rest.Length; i++)
+            if (rest[i] == "--arm" && string.Equals(rest[i + 1], "udp-relay", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
     }
 
     private static int Unknown(string command)
@@ -69,7 +76,8 @@ internal static class Program
         writer.WriteLine("  probe             Sequential RTT/loss ping probe and optional flood goodput probe.");
         writer.WriteLine("  streamcore-server Raw StreamCore engine receiver process (no TLS 1.3/TS1Q layer).");
         writer.WriteLine("  streamcore-client Raw StreamCore engine generator/sender process.");
-        writer.WriteLine("  run               Orchestrate a fair shaped run (arm=streamcore|proxy|direct).");
+        writer.WriteLine("  run               Orchestrate a fair shaped run (arm=streamcore|proxy|direct|udp-relay).");
+        writer.WriteLine("                    udp-relay drives a relay-only UDP client/server packet path with deterministic echoed datagrams.");
         writer.WriteLine();
         writer.WriteLine("Run each subcommand with --help-equivalent options in tests/Lingran.FairBench/README.md.");
     }

@@ -17,6 +17,8 @@ public sealed class RunnerSpec
     public RunnerFixtures Fixtures { get; set; } = new();
     /// <summary>For UDP transports that open one socket per proxied flow (StreamCoreV1): relay each distinct client UDP endpoint through its own server-facing socket in the shaper.</summary>
     public bool MultiEndpoint { get; set; }
+    /// <summary>When true this runner describes a SOCKS5-less UDP packet relay (client/server with an upstream echo target), not a TCP proxy.</summary>
+    public bool UdpRelay { get; set; }
 
     public static RunnerSpec Load(string path)
     {
@@ -30,7 +32,7 @@ public sealed class RunnerSpec
         if (spec is null) throw new ArgumentException("runner spec is empty: " + path);
         if (string.IsNullOrWhiteSpace(spec.Server.Exe) || string.IsNullOrWhiteSpace(spec.Client.Exe))
             throw new ArgumentException("runner spec must define server.exe and client.exe");
-        if (string.IsNullOrWhiteSpace(spec.Socks5.Port))
+        if (!spec.UdpRelay && string.IsNullOrWhiteSpace(spec.Socks5.Port))
             throw new ArgumentException("runner spec must define socks5.port");
         return spec;
     }

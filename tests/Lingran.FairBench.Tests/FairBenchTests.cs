@@ -431,6 +431,81 @@ public sealed class FairBenchTests
         }
     }
 
+    [Fact]
+    public void UdpRelayDatagram_HeaderRoundTripsAndRejectsMalformedFrames()
+    {
+        byte[] frame = new byte[12 + 64];
+        UdpRelayCommand.WriteHeader(frame, 0xFFFFFFFFu, 64);
+        Assert.True(UdpRelayCommand.TryParseDatagram(frame, out uint sequence, out ushort payloadLength));
+        Assert.Equal(0xFFFFFFFFu, sequence);
+        Assert.Equal((ushort)64, payloadLength);
+        byte[] trailing = new byte[frame.Length + 1];
+        frame.CopyTo(trailing, 0);
+        Assert.False(UdpRelayCommand.TryParseDatagram(trailing, out _, out _));
+        byte[] shortFrame = new byte[11];
+        Assert.False(UdpRelayCommand.TryParseDatagram(shortFrame, out _, out _));
+        byte[] badMagic = (byte[])frame.Clone();
+        badMagic[0] ^= 1;
+        Assert.False(UdpRelayCommand.TryParseDatagram(badMagic, out _, out _));
+        byte[] badReserved = (byte[])frame.Clone();
+        badReserved[10] = 1;
+        Assert.False(UdpRelayCommand.TryParseDatagram(badReserved, out _, out _));
+        byte[] badLength = (byte[])frame.Clone();
+        badLength[8] = 63;
+        Assert.False(UdpRelayCommand.TryParseDatagram(badLength, out _, out _));
+    }
+
+    [Fact]
+    public void CommittedTsubasaRunners_DeclareRelayAndFullStackModes()
+    {
+        string bench = LocateBenchDll();
+        string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(bench)!, "..", "..", "..", "..", ".."));
+        string examples = Path.Combine(root, "tests", "Lingran.FairBench", "examples");
+        foreach (string file in new[] { "tsubasa-udp-relay.windows-amd64.runner.json", "tsubasa-udp-relay.linux-arm64.runner.json", "tsubasa-udp-relay.windows-amd64.fec.runner.json", "tsubasa-udp-relay.linux-arm64.fec.runner.json" })
+        {
+            RunnerSpec relay = RunnerSpec.Load(Path.Combine(examples, file));
+            Assert.True(relay.UdpRelay);
+            Assert.Equal("127.0.0.1", relay.TargetHost);
+            Assert.Equal("{credential}", relay.Server.Env["TSUBASA_PASSWORD"]);
+            Assert.Equal("{credential}", relay.Client.Env["TSUBASA_PASSWORD"]);
+            Assert.Contains("-upstream", relay.Server.Args);
+            Assert.Contains("127.0.0.1:{targetPort}", relay.Server.Args);
+            Assert.Contains("-server", relay.Client.Args);
+            Assert.Contains("127.0.0.1:{proxyPort}", relay.Client.Args);
+            Assert.DoesNotContain("-password", relay.Server.Args);
+            Assert.DoesNotContain("-password", relay.Client.Args);
+            if (file.Contains("fec", StringComparison.Ordinal))
+            {
+                Assert.Contains("-fec", relay.Server.Args);
+                Assert.Contains("-fec", relay.Client.Args);
+            }
+            Assert.NotEmpty(relay.Server.ReadyLogs);
+            Assert.NotEmpty(relay.Client.ReadyLogs);
+        }
+        foreach (string file in new[] { "tsubasa-yamabiko-full-stack.linux-arm64.udp.runner.json", "tsubasa-yamabiko-full-stack.linux-arm64.faketcp.runner.json", "tsubasa-yamabiko-full-stack.windows-amd64.udp.runner.json", "tsubasa-yamabiko-full-stack.windows-amd64.faketcp.runner.json" })
+        {
+            RunnerSpec full = RunnerSpec.Load(Path.Combine(examples, file));
+            bool fakeTcp = file.Contains("faketcp", StringComparison.Ordinal);
+            Assert.False(full.UdpRelay);
+            Assert.Equal("{exitHost}", full.TargetHost);
+            Assert.EndsWith("tsubasa-tun" + (file.Contains("windows", StringComparison.Ordinal) ? ".exe" : ""), full.Server.Exe);
+            Assert.EndsWith("yamabiko" + (file.Contains("windows", StringComparison.Ordinal) ? ".exe" : ""), full.Client.Exe);
+            Assert.Contains("-streams", full.Server.Args);
+            Assert.Contains("-transport", full.Server.Args);
+            Assert.Contains(fakeTcp ? "auto" : "udp", full.Server.Args);
+            Assert.Equal("{socksPort}", full.Socks5.Port);
+            Assert.Equal("127.0.0.1:{socksPort}", full.Client.ReadyTcp);
+            Assert.Equal("{credential}", full.Server.Env["TSUBASA_PASSWORD"]);
+            Assert.Equal("{credential}", full.Client.Env["TSUBASA_PASSWORD"]);
+            string toml = full.Files.Single(item => item.Path == "yamabiko.toml").Content;
+            Assert.Contains("mode = \"proxy\"", toml);
+            Assert.Contains("exits = [\"home=127.0.0.1:{proxyPort}\"]", toml);
+            Assert.Contains("socks-listen = \"127.0.0.1:{socksPort}\"", toml);
+            Assert.Contains("transport = \"" + (fakeTcp ? "faketcp-auto" : "udp") + "\"", toml);
+            Assert.DoesNotContain("password", toml, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     private static string ResolveConfigPlaceholders(string content) =>
         Regex.Replace(content, "\\{([A-Za-z]+)\\}", match =>
             match.Groups[1].Value is "listenerPort" or "serverPort" or "targetPort" or "socksPort" or "proxyPort"

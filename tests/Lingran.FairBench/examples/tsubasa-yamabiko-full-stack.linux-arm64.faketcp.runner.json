@@ -1,0 +1,43 @@
+{
+  "name": "tsubasa-yamabiko-v314.72-linux-arm64-full-stack-faketcp",
+  "targetHost": "{exitHost}",
+  "server": {
+    "exe": "tsubasa-v314.72/linux-arm64/tsubasa-314.72-linux-arm64/tsubasa-tun",
+    "args": [
+      "-mode",
+      "server",
+      "-tun-addr",
+      "10.9.0.1/24",
+      "-listen",
+      "127.0.0.1:{serverPort}",
+      "-streams",
+      "-transport",
+      "auto"
+    ],
+    "env": {
+      "TSUBASA_PASSWORD": "{credential}"
+    },
+    "readyLogs": []
+  },
+  "client": {
+    "exe": "yamabiko-v314.72/linux-arm64/yamabiko-314.72-linux-arm64/yamabiko",
+    "args": [
+      "-config",
+      "{runDir}/yamabiko.toml"
+    ],
+    "env": {
+      "TSUBASA_PASSWORD": "{credential}"
+    },
+    "readyTcp": "127.0.0.1:{socksPort}"
+  },
+  "socks5": {
+    "host": "127.0.0.1",
+    "port": "{socksPort}"
+  },
+  "files": [
+    {
+      "path": "yamabiko.toml",
+      "content": "mode = \"proxy\"\nexits = [\"home=127.0.0.1:{proxyPort}\"]\nsocks-listen = \"127.0.0.1:{socksPort}\"\ntransport = \"faketcp-auto\"\n"
+    }
+  ]
+}
