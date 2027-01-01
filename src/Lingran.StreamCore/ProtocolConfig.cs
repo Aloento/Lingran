@@ -109,21 +109,19 @@ public sealed class ProtocolConfig
     public int BaseRowsForLoss(double lossEstimate)
         => RowsForLossTarget(lossEstimate, AdaptiveBlockFailureTarget);
 
-    /// <summary>Next adaptive base-row count from the current loss estimate and SRTT, with raise-fast/lower-strict
-    /// hysteresis. Below AdaptiveLowLossBelow the row count is capped by AdaptiveLowLossMaxBaseRows (default 3):
-    /// WeakNetBench at 1% loss showed fixed 3 rows beats adaptive/4 rows on both steady goodput (91.97 vs 87.82
-    /// Mbps at 120 ms RTT) and p95 (846 vs 946 ms), while 1-2 rows lose to HARQ repair latency.</summary>
+    /// <summary>Next adaptive base-row count from the current loss estimate. The EWMA itself supplies smoothing;
+    /// the old stricter lowering target kept 5% loss pinned at 7 rows and high RTT forced at least 4 rows at 1%,
+    /// which both cost more wire bytes than the repaired HARQ path after the watermark/flow-window fixes.
+    /// Below AdaptiveLowLossBelow the row count is still capped by AdaptiveLowLossMaxBaseRows (default 3):
+    /// WeakNetBench at 1% loss showed fixed 3 rows beats adaptive/4 rows on both steady goodput and p95, while
+    /// 1-2 rows lose to HARQ repair latency unless the failure target itself is raised.</summary>
     internal int NextBaseRowsForLoss(double lossEstimate, double srttMs, int currentRows)
     {
+        _ = srttMs;
+        _ = currentRows;
         int desiredRows = BaseRowsForLoss(lossEstimate);
         bool lowLossBand = lossEstimate >= AdaptiveZeroLossBelow && lossEstimate < AdaptiveLowLossBelow;
         if (lowLossBand) desiredRows = Math.Min(desiredRows, Math.Max(1, AdaptiveLowLossMaxBaseRows));
-        if (desiredRows < currentRows)
-        {
-            int strictRows = RowsForLossTarget(lossEstimate, AdaptiveBlockFailureTarget * 0.25);
-            if (lowLossBand) strictRows = Math.Min(strictRows, Math.Max(1, AdaptiveLowLossMaxBaseRows));
-            desiredRows = strictRows < currentRows ? strictRows : currentRows;
-        }
         return desiredRows;
     }
 
