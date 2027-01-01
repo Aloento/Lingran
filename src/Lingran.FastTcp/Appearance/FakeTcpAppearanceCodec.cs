@@ -27,13 +27,33 @@ public static class FakeTcpAppearanceCodec
             sequenceNumber, acknowledgmentNumber, flags, window, payload, options);
     }
 
+    /// <summary>Writes one packet into a reusable destination buffer and returns its exact byte length.</summary>
+    public static int BuildPacket(
+        Span<byte> destination, IPEndPoint source, IPEndPoint destinationEndPoint, uint sequenceNumber, uint acknowledgmentNumber,
+        FastTcpFlags flags, ReadOnlySpan<byte> payload = default, ushort window = DefaultWindow, ReadOnlySpan<byte> options = default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(destinationEndPoint);
+        return FastTcpPacketWriter.Write(destination, source.Address, source.Port, destinationEndPoint.Address, destinationEndPoint.Port,
+            sequenceNumber, acknowledgmentNumber, flags, window, payload, options);
+    }
+
     public static byte[] BuildData(IPEndPoint source, IPEndPoint destination, uint sequenceNumber, uint acknowledgmentNumber,
         ReadOnlySpan<byte> payload, ushort window = DefaultWindow)
         => BuildPacket(source, destination, sequenceNumber, acknowledgmentNumber, FastTcpFlags.Ack | FastTcpFlags.Psh, payload, window);
+
+    /// <summary>Writes one data packet into a reusable destination buffer and returns its exact byte length.</summary>
+    public static int BuildData(Span<byte> destination, IPEndPoint source, IPEndPoint destinationEndPoint, uint sequenceNumber,
+        uint acknowledgmentNumber, ReadOnlySpan<byte> payload, ushort window = DefaultWindow)
+        => BuildPacket(destination, source, destinationEndPoint, sequenceNumber, acknowledgmentNumber,
+            FastTcpFlags.Ack | FastTcpFlags.Psh, payload, window);
 
     public static bool TryParse(ReadOnlyMemory<byte> raw, out FastTcpPacket packet, out FastTcpParseError error)
         => FastTcpPacketCodec.TryParse(raw, out packet, out error);
 
     public static bool IsAppearanceData(FastTcpPacket packet)
         => packet.Payload.Length > 0 && packet.HasFlag(FastTcpFlags.Ack) && !packet.HasFlag(FastTcpFlags.Syn) && !packet.HasFlag(FastTcpFlags.Rst);
+
+    internal static bool IsAppearanceData(FastTcpFlags flags, int payloadLength)
+        => payloadLength > 0 && (flags & FastTcpFlags.Ack) != 0 && (flags & (FastTcpFlags.Syn | FastTcpFlags.Rst)) == 0;
 }

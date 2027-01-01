@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -18,6 +19,8 @@ public sealed class FakeTcpAppearanceServerOptions
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
     public byte[] CoverBody { get; init; } = Encoding.UTF8.GetBytes("<!doctype html><html><head><title>Welcome</title></head><body><h1>Welcome</h1><p>This port is served by a standard TCP endpoint.</p></body></html>");
     public int MaxPendingSessions { get; init; } = 64;
+    /// <summary>Optional opaque outer framing bytes prepended to each accepted session datagram payload.</summary>
+    public int OuterFramingBytes { get; init; }
 
     internal void Validate()
     {
@@ -30,6 +33,7 @@ public sealed class FakeTcpAppearanceServerOptions
         if (TimeProvider is null) throw new ArgumentException("TimeProvider must not be null.");
         if (CoverBody is null || CoverBody.Length is < 1 or > 64000) throw new ArgumentException("CoverBody must be 1..64000 bytes.");
         if (MaxPendingSessions < 1) throw new ArgumentOutOfRangeException(nameof(MaxPendingSessions));
+        if (OuterFramingBytes is < 0 or > 64) throw new ArgumentOutOfRangeException(nameof(OuterFramingBytes));
     }
 }
 
@@ -43,7 +47,7 @@ public sealed record FakeTcpAppearanceAcceptedClient(
 /// </summary>
 public sealed class FakeTcpAppearanceServer : IAsyncDisposable
 {
-    private readonly record struct FlowKey(IPAddress ClientAddress, ushort ClientPort, ushort ServerPort);
+    private readonly record struct FlowKey(ulong AddressHi, ulong AddressLo, ushort ClientPort, ushort ServerPort);
     private sealed class SessionEntry
     {
         public required uint ServerIsn;
@@ -58,7 +62,9 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
     }
 
     private readonly FakeTcpAppearanceServerOptions _options;
-    private readonly Action<byte[]> _sendPacket;
+    private readonly Action<byte[]>? _sendPacket;
+    private readonly IFakeTcpPacketSink? _packetSink;
+    private readonly byte[] _listenAddressBytes;
     private readonly object _gate = new();
     private readonly Dictionary<FlowKey, SessionEntry> _sessions = new();
     private readonly Dictionary<FlowKey, CoverEntry> _covers = new();
@@ -66,14 +72,31 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
     private readonly byte[] _coverResponse;
     private long _synReceived, _rejectedSyns, _acceptedSessions, _coverHandshakes, _coverResponses, _invalidPackets, _ignoredPackets, _dataPackets, _resets, _fins, _pendingLimitDrops;
     private int _disposed;
+    private Func<FakeTcpAppearanceSessionTransport, ReadOnlyMemory<byte>, bool>? _dataPacketInterceptor;
 
     public FakeTcpAppearanceServer(FakeTcpAppearanceServerOptions options, Action<byte[]> sendPacket)
+        : this(options, sendPacket, null)
+    {
+    }
+
+    /// <summary>Creates a server whose accepted transports use pooled packet buffers and the inline span sink.</summary>
+    public FakeTcpAppearanceServer(FakeTcpAppearanceServerOptions options, IFakeTcpPacketSink packetSink)
+        : this(options, null, packetSink)
+    {
+    }
+
+    private FakeTcpAppearanceServer(FakeTcpAppearanceServerOptions options, Action<byte[]>? sendPacket, IFakeTcpPacketSink? packetSink)
     {
         ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(sendPacket);
+        if (sendPacket is null && packetSink is null) throw new ArgumentNullException(nameof(packetSink));
         options.Validate();
         _options = options;
         _sendPacket = sendPacket;
+        _packetSink = packetSink;
+        int addressLength = options.ListenEndPoint.Address.AddressFamily == AddressFamily.InterNetworkV6 ? 16 : 4;
+        _listenAddressBytes = new byte[addressLength];
+        if (!options.ListenEndPoint.Address.TryWriteBytes(_listenAddressBytes, out _))
+            throw new ArgumentException("The appearance listen address could not be encoded.");
         _coverResponse = BuildCoverResponse(options.CoverBody);
     }
 
@@ -92,32 +115,59 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
     public int ActiveTransportCount { get { lock (_gate) return _sessions.Values.Count(item => item.Transport is not null); } }
     /// <summary>Optional StreamCore glue hook: invoked for every appearance data packet of an existing session before
     /// it enters the transport FIFO. Returning true consumes the packet (for example, to replay a lost handshake Accept).</summary>
-    internal Func<FakeTcpAppearanceSessionTransport, ReadOnlyMemory<byte>, bool>? DataPacketInterceptor { get; set; }
+    internal Func<FakeTcpAppearanceSessionTransport, ReadOnlyMemory<byte>, bool>? DataPacketInterceptor
+    {
+        get => Volatile.Read(ref _dataPacketInterceptor);
+        set => Volatile.Write(ref _dataPacketInterceptor, value);
+    }
 
     public async ValueTask<FakeTcpAppearanceAcceptedClient> AcceptAsync(CancellationToken cancellationToken = default)
         => await _accepted.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
 
+    private static FlowKey CreateFlowKey(ReadOnlySpan<byte> sourceAddress, ushort clientPort, ushort serverPort)
+    {
+        ulong hi;
+        ulong lo = 0;
+        if (sourceAddress.Length == 16)
+        {
+            hi = BinaryPrimitives.ReadUInt64BigEndian(sourceAddress);
+            lo = BinaryPrimitives.ReadUInt64BigEndian(sourceAddress[8..]);
+        }
+        else
+        {
+            hi = BinaryPrimitives.ReadUInt32BigEndian(sourceAddress);
+        }
+        return new FlowKey(hi, lo, clientPort, serverPort);
+    }
+
+    private void SendControlPacket(byte[] packet)
+    {
+        if (_sendPacket is not null) _sendPacket(packet);
+        else _packetSink!.Send(packet);
+    }
+
     public void ProcessIncomingPacket(ReadOnlyMemory<byte> raw, bool loopbackHint = false)
     {
         if (Volatile.Read(ref _disposed) != 0) return;
-        if (!FakeTcpAppearanceCodec.TryParse(raw, out FastTcpPacket packet, out FastTcpParseError error))
+        if (!FastTcpPacketCodec.TryParseView(raw.Span, out FastTcpPacketCodec.FastTcpPacketView view, out _))
         {
             Interlocked.Increment(ref _invalidPackets);
             return;
         }
-        if (!packet.DestinationAddress.Equals(_options.ListenEndPoint.Address) || packet.DestinationPort != _options.ListenEndPoint.Port)
+        if (!view.DestinationAddress.SequenceEqual(_listenAddressBytes) || view.DestinationPort != _options.ListenEndPoint.Port)
         {
             Interlocked.Increment(ref _ignoredPackets);
             return;
         }
-        var remote = new IPEndPoint(packet.SourceAddress, packet.SourcePort);
-        var key = new FlowKey(packet.SourceAddress, packet.SourcePort, packet.DestinationPort);
-        if (packet.HasFlag(FastTcpFlags.Syn) && !packet.HasFlag(FastTcpFlags.Ack))
+        FastTcpFlags flags = view.Flags;
+        FlowKey key = CreateFlowKey(view.SourceAddress, view.SourcePort, view.DestinationPort);
+        if ((flags & FastTcpFlags.Syn) != 0 && (flags & FastTcpFlags.Ack) == 0)
         {
-            HandleSyn(packet, remote, key);
+            var remote = new IPEndPoint(new IPAddress(view.SourceAddress), view.SourcePort);
+            HandleSyn(view, remote, key);
             return;
         }
-        if (packet.HasFlag(FastTcpFlags.Rst))
+        if ((flags & FastTcpFlags.Rst) != 0)
         {
             Interlocked.Increment(ref _resets);
             FakeTcpAppearanceSessionTransport? aborted = null;
@@ -129,8 +179,8 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
             aborted?.AbortFromPeer();
             return;
         }
-        if (packet.HasFlag(FastTcpFlags.Fin)) Interlocked.Increment(ref _fins);
-        if (!FakeTcpAppearanceCodec.IsAppearanceData(packet)) return;
+        if ((flags & FastTcpFlags.Fin) != 0) Interlocked.Increment(ref _fins);
+        if (!FakeTcpAppearanceCodec.IsAppearanceData(flags, view.PayloadLength)) return;
         Interlocked.Increment(ref _dataPackets);
         SessionEntry? session;
         CoverEntry? cover;
@@ -142,6 +192,7 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
         if (session is not null)
         {
             FakeTcpAppearanceSessionTransport? transport = session.Transport;
+            IPEndPoint? remote = null;
             bool fresh = false;
             if (transport is null)
             {
@@ -149,14 +200,18 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
                 {
                     if (session.Transport is null)
                     {
+                        remote = new IPEndPoint(new IPAddress(view.SourceAddress), view.SourcePort);
                         var sessionOptions = new FakeTcpAppearanceSessionOptions
                         {
                             LocalEndPoint = _options.ListenEndPoint,
                             RemoteEndPoint = remote,
                             InitialSendSequence = unchecked(session.ServerIsn + 1),
-                            InitialAcknowledgmentSequence = unchecked(packet.SequenceNumber + 1),
+                            InitialAcknowledgmentSequence = unchecked(view.SequenceNumber + 1),
+                            OuterFramingBytes = _options.OuterFramingBytes,
                         };
-                        transport = new FakeTcpAppearanceSessionTransport(sessionOptions, _sendPacket);
+                        transport = _packetSink is not null
+                            ? new FakeTcpAppearanceSessionTransport(sessionOptions, _packetSink)
+                            : new FakeTcpAppearanceSessionTransport(sessionOptions, _sendPacket!);
                         session.Transport = transport;
                         fresh = true;
                     }
@@ -164,20 +219,25 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
                 }
             }
             if (transport is null) return;
-            if (DataPacketInterceptor?.Invoke(transport, packet.Payload) == true) return;
-            transport.DeliverPayload(packet.Payload.Span, packet.SequenceNumber);
+            Func<FakeTcpAppearanceSessionTransport, ReadOnlyMemory<byte>, bool>? interceptor = DataPacketInterceptor;
+            if (interceptor is not null && interceptor(transport, raw.Slice(view.PayloadOffset, view.PayloadLength))) return;
+            transport.DeliverPayload(view.Payload, view.SequenceNumber);
             if (fresh)
             {
                 Interlocked.Increment(ref _acceptedSessions);
-                var accepted = new FakeTcpAppearanceAcceptedClient(transport, _options.ListenEndPoint, remote);
+                var accepted = new FakeTcpAppearanceAcceptedClient(transport, _options.ListenEndPoint, remote!);
                 if (!_accepted.Writer.TryWrite(accepted)) transport.AbortFromPeer();
             }
             return;
         }
-        if (cover is not null) HandleCoverData(cover, key, packet, remote);
+        if (cover is not null)
+        {
+            var remote = new IPEndPoint(new IPAddress(view.SourceAddress), view.SourcePort);
+            HandleCoverData(cover, key, view, remote);
+        }
     }
 
-    private void HandleSyn(FastTcpPacket packet, IPEndPoint remote, FlowKey key)
+    private void HandleSyn(FastTcpPacketCodec.FastTcpPacketView packet, IPEndPoint remote, FlowKey key)
     {
         Interlocked.Increment(ref _synReceived);
         lock (_gate)
@@ -197,7 +257,7 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
                 Interlocked.Increment(ref _pendingLimitDrops);
                 return;
             }
-            bool valid = !_options.RequireAdmission || FastTcpSynToken.Verify(packet.Options.Span, _options.AdmissionKey!,
+            bool valid = !_options.RequireAdmission || FastTcpSynToken.Verify(packet.Options, _options.AdmissionKey!,
                 _options.TimeProvider.GetUtcNow(), _options.ListenEndPoint, remote, _options.TokenSlotSeconds);
             uint serverIsn = NextInitialSequence();
             byte[] synAck = FakeTcpAppearanceCodec.BuildPacket(_options.ListenEndPoint, remote, serverIsn,
@@ -218,9 +278,9 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
         }
     }
 
-    private void HandleCoverData(CoverEntry cover, FlowKey key, FastTcpPacket packet, IPEndPoint remote)
+    private void HandleCoverData(CoverEntry cover, FlowKey key, FastTcpPacketCodec.FastTcpPacketView packet, IPEndPoint remote)
     {
-        ReadOnlySpan<byte> payload = packet.Payload.Span;
+        ReadOnlySpan<byte> payload = packet.Payload;
         bool looksHttp = payload.StartsWith("GET "u8) || payload.StartsWith("HEAD "u8) || payload.StartsWith("POST "u8);
         if (!looksHttp) return;
         bool respond;
@@ -259,12 +319,12 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
     {
         Span<byte> bytes = stackalloc byte[4];
         RandomNumberGenerator.Fill(bytes);
-        return System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes);
+        return BinaryPrimitives.ReadUInt32BigEndian(bytes);
     }
 
     private void SafeSend(byte[] packet)
     {
-        try { _sendPacket(packet); } catch (Exception) { }
+        try { SendControlPacket(packet); } catch (Exception) { }
     }
 
     public async ValueTask DisposeAsync()

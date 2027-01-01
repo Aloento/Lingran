@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
@@ -21,8 +22,13 @@ namespace Lingran.FastTcp.Experiment;
 internal static class LayerBenchmarkExperiment
 {
     private const int ChunkBytes = 16 * 1024;
-    private const int AppearanceDatagramBytes = 1439; // StreamCore wire v3: 27B header + 1412B symbol
     private static bool Debug => Environment.GetEnvironmentVariable("LAYERBENCH_DEBUG") == "1";
+    private static bool UsePooledWire = true;
+    private static int SymbolBytes = 1412;
+    private static int LookBytes = 0;
+    private static int FlowWindowBytes = 256 * 1024;
+    private static int RelayBufferBytes = 64 * 1024;
+    private static int CopyBufferBytes = ChunkBytes;
 
     public static async Task<int> RunAsync(string[] args)
     {
@@ -40,10 +46,28 @@ internal static class LayerBenchmarkExperiment
                 case "--bytes": bytes = long.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--initial-rate-mbps": initialRateMbps = double.Parse(Value(), CultureInfo.InvariantCulture); break;
                 case "--out": outPath = Value(); break;
+                case "--wire":
+                    UsePooledWire = Value() switch
+                    {
+                        "pooled" => true,
+                        "legacy" => false,
+                        _ => throw new ArgumentException("--wire must be pooled or legacy."),
+                    };
+                    break;
+                case "--symbol-bytes": SymbolBytes = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--look-bytes": LookBytes = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--flow-window-bytes": FlowWindowBytes = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--relay-buffer-bytes": RelayBufferBytes = int.Parse(Value(), CultureInfo.InvariantCulture); break;
+                case "--copy-buffer-bytes": CopyBufferBytes = int.Parse(Value(), CultureInfo.InvariantCulture); break;
                 default: throw new ArgumentException("Unknown layer-bench argument: " + arg);
             }
         }
         if (bytes < ChunkBytes) throw new ArgumentException("--bytes must be at least 16384.");
+        if (SymbolBytes is < 64 or > StreamCoreWire.WireMaxSymbolBytes) throw new ArgumentException("--symbol-bytes must be 64..1412.");
+        if (LookBytes is < 0 or > 64) throw new ArgumentException("--look-bytes must be 0..64.");
+        if (FlowWindowBytes is < 512 or > TunnelProtocol.MaxFlowWindowBytes) throw new ArgumentException("--flow-window-bytes is out of range.");
+        if (RelayBufferBytes is < 512 or > 1024 * 1024) throw new ArgumentException("--relay-buffer-bytes must be 512..1048576.");
+        if (CopyBufferBytes is < 512 or > 1024 * 1024) throw new ArgumentException("--copy-buffer-bytes must be 512..1048576.");
         string line = layer switch
         {
             "terminator" => await RunTerminatorAsync(bytes).ConfigureAwait(false),
@@ -66,7 +90,7 @@ internal static class LayerBenchmarkExperiment
         var config = new ProtocolConfig
         {
             RateControlMode = RateControlMode.Bbr,
-            K = 64, SymbolBytes = 1412, MtuBytes = 1500,
+            K = 64, SymbolBytes = SymbolBytes, MtuBytes = 1500,
             AdaptiveMaxBaseParityRows = 8, ReportIntervalMs = 5,
             InitialRateMbps = initialRateMbps, TailFlushMs = 5,
         };
@@ -196,37 +220,42 @@ internal static class LayerBenchmarkExperiment
 
     private static async Task<string> RunAppearanceAsync(long bytes)
     {
-        long count = bytes / AppearanceDatagramBytes;
-        bytes = count * AppearanceDatagramBytes;
+        int innerPayloadBytes = StreamCoreWire.CompactHeaderBytes + SymbolBytes;
+        long count = bytes / innerPayloadBytes;
+        bytes = count * innerPayloadBytes;
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         byte[] admissionKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
         var serverEndPoint = new IPEndPoint(IPAddress.Loopback, 18080);
         FakeTcpAppearanceServer? serverRef = null;
         FakeTcpAppearanceClient? clientRef = null;
-        WirePump? wire = null;
+        LabWire? wire = null;
+        wire = UsePooledWire
+            ? new PooledWirePump(packet => clientRef!.ProcessIncomingPacket(packet), packet => serverRef!.ProcessIncomingPacket(packet))
+            : new LegacyWirePump(packet => clientRef!.ProcessIncomingPacket(packet), packet => serverRef!.ProcessIncomingPacket(packet));
         FakeTcpAppearanceServer server = new(new FakeTcpAppearanceServerOptions
         {
             ListenEndPoint = serverEndPoint, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = false,
-        }, packet => wire!.EnqueueServer(packet));
+            OuterFramingBytes = LookBytes,
+        }, wire.ServerSink);
         serverRef = server;
         FakeTcpAppearanceClient client = new(new FakeTcpAppearanceClientOptions
         {
             LocalAddress = IPAddress.Loopback, ServerEndPoint = serverEndPoint, AdmissionKey = admissionKey,
             SynRetryMs = 50, MaxSynAttempts = 10,
-        }, packet => wire!.EnqueueClient(packet));
+            OuterFramingBytes = LookBytes,
+        }, wire.ClientSink);
         clientRef = client;
-        wire = new WirePump(packet => clientRef.ProcessIncomingPacket(packet), packet => serverRef.ProcessIncomingPacket(packet));
         try
         {
             FakeTcpAppearanceSessionTransport clientTransport = await client.ConnectAsync(0, timeout.Token).ConfigureAwait(false);
-            byte[] payload = new byte[AppearanceDatagramBytes];
+            byte[] payload = new byte[innerPayloadBytes];
             for (int i = 0; i < payload.Length; i++) payload[i] = (byte)(i * 17 + 3);
             // Appearance accept is published on the first data packet; send one warm-up datagram and drain it.
             clientTransport.Send(payload);
             FakeTcpAppearanceAcceptedClient accepted = await server.AcceptAsync(timeout.Token).ConfigureAwait(false);
-            byte[] warmBuffer = new byte[AppearanceDatagramBytes];
+            byte[] warmBuffer = new byte[innerPayloadBytes];
             int warmLength = await accepted.Transport.ReceiveAsync(warmBuffer, timeout.Token).ConfigureAwait(false);
-            if (warmLength != AppearanceDatagramBytes) throw new IOException("appearance warm-up length " + warmLength);
+            if (warmLength != innerPayloadBytes) throw new IOException("appearance warm-up length " + warmLength);
             if (Debug) Console.Error.WriteLine("appearance: handshake complete, count=" + count);
             long[] sendTicks = new long[count];
             long[] recvTicks = new long[count];
@@ -266,7 +295,7 @@ internal static class LayerBenchmarkExperiment
             if (received != count) throw new IOException("appearance received " + received + " of " + count + " datagrams.");
             string result = Result("appearance", bytes, timer.Elapsed.TotalMilliseconds, (cpuEnd - cpuStart).TotalMilliseconds,
                 PercentileMs(sendTicks, recvTicks), count, stats.WireBytesSent,
-                "in-process synthetic unreliable appearance wire, 1439B payload per PSH|ACK segment, no StreamCore/TLS; BlockingCollection pump and batch receiver included; server inbound queue default limits may drop if receiver falls behind", stats);
+                "in-process synthetic unreliable appearance wire, opaque " + innerPayloadBytes + "B payload (+ " + LookBytes + "B outer framing) per PSH|ACK segment, no StreamCore/TLS; " + (UsePooledWire ? "pooled batch wire pump" : "BlockingCollection pump") + " and batch receiver included; server inbound queue default limits may drop if receiver falls behind", stats);
             return result;
         }
         finally
@@ -346,7 +375,7 @@ internal static class LayerBenchmarkExperiment
         using V2CarrierLabFixtures fixtures = V2CarrierLabFixtures.Create("localhost");
         var muxOptions = new TunnelFlowMuxOptions
         {
-            FlowReceiveWindowBytes = 256 * 1024,
+            FlowReceiveWindowBytes = FlowWindowBytes,
             MaxConcurrentFlows = 8,
             FlowOpenTimeout = TimeSpan.FromSeconds(5),
             IdleTimeout = TimeSpan.FromSeconds(20),
@@ -377,7 +406,7 @@ internal static class LayerBenchmarkExperiment
         var serverEndPoint = new IPEndPoint(IPAddress.Loopback, 18080);
         FakeTcpStreamCoreServer? streamServerRef = null;
         FakeTcpAppearanceClient? appClientRef = null;
-        WirePump? wire = null;
+        LabWire? wire = null;
         FakeTcpAppearanceSessionTransport? serverTransport = null;
         StreamCoreTlsSession? serverTls = null;
         StreamCoreTlsSession? clientTls = null;
@@ -389,18 +418,22 @@ internal static class LayerBenchmarkExperiment
         Task fromFlow = Task.CompletedTask;
         try
         {
+            wire = UsePooledWire
+                ? new PooledWirePump(packet => appClientRef!.ProcessIncomingPacket(packet), packet => streamServerRef!.ProcessIncomingPacket(packet))
+                : new LegacyWirePump(packet => appClientRef!.ProcessIncomingPacket(packet), packet => streamServerRef!.ProcessIncomingPacket(packet));
             FakeTcpStreamCoreServer streamServer = new(new FakeTcpAppearanceServerOptions
             {
                 ListenEndPoint = serverEndPoint, AdmissionKey = fixtures.AdmissionKey, RequireAdmission = true, EnableCover = false,
-            }, packet => wire!.EnqueueServer(packet));
+                OuterFramingBytes = LookBytes,
+            }, wire.ServerSink);
             streamServerRef = streamServer;
             FakeTcpAppearanceClient appClient = new(new FakeTcpAppearanceClientOptions
             {
                 LocalAddress = IPAddress.Loopback, ServerEndPoint = serverEndPoint, AdmissionKey = fixtures.AdmissionKey,
                 SynRetryMs = 50, MaxSynAttempts = 10,
-            }, packet => wire!.EnqueueClient(packet));
+                OuterFramingBytes = LookBytes,
+            }, wire.ClientSink);
             appClientRef = appClient;
-            wire = new WirePump(packet => appClientRef.ProcessIncomingPacket(packet), packet => streamServerRef.ProcessIncomingPacket(packet));
             tunnelServer = new TunnelSessionServer(new TunnelEstablishedServerOptions
             {
                 Authorizer = new AllowAllExitAuthorizer(),
@@ -408,7 +441,7 @@ internal static class LayerBenchmarkExperiment
                 MuxOptions = muxOptions,
                 MaxConcurrentSessions = 2,
                 MaxConcurrentFlows = 8,
-                RelayBufferSize = 64 * 1024,
+                RelayBufferSize = RelayBufferBytes,
                 ConnectTimeout = TimeSpan.FromSeconds(5),
             });
             TunnelSessionServer admittedServer = tunnelServer;
@@ -464,7 +497,7 @@ internal static class LayerBenchmarkExperiment
             }, timeout.Token);
             toFlow = Task.Run(async () =>
             {
-                byte[] buffer = new byte[ChunkBytes];
+                byte[] buffer = new byte[CopyBufferBytes];
                 int n;
                 while ((n = await localStream.ReadAsync(buffer, timeout.Token).ConfigureAwait(false)) > 0)
                     await flow.WriteAsync(buffer.AsMemory(0, n), timeout.Token).ConfigureAwait(false);
@@ -472,7 +505,7 @@ internal static class LayerBenchmarkExperiment
             }, timeout.Token);
             fromFlow = Task.Run(async () =>
             {
-                byte[] buffer = new byte[ChunkBytes];
+                byte[] buffer = new byte[CopyBufferBytes];
                 int n;
                 while ((n = await flow.ReadAsync(buffer, timeout.Token).ConfigureAwait(false)) > 0)
                     await localStream.WriteAsync(buffer.AsMemory(0, n), timeout.Token).ConfigureAwait(false);
@@ -504,7 +537,7 @@ internal static class LayerBenchmarkExperiment
             double p95 = PercentileMs(sendTicks, recvTicks);
             return Result("full", bytes, timer.Elapsed.TotalMilliseconds, (cpuEnd - cpuStart).TotalMilliseconds, p95,
                 appearanceStats.DatagramsSent, appearanceStats.WireBytesSent,
-                "local kernel TCP listener entry -> one appearance stream + one StreamCore TLS1.3/TS1Q -> TunnelCore shared session admitted -> one TcpExit flow -> loopback backend; both endpoints and synthetic wire in one process; kernel TCP entry replaces TUN terminator", new { appearance = appearanceStats, streamCore = streamStats, tunnel = tunnelStats });
+                "local kernel TCP listener entry -> one appearance stream + one StreamCore TLS1.3/TS1Q -> TunnelCore shared session admitted -> one TcpExit flow -> loopback backend; both endpoints and synthetic wire in one process; kernel TCP entry replaces TUN terminator; wire=" + (UsePooledWire ? "pooled" : "legacy") + "; window=" + FlowWindowBytes + "; relay=" + RelayBufferBytes + "; copy=" + CopyBufferBytes, new { appearance = appearanceStats, streamCore = streamStats, tunnel = tunnelStats });
         }
         finally
         {
@@ -525,8 +558,21 @@ internal static class LayerBenchmarkExperiment
             => ValueTask.FromResult(true);
     }
 
+    private interface LabWire : IAsyncDisposable
+    {
+        IFakeTcpPacketSink ClientSink { get; }
+        IFakeTcpPacketSink ServerSink { get; }
+    }
+
+    private sealed class LegacyPacketSink : IFakeTcpPacketSink
+    {
+        private readonly Action<byte[]> _enqueue;
+        public LegacyPacketSink(Action<byte[]> enqueue) => _enqueue = enqueue;
+        public void Send(ReadOnlySpan<byte> packet) => _enqueue(packet.ToArray());
+    }
+
     /// <summary>Lab-only in-process raw packet wire: each direction is a blocking collection drained by one pump task.</summary>
-    private sealed class WirePump : IAsyncDisposable
+    private sealed class LegacyWirePump : LabWire
     {
         private readonly BlockingCollection<byte[]> _toClient = new(new ConcurrentQueue<byte[]>());
         private readonly BlockingCollection<byte[]> _toServer = new(new ConcurrentQueue<byte[]>());
@@ -536,11 +582,16 @@ internal static class LayerBenchmarkExperiment
         private int _clientQueued, _serverQueued;
         private long _clientBytes, _serverBytes;
 
-        public WirePump(Action<ReadOnlyMemory<byte>> deliverToClient, Action<ReadOnlyMemory<byte>> deliverToServer)
+        public LegacyWirePump(Action<ReadOnlyMemory<byte>> deliverToClient, Action<ReadOnlyMemory<byte>> deliverToServer)
         {
             _clientPump = Task.Run(() => Pump(_toClient, deliverToClient), _stop.Token);
             _serverPump = Task.Run(() => Pump(_toServer, deliverToServer), _stop.Token);
+            ClientSink = new LegacyPacketSink(packet => EnqueueClient(packet));
+            ServerSink = new LegacyPacketSink(packet => EnqueueServer(packet));
         }
+
+        public IFakeTcpPacketSink ClientSink { get; }
+        public IFakeTcpPacketSink ServerSink { get; }
 
         public void EnqueueClient(byte[] packet) { Interlocked.Increment(ref _serverQueued); Interlocked.Add(ref _serverBytes, packet.Length); _toServer.Add(packet); }
         public void EnqueueServer(byte[] packet) { Interlocked.Increment(ref _clientQueued); Interlocked.Add(ref _clientBytes, packet.Length); _toClient.Add(packet); }
@@ -565,6 +616,116 @@ internal static class LayerBenchmarkExperiment
             _toClient.Dispose();
             _toServer.Dispose();
             _stop.Dispose();
+        }
+    }
+
+    /// <summary>Lab-only pooled wire: one dedicated consumer per direction, batched queue handoff, no per-packet GC allocation.</summary>
+    private sealed class PooledWirePump : LabWire
+    {
+        private readonly PooledWireQueue _toClient;
+        private readonly PooledWireQueue _toServer;
+
+        public PooledWirePump(Action<ReadOnlyMemory<byte>> deliverToClient, Action<ReadOnlyMemory<byte>> deliverToServer)
+        {
+            _toClient = new PooledWireQueue(deliverToClient);
+            _toServer = new PooledWireQueue(deliverToServer);
+            ClientSink = _toServer;
+            ServerSink = _toClient;
+        }
+
+        public IFakeTcpPacketSink ClientSink { get; }
+        public IFakeTcpPacketSink ServerSink { get; }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _toClient.DisposeAsync().ConfigureAwait(false);
+            await _toServer.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private sealed class PooledWireQueue : IFakeTcpPacketSink, IAsyncDisposable
+    {
+        private readonly struct WirePacket
+        {
+            public WirePacket(byte[] buffer, int length) { Buffer = buffer; Length = length; }
+            public byte[] Buffer { get; }
+            public int Length { get; }
+        }
+
+        private readonly Action<ReadOnlyMemory<byte>> _deliver;
+        private readonly object _gate = new();
+        private readonly Queue<WirePacket> _pending = new();
+        private readonly Thread _thread;
+        private readonly WirePacket[] _batch = new WirePacket[32];
+        private bool _waiting;
+        private int _stopping;
+
+        public PooledWireQueue(Action<ReadOnlyMemory<byte>> deliver)
+        {
+            _deliver = deliver;
+            _thread = new Thread(Run) { IsBackground = true, Name = "LayerBench-wire" };
+            _thread.Start();
+        }
+
+        public void Send(ReadOnlySpan<byte> packet)
+        {
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(packet.Length);
+            packet.CopyTo(buffer);
+            lock (_gate)
+            {
+                if (Volatile.Read(ref _stopping) != 0)
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
+                    return;
+                }
+                _pending.Enqueue(new WirePacket(buffer, packet.Length));
+                if (_waiting)
+                {
+                    _waiting = false;
+                    Monitor.Pulse(_gate);
+                }
+            }
+        }
+
+        private void Run()
+        {
+            while (true)
+            {
+                int count = 0;
+                lock (_gate)
+                {
+                    while (_pending.Count == 0 && Volatile.Read(ref _stopping) == 0)
+                    {
+                        _waiting = true;
+                        Monitor.Wait(_gate);
+                    }
+                    if (_pending.Count == 0) break;
+                    while (count < _batch.Length && _pending.Count > 0) _batch[count++] = _pending.Dequeue();
+                }
+                for (int i = 0; i < count; i++)
+                {
+                    try { _deliver(_batch[i].Buffer.AsMemory(0, _batch[i].Length)); }
+                    catch (Exception) { }
+                    ArrayPool<byte>.Shared.Return(_batch[i].Buffer);
+                    _batch[i] = default;
+                }
+                if (Volatile.Read(ref _stopping) != 0) break;
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            Interlocked.Exchange(ref _stopping, 1);
+            lock (_gate) Monitor.PulseAll(_gate);
+            try { _thread.Join(TimeSpan.FromSeconds(2)); } catch (Exception) { }
+            List<WirePacket>? drained = null;
+            lock (_gate)
+            {
+                while (_pending.Count > 0) (drained ??= []).Add(_pending.Dequeue());
+            }
+            if (drained is not null)
+                foreach (WirePacket packet in drained) ArrayPool<byte>.Shared.Return(packet.Buffer);
+            await ValueTask.CompletedTask.ConfigureAwait(false);
         }
     }
 }

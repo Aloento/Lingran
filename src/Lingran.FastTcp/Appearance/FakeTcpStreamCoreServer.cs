@@ -34,15 +34,33 @@ public sealed class FakeTcpStreamCoreServer : IAsyncDisposable
     private readonly object _replaysGate = new();
     private readonly int _pendingHandshakeTimeoutMs;
     private readonly object _tasksGate = new();
+    private int _replayCount;
     private int _disposed;
     private long _handshakeDrops, _handshakeAcceptReplays, _handshakeTimeouts, _handshakeCompletions;
     private Exception? _lastHandshakeError;
 
     public FakeTcpStreamCoreServer(FakeTcpAppearanceServerOptions options, Action<byte[]> sendPacket,
         StreamCoreHandshakeServerOptions? handshakeOptions = null)
+        : this(options, sendPacket, null, handshakeOptions)
     {
+    }
+
+    /// <summary>Creates a server whose appearance endpoints use pooled packet buffers and an inline span sink.</summary>
+    public FakeTcpStreamCoreServer(FakeTcpAppearanceServerOptions options, IFakeTcpPacketSink packetSink,
+        StreamCoreHandshakeServerOptions? handshakeOptions = null)
+        : this(options, null, packetSink, handshakeOptions)
+    {
+    }
+
+    private FakeTcpStreamCoreServer(FakeTcpAppearanceServerOptions options, Action<byte[]>? sendPacket,
+        IFakeTcpPacketSink? packetSink, StreamCoreHandshakeServerOptions? handshakeOptions)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (sendPacket is null && packetSink is null) throw new ArgumentNullException(nameof(packetSink));
         _pendingHandshakeTimeoutMs = (handshakeOptions ?? new StreamCoreHandshakeServerOptions()).PendingHandshakeTimeoutMs;
-        _appearance = new FakeTcpAppearanceServer(options, sendPacket);
+        _appearance = sendPacket is not null
+            ? new FakeTcpAppearanceServer(options, sendPacket)
+            : new FakeTcpAppearanceServer(options, packetSink!);
         _appearance.DataPacketInterceptor = InterceptDataPacket;
         _handshake = new StreamCoreHandshakeServer(handshakeOptions);
         _acceptLoop = Task.Run(AcceptLoopAsync);
@@ -114,6 +132,7 @@ public sealed class FakeTcpStreamCoreServer : IAsyncDisposable
                             Response = replay,
                             ExpiresAtMs = Environment.TickCount64 + _pendingHandshakeTimeoutMs,
                         };
+                        Volatile.Write(ref _replayCount, _replays.Count);
                     }
                     var accepted = new FakeTcpStreamCoreAcceptedSession(client.Transport, taken, client.RemoteEndPoint, client.LocalEndPoint);
                     if (_accepted.Writer.TryWrite(accepted))
@@ -122,7 +141,7 @@ public sealed class FakeTcpStreamCoreServer : IAsyncDisposable
                     }
                     else
                     {
-                        lock (_replaysGate) _replays.Remove(client.Transport);
+                        lock (_replaysGate) { _replays.Remove(client.Transport); Volatile.Write(ref _replayCount, _replays.Count); }
                         client.Transport.SendReset();
                     }
                     return;
@@ -148,19 +167,37 @@ public sealed class FakeTcpStreamCoreServer : IAsyncDisposable
     /// </summary>
     private bool InterceptDataPacket(FakeTcpAppearanceSessionTransport transport, ReadOnlyMemory<byte> payload)
     {
-        AcceptReplay? replay;
-        lock (_replaysGate) _replays.TryGetValue(transport, out replay);
-        if (replay is null) return false;
-        if (!IsHelloDatagram(payload.Span))
+        if (Volatile.Read(ref _replayCount) == 0) return false;
+        byte[]? response;
+        bool completed = false;
+        lock (_replaysGate)
         {
-            lock (_replaysGate) _replays.Remove(transport);
+            if (!_replays.TryGetValue(transport, out AcceptReplay? replay)) return false;
+            if (!IsHelloDatagram(payload.Span))
+            {
+                _replays.Remove(transport);
+                Volatile.Write(ref _replayCount, _replays.Count);
+                completed = true;
+                response = null;
+            }
+            else if (Environment.TickCount64 >= replay.ExpiresAtMs)
+            {
+                return false;
+            }
+            else
+            {
+                response = replay.Response;
+            }
+        }
+        if (completed)
+        {
             Interlocked.Increment(ref _handshakeCompletions);
             return false;
         }
-        if (Environment.TickCount64 >= replay.ExpiresAtMs) return false;
+        if (response is null) return false;
         try
         {
-            transport.Send(replay.Response);
+            transport.Send(response);
             Interlocked.Increment(ref _handshakeAcceptReplays);
         }
         catch (Exception) { }
@@ -181,6 +218,7 @@ public sealed class FakeTcpStreamCoreServer : IAsyncDisposable
                     foreach (KeyValuePair<FakeTcpAppearanceSessionTransport, AcceptReplay> pair in _replays)
                         if (nowMs >= pair.Value.ExpiresAtMs) (expired ??= []).Add(pair.Key);
                     if (expired is not null) foreach (FakeTcpAppearanceSessionTransport transport in expired) _replays.Remove(transport);
+                    if (expired is not null) Volatile.Write(ref _replayCount, _replays.Count);
                 }
                 if (expired is null) continue;
                 foreach (FakeTcpAppearanceSessionTransport transport in expired)
@@ -214,7 +252,7 @@ public sealed class FakeTcpStreamCoreServer : IAsyncDisposable
         foreach (Task task in tasks) { try { await task.ConfigureAwait(false); } catch (Exception) { } }
         while (_accepted.Reader.TryRead(out FakeTcpStreamCoreAcceptedSession? pending))
             try { await pending.Transport.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
-        lock (_replaysGate) _replays.Clear();
+        lock (_replaysGate) { _replays.Clear(); Volatile.Write(ref _replayCount, 0); }
         _handshake.Dispose();
         _lifetime.Dispose();
     }

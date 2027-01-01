@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 
 namespace Lingran.FastTcp.Tests;
 
@@ -147,5 +148,53 @@ public sealed class FastTcpPacketCodecTests
         fragmented[11] = (byte)headerChecksum;
         Assert.False(FastTcpPacketCodec.TryParse(fragmented, out _, out FastTcpParseError fragmentError));
         Assert.Equal(FastTcpParseError.BadHeader, fragmentError);
+    }
+
+    [Fact]
+    public void Checksum_SIMDMatchesScalarReference_AcrossLengthsAndOddBytes()
+    {
+        foreach (int length in new[] { 0, 1, 2, 3, 15, 16, 17, 19, 20, 31, 32, 33, 63, 64, 65, 127, 511, 1439, 1440, 1441, 4096, 16383, 16384, 65000 })
+        {
+            byte[] data = RandomNumberGenerator.GetBytes(length);
+            uint sum = 0;
+            for (int i = 0; i + 1 < data.Length; i += 2) sum += (uint)((data[i] << 8) | data[i + 1]);
+            if ((data.Length & 1) != 0) sum += (uint)(data[^1] << 8);
+            while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
+            ushort expected = (ushort)~sum;
+            Assert.Equal(expected, FastTcpPacketCodec.ComputeOnesComplementChecksum(data));
+            // Appending the checksum in network order must make the ones-complement sum verify as zero.
+            byte[] withChecksum = (data.Length & 1) == 0
+                ? [.. data, (byte)(expected >> 8), (byte)expected]
+                : [.. data, 0, (byte)(expected >> 8), (byte)expected];
+            Assert.Equal((ushort)0, FastTcpPacketCodec.ComputeOnesComplementChecksum(withChecksum));
+        }
+    }
+
+    [Fact]
+    public void WriteIntoReusableBuffer_MatchesBuildByteForByte_IPv4AndIPv6()
+    {
+        foreach ((IPAddress source, IPAddress destination, byte[] options) in new[]
+        {
+            (IPAddress.Parse("10.0.0.2"), IPAddress.Parse("203.0.113.10"), FastTcpPacketWriter.BuildSynOptions(1460, 7, true)),
+            (IPAddress.Parse("2001:db8::2"), IPAddress.Parse("2001:db8::1"), FastTcpPacketWriter.BuildSynOptions(1408, 7, false)),
+        })
+        {
+            foreach (byte[] payload in new[] { Array.Empty<byte>(), "x"u8.ToArray(), RandomNumberGenerator.GetBytes(1439), RandomNumberGenerator.GetBytes(1440) })
+            {
+                byte[] expected = FastTcpPacketWriter.Build(source, 40000, destination, 443, 0x11223344, 0x55667788,
+                    FastTcpFlags.Ack | FastTcpFlags.Psh, 8192, payload, options);
+                byte[] scratch = new byte[expected.Length + 17];
+                scratch.AsSpan().Fill(0xA5);
+                int written = FastTcpPacketWriter.Write(scratch, source, 40000, destination, 443, 0x11223344, 0x55667788,
+                    FastTcpFlags.Ack | FastTcpFlags.Psh, 8192, payload, options);
+                Assert.Equal(expected.Length, written);
+                Assert.Equal(expected, scratch.AsSpan(0, written).ToArray());
+                foreach (byte value in scratch.AsSpan(written)) Assert.Equal(0xA5, value);
+                Assert.Throws<ArgumentException>(() => FastTcpPacketWriter.Write(scratch.AsSpan(0, expected.Length - 1), source, 40000,
+                    destination, 443, 0x11223344, 0x55667788, FastTcpFlags.Ack | FastTcpFlags.Psh, 8192, payload, options));
+                Assert.True(FastTcpPacketCodec.TryParse(scratch.AsMemory(0, written), out FastTcpPacket parsed, out FastTcpParseError error), error.ToString());
+                Assert.Equal(payload, parsed.Payload.ToArray());
+            }
+        }
     }
 }

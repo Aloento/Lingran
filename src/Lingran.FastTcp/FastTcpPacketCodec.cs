@@ -1,6 +1,9 @@
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Lingran.FastTcp;
 
@@ -90,10 +93,63 @@ public sealed class FastTcpPacket
 /// <summary>Minimal IPv4/IPv6 + TCP codec with MSS, window-scale and SACK option support.</summary>
 public static class FastTcpPacketCodec
 {
+    internal ref struct FastTcpPacketView
+    {
+        public bool IsIpv6;
+        public ReadOnlySpan<byte> SourceAddress;
+        public ReadOnlySpan<byte> DestinationAddress;
+        public ushort SourcePort;
+        public ushort DestinationPort;
+        public uint SequenceNumber;
+        public uint AcknowledgmentNumber;
+        public FastTcpFlags Flags;
+        public ushort Window;
+        public ReadOnlySpan<byte> Options;
+        public ReadOnlySpan<byte> Payload;
+        public int IpHeaderLength;
+        public int TcpHeaderLength;
+        public int TotalLength;
+        public int PayloadOffset;
+        public int PayloadLength;
+    }
+
     public static bool TryParse(ReadOnlyMemory<byte> raw, out FastTcpPacket packet, out FastTcpParseError error)
     {
         packet = null!;
         ReadOnlySpan<byte> data = raw.Span;
+        if (!TryParseView(data, out FastTcpPacketView view, out error))
+            return false;
+
+        var source = new IPAddress(view.SourceAddress);
+        var destination = new IPAddress(view.DestinationAddress);
+        ReadOnlyMemory<byte> options = raw.Slice(view.IpHeaderLength + 20, view.TcpHeaderLength - 20);
+        ReadOnlyMemory<byte> payload = raw.Slice(view.PayloadOffset, view.PayloadLength);
+
+        ParseOptions(view.Options, out int mss, out int windowScale, out bool sackPermitted, out FastTcpSackBlock[] sackBlocks);
+        packet = new FastTcpPacket(
+            view.IsIpv6,
+            source,
+            destination,
+            view.SourcePort,
+            view.DestinationPort,
+            view.SequenceNumber,
+            view.AcknowledgmentNumber,
+            view.Flags,
+            view.Window,
+            options,
+            payload,
+            mss,
+            windowScale,
+            sackPermitted,
+            sackBlocks);
+        error = FastTcpParseError.None;
+        return true;
+    }
+
+    /// <summary>Allocation-free parser used by the appearance hot path. Payload and addresses alias the input span.</summary>
+    internal static bool TryParseView(ReadOnlySpan<byte> data, out FastTcpPacketView view, out FastTcpParseError error)
+    {
+        view = default;
         if (data.Length < 20)
         {
             error = FastTcpParseError.TooShort;
@@ -104,8 +160,8 @@ public static class FastTcpPacketCodec
         bool isIpv6;
         int ipHeaderLength;
         int ipTotalLength;
-        IPAddress source;
-        IPAddress destination;
+        ReadOnlySpan<byte> source;
+        ReadOnlySpan<byte> destination;
         if (version == 4)
         {
             isIpv6 = false;
@@ -142,8 +198,8 @@ public static class FastTcpPacketCodec
                 return false;
             }
 
-            source = new IPAddress(data.Slice(12, 4));
-            destination = new IPAddress(data.Slice(16, 4));
+            source = data.Slice(12, 4);
+            destination = data.Slice(16, 4);
         }
         else if (version == 6)
         {
@@ -169,8 +225,8 @@ public static class FastTcpPacketCodec
                 return false;
             }
 
-            source = new IPAddress(data.Slice(8, 16));
-            destination = new IPAddress(data.Slice(24, 16));
+            source = data.Slice(8, 16);
+            destination = data.Slice(24, 16);
         }
         else
         {
@@ -204,31 +260,25 @@ public static class FastTcpPacketCodec
         uint acknowledgment = BinaryPrimitives.ReadUInt32BigEndian(segment.Slice(8, 4));
         FastTcpFlags flags = (FastTcpFlags)segment[13];
         ushort window = BinaryPrimitives.ReadUInt16BigEndian(segment.Slice(14, 2));
-        ReadOnlyMemory<byte> options = raw.Slice(ipHeaderLength + 20, tcpHeaderLength - 20);
-        ReadOnlyMemory<byte> payload = raw.Slice(ipHeaderLength + tcpHeaderLength, segment.Length - tcpHeaderLength);
-
-        int mss = 0;
-        int windowScale = -1;
-        bool sackPermitted = false;
-        FastTcpSackBlock[] sackBlocks = [];
-        ParseOptions(options.Span, out mss, out windowScale, out sackPermitted, out sackBlocks);
-
-        packet = new FastTcpPacket(
-            isIpv6,
-            source,
-            destination,
-            sourcePort,
-            destinationPort,
-            sequence,
-            acknowledgment,
-            flags,
-            window,
-            options,
-            payload,
-            mss,
-            windowScale,
-            sackPermitted,
-            sackBlocks);
+        view = new FastTcpPacketView
+        {
+            IsIpv6 = isIpv6,
+            SourceAddress = source,
+            DestinationAddress = destination,
+            SourcePort = sourcePort,
+            DestinationPort = destinationPort,
+            SequenceNumber = sequence,
+            AcknowledgmentNumber = acknowledgment,
+            Flags = flags,
+            Window = window,
+            Options = data.Slice(ipHeaderLength + 20, tcpHeaderLength - 20),
+            Payload = data.Slice(ipHeaderLength + tcpHeaderLength, segment.Length - tcpHeaderLength),
+            IpHeaderLength = ipHeaderLength,
+            TcpHeaderLength = tcpHeaderLength,
+            TotalLength = ipTotalLength,
+            PayloadOffset = ipHeaderLength + tcpHeaderLength,
+            PayloadLength = segment.Length - tcpHeaderLength,
+        };
         error = FastTcpParseError.None;
         return true;
     }
@@ -302,73 +352,83 @@ public static class FastTcpPacketCodec
 
     public static ushort ComputeOnesComplementChecksum(ReadOnlySpan<byte> data)
     {
-        uint sum = 0;
-        int index = 0;
-        while (index + 1 < data.Length)
-        {
-            sum += BinaryPrimitives.ReadUInt16BigEndian(data.Slice(index, 2));
-            index += 2;
-        }
-
-        if (index < data.Length)
-        {
-            sum += (uint)(data[index] << 8);
-        }
-
-        while ((sum >> 16) != 0)
-        {
-            sum = (sum & 0xFFFF) + (sum >> 16);
-        }
-
+        uint sum = SumNetworkWords(data);
         return (ushort)~sum;
     }
 
-    private static uint SumWords(ReadOnlySpan<byte> data, uint sum = 0)
+    /// <summary>Native-endian 16-bit word sum accelerated with 128/256-bit SIMD lanes; folds modulo 65535.</summary>
+    private static ulong SumNativeWords(ReadOnlySpan<byte> data)
     {
         int index = 0;
-        while (index + 1 < data.Length)
+        ulong sum = 0;
+        ref byte origin = ref MemoryMarshal.GetReference(data);
+        if (Vector256.IsHardwareAccelerated && data.Length >= 32)
         {
-            sum += BinaryPrimitives.ReadUInt16BigEndian(data.Slice(index, 2));
-            index += 2;
+            Vector256<uint> accumulator = Vector256<uint>.Zero;
+            Vector256<uint> mask = Vector256.Create(0xFFFFu);
+            int last = data.Length - 32;
+            for (; index <= last; index += 32)
+            {
+                Vector256<uint> value = Unsafe.ReadUnaligned<Vector256<uint>>(ref Unsafe.Add(ref origin, index));
+                accumulator += (value & mask) + (value >> 16);
+            }
+            for (int lane = 0; lane < 8; lane++) sum += accumulator.GetElement(lane);
         }
-
-        if (index < data.Length)
+        else if (Vector128.IsHardwareAccelerated && data.Length >= 16)
         {
-            sum += (uint)(data[index] << 8);
+            Vector128<uint> accumulator = Vector128<uint>.Zero;
+            Vector128<uint> mask = Vector128.Create(0xFFFFu);
+            int last = data.Length - 16;
+            for (; index <= last; index += 16)
+            {
+                Vector128<uint> value = Unsafe.ReadUnaligned<Vector128<uint>>(ref Unsafe.Add(ref origin, index));
+                accumulator += (value & mask) + (value >> 16);
+            }
+            for (int lane = 0; lane < 4; lane++) sum += accumulator.GetElement(lane);
         }
-
+        for (; index + 1 < data.Length; index += 2)
+            sum += Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref origin, index));
+        if (index < data.Length) sum += Unsafe.Add(ref origin, index);
         return sum;
     }
 
-    private static uint Fold(uint sum)
+    private static uint Fold(ulong sum)
     {
         while ((sum >> 16) != 0)
         {
             sum = (sum & 0xFFFF) + (sum >> 16);
         }
 
+        return (uint)sum;
+    }
+
+    private static uint ToNetworkSum(ulong nativeSum)
+    {
+        uint folded = Fold(nativeSum);
+        return BitConverter.IsLittleEndian ? (uint)BinaryPrimitives.ReverseEndianness((ushort)folded) : folded;
+    }
+
+    internal static uint SumNetworkWords(ReadOnlySpan<byte> data) => ToNetworkSum(SumNativeWords(data));
+
+    private static uint SumBigEndianWords(ReadOnlySpan<byte> data, uint sum = 0)
+    {
+        for (int index = 0; index + 1 < data.Length; index += 2)
+            sum += (uint)((data[index] << 8) | data[index + 1]);
+        if ((data.Length & 1) != 0) sum += (uint)(data[data.Length - 1] << 8);
         return sum;
     }
 
-    private static bool VerifyTcpChecksum(IPAddress source, IPAddress destination, bool isIpv6, ReadOnlySpan<byte> segment)
+    private static bool VerifyTcpChecksum(ReadOnlySpan<byte> source, ReadOnlySpan<byte> destination, bool isIpv6, ReadOnlySpan<byte> segment)
     {
         uint sum = PseudoHeaderSum(source, destination, isIpv6, segment.Length);
-        sum = SumWords(segment, sum);
+        sum += SumNetworkWords(segment);
         return Fold(sum) == 0xFFFF;
     }
 
-    private static uint PseudoHeaderSum(IPAddress source, IPAddress destination, bool isIpv6, int tcpLength)
+    private static uint PseudoHeaderSum(ReadOnlySpan<byte> source, ReadOnlySpan<byte> destination, bool isIpv6, int tcpLength)
     {
-        Span<byte> addresses = stackalloc byte[32];
-        if (!source.TryWriteBytes(addresses, out int sourceLength) || !destination.TryWriteBytes(addresses.Slice(sourceLength), out int destinationLength))
-        {
-            throw new ArgumentException("Address family is not supported.");
-        }
-
-        ReadOnlySpan<byte> src = addresses.Slice(0, sourceLength);
-        ReadOnlySpan<byte> dst = addresses.Slice(sourceLength, destinationLength);
-        uint sum = SumWords(src);
-        sum = SumWords(dst, sum);
+        uint sum = SumBigEndianWords(source);
+        sum = SumBigEndianWords(destination, sum);
         if (isIpv6)
         {
             sum += (uint)(tcpLength >> 16);
@@ -384,10 +444,10 @@ public static class FastTcpPacketCodec
         return sum;
     }
 
-    private static ushort ComputeTcpChecksum(IPAddress source, IPAddress destination, bool isIpv6, ReadOnlySpan<byte> segment)
+    internal static ushort ComputeTcpChecksum(ReadOnlySpan<byte> source, ReadOnlySpan<byte> destination, bool isIpv6, ReadOnlySpan<byte> segment)
     {
         uint sum = PseudoHeaderSum(source, destination, isIpv6, segment.Length);
-        sum = SumWords(segment, sum);
+        sum += SumNetworkWords(segment);
         return (ushort)~Fold(sum);
     }
 }
@@ -395,6 +455,17 @@ public static class FastTcpPacketCodec
 /// <summary>Builds IPv4/IPv6 TCP packets with checksums and optional TCP options.</summary>
 public static class FastTcpPacketWriter
 {
+    private static int ComputePacketLength(bool isIpv6, int optionsLength, int payloadLength)
+    {
+        int paddedOptionsLength = (optionsLength + 3) & ~3;
+        if (20 + paddedOptionsLength + payloadLength > 65515)
+        {
+            throw new ArgumentOutOfRangeException("payload", "The TCP segment exceeds the 16-bit IP length limit.");
+        }
+
+        return (isIpv6 ? 40 : 20) + 20 + paddedOptionsLength + payloadLength;
+    }
+
     public static byte[] Build(
         IPAddress source,
         int sourcePort,
@@ -430,39 +501,104 @@ public static class FastTcpPacketWriter
             throw new ArgumentOutOfRangeException(nameof(sourcePort), "TCP ports must be between 1 and 65535.");
         }
 
-        int paddedOptionsLength = (options.Length + 3) & ~3;
-        if (20 + paddedOptionsLength + payload.Length > 65515)
-        {
-            throw new ArgumentOutOfRangeException(nameof(payload), "The TCP segment exceeds the 16-bit IP length limit.");
-        }
+        byte[] packet = new byte[ComputePacketLength(isIpv6, options.Length, payload.Length)];
+        Span<byte> sourceBytes = stackalloc byte[16];
+        Span<byte> destinationBytes = stackalloc byte[16];
+        if (!source.TryWriteBytes(sourceBytes, out int sourceLength) || !destination.TryWriteBytes(destinationBytes, out int destinationLength))
+            throw new ArgumentException("Address conversion failed.");
+        WritePreencoded(packet, isIpv6, sourceBytes[..sourceLength], destinationBytes[..destinationLength],
+            sourcePort, destinationPort, sequenceNumber, acknowledgmentNumber, flags, window, payload, options);
+        return packet;
+    }
 
+    /// <summary>Writes one IPv4/IPv6 TCP packet into a caller-supplied reusable buffer and returns its exact length.</summary>
+    public static int Write(
+        Span<byte> destination,
+        IPAddress source,
+        int sourcePort,
+        IPAddress destinationAddress,
+        int destinationPort,
+        uint sequenceNumber,
+        uint acknowledgmentNumber,
+        FastTcpFlags flags,
+        ushort window,
+        ReadOnlySpan<byte> payload = default,
+        ReadOnlySpan<byte> options = default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(destinationAddress);
+        if ((uint)sourcePort > ushort.MaxValue) throw new ArgumentOutOfRangeException(nameof(sourcePort));
+        if ((uint)destinationPort > ushort.MaxValue) throw new ArgumentOutOfRangeException(nameof(destinationPort));
+        bool isIpv6 = source.AddressFamily == AddressFamily.InterNetworkV6;
+        if (isIpv6 != (destinationAddress.AddressFamily == AddressFamily.InterNetworkV6))
+            throw new ArgumentException("Source and destination address families must match.");
+        if ((uint)sourcePort == 0 || (uint)destinationPort == 0)
+            throw new ArgumentOutOfRangeException(nameof(sourcePort), "TCP ports must be between 1 and 65535.");
+        int length = ComputePacketLength(isIpv6, options.Length, payload.Length);
+        if (destination.Length < length)
+            throw new ArgumentException("The destination buffer is too small for the packet.", nameof(destination));
+        Span<byte> sourceBytes = stackalloc byte[16];
+        Span<byte> destinationBytes = stackalloc byte[16];
+        if (!source.TryWriteBytes(sourceBytes, out int sourceLength) || !destinationAddress.TryWriteBytes(destinationBytes, out int destinationLength))
+            throw new ArgumentException("Address conversion failed.");
+        WritePreencoded(destination, isIpv6, sourceBytes[..sourceLength], destinationBytes[..destinationLength],
+            sourcePort, destinationPort, sequenceNumber, acknowledgmentNumber, flags, window, payload, options);
+        return length;
+    }
+
+    internal static int WritePreencoded(
+        Span<byte> packet,
+        bool isIpv6,
+        ReadOnlySpan<byte> sourceAddress,
+        ReadOnlySpan<byte> destinationAddress,
+        int sourcePort,
+        int destinationPort,
+        uint sequenceNumber,
+        uint acknowledgmentNumber,
+        FastTcpFlags flags,
+        ushort window,
+        ReadOnlySpan<byte> payload,
+        ReadOnlySpan<byte> options,
+        int outerFramingBytes = 0)
+    {
+        int addressLength = isIpv6 ? 16 : 4;
+        if (sourceAddress.Length != addressLength || destinationAddress.Length != addressLength)
+            throw new ArgumentException("Address length does not match the selected IP version.");
+        int paddedOptionsLength = (options.Length + 3) & ~3;
         int ipHeaderLength = isIpv6 ? 40 : 20;
-        int tcpLength = 20 + paddedOptionsLength + payload.Length;
-        byte[] packet = new byte[ipHeaderLength + tcpLength];
-        Span<byte> bytes = packet;
+        if (outerFramingBytes < 0) throw new ArgumentOutOfRangeException(nameof(outerFramingBytes));
+        int tcpLength = 20 + paddedOptionsLength + outerFramingBytes + payload.Length;
+        int totalLength = ipHeaderLength + tcpLength;
+        if (packet.Length < totalLength)
+            throw new ArgumentException("The packet buffer is too small.", nameof(packet));
+
+        Span<byte> bytes = packet[..totalLength];
         if (isIpv6)
         {
             bytes[0] = 0x60;
+            bytes[1] = 0;
+            bytes[2] = 0;
+            bytes[3] = 0;
             BinaryPrimitives.WriteUInt16BigEndian(bytes.Slice(4, 2), (ushort)tcpLength);
             bytes[6] = 6;
             bytes[7] = 64;
-            if (!source.TryWriteBytes(bytes.Slice(8, 16), out _) || !destination.TryWriteBytes(bytes.Slice(24, 16), out _))
-            {
-                throw new ArgumentException("IPv6 address conversion failed.");
-            }
+            sourceAddress.CopyTo(bytes.Slice(8, 16));
+            destinationAddress.CopyTo(bytes.Slice(24, 16));
         }
         else
         {
             bytes[0] = 0x45;
-            BinaryPrimitives.WriteUInt16BigEndian(bytes.Slice(2, 2), (ushort)(ipHeaderLength + tcpLength));
+            bytes[1] = 0;
+            BinaryPrimitives.WriteUInt16BigEndian(bytes.Slice(2, 2), (ushort)totalLength);
+            bytes[4] = 0;
+            bytes[5] = 0;
             BinaryPrimitives.WriteUInt16BigEndian(bytes.Slice(6, 2), 0x4000);
             bytes[8] = 64;
             bytes[9] = 6;
-            if (!source.TryWriteBytes(bytes.Slice(12, 4), out _) || !destination.TryWriteBytes(bytes.Slice(16, 4), out _))
-            {
-                throw new ArgumentException("IPv4 address conversion failed.");
-            }
-
+            bytes[10] = 0;
+            bytes[11] = 0;
+            sourceAddress.CopyTo(bytes.Slice(12, 4));
+            destinationAddress.CopyTo(bytes.Slice(16, 4));
             BinaryPrimitives.WriteUInt16BigEndian(bytes.Slice(10, 2), FastTcpPacketCodec.ComputeOnesComplementChecksum(bytes.Slice(0, 20)));
         }
 
@@ -474,62 +610,22 @@ public static class FastTcpPacketWriter
         tcp[12] = (byte)(((20 + paddedOptionsLength) / 4) << 4);
         tcp[13] = (byte)flags;
         BinaryPrimitives.WriteUInt16BigEndian(tcp.Slice(14, 2), window);
+        tcp[16] = 0;
+        tcp[17] = 0;
+        tcp[18] = 0;
+        tcp[19] = 0;
         options.CopyTo(tcp.Slice(20));
         for (int index = 20 + options.Length; index < 20 + paddedOptionsLength; index++)
         {
             tcp[index] = 1; // NOP padding to a 4-byte boundary
         }
 
-        payload.CopyTo(tcp.Slice(20 + paddedOptionsLength));
-        ushort tcpChecksum = ComputeTcpChecksumPublic(source, destination, isIpv6, tcp);
+        if (outerFramingBytes > 0)
+            tcp.Slice(20 + paddedOptionsLength, outerFramingBytes).Clear();
+        payload.CopyTo(tcp.Slice(20 + paddedOptionsLength + outerFramingBytes));
+        ushort tcpChecksum = FastTcpPacketCodec.ComputeTcpChecksum(sourceAddress, destinationAddress, isIpv6, tcp);
         BinaryPrimitives.WriteUInt16BigEndian(tcp.Slice(16, 2), tcpChecksum);
-        return packet;
-    }
-
-    private static ushort ComputeTcpChecksumPublic(IPAddress source, IPAddress destination, bool isIpv6, ReadOnlySpan<byte> segment)
-    {
-        uint sum = 0;
-        Span<byte> addresses = stackalloc byte[32];
-        source.TryWriteBytes(addresses, out int sourceLength);
-        destination.TryWriteBytes(addresses.Slice(sourceLength), out int destinationLength);
-        sum = SumWords(addresses.Slice(0, sourceLength), sum);
-        sum = SumWords(addresses.Slice(sourceLength, destinationLength), sum);
-        if (isIpv6)
-        {
-            sum += (uint)(segment.Length >> 16);
-            sum += (uint)(segment.Length & 0xFFFF);
-            sum += 6;
-        }
-        else
-        {
-            sum += 6;
-            sum += (uint)segment.Length;
-        }
-
-        sum = SumWords(segment, sum);
-        while ((sum >> 16) != 0)
-        {
-            sum = (sum & 0xFFFF) + (sum >> 16);
-        }
-
-        return (ushort)~sum;
-    }
-
-    private static uint SumWords(ReadOnlySpan<byte> data, uint sum)
-    {
-        int index = 0;
-        while (index + 1 < data.Length)
-        {
-            sum += BinaryPrimitives.ReadUInt16BigEndian(data.Slice(index, 2));
-            index += 2;
-        }
-
-        if (index < data.Length)
-        {
-            sum += (uint)(data[index] << 8);
-        }
-
-        return sum;
+        return totalLength;
     }
 
     /// <summary>Builds MSS, window-scale and SACK-permitted options for a SYN or SYN-ACK.</summary>

@@ -104,7 +104,26 @@ internal sealed class AppearanceWirePump
 public sealed class FakeTcpAppearanceTests
 {
     private static readonly IPEndPoint ServerV4 = new(IPAddress.Parse("10.77.0.2"), 18080);
+    private static readonly IPEndPoint ServerV6 = new(IPAddress.Parse("fd00::2"), 18080);
     private static readonly IPAddress ClientV4 = IPAddress.Parse("10.77.0.1");
+    private static readonly IPAddress ClientV6 = IPAddress.Parse("fd00::1");
+
+    private sealed class CollectingPacketSink : IFakeTcpPacketSink
+    {
+        public readonly List<byte[]> Packets = new();
+        public TaskCompletionSource? Entered;
+        public ManualResetEventSlim? Release;
+
+        public void Send(ReadOnlySpan<byte> packet)
+        {
+            if (Release is not null && Packets.Count == 0)
+            {
+                Entered?.TrySetResult();
+                Release.Wait(TimeSpan.FromSeconds(5));
+            }
+            lock (Packets) Packets.Add(packet.ToArray());
+        }
+    }
 
     [Fact]
     public void Codec_RoundTripsGenericPayloadLengths_AndDetectsChecksumCorruption()
@@ -247,6 +266,111 @@ public sealed class FakeTcpAppearanceTests
         Assert.True(stats.DiscardedAcceptedDatagrams >= 1);
         Assert.Equal(3L, stats.DatagramsSent + stats.DiscardedAcceptedDatagrams);
         Assert.Equal(6L, stats.BytesSent + stats.DiscardedAcceptedBytes);
+    }
+
+    [Fact]
+    public async Task PooledSink_ProducesExactWireBytes_AndBoundedQueueAccountsAcceptedDatagrams()
+    {
+        var local = new IPEndPoint(ClientV4, 41333);
+        var options = new FakeTcpAppearanceSessionOptions
+        {
+            LocalEndPoint = local, RemoteEndPoint = ServerV4, InitialSendSequence = 1000, InitialAcknowledgmentSequence = 2000,
+            MaxSendQueueDatagrams = 64,
+        };
+        var sink = new CollectingPacketSink();
+        var transport = new FakeTcpAppearanceSessionTransport(options, sink);
+        try
+        {
+            byte[][] payloads =
+            [
+                RandomNumberGenerator.GetBytes(1439),
+                RandomNumberGenerator.GetBytes(77),
+                RandomNumberGenerator.GetBytes(2048),
+            ];
+            transport.Send(payloads[0]);
+            await transport.SendAsync(payloads[1]);
+            transport.Send(payloads[2]);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (true)
+            {
+                lock (sink.Packets) if (sink.Packets.Count == 3) break;
+                await Task.Delay(5, cts.Token);
+            }
+            uint sequence = 1000;
+            for (int i = 0; i < payloads.Length; i++)
+            {
+                byte[] expected = FakeTcpAppearanceCodec.BuildData(local, ServerV4, sequence, 2000, payloads[i]);
+                Assert.Equal(expected, sink.Packets[i]);
+                sequence = unchecked(sequence + (uint)payloads[i].Length);
+            }
+            Assert.Equal(3, transport.GetStats().DatagramsSent);
+            Assert.Equal(sequence, transport.SendSequence);
+            Assert.True(transport.DeliverPayload(payloads[0], 5000));
+            Assert.True(transport.DeliverPayload(payloads[1], unchecked(5000u + (uint)payloads[0].Length)));
+            Assert.Equal(unchecked(5000u + (uint)payloads[0].Length + (uint)payloads[1].Length), transport.AcknowledgmentSequence);
+            var batch = new StreamCoreInboundDatagram[4];
+            Assert.Equal(2, transport.ReceiveBatch(batch, cts.Token));
+            Assert.Equal(payloads[0], batch[0].Span.ToArray());
+            Assert.Equal(payloads[1], batch[1].Span.ToArray());
+            batch[0].Release();
+            batch[1].Release();
+        }
+        finally
+        {
+            await transport.DisposeAsync();
+        }
+
+        using var release = new ManualResetEventSlim(false);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blockedSink = new CollectingPacketSink { Entered = entered, Release = release };
+        var blocked = new FakeTcpAppearanceSessionTransport(new FakeTcpAppearanceSessionOptions
+        {
+            LocalEndPoint = new IPEndPoint(ClientV4, 41334), RemoteEndPoint = ServerV4, MaxSendQueueDatagrams = 1,
+        }, blockedSink);
+        blocked.Send(new byte[] { 1, 2, 3 });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        blocked.Send(new byte[] { 4, 5 });
+        Assert.Throws<InvalidOperationException>(() => blocked.Send(new byte[] { 6 }));
+        Assert.True(blocked.GetStats().RejectedSendQueueFull >= 1);
+        release.Set();
+        using (var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        {
+            while (blockedSink.Packets.Count < 2) await Task.Delay(5, wait.Token);
+        }
+        await blocked.DisposeAsync();
+        Assert.Equal(2, blockedSink.Packets.Count);
+        Assert.Equal(2, blocked.GetStats().DatagramsSent);
+    }
+
+    [Fact]
+    public async Task ClientServer_HandshakeAndData_RoundTripOverIPv6()
+    {
+        var wire = new AppearanceWirePump();
+        await using var server = new FakeTcpAppearanceServer(new FakeTcpAppearanceServerOptions
+        {
+            ListenEndPoint = ServerV6, RequireAdmission = false,
+        }, wire.ServerSend);
+        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions
+        {
+            LocalAddress = ClientV6, ServerEndPoint = ServerV6,
+        }, wire.ClientSend);
+        wire.DeliverToServer = raw => server.ProcessIncomingPacket(raw);
+        wire.DeliverToClient = raw => client.ProcessIncomingPacket(raw);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Task pump = wire.RunAsync(cts.Token);
+        Task<FakeTcpAppearanceAcceptedClient> acceptTask = server.AcceptAsync(cts.Token).AsTask();
+        FakeTcpAppearanceSessionTransport clientTransport = await client.ConnectAsync(0, cts.Token);
+        byte[] payload = RandomNumberGenerator.GetBytes(1439);
+        await clientTransport.SendAsync(payload, cts.Token);
+        FakeTcpAppearanceAcceptedClient accepted = await acceptTask.WaitAsync(cts.Token);
+        var batch = new StreamCoreInboundDatagram[2];
+        Assert.Equal(1, accepted.Transport.ReceiveBatch(batch, cts.Token));
+        Assert.Equal(payload, batch[0].Span.ToArray());
+        batch[0].Release();
+        await accepted.Transport.DisposeAsync();
+        await clientTransport.DisposeAsync();
+        cts.Cancel();
+        try { await pump; } catch (OperationCanceledException) { }
     }
 
     private static async Task<(Task<StreamCoreTlsSession> ClientTask, Task<StreamCoreTlsSession> ServerTask, FakeTcpStreamCoreAcceptedSession Accepted)> StartTlsAsync(
