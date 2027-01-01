@@ -48,6 +48,13 @@ public static class TunnelProtocol
     /// <summary>Maximum DATA payload carried in one frame.</summary>
     public const int MaxDataPayload = 64 * 1024;
 
+    // Outbound DATA frames stop just short of the 64 KiB wire maximum so header+payload fits four
+    // whole TLS records. .NET 11 SslStream writes at most 16354 plaintext bytes per record, and
+    // 4 * 16354 = 65416 also fits in four 16384-byte BouncyCastle records. A 65536-byte payload used
+    // to spill one extra tiny fifth TLS record and an extra inner-stream write for every frame.
+    // Receivers still accept the full 65536-byte MaxDataPayload, so the wire protocol is unchanged.
+    internal const int OutboundDataPayload = 4 * 16354 - HeaderSize;
+
     /// <summary>Upper bound on credit either side may grant to a single flow.</summary>
     public const int MaxFlowWindowBytes = 16 * 1024 * 1024;
 

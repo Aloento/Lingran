@@ -114,6 +114,7 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
                     connectCts.CancelAfter(_options.ConnectTimeout);
                     await client.ConnectAsync(new IPEndPoint(address, _endpoint.Port), connectCts.Token).ConfigureAwait(false);
                 }
+                TlsTcpSocketTuning.Apply(client);
                 TcpClient ownedClient = client;
                 Stream raw = ownedClient.GetStream();
                 var transport = new StreamTunnelByteTransport(raw, disposeAsync: () => { ownedClient.Dispose(); return ValueTask.CompletedTask; });

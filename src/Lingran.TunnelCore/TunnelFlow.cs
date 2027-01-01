@@ -20,7 +20,8 @@ public sealed class TunnelFlow : IEntryTcpFlow
     private readonly int _windowBytes;
     private readonly int _creditThreshold;
     private readonly object _gate = new();
-    private readonly LinkedList<Segment> _recvQueue = new();
+    private readonly Queue<Segment> _recvQueue = new();
+    private int _headOffset;
     private readonly TaskCompletionSource<bool> _openResult = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _sendGate = new(1, 1);
     private readonly CancellationTokenSource _closedCts = new();
@@ -84,11 +85,11 @@ public sealed class TunnelFlow : IEntryTcpFlow
         Action? callback;
         lock (_gate)
         {
-            while (_recvQueue.First is { } first)
+            while (_recvQueue.Count > 0)
             {
-                _recvQueue.RemoveFirst();
-                ArrayPool<byte>.Shared.Return(first.Value.Buffer);
+                ArrayPool<byte>.Shared.Return(_recvQueue.Dequeue().Buffer);
             }
+            _headOffset = 0;
             _bufferedBytes = 0;
             callback = _onClosed;
             _onClosed = null;
@@ -220,7 +221,7 @@ public sealed class TunnelFlow : IEntryTcpFlow
                 return false;
             _recvWindowRemaining -= length;
             _bufferedBytes += length;
-            _recvQueue.AddLast(new Segment(buffer, 0, length));
+            _recvQueue.Enqueue(new Segment(buffer, 0, length));
             PulseLocked();
             return true;
         }
@@ -279,20 +280,18 @@ public sealed class TunnelFlow : IEntryTcpFlow
                     int offset = 0;
                     while (offset < destination.Length && _recvQueue.Count > 0)
                     {
-                        Segment segment = _recvQueue.First!.Value;
-                        int take = Math.Min(segment.Length, destination.Length - offset);
-                        segment.Buffer.AsSpan(segment.Offset, take).CopyTo(destination.Span[offset..]);
+                        Segment segment = _recvQueue.Peek();
+                        int available = segment.Length - _headOffset;
+                        int take = Math.Min(available, destination.Length - offset);
+                        segment.Buffer.AsSpan(segment.Offset + _headOffset, take).CopyTo(destination.Span[offset..]);
                         offset += take;
                         consumed += take;
-                        _recvQueue.RemoveFirst();
-                        if (take == segment.Length)
+                        _headOffset += take;
+                        if (_headOffset == segment.Length)
                         {
+                            _recvQueue.Dequeue();
+                            _headOffset = 0;
                             ArrayPool<byte>.Shared.Return(segment.Buffer);
-                        }
-                        else
-                        {
-                            // Preserve order: an unconsumed tail stays at the front of the queue.
-                            _recvQueue.AddFirst(new Segment(segment.Buffer, segment.Offset + take, segment.Length - take));
                         }
                     }
                     _bufferedBytes -= consumed;
@@ -365,7 +364,7 @@ public sealed class TunnelFlow : IEntryTcpFlow
                     }
                     else
                     {
-                        take = (int)Math.Min(Math.Min(source.Length - offset, _sendWindow), TunnelProtocol.MaxDataPayload);
+                        take = (int)Math.Min(Math.Min(source.Length - offset, _sendWindow), TunnelProtocol.OutboundDataPayload);
                         _sendWindow -= take;
                     }
                 }

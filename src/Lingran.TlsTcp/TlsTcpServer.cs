@@ -126,6 +126,7 @@ public sealed class TlsTcpServer : IAsyncDisposable
             try
             {
                 client.NoDelay = true;
+                TlsTcpSocketTuning.Apply(client);
                 Stream stream = client.GetStream();
                 TcpClient ownedClient = client;
                 var transport = new StreamTunnelByteTransport(stream, disposeAsync: () => { ownedClient.Dispose(); return ValueTask.CompletedTask; });

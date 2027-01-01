@@ -208,4 +208,32 @@ public sealed class TlsTcpMuxTests
             await server.DisposeAsync();
         }
     }
+
+    [Fact]
+    public async Task Mux_idle_watchdog_closes_an_inactive_session()
+    {
+        var options = new TlsTcpMuxOptions
+        {
+            FlowReceiveWindowBytes = 64 * 1024,
+            MaxConcurrentFlows = 4,
+            FlowOpenTimeout = TimeSpan.FromSeconds(5),
+            IdleTimeout = TimeSpan.FromMilliseconds(200),
+        };
+        (Stream a, Stream _) = DuplexStream.CreatePair();
+        var closed = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var server = new TlsTcpMuxConnection(a, false, options, EchoOpen, onClosed: exception => closed.TrySetResult(exception));
+        server.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            Exception? exception = await closed.Task.WaitAsync(timeout.Token);
+            IOException idle = Assert.IsType<IOException>(exception);
+            Assert.Contains("idle timeout", idle.Message, StringComparison.Ordinal);
+            await server.Completion.WaitAsync(timeout.Token);
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
 }

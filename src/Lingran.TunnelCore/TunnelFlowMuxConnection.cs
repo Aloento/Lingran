@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections.Generic;
+using System.Diagnostics;
 using Lingran.Exit;
 
 namespace Lingran.TunnelCore;
@@ -25,6 +26,7 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
     // strictly sequential flow-id order (the server treats out-of-order Open frames as a protocol violation).
     private readonly SemaphoreSlim _openLock = new(1, 1);
     private readonly byte[] _headerBuffer = new byte[TunnelProtocol.HeaderSize];
+    private readonly byte[] _writeBuffer = new byte[TunnelProtocol.HeaderSize + TunnelProtocol.MaxDataPayload];
     private readonly byte[] _readBuffer = new byte[128 * 1024];
     private int _readOffset;
     private int _readCount;
@@ -38,6 +40,8 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
     private uint _highestFlowId;
     private uint _nextFlowId;
     private Task? _readerTask;
+    private Task? _idleTask;
+    private long _lastActivityTimestamp = Stopwatch.GetTimestamp();
     private Exception? _failure;
     private int _closedNotified;
     private int _started;
@@ -77,14 +81,41 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (Interlocked.Exchange(ref _started, 1) != 0)
             throw new InvalidOperationException("The tunnel mux reader can only be started once.");
-        ResetIdleTimer();
+        Volatile.Write(ref _lastActivityTimestamp, Stopwatch.GetTimestamp());
+        if (_options.IdleTimeout > TimeSpan.Zero)
+            _idleTask = IdleWatchdogAsync();
         _readerTask = Task.Run(ReadLoopAsync);
     }
 
-    private void ResetIdleTimer()
+    // Activity is a monotonic timestamp instead of a per-frame CancellationTokenSource.CancelAfter
+    // re-arm. At a few hundred frames per second the old code created and cancelled a timer for every
+    // frame in both directions; one watchdog now wakes at most once a second (or timeout/4 for short
+    // timeouts) and cancels the lifetime token once the session has been inactive for the full timeout.
+    private void MarkActivity()
     {
-        if (_options.IdleTimeout <= TimeSpan.Zero) return;
-        try { _lifetimeCts.CancelAfter(_options.IdleTimeout); } catch (ObjectDisposedException) { }
+        if (_options.IdleTimeout > TimeSpan.Zero)
+            Volatile.Write(ref _lastActivityTimestamp, Stopwatch.GetTimestamp());
+    }
+
+    private async Task IdleWatchdogAsync()
+    {
+        long timeoutTicks = (long)(_options.IdleTimeout.TotalSeconds * Stopwatch.Frequency);
+        long checkTicks = Math.Clamp(timeoutTicks / 4, Stopwatch.Frequency / 100, Stopwatch.Frequency);
+        try
+        {
+            while (!_lifetimeToken.IsCancellationRequested)
+            {
+                long idleTicks = Stopwatch.GetTimestamp() - Volatile.Read(ref _lastActivityTimestamp);
+                long remainingTicks = timeoutTicks - idleTicks;
+                if (remainingTicks <= 0)
+                {
+                    try { _lifetimeCts.Cancel(); } catch (ObjectDisposedException) { }
+                    return;
+                }
+                await Task.Delay(TimeSpan.FromSeconds((double)Math.Min(remainingTicks, checkTicks) / Stopwatch.Frequency), _lifetimeToken).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
     }
 
     private static TunnelProtocolException Violation(string code, string message) => new(code, message);
@@ -110,12 +141,11 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
                     close = new IOException("The tunnel peer closed the connection.");
                     break;
                 }
-                ResetIdleTimer();
                 TunnelFrameHeader frame;
                 try { frame = TunnelProtocol.ReadHeader(header); }
                 catch (TunnelProtocolException exception) { close = exception; break; }
                 await DispatchFrameAsync(frame, small, discard).ConfigureAwait(false);
-                ResetIdleTimer();
+                MarkActivity();
             }
         }
         catch (TunnelProtocolException exception) { close = exception; }
@@ -444,7 +474,6 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         cancellationToken.ThrowIfCancellationRequested();
         await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         Exception? failure = null;
-        byte[]? pooled = null;
         try
         {
             if (Volatile.Read(ref _transportClosed) != 0) throw new IOException("The tunnel session is closed.");
@@ -456,15 +485,17 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
             else
             {
                 // Coalesce the header and payload into one stream write so each DATA frame becomes one
-                // caller-side TLS write instead of a tiny header record plus a payload write.
+                // caller-side TLS write instead of a tiny header record plus a payload write. The buffer
+                // is owned by this connection and protected by _writeLock, so no per-frame rent/return is
+                // needed; WriteAsync keeps it alive until it completes.
                 int frameLength = TunnelProtocol.HeaderSize + payload.Length;
-                pooled = ArrayPool<byte>.Shared.Rent(frameLength);
-                TunnelProtocol.WriteHeader(pooled, type, flowId, payload.Length);
-                payload.Span.CopyTo(pooled.AsSpan(TunnelProtocol.HeaderSize, payload.Length));
-                await _stream.WriteAsync(pooled.AsMemory(0, frameLength), _lifetimeToken).ConfigureAwait(false);
+                TunnelProtocol.WriteHeader(_writeBuffer, type, flowId, payload.Length);
+                payload.Span.CopyTo(_writeBuffer.AsSpan(TunnelProtocol.HeaderSize, payload.Length));
+                await _stream.WriteAsync(_writeBuffer.AsMemory(0, frameLength), _lifetimeToken).ConfigureAwait(false);
             }
-            await _stream.FlushAsync(_lifetimeToken).ConfigureAwait(false);
-            ResetIdleTimer();
+            // SslStream and the portable TLS record stream flush every record they write; the old
+            // extra FlushAsync per frame was an asynchronous no-op on the hot path.
+            MarkActivity();
         }
         catch (Exception exception)
         {
@@ -472,7 +503,6 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         }
         finally
         {
-            if (pooled is not null) ArrayPool<byte>.Shared.Return(pooled);
             _writeLock.Release();
         }
         if (failure is not null)
@@ -582,6 +612,11 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         if (reader is not null)
         {
             try { await reader.ConfigureAwait(false); } catch (Exception) { }
+        }
+        Task? idle = _idleTask;
+        if (idle is not null)
+        {
+            try { await idle.ConfigureAwait(false); } catch (Exception) { }
         }
         try { _lifetimeCts.Dispose(); } catch (Exception) { }
     }
