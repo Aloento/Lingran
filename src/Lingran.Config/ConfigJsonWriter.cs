@@ -194,6 +194,8 @@ internal static class ConfigJsonWriter
             writer.WriteNumber("connectionFlowControlWindowBytes", quicStream.ConnectionFlowControlWindowBytes);
         }
         writer.WriteString("congestionControl", WriteCongestionControl(quicStream.CongestionControl));
+        if (quicStream.TcpFallback)
+            writer.WriteBoolean("tcpFallback", true);
         writer.WriteBoolean("enableDatagrams", quicStream.EnableDatagrams);
         if (!quicStream.Fec.Equals(new QuicStreamFecConfig()))
         {
@@ -338,6 +340,7 @@ internal static class ConfigJsonWriter
         QuicStreamProfile.LegacyV0 => "legacyV0",
         QuicStreamProfile.Http3Exit => "http3Exit",
         QuicStreamProfile.StreamCoreV1 => "streamCoreV1",
+        QuicStreamProfile.TlsTcpV1 => "tlsTcpV1",
         _ => profile.ToString(),
     };
 

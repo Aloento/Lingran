@@ -100,6 +100,8 @@
       "tests/Lingran.StreamCore.Carrier.Tests/Lingran.StreamCore.Carrier.Tests.csproj",
       "tests/Lingran.StreamCore.Security.Tests/Lingran.StreamCore.Security.Tests.csproj",
       "tests/Lingran.StreamCore.Tests/Lingran.StreamCore.Tests.csproj",
+      "src/Lingran.TlsTcp/Lingran.TlsTcp.csproj",
+      "tests/Lingran.TlsTcp.Tests/Lingran.TlsTcp.Tests.csproj",
       "src/Lingran.UdpCarrier/Lingran.UdpCarrier.csproj",
       "tests/Lingran.UdpCarrier.Tests/Lingran.UdpCarrier.Tests.csproj",
       "src/Lingran.FastTcp/Lingran.FastTcp.csproj",

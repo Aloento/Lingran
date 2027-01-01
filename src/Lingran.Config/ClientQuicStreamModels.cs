@@ -51,6 +51,15 @@ public sealed record ClientQuicStreamConfig
         init => _congestionControl = value;
     }
 
+    /// <summary>
+    /// Explicit UDP-unavailable TCP fallback policy for the legacy QUIC-STREAM/1 primary: when true, the
+    /// client composes a QUIC primary exit and a T1/TLS-TCP fallback exit for every node. Fallback is used
+    /// only when the UDP carrier is unavailable or loses connectivity (with bounded recovery probes), never
+    /// on an ordinary packet loss signal or a target-level exit refusal. Default false keeps the UDP-only
+    /// path unchanged; rejected for non-legacy profiles.
+    /// </summary>
+    public bool TcpFallback { get; init; }
+
     /// <summary>Opt-in RFC 9221 QUIC DATAGRAM offer for the optional UDP exit. Default false.</summary>
     /// <remarks>Rejected when true under <see cref="QuicStreamProfile.Http3Exit"/> and <see cref="QuicStreamProfile.StreamCoreV1"/>.</remarks>
     public bool EnableDatagrams { get; init; }
@@ -71,6 +80,7 @@ public sealed record ClientQuicStreamConfig
         && StreamReceiveBufferBytes == other.StreamReceiveBufferBytes
         && ConnectionFlowControlWindowBytes == other.ConnectionFlowControlWindowBytes
         && CongestionControl == other.CongestionControl
+        && TcpFallback == other.TcpFallback
         && EnableDatagrams == other.EnableDatagrams
         && Equals(Fec, other.Fec)
         && Equals(UdpFec, other.UdpFec);
@@ -84,6 +94,7 @@ public sealed record ClientQuicStreamConfig
         hash.Add(StreamReceiveBufferBytes);
         hash.Add(ConnectionFlowControlWindowBytes);
         hash.Add(CongestionControl);
+        hash.Add(TcpFallback);
         hash.Add(EnableDatagrams);
         hash.Add(Fec);
         hash.Add(UdpFec);

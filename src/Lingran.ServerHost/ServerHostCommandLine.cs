@@ -51,6 +51,10 @@ public static class ServerHostCommandLine
         "quicStream.profile=streamCoreV1 selects the explicit StreamCoreV1 carrier instead: one StreamCore+TLS 1.3\n" +
         "session per proxied TCP flow over a shared UDP listener (ALPN ts1-streamcore/1, TS1Q inside TLS, existing\n" +
         "TcpExit allow-list/connector; no mux, HTTP/3 cover, UDP exit, DATAGRAM or QUIC FEC; default stays legacyV0).\n" +
+        "quicStream.profile=tlsTcpV1 selects the explicit T1/TLS-TCP carrier: real TCP with TLS 1.3 (ALPN\n" +
+        "ts1-tls-tcp/1), TS1Q admission inside TLS and a length-framed credit-windowed mux of TCP exit flows\n" +
+        "(existing TcpExit allow-list/connector; no custom TCP header, per-frame ACK/retransmit, UDP exit, DATAGRAM\n" +
+        "or QUIC FEC; T1 cannot carry UDP datagrams). Platform Schannel needs TLS 1.3 (Windows 11/Server 2022+).\n" +
         "When it contains l3, they validate and use the explicit QUIC-L3/1 kernel gateway listener\n" +
         "(ALPN ts1-quic-l3/1) beside the cover host on Linux, macOS 14+ or Windows (with an operator-supplied pinned\n" +
         "WinDivert directory in l3.winDivertDllDirectory); unsupported platforms and missing supply fail closed.\n" +
@@ -229,6 +233,7 @@ public static class ServerHostCommandLine
                     AllowExternalCertificateFiles = parsed.AllowExternalCertificateFiles || suppliedOptions.AllowExternalCertificateFiles,
                     AllowTls12Compatibility = parsed.Tls12Compatibility || suppliedOptions.AllowTls12Compatibility,
                     UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting || suppliedOptions.UseEphemeralPortsForTesting,
+                    TlsTcpStreamFactory = suppliedOptions.TlsTcpStreamFactory,
                     EnableQuicFec = parsed.EnableQuicFec ?? suppliedOptions.EnableQuicFec,
                     QuicFec = parsed.QuicFecOverrides ?? suppliedOptions.QuicFec,
                     UdpFec = parsed.UdpFecOverrides ?? suppliedOptions.UdpFec,
@@ -278,7 +283,18 @@ public static class ServerHostCommandLine
 
         if (configuration.QuicStream is not null)
         {
-            if (configuration.QuicStream.Profile == QuicStreamProfile.StreamCoreV1)
+            if (configuration.QuicStream.Profile == QuicStreamProfile.TlsTcpV1)
+            {
+                TlsTcpConfiguredSettings tlsTcp = await TlsTcpServerConfiguration.CreateAsync(configuration, options, cancellationToken).ConfigureAwait(false);
+                if (!tlsTcp.Succeeded)
+                {
+                    WriteDiagnostics(error, tlsTcp.Diagnostics);
+                    output.WriteLine("check-config: rejected");
+                    Flush(output, error);
+                    return 1;
+                }
+            }
+            else if (configuration.QuicStream.Profile == QuicStreamProfile.StreamCoreV1)
             {
                 StreamCoreConfiguredSettings streamCore = await StreamCoreServerConfiguration.CreateAsync(configuration, options, cancellationToken).ConfigureAwait(false);
                 if (!streamCore.Succeeded)
@@ -333,6 +349,22 @@ public static class ServerHostCommandLine
 
     private static void WriteThinCheckLines(TextWriter output, ServerQuicStreamConfig configured, ServerHostOptions options)
     {
+        if (configured.Profile == QuicStreamProfile.TlsTcpV1)
+        {
+            output.WriteLine("profile: tlsTcpV1");
+            output.WriteLine("carrier: " + TlsTcpServerConfiguration.CarrierName);
+            output.WriteLine("tls-tcp: bind=" + SingleLine(configured.Bind) +
+                " port=" + configured.Port.ToString(CultureInfo.InvariantCulture) +
+                " alpn=" + TlsTcpServerConfiguration.AlpnText +
+                " tls=TLS 1.3" +
+                " allowRules=" + configured.Allow.Length.ToString(CultureInfo.InvariantCulture) +
+                " maxConcurrentSessions=" + configured.MaxConcurrentSessions.ToString(CultureInfo.InvariantCulture) +
+                " maxConcurrentFlowsPerConnection=" + configured.MaxConcurrentFlowsPerConnection.ToString(CultureInfo.InvariantCulture) +
+                " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture) +
+                " flowReceiveWindowBytes=" + configured.StreamReceiveBufferBytes.ToString(CultureInfo.InvariantCulture) +
+                " udpExit=none");
+            return;
+        }
         if (configured.Profile == QuicStreamProfile.StreamCoreV1)
         {
             output.WriteLine("profile: streamCoreV1");
@@ -377,6 +409,8 @@ public static class ServerHostCommandLine
     {
         if (configuration.QuicStream is not null)
         {
+            if (configuration.QuicStream.Profile == QuicStreamProfile.TlsTcpV1)
+                return await RunServeTlsTcpAsync(configuration, options, output, error, cancellationToken).ConfigureAwait(false);
             if (configuration.QuicStream.Profile == QuicStreamProfile.StreamCoreV1)
                 return await RunServeStreamCoreAsync(configuration, options, output, error, cancellationToken).ConfigureAwait(false);
             return await RunServeThinAsync(configuration, options, output, error, cancellationToken).ConfigureAwait(false);
@@ -637,6 +671,102 @@ public static class ServerHostCommandLine
         {
             var diagnostic = new HostDiagnostic(HostErrorCodes.StopFailed, "$.quicStream",
                 "The StreamCoreV1 server could not be stopped (" + exception.GetType().Name + ").");
+            WriteDiagnostics(error, [diagnostic]);
+            Flush(output, error);
+            return 1;
+        }
+
+        output.WriteLine("serve: stopped");
+        Flush(output, error);
+        return 0;
+    }
+
+    private static async Task<int> RunServeTlsTcpAsync(
+        ServerConfig configuration, ServerHostOptions options, TextWriter output, TextWriter error, CancellationToken cancellationToken)
+    {
+        TlsTcpConfiguredSettings configured = await TlsTcpServerConfiguration.CreateAsync(configuration, options, cancellationToken).ConfigureAwait(false);
+        if (!configured.Succeeded)
+        {
+            WriteDiagnostics(error, configured.Diagnostics);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+        TlsTcpServerHost host;
+        try
+        {
+            host = await TlsTcpServerHost.StartAsync(configuration, options, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ServerHostStartException exception)
+        {
+            WriteDiagnostics(error, [exception.Diagnostic]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+        catch (ArgumentException)
+        {
+            WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream",
+                "The T1/TLS-TCP listener options were rejected; no listener was started.")]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+        catch (InvalidOperationException)
+        {
+            WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamStartFailed, "$",
+                "The T1/TLS-TCP server host could not be composed; no listener was started.")]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+        catch (System.Net.Sockets.SocketException)
+        {
+            WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamStartFailed, "$.quicStream",
+                "The T1/TLS-TCP listener could not be bound; no listener was started.")]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+
+        await using TlsTcpServerHost ownedHost = host;
+        var status = host.Host.GetStatus();
+        output.WriteLine("serve: listening");
+        foreach (var listener in status.Listeners)
+        {
+            output.WriteLine("listener: id=" + listener.Id + " address=" + listener.ListenAddress +
+                " port=" + listener.ListenPort.ToString(CultureInfo.InvariantCulture) +
+                " http=" + string.Join(",", listener.HttpProtocols));
+        }
+        output.WriteLine("carrier: " + TlsTcpServerConfiguration.CarrierName);
+        output.WriteLine("profile: tlsTcpV1");
+        output.WriteLine("tls-tcp: address=" + SingleLine(host.TunnelEndpoint.Address.ToString()) +
+            " port=" + host.TunnelEndpoint.Port.ToString(CultureInfo.InvariantCulture) +
+            " alpn=" + TlsTcpServerConfiguration.AlpnText + " tls=TLS 1.3 udpExit=none");
+        output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
+        output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());
+        WriteCertificateLine(output, status.Certificate, status.AntiDetectionEligible);
+        foreach (var warning in status.Warnings) output.WriteLine("warning: " + SingleLine(warning));
+        Flush(output, error);
+
+        try
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            output.WriteLine("serve: stopping");
+            Flush(output, error);
+        }
+
+        try
+        {
+            await host.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            var diagnostic = new HostDiagnostic(HostErrorCodes.StopFailed, "$.quicStream",
+                "The T1/TLS-TCP server could not be stopped (" + exception.GetType().Name + ").");
             WriteDiagnostics(error, [diagnostic]);
             Flush(output, error);
             return 1;

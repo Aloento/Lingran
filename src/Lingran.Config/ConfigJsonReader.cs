@@ -1019,6 +1019,7 @@ internal static class ConfigJsonReader
         var streamReceiveBufferBytes = ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
         var connectionFlowControlWindowBytes = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
         QuicStreamCongestionControl? congestionControl = null;
+        var tcpFallback = false;
         var enableDatagrams = false;
         var fec = new QuicStreamFecConfig();
         var udpFec = new QuicStreamUdpFecConfig();
@@ -1050,6 +1051,9 @@ internal static class ConfigJsonReader
                 case "congestionControl":
                     congestionControl = ReadCongestionControl(field.Value, field.Path, bag);
                     break;
+                case "tcpFallback":
+                    tcpFallback = ReadBoolean(field.Value, field.Path, bag);
+                    break;
                 case "enableDatagrams":
                     enableDatagrams = ReadBoolean(field.Value, field.Path, bag);
                     break;
@@ -1080,6 +1084,7 @@ internal static class ConfigJsonReader
             StreamReceiveBufferBytes = streamReceiveBufferBytes,
             ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
             CongestionControl = congestionControl ?? (profile == QuicStreamProfile.LegacyV0 ? QuicStreamCongestionControl.Bbr : QuicStreamCongestionControl.Cubic),
+            TcpFallback = tcpFallback,
             EnableDatagrams = enableDatagrams,
             Fec = fec,
             UdpFec = udpFec,
@@ -1301,6 +1306,7 @@ internal static class ConfigJsonReader
             "legacyV0" => QuicStreamProfile.LegacyV0,
             "http3Exit" => QuicStreamProfile.Http3Exit,
             "streamCoreV1" => QuicStreamProfile.StreamCoreV1,
+            "tlsTcpV1" => QuicStreamProfile.TlsTcpV1,
             _ => (QuicStreamProfile?)null,
         };
         if (parsed is null)

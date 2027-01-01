@@ -10,6 +10,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Lingran.Config\Lingran.Config.csproj" />
     <ProjectReference Include="..\Lingran.ClientHost\Lingran.ClientHost.csproj" />
+    <ProjectReference Include="..\Lingran.TlsTcp\Lingran.TlsTcp.csproj" />
     <ProjectReference Include="..\Lingran.QuicStreams\Lingran.QuicStreams.csproj" />
     <ProjectReference Include="..\Lingran.StreamCore.Client\Lingran.StreamCore.Client.csproj" />
     <ProjectReference Include="..\Lingran.Dns.Host\Lingran.Dns.Host.csproj" />

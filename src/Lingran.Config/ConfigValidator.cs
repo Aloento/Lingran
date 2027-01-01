@@ -245,9 +245,12 @@ public static class ConfigValidator
         const string path = "$.quicStream";
         ValidateQuicStreamProfile(quicStream.Profile, path + ".profile", bag);
         var streamCore = quicStream.Profile == QuicStreamProfile.StreamCoreV1;
+        var tlsTcp = quicStream.Profile == QuicStreamProfile.TlsTcpV1;
         if (quicStream.Profile == QuicStreamProfile.Http3Exit && quicStream.UdpExit is not null)
             bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".udpExit");
         if (streamCore && quicStream.UdpExit is not null)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".udpExit");
+        if (tlsTcp && quicStream.UdpExit is not null)
             bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".udpExit");
         if (quicStream.Profile == QuicStreamProfile.Http3Exit)
         {
@@ -307,7 +310,7 @@ public static class ConfigValidator
             if (quicStream.CongestionControl != QuicStreamCongestionControl.Cubic)
                 bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".congestionControl");
         }
-        if (streamCore)
+        if (streamCore || tlsTcp)
         {
             if (quicStream.Fec is null)
                 bag.Add(ConfigErrorCodes.InvalidType, path + ".fec");
@@ -341,6 +344,25 @@ public static class ConfigValidator
                 bag.Add(ConfigErrorCodes.OutOfRange, path + ".udpFec.connectionWindowBytes");
             }
         }
+        if (tlsTcp)
+        {
+            // T1 uses the kernel TCP congestion control and the platform TLS 1.3 stack; QUIC receive windows,
+            // QUIC connection flow control and QUIC congestion-control tuning are not consumed by this profile.
+            if (quicStream.StreamReceiveWindowBytes != ConfigDefaults.QuicStreamStreamReceiveWindowBytes)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".streamReceiveWindowBytes");
+            if (quicStream.ConnectionFlowControlWindowBytes != ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".connectionFlowControlWindowBytes");
+            if (quicStream.CongestionControl != QuicStreamCongestionControl.Cubic)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".congestionControl");
+            if (quicStream.MaxConcurrentSessions is >= ConfigLimits.MinQuicStreamConcurrentSessions and <= ConfigLimits.MaxQuicStreamConcurrentSessions
+                && quicStream.MaxConcurrentFlowsPerConnection is >= ConfigLimits.MinQuicStreamFlowsPerConnection and <= ConfigLimits.MaxQuicStreamFlowsPerConnection
+                && quicStream.StreamReceiveBufferBytes is >= ConfigLimits.MinQuicStreamReceiveBufferBytes and <= ConfigLimits.MaxQuicStreamReceiveBufferBytes
+                && quicStream.ReceiveWindowBudgetBytes is >= ConfigLimits.MinQuicStreamReceiveWindowBudgetBytes and <= ConfigLimits.MaxQuicStreamReceiveWindowBudgetBytes
+                && (long)quicStream.MaxConcurrentSessions * quicStream.MaxConcurrentFlowsPerConnection * quicStream.StreamReceiveBufferBytes > quicStream.ReceiveWindowBudgetBytes)
+            {
+                bag.Add(ConfigErrorCodes.OutOfRange, path + ".receiveWindowBudgetBytes");
+            }
+        }
         ValidateBoundedInt(quicStream.MaxConcurrentFlowsPerConnection,
             ConfigLimits.MinQuicStreamFlowsPerConnection, ConfigLimits.MaxQuicStreamFlowsPerConnection,
             path + ".maxConcurrentFlowsPerConnection", bag);
@@ -362,9 +384,16 @@ public static class ConfigValidator
         if (!Enum.IsDefined(quicStream.LookProfile))
             bag.Add(ConfigErrorCodes.InvalidEnum, path + ".lookProfile");
         ValidateQuicStreamProfile(quicStream.Profile, path + ".profile", bag);
+        if (quicStream.TcpFallback && quicStream.Profile != QuicStreamProfile.LegacyV0)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".tcpFallback");
         if (quicStream.Profile == QuicStreamProfile.StreamCoreV1)
         {
             ValidateClientStreamCoreQuicStream(quicStream, path, bag);
+            return;
+        }
+        if (quicStream.Profile == QuicStreamProfile.TlsTcpV1)
+        {
+            ValidateClientTlsTcpQuicStream(quicStream, path, bag);
             return;
         }
         if (quicStream.Profile == QuicStreamProfile.Http3Exit && quicStream.EnableDatagrams)
@@ -440,6 +469,32 @@ public static class ConfigValidator
             quicStream.ConnectionFlowControlWindowBytes, ConfigDefaults.QuicStreamReceiveWindowBudgetBytes,
             maxConcurrentSessions: 1, path, bag);
         ValidateQuicStreamCongestion(quicStream.CongestionControl, path + ".congestionControl", bag);
+    }
+
+    private static void ValidateClientTlsTcpQuicStream(ClientQuicStreamConfig quicStream, string path, DiagnosticBag bag)
+    {
+        if (quicStream.LookProfile != QuicStreamLookProfile.Default && Enum.IsDefined(quicStream.LookProfile))
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".lookProfile");
+        if (quicStream.EnableDatagrams)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".enableDatagrams");
+        if (quicStream.Fec is null)
+            bag.Add(ConfigErrorCodes.InvalidType, path + ".fec");
+        else if (!quicStream.Fec.Equals(new QuicStreamFecConfig()))
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".fec");
+        if (quicStream.UdpFec is null)
+            bag.Add(ConfigErrorCodes.InvalidType, path + ".udpFec");
+        else if (!quicStream.UdpFec.Equals(new QuicStreamUdpFecConfig()))
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".udpFec");
+        ValidateQuicStreamReceiveSettings(
+            quicStream.StreamReceiveWindowBytes, quicStream.StreamReceiveBufferBytes,
+            quicStream.ConnectionFlowControlWindowBytes, ConfigDefaults.QuicStreamReceiveWindowBudgetBytes,
+            maxConcurrentSessions: 1, path, bag);
+        if (quicStream.StreamReceiveWindowBytes != ConfigDefaults.QuicStreamStreamReceiveWindowBytes)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".streamReceiveWindowBytes");
+        if (quicStream.ConnectionFlowControlWindowBytes != ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".connectionFlowControlWindowBytes");
+        if (quicStream.CongestionControl != QuicStreamCongestionControl.Cubic)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".congestionControl");
     }
 
     private static void ValidateQuicStreamUdpFec(QuicStreamUdpFecConfig? udpFec, string path, DiagnosticBag bag)

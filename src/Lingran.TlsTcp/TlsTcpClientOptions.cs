@@ -1,0 +1,70 @@
+using System.Security.Cryptography.X509Certificates;
+
+namespace Lingran.TlsTcp;
+
+/// <summary>Stable value-free binding diagnostics for the explicit tlsTcpV1 client profile.</summary>
+public static class TlsTcpClientHostErrorCodes
+{
+    public const string OptionsInvalid = "client_host.tls_tcp_options_invalid";
+    public const string TrustRootsInvalid = "client_host.tls_tcp_trust_roots_invalid";
+    public const string DuplicateNodeId = "client_host.tls_tcp_duplicate_node_id";
+    public const string EndpointInvalid = "client_host.tls_tcp_endpoint_invalid";
+    public const string EndpointNotHttps = "client_host.tls_tcp_endpoint_not_https";
+    public const string EndpointUserInfoForbidden = "client_host.tls_tcp_endpoint_userinfo_forbidden";
+    public const string EndpointQueryForbidden = "client_host.tls_tcp_endpoint_query_forbidden";
+    public const string EndpointFragmentForbidden = "client_host.tls_tcp_endpoint_fragment_forbidden";
+    public const string ServerNameInvalid = "client_host.tls_tcp_server_name_invalid";
+    public const string CredentialMissing = "client_host.tls_tcp_credential_missing";
+    public const string CredentialDisposed = "client_host.tls_tcp_credential_disposed";
+    public const string CredentialExpired = "client_host.tls_tcp_credential_expired";
+    public const string SecretCountMismatch = "client_host.tls_tcp_secret_count_mismatch";
+}
+
+/// <summary>Thrown when a plan, credential set or options cannot be bound to the explicit tlsTcpV1 carrier.</summary>
+public sealed class TlsTcpClientHostBindingException : Exception
+{
+    public TlsTcpClientHostBindingException(string code, string message) : base(message) => Code = code;
+    public string Code { get; }
+}
+
+/// <summary>Client options for the explicit T1 carrier (real TCP + TLS 1.3 with TS1Q admission and flow mux).</summary>
+public sealed class TlsTcpClientOptions
+{
+    /// <summary>Explicit caller-owned trust anchors. Required (non-empty); system roots are never implicitly trusted.</summary>
+    public IReadOnlyList<X509Certificate2> TrustRoots { get; init; } = [];
+    public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(10);
+    public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(10);
+    public TimeSpan AdmissionTimeout { get; init; } = TimeSpan.FromSeconds(10);
+    public TimeSpan FlowOpenTimeout { get; init; } = TimeSpan.FromSeconds(10);
+    public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromSeconds(120);
+    /// <summary>Per-flow receive window advertised to the server; also the maximum queued bytes per flow.</summary>
+    public int FlowReceiveWindowBytes { get; init; } = 64 * 1024;
+    /// <summary>Maximum concurrently open flows on the single TLS/TCP session.</summary>
+    public int MaxConcurrentFlows { get; init; } = 64;
+    public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+    /// <summary>Pluggable TLS 1.3 backend; defaults to the platform SslStream backend.</summary>
+    public ITlsTcpStreamFactory StreamFactory { get; init; } = SslTcpStreamFactory.Instance;
+
+    public void Validate()
+    {
+        if (TrustRoots is null || TrustRoots.Count == 0 || TrustRoots.Any(static root => root is null))
+            throw new ArgumentException("At least one caller-supplied trust root certificate is required for T1.", nameof(TrustRoots));
+        ValidateTimeout(ConnectTimeout, nameof(ConnectTimeout), TimeSpan.FromMinutes(5), allowZero: false);
+        ValidateTimeout(HandshakeTimeout, nameof(HandshakeTimeout), TimeSpan.FromMinutes(5), allowZero: false);
+        ValidateTimeout(AdmissionTimeout, nameof(AdmissionTimeout), TimeSpan.FromMinutes(5), allowZero: false);
+        ValidateTimeout(FlowOpenTimeout, nameof(FlowOpenTimeout), TimeSpan.FromMinutes(10), allowZero: false);
+        ValidateTimeout(IdleTimeout, nameof(IdleTimeout), TimeSpan.FromDays(1), allowZero: true);
+        if (FlowReceiveWindowBytes is < 4096 or > 1024 * 1024)
+            throw new ArgumentOutOfRangeException(nameof(FlowReceiveWindowBytes), "The T1 flow receive window must be in 4096..1048576 bytes.");
+        if (MaxConcurrentFlows is < 1 or > 1024)
+            throw new ArgumentOutOfRangeException(nameof(MaxConcurrentFlows), "The T1 per-session flow limit must be in 1..1024.");
+        if (TimeProvider is null) throw new ArgumentNullException(nameof(TimeProvider));
+        if (StreamFactory is null) throw new ArgumentNullException(nameof(StreamFactory));
+    }
+
+    private static void ValidateTimeout(TimeSpan value, string name, TimeSpan maximum, bool allowZero)
+    {
+        if (value < TimeSpan.Zero || (!allowZero && value == TimeSpan.Zero) || value > maximum)
+            throw new ArgumentOutOfRangeException(name, "The T1 timeout is outside the supported range.");
+    }
+}

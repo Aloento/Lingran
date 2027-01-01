@@ -26,6 +26,15 @@ public enum QuicStreamProfile
     /// bind/port/token-store/allow/TLS-config requirements; UDP and FEC opt-ins are rejected.
     /// </summary>
     StreamCoreV1 = 2,
+
+    /// <summary>
+    /// Explicit T1 carrier profile: standard platform TLS 1.3 over a real TCP connection
+    /// (ALPN <c>ts1-tls-tcp/1</c>) carrying TS1Q admission and length-framed, credit-windowed
+    /// multiplexed TCP exit flows. The quicStream section keeps its bind/port/token-store/allow
+    /// fields; QUIC-only tuning and UDP exit/FEC options are rejected. This profile is an
+    /// explicit fallback candidate and never changes the default UDP path.
+    /// </summary>
+    TlsTcpV1 = 3,
 }
 
 /// <summary>

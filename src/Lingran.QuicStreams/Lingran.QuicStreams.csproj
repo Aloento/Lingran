@@ -21,6 +21,7 @@
     <ProjectReference Include="../Lingran.Auth/Lingran.Auth.csproj" />
     <ProjectReference Include="../Lingran.Nodes/Lingran.Nodes.csproj" />
     <ProjectReference Include="../Lingran.QuicFec/Lingran.QuicFec.csproj" />
+    <ProjectReference Include="../Lingran.TlsTcp/Lingran.TlsTcp.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Lingran.QuicStreams.Tests" />

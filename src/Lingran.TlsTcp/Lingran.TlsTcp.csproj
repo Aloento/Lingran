@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.TlsTcp</RootNamespace>
+    <AssemblyName>Lingran.TlsTcp</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Lingran.Config/Lingran.Config.csproj" />
+    <ProjectReference Include="../Lingran.Auth/Lingran.Auth.csproj" />
+    <ProjectReference Include="../Lingran.Exit/Lingran.Exit.csproj" />
+    <ProjectReference Include="../Lingran.Entry/Lingran.Entry.csproj" />
+    <ProjectReference Include="../Lingran.ClientHost/Lingran.ClientHost.csproj" />
+    <ProjectReference Include="../Lingran.Nodes/Lingran.Nodes.csproj" />
+    <ProjectReference Include="../Lingran.Policy/Lingran.Policy.csproj" />
+    <ProjectReference Include="../Lingran.StreamCore.Security/Lingran.StreamCore.Security.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Lingran.TlsTcp.Tests" />
+  </ItemGroup>
+</Project>

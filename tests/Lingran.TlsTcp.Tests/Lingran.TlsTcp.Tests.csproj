@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.TlsTcp.Tests</RootNamespace>
+    <AssemblyName>Lingran.TlsTcp.Tests</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../src/Lingran.TlsTcp/Lingran.TlsTcp.csproj" />
+    <ProjectReference Include="../../src/Lingran.ServerHost/Lingran.ServerHost.csproj" />
+    <ProjectReference Include="../../src/Lingran.QuicStreams/Lingran.QuicStreams.csproj" />
+    <ProjectReference Include="../../src/Lingran.ClientHost/Lingran.ClientHost.csproj" />
+    <ProjectReference Include="../../src/Lingran.Config/Lingran.Config.csproj" />
+    <ProjectReference Include="../../src/Lingran.Exit/Lingran.Exit.csproj" />
+    <ProjectReference Include="../../src/Lingran.Entry/Lingran.Entry.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+</Project>

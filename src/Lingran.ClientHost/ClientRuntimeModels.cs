@@ -27,4 +27,11 @@ public enum ClientCarrierKind
     /// ordinal 0; host adapters must branch explicitly rather than treating it as QUIC-STREAM/1.
     /// </summary>
     StreamCore = 1,
+
+    /// <summary>
+    /// Explicit T1 carrier: one real TCP connection secured by TLS 1.3 (ALPN <c>ts1-tls-tcp/1</c>) carrying
+    /// TS1Q admission and length-framed, credit-windowed multiplexed TCP exit flows. Appended so existing
+    /// serialized values are unchanged; this carrier never carries UDP and never silently maps to QUIC.
+    /// </summary>
+    TlsTcp = 2,
 }

@@ -104,4 +104,6 @@
   <Project Path="tests/Lingran.FastTcp.Experiment/Lingran.FastTcp.Experiment.csproj" />
   <Project Path="src/Lingran.TlsPortable/Lingran.TlsPortable.csproj" />
   <Project Path="tests/Lingran.TlsPortable.Tests/Lingran.TlsPortable.Tests.csproj" />
+  <Project Path="src/Lingran.TlsTcp/Lingran.TlsTcp.csproj" />
+  <Project Path="tests/Lingran.TlsTcp.Tests/Lingran.TlsTcp.Tests.csproj" />
 </Solution>

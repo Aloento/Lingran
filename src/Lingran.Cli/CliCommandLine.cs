@@ -12,6 +12,7 @@ using Lingran.QuicStreams;
 using Lingran.QuicFec;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Client;
+using Lingran.TlsTcp;
 using Lingran.MsQuic.Hosting;
 using Lingran.Dns.Host;
 using Lingran.Policy;
@@ -261,6 +262,11 @@ streamCoreV1 explicitly selects the StreamCoreV1 carrier instead: one StreamCore
 session per TCP exit flow over a shared UDP listener, ALPN ts1-streamcore/1, TS1Q admission
 inside TLS, mandatory caller-supplied trust anchors, and no QUIC DATAGRAM, QUIC-FEC/1,
 QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
+Setting quicStream.profile to tlsTcpV1 explicitly selects the T1/TLS-TCP carrier: one real TCP +
+TLS 1.3 session (ALPN ts1-tls-tcp/1, TS1Q admission inside TLS, strict caller-supplied trust roots)
+multiplexing TCP exit flows with bounded credit windows; quicStream.streamReceiveBufferBytes is the
+per-flow receive window. It is TCP-exit only (UDP ASSOCIATE fails closed), never falls back to DIRECT
+and never uses a custom TCP header or per-frame ACK/retransmit.
 """;
 
     internal static async Task<int> RunAsync(
@@ -552,7 +558,9 @@ QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
         {
             string requirement = quicStream?.Profile == QuicStreamProfile.StreamCoreV1
                 ? "The streamCoreV1 profile requires --trust-root <file> with at least one PEM trust anchor."
-                : "QUIC-STREAM/1 requires --trust-root <file> with at least one PEM CA anchor.";
+                : quicStream?.Profile == QuicStreamProfile.TlsTcpV1
+                    ? "The tlsTcpV1 profile requires --trust-root <file> with at least one PEM trust anchor."
+                    : "QUIC-STREAM/1 requires --trust-root <file> with at least one PEM CA anchor.";
             return (null, [new CliDiagnostic("cli.trust_root_required", "$", requirement)]);
         }
 
@@ -564,6 +572,8 @@ QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
             return (null, [new CliDiagnostic("cli.streamcore_rate_config_invalid", "$.quicStream.profile",
                 "StreamCore rate-control options require quicStream.profile=streamCoreV1.")]);
         }
+        if (configured.Profile == QuicStreamProfile.TlsTcpV1)
+            return await ComposeTlsTcpHostAsync(plan, policy, options, trustRoots, configured, domainResolver, cancellationToken).ConfigureAwait(false);
         Lingran.QuicFec.QuicFecOptions fecOptions = QuicFecConfiguration.Resolve(configured.Fec, options.QuicFec, options.QuicFecOverrides, out string? fecError);
         if (fecError is not null)
         {
@@ -595,6 +605,16 @@ QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
                 "QUIC-FEC/1 and QUIC-UDP-FEC/1 cannot be enabled together.")]);
         }
         QuicStreamClientOptions thinOptions = CreateThinQuicClientOptions(configured, trustRoots, fecOptions, udpFecOptions);
+
+        if (configured.TcpFallback)
+        {
+            var fallbackOptions = new TlsTcpClientOptions
+            {
+                TrustRoots = trustRoots,
+                FlowReceiveWindowBytes = configured.StreamReceiveBufferBytes,
+            };
+            return await ComposeQuicWithTcpFallbackHostAsync(plan, policy, options, thinOptions, fallbackOptions, domainResolver, cancellationToken).ConfigureAwait(false);
+        }
 
         using CliSecretResolver resolver = await CliSecretResolver.PrepareAsync(plan, options.SecretFileRoot, cancellationToken).ConfigureAwait(false);
         if (!resolver.IsValid)
@@ -630,6 +650,58 @@ QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
         {
             return (null, [new CliDiagnostic("cli.quic_stream_runtime_unavailable", "$",
                 "The QUIC-STREAM/1 native runtime is unavailable; no client host was composed.")]);
+        }
+        catch (ArgumentException)
+        {
+            return (null, [new CliDiagnostic("cli.host_composition_failed", "$", "The validated plan could not be composed into a client host.")]);
+        }
+        finally
+        {
+            if (!ownershipTransferred)
+                secrets.Dispose();
+        }
+    }
+
+    private static async Task<(ClientHostType? Host, IReadOnlyList<CliDiagnostic> Diagnostics)> ComposeQuicWithTcpFallbackHostAsync(
+        ClientHostPlan plan,
+        CliPolicyBuild policy,
+        CliOptions options,
+        QuicStreamClientOptions primaryOptions,
+        TlsTcpClientOptions fallbackOptions,
+        IClientHostDomainResolver? domainResolver,
+        CancellationToken cancellationToken)
+    {
+        if (primaryOptions.Profile != QuicStreamProfile.LegacyV0)
+            return (null, [new CliDiagnostic("cli.tcp_fallback_config_invalid", "$.quicStream.tcpFallback",
+                "tcpFallback requires the legacyV0 QUIC-STREAM/1 primary profile.")]);
+        using CliSecretResolver resolver = await CliSecretResolver.PrepareAsync(plan, options.SecretFileRoot, cancellationToken).ConfigureAwait(false);
+        if (!resolver.IsValid)
+            return (null, resolver.Diagnostics);
+        ClientHostSecretResult secretResult = await ClientHostSecretLoader.ResolveAsync(plan, resolver, cancellationToken).ConfigureAwait(false);
+        if (!secretResult.IsValid || secretResult.Secrets is null)
+            return (null, secretResult.Diagnostics.Select(static d => new CliDiagnostic(d.Code, d.Path, d.Message)).ToArray());
+        ClientHostSecrets secrets = secretResult.Secrets;
+        bool ownershipTransferred = false;
+        try
+        {
+            ClientHostType host = QuicStreamTcpFallbackClientHostComposer.CreateHost(
+                plan, policy.Snapshot!, secrets, primaryOptions, fallbackOptions, compositeOptions: null,
+                new ClientHostOptions { PolicyContext = policy.RuntimeContext!, DomainResolver = domainResolver });
+            ownershipTransferred = true;
+            return (host, []);
+        }
+        catch (MsQuicHostBindingException exception)
+        {
+            return (null, [new CliDiagnostic(exception.Code, "$", exception.Message)]);
+        }
+        catch (TlsTcpClientHostBindingException exception)
+        {
+            return (null, [new CliDiagnostic(exception.Code, "$", exception.Message)]);
+        }
+        catch (MsQuicHostRuntimeException)
+        {
+            return (null, [new CliDiagnostic("cli.quic_stream_runtime_unavailable", "$",
+                "The QUIC-STREAM/1 native runtime is unavailable; no client host was composed and no fallback was started.")]);
         }
         catch (ArgumentException)
         {
@@ -723,8 +795,74 @@ QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
         }
     }
 
-    private static async Task<int> CheckConfigAsync(
+    private static async Task<(ClientHostType? Host, IReadOnlyList<CliDiagnostic> Diagnostics)> ComposeTlsTcpHostAsync(
+        ClientHostPlan plan,
+        CliPolicyBuild policy,
         CliOptions options,
+        IReadOnlyList<X509Certificate2> trustRoots,
+        ClientQuicStreamConfig configured,
+        IClientHostDomainResolver? domainResolver,
+        CancellationToken cancellationToken)
+    {
+        if (options.QuicFec is not null || options.QuicFecOverrides is not null || options.QuicUdpFecOverrides is not null)
+        {
+            return (null, [new CliDiagnostic("cli.quic_fec_config_invalid", "$.quicStream.fec",
+                "QUIC-FEC/1 options and overrides are not supported with the tlsTcpV1 profile.")]);
+        }
+        if (configured.LookProfile != QuicStreamLookProfile.Default || configured.EnableDatagrams ||
+            !configured.Fec.Equals(new QuicStreamFecConfig()) || !configured.UdpFec.Equals(new QuicStreamUdpFecConfig()) ||
+            configured.StreamReceiveWindowBytes != ConfigDefaults.QuicStreamStreamReceiveWindowBytes ||
+            configured.ConnectionFlowControlWindowBytes != ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes ||
+            configured.CongestionControl != QuicStreamCongestionControl.Cubic)
+        {
+            return (null, [new CliDiagnostic("cli.host_composition_failed", "$.quicStream",
+                "The tlsTcpV1 profile does not support look profiles, QUIC DATAGRAM, QUIC-FEC/1, QUIC-UDP-FEC/1 or QUIC window/congestion tuning (kernel TCP owns reliability and congestion control).")]);
+        }
+        using CliSecretResolver resolver = await CliSecretResolver.PrepareAsync(plan, options.SecretFileRoot, cancellationToken).ConfigureAwait(false);
+        if (!resolver.IsValid)
+            return (null, resolver.Diagnostics);
+        ClientHostSecretResult secretResult = await ClientHostSecretLoader.ResolveAsync(plan, resolver, cancellationToken).ConfigureAwait(false);
+        if (!secretResult.IsValid || secretResult.Secrets is null)
+        {
+            IReadOnlyList<CliDiagnostic> secretDiagnostics = secretResult.Diagnostics
+                .Select(static diagnostic => new CliDiagnostic(diagnostic.Code, diagnostic.Path, diagnostic.Message))
+                .ToArray();
+            return (null, secretDiagnostics);
+        }
+        ClientHostSecrets secrets = secretResult.Secrets;
+        bool ownershipTransferred = false;
+        try
+        {
+            var tlsTcpOptions = new TlsTcpClientOptions
+            {
+                TrustRoots = trustRoots,
+                FlowReceiveWindowBytes = configured.StreamReceiveBufferBytes,
+            };
+            ClientHostType host = TlsTcpClientHostComposer.CreateHost(
+                plan,
+                policy.Snapshot!,
+                secrets,
+                tlsTcpOptions,
+                new ClientHostOptions { PolicyContext = policy.RuntimeContext!, DomainResolver = domainResolver });
+            ownershipTransferred = true;
+            return (host, []);
+        }
+        catch (TlsTcpClientHostBindingException exception)
+        {
+            return (null, [new CliDiagnostic(exception.Code, "$", exception.Message)]);
+        }
+        catch (ArgumentException)
+        {
+            return (null, [new CliDiagnostic("cli.host_composition_failed", "$", "The validated plan could not be composed into a client host.")]);
+        }
+        finally
+        {
+            if (!ownershipTransferred)
+                secrets.Dispose();
+        }
+    }
+
+    private static async Task<int> CheckConfigAsync(        CliOptions options,
         TextWriter output,
         TextWriter error,
         CancellationToken cancellationToken,
@@ -1355,11 +1493,17 @@ QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
         null => "none",
         ClientCarrierKind.QuicStream => "QUIC-STREAM/1",
         ClientCarrierKind.StreamCore => "StreamCoreV1",
+        ClientCarrierKind.TlsTcp => "T1/TLS-TCP",
         _ => carrier.Value.ToString(),
     };
 
-    private static string FormatConfiguredCarrier(ClientQuicStreamConfig? quicStream) =>
-        quicStream?.Profile == QuicStreamProfile.StreamCoreV1 ? "StreamCoreV1" : "QUIC-STREAM/1";
+    private static string FormatConfiguredCarrier(ClientQuicStreamConfig? quicStream) => quicStream switch
+    {
+        { TcpFallback: true, Profile: QuicStreamProfile.LegacyV0 } => "QUIC-STREAM/1 + T1/TLS-TCP fallback (UDP unavailable)",
+        { Profile: QuicStreamProfile.StreamCoreV1 } => "StreamCoreV1",
+        { Profile: QuicStreamProfile.TlsTcpV1 } => "T1/TLS-TCP",
+        _ => "QUIC-STREAM/1",
+    };
 
     private static void WriteL3Summary(TextWriter output, ClientL3Config configured, CliL3Plan plan)
     {
@@ -2154,6 +2298,12 @@ QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
         {
             if (options.QuicFec is not null || options.QuicFecOverrides is not null || options.QuicUdpFecOverrides is not null)
                 return (null, "QUIC-FEC/1 options and overrides are not supported with the streamCoreV1 profile.", "$.quicStream.fec", "cli.quic_fec_config_invalid");
+            return (null, null, "$.quicStream.fec", "");
+        }
+        if (quicStream?.Profile == QuicStreamProfile.TlsTcpV1)
+        {
+            if (options.QuicFec is not null || options.QuicFecOverrides is not null || options.QuicUdpFecOverrides is not null)
+                return (null, "QUIC-FEC/1 options and overrides are not supported with the tlsTcpV1 profile.", "$.quicStream.fec", "cli.quic_fec_config_invalid");
             return (null, null, "$.quicStream.fec", "");
         }
         QuicStreamFecConfig fec = quicStream?.Fec ?? new QuicStreamFecConfig();
