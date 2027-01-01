@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using Lingran.Auth;
 using Lingran.Config;
@@ -162,12 +163,32 @@ internal static class StreamCoreServerConfiguration
                 return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.rateControl",
                     "The StreamCoreV1 fixed rate requires rate-control mode brutal.");
             }
+            // Diagnostic env overrides for local/A1 single-variable sweeps; unset reproduces product defaults.
+            string? diagSymbolRaw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_SYMBOL");
+            int? diagSymbol = int.TryParse(diagSymbolRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSymbol) ? parsedSymbol : null;
+            string? diagFactorRaw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_FLOW_FACTOR");
+            double? diagFactor = double.TryParse(diagFactorRaw, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedFactor) ? parsedFactor : null;
+            string? diagFloorRaw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_FLOW_FLOOR_KIB");
+            long? diagFloorBytes = long.TryParse(diagFloorRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsedFloor) ? parsedFloor << 10 : null;
+            string? diagBurstRaw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_BURST");
+            int? diagBurst = int.TryParse(diagBurstRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedBurst) ? parsedBurst : null;
+            var protocolDefaults = new ProtocolConfig();
             var protocolConfig = new ProtocolConfig
             {
                 RateControlMode = rateMode,
                 BrutalRateMbps = brutalRateMbps,
+                EnableWireV3 = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_V2") != "1",
+                EnableSharedBatchReceive = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_ASYNC") != "1",
+                SymbolBytes = diagSymbol ?? protocolDefaults.SymbolBytes,
+                FlowWindowRttFactor = diagFactor ?? protocolDefaults.FlowWindowRttFactor,
+                FlowWindowMinBytes = diagFloorBytes ?? protocolDefaults.FlowWindowMinBytes,
+                BurstPackets = diagBurst ?? protocolDefaults.BurstPackets,
             };
             protocolConfig.Validate();
+            string? diagRelayRaw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_RELAY_KIB");
+            int relaySocketBufferBytes = int.TryParse(diagRelayRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedRelayKib) && parsedRelayKib is >= 4 and <= 16384
+                ? parsedRelayKib * 1024
+                : 128 * 1024;
             var settings = new StreamCoreServerSettings
             {
                 BindAddress = address,
@@ -179,7 +200,7 @@ internal static class StreamCoreServerConfiguration
                 TlsTcpFallbackEnabled = configured.TcpFallbackEnabled,
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
-                Connector = new SocketTcpExitConnector(128 * 1024),
+                Connector = new SocketTcpExitConnector(relaySocketBufferBytes),
                 ProtocolConfig = protocolConfig,
                 TlsBackend = tlsBackend,
             };

@@ -604,11 +604,27 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
             ProtocolConfig? protocolConfig = null;
             if (options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload)
             {
+                // Diagnostic env overrides for local/A1 single-variable sweeps; unset reproduces product defaults.
+                string? diagSymbolRaw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_SYMBOL");
+                int? diagSymbol = int.TryParse(diagSymbolRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedSymbol) ? parsedSymbol : null;
+                string? diagFactorRaw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_FLOW_FACTOR");
+                double? diagFactor = double.TryParse(diagFactorRaw, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedFactor) ? parsedFactor : null;
+                string? diagFloorRaw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_FLOW_FLOOR_KIB");
+                long? diagFloorBytes = long.TryParse(diagFloorRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsedFloor) ? parsedFloor << 10 : null;
+                string? diagBurstRaw = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_BURST");
+                int? diagBurst = int.TryParse(diagBurstRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedBurst) ? parsedBurst : null;
+                var protocolDefaults = new ProtocolConfig();
                 protocolConfig = new ProtocolConfig
                 {
                     RateControlMode = options.StreamCoreRateControl ?? RateControlMode.Fate,
                     BrutalRateMbps = options.StreamCoreRateControl == RateControlMode.Brutal ? options.StreamCoreRateMbps ?? 0.0 : 0.0,
                     EnableLinuxUdpOffload = options.StreamCoreUdpOffload,
+                    EnableWireV3 = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_V2") != "1",
+                    EnableSharedBatchReceive = Environment.GetEnvironmentVariable("LINGRAN_STREAMCORE_DIAG_ASYNC") != "1",
+                    SymbolBytes = diagSymbol ?? protocolDefaults.SymbolBytes,
+                    FlowWindowRttFactor = diagFactor ?? protocolDefaults.FlowWindowRttFactor,
+                    FlowWindowMinBytes = diagFloorBytes ?? protocolDefaults.FlowWindowMinBytes,
+                    BurstPackets = diagBurst ?? protocolDefaults.BurstPackets,
                 };
                 try
                 {
