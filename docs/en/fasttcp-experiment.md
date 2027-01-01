@@ -4,6 +4,8 @@
 
 > [!WARNING]
 > Research prototype only. `Lingran.FastTcp` is not referenced by the product hosts, is not a product profile and has no UDP-to-TCP auto-fallback wiring. Nothing here is a speed win: the v1 hard gate (same-environment, reproducible, strictly faster than Hysteria2 and VLESS/REALITY with real standard stacks) has not been run. The simulator, loopback shim, WinDivert preflight, unit tests and isolated Linux TUN lab are correctness/risk evidence, not a production transport, TLS/cover, anti-detection or public-Internet qualification.
+>
+> T2 v2 changes the design boundary: the carrier is unreliable and delegates recovery and congestion control to shared StreamCore with Fate/Bbr only. See [FastTcp v2: unreliable appearance carrier over shared StreamCore](fasttcp-streamcore-v2.md) for the audit, retirement path and fair weak-network validation plan. This page documents the retired v1 prototype.
 
 ## Scope and feasibility verdict
 
