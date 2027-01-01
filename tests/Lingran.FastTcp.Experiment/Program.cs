@@ -25,6 +25,7 @@ public static class Program
                 "appearance-server" => await V2AppearanceExperiment.RunServerAsync(rest).ConfigureAwait(false),
                 "appearance-transparent-client" => await V2AppearanceExperiment.RunTransparentClientAsync(rest).ConfigureAwait(false),
                 "layer-bench" => await LayerBenchmarkExperiment.RunAsync(rest).ConfigureAwait(false),
+                "endpoint-bench" => await EndpointBenchmarkExperiment.RunAsync(rest).ConfigureAwait(false),
                 "help" or "--help" or "-h" => Help(),
                 _ => Unknown(command),
             };
@@ -69,6 +70,10 @@ public static class Program
         Console.WriteLine("      [--flow-window-bytes n] [--relay-buffer-bytes n] [--copy-buffer-bytes n]");
         Console.WriteLine("      Local single-run attribution (both endpoints/share one process, not a gate benchmark): synthetic TCP terminator,");
         Console.WriteLine("      synthetic 1439B appearance datagrams, StreamCore over loopback UDP, or kernel-TCP-listener entry -> shared session full path.");
+        Console.WriteLine("  endpoint-bench --role server|client --fixtures-dir dir [--bytes n] [--record-look on|off] [--symbol-bytes n]");
+        Console.WriteLine("      [--flow-window-bytes n] [--relay-buffer-bytes n] [--copy-buffer-bytes n] [--udp-port n] [--control-port n]");
+        Console.WriteLine("      Two-process same-host attribution: separate client/server processes exchange appearance IP packets as UDP/loopback");
+        Console.WriteLine("      datagrams and report per-endpoint CPU plus cross-process per-chunk p95. Not a WAN benchmark.");
         return 0;
     }
 
