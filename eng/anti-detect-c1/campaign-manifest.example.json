@@ -1,5 +1,5 @@
 {
-  "_comment": "C1 campaign manifest TEMPLATE (preparation). Replace placeholders before use. No secrets in manifest; credentials via environment variable names only.",
+  "_comment": "C1 NON-GATE campaign manifest TEMPLATE (c1.campaign planning, or sequential mechanical capture after filling every placeholder). Replace placeholders before use. No secrets in manifest; credentials via environment variable names only. This is NOT the release-gate manifest: gate planning/capture uses a separate, strictly validated schema consumed by c1.gate (see RELEASE-GATE-PREREGISTRATION.md).",
   "run_id": "c1-REPLACE-RUN-ID",
   "mode": "non_gate",
   "gate_status": "NOT_A_GATE",
@@ -75,16 +75,5 @@
     "udp_host": "REPLACE-NORMAL-UDP-TARGET",
     "udp_port": 0
   },
-  "_gate_required_after_approval": {
-    "mode": "gate_candidate",
-    "gate_status": "C1_GATE_CANDIDATE",
-    "s2_commit": "REPLACE approved commit",
-    "s2_archive_sha256": "REPLACE",
-    "upstream_version": "v313.43",
-    "upstream_linux_asset_sha256": "REPLACE verified official release checksum",
-    "yamabiko_asset_sha256": "REPLACE verified official release checksum",
-    "custodian": "REPLACE named custodian",
-    "red_team": "REPLACE named independent red team",
-    "lead_approval_message": "REPLACE approval message id/time"
-  }
+  "_gate_manifest_note": "This file cannot approve or configure release-gate capture. Gate runs use the c1.gate manifest schema (schema/mode=gate_candidate/gate_status=C1_GATE_CANDIDATE/governing/platform/runtime/path/peer/capture/tunnel/normal/budget/evaluator/custodian/red_team/artifacts/window_request/approval_request) plus a lead-issued exact-hash approval and a frozen plan directory; see RELEASE-GATE-PREREGISTRATION.md and README.md. Editing non_gate/isolated manifests here is ignored by, or rejected by, the campaign capture runners."
 }

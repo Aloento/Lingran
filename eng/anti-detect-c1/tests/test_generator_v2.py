@@ -102,6 +102,28 @@ class GeneratorV2UnitTests(unittest.TestCase):
             with self.assertRaises(C1Error):
                 plan_campaign(mp2, Path(td) / "badplan")
 
+    def test_campaign_manifest_example_is_nongate_and_plans_cleanly(self):
+        root = Path(__file__).resolve().parents[1]
+        example_path = root / "campaign-manifest.example.json"
+        example = json.loads(example_path.read_text(encoding="utf-8"))
+        self.assertEqual(example["mode"], "non_gate")
+        self.assertEqual(example["gate_status"], "NOT_A_GATE")
+        self.assertIsNone(example["capture"]["isolation"])
+        # The old `_gate_required_after_approval` pseudo-block mixed stale brand/hash fields into a
+        # non-gate template; it must not come back in a form that reads like a gate manifest/approval.
+        self.assertNotIn("_gate_required_after_approval", example)
+        self.assertIn("c1.gate", example["_gate_manifest_note"])
+        self.assertIn("not", example["_gate_manifest_note"].lower())
+        with tempfile.TemporaryDirectory() as td:
+            plan = plan_campaign(example_path, Path(td) / "plan")
+        self.assertEqual(plan["mode"], "non_gate")
+        self.assertEqual(plan["gate_status"], "NOT_A_GATE")
+        self.assertTrue(plan["schedule_meets_gate_minima"])
+        self.assertEqual(plan["schedule_target_failures"], [])
+        self.assertEqual(plan["schedule_minimum_failures"], [])
+        self.assertEqual(plan["normal_rate_cap_version"], NORMAL_RATE_CAP_VERSION)
+        self.assertEqual(plan["normal_rate_caps_mbps"], NORMAL_RATE_CAPS_MBPS)
+
 
 class GeneratorV2MechanicsTests(unittest.TestCase):
     @classmethod

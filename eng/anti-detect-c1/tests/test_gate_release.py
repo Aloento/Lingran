@@ -40,6 +40,7 @@ from c1.gate import (
     host_load_limits, plan_gate_capture, validate_gate_approval, validate_gate_manifest,
     validate_gate_smoke_manifest, run_gate_smoke,
     run_gate_capture,
+    _run_one_gate_session,
     verify_gate_artifacts, verify_gate_code_freeze,
 )
 from c1.package import (
@@ -958,6 +959,7 @@ class GateReleaseTests(unittest.TestCase):
         stack = contextlib.ExitStack()
         stack.enter_context(mock.patch("c1.gate.validate_gate_manifest", side_effect=lambda m: copy.deepcopy(m)))
         stack.enter_context(mock.patch("c1.gate.preflight_gate", return_value={"ok": True}))
+        stack.enter_context(mock.patch("c1.package._validate_schedules_against_manifest", return_value={"ok": True}))
         stack.enter_context(mock.patch("c1.gate.schedule_minima_failures", return_value=[]))
         stack.enter_context(mock.patch("c1.gate._load_monitor", return_value=object()))
         stack.enter_context(mock.patch("c1.gate._finish_load", return_value={"anomaly_detected": False, "anomalies": []}))
@@ -1030,6 +1032,88 @@ class GateReleaseTests(unittest.TestCase):
         self.assertFalse(summary["final"]); self.assertIn("simulated peer stop exception", summary["error"])
         self.assertFalse(summary["peer"]["stop"]["ok"])
         self.assertFalse((cap / "capture-ledger.json").exists())
+
+    def test_run_gate_capture_rejects_inconsistent_schedule_plan_before_peer_start(self) -> None:
+        mp, ap, pdir, man = self._write_capture_inputs("bad-schedule")
+        out_root = Path(man["runtime"]["output_root"])
+        with mock.patch("c1.gate.validate_gate_manifest", side_effect=lambda m: copy.deepcopy(m)), \
+             mock.patch("c1.gate.preflight_gate", return_value={"ok": True}), \
+             mock.patch.object(_PeerRuntime, "start", side_effect=AssertionError("peer must not start for an inconsistent schedule plan")):
+            with self.assertRaisesRegex(C1Error, "schedule run_id mismatch"):
+                run_gate_capture(mp, ap, pdir, CODE_ROOT, self.deploy, now=_dt.datetime.now(_dt.timezone.utc))
+        self.assertFalse(out_root.exists(), "output_root must not be created before schedule structure validation")
+
+    def test_whole_block_retry_uses_attempt_scoped_session_artifacts(self) -> None:
+        """Regression: an infra retry must not collide with attempt-1 logs/results or read stale evidence."""
+        out = self.tmp / "retry-capture"; out.mkdir()
+        man = copy.deepcopy(self.man); man["capture"]["post_worker_drain_s"] = 0.0
+        sid = "sid-" + "a" * 32
+        row = {"session_id": sid, "kind": "normal", "profile": "web", "round": 0,
+               "order_in_block": 0, "split": "train", "dev_group": "NG-test", "capture_seed": 7,
+               "candidate": None, "workload": None, "label": "normal"}
+
+        class FakeTopology:
+            def __init__(self, tag, client_ip, prefix_len, gateway_ip, uplink):
+                self.ns = "c1-test-ns"; self.iface = "c1-test-if"
+            def setup(self): pass
+            def teardown(self): return {"errors": [], "remaining": []}
+
+        proc_state = {"write_result": True, "rc": 0}
+
+        class FakeProc:
+            """Mirror _ManagedProc's exclusive log creation; optionally write the worker result."""
+            def __init__(self, argv, log_path, env=None, cwd=None):
+                self.argv = list(argv); self.log_path = Path(log_path); self._f = None; self.rc = None
+            def start(self):
+                self.log_path.parent.mkdir(parents=True, exist_ok=True)
+                self._f = open(self.log_path, "xb")
+                self._f.write(b"fake worker\n"); self._f.flush()
+                if proc_state["write_result"]:
+                    write_json(Path(self.argv[self.argv.index("--out") + 1]), {
+                        "completed": True, "integrity_ok": True, "errors": [], "timed_out": False,
+                        "bytes_sent": 111, "bytes_received": 222, "bytes_total": 333})
+                self.rc = int(proc_state["rc"])
+                return self
+            def alive(self): return False
+            def wait(self, timeout): return self.rc
+            def stop(self, timeout=5.0):
+                if self._f is not None:
+                    self._f.close(); self._f = None
+                return self.rc
+
+        def fake_start_tcpdump(ns, iface, bpf, pcap_path, tcpdump_bin, snaplen, buffer_kib):
+            pcap_path.parent.mkdir(parents=True, exist_ok=True); pcap_path.write_bytes(b"fake-pcap")
+            return types.SimpleNamespace(pid=1)
+
+        def run_attempt(attempt: int) -> dict:
+            with mock.patch("c1.gate.MacvlanClient", FakeTopology), \
+                 mock.patch("c1.gate._start_tcpdump", side_effect=fake_start_tcpdump), \
+                 mock.patch("c1.gate._stop_tcpdump", return_value={"exit_code": 0, "stdout": "", "stderr": ""}), \
+                 mock.patch("c1.gate.parse_tcpdump_summary", return_value={"packets_captured": 2, "packets_received_by_filter": 2, "packets_dropped_by_kernel": 0}), \
+                 mock.patch("c1.gate.shape_records_from_pcap_file", return_value={"records": [{"t_us": 1}], "stats": {"packets_matched": 2, "packets_skipped": 0, "non_ip_packets": 0, "ip_mismatched_packets": 0}}), \
+                 mock.patch("c1.gate.extract_raw_file", return_value={"session_id": sid, "feature": "smoke"}), \
+                 mock.patch("c1.gate.validate_feature_row"), \
+                 mock.patch("c1.gate._ManagedProc", FakeProc), \
+                 mock.patch("c1.gate.time.sleep"):
+                return _run_one_gate_session(man, row, "10.20.0.11", out, {"attempt": attempt})
+
+        for attempt in (1, 2):
+            rec = run_attempt(attempt)
+            self.assertTrue(rec["ok"], rec["errors"])
+            self.assertIsNone(rec["failure_class"])
+            self.assertEqual(rec["worker"]["bytes_total"], 333)
+            self.assertEqual(rec["worker"]["worker_rc"], 0)
+            self.assertTrue((out / "logs" / f"worker-{sid}-a{attempt}.log").is_file())
+            self.assertTrue((out / "worker-results" / f"{sid}-a{attempt}.json").is_file())
+            self.assertTrue((out / "raw-shape" / f"{sid}-a{attempt}.jsonl").is_file())
+        # Attempt 3 writes no worker result: it must not be reported with attempt 2's worker evidence.
+        proc_state["write_result"] = False; proc_state["rc"] = 3
+        bad = run_attempt(3)
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["failure_class"], "infra")
+        self.assertFalse(bad["worker"]["completed"])
+        self.assertEqual(bad["worker"]["bytes_total"], 0)
+        self.assertEqual(bad["worker"]["worker_rc"], 3)
 
     def _smoke_environment(self, name: str, *, cleanup_result=None, stop_raises=False):
         deploy = self.tmp / f"smoke-deploy-{name}"; man = make_manifest(deploy)

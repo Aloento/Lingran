@@ -1566,14 +1566,20 @@ def _start_candidate(man: dict[str, Any], name: str, topology: MacvlanClient, ou
 
 def _run_one_gate_session(man: dict[str, Any], row: dict[str, Any], client_ip: str, out_dir: Path,
                           schedule_context: dict[str, Any], peer_runtime: _PeerRuntime | None = None) -> dict[str, Any]:
-    """Run one session in a fresh client namespace with its own tcpdump and (tunnel) fresh candidate process."""
+    """Run one session in a fresh client namespace with its own tcpdump and (tunnel) fresh candidate process.
+
+    Per-session working files (pcap, worker result, raw shape, worker and candidate logs) carry the
+    block attempt number so a whole-block infra retry never collides with, or reads, attempt-1 artifacts.
+    """
     cap = man["capture"]; plat = man["platform"]; path_cfg = man["path"]; rt = man["runtime"]
     sid = row["session_id"]; kind = row["kind"]
+    attempt_no = max(1, int(schedule_context.get("attempt", 1) or 1))
+    artifact_id = f"{sid}-a{attempt_no}"
     attempt_tag = f"{kind}-r{int(row['round']):02d}-{row['order_in_block']:06d}-{secrets.token_hex(3)}"
     topology = MacvlanClient(attempt_tag, client_ip, int(plat["prefix_len"]), str(plat["gateway_ip"]), str(plat["ns_uplink"]))
-    pcap_path = out_dir / "pcap-temp" / f"{sid}.pcap"
-    result_path = out_dir / "worker-results" / f"{sid}.json"
-    worker_log = out_dir / "logs" / f"worker-{sid}.log"
+    pcap_path = out_dir / "pcap-temp" / f"{artifact_id}.pcap"
+    result_path = out_dir / "worker-results" / f"{artifact_id}.json"
+    worker_log = out_dir / "logs" / f"worker-{artifact_id}.log"
     started_at = utc_now(); errors: list[str] = []; infra_errors: list[str] = []
     bpf = GATE_BPF_TEMPLATE.format(client_ip=client_ip, peer_host=path_cfg["peer_host"])
     window_us = feature_window_us_for_workload(row["workload"]) if kind == "tunnel" else int(round(float(man["normal"]["observation_s"]) * 1_000_000))
@@ -1584,7 +1590,7 @@ def _run_one_gate_session(man: dict[str, Any], row: dict[str, Any], client_ip: s
     worker_timed_out = False
     capture_info: dict[str, Any] = {}
     shape_stats: dict[str, Any] = {}
-    raw_path = out_dir / "raw-shape" / f"{sid}.jsonl"
+    raw_path = out_dir / "raw-shape" / f"{artifact_id}.jsonl"
     feat: dict[str, Any] | None = None
     raw_sha: str | None = None; raw_records = 0; pcap_sha: str | None = None; pcap_bytes = 0
     try:
@@ -1601,7 +1607,7 @@ def _run_one_gate_session(man: dict[str, Any], row: dict[str, Any], client_ip: s
                 except C1Error as exc:
                     cand_err = str(exc)
             if cand_err is None:
-                cand_proc, cand_err = _start_candidate(man, cname, topology, out_dir, f"{sid}-{cname}", runtime_env=runtime_env)
+                cand_proc, cand_err = _start_candidate(man, cname, topology, out_dir, f"{artifact_id}-{cname}", runtime_env=runtime_env)
             if cand_err:
                 infra_errors.append(cand_err)
             else:
@@ -2059,6 +2065,10 @@ def run_gate_capture(manifest_path: Path | str, approval_path: Path | str, plan_
         _require(sha256_file(src) == plan[f"{name}_schedule_sha256"], f"{name} schedule hash differs from plan")
     t_sched = read_json(pdir / "schedules" / "tunnel-schedule.json")
     n_sched = read_json(pdir / "schedules" / "normal-schedule.json")
+    # Share the structural schedule validator with packaging, but run it before the exclusive host window
+    # is consumed so a tampered or internally inconsistent plan fails closed before any peer/session starts.
+    from .package import _validate_schedules_against_manifest
+    _validate_schedules_against_manifest(man, t_sched, n_sched)
     _require(not schedule_minima_failures(t_sched["sessions"], n_sched["sessions"], target=False), "frozen schedules fail C1 minima")
     out_root = Path(man["runtime"]["output_root"])
     try:

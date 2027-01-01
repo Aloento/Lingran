@@ -67,6 +67,16 @@
 - 移动 L3 接线 CI 证据（2026-12-30，分支 `v1/agent/mobile-l3`，head `e7e0beae`，在仅文档评审修复中合并 main `bc160df9`）：CI run `52746219529` 以 **11/11 个作业**完成成功，包括 `Android build and APK checks (native MsQuic 2.6.5)` 作业 `163251690655`：两个 ABI 的 Linux 固定源码构建匹配 manifest 固定值（16 KB LOAD 对齐，仅导出 `MsQuicClose`/`MsQuicOpenVersion`），托管移动测试 **106 通过/0 失败/4 跳过**，原生门控真实 L3 回环测试 **110 通过/0 失败/0 跳过**，直接 Android 项目 Release 构建 **0 警告/0 错误**，APK v2+v3 调试签名、`zipalign -c -P 16 4` 退出码 0、badging minSdk 26/targetSdk 37 与 **419 个条目**（两个 `libmsquic.so` 固定值匹配且无未固定的 libssl/libcrypto）。同一 SHA 的 `v1 privacy gate` run `52746219637` 成功（tracked 扫描 0 发现）。目前仍没有 Android 设备/模拟器作业；评审修复 tip 由本地守卫与 Release 构建验证，推送后会触发新的 CI 运行。见 [Android 客户端基础](android-client.md)。
 - 历史 CI：平台 M1 的最终运行 `52659208154`（清理前代码树）全部八个任务成功，包括两个 macOS 原生任务（每个架构 195/195 项测试：QuicStreams 72 + CLI 119 + 选中的 ServerHost 原生组 4，且这些组均无跳过）、Windows/Ubuntu 原生任务（清理前套件共 3,802 项：3,790 通过、12 跳过）、macOS 纯托管任务，以及两个 ARM64 交叉构建任务。H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。该次运行早于清理、L3 M1 与之后的 QuicLook/Android 切片，因此仅为历史证据，不是当前代码树的 CI 结果。更早的 main `7f16fe6b` 本地原生门控快照（同样早于 QuicLook 与 Android）记录 41 个程序集共 3,766 个测试：3,754 通过、12 跳过、0 失败（QuicStreams 72/72、CLI 119/119、Config 310/310、L3 68/68、L3.Quic 42/42、ServerHost 133 通过/1 跳过、Tun.Host 17/17）；不声明当前代码树已完成完整原生门控运行。
 
+## 抗检测验证快照（2027-01-01）
+
+本快照在重建后的 main 上、于丢失证据审计期间产生；它不替代已不可用的 `tmp/v1.0.0-run` 证据，也不声明任何门禁结果。
+
+- **本地原生主动探针（LegacyV0 默认配置，Windows x64 回环，固定 MsQuic 2.6.5）：** `scripts/v1/anti-detect-probe.ps1` 配合暂存的 `msquic.dll`（SHA-256 `7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9`）构建并以 **2/2** 通过测试、耗时 3 秒，写出新的本地报告（`recordedAtUtc=2027-01-01T12:53:06Z`）。默认配置下观察到：HTTP/3 ALPN 探针以传输错误 `0x178` 被拒绝；不支持版本探针得到 35 字节 Version Negotiation 包（版本 `0xca7a0a3a, 0x6b3343cf, 0x00000001, 0xabcd0000, 0xff00001d`）；三个随机 UDP 数据报均收到 45–47 字节应答；对 QUIC 端口发起 TCP 连接超时；cover TCP 监听器出示同一证书 SHA-256（`b28a11f0…`）；畸形准入以应用错误 `0x1003` 关闭；错误 bearer 准入先返回 1 字节拒绝再返回 `0x1001`；不匹配 SNI 完成握手并出示 cover 证书；由于 Windows 10 Schannel 客户端不支持 TLS 1.3，TLS 1.3 cover 握手检查被跳过。这些复现了已记录的 LegacyV0 公开可观测特征，**不是** `http3Exit`、`u2Look` 加固、H5、H6、C1 或优势结论的证据。
+- **C1 编排器离线测试：** 在 `eng/anti-detect-c1` 中，`python -m unittest discover -s tests` 在本分支修复后 **运行 85 个测试、139.197 秒，OK（跳过 3 个）**（2 个慢测试由 `C1_SLOW_TESTS=1` 门控；1 个仅 POSIX 的可执行位测试在 Windows 上跳过）。修复前的基线为运行 82 个测试、132.792 秒，OK（跳过 3 个）。这些是离线/模拟检查，不是 Linux 捕获。
+- **本分支的编排器修复：** 整块基础设施重试现在按块尝试编号（`-a<attempt>`）命名 pcap、worker 结果、raw-shape 记录和 worker/candidate 日志，修复了第二次尝试与 `_ManagedProc` 独占创建日志（`xb`）之间的确定性 `FileExistsError`，并防止重试读取第 1 次尝试遗留的 worker 证据；`c1.gate run` 现在会在创建 `runtime.output_root` 或启动 peer 之前先执行与打包共用的结构化 schedule 校验；`campaign-manifest.example.json` 现明确为非门禁 `c1.campaign` 模板，并移除了过时的 `_gate_required_after_approval` 伪块；仅手动触发的 `anti-detect-h5-linux.yml` 工作流已删除，因为它固定的是历史/已作废候选 `650bcc984185c096c7aa13b6ab430ce8b5b54ba1` 并构建当前 main 不存在的 `eng/anti-detect-h5/**` 路径。
+- **未重新验证/剩余缺口：** H1–H4 仍只绑定历史改名前的证据（`4fa40b8f`）；H5 x64 与受限 ARM64 一致性结果属于旧候选或已丢失候选；H6 从未运行；本环境未执行完整 C1 捕获、lead 批准、custodian 操作、R1/R2 红队通过、LightGBM 训练或打包评估。门禁捕获仍需一台与冻结 manifest 匹配的授权独占 Linux 主机（root，具备 `ip`、netns/macvlan、`tcpdump`、`openssl`、精确 hostname/CPU 数和磁盘预留）、隔离的路由对端，以及真实 Linux 上对生成的 Lingran.ServerHost 配置、PKI 与 token 流程的验证；工作负载本身是 1,440 个 tunnel 与 50,000 个 normal 会话（README 资源计划：4–8 vCPU/16–32 GB RAM 捕获主机、8–16 vCPU/32 GB 训练主机、隔离红队 VM、约 100 GB 磁盘/传输；仅顺序 normal 观测就需 17.36 天）。重建后的 Windows 工作站不具备这些条件，因此不声明任何 H5/H6/C1/ARM64/优势结果。
+- **证据状态：** 早先的 `tmp/v1.0.0-run` 报告、准备归档和冻结包已在磁盘耗尽重建中丢失，按缺失处理；本页中的历史哈希仅供溯源。未来任何门禁 manifest 都必须重新冻结 `evaluator.files` 哈希，覆盖已改变的 `c1/gate.py` 与其余 `c1/**/*.py`；未编辑任何批准或真实冻结证据。
+
 ## 如何重新核对本页
 
 请在所用修订上运行以下检查：
@@ -90,7 +100,7 @@ dotnet test Lingran.slnx -c Release --no-build --no-restore
 - **公平 UDP 模式下击败 Hysteria2：** UDP DATAGRAM 是尽力而为，QUIC-UDP-FEC/1 是实验性的；尚无符合门禁条件（gate-eligible）的公平 UDP 对比或胜出证据。StreamCoreV1 仅是 TCP 出口载体，独立的 LUC/1 UDP 载体是只有模拟器与本地回环证据的独立原型（无真实网络、HTB/netem、A1 或 Hysteria2 对比）；两者都不提供公平 UDP 胜出证据。
 - **保持不低于上游 Tsubasa：** 本代码树没有记录完成的对比资格验证。
 - **完整 L3：** Linux 全路径、Windows 双栈客户端（含针对 WSL2 Linux 内核网关的 compact full-tunnel 路由切片）和 WinDivert/Linux 网关切片有证据，但 Windows 客户端→Windows 服务端同拓扑、macOS 全隧道真实主机资格（已有生产紧凑规划/回读/回滚代码，但仅有伪系统单元覆盖）、DNS 接管、OS 级 kill switch、安装器/服务打包、生产网关打包/签名和 WinDivert 发布批准仍未完成。
-- **反探测优势：** 明确尚未通过；`u2Look` 加固不完整，也不声明最终评估通过。
+- **反探测优势：** 明确尚未通过；`u2Look` 加固不完整，也不声明最终评估通过。见上方的 2027-01-01 快照；所有 H1–H6/C1 项仍未绑定。
 - **六平台交付：** 构建/发布覆盖五个桌面 RID，加上 Android 和 iOS 预览及其上述运行时缺口；签名安装程序、服务和正式发布均缺失。
 - **v1 完成：** 未声明。v1.0.0 版本元数据只是打包候选。
 
