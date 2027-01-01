@@ -799,14 +799,14 @@ public static partial class RunCommand
             ["transportShape"] = arm == "proxy" ? transportShape : null,
             ["multiEndpoint"] = arm == "proxy" && runnerMultiEndpoint && shaped && !tcpNetem,
             ["shaper"] = shaped && !tcpNetem ? "Lingran.FairBench shaper: UDP payload relay, forward loss only unless reverse-loss-pct set, byte-serialization bandwidth cap and RTT/2 propagation each way, bounded in-system buffer" : null,
-            ["netem"] = tcpNetem ? "Linux tc netem inside a dedicated network namespace on lo (MTU 1500) with a prio root qdisc and u32 filters selecting only TCP packets to/from the proxy server port; forward dport band delay=RTT/2+loss+rate, reverse sport band delay=RTT/2+rate; queue limit is netem packet count derived from queue-kib using 1500-byte packets" : null,
+            ["netem"] = tcpNetem ? "Linux tc netem inside a dedicated network namespace on lo (MTU 1500) with a prio root qdisc and u32 port filters selecting IPv4 packets to/from the proxy server port (no protocol selector: TCP and UDP on that port are both shaped); forward dport band delay=RTT/2+loss+rate, reverse sport band delay=RTT/2+rate; queue limit is netem packet count derived from queue-kib using 1500-byte packets" : null,
             ["initialRateMbps"] = arm == "streamcore" ? initialRateMbps : null,
             ["floorMbps"] = arm == "streamcore" ? floorMbps : null,
             ["ioModeRequested"] = arm == "streamcore" ? ioMode : null,
             ["chunkLatencyDefinition"] = "per measured chunk: QPC timestamp when the receiver read loop first reaches byte (k+1)*chunkBytes minus QPC timestamp at application WriteAsync call start for chunk index k (k >= warmup chunks); includes protocol queueing, shaper delay/queue and TCP/QUIC/application buffering; nearest-rank p95 over measured chunks",
             ["goodputDefinition"] = "measured application bytes (total minus warmup bytes, SHA-256 verified at receiver) * 8 / seconds from the QPC timestamp at application WriteAsync call start of the first measured chunk to receiver completion of the final chunk; excludes handshake, warmup bytes and teardown; any warmup backlog ahead of the first measured chunk stays inside the window, so steady-state queue occupancy is not double-counted as throughput",
             ["lossDefinition"] = tcpNetem
-                ? "tc netem random loss applied to TCP packets filtered to the proxy server port inside the netns (forward = dport band, reverse = sport band); the kernel netem PRNG is not seed-controlled and TCP retransmits lost packets. Payload --seed controls only the deterministic application byte stream."
+                ? "tc netem random loss applied to IPv4 packets selected by port to/from the proxy server port inside the netns (forward = dport band, reverse = sport band); the kernel netem PRNG is not seed-controlled. TCP retransmits lost packets; a UDP-based proxy transport using the same port is shaped too and relies on its own recovery. Payload --seed controls only the deterministic application byte stream."
                 : "forward loss is random per UDP datagram seen by the shaper from client to server; reverse loss applies independently only if reverse-loss-pct is set; queue overflow drops are counted separately by the shaper",
         };
 

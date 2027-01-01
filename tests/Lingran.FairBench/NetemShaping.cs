@@ -25,14 +25,16 @@ public sealed class NetemInfo
     public List<string> Commands { get; set; } = new();
     public List<string> Outputs { get; set; } = new();
     public string Limitation { get; set; } =
-        "Kernel tc/netem runs in softirq context; its CPU is not attributed to any process in this report and is excluded from the CPU totals. netem random loss uses the kernel PRNG, which is not seed-controlled. netem limit is a packet count (derived from queue-kib at 1500 bytes/packet), not the byte-serialization queue used by the UDP shaper.";
+        "Kernel tc/netem runs in softirq context; its CPU is not attributed to any process in this report and is excluded from the CPU totals. netem random loss uses the kernel PRNG, which is not seed-controlled. netem limit is a packet count (derived from queue-kib at 1500 bytes/packet), not the byte-serialization queue used by the UDP shaper. The u32 filters select by IPv4 port only, without a protocol selector: filters named TCP ports shape UDP packets using that same port too (for example a Tsubasa/yamabiko UDP tunnel port).";
 }
 
 /// <summary>
-/// Linux packet-level TCP shaping for --transport-shape tcp-netem. The outer invocation creates a dedicated network
-/// namespace and re-executes FairBench inside it; the inner invocation applies tc prio + netem qdiscs and u32 port
-/// filters on the namespace loopback (MTU 1500). Only packets to/from the proxy server TCP port are shaped, so SOCKS5
-/// and exit-target traffic stay direct. The namespace and all qdiscs are deleted afterwards.
+/// Linux packet-level transport shaping for --transport-shape tcp-netem (historical option name). The outer invocation
+/// creates a dedicated network namespace and re-executes FairBench inside it; the inner invocation applies tc prio +
+/// netem qdiscs and u32 port filters on the namespace loopback (MTU 1500). Only IPv4 packets with the proxy server port
+/// as destination (forward band) or source (reverse band) are shaped, so SOCKS5 and exit-target traffic on other ports
+/// stay direct. The u32 expressions carry no protocol selector, so both TCP and UDP packets using that port are shaped.
+/// The namespace and all qdiscs are deleted afterwards.
 /// </summary>
 public static class NetemShaping
 {

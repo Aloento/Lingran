@@ -665,3 +665,216 @@ For the `speed-thinquic-regression` branch, the tracked example `examples/thin-q
 | 120 ms RTT; 1% forward loss | 41.96 | 41.70 | 72.34 | 1757.18 | 2070.57 | 749.44 |
 
 All 36 final runs were valid, byte-exact and SHA-256 matched (33,554,432 bytes per run); the forward queue drops for guard-on/off were 0/0 at 20 ms clean, 0/6,122–38,523 at 120 ms clean, 0/0 at 20 ms loss and 897–2,206/13,212–19,514 at 120 ms loss. The guard removes queue drops at 120 ms clean and reduces them under loss, but gives no loss-throughput win and is below Hysteria2 in both loss cells; the hard gate is not met. This is a shared-host, single-flow, userspace-shaper pre-screen with forward-only loss and a temporary copy of the harness, not a two-host WAN, AQM, mixed-CUBIC/BBR or VLESS/REALITY result. Raw JSON/logs remain in ignored `tmp/` and are not committed.
+
+## 15. Phase 2 — Tsubasa v314.72 black-box runners and Windows UDP-relay reference matrix
+
+Status: **relay-only reference data and non-executed full-stack runner templates; not a hard-gate result.** Tsubasa v314.72
+`tsubasa-client`/`tsubasa-server` are official packet-relay programs. They carry UDP (or TCP packets) of one application
+to a fixed UDP upstream, but they are **not** a SOCKS5/TCP proxy: the release itself warns that TCP is in packet mode, not
+streams. The complete Tsubasa product path for SOCKS5/TCP needs the companion `yamabiko` client in proxy mode plus a
+`tsubasa-tun -mode server -streams` TUN server; that path needs root (Linux) or Administrator (Windows) and has **not** been
+run by FairBench yet. Relay-only results below are kept separate from the complete-stack comparisons of sections 9-12.
+
+### 15.1 Provenance, hashes and licence
+
+- Tsubasa v314.72 official release: `https://github.com/AFK-in-RL/tsubasa/releases/download/v314.72/`.
+  Archives were downloaded only into ignored `tmp/fair/upstream/tsubasa-v314.72/`, together with `SHA256SUMS-314.72`
+  (SHA-256 `2f0ce4dc2e2e2c3730e9e21f0decc8350fb4caa6d89e3e30766c7325220255cf`) and its `.sig` (89 B, SHA-256
+  `a7c7aca234437b8502093555a6555e5eb21d52436fb3924eeffde870aa7ecb8b`). Both archive SHA-256s match the official
+  checksum list: Windows amd64 `tsubasa-314.72-windows-amd64.zip` = `eb0ef70122cd933d50c5b0cb2842e5908983f69d4b2e58b896f64eef8ad4a0c8`;
+  Linux arm64 `tsubasa-314.72-linux-arm64.tar.gz` = `e8f24b5ca67adb77c8077b4b294d94bb2d01314bb66eb0179b3b001b8f555644`.
+  The `.sig` signature was **not** cryptographically verified (no pinned release public key was established); this is a
+  checksum-match provenance record, not a signature attestation.
+- `-version` outputs recorded inside each raw JSON: server `tsubasa-server 314.72 (wire protocol 2; go1.27.5 windows/amd64; fec gfni512)`;
+  client `tsubasa-client 314.72 (wire protocol 2; go1.27.5 windows/amd64; fec gfni512)`.
+- Executable SHA-256 recorded per run: `tsubasa-server.exe` = `f56ff35050a7662eb02e4bcb5232a10fed3e53be02b4adbf7d4df2b70738e113`;
+  `tsubasa-client.exe` = `87d42f2582e705328c4b026598afbd36743e9c8c2bcef96e8e46a495f9f39033`.
+- Licence: PolyForm Noncommercial 1.0.0 (`LICENSE` in the archive; commercial use, including inside a company, requires a
+  separate licence from the author). Binaries are never added to git, product output or build inputs.
+- Companion yamabiko v314.72 (used only as a client runner template): archives
+  `yamabiko-314.72-windows-amd64.zip` = `5af3308f866bdae6a5c760253429dae1eee78e6c4e99807dea748faea7c6c39a` and
+  `yamabiko-314.72-linux-arm64.tar.gz` = `13d13a96c6b879ccbab84dce8f98aded84dadc0ee79b3508d263e830f412185a`, both
+  matching its official `SHA256SUMS-314.72` (list SHA-256 `d43be86ca7dade9f04401843cf176bebca5ac38195839fa0b7e1487168c39cbb`).
+  Same PolyForm Noncommercial 1.0.0 licence. Signature verification has the same limitation as above.
+- Hysteria2 reference in this section is the same official v2.14.1 binary used earlier (SHA-256
+  `e7548e893a8af8e50126595795641201433ba820907ba63e8fd931899b39b84a`, MIT licence), run through the existing
+  `examples/hysteria2.runner.json` complete-stack SOCKS5/TLS/QUIC/TCP-exit path. No upstream source was read or copied.
+
+### 15.2 `--arm udp-relay` workload (C# only)
+
+`tests/Lingran.FairBench/UdpRelayCommand.cs` adds a runner-driven UDP echo-relay arm. A runner must set `"udpRelay": true`;
+its `server` and `client` processes are started with `TSUBASA_PASSWORD={credential}` (a fresh random per-run value through
+environment variables, never recorded in report argv) and readiness substrings from stderr logs. FairBench binds a UDP
+echo target on `targetHost:targetPort`, starts the shaper when `--transport-shape udp`, and sends deterministic datagrams to
+the client relay listen port. The echo target is part of the bench harness (its CPU is in `bench`).
+
+- Datagram wire format (12-byte header + payload): magic `TSTUB` encoded as little-endian `0x54535542`, 32-bit datagram
+  sequence, 16-bit payload length, 16-bit reserved zero. Payload bytes are generated from `--seed` by the shared SplitMix64
+  `PayloadGenerator`. Datagrams are 1200 payload bytes in this matrix (header included on the wire inside the relay).
+- Receiver accepts each sequence at most once, checks the full payload against a separately generated expected buffer, and
+  reassembles `receivedPayload`; `canonicalSha256` is SHA-256 of the full seeded expected buffer. `valid=true` requires all
+  datagrams sent, zero corrupt/unknown packets, all datagrams delivered, exact payload bytes and `receiverSha256 == canonicalSha256`.
+  For incomplete runs `sha256Match=false` and `receiverSha256` is the hash of the slot buffer with missing slots unfilled; partial
+  goodput/delivery numbers are diagnostic only, never valid throughput.
+- `goodputMbps` = delivered unique measured payload bytes * 8 / seconds from just before the first measured datagram send to
+  the later of the last measured send and the last measured echo receive. p95 is nearest-rank over per-datagram echo RTT
+  (send timestamp before socket send to receive timestamp after echo receive); it is a datagram RTT, not TCP chunk latency.
+- `--send-rate-mbps N` applies application-payload pacing (bytes * 8 / N seconds from the first warmup datagram); wired
+  bytes also include relay protocol, UDP/IP and FEC repair overhead, so the wire rate is higher. `0`/omitted means unpaced.
+  Tsubasa relay has no built-in application rate flag; pacing is a workload parameter and is recorded in every report.
+- CPU snapshots are `Process.TotalProcessorTime` deltas between the first measured send and the end of delivery/drain for
+  relay server+client (`endpoint`), FairBench shaper (`shaper`) and the bench process (`harness`: generator, receiver, echo
+  target, pacing and orchestration), normalized by delivered measured payload GiB. Windows counters are coarse (~15.6 ms) and
+  these windows are short (~2-3 s), so CPU-s/GiB values are quantized; totals are workload-inclusive, not pure protocol CPU.
+  The harness CPU is visibly larger for this per-datagram echo workload than for the bulk TCP download workload of Hysteria2.
+
+### 15.3 Windows 10 matrix (2027-01-01, host 32 logical CPUs, .NET 11.0.1)
+
+The raw matrix ran the tool code tree from original branch commit `ee97c364` (cherry-picked into this branch line as `16a81d89`); raw JSON in ignored `tmp/fair/tsubasa-matrix/`; driver `tmp/fair/run-tsubasa-matrix.ps1` plus
+`tmp/fair/run-tsubasa-tuned.ps1`; parsed `summary.json`; console `console.log`. Cells: **A** 100 Mbps / 20 ms / 0% forward loss;
+**B** 100 Mbps / 120 ms / 0%; **C** 100 Mbps / 120 ms / 5%. Every run: 32 MiB total / 8 MiB warmup, seed = rep (1,2,3),
+100 Mbps shaper cap each direction, 1 MiB shaper queue, 1200-byte UDP payload, relay-only Tsubasa or Hysteria2 complete
+stack as labelled. Main matrix repetition order alternates: odd reps `[tsubasa-default, tsubasa-fec, hysteria2]`, even
+`[hysteria2, tsubasa-fec, tsubasa-default]`. The `tsubasa-fec-pace80` rows are a subsequent tuned block (all cells, 3 reps,
+80 Mbps application pacing, FEC on both ends), not interleaved with Hysteria2; treat its comparison as indicative only.
+`tsubasa-default` uses both binaries' default transport settings (UDP, FEC off); `tsubasa-fec` adds `-fec` to both; no
+other Tsubasa tuning flags were passed. Hysteria2 uses the existing complete-stack runner (client declares 100 mbps up/down,
+server defaults, 64 KiB chunks).
+
+**Table 15a — Tsubasa relay-only vs Hysteria2 complete-stack reference (median [min..max] over 3 reps; goodput Mbps, p95 ms, valid count, exact delivery, SHA-256 match, forward shaper random losses and queue drops)**
+
+| Cell / arm | Valid | Goodput Mbps | p95 ms | Exact bytes & SHA | Delivery | Fwd random loss pkts | Fwd queue drops |
+|---|---:|---:|---:|---|---:|---:|---:|
+| A tsubasa-default (pace 90, FEC off) | 3/3 | 89.042 [87.809..89.058] | 40.18 [34.89..54.64] | 3/3 yes | 100% | 0/0/0 | 0/0/0 |
+| A tsubasa-fec (pace 90) | 3/3 | 88.927 [88.760..89.053] | 49.33 [45.62..54.93] | 3/3 yes | 100% | 0/0/0 | 0/0/0 |
+| A tsubasa-fec-pace80 (tuned) | 3/3 | 79.268 [78.958..79.316] | 35.41 [34.94..42.34] | 3/3 yes | 100% | 0/0/0 | 0/0/0 |
+| A hysteria2 complete stack (reference) | 3/3 | 76.914 [76.490..79.943] | 542.48 [540.30..594.94] | 3/3 yes | 100% | 0/0/0 | 0/0/0 |
+| B tsubasa-default (pace 90, FEC off) | 3/3 | 85.234 [85.113..85.293] | 140.68 [135.23..145.91] | 3/3 yes | 100% | 0/0/0 | 0/0/0 |
+| B tsubasa-fec (pace 90) | 3/3 | 85.045 [84.735..85.324] | 163.90 [150.22..170.76] | 3/3 yes | 100% | 0/0/0 | 0/0/0 |
+| B tsubasa-fec-pace80 (tuned) | 3/3 | 76.272 [76.258..76.311] | 133.53 [129.99..146.40] | 3/3 yes | 100% | 0/0/0 | 0/0/0 |
+| B hysteria2 complete stack (reference) | 3/3 | 75.468 [74.801..76.984] | 602.83 [589.53..613.29] | 3/3 yes | 100% | 0/0/0 | 0/0/0 |
+| C tsubasa-default (pace 90, FEC off) | 0/3 | partial delivered-only: 79.618 [79.385..79.635] | 165.34 [162.95..172.14] | 0/3 no | 94.39-94.99% | 1402/1420/1404 | 0/0/166 |
+| C tsubasa-fec (pace 90) | 2/3 | valid reps 83.800, 83.388; invalid r3 partial 81.952 | valid 181.76, 205.89; r3 244.28 | 2/3 yes | 100%, 100%, 97.95% | 1639/1638/1734 | 0/0/2928 |
+| C tsubasa-fec-pace80 (tuned) | 3/3 | 75.966 [73.849..76.244] | 158.43 [133.71..208.90] | 3/3 yes | 100% | 1748/1719/1923 | 0/0/2215 |
+| C hysteria2 complete stack (reference) | 3/3 | 70.597 [59.136..70.920] | 1027.47 [834.16..1127.54] | 3/3 yes | 100% | 1318/1403/1337 | 0/0/0 |
+
+**Table 15b — CPU-s per delivered measured GiB (median [min..max] total; component medians endpoint/shaper/harness)**
+
+| Cell / arm | Total CPU-s/GiB | Endpoint | Shaper | Harness |
+|---|---:|---:|---:|---:|
+| A tsubasa-default | 270.66 [259.99..274.66] | 112.66 | 36.67 | 118.66 |
+| A tsubasa-fec | 281.33 [279.99..309.99] | 126.66 | 42.00 | 119.33 |
+| A tsubasa-fec-pace80 | 274.66 [237.33..300.66] | 109.33 | 44.67 | 121.33 |
+| A hysteria2 complete stack | 58.67 [54.00..66.67] | 33.33 | 10.67 | 18.00 |
+| B tsubasa-default | 274.66 [269.33..289.99] | 106.66 | 43.33 | 121.33 |
+| B tsubasa-fec | 295.99 [286.66..312.66] | 133.33 | 47.33 | 122.00 |
+| B tsubasa-fec-pace80 | 297.33 [256.66..311.33] | 123.33 | 43.33 | 130.66 |
+| B hysteria2 complete stack | 40.67 [28.00..46.67] | 22.67 | 6.00 | 7.33 |
+| C tsubasa-default (invalid) | 257.56 [254.24..263.37] | 99.65 | 35.82 | 117.20 |
+| C tsubasa-fec (2/3 valid) | 297.99 [270.66..303.99] | 134.00 | 42.67 | 117.33 |
+| C tsubasa-fec-pace80 | 313.99 [284.66..316.66] | 137.33 | 45.33 | 133.33 |
+| C hysteria2 complete stack | 31.33 [22.67..40.67] | 20.00 | 7.33 | 4.00 |
+
+All 18 main-matrix Tsubasa runs, both unpaced diagnostics and all 9 tuned runs reported zero corrupt or unknown received
+datagrams. Every valid Tsubasa run (23 across defaults, FEC and tuned blocks) received 33,554,432 of 33,554,432 bytes and
+reported `sha256Match=true`; the six invalid Tsubasa runs (three C default, one C FEC r3, two unpaced diagnostics) report
+their partial bytes and `sha256Match=false`.
+For seed 1 the canonical 32 MiB payload SHA-256 is `93be6d417914e825fa26a760e8971ac7cb318b819f10d7519058c546132252ce`;
+all valid runs at seed 1 match it (seeds 2/3 have their own expected hashes in raw JSON). Hysteria2 received identical
+32 MiB canonical hashes per seed. The completed raw records include server/client `-version` strings and executable
+SHA-256s (`upstream` object) for Tsubasa; Hysteria2 records the same v2.14.1 executable for both roles.
+
+**Unpaced diagnostic (1 rep each, omitted `--send-rate-mbps`; not part of the paced reference table):** A at 20 ms/0%
+delivered only 3,007 of 27,963 datagrams (3,607,232 of 33,554,432 bytes), `valid=false`, shaper forward queue drops 14,960,
+random loss 0, partial goodput 36.80 Mbps, p95 210.16 ms, total CPU 710.88 s/GiB. C at 120 ms/5% delivered 3,408 of 27,963
+datagrams (4,089,600 of 33,554,432 bytes), `valid=false`, queue drops 14,827, random loss 952, partial goodput 31.01 Mbps,
+p95 346.23 ms, total CPU 674.36 s/GiB. These runs show the unbounded UDP sender overwhelming the 1 MiB in-system queue; they
+are an application-pacing diagnostic, not a Tsubasa protocol verdict.
+
+### 15.4 Interpretation and limits
+
+- **Relay-only reference, not a gate pass.** With paced 90 Mbps, Tsubasa v314.72 default UDP relay (FEC off) is valid 3/3
+  at A and B: about 89.0 Mbps / p95 40 ms and 85.2 Mbps / p95 141 ms, with zero shaper drops and exact payload verification.
+  At C (120 ms / 5% forward loss), default relay fails exact delivery 0/3 (about 94-95% delivery) because occasional random
+  losses are not recovered without FEC; its 79.6 Mbps partial goodput must not be quoted as a valid result.
+- **FEC fixes loss but needs wire-rate headroom.** `-fec` on both ends at 90 Mbps validly recovers all losses in 2/3 C runs
+  (83.8 and 83.4 Mbps; p95 182/206 ms), while r3 hits 2,928 forward queue drops (FEC repair overhead against the 100 Mbps/1 MiB
+  shaper) and ends incomplete (97.95% delivery, valid=false). Lowering application pacing to 80 Mbps with FEC gives 3/3 valid
+  at C: 76.0 Mbps [73.8..76.2], p95 158 ms [134..209]. Even its r3 had 2,215 shaper queue drops on the wire, yet Tsubasa
+  recovered every application datagram, so valid delivery is 100%. This is a real tuning trade-off: about 7-8 Mbps less
+  goodput than the fastest valid FEC-on 90 Mbps reps buys 3/3 loss-safe exact delivery at 5% loss.
+- **Do not compare hard-gate conclusions with Hysteria2/complete stacks.** In the same host/session Hysteria2 complete stack
+  delivered 76.9/75.5/70.6 Mbps (A/B/C medians) with p95 about 542/603/1027 ms, valid and exact 9/9. Tsubasa relay-only paced
+  numbers look higher at A/B and tuned C, but Tsubasa is a UDP-client-to-UDP-echo packet relay with no SOCKS5, TLS, TUN,
+  TCP stream, or application proxy; Hysteria2 is a complete proxy doing a bulk TCP download. Different workload, stack, packet
+  sizes, pacing and failure semantics: this table is a Tsubasa UDP transport speed reference only.
+- **CPU is workload-inclusive and not directly comparable across rows.** Tsubasa rows are dominated by the FairBench
+  per-datagram generator/receiver/echo harness (~115-133 s/GiB) plus loopback UDP process costs; Hysteria2's bulk TCP
+  harness uses ~4-18 s/GiB. Even the endpoint+shaper subtotal (Tsubasa ~135-185 s/GiB vs Hysteria2 ~24-45 s/GiB) reflects
+  packet-rate relay and small-datagram echo overhead, not an iso-workload protocol efficiency comparison. Windows CPU
+  counters quantize these short windows; the complete process breakdown is in each JSON.
+- **Limits:** one Windows 10 host, n=3 per main cell, tuned FEC block not interleaved with Hysteria2, no WAN path or real
+  hardware shaping, no reverse-loss cell, no IPv6, no FEC tuning sweep beyond `-fec` + pacing, signature `.sig` not
+  cryptographically verified, relay is packet mode only (release warning explicitly says not to judge Tsubasa TCP speed by
+  `tsubasa-client/server`), and no full-stack Tsubasa result exists yet. Raw JSON, console log, driver and analyzer are kept
+  under ignored `tmp/fair/tsubasa-matrix/` and `tmp/fair/`.
+
+### 15.5 Full-stack runner templates (not executed)
+
+Added C#-only, black-box runner JSON templates:
+
+- `examples/tsubasa-udp-relay.{windows-amd64,linux-arm64}.runner.json` (default) and their `.fec.runner.json` variants.
+- `examples/tsubasa-yamabiko-full-stack.linux-arm64.udp.runner.json` and `.faketcp.runner.json`.
+- `examples/tsubasa-yamabiko-full-stack.windows-amd64.udp.runner.json` and `.faketcp.runner.json` (templates only).
+
+Full-stack path: `yamabiko` proxy mode (`mode = "proxy"`, `exits = ["home=127.0.0.1:{proxyPort}"]`, local SOCKS5 on
+`127.0.0.1:{socksPort}`, `transport` UDP or `faketcp-auto`) -> `{proxyPort}` shaped endpoint -> `tsubasa-tun -mode server
+-tun-addr 10.9.0.1/24 -listen 127.0.0.1:{serverPort} -streams -transport udp|auto` (server env `TSUBASA_PASSWORD`) ->
+TUN -> TCP exit target `{exitHost}:{targetPort}`. Passwords are supplied only as per-run environment values; the generated
+`yamabiko.toml` contains no password line. Linux fakeTCP variant requires the server's `-transport auto`; Windows fakeTCP
+additionally needs `WinDivert.dll` and `WinDivert64.sys` beside the executable (not bundled with Tsubasa or yamabiko and
+never committed). TUN server requires root on Linux / Administrator on Windows.
+
+**Checks performed today:** `yamabiko.exe -config <generated TOML> -check` returned exit 0 with environment password;
+`tsubasa-tun.exe -mode server -tun-addr 10.9.0.1/24 -listen 127.0.0.1:<port> -streams -transport udp|auto -check` returned
+exit 0 for both transports. Actual non-Administrator Windows TUN start attempt failed immediately with exact stderr:
+`tsubasa-tun: open TUN (needs root on Linux and FreeBSD, Administrator on Windows): tun: create Wintun adapter "tsub0" (run as Administrator?): Access is denied.`
+No TUN adapter or full-stack process was left behind; no full-stack Tsubasa result exists.
+
+**Netem clarification for UDP tunnel runners:** `--transport-shape tcp-netem` is a historical option name. Its `prio` +
+`u32` filters select IPv4 packets by destination/source server port and carry **no protocol selector**, so UDP packets using
+that port (for example a Tsubasa/yamabiko UDP tunnel) are shaped along with TCP. SOCKS5 and exit-target ports stay direct.
+Inside the netns, `--netem-address <non-loopback-ipv4>` creates the `lfair0` dummy target that `{exitHost}` resolves to; the
+TUN server and its stream exit run in the same netns. Kernel netem softirq CPU is excluded from totals (reported in
+`netem.limitation`), and netem loss uses the kernel PRNG, not `--seed`. A1 Linux validation of TUN-to-dummy-exit routing,
+real TLS/TCP yamabiko setup, and root-required fakeTCP is still pending; do not report these templates as results.
+
+Example Linux/udp runner invocation (not yet run; requires root and ignored arm64 binaries under `tmp/fair/upstream`):
+
+```bash
+sudo dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --arm proxy \
+  --transport-shape tcp-netem --netem-address <non-loopback-ipv4> \
+  --runner tests/Lingran.FairBench/examples/tsubasa-yamabiko-full-stack.linux-arm64.udp.runner.json \
+  --upstream-dir tmp/fair/upstream --bytes-mib 32 --warmup-mib 8 --chunk-kib 64 --seed 1 \
+  --rtt-ms 120 --loss-pct 5 --mbps 100 --queue-kib 1024 --timeout-seconds 150 \
+  --label tsubasa-full-120-5-100-r1 --out tmp/fair/tsubasa-matrix/tsubasa-full-120-5-100-r1.json
+```
+
+For the fakeTCP variant replace `.udp.runner.json` with `.faketcp.runner.json`; both ends require root (Linux) and the
+server uses `-transport auto`. Windows templates document the equivalent Administrator + WinDivert prerequisites; Windows
+has no `tcp-netem` path in FairBench. No full-stack Tsubasa result has been produced on either platform.
+
+### 15.6 Reproduction
+
+```bash
+dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --arm udp-relay \
+  --runner tests/Lingran.FairBench/examples/tsubasa-udp-relay.windows-amd64.fec.runner.json \
+  --upstream-dir tmp/fair/upstream --bytes-mib 32 --warmup-mib 8 --datagram-bytes 1200 \
+  --send-rate-mbps 80 --seed 1 --rtt-ms 120 --loss-pct 5 --mbps 100 --queue-kib 1024 \
+  --timeout-seconds 60 --label tsubasa-C-100-120-5-r1-fec-pace80 \
+  --out tmp/fair/tsubasa-matrix/tsubasa-C-100-120-5-r1-fec-pace80.json
+```
+
+Set `LINGRAN_FAIR_COMMIT` to the tested commit for raw reports. `dotnet test tests/Lingran.FairBench.Tests -c Release`
+now includes datagram-header round-trip/rejection tests and committed Tsubasa relay/full-stack runner parsing tests (15 total).
+All upstream binaries remain outside git; raw results and drivers remain in ignored `tmp/fair/`.
