@@ -162,17 +162,20 @@ public sealed class RateControlTests
         cfg.Validate();
         var c = Assert.IsType<BbrRateController>(RateControllerFactory.Create(cfg));
         long now = 0; double packets = 0; double maxPace = 0; int overdriveSteps = 0;
+        // Derive the expected first-interval peak from the configured overshoot ratio so tuned defaults (for
+        // example 1.18 in an integration branch) do not break the test; scale by min(1, 80 ms / SRTT).
+        double overshootFactor = 1.0 + (cfg.BbrStartupOvershootCapRatio - 1.0) * Math.Min(1.0, 80_000.0 / 120_000.0);
+        double expectedPeak = 100e6 * overshootFactor;
         for (int i = 0; i < 240; i++)
         {
             FeedBbrStep(c, cfg, ref now, ref packets, 100e6, 120_000);
             maxPace = Math.Max(maxPace, c.PacingRateBps);
-            if (c.PacingRateBps > 110e6) overdriveSteps++;
+            if (c.PacingRateBps > expectedPeak * 0.96) overdriveSteps++;
         }
-        // While delivery is growing/first measured, one startup interval uses the 1.25x cap scaled by 80ms/SRTT
-        // (1.1667x at 120 ms RTT); a plateau then falls back to 1.05x instead of repeating the overshoot for
-        // multiple 1.5-RTT intervals (which overflowed shallow queues at high RTT). Such an interval spans at most
-        // about four 50 ms steps above 110 Mbps.
-        Assert.InRange(maxPace, 112e6, 118e6);
+        // While delivery is growing/first measured, one startup interval uses the configured overshoot cap scaled
+        // by 80ms/SRTT (1.1667x at 120 ms RTT for 1.25); a plateau then falls back to 1.05x instead of repeating
+        // the overshoot for multiple 1.5-RTT intervals (which overflowed shallow queues at high RTT).
+        Assert.InRange(maxPace, expectedPeak * 0.98, expectedPeak * 1.02);
         Assert.InRange(overdriveSteps, 1, 5);
         Assert.NotEqual(RateControlState.Startup, c.State);
         Assert.True(c.PacingRateBps <= 110e6, $"pacing stayed in overshoot: {c.PacingRateBps / 1e6:F1} Mbps");

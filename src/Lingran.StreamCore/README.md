@@ -17,7 +17,7 @@ change, and gate evidence still requires a pre-registered A1 run.
   bounded datagram transports and handshake processor adapter.
 - `src/Lingran.StreamCore.Security` — TLS 1.3-only/ALPN `ts1-streamcore/1` layer with explicit roots/EKU/hostname
   validation and in-TLS TS1Q bearer admission; see its own README for scope and tests.
-- `tests/Lingran.StreamCore.Tests` — engine unit/loopback/G5-equivalence/rate-control tests (100 at this branch, including rate-control/weaknet and SendWaiter timer regression tests, adaptive parity/settle/extra-parity/HARQ and BBR delivery-sample regressions, duplicate-repair accounting, plus Linux batch/managed IO-mode cases, bounded batch-retry state-machine tests, forced close-timeout path plus pending ReadAsync/WriteAsync waiter unblocking, REPORT HMAC authentication, SIMD FEC recovery reuse, canonical plan-cache reuse, `LoadPending` block-seal equivalence, bounded `OwnFecBlock` pooling and synchronous-send transport fast-path regressions).
+- `tests/Lingran.StreamCore.Tests` — engine unit/loopback/G5-equivalence/rate-control tests (101 at this branch, including rate-control/weaknet and SendWaiter timer regression tests, adaptive parity/settle/extra-parity/HARQ and BBR delivery-sample regressions, duplicate-repair accounting, plus Linux batch/managed IO-mode cases, bounded batch-retry state-machine tests, forced close-timeout path plus pending ReadAsync/WriteAsync waiter unblocking, REPORT HMAC authentication, SIMD FEC recovery reuse, canonical plan-cache reuse, `LoadPending` block-seal equivalence, bounded `OwnFecBlock` pooling and synchronous-send transport fast-path regressions).
 - `tests/Lingran.StreamCore.Blackbox.Tests` — independent black-box/adversarial QA (32) with `run-qa.ps1`.
 - `tests/Lingran.StreamCore.Carrier.Tests` — carrier tests (46, including the real shared-socket `StreamCoreUdpServer` ↔ `StreamCoreDuplexSession` loopback, bounded per-session outbound queue unit tests for control priority/backpressure/cancellation/close/failure accounting, and a four-session real shared-socket echo test with exact counter conservation).
 - `tests/Lingran.StreamCore.Security.Tests` — security tests (90).
@@ -65,7 +65,11 @@ change, and gate evidence still requires a pre-registered A1 run.
 - Adaptive base parity: `RowsForLossTarget` picks the smallest row count whose `BlockFailureBound` (binomial tail
   P(Binomial(dataCount + parityRows, lossEstimate) > parityRows)) is at most `AdaptiveBlockFailureTarget` (default 0.02),
   capped by `AdaptiveMaxBaseParityRows`. Initial rows use a stricter target (half) and drops need the stricter
-  `target * 0.25` bound, so loss around a threshold does not oscillate rows every block. At SRTT >= 80 ms the 0.5-2%
+  `target * 0.25` bound, so loss around a threshold does not oscillate rows every block. Loss samples are evaluated
+  only after at least `AdaptiveMinDeltaPackets` sequence progress accumulates across reports; the evaluation
+  boundary advances only when a window is actually sampled (steady 5 ms reports at 100 Mbps carry ~8 packets, so
+  resetting per report previously starved adaptation and kept the initial 8 rows on A1 even with zero loss).
+  At SRTT >= 80 ms the 0.5-2%
   loss band keeps at least 4 rows so a 3-row block failure does not add a repair RTT. Only BBR in Startup/Probe
   (`HighRateRegime`) sends `AdaptiveProbeBaseParityRows` (default 1) parity row at zero loss to hedge its bounded
   overdrive; Fate and fixed-rate Brutal pay no probe parity.

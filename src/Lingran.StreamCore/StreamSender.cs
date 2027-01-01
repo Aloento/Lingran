@@ -117,6 +117,7 @@ internal sealed class StreamSender
     private long _blocksSealedPartial;
     private long _endControlBytesSent;
     private long _prevLossLargestSeq;
+    private long _prevLossRecvPackets;
     private int _repairQueueCount;
     private long _repairQueueBytes;
     private long _repairQueueHighWatermarkBytes;
@@ -649,14 +650,20 @@ internal sealed class StreamSender
             }
             _controller.OnSentCounters(nowUs, _sentPackets);
             _controller.OnDeliveryCounters(nowUs, report.ReceivedPackets);
-            if (_cfg.AdaptiveParity && recvPackets >= _prevRecvPackets && (long)report.LargestPacketSeq > _prevLossLargestSeq)
+            if (_cfg.AdaptiveParity && recvPackets >= _prevLossRecvPackets && (long)report.LargestPacketSeq > _prevLossLargestSeq)
             {
                 long deltaL = (long)report.LargestPacketSeq - _prevLossLargestSeq;
                 if (deltaL >= _cfg.AdaptiveMinDeltaPackets)
                 {
-                    long lost = deltaL - (recvPackets - _prevRecvPackets);
+                    // Keep the adaptive loss window anchored at its previous evaluated boundary until enough sequence
+                    // progress accumulated. Resetting it every report made deltaL the per-report packet count (about
+                    // 8 packets at 100 Mbps / 5 ms), so at steady cadence this branch never ran and parity stayed at
+                    // the initial 8 rows forever on A1 even with zero observed loss.
+                    long lost = deltaL - (recvPackets - _prevLossRecvPackets);
                     if (lost < 0) lost = 0;
                     if (lost > deltaL) lost = deltaL;
+                    _prevLossLargestSeq = (long)report.LargestPacketSeq;
+                    _prevLossRecvPackets = recvPackets;
                     double sample = (double)lost / deltaL;
                     _adaptiveLossEwma = ((1.0 - _cfg.AdaptiveLossEwmaAlpha) * _adaptiveLossEwma) + (_cfg.AdaptiveLossEwmaAlpha * sample);
                     _adaptiveBaseRows = _cfg.NextBaseRowsForLoss(_adaptiveLossEwma, _controller.SrttMs, _adaptiveBaseRows);
@@ -668,7 +675,6 @@ internal sealed class StreamSender
             _havePrevReport = true;
             _prevReportTimeUs = nowUs;
             _prevRecvPackets = recvPackets;
-            if ((long)report.LargestPacketSeq > _prevLossLargestSeq) _prevLossLargestSeq = report.LargestPacketSeq;
         }
         if (report.LargestPacketSeq > _lastRttSeq)
         {
@@ -865,6 +871,7 @@ internal sealed class StreamSender
         _prevReportTimeUs = 0;
         _prevRecvPackets = 0;
         _prevLossLargestSeq = 0;
+        _prevLossRecvPackets = 0;
         _lastRttSeq = 0;
         _repairCursor = 0;
         _adaptiveLossEwma = _cfg.AdaptiveInitialLossEstimate;

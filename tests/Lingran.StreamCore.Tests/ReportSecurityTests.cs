@@ -321,4 +321,34 @@ public sealed class ReportSecurityTests
         sender.ProcessReport(190_000, BuildReport(cfg, receiverCtx, 3, 1, 1, 0, 0, 0, partial));
         Assert.Equal(2, sender.ExtraRepairRowsQueued);
     }
+
+    [Fact]
+    public void AdaptiveLossWindowAccumulatesAcrossSteadyCadenceReports()
+    {
+        var cfg = new ProtocolConfig
+        {
+            K = 8, SymbolBytes = 100, BaseParityRows = 4, MaxExtraRepairRows = 2,
+            AdaptiveParity = true, AdaptiveMaxBaseParityRows = 20, AdaptiveInitialLossEstimate = 0.05,
+            AdaptiveLossEwmaAlpha = 0.10, AdaptiveMinDeltaPackets = 4, AdaptiveZeroLossBelow = 0.005,
+            AdaptiveLowLossBelow = 0.02, AdaptiveMidLossBelow = 0.06, AdaptiveHighLossBelow = 0.12,
+            AdaptiveZeroLossPacingMargin = 0.004,
+            WindowBlocks = 512, FlowWindowBytes = 4 << 20, PrequeuePackets = 192, BurstPackets = 128,
+            ReportIntervalMs = 5, MaxReportEntries = 32, InitialRateMbps = 10000, FloorMbps = 100,
+            TailFlushMs = 10, KeepAliveIntervalMs = 1000, WarmupDurationMs = 0,
+            MaxSendBufferBytes = 4 << 20, MaxReceiveBufferBytes = 4 << 20, CloseTimeoutMs = 800,
+            RepairMaxPerReport = 4, RepairBytesPerReport = 8192, RepairBytesPerSecond = 8 << 20,
+        };
+        var (sender, _, _, _, receiverCtx, _, _) = ActiveSender(cfg, 20000);
+        Assert.True(sender.CurrentBaseParityRows > 0);
+        // Each report advances only 2 packets, below AdaptiveMinDeltaPackets=4. The estimator must keep the window
+        // anchored until the threshold is met instead of resetting history every report; otherwise steady 5 ms
+        // reports (about 8 packets each at 100 Mbps) never produce a single zero-loss sample and rows stay at 8.
+        for (uint i = 1; i <= 60; i++)
+        {
+            uint seq = i * 2;
+            sender.ProcessReport(i * 5_000, BuildReport(cfg, receiverCtx, i, seq, seq, 0, 0, 0));
+        }
+        Assert.Equal(0, sender.CurrentBaseParityRows);
+        Assert.True(sender.AdaptiveLossEwma < 0.005, $"ewma={sender.AdaptiveLossEwma}");
+    }
 }
