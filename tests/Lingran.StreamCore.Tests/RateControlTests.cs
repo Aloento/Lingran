@@ -485,7 +485,7 @@ public sealed class RateControlTests
     public void AdaptiveFecUsesBinomialBlockFailureTarget()
     {
         // Pin the original target/initial/alpha so this test checks the binomial selection independent of tuned defaults.
-        var cfg = new ProtocolConfig { AdaptiveBlockFailureTarget = 0.02, AdaptiveInitialLossEstimate = 0.05, AdaptiveLossEwmaAlpha = 0.10 };
+        var cfg = new ProtocolConfig { AdaptiveBlockFailureTarget = 0.02, AdaptiveInitialLossEstimate = 0.05, AdaptiveLossEwmaAlpha = 0.10, AdaptiveMidLossMaxBaseRows = 20 };
         cfg.Validate();
         Assert.Equal(0, cfg.BaseRowsForLoss(0.0));
         Assert.Equal(0, cfg.BaseRowsForLoss(0.004));
@@ -515,13 +515,34 @@ public sealed class RateControlTests
         Assert.Equal(0, cfg.NextBaseRowsForLoss(0.004, 120.0, 4));
         Assert.Equal(8, cfg.NextBaseRowsForLoss(0.05, 120.0, 8));
         Assert.Equal(20, cfg.NextBaseRowsForLoss(0.20, 120.0, 20));
-        var capped = new ProtocolConfig { AdaptiveLowLossMaxBaseRows = 2, AdaptiveBlockFailureTarget = 0.02, AdaptiveInitialLossEstimate = 0.05, AdaptiveLossEwmaAlpha = 0.10 };
+        var capped = new ProtocolConfig { AdaptiveLowLossMaxBaseRows = 2, AdaptiveMidLossMaxBaseRows = 20, AdaptiveBlockFailureTarget = 0.02, AdaptiveInitialLossEstimate = 0.05, AdaptiveLossEwmaAlpha = 0.10 };
         capped.Validate();
         Assert.Equal(2, capped.NextBaseRowsForLoss(0.01, 120.0, 8));
         Assert.Equal(2, capped.NextBaseRowsForLoss(0.015, 20.0, 8));
         Assert.Equal(8, capped.NextBaseRowsForLoss(0.05, 120.0, 8));
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { AdaptiveLowLossMaxBaseRows = 0 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { AdaptiveLowLossMaxBaseRows = 21 }.Validate());
+    }
+
+    [Fact]
+    public void TunedDefaultsCapMidLossParityAtThreeRows()
+    {
+        var cfg = new ProtocolConfig();
+        cfg.Validate();
+        Assert.Equal(1, cfg.NextBaseRowsForLoss(0.01, 20.0, 8));
+        Assert.Equal(1, cfg.NextBaseRowsForLoss(0.01, 120.0, 8));
+        Assert.Equal(2, cfg.NextBaseRowsForLoss(0.02, 120.0, 8));
+        Assert.Equal(3, cfg.NextBaseRowsForLoss(0.05, 20.0, 0));
+        Assert.Equal(3, cfg.NextBaseRowsForLoss(0.05, 120.0, 8));
+        Assert.Equal(3, cfg.NextBaseRowsForLoss(0.059, 20.0, 8));
+        Assert.Equal(3, cfg.NextBaseRowsForLoss(0.05, 120.0, 3));
+        Assert.Equal(3, cfg.NextBaseRowsForLoss(0.07, 120.0, 8));
+        Assert.Equal(0.075, cfg.AdaptiveMidLossBelow);
+        var uncapped = new ProtocolConfig { AdaptiveMidLossMaxBaseRows = 20 };
+        Assert.Equal(4, uncapped.NextBaseRowsForLoss(0.05, 120.0, 0));
+        Assert.True(uncapped.NextBaseRowsForLoss(0.076, 120.0, 0) > 3);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { AdaptiveMidLossMaxBaseRows = 0 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { AdaptiveMidLossMaxBaseRows = 21 }.Validate());
     }
 
     [Fact]

@@ -37,6 +37,7 @@ public static class WeakNetBench
         public int ExtraRepairRows = 8;
         public double InitialLossEstimate = 0.05;
         public int ReportMs = 5;
+        public int MidLossMaxRows = 3;
         public bool LoopDrivenReports = true;
         public double RepairBytesPerSecond = 8 << 20;
         public int RepairBytesPerReport = 8 << 10;
@@ -92,6 +93,7 @@ public static class WeakNetBench
                 case "--extra-repair-rows": o.ExtraRepairRows = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--initial-loss": o.InitialLossEstimate = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--report-ms": o.ReportMs = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--mid-loss-max-rows": o.MidLossMaxRows = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--timer-reports": o.LoopDrivenReports = false; break;
                 case "--repair-bytes-per-second": o.RepairBytesPerSecond = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--repair-bytes-per-report": o.RepairBytesPerReport = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
@@ -146,6 +148,7 @@ public static class WeakNetBench
             MaxExtraRepairRows = o.ExtraRepairRows,
             AdaptiveInitialLossEstimate = adaptive ? o.InitialLossEstimate : 0.05,
             AdaptiveBlockFailureTarget = o.FailureTarget,
+            AdaptiveMidLossMaxBaseRows = o.MidLossMaxRows,
             AdaptiveLossEwmaAlpha = o.LossEwmaAlpha,
             AdaptiveMinDeltaPackets = o.LossMinDeltaPackets,
             AdaptiveProbeBaseParityRows = o.ProbeRows,
@@ -695,7 +698,7 @@ public static class WeakNetBench
             latencyP50Ms = p50,
             latencyP95Ms = p95,
             latencyMaxMs = max,
-            config = new { o.Mode, o.BatchIo, o.LinkMbps, o.RateMbps, o.RttMs, o.LossPct, o.ReverseLossPct, o.BytesMiB, o.WarmupMiB, o.ChunkKiB, o.QueueKiB, o.Parity, o.ParityRows, o.MaxParityRows, o.ExtraRepairRows, o.InitialLossEstimate, o.ReportMs, o.LoopDrivenReports, o.RepairBytesPerSecond, o.RepairBytesPerReport, o.RepairMaxPerReport, o.RepairMinIntervalMs, o.RepairSettleRttFraction, o.FailureTarget, o.LossEwmaAlpha, o.LossMinDeltaPackets, o.ProbeRows, o.FlowWindowRttFactor, o.FlowWindowMinKiB, o.TailFlushMs, o.BurstPackets, o.FloorMbps, o.Seed },
+            config = new { o.Mode, o.BatchIo, o.LinkMbps, o.RateMbps, o.RttMs, o.LossPct, o.ReverseLossPct, o.BytesMiB, o.WarmupMiB, o.ChunkKiB, o.QueueKiB, o.Parity, o.ParityRows, o.MaxParityRows, o.ExtraRepairRows, o.InitialLossEstimate, o.ReportMs, o.MidLossMaxRows, o.LoopDrivenReports, o.RepairBytesPerSecond, o.RepairBytesPerReport, o.RepairMaxPerReport, o.RepairMinIntervalMs, o.RepairSettleRttFraction, o.FailureTarget, o.LossEwmaAlpha, o.LossMinDeltaPackets, o.ProbeRows, o.FlowWindowRttFactor, o.FlowWindowMinKiB, o.TailFlushMs, o.BurstPackets, o.FloorMbps, o.Seed },
             client = clientStats,
             server = serverStats,
             network = networkSnapshot,
