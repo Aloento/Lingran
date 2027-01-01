@@ -497,6 +497,40 @@ public sealed class StreamCoreServerHostTests
         }
     }
 
+    [Fact]
+    public async Task StreamCore_host_binds_udp_and_t1_fallback_on_the_same_numeric_port_and_honors_explicit_disable()
+    {
+        using var workspace = new TestDirectory();
+        (string store, _) = await CreateStoreAsync(workspace);
+        ServerConfig config = HostConfigJson.Parse(StreamCoreDocument(store, 443));
+        var options = new ServerHostOptions { UseEphemeralPortsForTesting = true };
+
+        await using (StreamCoreServerHost enabled = await StreamCoreServerHost.StartAsync(config, options))
+        {
+            Assert.True(enabled.IsTlsTcpFallbackEnabled);
+            Assert.NotNull(enabled.TlsTcpFallbackServer);
+            IPEndPoint? fallback = enabled.TlsTcpFallbackEndpoint;
+            Assert.NotNull(fallback);
+            Assert.NotEqual(0, enabled.TunnelEndpoint.Port);
+            Assert.Equal(enabled.TunnelEndpoint.Address, fallback.Address);
+            Assert.Equal(enabled.TunnelEndpoint.Port, fallback.Port);
+            Assert.NotNull(enabled.GetTlsTcpFallbackStats());
+            using var tcp = new TcpClient();
+            using var connectCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await tcp.ConnectAsync(fallback, connectCts.Token);
+            Assert.True(tcp.Connected);
+        }
+
+        ServerConfig disabledConfig = config with { QuicStream = config.QuicStream! with { TcpFallback = false } };
+        await using (StreamCoreServerHost disabled = await StreamCoreServerHost.StartAsync(disabledConfig, options))
+        {
+            Assert.False(disabled.IsTlsTcpFallbackEnabled);
+            Assert.Null(disabled.TlsTcpFallbackServer);
+            Assert.Null(disabled.TlsTcpFallbackEndpoint);
+            Assert.NotEqual(0, disabled.TunnelEndpoint.Port);
+        }
+    }
+
     private static byte[] RogueDataPacket(StreamCoreSessionId sessionId, byte[] payload)
     {
         byte[] packet = new byte[StreamCoreWire.HeaderBytes + payload.Length];

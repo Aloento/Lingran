@@ -8,6 +8,7 @@ using Lingran.Exit;
 using Lingran.Nodes;
 using Lingran.Policy;
 using Lingran.Config;
+using Lingran.StreamCore.Client;
 using ClientHostType = Lingran.ClientHost.ClientHost;
 
 namespace Lingran.TlsTcp.Tests;
@@ -675,6 +676,101 @@ public sealed class ClientHostFallbackTests
             Task[] pending;
             lock (echoTasks) pending = echoTasks.ToArray();
             try { await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(3)); } catch (Exception) { }
+        }
+    }
+
+    [Fact]
+    public async Task Real_StreamCore_probe_failure_falls_back_to_real_T1_echo_through_ClientHost()
+    {
+        using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
+        await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, T1TestData.RealStreamFactory,
+            flowWindow: 1024 * 1024, maxFlows: 8);
+        using var udpBlackhole = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        udpBlackhole.Bind(new IPEndPoint(IPAddress.Loopback, server.EndPoint.Port));
+        ClientHostNode node = T1TestData.Node(server.EndPoint);
+        ClientHostPlan plan = T1TestData.Plan(node);
+        using ClientHostSecrets secrets = T1TestData.Secrets(server.Token);
+        var primaryOptions = new StreamCoreClientOptions
+        {
+            TrustRoots = [cert.Root],
+            HandshakeTimeout = TimeSpan.FromMilliseconds(350),
+            AdmissionTimeout = TimeSpan.FromMilliseconds(350),
+        };
+        var fallbackOptions = new TlsTcpClientOptions
+        {
+            TrustRoots = [cert.Root],
+            StreamFactory = T1TestData.RealStreamFactory,
+            FlowReceiveWindowBytes = 1024 * 1024,
+            MaxConcurrentFlows = 8,
+            FlowOpenTimeout = TimeSpan.FromSeconds(5),
+        };
+        var compositeOptions = new ClientHostCompositeExitOptions
+        {
+            MaintenanceInterval = TimeSpan.FromMilliseconds(20),
+            InitialProbeDelay = TimeSpan.FromMilliseconds(250),
+            ProbeBackoffMultiplier = 2.0,
+            MaxProbeDelay = TimeSpan.FromSeconds(1),
+            AttemptTimeout = TimeSpan.FromSeconds(1),
+        };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        await using ClientHostType host = StreamCoreTcpFallbackClientHostComposer.CreateHost(
+            plan, T1TestData.CompilePolicy(), secrets, primaryOptions, fallbackOptions, compositeOptions,
+            HostOptions(), out IReadOnlyList<StreamCoreTcpFallbackNodeBinding> bindings);
+        StreamCoreTcpFallbackNodeBinding binding = Assert.Single(bindings);
+        ClientHostCompositeExit composite = binding.Composite;
+        try
+        {
+            await host.StartAsync(timeout.Token);
+            ClientHostStatus status = host.Status;
+            Assert.Equal(ClientHostState.Running, status.State);
+            var exitStatus = Assert.Single(status.Exits);
+            Assert.Equal(ClientRuntimeState.Connected, exitStatus.State);
+            Assert.Equal(ClientCarrierKind.TlsTcp, exitStatus.CurrentCarrier);
+            ClientHostCompositeSnapshot snapshot = composite.GetSnapshot();
+            Assert.False(snapshot.UsingPrimary);
+            Assert.Equal(ClientCarrierKind.TlsTcp, snapshot.ActiveCarrier);
+            Assert.Equal(ClientRuntimeState.Connected, composite.State);
+            Assert.False(composite.IsUdpEnabled);
+            Assert.All(host.Status.Exits, exit => Assert.Equal(ClientCarrierKind.TlsTcp, exit.CurrentCarrier));
+
+            IPEndPoint proxy = host.Status.LocalProxyEndPoint!;
+            await using (NetworkStream stream = (NetworkStream)await SocksConnectAsync(proxy, 1, IPAddress.Parse("203.0.113.10"), 8080, timeout.Token))
+            {
+                byte[] payload = Encoding.ASCII.GetBytes("real-streamcore-probe-failure-to-real-t1-echo");
+                await stream.WriteAsync(payload, timeout.Token);
+                Assert.Equal(payload, await T1TestData.ReadExactlyAsync(stream, payload.Length, timeout.Token));
+                await stream.WriteAsync(Encoding.ASCII.GetBytes("second"), timeout.Token);
+                Assert.Equal("second", Encoding.ASCII.GetString(await T1TestData.ReadExactlyAsync(stream, 6, timeout.Token)));
+            }
+            Assert.True(server.Connector.Calls >= 1);
+
+            using var udpSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            await udpSocket.ConnectAsync(proxy, timeout.Token);
+            NetworkStream udpStream = new(udpSocket, ownsSocket: false);
+            await udpStream.WriteAsync(new byte[] { 5, 1, 0 }, timeout.Token);
+            Assert.Equal(new byte[] { 5, 0 }, await ReadReplyAsync(udpStream, 2, timeout.Token));
+            await udpStream.WriteAsync(new byte[] { 5, 3, 0, 1, 0, 0, 0, 0, 0, 0 }, timeout.Token);
+            byte[] reply = await ReadReplyAsync(udpStream, 10, timeout.Token);
+            Assert.Equal(5, reply[0]); Assert.Equal(7, reply[1]);
+
+            // Background recovery probes keep trying the UDP primary, fail against the black hole, and never
+            // displace the active T1 carrier or replay/migrate the established flow.
+            Assert.True(await T1TestData.WaitUntilAsync(() => composite.GetSnapshot().PrimaryProbeCount >= 1, TimeSpan.FromSeconds(8)));
+            Assert.Equal(ClientRuntimeState.Connected, composite.State);
+            Assert.Equal(ClientCarrierKind.TlsTcp, composite.CarrierKind);
+            Assert.False(composite.GetSnapshot().UsingPrimary);
+            await using (NetworkStream next = (NetworkStream)await SocksConnectAsync(proxy, 1, IPAddress.Parse("203.0.113.11"), 8080, timeout.Token))
+            {
+                byte[] payload = Encoding.ASCII.GetBytes("new-flow-after-recovery-probe");
+                await next.WriteAsync(payload, timeout.Token);
+                Assert.Equal(payload, await T1TestData.ReadExactlyAsync(next, payload.Length, timeout.Token));
+            }
+            Assert.True(server.Connector.Calls >= 2);
+            Assert.Equal(ClientCarrierKind.TlsTcp, Assert.Single(host.Status.Exits).CurrentCarrier);
+        }
+        finally
+        {
+            await host.StopAsync();
         }
     }
 }
