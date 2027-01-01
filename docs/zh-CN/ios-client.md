@@ -12,7 +12,7 @@
 | 纯 C# 规划、配置与生命周期 | `src/Lingran.Mobile.iOS.Core`（`net11.0`） | `IosTunnelPlan` 根据已协商的 L3 OFFER 生成完整或分流 NetworkExtension 设置；`IosL3Configuration`/`IosL3ConfigStore` 与 `IosSecretResolver` 校验共享客户端配置、信任根、中继 endpoint 与凭据文件并构建真实 `L3QuicClientOptions`；`IosTunnelSession`/`IIosTunnelPlatform` 实现启动、停止、重声明、故障清理与启动代次所有权。 |
 | NetworkExtension 数据包隧道扩展 | `src/Lingran.Mobile.iOS.Tunnel`（`net11.0-ios`，`OutputType=Library`，`IsAppExtension=true`） | `LingranTunnelProvider : NEPacketTunnelProvider` 加载 App Group 配置，创建真实 `L3QuicTunClient`（`L3QuicClientSession`），在 CONFIRM 之前应用设置，通过 `PacketTunnelFlowDevice : IL3TunDevice` 桥接 `NEPacketTunnelFlow`，并链接固定版本的静态 MsQuic/OpenSSL 归档。 |
 | Avalonia.iOS 外壳与 VPN 控制器 | `src/Lingran.Mobile.iOS`（`net11.0-ios`，`Avalonia.iOS` 12.2.2） | `AppDelegate : AvaloniaAppDelegate<App>` 启动应用；`App` 以 `IosUiDispatcher` 和共享 `MainWindowViewModel` 调用 `DesktopShellServices.CreateLocal(...)`。`LingranVpnHost` 默认使用生产 `IosVpnProviderController`，它先校验 App Group 配置，再通过 `NETunnelProviderManager`/`NETunnelProviderSession` 启停扩展。 |
-| 托管测试 | `tests/Lingran.Mobile.iOS.Tests`（`net11.0`） | **55** 个 xUnit 测试，覆盖计划、路由校验、协议号、严格配置/密钥加载、完整/分流捕获、Unix 仅属主可读密钥权限，以及不依赖 NetworkExtension 运行时的生命周期/状态所有权（重声明期间停止、陈旧故障清理、启动返回前故障、孤儿客户端释放）。 |
+| 托管测试 | `tests/Lingran.Mobile.iOS.Tests`（`net11.0`） | **58** 个 xUnit 测试，覆盖计划、路由校验、协议号、严格配置/密钥加载、完整/分流捕获、Unix 仅属主可读密钥权限、`IosTunnelBypassGuard` 捕获到旁路标志映射（3 个测试），以及不依赖 NetworkExtension 运行时的生命周期/状态所有权（重声明期间停止、陈旧故障清理、启动返回前故障、孤儿客户端释放）。 |
 
 `Lingran.Mobile.iOS` 与 `Lingran.Mobile.iOS.Tunnel` 均在 `Lingran.Mobile.slnx` 中；应用以 `IsAppExtension=true` 引用扩展，SDK 将 `.appex` 内嵌到应用的 `PlugIns` 目录。bundle id 为 `to.aloen.lingran` 与 `to.aloen.lingran.tunnel`；扩展点是 `com.apple.networkextension.packet-tunnel`，principal class 是 `LingranTunnelProvider`；应用和扩展的 entitlement 均声明 `packet-tunnel-provider` 与 App Group `group.to.aloen.lingran`。
 
@@ -71,6 +71,14 @@
 - **工具链说明：** .NET 11 iOS 工作负载 27.3 要求 Xcode 27.3；`macos-latest` 提供 Xcode 26.6，`xcode-27` 镜像默认选中 27.1，因此任务显式选择 `/Applications/Xcode_27.3.app`。iOS 27 需要 `UIApplicationSceneManifest`（MT7199）；Avalonia.iOS 12.2.2 动态提供场景委托，因此应用 manifest 只声明单场景，不写静态具名配置。模拟器构建以 `EnableCodeSigning=false` 保持未签名；真机/归档构建仍需要真实签名。
 - **仓库守卫（2027-01-01，基于 main `ccdadef5` 的本地合并树）：** 105 个项目（57 个源码、48 个测试：`Lingran.slnx` 98 个中 52 个源码/46 个测试，`Lingran.Mobile.slnx` 7 个中 5 个源码/2 个测试）、19 对双语文档（`check-docs.py` 校验链接、锚点与中英文结构，其 17 项自测通过）、隐私扫描 0 条发现。`android-build` 任务直接构建 Android 项目而非整个移动解决方案，因为解决方案现在也包含 iOS 项目。
 - **尚无新的本地完整代码树测试运行：** 本地本切片只运行了受影响的 iOS 托管套件（55 项）与仓库守卫；CI run `52771984168` 覆盖仓库 CI 矩阵，但本分支不声明新的本地完整桌面/移动/原生测试套件快照。
+
+### 2027-01-01 移动修复回植切片
+
+- 从旧分支 `v1/agent/mobile-l3-next`（`efbe38ee`）回植以下修复，未合并其历史：
+  - 两个 `Info.plist` 均移除 `CFBundleExecutable` 键，使 CompileAppManifest 填入真实可执行文件名（`Lingran.Mobile.iOS`、`Lingran.Mobile.iOS.Tunnel`）；旧分支 CI 证据表明字面量 `$(Executable)` 占位符会让 simctl 以缺少可执行文件为由拒绝应用包。`ios-build` 现断言构建后的两个 plist 值与可执行位；`MobileBrandIdentityTests` 检查源码 plist 不含占位符。
+  - `IosTunnelBypassGuard` 将完整捕获映射为 `IncludeAllNetworks=true`、`ExcludeLocalNetworks=false`、`EnforceRoutes=true`（仅 iOS 16.4+ 应用 EnforceRoutes），分流捕获映射为 `IncludeAllNetworks=false` 且另外两个协议默认值保持不变；`IosVpnProviderController` 把该守卫应用到保存的 `NETunnelProviderProtocol`。新增 3 个托管测试覆盖该映射。
+  - `LingranTunnelProvider` 为每次启动持有 `CancellationTokenSource`（`_startCts`）；`StartTunnel` 把它的令牌传入 `IosTunnelSession.StartAsync`，`StopTunnel` 在排队清理前同步取消，从而关闭 Stop 之后排队的启动进入会话启动的窗口。
+- 本代码树在 Windows 上的本地验证（新 main 基线 `b9d79597`）：`dotnet test tests/Lingran.Mobile.iOS.Tests/Lingran.Mobile.iOS.Tests.csproj -c Release` **58 通过、0 失败、0 跳过**。`dotnet build src/Lingran.Mobile.iOS.Tunnel/Lingran.Mobile.iOS.Tunnel.csproj -t:Compile -c Release -p:RuntimeIdentifier=iossimulator-arm64` 与针对 `src/Lingran.Mobile.iOS/Lingran.Mobile.iOS.csproj` 的同一命令均为 **0 警告、0 错误**，并刷新了 `obj/Release/net11.0-ios/iossimulator-arm64/` 下的托管程序集（Windows 上仅编译源码，不做原生链接，也未运行模拟器/设备）。应用/扩展接线只做了编译检查；托管测试只执行纯 C# 的旁路守卫转换。
 
 ## 尚未验证及后续工作
 

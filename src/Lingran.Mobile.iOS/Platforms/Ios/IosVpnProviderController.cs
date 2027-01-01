@@ -49,11 +49,13 @@ public sealed class IosVpnProviderController : IIosVpnController
         // Fail closed in the app before touching NetworkExtension: the same strict loader the
         // extension uses validates config, trust roots and credentials here. Disposed after use;
         // the extension reads the shared files again in its own process.
+        IosTunnelCapture capture;
         using (IosL3Configuration configuration = await IosL3ConfigStore.LoadAsync(
             IosL3AppGroup.CreatePaths(containerRoot), cancellationToken: cancellationToken).ConfigureAwait(false))
         {
-            _ = configuration.Profile;
+            capture = configuration.Profile.Capture;
         }
+        IosTunnelBypassGuard bypassGuard = IosTunnelBypassGuard.ForCapture(capture);
 
         NETunnelProviderManager manager = await FindManagerAsync(cancellationToken).ConfigureAwait(false);
         await manager.LoadFromPreferencesAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -62,6 +64,13 @@ public sealed class IosVpnProviderController : IIosVpnController
             ProviderBundleIdentifier = ProviderBundleIdentifier,
             ServerAddress = "lingran-l3",
         };
+        // Full capture opts into include-all-networks + enforced routes (no fallback outside the
+        // tunnel); split capture keeps NetworkExtension's split-routing behavior.
+        protocol.IncludeAllNetworks = bypassGuard.IncludeAllNetworks;
+        if (bypassGuard.ExcludeLocalNetworks is bool excludeLocalNetworks)
+            protocol.ExcludeLocalNetworks = excludeLocalNetworks;
+        if (bypassGuard.EnforceRoutes is bool enforceRoutes && OperatingSystem.IsIOSVersionAtLeast(16, 4))
+            protocol.EnforceRoutes = enforceRoutes;
         protocol.ProviderConfiguration = new NSDictionary<NSString, NSObject>(new NSString("l3"), new NSString("v1"));
         manager.ProtocolConfiguration = protocol;
         manager.LocalizedDescription = "Lingran L3";

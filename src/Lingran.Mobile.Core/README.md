@@ -10,4 +10,4 @@ Platform-neutral building blocks shared by the mobile clients (Android and iOS).
 - `Tun/DeferredTunDevice.cs` is the unbound `IL3TunDevice` placeholder: packet access fails closed until one real device is bound; disposal is idempotent and disposes the bound device once.
 - `Tun/PosixTunDevice.cs` exposes an owned POSIX TUN fd (from `VpnService.Builder.establish()` on Android) as the real `Lingran.L3.IL3TunDevice` using libc `poll`/`read`/`write`/`close`; it has not been executed on Android or a real Linux TUN device in this slice.
 
-Tests: `tests/Lingran.Mobile.Core.Tests` has 106 managed tests and 4 native-gated real MsQuic loopback tests (110 passing with `LINGRAN_MSQUIC_INTEGRATION=1`). See [docs/en/android-client.md](../../docs/en/android-client.md) for configuration layout, flow, verified evidence and remaining device blockers.
+Tests: `tests/Lingran.Mobile.Core.Tests` has 110 managed tests and 4 native-gated real MsQuic loopback tests (114 passing with `LINGRAN_MSQUIC_INTEGRATION=1`). See [docs/en/android-client.md](../../docs/en/android-client.md) for configuration layout, flow, verified evidence and remaining device blockers.

@@ -6,8 +6,6 @@
   <string>en</string>
   <key>CFBundleDisplayName</key>
   <string>Lingran</string>
-  <key>CFBundleExecutable</key>
-  <string>$(Executable)</string>
   <key>CFBundleIdentifier</key>
   <string>to.aloen.lingran</string>
   <key>CFBundleInfoDictionaryVersion</key>

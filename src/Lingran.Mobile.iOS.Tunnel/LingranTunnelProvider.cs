@@ -32,6 +32,7 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
     private long _nextSessionId;
     private bool _startReported;
     private IosL3Configuration? _configuration;
+    private CancellationTokenSource? _startCts;
     private IosTunnelStatus _status = new(IosTunnelPhase.Stopped, IosTunnelSession.StoppedMessage);
     private Task _pendingDispose = Task.CompletedTask;
 
@@ -58,6 +59,7 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
     {
         ArgumentNullException.ThrowIfNull(completionHandler);
         Action<NSError> complete = completionHandler;
+        var startCts = new CancellationTokenSource();
         long id = Interlocked.Increment(ref _nextSessionId);
         IosTunnelSession? session = null;
         IosL3Configuration? configuration = null;
@@ -73,17 +75,21 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
                 _session = session;
                 _sessionId = id;
                 _startReported = false;
+                _startCts = startCts;
                 _status = new IosTunnelStatus(IosTunnelPhase.Starting, IosTunnelSession.StartingMessage);
             }
         }
         if (alreadyActive)
         {
+            startCts.Dispose();
             // Never call a NetworkExtension completion handler while holding the provider lock.
             complete(CreateError("A tunnel session is already active in this provider."));
             return;
         }
         _ = Task.Run(async () =>
         {
+            try
+            {
             bool started = false;
             string? errorMessage = null;
             try
@@ -110,7 +116,7 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
                     configuration = loaded;
                     clientFactory = loaded.CreateClient;
                 }
-                await session.StartAsync(clientFactory, CancellationToken.None).ConfigureAwait(false);
+                await session.StartAsync(clientFactory, startCts.Token).ConfigureAwait(false);
                 started = true;
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -214,6 +220,15 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
                 }
             }
             if (cancel) CancelTunnel(CreateError(cancelMessage));
+            }
+            finally
+            {
+                lock (_providerGate)
+                {
+                    if (ReferenceEquals(_startCts, startCts)) _startCts = null;
+                }
+                startCts.Dispose();
+            }
         });
     }
 
@@ -224,6 +239,7 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
         Action complete = completionHandler!;
         IosTunnelSession? session;
         IosL3Configuration? configuration;
+        CancellationTokenSource? startCts;
         Task pendingDispose;
         lock (_providerGate)
         {
@@ -231,6 +247,8 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
             _session = null;
             _sessionId = 0;
             _startReported = false;
+            startCts = _startCts;
+            _startCts = null;
             configuration = _configuration;
             _configuration = null;
             pendingDispose = _pendingDispose;
@@ -238,6 +256,13 @@ public sealed class LingranTunnelProvider : NEPacketTunnelProvider
             {
                 _status = new IosTunnelStatus(IosTunnelPhase.Stopping, "Provider stopped: " + reason);
             }
+        }
+        // Cancel synchronously before queueing cleanup: a StartTunnel task that was adopted but has
+        // not yet entered IosTunnelSession.StartAsync must observe cancellation and never start a new
+        // tunnel after StopTunnel has taken the active session away.
+        if (startCts is not null)
+        {
+            try { startCts.Cancel(); } catch (ObjectDisposedException) { }
         }
         _ = Task.Run(async () =>
         {

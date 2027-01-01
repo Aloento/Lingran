@@ -31,7 +31,6 @@ namespace Lingran.Mobile.Android.Platforms.Android;
     Permission = "android.permission.BIND_VPN_SERVICE",
     ForegroundServiceType = ForegroundService.TypeSpecialUse)]
 [IntentFilter(new[] { "android.net.VpnService" })]
-[MetaData("android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE", Value = "Lingran captures device traffic into its user-space ts1-quic-l3/1 tunnel client.")]
 public sealed class LingranVpnService : VpnService
 {
     public const string ActionStart = "to.aloen.lingran.action.START_VPN";

@@ -4,5 +4,21 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-  <application android:allowBackup="false" android:label="Lingran" android:supportsRtl="true" />
+  <application android:allowBackup="false" android:label="Lingran" android:supportsRtl="true">
+    <!--
+      A hand-written <service> entry replaces the element generated from the C# [Service] /
+      [IntentFilter] attributes on LingranVpnService. Keep every VPN/FGS attribute and the
+      VpnService action here; CI asserts each of them on the built APK manifest.
+    -->
+    <service android:name="to.aloen.lingran.LingranVpnService"
+             android:exported="false"
+             android:permission="android.permission.BIND_VPN_SERVICE"
+             android:foregroundServiceType="specialUse">
+      <intent-filter>
+        <action android:name="android.net.VpnService" />
+      </intent-filter>
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Lingran captures device traffic into its user-space ts1-quic-l3/1 tunnel client." />
+    </service>
+  </application>
 </manifest>

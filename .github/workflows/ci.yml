@@ -560,6 +560,48 @@ jobs:
               print(f"{entry}: {len(data)} bytes sha256={digest} (matches {rid} manifest pin)")
           print(f"APK entries: {len(names)}; managed runtime and pinned MsQuic libraries present; no unpinned libssl/libcrypto entries.")
           PY
+          mkdir -p tmp
+          "$build_tools/aapt2" dump xmltree "$apk" --file AndroidManifest.xml > tmp/manifest-tree.txt
+          python - tmp/manifest-tree.txt <<'PY'
+          import re, sys
+          lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+          services = []
+          for i, line in enumerate(lines):
+              m = re.match(r"^( *)E: service\b", line)
+              if not m:
+                  continue
+              indent = len(m.group(1))
+              block = [line]
+              for nxt in lines[i + 1:]:
+                  lead = len(nxt) - len(nxt.lstrip(" "))
+                  if nxt.strip() and lead <= indent and nxt.lstrip().startswith(("E: ", "A: ")):
+                      break
+                  block.append(nxt)
+              if any('="to.aloen.lingran.LingranVpnService"' in entry for entry in block):
+                  services.append(block)
+          if len(services) != 1:
+              raise SystemExit(f"expected exactly one LingranVpnService element in APK manifest, found {len(services)}")
+          text = "\n".join(services[0])
+          def require(pattern, message):
+              if not re.search(pattern, text):
+                  raise SystemExit(message)
+          require(r':name\([^)]*\)="to\.aloen\.lingran\.LingranVpnService"',
+                  'LingranVpnService element is missing android:name="to.aloen.lingran.LingranVpnService"')
+          require(r':exported\([^)]*\)=false\b',
+                  'LingranVpnService is missing android:exported="false"')
+          require(r':permission\([^)]*\)="android\.permission\.BIND_VPN_SERVICE"',
+                  'LingranVpnService is missing android:permission="android.permission.BIND_VPN_SERVICE"')
+          m = re.search(r":foregroundServiceType\([^)]*\)=(0x[0-9a-fA-F]+|\d+)", text)
+          if not m or (int(m.group(1), 0) & 0x40000000) == 0:
+              raise SystemExit('LingranVpnService is missing android:foregroundServiceType="specialUse" (TypeSpecialUse 0x40000000)')
+          require(r"E: intent-filter\b[\s\S]{0,400}?E: action\b[\s\S]{0,240}?:name\([^)]*\)=\"android\.net\.VpnService\"",
+                  'LingranVpnService is missing <intent-filter><action android:name="android.net.VpnService"/></intent-filter>')
+          require(r"E: property\b[\s\S]{0,400}?android\.app\.PROPERTY_SPECIAL_USE_FGS_SUBTYPE",
+                  'LingranVpnService is missing <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE">')
+          if re.search(r"E: meta-data\b[\s\S]{0,400}?android\.app\.PROPERTY_SPECIAL_USE_FGS_SUBTYPE", text):
+              raise SystemExit("LingranVpnService still declares the specialUse subtype as <meta-data> instead of <property>")
+          print("LingranVpnService manifest verified: exported=false, BIND_VPN_SERVICE permission, foregroundServiceType=specialUse, VpnService intent-filter, specialUse <property> (no <meta-data>).")
+          PY
 
       - name: Package Android preview artifact (debug-signed, not release-signed)
         run: python packaging/release/package_mobile.py --kind android --apk src/Lingran.Mobile.Android/bin/Release/net11.0-android/to.aloen.lingran-Signed.apk --output-dir dist
@@ -710,6 +752,17 @@ jobs:
           test -f "$appex/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app/Info.plist" | grep -Fx "to.aloen.lingran"
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$appex/Info.plist" | grep -Fx "to.aloen.lingran.tunnel"
+          # Do not ship an unexpanded CFBundleExecutable: CompileAppManifest only fills
+          # this key when the source Info.plist omits it, and simctl rejects the bundle
+          # ("missing its bundle executable") when it contains a literal placeholder.
+          app_exec="$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Info.plist")"
+          echo "app CFBundleExecutable: $app_exec"
+          test "$app_exec" = "Lingran.Mobile.iOS"
+          test -x "$app/$app_exec"
+          appex_exec="$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$appex/Info.plist")"
+          echo "appex CFBundleExecutable: $appex_exec"
+          test "$appex_exec" = "Lingran.Mobile.iOS.Tunnel"
+          test -x "$appex/$appex_exec"
           /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$appex/Info.plist" | grep -Fx "com.apple.networkextension.packet-tunnel"
           /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPrincipalClass" "$appex/Info.plist" | grep -Fx "LingranTunnelProvider"
           exe="$appex/Lingran.Mobile.iOS.Tunnel"

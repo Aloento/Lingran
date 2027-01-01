@@ -40,7 +40,23 @@ public sealed class MobileBrandIdentityTests
         XElement application = manifest.Root!.Element("application")!;
         Assert.Equal("Lingran", application.Attribute(android + "label")?.Value);
 
+        // Android 14+ requires the specialUse subtype as a <property> child; a <meta-data>
+        // element is not accepted. The hand-written service replaces the [Service]-generated
+        // element, so every VPN/FGS attribute and the VpnService action must stay explicit.
+        XElement serviceElement = Assert.IsType<XElement>(application.Element("service"));
+        Assert.Equal("to.aloen.lingran.LingranVpnService", serviceElement.Attribute(android + "name")?.Value);
+        Assert.Equal("false", serviceElement.Attribute(android + "exported")?.Value);
+        Assert.Equal("android.permission.BIND_VPN_SERVICE", serviceElement.Attribute(android + "permission")?.Value);
+        Assert.Equal("specialUse", serviceElement.Attribute(android + "foregroundServiceType")?.Value);
+        XElement action = Assert.IsType<XElement>(serviceElement.Element("intent-filter")?.Element("action"));
+        Assert.Equal("android.net.VpnService", action.Attribute(android + "name")?.Value);
+        XElement property = Assert.IsType<XElement>(serviceElement.Element("property"));
+        Assert.Equal("android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE", property.Attribute(android + "name")?.Value);
+        Assert.StartsWith("Lingran ", property.Attribute(android + "value")?.Value, StringComparison.Ordinal);
+        Assert.Null(serviceElement.Element("meta-data"));
+
         string service = Read("src/Lingran.Mobile.Android/Platforms/Android/LingranVpnService.cs");
+        Assert.DoesNotContain("[MetaData(", service, StringComparison.Ordinal);
         Assert.Contains("Name = \"to.aloen.lingran.LingranVpnService\"", service);
         Assert.Contains("public sealed class LingranVpnService : VpnService", service);
         Assert.Contains("ActionStart = \"to.aloen.lingran.action.START_VPN\"", service);
@@ -71,6 +87,9 @@ public sealed class MobileBrandIdentityTests
         Assert.Equal("Lingran", PlistString(appInfo, "CFBundleDisplayName"));
         Assert.Equal("Lingran", PlistString(appInfo, "CFBundleName"));
         Assert.Equal("to.aloen.lingran", PlistString(appInfo, "CFBundleIdentifier"));
+        // CompileAppManifest only fills CFBundleExecutable when the source plist omits it;
+        // shipping a literal $(Executable) placeholder makes simctl reject the app bundle.
+        Assert.DoesNotContain("CFBundleExecutable", Read("src/Lingran.Mobile.iOS/Info.plist"), StringComparison.Ordinal);
 
         XDocument tunnelInfo = Xml("src/Lingran.Mobile.iOS.Tunnel/Info.plist");
         Assert.Equal("Lingran Tunnel", PlistString(tunnelInfo, "CFBundleDisplayName"));
@@ -78,6 +97,7 @@ public sealed class MobileBrandIdentityTests
         Assert.Equal("to.aloen.lingran.tunnel", PlistString(tunnelInfo, "CFBundleIdentifier"));
         Assert.Equal("com.apple.networkextension.packet-tunnel", PlistString(tunnelInfo, "NSExtensionPointIdentifier", "NSExtension"));
         Assert.Equal("LingranTunnelProvider", PlistString(tunnelInfo, "NSExtensionPrincipalClass", "NSExtension"));
+        Assert.DoesNotContain("CFBundleExecutable", Read("src/Lingran.Mobile.iOS.Tunnel/Info.plist"), StringComparison.Ordinal);
 
         foreach (string path in new[] { "src/Lingran.Mobile.iOS/Entitlements.plist", "src/Lingran.Mobile.iOS.Tunnel/Entitlements.plist" })
         {
@@ -91,7 +111,10 @@ public sealed class MobileBrandIdentityTests
         }
 
         Assert.Contains("public const string Identifier = \"group.to.aloen.lingran\"", Read("src/Lingran.Mobile.iOS.Core/IosL3AppGroup.cs"));
-        Assert.Contains("ProviderBundleIdentifier = \"to.aloen.lingran.tunnel\"", Read("src/Lingran.Mobile.iOS/Platforms/Ios/IosVpnProviderController.cs"));
+        string controller = Read("src/Lingran.Mobile.iOS/Platforms/Ios/IosVpnProviderController.cs");
+        Assert.Contains("ProviderBundleIdentifier = \"to.aloen.lingran.tunnel\"", controller);
+        Assert.Contains("IosTunnelBypassGuard.ForCapture(capture)", controller);
+        Assert.Contains("protocol.IncludeAllNetworks = bypassGuard.IncludeAllNetworks", controller);
         Assert.Contains("public static class LingranVpnHost", Read("src/Lingran.Mobile.iOS/Platforms/Ios/LingranVpnHost.cs"));
 
         string provider = Read("src/Lingran.Mobile.iOS.Tunnel/LingranTunnelProvider.cs");
@@ -113,6 +136,8 @@ public sealed class MobileBrandIdentityTests
         Assert.Contains("to.aloen.lingran-Signed.apk", ci);
         Assert.Contains("to.aloen.lingran.tunnel", ci);
         Assert.Contains("LingranTunnelProvider", ci);
+        Assert.Contains("test \"$app_exec\" = \"Lingran.Mobile.iOS\"", ci);
+        Assert.Contains("test \"$appex_exec\" = \"Lingran.Mobile.iOS.Tunnel\"", ci);
         string packaging = Read("packaging/release/package_mobile.py");
         Assert.Contains("Lingran.Mobile.iOS.Tunnel.appex", packaging);
     }
