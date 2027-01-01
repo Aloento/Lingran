@@ -673,7 +673,7 @@ Status: **relay-only reference data and non-executed full-stack runner templates
 to a fixed UDP upstream, but they are **not** a SOCKS5/TCP proxy: the release itself warns that TCP is in packet mode, not
 streams. The complete Tsubasa product path for SOCKS5/TCP needs the companion `yamabiko` client in proxy mode plus a
 `tsubasa-tun -mode server -streams` TUN server; that path needs root (Linux) or Administrator (Windows) and has **not** been
-run by FairBench yet. Relay-only results below are kept separate from the complete-stack comparisons of sections 9-12.
+run by FairBench yet. Relay-only results below are kept separate from the complete-stack comparisons of sections 9-14.
 
 ### 15.1 Provenance, hashes and licence
 
@@ -878,3 +878,138 @@ dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --a
 Set `LINGRAN_FAIR_COMMIT` to the tested commit for raw reports. `dotnet test tests/Lingran.FairBench.Tests -c Release`
 now includes datagram-header round-trip/rejection tests and committed Tsubasa relay/full-stack runner parsing tests (15 total).
 All upstream binaries remain outside git; raw results and drivers remain in ignored `tmp/fair/`.
+## 16. A1 Linux arm64 runbook (prepared 2027-01-01; A1 owned by t1-tls-tcp)
+
+These commands are prepared for the A1 Linux arm64 owner (`t1-tls-tcp`); this branch did not access A1. Keep relay-only
+rows (section 15, `--arm udp-relay`) in a separate table from complete-stack rows. Record binary hashes, runner argv, raw JSON
+and logs for every run; a failed/hung/non-exact run is reported as a failure, not a throughput number.
+
+### 16.1 StreamCoreV1 complete product stack (portable TLS auto on Win10; Linux platform/portable)
+
+Runner variants now committed (all C# FairBench JSON; `multiEndpoint: true`; both binaries accept `{streamcoreRateArgs}`):
+
+- `examples/streamcore-v1.product.windows-amd64.runner.json` — Windows auto (`tlsBackend` omitted; Win10 resolves portable).
+- `examples/streamcore-v1.product.linux-arm64.runner.json` — Linux auto (`tlsBackend` omitted; resolves platform).
+- `examples/streamcore-v1.product.linux-arm64.platform.runner.json` — explicit `"tlsBackend": "platform"` on both sides.
+- `examples/streamcore-v1.product.linux-arm64.portable.runner.json` — explicit `"tlsBackend": "portable"` (pure C# TLS 1.3) on both sides.
+
+Stage Linux arm64 product binaries self-contained into ignored `tmp/fair/streamcore-product-linux/` from a commit that
+contains fe27e207 (portable TLS) and record exe SHA-256s. On A1 the dotnet path is `/home/ubuntu/dotnet-sdk11/dotnet`:
+
+```bash
+dotnet publish src/Lingran.Cli/Lingran.Cli.csproj -c Release -r linux-arm64 --self-contained true \
+  -p:NuGetAudit=false -p:PublishReadyToRun=false -p:DebugType=none -o tmp/fair/streamcore-product-linux/cli
+dotnet publish src/Lingran.ServerHost/Lingran.ServerHost.csproj -c Release -r linux-arm64 --self-contained true \
+  -p:NuGetAudit=false -p:PublishReadyToRun=false -p:DebugType=none -o tmp/fair/streamcore-product-linux/server
+sha256sum tmp/fair/streamcore-product-linux/cli/lingran tmp/fair/streamcore-product-linux/server/Lingran.ServerHost
+```
+
+Default/fate StreamCoreV1 complete-stack command (userspace UDP shaper, `--multi-endpoint` is enabled by the runner;
+the shaper process is counted in CPU):
+
+```bash
+dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --arm proxy \
+  --runner tests/Lingran.FairBench/examples/streamcore-v1.product.linux-arm64.runner.json \
+  --upstream-dir tmp/fair/streamcore-product-linux \
+  --bytes-mib 32 --warmup-mib 8 --chunk-kib 64 --seed 1 \
+  --rtt-ms 20 --loss-pct 0 --mbps 100 --queue-kib 1024 --timeout-seconds 180 \
+  --label scv1-fate-100-20-0-r1 --out tmp/fair/a1-scv1/scv1-fate-100-20-0-r1.json
+```
+
+Tuned rate-control variants: append `--streamcore-rate-control bbr` for BBR, or `--streamcore-rate-control brutal
+--streamcore-rate-mbps <rate>` for a declared fixed rate (for example 90 Mbps inside a 100 Mbps cap; brutal requires a
+finite positive rate). These options require a runner whose args contain `{streamcoreRateArgs}` (all StreamCoreV1 variants
+do); they are rejected for non-StreamCore runners. To test the pure C# backend on Linux swap the runner path to
+`.portable.runner.json`; `.platform.runner.json` is explicit native SslStream. `auto` on Linux resolves platform. Use
+the same cells and alternating arm order as Hysteria2 (A 100/20/0, B 100/120/0, C 100/120/5; 3 reps, seed=rep; keep
+Hysteria2 v2.14.1 `examples/hysteria2.linux-arm64.runner.json` with declared bandwidth and the same UDP shaper). Every
+row must report `valid=true`, exact bytes and matching SHA before comparison. Hysteria2 is a complete stack; raw
+`--arm streamcore` engine diagnostics are never placed in this table.
+
+**Windows StreamCoreV1 complete-stack smoke (this branch, 2027-01-01):** binaries published self-contained win-x64 from
+fe27e207 product sources into ignored `tmp/fair/streamcore-product/` (`lingran.exe` SHA-256
+`81690fbe3f7b4f9defc9273038c96174f047a5039c98e4d026d8595138ae1c43`; `Lingran.ServerHost.exe` SHA-256
+`d9848a60eca7ba8cf80d8bab3b3d8b031fb3b3a973a9a9b3005d486cbef31ce5`). Runner `streamcore-v1.product.windows-amd64.runner.json`,
+100 Mbps shaper, RTT 20 ms, 0% loss, 1 MiB queue, 16 MiB total / 4 MiB warmup, seed 1, 64 KiB chunks, auto backend:
+**`valid=true`, 44.239 Mbps, p95 chunk latency 1808.97 ms, total CPU 84.00 s/GiB** (endpoint 74.67 + shaper 5.33 +
+harness 4.00), 16,777,216/16,777,216 bytes exact, receiver/canonical SHA-256
+`fac9551d34247bcce5ddd3ea59c084218b09cdca7f50afc13d4ee8d80e2e565c`; server log `carrier: StreamCoreV1`, `tls=TLS 1.3`,
+`tlsBackend=auto`, client `exit: edge-a state=Connected carrier=StreamCoreV1 health=Healthy`. `multiEndpoint=true`; shaper
+forward 12,538 packets / 17,657,224 bytes, random loss 0, queue drops 0; reverse 344 packets. Raw JSON: ignored
+`tmp/fair/product-matrix/streamcore-v1-win-auto-smoke.json`. This is **one short smoke proving the complete Windows
+portable-TLS product path works end to end**, not a matrix or gate result; the 44.2 Mbps rate and 1.8 s p95 on 16/4 MiB
+indicate pacing/window warmup costs that need the A1 32/8 MiB repeated measurements to quantify.
+
+### 16.2 Tsubasa v314.72 on A1 (relay-only and complete-stack rows kept separate)
+
+Stage official unmodified Linux arm64 binaries under ignored `tmp/fair/upstream/tsubasa-v314.72/linux-arm64/` and
+`tmp/fair/upstream/yamabiko-v314.72/linux-arm64/` (paths expected by the runners are relative to `--upstream-dir tmp/fair/upstream`;
+archive SHA-256s in section 15.1).
+
+**Relay-only reference (separate table):** `examples/tsubasa-udp-relay.linux-arm64.runner.json` (default) or
+`examples/tsubasa-udp-relay.linux-arm64.fec.runner.json` (`-fec` on both ends):
+
+```bash
+dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --arm udp-relay \
+  --runner tests/Lingran.FairBench/examples/tsubasa-udp-relay.linux-arm64.fec.runner.json \
+  --upstream-dir tmp/fair/upstream --bytes-mib 32 --warmup-mib 8 --datagram-bytes 1200 \
+  --send-rate-mbps 80 --seed 1 --rtt-ms 120 --loss-pct 5 --mbps 100 --queue-kib 1024 \
+  --timeout-seconds 60 --label tsubasa-relay-C-100-120-5-r1 --out tmp/fair/a1-tsubasa/tsubasa-relay-C-100-120-5-r1.json
+```
+
+Use `--send-rate-mbps 90` for the default/FEC paced-90 rows (FEC off fails exact delivery at 5% loss; see section 15), and
+`--send-rate-mbps 80` with `.fec` for the tuned loss-safe variant. This is relay-only UDP echo; never put it in the same
+table as StreamCoreV1/Hysteria2/T1/Xray complete stacks.
+
+**Complete-stack TUN runner (root required; not executed yet):** `examples/tsubasa-yamabiko-full-stack.linux-arm64.udp.runner.json`
+(UDP) or `.faketcp.runner.json` (yamabiko `faketcp-auto`, server `-transport auto`):
+
+```bash
+sudo dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --arm proxy \
+  --transport-shape tcp-netem --netem-address <non-loopback-ipv4> \
+  --runner tests/Lingran.FairBench/examples/tsubasa-yamabiko-full-stack.linux-arm64.udp.runner.json \
+  --upstream-dir tmp/fair/upstream --bytes-mib 32 --warmup-mib 8 --chunk-kib 64 --seed 1 \
+  --rtt-ms 120 --loss-pct 5 --mbps 100 --queue-kib 1024 --timeout-seconds 150 \
+  --label tsubasa-full-C-100-120-5-r1 --out tmp/fair/a1-tsubasa/tsubasa-full-C-100-120-5-r1.json
+```
+
+The server is `tsubasa-tun -mode server -tun-addr 10.9.0.1/24 -listen 127.0.0.1:{serverPort} -streams -transport udp` (or
+`auto` for fakeTCP); yamabiko runs proxy mode on local SOCKS5. `tcp-netem` filters ports without a protocol selector, so
+the UDP tunnel port is shaped. First validate inside the netns that the TUN server can reach `{exitHost}` (the `lfair0`
+dummy from `--netem-address`) and that root can create the TUN device in the namespace; kernel netem softirq CPU is
+excluded from totals and kernel PRNG loss is not `--seed`-controlled. If TUN-to-dummy routing fails, record the exact error
+and do not report a throughput; report the blocker to FairBench owner. Compare only against other complete stacks under
+the same kernel-netem method, with that CPU caveat.
+
+### 16.3 T1 and Xray VLESS/REALITY on A1
+
+- **T1:** `examples/t1.product.linux-arm64.runner.json`, staged T1 product binaries in `tmp/fair/t1-product` (CLI/ServerHost
+  linux-arm64), command in section 12 with `--transport-shape tcp-netem --netem-address <non-loopback-ipv4>`; t1-tls-tcp
+  already ran A1 T1/Xray cells (docs `docs/en/tls-tcp.md`). Keep the same cells and alternating order for any rerun.
+- **Xray VLESS/REALITY:** `examples/xray-vless-reality.linux-arm64.runner.json`, official xray executable under
+  `tmp/fair/upstream/xray-v26.12.31/linux-arm64/xray` (SHA-256 in section 10), command:
+
+```bash
+sudo dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --arm proxy \
+  --transport-shape tcp-netem --netem-address <non-loopback-ipv4> \
+  --runner tests/Lingran.FairBench/examples/xray-vless-reality.linux-arm64.runner.json \
+  --upstream-dir tmp/fair/upstream/xray-v26.12.31 --bytes-mib 32 --warmup-mib 8 --chunk-kib 64 --seed 1 \
+  --rtt-ms 120 --loss-pct 1 --mbps 100 --queue-kib 1024 --timeout-seconds 180 \
+  --label xray-C-100-120-1-r1 --out tmp/fair/a1-xray/xray-C-100-120-1-r1.json
+```
+
+  **REALITY destination caveat:** the runner's REALITY server `dest`/client `serverName` use a public TLS host; FairBench's
+  default isolated netns has no external route/DNS, so Xray REALITY handshake times out there (documented in
+  `docs/en/tls-tcp.md`). The A1 comparison already used a dedicated namespace with veth+NAT/DNS for REALITY destination
+  handshakes and ran FairBench's inner tc commands (payload on loopback; destination handshake unshaped). Use that routed
+  namespace/inner-mode procedure for Xray; do not report an isolated-netns timeout as a protocol throughput failure. T1 and
+  Xray rows are both kernel-netem; keep their CPU totals separate from userspace-UDP-shaper totals.
+
+### 16.4 Suggested order for t1-tls-tcp (A1 owner)
+
+1. StreamCoreV1 complete stack: validate one short 8/2 MiB portable or auto run, then run A/B/C with the same UDP shaper and
+   alternating order against Hysteria2 v2.14.1 for default fate; if valid, add tuned BBR and brutal runs (3 reps, seeds 1-3).
+2. Tsubasa full-stack UDP inside `tcp-netem` netns (validate TUN-to-dummy exit and root inside netns first); then fakeTCP if
+   root and UDP variant pass. Keep Tsubasa relay-only (section 16.2 top) in a separate table.
+3. Reuse the T1/Xray routed-namespace method for any additional T1/Xray rows; do not mix CPU totals across shaping modes.
+4. Save every raw JSON/log under ignored `tmp/fair/a1-*` and return them for the final consolidated report.

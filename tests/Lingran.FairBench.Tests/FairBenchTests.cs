@@ -387,6 +387,47 @@ public sealed class FairBenchTests
     }
 
     [Fact]
+    public void CommittedStreamCoreV1RunnerVariants_SelectExpectedTlsBackendsAndPlatforms()
+    {
+        string bench = LocateBenchDll();
+        string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(bench)!, "..", "..", "..", "..", ".."));
+        string examples = Path.Combine(root, "tests", "Lingran.FairBench", "examples");
+        foreach ((string file, string? expectedBackend, bool windows) in new[]
+        {
+            ("streamcore-v1.product.windows-amd64.runner.json", (string?)null, true),
+            ("streamcore-v1.product.linux-arm64.runner.json", (string?)null, false),
+            ("streamcore-v1.product.linux-arm64.platform.runner.json", "platform", false),
+            ("streamcore-v1.product.linux-arm64.portable.runner.json", "portable", false),
+        })
+        {
+            RunnerSpec spec = RunnerSpec.Load(Path.Combine(examples, file));
+            Assert.True(spec.MultiEndpoint);
+            Assert.Equal(windows ? "cli/lingran.exe" : "cli/lingran", spec.Client.Exe);
+            Assert.Equal(windows ? "server/Lingran.ServerHost.exe" : "server/Lingran.ServerHost", spec.Server.Exe);
+            Assert.Contains("{streamcoreRateArgs}", spec.Server.Args);
+            Assert.Contains("{streamcoreRateArgs}", spec.Client.Args);
+            string serverText = spec.Files.Single(item => item.Path == "{runDir}/server.json").Content;
+            string clientText = spec.Files.Single(item => item.Path == "{runDir}/client.json").Content;
+            using JsonDocument serverJson = JsonDocument.Parse(ResolveConfigPlaceholders(serverText));
+            using JsonDocument clientJson = JsonDocument.Parse(ResolveConfigPlaceholders(clientText));
+            JsonElement serverQuic = serverJson.RootElement.GetProperty("quicStream");
+            JsonElement clientQuic = clientJson.RootElement.GetProperty("quicStream");
+            Assert.Equal("streamCoreV1", serverQuic.GetProperty("profile").GetString());
+            Assert.Equal("streamCoreV1", clientQuic.GetProperty("profile").GetString());
+            if (expectedBackend is null)
+            {
+                Assert.False(serverQuic.TryGetProperty("tlsBackend", out _));
+                Assert.False(clientQuic.TryGetProperty("tlsBackend", out _));
+            }
+            else
+            {
+                Assert.Equal(expectedBackend, serverQuic.GetProperty("tlsBackend").GetString());
+                Assert.Equal(expectedBackend, clientQuic.GetProperty("tlsBackend").GetString());
+            }
+        }
+    }
+
+    [Fact]
     public void CommittedT1ProductRunners_UseTlsTcpProfileAndShapedEndpointPlaceholder()
     {
         string bench = LocateBenchDll();
