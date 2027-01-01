@@ -121,6 +121,19 @@ public interface IStreamCoreSyncSendTransport
     void Send(ReadOnlySpan<byte> datagram);
 }
 
+/// <summary>
+/// Optional synchronous receive fast path for an <see cref="IStreamCoreDatagramTransport"/>. The session receive
+/// thread calls <see cref="Receive"/> instead of ReceiveAsync(...).GetAwaiter().GetResult(); an implementation can
+/// block on a kernel wait or monitor instead of round-tripping each queued datagram through a TaskCompletionSource
+/// and thread-pool continuation. It must copy at most buffer.Length bytes, return one datagram per call, and throw
+/// ObjectDisposedException when closed (including while a caller is blocked). A single receiver may call it while
+/// other threads send or enqueue.
+/// </summary>
+public interface IStreamCoreSyncReceiveTransport
+{
+    int Receive(Span<byte> buffer, CancellationToken cancellationToken);
+}
+
 /// <summary>Parsed wire-v2 header, safe for dispatcher/demux use after TryParsePacketInfo succeeds.</summary>
 public readonly record struct StreamCorePacketInfo(
     byte Version, StreamCorePacketKind Kind, StreamCoreSessionId SessionId, StreamCoreRole Direction,

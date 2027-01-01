@@ -38,7 +38,7 @@ internal delegate int SessionSendBatchDelegate(IPEndPoint remoteEndPoint, IReadO
 /// or fail closed after close; nothing is silently dropped. Close/dispose is idempotent, releases queued buffers, wakes
 /// blocked receivers/senders with <see cref="ObjectDisposedException"/> and makes later calls fail instead of hanging.
 /// </summary>
-public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTransport, IStreamCoreSyncSendTransport
+public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTransport, IStreamCoreSyncSendTransport, IStreamCoreSyncReceiveTransport
 {
     internal delegate ValueTask SessionSendDelegate(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken);
     private const int MaxOutboundBatch = 32;
@@ -81,6 +81,7 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
 
     private bool _closed;
     private int _waiters;
+    private int _blockingWaiters;
     private TaskCompletionSource? _waiterSignal;
     private int _queuedDatagrams;
     private int _queuedBytes;
@@ -227,9 +228,59 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
                 signal = _waiterSignal;
                 _waiterSignal = null;
             }
+            if (_blockingWaiters > 0) Monitor.PulseAll(_gate);
         }
         signal?.TrySetResult();
         return InboundEnqueueResult.Enqueued;
+    }
+
+    /// <summary>Synchronous receive for the session receive thread: blocks on the bounded inbound queue without
+    /// per-datagram TaskCompletionSource/thread-pool wakeups. Still honors the same FIFO, byte accounting and close
+    /// semantics as ReceiveAsync.</summary>
+    public int Receive(Span<byte> buffer, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            InboundItem item = default;
+            bool hasItem = false;
+            lock (_gate)
+            {
+                while (!_closed && _queue.Count == 0)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    _blockingWaiters++;
+                    try { Monitor.Wait(_gate); }
+                    finally { _blockingWaiters--; }
+                }
+                ObjectDisposedException.ThrowIf(_closed, this);
+                if (_queue.Count > 0)
+                {
+                    item = _queue.Dequeue();
+                    _queuedDatagrams--;
+                    _queuedBytes -= item.Length;
+                    hasItem = true;
+                }
+            }
+            if (!hasItem) continue;
+            try
+            {
+                if (buffer.Length < item.Length)
+                {
+                    // Datagram semantics fail closed: never hand a truncated packet to the protocol engine.
+                    Interlocked.Increment(ref _droppedSmallBuffer);
+                    continue;
+                }
+                item.Buffer!.AsSpan(0, item.Length).CopyTo(buffer);
+                Interlocked.Increment(ref _dequeuedDatagrams);
+                Interlocked.Add(ref _dequeuedBytes, item.Length);
+                return item.Length;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(item.Buffer!);
+            }
+        }
     }
 
     public async ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken)
@@ -390,6 +441,7 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
                 _queuedBytes = 0;
                 signal = _waiterSignal;
                 _waiterSignal = null;
+                if (_blockingWaiters > 0) Monitor.PulseAll(_gate);
             }
         }
         signal?.TrySetResult();

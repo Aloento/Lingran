@@ -653,7 +653,11 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             int length;
             try
             {
-                if (_transport is SocketDatagramTransport socketTransport && !socketTransport.LeaveOpen)
+                if (_transport is IStreamCoreSyncReceiveTransport syncReceiveTransport)
+                {
+                    length = syncReceiveTransport.Receive(_recvBuffer, _cts.Token);
+                }
+                else if (_transport is SocketDatagramTransport socketTransport && !socketTransport.LeaveOpen)
                 {
                     length = socketTransport.ReceiveBlocking(_recvBuffer);
                 }
