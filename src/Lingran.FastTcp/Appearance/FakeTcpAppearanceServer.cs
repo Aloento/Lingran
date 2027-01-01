@@ -438,7 +438,7 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
                     var candidate = _packetSink is not null
                         ? new FakeTcpAppearanceSessionTransport(sessionOptions, _packetSink)
                         : new FakeTcpAppearanceSessionTransport(sessionOptions, _sendPacket!);
-                    if (lookKey is not null && !candidate.TryDecodeSegment(packet.Payload.Span, out _))
+                    if (lookKey is not null && !candidate.TryDecodeSegment(packet.Payload.Span, out _, packet.SequenceNumber))
                     {
                         _ = candidate.DisposeAsync();
                         return;
@@ -623,7 +623,7 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
                 byte[] rented = ArrayPool<byte>.Shared.Rent(packet.Payload.Length);
                 try
                 {
-                    looksLikeSession = FakeTcpTlsRecordLook.TryDecodeInto(packet.Payload.Span, lookKey, rented, out int decodedLength, out _)
+                    looksLikeSession = FakeTcpTlsRecordLook.TryDecodeInto(packet.Payload.Span, lookKey, rented, out int decodedLength, out _, packet.SequenceNumber)
                         && LooksLikeStreamCore(rented.AsSpan(0, decodedLength));
                 }
                 finally { ArrayPool<byte>.Shared.Return(rented); }

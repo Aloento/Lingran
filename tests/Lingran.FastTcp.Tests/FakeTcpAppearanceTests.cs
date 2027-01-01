@@ -418,6 +418,39 @@ public sealed class FakeTcpAppearanceTests
         await clientTransport.DisposeAsync();
     }
 
+    [Fact]
+    public void RecordLook_MaskIsBoundToFlowKeyAndSequence_AndRoundTripsGeometryBudgets()
+    {
+        byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
+        byte[] maskKey = FakeTcpTlsRecordLook.DeriveFlowMaskKey(admissionKey, 111, 222, new IPEndPoint(ClientV6, 41000), ServerV6);
+        byte[] payload = new byte[StreamCoreWire.CompactHeaderBytes + FakeTcpStreamCoreGeometry.RecordLookSymbolBytes];
+        RandomNumberGenerator.Fill(payload);
+        payload[0] = (byte)'T'; payload[1] = (byte)'S'; payload[2] = StreamCoreWire.Version3; payload[3] = (byte)StreamCorePacketKind.Data;
+        byte[] first = new byte[FakeTcpTlsRecordLook.GetEncodedLength(payload.Length)];
+        byte[] second = new byte[first.Length];
+        FakeTcpTlsRecordLook.EncodeInto(first, payload, maskKey, 1500, isIpv6: true, tcpTimestamps: false, sequence: 100);
+        FakeTcpTlsRecordLook.EncodeInto(second, payload, maskKey, 1500, isIpv6: true, tcpTimestamps: false, sequence: 101);
+        Assert.NotEqual(first.AsSpan(5, 27).ToArray(), second.AsSpan(5, 27).ToArray());
+        Assert.Equal(payload.AsSpan(27).ToArray(), first.AsSpan(32).ToArray());
+        Assert.Equal(payload.AsSpan(27).ToArray(), second.AsSpan(32).ToArray());
+        byte[] decoded = new byte[payload.Length];
+        Assert.True(FakeTcpTlsRecordLook.TryDecodeInto(first, maskKey, decoded, out int decodedLength, out _, sequence: 100));
+        Assert.Equal(payload.Length, decodedLength);
+        Assert.Equal(payload, decoded);
+        Assert.True(FakeTcpTlsRecordLook.TryDecodeInto(first, maskKey, decoded, out _, out _, sequence: 101));
+        Assert.NotEqual(payload.AsSpan(0, 27).ToArray(), decoded.AsSpan(0, 27).ToArray());
+        Assert.Equal(payload.AsSpan(27).ToArray(), decoded.AsSpan(27).ToArray());
+
+        byte[] timestampPayload = new byte[StreamCoreWire.CompactHeaderBytes + FakeTcpStreamCoreGeometry.RecordLookSymbolBytesWithTimestamps];
+        RandomNumberGenerator.Fill(timestampPayload);
+        byte[] timed = new byte[FakeTcpTlsRecordLook.GetEncodedLength(timestampPayload.Length)];
+        FakeTcpTlsRecordLook.EncodeInto(timed, timestampPayload, maskKey, 1500, isIpv6: true, tcpTimestamps: true, sequence: 777);
+        Assert.Equal(1423, timestampPayload.Length);
+        Assert.True(FakeTcpTlsRecordLook.TryDecodeInto(timed, maskKey, decoded.AsSpan(0, timestampPayload.Length), out int timedLength, out _, sequence: 777));
+        Assert.Equal(timestampPayload.Length, timedLength);
+        Assert.Equal(timestampPayload, decoded.AsSpan(0, timedLength).ToArray());
+    }
+
     private static async Task<(Task<StreamCoreTlsSession> ClientTask, Task<StreamCoreTlsSession> ServerTask, FakeTcpStreamCoreAcceptedSession Accepted)> StartTlsAsync(
         FakeTcpStreamCoreServer server, FakeTcpAppearanceClient client,
         StreamCoreTlsServerOptions serverOptions, StreamCoreTlsClientOptions clientOptions, ushort localPort, CancellationToken cancellationToken)

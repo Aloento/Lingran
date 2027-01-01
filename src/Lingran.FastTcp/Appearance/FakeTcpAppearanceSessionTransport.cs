@@ -105,6 +105,7 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
     private readonly bool _isIpv6;
     private readonly int _ipHeaderLength;
     private readonly byte[]? _recordLookKey;
+    private readonly FakeTcpTlsRecordLook.Masker? _recordLookMasker;
     private readonly object _outboundGate = new();
     private readonly object _sequenceGate = new();
     private readonly Queue<OutboundSlot> _outbound = new();
@@ -150,6 +151,7 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
         _legacySendPacket = legacySendPacket;
         _packetSink = packetSink;
         _recordLookKey = options.TlsRecordLookMaskKey is { } key ? key.ToArray() : null;
+        _recordLookMasker = _recordLookKey is not null ? new FakeTcpTlsRecordLook.Masker(_recordLookKey) : null;
         _sendSequence = unchecked((int)options.InitialSendSequence);
         _acknowledgmentSequence = unchecked((int)options.InitialAcknowledgmentSequence);
         _sendTimestamp = options.InitialSendTimestamp;
@@ -234,7 +236,7 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
             if (encodedLength <= 2048)
             {
                 Span<byte> recordBuffer = stackalloc byte[2048];
-                FakeTcpTlsRecordLook.EncodeInto(recordBuffer, datagram, _recordLookKey, _options.MtuBytes, _isIpv6, _options.EnableTimestamps);
+                FakeTcpTlsRecordLook.EncodeInto(_recordLookMasker!, recordBuffer, datagram, _options.MtuBytes, _isIpv6, _options.EnableTimestamps, sequence);
                 WriteDataPacket(destination, recordBuffer.Slice(0, encodedLength), options.Slice(0, optionsLength), sequence, acknowledgment);
             }
             else
@@ -242,7 +244,7 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
                 byte[] rented = ArrayPool<byte>.Shared.Rent(encodedLength);
                 try
                 {
-                    FakeTcpTlsRecordLook.EncodeInto(rented, datagram, _recordLookKey, _options.MtuBytes, _isIpv6, _options.EnableTimestamps);
+                    FakeTcpTlsRecordLook.EncodeInto(_recordLookMasker!, rented, datagram, _options.MtuBytes, _isIpv6, _options.EnableTimestamps, sequence);
                     WriteDataPacket(destination, rented.AsSpan(0, encodedLength), options.Slice(0, optionsLength), sequence, acknowledgment);
                 }
                 finally { ArrayPool<byte>.Shared.Return(rented); }
@@ -528,16 +530,25 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
     /// Decodes an optional outer TLS record look from TCP payload bytes and returns the inner datagram. When record
     /// look is disabled this copies the TCP payload unchanged. Invalid records are counted and return false.
     /// </summary>
-    public bool TryDecodeSegment(ReadOnlySpan<byte> tcpPayload, out byte[] datagram)
+    public bool TryDecodeSegment(ReadOnlySpan<byte> tcpPayload, out byte[] datagram, uint sequenceNumber = 0)
     {
         if (_recordLookKey is null)
         {
             datagram = tcpPayload.ToArray();
             return true;
         }
-        if (FakeTcpTlsRecordLook.TryDecode(tcpPayload, _recordLookKey, out datagram, out _)) return true;
+        if (tcpPayload.Length > FakeTcpTlsRecordLook.HeaderBytes && _recordLookMasker is not null)
+        {
+            byte[] decoded = new byte[tcpPayload.Length - FakeTcpTlsRecordLook.HeaderBytes];
+            if (FakeTcpTlsRecordLook.TryDecodeInto(_recordLookMasker, tcpPayload, decoded, out _, out _, sequenceNumber))
+            {
+                datagram = decoded;
+                return true;
+            }
+        }
         Interlocked.Increment(ref _rejectedRecordSegments);
         Interlocked.Add(ref _rejectedRecordBytes, tcpPayload.Length);
+        datagram = [];
         return false;
     }
 
@@ -568,7 +579,7 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
             return false;
         }
         byte[] rented = ArrayPool<byte>.Shared.Rent(innerLength);
-        if (!FakeTcpTlsRecordLook.TryDecodeInto(tcpPayload, _recordLookKey, rented, out int decodedLength, out _))
+        if (!FakeTcpTlsRecordLook.TryDecodeInto(_recordLookMasker!, tcpPayload, rented, out int decodedLength, out _, sequenceNumber))
         {
             ArrayPool<byte>.Shared.Return(rented);
             Interlocked.Increment(ref _rejectedRecordSegments);

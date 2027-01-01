@@ -19,11 +19,11 @@ public enum FakeTcpRecordLookError
 
 /// <summary>
 /// Outer TLS application-data record look for fake-TCP appearance payloads. After the TCP handshake, each segment
-/// carries one record shaped like <c>0x17 0x03 0x03 || length u16 || keyed-mask || body</c>. All 27 header bytes of
-/// the inner StreamCore v3 datagram are XOR-masked with a keyed HMAC derived from the admission key, both TCP
-/// initial sequence numbers and the remaining ciphertext body, so passive DPI no longer sees a fixed 'TS' header.
-/// No extra AEAD is added: StreamCore's inner DATA AEAD and TLS 1.3 / TS1Q authentication remain authoritative and
-/// this mask is only an obfuscation look, never a security boundary.
+/// carries one record shaped like <c>0x17 0x03 0x03 || length u16 || keyed-mask || body</c>. The first 27 bytes of
+/// the inner StreamCore v3 datagram are XOR-masked with a ChaCha20 keystream derived from the per-flow mask key
+/// (admission key, both initial sequence numbers and both endpoints) and the segment's TCP sequence number, so
+/// passive DPI no longer sees a fixed 'TS' header. No extra AEAD is added: StreamCore's inner DATA AEAD and TLS 1.3 /
+/// TS1Q authentication remain authoritative and this mask is only an obfuscation look, never a security boundary.
 /// </summary>
 public static class FakeTcpTlsRecordLook
 {
@@ -43,7 +43,7 @@ public static class FakeTcpTlsRecordLook
     public const int MaxDatagramBytesIpv6 = StandardMtuBytes - Ipv6HeaderBytes - TcpHeaderBytes - HeaderBytes;
     /// <summary>Largest StreamCore datagram when TCP timestamps (12 option bytes) are also present at MTU 1500.</summary>
     public const int MaxDatagramBytesIpv6WithTcpTimestamps = StandardMtuBytes - Ipv6HeaderBytes - TcpHeaderBytes - TcpTimestampOptionBytes - HeaderBytes;
-    private static readonly byte[] MaskContext = "lingran fasttcp tls record mask v1"u8.ToArray();
+    private static readonly byte[] MaskStreamContext = "lingran fasttcp tls record mask stream v2"u8.ToArray();
     private static readonly byte[] FlowContext = "lingran fasttcp tls record flow v1"u8.ToArray();
 
     /// <summary>Total TCP payload bytes of the encoded record for a given inner datagram length.</summary>
@@ -95,10 +95,77 @@ public static class FakeTcpTlsRecordLook
         return record;
     }
 
-    /// <summary>Writes one masked record into a reusable destination buffer and returns its exact byte length.</summary>
-    public static int EncodeInto(Span<byte> destination, ReadOnlySpan<byte> datagram, ReadOnlySpan<byte> maskKey, int mtuBytes = StandardMtuBytes, bool isIpv6 = true, bool tcpTimestamps = false)
+    /// <summary>Per-flow ChaCha20 mask keystream keyed by the flow mask key and the TCP sequence number.</summary>
+    internal sealed class Masker : IDisposable
     {
-        if (maskKey.Length < MinimumMaskKeyBytes) throw new ArgumentException("The record-look mask key must be at least 16 bytes.", nameof(maskKey));
+        private const uint NonceDomain0 = 0x4C524654; // "LRFT"
+        private const uint NonceDomain1 = 0x4D41534B; // "MASK"
+        private readonly uint[] _keyWords = new uint[8];
+
+        public Masker(ReadOnlySpan<byte> maskKey)
+        {
+            if (maskKey.Length < MinimumMaskKeyBytes)
+                throw new ArgumentException("The record-look mask key must be at least 16 bytes.", nameof(maskKey));
+            byte[] input = new byte[MaskStreamContext.Length + maskKey.Length];
+            MaskStreamContext.CopyTo(input, 0);
+            maskKey.CopyTo(input.AsSpan(MaskStreamContext.Length));
+            Span<byte> derived = stackalloc byte[32];
+            SHA256.HashData(input, derived);
+            CryptographicOperations.ZeroMemory(input);
+            for (int i = 0; i < 8; i++) _keyWords[i] = BinaryPrimitives.ReadUInt32LittleEndian(derived.Slice(i * 4, 4));
+        }
+
+        public void Apply(Span<byte> payload, uint sequence)
+        {
+            if (payload.Length == 0) return;
+            int masked = Math.Min(MaskedHeaderBytes, payload.Length);
+            uint x0 = 0x61707865, x1 = 0x3320646e, x2 = 0x79622d32, x3 = 0x6b206574;
+            uint x4 = _keyWords[0], x5 = _keyWords[1], x6 = _keyWords[2], x7 = _keyWords[3];
+            uint x8 = _keyWords[4], x9 = _keyWords[5], x10 = _keyWords[6], x11 = _keyWords[7];
+            uint x12 = 0, x13 = NonceDomain0, x14 = NonceDomain1, x15 = sequence;
+            uint w0 = x0, w1 = x1, w2 = x2, w3 = x3, w4 = x4, w5 = x5, w6 = x6, w7 = x7;
+            uint w8 = x8, w9 = x9, w10 = x10, w11 = x11, w12 = x12, w13 = x13, w14 = x14, w15 = x15;
+            for (int round = 0; round < 10; round++)
+            {
+                QuarterRound(ref w0, ref w4, ref w8, ref w12);
+                QuarterRound(ref w1, ref w5, ref w9, ref w13);
+                QuarterRound(ref w2, ref w6, ref w10, ref w14);
+                QuarterRound(ref w3, ref w7, ref w11, ref w15);
+                QuarterRound(ref w0, ref w5, ref w10, ref w15);
+                QuarterRound(ref w1, ref w6, ref w11, ref w12);
+                QuarterRound(ref w2, ref w7, ref w8, ref w13);
+                QuarterRound(ref w3, ref w4, ref w9, ref w14);
+            }
+            Span<uint> words = stackalloc uint[16]
+            {
+                w0 + x0, w1 + x1, w2 + x2, w3 + x3, w4 + x4, w5 + x5, w6 + x6, w7 + x7,
+                w8 + x8, w9 + x9, w10 + x10, w11 + x11, w12 + x12, w13 + x13, w14 + x14, w15 + x15,
+            };
+            Span<byte> stream = stackalloc byte[64];
+            for (int i = 0; i < 16; i++) BinaryPrimitives.WriteUInt32LittleEndian(stream.Slice(i * 4, 4), words[i]);
+            for (int index = 0; index < masked; index++) payload[index] ^= stream[index];
+        }
+
+        public void Dispose() { }
+
+        private static void QuarterRound(ref uint a, ref uint b, ref uint c, ref uint d)
+        {
+            a += b; d ^= a; d = (d << 16) | (d >> 16);
+            c += d; b ^= c; b = (b << 12) | (b >> 20);
+            a += b; d ^= a; d = (d << 8) | (d >> 24);
+            c += d; b ^= c; b = (b << 7) | (b >> 25);
+        }
+    }
+
+    /// <summary>Writes one masked record into a reusable destination buffer and returns its exact byte length.</summary>
+    public static int EncodeInto(Span<byte> destination, ReadOnlySpan<byte> datagram, ReadOnlySpan<byte> maskKey, int mtuBytes = StandardMtuBytes, bool isIpv6 = true, bool tcpTimestamps = false, uint sequence = 0)
+    {
+        using var masker = new Masker(maskKey);
+        return EncodeInto(masker, destination, datagram, mtuBytes, isIpv6, tcpTimestamps, sequence);
+    }
+
+    internal static int EncodeInto(Masker masker, Span<byte> destination, ReadOnlySpan<byte> datagram, int mtuBytes, bool isIpv6, bool tcpTimestamps, uint sequence)
+    {
         if (datagram.Length is < 1 or > MaximumPlaintextBytes) throw new ArgumentOutOfRangeException(nameof(datagram));
         int max = GetMaxDatagramBytes(mtuBytes, isIpv6, tcpTimestamps);
         if (datagram.Length > max)
@@ -110,7 +177,7 @@ public static class FakeTcpTlsRecordLook
         destination[2] = LegacyVersionMinor;
         BinaryPrimitives.WriteUInt16BigEndian(destination.Slice(3, 2), (ushort)datagram.Length);
         datagram.CopyTo(destination.Slice(HeaderBytes));
-        ApplyMask(destination.Slice(HeaderBytes, datagram.Length), maskKey);
+        masker.Apply(destination.Slice(HeaderBytes, datagram.Length), sequence);
         return length;
     }
 
@@ -126,13 +193,26 @@ public static class FakeTcpTlsRecordLook
     }
 
     /// <summary>Validates and unwraps one record into a caller-owned destination, avoiding a per-packet allocation.</summary>
-    public static bool TryDecodeInto(ReadOnlySpan<byte> record, ReadOnlySpan<byte> maskKey, Span<byte> destination, out int datagramLength, out FakeTcpRecordLookError error)
+    public static bool TryDecodeInto(ReadOnlySpan<byte> record, ReadOnlySpan<byte> maskKey, Span<byte> destination, out int datagramLength, out FakeTcpRecordLookError error, uint sequence = 0)
     {
         datagramLength = 0;
         if (!TryValidate(record, maskKey, out int length, out error)) return false;
-        if (destination.Length < length) { error = FakeTcpRecordLookError.LengthMismatch; return false; }
+        using var masker = new Masker(maskKey);
+        return TryDecodeInto(masker, record, destination, length, out datagramLength, out error, sequence);
+    }
+
+    internal static bool TryDecodeInto(Masker masker, ReadOnlySpan<byte> record, Span<byte> destination, out int datagramLength, out FakeTcpRecordLookError error, uint sequence)
+    {
+        datagramLength = 0;
+        if (!TryValidateRecord(record, out int length, out error)) return false;
+        return TryDecodeInto(masker, record, destination, length, out datagramLength, out error, sequence);
+    }
+
+    private static bool TryDecodeInto(Masker masker, ReadOnlySpan<byte> record, Span<byte> destination, int length, out int datagramLength, out FakeTcpRecordLookError error, uint sequence)
+    {
+        if (destination.Length < length) { datagramLength = 0; error = FakeTcpRecordLookError.LengthMismatch; return false; }
         record.Slice(HeaderBytes, length).CopyTo(destination);
-        ApplyMask(destination.Slice(0, length), maskKey);
+        masker.Apply(destination.Slice(0, length), sequence);
         datagramLength = length;
         error = FakeTcpRecordLookError.None;
         return true;
@@ -142,6 +222,12 @@ public static class FakeTcpTlsRecordLook
     {
         length = 0;
         if (maskKey.Length < MinimumMaskKeyBytes) { error = FakeTcpRecordLookError.InvalidMaskKey; return false; }
+        return TryValidateRecord(record, out length, out error);
+    }
+
+    private static bool TryValidateRecord(ReadOnlySpan<byte> record, out int length, out FakeTcpRecordLookError error)
+    {
+        length = 0;
         if (record.Length < HeaderBytes) { error = FakeTcpRecordLookError.TooShort; return false; }
         if (record[0] != ApplicationData) { error = FakeTcpRecordLookError.NotApplicationData; return false; }
         if (record[1] != LegacyVersionMajor || record[2] != LegacyVersionMinor) { error = FakeTcpRecordLookError.UnsupportedVersion; return false; }
@@ -153,35 +239,4 @@ public static class FakeTcpTlsRecordLook
         return true;
     }
 
-    private static void ApplyMask(Span<byte> payload, ReadOnlySpan<byte> maskKey)
-    {
-        if (payload.Length == 0) return;
-        int masked = Math.Min(MaskedHeaderBytes, payload.Length);
-        int bodyStart = masked;
-        int inputLength = MaskContext.Length + (payload.Length - bodyStart);
-        Span<byte> stackInput = stackalloc byte[2048];
-        byte[]? rented = null;
-        Span<byte> macInput = stackInput;
-        if (inputLength > stackInput.Length)
-        {
-            rented = ArrayPool<byte>.Shared.Rent(inputLength);
-            macInput = rented;
-        }
-        else
-        {
-            macInput = stackInput.Slice(0, inputLength);
-        }
-        try
-        {
-            MaskContext.CopyTo(macInput);
-            payload.Slice(bodyStart).CopyTo(macInput.Slice(MaskContext.Length));
-            Span<byte> mac = stackalloc byte[32];
-            HMACSHA256.HashData(maskKey, macInput, mac);
-            for (int index = 0; index < masked; index++) payload[index] ^= mac[index];
-        }
-        finally
-        {
-            if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
-        }
-    }
 }
