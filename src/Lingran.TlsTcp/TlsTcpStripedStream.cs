@@ -148,7 +148,6 @@ internal sealed class TlsTcpStripedStream : Stream
         public long Sequence;
         public required byte[] Frame;
         public int Length;
-        public readonly TaskCompletionSource Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
     private readonly record struct InboundChunk(byte[] Buffer, int Length);
 
@@ -158,10 +157,10 @@ internal sealed class TlsTcpStripedStream : Stream
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly object _gate = new();
     private readonly Dictionary<long, InboundChunk> _reorder = new();
-    private readonly List<OutboundChunk> _inflight = new();
     private readonly Channel<InboundChunk> _delivery = Channel.CreateUnbounded<InboundChunk>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly Channel<byte> _space = Channel.CreateUnbounded<byte>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
-    private readonly Task[] _loops;
+    private readonly Task[] _writerLoops;
+    private readonly Task[] _readerLoops;
     private long _nextSequence;
     private long _nextDeliverSequence;
     private int _nextCarrier;
@@ -177,13 +176,15 @@ internal sealed class TlsTcpStripedStream : Stream
         if (carriers.Count == 0) throw new ArgumentException("At least one carrier is required.", nameof(carriers));
         _carriers = carriers.Select(static c => new Carrier { Stream = c.Stream, Release = c.Release }).ToArray();
         _onDispose = onDispose;
-        var loops = new List<Task>(_carriers.Length * 2);
+        var writers = new List<Task>(_carriers.Length);
+        var readers = new List<Task>(_carriers.Length);
         foreach (Carrier carrier in _carriers)
         {
-            loops.Add(RunWriterAsync(carrier, _cts.Token));
-            loops.Add(RunReaderAsync(carrier, _cts.Token));
+            writers.Add(RunWriterAsync(carrier, _cts.Token));
+            readers.Add(RunReaderAsync(carrier, _cts.Token));
         }
-        _loops = loops.ToArray();
+        _writerLoops = writers.ToArray();
+        _readerLoops = readers.ToArray();
     }
 
     public int CarrierCount => _carriers.Length;
@@ -207,11 +208,9 @@ internal sealed class TlsTcpStripedStream : Stream
                     try
                     {
                         await carrier.Stream.WriteAsync(chunk.Frame.AsMemory(0, chunk.Length), token).ConfigureAwait(false);
-                        chunk.Completion.TrySetResult();
                     }
-                    catch (Exception exception)
+                    catch (Exception)
                     {
-                        chunk.Completion.TrySetException(exception);
                         throw;
                     }
                 }
@@ -308,31 +307,18 @@ internal sealed class TlsTcpStripedStream : Stream
             {
                 // Single-chunk fast path: every DATA frame written by the mux is already sized to fit here.
                 OutboundChunk chunk = CreateChunk(buffer);
-                lock (_gate) _inflight.Add(chunk);
                 await EnqueueAsync(chunk, cancellationToken).ConfigureAwait(false);
-                await chunk.Completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-                lock (_gate) _inflight.Remove(chunk);
             }
             else
             {
                 int offset = 0;
-                var chunks = new List<OutboundChunk>();
                 while (offset < buffer.Length)
                 {
                     ThrowIfFaulted();
                     int take = Math.Min(MaxChunkPayload, buffer.Length - offset);
                     OutboundChunk chunk = CreateChunk(buffer.Slice(offset, take));
                     offset += take;
-                    lock (_gate) _inflight.Add(chunk);
-                    chunks.Add(chunk);
                     await EnqueueAsync(chunk, cancellationToken).ConfigureAwait(false);
-                }
-                var pending = new Task[chunks.Count];
-                for (int i = 0; i < pending.Length; i++) pending[i] = chunks[i].Completion.Task;
-                await Task.WhenAll(pending).WaitAsync(cancellationToken).ConfigureAwait(false);
-                lock (_gate)
-                {
-                    foreach (OutboundChunk chunk in chunks) _inflight.Remove(chunk);
                 }
             }
         }
@@ -386,7 +372,6 @@ internal sealed class TlsTcpStripedStream : Stream
     private void Fault(Exception exception)
     {
         bool first = false;
-        List<OutboundChunk> pending;
         lock (_gate)
         {
             if (_fault is null && Volatile.Read(ref _disposed) == 0)
@@ -394,12 +379,9 @@ internal sealed class TlsTcpStripedStream : Stream
                 _fault = exception;
                 first = true;
             }
-            pending = _inflight.ToList();
-            _inflight.Clear();
             _delivery.Writer.TryComplete();
             _space.Writer.TryComplete();
         }
-        foreach (OutboundChunk chunk in pending) chunk.Completion.TrySetException(exception);
         if (!first) return;
         try { _cts.Cancel(); } catch (ObjectDisposedException) { }
         foreach (Carrier carrier in _carriers)
@@ -464,21 +446,20 @@ internal sealed class TlsTcpStripedStream : Stream
     private void Shutdown()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        List<OutboundChunk> pending;
         lock (_gate)
         {
-            pending = _inflight.ToList();
-            _inflight.Clear();
             _delivery.Writer.TryComplete();
             _space.Writer.TryComplete();
         }
-        foreach (OutboundChunk chunk in pending) chunk.Completion.TrySetException(new IOException("The striped TLS transport was closed."));
-        try { _cts.Cancel(); } catch (ObjectDisposedException) { }
         foreach (Carrier carrier in _carriers)
         {
             Volatile.Write(ref carrier.Alive, 0);
             carrier.Queue.Writer.TryComplete();
         }
+        // Graceful drain: let carrier writers push already-enqueued records to their sockets before closing, so
+        // final control bytes (for example an admission rejection or FIN) are not dropped by an immediate shutdown.
+        try { Task.WhenAll(_writerLoops).Wait(TimeSpan.FromMilliseconds(250)); } catch (Exception) { }
+        try { _cts.Cancel(); } catch (ObjectDisposedException) { }
         CleanupCarriers();
     }
 
@@ -491,7 +472,7 @@ internal sealed class TlsTcpStripedStream : Stream
     public override async ValueTask DisposeAsync()
     {
         Shutdown();
-        try { await Task.WhenAll(_loops).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch (Exception) { }
+        try { await Task.WhenAll(_readerLoops).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch (Exception) { }
         _cts.Dispose();
         GC.SuppressFinalize(this);
     }
