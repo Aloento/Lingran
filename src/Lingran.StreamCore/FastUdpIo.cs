@@ -1,7 +1,81 @@
+using System.Diagnostics;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 
 namespace Lingran.StreamCore;
+
+/// <summary>Thrown when a batched send could not deliver every requested datagram. DatagramsSent is the exact
+/// successfully handed-to-kernel prefix so callers can account for partial progress.</summary>
+internal sealed class BatchSendException : IOException
+{
+    public int DatagramsSent { get; }
+    public bool TimedOut { get; }
+    public bool Aborted { get; }
+
+    public BatchSendException(string message, int datagramsSent, bool timedOut, bool aborted, Exception? inner = null)
+        : base(message, inner)
+    {
+        DatagramsSent = datagramsSent;
+        TimedOut = timedOut;
+        Aborted = aborted;
+    }
+}
+
+/// <summary>Platform-independent bounded retry state machine for LinuxUdpBatchSocket.SendBatch. Kept separate
+/// so partial progress, EINTR/EAGAIN/ENOBUFS, timeout and stop-abort paths are unit-testable without a Linux socket.</summary>
+internal static class LinuxBatchSendCore
+{
+    public const int DefaultMaxBackpressureRetries = 256;
+    public const int DefaultTimeoutMs = 50;
+
+    public static int Send(int count, Func<int, int, (int Sent, int Errno)> attempt, Func<bool>? shouldStop,
+        long startTicks, Func<long> nowTicks, long frequency, int maxBackpressureRetries, int timeoutMs, Action<int> wait)
+    {
+        if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
+        if (maxBackpressureRetries < 0) throw new ArgumentOutOfRangeException(nameof(maxBackpressureRetries));
+        if (timeoutMs < 0) throw new ArgumentOutOfRangeException(nameof(timeoutMs));
+        if (frequency <= 0) throw new ArgumentOutOfRangeException(nameof(frequency));
+        int offset = 0;
+        int retries = 0;
+        while (offset < count)
+        {
+            if (shouldStop is not null && shouldStop())
+                throw new BatchSendException($"sendmmsg aborted by session stop after sending {offset}/{count} datagrams.", offset, timedOut: false, aborted: true);
+            (int n, int errno) = attempt(offset, count - offset);
+            if (n > 0)
+            {
+                offset += Math.Min(n, count - offset);
+                continue;
+            }
+            if (n == 0)
+                throw new BatchSendException($"sendmmsg returned 0 after sending {offset}/{count} datagrams.", offset, timedOut: false, aborted: false);
+            if (errno == LinuxUdp.EINTR) continue;
+            if (errno == LinuxUdp.EAGAIN || errno == LinuxUdp.ENOBUFS)
+            {
+                retries++;
+                double elapsedMs = (nowTicks() - startTicks) * 1000.0 / frequency;
+                if (retries > maxBackpressureRetries || elapsedMs >= timeoutMs)
+                    throw new BatchSendException($"sendmmsg backpressure timeout after {retries} retries and {elapsedMs:F1} ms; sent {offset}/{count} datagrams.", offset, timedOut: true, aborted: false);
+                wait(retries);
+                continue;
+            }
+            throw new BatchSendException($"sendmmsg failed: errno={errno} ({Marshal.GetPInvokeErrorMessage(errno)}) after sending {offset}/{count} datagrams.", offset, timedOut: false, aborted: false);
+        }
+        return offset;
+    }
+}
+
+/// <summary>Maps actual batch-send progress to cell-complete session statistics: slot order is data/parity/repair
+/// packets first, then an optional report, then an optional keepalive.</summary>
+internal static class BatchSendAccounting
+{
+    public static (int DatagramsSent, int ReportsSent) FromProgress(int totalSlots, int datagramsSent, int packetCount, bool reportIncluded)
+    {
+        int actual = Math.Clamp(datagramsSent, 0, Math.Max(0, totalSlots));
+        int reports = reportIncluded && actual > packetCount ? 1 : 0;
+        return (actual, reports);
+    }
+}
 
 internal static unsafe class LinuxUdp
 {
@@ -78,6 +152,9 @@ internal sealed unsafe class LinuxUdpBatchSocket : IDisposable
         _socket = socket;
         _fd = (int)socket.Handle;
         if (_fd < 0) throw new InvalidOperationException("Socket handle is not an open file descriptor.");
+        // Non-blocking sendmmsg makes backpressure an EAGAIN handled by the bounded/cancellable retry loop
+        // below instead of an uninterruptible kernel wait. Receives already use MSG_DONTWAIT.
+        socket.Blocking = false;
         _maxBatch = maxBatch;
         _sendSlotBytes = sendSlotBytes;
         _recvSlotBytes = recvSlotBytes;
@@ -166,32 +243,32 @@ internal sealed unsafe class LinuxUdpBatchSocket : IDisposable
 
     public int LengthAt(int index) => _lengths[index];
 
-    /// <summary>Sends the first count slots built by SendSlot. Handles partial sendmmsg counts, EINTR, and transient EAGAIN/ENOBUFS.</summary>
-    public void SendBatch(int count)
+    /// <summary>Sends the first count slots built by SendSlot. Returns the number of datagrams sent (equal to count on
+    /// success). Handles partial sendmmsg counts and EINTR; transient EAGAIN/ENOBUFS retries are bounded by both a retry
+    /// count and a wall-clock timeout, and stop requests abort promptly. On failure throws BatchSendException with the
+    /// exact successfully sent prefix.</summary>
+    public int SendBatch(int count, Func<bool>? shouldStop = null, int maxBackpressureRetries = LinuxBatchSendCore.DefaultMaxBackpressureRetries, int timeoutMs = LinuxBatchSendCore.DefaultTimeoutMs)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(LinuxUdpBatchSocket));
         if (count < 0 || count > _maxBatch) throw new ArgumentOutOfRangeException(nameof(count));
-        int offset = 0;
-        while (offset < count)
-        {
-            int n = LinuxUdp.Sendmmsg(_fd, _sendVec + offset, (uint)(count - offset), 0);
-            SendmmsgCalls++;
-            if (n > 0)
+        if (count == 0) return 0;
+        long startTicks = Stopwatch.GetTimestamp();
+        long frequency = Stopwatch.Frequency;
+        return LinuxBatchSendCore.Send(count,
+            (offset, remaining) =>
             {
-                if (n < count - offset) PartialSends++;
-                offset += n;
-                continue;
-            }
-            int errno = Marshal.GetLastPInvokeError();
-            if (n < 0 && errno == LinuxUdp.EINTR) continue;
-            if (n < 0 && (errno == LinuxUdp.EAGAIN || errno == LinuxUdp.ENOBUFS))
+                int n = LinuxUdp.Sendmmsg(_fd, _sendVec + offset, (uint)remaining, 0);
+                SendmmsgCalls++;
+                if (n > 0 && n < remaining) PartialSends++;
+                return (n, n < 0 ? Marshal.GetLastPInvokeError() : 0);
+            },
+            shouldStop, startTicks, () => Stopwatch.GetTimestamp(), frequency, maxBackpressureRetries, timeoutMs,
+            retry =>
             {
-                Thread.SpinWait(32);
-                continue;
-            }
-            if (n == 0) throw new IOException("sendmmsg returned 0 before all datagrams were sent.");
-            throw new IOException("sendmmsg failed: errno=" + errno + " (" + Marshal.GetPInvokeErrorMessage(errno) + ")");
-        }
+                if (retry <= 8) Thread.SpinWait(32);
+                else if ((retry & 31) == 0) Thread.Sleep(0);
+                else Thread.SpinWait(16);
+            });
     }
 
     /// <summary>Non-blocking receive batch into the internal pinned-native receive slots. Returns 0 when empty (EAGAIN).</summary>

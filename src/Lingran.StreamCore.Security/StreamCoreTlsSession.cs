@@ -25,7 +25,8 @@ public sealed class StreamCoreTlsSession : IAsyncDisposable, IDisposable
         CancellationTokenSource lifetimeCts,
         SslProtocols protocol,
         SslApplicationProtocol alpn,
-        BearerTokenIdentity? identity)
+        BearerTokenIdentity? identity,
+        bool reportAuthenticationEnabled = false)
     {
         _sslStream = sslStream;
         _carrier = carrier;
@@ -33,6 +34,7 @@ public sealed class StreamCoreTlsSession : IAsyncDisposable, IDisposable
         SslProtocol = protocol;
         NegotiatedApplicationProtocol = alpn;
         Identity = identity;
+        ReportAuthenticationEnabled = reportAuthenticationEnabled;
     }
 
     /// <summary>The authenticated SslStream carrying encrypted application bytes.</summary>
@@ -49,6 +51,11 @@ public sealed class StreamCoreTlsSession : IAsyncDisposable, IDisposable
 
     /// <summary>Server-side authenticated bearer identity; null for a client session.</summary>
     public BearerTokenIdentity? Identity { get; }
+
+    /// <summary>True when this TLS session negotiated the post-TS1Q control-plane key and enabled HMAC authentication
+    /// for StreamCore REPORT frames. Always true for StreamCoreDuplexSession-backed sessions; false for standalone
+    /// stream/carrier authentication that has no StreamCore data plane attached.</summary>
+    public bool ReportAuthenticationEnabled { get; }
 
     /// <summary>True until the session is disposed.</summary>
     public bool IsAuthenticated => Volatile.Read(ref _disposed) == 0;

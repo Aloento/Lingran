@@ -63,6 +63,8 @@ public sealed class ProtocolConfig
     public int RepairBytesPerSecond { get; init; } = 8 << 20;
     public int MaxDataRepairsBeforeParity { get; init; } = 4;
     public int CloseTimeoutMs { get; init; } = 2000;
+    /// <summary>Use Linux sendmmsg/recvmmsg batching for owned connected UDP sockets when the native ABI is available; otherwise fall back to managed per-datagram socket calls.</summary>
+    public bool EnableLinuxBatchIo { get; init; } = true;
 
     public int TotalParityRows => (AdaptiveParity ? AdaptiveMaxBaseParityRows : BaseParityRows) + MaxExtraRepairRows;
     public int InitialBaseParityRows => AdaptiveParity ? BaseRowsForLoss(AdaptiveInitialLossEstimate) : BaseParityRows;
@@ -79,6 +81,8 @@ public sealed class ProtocolConfig
     public int PacketWireBytes => StreamCoreWire.HeaderBytes + SymbolBytes;
     public int IpUdpHeaderBytes => 28;
     public int DatagramBytes => PacketWireBytes + IpUdpHeaderBytes;
+    public int Ipv6UdpHeaderBytes => 48;
+    public int Ipv6DatagramBytes => PacketWireBytes + Ipv6UdpHeaderBytes;
     public int EthernetFrameBytes => DatagramBytes + 14;
     public long AppBytesPerBlock => (long)K * SymbolBytes;
 
@@ -88,6 +92,7 @@ public sealed class ProtocolConfig
         if (SymbolBytes < 32 || SymbolBytes > 1400) throw new ArgumentOutOfRangeException(nameof(SymbolBytes));
         if (MtuBytes < 576 || MtuBytes > 9000) throw new ArgumentOutOfRangeException(nameof(MtuBytes));
         if (DatagramBytes > MtuBytes) throw new ArgumentOutOfRangeException(nameof(SymbolBytes), $"IPv4+UDP datagram {DatagramBytes} exceeds MTU {MtuBytes}.");
+        if (Ipv6DatagramBytes > MtuBytes) throw new ArgumentOutOfRangeException(nameof(SymbolBytes), $"IPv6+UDP datagram {Ipv6DatagramBytes} exceeds MTU {MtuBytes}.");
         if (BaseParityRows < 1 || BaseParityRows > 32) throw new ArgumentOutOfRangeException(nameof(BaseParityRows));
         if (MaxExtraRepairRows < 0 || MaxExtraRepairRows > 32) throw new ArgumentOutOfRangeException(nameof(MaxExtraRepairRows));
         if (AdaptiveParity && (AdaptiveMaxBaseParityRows < 1 || AdaptiveMaxBaseParityRows > 32)) throw new ArgumentOutOfRangeException(nameof(AdaptiveMaxBaseParityRows));

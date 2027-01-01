@@ -85,15 +85,17 @@ public sealed class ReportSecurityTests
         const int packet = 140;
         var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 4, extraRows: 2, repairMaxPerReport: 4, repairBytesPerReport: 2 * packet, repairBytesPerSecond: 10 * packet, maxRepairQueueItems: 100, maxRepairQueueBytes: 100 * packet);
         var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg);
+        // Prime the sender's RTT estimate at t=0; the settle guard waits one RTT-plus-margin after learning it.
+        sender.ProcessReport(0, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
         // Ten repair packets are allowed by the per-second bucket; each report may spend at most two.
         var reports = new[]
         {
-            BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0, Gap(0)),
-            BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, Gap(1), Gap(2)),
-            BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, Gap(3), Gap(4)),
-            BuildReport(cfg, receiverCtx, 4, largest, largest, 0, 0, 0, Gap(0), Gap(1)),
-            BuildReport(cfg, receiverCtx, 5, largest, largest, 0, 0, 0, Gap(2), Gap(3)),
-            BuildReport(cfg, receiverCtx, 6, largest, largest, 0, 0, 0, Gap(4)),
+            BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, Gap(0)),
+            BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, Gap(1), Gap(2)),
+            BuildReport(cfg, receiverCtx, 4, largest, largest, 0, 0, 0, Gap(3), Gap(4)),
+            BuildReport(cfg, receiverCtx, 5, largest, largest, 0, 0, 0, Gap(0), Gap(1)),
+            BuildReport(cfg, receiverCtx, 6, largest, largest, 0, 0, 0, Gap(2), Gap(3)),
+            BuildReport(cfg, receiverCtx, 7, largest, largest, 0, 0, 0, Gap(4)),
         };
         long nowUs = 30_000;
         foreach (byte[] report in reports)
@@ -107,7 +109,7 @@ public sealed class ReportSecurityTests
         Assert.InRange(queuedAfterSix, 10, 12); // 10 repairs plus at most 2 packets of refill during 180 ms
         Assert.Equal((long)queuedAfterSix * packet, bytesAfterSix);
         Assert.Equal(bytesAfterSix, cumulativeAfterSix);
-        byte[] overBudget = BuildReport(cfg, receiverCtx, 7, largest, largest, 0, 0, 0, Gap(0), Gap(1));
+        byte[] overBudget = BuildReport(cfg, receiverCtx, 8, largest, largest, 0, 0, 0, Gap(0), Gap(1));
         sender.ProcessReport(nowUs, overBudget);
         Assert.True(sender.RepairBytesRateLimited > 0);
         int queuedAfterOver = sender.RepairQueueCount;
@@ -123,7 +125,7 @@ public sealed class ReportSecurityTests
         Assert.Equal(queuedAfterOver, sender.RepairQueueCount);
         Assert.Equal(cumulativeAfterOver, sender.RepairBytesQueued);
         // A fresh report with a new sequence can use the refilled per-second bucket.
-        byte[] fresh = BuildReport(cfg, receiverCtx, 8, largest, largest, 0, 0, 0, Gap(0), Gap(1));
+        byte[] fresh = BuildReport(cfg, receiverCtx, 9, largest, largest, 0, 0, 0, Gap(0), Gap(1));
         sender.ProcessReport(2_500_000, fresh);
         Assert.Equal(queuedAfterOver + 2, sender.RepairQueueCount);
         Assert.Equal(cumulativeAfterOver + 2 * packet, sender.RepairBytesQueued);
@@ -135,7 +137,7 @@ public sealed class ReportSecurityTests
         const int packet = 140;
         var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 4, extraRows: 2, repairMaxPerReport: 4, repairBytesPerReport: 20 * packet, repairBytesPerSecond: 200 * packet, maxRepairQueueItems: 4, maxRepairQueueBytes: 4 * packet);
         var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg);
-        long nowUs = 1000;
+        long nowUs = 30_000;
         for (uint i = 0; i < 8; i++)
         {
             byte[] gap = BuildReport(cfg, receiverCtx, i + 1, largest, largest, 0, 0, 0, Gap(i % 5));
@@ -171,20 +173,65 @@ public sealed class ReportSecurityTests
             MaxDataRepairsBeforeParity = 2, RepairMinIntervalMs = 1, CloseTimeoutMs = 800,
         };
         var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg);
+        // Learn a zero-RTT baseline at t=0, then act after the 2*ReportIntervalMs settle floor.
+        sender.ProcessReport(0, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
         // Entry 0: block 0 has received nothing -> sender emits extra parity rows. Entry 1: block 1 is a gap -> HARQ data.
         ReportEntry parityTrigger = new() { BlockId = 0, DataCount = 8, ValidAppBytes = 800, DataMask = 0, ParityMask = 0, ReceivedData = 0, ReceivedParity = 0 };
         byte[] report = BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0, parityTrigger, Gap(1));
         // Entry 0 with no received parity/missing data is structurally valid (partial report masks), but DataMask 0 / dataCount 8 popcount mismatch is rejected.
         // Provide a structurally consistent missing-data entry: 1 received data, 0 parity; missing 7 > receivedParity 0 triggers extra parity.
         parityTrigger.DataMask = 1; parityTrigger.ReceivedData = 1;
-        report = BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0, parityTrigger, Gap(1));
-        sender.ProcessReport(1000, report);
+        report = BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, parityTrigger, Gap(1));
+        sender.ProcessReport(20_000, report);
         Assert.Equal(2, sender.RepairQueueCount);
         var batch = new List<OutgoingPacket>();
-        sender.CollectSendBatch(1100, cfg.BurstPackets, batch);
+        sender.CollectSendBatch(21_000, cfg.BurstPackets, batch);
         var repairs = batch.Where(p => p.Kind is StreamCorePacketKind.RepairData or StreamCorePacketKind.Parity).Select(p => p.Kind).ToList();
         Assert.Equal(2, repairs.Count);
         Assert.Equal(StreamCorePacketKind.RepairData, repairs[0]);
         Assert.Equal(StreamCorePacketKind.Parity, repairs[1]);
+    }
+
+    [Fact]
+    public void SettleGuardWaitsForReorderingAndPreventsPrematureExtraParity()
+    {
+        const int packet = 140;
+        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 4, extraRows: 2, repairMaxPerReport: 4, repairBytesPerReport: 20 * packet, repairBytesPerSecond: 200 * packet);
+        var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg);
+        sender.ProcessReport(0, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        ReportEntry partial = new() { BlockId = 0, DataCount = 8, ValidAppBytes = 800, DataMask = 1, ParityMask = 0, ReceivedData = 1, ReceivedParity = 0 };
+        // The report overtakes reordered symbols before the one-RTT-plus-margin settle age: no repair yet.
+        sender.ProcessReport(10_000, BuildReport(cfg, receiverCtx, 2, largest, largest, 0, 0, 0, partial));
+        Assert.Equal(0, sender.RepairQueueCount);
+        Assert.Equal(0, sender.ExtraRepairRowsQueued);
+        // Reordered symbols arrive before the guard expires: a complete report must not create an extra parity row.
+        ReportEntry complete = new() { BlockId = 0, DataCount = 8, ValidAppBytes = 800, DataMask = 0xFF, ParityMask = 0, ReceivedData = 8, ReceivedParity = 0 };
+        sender.ProcessReport(30_000, BuildReport(cfg, receiverCtx, 3, largest, largest, 0, 0, 0, complete));
+        Assert.Equal(0, sender.RepairQueueCount);
+        Assert.Equal(0, sender.ExtraRepairRowsQueued);
+        Assert.Equal(0, sender.HarqRepairPacketsSent);
+        // After the guard, a still-missing symbol is genuinely lost and triggers a repair.
+        sender.ProcessReport(40_000, BuildReport(cfg, receiverCtx, 4, largest, largest, 0, 0, 0, partial));
+        Assert.Equal(1, sender.RepairQueueCount);
+        Assert.Equal(1, sender.ExtraRepairRowsQueued);
+    }
+
+    [Fact]
+    public void SettleGuardUsesBoundedSecondAgeWhenLargestSequenceNeverCoversLostTail()
+    {
+        const int packet = 140;
+        var cfg = TestSupport.DirectConfig(symbolBytes: 100, symbolCount: 8, baseRows: 4, extraRows: 2, repairMaxPerReport: 4, repairBytesPerReport: 20 * packet, repairBytesPerSecond: 200 * packet);
+        var (sender, _, _, _, receiverCtx, _, largest) = ActiveSender(cfg);
+        sender.ProcessReport(0, BuildReport(cfg, receiverCtx, 1, largest, largest, 0, 0, 0));
+        // The receiver's watermark never reaches the block's last sequence (e.g. the final packet was lost).
+        // Wait one guard, then a bounded second guard so the tail cannot stall forever.
+        sender.ProcessReport(30_000, BuildReport(cfg, receiverCtx, 2, 1, 1, 0, 0, 0, Gap(0)));
+        Assert.Equal(0, sender.RepairQueueCount);
+        sender.ProcessReport(60_000, BuildReport(cfg, receiverCtx, 3, 1, 1, 0, 0, 0, Gap(0)));
+        Assert.Equal(1, sender.RepairQueueCount);
+        var batch = new List<OutgoingPacket>();
+        sender.CollectSendBatch(61_000, cfg.BurstPackets, batch);
+        Assert.Equal(1, sender.HarqRepairPacketsSent);
+        Assert.Contains(batch, p => p.Kind == StreamCorePacketKind.RepairData);
     }
 }

@@ -28,10 +28,15 @@ public sealed class WireAndHandshakeTests
         Assert.Equal(1440, cfg.PacketWireBytes);
         Assert.Equal(1468, cfg.DatagramBytes);
         Assert.True(cfg.DatagramBytes <= cfg.MtuBytes);
+        Assert.Equal(48, cfg.Ipv6UdpHeaderBytes);
+        Assert.Equal(1488, cfg.Ipv6DatagramBytes);
+        Assert.True(cfg.Ipv6DatagramBytes <= cfg.MtuBytes);
         Assert.Equal(89600, cfg.AppBytesPerBlock);
         Assert.True(cfg.AdaptiveParity);
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { SymbolBytes = 1500 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { MaxReceiveBufferBytes = 1000 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { MtuBytes = 1487 }.Validate());
+        new ProtocolConfig { MtuBytes = 1488 }.Validate();
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { BaseParityRows = 1, MaxExtraRepairRows = 32, AdaptiveParity = false }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProtocolConfig { FlowWindowBytes = 1000 }.Validate());
     }

@@ -1,7 +1,9 @@
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using Lingran.Auth;
 
 namespace Lingran.StreamCore.Security;
@@ -222,13 +224,20 @@ public static class StreamCoreTlsSecurity
             await AuthenticateClientTlsAsync(ssl, sslOptions, options, validator, observer, cancellationToken).ConfigureAwait(false);
             EnsureNegotiated(ssl, isServer: false);
             await RunClientAdmissionAsync(ssl, options, cancellationToken).ConfigureAwait(false);
+            bool reportAuthenticationEnabled = false;
+            if (carrier is SessionCarrier reportCarrier)
+            {
+                await NegotiateReportAuthenticationAsync(ssl, reportCarrier.Session, isClient: true, options.AdmissionTimeout, cancellationToken).ConfigureAwait(false);
+                reportAuthenticationEnabled = true;
+            }
             var session = new StreamCoreTlsSession(
                 ssl,
                 carrier,
                 lifetimeCts,
                 ssl.SslProtocol,
                 ssl.NegotiatedApplicationProtocol,
-                identity: null);
+                identity: null,
+                reportAuthenticationEnabled);
             success = true;
             return session;
         }
@@ -276,13 +285,20 @@ public static class StreamCoreTlsSecurity
             await AuthenticateServerTlsAsync(ssl, sslOptions, options, observer, cancellationToken).ConfigureAwait(false);
             EnsureNegotiated(ssl, isServer: true);
             BearerTokenIdentity identity = await RunServerAdmissionAsync(ssl, options, cancellationToken).ConfigureAwait(false);
+            bool reportAuthenticationEnabled = false;
+            if (carrier is SessionCarrier reportCarrier)
+            {
+                await NegotiateReportAuthenticationAsync(ssl, reportCarrier.Session, isClient: false, options.AdmissionTimeout, cancellationToken).ConfigureAwait(false);
+                reportAuthenticationEnabled = true;
+            }
             var session = new StreamCoreTlsSession(
                 ssl,
                 carrier,
                 lifetimeCts,
                 ssl.SslProtocol,
                 ssl.NegotiatedApplicationProtocol,
-                identity);
+                identity,
+                reportAuthenticationEnabled);
             success = true;
             return session;
         }
@@ -424,6 +440,110 @@ public static class StreamCoreTlsSecurity
         }
     }
 
+    private static readonly byte[] ReportAuthLabel = Encoding.ASCII.GetBytes("ts1-streamcore/report-auth/v1");
+
+    /// <summary>
+    /// Post-TLS, post-TS1Q control-plane key exchange over the already authenticated TLS stream. The client sends a
+    /// fresh 32-byte nonce C then reads server nonce S; the server reads C then sends S. The 32-byte REPORT HMAC key
+    /// is SHA-256(label || C || S || sessionId) and is enabled on the underlying StreamCore session on both sides.
+    /// Writes and reads are sequential (client write->read, server read->write) so no full-duplex TLS deadlock occurs.
+    /// </summary>
+    private static async Task NegotiateReportAuthenticationAsync(
+        SslStream ssl,
+        StreamCoreDuplexSession session,
+        bool isClient,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        using var exchangeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        exchangeCts.CancelAfter(timeout);
+        byte[] key;
+        try
+        {
+            if (isClient)
+            {
+                byte[] clientNonce = RandomNumberGenerator.GetBytes(StreamCoreWire.ReportAuthKeyBytes);
+                byte[]? serverNonce = null;
+                try
+                {
+                    await ssl.WriteAsync(clientNonce, exchangeCts.Token).ConfigureAwait(false);
+                    await ssl.FlushAsync(exchangeCts.Token).ConfigureAwait(false);
+                    serverNonce = await ReadExactControlAsync(ssl, StreamCoreWire.ReportAuthKeyBytes, exchangeCts.Token).ConfigureAwait(false);
+                    key = DeriveReportAuthenticationKey(session.SessionId, clientNonce, serverNonce);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(clientNonce);
+                    if (serverNonce is not null) CryptographicOperations.ZeroMemory(serverNonce);
+                }
+            }
+            else
+            {
+                byte[] clientNonce = await ReadExactControlAsync(ssl, StreamCoreWire.ReportAuthKeyBytes, exchangeCts.Token).ConfigureAwait(false);
+                byte[] serverNonce = RandomNumberGenerator.GetBytes(StreamCoreWire.ReportAuthKeyBytes);
+                try
+                {
+                    key = DeriveReportAuthenticationKey(session.SessionId, clientNonce, serverNonce);
+                    await ssl.WriteAsync(serverNonce, exchangeCts.Token).ConfigureAwait(false);
+                    await ssl.FlushAsync(exchangeCts.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(clientNonce);
+                    CryptographicOperations.ZeroMemory(serverNonce);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException exception) when (exchangeCts.IsCancellationRequested)
+        {
+            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.Timeout, "The post-TLS control-plane authentication exchange timed out.", exception);
+        }
+        catch (StreamCoreTlsException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
+        {
+            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.ControlAuthenticationFailed, "The post-TLS control-plane authentication exchange ended before a complete nonce arrived.", exception);
+        }
+        try
+        {
+            session.EnableReportAuthentication(key);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    private static byte[] DeriveReportAuthenticationKey(StreamCoreSessionId sessionId, ReadOnlySpan<byte> clientNonce, ReadOnlySpan<byte> serverNonce)
+    {
+        Span<byte> transcript = stackalloc byte[ReportAuthLabel.Length + 32 + 32 + StreamCoreWire.SessionIdBytes];
+        ReportAuthLabel.AsSpan().CopyTo(transcript);
+        clientNonce.CopyTo(transcript.Slice(ReportAuthLabel.Length));
+        serverNonce.CopyTo(transcript.Slice(ReportAuthLabel.Length + 32));
+        sessionId.WriteTo(transcript.Slice(ReportAuthLabel.Length + 64));
+        return SHA256.HashData(transcript);
+    }
+
+    private static async Task<byte[]> ReadExactControlAsync(Stream stream, int count, CancellationToken cancellationToken)
+    {
+        byte[] buffer = new byte[count];
+        int offset = 0;
+        while (offset < count)
+        {
+            int read = await stream.ReadAsync(buffer.AsMemory(offset, count - offset), cancellationToken).ConfigureAwait(false);
+            if (read <= 0)
+                throw new StreamCoreTlsException(StreamCoreTlsFailureKind.ControlAuthenticationFailed, "The post-TLS control-plane nonce exchange was truncated.");
+            offset += read;
+        }
+        return buffer;
+    }
+
     private static StreamCoreTlsFailureKind ClassifyClientTlsFailure(Exception exception, TlsFlightObserver observer)
     {
         if (exception is PlatformNotSupportedException || Tls13Platform.Contains<PlatformNotSupportedException>(exception))
@@ -539,6 +659,7 @@ public static class StreamCoreTlsSecurity
         }
 
         public Stream Stream { get; }
+        internal StreamCoreDuplexSession Session => _session;
 
         public Task CompleteWritingAsync(CancellationToken cancellationToken = default) => _session.CompleteWritingAsync(cancellationToken);
 
