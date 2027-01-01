@@ -251,10 +251,106 @@
 - 在 Lingran 自己的矩阵上校准选择器阈值（波动余量、RTT 平局规则、连接超时、试跑/冷却）；上文 Tsubasa 数值是参考策略，不是断言的常量。
 - 未来的“透明 TCP 边缘 over StreamCore”优化是否值得其权限/安全成本；它明确不在首版三级交付内，且不得替代 FastTCP 载体。
 
+## 差链路跟进：缩小 1% 与 5% 丢包相对 Hysteria2 的差距
+
+2027-01-01 桌面跟进，仅文档；本轮未在 A1 或主机上跑实验。lead 提供的 r6c A1 丢包格：C 中 StreamCoreV1 75.02 Mbps 对 Hysteria2 78.53 Mbps（差 3.51 Mbps，为 Hysteria2 的 4.5%），D 中 79.60 对 86.92（差 7.32 Mbps，8.4%）。这些是优先验收条件；93.8 Mbps 等无损数字只是对照，不是本条线的进展。C/D 按所提供的数值记录，不假定各标签对应的 RTT；下文矩阵按丢包率、丢包方向和 RTT 显式列出。
+
+### 1%/5% 丢包下的机制对比
+
+| 实现 | 公开机制概览 | 为什么在 1–5% 随机丢包下强 | 代价、公平性与抗检测取舍 |
+| :--- | :--- | :--- | :--- |
+| Hysteria2 v2.14.1 | 公开 Protocol 要求 QUIC（RFC 9000）+ 不可靠 DATAGRAM（RFC 9221）+ HTTP/3；可靠流数据使用 QUIC ACK 驱动的丢包检测与重传（RFC 9002）；不可靠数据报不恢复。公开 Protocol 与完整客户端/服务端配置文档没有定义包级 FEC 层，因此恢复是对实际丢失流数据的选择性重传，而不是 parity 修复。Brutal 是固定带宽 CC，带可选 loss compensation（有丢包时尝试略高于配置带宽发送；文档称可能有利也可能更糟）；不用 Brutal 时采用 BBR v1 或 Reno，服务端 `ignoreClientBandwidth` 强制非 Brutal。 | 只有可靠流上实际丢失的字节被重发，代价约 1%/5%，而不是每块固定 parity 税；Brutal 不因随机丢包降速，loss compensation 恢复配置目标；ACK 选择性重传只修真实空洞。 | 固定速率高于真实容量会堆队列和丢包，并可能饿死竞争流量；服务端可用非 Brutal 模式保证公平；用户态 QUIC 耗 CPU；loss compensation 不保证有利；HTTP/3 伪装依赖真实 HTTP/3/Web 行为或反向代理，Tsubasa 则提供转发到真实站点的外观，各有取舍。 |
+| Tsubasa（公开文档） | 流数据按 64–256 包分块，用随机系数 repair 和修复，任意足够多的包即可恢复。接收方报告每块还缺多少，发送方发送相应数量的新 repair（不是点名重传）。预先发送多少 repair 取决于最近 512 包的丢包，并在 64 包内感知变化，尾部会多给。包路径单独处理：60 ms 滑动窗口 repair、每 20 ms 报告、缺包 12 ms 后请求、突发末尾 repair 并在 25 ms 后重复一次、乱序等待 40 ms；当队列或限速已让包被淹没时不发 repair。单次系统调用最多 64 KB（由 OS/NIC 拆分），AVX-512/AVX2/GFNI/SSSE3/NEON 与 Apple matrix unit 向量修复，不轮询。已发布旧版 100 Mbps/120 ms 双向丢包：经 yamabiko 在 1%/5% 下 91.0/88.0 Mbps（`tsubasa-tun` 逐包路径为 76.3/72.4）。 | 新修复方程与重发一个丢失包同样有用，且能补任何洞；repair 主动发送、64 包内适应，尾部有储备。SIMD 与 64 KB 批处理避免 GF 运算与系统调用占主导。 | FEC/repair 流量增加 wire 成本；GF 运算与拷贝耗 CPU 和内存；64–256 包块可能推迟修复；速率控制依据交付/队列/丢包随速率增长，而不是盲目固定速率；PolyForm Noncommercial 许可。 |
+| Xray-core 上的 VLESS/REALITY | VLESS+REALITY 跑在真实 TCP 上。REALITY/uTLS 改变 TLS 握手外观，XTLS Vision splice 减少 TLS-in-TLS 的拷贝与上下文切换，但都不增加 FEC 或逐包 HARQ。内核 TCP 拥有恢复与 CC（SACK/RACK/TLP、RTO、cwnd；Linux 可用 sockopt 选择 BBR，否则 OS 默认）；TLS 1.3 record 上限 16 KiB。 | 只重传丢失的 TCP 字节，无固定 parity 税；ACK clock/SACK 约一个 RTT 修复，合适的 CC 在 1% 下可保持大 BDP 满载。 | 5% 丢包时 CUBIC 反复降 cwnd，BBR 也受丢包/速率信号影响，结果对 OS/CC 敏感；单 TCP 流仍有队头阻塞；120 ms RTT 拖慢修复；REALITY 握手伪装不改变丢包行为。 |
+| 当前 StreamCoreV1（对照） | GF(256) Cauchy FEC，K=64，自适应 base 行，最多 8 个 extra repair 行和 HARQ `RepairData`；固定 5 ms report 携带逐块掩码；默认 Fate（Bbr/Brutal 可选）；Linux `sendmmsg`/`recvmmsg` 批处理；本引擎没有 GSO/GRO。 | parity 到达后 base parity 在块内恢复丢包；extra 行与 report 修复超出 base 的洞；Linux 批处理摊薄系统调用。 | 即使无丢包也为每块付 base parity；4/8 行在 TLS/mux、report、extra repair 之前就带来约 11–18% wire/app 开销（含 IP/UDP 头）；Fate 在丢包下可能保守；extra repair 需等待反馈和 settle guard。 |
+
+### parity 行审计：4/8 行安全，但在 100 Mbps 下代价高
+
+假设默认完整块几何：K=64 个 1400 B 数据符号、40 B StreamCore 头、28 B IPv4+UDP，因此 L3 路径每个常规包 1468 B，每块 StreamCore 应用字节 64 × 1400 = 89,600 B。有 b 个 base parity 行时，在 report、HARQ、TLS/mux 及任何整形器开销之前的稳态天花板为 `100 Mbps × 89,600 / ((64 + b) × 1468)`（100 Mbps 路径按 IPv4 字节计账）。下表按单块二项丢包模型计算，不是实测运行。
+
+| base 行数 b | 100 Mbps 下天花板（Mbps） | 1% 时需 extra 的块概率 | 5% 时需 extra 的块概率 | 5% 时每块平均 extra parity 行 |
+| :--- | :--- | :--- | :--- | :--- |
+| 2 | 92.48 | 2.6512% | 62.65% | 1.401 |
+| 3 | 91.10 | 0.3944% | 39.86% | 0.775 |
+| 4 | 89.76 | 0.0467% | 21.56% | 0.376 |
+| 5 | 88.46 | 0.0046% | 10.01% | 0.161 |
+| 6 | 87.19 | 0.0004% | 4.03% | 0.061 |
+| 7 | 85.97 | <0.0001% | 1.42% | 0.020 |
+| 8 | 84.77 | <0.0001% | 0.44% | 0.006 |
+
+- **可靠性并没有过度。** 1% 下 b=4 仅 0.0467% 的块不够（约每 2,140 块一次），b=3 为 0.3944%（约每 254 块一次）。5% 下 b=8 为 0.4439%（约每 225 块一次），b=6 为 4.03%（约每 25 块一次）。平均额外 parity 成本很小：1% 下 b=4 为 0.0005 行/块，5% 下 b=8 为 0.006、b=6 为 0.061。随机 1%/5% 丢包主要靠 base parity 加少量 extra parity 行，不靠符号重传；只有一块超过 b+8 才会进入常规 HARQ `RepairData` 回退，5% 下 b=4..8 该概率最多约 0.0015%，1% 下可忽略。
+- **但吞吐代价很大。** 每个 base 行相当于常规包流的 1/64：约 1.56 个百分点 wire 成本，100 Mbps 下即 1.56 Mbps。4 行预留约 6.25 Mbps 包预算，8 行约 12.5 Mbps；Hysteria2 只为实际丢失的流字节约 1–5 Mbps 付费，没有 FEC 税。100 Mbps 下 b=8、7、6 的天花板分别是 84.77、85.97、87.19 Mbps。Hysteria2 的 D 结果 86.92 已高于 b=8 与 b=7 天花板，所以在这个速率下 7–8 行即使没有 TLS/report/其他开销也追不上 D；b=6 在 TLS/mux 与 report 前也只高出 0.27 Mbps，b≤5 才有实际余量。1% 下 b=4 天花板 89.76、b=2 为 92.48；即使 b=4→2 最大天花板增益 2.72 Mbps（按相对天花板同效率约 2.3 Mbps）也小于 C 的 3.51 Mbps 缺口，因此 C 还必须修非 parity 因素。
+- **5% 下 b=4 与 b=5 的失败概率和 repair 预算。** 5% 下 b=4 有 21.56% 的块 base 覆盖失败（约 1/4.6），平均每块需 0.376 个 extra parity 行；b=5 为 10.01%（1/10），需 0.161 行。若每个 extra 行为 1440 B 包，100 Mbps 下约耗 0.54 Mbps（b=4）、0.23 Mbps（b=5）、0.085 Mbps（b=6）；而且 extra 行只有在 report 加 settle guard 后才发，overflow 块要再等一轮修复（120 ms RTT 下 guard 可达 150 ms）。绝大多数仍可恢复：8 个 extra 行之后超出 b+8 的残余失败概率，b=4 仅 0.00144%（P(X>12)），b=5 仅 0.00027%（P(X>13)），平均成本最多约 0.0001 行/块。首轮实验保持 `MaxExtraRepairRows=8`；对均匀 5% 丢包不要默认提到 12，除非遥测显示现有 repair 队列/token buckets（1024 项/2 MiB、每 report 8 KiB、8 MiB/s）成为瓶颈，否则不要扩大。首轮预算建议：extra parity 平均 ≤链路速率的 1%（b=5 很宽裕；b=4 在 100 Mbps 约 0.54%），`RepairQueueDropped=0`，gap/尾块之外的 `HarqRepairPacketsSent` 可忽略，并显式计入 report+extra-repair 字节。b=5 是比 b=4 更有前景的激进吞吐候选；b=4 主要适合作低 parity 诊断和修复路径压力测试。
+- **启动行数对短传输有影响。** 默认 `AdaptiveInitialLossEstimate=0.05` 使每个新会话从 8 个 base 行起步（`InitialBaseParityRows`），即使在无丢包或 1% 路径上也是如此。自适应档位为 <0.5% 用 0 行、<2% 用 4 行、<6% 用 8 行、<12% 用 18 行、否则 20 行；EWMA alpha 为 0.10，每次丢包样本至少需要 64 个新包。从 5% 初值降到 1% 路径时，要降到 2% 以下约需 14 次合格更新（100 Mbps 下首 RTT 后至少约 105 ms 的包量，受 report 节奏影响会更久）。因此短的 1% 传输会多付。从 4 行或经验证的 3 行候选起步并快速向上适应，是中小流量的单独实验。
+- **本轮桌面审计建议。** 保留当前 4/8 作为对照。首批完整栈候选为 **1% 用 b=3、5% 用 b=6**；激进候选为 b=2 与 b=5，安全备选为 b=4 与 b=7。只有在完整栈矩阵通过 goodput、p95、CPU 与有效性标准后，才可把自适应映射调整为低于 2% 约 3 行、低于 6% 约 6 行。不得依据裸引擎或无损链路结果上线；减少行数会更依赖下一节描述的 extra-repair 路径。
+
+### HARQ 选择、report 延迟与反馈
+
+- **对普通未完成块，应继续保持 extra parity 优先于 `RepairData`。** 新的 parity 行是一个新方程，可覆盖任意缺失数据符号，避免点名重传可能再次丢失；Tsubasa 的流修复也是报告缺口数量并发送新 repair。当前代码在 `receivedParityCount < missingCount` 且已发 extra 行少于 8 时发送下一个未用 extra parity 行，然后才回退到最低缺失数据位的 `RepairData`。随机 1%/5% 丢包下，除 EndGap/尾块外 `HarqRepairPacketsSent` 应接近 0；如果不是，先查 gap 处理再改优先级。
+- **当前 extra-repair 触发故意较慢。** 它要求所有 base parity 已发送、report watermark 已覆盖、块龄至少 `max(RepairMinIntervalMs, 2×ReportIntervalMs, 1.25×SRTT)`。20 ms RTT 下 guard 为 25 ms；120 ms 下为 150 ms。extra parity 行随后还要一次前向传播才能到达。对 overflow 块，这会多一个修复往返并拖住按序交付；降低 base 行数会增加这种情况，因此必须与下面的反馈实验配对，并关注 p95 而不只是均值 goodput。
+- **5 ms report 很快但并非免费。** 5 ms 定时器生成一个 pending report（新 report 覆盖旧 pending，不排队），在发送循环的数据批之后发送。每份 report 为 60 B 固定 + 每 entry 24 B + TLS/TS1Q 启用后的 16 B report-auth tag。15 个未完成 entry 时约 436 B（200 report/s 单向约 0.70 Mbps）；32 个 entry 全满时 844 B（单向约 1.35 Mbps）。5% 丢包和 120 ms RTT 下最早 32 个未完成块可能填满 entry 上限，尤其在降低 base 行数后；之后的块要等前面块完成。提出修改 wire 上限前，先加仪表记录最大 entry 数及 count=32 是否频繁。
+- **修复调度有多个限制。** 发送方在 report entries 上轮转 cursor，每份被接受的 report 最多考虑 `RepairMaxPerReport=4` 个 entry，并受每 report 8 KiB 与 8 MiB/s repair token bucket 以及 1024 项/2 MiB 修复队列约束。有多个未完成 entry 时，一个块可能等数个 report 周期才轮到；5% 且 base 更低时会表现为额外延迟。report 是累计的，丢失一份 report 后下一次累计计数可以自愈，但在 `L*B`（双向丢包）格中反向丢包会同时延迟修复与率控反馈。
+- **先做只改配置的试验：** 在最佳 base 行候选上测试 `ReportIntervalMs` 2/5/10 ms、`RepairMinIntervalMs` 10/25 ms、`RepairMaxPerReport` 4/8、`MaxExtraRepairRows` 8/12（保持总 parity 行 ≤32；b≤8 时 12 行最多到 20）。不要同时改全部。预期更短 report 周期换几毫秒但增加 CPU/report 字节；更高 repair 上限只在 report 含多个 entry 时有帮助；更多 extra 行只对超 base 块有帮助。
+- **仪表完成后的代码级候选：** (1) 当某块所有 base parity 已确定仍缺数据时立即触发紧急 report，而不是等下一个 5 ms tick；(2) 仅在 report watermark 覆盖该块时把 settle guard 放宽到约 1.0×SRTT，同时保留乱序安全；(3) 用近期超额丢包估计主动发送 extra parity（类似 Tsubasa 最近 512 包调整 repair 数量），但设严格字节预算；(4) 在 `StreamCoreSessionStats` 暴露 Fate 的 `Congested`/drain 次数、`LowLoss`、`HighLoss`、`LossFactor`，以及逐块修复等待时间和 report entry 填充度。当前快照只暴露 Fate 的 probes/state/reason，没有其丢包分类或 drain 次数；BBR 的 congestion events 有暴露，Fate 没有。做行为改动前先补测量。
+
+### 丢包下的 FEC 解码 CPU、批处理与率控/pacing
+
+- **编码随 base 行数增长；解码随丢包增长。** 当前 GF(256) kernel 是 AVX2 或 AdvSimd nibble-table 批处理加标量回退；每个 sealed 块计算其 base parity 行，因此 4→3 或 8→6 行使 base parity 运算、parity 内存、包拷贝与加密工作量减少 25%。解码在收到数据加 parity 达到 DataCount 时触发，所以几乎所有有丢包的块都会解码：1% 时约 47.4% 的块，5% 时 96.25%。恢复符号数 s 的均值在 1% 为 0.64，5% 为 3.2。Recovery plan cache 保存 256 个键 `(DataMask, DataCount, first missingCount received parity rows)`，满后清空；miss 会做高斯求逆并分配 RHS 数组。5% 下 s=2/3 的掩码模式远多于 256，因此 plan churn 与分配是可能热点。降低 base 行数不会减少 s 或解码次数；overflow 块只是在 extra parity 到达时解码。优化前先测 `PlanCacheHits/Misses/Count`、`DecodeFailures`、`BlocksRecoveredWithFec`、分配/GC 与 CPU s/GiB 分段。
+- **批处理确实是 Tsubasa 的优势，但不要混淆机制。** Tsubasa 单次系统调用最多 64 KB，使用向量 repair（含 GFNI/AVX-512 与 Apple matrix unit）且不轮询。StreamCore 已有 Linux `sendmmsg`/`recvmmsg` 批处理（`EnableLinuxBatchIo=true`、`BurstPackets=128`、带回退的批量收发循环）以及 AVX2/AdvSimd FEC。本引擎没有 UDP GSO/GRO；它们是 parity/反馈/CC 实验之后的独立 UDP-only offload 工作。GFNI/AVX-512/VPCLMULQDQ kernel 只在 profiling 显示 FEC 解码占大 CPU 份额后考虑；用 C# intrinsics 或 P/Invoke 既有许可原生库实现，绝不新增其他语言代码或复制 Tsubasa 源码/二进制。
+- **随机丢包下的 Fate：机制与待检验假设。** Delivered rate 由累计接收包计数在 clamp 到 2×SRTT（200–500 ms）的窗口内估计，并保留 500 ms 最大滤波器；巡航目标为 `delivered × LossFactor × (1−0.012)`（LowLoss<0.005 时零丢包 margin 为 0.996），带 5% 死区。只有非 `Congested` 时 `LossFactor = min(1/(1−LowLoss), 1.5)`。丢包按发送时速率区间归因：Cruise 为低速率，Startup 与 Probe 为高速率且其丢包不补偿。拥塞告警要求低速率已发 ≥100 且高速率已发 ≥40 且 `HighLoss > LowLoss + max(0.02, LowLoss/2)`；Probe 每 8 个 round、增益 1.10，持续 `clamp(ceil((SRTT+60ms)/50ms), 1, 8)` 个 round；拥塞进入 Drain 到 0.8×delivered，并最多 4 个 200 ms cooldown round。120 ms RTT 下 Probe 持续 4 round（200 ms），所以 probe/drain/cooldown 周期与 1.25×SRTT 修复 guard 都更长。假设：1% 时 40+ 包的高速率样本波动可能超过 2 个百分点并造成误告警；5% 时未补偿的 probe 丢包或重复告警可能降低速率。这里没有用 r6c 证明；测 `ControlState`、`ControlReason`、`PacingRateMbps`、`ControlDeliveredMaxMbps`、`ControlProbes` 以及缺失的 Fate drain/丢包字段。
+- **不要把我们的 Brutal 等同于 Hysteria2 的 Brutal。** 可选 `BrutalRateController` 是纯固定速率 pacer：反馈永不改变其速率，`LossFactor` 恒为 1.0。Hysteria2 的 Brutal 文档描述 loss compensation：有丢包时尝试略高于配置带宽发送，且可关闭（`disableLossCompensation`）。StreamCore 默认是 Fate，而 r6c 的 Hysteria2 臂可能用 Brutal；这是任何对比中的 CC 混淆项。每份 manifest 记录确切模式、配置速率与 loss-compensation 设置。低于已知容量的固定速率实验室诊断臂可区分开销与自适应 CC 行为，但不得成为生产默认，也不得绕过唯一载体容量权威。
+- **pacing 突发性可测。** Token bucket 上限为 `BurstPackets×PacketWireBytes`（128 × 1440 B = 184,320 B，100 Mbps 下约 14.7 ms），目标 refill quantum 约 1 ms，750 µs 以上用定时器等待。Linux 批处理路径可一次 `sendmmsg` 发出整个突发。100 Mbps/1 MiB 队列下这不应占主导，但在 1%/5% 丢包、更小队列或双向负载下，更小突发可减少微队列丢包，代价是更多唤醒。只在 parity/report 实验之后测试 `BurstPackets` 32/64/128，并观察 CPU 与 p95。
+
+### StreamCoreV1 1%/5% 实验矩阵
+
+每个格使用完整产品栈（TLS 1.3 + TS1Q + FlowMux + TcpExit，不是裸引擎）、同一 A1 主机/安静窗口与冻结 commit/config；若 r6c 采用 100 Mbps 整形器和 1 MiB 队列则沿用，否则用 r6c 确切整形配置并记录。沿用 r6c 载荷大小/分块/seed 调度；门禁运行用 3 seeds × 3 次交替顺序重复，精确字节与 SHA-256，原始日志只存 ignored `tmp/`。`F` 表示只在正向服务器到客户端下载路径丢包；`B` 表示相同丢包率同时作用于双向，因此反向 report/反馈也会丢失，但载荷方向仍为下载。每格参考臂：同一 runner 下的 Hysteria2 v2.14.1 并记录其真实配置；T1 与 VLESS/REALITY 至少在 120 ms 格作为 TCP 对照。0% 无损格只是对照。
+
+| 格 | 丢包率与方向 | RTT（ms） | StreamCoreV1 臂与主要问题 |
+| :--- | :--- | :--- | :--- |
+| F0-20 / F0-120 | 0%，无损 | 20 / 120 | 当前 b=4/8 + Fate；测相对 parity 天花板的效率以及无损下延迟影响。绝不能用这些格作为丢包门禁的进展。 |
+| L1F20 | 1% 正向 | 20 | b=4 对照、b=3 候选、b=2 激进，同一 Fate；低 RTT 下筛查 parity 成本。 |
+| L1F120 | 1% 正向 | 120 | 同样臂；检验 b=3/2 能否恢复 goodput 而不因 150 ms 修复 guard 导致 p95 爆炸。 |
+| L1B20 | 1% 双向 | 20 | 同样臂；反向丢包可能丢 report、延迟控制反馈。 |
+| L1B120 | 1% 双向 | 120 | 同样臂；report 丢失叠加长 guard；检查 report 大小与 HARQ/反馈。 |
+| L5F20 | 5% 正向 | 20 | b=8 对照、b=6 候选、b=5 激进、b=7 安全，同一 Fate；核对 overflow/extra 行成本与行数节省。 |
+| L5F120 | 5% 正向 | 120 | 同样臂；150 ms guard 与 32 entry report 上限在这里最受考验。 |
+| L5B20 | 5% 双向 | 20 | 同样臂；report 与 repair 也暴露于反向丢包。 |
+| L5B120 | 5% 双向 | 120 | 同样臂；最难的反馈/修复格；检查 p95、report entry 饱和与 CPU。 |
+
+### 可证伪实验顺序与判定规则
+
+1. **E1 — parity 扫描（只改配置，代码风险最低）。** 设 `AdaptiveParity=false` 并固定 `BaseParityRows=b`，其余保持默认 Fate/report/pacing；先在四个 F 格（L1F20/L1F120/L5F20/L5F120）跑 1% 的 b=4/3/2 与 5% 的 b=8/7/6/5。先用 1 seed × 3 次交替运行筛查，再用 3 seeds × 3 次确认胜者。**成功：** L1F120 的 b=3 比 b=4 goodput 至少高 1.0%，L5F120 的 b=6 比 b=8 至少高 2.0%；精确字节/SHA 有效，p95 增幅 ≤10%，总 CPU 增幅 ≤10%；不能用无损格补偿。**被证伪：** 增益 <0.5%，或延迟/CPU 回归超限，或增益不可复现；则缺口不是 parity-only，E3/E4 优先。预期天花板移动约 1.5–3 Mbps，而不是全部缺口。
+2. **E2 — 在 E1 胜者上调整 report 与 repair 时序。** 一次只改一个旋钮：`ReportIntervalMs` 2/5/10、`RepairMaxPerReport` 4/8、`RepairMinIntervalMs` 10/25、`MaxExtraRepairRows` 8/12（总 parity 行 ≤32）。**成功：** L1F120/L5F120 goodput 比 E1 胜者高 ≥1.0% 或 p95 低 ≥10%，同时 wire 字节增加 ≤2%、CPU 增加 ≤10%，精确字节有效。**被证伪：** report/CPU 开销或新增延迟抵消增益，或重复修复/冗余 HARQ 明显上升、report entry 饱和；保留最小改动。记录 `ReportsBuilt/Received`、report wire 字节、`ExtraRepairRowsSent`、`HarqRepairPacketsSent`、`HarqRedundantRepairs`、`RepairBytesRateLimited/ReportLimited`、`RepairQueueDropped` 及 decode/plan-cache 计数。
+3. **E3 — 率控诊断（不是改默认值）。** 在最佳 parity/report 配置上，于 1% 和 5% 的 20/120 ms 四个 F 格比较 Fate、`RateControlMode=Bbr` 与仅实验室使用的固定速率 Brutal 臂（设在已知链路容量以下的安全值）。**成功：** 固定速率/Bbr 比 Fate goodput 高 ≥3%，或在队列丢包不增加时降低 p95/完成时间，且 Fate 自己的 `ControlState/Reason`、probe 速率以及（补字段后）drain/丢包计数能解释差异；则 Fate 保守性是限制因素。**被证伪：** 所有模式聚集在相同开销受限值，或固定臂造成拥塞/队列丢包；不得凭一次胜利用固定 Brutal 或 BBR 替换默认，且得出机制结论前先补 Fate 计数。
+4. **E4 — FEC/CPU 与批处理 profiling。** 测总 CPU s/GiB（若有则区分进程与内核 softirq）、`PlanCacheHits/Misses/Count`、分配/GC、`DecodeFailures`、`BlocksRecoveredWithFec`、`BlocksCompletedDirect`、`PlanCacheCount`；比较 1% 的 b=3 对 b=4、5% 的 b=6 对 b=8，并在 E1/E2 胜者上比较 `BurstPackets` 32/64/128。**成功：** 能把 ≥20% CPU 归因于一个可改动组件（FEC 解码/plan churn、加密、report、系统调用/唤醒）并降低它；降低行数应减少编码/拷贝/加密 CPU，而解码 CPU 应维持在由丢包决定的水平附近。**被证伪：** 没有组件超过实质阈值或改动不改变 CPU；则推迟 kernel/plan-cache 工作，只在吞吐门禁通过时保留更小行数。32 包突发在 goodput 差异 ≤1%、p95/队列延迟改善、CPU 增幅 ≤10% 时通过。
+5. **E5 — 启动适应与确认。** 对 L1F120 的短 8–32 MiB 传输，比较默认初始 8 行与初始 4/3 行并向上适应；成功为完成时间中位数改善 ≥1% 且无早期 overflow/丢包回归。然后把胜出配置跑完矩阵全部八个丢包格（含双向），3 seeds × 3 次、精确字节/SHA-256，报告中位数、离散度、p95 与 CPU。**晋升线：** 候选必须在每个 1%/5% 完整栈丢包格有效，且至少与同格 Hysteria2 参考一样快（产品硬门要求严格更快），p95/CPU 没有未报告回归；低于 Hysteria2 的丢包格记为失败，绝不能用 0% 对照掩盖。如果 parity+repair 只补了部分缺口，继续做代码级反馈候选，而不是停在 NO-GO。
+
+### 可证伪 1%/5% 验收标准（供 lead 决策）
+
+以下是 streamcore-loss5 实验的判定规则，不是实验结果。适用于完整栈运行（不是裸引擎），同一 A1 安静窗口/主机、冻结 commit/config；每臂 3 seeds × 3 次交替顺序有效运行；精确载荷字节与 SHA-256；沿用 r6c 的整形速率/队列与 Hysteria2 设置。0% 无损格永不进入验收。
+
+| 标准 | 通过线 | 被证伪或拒绝的条件 |
+| :--- | :--- | :--- |
+| 丢包格全覆盖 | 八个格 L1F20、L1F120、L1B20、L1B120、L5F20、L5F120、L5B20、L5B120 全部运行并报告；1% 与 5% 分开判定，正向与双向丢包都要展示。 | 跳过任何丢包格、只引用无损/0% 数据，或省略双向/反向丢包失败。 |
+| 主硬门（UDP 必须胜 Hysteria2） | 每个丢包格候选 goodput 中位数严格高于同主机同格 Hysteria2 中位数；稳健晋升要求中位数至少领先 +1.0%，且 9 次运行都有效；报告每次离散度与参考配置。 | 任何格中位数 ≤ Hysteria2、有效性失败，或丢包格低于当前 StreamCore 基线。 |
+| parity 候选 E1 | L1F120 的 b=3 对 b=4 goodput 增益 ≥1.0%（b=2 对 b=4 ≥1.5% 且仅当 p95 守住），L5F120 的 b=6 对 b=8 ≥2.0%（b=5 对 b=8 ≥2.5% 且 p95 守住）；20 ms 格不得回归。 | 两个 RTT 下增益都 <0.5%、p95 比同格基线差 >10%、总 CPU 高 >10%，或精确字节有效性失败。 |
+| 反馈/修复候选 E2 | 在 E1 胜者上，L1F120/L5F120 goodput 至少 +1.0% 或 p95 比 E1 胜者低 ≥10%，report/extra-repair wire 字节增加 ≤2 个百分点、CPU 增幅 ≤10%；测 report entry 数与 extra 行。 | 没有任何格改善、延迟或 CPU guardrail 失败、report entries 在 32 饱和并留下未解延迟，或重复修复/冗余 HARQ 明显上升。 |
+| 率控诊断 E3 | 在最佳 parity/report 设置上，诊断模式（Bbr 或安全固定速率实验室臂）在至少 L1F120 或 L5F120 比 Fate goodput 高 ≥3%，且不增加队列丢包，可导出的 Fate 计数能解释差距；此时应修 Fate 而不是切换产品默认。 | 所有 CC 模式聚集在相同吞吐（开销/HOL 受限），或固定臂造成队列丢包；本实验不改变生产默认值。 |
+| CPU/开销 guardrail | 胜出配置：总 CPU s/GiB 比当前 4/8 基线高不超过 +10%，逐方向报告 wire/app 比，`RepairQueueDropped=0`，无速率/report 限流饥饿，并且每个丢包格 p95 chunk 延迟 ≤基线 ×1.10。 | CPU 或 p95 回归超限、线计账隐藏丢包/重传、或吞吐只有靠牺牲有效性才上升。 |
+| 晋升/继续 | 只有通过上述所有适用标准的臂才可晋升（仅完整确认后才把自适应映射改为 <2% 3 行、2–6% 6 行）；若 b=5/b=6 与反馈调优都未补齐丢包缺口，继续代码级反馈/主动修复实验并报告被证伪假设——不得停在 NO-GO，也不得以无损 93.8 Mbps 替代。 | 失败的或不确定的假设被报告为成功、用无损结果充当丢包进展，或在未检验三个硬目标时冻结架构。 |
+
+### 对三个硬目标的意义
+
+- **StreamCoreV1 — 差链路 UDP 必须胜过 Hysteria2。** 优先级：E1 降 base 行（先 1% 用 3 行、5% 用 6 行；2/5 为激进）、E2 反馈/修复延迟、E3 Fate 诊断、E4 CPU/CPU 占比 profiling。验收是 20/120 ms、正向与双向丢包的完整栈 1%/5%；无损 93.8 Mbps 只是对照。
+- **T1 — 普通 TCP 必须胜过 VLESS/REALITY。** 两者都依赖内核 TCP；在 T1 上叠加 StreamCore FEC/HARQ 会重复恢复并增加开销，因此 T1 的收益必须来自按主机验证的内核 CC/socket 选择、按 BDP 配置的缓冲、平台 TLS 1.3（A1 上 OpenSSL）而非较慢回退、更少拷贝与更低的 mux/TLS record 开销。在同样 1%/5% 丢包格比较；REALITY 的握手伪装与 XTLS splice 不提供 FEC。
+- **FastTCP — fake-TCP 载体至少要达到 Tsubasa fake-TCP 的同场水平。** Tsubasa 公开速度来自新 FEC repair、按丢包主动调整、不点名重传、感知交付/队列的率控、64 KB 系统调用与向量 FEC。FastTCP 若仍是真正的 TCP 载体，就不能照搬无重传 FEC 模型；必须靠自己的 SACK/RACK/TLP、精确 RTT/ACK 时序、公平且容忍丢包的 CC、快速 TUN/WinDivert 批处理/拷贝/校验与 BDP 窗口取得可比速度；任何 FEC/HARQ 想法都必须作为明确的栈内架构变更，过自己的公平与重复恢复门——绝不能把 StreamCore FEC 叠到 FastTCP 上，或加上层恒定速率泵。
+- **共同护栏：** 仅桌面研究；未经 lead 协调不使用 A1；只能写 C# 产品代码（允许 P/Invoke 既有许可原生库，不允许新增其他语言代码/脚本）；不复制上游源码、不把上游二进制提交入库；不得把无损或裸引擎结果当作完整栈验收证据。
+
 ## 来源
 
-- Tsubasa 公开文档仅限：[README](https://github.com/AFK-in-RL/tsubasa/blob/main/README.md)、[CHANGELOG](https://github.com/AFK-in-RL/tsubasa/blob/main/CHANGELOG.md)、[v314.72 发布说明](https://github.com/AFK-in-RL/tsubasa/releases/tag/v314.72)。PolyForm Noncommercial 1.0.0；未复制任何源码或二进制。
-- 仓库记录：[T1/TLS-TCP](tls-tcp.md)、[FastTCP 实验](fasttcp-experiment.md)、[状态与限制](status.md)、[StreamCore README](../../src/Lingran.StreamCore/README.md)，以及源码锚点 [StreamCoreTlsSecurity](../../src/Lingran.StreamCore.Security/StreamCoreTlsSecurity.cs)、[TlsTcpProtocol](../../src/Lingran.TlsTcp/TlsTcpProtocol.cs)、[FastTcpStack](../../src/Lingran.FastTcp/FastTcpStack.cs)、[FastTcpOptions](../../src/Lingran.FastTcp/FastTcpOptions.cs)、[TransparentTcpFrontEnd](../../src/Lingran.FastTcp/Transparent/TransparentTcpFrontEnd.cs)。
+- Tsubasa 公开文档仅限：[README](https://github.com/AFK-in-RL/tsubasa/blob/main/README.md)、[CHANGELOG](https://github.com/AFK-in-RL/tsubasa/blob/main/CHANGELOG.md)、[工作原理](https://github.com/AFK-in-RL/tsubasa/blob/main/docs/how-it-works.md)、[测量](https://github.com/AFK-in-RL/tsubasa/blob/main/docs/measurements.md)、[v314.72 发布说明](https://github.com/AFK-in-RL/tsubasa/releases/tag/v314.72)。PolyForm Noncommercial 1.0.0；未复制任何源码或二进制。
+- Hysteria2 v2 公开文档：[Protocol](https://github.com/HyNetworks/hysteria-website/blob/master/docs/docs/developers/Protocol.md)、[完整客户端配置](https://github.com/HyNetworks/hysteria-website/blob/master/docs/docs/advanced/Full-Client-Config.md)、[完整服务端配置](https://github.com/HyNetworks/hysteria-website/blob/master/docs/docs/advanced/Full-Server-Config.md)。未复制任何上游源码或二进制。
+- 仓库记录：[T1/TLS-TCP](tls-tcp.md)、[FastTCP 实验](fasttcp-experiment.md)、[Hysteria2 UDP 对照](hysteria2-udp-comparison.md)、[StreamCore README](../../src/Lingran.StreamCore/README.md)，以及源码锚点 [StreamCoreTlsSecurity](../../src/Lingran.StreamCore.Security/StreamCoreTlsSecurity.cs)、[TlsTcpProtocol](../../src/Lingran.TlsTcp/TlsTcpProtocol.cs)、[FastTcpStack](../../src/Lingran.FastTcp/FastTcpStack.cs)、[FastTcpOptions](../../src/Lingran.FastTcp/FastTcpOptions.cs)、[TransparentTcpFrontEnd](../../src/Lingran.FastTcp/Transparent/TransparentTcpFrontEnd.cs)。
 - 架构决定参考：最终三级优先级与唯一容量权威规则（2027-01-01）；本页仅文档，不改变默认值、代码、脚本或声明。
 
 ---

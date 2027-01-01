@@ -29,7 +29,7 @@ Lingran 把 TCP 流从回环 HTTP CONNECT 或 SOCKS5 CONNECT 代理经策略/池
 | 构建、测试或打包项目 | [开发与测试](development.md) |
 | 复核 Linux 共享 UDP 批处理与可选 GSO/GRO offload 证据（非性能门禁） | [StreamCoreV1 Linux UDP offload](streamcore-linux-udp-offload.md) |
 | 复核 T2 FastTCP 研究与限制（未接入产品） | [FastTCP 实验](fasttcp-experiment.md) |
-| 设计 StreamCoreV1 UDP、FastTCP 与 T1 的共享核心与固定三级回落（仅文档设计研究） | [传输研究：三级隧道与共享核心](transport-research.md) |
+| 设计 StreamCoreV1 UDP、FastTCP 与 T1 的共享核心、固定三级回落与 1%/5% 丢包跟进（仅文档设计研究） | [传输研究：三级隧道、共享核心与丢包跟进](transport-research.md) |
 | 构建移动基础 | [Android 客户端](android-client.md) · [iOS 客户端](ios-client.md) |
 | 理解组件边界 | [架构](architecture.md) · [模块地图](modules.md) |
 
