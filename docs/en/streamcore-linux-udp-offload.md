@@ -1,6 +1,6 @@
 # StreamCoreV1 Linux UDP batch and offload fast path
 
-Status: implemented in pure C# with libc P/Invoke; Linux kernel execution on A1 is **not yet verified** by the author of this change (Windows-only build/test window). Windows, unsupported libc ABIs or failed probes use the existing managed paths.
+Status: implemented in pure C# with libc P/Invoke; the connected-engine `sendmmsg`/`recvmmsg` + opt-in `UDP_SEGMENT`/`UDP_GRO` path was executed on A1 on 2027-01-01 (see below). The shared-listener Linux offload end-to-end harness and the full quiet-window matrix remain unverified. Windows, unsupported libc ABIs or failed probes use the existing managed paths.
 
 ## Scope and boundaries
 
@@ -33,31 +33,46 @@ Fallback: non-Linux OS, missing libc exports, ABI-size mismatch or fast-path con
 ## What is verified on Windows (2027-01-01, author)
 
 - Release builds: `Lingran.StreamCore`, `Lingran.StreamCore.Carrier`, `Lingran.Cli`, `Lingran.ServerHost`, bench and test projects (0 warnings / 0 errors).
-- Tests: `Lingran.StreamCore.Tests` 95 passed; `Lingran.StreamCore.Carrier.Tests` 52 passed (before the last demux-span test addition, rerun); StreamCore CLI tests and `Lingran.ServerHost.Tests` filtered StreamCore tests passed; all new Windows runs exercise only managed fallback, option defaults, GSO run planning, batch pump accounting and span demux accounting.
+- Tests: `Lingran.StreamCore.Tests` 95 passed; `Lingran.StreamCore.Carrier.Tests` 53 passed; StreamCore CLI tests and `Lingran.ServerHost.Tests` filtered StreamCore tests passed; all new Windows runs exercise only managed fallback, option defaults, GSO run planning, batch pump accounting and span demux accounting.
 - Privacy/tree checks are run before commit and reported with the handoff.
 
-## A1 Linux verification plan (not yet executed; requires lead window)
+## A1 Linux connected-engine verification (2027-01-01)
 
-Prerequisite: exclusive window on A1 (never run concurrently with other agents' heavy benchmarks), branch `v1/agent/streamcore-gso` checked out, `dotnet` available, C: not applicable on A1 but free space >25 GB on the worker. Use an exact Linux x64/arm64 Kestrel-free host; no script changes.
+- **Host and tree:** the dedicated A1 Linux test VM (hostname `test`), Ubuntu 24.04.5 LTS, kernel `6.8.0-155-generic` x86_64, 4 vCPU, .NET SDK 11.0.101; the tested source tree was archived from branch `v1/agent/streamcore-gso` at `0aa781b1`. The operator window was exclusive; the host has no external NuGet access.
+- **Build and tests:** `Lingran.StreamCore` and `Lingran.StreamCore.Carrier` Release builds succeeded with 0 warnings / 0 errors on A1. `dotnet test tests/Lingran.StreamCore.Tests/... -c Release` stalled during offline NuGet restore of test-only dependencies and was stopped as directed; Linux test execution is therefore **not completed** (the executed test evidence remains the Windows suite above).
+- **Actual runs:** the operator accidentally included `--nologo` after `-c Release`, so the literal `--` was forwarded as app argument 0 to the bench. The resulting runs were effectively `384 256 16` and `384 256 64` (not `32 16 800`); the JSON `config.InitialRateMbps` confirms initial rates 16 and 64 Mbps, one-way 384 MB with a 256 MB measured window and duplex 256 MB each direction. The `offload` fifth argument was still recognized. All four runs exited 0 with exact byte checks (`exactLength`/`exactLengths=true`, `IsFullyDelivered=true`, zero send/receive errors).
+
+| Run (384 MB one-way / 256 MB each duplex) | One-way Mbps | One-way CPU-s / CPU-s per GB | Duplex aggregate Mbps | Duplex CPU-s / CPU-s per GB | GSO/GRO enabled | Offload counters actually observed |
+| :--- | ---: | ---: | ---: | ---: | :--- | :--- |
+| 16 Mbps default | 348.82 | 1.526 / 6.10 | 206.66 | 0.458 / 9.78 | false / false | GSO calls 0, GRO datagrams 0 |
+| 16 Mbps offload | 351.25 | 1.163 / 4.65 | 206.48 | 0.393 / 8.42 | true / true | one-way client `BatchGsoSendmsgCalls=13938`, one-way server `BatchGroDatagrams=268720`; duplex client/server GSO calls 2691/2780, GRO datagrams 22772/23113 |
+| 64 Mbps default | 485.66 | 1.409 / 5.63 | 279.55 | 1.295 / 6.91 | false / false | GSO calls 0, GRO datagrams 0 |
+| 64 Mbps offload | 352.55 | 1.187 / 4.75 | 351.84 | 0.988 / 5.27 | true / true | one-way client GSO calls 14204, one-way server GRO datagrams 268996; duplex client/server GSO calls 8134/8016, GRO datagrams 88859/89147 |
+
+- **Interpretation:** both `BatchGsoEnabled` and `BatchGroEnabled` became true only under the opt-in, and the native GSO-sendmsg / GRO-datagram counters are non-zero, proving the kernel accepted and used `UDP_SEGMENT` and `UDP_GRO` for the connected engine; `IoMode` was `linux-sendmmsg-recvmmsg` in every run and data was exact. These are single short loopback samples at initial rates 16/64 Mbps, not a quiet-window matrix or a performance gate; this bench JSON emits no p95, throughput/J or allocation fields. The shared Carrier listener's native offload counters were not exercised end-to-end in this window. Full raw JSON/logs are kept in the ignored operator reports directory `C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gso-a1-20270101/` on the build host.
+
+## A1 Linux verification commands and remaining matrix
+
+Prerequisite: exclusive window on A1 (never run concurrently with other agents' heavy benchmarks), branch `v1/agent/streamcore-gso` checked out, `dotnet` available, and the test project's NuGet packages already restored/cached if the host has no external network. Pass bench arguments after a plain `--` and do not add `--nologo` to the `dotnet run` option list. No script changes.
 
 1. Build Release and run tests:
    `dotnet build src/Lingran.StreamCore/Lingran.StreamCore.csproj -c Release`
    `dotnet build src/Lingran.StreamCore.Carrier/Lingran.StreamCore.Carrier.csproj -c Release`
-   `dotnet test tests/Lingran.StreamCore.Tests/Lingran.StreamCore.Tests.csproj -c Release --no-build`
-   `dotnet test tests/Lingran.StreamCore.Carrier.Tests/Lingran.StreamCore.Carrier.Tests.csproj -c Release --no-build`
+   `dotnet test tests/Lingran.StreamCore.Tests/Lingran.StreamCore.Tests.csproj -c Release`
+   `dotnet test tests/Lingran.StreamCore.Carrier.Tests/Lingran.StreamCore.Carrier.Tests.csproj -c Release`
    Expected: 0 failures; Carrier tests execute the Linux native path whenever a test binds the shared listener (no offload unless opt-in) and `UdpIoMode` should report `linux-recvmmsg-sendmmsg` for listener tests.
 2. Capability probe with the bench (small smoke first; records `config.EnableLinuxUdpOffload`):
    `dotnet run --project tests/Lingran.StreamCore.Bench -c Release -- 32 16 800` (batch default, offload off; baseline `sendmmsg`/`recvmmsg`)
    `dotnet run --project tests/Lingran.StreamCore.Bench -c Release -- 32 16 800 offload` (opt-in GSO/GRO; bench config JSON should show `EnableLinuxUdpOffload: true`)
    Note the bench's `StreamCoreSessionStats` (`BatchGsoEnabled`, `BatchGroEnabled`, `BatchGsoSendmsgCalls`, `BatchGroDatagrams`, `IoMode`) and complete-length equality. On loopback, throughput numbers are not a hard gate; check counters and no fatal errors first. If `uname -r` is below 4.18, GSO/GRO probes are expected to fail and fall back without failing the run.
-3. Full quiet-window matrix (only after lead coordinates quiet A1): one-way 384 MB, duplex 256 MB each direction, initial rates 800/1200/2000 Mbps, each with `managed`, batch default, and batch-offload (`offload` as arg 4), multiple repetitions interleaved. Record Mbps, CPU-s/GiB (of GiB), p95 latency, throughput/J, and allocations. Compare `UdpGsoSendmsgCalls`/`UdpGroDatagrams` to prove the offload actually engaged; if zero, report negative evidence rather than claiming a win.
+3. Full quiet-window matrix (only after lead coordinates quiet A1): one-way 384 MB, duplex 256 MB each direction, initial rates 800/1200/2000 Mbps, each with `managed`, batch default, and batch-offload (fifth argument `args[4]` = `offload`; `managed` is fourth argument `args[3]`), with interleaved repetitions. Record Mbps, CPU-s/GiB, p95, throughput/J and allocations as available from the harness. Compare `UdpGsoSendmsgCalls`/`UdpGroDatagrams` to prove the offload actually engaged; if zero, report negative evidence rather than claiming a win.
 4. Shared-listener end-to-end Linux test (if a test-only loopback harness is added/available): construct `StreamCoreUdpServerOptions { EnableLinuxUdpFastPath = true, EnableLinuxUdpOffload = true }` and verify `GetStats().UdpIoMode == "linux-recvmmsg-sendmmsg"`; send a burst of same-size StreamCore DATA packets from an established session and assert `UdpGsoSendmsgCalls > 0`, `TxDatagrams` equals the burst, and receiver reassembly exact. Also run with a non-GRO kernel / `EnableLinuxUdpOffload = false` to verify fallback.
 5. Kernel version/messages: `uname -r`; `strace -f -e trace=sendmsg,sendmmsg,recvmmsg,setsockopt` (if available) should show `sendmsg` with cmsg `SOL_UDP/UDP_SEGMENT` and `recvmmsg` with `UDP_GRO` control only under the opt-in run; default run should show `sendmmsg`/`recvmmsg` only.
 
 ## Known unverified boundaries
 
-- No Linux kernel execution was possible in this session (A1 not authorized; no WSL distribution). The syscall ABI layout, cmsg parsing, GRO slicing, GSO fallback and `Socket.Poll` interaction are reviewed against Linux LP64 semantics but not run on a Linux host.
-- `UDP_GRO`/`UDP_SEGMENT` availability and behavior depend on kernel version, NIC/driver and loopback GSO support; fallback paths are implemented and unit-tested only on Windows for non-Linux probing.
-- Performance claims (throughput, CPU-s/GiB, p95, throughput/J, allocations) are not made until the quiet-window A1 matrix is run. Loopback is not a hard gate.
-- The bench harness measures connected engine sessions; the shared Carrier listener path currently has unit/fallback coverage and requires an A1 end-to-end harness for native-counter verification.
-- `Socket.Poll(50ms)` is a managed wait around the raw libc receive path; on Linux this means one poll syscall per idle wait and no busy-spin when idle, but wake latency under load is not yet measured on A1.
+- A1 connected-engine execution proved the basic LP64 syscall ABI, `sendmmsg`/`recvmmsg`, GSO sendmsg and GRO receive split work on kernel 6.8 x86_64 with exact data. ABI/behavior on other architectures (for example arm64) and kernels, forced GSO fallback paths, and `Socket.Poll` latency under load have not been executed.
+- `UDP_GRO`/`UDP_SEGMENT` availability and behavior still depend on kernel version, NIC/driver and loopback GSO support; fallback paths are implemented and unit-tested, but failed-probe/fallback syscall behavior has not been exercised on a Linux host. Linux test suites were not completed on A1 because offline NuGet restore stalled; Windows tests remain the executed suite evidence.
+- No throughput/CPU/p95/throughput-per-J/allocation performance claim is made from the short initial-rate 16/64 Mbps loopback samples above; a quiet-window matrix is still required, and loopback is not a hard gate.
+- The bench only measures connected-engine sessions; the shared Carrier listener has unit/fallback coverage, and its native GSO/GRO counters still need an A1 end-to-end harness.
+- `Socket.Poll(50ms)` is a managed wait outside the raw libc receive path; on Linux each idle wait is one poll syscall and it does not busy-spin, but wake latency under load and shared-listener backpressure were not measured on A1.
