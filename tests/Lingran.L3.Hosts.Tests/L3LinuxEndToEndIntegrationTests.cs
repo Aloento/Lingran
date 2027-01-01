@@ -30,6 +30,7 @@ public sealed class L3LinuxEndToEndIntegrationTests
     private const string ScenarioVariable = "LINGRAN_L3_E2E_SCENARIO";
     private const string StandardScenario = "standard";
     private const string PmtuScenario = "pmtu";
+    private const string TargetProbeRoleName = "target-probe";
 
     private const string Hostname = "l3-e2e.test";
     private const string ReadyFileName = "ready.json";
@@ -40,6 +41,9 @@ public sealed class L3LinuxEndToEndIntegrationTests
     private const string GatewayFailureFileName = "gateway-failure.txt";
     private const string TargetLogFileName = "target.jsonl";
     private const string TargetReadyFileName = "target-ready.json";
+    private const string TargetProbeReadyFileName = "target-probe-ready";
+    private const string TargetProbeLogFileName = "target-probe.jsonl";
+    private const string TargetProbeOutputFileName = "target-probe-test.log";
 
     private const string GatewayInterfaceName = "tsl3e2s0";
     private const string GatewayNftTableName = "tsl3e2e";
@@ -70,6 +74,12 @@ public sealed class L3LinuxEndToEndIntegrationTests
     // than the lease MTU, so the gateway QUIC server must drop it and synthesize the PMTU signal.
     private const int PmtuUdpPayloadV4 = 1252;
     private const int PmtuUdpPayloadV6 = 1232;
+    private const int PmtuProbePort = 5355;
+    private const int PmtuProbeReplyIpLength = 1306;
+    private const int PmtuProbeSmallReplyPayloadBytes = 32;
+    private const int PmtuProbeSmallReplyIpLengthV4 = 60; // 20 IPv4 + 8 UDP + 32 payload
+    private const int PmtuProbeSmallReplyIpLengthV6 = 80; // 40 IPv6 + 8 UDP + 32 payload
+    private const int PmtuProbeTargetMtu = 1280;
 
     private static readonly JsonSerializerOptions ReadyJson = new(JsonSerializerDefaults.Web);
 
@@ -80,6 +90,8 @@ public sealed class L3LinuxEndToEndIntegrationTests
     private sealed record TargetReady(int Pid);
 
     private sealed record TargetIcmpCounters(int Ipv4DestUnreachable, int Ipv6PacketTooBig);
+
+    internal sealed record PmtuProbeEvent(int Family, int Attempt, string Result, int Bytes, int? Mtu);
 
     internal enum E2eScenario
     {
@@ -120,8 +132,41 @@ public sealed class L3LinuxEndToEndIntegrationTests
             && rule.Protocols == L3TransportProtocols.Icmp);
         Assert.Contains(all.Rules, rule => rule.Destination.Equals(new L3IpPrefix(IPAddress.Parse(AllowedV6), 128))
             && rule.Protocols == L3TransportProtocols.Icmpv6);
+        Assert.Contains(all.Rules, rule => rule.Destination.Equals(new L3IpPrefix(IPAddress.Parse(AllowedV4), 32))
+            && rule.Protocols == L3TransportProtocols.Udp && rule.Ports == new L3PortRange(PmtuProbePort, PmtuProbePort));
+        Assert.Contains(all.Rules, rule => rule.Destination.Equals(new L3IpPrefix(IPAddress.Parse(AllowedV6), 128))
+            && rule.Protocols == L3TransportProtocols.Udp && rule.Ports == new L3PortRange(PmtuProbePort, PmtuProbePort));
         L3PolicyTable ipv4Only = CreatePolicy(L3AddressFamilies.IPv4);
         Assert.DoesNotContain(ipv4Only.Rules, rule => rule.Destination.Network.AddressFamily == AddressFamily.InterNetworkV6);
+    }
+
+    [Fact]
+    public void Pmtu_probe_event_contract_requires_emsgsize_route_mtu_and_small_recovery()
+    {
+        Assert.Equal(1278, PmtuProbeUdpPayloadBytes(4, PmtuProbeReplyIpLength));
+        Assert.Equal(1258, PmtuProbeUdpPayloadBytes(6, PmtuProbeReplyIpLength));
+        Assert.Throws<ArgumentOutOfRangeException>(() => PmtuProbeUdpPayloadBytes(5, PmtuProbeReplyIpLength));
+        Assert.Throws<ArgumentOutOfRangeException>(() => PmtuProbeUdpPayloadBytes(4, 28));
+        Assert.Throws<ArgumentOutOfRangeException>(() => PmtuProbeUdpPayloadBytes(6, 48));
+
+        string[] lines =
+        [
+            JsonSerializer.Serialize(new PmtuProbeEvent(4, 1, "sent", PmtuProbeReplyIpLength, null), ReadyJson),
+            JsonSerializer.Serialize(new PmtuProbeEvent(4, 2, "emsgsize", PmtuProbeReplyIpLength, PmtuProbeTargetMtu), ReadyJson),
+            JsonSerializer.Serialize(new PmtuProbeEvent(4, 3, "small_sent", PmtuProbeSmallReplyIpLengthV4, null), ReadyJson),
+            JsonSerializer.Serialize(new PmtuProbeEvent(6, 1, "sent", PmtuProbeReplyIpLength, null), ReadyJson),
+            JsonSerializer.Serialize(new PmtuProbeEvent(6, 2, "emsgsize", PmtuProbeReplyIpLength, PmtuProbeTargetMtu), ReadyJson),
+            JsonSerializer.Serialize(new PmtuProbeEvent(6, 3, "small_sent", PmtuProbeSmallReplyIpLengthV6, null), ReadyJson),
+        ];
+        List<PmtuProbeEvent> events = ParsePmtuProbeEvents(lines);
+        Assert.Equal(6, events.Count);
+        Assert.True(PmtuProbeEventsComplete(events, expectIpv6: true));
+        Assert.False(PmtuProbeEventsComplete(events.Where(item => item.Family == 4), expectIpv6: true));
+        Assert.True(PmtuProbeEventsComplete(events.Where(item => item.Family == 4), expectIpv6: false));
+        Assert.False(PmtuProbeEventsComplete(events.Where(item => !(item.Family == 6 && item.Attempt == 2)), expectIpv6: true));
+        Assert.False(PmtuProbeEventsComplete(events.Select(item => item.Family == 4 && item.Attempt == 2 ? item with { Mtu = 1500 } : item), expectIpv6: true));
+        Assert.False(PmtuProbeEventsComplete(events.Select(item => item.Family == 6 && item.Attempt == 2 ? item with { Result = "sent" } : item), expectIpv6: true));
+        Assert.False(PmtuProbeEventsComplete(events.Select(item => item.Family == 4 && item.Attempt == 3 ? item with { Bytes = PmtuProbeReplyIpLength } : item), expectIpv6: true));
     }
 
     [Fact]
@@ -178,6 +223,179 @@ public sealed class L3LinuxEndToEndIntegrationTests
         throw new InvalidDataException("/proc/net/snmp6 has no numeric " + string.Join(" or ", names) + " counter.");
     }
 
+    internal static int PmtuProbeUdpPayloadBytes(int family, int ipPacketLength)
+    {
+        int headerLength = family switch
+        {
+            4 => 20,
+            6 => 40,
+            _ => throw new ArgumentOutOfRangeException(nameof(family), family, "The PMTU probe only supports IPv4 and IPv6."),
+        };
+        if (ipPacketLength <= headerLength + 8)
+            throw new ArgumentOutOfRangeException(nameof(ipPacketLength), ipPacketLength, "The IP packet length must leave room for a non-empty UDP payload.");
+        return ipPacketLength - headerLength - 8;
+    }
+
+    internal static List<PmtuProbeEvent> ParsePmtuProbeEvents(IEnumerable<string> lines)
+    {
+        var events = new List<PmtuProbeEvent>();
+        foreach (string line in lines)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            PmtuProbeEvent? item = JsonSerializer.Deserialize<PmtuProbeEvent>(line, ReadyJson);
+            if (item is null || item.Result is null) throw new InvalidDataException("PMTU probe log contains an incomplete event: " + line);
+            events.Add(item);
+        }
+        return events;
+    }
+
+    internal static bool PmtuProbeEventsComplete(IEnumerable<PmtuProbeEvent> events, bool expectIpv6)
+    {
+        var list = events.ToList();
+        bool FamilyComplete(int family)
+        {
+            int smallIpLength = family == 4 ? PmtuProbeSmallReplyIpLengthV4 : PmtuProbeSmallReplyIpLengthV6;
+            return list.Any(item => item.Family == family && item.Attempt == 1 && item.Result == "sent"
+                    && item.Bytes == PmtuProbeReplyIpLength)
+                && list.Any(item => item.Family == family && item.Attempt == 2 && item.Result == "emsgsize"
+                    && item.Bytes == PmtuProbeReplyIpLength && item.Mtu == PmtuProbeTargetMtu)
+                && list.Any(item => item.Family == family && item.Attempt == 3 && item.Result == "small_sent"
+                    && item.Bytes == smallIpLength);
+        }
+        return FamilyComplete(4) && (!expectIpv6 || FamilyComplete(6));
+    }
+
+    [Fact]
+    [Trait("Category", "LinuxRootIntegration")]
+    [Trait("Category", "L3LinuxEndToEnd")]
+    public async Task TargetProbeRole_observes_target_emsgsize_route_mtu_and_small_recovery()
+    {
+        if (!GateEnabled()) return;
+        Assert.Equal(TargetProbeRoleName, Environment.GetEnvironmentVariable(RoleVariable));
+        Assert.Equal(E2eScenario.Pmtu, CurrentScenario());
+        Assert.Equal(L3AddressFamilies.All, ExpectedFamilies());
+        string stateDir = GetStateDirectory();
+        string logPath = Path.Combine(stateDir, TargetProbeLogFileName);
+        File.WriteAllText(logPath, string.Empty);
+        using Socket ipv4 = CreateTargetProbeSocket(4);
+        using Socket ipv6 = CreateTargetProbeSocket(6);
+        WriteAtomic(Path.Combine(stateDir, TargetProbeReadyFileName), "target-probe-ready");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        await Task.WhenAll(
+            RunTargetProbeFamilyAsync(4, ipv4, logPath, timeout.Token),
+            RunTargetProbeFamilyAsync(6, ipv6, logPath, timeout.Token));
+    }
+
+    private static readonly object PmtuProbeLogLock = new();
+
+    private static Socket CreateTargetProbeSocket(int family)
+    {
+        var socket = new Socket(
+            family == 4 ? AddressFamily.InterNetwork : AddressFamily.InterNetworkV6,
+            SocketType.Dgram,
+            ProtocolType.Udp);
+        try
+        {
+            IPAddress address = IPAddress.Parse(family == 4 ? AllowedV4 : AllowedV6);
+            // Linux IP_PMTUDISC_DO=2 / IPV6_PMTUDISC_DO=2 make the kernel return EMSGSIZE on a send whose IP
+            // packet exceeds the learned path MTU instead of silently fragmenting it.
+            socket.SetRawSocketOption(family == 4 ? 0 : 41, family == 4 ? 10 : 23, BitConverter.GetBytes(2));
+            socket.Bind(new IPEndPoint(address, PmtuProbePort));
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
+    private static int? TryGetTargetProbePathMtu(Socket socket, int family)
+    {
+        try
+        {
+            byte[] option = new byte[sizeof(int)];
+            int length = socket.GetRawSocketOption(family == 4 ? 0 : 41, family == 4 ? 14 : 24, option);
+            return length >= sizeof(int) ? BitConverter.ToInt32(option, 0) : null;
+        }
+        catch (SocketException)
+        {
+            return null;
+        }
+    }
+
+    private static void AppendPmtuProbeEvent(string logPath, PmtuProbeEvent probeEvent)
+    {
+        string line = JsonSerializer.Serialize(probeEvent, ReadyJson) + "\n";
+        lock (PmtuProbeLogLock)
+            File.AppendAllText(logPath, line);
+    }
+
+    private static async Task RunTargetProbeFamilyAsync(int family, Socket socket, string logPath, CancellationToken cancellationToken)
+    {
+        var receiveBuffer = new byte[2048];
+        EndPoint anyPeer = family == 4 ? new IPEndPoint(IPAddress.Any, 0) : new IPEndPoint(IPAddress.IPv6Any, 0);
+        byte[] bigReply = new byte[PmtuProbeUdpPayloadBytes(family, PmtuProbeReplyIpLength)];
+        int smallReplyIpLength = family == 4 ? PmtuProbeSmallReplyIpLengthV4 : PmtuProbeSmallReplyIpLengthV6;
+        try
+        {
+            SocketReceiveFromResult firstRequest = await socket.ReceiveFromAsync(receiveBuffer, SocketFlags.None, anyPeer, cancellationToken).ConfigureAwait(false);
+            EndPoint peer = firstRequest.RemoteEndPoint;
+            try
+            {
+                using var firstSendTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                firstSendTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+                int sent = await socket.SendToAsync(bigReply, SocketFlags.None, peer, firstSendTimeout.Token).ConfigureAwait(false);
+                Assert.Equal(bigReply.Length, sent);
+                AppendPmtuProbeEvent(logPath, new PmtuProbeEvent(family, 1, "sent", PmtuProbeReplyIpLength, null));
+            }
+            catch (SocketException exception)
+            {
+                AppendPmtuProbeEvent(logPath, new PmtuProbeEvent(family, 1, "send_error:" + exception.SocketErrorCode, PmtuProbeReplyIpLength, null));
+                throw;
+            }
+            socket.Connect(peer);
+
+            var secondRequest = new byte[2048];
+            await socket.ReceiveAsync(secondRequest, SocketFlags.None, cancellationToken).ConfigureAwait(false);
+            int? pathMtu = TryGetTargetProbePathMtu(socket, family);
+            try
+            {
+                using var secondSendTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                secondSendTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+                int sent = await socket.SendAsync(bigReply, SocketFlags.None, secondSendTimeout.Token).ConfigureAwait(false);
+                AppendPmtuProbeEvent(logPath, new PmtuProbeEvent(family, 2, "sent:" + sent.ToString(System.Globalization.CultureInfo.InvariantCulture), PmtuProbeReplyIpLength, pathMtu));
+            }
+            catch (SocketException exception) when (exception.SocketErrorCode == SocketError.MessageSize)
+            {
+                AppendPmtuProbeEvent(logPath, new PmtuProbeEvent(family, 2, "emsgsize", PmtuProbeReplyIpLength, pathMtu));
+            }
+            catch (SocketException exception)
+            {
+                AppendPmtuProbeEvent(logPath, new PmtuProbeEvent(family, 2, "send_error:" + exception.SocketErrorCode, PmtuProbeReplyIpLength, pathMtu));
+                throw;
+            }
+
+            var thirdRequest = new byte[2048];
+            await socket.ReceiveAsync(thirdRequest, SocketFlags.None, cancellationToken).ConfigureAwait(false);
+            byte[] smallReply = new byte[PmtuProbeSmallReplyPayloadBytes];
+            byte[] prefix = Encoding.ASCII.GetBytes("pmtu-probe-ok-v" + family.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            prefix.CopyTo(smallReply, 0);
+            using (var thirdSendTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                thirdSendTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+                int sent = await socket.SendAsync(smallReply, SocketFlags.None, thirdSendTimeout.Token).ConfigureAwait(false);
+                Assert.Equal(smallReply.Length, sent);
+            }
+            AppendPmtuProbeEvent(logPath, new PmtuProbeEvent(family, 3, "small_sent", smallReplyIpLength, null));
+        }
+        catch (OperationCanceledException)
+        {
+            AppendPmtuProbeEvent(logPath, new PmtuProbeEvent(family, 0, "timeout", 0, null));
+            throw;
+        }
+    }
+
     [Fact]
     [Trait("Category", "LinuxRootIntegration")]
     [Trait("Category", "L3LinuxEndToEnd")]
@@ -221,11 +439,27 @@ public sealed class L3LinuxEndToEndIntegrationTests
         };
 
         L3GatewayHost? gateway = null;
+        Process? targetProbe = null;
         try
         {
             gateway = await L3GatewayHost.StartAsync(gatewayOptions, serverOptions);
             Assert.True(gateway.Server.LocalEndPoint.Port is > 0 and <= 65535, "gateway listener must report its bound UDP port");
             TargetIcmpCounters? baselineIcmp = scenario == E2eScenario.Pmtu ? ReadTargetIcmpCounters(stateDir) : null;
+            if (scenario == E2eScenario.Pmtu)
+            {
+                Process startedProbe = StartTargetProbeProcess(stateDir, ipPath, nftPath);
+                targetProbe = startedProbe;
+                string probeReadyPath = Path.Combine(stateDir, TargetProbeReadyFileName);
+                await WaitUntilAsync(() => File.Exists(probeReadyPath) || startedProbe.HasExited, "target PMTU probe readiness", 30_000);
+                if (!File.Exists(probeReadyPath))
+                {
+                    string exitState = startedProbe.HasExited
+                        ? startedProbe.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                        : "running";
+                    string probeOutput = await ReadTextBoundedIfExistsAsync(Path.Combine(stateDir, TargetProbeOutputFileName));
+                    Assert.Fail("Target PMTU probe exited before publishing readiness (exit=" + exitState + "):\n" + probeOutput);
+                }
+            }
             WriteAtomic(readyPath, JsonSerializer.Serialize(
                 new E2eReady(gateway.Server.LocalEndPoint.Port, Hostname, rootPemPath, tokenSecret), ReadyJson));
 
@@ -233,6 +467,8 @@ public sealed class L3LinuxEndToEndIntegrationTests
             if (phase1Result == clientFailurePath)
             {
                 string diagnostics = "\nGateway server statistics: " + gateway.Server.Statistics;
+                if (scenario == E2eScenario.Pmtu)
+                    diagnostics += "\nTarget PMTU probe output:\n" + await ReadTextBoundedIfExistsAsync(Path.Combine(stateDir, TargetProbeOutputFileName));
                 try
                 {
                     L3CommandResult nft = await RunAsync(nftPath, "list", "ruleset");
@@ -283,6 +519,23 @@ public sealed class L3LinuxEndToEndIntegrationTests
                 Assert.True(received.Ipv6PacketTooBig > baseline.Ipv6PacketTooBig,
                     "the synthesized IPv6 Packet Too Big must be delivered to the target namespace (before=" + baseline.Ipv6PacketTooBig + ", after=" + received.Ipv6PacketTooBig + ")");
             }
+            if (scenario == E2eScenario.Pmtu)
+            {
+                Process probe = targetProbe ?? throw new InvalidOperationException("the pmtu scenario must have started the target probe");
+                bool exited = probe.WaitForExit(20_000);
+                string probeOutput = await ReadTextBoundedIfExistsAsync(Path.Combine(stateDir, TargetProbeOutputFileName));
+                Assert.True(exited, "Target PMTU probe did not exit after the client completed its measurements:\n" + probeOutput);
+                int exitCode = probe.ExitCode;
+                StopTargetProbeProcess(ref targetProbe);
+                string probeLogPath = Path.Combine(stateDir, TargetProbeLogFileName);
+                Assert.True(File.Exists(probeLogPath), "Target PMTU probe log is missing: " + probeLogPath + "\n" + probeOutput);
+                List<PmtuProbeEvent> probeEvents = ParsePmtuProbeEvents(await File.ReadAllLinesAsync(probeLogPath));
+                bool expectIpv6 = L3AddressFamilies.Contains(families, L3AddressFamilies.IPv6);
+                Assert.True(PmtuProbeEventsComplete(probeEvents, expectIpv6),
+                    "Target PMTU probe did not observe IPv4/IPv6 big-reply sent, EMSGSIZE with route MTU 1280, and small recovery; events="
+                    + JsonSerializer.Serialize(probeEvents, ReadyJson) + "\nProbe output:\n" + probeOutput);
+                Assert.Equal(0, exitCode);
+            }
 
             L3GatewayHost stoppingGateway = gateway;
             await stoppingGateway.DisposeAsync();
@@ -303,6 +556,7 @@ public sealed class L3LinuxEndToEndIntegrationTests
         }
         finally
         {
+            StopTargetProbeProcess(ref targetProbe);
             if (gateway is not null)
             {
                 try { await gateway.DisposeAsync(); } catch (Exception) { }
@@ -505,6 +759,7 @@ public sealed class L3LinuxEndToEndIntegrationTests
             new(new L3IpPrefix(IPAddress.Parse(AllowedV4), 32), L3TransportProtocols.Tcp, new L3PortRange(TcpPort, TcpPort)),
             new(new L3IpPrefix(IPAddress.Parse(AllowedV4), 32), L3TransportProtocols.Udp, new L3PortRange(UdpEchoPort, UdpEchoPort)),
             new(new L3IpPrefix(IPAddress.Parse(AllowedV4), 32), L3TransportProtocols.Udp, new L3PortRange(UdpClosedPort, UdpClosedPort)),
+            new(new L3IpPrefix(IPAddress.Parse(AllowedV4), 32), L3TransportProtocols.Udp, new L3PortRange(PmtuProbePort, PmtuProbePort)),
         };
         if (L3AddressFamilies.Contains(families, L3AddressFamilies.IPv6))
         {
@@ -512,6 +767,7 @@ public sealed class L3LinuxEndToEndIntegrationTests
             rules.Add(new L3PolicyRule(new L3IpPrefix(IPAddress.Parse(AllowedV6), 128), L3TransportProtocols.Tcp, new L3PortRange(TcpPort, TcpPort)));
             rules.Add(new L3PolicyRule(new L3IpPrefix(IPAddress.Parse(AllowedV6), 128), L3TransportProtocols.Udp, new L3PortRange(UdpEchoPort, UdpEchoPort)));
             rules.Add(new L3PolicyRule(new L3IpPrefix(IPAddress.Parse(AllowedV6), 128), L3TransportProtocols.Udp, new L3PortRange(UdpClosedPort, UdpClosedPort)));
+            rules.Add(new L3PolicyRule(new L3IpPrefix(IPAddress.Parse(AllowedV6), 128), L3TransportProtocols.Udp, new L3PortRange(PmtuProbePort, PmtuProbePort)));
         }
         return L3PolicyTable.Create(rules);
     }
@@ -641,7 +897,60 @@ public sealed class L3LinuxEndToEndIntegrationTests
         await AssertUdpSilentAsync(AddressFamily.InterNetwork, IPAddress.Parse(DeniedV4), UdpEchoPort, 2000).ConfigureAwait(false);
         await AssertUdpSilentAsync(AddressFamily.InterNetworkV6, IPAddress.Parse(DeniedV6), UdpEchoPort, 2000).ConfigureAwait(false);
         if (scenario == E2eScenario.Pmtu)
+        {
+            // Run the target-side PMTU/EMSGSIZE probe before the unchanged Python helper starts sending
+            // 1306-byte downstream replies: those replies lower the target namespace's route MTU to 1280 as
+            // well, so the probe's first attempt must run while the target route MTU is still 1500.
+            await RunTargetPmtuProbeAsync().ConfigureAwait(false);
             await RunOversizedDownstreamDropChecksAsync(lease).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task RunTargetPmtuProbeAsync()
+    {
+        foreach ((AddressFamily family, IPAddress target, string label) in new[]
+        {
+            (AddressFamily.InterNetwork, IPAddress.Parse(AllowedV4), "v4"),
+            (AddressFamily.InterNetworkV6, IPAddress.Parse(AllowedV6), "v6"),
+        })
+        {
+            using var socket = new Socket(family, SocketType.Dgram, ProtocolType.Udp);
+            var endpoint = new IPEndPoint(target, PmtuProbePort);
+            for (int attempt = 1; attempt <= 2; attempt++)
+            {
+                byte[] request = Encoding.ASCII.GetBytes("target-pmtu-probe-" + label + "-"
+                    + attempt.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                using var sendTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await socket.SendToAsync(request, SocketFlags.None, endpoint, sendTimeout.Token).ConfigureAwait(false);
+                if (socket.Poll(1_500_000, SelectMode.SelectRead))
+                {
+                    byte[] unexpected = new byte[2048];
+                    EndPoint peerTemplate = family == AddressFamily.InterNetwork
+                        ? new IPEndPoint(IPAddress.Any, 0)
+                        : new IPEndPoint(IPAddress.IPv6Any, 0);
+                    using var receiveTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    SocketReceiveFromResult received = await socket.ReceiveFromAsync(unexpected, SocketFlags.None, peerTemplate, receiveTimeout.Token).ConfigureAwait(false);
+                    Assert.Fail("Expected target PMTU probe reply attempt " + attempt.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                        + " to " + target + " to be dropped, but received "
+                        + received.ReceivedBytes.ToString(System.Globalization.CultureInfo.InvariantCulture) + " bytes.");
+                }
+            }
+            byte[] smallRequest = Encoding.ASCII.GetBytes("target-pmtu-probe-" + label + "-3");
+            using var smallSendTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await socket.SendToAsync(smallRequest, SocketFlags.None, endpoint, smallSendTimeout.Token).ConfigureAwait(false);
+            Assert.True(socket.Poll(5_000_000, SelectMode.SelectRead),
+                "Target PMTU probe to " + target + " did not deliver a small recovery reply.");
+            byte[] smallReply = new byte[2048];
+            EndPoint smallPeerTemplate = family == AddressFamily.InterNetwork
+                ? new IPEndPoint(IPAddress.Any, 0)
+                : new IPEndPoint(IPAddress.IPv6Any, 0);
+            using var smallReceiveTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            SocketReceiveFromResult smallReceived = await socket.ReceiveFromAsync(smallReply, SocketFlags.None, smallPeerTemplate, smallReceiveTimeout.Token).ConfigureAwait(false);
+            Assert.Equal(PmtuProbeSmallReplyPayloadBytes, smallReceived.ReceivedBytes);
+            byte[] expectedPrefix = Encoding.ASCII.GetBytes("pmtu-probe-ok-" + label);
+            Assert.True(smallReply.AsSpan(0, expectedPrefix.Length).SequenceEqual(expectedPrefix),
+                "Unexpected small PMTU probe recovery payload from " + target + ".");
+        }
     }
 
     private static async Task RunOversizedDownstreamDropChecksAsync(L3LeaseSnapshot lease)
@@ -961,6 +1270,129 @@ public sealed class L3LinuxEndToEndIntegrationTests
     private static void TryWriteAtomic(string path, string content)
     {
         try { WriteAtomic(path, content); } catch (Exception) { }
+    }
+
+    private static Process StartTargetProbeProcess(string stateDir, string ipPath, string nftPath)
+    {
+        string dotnet = ResolveDotnetPath();
+        string projectPath = FindL3HostsTestsProjectPath();
+        string outputPath = Path.Combine(stateDir, TargetProbeOutputFileName);
+        File.WriteAllText(outputPath, string.Empty);
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = ipPath,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        foreach (string argument in new[]
+        {
+            "netns", "exec", "tsl3e2etarget", "env", "-u", "LD_PRELOAD",
+            "LINGRAN_L3_E2E_TEST=1",
+            "LINGRAN_L3_E2E_ROLE=" + TargetProbeRoleName,
+            "LINGRAN_L3_E2E_STATE_DIR=" + stateDir,
+            "LINGRAN_L3_E2E_IP=" + ipPath,
+            "LINGRAN_L3_E2E_NFT=" + nftPath,
+            "LINGRAN_L3_E2E_SCENARIO=" + PmtuScenario,
+            dotnet, "test", projectPath, "-c", "Release", "--no-build", "--no-restore",
+            "--filter", "FullyQualifiedName~TargetProbeRole",
+            "--logger", "console;verbosity=normal",
+        })
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+        string? msquic = Environment.GetEnvironmentVariable("LINGRAN_L3_E2E_MSQUIC_DLL");
+        if (!string.IsNullOrWhiteSpace(msquic))
+            startInfo.ArgumentList.Add("-p:MsQuicNativeDll=" + msquic);
+        var process = new Process { StartInfo = startInfo };
+        try
+        {
+            if (!process.Start()) throw new InvalidOperationException("Could not start the target PMTU probe process.");
+        }
+        catch
+        {
+            process.Dispose();
+            throw;
+        }
+        _ = Task.Run(() => PumpProbeOutputAsync(process, outputPath));
+        return process;
+    }
+
+    private static string ResolveDotnetPath()
+    {
+        string? configured = Environment.GetEnvironmentVariable("DOTNET");
+        if (!string.IsNullOrWhiteSpace(configured)) return configured;
+        string? processPath = Environment.ProcessPath;
+        if (!string.IsNullOrWhiteSpace(processPath)
+            && string.Equals(Path.GetFileNameWithoutExtension(processPath), "dotnet", StringComparison.OrdinalIgnoreCase))
+            return processPath;
+        return "dotnet";
+    }
+
+    private static string FindL3HostsTestsProjectPath()
+    {
+        DirectoryInfo? directory = new(AppContext.BaseDirectory);
+        while (directory is not null)
+        {
+            string candidate = Path.Combine(directory.FullName, "tests", "Lingran.L3.Hosts.Tests", "Lingran.L3.Hosts.Tests.csproj");
+            if (File.Exists(candidate)) return candidate;
+            directory = directory.Parent;
+        }
+        throw new InvalidOperationException("Could not locate the Lingran.L3.Hosts.Tests project above " + AppContext.BaseDirectory);
+    }
+
+    private static async Task PumpProbeOutputAsync(Process process, string outputPath)
+    {
+        var outputGate = new object();
+        async Task PumpAsync(StreamReader reader)
+        {
+            try
+            {
+                while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
+                {
+                    lock (outputGate)
+                        File.AppendAllText(outputPath, line + Environment.NewLine);
+                }
+            }
+            catch (IOException) { }
+            catch (ObjectDisposedException) { }
+        }
+        await Task.WhenAll(PumpAsync(process.StandardOutput), PumpAsync(process.StandardError)).ConfigureAwait(false);
+    }
+
+    private static void StopTargetProbeProcess(ref Process? process)
+    {
+        Process? current = process;
+        process = null;
+        if (current is null) return;
+        try
+        {
+            if (!current.HasExited)
+            {
+                current.Kill(entireProcessTree: true);
+                current.WaitForExit(10_000);
+            }
+        }
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+        finally
+        {
+            current.Dispose();
+        }
+    }
+
+    private static async Task<string> ReadTextBoundedIfExistsAsync(string path)
+    {
+        if (!File.Exists(path)) return "(missing: " + path + ")";
+        try
+        {
+            return await ReadTextBoundedAsync(path).ConfigureAwait(false);
+        }
+        catch (IOException exception)
+        {
+            return "(unreadable: " + exception.Message + ")";
+        }
     }
 
     private static async Task<string> ReadTextBoundedAsync(string path)

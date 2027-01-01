@@ -201,7 +201,25 @@ namespace. No client TUN/platform, gateway backend or QUIC server factory is inj
     gateway TUN remains 1500. The 1400-byte echoes are replaced by exact-maximum IPv4 payload 1252
     (1280-byte packet) and IPv6 payload 1232 (1280-byte packet) pings; the rest of the TCP/UDP/ICMP echo,
     port-unreachable, NAT and policy-deny matrix is unchanged, and client `FragmentsSent` is not required.
-    The client then sends maximum-size UDP requests to the existing allowed helper sockets
+    Before those helper requests, the client runs a C#-only target-side PMTU probe
+    (`TargetProbeRole_observes_target_emsgsize_route_mtu_and_small_recovery`). The gateway role starts that
+    fact inside the existing target namespace with `ip netns exec tsl3e2etarget env -u LD_PRELOAD ...
+    "$DOTNET" test ... --no-build --no-restore --filter FullyQualifiedName~TargetProbeRole` (using exported
+    `DOTNET` or a `dotnet` fallback), after the unchanged target helper is ready and before publishing
+    `ready.json`. The probe binds UDP port 5355 on the existing allowed IPv4/IPv6 target addresses (the test
+    policy allows UDP 5355 on those destinations), enables Linux `IP_PMTUDISC_DO`/`IPV6_PMTUDISC_DO`, publishes
+    `target-probe-ready`, and measures three requests per family from one client UDP socket: attempt 1 sends a
+    1306-byte downstream reply while the target route MTU is still 1500 (the gateway drops it and synthesizes
+    the PMTU signal); attempt 2 reads `IP_MTU`/`IPV6_MTU` and expects the 1306-byte reply send to return
+    `EMSGSIZE` with path MTU 1280; attempt 3 sends a 32-byte recovery reply (60-byte IPv4 / 80-byte IPv6 IP
+    packet). The probe writes camelCase `target-probe.jsonl` events (`sent`, `emsgsize`, `small_sent`). The
+    gateway waits for the probe to exit (20 s), asserts exit code 0 and the complete per-family event contract,
+    and terminates the probe process tree on failure or cleanup; the client asserts attempts 1/2 time out
+    (1500 ms) and attempt 3 returns the 32-byte reply. The probe must run before the existing helper's big
+    replies because those replies themselves lower the target route PMTU to 1280; the unchanged helper still
+    logs both `bytes=1252`/`1232` requests and silently catches its own `OSError` once its big replies no
+    longer fit.
+    After the probe, the client sends maximum-size UDP requests to the existing allowed helper sockets
     `8.8.8.8:5353` (1252-byte payload) and `2606:4700:4700::1111:5353` (1232-byte payload). The unchanged
     target helper logs the requests with their gateway NAT peers and answers with its `udp peer=... data=...`
     echo (26-byte prefix for both peers), producing 1306-byte IPv4/IPv6 downstream packets. Both exceed the
@@ -214,11 +232,15 @@ namespace. No client TUN/platform, gateway backend or QUIC server factory is inj
     `Icmp InDestUnreachs` and `Icmp6InPktTooBigs`/`Icmp6InType2` counters to increase, proving the
     synthesized IPv4 Fragmentation Needed / IPv6 Packet Too Big actually traversed the gateway kernel/NAT
     path and reached the target namespace. The target log must also contain the IPv4/IPv6 `udp` events
-    with `bytes=1252`/`1232` and gateway NAT peers. Limits: the unchanged helper has no PMTU/EMSGSIZE probe,
-    so this scenario does not prove target socket error delivery or host route-PMTU reduction, and because
-    the test policy already has explicit ICMP/ICMPv6 allow rules for these destinations it does not isolate
-    the conntrack-related PMTU nftables rule (its generated rules and ordering are covered by
-    `NftAndOptionsTests`, and server synthesis by `tests/Lingran.L3.Quic.Tests/L3QuicPmtuTests.cs`).
+    with `bytes=1252`/`1232` and gateway NAT peers. Limits: the new target probe has offline coverage only
+    through the managed payload/event-contract test
+    (`Pmtu_probe_event_contract_requires_emsgsize_route_mtu_and_small_recovery`) and the early-return role
+    fact on Windows; it has not yet run on a privileged Linux host in this branch, so target socket
+    `EMSGSIZE`, host route-PMTU reduction and TCP/UDP-only conntrack-related PMTU isolation remain unproven
+    until that A1 run is completed. The test policy still has explicit ICMP/ICMPv6 allow rules for these
+    destinations, so it does not isolate the conntrack-related PMTU nftables rule either (generated rules and
+    ordering are covered by `NftAndOptionsTests`, and server synthesis by
+    `tests/Lingran.L3.Quic.Tests/L3QuicPmtuTests.cs`).
 - The lifecycle phase disposes the gateway host: the server closes the client session with
   `ServerShutdown`/0x1004, cleans lease conntrack, and rolls back the kernel gateway; the gateway role
   verifies journal/nft table/TUN/rule/route-table/sysctl cleanliness before writing a marker. The client
@@ -269,13 +291,26 @@ LINGRAN_L3_E2E_MSQUIC_DLL=/path/to/libmsquic.so.2 \
     `Icmp InDestUnreachs` plus `Icmp6InPktTooBigs`/`Icmp6InType2` increments all passed. The target log
     contained IPv4 `bytes=1252` and IPv6 `bytes=1232` UDP events plus a 25-byte post-drop UDP event for
     each family, all with gateway NAT peers.
-  The offline managed tests (`Scenario_selection_and_pmtu_payload_bounds_are_explicit` and
-  `Proc_icmp_counter_parser_reads_v4_columns_and_v6_named_or_per_type_counters`) still pass on the Windows
-  workstation (filtered Linux E2E run: 6/6). Both A1 runs copied their own retained state directories for
+  The offline managed tests (`Scenario_selection_and_pmtu_payload_bounds_are_explicit`,
+  `Proc_icmp_counter_parser_reads_v4_columns_and_v6_named_or_per_type_counters` and
+  `Pmtu_probe_event_contract_requires_emsgsize_route_mtu_and_small_recovery`) pass on the Windows workstation
+  (filtered Linux E2E run: 7/7; full local `L3.Hosts.Tests`: 358/358 and `L3.Tests`: 79/79; the privileged
+  `TargetProbeRole` fact returns early on Windows and therefore is not a privileged pass). Both A1 runs copied their own retained state directories for
   log collection, removed them, and verified no owned namespaces, links, TUNs, routes, qdiscs, nft tables or
   compiler processes remained; the four pre-existing `/tmp/tsl3-e2e.*` directories were left untouched.
   Limits remain as listed above: target socket `EMSGSIZE`, host route-PMTU reduction, TCP/UDP-only nftables
-  `related` isolation, and Windows/macOS privileged paths are not proven by these Linux runs.
+  `related` isolation, and Windows/macOS privileged paths are not proven by these Linux runs. The new C#
+  target probe is ready for the next bounded A1 run, but that run is pending and not claimed here.
+
+  **Pending privileged verification of the target PMTU probe (not yet run in this branch).** Use the unchanged
+  script with the caller environment `DOTNET` exported to the host's dotnet path,
+  `LINGRAN_L3_E2E_SCENARIO=pmtu`, `LINGRAN_L3_E2E_SKIP_BUILD=1`, and the staged `LINGRAN_L3_E2E_MSQUIC_DLL`;
+  keep `LINGRAN_L3_E2E_KEEP=1` for evidence collection. Expected: script exit 0; GatewayRole and ClientRole
+  1/1; `target-probe.jsonl` contains per-family `sent`, `emsgsize` with `mtu=1280` and `small_sent`; gateway
+  asserts probe exit code 0, target-namespace ICMP counter increments and zero skipped/rate-limited/queue-dropped
+  signals; after cleanup no owned namespace, link, TUN, route, qdisc, nftables table or probe process remains.
+  Record `ip netns list`, `ip -br link`, `nft list tables`, `ip -4 rule show`, `ip -6 rule show` and
+  `ls -d /tmp/tsl3-e2e.*` before and after, and remove only the retained directory printed by the script.
 
 **Execution status:** four real Linux attempts have run on A1. The first (`9e86fa9e`) failed before any traffic
 assertion because the gateway role could not load app-local `libmsquic.so.2` (the test project lacked the
