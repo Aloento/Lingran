@@ -76,7 +76,7 @@ T1 拒绝 `udpExit`、`enableDatagrams`、`fec`、`udpFec`、HTTP/3 伪装共用
 
 ## 验证与测量
 
-本地 Windows 10 真实 TLS 1.3（可移植后端）SOCKS5 端到端测试 41/41 通过，其中包括主载体启动失败后由真实 T1 回退承载流，以及 T1 会话关闭后失败关闭的验证；Config 测试 344/344 通过。在 A1（Ubuntu 26.04 aarch64，4 核，.NET 11.0.1，平台 `SslStream`）上 TlsTcp 测试 41/41 通过。FairBench T1 产品 runner 与未修改的官方 Xray-core v26.12.31 VLESS/REALITY 黑盒 runner 在 A1 的同一网络命名空间中测量（回环 MTU 1500）。工作负载：总计 32 MiB（8 MiB 预热），64 KiB 分块，双向 100 Mbps，netem 上限 1024 KiB，seed 1–3，每格 3 次重复，载体顺序交替（T1→Xray、Xray→T1、T1→Xray）。全部 24 次运行都报告 valid=true，字节精确且 SHA-256 匹配。此前在 FairBench 隔离命名空间中仅运行 T1 的结果相近（A 74.38、B 72.65、C 58.40、D 73.64 Mbps）。
+本地 Windows 10 真实 TLS 1.3（可移植后端）SOCKS5 端到端测试 42/42 通过，其中包括主载体启动失败后由真实 T1 回退承载流、双载体均不可用时失败关闭、同一 TLS/TCP 会话上的并发多流打开，以及替换 T1 监听器后的恢复；Config 测试 344/344 通过。在 A1（Ubuntu 26.04 aarch64，4 核，.NET 11.0.1，平台 `SslStream`）上 TlsTcp 测试 42/42 通过。FairBench T1 产品 runner 与未修改的官方 Xray-core v26.12.31 VLESS/REALITY 黑盒 runner 在 A1 的同一网络命名空间中测量（回环 MTU 1500）。工作负载：总计 32 MiB（8 MiB 预热），64 KiB 分块，双向 100 Mbps，netem 上限 1024 KiB，seed 1–3，每格 3 次重复，载体顺序交替（T1→Xray、Xray→T1、T1→Xray）。全部 24 次运行都报告 valid=true，字节精确且 SHA-256 匹配。此前在 FairBench 隔离命名空间中仅运行 T1 的结果相近（A 74.38、B 72.65、C 58.40、D 73.64 Mbps）。
 
 | 单元（100 Mbps，32+8 MiB） | 载体 | 有效吞吐 Mbps 中位数 [最小..最大] | p95 分块 ms 中位数 [最小..最大] | CPU s/GiB 中位数 [最小..最大] |
 | :--- | :--- | :--- | :--- | :--- |
@@ -91,7 +91,7 @@ T1 拒绝 `udpExit`、`enableDatagrams`、`fec`、`udpFec`、HTTP/3 伪装共用
 
 这些是 4 核 A1 网络命名空间回环测量，不是 WAN 结果。标准 FairBench `tcp-netem` 会创建无外网连接的隔离命名空间，REALITY runner 因无法访问 `www.microsoft.com:443` 而超时。因此对照使用带 veth+NAT 路由与 DNS 的专用命名空间来完成 REALITY 目的端握手；FairBench 内部模式运行相同的回环 `tc prio/netem` 命令，仅整形进出代理服务端 TCP 端口的流量（每向延迟 RTT/2、仅前向 1% 丢包、MTU 1500、内核 PRNG 不受 seed 控制）。Xray 载荷仍走回环；REALITY 目的端握手经 NAT 路由且不被整形。T1 与 Xray 在 20 ms/0%、120 ms/0% 与 20 ms/1% 下有效吞吐接近；在 120 ms/1% 下 T1 中位有效吞吐更低（57.11 对 62.93 Mbps），中位 p95 更高（1249.7 对 939.8 ms）。T1 的总 CPU 在各单元中为 Xray 的 1.3–2.2 倍。CPU 合计包含两端与测试工具进程，但两者都不含内核 softirq/netem CPU。Xray 是未修改的官方 Go 二进制与已提交 runner 配置；T1 使用默认 4 MiB 流窗口产品二进制；双方都未调优，这一单主机回环测试不构成速度优势、可复现性或硬门槛通过。完整 runner 与注意事项见 [FairBench README](../../tests/Lingran.FairBench/README.md)。
 
-在 A1 上对真实 SOCKS5 -> T1 mux -> 服务端 -> SocketTcpExitConnector -> TCP echo 路径进行的进程内无整形基准（总计 32 MiB / 8 MiB 预热，64 KiB 分块，4 MiB 流窗口，客户端+服务端+echo+测试工具合并 CPU）：单流 1194.3 Mbps、16.01 CPU-s/GiB、p95 84.8 ms（服务端流信用等待 38 次，合计 30.3 ms）；一条 TLS/TCP 会话上 4 条并发流 1310.5 Mbps、15.60 CPU-s/GiB、p95 118.4 ms（等待 5 次，合计 72.2 ms）。两次运行字节均精确；这些是无整形回环数字，不是整形/WAN 对照。
+在 A1 上对真实 SOCKS5 -> T1 mux -> 服务端 -> SocketTcpExitConnector -> TCP echo 路径进行的进程内无整形基准（总计 32 MiB / 8 MiB 预热，64 KiB 分块，4 MiB 流窗口，客户端+服务端+echo+测试工具合并 CPU）：单流 1176.4 Mbps、15.50 CPU-s/GiB、p95 99.3 ms（服务端流信用等待 7 次，合计 47.1 ms）；一条 TLS/TCP 会话上 4 条并发流 1311.9 Mbps、15.34 CPU-s/GiB、p95 125.4 ms（等待 4 次，合计 40.9 ms）。两次运行字节均精确；这些是无整形回环数字，不是整形/WAN 对照。
 
 ## 相关页面
 
