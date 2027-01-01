@@ -76,6 +76,14 @@ public sealed record ServerQuicStreamConfig
     /// <summary>Carrier profile. Omitted in JSON means <see cref="QuicStreamProfile.LegacyV0"/>.</summary>
     public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.LegacyV0;
 
+    /// <summary>
+    /// Opt-in dual-listener server fallback for <see cref="QuicStreamProfile.LegacyV0"/>: in addition to the
+    /// QUIC UDP listener, serve the T1/TLS-TCP listener on the same IP literal and numeric TCP port with the
+    /// same certificate, bearer token store, numeric allow-list and limits. T1 carries TCP exit flows only;
+    /// UDP exits remain on the QUIC listener and are never tunnelled over TCP. Defaults to false.
+    /// </summary>
+    public bool TcpFallback { get; init; }
+
     /// <summary>IP literal to bind the QUIC listener on.</summary>
     public required string Bind { get; init; }
 
@@ -134,6 +142,7 @@ public sealed record ServerQuicStreamConfig
     public bool Equals(ServerQuicStreamConfig? other) =>
         other is not null
         && Profile == other.Profile
+        && TcpFallback == other.TcpFallback
         && string.Equals(Bind, other.Bind, StringComparison.Ordinal)
         && Port == other.Port
         && string.Equals(TokenStoreDirectory, other.TokenStoreDirectory, StringComparison.Ordinal)
@@ -154,6 +163,7 @@ public sealed record ServerQuicStreamConfig
     {
         var hash = new HashCode();
         hash.Add(Profile);
+        hash.Add(TcpFallback);
         hash.Add(Bind, StringComparer.Ordinal);
         hash.Add(Port);
         hash.Add(TokenStoreDirectory, StringComparer.Ordinal);

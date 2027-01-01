@@ -42,10 +42,13 @@ public sealed class TlsTcpSocksIntegrationTests
     [Fact]
     public async Task Real_TLS13_SOCKS5_connect_reaches_real_TCP_echo_with_half_close()
     {
-        if (!PlatformTls13Available) return;
+        if (!T1TestData.PlatformTls13Available) return;
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var echoListener = new TcpListener(IPAddress.Loopback, 0);
+        // ClientHost policy protects loopback/private-default-direct destinations; use this host's own
+        // non-loopback IPv4 interface so the SOCKS target is routed to the policy-selected T1 exit.
+        IPAddress targetAddress = T1TestData.LocalNonLoopbackIPv4();
+        var echoListener = new TcpListener(IPAddress.Any, 0);
         echoListener.Start();
         int echoPort = ((IPEndPoint)echoListener.LocalEndpoint).Port;
         Task acceptLoop = Task.Run(async () =>
@@ -89,7 +92,7 @@ public sealed class TlsTcpSocksIntegrationTests
                 BindAddress = IPAddress.Loopback,
                 Port = 0,
                 CertificateProvider = _ => ValueTask.FromResult(cert.ServerCertificate()),
-                StreamFactory = SslTcpStreamFactory.Instance,
+                StreamFactory = T1TestData.RealStreamFactory,
                 FlowReceiveWindowBytes = 32 * 1024,
             }, tokens, new TestAuthorizer(), new SocketTcpExitConnector());
             await server.StartAsync(timeout.Token);
@@ -97,7 +100,7 @@ public sealed class TlsTcpSocksIntegrationTests
             using ClientHostSecrets secrets = T1TestData.Secrets(token);
             await using var host = TlsTcpClientHostComposer.CreateHost(
                 T1TestData.Plan(node), T1TestData.CompilePolicy(), secrets,
-                T1TestData.ClientOptions(cert, SslTcpStreamFactory.Instance, flowWindow: 32 * 1024),
+                T1TestData.ClientOptions(cert, T1TestData.RealStreamFactory, flowWindow: 32 * 1024),
                 new ClientHostOptions
                 {
                     PolicyContext = new PolicyEvaluationContext
@@ -115,7 +118,7 @@ public sealed class TlsTcpSocksIntegrationTests
             Assert.Equal(ClientHostState.Running, status.State);
             Assert.Equal(ClientCarrierKind.TlsTcp, status.Exits[0].CurrentCarrier);
             Assert.Equal(ClientRuntimeState.Connected, status.Exits[0].State);
-            await using Stream stream = await SocksConnectAsync(host.Status.LocalProxyEndPoint!, IPAddress.Loopback, echoPort, timeout.Token);
+            await using Stream stream = await SocksConnectAsync(host.Status.LocalProxyEndPoint!, targetAddress, echoPort, timeout.Token);
             byte[] payload = T1TestData.Payload(96 * 1024, 9);
             await stream.WriteAsync(payload, timeout.Token);
             NetworkStream network = (NetworkStream)stream;

@@ -107,6 +107,7 @@ internal static class QuicStreamServerConfiguration
             var thinOptions = new QuicStreamServerOptions
             {
                 Profile = configured.Profile,
+                TcpFallback = configured.TcpFallback,
                 ListenEndPoint = new IPEndPoint(address, listenPort),
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),

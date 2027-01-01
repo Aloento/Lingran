@@ -18,6 +18,14 @@ public sealed record QuicStreamServerOptions
     /// <summary>Wire profile. Defaults to the frozen <see cref="QuicStreamProfile.LegacyV0"/>; HTTP/3 is explicit opt-in.</summary>
     public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.LegacyV0;
 
+    /// <summary>
+    /// Opt-in T1/TLS-TCP fallback listener next to the legacyV0 QUIC listener. When true, the same
+    /// certificate, token authenticator, TCP authorizer, connector and flow limits also serve
+    /// TLS 1.3 (ALPN ts1-tls-tcp/1) over real TCP on <see cref="ListenEndPoint"/>'s IP literal and numeric
+    /// port. TCP exits only; UDP exits stay on QUIC. Default false; rejected for non-legacy profiles.
+    /// </summary>
+    public bool TcpFallback { get; init; }
+
     /// <summary>QUIC listener endpoint. Defaults to a loopback ephemeral port for composition and tests.</summary>
     public IPEndPoint ListenEndPoint { get; init; } = new(IPAddress.Loopback, 0);
 
@@ -149,6 +157,8 @@ public sealed record QuicStreamServerOptions
             throw new ArgumentOutOfRangeException(nameof(Profile), Profile, "Profile must be LegacyV0 or Http3Exit.");
         if (Profile == QuicStreamProfile.Http3Exit && EnableDatagrams)
             throw new ArgumentException("UDP datagrams are not supported with the Http3Exit profile.", nameof(EnableDatagrams));
+        if (TcpFallback && Profile != QuicStreamProfile.LegacyV0)
+            throw new ArgumentException("TcpFallback is supported only with the legacyV0 QUIC-STREAM/1 profile.", nameof(TcpFallback));
         if (Authenticator is null) throw new ArgumentException("A real BearerTokenService authenticator is required.", nameof(Authenticator));
         if (Authorizer is null) throw new ArgumentException("A TCP exit authorizer is required.", nameof(Authorizer));
         if (Connector is null) throw new ArgumentException("A TCP exit connector is required.", nameof(Connector));
@@ -179,6 +189,8 @@ public sealed record QuicStreamServerOptions
         QuicStreamProtocol.ValidateReceiveSettings(
             StreamReceiveWindowBytes, StreamReceiveBufferBytes, ConnectionFlowControlWindowBytes,
             MaxConcurrentSessions, ReceiveWindowBudgetBytes);
+        if (TcpFallback && (long)MaxConcurrentSessions * MaxConcurrentFlowsPerConnection * StreamReceiveBufferBytes > ReceiveWindowBudgetBytes)
+            throw new ArgumentException("TcpFallback: MaxConcurrentSessions * MaxConcurrentFlowsPerConnection * StreamReceiveBufferBytes must not exceed ReceiveWindowBudgetBytes.", nameof(ReceiveWindowBudgetBytes));
         if (!Enum.IsDefined(CongestionControlAlgorithm))
             throw new ArgumentOutOfRangeException(nameof(CongestionControlAlgorithm), CongestionControlAlgorithm, "CongestionControlAlgorithm must be Default, Cubic or Bbr.");
         if (Profile == QuicStreamProfile.Http3Exit)
@@ -221,6 +233,7 @@ public sealed record QuicStreamServerOptions
         return new QuicStreamServerOptions
         {
             Profile = Profile,
+            TcpFallback = TcpFallback,
             ListenEndPoint = ListenEndPoint,
             ServerCertificate = certificate,
             ServerCertificateContext = context,
@@ -259,6 +272,7 @@ public sealed record QuicStreamServerOptions
         return new QuicStreamServerOptions
         {
             Profile = Profile,
+            TcpFallback = TcpFallback,
             ListenEndPoint = ListenEndPoint,
             ServerCertificate = null,
             ServerCertificateContext = null,

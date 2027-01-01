@@ -55,6 +55,9 @@ public static class ServerHostCommandLine
         "ts1-tls-tcp/1), TS1Q admission inside TLS and a length-framed credit-windowed mux of TCP exit flows\n" +
         "(existing TcpExit allow-list/connector; no custom TCP header, per-frame ACK/retransmit, UDP exit, DATAGRAM\n" +
         "or QUIC FEC; T1 cannot carry UDP datagrams). Platform Schannel needs TLS 1.3 (Windows 11/Server 2022+).\n" +
+        "With the legacyV0 profile, quicStream.tcpFallback=true additionally listens for T1/TLS-TCP on the same\n" +
+        "bind IP literal and numeric TCP port, sharing the certificate, bearer store, TCP allow-list and limits\n" +
+        "(UDP exits remain on the QUIC listener; enable this on the server when clients set tcpFallback=true).\n" +
         "When it contains l3, they validate and use the explicit QUIC-L3/1 kernel gateway listener\n" +
         "(ALPN ts1-quic-l3/1) beside the cover host on Linux, macOS 14+ or Windows (with an operator-supplied pinned\n" +
         "WinDivert directory in l3.winDivertDllDirectory); unsupported platforms and missing supply fail closed.\n" +
@@ -389,6 +392,20 @@ public static class ServerHostCommandLine
             " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture));
         output.WriteLine(QuicFecConfiguration.Describe(configured.Fec, options.EnableQuicFec, options.QuicFec));
         output.WriteLine(UdpFecConfiguration.Describe(configured.UdpFec, options.UdpFec));
+        if (configured.TcpFallback)
+        {
+            output.WriteLine("tcp-fallback: carrier=" + TlsTcpServerConfiguration.CarrierName +
+                " bind=" + SingleLine(configured.Bind) +
+                " port=" + configured.Port.ToString(CultureInfo.InvariantCulture) +
+                " alpn=" + TlsTcpServerConfiguration.AlpnText +
+                " tls=TLS 1.3" +
+                " allowRules=" + configured.Allow.Length.ToString(CultureInfo.InvariantCulture) +
+                " maxConcurrentSessions=" + configured.MaxConcurrentSessions.ToString(CultureInfo.InvariantCulture) +
+                " maxConcurrentFlowsPerConnection=" + configured.MaxConcurrentFlowsPerConnection.ToString(CultureInfo.InvariantCulture) +
+                " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture) +
+                " flowReceiveWindowBytes=" + configured.StreamReceiveBufferBytes.ToString(CultureInfo.InvariantCulture) +
+                " udpExit=none");
+        }
     }
 
     private static void WriteL3CheckLines(TextWriter output, ServerL3Config configured)
@@ -548,6 +565,14 @@ public static class ServerHostCommandLine
             " port=" + host.TunnelEndpoint.Port.ToString(CultureInfo.InvariantCulture) +
             " alpn=" + (host.IsHttp3Exit ? "h3" : QuicStreamServerConfiguration.AlpnText) +
             " tls=TLS 1.3");
+        if (host.TlsTcpFallbackEndpoint is { } fallbackEndpoint)
+        {
+            output.WriteLine("tcp-fallback: carrier=" + TlsTcpServerConfiguration.CarrierName +
+                " address=" + SingleLine(fallbackEndpoint.Address.ToString()) +
+                " port=" + fallbackEndpoint.Port.ToString(CultureInfo.InvariantCulture) +
+                " alpn=" + TlsTcpServerConfiguration.AlpnText +
+                " tls=TLS 1.3 udpExit=none");
+        }
         output.WriteLine(QuicFecConfiguration.Describe(configuration.QuicStream!.Fec, options.EnableQuicFec, options.QuicFec));
         output.WriteLine(UdpFecConfiguration.Describe(configuration.QuicStream.UdpFec, options.UdpFec));
         output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));

@@ -13,6 +13,7 @@ using Lingran.Entry;
 using Lingran.Exit;
 using Lingran.Nodes;
 using Lingran.Policy;
+using System.Runtime.InteropServices;
 using Lingran.TlsTcp;
 using ExitSelectorKind = Lingran.Config.ExitSelectorKind;
 
@@ -237,6 +238,11 @@ internal sealed class TlsTcpTestServer : IAsyncDisposable
 
 internal static class T1TestData
 {
+    public static bool PlatformTls13Available => !RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || Environment.OSVersion.Version.Build >= 20348;
+
+    /// <summary>Real platform TLS 1.3 factory; tests skip the real handshake on platforms without TLS 1.3 until portable adapter integration.</summary>
+    public static ITlsTcpStreamFactory RealStreamFactory => SslTcpStreamFactory.Instance;
+
     public const string NodeId = "edge-a";
     public const string PoolId = "primary";
     public const string PolicyId = "t1-clienthost-test-policy";
@@ -268,7 +274,14 @@ internal static class T1TestData
         var document = new PolicyDocument
         {
             Id = PolicyId,
-            Rules = [new PolicyRuleDefinition(PolicyMatcher.MatchAll(), PolicyActionDefinition.Route("route-primary"), "match-all")],
+            Rules =
+            [
+                // Explicit address rules route private/test destinations through the selected exit instead of
+                // taking the built-in PrivateDefaultDirect shortcut for a terminal match-all rule.
+                new PolicyRuleDefinition(PolicyMatcher.DestinationPrefix("0.0.0.0/0"), PolicyActionDefinition.Route("route-primary"), "route-ipv4"),
+                new PolicyRuleDefinition(PolicyMatcher.DestinationPrefix("::/0"), PolicyActionDefinition.Route("route-primary"), "route-ipv6"),
+                new PolicyRuleDefinition(PolicyMatcher.MatchAll(), PolicyActionDefinition.Route("route-primary"), "match-all"),
+            ],
             ExitPools = [new ExitPoolDefinition(PoolId, [new ExitCandidateDefinition(NodeId)])],
             RoutePolicies = [new RoutePolicyDefinition("route-primary", PoolId, ExitSelector.Auto())],
         };
@@ -292,6 +305,25 @@ internal static class T1TestData
         return new TlsTcpExitSession(NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "localhost",
             Ts1Credential.FromToken(NodeId, token), ClientOptions(cert, factory, flowWindow, maxFlows, flowOpenTimeout));
     }
+
+    public static IPAddress LocalNonLoopbackIPv4()
+    {
+        foreach (System.Net.NetworkInformation.NetworkInterface adapter in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (adapter.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up ||
+                adapter.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+            foreach (System.Net.NetworkInformation.UnicastIPAddressInformation address in adapter.GetIPProperties().UnicastAddresses)
+            {
+                if (address.Address.AddressFamily == AddressFamily.InterNetwork &&
+                    !IPAddress.IsLoopback(address.Address) &&
+                    !address.Address.ToString().StartsWith("169.254.", StringComparison.Ordinal)) return address.Address;
+            }
+        }
+        throw new InvalidOperationException("A non-loopback local IPv4 interface is required for the policy-routed SOCKS target test.");
+    }
+
+    public static string RandomInvalidToken() =>
+        Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
     public static byte[] Payload(int length, byte seed = 0)
     {

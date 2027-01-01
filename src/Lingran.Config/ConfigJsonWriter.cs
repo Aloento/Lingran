@@ -146,6 +146,8 @@ internal static class ConfigJsonWriter
     {
         writer.WriteStartObject();
         writer.WriteString("profile", WriteQuicStreamProfile(quicStream.Profile));
+        if (quicStream.TcpFallback)
+            writer.WriteBoolean("tcpFallback", true);
         writer.WriteString("bind", quicStream.Bind);
         writer.WriteNumber("port", quicStream.Port);
         writer.WriteString("tokenStoreDirectory", quicStream.TokenStoreDirectory);

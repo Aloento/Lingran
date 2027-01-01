@@ -267,6 +267,10 @@ TLS 1.3 session (ALPN ts1-tls-tcp/1, TS1Q admission inside TLS, strict caller-su
 multiplexing TCP exit flows with bounded credit windows; quicStream.streamReceiveBufferBytes is the
 per-flow receive window. It is TCP-exit only (UDP ASSOCIATE fails closed), never falls back to DIRECT
 and never uses a custom TCP header or per-frame ACK/retransmit.
+With the legacyV0 profile, quicStream.tcpFallback=true opts into a UDP-first composite: the
+QUIC primary starts first, and the T1/TLS-TCP listener on the same endpoint host and numeric port is
+started only when the primary is unavailable; recovery probes are bounded and exponentially backed off.
+UDP exits are never carried by T1 and fail closed while the TCP fallback is active.
 """;
 
     internal static async Task<int> RunAsync(

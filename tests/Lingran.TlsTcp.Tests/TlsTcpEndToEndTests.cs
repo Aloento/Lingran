@@ -70,7 +70,7 @@ public sealed class TlsTcpEndToEndTests
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
         await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, PassthroughStreamFactory.Instance);
         var session = new TlsTcpExitSession(T1TestData.NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "localhost",
-            Ts1Credential.FromToken(T1TestData.NodeId, new string('A', 43)),
+            Ts1Credential.FromToken(T1TestData.NodeId, T1TestData.RandomInvalidToken()),
             T1TestData.ClientOptions(cert, PassthroughStreamFactory.Instance));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try
@@ -148,10 +148,10 @@ public sealed class TlsTcpEndToEndTests
     [Fact]
     public async Task Real_TLS13_socket_roundtrip_multiplexes_two_flows_and_rejects_bad_credentials()
     {
-        if (!PlatformTls13Available) return;
+        if (!T1TestData.PlatformTls13Available) return;
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
-        await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, SslTcpStreamFactory.Instance, flowWindow: 32 * 1024);
-        var session = T1TestData.Session(server, cert, SslTcpStreamFactory.Instance, flowWindow: 32 * 1024);
+        await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, T1TestData.RealStreamFactory, flowWindow: 32 * 1024);
+        var session = T1TestData.Session(server, cert, T1TestData.RealStreamFactory, flowWindow: 32 * 1024);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         try
         {
@@ -173,15 +173,15 @@ public sealed class TlsTcpEndToEndTests
             await Task.WhenAll(flows);
 
             var badToken = new TlsTcpExitSession(T1TestData.NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "localhost",
-                Ts1Credential.FromToken(T1TestData.NodeId, new string('B', 43)),
-                T1TestData.ClientOptions(cert, SslTcpStreamFactory.Instance));
+                Ts1Credential.FromToken(T1TestData.NodeId, T1TestData.RandomInvalidToken()),
+                T1TestData.ClientOptions(cert, T1TestData.RealStreamFactory));
             await badToken.StartAsync(timeout.Token);
             Assert.Equal(ClientRuntimeState.Faulted, badToken.State);
             await badToken.CloseAsync();
             await session.CloseAsync();
             var wrongHost = new TlsTcpExitSession(T1TestData.NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "wrong.example",
                 Ts1Credential.FromToken(T1TestData.NodeId, server.Token),
-                T1TestData.ClientOptions(cert, SslTcpStreamFactory.Instance));
+                T1TestData.ClientOptions(cert, T1TestData.RealStreamFactory));
             await wrongHost.StartAsync(timeout.Token);
             Assert.Equal(ClientRuntimeState.Faulted, wrongHost.State);
             await wrongHost.CloseAsync();

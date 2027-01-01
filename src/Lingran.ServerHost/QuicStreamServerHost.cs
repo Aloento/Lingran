@@ -9,6 +9,7 @@ using Lingran.Cover.Certificates;
 using Lingran.MsQuic;
 using Lingran.MsQuic.Hosting;
 using Lingran.ServerHost;
+using Lingran.TlsTcp;
 using ServerHostType = Lingran.ServerHost.ServerHost;
 
 namespace Lingran.QuicStreams;
@@ -28,12 +29,15 @@ public sealed class QuicStreamServerHost : IAsyncDisposable
     private readonly CoverCertificateSource? _certificateSource;
     private readonly Http3ExitTunnelHandler? _http3Handler;
     private readonly IPEndPoint? _http3TunnelEndpoint;
+    private readonly TlsTcpServer? _tlsTcpFallback;
+    private readonly TlsTcpCoverCertificateSource? _tlsTcpCertificateSource;
     private int _disposed;
 
     private QuicStreamServerHost(
         ServerHostType host, QuicStreamServerOptions suppliedOptions, QuicStreamSessionServer? directServer,
         CoverCertificateSource? certificateSource, Http3ExitTunnelHandler? http3Handler = null,
-        IPEndPoint? http3TunnelEndpoint = null)
+        IPEndPoint? http3TunnelEndpoint = null, TlsTcpServer? tlsTcpFallback = null,
+        TlsTcpCoverCertificateSource? tlsTcpCertificateSource = null)
     {
         Host = host;
         SuppliedOptions = suppliedOptions;
@@ -41,6 +45,8 @@ public sealed class QuicStreamServerHost : IAsyncDisposable
         _certificateSource = certificateSource;
         _http3Handler = http3Handler;
         _http3TunnelEndpoint = http3TunnelEndpoint;
+        _tlsTcpFallback = tlsTcpFallback;
+        _tlsTcpCertificateSource = tlsTcpCertificateSource;
     }
 
     /// <summary>The real cover-composed server host started by <see cref="StartAsync"/>.</summary>
@@ -51,6 +57,15 @@ public sealed class QuicStreamServerHost : IAsyncDisposable
 
     /// <summary>True when this host serves the HTTP/3 exit profile on the public cover listener.</summary>
     public bool IsHttp3Exit => _http3Handler is not null;
+
+    /// <summary>The opt-in T1/TLS-TCP fallback listener started next to legacy QUIC when TcpFallback is true; otherwise null.</summary>
+    public TlsTcpServer? TlsTcpFallbackServer => _tlsTcpFallback;
+
+    /// <summary>The actual bound TCP/TLS endpoint of the T1 fallback listener, or null when it is not enabled.</summary>
+    public IPEndPoint? TlsTcpFallbackEndpoint => _tlsTcpFallback?.LocalEndPoint;
+
+    /// <summary>Engine-owned T1 fallback listener and session counters, or null when it is not enabled.</summary>
+    public TlsTcpServerStats? GetTlsTcpFallbackStats() => _tlsTcpFallback?.GetStats();
 
     /// <summary>The actual QUIC exit endpoint: the H3 cover listener or the legacy dedicated listener.</summary>
     public IPEndPoint TunnelEndpoint => DirectServer?.LocalEndPoint
@@ -117,6 +132,8 @@ public sealed class QuicStreamServerHost : IAsyncDisposable
         ServerHostType host = result.Host!;
         CoverCertificateSource? certificateSource = null;
         QuicStreamSessionServer? directServer = null;
+        TlsTcpServer? tlsTcpFallback = null;
+        TlsTcpCoverCertificateSource? tlsTcpCertificateSource = null;
         try
         {
             await host.StartAsync(cancellationToken).ConfigureAwait(false);
@@ -133,10 +150,45 @@ public sealed class QuicStreamServerHost : IAsyncDisposable
             _ = await certificateSource.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
             var withCertificateSource = directOptions.WithCertificateSource(certificateSource.GetCurrentAsync);
             directServer = await QuicStreamSessionServer.StartAsync(withCertificateSource, cancellationToken).ConfigureAwait(false);
-            return new QuicStreamServerHost(host, directOptions, directServer, certificateSource);
+            if (directOptions.TcpFallback)
+            {
+                tlsTcpCertificateSource = new TlsTcpCoverCertificateSource(host.CoverServer);
+                _ = await tlsTcpCertificateSource.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+                int numericPort = directOptions.ListenEndPoint.Port == 0
+                    ? directServer.LocalEndPoint!.Port
+                    : directOptions.ListenEndPoint.Port;
+                var tcpOptions = new TlsTcpServerOptions
+                {
+                    BindAddress = directOptions.ListenEndPoint.Address,
+                    Port = numericPort,
+                    MaxConcurrentSessions = directOptions.MaxConcurrentSessions,
+                    MaxConcurrentFlowsPerConnection = directOptions.MaxConcurrentFlowsPerConnection,
+                    MaxConcurrentFlows = directOptions.MaxConcurrentFlows,
+                    FlowReceiveWindowBytes = directOptions.StreamReceiveBufferBytes,
+                    HandshakeTimeout = directOptions.HandshakeTimeout,
+                    AdmissionTimeout = directOptions.AuthenticationTimeout,
+                    ConnectTimeout = directOptions.ConnectTimeout,
+                    IdleTimeout = directOptions.IdleTimeout,
+                    RelayBufferSize = directOptions.StreamBufferSize,
+                    CertificateProvider = async token => (await tlsTcpCertificateSource.GetCurrentAsync(token).ConfigureAwait(false)).Material,
+                    StreamFactory = hostOptions?.TlsTcpStreamFactory ?? SslTcpStreamFactory.Instance,
+                };
+                tlsTcpFallback = new TlsTcpServer(tcpOptions, directOptions.Authenticator!, directOptions.Authorizer, directOptions.Connector);
+                await tlsTcpFallback.StartAsync(cancellationToken).ConfigureAwait(false);
+            }
+            return new QuicStreamServerHost(host, directOptions, directServer, certificateSource,
+                tlsTcpFallback: tlsTcpFallback, tlsTcpCertificateSource: tlsTcpCertificateSource);
         }
         catch
         {
+            if (tlsTcpFallback is not null)
+            {
+                try { await tlsTcpFallback.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+            if (tlsTcpCertificateSource is not null)
+            {
+                try { await tlsTcpCertificateSource.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
             if (directServer is not null)
             {
                 try { await directServer.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
@@ -157,7 +209,15 @@ public sealed class QuicStreamServerHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        var failures = new List<Exception>(3);
+        var failures = new List<Exception>(5);
+        if (_tlsTcpFallback is not null)
+        {
+            try { await _tlsTcpFallback.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
+        }
+        if (_tlsTcpCertificateSource is not null)
+        {
+            try { await _tlsTcpCertificateSource.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
+        }
         if (DirectServer is not null)
         {
             try { await DirectServer.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }

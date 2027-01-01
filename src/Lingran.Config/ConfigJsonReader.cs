@@ -900,6 +900,7 @@ internal static class ConfigJsonReader
             return null;
 
         var profile = QuicStreamProfile.LegacyV0;
+        var tcpFallback = false;
         var bind = string.Empty;
         var port = 0;
         var tokenStoreDirectory = string.Empty;
@@ -925,6 +926,9 @@ internal static class ConfigJsonReader
             {
                 case "profile":
                     profile = ReadQuicStreamProfile(field.Value, field.Path, bag);
+                    break;
+                case "tcpFallback":
+                    tcpFallback = ReadBoolean(field.Value, field.Path, bag);
                     break;
                 case "bind":
                     hasBind = true;
@@ -989,6 +993,7 @@ internal static class ConfigJsonReader
         return new ServerQuicStreamConfig
         {
             Profile = profile,
+            TcpFallback = tcpFallback,
             Bind = bind,
             Port = port,
             TokenStoreDirectory = tokenStoreDirectory,
