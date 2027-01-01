@@ -20,8 +20,8 @@ namespace Lingran.FastTcp.Experiment;
 /// StreamCore FEC/HARQ/pacing is the sole WAN capacity authority. Local TUN TCP termination is separate.</summary>
 public static class V2AppearanceExperiment
 {
-    public sealed record V2SessionResult(int Session, long BytesFromClient, long BytesToClient, double ElapsedMs, string? Error);
-    public sealed record V2ClientConnectionResult(int Connection, int LocalPseudoPort, long BytesToExit, long BytesToClient, double ElapsedMs, string? Error);
+public sealed record V2SessionResult(int Session, long BytesFromClient, long BytesToClient, double ElapsedMs, string? Error, StreamCoreSessionStats? StreamCore);
+public sealed record V2ClientConnectionResult(int Connection, int LocalPseudoPort, long BytesToExit, long BytesToClient, double ElapsedMs, string? Error, StreamCoreSessionStats? StreamCore);
 
     internal static ProtocolConfig Protocol(string profile = "default", double initialRateMbps = 50)
     {
@@ -280,6 +280,7 @@ public static class V2AppearanceExperiment
             var watch = Stopwatch.StartNew();
             long fromClient = 0, toClient = 0; string? error = null;
             StreamCoreTlsSession? tls = null;
+            StreamCoreSessionStats? coreStats = null;
             using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             sessionCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(25, maxSeconds)));
             CancellationToken ct = sessionCts.Token;
@@ -336,11 +337,12 @@ public static class V2AppearanceExperiment
             catch (Exception ex) { error = ex.GetType().Name + ": " + ex.Message; }
             finally
             {
+                if (tls is not null) { try { coreStats = tls.GetStreamCoreStats(); } catch (Exception) { } }
                 if (tls is not null) { try { await tls.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
             }
             watch.Stop();
-            results.Add(new V2SessionResult(session, Interlocked.Read(ref fromClient), Interlocked.Read(ref toClient), watch.Elapsed.TotalMilliseconds, error));
-            Console.WriteLine($"FASTTCP V2 SERVER SESSION {session} remote={acceptedSession.RemoteEndPoint} bytesFromClient={Interlocked.Read(ref fromClient)} bytesToClient={Interlocked.Read(ref toClient)} elapsedMs={watch.Elapsed.TotalMilliseconds:F1} tls=Tls13 alpn=ts1-streamcore/1 error={(error is null ? "none" : error)}");
+            results.Add(new V2SessionResult(session, Interlocked.Read(ref fromClient), Interlocked.Read(ref toClient), watch.Elapsed.TotalMilliseconds, error, coreStats));
+            Console.WriteLine($"FASTTCP V2 SERVER SESSION {session} remote={acceptedSession.RemoteEndPoint} bytesFromClient={Interlocked.Read(ref fromClient)} bytesToClient={Interlocked.Read(ref toClient)} elapsedMs={watch.Elapsed.TotalMilliseconds:F1} tls=Tls13 alpn=ts1-streamcore/1 error={(error is null ? "none" : error)} coreRateMbps={coreStats?.PacingRateMbps:F2} state={coreStats?.ControlState} lossEwma={coreStats?.ControlLossEwma:F4} baseRows={coreStats?.CurrentBaseParityRows} fecBlocks={coreStats?.BlocksRecoveredWithFec} directBlocks={coreStats?.BlocksCompletedDirect} repairQ={coreStats?.RepairQueueCount} repairQDrop={coreStats?.RepairQueueDropped} extraRepairRows={coreStats?.ExtraRepairRowsSent} invalid={coreStats?.InvalidPackets}");
         }
 
         try
@@ -513,6 +515,7 @@ public static class V2AppearanceExperiment
                 int localPort = baseLocalPort + connection;
                 FakeTcpAppearanceSessionTransport? transport = null;
                 StreamCoreTlsSession? tls = null;
+                StreamCoreSessionStats? coreStats = null;
                 long uploaded = 0, downloaded = 0; string? error = null;
                 using var connectionCts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 connectionCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(20, timeoutSeconds)));
@@ -588,14 +591,15 @@ public static class V2AppearanceExperiment
                 catch (Exception ex) { error = ex.GetType().Name + ": " + ex.Message; }
                 finally
                 {
+                    if (tls is not null) { try { coreStats = tls.GetStreamCoreStats(); } catch (Exception) { } }
                     if (tls is not null) { try { await tls.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
                     else if (transport is not null) { try { await transport.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
                     if (error is null) { try { await ((FastTcpStream)rawClient.Stream).CompleteWritingAsync(CancellationToken.None).ConfigureAwait(false); } catch (Exception) { } }
                 }
                 watch.Stop();
                 uploaded = Interlocked.Read(ref uploaded); downloaded = Interlocked.Read(ref downloaded);
-                results.Add(new V2ClientConnectionResult(connection, localPort, uploaded, downloaded, watch.Elapsed.TotalMilliseconds, error));
-                Console.WriteLine($"FASTTCP V2 TRANSPARENT CONN {connection} intercept={interceptIp}:{interceptPort} localPseudoPort={localPort} bytesToExit={uploaded} bytesToClient={downloaded} elapsedMs={watch.Elapsed.TotalMilliseconds:F1} error={(error is null ? "none" : error)} tls=Tls13 alpn=ts1-streamcore/1 state={rawClient.GetSnapshot().State}");
+                results.Add(new V2ClientConnectionResult(connection, localPort, uploaded, downloaded, watch.Elapsed.TotalMilliseconds, error, coreStats));
+                Console.WriteLine($"FASTTCP V2 TRANSPARENT CONN {connection} intercept={interceptIp}:{interceptPort} localPseudoPort={localPort} bytesToExit={uploaded} bytesToClient={downloaded} elapsedMs={watch.Elapsed.TotalMilliseconds:F1} error={(error is null ? "none" : error)} tls=Tls13 alpn=ts1-streamcore/1 state={rawClient.GetSnapshot().State} coreRateMbps={coreStats?.PacingRateMbps:F2} stateCore={coreStats?.ControlState} lossEwma={coreStats?.ControlLossEwma:F4} baseRows={coreStats?.CurrentBaseParityRows} fecBlocks={coreStats?.BlocksRecoveredWithFec} directBlocks={coreStats?.BlocksCompletedDirect} repairQ={coreStats?.RepairQueueCount} repairQDrop={coreStats?.RepairQueueDropped} extraRepairRows={coreStats?.ExtraRepairRowsSent} invalid={coreStats?.InvalidPackets}");
             }
         }
 

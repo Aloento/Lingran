@@ -886,7 +886,7 @@ public static class StreamCoreTlsSecurity
         public ValueTask DisposeAsync() => _stream.DisposeAsync();
     }
 
-    private sealed class SessionCarrier : IStreamCoreTlsCarrier
+    internal sealed class SessionCarrier : IStreamCoreTlsCarrier
     {
         private readonly StreamCoreDuplexSession _session;
 

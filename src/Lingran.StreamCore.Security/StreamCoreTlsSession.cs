@@ -69,6 +69,10 @@ public sealed class StreamCoreTlsSession : IAsyncDisposable, IDisposable
     /// <summary>True once TLS close_notify and the carrier write half-close have completed.</summary>
     public bool IsWriteCompleted => Volatile.Read(ref _writeCompleted) != 0;
 
+    /// <summary>Point-in-time shared-core data-plane counters for this session; null for standalone TLS carriers.</summary>
+    public StreamCoreSessionStats? GetStreamCoreStats() =>
+        _carrier is StreamCoreTlsSecurity.SessionCarrier carrier ? carrier.Session.GetStats() : null;
+
     /// <summary>Reads decrypted application bytes. A zero result means the peer ended its write side.</summary>
     public ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {

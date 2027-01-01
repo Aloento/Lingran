@@ -222,7 +222,7 @@ public sealed class TlsOptionsValidationTests
         using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         await Assert.ThrowsAsync<ArgumentException>(() => StreamCoreTlsSecurity.CreateClientAsync(socket, new StreamCoreTlsClientOptions()));
         Assert.False(socket.SafeHandle.IsClosed);
-        await Assert.ThrowsAsync<ArgumentNullException>(() => StreamCoreTlsSecurity.CreateClientAsync(null!, new StreamCoreTlsClientOptions()));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => StreamCoreTlsSecurity.CreateClientAsync((Socket)null!, new StreamCoreTlsClientOptions()));
         Assert.False(socket.SafeHandle.IsClosed);
     }
 
