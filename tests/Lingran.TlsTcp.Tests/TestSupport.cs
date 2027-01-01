@@ -210,7 +210,7 @@ internal sealed class TlsTcpTestServer : IAsyncDisposable
     public static async Task<TlsTcpTestServer> StartAsync(
         SyntheticCertFixture cert, ITlsTcpStreamFactory factory, ITcpExitConnector? connector = null,
         ITcpExitAuthorizer? authorizer = null, int maxSessions = 4, int maxFlowsPerConnection = 64, int maxFlows = 64,
-        int flowWindow = 64 * 1024, TimeSpan? idleTimeout = null)
+        int flowWindow = 64 * 1024, TimeSpan? idleTimeout = null, int port = 0)
     {
         var store = new InMemoryBearerTokenStore();
         var tokens = new BearerTokenService(store);
@@ -222,7 +222,7 @@ internal sealed class TlsTcpTestServer : IAsyncDisposable
         var server = new TlsTcpServer(new TlsTcpServerOptions
         {
             BindAddress = IPAddress.Loopback,
-            Port = 0,
+            Port = port,
             CertificateProvider = _ => ValueTask.FromResult(cert.ServerCertificate()),
             StreamFactory = factory,
             MaxConcurrentSessions = maxSessions,

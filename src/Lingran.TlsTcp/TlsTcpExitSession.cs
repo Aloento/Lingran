@@ -49,7 +49,9 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
         _serverName = serverName;
         _credential = credential;
         _options = options;
-        _trustRoots = [.. options.TrustRoots];
+        // Own a private clone per session: this session disposes its roots, while options.TrustRoots is caller-owned
+        // and shared by later failover/recovery attempts. Disposing the shared handles broke every later TLS handshake.
+        _trustRoots = options.TrustRoots.Select(static root => X509CertificateLoader.LoadCertificate(root.RawData)).ToArray();
         _lifetimeToken = _lifetimeCts.Token;
     }
 

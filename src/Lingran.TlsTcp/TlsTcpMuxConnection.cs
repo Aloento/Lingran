@@ -21,6 +21,9 @@ public sealed class TlsTcpMuxConnection : IAsyncDisposable
     private readonly Action<Exception?>? _closed;
     private readonly Action _abortTransport;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    // Serializes client flow-id allocation with the OPEN frame write so concurrent opens reach the peer in
+    // strictly sequential flow-id order (the server treats out-of-order Open frames as a protocol violation).
+    private readonly SemaphoreSlim _openLock = new(1, 1);
     private readonly byte[] _headerBuffer = new byte[TlsTcpProtocol.HeaderSize];
     private readonly byte[] _readBuffer = new byte[128 * 1024];
     private int _readOffset;
@@ -348,18 +351,19 @@ public sealed class TlsTcpMuxConnection : IAsyncDisposable
             throw new ArgumentException("The open payload must be a valid TcpExit request.", nameof(openPayload));
         cancellationToken.ThrowIfCancellationRequested();
         TlsTcpMuxFlow flow;
-        lock (_gate)
-        {
-            if (Volatile.Read(ref _transportClosed) != 0) throw new IOException("The T1 session is not connected.");
-            if (_flows.Count >= _options.MaxConcurrentFlows) throw new TlsTcpOpenRejectedException(TcpExitStatus.LimitExceeded);
-            if (_nextFlowId == uint.MaxValue) throw new IOException("The T1 flow id space is exhausted.");
-            uint id = ++_nextFlowId;
-            _highestFlowId = id;
-            flow = new TlsTcpMuxFlow(this, id, _options.FlowReceiveWindowBytes, clientOpened: true);
-            _flows.Add(id, flow);
-        }
+        await _openLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            lock (_gate)
+            {
+                if (Volatile.Read(ref _transportClosed) != 0) throw new IOException("The T1 session is not connected.");
+                if (_flows.Count >= _options.MaxConcurrentFlows) throw new TlsTcpOpenRejectedException(TcpExitStatus.LimitExceeded);
+                if (_nextFlowId == uint.MaxValue) throw new IOException("The T1 flow id space is exhausted.");
+                uint id = ++_nextFlowId;
+                _highestFlowId = id;
+                flow = new TlsTcpMuxFlow(this, id, _options.FlowReceiveWindowBytes, clientOpened: true);
+                _flows.Add(id, flow);
+            }
             try
             {
                 await WriteFrameAsync(TlsTcpFrameType.Open, flow.FlowId, openPayload, cancellationToken).ConfigureAwait(false);
@@ -374,6 +378,13 @@ public sealed class TlsTcpMuxConnection : IAsyncDisposable
                 flow.Fail(new IOException("The T1 flow could not be opened."));
                 throw;
             }
+        }
+        finally
+        {
+            _openLock.Release();
+        }
+        try
+        {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(_options.FlowOpenTimeout);
             try
