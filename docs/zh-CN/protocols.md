@@ -2,7 +2,7 @@
 
 [English](../en/protocols.md) | **简体中文** · [文档索引](index.md)
 
-Lingran 在 QUIC-STREAM/1 家族中提供三种显式配置档案——LegacyV0（默认）、QUIC-FEC/1（显式启用的 TCP 配置档案）和 http3Exit（显式启用的 HTTP/3 伪装配置档案）——另有独立的显式 StreamCoreV1 载体，以及两种显式启用的主机模式：旧版 Windows TUN 和原始 IP QUIC-L3/1。配置档案之间不协商，也没有静默回退：客户端和服务端必须使用同一配置档案。唯一的显式重试是仅客户端的 QUIC-FEC/1 `fec.allowPlainFallback`，它只在服务端于任何 bearer 字节之前拒绝 FEC ALPN 时重试普通 v1。本页是概览；完整参数见 [CLI 参考](cli.md)。
+Lingran 在 QUIC-STREAM/1 家族中提供三种显式配置档案——LegacyV0（默认）、QUIC-FEC/1（显式启用的 TCP 配置档案）和 http3Exit（显式启用的 HTTP/3 伪装配置档案）——另有独立的显式 StreamCoreV1 载体，以及两种显式启用的主机模式：旧版 Windows TUN 和原始 IP QUIC-L3/1。`src/Lingran.UdpCarrier` 下的实验性 LUC/1 UDP 载体是独立原型，不是产品配置档案，也未接入任何宿主。配置档案之间不协商，也没有静默回退：客户端和服务端必须使用同一配置档案。唯一的显式重试是仅客户端的 QUIC-FEC/1 `fec.allowPlainFallback`，它只在服务端于任何 bearer 字节之前拒绝 FEC ALPN 时重试普通 v1。本页是概览；完整参数见 [CLI 参考](cli.md)。
 
 | 能力 | 本代码树中的状态 | 默认？ | 关键条件 |
 | :--- | :--- | :--- | :--- |
@@ -12,6 +12,7 @@ Lingran 在 QUIC-STREAM/1 家族中提供三种显式配置档案——LegacyV0�
 | **QUIC-UDP-FEC/1 修复** | 实验性：CLI/ServerHost schema 与参数存在 | 否 | 仅 LegacyV0；UDP 显式启用；尚未资格验证 |
 | **HTTP/3 伪装配置档案** | CLI、ServerHost 与 Desktop 已接线 | 否 | 两端 `http3Exit`；可选客户端 `u2Look`；仅 TCP |
 | **StreamCoreV1 载体** | 在 ServerHost 与 CLI/ClientHost 组合中显式启用 | 否 | 两端 `profile: streamCoreV1`；TLS 1.3 + ALPN `ts1-streamcore/1` + TLS 内 TS1Q；仅 TCP 出口 |
+| **LUC/1 UDP 载体原型** | 实验性独立原型；无产品接入 | 否 | 独立 `luc/1` 协议；不是 `quicStream.profile`；仅 C#；仅有模拟器与本地回环 |
 | **Windows TUN** | 显式前台 CLI 功能切片 | 否 | 仅数字 IPv4 TCP；仅注入替身测试 |
 | **QUIC-L3/1 原始 IP** | 显式启用的 CLI/ServerHost 路径 | 否 | 取决于平台；见 [L3 主机显式启用](l3-host.md) |
 
@@ -139,6 +140,10 @@ CLI 参数 `--quic-udp-fec-mode` 选择 `tail`（默认）、`block` 或 `both`�
 ## StreamCoreV1 显式启用的载体
 
 `streamCoreV1` 是独立的显式启用载体，在服务端与客户端均通过 `quicStream.profile: streamCoreV1` 选择；省略时保持 LegacyV0 QUIC-STREAM/1 不变。服务端运行一个共享 UDP 监听器（`quicStream.bind`/`port`，`maxConcurrentFlows` 至多 1–1024），由引擎按远端端点与会话 ID 严格解复用。每条获准的流对应一条 StreamCore 会话，由 TLS 1.3（ALPN `ts1-streamcore/1`）、位于 TLS 内的 TS1Q bearer 准入以及服务端伪装证书保护；解密后的流随后承载现有 TcpExit 打开头、数字允许列表检查和连接器。没有 mux：一条 TLS/StreamCore 会话承载一条被代理的 TCP 流。该配置档案拒绝 `udpExit`、非默认 `fec`/`udpFec`、DATAGRAM、HTTP/3 伪装共用监听、`lookProfile`、`--tls12-compatibility` 与 QUIC-FEC CLI 覆盖，且绝不回退到其他载体。客户端要求显式 `--trust-root` 锚点与严格的 `serverName`/HTTPS 端点校验。运行期 TLS 1.3 由平台提供；本地 Windows 10 验证覆盖配置、组合及经仅测试用会话接缝、基于真实 StreamCore cookie 握手与共享监听器 demux 的环回中继，而真实 TLS 1.3 + TS1Q 环回测试按平台跳过。不声明吞吐或抗检测优势。
+
+## LUC/1 实验性 UDP 载体（未接入产品）
+
+`src/Lingran.UdpCarrier` 是仅 C# 的独立实验性原型，定义独立的 `luc/1` 线协议；它不由 `quicStream.profile` 选择，不是 `TS1`/`ts1-*` 配置档案，也没有任何产品项目引用它。它提供模拟器、真实套接字回环工具和一个小型 CLI（`sim`、`loopback`、`policy`）。当前证据仅限于确定性虚拟时间模型，以及单 CPU 驱动线程、无损伤的本机内核 UDP 回环；没有真实网络、HTB/netem、A1 或 Hysteria2 对比，不声明性能或抗检测优势，也没有前向保密（所有密钥轮换 epoch 均派生自静态 PSK）。见 [UdpCarrier README](../../src/Lingran.UdpCarrier/README.md)。
 
 ## Windows TUN
 

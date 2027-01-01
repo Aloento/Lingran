@@ -173,6 +173,25 @@ archive + sidecar. The existing `android-build` and `ios-build` jobs package and
 preview artifacts after their existing checks. `release-index` waits for all three and uploads the
 aggregate index. Nothing is signed or published automatically.
 
+## v1.0.0 release gate checklist (as of 2027-01-01)
+
+Status: **v1.0.0 is a packaging candidate, not a release.** This checklist was evaluated from the rebuilt worktree on current main `8f417775`, which adds the 2027-01-01 mobile fix port on top of the content-identical `1dc36de7`/`b9d79597` base. Repository checks first ran on the `b9d79597` base and were re-run on `8f417775` after rebasing this documentation work; the local archive build ran at source commit `b9d79597` before the mobile fixes and history rewrites. Older CI runs and report figures are historical unless explicitly dated to this tree.
+
+| Gate | State | Evidence or remaining work |
+| --- | --- | --- |
+| Version and metadata | Met for candidate | `inputs.json` pins `1.0.0` and agrees with `Directory.Build.props`; manifests record source commit, SDK, native inputs and payload hashes. |
+| Deterministic unsigned desktop archives | Implemented; one local RID verified | `build.py` supports win-x64, linux-x64, linux-arm64, osx-x64 and osx-arm64. From clean `b9d79597` (base tree before the 2027-01-01 mobile fix port and history rewrites; the archive manifest records this source commit) the local `win-x64` build produced `lingran-1.0.0-win-x64.zip` (189,274,955 bytes, SHA-256 `1fef4e49ca09982c43f63f2c588ad7231e6c8639c730015b86a1b174e5f51389`, 1,243 payload files) and `smoke.py --expected-commit` passed. The other four desktop RIDs, Android/iOS previews and `release-index` were not rebuilt locally on this main; hosted run 52912422508 at 00f51fe1 predates later StreamCoreV1/LUC/1/UDP work. |
+| Repository and unit guards | Met on this tree | Packaging unit tests 16/16; `check-v1-tree.py` 105 projects; `check-docs.py` 19 paired pages plus 17 checker self-tests; `privacy-scan.py --tracked` 0 findings (1,687 tracked files on `8f417775`); `stage-msquic.py --check-manifest` ok. Focused StreamCore and LUC/1 project tests and the mobile checks listed above pass as recorded in `docs/en/status.md`. |
+| `check-config` and packaged loopback smoke | Met for local win-x64 | Archive smoke validates `SHA256SUMS`, manifest, native pins, licenses, SBOM, config templates, archive sidecar/members, CLI help, ServerHost help and service help, client-template `check-config`, rendered `server.example.json` `check-config`, and a packaged SOCKS5 -> QUIC-STREAM/1 -> ServerHost -> TCP loopback (8,193 bytes exact echo, clean close, token absent from output). |
+| SBOM, licenses and compliance sign-off | Generated and statically checked; legal sign-off not met | Local win-x64 bundle: 77 license entries, 28 NuGet package records, SBOM with 76 components and 0 missing/`NOASSERTION` licenses. A release owner must still review LGPL-2.1-only obligations (including VpnHood packages), WinDivert distribution approval and the final third-party compliance posture; this is not legal advice. |
+| Hosted CI at current main | Not met | No hosted CI run is recorded for current main `8f417775` (or its predecessors `1dc36de7`/`b9d79597`). The last all-green recorded `origin/main` run is 52965820860 at `4c610085`, which predates legacy removal; there is also no full local-suite or native-MsQuic snapshot for this main. Only the local checks and focused tests listed in the status page are current-tree evidence. |
+| Release signing and installers | Not met | No Authenticode, Apple notarization/Developer ID, Android release signing or iOS signing/provisioning exists; no MSI/DEB/RPM/PKG, desktop app bundle, auto-update channel or store upload is produced. Only unsigned portable archives and clearly labeled Android debug-signed / unsigned iOS simulator previews exist. |
+| OS service qualification | Not met | Generic C# ServerHost `service install|uninstall|status` commands for systemd, launchd and Windows SCM, plus the macOS L3 LaunchDaemon helper, exist. Coverage is fake-runner/filesystem tests, static archive smoke and the guarded macOS launchd lifecycle gate; real service-manager installation/runtime is not qualified, archives install nothing automatically and there is no signed service package. |
+| Mobile release | Not met (fixes recorded, runtime unverified) | Android and iOS are build/preview only: no device or emulator runtime qualification, VPN consent/Keystore/DNS proxy verification, iOS provisioning, App Group runtime or store delivery. The 2027-01-01 mobile fix port on main `8f417775` fixes the Android manifest `<property>` declaration, the iOS `CFBundleExecutable` placeholder in both plists, the `IosTunnelBypassGuard` capture mapping and `StartTunnel` cancellation; recorded local Windows checks are Mobile.Core 110 passed/4 native-gated skipped, iOS 58/58, a direct Android Release build and static `aapt2` manifest checks. These are managed/static host checks only, not device or simulator evidence. Mobile preview zips do not use the desktop NuGet license bundle and still need a separate mobile NuGet/license compliance pass. |
+| Performance and anti-detection hard requirements | Not met | No gate-eligible evidence for beating VLESS in TCP mode or Hysteria2 in fair UDP mode; no Tsubasa parity qualification; anti-detection evaluation has not passed. `u2Look` is about 2x slower than native MsQuic on large loopback transfers; StreamCoreV1 is opt-in in ServerHost/CLI but has no A1 or public-network result; LUC/1 is simulator/local-loopback only and not product-wired. Windows client -> Windows server same-topology, real-host macOS compact full-tunnel, DNS takeover, OS-wide kill switch and WinDivert LGPL approval remain open. |
+| Tag and publish | Not met | There is no `v1.0.0` git tag or published GitHub Release. `release_index.py` writes `taggedRelease=false` and `publishedRelease=false`; creating a tag or release plus release-owner approval remains a maintainer action. |
+| Evidence retention | Not met | Earlier `tmp/v1.0.0-run` reports and frozen bundles were lost in the local disk-full rebuild and are absent from this checkout. The local archive built for this checklist is untracked under `artifacts/release/`; before any release it must be rebuilt from the final clean approved commit, retained durably, and bound to that commit's hosted CI result. |
+
 ## Reproducibility and limits
 
 Manifest, SBOM and checksums use sorted JSON keys/lists, LF line endings and no timestamps. ZIP
@@ -207,9 +226,10 @@ advice.
 Not delivered by this pipeline: Authenticode/notarization/Apple/Google credentials, signed MSI/DEB/
 RPM/PKG, desktop app bundles, signed installers, auto-update channels, store uploads, Android/iOS
 device runtime qualification, TUN/root privilege qualification, production qualification, or a
-release-owner compliance sign-off. Service helpers are bundled as unsigned definitions/scripts only;
-they are not installed or started automatically, and their real service-manager installation and
-runtime are operator actions not exercised or qualified by archive smoke or CI. `packaging/windows-x64/`
+release-owner compliance sign-off. Service management is provided by unsigned C# ServerHost commands
+plus a `service/README.md`; only that README is bundled (no shell or PowerShell helper), nothing is
+installed or started automatically, and real service-manager installation and runtime are operator
+actions not exercised or qualified by archive smoke or CI. `packaging/windows-x64/`
 holds the PowerShell `smoke.ps1` script carried by Windows archives; the only archive builder is
 `packaging/release/build.py`. Android/iOS preview archives remain
 preview-labeled and do not use the desktop `licenses/NuGet` bundle; do not promote them to release

@@ -29,9 +29,11 @@
 | 项目 | 职责 | README |
 | :--- | :--- | :--- |
 | **Lingran.QuicStreams** | LegacyV0、显式启用的 QUIC-FEC/1 与 http3Exit 配置、QUIC-STREAM/1 客户端/服务端、可选 UDP DATAGRAM；FEC 流适配器与 CLI/ServerHost 覆盖项（不含 Desktop） | [README](../../src/Lingran.QuicStreams/README.md) |
-| **Lingran.StreamCore** | 洁净室 C# StreamCore wire v2 引擎：GF(256)/Cauchy FEC 块、自适应速率/校验控制、按节拍的发送/接收器与全双工会话；已合入的引擎切片，尚未接入 ClientHost/ServerHost/CLI 或 Linux batch I/O；仅有本地回环证据，不作 A1 或公网性能声明。 | [README](../../src/Lingran.StreamCore/README.md) |
-| **Lingran.StreamCore.Carrier** | 单套接字共享 UDP 载波，含 endpoint+SessionId 解复用、有界的每会话数据报传输与握手处理器适配；独立载波切片，尚未接入宿主或 Linux batch I/O。 | — |
-| **Lingran.StreamCore.Security** | 仅 TLS 1.3 的 `ts1-streamcore/1` SslStream 安全层，带显式信任根/EKU/主机名校验与 TLS 内 TS1Q bearer 准入；独立库/测试切片，尚未接入 ClientHost/ServerHost/Config/CLI。 | [README](../../src/Lingran.StreamCore.Security/README.md) |
+| **Lingran.StreamCore** | 洁净室 C# StreamCore wire v2 引擎：GF(256)/Cauchy FEC 块、自适应速率/校验控制、按节拍的发送/接收器与全双工会话，并在自有连接的 Linux UDP 套接字可用 `sendmmsg`/`recvmmsg` 时提供可选 Linux batch I/O（`ProtocolConfig.EnableLinuxBatchIo` 默认 true）。通过 Security/Carrier/Client 项目用于显式启用的 StreamCoreV1 载体；仅有本地回环与模拟器证据，不作 A1 或公网性能声明。 | [README](../../src/Lingran.StreamCore/README.md) |
+| **Lingran.StreamCore.Carrier** | 单套接字共享 UDP 载波，含 endpoint+SessionId 解复用、有界的每会话数据报传输与握手处理器适配；已接入 ServerHost 的 StreamCoreV1 监听器。 | — |
+| **Lingran.StreamCore.Security** | 仅 TLS 1.3 的 `ts1-streamcore/1` SslStream 安全层，带显式信任根/EKU/主机名校验与 TLS 内 TS1Q bearer 准入；已接入 ServerHost 与 StreamCoreV1 客户端组合器。 | [README](../../src/Lingran.StreamCore.Security/README.md) |
+| **Lingran.StreamCore.Client** | 仅客户端、显式启用的 StreamCoreV1 组合器：严格信任根、TLS 1.3 + ALPN `ts1-streamcore/1` + TLS 内 TS1Q，每条被代理 TCP 流对应一个已连接 UDP 套接字与一条 StreamCore 会话；仅由 CLI/ClientHost 在 `quicStream.profile: streamCoreV1` 时组合，不接入 Desktop。 | — |
+| **Lingran.UdpCarrier** | 实验性独立 LUC/1 UDP 载体原型，带模拟器、本地内核回环工具与 `sim`/`loopback`/`policy` CLI；没有产品项目引用它，它也不是产品配置档案。证据仅为虚拟时间模型与无损伤本机回环；没有真实网络/A1/Hysteria2 对比，没有前向保密，不声明吞吐或抗检测优势；当前代码树上 35 项测试通过。 | [README](../../src/Lingran.UdpCarrier/README.md) |
 | **Lingran.QuicFec** | GF(2^8) 系统 Cauchy Reed-Solomon 编解码、编码 DATAGRAM 发送/接收、FEC 控制帧、丢包估计器与接收信用，供 QUIC-FEC/1 流适配器使用；已接入 CLI 与 ServerHost，未接入 Desktop。`Lingran.QuicFec.Bench` 仅是开发用基准辅助；不声明性能优势。 | — |
 | **Lingran.MsQuic / Lingran.MsQuic.Hosting** | 原生运行时加载、证书校验、宿主辅助与 bearer 准入协议 | [MsQuic](../../src/Lingran.MsQuic/README.md) · [MsQuic.Hosting](../../src/Lingran.MsQuic.Hosting/README.md) |
 | **Lingran.QuicLook** | 为显式 `http3Exit` + `lookProfile: u2Look` 提供的受管、仅客户端 U2 外观栈；无静默回退；仅 CUBIC。M4 加固与基准测试已合入；大流量下比原生 MsQuic 慢约 2 倍；不声明速度优势或最终抗检测资格（u2Look 抗检测评估尚未通过）。 | — |

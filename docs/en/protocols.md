@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/protocols.md) · [Documentation index](index.md)
 
-Lingran offers three explicit profiles in the QUIC-STREAM/1 family — LegacyV0 (default), QUIC-FEC/1 (opt-in TCP profile), and http3Exit (opt-in HTTP/3 cover profile) — the separate opt-in StreamCoreV1 carrier, plus two opt-in host modes: legacy Windows TUN and raw-IP QUIC-L3/1. Profiles do not negotiate with each other and there is no silent fallback: client and server must use the same profile. The one explicit retry is client-only QUIC-FEC/1 `fec.allowPlainFallback`, which retries plain v1 only when the server refuses the FEC ALPN before any bearer bytes are sent. This page is an overview; complete flags are in the [CLI reference](cli.md).
+Lingran offers three explicit profiles in the QUIC-STREAM/1 family — LegacyV0 (default), QUIC-FEC/1 (opt-in TCP profile), and http3Exit (opt-in HTTP/3 cover profile) — the separate opt-in StreamCoreV1 carrier, plus two opt-in host modes: legacy Windows TUN and raw-IP QUIC-L3/1. The experimental LUC/1 UDP carrier under `src/Lingran.UdpCarrier` is a standalone prototype, not a product profile and not wired into any host. Profiles do not negotiate with each other and there is no silent fallback: client and server must use the same profile. The one explicit retry is client-only QUIC-FEC/1 `fec.allowPlainFallback`, which retries plain v1 only when the server refuses the FEC ALPN before any bearer bytes are sent. This page is an overview; complete flags are in the [CLI reference](cli.md).
 
 | Capability | Status in this tree | Default? | Key condition |
 | :--- | :--- | :--- | :--- |
@@ -12,6 +12,7 @@ Lingran offers three explicit profiles in the QUIC-STREAM/1 family — LegacyV0 
 | **QUIC-UDP-FEC/1 repair** | Experimental: CLI/ServerHost schema and flags exist | No | LegacyV0 only; UDP opt-in; not qualified |
 | **HTTP/3 cover profile** | Wired in CLI, ServerHost, and Desktop | No | Both sides `http3Exit`; optional client `u2Look`; TCP only |
 | **StreamCoreV1 carrier** | Wired as explicit opt-in in ServerHost and CLI/ClientHost composition | No | Both sides `profile: streamCoreV1`; TLS 1.3 + ALPN `ts1-streamcore/1` + TS1Q inside TLS; TCP exit only |
+| **LUC/1 UDP carrier prototype** | Experimental standalone prototype; no product wiring | No | Separate `luc/1` protocol; not a `quicStream.profile`; C# only; simulator and local loopback only |
 | **Windows TUN** | Explicit foreground CLI slice | No | Numeric IPv4 TCP only; injected-double tests only |
 | **QUIC-L3/1 raw IP** | Explicit opt-in CLI/ServerHost path | No | Platform-dependent; see [L3 host opt-in](l3-host.md) |
 
@@ -139,6 +140,10 @@ Client look profile `u2Look` is a separate explicit client-only opt-in layered o
 ## StreamCoreV1 opt-in carrier
 
 `streamCoreV1` is a separate explicit opt-in carrier selected with `quicStream.profile: streamCoreV1` on both the server and the client; omission keeps LegacyV0 QUIC-STREAM/1 unchanged. The server runs one shared UDP listener (`quicStream.bind`/`port`, at most `maxConcurrentFlows` 1–1024) whose engine demultiplexes strictly by remote endpoint and session id. Each admitted flow maps to one StreamCore session protected by TLS 1.3 with ALPN `ts1-streamcore/1`, TS1Q bearer admission carried inside TLS, and the server's cover certificate; the decrypted stream then carries the existing TcpExit open header, numeric allow-list check and connector. There is no mux: one TLS/StreamCore session carries one proxied TCP flow. The profile rejects `udpExit`, non-default `fec`/`udpFec`, DATAGRAM, HTTP/3 cover co-binding, `lookProfile`, `--tls12-compatibility` and QUIC-FEC CLI overrides; it never falls back to another carrier. Clients require explicit `--trust-root` anchors and strict `serverName`/HTTPS endpoint validation. Runtime TLS 1.3 is platform-provided; the local Windows 10 verification covers configuration, composition and a loopback relay over the real StreamCore cookie handshake and shared-listener demux through a test-only session seam, while the real TLS 1.3 + TS1Q loopback test is platform-gated. No throughput or anti-detection claim is made.
+
+## LUC/1 experimental UDP carrier (not product-wired)
+
+`src/Lingran.UdpCarrier` is a standalone C#-only experimental prototype for a separate `luc/1` wire protocol; it is not selected by `quicStream.profile`, is not a `TS1`/`ts1-*` profile, and no product project references it. It provides a simulator, a real-socket loopback harness and a small CLI (`sim`, `loopback`, `policy`). Current evidence is limited to a deterministic virtual-time model and unimpaired localhost kernel UDP loopback with one CPU-bound driver thread; there is no real-network, HTB/netem, A1 or Hysteria2 comparison, no performance or anti-detection claim, and no forward secrecy (all key-rotation epochs derive from a static PSK). See [UdpCarrier README](../../src/Lingran.UdpCarrier/README.md).
 
 ## Windows TUN
 
