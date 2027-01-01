@@ -225,7 +225,6 @@ public sealed partial class LucSession : IDisposable
     private uint _rxEpoch;
     private uint _txEpochStartWireSeq;
     private uint _rekeyNewEpoch;
-    private long _rekeyResendUntilUs;
     private long _rekeyLastResendUs;
     private long _prevRxValidUntilUs;
     private long _stateStartUs;
@@ -276,6 +275,21 @@ public sealed partial class LucSession : IDisposable
     public uint TxWireSequence => _txWireSeq;
     public uint TxEpoch => _txEpoch;
     public uint RxEpoch => _rxEpoch;
+
+    /// <summary>Test-only seam: forces epoch/protector state so uint32 epoch/sequence ceiling guards can be exercised without 2^32 frames.</summary>
+    internal void ForceEpochStateForTest(uint txEpoch, uint rxEpoch, uint? txWireSeq = null, uint? txEpochStartWireSeq = null)
+    {
+        _txEpoch = txEpoch;
+        _rxEpoch = rxEpoch;
+        _txProtector = CreateDirectionProtector(serverToClient: !_isClient, txEpoch);
+        _rxProtector = CreateDirectionProtector(serverToClient: _isClient, rxEpoch);
+        _prevTxProtector = null;
+        _prevRxProtector = null;
+        _replay = new ReplayWindow256();
+        _prevReplay = new ReplayWindow256();
+        if (txWireSeq.HasValue) _txWireSeq = txWireSeq.Value;
+        _txEpochStartWireSeq = txEpochStartWireSeq ?? _txWireSeq;
+    }
 
     private long _inflightBlockBytes;
 
@@ -775,39 +789,44 @@ public sealed partial class LucSession : IDisposable
 
     /// <summary>
     /// Rotates the sender key before the 32-bit wire sequence reaches its ceiling: emits an authenticated
-    /// Rekey frame under the old epoch, keeps the old protector briefly to retransmit Rekey idempotently,
-    /// then uses epoch+1 for all subsequent frames. Fails the session closed if no further epoch or wire
-    /// sequence value is available, so an AEAD nonce is never reused.
+    /// Rekey frame under the old epoch, switches to epoch+1 for all subsequent frames, and keeps the old
+    /// protector until the peer acknowledges the new receive epoch with RekeyAck. While unacknowledged the
+    /// Rekey frame is retransmitted idempotently under the old key (bounded by idle timeout, not by a fixed
+    /// timer), so losing Rekey for seconds cannot strand the session in mismatched epochs. Fails the session
+    /// closed if no further epoch or wire sequence is available, so an AEAD nonce is never reused.
     /// </summary>
     private bool PrepareEpochForSend(long nowUs)
     {
         if (_txProtector == null) return false;
-        if (_txWireSeq - _txEpochStartWireSeq >= _options.RekeyThresholdPackets && _txEpoch < uint.MaxValue)
+        if (_txWireSeq - _txEpochStartWireSeq >= _options.RekeyThresholdPackets)
         {
+            if (_txEpoch == uint.MaxValue)
+            {
+                Fail("rekey epoch exhausted; refusing AEAD nonce reuse");
+                return false;
+            }
+            if (_prevTxProtector != null)
+            {
+                Fail("previous rekey was not acknowledged; refusing concurrent key rotation");
+                return false;
+            }
             uint newEpoch = _txEpoch + 1;
             byte[] body = new byte[4];
             LucWire.WriteU32(body, 0, newEpoch);
             if (!SendRekeyWith(_txProtector, _txEpoch, newEpoch, nowUs)) return false;
-            DisposeProtector(_prevTxProtector);
             _prevTxProtector = _txProtector;
             _txProtector = CreateDirectionProtector(serverToClient: !_isClient, newEpoch);
             _txEpoch = newEpoch;
             _txEpochStartWireSeq = _txWireSeq;
             _rekeyNewEpoch = newEpoch;
-            _rekeyResendUntilUs = nowUs + _options.RekeyTxGraceUs;
             _rekeyLastResendUs = nowUs;
             Stats.RekeysSent++;
         }
-        else if (_prevTxProtector != null && _txEpoch > 0 && nowUs < _rekeyResendUntilUs && nowUs - _rekeyLastResendUs >= _options.RekeyRetransmitUs)
+        else if (_prevTxProtector != null && _txEpoch > 0 && nowUs - _rekeyLastResendUs >= _options.RekeyRetransmitUs)
         {
             if (!SendRekeyWith(_prevTxProtector, _txEpoch - 1, _rekeyNewEpoch, nowUs)) return false;
             _rekeyLastResendUs = nowUs;
             Stats.RekeyRetransmits++;
-        }
-        if (_prevTxProtector != null && nowUs >= _rekeyResendUntilUs)
-        {
-            DisposeProtector(_prevTxProtector);
-            _prevTxProtector = null;
         }
         if (_txWireSeq >= uint.MaxValue - 1)
         {
@@ -815,6 +834,15 @@ public sealed partial class LucSession : IDisposable
             return false;
         }
         return true;
+    }
+
+    /// <summary>Sends an authenticated acknowledgement (under our TX key) that the peer's epoch was installed.</summary>
+    private void SendRekeyAck(uint ackEpoch, long nowUs)
+    {
+        Span<byte> body = stackalloc byte[4];
+        LucWire.WriteU32(body, 0, ackEpoch);
+        SendProtectedFrame(LucFrameType.Rekey, LucFrameFlags.RekeyAck, body, 0, 0, 0, nowUs);
+        if (!_dead) Stats.RekeyAcksSent++;
     }
 
     private bool SendRekeyWith(IPacketProtector protector, uint epoch, uint newEpoch, long nowUs)
@@ -830,6 +858,10 @@ public sealed partial class LucSession : IDisposable
         LucFrameHeader.WriteHeader(_txScratch, LucFrameType.Rekey, 0, bodyLen, _sessionId, 0, 0, 0, wireSeq);
         LucWire.WriteU32(_txScratch.AsSpan(LucProtocol.HeaderLength, bodyLen), 0, newEpoch);
         protector.Seal(_sessionId, epoch, wireSeq, _txScratch.AsSpan(0, total), LucProtocol.HeaderLength, bodyLen);
+        // Old-epoch Rekey retransmissions consume old-epoch wireSeq values only; they must not count
+        // toward the new epoch's rotation budget (otherwise a long unacknowledged rotation would trip
+        // the next rotation threshold long before 2^29 new-epoch frames).
+        if (epoch != _txEpoch) _txEpochStartWireSeq = _txWireSeq;
         Stats.PacketsSent++;
         Stats.BytesSentWire += total;
         _sendFrame(_txScratch.AsSpan(0, total), nowUs);
@@ -1116,7 +1148,7 @@ public sealed partial class LucSession : IDisposable
             }
         }
         if (_established) best = Math.Min(best, _lastPingSentUs + _options.PingIntervalUs);
-        if (_established && _prevTxProtector != null && _rekeyLastResendUs + _options.RekeyRetransmitUs < _rekeyResendUntilUs) best = Math.Min(best, _rekeyLastResendUs + _options.RekeyRetransmitUs);
+        if (_established && _prevTxProtector != null) best = Math.Min(best, _rekeyLastResendUs + _options.RekeyRetransmitUs);
         if (_sentTimeouts.TryPeek(out _, out long recDue)) best = Math.Min(best, recDue);
         best = Math.Min(best, _controller.NextRoundDueUs);
         return best == long.MaxValue ? -1 : Math.Max(nowUs, best);
@@ -1138,7 +1170,7 @@ public sealed class LucSessionStats
     public long FeedbackSent, FeedbackReceived, NacksSent, NacksReceived, RetransmitFramesReceived;
     public long PingSent, PongSent, OpenAcksSent, FlowsRequested, FlowsOpened, FlowsRejected, FlowsClosed;
     public long HandshakeRetransmits, ControlRetransmits, SenderBlockTimeouts, BackpressureRejections, SenderBlockReports;
-    public long RekeysSent, RekeysReceived, RekeyRetransmits, FinAckRetransmits, IdleTimeouts;
+    public long RekeysSent, RekeysReceived, RekeyRetransmits, RekeyAcksSent, RekeyAcksReceived, FinAckRetransmits, IdleTimeouts;
     public bool HandshakeCompleted, HandshakeFailed;
     public readonly List<long> RttSamplesUs = new();
     public void AddRtt(long rttUs, int cap = 200_000) { if (RttSamplesUs.Count < cap) RttSamplesUs.Add(rttUs); }

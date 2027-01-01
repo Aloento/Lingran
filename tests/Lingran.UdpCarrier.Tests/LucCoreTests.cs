@@ -8,7 +8,7 @@ public sealed class LucCoreTests
     private static readonly byte[] PskA = System.Text.Encoding.ASCII.GetBytes("luc1-unit-test-secret-token-AAAA");
     private static readonly byte[] PskB = System.Text.Encoding.ASCII.GetBytes("luc1-unit-test-secret-token-BBBB");
 
-    internal static LucCarrierOptions MakeOptions(bool client, byte[]? psk = null, Func<LucFlowOpenRequest, LucFlowOpenStatus>? authorizer = null, bool useAead = true, uint rekeyThreshold = 0x20000000U, long rekeyRetransmitUs = 20_000)
+    internal static LucCarrierOptions MakeOptions(bool client, byte[]? psk = null, Func<LucFlowOpenRequest, LucFlowOpenStatus>? authorizer = null, bool useAead = true, uint rekeyThreshold = 0x20000000U, long rekeyRetransmitUs = 20_000, long idleTimeoutUs = 120_000_000, long pingIntervalUs = 500_000)
     {
         return new LucCarrierOptions
         {
@@ -16,6 +16,8 @@ public sealed class LucCoreTests
             UseAead = useAead,
             RekeyThresholdPackets = rekeyThreshold,
             RekeyRetransmitUs = rekeyRetransmitUs,
+            IdleTimeoutUs = idleTimeoutUs,
+            PingIntervalUs = pingIntervalUs,
             ClientSessionId = client ? 0x12345678U : 0U,
             FixedClientNonce = client ? 0x0102030405060708UL : null,
             FixedServerNonce = client ? null : 0x1112131415161718UL,

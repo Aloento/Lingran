@@ -30,14 +30,19 @@ public sealed class LucUdpIoCounters
 }
 
 /// <summary>
-/// Batched UDP transport for a connected datagram socket. Linux uses glibc's existing sendmmsg/recvmmsg
+/// Batched UDP transport for a connected, non-blocking datagram socket. The constructor rejects a
+/// blocking socket (Socket.Blocking = true) instead of silently changing blocking semantics or risking
+/// a blocking receive; the caller owns socket configuration. Linux uses glibc's existing sendmmsg/recvmmsg
 /// symbols through NativeLibrary/TryGetExport (no custom native code, no bundled binaries); all other
 /// platforms and unsupported ABIs use the managed non-blocking Socket path. Sends are queued by EnqueueSend
 /// and flushed in batches with MSG_DONTWAIT; a partial send advances the queue and the remainder is kept
-/// for the next flush. EAGAIN/ENOBUFS never block: they return immediately with the queue preserved.
-/// Dispose frees only this wrapper's native staging memory; the owner still owns and closes the Socket.
-/// Instances are safe for one driver thread plus a concurrent Dispose (all entry points lock). The receive
-/// handler runs under that lock and must not call Dispose or close the socket.
+/// for the next flush. EAGAIN/ENOBUFS/WouldBlock never block: they return immediately with the queue
+/// preserved. Interrupted (EINTR) and ConnectionReset retries are bounded to MaxInterruptedRetries (8)
+/// consecutive errors per call on both native and managed paths; exceeding the bound throws IOException
+/// and cancellation is checked before every retry. Dispose frees only this wrapper's native staging memory;
+/// the owner still owns and closes the Socket. Instances are safe for one driver thread plus a concurrent
+/// Dispose (all entry points lock). The receive handler runs under that lock and must not call Dispose or
+/// close the socket.
 /// </summary>
 public sealed unsafe class LucUdpBatchIo : IDisposable
 {
@@ -130,6 +135,8 @@ public sealed unsafe class LucUdpBatchIo : IDisposable
     private readonly byte[][] _sendSlots;
     private readonly int[] _sendLengths;
     private readonly byte[] _managedRecvBuffer;
+    private readonly Func<byte[], int, int, SocketFlags, int>? _managedSend;
+    private readonly Func<byte[], int, int, SocketFlags, int>? _managedReceive;
     private int _sendHead;
     private int _sendCount;
 
@@ -158,6 +165,7 @@ public sealed unsafe class LucUdpBatchIo : IDisposable
         ArgumentNullException.ThrowIfNull(socket);
         if (socket.SocketType != SocketType.Dgram) throw new ArgumentException("LucUdpBatchIo requires a datagram socket.", nameof(socket));
         if (!socket.Connected) throw new ArgumentException("LucUdpBatchIo requires a connected datagram socket.", nameof(socket));
+        if (socket.Blocking) throw new ArgumentException("LucUdpBatchIo requires a non-blocking socket (Blocking = false); the owner must configure the socket before constructing the wrapper.", nameof(socket));
         if (maxBatch is < 1 or > MaxBatchLimit) throw new ArgumentOutOfRangeException(nameof(maxBatch), $"maxBatch must be 1..{MaxBatchLimit}.");
         if (maxDatagramBytes is < 64 or > 65535) throw new ArgumentOutOfRangeException(nameof(maxDatagramBytes), "maxDatagramBytes must be 64..65535.");
         if (sendQueueCapacity is < 1 or > 65536) throw new ArgumentOutOfRangeException(nameof(sendQueueCapacity), "sendQueueCapacity must be 1..65536.");
@@ -183,6 +191,15 @@ public sealed unsafe class LucUdpBatchIo : IDisposable
             _sendStage = (byte*)NativeMemory.AllocZeroed(stage);
             _recvStage = (byte*)NativeMemory.AllocZeroed(stage);
         }
+    }
+
+    /// <summary>Test seam: substitutes only the managed Socket.Send/Receive calls so retry/cancellation policy can be exercised without real signals or ICMP errors.</summary>
+    internal LucUdpBatchIo(Socket socket, LucUdpIoMode mode, int maxBatch, int maxDatagramBytes, int sendQueueCapacity,
+        Func<byte[], int, int, SocketFlags, int> managedSend, Func<byte[], int, int, SocketFlags, int> managedReceive)
+        : this(socket, mode, maxBatch, maxDatagramBytes, sendQueueCapacity)
+    {
+        _managedSend = managedSend;
+        _managedReceive = managedReceive;
     }
 
     public string EffectiveMode => _native ? "linux-batch" : "managed-socket";
@@ -222,9 +239,10 @@ public sealed unsafe class LucUdpBatchIo : IDisposable
 
     /// <summary>
     /// Sends queued datagrams without blocking. Batched mode issues sendmmsg(MSG_DONTWAIT) over up to
-    /// MaxBatch datagrams per call; short returns are accepted and retried for the remainder. EINTR retries
-    /// are bounded, EAGAIN/ENOBUFS stop the flush with the unsent tail preserved, and cancellation is
-    /// observed between calls. Returns the number of datagrams handed to the kernel by this call.
+    /// MaxBatch datagrams per call; short returns are accepted and retried for the remainder. EINTR and
+    /// managed ConnectionReset retries are bounded (8 consecutive per call), EAGAIN/ENOBUFS/WouldBlock
+    /// stop the flush with the unsent tail preserved, and cancellation is checked before every send/retry.
+    /// Returns the number of datagrams handed to the kernel by this call.
     /// </summary>
     public int FlushSend(CancellationToken cancellationToken = default)
     {
@@ -235,6 +253,7 @@ public sealed unsafe class LucUdpBatchIo : IDisposable
             int handedOff = 0;
             if (!_native)
             {
+                int consecutiveRetries = 0;
                 while (_sendCount > 0)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -244,7 +263,8 @@ public sealed unsafe class LucUdpBatchIo : IDisposable
                     try
                     {
                         _sendCalls++;
-                        _socket.Send(slot, 0, length, SocketFlags.None);
+                        Func<byte[], int, int, SocketFlags, int> send = _managedSend ?? _socket.Send;
+                        send(slot, 0, length, SocketFlags.None);
                     }
                     catch (SocketException ex) when (ex.SocketErrorCode is SocketError.WouldBlock or SocketError.NoBufferSpaceAvailable)
                     {
@@ -253,15 +273,21 @@ public sealed unsafe class LucUdpBatchIo : IDisposable
                     }
                     catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionReset)
                     {
-                        // ICMP port-unreachable on a previous datagram: count it and drop this datagram.
+                        // ICMP port-unreachable on a previous datagram: count it and drop this datagram,
+                        // but never retry/reset indefinitely within one call.
                         _sendErrors++;
+                        if (++consecutiveRetries > MaxInterruptedRetries)
+                            throw new IOException("managed UDP send failed: too many consecutive ConnectionReset errors", ex);
                         AdvanceSend(1);
                         handedOff++;
+                        cancellationToken.ThrowIfCancellationRequested();
                         continue;
                     }
                     catch (SocketException ex) when (ex.SocketErrorCode == SocketError.Interrupted)
                     {
                         _sendRetries++;
+                        if (++consecutiveRetries > MaxInterruptedRetries)
+                            throw new IOException("managed UDP send failed: too many consecutive Interrupted errors", ex);
                         continue;
                     }
                     catch (SocketException ex)
@@ -271,6 +297,7 @@ public sealed unsafe class LucUdpBatchIo : IDisposable
                     }
                     AdvanceSend(1);
                     handedOff++;
+                    consecutiveRetries = 0;
                 }
                 return handedOff;
             }
@@ -331,7 +358,9 @@ public sealed unsafe class LucUdpBatchIo : IDisposable
     /// <summary>
     /// Receives up to MaxBatch datagrams without blocking (recvmmsg MSG_DONTWAIT on Linux, non-blocking
     /// Socket.Receive otherwise) and dispatches each complete datagram. Native truncation (MSG_TRUNC) is
-    /// counted and skipped; the managed path cannot detect truncation through Socket.Receive.
+    /// counted and skipped; the managed path cannot detect truncation through Socket.Receive. Managed
+    /// Interrupted/ConnectionReset retries are bounded (8 consecutive per call), WouldBlock ends the call,
+    /// and cancellation is checked before every receive/retry. The constructor rejects blocking sockets.
     /// </summary>
     public int ReceiveBatch(long nowUs, LucDatagramHandler handler, CancellationToken cancellationToken = default)
     {
@@ -342,13 +371,15 @@ public sealed unsafe class LucUdpBatchIo : IDisposable
             if (!_native)
             {
                 int received = 0;
+                int consecutiveRetries = 0;
                 while (received < _maxBatch)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     int n;
                     try
                     {
-                        n = _socket.Receive(_managedRecvBuffer, 0, _maxDatagramBytes, SocketFlags.None);
+                        Func<byte[], int, int, SocketFlags, int> receive = _managedReceive ?? _socket.Receive;
+                        n = receive(_managedRecvBuffer, 0, _maxDatagramBytes, SocketFlags.None);
                     }
                     catch (SocketException ex) when (ex.SocketErrorCode == SocketError.WouldBlock)
                     {
@@ -357,6 +388,8 @@ public sealed unsafe class LucUdpBatchIo : IDisposable
                     catch (SocketException ex) when (ex.SocketErrorCode is SocketError.Interrupted or SocketError.ConnectionReset)
                     {
                         _recvErrors++;
+                        if (++consecutiveRetries > MaxInterruptedRetries)
+                            throw new IOException($"managed UDP receive failed: too many consecutive {ex.SocketErrorCode} errors", ex);
                         continue;
                     }
                     catch (SocketException ex)
@@ -364,6 +397,7 @@ public sealed unsafe class LucUdpBatchIo : IDisposable
                         _recvErrors++;
                         throw new IOException($"managed UDP receive failed: {ex.SocketErrorCode}", ex);
                     }
+                    consecutiveRetries = 0;
                     if (n > _maxDatagramBytes) n = _maxDatagramBytes;
                     received++;
                     handler(_managedRecvBuffer.AsSpan(0, n), nowUs);

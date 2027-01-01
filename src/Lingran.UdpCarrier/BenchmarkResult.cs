@@ -11,6 +11,8 @@ public sealed class LucRunResult
     public string Mode { get; set; } = "";
     public string StartedAtUtc { get; set; } = "";
     public string? Commit { get; set; }
+    /// <summary>Exact command-line arguments of the process (after the executable/assembly path).</summary>
+    public string? Arguments { get; set; }
     public string? HostOs { get; set; }
     public string? Framework { get; set; }
     public string? ProcessArchitecture { get; set; }
@@ -91,6 +93,8 @@ public sealed class LucRunResult
     public long RekeysSent { get; set; }
     public long RekeysReceived { get; set; }
     public long RekeyRetransmits { get; set; }
+    public long RekeyAcksSent { get; set; }
+    public long RekeyAcksReceived { get; set; }
     public long FinAckRetransmits { get; set; }
     public long IdleTimeouts { get; set; }
     public long PacketsMalformed { get; set; }

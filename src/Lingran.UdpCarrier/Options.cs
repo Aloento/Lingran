@@ -18,10 +18,10 @@ public sealed class LucCarrierOptions
     /// <summary>Fixed-rate (Brutal-like) ablation control. Production-facing mode is auto; fixed ignores bandwidth discovery.</summary>
     public bool FixedRate { get; init; }
     public double FixedRateMbps { get; init; } = 950;
-    public double InitialRateMbps { get; init; } = 50;
+    public double InitialRateMbps { get; init; } = 100;
     public double MinRateMbps { get; init; } = 2;
     public double MaxRateMbps { get; init; } = 2000;
-    public double StartupGain { get; init; } = 1.65;
+    public double StartupGain { get; init; } = 1.12;
     /// <summary>Minimum receiver-rate growth per round that keeps Startup searching; must be below StartupGain - 1 for slow, conservative startup probes.</summary>
     public double StartupMinGrowthFraction { get; init; } = 0.05;
     public double DrainGain { get; init; } = 0.95;
@@ -38,13 +38,11 @@ public sealed class LucCarrierOptions
     public long LossNormalizationHoldoffUs { get; init; } = 500_000;
     /// <summary>AEAD wire-sequence count at which the sender starts an authenticated key rotation (must stay well below uint.MaxValue). Test-only overrides may lower it.</summary>
     public uint RekeyThresholdPackets { get; init; } = 0x20000000U;
-    /// <summary>How long the sender keeps the old epoch key to retransmit the Rekey control frame, microseconds.</summary>
-    public long RekeyTxGraceUs { get; init; } = 2_000_000;
-    /// <summary>Interval between Rekey control retransmissions under the old key, microseconds.</summary>
+    /// <summary>Interval between unacknowledged Rekey control retransmissions under the old key (until RekeyAck), microseconds.</summary>
     public long RekeyRetransmitUs { get; init; } = 20_000;
-    /// <summary>How long the receiver accepts late frames from the previous epoch key after switching, microseconds.</summary>
+    /// <summary>How long the receiver accepts late frames from the previous epoch key after switching, microseconds; refreshed by each authenticated retransmitted Rekey until the sender receives RekeyAck.</summary>
     public long RekeyRxGraceUs { get; init; } = 4_000_000;
-    /// <summary>Idle timeout for an established session with no received datagram, microseconds. 0 disables.</summary>
+    /// <summary>Idle timeout for an established session with no authenticated, non-replayed frame received, microseconds. 0 disables.</summary>
     public long IdleTimeoutUs { get; init; } = 120_000_000;
     /// <summary>Upper clamp for 1/(1-loss) rate normalization; bounds any residual misclassification of congestion loss as random loss.</summary>
     public double MaxLossNormalization { get; init; } = 1.25;
@@ -108,7 +106,7 @@ public sealed class LucCarrierOptions
         if (BlockDeadlineMinUs < 1000 || BlockDeadlineMaxUs < BlockDeadlineMinUs) throw new ArgumentOutOfRangeException(nameof(BlockDeadlineMinUs));
         if (FixedRateMbps <= 0) throw new ArgumentOutOfRangeException(nameof(FixedRateMbps));
         if (RekeyThresholdPackets < 8) throw new ArgumentOutOfRangeException(nameof(RekeyThresholdPackets), "RekeyThresholdPackets must be >= 8.");
-        if (RekeyTxGraceUs <= 0 || RekeyRetransmitUs <= 0 || RekeyRxGraceUs <= RekeyTxGraceUs) throw new ArgumentOutOfRangeException(nameof(RekeyTxGraceUs));
+        if (RekeyRetransmitUs <= 0 || RekeyRxGraceUs <= 0) throw new ArgumentOutOfRangeException(nameof(RekeyRetransmitUs), "RekeyRetransmitUs and RekeyRxGraceUs must be positive.");
         if (IdleTimeoutUs < 0) throw new ArgumentOutOfRangeException(nameof(IdleTimeoutUs));
         if (MaxCwndBytes < MinCwndBytes || MaxCwndBytes <= 0) throw new ArgumentOutOfRangeException(nameof(MaxCwndBytes));
         if (!(StartupMinGrowthFraction > 0) || StartupMinGrowthFraction >= 1.0) throw new ArgumentOutOfRangeException(nameof(StartupMinGrowthFraction));

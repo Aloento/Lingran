@@ -27,7 +27,6 @@ public sealed partial class LucSession
             Stats.PacketsMalformed++;
             return;
         }
-        _lastHeardUs = nowUs;
         if (header.Type is LucFrameType.Hello or LucFrameType.Accept or LucFrameType.Confirm)
         {
             if (packet.Length != LucProtocol.HeaderLength + header.BodyLength) { Stats.PacketsMalformed++; return; }
@@ -86,6 +85,8 @@ public sealed partial class LucSession
         {
             body = packet.Slice(LucProtocol.HeaderLength, header.BodyLength);
         }
+        // Only an authenticated, non-replayed frame belonging to this session may refresh the idle timer.
+        _lastHeardUs = nowUs;
         if (_isClient && !_peerProven)
         {
             _peerProven = true;
@@ -208,7 +209,11 @@ public sealed partial class LucSession
             case LucFrameType.Fin: HandleFin(header, nowUs); break;
             case LucFrameType.Reset: HandleReset(header, body, nowUs); break;
             case LucFrameType.Close: HandlePeerClose(header.FlowId, nowUs); break;
-            case LucFrameType.Rekey: HandleRekey(body, nowUs); break;
+            case LucFrameType.Rekey:
+                if (header.Flags == LucFrameFlags.RekeyAck) HandleRekeyAck(body);
+                else if (header.Flags == 0) HandleRekey(body, nowUs);
+                else Stats.PacketsMalformed++;
+                break;
             default: Stats.PacketsMalformed++; break;
         }
     }
@@ -302,8 +307,15 @@ public sealed partial class LucSession
     {
         if (!_useAead || body.Length != 4) { Stats.PacketsMalformed++; return; }
         uint newEpoch = LucWire.ReadU32(body, 0);
-        if (newEpoch == _rxEpoch) return; // idempotent retransmission of an already-applied Rekey
-        if (newEpoch != _rxEpoch + 1)
+        if (newEpoch == _rxEpoch)
+        {
+            // Idempotent retransmission of an applied Rekey: refresh the previous-key grace so an
+            // unacknowledged sender can keep retrying, and repeat the acknowledgement (acks may be lost).
+            if (_prevRxProtector != null) _prevRxValidUntilUs = Math.Max(_prevRxValidUntilUs, nowUs + _options.RekeyRxGraceUs);
+            SendRekeyAck(newEpoch, nowUs);
+            return;
+        }
+        if (_rxEpoch == uint.MaxValue || newEpoch != _rxEpoch + 1)
         {
             Stats.PacketsMalformed++;
             return;
@@ -316,6 +328,25 @@ public sealed partial class LucSession
         _rxEpoch = newEpoch;
         _rxProtector = CreateDirectionProtector(serverToClient: _isClient, newEpoch);
         Stats.RekeysReceived++;
+        SendRekeyAck(newEpoch, nowUs);
+    }
+
+    private void HandleRekeyAck(ReadOnlySpan<byte> body)
+    {
+        if (!_useAead || body.Length != 4) { Stats.PacketsMalformed++; return; }
+        uint ackEpoch = LucWire.ReadU32(body, 0);
+        if (ackEpoch == _txEpoch)
+        {
+            Stats.RekeyAcksReceived++;
+            if (_prevTxProtector != null)
+            {
+                DisposeProtector(_prevTxProtector);
+                _prevTxProtector = null;
+            }
+            return;
+        }
+        if (ackEpoch < _txEpoch) return; // late acknowledgement for an older epoch
+        Stats.PacketsMalformed++;
     }
 
     private void HandleReset(in LucFrameHeader header, ReadOnlySpan<byte> body, long nowUs)

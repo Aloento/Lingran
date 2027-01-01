@@ -21,7 +21,7 @@ public sealed class LucSimOptions
     public bool FecEnabled { get; set; } = true;
     public bool FixedRate { get; set; }
     public double FixedRateMbps { get; set; } = 950;
-    public double InitialRateMbps { get; set; } = 50;
+    public double InitialRateMbps { get; set; } = 100;
     public double MaxRateMbps { get; set; } = 2000;
     public double MaxOverheadRatio { get; set; } = 0.5;
     public double TargetResidual { get; set; } = 0.002;
@@ -241,7 +241,8 @@ public static class LucSimulator
             Label = sim.Label,
             Mode = "sim",
             StartedAtUtc = DateTimeOffset.UtcNow.ToString("o"),
-            Commit = Environment.GetEnvironmentVariable("LUC_COMMIT"),
+            Commit = Environment.GetEnvironmentVariable("LUC_COMMIT") ?? "unset",
+            Arguments = string.Join(' ', Environment.GetCommandLineArgs().Skip(1)),
             HostOs = RuntimeInformation.OSDescription,
             Framework = RuntimeInformation.FrameworkDescription,
             ProcessArchitecture = RuntimeInformation.ProcessArchitecture.ToString(),
@@ -564,6 +565,8 @@ public static class LucSimulator
         result.RekeysSent = c.RekeysSent + s.RekeysSent;
         result.RekeysReceived = c.RekeysReceived + s.RekeysReceived;
         result.RekeyRetransmits = c.RekeyRetransmits + s.RekeyRetransmits;
+        result.RekeyAcksSent = c.RekeyAcksSent + s.RekeyAcksSent;
+        result.RekeyAcksReceived = c.RekeyAcksReceived + s.RekeyAcksReceived;
         result.FinAckRetransmits = c.FinAckRetransmits + s.FinAckRetransmits;
         result.IdleTimeouts = c.IdleTimeouts + s.IdleTimeouts;
         result.BlocksSettled = c.BlocksSettled + s.BlocksSettled;

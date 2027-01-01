@@ -44,13 +44,13 @@ internal static class Program
         Console.WriteLine("  sim [--label name] [--flow datagram|stream] [--loss-pct 5] [--rtt-ms 120] [--link-mbps 1000]");
         Console.WriteLine("      [--warmup-ms 1000] [--measure-ms 4000] [--drain-ms 1000] [--offer-interval-us 100]");
         Console.WriteLine("      [--datagram-bytes 1100] [--symbol-bytes 1102] [--block-k 64] [--cc auto|fixed] [--fixed-rate-mbps 950]");
-        Console.WriteLine("      [--initial-rate-mbps 50] [--max-rate-mbps 2000] [--min-rate-mbps 2] [--fec on|off] [--aead] [--no-echo]");
+        Console.WriteLine("      [--initial-rate-mbps 100] [--max-rate-mbps 2000] [--min-rate-mbps 2] [--fec on|off] [--aead] [--no-echo]");
         Console.WriteLine("      [--queue-limit 1000] [--max-overhead 0.5] [--target-residual 0.002] [--max-parity 32] [--seed 1]");
-        Console.WriteLine("      [--startup-gain 1.04] [--drain-gain 0.85] [--cruise-gain 1.0] [--probe-gain 1.02] [--cruise-rounds 6]");
+        Console.WriteLine("      [--startup-gain 1.12] [--drain-gain 0.95] [--cruise-gain 0.98] [--probe-gain 1.01] [--cruise-rounds 6]");
         Console.WriteLine("      [--bw-window-rtts 2] [--cwnd-gain 2] [--queue-delay-ms 1.5] [--queue-rtt-fraction 0.015] [--out file.json]");
         Console.WriteLine("  loopback [--label name] [--datagram-bytes 1100] [--symbol-bytes 1102] [--block-k 64]");
         Console.WriteLine("      [--warmup-ms 1000] [--measure-ms 3000] [--drain-ms 300] [--aead] [--cc auto|fixed]");
-        Console.WriteLine("      [--fixed-rate-mbps 950] [--initial-rate-mbps 50] [--max-rate-mbps 2000] [--fec on|off] [--stream]");
+        Console.WriteLine("      [--fixed-rate-mbps 950] [--initial-rate-mbps 100] [--startup-gain 1.12] [--max-rate-mbps 2000] [--fec on|off] [--stream]");
         Console.WriteLine("      [--socket-buffer-mb 16] [--io-mode auto|managed|batch] [--io-batch 64] [same CC tuning flags as sim] [--out file.json]");
         Console.WriteLine("  policy   print the FEC parity policy table at k=64");
     }

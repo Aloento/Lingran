@@ -135,6 +135,8 @@ public sealed class LucSecurityAndColdStartTests
         Assert.True(wire.Server.Stats.RekeysReceived >= 1, "retransmitted Rekey must be authenticated and applied");
         Assert.True(wire.Client.IsEstablished && wire.Server.IsEstablished);
         Assert.True(wire.Server.Stats.PacketsDroppedAuth >= 1, "frames sent under the new key before the peer switches are expected to be dropped");
+        Assert.True(wire.Server.Stats.RekeyAcksSent >= 1, "receiver must acknowledge the installed epoch");
+        Assert.True(wire.Client.Stats.RekeyAcksReceived >= 1, "sender must observe RekeyAck and release the old key");
     }
 
     [Fact]
@@ -333,5 +335,261 @@ public sealed class LucSecurityAndColdStartTests
         }
         Assert.Equal(1, rx.Snapshot().TruncatedDatagrams);
         Assert.Equal(0, rx.Snapshot().RecvMessages);
+    }
+
+    [Fact]
+    public void Defaults_CoreSimulatorAndLoopback_AgreeOnConservativeStartup()
+    {
+        var core = new LucCarrierOptions { Psk = new byte[16] };
+        core.Validate();
+        Assert.Equal(100, core.InitialRateMbps);
+        Assert.Equal(1.12, core.StartupGain);
+        var sim = new LucSimOptions();
+        Assert.Equal(100, sim.InitialRateMbps);
+        Assert.Equal(1.12, sim.StartupGain);
+        var loop = new LucLoopbackOptions();
+        Assert.Equal(100, loop.InitialRateMbps);
+        Assert.Equal(1.12, loop.StartupGain);
+    }
+
+    [Fact]
+    public void IdleTimeout_ForgedPackets_CannotRefresh_ButGenuineAuthenticatedFramesDo()
+    {
+        var wire = new LucCoreTests.TestWire(c => LucCoreTests.MakeOptions(c, idleTimeoutUs: 200_000, pingIntervalUs: 60_000_000));
+        uint flowId = wire.OpenFlow();
+        Assert.NotEqual(0U, flowId);
+        long deliveredBefore = wire.Server.Stats.AppDatagramsDelivered;
+        for (int i = 0; i < 40 && wire.Server.Stats.AppDatagramsDelivered == deliveredBefore; i++)
+        {
+            wire.Client.TrySendDatagram(flowId, Datagram(1), wire.NowUs);
+            wire.Pump(20_000);
+        }
+        Assert.True(wire.Server.Stats.AppDatagramsDelivered > deliveredBefore);
+        long baseUs = wire.NowUs;
+        byte[] forgedBadTag = new byte[LucProtocol.HeaderLength + 16 + LucProtocol.AeadTagLength];
+        LucFrameHeader.WriteHeader(forgedBadTag, LucFrameType.Data, 0, 16, wire.Server.SessionId, flowId, 0, 0, 0xF0000000U);
+        byte[] forgedWrongSession = (byte[])forgedBadTag.Clone();
+        LucFrameHeader.WriteHeader(forgedWrongSession, LucFrameType.Data, 0, 16, wire.Server.SessionId ^ 0x00FFFFFFU, flowId, 0, 0, 0xF0000001U);
+        long authBefore = wire.Server.Stats.PacketsDroppedAuth;
+        long sessionBefore = wire.Server.Stats.PacketsDroppedSession;
+        for (long t = 50_000; t <= 450_000; t += 50_000)
+        {
+            wire.Server.OnPacket(forgedBadTag, baseUs + t);
+            wire.Server.OnPacket(forgedWrongSession, baseUs + t);
+            wire.Server.Tick(baseUs + t);
+        }
+        Assert.True(wire.Server.Stats.PacketsDroppedAuth > authBefore);
+        Assert.True(wire.Server.Stats.PacketsDroppedSession > sessionBefore);
+        Assert.Equal(1, wire.Server.Stats.IdleTimeouts);
+        Assert.True(wire.Server.IsDead && !wire.Server.IsEstablished);
+        Assert.Contains("idle timeout", wire.Server.FailureReason);
+
+        var live = new LucCoreTests.TestWire(c => LucCoreTests.MakeOptions(c, idleTimeoutUs: 200_000, pingIntervalUs: 60_000_000));
+        uint liveFlow = live.OpenFlow();
+        Assert.NotEqual(0U, liveFlow);
+        for (int i = 0; i < 14; i++)
+        {
+            live.Client.TrySendDatagram(liveFlow, Datagram((ulong)(100 + i)), live.NowUs);
+            live.Pump(80_000);
+            Assert.False(live.Server.IsDead, $"server died at step {i}: {live.Server.FailureReason}");
+            Assert.True(live.Server.IsEstablished);
+        }
+        Assert.Equal(0, live.Server.Stats.IdleTimeouts);
+        Assert.True(live.Server.Stats.AppDatagramsDelivered >= 12);
+    }
+
+    [Fact]
+    public void Rekey_LostForMoreThanTwoSeconds_RetransmitsUntilAckAndRecovers()
+    {
+        var wire = new LucCoreTests.TestWire(c => LucCoreTests.MakeOptions(c, rekeyThreshold: 16));
+        uint flowId = wire.OpenFlow();
+        Assert.NotEqual(0U, flowId);
+        long firstRekeyDropUs = -1;
+        int droppedRekeys = 0;
+        wire.DropClientPacket = packet =>
+        {
+            if ((packet[0] & 0x0F) != (int)LucFrameType.Rekey || (packet[1] & LucFrameFlags.RekeyAck) != 0) return false;
+            if (firstRekeyDropUs < 0) firstRekeyDropUs = wire.NowUs;
+            if (wire.NowUs < firstRekeyDropUs + 3_200_000)
+            {
+                droppedRekeys++;
+                return true;
+            }
+            return false;
+        };
+        for (ulong i = 0; i < 60 && wire.Client.TxEpoch == 0; i++)
+        {
+            wire.Client.TrySendDatagram(flowId, Datagram(1000 + i), wire.NowUs);
+            wire.Pump(20_000);
+        }
+        Assert.Equal(1U, wire.Client.TxEpoch);
+        Assert.True(droppedRekeys >= 1);
+        wire.Pump(2_500_000);
+        Assert.True(droppedRekeys >= 100, $"dropped {droppedRekeys} Rekey frames");
+        Assert.True(wire.Client.Stats.RekeyRetransmits >= 100, $"retransmits {wire.Client.Stats.RekeyRetransmits}");
+        Assert.Equal(0U, wire.Server.RxEpoch);
+        Assert.True(wire.Client.IsEstablished && wire.Server.IsEstablished);
+        Assert.Equal(0, wire.Client.Stats.RekeyAcksReceived);
+        wire.Pump(1_200_000);
+        Assert.True(wire.Server.RxEpoch >= 1);
+        Assert.True(wire.Client.Stats.RekeyAcksReceived >= 1, "sender must observe RekeyAck and release the old key");
+        Assert.True(wire.Client.IsEstablished && wire.Server.IsEstablished);
+        long deliveredBefore = wire.Server.Stats.AppDatagramsDelivered;
+        for (int i = 0; i < 60 && wire.Server.Stats.AppDatagramsDelivered == deliveredBefore; i++)
+        {
+            wire.Client.TrySendDatagram(flowId, Datagram(9000 + (ulong)i), wire.NowUs);
+            wire.Pump(20_000);
+        }
+        Assert.True(wire.Server.Stats.AppDatagramsDelivered > deliveredBefore, "datagrams must flow again after recovered rotation");
+    }
+
+    [Fact]
+    public void Rekey_AckLostBeyondRxGrace_RetransmittedRekeyRefreshesGraceAndRecovers()
+    {
+        var wire = new LucCoreTests.TestWire(c => LucCoreTests.MakeOptions(c, rekeyThreshold: 16));
+        uint flowId = wire.OpenFlow();
+        Assert.NotEqual(0U, flowId);
+        long ackDropUntilUs = -1;
+        int droppedAcks = 0;
+        wire.DropServerPacket = packet =>
+        {
+            if ((packet[0] & 0x0F) != (int)LucFrameType.Rekey || (packet[1] & LucFrameFlags.RekeyAck) == 0) return false;
+            if (ackDropUntilUs < 0) ackDropUntilUs = wire.NowUs + 4_500_000;
+            if (wire.NowUs < ackDropUntilUs)
+            {
+                droppedAcks++;
+                return true;
+            }
+            return false;
+        };
+        for (ulong i = 0; i < 60 && wire.Client.TxEpoch == 0; i++)
+        {
+            wire.Client.TrySendDatagram(flowId, Datagram(2000 + i), wire.NowUs);
+            wire.Pump(20_000);
+        }
+        Assert.Equal(1U, wire.Client.TxEpoch);
+        Assert.True(droppedAcks >= 1);
+        wire.Pump(2_500_000);
+        Assert.True(wire.Server.RxEpoch >= 1);
+        Assert.Equal(0, wire.Client.Stats.RekeyAcksReceived);
+        Assert.True(wire.Client.Stats.RekeyRetransmits >= 100);
+        wire.Pump(2_500_000);
+        Assert.True(droppedAcks >= 200, $"dropped {droppedAcks} RekeyAck frames");
+        Assert.True(wire.Client.Stats.RekeyAcksReceived >= 1, "a later RekeyAck must be accepted after the drop window");
+        Assert.True(wire.Server.Stats.RekeyAcksSent >= 1);
+        Assert.True(wire.Client.IsEstablished && wire.Server.IsEstablished);
+        long deliveredBefore = wire.Server.Stats.AppDatagramsDelivered;
+        for (int i = 0; i < 60 && wire.Server.Stats.AppDatagramsDelivered == deliveredBefore; i++)
+        {
+            wire.Client.TrySendDatagram(flowId, Datagram(8000 + (ulong)i), wire.NowUs);
+            wire.Pump(20_000);
+        }
+        Assert.True(wire.Server.Stats.AppDatagramsDelivered > deliveredBefore);
+    }
+
+    [Fact]
+    public void EpochCeilings_FailClosed_InsteadOfWrapping()
+    {
+        var wire = new LucCoreTests.TestWire(c => LucCoreTests.MakeOptions(c));
+        uint flowId = wire.OpenFlow();
+        Assert.NotEqual(0U, flowId);
+        wire.Server.ForceEpochStateForTest(0, uint.MaxValue);
+        (byte[] c2s, _) = LucHandshakeCrypto.DeriveAeadKeys(wire.Server.Options.Psk, wire.Server.SessionId, 0x0102030405060708UL, 0x1112131415161718UL, uint.MaxValue);
+        const int bodyLen = 4;
+        int total = LucProtocol.HeaderLength + bodyLen + LucProtocol.AeadTagLength;
+        byte[] packet = new byte[total];
+        const uint testWireSeq = 77;
+        LucFrameHeader.WriteHeader(packet, LucFrameType.Rekey, 0, bodyLen, wire.Server.SessionId, 0, 0, 0, testWireSeq);
+        LucWire.WriteU32(packet.AsSpan(LucProtocol.HeaderLength, bodyLen), 0, 0);
+        using (var protector = new AesGcmPacketProtector(c2s))
+            protector.Seal(wire.Server.SessionId, uint.MaxValue, testWireSeq, packet, LucProtocol.HeaderLength, bodyLen);
+        long malformedBefore = wire.Server.Stats.PacketsMalformed;
+        long rekeysBefore = wire.Server.Stats.RekeysReceived;
+        wire.Server.OnPacket(packet, wire.NowUs);
+        Assert.Equal(uint.MaxValue, wire.Server.RxEpoch);
+        Assert.Equal(malformedBefore + 1, wire.Server.Stats.PacketsMalformed);
+        Assert.Equal(rekeysBefore, wire.Server.Stats.RekeysReceived);
+
+        var txWire = new LucCoreTests.TestWire(c => LucCoreTests.MakeOptions(c, rekeyThreshold: 8));
+        uint txFlow = txWire.OpenFlow();
+        txWire.Client.ForceEpochStateForTest(uint.MaxValue, 0, txWireSeq: 100, txEpochStartWireSeq: 92);
+        txWire.Client.TrySendDatagram(txFlow, Datagram(1), txWire.NowUs);
+        txWire.Client.Tick(txWire.NowUs + 10_000);
+        Assert.True(txWire.Client.IsDead);
+        Assert.Contains("rekey epoch exhausted", txWire.Client.FailureReason);
+    }
+
+    [Fact]
+    public void BatchIo_BlockingSocket_IsRejectedBeforeAnyIo()
+    {
+        using Socket a = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        using Socket b = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        a.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        b.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        EndPoint ea = a.LocalEndPoint!, eb = b.LocalEndPoint!;
+        a.Connect(eb);
+        b.Connect(ea);
+        Assert.True(a.Blocking);
+        ArgumentException ex = Assert.Throws<ArgumentException>(() => new LucUdpBatchIo(a, LucUdpIoMode.Managed, maxBatch: 4));
+        Assert.Contains("non-blocking", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.True(a.Blocking, "constructor must reject, not silently mutate, a blocking socket");
+        a.Send(new byte[] { 1, 2, 3 });
+        byte[] buf = new byte[16];
+        b.ReceiveTimeout = 1000;
+        Assert.Equal(3, b.Receive(buf));
+    }
+
+    [Theory]
+    [InlineData(SocketError.Interrupted)]
+    [InlineData(SocketError.ConnectionReset)]
+    public void BatchIo_ManagedRetries_AreBoundedAndCancellationAware(SocketError injected)
+    {
+        using Socket a = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        using Socket b = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        a.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        b.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        EndPoint ea = a.LocalEndPoint!, eb = b.LocalEndPoint!;
+        a.Connect(eb);
+        b.Connect(ea);
+        a.Blocking = false;
+        b.Blocking = false;
+        int sendAttempts = 0;
+        using (var io = new LucUdpBatchIo(a, LucUdpIoMode.Managed, 4, 512, 16,
+            (buffer, offset, count, flags) => { sendAttempts++; throw new SocketException((int)injected); },
+            (buffer, offset, count, flags) => { throw new NotSupportedException(); }))
+        {
+            for (int i = 0; i < 9; i++) Assert.True(io.EnqueueSend(new byte[10]));
+            Assert.Throws<IOException>(() => io.FlushSend());
+            Assert.Equal(9, sendAttempts);
+            // ConnectionReset advances/drops one datagram per caught error; Interrupted keeps all queued.
+            Assert.Equal(injected == SocketError.ConnectionReset ? 1 : 9, io.QueuedSendMessages);
+        }
+        int cancelSendAttempts = 0;
+        using (var cts = new CancellationTokenSource())
+        using (var io = new LucUdpBatchIo(a, LucUdpIoMode.Managed, 4, 512, 8,
+            (buffer, offset, count, flags) => { if (++cancelSendAttempts == 3) cts.Cancel(); throw new SocketException((int)injected); },
+            (buffer, offset, count, flags) => { throw new NotSupportedException(); }))
+        {
+            for (int i = 0; i < 3; i++) Assert.True(io.EnqueueSend(new byte[10]));
+            Assert.Throws<OperationCanceledException>(() => io.FlushSend(cts.Token));
+            Assert.Equal(3, cancelSendAttempts);
+        }
+        int recvAttempts = 0;
+        using (var io = new LucUdpBatchIo(b, LucUdpIoMode.Managed, 4, 512, 4,
+            (buffer, offset, count, flags) => { throw new NotSupportedException(); },
+            (buffer, offset, count, flags) => { recvAttempts++; throw new SocketException((int)injected); }))
+        {
+            Assert.Throws<IOException>(() => io.ReceiveBatch(1, (_, _) => { }));
+            Assert.Equal(9, recvAttempts);
+        }
+        int cancelRecvAttempts = 0;
+        using (var cts = new CancellationTokenSource())
+        using (var io = new LucUdpBatchIo(b, LucUdpIoMode.Managed, 4, 512, 4,
+            (buffer, offset, count, flags) => { throw new NotSupportedException(); },
+            (buffer, offset, count, flags) => { if (++cancelRecvAttempts == 3) cts.Cancel(); throw new SocketException((int)injected); }))
+        {
+            Assert.Throws<OperationCanceledException>(() => io.ReceiveBatch(1, (_, _) => { }, cts.Token));
+            Assert.Equal(3, cancelRecvAttempts);
+        }
     }
 }

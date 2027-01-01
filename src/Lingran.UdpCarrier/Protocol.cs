@@ -44,7 +44,7 @@ public enum LucFrameType : byte
     Fin = 12,
     Reset = 13,
     Close = 14,
-    /// <summary>Authenticated key-rotation control frame (body: new epoch uint32 LE).</summary>
+    /// <summary>Authenticated key-rotation control frame (body: epoch uint32 LE; Flags=RekeyAck marks an acknowledgement).</summary>
     Rekey = 15,
 }
 
@@ -70,6 +70,8 @@ public static class LucFrameFlags
     public const byte DataRetransmit = 0x01;
     public const byte OpenStream = 0x01;
     public const byte FinAck = 0x01;
+    /// <summary>Rekey frame flag: body is the acknowledged epoch (uint32 LE) rather than a rotation request.</summary>
+    public const byte RekeyAck = 0x01;
 }
 
 /// <summary>Raised on protocol/authentication violations that make a datagram invalid (never on ordinary loss).</summary>
