@@ -207,7 +207,6 @@ internal sealed class TlsTcpStripedStream : Stream
                     try
                     {
                         await carrier.Stream.WriteAsync(chunk.Frame.AsMemory(0, chunk.Length), token).ConfigureAwait(false);
-                        await carrier.Stream.FlushAsync(token).ConfigureAwait(false);
                         chunk.Completion.TrySetResult();
                     }
                     catch (Exception exception)
@@ -305,33 +304,52 @@ internal sealed class TlsTcpStripedStream : Stream
         await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            int offset = 0;
-            var chunks = new List<OutboundChunk>();
-            while (offset < buffer.Length)
+            if (buffer.Length <= MaxChunkPayload)
             {
-                ThrowIfFaulted();
-                int take = Math.Min(MaxChunkPayload, buffer.Length - offset);
-                long sequence = _nextSequence++;
-                byte[] frame = new byte[ChunkHeaderSize + take];
-                BinaryPrimitives.WriteInt64BigEndian(frame, sequence);
-                BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(8, 4), take);
-                buffer.Slice(offset, take).CopyTo(frame.AsMemory(ChunkHeaderSize, take));
-                offset += take;
-                var chunk = new OutboundChunk { Sequence = sequence, Frame = frame, Length = frame.Length };
+                // Single-chunk fast path: every DATA frame written by the mux is already sized to fit here.
+                OutboundChunk chunk = CreateChunk(buffer);
                 lock (_gate) _inflight.Add(chunk);
-                chunks.Add(chunk);
                 await EnqueueAsync(chunk, cancellationToken).ConfigureAwait(false);
+                await chunk.Completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                lock (_gate) _inflight.Remove(chunk);
             }
-            await Task.WhenAll(chunks.Select(static c => c.Completion.Task)).WaitAsync(cancellationToken).ConfigureAwait(false);
-            lock (_gate)
+            else
             {
-                foreach (OutboundChunk chunk in chunks) _inflight.Remove(chunk);
+                int offset = 0;
+                var chunks = new List<OutboundChunk>();
+                while (offset < buffer.Length)
+                {
+                    ThrowIfFaulted();
+                    int take = Math.Min(MaxChunkPayload, buffer.Length - offset);
+                    OutboundChunk chunk = CreateChunk(buffer.Slice(offset, take));
+                    offset += take;
+                    lock (_gate) _inflight.Add(chunk);
+                    chunks.Add(chunk);
+                    await EnqueueAsync(chunk, cancellationToken).ConfigureAwait(false);
+                }
+                var pending = new Task[chunks.Count];
+                for (int i = 0; i < pending.Length; i++) pending[i] = chunks[i].Completion.Task;
+                await Task.WhenAll(pending).WaitAsync(cancellationToken).ConfigureAwait(false);
+                lock (_gate)
+                {
+                    foreach (OutboundChunk chunk in chunks) _inflight.Remove(chunk);
+                }
             }
         }
         finally
         {
             _writeLock.Release();
         }
+    }
+
+    private OutboundChunk CreateChunk(ReadOnlyMemory<byte> payload)
+    {
+        long sequence = _nextSequence++;
+        byte[] frame = new byte[ChunkHeaderSize + payload.Length];
+        BinaryPrimitives.WriteInt64BigEndian(frame, sequence);
+        BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(8, 4), payload.Length);
+        payload.CopyTo(frame.AsMemory(ChunkHeaderSize, payload.Length));
+        return new OutboundChunk { Sequence = sequence, Frame = frame, Length = frame.Length };
     }
 
     private async ValueTask EnqueueAsync(OutboundChunk chunk, CancellationToken token)

@@ -55,7 +55,12 @@ public static class TunnelProtocol
     // the next frame without ever splitting a frame, and limits how long a control frame can wait behind
     // carrier backpressure to one TLS record. Receivers still accept the full 65536-byte MaxDataPayload;
     // the wire protocol and framing are unchanged.
-    internal const int OutboundDataPayload = 16354 - HeaderSize;
+    // The T1 multi-carrier striped stream adds a 12-byte sequence/length header per chunk; sizing the mux
+    // frame to 16354 - 12 keeps one DATA frame + its striped header equal to exactly one TLS record on one
+    // carrier (no tiny tail chunk, no extra record per frame). Non-striped T1 carriers simply see a frame
+    // that still fits one record.
+    internal const int StripedChunkHeaderSize = 12;
+    internal const int OutboundDataPayload = 16354 - StripedChunkHeaderSize - HeaderSize;
 
     // One flow write is sliced into up to four one-record frames per writer hand-off so the single writer
     // re-checks the control queue between frames without a producer round trip per record.
