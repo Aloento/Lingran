@@ -24,6 +24,27 @@ public sealed class AppearanceStateTests
         Assert.Equal([AppThemePreference.Dark, AppThemePreference.Light, AppThemePreference.System], seen);
         Assert.Equal(AppThemePreference.System, state.Preference);
     }
+
+    [Fact]
+    public void Reduced_motion_defaults_to_off_and_raises_only_when_the_value_changes()
+    {
+        AppearanceState state = new();
+        Assert.False(state.ReduceMotion);
+
+        List<bool> seen = [];
+        state.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(AppearanceState.ReduceMotion)) seen.Add(state.ReduceMotion);
+        };
+
+        state.SetReduceMotion(true);
+        state.ReduceMotion = true;
+        state.SetReduceMotion(false);
+        state.ReduceMotion = false;
+
+        Assert.Equal([true, false], seen);
+        Assert.False(state.ReduceMotion);
+    }
 }
 
 public sealed class ShellAppearanceTests
@@ -37,9 +58,11 @@ public sealed class ShellAppearanceTests
         Assert.True(viewModel.IsSystemTheme);
         Assert.False(viewModel.IsLightTheme);
         Assert.False(viewModel.IsDarkTheme);
+        Assert.False(viewModel.IsHighContrastTheme);
         Assert.Equal(shell.Text["appearance.system"], viewModel.ThemeSystemText);
         Assert.Equal(shell.Text["appearance.light"], viewModel.ThemeLightText);
         Assert.Equal(shell.Text["appearance.dark"], viewModel.ThemeDarkText);
+        Assert.Equal(shell.Text["appearance.highContrast"], viewModel.ThemeHighContrastText);
 
         List<string> changed = [];
         ((INotifyPropertyChanged)viewModel).PropertyChanged += (_, args) =>
@@ -52,9 +75,11 @@ public sealed class ShellAppearanceTests
         Assert.True(viewModel.IsDarkTheme);
         Assert.False(viewModel.IsSystemTheme);
         Assert.False(viewModel.IsLightTheme);
+        Assert.False(viewModel.IsHighContrastTheme);
         Assert.Contains(nameof(MainWindowViewModel.IsDarkTheme), changed);
         Assert.Contains(nameof(MainWindowViewModel.IsSystemTheme), changed);
         Assert.Contains(nameof(MainWindowViewModel.IsLightTheme), changed);
+        Assert.Contains(nameof(MainWindowViewModel.IsHighContrastTheme), changed);
 
         viewModel.UseLightThemeCommand.Execute(null);
         Assert.True(viewModel.IsLightTheme);
@@ -63,6 +88,18 @@ public sealed class ShellAppearanceTests
         viewModel.UseSystemThemeCommand.Execute(null);
         Assert.True(viewModel.IsSystemTheme);
         Assert.False(viewModel.IsLightTheme);
+
+        viewModel.UseHighContrastThemeCommand.Execute(null);
+        Assert.Equal(AppThemePreference.HighContrast, viewModel.Appearance.Preference);
+        Assert.True(viewModel.IsHighContrastTheme);
+        Assert.False(viewModel.IsSystemTheme);
+        Assert.False(viewModel.IsLightTheme);
+        Assert.False(viewModel.IsDarkTheme);
+        Assert.Contains(nameof(MainWindowViewModel.IsHighContrastTheme), changed);
+
+        viewModel.UseDarkThemeCommand.Execute(null);
+        Assert.False(viewModel.IsHighContrastTheme);
+        Assert.True(viewModel.IsDarkTheme);
     }
 
     [Fact]
@@ -81,6 +118,7 @@ public sealed class ShellAppearanceTests
         Assert.True(viewModel.IsDarkTheme);
         Assert.False(viewModel.IsLightTheme);
         Assert.False(viewModel.IsSystemTheme);
+        Assert.False(viewModel.IsHighContrastTheme);
         Assert.Contains(nameof(MainWindowViewModel.IsDarkTheme), changed);
 
         viewModel.IsDarkTheme = false;
@@ -89,6 +127,13 @@ public sealed class ShellAppearanceTests
         Assert.Equal(AppThemePreference.Light, viewModel.Appearance.Preference);
         viewModel.IsSystemTheme = true;
         Assert.Equal(AppThemePreference.System, viewModel.Appearance.Preference);
+
+        viewModel.IsHighContrastTheme = true;
+        Assert.Equal(AppThemePreference.HighContrast, viewModel.Appearance.Preference);
+        Assert.True(viewModel.IsHighContrastTheme);
+        Assert.False(viewModel.IsSystemTheme);
+        viewModel.IsHighContrastTheme = false;
+        Assert.Equal(AppThemePreference.HighContrast, viewModel.Appearance.Preference);
     }
 
     [Fact]
@@ -99,12 +144,14 @@ public sealed class ShellAppearanceTests
 
         viewModel.UseDarkThemeCommand.Execute(null);
         Assert.Equal("Dark", viewModel.ThemeDarkText);
+        Assert.Equal("High contrast", viewModel.ThemeHighContrastText);
         Assert.Equal("Appearance", viewModel.AppearanceLabel);
 
         viewModel.ToggleLanguageCommand.Execute(null);
 
         Assert.Equal(AppLanguage.Chinese, shell.Text.Language);
         Assert.Equal(shell.Text["appearance.dark"], viewModel.ThemeDarkText);
+        Assert.Equal(shell.Text["appearance.highContrast"], viewModel.ThemeHighContrastText);
         Assert.Equal(shell.Text["appearance.label"], viewModel.AppearanceLabel);
         Assert.Equal(shell.Text["shell.connection"], viewModel.ConnectionLabel);
         Assert.Equal(AppThemePreference.Dark, viewModel.Appearance.Preference);

@@ -454,6 +454,27 @@ public sealed class RuntimeVisibilityTests
             Assert.False(shell.IsRuntimeConnected);
             Assert.False(shell.IsRuntimeFailed);
             Assert.True(shell.ShowShortcutsHint);
+            Assert.False(shell.ReduceMotion);
+            Assert.False(shell.ShowBusyAnimation);
+            Assert.False(shell.ShowBusyStatic);
+            Assert.False(shell.Dashboard.ShowConnectionProgress);
+            Assert.False(shell.Dashboard.ShowStaticBusyNote);
+            Assert.False(shell.Network.ShowRuntimeProgress);
+            Assert.False(shell.Network.ShowStaticBusyNote);
+            Assert.False(shell.Settings.ShowRuntimeProgress);
+            Assert.False(shell.Settings.ShowStaticBusyNote);
+            Assert.False(shell.Settings.ReduceMotion);
+            Assert.Equal(text["shell.busyReduced"], shell.ReducedMotionNote);
+            Assert.Equal(text["motion.progress.paused"], shell.Dashboard.MotionPausedText);
+            Assert.Equal(text["motion.progress.paused"], shell.Network.MotionPausedText);
+            Assert.Equal(text["motion.progress.paused"], shell.Settings.MotionPausedText);
+
+            shell.UpdateWindowWidth(1360);
+            Assert.True(shell.ShowShortcutsHint);
+            shell.UpdateWindowWidth(980);
+            Assert.False(shell.ShowShortcutsHint, "The command bar should hide its shortcut hint at compact widths.");
+            shell.UpdateWindowWidth(1360);
+            Assert.True(shell.ShowShortcutsHint);
 
             shell.NavigateCommand.Execute("Policy");
             Assert.Same(shell.Policy, shell.CurrentPage);
@@ -477,12 +498,47 @@ public sealed class RuntimeVisibilityTests
             Assert.NotEqual(englishHint, shell.ShortcutsHint);
             Assert.Equal(text["shell.shortcuts"], shell.ShortcutsHint);
             Assert.Contains("Ctrl+1–7", shell.ShortcutsHint);
+            Assert.Equal(text["shell.busyReduced"], shell.ReducedMotionNote);
+            Assert.Equal(text["motion.progress.paused"], shell.Dashboard.MotionPausedText);
+            Assert.Equal(text["motion.progress.paused"], shell.Network.MotionPausedText);
+            Assert.Equal(text["motion.progress.paused"], shell.Settings.MotionPausedText);
 
             service.Publish(new DesktopRuntimeSnapshot { State = DesktopRuntimeState.Connecting, Revision = 1 });
             Assert.True(shell.IsRuntimeBusy);
             Assert.False(shell.IsRuntimeIdle);
             Assert.False(shell.ShowShortcutsHint);
             Assert.Equal(text["runtime.state.connecting"], shell.ConnectionStateText);
+            Assert.Equal(shell.ConnectionLabel + ": " + shell.ConnectionStateText, shell.ConnectionStatusAccessibleText);
+            Assert.True(shell.ShowBusyAnimation);
+            Assert.False(shell.ShowBusyStatic);
+            Assert.True(shell.Dashboard.ShowConnectionProgress);
+            Assert.True(shell.Network.ShowRuntimeProgress);
+            Assert.True(shell.Settings.ShowRuntimeProgress);
+
+            shell.Appearance.SetReduceMotion(true);
+            Assert.True(shell.ReduceMotion);
+            Assert.True(shell.Settings.ReduceMotion);
+            Assert.False(shell.ShowBusyAnimation, "Reduced motion replaces the indeterminate bar with static status text.");
+            Assert.True(shell.ShowBusyStatic);
+            Assert.False(shell.Dashboard.ShowConnectionProgress);
+            Assert.True(shell.Dashboard.ShowStaticBusyNote);
+            Assert.False(shell.Network.ShowRuntimeProgress);
+            Assert.True(shell.Network.ShowStaticBusyNote);
+            Assert.False(shell.Settings.ShowRuntimeProgress);
+            Assert.True(shell.Settings.ShowStaticBusyNote);
+
+            shell.Settings.ReduceMotion = false;
+            Assert.False(shell.ReduceMotion);
+            Assert.True(shell.ShowBusyAnimation);
+            Assert.False(shell.ShowBusyStatic);
+            Assert.True(shell.Dashboard.ShowConnectionProgress);
+            Assert.True(shell.Network.ShowRuntimeProgress);
+            Assert.True(shell.Settings.ShowRuntimeProgress);
+            Assert.False(shell.Dashboard.ShowStaticBusyNote);
+            Assert.False(shell.Network.ShowStaticBusyNote);
+            Assert.False(shell.Settings.ShowStaticBusyNote);
+
+            shell.Appearance.SetReduceMotion(true);
 
             service.Publish(new DesktopRuntimeSnapshot
             {
@@ -499,6 +555,12 @@ public sealed class RuntimeVisibilityTests
             Assert.False(shell.IsRuntimeIdle);
             Assert.False(shell.IsRuntimeBusy);
             Assert.True(shell.ShowShortcutsHint);
+            Assert.False(shell.ShowBusyAnimation);
+            Assert.False(shell.ShowBusyStatic);
+            Assert.False(shell.Dashboard.ShowStaticBusyNote);
+            Assert.False(shell.Network.ShowStaticBusyNote);
+            Assert.False(shell.Settings.ShowStaticBusyNote);
+            shell.Appearance.SetReduceMotion(false);
 
             service.Publish(new DesktopRuntimeSnapshot
             {

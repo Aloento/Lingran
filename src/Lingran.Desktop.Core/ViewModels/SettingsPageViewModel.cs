@@ -34,6 +34,7 @@ public sealed class SettingsPageViewModel : PageViewModel
     private SettingsValidationState _state = SettingsValidationState.NotValidated;
     private IReadOnlyList<ConfigDiagnostic> _diagnostics = Array.Empty<ConfigDiagnostic>();
     private readonly RuntimeSessionViewModel? _runtime;
+    private readonly AppearanceState _appearance;
     private string? _loadedFileName;
     private string? _loadedRuntimeText;
     private string? _loadedRuntimeOptionsKey;
@@ -51,14 +52,23 @@ public sealed class SettingsPageViewModel : PageViewModel
         IClientConfigValidationService validation,
         IConfigFileSource files,
         WorkspaceState workspace,
-        RuntimeSessionViewModel? runtime = null)
+        RuntimeSessionViewModel? runtime = null,
+        AppearanceState? appearance = null)
         : base(text)
     {
         _validation = validation ?? throw new ArgumentNullException(nameof(validation));
         _files = files ?? throw new ArgumentNullException(nameof(files));
         _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         _runtime = runtime;
+        _appearance = appearance ?? new AppearanceState();
         _workspace.PropertyChanged += (_, _) => OnAllPropertiesChanged();
+        _appearance.PropertyChanged += (_, args) =>
+        {
+            if (string.IsNullOrEmpty(args.PropertyName) || args.PropertyName == nameof(AppearanceState.ReduceMotion))
+            {
+                OnAllPropertiesChanged();
+            }
+        };
         ValidateCommand = new RelayCommand(Validate);
         ClearCommand = new RelayCommand(Clear);
         LoadIntoRuntimeCommand = new AsyncRelayCommand(LoadIntoRuntimeAsync, () => CanLoadIntoRuntime);
@@ -82,6 +92,40 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     /// <summary>Whether the shared runtime is loading, connecting or disconnecting.</summary>
     public bool IsRuntimeBusy => _runtime?.IsBusy ?? false;
+
+    /// <summary>Animated progress is hidden while reduced motion is enabled.</summary>
+    public bool ShowRuntimeProgress => IsRuntimeBusy && !_appearance.ReduceMotion;
+
+    /// <summary>Static progress explanation shown in place of animation under reduced motion.</summary>
+    public bool ShowStaticBusyNote => IsRuntimeBusy && _appearance.ReduceMotion;
+
+    /// <summary>Localized explanation for the reduced-motion busy state.</summary>
+    public string MotionPausedText => Text["motion.progress.paused"];
+
+    /// <summary>Session-scoped reduced-motion preference shared with the desktop shell.</summary>
+    public bool ReduceMotion
+    {
+        get => _appearance.ReduceMotion;
+        set => _appearance.SetReduceMotion(value);
+    }
+
+    /// <summary>Heading of the motion and accessibility card.</summary>
+    public string AccessibilityTitle => Text["settings.accessibility.title"];
+
+    /// <summary>Note describing the scope of the motion switch.</summary>
+    public string AccessibilityNote => Text["settings.accessibility.note"];
+
+    /// <summary>Label of the reduce-motion switch.</summary>
+    public string ReduceMotionLabel => Text["settings.accessibility.reduceMotion.label"];
+
+    /// <summary>Help text of the reduce-motion switch.</summary>
+    public string ReduceMotionHelp => Text["settings.accessibility.reduceMotion.help"];
+
+    /// <summary>On-state text of the reduce-motion switch.</summary>
+    public string ReduceMotionOnText => Text["settings.accessibility.reduceMotion.on"];
+
+    /// <summary>Off-state text of the reduce-motion switch.</summary>
+    public string ReduceMotionOffText => Text["settings.accessibility.reduceMotion.off"];
 
     /// <summary>Heading of the runtime preparation card.</summary>
     public string RuntimeTitle => Text["settings.runtime.title"];

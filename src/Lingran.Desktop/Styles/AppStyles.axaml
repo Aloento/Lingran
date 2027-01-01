@@ -17,16 +17,16 @@
         <Setter Property="Foreground" Value="{DynamicResource FluentBrandTextBrush}" />
     </Style>
     <Style Selector="TextBlock.heroTitle">
-        <Setter Property="FontSize" Value="30" />
-        <Setter Property="LineHeight" Value="38" />
+        <Setter Property="FontSize" Value="28" />
+        <Setter Property="LineHeight" Value="36" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="LetterSpacing" Value="-0.3" />
         <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
         <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
     <Style Selector="TextBlock.pageTitle">
-        <Setter Property="FontSize" Value="27" />
-        <Setter Property="LineHeight" Value="34" />
+        <Setter Property="FontSize" Value="28" />
+        <Setter Property="LineHeight" Value="36" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="LetterSpacing" Value="-0.2" />
         <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
@@ -140,10 +140,17 @@
         <Setter Property="HorizontalAlignment" Value="Right" />
         <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
+    <Style Selector="TextBlock.commandGroup">
+        <Setter Property="FontSize" Value="11" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="LetterSpacing" Value="0.8" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextTertiaryBrush}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
 
     <Style Selector="Border.card">
         <Setter Property="Background" Value="{DynamicResource FluentLayerBrush}" />
-        <Setter Property="CornerRadius" Value="10" />
+        <Setter Property="CornerRadius" Value="8" />
         <Setter Property="Padding" Value="20" />
         <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeBrush}" />
         <Setter Property="BorderThickness" Value="1" />
@@ -165,7 +172,7 @@
     </Style>
     <Style Selector="Border.hero">
         <Setter Property="Background" Value="{DynamicResource FluentHeroBackgroundBrush}" />
-        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="CornerRadius" Value="8" />
         <Setter Property="Padding" Value="26" />
         <Setter Property="BorderBrush" Value="{DynamicResource FluentBrandStrokeBrush}" />
         <Setter Property="BorderThickness" Value="1" />
@@ -302,6 +309,13 @@
         <Setter Property="Background" Value="{DynamicResource FluentLayerAltBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeBrush}" />
         <Setter Property="BorderThickness" Value="0,0,0,1" />
+    </Style>
+    <Style Selector="Border.commandDivider">
+        <Setter Property="Width" Value="1" />
+        <Setter Property="Height" Value="20" />
+        <Setter Property="Margin" Value="4,0" />
+        <Setter Property="Background" Value="{DynamicResource FluentDividerBrush}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
 
     <Style Selector="Path.icon">
@@ -446,9 +460,9 @@
         <Setter Property="HorizontalAlignment" Value="Center" />
     </Style>
     <Style Selector="Button.compact">
-        <Setter Property="Height" Value="28" />
-        <Setter Property="Padding" Value="10,0" />
-        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Height" Value="32" />
+        <Setter Property="Padding" Value="12,0" />
+        <Setter Property="FontSize" Value="12.5" />
     </Style>
     <Style Selector="Button.action">
         <Setter Property="Height" Value="38" />
@@ -504,22 +518,48 @@
     </Style>
     <Style Selector="ListBox.nav ListBoxItem">
         <Setter Property="Padding" Value="0" />
-        <Setter Property="Margin" Value="8,1" />
+        <Setter Property="Margin" Value="8,2" />
         <Setter Property="MinHeight" Value="0" />
         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate>
-                    <Border Name="NavRoot" Background="Transparent" CornerRadius="6" BorderBrush="Transparent" BorderThickness="2">
-                        <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}"
-                                          ContentTemplate="{TemplateBinding ContentTemplate}"
-                                          HorizontalContentAlignment="Stretch"
-                                          VerticalContentAlignment="Center" />
-                    </Border>
+                    <Grid>
+                        <Border Name="NavRoot" CornerRadius="6">
+                            <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                                              HorizontalContentAlignment="Stretch"
+                                              VerticalContentAlignment="Center"
+                                              Background="Transparent" Opacity="1" />
+                        </Border>
+                        <Border Name="NavIndicator" Width="3" Height="18" Margin="2,0,0,0"
+                                HorizontalAlignment="Left" VerticalAlignment="Center" CornerRadius="1.5"
+                                Background="{DynamicResource FluentBrandBrush}" IsHitTestVisible="False" />
+                    </Grid>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem /template/ Border#NavIndicator">
+        <Setter Property="Opacity" Value="0" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem /template/ Border#NavRoot">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="2" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Opacity" Value="1" />
     </Style>
     <Style Selector="ListBox.nav ListBoxItem:pointerover /template/ Border#NavRoot">
         <Setter Property="Background" Value="{DynamicResource FluentSidebarHoverBrush}" />
@@ -529,6 +569,9 @@
     </Style>
     <Style Selector="ListBox.nav ListBoxItem:selected /template/ Border#NavRoot">
         <Setter Property="Background" Value="{DynamicResource FluentSidebarSelectedBrush}" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:selected /template/ Border#NavIndicator">
+        <Setter Property="Opacity" Value="1" />
     </Style>
     <Style Selector="ListBox.nav ListBoxItem:selected:pointerover /template/ Border#NavRoot">
         <Setter Property="Background" Value="{DynamicResource FluentSidebarSelectedHoverBrush}" />
@@ -562,15 +605,33 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate>
-                    <Border Name="RowRoot" Background="Transparent" CornerRadius="6" BorderBrush="Transparent" BorderThickness="2">
-                        <ContentPresenter Content="{TemplateBinding Content}"
+                    <Border Name="RowRoot" CornerRadius="6">
+                        <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}"
                                           ContentTemplate="{TemplateBinding ContentTemplate}"
                                           HorizontalContentAlignment="Stretch"
-                                          VerticalContentAlignment="Center" />
+                                          VerticalContentAlignment="Center"
+                                          Background="Transparent" Opacity="1" />
                     </Border>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+    </Style>
+    <Style Selector="ListBox.snapshots ListBoxItem /template/ Border#RowRoot">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="2" />
+    </Style>
+    <Style Selector="ListBox.snapshots ListBoxItem /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="ListBox.snapshots ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="ListBox.snapshots ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Opacity" Value="1" />
     </Style>
     <Style Selector="ListBox.snapshots ListBoxItem:pointerover /template/ Border#RowRoot">
         <Setter Property="Background" Value="{DynamicResource FluentSurfaceHoverBrush}" />
@@ -624,6 +685,56 @@
     </Style>
     <Style Selector="RadioButton.segment:focus-visible">
         <Setter Property="BorderBrush" Value="{DynamicResource FluentFocusBrush}" />
+        <Setter Property="BorderThickness" Value="2" />
+    </Style>
+
+    <Style Selector="ToggleSwitch.motion">
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Panel Name="PART_MovingKnobs" Background="Transparent">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Name="SwitchFocus" CornerRadius="12" BorderBrush="Transparent" BorderThickness="2" Padding="2">
+                                <Border Name="SwitchTrack" Width="40" Height="20" CornerRadius="10"
+                                        Background="{DynamicResource FluentLayerAltBrush}"
+                                        BorderBrush="{DynamicResource FluentStrokeStrongBrush}" BorderThickness="1">
+                                    <Ellipse Name="SwitchThumb" Width="12" Height="12" Margin="4,0,0,0"
+                                             HorizontalAlignment="Left" VerticalAlignment="Center"
+                                             Fill="{DynamicResource FluentTextSecondaryBrush}" />
+                                </Border>
+                            </Border>
+                            <ContentPresenter Name="PART_OnContentPresenter" Margin="8,0,0,0" VerticalAlignment="Center"
+                                              Content="{TemplateBinding OnContent}" IsVisible="False" />
+                            <ContentPresenter Name="PART_OffContentPresenter" Margin="8,0,0,0" VerticalAlignment="Center"
+                                              Content="{TemplateBinding OffContent}" IsVisible="True" />
+                        </StackPanel>
+                    </Panel>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style Selector="ToggleSwitch.motion:checked /template/ ContentPresenter#PART_OnContentPresenter">
+        <Setter Property="IsVisible" Value="True" />
+    </Style>
+    <Style Selector="ToggleSwitch.motion:checked /template/ ContentPresenter#PART_OffContentPresenter">
+        <Setter Property="IsVisible" Value="False" />
+    </Style>
+    <Style Selector="ToggleSwitch.motion:checked /template/ Border#SwitchTrack">
+        <Setter Property="Background" Value="{DynamicResource FluentBrandFillBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentBrandFillBrush}" />
+    </Style>
+    <Style Selector="ToggleSwitch.motion:checked /template/ Ellipse#SwitchThumb">
+        <Setter Property="HorizontalAlignment" Value="Right" />
+        <Setter Property="Margin" Value="0,0,4,0" />
+        <Setter Property="Fill" Value="{DynamicResource FluentTextOnBrandBrush}" />
+    </Style>
+    <Style Selector="ToggleSwitch.motion:focus-visible /template/ Border#SwitchFocus">
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentFocusBrush}" />
+    </Style>
+    <Style Selector="ToggleSwitch.motion:disabled">
+        <Setter Property="Opacity" Value="0.45" />
     </Style>
 
     <Style Selector="SelectableTextBlock">

@@ -35,8 +35,10 @@
                     </Border>
                 </Grid>
                 <ProgressBar IsIndeterminate="True" Width="240" Height="4" HorizontalAlignment="Left"
-                             IsVisible="{Binding IsRuntimeBusy}"
+                             IsVisible="{Binding ShowRuntimeProgress}"
                              AutomationProperties.Name="{Binding RuntimeBadge}" />
+                <TextBlock Classes="small" Text="{Binding MotionPausedText}" IsVisible="{Binding ShowStaticBusyNote}"
+                           AutomationProperties.LiveSetting="Polite" />
                 <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasConnectionActions}">
                     <Button Classes="app primary" Command="{Binding ConnectCommand}" IsVisible="{Binding CanConnect}">
                         <StackPanel Orientation="Horizontal" Spacing="8">
@@ -57,7 +59,7 @@
                         </StackPanel>
                     </Button>
                 </StackPanel>
-                <Border Classes="notice" IsVisible="{Binding HasRuntimeError}">
+                <Border Classes="noticeError" IsVisible="{Binding HasRuntimeError}">
                     <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
                         <Path Classes="icon iconError" Data="{StaticResource IconWarning}" VerticalAlignment="Top" Margin="0,2,0,0" />
                         <StackPanel Grid.Column="1" Spacing="3">

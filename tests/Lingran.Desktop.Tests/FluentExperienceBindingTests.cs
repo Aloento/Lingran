@@ -53,12 +53,32 @@ public sealed class FluentExperienceBindingTests
 
         XElement progress = bar.Descendants().Single(element => element.Name.LocalName == "ProgressBar");
         Assert.Equal("True", (string?)progress.Attribute("IsIndeterminate"));
-        Assert.Equal("{Binding Runtime.IsBusy}", (string?)progress.Attribute("IsVisible"));
+        Assert.Equal("{Binding ShowBusyAnimation}", (string?)progress.Attribute("IsVisible"));
         Assert.Equal("{Binding Runtime.StateText}", (string?)progress.Attribute("AutomationProperties.Name"));
+
+        XElement refresh = ControlByAutomationId(main, "shell.refresh");
+        Assert.Equal("Button", refresh.Name.LocalName);
+        Assert.Equal("{Binding RefreshRuntimeCommand}", (string?)refresh.Attribute("Command"));
+        Assert.Equal("{Binding RefreshText}", (string?)refresh.Attribute("AutomationProperties.Name"));
+        Assert.Equal("{Binding RefreshTooltip}", (string?)refresh.Attribute("AutomationProperties.HelpText"));
+        Assert.Equal("{Binding RefreshTooltip}", (string?)refresh.Attribute("ToolTip.Tip"));
+        Assert.Equal("F5", (string?)refresh.Attribute("AutomationProperties.AcceleratorKey"));
+        Assert.Null(refresh.Attribute("IsVisible"));
+        Assert.Equal("{Binding ConnectTooltip}", (string?)connect.Attribute("ToolTip.Tip"));
+        Assert.Equal("{Binding DisconnectTooltip}", (string?)disconnect.Attribute("ToolTip.Tip"));
+        Assert.Equal("{Binding CancelTooltip}", (string?)cancel.Attribute("ToolTip.Tip"));
+        Assert.Equal("Ctrl+Enter", (string?)connect.Attribute("AutomationProperties.AcceleratorKey"));
+        Assert.True(bar.Descendants().Count(element => element.Name.LocalName == "Border"
+            && ((string?)element.Attribute("Classes") ?? string.Empty).Split(' ').Contains("commandDivider")) >= 2);
 
         XElement hint = main.Descendants().Single(element =>
             element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding ShortcutsHint}");
         Assert.Equal("{Binding ShowShortcutsHint}", (string?)hint.Attribute("IsVisible"));
+
+        XElement reducedNote = main.Descendants().Single(element =>
+            element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding ReducedMotionNote}");
+        Assert.Equal("{Binding ShowBusyStatic}", (string?)reducedNote.Attribute("IsVisible"));
+        Assert.Equal("Polite", (string?)reducedNote.Attribute("AutomationProperties.LiveSetting"));
 
         (string Binding, string Brush)[] statusIndicators =
         [
@@ -68,6 +88,10 @@ public sealed class FluentExperienceBindingTests
             ("IsRuntimeIdle", "FluentTextTertiaryBrush"),
         ];
         XElement pill = ControlByAutomationId(main, "shell.connection");
+        Assert.Equal("{Binding ConnectionStatusAccessibleText}", (string?)pill.Attribute("AutomationProperties.Name"));
+        XElement stateText = pill.Descendants().Single(element =>
+            element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding ConnectionStateText}");
+        Assert.Equal("Polite", (string?)stateText.Attribute("AutomationProperties.LiveSetting"));
         foreach ((string binding, string brush) in statusIndicators)
         {
             XElement ellipse = pill.Descendants().Single(element =>
@@ -85,13 +109,33 @@ public sealed class FluentExperienceBindingTests
     public void Busy_pages_show_indeterminate_progress_and_settings_exposes_validated_runtime_options()
     {
         XDocument dashboard = LoadUi("Views/DashboardView.axaml");
-        AssertProgress(dashboard, "{Binding IsConnectionBusy}");
+        XElement dashboardProgress = AssertProgress(dashboard, "{Binding ShowConnectionProgress}");
+        AssertStaticBusyNote(dashboard, "MotionPausedText");
 
         XDocument network = LoadUi("Views/NetworkView.axaml");
-        AssertProgress(network, "{Binding IsRuntimeBusy}");
+        AssertProgress(network, "{Binding ShowRuntimeProgress}");
+        AssertStaticBusyNote(network, "MotionPausedText");
 
         XDocument settings = LoadUi("Views/SettingsView.axaml");
-        AssertProgress(settings, "{Binding IsRuntimeBusy}");
+        AssertProgress(settings, "{Binding ShowRuntimeProgress}");
+        AssertStaticBusyNote(settings, "MotionPausedText");
+
+        XElement motionSwitch = ControlByAutomationId(settings, "settings.reduceMotion");
+        Assert.Equal("ToggleSwitch", motionSwitch.Name.LocalName);
+        Assert.Equal("{Binding ReduceMotion, Mode=TwoWay}", (string?)motionSwitch.Attribute("IsChecked"));
+        Assert.Equal("{Binding ReduceMotionOnText}", (string?)motionSwitch.Attribute("OnContent"));
+        Assert.Equal("{Binding ReduceMotionOffText}", (string?)motionSwitch.Attribute("OffContent"));
+        Assert.Equal("{Binding ReduceMotionLabel}", (string?)motionSwitch.Attribute("AutomationProperties.Name"));
+        Assert.Equal("{Binding ReduceMotionHelp}", (string?)motionSwitch.Attribute("AutomationProperties.HelpText"));
+        Assert.Contains("motion", ((string?)motionSwitch.Attribute("Classes") ?? string.Empty).Split(' '));
+
+        foreach (string binding in new[]
+                 {
+                     "AccessibilityTitle", "AccessibilityNote", "ReduceMotionLabel", "ReduceMotionHelp",
+                 })
+        {
+            AssertTextBinding(settings, binding);
+        }
 
         (string AutomationId, string Label, string Property, string NameBinding, string HelpBinding)[] fields =
         [
@@ -177,6 +221,14 @@ public sealed class FluentExperienceBindingTests
         Assert.Equal(visibilityBinding, (string?)progress.Attribute("IsVisible"));
         Assert.NotNull(progress.Attribute("AutomationProperties.Name"));
         return progress;
+    }
+
+    private static void AssertStaticBusyNote(XDocument document, string binding)
+    {
+        XElement note = document.Descendants().Single(element =>
+            element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding " + binding + "}");
+        Assert.Equal("{Binding ShowStaticBusyNote}", (string?)note.Attribute("IsVisible"));
+        Assert.Equal("Polite", (string?)note.Attribute("AutomationProperties.LiveSetting"));
     }
 
     private static void AssertTemplateBindings(XDocument document, string dataType, string[] expected)

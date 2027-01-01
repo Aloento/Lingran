@@ -50,7 +50,8 @@
                                  SelectedItem="{Binding SelectedItem, Mode=TwoWay}">
                             <ListBox.ItemTemplate>
                                 <DataTemplate x:DataType="vm:NavigationItemViewModel">
-                                    <Grid ColumnDefinitions="Auto,*,Auto" Margin="12,8">
+                                    <Grid ColumnDefinitions="Auto,*,Auto" Margin="12,8"
+                                          AutomationProperties.Name="{Binding Title}">
                                         <Path Classes="icon iconLarge"
                                               Data="{Binding Section, Converter={StaticResource NavigationIconConverter}}" />
                                         <StackPanel Grid.Column="1" Margin="11,0,6,0" VerticalAlignment="Center" Spacing="1">
@@ -113,6 +114,7 @@
                         <Button Classes="app subtle iconButton"
                                 Command="{Binding ToggleSidebarCommand}"
                                 AutomationProperties.Name="{Binding NavToggleText}"
+                                AutomationProperties.AcceleratorKey="Ctrl+B"
                                 AutomationProperties.AutomationId="shell.nav.toggle"
                                 ToolTip.Tip="{Binding NavToggleText}">
                             <Path Classes="icon iconLarge" Data="{StaticResource IconPanel}" />
@@ -126,6 +128,7 @@
 
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <Border Classes="statusPill" ToolTip.Tip="{Binding HostBanner}"
+                                AutomationProperties.Name="{Binding ConnectionStatusAccessibleText}"
                                 AutomationProperties.AutomationId="shell.connection">
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                 <Ellipse Width="8" Height="8" Fill="{DynamicResource FluentWarningAccentBrush}"
@@ -140,7 +143,7 @@
                                     <TextBlock Text="{Binding ConnectionLabel}" FontSize="10.5"
                                                Foreground="{DynamicResource FluentTextTertiaryBrush}" TextWrapping="NoWrap" />
                                     <TextBlock Text="{Binding ConnectionStateText}" FontSize="12" FontWeight="SemiBold"
-                                               TextWrapping="NoWrap" />
+                                               TextWrapping="NoWrap" AutomationProperties.LiveSetting="Polite" />
                                 </StackPanel>
                             </StackPanel>
                         </Border>
@@ -190,6 +193,16 @@
                                         <TextBlock FontSize="12" Text="{Binding ThemeDarkText}" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </RadioButton>
+                                <RadioButton Classes="segment" GroupName="AppearanceTheme"
+                                             IsChecked="{Binding IsHighContrastTheme, Mode=TwoWay}"
+                                             Command="{Binding UseHighContrastThemeCommand}"
+                                             AutomationProperties.Name="{Binding ThemeHighContrastText}"
+                                             ToolTip.Tip="{Binding ThemeHighContrastText}">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <Path Classes="icon" Data="{StaticResource IconContrast}" Width="13" Height="13" />
+                                        <TextBlock FontSize="12" Text="{Binding ThemeHighContrastText}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </RadioButton>
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -201,11 +214,27 @@
                     AutomationProperties.Name="{Binding RuntimeCommandsLabel}">
                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
                     <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <TextBlock Classes="commandGroup" Text="{Binding ConnectionLabel}" Margin="0,0,2,0" />
+                        <Border Classes="commandDivider" />
+                        <Button Classes="app subtle compact" Command="{Binding RefreshRuntimeCommand}"
+                                AutomationProperties.AutomationId="shell.refresh"
+                                AutomationProperties.Name="{Binding RefreshText}"
+                                AutomationProperties.HelpText="{Binding RefreshTooltip}"
+                                AutomationProperties.AcceleratorKey="F5"
+                                ToolTip.Tip="{Binding RefreshTooltip}">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Path Classes="icon" Data="{StaticResource IconRefresh}" Width="14" Height="14" />
+                                <TextBlock Text="{Binding RefreshText}" FontSize="12" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Border Classes="commandDivider" />
                         <Button Classes="app primary compact" Command="{Binding Runtime.ConnectCommand}"
                                 IsVisible="{Binding Runtime.CanConnect}"
                                 AutomationProperties.AutomationId="shell.connect"
                                 AutomationProperties.Name="{Binding Runtime.ConnectText}"
-                                ToolTip.Tip="{Binding Runtime.ConnectText}">
+                                AutomationProperties.HelpText="{Binding ConnectTooltip}"
+                                AutomationProperties.AcceleratorKey="Ctrl+Enter"
+                                ToolTip.Tip="{Binding ConnectTooltip}">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <Path Classes="icon iconOnBrand" Data="{StaticResource IconPlay}" Width="14" Height="14" />
                                 <TextBlock Text="{Binding Runtime.ConnectText}" FontSize="12" VerticalAlignment="Center" />
@@ -215,7 +244,8 @@
                                 IsVisible="{Binding Runtime.CanDisconnect}"
                                 AutomationProperties.AutomationId="shell.disconnect"
                                 AutomationProperties.Name="{Binding Runtime.DisconnectText}"
-                                ToolTip.Tip="{Binding Runtime.DisconnectText}">
+                                AutomationProperties.HelpText="{Binding DisconnectTooltip}"
+                                ToolTip.Tip="{Binding DisconnectTooltip}">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <Path Classes="icon" Data="{StaticResource IconStop}" Width="14" Height="14" />
                                 <TextBlock Text="{Binding Runtime.DisconnectText}" FontSize="12" VerticalAlignment="Center" />
@@ -225,16 +255,20 @@
                                 IsVisible="{Binding Runtime.CanCancel}"
                                 AutomationProperties.AutomationId="shell.cancel"
                                 AutomationProperties.Name="{Binding Runtime.CancelText}"
-                                ToolTip.Tip="{Binding Runtime.CancelText}">
+                                AutomationProperties.HelpText="{Binding CancelTooltip}"
+                                ToolTip.Tip="{Binding CancelTooltip}">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <Path Classes="icon iconMuted" Data="{StaticResource IconClose}" Width="14" Height="14" />
                                 <TextBlock Text="{Binding Runtime.CancelText}" FontSize="12" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
-                        <ProgressBar IsIndeterminate="True" Width="112" Height="4" IsVisible="{Binding Runtime.IsBusy}"
+                        <ProgressBar IsIndeterminate="True" Width="112" Height="4" IsVisible="{Binding ShowBusyAnimation}"
                                      VerticalAlignment="Center" AutomationProperties.Name="{Binding Runtime.StateText}" />
                         <TextBlock Classes="small" Text="{Binding Runtime.StateDetail}" IsVisible="{Binding Runtime.IsBusy}"
                                    VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxWidth="300" />
+                        <TextBlock Classes="small" Text="{Binding ReducedMotionNote}" IsVisible="{Binding ShowBusyStatic}"
+                                   VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxWidth="300"
+                                   AutomationProperties.LiveSetting="Polite" />
                     </StackPanel>
                     <TextBlock Grid.Column="2" Classes="small" Text="{Binding ShortcutsHint}"
                                IsVisible="{Binding ShowShortcutsHint}" VerticalAlignment="Center"
@@ -254,15 +288,14 @@
             </Border>
 
             <ScrollViewer x:Name="PageScrollViewer" Grid.Row="3" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <StackPanel Margin="28,22,28,32" Spacing="16">
-                    <StackPanel Spacing="5" Margin="2,0,2,0">
-                        <TextBlock Classes="eyebrow eyebrowBrand" Text="{Binding ModulesLabel}" />
+                <StackPanel Margin="32,24,32,36" Spacing="20">
+                    <StackPanel Spacing="6" Margin="2,0,2,0">
                         <TextBlock Classes="pageTitle" Text="{Binding CurrentTitle}" />
                         <TextBlock Classes="body" Text="{Binding CurrentPageDescription}"
-                                   HorizontalAlignment="Left" MaxWidth="900" />
+                                   HorizontalAlignment="Left" MaxWidth="860" />
                     </StackPanel>
                     <ContentControl Content="{Binding CurrentPage}" HorizontalContentAlignment="Stretch" />
-                    <TextBlock Classes="small" Text="{Binding Footer}" Margin="0,4,0,0" />
+                    <TextBlock Classes="small" Text="{Binding Footer}" Margin="0,2,0,0" />
                 </StackPanel>
             </ScrollViewer>
         </Grid>

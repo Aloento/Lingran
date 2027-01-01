@@ -11,18 +11,22 @@ public sealed class NetworkPageViewModel : PageViewModel
 {
     private readonly WorkspaceState _workspace;
     private readonly RuntimeSessionViewModel? _runtime;
+    private readonly AppearanceState _appearance;
 
     /// <summary>Creates the network page.</summary>
     public NetworkPageViewModel(
         AppLocalizer text,
         WorkspaceState workspace,
         NavigationService? navigation = null,
-        RuntimeSessionViewModel? runtime = null)
+        RuntimeSessionViewModel? runtime = null,
+        AppearanceState? appearance = null)
         : base(text)
     {
         _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         _runtime = runtime;
+        _appearance = appearance ?? new AppearanceState();
         _workspace.PropertyChanged += (_, _) => OnAllPropertiesChanged();
+        _appearance.PropertyChanged += (_, _) => OnAllPropertiesChanged();
         if (_runtime is not null)
         {
             _runtime.PropertyChanged += (_, _) => OnAllPropertiesChanged();
@@ -90,6 +94,15 @@ public sealed class NetworkPageViewModel : PageViewModel
 
     /// <summary>Whether the runtime is loading, connecting or disconnecting.</summary>
     public bool IsRuntimeBusy => _runtime?.IsBusy ?? false;
+
+    /// <summary>Animated progress is hidden while reduced motion is enabled.</summary>
+    public bool ShowRuntimeProgress => IsRuntimeBusy && !_appearance.ReduceMotion;
+
+    /// <summary>Static progress explanation shown in place of animation under reduced motion.</summary>
+    public bool ShowStaticBusyNote => IsRuntimeBusy && _appearance.ReduceMotion;
+
+    /// <summary>Localized explanation for the reduced-motion busy state.</summary>
+    public string MotionPausedText => Text["motion.progress.paused"];
 
     /// <summary>Inverse of <see cref="IsRuntimeConnected"/> for the not-listening badge.</summary>
     public bool IsRuntimeNotConnected => !IsRuntimeConnected;

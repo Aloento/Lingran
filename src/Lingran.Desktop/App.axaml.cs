@@ -11,6 +11,12 @@ namespace Lingran.Desktop;
 
 public partial class App : Application
 {
+    /// <summary>
+    /// Explicit high-contrast variant. Avalonia 12 ships only Default/Light/Dark predefined variants;
+    /// this key selects the HighContrast dictionary while framework controls inherit the dark fallback.
+    /// </summary>
+    public static ThemeVariant HighContrastVariant { get; } = new("HighContrast", ThemeVariant.Dark);
+
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
 
     public override void OnFrameworkInitializationCompleted()
@@ -51,6 +57,7 @@ public partial class App : Application
         {
             AppThemePreference.Light => ThemeVariant.Light,
             AppThemePreference.Dark => ThemeVariant.Dark,
+            AppThemePreference.HighContrast => HighContrastVariant,
             _ => ThemeVariant.Default,
         };
     }

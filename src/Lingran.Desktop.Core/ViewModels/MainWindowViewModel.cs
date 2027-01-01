@@ -35,15 +35,16 @@ public sealed class MainWindowViewModel : ObservableObject
         _text = services.Text;
         _navigation = services.Navigation;
         Runtime = services.Runtime ?? throw new ArgumentException("A desktop shell requires a runtime session.", nameof(services));
+        Appearance = new AppearanceState();
 
-        Dashboard = new DashboardPageViewModel(_text, services.Workspace, _navigation, Runtime);
-        Network = new NetworkPageViewModel(_text, services.Workspace, _navigation, Runtime);
+        Dashboard = new DashboardPageViewModel(_text, services.Workspace, _navigation, Runtime, Appearance);
+        Network = new NetworkPageViewModel(_text, services.Workspace, _navigation, Runtime, Appearance);
         Nodes = new NodesPageViewModel(_text, services.Snapshots, services.ImportPreview, Runtime, services.Dispatcher);
         Policy = new PolicyPageViewModel(_text, services.Workspace, Runtime, services.Dispatcher);
         Insights = new InsightsPageViewModel(_text);
         Tools = new ToolsPageViewModel(_text, services.DiagnosticStatus, services.DiagnosticMessages, Runtime, services.Dispatcher);
         Settings = new SettingsPageViewModel(
-            _text, services.ConfigValidation, services.ConfigFiles, services.Workspace, Runtime);
+            _text, services.ConfigValidation, services.ConfigFiles, services.Workspace, Runtime, Appearance);
 
         NavigationItems = Sections
             .Select((section, index) => new NavigationItemViewModel(
@@ -54,13 +55,20 @@ public sealed class MainWindowViewModel : ObservableObject
             .ToArray();
         _selectedItem = NavigationItems.First(item => item.Section == _navigation.CurrentSection);
 
-        Appearance = new AppearanceState();
         Appearance.PreferenceChanged += (_, _) => OnAppearanceChanged();
+        Appearance.PropertyChanged += (_, args) =>
+        {
+            if (string.IsNullOrEmpty(args.PropertyName) || args.PropertyName == nameof(AppearanceState.ReduceMotion))
+            {
+                OnMotionChanged();
+            }
+        };
         ToggleLanguageCommand = new RelayCommand(() => _text.ToggleLanguage());
         ToggleSidebarCommand = new RelayCommand(ToggleSidebar);
         UseSystemThemeCommand = new RelayCommand(() => Appearance.SetPreference(AppThemePreference.System));
         UseLightThemeCommand = new RelayCommand(() => Appearance.SetPreference(AppThemePreference.Light));
         UseDarkThemeCommand = new RelayCommand(() => Appearance.SetPreference(AppThemePreference.Dark));
+        UseHighContrastThemeCommand = new RelayCommand(() => Appearance.SetPreference(AppThemePreference.HighContrast));
         NavigateCommand = new ParameterizedRelayCommand(ExecuteNavigation);
         RefreshRuntimeCommand = new RelayCommand(() => Runtime.Tick());
         _navigation.CurrentSectionChanged += (_, _) => SyncSelectionFromNavigation();
@@ -72,11 +80,14 @@ public sealed class MainWindowViewModel : ObservableObject
                 || args.PropertyName == nameof(RuntimeSessionViewModel.Snapshot))
             {
                 OnPropertyChanged(nameof(ConnectionStateText));
+                OnPropertyChanged(nameof(ConnectionStatusAccessibleText));
                 OnPropertyChanged(nameof(IsRuntimeConnected));
                 OnPropertyChanged(nameof(IsRuntimeBusy));
                 OnPropertyChanged(nameof(IsRuntimeFailed));
                 OnPropertyChanged(nameof(IsRuntimeIdle));
                 OnPropertyChanged(nameof(ShowShortcutsHint));
+                OnPropertyChanged(nameof(ShowBusyAnimation));
+                OnPropertyChanged(nameof(ShowBusyStatic));
             }
         };
     }
@@ -101,6 +112,9 @@ public sealed class MainWindowViewModel : ObservableObject
 
     /// <summary>Use the dark appearance.</summary>
     public RelayCommand UseDarkThemeCommand { get; }
+
+    /// <summary>Use the high-contrast appearance.</summary>
+    public RelayCommand UseHighContrastThemeCommand { get; }
 
     /// <summary>Navigates to a module by section name or <see cref="AppSection"/> value; used by keyboard shortcuts.</summary>
     public ParameterizedRelayCommand NavigateCommand { get; }
@@ -210,6 +224,9 @@ public sealed class MainWindowViewModel : ObservableObject
     /// <summary>Connection state shown in the global status area.</summary>
     public string ConnectionStateText => Runtime.StateText;
 
+    /// <summary>Combined accessible label for the global status pill.</summary>
+    public string ConnectionStatusAccessibleText => ConnectionLabel + ": " + ConnectionStateText;
+
     /// <summary>Whether the runtime is connected, used for the global status indicator.</summary>
     public bool IsRuntimeConnected => Runtime.IsConnected;
 
@@ -229,7 +246,34 @@ public sealed class MainWindowViewModel : ObservableObject
     public string ShortcutsHint => _text["shell.shortcuts"];
 
     /// <summary>Hides the shortcut reminder while a progress indicator needs the room.</summary>
-    public bool ShowShortcutsHint => !Runtime.IsBusy;
+    public bool ShowShortcutsHint => !Runtime.IsBusy && _compactWindow != true;
+
+    /// <summary>Whether the animated busy indicator should be shown.</summary>
+    public bool ShowBusyAnimation => Runtime.IsBusy && !Appearance.ReduceMotion;
+
+    /// <summary>Whether the static busy explanation should be shown instead of animation.</summary>
+    public bool ShowBusyStatic => Runtime.IsBusy && Appearance.ReduceMotion;
+
+    /// <summary>Whether the session-scoped reduced-motion preference is on.</summary>
+    public bool ReduceMotion => Appearance.ReduceMotion;
+
+    /// <summary>Explanation shown in the command bar when motion is reduced mid-operation.</summary>
+    public string ReducedMotionNote => _text["shell.busyReduced"];
+
+    /// <summary>Label for the always-available runtime refresh command.</summary>
+    public string RefreshText => _text["shell.refresh"];
+
+    /// <summary>Tooltip and accessible hint for the connect command.</summary>
+    public string ConnectTooltip => _text["shell.connect.tooltip"];
+
+    /// <summary>Tooltip and accessible hint for the disconnect command.</summary>
+    public string DisconnectTooltip => _text["shell.disconnect.tooltip"];
+
+    /// <summary>Tooltip and accessible hint for the cancel command.</summary>
+    public string CancelTooltip => _text["shell.cancel.tooltip"];
+
+    /// <summary>Tooltip and accessible hint for the refresh command.</summary>
+    public string RefreshTooltip => _text["shell.refresh.tooltip"];
 
     /// <summary>Group label for the appearance selector.</summary>
     public string AppearanceLabel => _text["appearance.label"];
@@ -242,6 +286,9 @@ public sealed class MainWindowViewModel : ObservableObject
 
     /// <summary>Dark appearance label.</summary>
     public string ThemeDarkText => _text["appearance.dark"];
+
+    /// <summary>High-contrast appearance label.</summary>
+    public string ThemeHighContrastText => _text["appearance.highContrast"];
 
     /// <summary>Whether appearance follows the operating system. Assigning true selects it.</summary>
     public bool IsSystemTheme
@@ -270,6 +317,16 @@ public sealed class MainWindowViewModel : ObservableObject
         set
         {
             if (value) Appearance.SetPreference(AppThemePreference.Dark);
+        }
+    }
+
+    /// <summary>Whether the high-contrast appearance is selected. Assigning true selects it.</summary>
+    public bool IsHighContrastTheme
+    {
+        get => Appearance.Preference == AppThemePreference.HighContrast;
+        set
+        {
+            if (value) Appearance.SetPreference(AppThemePreference.HighContrast);
         }
     }
 
@@ -304,6 +361,7 @@ public sealed class MainWindowViewModel : ObservableObject
         }
 
         _compactWindow = compact;
+        OnPropertyChanged(nameof(ShowShortcutsHint));
         if (compact)
         {
             if (!_isNavCollapsed)
@@ -344,6 +402,14 @@ public sealed class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSystemTheme));
         OnPropertyChanged(nameof(IsLightTheme));
         OnPropertyChanged(nameof(IsDarkTheme));
+        OnPropertyChanged(nameof(IsHighContrastTheme));
+    }
+
+    private void OnMotionChanged()
+    {
+        OnPropertyChanged(nameof(ReduceMotion));
+        OnPropertyChanged(nameof(ShowBusyAnimation));
+        OnPropertyChanged(nameof(ShowBusyStatic));
     }
 
     private void ExecuteNavigation(object? parameter)

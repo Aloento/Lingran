@@ -10,19 +10,23 @@ public sealed class DashboardPageViewModel : PageViewModel
 {
     private readonly WorkspaceState _workspace;
     private readonly RuntimeSessionViewModel? _runtime;
+    private readonly AppearanceState _appearance;
 
     /// <summary>Creates the overview page.</summary>
     public DashboardPageViewModel(
         AppLocalizer text,
         WorkspaceState workspace,
         NavigationService navigation,
-        RuntimeSessionViewModel? runtime = null)
+        RuntimeSessionViewModel? runtime = null,
+        AppearanceState? appearance = null)
         : base(text)
     {
         _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         ArgumentNullException.ThrowIfNull(navigation);
         _runtime = runtime;
+        _appearance = appearance ?? new AppearanceState();
         _workspace.PropertyChanged += (_, _) => OnAllPropertiesChanged();
+        _appearance.PropertyChanged += (_, _) => OnAllPropertiesChanged();
         if (_runtime is not null)
         {
             _runtime.PropertyChanged += (_, _) => OnAllPropertiesChanged();
@@ -83,6 +87,15 @@ public sealed class DashboardPageViewModel : PageViewModel
 
     /// <summary>Whether an operation is in progress.</summary>
     public bool IsConnectionBusy => _runtime?.IsBusy ?? false;
+
+    /// <summary>Animated progress is hidden while reduced motion is enabled.</summary>
+    public bool ShowConnectionProgress => IsConnectionBusy && !_appearance.ReduceMotion;
+
+    /// <summary>Static progress explanation shown in place of animation under reduced motion.</summary>
+    public bool ShowStaticBusyNote => IsConnectionBusy && _appearance.ReduceMotion;
+
+    /// <summary>Localized explanation for the reduced-motion busy state.</summary>
+    public string MotionPausedText => Text["motion.progress.paused"];
 
     /// <summary>Whether the current operation ended with an error.</summary>
     public bool IsConnectionFailed => _runtime?.HasError ?? false;

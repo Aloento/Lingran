@@ -1,0 +1,92 @@
+using System.Security.Cryptography;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Fonts.Inter;
+using Avalonia.Headless;
+using Avalonia.Media.Imaging;
+using Avalonia.Skia;
+using Avalonia.Threading;
+using Lingran.Desktop.Core.State;
+using Lingran.Desktop.Core.ViewModels;
+
+namespace Lingran.Desktop.Tests;
+
+/// <summary>Entry point used by Avalonia.Headless to build a real Skia-backed headless application.</summary>
+internal static class HeadlessEntryPoint
+{
+    public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
+        .UseSkia()
+        .WithInterFont();
+}
+
+/// <summary>Renders the real shell off-screen so layout and Fluent resources are exercised without a display server.</summary>
+public sealed class HeadlessRenderingTests
+{
+    [Fact]
+    public async Task Shell_renders_all_pages_and_theme_variants_with_the_real_skia_renderer()
+    {
+        // Avalonia 12.2.2's HeadlessUnitTestSession.Dispose can block after Skia frames; the session is
+        // intentionally kept for the test process lifetime (its dispatcher thread exits with the test host).
+        HeadlessUnitTestSession session = HeadlessUnitTestSession.StartNew(typeof(HeadlessEntryPoint));
+        string? output = Environment.GetEnvironmentVariable("LINGRAN_UI_RENDER_OUTPUT");
+
+        string light = await CaptureAsync(session, "dashboard-light", AppThemePreference.Light, AppSection.Dashboard, output);
+        string dark = await CaptureAsync(session, "dashboard-dark", AppThemePreference.Dark, AppSection.Dashboard, output);
+        string contrast = await CaptureAsync(session, "dashboard-contrast", AppThemePreference.HighContrast, AppSection.Dashboard, output);
+        Assert.NotEqual(light, dark);
+        Assert.NotEqual(light, contrast);
+        Assert.NotEqual(dark, contrast);
+
+        foreach ((string name, AppSection section) in new (string, AppSection)[]
+                 {
+                     ("network-light", AppSection.Network),
+                     ("settings-light", AppSection.Settings),
+                     ("tools-light", AppSection.Tools),
+                     ("nodes-light", AppSection.Nodes),
+                     ("policy-light", AppSection.Policy),
+                     ("insights-light", AppSection.Insights),
+                 })
+        {
+            await CaptureAsync(session, name, AppThemePreference.Light, section, output);
+        }
+
+        await CaptureAsync(session, "settings-contrast", AppThemePreference.HighContrast, AppSection.Settings, output);
+        GC.KeepAlive(session);
+    }
+
+    private static async Task<string> CaptureAsync(
+        HeadlessUnitTestSession session,
+        string name,
+        AppThemePreference preference,
+        AppSection section,
+        string? output)
+    {
+        return await session.Dispatch(async () =>
+        {
+            ShellHarness harness = DesktopFixtures.CreateShell();
+            MainWindowViewModel viewModel = harness.ViewModel;
+            viewModel.SelectedItem = viewModel.NavigationItems.Single(item => item.Section == section);
+            viewModel.Appearance.SetPreference(preference);
+            App.ApplyAppearance(preference);
+            MainWindow window = new() { DataContext = viewModel, Width = 1360, Height = 880 };
+            window.Show();
+            await viewModel.InitializeAsync();
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            WriteableBitmap? frame = window.CaptureRenderedFrame();
+            Assert.NotNull(frame);
+            Assert.True(frame.PixelSize.Width >= 1300 && frame.PixelSize.Height >= 840,
+                "Unexpected headless frame size: " + frame.PixelSize);
+            using MemoryStream png = new();
+            frame.Save(png, PngBitmapEncoderOptions.Default);
+            if (!string.IsNullOrEmpty(output))
+            {
+                Directory.CreateDirectory(output);
+                File.WriteAllBytes(Path.Combine(output, name + ".png"), png.ToArray());
+            }
+            window.Close();
+            await viewModel.Runtime.DisposeAsync();
+            return Convert.ToHexString(SHA256.HashData(png.ToArray()));
+        }, CancellationToken.None);
+    }
+}

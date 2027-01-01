@@ -136,7 +136,7 @@ public sealed class LocalizedDiagnosticsTests
 public sealed class AccessibilityResourceTests
 {
     private static readonly XNamespace Xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
-    private static readonly string[] Themes = ["Light", "Dark"];
+    private static readonly string[] Themes = ["Light", "Dark", "HighContrast"];
 
     private static readonly string[] SurfaceBrushes =
     [
@@ -163,8 +163,9 @@ public sealed class AccessibilityResourceTests
             && ((string?)element.Attribute("Source"))?.EndsWith("Styles/FluentResources.axaml", StringComparison.Ordinal) == true);
 
         XDocument palette = LoadPalette();
-        Assert.Equal(new[] { "Light", "Dark" }, ThemeKeys(palette));
+        Assert.Equal(new[] { "Light", "Dark", "HighContrast" }, ThemeKeys(palette));
         Assert.Equal(PaletteKeys(palette, "Light"), PaletteKeys(palette, "Dark"));
+        Assert.Equal(PaletteKeys(palette, "Light"), PaletteKeys(palette, "HighContrast"));
 
         var expected = new Dictionary<string, Dictionary<string, string>>
         {
@@ -190,6 +191,17 @@ public sealed class AccessibilityResourceTests
                 ["FluentTextSecondaryBrush"] = "#D6D6D6",
                 ["FluentTextTertiaryBrush"] = "#ACACAC",
             },
+            ["HighContrast"] = new()
+            {
+                ["FluentCanvasBrush"] = "#000000",
+                ["FluentSidebarBrush"] = "#000000",
+                ["FluentLayerBrush"] = "#000000",
+                ["FluentSubtleBrush"] = "#000000",
+                ["FluentBrandBrush"] = "#FFFF00",
+                ["FluentTextPrimaryBrush"] = "#FFFFFF",
+                ["FluentTextSecondaryBrush"] = "#FFFFFF",
+                ["FluentTextTertiaryBrush"] = "#E6E6E6",
+            },
         };
         foreach (string theme in Themes)
         {
@@ -206,6 +218,8 @@ public sealed class AccessibilityResourceTests
         Assert.True(RelativeLuminance(PaletteColor(palette, "Light", "FluentLayerBrush")) > 0.95);
         Assert.True(RelativeLuminance(PaletteColor(palette, "Dark", "FluentCanvasBrush")) < 0.05);
         Assert.True(RelativeLuminance(PaletteColor(palette, "Dark", "FluentLayerBrush")) < 0.05);
+        Assert.True(RelativeLuminance(PaletteColor(palette, "HighContrast", "FluentCanvasBrush")) < 0.05);
+        Assert.True(RelativeLuminance(PaletteColor(palette, "HighContrast", "FluentLayerBrush")) < 0.05);
     }
 
     [Fact]
@@ -238,6 +252,50 @@ public sealed class AccessibilityResourceTests
     }
 
     [Fact]
+    public void High_contrast_uses_black_surfaces_yellow_brand_and_7_to_1_text_and_focus_contrast()
+    {
+        XDocument palette = LoadPalette();
+        foreach (string foregroundKey in new[]
+                 {
+                     "FluentTextPrimaryBrush", "FluentTextSecondaryBrush", "FluentTextTertiaryBrush",
+                 })
+        {
+            string foreground = PaletteColor(palette, "HighContrast", foregroundKey);
+            foreach (string surface in SurfaceBrushes)
+            {
+                AssertContrastAtLeast(foreground, PaletteColor(palette, "HighContrast", surface), 7.0,
+                    "HighContrast " + foregroundKey + " on " + surface);
+            }
+        }
+
+        foreach (string surface in SurfaceBrushes)
+        {
+            AssertContrastAtLeast(PaletteColor(palette, "HighContrast", "FluentFocusBrush"),
+                PaletteColor(palette, "HighContrast", surface), 7.0, "HighContrast focus on " + surface);
+        }
+
+        foreach ((string foreground, string background, string label) in new[]
+                 {
+                     ("FluentBrandTextBrush", "FluentBrandSubtleBrush", "brand badge"),
+                     ("FluentWarningForegroundBrush", "FluentWarningBackgroundBrush", "warning"),
+                     ("FluentErrorForegroundBrush", "FluentErrorBackgroundBrush", "error"),
+                     ("FluentSuccessForegroundBrush", "FluentSuccessBackgroundBrush", "success"),
+                 })
+        {
+            AssertContrastAtLeast(PaletteColor(palette, "HighContrast", foreground),
+                PaletteColor(palette, "HighContrast", background), 7.0, "HighContrast " + label);
+        }
+
+        foreach (string fill in new[] { "FluentBrandFillBrush", "FluentBrandFillHoverBrush", "FluentBrandFillPressedBrush" })
+        {
+            AssertContrastAtLeast(PaletteColor(palette, "HighContrast", "FluentTextOnBrandBrush"),
+                PaletteColor(palette, "HighContrast", fill), 7.0, "HighContrast label on " + fill);
+        }
+
+        Assert.Equal("#FFFF00", PaletteColor(palette, "HighContrast", "FluentBrandBrush"));
+    }
+
+    [Fact]
     public void Hero_and_sidebar_copy_passes_WCAG_AA_in_both_themes()
     {
         XDocument styles = LoadUi("Styles/AppStyles.axaml");
@@ -266,9 +324,12 @@ public sealed class AccessibilityResourceTests
             string title = ResolveColor(palette, theme, SetterValue(Style(styles, "TextBlock.heroTitle"), "Foreground"));
             string detail = ResolveColor(palette, theme, SetterValue(Style(styles, "TextBlock.body"), "Foreground"));
             string[] stops = PaletteGradientStops(palette, theme, "FluentHeroBackgroundBrush");
-            string[] expectedStops = theme == "Light"
-                ? new[] { "#FFFFFF", "#EAF3FC" }
-                : new[] { "#26313C", "#1D242B" };
+            string[] expectedStops = theme switch
+            {
+                "Light" => ["#FFFFFF", "#EAF3FC"],
+                "Dark" => ["#26313C", "#1D242B"],
+                _ => ["#000000", "#000000"],
+            };
             Assert.Equal(expectedStops, stops);
 
             foreach (string stop in stops)
@@ -390,8 +451,15 @@ public sealed class AccessibilityResourceTests
 
         XElement root = styles.Descendants().Single(element =>
             element.Name.LocalName == "Border" && (string?)element.Attribute("Name") == "NavRoot");
-        Assert.Equal("2", (string?)root.Attribute("BorderThickness"));
-        Assert.Equal("Transparent", (string?)root.Attribute("BorderBrush"));
+        Assert.Null(root.Attribute("BorderThickness"));
+        XElement rootDefaults = Style(styles, "ListBox.nav ListBoxItem /template/ Border#NavRoot");
+        Assert.Equal("2", SetterValue(rootDefaults, "BorderThickness"));
+        Assert.Equal("Transparent", SetterValue(rootDefaults, "BorderBrush"));
+        Assert.Equal("0", SetterValue(Style(styles, "ListBox.nav ListBoxItem /template/ Border#NavIndicator"), "Opacity"));
+        Assert.Equal("1", SetterValue(Style(styles, "ListBox.nav ListBoxItem:selected /template/ Border#NavIndicator"), "Opacity"));
+        XElement overlay = Style(styles, "ListBox.nav ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter");
+        Assert.Equal("Transparent", SetterValue(overlay, "Background"));
+        Assert.Equal("1", SetterValue(overlay, "Opacity"));
 
         XElement template = main.Descendants().Single(element =>
             element.Name.LocalName == "DataTemplate"
@@ -450,8 +518,12 @@ public sealed class AccessibilityResourceTests
 
         XElement root = styles.Descendants().Single(element =>
             element.Name.LocalName == "Border" && (string?)element.Attribute("Name") == "RowRoot");
-        Assert.Equal("2", (string?)root.Attribute("BorderThickness"));
-        Assert.Equal("Transparent", (string?)root.Attribute("BorderBrush"));
+        Assert.Null(root.Attribute("BorderThickness"));
+        XElement rootDefaults = Style(styles, "ListBox.snapshots ListBoxItem /template/ Border#RowRoot");
+        Assert.Equal("2", SetterValue(rootDefaults, "BorderThickness"));
+        Assert.Equal("Transparent", SetterValue(rootDefaults, "BorderBrush"));
+        XElement overlay = Style(styles, "ListBox.snapshots ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter");
+        Assert.Equal("Transparent", SetterValue(overlay, "Background"));
     }
 
     [Fact]
@@ -560,10 +632,11 @@ public sealed class AccessibilityResourceTests
             .Where(element => element.Name.LocalName == "RadioButton")
             .Select(element => (string?)element.Attribute("IsChecked"))
             .ToArray();
-        Assert.Equal(3, bindings.Length);
+        Assert.Equal(4, bindings.Length);
         Assert.Contains("{Binding IsSystemTheme, Mode=TwoWay}", bindings);
         Assert.Contains("{Binding IsLightTheme, Mode=TwoWay}", bindings);
         Assert.Contains("{Binding IsDarkTheme, Mode=TwoWay}", bindings);
+        Assert.Contains("{Binding IsHighContrastTheme, Mode=TwoWay}", bindings);
     }
 
     [Fact]
@@ -608,12 +681,18 @@ public sealed class AccessibilityResourceTests
     private static string[] ThemeKeys(XDocument palette) =>
         palette.Descendants()
             .Where(element => element.Name.LocalName == "ResourceDictionary" && element.Attribute(Xaml + "Key") is not null)
-            .Select(element => (string)element.Attribute(Xaml + "Key")!)
+            .Select(element => DisplayThemeKey((string)element.Attribute(Xaml + "Key")!))
             .ToArray();
+
+    private static string ThemeKey(string theme) =>
+        theme == "HighContrast" ? "{x:Static local:App.HighContrastVariant}" : theme;
+
+    private static string DisplayThemeKey(string key) =>
+        key == "{x:Static local:App.HighContrastVariant}" ? "HighContrast" : key;
 
     private static XElement Theme(XDocument palette, string theme) =>
         palette.Descendants().Single(element =>
-            element.Name.LocalName == "ResourceDictionary" && (string?)element.Attribute(Xaml + "Key") == theme);
+            element.Name.LocalName == "ResourceDictionary" && (string?)element.Attribute(Xaml + "Key") == ThemeKey(theme));
 
     private static string[] PaletteKeys(XDocument palette, string theme) =>
         Theme(palette, theme).Elements()

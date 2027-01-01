@@ -61,6 +61,27 @@
         <Border Classes="card">
             <StackPanel Spacing="10">
                 <StackPanel Spacing="3">
+                    <TextBlock Classes="h2" Text="{Binding AccessibilityTitle}" />
+                    <TextBlock Classes="muted" Text="{Binding AccessibilityNote}" TextWrapping="Wrap" />
+                </StackPanel>
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12" Margin="0,2,0,0">
+                    <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center" Margin="0,0,12,0">
+                        <TextBlock Classes="h3" Text="{Binding ReduceMotionLabel}" />
+                        <TextBlock Classes="caption" Text="{Binding ReduceMotionHelp}" TextWrapping="Wrap"
+                                   MaxWidth="760" HorizontalAlignment="Left" />
+                    </StackPanel>
+                    <ToggleSwitch Grid.Column="2" Classes="motion" IsChecked="{Binding ReduceMotion, Mode=TwoWay}"
+                                  OnContent="{Binding ReduceMotionOnText}" OffContent="{Binding ReduceMotionOffText}"
+                                  AutomationProperties.AutomationId="settings.reduceMotion"
+                                  AutomationProperties.Name="{Binding ReduceMotionLabel}"
+                                  AutomationProperties.HelpText="{Binding ReduceMotionHelp}" />
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <Border Classes="card">
+            <StackPanel Spacing="10">
+                <StackPanel Spacing="3">
                     <TextBlock Classes="h2" Text="{Binding OptionsTitle}" />
                     <TextBlock Classes="muted" Text="{Binding OptionsNote}" TextWrapping="Wrap" />
                 </StackPanel>
@@ -204,8 +225,10 @@
                     </Button>
                 </Grid>
                 <ProgressBar IsIndeterminate="True" Width="240" Height="4" HorizontalAlignment="Left"
-                             IsVisible="{Binding IsRuntimeBusy}"
+                             IsVisible="{Binding ShowRuntimeProgress}"
                              AutomationProperties.Name="{Binding RuntimeStateText}" />
+                <TextBlock Classes="small" Text="{Binding MotionPausedText}" IsVisible="{Binding ShowStaticBusyNote}"
+                           AutomationProperties.LiveSetting="Polite" />
                 <Border Classes="subcard" Padding="12,9" IsVisible="{Binding HasRuntimeConfigurationText}">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <Path Classes="icon iconSuccess" Data="{StaticResource IconCheckCircle}" VerticalAlignment="Center" />
