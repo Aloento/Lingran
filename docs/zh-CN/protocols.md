@@ -153,7 +153,7 @@ T1/TLS-TCP 是独立的显式启用 TCP 出口载体，不属于 QUIC-STREAM/1 �
 
 ## T2 FastTCP 研究原型
 
-`Lingran.FastTcp` 是独立的、仅 C# 的实验性用户态类 TCP 研究原型与瓶颈模拟器；未被产品宿主引用，不是 `quicStream.profile`，没有 UDP→TCP 自动回退接线，也不改变产品默认值。它实现 IPv4/IPv6 头与校验和、被动打开、MSS/window-scale/SACK、有界乱序重组、RTO 退避、快速重传/NewReno 风格恢复、Reno/CUBIC，以及显式门控的 Unbounded 负向对照。已记录检查：29 项 Release 套件、确定性瓶颈模拟（Cubic/Reno 公平但链路空闲 62–64%；Unbounded 使公平性崩溃）、使用 TLS 1.2（不是仅 TLS 1.3）的回环 SslStream/curl shim 与负向对照。它尚未接线或实测透明接管 OS TCP、真实网络/公网、公平性、尾延迟或抗检测证据。T2 可以管理员/系统服务权限运行，并通过 C# P/Invoke 使用已有且许可证兼容的驱动/内核接口（Windows WinDivert/Wintun/WFP、Linux TUN/tproxy/nftables、macOS Network Extension；WSL 仅作为测试环境，不是产品前提；已有驱动需要许可证/供应链审核；除非另行获批，不编写新的 C/内核驱动或 eBPF/XDP 程序）。**当前原型不是产品默认**；T1 仍是当前首选候选，T2 必须以真实提权/驱动下的透明接管 OS TCP、公平拥塞控制、吞吐、尾延迟与稳定性接受评估。见 [FastTCP 实验](fasttcp-experiment.md)。
+`Lingran.FastTcp` 是独立的、仅 C# 的实验性用户态类 TCP 研究原型与瓶颈模拟器；未被产品宿主引用，不是 `quicStream.profile`，没有 UDP→TCP 自动回退接线，也不改变产品默认值。它实现 IPv4/IPv6 头与校验和、被动打开、MSS/window-scale/SACK、有界乱序重组、RTO 退避、快速重传/NewReno 风格恢复、Reno/CUBIC，以及显式门控的 Unbounded 负向对照。已记录检查：66 项 Release 套件、确定性瓶颈模拟（Cubic/Reno 公平但链路空闲 62–64%；Unbounded 使公平性崩溃）、使用 TLS 1.2（不是仅 TLS 1.3）的回环 SslStream/curl shim 与负向对照、WinDivert 供给/预检，以及在两台隔离测试主机上的 C# Linux TUN 透明 TCP 接管（标准 curl `/health` + `/bytes/N` 探测，以及经过回环后端的并发内核 TCP HTTP/1.1 基准）。捕获路径上尚未呈现 TLS/认证/封面或自有流载体，也尚未测量真实网络/公网、受损路径或竞争公平性、与 T1/VLESS 并排、长期稳定性或抗检测证据。T2 可以管理员/系统服务权限运行，并通过 C# P/Invoke 使用已有且许可证兼容的驱动/内核接口（Windows WinDivert/Wintun/WFP、Linux TUN/tproxy/nftables、macOS Network Extension；WSL 仅作为测试环境，不是产品前提；已有驱动需要许可证/供应链审核；除非另行获批，不编写新的 C/内核驱动或 eBPF/XDP 程序）。**当前原型不是产品默认**；T1 仍是当前首选候选，T2 仍必须在提权 Windows/真实网络透明接管、受控损伤下的公平拥塞控制、吞吐、尾延迟与稳定性方面接受评估。见 [FastTCP 实验](fasttcp-experiment.md)。
 
 ## LUC/1 实验性 UDP 载体（未接入产品）
 

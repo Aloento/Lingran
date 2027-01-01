@@ -20,6 +20,8 @@ public static class Program
                 "sim" => RunSimulation(rest),
                 "loopback" => await RunLoopbackAsync(rest).ConfigureAwait(false),
                 "windivert" => await WindivertExperiment.RunAsync(rest).ConfigureAwait(false),
+                "elevated" => await WindivertExperiment.RunElevatedAsync(rest).ConfigureAwait(false),
+                "tun" or "linux-tun" => await WindivertExperiment.RunLinuxTunAsync(rest).ConfigureAwait(false),
                 "help" or "--help" or "-h" => Help(),
                 _ => Unknown(command),
             };
@@ -43,6 +45,16 @@ public static class Program
         Console.WriteLine("      Verifies an operator-supplied official WinDivert 2.2.2 x64 directory, installs a narrow capture");
         Console.WriteLine("      filter for the prototype port and runs a transparent FastTCP relay before curl.exe HTTP probes.");
         Console.WriteLine("      Requires an elevated Administrator token; non-elevated runs fail closed with the Win32 error.");
+        Console.WriteLine("  elevated --dll-dir dir [--port n] [--body bytes] [--bench-body bytes] [--flows 1..16]");
+        Console.WriteLine("      [--requests n] [--algo cubic|reno|unbounded] [--allow-unbounded-negative-control] [--baseline]");
+        Console.WriteLine("      [--evidence path] — prints C# token/elevation facts, runs the WinDivert preflight, then (if");
+        Console.WriteLine("      elevated) curl selftest and concurrent real-TCP HTTP benchmark with JSON evidence.");
+        Console.WriteLine("  tun --interface name [--local-ip 198.18.0.1] [--target-ip 198.18.0.2] [--port n] [--body bytes]");
+        Console.WriteLine("      [--bench-body bytes] [--flows 1..16] [--requests n] [--algo cubic|reno|unbounded]");
+        Console.WriteLine("      [--allow-unbounded-negative-control] [--baseline] [--evidence path]");
+        Console.WriteLine("      Linux-only: attaches a dedicated, operator-configured TUN interface in the current network namespace,");
+        Console.WriteLine("      runs the raw-TCP transparent FastTCP front end, curl selftest and real kernel-TCP HTTP benchmark.");
+        Console.WriteLine("      The operator must create the interface, /30 address and route first; this harness never modifies routing.");
         return 0;
     }
 

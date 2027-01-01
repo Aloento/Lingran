@@ -30,14 +30,17 @@ public sealed class WinDivertException : Exception
 public sealed class WinDivertHandle : IDisposable
 {
     private const uint InvalidHandleValue = 0xFFFFFFFF;
-    private readonly nint _library;
+    private static readonly TimeSpan DisposeCallDrainTimeout = TimeSpan.FromSeconds(5);
+    private readonly object _sendGate = new();
     private readonly OpenFn _open;
     private readonly CloseFn _close;
     private readonly ShutdownFn _shutdown;
     private readonly RecvFn _recv;
     private readonly SendFn _send;
+    private nint _library;
     private nint _handle;
     private int _disposed;
+    private int _activeCalls;
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi, SetLastError = true)]
     private delegate nint OpenFn([MarshalAs(UnmanagedType.LPStr)] string filter, int layer, short priority, ulong flags);
@@ -74,25 +77,31 @@ public sealed class WinDivertHandle : IDisposable
             throw new WinDivertException(2, $"WinDivert.dll was not found at '{dllPath}'.");
         }
 
+        nint library = 0;
         try
         {
-            _library = NativeLibrary.Load(dllPath);
-            _open = Bind<OpenFn>("WinDivertOpen");
-            _close = Bind<CloseFn>("WinDivertClose");
-            _shutdown = Bind<ShutdownFn>("WinDivertShutdown");
-            _recv = Bind<RecvFn>("WinDivertRecv");
-            _send = Bind<SendFn>("WinDivertSend");
+            library = NativeLibrary.Load(dllPath);
+            _open = Bind<OpenFn>(library, "WinDivertOpen");
+            _close = Bind<CloseFn>(library, "WinDivertClose");
+            _shutdown = Bind<ShutdownFn>(library, "WinDivertShutdown");
+            _recv = Bind<RecvFn>(library, "WinDivertRecv");
+            _send = Bind<SendFn>(library, "WinDivertSend");
         }
         catch (Exception exception) when (exception is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
         {
+            if (library != 0)
+            {
+                NativeLibrary.Free(library);
+            }
+
             throw new WinDivertException(0, $"WinDivert native load failed for '{dllPath}': {exception.Message}", exception);
         }
 
+        _library = library;
         nint handle = _open(filter, layer, priority, flags);
         if (handle == 0 || unchecked((uint)handle) == InvalidHandleValue)
         {
             int error = Marshal.GetLastWin32Error();
-            _ = _close(0);
             NativeLibrary.Free(_library);
             _library = 0;
             throw new WinDivertException(error, $"WinDivertOpen(filter='{filter}', layer={layer}) failed with Win32 error {error} ({new Win32Exception(error).Message}). An elevated Administrator token and a matching signed WinDivert64.sys next to WinDivert.dll are required.");
@@ -101,57 +110,104 @@ public sealed class WinDivertHandle : IDisposable
         _handle = handle;
     }
 
-    private T Bind<T>(string export) where T : Delegate
+    private static T Bind<T>(nint library, string export) where T : Delegate
     {
-        nint pointer = NativeLibrary.GetExport(_library, export);
+        nint pointer = NativeLibrary.GetExport(library, export);
         return Marshal.GetDelegateForFunctionPointer<T>(pointer);
     }
 
-    public nint Handle => _handle;
+    public nint Handle => Volatile.Read(ref _handle);
 
+    /// <summary>
+    /// Blocks in WinDivertRecv. Disposal may set the disposed flag after this call starts, but the native handle and
+    /// DLL are never freed while an active call is registered, so this never calls through unloaded code.
+    /// </summary>
     public bool TryReceive(byte[] buffer, out int length, out WinDivertAddress address, out int error)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        WinDivertAddress local = default;
-        int ok = _recv(_handle, buffer, (uint)buffer.Length, out uint received, ref local);
-        address = local;
-        length = ok != 0 ? (int)received : 0;
-        error = ok != 0 ? 0 : Marshal.GetLastWin32Error();
-        return ok != 0;
+        if (!TryEnterCall())
+        {
+            throw new ObjectDisposedException(nameof(WinDivertHandle));
+        }
+
+        try
+        {
+            WinDivertAddress local = default;
+            int ok = _recv(_handle, buffer, (uint)buffer.Length, out uint received, ref local);
+            address = local;
+            length = ok != 0 ? (int)received : 0;
+            error = ok != 0 ? 0 : Marshal.GetLastWin32Error();
+            return ok != 0;
+        }
+        finally
+        {
+            ExitCall();
+        }
     }
 
+    /// <summary>Sends one injected packet. Concurrent callers are serialized; disposal waits for an in-flight send.</summary>
     public bool TrySend(ReadOnlyMemory<byte> packet, in WinDivertAddress address, out int error)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (packet.IsEmpty)
         {
             throw new ArgumentException("A packet must not be empty.", nameof(packet));
         }
 
-        byte[] array;
-        if (MemoryMarshal.TryGetArray(packet, out ArraySegment<byte> segment) && segment.Offset == 0 && segment.Count == packet.Length && segment.Array is not null)
+        if (!TryEnterCall())
         {
-            array = segment.Array;
-        }
-        else
-        {
-            array = packet.ToArray();
+            throw new ObjectDisposedException(nameof(WinDivertHandle));
         }
 
-        WinDivertAddress copy = address;
-        int ok = _send(_handle, array, (uint)array.Length, out uint sent, ref copy);
-        error = ok != 0 ? 0 : Marshal.GetLastWin32Error();
-        return ok != 0 && sent == (uint)array.Length;
+        try
+        {
+            byte[] array;
+            if (MemoryMarshal.TryGetArray(packet, out ArraySegment<byte> segment) && segment.Offset == 0 && segment.Count == packet.Length && segment.Array is not null)
+            {
+                array = segment.Array;
+            }
+            else
+            {
+                array = packet.ToArray();
+            }
+
+            lock (_sendGate)
+            {
+                WinDivertAddress copy = address;
+                int ok = _send(_handle, array, (uint)array.Length, out uint sent, ref copy);
+                error = ok != 0 ? 0 : Marshal.GetLastWin32Error();
+                return ok != 0 && sent == (uint)array.Length;
+            }
+        }
+        finally
+        {
+            ExitCall();
+        }
     }
 
     public void Shutdown(int how = WinDivertAddress.ShutdownBoth)
     {
-        if (Volatile.Read(ref _disposed) == 0 && _handle != 0 && _handle != -1)
+        if (!TryEnterCall())
         {
-            _ = _shutdown(_handle, how);
+            return;
+        }
+
+        try
+        {
+            lock (_sendGate)
+            {
+                _ = _shutdown(_handle, how);
+            }
+        }
+        finally
+        {
+            ExitCall();
         }
     }
 
+    /// <summary>
+    /// Stops pending receives, waits for registered native calls to leave, then closes the handle and frees the DLL.
+    /// If a caller is still inside a native call after the drain timeout, the handle and library are intentionally
+    /// leaked instead of closing/unloading code that another thread may still execute.
+    /// </summary>
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -159,17 +215,56 @@ public sealed class WinDivertHandle : IDisposable
             return;
         }
 
-        if (_handle != 0)
+        lock (_sendGate)
         {
-            _ = _shutdown(_handle, WinDivertAddress.ShutdownBoth);
-            _ = _close(_handle);
-            _handle = 0;
+            if (_handle != 0)
+            {
+                _ = _shutdown(_handle, WinDivertAddress.ShutdownBoth);
+            }
         }
 
-        if (_library != 0)
+        long deadline = Environment.TickCount64 + (long)DisposeCallDrainTimeout.TotalMilliseconds;
+        while (Volatile.Read(ref _activeCalls) != 0 && Environment.TickCount64 < deadline)
         {
-            NativeLibrary.Free(_library);
+            Thread.Sleep(1);
         }
+
+        if (Volatile.Read(ref _activeCalls) != 0)
+        {
+            return;
+        }
+
+        lock (_sendGate)
+        {
+            if (_handle != 0)
+            {
+                _ = _close(_handle);
+                _handle = 0;
+            }
+
+            if (_library != 0)
+            {
+                NativeLibrary.Free(_library);
+                _library = 0;
+            }
+        }
+    }
+
+    private bool TryEnterCall()
+    {
+        Interlocked.Increment(ref _activeCalls);
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            Interlocked.Decrement(ref _activeCalls);
+            return false;
+        }
+
+        return true;
+    }
+
+    private void ExitCall()
+    {
+        Interlocked.Decrement(ref _activeCalls);
     }
 }
 
@@ -219,6 +314,11 @@ public sealed class WinDivertDivertChannel : IPacketChannel
         return await _received.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Injects one engine reply as an outbound packet. The send gate prevents a reply from racing with DisposeAsync;
+    /// the WinDivertAddress leaves the *Checksum flags unset, so WinDivertSend treats the checksums as offloaded and
+    /// calculates them itself (the FastTcp packet builder also fills valid IPv4/IPv6 TCP checksums).
+    /// </summary>
     public ValueTask SendReplyAsync(byte[] packet, bool loopback, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -227,6 +327,7 @@ public sealed class WinDivertDivertChannel : IPacketChannel
         WinDivertAddress address = WinDivertAddress.CreateInjectedReply(loopback, ipv6);
         lock (_sendGate)
         {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             if (!_handle.TrySend(packet, address, out int error))
             {
                 throw new WinDivertException(error, $"WinDivertSend failed with Win32 error {error} ({new Win32Exception(error).Message}).");
@@ -283,14 +384,28 @@ public sealed class WinDivertDivertChannel : IPacketChannel
         }
 
         _stopping = true;
-        _handle.Shutdown(WinDivertAddress.ShutdownBoth);
-        if (Thread.CurrentThread != _receiveThread)
+        try
         {
-            _ = _receiveThread.Join(TimeSpan.FromSeconds(5));
+            lock (_sendGate)
+            {
+                _handle.Shutdown(WinDivertAddress.ShutdownBoth);
+            }
+
+            if (Thread.CurrentThread != _receiveThread)
+            {
+                _ = _receiveThread.Join(TimeSpan.FromSeconds(5));
+            }
+
+            lock (_sendGate)
+            {
+                _handle.Dispose();
+            }
+        }
+        finally
+        {
+            _received.Writer.TryComplete();
         }
 
-        _handle.Dispose();
-        _received.Writer.TryComplete();
         return ValueTask.CompletedTask;
     }
 }

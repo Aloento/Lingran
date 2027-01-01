@@ -16,7 +16,7 @@ namespace Lingran.FastTcp.Experiment;
 /// carrier boundary). On a non-elevated host WinDivertOpen fails closed and the harness reports the Win32 error
 /// without fabricating transport results.
 /// </summary>
-public static class WindivertExperiment
+public static partial class WindivertExperiment
 {
     private sealed class RelayCounters
     {
@@ -174,17 +174,18 @@ public static class WindivertExperiment
         }
     }
 
-    private static async Task<bool> RunSelfTestAsync(int port, int bodyBytes, BackendHttpServer backend, RelayCounters counters)
+    private static async Task<bool> RunSelfTestAsync(int port, int bodyBytes, BackendHttpServer backend, RelayCounters counters, string targetHost = "127.0.0.1")
     {
         string directory = Path.Combine(Path.GetTempPath(), "lingran-fasttcp-windivert-" + Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
         Directory.CreateDirectory(directory);
         string healthPath = Path.Combine(directory, "health.txt");
         string bodyPath = Path.Combine(directory, "body.bin");
-        string baseUrl = "http://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture);
+        string baseUrl = "http://" + targetHost + ":" + port.ToString(CultureInfo.InvariantCulture);
+        string curl = OperatingSystem.IsWindows() ? "curl.exe" : "curl";
         Console.WriteLine("curl probe target: " + baseUrl + " (plain HTTP through the transparent capture filter; the kernel has no listener on this port)");
 
-        Program.ProcessResult health = Program.RunProcess("curl.exe",
-            ["--silent", "--show-error", "--max-time", "20", "--output", healthPath, "--write-out", "http_code=%{http_code};size_download=%{size_download};remote_ip=%{remote_ip};remote_port=%{remote_port}", baseUrl + "/health"], 30000);
+        Program.ProcessResult health = Program.RunProcess(curl,
+            ["--silent", "--show-error", "--noproxy", "*", "--max-time", "20", "--output", healthPath, "--write-out", "http_code=%{http_code};size_download=%{size_download};remote_ip=%{remote_ip};remote_port=%{remote_port}", baseUrl + "/health"], 30000);
         string healthBody = File.Exists(healthPath) ? File.ReadAllText(healthPath).Trim() : "";
         bool healthOk = health.ExitCode == 0 && health.StdOut.Contains("http_code=200", StringComparison.Ordinal) && healthBody == "ok";
         Console.WriteLine("curl /health: exit=" + health.ExitCode.ToString(CultureInfo.InvariantCulture) + " result=" + health.StdOut.Trim() + " body=" + healthBody + " -> " + (healthOk ? "PASS" : "FAIL"));
@@ -193,8 +194,8 @@ public static class WindivertExperiment
             Console.WriteLine("  curl stderr: " + health.StdErr.Trim());
         }
 
-        Program.ProcessResult bytes = Program.RunProcess("curl.exe",
-            ["--silent", "--show-error", "--max-time", "30", "--output", bodyPath, "--write-out", "http_code=%{http_code};size_download=%{size_download};remote_ip=%{remote_ip};remote_port=%{remote_port}", baseUrl + "/bytes/" + bodyBytes.ToString(CultureInfo.InvariantCulture)], 45000);
+        Program.ProcessResult bytes = Program.RunProcess(curl,
+            ["--silent", "--show-error", "--noproxy", "*", "--max-time", "30", "--output", bodyPath, "--write-out", "http_code=%{http_code};size_download=%{size_download};remote_ip=%{remote_ip};remote_port=%{remote_port}", baseUrl + "/bytes/" + bodyBytes.ToString(CultureInfo.InvariantCulture)], 45000);
         byte[] downloaded = File.Exists(bodyPath) ? File.ReadAllBytes(bodyPath) : [];
         bool patternOk = downloaded.Length == bodyBytes;
         for (int index = 0; patternOk && index < downloaded.Length; index++)

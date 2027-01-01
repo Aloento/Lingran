@@ -71,8 +71,8 @@ public sealed class LinuxTunDevice : IDisposable
             // struct ifreq is 40 bytes on Linux: ifr_name[16] then the union, where ifr_flags is the first short.
             byte[] request = new byte[40];
             nameBytes.CopyTo(request, 0);
-            request[16] = unchecked((byte)(IffTun | IffNoPi));
-            request[17] = unchecked((byte)((IffTun | IffNoPi) >> 8));
+            short flags = (short)(IffTun | IffNoPi);
+            MemoryMarshal.Write(request.AsSpan(16, 2), in flags);
             if (ioctl(fd, TunSetIff, request) != 0)
             {
                 int error = Marshal.GetLastWin32Error();
@@ -151,7 +151,7 @@ public sealed class LinuxTunPacketChannel : IPacketChannel
         ArgumentNullException.ThrowIfNull(packet);
         lock (_writeGate)
         {
-            if (_disposed != 0)
+            if (Volatile.Read(ref _disposed) != 0)
             {
                 throw new ObjectDisposedException(nameof(LinuxTunPacketChannel));
             }
@@ -236,8 +236,18 @@ public sealed class LinuxTunPacketChannel : IPacketChannel
             _ = _receiveThread.Join(TimeSpan.FromSeconds(5));
         }
 
-        _device.Dispose();
-        _received.Writer.TryComplete();
+        try
+        {
+            lock (_writeGate)
+            {
+                _device.Dispose();
+            }
+        }
+        finally
+        {
+            _received.Writer.TryComplete();
+        }
+
         return ValueTask.CompletedTask;
     }
 }

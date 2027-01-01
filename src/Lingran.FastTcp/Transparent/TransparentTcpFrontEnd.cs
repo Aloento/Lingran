@@ -29,6 +29,9 @@ public sealed class TransparentTcpFrontEnd : IAsyncDisposable
     private readonly IPacketChannel _channel;
     private readonly Func<IPAddress, bool> _isLocalAddress;
     private readonly CancellationTokenSource _stop = new();
+    private readonly object _lifecycleGate = new();
+    private readonly TaskCompletionSource _runCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _runStarted;
     private long _capturedPackets;
     private long _injectedPackets;
     private long _injectionFailures;
@@ -54,7 +57,20 @@ public sealed class TransparentTcpFrontEnd : IAsyncDisposable
     /// </summary>
     public async Task RunAsync(CancellationToken cancellationToken = default)
     {
-        using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
+        CancellationTokenSource linked;
+        lock (_lifecycleGate)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (_runStarted != 0)
+            {
+                throw new InvalidOperationException("RunAsync can be invoked only once per TransparentTcpFrontEnd.");
+            }
+
+            _runStarted = 1;
+            linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
+        }
+
+        using CancellationTokenSource runCancellation = linked;
         Task pumpTask = PumpOutboundAsync(linked.Token);
         try
         {
@@ -78,6 +94,8 @@ public sealed class TransparentTcpFrontEnd : IAsyncDisposable
             catch (OperationCanceledException)
             {
             }
+
+            _runCompleted.TrySetResult();
         }
     }
 
@@ -151,12 +169,31 @@ public sealed class TransparentTcpFrontEnd : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        bool runStarted;
+        lock (_lifecycleGate)
         {
-            return;
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            runStarted = _runStarted != 0;
+            _stop.Cancel();
         }
 
-        _stop.Cancel();
+        if (runStarted)
+        {
+            try
+            {
+                // Wait for RunAsync's finally block to drain the outbound pump before closing the packet channel, so
+                // an in-flight SendReplyAsync cannot race with handle disposal.
+                await _runCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+            }
+        }
+
         await _channel.DisposeAsync().ConfigureAwait(false);
         Terminator.Dispose();
         _stop.Dispose();
