@@ -32,6 +32,7 @@ public sealed class CoverHttp3Tests
         public required byte[] Body { get; init; }
         public required Dictionary<string, string> Headers { get; init; }
         public required string? AltSvc { get; init; }
+        public required bool HasDate { get; init; }
     }
 
     private static string AuthorityUri(int port) => $"https://127.0.0.1:{port}/";
@@ -112,8 +113,11 @@ public sealed class CoverHttp3Tests
     }
 
     private static async Task<ResponseSnapshot> SendAsync(HttpClient client, Version version, HttpVersionPolicy policy, int port, string path, CancellationToken ct)
+        => await SendAsync(client, version, policy, port, path, HttpMethod.Get, ct);
+
+    private static async Task<ResponseSnapshot> SendAsync(HttpClient client, Version version, HttpVersionPolicy policy, int port, string path, HttpMethod method, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, AuthorityUri(port) + path.TrimStart('/'))
+        using var request = new HttpRequestMessage(method, AuthorityUri(port) + path.TrimStart('/'))
         {
             Version = version,
             VersionPolicy = policy,
@@ -134,7 +138,9 @@ public sealed class CoverHttp3Tests
         }
         response.Headers.NonValidated.TryGetValues("Alt-Svc", out var altSvcValues);
         string? altSvc = altSvcValues.Count == 0 ? null : string.Join(", ", altSvcValues.Select(value => value.ToString()));
-        return new ResponseSnapshot { Status = (int)response.StatusCode, Body = body, Headers = headers, AltSvc = altSvc };
+        bool hasDate = response.Headers.NonValidated.TryGetValues("Date", out _)
+            || response.Content.Headers.NonValidated.TryGetValues("Date", out _);
+        return new ResponseSnapshot { Status = (int)response.StatusCode, Body = body, Headers = headers, AltSvc = altSvc, HasDate = hasDate };
     }
 
     private sealed class ServerFixture : IAsyncDisposable
@@ -239,6 +245,39 @@ public sealed class CoverHttp3Tests
         int port = lease.Port;
         await using ServerFixture fixture = await StartAsync(Options(port, CoverSiteMode.Welcome, new WelcomeSiteOptions { BrandName = "H3 Parity Studio" }), timeout.Token);
         foreach (string path in new[] { "/", "/about", "/missing-page" }) await AssertParityAsync(fixture, path, timeout.Token);
+    }
+
+    [H3Fact]
+    public async Task Welcome_method_rejections_preserve_headers_date_and_AltSvc_across_HTTP11_HTTP2_and_HTTP3()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using TestingDualProtocolPortLease lease = TestingDualProtocolPortLease.Acquire(IPAddress.Loopback);
+        int port = lease.Port;
+        await using ServerFixture fixture = await StartAsync(Options(port, CoverSiteMode.Welcome, new WelcomeSiteOptions { BrandName = "H3 Method Parity Studio" }), timeout.Token);
+        using HttpClient h3 = fixture.H3Client();
+        using HttpClient h1 = fixture.H1Client();
+        using HttpClient h2 = fixture.H2Client();
+        foreach (HttpMethod method in new[] { HttpMethod.Post, HttpMethod.Options, HttpMethod.Put })
+        {
+            ResponseSnapshot h3Response = await SendAsync(h3, HttpVersion.Version30, HttpVersionPolicy.RequestVersionExact, port, "/", method, timeout.Token);
+            ResponseSnapshot h1Response = await SendAsync(h1, HttpVersion.Version11, HttpVersionPolicy.RequestVersionExact, port, "/", method, timeout.Token);
+            ResponseSnapshot h2Response = await SendAsync(h2, HttpVersion.Version20, HttpVersionPolicy.RequestVersionExact, port, "/", method, timeout.Token);
+            foreach (ResponseSnapshot response in new[] { h3Response, h1Response, h2Response })
+            {
+                Assert.Equal(405, response.Status);
+                Assert.True(response.Body.AsSpan().SequenceEqual(h3Response.Body), method + ": body differed across protocols");
+                Assert.True(response.HasDate, method + ": Date header was absent");
+                AssertAltSvc(response, port);
+                Assert.Equal(h3Response.AltSvc, response.AltSvc);
+            }
+
+            string Normalize(ResponseSnapshot response)
+                => string.Join(";", response.Headers.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+                    .Select(pair => pair.Key.ToLowerInvariant() + "=" + pair.Value));
+            Assert.Equal(Normalize(h3Response), Normalize(h1Response));
+            Assert.Equal(Normalize(h3Response), Normalize(h2Response));
+            Assert.Equal("GET, HEAD", h3Response.Headers["Allow"]);
+        }
     }
 
     [H3Fact]

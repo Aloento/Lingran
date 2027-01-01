@@ -203,7 +203,7 @@ cover endpoint. Cover-only mode and the default LegacyV0 listener remain unchang
   Bearer-scheme authorization header that the existing `BearerTokenService` accepts against the
   configured token store. Missing, wrong-length, wrong, revoked, expired or malformed-auth requests (and a
   malformed body on an unauthenticated request) call the cover pipeline literally (`next(context)`),
-  so no tunnel status/header/body or QUIC close code is exposed and no exit dial or flow slot occurs.
+  so no tunnel status/header/body or QUIC close code is exposed and no exit dial or flow slot occurs. To avoid a token-store timing oracle, a tunnel-shaped request whose Authorization header is missing, malformed or not canonical still authenticates a fixed canonical dummy bearer against the same store before falling through; ordinary non-candidate cover traffic does not touch the authenticator. Local native tests now also compare Date presence and each listener's own Alt-Svc pattern between cover-only and H3-exit responses.
 - **Authenticated flow.** Each H3 `POST` request is one TCP exit flow. The request body starts with
   the existing 9/21-byte `TcpExitProtocol` open header (pipelined payload is buffered only after
   authentication and forwarded only after the exit connects). The response is `200`,
@@ -218,7 +218,7 @@ cover endpoint. Cover-only mode and the default LegacyV0 listener remain unchang
   authenticated flow; authenticated capacity exhaustion returns HTTP `200` with `[1, LimitExceeded]`.
 - **Transport and client.** Kestrel's QUIC transport defaults are used for H3 (the thin profile's
   custom receive windows/tuning do not override them); 0-RTT is disabled and WebTransport/HTTP/3
-  datagrams are not enabled. Alt-Svc is emitted on TCP HTTPS responses as
+  datagrams are not enabled. Alt-Svc is emitted on HTTP/1.1, HTTP/2 and HTTP/3 responses for H3-enabled cover listeners as
   `Alt-Svc: h3=":<port>"; ma=86400` only when that cover listener serves HTTP/3. The client uses
   `HttpClient`, `HttpVersion.Version30`, `RequestVersionExact`, TLS 1.3, explicit trust roots and
   server-name/SNI validation, no TCP or HTTP/1.1/HTTP/2 fallback (no `ConnectCallback` fallback), an

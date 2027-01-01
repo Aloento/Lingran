@@ -45,6 +45,7 @@ public sealed class ServerHostHttp3NativeTests
         public required string? ContentType { get; init; }
         public required string? CacheControl { get; init; }
         public required string? AltSvc { get; init; }
+        public required bool HasDate { get; init; }
     }
 
     private static string AuthorityUri(IPEndPoint endpoint)
@@ -143,6 +144,8 @@ public sealed class ServerHostHttp3NativeTests
         }
         response.Headers.NonValidated.TryGetValues("Alt-Svc", out var altSvcValues);
         string? altSvc = altSvcValues.Count == 0 ? null : string.Join(", ", altSvcValues.Select(value => value.ToString()));
+        bool hasDate = response.Headers.NonValidated.TryGetValues("Date", out _)
+            || response.Content.Headers.NonValidated.TryGetValues("Date", out _);
         return new ResponseSnapshot
         {
             Status = (int)response.StatusCode,
@@ -152,6 +155,7 @@ public sealed class ServerHostHttp3NativeTests
             ContentType = response.Content.Headers.ContentType?.ToString(),
             CacheControl = response.Headers.CacheControl?.ToString() ?? (response.Headers.TryGetValues("Cache-Control", out var cc) ? string.Join(", ", cc) : null),
             AltSvc = altSvc is null ? null : string.Join(", ", altSvc),
+            HasDate = hasDate,
         };
     }
 
@@ -780,6 +784,12 @@ public sealed class ServerHostHttp3NativeTests
             Assert.True(expected.Body.AsSpan().SequenceEqual(actual.Body), name + ": body differed");
             Assert.True(expected.Headers.Count == actual.Headers.Count && expected.Headers.All(pair => actual.Headers.TryGetValue(pair.Key, out string? value) && value == pair.Value),
                 name + ": headers differed (" + string.Join(",", actual.Headers.Keys) + ")");
+            Assert.True(expected.HasDate == actual.HasDate, name + ": Date header presence differed");
+            Assert.True(actual.HasDate, name + ": Date header was absent");
+            string baselineAltSvc = "h3=\":" + baseline.BoundPort + "\"";
+            string fixtureAltSvc = "h3=\":" + fixture.Uri.Port + "\"";
+            Assert.True(expected.AltSvc == baselineAltSvc || expected.AltSvc == baselineAltSvc + "; ma=86400", name + ": unexpected baseline Alt-Svc [" + expected.AltSvc + "]");
+            Assert.True(actual.AltSvc == fixtureAltSvc || actual.AltSvc == fixtureAltSvc + "; ma=86400", name + ": unexpected fixture Alt-Svc [" + actual.AltSvc + "]");
         }
 
         await Task.Delay(150, ct);

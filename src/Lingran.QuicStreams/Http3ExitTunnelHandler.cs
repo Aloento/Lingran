@@ -23,6 +23,10 @@ internal sealed class Http3ExitTunnelHandler
     internal const string ExitHeaderName = "x-lingran-exit";
     internal const string ExitHeaderValue = "1";
     private const int MaximumContentTypeLength = 64;
+    // A canonical 256-bit Base64url value (32 zero bytes). Tunnel-shaped requests that do not
+    // present a syntactically valid bearer credential still authenticate this fixed value so
+    // that the bearer-store lookup cost is the same as for a well-formed wrong credential.
+    private static readonly string DummyBearerToken = new('A', BearerTokenFormat.EncodedSecretLength);
 
     private sealed class FlowFailure
     {
@@ -60,7 +64,13 @@ internal sealed class Http3ExitTunnelHandler
     {
         ArgumentNullException.ThrowIfNull(context);
         if (!IsTunnelCandidate(context.Request)) return false;
-        if (!BearerAuthorizationHeader.TryRead(context.Request, out string token)) return false;
+        if (!BearerAuthorizationHeader.TryRead(context.Request, out string token)
+            || !BearerTokenFormat.IsWellFormed(token.AsSpan()))
+        {
+            // A missing or malformed credential must not skip the token-store validation work:
+            // otherwise response timing could distinguish it from a well-formed wrong token.
+            token = DummyBearerToken;
+        }
 
         bool authenticated;
         try
