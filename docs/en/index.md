@@ -28,6 +28,7 @@ Lingran carries TCP connections, and optionally UDP datagrams, from a loopback S
 | Audit thin-QUIC native interop and plan a fair TCP weak-network validation | [Thin-QUIC native audit and validation plan](thin-quic-native-audit.md) |
 | Build mobile foundations | [Android client](android-client.md) · [iOS client](ios-client.md) |
 | Build, test or package the project | [Development and testing](development.md) |
+| Plan a fair LUC/1 measurement (no network result yet) | [LUC/1 fair measurement plan](luc1-fair-measurement.md) |
 
 ## Choose a mode
 

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 
@@ -591,5 +592,52 @@ public sealed class LucSecurityAndColdStartTests
             Assert.Throws<OperationCanceledException>(() => io.ReceiveBatch(1, (_, _) => { }, cts.Token));
             Assert.Equal(3, cancelRecvAttempts);
         }
+    }
+
+    [Fact]
+    public void BatchIo_ManagedSteadyState_DoesNotAllocatePerSendReceive()
+    {
+        using Socket a = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        using Socket b = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        a.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        b.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        a.Blocking = false;
+        b.Blocking = false;
+        a.Connect(b.LocalEndPoint!);
+        b.Connect(a.LocalEndPoint!);
+        using var ioA = new LucUdpBatchIo(a, LucUdpIoMode.Managed, maxBatch: 8, maxDatagramBytes: 512);
+        using var ioB = new LucUdpBatchIo(b, LucUdpIoMode.Managed, maxBatch: 16, maxDatagramBytes: 512);
+        byte[] payload = new byte[200];
+        int received = 0;
+        LucDatagramHandler handler = (data, _) => { if (data.Length == 200) received++; };
+        // No xUnit assert calls inside Round: xUnit's own Assert helpers allocate, which would
+        // be attributed to the I/O path being measured.
+        bool Round()
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                payload[0] = (byte)i;
+                if (!ioA.EnqueueSend(payload)) return false;
+            }
+            long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
+            int sent = 0;
+            received = 0;
+            while ((sent < 8 || received < 8) && Stopwatch.GetTimestamp() < deadline)
+            {
+                sent += ioA.FlushSend();
+                received += ioB.ReceiveBatch(1, handler);
+            }
+            return sent == 8 && received == 8 && ioB.ReceiveBatch(1, handler) == 0;
+        }
+        for (int i = 0; i < 64; i++) Assert.True(Round());
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        bool ok = true;
+        for (int i = 0; i < 128; i++) ok &= Round();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(ok, "every measured round must deliver all 8 datagrams and finish with an empty poll");
+        // 1024 datagrams each way plus empty polls. Method-group conversions of Socket.Send /
+        // Socket.Receive inside the hot loops used to allocate one delegate per call (>128 KiB
+        // here); steady-state managed I/O must not allocate per datagram.
+        Assert.True(allocated < 16 * 1024, $"managed batch I/O allocated {allocated} bytes for 1024 datagrams each way");
     }
 }

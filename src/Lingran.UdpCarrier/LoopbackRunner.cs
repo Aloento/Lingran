@@ -304,16 +304,19 @@ public static class LucLoopback
         long totalOffersAttempted = 0;
         long echoDropsAtStart = 0, echoDropsAtEnd = 0;
 
-        int DrainIo(LucUdpBatchIo io, bool isClient, long nowUs)
-            => io.ReceiveBatch(nowUs, (packet, at) => { if (isClient) client.OnPacket(packet, at); else server.OnPacket(packet, at); });
+        // Cache one handler delegate per endpoint. A lambda written inside the poll loop would
+        // allocate a closure + delegate on every iteration (twice per iteration), polluting the
+        // process allocation metric with driver-only garbage while no datagram is being processed.
+        LucDatagramHandler clientHandler = (packet, at) => client.OnPacket(packet, at);
+        LucDatagramHandler serverHandler = (packet, at) => server.OnPacket(packet, at);
 
         client.Start(NowUs());
         while (true)
         {
             long now = NowUs();
             if (now > deadlineUs) { timedOut = true; break; }
-            int received = DrainIo(clientIo, true, now);
-            received += DrainIo(serverIo, false, now);
+            int received = clientIo.ReceiveBatch(now, clientHandler);
+            received += serverIo.ReceiveBatch(now, serverHandler);
             client.Tick(now);
             server.Tick(now);
             if (flowId == 0 && client.IsEstablished)

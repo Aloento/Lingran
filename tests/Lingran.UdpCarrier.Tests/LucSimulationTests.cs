@@ -129,11 +129,15 @@ public sealed class LucSimulationTests
             Label = "test-loopback",
             UseAead = true,
             FlowKind = LucFlowKind.Datagram,
-            WarmupMs = 300,
-            MeasureMs = 500,
-            DrainMs = 150,
-            InitialRateMbps = 100,
-            SocketBufferMegabytes = 4,
+            // Fixed pacing keeps this real-socket smoke test from flaking when the auto CC
+            // startup rate lags the echo path under host load (baseline failed 2/5 solo runs
+            // with window delivery 0.75-0.77). Throughput is covered by the loopback benchmarks.
+            WarmupMs = 500,
+            MeasureMs = 1000,
+            DrainMs = 300,
+            FixedRate = true,
+            FixedRateMbps = 100,
+            SocketBufferMegabytes = 16,
         };
         LucRunResult result = LucLoopback.Run(options);
         Assert.Null(result.Error);

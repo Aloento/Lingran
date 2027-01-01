@@ -274,6 +274,11 @@ cancellation; Linux batch/fallback selection and Linux truncation skip (platform
 
 ## Known limitations
 
+- 2027-01-01 audit: the managed batch fallback now caches its send/receive delegates and skips empty
+  `Socket.Available == 0` polls without throwing, and the loopback driver caches its endpoint handlers.
+  Local loopback allocation fell from ~361 MB/GB delivered to ~15–20 MB/GB; see
+  [the fair measurement plan and audit notes](../../docs/en/luc1-fair-measurement.md) for measured ranges,
+  the Hysteria2 comparison frame and the executable two-host testbed plan (not yet executed).
 - No real-network, HTB/netem, A1 or Hysteria2 loss/RTT measurement exists for LUC/1. Simulator results
   are virtual-time model output; Windows and Linux VM loopback are real kernel UDP loopback without
   impairment and with a CPU-bound single driver thread. None of this is evidence of beating Hysteria2.

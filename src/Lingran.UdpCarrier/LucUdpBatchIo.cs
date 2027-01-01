@@ -137,6 +137,8 @@ public sealed unsafe class LucUdpBatchIo : IDisposable
     private readonly byte[] _managedRecvBuffer;
     private readonly Func<byte[], int, int, SocketFlags, int>? _managedSend;
     private readonly Func<byte[], int, int, SocketFlags, int>? _managedReceive;
+    private readonly Func<byte[], int, int, SocketFlags, int> _defaultSend;
+    private readonly Func<byte[], int, int, SocketFlags, int> _defaultReceive;
     private int _sendHead;
     private int _sendCount;
 
@@ -172,6 +174,11 @@ public sealed unsafe class LucUdpBatchIo : IDisposable
         NativeApi? api = Native.Value.Api;
         if (mode == LucUdpIoMode.Batch && api == null) throw new PlatformNotSupportedException("LUC batch UDP I/O unavailable: " + Native.Value.Reason);
         _socket = socket;
+        // Cache the instance method-group conversions once. Evaluating `_socket.Send` /
+        // `_socket.Receive` inside the hot flush/receive loops allocates a fresh delegate on
+        // every call (a delegate cannot be shared across instance targets by the compiler).
+        _defaultSend = socket.Send;
+        _defaultReceive = socket.Receive;
         _requestedMode = mode;
         _native = mode != LucUdpIoMode.Managed && api != null;
         _fd = (int)socket.Handle;
@@ -263,7 +270,7 @@ public sealed unsafe class LucUdpBatchIo : IDisposable
                     try
                     {
                         _sendCalls++;
-                        Func<byte[], int, int, SocketFlags, int> send = _managedSend ?? _socket.Send;
+                        Func<byte[], int, int, SocketFlags, int> send = _managedSend ?? _defaultSend;
                         send(slot, 0, length, SocketFlags.None);
                     }
                     catch (SocketException ex) when (ex.SocketErrorCode is SocketError.WouldBlock or SocketError.NoBufferSpaceAvailable)
@@ -375,10 +382,17 @@ public sealed unsafe class LucUdpBatchIo : IDisposable
                 while (received < _maxBatch)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    // Empty non-blocking polls are the common idle case. Socket.Receive signals
+                    // WouldBlock by throwing a SocketException on every call, which makes a tight
+                    // poll loop pay exception dispatch for every empty poll. Check Available first
+                    // on the real socket (never on the injected test seam) so emptiness costs no
+                    // exception. A datagram that arrives after this check is simply picked up on
+                    // the next poll.
+                    if (_managedReceive is null && _socket.Available == 0) break;
                     int n;
                     try
                     {
-                        Func<byte[], int, int, SocketFlags, int> receive = _managedReceive ?? _socket.Receive;
+                        Func<byte[], int, int, SocketFlags, int> receive = _managedReceive ?? _defaultReceive;
                         n = receive(_managedRecvBuffer, 0, _maxDatagramBytes, SocketFlags.None);
                     }
                     catch (SocketException ex) when (ex.SocketErrorCode == SocketError.WouldBlock)
