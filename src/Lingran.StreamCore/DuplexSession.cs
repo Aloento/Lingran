@@ -578,12 +578,10 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                         if (delayMs > 0)
                         {
                             waitUs = Math.Clamp((int)Math.Ceiling(delayMs * 1000.0), 50, 64_000);
-                            // At high pacing rates the refill quantum is the full burst (typically well under
-                            // 1 ms). A waitable-timer wake costs about a millisecond on Windows, so sleeping for
-                            // each burst would cap throughput below the configured rate (~300-400 Mbps in the
-                            // loopback smoke). Low/mid rates wait on the timer and keep CPU low; only sub-750 us
-                            // token deficits spin briefly for the full burst.
-                            spinForTokens = waitUs < 750;
+                            // Windows' waitable timer has roughly 1 ms wake overhead at high rates, so sub-750 us
+                            // token deficits spin briefly there. Linux uses nanosleep deadlines with sub-millisecond
+                            // accuracy, so only tiny deficits spin instead of burning a core for most of each quantum.
+                            spinForTokens = waitUs < (OperatingSystem.IsWindows() ? 750 : 50);
                         }
                     }
                 }

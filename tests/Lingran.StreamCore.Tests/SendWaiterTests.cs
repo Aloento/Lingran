@@ -46,4 +46,18 @@ public sealed class SendWaiterTests
         // waitable timer still adds about 1 ms of scheduling latency on some hosts, so allow a generous cap.
         Assert.True(averageMs < 2.5, $"sub-millisecond waits averaged {averageMs:F3} ms");
     }
+
+    [Fact]
+    public void LinuxSubMillisecondWaitsDoNotRoundUpToWholeMillisecondSleeps()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var waiter = new SendWaiter();
+        const int waits = 100;
+        var sw = Stopwatch.StartNew();
+        for (int i = 0; i < waits; i++) Assert.False(waiter.WaitMicroseconds(200));
+        sw.Stop();
+        double averageMs = sw.Elapsed.TotalMilliseconds / waits;
+        // AutoResetEvent.WaitOne(1) slept >= 1 ms for every 0.2 ms request and capped sub-millisecond pacing.
+        Assert.True(averageMs < 0.85, $"Linux sub-millisecond waits averaged {averageMs:F3} ms");
+    }
 }
