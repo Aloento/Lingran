@@ -404,7 +404,18 @@ internal sealed class FateRateController : IRateController
         // otherwise the controller labels every round congested and the cooldown ramp-down collapses the rate.
         bool lossCeiling = lowSent >= _minLowRatePackets && LowLoss > _startupExtremeLossFraction && IsRttInflated();
         Congested = normalAlarm || startupExtreme || lossCeiling;
-        LossFactor = !Congested && LowLoss > 0 && LowLoss < 1.0 ? Math.Min(1.0 / (1.0 - LowLoss), _maxLossFactor) : 1.0;
+        // Random loss must be compensated on every send-time bucket, not only on packets sent in Cruise. Startup
+        // and Probe bursts are attributed to the high-rate bucket, so using LowLoss alone left LossFactor at 1.0
+        // exactly while the controller was growing or probing. On a 5-20% random-loss path the delivered counter
+        // then reads only (1-loss) of the offered rate: Startup compared that raw value against PacingRateBps *
+        // saturation and declared saturation at any rate (draining back toward the initial rate), while Cruise
+        // probes could not hold their gain. Only random loss is compensated: a congested regime or RTT inflation
+        // keeps LossFactor at 1.0.
+        long totalSent = lowSent + highSent;
+        long totalLost = lowLost + highLost;
+        double randomLoss = totalSent > 0 ? (double)totalLost / totalSent : 0.0;
+        bool compensateRandomLoss = !Congested && !IsRttInflated() && totalSent >= _minHighRatePackets && randomLoss > 0 && randomLoss < 1.0;
+        LossFactor = compensateRandomLoss ? Math.Min(1.0 / (1.0 - randomLoss), _maxLossFactor) : 1.0;
     }
 
     public void OnRound(long nowUs)
@@ -446,7 +457,12 @@ internal sealed class FateRateController : IRateController
                 // old 50 ms holds multiplied 100 -> 150 -> 225 -> 337 Mbps before any report arrived.
                 if (!_hasRtt || _srttUs <= 0 || _startupFreshDeliveredMaxBps <= 0) break;
                 double startupReference = _startupFreshDeliveredMaxBps > 0 ? _startupFreshDeliveredMaxBps : DeliveredRateMaxBps;
-                if (startupReference > 0 && PacingRateBps > 0 && startupReference < PacingRateBps * _startupSaturationRatio)
+                // Delivered counters count received wire packets, so on a random-loss path they read only
+                // offered * (1 - loss). Compensate only the saturation comparison with the bounded LossFactor
+                // (non-congested, RTT not inflated); growth and its overshoot cap stay anchored to raw delivery so a
+                // lossy high-RTT Startup cannot compound a larger pacing raise.
+                double startupSaturationReference = startupReference * (LossFactor > 1.0 ? LossFactor : 1.0);
+                if (startupSaturationReference > 0 && PacingRateBps > 0 && startupSaturationReference < PacingRateBps * _startupSaturationRatio)
                 {
                     LastTransitionReason = "drain-saturation";
                     EnterDrain(_drainMinRounds, _drainMaxRounds);
