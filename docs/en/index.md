@@ -27,6 +27,7 @@ Lingran carries TCP flows from a loopback HTTP CONNECT or SOCKS5 CONNECT proxy t
 | Check what is verified or missing | [Status and limits](status.md) |
 | Build, test or package the project | [Development and testing](development.md) |
 | Review T2 FastTCP research and limits (not product-wired) | [FastTCP experiment](fasttcp-experiment.md) |
+| Design the shared core and fixed three-tier fallback across StreamCoreV1 UDP, FastTCP and T1 (desktop design study) | [Transport research: three-tier tunnel and shared core](transport-research.md) |
 | Build mobile foundations | [Android client](android-client.md) · [iOS client](ios-client.md) |
 | Understand component boundaries | [Architecture](architecture.md) · [Module map](modules.md) |
 
