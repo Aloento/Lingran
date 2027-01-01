@@ -104,7 +104,9 @@
       "tests/Lingran.UdpCarrier.Tests/Lingran.UdpCarrier.Tests.csproj",
       "src/Lingran.FastTcp/Lingran.FastTcp.csproj",
       "tests/Lingran.FastTcp.Tests/Lingran.FastTcp.Tests.csproj",
-      "tests/Lingran.FastTcp.Experiment/Lingran.FastTcp.Experiment.csproj"
+      "tests/Lingran.FastTcp.Experiment/Lingran.FastTcp.Experiment.csproj",
+      "src/Lingran.TlsPortable/Lingran.TlsPortable.csproj",
+      "tests/Lingran.TlsPortable.Tests/Lingran.TlsPortable.Tests.csproj"
     ]
   }
 }
