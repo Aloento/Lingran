@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Channels;
 using Lingran.FastTcp;
+using Lingran.StreamCore;
 
 namespace Lingran.FastTcp.Appearance;
 
@@ -24,6 +25,10 @@ public sealed class FakeTcpAppearanceServerOptions
     public int MaxPendingSessions { get; init; } = 64;
     /// <summary>Maximum pending unclassified/cover flows; oldest entries are evicted first and never consume session capacity.</summary>
     public int MaxCoverSessions { get; init; } = 64;
+    /// <summary>Maximum simultaneously pending unclassified flows per client IP; excess SYNs are silently dropped.</summary>
+    public int MaxPendingPerIp { get; init; } = 8;
+    /// <summary>Idle lifetime of a pending unclassified flow before its state is pruned (1..600 s).</summary>
+    public TimeSpan PendingFlowTimeout { get; init; } = TimeSpan.FromSeconds(15);
     /// <summary>Server header used by the simulated HTTP cover response; empty omits the header.</summary>
     public string CoverServerHeader { get; init; } = "nginx";
     /// <summary>Optional destination port allow-list; defaults to the single listen port. Packets to other ports are ignored.</summary>
@@ -37,6 +42,14 @@ public sealed class FakeTcpAppearanceServerOptions
     public FakeTcpAppearanceOsTemplate OsTemplate { get; init; } = FakeTcpAppearanceOsTemplate.Linux;
     public int MtuBytes { get; init; } = FakeTcpTlsRecordLook.StandardMtuBytes;
 
+    /// <summary>Builds a StreamCore protocol config sized for this endpoint's record-look geometry (symbol 1408, or 1396 with TCP timestamps, at MTU 1500).</summary>
+    public ProtocolConfig CreateSessionProtocolConfig(Func<int, ProtocolConfig> build)
+    {
+        Validate();
+        return FakeTcpStreamCoreGeometry.CreateSessionProtocolConfig(build,
+            ListenEndPoint.AddressFamily == AddressFamily.InterNetworkV6, EnableTlsRecordLook, EnableTcpTimestamps, MtuBytes);
+    }
+
     internal void Validate()
     {
         ArgumentNullException.ThrowIfNull(ListenEndPoint);
@@ -49,6 +62,8 @@ public sealed class FakeTcpAppearanceServerOptions
         if (CoverBody is null || CoverBody.Length is < 1 or > 64000) throw new ArgumentException("CoverBody must be 1..64000 bytes.");
         if (MaxPendingSessions < 1) throw new ArgumentOutOfRangeException(nameof(MaxPendingSessions));
         if (MaxCoverSessions < 1) throw new ArgumentOutOfRangeException(nameof(MaxCoverSessions));
+        if (MaxPendingPerIp is < 1 or > 65536) throw new ArgumentOutOfRangeException(nameof(MaxPendingPerIp));
+        if (PendingFlowTimeout < TimeSpan.FromSeconds(1) || PendingFlowTimeout > TimeSpan.FromSeconds(600)) throw new ArgumentOutOfRangeException(nameof(PendingFlowTimeout));
         if (CoverServerHeader is null || CoverServerHeader.Length > 64 || CoverServerHeader.IndexOfAny(['\r', '\n']) >= 0)
             throw new ArgumentException("CoverServerHeader must be a single-line header value of at most 64 characters.", nameof(CoverServerHeader));
         if (AllowedDestinationPorts is not null)
@@ -118,6 +133,7 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
     private readonly Channel<FakeTcpAppearanceAcceptedClient> _accepted = Channel.CreateUnbounded<FakeTcpAppearanceAcceptedClient>();
     private long _synReceived, _rejectedSyns, _acceptedSessions, _coverHandshakes, _coverResponses, _invalidPackets, _ignoredPackets, _dataPackets, _resets, _fins, _pendingLimitDrops;
     private long _replayedSyns, _coverEvictions, _coverBadRequests, _coverMethodNotAllowed, _coverProtocolResets, _unknownResets;
+    private long _expiredPendingFlows, _perIpLimitDrops;
     private int _disposed;
 
     public FakeTcpAppearanceServer(FakeTcpAppearanceServerOptions options, Action<byte[]> sendPacket)
@@ -148,6 +164,8 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
     public long FinPackets => Interlocked.Read(ref _fins);
     public long PendingLimitDrops => Interlocked.Read(ref _pendingLimitDrops);
     public long ReplayedSyns => Interlocked.Read(ref _replayedSyns);
+    public long ExpiredPendingFlows => Interlocked.Read(ref _expiredPendingFlows);
+    public long PerIpLimitDrops => Interlocked.Read(ref _perIpLimitDrops);
     public long CoverEvictions => Interlocked.Read(ref _coverEvictions);
     public long CoverBadRequests => Interlocked.Read(ref _coverBadRequests);
     public long CoverMethodNotAllowed => Interlocked.Read(ref _coverMethodNotAllowed);
@@ -205,6 +223,7 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
         PendingEntry? pending;
         lock (_gate)
         {
+            PruneExpiredPendingLocked();
             _sessions.TryGetValue(key, out session);
             _pending.TryGetValue(key, out pending);
         }
@@ -289,6 +308,7 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
         Interlocked.Increment(ref _synReceived);
         lock (_gate)
         {
+            PruneExpiredPendingLocked();
             if (_sessions.TryGetValue(key, out SessionEntry? existing))
             {
                 SafeSend(existing.SynAck);
@@ -351,6 +371,11 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
             if (_options.RequireAdmission && !_options.EnableCover) return;
             // Tokenless mode (default) never authenticates on the SYN: every new flow is pending and the first
             // payload classifies it as a record-look session or as cover. SYN/SYN-ACK stay identical either way.
+            if (CountPendingForAddressLocked(remote.Address) >= _options.MaxPendingPerIp)
+            {
+                Interlocked.Increment(ref _perIpLimitDrops);
+                return;
+            }
             if (_pending.Count >= _options.MaxCoverSessions) EvictOldestPendingLocked();
             _pending[key] = new PendingEntry
             {
@@ -365,6 +390,33 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
             if (_options.RequireAdmission) Interlocked.Increment(ref _coverHandshakes);
             SafeSend(synAck);
         }
+    }
+
+    private void PruneExpiredPendingLocked()
+    {
+        if (_pending.Count == 0) return;
+        long now = _options.TimeProvider.GetUtcNow().UtcTicks;
+        long timeout = _options.PendingFlowTimeout.Ticks;
+        List<FlowKey>? expired = null;
+        foreach (KeyValuePair<FlowKey, PendingEntry> item in _pending)
+        {
+            if (now - item.Value.LastActivityUtcTicks > timeout) (expired ??= []).Add(item.Key);
+        }
+        if (expired is null) return;
+        foreach (FlowKey expiredKey in expired)
+        {
+            if (_pending.Remove(expiredKey)) Interlocked.Increment(ref _expiredPendingFlows);
+        }
+    }
+
+    private int CountPendingForAddressLocked(IPAddress address)
+    {
+        int count = 0;
+        foreach (FlowKey pendingKey in _pending.Keys)
+        {
+            if (pendingKey.ClientAddress.Equals(address)) count++;
+        }
+        return count;
     }
 
     private void EvictOldestPendingLocked()

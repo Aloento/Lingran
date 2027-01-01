@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using Lingran.FastTcp;
+using Lingran.StreamCore;
 
 namespace Lingran.FastTcp.Appearance;
 
@@ -22,6 +23,14 @@ public sealed class FakeTcpAppearanceClientOptions
     public bool EnableTcpTimestamps { get; init; }
     public FakeTcpAppearanceOsTemplate OsTemplate { get; init; } = FakeTcpAppearanceOsTemplate.Linux;
     public int MtuBytes { get; init; } = FakeTcpTlsRecordLook.StandardMtuBytes;
+
+    /// <summary>Builds a StreamCore protocol config sized for this endpoint's record-look geometry (symbol 1408, or 1396 with TCP timestamps, at MTU 1500).</summary>
+    public ProtocolConfig CreateSessionProtocolConfig(Func<int, ProtocolConfig> build)
+    {
+        Validate();
+        return FakeTcpStreamCoreGeometry.CreateSessionProtocolConfig(build,
+            LocalAddress.AddressFamily == AddressFamily.InterNetworkV6, EnableTlsRecordLook, EnableTcpTimestamps, MtuBytes);
+    }
 
     internal void Validate()
     {

@@ -39,8 +39,18 @@ public sealed class FakeTcpStreamCoreServer : IAsyncDisposable
     private Exception? _lastHandshakeError;
 
     public FakeTcpStreamCoreServer(FakeTcpAppearanceServerOptions options, Action<byte[]> sendPacket,
-        StreamCoreHandshakeServerOptions? handshakeOptions = null)
+        StreamCoreHandshakeServerOptions? handshakeOptions = null, ProtocolConfig? protocolConfig = null)
     {
+        ArgumentNullException.ThrowIfNull(options);
+        if (protocolConfig is not null && options.EnableTlsRecordLook)
+        {
+            // Fast-fail before any handshake packet is accepted: a 1412-byte symbol would exceed the IPv6 MTU
+            // once the 5-byte TLS record header and IP/TCP headers are added.
+            FakeTcpStreamCoreGeometry.ValidateForRecordLook(protocolConfig,
+                options.ListenEndPoint.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6,
+                options.EnableTcpTimestamps, options.MtuBytes);
+        }
+        ProtocolConfig = protocolConfig;
         _pendingHandshakeTimeoutMs = (handshakeOptions ?? new StreamCoreHandshakeServerOptions()).PendingHandshakeTimeoutMs;
         _appearance = new FakeTcpAppearanceServer(options, sendPacket);
         _appearance.DataPacketInterceptor = InterceptDataPacket;
@@ -51,6 +61,8 @@ public sealed class FakeTcpStreamCoreServer : IAsyncDisposable
 
     public FakeTcpAppearanceServer Appearance => _appearance;
     public StreamCoreHandshakeServer HandshakeServer => _handshake;
+    /// <summary>Optional StreamCore protocol config validated against the record-look geometry at construction; pass it to the TLS session factory.</summary>
+    public ProtocolConfig? ProtocolConfig { get; }
     public long HandshakeDroppedDatagrams => Interlocked.Read(ref _handshakeDrops);
     /// <summary>Accept frames resent in response to duplicate valid-cookie Hello retransmissions while pending.</summary>
     public long HandshakeAcceptReplays => Interlocked.Read(ref _handshakeAcceptReplays);

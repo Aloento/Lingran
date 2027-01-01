@@ -188,6 +188,81 @@ public sealed class FakeTcpAppearanceActiveProbeTests
     }
 
     [Fact]
+    public void PendingCover_HasTtlAndPerIpLimit_AndLruCapacity()
+    {
+        byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
+        var time = new ManualTimeProvider();
+        var queue = new Queue<byte[]>();
+        var server = new FakeTcpAppearanceServer(new FakeTcpAppearanceServerOptions
+        {
+            ListenEndPoint = ServerV4, AdmissionKey = admissionKey, EnableCover = true, TimeProvider = time,
+            MaxCoverSessions = 4, MaxPendingPerIp = 2, PendingFlowTimeout = TimeSpan.FromSeconds(5),
+        }, queue.Enqueue);
+        IPAddress ipA = ClientV4, ipB = IPAddress.Parse("10.77.0.9"), ipC = IPAddress.Parse("10.77.0.10"), ipD = IPAddress.Parse("10.77.0.11");
+        server.ProcessIncomingPacket(StandardSyn(new IPEndPoint(ipA, 45710), ServerV4, 1));
+        server.ProcessIncomingPacket(StandardSyn(new IPEndPoint(ipA, 45711), ServerV4, 2));
+        Assert.Equal(2, server.PendingFlowCount);
+        Assert.Equal(2, queue.Count);
+        server.ProcessIncomingPacket(StandardSyn(new IPEndPoint(ipA, 45712), ServerV4, 3));
+        Assert.Equal(1, server.PerIpLimitDrops);
+        Assert.Equal(2, server.PendingFlowCount);
+        Assert.Equal(2, queue.Count);
+        server.ProcessIncomingPacket(StandardSyn(new IPEndPoint(ipB, 45713), ServerV4, 4));
+        server.ProcessIncomingPacket(StandardSyn(new IPEndPoint(ipC, 45714), ServerV4, 5));
+        Assert.Equal(4, server.PendingFlowCount);
+        Assert.Equal(4, queue.Count);
+        server.ProcessIncomingPacket(StandardSyn(new IPEndPoint(ipD, 45715), ServerV4, 6));
+        Assert.Equal(4, server.PendingFlowCount);
+        Assert.Equal(1, server.CoverEvictions);
+        Assert.Equal(5, queue.Count);
+        Assert.Equal(0, server.AcceptedSessions);
+        queue.Clear();
+        time.Advance(TimeSpan.FromSeconds(6));
+        byte[] get = "GET / HTTP/1.1\r\nHost: example.invalid\r\n\r\n"u8.ToArray();
+        server.ProcessIncomingPacket(BuildData(new IPEndPoint(ipA, 45711), 2, 3, get));
+        Assert.Equal(4, server.ExpiredPendingFlows);
+        Assert.Equal(0, server.PendingFlowCount);
+        Assert.Equal(1, server.UnknownResets);
+        Assert.Single(queue);
+        Assert.True(Parse(queue.Dequeue()).HasFlag(FastTcpFlags.Rst));
+        Assert.Equal(0, server.CoverResponses);
+        Assert.Equal(0, server.AcceptedSessions);
+    }
+    [Fact]
+    public async Task Geometry_FactorySelects1408Or1396_AndRejectsInvalidConfigsFast()
+    {
+        Assert.Equal(1408, FakeTcpStreamCoreGeometry.RecordLookSymbolBytes);
+        Assert.Equal(1396, FakeTcpStreamCoreGeometry.RecordLookSymbolBytesWithTimestamps);
+        Assert.Equal(1408, FakeTcpStreamCoreGeometry.GetAllowedSymbolBytes(isIpv6: true, tcpTimestamps: false, 1500, enableWireV3: true));
+        Assert.Equal(1396, FakeTcpStreamCoreGeometry.GetAllowedSymbolBytes(isIpv6: true, tcpTimestamps: true, 1500, enableWireV3: true));
+        Assert.Equal(1395, FakeTcpStreamCoreGeometry.GetAllowedSymbolBytes(isIpv6: true, tcpTimestamps: false, 1500, enableWireV3: false));
+        Assert.Equal(1383, FakeTcpStreamCoreGeometry.GetAllowedSymbolBytes(isIpv6: true, tcpTimestamps: true, 1500, enableWireV3: false));
+        Assert.Equal(1308, FakeTcpStreamCoreGeometry.GetAllowedSymbolBytes(isIpv6: true, tcpTimestamps: false, 1400, enableWireV3: true));
+        Assert.Equal(1408, FakeTcpStreamCoreGeometry.GetAllowedSymbolBytes(isIpv6: false, tcpTimestamps: false, 1500, enableWireV3: true));
+        Assert.Equal(1396, FakeTcpStreamCoreGeometry.GetAllowedSymbolBytes(isIpv6: false, tcpTimestamps: true, 1500, enableWireV3: true));
+        static ProtocolConfig Build(int symbolBytes) => new() { K = 16, SymbolBytes = symbolBytes, MtuBytes = 1500 };
+        ProtocolConfig config = FakeTcpStreamCoreGeometry.CreateSessionProtocolConfig(Build, isIpv6: true, recordLook: true, tcpTimestamps: false, 1500);
+        Assert.Equal(1408, config.SymbolBytes);
+        config.Validate();
+        ProtocolConfig timestampConfig = FakeTcpStreamCoreGeometry.CreateSessionProtocolConfig(Build, isIpv6: true, recordLook: true, tcpTimestamps: true, 1500);
+        Assert.Equal(1396, timestampConfig.SymbolBytes);
+        timestampConfig.Validate();
+        ProtocolConfig legacyConfig = FakeTcpStreamCoreGeometry.CreateSessionProtocolConfig(Build, isIpv6: true, recordLook: false, tcpTimestamps: false, 1500);
+        Assert.Equal(1412, legacyConfig.SymbolBytes);
+        Assert.Throws<ArgumentException>(() => FakeTcpStreamCoreGeometry.ValidateForRecordLook(new ProtocolConfig { K = 16, SymbolBytes = 1412, MtuBytes = 1500 }, isIpv6: true));
+        Assert.Throws<ArgumentException>(() => FakeTcpStreamCoreGeometry.ValidateForRecordLook(config, isIpv6: true, tcpTimestamps: true));
+        Assert.Throws<ArgumentException>(() => FakeTcpStreamCoreGeometry.CreateSessionProtocolConfig(_ => new ProtocolConfig { K = 16, SymbolBytes = 1412, MtuBytes = 1500 }, isIpv6: true, recordLook: true, tcpTimestamps: false, 1500));
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        var v6Options = new FakeTcpAppearanceServerOptions { ListenEndPoint = Server6, AdmissionKey = key, EnableTcpTimestamps = true };
+        Assert.Equal(1396, v6Options.CreateSessionProtocolConfig(Build).SymbolBytes);
+        var clientV6Options = new FakeTcpAppearanceClientOptions { LocalAddress = Client6.Address, ServerEndPoint = Server6, AdmissionKey = key, EnableTcpTimestamps = true };
+        Assert.Equal(1396, clientV6Options.CreateSessionProtocolConfig(Build).SymbolBytes);
+        var lookEnabled = new FakeTcpAppearanceServerOptions { ListenEndPoint = ServerV4, AdmissionKey = key };
+        Assert.Throws<ArgumentException>(() => new FakeTcpStreamCoreServer(lookEnabled, _ => { }, protocolConfig: new ProtocolConfig { K = 16, SymbolBytes = 1412, MtuBytes = 1500 }));
+        await using var validServer = new FakeTcpStreamCoreServer(lookEnabled, _ => { }, protocolConfig: config);
+        Assert.Same(config, validServer.ProtocolConfig);
+    }
+    [Fact]
     public void SynReplayGuard_BoundedLifetimeAndCapacity()
     {
         var time = new ManualTimeProvider();
@@ -594,11 +669,23 @@ public sealed class FakeTcpAppearanceActiveProbeTests
         using IssuedBearerToken issued = await tokens.IssueAsync("fake-tcp-v2-device", TimeSpan.FromMinutes(10));
         string token = issued.RevealSecret();
         byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
-        var protocol = new ProtocolConfig
+        var appearanceServerOptions = new FakeTcpAppearanceServerOptions
         {
-            K = 16, SymbolBytes = 1408, MtuBytes = 1500, AdaptiveMaxBaseParityRows = 8,
+            ListenEndPoint = ServerV4, AdmissionKey = admissionKey, EnableCover = true,
+        };
+        var appearanceClientOptions = new FakeTcpAppearanceClientOptions
+        {
+            LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = admissionKey,
+        };
+        ProtocolConfig BuildProtocol(int symbolBytes) => new()
+        {
+            K = 16, SymbolBytes = symbolBytes, MtuBytes = 1500, AdaptiveMaxBaseParityRows = 8,
             ReportIntervalMs = 5, InitialRateMbps = 50, TailFlushMs = 5,
         };
+        var protocol = appearanceServerOptions.CreateSessionProtocolConfig(BuildProtocol);
+        ProtocolConfig clientProtocol = appearanceClientOptions.CreateSessionProtocolConfig(BuildProtocol);
+        Assert.Equal(1408, protocol.SymbolBytes);
+        Assert.Equal(1408, clientProtocol.SymbolBytes);
         protocol.Validate();
         var wire = new AppearanceWirePump();
         int clientRecords = 0, serverRecords = 0, rawDataPayloads = 0;
@@ -611,19 +698,14 @@ public sealed class FakeTcpAppearanceActiveProbeTests
             if (!isRecord) { Interlocked.Increment(ref rawDataPayloads); return; }
             if (fromClient) Interlocked.Increment(ref clientRecords); else Interlocked.Increment(ref serverRecords);
         }
-        await using var server = new FakeTcpStreamCoreServer(new FakeTcpAppearanceServerOptions
-        {
-            ListenEndPoint = ServerV4, AdmissionKey = admissionKey, EnableCover = true,
-        }, wire.ServerSend);
-        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions
-        {
-            LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = admissionKey,
-        }, wire.ClientSend);
+        await using var server = new FakeTcpStreamCoreServer(appearanceServerOptions, wire.ServerSend, protocolConfig: protocol);
+        await using var client = new FakeTcpAppearanceClient(appearanceClientOptions, wire.ClientSend);
+        Assert.Same(protocol, server.ProtocolConfig);
         wire.DeliverToServer = raw => { Observe(raw.ToArray(), true); server.ProcessIncomingPacket(raw); };
         wire.DeliverToClient = raw => { Observe(raw.ToArray(), false); client.ProcessIncomingPacket(raw); };
         var clientOptions = new StreamCoreTlsClientOptions
         {
-            TargetHost = "localhost", TrustRoots = [pki.Root], BearerToken = token, ProtocolConfig = protocol,
+            TargetHost = "localhost", TrustRoots = [pki.Root], BearerToken = token, ProtocolConfig = clientProtocol,
             HandshakeTimeout = TimeSpan.FromSeconds(10), AdmissionTimeout = TimeSpan.FromSeconds(10),
         };
         var serverOptions = new StreamCoreTlsServerOptions
