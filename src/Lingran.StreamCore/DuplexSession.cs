@@ -653,11 +653,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             int length;
             try
             {
-                // The synchronous queue wait removes TCS/thread-pool wakeups on Linux (A1), where condition-variable
-                // wakeups are cheap. On Windows the Monitor.Wait wakeup latency is far worse than the async path's
-                // hot thread-pool continuation: the Windows product FairBench A cell dropped 77->50 Mbps and p95 rose
-                // 845->2200 ms when this path was enabled there, so keep the platform gate.
-                if (OperatingSystem.IsLinux() && _transport is IStreamCoreSyncReceiveTransport syncReceiveTransport)
+                if (_transport is IStreamCoreSyncReceiveTransport syncReceiveTransport)
                 {
                     length = syncReceiveTransport.Receive(_recvBuffer, _cts.Token);
                 }
