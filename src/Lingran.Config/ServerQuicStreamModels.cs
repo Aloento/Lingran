@@ -17,6 +17,15 @@ public enum QuicStreamProfile
 
     /// <summary>HTTP/3 exit profile layered on the public cover endpoint (ALPN <c>h3</c>, standard HTTP/3 requests).</summary>
     Http3Exit = 1,
+
+    /// <summary>
+    /// Explicit StreamCoreV1 carrier profile: one independent StreamCore transport session per
+    /// proxied TCP flow, carrying TLS 1.3 inside the StreamCore byte stream (ALPN
+    /// <c>ts1-streamcore/1</c>, TS1Q admission inside TLS; no mux, no HTTP/3 cover, and no QUIC
+    /// UDP exit, DATAGRAM, QUIC FEC or UDP FEC). The section keeps the existing
+    /// bind/port/token-store/allow/TLS-config requirements; UDP and FEC opt-ins are rejected.
+    /// </summary>
+    StreamCoreV1 = 2,
 }
 
 /// <summary>
@@ -69,12 +78,15 @@ public sealed record ServerQuicStreamConfig
     public ImmutableArray<ExitAllowRuleConfig> Allow { get; init; } = [];
 
     /// <summary>Optional UDP exit opt-in and independent authorization allowlist. Null leaves UDP disabled.</summary>
+    /// <remarks>Rejected under <see cref="QuicStreamProfile.Http3Exit"/> and <see cref="QuicStreamProfile.StreamCoreV1"/>.</remarks>
     public ServerQuicStreamUdpExitConfig? UdpExit { get; init; }
 
     /// <summary>Opt-in QUIC-FEC/1 tuning; disabled by default.</summary>
+    /// <remarks>Any non-default value or enablement is rejected under <see cref="QuicStreamProfile.StreamCoreV1"/>.</remarks>
     public QuicStreamFecConfig Fec { get; init; } = new();
 
     /// <summary>Opt-in QUIC-UDP-FEC/1 tuning; disabled by default.</summary>
+    /// <remarks>Any non-default value or enablement is rejected under <see cref="QuicStreamProfile.StreamCoreV1"/>.</remarks>
     public QuicStreamUdpFecConfig UdpFec { get; init; } = new();
 
     /// <summary>Per-stream QUIC receive window; power of two in 1..64 MiB. Defaults to 16 MiB.</summary>

@@ -45,6 +45,9 @@ public static class ServerHostCommandLine
         "A self-signed certificate requires acknowledgeRisk=true and reports HIGH RISK; it is for local development only.\n" +
         "When the server document contains quicStream, serve and check-config validate and use the\n" +
         "QUIC-STREAM/1 TLS 1.3 listener (ALPN ts1-quic-stream/1) beside the cover host.\n" +
+        "quicStream.profile=streamCoreV1 selects the explicit StreamCoreV1 carrier instead: one StreamCore+TLS 1.3\n" +
+        "session per proxied TCP flow over a shared UDP listener (ALPN ts1-streamcore/1, TS1Q inside TLS, existing\n" +
+        "TcpExit allow-list/connector; no mux, HTTP/3 cover, UDP exit, DATAGRAM or QUIC FEC; default stays legacyV0).\n" +
         "When it contains l3, they validate and use the explicit QUIC-L3/1 kernel gateway listener\n" +
         "(ALPN ts1-quic-l3/1) beside the cover host on Linux, macOS 14+ or Windows (with an operator-supplied pinned\n" +
         "WinDivert directory in l3.winDivertDllDirectory); unsupported platforms and missing supply fail closed.\n" +
@@ -264,13 +267,27 @@ public static class ServerHostCommandLine
 
         if (configuration.QuicStream is not null)
         {
-            QuicStreamConfiguredOptions thin = await QuicStreamServerConfiguration.CreateAsync(configuration, options, cancellationToken).ConfigureAwait(false);
-            if (!thin.Succeeded)
+            if (configuration.QuicStream.Profile == QuicStreamProfile.StreamCoreV1)
             {
-                WriteDiagnostics(error, thin.Diagnostics);
-                output.WriteLine("check-config: rejected");
-                Flush(output, error);
-                return 1;
+                StreamCoreConfiguredSettings streamCore = await StreamCoreServerConfiguration.CreateAsync(configuration, options, cancellationToken).ConfigureAwait(false);
+                if (!streamCore.Succeeded)
+                {
+                    WriteDiagnostics(error, streamCore.Diagnostics);
+                    output.WriteLine("check-config: rejected");
+                    Flush(output, error);
+                    return 1;
+                }
+            }
+            else
+            {
+                QuicStreamConfiguredOptions thin = await QuicStreamServerConfiguration.CreateAsync(configuration, options, cancellationToken).ConfigureAwait(false);
+                if (!thin.Succeeded)
+                {
+                    WriteDiagnostics(error, thin.Diagnostics);
+                    output.WriteLine("check-config: rejected");
+                    Flush(output, error);
+                    return 1;
+                }
             }
         }
         if (configuration.L3 is not null)
@@ -305,6 +322,18 @@ public static class ServerHostCommandLine
 
     private static void WriteThinCheckLines(TextWriter output, ServerQuicStreamConfig configured, ServerHostOptions options)
     {
+        if (configured.Profile == QuicStreamProfile.StreamCoreV1)
+        {
+            output.WriteLine("profile: streamCoreV1");
+            output.WriteLine("carrier: " + StreamCoreServerConfiguration.CarrierName);
+            output.WriteLine("streamcore: bind=" + SingleLine(configured.Bind) +
+                " port=" + configured.Port.ToString(CultureInfo.InvariantCulture) +
+                " alpn=" + StreamCoreServerConfiguration.AlpnText +
+                " tls=TLS 1.3" +
+                " allowRules=" + configured.Allow.Length.ToString(CultureInfo.InvariantCulture) +
+                " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture));
+            return;
+        }
         bool http3 = configured.Profile == QuicStreamProfile.Http3Exit;
         if (http3) output.WriteLine("profile: http3Exit");
         output.WriteLine("carrier: " + QuicStreamServerConfiguration.CarrierName);
@@ -337,6 +366,8 @@ public static class ServerHostCommandLine
     {
         if (configuration.QuicStream is not null)
         {
+            if (configuration.QuicStream.Profile == QuicStreamProfile.StreamCoreV1)
+                return await RunServeStreamCoreAsync(configuration, options, output, error, cancellationToken).ConfigureAwait(false);
             return await RunServeThinAsync(configuration, options, output, error, cancellationToken).ConfigureAwait(false);
         }
         if (configuration.L3 is not null)
@@ -498,6 +529,103 @@ public static class ServerHostCommandLine
         {
             var diagnostic = new HostDiagnostic(HostErrorCodes.StopFailed, "$.quicStream",
                 "The QUIC-STREAM/1 server could not be stopped (" + exception.GetType().Name + ").");
+            WriteDiagnostics(error, [diagnostic]);
+            Flush(output, error);
+            return 1;
+        }
+
+        output.WriteLine("serve: stopped");
+        Flush(output, error);
+        return 0;
+    }
+
+    private static async Task<int> RunServeStreamCoreAsync(
+        ServerConfig configuration, ServerHostOptions options, TextWriter output, TextWriter error, CancellationToken cancellationToken)
+    {
+        StreamCoreConfiguredSettings configured = await StreamCoreServerConfiguration.CreateAsync(configuration, options, cancellationToken).ConfigureAwait(false);
+        if (!configured.Succeeded)
+        {
+            WriteDiagnostics(error, configured.Diagnostics);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+
+        StreamCoreServerHost host;
+        try
+        {
+            host = await StreamCoreServerHost.StartAsync(configuration, options, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ServerHostStartException exception)
+        {
+            WriteDiagnostics(error, [exception.Diagnostic]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+        catch (ArgumentException)
+        {
+            WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream",
+                "The StreamCoreV1 listener options were rejected; no listener was started.")]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+        catch (InvalidOperationException)
+        {
+            WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamStartFailed, "$",
+                "The StreamCoreV1 server host could not be composed; no thin listener was started.")]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+        catch (System.Net.Sockets.SocketException)
+        {
+            WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamStartFailed, "$.quicStream",
+                "The StreamCoreV1 shared UDP listener could not be bound; no thin listener was started.")]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+
+        await using StreamCoreServerHost ownedHost = host;
+        var status = host.Host.GetStatus();
+        output.WriteLine("serve: listening");
+        foreach (var listener in status.Listeners)
+        {
+            output.WriteLine("listener: id=" + listener.Id + " address=" + listener.ListenAddress +
+                " port=" + listener.ListenPort.ToString(CultureInfo.InvariantCulture) +
+                " http=" + string.Join(",", listener.HttpProtocols));
+        }
+        output.WriteLine("carrier: " + StreamCoreServerConfiguration.CarrierName);
+        output.WriteLine("profile: streamCoreV1");
+        output.WriteLine("streamcore: address=" + SingleLine(host.TunnelEndpoint.Address.ToString()) +
+            " port=" + host.TunnelEndpoint.Port.ToString(CultureInfo.InvariantCulture) +
+            " alpn=" + StreamCoreServerConfiguration.AlpnText + " tls=TLS 1.3");
+        output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
+        output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());
+        WriteCertificateLine(output, status.Certificate, status.AntiDetectionEligible);
+        foreach (var warning in status.Warnings) output.WriteLine("warning: " + SingleLine(warning));
+        Flush(output, error);
+
+        try
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            output.WriteLine("serve: stopping");
+            Flush(output, error);
+        }
+
+        try
+        {
+            await host.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            var diagnostic = new HostDiagnostic(HostErrorCodes.StopFailed, "$.quicStream",
+                "The StreamCoreV1 server could not be stopped (" + exception.GetType().Name + ").");
             WriteDiagnostics(error, [diagnostic]);
             Flush(output, error);
             return 1;

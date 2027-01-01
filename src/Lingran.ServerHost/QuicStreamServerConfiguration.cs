@@ -38,6 +38,11 @@ internal static class QuicStreamServerConfiguration
         }
 
 
+        if (configured.Profile == QuicStreamProfile.StreamCoreV1)
+        {
+            return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.profile",
+                "The streamCoreV1 profile is not served by the QUIC-STREAM/1 MsQuic host; use StreamCoreServerHost.")]);
+        }
         if (options.AllowTls12Compatibility)
         {
             return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamTls12Conflict, "$.quicStream",

@@ -23,6 +23,7 @@ Lingran 把回环 HTTP/SOCKS5 代理上被允许的流，经 QUIC v1 与 TLS 1.3
 | 功能 | 状态 | 说明 |
 | :--- | :--- | :--- |
 | **QUIC-STREAM/1 TCP 出口** | 已接入；默认 | QUIC v1 + TLS 1.3、ALPN `ts1-quic-stream/1`、bearer 准入、每条客户端流承载一条 TCP 流、禁用 0-RTT。CLI、ServerHost 与 Desktop 预览均支持。 |
+| **StreamCoreV1 载体** | 显式启用；默认关闭 | 在 ServerHost 与 CLI/ClientHost 组合中设置 `quicStream.profile: streamCoreV1`：一个共享 UDP 监听器加严格 demux，每条 TCP 流对应一条 TLS 1.3 + StreamCore 会话（ALPN `ts1-streamcore/1`，TS1Q 准入位于 TLS 内），随后复用现有 TcpExit 允许列表与连接器。无 mux、UDP 出口、DATAGRAM、QUIC-FEC/1、HTTP/3 cover 或回退。需要平台支持 TLS 1.3（Windows 10 Schannel 无法协商 TLS 1.3）。本地 Windows 10 验证覆盖 Config、ServerHost/CLI/ClientHost 组合测试，以及经仅测试用会话接缝、走真实 StreamCore cookie 握手与共享监听器 demux 的环回中继；真实 TLS 1.3 + TS1Q 环回测试按平台跳过，因此不声明客户端 `run` 经 TLS 的端到端已验证。不声明性能或抗检测优势。 |
 | **UDP DATAGRAM** | 两端显式启用；仅 LegacyV0 | 尽力而为：不保证排序、重传、去重、FEC、分片或可靠回退。需要客户端 `quicStream.enableDatagrams` 与服务端 `quicStream.udpExit.allow`。Desktop 不支持。Linux 高吞吐使用需要操作者设置 `net.core.rmem_max >= 32 MiB`。 |
 | **QUIC-FEC/1 TCP 配置** | 两端显式启用；默认关闭；仅 CLI 与 ServerHost | 面向 TCP 出口的独立 ALPN `ts1-quic-fec/1`。基于 RFC 9221 DATAGRAM 的系统 Cauchy Reed-Solomon，并带可靠的、受 credit 限制的控制流。UDP CDF 未实现且失败关闭。见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。 |
 | **QUIC-UDP-FEC/1（M2）** | 实验性；两端显式启用；默认关闭；仅 CLI 与 ServerHost | 仅 UDP 的 ALPN `ts1-quic-udp-fec/1`。启用后默认为 `mode=both` 与 `maxOverheadRatio=1.25`：`tail` 重复符合条件的小数据报；`block`/`both` 增加有界自适应 Cauchy 校验与按桶计费的接收内存账本。完整 k=64 块在字节精确设计点上可在 0%–40% 丢包范围内达到 0.002 残差目标（这是二项分布设计计算，不是实测保证）；部分块与估计误差下仍为尽力而为。尚无重传或每 flow 报告；不声明 benchmark 结论。见 [QUIC-UDP-FEC/1](docs/zh-CN/quic-udp-fec.md)。 |

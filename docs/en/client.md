@@ -73,6 +73,7 @@ SOCKS5 UDP ASSOCIATE is advertised only when the client sets `quicStream.enableD
 | :--- | :--- |
 | `legacyV0` (default) | The server `quicStream` UDP endpoint, for example `https://edge.example.com:8443/`. It is not the cover TCP port. |
 | `http3Exit` | The public cover endpoint on the shared TCP/UDP port, for example `https://edge.example.com/`. |
+| `streamCoreV1` | The server `quicStream` shared UDP listener endpoint, for example `https://edge.example.com:8443/`. Only host and port are used; there is no path, query, userinfo or fragment. |
 | `l3` | The server `l3.port` endpoint, for example `https://edge.example.com:9443/`. |
 
 The CLI supports `environment` and `file` credential references. `kind: "file"` requires `--secret-file-root <dir>`; the named file must be a single owner-only file of at most 4096 bytes under that root. The `store` kind is not supported by the CLI. Never put a raw token in the configuration.
@@ -182,7 +183,7 @@ Custom DNS example using IP-literal upstreams. Pass a separate PEM trust bundle 
 
 | Field | Default | Rules |
 | :--- | :--- | :--- |
-| `profile` | `legacyV0` | `legacyV0` or `http3Exit`. Must match the server profile; there is no fallback. |
+| `profile` | `legacyV0` | `legacyV0`, `http3Exit` or `streamCoreV1`. Must match the server profile; there is no fallback. |
 | `lookProfile` | omitted | `u2Look` is accepted only with `profile: http3Exit`. It selects the managed client-only look stack with no silent fallback, fixes receive-window, buffer, and connection-window values, allows only `cubic`, and rejects `enableDatagrams`. Loopback throughput remains about 2× slower than native MsQuic on large transfers; anti-detection qualification has not passed. |
 | `enableDatagrams` | `false` | Enables client DATAGRAM negotiation for the LegacyV0 UDP exit and is required when `fec.enabled` or `udpFec.enabled` is true. UDP still needs server `udpExit.allow`. Rejected with `http3Exit`. |
 | `fec` | omitted; `enabled: false` | QUIC-FEC/1 TCP profile. `enabled: true` requires `enableDatagrams: true` and a server with `fec.enabled: true`. `tcpFec` must stay `true` and `udpFec` must stay `false`. Client-only `allowPlainFallback` retries plain v1 only when the server refuses the FEC ALPN before bearer. Tuning: [QUIC-FEC/1](quic-fec.md). |
@@ -191,6 +192,8 @@ Custom DNS example using IP-literal upstreams. Pass a separate PEM trust bundle 
 | `streamReceiveBufferBytes` | 65536 | 4 KiB to 1 MiB. |
 | `connectionFlowControlWindowBytes` | 67108864 | Power of two from 4 KiB to 256 MiB; at least the stream window. |
 | `congestionControl` | `cubic` | `cubic` or `bbr`. |
+
+`streamCoreV1` requires `--trust-root <file>` with explicit PEM anchors, an HTTPS node endpoint and a valid `serverName` (defaults to the endpoint host). The CLI composes `StreamCoreClientHostComposer` per plan node; each TCP exit flow opens a fresh connected UDP socket and one StreamCore + TLS 1.3 + TS1Q session (ALPN `ts1-streamcore/1`) to the selected server address, then sends the existing TcpExit open header. It rejects `lookProfile`, `enableDatagrams`, `fec`, `udpFec` and any QUIC-FEC CLI override. Runtime requires a TLS 1.3-capable platform provider; Windows 10 Schannel cannot negotiate TLS 1.3, so client `run` over TLS is not verified there (offline composition, credential checks and endpoint resolution are).
 
 See [Protocols and modes](protocols.md) for profile behavior. `run` and `check-config` accept `--quic-fec`/`--no-quic-fec`, `--quic-udp-fec`/`--no-quic-udp-fec`, and their tuning flags to override `quicStream.fec` and `quicStream.udpFec` for that run. Unknown or unsupported FEC switches fail closed. No throughput or anti-detection superiority is claimed.
 

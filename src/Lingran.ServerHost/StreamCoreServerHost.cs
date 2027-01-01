@@ -1,0 +1,695 @@
+using System.Buffers;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Runtime.ExceptionServices;
+using System.Security.Cryptography.X509Certificates;
+using Lingran.Auth;
+using Lingran.Config;
+using Lingran.Cover;
+using Lingran.Cover.Certificates;
+using Lingran.Exit;
+using Lingran.StreamCore;
+using Lingran.StreamCore.Carrier;
+using Lingran.StreamCore.Security;
+using ServerHostType = Lingran.ServerHost.ServerHost;
+
+namespace Lingran.ServerHost;
+
+/// <summary>Host-owned view of one authenticated per-flow StreamCore session (TLS in production, in-process in tests).</summary>
+internal interface IStreamCoreHostSession : IAsyncDisposable
+{
+    ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default);
+    ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default);
+    ValueTask FlushAsync(CancellationToken cancellationToken = default);
+    ValueTask CompleteWritingAsync(CancellationToken cancellationToken = default);
+}
+
+internal sealed class StreamCoreTlsHostSession : IStreamCoreHostSession
+{
+    private readonly StreamCoreTlsSession _session;
+
+    internal StreamCoreTlsHostSession(StreamCoreTlsSession session) => _session = session;
+
+    public ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        => _session.ReadAsync(buffer, cancellationToken);
+
+    public ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        => _session.WriteAsync(buffer, cancellationToken);
+
+    public async ValueTask FlushAsync(CancellationToken cancellationToken = default)
+        => await _session.FlushAsync(cancellationToken).ConfigureAwait(false);
+
+    public async ValueTask CompleteWritingAsync(CancellationToken cancellationToken = default)
+        => await _session.CompleteWritingAsync(cancellationToken).ConfigureAwait(false);
+
+    public ValueTask DisposeAsync() => _session.DisposeAsync();
+}
+
+/// <summary>One cloned cover-server certificate plus its supplied chain and handshake context, owned until disposed.</summary>
+internal sealed class StreamCoreServerCertificate : IDisposable
+{
+    private readonly X509Certificate2 _certificate;
+    private readonly IReadOnlyList<X509Certificate2> _chain;
+
+    internal StreamCoreServerCertificate(X509Certificate2 certificate, IReadOnlyList<X509Certificate2> chain,
+        SslStreamCertificateContext context, string fingerprint)
+    {
+        _certificate = certificate;
+        _chain = chain;
+        Context = context;
+        Fingerprint = fingerprint;
+    }
+
+    internal X509Certificate2 Certificate => _certificate;
+    internal SslStreamCertificateContext Context { get; }
+    internal string Fingerprint { get; }
+
+    public void Dispose()
+    {
+        try { _certificate.Dispose(); } catch (Exception) { }
+        foreach (X509Certificate2 item in _chain)
+        {
+            try { item.Dispose(); } catch (Exception) { }
+        }
+    }
+}
+
+/// <summary>
+/// Lazily clones the cover host's current certificate snapshot for new StreamCore sessions. An unchanged
+/// snapshot adds no per-session chain-building work; retired clones stay alive until the listener is disposed
+/// so an in-flight TLS handshake never observes a disposed certificate. A cover certificate reload is visible
+/// to subsequent StreamCore sessions without restarting the listener; established sessions keep their leaf.
+/// </summary>
+internal sealed class StreamCoreCoverCertificateSource : IAsyncDisposable
+{
+    private readonly CoverServer _coverServer;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly List<StreamCoreServerCertificate> _owned = [];
+    private StreamCoreServerCertificate? _current;
+    private bool _disposed;
+
+    internal StreamCoreCoverCertificateSource(CoverServer coverServer) => _coverServer = coverServer;
+
+    internal string? CurrentFingerprint =>
+        _coverServer.CurrentCertificateSnapshot?.Sha256Fingerprint ?? Volatile.Read(ref _current)?.Fingerprint;
+
+    internal async ValueTask<StreamCoreServerCertificate> GetCurrentAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            CertificateSnapshot? snapshot = _coverServer.CurrentCertificateSnapshot;
+            if (snapshot is null)
+            {
+                return _current ?? throw new InvalidOperationException(
+                    "The cover host has no current server certificate to use for the StreamCoreV1 listener.");
+            }
+            if (_current is not null
+                && string.Equals(_current.Fingerprint, snapshot.Sha256Fingerprint, StringComparison.OrdinalIgnoreCase))
+            {
+                return _current;
+            }
+            if (!_coverServer.TryCopyCurrentServerCertificate(out X509Certificate2? leaf,
+                    out IReadOnlyList<X509Certificate2> chain, out SslStreamCertificateContext? context)
+                || leaf is null || context is null)
+            {
+                return _current ?? throw new InvalidOperationException(
+                    "The cover host has no current server certificate to use for the StreamCoreV1 listener.");
+            }
+            StreamCoreServerCertificate candidate;
+            try
+            {
+                candidate = new StreamCoreServerCertificate(leaf, chain, context, snapshot.Sha256Fingerprint);
+            }
+            catch
+            {
+                leaf.Dispose();
+                foreach (X509Certificate2 item in chain) item.Dispose();
+                throw;
+            }
+            if (_current is not null && string.Equals(_current.Fingerprint, candidate.Fingerprint, StringComparison.Ordinal))
+            {
+                candidate.Dispose();
+                return _current;
+            }
+            _owned.Add(candidate);
+            _current = candidate;
+            return candidate;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_disposed) return;
+            _disposed = true;
+            Interlocked.Exchange(ref _current, null);
+            foreach (StreamCoreServerCertificate item in _owned)
+            {
+                try { item.Dispose(); } catch (Exception) { }
+            }
+            _owned.Clear();
+        }
+        finally
+        {
+            _gate.Release();
+            _gate.Dispose();
+        }
+    }
+}
+
+/// <summary>
+/// Explicit opt-in host composition of the real <see cref="ServerHostType"/> with a shared-UDP StreamCoreV1 TCP-exit
+/// listener (ALPN <c>ts1-streamcore/1</c>, TLS 1.3 with TS1Q admission inside TLS). The listener is separate from
+/// the cover HTTPS endpoint: it has no HTTP/3 cover, no mux, no UDP exit, DATAGRAM, QUIC-FEC/1 or QUIC-UDP-FEC/1,
+/// and starts only when this wrapper is constructed. Each admitted StreamCore session maps to exactly one proxied
+/// TCP flow using the existing TcpExit protocol, bearer authentication, destination allow-list and TCP connector.
+/// The default is off: nothing in the ordinary server host starts this listener.
+/// </summary>
+public sealed class StreamCoreServerHost : IAsyncDisposable
+{
+    private readonly StreamCoreCoverCertificateSource _certificateSource;
+    private readonly CancellationTokenSource _stopCts = new();
+    private readonly Task _runTask;
+    private int _disposed;
+
+    private StreamCoreServerHost(
+        ServerHostType host, StreamCoreUdpServer udpServer, StreamCoreCoverCertificateSource certificateSource)
+    {
+        Host = host;
+        UdpServer = udpServer;
+        _certificateSource = certificateSource;
+        _runTask = udpServer.RunAsync(_stopCts.Token);
+    }
+
+    /// <summary>The real cover-composed server host started by <see cref="StartAsync"/>.</summary>
+    public ServerHostType Host { get; }
+
+    /// <summary>The shared-socket StreamCore UDP listener owned by this host.</summary>
+    public StreamCoreUdpServer UdpServer { get; }
+
+    /// <summary>The actual bound StreamCore UDP endpoint.</summary>
+    public IPEndPoint TunnelEndpoint => UdpServer.LocalEndPoint;
+
+    /// <summary>Lowercase SHA-256 fingerprint of the certificate currently selected for new StreamCore handshakes.</summary>
+    public string? CurrentCertificateFingerprint =>
+        _certificateSource.CurrentFingerprint ?? Host.CoverServer.CurrentCertificateSnapshot?.Sha256Fingerprint;
+
+    /// <summary>Reloads the cover host certificate; the next StreamCore session uses the same new certificate.</summary>
+    public Task<CertificateStatus> ReloadCertificateAsync(CancellationToken cancellationToken = default)
+        => Host.ReloadCertificateAsync(cancellationToken);
+
+    /// <summary>Engine-owned shared-listener and per-session counters for diagnostics and tests.</summary>
+    public StreamCoreUdpServerStats GetStats() => UdpServer.GetStats();
+
+    /// <summary>
+    /// Validates the explicit streamCoreV1 configuration (token store, bind, port, flow limit, rejected
+    /// QUIC-only opt-ins), starts the cover host, clones its current certificate snapshot and starts the
+    /// shared UDP listener. A failure cleans up both.
+    /// </summary>
+    public static async Task<StreamCoreServerHost> StartAsync(
+        ServerConfig configuration, ServerHostOptions? hostOptions = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        hostOptions ??= new ServerHostOptions();
+        if (configuration.QuicStream is not { Profile: QuicStreamProfile.StreamCoreV1 })
+        {
+            throw new ArgumentException("The server configuration must contain a quicStream section with profile streamCoreV1.",
+                nameof(configuration));
+        }
+        StreamCoreConfiguredSettings mapped = await StreamCoreServerConfiguration.CreateAsync(
+            configuration, hostOptions, cancellationToken).ConfigureAwait(false);
+        if (!mapped.Succeeded)
+        {
+            throw new InvalidOperationException("The StreamCoreV1 server configuration was rejected: "
+                + string.Join(" | ", mapped.Diagnostics.Select(static d => d.Code + ": " + d.Message)));
+        }
+        StreamCoreServerSettings settings = mapped.Settings!;
+
+        ServerHostCreateResult result = await ServerHostType.CreateAsync(configuration, hostOptions, cancellationToken).ConfigureAwait(false);
+        if (!result.Succeeded)
+        {
+            throw new InvalidOperationException("The ServerHost configuration was rejected: "
+                + string.Join(" | ", result.Diagnostics.Select(static d => d.Code + ": " + d.Message)));
+        }
+
+        ServerHostType host = result.Host!;
+        StreamCoreCoverCertificateSource? certificateSource = null;
+        StreamCoreUdpServer? udpServer = null;
+        try
+        {
+            await host.StartAsync(cancellationToken).ConfigureAwait(false);
+            certificateSource = new StreamCoreCoverCertificateSource(host.CoverServer);
+            _ = await certificateSource.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+            var processor = new SessionProcessor(settings, certificateSource, hostOptions.StreamCoreSessionFactory);
+            udpServer = new StreamCoreUdpServer(new StreamCoreUdpServerOptions
+            {
+                BindAddress = settings.BindAddress,
+                Port = settings.Port,
+                MaxSessions = settings.MaxConcurrentFlows,
+                MaxPendingSessions = Math.Min(1024, Math.Max(64, settings.MaxConcurrentFlows)),
+                MaxSessionsPerIp = settings.MaxConcurrentFlows,
+                MaxPendingPerIp = Math.Min(1024, Math.Max(16, settings.MaxConcurrentFlows)),
+                SessionHandler = processor.HandleAsync,
+            });
+            return new StreamCoreServerHost(host, udpServer, certificateSource);
+        }
+        catch
+        {
+            if (udpServer is not null)
+            {
+                try { await udpServer.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+            if (certificateSource is not null)
+            {
+                try { await certificateSource.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+            try { await host.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            throw;
+        }
+    }
+
+    /// <summary>Stops and disposes the shared UDP listener, releases certificate clones, then disposes the cover host.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        var failures = new List<Exception>(4);
+        try { await _stopCts.CancelAsync().ConfigureAwait(false); } catch (Exception) { }
+        try { await UdpServer.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
+        try { await _runTask.ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { failures.Add(ex); }
+        try { await _certificateSource.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
+        try { await Host.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
+        try { _stopCts.Dispose(); } catch (Exception) { }
+        if (failures.Count == 1) ExceptionDispatchInfo.Capture(failures[0]).Throw();
+        if (failures.Count > 1) throw new AggregateException("Disposing the StreamCoreV1 server host failed.", failures);
+    }
+
+    private sealed class SessionProcessor
+    {
+        private readonly StreamCoreServerSettings _settings;
+        private readonly StreamCoreCoverCertificateSource _certificateSource;
+        private readonly Func<IStreamCoreDatagramTransport, StreamCoreSessionContext, IPEndPoint, CancellationToken, ValueTask<IStreamCoreHostSession>>? _sessionFactory;
+        private long _nextFlowId;
+
+        internal SessionProcessor(
+            StreamCoreServerSettings settings, StreamCoreCoverCertificateSource certificateSource,
+            Func<IStreamCoreDatagramTransport, StreamCoreSessionContext, IPEndPoint, CancellationToken, ValueTask<IStreamCoreHostSession>>? sessionFactory)
+        {
+            _settings = settings;
+            _certificateSource = certificateSource;
+            _sessionFactory = sessionFactory;
+        }
+
+        internal async Task HandleAsync(
+            IStreamCoreDatagramTransport transport, StreamCoreSessionContext context,
+            IPEndPoint remoteEndPoint, CancellationToken cancellationToken)
+        {
+            IStreamCoreHostSession? session = null;
+            try
+            {
+                if (_sessionFactory is not null)
+                {
+                    session = await _sessionFactory(transport, context, remoteEndPoint, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    StreamCoreServerCertificate certificate = await _certificateSource
+                        .GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+                    var tlsOptions = new StreamCoreTlsServerOptions
+                    {
+                        ServerCertificate = certificate.Certificate,
+                        ServerCertificateContext = certificate.Context,
+                        Authenticator = _settings.Authenticator,
+                        HandshakeTimeout = _settings.HandshakeTimeout,
+                        AdmissionTimeout = _settings.AdmissionTimeout,
+                    };
+                    StreamCoreTlsSession tlsSession = await StreamCoreTlsSecurity.CreateServerAsync(
+                        transport, context, tlsOptions, cancellationToken).ConfigureAwait(false);
+                    session = new StreamCoreTlsHostSession(tlsSession);
+                }
+                await ServeSessionAsync(session, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+            catch (StreamCoreTlsException)
+            {
+                // Classified StreamCore/TLS/TS1Q failure. CreateServerAsync already owns or disposed the transport;
+                // no plaintext, TLS 1.2 or unauthenticated TcpExit path exists.
+            }
+            catch (Exception)
+            {
+                // A failed session never falls back or tears down the shared listener.
+            }
+            finally
+            {
+                if (session is not null)
+                {
+                    try { await session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                }
+                else
+                {
+                    try { await transport.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                }
+            }
+        }
+
+        private async Task ServeSessionAsync(IStreamCoreHostSession session, CancellationToken cancellationToken)
+        {
+            byte[] header = new byte[TcpExitProtocol.MaxRequestLength];
+            TcpExitRequest? request;
+            using (var requestCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                requestCts.CancelAfter(_settings.RequestTimeout);
+                try
+                {
+                    request = await ReadOpenHeaderAsync(session, header, requestCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (Exception)
+                {
+                    request = null;
+                }
+            }
+            if (request is null)
+            {
+                await WriteStatusAsync(session, TcpExitStatus.InvalidRequest, completeWriting: true, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            long flowId = Interlocked.Increment(ref _nextFlowId);
+            bool allowed;
+            try
+            {
+                allowed = await _settings.Authorizer.AuthorizeAsync(
+                    new TcpExitAuthorizationContext(unchecked((uint)flowId), request), cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception)
+            {
+                allowed = false;
+            }
+            if (!allowed)
+            {
+                await WriteStatusAsync(session, TcpExitStatus.Denied, completeWriting: true, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            ITcpExitConnection? exitConnection = null;
+            TcpExitStatus status = TcpExitStatus.ConnectFailed;
+            try
+            {
+                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                connectCts.CancelAfter(_settings.ConnectTimeout);
+                exitConnection = await _settings.Connector.ConnectAsync(request, connectCts.Token).ConfigureAwait(false);
+                status = exitConnection is null ? TcpExitStatus.ConnectFailed : TcpExitStatus.Success;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (OperationCanceledException)
+            {
+                status = TcpExitStatus.Timeout;
+            }
+            catch (SocketException exception)
+            {
+                status = MapSocketFailure(exception.SocketErrorCode);
+            }
+            catch (Exception)
+            {
+                status = TcpExitStatus.ConnectFailed;
+            }
+            if (status != TcpExitStatus.Success || exitConnection is null)
+            {
+                if (exitConnection is not null)
+                {
+                    try { await exitConnection.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                    exitConnection = null;
+                }
+                await WriteStatusAsync(session, status, completeWriting: true, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            try
+            {
+                if (!await WriteStatusAsync(session, TcpExitStatus.Success, completeWriting: false, cancellationToken).ConfigureAwait(false))
+                    return;
+                await RelayAsync(session, exitConnection, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (exitConnection is not null)
+                {
+                    try { await exitConnection.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                }
+            }
+        }
+
+        private static async ValueTask<TcpExitRequest?> ReadOpenHeaderAsync(
+            IStreamCoreHostSession session, byte[] header, CancellationToken cancellationToken)
+        {
+            if (!await ReadExactlyAsync(session, header.AsMemory(0, TcpExitProtocol.RequestPrefixLength), cancellationToken).ConfigureAwait(false))
+                return null;
+            if (!TcpExitProtocol.TryDecodeRequest(
+                    header.AsSpan(0, TcpExitProtocol.RequestPrefixLength), out _, out TcpExitProtocolError error)
+                && error != TcpExitProtocolError.Truncated)
+            {
+                return null;
+            }
+            int totalLength = header[2] == 4 ? TcpExitProtocol.MinRequestLength : TcpExitProtocol.MaxRequestLength;
+            if (!await ReadExactlyAsync(session,
+                    header.AsMemory(TcpExitProtocol.RequestPrefixLength, totalLength - TcpExitProtocol.RequestPrefixLength),
+                    cancellationToken).ConfigureAwait(false))
+                return null;
+            return TcpExitProtocol.TryDecodeRequest(header.AsSpan(0, totalLength), out TcpExitRequest? request, out _)
+                && request is not null ? request : null;
+        }
+
+        private static async ValueTask<bool> ReadExactlyAsync(
+            IStreamCoreHostSession session, Memory<byte> buffer, CancellationToken cancellationToken)
+        {
+            int offset = 0;
+            while (offset < buffer.Length)
+            {
+                int read = await session.ReadAsync(buffer[offset..], cancellationToken).ConfigureAwait(false);
+                if (read <= 0) return false;
+                offset += read;
+            }
+            return true;
+        }
+
+        private static async ValueTask<bool> WriteStatusAsync(
+            IStreamCoreHostSession session, TcpExitStatus status, bool completeWriting, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await session.WriteAsync(TcpExitProtocol.EncodeResponse(status), cancellationToken).ConfigureAwait(false);
+                await session.FlushAsync(cancellationToken).ConfigureAwait(false);
+                if (completeWriting)
+                    await session.CompleteWritingAsync(cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return false;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private async Task RelayAsync(IStreamCoreHostSession session, ITcpExitConnection exitConnection, CancellationToken cancellationToken)
+        {
+            using var relayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var failure = new RelayFailure();
+            Task toExit = PumpSessionToExitAsync(session, exitConnection, relayCts, failure);
+            Task toClient = PumpExitToSessionAsync(exitConnection, session, relayCts, failure);
+            await Task.WhenAll(toExit, toClient).ConfigureAwait(false);
+            if (Volatile.Read(ref failure.ExitIoError) != 0)
+                throw new IOException("The TCP exit connection failed during the StreamCoreV1 relay.");
+        }
+
+        private async Task PumpSessionToExitAsync(
+            IStreamCoreHostSession session, ITcpExitConnection exitConnection,
+            CancellationTokenSource relayCts, RelayFailure failure)
+        {
+            int bufferSize = _settings.StreamBufferSize;
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
+            try
+            {
+                while (!relayCts.IsCancellationRequested)
+                {
+                    int read;
+                    try
+                    {
+                        read = await session.ReadAsync(buffer.AsMemory(0, bufferSize), relayCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    catch (Exception)
+                    {
+                        // A failed or aborted StreamCore session is a client-side end, never an exit I/O error.
+                        await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                        return;
+                    }
+                    if (read == 0)
+                    {
+                        try
+                        {
+                            await exitConnection.CompleteWritesAsync(relayCts.Token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                        }
+                        catch (Exception)
+                        {
+                            Volatile.Write(ref failure.ExitIoError, 1);
+                            await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                        }
+                        return;
+                    }
+                    int offset = 0;
+                    while (offset < read)
+                    {
+                        int written;
+                        try
+                        {
+                            written = await exitConnection.WriteAsync(buffer.AsMemory(offset, read - offset), relayCts.Token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            return;
+                        }
+                        catch (Exception)
+                        {
+                            Volatile.Write(ref failure.ExitIoError, 1);
+                            await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                            return;
+                        }
+                        if (written <= 0)
+                        {
+                            Volatile.Write(ref failure.ExitIoError, 1);
+                            await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                            return;
+                        }
+                        offset += written;
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
+
+        private async Task PumpExitToSessionAsync(
+            ITcpExitConnection exitConnection, IStreamCoreHostSession session,
+            CancellationTokenSource relayCts, RelayFailure failure)
+        {
+            int bufferSize = _settings.StreamBufferSize;
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
+            try
+            {
+                while (!relayCts.IsCancellationRequested)
+                {
+                    int read;
+                    try
+                    {
+                        read = await exitConnection.ReadAsync(buffer.AsMemory(0, bufferSize), relayCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    catch (Exception)
+                    {
+                        if (!relayCts.IsCancellationRequested)
+                        {
+                            Volatile.Write(ref failure.ExitIoError, 1);
+                            await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                        }
+                        return;
+                    }
+                    if (read == 0)
+                    {
+                        try
+                        {
+                            await session.CompleteWritingAsync(relayCts.Token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                        }
+                        catch (Exception)
+                        {
+                            if (!relayCts.IsCancellationRequested)
+                            {
+                                Volatile.Write(ref failure.ExitIoError, 1);
+                                await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                            }
+                        }
+                        return;
+                    }
+                    try
+                    {
+                        await session.WriteAsync(buffer.AsMemory(0, read), relayCts.Token).ConfigureAwait(false);
+                        await session.FlushAsync(relayCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    catch (Exception)
+                    {
+                        if (!relayCts.IsCancellationRequested)
+                        {
+                            Volatile.Write(ref failure.ExitIoError, 1);
+                            await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                        }
+                        return;
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
+
+        private static TcpExitStatus MapSocketFailure(SocketError error) => error switch
+        {
+            SocketError.ConnectionRefused => TcpExitStatus.ConnectionRefused,
+            SocketError.TimedOut => TcpExitStatus.Timeout,
+            _ => TcpExitStatus.ConnectFailed,
+        };
+
+        private static async ValueTask CancelQuietlyAsync(CancellationTokenSource source)
+        {
+            try { await source.CancelAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
+
+        private sealed class RelayFailure
+        {
+            internal int ExitIoError;
+        }
+    }
+}

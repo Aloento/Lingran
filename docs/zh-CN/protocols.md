@@ -2,7 +2,7 @@
 
 [English](../en/protocols.md) | **简体中文** · [文档索引](index.md)
 
-Lingran 在 QUIC-STREAM/1 家族中提供三种显式配置档案——LegacyV0（默认）、QUIC-FEC/1（显式启用的 TCP 配置档案）和 http3Exit（显式启用的 HTTP/3 伪装配置档案）——以及两种显式启用的主机模式：旧版 Windows TUN 和原始 IP QUIC-L3/1。配置档案之间不协商，也没有静默回退：客户端和服务端必须使用同一配置档案。唯一的显式重试是仅客户端的 QUIC-FEC/1 `fec.allowPlainFallback`，它只在服务端于任何 bearer 字节之前拒绝 FEC ALPN 时重试普通 v1。本页是概览；完整参数见 [CLI 参考](cli.md)。
+Lingran 在 QUIC-STREAM/1 家族中提供三种显式配置档案——LegacyV0（默认）、QUIC-FEC/1（显式启用的 TCP 配置档案）和 http3Exit（显式启用的 HTTP/3 伪装配置档案）——另有独立的显式 StreamCoreV1 载体，以及两种显式启用的主机模式：旧版 Windows TUN 和原始 IP QUIC-L3/1。配置档案之间不协商，也没有静默回退：客户端和服务端必须使用同一配置档案。唯一的显式重试是仅客户端的 QUIC-FEC/1 `fec.allowPlainFallback`，它只在服务端于任何 bearer 字节之前拒绝 FEC ALPN 时重试普通 v1。本页是概览；完整参数见 [CLI 参考](cli.md)。
 
 | 能力 | 本代码树中的状态 | 默认？ | 关键条件 |
 | :--- | :--- | :--- | :--- |
@@ -11,6 +11,7 @@ Lingran 在 QUIC-STREAM/1 家族中提供三种显式配置档案——LegacyV0�
 | **QUIC-FEC/1 TCP 配置档案** | CLI 与 ServerHost 已接线；未接入 Desktop | 否 | 两端显式启用；ALPN `ts1-quic-fec/1`；仅 TCP |
 | **QUIC-UDP-FEC/1 修复** | 实验性：CLI/ServerHost schema 与参数存在 | 否 | 仅 LegacyV0；UDP 显式启用；尚未资格验证 |
 | **HTTP/3 伪装配置档案** | CLI、ServerHost 与 Desktop 已接线 | 否 | 两端 `http3Exit`；可选客户端 `u2Look`；仅 TCP |
+| **StreamCoreV1 载体** | 在 ServerHost 与 CLI/ClientHost 组合中显式启用 | 否 | 两端 `profile: streamCoreV1`；TLS 1.3 + ALPN `ts1-streamcore/1` + TLS 内 TS1Q；仅 TCP 出口 |
 | **Windows TUN** | 显式前台 CLI 功能切片 | 否 | 仅数字 IPv4 TCP；仅注入替身测试 |
 | **QUIC-L3/1 原始 IP** | 显式启用的 CLI/ServerHost 路径 | 否 | 取决于平台；见 [L3 主机显式启用](l3-host.md) |
 
@@ -134,6 +135,10 @@ CLI 参数 `--quic-udp-fec-mode` 选择 `tail`（默认）、`block` 或 `both`�
 限制：仅 TCP 出口；`udpExit`、`enableDatagrams`、`fec` 和 `udpFec` 被拒绝；`--tls12-compatibility` 被拒绝；没有 WebTransport、0-RTT 或 HTTP/3 数据报。使用 Kestrel 传输默认值，LegacyV0 调优字段不会覆盖 HTTP/3 传输设置。不声明生产加固或反探测资格。原生 H3 ServerHost 与 Cover 测试组只在 Windows 和 Ubuntu x64 CI 运行；见[开发](development.md)。
 
 客户端 look 配置档案 `u2Look` 是叠加在 `http3Exit` 上的独立、仅客户端显式选项：同时设置 `quicStream.lookProfile: u2Look` 和 `quicStream.profile: http3Exit`。默认或省略 `lookProfile` 使用平台 MsQuic HTTP/3 栈；`u2Look` 为 CLI 和 Desktop 选择 `Lingran.QuicLook` 中的受管 U2 look 栈。服务端 schema、伪装/出口语义和隧道认证不变。`u2Look` 要求 `http3Exit`，固定 U2 接收窗口、缓冲和流控值，只接受 CUBIC，并拒绝显式非默认接收窗口/缓冲调优与 DATAGRAM；不会静默回退到平台栈。大文件回环吞吐仍比原生 MsQuic 慢约 2 倍；不声明速度优势或最终反探测资格，u2Look 反探测评估尚未通过。
+
+## StreamCoreV1 显式启用的载体
+
+`streamCoreV1` 是独立的显式启用载体，在服务端与客户端均通过 `quicStream.profile: streamCoreV1` 选择；省略时保持 LegacyV0 QUIC-STREAM/1 不变。服务端运行一个共享 UDP 监听器（`quicStream.bind`/`port`，`maxConcurrentFlows` 至多 1–1024），由引擎按远端端点与会话 ID 严格解复用。每条获准的流对应一条 StreamCore 会话，由 TLS 1.3（ALPN `ts1-streamcore/1`）、位于 TLS 内的 TS1Q bearer 准入以及服务端伪装证书保护；解密后的流随后承载现有 TcpExit 打开头、数字允许列表检查和连接器。没有 mux：一条 TLS/StreamCore 会话承载一条被代理的 TCP 流。该配置档案拒绝 `udpExit`、非默认 `fec`/`udpFec`、DATAGRAM、HTTP/3 伪装共用监听、`lookProfile`、`--tls12-compatibility` 与 QUIC-FEC CLI 覆盖，且绝不回退到其他载体。客户端要求显式 `--trust-root` 锚点与严格的 `serverName`/HTTPS 端点校验。运行期 TLS 1.3 由平台提供；本地 Windows 10 验证覆盖配置、组合及经仅测试用会话接缝、基于真实 StreamCore cookie 握手与共享监听器 demux 的环回中继，而真实 TLS 1.3 + TS1Q 环回测试按平台跳过。不声明吞吐或抗检测优势。
 
 ## Windows TUN
 

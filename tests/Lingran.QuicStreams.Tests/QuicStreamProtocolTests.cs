@@ -312,10 +312,21 @@ public sealed class QuicStreamProtocolTests
     }
 
     [Fact]
-    public void Quic_stream_is_the_only_client_carrier_kind()
+    public void Client_carrier_kinds_are_append_only_and_quic_stream_keeps_default_ordinal()
     {
-        Assert.Equal([ClientCarrierKind.QuicStream], Enum.GetValues<ClientCarrierKind>());
+        Assert.Equal([ClientCarrierKind.QuicStream, ClientCarrierKind.StreamCore], Enum.GetValues<ClientCarrierKind>());
+        Assert.Equal(0, (int)ClientCarrierKind.QuicStream);
+        Assert.Equal(1, (int)ClientCarrierKind.StreamCore);
+        Assert.Equal(ClientCarrierKind.QuicStream, default);
         Assert.Equal("ts1-quic-stream/1", QuicStreamProtocol.AlpnText);
+    }
+
+    [Fact]
+    public void Quic_stream_client_options_reject_the_streamcore_v1_profile_fail_closed()
+    {
+        var options = new QuicStreamClientOptions { Profile = Lingran.Config.QuicStreamProfile.StreamCoreV1 };
+        ArgumentException exception = Assert.Throws<ArgumentException>(options.Validate);
+        Assert.Contains("StreamCoreClientHostComposer", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]

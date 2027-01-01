@@ -91,14 +91,14 @@
 
 | 字段 | 默认值/范围 | 用途 |
 | :--- | :--- | :--- |
-| `bind` | 必填；IP 字面量 | QUIC 套接字地址。 |
-| `port` | 必填；1–65535 | `legacyV0` 使用独立 UDP 端口。`http3Exit` 下必须与某个伪装监听器的绑定地址和端口一致。 |
+| `bind` | 必填；IP 字面量 | QUIC 套接字地址，或 StreamCoreV1 共享 UDP 监听器地址。 |
+| `port` | 必填；1–65535 | `legacyV0` 与 `streamCoreV1` 使用独立 UDP 端口。`http3Exit` 下必须与某个伪装监听器的绑定地址和端口一致。 |
 | `tokenStoreDirectory` | 必填；已存在的绝对目录 | 存放 `bearer-tokens.json` 的目录。`check-config` 或 `serve` 前必须存在；权限允许时 `token issue` 会创建它。 |
 | `allow` | 必填；1–32 条规则 | 数字 TCP 目的地允许列表。每条规则是 `{ "cidr": "<canonical numeric CIDR>", "ports": [1..64 distinct ports] }`。拒绝 `/0`。默认拒绝；不支持通配符或主机名。 |
-| `udpExit` | 可选；省略即关闭 | `{ "allow": [ ... ], "socketReceiveBufferBytes": 4194304 }`。`allow` 使用相同规则结构授权 UDP；可选 `socketReceiveBufferBytes` 把已连接出口套接字的请求接收缓冲限制在 64 KiB 到 16 MiB（默认 4 MiB）。与 `http3Exit` 冲突。 |
-| `fec` | 可选；省略即关闭 | `{ "enabled": true }` 启用仅 TCP 的 `ts1-quic-fec/1` 配置档案。`tcpFec` 必须为 `true`，`udpFec` 必须为 `false`；UDP CDF 未实现。与 `http3Exit` 冲突。调优见 [QUIC-FEC/1](quic-fec.md)。 |
-| `udpFec` | 可选；省略即关闭 | `{ "enabled": true }` 启用尽力而为 UDP 修复。需要 `udpExit.allow`，不得与 `fec.enabled` 组合，且与 `http3Exit` 冲突。调优见 [QUIC-UDP-FEC/1](quic-udp-fec.md)。 |
-| `profile` | `legacyV0`（默认）或 `http3Exit` | 选择协议配置档案。配置档案之间不协商、不回退。 |
+| `udpExit` | 可选；省略即关闭 | `{ "allow": [ ... ], "socketReceiveBufferBytes": 4194304 }`。`allow` 使用相同规则结构授权 UDP；可选 `socketReceiveBufferBytes` 把已连接出口套接字的请求接收缓冲限制在 64 KiB 到 16 MiB（默认 4 MiB）。与 `http3Exit` 及 `streamCoreV1` 冲突。 |
+| `fec` | 可选；省略即关闭 | `{ "enabled": true }` 启用仅 TCP 的 `ts1-quic-fec/1` 配置档案。`tcpFec` 必须为 `true`，`udpFec` 必须为 `false`；UDP CDF 未实现。与 `http3Exit` 及 `streamCoreV1` 冲突。调优见 [QUIC-FEC/1](quic-fec.md)。 |
+| `udpFec` | 可选；省略即关闭 | `{ "enabled": true }` 启用尽力而为 UDP 修复。需要 `udpExit.allow`，不得与 `fec.enabled` 组合，且与 `http3Exit` 及 `streamCoreV1` 冲突。调优见 [QUIC-UDP-FEC/1](quic-udp-fec.md)。 |
+| `profile` | `legacyV0`（默认）、`http3Exit` 或 `streamCoreV1` | 选择协议配置档案。配置档案之间不协商、不回退。 |
 
 ### 允许列表
 
@@ -108,7 +108,7 @@
 
 | 字段 | 默认值 | 允许值 |
 | :--- | :--- | :--- |
-| `profile` | `legacyV0` | `legacyV0`、`http3Exit` |
+| `profile` | `legacyV0` | `legacyV0`、`http3Exit`、`streamCoreV1` |
 | `streamReceiveWindowBytes` | 16777216（16 MiB） | 1 MiB 到 64 MiB 的 2 的幂 |
 | `streamReceiveBufferBytes` | 65536（64 KiB） | 4 KiB 到 1 MiB |
 | `connectionFlowControlWindowBytes` | 67108864（64 MiB） | 4 KiB 到 256 MiB 的 2 的幂；不小于流窗口 |
@@ -116,9 +116,9 @@
 | `congestionControl` | `cubic` | `cubic`、`bbr` |
 | `maxConcurrentSessions` | 4 | 1–32 |
 | `maxConcurrentFlowsPerConnection` | 64 | 1–256 |
-| `maxConcurrentFlows` | 64 | 1–4096 |
+| `maxConcurrentFlows` | 64 | 1–4096；`streamCoreV1` 下为 1–1024 |
 
-QUIC 传输只使用 TLS 1.3，绝不提供 0-RTT。`--tls12-compatibility` 仅用于伪装站点，配置 `quicStream` 或 `l3` 时会被拒绝。`--ephemeral-ports-for-testing` 仅供测试，请勿用于部署。
+QUIC 传输只使用 TLS 1.3，绝不提供 0-RTT。`streamCoreV1` 还要求平台提供 TLS 1.3；Windows 10 Schannel 无法协商 TLS 1.3。`--tls12-compatibility` 仅用于伪装站点，配置 `quicStream` 或 `l3` 时会被拒绝。`--ephemeral-ports-for-testing` 仅供测试，请勿用于部署。
 
 ### UDP DATAGRAM 显式启用
 
@@ -177,6 +177,25 @@ QUIC-FEC/1 通过 `quicStream.fec.enabled: true` 选择，而不是 `profile`。
 ```
 
 `http3Exit` 仅支持 TCP 出口。它拒绝 `udpExit`、`enableDatagrams`、`fec` 和 `udpFec`，也不能与 `--tls12-compatibility` 组合。`check-config` 会报告 `profile: http3Exit`、包含 `HTTP/3` 的监听器 HTTP 版本，以及 QUIC `alpn=h3`。未实现 WebTransport、0-RTT 和 HTTP/3 数据报。请求处理见[协议与模式](protocols.md#http3-伪装配置)。
+
+### StreamCoreV1 显式启用配置档案
+
+在服务端和客户端的 `quicStream` 中同时设置 `profile: streamCoreV1`。省略时默认 `legacyV0` QUIC-STREAM/1 路径保持不变；载体之间不协商、不回退。
+
+```json
+"quicStream": {
+  "profile": "streamCoreV1",
+  "bind": "0.0.0.0",
+  "port": 8443,
+  "tokenStoreDirectory": "C:\\lingran\\example-tokens",
+  "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ],
+  "maxConcurrentFlows": 64
+}
+```
+
+服务端在 `bind`/`port` 启动一个共享 UDP 监听器，使用 StreamCore 引擎的严格远端端点/会话 ID demux。每条获准的流对应一条 StreamCore 会话；生产路径以 TLS 1.3、ALPN `ts1-streamcore/1`、TLS 内的 TS1Q bearer 准入与服务端伪装证书保护它，随后执行现有 TcpExit 打开头、数字允许列表与连接器。一条 TLS/StreamCore 会话只承载一条被代理的 TCP 流：没有 mux。`maxConcurrentFlows` 限定并发会话数（1–1024）。该配置档案拒绝 `udpExit`、非默认 `fec` 与 `udpFec`、HTTP/3 伪装共用监听以及 `--tls12-compatibility`；令牌存储目录必须已存在。客户端必须提供 `--trust-root`、HTTPS 端点和严格 `serverName` 校验，并拒绝 `lookProfile`、`enableDatagrams`、`fec`、`udpFec` 以及 QUIC-FEC CLI 参数与覆盖。`check-config` 会报告 `profile: streamCoreV1`、`carrier: StreamCoreV1` 与 `streamcore: bind=... port=... alpn=ts1-streamcore/1 tls=TLS 1.3 allowRules=... maxConcurrentFlows=...`，但不绑定端口也不输出存储路径。
+
+运行期强制使用平台提供的 TLS 1.3。在 Windows 10（Schannel 无 TLS 1.3）上，仓库测试验证配置、离线宿主/CLI 组合，以及经仅测试用会话接缝、基于真实 StreamCore cookie 握手与 demux 的共享监听器与 TcpExit 路径环回中继；真实 TLS 1.3 + TS1Q 环回测试在该平台跳过。不声明吞吐或抗检测优势。
 
 ## Bearer 令牌
 

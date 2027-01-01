@@ -81,6 +81,8 @@ public sealed class QuicStreamClientOptions
     {
         if (!Enum.IsDefined(Profile))
             throw new ArgumentOutOfRangeException(nameof(Profile), Profile, "Profile must be LegacyV0 or Http3Exit.");
+        if (Profile == QuicStreamProfile.StreamCoreV1)
+            throw new ArgumentException("The streamCoreV1 profile is not composed by the QUIC-STREAM/1 MsQuic client; use StreamCoreClientHostComposer.", nameof(Profile));
         if (!Enum.IsDefined(LookProfile))
             throw new ArgumentOutOfRangeException(nameof(LookProfile), LookProfile, "LookProfile must be Default or U2Look.");
         if (Profile == QuicStreamProfile.Http3Exit && EnableDatagrams)
