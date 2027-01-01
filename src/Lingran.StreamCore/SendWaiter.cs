@@ -16,7 +16,7 @@ internal sealed class SendWaiter : IDisposable
     private const uint Infinite = 0xFFFFFFFF;
     private const uint WaitObject0 = 0x00000000;
     private const uint WaitTimeout = 0x00000102;
-    private const long LinuxSliceUs = 1000;
+    private const long LinuxSliceUs = 4000;
     private const int Interrupted = 4;
 
     private readonly AutoResetEvent _signal = new(false);

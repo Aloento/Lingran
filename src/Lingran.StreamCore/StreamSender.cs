@@ -324,7 +324,7 @@ internal sealed class StreamSender
         return added;
     }
 
-    /// <summary>Milliseconds until the pacer has accumulated a small send quantum (about 1 ms of wire bytes, at least one packet).</summary>
+    /// <summary>Milliseconds until the pacer has accumulated a send quantum (about 4 ms of wire bytes, at least one packet, capped by burst capacity).</summary>
     internal double GetPacingWaitMs(long nowUs)
     {
         double rateBps = _controller.PacingRateBps;
@@ -336,8 +336,11 @@ internal sealed class StreamSender
             long add = (long)(rateBps / 8.0 * ((nowUs - _lastRefillUs) / 1_000_000.0));
             tokens = Math.Min(capacity, tokens + add);
         }
+        // Wake for ~4 ms of wire bytes instead of ~1 ms: Linux nanosleep and Windows timer wakeups overshoot by
+        // tens of microseconds, which at a 1 ms cadence silently removed ~5% of the configured Brutal rate.
+        // A 4 ms quantum stays a small, bounded burst (about 50 KiB at 100 Mbps) while amortizing wake jitter.
         long target = Math.Min((long)_cfg.BurstPackets * _cfg.PacketWireBytes,
-            Math.Max(_cfg.PacketWireBytes, (long)(rateBps / 8000.0)));
+            Math.Max(_cfg.PacketWireBytes, (long)(rateBps / 2000.0)));
         if (tokens >= target) return 0;
         return (target - tokens) / (rateBps / 8.0) * 1000.0;
     }
