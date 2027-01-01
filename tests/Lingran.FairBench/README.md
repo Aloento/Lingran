@@ -1124,8 +1124,197 @@ releases into ignored `tmp/fair/upstream` only and are not committed.
 
 ## 19. FairBench test and schema check summary (this branch)
 
-- `dotnet test tests/Lingran.FairBench.Tests/Lingran.FairBench.Tests.csproj -c Release` passes **20/20** including
+- `dotnet test tests/Lingran.FairBench.Tests/Lingran.FairBench.Tests.csproj -c Release` passes **23/23** including
   the generic log/observation evaluator, JSON field mapping, runner-owned shaping validation, T2 templates, Linux x64
-  runner variants and all earlier shaper/PKI/udp-relay tests.
+  runner variants, steady-state window tests and all earlier shaper/PKI/udp-relay tests.
 - No product binaries, upstream sources/binaries or generated benchmark outputs are tracked; all staged artifacts
   and raw logs stay under ignored `tmp/`.
+## 20. Goodput-window fairness audit and auxiliary steady-state windows (2027-01-01)
+
+### 20.1 Audit question and code path
+
+`ChunkIo.UploadAsync` records each measured chunk's submit QPC immediately before `stream.WriteAsync`; the official
+goodput window in `RunCommand` starts at that first measured submit and ends when the receiver completes the final
+chunk. `ChunkIo.ReceiveAsync` records warmup-boundary completion separately. The numerator excludes all warmup bytes,
+while the denominator includes any warmup bytes still queued in the sender/proxy/transport at that first measured
+submit. This is intentional and documented in `config.goodputDefinition` ('any warmup backlog ahead of the first
+measured chunk stays inside the window'). It is a valid submit-to-delivery measure of the measured portion, but it
+is **not** a pure steady-state delivery-rate measure when the stack accepts a large warmup into deep buffers without
+backpressure.
+
+For a stack that accepts all `W` warmup bytes before the measured phase and then delivers continuously at true rate
+`R`, the official value is bounded by `R * M / (M + W)` where `M = total - W`: the warmup drain occupies the window
+but its bytes are not in the numerator. The bias is `W / (M + W)` in the ideal deep-buffer limit: 33.3% for 32+8 MiB,
+6.25% for 128+8 MiB and 3.125% for 256+8 MiB (if those warmup bytes are still queued). A stack that paces or
+backpressures warmup writes drains most of `W` before the first measured submit, so its same-run penalty is much
+smaller. Raw StreamCore engine diagnostics are not comparable to complete stacks and are excluded from this audit.
+
+### 20.2 A1 evidence reviewed (reported by speed-streamcore; not re-run on A1 by this audit)
+
+A1 Linux arm64 (Ubuntu 26.04.1, 4 vCPU), 100 Mbps bidirectional shaper, 1 MiB queue, 64 KiB chunks, fixed seed, valid
+byte-exact and SHA-256-matching product-stack runs. Long-run values below were supplied by the A1 owner; the
+32+8 MiB Hysteria2 window/goodput triple was also read from local raw JSON in ignored `tmp/v1.0.0-run/reports/`.
+
+| Total + warmup (MiB) | StreamCore official Mbps | StreamCore official x total/measured | Hysteria2 official Mbps |
+|---|---:|---:|---:|
+| 32 + 8 | 72.28 | 96.37 | 87.48 (2.301-2.302 s window) |
+| 128 + 8 | 90.77 | 96.44 | 95.61 |
+| 256 + 8 | 93.855 | 96.82 | 96.77 |
+
+- **StreamCore:** the three official values all reconcile to ~96.4-96.8 Mbps after multiplying by `total/measured`.
+  The 72.28 -> 90.77 -> 93.855 improvement with run length is therefore quantitatively explained by the fixed 8 MiB
+  warmup drain being amortised over 24, 120 and 248 measured MiB, not by a slow steady-state rate. The reported
+  32 MiB official windows were ~2.8 s, close to the ~2.85 s needed to deliver all 32 MiB at ~94 Mbps.
+- **Warmup sweep at fixed 32 MiB total (A1 report to this audit):** StreamCore official goodput was
+  92.62 / 83.98 / 72.28 Mbps for warmup 1 / 4 / 8 MiB - falling in proportion to `(32 - warmup) / 32`, the exact
+  deep-buffer signature (ideal `R` ~95-96.5 Mbps). Hysteria2 was ~94.55 Mbps at 1 MiB warmup and 87.48 Mbps at 8 MiB
+  warmup, i.e. much flatter for small warmup and a smaller drop at 8 MiB.
+- **Hysteria2:** the same window definition also prices its residual warmup drain, but its declared-bandwidth,
+  paced client blocks `WriteAsync` once its buffers fill, so most warmup is already delivered at the first measured
+  submit. At 32+8 MiB, 24 MiB / 87.48 Mbps = 2.301 s versus a theoretical minimum of 2.013 s at 100 Mbps for 24 MiB
+  of application payload alone (~0.288 s excess, before any wire overhead); with its observed wire/app ~1.03 the
+  maximum application rate under the 100 Mbps shaper is ~97 Mbps, so its official understatement is at most roughly
+  10%, not 25%. The 8 MiB-warmup drop (~94.55 -> 87.48) still shows a residual ~0.2 s effect.
+
+**Conclusion.** Yes: at fixed total and warmup, the official window systematically disadvantages a deep-buffering,
+un-drained-warmup stack such as StreamCoreV1. At 32+8 MiB the effect can be ~24-25%, enough to exaggerate the
+StreamCore-vs-Hysteria2 gap (72.28 vs 87.48 is a 17.4% relative gap) compared with long runs. Hysteria2 is affected
+by the same mathematical definition but far less in practice because its client paces/backpressures warmup. Official
+256+8 MiB still has Hysteria2 slightly ahead (96.77 vs 93.855 Mbps, 3.0%), and that remaining 3.125% ideal
+deep-buffer factor means the true steady-state ordering cannot be declared from the official numbers alone; a
+corrected estimate (~96.8 Mbps for StreamCore) is a derivation, not a measurement. The gate needs the auxiliary
+windows and long-run official numbers measured together, not a reinterpretation of the old official value.
+
+### 20.2.1 Local Windows diagnostic cross-check (this audit, 2027-01-01; 1 rep per cell, not a gate matrix)
+
+To validate the new switch on real complete stacks without touching A1, both product paths were run locally on Windows 10
+(32 logical CPUs, .NET 11.0.1) through the FairBench 100 Mbps bidirectional UDP shaper, 20 ms RTT, 0% loss, 1 MiB
+queue, 64 KiB chunks, seed 1, with `--steady-state --steady-state-skip-percent 10`. Hysteria2 was the official
+v2.14.1 `hysteria-windows-amd64.exe` (SHA-256 `E7548E89...B84A`); StreamCoreV1 was a locally cached Windows
+self-contained product build (`cli/lingran.exe` SHA-256 `33546788930F4804B57F3A35C502D2517F567E01520E999371BF7C8FD22BA47A`,
+`server/Lingran.ServerHost.exe` SHA-256 `D4E06E679056F6586F09FACE3BCBDA905F12E02F2C3EBCC3A24CAC7E5F2D1DBD`).
+All ten runs were valid with exact bytes and matching SHA-256. Raw JSON is in ignored `tmp/fair/local-steady/`.
+
+| Stack / workload | Official Mbps | Official window s | postWarmup Mbps | tail Mbps | tail window s | warmup drain inside official window s |
+|---|---:|---:|---:|---:|---:|---:|
+| Hysteria2 32+1 MiB | 92.31 | 2.817 | 96.00 | 95.80 | 2.446 | 0.108 |
+| Hysteria2 32+4 MiB | 83.89 | 2.800 | 93.62 | 93.76 | 2.259 | 0.291 |
+| Hysteria2 32+8 MiB | 77.02 | 2.614 | 93.88 | 93.54 | 1.939 | 0.470 |
+| Hysteria2 128+8 MiB | 87.74 | 11.473 | 91.63 | 91.70 | 9.880 | 0.487 |
+| Hysteria2 256+8 MiB | 91.42 | 22.756 | 93.38 | 93.68 | 19.991 | 0.479 |
+| StreamCoreV1 32+1 MiB | 62.56 | 4.157 | 65.58 | 67.30 | 3.482 | 0.191 |
+| StreamCoreV1 32+4 MiB | 59.13 | 3.972 | 70.29 | 71.87 | 2.947 | 0.631 |
+| StreamCoreV1 32+8 MiB | 57.30 | 3.513 | 77.26 | 78.80 | 2.302 | 0.908 |
+| StreamCoreV1 128+8 MiB | 72.81 | 13.826 | 76.50 | 78.42 | 11.553 | 0.667 |
+| StreamCoreV1 256+8 MiB | 81.56 | 25.507 | 84.63 | 85.20 | 21.980 | 0.925 |
+
+Reading of this local diagnostic: (1) Hysteria2 is clearly affected by the same official-window definition at fixed
+32 MiB total - its official goodput falls 92.31 -> 83.89 -> 77.02 Mbps as warmup grows 1 -> 4 -> 8 MiB while its
+postWarmup/tail stay ~93.5-96 Mbps and its warmup drain grows 0.11 -> 0.47 s; (2) StreamCoreV1's warmup drain is about
+twice as long at 8 MiB (0.91 s vs 0.47 s), so the official column penalises it more (57.30 official vs 78.80 tail);
+(3) however, even after removing the warmup drain the local Windows StreamCore stack remains slower than Hysteria2
+(tail 85.20 vs 93.68 Mbps at 256+8; 78.80 vs 93.54 at 32+8), and its auxiliary rate itself rises with warmup/length,
+so local data shows both a real steady-state deficit and an additional short-window bias. These single-rep Windows
+numbers are diagnostic validation of the switch, not a replacement for the A1 3-rep matrix or a gate conclusion.
+
+### 20.3 Additive implementation (`--steady-state`)
+
+`run` accepts `--steady-state` (flag) and optional `--steady-state-skip-percent N` (default 25, finite, 0 <= N < 100;
+N > 0 requires the flag). Without the flag, official fields, validity rules, JSON schema and console output are
+unchanged. With the flag, official fields are still computed exactly as before and the report adds:
+
+- `result.steadyState.available` / `unavailableReason`, `requestedSkipPercent`, `totalChunks`, `warmupChunks`,
+  `measuredChunks`, `skipMeasuredChunks`, `warmupDoneMinusFirstMeasuredSubmitSeconds` (signed),
+  `warmupDrainInsideOfficialWindowSeconds` (positive part), `cpuAccounting`, `officialUnchanged`.
+- `postWarmup`: the **drain-excluded window** - all measured bytes `M` divided by time from receiver completion of
+  the last warmup chunk (warmup boundary) to receiver completion of the final chunk. It removes warmup backlog from
+  the denominator and excludes warmup bytes from the numerator. Fields: `goodputMbps`, `windowSeconds`,
+  `measuredBytes`, `windowStartTicks`, `windowEndTicks`, `startAfterChunkIndex`, `endChunkIndex`,
+  `skippedMeasuredChunks`, `countedChunks`, `definition`.
+- `tail`: the **trailing steady-state window** - discard `floor(measuredChunks * skipPercent / 100)` measured chunks
+  (clamped to at most `measuredChunks - 1`), then count the remaining tail bytes divided by time from completion of
+  the chunk immediately before the tail to final completion. It removes both warmup drain and the measured-prefix
+  transient (slow start, initial queue fill). Same fields as `postWarmup`. For long runs prefer `--steady-state-skip-percent
+  10` so the tail is at least 9x the discarded bytes.
+- `config.steadyStateRequested`, `config.steadyStateSkipPercent`, `config.steadyStateDefinitions`; a second console
+  line `FAIRBENCH_STEADY_STATE label=... arm=... post_warmup_mbps=... tail_mbps=... tail_window_s=... skip_percent=...`.
+- Validation is unchanged: exact total bytes, sender/receiver/canonical SHA-256 and done/error/warmup flags still
+  decide `valid`. Auxiliary windows are additive, derived from the same QPC submit/completion timestamps;
+  unavailable/inconsistent timestamps produce `available=false` with a reason and never alter the official result.
+  `result.chunkLatencyMs` (p95) remains the official per-chunk submit-to-completion latency over all measured chunks.
+
+**Limits / anti-overclaim:** both auxiliary windows are receiver-read intervals. If the receiver app lags behind
+incoming data so measured bytes are already buffered before a window boundary, a short window can read optimistic;
+the tail discards bytes and counts fewer than `measuredBytes`; QPC chunk timestamps are only as precise as receiver
+read-loop scheduling and chunk size (64 KiB). Auxiliary rates are **not** the official metric and are not a
+replacement gate definition. CPU snapshots and `cpu.summary.*` remain on the official window (warmup-boundary
+completion to final completion) and official `measuredBytes`; do **not** divide them by auxiliary bytes or report
+CPU-s/GiB next to an auxiliary rate as if it were measured on that window. No per-window CPU snapshot is added.
+Old reports cannot be retrofitted because they did not persist per-chunk completion timestamps or warmup-boundary
+ticks; rerun with the flag.
+
+### 20.4 Tests completed locally (Windows 10, .NET 11.0.1, no A1 use)
+
+- Synthetic deep-buffer model (32 chunks total, 8 warmup, constant delivery rate): official goodput is 75% of the
+  true rate, `postWarmup` and 25%-skip `tail` both recover 100% of the same rate; `warmupDrainInsideOfficialWindowSeconds`
+  matches the queued warmup interval. This isolates the window arithmetic from protocol timing.
+- Skip-percent/validation tests: floor rounding, clamping to leave at least one chunk, zero-skip equality with
+  `postWarmup`, rejection of -0.1/100/NaN/Infinity, unavailable reasons for incomplete runs and mismatched boundary
+  timestamps, and tail window/bytes arithmetic.
+- End-to-end `--arm direct` loopback run (8+2 MiB, 64 KiB, seed 1): valid=true, byte-exact SHA, auxiliary fields
+  present with expected chunk indices/counts; a second run without the flag has no steady-state keys and the same
+  official `goodputDefinition`. Test suite: **23/23** passing in Release.
+- **Not run here:** no A1 access (speed-streamcore owns it); no A1 Hysteria2/StreamCore auxiliary-window cross-check
+  yet. Local Windows single-rep diagnostics are in section 20.2.1; the next A1 window should run the 3-rep recipe below.
+
+### 20.5 Fair long-run / steady-state matrix recipe
+
+1. **Scope:** complete product stacks only (e.g. StreamCoreV1 client/SOCKS5/TLS/TCP-exit server vs official
+   Hysteria2 v2.14.1 client/server; later T1/Xray/T2/Tsubasa full-stack rows separately, never raw engines or
+   relay-only rows). Same topology, same shaper owner and config, same direction (unidirectional upload plus a
+   bidirectional cell if the product supports it), same destination payload/echo, same CPU attribution rules.
+2. **Workload:** 64 KiB chunks; same warmup for both arms in every cell. Minimum fair set: `32+8`, `128+8`, `256+8` MiB
+   (optionally `512+8` if variance remains high). Keep 32+8 as the historical official continuation row; treat
+   128+8/256+8 as the long-run official rows. Fixed seed = rep (1,2,3), 3 reps per arm/cell, arm order alternating
+   by rep (A/B, B/A, A/B or A/B, B/A, B/A; record order in raw JSON). No cherry-picked reps; report median and
+   [min..max] per arm/cell.
+3. **Network cells (Windows/A1 UDP shaper, 1 MiB queue, bidirectional 100 Mbps unless stated):**
+   A: 100 Mbps, RTT 20 ms, loss 0%; B: 100 Mbps, RTT 120 ms, loss 0%; C: 100 Mbps, RTT 120 ms, loss 5% forward;
+   optional D: 500 Mbps, RTT 20 ms, loss 0% (larger buffers, keep same shaper accounting). For Linux tc-netem/TUN
+   product paths use the same explicit runner-owned shaping metadata and keep kernel softirq excluded from process
+   CPU totals consistently for both arms (and state that exclusion).
+4. **Always enable `--steady-state --steady-state-skip-percent 10`** (or justify another identical skip percent for
+   both arms). Record official and auxiliary side by side: official goodput/window/p95/CPU-s per GiB;
+   `postWarmup.goodputMbps`/window; `tail.goodputMbps`/window/counts; `warmupDrainInsideOfficialWindowSeconds`.
+   Official `valid` plus exact bytes and SHA-256 must be true for every row included in any table. Report both
+   official and auxiliary columns; never label auxiliary values as the official gate metric or pair them with
+   official CPU-s/GiB. A gate claim requires the official long-run rows and auxiliary rows to agree in direction
+   or an explicit discussion of the discrepancy.
+5. **Warmup diagnostic (appendix, not the gate table):** at fixed total 32 MiB, sweep warmup 1/4/8/16 MiB in the
+   same cell with the same arm order/3 reps. For a deep-buffer stack, official goodput should fall roughly as
+   `(total - warmup) / total` while `postWarmup`/`tail` stay comparatively flat; a paced stack should be flatter in
+   the official column. This validates the window diagnosis and must not be used to replace a gate row.
+6. **Example A1 commands (only when the lead grants an A1 window; not run by this audit):**
+
+```bash
+# from the repo root on A1 after staging product binaries and Hysteria2 as in sections 16.1/16.2;
+# set DOTNET_ROOT=/home/ubuntu/dotnet-sdk11 and use a FairBench build of this branch.
+dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --arm proxy \
+  --runner tests/Lingran.FairBench/examples/streamcore-v1.product.linux-arm64.runner.json \
+  --upstream-dir tmp/fair/streamcore-product-linux \
+  --bytes-mib 256 --warmup-mib 8 --chunk-kib 64 --seed 1 \
+  --rtt-ms 20 --loss-pct 0 --mbps 100 --queue-kib 1024 --timeout-seconds 300 \
+  --steady-state --steady-state-skip-percent 10 --label a1-steady-sc-256 \
+  --out tmp/fair/steady-a1/a1-steady-sc-256-r1.json
+dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --arm proxy \
+  --runner tests/Lingran.FairBench/examples/hysteria2.linux-arm64.runner.json \
+  --upstream-dir tmp/fair/upstream \
+  --bytes-mib 256 --warmup-mib 8 --chunk-kib 64 --seed 1 \
+  --rtt-ms 20 --loss-pct 0 --mbps 100 --queue-kib 1024 --timeout-seconds 300 \
+  --steady-state --steady-state-skip-percent 10 --label a1-steady-hy-256 \
+  --out tmp/fair/steady-a1/a1-steady-hy-256-r1.json
+```
+
+   Use the runner-specific upstream directory layout from section 16 and repeat r1..r3 with alternating order for
+   both arms and each `32+8`/`128+8`/`256+8` size. Save raw JSON, console logs, environment/commit/version/SHA and
+   shaper stats in ignored tmp; never commit raw runs or binaries.

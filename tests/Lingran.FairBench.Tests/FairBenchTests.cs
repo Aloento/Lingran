@@ -714,6 +714,169 @@ public sealed class FairBenchTests
         RunnerShapingValidation.Validate(new RunnerShaping { Shaped = false, Owner = "none", Kind = "none" }, false);
     }
 
+    [Fact]
+    public void GoodputWindow_DeepWarmupBacklog_BiasesOfficialButAuxiliaryRecoversRate()
+    {
+        string name = Path.Combine(Path.GetTempPath(), "LingranFairBenchSteadyTest_" + Guid.NewGuid().ToString("N") + ".bin");
+        try
+        {
+            const int chunkBytes = 4096, totalChunks = 32, warmupChunks = 8;
+            using var state = RunState.Create(name, totalChunks * (long)chunkBytes, warmupChunks * (long)chunkBytes, chunkBytes);
+            const long baseTick = 100_000, step = 1000;
+            // Model a deep client buffer: warmup is drained strictly after the first measured WriteAsync call.
+            for (int k = 0; k < totalChunks; k++)
+            {
+                state.SetCompletionTick(k, baseTick + (k + 1) * step);
+                if (k >= warmupChunks) state.SetSubmitTick(k, baseTick + 10 + (k - warmupChunks) * step);
+            }
+            state.SetWarmupDone(state.GetCompletionTick(warmupChunks - 1));
+            state.SetWindowEndTicks(state.GetCompletionTick(totalChunks - 1));
+            state.SetDone();
+            double frequency = Stopwatch.Frequency;
+            double steadyRate = chunkBytes * 8.0 / (step / frequency) / 1e6;
+            double officialWindow = (state.GetWindowEndTicks() - state.GetSubmitTick(warmupChunks)) / frequency;
+            double officialGoodput = (totalChunks - warmupChunks) * (double)chunkBytes * 8.0 / officialWindow / 1e6;
+            Assert.InRange(officialGoodput / steadyRate, 0.749, 0.751);
+
+            SteadyStateWindows windows = GoodputWindow.Measure(state, 25.0);
+            Assert.True(windows.Available);
+            Assert.Equal(6, windows.SkipMeasuredChunks);
+            Assert.Equal(24, windows.PostWarmup.CountedChunks);
+            Assert.Equal(18, windows.Tail.CountedChunks);
+            Assert.Equal(18L * chunkBytes, windows.Tail.MeasuredBytes);
+            Assert.InRange(windows.PostWarmup.GoodputMbps / steadyRate, 0.999, 1.001);
+            Assert.InRange(windows.Tail.GoodputMbps / steadyRate, 0.999, 1.001);
+            Assert.True(windows.PostWarmup.WindowSeconds < officialWindow);
+            Assert.InRange(windows.WarmupDrainInsideOfficialWindowSeconds, (8 * step - 10) / frequency * 0.999, (8 * step - 10) / frequency * 1.001);
+        }
+        finally
+        {
+            try { File.Delete(name); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void GoodputWindow_SkipPercentValidationAndUnavailableStates()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => GoodputWindow.ValidateSkipPercent(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => GoodputWindow.ValidateSkipPercent(100.0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => GoodputWindow.ValidateSkipPercent(double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() => GoodputWindow.ValidateSkipPercent(double.PositiveInfinity));
+        Assert.Equal(3, GoodputWindow.SkipChunkCount(10, 30.0));
+        Assert.Equal(9, GoodputWindow.SkipChunkCount(10, 99.9));
+        Assert.Equal(0, GoodputWindow.SkipChunkCount(1, 50.0));
+
+        string name = Path.Combine(Path.GetTempPath(), "LingranFairBenchSteadyTest_" + Guid.NewGuid().ToString("N") + ".bin");
+        try
+        {
+            const int chunkBytes = 4096, totalChunks = 16, warmupChunks = 4;
+            using var state = RunState.Create(name, totalChunks * (long)chunkBytes, warmupChunks * (long)chunkBytes, chunkBytes);
+            SteadyStateWindows incomplete = GoodputWindow.Measure(state, 25.0);
+            Assert.False(incomplete.Available);
+            Assert.False(incomplete.PostWarmup.Available);
+            Assert.False(incomplete.Tail.Available);
+            Assert.NotNull(incomplete.UnavailableReason);
+
+            const long baseTick = 100_000, step = 1000;
+            for (int k = 0; k < totalChunks; k++) state.SetCompletionTick(k, baseTick + (k + 1) * step);
+            state.SetWarmupDone(state.GetCompletionTick(warmupChunks - 1));
+            state.SetWindowEndTicks(state.GetCompletionTick(totalChunks - 1));
+            state.SetDone();
+            double frequency = Stopwatch.Frequency;
+            double steadyRate = chunkBytes * 8.0 / (step / frequency) / 1e6;
+            SteadyStateWindows skip30 = GoodputWindow.Measure(state, 30.0);
+            Assert.True(skip30.Available);
+            Assert.Equal(12, skip30.MeasuredChunks);
+            Assert.Equal(3, skip30.SkipMeasuredChunks);
+            Assert.Equal(9, skip30.Tail.CountedChunks);
+            Assert.Equal(6, skip30.Tail.StartAfterChunkIndex);
+            Assert.Equal(9L * chunkBytes, skip30.Tail.MeasuredBytes);
+            Assert.InRange(skip30.Tail.WindowSeconds, 9 * step / frequency * 0.999, 9 * step / frequency * 1.001);
+            Assert.InRange(skip30.Tail.GoodputMbps / steadyRate, 0.999, 1.001);
+            Assert.Equal(12, skip30.PostWarmup.CountedChunks);
+            Assert.Equal(12L * chunkBytes, skip30.PostWarmup.MeasuredBytes);
+
+            SteadyStateWindows skipZero = GoodputWindow.Measure(state, 0.0);
+            Assert.True(skipZero.Available);
+            Assert.Equal(12, skipZero.Tail.CountedChunks);
+            Assert.Equal(warmupChunks - 1, skipZero.Tail.StartAfterChunkIndex);
+            Assert.Equal(skipZero.PostWarmup.WindowSeconds, skipZero.Tail.WindowSeconds, 9);
+            Assert.Equal(skipZero.PostWarmup.MeasuredBytes, skipZero.Tail.MeasuredBytes);
+
+            state.SetWarmupDone(state.GetCompletionTick(warmupChunks - 2));
+            SteadyStateWindows corrupt = GoodputWindow.Measure(state, 10.0);
+            Assert.False(corrupt.Available);
+            Assert.False(corrupt.PostWarmup.Available);
+            Assert.False(corrupt.Tail.Available);
+            Assert.Contains("warmup-boundary", corrupt.UnavailableReason);
+        }
+        finally
+        {
+            try { File.Delete(name); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task DirectRun_SteadyStateFlagIsAdditiveAndLeavesOfficialWindowUntouched()
+    {
+        string benchDll = LocateBenchDll();
+        string host = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+        string tmp = Path.Combine(Path.GetTempPath(), "lingran-fairbench-steady-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            string outPath = Path.Combine(tmp, "with-steady.json");
+            await RunToolAsync(host, benchDll, "run", "--arm", "direct", "--bytes-mib", "8", "--warmup-mib", "2", "--chunk-kib", "64",
+                "--seed", "1", "--timeout-seconds", "30", "--steady-state", "--run-dir", Path.Combine(tmp, "run-with"), "--out", outPath);
+            using (JsonDocument document = JsonDocument.Parse(File.ReadAllText(outPath)))
+            {
+                JsonElement root = document.RootElement;
+                Assert.True(root.GetProperty("valid").GetBoolean());
+                JsonElement result = root.GetProperty("result");
+                Assert.Equal(6L * 1024 * 1024, result.GetProperty("measuredBytes").GetInt64());
+                Assert.True(result.GetProperty("goodputMbps").GetDouble() > 0);
+                Assert.True(result.GetProperty("windowSeconds").GetDouble() > 0);
+                JsonElement steady = result.GetProperty("steadyState");
+                Assert.True(steady.GetProperty("available").GetBoolean());
+                Assert.Equal(25.0, steady.GetProperty("requestedSkipPercent").GetDouble());
+                Assert.Equal(24, steady.GetProperty("skipMeasuredChunks").GetInt32());
+                Assert.True(steady.GetProperty("officialUnchanged").GetBoolean());
+                JsonElement post = steady.GetProperty("postWarmup");
+                JsonElement tail = steady.GetProperty("tail");
+                Assert.True(post.GetProperty("available").GetBoolean());
+                Assert.True(tail.GetProperty("available").GetBoolean());
+                Assert.Equal(6L * 1024 * 1024, post.GetProperty("measuredBytes").GetInt64());
+                Assert.Equal(72, tail.GetProperty("countedChunks").GetInt32());
+                Assert.Equal(4_718_592L, tail.GetProperty("measuredBytes").GetInt64());
+                Assert.True(post.GetProperty("goodputMbps").GetDouble() > 0);
+                Assert.True(tail.GetProperty("goodputMbps").GetDouble() > 0);
+                Assert.Equal(31, post.GetProperty("startAfterChunkIndex").GetInt32());
+                Assert.Equal(55, tail.GetProperty("startAfterChunkIndex").GetInt32());
+                Assert.Equal(127, tail.GetProperty("endChunkIndex").GetInt32());
+                JsonElement config = root.GetProperty("config");
+                Assert.True(config.GetProperty("steadyStateRequested").GetBoolean());
+                Assert.Equal(25.0, config.GetProperty("steadyStateSkipPercent").GetDouble());
+                Assert.Contains("any warmup backlog ahead of the first measured chunk stays inside the window", config.GetProperty("goodputDefinition").GetString());
+            }
+
+            string plainPath = Path.Combine(tmp, "without-steady.json");
+            await RunToolAsync(host, benchDll, "run", "--arm", "direct", "--bytes-mib", "8", "--warmup-mib", "2", "--chunk-kib", "64",
+                "--seed", "1", "--timeout-seconds", "30", "--run-dir", Path.Combine(tmp, "run-without"), "--out", plainPath);
+            using (JsonDocument document = JsonDocument.Parse(File.ReadAllText(plainPath)))
+            {
+                JsonElement root = document.RootElement;
+                Assert.True(root.GetProperty("valid").GetBoolean());
+                Assert.False(root.GetProperty("result").TryGetProperty("steadyState", out _));
+                Assert.False(root.GetProperty("config").TryGetProperty("steadyStateRequested", out _));
+                Assert.Contains("any warmup backlog ahead of the first measured chunk stays inside the window", root.GetProperty("config").GetProperty("goodputDefinition").GetString());
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
     private static string ResolveConfigPlaceholders(string content) =>
         Regex.Replace(content, "\\{([A-Za-z]+)\\}", match =>
             match.Groups[1].Value is "listenerPort" or "serverPort" or "targetPort" or "socksPort" or "proxyPort"

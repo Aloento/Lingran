@@ -496,10 +496,11 @@ public static partial class RunCommand
 
     private static async Task<int> RunAsync(string[] args)
     {
-        var bag = new OptionBag(args, 0);
+        var bag = new OptionBag(args, 0, "--steady-state");
         bag.AllowOnly("--arm", "--bytes-mib", "--warmup-mib", "--chunk-kib", "--seed", "--rtt-ms", "--loss-pct", "--reverse-loss-pct",
             "--mbps", "--queue-kib", "--label", "--out", "--run-dir", "--runner", "--upstream-dir", "--initial-rate-mbps", "--floor-mbps", "--timeout-seconds", "--io-mode",
-            "--transport-shape", "--netem-address", "--streamcore-rate-control", "--streamcore-rate-mbps");
+            "--transport-shape", "--netem-address", "--streamcore-rate-control", "--streamcore-rate-mbps",
+            "--steady-state", "--steady-state-skip-percent");
         string arm = bag.Required("--arm").ToLowerInvariant();
         if (arm is not ("streamcore" or "proxy" or "direct")) throw new ArgumentException("--arm must be streamcore, proxy or direct");
         string transportShape = bag.String("--transport-shape", "udp").ToLowerInvariant();
@@ -530,6 +531,10 @@ public static partial class RunCommand
         double floorMbps = bag.Double("--floor-mbps", 1.0);
         string ioMode = bag.String("--io-mode", "auto").ToLowerInvariant();
         if (ioMode is not ("auto" or "managed" or "batch")) throw new ArgumentException("--io-mode must be auto, managed or batch");
+        bool steadyState = bag.Has("--steady-state");
+        double steadyStateSkipPercent = bag.Double("--steady-state-skip-percent", GoodputWindow.DefaultSteadyStateSkipPercent);
+        if (!steadyState && bag.Has("--steady-state-skip-percent")) throw new ArgumentException("--steady-state-skip-percent requires --steady-state");
+        if (steadyState) GoodputWindow.ValidateSkipPercent(steadyStateSkipPercent);
         if (bytesMiB <= warmupMiB || warmupMiB < 1) throw new ArgumentException("--bytes-mib must exceed --warmup-mib >= 1");
         if (chunkKiB < 4 || warmupMiB * 1024 % chunkKiB != 0 || bytesMiB * 1024 % chunkKiB != 0) throw new ArgumentException("MiB sizes must be multiples of --chunk-kib");
         if (arm == "proxy" && string.IsNullOrWhiteSpace(runnerPath)) throw new ArgumentException("--arm proxy requires --runner PATH");
@@ -1102,6 +1107,8 @@ public static partial class RunCommand
         resultDict["chunkLatencyMs"] = latency;
         resultDict["measuredChunks"] = state.ChunkCount - state.WarmupChunks;
         resultDict["measuredBytes"] = measuredBytes;
+        Dictionary<string, object?>? steadyStateReport = steadyState ? BuildSteadyStateReport(state, steadyStateSkipPercent) : null;
+        if (steadyStateReport is not null) resultDict["steadyState"] = steadyStateReport;
 
         // CPU accounting. Missing snapshots make the CPU rows null and invalidate only the CPU claim.
         List<object> cpuProcesses = new();
@@ -1195,6 +1202,17 @@ public static partial class RunCommand
                 ? "tc netem random loss applied to IPv4 packets selected by port to/from the proxy server port inside the netns (forward = dport band, reverse = sport band); the kernel netem PRNG is not seed-controlled. TCP retransmits lost packets; a UDP-based proxy transport using the same port is shaped too and relies on its own recovery. Payload --seed controls only the deterministic application byte stream."
                 : "forward loss is random per UDP datagram seen by the shaper from client to server; reverse loss applies independently only if reverse-loss-pct is set; queue overflow drops are counted separately by the shaper",
         };
+        if (steadyState)
+        {
+            configDict["steadyStateRequested"] = true;
+            configDict["steadyStateSkipPercent"] = steadyStateSkipPercent;
+            configDict["steadyStateDefinitions"] = new Dictionary<string, object?>
+            {
+                ["postWarmup"] = GoodputWindow.PostWarmupDefinition,
+                ["tail"] = GoodputWindow.TailDefinition,
+                ["cpuAccounting"] = GoodputWindow.CpuAccounting,
+            };
+        }
 
         List<object> triggerSnapshot;
         List<string> triggerErrorsSnapshot;
@@ -1265,7 +1283,57 @@ public static partial class RunCommand
         string totalCpuText = cpuAvailable ? (totalCpu / measuredGiB).ToString("F2", CultureInfo.InvariantCulture) : "n/a";
         Console.WriteLine("FAIRBENCH_RESULT label=" + label + " arm=" + arm + " valid=" + (valid ? "true" : "false")
             + " goodput_mbps=" + goodputText + " p95_ms=" + p95Text + " total_cpu_s_per_gib=" + totalCpuText + " out=" + outPath);
+        if (steadyStateReport is not null)
+        {
+            string SteadyText(string name, string field)
+            {
+                if (steadyStateReport[name] is Dictionary<string, object?> window && window[field] is double number)
+                    return number.ToString("F3", CultureInfo.InvariantCulture);
+                return "n/a";
+            }
+            Console.WriteLine("FAIRBENCH_STEADY_STATE label=" + label + " arm=" + arm
+                + " post_warmup_mbps=" + SteadyText("postWarmup", "goodputMbps")
+                + " tail_mbps=" + SteadyText("tail", "goodputMbps")
+                + " tail_window_s=" + SteadyText("tail", "windowSeconds")
+                + " skip_percent=" + steadyStateSkipPercent.ToString("R", CultureInfo.InvariantCulture));
+        }
         Console.Out.Flush();
         return valid ? 0 : 1;
+    }
+
+    private static Dictionary<string, object?> BuildSteadyStateReport(RunState state, double skipPercent)
+    {
+        SteadyStateWindows windows = GoodputWindow.Measure(state, skipPercent);
+        Dictionary<string, object?> WindowReport(WindowMetrics window, string definition) => new()
+        {
+            ["available"] = window.Available,
+            ["unavailableReason"] = window.UnavailableReason,
+            ["goodputMbps"] = window.Available ? window.GoodputMbps : null,
+            ["windowSeconds"] = window.Available ? window.WindowSeconds : null,
+            ["measuredBytes"] = window.Available ? window.MeasuredBytes : null,
+            ["windowStartTicks"] = window.Available ? window.WindowStartTicks : null,
+            ["windowEndTicks"] = window.Available ? window.WindowEndTicks : null,
+            ["startAfterChunkIndex"] = window.StartAfterChunkIndex,
+            ["endChunkIndex"] = window.EndChunkIndex,
+            ["skippedMeasuredChunks"] = window.SkippedMeasuredChunks,
+            ["countedChunks"] = window.CountedChunks,
+            ["definition"] = definition,
+        };
+        return new Dictionary<string, object?>
+        {
+            ["available"] = windows.Available,
+            ["unavailableReason"] = windows.UnavailableReason,
+            ["requestedSkipPercent"] = windows.RequestedSkipPercent,
+            ["totalChunks"] = windows.TotalChunks,
+            ["warmupChunks"] = windows.WarmupChunks,
+            ["measuredChunks"] = windows.MeasuredChunks,
+            ["skipMeasuredChunks"] = windows.SkipMeasuredChunks,
+            ["warmupDoneMinusFirstMeasuredSubmitSeconds"] = windows.WarmupDoneMinusFirstMeasuredSubmitSeconds,
+            ["warmupDrainInsideOfficialWindowSeconds"] = windows.WarmupDrainInsideOfficialWindowSeconds,
+            ["postWarmup"] = WindowReport(windows.PostWarmup, GoodputWindow.PostWarmupDefinition),
+            ["tail"] = WindowReport(windows.Tail, GoodputWindow.TailDefinition),
+            ["cpuAccounting"] = GoodputWindow.CpuAccounting,
+            ["officialUnchanged"] = true,
+        };
     }
 }
