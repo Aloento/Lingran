@@ -26,8 +26,9 @@ public sealed class TlsTcpBenchmark
         int totalMiB = EnvInt("LINGRAN_T1_BENCH_MIB", 16);
         int warmupMiB = EnvInt("LINGRAN_T1_BENCH_WARMUP_MIB", 2);
         int chunkKiB = EnvInt("LINGRAN_T1_BENCH_CHUNK_KIB", 64);
+        int flowWindowKiB = EnvInt("LINGRAN_T1_BENCH_FLOW_WINDOW_KIB", 64);
         string label = Environment.GetEnvironmentVariable("LINGRAN_T1_BENCH_LABEL") ?? "t1-loopback";
-        if (totalMiB < 1 || warmupMiB < 0 || warmupMiB >= totalMiB || chunkKiB < 4)
+        if (totalMiB < 1 || warmupMiB < 0 || warmupMiB >= totalMiB || chunkKiB < 4 || flowWindowKiB < 4 || flowWindowKiB > 1024)
             throw new ArgumentException("Invalid LINGRAN_T1_BENCH parameters.");
         int chunkBytes = chunkKiB * 1024;
         long warmupBytes = (long)warmupMiB * 1024 * 1024;
@@ -41,10 +42,10 @@ public sealed class TlsTcpBenchmark
         CancellationToken ct = cts.Token;
         Task echoTask = EchoLoopAsync(echoListener, ct);
         await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(
-            cert, T1TestData.RealStreamFactory, connector: new SocketTcpExitConnector(), idleTimeout: TimeSpan.FromMinutes(5));
+            cert, T1TestData.RealStreamFactory, flowWindow: flowWindowKiB * 1024, connector: new SocketTcpExitConnector(), idleTimeout: TimeSpan.FromMinutes(5));
         ClientHostNode node = T1TestData.Node(new IPEndPoint(IPAddress.Loopback, server.EndPoint.Port));
         using ClientHostSecrets secrets = T1TestData.Secrets(server.Token);
-        TlsTcpClientOptions clientOptions = T1TestData.ClientOptions(cert, T1TestData.RealStreamFactory);
+        TlsTcpClientOptions clientOptions = T1TestData.ClientOptions(cert, T1TestData.RealStreamFactory, flowWindow: flowWindowKiB * 1024);
         await using ClientHostType host = TlsTcpClientHostComposer.CreateHost(
             T1TestData.Plan(node), T1TestData.CompilePolicy(), secrets, clientOptions,
             new ClientHostOptions
@@ -134,6 +135,7 @@ public sealed class TlsTcpBenchmark
                 warmupMiB,
                 measuredMiB = measuredBytes / (1024 * 1024),
                 chunkKiB,
+                flowWindowKiB,
                 elapsedMs = elapsedSeconds * 1000.0,
                 goodputMbps,
                 cpuSecondsPerGiB,
