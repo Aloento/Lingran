@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | **Lingran.Cli** | `lingran` 前台客户端：check-config、run、离线策略模拟、规则集初始化、系统代理 restore/recover、Linux 网络调优、帮助 | [README](../../src/Lingran.Cli/README.md) |
 | **Lingran.ServerHost** | 出口/cover 服务器：serve、check-config、token issue/list/revoke/rotate | [README](../../src/Lingran.ServerHost/README.md) |
-| **Lingran.Desktop** | Avalonia 开发者预览壳（已包含在未签名便携归档中；默认 LegacyV0 TCP，可显式启用 http3Exit/u2Look） | [README](../../src/Lingran.Desktop/README.md) |
+| **Lingran.Desktop** | Avalonia 开发者预览壳（已包含在未签名便携归档中；默认 LegacyV0 TCP，可显式启用 http3Exit/u2Look），带 Fluent 2 外观、共享命令栏、运行时活动日志（最近 200 条脱敏条目）、快照诊断、能力边界与经校验的运行时加载选项；已记录的本地检查：Desktop.Tests 95/95、Release 构建 0 警告/0 错误；CUA 原生窗口走查因审批超时受阻，原生验收待完成 | [README](../../src/Lingran.Desktop/README.md) |
 | **Lingran.Desktop.Runtime** | 桌面预览共享的进程内运行时 | [README](../../src/Lingran.Desktop.Runtime/README.md) |
 
 ## 客户端、配置与策略
@@ -28,12 +28,12 @@
 
 | 项目 | 职责 | README |
 | :--- | :--- | :--- |
-| **Lingran.QuicStreams** | LegacyV0、显式启用的 QUIC-FEC/1 与 http3Exit 配置、QUIC-STREAM/1 客户端/服务端、可选 UDP DATAGRAM；FEC 流适配器与 CLI/ServerHost 覆盖项（不含 Desktop） | [README](../../src/Lingran.QuicStreams/README.md) |
-| **Lingran.StreamCore** | 洁净室 C# StreamCore wire v2 引擎：GF(256)/Cauchy FEC 块、自适应速率/校验控制、按节拍的发送/接收器与全双工会话，并在自有连接的 Linux UDP 套接字可用 `sendmmsg`/`recvmmsg` 时提供可选 Linux batch I/O（`ProtocolConfig.EnableLinuxBatchIo` 默认 true）。通过 Security/Carrier/Client 项目用于显式启用的 StreamCoreV1 载体；仅有本地回环与模拟器证据，不作 A1 或公网性能声明。 | [README](../../src/Lingran.StreamCore/README.md) |
+| **Lingran.QuicStreams** | LegacyV0、显式启用的 QUIC-FEC/1 与 http3Exit 配置、QUIC-STREAM/1 客户端/服务端、可选 UDP DATAGRAM；FEC 流适配器与 CLI/ServerHost 覆盖项（不含 Desktop）；内置 MsQuic 绑定池化接收段并为每条流复用一个发送操作槽（本地分配审计；不声明速度优势） | [README](../../src/Lingran.QuicStreams/README.md) |
+| **Lingran.StreamCore** | 洁净室 C# StreamCore wire v2 引擎：GF(256)/Cauchy FEC 块、自适应速率/校验控制、按节拍的发送/接收器与全双工会话，并在自有连接的 Linux UDP 套接字可用 `sendmmsg`/`recvmmsg` 时提供可选 Linux batch I/O（`ProtocolConfig.EnableLinuxBatchIo` 默认 true）。通过 Security/Carrier/Client 项目用于显式启用的 StreamCoreV1 载体；有界 FEC 块复用（每会话最多 32 个发送块/8 个接收块）与可选同步发送快路径把回环托管分配从 3.293 降至 0.215–0.244 GB/GiB，但不声明吞吐/CPU 优势。仅有本地回环证据；本分支未做 Linux 重跑，不作 A1 或公网性能声明。 | [README](../../src/Lingran.StreamCore/README.md) |
 | **Lingran.StreamCore.Carrier** | 单套接字共享 UDP 载波，含 endpoint+SessionId 解复用、有界的每会话数据报传输与握手处理器适配；已接入 ServerHost 的 StreamCoreV1 监听器。 | — |
 | **Lingran.StreamCore.Security** | 仅 TLS 1.3 的 `ts1-streamcore/1` SslStream 安全层，带显式信任根/EKU/主机名校验与 TLS 内 TS1Q bearer 准入；已接入 ServerHost 与 StreamCoreV1 客户端组合器。 | [README](../../src/Lingran.StreamCore.Security/README.md) |
 | **Lingran.StreamCore.Client** | 仅客户端、显式启用的 StreamCoreV1 组合器：严格信任根、TLS 1.3 + ALPN `ts1-streamcore/1` + TLS 内 TS1Q，每条被代理 TCP 流对应一个已连接 UDP 套接字与一条 StreamCore 会话；仅由 CLI/ClientHost 在 `quicStream.profile: streamCoreV1` 时组合，不接入 Desktop。 | — |
-| **Lingran.UdpCarrier** | 实验性独立 LUC/1 UDP 载体原型，带模拟器、本地内核回环工具与 `sim`/`loopback`/`policy` CLI；没有产品项目引用它，它也不是产品配置档案。证据仅为虚拟时间模型与无损伤本机回环；没有真实网络/A1/Hysteria2 对比，没有前向保密，不声明吞吐或抗检测优势；当前代码树上 35 项测试通过。 | [README](../../src/Lingran.UdpCarrier/README.md) |
+| **Lingran.UdpCarrier** | 实验性独立 LUC/1 UDP 载体原型，带模拟器、本地内核回环工具与 `sim`/`loopback`/`policy` CLI；没有产品项目引用它，它也不是产品配置档案。已记录的本地验证：36 项测试通过；托管批量 I/O 缓存把回环分配从约 361 降至 15.7–20.3 MB/GB，而 AEAD 中位吞吐未提升，[LUC/1 公平测量预案](luc1-fair-measurement.md)尚未执行。证据仅为虚拟时间模型与无损伤本机回环；没有真实网络/A1/Hysteria2 对比，没有前向保密，不声明吞吐或抗检测优势。 | [README](../../src/Lingran.UdpCarrier/README.md) |
 | **Lingran.QuicFec** | GF(2^8) 系统 Cauchy Reed-Solomon 编解码、编码 DATAGRAM 发送/接收、FEC 控制帧、丢包估计器与接收信用，供 QUIC-FEC/1 流适配器使用；已接入 CLI 与 ServerHost，未接入 Desktop。`Lingran.QuicFec.Bench` 仅是开发用基准辅助；不声明性能优势。 | — |
 | **Lingran.MsQuic / Lingran.MsQuic.Hosting** | 原生运行时加载、证书校验、宿主辅助与 bearer 准入协议 | [MsQuic](../../src/Lingran.MsQuic/README.md) · [MsQuic.Hosting](../../src/Lingran.MsQuic.Hosting/README.md) |
 | **Lingran.QuicLook** | 为显式 `http3Exit` + `lookProfile: u2Look` 提供的受管、仅客户端 U2 外观栈；无静默回退；仅 CUBIC。M4 加固与基准测试已合入；大流量下比原生 MsQuic 慢约 2 倍；不声明速度优势或最终抗检测资格（u2Look 抗检测评估尚未通过）。 | — |
@@ -42,7 +42,7 @@
 | **Lingran.Auth** | bearer 令牌生命周期与仅摘要存储 | [README](../../src/Lingran.Auth/README.md) |
 | **Lingran.Exit** | 数值 TCP/UDP 出口编解码、授权器/连接器契约与套接字连接器 | [README](../../src/Lingran.Exit/README.md) |
 | **Lingran.L3** | QUIC-L3/1 协议核心：控制/数据编解码、IPv4/IPv6 校验、租约、重组、信用限制与内存 TUN 测试接缝；在 Android 客户端中由 `Mobile.Core` 封装，并由显式 opt-in L3 宿主路径组合 | [README](../../src/Lingran.L3/README.md) |
-| **Lingran.L3.Quic** | MsQuic QUIC-L3/1 客户端/服务端会话，含 TLS 1.3、TS1Q 准入、DATAGRAM、租约与控制；由 `Mobile.Core` 的 `L3QuicTunClient` 封装（尚未在 Android 上做运行时验证） | [README](../../src/Lingran.L3.Quic/README.md) |
+| **Lingran.L3.Quic** | MsQuic QUIC-L3/1 客户端/服务端会话，含 TLS 1.3、TS1Q 准入、DATAGRAM、租约与控制；由 `Mobile.Core` 的 `L3QuicTunClient` 封装（尚未在 Android 上做运行时验证）。`RequestedMtu` 是客户端上限：服务端拒绝高于自身配置 `mtu` 的请求（`0x1204`），否则精确按请求值 OFFER；客户端在 `beforeConfirm` 前拒绝过大的 OFFER（已记录的本地修复） | [README](../../src/Lingran.L3.Quic/README.md) |
 | **Lingran.L3.Hosts** | `L3TunHost`、Linux/Windows/macOS 客户端路由/地址平台、Linux/macOS 14+ 内核网关后端与 Windows WinDivert Model R2 网关后端；仅由显式 `l3` opt-in 组合（macOS 网关为双栈，并针对 XNU 的 IPv4 Fragmentation Needed 丢弃缺陷提供范围受控的有界 C# 回退，真实门禁运行 52879994546 通过，macOS 真实服务端网关 + MsQuic 客户端会话原始包切片已在运行 52956904443 通过，路由化 L3TunHost 客户端 + 网关端到端仍受单一 XNU FIB 阻塞，不接受为 M2-M；Linux 客户端全链端到端门禁已在评审 tip `0b99e044` 于 2026-12-30 通过，含干净 `StopAsync` 回滚；macOS 客户端后端仅有真实 utun 地址/路由门禁；Windows 客户端经 WSL2 Linux 内核网关在 CI `52966391122`（tip `afe19e14`）通过双栈 IPv4+IPv6 套接字级端到端（UDP4/TCP4/ICMPv4 echo 与转换 ICMPv4 差错；UDP6/TCP6/ICMPv6 echo 与转换 ICMPv6 差错；策略拒绝与干净回滚；带测试限域 IPv6 默认路径 fixture 与已校验移除的限域 ICMPv4 type 3 / ICMPv6 type 1 防火墙规则），Windows WinDivert 服务端网关在 CI `52957182717`（tip `10541758`）中通过与 WSL2 Linux 客户端的真实双栈宿主路径门禁（相同协议覆盖、策略拒绝与客户端/网关回滚）。历史单宿主部分运行 `52821799186` 记录在 l3-host.md。Windows 客户端 -> Windows WinDivert 服务端同拓扑路径与 Windows/macOS full-tunnel 仍未证明；WinDivert 由操作者提供，不是 WFP 内核 NAT；不增加签名） | [README](../../src/Lingran.L3.Hosts/README.md) |
 
 ## 移动客户端基础
@@ -51,7 +51,7 @@
 | :--- | :--- | :--- |
 | **Lingran.Mobile.Core** | 平台无关移动契约、共享客户端 v1 配置加载、感知捕获的 TUN 计划、基于 `L3QuicClientSession` 的真实 `L3QuicTunClient` 适配器、基于 fd 的 POSIX TUN 设备、重连策略与 `VpnServiceController` 生命周期 | [README](../../src/Lingran.Mobile.Core/README.md) |
 | **Lingran.Mobile.Android** | Avalonia.Android 外壳、应用私有 `files/l3` 配置运行时、VPN 授权 `MainActivity`、带重连的前台 `LingranVpnService` 与感知捕获的 `AndroidTunBinder`；构建已验证的客户端，Android 运行时未验证；配置缺失/无效或原生预检失败时失败关闭 | [README](../../src/Lingran.Mobile.Android/README.md) |
-| **Lingran.Mobile.Core.Tests** | 移动核心的 106 个托管测试与 4 个原生门控主机回环测试（共 110 个） | — |
+| **Lingran.Mobile.Core.Tests** | 移动核心的 110 个托管测试与 4 个原生门控主机回环测试（共 114 个；已记录的本地 Windows 移动修复移植运行：110 通过、4 原生门控跳过） | — |
 
 ## 规则集
 
@@ -82,6 +82,7 @@
 | `Lingran.Mobile.slnx` | 含 7 个项目（5 个源码、2 个测试）的移动解决方案：`Mobile.Core`、`Mobile.Android`、`Mobile.iOS`、`Mobile.iOS.Core`、`Mobile.iOS.Tunnel`、`Mobile.Core.Tests` 与 `Mobile.iOS.Tests`；应用项目分别需要 Android 或 iOS 工作负载 |
 | `Lingran.Core.slnf` | 与树检查保持同步的核心源码/测试筛选器 |
 | `packaging/release/` | v1.0.0 跨平台便携归档构建器（CLI/ServerHost/Desktop）、移动预览打包、发布索引与 smoke 测试；[README](../../packaging/release/README.md) |
+| `eng/anti-detect-c1/` | 离线/工程性 C1 抗检测评估 harness；已记录的本地套件 85 项测试 OK（3 项跳过），含重试工件隔离与采集前计划结构校验修复；没有抓包、批准、模型或 R1/R2 运行，不构成门禁结果；[README](../../eng/anti-detect-c1/README.md) |
 | `packaging/windows-x64/` | 随 Windows 归档打包的 PowerShell `smoke.ps1` 源码；[README](../../packaging/windows-x64/README.md) |
 | `scripts/ci/` | 项目树与文档检查、MsQuic 清单/暂存与 macOS dylib 构建脚本 |
 | `scripts/v1/` | 隐私扫描与验收探测脚本 |
