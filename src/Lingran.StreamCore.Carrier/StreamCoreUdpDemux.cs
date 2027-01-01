@@ -80,6 +80,7 @@ internal sealed class StreamCoreUdpDemux
     private readonly IStreamCoreHandshakeProcessor _handshake;
     private readonly StreamCoreUdpCounters _counters;
     private readonly Func<IPEndPoint, ReadOnlyMemory<byte>, CancellationToken, ValueTask> _sendDatagramAsync;
+    private readonly SessionSendBatchDelegate? _sendBatchDatagrams;
     private readonly StreamCoreSessionHandler _handler;
     private readonly CancellationToken _shutdownToken;
     private readonly object _gate = new();
@@ -98,12 +99,14 @@ internal sealed class StreamCoreUdpDemux
         IStreamCoreHandshakeProcessor handshake,
         StreamCoreUdpCounters counters,
         Func<IPEndPoint, ReadOnlyMemory<byte>, CancellationToken, ValueTask> sendDatagramAsync,
-        CancellationToken shutdownToken)
+        CancellationToken shutdownToken,
+        SessionSendBatchDelegate? sendBatchDatagrams = null)
     {
         _options = options;
         _handshake = handshake;
         _counters = counters;
         _sendDatagramAsync = sendDatagramAsync;
+        _sendBatchDatagrams = sendBatchDatagrams;
         _handler = options.SessionHandler;
         _shutdownToken = shutdownToken;
     }
@@ -146,6 +149,70 @@ internal sealed class StreamCoreUdpDemux
             return;
         }
         ProcessEstablished(info, datagram.Span, key);
+    }
+
+    /// <summary>
+    /// Span-based entry used by the Linux shared-socket receive fast path so a native receive buffer can be
+    /// demultiplexed without copying every datagram into managed memory. Handshake datagrams are copied because
+    /// handshake processing awaits a response send; established datagrams are enqueued synchronously. Protocol
+    /// parsing, authentication and per-datagram counters are identical to <see cref="ProcessDatagramAsync"/>.
+    /// </summary>
+    internal ValueTask ProcessDatagramSpanAsync(ReadOnlySpan<byte> datagram, IPEndPoint remoteEndPoint, long nowMs, CancellationToken cancellationToken = default)
+    {
+        int length = datagram.Length;
+        Interlocked.Increment(ref _counters.RxDatagrams);
+        Interlocked.Add(ref _counters.RxBytes, length);
+
+        if (Volatile.Read(ref _stopping) != 0)
+        {
+            Interlocked.Increment(ref _counters.DroppedClosed);
+            return ValueTask.CompletedTask;
+        }
+        if (remoteEndPoint is null
+            || remoteEndPoint.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6)
+            || !StreamCoreEndpointKey.TryCreateIpKey(remoteEndPoint.Address, out _))
+        {
+            Interlocked.Increment(ref _counters.DroppedMalformed);
+            return ValueTask.CompletedTask;
+        }
+        if (!StreamCoreWire.TryParsePacketInfo(datagram, out StreamCorePacketInfo info))
+        {
+            CountMalformed(datagram);
+            return ValueTask.CompletedTask;
+        }
+        if (!StreamCoreEndpointKey.TryCreateSessionKey(remoteEndPoint, info.SessionId, out SessionKey key))
+        {
+            Interlocked.Increment(ref _counters.DroppedMalformed);
+            return ValueTask.CompletedTask;
+        }
+
+        if (IsHandshakeKind(info.Kind))
+        {
+            byte[] rented = ArrayPool<byte>.Shared.Rent(Math.Max(1, length));
+            datagram.CopyTo(rented);
+            return ProcessHandshakeRentedAsync(info, rented, length, remoteEndPoint, key, nowMs, cancellationToken);
+        }
+        ProcessEstablished(info, datagram, key);
+        return ValueTask.CompletedTask;
+    }
+
+    private async ValueTask ProcessHandshakeRentedAsync(
+        StreamCorePacketInfo info,
+        byte[] rented,
+        int length,
+        IPEndPoint remoteEndPoint,
+        SessionKey key,
+        long nowMs,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await ProcessHandshakeAsync(info, rented.AsMemory(0, length), remoteEndPoint, key, nowMs, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     private void ProcessEstablished(in StreamCorePacketInfo info, ReadOnlySpan<byte> datagram, in SessionKey key)
@@ -399,7 +466,8 @@ internal sealed class StreamCoreUdpDemux
                 (datagram, ct) => _sendDatagramAsync(sessionRemote, datagram, ct),
                 _options.OutboundQueueMaxDatagrams,
                 _options.OutboundQueueMaxBytes,
-                _counters);
+                _counters,
+                _sendBatchDatagrams);
             var cts = CancellationTokenSource.CreateLinkedTokenSource(_shutdownToken);
             var session = new ActiveSession(key, context, transport, sessionRemote, cts, nowMs);
             _active.Add(key, session);
@@ -785,6 +853,12 @@ internal sealed class StreamCoreUdpDemux
             DroppedQueueFullPackets = Interlocked.Read(ref c.DroppedQueueFullPackets),
             DroppedQueueFullBytes = Interlocked.Read(ref c.DroppedQueueFullBytes),
             DroppedClosed = Interlocked.Read(ref c.DroppedClosed),
+            UdpRecvmmsgCalls = Interlocked.Read(ref c.UdpRecvmmsgCalls),
+            UdpSendmmsgCalls = Interlocked.Read(ref c.UdpSendmmsgCalls),
+            UdpGsoSendmsgCalls = Interlocked.Read(ref c.UdpGsoSendmsgCalls),
+            UdpGroDatagrams = Interlocked.Read(ref c.UdpGroDatagrams),
+            UdpTruncatedDatagrams = Interlocked.Read(ref c.UdpTruncatedDatagrams),
+            UdpOffloadFallbacks = Interlocked.Read(ref c.UdpOffloadFallbacks),
         };
     }
 }

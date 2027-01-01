@@ -82,6 +82,8 @@ public sealed class ProtocolConfig
     public int CloseTimeoutMs { get; init; } = 2000;
     /// <summary>Use Linux sendmmsg/recvmmsg batching for owned connected UDP sockets when the native ABI is available; otherwise fall back to managed per-datagram socket calls.</summary>
     public bool EnableLinuxBatchIo { get; init; } = true;
+    /// <summary>Opt-in Linux UDP_SEGMENT (GSO) and UDP_GRO receive offload for owned connected UDP sockets when <see cref="EnableLinuxBatchIo"/> is true; default false. Feature-probe/send failure falls back to sendmmsg/recvmmsg or managed I/O.</summary>
+    public bool EnableLinuxUdpOffload { get; init; }
 
     public int TotalParityRows => (AdaptiveParity ? AdaptiveMaxBaseParityRows : BaseParityRows) + MaxExtraRepairRows;
     public int InitialBaseParityRows => AdaptiveParity ? BaseRowsForLoss(AdaptiveInitialLossEstimate) : BaseParityRows;

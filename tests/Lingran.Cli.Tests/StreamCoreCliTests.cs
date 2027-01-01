@@ -137,6 +137,17 @@ public sealed class StreamCoreCliTests
         Assert.Equal(string.Empty, brutal.StandardError);
         Assert.Contains("carrier: StreamCoreV1", brutal.StandardOutput);
 
+        CliHarnessResult offload = await CliHarness.RunAsync(
+            ["check-config", "--config", path, "--streamcore-udp-offload"]);
+        Assert.Equal(0, offload.ExitCode);
+        Assert.Equal(string.Empty, offload.StandardError);
+        Assert.Contains("carrier: StreamCoreV1", offload.StandardOutput);
+
+        CliHarnessResult duplicateOffload = await CliHarness.RunAsync(
+            ["check-config", "--config", path, "--streamcore-udp-offload", "--streamcore-udp-offload"]);
+        Assert.Equal(2, duplicateOffload.ExitCode);
+        Assert.Contains("--streamcore-udp-offload may be specified only once", duplicateOffload.StandardError);
+
         CliHarnessResult missingRate = await CliHarness.RunAsync(
             ["check-config", "--config", path, "--streamcore-rate-control", "brutal"]);
         // Command-line usage violations exit 2 (same convention as other malformed flags); config semantic
@@ -166,5 +177,11 @@ public sealed class StreamCoreCliTests
         Assert.Equal(1, result.ExitCode);
         Assert.Contains("cli.streamcore_rate_config_invalid", result.StandardError);
         Assert.Contains("streamCoreV1", result.StandardError);
+
+        CliHarnessResult offload = await CliHarness.RunAsync(
+            ["check-config", "--config", path, "--streamcore-udp-offload"]);
+        Assert.Equal(1, offload.ExitCode);
+        Assert.Contains("cli.streamcore_rate_config_invalid", offload.StandardError);
+        Assert.Contains("streamCoreV1", offload.StandardError);
     }
 }

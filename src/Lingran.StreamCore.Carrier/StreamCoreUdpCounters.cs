@@ -42,4 +42,10 @@ internal sealed class StreamCoreUdpCounters
     public long SessionsFaulted;
     public long SessionsCancelled;
     public long SessionsForcedClosed;
+    public long UdpRecvmmsgCalls;
+    public long UdpSendmmsgCalls;
+    public long UdpGsoSendmsgCalls;
+    public long UdpGroDatagrams;
+    public long UdpTruncatedDatagrams;
+    public long UdpOffloadFallbacks;
 }

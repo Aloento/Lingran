@@ -54,6 +54,20 @@ public sealed class StreamCoreUdpServerOptions
     /// <summary>Total shutdown budget: waiting for loop exit, session callbacks to drain, then forced cleanup.</summary>
     public int ShutdownTimeoutMs { get; init; } = 10_000;
 
+    /// <summary>
+    /// Automatic Linux shared-socket fast path: when true (default), Linux hosts with a verified libc ABI use
+    /// recvmmsg for receive and per-session sendmmsg batches; every other host or any probe failure keeps the
+    /// existing managed Socket path. Set false to force the managed path for comparison or troubleshooting.
+    /// </summary>
+    public bool EnableLinuxUdpFastPath { get; init; } = true;
+
+    /// <summary>
+    /// Explicit opt-in (default false) for UDP_SEGMENT (GSO) batched sends and UDP_GRO coalesced receives on the
+    /// shared Linux fast path. Every coalesced payload is split into individual datagrams before demux/protocol
+    /// processing. If the kernel rejects either option the listener falls back to recvmmsg/sendmmsg or managed I/O.
+    /// </summary>
+    public bool EnableLinuxUdpOffload { get; init; }
+
     /// <summary>Required upper-layer session callback (TLS/admission/exit ownership).</summary>
     public StreamCoreSessionHandler SessionHandler { get; init; } = null!;
 

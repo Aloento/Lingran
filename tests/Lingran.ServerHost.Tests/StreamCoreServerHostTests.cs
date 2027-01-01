@@ -122,6 +122,17 @@ public sealed class StreamCoreServerHostTests
         Assert.Equal(string.Empty, brutalErr);
         Assert.Contains("check-config: accepted", brutalOut, StringComparison.Ordinal);
 
+        (int offloadExit, string offloadOut, string offloadErr) = await CheckConfigAsync(workspace, document,
+            "--streamcore-udp-offload");
+        Assert.Equal(0, offloadExit);
+        Assert.Equal(string.Empty, offloadErr);
+        Assert.Contains("check-config: accepted", offloadOut, StringComparison.Ordinal);
+
+        (int duplicateExit, _, string duplicateErr) = await CheckConfigAsync(workspace, document,
+            "--streamcore-udp-offload", "--streamcore-udp-offload");
+        Assert.Equal(2, duplicateExit);
+        Assert.Contains("--streamcore-udp-offload may be specified only once", duplicateErr, StringComparison.Ordinal);
+
         (int missingExit, _, string missingErr) = await CheckConfigAsync(workspace, document,
             "--streamcore-rate-control", "brutal");
         // ServerHost parse/usage errors exit 2; config semantic validation errors exit 1.

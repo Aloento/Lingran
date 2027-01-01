@@ -31,6 +31,9 @@ public sealed class ServerHostOptions
     /// <summary>Fixed StreamCoreV1 send rate in Mbps for Brutal mode (--streamcore-rate-mbps).</summary>
     public double? StreamCoreBrutalRateMbps { get; init; }
 
+    /// <summary>Opt in to Linux UDP_SEGMENT (GSO) and UDP_GRO for the shared StreamCoreV1 UDP listener (--streamcore-udp-offload). Default off.</summary>
+    public bool StreamCoreUdpOffload { get; init; }
+
     /// <summary>Resolver for SecretReferenceKind.Environment. Null reports resolver-not-configured.</summary>
     public IEnvironmentSecretResolver? EnvironmentSecretResolver { get; init; } = new EnvironmentSecretResolver();
 

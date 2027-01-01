@@ -22,6 +22,7 @@ public sealed class StreamCoreUdpServer : IAsyncDisposable
     private readonly StreamCoreUdpCounters _counters = new();
     private readonly IStreamCoreHandshakeProcessor _handshake;
     private readonly StreamCoreUdpDemux _demux;
+    private readonly StreamCoreLinuxSharedUdp? _fastPath;
     private readonly object _lifecycleLock = new();
     private readonly CancellationTokenSource _stopCts = new();
     private readonly CancellationTokenSource _shutdownCts = new();
@@ -71,14 +72,21 @@ public sealed class StreamCoreUdpServer : IAsyncDisposable
             throw;
         }
 
-        _demux = new StreamCoreUdpDemux(options, _handshake, _counters, SendDatagramAsync, _shutdownCts.Token);
+        _fastPath = StreamCoreLinuxSharedUdp.TryCreate(_socket, options, _counters);
+        _demux = new StreamCoreUdpDemux(options, _handshake, _counters, SendDatagramAsync, _shutdownCts.Token,
+            _fastPath is null ? null : _fastPath.SendBatch);
     }
 
     /// <summary>The actual bound endpoint (useful when <see cref="StreamCoreUdpServerOptions.Port"/> is 0).</summary>
     public IPEndPoint LocalEndPoint => new(_localEndPoint.Address, _localEndPoint.Port);
 
     /// <summary>Returns a consistent-enough immutable snapshot for diagnostics, monitoring and tests.</summary>
-    public StreamCoreUdpServerStats GetStats() => _demux.GetStats();
+    public StreamCoreUdpServerStats GetStats() => _demux.GetStats() with
+    {
+        UdpIoMode = _fastPath is null ? "managed" : StreamCoreLinuxSharedUdp.ModeName,
+        UdpGsoEnabled = _fastPath?.GsoEnabled ?? false,
+        UdpGroEnabled = _fastPath?.GroEnabled ?? false,
+    };
 
     /// <summary>
     /// Runs the single receive/demux loop until <paramref name="cancellationToken"/> is cancelled or the server is
@@ -166,6 +174,20 @@ public sealed class StreamCoreUdpServer : IAsyncDisposable
 
         await _demux.WaitForDrainAsync(Remaining()).ConfigureAwait(false);
         int forced = _demux.AbortAllSessions();
+        // Never free native receive buffers while the receive loop may still be executing in a
+        // native call (a callback can exceed the shutdown budget). In that rare case ownership of
+        // the fast-path buffers moves to a continuation that disposes them once the loop exits.
+        if (loopCompleted)
+        {
+            try { _fastPath?.Dispose(); } catch { }
+        }
+        else if (loopTask is not null && _fastPath is not null)
+        {
+            StreamCoreLinuxSharedUdp abandonedFastPath = _fastPath;
+            _ = loopTask.ContinueWith(
+                static (_, state) => { try { ((StreamCoreLinuxSharedUdp)state!).Dispose(); } catch { } },
+                abandonedFastPath, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
 
         if (Interlocked.Exchange(ref _handshakeDisposed, 1) == 0)
         {
@@ -222,6 +244,8 @@ public sealed class StreamCoreUdpServer : IAsyncDisposable
 
     private async Task<Exception?> ReceiveLoopAsync(CancellationToken cancellationToken)
     {
+        if (_fastPath is not null)
+            return await ReceiveLoopFastAsync(_fastPath, cancellationToken).ConfigureAwait(false);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(ReceiveBufferBytes);
         EndPoint remoteTemplate = _localEndPoint.AddressFamily == AddressFamily.InterNetwork
             ? new IPEndPoint(IPAddress.Any, 0)
@@ -288,6 +312,99 @@ public sealed class StreamCoreUdpServer : IAsyncDisposable
         {
             ArrayPool<byte>.Shared.Return(buffer);
         }
+    }
+
+    private ValueTask ProcessFastPathSegmentAsync(
+        StreamCoreLinuxSharedUdp fastPath,
+        int messageIndex,
+        int segmentIndex,
+        IPEndPoint remoteEndPoint,
+        long nowMs,
+        CancellationToken cancellationToken)
+    {
+        ReadOnlySpan<byte> datagram = fastPath.ReceivedSegmentSpan(messageIndex, segmentIndex, out int length);
+        if (length <= 0) return ValueTask.CompletedTask;
+        return _demux.ProcessDatagramSpanAsync(datagram, remoteEndPoint, nowMs, cancellationToken);
+    }
+
+    private async Task<Exception?> ReceiveLoopFastAsync(StreamCoreLinuxSharedUdp fastPath, CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested && Volatile.Read(ref _socketClosed) == 0)
+        {
+            int received;
+            try
+            {
+                // One poll when idle, then drain a batch with MSG_DONTWAIT recvmmsg. The 50 ms wait keeps
+                // shutdown bounded and is interrupted immediately when the socket is closed.
+                if (!_socket.Poll(50_000, SelectMode.SelectRead)) continue;
+                received = fastPath.ReceiveBatch();
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return null;
+            }
+            catch (ObjectDisposedException) when (cancellationToken.IsCancellationRequested || Volatile.Read(ref _socketClosed) != 0)
+            {
+                return null;
+            }
+            catch (SocketException ex)
+            {
+                if (cancellationToken.IsCancellationRequested || Volatile.Read(ref _socketClosed) != 0) return null;
+                Interlocked.Increment(ref _counters.ReceiveSocketErrors);
+                if (ex.SocketErrorCode is SocketError.Interrupted or SocketError.WouldBlock or SocketError.TimedOut
+                    or SocketError.ConnectionReset or SocketError.ConnectionRefused or SocketError.MessageSize or SocketError.NetworkReset)
+                {
+                    try { await Task.Delay(1, cancellationToken).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return null; }
+                    continue;
+                }
+                return ex;
+            }
+            catch (IOException ex)
+            {
+                if (cancellationToken.IsCancellationRequested || Volatile.Read(ref _socketClosed) != 0) return null;
+                Interlocked.Increment(ref _counters.ReceiveSocketErrors);
+                return ex;
+            }
+
+            if (received <= 0) continue;
+            long nowMs = Environment.TickCount64;
+            for (int i = 0; i < received; i++)
+            {
+                if (fastPath.ReceivedTruncated(i))
+                {
+                    Interlocked.Increment(ref _counters.UdpTruncatedDatagrams);
+                    Interlocked.Increment(ref _counters.DroppedMalformed);
+                    continue;
+                }
+                if (!fastPath.TryGetRemoteEndPoint(i, out IPEndPoint? remoteEndPoint) || remoteEndPoint is null)
+                {
+                    Interlocked.Increment(ref _counters.DroppedMalformed);
+                    continue;
+                }
+                int segments = fastPath.ReceivedSegmentCount(i);
+                for (int segment = 0; segment < segments; segment++)
+                {
+                    try
+                    {
+                        await ProcessFastPathSegmentAsync(fastPath, i, segment, remoteEndPoint, nowMs, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        return null;
+                    }
+                    catch (ObjectDisposedException) when (cancellationToken.IsCancellationRequested || Volatile.Read(ref _socketClosed) != 0)
+                    {
+                        return null;
+                    }
+                    catch (Exception ex)
+                    {
+                        return ex;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     private async Task SweepLoopAsync(CancellationToken cancellationToken)

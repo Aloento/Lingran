@@ -288,6 +288,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                 MaxSessionsPerIp = settings.MaxConcurrentFlows,
                 MaxPendingPerIp = Math.Min(1024, Math.Max(16, settings.MaxConcurrentFlows)),
                 SessionHandler = processor.HandleAsync,
+                EnableLinuxUdpOffload = hostOptions.StreamCoreUdpOffload,
             });
             if (settings.TlsTcpFallbackEnabled)
             {

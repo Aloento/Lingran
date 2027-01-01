@@ -68,4 +68,15 @@ public sealed record StreamCoreUdpServerStats
     public long DroppedQueueFullPackets { get; init; }
     public long DroppedQueueFullBytes { get; init; }
     public long DroppedClosed { get; init; }
+
+    /// <summary>Effective listener I/O mode: "managed" or "linux-recvmmsg-sendmmsg".</summary>
+    public string UdpIoMode { get; init; } = "managed";
+    public bool UdpGsoEnabled { get; init; }
+    public bool UdpGroEnabled { get; init; }
+    public long UdpRecvmmsgCalls { get; init; }
+    public long UdpSendmmsgCalls { get; init; }
+    public long UdpGsoSendmsgCalls { get; init; }
+    public long UdpGroDatagrams { get; init; }
+    public long UdpTruncatedDatagrams { get; init; }
+    public long UdpOffloadFallbacks { get; init; }
 }

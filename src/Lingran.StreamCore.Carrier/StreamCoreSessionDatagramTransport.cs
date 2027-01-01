@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Net;
+using System.Net.Sockets;
 using Lingran.StreamCore;
 
 namespace Lingran.StreamCore.Carrier;
@@ -11,6 +12,22 @@ internal enum InboundEnqueueResult
     FullPackets,
     FullBytes,
 }
+
+/// <summary>One queued outbound datagram viewed by the optional native batch sender.</summary>
+internal readonly struct OutboundDatagramSegment
+{
+    internal OutboundDatagramSegment(byte[] buffer, int length)
+    {
+        Buffer = buffer;
+        Length = length;
+    }
+
+    internal byte[] Buffer { get; }
+    internal int Length { get; }
+}
+
+/// <summary>Sends up to a small batch of datagrams to one remote endpoint and returns the sent prefix count.</summary>
+internal delegate int SessionSendBatchDelegate(IPEndPoint remoteEndPoint, IReadOnlyList<OutboundDatagramSegment> datagrams);
 
 /// <summary>
 /// Per-session <see cref="IStreamCoreDatagramTransport"/> adapter. Inbound wire datagrams are copied from shared-socket
@@ -24,6 +41,7 @@ internal enum InboundEnqueueResult
 public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTransport, IStreamCoreSyncSendTransport
 {
     internal delegate ValueTask SessionSendDelegate(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken);
+    private const int MaxOutboundBatch = 32;
 
     private readonly struct InboundItem
     {
@@ -59,6 +77,7 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
     private readonly int _maxBytes;
     private readonly IPEndPoint _remoteEndPoint;
     private readonly SessionSendDelegate _sendAsync;
+    private readonly SessionSendBatchDelegate? _sendBatch;
 
     private bool _closed;
     private int _waiters;
@@ -79,6 +98,8 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
     private readonly object _outboundGate = new();
     private readonly Queue<OutboundItem> _outboundControl = new();
     private readonly Queue<OutboundItem> _outboundData = new();
+    private readonly List<OutboundItem> _outboundBatchItems = new();
+    private readonly List<OutboundDatagramSegment> _outboundBatchSegments = new();
     private readonly int _maxOutboundDatagrams;
     private readonly int _maxOutboundBytes;
     private readonly int _outboundDataMaxDatagrams;
@@ -111,7 +132,8 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
         SessionSendDelegate sendAsync,
         int maxOutboundDatagrams = 256,
         int maxOutboundBytes = 1 << 20,
-        StreamCoreUdpCounters? counters = null)
+        StreamCoreUdpCounters? counters = null,
+        SessionSendBatchDelegate? sendBatch = null)
     {
         ArgumentNullException.ThrowIfNull(remoteEndPoint);
         ArgumentNullException.ThrowIfNull(sendAsync);
@@ -131,6 +153,7 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
         _outboundDataMaxDatagrams = Math.Max(1, maxOutboundDatagrams - Math.Max(1, maxOutboundDatagrams / 4));
         _outboundDataMaxBytes = Math.Max(1L, maxOutboundBytes - Math.Max(1, maxOutboundBytes / 4));
         _counters = counters;
+        _sendBatch = sendBatch;
     }
 
     /// <summary>Remote endpoint of the session (a defensive copy, not the caller's mutable instance).</summary>
@@ -498,6 +521,11 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
 
     private async Task PumpOutboundAsync()
     {
+        if (_sendBatch is not null)
+        {
+            await PumpOutboundBatchAsync(_sendBatch).ConfigureAwait(false);
+            return;
+        }
         while (true)
         {
             OutboundItem? item = null;
@@ -568,6 +596,102 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
             {
                 Interlocked.Increment(ref _outboundSendFailures);
                 item.Completion?.TrySetException(failure!);
+            }
+            if (closed) break;
+        }
+    }
+
+    private async Task PumpOutboundBatchAsync(SessionSendBatchDelegate sendBatch)
+    {
+        while (true)
+        {
+            _outboundBatchItems.Clear();
+            Task? wake = null;
+            lock (_outboundGate)
+            {
+                if (_outboundClosed) break;
+                while (_outboundBatchItems.Count < MaxOutboundBatch && (_outboundControl.Count > 0 || _outboundData.Count > 0))
+                {
+                    OutboundItem item = _outboundControl.Count > 0 ? _outboundControl.Dequeue() : _outboundData.Dequeue();
+                    _outboundBatchItems.Add(item);
+                }
+                if (_outboundBatchItems.Count == 0)
+                {
+                    _outboundWake ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    wake = _outboundWake.Task;
+                }
+            }
+            if (_outboundBatchItems.Count == 0)
+            {
+                try { await wake!.WaitAsync(_outboundCts.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+                catch (ObjectDisposedException) { }
+                continue;
+            }
+
+            _outboundBatchSegments.Clear();
+            foreach (OutboundItem item in _outboundBatchItems)
+                _outboundBatchSegments.Add(new OutboundDatagramSegment(item.Buffer, item.Length));
+
+            int sentCount = 0;
+            Exception? failure = null;
+            try
+            {
+                sentCount = sendBatch(_remoteEndPoint, _outboundBatchSegments);
+                if (sentCount < 0 || sentCount > _outboundBatchItems.Count)
+                    throw new IOException("The batch sender returned an invalid datagram count.");
+            }
+            catch (StreamCoreUdpBatchSendException ex)
+            {
+                sentCount = Math.Clamp(ex.DatagramsSent, 0, _outboundBatchItems.Count);
+                failure = ex;
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+
+            bool closed;
+            TaskCompletionSource[]? waiters = null;
+            lock (_outboundGate)
+            {
+                closed = _outboundClosed;
+                foreach (OutboundItem item in _outboundBatchItems)
+                {
+                    _outboundCount--;
+                    _outboundBytes -= item.Length;
+                }
+                if (_outboundSpaceWaiters.Count > 0)
+                {
+                    waiters = _outboundSpaceWaiters.ToArray();
+                    _outboundSpaceWaiters.Clear();
+                }
+                Monitor.PulseAll(_outboundGate);
+            }
+            for (int i = 0; i < _outboundBatchItems.Count; i++)
+            {
+                OutboundItem item = _outboundBatchItems[i];
+                ArrayPool<byte>.Shared.Return(item.Buffer);
+                if (i < sentCount)
+                {
+                    Interlocked.Increment(ref _outboundSentDatagrams);
+                    Interlocked.Add(ref _outboundSentBytes, item.Length);
+                    item.Completion?.TrySetResult();
+                }
+                else if (closed || failure is ObjectDisposedException or OperationCanceledException)
+                {
+                    RecordOutboundDiscardedClosed(item.Length);
+                    item.Completion?.TrySetException(failure ?? new ObjectDisposedException(nameof(StreamCoreSessionDatagramTransport)));
+                }
+                else
+                {
+                    Interlocked.Increment(ref _outboundSendFailures);
+                    item.Completion?.TrySetException(failure ?? new SocketException((int)System.Net.Sockets.SocketError.WouldBlock));
+                }
+            }
+            if (waiters is not null)
+            {
+                foreach (TaskCompletionSource waiter in waiters) waiter.TrySetResult();
             }
             if (closed) break;
         }

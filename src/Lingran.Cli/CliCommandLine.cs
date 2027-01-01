@@ -61,7 +61,8 @@ internal sealed record CliOptions(
     bool L3 = false,
     string? L3StateDirectory = null,
     RateControlMode? StreamCoreRateControl = null,
-    double? StreamCoreRateMbps = null);
+    double? StreamCoreRateMbps = null,
+    bool StreamCoreUdpOffload = false);
 
 internal static class CliCommandLine
 {
@@ -128,6 +129,9 @@ Options:
                                streamCoreV1 flows; omitted keeps fate. brutal requires --streamcore-rate-mbps.
   --streamcore-rate-mbps <n>   Fixed StreamCoreV1 send rate in Mbps (0 < n <= 100000); requires
                                --streamcore-rate-control brutal. Other rate-control modes reject it.
+  --streamcore-udp-offload     (run, check-config) Opt in to Linux UDP_SEGMENT (GSO) and UDP_GRO on
+                               owned StreamCoreV1 connected UDP sockets. Default off; unsupported kernels
+                               fall back to the existing sendmmsg/recvmmsg or managed path.
   --dns-trust-root <file>      PEM CERTIFICATE bundle (1-64 anchors) for DoH/DoT DNS upstreams; required
                                when a custom DNS configuration uses either encrypted upstream type.
   --system-proxy-consent <windows|linux-gnome|macos>
@@ -517,10 +521,10 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         var configured = quicStream ?? new ClientQuicStreamConfig();
         if (configured.Profile == QuicStreamProfile.StreamCoreV1)
             return await ComposeStreamCoreHostAsync(plan, policy, options, trustRoots, configured, domainResolver, cancellationToken).ConfigureAwait(false);
-        if (options.StreamCoreRateControl is not null)
+        if (options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload)
         {
             return (null, [new CliDiagnostic("cli.streamcore_rate_config_invalid", "$.quicStream.profile",
-                "StreamCore rate-control options require quicStream.profile=streamCoreV1.")]);
+                "StreamCore rate-control and UDP offload options require quicStream.profile=streamCoreV1.")]);
         }
         if (configured.Profile == QuicStreamProfile.TlsTcpV1)
             return await ComposeTlsTcpHostAsync(plan, policy, options, trustRoots, configured, domainResolver, cancellationToken).ConfigureAwait(false);
@@ -598,12 +602,13 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         try
         {
             ProtocolConfig? protocolConfig = null;
-            if (options.StreamCoreRateControl is not null)
+            if (options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload)
             {
                 protocolConfig = new ProtocolConfig
                 {
-                    RateControlMode = options.StreamCoreRateControl.Value,
+                    RateControlMode = options.StreamCoreRateControl ?? RateControlMode.Fate,
                     BrutalRateMbps = options.StreamCoreRateControl == RateControlMode.Brutal ? options.StreamCoreRateMbps ?? 0.0 : 0.0,
+                    EnableLinuxUdpOffload = options.StreamCoreUdpOffload,
                 };
                 try
                 {
@@ -759,9 +764,9 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                 return 1;
             }
         }
-        if (options.StreamCoreRateControl is not null && loaded.QuicStream?.Profile != QuicStreamProfile.StreamCoreV1)
+        if ((options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload) && loaded.QuicStream?.Profile != QuicStreamProfile.StreamCoreV1)
         {
-            error.WriteLine("error: cli.streamcore_rate_config_invalid [$.quicStream.profile]: StreamCore rate-control options require quicStream.profile=streamCoreV1.");
+            error.WriteLine("error: cli.streamcore_rate_config_invalid [$.quicStream.profile]: StreamCore rate-control and UDP offload options require quicStream.profile=streamCoreV1.");
             error.WriteLine("check-config: rejected");
             return 1;
         }
@@ -1034,9 +1039,9 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                 return 1;
             }
         }
-        if (options.StreamCoreRateControl is not null && loaded.QuicStream?.Profile != QuicStreamProfile.StreamCoreV1)
+        if ((options.StreamCoreRateControl is not null || options.StreamCoreUdpOffload) && loaded.QuicStream?.Profile != QuicStreamProfile.StreamCoreV1)
         {
-            error.WriteLine("error: cli.streamcore_rate_config_invalid [$.quicStream.profile]: StreamCore rate-control options require quicStream.profile=streamCoreV1.");
+            error.WriteLine("error: cli.streamcore_rate_config_invalid [$.quicStream.profile]: StreamCore rate-control and UDP offload options require quicStream.profile=streamCoreV1.");
             error.WriteLine("run: rejected");
             return 1;
         }
@@ -1826,6 +1831,7 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
         string? l3StateDirectory = null;
         RateControlMode? streamCoreRateControl = null;
         double? streamCoreRateMbps = null;
+        bool streamCoreUdpOffload = false;
         for (int index = firstOptionIndex; index < args.Length; index++)
         {
             string argument = args[index];
@@ -2015,6 +2021,13 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
                     streamCoreRateMbps = parsedRateMbps;
                     index++;
                     break;
+                case "--streamcore-udp-offload":
+                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
+                        return UsageError(error, "unknown option.");
+                    if (streamCoreUdpOffload)
+                        return UsageError(error, "--streamcore-udp-offload may be specified only once.");
+                    streamCoreUdpOffload = true;
+                    break;
                 default:
                 {
                     if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
@@ -2096,7 +2109,7 @@ removed in v1; no legacy TS1, QUIC DATAGRAM, FEC, LUC or HTTP/2 fallback remains
             command, configPath, secretFileRoot, checkSecrets, trustRootPath, dnsTrustRootPath,
             systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath,
             null, factsPath, false, false, tunAdapter, tunCreate, tunStateDirectory, tunWintunDllPath,
-            l3, l3StateDirectory, streamCoreRateControl, streamCoreRateMbps);
+            l3, l3StateDirectory, streamCoreRateControl, streamCoreRateMbps, streamCoreUdpOffload);
         return null;
     }
 

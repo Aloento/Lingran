@@ -15,6 +15,7 @@ int oneWayMB = args.Length > 0 && int.TryParse(args[0], out parsedOneWay) ? pars
 int duplexEachMB = args.Length > 1 && int.TryParse(args[1], out parsedDuplex) ? parsedDuplex : 256;
 double initialRate = args.Length > 2 && double.TryParse(args[2], out parsedRate) ? parsedRate : 1200.0;
 bool enableLinuxBatchIo = !(args.Length > 3 && string.Equals(args[3], "managed", StringComparison.OrdinalIgnoreCase));
+bool enableLinuxUdpOffload = enableLinuxBatchIo && args.Length > 4 && string.Equals(args[4], "offload", StringComparison.OrdinalIgnoreCase);
 
 var cfg = new ProtocolConfig
 {
@@ -24,6 +25,7 @@ var cfg = new ProtocolConfig
     FlowWindowBytes = 64L << 20, WindowBlocks = 512, CloseTimeoutMs = 3000,
     InitialRateMbps = initialRate, FloorMbps = 100.0,
     EnableLinuxBatchIo = enableLinuxBatchIo,
+    EnableLinuxUdpOffload = enableLinuxUdpOffload,
 };
 cfg.Validate();
 
@@ -145,7 +147,7 @@ var report = new
 {
     timestampUtc = DateTimeOffset.UtcNow.ToString("O"), machine, framework,
     os = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
-    config = new { cfg.K, cfg.SymbolBytes, cfg.PacketWireBytes, cfg.DatagramBytes, cfg.Ipv6DatagramBytes, cfg.BurstPackets, cfg.ReportIntervalMs, cfg.TailFlushMs, cfg.InitialRateMbps, cfg.AdaptiveParity, cfg.MaxSendBufferBytes, cfg.MaxReceiveBufferBytes, cfg.FlowWindowBytes, cfg.EnableLinuxBatchIo },
+    config = new { cfg.K, cfg.SymbolBytes, cfg.PacketWireBytes, cfg.DatagramBytes, cfg.Ipv6DatagramBytes, cfg.BurstPackets, cfg.ReportIntervalMs, cfg.TailFlushMs, cfg.InitialRateMbps, cfg.AdaptiveParity, cfg.MaxSendBufferBytes, cfg.MaxReceiveBufferBytes, cfg.FlowWindowBytes, cfg.EnableLinuxBatchIo, cfg.EnableLinuxUdpOffload },
     handshakeMs = new { median = hsTimes[hsTimes.Count / 2], min = hsTimes[0], max = hsTimes[^1] },
     oneWay, duplex,
 };

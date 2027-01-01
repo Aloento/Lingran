@@ -65,6 +65,10 @@ public sealed record StreamCoreSessionStats
     public long BatchSendmmsgCalls { get; init; }
     public long BatchRecvmmsgCalls { get; init; }
     public long BatchPartialSends { get; init; }
+    public bool BatchGsoEnabled { get; init; }
+    public bool BatchGroEnabled { get; init; }
+    public long BatchGsoSendmsgCalls { get; init; }
+    public long BatchGroDatagrams { get; init; }
     public long PlanCacheHits { get; init; }
     public long PlanCacheMisses { get; init; }
     public int PlanCacheCount { get; init; }
@@ -86,10 +90,10 @@ internal sealed class SocketDatagramTransport : IStreamCoreDatagramTransport, IS
     public void Send(ReadOnlySpan<byte> datagram) => _socket.Send(datagram);
     internal void SendBlocking(ReadOnlySpan<byte> datagram) => Send(datagram);
     internal bool PollRead(int microseconds) => _socket.Poll(microseconds, SelectMode.SelectRead);
-    internal LinuxUdpBatchSocket? TryCreateBatchIo(int maxBatch, int sendSlotBytes, int recvSlotBytes)
+    internal LinuxUdpBatchSocket? TryCreateBatchIo(int maxBatch, int sendSlotBytes, int recvSlotBytes, bool enableUdpOffload = false)
     {
         if (LeaveOpen) return null;
-        try { return LinuxUdpBatchSocket.TryCreate(_socket, maxBatch, sendSlotBytes, recvSlotBytes); }
+        try { return LinuxUdpBatchSocket.TryCreate(_socket, maxBatch, sendSlotBytes, recvSlotBytes, enableUdpOffload); }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or PlatformNotSupportedException or InvalidOperationException or IOException or SocketException)
         {
             return null;
@@ -338,7 +342,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             int reportSlotBytes = Math.Max(2048, _cfg.PacketWireBytes + StreamCoreWire.ReportFixedBytes + StreamCoreWire.MaxReportEntries * StreamCoreWire.ReportEntryBytes + 64);
             // Send slots must hold both full data packets and the largest diagnostic report (reports can be
             // larger than a data packet for small-symbol test configurations).
-            _batchIo = socketTransport.TryCreateBatchIo(maxBatch, reportSlotBytes, reportSlotBytes);
+            _batchIo = socketTransport.TryCreateBatchIo(maxBatch, reportSlotBytes, reportSlotBytes, _cfg.EnableLinuxUdpOffload);
             if (_batchIo is not null) _batchSocketTransport = socketTransport;
         }
         // The Linux batch path writes each wire packet straight into its native send slot; only the managed
@@ -660,7 +664,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         while (Volatile.Read(ref _stopping) == 0 && !_cts.IsCancellationRequested)
         {
             int received;
-            try { received = batchIo.ReceiveBatch(batchIo.MaxBatch); }
+            try { received = batchIo.ReceiveBatch(batchIo.MaxReceiveBatch); }
             catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException || Volatile.Read(ref _stopping) != 0) { break; }
             catch (Exception ex) when (ex is SocketException or IOException)
             {
@@ -680,10 +684,19 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             {
                 for (int i = 0; i < received; i++)
                 {
-                    ReadOnlySpan<byte> datagram = batchIo.ReceivedSpan(i, out int length);
-                    if (length <= 0) continue;
-                    Interlocked.Increment(ref _datagramsReceived);
-                    HandleDatagram(datagram);
+                    if (batchIo.ReceivedTruncated(i))
+                    {
+                        Interlocked.Increment(ref _receiveErrors);
+                        continue;
+                    }
+                    int segments = batchIo.ReceivedSegmentCount(i);
+                    for (int segment = 0; segment < segments; segment++)
+                    {
+                        ReadOnlySpan<byte> datagram = batchIo.ReceivedSegmentSpan(i, segment, out int length);
+                        if (length <= 0) continue;
+                        Interlocked.Increment(ref _datagramsReceived);
+                        HandleDatagram(datagram);
+                    }
                 }
                 continue;
             }
@@ -837,6 +850,10 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 BatchSendmmsgCalls = _batchIo?.SendmmsgCalls ?? 0,
                 BatchRecvmmsgCalls = _batchIo?.RecvmmsgCalls ?? 0,
                 BatchPartialSends = _batchIo?.PartialSends ?? 0,
+                BatchGsoEnabled = _batchIo?.GsoEnabled ?? false,
+                BatchGroEnabled = _batchIo?.GroEnabled ?? false,
+                BatchGsoSendmsgCalls = _batchIo?.GsoSendmsgCalls ?? 0,
+                BatchGroDatagrams = _batchIo?.GroDatagrams ?? 0,
                 PlanCacheHits = _receiver.PlanCacheHits,
                 PlanCacheMisses = _receiver.PlanCacheMisses,
                 PlanCacheCount = _receiver.PlanCacheCount,

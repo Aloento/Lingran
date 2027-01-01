@@ -4,6 +4,7 @@
     <RootNamespace>Lingran.StreamCore.Carrier</RootNamespace>
     <AssemblyName>Lingran.StreamCore.Carrier</AssemblyName>
     <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

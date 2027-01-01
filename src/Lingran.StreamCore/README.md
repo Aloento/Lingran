@@ -79,6 +79,14 @@ specified in [EXPERIMENTS.md](EXPERIMENTS.md).
   native entry points fall back to the managed path. `StreamCoreSessionStats.IoMode` / `BatchSendmmsgCalls` /
   `BatchRecvmmsgCalls` / `BatchPartialSends` expose the effective path; native slots are disposed only after both
   session threads are known stopped.
+- Opt-in Linux UDP offload (default off, `ProtocolConfig.EnableLinuxUdpOffload` / host `--streamcore-udp-offload`):
+  when the existing connected-socket batch path is available, consecutive equal-length batch slots are sent with one
+  `sendmsg` carrying `SOL_UDP/UDP_SEGMENT` (capped at the 64 KiB logical GSO payload limit; variable-size or single
+  runs stay on `sendmmsg`). Receives enable `UDP_GRO` only when `setsockopt` accepts it, use 8 larger (128 KiB)
+  native slots while enabled, and split every coalesced payload at `gso_size` boundaries before protocol/AEAD/replay/
+  TS1Q processing. `MSG_TRUNC`/`MSG_CTRUNC` messages are dropped and counted rather than parsed as a packet. Unsupported
+  kernel options permanently fall back to `sendmmsg` or stay on the existing managed path; `StreamCoreSessionStats`
+  exposes `BatchGsoEnabled`/`BatchGroEnabled`/`BatchGsoSendmsgCalls`/`BatchGroDatagrams`.
 
 ## Send/receive hot path (branch `v1/agent/speed-streamcore-next`)
 

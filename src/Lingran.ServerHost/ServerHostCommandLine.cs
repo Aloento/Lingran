@@ -32,6 +32,7 @@ public static class ServerHostCommandLine
         "  --ephemeral-ports-for-testing       Bind public listeners to unused test ports (testing only)\n" +
         "  --streamcore-rate-control <fate|brutal|bbr>  Explicit StreamCoreV1 rate-control strategy (default fate)\n" +
         "  --streamcore-rate-mbps <n>          Fixed StreamCoreV1 send rate in Mbps for brutal mode, 0 < n <= 100000\n" +
+        "  --streamcore-udp-offload            Opt in to Linux UDP_SEGMENT (GSO) and UDP_GRO on the shared StreamCoreV1 listener\n" +
         "\n" +
         "Windows launcher options (before the command):\n" +
         "  --windows-service <name>            Run serve under the Windows Service Control Manager (SCM)\n" +
@@ -193,6 +194,7 @@ public static class ServerHostCommandLine
                     UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting,
                     StreamCoreRateControlMode = parsed.StreamCoreRateControl,
                     StreamCoreBrutalRateMbps = parsed.StreamCoreRateMbps,
+                    StreamCoreUdpOffload = parsed.StreamCoreUdpOffload,
                     FileSecretResolver = parsed.SecretFileRoot is null ? null : new FileSecretResolver(parsed.SecretFileRoot),
                 }
                 : new ServerHostOptions
@@ -203,6 +205,7 @@ public static class ServerHostCommandLine
                     TlsTcpStreamFactory = suppliedOptions.TlsTcpStreamFactory,
                     StreamCoreRateControlMode = parsed.StreamCoreRateControl ?? suppliedOptions.StreamCoreRateControlMode,
                     StreamCoreBrutalRateMbps = parsed.StreamCoreRateMbps ?? suppliedOptions.StreamCoreBrutalRateMbps,
+                    StreamCoreUdpOffload = parsed.StreamCoreUdpOffload || suppliedOptions.StreamCoreUdpOffload,
                     FileSecretResolver = parsed.SecretFileRoot is null ? suppliedOptions.FileSecretResolver : new FileSecretResolver(parsed.SecretFileRoot),
                     EnvironmentSecretResolver = suppliedOptions.EnvironmentSecretResolver,
                     CertificateMaterialProvider = suppliedOptions.CertificateMaterialProvider,
@@ -990,6 +993,14 @@ public static class ServerHostCommandLine
                     }
                     parsed.StreamCoreRateMbps = rateMbps;
                     break;
+                case "--streamcore-udp-offload":
+                    if (parsed.StreamCoreUdpOffload)
+                    {
+                        error = "--streamcore-udp-offload may be specified only once.";
+                        return false;
+                    }
+                    parsed.StreamCoreUdpOffload = true;
+                    break;
                 default:
                     error = "unknown option.";
                     return false;
@@ -1044,6 +1055,7 @@ public static class ServerHostCommandLine
         public bool EphemeralPortsForTesting { get; set; }
         public RateControlMode? StreamCoreRateControl { get; set; }
         public double? StreamCoreRateMbps { get; set; }
+        public bool StreamCoreUdpOffload { get; set; }
         public bool HelpRequested { get; set; }
     }
 }
