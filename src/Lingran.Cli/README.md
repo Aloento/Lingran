@@ -201,6 +201,8 @@ Optional client `quicStream` fields in the configuration select the profile and 
 | `congestionControl` | `cubic` | `cubic` or `bbr` |
 | `enableDatagrams` | `false` | LegacyV0 only; rejected with `http3Exit` |
 
+The window/buffer fields and `congestionControl` tune the MsQuic LegacyV0 path. With `profile: http3Exit`, a non-default value for `streamReceiveWindowBytes`, `streamReceiveBufferBytes`, `connectionFlowControlWindowBytes`, or `congestionControl: bbr` fails validation (`config.option_not_allowed` at the field path); the platform HTTP/3 client does not consume those settings. Explicit default values remain accepted.
+
 > [!CAUTION]
 > HTTP/3 is available only through the explicit `quicStream.profile: http3Exit` opt-in; the default remains LegacyV0. The H3 profile is TCP-exit only (no HTTP/3 DATAGRAM, UDP exit, WebTransport or 0-RTT) and rejects `enableDatagrams`/`udpExit`. UDP exit/DATAGRAM is an optional LegacyV0 QUIC-STREAM/1 extension (disabled unless configured on both peers). The default proxy path does not wire TUN; the explicit Windows TUN opt-in serves numeric IPv4 TCP only with injected-double tests and no live Wintun evidence. There is no helper, sidecar, or substitute protocol.
 

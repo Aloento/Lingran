@@ -529,4 +529,37 @@ public sealed class QuicStreamConfigTests
         var parsed = ConfigCodec.ParseServer(Fixtures.WithServerField(Fixtures.ServerJson, section));
         Assert.Contains(parsed.Diagnostics, d => d.Code == ConfigErrorCodes.UnknownField && d.Path == "$.quicStream.lookProfile");
     }
+
+    [Fact]
+    public void Http3_exit_rejects_thin_quic_transport_tuning_that_the_cover_stack_ignores()
+    {
+        var server = ServerSection() with { Port = 443, Profile = QuicStreamProfile.Http3Exit };
+        Fixtures.AssertValid(WithQuic(server));
+        Fixtures.AssertValid(WithQuic(server with { MaxConcurrentSessions = 8, ReceiveWindowBudgetBytes = 512L * 1024 * 1024 }));
+        Fixtures.AssertSingle(WithQuic(server with { StreamReceiveWindowBytes = 8 * 1024 * 1024 }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.streamReceiveWindowBytes");
+        Fixtures.AssertSingle(WithQuic(server with { StreamReceiveBufferBytes = 128 * 1024 }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.streamReceiveBufferBytes");
+        Fixtures.AssertSingle(WithQuic(server with { ConnectionFlowControlWindowBytes = 32 * 1024 * 1024 }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.connectionFlowControlWindowBytes");
+        Fixtures.AssertSingle(WithQuic(server with { CongestionControl = QuicStreamCongestionControl.Bbr }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.congestionControl");
+
+        var client = new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit };
+        Fixtures.AssertValid(WithClientQuic(client));
+        Fixtures.AssertSingle(WithClientQuic(client with { StreamReceiveWindowBytes = 8 * 1024 * 1024 }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.streamReceiveWindowBytes");
+        Fixtures.AssertSingle(WithClientQuic(client with { StreamReceiveBufferBytes = 128 * 1024 }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.streamReceiveBufferBytes");
+        Fixtures.AssertSingle(WithClientQuic(client with { ConnectionFlowControlWindowBytes = 32 * 1024 * 1024 }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.connectionFlowControlWindowBytes");
+        Fixtures.AssertSingle(WithClientQuic(client with { CongestionControl = QuicStreamCongestionControl.Bbr }),
+            ConfigErrorCodes.OptionNotAllowed, "$.quicStream.congestionControl");
+
+        string bbr = "\"quicStream\": { \"profile\": \"http3Exit\", \"congestionControl\": \"bbr\" }";
+        var parsed = ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, bbr));
+        Assert.Contains(parsed.Diagnostics, d => d.Code == ConfigErrorCodes.OptionNotAllowed && d.Path == "$.quicStream.congestionControl");
+        string explicitDefaults = "\"quicStream\": { \"profile\": \"http3Exit\", \"congestionControl\": \"cubic\", \"streamReceiveWindowBytes\": 16777216, \"streamReceiveBufferBytes\": 65536, \"connectionFlowControlWindowBytes\": 67108864 }";
+        Fixtures.AssertValid(Fixtures.Parse(ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, explicitDefaults))));
+    }
 }

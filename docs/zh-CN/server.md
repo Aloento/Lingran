@@ -118,6 +118,8 @@
 | `maxConcurrentFlowsPerConnection` | 64 | 1–256 |
 | `maxConcurrentFlows` | 64 | 1–4096；`streamCoreV1` 下为 1–1024 |
 
+接收窗口字段与 `congestionControl` 调优独立的 MsQuic 监听器。使用 `profile: http3Exit` 时隧道由封面 Kestrel HTTP/3 监听器承载，QUIC 传输参数由该监听器决定：非默认的 `streamReceiveWindowBytes`、`streamReceiveBufferBytes`、`connectionFlowControlWindowBytes` 或 `congestionControl: bbr` 会导致校验失败（该字段路径的 `config.option_not_allowed`）。`receiveWindowBudgetBytes` 仍是 `maxConcurrentSessions × connectionFlowControlWindowBytes` 的校验预算。
+
 QUIC 传输只使用 TLS 1.3，绝不提供 0-RTT。`streamCoreV1` 还要求平台提供 TLS 1.3；Windows 10 Schannel 无法协商 TLS 1.3。`--tls12-compatibility` 仅用于伪装站点，配置 `quicStream` 或 `l3` 时会被拒绝。`--ephemeral-ports-for-testing` 仅供测试，请勿用于部署。
 
 ### UDP DATAGRAM 显式启用

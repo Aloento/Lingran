@@ -164,7 +164,7 @@ public sealed class ThinQuicThroughputBenchmarkTests
         }
     }
 
-    private static async Task<RoundResult> MeasureRoundAsync(QuicStreamExitSession session, int port, int totalBytes, int chunkSize, TimeSpan roundTimeout, CancellationToken ct)
+    internal static async Task<RoundResult> MeasureRoundAsync(QuicStreamExitSession session, int port, int totalBytes, int chunkSize, TimeSpan roundTimeout, CancellationToken ct)
     {
         using var roundCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         roundCts.CancelAfter(roundTimeout);
@@ -206,7 +206,7 @@ public sealed class ThinQuicThroughputBenchmarkTests
         }
     }
 
-    private static async Task WriteAllAsync(IEntryTcpFlow flow, int totalBytes, int chunkSize, CancellationToken cancellationToken)
+    internal static async Task WriteAllAsync(IEntryTcpFlow flow, int totalBytes, int chunkSize, CancellationToken cancellationToken)
     {
         byte[] buffer = new byte[chunkSize];
         for (int i = 0; i < buffer.Length; i++) buffer[i] = (byte)(i * 31 + 7);
@@ -220,7 +220,7 @@ public sealed class ThinQuicThroughputBenchmarkTests
         await flow.CompleteWritesAsync(cancellationToken);
     }
 
-    private readonly record struct RoundResult(double WallSeconds, double CpuSeconds, long AllocatedBytes, int Bytes)
+    internal readonly record struct RoundResult(double WallSeconds, double CpuSeconds, long AllocatedBytes, int Bytes)
     {
         public double MiBPerSecond => Bytes / MiB / WallSeconds;
         public double CpuSecondsPerGiB => CpuSeconds / (Bytes / (double)(1024 * MiB));

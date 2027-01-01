@@ -110,6 +110,28 @@ public sealed class ServerHostQuicStreamConfigurationTests
     }
 
     [Fact]
+    public async Task Quic_stream_server_maps_bbr_for_legacy_v0_and_fails_closed_for_http3_exit()
+    {
+        using var workspace = new TestDirectory();
+        string store = CreateStoreDirectory(workspace);
+        JsonObject legacy = WithQuicStream(HostConfigJson.SelfSigned(port: 18443), store, port: 4443);
+        legacy["quicStream"]!.AsObject()["congestionControl"] = "bbr";
+        QuicStreamConfiguredOptions mapped = await QuicStreamServerConfiguration.CreateAsync(
+            HostConfigJson.Parse(legacy), new ServerHostOptions(), CancellationToken.None);
+        Assert.True(mapped.Succeeded, HostConfigJson.Describe(mapped.Diagnostics));
+        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr, mapped.Options!.CongestionControlAlgorithm);
+
+        JsonObject http3 = WithQuicStream(HostConfigJson.SelfSigned(port: 18443), store, port: 18443);
+        http3["quicStream"]!.AsObject()["profile"] = "http3Exit";
+        http3["quicStream"]!.AsObject()["congestionControl"] = "bbr";
+        var rejected = await RunAsync(workspace, http3);
+        Assert.NotEqual(0, rejected.ExitCode);
+        string diagnostics = rejected.StandardOutput + rejected.StandardError;
+        Assert.Contains("config.option_not_allowed", diagnostics, StringComparison.Ordinal);
+        Assert.Contains("$.quicStream.congestionControl", diagnostics, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Quic_stream_fec_opt_in_is_explicit_and_cli_override_controls_the_profile()
     {
         using var workspace = new TestDirectory();

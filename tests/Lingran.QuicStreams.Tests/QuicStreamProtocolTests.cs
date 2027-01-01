@@ -153,6 +153,13 @@ public sealed class QuicStreamProtocolTests
         Assert.Throws<ArgumentOutOfRangeException>(() => (Base(certificates, tokens) with { CongestionControlAlgorithm = (Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm)99 }).Validate());
         var bbr = Base(certificates, tokens) with { CongestionControlAlgorithm = Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr };
         bbr.Validate();
+
+        var http3 = Base(certificates, tokens) with { Profile = QuicStreamProfile.Http3Exit };
+        http3.Validate();
+        Assert.Throws<ArgumentException>(() => (http3 with { CongestionControlAlgorithm = Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr }).Validate());
+        Assert.Throws<ArgumentException>(() => (http3 with { StreamReceiveWindowBytes = 1 << 20 }).Validate());
+        Assert.Throws<ArgumentException>(() => (http3 with { StreamReceiveBufferBytes = 1 << 20 }).Validate());
+        Assert.Throws<ArgumentException>(() => (http3 with { ConnectionFlowControlWindowBytes = 32 << 20 }).Validate());
     }
 
     [Fact]
@@ -182,6 +189,10 @@ public sealed class QuicStreamProtocolTests
         Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, LookProfile = QuicStreamLookProfile.U2Look, CongestionControlAlgorithm = Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, LookProfile = (QuicStreamLookProfile)77 }.Validate());
         new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit }.Validate();
+        Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, CongestionControlAlgorithm = Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr }.Validate());
+        Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, StreamReceiveWindowBytes = 1 << 20 }.Validate());
+        Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, StreamReceiveBufferBytes = 1 << 20 }.Validate());
+        Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, ConnectionFlowControlWindowBytes = 32 << 20 }.Validate());
     }
 
     [Fact]
@@ -217,6 +228,10 @@ public sealed class QuicStreamProtocolTests
 
         var aboveMinimum = options with { MaxConcurrentFlowsPerConnection = 65 };
         Assert.Equal(67, QuicStreamSessionServer.CreateConnectionOptions(aboveMinimum).MaxInboundBidirectionalStreams);
+
+        Meziantou.Framework.MsQuic.MsQuicServerConnectionOptions bbrConnection =
+            QuicStreamSessionServer.CreateConnectionOptions(options with { CongestionControlAlgorithm = Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr });
+        Assert.Equal(Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr, bbrConnection.CongestionControlAlgorithm);
     }
 
     [Fact]

@@ -172,6 +172,18 @@ public sealed record QuicStreamServerOptions
             MaxConcurrentSessions, ReceiveWindowBudgetBytes);
         if (!Enum.IsDefined(CongestionControlAlgorithm))
             throw new ArgumentOutOfRangeException(nameof(CongestionControlAlgorithm), CongestionControlAlgorithm, "CongestionControlAlgorithm must be Default, Cubic or Bbr.");
+        if (Profile == QuicStreamProfile.Http3Exit)
+        {
+            // Http3Exit serves the tunnel from the cover Kestrel HTTP/3 listener. Kestrel owns
+            // the QUIC transport parameters; only StreamBufferSize and flow/session limits are
+            // consumed by Http3ExitTunnelHandler. Reject transport tuning that would be ignored.
+            if (StreamReceiveWindowBytes != QuicStreamProtocol.DefaultStreamReceiveWindowBytes
+                || StreamReceiveBufferBytes != QuicStreamProtocol.DefaultStreamReceiveBufferBytes
+                || ConnectionFlowControlWindowBytes != QuicStreamProtocol.DefaultConnectionFlowControlWindowBytes)
+                throw new ArgumentException("The http3Exit profile uses the cover Kestrel HTTP/3 listener's fixed transport parameters; explicit receive-window tuning is rejected.", nameof(Profile));
+            if (CongestionControlAlgorithm == MsQuicCongestionControlAlgorithm.Bbr)
+                throw new ArgumentException("BBR is not implemented for the Kestrel HTTP/3 exit listener; use the legacyV0 profile for MsQuic congestion control.", nameof(CongestionControlAlgorithm));
+        }
         if (MaxConcurrentFlowsPerConnection is < 1 or > QuicStreamProtocol.MaximumConcurrentFlowsPerConnection)
             throw new ArgumentOutOfRangeException(nameof(MaxConcurrentFlowsPerConnection), MaxConcurrentFlowsPerConnection, "MaxConcurrentFlowsPerConnection must be between 1 and 256.");
         if (MaxConcurrentFlows is < 1 or > 4096)

@@ -98,6 +98,18 @@ public sealed class QuicStreamClientOptions
             if (CongestionControlAlgorithm == MsQuicCongestionControlAlgorithm.Bbr)
                 throw new ArgumentException("BBR is not implemented for the managed u2Look client.", nameof(CongestionControlAlgorithm));
         }
+        else if (Profile == QuicStreamProfile.Http3Exit)
+        {
+            // The default Http3Exit client uses the platform HTTP/3 stack (SocketsHttpHandler).
+            // It cannot consume thin-QUIC receive-window or congestion-control knobs, so reject
+            // them here instead of silently running the platform defaults.
+            if (StreamReceiveWindowBytes != QuicStreamProtocol.DefaultStreamReceiveWindowBytes
+                || StreamReceiveBufferBytes != QuicStreamProtocol.DefaultStreamReceiveBufferBytes
+                || ConnectionFlowControlWindowBytes != QuicStreamProtocol.DefaultConnectionFlowControlWindowBytes)
+                throw new ArgumentException("The http3Exit client uses the platform HTTP/3 stack's fixed transport parameters; explicit receive-window tuning is rejected.", nameof(Profile));
+            if (CongestionControlAlgorithm == MsQuicCongestionControlAlgorithm.Bbr)
+                throw new ArgumentException("BBR is not implemented for the platform HTTP/3 exit client; use the legacyV0 profile for MsQuic congestion control.", nameof(CongestionControlAlgorithm));
+        }
         QuicStreamProtocol.ValidateReceiveSettings(
             StreamReceiveWindowBytes, StreamReceiveBufferBytes, ConnectionFlowControlWindowBytes,
             maxConcurrentSessions: 1, receiveWindowBudgetBytes: QuicStreamProtocol.DefaultReceiveWindowBudgetBytes);

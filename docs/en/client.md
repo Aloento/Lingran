@@ -191,7 +191,7 @@ Custom DNS example using IP-literal upstreams. Pass a separate PEM trust bundle 
 | `streamReceiveWindowBytes` | 16777216 | Power of two from 1 MiB to 64 MiB. |
 | `streamReceiveBufferBytes` | 65536 | 4 KiB to 1 MiB. |
 | `connectionFlowControlWindowBytes` | 67108864 | Power of two from 4 KiB to 256 MiB; at least the stream window. |
-| `congestionControl` | `cubic` | `cubic` or `bbr`. |
+| `congestionControl` | `cubic` | `cubic` or `bbr`; explicit opt-in on the MsQuic `legacyV0`/FEC paths. With `http3Exit`, only `cubic` is accepted and non-default receive-window/buffer values are rejected (`config.option_not_allowed`) because the platform HTTP/3 client owns its transport parameters. |
 
 `streamCoreV1` requires `--trust-root <file>` with explicit PEM anchors, an HTTPS node endpoint and a valid `serverName` (defaults to the endpoint host). The CLI composes `StreamCoreClientHostComposer` per plan node; each TCP exit flow opens a fresh connected UDP socket and one StreamCore + TLS 1.3 + TS1Q session (ALPN `ts1-streamcore/1`) to the selected server address, then sends the existing TcpExit open header. It rejects `lookProfile`, `enableDatagrams`, `fec`, `udpFec` and any QUIC-FEC CLI override. Runtime requires a TLS 1.3-capable platform provider; Windows 10 Schannel cannot negotiate TLS 1.3, so client `run` over TLS is not verified there (offline composition, credential checks and endpoint resolution are).
 

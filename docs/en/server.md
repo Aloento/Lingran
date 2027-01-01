@@ -118,6 +118,8 @@ The exit connects only to numeric destinations that match an allow rule for the 
 | `maxConcurrentFlowsPerConnection` | 64 | 1–256 |
 | `maxConcurrentFlows` | 64 | 1–4096; 1–1024 in `streamCoreV1` |
 
+The receive-window fields and `congestionControl` tune the separate MsQuic listener. With `profile: http3Exit` the tunnel runs on the cover Kestrel HTTP/3 listener, which owns its QUIC transport parameters: non-default `streamReceiveWindowBytes`, `streamReceiveBufferBytes`, `connectionFlowControlWindowBytes`, or `congestionControl: bbr` fails validation (`config.option_not_allowed` at that field path). `receiveWindowBudgetBytes` remains the validation budget for `maxConcurrentSessions × connectionFlowControlWindowBytes`.
+
 QUIC transport uses TLS 1.3 only and never offers 0-RTT. `streamCoreV1` also needs TLS 1.3 from the platform provider; Windows 10 Schannel cannot negotiate TLS 1.3. `--tls12-compatibility` is a cover-only option and is rejected when `quicStream` or `l3` is present. `--ephemeral-ports-for-testing` is for tests only; do not use it in a deployment.
 
 ### UDP DATAGRAM opt-in

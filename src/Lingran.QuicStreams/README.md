@@ -162,6 +162,8 @@ or replay onto a new connection.
 | `UdpAuthorizer` (server) | `DenyAllUdpExitAuthorizer` | `IUdpExitAuthorizer`; ServerHost maps `quicStream.udpExit.allow` to `UdpExitAllowlistAuthorizer` |
 | `UdpConnector` (server) | `SocketUdpExitConnector` | `IUdpExitConnector` |
 
+`Profile = Http3Exit` serves the tunnel from the platform HTTP/3 stack (the cover Kestrel listener on the server, `SocketsHttpHandler` on the client), which owns its QUIC transport settings. `QuicStreamServerOptions.Validate` and `QuicStreamClientOptions.Validate` therefore reject non-default `StreamReceiveWindowBytes`, `StreamReceiveBufferBytes`, `ConnectionFlowControlWindowBytes` and `Bbr` for `Http3Exit`; the server's `StreamBufferSize` relay buffer is still honored by `Http3ExitTunnelHandler`. Only the MsQuic `LegacyV0`/FEC profiles apply the receive-window and congestion-control options. Pacing is left at the MsQuic default and is not configurable; `CongestionControlAlgorithm` applies independently to each endpoint's send direction (QUIC does not negotiate congestion control, so mixed peers interoperate, and both client and server must opt in to get BBR in both directions).
+
 Each relay direction uses one buffer of `StreamBufferSize` (16 KiB default) and keeps at most one
 outstanding `WriteAsync`; there is no additional send queue. Flow and admission caps release on
 completion or reset. A failed `Success`-status write completes that flow, releases its slot and

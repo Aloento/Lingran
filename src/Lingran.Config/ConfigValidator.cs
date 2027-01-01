@@ -293,6 +293,20 @@ public static class ConfigValidator
             quicStream.ConnectionFlowControlWindowBytes, quicStream.ReceiveWindowBudgetBytes,
             quicStream.MaxConcurrentSessions, path, bag);
         ValidateQuicStreamCongestion(quicStream.CongestionControl, path + ".congestionControl", bag);
+        if (quicStream.Profile == QuicStreamProfile.Http3Exit)
+        {
+            // Http3Exit serves the tunnel from the cover Kestrel HTTP/3 listener, which owns its
+            // QUIC transport settings. Reject thin-QUIC tuning instead of accepting values that
+            // the listener never applies.
+            if (quicStream.StreamReceiveWindowBytes != ConfigDefaults.QuicStreamStreamReceiveWindowBytes)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".streamReceiveWindowBytes");
+            if (quicStream.StreamReceiveBufferBytes != ConfigDefaults.QuicStreamStreamReceiveBufferBytes)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".streamReceiveBufferBytes");
+            if (quicStream.ConnectionFlowControlWindowBytes != ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".connectionFlowControlWindowBytes");
+            if (quicStream.CongestionControl != QuicStreamCongestionControl.Cubic)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".congestionControl");
+        }
         if (streamCore)
         {
             if (quicStream.Fec is null)
@@ -367,6 +381,21 @@ public static class ConfigValidator
                 bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".connectionFlowControlWindowBytes");
             if (quicStream.CongestionControl != QuicStreamCongestionControl.Cubic)
                 bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".congestionControl");
+        }
+        else if (quicStream.Profile == QuicStreamProfile.Http3Exit)
+        {
+            // The default Http3Exit client is the platform HTTP/3 stack. It does not consume
+            // thin-QUIC receive-window or congestion-control settings; reject them instead of
+            // silently running the platform defaults.
+            if (quicStream.StreamReceiveWindowBytes != ConfigDefaults.QuicStreamStreamReceiveWindowBytes)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".streamReceiveWindowBytes");
+            if (quicStream.StreamReceiveBufferBytes != ConfigDefaults.QuicStreamStreamReceiveBufferBytes)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".streamReceiveBufferBytes");
+            if (quicStream.ConnectionFlowControlWindowBytes != ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".connectionFlowControlWindowBytes");
+            if (quicStream.CongestionControl != QuicStreamCongestionControl.Cubic)
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".congestionControl");
+            ValidateQuicStreamCongestion(quicStream.CongestionControl, path + ".congestionControl", bag);
         }
         else
         {
