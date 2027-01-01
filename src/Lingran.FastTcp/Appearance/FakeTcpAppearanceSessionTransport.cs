@@ -19,6 +19,14 @@ public sealed class FakeTcpAppearanceSessionOptions
     public long MaxInboundBytes { get; init; } = 8L << 20;
     /// <summary>Upper bound for one datagram payload; deliberately generic (not tied to 1400 or 1440 bytes).</summary>
     public int MaxDatagramBytes { get; init; } = 65000;
+    /// <summary>When non-null, each TCP payload is an outer TLS application-data record masking the inner datagram header.</summary>
+    public byte[]? TlsRecordLookMaskKey { get; init; }
+    /// <summary>IP MTU budget enforced on emitted packets and on record-look datagrams. Defaults to 1500 bytes.</summary>
+    public int MtuBytes { get; init; } = FakeTcpTlsRecordLook.StandardMtuBytes;
+    /// <summary>When true, every emitted data segment and pure ACK carries TCP timestamps (12 option bytes).</summary>
+    public bool EnableTimestamps { get; init; }
+    public uint InitialSendTimestamp { get; init; }
+    public uint InitialPeerTimestamp { get; init; }
 
     internal void Validate()
     {
@@ -32,13 +40,22 @@ public sealed class FakeTcpAppearanceSessionOptions
         if (MaxInboundDatagrams < 1) throw new ArgumentOutOfRangeException(nameof(MaxInboundDatagrams));
         if (MaxInboundBytes < 1) throw new ArgumentOutOfRangeException(nameof(MaxInboundBytes));
         if (MaxDatagramBytes is < 1 or > 65000) throw new ArgumentOutOfRangeException(nameof(MaxDatagramBytes));
+        if (MtuBytes is < 576 or > 65535) throw new ArgumentOutOfRangeException(nameof(MtuBytes));
+        if (TlsRecordLookMaskKey is not null && TlsRecordLookMaskKey.Length < FakeTcpTlsRecordLook.MinimumMaskKeyBytes)
+            throw new ArgumentException("The record-look mask key must be at least 16 bytes.", nameof(TlsRecordLookMaskKey));
     }
 }
 
 public sealed record FakeTcpAppearanceTransportStats(
     long DatagramsSent, long BytesSent, long DatagramsReceived, long BytesReceived,
     long DiscardedAcceptedDatagrams, long DiscardedAcceptedBytes, long RejectedSendQueueFull,
-    long DroppedInboundQueueFull, long SendFailures, long WireBytesSent);
+    long DroppedInboundQueueFull, long SendFailures, long WireBytesSent)
+{
+    /// <summary>TCP payloads rejected because they were not a valid record-look application-data record.</summary>
+    public long RejectedRecordLookSegments { get; init; }
+    /// <summary>TCP payload bytes rejected because they were not a valid record-look application-data record.</summary>
+    public long RejectedRecordLookBytes { get; init; }
+}
 
 /// <summary>
 /// Unreliable datagram transport that presents an existing StreamCore session as TCP-looking packets. Every accepted
@@ -59,6 +76,8 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
 
     private readonly FakeTcpAppearanceSessionOptions _options;
     private readonly Action<byte[]> _sendPacket;
+    private readonly byte[]? _recordLookKey;
+    private readonly bool _isIpv6;
     private readonly Channel<OutboundItem> _outbound;
     private readonly Task _pumpTask;
     private readonly CancellationTokenSource _pumpCts = new();
@@ -70,12 +89,16 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
     private readonly SemaphoreSlim _inboundSignal = new(0, int.MaxValue);
     private uint _sendSequence;
     private uint _acknowledgmentSequence;
+    private uint _sendTimestamp;
+    private uint _peerTimestamp;
+    private long _lastTimestampTick;
     private long _inboundBytes;
     private int _disposed;
     private int _peerAborted;
     private Exception? _sendFault;
     private long _datagramsSent, _bytesSent, _wireBytesSent, _datagramsReceived, _bytesReceived;
     private long _discardedDatagrams, _discardedBytes, _rejectedQueueFull, _droppedInboundFull, _sendFailures;
+    private long _rejectedRecordSegments, _rejectedRecordBytes;
 
     public FakeTcpAppearanceSessionTransport(FakeTcpAppearanceSessionOptions options, Action<byte[]> sendPacket)
     {
@@ -84,8 +107,13 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
         options.Validate();
         _options = options;
         _sendPacket = sendPacket;
+        _recordLookKey = options.TlsRecordLookMaskKey is { } key ? key.ToArray() : null;
+        _isIpv6 = options.LocalEndPoint.Address.AddressFamily == AddressFamily.InterNetworkV6;
         _sendSequence = options.InitialSendSequence;
         _acknowledgmentSequence = options.InitialAcknowledgmentSequence;
+        _sendTimestamp = options.InitialSendTimestamp;
+        _peerTimestamp = options.InitialPeerTimestamp;
+        _lastTimestampTick = Environment.TickCount64;
         _outbound = Channel.CreateBounded<OutboundItem>(new BoundedChannelOptions(options.MaxSendQueueDatagrams)
         {
             SingleReader = true,
@@ -100,13 +128,18 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
     public bool IsClosed => Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _peerAborted) != 0;
     public uint SendSequence { get { lock (_sequenceGate) return _sendSequence; } }
     public uint AcknowledgmentSequence { get { lock (_sequenceGate) return _acknowledgmentSequence; } }
+    public bool RecordLookEnabled => _recordLookKey is not null;
 
     public FakeTcpAppearanceTransportStats GetStats() => new(
         Interlocked.Read(ref _datagramsSent), Interlocked.Read(ref _bytesSent),
         Interlocked.Read(ref _datagramsReceived), Interlocked.Read(ref _bytesReceived),
         Interlocked.Read(ref _discardedDatagrams), Interlocked.Read(ref _discardedBytes),
         Interlocked.Read(ref _rejectedQueueFull), Interlocked.Read(ref _droppedInboundFull),
-        Interlocked.Read(ref _sendFailures), Interlocked.Read(ref _wireBytesSent));
+        Interlocked.Read(ref _sendFailures), Interlocked.Read(ref _wireBytesSent))
+    {
+        RejectedRecordLookSegments = Interlocked.Read(ref _rejectedRecordSegments),
+        RejectedRecordLookBytes = Interlocked.Read(ref _rejectedRecordBytes),
+    };
 
     private OutboundItem BuildItem(ReadOnlySpan<byte> datagram)
     {
@@ -116,12 +149,39 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
         {
             uint sequence = _sendSequence;
             uint acknowledgment = _acknowledgmentSequence;
-            byte[] packet = datagram.Length == 0
-                ? FakeTcpAppearanceCodec.BuildPacket(_options.LocalEndPoint, _options.RemoteEndPoint, sequence, acknowledgment,
-                    FastTcpFlags.Ack, default, _options.ReceiveWindow)
-                : FakeTcpAppearanceCodec.BuildData(_options.LocalEndPoint, _options.RemoteEndPoint, sequence, acknowledgment,
-                    datagram, _options.ReceiveWindow);
-            _sendSequence = unchecked(sequence + (uint)datagram.Length);
+            byte[]? timestampOptions = null;
+            if (_options.EnableTimestamps)
+            {
+                long now = Environment.TickCount64;
+                if (now > _lastTimestampTick) _sendTimestamp = unchecked(_sendTimestamp + (uint)(now - _lastTimestampTick));
+                _lastTimestampTick = now;
+                timestampOptions = FastTcpPacketWriter.BuildTimestampOptions(_sendTimestamp, _peerTimestamp);
+            }
+            ReadOnlySpan<byte> options = timestampOptions is null ? default : timestampOptions;
+            byte[] packet;
+            int wirePayloadLength;
+            if (datagram.Length == 0)
+            {
+                packet = FakeTcpAppearanceCodec.BuildPacket(_options.LocalEndPoint, _options.RemoteEndPoint, sequence, acknowledgment,
+                    FastTcpFlags.Ack, default, _options.ReceiveWindow, options);
+                wirePayloadLength = 0;
+            }
+            else if (_recordLookKey is not null)
+            {
+                byte[] record = FakeTcpTlsRecordLook.Encode(datagram, _recordLookKey, _options.MtuBytes, _isIpv6, _options.EnableTimestamps);
+                packet = FakeTcpAppearanceCodec.BuildPacket(_options.LocalEndPoint, _options.RemoteEndPoint, sequence, acknowledgment,
+                    FastTcpFlags.Ack | FastTcpFlags.Psh, record, _options.ReceiveWindow, options);
+                wirePayloadLength = record.Length;
+            }
+            else
+            {
+                packet = FakeTcpAppearanceCodec.BuildData(_options.LocalEndPoint, _options.RemoteEndPoint, sequence, acknowledgment,
+                    datagram, _options.ReceiveWindow, options);
+                wirePayloadLength = datagram.Length;
+            }
+            if (packet.Length > _options.MtuBytes)
+                throw new ArgumentOutOfRangeException(nameof(datagram), $"Appearance packet of {packet.Length} bytes exceeds the configured MTU {_options.MtuBytes}.");
+            _sendSequence = unchecked(sequence + (uint)wirePayloadLength);
             return new OutboundItem(packet, datagram.Length);
         }
     }
@@ -229,12 +289,75 @@ public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTrans
         }
     }
 
-    /// <summary>Delivers one parsed TCP payload into the bounded inbound datagram queue. Returns false when dropped.</summary>
+    /// <summary>Delivers one parsed raw datagram payload (no record-look decoding). Returns false when dropped.</summary>
     public bool DeliverPayload(ReadOnlySpan<byte> payload, uint sequenceNumber)
     {
         if (IsClosed) return false;
-        lock (_sequenceGate) _acknowledgmentSequence = unchecked(sequenceNumber + (uint)payload.Length);
+        AdvanceAcknowledgment(sequenceNumber, payload.Length);
         if (payload.Length == 0) return true;
+        return EnqueueDatagram(payload);
+    }
+
+    /// <summary>
+    /// Decodes an optional outer TLS record look from TCP payload bytes and returns the inner datagram. When record
+    /// look is disabled this copies the TCP payload unchanged. Invalid records are counted and return false.
+    /// </summary>
+    public bool TryDecodeSegment(ReadOnlySpan<byte> tcpPayload, out byte[] datagram)
+    {
+        if (_recordLookKey is null)
+        {
+            datagram = tcpPayload.ToArray();
+            return true;
+        }
+        if (FakeTcpTlsRecordLook.TryDecode(tcpPayload, _recordLookKey, out datagram, out _)) return true;
+        Interlocked.Increment(ref _rejectedRecordSegments);
+        Interlocked.Add(ref _rejectedRecordBytes, tcpPayload.Length);
+        return false;
+    }
+
+    /// <summary>Delivers one parsed TCP segment payload (decoding the record look when negotiated).</summary>
+    public bool DeliverTcpPayload(ReadOnlySpan<byte> tcpPayload, uint sequenceNumber, uint? peerTimestampValue = null)
+    {
+        if (IsClosed) return false;
+        if (peerTimestampValue.HasValue)
+        {
+            lock (_sequenceGate) _peerTimestamp = peerTimestampValue.Value;
+        }
+        AdvanceAcknowledgment(sequenceNumber, tcpPayload.Length);
+        if (tcpPayload.Length == 0) return true;
+        ReadOnlySpan<byte> datagram;
+        byte[]? decoded = null;
+        if (_recordLookKey is not null)
+        {
+            if (!FakeTcpTlsRecordLook.TryDecode(tcpPayload, _recordLookKey, out byte[] inner, out _))
+            {
+                Interlocked.Increment(ref _rejectedRecordSegments);
+                Interlocked.Add(ref _rejectedRecordBytes, tcpPayload.Length);
+                return false;
+            }
+            decoded = inner;
+            datagram = inner;
+        }
+        else
+        {
+            datagram = tcpPayload;
+        }
+        _ = decoded;
+        return EnqueueDatagram(datagram);
+    }
+
+    private void AdvanceAcknowledgment(uint sequenceNumber, int wireLength)
+    {
+        if (wireLength <= 0) return;
+        uint candidate = unchecked(sequenceNumber + (uint)wireLength);
+        lock (_sequenceGate)
+        {
+            if (unchecked((int)(candidate - _acknowledgmentSequence)) > 0) _acknowledgmentSequence = candidate;
+        }
+    }
+
+    private bool EnqueueDatagram(ReadOnlySpan<byte> payload)
+    {
         byte[] rented = ArrayPool<byte>.Shared.Rent(payload.Length);
         payload.CopyTo(rented);
         lock (_inboundGate)

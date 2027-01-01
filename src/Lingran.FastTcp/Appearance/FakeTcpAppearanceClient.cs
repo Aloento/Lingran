@@ -14,6 +14,14 @@ public sealed class FakeTcpAppearanceClientOptions
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
     public int SynRetryMs { get; init; } = 200;
     public int MaxSynAttempts { get; init; } = 5;
+    /// <summary>Send the optional legacy SYN token option (kind 253). Default false: standard OS-shaped SYN only.</summary>
+    public bool SendSynAdmissionToken { get; init; }
+    /// <summary>Use the outer TLS application-data record look by default; requires a 16+ byte AdmissionKey.</summary>
+    public bool EnableTlsRecordLook { get; init; } = true;
+    /// <summary>Offer TCP timestamps in SYN and later segments. Opt-in because it lowers the IPv6 record-look budget to 1423 bytes.</summary>
+    public bool EnableTcpTimestamps { get; init; }
+    public FakeTcpAppearanceOsTemplate OsTemplate { get; init; } = FakeTcpAppearanceOsTemplate.Linux;
+    public int MtuBytes { get; init; } = FakeTcpTlsRecordLook.StandardMtuBytes;
 
     internal void Validate()
     {
@@ -23,17 +31,21 @@ public sealed class FakeTcpAppearanceClientOptions
             throw new ArgumentException("Local and server addresses must use the same address family.");
         if (ServerEndPoint.Port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(ServerEndPoint));
         if (AdmissionKey is not null && AdmissionKey.Length < 16) throw new ArgumentException("AdmissionKey must be at least 16 bytes.", nameof(AdmissionKey));
+        if ((EnableTlsRecordLook || SendSynAdmissionToken) && AdmissionKey is null)
+            throw new ArgumentException("AdmissionKey is required for the TLS record look or the legacy SYN token option.", nameof(AdmissionKey));
         if (TokenSlotSeconds is < 1 or > 3600) throw new ArgumentOutOfRangeException(nameof(TokenSlotSeconds));
         if (TimeProvider is null) throw new ArgumentException("TimeProvider must not be null.");
         if (SynRetryMs is < 10 or > 60000) throw new ArgumentOutOfRangeException(nameof(SynRetryMs));
         if (MaxSynAttempts is < 1 or > 20) throw new ArgumentOutOfRangeException(nameof(MaxSynAttempts));
+        if (MtuBytes is < 576 or > 65535) throw new ArgumentOutOfRangeException(nameof(MtuBytes));
     }
 }
 
 /// <summary>
 /// Client-side pseudo-TCP appearance endpoint supporting several concurrent sessions to one server endpoint.
-/// ConnectAsync performs the SYN/SYN-ACK appearance handshake (SYN retried a bounded number of times); after that,
-/// every StreamCore datagram becomes one PSH|ACK packet and there is no stream retransmission, pacing, congestion
+/// ConnectAsync performs a standard OS-shaped SYN/SYN-ACK handshake (no custom TCP options unless the optional
+/// legacy admission token is requested); after that, every StreamCore datagram becomes one PSH|ACK segment, wrapped
+/// in the outer TLS application-data record look by default. There is no stream retransmission, pacing, congestion
 /// control, RACK or tail-loss probing. Incoming packets are fed synchronously with <see cref="ProcessIncomingPacket"/>.
 /// </summary>
 public sealed class FakeTcpAppearanceClient : IAsyncDisposable
@@ -43,12 +55,14 @@ public sealed class FakeTcpAppearanceClient : IAsyncDisposable
         public required ushort LocalPort;
         public required IPEndPoint LocalEndPoint;
         public required uint ClientIsn;
+        public required uint ClientTimestamp;
         public required byte[] Syn;
         public readonly TaskCompletionSource<FakeTcpAppearanceSessionTransport> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public FakeTcpAppearanceSessionTransport? Transport;
     }
 
     private readonly FakeTcpAppearanceClientOptions _options;
+    private readonly FakeTcpAppearanceOsProfile _profile;
     private readonly Action<byte[]> _sendPacket;
     private readonly object _gate = new();
     private readonly Dictionary<ushort, ClientEntry> _entries = new();
@@ -62,6 +76,7 @@ public sealed class FakeTcpAppearanceClient : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(sendPacket);
         options.Validate();
         _options = options;
+        _profile = FakeTcpAppearanceOsProfile.For(options.OsTemplate);
         _sendPacket = sendPacket;
     }
 
@@ -97,12 +112,15 @@ public sealed class FakeTcpAppearanceClient : IAsyncDisposable
             if (_entries.ContainsKey(localPort)) throw new InvalidOperationException($"The pseudo-TCP local port {localPort} is already in use by this client.");
             var local = new IPEndPoint(_options.LocalAddress, localPort);
             uint clientIsn = NextInitialSequence();
-            byte[] options = _options.AdmissionKey is { } key
-                ? [.. FastTcpSynToken.BuildOption(key, _options.TimeProvider.GetUtcNow(), _options.ServerEndPoint, local, _options.TokenSlotSeconds), .. FakeTcpAppearanceCodec.BuildSynOptions()]
-                : FakeTcpAppearanceCodec.BuildSynOptions();
+            uint clientTimestamp = _options.EnableTcpTimestamps ? NextTimestamp() : 0;
+            List<byte> options = [];
+            if (_options.SendSynAdmissionToken && _options.AdmissionKey is { } key)
+                options.AddRange(FastTcpSynToken.BuildOption(key, _options.TimeProvider.GetUtcNow(), _options.ServerEndPoint, local, _options.TokenSlotSeconds));
+            options.AddRange(FakeTcpAppearanceCodec.BuildSynOptions(_profile.ClientMss, _profile.ClientWindowScale, sackPermitted: true,
+                _options.EnableTcpTimestamps ? clientTimestamp : null, _options.EnableTcpTimestamps ? 0u : null));
             byte[] syn = FakeTcpAppearanceCodec.BuildPacket(local, _options.ServerEndPoint, clientIsn, 0,
-                FastTcpFlags.Syn, default, FakeTcpAppearanceCodec.DefaultWindow, options);
-            entry = new ClientEntry { LocalPort = localPort, LocalEndPoint = local, ClientIsn = clientIsn, Syn = syn };
+                FastTcpFlags.Syn, default, _profile.ClientWindow, options.ToArray());
+            entry = new ClientEntry { LocalPort = localPort, LocalEndPoint = local, ClientIsn = clientIsn, ClientTimestamp = clientTimestamp, Syn = syn };
             _entries[localPort] = entry;
         }
         try
@@ -165,16 +183,29 @@ public sealed class FakeTcpAppearanceClient : IAsyncDisposable
             if (packet.HasFlag(FastTcpFlags.Syn) && packet.HasFlag(FastTcpFlags.Ack) && packet.AcknowledgmentNumber == unchecked(entry.ClientIsn + 1))
             {
                 var remote = new IPEndPoint(packet.SourceAddress, packet.SourcePort);
+                byte[]? lookKey = _options.EnableTlsRecordLook && _options.AdmissionKey is not null
+                    ? FakeTcpTlsRecordLook.DeriveFlowMaskKey(_options.AdmissionKey, entry.ClientIsn, packet.SequenceNumber, entry.LocalEndPoint, remote)
+                    : null;
+                bool timestamps = _options.EnableTcpTimestamps && packet.TimestampValue.HasValue;
                 var sessionOptions = new FakeTcpAppearanceSessionOptions
                 {
                     LocalEndPoint = entry.LocalEndPoint,
                     RemoteEndPoint = remote,
                     InitialSendSequence = unchecked(entry.ClientIsn + 1),
                     InitialAcknowledgmentSequence = unchecked(packet.SequenceNumber + 1),
+                    ReceiveWindow = _profile.ClientWindow,
+                    TlsRecordLookMaskKey = lookKey,
+                    EnableTimestamps = timestamps,
+                    InitialSendTimestamp = entry.ClientTimestamp,
+                    InitialPeerTimestamp = packet.TimestampValue ?? 0,
+                    MtuBytes = _options.MtuBytes,
                 };
                 var transport = new FakeTcpAppearanceSessionTransport(sessionOptions, _sendPacket);
+                byte[] ackOptions = timestamps
+                    ? FakeTcpAppearanceCodec.BuildTimestampOptions(unchecked(entry.ClientTimestamp + 1), packet.TimestampValue ?? 0)
+                    : [];
                 byte[] ack = FakeTcpAppearanceCodec.BuildPacket(entry.LocalEndPoint, remote, unchecked(entry.ClientIsn + 1),
-                    unchecked(packet.SequenceNumber + 1), FastTcpFlags.Ack, default, FakeTcpAppearanceCodec.DefaultWindow);
+                    unchecked(packet.SequenceNumber + 1), FastTcpFlags.Ack, default, _profile.ClientWindow, ackOptions);
                 try { _sendPacket(ack); }
                 catch (Exception exception)
                 {
@@ -197,7 +228,8 @@ public sealed class FakeTcpAppearanceClient : IAsyncDisposable
             return;
         }
         if (packet.HasFlag(FastTcpFlags.Fin)) Interlocked.Increment(ref _finPackets);
-        if (FakeTcpAppearanceCodec.IsAppearanceData(packet)) entry.Transport.DeliverPayload(packet.Payload.Span, packet.SequenceNumber);
+        if (FakeTcpAppearanceCodec.IsAppearanceData(packet))
+            entry.Transport.DeliverTcpPayload(packet.Payload.Span, packet.SequenceNumber, packet.TimestampValue);
     }
 
     private static uint NextInitialSequence()
@@ -205,6 +237,12 @@ public sealed class FakeTcpAppearanceClient : IAsyncDisposable
         Span<byte> bytes = stackalloc byte[4];
         RandomNumberGenerator.Fill(bytes);
         return System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes);
+    }
+
+    private static uint NextTimestamp()
+    {
+        uint value = unchecked((uint)(Environment.TickCount64 & 0xFFFFFFFF));
+        return value == 0 ? 1u : value;
     }
 
     public async ValueTask DisposeAsync()

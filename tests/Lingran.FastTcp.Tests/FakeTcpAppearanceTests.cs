@@ -151,7 +151,7 @@ public sealed class FakeTcpAppearanceTests
         byte[] admissionKey = RandomNumberGenerator.GetBytes(32);
         var wire = new AppearanceWirePump();
         await using var server = new FakeTcpAppearanceServer(new FakeTcpAppearanceServerOptions { ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = false }, wire.ServerSend);
-        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4 }, wire.ClientSend);
+        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = admissionKey }, wire.ClientSend);
         wire.DeliverToServer = raw => server.ProcessIncomingPacket(raw);
         wire.DeliverToClient = raw => client.ProcessIncomingPacket(raw);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -169,7 +169,7 @@ public sealed class FakeTcpAppearanceTests
         Assert.Equal(56, helloLength);
         Assert.Equal(hello, helloBuffer.AsSpan(0, helloLength).ToArray());
         // Non-standard datagram lengths must round-trip without assuming 1400/1440 bytes.
-        foreach (int length in new[] { 77, 1234, 1437, 1440, 2048 })
+        foreach (int length in new[] { 77, 1234, 1437, 1440, 1455 })
         {
             byte[] payload = RandomNumberGenerator.GetBytes(length);
             await clientTransport.SendAsync(payload, cts.Token);
@@ -323,7 +323,7 @@ public sealed class FakeTcpAppearanceTests
         var queue = new Queue<byte[]>();
         var options = new FakeTcpAppearanceServerOptions
         {
-            ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = true,
+            ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = true, EnableTlsRecordLook = false,
             CoverBody = "listing-ok"u8.ToArray(),
         };
         var server = new FakeTcpAppearanceServer(options, queue.Enqueue);
@@ -359,21 +359,25 @@ public sealed class FakeTcpAppearanceTests
         }
         string http = System.Text.Encoding.ASCII.GetString(response.ToArray());
         Assert.StartsWith("HTTP/1.1 200 OK\r\n", http);
-        Assert.Contains("Server: lingran-cover\r\n", http);
+        Assert.Contains("Server: nginx\r\n", http);
+        Assert.DoesNotContain("lingran", http, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Content-Length: 10\r\n", http);
         Assert.EndsWith("\r\n\r\nlisting-ok", http);
         Assert.True(sawFin);
         Assert.Equal(1, server.CoverResponses);
         Assert.Equal(0, server.AcceptedSessions);
-        // Replayed request for the removed cover flow gets no second response.
+        // A replayed request for the removed cover flow is an unknown flow: it gets a single RST and no HTTP response.
         server.ProcessIncomingPacket(getPacket);
-        Assert.Empty(queue);
+        Assert.Single(queue);
+        Assert.True(FakeTcpAppearanceCodec.TryParse(queue.Dequeue(), out FastTcpPacket unknownReply, out _));
+        Assert.True(unknownReply.HasFlag(FastTcpFlags.Rst));
         Assert.Equal(1, server.CoverResponses);
+        Assert.Equal(1, server.UnknownResets);
 
         var noCoverQueue = new Queue<byte[]>();
         var noCover = new FakeTcpAppearanceServer(new FakeTcpAppearanceServerOptions
         {
-            ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = false,
+            ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = false, EnableTlsRecordLook = false,
         }, noCoverQueue.Enqueue);
         noCover.ProcessIncomingPacket(syn);
         Assert.Empty(noCoverQueue);
@@ -388,8 +392,8 @@ public sealed class FakeTcpAppearanceTests
         byte[] serverKey = RandomNumberGenerator.GetBytes(32);
         byte[] wrongKey = RandomNumberGenerator.GetBytes(32);
         var wire = new AppearanceWirePump();
-        await using var server = new FakeTcpAppearanceServer(new FakeTcpAppearanceServerOptions { ListenEndPoint = ServerV4, AdmissionKey = serverKey, RequireAdmission = true, EnableCover = false }, wire.ServerSend);
-        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = wrongKey, SynRetryMs = 30, MaxSynAttempts = 2 }, wire.ClientSend);
+        await using var server = new FakeTcpAppearanceServer(new FakeTcpAppearanceServerOptions { ListenEndPoint = ServerV4, AdmissionKey = serverKey, RequireAdmission = true, EnableCover = false, EnableTlsRecordLook = false }, wire.ServerSend);
+        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = wrongKey, EnableTlsRecordLook = false, SendSynAdmissionToken = true, SynRetryMs = 30, MaxSynAttempts = 2 }, wire.ClientSend);
         wire.DeliverToServer = raw => server.ProcessIncomingPacket(raw);
         wire.DeliverToClient = raw => client.ProcessIncomingPacket(raw);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -422,9 +426,9 @@ public sealed class FakeTcpAppearanceTests
         var wire = new AppearanceWirePump { DropEveryNthSymbol = 13, SymbolPayloadBytes = protocol.SymbolBytes };
         await using var server = new FakeTcpStreamCoreServer(new FakeTcpAppearanceServerOptions
         {
-            ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = true,
+            ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = true, EnableTlsRecordLook = false,
         }, wire.ServerSend);
-        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = admissionKey }, wire.ClientSend);
+        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = admissionKey, EnableTlsRecordLook = false, SendSynAdmissionToken = true }, wire.ClientSend);
         wire.DeliverToServer = raw => server.ProcessIncomingPacket(raw);
         wire.DeliverToClient = raw => client.ProcessIncomingPacket(raw);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -495,8 +499,8 @@ public sealed class FakeTcpAppearanceTests
             if (!FakeTcpAppearanceCodec.IsAppearanceData(packet) || !IsStreamCoreKind(packet, StreamCorePacketKind.Accept)) return false;
             return Interlocked.Increment(ref acceptsObserved) == 1;
         };
-        await using var server = new FakeTcpStreamCoreServer(new FakeTcpAppearanceServerOptions { ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = true }, wire.ServerSend);
-        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = admissionKey }, wire.ClientSend);
+        await using var server = new FakeTcpStreamCoreServer(new FakeTcpAppearanceServerOptions { ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = true, EnableTlsRecordLook = false }, wire.ServerSend);
+        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = admissionKey, EnableTlsRecordLook = false, SendSynAdmissionToken = true }, wire.ClientSend);
         var clientOptions = new StreamCoreTlsClientOptions { TargetHost = "localhost", TrustRoots = [pki.Root], BearerToken = token, ProtocolConfig = protocol, HandshakeTimeout = TimeSpan.FromSeconds(10), AdmissionTimeout = TimeSpan.FromSeconds(10) };
         var serverOptions = new StreamCoreTlsServerOptions { ServerCertificate = pki.Leaf, Authenticator = tokens, ProtocolConfig = protocol, HandshakeTimeout = TimeSpan.FromSeconds(10), AdmissionTimeout = TimeSpan.FromSeconds(10) };
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -535,8 +539,8 @@ public sealed class FakeTcpAppearanceTests
             droppedData = 1;
             return true;
         };
-        await using var server = new FakeTcpStreamCoreServer(new FakeTcpAppearanceServerOptions { ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = true }, wire.ServerSend);
-        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = admissionKey }, wire.ClientSend);
+        await using var server = new FakeTcpStreamCoreServer(new FakeTcpAppearanceServerOptions { ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = true, EnableTlsRecordLook = false }, wire.ServerSend);
+        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = admissionKey, EnableTlsRecordLook = false, SendSynAdmissionToken = true }, wire.ClientSend);
         var clientOptions = new StreamCoreTlsClientOptions { TargetHost = "localhost", TrustRoots = [pki.Root], BearerToken = token, ProtocolConfig = protocol, HandshakeTimeout = TimeSpan.FromSeconds(10), AdmissionTimeout = TimeSpan.FromSeconds(10) };
         var serverOptions = new StreamCoreTlsServerOptions { ServerCertificate = pki.Leaf, Authenticator = tokens, ProtocolConfig = protocol, HandshakeTimeout = TimeSpan.FromSeconds(10), AdmissionTimeout = TimeSpan.FromSeconds(10) };
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -564,8 +568,8 @@ public sealed class FakeTcpAppearanceTests
             if (!FakeTcpAppearanceCodec.IsAppearanceData(packet) || !IsStreamCoreKind(packet, StreamCorePacketKind.Accept)) return 0;
             return Interlocked.Exchange(ref duplicated, 1) == 0 ? 1 : 0;
         };
-        await using var server = new FakeTcpStreamCoreServer(new FakeTcpAppearanceServerOptions { ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = true }, wire.ServerSend);
-        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = admissionKey }, wire.ClientSend);
+        await using var server = new FakeTcpStreamCoreServer(new FakeTcpAppearanceServerOptions { ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = true, EnableTlsRecordLook = false }, wire.ServerSend);
+        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = admissionKey, EnableTlsRecordLook = false, SendSynAdmissionToken = true }, wire.ClientSend);
         var clientOptions = new StreamCoreTlsClientOptions { TargetHost = "localhost", TrustRoots = [pki.Root], BearerToken = token, ProtocolConfig = protocol, HandshakeTimeout = TimeSpan.FromSeconds(10), AdmissionTimeout = TimeSpan.FromSeconds(10) };
         var serverOptions = new StreamCoreTlsServerOptions { ServerCertificate = pki.Leaf, Authenticator = tokens, ProtocolConfig = protocol, HandshakeTimeout = TimeSpan.FromSeconds(10), AdmissionTimeout = TimeSpan.FromSeconds(10) };
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -594,9 +598,9 @@ public sealed class FakeTcpAppearanceTests
             Interlocked.Increment(ref acceptsObserved);
             return true;
         };
-        await using var server = new FakeTcpStreamCoreServer(new FakeTcpAppearanceServerOptions { ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = true }, wire.ServerSend,
+        await using var server = new FakeTcpStreamCoreServer(new FakeTcpAppearanceServerOptions { ListenEndPoint = ServerV4, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = true, EnableTlsRecordLook = false }, wire.ServerSend,
             new StreamCoreHandshakeServerOptions { PendingHandshakeTimeoutMs = 250 });
-        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = admissionKey }, wire.ClientSend);
+        await using var client = new FakeTcpAppearanceClient(new FakeTcpAppearanceClientOptions { LocalAddress = ClientV4, ServerEndPoint = ServerV4, AdmissionKey = admissionKey, EnableTlsRecordLook = false, SendSynAdmissionToken = true }, wire.ClientSend);
         wire.DeliverToServer = raw => server.ProcessIncomingPacket(raw);
         wire.DeliverToClient = raw => client.ProcessIncomingPacket(raw);
         var clientOptions = new StreamCoreTlsClientOptions { TargetHost = "localhost", TrustRoots = [pki.Root], BearerToken = token, ProtocolConfig = protocol, HandshakeTimeout = TimeSpan.FromSeconds(5), AdmissionTimeout = TimeSpan.FromSeconds(5) };

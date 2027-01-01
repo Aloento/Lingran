@@ -49,7 +49,9 @@ public sealed class FastTcpPacket
         int mss,
         int windowScale,
         bool sackPermitted,
-        FastTcpSackBlock[] sackBlocks)
+        FastTcpSackBlock[] sackBlocks,
+        uint? timestampValue,
+        uint? timestampEcho)
     {
         IsIpv6 = isIpv6;
         SourceAddress = sourceAddress;
@@ -66,6 +68,8 @@ public sealed class FastTcpPacket
         WindowScale = windowScale;
         SackPermitted = sackPermitted;
         SackBlocks = sackBlocks;
+        TimestampValue = timestampValue;
+        TimestampEcho = timestampEcho;
     }
 
     public bool IsIpv6 { get; }
@@ -83,6 +87,11 @@ public sealed class FastTcpPacket
     public int WindowScale { get; }
     public bool SackPermitted { get; }
     public FastTcpSackBlock[] SackBlocks { get; }
+    /// <summary>TCP timestamp value (TSval) from option kind 8 when present.</summary>
+    public uint? TimestampValue { get; }
+    /// <summary>TCP timestamp echo reply (TSecr) from option kind 8 when present.</summary>
+    public uint? TimestampEcho { get; }
+    public bool HasTimestampOption => TimestampValue.HasValue;
 
     public bool HasFlag(FastTcpFlags flag) => (Flags & flag) == flag;
 }
@@ -211,7 +220,9 @@ public static class FastTcpPacketCodec
         int windowScale = -1;
         bool sackPermitted = false;
         FastTcpSackBlock[] sackBlocks = [];
-        ParseOptions(options.Span, out mss, out windowScale, out sackPermitted, out sackBlocks);
+        uint? timestampValue = null;
+        uint? timestampEcho = null;
+        ParseOptions(options.Span, out mss, out windowScale, out sackPermitted, out sackBlocks, out timestampValue, out timestampEcho);
 
         packet = new FastTcpPacket(
             isIpv6,
@@ -228,7 +239,9 @@ public static class FastTcpPacketCodec
             mss,
             windowScale,
             sackPermitted,
-            sackBlocks);
+            sackBlocks,
+            timestampValue,
+            timestampEcho);
         error = FastTcpParseError.None;
         return true;
     }
@@ -238,11 +251,15 @@ public static class FastTcpPacketCodec
         out int mss,
         out int windowScale,
         out bool sackPermitted,
-        out FastTcpSackBlock[] sackBlocks)
+        out FastTcpSackBlock[] sackBlocks,
+        out uint? timestampValue,
+        out uint? timestampEcho)
     {
         mss = 0;
         windowScale = -1;
         sackPermitted = false;
+        timestampValue = null;
+        timestampEcho = null;
         List<FastTcpSackBlock>? blocks = null;
         int index = 0;
         while (index < options.Length)
@@ -281,6 +298,10 @@ public static class FastTcpPacketCodec
                     break;
                 case 4 when length == 2:
                     sackPermitted = true;
+                    break;
+                case 8 when length == 10:
+                    timestampValue = BinaryPrimitives.ReadUInt32BigEndian(body.Slice(0, 4));
+                    timestampEcho = BinaryPrimitives.ReadUInt32BigEndian(body.Slice(4, 4));
                     break;
                 case 5 when length >= 10 && (length - 2) % 8 == 0:
                     blocks ??= [];
@@ -532,8 +553,11 @@ public static class FastTcpPacketWriter
         return sum;
     }
 
-    /// <summary>Builds MSS, window-scale and SACK-permitted options for a SYN or SYN-ACK.</summary>
-    public static byte[] BuildSynOptions(int mss, int windowScale, bool sackPermitted)
+    /// <summary>Builds MSS, SACK-permitted, optional TCP timestamp and window-scale options for a SYN or SYN-ACK.</summary>
+    /// <remarks>The option order follows a common Linux SYN layout: MSS, SACK permitted, timestamp (with a NOP when
+    /// window scale follows), NOP padding, window scale. Existing callers that omit timestamps keep the earlier
+    /// 12-byte MSS/window-scale/SACK shape.</remarks>
+    public static byte[] BuildSynOptions(int mss, int windowScale, bool sackPermitted, uint? timestampValue = null, uint? timestampEcho = null)
     {
         List<byte> options = [];
         if (mss > 0)
@@ -544,17 +568,31 @@ public static class FastTcpPacketWriter
             options.Add((byte)mss);
         }
 
+        if (sackPermitted)
+        {
+            options.Add(4);
+            options.Add(2);
+        }
+
+        if (timestampValue.HasValue || timestampEcho.HasValue)
+        {
+            options.Add(8);
+            options.Add(10);
+            Span<byte> timestamp = stackalloc byte[8];
+            BinaryPrimitives.WriteUInt32BigEndian(timestamp.Slice(0, 4), timestampValue ?? 0);
+            BinaryPrimitives.WriteUInt32BigEndian(timestamp.Slice(4, 4), timestampEcho ?? 0);
+            options.AddRange(timestamp.ToArray());
+            if (windowScale >= 0)
+            {
+                options.Add(1);
+            }
+        }
+
         if (windowScale >= 0)
         {
             options.Add(3);
             options.Add(3);
             options.Add((byte)Math.Min(windowScale, 14));
-        }
-
-        if (sackPermitted)
-        {
-            options.Add(4);
-            options.Add(2);
         }
 
         while (options.Count % 4 != 0)
@@ -563,6 +601,19 @@ public static class FastTcpPacketWriter
         }
 
         return [.. options];
+    }
+
+    /// <summary>Builds the 12-byte NOP,NOP,TCP-timestamp option used on data segments and pure ACKs when timestamps are negotiated.</summary>
+    public static byte[] BuildTimestampOptions(uint timestampValue, uint timestampEcho)
+    {
+        byte[] options = new byte[12];
+        options[0] = 1;
+        options[1] = 1;
+        options[2] = 8;
+        options[3] = 10;
+        BinaryPrimitives.WriteUInt32BigEndian(options.AsSpan(4, 4), timestampValue);
+        BinaryPrimitives.WriteUInt32BigEndian(options.AsSpan(8, 4), timestampEcho);
+        return options;
     }
 
     /// <summary>Builds a SACK option carrying up to four blocks; returns empty when there are none.</summary>

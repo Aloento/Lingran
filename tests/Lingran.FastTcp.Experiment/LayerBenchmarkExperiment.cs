@@ -206,13 +206,13 @@ internal static class LayerBenchmarkExperiment
         WirePump? wire = null;
         FakeTcpAppearanceServer server = new(new FakeTcpAppearanceServerOptions
         {
-            ListenEndPoint = serverEndPoint, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = false,
+            ListenEndPoint = serverEndPoint, AdmissionKey = admissionKey, RequireAdmission = true, EnableCover = false, EnableTlsRecordLook = false,
         }, packet => wire!.EnqueueServer(packet));
         serverRef = server;
         FakeTcpAppearanceClient client = new(new FakeTcpAppearanceClientOptions
         {
             LocalAddress = IPAddress.Loopback, ServerEndPoint = serverEndPoint, AdmissionKey = admissionKey,
-            SynRetryMs = 50, MaxSynAttempts = 10,
+            EnableTlsRecordLook = false, SendSynAdmissionToken = true, SynRetryMs = 50, MaxSynAttempts = 10,
         }, packet => wire!.EnqueueClient(packet));
         clientRef = client;
         wire = new WirePump(packet => clientRef.ProcessIncomingPacket(packet), packet => serverRef.ProcessIncomingPacket(packet));
@@ -391,13 +391,13 @@ internal static class LayerBenchmarkExperiment
         {
             FakeTcpStreamCoreServer streamServer = new(new FakeTcpAppearanceServerOptions
             {
-                ListenEndPoint = serverEndPoint, AdmissionKey = fixtures.AdmissionKey, RequireAdmission = true, EnableCover = false,
+                ListenEndPoint = serverEndPoint, AdmissionKey = fixtures.AdmissionKey, RequireAdmission = true, EnableCover = false, EnableTlsRecordLook = false,
             }, packet => wire!.EnqueueServer(packet));
             streamServerRef = streamServer;
             FakeTcpAppearanceClient appClient = new(new FakeTcpAppearanceClientOptions
             {
                 LocalAddress = IPAddress.Loopback, ServerEndPoint = serverEndPoint, AdmissionKey = fixtures.AdmissionKey,
-                SynRetryMs = 50, MaxSynAttempts = 10,
+                EnableTlsRecordLook = false, SendSynAdmissionToken = true, SynRetryMs = 50, MaxSynAttempts = 10,
             }, packet => wire!.EnqueueClient(packet));
             appClientRef = appClient;
             wire = new WirePump(packet => appClientRef.ProcessIncomingPacket(packet), packet => streamServerRef.ProcessIncomingPacket(packet));
