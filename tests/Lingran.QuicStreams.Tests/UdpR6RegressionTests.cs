@@ -57,6 +57,10 @@ public sealed class UdpR6RegressionTests
         Assert.True(root.GetProperty("entryRelay").TryGetProperty("headerCacheHits", out _));
         Assert.True(root.GetProperty("entryRelay").TryGetProperty("linuxBatchFallbacks", out _));
         Assert.True(root.GetProperty("exitSockets").TryGetProperty("sendAsyncFallbacks", out _));
+        Assert.True(root.GetProperty("exitSockets").TryGetProperty("sendCanceled", out _));
+        Assert.True(root.GetProperty("entryRelay").TryGetProperty("linuxBatchSendBackpressureTimeouts", out _));
+        Assert.True(root.GetProperty("entryRelay").TryGetProperty("rawCleanupTimeouts", out _));
+        Assert.True(root.GetProperty("entryRelay").TryGetProperty("linuxBatchAbandoned", out _));
         Assert.True(root.GetProperty("exitSockets").TryGetProperty("linuxBatchRecvmmsgCalls", out _));
         Assert.True(root.GetProperty("quicStreamUdp").TryGetProperty("clientQueueDropped", out _));
         Assert.True(root.GetProperty("quicStreamUdp").TryGetProperty("serverPoolFullDropped", out _));
@@ -89,5 +93,98 @@ public sealed class UdpR6RegressionTests
         using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         Assert.Null(LinuxUdpExitBatchReceiver.TryCreate(socket, UdpExitProtocol.MaxDatagramPayloadBytes));
         Assert.True(LinuxUdpExitNative.AbiSupported);
+    }
+
+    [Fact]
+    public async Task Exit_send_is_cancellable_async_and_counts_exact_payload_bytes()
+    {
+        using var receiver = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        receiver.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        receiver.ReceiveTimeout = 5000;
+        int port = ((IPEndPoint)receiver.LocalEndPoint!).Port;
+        var connector = new SocketUdpExitConnector();
+        long sendCallsBefore = Interlocked.Read(ref UdpExitTelemetryCounters.SendCalls);
+        long sendBytesBefore = Interlocked.Read(ref UdpExitTelemetryCounters.SendBytes);
+        long canceledBefore = Interlocked.Read(ref UdpExitTelemetryCounters.SendCanceled);
+        await using IUdpExitConnection connection = await connector.ConnectAsync(new UdpExitRequest(IPAddress.Loopback, port));
+
+        using (var cts = new CancellationTokenSource())
+        {
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+                await connection.SendAsync(new byte[64], cts.Token));
+        }
+        Assert.Equal(canceledBefore + 1, Interlocked.Read(ref UdpExitTelemetryCounters.SendCanceled));
+
+        byte[] payload = new byte[1234];
+        await connection.SendAsync(payload, CancellationToken.None);
+        byte[] received = new byte[2048];
+        int n = receiver.Receive(received);
+        Assert.Equal(payload.Length, n);
+        Assert.Equal(sendCallsBefore + 2, Interlocked.Read(ref UdpExitTelemetryCounters.SendCalls));
+        Assert.Equal(sendBytesBefore + payload.Length, Interlocked.Read(ref UdpExitTelemetryCounters.SendBytes));
+    }
+
+    [Fact]
+    public async Task Exit_fast_receive_counts_payload_length_not_one_and_disposes_canceled_receive()
+    {
+        using var receiver = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        receiver.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        int port = ((IPEndPoint)receiver.LocalEndPoint!).Port;
+        var connector = new SocketUdpExitConnector();
+        await using IUdpExitConnection connection = await connector.ConnectAsync(new UdpExitRequest(IPAddress.Loopback, port));
+        byte[] payload = new byte[1234];
+        receiver.SendTo(payload, connection.LocalEndPoint);
+
+        IUdpExitFastConnection fast = Assert.IsAssignableFrom<IUdpExitFastConnection>(connection);
+        byte[] buffer = new byte[UdpExitProtocol.MaxDatagramPayloadBytes];
+        long receiveBytesBefore = Interlocked.Read(ref UdpExitTelemetryCounters.ReceiveBytes);
+        long oversizedBefore = Interlocked.Read(ref UdpExitTelemetryCounters.ReceiveOversized);
+        UdpExitReceiveResult? result = fast.TryReceiveFast(buffer);
+        for (int retry = 0; result is null && retry < 20; retry++)
+        {
+            await Task.Delay(10);
+            result = fast.TryReceiveFast(buffer);
+        }
+        Assert.NotNull(result);
+        Assert.Equal(payload.Length, result!.Value.Length);
+        Assert.Equal(receiveBytesBefore + payload.Length, Interlocked.Read(ref UdpExitTelemetryCounters.ReceiveBytes));
+        Assert.Equal(oversizedBefore, Interlocked.Read(ref UdpExitTelemetryCounters.ReceiveOversized));
+
+        using var cts = new CancellationTokenSource();
+        ValueTask<UdpExitReceiveResult> pending = connection.ReceiveAsync(new byte[128], cts.Token);
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await pending);
+    }
+
+    [Fact]
+    public async Task Exit_fast_receive_counts_oversized_message_once()
+    {
+        if (!Socket.OSSupportsIPv6) return;
+        using var receiver = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp);
+        try { receiver.Bind(new IPEndPoint(IPAddress.IPv6Loopback, 0)); }
+        catch (SocketException) { return; }
+        int port = ((IPEndPoint)receiver.LocalEndPoint!).Port;
+        var connector = new SocketUdpExitConnector();
+        await using IUdpExitConnection connection = await connector.ConnectAsync(new UdpExitRequest(IPAddress.IPv6Loopback, port));
+        IUdpExitFastConnection fast = Assert.IsAssignableFrom<IUdpExitFastConnection>(connection);
+        byte[] oversizedPayload;
+        try { oversizedPayload = new byte[UdpExitProtocol.MaxDatagramPayloadBytes + 1]; }
+        catch (OutOfMemoryException) { return; }
+        receiver.SendTo(oversizedPayload, connection.LocalEndPoint);
+        byte[] buffer = new byte[UdpExitProtocol.MaxDatagramPayloadBytes];
+        long receiveBytesBefore = Interlocked.Read(ref UdpExitTelemetryCounters.ReceiveBytes);
+        long oversizedBefore = Interlocked.Read(ref UdpExitTelemetryCounters.ReceiveOversized);
+        UdpExitReceiveResult? result = fast.TryReceiveFast(buffer);
+        for (int retry = 0; result is null && retry < 20; retry++)
+        {
+            await Task.Delay(10);
+            result = fast.TryReceiveFast(buffer);
+        }
+        Assert.NotNull(result);
+        Assert.True(result!.Value.Oversized);
+        Assert.Equal(0, result.Value.Length);
+        Assert.Equal(receiveBytesBefore, Interlocked.Read(ref UdpExitTelemetryCounters.ReceiveBytes));
+        Assert.Equal(oversizedBefore + 1, Interlocked.Read(ref UdpExitTelemetryCounters.ReceiveOversized));
     }
 }

@@ -213,30 +213,33 @@ public sealed partial class EntryServer
             finally
             {
                 associationCancellation.Cancel();
-                // The receiver no longer passes a cancellation token to every socket call; closing the
-                // UDP socket wakes a pending receive with OperationAborted/direct completion during teardown.
-                // The raw batch path instead owns the file descriptor until recvmmsg returns (<=100 ms),
-                // so it must not close the socket concurrently with a raw syscall.
+                // Managed receive: closing the socket wakes a pending SAEA immediately.
                 if (!rawBatchReceive)
                 {
                     try { _udp.Dispose(); } catch (Exception) { }
                 }
+                // Raw receive wakes on SO_RCVTIMEO within 100 ms or on cancellation; never wait forever.
+                Task inputs = Task.WhenAll(controlTask, datagramTask);
+                bool inputCompleted = false;
                 try
                 {
-                    await Task.WhenAll(controlTask, datagramTask).ConfigureAwait(false);
+                    Task finished = await Task.WhenAny(inputs, Task.Delay(1000)).ConfigureAwait(false);
+                    inputCompleted = ReferenceEquals(finished, inputs);
+                    if (inputCompleted) await inputs.ConfigureAwait(false);
                 }
                 catch
                 {
+                    inputCompleted = inputs.IsCompleted;
                 }
-                if (rawBatchReceive)
+                if (!inputCompleted && rawBatchReceive)
+                    Interlocked.Increment(ref UdpRelayTelemetryCounters.RawCleanupTimeouts);
+                await CleanupAsync(LinuxUdpRelayBatch.PumpDrainTimeoutMs, canDisposeBatch: inputCompleted).ConfigureAwait(false);
+                if (rawBatchReceive && inputCompleted)
                 {
-                    // Pumps may still issue sendmmsg on the same raw fd; drain them before closing the socket.
-                    await CleanupAsync().ConfigureAwait(false);
+                    // Pumps already drained/bounded above and the raw recvmmsg loop returned; closing the socket
+                    // now cannot invalidate an in-flight syscall. If the input loop timed out, the outer
+                    // association owner closes the socket after RunAsync returns (bounded cleanup never hangs).
                     try { _udp.Dispose(); } catch (Exception) { }
-                }
-                else
-                {
-                    await CleanupAsync().ConfigureAwait(false);
                 }
             }
         }
@@ -690,7 +693,7 @@ public sealed partial class EntryServer
             }
         }
 
-        private async Task CleanupAsync()
+        private async Task CleanupAsync(int timeoutMs, bool canDisposeBatch)
         {
             var pumps = new List<Task>(_allFlows.Count);
             foreach (UdpFlowState state in _allFlows)
@@ -699,21 +702,29 @@ public sealed partial class EntryServer
                     pumps.Add(pump);
             }
 
+            bool pumpsCompleted = true;
             if (pumps.Count > 0)
             {
-                try
+                Task all = Task.WhenAll(pumps);
+                Task finished = await Task.WhenAny(all, Task.Delay(timeoutMs)).ConfigureAwait(false);
+                pumpsCompleted = ReferenceEquals(finished, all);
+                if (pumpsCompleted)
                 {
-                    await Task.WhenAll(pumps).ConfigureAwait(false);
+                    try { await all.ConfigureAwait(false); } catch { }
                 }
-                catch
+                else
                 {
+                    Interlocked.Increment(ref UdpRelayTelemetryCounters.RawCleanupTimeouts);
                 }
             }
 
-            foreach (UdpFlowState state in _allFlows)
+            if (pumpsCompleted)
             {
-                if (state.Flow is not null)
-                    await DisposeUdpFlowQuietlyAsync(state.Flow).ConfigureAwait(false);
+                foreach (UdpFlowState state in _allFlows)
+                {
+                    if (state.Flow is not null)
+                        await DisposeUdpFlowQuietlyAsync(state.Flow).ConfigureAwait(false);
+                }
             }
 
             _flows.Clear();
@@ -721,7 +732,17 @@ public sealed partial class EntryServer
             if (_linuxBatch is { } linuxBatch)
             {
                 _linuxBatch = null;
-                linuxBatch.Dispose();
+                if (pumpsCompleted && canDisposeBatch)
+                {
+                    linuxBatch.Dispose();
+                }
+                else
+                {
+                    // Fail-safe: never free native buffers or flow state still referenced by a timed-out
+                    // pump/receive. The outer owner closes the socket; the orphaned batch memory is an
+                    // intentional bounded-cleanup leak rather than a use-after-free or an unbounded wait.
+                    Interlocked.Increment(ref UdpRelayTelemetryCounters.LinuxBatchAbandoned);
+                }
             }
             Interlocked.Increment(ref UdpRelayTelemetryCounters.RelaysClosed);
             Interlocked.Decrement(ref UdpRelayTelemetryCounters.AssociationsActive);
@@ -778,7 +799,7 @@ public sealed partial class EntryServer
                             if (drain is null || !drain.TryReceiveOne(out EntryDatagram next)) break;
                             current = next;
                         }
-                        batch.SendBatchLocked(sentCount);
+                        batch.SendBatchLocked(sentCount, cancellationToken);
                     }
                     Interlocked.Add(ref UdpRelayTelemetryCounters.DatagramsToClient, sentCount);
                     Interlocked.Add(ref UdpRelayTelemetryCounters.BytesToClient, sentBytes);

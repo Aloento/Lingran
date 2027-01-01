@@ -71,4 +71,36 @@ public sealed class UdpRelayBatchHelperTests
         using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         Assert.Null(LinuxUdpRelayBatch.TryCreate(socket, 65507));
     }
+
+    [Theory]
+    [InlineData(LinuxUdpRelayNative.EINTR, true)]
+    [InlineData(LinuxUdpRelayNative.EAGAIN, true)]
+    [InlineData(LinuxUdpRelayNative.ENOBUFS, true)]
+    [InlineData(22, false)]
+    public void Batch_send_retry_is_bounded_and_retryable_only_before_deadline(int errno, bool expected)
+    {
+        using var cts = new CancellationTokenSource();
+        Assert.Equal(expected, LinuxUdpRelayBatch.ShouldRetrySendError(errno, nowMs: 1000, deadlineMs: 1100, cts.Token));
+        Assert.False(LinuxUdpRelayBatch.ShouldRetrySendError(errno, nowMs: 1100, deadlineMs: 1100, cts.Token));
+        Assert.False(LinuxUdpRelayBatch.ShouldRetrySendError(errno, nowMs: 1200, deadlineMs: 1100, cts.Token));
+    }
+
+    [Fact]
+    public void Batch_send_retry_honors_cancellation_before_retry_or_deadline()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        Assert.Throws<OperationCanceledException>(() =>
+            LinuxUdpRelayBatch.ShouldRetrySendError(LinuxUdpRelayNative.EAGAIN, nowMs: 1000, deadlineMs: 1100, cts.Token));
+        Assert.Throws<OperationCanceledException>(() =>
+            LinuxUdpRelayBatch.ShouldRetrySendError(LinuxUdpRelayNative.EAGAIN, nowMs: 2000, deadlineMs: 1100, cts.Token));
+    }
+
+    [Fact]
+    public void Batch_send_timeout_and_cleanup_constants_are_bounded()
+    {
+        Assert.InRange(LinuxUdpRelayBatch.SendBackpressureTimeoutMs, 1, 1000);
+        Assert.InRange(LinuxUdpRelayBatch.PumpDrainTimeoutMs, 1, 5000);
+        Assert.Equal(0x40, LinuxUdpRelayNative.MSG_DONTWAIT);
+    }
 }

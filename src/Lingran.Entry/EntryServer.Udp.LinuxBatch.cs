@@ -31,7 +31,10 @@ internal static class UdpRelayTelemetryCounters
     internal static long LinuxBatchRecvTimeouts;
     internal static long LinuxBatchSendCalls;
     internal static long LinuxBatchSendDatagrams;
+    internal static long LinuxBatchSendBackpressureTimeouts;
     internal static long LinuxBatchFallbacks;
+    internal static long RawCleanupTimeouts;
+    internal static long LinuxBatchAbandoned;
     internal static long PendingQueueDrops;
 }
 
@@ -170,6 +173,7 @@ internal static unsafe class LinuxUdpRelayNative
     internal const int ENOBUFS = 105;
     internal const int ECONNREFUSED = 111;
     internal const int MSG_WAITFORONE = 0x10000;
+    internal const int MSG_DONTWAIT = 0x40;
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct IoVec
@@ -233,6 +237,8 @@ internal sealed unsafe class LinuxUdpRelayBatch : IDisposable
 {
     internal const int BatchSize = 16;
     internal const int ReceiveTimeoutMs = 100;
+    internal const int SendBackpressureTimeoutMs = 100;
+    internal const int PumpDrainTimeoutMs = 2000;
     private const int MaxActive = 64;
     private static int s_active;
 
@@ -388,14 +394,34 @@ internal sealed unsafe class LinuxUdpRelayBatch : IDisposable
         _sendIov[index].Length = (nuint)length;
     }
 
-    internal void SendBatchLocked(int count)
+    /// <summary>
+    /// Bounded retry decision shared by the Linux batch send loop and unit tests. Retryable transient errors
+    /// are only retried before the deadline; cancellation always throws before a retry.
+    /// </summary>
+    internal static bool ShouldRetrySendError(int errno, long nowMs, long deadlineMs, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (nowMs >= deadlineMs) return false;
+        return errno == LinuxUdpRelayNative.EINTR || errno == LinuxUdpRelayNative.EAGAIN || errno == LinuxUdpRelayNative.ENOBUFS;
+    }
+
+    /// <summary>
+    /// Sends under the association send gate with MSG_DONTWAIT. EAGAIN/ENOBUFS wait at most
+    /// <see cref="SendBackpressureTimeoutMs"/> using cancellation-aware 1 ms waits, then throw so the pump is
+    /// retired instead of hanging cleanup. EINTR is retried until the same deadline. Diagnostics count each
+    /// datagram exactly once.
+    /// </summary>
+    internal void SendBatchLocked(int count, CancellationToken cancellationToken)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(LinuxUdpRelayBatch));
         if (count < 1 || count > BatchSize) throw new ArgumentOutOfRangeException(nameof(count));
+        cancellationToken.ThrowIfCancellationRequested();
+        long deadline = Environment.TickCount64 + SendBackpressureTimeoutMs;
         int offset = 0;
         while (offset < count)
         {
-            int n = LinuxUdpRelayNative.Sendmmsg(_fd, _sendVec + offset, (uint)(count - offset), 0);
+            cancellationToken.ThrowIfCancellationRequested();
+            int n = LinuxUdpRelayNative.Sendmmsg(_fd, _sendVec + offset, (uint)(count - offset), LinuxUdpRelayNative.MSG_DONTWAIT);
             Interlocked.Increment(ref UdpRelayTelemetryCounters.LinuxBatchSendCalls);
             if (n > 0)
             {
@@ -403,17 +429,25 @@ internal sealed unsafe class LinuxUdpRelayBatch : IDisposable
                 Interlocked.Add(ref UdpRelayTelemetryCounters.LinuxBatchSendDatagrams, n);
                 continue;
             }
-            int errno = Marshal.GetLastPInvokeError();
-            if (n < 0 && errno == LinuxUdpRelayNative.EINTR) continue;
-            if (n < 0 && (errno == LinuxUdpRelayNative.EAGAIN || errno == LinuxUdpRelayNative.ENOBUFS))
+            int errno = n < 0 ? Marshal.GetLastPInvokeError() : 0;
+            if (n < 0 && ShouldRetrySendError(errno, Environment.TickCount64, deadline, cancellationToken))
             {
-                Thread.SpinWait(32);
+                if (errno == LinuxUdpRelayNative.EINTR) continue;
+                if (cancellationToken.CanBeCanceled)
+                {
+                    if (cancellationToken.WaitHandle.WaitOne(1)) throw new OperationCanceledException(cancellationToken);
+                }
+                else
+                {
+                    Thread.Sleep(1);
+                }
                 continue;
             }
+            if (errno == LinuxUdpRelayNative.EAGAIN || errno == LinuxUdpRelayNative.ENOBUFS)
+                Interlocked.Increment(ref UdpRelayTelemetryCounters.LinuxBatchSendBackpressureTimeouts);
             Interlocked.Increment(ref UdpRelayTelemetryCounters.SendErrors);
-            throw new IOException("sendmmsg on the SOCKS5 UDP relay socket failed: errno=" + errno + " (" + Marshal.GetPInvokeErrorMessage(errno) + ")");
+            throw new IOException("sendmmsg on the SOCKS5 UDP relay socket failed or exceeded the bounded non-blocking retry: n=" + n + " errno=" + errno + " (" + Marshal.GetPInvokeErrorMessage(errno) + ")");
         }
-        Interlocked.Add(ref UdpRelayTelemetryCounters.LinuxBatchSendDatagrams, count);
     }
 
     public void Dispose()

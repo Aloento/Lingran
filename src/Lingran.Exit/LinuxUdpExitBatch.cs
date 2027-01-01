@@ -13,6 +13,7 @@ internal static class UdpExitTelemetryCounters
     internal static long SendSyncCompleted;
     internal static long SendAsyncFallbacks;
     internal static long SendErrors;
+    internal static long SendCanceled;
     internal static long ReceiveCalls;
     internal static long ReceiveBytes;
     internal static long ReceiveOversized;
@@ -208,6 +209,7 @@ internal sealed unsafe class LinuxUdpExitBatchReceiver : IDisposable
                 _next = 0;
                 return true;
             }
+            if (n == 0) return false;
             int errno = Marshal.GetLastPInvokeError();
             if (n < 0 && errno == LinuxUdpExitNative.EINTR) continue;
             if (n < 0 && errno == LinuxUdpExitNative.EAGAIN) return false;

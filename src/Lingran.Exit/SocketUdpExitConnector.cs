@@ -187,33 +187,15 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             if (cancellationToken.IsCancellationRequested)
+            {
+                Interlocked.Increment(ref UdpExitTelemetryCounters.SendCalls);
+                Interlocked.Increment(ref UdpExitTelemetryCounters.SendCanceled);
                 return ValueTask.FromCanceled(cancellationToken);
+            }
             Interlocked.Increment(ref UdpExitTelemetryCounters.SendCalls);
-            try
-            {
-                // Connected UDP sends almost always complete without blocking. Avoid allocating an async
-                // state machine and a socket awaitable on that common path; WouldBlock keeps the fully
-                // cancellable asynchronous fallback.
-                int sent = _socket.Send(datagram.Span, SocketFlags.None);
-                if (sent != datagram.Length)
-                {
-                    Interlocked.Increment(ref UdpExitTelemetryCounters.SendErrors);
-                    return ValueTask.FromException(new IOException("The UDP socket did not accept the complete datagram."));
-                }
-                Interlocked.Increment(ref UdpExitTelemetryCounters.SendSyncCompleted);
-                Interlocked.Add(ref UdpExitTelemetryCounters.SendBytes, sent);
-                return ValueTask.CompletedTask;
-            }
-            catch (SocketException exception) when (exception.SocketErrorCode == SocketError.WouldBlock)
-            {
-                Interlocked.Increment(ref UdpExitTelemetryCounters.SendAsyncFallbacks);
-                return SendCoreAsync(datagram, cancellationToken);
-            }
-            catch (Exception exception)
-            {
-                Interlocked.Increment(ref UdpExitTelemetryCounters.SendErrors);
-                return ValueTask.FromException(exception);
-            }
+            // Always use the cancellable asynchronous socket path: a synchronous blocking Send on a full
+            // UDP send buffer would neither observe cancellation nor let relay teardown finish promptly.
+            return SendCoreAsync(datagram, cancellationToken);
         }
 
         bool IUdpExitFastConnection.IsFastReceiveAvailable => OperatingSystem.IsLinux();
@@ -258,11 +240,10 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
                 }
                 catch (SocketException exception) when (exception.SocketErrorCode == SocketError.MessageSize)
                 {
-                    Interlocked.Increment(ref UdpExitTelemetryCounters.ReceiveOversized);
                     result = new UdpExitReceiveResult(0, true);
                 }
             }
-            Interlocked.Increment(ref UdpExitTelemetryCounters.ReceiveBytes);
+            Interlocked.Add(ref UdpExitTelemetryCounters.ReceiveBytes, result.Length);
             if (result.Oversized) Interlocked.Increment(ref UdpExitTelemetryCounters.ReceiveOversized);
             return result;
         }
@@ -359,9 +340,23 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
 
         private async ValueTask SendCoreAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken)
         {
-            int sent = await _socket.SendAsync(datagram, SocketFlags.None, cancellationToken).ConfigureAwait(false);
-            if (sent != datagram.Length)
-                throw new IOException("The UDP socket did not accept the complete datagram.");
+            try
+            {
+                int sent = await _socket.SendAsync(datagram, SocketFlags.None, cancellationToken).ConfigureAwait(false);
+                if (sent != datagram.Length)
+                    throw new IOException("The UDP socket did not accept the complete datagram.");
+                Interlocked.Add(ref UdpExitTelemetryCounters.SendBytes, sent);
+            }
+            catch (OperationCanceledException)
+            {
+                Interlocked.Increment(ref UdpExitTelemetryCounters.SendCanceled);
+                throw;
+            }
+            catch
+            {
+                Interlocked.Increment(ref UdpExitTelemetryCounters.SendErrors);
+                throw;
+            }
         }
 
     }

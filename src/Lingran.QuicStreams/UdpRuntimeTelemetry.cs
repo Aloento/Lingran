@@ -212,7 +212,10 @@ internal static class UdpRuntimeTelemetry
                 linuxBatchRecvTimeouts = Interlocked.Read(ref UdpRelayTelemetryCounters.LinuxBatchRecvTimeouts),
                 linuxBatchSendCalls = Interlocked.Read(ref UdpRelayTelemetryCounters.LinuxBatchSendCalls),
                 linuxBatchSendDatagrams = Interlocked.Read(ref UdpRelayTelemetryCounters.LinuxBatchSendDatagrams),
+                linuxBatchSendBackpressureTimeouts = Interlocked.Read(ref UdpRelayTelemetryCounters.LinuxBatchSendBackpressureTimeouts),
                 linuxBatchFallbacks = Interlocked.Read(ref UdpRelayTelemetryCounters.LinuxBatchFallbacks),
+                rawCleanupTimeouts = Interlocked.Read(ref UdpRelayTelemetryCounters.RawCleanupTimeouts),
+                linuxBatchAbandoned = Interlocked.Read(ref UdpRelayTelemetryCounters.LinuxBatchAbandoned),
             },
             exitSockets = new
             {
@@ -223,6 +226,7 @@ internal static class UdpRuntimeTelemetry
                 sendSyncCompleted = Interlocked.Read(ref UdpExitTelemetryCounters.SendSyncCompleted),
                 sendAsyncFallbacks = Interlocked.Read(ref UdpExitTelemetryCounters.SendAsyncFallbacks),
                 sendErrors = Interlocked.Read(ref UdpExitTelemetryCounters.SendErrors),
+                sendCanceled = Interlocked.Read(ref UdpExitTelemetryCounters.SendCanceled),
                 receiveCalls = Interlocked.Read(ref UdpExitTelemetryCounters.ReceiveCalls),
                 receiveBytes = Interlocked.Read(ref UdpExitTelemetryCounters.ReceiveBytes),
                 receiveOversized = Interlocked.Read(ref UdpExitTelemetryCounters.ReceiveOversized),
