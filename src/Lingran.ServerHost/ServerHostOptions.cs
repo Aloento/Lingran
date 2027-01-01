@@ -2,6 +2,8 @@ using System.Net;
 using Microsoft.Extensions.Logging;
 using Lingran.Config;
 using Lingran.Cover.Certificates;
+using Lingran.Auth;
+using Lingran.FastTcp.Appearance;
 using Lingran.L3.Hosts;
 using Lingran.QuicStreams;
 using Lingran.StreamCore;
@@ -83,6 +85,33 @@ public sealed class ServerHostOptions
     /// SslStream backend; a portable TLS 1.3 factory can be injected on hosts whose Schannel has no TLS 1.3.
     /// </summary>
     public ITlsTcpStreamFactory? TlsTcpStreamFactory { get; init; }
+
+    /// <summary>
+    /// Optional FastTCP bootstrap front door. When set, the real Cover HTTPS listener also serves the
+    /// authenticated bootstrap route described by <see cref="ServerHostFastTcpBootstrapOptions"/>.
+    /// Leave null to keep the cover surface unchanged.
+    /// </summary>
+    public ServerHostFastTcpBootstrapOptions? FastTcpBootstrap { get; init; }
+}
+
+/// <summary>Configuration for mounting the FastTCP bootstrap-token endpoint on the Cover front door.</summary>
+public sealed class ServerHostFastTcpBootstrapOptions
+{
+    /// <summary>Shared short-lived token authority also given to the FastTCP appearance server.</summary>
+    public FakeTcpBootstrapTokenAuthority Authority { get; init; } = null!;
+
+    /// <summary>FastTCP destination port the issued tokens are bound to.</summary>
+    public int TargetPort { get; init; }
+
+    /// <summary>Time source shared by the Bearer service and the authority (default system clock).</summary>
+    public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    /// <summary>Absolute bootstrap route on the cover listener.</summary>
+    public string Path { get; init; } = "/api/fasttcp/bootstrap";
+
+    /// <summary>Optional durable Bearer token store shared with the token CLI (for example a JsonFileBearerTokenStore).
+    /// When null the cover host uses a private in-memory store, which is only suitable for tests/single-process prototypes.</summary>
+    public IBearerTokenStore? BearerTokenStore { get; init; }
 }
 
 /// <summary>Input supplied to an <see cref="ICertificateMaterialProvider"/> after config validation.</summary>
