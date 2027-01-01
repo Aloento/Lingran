@@ -44,12 +44,16 @@ public sealed class TunnelFlow : IEntryTcpFlow
     private Action? _onClosed;
     private int _disposed;
 
-    internal TunnelFlow(TunnelFlowMuxConnection owner, uint id, int windowBytes, bool clientOpened)
+    internal TunnelFlow(TunnelFlowMuxConnection owner, uint id, int windowBytes, int windowUpdateThresholdBytes, bool clientOpened)
     {
         _owner = owner;
         _id = id;
         _windowBytes = windowBytes;
-        _creditThreshold = Math.Max(1, windowBytes / 4);
+        // Opt-in threshold: smaller values return credit sooner (more control frames); larger values batch it
+        // more (up to the window). Zero keeps the historical window/4 batch.
+        _creditThreshold = windowUpdateThresholdBytes > 0
+            ? Math.Min(windowUpdateThresholdBytes, windowBytes)
+            : Math.Max(1, windowBytes / 4);
         _recvWindowRemaining = windowBytes;
         _openResultPending = clientOpened;
     }
@@ -321,15 +325,10 @@ public sealed class TunnelFlow : IEntryTcpFlow
             {
                 if (creditToSend > 0)
                 {
-                    try
-                    {
-                        await _owner.WriteFrameAsync(TunnelFrameType.WindowUpdate, _id,
-                            TunnelProtocol.EncodeWindowUpdate(creditToSend), CancellationToken.None).ConfigureAwait(false);
-                    }
-                    catch (Exception exception) when (exception is IOException or ObjectDisposedException)
-                    {
-                        throw new IOException("The tunnel window update could not be sent.", exception);
-                    }
+                    // Credit return is queued for the single mux writer ahead of bulk DATA instead of being
+                    // written inline. The consumer therefore never blocks on a data write held up by carrier
+                    // backpressure, and the credit still travels on the same ordered stream.
+                    _owner.EnqueueWindowUpdate(_id, creditToSend);
                 }
                 return read;
             }
@@ -364,7 +363,7 @@ public sealed class TunnelFlow : IEntryTcpFlow
                     }
                     else
                     {
-                        take = (int)Math.Min(Math.Min(source.Length - offset, _sendWindow), TunnelProtocol.OutboundDataPayload);
+                        take = (int)Math.Min(Math.Min(source.Length - offset, _sendWindow), TunnelProtocol.OutboundDataChunk);
                         _sendWindow -= take;
                     }
                 }
@@ -382,7 +381,7 @@ public sealed class TunnelFlow : IEntryTcpFlow
                     }
                     continue;
                 }
-                await _owner.WriteFrameAsync(TunnelFrameType.Data, _id, source.Slice(offset, take), CancellationToken.None).ConfigureAwait(false);
+                await _owner.WriteDataAsync(_id, source.Slice(offset, take)).ConfigureAwait(false);
                 offset += take;
             }
         }

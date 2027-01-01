@@ -11,6 +11,10 @@ namespace Lingran.TlsTcp;
 /// example bbr or cubic), LINGRAN_T1_TCP_SNDBUF or LINGRAN_T1_TCP_RCVBUF (bytes). Failures are logged and
 /// ignored so a missing congestion-control module can never break a connection. Standard kernel TCP/TLS
 /// remains the only carrier; there is no custom TCP header, pacing shim or 0-RTT.
+///
+/// Buffer hooks are applied before connect on the client and on the listener before bind/accept on the server
+/// (and again per accepted socket), so Linux negotiates the TCP receive-window scale from the configured
+/// receive buffer instead of the default rmem maximum.
 /// </summary>
 internal static class TlsTcpSocketTuning
 {
@@ -19,12 +23,31 @@ internal static class TlsTcpSocketTuning
     private const int MinBufferBytes = 4 * 1024;
     private const int MaxBufferBytes = 64 * 1024 * 1024;
 
-    internal static void Apply(TcpClient client)
+    internal static void Apply(TcpClient client) => Apply(client, Environment.GetEnvironmentVariable);
+
+    internal static void Apply(TcpClient client, Func<string, string?> environment)
     {
-        Socket socket = client.Client;
-        ApplyBuffer(socket, socket.ReceiveBufferSize, "LINGRAN_T1_TCP_RCVBUF", static (s, value) => s.ReceiveBufferSize = value, "rcvbuf");
-        ApplyBuffer(socket, socket.SendBufferSize, "LINGRAN_T1_TCP_SNDBUF", static (s, value) => s.SendBufferSize = value, "sndbuf");
-        string? algorithm = Environment.GetEnvironmentVariable("LINGRAN_T1_TCP_CONGESTION")?.Trim();
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(environment);
+        ApplySocket(client.Client, environment, applyCongestion: true);
+    }
+
+    /// <summary>Applies buffer hooks to a listener socket before it starts, so accepted sockets inherit them.</summary>
+    internal static void ApplyListener(TcpListener listener) => ApplyListener(listener, Environment.GetEnvironmentVariable);
+
+    internal static void ApplyListener(TcpListener listener, Func<string, string?> environment)
+    {
+        ArgumentNullException.ThrowIfNull(listener);
+        ArgumentNullException.ThrowIfNull(environment);
+        ApplySocket(listener.Server, environment, applyCongestion: false);
+    }
+
+    private static void ApplySocket(Socket socket, Func<string, string?> environment, bool applyCongestion)
+    {
+        ApplyBuffer(socket, socket.ReceiveBufferSize, environment("LINGRAN_T1_TCP_RCVBUF"), "LINGRAN_T1_TCP_RCVBUF", static (s, value) => s.ReceiveBufferSize = value, "rcvbuf");
+        ApplyBuffer(socket, socket.SendBufferSize, environment("LINGRAN_T1_TCP_SNDBUF"), "LINGRAN_T1_TCP_SNDBUF", static (s, value) => s.SendBufferSize = value, "sndbuf");
+        if (!applyCongestion) return;
+        string? algorithm = environment("LINGRAN_T1_TCP_CONGESTION")?.Trim();
         if (string.IsNullOrEmpty(algorithm)) return;
         if (!OperatingSystem.IsLinux())
         {
@@ -47,10 +70,11 @@ internal static class TlsTcpSocketTuning
         Console.Error.WriteLine("t1-tcp-tuning: TCP_CONGESTION=" + algorithm + " failed errno=" + errno.ToString(CultureInfo.InvariantCulture) + "; ignored.");
     }
 
-    private static void ApplyBuffer(Socket socket, int original, string variable, Action<Socket, int> setter, string label)
+    private static void ApplyBuffer(Socket socket, int original, string? configured, string variable, Action<Socket, int> setter, string label)
     {
-        string? configured = Environment.GetEnvironmentVariable(variable)?.Trim();
         if (string.IsNullOrEmpty(configured)) return;
+        configured = configured.Trim();
+        if (configured.Length == 0) return;
         if (!int.TryParse(configured, NumberStyles.None, CultureInfo.InvariantCulture, out int bytes) || bytes < MinBufferBytes || bytes > MaxBufferBytes)
         {
             Console.Error.WriteLine("t1-tcp-tuning: invalid " + variable + " value; ignored.");

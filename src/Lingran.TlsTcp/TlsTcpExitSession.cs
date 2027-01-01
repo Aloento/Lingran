@@ -109,12 +109,14 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
             try
             {
                 client = new TcpClient(address.AddressFamily) { NoDelay = true };
+                // Apply opt-in buffer/congestion hooks before connect so Linux negotiates the TCP receive-window
+                // scale from the configured receive buffer; defaults are untouched when no hook is set.
+                TlsTcpSocketTuning.Apply(client);
                 using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeToken, cancellationToken))
                 {
                     connectCts.CancelAfter(_options.ConnectTimeout);
                     await client.ConnectAsync(new IPEndPoint(address, _endpoint.Port), connectCts.Token).ConfigureAwait(false);
                 }
-                TlsTcpSocketTuning.Apply(client);
                 TcpClient ownedClient = client;
                 Stream raw = ownedClient.GetStream();
                 var transport = new StreamTunnelByteTransport(raw, disposeAsync: () => { ownedClient.Dispose(); return ValueTask.CompletedTask; });
@@ -131,6 +133,7 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
                     MuxOptions = new TunnelFlowMuxOptions
                     {
                         FlowReceiveWindowBytes = _options.FlowReceiveWindowBytes,
+                        WindowUpdateThresholdBytes = TlsTcpFlowTuning.WindowUpdateThresholdBytes(_options.FlowReceiveWindowBytes),
                         MaxConcurrentFlows = _options.MaxConcurrentFlows,
                         IdleTimeout = _options.IdleTimeout,
                         FlowOpenTimeout = _options.FlowOpenTimeout,

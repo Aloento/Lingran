@@ -58,6 +58,7 @@ public sealed class TlsTcpServer : IAsyncDisposable
         var muxOptions = new TunnelFlowMuxOptions
         {
             FlowReceiveWindowBytes = options.FlowReceiveWindowBytes,
+            WindowUpdateThresholdBytes = TlsTcpFlowTuning.WindowUpdateThresholdBytes(options.FlowReceiveWindowBytes),
             MaxConcurrentFlows = options.MaxConcurrentFlowsPerConnection,
             IdleTimeout = options.IdleTimeout,
             FlowOpenTimeout = TimeSpan.FromSeconds(10),
@@ -91,6 +92,9 @@ public sealed class TlsTcpServer : IAsyncDisposable
         var listener = new TcpListener(_options.BindAddress, _options.Port);
         try
         {
+            // Opt-in buffer hooks must be on the listener before start so Linux negotiates the receive-window
+            // scale from the configured receive buffer; accepted sockets inherit the listener options.
+            TlsTcpSocketTuning.ApplyListener(listener);
             listener.Start(backlog: 512);
             _listener = listener;
             Volatile.Write(ref _localEndPoint, (IPEndPoint)listener.LocalEndpoint);
