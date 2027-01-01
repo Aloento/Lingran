@@ -137,7 +137,7 @@ CLI 参数 `--quic-udp-fec-mode` 选择 `tail`（默认）、`block` 或 `both`�
 
 限制：仅 TCP 出口；`udpExit`、`enableDatagrams`、`fec` 和 `udpFec` 被拒绝；`--tls12-compatibility` 被拒绝；没有 WebTransport、0-RTT 或 HTTP/3 数据报。使用 Kestrel 传输默认值，LegacyV0 调优字段不会覆盖 HTTP/3 传输设置。不声明生产加固或反探测资格。原生 H3 ServerHost 与 Cover 测试组只在 Windows 和 Ubuntu x64 CI 运行；见[开发](development.md)。
 
-客户端 look 配置档案 `u2Look` 是叠加在 `http3Exit` 上的独立、仅客户端显式选项：同时设置 `quicStream.lookProfile: u2Look` 和 `quicStream.profile: http3Exit`。默认或省略 `lookProfile` 使用平台 MsQuic HTTP/3 栈；`u2Look` 为 CLI 和 Desktop 选择 `Lingran.QuicLook` 中的受管 U2 look 栈。服务端 schema、伪装/出口语义和隧道认证不变。`u2Look` 要求 `http3Exit`，固定 U2 接收窗口、缓冲和流控值，只接受 CUBIC，并拒绝显式非默认接收窗口/缓冲调优与 DATAGRAM；不会静默回退到平台栈。大文件回环吞吐仍比原生 MsQuic 慢约 2 倍；不声明速度优势或最终反探测资格，u2Look 反探测评估尚未通过。
+客户端 look 配置档案 `u2Look` 是叠加在 `http3Exit` 上的独立、仅客户端显式选项：同时设置 `quicStream.lookProfile: u2Look` 和 `quicStream.profile: http3Exit`。默认或省略 `lookProfile` 使用平台 MsQuic HTTP/3 栈；`u2Look` 为 CLI 和 Desktop 选择 `Lingran.QuicLook` 中的受管 U2 look 栈。服务端 schema、伪装/出口语义和隧道认证不变。`u2Look` 要求 `http3Exit`，固定 U2 接收窗口、缓冲和流控值，只接受 CUBIC，并拒绝显式非默认接收窗口/缓冲调优与 DATAGRAM；不会静默回退到平台栈。自 2027-01-01 起，受管客户端丢弃伪造或不支持的长首部包（Retry、0-RTT 形态、Version Negotiation、未知版本、截断首部），不再因此断开连接；并按 RFC 9114 §5.2 对新建与在途请求执行 GOAWAY 流 ID 边界（更低 ID 继续，达到或超过则拒绝并重置）。这些行为仅由本地合成回环回归测试覆盖。大文件回环吞吐仍比原生 MsQuic 慢约 2 倍；不声明速度优势、H5/H6/C1 结果或最终反探测资格，u2Look 反探测评估尚未通过。
 
 ## StreamCoreV1 显式启用的载体
 

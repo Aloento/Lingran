@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Collections.Concurrent;
 using System.Threading.Channels;
+using System.Buffers.Binary;
 using Lingran.QuicLook.Probe;
 
 namespace Lingran.QuicLook;
@@ -537,13 +538,52 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
             if ((first & 0x80) != 0)
             {
                 int typeBits = (first >> 4) & 0x03;
-                if (typeBits == 3) throw new QuicProtocolException("Server sent Retry; Retry is not supported by the look client.");
-                if (typeBits == 1) throw new QuicProtocolException("Server sent an unexpected 0-RTT packet.");
+                if (datagram.Length - offset < 5)
+                {
+                    _droppedInvalidDatagrams++;
+                    break;
+                }
+                uint version = BinaryPrimitives.ReadUInt32BigEndian(datagram.Slice(offset + 1, 4));
+                if (version == 0)
+                {
+                    // Version Negotiation is unauthenticated and the u2Look profile fixes QUIC v1.
+                    // Discard it (it has no Length field, so nothing after it is parseable) instead
+                    // of letting an off-path packet kill an established connection.
+                    _droppedInvalidDatagrams++;
+                    break;
+                }
+                if (version != QuicPacketProtection.VersionOne)
+                {
+                    // Never negotiate down on a spoofed or unsupported version. Drop the datagram.
+                    _droppedInvalidDatagrams++;
+                    break;
+                }
+                if (typeBits == 3)
+                {
+                    // Retry is unauthenticated and unsupported by the look client. Ignore it rather
+                    // than resetting the connection. Retry has no Length field, so discard the rest
+                    // of the datagram without trying to parse further packets.
+                    _droppedInvalidDatagrams++;
+                    break;
+                }
+                if (typeBits == 1)
+                {
+                    // Servers never send 0-RTT packets. Discard this long-header packet and keep
+                    // processing coalesced packets that follow its Length field.
+                    _droppedInvalidDatagrams++;
+                    if (!TrySkipLongHeaderPacket(datagram[offset..], out int skippedZeroRtt)) break;
+                    offset += skippedZeroRtt;
+                    continue;
+                }
                 if (typeBits == 0)
                 {
                     if (_initialKeysDiscarded || _initialServerKeys is null)
                     {
-                        if (!TrySkipLongHeaderPacket(datagram[offset..], out int skipped)) break;
+                        if (!TrySkipLongHeaderPacket(datagram[offset..], out int skipped))
+                        {
+                            _droppedInvalidDatagrams++;
+                            break;
+                        }
                         offset += skipped;
                         continue;
                     }
@@ -570,7 +610,11 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                 {
                     if (_handshakeKeysDiscarded || _serverHandshakeKeys is null || _tls.CipherSuiteId is null)
                     {
-                        if (!TrySkipLongHeaderPacket(datagram[offset..], out int skipped)) break;
+                        if (!TrySkipLongHeaderPacket(datagram[offset..], out int skipped))
+                        {
+                            _droppedInvalidDatagrams++;
+                            break;
+                        }
                         offset += skipped;
                         continue;
                     }
@@ -1320,6 +1364,37 @@ Fallback:
             lock (_gate)
             {
                 ThrowIfClosedLocked();
+                if (!_handshakeDone || !_transportParametersApplied) wait = GetChangeTaskLocked();
+                else if (_nextLocalBidiIndex >= _peerMaxStreamsBidi) wait = GetChangeTaskLocked();
+                else
+                {
+                    ulong id = checked(_nextLocalBidiIndex * 4);
+                    _nextLocalBidiIndex++;
+                    var stream = new LookQuicStream(this, id, _peerTransportParameters!.InitialMaxStreamDataBidiRemote);
+                    _streams.Add(id, stream);
+                    SignalLocked();
+                    FlushLocked();
+                    return stream;
+                }
+            }
+            await wait!.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Opens a client-initiated bidirectional stream only while its stream ID stays below
+    /// <paramref name="exclusiveStreamIdLimit"/>; returns null without consuming a stream ID when
+    /// the limit has already been reached.
+    /// </summary>
+    public async ValueTask<LookQuicStream?> OpenBidirectionalStreamBelowAsync(ulong exclusiveStreamIdLimit, CancellationToken cancellationToken = default)
+    {
+        while (true)
+        {
+            Task? wait = null;
+            lock (_gate)
+            {
+                ThrowIfClosedLocked();
+                if (checked(_nextLocalBidiIndex * 4) >= exclusiveStreamIdLimit) return null;
                 if (!_handshakeDone || !_transportParametersApplied) wait = GetChangeTaskLocked();
                 else if (_nextLocalBidiIndex >= _peerMaxStreamsBidi) wait = GetChangeTaskLocked();
                 else

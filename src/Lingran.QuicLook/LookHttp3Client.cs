@@ -164,6 +164,7 @@ public sealed class LookHttp3Request : IAsyncDisposable, IDisposable
     }
 
     public LookQuicStream Stream => _stream;
+    public ulong StreamId => _stream.Id;
     public Task<LookHttp3ResponseHeaders> ResponseHeaders => _headers.Task;
 
     public async ValueTask WriteDataAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
@@ -240,6 +241,17 @@ public sealed class LookHttp3Request : IAsyncDisposable, IDisposable
     {
         _headers.TrySetException(error);
         _data.Writer.TryComplete(error);
+    }
+
+    internal void FailGoAway(ulong goAwayId)
+    {
+        // RFC 9114 section 5.2: requests with stream IDs at or above the GOAWAY ID were not processed
+        // and the client may safely retry them. Fail locally and reset the request stream.
+        var error = new IOException("HTTP/3 server sent GOAWAY (stream ID " + goAwayId + "); request on stream " + _stream.Id + " was not processed.");
+        _headers.TrySetException(error);
+        _data.Writer.TryComplete(error);
+        try { _stream.Abort(0x010c); } catch (Exception) { }
+        try { _lifetime.Cancel(); } catch (Exception) { }
     }
 
     public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -441,11 +453,12 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(authority);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (!path.StartsWith('/')) throw new ArgumentException("HTTP/3 path must start with '/'.", nameof(path));
+        ulong? goAwayIdAtStart;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_closed, this);
             if (_fatalError is not null) throw new Http3Exception(_fatalError.ErrorCode, "HTTP/3 client is faulted: " + _fatalError.Message, _fatalError);
-            if (_serverGoAwayId is not null) throw new IOException("HTTP/3 server sent GOAWAY.");
+            goAwayIdAtStart = _serverGoAwayId;
         }
         var fields = new List<KeyValuePair<string, string>>(4)
         {
@@ -470,7 +483,19 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
                 throw new Http3Exception(Http3ErrorCode.MessageError, "HTTP/3 request header section exceeds the server's advertised SETTINGS_MAX_FIELD_SECTION_SIZE.");
         }
         byte[] headerFrame = Http3Protocol.BuildFrame(Http3Protocol.HeadersFrameType, fieldSection);
-        LookQuicStream stream = await _connection.OpenBidirectionalStreamAsync(cancellationToken).ConfigureAwait(false);
+        LookQuicStream? stream;
+        if (goAwayIdAtStart is ulong goAwayLimit)
+        {
+            // RFC 9114 section 5.2: streams below the GOAWAY ID may still be initiated; streams at or
+            // above it are forbidden, so the connection refuses to consume a stream ID at the limit.
+            stream = await _connection.OpenBidirectionalStreamBelowAsync(goAwayLimit, cancellationToken).ConfigureAwait(false);
+            if (stream is null)
+                throw new IOException("HTTP/3 server sent GOAWAY (stream ID " + goAwayLimit + "); no client-initiated bidirectional stream ID below that limit remains.");
+        }
+        else
+        {
+            stream = await _connection.OpenBidirectionalStreamAsync(cancellationToken).ConfigureAwait(false);
+        }
         LookHttp3Request? request = null;
         try
         {
@@ -478,6 +503,7 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
             request = new LookHttp3Request(this, stream, requestLifetime);
             Http3Exception? fatalWhileRegistering = null;
             bool closedWhileRegistering = false;
+            ulong? goAwayWhileRegistering = null;
             // Register before writing the HEADERS frame. A server may detect and report a
             // connection-level error as soon as those bytes arrive; registering afterwards
             // could miss FailFatal's snapshot and leave the returned request waiting forever.
@@ -485,6 +511,7 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
             {
                 if (_fatalError is not null) fatalWhileRegistering = _fatalError;
                 else if (_closed) closedWhileRegistering = true;
+                else if (_serverGoAwayId is ulong goAwayId && stream.Id >= goAwayId) goAwayWhileRegistering = goAwayId;
                 else _requests.Add(request);
             }
             if (fatalWhileRegistering is not null)
@@ -496,6 +523,11 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
             {
                 request.Abort();
                 throw new ObjectDisposedException(nameof(LookHttp3Client));
+            }
+            if (goAwayWhileRegistering is ulong rejectedGoAwayId)
+            {
+                request.Abort();
+                throw new IOException("HTTP/3 server sent GOAWAY (stream ID " + rejectedGoAwayId + "); request stream " + stream.Id + " is at or above that limit.");
             }
             await stream.WriteAsync(headerFrame, cancellationToken).ConfigureAwait(false);
             if (AfterRequestHeadersWrittenForTests is { } hook)
@@ -720,12 +752,18 @@ public sealed class LookHttp3Client : IAsyncDisposable, IDisposable
                 byte[] payload = await Http3Protocol.ReadExactAsync(stream, (int)length, cancellationToken).ConfigureAwait(false);
                 if (!TryReadSingleVarInt(payload, out ulong goAwayId)) throw new Http3Exception(Http3ErrorCode.FrameError, "Malformed HTTP/3 GOAWAY frame.");
                 if ((goAwayId & 0x3UL) != 0) throw new Http3Exception(Http3ErrorCode.IdError, "Server HTTP/3 GOAWAY contains an invalid stream ID.");
+                LookHttp3Request[] rejected;
                 lock (_gate)
                 {
                     if (_serverGoAwayId is ulong previous && goAwayId > previous)
                         throw new Http3Exception(Http3ErrorCode.IdError, "Server increased its HTTP/3 GOAWAY stream ID.");
                     _serverGoAwayId = goAwayId;
+                    rejected = _requests.Where(request => request.StreamId >= goAwayId).ToArray();
+                    foreach (LookHttp3Request request in rejected) _requests.Remove(request);
                 }
+                // Fail requests the server explicitly declined to process. Requests below the GOAWAY
+                // ID remain in flight and are allowed to complete normally.
+                foreach (LookHttp3Request request in rejected) request.FailGoAway(goAwayId);
                 continue;
             }
             if (type is Http3Protocol.DataFrameType or Http3Protocol.HeadersFrameType or Http3Protocol.PushPromiseFrameType)

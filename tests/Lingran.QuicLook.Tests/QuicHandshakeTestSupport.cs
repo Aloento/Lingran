@@ -45,6 +45,7 @@ public enum SyntheticHttp3Mode
     ServerPushStream,
     WrappedStaticResponseHeaders,
     KeepAliveResume,
+    Manual,
 }
 
 internal sealed record SyntheticServerOutcome(
@@ -67,6 +68,9 @@ internal sealed class SyntheticQuicServer : IDisposable
     private readonly Task<SyntheticServerOutcome> _completion;
     private readonly byte[] _serverCid = Convert.FromHexString("a1a2a3a4a5a6a7a8");
     private readonly object _sendGate = new();
+    private readonly object _http3StateGate = new();
+    private readonly HashSet<ulong> _manualRequestStreams = new();
+    private ulong _serverControlOffset;
     private QuicPacketProtectionKeys? _storedInitialKeys;
     private QuicPacketProtectionKeys? _storedHandshakeKeys;
     private QuicPacketProtectionKeys? _storedApplicationKeys;
@@ -256,6 +260,52 @@ internal sealed class SyntheticQuicServer : IDisposable
             int take = Math.Min(chunkSize, data.Length - position);
             bool last = position + take == data.Length;
             SendServerOneRttPacket(QuicFrameParser.BuildStreamFrame(streamId, offset + (ulong)position, fin && last, data.AsSpan(position, take).ToArray()));
+        }
+    }
+
+    internal bool HasManualRequestStream(ulong streamId)
+    {
+        lock (_http3StateGate) return _manualRequestStreams.Contains(streamId);
+    }
+
+    internal void SendHttp3GoAway(ulong streamId)
+    {
+        if ((streamId & 3UL) != 0)
+            throw new ArgumentException("GOAWAY stream ID must be a client-initiated bidirectional stream ID.", nameof(streamId));
+        byte[] frame = Http3Protocol.BuildFrame(Http3Protocol.GoAwayFrameType, QuicVarInt.Encode(streamId));
+        ulong offset;
+        lock (_http3StateGate)
+        {
+            if (_serverControlOffset == 0)
+                throw new InvalidOperationException("The synthetic server has not sent HTTP/3 SETTINGS yet.");
+            offset = _serverControlOffset;
+            _serverControlOffset += (ulong)frame.Length;
+        }
+        SendServerStreamData(3, offset, false, frame);
+    }
+
+    internal void SendHttp3Response(ulong streamId, string body)
+    {
+        byte[] headers = Http3Protocol.BuildFrame(Http3Protocol.HeadersFrameType,
+            QpackCodec.EncodeFieldSection([new KeyValuePair<string, string>(":status", "200"), new KeyValuePair<string, string>("content-type", "text/plain")]));
+        byte[] data = Http3Protocol.BuildFrame(Http3Protocol.DataFrameType, Encoding.ASCII.GetBytes(body));
+        SendServerStreamData(streamId, 0, true, Concat(headers, data));
+    }
+
+    /// <summary>Sends a spoofed long header coalesced with a valid, protected 1-RTT packet carrying the supplied frames.</summary>
+    internal void SendCoalescedSpoofedLongHeaderAndOneRttFrames(byte[] spoofedLongHeader, byte[] plaintextFrames)
+    {
+        ArgumentNullException.ThrowIfNull(spoofedLongHeader);
+        ArgumentNullException.ThrowIfNull(plaintextFrames);
+        lock (_sendGate)
+        {
+            if (_storedApplicationKeys is null || _storedSuite is null || _clientRemote is null)
+                throw new InvalidOperationException("Synthetic server 1-RTT keys are not ready.");
+            ulong packetNumber = (ulong)_nextServerOneRttPn++;
+            int pnLength = packetNumber <= 0xff ? 1 : packetNumber <= 0xffff ? 2 : 3;
+            byte[] packet = QuicPacketProtection.ProtectShortHeader(
+                [], packetNumber, pnLength, false, PadPlaintext(plaintextFrames), _storedApplicationKeys, _storedSuite);
+            _socket.SendTo(Concat(spoofedLongHeader, packet), _clientRemote);
         }
     }
 
@@ -541,6 +591,7 @@ internal sealed class SyntheticQuicServer : IDisposable
         bool settingsSent = false;
         bool injected = false;
         bool keepAliveMode = _options.Http3Mode == SyntheticHttp3Mode.KeepAliveResume;
+        bool manualMode = _options.Http3Mode == SyntheticHttp3Mode.Manual;
         bool resumeResponseStarted = false;
         ulong controlOffset = 0;
         int[] serverInitialOffsets = new int[4];
@@ -585,6 +636,7 @@ internal sealed class SyntheticQuicServer : IDisposable
                             byte[] settings = Concat(new[] { (byte)0x00 }, Http3Protocol.BuildSettingsFrame([]));
                             SendServerStreamData(3, 0, false, settings);
                             controlOffset = (ulong)settings.Length;
+                            lock (_http3StateGate) _serverControlOffset = controlOffset;
                             byte[] qpackEncoder = QuicVarInt.Encode(Http3Protocol.QpackEncoderStreamType);
                             byte[] qpackDecoder = QuicVarInt.Encode(Http3Protocol.QpackDecoderStreamType);
                             SendServerStreamData(7, 0, false, qpackEncoder);
@@ -611,6 +663,12 @@ internal sealed class SyntheticQuicServer : IDisposable
                                 }
                             }
                         }
+                        else if (manualMode && (streamFrame.StreamId & 3UL) == 0 && streamFrame.Data.Length > 0)
+                        {
+                            bool added;
+                            lock (_http3StateGate) added = _manualRequestStreams.Add(streamFrame.StreamId);
+                            if (added) Interlocked.Increment(ref _requestStreamsHandled);
+                        }
                         else if (streamFrame.StreamId == 0 && streamFrame.Data.Length > 0) requestStarted = true;
                     }
                     if (clientClosing) return;
@@ -619,6 +677,8 @@ internal sealed class SyntheticQuicServer : IDisposable
                         if (largestClientPacketNumber >= 0)
                             SendServerOneRttPacket(QuicFrameParser.BuildAckFrame((ulong)largestClientPacketNumber));
                     }
+                    if (manualMode && largestClientPacketNumber >= 0)
+                        SendServerOneRttPacket(QuicFrameParser.BuildAckFrame((ulong)largestClientPacketNumber));
                     if (!keepAliveMode && requestStarted && settingsSent && !injected)
                     {
                         injected = true;
@@ -675,6 +735,10 @@ internal sealed class SyntheticQuicServer : IDisposable
                     if (keepAliveMode)
                     {
                         if (Environment.TickCount64 - started > 120000) return;
+                    }
+                    else if (manualMode)
+                    {
+                        if (Environment.TickCount64 - started > 30000) return;
                     }
                     else if (injected || Environment.TickCount64 - lastActivity > 1500) return;
                 }
