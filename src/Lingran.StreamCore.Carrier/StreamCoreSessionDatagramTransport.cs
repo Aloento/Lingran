@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Net;
+using Lingran.StreamCore;
 
 namespace Lingran.StreamCore.Carrier;
 
@@ -14,15 +15,15 @@ internal enum InboundEnqueueResult
 /// <summary>
 /// Per-session <see cref="IStreamCoreDatagramTransport"/> adapter. Inbound wire datagrams are copied from shared-socket
 /// receive buffers into a bounded FIFO (both packet count and byte limits are enforced before allocation). Outbound
-/// datagrams are sent through the injected shared-socket sender; the adapter never owns a socket. Close/dispose is
-/// idempotent, releases queued buffers, wakes blocked receivers with <see cref="ObjectDisposedException"/> and makes
-/// later SendAsync/ReceiveAsync calls fail instead of hanging or enqueueing.
+/// datagrams are copied into a bounded per-session queue with separate control (Report/End/KeepAlive) and data FIFOs
+/// drained by one async pump per session, so a stalled destination only backpressures its own session and never holds
+/// a listener-wide send lock. Callers that find the queue full wait for capacity (with explicit backpressure counters)
+/// or fail closed after close; nothing is silently dropped. Close/dispose is idempotent, releases queued buffers, wakes
+/// blocked receivers/senders with <see cref="ObjectDisposedException"/> and makes later calls fail instead of hanging.
 /// </summary>
 public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTransport, IStreamCoreSyncSendTransport
 {
     internal delegate ValueTask SessionSendDelegate(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken);
-    internal delegate void SessionSyncSendDelegate(ReadOnlySpan<byte> datagram);
-    internal delegate void SessionDatagramSyncSender(IPEndPoint remoteEndPoint, ReadOnlySpan<byte> datagram);
 
     private readonly struct InboundItem
     {
@@ -36,16 +37,30 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
         public int Length { get; }
     }
 
+    private sealed class OutboundItem
+    {
+        public OutboundItem(byte[] buffer, int length, bool control, TaskCompletionSource? completion)
+        {
+            Buffer = buffer;
+            Length = length;
+            Control = control;
+            Completion = completion;
+        }
+
+        public byte[] Buffer { get; }
+        public int Length { get; }
+        public bool Control { get; }
+        public TaskCompletionSource? Completion { get; }
+    }
+
     private readonly object _gate = new();
     private readonly Queue<InboundItem> _queue = new();
     private readonly int _maxDatagrams;
     private readonly int _maxBytes;
     private readonly IPEndPoint _remoteEndPoint;
     private readonly SessionSendDelegate _sendAsync;
-    private readonly SessionSyncSendDelegate? _sendSync;
 
     private bool _closed;
-    private int _closedFlag;
     private int _waiters;
     private TaskCompletionSource? _waiterSignal;
     private int _queuedDatagrams;
@@ -61,17 +76,61 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
     private long _droppedFullBytes;
     private long _droppedSmallBuffer;
 
-    internal StreamCoreSessionDatagramTransport(IPEndPoint remoteEndPoint, int maxDatagrams, int maxBytes, SessionSendDelegate sendAsync, SessionSyncSendDelegate? sendSync = null)
+    private readonly object _outboundGate = new();
+    private readonly Queue<OutboundItem> _outboundControl = new();
+    private readonly Queue<OutboundItem> _outboundData = new();
+    private readonly int _maxOutboundDatagrams;
+    private readonly int _maxOutboundBytes;
+    private readonly int _outboundDataMaxDatagrams;
+    private readonly long _outboundDataMaxBytes;
+    private readonly CancellationTokenSource _outboundCts = new();
+    private readonly StreamCoreUdpCounters? _counters;
+    private readonly List<TaskCompletionSource> _outboundSpaceWaiters = new();
+    private TaskCompletionSource? _outboundWake;
+    private Task? _outboundPump;
+    private bool _outboundClosed;
+    private int _outboundClosedFlag;
+    private int _outboundCount;
+    private long _outboundBytes;
+    private int _outboundPeakDatagrams;
+    private long _outboundPeakBytes;
+    private long _outboundEnqueuedDatagrams;
+    private long _outboundEnqueuedBytes;
+    private long _outboundSentDatagrams;
+    private long _outboundSentBytes;
+    private long _outboundSendFailures;
+    private long _outboundDiscardedClosedDatagrams;
+    private long _outboundDiscardedClosedBytes;
+    private long _outboundBackpressureEvents;
+    private long _outboundRejectedCanceled;
+
+    internal StreamCoreSessionDatagramTransport(
+        IPEndPoint remoteEndPoint,
+        int maxDatagrams,
+        int maxBytes,
+        SessionSendDelegate sendAsync,
+        int maxOutboundDatagrams = 256,
+        int maxOutboundBytes = 1 << 20,
+        StreamCoreUdpCounters? counters = null)
     {
         ArgumentNullException.ThrowIfNull(remoteEndPoint);
         ArgumentNullException.ThrowIfNull(sendAsync);
         if (maxDatagrams < 1) throw new ArgumentOutOfRangeException(nameof(maxDatagrams));
         if (maxBytes < 1) throw new ArgumentOutOfRangeException(nameof(maxBytes));
+        if (maxOutboundDatagrams < 1) throw new ArgumentOutOfRangeException(nameof(maxOutboundDatagrams));
+        if (maxOutboundBytes < 1) throw new ArgumentOutOfRangeException(nameof(maxOutboundBytes));
         _remoteEndPoint = new IPEndPoint(remoteEndPoint.Address, remoteEndPoint.Port);
         _maxDatagrams = maxDatagrams;
         _maxBytes = maxBytes;
         _sendAsync = sendAsync;
-        _sendSync = sendSync;
+        _maxOutboundDatagrams = maxOutboundDatagrams;
+        _maxOutboundBytes = maxOutboundBytes;
+        // Reserve a quarter of the outbound budget (at least one slot) so control datagrams do not queue behind a
+        // data burst. Data may still use the first slot when the queue is empty, which guarantees progress even when
+        // a single datagram is larger than the soft byte budget.
+        _outboundDataMaxDatagrams = Math.Max(1, maxOutboundDatagrams - Math.Max(1, maxOutboundDatagrams / 4));
+        _outboundDataMaxBytes = Math.Max(1L, maxOutboundBytes - Math.Max(1, maxOutboundBytes / 4));
+        _counters = counters;
     }
 
     /// <summary>Remote endpoint of the session (a defensive copy, not the caller's mutable instance).</summary>
@@ -89,6 +148,26 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
     public long DroppedQueueFullPackets => Interlocked.Read(ref _droppedFullPackets);
     public long DroppedQueueFullBytes => Interlocked.Read(ref _droppedFullBytes);
     public long DroppedTooSmallBuffer => Interlocked.Read(ref _droppedSmallBuffer);
+
+    /// <summary>Outbound datagrams accepted but not yet completed (queued plus the one in flight).</summary>
+    public int OutboundQueuedDatagrams => Volatile.Read(ref _outboundCount);
+    public long OutboundQueuedBytes => Interlocked.Read(ref _outboundBytes);
+    public int OutboundPeakQueuedDatagrams => Volatile.Read(ref _outboundPeakDatagrams);
+    public long OutboundPeakQueuedBytes => Interlocked.Read(ref _outboundPeakBytes);
+    public long OutboundEnqueuedDatagrams => Interlocked.Read(ref _outboundEnqueuedDatagrams);
+    public long OutboundEnqueuedBytes => Interlocked.Read(ref _outboundEnqueuedBytes);
+    /// <summary>Outbound datagrams whose shared-sender call completed successfully.</summary>
+    public long OutboundSentDatagrams => Interlocked.Read(ref _outboundSentDatagrams);
+    public long OutboundSentBytes => Interlocked.Read(ref _outboundSentBytes);
+    /// <summary>Shared-sender failures (sender threw or faulted) that were not caused by transport close.</summary>
+    public long OutboundSendFailures => Interlocked.Read(ref _outboundSendFailures);
+    /// <summary>Accepted outbound datagrams discarded because the transport closed before or during their send.</summary>
+    public long OutboundDiscardedAfterClose => Interlocked.Read(ref _outboundDiscardedClosedDatagrams);
+    public long OutboundDiscardedAfterCloseBytes => Interlocked.Read(ref _outboundDiscardedClosedBytes);
+    /// <summary>Number of Send/SendAsync calls that had to wait for outbound queue capacity.</summary>
+    public long OutboundBackpressureEvents => Interlocked.Read(ref _outboundBackpressureEvents);
+    /// <summary>SendAsync calls cancelled while waiting for outbound queue capacity; not accepted or queued.</summary>
+    public long OutboundRejectedCanceled => Interlocked.Read(ref _outboundRejectedCanceled);
 
     internal InboundEnqueueResult TryEnqueue(ReadOnlySpan<byte> datagram)
     {
@@ -187,20 +266,88 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
         }
     }
 
-    public ValueTask SendAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken)
+    /// <summary>Async send through the same bounded outbound queue. Cancellation is honored before enqueue and while
+    /// waiting for capacity; once accepted, the operation completes when the pump delivers the datagram or the
+    /// transport closes.</summary>
+    public async ValueTask SendAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken)
     {
-        if (Volatile.Read(ref _closedFlag) != 0)
-            return ValueTask.FromException(new ObjectDisposedException(nameof(StreamCoreSessionDatagramTransport)));
-        if (cancellationToken.IsCancellationRequested)
-            return ValueTask.FromException(new OperationCanceledException(cancellationToken));
-        try
+        if (Volatile.Read(ref _outboundClosedFlag) != 0)
+            throw new ObjectDisposedException(nameof(StreamCoreSessionDatagramTransport));
+        cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfOutboundDatagramTooLarge(datagram.Length);
+        bool control = IsControlDatagram(datagram.Span);
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool waited = false;
+        while (true)
         {
-            return _sendAsync(datagram, cancellationToken);
+            TaskCompletionSource? waiter = null;
+            lock (_outboundGate)
+            {
+                if (_outboundClosed)
+                    throw new ObjectDisposedException(nameof(StreamCoreSessionDatagramTransport));
+                if (HasOutboundCapacityLocked(datagram.Length, control))
+                {
+                    byte[] rented = ArrayPool<byte>.Shared.Rent(Math.Max(1, datagram.Length));
+                    datagram.Span.CopyTo(rented);
+                    EnqueueOutboundLocked(new OutboundItem(rented, datagram.Length, control, completion));
+                    break;
+                }
+                if (!waited)
+                {
+                    waited = true;
+                    RecordOutboundBackpressure();
+                }
+                waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _outboundSpaceWaiters.Add(waiter);
+            }
+            try
+            {
+                await waiter.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                lock (_outboundGate) { _outboundSpaceWaiters.Remove(waiter); }
+                Interlocked.Increment(ref _outboundRejectedCanceled);
+                if (_counters is not null) Interlocked.Increment(ref _counters.OutboundRejectedCanceledDatagrams);
+                throw;
+            }
         }
-        catch (Exception ex)
+        EnsureOutboundPumpStarted();
+        await completion.Task.ConfigureAwait(false);
+    }
+
+    /// <summary>Synchronous send used by the StreamCore engine send thread: copies the datagram into the bounded
+    /// per-session outbound queue and returns once queued (waiting for capacity when full), never performing socket
+    /// I/O inline. Queue overflow therefore backpressures only this session instead of blocking a shared send gate.
+    /// Throws <see cref="ObjectDisposedException"/> after close and <see cref="IOException"/> if a single datagram
+    /// exceeds the whole queue byte budget. Sender failures after acceptance are exposed through counters and
+    /// <see cref="OutboundSendFailures"/>; use <see cref="SendAsync"/> to observe them as exceptions.</summary>
+    public void Send(ReadOnlySpan<byte> datagram)
+    {
+        if (Volatile.Read(ref _outboundClosedFlag) != 0)
+            throw new ObjectDisposedException(nameof(StreamCoreSessionDatagramTransport));
+        ThrowIfOutboundDatagramTooLarge(datagram.Length);
+        bool control = IsControlDatagram(datagram);
+        bool waited = false;
+        lock (_outboundGate)
         {
-            return ValueTask.FromException(ex);
+            while (true)
+            {
+                if (_outboundClosed)
+                    throw new ObjectDisposedException(nameof(StreamCoreSessionDatagramTransport));
+                if (HasOutboundCapacityLocked(datagram.Length, control)) break;
+                if (!waited)
+                {
+                    waited = true;
+                    RecordOutboundBackpressure();
+                }
+                Monitor.Wait(_outboundGate);
+            }
+            byte[] rented = ArrayPool<byte>.Shared.Rent(Math.Max(1, datagram.Length));
+            datagram.CopyTo(rented);
+            EnqueueOutboundLocked(new OutboundItem(rented, datagram.Length, control, null));
         }
+        EnsureOutboundPumpStarted();
     }
 
     internal void Close()
@@ -208,40 +355,221 @@ public sealed class StreamCoreSessionDatagramTransport : IStreamCoreDatagramTran
         TaskCompletionSource? signal = null;
         lock (_gate)
         {
-            if (_closed) return;
-            _closed = true;
-            Volatile.Write(ref _closedFlag, 1);
-            while (_queue.Count > 0)
+            if (!_closed)
             {
-                InboundItem item = _queue.Dequeue();
-                if (item.Buffer is not null) ArrayPool<byte>.Shared.Return(item.Buffer);
+                _closed = true;
+                while (_queue.Count > 0)
+                {
+                    InboundItem item = _queue.Dequeue();
+                    if (item.Buffer is not null) ArrayPool<byte>.Shared.Return(item.Buffer);
+                }
+                _queuedDatagrams = 0;
+                _queuedBytes = 0;
+                signal = _waiterSignal;
+                _waiterSignal = null;
             }
-            _queuedDatagrams = 0;
-            _queuedBytes = 0;
-            signal = _waiterSignal;
-            _waiterSignal = null;
         }
         signal?.TrySetResult();
+        CloseOutbound();
     }
 
-    /// <summary>Synchronous send fast path used by the StreamCore send thread through
-    /// <see cref="IStreamCoreSyncSendTransport"/>: no per-datagram byte array copy or async state machine. Throws on
-    /// failure like <see cref="SendAsync"/>; a transport built with an async sender only falls back to blocking on it.</summary>
-    public void Send(ReadOnlySpan<byte> datagram)
+    private void CloseOutbound()
     {
-        if (Volatile.Read(ref _closedFlag) != 0)
-            throw new ObjectDisposedException(nameof(StreamCoreSessionDatagramTransport));
-        if (_sendSync is not null)
+        List<OutboundItem>? discarded = null;
+        TaskCompletionSource[]? waiters = null;
+        TaskCompletionSource? wake;
+        CancellationTokenSource? cts;
+        lock (_outboundGate)
         {
-            _sendSync(datagram);
-            return;
+            if (_outboundClosed) return;
+            _outboundClosed = true;
+            Volatile.Write(ref _outboundClosedFlag, 1);
+            cts = _outboundCts;
+            if (_outboundControl.Count > 0 || _outboundData.Count > 0)
+            {
+                discarded = new List<OutboundItem>(_outboundControl.Count + _outboundData.Count);
+                while (_outboundControl.Count > 0) discarded.Add(_outboundControl.Dequeue());
+                while (_outboundData.Count > 0) discarded.Add(_outboundData.Dequeue());
+                foreach (OutboundItem item in discarded)
+                {
+                    _outboundCount--;
+                    _outboundBytes -= item.Length;
+                }
+            }
+            if (_outboundSpaceWaiters.Count > 0)
+            {
+                waiters = _outboundSpaceWaiters.ToArray();
+                _outboundSpaceWaiters.Clear();
+            }
+            wake = _outboundWake;
+            _outboundWake = null;
+            Monitor.PulseAll(_outboundGate);
         }
-        _sendAsync(datagram.ToArray(), CancellationToken.None).GetAwaiter().GetResult();
+        if (discarded is not null)
+        {
+            foreach (OutboundItem item in discarded)
+            {
+                ArrayPool<byte>.Shared.Return(item.Buffer);
+                RecordOutboundDiscardedClosed(item.Length);
+                item.Completion?.TrySetException(new ObjectDisposedException(nameof(StreamCoreSessionDatagramTransport)));
+            }
+        }
+        if (waiters is not null)
+        {
+            foreach (TaskCompletionSource waiter in waiters) waiter.TrySetResult();
+        }
+        wake?.TrySetResult();
+        try { cts.Cancel(); } catch (ObjectDisposedException) { }
     }
 
     public ValueTask DisposeAsync()
     {
         Close();
         return ValueTask.CompletedTask;
+    }
+
+    private void ThrowIfOutboundDatagramTooLarge(int length)
+    {
+        if (length > _maxOutboundBytes)
+            throw new IOException("Datagram length exceeds the per-session outbound queue byte capacity.");
+    }
+
+    private static bool IsControlDatagram(ReadOnlySpan<byte> datagram)
+    {
+        if (datagram.Length < StreamCoreWire.HeaderBytes) return false;
+        if (datagram[0] != (byte)'T' || datagram[1] != (byte)'S' || datagram[2] != StreamCoreWire.Version) return false;
+        byte kind = datagram[3];
+        return kind == (byte)StreamCorePacketKind.Report
+            || kind == (byte)StreamCorePacketKind.End
+            || kind == (byte)StreamCorePacketKind.KeepAlive;
+    }
+
+    private bool HasOutboundCapacityLocked(int length, bool control)
+    {
+        if (_outboundCount >= _maxOutboundDatagrams) return false;
+        if (length > _maxOutboundBytes - _outboundBytes) return false;
+        if (control) return true;
+        if (_outboundCount == 0) return true;
+        return _outboundCount < _outboundDataMaxDatagrams && length <= _outboundDataMaxBytes - _outboundBytes;
+    }
+
+    private void EnqueueOutboundLocked(OutboundItem item)
+    {
+        if (item.Control) _outboundControl.Enqueue(item);
+        else _outboundData.Enqueue(item);
+        _outboundCount++;
+        _outboundBytes += item.Length;
+        if (_outboundCount > _outboundPeakDatagrams) _outboundPeakDatagrams = _outboundCount;
+        if (_outboundBytes > _outboundPeakBytes) _outboundPeakBytes = _outboundBytes;
+        Interlocked.Increment(ref _outboundEnqueuedDatagrams);
+        Interlocked.Add(ref _outboundEnqueuedBytes, item.Length);
+        if (_outboundWake is not null)
+        {
+            _outboundWake.TrySetResult();
+            _outboundWake = null;
+        }
+    }
+
+    private void RecordOutboundBackpressure()
+    {
+        Interlocked.Increment(ref _outboundBackpressureEvents);
+        if (_counters is not null) Interlocked.Increment(ref _counters.OutboundBackpressureEvents);
+    }
+
+    private void RecordOutboundDiscardedClosed(int length)
+    {
+        Interlocked.Increment(ref _outboundDiscardedClosedDatagrams);
+        Interlocked.Add(ref _outboundDiscardedClosedBytes, length);
+        if (_counters is not null)
+        {
+            Interlocked.Increment(ref _counters.OutboundDiscardedClosedDatagrams);
+            Interlocked.Add(ref _counters.OutboundDiscardedClosedBytes, length);
+        }
+    }
+
+    private void EnsureOutboundPumpStarted()
+    {
+        lock (_outboundGate)
+        {
+            if (_outboundClosed || _outboundPump is not null) return;
+            _outboundPump = Task.Run(PumpOutboundAsync);
+        }
+    }
+
+    private async Task PumpOutboundAsync()
+    {
+        while (true)
+        {
+            OutboundItem? item = null;
+            Task? wake = null;
+            lock (_outboundGate)
+            {
+                if (_outboundClosed) break;
+                if (_outboundControl.Count > 0) item = _outboundControl.Dequeue();
+                else if (_outboundData.Count > 0) item = _outboundData.Dequeue();
+                else
+                {
+                    _outboundWake ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    wake = _outboundWake.Task;
+                }
+            }
+            if (item is null)
+            {
+                try { await wake!.WaitAsync(_outboundCts.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+                catch (ObjectDisposedException) { }
+                continue;
+            }
+
+            bool sent = false;
+            Exception? failure = null;
+            try
+            {
+                await _sendAsync(item.Buffer.AsMemory(0, item.Length), _outboundCts.Token).ConfigureAwait(false);
+                sent = true;
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+
+            bool closed;
+            TaskCompletionSource[]? waiters = null;
+            lock (_outboundGate)
+            {
+                closed = _outboundClosed;
+                _outboundCount--;
+                _outboundBytes -= item.Length;
+                if (_outboundSpaceWaiters.Count > 0)
+                {
+                    waiters = _outboundSpaceWaiters.ToArray();
+                    _outboundSpaceWaiters.Clear();
+                }
+                Monitor.PulseAll(_outboundGate);
+            }
+            ArrayPool<byte>.Shared.Return(item.Buffer);
+            if (waiters is not null)
+            {
+                foreach (TaskCompletionSource waiter in waiters) waiter.TrySetResult();
+            }
+
+            if (sent)
+            {
+                Interlocked.Increment(ref _outboundSentDatagrams);
+                Interlocked.Add(ref _outboundSentBytes, item.Length);
+                item.Completion?.TrySetResult();
+            }
+            else if (closed || failure is ObjectDisposedException or OperationCanceledException)
+            {
+                RecordOutboundDiscardedClosed(item.Length);
+                item.Completion?.TrySetException(failure ?? new ObjectDisposedException(nameof(StreamCoreSessionDatagramTransport)));
+            }
+            else
+            {
+                Interlocked.Increment(ref _outboundSendFailures);
+                item.Completion?.TrySetException(failure!);
+            }
+            if (closed) break;
+        }
     }
 }

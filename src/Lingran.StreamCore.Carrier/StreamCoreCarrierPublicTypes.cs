@@ -30,6 +30,12 @@ public sealed record StreamCoreUdpServerStats
     public int PeakPendingSessions { get; init; }
     public int QueuedDatagrams { get; init; }
     public long QueuedBytes { get; init; }
+    public int OutboundQueuedDatagrams { get; init; }
+    public long OutboundQueuedBytes { get; init; }
+    public long OutboundBackpressureEvents { get; init; }
+    public long OutboundDiscardedClosedDatagrams { get; init; }
+    public long OutboundDiscardedClosedBytes { get; init; }
+    public long OutboundRejectedCanceledDatagrams { get; init; }
 
     public long SessionsAccepted { get; init; }
     public long SessionsCompleted { get; init; }

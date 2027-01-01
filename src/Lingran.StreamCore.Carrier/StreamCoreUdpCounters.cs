@@ -27,6 +27,10 @@ internal sealed class StreamCoreUdpCounters
     public long DroppedQueueFullPackets;
     public long DroppedQueueFullBytes;
     public long DroppedClosed;
+    public long OutboundBackpressureEvents;
+    public long OutboundDiscardedClosedDatagrams;
+    public long OutboundDiscardedClosedBytes;
+    public long OutboundRejectedCanceledDatagrams;
     public long HandshakeRetryResponses;
     public long HandshakeAcceptResponses;
     public long HandshakeResponseFailures;

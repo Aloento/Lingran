@@ -11,7 +11,10 @@ public sealed class StreamCoreSessionDatagramTransportTests
         int maxDatagrams = 8,
         int maxBytes = 1024,
         List<byte[]>? sent = null,
-        Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask>? send = null)
+        Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask>? send = null,
+        int maxOutboundDatagrams = 256,
+        int maxOutboundBytes = 1 << 20,
+        StreamCoreUdpCounters? counters = null)
     {
         return new StreamCoreSessionDatagramTransport(Remote, maxDatagrams, maxBytes, async (datagram, cancellationToken) =>
         {
@@ -21,7 +24,7 @@ public sealed class StreamCoreSessionDatagramTransportTests
                 return;
             }
             sent?.Add(datagram.ToArray());
-        });
+        }, maxOutboundDatagrams, maxOutboundBytes, counters);
     }
 
     [Fact]
@@ -187,37 +190,242 @@ public sealed class StreamCoreSessionDatagramTransportTests
     }
 
     [Fact]
-    public void Send_uses_injected_synchronous_sender_and_not_the_async_path()
+    public async Task Send_enqueues_without_blocking_and_pump_delivers_in_fifo_order()
     {
-        int asyncCalls = 0, syncCalls = 0;
-        byte[] captured = [];
-        StreamCoreSessionDatagramTransport transport = new(Remote, 2, 64,
-            (_, _) => { asyncCalls++; return ValueTask.CompletedTask; },
-            datagram => { syncCalls++; captured = datagram.ToArray(); });
-        byte[] payload = [3, 1, 4, 1, 5];
-        transport.Send(payload);
-        Assert.Equal(1, syncCalls);
-        Assert.Equal(0, asyncCalls);
-        Assert.Equal(payload, captured);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = new ConcurrentQueue<byte[]>();
+        int gate = 1;
+        await using StreamCoreSessionDatagramTransport transport = Create(maxOutboundDatagrams: 8, maxOutboundBytes: 1024, send: async (datagram, cancellationToken) =>
+        {
+            if (Interlocked.Exchange(ref gate, 0) == 1)
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            sent.Enqueue(datagram.ToArray());
+        });
+        byte[] first = [1, 2, 3];
+        byte[] second = [4, 5];
+        byte[] third = [6, 7, 8, 9];
+        transport.Send(first);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, transport.OutboundQueuedDatagrams);
+        transport.Send(second);
+        Task thirdSend = Task.Run(async () => { await transport.SendAsync(third, CancellationToken.None); });
+        await TestWait.UntilAsync(() => transport.OutboundQueuedDatagrams == 3, 5000, "three accepted outbound datagrams");
+        Assert.False(thirdSend.IsCompleted);
+        Assert.Empty(sent);
+        release.SetResult();
+        await thirdSend.WaitAsync(TimeSpan.FromSeconds(5));
+        await TestWait.UntilAsync(() => transport.OutboundSentDatagrams == 3 && transport.OutboundQueuedDatagrams == 0, 5000, "all sent");
+        Assert.Equal(new[] { first, second, third }, sent.ToArray());
+        Assert.Equal(3, transport.OutboundEnqueuedDatagrams);
+        Assert.Equal(3, transport.OutboundSentDatagrams);
+        Assert.Equal(0, transport.OutboundSendFailures);
+        Assert.Equal(0, transport.OutboundDiscardedAfterClose);
+        Assert.Equal(transport.OutboundEnqueuedDatagrams, transport.OutboundSentDatagrams + transport.OutboundSendFailures + transport.OutboundDiscardedAfterClose);
     }
 
     [Fact]
-    public async Task Send_without_injected_sync_sender_falls_back_to_async_delegate_and_throws_after_close()
+    public async Task Control_datagrams_bypass_queued_data_and_data_waits_at_soft_limit()
     {
-        var sent = new List<byte[]>();
-        StreamCoreSessionDatagramTransport transport = Create(sent: sent);
-        transport.Send([1, 2, 3]);
-        Assert.Single(sent);
-        Assert.Equal(new byte[] { 1, 2, 3 }, sent[0]);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = new ConcurrentQueue<byte[]>();
+        int gate = 1;
+        await using StreamCoreSessionDatagramTransport transport = Create(maxOutboundDatagrams: 4, maxOutboundBytes: 1024, send: async (datagram, cancellationToken) =>
+        {
+            if (Interlocked.Exchange(ref gate, 0) == 1)
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            sent.Enqueue(datagram.ToArray());
+        });
+        StreamCoreSessionId id = TestWire.SessionId(3);
+        byte[] data1 = TestWire.Packet(StreamCorePacketKind.Data, id, StreamCoreRole.Initiator, payloadLength: 8, sequence: 1);
+        byte[] data2 = TestWire.Packet(StreamCorePacketKind.Data, id, StreamCoreRole.Initiator, payloadLength: 8, sequence: 2);
+        byte[] data3 = TestWire.Packet(StreamCorePacketKind.Data, id, StreamCoreRole.Initiator, payloadLength: 8, sequence: 3);
+        byte[] data4 = TestWire.Packet(StreamCorePacketKind.Data, id, StreamCoreRole.Initiator, payloadLength: 8, sequence: 4);
+        byte[] report = TestWire.Packet(StreamCorePacketKind.Report, id, StreamCoreRole.Initiator, payloadLength: 16, sequence: 99);
+        transport.Send(data1);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        transport.Send(data2);
+        transport.Send(data3);
+        Task<bool> fourth = Task.Run(() =>
+        {
+            transport.Send(data4);
+            return true;
+        });
+        await TestWait.UntilAsync(() => transport.OutboundBackpressureEvents == 1, 5000, "fourth data datagram waits at the soft limit");
+        Assert.False(fourth.IsCompleted);
+        Assert.Equal(3, transport.OutboundQueuedDatagrams);
+        transport.Send(report);
+        Assert.Equal(4, transport.OutboundQueuedDatagrams);
+        Assert.True(transport.OutboundPeakQueuedDatagrams <= 4);
+        release.SetResult();
+        await fourth.WaitAsync(TimeSpan.FromSeconds(5));
+        await TestWait.UntilAsync(() => transport.OutboundSentDatagrams == 5 && transport.OutboundQueuedDatagrams == 0, 5000, "all sent");
+        Assert.Equal(new[] { data1, report, data2, data3, data4 }, sent.ToArray());
+        Assert.Equal(4, transport.OutboundPeakQueuedDatagrams);
+        Assert.Equal(1, transport.OutboundBackpressureEvents);
+    }
+
+    [Fact]
+    public async Task Blocked_session_does_not_delay_another_session()
+    {
+        var blockedEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blockedRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using StreamCoreSessionDatagramTransport blocked = Create(send: async (_, cancellationToken) =>
+        {
+            blockedEntered.TrySetResult();
+            await blockedRelease.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        });
+        await using StreamCoreSessionDatagramTransport healthy = Create();
+        blocked.Send([1, 2, 3]);
+        await blockedEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        healthy.Send([4, 5, 6]);
+        await TestWait.UntilAsync(() => healthy.OutboundSentDatagrams == 1 && healthy.OutboundQueuedDatagrams == 0, 5000, "healthy session sends while peer sender is blocked");
+        Assert.Equal(0, blocked.OutboundSentDatagrams);
+        Assert.Equal(1, blocked.OutboundQueuedDatagrams);
+        blockedRelease.SetResult();
+        await TestWait.UntilAsync(() => blocked.OutboundSentDatagrams == 1, 5000, "blocked session drains after release");
+        Assert.Equal(1, healthy.OutboundSentDatagrams);
+        Assert.Equal(0, blocked.OutboundSendFailures);
+        Assert.Equal(0, healthy.OutboundSendFailures);
+    }
+
+    [Fact]
+    public async Task SendAsync_cancellation_while_waiting_for_capacity_does_not_enqueue()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = new ConcurrentQueue<byte[]>();
+        int gate = 1;
+        var counters = new StreamCoreUdpCounters();
+        await using StreamCoreSessionDatagramTransport transport = Create(maxOutboundDatagrams: 1, maxOutboundBytes: 1024, counters: counters, send: async (datagram, cancellationToken) =>
+        {
+            if (Interlocked.Exchange(ref gate, 0) == 1)
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            sent.Enqueue(datagram.ToArray());
+        });
+        transport.Send([1]);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await transport.SendAsync(new byte[] { 2 }, cts.Token));
+        Assert.Equal(1, transport.OutboundRejectedCanceled);
+        Assert.Equal(1, transport.OutboundBackpressureEvents);
+        Assert.Equal(1, counters.OutboundRejectedCanceledDatagrams);
+        Assert.Equal(1, counters.OutboundBackpressureEvents);
+        Assert.Equal(1, transport.OutboundQueuedDatagrams);
+        release.SetResult();
+        await TestWait.UntilAsync(() => transport.OutboundSentDatagrams == 1 && transport.OutboundQueuedDatagrams == 0, 5000, "first delivered");
+        await transport.SendAsync(new byte[] { 3 }, CancellationToken.None);
+        Assert.Equal(2, transport.OutboundSentDatagrams);
+        Assert.Equal(2, transport.OutboundEnqueuedDatagrams);
+        Assert.Equal(new byte[] { 1 }, Assert.Single(sent, item => item.Length == 1 && item[0] == 1));
+        Assert.Contains(sent, item => item.SequenceEqual(new byte[] { 3 }));
+    }
+
+    [Fact]
+    public async Task Concurrent_sync_sends_respect_queue_bound_and_deliver_all()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delivered = new ConcurrentQueue<byte[]>();
+        int gate = 1;
+        await using StreamCoreSessionDatagramTransport transport = Create(maxOutboundDatagrams: 4, maxOutboundBytes: 4096, send: async (datagram, cancellationToken) =>
+        {
+            if (Interlocked.Exchange(ref gate, 0) == 1)
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            delivered.Enqueue(datagram.ToArray());
+        });
+        transport.Send([0]);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        const int total = 12;
+        Task[] senders = new Task[total];
+        for (int i = 0; i < total; i++)
+        {
+            int id = i + 1;
+            senders[i] = Task.Run(() => transport.Send(new byte[] { (byte)id, 1, 2, 3 }));
+        }
+        await TestWait.UntilAsync(() => transport.OutboundBackpressureEvents >= 1, 5000, "senders wait for capacity");
+        await Task.Delay(100);
+        Assert.Equal(3, transport.OutboundQueuedDatagrams);
+        Assert.True(transport.OutboundPeakQueuedDatagrams <= 3);
+        release.SetResult();
+        await Task.WhenAll(senders).WaitAsync(TimeSpan.FromSeconds(10));
+        await TestWait.UntilAsync(() => transport.OutboundSentDatagrams == total + 1 && transport.OutboundQueuedDatagrams == 0, 5000, "all senders drain");
+        Assert.Equal(total + 1, delivered.Count);
+        Assert.Equal(0, transport.OutboundSendFailures);
+        Assert.Equal(0, transport.OutboundDiscardedAfterClose);
+        Assert.True(transport.OutboundBackpressureEvents >= 1);
+        Assert.Equal(transport.OutboundEnqueuedDatagrams, transport.OutboundSentDatagrams + transport.OutboundSendFailures + transport.OutboundDiscardedAfterClose);
+    }
+
+    [Fact]
+    public async Task Close_discards_queued_and_in_flight_datagrams_and_unblocks_waiters()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var counters = new StreamCoreUdpCounters();
+        await using StreamCoreSessionDatagramTransport transport = Create(maxOutboundDatagrams: 4, maxOutboundBytes: 4096, counters: counters, send: async (_, cancellationToken) =>
+        {
+            entered.TrySetResult();
+            await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+        });
+        byte[] data1 = [1, 1, 1];
+        byte[] data2 = [2, 2, 2];
+        byte[] data3 = [3, 3, 3];
+        byte[] data4 = [4, 4, 4];
+        transport.Send(data1);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        transport.Send(data2);
+        transport.Send(data3);
+        Task waiting = Task.Run(() => transport.Send(data4));
+        await TestWait.UntilAsync(() => transport.OutboundBackpressureEvents == 1, 5000, "fourth Send blocks at soft limit");
+        Assert.False(waiting.IsCompleted);
+        await transport.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(5)));
+        await TestWait.UntilAsync(() => transport.OutboundQueuedDatagrams == 0 && transport.OutboundDiscardedAfterClose == 3, 5000, "queued and in-flight datagrams discarded");
+        Assert.Equal(3, transport.OutboundDiscardedAfterClose);
+        Assert.Equal(9, transport.OutboundDiscardedAfterCloseBytes);
+        Assert.Equal(3, counters.OutboundDiscardedClosedDatagrams);
+        Assert.Equal(9, counters.OutboundDiscardedClosedBytes);
+        Assert.Equal(0, transport.OutboundSentDatagrams);
+        Assert.Equal(0, transport.OutboundQueuedBytes);
+        Assert.Throws<ObjectDisposedException>(() => transport.Send([9]));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => transport.SendAsync(new byte[] { 9 }, CancellationToken.None).AsTask());
         await transport.DisposeAsync();
-        Assert.Throws<ObjectDisposedException>(() => transport.Send([4]));
-        Assert.Single(sent);
+        Assert.Equal(3, transport.OutboundDiscardedAfterClose);
+        Assert.Equal(3, transport.OutboundEnqueuedDatagrams);
     }
 
     [Fact]
-    public async Task Send_surfaces_synchronous_sender_failures_directly()
+    public async Task Send_failures_are_counted_and_pump_continues()
     {
-        await using var transport = new StreamCoreSessionDatagramTransport(Remote, 2, 64, (_, _) => ValueTask.CompletedTask, _ => throw new InvalidOperationException("sync-boom"));
-        Assert.Throws<InvalidOperationException>(() => transport.Send([1]));
+        var sent = new ConcurrentQueue<byte[]>();
+        int calls = 0;
+        await using StreamCoreSessionDatagramTransport transport = Create(send: (datagram, _) =>
+        {
+            if (Interlocked.Increment(ref calls) == 1) throw new InvalidOperationException("boom");
+            sent.Enqueue(datagram.ToArray());
+            return ValueTask.CompletedTask;
+        });
+        transport.Send([1]);
+        await TestWait.UntilAsync(() => transport.OutboundSendFailures == 1 && transport.OutboundQueuedDatagrams == 0, 5000, "first send failure counted");
+        transport.Send([2]);
+        await TestWait.UntilAsync(() => transport.OutboundSentDatagrams == 1 && transport.OutboundQueuedDatagrams == 0, 5000, "pump continues after failure");
+        Assert.Equal(new byte[] { 2 }, Assert.Single(sent));
+        Assert.Equal(2, transport.OutboundEnqueuedDatagrams);
+        Assert.Equal(1, transport.OutboundSendFailures);
+        Assert.Equal(0, transport.OutboundDiscardedAfterClose);
+        Assert.Equal(transport.OutboundEnqueuedDatagrams, transport.OutboundSentDatagrams + transport.OutboundSendFailures + transport.OutboundDiscardedAfterClose);
     }
 }

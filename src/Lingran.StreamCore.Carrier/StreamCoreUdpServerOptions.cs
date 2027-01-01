@@ -42,6 +42,15 @@ public sealed class StreamCoreUdpServerOptions
     /// <summary>Per-session inbound queue byte cap, accounting datagram bytes. Datagrams that would exceed it are dropped and counted.</summary>
     public int InboundQueueMaxBytes { get; init; } = 1 << 20;
 
+    /// <summary>
+    /// Per-session outbound queue datagram cap (queued plus in-flight). Data-plane datagrams reserve headroom for control
+    /// datagrams and wait for capacity when the queue is full; callers are never silently dropped.
+    /// </summary>
+    public int OutboundQueueMaxDatagrams { get; init; } = 256;
+
+    /// <summary>Per-session outbound queue byte cap (queued plus in-flight), accounting datagram bytes.</summary>
+    public int OutboundQueueMaxBytes { get; init; } = 1 << 20;
+
     /// <summary>Total shutdown budget: waiting for loop exit, session callbacks to drain, then forced cleanup.</summary>
     public int ShutdownTimeoutMs { get; init; } = 10_000;
 
@@ -73,6 +82,8 @@ public sealed class StreamCoreUdpServerOptions
         if (PendingSweepIntervalMs < 10 || PendingSweepIntervalMs > 60_000) throw new ArgumentOutOfRangeException(nameof(PendingSweepIntervalMs), "PendingSweepIntervalMs must be in 10..60000.");
         if (InboundQueueMaxDatagrams < 1 || InboundQueueMaxDatagrams > 65_536) throw new ArgumentOutOfRangeException(nameof(InboundQueueMaxDatagrams));
         if (InboundQueueMaxBytes < 1 || InboundQueueMaxBytes > 256 << 20) throw new ArgumentOutOfRangeException(nameof(InboundQueueMaxBytes));
+        if (OutboundQueueMaxDatagrams < 1 || OutboundQueueMaxDatagrams > 65_536) throw new ArgumentOutOfRangeException(nameof(OutboundQueueMaxDatagrams));
+        if (OutboundQueueMaxBytes < 1 || OutboundQueueMaxBytes > 256 << 20) throw new ArgumentOutOfRangeException(nameof(OutboundQueueMaxBytes));
         if (ShutdownTimeoutMs < 1 || ShutdownTimeoutMs > 120_000) throw new ArgumentOutOfRangeException(nameof(ShutdownTimeoutMs));
         if (SessionHandler is null) throw new ArgumentException("SessionHandler is required.", nameof(SessionHandler));
     }

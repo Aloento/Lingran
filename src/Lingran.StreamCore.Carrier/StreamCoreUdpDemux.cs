@@ -80,7 +80,6 @@ internal sealed class StreamCoreUdpDemux
     private readonly IStreamCoreHandshakeProcessor _handshake;
     private readonly StreamCoreUdpCounters _counters;
     private readonly Func<IPEndPoint, ReadOnlyMemory<byte>, CancellationToken, ValueTask> _sendDatagramAsync;
-    private readonly StreamCoreSessionDatagramTransport.SessionDatagramSyncSender? _sendDatagramSync;
     private readonly StreamCoreSessionHandler _handler;
     private readonly CancellationToken _shutdownToken;
     private readonly object _gate = new();
@@ -99,14 +98,12 @@ internal sealed class StreamCoreUdpDemux
         IStreamCoreHandshakeProcessor handshake,
         StreamCoreUdpCounters counters,
         Func<IPEndPoint, ReadOnlyMemory<byte>, CancellationToken, ValueTask> sendDatagramAsync,
-        CancellationToken shutdownToken,
-        StreamCoreSessionDatagramTransport.SessionDatagramSyncSender? sendDatagramSync = null)
+        CancellationToken shutdownToken)
     {
         _options = options;
         _handshake = handshake;
         _counters = counters;
         _sendDatagramAsync = sendDatagramAsync;
-        _sendDatagramSync = sendDatagramSync;
         _handler = options.SessionHandler;
         _shutdownToken = shutdownToken;
     }
@@ -400,7 +397,9 @@ internal sealed class StreamCoreUdpDemux
                 _options.InboundQueueMaxDatagrams,
                 _options.InboundQueueMaxBytes,
                 (datagram, ct) => _sendDatagramAsync(sessionRemote, datagram, ct),
-                _sendDatagramSync is null ? null : (StreamCoreSessionDatagramTransport.SessionSyncSendDelegate)(datagram => _sendDatagramSync(sessionRemote, datagram)));
+                _options.OutboundQueueMaxDatagrams,
+                _options.OutboundQueueMaxBytes,
+                _counters);
             var cts = CancellationTokenSource.CreateLinkedTokenSource(_shutdownToken);
             var session = new ActiveSession(key, context, transport, sessionRemote, cts, nowMs);
             _active.Add(key, session);
@@ -727,10 +726,14 @@ internal sealed class StreamCoreUdpDemux
         }
         int queuedDatagrams = 0;
         long queuedBytes = 0;
+        int outboundQueuedDatagrams = 0;
+        long outboundQueuedBytes = 0;
         foreach (StreamCoreSessionDatagramTransport transport in transports)
         {
             queuedDatagrams += transport.QueuedDatagrams;
             queuedBytes += transport.QueuedBytes;
+            outboundQueuedDatagrams += transport.OutboundQueuedDatagrams;
+            outboundQueuedBytes += transport.OutboundQueuedBytes;
         }
         StreamCoreUdpCounters c = _counters;
         return new StreamCoreUdpServerStats
@@ -747,6 +750,12 @@ internal sealed class StreamCoreUdpDemux
             PeakPendingSessions = peakPending,
             QueuedDatagrams = queuedDatagrams,
             QueuedBytes = queuedBytes,
+            OutboundQueuedDatagrams = outboundQueuedDatagrams,
+            OutboundQueuedBytes = outboundQueuedBytes,
+            OutboundBackpressureEvents = Interlocked.Read(ref c.OutboundBackpressureEvents),
+            OutboundDiscardedClosedDatagrams = Interlocked.Read(ref c.OutboundDiscardedClosedDatagrams),
+            OutboundDiscardedClosedBytes = Interlocked.Read(ref c.OutboundDiscardedClosedBytes),
+            OutboundRejectedCanceledDatagrams = Interlocked.Read(ref c.OutboundRejectedCanceledDatagrams),
             SessionsAccepted = Interlocked.Read(ref c.SessionsAccepted),
             SessionsCompleted = Interlocked.Read(ref c.SessionsCompleted),
             SessionsFaulted = Interlocked.Read(ref c.SessionsFaulted),

@@ -25,7 +25,6 @@ public sealed class StreamCoreUdpServer : IAsyncDisposable
     private readonly object _lifecycleLock = new();
     private readonly CancellationTokenSource _stopCts = new();
     private readonly CancellationTokenSource _shutdownCts = new();
-    private readonly SemaphoreSlim _sendGate = new(1, 1);
     private CancellationTokenSource? _loopCts;
     private Task<Exception?>? _loopTask;
     private Task? _sweepTask;
@@ -72,7 +71,7 @@ public sealed class StreamCoreUdpServer : IAsyncDisposable
             throw;
         }
 
-        _demux = new StreamCoreUdpDemux(options, _handshake, _counters, SendDatagramAsync, _shutdownCts.Token, SendDatagramSync);
+        _demux = new StreamCoreUdpDemux(options, _handshake, _counters, SendDatagramAsync, _shutdownCts.Token);
     }
 
     /// <summary>The actual bound endpoint (useful when <see cref="StreamCoreUdpServerOptions.Port"/> is 0).</summary>
@@ -204,48 +203,20 @@ public sealed class StreamCoreUdpServer : IAsyncDisposable
     private async ValueTask SendDatagramAsync(IPEndPoint remoteEndPoint, ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _socketClosed) != 0, this);
-        await _sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _socketClosed) != 0, this);
-            await _socket.SendToAsync(datagram, SocketFlags.None, remoteEndPoint, cancellationToken).ConfigureAwait(false);
+            int sent = await _socket.SendToAsync(datagram, SocketFlags.None, remoteEndPoint, cancellationToken).ConfigureAwait(false);
+            if (sent != datagram.Length) throw new SocketException((int)SocketError.MessageSize);
             Interlocked.Increment(ref _counters.TxDatagrams);
             Interlocked.Add(ref _counters.TxBytes, datagram.Length);
         }
         catch (Exception ex) when (ex is SocketException or ObjectDisposedException or OperationCanceledException)
         {
-            Interlocked.Increment(ref _counters.TxFailures);
+            // Caller-initiated cancellation (transport close or shutdown) and a closed listener are accounted by the
+            // caller as discarded/handshake-failed datagrams; TxFailures only counts real send errors while open.
+            if (Volatile.Read(ref _socketClosed) == 0 && !cancellationToken.IsCancellationRequested)
+                Interlocked.Increment(ref _counters.TxFailures);
             throw;
-        }
-        finally
-        {
-            _sendGate.Release();
-        }
-    }
-
-    /// <summary>Synchronous shared-socket send fast path for session send threads. It serializes with the async send
-    /// path on the same gate and applies the same closed-socket checks, counters and failure accounting; a blocking
-    /// send applies natural kernel backpressure and is bounded by the session close timeout like the connected-socket path.</summary>
-    private void SendDatagramSync(IPEndPoint remoteEndPoint, ReadOnlySpan<byte> datagram)
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _socketClosed) != 0, this);
-        _sendGate.Wait();
-        try
-        {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _socketClosed) != 0, this);
-            int sent = _socket.SendTo(datagram, SocketFlags.None, remoteEndPoint);
-            if (sent != datagram.Length) throw new SocketException((int)SocketError.MessageSize);
-            Interlocked.Increment(ref _counters.TxDatagrams);
-            Interlocked.Add(ref _counters.TxBytes, datagram.Length);
-        }
-        catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
-        {
-            Interlocked.Increment(ref _counters.TxFailures);
-            throw;
-        }
-        finally
-        {
-            _sendGate.Release();
         }
     }
 

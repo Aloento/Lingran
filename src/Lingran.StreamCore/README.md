@@ -17,7 +17,7 @@ development host unless explicitly labelled non-A1. The next comparison experime
   validation and in-TLS TS1Q bearer admission; see its own README for scope and tests.
 - `tests/Lingran.StreamCore.Tests` — engine unit/loopback/G5-equivalence tests (60, including Linux batch/managed IO-mode cases, bounded batch-retry state-machine tests, forced close-timeout path plus pending ReadAsync/WriteAsync waiter unblocking, REPORT HMAC authentication, SIMD FEC recovery reuse, canonical plan-cache reuse, `LoadPending` block-seal equivalence, bounded `OwnFecBlock` pooling and synchronous-send transport fast-path regressions).
 - `tests/Lingran.StreamCore.Blackbox.Tests` — independent black-box/adversarial QA (32) with `run-qa.ps1`.
-- `tests/Lingran.StreamCore.Carrier.Tests` — carrier tests (41, including a real shared-socket `StreamCoreUdpServer` ↔ `StreamCoreDuplexSession` loopback and synchronous send delegate coverage).
+- `tests/Lingran.StreamCore.Carrier.Tests` — carrier tests (46, including the real shared-socket `StreamCoreUdpServer` ↔ `StreamCoreDuplexSession` loopback, bounded per-session outbound queue unit tests for control priority/backpressure/cancellation/close/failure accounting, and a four-session real shared-socket echo test with exact counter conservation).
 - `tests/Lingran.StreamCore.Security.Tests` — security tests (84).
 - `tests/Lingran.StreamCore.Bench` — public-API loopback benchmark console (one-way + full-duplex).
 
@@ -26,7 +26,7 @@ development host unless explicitly labelled non-A1. The next comparison experime
 - `StreamCoreDuplexSession(Socket connectedSocket, StreamCoreSessionContext context, ProtocolConfig? config = null, bool leaveOpen = false)`
 - `StreamCoreDuplexSession(IStreamCoreDatagramTransport transport, StreamCoreSessionContext context, ProtocolConfig? config = null, bool leaveTransportOpen = false)`
 - `IStreamCoreDatagramTransport`: `ReceiveAsync(Memory<byte>, CancellationToken)`, `SendAsync(ReadOnlyMemory<byte>, CancellationToken)`, `IAsyncDisposable`.
-- `IStreamCoreSyncSendTransport` (optional companion interface): `void Send(ReadOnlySpan<byte>)`. A session prefers this synchronous path when its transport implements it; failures must throw rather than silently drop a datagram, and `SendAsync` remains the asynchronous entry point.
+- `IStreamCoreSyncSendTransport` (optional companion interface): `void Send(ReadOnlySpan<byte>)`. A session prefers this path when its transport implements it. `Send` may send inline or hand off to a bounded internal queue and return once accepted; it must fail closed before acceptance (throw when closed or over a hard capacity) and must account for accepted-but-unsent datagrams on close instead of silently dropping them. `SendAsync` remains the asynchronous entry point and surfaces per-datagram delivery failures as exceptions.
 - `StreamCoreStream : Stream`: sync/async read/write, cancellation-aware blocked reads backpressure the receiver;
   writes backpressure on the bounded send ring. `CompleteWriting()` / `CompleteWritingAsync()` close only the local
   write direction after sealing a partial tail and queueing END; the async form waits until END is locally announced
@@ -78,15 +78,38 @@ development host unless explicitly labelled non-A1. The next comparison experime
   `BatchRecvmmsgCalls` / `BatchPartialSends` expose the effective path; native slots are disposed only after both
   session threads are known stopped.
 
-## Send/receive hot path (branch `v1/agent/speed-streamcore`)
+## Send/receive hot path (branch `v1/agent/speed-streamcore-next`)
 
 - Optional synchronous send fast path: `IStreamCoreSyncSendTransport.Send(ReadOnlySpan<byte>)` is implemented by the
-  owned-socket `SocketDatagramTransport` (blocking `Socket.Send`) and by the carrier's
-  `StreamCoreSessionDatagramTransport` (delegates to `StreamCoreUdpServer.SendDatagramSync`, a blocking `SendTo`
-  sharing the existing `_sendGate`, closed check and Tx counters with the async path). The session send thread
-  therefore no longer allocates an array and runs `SendAsync(...).AsTask().GetAwaiter().GetResult()` per datagram
-  for those transports. Transports without the interface fall back to a `ArrayPool<byte>.Shared`-rented copy and
-  await the returned `ValueTask` directly (no per-datagram `ToArray()`/`AsTask()` heap object).
+  owned-socket `SocketDatagramTransport` (direct blocking `Socket.Send`) and by the carrier's
+  `StreamCoreSessionDatagramTransport` (bounded handoff to a per-session async send pump). Engine sessions prefer
+  this path and avoid an async call per datagram; transports without the interface fall back to an
+  `ArrayPool<byte>.Shared`-rented copy and await the returned `ValueTask` directly.
+- Shared-listener outbound path: `StreamCoreUdpServer` no longer has a listener-wide `_sendGate`. Each
+  `StreamCoreSessionDatagramTransport` owns a bounded outbound queue (defaults `OutboundQueueMaxDatagrams = 256`,
+  `OutboundQueueMaxBytes = 1 MiB`, validated in `StreamCoreUdpServerOptions`) drained by one asynchronous pump per
+  session through `Socket.SendToAsync`; different sessions can therefore have `SendToAsync` calls in flight
+  concurrently on the single shared socket. A stalled destination holds only its own pump and queue, not a
+  server-wide lock. `Send` copies into an `ArrayPool` buffer and returns after enqueueing (waiting for capacity when
+  full); `SendAsync` enqueues through the same path and awaits actual pump completion.
+- Outbound control/data priority and backpressure: separate per-session FIFOs carry control (`Report`, `End`,
+  `KeepAlive`) and data (`Data`, `Parity`, `RepairData`); control drains first. Data waits once the queue reaches a
+  soft limit that reserves at least a quarter of the configured capacity (minimum one slot, and one datagram is
+  always allowed into an empty queue) for control, while control may use the full hard cap. Full queues wait for
+  capacity (sync `Monitor.Wait`; async cancellation-aware waiters) instead of dropping: `OutboundBackpressureEvents`
+  counts calls that waited, `SendAsync` cancellation while waiting is rejected before enqueue and counted in
+  `OutboundRejectedCanceledDatagrams`, and after acceptance a datagram is bounded by the pump and close (cancellation
+  no longer aborts an already-queued datagram).
+- Outbound close/error accounting: `Close` detaches queued datagrams, returns pooled buffers, wakes blocked
+  senders/receivers and cancels the pump's in-flight send. Accepted datagrams not delivered because of close are
+  counted in `OutboundDiscardedClosedDatagrams`/`Bytes`; sender failures while open are counted in the transport's
+  `OutboundSendFailures` and in server `TxFailures`; successful actual socket sends increment server
+  `TxDatagrams`/`TxBytes`; `SendAsync` surfaces pump failures as exceptions. Per-session conservation is
+  `OutboundEnqueuedDatagrams = OutboundSentDatagrams + OutboundSendFailures + OutboundDiscardedAfterClose`;
+  `OutboundQueuedDatagrams`/`Bytes` gauge queued plus in-flight datagrams and never exceed the configured hard cap.
+- Tradeoff: the carrier queue adds one pooled-buffer copy per outbound datagram plus an async pump await (measured
+  process allocation increased ~30% in the echo probe below). Server receive remains a single synchronous
+  receive/demux loop; see Known gaps.
 - Linux batch path writes each engine packet straight into `_batchIo.SendSlot(...)` (no managed staging copy and no
   `_sendBuffer` allocation while batch IO is active); report and keepalive slots still start after the data packets.
 - `StreamSender.WritePacket` now requires only the 40-byte header for END packets (previously it demanded
@@ -144,6 +167,27 @@ development host unless explicitly labelled non-A1. The next comparison experime
 
 ## Local validation (Windows 10 19045, .NET 11.0.1, SOAR-ECS; non-A1 Linux VM; 2027-01-01)
 
+- Windows Release on branch `v1/agent/speed-streamcore-next` (base `2beaf5b5`): Engine 60/60 passed; Carrier 46/46
+  passed (2 s); Blackbox QA 32/32 passed; Security 71 passed, 13 skipped (the same Windows 10 Schannel TLS 1.3
+  skips), 0 failed. StreamCore-filtered integration tests: ServerHost 11 passed / 1 skipped, CLI 6/6, ClientHost
+  27/27, Config 10/10, 0 failed. New carrier tests cover control-before-data ordering with data waiting at the soft
+  limit and the hard cap never exceeded, concurrent sync sends bounded and fully delivered after release, blocked-session
+  isolation (a blocked sender does not delay another session), `SendAsync` cancellation while waiting for capacity
+  (counted, not enqueued), close discarding queued + in-flight datagrams with exact byte/datagram counters and
+  unblocking a waiting sender, pump continuation after a sender failure, plus the real four-session shared-socket
+  echo test: 800 exact wire echoes (200 × 296-byte wire packet per session, 4 sessions, on top of handshakes),
+  `RxDatagrams == TxDatagrams == 808`, `TxBytes == RxBytes + 16 * SessionsAccepted`, `TxFailures == 0`, no queue
+  drops or discarded/canceled counters, `OutboundQueuedDatagrams == 0` after drain, sessions accepted and unfaulted.
+- Temporary local shared-socket echo probe (uncommitted, removed before commit; Windows 10 19045, .NET 11.0.1; four
+  concurrent raw-wire Data echo sessions × 6,000 measured echoes, 1,012-byte payload, window 32; warm-up excluded;
+  CPU includes client and server in one process): alternating four-pair A/B against baseline `2beaf5b5` with
+  separately published binaries. Baseline goodput median **420.0 Mbps** app (range 403.3–468.8), CPU median
+  **93.28 CPU-s/GB**, process allocation median 33.94 MB/run. After this branch goodput median **1004.8 Mbps** app
+  (range 901.9–1176.1; +139%), CPU median **76.23 CPU-s/GB** (−18.3%), process allocation median 44.29 MB/run
+  (+30.5%). Every run received all 24,000 echoes with `RxDatagrams == TxDatagrams == 26,416` (measured + 2,400
+  warm-up echoes + 16 handshake datagrams per direction), `TxFailures == 0`, `OutboundBackpressureEvents == 0` and
+  `OutboundDiscardedClosedDatagrams == 0`. This is local loopback carrier-path evidence only, not A1, shaped-network,
+  upstream-comparison or gate evidence.
 - Windows Release on branch `v1/agent/speed-streamcore` (base `1dc36de7`): Engine 60/60 passed; Carrier 41/41 passed;
   Blackbox QA 32/32 passed; Security 71 passed, 13 skipped (12 positive TLS 1.3 tests + real engine loopback skipped
   because Windows 10 Schannel lacks TLS 1.3), 0 failed. StreamCore-filtered integration tests: ServerHost 11 passed /
@@ -199,14 +243,18 @@ development host unless explicitly labelled non-A1. The next comparison experime
   case is the real TLS 1.3 + TS1Q + TcpExit loopback (Windows 10 Schannel lacks TLS 1.3); it needs a TLS 1.3-capable
   host and was **not** re-run on this branch. The branch's local end-to-end loopback evidence is the non-TLS
   shared-socket real-server engine test above, not a CLI process launch or a TLS/TS1Q session.
-- Shared `StreamCoreUdpServer` still dispatches received datagrams synchronously from one receive loop, and the new
-  synchronous `SendTo` path holds the server-wide `_sendGate` across each blocking send. A stalled send buffer for one
-  destination can delay other sessions' sends; per-session send queues or server-side Linux `sendmmsg` batching are not
-  implemented. No lossy-WAN, RTT-emulated, Tsubasa/Hysteria2 or A1 numbers are claimed; the next single-variable matrix
-  is in [EXPERIMENTS.md](EXPERIMENTS.md).
+- Shared `StreamCoreUdpServer` still dispatches received datagrams synchronously from one receive loop (no per-session
+  receive workers or server-side Linux `recvmmsg` batching); a slow handshake response can hold that loop while it is
+  awaited. Outbound sends no longer hold a server-wide lock: each session has a bounded two-priority queue and its own
+  async pump issuing `Socket.SendToAsync` concurrently on the shared socket. A stalled destination is isolated at the
+  user-space lock/queue level, but kernel send-buffer pressure on the single shared socket can still affect other
+  destinations. Server shutdown detaches/counts queued outbound datagrams synchronously but does not explicitly await
+  each session's pump task; in-flight cancellation is bounded by socket close and the transport token. No server-side
+  `sendmmsg` batching is implemented. No lossy-WAN, RTT-emulated, Tsubasa/Hysteria2 or A1 numbers are claimed; the next
+  single-variable matrix is in [EXPERIMENTS.md](EXPERIMENTS.md).
 - Per-flow `StreamCoreDuplexSession` now uses optional Linux batch send/receive on owned connected sockets, but it still
   copies into batch slots inside the session loop and has no SPSC receive pipeline; the shared `StreamCoreUdpServer`
-  carrier still uses its per-datagram receive/dispatch loop. Lossy WAN throughput at
+  carrier still uses its per-datagram receive/dispatch loop and per-session async send pumps. Lossy WAN throughput at
   1000 Mbps / 60 ms / 5% loss, strict CPU <=30 s/GB, L3 wire/app accounting and competition gates must be re-measured
   in a new pre-registered experiment (no A1 contact in this slice; no lossy result claimed here).
 - REPORT control-plane authentication is enabled automatically only by the `StreamCoreTlsSecurity` factories after

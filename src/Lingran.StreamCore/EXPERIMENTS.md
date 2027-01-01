@@ -1,9 +1,9 @@
 # StreamCore single-variable comparison plan (next experiments)
 
-Status: **plan only, nothing in this file has been executed**. Branch `v1/agent/speed-streamcore` has no A1,
-lossy-WAN, upstream Tsubasa or Hysteria2 measurement. The loopback numbers in [README.md](README.md) are local
-functional/CPU samples on one development host and are **not** comparison evidence. No value may be filled in
-until the corresponding log exists at a frozen commit.
+Status: **plan only, nothing in this file has been executed**. Branch `v1/agent/speed-streamcore-next` (base
+`2beaf5b5`) has no A1, lossy-WAN, upstream Tsubasa or Hysteria2 measurement. The loopback numbers in
+[README.md](README.md) are local functional/CPU samples on one development host and are **not** comparison evidence.
+No value may be filled in until the corresponding log exists at a frozen commit.
 
 ## Purpose
 
@@ -112,5 +112,17 @@ signed off, because those change two variables at once.
 | G60 | StreamCoreV1 | 60 | 5 | not run | not run | not run | not run | 0 | not run |
 | G60 | Tsubasa (pinned) | 60 | 5 | not run | not run | not run | not run | 0 | not run |
 | G60 | Hysteria2 (pinned) | 60 | 5 | not run | not run | not run | not run | 0 | not run |
+
+## Local carrier probe (not a comparison cell)
+
+After the shared-listener outbound-queue change on `v1/agent/speed-streamcore-next`, a temporary uncommitted Windows
+loopback echo probe (four concurrent raw-wire echo sessions, 6,000 echoes each, 1,012-byte payload, window 32,
+warm-up excluded, client+server CPU in one process) measured an alternating four-pair A/B against base `2beaf5b5`:
+baseline median 420.0 Mbps app / 93.28 CPU-s/GB / 33.94 MB process allocation per run; branch median 1004.8 Mbps
+app / 76.23 CPU-s/GB / 44.29 MB allocation per run. All runs delivered 24,000 echoes with exact receive/send
+counters and zero failures. Details and caveats are in [README.md](README.md). This is local loopback evidence for
+the carrier queue only; it is not a shaped-network or reference comparison, fills no cell above, and must not be
+used as A1, Tsubasa or Hysteria2 evidence. The probe binary was removed after measurement and is not required to
+reproduce the unit/shared-socket tests.
 
 No A1, host-path or shaped-network value is claimed until this sheet is filled from archived logs.

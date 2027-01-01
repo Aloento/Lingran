@@ -110,9 +110,11 @@ public interface IStreamCoreDatagramTransport : IAsyncDisposable
 
 /// <summary>
 /// Optional synchronous send fast path for an <see cref="IStreamCoreDatagramTransport"/>. A session send thread calls
-/// <see cref="Send"/> for every packet when the transport implements this interface, avoiding a per-datagram array
-/// copy and async state machine. Implementations must throw on failure (never silently drop) and must be safe for a
-/// single caller thread concurrently with the transport's receive side.
+/// <see cref="Send"/> for every packet when the transport implements this interface, avoiding an async call per
+/// datagram. Send may hand the datagram to a bounded internal queue and return once it is accepted, or send inline; it
+/// must fail closed before acceptance (throw when closed or over a hard capacity) and must account for every accepted
+/// datagram that is later discarded on close rather than silently dropping it. Implementations must be safe for a
+/// single caller thread concurrently with the transport's receive and send-pump sides.
 /// </summary>
 public interface IStreamCoreSyncSendTransport
 {
