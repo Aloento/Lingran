@@ -79,7 +79,7 @@ python scripts/ci/check-docs.py
 python scripts/v1/privacy-scan.py --tracked
 ```
 
-截至 2026-12-31，本代码树包含两个解决方案共 **102 个项目**：`Lingran.slnx` 有 95 个（50 个源码、45 个测试），`Lingran.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试），合计 55 个源码、47 个测试。`check-v1-tree.py` 校验项目/代码树边界并拒绝已移除的旧项目引用；`check-docs.py` 校验 **19 对双语文档页面**的链接、锚点、引用定义、围栏代码块、表格形态与中英文结构对齐，并自带检查器自测。带日期的测试与 CI 快照见[状态与限制](docs/zh-CN/status.md)，QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。`origin/main` 最后记录的托管全绿 CI 是**提交 4c610085 的 run 52965820860**，早于旧项目移除。本文档代码树基于 main `2096020f`，其中包含 StreamCore 迁移与 Lingran 改名；这里没有记录该提交或本文档分支的托管 CI 运行。
+截至 2027-01-01，本代码树包含两个解决方案共 **105 个项目**：`Lingran.slnx` 有 98 个（52 个源码、46 个测试），`Lingran.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试），合计 57 个源码、48 个测试。`check-v1-tree.py` 校验项目/代码树边界并拒绝已移除的旧项目引用；`check-docs.py` 校验 **19 对双语文档页面**的链接、锚点、引用定义、围栏代码块、表格形态与中英文结构对齐，并自带检查器自测。带日期的测试与 CI 快照见[状态与限制](docs/zh-CN/status.md)，QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。`origin/main` 最后记录的托管全绿 CI 是**提交 4c610085 的 run 52965820860**，早于旧项目移除。本文档代码树基于本地 main `ccdadef5`（在 `2096020f` 之后），其中包含 StreamCore 迁移与 Lingran 改名；这里没有记录该提交或本文档分支的托管 CI 运行。
 
 构建要求、固定 SDK、暂存原生运行时与原生门控测试命令见[开发与测试](docs/zh-CN/development.md)。v1.0.0 便携发布流水线位于 [packaging/release](packaging/release/README.md)：为 Windows x64、Linux x64/arm64 与 macOS x64/arm64 构建 CLI、ServerHost 与 Desktop 预览的确定性归档，打包 CI 产出的带明确标注 Android 调试签名预览与未签名 iOS 模拟器预览，在对应原生运行器上验证，并汇总校验和/SBOM 来源。`packaging/windows-x64/` 仅保留随 Windows 归档打包的 PowerShell smoke 脚本；归档构建器为 `packaging/release/build.py`。这些是未签名便携归档，不是安装器、签名软件包，也不是带标签的 GitHub Release；`service/README.md` 中说明可选的 C# ServerHost `service` 命令，不会自动安装，其真实服务管理器安装与运行时也未经资格验证。
 

@@ -76,7 +76,7 @@
 
 | 路径 | 用途 |
 | :--- | :--- |
-| `Lingran.slnx` | 含 95 个项目（50 个源码、45 个测试）的桌面解决方案 |
+| `Lingran.slnx` | 含 98 个项目（52 个源码、46 个测试）的桌面解决方案 |
 | `Lingran.Mobile.slnx` | 含 7 个项目（5 个源码、2 个测试）的移动解决方案：`Mobile.Core`、`Mobile.Android`、`Mobile.iOS`、`Mobile.iOS.Core`、`Mobile.iOS.Tunnel`、`Mobile.Core.Tests` 与 `Mobile.iOS.Tests`；应用项目分别需要 Android 或 iOS 工作负载 |
 | `Lingran.Core.slnf` | 与树检查保持同步的核心源码/测试筛选器 |
 | `packaging/release/` | v1.0.0 跨平台便携归档构建器（CLI/ServerHost/Desktop）、移动预览打包、发布索引与 smoke 测试；[README](../../packaging/release/README.md) |
