@@ -40,7 +40,7 @@ public sealed class FastTcpBootstrapFrontDoorHostTests
         var options = new ServerHostOptions
         {
             AllowTls12Compatibility = true,
-            FastTcpBootstrap = new ServerHostFastTcpBootstrapOptions { Authority = authority, TargetPort = 18443, BearerTokenStore = store },
+            FastTcpBootstrap = new ServerHostFastTcpBootstrapOptions { Authority = authority, TargetPort = 18443, BearerTokenStore = store, AllowTls12CompatibilityForTesting = true },
         };
         ServerHostCreateResult created = await ServerHost.CreateAsync(config, options);
         Assert.True(created.Succeeded, HostConfigJson.Describe(created.Diagnostics));
@@ -106,5 +106,89 @@ public sealed class FastTcpBootstrapFrontDoorHostTests
             Assert.Equal(FakeTcpBootstrapTokenRedeemStatus.Replayed, authority.Redeem(token, IPAddress.Loopback, 18443));
         }
         await host.StopAsync();
+    }
+
+    [Fact]
+    public async Task CheckConfig_FastTcpBootstrapCliFlags_FromEnvKeyAndSharedStore_AreAcceptedAndRedacted()
+    {
+        using var directory = new TestDirectory();
+        string configPath = HostConfigJson.Write(directory, HostConfigJson.SelfSigned(port: 18443));
+        string envName = "LINGRAN_TEST_BOOTSTRAP_KEY_" + Guid.NewGuid().ToString("N");
+        string keyText = "hex:" + Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        Environment.SetEnvironmentVariable(envName, keyText);
+        try
+        {
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            int exit = await ServerHostCommandLine.RunAsync([
+                "check-config", "--config", configPath, "--ephemeral-ports-for-testing",
+                "--fasttcp-bootstrap-port", "18443",
+                "--fasttcp-bootstrap-key-env", envName,
+                "--fasttcp-bootstrap-token-store", Path.Combine(directory.Root, "bearer-store"),
+            ], output, error);
+            Assert.Equal(0, exit);
+            Assert.Equal(string.Empty, error.ToString());
+            Assert.Contains("check-config: accepted", output.ToString(), StringComparison.Ordinal);
+            Assert.Contains("fasttcp-bootstrap: targetPort=18443", output.ToString(), StringComparison.Ordinal);
+            Assert.Contains("tls=TLS 1.3", output.ToString(), StringComparison.Ordinal);
+            Assert.Contains("bearerStore=shared", output.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain(keyText, output.ToString(), StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(envName, output.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain(keyText, error.ToString(), StringComparison.OrdinalIgnoreCase);
+            Assert.True(Directory.Exists(Path.Combine(directory.Root, "bearer-store")));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(envName, null);
+        }
+    }
+
+    [Fact]
+    public async Task CheckConfig_FastTcpBootstrapFlags_RejectTls12MissingOrShortKeysAndOrphanFlags()
+    {
+        using var directory = new TestDirectory();
+        string configPath = HostConfigJson.Write(directory, HostConfigJson.SelfSigned(port: 18443));
+        string envName = "LINGRAN_TEST_BOOTSTRAP_KEY_" + Guid.NewGuid().ToString("N");
+        string shortKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16));
+        Environment.SetEnvironmentVariable(envName, "hex:" + Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
+        try
+        {
+            async Task<(int Exit, string Out, string Err)> RunAsync(params string[] arguments)
+            {
+                using var output = new StringWriter();
+                using var error = new StringWriter();
+                int exit = await ServerHostCommandLine.RunAsync(arguments, output, error);
+                return (exit, output.ToString(), error.ToString());
+            }
+            var tls12 = await RunAsync("check-config", "--config", configPath, "--tls12-compatibility",
+                "--fasttcp-bootstrap-port", "18443", "--fasttcp-bootstrap-key-env", envName);
+            Assert.Equal(2, tls12.Exit);
+            Assert.Equal(string.Empty, tls12.Out);
+            Assert.Contains("TLS 1.3-only", tls12.Err, StringComparison.Ordinal);
+            Environment.SetEnvironmentVariable(envName, shortKey);
+            var shortKeyResult = await RunAsync("check-config", "--config", configPath,
+                "--fasttcp-bootstrap-port", "18443", "--fasttcp-bootstrap-key-env", envName);
+            Assert.Equal(2, shortKeyResult.Exit);
+            Assert.Equal(string.Empty, shortKeyResult.Out);
+            Assert.Contains("at least 32 bytes", shortKeyResult.Err, StringComparison.Ordinal);
+            Assert.DoesNotContain(shortKey, shortKeyResult.Err, StringComparison.Ordinal);
+            var missingEnv = await RunAsync("check-config", "--config", configPath,
+                "--fasttcp-bootstrap-port", "18443", "--fasttcp-bootstrap-key-env", envName + "_missing");
+            Assert.Equal(2, missingEnv.Exit);
+            Assert.Contains("environment variable", missingEnv.Err, StringComparison.OrdinalIgnoreCase);
+            var missingKey = await RunAsync("check-config", "--config", configPath, "--fasttcp-bootstrap-port", "18443");
+            Assert.Equal(2, missingKey.Exit);
+            Assert.Contains("--fasttcp-bootstrap-key-env", missingKey.Err, StringComparison.Ordinal);
+            var orphan = await RunAsync("check-config", "--config", configPath, "--fasttcp-bootstrap-key-env", envName);
+            Assert.Equal(2, orphan.Exit);
+            Assert.Contains("require --fasttcp-bootstrap-port", orphan.Err, StringComparison.Ordinal);
+            var badPort = await RunAsync("check-config", "--config", configPath, "--fasttcp-bootstrap-port", "70000", "--fasttcp-bootstrap-key-env", envName);
+            Assert.Equal(2, badPort.Exit);
+            Assert.Contains("1..65535", badPort.Err, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(envName, null);
+        }
     }
 }

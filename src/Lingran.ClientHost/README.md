@@ -31,6 +31,17 @@ to an eligible, connected exit is dispatched.
 > as `Unavailable`; there is no legacy UDP fallback. The old HTTP-lane and TS1 client runtimes no
 > longer exist. Desktop and the CLI both compose this host through `QuicStreamClientHostComposer`.
 
+
+## FastTCP bootstrap seam
+
+`ClientHostOptions.FastTcpBootstrap` makes `StartAsync` fetch a short-lived token over the HTTPS cover front door
+using `FakeTcpBootstrapHttpClient` (Bearer + TLS 1.3 by default), then call `ConfigureFastTcpAsync` on every direct
+exit. Every exit must implement `IClientHostFastTcpCarrier`; otherwise startup fails closed with
+`client_host.fasttcp_carrier_unsupported` before any token request or carrier start. The supplied
+`ClientHostFastTcpBootstrapContext` carries the lease and public-profile `FakeTcpAppearanceClientOptions` with
+`BootstrapToken` populated. This branch provides the API seam only: no product raw-packet FastTCP carrier or CLI
+flag exists yet. See [FastTCP bootstrap wiring](../../docs/zh-CN/fasttcp-bootstrap-wiring.md).
+
 ## Capabilities
 
 - **Explicit composition.** `ClientHost.Create(plan, policySnapshot, exits, secrets, options)`

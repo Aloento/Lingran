@@ -112,6 +112,10 @@ public sealed class ServerHostFastTcpBootstrapOptions
     /// <summary>Optional durable Bearer token store shared with the token CLI (for example a JsonFileBearerTokenStore).
     /// When null the cover host uses a private in-memory store, which is only suitable for tests/single-process prototypes.</summary>
     public IBearerTokenStore? BearerTokenStore { get; init; }
+
+    /// <summary>Testing-only escape hatch to mount the front door beside a TLS 1.2 compatibility listener.
+    /// The endpoint still rejects non-TLS-1.3 requests with 403; production and CLI paths keep this false.</summary>
+    public bool AllowTls12CompatibilityForTesting { get; init; }
 }
 
 /// <summary>Input supplied to an <see cref="ICertificateMaterialProvider"/> after config validation.</summary>

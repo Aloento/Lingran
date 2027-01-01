@@ -214,6 +214,47 @@ public sealed class ClientHost : IAsyncDisposable
             EntryServer? entry = null;
             try
             {
+                if (_options.FastTcpBootstrap is { } fastTcpBootstrap)
+                {
+                    foreach (IClientHostDirectTcpExit? direct in _orderedDirectExits)
+                    {
+                        if (direct is not null && direct is not IClientHostFastTcpCarrier)
+                            throw new ClientHostStartException("client_host.fasttcp_carrier_unsupported",
+                                "The FastTCP bootstrap configuration requires every direct exit to implement IClientHostFastTcpCarrier.");
+                    }
+                    ClientHostFastTcpBootstrapContext context;
+                    try
+                    {
+                        context = await ClientHostFastTcpBootstrap.AcquireAsync(fastTcpBootstrap, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception)
+                    {
+                        throw new ClientHostStartException("client_host.fasttcp_bootstrap_failed",
+                            "The FastTCP bootstrap token could not be obtained from the cover front door.");
+                    }
+                    foreach (IClientHostDirectTcpExit? direct in _orderedDirectExits)
+                    {
+                        if (direct is not IClientHostFastTcpCarrier carrier)
+                            continue;
+                        try
+                        {
+                            await carrier.ConfigureFastTcpAsync(context, cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (Exception)
+                        {
+                            throw new ClientHostStartException("client_host.fasttcp_carrier_configure_failed",
+                                "The FastTCP carrier rejected the bootstrap token configuration.");
+                        }
+                    }
+                }
                 foreach (IClientHostDirectTcpExit? direct in _orderedDirectExits)
                 {
                     if (direct is null)
