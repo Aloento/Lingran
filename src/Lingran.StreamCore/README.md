@@ -107,9 +107,12 @@ public network performance claim. All measurements in this README are local loop
 - Windows Release (current B1 code): Engine tests 54/54 passed; Carrier 37/37 passed; Blackbox QA 32/32 passed;
   Security 71 passed, 13 skipped (12 positive TLS 1.3 tests + real engine loopback skipped because Windows 10 Schannel
   lacks TLS 1.3), 0 failed.
-- Non-A1 Linux x64 VM (1 vCPU, .NET SDK 11.0.101, OpenSSL 3.0.13, host weeny.mesh.aloen.to; no A1 contact): Engine
-  54/54 passed including real Linux `linux-sendmmsg-recvmmsg` cases and report-auth session loopback; Carrier 37/37;
-  Blackbox QA 32/32; Security 83 passed, 1 skipped (Windows 10 Schannel-only test), 0 failed. All positive TLS 1.3
+- Non-A1 Linux x64 VM (1 vCPU, .NET SDK 11.0.101, OpenSSL 3.0.13, host weeny.mesh.aloen.to; no A1 contact; final
+  commit `77e4a651`): Engine 54/54 passed including real Linux `linux-sendmmsg-recvmmsg` cases and report-auth session
+  loopback (one earlier attempt hit the shared-VM loopback throughput smoke at 722.55 Mbps under load, then passed);
+  Carrier 37/37; Blackbox QA 32/32 with `DOTNET_ThreadPool_ForceMinWorkerThreads=32` (cold 1-vCPU thread-pool
+  starvation in the pre-existing 8-client ConcurrentHandshakes test caused two 5 s handshake timeouts otherwise; no
+  product assertion failed); Security 83 passed, 1 skipped (Windows 10 Schannel-only test), 0 failed. All positive TLS 1.3
   tests and the real-engine loopback pass, now including the post-TS1Q report-auth nonce exchange and report HMAC
   verification; the Windows test run still skips TLS 1.3 positives by platform.
 - Loopback benchmark on Windows 10 (`.NET 11.0.1`, managed IO, `384 256 1200`): one-way window 255.766 MiB in 1.43036 s
@@ -117,10 +120,10 @@ public network performance claim. All measurements in this README are local loop
   packets (batch disabled on Windows); full duplex 256 MiB each direction in 1.68974 s = aggregate **1905.48 Mbps**
   (952.74 per direction), CPU 3.84375 s = **10.255 CPU-s/GB**, exact bytes both directions, zero invalid/duplicate,
   END/ack delivered on both sides.
-- Current B1 code on the non-A1 Linux VM (`taskset -c 0`, 3 alternating batch/managed pairs, `384 256 1200`):
-  one-way batch 1984.23 / 1991.45 / 1979.80 Mbps (CPU 4.32 / 4.30 / 4.32 s/GB) vs managed 533.73 / 1604.29 / 1579.75
-  Mbps (CPU 11.54 / 5.34 / 5.42 s/GB); duplex aggregate batch 1805.70 / 977.73 / 2055.46 Mbps (CPU 4.68 / 6.61 / 4.17)
-  vs managed 1743.07 / 1585.17 / 1202.75 Mbps (CPU 4.81 / 5.39 / 6.43). All runs exact-byte with zero invalid packets,
+- Final commit `77e4a651` on the non-A1 Linux VM (`taskset -c 0`, 3 alternating batch/managed pairs, `384 256 1200`):
+  one-way batch 1186.98 / 1870.95 / 1946.95 Mbps (CPU 4.39 / 4.58 / 4.40 s/GB) vs managed 1089.85 / 1454.83 / 1650.33
+  Mbps (CPU 5.89 / 5.57 / 5.19 s/GB); duplex aggregate batch 943.27 / 1862.65 / 2001.07 Mbps (CPU 4.53 / 4.41 / 4.28)
+  vs managed 848.55 / 1741.03 / 1403.67 Mbps (CPU 9.62 / 4.91 / 5.74). All runs exact-byte with zero invalid packets,
   zero partial sends and confirmed effective IoMode. Raw logs are under
   `tmp/v1.0.0-run/reports/streamcore-product-lingran-b1-20270101/`; these are single-vCPU loopback functional/CPU
   samples with high variance (not a WAN, lossy-network, A1 or public performance claim).
