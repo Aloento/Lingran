@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | **Lingran.Cli** | `lingran` 前台客户端：check-config、run、离线策略模拟、规则集初始化、系统代理 restore/recover、Linux 网络调优、帮助 | [README](../../src/Lingran.Cli/README.md) |
 | **Lingran.ServerHost** | 出口/cover 服务器：serve、check-config、token issue/list/revoke/rotate | [README](../../src/Lingran.ServerHost/README.md) |
-| **Lingran.Desktop** | Avalonia 开发者预览壳（已包含在未签名便携归档中；默认 LegacyV0 TCP，可显式启用 http3Exit/u2Look），带 Fluent 2 外观、共享命令栏、运行时活动日志（最近 200 条脱敏条目）、快照诊断、能力边界与经校验的运行时加载选项；已记录的本地检查：Desktop.Tests 95/95、Release 构建 0 警告/0 错误；CUA 原生窗口走查因审批超时受阻，原生验收待完成 | [README](../../src/Lingran.Desktop/README.md) |
+| **Lingran.Desktop** | Avalonia 开发者预览壳（已包含在未签名便携归档中；默认 LegacyV0 TCP，可显式启用 http3Exit/u2Look），带 Fluent 2 外观、共享命令栏、运行时活动日志（最近 200 条脱敏条目）、快照诊断、能力边界与经校验的运行时加载选项；第二轮新增手动高对比度主题、会话级减少动效、Refresh（F5）与每页单一标题/描述；已记录的本地检查：Desktop.Tests **98/98**、Release 构建 0 警告/0 错误，无头 Avalonia.Headless+Skia 1360×880 帧不是原生验收；CUA 原生窗口走查因审批超时受阻，原生验收待完成 | [README](../../src/Lingran.Desktop/README.md) |
 | **Lingran.Desktop.Runtime** | 桌面预览共享的进程内运行时 | [README](../../src/Lingran.Desktop.Runtime/README.md) |
 
 ## 客户端、配置与策略
@@ -29,10 +29,12 @@
 | 项目 | 职责 | README |
 | :--- | :--- | :--- |
 | **Lingran.QuicStreams** | LegacyV0、显式启用的 QUIC-FEC/1 与 http3Exit 配置、QUIC-STREAM/1 客户端/服务端、可选 UDP DATAGRAM；FEC 流适配器与 CLI/ServerHost 覆盖项（不含 Desktop）；内置 MsQuic 绑定池化接收段并为每条流复用一个发送操作槽（本地分配审计；不声明速度优势） | [README](../../src/Lingran.QuicStreams/README.md) |
-| **Lingran.StreamCore** | 洁净室 C# StreamCore wire v2 引擎：GF(256)/Cauchy FEC 块、自适应速率/校验控制、按节拍的发送/接收器与全双工会话，并在自有连接的 Linux UDP 套接字可用 `sendmmsg`/`recvmmsg` 时提供可选 Linux batch I/O（`ProtocolConfig.EnableLinuxBatchIo` 默认 true）。通过 Security/Carrier/Client 项目用于显式启用的 StreamCoreV1 载体；有界 FEC 块复用（每会话最多 32 个发送块/8 个接收块）与可选同步发送快路径把回环托管分配从 3.293 降至 0.215–0.244 GB/GiB，但不声明吞吐/CPU 优势。仅有本地回环证据；本分支未做 Linux 重跑，不作 A1 或公网性能声明。 | [README](../../src/Lingran.StreamCore/README.md) |
+| **Lingran.StreamCore** | 洁净室 C# StreamCore wire v2 引擎：GF(256)/Cauchy FEC 块、自适应速率/校验控制、按节拍的发送/接收器与全双工会话，并在自有连接的 Linux UDP 套接字可用 `sendmmsg`/`recvmmsg` 时提供可选 Linux batch I/O（`ProtocolConfig.EnableLinuxBatchIo` 默认 true）。通过 Security/Carrier/Client 项目用于显式启用的 StreamCoreV1 载体；有界 FEC 块复用（每会话最多 32 个发送块/8 个接收块）与可选同步发送快路径把回环托管分配从 3.293 降至 0.215–0.244 GB/GiB，但不声明吞吐/CPU 优势。主代码树还新增显式启用的 `RateControlMode {Fate, Brutal, Bbr}` 与 `BrutalRateMbps`（取代 `FixedRateMbps`）以及每会话有界出站队列；本地弱网/raw-wire 结果仅为回环/引擎观测，未做 Linux 完整产品栈重跑，也不声明 A1 或公网性能/抗检测结果。 | [README](../../src/Lingran.StreamCore/README.md) |
 | **Lingran.StreamCore.Carrier** | 单套接字共享 UDP 载波，含 endpoint+SessionId 解复用、有界的每会话数据报传输与握手处理器适配；已接入 ServerHost 的 StreamCoreV1 监听器。 | — |
 | **Lingran.StreamCore.Security** | 仅 TLS 1.3 的 `ts1-streamcore/1` SslStream 安全层，带显式信任根/EKU/主机名校验与 TLS 内 TS1Q bearer 准入；已接入 ServerHost 与 StreamCoreV1 客户端组合器。 | [README](../../src/Lingran.StreamCore.Security/README.md) |
 | **Lingran.StreamCore.Client** | 仅客户端、显式启用的 StreamCoreV1 组合器：严格信任根、TLS 1.3 + ALPN `ts1-streamcore/1` + TLS 内 TS1Q，每条被代理 TCP 流对应一个已连接 UDP 套接字与一条 StreamCore 会话；仅由 CLI/ClientHost 在 `quicStream.profile: streamCoreV1` 时组合，不接入 Desktop。 | — |
+| **Lingran.TlsTcp / Lingran.TlsTcp.Portable / Lingran.TlsPortable** | 显式启用的 T1/TLS-TCP 载体（真实 TCP + TLS 1.3 多路复用、10 字节帧与 credit-windowed 出口流、LegacyV0 可选的 UDP→TCP 回退）以及面向 Windows 10 Schannel 等缺少原生 TLS 1.3 平台的纯 C# TLS 1.3 流后端；仅 CLI/ServerHost，默认关闭、未接入 Desktop。已记录证据：25 项 fake-transport 聚焦测试、便携 TLS/回退测试与 Windows 无整形回环产品烟测（357.156 Mbps，不是门槛结果）；尚无整形 T1 Linux 运行。 | [TlsPortable](../../src/Lingran.TlsPortable/README.md) |
+| **Lingran.FastTcp** | 实验性仅 C# 类 TCP 引擎/模拟器与 `Lingran.FastTcp.Experiment` 工具；未被产品宿主引用，不是产品配置档案，没有回退接线或默认变更。已记录 29 项 Release 套件、确定性瓶颈模拟、TLS 1.2 回环 shim 与负向对照；当前原型不是产品默认，T1 仍是当前首选候选。T2 可以管理员/系统服务权限并通过 C# P/Invoke 使用已有且许可证兼容的驱动/内核接口（除非另行获批，不编写新的 C/内核驱动）；透明接管 OS TCP、真实网络、公平性、尾延迟、稳定性与抗检测尚未实测。 | [FastTCP 实验](fasttcp-experiment.md) |
 | **Lingran.UdpCarrier** | 实验性独立 LUC/1 UDP 载体原型，带模拟器、本地内核回环工具与 `sim`/`loopback`/`policy` CLI；没有产品项目引用它，它也不是产品配置档案。已记录的本地验证：36 项测试通过；托管批量 I/O 缓存把回环分配从约 361 降至 15.7–20.3 MB/GB，而 AEAD 中位吞吐未提升，[LUC/1 公平测量预案](luc1-fair-measurement.md)尚未执行。证据仅为虚拟时间模型与无损伤本机回环；没有真实网络/A1/Hysteria2 对比，没有前向保密，不声明吞吐或抗检测优势。 | [README](../../src/Lingran.UdpCarrier/README.md) |
 | **Lingran.QuicFec** | GF(2^8) 系统 Cauchy Reed-Solomon 编解码、编码 DATAGRAM 发送/接收、FEC 控制帧、丢包估计器与接收信用，供 QUIC-FEC/1 流适配器使用；已接入 CLI 与 ServerHost，未接入 Desktop。`Lingran.QuicFec.Bench` 仅是开发用基准辅助；不声明性能优势。 | — |
 | **Lingran.MsQuic / Lingran.MsQuic.Hosting** | 原生运行时加载、证书校验、宿主辅助与 bearer 准入协议 | [MsQuic](../../src/Lingran.MsQuic/README.md) · [MsQuic.Hosting](../../src/Lingran.MsQuic.Hosting/README.md) |
@@ -78,10 +80,11 @@
 
 | 路径 | 用途 |
 | :--- | :--- |
-| `Lingran.slnx` | 含 101 个项目（53 个源码、48 个测试）的桌面解决方案 |
+| `Lingran.slnx` | 含 108 个项目（56 个源码、52 个测试）的桌面解决方案；与移动解决方案合计 115 个项目（61 个源码、54 个测试） |
 | `Lingran.Mobile.slnx` | 含 7 个项目（5 个源码、2 个测试）的移动解决方案：`Mobile.Core`、`Mobile.Android`、`Mobile.iOS`、`Mobile.iOS.Core`、`Mobile.iOS.Tunnel`、`Mobile.Core.Tests` 与 `Mobile.iOS.Tests`；应用项目分别需要 Android 或 iOS 工作负载 |
 | `Lingran.Core.slnf` | 与树检查保持同步的核心源码/测试筛选器 |
 | `packaging/release/` | v1.0.0 跨平台便携归档构建器（CLI/ServerHost/Desktop）、移动预览打包、发布索引与 smoke 测试；[README](../../packaging/release/README.md) |
+| `tests/Lingran.FairBench/` | C# 实验性公平测量工具（产品栈/thin-QUIC/Hysteria2/Xray VLESS-REALITY/T1/tcp-netem/原始 StreamCore runner）；第二阶段本地 Windows 交叉对照在无损时接近持平、1% 正向丢包时崩溃，`tcp-netem` 仅有单元测试，没有性能硬门通过；[README](../../tests/Lingran.FairBench/README.md) |
 | `eng/anti-detect-c1/` | 离线/工程性 C1 抗检测评估 harness；已记录的本地套件 85 项测试 OK（3 项跳过），含重试工件隔离与采集前计划结构校验修复；没有抓包、批准、模型或 R1/R2 运行，不构成门禁结果；[README](../../eng/anti-detect-c1/README.md) |
 | `packaging/windows-x64/` | 随 Windows 归档打包的 PowerShell `smoke.ps1` 源码；[README](../../packaging/windows-x64/README.md) |
 | `scripts/ci/` | 项目树与文档检查、MsQuic 清单/暂存与 macOS dylib 构建脚本 |

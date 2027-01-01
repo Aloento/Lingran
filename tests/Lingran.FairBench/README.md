@@ -26,7 +26,7 @@ or any other protocol.** In particular:
 - `--arm direct` is an unshaped loopback sanity floor for the harness itself.
 - **Not implemented in round 1 (sections 1-8):** a complete Lingran product-stack arm (`ClientHost` SOCKS5 -> TLS 1.3/TS1Q
   admission -> StreamCore carrier -> `ServerHost` shared UDP listener -> `Exit` TcpExit -> local TCP echo), thin-QUIC
-  (MsQuic), LUC/1, Xray-core VLESS/REALITY, T1, Tsubasa (no authorized binary; operator-supplied only and absent),
+  (MsQuic), LUC/1, Xray-core VLESS/REALITY, T1, Tsubasa (official public v314.72 unmodified black-box assets under PolyForm Noncommercial 1.0.0; only outside the repo under ignored tmp/ after verifying official SHA-256; Windows/Linux arm64 runners are being added and no result is recorded yet),
   and any TCP impairment shaping. The shaper is UDP-only. The workload is a single-direction upload; reverse
   traffic is transport/ACK/control only, so bidirectional workloads are also pending. Phase 2 adds the thin-QUIC
   product-stack runner (section 9); the other items remain pending.

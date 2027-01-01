@@ -7,11 +7,11 @@
 
 ## 范围与可行性结论
 
-T1（内核 TCP + 平台 `SslStream` TLS 1.3 + TLS 内的多路复用器）仍是向标准客户端真实呈现 TCP/TLS/HTTP 的最现实产品路径。T2 探索了纯 C# 用户态 TCP 终结器能否做得更好。本次工作交付了独立原型、确定性包级模拟器与可复现的负控，但没有产出可部署的透明 TCP 前端。
+T1（内核 TCP + 平台 `SslStream` TLS 1.3 + TLS 内的多路复用器）仍是向标准客户端真实呈现 TCP/TLS/HTTP 的当前首选候选。T2 仍是实验性的 C# 用户态类 TCP 原型与评估候选：它可以以管理员/系统服务权限运行，并通过 C# P/Invoke 使用已有且许可证兼容的驱动/内核接口（例如 Windows WinDivert/Wintun/WFP、Linux TUN/tproxy/nftables、macOS Network Extension）；WSL 仅可作为测试环境，不是产品前提。到目前为止交付了独立原型、确定性包级模拟器与可复现的负向对照，但透明接管 OS TCP 的路径尚未接线或实测。
 
 - **已实现：** 一个 C# 用户态类 TCP 引擎（`src/Lingran.FastTcp`），包含 IPv4/IPv6 首部与校验和、被动打开、MSS/窗口缩放/SACK 协商、有界乱序重组、RTO 退避、快速重传/NewReno 风格恢复，以及可替换的 Reno、CUBIC 与需显式启用的 `Unbounded` 负控拥塞控制。
 - **已证明：** 标准 `SslStream` 服务端与 `curl.exe` 之间的一次真实 TLS/HTTP 交换可以由该引擎承载，字节在内进程有损链路上被转换为 TCP 报文段。证书、TLS 握手、HTTP 响应、半关闭以及不提供明文 HTTP 的行为均通过引擎的流语义得到了检验。
-- **未证明：** 对任意操作系统 TCP 流的透明拦截、原始报文/TUN 运行、完整 RFC 9293 一致性（没有时间戳、SYN cookies、pacing、PRR/RACK 或同时打开）、录制运行中的纯 TLS 1.3 协商（Schannel 选择了 TLS 1.2）、认证、封面流量/主动探测抵抗、公网性能，或相对于内核 TCP 栈的公平性。纯 C# 用户态栈若没有内核侧帮助，极不可能超过内核成熟的 TCP/TLS 路径，而 C#-only 规则禁止在此新增内核侧组件。
+- **未证明：** 对任意操作系统 TCP 流的透明拦截、原始报文/TUN 运行、完整 RFC 9293 一致性（没有时间戳、SYN cookies、pacing、PRR/RACK 或同时打开）、录制运行中的纯 TLS 1.3 协商（Schannel 选择了 TLS 1.2）、认证、封面流量/主动探测抵抗、公网性能，或相对于内核 TCP 栈的公平性。真实提权/系统服务权限下的透明接管、公平性、吞吐、尾延迟与稳定性仍未实测。已有驱动需要许可证与供应链审核；除非另行获批，不得编写新的 C/内核驱动或 eBPF/XDP 程序。这些是需要补齐的评估缺口，而不是否决 T2。
 
 ## 原型架构
 
@@ -64,20 +64,20 @@ dotnet run --project tests/Lingran.FastTcp.Experiment/Lingran.FastTcp.Experiment
 
 | 平台 | 透明拦截真实 TCP 所需机制 | 录制主机上的可用性 |
 | :--- | :--- | :--- |
-| Windows | 内核报文重定向组件，例如 WFP callout 或 WinDivert（运维方提供的驱动加提升权限），或带路由的 Wintun/TUN 适配器；随后用户态 TCP 终结器才能收发原始 IP 报文。 | 主机为非管理员；未安装 WinDivert 驱动；Wintun/TUN 与 WinDivert 均未接入 FastTcp。没有新增任何内核侧组件，因此这里只有回环适配器。 |
-| Linux | TUN 加策略路由与 nftables/NFQUEUE，或带 `CAP_NET_RAW`/`CAP_NET_ADMIN` 的 AF_PACKET/eBPF/XDP；产品版本还需要在捕获流上抑制内核 TCP RST/SYN-ACK 行为。 | 未测试：本机没有 root、没有 WSL 发行版，也没有 Linux 内核实验环境；实现内核/eBPF 辅助组件将违反 C#-only 约束。 |
-| 任何生产载体 | 捕获报文后，FastTCP 仍需要真实的自有流载体、客户端发送端、pacing/等价于卸载的批处理，以及路径上的回退设计。 | 未实现；没有改变任何 UDP/TCP 自动回退或产品默认配置。 |
+| Windows | 基于已有且许可证兼容的 WFP 或 WinDivert 的报文重定向机制（配合提升权限/系统服务权限），或带路由的 Wintun/TUN 适配器；随后用户态 TCP 终结器通过 C# P/Invoke 收发原始 IP 报文。 | FastTCP 尚未测试：已记录运行均为非提权回环，尚无 WFP/WinDivert/Wintun 接管路径接线。已有驱动需经许可证/供应链审核；不得编写新的 C/内核驱动。缺少提权/驱动测试台是尚未验证的边界，不是设计否决。 |
+| Linux | TUN 加策略路由与 nftables/tproxy（通过已有内核接口使用 `CAP_NET_RAW`/`CAP_NET_ADMIN`），并在捕获流上抑制内核 TCP RST/SYN-ACK 行为；允许通过 C# P/Invoke 调用已有兼容接口，但不得编写新的 C/内核驱动或 eBPF/XDP 程序。 | 尚未测试：已记录运行没有提权 Linux 实验台，也没有 WSL 发行版；WSL 仅作为测试环境，不是产品前提。提权/驱动接管路径仍属未实测，而非已排除。 |
+| 任何生产载体 | 捕获报文后，FastTCP 仍需要真实的自有流载体、客户端发送端、pacing/等价于卸载的批处理，以及路径上的回退设计。 | 尚未实现；没有改变任何 UDP/TCP 自动回退或产品默认配置。这是 T2 必须补齐的工程，而不是否决该方向的理由。 |
 
 现有组件也作为潜在构建块接受审查：`Lingran.TcpStack` / `VpnHood.Net.TcpStack`（纯 C#、仅 LGPL-2.1、被动打开、无拥塞控制/窗口缩放/SACK——见上方负控）；带 Wintun 的 `Lingran.Tun.Host`（Windows L3 适配器与路由管线，需要提升权限，只提供 IP 报文且未接入 FastTCP；此处未测试）；`Lingran.L3.Hosts` 的 WinDivert 后端（运维方提供的 WinDivert 2.2.2 驱动、模型 R2 网关，需要提升权限并做许可证审查；未接入 FastTCP）；以及 MsQuic（原生 QUIC/TLS 库，不提供 TCP 栈或 TCP 呈现能力）。`Lingran.FastTcp` 自身不新增 P/Invoke 或原生依赖。
 
-没有上述任一操作系统机制，C# 进程就无法观察或注入任意 TCP 流量，因此 T2 无法在本主机上取得产品资格。新增驱动、WinDivert 二进制、eBPF/XDP 程序或其他语言辅助组件都超出本任务范围；这里发现的可复用部分仅使用 C#，且不含 P/Invoke。
+T2 可以以管理员/系统服务权限运行，并通过 C# P/Invoke 使用已有且许可证兼容的驱动/内核接口；除非用户另行批准，不得编写新的 C/内核驱动或 eBPF/XDP 程序。已有驱动需要许可证与供应链审核，WSL 只是测试环境而非产品前提。当前原型未新增 P/Invoke 或原生依赖，也尚未接线透明 TCP 前端；补齐该路径是 T2 的下一步评估工作，T1 仍是当前首选候选。
 
 ## 可反馈给 T1 的结论
 
 - 保留 T1 的内核 TCP + 平台 `SslStream` TLS 1.3 作为标准呈现基线；没有实测证据前，不要用用户态 TCP 路径替换它。
 - 不要把 `Lingran.TcpStack` 原样用于 TCP 入口数据面：负控表明它没有拥塞响应，且窗口上限只有 64 KiB。
 - 对 T1 有用的检查项：协商大窗口；使用会退让的拥塞控制（CUBIC 或 Reno，绝不用无上界/Brutal 模式）；限制缓冲；批处理 TLS 记录但不要掩盖队头阻塞；在受控有损路径上测量有效吞吐、CPU、尾延迟与公平性。
-- 若后续授权继续 T2，需要带 TUN/nftables 或 eBPF 的 root Linux 实验台（非 C# 内核侧代码需要明确的范围批准）、完整的 RFC 9293 加固，以及与 Hysteria2、VLESS/REALITY 和内核 T1 的同环境测试台。在此之前，诚实的状态是：**实验性 C# 原型与负向证据，不是合格的 FastTCP 实现**。
+- 下一步 T2 评估使用提权/系统服务测试台，并通过 C# P/Invoke 使用已有且许可证兼容的接管路径（Windows WinDivert/WFP 或 Wintun/TUN；Linux TUN/tproxy/nftables；适用时 macOS Network Extension；WSL 仅作测试环境，不是产品前提），除非另行获批不编写新的 C/内核驱动。在受控同环境测试台上按需补齐 RFC 9293 加固，并测量真实透明接管 OS TCP、公平拥塞控制、吞吐、尾延迟与稳定性，对照内核 T1 与 Hysteria2/VLESS/REALITY。在实测之前，诚实状态是：**实验性 C# 原型与负向证据；T1 是当前首选候选，T2 尚未取得资格**。
 
 ## 相关页面
 
