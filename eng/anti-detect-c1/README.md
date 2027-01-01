@@ -1,10 +1,10 @@
 # C1 anti-detect evaluation harness (implementation preparation only)
 
 **Status: C1 IMPLEMENTATION PREPARATION — NOT A GATE CLAIM.**
-Migrated to the Lingran/泠然 tree on main `a882e873` by branch `v1/agent/anti-detect-orch-migrate`: merge `280ea12f` of `v1/agent/anti-detect-c1-final` @ `91330510` plus orchestration `ee5d66eb`. Its Linux capture path has not yet been executed on a routed testbed and no gate run is authorized.
+Migrated to the Lingran/泠然 tree on main `a882e873` by branch `v1/agent/anti-detect-orch-migrate`: merge `280ea12f` of `v1/agent/anti-detect-c1-final` @ `91330510` plus orchestration `ee5d66eb`. Independent review (2027-01-01) found blocking peer-lifecycle/readiness bugs; local branch `v1/agent/anti-detect-orch-fix` from main `d1c8dd63` fixes capture live-readiness gating and fail-closed summaries, namespace-aware target probes, and smoke cleanup gating (HEAD SHA and fresh prep hashes are in the dated report under `tmp/v1.0.0-run/reports/`). Its Linux capture path has not yet been executed on a routed testbed and no gate run is authorized.
 Prior generator v2 branch: isolated worktree, based on reviewed `7a427072`; prior `v1/eval/anti-detect-c1` at `7a427072` remains untouched.
 
-**Rename / hash notice:** historical hashes, archive names and candidate commits mentioned below (for example `650bcc98`, `f955a02b`, `4fa40b8f`, and pre-rename win-x64/ARM64 tmp archives) are **HISTORICAL / VOID** for the current Lingran freeze and must not be used as current gate artifacts or evidence. Old tmp frozen packages are read-only historical material. Current Lingran evaluator freeze and prep drafts live in a fresh `tmp/v1.0.0-run/runs/lingran-anti-detect-c1-orch-prep-20261231/` directory and are rebuilt from the current Lingran commit. Upstream comparison references retained only where required: official `tsubasa-tun`/`yamabiko` assets and `tsubasa_tun` artifact keys, `TSUBASA_PASSWORD` (the official upstream binaries read this environment variable; verified from v313.43 assets), `TSUBASA_U2_EVAL_ROOT`, `TSUBASA_upstreamSessionKey`, and `tsubasa-client`.
+**Rename / hash notice:** historical hashes, archive names and candidate commits mentioned below (for example `650bcc98`, `f955a02b`, `4fa40b8f`, and pre-rename win-x64/ARM64 tmp archives) are **HISTORICAL / VOID** for the current Lingran freeze and must not be used as current gate artifacts or evidence. Old tmp frozen packages are read-only historical material. Current Lingran evaluator freeze and prep drafts live in a fresh `tmp/v1.0.0-run/runs/lingran-anti-detect-c1-orch-prep-20270101/` directory and are rebuilt from the current Lingran commit; the older `...prep-20261231/` package and its hashes are **HISTORICAL / VOID** for this freeze and remain read-only. The LF-exact `lingran-c1-gate-eval-src.tar.gz` must be used as `--code-root`; `candidate-lingran-src.tar.gz` has 192 CRLF-only file variants and Windows modes (candidate source archive only, not byte-identical to git and not a code-root). Upstream comparison references retained only where required: official `tsubasa-tun`/`yamabiko` assets and `tsubasa_tun` artifact keys, `TSUBASA_PASSWORD` (the official upstream binaries read this environment variable; verified from v313.43 assets), `TSUBASA_U2_EVAL_ROOT`, `TSUBASA_upstreamSessionKey`, and `tsubasa-client`.
 Controlling design: `tmp/v1.0.0-run/reports/anti-detect-eval-c1-design.md` SHA-256
 `38388c0be0ba00210233297a4c73012f3d6d72f02164156c7d0cfaa93fc3933a`; plan v1.2
 `fcdc8031dd613ffbcc766dfc81700fd4b6c2150d6ea0dd60ca03892d675f7344`.
@@ -35,14 +35,14 @@ engineering checks only. They can never satisfy, weaken, replace, or count towar
 | `c1/mechanics.py` | NON-GATE synthetic mechanics dry-run + synthetic resource extrapolation |
 | `c1/smoke.py` | NON-GATE loopback direct-target smoke for all workloads and normal profiles |
 | `c1/cli.py` | train / evaluate / adjudicate command wrappers (custodian key via env) |
-| `c1/gate.py` | Release-grade gate manifest/approval/planning/preflight and Linux routed capture: per-session macvlan client namespaces, client-edge tcpdump, fresh tunnel candidate process per session, whole-block infrastructure retry, host-load monitor, capture ledger; never writes approvals/verdicts |
+| `c1/gate.py` | Release-grade gate manifest/approval/planning/preflight, peer runtime (PKI/config/token, target/S2/U2 startup, readiness, cleanup), Linux routed capture (per-session macvlan client namespaces, client-edge tcpdump, fresh tunnel candidate process per session, whole-block infrastructure retry, host-load monitor, capture ledger) and Linux smoke measurement; never writes approvals/verdicts |
 | `c1/package.py` | Release-grade capture validation, encrypted D/B/custodian package build + attestation, package verification, role-separated blind red-team handoff, score-submission ID validation |
 | `RELEASE-GATE-PREREGISTRATION.md` | Frozen pre-registration contract for the release-grade C1 gate candidate path (schema, budgets, protocol, R1/R2, verdict, resources, blockers) |
 | `MAIN-CANDIDATE-REREVIEW-AND-ARM64-REBUILD.md` | Historical pre-rename candidate plan (`f955a02b`, hashes VOID for current Lingran freeze); Lingran final candidate rebuild/review pending |
 | `tests/test_c1.py` | Unit/regression tests; slow local workload/mechanics tests gated by `C1_SLOW_TESTS=1` |
 | `tests/test_generator_v2.py` | Generator v2 unit tests (frozen caps, bucket bounds/deadline, campaign manifest cap validation) and short local all-profile mechanics tests |
 | `tests/test_pilot.py` | Unit tests for pilot manifest/approval gating, counts, envelopes, projection pass/fail-closed rules, PCAP TCP/QUIC observations and U2 config (no capture) |
-| `tests/test_gate_release.py` | Offline tests for release gate manifest/approval rejection, budget/headroom projections, schedules, freeze/artifact checks, block retry, capture ledger validation, custody privacy/label binding, calibration-score emission, R1/R2 handoff/submission checks |
+| `tests/test_gate_release.py` | Offline tests for release gate manifest/approval rejection, budget/headroom projections, schedules, freeze/artifact checks, block retry, capture ledger validation, peer runtime/namespace probes, `run_gate_capture` peer lifecycle success/failure and fail-closed summaries, smoke cleanup gating, custody privacy/label binding, calibration-score emission, R1/R2 handoff/submission checks |
 | `requirements.txt` | Python dependencies (LightGBM + cryptography are required for gate mode) |
 | `campaign-manifest.example.json` | Non-secret non-gate manifest template |
 | `HANDOFF-REDTEAM.md` | Custody chain, R1/R2 procedure, denominators/adjudication, attestation checklist |
@@ -198,12 +198,21 @@ descriptive diagnostic with zero kernel drops required, consistent with attempt3
 Gate peer orchestration: `c1.gate` generates ephemeral PKI/configs into fresh paths under
 `deploy_root`, refuses reuse, issues the S2 token with Lingran `ServerHost token issue`, generates a
 random U2 password, and starts the routed peer's TCP/UDP target, Lingran S2 ServerHost and upstream
-`tsubasa-tun` server (optionally inside `peer.namespace`). Harness-generated secret environment
+`tsubasa-tun` server (optionally inside `peer.namespace`). When `peer.namespace` is set, target
+TCP/UDP readiness probes run inside that namespace via `ip netns exec <ns>` (not on the host);
+preflight requires the namespace to exist, while the no-namespace mode requires `peer_host` to be
+a host-local IPv4 address. Harness-generated secret environment
 names are `LINGRAN_C1_TOKEN` (S2 gate) and `LINGRAN_PILOT_TOKEN` (pilot); the retained
 `TSUBASA_PASSWORD` env name exists only because the official upstream U2 binaries read it. Secrets are injected only into fresh
 candidate launch environments (`ENV:` references are satisfied by these runtime overrides, never
 written to configs), peer logs are redacted, and generated files/processes are cleaned up on
-failure. `platform.hostname` must be a concrete RFC-1123 hostname; null/placeholders are rejected
+failure.
+
+Capture saves live peer readiness before stopping the peer; stopped status (`ready=false`) is never
+treated as readiness. Cleanup requires all peer processes stopped and all generated paths removed
+with no errors or residual paths; cleanup/stop failures, host-load anomalies, window overruns and
+session failures write a `capture-summary.json` with `final=false` (fail-closed) before raising.
+`platform.hostname` must be a concrete RFC-1123 hostname; null/placeholders are rejected
 with an explicit error. `peer` config paths are fresh relative paths under `deploy_root`; S2/U2
 listener ports must differ from target ports and generated paths must not shadow frozen binaries.
 
@@ -218,8 +227,11 @@ and the incomplete prep drafts (null host/path) still fail validation until a hu
 Smoke runs real routed sessions through the same per-session macvlan/tcpdump/
 candidate path: at least 3 sessions per normal profile and 1 per candidate/workload cell; writes
 `gate-smoke-measurements.json` with recommended measured byte fields only after all sessions
-succeed and host-load stays clean. A human must populate a fresh full manifest and re-freeze; the
-full gate manifest validator still rejects missing/null budget, roles, window or hostname fields.
+succeed, live peer readiness was true, peer cleanup reports zero errors/residual paths and
+host-load stays clean. Peer stop/cleanup failures fail closed: `gate-smoke-error.json` is written
+with `final=false`, and no success measurement file is emitted. A human must populate a fresh
+full manifest and re-freeze; the full gate manifest validator still rejects missing/null budget,
+roles, window or hostname fields.
 
 `c1.package build` validates every scheduled session, ledger/session/feature file hash, BPF
 attribution, zero kernel drops, host-load cleanliness, split/count structure, and frozen minima
@@ -231,9 +243,12 @@ calibration session so the evaluator source is complete for adjudication and R1 
 
 **Honest limits:** offline tests cover manifest/approval negativity, budget math, schedule
 integrity, freeze/artifact checks, retry semantics, synthetic ledger validation and small
-package/custody round-trips with an injected Fernet test double; the real Linux macvlan/tcpdump
-capture orchestrator has NOT been executed on any routed host (Windows prep host only), LightGBM
-and real `cryptography` are not installed locally, and no candidate/A1 contact has occurred.
+package/custody round-trips with an injected Fernet test double, plus mocked `run_gate_capture`
+peer-lifecycle/fail-closed tests, namespace probe command tests and `run_gate_smoke` cleanup
+gating tests (Windows prep host only; mocks are not Linux evidence). The real Linux
+macvlan/tcpdump capture orchestrator and `peer.namespace` probes have NOT been executed on any
+routed host, LightGBM and real `cryptography` are not installed locally, and no candidate/A1
+contact has occurred.
 Resource/time projections, unresolved blockers and the full freeze procedure are in
 `RELEASE-GATE-PREREGISTRATION.md` and the dated report under `tmp/v1.0.0-run/reports/`.
 

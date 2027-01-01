@@ -988,14 +988,46 @@ def _cleanup_generated_paths(deploy_root: Path | str, files: list[str], dirs: li
                 p.unlink(); removed.append(str(p))
             except OSError as exc:
                 errors.append(f"cleanup {p}: {exc}")
+        elif p.exists():
+            errors.append(f"cleanup {p}: expected generated file but found another file type")
     for raw in sorted((Path(x).resolve() for x in dirs), key=lambda x: len(x.parts), reverse=True):
-        if not inside(raw) or not raw.is_dir():
+        if not inside(raw):
             continue
+        if raw.is_dir():
+            try:
+                raw.rmdir(); removed.append(str(raw))
+            except OSError as exc:
+                errors.append(f"cleanup dir {raw}: {exc}")
+        elif raw.exists():
+            errors.append(f"cleanup dir {raw}: expected directory but found another file type")
+    remaining: list[str] = []
+    for raw in list(trees or []) + list(files) + list(dirs):
         try:
-            raw.rmdir(); removed.append(str(raw))
+            p = Path(raw).resolve()
         except OSError:
-            pass
-    return {"removed": removed, "errors": errors}
+            p = Path(raw)
+        if p.exists() and str(p) not in remaining:
+            remaining.append(str(p))
+            errors.append(f"cleanup left generated path behind: {p}")
+    return {"removed": removed, "errors": errors, "remaining": remaining}
+
+
+def _peer_stop_cleanup_ok(stop: Any) -> bool:
+    """Require explicit, error-free process stop and generated-file cleanup."""
+    if not isinstance(stop, dict) or stop.get("stopped") is not True or stop.get("ok") is not True:
+        return False
+    if stop.get("errors"):
+        return False
+    stops = stop.get("stops")
+    if not isinstance(stops, list):
+        return False
+    for ent in stops:
+        if not isinstance(ent, dict) or ent.get("error") or ent.get("rc") is None or ent.get("alive_after_stop"):
+            return False
+    cleanup = stop.get("generated_cleanup")
+    if not isinstance(cleanup, dict) or cleanup.get("errors") or cleanup.get("remaining"):
+        return False
+    return stop.get("processes_remaining", 1) == 0 and stop.get("all_processes_stopped") is True
 
 
 def _generate_peer_assets(man: dict[str, Any], deploy_root: Path | str, openssl_bin: str | None = None) -> dict[str, Any]:
@@ -1152,6 +1184,43 @@ def _probe_udp_ready(host: str, port: int, timeout: float = 2.0) -> bool:
         sock.close()
 
 
+def _peer_probe_tcp_ready(man: dict[str, Any], host: str, port: int, timeout: float = 2.0) -> bool:
+    """Probe peer TCP readiness in the peer's namespace, or on the capture host if no namespace."""
+    if not man["peer"].get("namespace"):
+        return _probe_tcp_ready(host, port, timeout=timeout)
+    code = ("import socket,sys\n"
+            "try:\n"
+            "    s=socket.create_connection((sys.argv[1], int(sys.argv[2])), float(sys.argv[3]))\n"
+            "    s.close()\n"
+            "    sys.exit(0)\n"
+            "except OSError:\n"
+            "    sys.exit(1)\n")
+    cp = _run(_peer_run_argv(man, [sys.executable, "-c", code, str(host), str(int(port)), str(float(timeout))]),
+              timeout=max(3.0, float(timeout) + 2.0))
+    return cp.returncode == 0
+
+
+def _peer_probe_udp_ready(man: dict[str, Any], host: str, port: int, timeout: float = 2.0) -> bool:
+    """Probe peer UDP echo readiness in the peer's namespace, or on the capture host if no namespace."""
+    if not man["peer"].get("namespace"):
+        return _probe_udp_ready(host, port, timeout=timeout)
+    code = ("import socket,sys\n"
+            "s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\n"
+            "s.settimeout(float(sys.argv[3]))\n"
+            "probe=b'c1-gate-udp-probe'\n"
+            "try:\n"
+            "    s.sendto(probe,(sys.argv[1], int(sys.argv[2])))\n"
+            "    data,_=s.recvfrom(1024)\n"
+            "    sys.exit(0 if data==probe else 1)\n"
+            "except OSError:\n"
+            "    sys.exit(1)\n"
+            "finally:\n"
+            "    s.close()\n")
+    cp = _run(_peer_run_argv(man, [sys.executable, "-c", code, str(host), str(int(port)), str(float(timeout))]),
+              timeout=max(3.0, float(timeout) + 2.0))
+    return cp.returncode == 0
+
+
 def _wait_peer_udp_bound(proc: _ManagedProc, man: dict[str, Any], port: int, timeout_s: float) -> bool:
     deadline = time.monotonic() + float(timeout_s)
     while time.monotonic() < deadline:
@@ -1209,9 +1278,9 @@ class _PeerRuntime:
         if ready is None:
             raise C1Error(f"peer target not ready within {GATE_PEER_TARGET_READY_TIMEOUT_S}s: " + self._safe_tail(proc))
         host = str(path_cfg["peer_host"])
-        if not _probe_tcp_ready(host, tcp_port):
+        if not _peer_probe_tcp_ready(self.man, host, tcp_port):
             raise C1Error(f"peer target TCP readiness probe failed for {host}:{tcp_port}")
-        if not _probe_udp_ready(host, udp_port):
+        if not _peer_probe_udp_ready(self.man, host, udp_port):
             raise C1Error(f"peer target UDP echo readiness probe failed for {host}:{udp_port}")
         self.readiness["target"] = {"tcp_port": tcp_port, "udp_port": udp_port, "tcp_probe_ok": True, "udp_echo_probe_ok": True, "pid": ready.get("pid")}
 
@@ -1263,7 +1332,7 @@ class _PeerRuntime:
 
     def candidate_env(self, name: str) -> dict[str, str]:
         if name == "S2":
-            _require(self.token is not None, "S2 token has not been issued"); 
+            _require(self.token is not None, "S2 token has not been issued")
             return {str(self.man["peer"]["s2"]["token_env"]): str(self.token)}
         if name == "U2":
             _require(self.password is not None, "U2 password has not been generated")
@@ -1291,20 +1360,50 @@ class _PeerRuntime:
             try:
                 rc = proc.stop()
             except Exception as exc:
-                rc = None; stops.append({"name": name, "rc": None, "error": f"{type(exc).__name__}: {exc}"})
+                rc = None; stops.append({"name": name, "rc": None, "alive_after_stop": True, "error": f"{type(exc).__name__}: {exc}"})
             else:
-                stops.append({"name": name, "rc": rc})
+                alive_after = False; alive_error = None
+                try:
+                    alive_fn = getattr(proc, "alive", None)
+                    alive_after = bool(alive_fn()) if callable(alive_fn) else False
+                except Exception as exc:
+                    alive_after = True; alive_error = f"{type(exc).__name__}: {exc}"
+                ent: dict[str, Any] = {"name": name, "rc": rc, "alive_after_stop": alive_after}
+                if alive_error:
+                    ent["error"] = f"alive check failed: {alive_error}"
+                elif rc is None:
+                    ent["error"] = "process stop returned no exit code (not started or still running)"
+                elif alive_after:
+                    ent["error"] = "process still alive after stop"
+                stops.append(ent)
+        processes_remaining = sum(1 for ent in stops if ent.get("alive_after_stop") or ent.get("rc") is None)
+        all_processes_stopped = processes_remaining == 0
         self.procs.clear()
-        redaction = _redact_log_tree(self.capture_dir / "logs", list(self.secrets))
+        errors: list[str] = []
+        for ent in stops:
+            if ent.get("error"):
+                errors.append(f"{ent.get('name')}: {ent['error']}")
+        try:
+            redaction = _redact_log_tree(self.capture_dir / "logs", list(self.secrets))
+        except Exception as exc:
+            redaction = {"files_rewritten": 0, "occurrences_redacted": 0}
+            errors.append(f"log redaction failed: {type(exc).__name__}: {exc}")
         assets = self.assets or {}
         trees: list[str] = []
         if assets.get("pki_dir"):
             trees.append(str(assets["pki_dir"]))
         if self._token_store is not None:
             trees.append(str(self._token_store))
-        cleanup = _cleanup_generated_paths(self.deploy_root, list(assets.get("created_files", [])),
-                                           [str(x) for x in assets.get("created_dirs", [])] + [str(x) for x in self._extra_dirs], trees)
-        self._final = {"stopped": True, "stops": stops, "log_secret_redaction": redaction, "generated_cleanup": cleanup}
+        try:
+            cleanup = _cleanup_generated_paths(self.deploy_root, list(assets.get("created_files", [])),
+                                               [str(x) for x in assets.get("created_dirs", [])] + [str(x) for x in self._extra_dirs], trees)
+        except Exception as exc:
+            cleanup = {"removed": [], "errors": [f"cleanup raised {type(exc).__name__}: {exc}"], "remaining": []}
+        errors.extend(str(e) for e in cleanup.get("errors", []))
+        ok = bool(not errors and all_processes_stopped and not cleanup.get("errors") and not cleanup.get("remaining"))
+        self._final = {"stopped": True, "ok": ok, "errors": errors, "processes_remaining": processes_remaining,
+                       "all_processes_stopped": all_processes_stopped, "stops": stops,
+                       "log_secret_redaction": redaction, "generated_cleanup": cleanup}
         return self._final
 
 
@@ -1839,6 +1938,9 @@ def run_gate_smoke(manifest_path: Path | str, deploy_root: Path | str, out_dir: 
     load_state = _load_monitor(load_dir, "gate-smoke", stop_event, sample_interval_s=5.0)
     records: list[dict[str, Any]] = []
     peer_cleanup: dict[str, Any] = {}
+    peer_live_ready = False
+    stop_exc: Exception | None = None
+    load_exc: Exception | None = None
     try:
         try:
             peer.start()
@@ -1875,15 +1977,36 @@ def run_gate_smoke(manifest_path: Path | str, deploy_root: Path | str, out_dir: 
             invalid = [r for r in records if not r.get("ok")]
             _require(not invalid, f"smoke sessions failed: {[(r.get('session_id'), r.get('failure_class'), r.get('errors', [])[:2]) for r in invalid[:5]]}")
             agg = _aggregate_smoke_measurements(records, int(sessions_per_profile))
+            peer_live_ready = peer.status().get("ready") is True
         finally:
-            peer_cleanup = peer.stop()
-            write_json(out / "peer-orchestration.json", peer.status(peer_cleanup))
+            try:
+                peer_cleanup = peer.stop()
+            except Exception as exc:
+                stop_exc = exc
+                peer_cleanup = {"stopped": False, "ok": False, "errors": [f"peer.stop raised {type(exc).__name__}: {exc}"]}
+            try:
+                write_json(out / "peer-orchestration.json", peer.status(peer_cleanup))
+            except Exception as exc:
+                if stop_exc is None:
+                    stop_exc = exc
+                peer_cleanup.setdefault("errors", []).append(f"write peer-orchestration failed: {type(exc).__name__}: {exc}")
+                peer_cleanup["ok"] = False
             try:
                 load_summary = _finish_load(load_state, load_dir, "gate-smoke")
             except Exception as exc:
-                load_summary = {"anomaly_detected": True, "anomalies": [{"kind": "smoke_host_load_finish_failed", "error": str(exc)}]}
+                load_exc = exc
+                load_summary = {"anomaly_detected": True, "anomalies": [{"kind": "smoke_host_load_finish_failed", "error": f"{type(exc).__name__}: {exc}"}]}
+        if stop_exc is not None:
+            raise C1Error(f"gate smoke peer cleanup failed: {type(stop_exc).__name__}: {stop_exc}")
+        if load_exc is not None:
+            raise C1Error(f"gate smoke host-load monitor finish failed: {type(load_exc).__name__}: {load_exc}")
         if load_summary.get("anomaly_detected"):
             raise C1Error(f"gate smoke host-load anomaly detected; measurement invalid (fail-closed): {load_summary.get('anomalies', [])[:3]}")
+        if not peer_live_ready:
+            raise C1Error("gate smoke peer orchestration was not ready at completion")
+        peer_status = peer.status(peer_cleanup)
+        if not _peer_stop_cleanup_ok(peer_status.get("stop")):
+            raise C1Error(f"gate smoke peer cleanup failed: {peer_status.get('stop', {}).get('errors', [])[:3]}")
         for rec in records:
             sid = rec["session_id"]; pure = {k: v for k, v in rec.items() if not k.startswith("_")}
             write_json(out / "sessions" / f"{sid}.json", pure)
@@ -1891,7 +2014,6 @@ def run_gate_smoke(manifest_path: Path | str, deploy_root: Path | str, out_dir: 
                 write_json(out / "features" / f"{sid}.json", rec["_feature_row"])
         raw_bytes = sum(p.stat().st_size for p in (out / "raw-shape").glob("*.jsonl")) if (out / "raw-shape").is_dir() else 0
         feature_bytes = sum(p.stat().st_size for p in (out / "features").glob("*.json")) if (out / "features").is_dir() else 0
-        peer_status = peer.status(peer_cleanup)
         result = {
             "schema": GATE_SMOKE_SCHEMA, "gate_status": GATE_SMOKE_STATUS, "final": True, "measured_only": True,
             "manifest_draft_sha256": manifest_sha, "created_at_utc": utc_now(), "code_freeze": code, "artifacts": artifacts,
@@ -1960,88 +2082,125 @@ def run_gate_capture(manifest_path: Path | str, approval_path: Path | str, plan_
     selected: dict[str, tuple[Path, int, list[dict[str, Any]]]] = {}
     peer = _PeerRuntime(man, deploy_root, capture_dir)
     peer_summary: dict[str, Any] = {"ready": False}
-    try:
-        peer.start()
-        write_json(capture_dir / "peer-orchestration.json", peer.status())
-        tunnel_rounds = sorted({int(r["round"]) for r in t_sched["sessions"]})
-        normal_rounds = sorted({int(r["round"]) for r in n_sched["sessions"]})
-        for r in tunnel_rounds:
-            key = f"tunnel-round-{r:02d}"
-            rows = [x for x in execution_order(t_sched["sessions"]) if int(x["round"]) == r]
-            def attempt_tunnel(a: int, rows: list[dict[str, Any]] = rows, key: str = key) -> tuple[list[dict[str, Any]], bool]:
-                records = []
-                for idx, row in enumerate(rows):
-                    ip = pool[idx % len(pool)]
-                    rec = _run_one_gate_session(man, row, ip, capture_dir, {"attempt": a}, peer_runtime=peer)
-                    records.append(rec)
-                    if rec["failure_class"] == "workload_integrity":
-                        # Do not run further rows in this block; workload failure is not retried as infra.
-                        break
-                infra = any(x["failure_class"] == "infra" for x in records)
-                return records, infra
-            records, attempt = _execute_block_with_retry(key, attempt_tunnel, capture_dir, max_attempts)
-            invalid = [x for x in records if not x.get("ok")]
-            if invalid:
-                raise C1Error(f"{key} has non-infra/workload-integrity failure (not retried): {invalid[0].get('errors')}")
-            _require(len(records) == len(rows), f"{key} incomplete after retry")
-            selected[key] = (capture_dir / "blocks" / key / f"attempt-{attempt}", attempt, records)
-        for r in normal_rounds:
-            key = f"normal-round-{r:02d}"
-            rows = [x for x in execution_order(n_sched["sessions"]) if int(x["round"]) == r]
-            def attempt_normal(a: int, rows: list[dict[str, Any]] = rows) -> tuple[list[dict[str, Any]], bool]:
-                import queue
-                ip_pool: "queue.Queue[str]" = queue.Queue()
-                for ip in pool:
-                    ip_pool.put(ip)
-                def one(row: dict[str, Any]) -> dict[str, Any]:
-                    ip = ip_pool.get()
-                    try:
-                        return _run_one_gate_session(man, row, ip, capture_dir, {"attempt": a}, peer_runtime=peer)
-                    finally:
-                        ip_pool.put(ip)
-                # Each round is a whole-block retry unit; within a round normal sessions share background load.
-                with ThreadPoolExecutor(max_workers=slots) as ex:
-                    futs = [ex.submit(one, row) for row in rows]
-                    records = [f.result() for f in futs]
-                infra = any(x["failure_class"] == "infra" for x in records)
-                return records, infra
-            records, attempt = _execute_block_with_retry(key, attempt_normal, capture_dir, max_attempts)
-            invalid = [x for x in records if not x.get("ok")]
-            if invalid:
-                raise C1Error(f"{key} has non-infra failure: {invalid[0].get('errors')}")
-            _require(len(records) == len(rows), f"{key} incomplete after retry")
-            selected[key] = (capture_dir / "blocks" / key / f"attempt-{attempt}", attempt, records)
-    finally:
-        peer_cleanup = peer.stop()
-        peer_summary = peer.status(peer_cleanup)
-        if capture_dir.exists():
-            write_json(capture_dir / "peer-orchestration.json", peer_summary)
-        load_summary = _finish_load(load_state, load_dir, "gate")
-        if sys.exc_info()[0] is not None:
-            reason = _redact_text(f"{type(sys.exc_info()[1]).__name__}: {sys.exc_info()[1]}", peer.secrets)[0]
-            if capture_dir.exists() and not (capture_dir / "capture-summary.json").exists():
-                write_json(capture_dir / "capture-summary.json", {
-                    "schema": GATE_CAPTURE_SCHEMA, "gate_status": GATE_CAPTURE_STATUS, "run_id": man["run_id"],
-                    "manifest_sha256": manifest_sha, "approval_sha256": approval_sha, "final": False,
-                    "host_load": load_summary, "peer": peer_summary, "reason": "capture_failed_fail_closed", "error": reason[:2000],
-                })
-    if load_summary.get("anomaly_detected"):
-        write_json(capture_dir / "capture-summary.json", {
+    peer_live: dict[str, Any] | None = None
+    peer_live_ready = False
+    peer_cleanup: dict[str, Any] = {}
+    cleanup_exc: Exception | None = None
+    load_summary: dict[str, Any] = {}
+    load_exc: Exception | None = None
+
+    def write_failure_summary(reason: str, error: str | None = None, anomalies: Any = None) -> None:
+        if not capture_dir.exists() or (capture_dir / "capture-summary.json").exists():
+            return
+        doc: dict[str, Any] = {
             "schema": GATE_CAPTURE_SCHEMA, "gate_status": GATE_CAPTURE_STATUS, "run_id": man["run_id"],
             "manifest_sha256": manifest_sha, "approval_sha256": approval_sha, "final": False,
-            "host_load": load_summary, "peer": peer_summary, "reason": "host_load_anomaly_detected", "anomalies": load_summary.get("anomalies"),
-        })
-        raise C1Error(f"gate capture host-load anomaly detected; capture invalid (fail-closed): {load_summary.get('anomalies', [])[:3]}")
-    _require(peer_summary.get("ready") is True, "peer orchestration was not ready at capture completion")
-    ended_at = _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0)
-    approval = read_json(approval_path)
-    win = approval["granted_window_utc"]
-    ws = _parse_utc(win["start"], "window.start"); we = _parse_utc(win["end"], "window.end")
-    _require(ws <= started_at and ended_at <= we, "capture execution exceeded the lead-granted exclusive window")
-    summary = _assemble_success(capture_dir, man, manifest_sha, approval_sha,
-                                {"tunnel": t_sched, "normal": n_sched}, selected, load_summary, preflight,
-                                _iso(started_at), _iso(ended_at), peer=peer_summary)
-    return {"gate_status": GATE_CAPTURE_STATUS, "capture_dir": str(capture_dir), "summary": summary}
+            "host_load": load_summary, "peer": peer_summary, "reason": reason,
+        }
+        if error is not None:
+            doc["error"] = _redact_text(str(error), peer.secrets)[0][:2000]
+        if anomalies is not None:
+            doc["anomalies"] = anomalies
+        write_json(capture_dir / "capture-summary.json", doc)
+
+    try:
+        try:
+            peer.start()
+            write_json(capture_dir / "peer-orchestration.json", peer.status())
+            tunnel_rounds = sorted({int(r["round"]) for r in t_sched["sessions"]})
+            normal_rounds = sorted({int(r["round"]) for r in n_sched["sessions"]})
+            for r in tunnel_rounds:
+                key = f"tunnel-round-{r:02d}"
+                rows = [x for x in execution_order(t_sched["sessions"]) if int(x["round"]) == r]
+                def attempt_tunnel(a: int, rows: list[dict[str, Any]] = rows, key: str = key) -> tuple[list[dict[str, Any]], bool]:
+                    records = []
+                    for idx, row in enumerate(rows):
+                        ip = pool[idx % len(pool)]
+                        rec = _run_one_gate_session(man, row, ip, capture_dir, {"attempt": a}, peer_runtime=peer)
+                        records.append(rec)
+                        if rec["failure_class"] == "workload_integrity":
+                            # Do not run further rows in this block; workload failure is not retried as infra.
+                            break
+                    infra = any(x["failure_class"] == "infra" for x in records)
+                    return records, infra
+                records, attempt = _execute_block_with_retry(key, attempt_tunnel, capture_dir, max_attempts)
+                invalid = [x for x in records if not x.get("ok")]
+                if invalid:
+                    raise C1Error(f"{key} has non-infra/workload-integrity failure (not retried): {invalid[0].get('errors')}")
+                _require(len(records) == len(rows), f"{key} incomplete after retry")
+                selected[key] = (capture_dir / "blocks" / key / f"attempt-{attempt}", attempt, records)
+            for r in normal_rounds:
+                key = f"normal-round-{r:02d}"
+                rows = [x for x in execution_order(n_sched["sessions"]) if int(x["round"]) == r]
+                def attempt_normal(a: int, rows: list[dict[str, Any]] = rows) -> tuple[list[dict[str, Any]], bool]:
+                    import queue
+                    ip_pool: "queue.Queue[str]" = queue.Queue()
+                    for ip in pool:
+                        ip_pool.put(ip)
+                    def one(row: dict[str, Any]) -> dict[str, Any]:
+                        ip = ip_pool.get()
+                        try:
+                            return _run_one_gate_session(man, row, ip, capture_dir, {"attempt": a}, peer_runtime=peer)
+                        finally:
+                            ip_pool.put(ip)
+                    # Each round is a whole-block retry unit; within a round normal sessions share background load.
+                    with ThreadPoolExecutor(max_workers=slots) as ex:
+                        futs = [ex.submit(one, row) for row in rows]
+                        records = [f.result() for f in futs]
+                    infra = any(x["failure_class"] == "infra" for x in records)
+                    return records, infra
+                records, attempt = _execute_block_with_retry(key, attempt_normal, capture_dir, max_attempts)
+                invalid = [x for x in records if not x.get("ok")]
+                if invalid:
+                    raise C1Error(f"{key} has non-infra failure: {invalid[0].get('errors')}")
+                _require(len(records) == len(rows), f"{key} incomplete after retry")
+                selected[key] = (capture_dir / "blocks" / key / f"attempt-{attempt}", attempt, records)
+            # Save live readiness while peer processes are still running; stopped status is not readiness.
+            peer_live = peer.status()
+            peer_live_ready = peer_live.get("ready") is True
+        finally:
+            active_exc = sys.exc_info()[1]
+            try:
+                peer_cleanup = peer.stop()
+            except Exception as exc:
+                cleanup_exc = exc
+                peer_cleanup = {"stopped": False, "ok": False, "errors": [f"peer.stop raised {type(exc).__name__}: {exc}"]}
+            peer_summary = peer.status(peer_cleanup)
+            peer_summary["ready_before_stop"] = peer_live_ready
+            if peer_live is not None:
+                peer_summary["live_readiness"] = dict(peer_live.get("readiness", {}))
+            if capture_dir.exists():
+                write_json(capture_dir / "peer-orchestration.json", peer_summary)
+            try:
+                load_summary = _finish_load(load_state, load_dir, "gate")
+            except Exception as exc:
+                load_exc = exc
+                load_summary = {"anomaly_detected": True, "anomalies": [{"kind": "gate_host_load_finish_failed", "error": f"{type(exc).__name__}: {exc}"}]}
+            if active_exc is not None:
+                write_failure_summary("capture_failed_fail_closed", f"{type(active_exc).__name__}: {active_exc}")
+        if cleanup_exc is not None:
+            raise C1Error(f"peer orchestration cleanup failed: {type(cleanup_exc).__name__}: {cleanup_exc}")
+        if load_exc is not None:
+            raise C1Error(f"gate host-load monitor finish failed: {type(load_exc).__name__}: {load_exc}")
+        if load_summary.get("anomaly_detected"):
+            write_failure_summary("host_load_anomaly_detected", anomalies=load_summary.get("anomalies"))
+            raise C1Error(f"gate capture host-load anomaly detected; capture invalid (fail-closed): {load_summary.get('anomalies', [])[:3]}")
+        if not peer_live_ready:
+            raise C1Error("peer orchestration was not ready at capture completion")
+        if not _peer_stop_cleanup_ok(peer_summary.get("stop")):
+            raise C1Error(f"peer orchestration cleanup failed: {peer_summary.get('stop', {}).get('errors', [])[:3]}")
+        ended_at = _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0)
+        approval = read_json(approval_path)
+        win = approval["granted_window_utc"]
+        ws = _parse_utc(win["start"], "window.start"); we = _parse_utc(win["end"], "window.end")
+        _require(ws <= started_at and ended_at <= we, "capture execution exceeded the lead-granted exclusive window")
+        summary = _assemble_success(capture_dir, man, manifest_sha, approval_sha,
+                                    {"tunnel": t_sched, "normal": n_sched}, selected, load_summary, preflight,
+                                    _iso(started_at), _iso(ended_at), peer=peer_summary)
+        return {"gate_status": GATE_CAPTURE_STATUS, "capture_dir": str(capture_dir), "summary": summary}
+    except Exception as exc:
+        write_failure_summary("capture_failed_fail_closed", f"{type(exc).__name__}: {exc}")
+        raise
 
 
 def main(argv: list[str] | None = None) -> int:
