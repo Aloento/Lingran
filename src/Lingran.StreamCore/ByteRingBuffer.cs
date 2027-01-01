@@ -12,6 +12,8 @@ internal sealed class ByteRingBuffer : IStreamCoreByteSource
     private bool _completed;
     private bool _aborted;
     private Exception? _abortException;
+    private bool _waitersAborted;
+    private Exception? _waiterAbortException;
     private TaskCompletionSource<bool>? _readWaiter;
     private TaskCompletionSource<bool>? _writeWaiter;
 
@@ -30,6 +32,27 @@ internal sealed class ByteRingBuffer : IStreamCoreByteSource
     private void ThrowIfAborted()
     {
         if (_aborted) throw new IOException(_abortException?.Message ?? "StreamCore byte buffer is aborted.", _abortException);
+    }
+
+    private void ThrowIfWaitersAborted()
+    {
+        if (!_waitersAborted) return;
+        if (_waiterAbortException is ObjectDisposedException disposed) throw disposed;
+        throw new ObjectDisposedException(nameof(StreamCoreDuplexSession), _waiterAbortException?.Message ?? "The StreamCore session has been disposed.");
+    }
+
+    /// <summary>Wakes pending stream Read/Write waiters immediately with ObjectDisposedException without touching
+    /// ring storage or abort flags used by live engine threads. Safe to call when a close join timed out and a
+    /// thread may still be using this ring; the storage is only released by Abort after all engine loops stop.</summary>
+    public void AbortWaiters(Exception? exception = null)
+    {
+        lock (_sync)
+        {
+            _waitersAborted = true;
+            _waiterAbortException = exception ?? new ObjectDisposedException(nameof(StreamCoreDuplexSession));
+            PulseRead();
+            PulseWrite();
+        }
     }
 
     private void PulseRead()
@@ -135,6 +158,7 @@ internal sealed class ByteRingBuffer : IStreamCoreByteSource
             Task? waitTask = null;
             lock (_sync)
             {
+                ThrowIfWaitersAborted();
                 ThrowIfAborted();
                 if (_completed) throw new IOException("The StreamCore write side has been completed.");
                 int copied = CopyToBuffer(data.Span.Slice(offset));
@@ -175,6 +199,7 @@ internal sealed class ByteRingBuffer : IStreamCoreByteSource
             Task? waitTask = null;
             lock (_sync)
             {
+                ThrowIfWaitersAborted();
                 ThrowIfAborted();
                 if (_completed) throw new IOException("The StreamCore write side has been completed.");
                 int copied = CopyToBuffer(data.Slice(offset));
@@ -202,6 +227,7 @@ internal sealed class ByteRingBuffer : IStreamCoreByteSource
             Task? waitTask = null;
             lock (_sync)
             {
+                ThrowIfWaitersAborted();
                 ThrowIfAborted();
                 if (_count > 0)
                 {
@@ -225,6 +251,7 @@ internal sealed class ByteRingBuffer : IStreamCoreByteSource
             Task? waitTask = null;
             lock (_sync)
             {
+                ThrowIfWaitersAborted();
                 ThrowIfAborted();
                 if (_count > 0)
                 {

@@ -13,7 +13,7 @@ public network performance claim. All measurements in this README are local loop
   bounded datagram transports and handshake processor adapter.
 - `src/Lingran.StreamCore.Security` — TLS 1.3-only/ALPN `ts1-streamcore/1` layer with explicit roots/EKU/hostname
   validation and in-TLS TS1Q bearer admission; see its own README for scope and tests.
-- `tests/Lingran.StreamCore.Tests` — engine unit/loopback/G5-equivalence tests (49, including Linux batch/managed IO-mode cases, bounded batch-retry state-machine tests, a forced close-timeout path, SIMD FEC recovery reuse and canonical plan-cache reuse).
+- `tests/Lingran.StreamCore.Tests` — engine unit/loopback/G5-equivalence tests (54, including Linux batch/managed IO-mode cases, bounded batch-retry state-machine tests, forced close-timeout path plus pending ReadAsync/WriteAsync waiter unblocking, REPORT HMAC authentication, SIMD FEC recovery reuse and canonical plan-cache reuse).
 - `tests/Lingran.StreamCore.Blackbox.Tests` — independent black-box/adversarial QA (32) with `run-qa.ps1`.
 - `tests/Lingran.StreamCore.Carrier.Tests` — carrier tests (37).
 - `tests/Lingran.StreamCore.Security.Tests` — security tests (84).
@@ -31,7 +31,8 @@ public network performance claim. All measurements in this README are local loop
 - `StreamCoreHandshakeServer` / `StreamCoreHandshake`: cookie Retry/Accept helpers for connected UDP sockets;
   `Cleanup(nowMs)` reclaims expired pending entries, consumed-Accept tombstones and idle IP buckets.
 - `StreamCoreSessionStats`: byte/packet/block/FEC/repair/report/security counters plus pacing, RTT p50, current base
-  parity rows, partial/zero-parity block counts, plan-cache hits/misses/count and Linux batch IO counters.
+  parity rows, partial/zero-parity block counts, plan-cache hits/misses/count, Linux batch IO counters, and
+  `ReportAuthenticationEnabled` / `ReportAuthenticationFailures` for the REPORT control-plane HMAC state.
 
 ## Wire v2 and byte stream
 
@@ -64,8 +65,11 @@ public network performance claim. All measurements in this README are local loop
   EAGAIN/ENOBUFS only within a retry-count and wall-clock budget (defaults 256 retries / 50 ms), aborts promptly on
   session stop, and throws `BatchSendException` carrying the exact successfully sent prefix on partial failure/timeout.
   Session `DatagramsSent`/`ReportsSent` count only that actual prefix, and the collected-but-unsent tail is treated as
-  dropped (recoverable through reports/FEC/HARQ). On a bounded close join timeout, cleanup leaves rings, buffers,
-  wait primitives and native slots allocated rather than disposing objects a live thread may still touch. Explicit
+  dropped (recoverable through reports/FEC/HARQ). At the start of close, pending application `ReadAsync`/`WriteAsync`
+  waiters are completed immediately with `ObjectDisposedException` through a non-destructive waiter-abort marker
+  (ring storage and engine-path abort flags are untouched). On a bounded close join timeout, cleanup leaves rings,
+  buffers, wait primitives and native slots allocated rather than disposing objects a live thread may still touch;
+  ring storage is only cleared by `Abort` after both engine loops are known joined. Explicit
   transports, `leaveOpen`, non-Linux hosts, or missing
   native entry points fall back to the managed path. `StreamCoreSessionStats.IoMode` / `BatchSendmmsgCalls` /
   `BatchRecvmmsgCalls` / `BatchPartialSends` expose the effective path; native slots are disposed only after both
@@ -83,35 +87,43 @@ public network performance claim. All measurements in this README are local loop
   retransmitted Hello+cookie resends the identical Accept without allocating; after `TryTakePending` the consumed id
   is a bounded expiry tombstone so a replayed valid-cookie Hello is dropped. Cookie-style anti-amplification applies to
   pre-cookie TLS bytes; TLS 1.3/ALPN/TS1Q authentication is in `StreamCore.Security` above this layer.
+- REPORT authentication (B1): TLS 1.3 encrypts DATA application payloads only; StreamCore wire headers, packet/FEC
+  metadata and parity payloads remain visible on the wire. When a session is created through
+  `StreamCoreTlsSecurity`'s TLS 1.3/TS1Q factories and both sides complete the post-TLS nonce exchange, each REPORT
+  frame is appended a 16-byte truncated HMAC-SHA256 tag (`FlagReportAuthenticated`, key derived from two fresh
+  32-byte nonces + session id; keys/nonces zeroed after enable). The verifier checks tag, exact length and constant-time
+  MAC before parsing entries or changing sender state; missing/bad/tampered tags are rejected and counted in
+  `ReportAuthenticationFailures`. `EnableReportAuthentication` discards pending untagged reports and resets all
+  report-derived bootstrap state (sequence baseline, END acknowledgment, delivered progress, RTT/repair cursors and
+  adaptive loss/base-parity estimates). Before enable, untagged bootstrap reports remain usable for weak-network
+  recovery, but an END acknowledgement is only accepted when it carries the exact local end block and total byte
+  counts after local END was announced, and a single bootstrap sequence jump above 1,048,576 is rejected without
+  advancing the baseline. A report sent just before the peer enables enforcement can be rejected/counted once as an
+  in-flight untagged report; signed reports resume normally. Raw `StreamCoreDuplexSession` users outside the Security
+  factories do not get control-plane authentication in this slice (the enable API is internal/friend-assembly).
 
-## Local validation (Windows 10 19045, .NET 11.0.1, SOAR-ECS, 2026-12-31 / 2027-01-01)
+## Local validation (Windows 10 19045, .NET 11.0.1, SOAR-ECS; non-A1 Linux VM; 2027-01-01)
 
-- Engine tests: 49/49 passed (Windows, Release; Linux VM revalidation recorded in the accompanying C5 report); includes `linux-sendmmsg-recvmmsg` and managed
-  loopback exact-byte cases. Carrier tests: 37/37 (real handshake loopback enabled). Blackbox QA via
-  `run-qa.ps1 -Configuration Release`: 32/32 PASS, 0 FAILED/BLOCKED/SKIPPED.
-- Security tests on Windows 10 Schannel (no TLS 1.3): 71 passed, 13 skipped, 0 failed (12 positive TLS 1.3 tests + real
-  engine loopback skipped by platform). On non-A1 Linux x64 VM (.NET SDK 11.0.101, OpenSSL 3.0.13, 1 vCPU): Security
-  83 passed, 1 skipped (Windows 10 Schannel-only test), 0 failed; Carrier 37/37; Blackbox QA 32/32; engine loopback
-  TLS 1.3 + TS1Q end-to-end passes by default on the TLS 1.3-capable host.
-- Loopback benchmark (`dotnet run --project tests/Lingran.StreamCore.Bench -c Release -- 384 256 1200`; 8 MiB
-  socket buffers, BurstPackets=64, TailFlushMs=1, ReportIntervalMs=5, adaptive parity, FlowWindow 64 MiB):
-  - one-way window 255.997 MiB in 1.5057 s = **1426.26 Mbps** app, process CPU 2.8906 s = **11.56 CPU-s/GB**, all
-    402,653,184 bytes exact, 4,494 blocks received, one loopback drop repaired by one HARQ repair packet (server
-    `DuplicatePackets=1`, redundant repair), zero invalid/rejected/evicted; handshake median 1.011 ms (5 pairs).
-  - full duplex 256 MiB each direction: 1.8063 s, aggregate **1782.91 Mbps** (891.46 Mbps per direction), CPU 4.1406 s
-    = **11.04 CPU-s/GB**, exact byte counts both directions, all END/ack flags true, zero invalid/replay/recovered;
-    repair queues stayed bounded (client high-water 5,760 B, server 4,320 B).
-  - Earlier run of the same benchmark measured 1503.42 Mbps one-way / 1900.53 Mbps aggregate, CPU 12.50/13.38 s/GB;
-    local loopback throughput is not lossy-network or upstream-comparison evidence.
-- Perf update on non-A1 Linux VM (`.NET SDK 11.0.101`, 1 vCPU, `384 256 1200 <mode>` benchmark): an earlier unpinned
-  four-run-per-mode sample was highly variable (one-way batch median 1518 vs managed 1532 Mbps; duplex 1056 vs 1036)
-  and did not show a throughput win. A pinned-CPU sample (`taskset -c 0`, five alternating batch/managed pairs, raw data
-  under `tmp/v1.0.0-run/reports/streamcore-perf-pinned-20270101/`) measured one-way batch 1725.5-2042.3 Mbps (median
-  1874.4, CPU 4.53 s/GB median) vs managed 1587.2-1680.6 Mbps (median 1622.0, CPU 5.28 s/GB median); duplex aggregate
-  batch 964.4-1943.2 Mbps (median 1856.9, CPU 4.61) vs managed 507.3-1824.9 Mbps (median 1641.1, CPU 5.22). All runs
-  were exact-byte with zero invalid/duplicate packets and partial sends zero; batch IoMode counters confirmed. These are
-  single-vCPU loopback measurements only, with heavy duplex variance; they are local functional/CPU evidence, not a WAN,
-  lossy-network, A1 or public performance claim.
+- Windows Release (current B1 code): Engine tests 54/54 passed; Carrier 37/37 passed; Blackbox QA 32/32 passed;
+  Security 71 passed, 13 skipped (12 positive TLS 1.3 tests + real engine loopback skipped because Windows 10 Schannel
+  lacks TLS 1.3), 0 failed.
+- Non-A1 Linux x64 VM (1 vCPU, .NET SDK 11.0.101, OpenSSL 3.0.13, host weeny.mesh.aloen.to; no A1 contact): Engine
+  54/54 passed including real Linux `linux-sendmmsg-recvmmsg` cases and report-auth session loopback; Carrier 37/37;
+  Blackbox QA 32/32; Security 83 passed, 1 skipped (Windows 10 Schannel-only test), 0 failed. All positive TLS 1.3
+  tests and the real-engine loopback pass, now including the post-TS1Q report-auth nonce exchange and report HMAC
+  verification; the Windows test run still skips TLS 1.3 positives by platform.
+- Loopback benchmark on Windows 10 (`.NET 11.0.1`, managed IO, `384 256 1200`): one-way window 255.766 MiB in 1.43036 s
+  = **1499.98 Mbps** app, CPU 3.000 s = **12.011 CPU-s/GB**, total read 402,653,184 bytes exact, zero invalid/duplicate
+  packets (batch disabled on Windows); full duplex 256 MiB each direction in 1.68974 s = aggregate **1905.48 Mbps**
+  (952.74 per direction), CPU 3.84375 s = **10.255 CPU-s/GB**, exact bytes both directions, zero invalid/duplicate,
+  END/ack delivered on both sides.
+- Current B1 code on the non-A1 Linux VM (`taskset -c 0`, 3 alternating batch/managed pairs, `384 256 1200`):
+  one-way batch 1984.23 / 1991.45 / 1979.80 Mbps (CPU 4.32 / 4.30 / 4.32 s/GB) vs managed 533.73 / 1604.29 / 1579.75
+  Mbps (CPU 11.54 / 5.34 / 5.42 s/GB); duplex aggregate batch 1805.70 / 977.73 / 2055.46 Mbps (CPU 4.68 / 6.61 / 4.17)
+  vs managed 1743.07 / 1585.17 / 1202.75 Mbps (CPU 4.81 / 5.39 / 6.43). All runs exact-byte with zero invalid packets,
+  zero partial sends and confirmed effective IoMode. Raw logs are under
+  `tmp/v1.0.0-run/reports/streamcore-product-lingran-b1-20270101/`; these are single-vCPU loopback functional/CPU
+  samples with high variance (not a WAN, lossy-network, A1 or public performance claim).
 
 ## Known gaps / next integration work
 
@@ -121,8 +133,12 @@ public network performance claim. All measurements in this README are local loop
   carrier still uses its per-datagram receive/dispatch loop. Lossy WAN throughput at
   1000 Mbps / 60 ms / 5% loss, strict CPU <=30 s/GB, L3 wire/app accounting and competition gates must be re-measured
   in a new pre-registered experiment (no A1 contact in this slice; no lossy result claimed here).
-- TLS 1.3 is an outer security layer; StreamCore itself does not authenticate reports or data at the transport layer
-  (report forgery is bounded by token buckets and session-id/direction validation, not cryptographically prevented).
+- REPORT control-plane authentication is enabled automatically only by the `StreamCoreTlsSecurity` factories after
+  TLS 1.3 + TS1Q + nonce exchange. Raw-`StreamCoreDuplexSession`/custom-carrier users must not treat bootstrap reports
+  as authenticated; this slice exposes no public raw-session key-setup API, so a host integrating raw sessions would
+  need to route through the Security layer or add a reviewed authenticated key-exchange API. TLS encrypts DATA
+  payloads only; StreamCore headers/parity/FEC metadata remain visible on the wire. No per-DATA-packet authentication
+  or encryption at StreamCore itself is added in this slice.
 - No TLS session resumption/renegotiation/client certificates/external revocation; bearer token is passed as the
   existing canonical 43-character string; no secret-store or Windows 11/TLS 1.3 positive validation on this host
   (covered on the non-A1 Linux VM).

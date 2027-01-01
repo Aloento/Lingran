@@ -53,6 +53,8 @@ public sealed record StreamCoreSessionStats
     public long PlanCacheHits { get; init; }
     public long PlanCacheMisses { get; init; }
     public int PlanCacheCount { get; init; }
+    public bool ReportAuthenticationEnabled { get; init; }
+    public long ReportAuthenticationFailures { get; init; }
 }
 
 internal sealed class SocketDatagramTransport : IStreamCoreDatagramTransport
@@ -280,6 +282,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     private readonly List<int> _sendLengths = new();
     private readonly LinuxUdpBatchSocket? _batchIo;
     private readonly SocketDatagramTransport? _batchSocketTransport;
+    private readonly ReportAuthentication _reportAuth = new();
     private int _pendingReportLength;
     private bool _reportPending;
     private bool _keepAlivePending;
@@ -309,7 +312,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         _writeQueue = new ByteRingBuffer(_cfg.MaxSendBufferBytes);
         _readQueue = new ByteRingBuffer(_cfg.MaxReceiveBufferBytes);
         _controller = new FateRateController(_cfg);
-        _sender = new StreamSender(_cfg, _writeQueue, _controller, context);
+        _sender = new StreamSender(_cfg, _writeQueue, _controller, context, _reportAuth);
         _receiver = new StreamReceiver(_cfg, _readQueue, context);
         _stream = new StreamCoreStream(this, _writeQueue, _readQueue);
         _recvBuffer = new byte[Math.Max(2048, _cfg.PacketWireBytes + StreamCoreWire.ReportFixedBytes + StreamCoreWire.MaxReportEntries * StreamCoreWire.ReportEntryBytes + 64)];
@@ -323,7 +326,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             _batchIo = socketTransport.TryCreateBatchIo(maxBatch, reportSlotBytes, reportSlotBytes);
             if (_batchIo is not null) _batchSocketTransport = socketTransport;
         }
-        _pendingReport = new byte[StreamCoreWire.ReportLength(_cfg.MaxReportEntries)];
+        _pendingReport = new byte[StreamCoreWire.ReportLength(_cfg.MaxReportEntries) + StreamCoreWire.ReportAuthTagBytes];
         _sendReportBuffer = new byte[_pendingReport.Length];
         _startTicks = Stopwatch.GetTimestamp();
         _reportTimer = new Timer(static state => ((StreamCoreDuplexSession)state!).OnReportTimer(), this, _cfg.ReportIntervalMs, _cfg.ReportIntervalMs);
@@ -380,10 +383,35 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         {
             if (_stopping != 0) return;
             _pendingReportLength = _receiver.BuildReport(_pendingReport);
+            if (_reportAuth.IsEnabled)
+            {
+                byte[]? authKey = _reportAuth.KeySnapshot;
+                if (authKey is null) throw new InvalidOperationException("Report authentication key disappeared while enabled.");
+                ReportAuthentication.SignReport(_pendingReport, _pendingReportLength, authKey);
+                _pendingReportLength += StreamCoreWire.ReportAuthTagBytes;
+            }
             _reportPending = true;
         }
         SignalSend();
     }
+
+    /// <summary>Enables HMAC-SHA256 authentication of the REPORT control plane using a 32-byte key. Called by the
+    /// TLS 1.3/TS1Q security layer after the authenticated nonce exchange; also usable by engine tests. Resets all
+    /// report-derived bootstrap state and discards any pending untagged report so no pre-enable state survives.</summary>
+    internal void EnableReportAuthentication(ReadOnlySpan<byte> key)
+    {
+        if (key.Length != StreamCoreWire.ReportAuthKeyBytes)
+            throw new ArgumentException($"Report authentication key must be exactly {StreamCoreWire.ReportAuthKeyBytes} bytes.", nameof(key));
+        lock (_gate)
+        {
+            if (Volatile.Read(ref _stopping) != 0) throw new ObjectDisposedException(nameof(StreamCoreDuplexSession));
+            _sender.EnableReportAuthentication(key);
+            _reportPending = false;
+            _pendingReportLength = 0;
+        }
+    }
+
+    internal bool IsReportAuthenticationEnabled => _reportAuth.IsEnabled;
 
     private void OnWarmupTimer()
     {
@@ -731,6 +759,8 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 PlanCacheHits = _receiver.PlanCacheHits,
                 PlanCacheMisses = _receiver.PlanCacheMisses,
                 PlanCacheCount = _receiver.PlanCacheCount,
+                ReportAuthenticationEnabled = _reportAuth.IsEnabled,
+                ReportAuthenticationFailures = _sender.ReportAuthenticationFailures,
             };
         }
     }
@@ -750,6 +780,14 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
 
     private async Task CloseCoreAsync()
     {
+        var disposed = new ObjectDisposedException(nameof(StreamCoreDuplexSession));
+        _stream.MarkDisposed();
+        // Complete pending application Read/Write waiters immediately with ObjectDisposedException, even before
+        // graceful outbound draining and regardless of whether a later bounded thread Join times out. AbortWaiters
+        // only pulses waiters and records the disposed marker; it never clears storage or marks the data path aborted
+        // while a live engine loop might still use this ring.
+        _writeQueue.AbortWaiters(disposed);
+        _readQueue.AbortWaiters(disposed);
         try
         {
             _writeQueue.CompleteWriting();
@@ -775,8 +813,6 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             _warmupTimer?.Dispose();
             bool receiveStopped = Thread.CurrentThread == _receiveThread || _receiveThread.Join(2000);
             bool sendStopped = Thread.CurrentThread == _sendThread || _sendThread.Join(2000);
-            var disposed = new ObjectDisposedException(nameof(StreamCoreDuplexSession));
-            _stream.MarkDisposed();
             if (receiveStopped && sendStopped)
             {
                 _writeQueue.Abort(disposed);

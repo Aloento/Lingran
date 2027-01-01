@@ -85,7 +85,7 @@ public sealed class ForgedReportTests
         await InjectExpectRejectedAsync(pair, WithHeaderField(validEntryReport, 36, 1), "report index=1");
         await InjectExpectRejectedAsync(pair, WithHeaderField(validEntryReport, 32, 1), "report aux=1");
         await InjectExpectRejectedAsync(pair, WithHeaderField(validEntryReport, 39, 1), "report baseParityRows=1");
-        await InjectExpectRejectedAsync(pair, WithHeaderField(validEntryReport, 21, 0x02), "report unknown flags");
+        await InjectExpectRejectedAsync(pair, WithHeaderField(validEntryReport, 21, 0x04), "report unknown flags");
         await InjectExpectRejectedAsync(pair, WithHeaderField(validEntryReport, 38, 2), "report entry count/payload mismatch");
         await InjectExpectRejectedAsync(pair, ReplaceBodyReserved(validEntryReport, 7), "report reserved field != 0");
 
@@ -107,7 +107,7 @@ public sealed class ForgedReportTests
         await InjectExpectRejectedAsync(pair, SingleEntry(TestReportEntry.Valid(0, (byte)config.K, 1, 0, 1)), "entry ValidAppBytes too small");
         await InjectExpectRejectedAsync(pair, SingleEntry(TestReportEntry.Valid(0, (byte)config.K, 1, 0, uint.MaxValue)), "entry ValidAppBytes too large");
         await InjectExpectRejectedAsync(pair, SingleEntry(new TestReportEntry(0, (byte)config.K, 1, 33, 0, fullValid, 1, 0)), "entry ReceivedParity > 32");
-        await InjectExpectRejectedAsync(pair, SingleEntry(new TestReportEntry(0, (byte)config.K, 1, 0, 0, fullValid, 1, 0), reportFlags: 0x02), "entry second unknown flags");
+        await InjectExpectRejectedAsync(pair, SingleEntry(new TestReportEntry(0, (byte)config.K, 1, 0, 0, fullValid, 1, 0), reportFlags: 0x04), "entry second unknown flags");
 
         byte[] notAscending = WireTestPackets.ReportPacket(
             id, peer, 1, 1,

@@ -123,7 +123,10 @@ public static class StreamCoreWire
     public const int ReportEntryBytes = 24;
     public const int MaxReportEntries = 32;
     public const byte FlagEndAcknowledged = 0x01;
+    public const byte FlagReportAuthenticated = 0x02;
     public const byte EntryFlagGap = 0x01;
+    public const int ReportAuthKeyBytes = 32;
+    public const int ReportAuthTagBytes = 16;
 
     public static bool TryParsePacketInfo(ReadOnlySpan<byte> datagram, out StreamCorePacketInfo info)
     {

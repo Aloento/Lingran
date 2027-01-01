@@ -121,13 +121,18 @@ public sealed class BatchSendAndCloseTests
     private sealed class StuckReceiveTransport : IStreamCoreDatagramTransport
     {
         private readonly ManualResetEventSlim _release = new(false);
+        private readonly bool _blockSend;
+        public StuckReceiveTransport(bool blockSend = false) => _blockSend = blockSend;
         public async ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken)
         {
             // Deliberately ignores cancellation to force CloseCoreAsync's Join(2000) timeout path.
             await Task.Run(() => _release.Wait()).ConfigureAwait(false);
             return 0;
         }
-        public ValueTask SendAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        public async ValueTask SendAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken)
+        {
+            if (_blockSend) await Task.Run(() => _release.Wait()).ConfigureAwait(false);
+        }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         public void Release() => _release.Set();
     }
@@ -149,6 +154,44 @@ public sealed class BatchSendAndCloseTests
             Assert.True(sw.Elapsed >= TimeSpan.FromMilliseconds(1800), $"close returned before the receive Join timeout: {sw.ElapsedMilliseconds} ms");
             Assert.True(sw.Elapsed < TimeSpan.FromSeconds(6), $"close took too long: {sw.ElapsedMilliseconds} ms");
             // The session was marked disposed but cleanup was skipped while the thread is still live; object access must remain safe.
+            Assert.True(session.GetStats().DatagramsSent >= 0);
+        }
+        finally
+        {
+            transport.Release();
+            await Task.Delay(100);
+        }
+    }
+
+    [Fact]
+    public async Task CloseTimeout_UnblocksPendingReadAndWriteWaitersWithObjectDisposed()
+    {
+        var transport = new StuckReceiveTransport(blockSend: true);
+        var id = new StreamCoreSessionId(Enumerable.Range(11, 16).Select(i => (byte)i).ToArray());
+        var ctx = new StreamCoreSessionContext(id, StreamCoreRole.Initiator);
+        var cfg = new ProtocolConfig
+        {
+            CloseTimeoutMs = 50, KeepAliveIntervalMs = 0, WarmupDurationMs = 0, ReportIntervalMs = 5,
+            K = 8, SymbolBytes = 512, BaseParityRows = 4, MaxExtraRepairRows = 2, AdaptiveParity = false,
+            MaxSendBufferBytes = 4096, MaxReceiveBufferBytes = 128 * 1024,
+            FlowWindowBytes = 4096, PrequeuePackets = 64, BurstPackets = 32,
+        };
+        cfg.Validate();
+        var session = new StreamCoreDuplexSession(transport, ctx, cfg, leaveTransportOpen: false);
+        try
+        {
+            Task<int> pendingRead = session.Stream.ReadAsync(new byte[16]).AsTask();
+            Task pendingWrite = session.Stream.WriteAsync(new byte[16_384]).AsTask();
+            await Task.Delay(100);
+            Assert.False(pendingRead.IsCompleted, $"read unexpectedly completed before dispose: {pendingRead.Status}");
+            Assert.False(pendingWrite.IsCompleted, $"write unexpectedly completed before dispose: {pendingWrite.Status}");
+            var sw = Stopwatch.StartNew();
+            await session.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(7));
+            sw.Stop();
+            Assert.True(sw.Elapsed >= TimeSpan.FromMilliseconds(1800), $"close returned before Join timeout: {sw.ElapsedMilliseconds} ms");
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => pendingRead.WaitAsync(TimeSpan.FromSeconds(1)));
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => pendingWrite.WaitAsync(TimeSpan.FromSeconds(1)));
+            Assert.True(pendingRead.IsCompleted && pendingWrite.IsCompleted, "pending stream waiters must complete on bounded close timeout");
             Assert.True(session.GetStats().DatagramsSent >= 0);
         }
         finally

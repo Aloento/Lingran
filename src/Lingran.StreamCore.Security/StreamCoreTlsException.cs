@@ -44,6 +44,9 @@ public enum StreamCoreTlsFailureKind
     /// <summary>The TS1Q bearer credential was rejected by the peer. The peer only learns a generic rejection.</summary>
     AdmissionRejected,
 
+    /// <summary>The post-TLS, post-TS1Q control-plane authentication nonce exchange failed or was malformed/truncated.</summary>
+    ControlAuthenticationFailed,
+
     /// <summary>The session has been disposed.</summary>
     Disposed,
 }
