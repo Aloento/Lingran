@@ -81,7 +81,17 @@ public sealed class TunnelServerSessionOptions
 /// </summary>
 public sealed class TunnelSessionServer : IAsyncDisposable
 {
-    private readonly TunnelServerSessionOptions _options;
+    private readonly TunnelTlsServerAuthenticator? _authenticateAsync;
+    private readonly BearerTokenService? _authenticator;
+    private readonly ITcpExitAuthorizer _authorizer;
+    private readonly ITcpExitConnector _connector;
+    private readonly TunnelFlowMuxOptions _muxOptions;
+    private readonly int _maxConcurrentSessions;
+    private readonly int _maxConcurrentFlows;
+    private readonly int _relayBufferSize;
+    private readonly TimeSpan _handshakeTimeout;
+    private readonly TimeSpan _admissionTimeout;
+    private readonly TimeSpan _connectTimeout;
     private readonly CancellationTokenSource _stopCts = new();
     private readonly ConcurrentDictionary<long, Task> _sessions = new();
     private readonly ConcurrentDictionary<TunnelFlowMuxConnection, byte> _activeMuxes = new();
@@ -108,7 +118,36 @@ public sealed class TunnelSessionServer : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
-        _options = options;
+        _authenticateAsync = options.AuthenticateAsync;
+        _authenticator = options.Authenticator;
+        _authorizer = options.Authorizer;
+        _connector = options.Connector;
+        _muxOptions = options.MuxOptions;
+        _maxConcurrentSessions = options.MaxConcurrentSessions;
+        _maxConcurrentFlows = options.MaxConcurrentFlows;
+        _relayBufferSize = options.RelayBufferSize;
+        _handshakeTimeout = options.HandshakeTimeout;
+        _admissionTimeout = options.AdmissionTimeout;
+        _connectTimeout = options.ConnectTimeout;
+    }
+
+    /// <summary>
+    /// Creates a server engine that only accepts StreamCore TLS sessions already authenticated (TLS 1.3,
+    /// ts1-streamcore/1, TS1Q and REPORT authentication) by the caller's datagram carrier. The raw byte-transport
+    /// entry point is unavailable; flow multiplexing, TcpExit authorization/relay, buffering, limits and all
+    /// counters are shared with the raw-transport server path.
+    /// </summary>
+    public TunnelSessionServer(TunnelEstablishedServerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
+        _authorizer = options.Authorizer;
+        _connector = options.Connector;
+        _muxOptions = options.MuxOptions;
+        _maxConcurrentSessions = options.MaxConcurrentSessions;
+        _maxConcurrentFlows = options.MaxConcurrentFlows;
+        _relayBufferSize = options.RelayBufferSize;
+        _connectTimeout = options.ConnectTimeout;
     }
 
     /// <summary>
@@ -118,6 +157,11 @@ public sealed class TunnelSessionServer : IAsyncDisposable
     public bool TryStartSession(ITunnelByteTransport transport)
     {
         ArgumentNullException.ThrowIfNull(transport);
+        if (_authenticateAsync is null || _authenticator is null)
+        {
+            DisposeTransportQuietly(transport);
+            throw new InvalidOperationException("This tunnel server only accepts already authenticated StreamCore TLS sessions.");
+        }
         lock (_admissionGate)
         {
             if (Volatile.Read(ref _disposed) != 0 || _stopCts.IsCancellationRequested)
@@ -126,7 +170,7 @@ public sealed class TunnelSessionServer : IAsyncDisposable
                 return false;
             }
             long active = Interlocked.Increment(ref _activeSessions);
-            if (active > _options.MaxConcurrentSessions)
+            if (active > _maxConcurrentSessions)
             {
                 Interlocked.Decrement(ref _activeSessions);
                 Interlocked.Increment(ref _refusedSessions);
@@ -139,6 +183,112 @@ public sealed class TunnelSessionServer : IAsyncDisposable
             if (task.IsCompleted) _sessions.TryRemove(id, out _);
             return true;
         }
+    }
+
+    /// <summary>
+    /// Takes ownership of one already authenticated StreamCore TLS session and starts its tracked multi-flow mux
+    /// and TcpExit relay engine. Returns false after disposing the session when the engine is stopping or the
+    /// session limit is reached. DisposeAsync waits for all accepted sessions and their in-flight relays to finish.
+    /// </summary>
+    public bool TryStartAdmittedSession(StreamCoreTlsSession tlsSession)
+    {
+        ArgumentNullException.ThrowIfNull(tlsSession);
+        lock (_admissionGate)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || _stopCts.IsCancellationRequested)
+            {
+                DisposeTlsSessionQuietly(tlsSession);
+                return false;
+            }
+            long active = Interlocked.Increment(ref _activeSessions);
+            if (active > _maxConcurrentSessions)
+            {
+                Interlocked.Decrement(ref _activeSessions);
+                Interlocked.Increment(ref _refusedSessions);
+                DisposeTlsSessionQuietly(tlsSession);
+                return false;
+            }
+            long id = Interlocked.Increment(ref _nextSessionId);
+            Task task = RunAdmittedSessionTrackedAsync(id, tlsSession, _stopCts.Token);
+            _sessions[id] = task;
+            if (task.IsCompleted) _sessions.TryRemove(id, out _);
+            return true;
+        }
+    }
+
+    private async Task RunAdmittedSessionTrackedAsync(long id, StreamCoreTlsSession tlsSession, CancellationToken stoppingToken)
+    {
+        try
+        {
+            await RunAdmittedSessionAsync(tlsSession, stoppingToken).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            Interlocked.Increment(ref _transportFailures);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeSessions);
+            _sessions.TryRemove(id, out _);
+        }
+    }
+
+    private async Task RunAdmittedSessionAsync(StreamCoreTlsSession tlsSession, CancellationToken stoppingToken)
+    {
+        var lifetime = new AdmittedSessionLifetime(tlsSession);
+        TunnelFlowMuxConnection? mux = null;
+        try
+        {
+            var created = new TunnelFlowMuxConnection(
+                tlsSession.Stream,
+                isClient: false,
+                _muxOptions,
+                HandleOpenAsync,
+                OnMuxClosed,
+                () => { _ = lifetime.DisposeQuietlyAsync(); });
+            mux = created;
+            _activeMuxes[mux] = 0;
+            Interlocked.Increment(ref _acceptedSessions);
+            mux.Start();
+            try
+            {
+                await mux.Completion.WaitAsync(stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception)
+        {
+            Interlocked.Increment(ref _transportFailures);
+        }
+        finally
+        {
+            if (mux is not null)
+            {
+                _activeMuxes.TryRemove(mux, out _);
+                lock (_windowGate)
+                {
+                    _completedWindowStalls += mux.FlowWindowStalls;
+                    _completedWindowStallMilliseconds += mux.FlowWindowStallMilliseconds;
+                }
+                try { await mux.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+            try { await lifetime.DisposeQuietlyAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
+    }
+
+    private static void DisposeTlsSessionQuietly(StreamCoreTlsSession session)
+    {
+        _ = DisposeTlsSessionCoreAsync(session);
+    }
+
+    private static async Task DisposeTlsSessionCoreAsync(StreamCoreTlsSession session)
+    {
+        try { await session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
     }
 
     private async Task RunSessionTrackedAsync(long id, ITunnelByteTransport transport, CancellationToken stoppingToken)
@@ -166,10 +316,10 @@ public sealed class TunnelSessionServer : IAsyncDisposable
         {
             using (var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken))
             {
-                handshakeCts.CancelAfter(_options.HandshakeTimeout);
+                handshakeCts.CancelAfter(_handshakeTimeout);
                 try
                 {
-                    tlsStream = await _options.AuthenticateAsync(transport, handshakeCts.Token).ConfigureAwait(false);
+                    tlsStream = await _authenticateAsync!(transport, handshakeCts.Token).ConfigureAwait(false);
                     ArgumentNullException.ThrowIfNull(tlsStream);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -184,10 +334,10 @@ public sealed class TunnelSessionServer : IAsyncDisposable
             }
             using (var admissionCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken))
             {
-                admissionCts.CancelAfter(_options.AdmissionTimeout);
+                admissionCts.CancelAfter(_admissionTimeout);
                 try
                 {
-                    _ = await StreamCoreTlsAdmission.AcceptAsync(tlsStream, _options.Authenticator, admissionCts.Token).ConfigureAwait(false);
+                    _ = await StreamCoreTlsAdmission.AcceptAsync(tlsStream, _authenticator!, admissionCts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
@@ -201,7 +351,7 @@ public sealed class TunnelSessionServer : IAsyncDisposable
             }
             Interlocked.Increment(ref _acceptedSessions);
             Stream ownedTls = tlsStream;
-            mux = new TunnelFlowMuxConnection(ownedTls, isClient: false, _options.MuxOptions, HandleOpenAsync, OnMuxClosed, () => SafeDispose(ownedTls));
+            mux = new TunnelFlowMuxConnection(ownedTls, isClient: false, _muxOptions, HandleOpenAsync, OnMuxClosed, () => SafeDispose(ownedTls));
             _activeMuxes[mux] = 0;
             mux.Start();
             try
@@ -265,7 +415,7 @@ public sealed class TunnelSessionServer : IAsyncDisposable
         bool allowed;
         try
         {
-            allowed = await _options.Authorizer.AuthorizeAsync(new TcpExitAuthorizationContext(flowId, request), flow.ClosedToken).ConfigureAwait(false);
+            allowed = await _authorizer.AuthorizeAsync(new TcpExitAuthorizationContext(flowId, request), flow.ClosedToken).ConfigureAwait(false);
         }
         catch (Exception)
         {
@@ -277,7 +427,7 @@ public sealed class TunnelSessionServer : IAsyncDisposable
             return TunnelServerOpenOutcome.Rejected(TcpExitStatus.Denied);
         }
         if (flow.ClosedToken.IsCancellationRequested) return TunnelServerOpenOutcome.Rejected(TcpExitStatus.Unavailable);
-        if (Interlocked.Increment(ref _activeFlows) > _options.MaxConcurrentFlows)
+        if (Interlocked.Increment(ref _activeFlows) > _maxConcurrentFlows)
         {
             Interlocked.Decrement(ref _activeFlows);
             Interlocked.Increment(ref _flowsRefused);
@@ -288,8 +438,8 @@ public sealed class TunnelSessionServer : IAsyncDisposable
         try
         {
             using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(flow.ClosedToken);
-            connectCts.CancelAfter(_options.ConnectTimeout);
-            connection = await _options.Connector.ConnectAsync(request, connectCts.Token).ConfigureAwait(false);
+            connectCts.CancelAfter(_connectTimeout);
+            connection = await _connector.ConnectAsync(request, connectCts.Token).ConfigureAwait(false);
             if (connection is null)
             {
                 Interlocked.Increment(ref _flowsRefused);
@@ -338,7 +488,7 @@ public sealed class TunnelSessionServer : IAsyncDisposable
     private async Task PumpFlowToExitAsync(TunnelFlow flow, ITcpExitConnection connection, CancellationTokenSource relayCts)
     {
         CancellationToken token = relayCts.Token;
-        int bufferSize = _options.RelayBufferSize;
+        int bufferSize = _relayBufferSize;
         byte[] buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
         try
         {
@@ -377,7 +527,7 @@ public sealed class TunnelSessionServer : IAsyncDisposable
     private async Task PumpExitToFlowAsync(ITcpExitConnection connection, TunnelFlow flow, CancellationTokenSource relayCts)
     {
         CancellationToken token = relayCts.Token;
-        int bufferSize = _options.RelayBufferSize;
+        int bufferSize = _relayBufferSize;
         byte[] buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
         try
         {

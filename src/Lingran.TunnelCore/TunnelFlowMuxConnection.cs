@@ -555,6 +555,18 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
     internal void RecordWindowStallEnded(long startedAt)
         => Interlocked.Add(ref _windowStallTicks, System.Diagnostics.Stopwatch.GetTimestamp() - startedAt);
 
+    /// <summary>Number of flows currently open in the mux table (excluding closed/reset flows).</summary>
+    public int ActiveFlows
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _flows.Count;
+            }
+        }
+    }
+
     /// <summary>Number of times a sender waited for peer flow credit (diagnostic counter for benchmarks).</summary>
     public long FlowWindowStalls => Interlocked.Read(ref _windowStallCount);
 

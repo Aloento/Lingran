@@ -42,13 +42,18 @@ public sealed class TunnelClientSessionOptions
 /// </summary>
 public sealed class TunnelClientSession : IAsyncDisposable
 {
-    private readonly ITunnelByteTransport _transport;
-    private readonly TunnelClientSessionOptions _options;
+    private readonly ITunnelByteTransport? _transport;
+    private readonly TunnelClientSessionOptions? _options;
+    private readonly StreamCoreTlsSession? _admittedSession;
+    private readonly AdmittedSessionLifetime? _admittedLifetime;
+    private readonly Action<Exception?>? _admittedOnClosed;
     private readonly CancellationTokenSource _lifetimeCts = new();
     private readonly CancellationToken _lifetimeToken;
     private TunnelFlowMuxConnection? _mux;
     private Stream? _tlsStream;
     private Exception? _failure;
+    private long _flowsOpened;
+    private long _flowsRejected;
     private int _started;
     private int _disposed;
     private int _coreDisposed;
@@ -63,6 +68,54 @@ public sealed class TunnelClientSession : IAsyncDisposable
         _lifetimeToken = _lifetimeCts.Token;
     }
 
+    private TunnelClientSession(StreamCoreTlsSession tlsSession, TunnelFlowMuxOptions muxOptions, Action<Exception?>? onClosed)
+    {
+        ArgumentNullException.ThrowIfNull(tlsSession);
+        ArgumentNullException.ThrowIfNull(muxOptions);
+        muxOptions.Validate();
+        _admittedSession = tlsSession;
+        _admittedLifetime = new AdmittedSessionLifetime(tlsSession);
+        _admittedOnClosed = onClosed;
+        _lifetimeToken = _lifetimeCts.Token;
+    }
+
+    /// <summary>
+    /// Wraps one already authenticated StreamCore TLS session (TLS 1.3 with ts1-streamcore/1, TS1Q admission and
+    /// REPORT authentication) in a shared multi-flow tunnel client session. Ownership of <paramref name="tlsSession"/>
+    /// transfers to the returned session: disposing it disposes the TLS session, its StreamCore duplex session and
+    /// the underlying transport. No TLS, admission, FEC, pacing or congestion-control handshake is run again.
+    /// </summary>
+    public static TunnelClientSession CreateAdmitted(
+        StreamCoreTlsSession tlsSession,
+        TunnelFlowMuxOptions muxOptions,
+        Action<Exception?>? onClosed = null)
+    {
+        ArgumentNullException.ThrowIfNull(tlsSession);
+        ArgumentNullException.ThrowIfNull(muxOptions);
+        muxOptions.Validate();
+        var session = new TunnelClientSession(tlsSession, muxOptions, onClosed);
+        try
+        {
+            Interlocked.Exchange(ref session._started, 1);
+            Stream ownedTls = tlsSession.Stream;
+            var mux = new TunnelFlowMuxConnection(
+                ownedTls,
+                isClient: true,
+                muxOptions,
+                openHandler: null,
+                onClosed: session.OnMuxClosed,
+                abortTransport: () => { _ = session._admittedLifetime!.DisposeQuietlyAsync(); });
+            Volatile.Write(ref session._mux, mux);
+            mux.Start();
+            return session;
+        }
+        catch (Exception)
+        {
+            try { session._admittedLifetime!.DisposeQuietlyAsync().GetAwaiter().GetResult(); } catch (Exception) { }
+            throw;
+        }
+    }
+
     /// <summary>The started mux, or null before start / after failure or dispose.</summary>
     public TunnelFlowMuxConnection? Mux => Volatile.Read(ref _mux);
 
@@ -72,30 +125,42 @@ public sealed class TunnelClientSession : IAsyncDisposable
     /// <summary>Completes when the started mux has closed; completed when no mux was started.</summary>
     public Task Completion => Volatile.Read(ref _mux)?.Completion ?? Task.CompletedTask;
 
+    /// <summary>Number of open flows currently known to the mux (0 before start or after close).</summary>
+    public int ActiveFlows => Volatile.Read(ref _mux)?.ActiveFlows ?? 0;
+
+    /// <summary>Total flows for which OpenFlowAsync returned a server-accepted flow.</summary>
+    public long FlowsOpened => Interlocked.Read(ref _flowsOpened);
+
+    /// <summary>Total client flow opens refused locally or rejected by the server with a TcpExit status.</summary>
+    public long FlowsRejected => Interlocked.Read(ref _flowsRejected);
+
     /// <summary>Runs TLS 1.3, TS1Q admission and starts the mux reader. Can be called only once.</summary>
     public async ValueTask StartAsync(string admissionToken, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (_admittedSession is not null)
+            throw new InvalidOperationException("The shared tunnel client session was already started from an admitted StreamCore TLS session.");
         if (Interlocked.Exchange(ref _started, 1) != 0)
             throw new InvalidOperationException("The shared tunnel client session can only be started once.");
         ArgumentNullException.ThrowIfNull(admissionToken);
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
+            TunnelClientSessionOptions options = _options!;
             using (var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeToken, cancellationToken))
             {
-                handshakeCts.CancelAfter(_options.HandshakeTimeout);
-                Stream tls = await _options.AuthenticateAsync(_transport, handshakeCts.Token).ConfigureAwait(false);
+                handshakeCts.CancelAfter(options.HandshakeTimeout);
+                Stream tls = await options.AuthenticateAsync(_transport!, handshakeCts.Token).ConfigureAwait(false);
                 ArgumentNullException.ThrowIfNull(tls);
                 Volatile.Write(ref _tlsStream, tls);
             }
             using (var admissionCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeToken, cancellationToken))
             {
-                admissionCts.CancelAfter(_options.AdmissionTimeout);
+                admissionCts.CancelAfter(options.AdmissionTimeout);
                 await StreamCoreTlsAdmission.ClientAdmitAsync(Volatile.Read(ref _tlsStream)!, admissionToken, admissionCts.Token).ConfigureAwait(false);
             }
             Stream ownedTls = Volatile.Read(ref _tlsStream)!;
-            var mux = new TunnelFlowMuxConnection(ownedTls, isClient: true, _options.MuxOptions, null, OnMuxClosed, () => SafeDispose(ownedTls));
+            var mux = new TunnelFlowMuxConnection(ownedTls, isClient: true, options.MuxOptions, null, OnMuxClosed, () => SafeDispose(ownedTls));
             Volatile.Write(ref _mux, mux);
             mux.Start();
         }
@@ -108,18 +173,29 @@ public sealed class TunnelClientSession : IAsyncDisposable
     }
 
     /// <summary>Opens one multiplexed TcpExit flow over the started mux with a pre-encoded TcpExit request payload.</summary>
-    public ValueTask<TunnelFlow> OpenFlowAsync(ReadOnlyMemory<byte> openPayload, CancellationToken cancellationToken = default)
+    public async ValueTask<TunnelFlow> OpenFlowAsync(ReadOnlyMemory<byte> openPayload, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         TunnelFlowMuxConnection? mux = Volatile.Read(ref _mux);
         if (mux is null) throw new InvalidOperationException("The shared tunnel client session is not started.");
-        return mux.OpenClientFlowAsync(openPayload, cancellationToken);
+        try
+        {
+            TunnelFlow flow = await mux.OpenClientFlowAsync(openPayload, cancellationToken).ConfigureAwait(false);
+            Interlocked.Increment(ref _flowsOpened);
+            return flow;
+        }
+        catch (TunnelOpenRejectedException)
+        {
+            Interlocked.Increment(ref _flowsRejected);
+            throw;
+        }
     }
 
     private void OnMuxClosed(Exception? exception)
     {
         if (exception is not null) Volatile.Write(ref _failure, exception);
-        _options.OnClosed?.Invoke(exception);
+        if (_admittedSession is not null) _admittedOnClosed?.Invoke(exception);
+        else _options!.OnClosed?.Invoke(exception);
     }
 
     public async ValueTask DisposeAsync()
@@ -137,9 +213,19 @@ public sealed class TunnelClientSession : IAsyncDisposable
         {
             try { await mux.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
         }
-        Stream? tls = Interlocked.Exchange(ref _tlsStream, null);
-        if (tls is not null) SafeDispose(tls);
-        try { await _transport.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+        if (_admittedLifetime is not null)
+        {
+            try { await _admittedLifetime.DisposeQuietlyAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
+        else
+        {
+            Stream? tls = Interlocked.Exchange(ref _tlsStream, null);
+            if (tls is not null) SafeDispose(tls);
+            if (_transport is not null)
+            {
+                try { await _transport.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+        }
         try { _lifetimeCts.Dispose(); } catch (Exception) { }
     }
 
