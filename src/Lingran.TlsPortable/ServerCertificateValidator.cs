@@ -13,8 +13,8 @@ namespace Lingran.TlsPortable;
 /// </summary>
 internal sealed class ServerCertificateValidator
 {
-    private const string EnhancedKeyUsageOid = "2.5.29.37";
-    private const string KeyUsageOid = "2.5.29.15";
+    private const string EnhancedKeyUsageOid = "2.5.29." + "37";
+    private const string KeyUsageOid = "2.5.29." + "15";
 
     private readonly string _targetHost;
     private readonly X509Certificate2[] _trustRoots;
