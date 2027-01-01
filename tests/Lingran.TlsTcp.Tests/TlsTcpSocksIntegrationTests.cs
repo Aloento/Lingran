@@ -128,7 +128,10 @@ public sealed class TlsTcpSocksIntegrationTests
             Assert.True(stats.FlowsOpened >= 1);
             Assert.True(stats.BytesToExit >= payload.Length);
             Assert.True(stats.BytesToClient >= payload.Length);
-            Assert.True(stats.ActiveFlows == 0);
+            // The server decrements ActiveFlows when its relay finishes disposing the flow, which can trail the
+            // client's final EOF read by a few milliseconds; wait for that teardown instead of sampling once.
+            for (int attempt = 0; attempt < 100 && server.GetStats().ActiveFlows != 0; attempt++) await Task.Delay(50);
+            Assert.Equal(0, server.GetStats().ActiveFlows);
             await host.StopAsync();
         }
         finally

@@ -177,4 +177,108 @@ public sealed class StreamCoreConfigTests
         Assert.Contains(parsedClient.Diagnostics, d => d.Code == ConfigErrorCodes.OptionNotAllowed && d.Path == "$.quicStream.udpFec");
         Assert.Throws<ConfigValidationException>(() => ConfigCodec.Serialize(WithQuic(StreamCoreServerSection() with { MaxConcurrentFlows = 2048 })));
     }
+
+    [Fact]
+    public void StreamCore_tlsBackend_defaults_to_auto_and_roundtrips_explicit_choices()
+    {
+        Assert.Equal(QuicStreamTlsBackend.Auto, default(QuicStreamTlsBackend));
+        Assert.Equal(QuicStreamTlsBackend.Auto, StreamCoreServerSection().TlsBackend);
+        Assert.Equal(QuicStreamTlsBackend.Auto, new ClientQuicStreamConfig().TlsBackend);
+
+        Fixtures.AssertValid(WithQuic(StreamCoreServerSection()));
+        string defaultServerJson = ConfigCodec.Serialize(WithQuic(StreamCoreServerSection()));
+        Assert.DoesNotContain("tlsBackend", defaultServerJson, StringComparison.Ordinal);
+        var defaultClient = WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.StreamCoreV1 });
+        Fixtures.AssertValid(defaultClient);
+        Assert.DoesNotContain("tlsBackend", ConfigCodec.Serialize(defaultClient), StringComparison.Ordinal);
+
+        foreach (QuicStreamTlsBackend backend in new[] { QuicStreamTlsBackend.Auto, QuicStreamTlsBackend.Platform, QuicStreamTlsBackend.Portable })
+        {
+            var server = WithQuic(StreamCoreServerSection() with { TlsBackend = backend });
+            Fixtures.AssertValid(server);
+            string serverJson = ConfigCodec.Serialize(server);
+            if (backend == QuicStreamTlsBackend.Auto)
+                Assert.DoesNotContain("tlsBackend", serverJson, StringComparison.Ordinal);
+            else
+                Assert.Contains("\"tlsBackend\": \"" + backend.ToString().ToLowerInvariant() + "\"", serverJson, StringComparison.Ordinal);
+            var parsedServer = Fixtures.Parse(ConfigCodec.ParseServer(serverJson));
+            Assert.Equal(server, parsedServer);
+            Assert.Equal(serverJson, ConfigCodec.Serialize(parsedServer));
+
+            var client = WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.StreamCoreV1, TlsBackend = backend });
+            Fixtures.AssertValid(client);
+            string clientJson = ConfigCodec.Serialize(client);
+            if (backend == QuicStreamTlsBackend.Auto)
+                Assert.DoesNotContain("tlsBackend", clientJson, StringComparison.Ordinal);
+            else
+                Assert.Contains("\"tlsBackend\": \"" + backend.ToString().ToLowerInvariant() + "\"", clientJson, StringComparison.Ordinal);
+            var parsedClient = Fixtures.Parse(ConfigCodec.ParseClient(clientJson));
+            Assert.Equal(client, parsedClient);
+            Assert.Equal(clientJson, ConfigCodec.Serialize(parsedClient));
+        }
+
+        Assert.NotEqual(StreamCoreServerSection() with { TlsBackend = QuicStreamTlsBackend.Platform }, StreamCoreServerSection() with { TlsBackend = QuicStreamTlsBackend.Portable });
+        Assert.NotEqual(StreamCoreServerSection().GetHashCode(), (StreamCoreServerSection() with { TlsBackend = QuicStreamTlsBackend.Portable }).GetHashCode());
+        var autoClient = new ClientQuicStreamConfig { Profile = QuicStreamProfile.StreamCoreV1 };
+        var portableClient = autoClient with { TlsBackend = QuicStreamTlsBackend.Portable };
+        var platformClient = autoClient with { TlsBackend = QuicStreamTlsBackend.Platform };
+        Assert.NotEqual(autoClient, portableClient);
+        Assert.NotEqual(portableClient, platformClient);
+        Assert.NotEqual(portableClient.GetHashCode(), platformClient.GetHashCode());
+    }
+
+    [Fact]
+    public void StreamCore_json_validates_tlsBackend_names_types_and_profile_scope()
+    {
+        string serverSection = "\"quicStream\": { \"profile\": \"streamCoreV1\", \"bind\": \"127.0.0.1\", \"port\": 4433, \"tokenStoreDirectory\": \"/var/lib/lingran/example-tokens\", \"allow\": [{ \"cidr\": \"127.0.0.1/32\", \"ports\": [443] }], \"tlsBackend\": \"PORTABLE\" }";
+        var parsedServer = ConfigCodec.ParseServer(Fixtures.WithServerField(Fixtures.ServerJson, serverSection));
+        Assert.Contains(parsedServer.Diagnostics, d => d.Code == ConfigErrorCodes.InvalidEnum && d.Path == "$.quicStream.tlsBackend");
+        string serverTypeSection = serverSection.Replace("\"PORTABLE\"", "1", StringComparison.Ordinal);
+        var parsedServerType = ConfigCodec.ParseServer(Fixtures.WithServerField(Fixtures.ServerJson, serverTypeSection));
+        Assert.Contains(parsedServerType.Diagnostics, d => d.Code == ConfigErrorCodes.InvalidType && d.Path == "$.quicStream.tlsBackend");
+
+        var parsedPortable = ConfigCodec.ParseServer(Fixtures.WithServerField(Fixtures.ServerJson, serverSection.Replace("PORTABLE", "portable", StringComparison.Ordinal)));
+        Assert.DoesNotContain(parsedPortable.Diagnostics, d => d.Path == "$.quicStream.tlsBackend");
+        Assert.Equal(QuicStreamTlsBackend.Portable, parsedPortable.Document!.QuicStream!.TlsBackend);
+
+        string clientSection = "\"quicStream\": { \"profile\": \"streamCoreV1\", \"tlsBackend\": \"portable\" }";
+        var parsedClient = ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, clientSection));
+        Assert.DoesNotContain(parsedClient.Diagnostics, d => d.Path == "$.quicStream.tlsBackend");
+        Assert.Equal(QuicStreamTlsBackend.Portable, parsedClient.Document!.QuicStream!.TlsBackend);
+        var parsedBadClient = ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, "\"quicStream\": { \"profile\": \"streamCoreV1\", \"tlsBackend\": \"schannel\" }"));
+        Assert.Contains(parsedBadClient.Diagnostics, d => d.Code == ConfigErrorCodes.InvalidEnum && d.Path == "$.quicStream.tlsBackend");
+        var parsedTypeClient = ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, "\"quicStream\": { \"profile\": \"streamCoreV1\", \"tlsBackend\": false }"));
+        Assert.Contains(parsedTypeClient.Diagnostics, d => d.Code == ConfigErrorCodes.InvalidType && d.Path == "$.quicStream.tlsBackend");
+    }
+
+    [Fact]
+    public void TlsBackend_is_validated_and_only_allowed_for_StreamCoreV1()
+    {
+        foreach (QuicStreamTlsBackend backend in new[] { QuicStreamTlsBackend.Platform, QuicStreamTlsBackend.Portable })
+        {
+            Fixtures.AssertValid(WithQuic(StreamCoreServerSection() with { TlsBackend = backend }));
+            Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.StreamCoreV1, TlsBackend = backend }));
+            Fixtures.AssertSingle(
+                WithQuic(new ServerQuicStreamConfig { Bind = "127.0.0.1", Port = 4433, TokenStoreDirectory = TokenStore, Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] }], TlsBackend = backend }),
+                ConfigErrorCodes.OptionNotAllowed, "$.quicStream.tlsBackend");
+            Fixtures.AssertSingle(
+                WithClientQuic(new ClientQuicStreamConfig { TlsBackend = backend }),
+                ConfigErrorCodes.OptionNotAllowed, "$.quicStream.tlsBackend");
+            Fixtures.AssertSingle(
+                WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.TlsTcpV1, TlsBackend = backend }),
+                ConfigErrorCodes.OptionNotAllowed, "$.quicStream.tlsBackend");
+        }
+
+        Fixtures.AssertSingle(
+            WithQuic(StreamCoreServerSection() with { TlsBackend = (QuicStreamTlsBackend)99 }),
+            ConfigErrorCodes.InvalidEnum, "$.quicStream.tlsBackend");
+        Fixtures.AssertSingle(
+            WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.StreamCoreV1, TlsBackend = (QuicStreamTlsBackend)99 }),
+            ConfigErrorCodes.InvalidEnum, "$.quicStream.tlsBackend");
+
+        // Auto is the historical behavior and stays valid for every profile without serializing a new key.
+        Fixtures.AssertValid(WithQuic(new ServerQuicStreamConfig { Bind = "127.0.0.1", Port = 4433, TokenStoreDirectory = TokenStore, Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] }], TlsBackend = QuicStreamTlsBackend.Auto }));
+        Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { TlsBackend = QuicStreamTlsBackend.Auto }));
+        Assert.Throws<ConfigValidationException>(() => ConfigCodec.Serialize(WithQuic(StreamCoreServerSection() with { TlsBackend = (QuicStreamTlsBackend)99 })));
+    }
 }

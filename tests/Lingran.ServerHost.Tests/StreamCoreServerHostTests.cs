@@ -78,7 +78,7 @@ public sealed class StreamCoreServerHostTests
         Assert.Contains("check-config: accepted", stdout, StringComparison.Ordinal);
         Assert.Contains("profile: streamCoreV1", stdout, StringComparison.Ordinal);
         Assert.Contains("carrier: StreamCoreV1", stdout, StringComparison.Ordinal);
-        Assert.Contains("streamcore: bind=127.0.0.1 port=4443 alpn=ts1-streamcore/1 tls=TLS 1.3 allowRules=1 maxConcurrentFlows=64", stdout, StringComparison.Ordinal);
+        Assert.Contains("streamcore: bind=127.0.0.1 port=4443 alpn=ts1-streamcore/1 tls=TLS 1.3 allowRules=1 maxConcurrentFlows=64 tlsBackend=auto", stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("carrier: QUIC-STREAM/1", stdout, StringComparison.Ordinal);
         Assert.DoesNotContain(store, stdout + stderr, StringComparison.Ordinal);
         Assert.DoesNotContain(token, stdout + stderr, StringComparison.Ordinal);
@@ -207,6 +207,14 @@ public sealed class StreamCoreServerHostTests
         Assert.IsType<TcpExitAllowlistAuthorizer>(settings.Authorizer);
         Assert.IsType<SocketTcpExitConnector>(settings.Connector);
         Assert.Equal(TimeSpan.FromSeconds(10), settings.ConnectTimeout);
+        Assert.Equal(StreamCoreTlsBackend.Auto, settings.TlsBackend);
+        Assert.Equal(StreamCoreTlsBackend.Platform, (await StreamCoreServerConfiguration.CreateAsync(config with { QuicStream = config.QuicStream! with { TlsBackend = QuicStreamTlsBackend.Platform } }, new ServerHostOptions(), CancellationToken.None)).Settings!.TlsBackend);
+        Assert.Equal(StreamCoreTlsBackend.Portable, (await StreamCoreServerConfiguration.CreateAsync(config with { QuicStream = config.QuicStream! with { TlsBackend = QuicStreamTlsBackend.Portable } }, new ServerHostOptions(), CancellationToken.None)).Settings!.TlsBackend);
+        StreamCoreConfiguredSettings badBackend = await StreamCoreServerConfiguration.CreateAsync(config with { QuicStream = config.QuicStream! with { TlsBackend = (QuicStreamTlsBackend)7 } }, new ServerHostOptions(), CancellationToken.None);
+        Assert.False(badBackend.Succeeded);
+        HostDiagnostic badBackendDiagnostic = Assert.Single(badBackend.Diagnostics);
+        Assert.Equal(HostErrorCodes.QuicStreamOptionsInvalid, badBackendDiagnostic.Code);
+        Assert.Equal("$.quicStream.tlsBackend", badBackendDiagnostic.Path);
 
         StreamCoreConfiguredSettings ephemeral = await StreamCoreServerConfiguration.CreateAsync(
             config, new ServerHostOptions { UseEphemeralPortsForTesting = true }, CancellationToken.None);
@@ -395,8 +403,10 @@ public sealed class StreamCoreServerHostTests
         Assert.True(stats.DroppedForeignSession >= 1);
     }
 
-    [Tls13PlatformFact]
-    public async Task StreamCore_tls13_loopback_admits_ts1q_and_relays_tcp_exit_end_to_end()
+    [Theory]
+    [InlineData("auto")]
+    [InlineData("portable")]
+    public async Task StreamCore_tls13_loopback_admits_ts1q_and_relays_tcp_exit_end_to_end(string tlsBackend)
     {
         using var workspace = new TestDirectory();
         await using var echo = new EchoTcpServer();
@@ -410,7 +420,10 @@ public sealed class StreamCoreServerHostTests
             ["certificate"] = HostConfigJson.PathReference(pki.CertificatePath),
             ["privateKey"] = HostConfigJson.PathReference(pki.KeyPath),
         }.ToJsonString();
-        ServerConfig config = HostConfigJson.Parse(StreamCoreDocument(store, echo.Port, certificate));
+        JsonObject document = StreamCoreDocument(store, echo.Port, certificate);
+        document["quicStream"]!["tlsBackend"] = tlsBackend;
+        ServerConfig config = HostConfigJson.Parse(document);
+        StreamCoreTlsBackend clientBackend = tlsBackend == "portable" ? StreamCoreTlsBackend.Portable : StreamCoreTlsBackend.Auto;
         var options = new ServerHostOptions
         {
             AllowExternalCertificateFiles = true,
@@ -428,6 +441,7 @@ public sealed class StreamCoreServerHostTests
             ProtocolConfig = TestProtocolConfig(),
             HandshakeTimeout = TimeSpan.FromSeconds(15),
             AdmissionTimeout = TimeSpan.FromSeconds(15),
+            TlsBackend = clientBackend,
         }, cts.Token);
         Assert.True(session.IsAuthenticated);
         Assert.Equal(System.Security.Authentication.SslProtocols.Tls13, session.SslProtocol);
@@ -463,6 +477,7 @@ public sealed class StreamCoreServerHostTests
             BearerToken = new string('A', 43),
             HandshakeTimeout = TimeSpan.FromSeconds(15),
             AdmissionTimeout = TimeSpan.FromSeconds(15),
+            TlsBackend = clientBackend,
         }, cts.Token));
         Assert.Equal(StreamCoreTlsFailureKind.AdmissionRejected, rejected.Kind);
     }

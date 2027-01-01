@@ -113,12 +113,12 @@ internal static class Tls13Policy
             || !ProtocolVersion.TLSv13.Equals(securityParameters.NegotiatedVersion))
         {
             string version = securityParameters.NegotiatedVersion?.ToString() ?? "<none>";
-            throw new AuthenticationException($"The peer negotiated {version}; only TLS 1.3 is accepted.");
+            throw Failure(PortableTls13FailureKind.Tls13Required, $"The peer negotiated {version}; only TLS 1.3 is accepted.");
         }
 
         if (!IsSupportedCipherSuite(securityParameters.CipherSuite))
         {
-            throw new AuthenticationException(
+            throw Failure(PortableTls13FailureKind.Tls13Required,
                 $"The peer negotiated cipher suite {GetCipherSuiteName(securityParameters.CipherSuite)}; only TLS 1.3 cipher suites are accepted.");
         }
 
@@ -128,18 +128,21 @@ internal static class Tls13Policy
             throw new AuthenticationException("Pre-shared key authentication is not supported.");
 
         if (!securityParameters.IsApplicationProtocolSet || securityParameters.ApplicationProtocol is null)
-            throw new AuthenticationException("The peer did not negotiate the required ALPN protocol.");
+            throw Failure(PortableTls13FailureKind.AlpnMismatch, "The peer did not negotiate the required ALPN protocol.");
 
         byte[] actualAlpn = securityParameters.ApplicationProtocol.GetBytes();
         if (!actualAlpn.AsSpan().SequenceEqual(expectedAlpn))
         {
-            throw new AuthenticationException(
+            throw Failure(PortableTls13FailureKind.AlpnMismatch,
                 $"The peer negotiated ALPN protocol '{SanitizeProtocolName(actualAlpn)}'; expected '{Encoding.ASCII.GetString(expectedAlpn)}'.");
         }
 
         if (!isServer && (securityParameters.PeerCertificate is null || securityParameters.PeerCertificate.IsEmpty))
-            throw new AuthenticationException("The server did not present a certificate.");
+            throw Failure(PortableTls13FailureKind.CertificateInvalid, "The server did not present a certificate.");
     }
+
+    private static AuthenticationException Failure(PortableTls13FailureKind kind, string message)
+        => PortableTls13FailureInfo.CreateAuthenticationException(kind, message);
 
     /// <summary>Produces a short, key-material-free description of a handshake failure for diagnostics.</summary>
     public static string DescribeHandshakeFailure(Exception exception)

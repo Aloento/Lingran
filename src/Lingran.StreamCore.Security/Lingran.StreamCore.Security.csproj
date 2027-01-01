@@ -7,6 +7,7 @@
   <ItemGroup>
     <ProjectReference Include="../Lingran.StreamCore/Lingran.StreamCore.csproj" />
     <ProjectReference Include="../Lingran.Auth/Lingran.Auth.csproj" />
+    <ProjectReference Include="../Lingran.TlsPortable/Lingran.TlsPortable.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Lingran.StreamCore.Security.Tests" />

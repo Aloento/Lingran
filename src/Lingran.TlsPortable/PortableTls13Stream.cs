@@ -10,6 +10,8 @@ namespace Lingran.TlsPortable;
 /// writer may operate concurrently. Dispose sends close_notify; by default it leaves the underlying
 /// transport open (see <see cref="LeavesTransportOpen"/>). Cancelling an in-flight asynchronous operation,
 /// or disposing while a read/write is in flight, aborts the TLS connection and disposes the transport.
+/// <see cref="ShutdownAsync"/> performs a clean output half-close: it sends close_notify once and lets the
+/// read side keep accepting peer data until the peer also closes (or the stream is disposed).
 /// </summary>
 public sealed class PortableTls13Stream : Stream
 {
@@ -21,6 +23,7 @@ public sealed class PortableTls13Stream : Stream
     private int _disposed;
     private int _aborted;
     private int _activeOperations;
+    private int _writeCompleted;
 
     internal PortableTls13Stream(
         TlsProtocol protocol,
@@ -50,7 +53,7 @@ public sealed class PortableTls13Stream : Stream
 
     public override bool CanRead => !IsUnusable && _protocol.IsConnected;
     public override bool CanSeek => false;
-    public override bool CanWrite => !IsUnusable && _protocol.IsConnected;
+    public override bool CanWrite => !IsUnusable && _protocol.IsConnected && Volatile.Read(ref _writeCompleted) == 0;
     public override long Length => throw new NotSupportedException();
     public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 
@@ -123,6 +126,55 @@ public sealed class PortableTls13Stream : Stream
     public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         => WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
+    /// <summary>True once <see cref="ShutdownAsync"/> has completed or started closing the TLS write direction.</summary>
+    public bool IsWriteCompleted => Volatile.Read(ref _writeCompleted) != 0;
+
+    /// <summary>
+    /// Sends close_notify for the write direction without closing the read direction or the underlying transport.
+    /// The operation is idempotent; after it starts, further writes are rejected with InvalidOperationException.
+    /// </summary>
+    public async ValueTask ShutdownAsync(CancellationToken cancellationToken = default)
+    {
+        if (cancellationToken.IsCancellationRequested)
+            throw new OperationCanceledException("The TLS shutdown operation was canceled.", cancellationToken);
+        if (_protocol is not IPortableTlsProtocolHalfClose halfClose)
+            throw new NotSupportedException("This TLS 1.3 stream does not support output half-close.");
+        await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ThrowIfUnusable();
+            if (Interlocked.Exchange(ref _writeCompleted, 1) != 0)
+                return;
+            Interlocked.Increment(ref _activeOperations);
+            try
+            {
+                using CancellationTokenRegistration registration = cancellationToken.Register(
+                    static state => ((PortableTls13Stream)state!).AbortForCancellation(), this);
+                try
+                {
+                    await Task.Run(() =>
+                    {
+                        halfClose.ShutdownOutput();
+                        _protocol.Flush();
+                        _adapter.Flush();
+                    }).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException("The TLS shutdown operation was canceled.", exception, cancellationToken);
+                }
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _activeOperations);
+            }
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
     public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
     {
         if (cancellationToken.IsCancellationRequested)
@@ -175,7 +227,7 @@ public sealed class PortableTls13Stream : Stream
         {
             bool aborted = Volatile.Read(ref _aborted) != 0;
             bool hasActiveOperation = Volatile.Read(ref _activeOperations) != 0;
-            if (!aborted && !hasActiveOperation)
+            if (!aborted && !hasActiveOperation && Volatile.Read(ref _writeCompleted) == 0)
             {
                 // Send close_notify on a best-effort basis. Dispose must not throw if the peer already vanished.
                 try { _protocol.Close(); } catch (Exception) { }
@@ -236,6 +288,7 @@ public sealed class PortableTls13Stream : Stream
         try
         {
             ThrowIfUnusable();
+            ThrowIfWriteCompleted();
             _protocol.WriteApplicationData(buffer, offset, count);
         }
         finally
@@ -250,6 +303,7 @@ public sealed class PortableTls13Stream : Stream
         try
         {
             ThrowIfUnusable();
+            ThrowIfWriteCompleted();
             _protocol.WriteApplicationData(buffer);
         }
         finally
@@ -306,6 +360,8 @@ public sealed class PortableTls13Stream : Stream
         try
         {
             ThrowIfUnusable();
+            if (Volatile.Read(ref _writeCompleted) != 0)
+                throw new InvalidOperationException("The TLS write side has been completed.");
             if (buffer.IsEmpty)
                 return;
 
@@ -341,5 +397,11 @@ public sealed class PortableTls13Stream : Stream
         if (Interlocked.Exchange(ref _aborted, 1) != 0)
             return;
         _adapter.DisposeTransport();
+    }
+
+    private void ThrowIfWriteCompleted()
+    {
+        if (Volatile.Read(ref _writeCompleted) != 0)
+            throw new InvalidOperationException("The TLS write side has been completed.");
     }
 }

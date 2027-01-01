@@ -377,7 +377,8 @@ public static class ServerHostCommandLine
                 " alpn=" + StreamCoreServerConfiguration.AlpnText +
                 " tls=TLS 1.3" +
                 " allowRules=" + configured.Allow.Length.ToString(CultureInfo.InvariantCulture) +
-                " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture));
+                " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture) +
+                " tlsBackend=" + configured.TlsBackend.ToString().ToLowerInvariant());
             return;
         }
         bool http3 = configured.Profile == QuicStreamProfile.Http3Exit;
@@ -633,10 +634,10 @@ public static class ServerHostCommandLine
             Flush(output, error);
             return 1;
         }
-        catch (ArgumentException)
+        catch (ArgumentException exception)
         {
             WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream",
-                "The StreamCoreV1 listener options were rejected; no listener was started.")]);
+                "The StreamCoreV1 listener options were rejected; no listener was started. " + SingleLine(exception.Message))]);
             output.WriteLine("serve: rejected");
             Flush(output, error);
             return 1;
@@ -671,7 +672,8 @@ public static class ServerHostCommandLine
         output.WriteLine("profile: streamCoreV1");
         output.WriteLine("streamcore: address=" + SingleLine(host.TunnelEndpoint.Address.ToString()) +
             " port=" + host.TunnelEndpoint.Port.ToString(CultureInfo.InvariantCulture) +
-            " alpn=" + StreamCoreServerConfiguration.AlpnText + " tls=TLS 1.3");
+            " alpn=" + StreamCoreServerConfiguration.AlpnText + " tls=TLS 1.3" +
+            " tlsBackend=" + configuration.QuicStream?.TlsBackend.ToString().ToLowerInvariant());
         output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
         output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());
         WriteCertificateLine(output, status.Certificate, status.AntiDetectionEligible);

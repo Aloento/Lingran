@@ -30,8 +30,18 @@ public sealed class StreamCoreTlsClientOptions
     /// <summary>Clock used for certificate validity checks. Defaults to <see cref="TimeProvider.System"/>.</summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
+    /// <summary>
+    /// TLS 1.3 backend selection. <see cref="StreamCoreTlsBackend.Auto"/> (the default) uses native SslStream where the
+    /// platform supports TLS 1.3 and automatically uses the portable pure C# TLS 1.3 backend on Windows 10 (build &lt; 22000),
+    /// where Schannel has no TLS 1.3. Every backend requires TLS 1.3, the exact ALPN and explicit trust roots; no backend
+    /// or peer can downgrade to TLS 1.2. For the portable backend, handshake deadlines above five minutes are capped at five minutes.
+    /// </summary>
+    public StreamCoreTlsBackend TlsBackend { get; init; } = StreamCoreTlsBackend.Auto;
+
     internal void Validate()
     {
+        if (!Enum.IsDefined(TlsBackend))
+            throw new ArgumentOutOfRangeException(nameof(TlsBackend), TlsBackend, "TlsBackend must be Auto, Platform or Portable.");
         if (string.IsNullOrWhiteSpace(TargetHost))
             throw new ArgumentException("TargetHost must be a non-empty DNS name or IP address.", nameof(TargetHost));
         foreach (char value in TargetHost)

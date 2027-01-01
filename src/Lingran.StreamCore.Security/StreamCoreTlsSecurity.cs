@@ -5,13 +5,16 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Lingran.Auth;
+using Lingran.TlsPortable;
 
 namespace Lingran.StreamCore.Security;
 
 /// <summary>
 /// TLS 1.3-only StreamCore security factories. Client and server always require TLS 1.3, ALPN
-/// ts1-streamcore/1, an authenticated SslStream and an in-TLS TS1Q bearer admission exchange before
-/// returning a session. No plaintext or pre-TLS credential path and no TLS 1.2/1.1 fallback exists.
+/// ts1-streamcore/1, an authenticated TLS 1.3 connection (native SslStream or the portable pure C# backend)
+/// and an in-TLS TS1Q bearer admission exchange before returning a session. No plaintext or pre-TLS credential
+/// path and no TLS 1.2/1.1 fallback exists. <see cref="StreamCoreTlsClientOptions.TlsBackend"/> and
+/// <see cref="StreamCoreTlsServerOptions.TlsBackend"/> select Auto, Platform or Portable.
 /// </summary>
 public static class StreamCoreTlsSecurity
 {
@@ -128,7 +131,24 @@ public static class StreamCoreTlsSecurity
         }
     }
 
-    /// <summary>Authenticates a client over an arbitrary bidirectional stream (taking ownership of it).</summary>
+    /// <summary>
+    /// Validates server TLS options and, when the selected backend is portable, verifies early that the certificate
+    /// has an exportable RSA (&gt;= 2048 bits) or ECDSA P-256/P-384/P-521 private key and usable intermediates.
+    /// ServerHost calls this at startup so unsupported keys fail with a clear configuration error before any session
+    /// is accepted. Throws <see cref="ArgumentException"/> for unsupported credentials.
+    /// </summary>
+    public static void ValidateServerOptions(StreamCoreTlsServerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
+        if (StreamCoreTlsBackendResolver.Resolve(options.TlsBackend) == StreamCoreTlsBackend.Portable)
+        {
+            PortableTls13.ValidateServerCredentials(
+                options.ServerCertificate!,
+                options.ServerIntermediateCertificates ?? Array.Empty<X509Certificate2>());
+        }
+    }
+
     public static Task<StreamCoreTlsSession> AuthenticateAsClientAsync(
         Stream transport,
         StreamCoreTlsClientOptions options,
@@ -201,43 +221,55 @@ public static class StreamCoreTlsSecurity
     {
         var lifetimeCts = new CancellationTokenSource();
         SslStream? ssl = null;
+        StreamCoreTlsTransport? connection = null;
         bool success = false;
         try
         {
             options.Validate();
             cancellationToken.ThrowIfCancellationRequested();
-            var validator = new ServerCertificateValidator(SnapshotRoots(options.TrustRoots), options.TargetHost, options.TimeProvider);
+            StreamCoreTlsBackend backend = StreamCoreTlsBackendResolver.Resolve(options.TlsBackend);
             var observer = new TlsFlightObserver(observeClientHello: false);
-            var carrierStream = new TlsCarrierStream(carrier.Stream, lifetimeCts.Token, observer);
-            ssl = new SslStream(carrierStream, leaveInnerStreamOpen: true);
-            var sslOptions = new SslClientAuthenticationOptions
+            var carrierStream = new TlsCarrierStream(carrier.Stream, lifetimeCts.Token, observer, disposeInnerOnDispose: backend == StreamCoreTlsBackend.Portable);
+            if (backend == StreamCoreTlsBackend.Platform)
             {
-                TargetHost = options.TargetHost,
-                EnabledSslProtocols = StreamCoreTlsProtocol.RequiredTlsProtocol,
-                ApplicationProtocols = [StreamCoreTlsProtocol.Alpn],
-                CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
-                CertificateChainPolicy = validator.CreateChainPolicy(),
-                RemoteCertificateValidationCallback = validator.Validate,
-                AllowRenegotiation = false,
-                AllowTlsResume = false,
-            };
-            await AuthenticateClientTlsAsync(ssl, sslOptions, options, validator, observer, cancellationToken).ConfigureAwait(false);
-            EnsureNegotiated(ssl, isServer: false);
-            await RunClientAdmissionAsync(ssl, options, cancellationToken).ConfigureAwait(false);
+                var validator = new ServerCertificateValidator(SnapshotRoots(options.TrustRoots), options.TargetHost, options.TimeProvider);
+                ssl = new SslStream(carrierStream, leaveInnerStreamOpen: true);
+                var sslOptions = new SslClientAuthenticationOptions
+                {
+                    TargetHost = options.TargetHost,
+                    EnabledSslProtocols = StreamCoreTlsProtocol.RequiredTlsProtocol,
+                    ApplicationProtocols = [StreamCoreTlsProtocol.Alpn],
+                    CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                    CertificateChainPolicy = validator.CreateChainPolicy(),
+                    RemoteCertificateValidationCallback = validator.Validate,
+                    AllowRenegotiation = false,
+                    AllowTlsResume = false,
+                };
+                await AuthenticateClientTlsAsync(ssl, sslOptions, options, validator, observer, cancellationToken).ConfigureAwait(false);
+                connection = StreamCoreTlsTransport.FromSslStream(ssl);
+                ssl = null;
+            }
+            else
+            {
+                connection = await AuthenticatePortableClientAsync(carrierStream, options, observer, cancellationToken).ConfigureAwait(false);
+            }
+            EnsureNegotiated(connection, isServer: false);
+            await RunClientAdmissionAsync(connection.Stream, options, cancellationToken).ConfigureAwait(false);
             bool reportAuthenticationEnabled = false;
             if (carrier is SessionCarrier reportCarrier)
             {
-                await NegotiateReportAuthenticationAsync(ssl, reportCarrier.Session, isClient: true, options.AdmissionTimeout, cancellationToken).ConfigureAwait(false);
+                await NegotiateReportAuthenticationAsync(connection.Stream, reportCarrier.Session, isClient: true, options.AdmissionTimeout, cancellationToken).ConfigureAwait(false);
                 reportAuthenticationEnabled = true;
             }
             var session = new StreamCoreTlsSession(
-                ssl,
+                connection,
                 carrier,
                 lifetimeCts,
-                ssl.SslProtocol,
-                ssl.NegotiatedApplicationProtocol,
+                connection.SslProtocol,
+                connection.NegotiatedApplicationProtocol,
                 identity: null,
                 reportAuthenticationEnabled);
+            connection = null;
             success = true;
             return session;
         }
@@ -250,7 +282,7 @@ public static class StreamCoreTlsSecurity
             if (!success)
             {
                 lifetimeCts.Cancel();
-                await DisposeQuietlyAsync(ssl, carrier).ConfigureAwait(false);
+                await DisposeQuietlyAsync(connection, ssl, carrier).ConfigureAwait(false);
                 try { lifetimeCts.Dispose(); } catch (Exception) { }
             }
         }
@@ -263,42 +295,54 @@ public static class StreamCoreTlsSecurity
     {
         var lifetimeCts = new CancellationTokenSource();
         SslStream? ssl = null;
+        StreamCoreTlsTransport? connection = null;
         bool success = false;
         try
         {
             options.Validate();
             cancellationToken.ThrowIfCancellationRequested();
+            StreamCoreTlsBackend backend = StreamCoreTlsBackendResolver.Resolve(options.TlsBackend);
             var observer = new TlsFlightObserver(observeClientHello: true);
-            var carrierStream = new TlsCarrierStream(carrier.Stream, lifetimeCts.Token, observer);
-            ssl = new SslStream(carrierStream, leaveInnerStreamOpen: true);
-            var sslOptions = new SslServerAuthenticationOptions
+            var carrierStream = new TlsCarrierStream(carrier.Stream, lifetimeCts.Token, observer, disposeInnerOnDispose: backend == StreamCoreTlsBackend.Portable);
+            if (backend == StreamCoreTlsBackend.Platform)
             {
-                ServerCertificate = options.ServerCertificate,
-                ServerCertificateContext = options.ServerCertificateContext,
-                EnabledSslProtocols = StreamCoreTlsProtocol.RequiredTlsProtocol,
-                ApplicationProtocols = [StreamCoreTlsProtocol.Alpn],
-                ClientCertificateRequired = false,
-                CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
-                AllowRenegotiation = false,
-                AllowTlsResume = false,
-            };
-            await AuthenticateServerTlsAsync(ssl, sslOptions, options, observer, cancellationToken).ConfigureAwait(false);
-            EnsureNegotiated(ssl, isServer: true);
-            BearerTokenIdentity identity = await RunServerAdmissionAsync(ssl, options, cancellationToken).ConfigureAwait(false);
+                ssl = new SslStream(carrierStream, leaveInnerStreamOpen: true);
+                var sslOptions = new SslServerAuthenticationOptions
+                {
+                    ServerCertificate = options.ServerCertificate,
+                    ServerCertificateContext = options.ServerCertificateContext,
+                    EnabledSslProtocols = StreamCoreTlsProtocol.RequiredTlsProtocol,
+                    ApplicationProtocols = [StreamCoreTlsProtocol.Alpn],
+                    ClientCertificateRequired = false,
+                    CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                    AllowRenegotiation = false,
+                    AllowTlsResume = false,
+                };
+                await AuthenticateServerTlsAsync(ssl, sslOptions, options, observer, cancellationToken).ConfigureAwait(false);
+                connection = StreamCoreTlsTransport.FromSslStream(ssl);
+                ssl = null;
+            }
+            else
+            {
+                connection = await AuthenticatePortableServerAsync(carrierStream, options, observer, cancellationToken).ConfigureAwait(false);
+            }
+            EnsureNegotiated(connection, isServer: true);
+            BearerTokenIdentity identity = await RunServerAdmissionAsync(connection.Stream, options, cancellationToken).ConfigureAwait(false);
             bool reportAuthenticationEnabled = false;
             if (carrier is SessionCarrier reportCarrier)
             {
-                await NegotiateReportAuthenticationAsync(ssl, reportCarrier.Session, isClient: false, options.AdmissionTimeout, cancellationToken).ConfigureAwait(false);
+                await NegotiateReportAuthenticationAsync(connection.Stream, reportCarrier.Session, isClient: false, options.AdmissionTimeout, cancellationToken).ConfigureAwait(false);
                 reportAuthenticationEnabled = true;
             }
             var session = new StreamCoreTlsSession(
-                ssl,
+                connection,
                 carrier,
                 lifetimeCts,
-                ssl.SslProtocol,
-                ssl.NegotiatedApplicationProtocol,
+                connection.SslProtocol,
+                connection.NegotiatedApplicationProtocol,
                 identity,
                 reportAuthenticationEnabled);
+            connection = null;
             success = true;
             return session;
         }
@@ -311,7 +355,7 @@ public static class StreamCoreTlsSecurity
             if (!success)
             {
                 lifetimeCts.Cancel();
-                await DisposeQuietlyAsync(ssl, carrier).ConfigureAwait(false);
+                await DisposeQuietlyAsync(connection, ssl, carrier).ConfigureAwait(false);
                 try { lifetimeCts.Dispose(); } catch (Exception) { }
             }
         }
@@ -383,7 +427,7 @@ public static class StreamCoreTlsSecurity
     }
 
     private static async Task RunClientAdmissionAsync(
-        SslStream ssl,
+        Stream ssl,
         StreamCoreTlsClientOptions options,
         CancellationToken cancellationToken)
     {
@@ -412,7 +456,7 @@ public static class StreamCoreTlsSecurity
     }
 
     private static async Task<BearerTokenIdentity> RunServerAdmissionAsync(
-        SslStream ssl,
+        Stream ssl,
         StreamCoreTlsServerOptions options,
         CancellationToken cancellationToken)
     {
@@ -449,7 +493,7 @@ public static class StreamCoreTlsSecurity
     /// Writes and reads are sequential (client write->read, server read->write) so no full-duplex TLS deadlock occurs.
     /// </summary>
     private static async Task NegotiateReportAuthenticationAsync(
-        SslStream ssl,
+        Stream ssl,
         StreamCoreDuplexSession session,
         bool isClient,
         TimeSpan timeout,
@@ -544,8 +588,128 @@ public static class StreamCoreTlsSecurity
         return buffer;
     }
 
+    private static TimeSpan PortableHandshakeTimeout(TimeSpan configured)
+        => configured > PortableTls13.MaxHandshakeTimeout ? PortableTls13.MaxHandshakeTimeout : configured;
+
+    private static async Task<StreamCoreTlsTransport> AuthenticatePortableClientAsync(
+        Stream carrierStream,
+        StreamCoreTlsClientOptions options,
+        TlsFlightObserver observer,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            Stream stream = await PortableTls13.ConnectAsync(
+                carrierStream,
+                new PortableTls13ClientOptions
+                {
+                    TargetHost = options.TargetHost,
+                    TrustRoots = SnapshotRoots(options.TrustRoots),
+                    AlpnProtocol = StreamCoreTlsProtocol.AlpnText,
+                    HandshakeTimeout = PortableHandshakeTimeout(options.HandshakeTimeout),
+                    TimeProvider = options.TimeProvider,
+                    LeaveTransportOpen = true,
+                },
+                cancellationToken).ConfigureAwait(false);
+            if (stream is not PortableTls13Stream portable)
+                throw new StreamCoreTlsException(StreamCoreTlsFailureKind.TlsHandshakeFailed, "The portable TLS backend returned an unexpected stream type.");
+            return StreamCoreTlsTransport.FromPortable(portable);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (TimeoutException exception)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.Timeout, "The TLS 1.3 handshake timed out.", exception);
+        }
+        catch (ArgumentException)
+        {
+            // Local options or certificate requirements were rejected before/without a handshake. Keep the
+            // explicit ArgumentException message (for example a target host or timeout unsupported by the backend).
+            throw;
+        }
+        catch (Exception exception)
+        {
+            StreamCoreTlsFailureKind kind = ClassifyClientTlsFailure(exception, observer);
+            if (kind == StreamCoreTlsFailureKind.Tls13Unavailable)
+                throw Tls13Platform.Unavailable("The TLS 1.3 client handshake failed.", exception);
+            if (kind is StreamCoreTlsFailureKind.HostnameMismatch or StreamCoreTlsFailureKind.CertificateUntrusted or StreamCoreTlsFailureKind.CertificateInvalid)
+                throw CreateCertificateFailure(kind, options.TargetHost, exception);
+            throw new StreamCoreTlsException(kind, DescribeClientFailure(kind, options.TargetHost), exception);
+        }
+    }
+
+    private static async Task<StreamCoreTlsTransport> AuthenticatePortableServerAsync(
+        Stream carrierStream,
+        StreamCoreTlsServerOptions options,
+        TlsFlightObserver observer,
+        CancellationToken cancellationToken)
+    {
+        X509Certificate2 certificate = options.ServerCertificate
+            ?? throw new ArgumentException("ServerCertificate is required.", nameof(options));
+        try
+        {
+            Stream stream = await PortableTls13.AcceptAsync(
+                carrierStream,
+                new PortableTls13ServerOptions
+                {
+                    ServerCertificate = certificate,
+                    IntermediateCertificates = options.ServerIntermediateCertificates ?? Array.Empty<X509Certificate2>(),
+                    AlpnProtocol = StreamCoreTlsProtocol.AlpnText,
+                    HandshakeTimeout = PortableHandshakeTimeout(options.HandshakeTimeout),
+                    LeaveTransportOpen = true,
+                },
+                cancellationToken).ConfigureAwait(false);
+            if (stream is not PortableTls13Stream portable)
+                throw new StreamCoreTlsException(StreamCoreTlsFailureKind.TlsHandshakeFailed, "The portable TLS backend returned an unexpected stream type.");
+            return StreamCoreTlsTransport.FromPortable(portable);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (TimeoutException exception)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new StreamCoreTlsException(StreamCoreTlsFailureKind.Timeout, "The TLS 1.3 server handshake timed out.", exception);
+        }
+        catch (ArgumentException)
+        {
+            // Unsupported/non-exportable server credentials or invalid backend options keep their explicit message.
+            throw;
+        }
+        catch (Exception exception)
+        {
+            StreamCoreTlsFailureKind kind = ClassifyServerTlsFailure(exception, observer);
+            if (kind == StreamCoreTlsFailureKind.Tls13Unavailable)
+                throw Tls13Platform.Unavailable("The TLS 1.3 server handshake failed.", exception);
+            if (kind == StreamCoreTlsFailureKind.AlpnMismatch)
+                throw new StreamCoreTlsException(StreamCoreTlsFailureKind.AlpnMismatch, $"The client did not offer the required ALPN protocol '{StreamCoreTlsProtocol.AlpnText}'.", exception);
+            throw new StreamCoreTlsException(kind, "The TLS 1.3 server handshake failed.", exception);
+        }
+    }
+
     private static StreamCoreTlsFailureKind ClassifyClientTlsFailure(Exception exception, TlsFlightObserver observer)
     {
+        if (exception is AuthenticationException portableAuthentication
+            && PortableTls13FailureInfo.TryGetFailureKind(portableAuthentication, out PortableTls13FailureKind portableFailure))
+        {
+            switch (portableFailure)
+            {
+                case PortableTls13FailureKind.HostnameMismatch:
+                    return StreamCoreTlsFailureKind.HostnameMismatch;
+                case PortableTls13FailureKind.CertificateUntrusted:
+                    return StreamCoreTlsFailureKind.CertificateUntrusted;
+                case PortableTls13FailureKind.CertificateInvalid:
+                    return StreamCoreTlsFailureKind.CertificateInvalid;
+                case PortableTls13FailureKind.AlpnMismatch:
+                    return StreamCoreTlsFailureKind.AlpnMismatch;
+                case PortableTls13FailureKind.Tls13Required:
+                    return StreamCoreTlsFailureKind.Tls13Unavailable;
+            }
+        }
         if (exception is PlatformNotSupportedException || Tls13Platform.Contains<PlatformNotSupportedException>(exception))
             return StreamCoreTlsFailureKind.Tls13Unavailable;
         if (observer.LastAlert == 120)
@@ -603,19 +767,19 @@ public static class StreamCoreTlsSecurity
         return new StreamCoreTlsException(kind, message, exception);
     }
 
-    private static void EnsureNegotiated(SslStream ssl, bool isServer)
+    private static void EnsureNegotiated(StreamCoreTlsTransport connection, bool isServer)
     {
-        if (ssl.SslProtocol != SslProtocols.Tls13)
+        if (connection.SslProtocol != SslProtocols.Tls13)
         {
             throw Tls13Platform.Unavailable(
-                $"The {(isServer ? "server" : "client")} requires TLS 1.3, but the peer negotiated {ssl.SslProtocol}.",
+                $"The {(isServer ? "server" : "client")} requires TLS 1.3, but the peer negotiated {connection.SslProtocol}.",
                 innerException: null);
         }
-        if (!ssl.NegotiatedApplicationProtocol.Equals(StreamCoreTlsProtocol.Alpn))
+        if (!connection.NegotiatedApplicationProtocol.Equals(StreamCoreTlsProtocol.Alpn))
         {
-            string negotiated = ssl.NegotiatedApplicationProtocol.Protocol.IsEmpty
+            string negotiated = connection.NegotiatedApplicationProtocol.Protocol.IsEmpty
                 ? "<none>"
-                : ssl.NegotiatedApplicationProtocol.ToString();
+                : connection.NegotiatedApplicationProtocol.ToString();
             throw new StreamCoreTlsException(
                 StreamCoreTlsFailureKind.AlpnMismatch,
                 $"The peer did not negotiate the required ALPN protocol '{StreamCoreTlsProtocol.AlpnText}' (negotiated '{negotiated}').");
@@ -625,8 +789,13 @@ public static class StreamCoreTlsSecurity
     private static X509Certificate2[] SnapshotRoots(X509Certificate2Collection roots)
         => roots.Cast<X509Certificate2>().ToArray();
 
-    private static async ValueTask DisposeQuietlyAsync(SslStream? ssl, IStreamCoreTlsCarrier carrier)
+    private static async ValueTask DisposeQuietlyAsync(StreamCoreTlsTransport? connection, SslStream? ssl, IStreamCoreTlsCarrier carrier)
     {
+        if (connection is not null)
+        {
+            try { await connection.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            try { connection.Dispose(); } catch (Exception) { }
+        }
         if (ssl is not null)
         {
             try { await ssl.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }

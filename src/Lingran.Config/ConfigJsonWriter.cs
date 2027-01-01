@@ -146,6 +146,8 @@ internal static class ConfigJsonWriter
     {
         writer.WriteStartObject();
         writer.WriteString("profile", WriteQuicStreamProfile(quicStream.Profile));
+        if (quicStream.TlsBackend != QuicStreamTlsBackend.Auto)
+            writer.WriteString("tlsBackend", WriteQuicStreamTlsBackend(quicStream.TlsBackend));
         if (quicStream.TcpFallback)
             writer.WriteBoolean("tcpFallback", true);
         writer.WriteString("bind", quicStream.Bind);
@@ -191,6 +193,8 @@ internal static class ConfigJsonWriter
     {
         writer.WriteStartObject();
         writer.WriteString("profile", WriteQuicStreamProfile(quicStream.Profile));
+        if (quicStream.TlsBackend != QuicStreamTlsBackend.Auto)
+            writer.WriteString("tlsBackend", WriteQuicStreamTlsBackend(quicStream.TlsBackend));
         if (quicStream.LookProfile != QuicStreamLookProfile.Default)
             writer.WriteString("lookProfile", WriteQuicStreamLookProfile(quicStream.LookProfile));
         if (quicStream.LookProfile != QuicStreamLookProfile.U2Look)
@@ -352,6 +356,14 @@ internal static class ConfigJsonWriter
         QuicStreamProfile.StreamCoreV1 => "streamCoreV1",
         QuicStreamProfile.TlsTcpV1 => "tlsTcpV1",
         _ => profile.ToString(),
+    };
+
+    private static string WriteQuicStreamTlsBackend(QuicStreamTlsBackend backend) => backend switch
+    {
+        QuicStreamTlsBackend.Auto => "auto",
+        QuicStreamTlsBackend.Platform => "platform",
+        QuicStreamTlsBackend.Portable => "portable",
+        _ => backend.ToString(),
     };
 
     private static string WriteQuicStreamLookProfile(QuicStreamLookProfile lookProfile) => lookProfile switch

@@ -3,6 +3,7 @@ using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using Lingran.Auth;
+using Lingran.TlsPortable;
 
 namespace Lingran.StreamCore.Security.Tests;
 
@@ -113,24 +114,7 @@ public sealed class StreamCoreTlsHandshakeTests
         return data;
     }
 
-    private static SslServerAuthenticationOptions RawServerOptions(TlsCertificateBundle bundle, params string[] alpnProtocols) => new()
-    {
-        ServerCertificate = bundle.Leaf,
-        EnabledSslProtocols = SslProtocols.Tls13,
-        ApplicationProtocols = [.. alpnProtocols.Select(protocol => new SslApplicationProtocol(protocol))],
-        CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
-    };
-
-    private static SslClientAuthenticationOptions RawClientOptions(TlsCertificateBundle bundle, params string[] alpnProtocols) => new()
-    {
-        TargetHost = bundle.Hostname,
-        EnabledSslProtocols = SslProtocols.Tls13,
-        ApplicationProtocols = [.. alpnProtocols.Select(protocol => new SslApplicationProtocol(protocol))],
-        CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
-        RemoteCertificateValidationCallback = (_, certificate, _, _) => certificate is X509Certificate2 presented && presented.Thumbprint == bundle.Leaf.Thumbprint,
-    };
-
-    [Tls13PlatformFact]
+    [Fact]
     public async Task TLS13_handshake_negotiates_TLS13_and_required_ALPN_and_admits_token_inside_TLS()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
@@ -181,7 +165,7 @@ public sealed class StreamCoreTlsHandshakeTests
         }
     }
 
-    [Tls13PlatformFact]
+    [Fact]
     public async Task TLS13_session_transfers_small_and_large_bidirectional_payloads_exactly_and_concurrent_writes_do_not_interleave()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
@@ -232,7 +216,7 @@ public sealed class StreamCoreTlsHandshakeTests
         }
     }
 
-    [Tls13PlatformFact]
+    [Fact]
     public async Task TLS13_half_close_sends_close_notify_completes_carrier_write_and_keeps_read_side_usable()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
@@ -288,7 +272,7 @@ public sealed class StreamCoreTlsHandshakeTests
         }
     }
 
-    [Tls13PlatformFact]
+    [Fact]
     public async Task TLS13_wrong_hostname_is_rejected_as_HostnameMismatch_before_admission()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create("localhost");
@@ -320,7 +304,7 @@ public sealed class StreamCoreTlsHandshakeTests
         }
     }
 
-    [Tls13PlatformFact]
+    [Fact]
     public async Task TLS13_certificate_from_an_unlisted_root_is_rejected_as_CertificateUntrusted_before_admission()
     {
         using TlsCertificateBundle serverBundle = TlsCertificateBundle.Create("localhost");
@@ -354,7 +338,53 @@ public sealed class StreamCoreTlsHandshakeTests
         }
     }
 
-    [Tls13PlatformFact]
+    [Fact]
+    public async Task TLS13_portable_rejects_expired_and_missing_serverAuth_EKU_certificates_as_CertificateInvalid()
+    {
+        using TestCertificateAuthority authority = TestCertificateAuthority.Create();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        using X509Certificate2 expired = authority.Issue("localhost", notBefore: now.AddDays(-10), notAfter: now.AddDays(-1));
+        using X509Certificate2 missingEku = authority.Issue("localhost", enhancedKeyUsageOid: null);
+        (BearerTokenService service, _) = TestTokens.CreateService();
+        var (token, issued) = await TestTokens.IssueAsync(service);
+        using (issued)
+        {
+            foreach (X509Certificate2 leaf in new[] { expired, missingEku })
+            {
+                (InMemoryTlsCarrier clientCarrier, InMemoryTlsCarrier serverCarrier) = TlsTestPair.Create();
+                int authenticatorCalls = 0;
+                var clientOptions = new StreamCoreTlsClientOptions
+                {
+                    TargetHost = "localhost",
+                    TrustRoots = [authority.Root],
+                    BearerToken = token,
+                    TlsBackend = StreamCoreTlsBackend.Portable,
+                };
+                var serverOptions = new StreamCoreTlsServerOptions
+                {
+                    ServerCertificate = leaf,
+                    TlsBackend = StreamCoreTlsBackend.Portable,
+                    TokenAuthenticator = (_, _) =>
+                    {
+                        Interlocked.Increment(ref authenticatorCalls);
+                        return ValueTask.FromResult(default(BearerTokenAuthenticationResult));
+                    },
+                };
+                Task<StreamCoreTlsSession> clientTask = StreamCoreTlsSecurity.AuthenticateAsClientAsync(clientCarrier, clientOptions);
+                Task<StreamCoreTlsSession> serverTask = StreamCoreTlsSecurity.AuthenticateAsServerAsync(serverCarrier, serverOptions);
+                Exception? clientException = await CaptureSessionFailureAsync(() => clientTask);
+                Exception? serverException = await CaptureSessionFailureAsync(() => serverTask);
+                StreamCoreTlsException error = Assert.IsType<StreamCoreTlsException>(clientException);
+                Assert.Equal(StreamCoreTlsFailureKind.CertificateInvalid, error.Kind);
+                Assert.NotNull(serverException);
+                Assert.Equal(0, authenticatorCalls);
+                Assert.Equal(1, clientCarrier.DisposeCalls);
+                Assert.Equal(1, serverCarrier.DisposeCalls);
+            }
+        }
+    }
+
+    [Fact]
     public async Task TLS13_server_that_does_not_offer_required_ALPN_is_rejected_as_AlpnMismatch()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
@@ -362,8 +392,12 @@ public sealed class StreamCoreTlsHandshakeTests
         (InMemoryTlsCarrier clientCarrier, InMemoryTlsCarrier serverCarrier) = TlsTestPair.Create();
         Task<Exception?> rawServer = CaptureFailureAsync(async () =>
         {
-            using var ssl = new SslStream(serverCarrier.Stream, leaveInnerStreamOpen: true);
-            await ssl.AuthenticateAsServerAsync(RawServerOptions(bundle, "other/1"));
+            using Stream ssl = await PortableTls13.AcceptAsync(serverCarrier.Stream, new PortableTls13ServerOptions
+            {
+                ServerCertificate = bundle.Leaf,
+                AlpnProtocol = "other/1",
+                HandshakeTimeout = TimeSpan.FromSeconds(20),
+            });
         });
         Task<StreamCoreTlsSession> clientTask = StreamCoreTlsSecurity.AuthenticateAsClientAsync(clientCarrier, ClientOptions(bundle, token));
         Exception? clientException = await CaptureSessionFailureAsync(() => clientTask);
@@ -399,16 +433,15 @@ public sealed class StreamCoreTlsHandshakeTests
         Assert.True(
             error.Kind is StreamCoreTlsFailureKind.Tls13Unavailable or StreamCoreTlsFailureKind.TlsHandshakeFailed,
             $"Unexpected failure kind {error.Kind}: {error.Message}");
-        if (Tls13Platform.IsWindowsWithoutTls13)
-            Assert.Equal(StreamCoreTlsFailureKind.Tls13Unavailable, error.Kind);
         Assert.Equal(1, clientCarrier.DisposeCalls);
 
-        // Abort the raw TLS 1.2 peer (on Windows 10 the strict client fails before sending a ClientHello).
+        // Abort the raw TLS 1.2 peer. On Windows 10 the portable TLS 1.3-only client sends a TLS 1.3 ClientHello;
+        // the TLS 1.2-only peer rejects it (alert) or answers with TLS 1.2, and the client fails before admission.
         await serverCarrier.DisposeAsync();
         Assert.NotNull(await rawServer);
     }
 
-    [Tls13PlatformFact]
+    [Fact]
     public async Task Client_TLS_handshake_times_out_against_a_silent_peer_and_disposes_the_carrier_once()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
@@ -426,7 +459,8 @@ public sealed class StreamCoreTlsHandshakeTests
         stopwatch.Stop();
         Assert.Equal(StreamCoreTlsFailureKind.Timeout, error.Kind);
         Assert.Contains("handshake timed out", error.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.IsType<OperationCanceledException>(error.InnerException);
+        Assert.True(error.InnerException is OperationCanceledException or TimeoutException,
+            $"Unexpected inner timeout exception {error.InnerException?.GetType().Name}.");
         Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(5), $"Timeout took {stopwatch.Elapsed}.");
         Assert.Equal(1, clientCarrier.DisposeCalls);
         await serverCarrier.DisposeAsync();
@@ -455,7 +489,7 @@ public sealed class StreamCoreTlsHandshakeTests
         await clientCarrier.DisposeAsync();
     }
 
-    [Tls13PlatformFact]
+    [Fact]
     public async Task Caller_cancellation_during_client_handshake_propagates_OperationCanceledException_and_cleans_up()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
@@ -489,7 +523,15 @@ public sealed class StreamCoreTlsHandshakeTests
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
         (InMemoryTlsCarrier clientCarrier, InMemoryTlsCarrier serverCarrier) = TlsTestPair.Create();
-        Task<StreamCoreTlsSession> clientTask = StreamCoreTlsSecurity.AuthenticateAsClientAsync(clientCarrier, ClientOptions(bundle, CanonicalUnissuedToken));
+        StreamCoreTlsClientOptions platformOnly = ClientOptions(bundle, CanonicalUnissuedToken);
+        platformOnly = new StreamCoreTlsClientOptions
+        {
+            TargetHost = platformOnly.TargetHost,
+            TrustRoots = platformOnly.TrustRoots,
+            BearerToken = platformOnly.BearerToken,
+            TlsBackend = StreamCoreTlsBackend.Platform,
+        };
+        Task<StreamCoreTlsSession> clientTask = StreamCoreTlsSecurity.AuthenticateAsClientAsync(clientCarrier, platformOnly);
         StreamCoreTlsException error = await Assert.ThrowsAsync<StreamCoreTlsException>(() => clientTask.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.Equal(StreamCoreTlsFailureKind.Tls13Unavailable, error.Kind);
         Assert.Contains("Windows 10 Schannel", error.Message, StringComparison.Ordinal);
@@ -519,7 +561,7 @@ public sealed class StreamCoreTlsHandshakeTests
         await serverCarrier.DisposeAsync();
     }
 
-    [Tls13PlatformFact]
+    [Fact]
     public async Task TLS13_in_TLS_TS1Q_admission_rejects_wrong_expired_and_revoked_tokens()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
@@ -563,7 +605,7 @@ public sealed class StreamCoreTlsHandshakeTests
         Assert.Equal(1, serverCarrier.DisposeCalls);
     }
 
-    [Tls13PlatformFact]
+    [Fact]
     public async Task TLS13_admission_times_out_when_the_TLS_peer_never_answers_TS1Q()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
@@ -571,8 +613,12 @@ public sealed class StreamCoreTlsHandshakeTests
         using var serverStop = new CancellationTokenSource();
         Task<Exception?> rawServer = CaptureFailureAsync(async () =>
         {
-            using var ssl = new SslStream(serverCarrier.Stream, leaveInnerStreamOpen: true);
-            await ssl.AuthenticateAsServerAsync(RawServerOptions(bundle, StreamCoreTlsProtocol.AlpnText), serverStop.Token);
+            using Stream ssl = await PortableTls13.AcceptAsync(serverCarrier.Stream, new PortableTls13ServerOptions
+            {
+                ServerCertificate = bundle.Leaf,
+                AlpnProtocol = StreamCoreTlsProtocol.AlpnText,
+                HandshakeTimeout = TimeSpan.FromSeconds(20),
+            }, serverStop.Token);
             await Task.Delay(Timeout.InfiniteTimeSpan, serverStop.Token);
         });
         var options = new StreamCoreTlsClientOptions
@@ -593,7 +639,7 @@ public sealed class StreamCoreTlsHandshakeTests
         await serverCarrier.DisposeAsync();
     }
 
-    [Tls13PlatformFact]
+    [Fact]
     public async Task TLS13_server_admission_times_out_when_client_never_sends_TS1Q()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
@@ -602,8 +648,13 @@ public sealed class StreamCoreTlsHandshakeTests
         using var clientStop = new CancellationTokenSource();
         Task<Exception?> rawClient = CaptureFailureAsync(async () =>
         {
-            using var ssl = new SslStream(clientCarrier.Stream, leaveInnerStreamOpen: true);
-            await ssl.AuthenticateAsClientAsync(RawClientOptions(bundle, StreamCoreTlsProtocol.AlpnText), clientStop.Token);
+            using Stream ssl = await PortableTls13.ConnectAsync(clientCarrier.Stream, new PortableTls13ClientOptions
+            {
+                TargetHost = bundle.Hostname,
+                TrustRoots = [bundle.Root],
+                AlpnProtocol = StreamCoreTlsProtocol.AlpnText,
+                HandshakeTimeout = TimeSpan.FromSeconds(20),
+            }, clientStop.Token);
             await Task.Delay(Timeout.InfiniteTimeSpan, clientStop.Token);
         });
         var options = new StreamCoreTlsServerOptions
@@ -623,7 +674,7 @@ public sealed class StreamCoreTlsHandshakeTests
         await clientCarrier.DisposeAsync();
     }
 
-    [Tls13PlatformFact]
+    [Fact]
     public async Task TLS13_truncated_forged_and_malformed_admission_prefixes_fail_closed_inside_TLS()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
@@ -647,11 +698,16 @@ public sealed class StreamCoreTlsHandshakeTests
             (InMemoryTlsCarrier clientCarrier, InMemoryTlsCarrier serverCarrier) = TlsTestPair.Create();
             Task<Exception?> rawClient = CaptureFailureAsync(async () =>
             {
-                using var ssl = new SslStream(clientCarrier.Stream, leaveInnerStreamOpen: true);
-                await ssl.AuthenticateAsClientAsync(RawClientOptions(bundle, StreamCoreTlsProtocol.AlpnText));
+                using Stream ssl = await PortableTls13.ConnectAsync(clientCarrier.Stream, new PortableTls13ClientOptions
+                {
+                    TargetHost = bundle.Hostname,
+                    TrustRoots = [bundle.Root],
+                    AlpnProtocol = StreamCoreTlsProtocol.AlpnText,
+                    HandshakeTimeout = TimeSpan.FromSeconds(20),
+                });
                 await ssl.WriteAsync(payload);
                 await ssl.FlushAsync();
-                await ssl.ShutdownAsync();
+                await ((PortableTls13Stream)ssl).ShutdownAsync();
             });
             Task<StreamCoreTlsSession> serverTask = StreamCoreTlsSecurity.AuthenticateAsServerAsync(serverCarrier, ServerOptions(bundle, service));
             Exception? serverException = await CaptureSessionFailureAsync(() => serverTask);

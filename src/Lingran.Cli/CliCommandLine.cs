@@ -12,6 +12,7 @@ using Lingran.QuicStreams;
 using Lingran.QuicFec;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Client;
+using Lingran.StreamCore.Security;
 using Lingran.TlsTcp;
 using Lingran.TlsTcp.Portable;
 using Lingran.MsQuic.Hosting;
@@ -782,7 +783,18 @@ UDP exits are never carried by T1 and fail closed while the TCP fallback is acti
                         "The StreamCore rate-control options were rejected; brutal requires a fixed rate in (0, 100000] Mbps.")]);
                 }
             }
-            var streamCoreOptions = new StreamCoreClientOptions { TrustRoots = trustRoots, ProtocolConfig = protocolConfig };
+            var streamCoreOptions = new StreamCoreClientOptions
+        {
+            TrustRoots = trustRoots,
+            ProtocolConfig = protocolConfig,
+            TlsBackend = configured.TlsBackend switch
+            {
+                QuicStreamTlsBackend.Auto => StreamCoreTlsBackend.Auto,
+                QuicStreamTlsBackend.Platform => StreamCoreTlsBackend.Platform,
+                QuicStreamTlsBackend.Portable => StreamCoreTlsBackend.Portable,
+                _ => throw new ArgumentOutOfRangeException(nameof(configured), configured.TlsBackend, "Unknown StreamCoreV1 TLS backend."),
+            },
+        };
             ClientHostType host = StreamCoreClientHostComposer.CreateHost(
                 plan,
                 policy.Snapshot!,

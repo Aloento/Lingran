@@ -244,6 +244,7 @@ public static class ConfigValidator
     {
         const string path = "$.quicStream";
         ValidateQuicStreamProfile(quicStream.Profile, path + ".profile", bag);
+        ValidateQuicStreamTlsBackend(quicStream.Profile, quicStream.TlsBackend, path + ".tlsBackend", bag);
         var streamCore = quicStream.Profile == QuicStreamProfile.StreamCoreV1;
         var tlsTcp = quicStream.Profile == QuicStreamProfile.TlsTcpV1;
         if (quicStream.TcpFallback && quicStream.Profile != QuicStreamProfile.LegacyV0)
@@ -386,6 +387,18 @@ public static class ConfigValidator
             bag.Add(ConfigErrorCodes.OutOfRange, path + ".maxConcurrentFlows");
     }
 
+    private static void ValidateQuicStreamTlsBackend(
+        QuicStreamProfile profile, QuicStreamTlsBackend backend, string path, DiagnosticBag bag)
+    {
+        if (!Enum.IsDefined(backend))
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, path);
+            return;
+        }
+        if (backend != QuicStreamTlsBackend.Auto && profile != QuicStreamProfile.StreamCoreV1)
+            bag.Add(ConfigErrorCodes.OptionNotAllowed, path);
+    }
+
     private static void ValidateClientQuicStream(ClientQuicStreamConfig? quicStream, DiagnosticBag bag)
     {
         if (quicStream is null)
@@ -395,6 +408,7 @@ public static class ConfigValidator
         if (!Enum.IsDefined(quicStream.LookProfile))
             bag.Add(ConfigErrorCodes.InvalidEnum, path + ".lookProfile");
         ValidateQuicStreamProfile(quicStream.Profile, path + ".profile", bag);
+        ValidateQuicStreamTlsBackend(quicStream.Profile, quicStream.TlsBackend, path + ".tlsBackend", bag);
         if (quicStream.TcpFallback && quicStream.Profile != QuicStreamProfile.LegacyV0)
             bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".tcpFallback");
         ValidateQuicStreamBbrInflightGain(quicStream.BbrInflightGain, quicStream.Profile, quicStream.CongestionControl, path + ".bbrInflightGain", bag);

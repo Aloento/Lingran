@@ -37,6 +37,63 @@ public sealed class TlsOptionsValidationTests
         Assert.Equal(TimeSpan.FromSeconds(10), options.HandshakeTimeout);
         Assert.Equal(TimeSpan.FromSeconds(10), options.AdmissionTimeout);
         Assert.Same(TimeProvider.System, options.TimeProvider);
+        Assert.Equal(StreamCoreTlsBackend.Auto, options.TlsBackend);
+    }
+
+    [Fact]
+    public void Backend_defaults_to_Auto_and_malformed_values_fail_closed_before_network_activity()
+    {
+        using TestCertificateAuthority authority = TestCertificateAuthority.Create();
+        StreamCoreTlsClientOptions client = ValidClientOptions(authority);
+        Assert.Equal(StreamCoreTlsBackend.Auto, client.TlsBackend);
+        var malformed = new StreamCoreTlsClientOptions
+        {
+            TargetHost = "localhost", TrustRoots = [authority.Root], BearerToken = Token,
+            TlsBackend = (StreamCoreTlsBackend)99,
+        };
+        Assert.Throws<ArgumentOutOfRangeException>(() => malformed.Validate());
+
+        var server = new StreamCoreTlsServerOptions
+        {
+            ServerCertificate = authority.Issue("localhost"),
+            Authenticator = TestTokens.CreateService().Service,
+            TlsBackend = (StreamCoreTlsBackend)(-1),
+        };
+        Assert.Throws<ArgumentOutOfRangeException>(() => server.Validate());
+    }
+
+    [Theory]
+    [InlineData(StreamCoreTlsBackend.Auto)]
+    [InlineData(StreamCoreTlsBackend.Platform)]
+    [InlineData(StreamCoreTlsBackend.Portable)]
+    public void Explicit_backend_values_validate(StreamCoreTlsBackend backend)
+    {
+        using TestCertificateAuthority authority = TestCertificateAuthority.Create();
+        var client = new StreamCoreTlsClientOptions
+        {
+            TargetHost = "localhost", TrustRoots = [authority.Root], BearerToken = Token, TlsBackend = backend,
+        };
+        client.Validate();
+        var server = new StreamCoreTlsServerOptions
+        {
+            ServerCertificate = authority.Issue("localhost"),
+            Authenticator = TestTokens.CreateService().Service,
+            TlsBackend = backend,
+        };
+        server.Validate();
+    }
+
+    [Fact]
+    public void Server_rejects_null_intermediate_certificates()
+    {
+        using TestCertificateAuthority authority = TestCertificateAuthority.Create();
+        var server = new StreamCoreTlsServerOptions
+        {
+            ServerCertificate = authority.Issue("localhost"),
+            Authenticator = TestTokens.CreateService().Service,
+            ServerIntermediateCertificates = [null!],
+        };
+        Assert.Throws<ArgumentException>(() => server.Validate());
     }
 
     [Fact]
@@ -50,6 +107,8 @@ public sealed class TlsOptionsValidationTests
         Assert.Null(options.ProtocolConfig);
         Assert.Equal(TimeSpan.FromSeconds(10), options.HandshakeTimeout);
         Assert.Equal(TimeSpan.FromSeconds(10), options.AdmissionTimeout);
+        Assert.Equal(StreamCoreTlsBackend.Auto, options.TlsBackend);
+        Assert.Null(options.ServerIntermediateCertificates);
     }
 
     [Fact]

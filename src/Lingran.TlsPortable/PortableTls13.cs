@@ -104,7 +104,7 @@ public static class PortableTls13
             timeout,
             options.LeaveTransportOpen,
             cancellationToken,
-            adapter => new TlsClientProtocol(adapter),
+            adapter => new PortableTlsClientProtocol(adapter),
             protocol => ((TlsClientProtocol)protocol).Connect(client),
             () => client.SecurityParameters,
             securityParameters => Tls13Policy.ValidateNegotiated(securityParameters, alpnProtocol, isServer: false),
@@ -178,11 +178,24 @@ public static class PortableTls13
             timeout,
             options.LeaveTransportOpen,
             cancellationToken,
-            adapter => new TlsServerProtocol(adapter),
+            adapter => new PortableTlsServerProtocol(adapter),
             protocol => ((TlsServerProtocol)protocol).Accept(server),
             () => server.SecurityParameters,
             securityParameters => Tls13Policy.ValidateNegotiated(securityParameters, alpnProtocol, isServer: true))
             .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Validates that a server certificate and chain can be used by the portable backend before a listener starts.
+    /// Requires an exportable RSA (&gt;= 2048 bits) or ECDSA (P-256/P-384/P-521) private key and no null intermediates.
+    /// Throws <see cref="ArgumentException"/> with a stable message when the key is absent, non-exportable or unsupported.
+    /// </summary>
+    public static void ValidateServerCredentials(
+        X509Certificate2 serverCertificate,
+        IReadOnlyList<X509Certificate2>? intermediateCertificates = null)
+    {
+        ArgumentNullException.ThrowIfNull(serverCertificate);
+        _ = PrepareServerCredentials(new BcTlsCrypto(), serverCertificate, intermediateCertificates);
     }
 
     private static async Task<Stream> RunHandshakeAsync(

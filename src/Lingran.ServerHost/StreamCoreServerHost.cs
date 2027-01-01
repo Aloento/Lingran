@@ -62,6 +62,7 @@ internal sealed class StreamCoreServerCertificate : IDisposable
     }
 
     internal X509Certificate2 Certificate => _certificate;
+    internal IReadOnlyList<X509Certificate2> Chain => _chain;
     internal SslStreamCertificateContext Context { get; }
     internal string Fingerprint { get; }
 
@@ -251,7 +252,11 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
         {
             await host.StartAsync(cancellationToken).ConfigureAwait(false);
             certificateSource = new StreamCoreCoverCertificateSource(host.CoverServer);
-            _ = await certificateSource.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+            StreamCoreServerCertificate startupCertificate = await certificateSource.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+            // Fail closed at startup when the selected backend cannot use the loaded server credentials
+            // (for example a non-exportable CNG key or an unsupported RSA/ECDSA key on the portable backend).
+            // ArgumentException carries the explicit credential error to the caller/CLI.
+            StreamCoreTlsSecurity.ValidateServerOptions(SessionProcessor.CreateTlsOptions(settings, startupCertificate));
             var processor = new SessionProcessor(settings, certificateSource, hostOptions.StreamCoreSessionFactory);
             udpServer = new StreamCoreUdpServer(new StreamCoreUdpServerOptions
             {
@@ -304,6 +309,24 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
         private readonly Func<IStreamCoreDatagramTransport, StreamCoreSessionContext, IPEndPoint, CancellationToken, ValueTask<IStreamCoreHostSession>>? _sessionFactory;
         private long _nextFlowId;
 
+        internal static StreamCoreTlsServerOptions CreateTlsOptions(
+            StreamCoreServerSettings settings, StreamCoreServerCertificate certificate)
+        {
+            return new StreamCoreTlsServerOptions
+            {
+                ServerCertificate = certificate.Certificate,
+                ServerCertificateContext = certificate.Context,
+                ServerIntermediateCertificates = certificate.Chain
+                    .Where(item => !item.RawDataMemory.Span.SequenceEqual(certificate.Certificate.RawDataMemory.Span))
+                    .ToArray(),
+                TlsBackend = settings.TlsBackend,
+                Authenticator = settings.Authenticator,
+                HandshakeTimeout = settings.HandshakeTimeout,
+                AdmissionTimeout = settings.AdmissionTimeout,
+                ProtocolConfig = settings.ProtocolConfig,
+            };
+        }
+
         internal SessionProcessor(
             StreamCoreServerSettings settings, StreamCoreCoverCertificateSource certificateSource,
             Func<IStreamCoreDatagramTransport, StreamCoreSessionContext, IPEndPoint, CancellationToken, ValueTask<IStreamCoreHostSession>>? sessionFactory)
@@ -328,15 +351,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                 {
                     StreamCoreServerCertificate certificate = await _certificateSource
                         .GetCurrentAsync(cancellationToken).ConfigureAwait(false);
-                    var tlsOptions = new StreamCoreTlsServerOptions
-                    {
-                        ServerCertificate = certificate.Certificate,
-                        ServerCertificateContext = certificate.Context,
-                        Authenticator = _settings.Authenticator,
-                        HandshakeTimeout = _settings.HandshakeTimeout,
-                        AdmissionTimeout = _settings.AdmissionTimeout,
-                        ProtocolConfig = _settings.ProtocolConfig,
-                    };
+                    StreamCoreTlsServerOptions tlsOptions = CreateTlsOptions(_settings, certificate);
                     StreamCoreTlsSession tlsSession = await StreamCoreTlsSecurity.CreateServerAsync(
                         transport, context, tlsOptions, cancellationToken).ConfigureAwait(false);
                     session = new StreamCoreTlsHostSession(tlsSession);

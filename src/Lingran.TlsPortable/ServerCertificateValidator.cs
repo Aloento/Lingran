@@ -30,11 +30,11 @@ internal sealed class ServerCertificateValidator
     public void Validate(Certificate? peerCertificate)
     {
         if (peerCertificate is null || peerCertificate.IsEmpty)
-            throw new AuthenticationException("The server did not present a TLS certificate chain.");
+            throw Failure(PortableTls13FailureKind.CertificateInvalid, "The server did not present a TLS certificate chain.");
 
         TlsCertificate[] chainCertificates = peerCertificate.GetCertificateList();
         if (chainCertificates is null || chainCertificates.Length == 0)
-            throw new AuthenticationException("The server did not present a TLS certificate chain.");
+            throw Failure(PortableTls13FailureKind.CertificateInvalid, "The server did not present a TLS certificate chain.");
 
         var parsed = new List<X509Certificate2>(chainCertificates.Length);
         try
@@ -58,7 +58,7 @@ internal sealed class ServerCertificateValidator
         }
         catch (CryptographicException exception)
         {
-            throw new AuthenticationException("The server certificate chain could not be parsed or validated.", exception);
+            throw Failure(PortableTls13FailureKind.CertificateInvalid, "The server certificate chain could not be parsed or validated.", exception);
         }
         finally
         {
@@ -70,16 +70,16 @@ internal sealed class ServerCertificateValidator
     private static void ValidateValidity(X509Certificate2 leaf, DateTime utcNow)
     {
         if (utcNow < leaf.NotBefore.ToUniversalTime())
-            throw new AuthenticationException("The server certificate is not yet valid.");
+            throw Failure(PortableTls13FailureKind.CertificateInvalid, "The server certificate is not yet valid.");
         if (utcNow > leaf.NotAfter.ToUniversalTime())
-            throw new AuthenticationException("The server certificate has expired.");
+            throw Failure(PortableTls13FailureKind.CertificateInvalid, "The server certificate has expired.");
     }
 
     private static void ValidateExtensions(X509Certificate2 leaf)
     {
         X509EnhancedKeyUsageExtension? enhancedKeyUsage = FindExtension<X509EnhancedKeyUsageExtension>(leaf, EnhancedKeyUsageOid);
         if (enhancedKeyUsage is null)
-            throw new AuthenticationException("The server certificate is missing the serverAuth extended key usage.");
+            throw Failure(PortableTls13FailureKind.CertificateInvalid, "The server certificate is missing the serverAuth extended key usage.");
 
         bool hasServerAuth = false;
         foreach (Oid usage in enhancedKeyUsage.EnhancedKeyUsages)
@@ -91,12 +91,12 @@ internal sealed class ServerCertificateValidator
             }
         }
         if (!hasServerAuth)
-            throw new AuthenticationException("The server certificate does not allow the serverAuth extended key usage.");
+            throw Failure(PortableTls13FailureKind.CertificateInvalid, "The server certificate does not allow the serverAuth extended key usage.");
 
         X509KeyUsageExtension? keyUsage = FindExtension<X509KeyUsageExtension>(leaf, KeyUsageOid);
         if (keyUsage is null || (keyUsage.KeyUsages & X509KeyUsageFlags.DigitalSignature) == 0)
         {
-            throw new AuthenticationException(
+            throw Failure(PortableTls13FailureKind.CertificateInvalid,
                 "The server certificate does not allow the digitalSignature key usage required by TLS 1.3.");
         }
     }
@@ -104,7 +104,7 @@ internal sealed class ServerCertificateValidator
     private void ValidateHostname(X509Certificate2 leaf)
     {
         if (!leaf.MatchesHostname(_targetHost, allowWildcards: true, allowCommonName: false))
-            throw new AuthenticationException($"The server certificate is not valid for host '{_targetHost}'.");
+            throw Failure(PortableTls13FailureKind.HostnameMismatch, $"The server certificate is not valid for host '{_targetHost}'.");
     }
 
     private void ValidateChain(X509Certificate2 leaf, List<X509Certificate2> presentedChain, DateTime utcNow)
@@ -131,7 +131,7 @@ internal sealed class ServerCertificateValidator
         }
         catch (CryptographicException exception)
         {
-            throw new AuthenticationException("Server certificate chain validation failed.", exception);
+            throw Failure(PortableTls13FailureKind.CertificateInvalid, "Server certificate chain validation failed.", exception);
         }
 
         if (built)
@@ -155,8 +155,19 @@ internal sealed class ServerCertificateValidator
                 failures.Add(name);
         }
         string detail = failures.Count == 0 ? "unknown validation error" : string.Join(", ", failures);
-        throw new AuthenticationException($"Server certificate chain validation failed: {detail}.");
+        bool untrusted = failures.Count > 0;
+        foreach (X509ChainStatus status in chain.ChainStatus)
+        {
+            if (status.Status is X509ChainStatusFlags.NoError or X509ChainStatusFlags.UntrustedRoot or X509ChainStatusFlags.PartialChain)
+                continue;
+            untrusted = false;
+        }
+        throw Failure(untrusted ? PortableTls13FailureKind.CertificateUntrusted : PortableTls13FailureKind.CertificateInvalid,
+            $"Server certificate chain validation failed: {detail}.");
     }
+
+    private static AuthenticationException Failure(PortableTls13FailureKind kind, string message, Exception? innerException = null)
+        => PortableTls13FailureInfo.CreateAuthenticationException(kind, message, innerException);
 
     private static TExtension? FindExtension<TExtension>(X509Certificate2 certificate, string oid)
         where TExtension : X509Extension

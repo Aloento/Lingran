@@ -361,12 +361,8 @@ internal sealed class StreamCoreEngineLoopbackFactAttribute : FactAttribute
 
     public StreamCoreEngineLoopbackFactAttribute()
     {
-        string? platform = Tls13TestPlatform.GetSkipReason();
-        if (platform is not null)
-        {
-            Skip = platform;
-            return;
-        }
+        // StreamCoreV1 Auto selects the certified portable TLS 1.3 backend on Windows 10, so this real
+        // UDP engine loopback runs on every supported platform. It is never silently skipped by OS build.
         if (string.Equals(Environment.GetEnvironmentVariable(EnableEnvironmentVariable), "0", StringComparison.Ordinal))
         {
             Skip = "Real StreamCore engine loopback test disabled by " + EnableEnvironmentVariable + "=0.";

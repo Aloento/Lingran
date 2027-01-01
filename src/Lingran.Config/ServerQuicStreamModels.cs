@@ -9,6 +9,17 @@ public enum QuicStreamCongestionControl
     Bbr = 1,
 }
 
+/// <summary>TLS 1.3 backend selection for the StreamCoreV1 carrier (never negotiates a version below TLS 1.3).</summary>
+public enum QuicStreamTlsBackend
+{
+    /// <summary>Native SslStream where the platform supports TLS 1.3; portable pure C# TLS 1.3 on Windows 10.</summary>
+    Auto = 0,
+    /// <summary>Require the platform SslStream provider; fails closed when the platform has no TLS 1.3.</summary>
+    Platform = 1,
+    /// <summary>Require the portable pure C# TLS 1.3 backend (BouncyCastle, explicit roots, no system trust).</summary>
+    Portable = 2,
+}
+
 /// <summary>Wire/carrier profile selected for the QUIC-STREAM/1 configuration section.</summary>
 public enum QuicStreamProfile
 {
@@ -75,6 +86,12 @@ public sealed record ServerQuicStreamConfig
 
     /// <summary>Carrier profile. Omitted in JSON means <see cref="QuicStreamProfile.LegacyV0"/>.</summary>
     public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.LegacyV0;
+
+    /// <summary>
+    /// TLS 1.3 backend for <see cref="QuicStreamProfile.StreamCoreV1"/> only. Omitted means <see cref="QuicStreamTlsBackend.Auto"/>.
+    /// A non-Auto value is rejected for every other profile.
+    /// </summary>
+    public QuicStreamTlsBackend TlsBackend { get; init; } = QuicStreamTlsBackend.Auto;
 
     /// <summary>
     /// Opt-in dual-listener server fallback for <see cref="QuicStreamProfile.LegacyV0"/>: in addition to the
@@ -153,6 +170,7 @@ public sealed record ServerQuicStreamConfig
     public bool Equals(ServerQuicStreamConfig? other) =>
         other is not null
         && Profile == other.Profile
+        && TlsBackend == other.TlsBackend
         && TcpFallback == other.TcpFallback
         && string.Equals(Bind, other.Bind, StringComparison.Ordinal)
         && Port == other.Port
@@ -176,6 +194,7 @@ public sealed record ServerQuicStreamConfig
     {
         var hash = new HashCode();
         hash.Add(Profile);
+        hash.Add(TlsBackend);
         hash.Add(TcpFallback);
         hash.Add(Bind, StringComparer.Ordinal);
         hash.Add(Port);

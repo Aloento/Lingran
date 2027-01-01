@@ -900,6 +900,7 @@ internal static class ConfigJsonReader
             return null;
 
         var profile = QuicStreamProfile.LegacyV0;
+        var tlsBackend = QuicStreamTlsBackend.Auto;
         var tcpFallback = false;
         var bind = string.Empty;
         var port = 0;
@@ -928,6 +929,9 @@ internal static class ConfigJsonReader
             {
                 case "profile":
                     profile = ReadQuicStreamProfile(field.Value, field.Path, bag);
+                    break;
+                case "tlsBackend":
+                    tlsBackend = ReadQuicStreamTlsBackend(field.Value, field.Path, bag);
                     break;
                 case "tcpFallback":
                     tcpFallback = ReadBoolean(field.Value, field.Path, bag);
@@ -1001,6 +1005,7 @@ internal static class ConfigJsonReader
         return new ServerQuicStreamConfig
         {
             Profile = profile,
+            TlsBackend = tlsBackend,
             TcpFallback = tcpFallback,
             Bind = bind,
             Port = port,
@@ -1029,6 +1034,7 @@ internal static class ConfigJsonReader
             return null;
 
         var profile = QuicStreamProfile.LegacyV0;
+        var tlsBackend = QuicStreamTlsBackend.Auto;
         var lookProfile = QuicStreamLookProfile.Default;
         var streamReceiveWindowBytes = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
         var streamReceiveBufferBytes = ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
@@ -1049,6 +1055,9 @@ internal static class ConfigJsonReader
             {
                 case "profile":
                     profile = ReadQuicStreamProfile(field.Value, field.Path, bag);
+                    break;
+                case "tlsBackend":
+                    tlsBackend = ReadQuicStreamTlsBackend(field.Value, field.Path, bag);
                     break;
                 case "lookProfile":
                     lookProfile = ReadQuicStreamLookProfile(field.Value, field.Path, bag);
@@ -1102,6 +1111,7 @@ internal static class ConfigJsonReader
         return new ClientQuicStreamConfig
         {
             Profile = profile,
+            TlsBackend = tlsBackend,
             LookProfile = lookProfile,
             StreamReceiveWindowBytes = streamReceiveWindowBytes,
             StreamReceiveBufferBytes = streamReceiveBufferBytes,
@@ -1338,6 +1348,28 @@ internal static class ConfigJsonReader
         {
             bag.Add(ConfigErrorCodes.InvalidEnum, path);
             return QuicStreamProfile.LegacyV0;
+        }
+        return parsed.Value;
+    }
+
+    private static QuicStreamTlsBackend ReadQuicStreamTlsBackend(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return QuicStreamTlsBackend.Auto;
+        }
+        var parsed = value.GetString() switch
+        {
+            "auto" => QuicStreamTlsBackend.Auto,
+            "platform" => QuicStreamTlsBackend.Platform,
+            "portable" => QuicStreamTlsBackend.Portable,
+            _ => (QuicStreamTlsBackend?)null,
+        };
+        if (parsed is null)
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, path);
+            return QuicStreamTlsBackend.Auto;
         }
         return parsed.Value;
     }

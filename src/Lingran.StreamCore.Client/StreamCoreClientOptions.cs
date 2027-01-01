@@ -1,4 +1,5 @@
 using System.Security.Cryptography.X509Certificates;
+using Lingran.StreamCore.Security;
 
 namespace Lingran.StreamCore.Client;
 
@@ -30,7 +31,13 @@ public sealed class StreamCoreClientOptions
     /// protocol defaults (Fate). Set <see cref="ProtocolConfig.RateControlMode"/> explicitly to opt in to Brutal or BBR.</summary>
     public ProtocolConfig? ProtocolConfig { get; init; }
 
-    /// <summary>Validates trust roots, timeouts and the clock.</summary>
+    /// <summary>
+    /// TLS 1.3 backend for every StreamCoreV1 flow. Default <see cref="StreamCoreTlsBackend.Auto"/>: native SslStream
+    /// where the platform supports TLS 1.3, portable pure C# TLS 1.3 on Windows 10. No backend ever negotiates TLS 1.2.
+    /// </summary>
+    public StreamCoreTlsBackend TlsBackend { get; init; } = StreamCoreTlsBackend.Auto;
+
+    /// <summary>Validates trust roots, timeouts, the clock and the TLS backend.</summary>
     public void Validate()
     {
         if (TrustRoots is null || TrustRoots.Count is < 1 or > MaxTrustRoots || TrustRoots.Any(static root => root is null))
@@ -41,6 +48,8 @@ public sealed class StreamCoreClientOptions
             throw new ArgumentOutOfRangeException(nameof(AdmissionTimeout), AdmissionTimeout, "AdmissionTimeout must be positive and at most five minutes.");
         if (TimeProvider is null)
             throw new ArgumentException("A time provider is required.", nameof(TimeProvider));
+        if (!Enum.IsDefined(TlsBackend))
+            throw new ArgumentOutOfRangeException(nameof(TlsBackend), TlsBackend, "TlsBackend must be Auto, Platform or Portable.");
         ProtocolConfig?.Validate();
     }
 }

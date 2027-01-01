@@ -3,20 +3,24 @@ namespace Lingran.StreamCore.Security;
 /// <summary>
 /// Stream handed to SslStream. It links every asynchronous read/write to the session lifetime token and
 /// optionally taps inbound plaintext handshake bytes for classification. It never converts a short read or
-/// short write into EOF, and disposing it does not dispose the carrier-owned inner stream.
+/// short write into EOF. By default disposing it does not dispose the carrier-owned inner stream; the portable
+/// backend passes disposeInnerOnDispose=true so an aborted/canceled handshake or read unblocks by disposing the
+/// transport, matching PortableTls13's ownership rules (successful streams still leave the carrier to the session).
 /// </summary>
 internal sealed class TlsCarrierStream : Stream
 {
     private readonly Stream _inner;
     private readonly CancellationToken _lifetime;
     private readonly TlsFlightObserver? _observer;
+    private readonly bool _disposeInnerOnDispose;
     private int _disposed;
 
-    internal TlsCarrierStream(Stream inner, CancellationToken lifetime, TlsFlightObserver? observer = null)
+    internal TlsCarrierStream(Stream inner, CancellationToken lifetime, TlsFlightObserver? observer = null, bool disposeInnerOnDispose = false)
     {
         _inner = inner;
         _lifetime = lifetime;
         _observer = observer;
+        _disposeInnerOnDispose = disposeInnerOnDispose;
     }
 
     public override bool CanRead => _inner.CanRead;
@@ -93,8 +97,11 @@ internal sealed class TlsCarrierStream : Stream
 
     protected override void Dispose(bool disposing)
     {
-        // The carrier owns the inner stream; only mark this wrapper unusable.
-        if (disposing) Interlocked.Exchange(ref _disposed, 1);
+        if (disposing && Interlocked.Exchange(ref _disposed, 1) == 0 && _disposeInnerOnDispose)
+        {
+            // Abort path: disposing the transport is what unblocks a blocking record-layer read/write.
+            try { _inner.Dispose(); } catch (Exception) { }
+        }
         base.Dispose(disposing);
     }
 

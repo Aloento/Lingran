@@ -5,13 +5,14 @@ using Lingran.Auth;
 namespace Lingran.StreamCore.Security;
 
 /// <summary>
-/// Authenticated TLS 1.3-only StreamCore session. Wraps an established SslStream, exposes synchronized
-/// encrypted stream operations, supports graceful half-close (close_notify plus carrier write completion),
-/// and owns the carrier (and therefore the StreamCore duplex session/transport) for its lifetime.
+/// Authenticated TLS 1.3-only StreamCore session. Wraps an established TLS 1.3 connection from either the native
+/// SslStream backend or the portable Lingran.TlsPortable backend, exposes synchronized encrypted stream operations,
+/// supports graceful half-close (close_notify plus carrier write completion), and owns the carrier (and therefore
+/// the StreamCore duplex session/transport) for its lifetime.
 /// </summary>
 public sealed class StreamCoreTlsSession : IAsyncDisposable, IDisposable
 {
-    private readonly SslStream _sslStream;
+    private readonly StreamCoreTlsTransport _transport;
     private readonly IStreamCoreTlsCarrier _carrier;
     private readonly CancellationTokenSource _lifetimeCts;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
@@ -20,7 +21,7 @@ public sealed class StreamCoreTlsSession : IAsyncDisposable, IDisposable
     private int _tlsShutdown;
 
     internal StreamCoreTlsSession(
-        SslStream sslStream,
+        StreamCoreTlsTransport transport,
         IStreamCoreTlsCarrier carrier,
         CancellationTokenSource lifetimeCts,
         SslProtocols protocol,
@@ -28,7 +29,7 @@ public sealed class StreamCoreTlsSession : IAsyncDisposable, IDisposable
         BearerTokenIdentity? identity,
         bool reportAuthenticationEnabled = false)
     {
-        _sslStream = sslStream;
+        _transport = transport;
         _carrier = carrier;
         _lifetimeCts = lifetimeCts;
         SslProtocol = protocol;
@@ -37,11 +38,16 @@ public sealed class StreamCoreTlsSession : IAsyncDisposable, IDisposable
         ReportAuthenticationEnabled = reportAuthenticationEnabled;
     }
 
-    /// <summary>The authenticated SslStream carrying encrypted application bytes.</summary>
-    public SslStream SslStream => _sslStream;
+    /// <summary>
+    /// The authenticated SslStream carrying encrypted application bytes when the platform backend is active.
+    /// Throws <see cref="NotSupportedException"/> for the portable backend, which is not an SslStream; use
+    /// <see cref="Stream"/> or the session read/write methods instead.
+    /// </summary>
+    public SslStream SslStream => _transport.SslStream
+        ?? throw new NotSupportedException("The portable TLS 1.3 backend does not use SslStream; use Stream or the session read/write methods.");
 
-    /// <summary>The authenticated encrypted byte stream (the underlying SslStream).</summary>
-    public Stream Stream => _sslStream;
+    /// <summary>The authenticated encrypted byte stream (SslStream or PortableTls13Stream, depending on the backend).</summary>
+    public Stream Stream => _transport.Stream;
 
     /// <summary>The TLS protocol negotiated during authentication; always <see cref="SslProtocols.Tls13"/>.</summary>
     public SslProtocols SslProtocol { get; }
@@ -67,7 +73,7 @@ public sealed class StreamCoreTlsSession : IAsyncDisposable, IDisposable
     public ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        return _sslStream.ReadAsync(buffer, cancellationToken);
+        return _transport.Stream.ReadAsync(buffer, cancellationToken);
     }
 
     /// <summary>Writes encrypted application bytes. Writes are serialized and are rejected after CompleteWriting.</summary>
@@ -80,7 +86,7 @@ public sealed class StreamCoreTlsSession : IAsyncDisposable, IDisposable
             ThrowIfDisposed();
             if (Volatile.Read(ref _writeCompleted) != 0)
                 throw new InvalidOperationException("The TLS write side has been completed.");
-            await _sslStream.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+            await _transport.Stream.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -98,7 +104,7 @@ public sealed class StreamCoreTlsSession : IAsyncDisposable, IDisposable
             ThrowIfDisposed();
             if (Volatile.Read(ref _writeCompleted) != 0)
                 return;
-            await _sslStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            await _transport.Stream.FlushAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -125,8 +131,9 @@ public sealed class StreamCoreTlsSession : IAsyncDisposable, IDisposable
                 return;
             if (Volatile.Read(ref _tlsShutdown) == 0)
             {
-                await _sslStream.ShutdownAsync().ConfigureAwait(false);
-                await _sslStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                // Platform: SslStream.ShutdownAsync + FlushAsync. Portable: PortableTls13Stream.ShutdownAsync
+                // sends exactly one close_notify and keeps the record layer readable until peer close_notify.
+                await _transport.ShutdownAsync(cancellationToken).ConfigureAwait(false);
                 Volatile.Write(ref _tlsShutdown, 1);
             }
             await _carrier.CompleteWritingAsync(cancellationToken).ConfigureAwait(false);
@@ -138,26 +145,13 @@ public sealed class StreamCoreTlsSession : IAsyncDisposable, IDisposable
         }
     }
 
-    /// <summary>Idempotently cancels pending operations, disposes the SslStream and disposes the owned carrier.</summary>
+    /// <summary>Idempotently cancels pending operations, disposes the TLS stream and disposes the owned carrier.</summary>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
         _lifetimeCts.Cancel();
-        try
-        {
-            await _sslStream.DisposeAsync().ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-        }
-        try
-        {
-            _sslStream.Dispose();
-        }
-        catch (Exception)
-        {
-        }
+        await _transport.DisposeAsync().ConfigureAwait(false);
         try
         {
             await _carrier.DisposeAsync().ConfigureAwait(false);

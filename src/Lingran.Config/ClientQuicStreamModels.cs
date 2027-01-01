@@ -29,6 +29,13 @@ public sealed record ClientQuicStreamConfig
     /// </remarks>
     public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.LegacyV0;
 
+    /// <summary>
+    /// TLS 1.3 backend for <see cref="QuicStreamProfile.StreamCoreV1"/> only. Omitted means <see cref="QuicStreamTlsBackend.Auto"/>
+    /// (native SslStream where TLS 1.3 is supported, portable pure C# TLS 1.3 on Windows 10). A non-Auto value is rejected
+    /// for every other profile.
+    /// </summary>
+    public QuicStreamTlsBackend TlsBackend { get; init; } = QuicStreamTlsBackend.Auto;
+
     /// <summary>Optional client-only wire-look profile. Omitted in JSON means <see cref="QuicStreamLookProfile.Default"/>; <c>u2Look</c> requires <see cref="QuicStreamProfile.Http3Exit"/>.</summary>
     public QuicStreamLookProfile LookProfile { get; init; } = QuicStreamLookProfile.Default;
 
@@ -86,6 +93,7 @@ public sealed record ClientQuicStreamConfig
     public bool Equals(ClientQuicStreamConfig? other) =>
         other is not null
         && Profile == other.Profile
+        && TlsBackend == other.TlsBackend
         && LookProfile == other.LookProfile
         && StreamReceiveWindowBytes == other.StreamReceiveWindowBytes
         && StreamReceiveBufferBytes == other.StreamReceiveBufferBytes
@@ -102,6 +110,7 @@ public sealed record ClientQuicStreamConfig
     {
         var hash = new HashCode();
         hash.Add(Profile);
+        hash.Add(TlsBackend);
         hash.Add(LookProfile);
         hash.Add(StreamReceiveWindowBytes);
         hash.Add(StreamReceiveBufferBytes);

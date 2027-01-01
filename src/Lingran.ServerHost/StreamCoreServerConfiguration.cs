@@ -3,6 +3,7 @@ using Lingran.Auth;
 using Lingran.Config;
 using Lingran.Exit;
 using Lingran.StreamCore;
+using Lingran.StreamCore.Security;
 
 namespace Lingran.ServerHost;
 
@@ -21,6 +22,7 @@ internal sealed class StreamCoreServerSettings
     internal TimeSpan AdmissionTimeout { get; init; } = TimeSpan.FromSeconds(10);
     internal int StreamBufferSize { get; init; } = 16 * 1024;
     internal ProtocolConfig ProtocolConfig { get; init; } = new();
+    internal StreamCoreTlsBackend TlsBackend { get; init; } = StreamCoreTlsBackend.Auto;
 }
 
 internal sealed record StreamCoreConfiguredSettings(
@@ -60,6 +62,18 @@ internal static class StreamCoreServerConfiguration
             return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.profile",
                 "The StreamCoreV1 server configuration requires quicStream.profile=streamCoreV1.");
         }
+        if (!Enum.IsDefined(configured.TlsBackend))
+        {
+            return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.tlsBackend",
+                "The StreamCoreV1 TLS backend must be auto, platform or portable.");
+        }
+        StreamCoreTlsBackend tlsBackend = configured.TlsBackend switch
+        {
+            QuicStreamTlsBackend.Auto => StreamCoreTlsBackend.Auto,
+            QuicStreamTlsBackend.Platform => StreamCoreTlsBackend.Platform,
+            QuicStreamTlsBackend.Portable => StreamCoreTlsBackend.Portable,
+            _ => throw new InvalidOperationException("Unknown StreamCoreV1 TLS backend."),
+        };
         if (options.AllowTls12Compatibility)
         {
             return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamTls12Conflict, "$.quicStream",
@@ -149,6 +163,7 @@ internal static class StreamCoreServerConfiguration
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
                 Connector = new SocketTcpExitConnector(),
                 ProtocolConfig = protocolConfig,
+                TlsBackend = tlsBackend,
             };
             if (settings.BindAddress.AddressFamily is not (System.Net.Sockets.AddressFamily.InterNetwork or System.Net.Sockets.AddressFamily.InterNetworkV6))
             {
