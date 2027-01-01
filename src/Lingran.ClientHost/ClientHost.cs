@@ -792,6 +792,7 @@ public sealed class ClientHost : IAsyncDisposable
         MaxConnectionsPerSource = _options.MaxConnectionsPerSource,
         HandshakeTimeout = _options.HandshakeTimeout,
         RelayBufferSize = _options.RelayBufferSize,
+        AcceptedSocketBufferBytes = _options.RelaySocketBufferBytes,
     };
 
     private async Task CleanupDirectExitsAsync()

@@ -51,6 +51,17 @@ public sealed class StreamCoreClientHostComposerTests
     }
 
     [Fact]
+    public void Relay_socket_buffer_option_is_optional_and_bounded()
+    {
+        var defaults = new ClientHostOptions();
+        defaults.Validate();
+        Assert.Equal(0, defaults.RelaySocketBufferBytes);
+        new ClientHostOptions { RelaySocketBufferBytes = 128 << 10 }.Validate();
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelaySocketBufferBytes = 1024 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ClientHostOptions { RelaySocketBufferBytes = (16 << 20) + 1 }.Validate());
+    }
+
+    [Fact]
     public async Task Composer_binds_streamcore_exit_and_same_credential_seam_per_node_without_network_io()
     {
         using X509Certificate2 root = CreateTrustRoot();
