@@ -19,6 +19,7 @@ public static class Program
             {
                 "sim" => RunSimulation(rest),
                 "loopback" => await RunLoopbackAsync(rest).ConfigureAwait(false),
+                "windivert" => await WindivertExperiment.RunAsync(rest).ConfigureAwait(false),
                 "help" or "--help" or "-h" => Help(),
                 _ => Unknown(command),
             };
@@ -38,6 +39,10 @@ public static class Program
         Console.WriteLine("  loopback [--serve] [--port n] [--loss percent] [--delay ms] [--jitter ms]");
         Console.WriteLine("      [--algo cubic|reno] [--cert-dir dir] [--body bytes] [--seed n]");
         Console.WriteLine("      Default mode runs curl.exe/TLS/HTTP self-tests through the loopback shim; --serve keeps it running.");
+        Console.WriteLine("  windivert --dll-dir dir [--port n] [--body bytes] [--algo cubic|reno] [--serve]");
+        Console.WriteLine("      Verifies an operator-supplied official WinDivert 2.2.2 x64 directory, installs a narrow capture");
+        Console.WriteLine("      filter for the prototype port and runs a transparent FastTCP relay before curl.exe HTTP probes.");
+        Console.WriteLine("      Requires an elevated Administrator token; non-elevated runs fail closed with the Win32 error.");
         return 0;
     }
 
@@ -301,9 +306,9 @@ public static class Program
         return (newline >= 0 ? text[..newline] : text).Trim();
     }
 
-    private sealed record ProcessResult(int ExitCode, string StdOut, string StdErr);
+    internal sealed record ProcessResult(int ExitCode, string StdOut, string StdErr);
 
-    private static ProcessResult RunProcess(string fileName, IReadOnlyList<string> arguments, int timeoutMs)
+    internal static ProcessResult RunProcess(string fileName, IReadOnlyList<string> arguments, int timeoutMs)
     {
         ProcessStartInfo startInfo = new()
         {

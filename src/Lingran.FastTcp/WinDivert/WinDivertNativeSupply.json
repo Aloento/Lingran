@@ -1,0 +1,33 @@
+{
+  "component": "WinDivert (official WinDivert-2.2.2-A.zip x64 directory)",
+  "version": "2.2.2",
+  "releaseDate": "2022-09-21",
+  "officialSource": "https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip",
+  "upstream": "https://github.com/basil00/WinDivert",
+  "downloadVerified": {
+    "date": "2027-01-01",
+    "archiveSha256": "63CB41763BB4B20F600B6DE04E991A9C2BE73279E317D4D82F237B150C5F3F15",
+    "archiveBytes": 405137,
+    "extractedX64WinDivertDllSha256": "C1E060EE19444A259B2162F8AF0F3FE8C4428A1C6F694DCE20DE194AC8D7D9A2",
+    "extractedX64WinDivert64SysSha256": "8DA085332782708D8767BCACE5327A6EC7283C17CFB85E40B03CD2323A90DDC2",
+    "driverAuthenticode": "Valid",
+    "driverSignerSubject": "CN=成都密思听科技有限公司, O=成都密思听科技有限公司, S=四川省, C=CN, SERIALNUMBER=91510107MA7E8Y2876",
+    "note": "Hashes and signature were verified on the ignored tmp extraction on this host; binaries are not committed or packaged."
+  },
+  "license": {
+    "upstreamOption": "LGPL-3.0-only OR GPL-2.0-only",
+    "selectedForPrototype": "LGPL-3.0-only",
+    "obligations": [
+      "Use only as a dynamically linked, separate native library loaded from an operator-supplied directory. Do not statically link, copy, or commit upstream binaries or source.",
+      "For any distribution, ship the LGPLv3/GPLv2 license texts and notices, provide corresponding source (including modifications, none here) or a written offer, and do not restrict reverse engineering of the library.",
+      "The GPLv2 option is not selected for this prototype."
+    ]
+  },
+  "nuget": {
+    "officialPackage": null,
+    "thirdPartyFound": "Native.WinDivert 2.2.2 (author gdlol, github.com/gdlol/Native.WinDivert) repackages binaries; not used because it is not the official upstream supply."
+  },
+  "vendored": false,
+  "releaseApproved": false,
+  "releaseGate": "Experimental prototype only. Product distribution requires legal/license review and a signed release decision for the LGPLv3 driver and DLL; until then operators supply the official archive outside the repository."
+}
