@@ -33,7 +33,8 @@ public static class FakeTcpAppearancePublicProfile
         int maxCoverSessions = 64,
         int maxPendingPerIp = 8,
         TimeSpan? pendingFlowTimeout = null,
-        TimeSpan? coverProxyIdleTimeout = null)
+        TimeSpan? coverProxyIdleTimeout = null,
+        FakeTcpBootstrapTokenAuthority? bootstrapTokens = null)
     {
         ArgumentNullException.ThrowIfNull(listenEndPoint);
         ArgumentNullException.ThrowIfNull(admissionKey);
@@ -60,6 +61,7 @@ public static class FakeTcpAppearancePublicProfile
             MaxPendingPerIp = maxPendingPerIp,
             PendingFlowTimeout = pendingFlowTimeout ?? TimeSpan.FromSeconds(15),
             CoverProxyIdleTimeout = coverProxyIdleTimeout ?? TimeSpan.FromSeconds(30),
+            BootstrapTokens = bootstrapTokens,
         };
         options.Validate();
         return options;
@@ -74,9 +76,10 @@ public static class FakeTcpAppearancePublicProfile
         int mtuBytes = FakeTcpTlsRecordLook.StandardMtuBytes,
         bool enableTcpTimestamps = false,
         IReadOnlySet<int>? allowedDestinationPorts = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        FakeTcpBootstrapTokenAuthority? bootstrapTokens = null)
         => CreateServerOptions(listenEndPoint, admissionKey, new TcpFakeTcpCoverBackend(coverHost, coverPort), osTemplate,
-            mtuBytes, enableTcpTimestamps, allowedDestinationPorts, timeProvider);
+            mtuBytes, enableTcpTimestamps, allowedDestinationPorts, timeProvider, bootstrapTokens: bootstrapTokens);
 
     public static FakeTcpAppearanceClientOptions CreateClientOptions(
         IPAddress localAddress,
@@ -85,7 +88,8 @@ public static class FakeTcpAppearancePublicProfile
         FakeTcpAppearanceOsTemplate? osTemplate = null,
         int mtuBytes = FakeTcpTlsRecordLook.StandardMtuBytes,
         bool enableTcpTimestamps = false,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        string? bootstrapToken = null)
     {
         ArgumentNullException.ThrowIfNull(localAddress);
         ArgumentNullException.ThrowIfNull(serverEndPoint);
@@ -102,6 +106,7 @@ public static class FakeTcpAppearancePublicProfile
             MtuBytes = mtuBytes,
             EnableTcpTimestamps = enableTcpTimestamps,
             TimeProvider = timeProvider ?? TimeProvider.System,
+            BootstrapToken = bootstrapToken,
         };
         options.Validate();
         return options;

@@ -49,6 +49,11 @@ public sealed class FakeTcpAppearanceServerOptions
     public bool RequireRealCoverBackend { get; init; }
     /// <summary>Idle lifetime of an active cover-backend proxy flow before it is aborted (1..600 s).</summary>
     public TimeSpan CoverProxyIdleTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    /// <summary>Optional short-lived bootstrap token authority. When set, the first record-look payload of a flow
+    /// must be a <see cref="FakeTcpBootstrapWire"/> frame carrying a token bound to the client IP and destination
+    /// port. Only a redeemed flow may promote its next record into a StreamCore session; every other flow is
+    /// handed byte-for-byte to the configured cover backend.</summary>
+    public FakeTcpBootstrapTokenAuthority? BootstrapTokens { get; init; }
 
     /// <summary>Builds a StreamCore protocol config sized for this endpoint's record-look geometry (symbol 1408, or 1396 with TCP timestamps, at MTU 1500).</summary>
     public ProtocolConfig CreateSessionProtocolConfig(Func<int, ProtocolConfig> build)
@@ -90,6 +95,8 @@ public sealed class FakeTcpAppearanceServerOptions
             throw new ArgumentException("RequireRealCoverBackend requires a real CoverBackend; the static HTTP cover fallback is not permitted in the public deployment profile.", nameof(CoverBackend));
         if (RequireRealCoverBackend && RequireAdmission)
             throw new ArgumentException("The public real-cover profile cannot enable the legacy SYN-token admission path.", nameof(RequireAdmission));
+        if (BootstrapTokens is not null && RequireAdmission)
+            throw new ArgumentException("BootstrapTokens cannot be combined with the legacy SYN-token admission path.", nameof(BootstrapTokens));
         if (MtuBytes is < 576 or > 65535) throw new ArgumentOutOfRangeException(nameof(MtuBytes));
     }
 }
@@ -144,6 +151,11 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
         public required uint PeerTimestamp;
         public required long LastActivityUtcTicks;
         public bool CoverClassified;
+        /// <summary>Next expected TCP data sequence in the bootstrap-pending state.</summary>
+        public uint NextClientSequence;
+        public bool TokenAccepted;
+        /// <summary>The accepted token's original wire record, retained so a non-StreamCore follow-up can be replayed to cover.</summary>
+        public byte[]? AcceptedTokenWire;
     }
 
     private sealed class CoverProxySession
@@ -211,6 +223,7 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
     private long _synReceived, _rejectedSyns, _acceptedSessions, _coverHandshakes, _coverResponses, _invalidPackets, _ignoredPackets, _dataPackets, _resets, _fins, _pendingLimitDrops;
     private long _replayedSyns, _coverEvictions, _coverBadRequests, _coverMethodNotAllowed, _coverProtocolResets, _unknownResets;
     private long _expiredPendingFlows, _perIpLimitDrops;
+    private long _bootstrapTokensAccepted, _bootstrapTokenRejections;
     private long _coverBackendConnections, _coverBackendFailures, _coverBackendResponses, _expiredCoverProxies;
     private int _disposed;
     private FakeTcpAppearanceDataInterceptor? _dataPacketInterceptor;
@@ -304,6 +317,8 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
     public long ReplayedSyns => Interlocked.Read(ref _replayedSyns);
     public long ExpiredPendingFlows => Interlocked.Read(ref _expiredPendingFlows);
     public long PerIpLimitDrops => Interlocked.Read(ref _perIpLimitDrops);
+    public long BootstrapTokensAccepted => Interlocked.Read(ref _bootstrapTokensAccepted);
+    public long BootstrapTokenRejections => Interlocked.Read(ref _bootstrapTokenRejections);
     public long CoverBackendConnections => Interlocked.Read(ref _coverBackendConnections);
     public long CoverBackendFailures => Interlocked.Read(ref _coverBackendFailures);
     public long CoverBackendResponses => Interlocked.Read(ref _coverBackendResponses);
@@ -550,10 +565,24 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
                 ServerTimestamp = serverTs,
                 PeerTimestamp = packet.TimestampValue ?? 0,
                 LastActivityUtcTicks = _options.TimeProvider.GetUtcNow().UtcTicks,
+                NextClientSequence = unchecked(packet.SequenceNumber + 1),
             };
             if (_options.RequireAdmission) Interlocked.Increment(ref _coverHandshakes);
             SafeSend(synAck);
         }
+    }
+
+    private void SendBootstrapAck(PendingEntry pending, FlowKey key, ParsedPacket packet, IPEndPoint remote, uint acknowledgment)
+    {
+        byte[] options = [];
+        if (pending.Timestamps)
+        {
+            pending.ServerTimestamp = unchecked(pending.ServerTimestamp + 1);
+            options = FakeTcpAppearanceCodec.BuildTimestampOptions(pending.ServerTimestamp, packet.TimestampValue ?? pending.PeerTimestamp);
+        }
+        byte[] ack = FakeTcpAppearanceCodec.BuildPacket(LocalEndPointFor(key), remote, unchecked(pending.ServerIsn + 1), acknowledgment,
+            FastTcpFlags.Ack, default, _profile.ServerWindow, options);
+        SafeSend(ack);
     }
 
     private void PruneExpiredPendingLocked()
@@ -617,41 +646,95 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
             byte[]? lookKey = _options.EnableTlsRecordLook && _options.AdmissionKey is not null
                 ? FakeTcpTlsRecordLook.DeriveFlowMaskKey(_options.AdmissionKey, pending.ClientIsn, pending.ServerIsn, remote, LocalEndPointFor(key))
                 : null;
-            bool looksLikeSession = false;
+            byte[]? rented = null;
+            ReadOnlySpan<byte> inner = packet.Payload.Span;
             if (lookKey is not null)
             {
-                byte[] rented = ArrayPool<byte>.Shared.Rent(packet.Payload.Length);
-                try
+                rented = ArrayPool<byte>.Shared.Rent(packet.Payload.Length);
+                inner = FakeTcpTlsRecordLook.TryDecodeInto(packet.Payload.Span, lookKey, rented, out int decodedLength, out _)
+                    ? rented.AsSpan(0, decodedLength)
+                    : default;
+            }
+            try
+            {
+                bool looksLikeSession = LooksLikeStreamCore(inner);
+                if (_options.BootstrapTokens is { } authority)
                 {
-                    looksLikeSession = FakeTcpTlsRecordLook.TryDecodeInto(packet.Payload.Span, lookKey, rented, out int decodedLength, out _)
-                        && LooksLikeStreamCore(rented.AsSpan(0, decodedLength));
+                    if (pending.TokenAccepted)
+                    {
+                        if (packet.SequenceNumber != pending.NextClientSequence)
+                        {
+                            if (unchecked((int)(packet.SequenceNumber - pending.NextClientSequence)) < 0)
+                                SendBootstrapAck(pending, key, packet, remote, unchecked(packet.SequenceNumber + (uint)packet.Payload.Length));
+                            return;
+                        }
+                        if (looksLikeSession)
+                        {
+                            pending.TokenAccepted = false;
+                            pending.AcceptedTokenWire = null;
+                            PromotePendingToSession(pending, key, packet, remote);
+                            return;
+                        }
+                        // The token was genuine but the authenticated follow-up is not StreamCore. Preserve the
+                        // complete client byte stream (including the consumed token record) for the cover backend.
+                        pending.TokenAccepted = false;
+                        byte[]? prefix = pending.AcceptedTokenWire;
+                        pending.AcceptedTokenWire = null;
+                        if (_options.EnableCover)
+                        {
+                            if (!pending.CoverClassified)
+                            {
+                                pending.CoverClassified = true;
+                                Interlocked.Increment(ref _coverHandshakes);
+                            }
+                            if (_options.CoverBackend is not null) StartCoverBackendProxy(pending, key, packet, remote, prefix);
+                            else SendCoverReset(pending, key, packet, remote);
+                        }
+                        else
+                        {
+                            SendCoverReset(pending, key, packet, remote);
+                        }
+                        return;
+                    }
+                    if (FakeTcpBootstrapWire.TryParse(inner, out string bootstrapToken))
+                    {
+                        if (authority.Redeem(bootstrapToken, remote.Address, LocalEndPointFor(key).Port) == FakeTcpBootstrapTokenRedeemStatus.Redeemed)
+                        {
+                            pending.TokenAccepted = true;
+                            pending.NextClientSequence = unchecked(packet.SequenceNumber + (uint)packet.Payload.Length);
+                            pending.AcceptedTokenWire = packet.Payload.ToArray();
+                            Interlocked.Increment(ref _bootstrapTokensAccepted);
+                            SendBootstrapAck(pending, key, packet, remote, pending.NextClientSequence);
+                            return;
+                        }
+                        Interlocked.Increment(ref _bootstrapTokenRejections);
+                    }
                 }
-                finally { ArrayPool<byte>.Shared.Return(rented); }
-            }
-            else
-            {
-                looksLikeSession = LooksLikeStreamCore(packet.Payload.Span);
-            }
-            if (looksLikeSession)
-            {
-                PromotePendingToSession(pending, key, packet, remote);
+                else if (looksLikeSession)
+                {
+                    PromotePendingToSession(pending, key, packet, remote);
+                    return;
+                }
+                if (_options.EnableCover)
+                {
+                    if (!pending.CoverClassified)
+                    {
+                        pending.CoverClassified = true;
+                        Interlocked.Increment(ref _coverHandshakes);
+                    }
+                    if (_options.CoverBackend is not null) StartCoverBackendProxy(pending, key, packet, remote);
+                    else HandleCoverData(pending, key, packet, remote);
+                }
+                else
+                {
+                    SendCoverReset(pending, key, packet, remote);
+                }
                 return;
             }
-            if (_options.EnableCover)
+            finally
             {
-                if (!pending.CoverClassified)
-                {
-                    pending.CoverClassified = true;
-                    Interlocked.Increment(ref _coverHandshakes);
-                }
-                if (_options.CoverBackend is not null) StartCoverBackendProxy(pending, key, packet, remote);
-                else HandleCoverData(pending, key, packet, remote);
+                if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
             }
-            else
-            {
-                SendCoverReset(pending, key, packet, remote);
-            }
-            return;
         }
         if (_options.EnableCover)
         {
@@ -686,7 +769,7 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
         return expired;
     }
 
-    private void StartCoverBackendProxy(PendingEntry pending, FlowKey key, ParsedPacket packet, IPEndPoint remote)
+    private void StartCoverBackendProxy(PendingEntry pending, FlowKey key, ParsedPacket packet, IPEndPoint remote, byte[]? replayPrefix = null)
     {
         var proxy = new CoverProxySession
         {
@@ -712,7 +795,16 @@ public sealed class FakeTcpAppearanceServer : IAsyncDisposable
         }
         proxy.RunTask = Task.Run(() => RunCoverProxyAsync(proxy));
         // Feed the first segment through the same ordered byte-stream path as every later segment.
-        HandleCoverProxyPacket(proxy, key, packet, remote);
+        ParsedPacket initialPacket = packet;
+        if (replayPrefix is not null)
+        {
+            byte[] combined = new byte[replayPrefix.Length + packet.Payload.Length];
+            replayPrefix.CopyTo(combined, 0);
+            packet.Payload.Span.CopyTo(combined.AsSpan(replayPrefix.Length));
+            initialPacket.Payload = combined;
+            initialPacket.SequenceNumber = unchecked(packet.SequenceNumber - (uint)replayPrefix.Length);
+        }
+        HandleCoverProxyPacket(proxy, key, initialPacket, remote);
     }
 
     private async Task RunCoverProxyAsync(CoverProxySession proxy)
