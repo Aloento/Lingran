@@ -20,9 +20,11 @@ internal static class NativeOpenSsl
     internal const string SslLibrary = "lingran-openssl-ssl";
     internal const string CryptoLibrary = "lingran-openssl-crypto";
     internal const int Tls13Version = 0x0304;
-    // OpenSSL 3.x ssl.h option bits. KTLS is opt-in per process through LINGRAN_T1_KTLS=1.
+    // OpenSSL option bits. NO_TICKET and NO_RENEGOTIATION kept their numeric values in 3.5, but 3.5
+    // switched options to SSL_OP_BIT(n): SSL_OP_ENABLE_KTLS moved from 0x8000 (pre-3.5) to 1<<3 = 0x8.
     internal const ulong SslOpNoTicket = 0x00004000UL;
-    internal const ulong SslOpEnableKtls = 0x00008000UL;
+    internal const ulong SslOpEnableKtlsLegacy = 0x00008000UL;
+    internal const ulong SslOpEnableKtls35 = 0x00000008UL;
     internal const ulong SslOpNoRenegotiation = 0x40000000UL;
     private const int BioNoClose = 0;
     private const int SslVerifyNone = 0;
@@ -124,6 +126,13 @@ internal static class NativeOpenSsl
             return false;
         }
         return true;
+    }
+
+    internal static ulong KtlsOptionMask()
+    {
+        // OPENSSL_VERSION_NUMBER style value: 3.5.x is >= 0x30500000; older 3.x used 0x00008000.
+        ulong version = OpenSSL_version_num();
+        return version >= 0x30500000UL ? SslOpEnableKtls35 : SslOpEnableKtlsLegacy;
     }
 
     internal static bool TryGetKtlsState(IntPtr socketHandle, out bool tx, out bool rx)
@@ -266,7 +275,7 @@ internal static class NativeOpenSsl
     [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern ulong ERR_get_error();
     [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern void ERR_error_string_n(ulong code, byte[] buffer, nuint length);
     [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr OpenSSL_version(int type);
-    [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr OpenSSL_version_num();
+    [DllImport(CryptoLibrary, CallingConvention = CallingConvention.Cdecl)] internal static extern ulong OpenSSL_version_num();
     [DllImport("libc", SetLastError = true)] private static extern int getsockopt(int socket, int level, int option, byte[] value, ref uint length);
 }
 
@@ -281,6 +290,8 @@ internal sealed class NativeOpenSslTlsStream : Stream
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly bool _ktls;
     private readonly bool _isServer;
+    private int _ktlsTxLogged;
+    private int _ktlsRxLogged;
 
     private NativeOpenSslTlsStream(Stream transport, Socket socket, IntPtr ctx, IntPtr ssl, bool ktls, bool isServer)
     {
@@ -306,8 +317,10 @@ internal sealed class NativeOpenSslTlsStream : Stream
             if (NativeOpenSsl.SSL_CTX_ctrl(ctx, 123, NativeOpenSsl.Tls13Version, IntPtr.Zero) != 1
                 || NativeOpenSsl.SSL_CTX_ctrl(ctx, 124, NativeOpenSsl.Tls13Version, IntPtr.Zero) != 1)
                 throw new TlsTcpAuthenticationException("tls.version_rejected", "OpenSSL could not restrict the handshake to TLS 1.3.");
-            ulong options = NativeOpenSsl.SslOpNoTicket | NativeOpenSsl.SslOpNoRenegotiation | (ktls ? NativeOpenSsl.SslOpEnableKtls : 0UL);
-            NativeOpenSsl.SSL_CTX_set_options(ctx, options);
+            ulong ktlsOption = ktls ? NativeOpenSsl.KtlsOptionMask() : 0UL;
+            ulong options = NativeOpenSsl.SslOpNoTicket | NativeOpenSsl.SslOpNoRenegotiation | ktlsOption;
+            ulong applied = NativeOpenSsl.SSL_CTX_set_options(ctx, options);
+            if (ktls) NativeOpenSsl.Debug("ktls option_bit=0x" + ktlsOption.ToString("x") + " applied_options=0x" + applied.ToString("x"));
             if (NativeOpenSsl.SSL_CTX_set_max_early_data(ctx, 0) != 1)
                 throw new TlsTcpAuthenticationException("tls.handshake_failed", "OpenSSL could not disable early data.");
             NativeOpenSsl.SSL_CTX_set_verify(ctx, 0, IntPtr.Zero);
@@ -527,6 +540,11 @@ internal sealed class NativeOpenSslTlsStream : Stream
             if (result > 0)
             {
                 if (!ReferenceEquals(scratch, buffer)) Buffer.BlockCopy(scratch, 0, buffer, offset, result);
+                if (_ktls && Interlocked.Exchange(ref _ktlsRxLogged, 1) == 0)
+                {
+                    NativeOpenSsl.TryGetKtlsState(_socket.Handle, out bool tx, out bool rx);
+                    NativeOpenSsl.Debug("ktls state after first read: tx=" + (tx ? 1 : 0) + " rx=" + (rx ? 1 : 0));
+                }
                 return result;
             }
             int error = NativeOpenSsl.SSL_get_error(_ssl, result);
@@ -594,7 +612,16 @@ internal sealed class NativeOpenSslTlsStream : Stream
             byte[] scratch = offset + written == 0 && chunk == buffer.Length ? buffer : new byte[chunk];
             if (!ReferenceEquals(scratch, buffer)) Buffer.BlockCopy(buffer, offset + written, scratch, 0, chunk);
             int result = NativeOpenSsl.SSL_write(_ssl, scratch, chunk);
-            if (result > 0) { written += result; continue; }
+            if (result > 0)
+            {
+                written += result;
+                if (_ktls && Interlocked.Exchange(ref _ktlsTxLogged, 1) == 0)
+                {
+                    NativeOpenSsl.TryGetKtlsState(_socket.Handle, out bool tx, out bool rx);
+                    NativeOpenSsl.Debug("ktls state after first write: tx=" + (tx ? 1 : 0) + " rx=" + (rx ? 1 : 0));
+                }
+                continue;
+            }
             int error = NativeOpenSsl.SSL_get_error(_ssl, result);
             if (error is 2 or 3) continue;
             NativeOpenSsl.Debug("write error server=" + _isServer + " result=" + result + " ssl_error=" + error + " queue=" + NativeOpenSsl.LastError());
