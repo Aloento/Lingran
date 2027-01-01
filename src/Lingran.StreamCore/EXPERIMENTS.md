@@ -126,3 +126,43 @@ used as A1, Tsubasa or Hysteria2 evidence. The probe binary was removed after me
 reproduce the unit/shared-socket tests.
 
 No A1, host-path or shaped-network value is claimed until this sheet is filled from archived logs.
+
+## Local weak-network harness and next experiments (non-A1, executed locally)
+
+A clean-room in-process shaper now exists at `tests/Lingran.StreamCore.Bench/WeakNetBench.cs` and drives the real
+public `StreamCoreDuplexSession`/`StreamCoreStream` path. It has been executed only on Windows .NET 11.0.1 for local
+regression/tuning (see [RATECONTROL.md](RATECONTROL.md)); it is not A1, Tsubasa or Hysteria2 evidence and fills no
+cell in the run sheet above.
+
+- Local command: `dotnet tests/Lingran.StreamCore.Bench/bin/Release/net11.0/Lingran.StreamCore.Bench.dll --weaknet
+  --mode fate|brutal|bbr --link-mbps 100 --rate-mbps 100 --rtt-ms <ms> --loss-pct <pct> --bytes-mib 32 --warmup-mib 8
+  --runs 5 --timeout-seconds 20 --batch-io auto --json tmp/<label>.json`.
+- The harness applies deterministic random loss, RTT/2 delay, serialization at the configured link rate, a bounded
+  queue (default 1024 KiB) and SHA-256 verification. It exercises managed in-process transport; Linux
+  sendmmsg/recvmmsg and the TLS 1.3/TS1Q/SOCKS5/TcpExit product path must be run separately on A1.
+- Metrics exported per repetition: exact bytes/SHA, steady and submit-window goodput, p50/p95/max chunk latency,
+  process CPU-s/GiB, allocation bytes/GiB, pacing/delivery/partial state, FEC recovered blocks, parity rows, queue
+  drops, random loss. CPU/alloc are process-wide including client, server, shaper and hashing; they are not
+  single-process FairBench CPU counters. The submit-window goodput is FairBench-style and includes warm-up backlog;
+  steady goodput is the local tuning metric.
+
+### Next single-variable groups (must be run at a frozen commit)
+
+1. **Loss sweep at fixed RTT 120 ms**: StreamCoreV1 `fate`, `brutal` (rate 100 Mbps), `bbr` (margin 0.04) at
+   forward loss 0/5/10/20/40%, RTT 120 ms, link 100 Mbps, 1 GiB app bytes, 3 local screening reps then 5 A1 reps;
+   Hysteria2 and pinned Tsubasa in the same order/alternation with stock congestion control. Measure app goodput
+   (median/p95), CPU-s/GB (client+server or cgroup), L3 wire/app (both directions from interface counters), p95
+   64-KiB-chunk delivery latency, completion/close correctness, FEC/repair overhead. This is the next decisive group
+   for high-loss robustness (Fate vs BBR at 20-40%); no values are pre-filled.
+2. **RTT sweep at 0% loss**: RTT 20/120/200 ms, same three modes, 1 GiB, 0% loss, 5 reps; measure the same
+   metrics. At 200 ms, watch whether BBR's 200-500 ms delivery window and one-round probe remain bounded; expect
+   Brutal to hold its configured rate and Fate/BBR to adapt. Also record CPU-s/GB to check the high CPU seen in the
+   in-process harness is not a product-stack regression.
+3. **Product-stack confirmation on A1 Linux**: after freezing this branch, run TLS 1.3/TS1Q/SOCKS5/TcpExit
+   streamCoreV1 end-to-end at loss 0 and 5% with both `EnableLinuxBatchIo=true` (expected real Linux batch counters)
+   and managed (`--batch-io off` equivalent) using the same payload generator and CLI/ServerHost config, 5 reps,
+   plus tc netem qdisc dump and wire counters. This is required before claiming the gate against Hysteria2 (UDP)
+   and VLESS/REALITY (TCP); Tsubasa is best-effort comparison only per lead direction.
+4. **Local pre-screen before A1**: repeat the 100 Mbps/20 ms loss 0 and 5% cells with 5 runs each for all three
+   modes and record steady/submit goodput, CPU-s/GiB, p95, queue drops, FEC parity; keep JSON outside git. No
+   upstream results may be filled into this file until corresponding A1 logs exist at the frozen SHA.

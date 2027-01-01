@@ -3,19 +3,21 @@
 Status: clean-room C# StreamCore wire v2 engine integrated with the independent QA, shared-UDP carrier, TLS 1.3/TS1Q
 security layer and the `streamCoreV1` Config/CLI/ServerHost profiles (ALPN `ts1-streamcore/1`). This slice makes
 **no** A1 or public network performance claim. All measurements in this README are local loopback on the
-development host unless explicitly labelled non-A1. The next comparison experiments are specified in
-[EXPERIMENTS.md](EXPERIMENTS.md).
+development host unless explicitly labelled non-A1. Rate-control modes, CLI/ServerHost opt-ins, local weak-network
+results and their limits are documented in [RATECONTROL.md](RATECONTROL.md); the next comparison experiments are
+specified in [EXPERIMENTS.md](EXPERIMENTS.md).
 
 ## Layout
 
 - `src/Lingran.StreamCore` — protocol config, wire v2 codec, GF(256)/Cauchy FEC block, adaptive rate + parity
-  controller (`FateRateController`), paced sender, receiver, lazy bounded byte rings, cookie handshake, full-duplex
-  session and `StreamCoreStream : Stream`.
+  controller (`FateRateController`, plus opt-in clean-room `BrutalRateController` and `BbrRateController` selected by
+  `RateControlMode`), paced sender, receiver, lazy bounded byte rings, cookie handshake, full-duplex session and
+  `StreamCoreStream : Stream`.
 - `src/Lingran.StreamCore.Carrier` — single-socket shared UDP listener, endpoint+SessionId demux, per-session
   bounded datagram transports and handshake processor adapter.
 - `src/Lingran.StreamCore.Security` — TLS 1.3-only/ALPN `ts1-streamcore/1` layer with explicit roots/EKU/hostname
   validation and in-TLS TS1Q bearer admission; see its own README for scope and tests.
-- `tests/Lingran.StreamCore.Tests` — engine unit/loopback/G5-equivalence tests (60, including Linux batch/managed IO-mode cases, bounded batch-retry state-machine tests, forced close-timeout path plus pending ReadAsync/WriteAsync waiter unblocking, REPORT HMAC authentication, SIMD FEC recovery reuse, canonical plan-cache reuse, `LoadPending` block-seal equivalence, bounded `OwnFecBlock` pooling and synchronous-send transport fast-path regressions).
+- `tests/Lingran.StreamCore.Tests` — engine unit/loopback/G5-equivalence/rate-control tests (81 at this branch, including 21 rate-control/weaknet regression tests plus Linux batch/managed IO-mode cases, bounded batch-retry state-machine tests, forced close-timeout path plus pending ReadAsync/WriteAsync waiter unblocking, REPORT HMAC authentication, SIMD FEC recovery reuse, canonical plan-cache reuse, `LoadPending` block-seal equivalence, bounded `OwnFecBlock` pooling and synchronous-send transport fast-path regressions).
 - `tests/Lingran.StreamCore.Blackbox.Tests` — independent black-box/adversarial QA (32) with `run-qa.ps1`.
 - `tests/Lingran.StreamCore.Carrier.Tests` — carrier tests (46, including the real shared-socket `StreamCoreUdpServer` ↔ `StreamCoreDuplexSession` loopback, bounded per-session outbound queue unit tests for control priority/backpressure/cancellation/close/failure accounting, and a four-session real shared-socket echo test with exact counter conservation).
 - `tests/Lingran.StreamCore.Security.Tests` — security tests (84).

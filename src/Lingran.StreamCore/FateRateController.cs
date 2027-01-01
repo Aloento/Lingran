@@ -15,7 +15,7 @@ internal enum RateControlState
 /// random loss and compensated by 1/(1-lowLoss); loss that rises with offered rate is treated as congestion and not
 /// compensated. RTT inflation exits Startup and ends a Probe early. One short Probe refreshes the bandwidth filter.
 /// </summary>
-internal sealed class FateRateController
+internal sealed class FateRateController : IRateController
 {
     private readonly ProtocolConfig _cfg;
     private readonly long _roundUs;
@@ -72,6 +72,17 @@ internal sealed class FateRateController
     private long _latestRttUs;
     private double _srttUs;
     private bool _hasRtt;
+    private long _minSrttUs = long.MaxValue;
+    private long _lastSeenNowUs;
+    private long _lastCongestionUs = long.MinValue / 2;
+    private long _lossIgnoreUntilUs;
+    private double _bestDeliveredBps;
+    private const int HistoryCapacity = 512;
+    private readonly long[] _historyTimes = new long[HistoryCapacity];
+    private readonly uint[] _historyPackets = new uint[HistoryCapacity];
+    private int _historyHead;
+    private int _historyCount;
+    private long _lastFilterSampleUs = -1;
 
     public FateRateController(ProtocolConfig config, bool fixedMode = false, double fixedRateBps = 0.0)
     {
@@ -134,21 +145,81 @@ internal sealed class FateRateController
     public double StartupFreshDeliveredMaxBps => _startupFreshDeliveredMaxBps;
     public bool HasRtt => _hasRtt;
 
-    public void OnBandwidthSample(long nowUs, double bitsPerSecond)
+    /// <summary>Per-report delta samples are intentionally ignored. Report-timer bunching and Startup bursts make
+    /// them exceed the physical link by a large factor, which used to make Startup overshoot repeatedly. The
+    /// authoritative delivery signal is the cumulative receiver counter consumed by <see cref="OnDeliveryCounters"/>.</summary>
+    public void OnBandwidthSample(long nowUs, double bitsPerSecond) { }
+
+    public void OnDeliveryCounters(long nowUs, uint receivedPackets)
     {
-        if (!(bitsPerSecond > 0) || double.IsNaN(bitsPerSecond) || double.IsInfinity(bitsPerSecond)) return;
+        _lastSeenNowUs = nowUs;
+        // Samples taken while draining describe the pre-drain queue, not sustainable path capacity.
+        if (State == RateControlState.Drain) return;
+        if (_historyCount > 0)
+        {
+            uint lastPackets = _historyPackets[(_historyHead + _historyCount - 1) % HistoryCapacity];
+            if (receivedPackets < lastPackets)
+            {
+                _historyHead = 0;
+                _historyCount = 0;
+            }
+        }
+        if (_historyCount == HistoryCapacity)
+        {
+            _historyHead = (_historyHead + 1) % HistoryCapacity;
+            _historyCount--;
+        }
+        int tail = (_historyHead + _historyCount) % HistoryCapacity;
+        _historyTimes[tail] = nowUs;
+        _historyPackets[tail] = receivedPackets;
+        _historyCount++;
+        long windowUs = Math.Clamp(_hasRtt ? (long)(_srttUs * 2.0) : 200_000L, 200_000L, 500_000L);
+        uint chosenPackets = 0;
+        long chosenTime = 0;
+        bool found = false;
+        for (int i = 0; i < _historyCount; i++)
+        {
+            int idx = (_historyHead + i) % HistoryCapacity;
+            if (nowUs - _historyTimes[idx] >= windowUs)
+            {
+                chosenTime = _historyTimes[idx];
+                chosenPackets = _historyPackets[idx];
+                found = true;
+            }
+        }
+        if (!found)
+        {
+            int oldest = _historyHead;
+            if (_historyCount >= 2 && nowUs - _historyTimes[oldest] >= 50_000)
+            {
+                chosenTime = _historyTimes[oldest];
+                chosenPackets = _historyPackets[oldest];
+                found = true;
+            }
+        }
+        if (!found) return;
+        long dtUs = nowUs - chosenTime;
+        if (dtUs < 50_000) return;
+        long deltaPackets = (long)receivedPackets - chosenPackets;
+        if (deltaPackets <= 0) return;
+        double bps = deltaPackets * (double)_cfg.PacketWireBytes * 8.0 * 1_000_000.0 / dtUs;
+        if (!(bps > 0) || !double.IsFinite(bps)) return;
+        double sendCap = PacingRateBps * 1.05;
+        if (bps > sendCap) bps = sendCap;
         ExpireBandwidth(nowUs);
+        if (_lastFilterSampleUs >= 0 && nowUs - _lastFilterSampleUs < 50_000) return;
+        _lastFilterSampleUs = nowUs;
         if (_bwCount == _bwValues.Length)
         {
-            _bwValues[_bwHead] = bitsPerSecond;
+            _bwValues[_bwHead] = bps;
             _bwTimes[_bwHead] = nowUs;
             _bwHead = (_bwHead + 1) % _bwValues.Length;
         }
         else
         {
-            int tail = (_bwHead + _bwCount) % _bwValues.Length;
-            _bwValues[tail] = bitsPerSecond;
-            _bwTimes[tail] = nowUs;
+            int bwTail = (_bwHead + _bwCount) % _bwValues.Length;
+            _bwValues[bwTail] = bps;
+            _bwTimes[bwTail] = nowUs;
             _bwCount++;
         }
         double max = 0;
@@ -158,11 +229,12 @@ internal sealed class FateRateController
             if (value > max) max = value;
         }
         DeliveredRateMaxBps = max;
+        if (bps > _bestDeliveredBps) _bestDeliveredBps = bps;
         if (State == RateControlState.Startup && _hasRtt)
         {
             long rttUs = (long)_srttUs + 5_000;
-            if (nowUs >= _startupPhaseStartUs + rttUs && bitsPerSecond > _startupFreshDeliveredMaxBps)
-                _startupFreshDeliveredMaxBps = bitsPerSecond;
+            if (nowUs >= _startupPhaseStartUs + rttUs && bps > _startupFreshDeliveredMaxBps)
+                _startupFreshDeliveredMaxBps = bps;
         }
     }
 
@@ -178,6 +250,7 @@ internal sealed class FateRateController
 
     public void OnRttSample(long nowUs, long rttUs)
     {
+        _lastSeenNowUs = nowUs;
         if (rttUs < 0) return;
         _latestRttUs = rttUs;
         if (!_hasRtt)
@@ -191,6 +264,7 @@ internal sealed class FateRateController
             if (rttUs < _minRttUs) _minRttUs = rttUs;
             _srttUs = (_srttUs * 7.0 + rttUs) / 8.0;
         }
+        if ((long)_srttUs < _minSrttUs) _minSrttUs = (long)_srttUs;
         if (IsRttInflated())
         {
             RttAlarmCount++;
@@ -210,9 +284,11 @@ internal sealed class FateRateController
 
     public bool IsRttInflated()
     {
-        if (!_hasRtt) return false;
-        long threshold = Math.Max(_rttAlarmMinUs, (long)(_minRttUs * _rttAlarmFraction));
-        return _latestRttUs > _minRttUs + threshold;
+        if (!_hasRtt || _minSrttUs == long.MaxValue) return false;
+        // Compare smoothed RTT against the best smoothed RTT: the raw latest sample carries a report-timer tick of
+        // noise (~15 ms on Windows) and raw minima make the baseline itself noisy.
+        long threshold = Math.Max(_rttAlarmMinUs, (long)(_minSrttUs * _rttAlarmFraction));
+        return _srttUs > _minSrttUs + threshold;
     }
 
     public void AddLossSample(long nowUs, long sentPackets, long lostPackets, bool highRate)
@@ -220,6 +296,11 @@ internal sealed class FateRateController
         if (sentPackets <= 0) return;
         if (lostPackets < 0) lostPackets = 0;
         if (lostPackets > sentPackets) lostPackets = sentPackets;
+        _lastSeenNowUs = nowUs;
+        // Queue-drain losses and the in-flight reports describing packets sent just before the drain are
+        // congestion, never random-loss headroom. Counting them here used to inflate LossFactor and recreate the
+        // overflow that triggered the drain.
+        if (State == RateControlState.Drain || nowUs < _lossIgnoreUntilUs) return;
         ExpireBuckets(nowUs);
         int tail;
         if (_bucketCount > 0)
@@ -287,7 +368,10 @@ internal sealed class FateRateController
         HighLoss = highSent > 0 ? (double)highLost / highSent : 0.0;
         bool normalAlarm = lowSent >= _minLowRatePackets && highSent >= _minHighRatePackets && HighLoss > LowLoss + Math.Max(_lossAlarmFraction, LowLoss / 2.0);
         bool startupExtreme = State == RateControlState.Startup && lowSent < _minLowRatePackets && highSent >= 100 && HighLoss > _startupExtremeLossFraction;
-        Congested = normalAlarm || startupExtreme;
+        // A loss ratio above the extreme threshold at low offered rate is queue overflow, not a random path loss
+        // that should be answered by sending even faster. Cap loss compensation to the random-loss regime.
+        bool lossCeiling = lowSent >= _minLowRatePackets && LowLoss > _startupExtremeLossFraction;
+        Congested = normalAlarm || startupExtreme || lossCeiling;
         LossFactor = !Congested && LowLoss > 0 && LowLoss < 1.0 ? Math.Min(1.0 / (1.0 - LowLoss), _maxLossFactor) : 1.0;
     }
 
@@ -300,11 +384,13 @@ internal sealed class FateRateController
             return;
         }
         if (nowUs - _lastRoundUs < _roundUs) return;
+        _lastSeenNowUs = nowUs;
         _lastRoundUs += _roundUs;
         if (nowUs - _lastRoundUs > 10 * _roundUs) _lastRoundUs = nowUs;
         Rounds++;
         ExpireBuckets(nowUs);
-        ExpireBandwidth(nowUs);
+        if (State != RateControlState.Drain) ExpireBandwidth(nowUs);
+        if (_bestDeliveredBps > 0) _bestDeliveredBps = Math.Max(DeliveredRateMaxBps, _bestDeliveredBps * 0.995);
         RecomputeFate();
         if (_cooldownRoundsLeft > 0) _cooldownRoundsLeft--;
         if (_probeCooldownRoundsLeft > 0) _probeCooldownRoundsLeft--;
@@ -356,6 +442,7 @@ internal sealed class FateRateController
                     _stateRounds = 0;
                     _cruiseRoundsSinceProbe = 0;
                     PacingRateBps = CruiseRateBps();
+                    _lossIgnoreUntilUs = nowUs + Math.Max(50_000L, _hasRtt ? (long)_srttUs : 0);
                     if (Congested) _cooldownRoundsLeft = Math.Max(_cooldownRoundsLeft, _cooldownRounds);
                 }
                 else
@@ -364,6 +451,21 @@ internal sealed class FateRateController
                 }
                 break;
             default:
+                double currentBps = DeliveredRateMaxBps > 0 ? DeliveredRateMaxBps : PacingRateBps;
+                if (_bestDeliveredBps > currentBps * 2.0 && _cooldownRoundsLeft == 0 && nowUs - _lastCongestionUs > _fateWindowUs)
+                {
+                    // The delivery filter collapsed far below a recently observed rate. Re-enter the bounded
+                    // Startup probe to recover in ~log(ratio) round trips instead of waiting for +10% probes.
+                    State = RateControlState.Startup;
+                    LastTransitionReason = "startup-recovery";
+                    _stateRounds = 0;
+                    _startupHoldUntilUs = 0;
+                    _startupPhaseStartUs = nowUs;
+                    _startupFreshDeliveredMaxBps = 0;
+                    _cruiseRoundsSinceProbe = 0;
+                    PacingRateBps = Math.Max(PacingRateBps * _startupGain, currentBps * _startupGain);
+                    break;
+                }
                 if (Congested && _cooldownRoundsLeft == 0) _cooldownRoundsLeft = _cooldownRounds;
                 if (_cooldownRoundsLeft > 0)
                 {
@@ -388,6 +490,17 @@ internal sealed class FateRateController
     private void EnterDrain(int minRounds, int maxRounds)
     {
         State = RateControlState.Drain;
+        _lastCongestionUs = _lastSeenNowUs;
+        _lossIgnoreUntilUs = _lastSeenNowUs + Math.Max(100_000L, _hasRtt ? (long)(_srttUs * 2.0) : 0);
+        _bucketHead = 0;
+        _bucketCount = 0;
+        LowLoss = 0;
+        HighLoss = 0;
+        LossFactor = 1.0;
+        Congested = false;
+        _historyHead = 0;
+        _historyCount = 0;
+        _lastFilterSampleUs = -1;
         _stateRounds = 0;
         _drainRounds = 0;
         _pendingDrainMinRounds = minRounds;
@@ -450,7 +563,7 @@ internal sealed class LossAttribution
         _segments.Add(new Segment { StartSeq = s, EndSeqExclusive = long.MaxValue, HighRate = highRate });
     }
 
-    public void OnReport(long nowUs, uint largestSeq, uint recvPackets, FateRateController controller)
+    public void OnReport(long nowUs, uint largestSeq, uint recvPackets, IRateController controller)
     {
         long newL = largestSeq;
         if (newL <= 0) return;

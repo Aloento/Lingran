@@ -10,6 +10,7 @@ using Lingran.SplitTun.Routing;
 using Lingran.Config;
 using Lingran.QuicStreams;
 using Lingran.QuicFec;
+using Lingran.StreamCore;
 using Lingran.StreamCore.Client;
 using Lingran.MsQuic.Hosting;
 using Lingran.Dns.Host;
@@ -59,7 +60,9 @@ internal sealed record CliOptions(
     string? L3StateDirectory = null,
     bool? QuicFec = null,
     QuicFecOverrides? QuicFecOverrides = null,
-    UdpFecOverrides? QuicUdpFecOverrides = null);
+    UdpFecOverrides? QuicUdpFecOverrides = null,
+    RateControlMode? StreamCoreRateControl = null,
+    double? StreamCoreRateMbps = null);
 
 internal static class CliCommandLine
 {
@@ -119,6 +122,11 @@ Options:
   --check-secrets              (check-config) Resolve credentials and validate composition.
   --trust-root <file>          PEM CERTIFICATE bundle (1-64 anchors) replacing platform trust for
                                QUIC-STREAM/1; required by run and check-config --check-secrets.
+  --streamcore-rate-control <fate|brutal|bbr>
+                               (run, check-config) Explicit StreamCoreV1 pacing/congestion strategy for
+                               streamCoreV1 flows; omitted keeps fate. brutal requires --streamcore-rate-mbps.
+  --streamcore-rate-mbps <n>   Fixed StreamCoreV1 send rate in Mbps (0 < n <= 100000); requires
+                               --streamcore-rate-control brutal. Other rate-control modes reject it.
   --dns-trust-root <file>      PEM CERTIFICATE bundle (1-64 anchors) for DoH/DoT DNS upstreams; required
                                when a custom DNS configuration uses either encrypted upstream type.
   --system-proxy-consent <windows|linux-gnome|macos>
@@ -551,6 +559,11 @@ QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
         var configured = quicStream ?? new ClientQuicStreamConfig();
         if (configured.Profile == QuicStreamProfile.StreamCoreV1)
             return await ComposeStreamCoreHostAsync(plan, policy, options, trustRoots, configured, domainResolver, cancellationToken).ConfigureAwait(false);
+        if (options.StreamCoreRateControl is not null)
+        {
+            return (null, [new CliDiagnostic("cli.streamcore_rate_config_invalid", "$.quicStream.profile",
+                "StreamCore rate-control options require quicStream.profile=streamCoreV1.")]);
+        }
         Lingran.QuicFec.QuicFecOptions fecOptions = QuicFecConfiguration.Resolve(configured.Fec, options.QuicFec, options.QuicFecOverrides, out string? fecError);
         if (fecError is not null)
         {
@@ -667,7 +680,25 @@ QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
         bool ownershipTransferred = false;
         try
         {
-            var streamCoreOptions = new StreamCoreClientOptions { TrustRoots = trustRoots };
+            ProtocolConfig? protocolConfig = null;
+            if (options.StreamCoreRateControl is not null)
+            {
+                protocolConfig = new ProtocolConfig
+                {
+                    RateControlMode = options.StreamCoreRateControl.Value,
+                    BrutalRateMbps = options.StreamCoreRateControl == RateControlMode.Brutal ? options.StreamCoreRateMbps ?? 0.0 : 0.0,
+                };
+                try
+                {
+                    protocolConfig.Validate();
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    return (null, [new CliDiagnostic("cli.streamcore_rate_config_invalid", "$",
+                        "The StreamCore rate-control options were rejected; brutal requires a fixed rate in (0, 100000] Mbps.")]);
+                }
+            }
+            var streamCoreOptions = new StreamCoreClientOptions { TrustRoots = trustRoots, ProtocolConfig = protocolConfig };
             ClientHostType host = StreamCoreClientHostComposer.CreateHost(
                 plan,
                 policy.Snapshot!,
@@ -726,6 +757,12 @@ QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
         if (fecError is not null)
         {
             error.WriteLine("error: " + fecErrorCode + " [" + fecErrorPath + "]: " + fecError);
+            error.WriteLine("check-config: rejected");
+            return 1;
+        }
+        if (options.StreamCoreRateControl is not null && loaded.QuicStream?.Profile != QuicStreamProfile.StreamCoreV1)
+        {
+            error.WriteLine("error: cli.streamcore_rate_config_invalid [$.quicStream.profile]: StreamCore rate-control options require quicStream.profile=streamCoreV1.");
             error.WriteLine("check-config: rejected");
             return 1;
         }
@@ -1004,6 +1041,12 @@ QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
         if (fecError is not null)
         {
             error.WriteLine("error: " + fecErrorCode + " [" + fecErrorPath + "]: " + fecError);
+            error.WriteLine("run: rejected");
+            return 1;
+        }
+        if (options.StreamCoreRateControl is not null && loaded.QuicStream?.Profile != QuicStreamProfile.StreamCoreV1)
+        {
+            error.WriteLine("error: cli.streamcore_rate_config_invalid [$.quicStream.profile]: StreamCore rate-control options require quicStream.profile=streamCoreV1.");
             error.WriteLine("run: rejected");
             return 1;
         }
@@ -1791,6 +1834,8 @@ QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
         bool? quicFecOverride = null;
         QuicFecOverrides? quicFecOverrides = null;
         UdpFecOverrides? quicUdpFecOverrides = null;
+        RateControlMode? streamCoreRateControl = null;
+        double? streamCoreRateMbps = null;
         var quicFecSeen = new HashSet<string>(StringComparer.Ordinal);
         var quicUdpFecSeen = new HashSet<string>(StringComparer.Ordinal);
         for (int index = firstOptionIndex; index < args.Length; index++)
@@ -1966,6 +2011,29 @@ QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
                         return UsageError(error, "--quic-fec may be specified only once.");
                     quicFecOverride = true;
                     break;
+                case "--streamcore-rate-control":
+                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
+                        return UsageError(error, "unknown option.");
+                    if (streamCoreRateControl is not null)
+                        return UsageError(error, "--streamcore-rate-control may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? rateModeValue) ||
+                        !TryParseStreamCoreRateMode(rateModeValue!, out RateControlMode parsedRateMode))
+                        return UsageError(error, "--streamcore-rate-control must be fate, brutal or bbr.");
+                    streamCoreRateControl = parsedRateMode;
+                    index++;
+                    break;
+                case "--streamcore-rate-mbps":
+                    if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
+                        return UsageError(error, "unknown option.");
+                    if (streamCoreRateMbps is not null)
+                        return UsageError(error, "--streamcore-rate-mbps may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? rateMbpsValue) ||
+                        !double.TryParse(rateMbpsValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedRateMbps) ||
+                        !double.IsFinite(parsedRateMbps) || !(parsedRateMbps > 0) || parsedRateMbps > 100000)
+                        return UsageError(error, "--streamcore-rate-mbps must be a finite number in (0, 100000].");
+                    streamCoreRateMbps = parsedRateMbps;
+                    index++;
+                    break;
                 case "--no-quic-fec":
                     if (command is not (CliCommandKind.Run or CliCommandKind.CheckConfig))
                         return UsageError(error, "unknown option.");
@@ -1991,6 +2059,13 @@ QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
                 }
             }
         }
+
+        if (streamCoreRateControl is null && streamCoreRateMbps is not null)
+            return UsageError(error, "--streamcore-rate-mbps requires --streamcore-rate-control brutal.");
+        if (streamCoreRateControl == RateControlMode.Brutal && streamCoreRateMbps is null)
+            return UsageError(error, "--streamcore-rate-control brutal requires --streamcore-rate-mbps <n>.");
+        if (streamCoreRateControl is not null && streamCoreRateControl != RateControlMode.Brutal && streamCoreRateMbps is not null)
+            return UsageError(error, "--streamcore-rate-mbps is valid only with --streamcore-rate-control brutal.");
 
         if (networkTuning)
         {
@@ -2057,8 +2132,20 @@ QUIC-UDP-FEC/1, http3Exit cover, UDP exit or fallback.
             command, configPath, secretFileRoot, checkSecrets, trustRootPath, dnsTrustRootPath,
             systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath,
             null, factsPath, false, false, tunAdapter, tunCreate, tunStateDirectory, tunWintunDllPath,
-            l3, l3StateDirectory, quicFecOverride, quicFecOverrides, quicUdpFecOverrides);
+            l3, l3StateDirectory, quicFecOverride, quicFecOverrides, quicUdpFecOverrides,
+            streamCoreRateControl, streamCoreRateMbps);
         return null;
+    }
+
+    private static bool TryParseStreamCoreRateMode(string value, out RateControlMode mode)
+    {
+        switch (value.ToLowerInvariant())
+        {
+            case "fate": mode = RateControlMode.Fate; return true;
+            case "brutal": mode = RateControlMode.Brutal; return true;
+            case "bbr": mode = RateControlMode.Bbr; return true;
+            default: mode = RateControlMode.Fate; return false;
+        }
     }
 
     private static (string? Summary, string? Error, string ErrorPath, string ErrorCode) DescribeQuicFec(ClientQuicStreamConfig? quicStream, CliOptions options)

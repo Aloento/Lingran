@@ -26,6 +26,10 @@ public sealed class StreamCoreClientOptions
     /// <summary>Clock used for credential expiry checks and certificate validity checks.</summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
+    /// <summary>Optional StreamCore pacing/congestion strategy for every flow opened by this client. Null keeps the
+    /// protocol defaults (Fate). Set <see cref="ProtocolConfig.RateControlMode"/> explicitly to opt in to Brutal or BBR.</summary>
+    public ProtocolConfig? ProtocolConfig { get; init; }
+
     /// <summary>Validates trust roots, timeouts and the clock.</summary>
     public void Validate()
     {
@@ -37,5 +41,6 @@ public sealed class StreamCoreClientOptions
             throw new ArgumentOutOfRangeException(nameof(AdmissionTimeout), AdmissionTimeout, "AdmissionTimeout must be positive and at most five minutes.");
         if (TimeProvider is null)
             throw new ArgumentException("A time provider is required.", nameof(TimeProvider));
+        ProtocolConfig?.Validate();
     }
 }

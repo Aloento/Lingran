@@ -1,0 +1,581 @@
+using System.Buffers;
+using System.Diagnostics;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Lingran.StreamCore;
+
+namespace Lingran.StreamCore.Bench;
+
+/// <summary>
+/// Reproducible in-process weak-network harness for the StreamCore engine. A deterministic two-direction
+/// shaper applies RTT/2 propagation, byte serialization at a fixed link rate, a bounded serialization queue
+/// and per-direction random loss, mirroring the team's FairBench model without requiring Linux or A1.
+/// Benchmark-harness only: the product engine is exercised through its public session API.
+/// </summary>
+public static class WeakNetBench
+{
+    private sealed class Options
+    {
+        public string Mode = "fate";
+        public string BatchIo = "auto";
+        public double LinkMbps = 100.0;
+        public double RateMbps = 100.0;
+        public double RttMs = 20.0;
+        public double LossPct = 0.0;
+        public double ReverseLossPct = 0.0;
+        public int BytesMiB = 16;
+        public int WarmupMiB = 4;
+        public int ChunkKiB = 64;
+        public int QueueKiB = 1024;
+        public int TimeoutSeconds = 60;
+        public int Runs = 1;
+        public string Parity = "adaptive";
+        public int ParityRows = 12;
+        public int MaxParityRows = 20;
+        public int ExtraRepairRows = 8;
+        public double InitialLossEstimate = 0.05;
+        public int ReportMs = 5;
+        public double RepairBytesPerSecond = 8 << 20;
+        public int RepairBytesPerReport = 8 << 10;
+        public int RepairMaxPerReport = 4;
+        public int BurstPackets = 128;
+        public string JsonOut = "";
+        public ulong Seed = 1;
+        public string Label = "";
+        public double FloorMbps = 1.0;
+        public double BbrRttAlarmMs = 10.0;
+        public double BbrLossSpike = 0.08;
+        public double BbrStartupCap = 1.25;
+        public double BbrProbeGain = 1.10;
+        public int BbrFilterMs = 2000;
+        public double BbrMargin = 0.04;
+    }
+
+    private static Options Parse(string[] args)
+    {
+        var o = new Options();
+        for (int i = 1; i < args.Length; i++)
+        {
+            string k = args[i];
+            string Next() => ++i < args.Length ? args[i] : throw new ArgumentException("Missing value for " + k);
+            switch (k)
+            {
+                case "--mode": o.Mode = Next().ToLowerInvariant(); break;
+                case "--batch-io": o.BatchIo = Next().ToLowerInvariant(); break;
+                case "--link-mbps": o.LinkMbps = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--rate-mbps": o.RateMbps = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--rtt-ms": o.RttMs = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--loss-pct": o.LossPct = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--reverse-loss-pct": o.ReverseLossPct = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--bytes-mib": o.BytesMiB = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--warmup-mib": o.WarmupMiB = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--chunk-kib": o.ChunkKiB = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--queue-kib": o.QueueKiB = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--timeout-seconds": o.TimeoutSeconds = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--runs": o.Runs = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--parity": o.Parity = Next().ToLowerInvariant(); break;
+                case "--parity-rows": o.ParityRows = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--max-parity-rows": o.MaxParityRows = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--extra-repair-rows": o.ExtraRepairRows = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--initial-loss": o.InitialLossEstimate = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--report-ms": o.ReportMs = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--repair-bytes-per-second": o.RepairBytesPerSecond = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--repair-bytes-per-report": o.RepairBytesPerReport = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--repair-max-per-report": o.RepairMaxPerReport = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--burst-packets": o.BurstPackets = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--floor-mbps": o.FloorMbps = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--bbr-rtt-alarm-ms": o.BbrRttAlarmMs = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--bbr-loss-spike": o.BbrLossSpike = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--bbr-startup-cap": o.BbrStartupCap = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--bbr-probe-gain": o.BbrProbeGain = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--bbr-filter-ms": o.BbrFilterMs = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--bbr-margin": o.BbrMargin = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--json": o.JsonOut = Next(); break;
+                case "--seed": o.Seed = ulong.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--label": o.Label = Next(); break;
+                default: throw new ArgumentException("Unknown weaknet option " + k);
+            }
+        }
+        if (o.Runs < 1 || o.Runs > 20) throw new ArgumentException("--runs must be in 1..20");
+        if (o.BatchIo is not ("auto" or "on" or "off")) throw new ArgumentException("--batch-io must be auto, on or off");
+        return o;
+    }
+
+    private static ProtocolConfig BuildConfig(Options o)
+    {
+        bool adaptive = o.Parity == "adaptive";
+        if (o.Parity is not ("adaptive" or "fixed")) throw new ArgumentException("--parity must be adaptive or fixed");
+        RateControlMode mode = o.Mode switch
+        {
+            "fate" => RateControlMode.Fate,
+            "brutal" => RateControlMode.Brutal,
+            "bbr" => RateControlMode.Bbr,
+            _ => throw new ArgumentException("--mode must be fate, brutal or bbr"),
+        };
+        var cfg = new ProtocolConfig
+        {
+            RateControlMode = mode,
+            BrutalRateMbps = mode == RateControlMode.Brutal ? o.RateMbps : 0.0,
+            AdaptiveParity = adaptive,
+            AdaptiveMaxBaseParityRows = adaptive ? o.MaxParityRows : 20,
+            BaseParityRows = Math.Clamp(o.ParityRows, 1, 32),
+            MaxExtraRepairRows = o.ExtraRepairRows,
+            AdaptiveInitialLossEstimate = adaptive ? o.InitialLossEstimate : 0.05,
+            K = 64,
+            SymbolBytes = 1400,
+            ReportIntervalMs = o.ReportMs,
+            TailFlushMs = 1,
+            KeepAliveIntervalMs = 0,
+            WarmupDurationMs = 0,
+            BurstPackets = o.BurstPackets,
+            PrequeuePackets = 192,
+            MaxSendBufferBytes = 8 << 20,
+            MaxReceiveBufferBytes = 8 << 20,
+            FlowWindowBytes = 64L << 20,
+            WindowBlocks = 512,
+            CloseTimeoutMs = 400,
+            InitialRateMbps = o.RateMbps,
+            FloorMbps = o.FloorMbps,
+            RepairBytesPerSecond = checked((int)Math.Round(o.RepairBytesPerSecond)),
+            RepairBytesPerReport = o.RepairBytesPerReport,
+            RepairMaxPerReport = o.RepairMaxPerReport,
+            // auto/on try Linux sendmmsg/recvmmsg when available and transparently fall back to managed sends on
+            // Windows or when the native ABI is unavailable; off always selects the managed loop.
+            EnableLinuxBatchIo = o.BatchIo != "off",
+            BbrRttAlarmMinMs = o.BbrRttAlarmMs,
+            BbrLossSpikeFraction = o.BbrLossSpike,
+            BbrStartupOvershootCapRatio = o.BbrStartupCap,
+            BbrBandwidthFilterMs = o.BbrFilterMs,
+            BbrPacingMargin = o.BbrMargin,
+            ProbeGain = mode == RateControlMode.Bbr ? o.BbrProbeGain : 1.10,
+        };
+        cfg.Validate();
+        return cfg;
+    }
+
+    private sealed class Packet
+    {
+        public byte[] Data = Array.Empty<byte>();
+        public int Length;
+        public long DueTicks;
+    }
+
+    private struct SplitMix64
+    {
+        private ulong _state;
+        public SplitMix64(ulong seed) { _state = seed; }
+        public ulong Next()
+        {
+            ulong z = _state += 0x9E3779B97F4A7C15UL;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+            return z ^ (z >> 31);
+        }
+        public double NextDouble() => (Next() >> 11) * (1.0 / 9007199254740992.0);
+    }
+
+    private sealed class Direction
+    {
+        public string Name = "";
+        public double LossPct;
+        public double RateBytesPerSecond;
+        public long QueueLimitBytes;
+        public SplitMix64 Rng;
+        public long NextFreeTicks;
+        public long PacketsIn, PacketsOut, BytesIn, BytesOut, RandomLoss, QueueDrops, InboundDrops;
+    }
+
+    private sealed class Endpoint
+    {
+        public required EmulatedNetwork Network;
+        public required Direction Outbound;
+        public readonly object Sync = new();
+        public readonly Queue<Packet> Inbound = new();
+        public long InboundBytes;
+        public const long InboundMaxBytes = 8 << 20;
+        public bool Closed;
+
+        public ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken ct)
+        {
+            lock (Sync)
+            {
+                while (Inbound.Count == 0)
+                {
+                    if (Closed || ct.IsCancellationRequested) return new ValueTask<int>(0);
+                    Monitor.Wait(Sync);
+                }
+                Packet p = Inbound.Dequeue();
+                InboundBytes -= p.Length;
+                int n = Math.Min(p.Length, buffer.Length);
+                p.Data.AsSpan(0, n).CopyTo(buffer.Span);
+                ArrayPool<byte>.Shared.Return(p.Data);
+                return new ValueTask<int>(n);
+            }
+        }
+
+        public void Inject(Packet p)
+        {
+            lock (Sync)
+            {
+                if (Closed || Inbound.Count >= 65536 || InboundBytes + p.Length > InboundMaxBytes)
+                {
+                    Network.CountInboundDrop(Outbound);
+                    ArrayPool<byte>.Shared.Return(p.Data);
+                    return;
+                }
+                Inbound.Enqueue(p);
+                InboundBytes += p.Length;
+                Monitor.PulseAll(Sync);
+            }
+        }
+
+        public void Close()
+        {
+            lock (Sync)
+            {
+                Closed = true;
+                while (Inbound.Count > 0) ArrayPool<byte>.Shared.Return(Inbound.Dequeue().Data);
+                InboundBytes = 0;
+                Monitor.PulseAll(Sync);
+            }
+        }
+    }
+
+    private sealed class EmulatedNetwork : IDisposable
+    {
+        private readonly object _sync = new();
+        private readonly Queue<Packet> _aToB = new();
+        private readonly Queue<Packet> _bToA = new();
+        private readonly Direction _aToBDir;
+        private readonly Direction _bToADir;
+        private readonly Thread _thread;
+        private readonly long _freq = Stopwatch.Frequency;
+        private readonly double _delayTicks;
+        private readonly long _queueLimitBytes;
+        private bool _stop;
+        public readonly Endpoint A;
+        public readonly Endpoint B;
+
+        public EmulatedNetwork(double linkMbps, double rttMs, double lossPct, double reverseLossPct, long queueBytes, ulong seed)
+        {
+            double rate = linkMbps * 1_000_000.0 / 8.0;
+            _queueLimitBytes = queueBytes;
+            _delayTicks = rttMs / 2.0 / 1000.0 * _freq;
+            _aToBDir = new Direction { Name = "clientToServer", LossPct = lossPct, RateBytesPerSecond = rate, QueueLimitBytes = queueBytes, Rng = new SplitMix64(seed * 2UL + 1UL) };
+            _bToADir = new Direction { Name = "serverToClient", LossPct = reverseLossPct, RateBytesPerSecond = rate, QueueLimitBytes = queueBytes, Rng = new SplitMix64(seed * 2UL + 2UL) };
+            A = new Endpoint { Network = this, Outbound = _aToBDir };
+            B = new Endpoint { Network = this, Outbound = _bToADir };
+            _thread = new Thread(Pump) { IsBackground = true, Name = "weaknet-shaper" };
+            _thread.Start();
+        }
+
+        public void CountInboundDrop(Direction dir) { lock (_sync) dir.InboundDrops++; }
+
+        public void Send(Endpoint from, ReadOnlySpan<byte> payload)
+        {
+            Direction dir = from.Outbound;
+            Queue<Packet> queue = ReferenceEquals(from, A) ? _aToB : _bToA;
+            lock (_sync)
+            {
+                dir.PacketsIn++;
+                dir.BytesIn += payload.Length;
+                if (dir.LossPct > 0 && dir.Rng.NextDouble() * 100.0 < dir.LossPct)
+                {
+                    dir.RandomLoss++;
+                    return;
+                }
+                long now = Stopwatch.GetTimestamp();
+                long serializationTicks = Math.Max(1L, (long)Math.Ceiling(payload.Length * 8.0 * _freq / (dir.RateBytesPerSecond * 8.0)));
+                long start = Math.Max(now, dir.NextFreeTicks);
+                long finish = start + serializationTicks;
+                double pendingSeconds = Math.Max(0, dir.NextFreeTicks - now) / (double)_freq;
+                double queuedBytes = pendingSeconds * dir.RateBytesPerSecond;
+                if (queuedBytes + payload.Length > dir.QueueLimitBytes)
+                {
+                    dir.QueueDrops++;
+                    return;
+                }
+                dir.NextFreeTicks = finish;
+                byte[] data = ArrayPool<byte>.Shared.Rent(payload.Length);
+                payload.CopyTo(data);
+                queue.Enqueue(new Packet { Data = data, Length = payload.Length, DueTicks = finish + (long)_delayTicks });
+                Monitor.PulseAll(_sync);
+            }
+        }
+
+        private void Pump()
+        {
+            while (true)
+            {
+                lock (_sync)
+                {
+                    while (true)
+                    {
+                        if (_stop) return;
+                        long now = Stopwatch.GetTimestamp();
+                        while (true)
+                        {
+                            Packet? pa = _aToB.Count > 0 ? _aToB.Peek() : null;
+                            Packet? pb = _bToA.Count > 0 ? _bToA.Peek() : null;
+                            if (pa is null && pb is null) break;
+                            bool takeA = pa is not null && (pb is null || pa.DueTicks <= pb.DueTicks);
+                            Packet next = takeA ? pa! : pb!;
+                            if (next.DueTicks > now) break;
+                            if (takeA) { _aToB.Dequeue(); _aToBDir.PacketsOut++; _aToBDir.BytesOut += next.Length; B.Inject(next); }
+                            else { _bToA.Dequeue(); _bToADir.PacketsOut++; _bToADir.BytesOut += next.Length; A.Inject(next); }
+                        }
+                        Packet? qa = _aToB.Count > 0 ? _aToB.Peek() : null;
+                        Packet? qb = _bToA.Count > 0 ? _bToA.Peek() : null;
+                        long earliest = long.MaxValue;
+                        if (qa is not null) earliest = Math.Min(earliest, qa.DueTicks);
+                        if (qb is not null) earliest = Math.Min(earliest, qb.DueTicks);
+                        if (earliest == long.MaxValue) { Monitor.Wait(_sync); continue; }
+                        long delta = earliest - Stopwatch.GetTimestamp();
+                        if (delta > 0)
+                        {
+                            long ms = (long)Math.Ceiling(delta * 1000.0 / _freq);
+                            Monitor.Wait(_sync, (int)Math.Clamp(ms, 1, 50));
+                        }
+                    }
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_sync) { _stop = true; Monitor.PulseAll(_sync); }
+            _thread.Join(1000);
+            lock (_sync)
+            {
+                while (_aToB.Count > 0) ArrayPool<byte>.Shared.Return(_aToB.Dequeue().Data);
+                while (_bToA.Count > 0) ArrayPool<byte>.Shared.Return(_bToA.Dequeue().Data);
+            }
+            A.Close(); B.Close();
+        }
+
+        public object Snapshot() => new
+        {
+            forward = new { _aToBDir.PacketsIn, _aToBDir.PacketsOut, _aToBDir.BytesIn, _aToBDir.BytesOut, _aToBDir.RandomLoss, _aToBDir.QueueDrops, _aToBDir.InboundDrops },
+            reverse = new { _bToADir.PacketsIn, _bToADir.PacketsOut, _bToADir.BytesIn, _bToADir.BytesOut, _bToADir.RandomLoss, _bToADir.QueueDrops, _bToADir.InboundDrops },
+        };
+    }
+
+    private sealed class EndpointTransport : IStreamCoreDatagramTransport, IStreamCoreSyncSendTransport
+    {
+        private readonly EmulatedNetwork _network;
+        private readonly Endpoint _endpoint;
+        public EndpointTransport(EmulatedNetwork network, Endpoint endpoint) { _network = network; _endpoint = endpoint; }
+        public void Send(ReadOnlySpan<byte> datagram) => _network.Send(_endpoint, datagram);
+        public ValueTask SendAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken)
+        {
+            _network.Send(_endpoint, datagram.Span);
+            return ValueTask.CompletedTask;
+        }
+        public ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken) => _endpoint.ReceiveAsync(buffer, cancellationToken);
+        public ValueTask DisposeAsync()
+        {
+            _endpoint.Close();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private static double Percentile(double[] values, double p)
+    {
+        if (values.Length == 0) return 0;
+        Array.Sort(values);
+        int idx = (int)Math.Ceiling(p * values.Length) - 1;
+        return values[Math.Clamp(idx, 0, values.Length - 1)];
+    }
+
+    private static async Task<object> RunOnceAsync(Options o, ProtocolConfig cfg, int runIndex)
+    {
+        const int MiB = 1024 * 1024;
+        long totalBytes = (long)o.BytesMiB * MiB;
+        long warmupBytes = (long)o.WarmupMiB * MiB;
+        int chunkBytes = o.ChunkKiB * 1024;
+        if (warmupBytes >= totalBytes || totalBytes <= 0) throw new ArgumentException("--warmup-mib must be smaller than --bytes-mib");
+        if (totalBytes % chunkBytes != 0) throw new ArgumentException("--bytes-mib must be a multiple of --chunk-kib");
+        int chunkCount = (int)(totalBytes / chunkBytes);
+        int warmupChunks = (int)(warmupBytes / chunkBytes);
+        var submitTicks = new long[chunkCount];
+        var completionTicks = new long[chunkCount];
+        using var network = new EmulatedNetwork(o.LinkMbps, o.RttMs, o.LossPct, o.ReverseLossPct, (long)o.QueueKiB * 1024, o.Seed + (ulong)runIndex);
+        var clientTransport = new EndpointTransport(network, network.A);
+        var serverTransport = new EndpointTransport(network, network.B);
+        var id = StreamCoreSessionId.CreateRandom();
+        var clientCtx = new StreamCoreSessionContext(id, StreamCoreRole.Initiator);
+        var serverCtx = new StreamCoreSessionContext(id, StreamCoreRole.Responder);
+        var client = new StreamCoreDuplexSession(clientTransport, clientCtx, cfg, leaveTransportOpen: false);
+        var server = new StreamCoreDuplexSession(serverTransport, serverCtx, cfg, leaveTransportOpen: false);
+        using var cts = new CancellationTokenSource();
+        var process = Process.GetCurrentProcess();
+        var freq = Stopwatch.Frequency;
+        long startTick = Stopwatch.GetTimestamp();
+        process.Refresh();
+        TimeSpan cpuStart = process.TotalProcessorTime;
+        long allocStart = GC.GetTotalAllocatedBytes(precise: false);
+        long endTick = 0;
+        TimeSpan cpuEnd = default;
+        long allocEnd = 0;
+        long read = 0;
+        int completedChunks = 0;
+        bool warmupCaptured = warmupChunks == 0;
+        string error = "";
+        byte[] expectedHash = Array.Empty<byte>();
+        byte[] actualHash = Array.Empty<byte>();
+        bool hashComputed = false;
+
+        var writer = Task.Run(async () =>
+        {
+            byte[] buffer = new byte[chunkBytes];
+            using IncrementalHash sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            for (int i = 0; i < chunkCount; i++)
+            {
+                for (int j = 0; j < chunkBytes; j += 8)
+                {
+                    ulong value = unchecked(((ulong)i << 32) ^ (ulong)(j / 8) * 0x9E3779B97F4A7C15UL ^ o.Seed);
+                    BitConverter.TryWriteBytes(buffer.AsSpan(j, 8), value);
+                }
+                submitTicks[i] = Stopwatch.GetTimestamp();
+                sha.AppendData(buffer, 0, chunkBytes);
+                await client.Stream.WriteAsync(buffer.AsMemory(0, chunkBytes), cts.Token).ConfigureAwait(false);
+            }
+            expectedHash = sha.GetHashAndReset();
+            await client.Stream.CompleteWritingAsync(cts.Token).ConfigureAwait(false);
+        });
+
+        var reader = Task.Run(async () =>
+        {
+            byte[] buffer = new byte[chunkBytes];
+            using IncrementalHash sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            long nextBoundary = chunkBytes;
+            while (read < totalBytes)
+            {
+                int want = (int)Math.Min(chunkBytes, totalBytes - read);
+                int n = await server.Stream.ReadAsync(buffer.AsMemory(0, want), cts.Token).ConfigureAwait(false);
+                if (n <= 0) break;
+                sha.AppendData(buffer, 0, n);
+                long tick = Stopwatch.GetTimestamp();
+                read += n;
+                while (read >= nextBoundary && completedChunks < chunkCount)
+                {
+                    completionTicks[completedChunks] = tick;
+                    completedChunks++;
+                    nextBoundary += chunkBytes;
+                }
+                if (!warmupCaptured && read >= warmupBytes)
+                {
+                    warmupCaptured = true;
+                    startTick = tick;
+                    process.Refresh();
+                    cpuStart = process.TotalProcessorTime;
+                    allocStart = GC.GetTotalAllocatedBytes(precise: false);
+                }
+                if (read >= totalBytes)
+                {
+                    endTick = tick;
+                    process.Refresh();
+                    cpuEnd = process.TotalProcessorTime;
+                    allocEnd = GC.GetTotalAllocatedBytes(precise: false);
+                }
+            }
+            actualHash = sha.GetHashAndReset();
+            hashComputed = read == totalBytes;
+        });
+
+        var transfer = Task.WhenAll(writer, reader);
+        Task finished = await Task.WhenAny(transfer, Task.Delay(TimeSpan.FromSeconds(o.TimeoutSeconds))).ConfigureAwait(false);
+        bool timedOut = finished != transfer;
+        if (timedOut)
+        {
+            error = "timeout after " + o.TimeoutSeconds + "s at read=" + read + "/" + totalBytes;
+            endTick = Stopwatch.GetTimestamp();
+            process.Refresh();
+            cpuEnd = process.TotalProcessorTime;
+            allocEnd = GC.GetTotalAllocatedBytes(precise: false);
+            cts.Cancel();
+        }
+        else
+        {
+            try { await transfer.ConfigureAwait(false); }
+            catch (Exception ex) { error = ex.GetType().Name + ": " + ex.Message; }
+        }
+        if (endTick == 0)
+        {
+            endTick = Stopwatch.GetTimestamp();
+            process.Refresh();
+            cpuEnd = process.TotalProcessorTime;
+            allocEnd = GC.GetTotalAllocatedBytes(precise: false);
+        }
+        StreamCoreSessionStats clientStats = client.GetStats();
+        StreamCoreSessionStats serverStats = server.GetStats();
+        object networkSnapshot = network.Snapshot();
+        bool exact = read == totalBytes;
+        bool hashOk = hashComputed && expectedHash.Length > 0 && actualHash.AsSpan().SequenceEqual(expectedHash);
+        if (error.Length == 0 && !exact) error = "short read";
+        if (error.Length == 0 && !hashOk) error = "sha256 mismatch";
+        try { await client.DisposeAsync().ConfigureAwait(false); } catch { }
+        try { await server.DisposeAsync().ConfigureAwait(false); } catch { }
+        try { await Task.WhenAny(transfer, Task.Delay(1000)).ConfigureAwait(false); } catch { }
+        bool hasAllCompletions = completionTicks[chunkCount - 1] > 0 && submitTicks[warmupChunks] > 0;
+        double windowSeconds = hasAllCompletions ? (completionTicks[chunkCount - 1] - submitTicks[warmupChunks]) / (double)freq : 0;
+        double steadySeconds = (endTick - startTick) / (double)freq;
+        long windowBytes = read - warmupBytes;
+        if (windowBytes < 1) windowBytes = Math.Max(0, read - 0);
+        double cpuSeconds = Math.Max(0, (cpuEnd - cpuStart).TotalSeconds);
+        double p95 = Percentile(completionTicks.Skip(warmupChunks).Select((t, i) => (t - submitTicks[i + warmupChunks]) * 1000.0 / freq).Where(v => v > 0).ToArray(), 0.95);
+        double p50 = Percentile(completionTicks.Skip(warmupChunks).Select((t, i) => (t - submitTicks[i + warmupChunks]) * 1000.0 / freq).Where(v => v > 0).ToArray(), 0.50);
+        double max = Percentile(completionTicks.Skip(warmupChunks).Select((t, i) => (t - submitTicks[i + warmupChunks]) * 1000.0 / freq).Where(v => v > 0).ToArray(), 1.0);
+        bool valid = error.Length == 0 && exact && hashOk && windowBytes > 0 && windowSeconds > 0 && hasAllCompletions;
+        return new
+        {
+            run = runIndex,
+            label = o.Label,
+            mode = o.Mode,
+            valid,
+            error,
+            exactBytes = exact,
+            sha256Match = hashOk,
+            bytesRead = read,
+            totalBytes,
+            windowBytes,
+            windowSeconds,
+            goodputMbps = windowSeconds > 0 ? windowBytes * 8.0 / windowSeconds / 1e6 : 0.0,
+            steadySeconds,
+            steadyGoodputMbps = steadySeconds > 0 ? windowBytes * 8.0 / steadySeconds / 1e6 : 0.0,
+            cpuSeconds,
+            cpuSecondsPerGiB = windowBytes > 0 ? cpuSeconds / (windowBytes / (double)(1L << 30)) : 0.0,
+            allocMiB = (allocEnd - allocStart) / (double)MiB,
+            allocBytesPerGiB = windowBytes > 0 ? (allocEnd - allocStart) / (double)windowBytes : 0.0,
+            latencyP50Ms = p50,
+            latencyP95Ms = p95,
+            latencyMaxMs = max,
+            config = new { o.Mode, o.BatchIo, o.LinkMbps, o.RateMbps, o.RttMs, o.LossPct, o.ReverseLossPct, o.BytesMiB, o.WarmupMiB, o.ChunkKiB, o.QueueKiB, o.Parity, o.ParityRows, o.MaxParityRows, o.ExtraRepairRows, o.InitialLossEstimate, o.ReportMs, o.RepairBytesPerSecond, o.RepairBytesPerReport, o.RepairMaxPerReport, o.BurstPackets, o.FloorMbps, o.Seed },
+            client = clientStats,
+            server = serverStats,
+            network = networkSnapshot,
+        };
+    }
+
+    public static async Task<int> RunAsync(string[] args)
+    {
+        Options o = Parse(args);
+        ProtocolConfig cfg = BuildConfig(o);
+        var results = new List<object>();
+        for (int r = 0; r < o.Runs; r++)
+        {
+            object result = await RunOnceAsync(o, cfg, r).ConfigureAwait(false);
+            results.Add(result);
+            Console.WriteLine(JsonSerializer.Serialize(result));
+        }
+        if (!string.IsNullOrEmpty(o.JsonOut))
+        {
+            string full = Path.GetFullPath(o.JsonOut);
+            string? dir = Path.GetDirectoryName(full);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            await File.WriteAllTextAsync(full, JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true })).ConfigureAwait(false);
+        }
+        return results.Count > 0 ? 0 : 1;
+    }
+}

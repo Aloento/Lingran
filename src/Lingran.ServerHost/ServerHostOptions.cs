@@ -33,6 +33,12 @@ public sealed class ServerHostOptions
     /// <summary>Optional CLI overrides (--quic-udp-fec*) applied after the config udpFec section.</summary>
     public UdpFecOverrides? UdpFec { get; init; }
 
+    /// <summary>Explicit StreamCoreV1 rate-control mode (--streamcore-rate-control); null keeps Fate.</summary>
+    public RateControlMode? StreamCoreRateControlMode { get; init; }
+
+    /// <summary>Fixed StreamCoreV1 send rate in Mbps for Brutal mode (--streamcore-rate-mbps).</summary>
+    public double? StreamCoreBrutalRateMbps { get; init; }
+
     /// <summary>Resolver for SecretReferenceKind.Environment. Null reports resolver-not-configured.</summary>
     public IEnvironmentSecretResolver? EnvironmentSecretResolver { get; init; } = new EnvironmentSecretResolver();
 

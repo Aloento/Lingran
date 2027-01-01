@@ -12,6 +12,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Lingran.StreamCore\Lingran.StreamCore.csproj" />
+    <ProjectReference Include="..\Lingran.StreamCore.Bench\Lingran.StreamCore.Bench.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />

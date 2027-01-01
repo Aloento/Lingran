@@ -4,6 +4,11 @@ using System.Net.Sockets;
 using System.Text.Json;
 using Lingran.StreamCore;
 
+if (args.Length > 0 && args[0] == "--weaknet")
+{
+    return await Lingran.StreamCore.Bench.WeakNetBench.RunAsync(args);
+}
+
 const int MB = 1024 * 1024;
 int parsedOneWay = 0, parsedDuplex = 0; double parsedRate = 0;
 int oneWayMB = args.Length > 0 && int.TryParse(args[0], out parsedOneWay) ? parsedOneWay : 384;
@@ -151,6 +156,7 @@ Directory.CreateDirectory(Path.GetFullPath(outDir));
 string outPath = Path.Combine(Path.GetFullPath(outDir), "streamcore-local-bench-" + DateTimeOffset.UtcNow.ToString("yyyyMMddTHHmmssfffZ") + ".json");
 File.WriteAllText(outPath, json);
 Console.Error.WriteLine("WROTE " + outPath);
+return 0;
 
 static async Task<byte[]> ReadToEnd(Stream stream)
 {

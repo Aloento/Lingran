@@ -3,6 +3,23 @@ namespace Lingran.StreamCore;
 /// <summary>Protocol, buffer, repair-safety and timing configuration for StreamCore wire v2.</summary>
 public sealed class ProtocolConfig
 {
+    /// <summary>Pacing/congestion strategy; <see cref="RateControlMode.Fate"/> is the default and now uses the
+    /// smoothed-delivery, feedback-collapse-resistant Fate implementation. Brutal and Bbr are explicit opt-ins.</summary>
+    public RateControlMode RateControlMode { get; init; } = RateControlMode.Fate;
+    /// <summary>Fixed sending rate for <see cref="RateControlMode.Brutal"/> in megabits per second. Must be positive in Brutal mode and is ignored otherwise. This is the only fixed-rate control knob; there is no separate FixedRateMbps property.</summary>
+    public double BrutalRateMbps { get; init; } = 0.0;
+    /// <summary>Max-filter retention for the BBR-style controller's delivered-rate estimate; long enough to survive a congestion epoch without collapsing to the reduced drain rate.</summary>
+    public int BbrBandwidthFilterMs { get; init; } = 2000;
+    /// <summary>Minimum RTT inflation (above the observed min RTT) that signals a standing queue in the BBR-style controller.</summary>
+    public double BbrRttAlarmMinMs { get; init; } = 10.0;
+    /// <summary>Upper bound on random-loss delivery-rate compensation in the BBR-style controller.</summary>
+    public double BbrMaxLossFactor { get; init; } = 2.5;
+    /// <summary>Startup overdrive cap relative to measured delivered rate times loss compensation.</summary>
+    public double BbrStartupOvershootCapRatio { get; init; } = 1.25;
+    /// <summary>Loss EWMA increase above the slow random-loss baseline that is treated as queue overflow.</summary>
+    public double BbrLossSpikeFraction { get; init; } = 0.08;
+    /// <summary>Steady-state pacing margin below the estimated delivered rate for the BBR-style controller.</summary>
+    public double BbrPacingMargin { get; init; } = 0.04;
     public int K { get; init; } = 64;
     public int SymbolBytes { get; init; } = 1400;
     public int MtuBytes { get; init; } = 1500;
@@ -20,8 +37,6 @@ public sealed class ProtocolConfig
     public int RoundMs { get; init; } = 50;
     public double InitialRateMbps { get; init; } = 50.0;
     public double FloorMbps { get; init; } = 1.0;
-    /// <summary>Opt-in fixed pacing rate in Mbps for fair-rate experiments; 0 uses the adaptive controller.</summary>
-    public double FixedRateMbps { get; init; }
     public double LossAlarmFraction { get; init; } = 0.02;
     public double RttAlarmFraction { get; init; } = 0.25;
     public double RttAlarmMinMs { get; init; } = 15.0;
@@ -90,6 +105,18 @@ public sealed class ProtocolConfig
 
     public void Validate()
     {
+        if (RateControlMode is not (RateControlMode.Fate or RateControlMode.Brutal or RateControlMode.Bbr))
+            throw new ArgumentOutOfRangeException(nameof(RateControlMode));
+        if (RateControlMode == RateControlMode.Brutal && !(BrutalRateMbps > 0 && BrutalRateMbps <= 100_000 && double.IsFinite(BrutalRateMbps)))
+            throw new ArgumentOutOfRangeException(nameof(BrutalRateMbps), "BrutalRateMbps must be in (0, 100000] in Brutal mode.");
+        if (RateControlMode != RateControlMode.Brutal && !(BrutalRateMbps >= 0 && double.IsFinite(BrutalRateMbps)))
+            throw new ArgumentOutOfRangeException(nameof(BrutalRateMbps));
+        if (BbrBandwidthFilterMs < RoundMs || BbrBandwidthFilterMs > 60000) throw new ArgumentOutOfRangeException(nameof(BbrBandwidthFilterMs));
+        if (!(BbrRttAlarmMinMs >= 0 && BbrRttAlarmMinMs < 5000)) throw new ArgumentOutOfRangeException(nameof(BbrRttAlarmMinMs));
+        if (!(BbrMaxLossFactor >= 1.0 && BbrMaxLossFactor <= 4.0)) throw new ArgumentOutOfRangeException(nameof(BbrMaxLossFactor));
+        if (!(BbrStartupOvershootCapRatio >= 1.0 && BbrStartupOvershootCapRatio <= 2.0)) throw new ArgumentOutOfRangeException(nameof(BbrStartupOvershootCapRatio));
+        if (!(BbrLossSpikeFraction > 0 && BbrLossSpikeFraction <= 0.5)) throw new ArgumentOutOfRangeException(nameof(BbrLossSpikeFraction));
+        if (!(BbrPacingMargin >= 0 && BbrPacingMargin < 0.5)) throw new ArgumentOutOfRangeException(nameof(BbrPacingMargin));
         if (K < 1 || K > 64) throw new ArgumentOutOfRangeException(nameof(K), "K must be in 1..64 for the 64-bit mask layout.");
         if (SymbolBytes < 32 || SymbolBytes > 1400) throw new ArgumentOutOfRangeException(nameof(SymbolBytes));
         if (MtuBytes < 576 || MtuBytes > 9000) throw new ArgumentOutOfRangeException(nameof(MtuBytes));
@@ -116,7 +143,6 @@ public sealed class ProtocolConfig
         if (ProbeIntervalRounds < 2 || ProbeIntervalRounds > 1000) throw new ArgumentOutOfRangeException(nameof(ProbeIntervalRounds));
         if (RoundMs < 5 || RoundMs > 1000) throw new ArgumentOutOfRangeException(nameof(RoundMs));
         if (!(InitialRateMbps > 0) || !(FloorMbps > 0)) throw new ArgumentOutOfRangeException(nameof(InitialRateMbps));
-        if (!(FixedRateMbps >= 0) || !(FixedRateMbps <= 1_000_000.0)) throw new ArgumentOutOfRangeException(nameof(FixedRateMbps), "FixedRateMbps must be 0 (disabled) or in (0, 1000000].");
         if (!(LossAlarmFraction > 0 && LossAlarmFraction < 1)) throw new ArgumentOutOfRangeException(nameof(LossAlarmFraction));
         if (!(RttAlarmFraction >= 0 && RttAlarmFraction < 2)) throw new ArgumentOutOfRangeException(nameof(RttAlarmFraction));
         if (!(RttAlarmMinMs >= 0)) throw new ArgumentOutOfRangeException(nameof(RttAlarmMinMs));

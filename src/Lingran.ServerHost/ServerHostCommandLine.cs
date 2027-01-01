@@ -4,6 +4,7 @@ using Lingran.Config;
 using Lingran.Cover.Certificates;
 using Lingran.MsQuic.Hosting;
 using Lingran.QuicStreams;
+using Lingran.StreamCore;
 using Lingran.L3.Hosts;
 using Lingran.L3.Quic;
 
@@ -31,6 +32,8 @@ public static class ServerHostCommandLine
         "  --ephemeral-ports-for-testing       Bind public listeners to unused test ports (testing only)\n" +
         "  --quic-fec                          Explicitly enable the opt-in QUIC-FEC/1 ALPN and TCP CDRL profile\n" +
         "  --no-quic-fec                       Explicitly disable QUIC-FEC/1 even if quicStream.fec.enabled is true\n" +
+        "  --streamcore-rate-control <fate|brutal|bbr>  Explicit StreamCoreV1 rate-control strategy (default fate)\n" +
+        "  --streamcore-rate-mbps <n>          Fixed StreamCoreV1 send rate in Mbps for brutal mode, 0 < n <= 100000\n" +
         "  QUIC-FEC/1 tuning flags (optional; keep config/default values when omitted):\n" +
         QuicFecCommandLine.HelpText +
         UdpFecCommandLine.HelpText +
@@ -188,6 +191,8 @@ public static class ServerHostCommandLine
                     AllowExternalCertificateFiles = parsed.AllowExternalCertificateFiles,
                     AllowTls12Compatibility = parsed.Tls12Compatibility,
                     UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting,
+                    StreamCoreRateControlMode = parsed.StreamCoreRateControl,
+                    StreamCoreBrutalRateMbps = parsed.StreamCoreRateMbps,
                     FileSecretResolver = parsed.SecretFileRoot is null ? null : new FileSecretResolver(parsed.SecretFileRoot),
                 }
                 : new ServerHostOptions
@@ -195,6 +200,8 @@ public static class ServerHostCommandLine
                     AllowExternalCertificateFiles = parsed.AllowExternalCertificateFiles || suppliedOptions.AllowExternalCertificateFiles,
                     AllowTls12Compatibility = parsed.Tls12Compatibility || suppliedOptions.AllowTls12Compatibility,
                     UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting || suppliedOptions.UseEphemeralPortsForTesting,
+                    StreamCoreRateControlMode = parsed.StreamCoreRateControl ?? suppliedOptions.StreamCoreRateControlMode,
+                    StreamCoreBrutalRateMbps = parsed.StreamCoreRateMbps ?? suppliedOptions.StreamCoreBrutalRateMbps,
                     FileSecretResolver = parsed.SecretFileRoot is null ? suppliedOptions.FileSecretResolver : new FileSecretResolver(parsed.SecretFileRoot),
                     EnvironmentSecretResolver = suppliedOptions.EnvironmentSecretResolver,
                     CertificateMaterialProvider = suppliedOptions.CertificateMaterialProvider,
@@ -213,6 +220,8 @@ public static class ServerHostCommandLine
                     EnableQuicFec = parsed.EnableQuicFec,
                     QuicFec = parsed.QuicFecOverrides,
                     UdpFec = parsed.UdpFecOverrides,
+                    StreamCoreRateControlMode = parsed.StreamCoreRateControl,
+                    StreamCoreBrutalRateMbps = parsed.StreamCoreRateMbps,
                     FileSecretResolver = parsed.SecretFileRoot is null ? null : new FileSecretResolver(parsed.SecretFileRoot),
                 }
                 : new ServerHostOptions
@@ -223,6 +232,8 @@ public static class ServerHostCommandLine
                     EnableQuicFec = parsed.EnableQuicFec ?? suppliedOptions.EnableQuicFec,
                     QuicFec = parsed.QuicFecOverrides ?? suppliedOptions.QuicFec,
                     UdpFec = parsed.UdpFecOverrides ?? suppliedOptions.UdpFec,
+                    StreamCoreRateControlMode = parsed.StreamCoreRateControl ?? suppliedOptions.StreamCoreRateControlMode,
+                    StreamCoreBrutalRateMbps = parsed.StreamCoreRateMbps ?? suppliedOptions.StreamCoreBrutalRateMbps,
                     FileSecretResolver = parsed.SecretFileRoot is null ? suppliedOptions.FileSecretResolver : new FileSecretResolver(parsed.SecretFileRoot),
                     EnvironmentSecretResolver = suppliedOptions.EnvironmentSecretResolver,
                     CertificateMaterialProvider = suppliedOptions.CertificateMaterialProvider,
@@ -836,6 +847,43 @@ public static class ServerHostCommandLine
                     }
                     parsed.EnableQuicFec = false;
                     break;
+                case "--streamcore-rate-control":
+                    if (!TryTakeValue(args, ref index, "--streamcore-rate-control", out var rateModeValue))
+                    {
+                        error = "--streamcore-rate-control requires fate, brutal or bbr.";
+                        return false;
+                    }
+                    if (parsed.StreamCoreRateControl is not null)
+                    {
+                        error = "--streamcore-rate-control may be specified only once.";
+                        return false;
+                    }
+                    if (!TryParseStreamCoreRateMode(rateModeValue, out RateControlMode rateMode))
+                    {
+                        error = "--streamcore-rate-control must be fate, brutal or bbr.";
+                        return false;
+                    }
+                    parsed.StreamCoreRateControl = rateMode;
+                    break;
+                case "--streamcore-rate-mbps":
+                    if (!TryTakeValue(args, ref index, "--streamcore-rate-mbps", out var rateMbpsValue))
+                    {
+                        error = "--streamcore-rate-mbps requires a rate in (0, 100000].";
+                        return false;
+                    }
+                    if (parsed.StreamCoreRateMbps is not null)
+                    {
+                        error = "--streamcore-rate-mbps may be specified only once.";
+                        return false;
+                    }
+                    if (!double.TryParse(rateMbpsValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double rateMbps) ||
+                        !double.IsFinite(rateMbps) || !(rateMbps > 0) || rateMbps > 100000)
+                    {
+                        error = "--streamcore-rate-mbps must be a finite number in (0, 100000].";
+                        return false;
+                    }
+                    parsed.StreamCoreRateMbps = rateMbps;
+                    break;
                 default:
                 {
                     QuicFecOverrides? fecOverrides = parsed.QuicFecOverrides;
@@ -863,7 +911,33 @@ public static class ServerHostCommandLine
                 }
             }
         }
+        if (parsed.StreamCoreRateControl is null && parsed.StreamCoreRateMbps is not null)
+        {
+            error = "--streamcore-rate-mbps requires --streamcore-rate-control brutal.";
+            return false;
+        }
+        if (parsed.StreamCoreRateControl == RateControlMode.Brutal && parsed.StreamCoreRateMbps is null)
+        {
+            error = "--streamcore-rate-control brutal requires --streamcore-rate-mbps <n>.";
+            return false;
+        }
+        if (parsed.StreamCoreRateControl is not null && parsed.StreamCoreRateControl != RateControlMode.Brutal && parsed.StreamCoreRateMbps is not null)
+        {
+            error = "--streamcore-rate-mbps is valid only with --streamcore-rate-control brutal.";
+            return false;
+        }
         return true;
+    }
+
+    private static bool TryParseStreamCoreRateMode(string value, out RateControlMode mode)
+    {
+        switch (value.ToLowerInvariant())
+        {
+            case "fate": mode = RateControlMode.Fate; return true;
+            case "brutal": mode = RateControlMode.Brutal; return true;
+            case "bbr": mode = RateControlMode.Bbr; return true;
+            default: mode = RateControlMode.Fate; return false;
+        }
     }
 
     private static bool TryTakeValue(ReadOnlySpan<string> args, ref int index, string option, out string value)
@@ -889,6 +963,8 @@ public static class ServerHostCommandLine
         public HashSet<string> QuicFecSeen { get; } = new(StringComparer.Ordinal);
         public UdpFecOverrides? UdpFecOverrides { get; set; }
         public HashSet<string> UdpFecSeen { get; } = new(StringComparer.Ordinal);
+        public RateControlMode? StreamCoreRateControl { get; set; }
+        public double? StreamCoreRateMbps { get; set; }
         public bool HelpRequested { get; set; }
     }
 }

@@ -28,6 +28,11 @@ public sealed record StreamCoreSessionStats
     public long BlocksSent { get; init; }
     public long BlocksReceived { get; init; }
     public long BlocksRecoveredWithFec { get; init; }
+    public long BlocksCompletedDirect { get; init; }
+    public long DecodeFailures { get; init; }
+    public long HarqRedundantRepairs { get; init; }
+    public long ExtraRepairRowsSent { get; init; }
+    public long HarqRepairPacketsSent { get; init; }
     public long DuplicatePackets { get; init; }
     public long InvalidPackets { get; init; }
     public long WindowEvictions { get; init; }
@@ -44,6 +49,15 @@ public sealed record StreamCoreSessionStats
     public long HandshakePacketsIgnored { get; init; }
     public double PacingRateMbps { get; init; }
     public double RttP50Ms { get; init; }
+    public string ControlState { get; init; } = "";
+    public string ControlReason { get; init; } = "";
+    public double ControlDeliveredMaxMbps { get; init; }
+    public double ControlSrttMs { get; init; }
+    public double ControlMinSrttMs { get; init; }
+    public double ControlLossEwma { get; init; }
+    public double ControlLossBaseline { get; init; }
+    public long ControlCongestionEvents { get; init; }
+    public long ControlProbes { get; init; }
     public int CurrentBaseParityRows { get; init; }
     public long BlocksSealedWithZeroParity { get; init; }
     public long BlocksSealedPartial { get; init; }
@@ -263,7 +277,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     private readonly ByteRingBuffer _writeQueue;
     private readonly ByteRingBuffer _readQueue;
     private readonly StreamCoreStream _stream;
-    private readonly FateRateController _controller;
+    private readonly IRateController _controller;
     private readonly StreamSender _sender;
     private readonly StreamReceiver _receiver;
     private readonly object _gate = new();
@@ -313,9 +327,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         _ownsTransport = !leaveTransportOpen;
         _writeQueue = new ByteRingBuffer(_cfg.MaxSendBufferBytes);
         _readQueue = new ByteRingBuffer(_cfg.MaxReceiveBufferBytes);
-        _controller = _cfg.FixedRateMbps > 0
-            ? new FateRateController(_cfg, fixedMode: true, fixedRateBps: _cfg.FixedRateMbps * 1_000_000.0)
-            : new FateRateController(_cfg);
+        _controller = RateControllerFactory.Create(_cfg);
         _sender = new StreamSender(_cfg, _writeQueue, _controller, context, _reportAuth);
         _receiver = new StreamReceiver(_cfg, _readQueue, context);
         _stream = new StreamCoreStream(this, _writeQueue, _readQueue);
@@ -750,6 +762,11 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 BlocksSent = _sender.BlocksSealed,
                 BlocksReceived = _receiver.DeliveredBlocks,
                 BlocksRecoveredWithFec = _receiver.BlocksRecoveredWithFec,
+                BlocksCompletedDirect = _receiver.BlocksCompletedDirect,
+                DecodeFailures = _receiver.DecodeFailures,
+                HarqRedundantRepairs = _receiver.HarqRedundantRepairs,
+                ExtraRepairRowsSent = _sender.ExtraRepairRowsSent,
+                HarqRepairPacketsSent = _sender.HarqRepairPacketsSent,
                 DuplicatePackets = _receiver.DuplicatePackets,
                 InvalidPackets = _receiver.InvalidPackets + Interlocked.Read(ref _invalidPackets),
                 WindowEvictions = _receiver.WindowEvictions,
@@ -768,6 +785,35 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 HandshakePacketsIgnored = Interlocked.Read(ref _handshakeIgnored),
                 PacingRateMbps = _controller.PacingRateBps / 1_000_000.0,
                 RttP50Ms = _sender.RttPercentileMs(0.5),
+                ControlState = _controller.State.ToString(),
+                ControlReason = _controller switch
+                {
+                    FateRateController fate => fate.LastTransitionReason,
+                    BbrRateController bbr => bbr.LastTransitionReason,
+                    _ => "fixed",
+                },
+                ControlDeliveredMaxMbps = _controller switch
+                {
+                    FateRateController fate => fate.DeliveredRateMaxBps / 1_000_000.0,
+                    BrutalRateController brutal => brutal.DeliveredRateMaxBps / 1_000_000.0,
+                    BbrRateController bbr => bbr.DeliveredRateMaxBps / 1_000_000.0,
+                    _ => 0,
+                },
+                ControlSrttMs = _controller.SrttMs,
+                ControlMinSrttMs = _controller switch
+                {
+                    BbrRateController bbr => bbr.MinSrttUs / 1000.0,
+                    _ => 0,
+                },
+                ControlLossEwma = _controller is BbrRateController bbr2 ? bbr2.LossEwma : 0,
+                ControlLossBaseline = _controller is BbrRateController bbr3 ? bbr3.LossBaseline : 0,
+                ControlCongestionEvents = _controller is BbrRateController bbr4 ? bbr4.CongestionEvents : 0,
+                ControlProbes = _controller switch
+                {
+                    FateRateController fate => fate.ProbeCount,
+                    BbrRateController bbr => bbr.ProbeCount,
+                    _ => 0,
+                },
                 CurrentBaseParityRows = _sender.CurrentBaseParityRows,
                 BlocksSealedWithZeroParity = _sender.BlocksSealedWithZeroParity,
                 BlocksSealedPartial = _sender.BlocksSealedPartial,

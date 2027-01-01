@@ -186,6 +186,7 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
                         HandshakeTimeout = _options.HandshakeTimeout,
                         AdmissionTimeout = _options.AdmissionTimeout,
                         TimeProvider = _options.TimeProvider,
+                        ProtocolConfig = _options.ProtocolConfig,
                     };
                     StreamCoreTlsSession created = await StreamCoreTlsSecurity.CreateClientAsync(
                         socket, clientOptions, openCts.Token).ConfigureAwait(false);

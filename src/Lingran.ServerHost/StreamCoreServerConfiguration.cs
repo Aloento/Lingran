@@ -2,6 +2,7 @@ using System.Net;
 using Lingran.Auth;
 using Lingran.Config;
 using Lingran.Exit;
+using Lingran.StreamCore;
 
 namespace Lingran.ServerHost;
 
@@ -19,6 +20,7 @@ internal sealed class StreamCoreServerSettings
     internal TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(10);
     internal TimeSpan AdmissionTimeout { get; init; } = TimeSpan.FromSeconds(10);
     internal int StreamBufferSize { get; init; } = 16 * 1024;
+    internal ProtocolConfig ProtocolConfig { get; init; } = new();
 }
 
 internal sealed record StreamCoreConfiguredSettings(
@@ -125,6 +127,19 @@ internal static class StreamCoreServerConfiguration
         }
         try
         {
+            RateControlMode rateMode = options.StreamCoreRateControlMode ?? RateControlMode.Fate;
+            double brutalRateMbps = rateMode == RateControlMode.Brutal ? options.StreamCoreBrutalRateMbps ?? 0.0 : 0.0;
+            if (options.StreamCoreBrutalRateMbps is not null && rateMode != RateControlMode.Brutal)
+            {
+                return StreamCoreConfiguredSettings.Fail(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream.rateControl",
+                    "The StreamCoreV1 fixed rate requires rate-control mode brutal.");
+            }
+            var protocolConfig = new ProtocolConfig
+            {
+                RateControlMode = rateMode,
+                BrutalRateMbps = brutalRateMbps,
+            };
+            protocolConfig.Validate();
             var settings = new StreamCoreServerSettings
             {
                 BindAddress = address,
@@ -133,6 +148,7 @@ internal static class StreamCoreServerConfiguration
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
                 Connector = new SocketTcpExitConnector(),
+                ProtocolConfig = protocolConfig,
             };
             if (settings.BindAddress.AddressFamily is not (System.Net.Sockets.AddressFamily.InterNetwork or System.Net.Sockets.AddressFamily.InterNetworkV6))
             {

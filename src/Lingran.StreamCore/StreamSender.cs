@@ -57,7 +57,7 @@ internal sealed class StreamSender
 
     private readonly ProtocolConfig _cfg;
     private readonly IStreamCoreByteSource _source;
-    private readonly FateRateController _controller;
+    private readonly IRateController _controller;
     private readonly StreamCoreSessionContext _context;
     private readonly LossAttribution _attribution = new();
     private readonly SenderSlot?[] _slots;
@@ -133,7 +133,7 @@ internal sealed class StreamSender
     private readonly ReportAuthentication _reportAuth;
     private long _reportAuthenticationFailures;
 
-    public StreamSender(ProtocolConfig config, IStreamCoreByteSource source, FateRateController controller, StreamCoreSessionContext context, ReportAuthentication? reportAuth = null)
+    public StreamSender(ProtocolConfig config, IStreamCoreByteSource source, IRateController controller, StreamCoreSessionContext context, ReportAuthentication? reportAuth = null)
     {
         _cfg = config ?? throw new ArgumentNullException(nameof(config));
         _source = source ?? throw new ArgumentNullException(nameof(source));
@@ -152,7 +152,7 @@ internal sealed class StreamSender
         _reportAuth = reportAuth ?? new ReportAuthentication();
     }
 
-    public FateRateController Controller => _controller;
+    public IRateController Controller => _controller;
     public long SentPackets => _sentPackets;
     public long SentWireBytes => _sentWireBytes;
     public long DataPacketsSent => _dataPacketsSent;
@@ -619,6 +619,7 @@ internal sealed class StreamSender
                 double bps = (double)deltaPackets * _cfg.PacketWireBytes * 8.0 * 1_000_000.0 / dtUs;
                 _controller.OnBandwidthSample(nowUs, bps);
             }
+            _controller.OnDeliveryCounters(nowUs, report.ReceivedPackets);
             if (_cfg.AdaptiveParity && recvPackets >= _prevRecvPackets && (long)report.LargestPacketSeq > _prevLossLargestSeq)
             {
                 long deltaL = (long)report.LargestPacketSeq - _prevLossLargestSeq;

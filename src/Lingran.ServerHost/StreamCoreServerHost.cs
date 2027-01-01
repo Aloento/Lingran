@@ -335,6 +335,7 @@ public sealed class StreamCoreServerHost : IAsyncDisposable
                         Authenticator = _settings.Authenticator,
                         HandshakeTimeout = _settings.HandshakeTimeout,
                         AdmissionTimeout = _settings.AdmissionTimeout,
+                        ProtocolConfig = _settings.ProtocolConfig,
                     };
                     StreamCoreTlsSession tlsSession = await StreamCoreTlsSecurity.CreateServerAsync(
                         transport, context, tlsOptions, cancellationToken).ConfigureAwait(false);
