@@ -9,7 +9,7 @@ This page is for contributors and operators building from source. User-facing se
 - **.NET SDK 11.0.101** pinned by `global.json` (target framework `net11.0`).
 - **Python 3.10+** for MsQuic staging, documentation checks, and packaging helpers.
 - **PowerShell 7** (`pwsh`) for the optional Windows archive `smoke.ps1` script (the cross-platform `smoke.py` uses Python).
-- **MsQuic 2.6.5 OpenSSL** runtime staged by `scripts/ci/stage-msquic.py` for native-gated QUIC-STREAM/1 tests. Supported RIDs: `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-arm64`, `osx-x64`; binaries are not committed. Linux needs `libssl3t64` and `libnuma1`. macOS dylibs are built from pinned sources by `.github/workflows/build-msquic-darwin.yml`. Android and iOS are source-build manifest entries; see [MsQuic provenance](../../native/msquic/PROVENANCE.md), [Android client](android-client.md), and [iOS client](ios-client.md).
+- **MsQuic 2.6.5 OpenSSL** runtime staged by `scripts/ci/stage-msquic.py` for native-gated QUIC-STREAM/1 tests. Supported RIDs: `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-arm64`, `osx-x64`; binaries are not committed. Linux needs `libssl3t64` and `libnuma1`. macOS dylibs are built from pinned sources by `.github/workflows/build-msquic-darwin.yml`. Android and iOS are source-build manifest entries; see [MsQuic provenance](../legal/msquic-PROVENANCE.md), [Android client](android-client.md), and [iOS client](ios-client.md).
 - For the optional Linux L3 real-netns gate: a disposable Linux host with root, TUN, `iproute2`, `nftables`, conntrack, and `python3`. The script `scripts/v1/l3-linux-netns-test.sh` is root-only and never runs on Windows or macOS. See [QUIC-L3/1 host opt-in](l3-host.md).
 
 ## Build and test
@@ -52,7 +52,7 @@ Native-gated cases are loopback tests. CI stages pinned runtimes and runs the na
 
 This tree has **115 projects** across two solutions: 108 in `Lingran.slnx` (56 source, 52 test) and 7 in `Lingran.Mobile.slnx` (5 source, 2 test), 61 source and 54 test in total. Dated test-suite and CI snapshots are recorded in [Status and limits](status.md); skipped tests are not passes. The iOS managed suite and native-gated tests remain opt-in as described below.
 
-The composed server's local active-probe baseline can be reproduced with the native-gated acceptance test described in [ADR-0001](../adr/ADR-0001-anti-detect-hardening.md):
+The composed server's local active-probe baseline can be reproduced with the native-gated acceptance test described in the native-gated acceptance tests in `tests/Lingran.ServerHost.Tests/ServerHostHttp3NativeTests.cs`:
 
 ```powershell
 ./scripts/v1/anti-detect-probe.ps1 -MsQuicNativeDll $msquic -ReportPath tmp/anti-detect/probe-report.json

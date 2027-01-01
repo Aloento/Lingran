@@ -423,7 +423,7 @@
     },
     {
       "rule": "domain.url",
-      "path": "native/msquic/PROVENANCE.md",
+      "path": "docs/legal/msquic-PROVENANCE.md",
       "reason": "Documents the same pinned public Microsoft package-feed URLs for official MsQuic 2.6.5 Linux runtime provenance; no private endpoint or deployment data"
     },
     {

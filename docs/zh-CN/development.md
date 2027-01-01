@@ -9,7 +9,7 @@
 - **.NET SDK 11.0.101**，由 `global.json` 固定（目标框架 `net11.0`）。
 - **Python 3.10+**，用于 MsQuic 暂存、文档检查和打包辅助脚本。
 - **PowerShell 7**（`pwsh`），用于可选的 Windows 归档 `smoke.ps1` 脚本（跨平台 `smoke.py` 使用 Python）。
-- 原生门控 QUIC-STREAM/1 测试需要由 `scripts/ci/stage-msquic.py` 暂存的 **MsQuic 2.6.5 OpenSSL** 运行时。支持的 RID：`win-x64`、`win-arm64`、`linux-x64`、`linux-arm64`、`osx-arm64`、`osx-x64`；二进制文件不提交到仓库。Linux 需要 `libssl3t64` 与 `libnuma1`。macOS dylib 由 `.github/workflows/build-msquic-darwin.yml` 从固定源码构建。Android 和 iOS 是 manifest 中的源码构建条目；见 [MsQuic 来源](../../native/msquic/PROVENANCE.md)、[Android 客户端](android-client.md)和 [iOS 客户端](ios-client.md)。
+- 原生门控 QUIC-STREAM/1 测试需要由 `scripts/ci/stage-msquic.py` 暂存的 **MsQuic 2.6.5 OpenSSL** 运行时。支持的 RID：`win-x64`、`win-arm64`、`linux-x64`、`linux-arm64`、`osx-arm64`、`osx-x64`；二进制文件不提交到仓库。Linux 需要 `libssl3t64` 与 `libnuma1`。macOS dylib 由 `.github/workflows/build-msquic-darwin.yml` 从固定源码构建。Android 和 iOS 是 manifest 中的源码构建条目；见 [MsQuic 来源](../legal/msquic-PROVENANCE.md)、[Android 客户端](android-client.md)和 [iOS 客户端](ios-client.md)。
 - 可选的 Linux L3 真实 netns 门禁需要一次性 Linux 主机，具备 root、TUN、`iproute2`、`nftables`、conntrack 和 `python3`。脚本 `scripts/v1/l3-linux-netns-test.sh` 仅限 root，绝不在 Windows 或 macOS 上运行。见 [QUIC-L3/1 主机显式启用](l3-host.md)。
 
 ## 构建与测试
@@ -52,7 +52,7 @@ dotnet test Lingran.slnx -c Release --no-build --no-restore -p:MsQuicNativeDll=t
 
 本代码树包含两个解决方案共 **115 个项目**：`Lingran.slnx` 有 108 个（56 个源码、52 个测试），`Lingran.Mobile.slnx` 有 7 个移动项目（5 个源码、2 个测试），合计 61 个源码、54 个测试。带日期的测试套件与 CI 快照记录在[状态与限制](status.md)；跳过测试不计为通过。iOS 托管套件与原生门控测试仍按下文说明显式启用。
 
-组合服务端的本地主动探测基线可通过 [ADR-0001](../adr/ADR-0001-anti-detect-hardening.md) 所述的原生门控验收测试复现：
+组合服务端的本地主动探测基线可通过 `tests/Lingran.ServerHost.Tests/ServerHostHttp3NativeTests.cs` 中的原生门控验收测试 所述的原生门控验收测试复现：
 
 ```powershell
 ./scripts/v1/anti-detect-probe.ps1 -MsQuicNativeDll $msquic -ReportPath tmp/anti-detect/probe-report.json
