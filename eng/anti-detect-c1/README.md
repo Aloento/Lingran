@@ -1,13 +1,14 @@
 # C1 anti-detect evaluation harness (implementation preparation only)
 
-**Status: C1 IMPLEMENTATION PREPARATION — NOT A GATE CLAIM.**
-Migrated to the Lingran/泠然 tree on main `a882e873` by branch `v1/agent/anti-detect-orch-migrate`: merge `280ea12f` of `v1/agent/anti-detect-c1-final` @ `91330510` plus orchestration `ee5d66eb`. Independent review (2027-01-01) found blocking peer-lifecycle/readiness bugs; local branch `v1/agent/anti-detect-orch-fix` from main `d1c8dd63` fixes capture live-readiness gating and fail-closed summaries, namespace-aware target probes, and smoke cleanup gating (HEAD SHA and fresh prep hashes are in the dated report under `tmp/v1.0.0-run/reports/`). Its Linux capture path has not yet been executed on a routed testbed and no gate run is authorized.
-Prior generator v2 branch: isolated worktree, based on reviewed `7a427072`; prior `v1/eval/anti-detect-c1` at `7a427072` remains untouched.
+**Status: C1 IMPLEMENTATION PREPARATION + LOW-SPEC SMOKE MEASUREMENT — NOT A FULL C1 GATE CLAIM.**
+Current branch `v1/agent/anti-detect-r4` (base `d882324f`) adds an explicit top-level `evaluation_profile: low-spec` and adapts the S2 gate driver to the converged default `StreamCoreV1` shared UDP listener with T1/TLS-TCP fallback (`quicStream.profile: streamCoreV1`, `tcpFallback: true`). A real Linux x86_64 low-spec smoke run completed **27/27 sessions** (15 normal + 12 tunnel; S2 with StreamCoreV1/T1 fallback and official upstream U2 v314.03) and wrote `C1_LOW_SPEC_SMOKE_MEASUREMENT_ONLY_NOT_A_GATE` (manifest draft SHA-256 `2df6355e6d255be169d36bdc87cdff2419fa03124775d7e34d8711605d7cc508`). Full values, host observations and limits are in [HOST-RUNBOOK-LINUX-X64.md](HOST-RUNBOOK-LINUX-X64.md) / [中文运行手册](HOST-RUNBOOK-LINUX-X64.zh-CN.md). This is measurement-only, not original C1, not a gate, and no approval, custodian, R1/R2, LightGBM training, full 30k/50k corpus or frozen package exists.
+Origin note: migrated to the Lingran/泠然 tree on main `a882e873` via `280ea12f` (`v1/agent/anti-detect-c1-final` @ `91330510`) plus orchestration `ee5d66eb`. Earlier `tmp/v1.0.0-run` reports, prep archives and frozen packages were lost in the disk-full rebuild and are historical/VOID; do not expect them on disk. Prior generator v2 branch was based on reviewed `7a427072`.
 
-**R3 convergence-surface audit note (2027-01-01, branch `v1/agent/anti-detect-r3`, base `fe27e207`):** offline C# tests now pin T1 active-probe behavior (`tests/Lingran.TlsTcp.Tests/TlsTcpActiveProbeTests.cs`: plaintext HTTP, TLS 1.2-only, wrong ALPN, malformed TS1Q vs wrong bearer, TS1Q replay, bearer reuse) and StreamCoreV1 malformed/foreign UDP datagram handling with a surviving valid portable TLS 1.3 + TS1Q session (`StreamCoreServerHostTests`). Results: `Lingran.TlsTcp.Tests` 47/47, `Lingran.StreamCore.Security.Tests` 90/90, `StreamCoreServerHostTests` 15/15. These are local loopback checks only. The E2 Linux x64 host offered for C1 was inspected and fails the current harness hard gates before any peer start: 2 vCPU vs `GATE_MIN_CPU_COUNT=4` and 951 MiB total RAM vs the 4 GiB `MemAvailable` minimum (`pilot.py:434`); only lightweight existing Python harness tests were run on E2 (`test_pilot` 21/21, example manifest test 1/1, no capture/smoke/approval). This harness still hardcodes `http3Exit`/`u2Look` S2 config and readiness and has no StreamCoreV1/T1 gate driver; adapting it needs a task that permits `.py` changes and a fresh `evaluator.files` freeze. Exact host prerequisites, lead/custodian/R1/R2 inputs, commands, time estimates and honest sample-comparability gaps are in [HOST-RUNBOOK-LINUX-X64.md](HOST-RUNBOOK-LINUX-X64.md) and [HOST-RUNBOOK-LINUX-X64.zh-CN.md](HOST-RUNBOOK-LINUX-X64.zh-CN.md). No old Tsubasa frozen samples exist (`tmp/v1.0.0-run` lost; historical hashes VOID); no C1, H1–H6, ARM64 or superiority claim is made.
+**R3/R4 convergence-surface note (2027-01-01):** R3 C# tests (commit `21dc410e`, cherry-picked into R4 as `7da78a36`) pin T1 active-probe behavior (`tests/Lingran.TlsTcp.Tests/TlsTcpActiveProbeTests.cs`: plaintext HTTP, TLS 1.2-only, wrong ALPN, malformed TS1Q vs wrong bearer, TS1Q replay, bearer reuse) and StreamCoreV1 malformed/foreign UDP datagram handling with a surviving valid portable TLS 1.3 + TS1Q session (`StreamCoreServerHostTests`). Results: `Lingran.TlsTcp.Tests` 47/47, `Lingran.StreamCore.Security.Tests` 90/90, `StreamCoreServerHostTests` 15/15; local loopback checks only.
+R4 adds the explicit `evaluation_profile` (`standard`, the default when omitted, or `low-spec`) with distinct honest output status tags, and adapts S2 assets/readiness to the converged default: `quicStream.profile: streamCoreV1`, `tcpFallback: true` (StreamCoreV1 shared UDP + T1/TLS-TCP fallback on the same port), a distinct automated top-level cover listener port, readiness log markers for both carriers, and UDP plus TCP port-bound checks in the peer namespace. `host_load_limits(ncpu, profile)` / baseline/phase checks apply the profile thresholds; standard retains 4+ vCPU, 4 GiB `MemAvailable` and 25 GiB root reserve, while low-spec requires 2+ vCPU, 1 GiB `MemAvailable`, 8 GiB root reserve and 10 GiB root free at smoke start with the same PSI/load/CPU-busy/swap/bench-lab fail-closed rules. Real low-spec smoke on a 4 vCPU / ~7.7 GiB available / ~58 GiB free Linux x86_64 host passed 27/27 sessions with 70 clean load samples and wrote `C1_LOW_SPEC_SMOKE_MEASUREMENT_ONLY_NOT_A_GATE`; the first two attempts exposed and fixed a cover-listener/T1 TCP-port collision and an invalid macvlan session tag. Python suite on R4 (final state): **92 tests in 131.494 s, OK (skipped=3)**, including focused peer-asset/readiness/retry tests after the final cover-port/tag fixes. The earlier E2 host (2 vCPU, 951 MiB total RAM) is below even the low-spec memory minimum and was not used for capture. Low-spec labels/statuses (`C1_LOW_SPEC_*`) must never be presented as original C1, a full gate capture or a verdict; no C1, H1–H6, ARM64 or superiority claim is made. See the [runbooks](HOST-RUNBOOK-LINUX-X64.md) for prerequisites, lead/custodian/R1/R2 inputs, commands, time estimates and remaining gaps.
 
-**Rename / hash notice:** historical hashes, archive names and candidate commits mentioned below (for example `650bcc98`, `f955a02b`, `4fa40b8f`, and pre-rename win-x64/ARM64 tmp archives) are **HISTORICAL / VOID** for the current Lingran freeze and must not be used as current gate artifacts or evidence. Old tmp frozen packages are read-only historical material. Current Lingran evaluator freeze and prep drafts live in a fresh `tmp/v1.0.0-run/runs/lingran-anti-detect-c1-orch-prep-20270101/` directory and are rebuilt from the current Lingran commit; the older `...prep-20261231/` package and its hashes are **HISTORICAL / VOID** for this freeze and remain read-only. The LF-exact `lingran-c1-gate-eval-src.tar.gz` must be used as `--code-root`; the current `candidate-lingran-src.tar.gz` is byte-exact to committed git blobs with normalized modes (15 committed CRLF blobs; candidate source archive only, not a code-root). The 192 CRLF-only variants and Windows modes caveat applies only to the older VOID `...prep-20261231/` candidate archive. Upstream comparison references retained only where required: official `tsubasa-tun`/`yamabiko` assets and `tsubasa_tun` artifact keys, `TSUBASA_PASSWORD` (the official upstream binaries read this environment variable; verified from v313.43 assets), `TSUBASA_U2_EVAL_ROOT`, `TSUBASA_upstreamSessionKey`, and `tsubasa-client`.
-**Rebuild audit note (2027-01-01, branch `v1/agent/anti-detect`):** the disk-full rebuild removed earlier `tmp/v1.0.0-run` reports, prep archives and frozen packages; paths to them in this file are historical references only and must not be relied on as present evidence. Fresh local verification in this tree: the Python fast suite `python -m unittest discover -s tests` ran **85 tests in 139.197 s, OK (skipped=3)** (baseline before this branch: 82 tests in 132.792 s, OK (skipped=3)), and the Windows x64 native LegacyV0 default-profile loopback probe passed **2/2** tests with pinned MsQuic 2.6.5 (see `NOTES.md` and `docs/en/status.md`). That probe only reproduces the documented LegacyV0 public oracles; it is not `http3Exit`/`u2Look`, H5/H6, C1 or superiority evidence. H1–H6 remain UNBOUND and no C1 capture, approval, model, R1/R2 or frozen package exists for this tree. This branch fixes gate whole-block retry artifact isolation and pre-capture structural schedule validation, replaces the stale gate pseudo-block in `campaign-manifest.example.json` with a NON-GATE note, and deletes the dead `anti-detect-h5-linux.yml` workflow pinned to VOID `650bcc98`; any future gate manifest must re-freeze `evaluator.files` over this branch's `c1/**/*.py`.
+**Rename / hash notice:** historical hashes, archive names and candidate commits mentioned below (for example `650bcc98`, `f955a02b`, `4fa40b8f`, and pre-rename win-x64/ARM64 tmp archives) are **HISTORICAL / VOID** for the current Lingran freeze and must not be used as current gate artifacts or evidence. Earlier `tmp/v1.0.0-run` reports, prep archives and frozen packages were lost in the disk-full rebuild; references to them are historical only. Upstream comparison references retained only where required: official `tsubasa-tun`/`yamabiko` assets and `tsubasa_tun` artifact keys, `TSUBASA_PASSWORD` (the official upstream binaries read this environment variable), `TSUBASA_U2_EVAL_ROOT`, `TSUBASA_upstreamSessionKey`, and `tsubasa-client`.
+**Historical rebuild audit note (2027-01-01, branch `v1/agent/anti-detect`, superseded by the R3/R4 note above):** on that branch the Python fast suite ran 85 tests in 139.197 s, OK (skipped=3), and the Windows x64 native LegacyV0 default-profile loopback probe passed 2/2 tests with pinned MsQuic 2.6.5 (see `docs/en/status.md` and `docs/zh-CN/status.md`). That probe only reproduces the documented LegacyV0 public oracles; it is not `http3Exit`/`u2Look`, H5/H6, C1 or superiority evidence. H1–H6 remain UNBOUND and no approved full C1 capture, approval, model, R1/R2 or frozen package exists. The branch fixed gate whole-block retry artifact isolation and pre-capture structural schedule validation, made `campaign-manifest.example.json` an explicit NON-GATE template, and deleted the dead `anti-detect-h5-linux.yml` workflow pinned to VOID `650bcc98`. Any future gate manifest must re-freeze `evaluator.files` over the final `c1/**/*.py`.
 
 Controlling design: `tmp/v1.0.0-run/reports/anti-detect-eval-c1-design.md` SHA-256
 `38388c0be0ba00210233297a4c73012f3d6d72f02164156c7d0cfaa93fc3933a`; plan v1.2
@@ -39,19 +40,15 @@ engineering checks only. They can never satisfy, weaken, replace, or count towar
 | `c1/mechanics.py` | NON-GATE synthetic mechanics dry-run + synthetic resource extrapolation |
 | `c1/smoke.py` | NON-GATE loopback direct-target smoke for all workloads and normal profiles |
 | `c1/cli.py` | train / evaluate / adjudicate command wrappers (custodian key via env) |
-| `c1/gate.py` | Release-grade gate manifest/approval/planning/preflight, peer runtime (PKI/config/token, target/S2/U2 startup, readiness, cleanup), Linux routed capture (per-session macvlan client namespaces, client-edge tcpdump, fresh tunnel candidate process per session, whole-block infrastructure retry, host-load monitor, capture ledger) and Linux smoke measurement; never writes approvals/verdicts |
+| `c1/gate.py` | Release-grade gate manifest/approval/planning/preflight, peer runtime (PKI/config/token, target/S2/U2 startup; converged StreamCoreV1/T1 S2 config + cover listener port + readiness logs and UDP/TCP bound checks, cleanup), Linux routed capture (per-session macvlan client namespaces, client-edge tcpdump, fresh tunnel candidate process per session, whole-block infrastructure retry, host-load monitor, capture ledger) and Linux smoke measurement; explicit standard/low-spec profile tags; never writes approvals/verdicts |
 | `c1/package.py` | Release-grade capture validation, encrypted D/B/custodian package build + attestation, package verification, role-separated blind red-team handoff, score-submission ID validation |
-| `RELEASE-GATE-PREREGISTRATION.md` | Frozen pre-registration contract for the release-grade C1 gate candidate path (schema, budgets, protocol, R1/R2, verdict, resources, blockers) |
-| `MAIN-CANDIDATE-REREVIEW-AND-ARM64-REBUILD.md` | Historical pre-rename candidate plan (`f955a02b`, hashes VOID for current Lingran freeze); Lingran final candidate rebuild/review pending |
 | `tests/test_c1.py` | Unit/regression tests; slow local workload/mechanics tests gated by `C1_SLOW_TESTS=1` |
 | `tests/test_generator_v2.py` | Generator v2 unit tests (frozen caps, bucket bounds/deadline, campaign manifest cap validation, NON-GATE example-manifest planning regression) and short local all-profile mechanics tests |
 | `tests/test_pilot.py` | Unit tests for pilot manifest/approval gating, counts, envelopes, projection pass/fail-closed rules, PCAP TCP/QUIC observations and U2 config (no capture) |
 | `tests/test_gate_release.py` | Offline tests for release gate manifest/approval rejection, budget/headroom projections, schedules, freeze/artifact checks, block retry, capture ledger validation, peer runtime/namespace probes, `run_gate_capture` peer lifecycle success/failure, fail-closed summaries, attempt-scoped retry artifacts and pre-capture schedule validation, smoke cleanup gating, custody privacy/label binding, calibration-score emission, R1/R2 handoff/submission checks |
 | `requirements.txt` | Python dependencies (LightGBM + cryptography are required for gate mode) |
 | `campaign-manifest.example.json` | Non-secret NON-GATE `c1.campaign` template (not the release-gate manifest schema; contains no approval or gate fields) |
-| `HANDOFF-REDTEAM.md` | Custody chain, R1/R2 procedure, denominators/adjudication, attestation checklist |
-| `HOST-RUNBOOK-LINUX-X64.md` / `HOST-RUNBOOK-LINUX-X64.zh-CN.md` | Bilingual minimum executable C1 host runbook: hard host gates, E2 baseline blockers, required lead/custodian/R1/R2 inputs, exact command order, time projections, harness/sample comparability gaps (NOT_A_GATE) |
-| `NOTES.md` | Round-2 review fixes, lead-frozen interpretation, scope/limits of minima attestation |
+| `HOST-RUNBOOK-LINUX-X64.md` / `HOST-RUNBOOK-LINUX-X64.zh-CN.md` | Bilingual executable C1 host runbook and R4 low-spec evidence: standard/low-spec hard host gates, required lead/custodian/R1/R2 inputs, exact command order, time projections, real smoke measurements, remaining gaps (NOT_A_GATE) |
 
 ## Implementation details frozen in code
 
@@ -171,16 +168,30 @@ manifest. The normal runner is sequential synthetic templates without concurrent
 profiles or per-session namespaces, so gate capture is intentionally blocked until the approved
 gate orchestration is validated on the Linux testbed and an exact-hash approval is issued.
 
-## Release-grade gate candidate path (implemented offline; NOT RUN, NOT VALIDATED ON LINUX)
+## Release-grade gate candidate path (offline planning + low-spec Linux smoke validated; NO full gate capture)
 
 The release wrapper is separate from the non-gate runners and preserves every frozen gate,
 threshold, workload, split and sample count. It requires a lead-issued exact-hash approval and
 refuses placeholders, loopback/on-host paths, unverified artifacts/code, over-budget projections,
 non-frozen rate caps, insufficient slots/pool, and any host-load anomaly.
 
+`evaluation_profile` is optional at the manifest/smoke top level: omitted means `standard`;
+`low-spec` is an explicit reduced-resource profile (2+ vCPU, 1 GiB `MemAvailable`, 8 GiB root
+reserve, 10 GiB smoke start free) with distinct non-original-C1 outputs:
+`C1_LOW_SPEC_PLAN_ONLY_AWAIT_APPROVAL_NOT_A_RESULT` for plans,
+`C1_LOW_SPEC_SMOKE_MEASUREMENT_ONLY_NOT_A_GATE` for smoke and
+`C1_LOW_SPEC_CAPTURE_CANDIDATE_NOT_ORIGINAL_C1` for capture/package records, plus a profile notice;
+unknown profiles fail closed. `runtime.host_load_policy` must exactly match
+`host_load_limits(cpu_count, profile)`. Standard output labels and thresholds are unchanged. The R4
+real smoke ran with this profile on Linux x86_64: 27/27 sessions, 70 clean samples, manifest draft
+SHA-256 `2df6355e6d255be169d36bdc87cdff2419fa03124775d7e34d8711605d7cc508`; see the runbook for
+measured bytes, host values and honest limits (smoke only, never original C1 or a gate).
+
     # Offline planning (no approval file is ever written by this code)
     python -m c1.gate validate --manifest <gate-manifest.json>
     python -m c1.gate plan --manifest <gate-manifest.json> --out <new-plan-dir>
+    # Linux routed host, pre-freeze measurement only; never writes a manifest or approval
+    python -m c1.gate smoke --manifest-draft <draft.json> --out <new-smoke-dir> --deploy-root <host-deploy-root> --code-root <eng/anti-detect-c1> --sessions-per-profile 3
     python -m c1.gate preflight --manifest <manifest> --approval <lead-approval.json> --code-root <eng/anti-detect-c1> --deploy-root <host-deploy-root> --offline-only
     # Linux routed capture host only, after separate exact-hash lead GO; the gate runtime starts
     # and cleans up the peer target plus S2/U2 servers itself (fresh generated paths required)
@@ -203,7 +214,15 @@ descriptive diagnostic with zero kernel drops required, consistent with attempt3
 Gate peer orchestration: `c1.gate` generates ephemeral PKI/configs into fresh paths under
 `deploy_root`, refuses reuse, issues the S2 token with Lingran `ServerHost token issue`, generates a
 random U2 password, and starts the routed peer's TCP/UDP target, Lingran S2 ServerHost and upstream
-`tsubasa-tun` server (optionally inside `peer.namespace`). When `peer.namespace` is set, target
+`tsubasa-tun` server (optionally inside `peer.namespace`). The generated S2 server/client configs use
+the converged default `quicStream.profile: streamCoreV1` with `tcpFallback: true`: one shared UDP
+listener plus T1/TLS-TCP fallback on the same peer port, and a top-level cover listener on a
+distinct automatically selected TCP port (`_s2_cover_listener_port` skips target, peer, U2 and proxy
+ports). S2 readiness requires the live logs `serve: listening`, `profile: streamCoreV1`,
+`streamcore: ... alpn=ts1-streamcore/1`, `tcp-fallback: carrier=T1/TLS-TCP`, plus BOTH the UDP bind
+and the TCP fallback bind in the peer namespace (`/proc/net/tcp{,6}` state 0A via
+`_peer_tcp_port_bound` / `_wait_peer_tcp_bound`); a missing fallback log or TCP/UDP bind fails closed.
+U2 remains the official upstream comparator with generated yamabiko config. When `peer.namespace` is set, target
 TCP/UDP readiness probes run inside that namespace via `ip netns exec <ns>` (not on the host);
 preflight requires the namespace to exist, while the no-namespace mode requires `peer_host` to be
 a host-local IPv4 address. Harness-generated secret environment
@@ -236,7 +255,16 @@ succeed, live peer readiness was true, peer cleanup reports zero errors/residual
 host-load stays clean. Peer stop/cleanup failures fail closed: `gate-smoke-error.json` is written
 with `final=false`, and no success measurement file is emitted. A human must populate a fresh
 full manifest and re-freeze; the full gate manifest validator still rejects missing/null budget,
-roles, window or hostname fields.
+roles, window or hostname fields. On a `low-spec` manifest the success status is
+`C1_LOW_SPEC_SMOKE_MEASUREMENT_ONLY_NOT_A_GATE` with `evaluation_profile: low-spec` and
+`profile_notice`; recommended fields include the low-spec policy. The real R4 smoke completed
+15 normal sessions (5 profiles x 3) and 12 tunnel sessions (S2/U2 x W1..W6 x 1) with both peers
+live-ready, session integrity OK and zero cleanup residue. Before R4 passed, real attempts exposed
+and fixed two harness defects: the S2 top-level cover listener collided with the T1 fallback TCP
+port, and the macvlan session tag derived from the attempt tag contained invalid characters/length;
+both now have regressions. Smoke output on the low-spec host was ~22.6 MB total (raw-shape ~22.1 MB,
+features ~89 KB). Measured bytes and load values are recorded in the runbook; raw evidence stays
+outside tracked files (no host addresses or captures are committed).
 
 `c1.package build` validates every scheduled session, ledger/session/feature file hash, BPF
 attribution, zero kernel drops, host-load cleanliness, split/count structure, and frozen minima
@@ -250,12 +278,15 @@ calibration session so the evaluator source is complete for adjudication and R1 
 integrity, freeze/artifact checks, retry semantics, synthetic ledger validation and small
 package/custody round-trips with an injected Fernet test double, plus mocked `run_gate_capture`
 peer-lifecycle/fail-closed tests, namespace probe command tests and `run_gate_smoke` cleanup
-gating tests (Windows prep host only; mocks are not Linux evidence). The real Linux
-macvlan/tcpdump capture orchestrator and `peer.namespace` probes have NOT been executed on any
-routed host, LightGBM and real `cryptography` are not installed locally, and no candidate/A1
-contact has occurred.
-Resource/time projections, unresolved blockers and the full freeze procedure are in
-`RELEASE-GATE-PREREGISTRATION.md` and the dated report under `tmp/v1.0.0-run/reports/`.
+gating tests. The Windows Python suite on R4 at final state ran **92 tests in 131.494 s, OK (skipped=3)**, including the peer-asset/readiness/retry regressions.
+The real Linux smoke exercised peer PKI/token/config generation, StreamCoreV1/T1 and U2 startup,
+live readiness, per-session macvlan namespaces, tcpdump capture, worker integrity, cleanup, and
+low-spec host-load checks for 27 sessions only. It did NOT run a full 30k/50k corpus, LightGBM
+training, package build or R1/R2; no approval, custodian, independent red-team identity, frozen
+governing preregistration document or complete gate manifest was supplied, and no A1 contact has
+occurred. A smoke measurement is not a gate verdict or original C1 evidence. Resource/time
+projections, unresolved blockers and the full freeze procedure are in the
+[English runbook](HOST-RUNBOOK-LINUX-X64.md) and [Chinese runbook](HOST-RUNBOOK-LINUX-X64.zh-CN.md).
 
 ## Generator v2 (PROPOSED for review; no gate claim)
 
@@ -266,13 +297,13 @@ Generator v2 changes only normal-background pacing to fit the capture disk/trans
 - Bulk profile sizes L so upload + echo on the shared bucket fit inside 90% of `(duration_s-0.5)` budget with both directions charged; `bytes_total=L+echo`; for download profiles `bytes_total` counts completed downloads while partial deadline-denied downloads still consume rx tokens (visible in `bytes_rx >= bytes_total`).
 - `c1.campaign plan` accepts `normal.rate_caps_mbps` absent or exactly equal to the frozen five-profile table; any mismatch/partial map raises `C1Error` before writing a plan. PLAN records `normal_rate_cap_version` and `normal_rate_caps_mbps`. `run_normal_campaign` validates the same caps before capture (still NON-GATE fail-closed).
 - Local non-gate evidence: full suite with `C1_SLOW_TESTS=1` and 30 s × five-profile loopback smoke (`python -m c1.smoke --workloads '' --normal-duration-s 30`). Smoke realized bytes per 30 s session (generator tx+rx counters on loopback): web 1,188,214; streaming 1,294,421; bulk 1,327,491; conferencing 944,680; api 1,506,671 bytes; sum across 10,000 sessions of each profile = 62.615 GB decimal for the 50,000-session normal target; all five `completed=true`, `integrity_ok=true`, `errors=[]`, status `NOT_A_GATE`. This is loopback direct-target pacing mechanics only, not a routed tunnel capture and not C1 evidence. Realized full-C1 transfer also includes tunnel workloads (W4 ~15 MB/session cap, others smaller), so the exact total is a preflight projection and must be checked on the approved host before gate capture. The 74.7 GB free A1 disk still requires an explicit byte-cost/safety-margin amendment before any gate run; no gate execution is authorized here.
-- Honest limits: no real S2/U2 captures with generator v2, no LightGBM, no R1/R2, no concurrent namespace/background gate orchestrator. The delivered normal runner remains sequential. A1 H5 ARM64 evidence is separate non-gate loopback parity work under lead m02620.
+- Honest limits at the time of that generator-v2 comparison: no real S2/U2 captures with generator v2, no LightGBM, no R1/R2, and only the sequential normal comparison runner. R4 now has a real low-spec routed smoke (27 sessions, see R3/R4 note and runbook) but still no full gate capture, LightGBM training or R1/R2. A1 H5 ARM64 evidence is separate non-gate loopback parity work under lead m02620.
 
 Feature rows now stream once through `JsonlStreamWriter` into `features/all.jsonl`; each row is
 written once and cumulative bytes equal the final file size (~102 MB for 50,000 feature rows at
 ~2 KB/session), eliminating the previous O(N^2) rewrite (~2.55 TB cumulative at target).
 
-### Corrected resource/time plan (honest)
+### Earlier sequential-runner resource/time analysis (historical; superseded by the current gate orchestrator projections in the runbook)
 
 - Sequential 50,000 normal sessions x 30 s observation = 1,500,000 s = **17.36 days** of
   observation alone, plus tunnel sessions; the delivered sequential normal runner cannot meet a
@@ -282,10 +313,13 @@ written once and cumulative bytes equal the final file size (~102 MB for 50,000 
 - Gate design requires per-session isolated normal namespaces with background load. To fit 24 h
   of pure observation requires at least ceil(50,000*30 / 86,400) = **18 concurrent normal
   slots**; a practical design target is **32 concurrent isolated slots** = 46,875 s = **13.02 h**
-  pure observation (plus setup/rotation/overhead; 16 slots = 26.04 h). Tunnel sessions with
-  serialized randomized blocks add roughly ~7 h at local loopback speeds (routed-path timeouts
-  may add more), so overall wall time depends on the concurrent namespace/background orchestrator,
-  which is NOT implemented or validated here.
+  pure observation (plus setup/rotation/overhead; 16 slots = 26.04 h). The R4 gate orchestrator
+  now implements per-session macvlan namespaces and concurrent normal slots, and real low-spec
+  smoke validated its mechanics for 27 sessions. `_validate_budget` projections at the frozen
+  durations are **21.875 h minimum / 41.125 h target** pure observation at 32 slots (or 18 h /
+  34.625 h at 64 slots), plus setup, retries and analysis; however no full-corpus gate capture has
+  been approved or run, and the smoke-derived raw-only byte extrapolation (~80.7 GiB at target)
+  already exceeds the 58 GiB free root of the smoke host before wire overhead/headroom.
 - Storage/transfer estimates otherwise unchanged: ~100 GB disk + ~100 GB transfer budget; target
   1,440 tunnel sessions and 50,000 normal sessions; dedicated Linux x64 routed testbed VMs with
   4–8 vCPU/16–32 GB RAM capture host and 8–16 vCPU/32 GB training host, isolated red-team VM.
@@ -294,19 +328,21 @@ written once and cumulative bytes equal the final file size (~102 MB for 50,000 
 
 ## Honest status
 
-- Ran locally (Windows 10, Python 3.14.7, direct loopback target; NO real tunnel candidate):
-  unit/regression tests (32 tests; fast suite 30 pass + 2 skipped slow in ~93 s including the
-  10,000-replicate full-minima synthetic adjudication fixture, slow suite 2 pass with
-  `C1_SLOW_TESTS=1`), round-2 regressions (round-contiguous normal execution with exactly two
-  split transitions; shared `execution_order` helper; 12 anonymous train groups with custodian
-  `train_group_map`; unbalanced/missing map rejection; sub-10k replicate guard and non-gate path;
-  declared feature windows), W3 exact byte counts with sink target, synthetic positive/null
-  mechanics, real Fernet encrypted custody and CLI loader/evaluate with a temporary cryptography
-  install, gate-like manifest refusal tests, pcap parser fixture. All artifacts are NON-GATE.
-- NOT run locally or anywhere: real S2/U2/U1 tunnel captures, tcpdump gateway capture, LightGBM
-  training (not installed), independent R1/R2, or the concurrent isolated normal/background gate
-  orchestrator. The 10,000-replicate full-minima fixture is synthetic-score mechanics only, not
-  a real C1 corpus. C1 remains NOT RUN/BLOCKED; overall anti-detect remains
+- Ran on R4 (local Windows 10 offline suite; real Linux x86_64 low-spec routed smoke):
+  `python -m unittest discover -s tests` ran **92 tests in 131.494 s, OK (skipped=3)** at final
+  state (2 slow tests gated by `C1_SLOW_TESTS=1`, 1 POSIX-only test skipped on Windows), including
+  the peer-asset/readiness/retry regressions. Unit
+  tests cover low-spec thresholds/fail-closed behavior, plan/smoke/capture/package profile labels,
+  StreamCoreV1/T1 config and readiness, round-2 custody/adjudication regressions, and synthetic
+  mechanics. The Linux low-spec smoke produced `C1_LOW_SPEC_SMOKE_MEASUREMENT_ONLY_NOT_A_GATE`
+  with 27/27 sessions, 70 clean load samples, code freeze OK (17 files, tree SHA-256
+  `409dcf1a1915a88cba4d2b497890bbcb0f8cb67e4f4922dd7fe5e80e2ef8864a`), artifact hashes OK and
+  peer cleanup OK. Raw evidence is archived outside tracked files; all artifacts are NON-GATE
+  measurement / low-spec-labeled, never original C1.
+- NOT run anywhere: a full 30k/50k-session gate capture (only the 27-session low-spec smoke ran),
+  LightGBM training (not installed on the smoke host), independent R1/R2, custodian operation,
+  full gate packaging or evaluation. The 10,000-replicate full-minima fixture is synthetic-score
+  mechanics only, not a real C1 corpus. C1 remains NOT RUN/BLOCKED; overall anti-detect remains
   SUPERIOR-ELIGIBLE/NOT PROVEN.
 - Open pre-gate interpretation points for lead/reviewer decision (no gate threshold changes):
   none. Lead froze (1) full declared observation durations per workload (W1 30/W2 120/W3 90/W4 30/

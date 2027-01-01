@@ -1,5 +1,5 @@
 {
-  "_comment": "C1 NON-GATE campaign manifest TEMPLATE (c1.campaign planning, or sequential mechanical capture after filling every placeholder). Replace placeholders before use. No secrets in manifest; credentials via environment variable names only. This is NOT the release-gate manifest: gate planning/capture uses a separate, strictly validated schema consumed by c1.gate (see RELEASE-GATE-PREREGISTRATION.md).",
+  "_comment": "C1 NON-GATE campaign manifest TEMPLATE (c1.campaign planning, or sequential mechanical capture after filling every placeholder). Replace placeholders before use. No secrets in manifest; credentials via environment variable names only. This is NOT the release-gate manifest: gate planning/capture uses a separate, strictly validated schema consumed by c1.gate; see README.md and HOST-RUNBOOK-LINUX-X64.md (and the Chinese runbook) for the gate manifest contract, the explicit evaluation_profile standard/low-spec choice, StreamCoreV1/T1 S2 config, and required human roles/approval.",
   "run_id": "c1-REPLACE-RUN-ID",
   "mode": "non_gate",
   "gate_status": "NOT_A_GATE",
@@ -27,7 +27,7 @@
       "proxy_port": 0,
       "launch_cmd": [
         "REPLACE",
-        "SERVER/CLI LAUNCH COMMAND"
+        "REPLACE: Lingran CLI launch command, e.g. cli/lingran run --config <generated s2-client.json> --trust-root <generated root.pem> (StreamCoreV1/T1 default; gate schema in README/runbook)"
       ],
       "env": {},
       "ready_timeout_s": 30
@@ -37,7 +37,7 @@
       "proxy_port": 0,
       "launch_cmd": [
         "REPLACE",
-        "YAMABIKO + TSUBASA-TUN -STREAMS LAUNCH COMMAND"
+        "REPLACE: official upstream yamabiko/tsubasa-tun comparator launch command (not the S2 candidate; v314.03 was used only for R4 low-spec smoke)"
       ],
       "env": {},
       "ready_timeout_s": 30
@@ -75,5 +75,5 @@
     "udp_host": "REPLACE-NORMAL-UDP-TARGET",
     "udp_port": 0
   },
-  "_gate_manifest_note": "This file cannot approve or configure release-gate capture. Gate runs use the c1.gate manifest schema (schema/mode=gate_candidate/gate_status=C1_GATE_CANDIDATE/governing/platform/runtime/path/peer/capture/tunnel/normal/budget/evaluator/custodian/red_team/artifacts/window_request/approval_request) plus a lead-issued exact-hash approval and a frozen plan directory; see RELEASE-GATE-PREREGISTRATION.md and README.md. Editing non_gate/isolated manifests here is ignored by, or rejected by, the campaign capture runners."
+  "_gate_manifest_note": "This file cannot approve or configure release-gate capture. Gate runs use the c1.gate manifest schema (schema/mode=gate_candidate/gate_status=C1_GATE_CANDIDATE, optional top-level evaluation_profile=standard|low-spec, governing/platform/runtime/path/peer/capture/tunnel/normal/budget/evaluator/custodian/red_team/artifacts/window_request/approval_request) plus a lead-issued exact-hash approval and a frozen plan directory; see README.md and HOST-RUNBOOK-LINUX-X64.md. Low-spec outputs use C1_LOW_SPEC_* statuses and are not original C1. Editing non_gate/isolated manifests here is ignored by, or rejected by, the campaign capture runners."
 }
