@@ -1013,3 +1013,109 @@ sudo dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll ru
    root and UDP variant pass. Keep Tsubasa relay-only (section 16.2 top) in a separate table.
 3. Reuse the T1/Xray routed-namespace method for any additional T1/Xray rows; do not mix CPU totals across shaping modes.
 4. Save every raw JSON/log under ignored `tmp/fair/a1-*` and return them for the final consolidated report.
+
+## 17. T2 fake-TCP / auto-switch benchmark adapter (prepared 2027-01-01; experiment entry pending)
+
+Lead/user fixed T2 as a TCP-target carrier in the stack `StreamCoreV1 (UDP) -> FastTCP (fake-TCP) -> T1`,
+with goodput-based automatic switching/failback between UDP and fake-TCP. `t2-fasttcp` reports that the FastTCP
+experiment entry is not wired into the product CLI yet: its planned entry is `Lingran.FastTcp.Experiment` with Linux
+TUN server/client in an isolated netns/veth+TUN (root or preset netns) and a Windows WinDivert experimental path
+(operator-supplied `WinDivert.dll`/`WinDivert64.sys` beside the exe plus an elevated Administrator token). The shared
+switch core only switches new flows; observations come from runner stats JSON plus explicit log markers. No T2
+throughput, switch, fallback or gate result exists yet and no T2 number belongs in a comparison table until its
+executable slice runs through this adapter.
+
+FairBench keeps `--arm proxy` as a black-box driver for any runner exposing a standard SOCKS5 listener and TCP echo
+target: it still validates exact bytes and SHA-256 for every arm, and accounts endpoint + shaper + harness CPU as in
+sections 2-3. The adapter below reads everything runner-specific from a runner JSON so no C# change is needed when
+`t2-fasttcp` publishes its entry.
+
+### 17.1 Generic runner adapter schema
+
+| Runner JSON field | Behaviour |
+| :--- | :--- |
+| `server` / `client` | Arbitrary executable, args, env, `readyLog`/`readyLogs` plus new `readyRegexes` (one .NET regex matched per output line) and `readyTimeoutSeconds`; `readyTcp` still waits for the SOCKS5 port. `stopLine` is sent on stdin before kill (for example `exit`) with `stopTimeoutSeconds` so runner stats can flush. |
+| `setup` | List of `{exe, args, env, timeoutSeconds}` commands run before shaper/server/client. A launch error, timeout or non-zero exit is fatal and no throughput is reported. |
+| `cleanup` | Same command shape run after server/client stop, including on failed runs (for example `ip netns del`). Failures are recorded in `runnerAux.cleanupErrors` and never hide or replace the transfer result. |
+| `triggers` | List of `{label, atSeconds, exe, args, env, required, timeoutSeconds}` commands launched at `atSeconds` after the first measured application write starts, while the flow is active (for example a tc change or runner-provided switch control). Each result records scheduled/invoked time, duration, exit code, timeout and log path. A required trigger failure invalidates the run; optional failures are recorded. |
+| `observations.client` / `observations.server` | List of `{name, pattern, regex, ignoreCase, required}` watches over timestamped captured logs. Each match records count, first/last elapsed ms and line occurrences (up to 200 per pattern, then `truncated`). Any missing required watch invalidates the run. |
+| `stats` | `clientPath` and `serverPath` (placeholders allowed), `waitSeconds`, `fields` mapping output names to dotted/bracket JSON paths (for example `session.carrier`, `session.transitions[0].to`), and `requiredFields`. The report keeps each raw JSON, mapped values, SHA-256 and missing-field list; a required field missing from both client and server invalidates the run. |
+| `evidenceFiles` | Additional runner-produced files captured after cleanup: JSON is embedded, text up to 1 MiB is included, binary files get length/SHA-256 only. |
+| placeholders | Existing tokens plus `{reverseLossPct}`, `{queueKiB}`, `{halfRttMs}`, `{netemQueuePackets}`, `{netns}` (current isolated netns name in inner `tcp-netem` mode), `{transportShape}`. Commands and env values are substituted; env values are never written to the report, only env names. |
+
+The raw report adds top-level `runnerAux` (`setup`, `cleanup`, `cleanupErrors`, `triggers`, `triggerErrors`),
+`observations` (`client`/`server` match arrays), `runnerStats` (raw + mapped) and `evidenceFiles`; existing report
+fields are unchanged. `observations`/`stats`/`evidenceFiles` stay empty/null for non-`proxy` arms.
+
+### 17.2 T2 templates and measurement plan
+
+- `examples/t2-fasttcp.template.linux-x64.runner.json` and
+  `examples/t2-fasttcp.template.windows-amd64.runner.json` are schema templates, **not runnable runners**: every
+  executable, arg, readiness regex, stats path and stats field path begins with `REPLACE_WITH_`. They document Linux
+  root netns/veth/TUN setup+cleanup, Windows elevated WinDivert prerequisites, regex readiness, stats field mapping
+  for `carrier/state/goodputMbps/loss/retrans/srttMs/cwndBytes/upstreamBytes/downstreamBytes/selectionReason/transitions`,
+  required switch/failback log watches, trigger and evidence-file capture. Tests load both templates and verify the
+  generic adapter schema; they do not claim a T2 entry exists.
+- Linux is the primary shaped path: use root with a dedicated netns/veth/TUN topology and tc-netem (kernel softirq
+  CPU excluded from process totals and recorded as such; kernel netem loss is not seed-controlled; payload seed only
+  controls bytes). When FairBench's own `--transport-shape tcp-netem` netns is sufficient, use it so tc commands and
+  qdisc teardown are recorded in `netem`; when the runner must own a veth+TUN namespace topology, keep setup/cleanup/
+  trigger commands in the runner and state that shaping is runner-owned and kernel CPU is excluded. Do not mix
+  kernel-netem rows with userspace UDP-shaper rows in one CPU comparison.
+- Windows requires an elevated Administrator token and operator-supplied WinDivert 2.2.2 x64 files outside git; the
+  recorded local host is non-elevated (`WinDivertOpen` fails with Win32 error 5) and no WinDivert path was run. The
+  template is for an elevated operator; an unshaped loopback Windows run is not constrained-path or gate evidence.
+- Switch/failback method once the entry lands: because the shared core switches new flows, exercise it with a sequence
+  of complete flows/runs under controlled conditions - UDP-favorable baseline (both carriers available), UDP-degraded
+  condition that should make the next flow select fake-TCP, then UDP-restored condition that should make a later new
+  flow fail back to UDP. Keep the same runner, payload size/warmup/chunks, seed policy, shaping definition and
+  alternating order across arms and repetitions; record per-run `carrier`, `selectionReason`, `transitions`, required
+  switch/failback log occurrences, exact bytes/SHA-256, goodput, p95 and CPU in raw JSON. Report transitions across
+  runs explicitly as a sequence; do not claim in-flow switching when only new flows switch, and do not present
+  synthetic trigger log lines as T2 protocol evidence.
+- Local adapter validation only: an ignored scratch dummy SOCKS5 runner in `tmp/t2-adapter-smoke` (not T2, not
+  committed) was driven through `--arm proxy --transport-shape none` with setup/cleanup flags, regex readiness, two
+  scheduled triggers, required switch/failback observations, nested stats mapping, `stopLine` flush and evidence
+  capture. Raw `tmp/t2-adapter-smoke/result.json` had `valid=true`, exact 8,388,608 bytes and SHA-256 match, mapped
+  stats and both trigger/observation events. This validates the adapter mechanics only, not FastTCP or any shaping.
+- `t2-fasttcp` will send the exact command/args/JSON schema with its first runnable slice; the templates will then be
+  replaced by concrete runner JSONs and no C# changes should be required unless a requested feature is missing.
+
+## 18. Linux x64 baseline runners (prepared 2027-01-01; not yet executed on a Linux x64 host)
+
+The current Windows 10 x64 workstation has no WSL distribution installed (`wsl -l -v` reports none), so these
+Linux x64 variants are prepared and schema-tested only; the A1 host is arm64. Binaries were fetched from official
+releases into ignored `tmp/fair/upstream` only and are not committed.
+
+### 18.1 Provenance (Linux x64, ignored tmp)
+
+| Artifact | Size bytes | SHA-256 | Verification / licence |
+| :--- | ---: | :--- | :--- |
+| Hysteria2 v2.14.1 `hysteria-linux-amd64` | 25,333,920 | `365d2ad2c8c3c5318930ed85f9ed2c204154af4159da327d44253f66fc200115` | Matches GitHub release asset `digest` sha256; MIT. Executable staged as `tmp/fair/upstream/hysteria-linux-amd64`. |
+| Tsubasa v314.72 `tsubasa-314.72-linux-amd64.tar.gz` | 23,557,397 | `bcc472dbf219d10934611d89e6c391d8be172ca5b1e88cf2ae5b0167898cba02` | Matches official `SHA256SUMS-314.72`; PolyForm Noncommercial 1.0.0; `.sig` not cryptographically verified (no pinned key). Extracted `tsubasa-server` `373ea9b41bc94bbd0ab349a31ad4a63bf9b5cddc29b516a759d4914fec38dfde`, `tsubasa-client` `a9e0d6c5d74b13c6457c6097dff7de2cea46b5d02e14e6a1ada27def2d99068a`, `tsubasa-tun` `0e0050f44e5df0a01595f2828bcee67e5fff874399ddbacb3eeea59952045516`. |
+| Yamabiko v314.72 `yamabiko-314.72-linux-amd64.tar.gz` | 8,341,992 | `d726ba16d3a061c1724cf2051f36516e440137969aedad9ede237584da6d7cda` | Matches official `SHA256SUMS-314.72`; extracted `yamabiko` `06a9cef53e296c5d24dcf3a2c47a286ce38ca027c0f3e00e21fb8f0caeb2c28a`. |
+| Xray-core v26.12.31 `Xray-linux-64.zip` | 17,227,484 | `0bbcb82064445b3bac014f36769a5edb0450572648663980b37348c4ecd2b6dd` | Matches official `.dgst` SHA2-256; MPL 2.0; extracted `xray` `ef3092f3fd22a027102a4bada7119a5e4741f8eccc3f182be44d30490cb8d956`. |
+
+### 18.2 Added runners
+
+- Hysteria2: `examples/hysteria2.linux-amd64.runner.json` (exe `hysteria-linux-amd64` under `tmp/fair/upstream`).
+- Xray VLESS/REALITY: `examples/xray-vless-reality.linux-x64.runner.json` (exe `linux-64/xray` under
+  `tmp/fair/upstream/xray-v26.12.31`; REALITY routed-namespace caveat from section 16.3 still applies).
+- T1: `examples/t1.product.linux-x64.runner.json`; StreamCoreV1: `examples/streamcore-v1.product.linux-x64.runner.json`,
+  `.platform`, `.portable`; Tsubasa relay-only: `examples/tsubasa-udp-relay.linux-amd64.runner.json` and `.fec`;
+  Tsubasa full-stack templates: `examples/tsubasa-yamabiko-full-stack.linux-amd64.{udp,faketcp}.runner.json`
+  (Tsubasa/Yamabiko extracted under `tmp/fair/upstream/{tsubasa,yamabiko}-v314.72/linux-amd64/...`).
+- Linux x64 uses the same product publish commands as section 16 with `-r linux-x64` and a root Linux host for
+  `tcp-netem`/TUN/full-stack Tsubasa; streamcore/T1 runners are product-host black boxes and do not require a
+  separate x64 runner change beyond `--upstream-dir` staging. Relay-only Tsubasa rows remain separate from full stack.
+- No Linux x64 matrix was executed here; do not report copied arm64 numbers as x64 results. A Linux x64 host must
+  run the same cells and record its raw JSON/environment (`LINGRAN_FAIR_COMMIT`, uname/kernel, CPU count) before any
+  x64 comparison is claimed.
+
+## 19. FairBench test and schema check summary (this branch)
+
+- `dotnet test tests/Lingran.FairBench.Tests/Lingran.FairBench.Tests.csproj -c Release` passes **19/19** including
+  the generic log/observation evaluator, JSON field mapping, T2 templates, Linux x64 runner variants and all earlier
+  shaper/PKI/udp-relay tests.
+- No product binaries, upstream sources/binaries or generated benchmark outputs are tracked; all staged artifacts
+  and raw logs stay under ignored `tmp/`.

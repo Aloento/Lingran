@@ -142,34 +142,182 @@ public static partial class RunCommand
         }
     }
 
-    private static async Task<JsonElement?> RunSetupAsync(RunnerSpec spec, PlaceholderMap placeholders, string upstreamDir, string runDir)
+    private static string ResolveRunPath(string path, string runDir)
     {
+        string full = Path.IsPathRooted(path) ? path : Path.Combine(runDir, path);
+        return Path.GetFullPath(full);
+    }
+
+    private static async Task<Dictionary<string, object?>> RunAuxCommandAsync(string phase, int index, RunnerSetup setup, PlaceholderMap placeholders,
+        string upstreamDir, string runDir, string label, double atSeconds, CancellationToken cancelToken = default)
+    {
+        string exe = ResolveExe(setup.Exe, upstreamDir, placeholders);
+        var args = setup.Args.Select(placeholders.Substitute).ToList();
+        string logPath = Path.Combine(runDir, phase + "-" + index.ToString(CultureInfo.InvariantCulture) + ".log");
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = exe,
+            WorkingDirectory = runDir,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            CreateNoWindow = true,
+        };
+        foreach (string argument in args) startInfo.ArgumentList.Add(argument);
+        foreach (KeyValuePair<string, string> pair in ResolveEnvironment(setup.Env, placeholders)) startInfo.Environment[pair.Key] = pair.Value;
+        var watch = Stopwatch.StartNew();
+        using Process? process = Process.Start(startInfo) ?? throw new InvalidOperationException("failed to start " + phase + " command " + exe);
+        Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+        Task<string> stderr = process.StandardError.ReadToEndAsync();
+        double timeoutSeconds = setup.TimeoutSeconds > 0 ? setup.TimeoutSeconds : 60;
+        bool timedOut = false, cancelled = false;
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds)))
+        using (var linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, cancelToken))
+        {
+            try
+            {
+                await process.WaitForExitAsync(linked.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                cancelled = cancelToken.IsCancellationRequested;
+                timedOut = !cancelled;
+                try { process.Kill(entireProcessTree: true); } catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
+                try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); } catch (Exception ex) when (ex is TimeoutException or InvalidOperationException) { }
+            }
+        }
+        string log = "";
+        try { log = await stdout.ConfigureAwait(false) + await stderr.ConfigureAwait(false); } catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
+        File.WriteAllText(logPath, log);
+        int exitCode = timedOut || cancelled ? -1 : process.ExitCode;
+        return new Dictionary<string, object?>
+        {
+            ["phase"] = phase,
+            ["index"] = index,
+            ["label"] = label,
+            ["atSeconds"] = atSeconds,
+            ["exe"] = exe,
+            ["args"] = args,
+            ["envNames"] = setup.Env.Keys.ToArray(),
+            ["logPath"] = logPath,
+            ["exitCode"] = exitCode,
+            ["timedOut"] = timedOut,
+            ["cancelled"] = cancelled,
+            ["elapsedMs"] = Math.Round(watch.Elapsed.TotalMilliseconds, 1),
+            ["ok"] = !timedOut && !cancelled && exitCode == 0,
+        };
+    }
+
+    private static async Task<List<object>> RunSetupAsync(RunnerSpec spec, PlaceholderMap placeholders, string upstreamDir, string runDir)
+    {
+        var results = new List<object>();
         int index = 0;
         foreach (RunnerSetup setup in spec.Setup)
         {
-            string exe = ResolveExe(setup.Exe, upstreamDir, placeholders);
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = exe,
-                WorkingDirectory = runDir,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-            };
-            foreach (string argument in setup.Args) startInfo.ArgumentList.Add(placeholders.Substitute(argument));
-            using Process? process = Process.Start(startInfo) ?? throw new InvalidOperationException("failed to start setup command " + exe);
-            Task<string> stdout = process.StandardOutput.ReadToEndAsync();
-            Task<string> stderr = process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync().ConfigureAwait(false);
-            string log = await stdout.ConfigureAwait(false) + await stderr.ConfigureAwait(false);
-            string logPath = Path.Combine(runDir, "setup-" + index.ToString(CultureInfo.InvariantCulture) + ".log");
-            File.WriteAllText(logPath, log);
-            if (process.ExitCode != 0)
-                throw new InvalidOperationException("setup command exited " + process.ExitCode + ": " + exe + Environment.NewLine + log);
+            Dictionary<string, object?> result = await RunAuxCommandAsync("setup", index, setup, placeholders, upstreamDir, runDir, "", 0).ConfigureAwait(false);
+            results.Add(result);
+            if (!(bool)result["ok"]!)
+                throw new InvalidOperationException("setup command exited " + result["exitCode"] + " (timedOut=" + result["timedOut"] + "): " + result["exe"] + Environment.NewLine + File.ReadAllText((string)result["logPath"]!));
             index++;
         }
-        return null;
+        return results;
+    }
+
+    private static async Task<List<object>> RunCleanupAsync(RunnerSpec spec, PlaceholderMap placeholders, string upstreamDir, string runDir, List<string> errors)
+    {
+        var results = new List<object>();
+        int index = 0;
+        foreach (RunnerSetup setup in spec.Cleanup)
+        {
+            try
+            {
+                Dictionary<string, object?> result = await RunAuxCommandAsync("cleanup", index, setup, placeholders, upstreamDir, runDir, "", 0).ConfigureAwait(false);
+                results.Add(result);
+                if (!(bool)result["ok"]!) errors.Add("cleanup-" + index.ToString(CultureInfo.InvariantCulture) + ": " + result["exe"] + " exit=" + result["exitCode"] + " timedOut=" + result["timedOut"]);
+            }
+            catch (Exception ex)
+            {
+                string message = "cleanup-" + index.ToString(CultureInfo.InvariantCulture) + ": " + ex.GetType().Name + ": " + ex.Message;
+                errors.Add(message);
+                results.Add(new Dictionary<string, object?> { ["phase"] = "cleanup", ["index"] = index, ["error"] = message, ["ok"] = false });
+            }
+            index++;
+        }
+        return results;
+    }
+
+    private static async Task RunTriggersAsync(IReadOnlyList<RunnerTrigger> triggers, PlaceholderMap placeholders, string upstreamDir, string runDir,
+        List<object> results, List<string> errors, object sync, CancellationToken cancelToken)
+    {
+        var clock = Stopwatch.StartNew();
+        List<RunnerTrigger> ordered = triggers.OrderBy(item => item.AtSeconds).ToList();
+        void RecordSkipped(int skippedIndex, RunnerTrigger trigger, string reason)
+        {
+            lock (sync)
+            {
+                results.Add(new Dictionary<string, object?>
+                {
+                    ["phase"] = "trigger",
+                    ["index"] = skippedIndex,
+                    ["label"] = trigger.Label,
+                    ["atSeconds"] = trigger.AtSeconds,
+                    ["required"] = trigger.Required,
+                    ["ok"] = false,
+                    ["skipped"] = true,
+                    ["reason"] = reason,
+                });
+                if (trigger.Required) errors.Add("trigger '" + trigger.Label + "' not run: " + reason);
+            }
+        }
+        for (int index = 0; index < ordered.Count; index++)
+        {
+            RunnerTrigger trigger = ordered[index];
+            if (cancelToken.IsCancellationRequested)
+            {
+                for (int skipped = index; skipped < ordered.Count; skipped++) RecordSkipped(skipped, ordered[skipped], "transfer ended before scheduled time");
+                return;
+            }
+            double remainingMs = trigger.AtSeconds * 1000.0 - clock.Elapsed.TotalMilliseconds;
+            if (remainingMs > 0)
+            {
+                try { await Task.Delay(TimeSpan.FromMilliseconds(remainingMs), cancelToken).ConfigureAwait(false); }
+                catch (OperationCanceledException)
+                {
+                    for (int skipped = index; skipped < ordered.Count; skipped++) RecordSkipped(skipped, ordered[skipped], "transfer ended before scheduled time");
+                    return;
+                }
+            }
+            double invokedAtSeconds = Math.Round(clock.Elapsed.TotalSeconds, 3);
+            try
+            {
+                var setup = new RunnerSetup { Exe = trigger.Exe, Args = trigger.Args, Env = trigger.Env, TimeoutSeconds = trigger.TimeoutSeconds };
+                Dictionary<string, object?> result = await RunAuxCommandAsync("trigger", index, setup, placeholders, upstreamDir, runDir, trigger.Label, trigger.AtSeconds, cancelToken).ConfigureAwait(false);
+                result["invokedAtSeconds"] = invokedAtSeconds;
+                result["required"] = trigger.Required;
+                lock (sync) results.Add(result);
+                if ((bool)result["cancelled"]!)
+                {
+                    for (int skipped = index + 1; skipped < ordered.Count; skipped++) RecordSkipped(skipped, ordered[skipped], "transfer ended while an earlier trigger was running");
+                    return;
+                }
+                if (!(bool)result["ok"]!)
+                {
+                    string message = "trigger '" + trigger.Label + "' failed (exit=" + result["exitCode"] + " timedOut=" + result["timedOut"] + " log=" + result["logPath"] + ")";
+                    if (trigger.Required) lock (sync) errors.Add(message);
+                }
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex)
+            {
+                string message = "trigger '" + trigger.Label + "': " + ex.GetType().Name + ": " + ex.Message;
+                lock (sync)
+                {
+                    results.Add(new Dictionary<string, object?> { ["phase"] = "trigger", ["index"] = index, ["label"] = trigger.Label, ["atSeconds"] = trigger.AtSeconds, ["invokedAtSeconds"] = invokedAtSeconds, ["required"] = trigger.Required, ["error"] = message, ["ok"] = false });
+                    if (trigger.Required) errors.Add(message);
+                }
+            }
+        }
     }
 
     private static string ResolveExe(string exe, string upstreamDir, PlaceholderMap placeholders)
@@ -221,12 +369,129 @@ public static partial class RunCommand
         var logs = new List<string>();
         if (!string.IsNullOrWhiteSpace(process.ReadyLog)) logs.Add(process.ReadyLog!);
         logs.AddRange(process.ReadyLogs);
-        if (logs.Count == 0)
+        var regexes = process.ReadyRegexes.Where(item => !string.IsNullOrWhiteSpace(item)).ToList();
+        if (logs.Count == 0 && regexes.Count == 0)
         {
             if (delayWhenEmpty) await Task.Delay(400).ConfigureAwait(false);
             return;
         }
-        foreach (string log in logs) child.WaitForLog(placeholders.Substitute(log), timeout);
+        TimeSpan effective = process.ReadyTimeoutSeconds > 0 ? TimeSpan.FromSeconds(process.ReadyTimeoutSeconds) : timeout;
+        foreach (string log in logs) child.WaitForLog(placeholders.Substitute(log), effective);
+        foreach (string regex in regexes) child.WaitForRegex(placeholders.Substitute(regex), effective);
+    }
+
+    private static async Task<Dictionary<string, object?>?> ReadStatsFileAsync(string? path, IReadOnlyDictionary<string, string> fields)
+    {
+        if (path is null) return null;
+        var file = new Dictionary<string, object?>
+        {
+            ["path"] = path,
+            ["exists"] = File.Exists(path),
+            ["configured"] = true,
+        };
+        if (!File.Exists(path))
+        {
+            file["mapped"] = JsonFieldMap.Map(null, fields);
+            return file;
+        }
+        try
+        {
+            byte[] bytes = await File.ReadAllBytesAsync(path).ConfigureAwait(false);
+            file["lengthBytes"] = bytes.Length;
+            file["sha256"] = Hex(SHA256.HashData(bytes));
+            using JsonDocument document = JsonDocument.Parse(bytes);
+            JsonElement root = document.RootElement.Clone();
+            file["raw"] = root;
+            file["mapped"] = JsonFieldMap.Map(root, fields);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            file["error"] = ex.GetType().Name + ": " + ex.Message;
+            file["mapped"] = JsonFieldMap.Map(null, fields);
+        }
+        return file;
+    }
+
+    private static bool HasMappedValue(object? fileObject, string field)
+    {
+        if (fileObject is not Dictionary<string, object?> file || file.TryGetValue("mapped", out object? mappedObject) != true || mappedObject is not Dictionary<string, object?> mapped)
+            return false;
+        if (!mapped.TryGetValue(field, out object? value) || value is null) return false;
+        return value is not JsonElement element || element.ValueKind != JsonValueKind.Null;
+    }
+
+    private static async Task<(Dictionary<string, object?> Report, List<string> MissingRequired)> CaptureRunnerStatsAsync(RunnerSpec spec, PlaceholderMap placeholders, string runDir)
+    {
+        string? clientPath = spec.Stats.ClientPath is null ? null : ResolveRunPath(placeholders.Substitute(spec.Stats.ClientPath), runDir);
+        string? serverPath = spec.Stats.ServerPath is null ? null : ResolveRunPath(placeholders.Substitute(spec.Stats.ServerPath), runDir);
+        var wait = Stopwatch.StartNew();
+        double waitSeconds = Math.Max(0, spec.Stats.WaitSeconds);
+        while (waitSeconds > 0 && wait.Elapsed.TotalSeconds < waitSeconds
+            && ((clientPath is not null && !File.Exists(clientPath)) || (serverPath is not null && !File.Exists(serverPath))))
+            await Task.Delay(50).ConfigureAwait(false);
+        Dictionary<string, object?>? client = await ReadStatsFileAsync(clientPath, spec.Stats.Fields).ConfigureAwait(false);
+        Dictionary<string, object?>? server = await ReadStatsFileAsync(serverPath, spec.Stats.Fields).ConfigureAwait(false);
+        var missing = spec.Stats.RequiredFields.Where(field => !HasMappedValue(client, field) && !HasMappedValue(server, field)).ToList();
+        var report = new Dictionary<string, object?>
+        {
+            ["client"] = client,
+            ["server"] = server,
+            ["fields"] = spec.Stats.Fields,
+            ["requiredFields"] = spec.Stats.RequiredFields,
+            ["missingRequiredFields"] = missing,
+        };
+        return (report, missing);
+    }
+
+    private static List<object> CaptureEvidenceFiles(RunnerSpec spec, PlaceholderMap placeholders, string runDir)
+    {
+        var results = new List<object>();
+        foreach (string raw in spec.EvidenceFiles)
+        {
+            string path = ResolveRunPath(placeholders.Substitute(raw), runDir);
+            var entry = new Dictionary<string, object?> { ["path"] = path };
+            try
+            {
+                if (!File.Exists(path))
+                {
+                    entry["exists"] = false;
+                }
+                else
+                {
+                    byte[] bytes = File.ReadAllBytes(path);
+                    entry["exists"] = true;
+                    entry["lengthBytes"] = bytes.Length;
+                    entry["sha256"] = Hex(SHA256.HashData(bytes));
+                    if (bytes.Length <= 1024 * 1024 && Array.IndexOf(bytes, (byte)0) < 0)
+                    {
+                        string text = Encoding.UTF8.GetString(bytes);
+                        JsonElement? json = ReadJson(path);
+                        if (json is not null)
+                        {
+                            entry["json"] = json;
+                            entry["text"] = null;
+                        }
+                        else
+                        {
+                            entry["text"] = text;
+                            entry["textTruncated"] = false;
+                        }
+                    }
+                    else
+                    {
+                        entry["text"] = null;
+                        entry["textTruncated"] = true;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                entry["exists"] = false;
+                entry["error"] = ex.GetType().Name + ": " + ex.Message;
+            }
+            results.Add(entry);
+        }
+        return results;
     }
 
     private static async Task<int> RunAsync(string[] args)
@@ -332,6 +597,7 @@ public static partial class RunCommand
         void CaptureEnd() { lock (snapshotLock) { cpuEnd ??= Snapshot(); } }
 
         string failure = "";
+        void AddFailure(string message) { failure = failure.Length == 0 ? message : failure + "; " + message; }
         string? runnerName = null;
         bool runnerMultiEndpoint = false;
         object? upstreamInfo = null;
@@ -340,15 +606,23 @@ public static partial class RunCommand
         NetemInfo? netemInfo = null;
         string? serverStatsPath = null, clientStatsPath = null;
         ChildProcess? shaper = null, serverProcess = null, clientProcess = null;
+        RunnerSpec? runnerSpec = null;
+        PlaceholderMap? runnerPlaceholders = null;
+        List<object> setupResults = new(), cleanupResults = new(), triggerResults = new();
+        List<string> cleanupErrors = new(), triggerErrors = new();
+        object triggerSync = new();
+        LogEntry[]? clientLogSnapshot = null, serverLogSnapshot = null;
 
         try
         {
             if (arm == "proxy")
             {
                 RunnerSpec spec = RunnerSpec.Load(runnerPath!);
+                runnerSpec = spec;
                 runnerName = spec.Name;
                 runnerMultiEndpoint = spec.MultiEndpoint;
                 var placeholders = new PlaceholderMap();
+                runnerPlaceholders = placeholders;
                 placeholders.Set("runDir", runDir.Replace('\\', '/'));
                 placeholders.Set("upstreamDir", upstreamDir.Replace('\\', '/'));
                 placeholders.Set("shaperClientPort", shaperClientPort.ToString(CultureInfo.InvariantCulture));
@@ -363,7 +637,13 @@ public static partial class RunCommand
                 placeholders.Set("listenerPort", listenerPort.ToString(CultureInfo.InvariantCulture));
                 placeholders.Set("mbps", F(mbps));
                 placeholders.Set("rttMs", F(rttMs));
+                placeholders.Set("halfRttMs", F(rttMs / 2.0));
                 placeholders.Set("lossPct", F(lossPct));
+                placeholders.Set("reverseLossPct", F(reverseLossPct));
+                placeholders.Set("queueKiB", queueKiB.ToString(CultureInfo.InvariantCulture));
+                placeholders.Set("netemQueuePackets", NetemShaping.QueuePackets(queueKiB).ToString(CultureInfo.InvariantCulture));
+                placeholders.Set("netns", Environment.GetEnvironmentVariable(NetemShaping.NetnsEnvironment) ?? "");
+                placeholders.Set("transportShape", transportShape);
                 placeholders.Set("seed", seedLong.ToString(CultureInfo.InvariantCulture));
                 placeholders.Set("bytesMiB", bytesMiB.ToString(CultureInfo.InvariantCulture));
                 placeholders.Set("warmupMiB", warmupMiB.ToString(CultureInfo.InvariantCulture));
@@ -412,7 +692,7 @@ public static partial class RunCommand
                     File.WriteAllText(path, placeholders.Substitute(file.Content), new UTF8Encoding(false));
                     writtenFiles.Add(path);
                 }
-                await RunSetupAsync(spec, placeholders, upstreamDir, runDir).ConfigureAwait(false);
+                setupResults = await RunSetupAsync(spec, placeholders, upstreamDir, runDir).ConfigureAwait(false);
 
                 string serverExe = ResolveExe(spec.Server.Exe, upstreamDir, placeholders);
                 string clientExe = ResolveExe(spec.Client.Exe, upstreamDir, placeholders);
@@ -496,14 +776,26 @@ public static partial class RunCommand
                 NetworkStream ingress = socksClient.GetStream();
                 NetworkStream targetStream = targetClient.GetStream();
                 Task<ReceiveResult> receiveTask = ChunkIo.ReceiveAsync(targetStream, state, CaptureStart, CaptureEnd, CancellationToken.None);
+                using var triggerCts = new CancellationTokenSource();
+                Task triggerTask = spec.Triggers.Count == 0
+                    ? Task.CompletedTask
+                    : Task.Run(() => RunTriggersAsync(spec.Triggers, placeholders, upstreamDir, runDir, triggerResults, triggerErrors, triggerSync, triggerCts.Token));
                 try
                 {
-                    await ChunkIo.UploadAsync(ingress, state, seed, CancellationToken.None).ConfigureAwait(false);
-                    socksClient.Client.Shutdown(SocketShutdown.Send);
+                    try
+                    {
+                        await ChunkIo.UploadAsync(ingress, state, seed, CancellationToken.None).ConfigureAwait(false);
+                        socksClient.Client.Shutdown(SocketShutdown.Send);
+                    }
+                    catch (Exception ex) { failure = "upload: " + ex.GetType().Name + ": " + ex.Message; }
+                    try { await receiveTask.WaitAsync(TimeSpan.FromSeconds(timeoutSeconds)).ConfigureAwait(false); }
+                    catch (Exception ex) { if (failure.Length == 0) failure = "receive: " + ex.GetType().Name + ": " + ex.Message; }
                 }
-                catch (Exception ex) { failure = "upload: " + ex.GetType().Name + ": " + ex.Message; }
-                try { await receiveTask.WaitAsync(TimeSpan.FromSeconds(timeoutSeconds)).ConfigureAwait(false); }
-                catch (Exception ex) { if (failure.Length == 0) failure = "receive: " + ex.GetType().Name + ": " + ex.Message; }
+                finally
+                {
+                    triggerCts.Cancel();
+                    try { await triggerTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
+                }
                 CaptureEnd();
             }
             else if (arm == "streamcore")
@@ -619,7 +911,29 @@ public static partial class RunCommand
                 if (child.Label is "client" or "server")
                 {
                     CaptureEnd();
+                    if (arm == "proxy" && runnerSpec is not null && runnerPlaceholders is not null)
+                    {
+                        RunnerProcess process = child.Label == "client" ? runnerSpec.Client : runnerSpec.Server;
+                        if (!string.IsNullOrWhiteSpace(process.StopLine) && !child.HasExited)
+                        {
+                            child.SendLine(process.StopLine!);
+                            child.WaitForExit(TimeSpan.FromSeconds(process.StopTimeoutSeconds > 0 ? process.StopTimeoutSeconds : 5));
+                        }
+                        if (child.Label == "client") clientLogSnapshot = child.SnapshotLog();
+                        else serverLogSnapshot = child.SnapshotLog();
+                    }
                     child.Kill();
+                }
+            }
+            if (arm == "proxy" && runnerSpec is not null && runnerPlaceholders is not null)
+            {
+                try
+                {
+                    cleanupResults = await RunCleanupAsync(runnerSpec, runnerPlaceholders, upstreamDir, runDir, cleanupErrors).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    cleanupErrors.Add("cleanup: " + ex.GetType().Name + ": " + ex.Message);
                 }
             }
             if (tcpNetem) await NetemShaping.RemoveAsync(netemInfo, runDir).ConfigureAwait(false);
@@ -646,6 +960,46 @@ public static partial class RunCommand
                 serverProcess.WaitForExit(TimeSpan.FromSeconds(8));
             }
             foreach (ChildProcess child in children) child.Dispose();
+        }
+
+        // Runner-specific statistics, log observations and evidence are collected after cleanup so late files and
+        // stop-line flush output are captured without baking any T2 schema into FairBench.
+        Dictionary<string, object?>? runnerStatsReport = null;
+        var missingStatsFields = new List<string>();
+        var observationsReport = new Dictionary<string, object?> { ["client"] = Array.Empty<object>(), ["server"] = Array.Empty<object>() };
+        var evidenceFiles = new List<object>();
+        if (arm == "proxy" && runnerSpec is not null && runnerPlaceholders is not null)
+        {
+            try
+            {
+                (runnerStatsReport, missingStatsFields) = await CaptureRunnerStatsAsync(runnerSpec, runnerPlaceholders, runDir).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                AddFailure("runner stats capture: " + ex.GetType().Name + ": " + ex.Message);
+            }
+            try
+            {
+                List<ObservedLogMatch> clientObserved = RunnerObservationEvaluator.Evaluate(clientLogSnapshot ?? Array.Empty<LogEntry>(), runnerSpec.Observations.Client);
+                List<ObservedLogMatch> serverObserved = RunnerObservationEvaluator.Evaluate(serverLogSnapshot ?? Array.Empty<LogEntry>(), runnerSpec.Observations.Server);
+                observationsReport["client"] = clientObserved;
+                observationsReport["server"] = serverObserved;
+                foreach (string missing in RunnerObservationEvaluator.MissingRequired(clientObserved, "client"))
+                    AddFailure("required log marker not observed: " + missing);
+                foreach (string missing in RunnerObservationEvaluator.MissingRequired(serverObserved, "server"))
+                    AddFailure("required log marker not observed: " + missing);
+            }
+            catch (ArgumentException ex)
+            {
+                AddFailure("runner observations: " + ex.Message);
+            }
+            if (missingStatsFields.Count > 0)
+                AddFailure("runner stats missing required fields: " + string.Join(", ", missingStatsFields));
+            evidenceFiles = CaptureEvidenceFiles(runnerSpec, runnerPlaceholders, runDir);
+        }
+        lock (triggerSync)
+        {
+            foreach (string message in triggerErrors) AddFailure(message);
         }
 
         // Give peer stats files a short moment to land after the completion flag.
@@ -810,6 +1164,13 @@ public static partial class RunCommand
                 : "forward loss is random per UDP datagram seen by the shaper from client to server; reverse loss applies independently only if reverse-loss-pct is set; queue overflow drops are counted separately by the shaper",
         };
 
+        List<object> triggerSnapshot;
+        List<string> triggerErrorsSnapshot;
+        lock (triggerSync)
+        {
+            triggerSnapshot = triggerResults.ToList();
+            triggerErrorsSnapshot = triggerErrors.ToList();
+        }
         var report = new Dictionary<string, object?>
         {
             ["kind"] = "lingran-fair-run",
@@ -838,6 +1199,17 @@ public static partial class RunCommand
             ["netem"] = netemInfo,
             ["streamCore"] = streamCoreInfo,
             ["upstream"] = upstreamInfo,
+            ["runnerAux"] = new Dictionary<string, object?>
+            {
+                ["setup"] = setupResults,
+                ["cleanup"] = cleanupResults,
+                ["cleanupErrors"] = cleanupErrors.ToList(),
+                ["triggers"] = triggerSnapshot,
+                ["triggerErrors"] = triggerErrorsSnapshot,
+            },
+            ["observations"] = observationsReport,
+            ["runnerStats"] = runnerStatsReport,
+            ["evidenceFiles"] = evidenceFiles,
             ["runnerName"] = runnerName,
             ["artifacts"] = new
             {

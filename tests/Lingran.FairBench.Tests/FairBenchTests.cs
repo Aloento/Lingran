@@ -547,6 +547,131 @@ public sealed class FairBenchTests
         }
     }
 
+    [Fact]
+    public void RunnerObservations_EvaluateAndJsonFieldMap_RecordSwitchSequenceAndNestedValues()
+    {
+        var entries = new[]
+        {
+            new LogEntry(12.34, "carrier=StreamCoreV1 transport=udp state=Connected"),
+            new LogEntry(2400.5, "t2-switch from=udp to=faketcp reason=goodput_improved"),
+            new LogEntry(5100.25, "t2-switch from=faketcp to=udp reason=recovered"),
+        };
+        var patterns = new[]
+        {
+            new RunnerLogPattern { Name = "switches", Pattern = @"t2-switch from=(\w+) to=(\w+)", Regex = true, Required = true },
+            new RunnerLogPattern { Name = "missing", Pattern = "never-present", Required = true },
+            new RunnerLogPattern { Name = "udp", Pattern = "transport=UDP", IgnoreCase = true, Required = false },
+        };
+        List<ObservedLogMatch> matches = RunnerObservationEvaluator.Evaluate(entries, patterns);
+        Assert.Equal(2, matches[0].Count);
+        Assert.InRange(matches[0].FirstElapsedMs!.Value, 2400.4, 2400.6);
+        Assert.InRange(matches[0].LastElapsedMs!.Value, 5100.2, 5100.3);
+        Assert.Equal(2, matches[0].Occurrences.Count);
+        Assert.Contains("to=faketcp", matches[0].Occurrences[0].Line);
+        Assert.Equal(1, matches[2].Count);
+        Assert.Equal(new[] { "client:missing" }, RunnerObservationEvaluator.MissingRequired(matches, "client"));
+        using JsonDocument document = JsonDocument.Parse("{\"session\":{\"carrier\":\"faketcp\",\"flows\":[{\"goodputMbps\":88.5},{\"goodputMbps\":12.25}]}}");
+        Assert.True(JsonFieldMap.TrySelect(document.RootElement, "session.flows[1].goodputMbps", out JsonElement selected));
+        Assert.Equal(12.25, selected.GetDouble());
+        Assert.True(JsonFieldMap.TrySelect(document.RootElement, "$.SESSION.CARRIER", out JsonElement caseInsensitive));
+        Assert.Equal("faketcp", caseInsensitive.GetString());
+        Dictionary<string, object?> mapped = JsonFieldMap.Map(document.RootElement, new Dictionary<string, string>
+        {
+            ["carrier"] = "session.carrier",
+            ["secondGoodput"] = "session.flows[1].goodputMbps",
+            ["absent"] = "session.nope",
+        });
+        Assert.Equal("faketcp", ((JsonElement)mapped["carrier"]!).GetString());
+        Assert.Equal(12.25, ((JsonElement)mapped["secondGoodput"]!).GetDouble());
+        Assert.Null(mapped["absent"]);
+    }
+
+    [Fact]
+    public void CommittedLinuxX64Runners_MapArchitectureSpecificExesAndProfiles()
+    {
+        string bench = LocateBenchDll();
+        string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(bench)!, "..", "..", "..", "..", ".."));
+        string examples = Path.Combine(root, "tests", "Lingran.FairBench", "examples");
+        RunnerSpec hysteria = RunnerSpec.Load(Path.Combine(examples, "hysteria2.linux-amd64.runner.json"));
+        Assert.Contains("linux-amd64", hysteria.Name);
+        Assert.Equal("hysteria-linux-amd64", hysteria.Server.Exe);
+        Assert.Equal("hysteria-linux-amd64", hysteria.Client.Exe);
+        RunnerSpec xray = RunnerSpec.Load(Path.Combine(examples, "xray-vless-reality.linux-x64.runner.json"));
+        Assert.Contains("linux-x64", xray.Name);
+        Assert.Equal("linux-64/xray", xray.Server.Exe);
+        Assert.Equal("linux-64/xray", xray.Client.Exe);
+        Assert.True(xray.Fixtures.X25519KeyPair);
+        RunnerSpec t1 = RunnerSpec.Load(Path.Combine(examples, "t1.product.linux-x64.runner.json"));
+        Assert.Contains("linux-x64", t1.Name);
+        Assert.Contains("\"profile\": \"tlsTcpV1\"", t1.Files.Single(file => file.Path == "{runDir}/server.json").Content);
+        foreach ((string file, string? expectedBackend) in new[]
+        {
+            ("streamcore-v1.product.linux-x64.runner.json", (string?)null),
+            ("streamcore-v1.product.linux-x64.platform.runner.json", "platform"),
+            ("streamcore-v1.product.linux-x64.portable.runner.json", "portable"),
+        })
+        {
+            RunnerSpec streamCore = RunnerSpec.Load(Path.Combine(examples, file));
+            Assert.True(streamCore.MultiEndpoint);
+            Assert.Equal("cli/lingran", streamCore.Client.Exe);
+            Assert.Equal("server/Lingran.ServerHost", streamCore.Server.Exe);
+            string serverText = streamCore.Files.Single(item => item.Path == "{runDir}/server.json").Content;
+            if (expectedBackend is null) Assert.DoesNotContain("tlsBackend", serverText);
+            else Assert.Contains("\"tlsBackend\": \"" + expectedBackend + "\"", serverText);
+        }
+        foreach ((string file, bool fec) in new[] { ("tsubasa-udp-relay.linux-amd64.runner.json", false), ("tsubasa-udp-relay.linux-amd64.fec.runner.json", true) })
+        {
+            RunnerSpec relay = RunnerSpec.Load(Path.Combine(examples, file));
+            Assert.True(relay.UdpRelay);
+            Assert.Contains("linux-amd64/tsubasa-314.72-linux-amd64/tsubasa-server", relay.Server.Exe);
+            Assert.Contains("linux-amd64/tsubasa-314.72-linux-amd64/tsubasa-client", relay.Client.Exe);
+            Assert.Equal(fec, relay.Server.Args.Contains("-fec"));
+            Assert.Equal(fec, relay.Client.Args.Contains("-fec"));
+        }
+        foreach (string transport in new[] { "udp", "faketcp" })
+        {
+            RunnerSpec full = RunnerSpec.Load(Path.Combine(examples, "tsubasa-yamabiko-full-stack.linux-amd64." + transport + ".runner.json"));
+            Assert.Equal("{exitHost}", full.TargetHost);
+            Assert.Contains("linux-amd64/tsubasa-314.72-linux-amd64/tsubasa-tun", full.Server.Exe);
+            Assert.Contains("linux-amd64/yamabiko-314.72-linux-amd64/yamabiko", full.Client.Exe);
+            Assert.Contains(transport == "udp" ? "udp" : "auto", full.Server.Args);
+        }
+    }
+
+    [Fact]
+    public void T2TemplateRunners_ExposeGenericAdapterSchemaWithoutGuessingCliKeys()
+    {
+        string bench = LocateBenchDll();
+        string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(bench)!, "..", "..", "..", "..", ".."));
+        string examples = Path.Combine(root, "tests", "Lingran.FairBench", "examples");
+        foreach ((string file, bool linux) in new[]
+        {
+            ("t2-fasttcp.template.linux-x64.runner.json", true),
+            ("t2-fasttcp.template.windows-amd64.runner.json", false),
+        })
+        {
+            RunnerSpec spec = RunnerSpec.Load(Path.Combine(examples, file));
+            Assert.Contains("T2-FastTCP-template", spec.Name);
+            Assert.Equal("{exitHost}", spec.TargetHost);
+            Assert.StartsWith("REPLACE_WITH_", spec.Server.Exe);
+            Assert.StartsWith("REPLACE_WITH_", spec.Client.Exe);
+            Assert.NotEmpty(spec.Server.ReadyRegexes);
+            Assert.NotEmpty(spec.Client.ReadyRegexes);
+            Assert.NotEmpty(spec.Observations.Client);
+            Assert.True(spec.Observations.Client[0].Regex);
+            Assert.True(spec.Observations.Client[0].Required);
+            Assert.Equal("{runDir}/REPLACE_WITH_T2_CLIENT_STATS_JSON", spec.Stats.ClientPath);
+            foreach (string field in new[] { "carrier", "state", "goodputMbps", "loss", "retrans", "srttMs", "cwndBytes", "upstreamBytes", "downstreamBytes", "selectionReason", "transitions" })
+                Assert.True(spec.Stats.Fields.ContainsKey(field), file + " missing stats mapping " + field);
+            Assert.Contains("carrier", spec.Stats.RequiredFields);
+            Assert.NotEmpty(spec.Triggers);
+            Assert.True(spec.Triggers[0].Required);
+            Assert.NotEmpty(spec.EvidenceFiles);
+            Assert.Equal(linux, spec.Setup.Count > 0);
+            Assert.Equal(linux, spec.Cleanup.Count > 0);
+        }
+    }
+
     private static string ResolveConfigPlaceholders(string content) =>
         Regex.Replace(content, "\\{([A-Za-z]+)\\}", match =>
             match.Groups[1].Value is "listenerPort" or "serverPort" or "targetPort" or "socksPort" or "proxyPort"

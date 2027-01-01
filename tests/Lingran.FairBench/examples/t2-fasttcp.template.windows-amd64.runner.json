@@ -1,0 +1,108 @@
+{
+  "name": "T2-FastTCP-template-windows-amd64-NOT-YET-RUNNABLE",
+  "description": "Schema template for the T2 FastTCP experiment entry on Windows amd64. Replace every REPLACE_* value once t2-fasttcp publishes the exact entry. Windows capture needs an elevated Administrator token plus operator-supplied WinDivert.dll/WinDivert64.sys outside git beside the exe; non-elevated WinDivertOpen fails with Win32 error 5 (recorded host limitation). Do not report WinDivert loopback/unshaped runs as WAN or gate evidence; Linux tc-netem is the primary shaped T2 matrix path. The same runner-owned setup/cleanup/trigger/stats/observations fields work on Windows; root/netns placeholders are empty/not applicable. FairBench tcp-netem shaping is Linux-only; do not present unshaped WinDivert loopback numbers as constrained-path gate evidence.",
+  "template": true,
+  "targetHost": "{exitHost}",
+  "server": {
+    "exe": "REPLACE_WITH_T2_SERVER_EXE_UNDER_UPSTREAM_DIR",
+    "args": [
+      "REPLACE_WITH_T2_SERVER_ARGS"
+    ],
+    "env": {
+      "T2_WINDIVERT_DLL_DIR": "REPLACE_WITH_WINDIVERT_X64_DIR"
+    },
+    "readyRegexes": [
+      "REPLACE_WITH_T2_SERVER_READY_REGEX"
+    ],
+    "readyTimeoutSeconds": 30,
+    "stopLine": "exit",
+    "stopTimeoutSeconds": 5
+  },
+  "client": {
+    "exe": "REPLACE_WITH_T2_CLIENT_EXE_UNDER_UPSTREAM_DIR",
+    "args": [
+      "REPLACE_WITH_T2_CLIENT_ARGS"
+    ],
+    "env": {
+      "LINGRAN_FAIR_EDGE_TOKEN": "{credential}",
+      "T2_WINDIVERT_DLL_DIR": "REPLACE_WITH_WINDIVERT_X64_DIR"
+    },
+    "readyRegexes": [
+      "REPLACE_WITH_T2_CLIENT_READY_REGEX"
+    ],
+    "readyTcp": "127.0.0.1:{socksPort}",
+    "readyTimeoutSeconds": 30,
+    "stopLine": "exit",
+    "stopTimeoutSeconds": 5
+  },
+  "socks5": {
+    "host": "127.0.0.1",
+    "port": "{socksPort}"
+  },
+  "setup": [],
+  "cleanup": [],
+  "triggers": [
+    {
+      "label": "REPLACE_WITH_SWITCH_TRIGGER",
+      "atSeconds": 2,
+      "exe": "REPLACE_WITH_TRIGGER_EXE",
+      "args": [
+        "REPLACE_WITH_TRIGGER_ARGS"
+      ],
+      "env": {},
+      "required": true,
+      "timeoutSeconds": 10
+    }
+  ],
+  "observations": {
+    "client": [
+      {
+        "name": "initial-carrier",
+        "pattern": "REPLACE_WITH_CARRIER_LOG_REGEX",
+        "regex": true,
+        "required": true
+      },
+      {
+        "name": "switch-or-failback",
+        "pattern": "REPLACE_WITH_SWITCH_OR_FAILBACK_LOG_REGEX",
+        "regex": true,
+        "required": true
+      }
+    ],
+    "server": [
+      {
+        "name": "server-transport-event",
+        "pattern": "REPLACE_WITH_SERVER_TRANSPORT_LOG_REGEX",
+        "regex": true,
+        "required": false
+      }
+    ]
+  },
+  "stats": {
+    "clientPath": "{runDir}/REPLACE_WITH_T2_CLIENT_STATS_JSON",
+    "serverPath": "{runDir}/REPLACE_WITH_T2_SERVER_STATS_JSON",
+    "waitSeconds": 5,
+    "fields": {
+      "carrier": "REPLACE_WITH_JSON_PATH_TO_CARRIER",
+      "state": "REPLACE_WITH_JSON_PATH_TO_STATE",
+      "goodputMbps": "REPLACE_WITH_JSON_PATH_TO_GOODPUT",
+      "loss": "REPLACE_WITH_JSON_PATH_TO_LOSS",
+      "retrans": "REPLACE_WITH_JSON_PATH_TO_RETRANS",
+      "srttMs": "REPLACE_WITH_JSON_PATH_TO_SRTT",
+      "cwndBytes": "REPLACE_WITH_JSON_PATH_TO_CWND",
+      "upstreamBytes": "REPLACE_WITH_JSON_PATH_TO_UPSTREAM_BYTES",
+      "downstreamBytes": "REPLACE_WITH_JSON_PATH_TO_DOWNSTREAM_BYTES",
+      "selectionReason": "REPLACE_WITH_JSON_PATH_TO_SELECTION_REASON",
+      "transitions": "REPLACE_WITH_JSON_PATH_TO_TRANSITIONS_ARRAY"
+    },
+    "requiredFields": [
+      "carrier",
+      "state",
+      "selectionReason"
+    ]
+  },
+  "evidenceFiles": [
+    "{runDir}/REPLACE_WITH_EXTRA_T2_EVIDENCE.json"
+  ],
+  "files": []
+}

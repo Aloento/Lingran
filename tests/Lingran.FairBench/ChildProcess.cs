@@ -1,8 +1,12 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 
 namespace Lingran.FairBench;
+
+/// <summary>One captured output line with milliseconds since the child process was started.</summary>
+public sealed record LogEntry(double ElapsedMs, string Line);
 
 /// <summary>Spawned helper/endpoint process with captured stdout+stderr, stdin control and CPU sampling.</summary>
 public sealed class ChildProcess : IDisposable
@@ -11,7 +15,8 @@ public sealed class ChildProcess : IDisposable
     private readonly StreamWriter _log;
     private readonly StreamWriter _stdin;
     private readonly object _sync = new();
-    private readonly List<string> _lines = new();
+    private readonly List<LogEntry> _entries = new();
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
     private bool _disposed;
 
     public string Label { get; }
@@ -70,16 +75,21 @@ public sealed class ChildProcess : IDisposable
     {
         lock (_sync)
         {
-            _lines.Add(line);
+            _entries.Add(new LogEntry(_clock.Elapsed.TotalMilliseconds, line));
             try { _log.WriteLine(line); } catch (ObjectDisposedException) { }
         }
+    }
+
+    public LogEntry[] SnapshotLog()
+    {
+        lock (_sync) return _entries.ToArray();
     }
 
     public string Tail(int maxLines = 12)
     {
         lock (_sync)
         {
-            return string.Join(Environment.NewLine, _lines.Skip(Math.Max(0, _lines.Count - maxLines)));
+            return string.Join(Environment.NewLine, _entries.Skip(Math.Max(0, _entries.Count - maxLines)).Select(entry => entry.Line));
         }
     }
 
@@ -87,8 +97,8 @@ public sealed class ChildProcess : IDisposable
     {
         lock (_sync)
         {
-            foreach (string line in _lines)
-                if (line.Contains(text, StringComparison.Ordinal)) return true;
+            foreach (LogEntry entry in _entries)
+                if (entry.Line.Contains(text, StringComparison.Ordinal)) return true;
             return false;
         }
     }
@@ -103,6 +113,23 @@ public sealed class ChildProcess : IDisposable
             Thread.Sleep(25);
         }
         throw new TimeoutException(Label + ": did not log '" + text + "' within " + timeout.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) + "s; tail: " + Tail());
+    }
+
+    public void WaitForRegex(string pattern, TimeSpan timeout)
+    {
+        Regex regex = new(pattern, RegexOptions.CultureInvariant);
+        var watch = Stopwatch.StartNew();
+        while (watch.Elapsed < timeout)
+        {
+            lock (_sync)
+            {
+                foreach (LogEntry entry in _entries)
+                    if (regex.IsMatch(entry.Line)) return;
+            }
+            if (HasExited) break;
+            Thread.Sleep(25);
+        }
+        throw new TimeoutException(Label + ": did not log regex '" + pattern + "' within " + timeout.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) + "s; tail: " + Tail());
     }
 
     public bool HasExited
