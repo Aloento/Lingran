@@ -1,0 +1,305 @@
+{
+  "kind": "lingran-fair-matrix-recipe",
+  "version": 1,
+  "status": "documentation manifest only; FairBench does not execute this file directly. Pass the referenced runner JSON via --runner and the profile/workload fields as CLI options (see README section 22).",
+  "updatedUtc": "2027-01-01T18:50:00Z",
+  "scope": "Loss-priority acceptance matrix. 0% rows are a separate reference table; 1% and 5% rows are the priority acceptance rows and are never merged with 0%. Every included row must be a complete product stack with valid=true, exact bytes and matching SHA-256, 3 reps, seed=rep, alternating arm order, and recorded binary/runner SHA-256.",
+  "common": {
+    "arm": "proxy",
+    "mbps": 100,
+    "queueKiB": 1024,
+    "chunkKiB": 64,
+    "warmupMiB": 8,
+    "reps": 3,
+    "seedPolicy": "seed=rep (1,2,3)",
+    "armOrder": "alternate or rotate arm order by rep and record order in raw JSON",
+    "rateControlRequired": {
+      "appliesTo": "streamcore-v1",
+      "requiredFields": ["mode", "brutalRateMbps"],
+      "modeValues": ["fate", "bbr", "brutal"],
+      "defaultIfNoFlags": "fate",
+      "note": "Every StreamCore row must record RateControlMode and BrutalRateMbps (null unless mode=brutal). Hysteria2 rows must record declared bandwidth up/down (mbps). Never mix Fate/default and Brutal100 rows in one comparison table."
+    },
+    "steadyStateArgs": [
+      "--steady-state",
+      "--steady-state-skip-percent",
+      "10"
+    ],
+    "cpuAccounting": "CPU snapshots and s/GiB use the official window (warmup-boundary completion to final-chunk completion) and official measuredBytes only; do not pair auxiliary goodput with official CPU. Include endpoint+shaper+harness; runner-owned kernel tc-netem/TUN softirq CPU is excluded and stated when kernelSoftirqCpuExcluded=true."
+  },
+  "profiles": [
+    {
+      "id": "R0-20",
+      "rttMs": 20,
+      "lossPctForward": 0,
+      "lossPctReverse": 0,
+      "category": "zero-loss-reference",
+      "note": "separate reference table, not 1%/5% acceptance"
+    },
+    {
+      "id": "R0-120",
+      "rttMs": 120,
+      "lossPctForward": 0,
+      "lossPctReverse": 0,
+      "category": "zero-loss-reference",
+      "note": "separate reference table, not 1%/5% acceptance"
+    },
+    {
+      "id": "L1-20",
+      "rttMs": 20,
+      "lossPctForward": 1,
+      "lossPctReverse": 0,
+      "category": "loss-priority-1pct"
+    },
+    {
+      "id": "L1-120",
+      "rttMs": 120,
+      "lossPctForward": 1,
+      "lossPctReverse": 0,
+      "category": "loss-priority-1pct"
+    },
+    {
+      "id": "L1-20-bi",
+      "rttMs": 20,
+      "lossPctForward": 1,
+      "lossPctReverse": 1,
+      "category": "loss-priority-1pct-bidirectional-optional",
+      "note": "separate row from forward-only"
+    },
+    {
+      "id": "L1-120-bi",
+      "rttMs": 120,
+      "lossPctForward": 1,
+      "lossPctReverse": 1,
+      "category": "loss-priority-1pct-bidirectional-optional",
+      "note": "separate row from forward-only"
+    },
+    {
+      "id": "L5-20",
+      "rttMs": 20,
+      "lossPctForward": 5,
+      "lossPctReverse": 0,
+      "category": "loss-priority-5pct"
+    },
+    {
+      "id": "L5-120",
+      "rttMs": 120,
+      "lossPctForward": 5,
+      "lossPctReverse": 0,
+      "category": "loss-priority-5pct"
+    },
+    {
+      "id": "L5-20-bi",
+      "rttMs": 20,
+      "lossPctForward": 5,
+      "lossPctReverse": 5,
+      "category": "loss-priority-5pct-bidirectional-optional",
+      "note": "separate row from forward-only"
+    },
+    {
+      "id": "L5-120-bi",
+      "rttMs": 120,
+      "lossPctForward": 5,
+      "lossPctReverse": 5,
+      "category": "loss-priority-5pct-bidirectional-optional",
+      "note": "separate row from forward-only"
+    }
+  ],
+  "workloads": [
+    {
+      "id": "short-32-8",
+      "totalMiB": 32,
+      "warmupMiB": 8,
+      "note": "short historical continuity; not the preferred 1%/5% gate size for deep-buffer UDP stacks"
+    },
+    {
+      "id": "long-128-8",
+      "totalMiB": 128,
+      "warmupMiB": 8,
+      "note": "primary long-run row"
+    },
+    {
+      "id": "long-256-8",
+      "totalMiB": 256,
+      "warmupMiB": 8,
+      "note": "primary long-run row"
+    }
+  ],
+  "arms": [
+    {
+      "id": "streamcore-v1",
+      "category": "udp-product",
+      "fullStack": true,
+      "opponent": "hysteria2",
+      "binaryArchitectures": [
+        "linux-arm64",
+        "linux-x64"
+      ],
+      "runners": {
+        "linux-arm64": "examples/streamcore-v1.product.linux-arm64.platform.runner.json",
+        "linux-x64": "examples/streamcore-v1.product.linux-x64.platform.runner.json"
+      },
+      "upstreamDirNote": "self-contained product publish containing cli/lingran and server/Lingran.ServerHost",
+      "requiredProfiles": [
+        "L1-20",
+        "L1-120",
+        "L5-20",
+        "L5-120"
+      ],
+      "referenceProfiles": [
+        "R0-20",
+        "R0-120"
+      ],
+      "requiredWorkloads": [
+        "long-128-8",
+        "long-256-8"
+      ],
+      "rateControl": {
+        "required": true,
+        "mode": "fate|bbr|brutal",
+        "brutalRateMbps": "required iff mode=brutal, else null",
+        "defaultWhenOmitted": "fate"
+      },
+      "configNote": "Rate-control flags are part of the config identity: record default/fate, bbr, or brutal<rate> exactly. Never compare old brutal100 numbers against default/fate rows as if they were the same configuration."
+    },
+    {
+      "id": "hysteria2",
+      "category": "udp-reference-official-blackbox",
+      "fullStack": true,
+      "opponent": "streamcore-v1",
+      "version": "v2.14.1",
+      "binaryArchitectures": [
+        "linux-arm64",
+        "linux-amd64"
+      ],
+      "runners": {
+        "linux-arm64": "examples/hysteria2.linux-arm64.runner.json",
+        "linux-x64": "examples/hysteria2.linux-amd64.runner.json"
+      },
+      "upstreamDirNote": "directory containing hysteria-linux-arm64 or hysteria-linux-amd64; runner declares bandwidth up/down=mbps"
+    },
+    {
+      "id": "t1",
+      "category": "tcp-product",
+      "fullStack": true,
+      "opponent": "xray-vless-reality",
+      "binaryArchitectures": [
+        "linux-arm64",
+        "linux-x64"
+      ],
+      "runners": {
+        "linux-arm64": "examples/t1.product.linux-arm64.runner.json",
+        "linux-x64": "examples/t1.product.linux-x64.runner.json"
+      },
+      "upstreamDirNote": "self-contained product publish containing cli/lingran and server/Lingran.ServerHost",
+      "requiredProfiles": [
+        "L1-20",
+        "L1-120",
+        "L5-20",
+        "L5-120"
+      ],
+      "referenceProfiles": [
+        "R0-20",
+        "R0-120"
+      ],
+      "requiredWorkloads": [
+        "long-128-8",
+        "long-256-8"
+      ],
+      "shapingNote": "Linux tc-netem in isolated netns or routed veth+NAT namespace; record exact tc commands and netem mode. Kernel softirq CPU excluded from process totals and stated. Kernel netem loss is not seed-controlled."
+    },
+    {
+      "id": "xray-vless-reality",
+      "category": "tcp-reference-official-blackbox",
+      "fullStack": true,
+      "opponent": "t1",
+      "version": "v26.12.31",
+      "binaryArchitectures": [
+        "linux-arm64",
+        "linux-x64"
+      ],
+      "runners": {
+        "linux-arm64": "examples/xray-vless-reality.linux-arm64.runner.json",
+        "linux-x64": "examples/xray-vless-reality.linux-x64.runner.json"
+      },
+      "upstreamDirNote": "directory containing linux-arm64/xray or linux-64/xray; REALITY public dest requires routed veth+NAT namespace on A1",
+      "shapingNote": "Same tc-netem parameters as T1; kernel softirq excluded."
+    },
+    {
+      "id": "tsubasa-yamabiko-faketcp",
+      "category": "fake-tcp-full-stack-reference",
+      "fullStack": true,
+      "opponent": "t2-fasttcp",
+      "version": "v314.72",
+      "binaryArchitectures": [
+        "linux-arm64",
+        "linux-amd64"
+      ],
+      "runners": {
+        "linux-arm64": "examples/tsubasa-yamabiko-full-stack.linux-arm64.faketcp.runner.json",
+        "linux-x64": "examples/tsubasa-yamabiko-full-stack.linux-amd64.faketcp.runner.json"
+      },
+      "upstreamDirNote": "upstream root containing tsubasa-v314.72/.../tsubasa-tun and yamabiko-v314.72/.../yamabiko; root required for TUN/netns",
+      "requiredProfiles": [
+        "L1-20",
+        "L1-120",
+        "L5-20",
+        "L5-120"
+      ],
+      "referenceProfiles": [
+        "R0-20",
+        "R0-120"
+      ],
+      "requiredWorkloads": [
+        "long-128-8",
+        "long-256-8"
+      ],
+      "referenceA1Mbps": {
+        "A": 70.522,
+        "B": 63.001,
+        "C": 59.152
+      },
+      "referenceNote": "A1 full-stack reference reported by lead; A=20ms/0%, B=120ms/0%, C=120ms/1% (existing profile naming). Not re-run for this manifest; loss 1%/5% cells must be measured, and Tsubasa relay-only rows stay in a separate table."
+    },
+    {
+      "id": "t2-fasttcp",
+      "category": "fake-tcp-lab",
+      "fullStack": false,
+      "opponent": "tsubasa-yamabiko-faketcp",
+      "status": "template placeholder only; waiting for t2-fasttcp concrete entry and runner JSON. Do not run or guess keys.",
+      "runner": "examples/t2-fasttcp.template.linux-x64.runner.json",
+      "runnerIsTemplate": true,
+      "requiredProfiles": [
+        "L1-20",
+        "L1-120",
+        "L5-20",
+        "L5-120"
+      ],
+      "referenceProfiles": [
+        "R0-20",
+        "R0-120"
+      ],
+      "requiredWorkloads": [
+        "long-128-8",
+        "long-256-8"
+      ],
+      "shapingNote": "runner-owned isolated netns/veth/TUN + tc-netem; FairBench uses --transport-shape none; runner shaping owner=runner, kind=tc-netem, shaped=true, explicit kernelSoftirqCpuExcluded=true and cpuAccounting; setup/cleanup/required triggers and evidence files recorded.",
+      "parityNote": "Match direction, flow count and concurrency with the Tsubasa fake-TCP baseline; T2 lab 4-flow numbers are not comparable to single-flow rows. Keep T2 lab rows separate from complete product rows and from Tsubasa relay-only."
+    }
+  ],
+  "referenceNotes": {
+    "udpAcceptance": "On impaired links UDP must be faster than Hysteria2 v2.14.1 in reproducible same-condition complete-stack 1%/5% rows; 0% rows are reference only. User's v1 acceptance requirement, not a result claim.",
+    "fasttcpAcceptance": "FastTCP must be at least as fast as Tsubasa v314.72 fake-TCP full stack under same conditions (at least comparable, target not slower). Current T2 entry pending.",
+    "tcpAcceptance": "Ordinary TCP T1/TLS-TCP must be faster than VLESS/REALITY under same conditions. Prior A1 120ms/1% reference: T1 57.11 vs VLESS/REALITY 62.93 Mbps, pending convergence; 5% not yet tested.",
+    "twoSidedLoss": "Use --reverse-loss-pct equal to forward for bidir rows and label them separately; do not merge forward-only and bidirectional rows."
+  },
+  "tablesKeptSeparate": [
+    "0% zero-loss reference rows",
+    "1% forward-loss rows (priority)",
+    "5% forward-loss rows (priority)",
+    "optional 1%/bidirectional rows (separate table)",
+    "optional 5%/bidirectional rows (separate table)",
+    "FastTCP/T2 lab vs Tsubasa fake-TCP full stack",
+    "Tsubasa relay-only UDP rows (never mixed with full-stack)"
+  ]
+}

@@ -877,6 +877,73 @@ public sealed class FairBenchTests
         }
     }
 
+    [Fact]
+    public void CommittedLossPriorityMatrixRecipe_SeparatesLossRowsAndRequiresRateControl()
+    {
+        string bench = LocateBenchDll();
+        string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(bench)!, "..", "..", "..", "..", ".."));
+        string examples = Path.Combine(root, "tests", "Lingran.FairBench", "examples");
+        using JsonDocument document = JsonDocument.Parse(File.ReadAllText(Path.Combine(examples, "loss-priority.matrix-recipe.json")));
+        JsonElement recipe = document.RootElement;
+        Assert.Equal("lingran-fair-matrix-recipe", recipe.GetProperty("kind").GetString());
+        var profiles = recipe.GetProperty("profiles").EnumerateArray().ToDictionary(p => p.GetProperty("id").GetString()!, p => p);
+        Assert.Equal(10, profiles.Count);
+        foreach (string zero in new[] { "R0-20", "R0-120" })
+        {
+            Assert.Equal("zero-loss-reference", profiles[zero].GetProperty("category").GetString());
+            Assert.Equal(0, profiles[zero].GetProperty("lossPctForward").GetInt32());
+            Assert.Equal(0, profiles[zero].GetProperty("lossPctReverse").GetInt32());
+        }
+        foreach (string one in new[] { "L1-20", "L1-120" })
+        {
+            Assert.Equal("loss-priority-1pct", profiles[one].GetProperty("category").GetString());
+            Assert.Equal(1, profiles[one].GetProperty("lossPctForward").GetInt32());
+            Assert.Equal(0, profiles[one].GetProperty("lossPctReverse").GetInt32());
+        }
+        foreach (string five in new[] { "L5-20", "L5-120" })
+        {
+            Assert.Equal("loss-priority-5pct", profiles[five].GetProperty("category").GetString());
+            Assert.Equal(5, profiles[five].GetProperty("lossPctForward").GetInt32());
+            Assert.Equal(0, profiles[five].GetProperty("lossPctReverse").GetInt32());
+        }
+        Assert.Equal(20, profiles["L5-20"].GetProperty("rttMs").GetInt32());
+        Assert.Equal(120, profiles["L5-120"].GetProperty("rttMs").GetInt32());
+        foreach (string bidir in new[] { "L1-20-bi", "L1-120-bi", "L5-20-bi", "L5-120-bi" })
+        {
+            int loss = profiles[bidir].GetProperty("lossPctForward").GetInt32();
+            Assert.Equal(loss, profiles[bidir].GetProperty("lossPctReverse").GetInt32());
+            Assert.Contains("bidirectional", profiles[bidir].GetProperty("category").GetString());
+        }
+
+        JsonElement rate = recipe.GetProperty("common").GetProperty("rateControlRequired");
+        Assert.Equal("streamcore-v1", rate.GetProperty("appliesTo").GetString());
+        Assert.Equal("fate", rate.GetProperty("defaultIfNoFlags").GetString());
+        Assert.Contains("mode", rate.GetProperty("requiredFields").EnumerateArray().Select(e => e.GetString()));
+        Assert.Contains("brutalRateMbps", rate.GetProperty("requiredFields").EnumerateArray().Select(e => e.GetString()));
+        var arms = recipe.GetProperty("arms").EnumerateArray().ToList();
+        JsonElement streamCore = arms.Single(a => a.GetProperty("id").GetString() == "streamcore-v1");
+        Assert.True(streamCore.GetProperty("rateControl").GetProperty("required").GetBoolean());
+        Assert.Equal("fate", streamCore.GetProperty("rateControl").GetProperty("defaultWhenOmitted").GetString());
+        foreach (JsonElement arm in arms)
+        {
+            var runnerPaths = new List<string>();
+            if (arm.TryGetProperty("runners", out JsonElement runners))
+                foreach (JsonProperty property in runners.EnumerateObject()) runnerPaths.Add(property.Value.GetString()!);
+            if (arm.TryGetProperty("runner", out JsonElement singleRunner)) runnerPaths.Add(singleRunner.GetString()!);
+            Assert.NotEmpty(runnerPaths);
+            foreach (string runnerPath in runnerPaths)
+                Assert.True(File.Exists(Path.Combine(examples, Path.GetFileName(runnerPath))), "missing runner " + runnerPath);
+        }
+        JsonElement t2 = arms.Single(a => a.GetProperty("id").GetString() == "t2-fasttcp");
+        Assert.True(t2.GetProperty("runnerIsTemplate").GetBoolean());
+        Assert.Contains("placeholder", t2.GetProperty("status").GetString());
+        JsonElement fakeTcpReference = arms.Single(a => a.GetProperty("id").GetString() == "tsubasa-yamabiko-faketcp");
+        Assert.Equal(70.522, fakeTcpReference.GetProperty("referenceA1Mbps").GetProperty("A").GetDouble());
+        Assert.Equal(63.001, fakeTcpReference.GetProperty("referenceA1Mbps").GetProperty("B").GetDouble());
+        Assert.Equal(59.152, fakeTcpReference.GetProperty("referenceA1Mbps").GetProperty("C").GetDouble());
+        Assert.True(recipe.GetProperty("tablesKeptSeparate").GetArrayLength() >= 5);
+    }
+
     private static string ResolveConfigPlaceholders(string content) =>
         Regex.Replace(content, "\\{([A-Za-z]+)\\}", match =>
             match.Groups[1].Value is "listenerPort" or "serverPort" or "targetPort" or "socksPort" or "proxyPort"

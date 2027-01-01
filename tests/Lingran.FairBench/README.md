@@ -1122,10 +1122,16 @@ self-contained product binaries built from the exact commit under test separatel
    diagnostic table. Record chunks/payload bytes, total and warmup (baseline 32+8 MiB; long-run 128+8 and 256+8 MiB
    for T2/T1/Xray/Tsubasa arms that support bulk transfer), fixed payload seed, and per-run exact bytes/SHA-256.
 3. **Profiles (3 reps each, seed = rep 1,2,3, alternating or rotating arm order by rep; report median and [min..max]):**
-   P1 clean 100 Mbps / RTT 20 ms / loss 0%; P2 long-RTT 100 Mbps / 120 ms / 0%; P3 weak/lossy 100 Mbps / 120 ms /
-   5% forward; optional P4 capacity 500 Mbps / 20 ms / 0%. Use the same forward/reverse definition for both arms;
-   for baseline tcp-netem arms use the same packet-level tc netem parameters (delay RTT/2 each way, rate, loss,
-   queue derived from queue-kib) and record the exact commands. Never compare a shaped arm against an unshaped one.
+   0% reference rows are reported separately and are not 1%/5% acceptance rows. Reference: R0-20 100 Mbps / 20 ms / 0%,
+   R0-120 100 Mbps / 120 ms / 0%. **Priority loss rows:** L1-20 100 Mbps / 20 ms / 1% forward, L1-120 100 Mbps /
+   120 ms / 1% forward, L5-20 100 Mbps / 20 ms / 5% forward, L5-120 100 Mbps / 120 ms / 5% forward; optional
+   bidirectional variants add `--reverse-loss-pct 1` or `5` and are reported as separate rows. Optional capacity
+   P4 500 Mbps / 20 ms / 0%. Use the same forward/reverse definition for both arms; for baseline tcp-netem arms use
+   the same packet-level tc netem parameters (delay RTT/2 each way, rate, loss, queue derived from queue-kib) and
+   record the exact commands. Never compare a shaped arm against an unshaped one. For every StreamCore row,
+   `RateControlMode` and `BrutalRateMbps` are required fields (default Fate when flags are omitted, brutal requires
+   `--streamcore-rate-control brutal --streamcore-rate-mbps <rate>`); never mix Fate/default and Brutal100 rows.
+   See section 22 and `examples/loss-priority.matrix-recipe.json` for the machine-readable profile/arm manifest.
 4. **Topology and runner-owned shaping:** T2 Linux requires a runner-created isolated netns/veth/TUN topology
    (two namespaces each with TUN plus veth; root or preset netns). Declare it in the runner JSON `shaping` block:
    `owner=runner`, `kind=tc-netem`, `shaped=true`, nonempty `topology`, `commands` (resolved tc commands),
@@ -1191,9 +1197,9 @@ releases into ignored `tmp/fair/upstream` only and are not committed.
 
 ## 19. FairBench test and schema check summary (this branch)
 
-- `dotnet test tests/Lingran.FairBench.Tests/Lingran.FairBench.Tests.csproj -c Release` passes **23/23** including
+- `dotnet test tests/Lingran.FairBench.Tests/Lingran.FairBench.Tests.csproj -c Release` passes **24/24** including
   the generic log/observation evaluator, JSON field mapping, runner-owned shaping validation, T2 templates, Linux x64
-  runner variants, steady-state window tests and all earlier shaper/PKI/udp-relay tests.
+  runner variants, steady-state window tests, the loss-priority matrix recipe test and all earlier shaper/PKI/udp-relay tests.
 - No product binaries, upstream sources/binaries or generated benchmark outputs are tracked; all staged artifacts
   and raw logs stay under ignored `tmp/`.
 ## 20. Goodput-window fairness audit and auxiliary steady-state windows (2027-01-01)
@@ -1340,16 +1346,21 @@ ticks; rerun with the flag.
    Hysteria2 v2.14.1 client/server; later T1/Xray/T2/Tsubasa full-stack rows separately, never raw engines or
    relay-only rows). Same topology, same shaper owner and config, same direction (unidirectional upload plus a
    bidirectional cell if the product supports it), same destination payload/echo, same CPU attribution rules.
+   For StreamCore rows the rate-control mode is part of the config identity: record `RateControlMode` and
+   `BrutalRateMbps` (default Fate when flags are omitted; brutal requires `--streamcore-rate-control brutal
+   --streamcore-rate-mbps <rate>`); never compare Fate/default rows with Brutal rows as one configuration.
 2. **Workload:** 64 KiB chunks; same warmup for both arms in every cell. Minimum fair set: `32+8`, `128+8`, `256+8` MiB
    (optionally `512+8` if variance remains high). Keep 32+8 as the historical official continuation row; treat
    128+8/256+8 as the long-run official rows. Fixed seed = rep (1,2,3), 3 reps per arm/cell, arm order alternating
    by rep (A/B, B/A, A/B or A/B, B/A, B/A; record order in raw JSON). No cherry-picked reps; report median and
    [min..max] per arm/cell.
-3. **Network cells (Windows/A1 UDP shaper, 1 MiB queue, bidirectional 100 Mbps unless stated):**
-   A: 100 Mbps, RTT 20 ms, loss 0%; B: 100 Mbps, RTT 120 ms, loss 0%; C: 100 Mbps, RTT 120 ms, loss 5% forward;
-   optional D: 500 Mbps, RTT 20 ms, loss 0% (larger buffers, keep same shaper accounting). For Linux tc-netem/TUN
-   product paths use the same explicit runner-owned shaping metadata and keep kernel softirq excluded from process
-   CPU totals consistently for both arms (and state that exclusion).
+3. **Network cells (1 MiB queue, bidirectional 100 Mbps unless stated):** keep 0% reference cells separate from
+   loss-priority acceptance cells. 0% reference: A 100 Mbps / RTT 20 ms / 0%, B 100 Mbps / RTT 120 ms / 0%. Loss
+   priority: L1-20 100 Mbps / 20 ms / 1% forward, L1-120 100 Mbps / 120 ms / 1% forward, L5-20 100 Mbps / 20 ms /
+   5% forward, L5-120 100 Mbps / 120 ms / 5% forward; optional bidirectional variants add `--reverse-loss-pct 1`
+   or `5` and are separate rows; optional capacity 500 Mbps / 20 ms / 0%. For Linux tc-netem/TUN product paths use
+   the same explicit runner-owned shaping metadata and keep kernel softirq excluded from process CPU totals
+   consistently for both arms (state that exclusion). Full loss-priority matrix and commands: section 22.
 4. **Always enable `--steady-state --steady-state-skip-percent 10`** (or justify another identical skip percent for
    both arms). Record official and auxiliary side by side: official goodput/window/p95/CPU-s per GiB;
    `postWarmup.goodputMbps`/window; `tail.goodputMbps`/window/counts; `warmupDrainInsideOfficialWindowSeconds`.
@@ -1366,6 +1377,8 @@ ticks; rerun with the flag.
 ```bash
 # from the repo root on A1 after staging product binaries and Hysteria2 as in sections 16.1/16.2;
 # set DOTNET_ROOT=/home/ubuntu/dotnet-sdk11 and use a FairBench build of this branch.
+# No --streamcore-rate-control flag below means the default Fate controller (RateControlMode=Fate,
+# BrutalRateMbps=null); add explicit brutal flags only for a separately labelled Brutal row.
 dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --arm proxy \
   --runner tests/Lingran.FairBench/examples/streamcore-v1.product.linux-arm64.runner.json \
   --upstream-dir tmp/fair/streamcore-product-linux \
@@ -1385,3 +1398,188 @@ dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --a
    Use the runner-specific upstream directory layout from section 16 and repeat r1..r3 with alternating order for
    both arms and each `32+8`/`128+8`/`256+8` size. Save raw JSON, console logs, environment/commit/version/SHA and
    shaper stats in ignored tmp; never commit raw runs or binaries.
+
+## 21. A1 steady-state audit results and r4fec2 32+8 discrepancy resolution (2027-01-01)
+
+### 21.1 What was run on A1
+
+Short exclusive A1 window (Linux 7.0.0-1013-oracle aarch64, 4 vCPU, 24 GiB, .NET 11.0.101; own directory
+`/home/ubuntu/fair-window-audit-20270101`, removed after collection). FairBench was cross-published linux-arm64 from
+origin/main `9c7ffe16` (framework-dependent dll SHA-256 `fe6bc6750b3515d09f2cc54022017e777a99b1aa06626b4311ac28f07d1ba41d`,
+`LINGRAN_FAIR_COMMIT=9c7ffe16`). StreamCore product was the cached r4fec2 `8eaf30b2` self-contained platform-TLS build:
+`cli/lingran` SHA-256 `c88729fdc68977f2bcfa211873470b9e4294069c5b0f77c0b113a366b9a3dce2`, `server/Lingran.ServerHost`
+SHA-256 `74ce1ebc24e698fa303c3bf262f67006ca09acd0f5454401b8831693d62d3cd1`; runner
+`runners/platform.runner.json` SHA-256 `bb1e497490d1773c28405ed22b0933ef007a888b05a47be2f913aa479791f6e7`
+(identical to `examples/streamcore-v1.product.linux-arm64.platform.runner.json`, `tlsBackend=platform`). Hysteria2 was
+official v2.14.1 `upstream/hysteria-linux-arm64` SHA-256 `01dc94b66fbe0b59e8ccfcc9884bf86436f705aa85d5ad91b41e4392edc2ac18`
+(runner declares bandwidth up/down = 100 Mbps). **StreamCore A1 audit rows below are the default Fate controller:**
+the commands passed **no** `--streamcore-rate-control` flag, so `RateControlMode=Fate` and `BrutalRateMbps=null`; the
+runner does not add brutal flags. Explicit `--streamcore-rate-control fate` is equivalent. These rows are NOT
+comparable to old StreamCore `brutal --streamcore-rate-mbps 100` rows (see 21.3).
+
+Common CLI: `run --arm proxy --runner <platform.runner.json|hysteria-linux.runner.json> --upstream-dir <product|upstream>
+--bytes-mib <32|128|256> --warmup-mib 8 --chunk-kib 64 --seed <rep> --rtt-ms <20|120> --loss-pct <0|1> --mbps 100
+--queue-kib 1024 --timeout-seconds 240 --steady-state --steady-state-skip-percent 10 --label <label> --out <file>`.
+Profile A = RTT 20 ms/loss 0%, B = RTT 120 ms/loss 0%, C = RTT 120 ms/loss 1% forward. A: 3 lengths x 2 arms x 3 reps
+= 18 runs; B/C: 128+8 x 2 arms x 3 reps = 6 each. Reps used seed=rep 1,2,3 and alternating arm order (A/C odd reps
+StreamCore first, B opposite). **30/30 runs rc=0, valid=true, bytesExact=true, sha256Match=true, steadyState.available=true.**
+Raw JSON/logs/script/env: ignored local `C:/Codes/Lingran/tmp/a1-steady-results/` (results/a|b|c, matrix-core.log,
+env.txt, summary.json); archive SHA-256 `edc3ba07d280969bf373a778f1de076e3766cb42572e780f33af26657d2ffd32`.
+
+### 21.2 Results (median [min..max]; Mbps, windows/drain in s, p95 in ms, CPU in s/GiB)
+
+CPU is **official window only** (warmup-boundary completion to final-chunk completion) and official measured bytes;
+total = endpoint + shaper + harness. StreamCore's generator/receiver live in endpoint processes (harness ~7), while
+Hysteria2's SOCKS5 TCP generator/target live in the bench harness (~42-55), so total CPU is workload-inclusive, not
+pure protocol CPU. Do not pair auxiliary rates with this CPU.
+
+| Profile / total+warmup | Arm (rate mode) | Official Mbps | postWarmup Mbps | tail Mbps | Official window s | Warmup drain s | p95 ms | CPU total (ep/sh/ha) |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| A 20ms/0% 32+8 | StreamCore (Fate default) | 51.923 [51.473..53.099] | 75.141 [74.026..77.376] | 77.089 [75.762..79.440] | 3.877 | 1.192 | 1302.1 | 259.60 (142.93/110.08/6.59) |
+| A 20ms/0% 32+8 | Hysteria2 (declared 100 Mbps) | 87.473 [87.458..87.480] | 97.907 [97.818..97.943] | 97.928 [97.914..97.935] | 2.302 | 0.245 | 353.1 | 227.62 (95.57/78.08/55.19) |
+| A 20ms/0% 128+8 | StreamCore (Fate default) | 81.817 [81.616..81.836] | 90.689 [90.338..90.820] | 94.175 [94.050..94.406] | 12.303 | 1.204 | 1170.6 | 208.92 (108.46/93.10/7.19) |
+| A 20ms/0% 128+8 | Hysteria2 (declared 100 Mbps) | 95.590 [95.580..95.608] | 97.869 [97.853..97.878] | 97.877 [97.837..97.878] | 10.531 | 0.245 | 354.0 | 222.76 (93.78/78.76/49.73) |
+| A 20ms/0% 256+8 | StreamCore (Fate default) | 88.850 [88.303..89.172] | 93.645 [93.125..94.015] | 96.605 [96.417..96.697] | 23.414 | 1.202 | 1046.9 | 199.63 (102.44/90.18/7.01) |
+| A 20ms/0% 256+8 | Hysteria2 (declared 100 Mbps) | 96.766 [96.727..96.773] | 97.884 [97.844..97.890] | 97.882 [97.844..97.892] | 21.499 | 0.245 | 354.2 | 220.96 (94.10/78.78/48.08) |
+| B 120ms/0% 128+8 | StreamCore (Fate default) | 82.080 [82.023..85.048] | 91.033 [90.983..93.541] | 94.669 [94.639..96.018] | 12.264 | 1.206 | 1196.8 | 203.34 (105.39/92.67/7.05) |
+| B 120ms/0% 128+8 | Hysteria2 (declared 100 Mbps) | 94.200 [94.194..94.215] | 97.904 [97.885..97.906] | 97.899 [97.890..97.903] | 10.686 | 0.403 | 440.9 | 216.59 (90.54/78.93/47.12) |
+| C 120ms/1% fwd 128+8 | StreamCore (Fate default) | 78.491 [78.074..78.756] | 86.903 [86.519..87.224] | 90.168 [90.041..90.502] | 12.825 | 1.241 | 1253.1 | 218.73 (114.86/97.11/6.95) |
+| C 120ms/1% fwd 128+8 | Hysteria2 (declared 100 Mbps) | 93.259 [92.677..93.345] | 97.846 [97.206..98.539] | 97.705 [97.186..98.052] | 10.794 | 0.506 | 569.3 | 192.97 (103.25/83.11/6.34) |
+
+Findings:
+
+- **Hysteria2 long-run consistency:** A1 128+8 official 95.590 [95.580..95.608] vs earlier 95.61; 256+8 official
+  96.766 [96.727..96.773] vs earlier 96.77; 32+8 87.473 vs 87.48. No discrepancy. Its warmup drain is ~0.245 s at
+  20 ms/0%, ~0.403 s at 120 ms/0% and ~0.506 s at 120 ms/1%; postWarmup/tail stay ~97.7-98.0 Mbps across all cells.
+- **StreamCore default Fate:** official rises 51.92 -> 81.82 -> 88.85 Mbps while tail rises 77.09 -> 94.18 ->
+  96.61 Mbps; postWarmup 75.14 -> 90.69 -> 93.65 Mbps; warmup drain ~1.20 s (3-5x Hysteria2) plus measured-prefix
+  slow-start (`postWarmup < tail` at 32/128 MiB). This confirms the official window severely penalises deep-buffer
+  slow-start stacks at short measured lengths; at 256+8 the official -8.2% gap is mostly residual 8 MiB warmup
+  accounting (~3.1%) plus startup, while tail still shows StreamCore ~1.3% slower (96.605 vs 97.882). Tail remains
+  slower at B (-3.3%) and C (-7.7%). On this r4fec2 Fate baseline StreamCore did not beat Hysteria2 in any cell.
+  Do not extrapolate this to r6d (`9741818f`+`48f903a0`+`13f7debc`), which speed-streamcore will run separately.
+- **CPU/p95:** p95 is official chunk submit-to-complete; StreamCore 1047-1302 ms vs Hysteria2 353-569 ms. CPU total
+  includes endpoint processes + userspace shaper + harness; no kernel-netem rows here. Percentages above are relative
+  comparisons of reported measured values, not a gate claim.
+- A1 cleanup: own directory removed; no benchmark/proxy processes; no netns; `tc qdisc show dev lo` = noqueue;
+  speed-streamcore residual MSBuild/VBCSCompiler processes left untouched as instructed.
+
+### 21.3 Why old r4fec2 32+8 showed ~72.26 Mbps while this audit shows 51.92 Mbps
+
+The two numbers are from **different StreamCore rate-control configurations**, not from FairBench/environment drift:
+
+- Old r4fec2 A1 runs in ignored `tmp/v1.0.0-run/reports/streamcore-r4fec2-a1-20270101/matrix/a1-r4fec2-A-brutal-r*.json`
+  used the **same product binaries** (`lingran` `c88729fd...`, `ServerHost` `74ce1ebc...`), the same platform runner,
+  32+8 MiB, 100 Mbps/20 ms/0%, 1024 KiB queue, 64 KiB chunks, seed 1 and the same official goodput definition, but
+  their recorded server/client args explicitly included **`--streamcore-rate-control brutal --streamcore-rate-mbps 100`**.
+  Their official values were **72.363 / 72.073 / 72.350 Mbps** (windows 2.782 / 2.793 / 2.783 s); old r4fec2
+  offload/portable/smoke A-cell runs also used brutal 100 and landed 72.19-72.38 Mbps. Old Hysteria2 A-cell runs were
+  87.500 / 87.494 / 87.476 Mbps, matching this audit's Hysteria2 87.473 [87.458..87.480].
+- This audit's StreamCore A 32+8 runs used **default Fate** (no `--streamcore-rate-control` flags; see recorded
+  `upstream.clientArgs`/`serverArgs` in raw JSON): official **51.923 [51.473..53.099] Mbps**, windows 3.792-3.911 s,
+  postWarmup 75.141 Mbps, tail 77.089 Mbps. The old FairBench build lacked only the additive steady-state fields; its
+  official formula/window and Hysteria2 results are identical, and binaries/runner/load conditions match. The ~20.4 Mbps
+  difference (+39% relative) is therefore attributed to Fate/default vs explicit Brutal100, not to the new window switch.
+- Reporting rule: every StreamCore row must name `RateControlMode` and `BrutalRateMbps`. The old 72.26/72.36 number
+  is **Brutal100**, not default; this audit's A1 table is **Fate (default)**. Never merge them in one ranking. The
+  `examples/loss-priority.matrix-recipe.json` manifest now makes `rateControl` a required per-row field, and future
+  loss-priority rows must state mode explicitly (plus Hysteria2's declared bandwidth up/down).
+
+## 22. Loss-priority acceptance matrix: 1%/5% first, 0% separate (updated 2027-01-01)
+
+User acceptance requirements (v1 not finalised; no result claimed here): on impaired links UDP (StreamCoreV1 full
+stack) must be faster than Hysteria2 v2.14.1; FastTCP/T2 must be at least as fast as Tsubasa v314.72 fake-TCP full
+stack under the same conditions (target: not slower); ordinary TCP T1/TLS-TCP must be faster than Xray VLESS/REALITY
+v26.12.31. FEC/HARQ/etc. may be learned from those protocols; no upstream source/binaries are copied into git. Every
+gate row uses complete stacks, the same conditions, **3 reps, seed=rep, alternating order, valid=true with exact bytes
+and matching SHA-256**; **1% and 5% rows are reported separately from each other and from 0% rows**. T2 lab and
+Tsubasa relay-only rows are always separate tables. The machine-readable manifest is
+`tests/Lingran.FairBench/examples/loss-priority.matrix-recipe.json` (manifest only, not executed directly by
+FairBench; tested by FairBench.Tests).
+
+### 22.1 Required rows and profiles
+
+| Row id | Scope | RTT | Forward loss | Reverse loss | Priority |
+|---|---|---:|---:|---:|---|
+| R0-20 | zero-loss reference, separate from acceptance loss tables | 20 ms | 0% | 0% | reference only |
+| R0-120 | zero-loss reference, separate from acceptance loss tables | 120 ms | 0% | 0% | reference only |
+| L1-20 | loss-priority 1% | 20 ms | 1% | 0% | required |
+| L1-120 | loss-priority 1% | 120 ms | 1% | 0% | required |
+| L1-20-bi / L1-120-bi | bidirectional 1%, reported separately | 20/120 ms | 1% | 1% | optional (separate row) |
+| L5-20 | loss-priority 5% | 20 ms | 5% | 0% | **required** |
+| L5-120 | loss-priority 5% | 120 ms | 5% | 0% | **required** |
+| L5-20-bi / L5-120-bi | bidirectional 5%, reported separately | 20/120 ms | 5% | 5% | optional (separate row) |
+
+Common workload: 100 Mbps shaper, 1 MiB queue, 64 KiB chunks, 8 MiB warmup, 3 reps with seed=rep 1..3, arm order
+alternated/rotated by rep. For UDP/shaper rows and T1/Xray/T2 rows, primary long runs are 128+8 and 256+8 MiB;
+32+8 MiB is kept only as short continuity/diagnostic and must not be used to dismiss a deep-buffer stack's long-run
+result. Use `--steady-state --steady-state-skip-percent 10` for every row, report official + postWarmup + tail
+separately, and keep CPU-s/GiB on the official window only. Record every binary/runner SHA-256, commit, seed, arm
+order, runner args, `RateControlMode`/`BrutalRateMbps` for StreamCore and declared bandwidth up/down for Hysteria2.
+
+| Family | Complete stacks compared | Required profiles | Workload | Notes |
+|---|---|---|---|---|
+| UDP loss-priority | StreamCoreV1 product (SOCKS5/TLS/TCP-exit full stack) vs Hysteria2 v2.14.1 full stack | L1-20, L1-120, L5-20, L5-120 (optional -bi variants) | 128+8 and 256+8; 32+8 continuity only | StreamCore mode required: Fate/default, BBR or Brutal100 recorded per row; our r4fec2 Fate audit is slower than Hysteria2; r6d pending from speed-streamcore. |
+| FastTCP/T2 vs fake-TCP | FastTCP/T2 full stack vs Tsubasa v314.72 yamabiko proxy + tsubasa-tun `-streams -transport auto` (fakeTCP) full stack; **T2 lab separate** | L1-20, L1-120, L5-20, L5-120; 0% reference R0 rows | 128+8 and 256+8; match direction and flow count/concurrency | Tsubasa A1 full-stack reference (reported by lead, not re-run here): A 70.522, B 63.001, C 59.152 Mbps (A=20ms/0%, B=120ms/0%, C=120ms/1%). T2 concrete entry/runner awaiting t2-fasttcp; current template has REPLACE_WITH placeholders. |
+| Ordinary TCP | T1/TLS-TCP product full stack vs Xray-core v26.12.31 VLESS/REALITY full stack | L1-20, L1-120, L5-20, L5-120 (optional -bi variants) | 128+8 and 256+8; 32+8 continuity if needed | Prior A1 120ms/1% reference: T1 57.11 vs VLESS/REALITY 62.93 Mbps, pending convergence; 5% not yet tested. T1 must be strictly faster; no claim yet. |
+
+### 22.2 Command templates (not executed for 5% in the completed A1 audit)
+
+1. **UDP full-stack 5% / 20 ms (StreamCore vs Hysteria2)** - set `FATE` or `BRUTAL` labels explicitly; never
+   compare the two modes as one configuration:
+
+```bash
+# StreamCoreV1, default Fate (RateControlMode=Fate, BrutalRateMbps=null): no rate-control flags.
+dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --arm proxy \
+  --runner tests/Lingran.FairBench/examples/streamcore-v1.product.linux-arm64.platform.runner.json \
+  --upstream-dir tmp/fair/streamcore-product-linux \
+  --bytes-mib 128 --warmup-mib 8 --chunk-kib 64 --seed 1 --rtt-ms 20 --loss-pct 5 \
+  --mbps 100 --queue-kib 1024 --timeout-seconds 240 \
+  --steady-state --steady-state-skip-percent 10 --label a1-loss5-20-sc-fate-r1 --out tmp/fair/loss/a1-loss5-20-sc-fate-r1.json
+# Separate StreamCoreV1 Brutal100 row (record BrutalRateMbps=100; do not mix with Fate).
+# Append: --streamcore-rate-control brutal --streamcore-rate-mbps 100
+# Hysteria2 full stack, declared bandwidth up/down=100 Mbps from the runner.
+dotnet tests/Lingran.FairBench/bin/Release/net11.0/Lingran.FairBench.dll run --arm proxy \
+  --runner tests/Lingran.FairBench/examples/hysteria2.linux-arm64.runner.json \
+  --upstream-dir tmp/fair/upstream \
+  --bytes-mib 128 --warmup-mib 8 --chunk-kib 64 --seed 1 --rtt-ms 20 --loss-pct 5 \
+  --mbps 100 --queue-kib 1024 --timeout-seconds 240 \
+  --steady-state --steady-state-skip-percent 10 --label a1-loss5-20-hy-r1 --out tmp/fair/loss/a1-loss5-20-hy-r1.json
+```
+
+   Replace `--rtt-ms 20` with `120` for L5-120; repeat with seed 2/3 and alternate arm order. Add
+   `--reverse-loss-pct 5` for L5-120-bi or L5-20-bi and label the row bidirectional (separate table). The same
+   template applies to L1 profiles with `--loss-pct 1` (and `--reverse-loss-pct 1` for bidirectional) and to 0%
+   references with `--loss-pct 0` in their own table; keep 0%/1%/5% columns physically separate.
+
+2. **Ordinary TCP T1 vs Xray VLESS/REALITY (1% and 5% first; Linux root netns required):** use Linux tc-netem via
+   FairBench `--transport-shape tcp-netem` when its isolated loopback/dummy namespace works, or the routed veth+NAT
+   namespace recipe in section 16.3 for Xray REALITY (standard isolated netns lacks external route/DNS and REALITY
+   public dest times out - not a protocol failure). Pass the same `--rtt-ms 20|120 --loss-pct 1|5`, optional
+   `--reverse-loss-pct`, `--mbps 100 --queue-kib 1024 --bytes-mib 128|256 --warmup-mib 8 --seed <rep>`, and
+   `--steady-state --steady-state-skip-percent 10`; runners are `examples/t1.product.linux-arm64.runner.json`
+   and `examples/xray-vless-reality.linux-arm64.runner.json` (x64 equivalents exist). Record tc commands and
+   note **kernel netem softirq CPU is excluded** from process totals (loss is kernel PRNG, not seed-controlled;
+   payload seed controls only bytes).
+
+3. **FastTCP/T2 vs Tsubasa fake-TCP full stack (1% and 5% first):** on a root Linux x64 host, use Tsubasa
+   `examples/tsubasa-yamabiko-full-stack.linux-amd64.faketcp.runner.json` (upstream root with `tsubasa-v314.72/...`
+   and `yamabiko-v314.72/...`) and the T2 runner once t2-fasttcp supplies concrete exe/args/fixtures/ready markers/
+   stats JSON/trigger/cleanup/shaping commands. T2 currently remains the placeholder
+   `examples/t2-fasttcp.template.linux-x64.runner.json` (no guessed CLI keys). Use runner-owned isolated netns/
+   veth/TUN + tc-netem, invoke FairBench with `--transport-shape none`, declare `owner=runner`, `kind=tc-netem`,
+   `shaped=true`, `topology`, `commands`, `limitations`, `kernelSoftirqCpuExcluded=true`, `cpuAccounting`, and
+   require valid exact bytes/SHA and required switch/failback observations. Match direction, flow count and
+   concurrency between T2 and Tsubasa fake-TCP baseline (T2's first lab test was 4-flow ~202 Mbps; it is not
+   comparable to single-flow rows). Report T2 lab separate from complete product rows and from Tsubasa relay-only
+   UDP rows. The A1 Tsubasa full-stack reference values 70.522/63.001/59.152 Mbps are prior context, not a
+   substitute for same-window 1%/5% measurements.
+
+### 22.3 Status and non-claims
+
+- No 5% loss measurements were run in the completed A1 audit window (it covered A 20ms/0% at three lengths and B/C
+  128+8 at 120ms/0% and 120ms/1%); the next A1/Linux-x64 window assigned by the lead should run the 1%/5% rows above.
+- T2 lab entry and the 172.16.0.137 host window wait for t2-fasttcp fix/lead coordination; no T2 or 5% speed claim
+  is made here. Existing r4fec2 A1 data is Fate-default, 0%/1% only; old 72.26-style numbers are Brutal100.
+- All raw A1 evidence and the new recipe manifest stay in ignored tmp or documentation/templates only; no upstream
+  binaries or generated run JSON are committed. This branch changes only README/manifest/test, no product logic.
