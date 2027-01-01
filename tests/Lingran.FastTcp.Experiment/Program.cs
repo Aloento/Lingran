@@ -22,6 +22,8 @@ public static class Program
                 "windivert" => await WindivertExperiment.RunAsync(rest).ConfigureAwait(false),
                 "elevated" => await WindivertExperiment.RunElevatedAsync(rest).ConfigureAwait(false),
                 "tun" or "linux-tun" => await WindivertExperiment.RunLinuxTunAsync(rest).ConfigureAwait(false),
+                "appearance-server" => await V2AppearanceExperiment.RunServerAsync(rest).ConfigureAwait(false),
+                "appearance-transparent-client" => await V2AppearanceExperiment.RunTransparentClientAsync(rest).ConfigureAwait(false),
                 "help" or "--help" or "-h" => Help(),
                 _ => Unknown(command),
             };
@@ -55,6 +57,12 @@ public static class Program
         Console.WriteLine("      Linux-only: attaches a dedicated, operator-configured TUN interface in the current network namespace,");
         Console.WriteLine("      runs the raw-TCP transparent FastTCP front end, curl selftest and real kernel-TCP HTTP benchmark.");
         Console.WriteLine("      The operator must create the interface, /30 address and route first; this harness never modifies routing.");
+        Console.WriteLine("  appearance-server --interface name --fixtures-dir dir [--server-ip 10.77.0.2] [--port n] [--http-port n]");
+        Console.WriteLine("      [--exit-after-sessions n] [--no-cover] [--max-seconds n] [--profile default|big] [--initial-rate-mbps n] [--stats path]");
+        Console.WriteLine("      Linux TUN v2 lab server: unreliable fake-TCP appearance -> StreamCore FEC/HARQ/TLS1.3/TS1Q -> TcpExit -> loopback HTTP backend.");
+        Console.WriteLine("  appearance-transparent-client --interface name --fixtures-dir dir [--intercept-ip 10.77.0.99] [--intercept-port 80]");
+        Console.WriteLine("      [--local-ip 10.77.0.1] [--server-ip 10.77.0.2] [--port n] [--exit-port n] [--base-port n] [--max-connections n]");
+        Console.WriteLine("      [--timeout-seconds n] [--profile default|big] [--initial-rate-mbps n] [--stats path] — Linux TUN raw-TCP capture for curl -> local FastTcp terminator -> pseudo-TCP appearance -> StreamCore TLS1.3/TS1Q/TcpExit.");
         return 0;
     }
 
