@@ -19,6 +19,29 @@ public sealed class L3QuicReviewRegressionTests
     }
 
     [L3QuicFact]
+    public async Task Client_rejects_offer_above_requested_mtu_before_beforeConfirm()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using SyntheticCertificate certificates = SyntheticCertificate.Create("l3.test");
+        await using RawL3Peer peer = await RawL3Peer.StartAsync(certificates, enableDatagrams: true, completeHandshake: true, offerMtu: L3Protocol.DefaultMtu, cancellationToken: timeout.Token);
+        int hookCalls = 0;
+        L3QuicClientOptions options = ClientOptions(certificates, peer.EndPoint, requestedMtu: 1280);
+        await using var session = new L3QuicClientSession(options, tun: null, beforeConfirm: (_, _) =>
+        {
+            Interlocked.Increment(ref hookCalls);
+            return ValueTask.CompletedTask;
+        });
+        L3QuicException exception = await Assert.ThrowsAsync<L3QuicException>(() => session.StartAsync(timeout.Token));
+        Assert.Equal(L3QuicFailureKind.ProtocolViolation, exception.Kind);
+        Assert.Contains("requested maximum", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(0, hookCalls);
+        Assert.Null(session.Lease);
+        Assert.NotEqual(L3QuicClientState.Active, session.State);
+        Assert.True(await L3TestPackets.WaitUntilAsync(() => peer.AdmissionRequests == 1, TimeSpan.FromSeconds(5), timeout.Token));
+        Assert.Equal(1, peer.AcceptedConnections);
+    }
+
+    [L3QuicFact]
     public async Task Client_rejects_datagram_disabled_peer_before_beforeConfirm_or_any_admission_stream()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -363,12 +386,13 @@ public sealed class L3QuicReviewRegressionTests
 
     private static string SourceAddressV4(byte[] packet) => string.Join('.', packet[12..16]);
 
-    private static L3QuicClientOptions ClientOptions(SyntheticCertificate certificates, IPEndPoint endpoint) => new()
+    private static L3QuicClientOptions ClientOptions(SyntheticCertificate certificates, IPEndPoint endpoint, ushort requestedMtu = L3Protocol.DefaultMtu) => new()
     {
         RemoteEndPoint = endpoint,
         ServerName = certificates.Hostname,
         TrustRoots = [certificates.Root],
         BearerToken = new string('A', 43),
+        RequestedMtu = requestedMtu,
         HandshakeTimeout = TimeSpan.FromSeconds(5),
         AuthenticationTimeout = TimeSpan.FromSeconds(5),
         ControlTimeout = TimeSpan.FromSeconds(5),

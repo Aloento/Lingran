@@ -453,9 +453,11 @@ public sealed class L3QuicClientSession : IAsyncDisposable
     {
         if (offer.LeaseId == 0 || (offer.FamilyMask & ~_options.OfferedFamilies) != 0 || !L3AddressFamilies.IsValidMask(offer.FamilyMask))
             throw new L3QuicException(L3QuicFailureKind.ProtocolViolation, "The OFFER contains an invalid lease or family mask.");
-        // v1 uses the deployment-selected MTU carried in OFFER; the client's RequestedMtu is only a hint and the host configures its TUN from the accepted lease.
         if (offer.Mtu < L3Protocol.MinMtu || offer.Mtu > L3Protocol.MaxMtu)
             throw new L3QuicException(L3QuicFailureKind.ProtocolViolation, "The OFFER MTU is outside the protocol range.");
+        // The server must not offer more than the client's requested maximum (HELLO RequestedMtu); a larger OFFER is a protocol violation.
+        if (offer.Mtu > _options.RequestedMtu)
+            throw new L3QuicException(L3QuicFailureKind.ProtocolViolation, "The OFFER MTU exceeds the requested maximum.");
         if (offer.TtlSeconds < 1 || offer.TtlSeconds > L3Protocol.MaxTtlSeconds)
             throw new L3QuicException(L3QuicFailureKind.ProtocolViolation, "The OFFER TTL is invalid.");
         bool wantsV4 = L3AddressFamilies.Contains(offer.FamilyMask, L3AddressFamilies.IPv4);

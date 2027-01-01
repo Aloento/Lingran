@@ -20,13 +20,14 @@ internal sealed class RawL3Peer : IAsyncDisposable
     private int _admissionRequests;
     private int _renewalsReceived;
 
-    private RawL3Peer(MsQuicListener listener, bool completeHandshake, ushort ttlSeconds, bool withholdRenewed, ushort? sendErrorAfterConfirmed)
+    private RawL3Peer(MsQuicListener listener, bool completeHandshake, ushort ttlSeconds, bool withholdRenewed, ushort? sendErrorAfterConfirmed, ushort offerMtu)
     {
         _listener = listener;
         CompleteHandshake = completeHandshake;
         TtlSeconds = ttlSeconds;
         WithholdRenewed = withholdRenewed;
         SendErrorAfterConfirmed = sendErrorAfterConfirmed;
+        OfferMtu = offerMtu;
         _loop = Task.Run(RunAsync);
     }
 
@@ -34,6 +35,7 @@ internal sealed class RawL3Peer : IAsyncDisposable
     public ushort TtlSeconds { get; }
     public bool WithholdRenewed { get; }
     public ushort? SendErrorAfterConfirmed { get; }
+    public ushort OfferMtu { get; }
     public IPEndPoint EndPoint => _listener.LocalEndPoint;
     public int AcceptedConnections => Volatile.Read(ref _acceptedConnections);
     public int AdmissionRequests => Volatile.Read(ref _admissionRequests);
@@ -48,6 +50,7 @@ internal sealed class RawL3Peer : IAsyncDisposable
         ushort ttlSeconds = 60,
         bool withholdRenewed = false,
         ushort? sendErrorAfterConfirmed = null,
+        ushort offerMtu = L3Protocol.DefaultMtu,
         CancellationToken cancellationToken = default)
     {
         var connectionOptions = new MsQuicServerConnectionOptions
@@ -77,7 +80,7 @@ internal sealed class RawL3Peer : IAsyncDisposable
         };
         listenerOptions.ApplicationProtocols.Add(new SslApplicationProtocol(L3Protocol.Alpn));
         MsQuicListener listener = await MsQuicListener.ListenAsync(listenerOptions, cancellationToken).ConfigureAwait(false);
-        return new RawL3Peer(listener, completeHandshake, ttlSeconds, withholdRenewed, sendErrorAfterConfirmed);
+        return new RawL3Peer(listener, completeHandshake, ttlSeconds, withholdRenewed, sendErrorAfterConfirmed, offerMtu);
     }
 
     private async Task RunAsync()
@@ -108,7 +111,7 @@ internal sealed class RawL3Peer : IAsyncDisposable
             admission.CompleteWrites();
             control = await connection.AcceptInboundStreamAsync(_cts.Token).ConfigureAwait(false);
             L3Hello hello = Assert.IsType<L3Hello>(await RawL3Client.ReadControlAsync(control, _cts.Token).ConfigureAwait(false));
-            var offer = new L3Offer(1, TtlSeconds, hello.OfferedFamilies, L3Protocol.DefaultMtu, IPAddress.Parse("100.64.10.2"), IPAddress.Parse("fd00:10::2"));
+            var offer = new L3Offer(1, TtlSeconds, hello.OfferedFamilies, OfferMtu, IPAddress.Parse("100.64.10.2"), IPAddress.Parse("fd00:10::2"));
             await RawL3Client.WriteControlAsync(control, offer, _cts.Token).ConfigureAwait(false);
             L3Confirm confirm = Assert.IsType<L3Confirm>(await RawL3Client.ReadControlAsync(control, _cts.Token).ConfigureAwait(false));
             Assert.Equal(1UL, confirm.LeaseId);

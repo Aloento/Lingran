@@ -138,9 +138,16 @@ public sealed class LeaseManagerTests
         Assert.Equal(L3LeaseError.MtuRejected, highMtu);
         Assert.True(mtu1400.TryReserve(1, 1280, Ms * 0, out L3LeaseSnapshot? acceptedLow, out L3LeaseError none));
         Assert.Equal(L3LeaseError.None, none);
-        Assert.Equal(1400, acceptedLow!.Value.Mtu);
+        Assert.Equal(1280, acceptedLow!.Value.Mtu);
+        Assert.True(mtu1400.TryConfirm(acceptedLow.Value.LeaseId, Ms * 1, out L3LeaseSnapshot? confirmedLow, out _));
+        Assert.Equal(1280, confirmedLow!.Value.Mtu);
         Assert.True(mtu1400.TryReserve(1, 1400, Ms * 0, out L3LeaseSnapshot? acceptedHigh, out _));
         Assert.Equal(1400, acceptedHigh!.Value.Mtu);
+        L3LeaseManager default1500 = new(L3LeaseOptions.CreateDefault());
+        Assert.True(default1500.TryReserve(1, 1400, Ms * 0, out L3LeaseSnapshot? acceptedBelowMaximum, out _));
+        Assert.Equal(1400, acceptedBelowMaximum!.Value.Mtu);
+        Assert.True(default1500.TryReserve(1, 1500, Ms * 0, out L3LeaseSnapshot? acceptedMaximum, out _));
+        Assert.Equal(1500, acceptedMaximum!.Value.Mtu);
         Assert.False(mtu1400.TryReserve(1, 1401, Ms * 0, out _, out _));
         Assert.False(mtu1400.TryReserve(1, 0, Ms * 0, out _, out L3LeaseError zeroMtu));
         Assert.Equal(L3LeaseError.MtuRejected, zeroMtu);

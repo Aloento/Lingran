@@ -77,7 +77,7 @@ public sealed class L3TunHostMacOsLifetimeTests : IDisposable
         return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
     }
 
-    private L3TunHostOptions Options(FakeTun tun, Func<L3ClientPlatformRequest, IL3ClientTunPlatform> createPlatform, X509Certificate2 root)
+    private L3TunHostOptions Options(FakeTun tun, Func<L3ClientPlatformRequest, IL3ClientTunPlatform> createPlatform, X509Certificate2 root, ushort requestedMtu = 1500)
     {
         string state = Path.Combine(Path.GetTempPath(), "lingran-l3-host-unit-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(state);
@@ -90,7 +90,7 @@ public sealed class L3TunHostMacOsLifetimeTests : IDisposable
             BearerToken = new string('A', 43),
             Capture = CaptureConfiguration.Split(IpPrefix.Parse("198.18.0.0/24")),
             StateDirectory = state,
-            RequestedMtu = 1500,
+            RequestedMtu = requestedMtu,
             LocalInterfaces = [],
             OpenTunDevice = _ => tun,
             CreatePlatform = createPlatform,
@@ -100,6 +100,30 @@ public sealed class L3TunHostMacOsLifetimeTests : IDisposable
     private static L3LeaseSnapshot AcceptedLease()
         => new(7, L3LeaseState.Active, L3AddressFamilies.IPv4, 1380, 300,
             IPAddress.Parse("10.77.0.1"), IPAddress.IPv6Any, TimeSpan.Zero, TimeSpan.FromMinutes(5));
+
+    [Fact]
+    public async Task Start_WhenOfferMtuExceedsRequested_RejectsBeforePlatformApplyAndReleasesOwnedState()
+    {
+        using X509Certificate2 root = CreateTrustRoot();
+        var tun = new FakeTun();
+        var platform = new FakePlatform();
+        L3TunHostOptions options = Options(tun, _ => platform, root, requestedMtu: 1400);
+        L3LeaseSnapshot lease = AcceptedLease() with { Mtu = 1401 };
+
+        L3TunHostException error = await Assert.ThrowsAsync<L3TunHostException>(() =>
+            L3TunHost.StartAsyncForTesting(options, async (host, cancellationToken) =>
+            {
+                await host.ConfirmLeaseForTestingAsync(lease, cancellationToken).ConfigureAwait(false);
+                return lease;
+            }));
+
+        Assert.Equal("l3.offer_mtu_invalid", error.Code);
+        Assert.Equal(0, platform.ApplyCount);
+        Assert.Equal(0, platform.RollbackCount);
+        Assert.Equal(1, platform.DisposeCount);
+        Assert.Equal(1, tun.DisposeCount);
+        Assert.False(platform.Applied);
+    }
 
     [Fact]
     public async Task Start_WhenApplyCompensationKeepsFailing_RetainsTunAndPlatformUntilRollbackCompletes()

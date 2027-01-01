@@ -181,6 +181,7 @@ public sealed class L3QuicClientOptions
     public required IReadOnlyList<X509Certificate2> TrustRoots { get; init; }
     public required string BearerToken { get; init; }
     public byte OfferedFamilies { get; init; } = L3AddressFamilies.All;
+    /// <summary>Maximum MTU the client accepts (HELLO RequestedMtu). The server rejects requests above its configured Mtu and otherwise offers this value.</summary>
     public ushort RequestedMtu { get; init; } = L3Protocol.DefaultMtu;
     public TimeProvider Clock { get; init; } = TimeProvider.System;
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(10);

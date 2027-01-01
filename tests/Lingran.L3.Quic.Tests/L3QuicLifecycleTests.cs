@@ -379,7 +379,7 @@ public sealed class L3QuicLifecycleTests
     }
 
     [L3QuicFact]
-    public async Task Deployment_offer_mtu_is_authoritative_and_packet_channel_api_works_without_tun()
+    public async Task Requested_mtu_is_honored_by_offer_and_packet_channel_api_works_without_tun()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await using L3ServerHarness harness = await L3ServerHarness.StartAsync(cancellationToken: timeout.Token);
@@ -387,16 +387,23 @@ public sealed class L3QuicLifecycleTests
         Assert.Equal(1280, options.RequestedMtu);
         await using var session = new L3QuicClientSession(options, tun: null);
         L3LeaseSnapshot lease = await session.StartAsync(timeout.Token);
-        Assert.Equal(L3Protocol.DefaultMtu, lease.Mtu);
+        Assert.Equal(1280, lease.Mtu);
         Assert.Equal(L3QuicClientState.Active, session.State);
         string clientV4 = lease.Ipv4Address.ToString();
 
-        byte[] request = L3TestPackets.Ipv4IcmpEcho(clientV4, L3TestPackets.PublicV4, 1472, 0x5A5A, 1);
-        Assert.Equal(1500, request.Length);
+        // The deployment maximum is 1500, but the accepted OFFER is the requested 1280-byte MTU.
+        byte[] request = L3TestPackets.Ipv4IcmpEcho(clientV4, L3TestPackets.PublicV4, 1252, 0x5A5A, 1);
+        Assert.Equal(1280, request.Length);
         Assert.True(session.TrySendIpPacket(request));
         Assert.Equal(request, await L3TestPackets.ReadWithTimeoutAsync(harness.Server.Tun, IoTimeout, timeout.Token));
 
-        byte[] reply = L3TestPackets.Ipv4IcmpEcho(L3TestPackets.PublicV4, clientV4, 1472, 0x5A5A, 1, reply: true);
+        byte[] oversized = L3TestPackets.Ipv4IcmpEcho(clientV4, L3TestPackets.PublicV4, 1253, 0x5B5B, 2);
+        Assert.Equal(1281, oversized.Length);
+        Assert.False(session.TrySendIpPacket(oversized));
+        Assert.Equal(1, session.Statistics.InvalidPacketsDropped);
+
+        byte[] reply = L3TestPackets.Ipv4IcmpEcho(L3TestPackets.PublicV4, clientV4, 1252, 0x5A5A, 1, reply: true);
+        Assert.Equal(1280, reply.Length);
         Assert.True(harness.Server.Tun.EnqueueInbound(reply));
         byte[] received = await session.ReceivedPackets.ReadAsync(timeout.Token);
         Assert.Equal(reply, received);

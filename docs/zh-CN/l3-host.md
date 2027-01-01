@@ -59,7 +59,7 @@ QUIC-L3/1 是**显式启用、默认关闭**的原始 IP TUN 主机路径。它�
 | `stateDirectory` | 用于网关锁和持久化 journal/恢复数据的绝对专用状态目录。 |
 | `includeIpv6` | 默认 `true`。为 true 时 `ipv6Pool` 和 `ipv6Gateway` 都必填；为 false 时两者都必须省略，并禁用 IPv6 租约/NAT。 |
 | `ipv4Pool`、`ipv4Gateway` | 必填的规范 IPv4 地址池（无主机位）和网关地址。包含 IPv6 时，`ipv6Pool` 和 `ipv6Gateway` 是必填的规范值。地址池不得与主机/出口子网重叠。 |
-| `maxSessions`、`mtu`、`ttlSeconds` | 1–32 个会话、MTU 1280–1500、TTL 1–300 秒（默认 8、1500、60）。 |
+| `maxSessions`、`mtu`、`ttlSeconds` | 1–32 个会话、MTU 1280–1500、TTL 1–300 秒（默认 8、1500、60）。`mtu` 是服务端允许的最大 MTU：客户端 `requestedMtu` 高于它时以 `0x1204` 拒绝；否则 OFFER 使用被接受的请求值，绝不超过请求值。 |
 | `tunName` | 可选。Linux 默认 `tsl3s0`；macOS 默认 `auto`（内核分配的 `utunN`）或显式 `utun0`–`utun65534`。 |
 | `pfAnchorName` | macOS 14+ PF 过滤锚点，默认 `tsl3gw`（`[a-z][a-z0-9_]{0,18}`；NAT 锚点 `<name>_nat`，scrub 锚点 `<name>_scrub`）。适用于仅 IPv4 或双栈；Linux 上被拒绝。 |
 | `nftTableName`、`routeTable`、`rulePriority`、`ipCommandPath`、`nftCommandPath` | 仅 Linux 的网关覆盖项；默认 `tsl3`、`4242`、`4240`、`/usr/sbin/ip`、`/usr/sbin/nft`。macOS 上非默认值会被拒绝。 |
@@ -120,7 +120,7 @@ Lingran.ServerHost service uninstall [--label <label>]
 | `capture.mode` | `split`（默认）只捕获列出的 `routes`；`full` 捕获 `0.0.0.0/0` 与 `::/0`，并禁止 `routes`。所需租约地址族掩码来自捕获计划。 |
 | `capture.routes` | 仅 split：1–128 个规范且唯一的 CIDR。full 模式：省略或为空。 |
 | `interfaceName` | 可选 TUN 名称（1–127 个字符，不含控制字符或 `\|`）。Linux 默认 `tsl3c0`。 |
-| `requestedMtu` | 1280–1500，默认 1500。服务端 OFFER 必须至少 1280 且不超过请求值；接受的 OFFER MTU 绑定到 TUN 并用于接口/路由设置。 |
+| `requestedMtu` | 1280–1500，默认 1500。客户端可接受的最大 MTU，不得高于服务端 `mtu`（否则服务端以 `0x1204` 拒绝）；被接受时服务端 OFFER 携带该请求值，客户端在 `beforeConfirm` 之前拒绝高于请求值的 OFFER。接受的 OFFER MTU 绑定到 TUN 并用于接口/路由设置。 |
 | `captureTable`、`bypassRuleBasePriority`、`dispatchRulePriority` | Linux 策略路由输入。表默认 `51820`（1–2,000,000,000，排除 253/254/255）；bypass 基础默认 `16000`，dispatch 默认 `17000`，均为 1–32765 且 bypass 严格小于 dispatch。 |
 
 客户端规则与命令：
@@ -173,6 +173,7 @@ WinDivert 不是 WFP 内核 NAT。发布/LGPL 批准待定，也不生成合成 
 | 声明或路径 | 状态 |
 | :--- | :--- |
 | Linux 客户端全路径 | 已审查提交 `0b99e044` 于 2026-12-30 通过，包括干净的 `StopAsync` 回滚（journal `RolledBack`，265 条记录）。 |
+| L3 MTU 协商与 OFFER 上界 | 本地验证（2027-01-01，Windows 工作站，.NET SDK 11.0.101，暂存 MsQuic 2.6.5 OpenSSL）：`L3.Tests` 68/68、启用 `LINGRAN_MSQUIC_INTEGRATION=1` 的原生 `L3.Quic.Tests` 54/54、`L3.Hosts.Tests` 351/351。修复前服务端在 `requestedMtu` 小于配置 `mtu` 时仍 OFFER 配置值（例如请求 1280/1400、配置 1500），而 `L3TunHost` 以 `l3.offer_mtu_invalid` 拒绝，导致服务端与客户端 MTU 不对称时握手必然失败；现在服务端对被接受（`1280 ≤ requestedMtu ≤ mtu`）的请求 OFFER 请求值，客户端 session 也对超过请求值的 OFFER 在 `beforeConfirm` 之前报 `ProtocolViolation`。新增原生用例覆盖 1500/1280 不对称协商、1281 字节包拒绝，以及原始对端 OFFER 1500 对请求 1280 的拒绝；新增 host 用例覆盖 OFFER 1401 超过请求 1400 时在平台应用前拒绝并释放占有的 TUN/platform；相关过滤的消费方 L3 测试也通过：`Cli.Tests` 14/14、`ServerHost.Tests` 17/17、`Mobile.Core.Tests` 26/26。未在真实 OS TUN 或特权路径上重跑。限制：网关 TUN 的 MTU 仍是服务端配置值；客户端请求更低 MTU 时，服务端 TUN 读到超过租约 MTU 的包仍由服务端校验丢弃（`InvalidPacketsDropped`），不会为该方向合成 PTB。 |
 | Windows 客户端 Wintun 后端 | 通过提权的真实地址/路由事务门禁。针对 WSL2 Linux 内核网关的双栈 E2E 在 CI `52966391122`（提交 `afe19e14`）和合并后的 CI `52969721498` 通过；该运行使用测试临时创建的限域 ICMPv4 type 3/ICMPv6 type 1 防火墙规则。生产客户端平台现已自有并记录这些允许规则，并加固回读/身份校验（见上文）。管理员 E2E 在 tip `ca387695` 的运行 `53005375937`（双栈）与 `53006158244`（仅 IPv4），以及 tip `7082db93` 的运行 `53006749549` 通过，均含 68 项聚焦测试，不使用测试自有防火墙规则与测试自有 IPv6 默认路径 fixture。在 tip `c1cf6380` 上，管理员 CI 运行 `53023443714` 的 split-dualstack 与 compact full-tunnel 作业均通过（每个作业 74 项聚焦测试、Windows E2E 1/1、Linux `GatewayRole` 1/1；验证紧凑默认路由与显式受保护 bypass 覆盖及回滚无残留）；合并 main `3fb1b395` 后，本地聚焦测试 74/74、`L3.Hosts.Tests` 334/334 通过。 |
 | Windows WinDivert 服务端网关 | 配合 WSL2 Linux 客户端的真实双栈主机路径门禁在 CI `52957182717`（提交 `10541758`）和 CI `52969721541` 通过，包含策略拒绝和客户端/网关回滚。 |
 | Windows 客户端 → Windows WinDivert 服务端同拓扑 | **未验证。** 托管容器拒绝 Wintun/WinDivert；单台 Windows 主机的租约与服务器 TUN 路径冲突。需要第二台主机/VM 才能测试此路径。 |

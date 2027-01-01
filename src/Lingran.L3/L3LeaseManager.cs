@@ -268,7 +268,9 @@ public sealed class L3LeaseManager
             LeaseId = _nextLeaseId,
             State = L3LeaseState.Reserved,
             FamilyMask = offeredFamilies,
-            Mtu = _options.Mtu,
+            // The requested MTU was validated against [MinMtu, options.Mtu]; the OFFER must never exceed the request
+            // (clients bind their TUN to the accepted OFFER MTU), so the deployment Mtu is the upper bound, not the offer.
+            Mtu = requestedMtu,
             TtlSeconds = _options.TtlSeconds,
             Ipv4Address = ipv4,
             Ipv6Address = ipv6,
