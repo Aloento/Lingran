@@ -64,6 +64,16 @@ public sealed class MacOsGatewayUnitTests
         Assert.Contains("pass out quick on en0 inet proto icmp from 100.64.10.0/24 to 1.1.1.1/32 keep state (if-bound)", filter);
         Assert.Contains("pass in quick on utun7 inet proto tcp from 100.64.10.0/24 to 9.9.9.9/32 port 8000:8100 no state", filter);
         Assert.Contains("pass out quick on en0 inet proto tcp from 100.64.10.0/24 to 9.9.9.9/32 port 8000:8100 flags S/SA keep state (if-bound)", filter);
+        // Rules that do not already allow ICMP admit only the exact synthesized IPv4 PMTU error type/code, while the
+        // ICMP-allowing destination needs no duplicate exception.
+        Assert.Contains("pass in quick on utun7 inet proto icmp from 100.64.10.0/24 to 8.8.8.8/32 icmp-type 3 code 4 no state", filter);
+        Assert.Contains("pass out quick on en0 inet proto icmp from 100.64.10.0/24 to 8.8.8.8/32 icmp-type 3 code 4 keep state (if-bound)", filter);
+        Assert.Contains("pass in quick on utun7 inet proto icmp from 100.64.10.0/24 to 8.8.4.4/32 icmp-type 3 code 4 no state", filter);
+        Assert.Contains("pass out quick on en0 inet proto icmp from 100.64.10.0/24 to 8.8.4.4/32 icmp-type 3 code 4 keep state (if-bound)", filter);
+        Assert.Contains("pass in quick on utun7 inet proto icmp from 100.64.10.0/24 to 9.9.9.9/32 icmp-type 3 code 4 no state", filter);
+        Assert.Contains("pass out quick on en0 inet proto icmp from 100.64.10.0/24 to 9.9.9.9/32 icmp-type 3 code 4 keep state (if-bound)", filter);
+        Assert.DoesNotContain("to 1.1.1.1/32 icmp-type 3 code 4", filter);
+        Assert.Equal(6, filter.Split('\n').Count(line => line.Contains("icmp-type 3 code 4", StringComparison.Ordinal)));
         Assert.Contains("block drop in quick on utun7 from any to any", filter);
         Assert.Contains("block drop in quick on en0 inet from any to 100.64.10.0/24", filter);
         Assert.Contains("block drop out quick inet from 100.64.10.0/24 to any", filter);
@@ -77,7 +87,7 @@ public sealed class MacOsGatewayUnitTests
         // Every stateful egress rule is explicitly if-bound: a default floating state could match on another
         // interface after a route/egress change and bypass the non-egress block.
         string[] stateful = filter.Split('\n').Where(l => l.Contains("keep state", StringComparison.Ordinal)).ToArray();
-        Assert.Equal(5, stateful.Length);
+        Assert.Equal(8, stateful.Length); // 5 allowlist transport/ICMP rules + 3 exact IPv4 PMTU exceptions
         Assert.All(stateful, line =>
         {
             Assert.StartsWith("pass out quick on en0 ", line, StringComparison.Ordinal);
@@ -159,6 +169,34 @@ public sealed class MacOsGatewayUnitTests
         string[] stateful = plan.FilterRules.Split('\n').Where(l => l.Contains("keep state", StringComparison.Ordinal)).ToArray();
         Assert.NotEmpty(stateful);
         Assert.All(stateful, line => Assert.Contains("keep state (if-bound)", line, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Dual_stack_pmtu_allowances_are_exact_type_code_and_precede_blocking_rules()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "tsl3-mac-" + Guid.NewGuid().ToString("N"));
+        var plan = L3MacOsPfPlanBuilder.BuildForTun(MacOptions(dir, L3AddressFamilies.All), "utun7", 1500);
+        string filter = plan.FilterRules;
+
+        Assert.Contains("pass in quick on utun7 inet6 proto icmp6 from fd00:10::/64 to 2606:4700:4700::1111/128 icmp6-type 2 code 0 no state", filter);
+        Assert.Contains("pass out quick on en0 inet6 proto icmp6 from fd00:10::/64 to 2606:4700:4700::1111/128 icmp6-type 2 code 0 keep state (if-bound)", filter);
+        Assert.Contains("pass in quick on utun7 inet6 proto icmp6 from fd00:10::/64 to 2001:4860:4860::8888/128 icmp6-type 2 code 0 no state", filter);
+        Assert.Contains("pass out quick on en0 inet6 proto icmp6 from fd00:10::/64 to 2001:4860:4860::8888/128 icmp6-type 2 code 0 keep state (if-bound)", filter);
+        // The ICMPv6-allowing rule already passes every ICMPv6 type; it must not gain a duplicate PMTU exception.
+        Assert.DoesNotContain("to 2606:4700:4700::1001/128 icmp6-type 2 code 0", filter);
+        // 3 IPv4 rules without ICMP + 2 IPv6 rules without ICMPv6, each with an in and out rule.
+        Assert.Equal(6, filter.Split('\n').Count(line => line.Contains("icmp-type 3 code 4", StringComparison.Ordinal)));
+        Assert.Equal(4, filter.Split('\n').Count(line => line.Contains("icmp6-type 2 code 0", StringComparison.Ordinal)));
+
+        int lastInAllow = filter.LastIndexOf("pass in quick on utun7", StringComparison.Ordinal);
+        int finalTunDrop = filter.IndexOf("block drop in quick on utun7 from any to any", StringComparison.Ordinal);
+        int lastOutAllow = filter.LastIndexOf("pass out quick on en0", StringComparison.Ordinal);
+        int poolOutBlock = filter.IndexOf("block drop out quick inet from 100.64.10.0/24 to any", StringComparison.Ordinal);
+        Assert.True(lastInAllow >= 0 && lastInAllow < finalTunDrop);
+        Assert.True(lastOutAllow >= 0 && lastOutAllow < poolOutBlock);
+        int firstMandatoryDrop = filter.IndexOf("block drop in quick on utun7 inet from any to 127.0.0.0/8", StringComparison.Ordinal);
+        int firstAllow = filter.IndexOf("pass in quick on utun7", StringComparison.Ordinal);
+        Assert.True(firstMandatoryDrop >= 0 && firstAllow > firstMandatoryDrop && lastInAllow < finalTunDrop);
     }
 
     [Fact]

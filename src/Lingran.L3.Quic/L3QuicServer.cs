@@ -20,6 +20,7 @@ namespace Lingran.L3.Quic;
 /// </summary>
 public sealed class L3QuicServer : IAsyncDisposable
 {
+    internal const int PmtuSignalQueueCapacity = 64;
     private sealed class ServerCounters
     {
         internal long AcceptedConnections;
@@ -44,6 +45,11 @@ public sealed class L3QuicServer : IAsyncDisposable
         internal long Renewals;
         internal long CompletedSessions;
         internal long TunWriteFailures;
+        internal long OversizedPacketsDropped;
+        internal long PmtuSignalsGenerated;
+        internal long PmtuSignalsSkipped;
+        internal long PmtuSignalsRateLimited;
+        internal long PmtuSignalsQueueDropped;
     }
 
     private sealed class ConnectionState : IDisposable
@@ -223,6 +229,10 @@ public sealed class L3QuicServer : IAsyncDisposable
     private readonly Channel<ConnectionState> _tunReady;
     private readonly Task _tunPump;
     private readonly Task _tunWriter;
+    private readonly Channel<byte[]> _pmtuWrites;
+    private readonly Task _pmtuWriter;
+    private readonly L3PmtuRateLimiter _pmtuLimiter;
+    private readonly SemaphoreSlim _tunWriteGate = new(1, 1);
     private readonly Task _expiryLoop;
     private readonly DateTimeOffset _epoch;
     private readonly ServerCounters _counters = new();
@@ -245,9 +255,17 @@ public sealed class L3QuicServer : IAsyncDisposable
             SingleReader = true,
             SingleWriter = false,
         });
+        _pmtuWrites = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(PmtuSignalQueueCapacity)
+        {
+            SingleReader = true,
+            SingleWriter = false,
+            FullMode = BoundedChannelFullMode.Wait,
+        });
+        _pmtuLimiter = new L3PmtuRateLimiter(options.LeaseOptions.MaxSessions);
         _acceptLoop = Task.Run(AcceptLoopAsync);
         _tunPump = Task.Run(PumpTunReadAsync);
         _tunWriter = Task.Run(PumpTunWriteAsync);
+        _pmtuWriter = Task.Run(PumpPmtuSignalsAsync);
         _expiryLoop = Task.Run(ExpiryLoopAsync);
     }
 
@@ -313,6 +331,7 @@ public sealed class L3QuicServer : IAsyncDisposable
 
     /// <summary>The TUN device owned by this server (memory TUN by default, or the injected test device).</summary>
     internal IL3TunDevice TunDevice => _tun;
+    internal int PmtuTrackedLeaseCount => _pmtuLimiter.TrackedLeaseCount;
 
     public int ActiveLeaseCount { get { lock (_leaseGate) return _leases.ActiveCount; } }
     public int ReservedLeaseCount { get { lock (_leaseGate) return _leases.ReservedCount; } }
@@ -360,7 +379,12 @@ public sealed class L3QuicServer : IAsyncDisposable
                 Interlocked.Read(ref _counters.ReassemblyDropped),
                 Interlocked.Read(ref _counters.Renewals),
                 Interlocked.Read(ref _counters.CompletedSessions),
-                Interlocked.Read(ref _counters.TunWriteFailures));
+                Interlocked.Read(ref _counters.TunWriteFailures),
+                Interlocked.Read(ref _counters.OversizedPacketsDropped),
+                Interlocked.Read(ref _counters.PmtuSignalsGenerated),
+                Interlocked.Read(ref _counters.PmtuSignalsSkipped),
+                Interlocked.Read(ref _counters.PmtuSignalsRateLimited),
+                Interlocked.Read(ref _counters.PmtuSignalsQueueDropped));
         }
     }
 
@@ -1066,6 +1090,31 @@ public sealed class L3QuicServer : IAsyncDisposable
                     Interlocked.Increment(ref _counters.UnknownLeaseDropped);
                     continue;
                 }
+                if (read > lease.Value.Mtu)
+                {
+                    // A complete downstream packet that would be forwarded to this lease but exceeds the
+                    // accepted lease MTU is dropped here; instead of a silent PMTU blackhole, synthesize the
+                    // standard IPv4 Fragmentation Needed / IPv6 Packet Too Big toward the original sender and
+                    // inject it back into the gateway TUN so the kernel/NAT path routes it to that sender.
+                    Interlocked.Increment(ref _counters.OversizedPacketsDropped);
+                    if (!L3PmtuSignal.TryBuild(packet, lease.Value, _options.LeaseOptions, out byte[]? signal))
+                    {
+                        Interlocked.Increment(ref _counters.PmtuSignalsSkipped);
+                        continue;
+                    }
+                    if (!_pmtuLimiter.TryConsume(lease.Value.LeaseId, Now))
+                    {
+                        Interlocked.Increment(ref _counters.PmtuSignalsRateLimited);
+                        continue;
+                    }
+                    if (!_pmtuWrites.Writer.TryWrite(signal!))
+                    {
+                        Interlocked.Increment(ref _counters.PmtuSignalsQueueDropped);
+                        continue;
+                    }
+                    Interlocked.Increment(ref _counters.PmtuSignalsGenerated);
+                    continue;
+                }
                 if (!L3QuicPacketValidation.TryValidate(packet, lease.Value, requireSourceIsLease: false, requireDestinationIsLease: true, out L3IpPacketInfo info, out _))
                 {
                     Interlocked.Increment(ref _counters.InvalidPacketsDropped);
@@ -1101,8 +1150,11 @@ public sealed class L3QuicServer : IAsyncDisposable
                 {
                     // One packet per ready-queue turn gives every session fair round-robin service.
                     if (!state.TryBeginTunWrite(out byte[]? packet) || packet is null) continue;
+                    bool gateHeld = false;
                     try
                     {
+                        await _tunWriteGate.WaitAsync(_cts.Token).ConfigureAwait(false);
+                        gateHeld = true;
                         await _tun.WritePacketAsync(packet, _cts.Token).ConfigureAwait(false);
                         Interlocked.Increment(ref _counters.PacketsToTun);
                     }
@@ -1116,8 +1168,48 @@ public sealed class L3QuicServer : IAsyncDisposable
                     }
                     finally
                     {
+                        if (gateHeld) _tunWriteGate.Release();
                         // If the write was canceled before EndTunWrite above, make the completion idempotent.
                         if (packet is not null) state.EndTunWrite();
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private async Task PumpPmtuSignalsAsync()
+    {
+        try
+        {
+            while (await _pmtuWrites.Reader.WaitToReadAsync(_cts.Token).ConfigureAwait(false))
+            {
+                while (_pmtuWrites.Reader.TryRead(out byte[]? signal))
+                {
+                    try
+                    {
+                        await _tunWriteGate.WaitAsync(_cts.Token).ConfigureAwait(false);
+                        try
+                        {
+                            await _tun.WritePacketAsync(signal, _cts.Token).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            _tunWriteGate.Release();
+                        }
+                    }
+                    catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    catch (Exception)
+                    {
+                        Interlocked.Increment(ref _counters.TunWriteFailures);
                     }
                 }
             }
@@ -1190,6 +1282,7 @@ public sealed class L3QuicServer : IAsyncDisposable
     private void CleanupLease(ConnectionState state, bool cleanupSucceeded)
     {
         if (Interlocked.Exchange(ref state.LeaseOwned, 0) == 0) return;
+        _pmtuLimiter.Remove(state.LeaseId);
         lock (_leaseGate)
         {
             _sessions.Remove(state.LeaseId);
@@ -1284,11 +1377,13 @@ public sealed class L3QuicServer : IAsyncDisposable
             if (!await WaitQuietlyAsync(task, _options.ShutdownTimeout).ConfigureAwait(false)) timedOut = true;
         }
         await WaitQuietlyAsync(_tunPump).ConfigureAwait(false);
+        _pmtuWrites.Writer.TryComplete();
         bool tunWriterStopped = await WaitQuietlyAsync(_tunWriter, _options.ShutdownTimeout).ConfigureAwait(false);
-        if (!tunWriterStopped) timedOut = true;
+        bool pmtuWriterStopped = await WaitQuietlyAsync(_pmtuWriter, _options.ShutdownTimeout).ConfigureAwait(false);
+        if (!tunWriterStopped || !pmtuWriterStopped) timedOut = true;
         await WaitQuietlyAsync(_expiryLoop).ConfigureAwait(false);
         // Never dispose the TUN underneath an in-flight write; a stuck write leaves cleanup pending.
-        if (tunWriterStopped)
+        if (tunWriterStopped && pmtuWriterStopped)
         {
             try { await _tun.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
         }

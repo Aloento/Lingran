@@ -49,11 +49,49 @@ public sealed class NftAndOptionsTests
         Assert.Contains("meta nfproto ipv6 ip6 saddr fd00:10::/64 ip6 daddr 2606:4700:4700::1111/128 meta l4proto tcp tcp dport 443 accept", script);
         Assert.Contains("meta nfproto ipv6 ip6 saddr fd00:10::/64 ip6 daddr 2606:4700:4700::1001/128 meta l4proto icmpv6 accept", script);
         Assert.Contains("meta nfproto ipv4 ip saddr 100.64.10.0/24 ip daddr 9.9.9.9/32 meta l4proto tcp tcp dport 8000-8100 accept", script);
+        // PMTU errors synthesized by the shared QUIC-L3 server traverse the normal lease->egress forward path.
+        // Only the exact type/code is admitted, only for destinations already in the allowlist and only when
+        // conntrack marks the error related; destinations whose rules already allow ICMP do not get a duplicate.
+        Assert.Contains("iifname \"tsl3s0\" oifname \"eth0\" meta nfproto ipv4 ip saddr 100.64.10.0/24 ip daddr 8.8.8.8/32 meta l4proto icmp icmp type 3 icmp code 4 ct state related accept", script);
+        Assert.Contains("iifname \"tsl3s0\" oifname \"eth0\" meta nfproto ipv4 ip saddr 100.64.10.0/24 ip daddr 8.8.4.4/32 meta l4proto icmp icmp type 3 icmp code 4 ct state related accept", script);
+        Assert.Contains("iifname \"tsl3s0\" oifname \"eth0\" meta nfproto ipv4 ip saddr 100.64.10.0/24 ip daddr 9.9.9.9/32 meta l4proto icmp icmp type 3 icmp code 4 ct state related accept", script);
+        Assert.Contains("iifname \"tsl3s0\" oifname \"eth0\" meta nfproto ipv6 ip6 saddr fd00:10::/64 ip6 daddr 2606:4700:4700::1111/128 meta l4proto icmpv6 icmpv6 type 2 icmpv6 code 0 ct state related accept", script);
+        Assert.DoesNotContain("ip daddr 1.1.1.1/32 meta l4proto icmp icmp type 3", script);
+        Assert.DoesNotContain("ip6 daddr 2606:4700:4700::1001/128 meta l4proto icmpv6 icmpv6 type 2", script);
+        Assert.Equal(3, script.Split('\n').Count(line => line.Contains("icmp type 3 icmp code 4", StringComparison.Ordinal)));
+        Assert.Equal(1, script.Split('\n').Count(line => line.Contains("icmpv6 type 2 icmpv6 code 0", StringComparison.Ordinal)));
+        Assert.DoesNotContain("icmp type 0", script);
+        Assert.DoesNotContain("icmp type 8", script);
+        Assert.DoesNotContain("icmp type 11", script);
         Assert.Contains("iifname \"eth0\" oifname \"tsl3s0\" ct state established,related accept", script);
         Assert.Contains("oifname \"tsl3s0\" drop", script);
         Assert.Contains("ip saddr 100.64.10.0/24 masquerade", script);
         Assert.Contains("ip6 saddr fd00:10::/64 masquerade", script);
         Assert.DoesNotContain("default", script);
+    }
+
+    [Fact]
+    public void Pmtu_related_accept_rules_precede_forward_default_drop_and_are_family_scoped()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "tsl3-opt-" + Guid.NewGuid().ToString("N"));
+        string dual = L3LinuxNftables.BuildScript(HostTestOptions.Create(dir, L3AddressFamilies.All, Policy()), 1500);
+        int lastPmtu = Math.Max(
+            dual.IndexOf("ip daddr 9.9.9.9/32 meta l4proto icmp icmp type 3 icmp code 4 ct state related accept", StringComparison.Ordinal),
+            dual.IndexOf("ip6 daddr 2606:4700:4700::1111/128 meta l4proto icmpv6 icmpv6 type 2 icmpv6 code 0 ct state related accept", StringComparison.Ordinal));
+        int defaultTunDrop = dual.IndexOf("iifname \"tsl3s0\" drop comment \"tsl3:v1:forward:", StringComparison.Ordinal);
+        int returnAccept = dual.IndexOf("iifname \"eth0\" oifname \"tsl3s0\" ct state established,related accept", StringComparison.Ordinal);
+        Assert.True(lastPmtu > 0 && defaultTunDrop > lastPmtu && returnAccept > lastPmtu);
+        // Comments/tags stay unique when the extra rules are inserted: read-back verification depends on them.
+        string[] tags = dual.Split('\n').Where(l => l.Contains(" comment \"tsl3:v1:", StringComparison.Ordinal))
+            .Select(l => l[(l.IndexOf(" comment \"", StringComparison.Ordinal) + 10)..].TrimEnd('"')).ToArray();
+        Assert.Equal(tags.Length, tags.Distinct(StringComparer.Ordinal).Count());
+
+        string v4Only = L3LinuxNftables.BuildScript(HostTestOptions.Create(dir, L3AddressFamilies.IPv4, Policy()), 1500);
+        Assert.Contains("icmp type 3 icmp code 4 ct state related accept", v4Only);
+        Assert.DoesNotContain("icmpv6", v4Only);
+        string v6Only = L3LinuxNftables.BuildScript(HostTestOptions.Create(dir, L3AddressFamilies.IPv6, Policy()), 1500);
+        Assert.Contains("icmpv6 type 2 icmpv6 code 0 ct state related accept", v6Only);
+        Assert.DoesNotContain("icmp type 3", v6Only);
     }
 
     [Theory]

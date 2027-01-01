@@ -506,4 +506,36 @@ public sealed class WindowsWinDivertStageBUnitTests
         Assert.Contains("BAD_ICMPV4_HEADER_CHECKSUM", reason);
         Assert.NotEqual((ushort)0, L3WinDivertPackets.Fold(forged.AsSpan(0, 20)));
     }
+
+    [Fact]
+    public void PolicyAllowsForwardIcmpError_OnlyExactPmtuTypeCodeForAllowlistedDestinations()
+    {
+        L3PolicyTable policy = L3PolicyTable.Create([
+            new L3PolicyRule(new L3IpPrefix(IPAddress.Parse("8.8.8.8"), 32), L3TransportProtocols.Tcp, L3PortRange.Any),
+            new L3PolicyRule(new L3IpPrefix(IPAddress.Parse("2606:4700:4700::1111"), 128), L3TransportProtocols.Udp, L3PortRange.Any),
+        ]);
+        L3WinDivertEngineOptions options = Options(policy);
+        IPAddress v4 = IPAddress.Parse("8.8.8.8");
+        IPAddress v6 = IPAddress.Parse("2606:4700:4700::1111");
+
+        // The shared server's synthesized signals pass even though the rules only allow TCP/UDP.
+        Assert.True(L3WindowsWinDivertEngine.PolicyAllowsForwardIcmpError(options, v4, false, 3, 4));
+        Assert.True(L3WindowsWinDivertEngine.PolicyAllowsForwardIcmpError(options, v6, true, 2, 0));
+        // Every other ICMP error type/code remains fail-closed on TCP/UDP-only rules.
+        Assert.False(L3WindowsWinDivertEngine.PolicyAllowsForwardIcmpError(options, v4, false, 3, 3));
+        Assert.False(L3WindowsWinDivertEngine.PolicyAllowsForwardIcmpError(options, v4, false, 3, 0));
+        Assert.False(L3WindowsWinDivertEngine.PolicyAllowsForwardIcmpError(options, v4, false, 11, 0));
+        Assert.False(L3WindowsWinDivertEngine.PolicyAllowsForwardIcmpError(options, v4, false, 8, 0));
+        Assert.False(L3WindowsWinDivertEngine.PolicyAllowsForwardIcmpError(options, v6, true, 2, 1));
+        Assert.False(L3WindowsWinDivertEngine.PolicyAllowsForwardIcmpError(options, v6, true, 1, 0));
+        Assert.False(L3WindowsWinDivertEngine.PolicyAllowsForwardIcmpError(options, v6, true, 128, 0));
+        // Destinations outside the allowlist and mandatory special destinations never gain the PMTU exception.
+        Assert.False(L3WindowsWinDivertEngine.PolicyAllowsForwardIcmpError(options, IPAddress.Parse("9.9.9.9"), false, 3, 4));
+        Assert.False(L3WindowsWinDivertEngine.PolicyAllowsForwardIcmpError(options, IPAddress.Parse("2606:4700:4700::1001"), true, 2, 0));
+        Assert.False(L3WindowsWinDivertEngine.PolicyAllowsForwardIcmpError(options, IPAddress.Parse("127.0.0.1"), false, 3, 4));
+        Assert.False(L3WindowsWinDivertEngine.PolicyAllowsForwardIcmpError(options, IPAddress.Parse("::1"), true, 2, 0));
+        Assert.False(L3WindowsWinDivertEngine.PolicyAllowsForwardIcmpError(options, IPAddress.Parse("100.64.10.2"), false, 3, 4));
+        Assert.False(L3WindowsWinDivertEngine.IsPmtuError(3, 4, true));
+        Assert.False(L3WindowsWinDivertEngine.IsPmtuError(2, 0, false));
+    }
 }

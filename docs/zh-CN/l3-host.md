@@ -154,6 +154,16 @@ WFP、DNS 接管、OS 级 kill switch、安装器/服务打包与服务端/任�
 
 证据：本地伪 runner 验证（2027-01-01，Windows 工作站，.NET SDK 11.0.101）通过 `L3.Hosts.Tests` 350/350，其中包括 34 项 `MacOsL3ClientTunPlatformTests`，覆盖双栈/仅 IPv4 紧凑规划、bypass 先于捕获的顺序、不满足紧凑条件时的切分回退、应用前失败关闭冲突、应用后泄漏路由/默认路由/bypass 覆盖回读拒绝与回滚、回滚失败保留 journal 后重试，以及路由/MTU/地址的精确恢复。新增校验用例覆盖：在应用后向目标 utun 注入位于 bypass 内的意外路由；既有 bypass 被替换为错误网关/接口；自有中继 bypass 网关被修改（应用校验失败、回滚拒绝改动后的自有路由、恢复所有权后重试回滚成功）；bypass 路由、物理默认路由或自有 `/1` 半默认上的 blackhole/reject 标记；以及 IPv4-only 规划不读取也不要求 `inet6` 表。尚无 macOS 主机或 CI 在真实 utun 路由表上运行紧凑全隧道路径；现有特权 macOS 门禁仍只覆盖非默认切分捕获前缀，macOS 全隧道资格与真实 `L3TunHost` 流量仍未证明。
 
+## 下行 PMTU 通告
+
+`L3QuicServer` 将网关 TUN 保持为服务端配置的 `mtu`（共享设备绝不按会话变更）。当从该 TUN 读到的完整下行包目的地址属于活跃租约且长度超过已接受租约 MTU 时，服务端不转发该包，也绝不通过 QUIC 向客户端 TUN 发送 ICMP 错误。服务端丢弃原始包，并在符合条件时通过 `L3PmtuSignal` 合成一条标准的、面向原始发送方 S 的错误：IPv4 ICMP Destination Unreachable / Fragmentation Needed and DF Set（type 3 code 4），下一跳 MTU = 租约 MTU，总长度不超过 576 字节（引用截断到 548 字节）；或 ICMPv6 Packet Too Big（type 2 code 0），MTU = 租约 MTU，总长度不超过 1280 字节（引用截断到 1232 字节）。错误外层目的地址是原始发送方 S，外层源地址是租约地址（NAT 前源地址），并写回网关 TUN，由既有租约→出口策略/NAT 路径以网关外部地址路由到 S；IPv4 头、ICMP 与 ICMPv6 伪首部校验和均由服务端计算。
+
+新增服务端计数：`OversizedPacketsDropped`、`PmtuSignalsGenerated`、`PmtuSignalsSkipped`、`PmtuSignalsRateLimited`、`PmtuSignalsQueueDropped`；TUN 写错误仍计入 `TunWriteFailures`。资格判定失败关闭：原始包必须是启用地址族内、不超过 1500 字节、完整有效且未分片的 IPv4/IPv6 包，目的地址为该租约，源地址为非特殊、非地址池且不等于租约；只有直接 TCP（data offset 合理）、UDP（长度字段一致）、IPv4 ICMP echo type 0/8 或 ICMPv6 echo type 128/129 才产生信号。分片、IGMP、未知或不支持的下一协议、IPv6 扩展头、ICMP 错误类型、畸形传输层头以及伪造/池内/特殊源地址都直接丢弃且不产生信号。
+
+状态严格有界：每租约令牌桶初始满，突发 8，每秒补充 8 条信号；最多跟踪 `LeaseOptions.MaxSessions`（不超过 32）个租约，空闲超过 120 秒的桶会被清理，达到上限时淘汰最久未用桶，租约清理时删除其桶。信号进入 64 项有界队列，由单个写泵处理，并与客户端→TUN 写泵共享写闸门；TUN 读泵不会阻塞在设备写上。未允许对应地址族 ICMP 协议的策略规则只新增一条精确允许：Linux nftables 增加从租约池到该允许目的地址的 forward accept，仅匹配 IPv4 type 3 code 4 或 IPv6 type 2 code 0 且 `ct state related`；macOS PF 增加精确的 `icmp-type 3 code 4` / `icmp6-type 2 code 0` 入向 `no state` 与出向 `keep state (if-bound)` 规则；Windows WinDivert 的 forward ICMP 错误策略检查只对已在允许列表中的目的地址放行这两个精确 type/code（强制特殊/池/本地拒绝仍优先），随后既有错误翻译会把外层源地址及引用的目的地址/端口/id 改写为外部映射。已经允许 ICMP/ICMPv6 的规则不变；仅 TCP/UDP 规则上的其他 ICMP 错误 type/code 仍全部拒绝。
+
+证据（2027-01-01，Windows 工作站，.NET SDK 11.0.101，暂存 MsQuic 2.6.5 OpenSSL）：Release 构建 0 警告/0 错误；`L3.Tests` 79/79、`L3.Hosts.Tests` 354/354、启用 `LINGRAN_MSQUIC_INTEGRATION=1` 的原生 `L3.Quic.Tests` 59/59（均 0 跳过）。测试覆盖 IPv4/IPv6 与 TCP/UDP/ICMP echo 的 1500/1280 和 1500/1400 不对称、校验和/引用/下一跳 MTU、恰好等于租约 MTU 的转发、IGMP/未知协议/ICMP 错误/扩展头/源地址伪造边界、每租约突发/补充/清理、并发租约独立 MTU、TUN 写阻塞时的有界队列，以及精确失败关闭的网关规则。限制：本轮未在特权真实 OS TUN、nft、PF 或 WinDivert 数据路径上运行；Linux nft 语法及 conntrack `related`/对引用包的 SNAT 处理、macOS PF 解析/有状态翻译、Windows 实时 WinDivert 对合成错误的拦截，仅由生成计划与单元测试覆盖。内核网关对超过服务端配置 TUN MTU 的包仍受内核/设备行为约束；Windows WinDivert 引擎仍会在服务端读到之前丢弃超过其 TUN MTU 的返回包，因此服务端 `mtu` 小于 1500 时仍保留这些既有边界。服务端不对超大 IPv4 包重新分片；符合条件的完整包会收到面向协商租约 MTU 的 Fragmentation Needed 或 Packet Too Big。
+
 ## Windows WinDivert 服务端字段
 
 在 Windows 上，服务端需要操作者提供的 WinDivert 2.2.2 目录；除上述通用字段外，还需要以下 `l3` 字段：
@@ -166,14 +176,14 @@ WFP、DNS 接管、OS 级 kill switch、安装器/服务打包与服务端/任�
 | `winDivertPortRangeStart`、`winDivertPortRangeEnd` | NAT 端口范围；默认 49152 和 65535。 |
 | `winDivertWfpSublayerWeight` | WFP 子层权重；默认 32768。 |
 
-WinDivert 不是 WFP 内核 NAT。发布/LGPL 批准待定，也不生成合成 ICMP。
+WinDivert 不是 WFP 内核 NAT。发布/LGPL 批准待定。WinDivert 引擎自身不合成 ICMP：客户端→出口方向的 PMTU 仍交给 Windows 内核；共享 `L3QuicServer` 另行合成面向发送方的下行 PMTU 错误，WinDivert 的 forward 错误路径只放行这两个精确 type/code 值（见[下行 PMTU 通告](#下行-pmtu-通告)）。
 
 ## 证据与剩余缺口
 
 | 声明或路径 | 状态 |
 | :--- | :--- |
 | Linux 客户端全路径 | 已审查提交 `0b99e044` 于 2026-12-30 通过，包括干净的 `StopAsync` 回滚（journal `RolledBack`，265 条记录）。 |
-| L3 MTU 协商与 OFFER 上界 | 本地验证（2027-01-01，Windows 工作站，.NET SDK 11.0.101，暂存 MsQuic 2.6.5 OpenSSL）：`L3.Tests` 68/68、启用 `LINGRAN_MSQUIC_INTEGRATION=1` 的原生 `L3.Quic.Tests` 54/54、`L3.Hosts.Tests` 351/351。修复前服务端在 `requestedMtu` 小于配置 `mtu` 时仍 OFFER 配置值（例如请求 1280/1400、配置 1500），而 `L3TunHost` 以 `l3.offer_mtu_invalid` 拒绝，导致服务端与客户端 MTU 不对称时握手必然失败；现在服务端对被接受（`1280 ≤ requestedMtu ≤ mtu`）的请求 OFFER 请求值，客户端 session 也对超过请求值的 OFFER 在 `beforeConfirm` 之前报 `ProtocolViolation`。新增原生用例覆盖 1500/1280 不对称协商、1281 字节包拒绝，以及原始对端 OFFER 1500 对请求 1280 的拒绝；新增 host 用例覆盖 OFFER 1401 超过请求 1400 时在平台应用前拒绝并释放占有的 TUN/platform；相关过滤的消费方 L3 测试也通过：`Cli.Tests` 14/14、`ServerHost.Tests` 17/17、`Mobile.Core.Tests` 26/26。未在真实 OS TUN 或特权路径上重跑。限制：网关 TUN 的 MTU 仍是服务端配置值；客户端请求更低 MTU 时，服务端 TUN 读到超过租约 MTU 的包仍由服务端校验丢弃（`InvalidPacketsDropped`），不会为该方向合成 PTB。 |
+| L3 MTU 协商与 OFFER 上界 | 本地验证（2027-01-01，Windows 工作站，.NET SDK 11.0.101，暂存 MsQuic 2.6.5 OpenSSL）：OFFER 上界修复时 `L3.Tests` 68/68、启用 `LINGRAN_MSQUIC_INTEGRATION=1` 的原生 `L3.Quic.Tests` 54/54、`L3.Hosts.Tests` 351/351。修复前服务端在 `requestedMtu` 小于配置 `mtu` 时仍 OFFER 配置值（例如请求 1280/1400、配置 1500），而 `L3TunHost` 以 `l3.offer_mtu_invalid` 拒绝，导致服务端与客户端 MTU 不对称时握手必然失败；现在服务端对被接受（`1280 ≤ requestedMtu ≤ mtu`）的请求 OFFER 请求值，客户端 session 也对超过请求值的 OFFER 在 `beforeConfirm` 之前报 `ProtocolViolation`。新增原生用例覆盖 1500/1280 不对称协商、1281 字节包拒绝，以及原始对端 OFFER 1500 对请求 1280 的拒绝；新增 host 用例覆盖 OFFER 1401 超过请求 1400 时在平台应用前拒绝并释放占有的 TUN/platform；相关过滤的消费方 L3 测试也通过：`Cli.Tests` 14/14、`ServerHost.Tests` 17/17、`Mobile.Core.Tests` 26/26。同一日期与工具链的后续运行：`L3.Tests` 79/79、原生 `L3.Quic.Tests` 59/59、`L3.Hosts.Tests` 354/354；网关 TUN 仍保持服务端配置 MTU，但超租约 MTU 的下行包现在会按[下行 PMTU 通告](#下行-pmtu-通告)生成面向发送方的完整信号。未在真实 OS TUN 或特权路径上重跑。 |
 | Windows 客户端 Wintun 后端 | 通过提权的真实地址/路由事务门禁。针对 WSL2 Linux 内核网关的双栈 E2E 在 CI `52966391122`（提交 `afe19e14`）和合并后的 CI `52969721498` 通过；该运行使用测试临时创建的限域 ICMPv4 type 3/ICMPv6 type 1 防火墙规则。生产客户端平台现已自有并记录这些允许规则，并加固回读/身份校验（见上文）。管理员 E2E 在 tip `ca387695` 的运行 `53005375937`（双栈）与 `53006158244`（仅 IPv4），以及 tip `7082db93` 的运行 `53006749549` 通过，均含 68 项聚焦测试，不使用测试自有防火墙规则与测试自有 IPv6 默认路径 fixture。在 tip `c1cf6380` 上，管理员 CI 运行 `53023443714` 的 split-dualstack 与 compact full-tunnel 作业均通过（每个作业 74 项聚焦测试、Windows E2E 1/1、Linux `GatewayRole` 1/1；验证紧凑默认路由与显式受保护 bypass 覆盖及回滚无残留）；合并 main `3fb1b395` 后，本地聚焦测试 74/74、`L3.Hosts.Tests` 334/334 通过。 |
 | Windows WinDivert 服务端网关 | 配合 WSL2 Linux 客户端的真实双栈主机路径门禁在 CI `52957182717`（提交 `10541758`）和 CI `52969721541` 通过，包含策略拒绝和客户端/网关回滚。 |
 | Windows 客户端 → Windows WinDivert 服务端同拓扑 | **未验证。** 托管容器拒绝 Wintun/WinDivert；单台 Windows 主机的租约与服务器 TUN 路径冲突。需要第二台主机/VM 才能测试此路径。 |
@@ -181,7 +191,7 @@ WinDivert 不是 WFP 内核 NAT。发布/LGPL 批准待定，也不生成合成 
 | macOS 客户端后端 | 通过提权的真实 utun 地址/路由门禁（CI `52734662828`：157/157 非特权 + 3/3 特权；在 main `650bcc98` 重跑 `52740444092`）。 |
 | macOS 服务端网关 | 支持双栈，并针对 XNU 实现范围受限的 C# IPv4 Fragmentation Needed 回退（真实门禁运行 `52879994546`）；服务端网关加 MsQuic 客户端会话原始数据包切片在运行 `52956904443` 通过。单台 macOS 主机上路由的 `L3TunHost` 客户端加网关 E2E 受单一 XNU FIB 阻塞，签名 LaunchDaemon 打包仍未验证。尚未作为 M2-M 被接受。 |
 | macOS LaunchDaemon ServerHost 门禁 | **通过**：运行 `53011403330`，tip `ab9f1072`（macOS 26.7.3 arm64、.NET SDK 11.0.101；工作流 `.github/workflows/l3-macos-service.yml`）。非特权 `L3.Hosts.Tests` 307/307 与 `ServerHostMacOsServiceTests` 7/7；特权 `/bin/sleep` launchctl 门禁 1/1、受控 render 1/1、真实 launchd 下 ServerHost 1/1。生产 C# 安装器使用合成 PKI、bearer 令牌存储和 IPv4 L3 配置安装以 root 运行的已发布 ServerHost；保留证据显示 `launchctl print` 运行中 pid `2201`、root 所有的 `serve --config` 参数、TCP cover LISTEN `127.0.0.1:49237`、UDP L3 套接字 `:59151`（lsof 显示 IPv6 通配符 `*:59151`；服务器日志为 `quic-l3: address=127.0.0.1 port=59151`）、`serve: listening`/listener/`carrier: QUIC-L3/1` 日志、SIGTERM 触发的 `serve: stopping`/`stopped`、已发布 `service uninstall`/`status` 干净状态、进程/监听消失，以及始终运行的清理未留下任何测试 plist、所有权记录、日志或暂存目录。产物 `macos-l3-service-gate-53011403330-1`。该门禁有意不断言 TCP TLS 1.3 cover 握手（macOS 上的 .NET 11 `SslStream` 默认使用 SecureTransport，最高 TLS 1.2；Network.framework 的 TLS 1.3 可选提供程序存在 `dotnet/runtime#138774` 进程内握手停顿缺陷，仅在 .NET 12 修复），不在守护进程下运行路由化 `L3TunHost` 客户端流量，也不证明签名/公证 PKG 或完整监管资格。 |
-| Windows WinDivert 发布条款 | 操作者提供驱动；发布/LGPL 批准待定。Windows L3 客户端平台仅自有其限域入站 ICMP 防火墙允许规则；Windows WinDivert 服务端网关不管理防火墙/WFP，也不合成 ICMP。 |
+| Windows WinDivert 发布条款 | 操作者提供驱动；发布/LGPL 批准待定。Windows L3 客户端平台仅自有其限域入站 ICMP 防火墙允许规则；Windows WinDivert 服务端网关不管理防火墙/WFP，引擎自身不合成 ICMP，但会放行共享服务端生成的精确发送方下行 PMTU 错误类型（见[下行 PMTU 通告](#下行-pmtu-通告)）。 |
 | 旧版 Windows `tun` 功能切片 | 独立于 L3；仅注入替身测试，没有真实 Wintun/路由变更。见 [Windows TUN 显式启用](windows-tun.md)。 |
 
 ## 相关页面

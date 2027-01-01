@@ -874,12 +874,12 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
 
     private void ProcessForwardIcmpError(byte[] buffer, L3WinDivertPacketInfo info, L3WinDivertAddress address)
     {
-        if (!PolicyAllows(_options, info.Destination, info.Ipv6 ? L3TransportProtocols.Icmpv6 : L3TransportProtocols.Icmp, 0))
+        int l4 = info.L4Offset;
+        if (!PolicyAllowsForwardIcmpError(_options, info.Destination, info.Ipv6, buffer[l4], buffer[l4 + 1]))
         {
             DropForward($"DENY_ALLOWLIST icmp-error dst={info.Destination}");
             return;
         }
-        int l4 = info.L4Offset;
         int embeddedOffset = l4 + 8;
         if (embeddedOffset + 20 > info.TotalLength) { DropForward("ICMP_ERROR_TRUNCATED"); return; }
         byte[] embedded = buffer.AsSpan(embeddedOffset, info.TotalLength - embeddedOffset).ToArray();
@@ -1185,6 +1185,7 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
     private static bool IsIcmpEcho(byte type, bool ipv6) => ipv6 ? type is 128 or 129 : type is 8 or 0;
 
     private static bool IsIcmpErrorType(byte type, bool ipv6) => ipv6 ? type is 1 or 2 or 3 or 4 : type is 3 or 11 or 12;
+    internal static bool IsPmtuError(byte type, byte code, bool ipv6) => ipv6 ? type == 2 && code == 0 : type == 3 && code == 4;
 
     private void SendForwardTranslated(byte[] packet, ref L3WinDivertAddress address, string kind, string detail)
     {
@@ -1347,6 +1348,26 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
 
     internal static bool PolicyAllowsIcmpCore(L3WinDivertEngineOptions options, IPAddress destination, bool ipv6) =>
         PolicyAllows(options, destination, ipv6 ? L3TransportProtocols.Icmpv6 : L3TransportProtocols.Icmp, 0);
+
+    /// <summary>
+    /// Policy gate for lease-sourced ICMP errors intercepted on the forward path. A rule that allows the family's
+    /// ICMP protocol already admits all error types; otherwise only the exact PMTU error that the shared QUIC-L3
+    /// server synthesizes (IPv4 type 3 code 4 / IPv6 type 2 code 0) is admitted for an allowlisted destination.
+    /// Mandatory-destination denials always win, and every other ICMP error type/code remains fail-closed.
+    /// </summary>
+    internal static bool PolicyAllowsForwardIcmpError(L3WinDivertEngineOptions options, IPAddress destination, bool ipv6, byte type, byte code) =>
+        !IsMandatoryDeniedCore(options, destination)
+        && (PolicyAllows(options, destination, ipv6 ? L3TransportProtocols.Icmpv6 : L3TransportProtocols.Icmp, 0)
+            || (IsPmtuError(type, code, ipv6) && PolicyAllowsAnyDestination(options, destination)));
+
+    private static bool PolicyAllowsAnyDestination(L3WinDivertEngineOptions options, IPAddress destination)
+    {
+        foreach (L3PolicyRule rule in options.Policy.Rules)
+        {
+            if (rule.Destination.Contains(destination)) return true;
+        }
+        return false;
+    }
 
     internal static bool PolicyAllows(L3WinDivertEngineOptions options, IPAddress destination, L3TransportProtocols protocol, ushort destinationPort)
     {

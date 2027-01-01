@@ -38,7 +38,7 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 - 服务端出口不做 DNS 查询。使用时，名称解析在客户端进程内按显式 `dns.mode: custom` 完成；没有 OS 解析器回退，也没有 DNS 监听器。
 - UDP DATAGRAM 是尽力而为的，仅在两端显式启用的 LegacyV0 中存在。QUIC-FEC/1 只保护 TCP；UDP CDF 失败关闭。QUIC-UDP-FEC/1 是实验性尽力而为修复，不是可靠性保证。
 - TUN、系统代理集成和 L3 都是带按次参数或同意的显式启用项。系统代理变更会记入 journal，必须恢复或恢复事务；本代码树尚未验证真实操作系统代理变更。Linux `network-tuning` 绝不自动运行，需要 root 和 `--consent`，只修改 `net.ipv4.tcp_wmem` 与 `net.ipv4.tcp_rmem` 的最大值（最高 32 MiB），绝不触碰 `net.core.*`。
-- Windows L3 服务端网关使用操作者提供的 WinDivert 2.2.2 和签名驱动，不是 WFP 内核 NAT，也不合成 ICMP 回复。发布/LGPL 批准待定。旧版 Windows TUN 在提权下使用 Wintun 0.14.1，只有注入替身测试。
+- Windows L3 服务端网关使用操作者提供的 WinDivert 2.2.2 和签名驱动，不是 WFP 内核 NAT；引擎自身不合成 ICMP 回复或客户端→出口方向 PMTU。共享 `L3QuicServer` 另行对超租约 MTU 的下行包合成面向发送方的 IPv4 Fragmentation Needed / IPv6 Packet Too Big 错误，具有有界每租约限速与有界队列；WinDivert 的 forward ICMP 错误路径只对允许列表目的地址放行这两个精确 type/code（见 [QUIC-L3/1 主机显式启用](l3-host.md#下行-pmtu-通告)）。发布/LGPL 批准待定。旧版 Windows TUN 在提权下使用 Wintun 0.14.1，只有注入替身测试。
 
 ## 隐私与反探测限制
 

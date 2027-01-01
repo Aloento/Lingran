@@ -35,7 +35,10 @@ not use any legacy gateway, relay, firewall or TunPipeline code.
     pools and gateways, plus `fib daddr type local`) **before** any accept rule; permits only allowlisted
     destinations/protocols/ports from lease-pool source addresses to the configured egress interface; final drop for
     any other TUN-originated traffic; accepts only conntrack `established,related` returns from egress to TUN; drops
-    other traffic to TUN.
+    other traffic to TUN. When a policy rule does not already allow the family ICMP protocol, one additional forward
+    accept admits only the exact server-synthesized downstream PMTU error (IPv4 ICMP type 3 code 4 / IPv6 ICMPv6
+    type 2 code 0) from the lease pool to that rule's destination with `ct state related`, so it can pass masquerade
+    to the original sender; rules that already allow ICMP/ICMPv6 are unchanged.
   - Conditional MSS clamp in both directions: `tcp option maxseg size gt X tcp option maxseg size set X`, where X =
     `min(TUN MTU, egress MTU) - 40` for IPv4 and `- 60` for IPv6 (536..1460 / 1220..1440). A smaller advertised MSS
     is never raised. The plan is probed with `nft -c -f` at startup; unsupported syntax fails closed.
@@ -315,14 +318,20 @@ remain kernel/PF.
   as outer source (which lies inside the pool prefix) and do not match an if-bound state created on egress, so narrow
   stateless passes for `from <gateway>/32` (or `/128`) `to <pool>` types 3/11/12 (IPv4) and 1/2/3/4 (IPv6) precede the
   pool outbound block. Then the public-only allowlist per family as stateless inbound `no state` passes plus stateful
-  `pass out quick on <egress>` rules (`flags S/SA keep state (if-bound)` TCP, `keep state (if-bound)` UDP/ICMP). State
+  `pass out quick on <egress>` rules (`flags S/SA keep state (if-bound)` TCP, `keep state (if-bound)` UDP/ICMP).
+  For rules that do not already allow ICMP/ICMPv6, the plan adds one exact inbound `no state` and outbound
+  `keep state (if-bound)` pair for `icmp-type 3 code 4` / `icmp6-type 2 code 0` to that destination, so the shared
+  server's sender-directed downstream PMTU error can traverse PF/NAT; every other ICMP error stays denied. State
   is created only on the egress outbound rule and pinned with **if-bound**. Readback verifies labels/order, every
   keep-state rule carries `(if-bound)`, and at least one exists. Pool-sourced packets not matching an egress allow
   rule are dropped on every interface. Unsolicited egress-to-pool traffic is dropped at egress inbound without state.
   No blanket outbound quick block is installed on the tunnel because macOS PF re-evaluates stateful translated returns
   at the tunnel outbound hook (proven by counters/tcpdump). Every rule has a `label "tsl3:v1:f:NNN"` manifest.
-  No user-space NAT, forwarding, rewriting or relay exists in the backend. The only user-space ICMP synthesis is the
-  scoped `L3MacOsPmtuFallbackTunDevice` type 3 code 4 response described above; kernel PF generates all other ICMP.
+  No user-space NAT, forwarding, rewriting or relay exists in the backend. Within this backend the only user-space ICMP
+  synthesis is the scoped `L3MacOsPmtuFallbackTunDevice` type 3 code 4 response described above; kernel PF generates all
+  other ICMP. Separately, the shared `L3QuicServer` synthesizes sender-directed downstream IPv4 Fragmentation Needed /
+  IPv6 Packet Too Big errors and injects them through the gateway TUN; the exact-type/code PF passes above only admit
+  that signal and do not add general ICMP access.
 - **PF NAT anchor** (`<name>_nat`): stateful `nat on <egress> inet from <pool4> to any -> (<egress>)` and, when
   IPv6 is enabled, `net6 from <pool6> to any -> (<egress>)`, read back with `pfctl -a <name>_nat -sn` (rule count and
   normalized signature; pfctl rejects labels on NAT rules). No rdr/binat/full-cone/hairpin rule is installed.
@@ -558,8 +567,11 @@ signed/notarized PKG or full supervisor qualification; see [QUIC-L3/1 host opt-i
 WinDivert 2.2.2 directory is configured (not vendored; LGPL/release approval pending). It uses C# + P/Invoke over
 WinDivert/Wintun for dual-stack Wintun, owned pool routes, kernel IPv4/IPv6 forwarding readback, a WFP deny-only
 backstop, stateful TCP/UDP NAT44/NAT66 with timers/port exhaustion/per-lease cleanup, translated ICMP errors with
-8-byte embedded quotes, and stateful capture of kernel-generated IPv4 Fragmentation Needed / IPv6 PTB (no
-synthetic ICMP). Rollback is serialized, keeps WFP+journal when earlier teardown fails, and an engine fault raises
+8-byte embedded quotes, and stateful capture of kernel-generated IPv4 Fragmentation Needed / IPv6 PTB. The engine
+itself synthesizes no ICMP; on the forward ICMP-error path it also admits the shared `L3QuicServer` synthesized IPv4
+type 3 code 4 / IPv6 type 2 code 0 for an allowlisted destination (mandatory special/pool/local denials still win;
+other ICMP error types/codes stay denied on TCP/UDP-only rules), then translates the quoted tuple and outer source
+to the external mapping. Rollback is serialized, keeps WFP+journal when earlier teardown fails, and an engine fault raises
 `Faulted` and stops the QUIC server. Elevated windows-latest run `52770565834` passed 242 unit tests and 4/4 real
 packet-level gates; see `WINDOWS-GATEWAY-PHASE2-ARCH.md` for proven vs unproven details and ADR R3.
 
@@ -648,6 +660,14 @@ the address/route transaction only, not routed `L3TunHost` + QUIC traffic; the m
 gateway plus MsQuic client session with raw client-TUN packets (not routed client sockets) and is documented above; the Windows client dual-stack E2E is CI `52966391122` (`.github/workflows/l3-win-client-v6-wsl-e2e.yml`), and the Windows
 WinDivert server host gate is CI `52957182717` (`.github/workflows/l3-win-windivert-wsl-e2e.yml`); the elevated `WindowsL3EndToEndTests`
 gate covers the historical partial single-host run described above, not a complete socket-level end-to-end tunnel in that same-host topology.
+
+Local verification for the downstream PMTU follow-up (2027-01-01, Windows workstation, .NET SDK 11.0.101, staged
+MsQuic 2.6.5 OpenSSL): Release build 0 warnings/0 errors; `L3.Tests` 79/79, `L3.Hosts.Tests` 354/354, native
+`L3.Quic.Tests` 59/59 with `LINGRAN_MSQUIC_INTEGRATION=1` (0 skipped). New host cases assert the exact nft/PF/WinDivert
+PMTU allowances, family scoping, rule ordering, unique nft comment tags and fail-closed WinDivert policy decisions;
+no privileged real OS TUN/nft/PF/WinDivert data path was rerun, so conntrack related classification/SNAT of quoted
+errors, PF parsing/stateful translation and live WinDivert interception remain unverified on real kernels. See
+[QUIC-L3/1 host opt-in](../../docs/en/l3-host.md#downstream-pmtu-signaling) for the full behavior, bounds and limits.
 
 They cover nftables script/plan generation (mandatory special drops before accept, conditional MSS at 1280/1400/1500
 and with a smaller TUN MTU, family validation), journal v2 identity/pools/families/sysctl-key validation, ctnetlink

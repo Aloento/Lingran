@@ -453,6 +453,11 @@
     },
     {
       "rule": "ip.cgnat",
+      "path": "tests/Lingran.L3.Quic.Tests/L3QuicPmtuTests.cs",
+      "reason": "Synthetic shared-address-space L3 lease pool fixtures for downstream PMTU loopback tests; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
       "path": "tests/Lingran.L3.Quic.Tests/L3QuicNegativeTests.cs",
       "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
     },
@@ -485,6 +490,11 @@
       "rule": "ip.cgnat",
       "path": "tests/Lingran.L3.Tests/FuzzTests.cs",
       "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/Lingran.L3.Tests/PmtuSignalTests.cs",
+      "reason": "Synthetic shared-address-space L3 lease pool fixtures for downstream PMTU signal unit tests; not deployed endpoints"
     },
     {
       "rule": "ip.cgnat",

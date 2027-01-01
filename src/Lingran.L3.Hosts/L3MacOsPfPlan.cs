@@ -156,6 +156,21 @@ internal static class L3MacOsPfPlanBuilder
                 AddProtocol(Add, tun, egress, family, pool, destination, "icmp");
             if ((rule.Protocols & L3TransportProtocols.Icmpv6) != 0 && !v4Rule)
                 AddProtocol(Add, tun, egress, family, pool, destination, "icmp6");
+            // The shared QUIC-L3 server synthesizes one PMTU error (IPv4 type 3 code 4 / IPv6 type 2 code 0)
+            // for an oversized downstream packet and injects it back through the gateway TUN. When the
+            // policy rule does not already admit the matching ICMP protocol, pass only that PMTU error
+            // type/code for this allowed destination; the outbound rule remains if-bound stateful, and
+            // PF's related-state lookup/NAT translates only errors quoting an existing allowed flow.
+            if (v4Rule && (rule.Protocols & L3TransportProtocols.Icmp) == 0)
+            {
+                Add($"pass in quick on {tun} {family} proto icmp from {pool} to {destination} icmp-type 3 code 4 no state");
+                Add($"pass out quick on {egress} {family} proto icmp from {pool} to {destination} icmp-type 3 code 4 keep state (if-bound)");
+            }
+            if (!v4Rule && (rule.Protocols & L3TransportProtocols.Icmpv6) == 0)
+            {
+                Add($"pass in quick on {tun} {family} proto icmp6 from {pool} to {destination} icmp6-type 2 code 0 no state");
+                Add($"pass out quick on {egress} {family} proto icmp6 from {pool} to {destination} icmp6-type 2 code 0 keep state (if-bound)");
+            }
         }
 
         // Anything else arriving on the tunnel is dropped. Unsolicited traffic from the egress side to a lease pool

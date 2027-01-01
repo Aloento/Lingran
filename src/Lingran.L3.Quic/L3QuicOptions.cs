@@ -87,7 +87,12 @@ public sealed record L3QuicServerStatistics(
     long ReassemblyDropped,
     long Renewals,
     long CompletedSessions,
-    long TunWriteFailures);
+    long TunWriteFailures,
+    long OversizedPacketsDropped,
+    long PmtuSignalsGenerated,
+    long PmtuSignalsSkipped,
+    long PmtuSignalsRateLimited,
+    long PmtuSignalsQueueDropped);
 
 /// <summary>Point-in-time client counters. Delivery counters are updated after the awaited TUN write or QUIC send completes, so a peer can observe a delivered packet slightly before the sender's counter becomes visible; tests should poll for settlement. Renewals counts RENEW attempts before their frame is handed to the control writer, so it includes a renewal rejected or canceled by a concurrent close. Snapshots may combine values from adjacent instants.</summary>
 public sealed record L3QuicClientStatistics(

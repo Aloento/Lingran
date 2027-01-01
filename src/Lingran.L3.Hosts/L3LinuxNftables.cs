@@ -172,6 +172,22 @@ public static class L3LinuxNftables
             AppendRule(sb, forwardTags, "forward",
                 prefix + $"meta nfproto ipv6 ip6 saddr {options.LeaseOptions.Ipv6Pool!.ToString()} ip6 daddr {rule.Destination.ToString()} meta l4proto icmpv6 accept");
         }
+        // A packet that exceeds the destination lease's accepted MTU is dropped by the shared QUIC-L3
+        // server, which synthesizes an IPv4 Fragmentation Needed / IPv6 Packet Too Big error and injects it
+        // back through the gateway TUN on the normal lease->egress path. When this rule does not already
+        // allow the matching ICMP protocol, admit only that single PMTU error type/code and only for
+        // conntrack-related state, so TCP/UDP-only rules do not block the signal and forged ICMP errors for
+        // unrelated flows remain filtered by the mandatory drops and the conntrack state gate.
+        if ((rule.Protocols & L3TransportProtocols.Icmp) == 0 && v4Rule && options.HasIpv4)
+        {
+            AppendRule(sb, forwardTags, "forward",
+                prefix + $"meta nfproto ipv4 ip saddr {options.LeaseOptions.Ipv4Pool!.ToString()} ip daddr {rule.Destination.ToString()} meta l4proto icmp icmp type 3 icmp code 4 ct state related accept");
+        }
+        if ((rule.Protocols & L3TransportProtocols.Icmpv6) == 0 && !v4Rule && options.HasIpv6)
+        {
+            AppendRule(sb, forwardTags, "forward",
+                prefix + $"meta nfproto ipv6 ip6 saddr {options.LeaseOptions.Ipv6Pool!.ToString()} ip6 daddr {rule.Destination.ToString()} meta l4proto icmpv6 icmpv6 type 2 icmpv6 code 0 ct state related accept");
+        }
     }
 
     private static void AppendTransportRules(StringBuilder sb, List<string> forwardTags, L3LinuxGatewayOptions options, L3PolicyRule rule, string prefix, string protocol, bool v4Rule)
