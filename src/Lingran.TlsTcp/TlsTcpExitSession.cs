@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Lingran.ClientHost;
@@ -209,6 +210,7 @@ public sealed class TlsTcpExitSession : IClientHostDirectTcpExit, IClientHostDir
             TimeProvider = _options.TimeProvider,
         };
         int count = TlsTcpCarrierTuning.Carriers();
+        Console.Error.WriteLine("t1-carrier-tuning: carriers=" + count.ToString(CultureInfo.InvariantCulture));
         byte[] bundleId = RandomNumberGenerator.GetBytes(16);
         var established = new List<(Stream Tls, Action? Release)>(count);
         try

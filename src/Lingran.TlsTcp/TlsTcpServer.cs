@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Collections.Concurrent;
+using System.Globalization;
 using Lingran.Auth;
 using Lingran.Exit;
 using Lingran.TunnelCore;
@@ -251,6 +252,7 @@ public sealed class TlsTcpServer : IAsyncDisposable
         tail.CopyTo(preamble, 4);
         if (!TlsTcpBundleProtocol.TryDecodePreamble(preamble, out int index, out int count, out Guid bundleId))
             throw new IOException("The T1 bundle preamble is invalid.");
+        Console.Error.WriteLine("t1-bundle: count=" + count.ToString(CultureInfo.InvariantCulture) + " index=" + index.ToString(CultureInfo.InvariantCulture));
         if (count == 1)
             return new TlsTcpStripedStream([(tls, (Action?)(() => client.Dispose()))]);
 
