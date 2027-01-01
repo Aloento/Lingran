@@ -39,7 +39,7 @@ runs used the worktree binary. JSON results were kept under the ignored `.tmp/` 
 and are not committed.
 
 ```powershell
-$dotnet = 'C:/Users/Aloento/.dotnet/dotnet.exe'
+$dotnet = 'dotnet'
 & $dotnet build src/Lingran.UdpCarrier/Lingran.UdpCarrier.csproj -c Release
 & $dotnet test tests/Lingran.UdpCarrier.Tests/Lingran.UdpCarrier.Tests.csproj -c Release
 $dll = 'src/Lingran.UdpCarrier/bin/Release/net11.0/Lingran.UdpCarrier.dll'
