@@ -546,31 +546,48 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
     {
         bool needFallback = false;
         bool activatedExisting = false;
+        bool alreadyReported = false;
         ClientCarrierKind? existingKind = null;
         lock (_sync)
         {
-            if (Volatile.Read(ref _closing) != 0 || _activeRole != PrimaryRole || !ReferenceEquals(_activeExit, expected)) return;
-            if (_primary is not null) { _retired.Add(_primary); _primary = null; }
-            _activeExit = null;
-            _activeRole = NoRole;
-            _failoverCount++;
-            _lastCode = code;
-            _nextPrimaryProbeAt = Now() + _probeDelay;
-            if (_fallback is { State: ClientRuntimeState.Connected })
+            if (Volatile.Read(ref _closing) != 0) return;
+            bool ownsActivePrimary = _activeRole == PrimaryRole && ReferenceEquals(_activeExit, expected);
+            if (!ownsActivePrimary)
             {
-                ActivateLocked(_fallback, FallbackRole);
-                activatedExisting = true;
-                existingKind = _fallback.CarrierKind;
+                // A concurrent supervisor tick can notice the dead primary first and hand failover to
+                // StartFallbackAttemptAsync. If no carrier is active yet, join that transition below
+                // instead of returning while the composite is still Connecting and rejecting the next flow.
+                if (_activeRole != NoRole) return;
+                alreadyReported = true;
+                needFallback = true;
             }
             else
             {
-                needFallback = true;
-                _nextFallbackAttemptAt = Now();
+                if (_primary is not null) { _retired.Add(_primary); _primary = null; }
+                _activeExit = null;
+                _activeRole = NoRole;
+                _failoverCount++;
+                _lastCode = code;
+                _nextPrimaryProbeAt = Now() + _probeDelay;
+                if (_fallback is { State: ClientRuntimeState.Connected })
+                {
+                    ActivateLocked(_fallback, FallbackRole);
+                    activatedExisting = true;
+                    existingKind = _fallback.CarrierKind;
+                }
+                else
+                {
+                    needFallback = true;
+                    _nextFallbackAttemptAt = Now();
+                }
+                FinalizeStateLocked();
             }
-            FinalizeStateLocked();
         }
-        Emit("failover", expected.CarrierKind, code);
-        if (activatedExisting) Emit("fallback_connected", existingKind, code);
+        if (!alreadyReported)
+        {
+            Emit("failover", expected.CarrierKind, code);
+            if (activatedExisting) Emit("fallback_connected", existingKind, code);
+        }
         if (needFallback) await StartFallbackAttemptAsync(code).ConfigureAwait(false);
     }
 
