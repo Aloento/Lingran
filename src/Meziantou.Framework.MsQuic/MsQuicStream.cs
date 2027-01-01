@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks.Sources;
 using Meziantou.Framework.MsQuic.Interop;
 
 namespace Meziantou.Framework.MsQuic;
@@ -37,6 +38,7 @@ public sealed class MsQuicStream : Stream
     private int _reading;
 
     private SendOperation? _pendingSend;
+    private SendOperation? _sendOperation;
     private Exception? _writeException;
     private bool _writesCompleted;
     private int _writing;
@@ -354,7 +356,12 @@ public sealed class MsQuicStream : Stream
             }
 
             using var pin = buffer.Pin();
-            var operation = new SendOperation(this);
+            // One write is pending at a time (`_writing`), so the same value-task source slot can be
+            // reused for every write of the stream instead of allocating a SendOperation and a
+            // TaskCompletionSource per write. The slot is only reset after the previous write was
+            // awaited to completion.
+            SendOperation operation = _sendOperation ??= new SendOperation(this);
+            operation.Reset();
             Volatile.Write(ref _pendingSend, operation);
             if (completeWrites)
             {
@@ -373,7 +380,14 @@ public sealed class MsQuicStream : Stream
 
             // MsQuic reads the buffer until SEND_COMPLETE, even when the send is canceled: always wait for it
             Exception? exception;
-            using (cancellationToken.UnsafeRegister(static state => ((SendOperation)state!).Cancel(), operation))
+            if (cancellationToken.CanBeCanceled)
+            {
+                using (cancellationToken.UnsafeRegister(static state => ((SendOperation)state!).Cancel(), operation))
+                {
+                    exception = await operation.Task.ConfigureAwait(false);
+                }
+            }
+            else
             {
                 exception = await operation.Task.ConfigureAwait(false);
             }
@@ -894,17 +908,25 @@ public sealed class MsQuicStream : Stream
     }
 
     // A write that waits for SEND_COMPLETE. The cancellation and the completion can race: the first one ends the write, and
-    // the other one does nothing.
-    private sealed class SendOperation(MsQuicStream stream)
+    // the other one does nothing. The stream owns one slot and resets it for each write it starts.
+    private sealed class SendOperation(MsQuicStream stream) : IValueTaskSource<Exception?>
     {
-        private readonly TaskCompletionSource<Exception?> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private ManualResetValueTaskSourceCore<Exception?> _completion = new() { RunContinuationsAsynchronously = true };
         private int _isEnded;
 
         // Completes on SEND_COMPLETE, with the error of the write if any
-        public Task<Exception?> Task => _completion.Task;
+        public ValueTask<Exception?> Task => new(this, _completion.Version);
 
         // Whether the cancellation is what aborted the writing side of the stream
         public bool IsAbortedByCancellation { get; private set; }
+
+        // Only called once the previous write completed (the stream allows one pending write).
+        public void Reset()
+        {
+            _completion.Reset();
+            IsAbortedByCancellation = false;
+            Volatile.Write(ref _isEnded, 0);
+        }
 
         public void Cancel()
         {
@@ -918,7 +940,14 @@ public sealed class MsQuicStream : Stream
         public void Complete(Exception? exception)
         {
             Interlocked.Exchange(ref _isEnded, 1);
-            _completion.TrySetResult(exception);
+            _completion.SetResult(exception);
         }
+
+        Exception? IValueTaskSource<Exception?>.GetResult(short token) => _completion.GetResult(token);
+
+        ValueTaskSourceStatus IValueTaskSource<Exception?>.GetStatus(short token) => _completion.GetStatus(token);
+
+        void IValueTaskSource<Exception?>.OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
+            _completion.OnCompleted(continuation, state, token, flags);
     }
 }

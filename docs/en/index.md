@@ -25,6 +25,7 @@ Lingran carries TCP connections, and optionally UDP datagrams, from a loopback S
 | Protect keys, tokens and trust | [Security and trust](security.md) |
 | Fix an error or refused connection | [Troubleshooting](troubleshooting.md) |
 | Check what is verified or missing | [Status and limits](status.md) |
+| Audit thin-QUIC native interop and plan a fair TCP weak-network validation | [Thin-QUIC native audit and validation plan](thin-quic-native-audit.md) |
 | Build mobile foundations | [Android client](android-client.md) · [iOS client](ios-client.md) |
 | Build, test or package the project | [Development and testing](development.md) |
 

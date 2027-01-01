@@ -30,6 +30,13 @@ Changes relative to upstream 1.0.4:
   preview `safe` field modifier; the modifier is kept unchanged. The `MsQuicSafeHandle`
   constructor is marked `unsafe` because its pointer-typed `_close` argument is assigned there
   and the compiler (CS9363) requires an unsafe context for that assignment under the same rules.
+- `MsQuicReceiveBuffer` rents its 4..64 KiB receive segments from `ArrayPool<byte>.Shared` and
+  returns them once fully read or cleared, instead of allocating a fresh managed array for each
+  receive callback. Byte layout, accounting and the 256 KiB backpressure threshold are unchanged.
+- `MsQuicStream` keeps one reusable `SendOperation` per stream (one write can be pending) built on
+  `ManualResetValueTaskSourceCore<Exception?>`, instead of allocating a send operation, task and
+  continuation per write. Cancellation registration is skipped for non-cancelable tokens. The
+  `QUIC_BUFFER` descriptor and wire behavior are unchanged.
 
 No native binaries and no other non-C# product code are added by this fork.
 

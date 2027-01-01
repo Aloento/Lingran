@@ -1,9 +1,13 @@
+using System.Buffers;
+
 namespace Meziantou.Framework.MsQuic;
 
 // The data a stream received and the application did not read yet. The data is copied into segments of 4 to 64 KiB, and
-// small receives are appended to the last segment: the memory it allocates stays close to the number of bytes it holds,
-// whatever the size of the STREAM frames of the peer. Every segment but the last is full, so it allocates less than
+// small receives are appended to the last segment: the memory it holds stays close to the number of bytes it holds,
+// whatever the size of the STREAM frames of the peer. Every segment but the last is full, so it holds less than
 // Count + 2 * MaxSegmentSize bytes (the read part of the first segment, and the free part of the last one).
+// Segments come from ArrayPool<byte>.Shared and go back as soon as they are fully read or cleared, so a long QUIC
+// stream relay reuses the same few buffers instead of allocating a fresh 64 KiB array per receive callback.
 internal sealed class MsQuicReceiveBuffer
 {
     internal const int MinSegmentSize = 4 * 1024;
@@ -29,7 +33,7 @@ internal sealed class MsQuicReceiveBuffer
         {
             if (_tail is null || _tailLength == _tail.Length)
             {
-                _tail = new byte[Math.Clamp(data.Length, MinSegmentSize, MaxSegmentSize)];
+                _tail = ArrayPool<byte>.Shared.Rent(Math.Clamp(data.Length, MinSegmentSize, MaxSegmentSize));
                 _tailLength = 0;
                 _segments.Enqueue(_tail);
                 AllocatedBytes += _tail.Length;
@@ -61,6 +65,7 @@ internal sealed class MsQuicReceiveBuffer
             {
                 _segments.Dequeue();
                 AllocatedBytes -= segment.Length;
+                ArrayPool<byte>.Shared.Return(segment);
                 _headOffset = 0;
                 if (isTail)
                 {
@@ -76,7 +81,10 @@ internal sealed class MsQuicReceiveBuffer
 
     public void Clear()
     {
-        _segments.Clear();
+        while (_segments.TryDequeue(out byte[]? segment))
+        {
+            ArrayPool<byte>.Shared.Return(segment);
+        }
         _tail = null;
         _tailLength = 0;
         _headOffset = 0;

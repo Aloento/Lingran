@@ -471,7 +471,8 @@ internal sealed class ThinServerHarness : IAsyncDisposable
         bool enableDatagrams = false,
         QuicStreamUdpOptions? udpOptions = null,
         QuicFecOptions? fec = null,
-        UdpFecOptions? udpFec = null) => new()
+        UdpFecOptions? udpFec = null,
+        MsQuicCongestionControlAlgorithm congestion = MsQuicCongestionControlAlgorithm.Cubic) => new()
     {
         TrustRoots = [Certificates.Root],
         StreamReceiveWindowBytes = streamWindow,
@@ -485,6 +486,7 @@ internal sealed class ThinServerHarness : IAsyncDisposable
         Fec = fec ?? new QuicFecOptions(),
         UdpFec = udpFec ?? new UdpFecOptions(),
         UdpOptions = udpOptions ?? new QuicStreamUdpOptions(),
+        CongestionControlAlgorithm = congestion,
     };
 
     public QuicStreamExitSession CreateSession(string token, string serverName = Hostname, QuicStreamClientOptions? options = null) =>
