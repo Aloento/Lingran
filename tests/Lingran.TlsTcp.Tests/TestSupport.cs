@@ -218,6 +218,7 @@ internal sealed class TlsTcpTestServer : IAsyncDisposable
         string token = issued.RevealSecret();
         var auth = authorizer as TestAuthorizer ?? new TestAuthorizer();
         var conn = connector as EchoConnector ?? new EchoConnector();
+        ITcpExitConnector serverConnector = connector ?? conn;
         var server = new TlsTcpServer(new TlsTcpServerOptions
         {
             BindAddress = IPAddress.Loopback,
@@ -229,7 +230,7 @@ internal sealed class TlsTcpTestServer : IAsyncDisposable
             MaxConcurrentFlows = maxFlows,
             FlowReceiveWindowBytes = flowWindow,
             IdleTimeout = idleTimeout ?? TimeSpan.FromSeconds(120),
-        }, tokens, auth, conn);
+        }, tokens, auth, serverConnector);
         await server.StartAsync();
         return new TlsTcpTestServer { Server = server, Tokens = tokens, Token = token, Authorizer = auth, Connector = conn };
     }
