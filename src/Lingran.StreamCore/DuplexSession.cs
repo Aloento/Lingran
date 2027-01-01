@@ -61,6 +61,9 @@ public sealed record StreamCoreSessionStats
     public int CurrentBaseParityRows { get; init; }
     public long BlocksSealedWithZeroParity { get; init; }
     public long BlocksSealedPartial { get; init; }
+    public double AdaptiveLossEwma { get; init; }
+    public long ExtraRepairPacketsReceived { get; init; }
+    public long HarqRepairPacketsReceived { get; init; }
     public string IoMode { get; init; } = "managed";
     public long BatchSendmmsgCalls { get; init; }
     public long BatchRecvmmsgCalls { get; init; }
@@ -305,6 +308,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
     private readonly ReportAuthentication _reportAuth = new();
     private int _pendingReportLength;
     private bool _reportPending;
+    private long _lastReportBuildUs;
     private bool _keepAlivePending;
     private int _pendingWarmupPackets;
     private uint _keepAliveSeq;
@@ -351,6 +355,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
         _pendingReport = new byte[StreamCoreWire.ReportLength(_cfg.MaxReportEntries) + StreamCoreWire.ReportAuthTagBytes];
         _sendReportBuffer = new byte[_pendingReport.Length];
         _startTicks = Stopwatch.GetTimestamp();
+        _lastReportBuildUs = NowUs();
         _reportTimer = new Timer(static state => ((StreamCoreDuplexSession)state!).OnReportTimer(), this, _cfg.ReportIntervalMs, _cfg.ReportIntervalMs);
         if (_cfg.KeepAliveIntervalMs > 0 && _cfg.WarmupDurationMs > 0)
             _warmupTimer = new Timer(static state => ((StreamCoreDuplexSession)state!).OnWarmupTimer(), this, _cfg.KeepAliveIntervalMs, _cfg.KeepAliveIntervalMs);
@@ -400,21 +405,40 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
 
     private void OnReportTimer()
     {
+        QueueReportIfDue(force: !_cfg.LoopDrivenReports);
+    }
+
+    /// <summary>Builds a fresh report when the configured report interval elapsed. Called from the paced send loop and
+    /// the packet receive loops so the 5 ms cadence does not degrade to the ~15.6 ms Windows timer tick.</summary>
+    private void QueueReportIfDue(bool force)
+    {
         if (Volatile.Read(ref _stopping) != 0) return;
+        long nowUs = NowUs();
+        if (!force && nowUs - _lastReportBuildUs < (long)_cfg.ReportIntervalMs * 1000L) return;
+        bool built = false;
         lock (_gate)
         {
             if (_stopping != 0) return;
-            _pendingReportLength = _receiver.BuildReport(_pendingReport);
-            if (_reportAuth.IsEnabled)
-            {
-                byte[]? authKey = _reportAuth.KeySnapshot;
-                if (authKey is null) throw new InvalidOperationException("Report authentication key disappeared while enabled.");
-                ReportAuthentication.SignReport(_pendingReport, _pendingReportLength, authKey);
-                _pendingReportLength += StreamCoreWire.ReportAuthTagBytes;
-            }
-            _reportPending = true;
+            nowUs = NowUs();
+            if (!force && nowUs - _lastReportBuildUs < (long)_cfg.ReportIntervalMs * 1000L) return;
+            BuildPendingReportLocked(nowUs);
+            built = true;
         }
-        SignalSend();
+        if (built) SignalSend();
+    }
+
+    private void BuildPendingReportLocked(long nowUs)
+    {
+        _pendingReportLength = _receiver.BuildReport(_pendingReport);
+        if (_reportAuth.IsEnabled)
+        {
+            byte[]? authKey = _reportAuth.KeySnapshot;
+            if (authKey is null) throw new InvalidOperationException("Report authentication key disappeared while enabled.");
+            ReportAuthentication.SignReport(_pendingReport, _pendingReportLength, authKey);
+            _pendingReportLength += StreamCoreWire.ReportAuthTagBytes;
+        }
+        _reportPending = true;
+        _lastReportBuildUs = nowUs;
     }
 
     /// <summary>Enables HMAC-SHA256 authentication of the REPORT control plane using a 32-byte key. Called by the
@@ -462,6 +486,8 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             {
                 if (_stopping != 0) break;
                 long nowUs = NowUs();
+                if (_cfg.LoopDrivenReports && !_reportPending && nowUs - _lastReportBuildUs >= (long)_cfg.ReportIntervalMs * 1000L)
+                    BuildPendingReportLocked(nowUs);
                 _batch.Clear();
                 int collectMax = _batchIo is null ? _cfg.BurstPackets : Math.Min(_cfg.BurstPackets, _batchIo.MaxBatch - 2);
                 _sender.CollectSendBatch(nowUs, collectMax, _batch);
@@ -654,6 +680,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
             if (length <= 0) continue;
             Interlocked.Increment(ref _datagramsReceived);
             HandleDatagram(_recvBuffer.AsSpan(0, length));
+            if (_cfg.LoopDrivenReports) QueueReportIfDue(force: false);
         }
     }
 
@@ -698,6 +725,7 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 }
                 continue;
             }
+            if (_cfg.LoopDrivenReports) QueueReportIfDue(force: false);
             // recvmmsg is non-blocking; wait for readability without a busy spin and wake promptly on disposal.
             try
             {
@@ -844,6 +872,9 @@ public sealed class StreamCoreDuplexSession : IAsyncDisposable, IDisposable
                 CurrentBaseParityRows = _sender.CurrentBaseParityRows,
                 BlocksSealedWithZeroParity = _sender.BlocksSealedWithZeroParity,
                 BlocksSealedPartial = _sender.BlocksSealedPartial,
+                AdaptiveLossEwma = _sender.AdaptiveLossEwma,
+                ExtraRepairPacketsReceived = _receiver.ExtraRepairPacketsReceived,
+                HarqRepairPacketsReceived = _receiver.HarqRepairPacketsReceived,
                 IoMode = _batchIo is null ? "managed" : "linux-sendmmsg-recvmmsg",
                 BatchSendmmsgCalls = _batchIo?.SendmmsgCalls ?? 0,
                 BatchRecvmmsgCalls = _batchIo?.RecvmmsgCalls ?? 0,

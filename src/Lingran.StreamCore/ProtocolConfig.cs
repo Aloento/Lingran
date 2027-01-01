@@ -34,6 +34,8 @@ public sealed class ProtocolConfig
     public int PrequeuePackets { get; init; } = 192;
     public int BurstPackets { get; init; } = 128;
     public int ReportIntervalMs { get; init; } = 5;
+    /// <summary>Build reports from the paced send loop and packet receive loops when the report interval elapses, with the timer as an idle fallback. Disable to keep timer-only report cadence (about 15.6 ms on Windows).</summary>
+    public bool LoopDrivenReports { get; init; } = true;
     public int MaxReportEntries { get; init; } = 32;
     public double PacingMargin { get; init; } = 0.012;
     public double ProbeGain { get; init; } = 1.10;
