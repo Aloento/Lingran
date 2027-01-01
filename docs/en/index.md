@@ -25,6 +25,7 @@ Lingran carries TCP flows from a loopback HTTP CONNECT or SOCKS5 CONNECT proxy t
 | Protect keys, tokens and trust | [Security and trust](security.md) |
 | Fix an error or refused connection | [Troubleshooting](troubleshooting.md) |
 | Check what is verified or missing | [Status and limits](status.md) |
+| Review ci-small reduced anti-detection profile preregistration/runbook (unexecuted, not original C1) | [Anti-detection ci-small profile](anti-detect-ci-small.md) |
 | Build, test or package the project | [Development and testing](development.md) |
 | Review Linux shared UDP batch and opt-in GSO/GRO offload evidence (not a performance gate) | [StreamCoreV1 Linux UDP offload](streamcore-linux-udp-offload.md) |
 | Review T2 FastTCP research and limits (not product-wired) | [FastTCP experiment](fasttcp-experiment.md) |

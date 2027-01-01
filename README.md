@@ -65,6 +65,7 @@ Follow the full [Quick start: server and client](docs/en/quick-start.md). In sho
 | [Security and trust](docs/en/security.md) | Trust boundaries, secrets, limits and non-goals |
 | [Troubleshooting](docs/en/troubleshooting.md) | Fixes for configuration, certificates, transport, DNS, TUN, L3 and policy errors |
 | [Status and limits](docs/en/status.md) | What is wired, opt-in, unverified or not delivered |
+| [Anti-detection ci-small profile and runbook](docs/en/anti-detect-ci-small.md) | Reduced ci-small anti-detection evaluation contract, preregistration template, manual roles and unexecuted Linux runbook (not original C1) |
 | [Development and testing](docs/en/development.md) | Build, native tests, repository checks, packaging and contribution rules |
 | [Architecture](docs/en/architecture.md) | How components fit and where they live |
 | [Module map](docs/en/modules.md) | Current projects, wiring and removed modules |

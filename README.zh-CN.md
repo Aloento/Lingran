@@ -65,6 +65,7 @@ Lingran 把回环 HTTP/SOCKS5 代理上被允许的 TCP 流承载到出口服务
 | [安全与信任](docs/zh-CN/security.md) | 信任边界、密钥、限制与非目标 |
 | [故障排查](docs/zh-CN/troubleshooting.md) | 配置、证书、传输、DNS、TUN、L3 与策略错误的修复 |
 | [状态与限制](docs/zh-CN/status.md) | 哪些已接入、显式启用、未验证或未交付 |
+| [抗检测 ci-small 档与运行手册](docs/zh-CN/anti-detect-ci-small.md) | ci-small 降档抗检测评估契约、预注册模板、人工角色与尚未执行的 Linux 运行手册（非原始 C1） |
 | [开发与测试](docs/zh-CN/development.md) | 构建、原生测试、仓库检查、打包与贡献规则 |
 | [架构](docs/zh-CN/architecture.md) | 组件如何组合，以及它们位于何处 |
 | [模块地图](docs/zh-CN/modules.md) | 当前项目、接线与已移除模块 |

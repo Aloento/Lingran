@@ -25,6 +25,7 @@ Lingran 把 TCP 流从回环 HTTP CONNECT 或 SOCKS5 CONNECT 代理经策略/池
 | 保护密钥、令牌与信任 | [安全与信任](security.md) |
 | 修复错误或被拒绝的连接 | [故障排查](troubleshooting.md) |
 | 检查哪些已核实或缺失 | [状态与限制](status.md) |
+| 复核 ci-small 降档抗检测评估的预注册模板与运行手册（尚未执行，非原始 C1） | [抗检测 ci-small 档](anti-detect-ci-small.md) |
 | 构建、测试或打包项目 | [开发与测试](development.md) |
 | 复核 Linux 共享 UDP 批处理与可选 GSO/GRO offload 证据（非性能门禁） | [StreamCoreV1 Linux UDP offload](streamcore-linux-udp-offload.md) |
 | 复核 T2 FastTCP 研究与限制（未接入产品） | [FastTCP 实验](fasttcp-experiment.md) |

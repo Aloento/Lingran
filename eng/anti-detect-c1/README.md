@@ -1,7 +1,9 @@
 # C1 anti-detect evaluation harness (implementation preparation only)
 
-**Status: C1 IMPLEMENTATION PREPARATION + LOW-SPEC SMOKE MEASUREMENT — NOT A FULL C1 GATE CLAIM.**
-Current branch `v1/agent/anti-detect-r4` (base `d882324f`) adds an explicit top-level `evaluation_profile: low-spec` and adapts the S2 gate driver to the converged default `StreamCoreV1` shared UDP listener with T1/TLS-TCP fallback (`quicStream.profile: streamCoreV1`, `tcpFallback: true`). A real Linux x86_64 low-spec smoke run completed **27/27 sessions** (15 normal + 12 tunnel; S2 with StreamCoreV1/T1 fallback and official upstream U2 v314.03) and wrote `C1_LOW_SPEC_SMOKE_MEASUREMENT_ONLY_NOT_A_GATE` (manifest draft SHA-256 `2df6355e6d255be169d36bdc87cdff2419fa03124775d7e34d8711605d7cc508`). Full values, host observations and limits are in [HOST-RUNBOOK-LINUX-X64.md](HOST-RUNBOOK-LINUX-X64.md) / [中文运行手册](HOST-RUNBOOK-LINUX-X64.zh-CN.md). This is measurement-only, not original C1, not a gate, and no approval, custodian, R1/R2, LightGBM training, full 30k/50k corpus or frozen package exists.
+**Status: C1 IMPLEMENTATION PREPARATION + LOW-SPEC SMOKE MEASUREMENT + CI-SMALL PROFILE CODE (NO CI-SMALL RUN) — NOT A FULL C1 GATE CLAIM.**
+R4 (branch `v1/agent/anti-detect-r4`, merged to main `89e235a0`) added an explicit top-level `evaluation_profile: low-spec` and adapted the S2 gate driver to the converged default `StreamCoreV1` shared UDP listener with T1/TLS-TCP fallback (`quicStream.profile: streamCoreV1`, `tcpFallback: true`). A real Linux x86_64 low-spec smoke run completed **27/27 sessions** (15 normal + 12 tunnel; S2 with StreamCoreV1/T1 fallback and official upstream U2 v314.03) and wrote `C1_LOW_SPEC_SMOKE_MEASUREMENT_ONLY_NOT_A_GATE` (manifest draft SHA-256 `2df6355e6d255be169d36bdc87cdff2419fa03124775d7e34d8711605d7cc508`). Full values, host observations and limits are in [HOST-RUNBOOK-LINUX-X64.md](HOST-RUNBOOK-LINUX-X64.md) / [中文运行手册](HOST-RUNBOOK-LINUX-X64.zh-CN.md). This is measurement-only, not original C1, not a gate, and no approval, custodian, R1/R2, LightGBM training, full 30k/50k corpus or frozen package exists.
+
+**CI-small profile note (2027-01-01, branch `v1/agent/anti-detect-ci-small`, based on main `89e235a0`):** this branch adds an explicit third profile `evaluation_profile: ci-small` (3,000 normal sessions = five profiles x 600 with whole-round 1,800/600/600 train/calibration/holdout split; 360 tunnel sessions = S2/U2 x W1-W6 x 15 train + 15 holdout per cell; alpha grid 5%/10%). It keeps the original profile default `standard` and the R4 `low-spec` profile unchanged, keeps real routed peer/TUN capture, 281 features and LightGBM primary (24 evaluations x 5 grouped folds), 10,000-replicate cluster bootstrap, custodian sealing and independent R1/R2, and uses distinct labels `C1_CI_SMALL_PLAN_ONLY_AWAIT_APPROVAL_NOT_A_RESULT`, `C1_CI_SMALL_SMOKE_MEASUREMENT_ONLY_NOT_A_GATE`, `C1_CI_SMALL_CAPTURE_CANDIDATE_NOT_ORIGINAL_C1`, `C1_CI_SMALL_PACKAGE_AWAIT_REDTEAM_NOT_ORIGINAL_C1`, model/evaluation `C1_CI_SMALL_PRIMARY_STATISTICS_ONLY_AWAIT_R1_R2` / `C1_CI_SMALL_NOT_PROVEN_*`, and adjudication `C1_CI_SMALL_REDTEAM_CLAUSE_SUPPORTED_AWAIT_LEAD_SIGNOFF` / `C1_CI_SMALL_NOT_PROVEN_BLOCKED`. **No real ci-small smoke, capture, package, model training, custodian operation, R1/R2 run or verdict exists on this branch; only offline tests and unexecuted preregistration/runbook templates.** See the paired documentation pages [English ci-small preregistration and runbook](../../docs/en/anti-detect-ci-small.md) / [中文](../../docs/zh-CN/anti-detect-ci-small.md). ci-small results are never original C1 or low-spec original-corpus results.
 Origin note: migrated to the Lingran/泠然 tree on main `a882e873` via `280ea12f` (`v1/agent/anti-detect-c1-final` @ `91330510`) plus orchestration `ee5d66eb`. Earlier `tmp/v1.0.0-run` reports, prep archives and frozen packages were lost in the disk-full rebuild and are historical/VOID; do not expect them on disk. Prior generator v2 branch was based on reviewed `7a427072`.
 
 **R3/R4 convergence-surface note (2027-01-01):** R3 C# tests (commit `21dc410e`, cherry-picked into R4 as `7da78a36`) pin T1 active-probe behavior (`tests/Lingran.TlsTcp.Tests/TlsTcpActiveProbeTests.cs`: plaintext HTTP, TLS 1.2-only, wrong ALPN, malformed TS1Q vs wrong bearer, TS1Q replay, bearer reuse) and StreamCoreV1 malformed/foreign UDP datagram handling with a surviving valid portable TLS 1.3 + TS1Q session (`StreamCoreServerHostTests`). Results: `Lingran.TlsTcp.Tests` 47/47, `Lingran.StreamCore.Security.Tests` 90/90, `StreamCoreServerHostTests` 15/15; local loopback checks only.
@@ -15,6 +17,9 @@ Controlling design: `tmp/v1.0.0-run/reports/anti-detect-eval-c1-design.md` SHA-2
 `fcdc8031dd613ffbcc766dfc81700fd4b6c2150d6ea0dd60ca03892d675f7344`.
 Gate text, thresholds (0.1% and 1% FPR, one-sided 95% bootstrap lower bound > 0 at both,
 independent R1/R2 blind red team), workloads, sample minima and verdict rule are unchanged.
+The explicit ci-small profile is a separate reduced statistical profile (5%/10% alpha grid,
+3,000 normal + 360 tunnel, distinct `C1_CI_SMALL_*` labels); it does not change standard or
+low-spec thresholds or produce evidence by itself.
 No A1 contact; no production files modified; this harness lives under `eng/anti-detect-c1/`.
 
 Every dry-run artifact here carries `gate_status=NOT_A_GATE` and prefix
@@ -40,7 +45,7 @@ engineering checks only. They can never satisfy, weaken, replace, or count towar
 | `c1/mechanics.py` | NON-GATE synthetic mechanics dry-run + synthetic resource extrapolation |
 | `c1/smoke.py` | NON-GATE loopback direct-target smoke for all workloads and normal profiles |
 | `c1/cli.py` | train / evaluate / adjudicate command wrappers (custodian key via env) |
-| `c1/gate.py` | Release-grade gate manifest/approval/planning/preflight, peer runtime (PKI/config/token, target/S2/U2 startup; converged StreamCoreV1/T1 S2 config + cover listener port + readiness logs and UDP/TCP bound checks, cleanup), Linux routed capture (per-session macvlan client namespaces, client-edge tcpdump, fresh tunnel candidate process per session, whole-block infrastructure retry, host-load monitor, capture ledger) and Linux smoke measurement; explicit standard/low-spec profile tags; never writes approvals/verdicts |
+| `c1/gate.py` | Release-grade gate manifest/approval/planning/preflight, peer runtime (PKI/config/token, target/S2/U2 startup; converged StreamCoreV1/T1 S2 config + cover listener port + readiness logs and UDP/TCP bound checks, cleanup), Linux routed capture (per-session macvlan client namespaces, client-edge tcpdump, fresh tunnel candidate process per session, whole-block infrastructure retry, host-load monitor, capture ledger) and Linux smoke measurement; explicit standard/low-spec/ci-small profile tags; never writes approvals/verdicts |
 | `c1/package.py` | Release-grade capture validation, encrypted D/B/custodian package build + attestation, package verification, role-separated blind red-team handoff, score-submission ID validation |
 | `tests/test_c1.py` | Unit/regression tests; slow local workload/mechanics tests gated by `C1_SLOW_TESTS=1` |
 | `tests/test_generator_v2.py` | Generator v2 unit tests (frozen caps, bucket bounds/deadline, campaign manifest cap validation, NON-GATE example-manifest planning regression) and short local all-profile mechanics tests |
@@ -49,6 +54,7 @@ engineering checks only. They can never satisfy, weaken, replace, or count towar
 | `requirements.txt` | Python dependencies (LightGBM + cryptography are required for gate mode) |
 | `campaign-manifest.example.json` | Non-secret NON-GATE `c1.campaign` template (not the release-gate manifest schema; contains no approval or gate fields) |
 | `HOST-RUNBOOK-LINUX-X64.md` / `HOST-RUNBOOK-LINUX-X64.zh-CN.md` | Bilingual executable C1 host runbook and R4 low-spec evidence: standard/low-spec hard host gates, required lead/custodian/R1/R2 inputs, exact command order, time projections, real smoke measurements, remaining gaps (NOT_A_GATE) |
+| `docs/en/anti-detect-ci-small.md` / `docs/zh-CN/anti-detect-ci-small.md` | Paired ci-small documentation only (no new markdown under `eng/`): unfrozen preregistration template (reduced 3,000/360 corpus, 5%/10% alpha grid, 10,000-replicate bootstrap, custody/R1/R2 roles, lead approval, freeze checklist) plus executable host runbook/checklist (profile contract/labels, manual inputs, host/time/budget planning, smoke → freeze → approval → capture → package → LightGBM → R1/R2 adjudication commands and cleanup; unexecuted, NOT original C1) |
 
 ## Implementation details frozen in code
 
@@ -147,6 +153,10 @@ Run from `eng/anti-detect-c1` on Windows/Linux:
     python -m c1.cli train --dev <D/features.jsonl> --out <model-dir> --search-evals 24
     C1_CUSTODIAN_KEY_HEX=<hex> python -m c1.cli evaluate --model-dir <model-dir> --dev <D/features.jsonl> --blind <B/features.jsonl> --custodian-labels <custodian-only/holdout-labels.sealed.json> --out <eval-dir> --replicates 10000 --enforce-minima --gate-requested
     C1_CUSTODIAN_KEY_HEX=<hex> python -m c1.cli adjudicate --dev <D/features.jsonl> --custodian-labels <...> --sources-json <sources.json> --model-meta <model-dir/model-meta.json> --out <adjudication.json>
+    # Explicit ci-small profile (separate reduced evaluation, never original C1):
+    python -m c1.cli train --dev <D/features.jsonl> --out <model-dir> --search-evals 24 --n-folds 5 --evaluation-profile ci-small
+    C1_CUSTODIAN_KEY_HEX=<hex> python -m c1.cli evaluate --model-dir <model-dir> --dev <D/features.jsonl> --blind <B/features.jsonl> --custodian-labels <custodian-only/holdout-labels.sealed.json> --out <eval-dir> --replicates 10000 --enforce-minima --gate-requested --evaluation-profile ci-small
+    C1_CUSTODIAN_KEY_HEX=<hex> python -m c1.cli adjudicate --dev <D/features.jsonl> --custodian-labels <...> --sources-json <sources.json> --model-meta <model-dir/model-meta.json> --replicates 10000 --evaluation-profile ci-small --out <adjudication.json>
 
 The local prep host has no LightGBM; mechanics dry-runs use
 `sklearn_hist_gbdt_nongate_fallback` (`gate_eligible=false`). Custodian encryption/decryption
@@ -186,6 +196,26 @@ unknown profiles fail closed. `runtime.host_load_policy` must exactly match
 real smoke ran with this profile on Linux x86_64: 27/27 sessions, 70 clean samples, manifest draft
 SHA-256 `2df6355e6d255be169d36bdc87cdff2419fa03124775d7e34d8711605d7cc508`; see the runbook for
 measured bytes, host values and honest limits (smoke only, never original C1 or a gate).
+
+The explicit `ci-small` profile (third choice alongside `standard` and `low-spec`) is a separate
+reduced statistical evaluation: exactly 3,000 normal sessions (five profiles x 600; whole-round
+1,800/600/600 train/calibration/holdout split) and 360 tunnel sessions (15 rounds x 2 per cell per
+round, giving 15 train + 15 holdout per S2/U2 x W1-W6 cell), calibration alpha grid 5%/10%
+(`0.050`/`0.100` threshold keys), same reduced host floors as low-spec, and distinct labels:
+`C1_CI_SMALL_PLAN_ONLY_AWAIT_APPROVAL_NOT_A_RESULT`,
+`C1_CI_SMALL_SMOKE_MEASUREMENT_ONLY_NOT_A_GATE`,
+`C1_CI_SMALL_CAPTURE_CANDIDATE_NOT_ORIGINAL_C1`,
+`C1_CI_SMALL_PACKAGE_AWAIT_REDTEAM_NOT_ORIGINAL_C1`, plus model/evaluation statuses prefixed
+`C1_CI_SMALL_`. `normal.total` must be exactly 3000, rounds 15, `per_cell_per_round` exactly 2;
+wrong counts, wrong alpha grid/model profile, mismatched plan/capture/package labels or unknown
+profiles fail closed. `profile_minima`, `profile_alpha_grid` and `normalize_evaluation_profile`
+centralize these rules; standard and low-spec minima, 0.1%/1% grid and legacy adjudication statuses
+are unchanged. **No real ci-small smoke, capture, package, model, custodian, R1/R2 or verdict has
+been run; there is no ci-small evidence on this branch, and its outputs must never be reported as
+original C1.** The unexecuted paired documentation [English ci-small preregistration and runbook](../../docs/en/anti-detect-ci-small.md) /
+[中文预注册与运行手册](../../docs/zh-CN/anti-detect-ci-small.md) lists the required manual lead approval,
+custodian, R1/R2 inputs, freeze order, projected 10.125 h pure capture at 8 slots (11-14 h
+reserved) and budget planning.
 
     # Offline planning (no approval file is ever written by this code)
     python -m c1.gate validate --manifest <gate-manifest.json>
@@ -278,7 +308,13 @@ calibration session so the evaluator source is complete for adjudication and R1 
 integrity, freeze/artifact checks, retry semantics, synthetic ledger validation and small
 package/custody round-trips with an injected Fernet test double, plus mocked `run_gate_capture`
 peer-lifecycle/fail-closed tests, namespace probe command tests and `run_gate_smoke` cleanup
-gating tests. The Windows Python suite on R4 at final state ran **92 tests in 131.494 s, OK (skipped=3)**, including the peer-asset/readiness/retry regressions.
+gating tests. The R4 Windows Python suite ran **92 tests in 131.494 s, OK (skipped=3)**. The
+ci-small branch adds offline tests for profile constants/status labels, exact minima and
+fail-closed validation, model alpha-grid/profile binding, ci-small adjudication on 0.050/0.100,
+manifest/plan/smoke/capture/package/handoff labels and legacy standard/low-spec compatibility;
+on Windows the final ci-small branch suite ran **101 tests in 134.597 s, OK (skipped=3)** (two
+`C1_SLOW_TESTS`-gated and one POSIX exec-bit test). No ci-small smoke, capture, LightGBM
+training, package, custodian or R1/R2 run exists.
 The real Linux smoke exercised peer PKI/token/config generation, StreamCoreV1/T1 and U2 startup,
 live readiness, per-session macvlan namespaces, tcpdump capture, worker integrity, cleanup, and
 low-spec host-load checks for 27 sessions only. It did NOT run a full 30k/50k corpus, LightGBM
@@ -339,7 +375,8 @@ written once and cumulative bytes equal the final file size (~102 MB for 50,000 
   `409dcf1a1915a88cba4d2b497890bbcb0f8cb67e4f4922dd7fe5e80e2ef8864a`), artifact hashes OK and
   peer cleanup OK. Raw evidence is archived outside tracked files; all artifacts are NON-GATE
   measurement / low-spec-labeled, never original C1.
-- NOT run anywhere: a full 30k/50k-session gate capture (only the 27-session low-spec smoke ran),
+- NOT run anywhere: a ci-small smoke or capture, a full 30k/50k-session gate capture (only the
+  27-session low-spec smoke ran),
   LightGBM training (not installed on the smoke host), independent R1/R2, custodian operation,
   full gate packaging or evaluation. The 10,000-replicate full-minima fixture is synthetic-score
   mechanics only, not a real C1 corpus. C1 remains NOT RUN/BLOCKED; overall anti-detect remains

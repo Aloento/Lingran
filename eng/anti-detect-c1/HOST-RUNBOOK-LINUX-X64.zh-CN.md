@@ -1,6 +1,8 @@
-# C1 发布门禁 Linux x86_64 主机运行手册（标准配置与显式低规格配置；非门禁结论声明）
+# C1 发布门禁 Linux x86_64 主机运行手册（标准、显式低规格与 ci-small 配置；非门禁结论声明）
 
 状态：R4（2027-01-01，分支 `v1/agent/anti-detect-r4`，基线 `d882324f`）。本 harness 现有显式 `evaluation_profile`（省略时为 `standard`，或 `low-spec`）以及适配收敛后默认传输的 S2 peer 驱动（`StreamCoreV1` 共享 UDP + `T1/TLS-TCP` 回落）。真实低规格 Linux x86_64 smoke 测量完成了 **27/27 个会话**，写出 `C1_LOW_SPEC_SMOKE_MEASUREMENT_ONLY_NOT_A_GATE`；它仅作测量，明确**不是原始 C1、不是已完成的 C1 门禁，也不是结论**。没有完整门禁 manifest 获批，没有 custodian/R1/R2，也没有执行过 30k/50k 会话门禁捕获、LightGBM 训练或打包评估。本文件与英文对应文件是供人类 lead 在一台已授权、独占的 Linux x86_64 主机上执行的要求与命令；它们绝不生成批准或结论。English: [HOST-RUNBOOK-LINUX-X64.md](HOST-RUNBOOK-LINUX-X64.md).
+
+**ci-small 后续（2027-01-01，分支 `v1/agent/anti-detect-ci-small`，基于 main `89e235a0`）：** harness 现在还接受显式 `evaluation_profile: "ci-small"`，用于低成本统计评估（3,000 正常 + 360 隧道会话、5%/10% alpha 网格、独立的 `C1_CI_SMALL_*` 标签，并与 low-spec 相同的低资源主机门槛）。下方 standard 与 low-spec 表格不变；尚无任何 ci-small smoke、抓包、打包、模型或 R1/R2 运行。ci-small 契约、所需人工输入、时间/预算规划与执行清单见成对文档 [中文 ci-small 预注册与运行手册](../../docs/zh-CN/anti-detect-ci-small.md) / [English](../../docs/en/anti-detect-ci-small.md) 与 [README.md](README.md)。ci-small 是单独的降档档位，绝不是原始 C1，也不是 low-spec 原始语料结果。
 
 ## 1. 当前 harness 强制的主机硬门禁
 
