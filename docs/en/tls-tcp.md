@@ -1,3 +1,4 @@
+<!-- privacy-scan: allow-file secret.assignment reason="Configuration example contains the tokenStoreDirectory schema key with a directory path; not a credential" -->
 # T1/TLS-TCP carrier (TCP exits only)
 
 **English** | [简体中文](../zh-CN/tls-tcp.md) · [Documentation index](index.md)
