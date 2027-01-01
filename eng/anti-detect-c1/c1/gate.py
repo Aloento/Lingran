@@ -34,11 +34,12 @@ from typing import Any, Callable
 from .campaign import _validated_rate_caps, execution_order
 from .capture import shape_records_from_pcap_file
 from .common import (
-    C1Error, CANDIDATES_PRIMARY, DESIGN_SHA256, EVALUATION_PROFILE_LOW_SPEC,
+    C1Error, CANDIDATES_PRIMARY, CI_SMALL_NORMAL_TOTAL, CI_SMALL_ROUNDS, CI_SMALL_TUNNEL_PER_CELL_PER_ROUND,
+    DESIGN_SHA256, EVALUATION_PROFILE_CI_SMALL, EVALUATION_PROFILE_LOW_SPEC,
     EVALUATION_PROFILE_STANDARD, EVALUATION_PROFILES, FEATURE_VERSION, NORMAL_PROFILES,
     NORMAL_RATE_CAP_VERSION, PLAN_V12_SHA256, WORKLOADS,
-    canonical_json, feature_window_us_for_workload, read_json, read_jsonl, sha256_file,
-    sha256_text, utc_now, write_json, write_jsonl,
+    canonical_json, feature_window_us_for_workload, profile_alpha_grid, profile_minima,
+    read_json, read_jsonl, sha256_file, sha256_text, utc_now, write_json, write_jsonl,
 )
 from .features import FEATURE_NAMES_SHA256, extract_raw_file, validate_feature_row
 from .pilot import (
@@ -62,6 +63,10 @@ GATE_SMOKE_STATUS = "C1_GATE_SMOKE_MEASUREMENT_ONLY_NOT_A_GATE"
 GATE_LOW_SPEC_CAPTURE_STATUS = "C1_LOW_SPEC_CAPTURE_CANDIDATE_NOT_ORIGINAL_C1"
 GATE_LOW_SPEC_SMOKE_STATUS = "C1_LOW_SPEC_SMOKE_MEASUREMENT_ONLY_NOT_A_GATE"
 GATE_LOW_SPEC_PLAN_STATUS = "C1_LOW_SPEC_PLAN_ONLY_AWAIT_APPROVAL_NOT_A_RESULT"
+GATE_CI_SMALL_CAPTURE_STATUS = "C1_CI_SMALL_CAPTURE_CANDIDATE_NOT_ORIGINAL_C1"
+GATE_CI_SMALL_SMOKE_STATUS = "C1_CI_SMALL_SMOKE_MEASUREMENT_ONLY_NOT_A_GATE"
+GATE_CI_SMALL_PLAN_STATUS = "C1_CI_SMALL_PLAN_ONLY_AWAIT_APPROVAL_NOT_A_RESULT"
+GATE_CI_SMALL_PACKAGE_STATUS = "C1_CI_SMALL_PACKAGE_AWAIT_REDTEAM_NOT_ORIGINAL_C1"
 GATE_BLOCK_RETRY_LIMIT_MAX = 5
 GATE_MIN_CPU_COUNT = 4
 GATE_LOW_SPEC_MIN_CPU_COUNT = 2
@@ -79,6 +84,14 @@ GATE_LOW_SPEC_PROFILE_NOTICE = (
     "Low-spec reduced-resource profile: 2+ vCPU, >=1 GiB MemAvailable, >=10 GiB root disk free at start, "
     ">=8 GiB root free during load. This is explicitly NOT the original C1 host specification; "
     "its artifacts must not be reported as original C1, a completed C1 gate, or a superiority verdict."
+)
+GATE_CI_SMALL_PROFILE_NOTICE = (
+    "CI-small reduced statistical profile: 3,000 normal sessions (600 per profile) and 360 tunnel sessions "
+    "(15 train + 15 holdout per candidate/workload cell), calibration FPR points 5% and 10%; reduced statistical "
+    "power. Host floors are 2+ vCPU, >=1 GiB MemAvailable, >=10 GiB root free at start and >=8 GiB during load. "
+    "This is explicitly NOT original C1 and NOT the low-spec original-corpus profile; its artifacts must not be "
+    "reported as original C1, a completed C1 gate, or a superiority verdict. A frozen ci-small preregistration, "
+    "lead approval, custodian sealing, independent R1/R2 and 10,000 bootstrap replicates are still required."
 )
 GATE_EVALUATOR_CRITICAL_FILES = (
     "c1/__init__.py", "c1/campaign.py", "c1/capture.py", "c1/cli.py", "c1/common.py",
@@ -120,19 +133,53 @@ def evaluation_profile(man: Any) -> str:
 
 
 def _profile_notice(profile: str) -> str | None:
-    return GATE_LOW_SPEC_PROFILE_NOTICE if profile == EVALUATION_PROFILE_LOW_SPEC else None
+    if profile == EVALUATION_PROFILE_LOW_SPEC:
+        return GATE_LOW_SPEC_PROFILE_NOTICE
+    if profile == EVALUATION_PROFILE_CI_SMALL:
+        return GATE_CI_SMALL_PROFILE_NOTICE
+    return None
+
+
+def _profile_note_suffix(profile: str) -> str:
+    notice = _profile_notice(profile)
+    return f" {notice}" if notice else ""
+
+
+def host_min_cpu_for_profile(profile: str) -> int:
+    return GATE_LOW_SPEC_MIN_CPU_COUNT if profile in (EVALUATION_PROFILE_LOW_SPEC, EVALUATION_PROFILE_CI_SMALL) else GATE_MIN_CPU_COUNT
+
+
+def smoke_min_free_for_profile(profile: str) -> int:
+    return LOW_SPEC_START_FREE_MIN_BYTES if profile in (EVALUATION_PROFILE_LOW_SPEC, EVALUATION_PROFILE_CI_SMALL) else GATE_SMOKE_MIN_FREE_BYTES
 
 
 def capture_status_for_profile(profile: str) -> str:
-    return GATE_LOW_SPEC_CAPTURE_STATUS if profile == EVALUATION_PROFILE_LOW_SPEC else GATE_CAPTURE_STATUS
+    if profile == EVALUATION_PROFILE_LOW_SPEC:
+        return GATE_LOW_SPEC_CAPTURE_STATUS
+    if profile == EVALUATION_PROFILE_CI_SMALL:
+        return GATE_CI_SMALL_CAPTURE_STATUS
+    return GATE_CAPTURE_STATUS
 
 
 def smoke_status_for_profile(profile: str) -> str:
-    return GATE_LOW_SPEC_SMOKE_STATUS if profile == EVALUATION_PROFILE_LOW_SPEC else GATE_SMOKE_STATUS
+    if profile == EVALUATION_PROFILE_LOW_SPEC:
+        return GATE_LOW_SPEC_SMOKE_STATUS
+    if profile == EVALUATION_PROFILE_CI_SMALL:
+        return GATE_CI_SMALL_SMOKE_STATUS
+    return GATE_SMOKE_STATUS
 
 
 def plan_status_for_profile(profile: str) -> str:
-    return GATE_LOW_SPEC_PLAN_STATUS if profile == EVALUATION_PROFILE_LOW_SPEC else "C1_GATE_PLAN_ONLY_AWAIT_APPROVAL_NOT_A_RESULT"
+    if profile == EVALUATION_PROFILE_LOW_SPEC:
+        return GATE_LOW_SPEC_PLAN_STATUS
+    if profile == EVALUATION_PROFILE_CI_SMALL:
+        return GATE_CI_SMALL_PLAN_STATUS
+    return "C1_GATE_PLAN_ONLY_AWAIT_APPROVAL_NOT_A_RESULT"
+
+
+def package_status_for_profile(profile: str) -> str:
+    # low-spec keeps the original package status with its profile fields; ci-small is distinct.
+    return GATE_CI_SMALL_PACKAGE_STATUS if profile == EVALUATION_PROFILE_CI_SMALL else GATE_PACKAGE_STATUS
 
 
 def _nonempty_str(value: Any, where: str) -> str:
@@ -233,7 +280,7 @@ def _validate_platform(man: dict[str, Any]) -> None:
     _validate_hostname(plat.get("hostname"), "platform.hostname")
     ncpu = plat.get("cpu_count")
     profile = evaluation_profile(man)
-    min_cpu = GATE_LOW_SPEC_MIN_CPU_COUNT if profile == EVALUATION_PROFILE_LOW_SPEC else GATE_MIN_CPU_COUNT
+    min_cpu = host_min_cpu_for_profile(profile)
     _require(_is_int(ncpu) and ncpu >= min_cpu, f"platform.cpu_count must be an integer >= {min_cpu} for evaluation_profile={profile}")
     uplink = plat.get("ns_uplink")
     _require(isinstance(uplink, str) and bool(_UPLINK.fullmatch(uplink)), "platform.ns_uplink must be a valid Linux interface name")
@@ -344,17 +391,28 @@ def _validate_capture_cfg(man: dict[str, Any]) -> None:
 def _validate_schedules_cfg(man: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     tcfg = man.get("tunnel")
     ncfg = man.get("normal")
+    profile = evaluation_profile(man)
+    ci_small = profile == EVALUATION_PROFILE_CI_SMALL
     _require(isinstance(tcfg, dict), "tunnel schedule config required")
     _require(isinstance(ncfg, dict), "normal schedule config required")
     _require(tcfg.get("candidates") == list(GATE_REQUIRED_CANDIDATES), "tunnel.candidates must be exactly [S2, U2]")
     _require(tcfg.get("workloads") == list(GATE_REQUIRED_WORKLOADS), "tunnel.workloads must be exactly W1..W6 in frozen order")
-    _require(tcfg.get("rounds") == 15, "tunnel.rounds must be 15")
+    expected_rounds = CI_SMALL_ROUNDS if ci_small else 15
+    _require(tcfg.get("rounds") == expected_rounds, f"tunnel.rounds must be {expected_rounds} for evaluation_profile={profile}")
     per = tcfg.get("per_cell_per_round")
-    _require(_is_int(per) and per in (4, 8), "tunnel.per_cell_per_round must be 4 (minimum) or 8 (target)")
+    if ci_small:
+        _require(_is_int(per) and per == CI_SMALL_TUNNEL_PER_CELL_PER_ROUND,
+                 f"tunnel.per_cell_per_round must be {CI_SMALL_TUNNEL_PER_CELL_PER_ROUND} for evaluation_profile=ci-small")
+    else:
+        _require(_is_int(per) and per in (4, 8), "tunnel.per_cell_per_round must be 4 (minimum) or 8 (target)")
     _require(_is_int(tcfg.get("seed")), "tunnel.seed must be an integer")
     total = ncfg.get("total")
-    _require(_is_int(total) and total in (30000, 50000), "normal.total must be 30000 (minimum) or 50000 (target)")
-    _require(ncfg.get("rounds") == 15, "normal.rounds must be 15")
+    if ci_small:
+        _require(_is_int(total) and total == CI_SMALL_NORMAL_TOTAL,
+                 f"normal.total must be {CI_SMALL_NORMAL_TOTAL} for evaluation_profile=ci-small")
+    else:
+        _require(_is_int(total) and total in (30000, 50000), "normal.total must be 30000 (minimum) or 50000 (target)")
+    _require(ncfg.get("rounds") == expected_rounds, f"normal.rounds must be {expected_rounds} for evaluation_profile={profile}")
     obs = ncfg.get("observation_s")
     _require(_is_num(obs) and float(obs) == 30.0, "normal.observation_s must equal frozen 30.0")
     _require(ncfg.get("profiles") == list(NORMAL_PROFILES), "normal.profiles must equal the frozen five profiles in order")
@@ -371,13 +429,18 @@ def _validate_schedules_cfg(man: dict[str, Any]) -> tuple[dict[str, Any], dict[s
     n_sched = make_normal_schedule(
         man["run_id"], total=int(total), profiles=tuple(ncfg["profiles"]), rounds=int(ncfg["rounds"]),
         seed=int(ncfg["seed"]))
-    min_t = make_tunnel_schedule(man["run_id"], candidates=tuple(tcfg["candidates"]), workloads=tuple(tcfg["workloads"]),
-                                 rounds=int(tcfg["rounds"]), per_cell_per_round=4, seed=int(tcfg["seed"]))
-    min_n = make_normal_schedule(man["run_id"], total=30000, profiles=tuple(ncfg["profiles"]), rounds=int(ncfg["rounds"]),
-                                 seed=int(ncfg["seed"]))
-    for label, ts, ns in (("requested", t_sched, n_sched), ("minimum", min_t, min_n)):
-        fails = schedule_minima_failures(ts["sessions"], ns["sessions"], target=False)
-        _require(not fails, f"{label} schedule violates frozen C1 minima: {'; '.join(fails[:5])}")
+    if ci_small:
+        # ci-small has one frozen size tier (3,000 normal + 360 tunnel); target and minimum coincide.
+        pairs = (("ci-small", t_sched, n_sched),)
+    else:
+        min_t = make_tunnel_schedule(man["run_id"], candidates=tuple(tcfg["candidates"]), workloads=tuple(tcfg["workloads"]),
+                                     rounds=int(tcfg["rounds"]), per_cell_per_round=4, seed=int(tcfg["seed"]))
+        min_n = make_normal_schedule(man["run_id"], total=30000, profiles=tuple(ncfg["profiles"]), rounds=int(ncfg["rounds"]),
+                                     seed=int(ncfg["seed"]))
+        pairs = (("requested", t_sched, n_sched), ("minimum", min_t, min_n))
+    for label, ts, ns in pairs:
+        fails = schedule_minima_failures(ts["sessions"], ns["sessions"], target=False, profile=profile)
+        _require(not fails, f"{label} schedule violates frozen {profile} minima: {'; '.join(fails[:5])}")
     return tcfg, ncfg, t_sched, n_sched
 
 
@@ -406,10 +469,18 @@ def _validate_budget(man: dict[str, Any], t_sched: dict[str, Any], n_sched: dict
         _require(_is_int(val) and val >= 0, f"budget.{name} must be a non-negative integer")
     _require(0 < cap <= GATE_POLICY_MAX_TRANSFER_CAP_BYTES, f"budget.hard_transfer_cap_bytes must be in (0, {GATE_POLICY_MAX_TRANSFER_CAP_BYTES}]")
     _require(0 < disk_cap <= GATE_POLICY_MAX_DISK_CAP_BYTES, f"budget.hard_disk_cap_bytes must be in (0, {GATE_POLICY_MAX_DISK_CAP_BYTES}]")
-    min_t = make_tunnel_schedule(man["run_id"], candidates=tuple(man["tunnel"]["candidates"]), workloads=tuple(man["tunnel"]["workloads"]),
-                                 rounds=int(man["tunnel"]["rounds"]), per_cell_per_round=4, seed=int(man["tunnel"]["seed"]))
-    min_n = make_normal_schedule(man["run_id"], total=30000, profiles=tuple(man["normal"]["profiles"]),
-                                 rounds=int(man["normal"]["rounds"]), seed=int(man["normal"]["seed"]))
+    profile = evaluation_profile(man)
+    if profile == EVALUATION_PROFILE_CI_SMALL:
+        # The ci-small profile has a single frozen corpus tier; target and minimum projections coincide.
+        min_t = make_tunnel_schedule(man["run_id"], candidates=tuple(man["tunnel"]["candidates"]), workloads=tuple(man["tunnel"]["workloads"]),
+                                     rounds=int(man["tunnel"]["rounds"]), per_cell_per_round=CI_SMALL_TUNNEL_PER_CELL_PER_ROUND, seed=int(man["tunnel"]["seed"]))
+        min_n = make_normal_schedule(man["run_id"], total=CI_SMALL_NORMAL_TOTAL, profiles=tuple(man["normal"]["profiles"]),
+                                     rounds=int(man["normal"]["rounds"]), seed=int(man["normal"]["seed"]))
+    else:
+        min_t = make_tunnel_schedule(man["run_id"], candidates=tuple(man["tunnel"]["candidates"]), workloads=tuple(man["tunnel"]["workloads"]),
+                                     rounds=int(man["tunnel"]["rounds"]), per_cell_per_round=4, seed=int(man["tunnel"]["seed"]))
+        min_n = make_normal_schedule(man["run_id"], total=30000, profiles=tuple(man["normal"]["profiles"]),
+                                     rounds=int(man["normal"]["rounds"]), seed=int(man["normal"]["seed"]))
 
     def project(ts: dict[str, Any], ns: dict[str, Any]) -> dict[str, Any]:
         normal_bytes = sum(int(float(measured_profiles[p]) * sum(1 for r in ns["sessions"] if r["profile"] == p)) for p in NORMAL_PROFILES)
@@ -436,6 +507,7 @@ def _validate_budget(man: dict[str, Any], t_sched: dict[str, Any], n_sched: dict
         tunnel_counts[row["workload"]] += 1
     tunnel_wall_s = sum(tunnel_counts[w] * float(WORKLOADS[w]["max_observation_s"]) for w in GATE_REQUIRED_WORKLOADS)
     return {
+        "evaluation_profile": profile, "alpha_grid": list(profile_alpha_grid(profile)),
         "normal_training_corpus_sessions": target["normal_sessions"], "tunnel_sessions": target["tunnel_sessions"],
         "minimum_normal_sessions": minimum["normal_sessions"], "minimum_tunnel_sessions": minimum["tunnel_sessions"],
         "measured_profile_bytes": {k: int(v) for k, v in measured_profiles.items()},
@@ -827,7 +899,7 @@ def plan_gate_capture(manifest_path: Path | str, out_dir: Path | str) -> dict[st
         "governing": man["governing"], "custodian": man["custodian"], "red_team": man["red_team"],
         "approval_request": man["approval_request"], "window_request": man["window_request"],
         "note": ("Plan only; no capture or gate verdict. Running requires a lead-issued exact-hash approval matching manifest_sha256 and an exclusive window."
-                 + (f" {GATE_LOW_SPEC_PROFILE_NOTICE}" if profile == EVALUATION_PROFILE_LOW_SPEC else "")),
+                 + _profile_note_suffix(profile)),
     }
     write_json(out / "GATE-PLAN.json", plan)
     return plan
@@ -1979,7 +2051,7 @@ def _assemble_success(capture_dir: Path, man: dict[str, Any], manifest_sha: str,
         "selected_blocks": {k: {"dir": str(v[0].relative_to(capture_dir)).replace(os.sep, "/"), "attempt": v[1]} for k, v in sorted(selected.items())},
         "host_load": load_summary, "preflight": preflight, "peer": peer or {"ready": False, "note": "peer orchestration status not recorded"},
         "note": ("Capture candidate only; not a gate verdict. Packaging/validation, primary evaluation, custodian and independent R1/R2 are still required."
-                 + (f" {GATE_LOW_SPEC_PROFILE_NOTICE}" if profile == EVALUATION_PROFILE_LOW_SPEC else "")),
+                 + _profile_note_suffix(profile)),
     }
     write_json(capture_dir / "capture-summary.json", summary)
     return summary
@@ -2041,7 +2113,7 @@ def run_gate_smoke(manifest_path: Path | str, deploy_root: Path | str, out_dir: 
     base = evaluate_host_load_baseline(snap, int(man["platform"]["cpu_count"]), profile=profile)
     _require(not base["anomalies"], f"host baseline load anomalies: {base['anomalies'][:3]}")
     free = int(snap["root_disk"]["free_bytes"])
-    min_free = LOW_SPEC_START_FREE_MIN_BYTES if profile == EVALUATION_PROFILE_LOW_SPEC else GATE_SMOKE_MIN_FREE_BYTES
+    min_free = smoke_min_free_for_profile(profile)
     _require(free >= min_free, f"root disk free {free} < smoke minimum {min_free} for evaluation_profile={profile}")
     out = Path(out_dir).resolve()
     try:
@@ -2149,7 +2221,7 @@ def run_gate_smoke(manifest_path: Path | str, deploy_root: Path | str, out_dir: 
             "measured_disk_observation": {"raw_shape_bytes": raw_bytes, "feature_bytes": feature_bytes, "smoke_output_bytes_total": sum(p.stat().st_size for p in out.rglob("*") if p.is_file())},
             "all_sessions_ok": True,
             "note": ("Pre-freeze Linux smoke measurement only: NOT_A_GATE, not an approval, never C1 corpus. Human must populate a fresh manifest with measured bytes, wire factor/headroom/disk caps and roles/window, then re-freeze; this command writes no manifest and no approval."
-                     + (f" {GATE_LOW_SPEC_PROFILE_NOTICE}" if profile == EVALUATION_PROFILE_LOW_SPEC else "")),
+                     + _profile_note_suffix(profile)),
         }
         write_json(out / "gate-smoke-measurements.json", result)
         return result
@@ -2190,7 +2262,7 @@ def run_gate_capture(manifest_path: Path | str, approval_path: Path | str, plan_
     # is consumed so a tampered or internally inconsistent plan fails closed before any peer/session starts.
     from .package import _validate_schedules_against_manifest
     _validate_schedules_against_manifest(man, t_sched, n_sched)
-    _require(not schedule_minima_failures(t_sched["sessions"], n_sched["sessions"], target=False), "frozen schedules fail C1 minima")
+    _require(not schedule_minima_failures(t_sched["sessions"], n_sched["sessions"], target=False, profile=profile), "frozen schedules fail profile minima")
     out_root = Path(man["runtime"]["output_root"])
     try:
         out_root.mkdir(parents=True, exist_ok=False)

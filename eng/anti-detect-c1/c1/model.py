@@ -14,9 +14,9 @@ import numpy as np
 from scipy.stats import beta as beta_dist
 
 from .common import (
-    ALPHA_GRID, C1Error, DEFAULT_BOOTSTRAP_REPLICATES, DEFAULT_SEED, FEATURE_VERSION,
-    MIN_HOLDOUT_TUNNEL_PER_CELL, MIN_NORMAL_HOLDOUT, MIN_NORMAL_TOTAL,
-    WORKLOADS,
+    C1Error, DEFAULT_BOOTSTRAP_REPLICATES, DEFAULT_SEED, EVALUATION_PROFILE_CI_SMALL,
+    EVALUATION_PROFILE_LOW_SPEC, EVALUATION_PROFILE_STANDARD, FEATURE_VERSION,
+    WORKLOADS, normalize_evaluation_profile, profile_alpha_grid, profile_minima,
     read_json, read_jsonl, sha256_file, sha256_text, utc_now, write_json, write_jsonl,
 )
 from .features import FEATURE_NAMES, FEATURE_NAMES_SHA256, validate_feature_row
@@ -36,7 +36,21 @@ PRIMARY_SELECTION_METRIC = "mean grouped-CV binary_logloss (lower is better); ti
 
 
 def alpha_key(alpha: float) -> str:
-    return "0.001" if abs(alpha - 0.001) < 1e-12 else "0.010" if abs(alpha - 0.01) < 1e-12 else f"{alpha:g}"
+    return f"{float(alpha):.3f}"
+
+
+def alpha_keys_for_profile(profile: str = EVALUATION_PROFILE_STANDARD) -> tuple[str, ...]:
+    """Stable threshold keys for the profile alpha grid (standard: 0.001/0.010, ci-small: 0.050/0.100)."""
+    return tuple(alpha_key(a) for a in profile_alpha_grid(profile))
+
+
+def _model_profile_note(profile: str) -> str | None:
+    if profile == EVALUATION_PROFILE_CI_SMALL:
+        return ("CI-small reduced statistical profile (3,000 normal / 360 tunnel, calibration FPR points 5% and 10%, "
+                "reduced power). Explicitly NOT original C1 and NOT the low-spec original-corpus profile; no C1 gate or superiority claim.")
+    if profile == EVALUATION_PROFILE_LOW_SPEC:
+        return "Reduced-resource low-spec host profile with the original C1 corpus and statistical thresholds."
+    return None
 
 
 def load_dev_rows(path: Path | str) -> list[dict[str, Any]]:
@@ -168,8 +182,11 @@ def train_primary(
     allow_fallback: bool = False,
     n_folds: int = PRIMARY_CV_FOLDS,
     n_jobs: int = 1,
+    evaluation_profile: str = EVALUATION_PROFILE_STANDARD,
 ) -> dict[str, Any]:
     """Train binary tunnel-vs-normal GBDT on train split only, calibrate on calibration split."""
+    profile = normalize_evaluation_profile(evaluation_profile)
+    alphas = profile_alpha_grid(profile)
     rows = load_dev_rows(dev_features_path)
     train_rows = [r for r in rows if r["split"] == "train"]
     cal_rows = [r for r in rows if r["split"] == "calibration"]
@@ -251,11 +268,21 @@ def train_primary(
             pickle.dump(final_model, f)
     X_cal = _matrix(cal_rows)
     cal_scores = _predict_model(final_model, model_type, X_cal)
-    thresholds = {alpha_key(a): calibrate_threshold(cal_scores, a) for a in ALPHA_GRID}
+    thresholds = {alpha_key(a): calibrate_threshold(cal_scores, a) for a in alphas}
     eligibility_failures = gate_eligibility_failures(model_type, search_evals, n_folds, len(folds))
     gate_eligible = len(eligibility_failures) == 0
+    if not gate_eligible:
+        model_note = "Non-gate mechanics model"
+    elif profile == EVALUATION_PROFILE_CI_SMALL:
+        model_note = ("CI-small primary LightGBM model specification (3,000 normal / 360 tunnel, calibration FPR points 5%/10%); "
+                      "NOT original C1. Evaluation still requires frozen ci-small corpus/minima, custodian sealing and independent R1/R2.")
+    elif profile == EVALUATION_PROFILE_LOW_SPEC:
+        model_note = "Low-spec host profile primary LightGBM specification with original C1 statistics; gate still requires frozen corpus, custodian, sealed holdout and independent R1/R2."
+    else:
+        model_note = "Primary C1 LightGBM specification; gate still requires frozen corpus, custodian, sealed holdout and independent R1/R2."
     meta: dict[str, Any] = {
         "model_version": "c1-model-v1", "created_at_utc": utc_now(),
+        "evaluation_profile": profile, "profile_notice": _model_profile_note(profile),
         "gate_eligible": bool(gate_eligible),
         "model_type": model_type,
         "gate_eligibility_failures": eligibility_failures,
@@ -268,10 +295,10 @@ def train_primary(
         "seed": seed, "cv_folds": len(folds), "cv_folds_requested": int(n_folds),
         "cv_records": cv_records,
         "thresholds": thresholds, "calibration_negatives": len(cal_rows),
-        "calibration_alpha_grid": list(ALPHA_GRID),
+        "calibration_alpha_grid": list(alphas), "alpha_keys": list(alpha_keys_for_profile(profile)),
         "training_counts": {"normal_train": len(normal_train), "tunnel_train_per_group_min": min_count, "tunnel_groups": len(tunnel_groups), "fit_rows": len(fit_rows)},
         "tunnel_group_counts_before_balance": {k: len(v) for k, v in sorted(tunnel_groups.items())},
-        "note": "Non-gate mechanics model" if not gate_eligible else "Primary C1 LightGBM specification; gate still requires frozen corpus, custodian, sealed holdout and independent R1/R2.",
+        "note": model_note,
     }
     write_json(out / "model-meta.json", meta)
     write_json(out / "cv-records.json", cv_records)
@@ -392,24 +419,32 @@ def _tpr_at(scores: np.ndarray, threshold: float) -> float:
     return float(np.mean(scores >= threshold)) if scores.size else float("nan")
 
 
-def gate_minima_failures(dev_rows: list[dict[str, Any]], holdout_meta_by_sid: dict[str, dict[str, Any]], train_group_map: dict[str, dict[str, str]] | None = None) -> list[str]:
-    """Check frozen C1 sampling minima per candidate/workload, failing closed.
+def gate_minima_failures(dev_rows: list[dict[str, Any]], holdout_meta_by_sid: dict[str, dict[str, Any]], train_group_map: dict[str, dict[str, str]] | None = None,
+                         evaluation_profile: str = EVALUATION_PROFILE_STANDARD) -> list[str]:
+    """Check frozen profile sampling minima per candidate/workload, failing closed.
 
-    D rows hide candidate/workload identity, so train minima are verified using the
-    custodian-only train_group_map (anonymous group_id -> candidate/workload). The map
-    must cover exactly the 12 S2/U2 x W1-W6 cells with one anonymous group per cell,
-    at least 30 train sessions per cell, and balanced train counts across cells.
+    Standard/low-spec require the original C1 minima; ci-small requires its own lower
+    frozen minima (600 calibration, 600 normal holdout, 3,000 normal total, 15 train and
+    15 holdout per candidate/workload cell). D rows hide candidate/workload identity, so
+    train minima are verified using the custodian-only train_group_map (anonymous
+    group_id -> candidate/workload); the map must cover exactly the 12 cells with one
+    anonymous group per cell and balanced train counts across cells.
     """
+    spec = profile_minima(evaluation_profile)
+    need_cal = int(spec["normal_calibration"])
+    need_hold = int(spec["normal_holdout"])
+    need_total = int(spec["normal_total"])
+    need_cell = int(spec["tunnel_per_cell"])
     failures: list[str] = []
     normal_cal = sum(1 for r in dev_rows if r["label"] == "normal" and r["split"] == "calibration")
     normal_train = sum(1 for r in dev_rows if r["label"] == "normal" and r["split"] == "train")
     normal_hold = sum(1 for m in holdout_meta_by_sid.values() if m.get("label") == "normal")
-    if normal_cal < 6000:
-        failures.append(f"calibration negatives {normal_cal} < 6000")
-    if normal_hold < MIN_NORMAL_HOLDOUT:
-        failures.append(f"normal holdout {normal_hold} < {MIN_NORMAL_HOLDOUT}")
-    if normal_cal + normal_train + normal_hold < MIN_NORMAL_TOTAL:
-        failures.append(f"normal total {normal_cal + normal_train + normal_hold} < {MIN_NORMAL_TOTAL}")
+    if normal_cal < need_cal:
+        failures.append(f"calibration negatives {normal_cal} < {need_cal}")
+    if normal_hold < need_hold:
+        failures.append(f"normal holdout {normal_hold} < {need_hold}")
+    if normal_cal + normal_train + normal_hold < need_total:
+        failures.append(f"normal total {normal_cal + normal_train + normal_hold} < {need_total}")
     cells: dict[tuple[str, str], int] = defaultdict(int)
     for m in holdout_meta_by_sid.values():
         if m.get("label") == "tunnel":
@@ -417,15 +452,15 @@ def gate_minima_failures(dev_rows: list[dict[str, Any]], holdout_meta_by_sid: di
     for cand in ("S2", "U2"):
         for w in WORKLOADS:
             n = cells.get((cand, w), 0)
-            if n < MIN_HOLDOUT_TUNNEL_PER_CELL:
-                failures.append(f"{cand}/{w} holdout n={n} < {MIN_HOLDOUT_TUNNEL_PER_CELL}")
+            if n < need_cell:
+                failures.append(f"{cand}/{w} holdout n={n} < {need_cell}")
     train_groups: dict[str, int] = defaultdict(int)
     for r in dev_rows:
         if r["label"] == "tunnel" and r["split"] == "train":
             train_groups[str(r["group_id"])] += 1
     expected_cells = [(c, w) for c in ("S2", "U2") for w in WORKLOADS]
     if not train_group_map:
-        failures.append("custodian train_group_map missing: cannot verify 30 train sessions per candidate/workload")
+        failures.append(f"custodian train_group_map missing: cannot verify {need_cell} train sessions per candidate/workload")
         return failures
     cell_groups: dict[tuple[str, str], set[str]] = defaultdict(set)
     for gid, info in train_group_map.items():
@@ -447,8 +482,8 @@ def gate_minima_failures(dev_rows: list[dict[str, Any]], holdout_meta_by_sid: di
         cand, w = cell
         n = cell_counts.get(cell, 0)
         counts.append(n)
-        if n < MIN_HOLDOUT_TUNNEL_PER_CELL:
-            failures.append(f"train {cand}/{w} n={n} < {MIN_HOLDOUT_TUNNEL_PER_CELL}")
+        if n < need_cell:
+            failures.append(f"train {cand}/{w} n={n} < {need_cell}")
         if len(cell_groups.get(cell, set())) != 1:
             failures.append(f"train {cand}/{w} requires exactly one anonymous train group, got {len(cell_groups.get(cell, set()))}")
     if counts and len(set(counts)) > 1:
@@ -456,15 +491,18 @@ def gate_minima_failures(dev_rows: list[dict[str, Any]], holdout_meta_by_sid: di
     return failures
 
 
-def primary_gate_status(gate_requested: bool, gate_ok: bool, supported: bool) -> str:
+def primary_gate_status(gate_requested: bool, gate_ok: bool, supported: bool,
+                        evaluation_profile: str = EVALUATION_PROFILE_STANDARD) -> str:
     """Status helper: a failed primary criterion must never await R1/R2."""
+    profile = normalize_evaluation_profile(evaluation_profile)
+    prefix = "C1_CI_SMALL" if profile == EVALUATION_PROFILE_CI_SMALL else "C1"
     if not gate_requested:
-        return "NOT_A_GATE"
+        return f"{prefix}_NOT_A_GATE" if profile == EVALUATION_PROFILE_CI_SMALL else "NOT_A_GATE"
     if not gate_ok:
-        return "C1_NOT_PROVEN_BLOCKED"
+        return f"{prefix}_NOT_PROVEN_BLOCKED"
     if not supported:
-        return "C1_NOT_PROVEN_PRIMARY_CRITERION_NOT_MET"
-    return "C1_PRIMARY_STATISTICS_ONLY_AWAIT_R1_R2"
+        return f"{prefix}_NOT_PROVEN_PRIMARY_CRITERION_NOT_MET"
+    return f"{prefix}_PRIMARY_STATISTICS_ONLY_AWAIT_R1_R2"
 
 
 def evaluate_model(

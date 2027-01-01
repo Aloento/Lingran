@@ -14,9 +14,8 @@ from collections import defaultdict
 from typing import Any
 
 from .common import (
-    C1Error, CANDIDATES_PRIMARY, DEFAULT_SEED, MIN_HOLDOUT_TUNNEL_PER_CELL,
-    MIN_NORMAL_HOLDOUT, MIN_NORMAL_TOTAL, NORMAL_PROFILES, TARGET_HOLDOUT_TUNNEL_PER_CELL,
-    TARGET_NORMAL_TOTAL, WORKLOADS, write_json,
+    C1Error, CANDIDATES_PRIMARY, DEFAULT_SEED, EVALUATION_PROFILE_STANDARD,
+    NORMAL_PROFILES, TARGET_NORMAL_TOTAL, WORKLOADS, profile_minima, write_json,
 )
 
 ID_SCHEME = "csprng-token-hex-16-v1"
@@ -227,30 +226,32 @@ def make_normal_schedule(
     }
 
 
-def schedule_minima_failures(tunnel_sessions: list[dict[str, Any]], normal_sessions: list[dict[str, Any]], target: bool = False) -> list[str]:
-    """Return reasons the corpus is below frozen C1 minima/targets (empty = meets target)."""
+def schedule_minima_failures(tunnel_sessions: list[dict[str, Any]], normal_sessions: list[dict[str, Any]], target: bool = False,
+                             profile: str = EVALUATION_PROFILE_STANDARD) -> list[str]:
+    """Return reasons the corpus is below the frozen minima/targets for the selected profile."""
+    spec = profile_minima(profile, target)
     failures: list[str] = []
     cell: dict[tuple[str, str, str], int] = defaultdict(int)
     for row in tunnel_sessions:
         if row.get("kind") == "tunnel":
             cell[(row["candidate"], row["workload"], row["split"])] += 1
+    need = int(spec["tunnel_per_cell"])
     for cand in ("S2", "U2"):
         for w in WORKLOADS:
             hold = cell.get((cand, w, "holdout"), 0)
             train = cell.get((cand, w, "train"), 0)
-            need = TARGET_HOLDOUT_TUNNEL_PER_CELL if target else MIN_HOLDOUT_TUNNEL_PER_CELL
             if hold < need:
                 failures.append(f"cell {cand}/{w} holdout={hold} < {need}")
-            if target and train < TARGET_HOLDOUT_TUNNEL_PER_CELL:
-                failures.append(f"cell {cand}/{w} train={train} < {TARGET_HOLDOUT_TUNNEL_PER_CELL}")
-            if not target and train < MIN_HOLDOUT_TUNNEL_PER_CELL:
-                failures.append(f"cell {cand}/{w} train={train} < {MIN_HOLDOUT_TUNNEL_PER_CELL}")
+            if train < need:
+                failures.append(f"cell {cand}/{w} train={train} < {need}")
     normal_total = len(normal_sessions)
     normal_hold = sum(1 for x in normal_sessions if x.get("split") == "holdout")
-    if normal_total < (TARGET_NORMAL_TOTAL if target else MIN_NORMAL_TOTAL):
-        failures.append(f"normal total={normal_total} < {TARGET_NORMAL_TOTAL if target else MIN_NORMAL_TOTAL}")
-    if normal_hold < (10000 if target else MIN_NORMAL_HOLDOUT):
-        failures.append(f"normal holdout={normal_hold} < {10000 if target else MIN_NORMAL_HOLDOUT}")
+    need_total = int(spec["normal_total"])
+    need_hold = int(spec["normal_holdout"])
+    if normal_total < need_total:
+        failures.append(f"normal total={normal_total} < {need_total}")
+    if normal_hold < need_hold:
+        failures.append(f"normal holdout={normal_hold} < {need_hold}")
     return failures
 
 

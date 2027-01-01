@@ -43,6 +43,7 @@ from .capture import (
 from .common import (
     C1Error,
     DEFAULT_SEED,
+    EVALUATION_PROFILE_CI_SMALL,
     EVALUATION_PROFILE_LOW_SPEC,
     EVALUATION_PROFILE_STANDARD,
     EVALUATION_PROFILES,
@@ -567,14 +568,15 @@ def host_snapshot(label: str) -> dict[str, Any]:
 def host_load_limits(ncpu: int, profile: str = EVALUATION_PROFILE_STANDARD) -> dict[str, Any]:
     """Predeclared host-load fail-closed thresholds (documented in manifest/report).
 
-    Profiles change only the host resource floors. The standard profile keeps the
-    original 4 GiB available-memory and 25 GB root-reserve limits; low-spec uses
-    1 GiB and 8 GiB and is named explicitly on manifest/plan/capture/smoke artifacts.
+    The standard profile keeps the original 4 GiB available-memory and 25 GB root-reserve
+    limits; low-spec and ci-small use 1 GiB and 8 GiB (ci-small is a distinct statistical
+    profile, but shares the reduced host floors). Each profile is named explicitly on
+    manifest/plan/capture/smoke artifacts.
     """
     if profile not in EVALUATION_PROFILES:
         raise C1Error(f"unknown evaluation profile {profile!r}")
     n = max(1, int(ncpu))
-    low = profile == EVALUATION_PROFILE_LOW_SPEC
+    low = profile in (EVALUATION_PROFILE_LOW_SPEC, EVALUATION_PROFILE_CI_SMALL)
     return {
         "ncpu": n,
         "baseline": {

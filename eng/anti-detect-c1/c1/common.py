@@ -16,12 +16,14 @@ from typing import Any, Iterable
 
 GATE_STATUS_NONGATE = "NOT_A_GATE"
 GATE_STATUS_PREP = "C1_PREP_ONLY"
-# Evaluation profiles select host-resource floors only; they never change the C1 corpus,
-# feature extraction, statistical thresholds, or verdict rule. A low-spec manifest must
-# say so explicitly and its outputs carry a distinct, non-original-C1 status.
+# Evaluation profiles: standard/low-spec keep the original C1 corpus and statistics
+# (low-spec changes only host-resource floors and labels). ci-small is a separate reduced
+# statistical profile: smaller corpus, lower calibration FPR points and its own labels.
+# No profile may be reported as original C1 unless it is standard with all C1 requirements met.
 EVALUATION_PROFILE_STANDARD = "standard"
 EVALUATION_PROFILE_LOW_SPEC = "low-spec"
-EVALUATION_PROFILES = (EVALUATION_PROFILE_STANDARD, EVALUATION_PROFILE_LOW_SPEC)
+EVALUATION_PROFILE_CI_SMALL = "ci-small"
+EVALUATION_PROFILES = (EVALUATION_PROFILE_STANDARD, EVALUATION_PROFILE_LOW_SPEC, EVALUATION_PROFILE_CI_SMALL)
 DESIGN_SHA256 = "38388c0be0ba00210233297a4c73012f3d6d72f02164156c7d0cfaa93fc3933a"
 PLAN_V12_SHA256 = "fcdc8031dd613ffbcc766dfc81700fd4b6c2150d6ea0dd60ca03892d675f7344"
 FEATURE_VERSION = "c1-shape-v1"
@@ -33,6 +35,57 @@ MIN_NORMAL_HOLDOUT = 6000
 TARGET_NORMAL_TOTAL = 50000
 DEFAULT_BOOTSTRAP_REPLICATES = 10000
 DEFAULT_SEED = 20261230
+
+# CI-small reduced statistical profile (explicitly NOT original C1 and NOT low-spec):
+# 3,000 normal sessions (600 per profile, whole-round 60/20/20 splits => 1,800/600/600),
+# 360 tunnel sessions (15 rounds, 2 per cell per round => 15 train + 15 holdout per cell),
+# calibration FPR points 5% and 10%. Feature extraction (281 features), LightGBM primary
+# model selection, 10,000-replicate cluster bootstrap, custodian sealing and independent
+# R1/R2 checks remain identical. Statistical power is lower; verdicts are ci-small only.
+CI_SMALL_ALPHA_GRID = (0.05, 0.10)
+CI_SMALL_NORMAL_TOTAL = 3000
+CI_SMALL_NORMAL_CALIBRATION = 600
+CI_SMALL_NORMAL_HOLDOUT = 600
+CI_SMALL_TUNNEL_PER_CELL = 15
+CI_SMALL_TUNNEL_PER_CELL_PER_ROUND = 2
+CI_SMALL_ROUNDS = 15
+
+
+def normalize_evaluation_profile(profile: Any) -> str:
+    """Validate a profile name; omitted/None means the original standard profile."""
+    value = EVALUATION_PROFILE_STANDARD if profile is None else profile
+    if value not in EVALUATION_PROFILES:
+        raise C1Error(f"evaluation_profile must be one of {list(EVALUATION_PROFILES)}")
+    return str(value)
+
+
+def profile_alpha_grid(profile: str = EVALUATION_PROFILE_STANDARD) -> tuple[float, ...]:
+    """Frozen calibration FPR grid for a profile; standard and low-spec share 0.1%/1%."""
+    value = normalize_evaluation_profile(profile)
+    return CI_SMALL_ALPHA_GRID if value == EVALUATION_PROFILE_CI_SMALL else ALPHA_GRID
+
+
+def profile_minima(profile: str = EVALUATION_PROFILE_STANDARD, target: bool = False) -> dict[str, Any]:
+    """Frozen sampling minima/targets per profile (fail-closed inputs to all validators)."""
+    value = normalize_evaluation_profile(profile)
+    if value == EVALUATION_PROFILE_CI_SMALL:
+        # ci-small has exactly one frozen size tier; "target" is the same as "minimum".
+        return {
+            "evaluation_profile": value, "tier": "ci-small-only",
+            "normal_total": CI_SMALL_NORMAL_TOTAL, "normal_calibration": CI_SMALL_NORMAL_CALIBRATION,
+            "normal_holdout": CI_SMALL_NORMAL_HOLDOUT, "tunnel_per_cell": CI_SMALL_TUNNEL_PER_CELL,
+        }
+    if target:
+        return {
+            "evaluation_profile": value, "tier": "target",
+            "normal_total": TARGET_NORMAL_TOTAL, "normal_calibration": 10000,
+            "normal_holdout": 10000, "tunnel_per_cell": TARGET_HOLDOUT_TUNNEL_PER_CELL,
+        }
+    return {
+        "evaluation_profile": value, "tier": "minimum",
+        "normal_total": MIN_NORMAL_TOTAL, "normal_calibration": 6000,
+        "normal_holdout": MIN_NORMAL_HOLDOUT, "tunnel_per_cell": MIN_HOLDOUT_TUNNEL_PER_CELL,
+    }
 
 # Frozen workload definitions (design section 3). Lead interpretation (2026-12-30): the
 # feature window is the workload's full declared observation duration from this table,
