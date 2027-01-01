@@ -30,6 +30,7 @@ Lingran carries TCP connections, and optionally UDP datagrams, from a loopback S
 | Build, test or package the project | [Development and testing](development.md) |
 | Plan a fair LUC/1 measurement (no network result yet) | [LUC/1 fair measurement plan](luc1-fair-measurement.md) |
 | Review the T2 FastTCP experiment, simulation and negative controls (not product-wired) | [FastTCP experiment](fasttcp-experiment.md) |
+| Audit the local Hysteria2 UDP comparison and reproduce it (gate not met) | [Hysteria2 UDP comparison on local Windows loopback](hysteria2-udp-comparison.md) |
 
 ## Choose a mode
 

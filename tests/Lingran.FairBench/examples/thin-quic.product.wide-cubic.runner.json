@@ -1,0 +1,63 @@
+{
+  "name": "lingran-thin-quic-product-wide-cubic",
+  "targetHost": "{exitHost}",
+  "fixtures": {
+    "pki": {
+      "root": "{runDir}/fixtures/root.pem",
+      "certificate": "{runDir}/fixtures/server-chain.pem",
+      "privateKey": "{runDir}/fixtures/server-key.pem",
+      "commonName": "localhost",
+      "subjectAlternativeNames": [
+        "localhost",
+        "127.0.0.1"
+      ]
+    },
+    "bearerTokenStore": "{runDir}/fixtures/token-store"
+  },
+  "server": {
+    "exe": "server/Lingran.ServerHost.exe",
+    "args": [
+      "serve",
+      "--config",
+      "{runDir}/server.json",
+      "--allow-external-certificate-files"
+    ],
+    "readyLogs": [
+      "serve: listening",
+      "carrier: QUIC-STREAM/1",
+      "quic-stream:"
+    ]
+  },
+  "client": {
+    "exe": "cli/lingran.exe",
+    "args": [
+      "run",
+      "--config",
+      "{runDir}/client.json",
+      "--trust-root",
+      "{runDir}/fixtures/root.pem"
+    ],
+    "env": {
+      "LINGRAN_FAIR_EDGE_TOKEN": "{credential}"
+    },
+    "readyLogs": [
+      "run: listening on 127.0.0.1:",
+      "carrier: QUIC-STREAM/1"
+    ],
+    "readyTcp": "127.0.0.1:{socksPort}"
+  },
+  "socks5": {
+    "host": "127.0.0.1",
+    "port": "{socksPort}"
+  },
+  "files": [
+    {
+      "path": "{runDir}/server.json",
+      "content": "{\n  \"version\": 1,\n  \"domains\": [\n    \"localhost\"\n  ],\n  \"listeners\": [\n    {\n      \"id\": \"primary\",\n      \"bind\": \"127.0.0.1\",\n      \"port\": {listenerPort}\n    }\n  ],\n  \"certificate\": {\n    \"kind\": \"manualPem\",\n    \"certificate\": {\n      \"path\": \"{runDir}/fixtures/server-chain.pem\"\n    },\n    \"privateKey\": {\n      \"path\": \"{runDir}/fixtures/server-key.pem\"\n    }\n  },\n  \"cover\": {\n    \"mode\": \"welcome\",\n    \"welcome\": {\n      \"brandName\": \"Lingran FairBench\"\n    }\n  },\n  \"quicStream\": {\n    \"bind\": \"127.0.0.1\",\n    \"port\": {serverPort},\n    \"tokenStoreDirectory\": \"{runDir}/fixtures/token-store\",\n    \"allow\": [\n      {\n        \"cidr\": \"{exitHost}/32\",\n        \"ports\": [\n          {targetPort}\n        ]\n      }\n    ],\n    \"streamReceiveWindowBytes\": 16777216,\n    \"streamReceiveBufferBytes\": 262144,\n    \"connectionFlowControlWindowBytes\": 67108864,\n    \"congestionControl\": \"cubic\"\n  }\n}"
+    },
+    {
+      "path": "{runDir}/client.json",
+      "content": "{\n  \"version\": 1,\n  \"localProxy\": {\n    \"bind\": \"127.0.0.1\",\n    \"port\": {socksPort}\n  },\n  \"nodes\": [\n    {\n      \"id\": \"edge-a\",\n      \"name\": \"Edge A\",\n      \"endpoint\": \"https://127.0.0.1:{shaperClientPort}/\",\n      \"serverName\": \"localhost\",\n      \"credential\": {\n        \"kind\": \"environment\",\n        \"name\": \"LINGRAN_FAIR_EDGE_TOKEN\"\n      }\n    }\n  ],\n  \"pools\": [\n    {\n      \"id\": \"primary\",\n      \"members\": [\n        \"edge-a\"\n      ],\n      \"selector\": \"failover\"\n    }\n  ],\n  \"policy\": {\n    \"defaultPool\": \"primary\",\n    \"rulesVersion\": 1,\n    \"rules\": [\n      {\n        \"id\": \"fairbench-exit-route\",\n        \"match\": {\n          \"destinationCidr\": [\n            \"{exitHost}/32\"\n          ],\n          \"destinationPorts\": [\n            {targetPort}\n          ],\n          \"transport\": \"tcp\"\n        },\n        \"action\": \"route\",\n        \"pool\": \"primary\"\n      }\n    ]\n  },\n  \"quicStream\": {\n    \"streamReceiveWindowBytes\": 16777216,\n    \"streamReceiveBufferBytes\": 262144,\n    \"connectionFlowControlWindowBytes\": 67108864,\n    \"congestionControl\": \"cubic\"\n  }\n}"
+    }
+  ]
+}

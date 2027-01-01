@@ -30,6 +30,7 @@ Lingran 把 TCP 连接（以及可选的 UDP 数据报）从回环 SOCKS5 或 HT
 | 构建、测试或打包项目 | [开发与测试](development.md) |
 | 规划 LUC/1 公平测量（尚无网络结果） | [LUC/1 公平测量预案](luc1-fair-measurement.md) |
 | 查阅 T2 FastTCP 实验、模拟与负控（未接入产品） | [FastTCP 实验](fasttcp-experiment.md) |
+| 审计本机 Hysteria2 UDP 对照并复现（未达硬门槛） | [本机 Windows 回环上的 Hysteria2 UDP 对照](hysteria2-udp-comparison.md) |
 
 ## 选择模式
 
