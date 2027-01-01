@@ -477,4 +477,17 @@ public sealed class FakeTcpAppearanceTests
         cts.Cancel();
         try { await pump; } catch (OperationCanceledException) { }
     }
+
+    [Fact]
+    public void AppearanceTransport_RequiresFairRateControlAndReportsClosure()
+    {
+        Assert.True(typeof(IStreamCoreFairRateRequiredTransport).IsAssignableFrom(typeof(FakeTcpAppearanceSessionTransport)));
+        Assert.True(typeof(IStreamCoreClosedAwareTransport).IsAssignableFrom(typeof(FakeTcpAppearanceSessionTransport)));
+        Assert.True(StreamCoreFairRatePolicy.IsFairRateControlMode(RateControlMode.Bbr));
+        Assert.True(StreamCoreFairRatePolicy.IsFairRateControlMode(RateControlMode.Fate));
+        Assert.Throws<ArgumentException>(() => StreamCoreFairRatePolicy.EnsureFairCapacity(new ProtocolConfig
+        {
+            RateControlMode = RateControlMode.Brutal, BrutalRateMbps = 10,
+        }));
+    }
 }

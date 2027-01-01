@@ -3,7 +3,7 @@
 **English** | [简体中文](../zh-CN/fasttcp-streamcore-v2.md) · [FastTCP experiment](fasttcp-experiment.md) · [Documentation index](index.md)
 
 > [!WARNING]
-> Status: mechanism work only. There is **no gate-eligible result**, no A1 host run and no remote measurement recorded for this branch. Unit tests and in-process loopback transports prove correctness of the shared-core policy and lifecycle fixes, not throughput, fairness or anti-detection against Hysteria2, upstream Tsubasa or VLESS/REALITY. The FastTcp v2 appearance carrier is not wired into product hosts or profiles by this change; the carrier prototype lives on the separate `t2-fasttcp` experiment branch.
+> Status: mechanism work only. There is **no gate-eligible result** and no A1 host run. Unit tests and in-process loopback transports prove correctness of the shared-core policy and lifecycle fixes, not throughput, fairness or anti-detection against Hysteria2, upstream Tsubasa or VLESS/REALITY. The FastTcp v2 appearance carrier is not wired into product hosts or profiles by this change; the carrier prototype and its limited private-lab evidence live on the separate `t2-fasttcp` experiment branch (see the M1/M2 evidence section below).
 
 ## Architecture boundary
 
@@ -33,6 +33,15 @@ dotnet test tests/Lingran.StreamCore.Tests/Lingran.StreamCore.Tests.csproj -c Re
 dotnet test tests/Lingran.StreamCore.Tests/Lingran.StreamCore.Tests.csproj -c Release --no-restore
 # 119 passed; Security 90 passed; Carrier 53 passed
 ```
+
+## M1/M2 lab prototype evidence (experiment branch)
+
+The `t2-fasttcp` experiment branch carries a prototype on top of the shared core described above; none of it is product-wired and none of it changes the promotion gates below.
+
+- **Prototype path.** `tests/Lingran.FastTcp.Experiment` exposes `appearance-server` and `appearance-transparent-client`. The HTTP surface is a minimal lab handler over TLS 1.3 (`/health`, `/bytes/<n>`, 404) in a standard curl client; it is not a production HTTP server or a general web cover. The server uses an ephemeral lab PKI, so public certificate validation is not established.
+- **Real-socket lab check (private Linux netns host 172.16.0.137).** With `ftc`/`fts` TUN devices in two namespaces, three curl sessions reached the exit over the appearance carrier with TLS 1.3 and ALPN `ts1-streamcore/1`; `/health` returned 200 (3 bytes), `/bytes/131072` returned 200 with the exact body SHA-256 `2e6a4c5b7154ce3ac8705090aa774e29518f970764489a401792c400283fc7`, and `/missing` returned 404 (10 bytes). The server counted 4 invalid packets during the curl run (recorded, not investigated; no session failed). The default cover mode answered non-admitted SYNs with a lab cover page (HTTP 200, 146 bytes) while carrying admitted sessions; with `--no-cover`, four SYN probes were rejected and curl timed out with no covered response. These are private-lab reachability/cover controls only, not evidence of active-probe or DPI resistance.
+- **Weak-loss matrix (same private lab, before the local drain fix).** Two concurrent curl downloads through the transparent client with `netem` loss and per-veth delay: at 1% loss / 20 ms, 3/3 runs timed out at the client (about 0.86–1.03 MiB per 1 MiB flow); at 5% / 20 ms, 1/3 completed; at 1% / 120 ms and 5% / 120 ms, 3/3 completed (median about 1.6 s per flow, roughly 5.2 Mbit/s per flow). The 20 ms failure was traced to the local relay disposing the TUN terminator before its queued bytes/FIN drained, not to stream-core delivery; the fix (`cfab7ff2`) waits for the local stream half-close and `Closed` state. The weak-loss matrix has **not** been re-run after that fix and the local Windows host cannot run TUN without elevation, so these numbers are incomplete prototype observations, not a performance or fairness result.
+- **Fair-capacity guard.** `FakeTcpAppearanceSessionTransport` implements both fairness markers and `V2AppearanceExperiment.Protocol` calls `StreamCoreFairRatePolicy.EnsureFairCapacity`; the experiment always selects `Bbr`, and `RateControlMode.Brutal` is rejected. The M2 evidence archive is retained outside the repository as `t2-faketcp-v2-m2-evidence.tar` (SHA-256 `4C91CDB9E4F1A00B94CDB3993F4434AF2A50437699C1101C8506C7BB73241F00`).
 
 ## Retiring the old reliable TCP stack
 

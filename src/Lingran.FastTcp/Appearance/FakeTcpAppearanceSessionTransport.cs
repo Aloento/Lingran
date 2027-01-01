@@ -45,7 +45,8 @@ public sealed record FakeTcpAppearanceTransportStats(
 /// Loss is intentional and must be recovered above by StreamCore parity/HARQ/repair. The synchronous Send path is safe
 /// for a single caller thread concurrently with the receive side and the internal ordered send pump.
 /// </summary>
-public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTransport, IStreamCoreSyncSendTransport
+public sealed class FakeTcpAppearanceSessionTransport : IStreamCoreDatagramTransport, IStreamCoreSyncSendTransport,
+    IStreamCoreFairRateRequiredTransport, IStreamCoreClosedAwareTransport
 {
     private sealed record OutboundItem(byte[] Packet, int PayloadLength);
 

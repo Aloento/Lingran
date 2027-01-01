@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -10,6 +10,9 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Lingran.FastTcp/Lingran.FastTcp.csproj" />
+    <ProjectReference Include="../../src/Lingran.Auth/Lingran.Auth.csproj" />
+    <ProjectReference Include="../../src/Lingran.Exit/Lingran.Exit.csproj" />
+    <ProjectReference Include="../../src/Lingran.StreamCore.Security/Lingran.StreamCore.Security.csproj" />
   </ItemGroup>
 
 </Project>

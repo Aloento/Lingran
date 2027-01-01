@@ -32,12 +32,14 @@ public static class V2AppearanceExperiment
             _ => throw new ArgumentException("--profile must be default (K=16/Symbol=1200/MTU=1300) or big (K=64/Symbol=1400/MTU=1500)."),
         };
         if (double.IsNaN(initialRateMbps) || initialRateMbps <= 0 || initialRateMbps > 100000) throw new ArgumentOutOfRangeException(nameof(initialRateMbps));
-        return new()
+        var config = new ProtocolConfig
         {
             RateControlMode = RateControlMode.Bbr,
             K = big ? 64 : 16, SymbolBytes = big ? 1400 : 1200, MtuBytes = big ? 1500 : 1300,
             AdaptiveMaxBaseParityRows = 8, ReportIntervalMs = 5, InitialRateMbps = initialRateMbps, TailFlushMs = 5,
         };
+        StreamCoreFairRatePolicy.EnsureFairCapacity(config);
+        return config;
     }
 
     private static async Task ReadExactAsync(StreamCoreTlsSession session, byte[] destination, int offset, int count, CancellationToken cancellationToken)
@@ -563,7 +565,7 @@ public static class V2AppearanceExperiment
                     if (first == downloadTask)
                     {
                         await downloadTask.ConfigureAwait(false);
-                        try { await rawClient.CompleteWritingAsync(CancellationToken.None).ConfigureAwait(false); } catch (Exception) { }
+                        try { await ((FastTcpStream)rawClient.Stream).CompleteWritingAsync(CancellationToken.None).ConfigureAwait(false); } catch (Exception) { }
                         relayCts.Cancel();
                         try { await uploadTask.ConfigureAwait(false); } catch (OperationCanceledException) when (relayCts.IsCancellationRequested) { } catch (ObjectDisposedException) { }
                     }
@@ -576,7 +578,7 @@ public static class V2AppearanceExperiment
                     // that local connection: disposing it immediately after the relay can discard bytes still waiting for
                     // local ACKs/window and leaves curl blocked until timeout. Complete the local FIN and wait until the
                     // local connection is fully drained/closed before releasing it.
-                    await rawClient.CompleteWritingAsync(ct).ConfigureAwait(false);
+                    await ((FastTcpStream)rawClient.Stream).CompleteWritingAsync(ct).ConfigureAwait(false);
                     using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                     drainCts.CancelAfter(TimeSpan.FromSeconds(5));
                     while (!string.Equals(rawClient.GetSnapshot().State, "Closed", StringComparison.Ordinal))
@@ -588,7 +590,7 @@ public static class V2AppearanceExperiment
                 {
                     if (tls is not null) { try { await tls.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
                     else if (transport is not null) { try { await transport.DisposeAsync().ConfigureAwait(false); } catch (Exception) { } }
-                    if (error is null) { try { await rawClient.CompleteWritingAsync(CancellationToken.None).ConfigureAwait(false); } catch (Exception) { } }
+                    if (error is null) { try { await ((FastTcpStream)rawClient.Stream).CompleteWritingAsync(CancellationToken.None).ConfigureAwait(false); } catch (Exception) { } }
                 }
                 watch.Stop();
                 uploaded = Interlocked.Read(ref uploaded); downloaded = Interlocked.Read(ref downloaded);
