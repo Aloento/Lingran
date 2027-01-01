@@ -6,6 +6,7 @@ using Lingran.Config;
 using Lingran.Cover;
 using Lingran.Cover.Certificates;
 using Lingran.TlsTcp;
+using Lingran.TlsTcp.Portable;
 using ServerHostType = Lingran.ServerHost.ServerHost;
 
 namespace Lingran.ServerHost;
@@ -198,7 +199,7 @@ public sealed class TlsTcpServerHost : IAsyncDisposable
                 IdleTimeout = settings.IdleTimeout,
                 RelayBufferSize = settings.RelayBufferSize,
                 CertificateProvider = async token => (await certificateSource.GetCurrentAsync(token).ConfigureAwait(false)).Material,
-                StreamFactory = hostOptions.TlsTcpStreamFactory ?? SslTcpStreamFactory.Instance,
+                StreamFactory = hostOptions.TlsTcpStreamFactory ?? PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
             };
             server = new TlsTcpServer(serverOptions, settings.Authenticator, settings.Authorizer, settings.Connector);
             await server.StartAsync(cancellationToken).ConfigureAwait(false);

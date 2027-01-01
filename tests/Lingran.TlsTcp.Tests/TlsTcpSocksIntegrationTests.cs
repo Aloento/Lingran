@@ -2,7 +2,9 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json.Nodes;
 using Lingran.Auth;
+using Lingran.QuicStreams;
 using Lingran.ClientHost;
 using Lingran.Config;
 using Lingran.Exit;
@@ -13,8 +15,6 @@ namespace Lingran.TlsTcp.Tests;
 
 public sealed class TlsTcpSocksIntegrationTests
 {
-    private static bool PlatformTls13Available => !RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || Environment.OSVersion.Version.Build >= 20348;
-
     private static async Task<byte[]> ReadReplyAsync(Stream stream, int count, CancellationToken ct)
     {
         byte[] buffer = new byte[count];
@@ -42,7 +42,6 @@ public sealed class TlsTcpSocksIntegrationTests
     [Fact]
     public async Task Real_TLS13_SOCKS5_connect_reaches_real_TCP_echo_with_half_close()
     {
-        if (!T1TestData.PlatformTls13Available) return;
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         // ClientHost policy protects loopback/private-default-direct destinations; use this host's own
@@ -198,5 +197,112 @@ public sealed class TlsTcpFallbackConfigTests
         Assert.True(parsed.IsValid, string.Join(" | ", parsed.Diagnostics));
         Assert.Equal(QuicStreamProfile.TlsTcpV1, parsed.Document!.QuicStream!.Profile);
         Assert.False(parsed.Document.QuicStream.TcpFallback);
+    }
+
+    private static string ServerJson(string quicStream)
+    {
+        string certificate = Path.Combine(Path.GetTempPath(), "lingran-t1-test-missing.pfx");
+        var document = new JsonObject
+        {
+            ["version"] = 1,
+            ["domains"] = new JsonArray { "localhost" },
+            ["listeners"] = new JsonArray
+            {
+                new JsonObject { ["id"] = "primary", ["bind"] = "127.0.0.1", ["port"] = 18443 },
+            },
+            ["certificate"] = new JsonObject
+            {
+                ["kind"] = "manualPfx",
+                ["file"] = new JsonObject { ["path"] = certificate },
+            },
+            ["cover"] = new JsonObject
+            {
+                ["mode"] = "welcome",
+                ["welcome"] = new JsonObject { ["brandName"] = "T1 configuration test" },
+            },
+            ["quicStream"] = JsonNode.Parse(quicStream),
+        };
+        return document.ToJsonString();
+    }
+
+    private static string ServerQuicStreamJson(string extraFields)
+    {
+        string store = Path.Combine(Path.GetTempPath(), "lingran-t1-token-store");
+        return "{ \"bind\": \"127.0.0.1\", \"port\": 18443, \"tokenStoreDirectory\": "
+            + JsonValue.Create(store).ToJsonString()
+            + ", \"allow\": [ { \"cidr\": \"127.0.0.1/32\", \"ports\": [443] } ]"
+            + (extraFields.Length == 0 ? " }" : ", " + extraFields + " }");
+    }
+
+    [Fact]
+    public void Server_tcpFallback_defaults_off_and_roundtrips_only_when_enabled()
+    {
+        ConfigResult<ServerConfig> baseline = ConfigCodec.ParseServer(ServerJson(ServerQuicStreamJson("")));
+        Assert.True(baseline.IsValid, string.Join(" | ", baseline.Diagnostics));
+        Assert.False(baseline.Document!.QuicStream!.TcpFallback);
+        Assert.DoesNotContain("tcpFallback", ConfigCodec.Serialize(baseline.Document));
+
+        ConfigResult<ServerConfig> parsed = ConfigCodec.ParseServer(ServerJson(ServerQuicStreamJson("\"tcpFallback\": true")));
+        Assert.True(parsed.IsValid, string.Join(" | ", parsed.Diagnostics));
+        Assert.True(parsed.Document!.QuicStream!.TcpFallback);
+        Assert.Equal(QuicStreamProfile.LegacyV0, parsed.Document.QuicStream.Profile);
+        string serialized = ConfigCodec.Serialize(parsed.Document);
+        Assert.Contains("\"tcpFallback\": true", serialized);
+        ConfigResult<ServerConfig> roundTripped = ConfigCodec.ParseServer(serialized);
+        Assert.True(roundTripped.IsValid, string.Join(" | ", roundTripped.Diagnostics));
+        Assert.True(roundTripped.Document!.QuicStream!.TcpFallback);
+    }
+
+    [Theory]
+    [InlineData("\"streamCoreV1\"")]
+    [InlineData("\"tlsTcpV1\"")]
+    [InlineData("\"http3Exit\"")]
+    public void Server_tcpFallback_is_rejected_for_non_legacy_profiles(string profile)
+    {
+        ConfigResult<ServerConfig> result = ConfigCodec.ParseServer(
+            ServerJson(ServerQuicStreamJson("\"profile\": " + profile + ", \"tcpFallback\": true")));
+        Assert.False(result.IsValid);
+        Assert.Contains(result.Diagnostics, d => d.Path == "$.quicStream.tcpFallback");
+        Assert.Throws<ConfigValidationException>(() => result.GetDocumentOrThrow());
+    }
+
+    [Fact]
+    public void Server_tcpFallback_enforces_T1_receive_window_budget()
+    {
+        ConfigResult<ServerConfig> result = ConfigCodec.ParseServer(ServerJson(ServerQuicStreamJson(
+            "\"tcpFallback\": true, \"maxConcurrentSessions\": 4, \"maxConcurrentFlowsPerConnection\": 256, "
+            + "\"streamReceiveBufferBytes\": 1048576, \"receiveWindowBudgetBytes\": 268435456")));
+        Assert.False(result.IsValid);
+        Assert.Contains(result.Diagnostics, d => d.Path == "$.quicStream.receiveWindowBudgetBytes");
+    }
+
+    [Fact]
+    public void QuicStreamServerOptions_tcpFallback_requires_legacy_profile_and_T1_budget()
+    {
+        using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
+        BearerTokenService authenticator = new(new InMemoryBearerTokenStore());
+        var valid = new QuicStreamServerOptions
+        {
+            TcpFallback = true,
+            Authenticator = authenticator,
+            ServerCertificate = cert.Leaf,
+        };
+        valid.Validate();
+        Assert.True(valid.TcpFallback);
+
+        var nonLegacy = valid with { Profile = QuicStreamProfile.Http3Exit };
+        Assert.Throws<ArgumentException>(() => nonLegacy.Validate());
+
+        var tooLarge = valid with
+        {
+            StreamReceiveBufferBytes = 1024 * 1024,
+            MaxConcurrentFlowsPerConnection = 256,
+            MaxConcurrentSessions = 4,
+            ReceiveWindowBudgetBytes = 256L * 1024 * 1024,
+        };
+        Assert.Throws<ArgumentException>(() => tooLarge.Validate());
+        var defaultOff = valid with { TcpFallback = false };
+        defaultOff.Validate();
+        Assert.False(defaultOff.TcpFallback);
     }
 }

@@ -13,6 +13,7 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../src/Lingran.TlsTcp/Lingran.TlsTcp.csproj" />
+    <ProjectReference Include="../../src/Lingran.TlsTcp.Portable/Lingran.TlsTcp.Portable.csproj" />
     <ProjectReference Include="../../src/Lingran.ServerHost/Lingran.ServerHost.csproj" />
     <ProjectReference Include="../../src/Lingran.QuicStreams/Lingran.QuicStreams.csproj" />
     <ProjectReference Include="../../src/Lingran.ClientHost/Lingran.ClientHost.csproj" />

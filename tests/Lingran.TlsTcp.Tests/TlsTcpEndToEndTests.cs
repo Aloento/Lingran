@@ -13,8 +13,6 @@ public sealed class TlsTcpEndToEndTests
 {
     private static readonly byte[] Request = TcpExitProtocol.EncodeRequest(new TcpExitRequest(IPAddress.Parse("127.0.0.1"), 8080));
 
-    private static bool PlatformTls13Available => !RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || Environment.OSVersion.Version.Build >= 20348;
-
     [Fact]
     public async Task Session_admits_bearer_token_and_relays_large_flow_with_half_close()
     {
@@ -148,7 +146,6 @@ public sealed class TlsTcpEndToEndTests
     [Fact]
     public async Task Real_TLS13_socket_roundtrip_multiplexes_two_flows_and_rejects_bad_credentials()
     {
-        if (!T1TestData.PlatformTls13Available) return;
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
         await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, T1TestData.RealStreamFactory, flowWindow: 32 * 1024);
         var session = T1TestData.Session(server, cert, T1TestData.RealStreamFactory, flowWindow: 32 * 1024);

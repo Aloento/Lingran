@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Lingran.TlsTcp.Portable</RootNamespace>
+    <AssemblyName>Lingran.TlsTcp.Portable</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <Description>Thin ITlsTcpStreamFactory adapter over Lingran.TlsPortable for T1 on platforms without native TLS 1.3.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Lingran.TlsTcp/Lingran.TlsTcp.csproj" />
+    <ProjectReference Include="../Lingran.TlsPortable/Lingran.TlsPortable.csproj" />
+  </ItemGroup>
+</Project>

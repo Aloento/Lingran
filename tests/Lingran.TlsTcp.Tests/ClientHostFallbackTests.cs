@@ -55,11 +55,13 @@ internal sealed class FakeCarrierExit : IClientHostDirectTcpExit, IClientHostDir
     public int StartCount; public int OpenCount; public int UdpOpenCount; public int DisposeCount;
     public Exception? OpenFailure { get; set; }
     public TimeSpan StartDelay { get; set; }
+    public Exception? StartFailure { get; set; }
     public TaskCompletionSource? OpenGate { get; set; }
     public ValueTask StartAsync(CancellationToken cancellationToken = default)
     {
         Interlocked.Increment(ref StartCount);
         cancellationToken.ThrowIfCancellationRequested();
+        if (StartFailure is not null) throw StartFailure;
         if (StartDelay > TimeSpan.Zero) return DelayedStartAsync(cancellationToken);
         State = StartState;
         return ValueTask.CompletedTask;
@@ -97,6 +99,19 @@ internal sealed class FakeUdpFlow : IEntryUdpFlow
 public sealed class ClientHostFallbackTests
 {
     private static readonly byte[] Request = TcpExitProtocol.EncodeRequest(new TcpExitRequest(IPAddress.Loopback, 8080));
+
+    private static async Task<byte[]> ReadFlowExactlyAsync(IEntryTcpFlow flow, int count, CancellationToken ct)
+    {
+        byte[] buffer = new byte[count];
+        int read = 0;
+        while (read < count)
+        {
+            int n = await flow.ReadAsync(buffer.AsMemory(read), ct);
+            if (n == 0) throw new EndOfStreamException("flow ended before expected bytes");
+            read += n;
+        }
+        return buffer;
+    }
 
     private static ClientHostCompositeExitOptions FastOptions() => new()
     {
@@ -293,5 +308,179 @@ public sealed class ClientHostFallbackTests
             Assert.Equal(5, reply[0]); Assert.Equal(7, reply[1]);
         }
         finally { await host.StopAsync(); }
+    }
+
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("failure")]
+    public async Task Primary_start_timeout_or_failure_uses_fallback_before_first_flow(string failureKind)
+    {
+        var primary = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true)
+        {
+            StartFailure = failureKind == "timeout"
+                ? new TimeoutException("simulated UDP start timeout")
+                : new InvalidOperationException("simulated UDP handshake failure"),
+        };
+        var fallback = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.TlsTcp);
+        var composite = new ClientHostCompositeExit(T1TestData.NodeId, () => primary, () => fallback, FastOptions());
+        try
+        {
+            await composite.StartAsync();
+            Assert.Equal(ClientRuntimeState.Connected, composite.State);
+            Assert.Equal(ClientCarrierKind.TlsTcp, composite.CarrierKind);
+            Assert.False(composite.IsUdpEnabled);
+            Assert.Equal(1, primary.StartCount);
+            Assert.Equal(1, fallback.StartCount);
+            Assert.Equal(0, primary.OpenCount);
+            await using IEntryTcpFlow flow = await composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080));
+            Assert.Equal(1, fallback.OpenCount);
+            Assert.Equal(0, primary.OpenCount);
+            Assert.True(composite.GetSnapshot().FailoverCount == 0);
+        }
+        finally { await composite.DisposeAsync(); }
+    }
+
+    [Fact]
+    public async Task Primary_lost_keeps_existing_flow_on_its_carrier_and_routes_only_new_flows_to_fallback()
+    {
+        var primary = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true);
+        var fallback = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.TlsTcp);
+        var composite = new ClientHostCompositeExit(T1TestData.NodeId, () => primary, () => fallback, FastOptions());
+        try
+        {
+            await composite.StartAsync();
+            await using IEntryTcpFlow existing = await composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080));
+            byte[] payload = Encoding.ASCII.GetBytes("existing-flow-stays-on-primary");
+            await existing.WriteAsync(payload, CancellationToken.None);
+            primary.State = ClientRuntimeState.Faulted;
+            Assert.True(await T1TestData.WaitUntilAsync(
+                () => composite.CarrierKind == ClientCarrierKind.TlsTcp && composite.State == ClientRuntimeState.Connected,
+                TimeSpan.FromSeconds(4)));
+            // The existing flow is neither replayed nor migrated: its bytes are still owned by the primary flow object.
+            Assert.Equal(payload, await ReadFlowExactlyAsync(existing, payload.Length, CancellationToken.None));
+            Assert.Equal(0, fallback.OpenCount);
+            await using IEntryTcpFlow next = await composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080));
+            await next.WriteAsync(Encoding.ASCII.GetBytes("new-flow"), CancellationToken.None);
+            Assert.Equal("new-flow", Encoding.ASCII.GetString(await ReadFlowExactlyAsync(next, 8, CancellationToken.None)));
+            Assert.Equal(1, fallback.OpenCount);
+            Assert.Equal(1, primary.OpenCount);
+            var snapshot = composite.GetSnapshot();
+            Assert.False(snapshot.UsingPrimary);
+            Assert.Equal(ClientCarrierKind.TlsTcp, snapshot.ActiveCarrier);
+            Assert.True(snapshot.FailoverCount >= 1);
+        }
+        finally { await composite.DisposeAsync(); }
+        Assert.Equal(1, fallback.DisposeCount);
+        Assert.Equal(1, primary.DisposeCount);
+    }
+
+    [Fact]
+    public async Task Fallback_unavailable_after_primary_loss_fails_closed_then_recovers_when_listener_returns()
+    {
+        var options = FastOptions();
+        options = new ClientHostCompositeExitOptions
+        {
+            MaintenanceInterval = TimeSpan.FromMilliseconds(10),
+            InitialProbeDelay = TimeSpan.FromMilliseconds(80),
+            ProbeBackoffMultiplier = 2.0,
+            MaxProbeDelay = TimeSpan.FromMilliseconds(320),
+            AttemptTimeout = TimeSpan.FromSeconds(2),
+        };
+        var primary = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true);
+        var fallback = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.TlsTcp, startState: ClientRuntimeState.Unavailable);
+        var composite = new ClientHostCompositeExit(T1TestData.NodeId, () => primary, () => fallback, options);
+        try
+        {
+            await composite.StartAsync();
+            Assert.Equal(ClientCarrierKind.QuicStream, composite.CarrierKind);
+            // The simulated UDP listener stays down for future recovery probes.
+            primary.StartState = ClientRuntimeState.Unavailable;
+            primary.State = ClientRuntimeState.Faulted;
+            EntryFlowDispatchException first = await Assert.ThrowsAsync<EntryFlowDispatchException>(async () =>
+            { await composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080)); });
+            Assert.Equal(EntryFlowFailure.Unavailable, first.Failure);
+            Assert.Equal(0, fallback.OpenCount);
+            Assert.True(await T1TestData.WaitUntilAsync(
+                () => composite.State == ClientRuntimeState.Unavailable && fallback.StartCount >= 1,
+                TimeSpan.FromSeconds(4)));
+            EntryFlowDispatchException whileDown = await Assert.ThrowsAsync<EntryFlowDispatchException>(async () =>
+            { await composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080)); });
+            Assert.Equal(EntryFlowFailure.Unavailable, whileDown.Failure);
+            // No DIRECT path and no UDP path appear while both carriers are down.
+            Assert.Throws<EntryFlowDispatchException>(() => composite.OpenUdpExitAsync(new UdpExitRequest(IPAddress.Loopback, 5353)).AsTask().GetAwaiter().GetResult());
+            Assert.Equal(0, primary.OpenCount);
+            Assert.Equal(0, fallback.OpenCount);
+            fallback.StartState = ClientRuntimeState.Connected;
+            Assert.True(await T1TestData.WaitUntilAsync(
+                () => composite.State == ClientRuntimeState.Connected && composite.CarrierKind == ClientCarrierKind.TlsTcp,
+                TimeSpan.FromSeconds(4)));
+            await using IEntryTcpFlow flow = await composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080));
+            Assert.True(fallback.OpenCount >= 1);
+            var snapshot = composite.GetSnapshot();
+            Assert.True(snapshot.FallbackAttemptCount >= 2);
+            Assert.Equal(ClientCarrierKind.TlsTcp, snapshot.ActiveCarrier);
+            Assert.False(composite.IsUdpEnabled);
+        }
+        finally { await composite.DisposeAsync(); }
+    }
+
+    [Fact]
+    public async Task Fallback_active_does_not_probe_primary_per_flow_or_on_each_packet()
+    {
+        var options = new ClientHostCompositeExitOptions
+        {
+            MaintenanceInterval = TimeSpan.FromMilliseconds(10),
+            InitialProbeDelay = TimeSpan.FromSeconds(5),
+            ProbeBackoffMultiplier = 2.0,
+            MaxProbeDelay = TimeSpan.FromSeconds(10),
+            AttemptTimeout = TimeSpan.FromSeconds(2),
+        };
+        var primary = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true, startState: ClientRuntimeState.Unavailable);
+        var fallback = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.TlsTcp);
+        var composite = new ClientHostCompositeExit(T1TestData.NodeId, () => primary, () => fallback, options);
+        try
+        {
+            await composite.StartAsync();
+            Assert.Equal(ClientCarrierKind.TlsTcp, composite.CarrierKind);
+            for (int i = 0; i < 32; i++)
+            {
+                await using IEntryTcpFlow flow = await composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080));
+                await flow.WriteAsync(new byte[] { (byte)i }, CancellationToken.None);
+            }
+            await Task.Delay(150);
+            Assert.Equal(1, primary.StartCount);
+            Assert.Equal(1, fallback.StartCount);
+            Assert.Equal(32, fallback.OpenCount);
+            Assert.Equal(0, primary.OpenCount);
+            Assert.Equal(0, composite.GetSnapshot().PrimaryProbeCount);
+            Assert.Equal(ClientRuntimeState.Connected, composite.State);
+        }
+        finally { await composite.DisposeAsync(); }
+    }
+
+    [Fact]
+    public async Task Start_cancellation_closes_composite_without_starting_fallback_or_allowing_open()
+    {
+        var primary = new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.QuicStream, udpEnabled: true)
+        {
+            StartDelay = TimeSpan.FromSeconds(5),
+        };
+        int fallbackCreated = 0;
+        var composite = new ClientHostCompositeExit(T1TestData.NodeId, () => primary,
+            () => { fallbackCreated++; return new FakeCarrierExit(T1TestData.NodeId, ClientCarrierKind.TlsTcp); }, FastOptions());
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(40));
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => composite.StartAsync(cts.Token).AsTask());
+            Assert.True(await T1TestData.WaitUntilAsync(() => composite.State == ClientRuntimeState.Closed, TimeSpan.FromSeconds(2)));
+            Assert.Equal(0, fallbackCreated);
+            Assert.Equal(1, primary.StartCount);
+            await Assert.ThrowsAsync<EntryFlowDispatchException>(async () =>
+            { await composite.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080)); });
+            await composite.DisposeAsync();
+            await composite.DisposeAsync();
+            Assert.Equal(1, primary.DisposeCount);
+        }
+        finally { await composite.DisposeAsync(); }
     }
 }

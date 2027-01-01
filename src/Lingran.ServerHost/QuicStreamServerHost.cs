@@ -10,6 +10,7 @@ using Lingran.MsQuic;
 using Lingran.MsQuic.Hosting;
 using Lingran.ServerHost;
 using Lingran.TlsTcp;
+using Lingran.TlsTcp.Portable;
 using ServerHostType = Lingran.ServerHost.ServerHost;
 
 namespace Lingran.QuicStreams;
@@ -171,7 +172,7 @@ public sealed class QuicStreamServerHost : IAsyncDisposable
                     IdleTimeout = directOptions.IdleTimeout,
                     RelayBufferSize = directOptions.StreamBufferSize,
                     CertificateProvider = async token => (await tlsTcpCertificateSource.GetCurrentAsync(token).ConfigureAwait(false)).Material,
-                    StreamFactory = hostOptions?.TlsTcpStreamFactory ?? SslTcpStreamFactory.Instance,
+                    StreamFactory = hostOptions?.TlsTcpStreamFactory ?? PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
                 };
                 tlsTcpFallback = new TlsTcpServer(tcpOptions, directOptions.Authenticator!, directOptions.Authorizer, directOptions.Connector);
                 await tlsTcpFallback.StartAsync(cancellationToken).ConfigureAwait(false);

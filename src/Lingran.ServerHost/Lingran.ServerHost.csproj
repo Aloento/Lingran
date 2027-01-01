@@ -21,6 +21,7 @@
     <ProjectReference Include="..\Lingran.StreamCore.Carrier\Lingran.StreamCore.Carrier.csproj" />
     <ProjectReference Include="..\Lingran.StreamCore.Security\Lingran.StreamCore.Security.csproj" />
     <ProjectReference Include="..\Lingran.TlsTcp\Lingran.TlsTcp.csproj" />
+    <ProjectReference Include="..\Lingran.TlsTcp.Portable\Lingran.TlsTcp.Portable.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Lingran.ServerHost.Tests" />

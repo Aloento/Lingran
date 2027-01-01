@@ -15,6 +15,7 @@ using Lingran.Nodes;
 using Lingran.Policy;
 using System.Runtime.InteropServices;
 using Lingran.TlsTcp;
+using Lingran.TlsTcp.Portable;
 using ExitSelectorKind = Lingran.Config.ExitSelectorKind;
 
 namespace Lingran.TlsTcp.Tests;
@@ -238,10 +239,8 @@ internal sealed class TlsTcpTestServer : IAsyncDisposable
 
 internal static class T1TestData
 {
-    public static bool PlatformTls13Available => !RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || Environment.OSVersion.Version.Build >= 20348;
-
-    /// <summary>Real platform TLS 1.3 factory; tests skip the real handshake on platforms without TLS 1.3 until portable adapter integration.</summary>
-    public static ITlsTcpStreamFactory RealStreamFactory => SslTcpStreamFactory.Instance;
+    /// <summary>Real TLS 1.3 factory for this host: platform SslStream where TLS 1.3 is available, else the portable pure-C# backend.</summary>
+    public static ITlsTcpStreamFactory RealStreamFactory => PortableTlsTcpStreamFactory.CreateForCurrentPlatform();
 
     public const string NodeId = "edge-a";
     public const string PoolId = "primary";

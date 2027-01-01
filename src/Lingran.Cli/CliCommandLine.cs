@@ -13,6 +13,7 @@ using Lingran.QuicFec;
 using Lingran.StreamCore;
 using Lingran.StreamCore.Client;
 using Lingran.TlsTcp;
+using Lingran.TlsTcp.Portable;
 using Lingran.MsQuic.Hosting;
 using Lingran.Dns.Host;
 using Lingran.Policy;
@@ -616,6 +617,7 @@ UDP exits are never carried by T1 and fail closed while the TCP fallback is acti
             {
                 TrustRoots = trustRoots,
                 FlowReceiveWindowBytes = configured.StreamReceiveBufferBytes,
+                StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
             };
             return await ComposeQuicWithTcpFallbackHostAsync(plan, policy, options, thinOptions, fallbackOptions, domainResolver, cancellationToken).ConfigureAwait(false);
         }
@@ -841,6 +843,7 @@ UDP exits are never carried by T1 and fail closed while the TCP fallback is acti
             {
                 TrustRoots = trustRoots,
                 FlowReceiveWindowBytes = configured.StreamReceiveBufferBytes,
+                StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
             };
             ClientHostType host = TlsTcpClientHostComposer.CreateHost(
                 plan,
