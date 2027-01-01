@@ -91,14 +91,14 @@ Only the object matching `mode` is allowed. The cover is served on every `listen
 
 | Field | Default / range | Purpose |
 | :--- | :--- | :--- |
-| `bind` | Required; IP literal | Address for the QUIC socket, or for the shared StreamCoreV1 UDP listener. |
-| `port` | Required; 1–65535 | Separate UDP port in `legacyV0` and `streamCoreV1`. With `http3Exit` it must match one cover listener's bind and port. |
+| `bind` | Required; IP literal | Address for the QUIC socket, the shared StreamCoreV1 UDP listener, or the T1/TLS-TCP listener (`tlsTcpV1`, including the fallback TCP listener on the same address). |
+| `port` | Required; 1–65535 | Separate UDP port in `legacyV0` and `streamCoreV1`; TCP port in `tlsTcpV1`; with `legacyV0` + `tcpFallback` the same numeric port is used for UDP and the extra T1 TCP listener. With `http3Exit` it must match one cover listener's bind and port. |
 | `tokenStoreDirectory` | Required; absolute existing directory | Directory holding `bearer-tokens.json`. It must exist before `check-config` or `serve`; `token issue` creates it when permissions allow. |
 | `allow` | Required; 1–32 rules | Numeric TCP destination allowlist. Each rule is `{ "cidr": "<canonical numeric CIDR>", "ports": [1..64 distinct ports] }`. `/0` is rejected. Default-deny; no wildcard or hostname. |
 | `udpExit` | Optional; omitted = off | `{ "allow": [ ... ], "socketReceiveBufferBytes": 4194304 }`. `allow` has the same rule shape for UDP; optional `socketReceiveBufferBytes` bounds the requested receive buffer of the connected exit socket from 64 KiB to 16 MiB (default 4 MiB). Forbidden with `http3Exit` and `streamCoreV1`. |
 | `fec` | Optional; omitted = off | `{ "enabled": true }` opts into the TCP-only `ts1-quic-fec/1` profile. `tcpFec` must be `true` and `udpFec` must be `false`; UDP CDF is not implemented. Forbidden with `http3Exit` and `streamCoreV1`. Tuning: [QUIC-FEC/1](quic-fec.md). |
 | `udpFec` | Optional; omitted = off | `{ "enabled": true }` opts into best-effort UDP repair. Requires `udpExit.allow`, must not be combined with `fec.enabled`, and is forbidden with `http3Exit` and `streamCoreV1`. Tuning: [QUIC-UDP-FEC/1](quic-udp-fec.md). |
-| `profile` | `legacyV0` (default), `http3Exit`, or `streamCoreV1` | Selects the protocol profile. There is no negotiation or fallback between profiles. |
+| `profile` | `legacyV0` (default), `http3Exit`, `streamCoreV1`, or `tlsTcpV1` | Selects the protocol profile. There is no negotiation or fallback between profiles; `tcpFallback` is the one explicit UDP-first/T1 composite. |
 
 ### Allowlists
 
@@ -108,7 +108,9 @@ The exit connects only to numeric destinations that match an allow rule for the 
 
 | Field | Default | Allowed values |
 | :--- | :--- | :--- |
-| `profile` | `legacyV0` | `legacyV0`, `http3Exit`, `streamCoreV1` |
+| `profile` | `legacyV0` | `legacyV0`, `http3Exit`, `streamCoreV1`, `tlsTcpV1` |
+| `tcpFallback` | `false` | Boolean; valid only with `legacyV0`. Starts an additional T1/TLS-TCP listener on the same bind address and numeric port as the QUIC UDP listener. |
+| `tlsTcpFlowWindowBytes` | 4194304 (4 MiB) | 4096–16777216 bytes; valid for `tlsTcpV1` or `legacyV0` + `tcpFallback`. Effective T1 flows × window must fit `receiveWindowBudgetBytes` (default 256 MiB). |
 | `streamReceiveWindowBytes` | 16777216 (16 MiB) | Power of two from 1 MiB to 64 MiB |
 | `streamReceiveBufferBytes` | 65536 (64 KiB) | 4 KiB to 1 MiB |
 | `connectionFlowControlWindowBytes` | 67108864 (64 MiB) | Power of two from 4 KiB to 256 MiB; at least the stream window |
@@ -199,6 +201,10 @@ Set `profile: streamCoreV1` inside `quicStream` on both the server and the clien
 The server starts one shared UDP listener on `bind`/`port` with the StreamCore engine's strict remote-endpoint/session-id demux. Each admitted flow maps to one StreamCore session; production protects it with TLS 1.3, ALPN `ts1-streamcore/1`, TS1Q bearer admission inside TLS and the server's cover certificate, then runs the existing TcpExit open header, numeric allow-list and connector. One TLS/StreamCore session carries one proxied TCP flow: there is no mux. `maxConcurrentFlows` bounds concurrent sessions (1–1024). The profile rejects `udpExit`, non-default `fec` and `udpFec`, HTTP/3 cover co-binding and `--tls12-compatibility`; in both `check-config` and `serve`, any `--quic-fec`, `--no-quic-fec`, `--quic-fec-*`, `--quic-udp-fec`, `--no-quic-udp-fec` or `--quic-udp-fec-*` flag is rejected before binding with `host.quic_stream_options_invalid`; the token store directory must already exist. Clients need `--trust-root`, an HTTPS endpoint and strict `serverName` validation, and reject `lookProfile`, `enableDatagrams`, `fec`, `udpFec`, QUIC-FEC CLI flags and overrides. `check-config` reports `profile: streamCoreV1`, `carrier: StreamCoreV1` and `streamcore: bind=... port=... alpn=ts1-streamcore/1 tls=TLS 1.3 allowRules=... maxConcurrentFlows=...` without binding the port or printing the store path.
 
 Runtime TLS 1.3 is mandatory and platform-provided. On Windows 10 (Schannel without TLS 1.3), repository tests verify configuration, offline host/CLI composition and a loopback relay of the shared listener and TcpExit path over the real StreamCore cookie handshake and demux via a test-only session seam; the real TLS 1.3 + TS1Q loopback test is skipped there. No throughput or anti-detection claim is made.
+
+### T1/TLS-TCP opt-in profile
+
+Set `profile: tlsTcpV1` inside `quicStream` on both server and client for an explicit TCP-exit-only carrier. The server starts one real TCP listener on `bind`/`port`, authenticates TLS 1.3 with ALPN `ts1-tls-tcp/1` using the server cover certificate (through platform `SslStream`, or the C# portable TLS 1.3 backend on Windows 10), runs the existing TS1Q bearer admission inside TLS, and multiplexes credit-windowed TCP exit flows through the existing numeric allowlist and connector. Per-flow receive credit defaults to 4 MiB (4 KiB–16 MiB via `tlsTcpFlowWindowBytes`); the server validates the effective-flow × window budget against `receiveWindowBudgetBytes`, and `streamReceiveBufferBytes` remains QUIC-only. `tlsTcpV1` rejects `udpExit`, `fec`, `udpFec`, DATAGRAM, HTTP/3 cover co-binding, `lookProfile` and QUIC-only tuning. With `profile: legacyV0` and `tcpFallback: true`, the server starts the extra T1 TCP listener on the same bind address and numeric port alongside the unchanged QUIC UDP listener; clients opt in separately. T1 has no UDP exit, no FEC, no 0-RTT, no per-frame ACK/SACK/retransmission and no DIRECT fallback. See [T1/TLS-TCP carrier](tls-tcp.md) for architecture, configuration, security boundary and A1 measurements.
 
 ## Bearer tokens
 

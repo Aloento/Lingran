@@ -31,6 +31,7 @@ Lingran 把 TCP 连接（以及可选的 UDP 数据报）从回环 SOCKS5 或 HT
 | 规划 LUC/1 公平测量（尚无网络结果） | [LUC/1 公平测量预案](luc1-fair-measurement.md) |
 | 查阅 T2 FastTCP 实验、模拟与负控（未接入产品） | [FastTCP 实验](fasttcp-experiment.md) |
 | 审计本机 Hysteria2 UDP 对照并复现（未达硬门槛） | [本机 Windows 回环上的 Hysteria2 UDP 对照](hysteria2-udp-comparison.md) |
+| UDP 不可用时使用显式 TCP 回退载体 | [T1/TLS-TCP 载体](tls-tcp.md) |
 
 ## 选择模式
 
@@ -41,6 +42,7 @@ Lingran 把 TCP 连接（以及可选的 UDP 数据报）从回环 SOCKS5 或 HT
 | **QUIC-FEC/1 TCP** | TCP 出口需要在丢包路径上进行编码恢复 | 两端设置 `quicStream.fec.enabled: true`；客户端还要 `enableDatagrams: true`。[细节](protocols.md#quic-fec1-tcp-显式启用) |
 | **QUIC-UDP-FEC/1** | 尽力而为 UDP 需要可选的 tail 重复或有界 block 校验 | 实验性。服务端 `quicStream.udpFec.enabled: true` 加 `udpExit.allow`；客户端 `quicStream.udpFec.enabled: true` 加 `enableDatagrams: true`。[细节](protocols.md#quic-udp-fec1-显式启用) |
 | **HTTP/3 cover** | 出口应共享支持 HTTP/3 的公共 cover 端口 | 两端设置 `quicStream.profile: http3Exit`；服务端 QUIC 端口必须与某个 cover 监听器一致。客户端可选 `lookProfile: u2Look`。 |
+| **T1/TLS-TCP** | UDP 不可用或需要 TCP 出口可靠性；仅显式启用 | 两端 `quicStream.profile: tlsTcpV1`，或 `legacyV0` + `tcpFallback`；真实 TCP + TLS 1.3，仅 TCP 出口，无 DIRECT 回退。[细节](tls-tcp.md) |
 | **QUIC-L3/1 原始 IP** | 需要 IPv4/IPv6 TUN 隧道，由内核处理转发、NAT 与 ICMP | 服务端使用 `l3` 段而不是 `quicStream`；客户端使用 `l3` 段并加 `run --l3 --l3-state-dir <dir>` 与 `--trust-root`。[细节](l3-host.md) |
 | **Windows TUN**（旧版） | Windows 上需要前台数值 IPv4 TCP 捕获 | `tun` 段加 `run --tun-adapter ... --tun-state-dir ...`、Wintun 与提升权限。[细节](windows-tun.md) |
 

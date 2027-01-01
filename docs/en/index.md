@@ -31,6 +31,7 @@ Lingran carries TCP connections, and optionally UDP datagrams, from a loopback S
 | Plan a fair LUC/1 measurement (no network result yet) | [LUC/1 fair measurement plan](luc1-fair-measurement.md) |
 | Review the T2 FastTCP experiment, simulation and negative controls (not product-wired) | [FastTCP experiment](fasttcp-experiment.md) |
 | Audit the local Hysteria2 UDP comparison and reproduce it (gate not met) | [Hysteria2 UDP comparison on local Windows loopback](hysteria2-udp-comparison.md) |
+| Use the explicit TCP fallback carrier when UDP is unavailable | [T1/TLS-TCP carrier](tls-tcp.md) |
 
 ## Choose a mode
 
@@ -41,6 +42,7 @@ Lingran carries TCP connections, and optionally UDP datagrams, from a loopback S
 | **QUIC-FEC/1 TCP** | TCP exits need coded loss recovery on lossy paths | Both sides `quicStream.fec.enabled: true`; client also `enableDatagrams: true`. [Details](protocols.md#quic-fec1-tcp-opt-in) |
 | **QUIC-UDP-FEC/1** | Best-effort UDP needs optional tail repetition or bounded block parity | Experimental. Server `quicStream.udpFec.enabled: true` plus `udpExit.allow`; client `quicStream.udpFec.enabled: true` plus `enableDatagrams: true`. [Details](protocols.md#quic-udp-fec1-opt-in) |
 | **HTTP/3 cover** | Exits should share a public HTTP/3-capable cover port | Both sides `quicStream.profile: http3Exit`; server QUIC port must equal a cover listener. Optional client `lookProfile: u2Look`. |
+| **T1/TLS-TCP** | UDP is unavailable or TCP exit reliability is required; explicit opt-in only | Both sides `quicStream.profile: tlsTcpV1`, or `legacyV0` + `tcpFallback`; real TCP + TLS 1.3, TCP exits only, no DIRECT fallback. [Details](tls-tcp.md) |
 | **QUIC-L3/1 raw IP** | You need an IPv4/IPv6 TUN tunnel with kernel forwarding, NAT and ICMP | Server `l3` section instead of `quicStream`; client `l3` section plus `run --l3 --l3-state-dir <dir>` and `--trust-root`. [Details](l3-host.md) |
 | **Windows TUN** (legacy) | You need foreground numeric IPv4 TCP capture on Windows | `tun` section plus `run --tun-adapter ... --tun-state-dir ...`, Wintun and elevation. [Details](windows-tun.md) |
 

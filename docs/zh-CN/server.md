@@ -91,14 +91,14 @@
 
 | 字段 | 默认值/范围 | 用途 |
 | :--- | :--- | :--- |
-| `bind` | 必填；IP 字面量 | QUIC 套接字地址，或 StreamCoreV1 共享 UDP 监听器地址。 |
-| `port` | 必填；1–65535 | `legacyV0` 与 `streamCoreV1` 使用独立 UDP 端口。`http3Exit` 下必须与某个伪装监听器的绑定地址和端口一致。 |
+| `bind` | 必填；IP 字面量 | QUIC 套接字地址、StreamCoreV1 共享 UDP 监听器地址，或 T1/TLS-TCP 监听器地址（`tlsTcpV1`，包括同一地址上的回退 TCP 监听器）。 |
+| `port` | 必填；1–65535 | `legacyV0` 与 `streamCoreV1` 使用独立 UDP 端口；`tlsTcpV1` 使用 TCP 端口；`legacyV0` + `tcpFallback` 下同一数字端口同时用于 UDP 和额外 T1 TCP 监听器。`http3Exit` 下必须与某个伪装监听器的绑定地址和端口一致。 |
 | `tokenStoreDirectory` | 必填；已存在的绝对目录 | 存放 `bearer-tokens.json` 的目录。`check-config` 或 `serve` 前必须存在；权限允许时 `token issue` 会创建它。 |
 | `allow` | 必填；1–32 条规则 | 数字 TCP 目的地允许列表。每条规则是 `{ "cidr": "<canonical numeric CIDR>", "ports": [1..64 distinct ports] }`。拒绝 `/0`。默认拒绝；不支持通配符或主机名。 |
 | `udpExit` | 可选；省略即关闭 | `{ "allow": [ ... ], "socketReceiveBufferBytes": 4194304 }`。`allow` 使用相同规则结构授权 UDP；可选 `socketReceiveBufferBytes` 把已连接出口套接字的请求接收缓冲限制在 64 KiB 到 16 MiB（默认 4 MiB）。与 `http3Exit` 及 `streamCoreV1` 冲突。 |
 | `fec` | 可选；省略即关闭 | `{ "enabled": true }` 启用仅 TCP 的 `ts1-quic-fec/1` 配置档案。`tcpFec` 必须为 `true`，`udpFec` 必须为 `false`；UDP CDF 未实现。与 `http3Exit` 及 `streamCoreV1` 冲突。调优见 [QUIC-FEC/1](quic-fec.md)。 |
 | `udpFec` | 可选；省略即关闭 | `{ "enabled": true }` 启用尽力而为 UDP 修复。需要 `udpExit.allow`，不得与 `fec.enabled` 组合，且与 `http3Exit` 及 `streamCoreV1` 冲突。调优见 [QUIC-UDP-FEC/1](quic-udp-fec.md)。 |
-| `profile` | `legacyV0`（默认）、`http3Exit` 或 `streamCoreV1` | 选择协议配置档案。配置档案之间不协商、不回退。 |
+| `profile` | `legacyV0`（默认）、`http3Exit`、`streamCoreV1` 或 `tlsTcpV1` | 选择协议配置档案。配置档案之间不协商、不回退；`tcpFallback` 是唯一的显式 UDP 优先/T1 组合。 |
 
 ### 允许列表
 
@@ -108,7 +108,9 @@
 
 | 字段 | 默认值 | 允许值 |
 | :--- | :--- | :--- |
-| `profile` | `legacyV0` | `legacyV0`、`http3Exit`、`streamCoreV1` |
+| `profile` | `legacyV0` | `legacyV0`、`http3Exit`、`streamCoreV1`、`tlsTcpV1` |
+| `tcpFallback` | `false` | 布尔值；仅适用于 `legacyV0`。在 QUIC UDP 监听器的相同绑定地址与数字端口上启动额外 T1/TLS-TCP 监听器。 |
+| `tlsTcpFlowWindowBytes` | 4194304（4 MiB） | 4096–16777216 字节；适用于 `tlsTcpV1` 或 `legacyV0` + `tcpFallback`。有效 T1 流数 × 窗口必须适配 `receiveWindowBudgetBytes`（默认 256 MiB）。 |
 | `streamReceiveWindowBytes` | 16777216（16 MiB） | 1 MiB 到 64 MiB 的 2 的幂 |
 | `streamReceiveBufferBytes` | 65536（64 KiB） | 4 KiB 到 1 MiB |
 | `connectionFlowControlWindowBytes` | 67108864（64 MiB） | 4 KiB 到 256 MiB 的 2 的幂；不小于流窗口 |
@@ -199,6 +201,10 @@ QUIC-FEC/1 通过 `quicStream.fec.enabled: true` 选择，而不是 `profile`。
 服务端在 `bind`/`port` 启动一个共享 UDP 监听器，使用 StreamCore 引擎的严格远端端点/会话 ID demux。每条获准的流对应一条 StreamCore 会话；生产路径以 TLS 1.3、ALPN `ts1-streamcore/1`、TLS 内的 TS1Q bearer 准入与服务端伪装证书保护它，随后执行现有 TcpExit 打开头、数字允许列表与连接器。一条 TLS/StreamCore 会话只承载一条被代理的 TCP 流：没有 mux。`maxConcurrentFlows` 限定并发会话数（1–1024）。该配置档案拒绝 `udpExit`、非默认 `fec` 与 `udpFec`、HTTP/3 伪装共用监听以及 `--tls12-compatibility`；在 `check-config` 与 `serve` 中，任何 `--quic-fec`、`--no-quic-fec`、`--quic-fec-*`、`--quic-udp-fec`、`--no-quic-udp-fec` 或 `--quic-udp-fec-*` 参数都会在绑定之前以 `host.quic_stream_options_invalid` 被拒绝；令牌存储目录必须已存在。客户端必须提供 `--trust-root`、HTTPS 端点和严格 `serverName` 校验，并拒绝 `lookProfile`、`enableDatagrams`、`fec`、`udpFec` 以及 QUIC-FEC CLI 参数与覆盖。`check-config` 会报告 `profile: streamCoreV1`、`carrier: StreamCoreV1` 与 `streamcore: bind=... port=... alpn=ts1-streamcore/1 tls=TLS 1.3 allowRules=... maxConcurrentFlows=...`，但不绑定端口也不输出存储路径。
 
 运行期强制使用平台提供的 TLS 1.3。在 Windows 10（Schannel 无 TLS 1.3）上，仓库测试验证配置、离线宿主/CLI 组合，以及经仅测试用会话接缝、基于真实 StreamCore cookie 握手与 demux 的共享监听器与 TcpExit 路径环回中继；真实 TLS 1.3 + TS1Q 环回测试在该平台跳过。不声明吞吐或抗检测优势。
+
+### T1/TLS-TCP 显式启用配置档案
+
+在服务端与客户端的 `quicStream` 中设置 `profile: tlsTcpV1`，即可使用显式、仅承载 TCP 出口的载体。服务端在 `bind`/`port` 启动一个真实 TCP 监听器，通过平台 `SslStream`（Windows 10 使用仅 C# 的可移植 TLS 1.3 后端）以服务端伪装证书认证 TLS 1.3 与 ALPN `ts1-tls-tcp/1`，在 TLS 内执行现有 TS1Q bearer 准入，并通过现有数字允许列表与连接器多路复用带信用窗口的 TCP 出口流。每流接收信用默认 4 MiB（通过 `tlsTcpFlowWindowBytes` 可设 4 KiB–16 MiB）；服务端按 `receiveWindowBudgetBytes` 校验有效流数 × 窗口预算，`streamReceiveBufferBytes` 仍仅用于 QUIC。`tlsTcpV1` 拒绝 `udpExit`、`fec`、`udpFec`、DATAGRAM、HTTP/3 伪装共用监听、`lookProfile` 与 QUIC 专用调优。使用 `profile: legacyV0` 与 `tcpFallback: true` 时，服务端在保持 QUIC UDP 监听器不变的同时，在相同绑定地址与数字端口上启动额外 T1 TCP 监听器；客户端需单独显式启用。T1 没有 UDP 出口、FEC、0-RTT、逐帧 ACK/SACK/重传，也没有 DIRECT 回退。架构、配置、安全边界与 A1 测量见 [T1/TLS-TCP 载体](tls-tcp.md)。
 
 ## Bearer 令牌
 

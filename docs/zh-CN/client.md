@@ -74,6 +74,7 @@
 | `legacyV0`（默认） | 服务端 `quicStream` 的 UDP 端点，例如 `https://edge.example.com:8443/`。它不是伪装 TCP 端口。 |
 | `http3Exit` | 共享 TCP/UDP 端口上的公网伪装端点，例如 `https://edge.example.com/`。 |
 | `streamCoreV1` | 服务端 `quicStream` 共享 UDP 监听器端点，例如 `https://edge.example.com:8443/`。只使用主机与端口；不接受路径、查询、用户信息或片段。 |
+| `tlsTcpV1` | 服务端 `quicStream` 的 TCP 端点，例如 `https://edge.example.com:8443/`。它是真实 TLS/TCP 端点，不是 UDP 或 HTTP/3 伪装监听器。 |
 | `l3` | 服务端 `l3.port` 端点，例如 `https://edge.example.com:9443/`。 |
 
 CLI 支持 `environment` 和 `file` 密钥引用。`kind: "file"` 需要 `--secret-file-root <dir>`；该文件必须是根目录下仅所有者可读的单个文件，最大 4096 字节。CLI 不支持 `store` 类型。绝不把原始令牌写入配置。
@@ -183,18 +184,22 @@ CLI 支持 `environment` 和 `file` 密钥引用。`kind: "file"` 需要 `--secr
 
 | 字段 | 默认值 | 规则 |
 | :--- | :--- | :--- |
-| `profile` | `legacyV0` | `legacyV0`、`http3Exit` 或 `streamCoreV1`。必须与服务端配置档案一致；没有回退。 |
+| `profile` | `legacyV0` | `legacyV0`、`http3Exit`、`streamCoreV1` 或 `tlsTcpV1`。必须与服务端配置档案一致；除显式 `legacyV0` + `tcpFallback` 组合外没有回退。 |
+| `tcpFallback` | `false` | 仅 LegacyV0。与同样设置 `tcpFallback: true` 的服务端配合时，QUIC 仍为主路径；只有 QUIC 启动失败/超时，或会话尚未连接时打开流失败，才把新流切换到 T1/TLS-TCP。已有流绝不迁移或重放；两个载体都不可用时失败关闭，绝不 DIRECT。 |
+| `tlsTcpFlowWindowBytes` | 4194304（4 MiB） | T1 每流接收窗口，4096–16777216 字节；适用于 `tlsTcpV1` 或 `legacyV0` + `tcpFallback`。这不是 QUIC 流窗口。 |
 | `lookProfile` | 省略 | `u2Look` 只能与 `profile: http3Exit` 一起使用。它选择仅客户端受管的 look 栈，没有静默回退，固定接收窗口、缓冲和连接窗口值，只允许 `cubic`，并拒绝 `enableDatagrams`。大文件回环吞吐仍比原生 MsQuic 慢约 2 倍；反探测资格尚未通过。 |
 | `enableDatagrams` | `false` | 为 LegacyV0 UDP 出口启用客户端 DATAGRAM 协商，也是 `fec.enabled` 或 `udpFec.enabled` 为 true 时的必需项。UDP 仍需服务端 `udpExit.allow`。与 `http3Exit` 一起被拒绝。 |
 | `fec` | 省略；`enabled: false` | QUIC-FEC/1 TCP 配置档案。`enabled: true` 需要 `enableDatagrams: true` 和服务端 `fec.enabled: true`。`tcpFec` 必须保持 `true`，`udpFec` 必须保持 `false`。仅客户端的 `allowPlainFallback` 只在服务端于 bearer 之前拒绝 FEC ALPN 时重试普通 v1。调优见 [QUIC-FEC/1](quic-fec.md)。 |
 | `udpFec` | 省略；`enabled: false` | QUIC-UDP-FEC/1 修复。`enabled: true` 需要 `enableDatagrams: true`、服务端 `udpFec.enabled: true` 和 `udpExit.allow`，与 `http3Exit` 一起被拒绝。不能与 `fec.enabled` 组合。调优见 [QUIC-UDP-FEC/1](quic-udp-fec.md)。 |
 | `streamReceiveWindowBytes` | 16777216 | 1 MiB 到 64 MiB 的 2 的幂。 |
-| `streamReceiveBufferBytes` | 65536 | 4 KiB 到 1 MiB。 |
+| `streamReceiveBufferBytes` | 65536 | 4 KiB 到 1 MiB；仅用于 QUIC。`tlsTcpV1` 拒绝非默认值；请改用 `tlsTcpFlowWindowBytes`。 |
 | `connectionFlowControlWindowBytes` | 67108864 | 4 KiB 到 256 MiB 的 2 的幂；不小于流窗口。 |
 | `congestionControl` | `legacyV0` 下为 `bbr`；`http3Exit`/`u2Look`/`streamCoreV1` 下为 `cubic` | `cubic` 或 `bbr`。MsQuic `legacyV0`/FEC 路径默认 BBR；显式设置 `cubic` 可退出 BBR（BBR 不参与协商，也没有自动回退）。使用 `http3Exit` 时只接受 `cubic`（省略解析为 `cubic`），显式 `bbr` 或非默认接收窗口/缓冲值会被拒绝（`config.option_not_allowed`），因为平台 HTTP/3 客户端自行决定传输参数。`streamCoreV1` 保持自身 CUBIC 默认，不消费该旋钮。 |
 | `bbrInflightGain` | 省略（自动） | 发送端 BBR 在途守卫的可选 `double?` 增益。省略/null 仅在生效 profile 为 `legacyV0` 且 `congestionControl` 为 `bbr` 时解析为 1.5，其余组合关闭守卫。`0` 显式禁用（任何 profile 下均作为 no-op 接受）。显式有限增益必须在 `[1.0, 2.0]`；非有限或越界报 `config.out_of_range`，错误 JSON 类型报 `config.invalid_type`，LegacyV0 + BBR 之外的非零值报 `config.option_not_allowed`。守卫只读原生统计（target = gain × 估计 BDP，BDP ≥ 512 KiB 激活，目标夹在 256 KiB–256 MiB，估计不可用时 fail-open），不改变线格式或原生 CC。`http3Exit`、CUBIC、FEC 与 UDP-FEC 流不创建守卫；LegacyV0+BBR 下与 FEC/UDP-FEC 同设的非零值不生效。 |
 
 `streamCoreV1` 要求带显式 PEM 锚点的 `--trust-root <file>`、HTTPS 节点端点和有效 `serverName`（默认使用端点主机）。CLI 按计划节点组合 `StreamCoreClientHostComposer`；每条 TCP 出口流都向选中的服务端地址打开新的已连接 UDP 套接字与一条 StreamCore + TLS 1.3 + TS1Q 会话（ALPN `ts1-streamcore/1`），随后发送现有 TcpExit 打开头。它拒绝 `lookProfile`、`enableDatagrams`、`fec`、`udpFec` 以及任何 QUIC-FEC CLI 覆盖。运行期需要支持 TLS 1.3 的平台提供程序；Windows 10 Schannel 无法协商 TLS 1.3，因此在那里不声明客户端 `run` 经 TLS 已验证（离线组合、凭据校验与端点解析已验证）。
+
+`tlsTcpV1` 是仅承载 TCP 出口的载体：真实 TCP + TLS 1.3（ALPN `ts1-tls-tcp/1`）、TLS 内的 TS1Q bearer 准入，以及长度帧信用窗口流复用器（没有自定义 TCP 头或逐帧 ACK/SACK/重传）。它要求显式 `--trust-root` 锚点、HTTPS 节点端点与严格 `serverName` 校验；Windows 10 使用仅 C# 的可移植 TLS 1.3 后端。默认每流窗口 4 MiB、最多 64 条并发流；拒绝 UDP 出口、DATAGRAM、FEC、HTTP/3 伪装共用监听与 QUIC 专用调优。见 [T1/TLS-TCP 载体](tls-tcp.md)。
 
 配置档案行为见[协议与模式](protocols.md)。`run` 和 `check-config` 接受 `--quic-fec`/`--no-quic-fec`、`--quic-udp-fec`/`--no-quic-udp-fec` 及其调优参数，按次覆盖 `quicStream.fec` 与 `quicStream.udpFec`。未知或不支持的 FEC 开关会失败关闭。不声明吞吐或反探测优势。
 
