@@ -444,6 +444,28 @@ public sealed class RateControlTests
     }
 
     [Fact]
+    public void Fate_HighRttStartupBoundsPacingGrowthAndLeavesOvershootOnPlateau()
+    {
+        var cfg = FateConfig(initialMbps: 50.0);
+        cfg.Validate();
+        var c = Assert.IsType<FateRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0; double maxPace = 0;
+        for (int i = 0; i < 240; i++)
+        {
+            FeedFateStep(c, ref now, ref packets, 100e6, 120_000);
+            maxPace = Math.Max(maxPace, c.PacingRateBps);
+        }
+        // At 120 ms RTT the fresh-delivery window is ~300 ms. Startup must grow from 50 Mbps without a
+        // full 1.5x delivered-rate jump that would queue >1 MiB in a shallow bottleneck, and must leave the
+        // bounded overshoot as soon as fresh delivery plateaus instead of dwelling there for StartupMaxRounds.
+        Assert.InRange(maxPace, 90e6, 130e6);
+        Assert.NotEqual(RateControlState.Startup, c.State);
+        Assert.True(c.DeliveredRateMaxBps >= 85e6, $"delivery collapsed: {c.DeliveredRateMaxBps / 1e6:F1} Mbps");
+        Assert.True(c.PacingRateBps >= 80e6, $"pacing collapsed after plateau: {c.PacingRateBps / 1e6:F1} Mbps");
+        Assert.Contains(c.LastTransitionReason, new[] { "drain-startup-plateau", "cruise-drain-complete", "cruise-probe-complete", "probe" });
+    }
+
+    [Fact]
     public void Fate_ApplicationLimitedTailFreezesPacingAndResumes()
     {
         var cfg = FateConfig();
