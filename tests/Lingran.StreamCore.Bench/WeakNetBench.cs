@@ -47,7 +47,7 @@ public static class WeakNetBench
         public double FloorMbps = 1.0;
         public double BbrRttAlarmMs = 10.0;
         public double BbrLossSpike = 0.08;
-        public double BbrStartupCap = 1.25;
+        public double BbrStartupCap = 1.18;
         public double BbrProbeGain = 1.10;
         public int BbrFilterMs = 2000;
         public double BbrMargin = 0.04;

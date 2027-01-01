@@ -430,6 +430,47 @@ public sealed class RateControlTests
     }
 
     [Fact]
+    public void Bbr_DefaultStartupCapIsBalancedAndRttAlarmIsFixedDelay()
+    {
+        var cfg = new ProtocolConfig();
+        cfg.Validate();
+        Assert.Equal(1.18, cfg.BbrStartupOvershootCapRatio);
+        Assert.Equal(10.0, cfg.BbrRttAlarmMinMs);
+    }
+
+    [Fact]
+    public void Bbr_HighRttStartupStaysWithinBoundedOvershoot()
+    {
+        var cfg = BbrConfig();
+        cfg.Validate();
+        var c = Assert.IsType<BbrRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0; double maxPace = 0;
+        for (int i = 0; i < 240; i++)
+        {
+            FeedBbrStep(c, cfg, ref now, ref packets, 100e6, 200_000);
+            maxPace = Math.Max(maxPace, c.PacingRateBps);
+        }
+        Assert.InRange(maxPace, 100e6, 121e6);
+        Assert.InRange(c.DeliveredRateMaxBps, 70e6, 115e6);
+        Assert.NotEqual(RateControlState.Startup, c.State);
+        Assert.True(c.PacingRateBps >= 70e6, $"pacing collapsed: {c.PacingRateBps / 1e6:F1} Mbps");
+    }
+
+    [Fact]
+    public void Bbr_HighBaseRttTracksSmallQueueDelayWithoutScalingAlarmByRtt()
+    {
+        var cfg = BbrConfig();
+        cfg.Validate();
+        var c = Assert.IsType<BbrRateController>(RateControllerFactory.Create(cfg));
+        long now = 0; double packets = 0;
+        for (int i = 0; i < 160; i++) FeedBbrStep(c, cfg, ref now, ref packets, 100e6, 200_000);
+        long eventsBefore = c.CongestionEvents;
+        for (int i = 0; i < 40; i++) FeedBbrStep(c, cfg, ref now, ref packets, 100e6, 215_000);
+        Assert.True(c.CongestionEvents > eventsBefore, "a 15 ms standing queue over a 200 ms base RTT must trip the fixed-delay alarm");
+        Assert.True(c.PacingRateBps >= 50e6, $"pacing collapsed: {c.PacingRateBps / 1e6:F1} Mbps");
+    }
+
+    [Fact]
     public async Task WeakNetBench_RunsManagedAndAutoBatchConfigurations()
     {
         string dir = Path.Combine(Path.GetTempPath(), "lingran-weaknet-tests", Guid.NewGuid().ToString("N"));

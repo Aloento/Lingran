@@ -279,6 +279,8 @@ public sealed class StreamCoreExitSession : IClientHostDirectTcpExit, IClientHos
                 try
                 {
                     socket = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                    if (_options.SocketReceiveBufferBytes > 0) socket.ReceiveBufferSize = _options.SocketReceiveBufferBytes;
+                    if (_options.SocketSendBufferBytes > 0) socket.SendBufferSize = _options.SocketSendBufferBytes;
                     socket.Bind(new IPEndPoint(
                         address.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
                     socket.Connect(new IPEndPoint(address, _endpoint.Port));

@@ -320,7 +320,11 @@ internal sealed class BbrRateController : IRateController
         // Smoothed RTT is intentionally used here: report timers add up to a timer tick of ACK-delay jitter to
         // individual samples (about 15 ms on Windows), which must not be mistaken for a queued bottleneck.
         if (_minSrttUs == long.MaxValue) return false;
-        long threshold = Math.Max(_rttAlarmMinUs, (long)(_minSrttUs * _cfg.RttAlarmFraction));
+        // Bound the queueing-delay alarm to a fixed small delay instead of scaling it with propagation RTT. Scaling
+        // by 25% of RTT made a shallow 1 MiB queue invisible until it was almost full at 120-200 ms RTT, so Startup
+        // dropped packets before the first RTT alarm. SRTT smoothing (and the configurable minimum) still filter
+        // report-timer jitter, while the alarm now trips at the same queue depth at every RTT.
+        long threshold = _rttAlarmMinUs;
         return _srttUs > _minSrttUs + threshold;
     }
 

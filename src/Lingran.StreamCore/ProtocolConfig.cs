@@ -15,7 +15,7 @@ public sealed class ProtocolConfig
     /// <summary>Upper bound on random-loss delivery-rate compensation in the BBR-style controller.</summary>
     public double BbrMaxLossFactor { get; init; } = 2.5;
     /// <summary>Startup overdrive cap relative to measured delivered rate times loss compensation.</summary>
-    public double BbrStartupOvershootCapRatio { get; init; } = 1.25;
+    public double BbrStartupOvershootCapRatio { get; init; } = 1.18;
     /// <summary>Loss EWMA increase above the slow random-loss baseline that is treated as queue overflow.</summary>
     public double BbrLossSpikeFraction { get; init; } = 0.08;
     /// <summary>Steady-state pacing margin below the estimated delivered rate for the BBR-style controller.</summary>
