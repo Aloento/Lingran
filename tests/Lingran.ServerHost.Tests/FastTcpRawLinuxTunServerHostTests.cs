@@ -158,9 +158,14 @@ public sealed class FastTcpRawLinuxTunServerHostTests
         if (!string.Equals(Environment.GetEnvironmentVariable("LINGRAN_RAW_TUN_A1"), "1", StringComparison.Ordinal)) return;
         Assert.True(OperatingSystem.IsLinux(), "LINGRAN_RAW_TUN_A1=1 requires Linux.");
         Assert.True(geteuid() == 0, "LINGRAN_RAW_TUN_A1=1 requires root (CAP_NET_ADMIN) inside an isolated network namespace.");
-        string? selfNetNs = File.ResolveLinkTarget("/proc/self/ns/net", returnFinalTarget: false)?.LinkTarget;
-        string? initNetNs = File.ResolveLinkTarget("/proc/1/ns/net", returnFinalTarget: false)?.LinkTarget;
-        Assert.False(string.IsNullOrEmpty(selfNetNs) || string.IsNullOrEmpty(initNetNs));
+        CommandResult selfNamespace = await RunCommandAsync("readlink", "/proc/self/ns/net");
+        CommandResult initNamespace = await RunCommandAsync("readlink", "/proc/1/ns/net");
+        Assert.Equal(0, selfNamespace.ExitCode);
+        Assert.Equal(0, initNamespace.ExitCode);
+        string selfNetNs = selfNamespace.Output.Trim();
+        string initNetNs = initNamespace.Output.Trim();
+        Assert.NotEmpty(selfNetNs);
+        Assert.NotEmpty(initNetNs);
         Assert.NotEqual(initNetNs, selfNetNs);
 
         string suffix = Guid.NewGuid().ToString("N")[..6];
