@@ -39,13 +39,15 @@ internal static class StaticChecks
             new { magicAscii = lrud, magicHex = NetworkProbes.Hex(UdpAssociationProtocol.DatagramMagic), headerBytes = UdpAssociationProtocol.DatagramHeaderLength, authTagBytes = UdpAssociationProtocol.AuthenticationTagBytes, insideTls = false },
             ["src/Lingran.Exit/UdpAssociationProtocol.cs:100-110", "src/Lingran.Exit/UdpAssociationProtocol.cs:379-380", "src/Lingran.ServerHost/StreamCoreServerHost.cs:366", "src/Lingran.ServerHost/StreamCoreUdpAssociationServer.cs:276-287"]);
 
-        recorder.Observe(
-            "STAT-04", "TLS-TCP", "TCP", "static",
-            "Current baseline TLS-TCP configured ALPN constant",
-            "Record current dedicated-port ALPN; target contract aligns cover and tunnel ALPN negotiation",
-            "Current TlsTcpProtocol.Alpn=" + TlsTcpProtocol.Alpn,
-            new { alpn = TlsTcpProtocol.Alpn },
-            ["src/Lingran.TlsTcp/TlsTcpProtocol.cs:22-31"]);
+        IReadOnlyList<string> coverParityAlpn = TlsTcpProtocol.CoverParityApplicationProtocols;
+        bool alpnContract = TlsTcpProtocol.Alpn == "h2" && coverParityAlpn.Count == 2 && coverParityAlpn[0] == "h2" && coverParityAlpn[1] == "http/1.1";
+        recorder.Gate(
+            "STAT-04", "TLS-TCP", "TCP", "static", "security",
+            "TLS-TCP exposes the current ALPN contract h2 plus http/1.1 cover parity list",
+            "Alpn=h2; CoverParityApplicationProtocols=[h2, http/1.1]", alpnContract,
+            "Alpn=" + TlsTcpProtocol.Alpn + "; CoverParityApplicationProtocols=" + string.Join(",", coverParityAlpn),
+            new { alpn = TlsTcpProtocol.Alpn, coverParityAlpn },
+            ["src/Lingran.TlsTcp/TlsTcpProtocol.cs:24-39"]);
 
         string lfdg = Encoding.ASCII.GetString(FastTcpDatagramProtocol.Magic);
         byte[] samplePayload = new byte[100];

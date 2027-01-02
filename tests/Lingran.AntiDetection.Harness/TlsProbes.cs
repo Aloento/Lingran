@@ -86,6 +86,7 @@ internal sealed class TlsHarness : IAsyncDisposable
                 IdleTimeout = TimeSpan.FromSeconds(60),
                 CertificateProvider = _ => ValueTask.FromResult(pki.CreateServerCertificate()),
                 StreamFactory = PortableTlsTcpStreamFactory.Instance,
+                CoverFallback = new TlsTcpCoverFallback(IPAddress.Loopback.ToString(), cover.BoundPort, TestPki.Host),
             }, tokens, authorizer, connector);
             await tunnel.StartAsync(cancellationToken).ConfigureAwait(false);
             var harness = new TlsHarness(pki, cover, tunnel, tokens, issued, authorizer, connector, fallback);
@@ -144,6 +145,21 @@ internal static class TlsProbes
         using var cts = new CancellationTokenSource(milliseconds);
         return await NetworkProbes.ReadUpToAsync(stream, maximumBytes, cts.Token).ConfigureAwait(false);
     }
+
+    private static byte[] CurrentCarrierPreamble()
+    {
+        byte[] preamble = new byte[24];
+        "LTB1"u8.CopyTo(preamble);
+        preamble[4] = 1;
+        preamble[5] = 0;
+        preamble[6] = 1;
+        preamble[7] = 0;
+        RandomNumberGenerator.Fill(preamble.AsSpan(8, 16));
+        return preamble;
+    }
+
+    private static byte[] AdmissionFrame(string token)
+        => [.. CurrentCarrierPreamble(), .. StreamCoreTlsAdmission.EncodeRequest(token)];
 
     internal static async Task<ProbeStream> ConnectCoverAsync(TlsHarness harness, string alpn, int timeoutMs = 5000)
     {
@@ -446,69 +462,85 @@ internal static class TlsProbes
             });
 
         await CheckAsync(recorder, "SEC-TCP-03", "TLS-TCP", "TCP", "negative-control", "security",
-            "TLS 1.3 client offering ALPN http/1.1 is rejected before admission",
-            "Handshake fails; zero accepted sessions; zero exit calls",
-            ["src/Lingran.TlsTcp/TlsTcpProtocol.cs:24-28", "src/Lingran.TlsTcp.Portable/PortableTlsTcpStreamFactory.cs:71-84"], async () =>
+            "TLS 1.3 client offering ALPN http/1.1 with a plain HTTP request is served by the real cover through fallback without admission",
+            "Handshake succeeds with http/1.1; HTTP response received; zero accepted sessions/flows and zero exit calls",
+            ["src/Lingran.TlsTcp/TlsTcpProtocol.cs:24-39", "src/Lingran.TlsTcp/TlsTcpServer.cs:230-293"], async () =>
             {
                 TlsTcpServerStats before = harness.Tunnel.GetStats();
                 int authorizerBefore = harness.Authorizer.Calls;
                 int connectorBefore = harness.Connector.Calls;
-                bool failed = false;
+                bool handshakeSucceeded = false;
                 string error = "none";
+                string alpn = string.Empty;
+                int responseBytes = 0;
+                string responsePrefix = string.Empty;
                 try
                 {
                     await using ProbeStream stream = await ConnectTunnelAsync(harness, "http/1.1", 3000).ConfigureAwait(false);
+                    handshakeSucceeded = true;
+                    alpn = stream.Alpn;
+                    byte[] request = Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nHost: cover.example\r\nConnection: close\r\n\r\n");
+                    await stream.Stream.WriteAsync(request, cancellationToken).ConfigureAwait(false);
+                    await stream.Stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                    ReadOutcome read = await ReadForAsync(stream.Stream, 4096, 3000).ConfigureAwait(false);
+                    responseBytes = read.Bytes.Length;
+                    responsePrefix = Encoding.ASCII.GetString(read.Bytes, 0, Math.Min(read.Bytes.Length, 64)).Replace("\r", "\\r", StringComparison.Ordinal).Replace("\n", "\\n", StringComparison.Ordinal);
                 }
-                catch (Exception exception) when (exception is not OutOfMemoryException) { failed = true; error = exception.GetType().Name; }
-                await WaitUntilAsync(() => harness.Tunnel.GetStats().HandshakeFailures > before.HandshakeFailures).ConfigureAwait(false);
+                catch (Exception exception) when (exception is not OutOfMemoryException) { error = exception.GetType().Name; }
+                await WaitUntilAsync(() => harness.Tunnel.GetStats().CoverFallbacks > before.CoverFallbacks).ConfigureAwait(false);
                 Dictionary<string, long> delta = StatsDelta(before, harness.Tunnel.GetStats());
-                bool passed = failed && delta["acceptedSessions"] == 0 && harness.Authorizer.Calls == authorizerBefore && harness.Connector.Calls == connectorBefore;
-                return (passed, "handshakeFailed=" + failed + " (" + error + "); acceptedDelta=" + delta["acceptedSessions"], new { failed, error, statsDelta = delta }, null);
+                bool httpServed = responsePrefix.StartsWith("HTTP/1.1 200", StringComparison.Ordinal);
+                bool passed = handshakeSucceeded && alpn == "http/1.1" && httpServed && delta["acceptedSessions"] == 0 && delta["flowsOpened"] == 0
+                    && harness.Authorizer.Calls == authorizerBefore && harness.Connector.Calls == connectorBefore;
+                return (passed, "handshakeSucceeded=" + handshakeSucceeded + "; alpn=" + alpn + "; responseBytes=" + responseBytes + "; http200=" + httpServed + "; coverFallbacksDelta=" + (harness.Tunnel.GetStats().CoverFallbacks - before.CoverFallbacks) + "; acceptedDelta=" + delta["acceptedSessions"],
+                    new { handshakeSucceeded, alpn, responseBytes, responsePrefix, error, statsDelta = delta, coverFallbacks = harness.Tunnel.GetStats().CoverFallbacks }, null);
             });
 
         await CheckAsync(recorder, "SEC-TCP-04", "TLS-TCP", "TCP", "negative-control", "security",
-            "Canonical wrong bearer after TLS receives exactly one 0x01 rejection byte then close",
-            "One reject byte; no further bytes; admission failure counted; no accepted session",
-            ["src/Lingran.StreamCore.Security/StreamCoreTlsAdmission.cs:34-38", "tests/Lingran.TlsTcp.Tests/TlsTcpActiveProbeTests.cs:171-206"], async () =>
+            "Wrong bearer after TLS with the current carrier preamble gets no tunnel acceptance or reject oracle; bytes are routed to the cover fallback",
+            "No 0x01 reject oracle or 0x00 accept; admission failure counted; zero accepted sessions/flows; zero exit calls",
+            ["src/Lingran.TlsTcp/TlsTcpServer.cs:270-293", "tests/Lingran.TlsTcp.Tests/TlsTcpActiveProbeTests.cs:174-206"], async () =>
             {
                 TlsTcpServerStats before = harness.Tunnel.GetStats();
                 int authorizerBefore = harness.Authorizer.Calls;
                 int connectorBefore = harness.Connector.Calls;
                 await using ProbeStream tunnel = await ConnectTunnelAsync(harness, "h2").ConfigureAwait(false);
-                await tunnel.Stream.WriteAsync(StreamCoreTlsAdmission.EncodeRequest(new string('A', 43)), cancellationToken).ConfigureAwait(false);
+                await tunnel.Stream.WriteAsync(AdmissionFrame(new string('A', 43)), cancellationToken).ConfigureAwait(false);
                 await tunnel.Stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                ReadOutcome first = await ReadForAsync(tunnel.Stream, 8, 1500).ConfigureAwait(false);
-                ReadOutcome second = await ReadForAsync(tunnel.Stream, 8, 1000).ConfigureAwait(false);
+                ReadOutcome first = await ReadForAsync(tunnel.Stream, 64, 2000).ConfigureAwait(false);
+                ReadOutcome second = await ReadForAsync(tunnel.Stream, 64, 1000).ConfigureAwait(false);
                 await WaitUntilAsync(() => harness.Tunnel.GetStats().AdmissionFailures > before.AdmissionFailures).ConfigureAwait(false);
                 Dictionary<string, long> delta = StatsDelta(before, harness.Tunnel.GetStats());
-                bool passed = first.Bytes.Length == 1 && first.Bytes[0] == 1 && second.Bytes.Length == 0
-                    && delta["acceptedSessions"] == 0 && delta["admissionFailures"] >= 1
+                bool rejectOracle = (first.Bytes.Length == 1 && first.Bytes[0] == 1) || (second.Bytes.Length == 1 && second.Bytes[0] == 1);
+                bool acceptByte = first.Bytes.Length == 1 && first.Bytes[0] == 0;
+                bool passed = !rejectOracle && !acceptByte && delta["acceptedSessions"] == 0 && delta["admissionFailures"] >= 1
                     && harness.Authorizer.Calls == authorizerBefore && harness.Connector.Calls == connectorBefore;
-                return (passed, "first=" + NetworkProbes.Hex(first.Bytes) + " secondBytes=" + second.Bytes.Length + " eof=" + second.Eof + "; admissionFailuresDelta=" + delta["admissionFailures"],
-                    new { first = new { bytes = first.Bytes.Length, hex = NetworkProbes.Hex(first.Bytes), first.Eof, first.TimedOut, first.ErrorType }, second = new { bytes = second.Bytes.Length, second.Eof, second.TimedOut, second.ErrorType }, statsDelta = delta }, null);
+                return (passed, "first=" + NetworkProbes.Hex(first.Bytes) + " secondBytes=" + second.Bytes.Length + " eof=" + second.Eof + "; rejectOracle=" + rejectOracle + "; admissionFailuresDelta=" + delta["admissionFailures"],
+                    new { first = new { bytes = first.Bytes.Length, hex = NetworkProbes.Hex(first.Bytes), first.Eof, first.TimedOut, first.ErrorType }, second = new { bytes = second.Bytes.Length, hex = NetworkProbes.Hex(second.Bytes), second.Eof, second.TimedOut, second.ErrorType }, statsDelta = delta, coverFallbacks = harness.Tunnel.GetStats().CoverFallbacks }, null);
             });
 
         await CheckAsync(recorder, "SEC-TCP-05", "TLS-TCP", "TCP", "negative-control", "security",
-            "Malformed admission frame after TLS gets zero reply bytes and fails closed",
-            "No acceptance/rejection byte; admission failure counted; zero accepted sessions",
-            ["tests/Lingran.TlsTcp.Tests/TlsTcpActiveProbeTests.cs:171-206", "src/Lingran.StreamCore.Security/StreamCoreTlsAdmission.cs:84-130"], async () =>
+            "Malformed admission frame after the current carrier preamble gets no acceptance or reject oracle and creates no session",
+            "No 0x00/0x01 tunnel byte; admission failure counted; zero accepted sessions/flows",
+            ["src/Lingran.TlsTcp/TlsTcpServer.cs:270-293", "src/Lingran.StreamCore.Security/StreamCoreTlsAdmission.cs:84-130"], async () =>
             {
                 TlsTcpServerStats before = harness.Tunnel.GetStats();
                 await using ProbeStream tunnel = await ConnectTunnelAsync(harness, "h2").ConfigureAwait(false);
-                byte[] malformed = [0x4e, 0x4f, 0x50, 0x45, 0x01, 0x00, 0x00, 0x01, 0x41];
+                byte[] malformed = [.. CurrentCarrierPreamble(), 0x4e, 0x4f, 0x50, 0x45, 0x01, 0x00, 0x00, 0x01, 0x41];
                 await tunnel.Stream.WriteAsync(malformed, cancellationToken).ConfigureAwait(false);
                 await tunnel.Stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                ReadOutcome read = await ReadForAsync(tunnel.Stream, 8, 1500).ConfigureAwait(false);
+                ReadOutcome read = await ReadForAsync(tunnel.Stream, 64, 2000).ConfigureAwait(false);
                 await WaitUntilAsync(() => harness.Tunnel.GetStats().AdmissionFailures > before.AdmissionFailures).ConfigureAwait(false);
                 Dictionary<string, long> delta = StatsDelta(before, harness.Tunnel.GetStats());
-                bool passed = read.Bytes.Length == 0 && delta["acceptedSessions"] == 0 && delta["admissionFailures"] >= 1;
-                return (passed, "replyBytes=" + read.Bytes.Length + "; eof=" + read.Eof + "; admissionFailuresDelta=" + delta["admissionFailures"], new { read = new { bytes = read.Bytes.Length, hex = NetworkProbes.Hex(read.Bytes), read.Eof, read.TimedOut, read.ErrorType }, statsDelta = delta }, null);
+                bool tunnelOracle = read.Bytes.Length == 1 && (read.Bytes[0] == 0 || read.Bytes[0] == 1);
+                bool passed = !tunnelOracle && delta["acceptedSessions"] == 0 && delta["admissionFailures"] >= 1;
+                return (passed, "replyBytes=" + read.Bytes.Length + "; tunnelOracle=" + tunnelOracle + "; eof=" + read.Eof + "; admissionFailuresDelta=" + delta["admissionFailures"], new { read = new { bytes = read.Bytes.Length, hex = NetworkProbes.Hex(read.Bytes), read.Eof, read.TimedOut, read.ErrorType }, statsDelta = delta, coverFallbacks = harness.Tunnel.GetStats().CoverFallbacks }, null);
             });
 
         await CheckAsync(recorder, "SEC-TCP-06", "TLS-TCP", "TCP", "negative-control", "security",
-            "Arbitrary garbage after TLS handshake gets no acceptance byte and no session",
-            "Zero reply bytes; zero accepted sessions/flows; zero exit calls",
-            ["src/Lingran.TlsTcp/TlsTcpServer.cs:249-273"], async () =>
+            "Arbitrary garbage after TLS handshake is handled as unauthenticated cover input, not as tunnel admission",
+            "No 0x00/0x01 tunnel oracle; zero accepted sessions/flows; zero exit calls",
+            ["src/Lingran.TlsTcp/TlsTcpServer.cs:249-293"], async () =>
             {
                 TlsTcpServerStats before = harness.Tunnel.GetStats();
                 int authorizerBefore = harness.Authorizer.Calls;
@@ -518,23 +550,24 @@ internal static class TlsProbes
                 RandomNumberGenerator.Fill(garbage);
                 await tunnel.Stream.WriteAsync(garbage, cancellationToken).ConfigureAwait(false);
                 await tunnel.Stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                ReadOutcome read = await ReadForAsync(tunnel.Stream, 16, 1500).ConfigureAwait(false);
+                ReadOutcome read = await ReadForAsync(tunnel.Stream, 64, 2000).ConfigureAwait(false);
                 TlsTcpServerStats after = harness.Tunnel.GetStats();
                 Dictionary<string, long> delta = StatsDelta(before, after);
-                bool passed = read.Bytes.Length == 0 && delta["acceptedSessions"] == 0 && delta["flowsOpened"] == 0
+                bool tunnelOracle = read.Bytes.Length == 1 && (read.Bytes[0] == 0 || read.Bytes[0] == 1);
+                bool passed = !tunnelOracle && delta["acceptedSessions"] == 0 && delta["flowsOpened"] == 0
                     && harness.Authorizer.Calls == authorizerBefore && harness.Connector.Calls == connectorBefore;
                 return (passed, "replyBytes=" + read.Bytes.Length + "; eof=" + read.Eof + "; acceptedDelta=" + delta["acceptedSessions"], new { read = new { bytes = read.Bytes.Length, hex = NetworkProbes.Hex(read.Bytes), read.Eof, read.TimedOut, read.ErrorType }, statsDelta = delta }, null);
             });
 
         await CheckAsync(recorder, "SEC-TCP-07", "TLS-TCP", "TCP", "negative-control", "security",
-            "Eight concurrent post-TLS wrong-bearer probes are each rejected without creating sessions",
-            "All eight receive exactly one 0x01 byte; zero accepted sessions/flows; zero exit calls",
-            ["src/Lingran.TlsTcp/TlsTcpServer.cs:130-153", "src/Lingran.TlsTcp/TlsTcpServerOptions.cs:20-29"], async () =>
+            "Eight concurrent post-TLS wrong-bearer probes with the current preamble create no sessions or flows and expose no one-byte reject oracle",
+            "No 0x01 reject byte on any probe; zero accepted sessions/flows; zero exit calls",
+            ["src/Lingran.TlsTcp/TlsTcpServer.cs:130-293", "src/Lingran.TlsTcp/TlsTcpServerOptions.cs:20-29"], async () =>
             {
                 TlsTcpServerStats before = harness.Tunnel.GetStats();
                 int authorizerBefore = harness.Authorizer.Calls;
                 int connectorBefore = harness.Connector.Calls;
-                byte[] wrong = StreamCoreTlsAdmission.EncodeRequest(new string('A', 43));
+                byte[] wrong = AdmissionFrame(new string('A', 43));
                 int rejections = 0;
                 var errors = new List<string>();
                 Task[] tasks = Enumerable.Range(0, 8).Select(async _ =>
@@ -544,9 +577,10 @@ internal static class TlsProbes
                         await using ProbeStream tunnel = await ConnectTunnelAsync(harness, "h2").ConfigureAwait(false);
                         await tunnel.Stream.WriteAsync(wrong, cancellationToken).ConfigureAwait(false);
                         await tunnel.Stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                        ReadOutcome read = await ReadForAsync(tunnel.Stream, 4, 1500).ConfigureAwait(false);
-                        if (read.Bytes.Length == 1 && read.Bytes[0] == 1) Interlocked.Increment(ref rejections);
-                        else lock (errors) errors.Add("bytes=" + read.Bytes.Length);
+                        ReadOutcome read = await ReadForAsync(tunnel.Stream, 64, 2000).ConfigureAwait(false);
+                        if (read.Bytes.Length == 1 && read.Bytes[0] == 1) lock (errors) errors.Add("reject-oracle");
+                        else if (read.Bytes.Length == 1 && read.Bytes[0] == 0) lock (errors) errors.Add("accept-oracle");
+                        else Interlocked.Increment(ref rejections);
                     }
                     catch (Exception exception) when (exception is not OutOfMemoryException)
                     {
@@ -558,19 +592,19 @@ internal static class TlsProbes
                 Dictionary<string, long> delta = StatsDelta(before, harness.Tunnel.GetStats());
                 bool passed = rejections == 8 && delta["acceptedSessions"] == 0 && delta["flowsOpened"] == 0
                     && harness.Authorizer.Calls == authorizerBefore && harness.Connector.Calls == connectorBefore;
-                return (passed, "rejections=" + rejections + "/8; errors=" + errors.Count + "; acceptedDelta=" + delta["acceptedSessions"] + "; admissionFailuresDelta=" + delta["admissionFailures"],
-                    new { probes = 8, rejections, errors, statsDelta = delta }, null);
+                return (passed, "noOracleProbes=" + rejections + "/8; errors=" + errors.Count + "; acceptedDelta=" + delta["acceptedSessions"] + "; admissionFailuresDelta=" + delta["admissionFailures"],
+                    new { probes = 8, noOracleProbes = rejections, errors, statsDelta = delta, coverFallbacks = harness.Tunnel.GetStats().CoverFallbacks }, null);
             });
 
         await CheckAsync(recorder, "SEC-TCP-08", "TLS-TCP", "TCP", "negative-control", "security",
-            "Valid bearer is accepted once with 0x00 and replaying the admission frame inside the mux closes without a flow",
+            "Valid bearer with the current preamble is accepted once with 0x00 and replaying the admission frame inside the mux closes without a flow",
             "First frame accepted (0x00); replay gets no further bytes; protocol violation counted; zero flows/exit calls",
             ["tests/Lingran.TlsTcp.Tests/TlsTcpActiveProbeTests.cs:208-234", "src/Lingran.StreamCore.Security/StreamCoreTlsAdmission.cs:34-38"], async () =>
             {
                 TlsTcpServerStats before = harness.Tunnel.GetStats();
                 int authorizerBefore = harness.Authorizer.Calls;
                 int connectorBefore = harness.Connector.Calls;
-                byte[] valid = StreamCoreTlsAdmission.EncodeRequest(harness.ValidToken);
+                byte[] valid = AdmissionFrame(harness.ValidToken);
                 await using ProbeStream tunnel = await ConnectTunnelAsync(harness, "h2").ConfigureAwait(false);
                 await tunnel.Stream.WriteAsync(valid, cancellationToken).ConfigureAwait(false);
                 await tunnel.Stream.FlushAsync(cancellationToken).ConfigureAwait(false);
