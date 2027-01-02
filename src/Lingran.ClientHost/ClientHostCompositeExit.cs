@@ -32,6 +32,10 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
         public long AttemptCount;
         /// <summary>True once a FastTCP bootstrap context has been successfully delivered to a started exit of this tier.</summary>
         public bool FastTcpConfigured;
+        /// <summary>Quality-recovery cooldown; zero unless the tier was demoted for measured quality degradation.</summary>
+        public TimeSpan QualityBackoff;
+        /// <summary>True while this tier is the active tier after a quality demotion and is being re-evaluated.</summary>
+        public bool QualityTrial;
     }
 
     private readonly string _nodeId;
@@ -53,9 +57,12 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
     private int _disposed;
     private int _supervisorStarted;
     private long _failoverCount;
+    private long _qualityFailoverCount;
+    private string? _qualityLastReason;
     private string _lastCode = "idle";
     private Task? _maintenanceTask;
     private ClientHostFastTcpBootstrapContext? _fastTcpContext;
+    private readonly ClientHostQualityMonitor? _qualityMonitor;
 
     /// <summary>Creates the legacy two-tier composite (primary then fallback) for one node.</summary>
     public ClientHostCompositeExit(
@@ -84,6 +91,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
         options.Validate();
         _nodeId = nodeId;
         _options = options;
+        _qualityMonitor = options.Quality is null ? null : new ClientHostQualityMonitor(options.Quality);
         _tiers = new TierRuntime[tierFactories.Count];
         for (int index = 0; index < tierFactories.Count; index++)
         {
@@ -158,6 +166,15 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
                 attempts[index] = _tiers[index].AttemptCount;
                 if (index > 0) fallbackAttempts += _tiers[index].AttemptCount;
             }
+            ClientHostQualityMetrics? metrics = _qualityMonitor?.Metrics;
+            string qualityState = "disabled";
+            if (_qualityMonitor is not null)
+            {
+                if (Volatile.Read(ref _closing) != 0) qualityState = "inactive";
+                else if (_activeTier < 0) qualityState = "fail_closed";
+                else if (_tiers[_activeTier].QualityTrial) qualityState = "trial";
+                else qualityState = _qualityMonitor.HasFreshTelemetry ? "steady" : "waiting_for_telemetry";
+            }
             return new ClientHostCompositeSnapshot(
                 _nodeId,
                 (ClientRuntimeState)_effectiveState,
@@ -175,6 +192,15 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
                 ActiveTier = _activeTier,
                 TierStates = states,
                 TierAttemptCounts = attempts,
+                QualityMonitoringEnabled = _qualityMonitor is not null,
+                QualityState = qualityState,
+                QualityLossEwma = metrics?.LossEwma,
+                QualityDeliveryMbps = metrics?.DeliveryMbps,
+                QualityGoodputMbps = metrics?.GoodputMbps,
+                QualityDegradedWindows = _qualityMonitor?.ConsecutiveDegradedWindows ?? 0,
+                QualityHealthyWindows = _qualityMonitor?.ConsecutiveHealthyWindows ?? 0,
+                QualityFailoverCount = _qualityFailoverCount,
+                QualityLastReason = _qualityLastReason,
             };
         }
     }
@@ -224,7 +250,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
                         TierRuntime tier = _tiers[index];
                         tier.Faulted = result.Faulted;
                         if (index == _tiers.Length - 1) tier.Delay = NextDelay(tier.Delay);
-                        tier.NextAttemptAt = Now() + tier.Delay;
+                        tier.NextAttemptAt = RetryAt(Now(), tier);
                         _lastCode = result.Code;
                     }
                 }
@@ -344,11 +370,18 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
         _activeTier = tier;
         _activeCarrier = (int)exit.CarrierKind;
         _effectiveState = (int)ClientRuntimeState.Connected;
-        _tiers[tier].Exit = exit;
-        _tiers[tier].Faulted = false;
-        _tiers[tier].Delay = _options.InitialProbeDelay;
-        _tiers[tier].NextAttemptAt = null;
-        _lastCode = tier == 0 ? "primary_active" : (tier == _tiers.Length - 1 ? "fallback_active" : "secondary_active");
+        TierRuntime runtime = _tiers[tier];
+        runtime.Exit = exit;
+        runtime.Faulted = false;
+        runtime.Delay = _options.InitialProbeDelay;
+        runtime.NextAttemptAt = null;
+        // A tier carrying a quality-recovery cooldown is only on probation after it becomes active again:
+        // its quality must stay healthy for the configured consecutive windows before the cooldown is cleared.
+        runtime.QualityTrial = runtime.QualityBackoff > TimeSpan.Zero;
+        _lastCode = runtime.QualityTrial
+            ? TierName(tier) + "_quality_trial"
+            : (tier == 0 ? "primary_active" : (tier == _tiers.Length - 1 ? "fallback_active" : "secondary_active"));
+        _qualityMonitor?.Reset();
     }
 
     private void FinalizeStateLocked()
@@ -403,6 +436,10 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
         int lostTier = -1;
         ClientCarrierKind? lostKind = null;
         int activatedTier = -1;
+        int qualityDemotedTier = -1;
+        ClientCarrierKind? qualityDemotedKind = null;
+        string? qualityReason = null;
+        int qualityRecoveredTier = -1;
         lock (_sync)
         {
             if (Volatile.Read(ref _closing) != 0) return;
@@ -415,11 +452,13 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
                     lostTier = _activeTier;
                     lostKind = active?.CarrierKind ?? tier.Exit?.CarrierKind;
                     if (tier.Exit is not null) { _retired.Add(tier.Exit); tier.Exit = null; }
+                    tier.QualityTrial = false;
                     _activeExit = null;
                     _activeTier = -1;
                     _failoverCount++;
                     _lastCode = TierName(lostTier) + "_lost";
-                    tier.NextAttemptAt = now + tier.Delay;
+                    tier.NextAttemptAt = RetryAt(now, tier);
+                    _qualityMonitor?.Reset();
                     for (int lower = lostTier + 1; lower < _tiers.Length; lower++)
                         _tiers[lower].NextAttemptAt = now;
                 }
@@ -437,10 +476,77 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
                     }
                 }
             }
+            if (_activeTier >= 0 && _qualityMonitor is not null && _activeExit is { State: ClientRuntimeState.Connected } monitored)
+            {
+                ClientHostQualityVerdict verdict = ClientHostQualityVerdict.None;
+                try
+                {
+                    if (monitored is IClientHostQualityTelemetry telemetry
+                        && telemetry.TryGetQualitySample(out ClientHostCarrierQualitySample sample))
+                        verdict = _qualityMonitor.OnSample(now, sample, _tiers[_activeTier].QualityTrial);
+                    else
+                        _qualityMonitor.OnTelemetryUnavailable();
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    // Telemetry is advisory: a broken source must never break data flow or trigger a switch.
+                    _qualityMonitor.OnTelemetryUnavailable();
+                    verdict = ClientHostQualityVerdict.None;
+                }
+                if (verdict == ClientHostQualityVerdict.Degrade)
+                {
+                    TierRuntime tier = _tiers[_activeTier];
+                    qualityDemotedTier = _activeTier;
+                    qualityDemotedKind = monitored.CarrierKind;
+                    if (tier.Exit is not null) { _retired.Add(tier.Exit); tier.Exit = null; }
+                    _activeExit = null;
+                    _activeTier = -1;
+                    _failoverCount++;
+                    _qualityFailoverCount++;
+                    bool failedTrial = tier.QualityTrial;
+                    tier.QualityTrial = false;
+                    tier.QualityBackoff = failedTrial
+                        ? NextQualityBackoff(tier.QualityBackoff > TimeSpan.Zero ? tier.QualityBackoff : _options.Quality!.InitialCooldown)
+                        : _options.Quality!.InitialCooldown;
+                    tier.NextAttemptAt = RetryAt(now, tier);
+                    qualityReason = TierName(qualityDemotedTier) + "_quality_degraded";
+                    _qualityLastReason = qualityReason;
+                    _lastCode = qualityReason;
+                    for (int lower = qualityDemotedTier + 1; lower < _tiers.Length; lower++)
+                        _tiers[lower].NextAttemptAt = now;
+                    _qualityMonitor.Reset();
+                }
+                else if (verdict == ClientHostQualityVerdict.Recover)
+                {
+                    qualityRecoveredTier = _activeTier;
+                    TierRuntime tier = _tiers[_activeTier];
+                    tier.QualityTrial = false;
+                    tier.QualityBackoff = TimeSpan.Zero;
+                    qualityReason = TierName(qualityRecoveredTier) + "_quality_recovered";
+                    _qualityLastReason = qualityReason;
+                    _lastCode = qualityReason;
+                }
+            }
             FinalizeStateLocked();
         }
         if (lostTier >= 0) Emit(TierName(lostTier) + "_lost", lostKind, TierName(lostTier) + "_lost");
         if (activatedTier >= 0) Emit("activated", _tiers[activatedTier].Exit?.CarrierKind, TierName(activatedTier) + "_active");
+        if (qualityDemotedTier >= 0)
+        {
+            Emit("quality_failover", qualityDemotedKind, qualityReason ?? TierName(qualityDemotedTier) + "_quality_degraded");
+            // Never keep dispatching new flows on a tier measured as degraded: try only the lower tiers.
+            // When none becomes healthy the composite fails closed (Unavailable/Faulted) without DIRECT.
+            for (int index = qualityDemotedTier + 1; index < _tiers.Length; index++)
+            {
+                bool better;
+                lock (_sync) better = _activeTier < 0 || index < _activeTier;
+                if (!better) break;
+                if (await AttemptTierAsync(index).ConfigureAwait(false)) break;
+            }
+        }
+        if (qualityRecoveredTier >= 0)
+            Emit("quality_recovered", _tiers[qualityRecoveredTier].Exit?.CarrierKind,
+                qualityReason ?? TierName(qualityRecoveredTier) + "_quality_recovered");
 
         List<int> due = [];
         lock (_sync)
@@ -472,6 +578,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
         try
         {
             TierRuntime tier;
+            bool existingTrial = false;
             lock (_sync)
             {
                 if (Volatile.Read(ref _closing) != 0 || Volatile.Read(ref _running) == 0) return false;
@@ -484,6 +591,7 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
                     {
                         ActivateLocked(tier.Exit, index);
                         FinalizeStateLocked();
+                        existingTrial = tier.QualityTrial;
                     }
                     else return false;
                 }
@@ -495,11 +603,13 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
             }
             if (tier.Exit is { State: ClientRuntimeState.Connected })
             {
-                Emit("switch_to_" + TierName(index), tier.Exit.CarrierKind, TierName(index) + "_recovered");
+                Emit("switch_to_" + TierName(index), tier.Exit.CarrierKind,
+                    existingTrial ? TierName(index) + "_quality_trial" : TierName(index) + "_recovered");
                 return true;
             }
             CarrierStartResult result = await StartCarrierAsync(tier.Factory, index, _options.AttemptTimeout, CancellationToken.None).ConfigureAwait(false);
             bool activated = false;
+            bool activatedTrial = false;
             IClientHostDirectTcpExit? discard = null;
             lock (_sync)
             {
@@ -518,21 +628,26 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
                     {
                         ActivateLocked(result.Exit, index);
                         activated = true;
+                        activatedTrial = tier.QualityTrial;
                     }
-                    _lastCode = activated ? TierName(index) + "_recovered" : TierName(index) + "_ready";
+                    _lastCode = activated
+                        ? (activatedTrial ? TierName(index) + "_quality_trial" : TierName(index) + "_recovered")
+                        : TierName(index) + "_ready";
                 }
                 else
                 {
                     tier.Faulted = result.Faulted;
                     tier.Delay = NextDelay(tier.Delay);
-                    tier.NextAttemptAt = Now() + tier.Delay;
+                    tier.NextAttemptAt = RetryAt(Now(), tier);
                     _lastCode = result.Code;
                 }
                 FinalizeStateLocked();
             }
             if (discard is not null) await SafeDisposeExitAsync(discard).ConfigureAwait(false);
             Emit(activated ? "switch_to_" + TierName(index) : "probe_failed", result.Kind,
-                activated ? TierName(index) + "_recovered" : result.Code);
+                activated
+                    ? (activatedTrial ? TierName(index) + "_quality_trial" : TierName(index) + "_recovered")
+                    : result.Code);
             return activated;
         }
         finally
@@ -569,11 +684,13 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
                 TierRuntime tier = _tiers[index];
                 if (tier.Exit is not null) _retired.Add(tier.Exit);
                 tier.Exit = null;
+                tier.QualityTrial = false;
                 _activeExit = null;
                 _activeTier = -1;
                 _failoverCount++;
                 _lastCode = code;
-                tier.NextAttemptAt = Now() + tier.Delay;
+                tier.NextAttemptAt = RetryAt(Now(), tier);
+                _qualityMonitor?.Reset();
                 for (int lower = index + 1; lower < _tiers.Length; lower++)
                     _tiers[lower].NextAttemptAt = Now();
                 lostTier = index;
@@ -736,6 +853,18 @@ public sealed class ClientHostCompositeExit : IClientHostDirectTcpExit, IClientH
     private string TierName(int index) => index == 0 ? "primary" : (index == _tiers.Length - 1 ? "fallback" : "secondary");
 
     private DateTimeOffset Now() => _options.TimeProvider.GetUtcNow();
+
+    /// <summary>Next retry time respecting both carrier-availability backoff and any quality-recovery cooldown.</summary>
+    private static DateTimeOffset RetryAt(DateTimeOffset now, TierRuntime tier)
+        => now + (tier.QualityBackoff > tier.Delay ? tier.QualityBackoff : tier.Delay);
+
+    private TimeSpan NextQualityBackoff(TimeSpan current)
+    {
+        ClientHostQualityPolicy policy = _options.Quality!;
+        double ticks = current.Ticks * policy.CooldownBackoffMultiplier;
+        if (double.IsNaN(ticks) || ticks >= policy.MaxCooldown.Ticks) return policy.MaxCooldown;
+        return TimeSpan.FromTicks(Math.Max(1, (long)ticks));
+    }
 
     private TimeSpan NextDelay(TimeSpan current)
     {

@@ -663,6 +663,18 @@ default or speed candidate.
                 RelayBufferSize = 256 * 1024,
                 RelaySocketBufferBytes = 128 * 1024,
             };
+            // Explicit opt-in only: an omitted qualityFallback block keeps composite options null and the
+            // historical state-only tier switching. The three-tier form keeps its StreamCore hint.
+            ClientHostCompositeExitOptions? twoTierCompositeOptions = configured.QualityFallback is { } twoTierQuality
+                ? new ClientHostCompositeExitOptions { Quality = ClientHostQualityPolicy.FromConfig(twoTierQuality) }
+                : null;
+            ClientHostCompositeExitOptions? threeTierCompositeOptions = configured.QualityFallback is { } threeTierQuality
+                ? new ClientHostCompositeExitOptions
+                {
+                    InitialCarrierKindHint = ClientCarrierKind.StreamCore,
+                    Quality = ClientHostQualityPolicy.FromConfig(threeTierQuality),
+                }
+                : null;
             ClientHostType host;
             // fastTcpFallback semantics: null = legacy raw-only (tcpFallback=false), true = explicit
             // three-tier StreamCoreV1 → FastTCP → T1, false = kill switch that skips the raw block and
@@ -690,7 +702,7 @@ default or speed candidate.
                     };
                     host = StreamCoreFastTcpTcpFallbackClientHostComposer.CreateHost(
                         plan, policy.Snapshot!, secrets, streamCoreOptions, fastTcpRaw, admissionKey, threeTierFallbackOptions,
-                        compositeOptions: null, hostOptions);
+                        compositeOptions: threeTierCompositeOptions, hostOptions);
                 }
                 else
                 {
@@ -708,7 +720,7 @@ default or speed candidate.
                     StreamFactory = PortableTlsTcpStreamFactory.CreateForCurrentPlatform(),
                 };
                 host = StreamCoreTcpFallbackClientHostComposer.CreateHost(
-                    plan, policy.Snapshot!, secrets, streamCoreOptions, fallbackOptions, compositeOptions: null, hostOptions);
+                    plan, policy.Snapshot!, secrets, streamCoreOptions, fallbackOptions, compositeOptions: twoTierCompositeOptions, hostOptions);
             }
             else
             {

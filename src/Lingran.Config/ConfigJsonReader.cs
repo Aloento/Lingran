@@ -1000,6 +1000,7 @@ internal static class ConfigJsonReader
         bool? tcpFallback = null;
         bool? fastTcpFallback = null;
         ClientFastTcpRawConfig? fastTcpRaw = null;
+        ClientQualityFallbackConfig? qualityFallback = null;
         foreach (var field in fields)
         {
             switch (field.Name)
@@ -1025,6 +1026,9 @@ internal static class ConfigJsonReader
                 case "fastTcpRaw":
                     fastTcpRaw = ReadClientFastTcpRaw(field.Value, field.Path, bag);
                     break;
+                case "qualityFallback":
+                    qualityFallback = ReadClientQualityFallback(field.Value, field.Path, bag);
+                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
@@ -1040,6 +1044,78 @@ internal static class ConfigJsonReader
             TcpFallback = tcpFallback,
             FastTcpFallback = fastTcpFallback,
             FastTcpRaw = fastTcpRaw,
+            QualityFallback = qualityFallback,
+        };
+    }
+
+    private static ClientQualityFallbackConfig? ReadClientQualityFallback(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+            return null;
+
+        int windowMs = 1000;
+        double lossThreshold = 0.10;
+        double minGoodputMbps = 2.0;
+        double minDeliveryMbps = 1.0;
+        double ewmaAlpha = 0.35;
+        int degradedWindows = 3;
+        int healthyWindows = 3;
+        int initialCooldownSeconds = 30;
+        double cooldownBackoffMultiplier = 2.0;
+        int maxCooldownSeconds = 300;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "windowMs":
+                    windowMs = ReadOptionalInt32(field, bag) ?? 1000;
+                    break;
+                case "lossThreshold":
+                    lossThreshold = ReadOptionalDouble(field, bag) ?? 0.10;
+                    break;
+                case "minGoodputMbps":
+                    minGoodputMbps = ReadOptionalDouble(field, bag) ?? 2.0;
+                    break;
+                case "minDeliveryMbps":
+                    minDeliveryMbps = ReadOptionalDouble(field, bag) ?? 1.0;
+                    break;
+                case "ewmaAlpha":
+                    ewmaAlpha = ReadOptionalDouble(field, bag) ?? 0.35;
+                    break;
+                case "degradedWindows":
+                    degradedWindows = ReadOptionalInt32(field, bag) ?? 3;
+                    break;
+                case "healthyWindows":
+                    healthyWindows = ReadOptionalInt32(field, bag) ?? 3;
+                    break;
+                case "initialCooldownSeconds":
+                    initialCooldownSeconds = ReadOptionalInt32(field, bag) ?? 30;
+                    break;
+                case "cooldownBackoffMultiplier":
+                    cooldownBackoffMultiplier = ReadOptionalDouble(field, bag) ?? 2.0;
+                    break;
+                case "maxCooldownSeconds":
+                    maxCooldownSeconds = ReadOptionalInt32(field, bag) ?? 300;
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new ClientQualityFallbackConfig
+        {
+            WindowMs = windowMs,
+            LossThreshold = lossThreshold,
+            MinGoodputMbps = minGoodputMbps,
+            MinDeliveryMbps = minDeliveryMbps,
+            EwmaAlpha = ewmaAlpha,
+            DegradedWindows = degradedWindows,
+            HealthyWindows = healthyWindows,
+            InitialCooldownSeconds = initialCooldownSeconds,
+            CooldownBackoffMultiplier = cooldownBackoffMultiplier,
+            MaxCooldownSeconds = maxCooldownSeconds,
         };
     }
 

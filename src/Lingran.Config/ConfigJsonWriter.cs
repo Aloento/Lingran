@@ -179,6 +179,24 @@ internal static class ConfigJsonWriter
         if (quicStream.FastTcpFallback is bool fastTcpFallback)
             writer.WriteBoolean("fastTcpFallback", fastTcpFallback);
         if (quicStream.FastTcpRaw is { } raw) WriteClientFastTcpRaw(writer, raw);
+        if (quicStream.QualityFallback is { } quality) WriteClientQualityFallback(writer, quality);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteClientQualityFallback(Utf8JsonWriter writer, ClientQualityFallbackConfig quality)
+    {
+        writer.WritePropertyName("qualityFallback");
+        writer.WriteStartObject();
+        writer.WriteNumber("windowMs", quality.WindowMs);
+        writer.WriteNumber("lossThreshold", quality.LossThreshold);
+        writer.WriteNumber("minGoodputMbps", quality.MinGoodputMbps);
+        writer.WriteNumber("minDeliveryMbps", quality.MinDeliveryMbps);
+        writer.WriteNumber("ewmaAlpha", quality.EwmaAlpha);
+        writer.WriteNumber("degradedWindows", quality.DegradedWindows);
+        writer.WriteNumber("healthyWindows", quality.HealthyWindows);
+        writer.WriteNumber("initialCooldownSeconds", quality.InitialCooldownSeconds);
+        writer.WriteNumber("cooldownBackoffMultiplier", quality.CooldownBackoffMultiplier);
+        writer.WriteNumber("maxCooldownSeconds", quality.MaxCooldownSeconds);
         writer.WriteEndObject();
     }
 

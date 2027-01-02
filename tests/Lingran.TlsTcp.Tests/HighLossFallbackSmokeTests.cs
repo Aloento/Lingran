@@ -7,10 +7,12 @@ using Lingran.Exit;
 namespace Lingran.TlsTcp.Tests;
 
 /// <summary>
-/// Smoke evidence for the explicit three-tier product composition under a modeled UDP quality collapse.
-/// The product composite has no packet-loss threshold monitor: StreamCore and FastTCP carriers report
-/// loss of service through ClientRuntimeState, so this test injects State=Unavailable at the modeled
-/// threshold crossing (a carrier-level failure injection, not real WAN shaping or a new production policy).
+/// Smoke evidence for the explicit three-tier composition under a modeled loss-of-service collapse.
+/// This test exercises the state-only switching path (the default, and also what happens when a carrier
+/// reports loss of service before any quality threshold is reached): it injects State=Unavailable at the
+/// modeled collapse point, which is a carrier-level failure injection, not real WAN shaping. The opt-in
+/// measured quality-trigger path (quicStream.qualityFallback) is covered by ClientHost.Tests
+/// ClientHostQualityFallbackCompositeTests with synthetic telemetry; no real packets are shaped here.
 /// It verifies UDP -> FastTCP raw -> T1 -> fail-closed ordering, new-flow-only selection and that already
 /// opened flows are never migrated or disposed by a tier switch.
 /// </summary>
@@ -69,9 +71,9 @@ public sealed class HighLossFallbackSmokeTests
         FakeEchoFlow primaryFlow = await OpenAsync();
         Record("initial_udp", "initial StreamCoreV1 carrier active", "primary", "ok");
 
-        // Model a UDP quality collapse crossing the configured supervisory threshold: the stream carrier
-        // reports Unavailable exactly as it does when its transport/session is lost. No loss-threshold
-        // measurement exists inside ClientHostCompositeExit itself; this injection stands in for that signal.
+        // Model a UDP loss of service: the stream carrier reports Unavailable exactly as it does when its
+        // transport/session is lost. Measured loss/goodput thresholds are an explicit opt-in quality policy
+        // (quicStream.qualityFallback); this injection covers the state-driven path without that opt-in.
         primary.State = ClientRuntimeState.Unavailable;
         primary.StartState = ClientRuntimeState.Unavailable;
         await WaitUntilAsync(() => composite.GetSnapshot().ActiveTier == 1, "FastTCP raw secondary after UDP quality collapse");
@@ -116,14 +118,15 @@ public sealed class HighLossFallbackSmokeTests
                 version = 1,
                 timestampUtc = DateTimeOffset.UtcNow.ToString("O"),
                 synthetic = true,
-                boundary = "Composite behavior smoke only. Carrier State=Unavailable is injected at a modeled loss-threshold crossing; no real network shaping or carrier loss measurement is performed here.",
-                productFinding = "ClientHostCompositeExit switches only when the active carrier reports a non-Connected ClientRuntimeState (loss of service). No packet-loss/quality threshold monitor or threshold configuration exists in the composite; high-loss StreamCore may remain Connected and keep receiving new flows until its own session fails. This is a product gap for quality-triggered fallback.",
+                boundary = "Composite behavior smoke only. Carrier State=Unavailable is injected at a modeled loss-of-service collapse; no real network shaping or carrier loss measurement is performed here. The opt-in measured quality path is covered by synthetic-telemetry tests in ClientHost.Tests.",
+                productFinding = "ClientHostCompositeExit keeps the default state-only switching (StreamCoreV1 -> T1, or the explicit StreamCoreV1 -> FastTCP raw -> T1 three-tier) unless quicStream.qualityFallback is configured. With that opt-in block, real StreamCore runtime loss/delivery/goodput EWMA telemetry is monitored per window with consecutive-window hysteresis, cooldown and trial backoff; sustained degradation moves only new flows to the next healthy lower tier and fails closed when none is healthy. Without the opt-in, a Connected high-loss StreamCore keeps receiving new flows until its own session fails.",
                 configuration = new
                 {
                     tiers = new[] { "StreamCoreV1 UDP", "FastTCP raw", "T1/TLS-TCP" }, 
                     establishedFlowsMigrated = false,
                     directPath = false,
                     udpDuringFallback = "rejected fail-closed",
+                    qualityFallbackOptIn = "quicStream.qualityFallback (absent in this state-only smoke)",
                 },
                 steps,
                 events = events.ToArray(),

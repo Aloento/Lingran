@@ -69,6 +69,15 @@ public sealed record ClientQuicStreamConfig
     public bool FastTcpRawOnlyEnabled => Profile == QuicStreamProfile.StreamCoreV1 && FastTcpRaw is not null
         && FastTcpFallback is null && TcpFallback == false;
 
+    /// <summary>
+    /// Explicit opt-in quality-triggered fallback monitor. Null (omitted) keeps the previous behavior:
+    /// carriers switch only when the active carrier leaves Connected. Setting this block enables measured
+    /// loss/goodput hysteresis for StreamCoreV1 with TCP fallback enabled (the default StreamCoreV1 → T1
+    /// composition or the explicit three-tier StreamCoreV1 → FastTCP raw → T1 composition). It never
+    /// enables raw FastTCP by itself and has no effect on other profiles.
+    /// </summary>
+    public ClientQualityFallbackConfig? QualityFallback { get; init; }
+
     public bool Equals(ClientQuicStreamConfig? other) =>
         other is not null
         && Profile == other.Profile
@@ -77,9 +86,42 @@ public sealed record ClientQuicStreamConfig
         && TlsTcpFlowWindowBytes == other.TlsTcpFlowWindowBytes
         && TcpFallback == other.TcpFallback
         && FastTcpRaw == other.FastTcpRaw
-        && FastTcpFallback == other.FastTcpFallback;
+        && FastTcpFallback == other.FastTcpFallback
+        && QualityFallback == other.QualityFallback;
 
-    public override int GetHashCode() => HashCode.Combine(Profile, TlsBackend, LookProfile, TlsTcpFlowWindowBytes, TcpFallback, FastTcpRaw, FastTcpFallback);
+    public override int GetHashCode() => HashCode.Combine(Profile, TlsBackend, LookProfile, TlsTcpFlowWindowBytes, TcpFallback, FastTcpRaw, FastTcpFallback, QualityFallback);
+}
+
+/// <summary>
+/// Explicit opt-in quality-triggered fallback thresholds. Presence of the <c>qualityFallback</c> block in
+/// JSON is the opt-in: a window is degraded when the smoothed loss EWMA is at or above
+/// <see cref="LossThreshold"/> AND either the smoothed delivery rate is at or below
+/// <see cref="MinDeliveryMbps"/> or the smoothed goodput is at or below <see cref="MinGoodputMbps"/>.
+/// Only new flows are affected; established flows are never migrated and every carrier still enforces
+/// its own policy, authentication, allow-list and SSRF checks.
+/// </summary>
+public sealed record ClientQualityFallbackConfig
+{
+    /// <summary>Measurement window length in milliseconds (100..60000, default 1000).</summary>
+    public int WindowMs { get; init; } = 1000;
+    /// <summary>Smoothed packet-loss EWMA at or above which the loss condition is met (0..1, default 0.10).</summary>
+    public double LossThreshold { get; init; } = 0.10;
+    /// <summary>Smoothed application goodput floor in Mbps (default 2.0).</summary>
+    public double MinGoodputMbps { get; init; } = 2.0;
+    /// <summary>Smoothed wire delivery rate floor in Mbps (default 1.0).</summary>
+    public double MinDeliveryMbps { get; init; } = 1.0;
+    /// <summary>EWMA smoothing factor per active window in (0, 1] (default 0.35).</summary>
+    public double EwmaAlpha { get; init; } = 0.35;
+    /// <summary>Consecutive degraded active windows required to demote the active tier (1..100, default 3).</summary>
+    public int DegradedWindows { get; init; } = 3;
+    /// <summary>Consecutive healthy active windows required to finish a recovery trial (1..100, default 3).</summary>
+    public int HealthyWindows { get; init; } = 3;
+    /// <summary>Cooldown before the first recovery trial of a demoted tier in seconds (1..86400, default 30).</summary>
+    public int InitialCooldownSeconds { get; init; } = 30;
+    /// <summary>Multiplier applied to the cooldown after a trial still degrades (1..10, default 2.0).</summary>
+    public double CooldownBackoffMultiplier { get; init; } = 2.0;
+    /// <summary>Upper bound for the quality recovery cooldown in seconds (default 300).</summary>
+    public int MaxCooldownSeconds { get; init; } = 300;
 }
 
 /// <summary>Explicit opt-in raw FastTCP protocol tuning profiles. Default preserves the existing product defaults.</summary>
