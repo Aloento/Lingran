@@ -135,6 +135,19 @@ public interface IClientHostDirectUdpExit
 }
 
 /// <summary>
+/// Optional ICMP echo capability implemented by a direct exit. ClientHost consults it only after the
+/// same plan, policy and runtime-health checks as TCP and UDP flows.
+/// </summary>
+public interface IClientHostDirectIcmpExit
+{
+    /// <summary>True only when this direct exit is configured to carry ICMP and ICMPv6 echo flows.</summary>
+    bool IsIcmpEnabled { get; }
+
+    /// <summary>Opens one echo flow bound to the supplied numeric destination.</summary>
+    ValueTask<IEntryIcmpFlow> OpenIcmpExitAsync(IcmpExitRequest request, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// Caller-owned direct TCP-exit transport for exactly one configured node. ClientHost has no other
 /// carrier path and no hidden fallback: it never creates a carrier, discovers endpoints, or substitutes
 /// a test or direct path.

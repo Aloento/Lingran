@@ -139,6 +139,106 @@ public sealed class ClientHost : IAsyncDisposable, IClientHostTrafficSource
         return DispatchTcpAsync(request, cancellationToken);
     }
 
+    /// <summary>
+    /// Dispatches one numeric UDP flow originating from a TUN device through the same policy and
+    /// selected direct exit as the loopback proxy. IPv4 and IPv6 are supported when the selected exit
+    /// implements native UDP datagram transport.
+    /// </summary>
+    public ValueTask<IEntryUdpFlow> DispatchTunUdpAsync(
+        IPEndPoint source, IPEndPoint destination, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(destination);
+        bool validFamily = source.AddressFamily is System.Net.Sockets.AddressFamily.InterNetwork or System.Net.Sockets.AddressFamily.InterNetworkV6
+            && source.AddressFamily == destination.AddressFamily;
+        if (!validFamily || destination.Port is < 1 or > 65535 || source.Port is < 0 or > 65535)
+        {
+            return ValueTask.FromException<IEntryUdpFlow>(new EntryFlowDispatchException(
+                EntryFlowFailure.InvalidTarget, "The TUN UDP endpoints must use the same IPv4 or IPv6 family with valid ports."));
+        }
+        EntryFlowRequest request;
+        try
+        {
+            request = new EntryFlowRequest(
+                EntryProtocol.Socks5UdpAssociate,
+                EntryTransportProtocol.Udp,
+                EntryDestination.FromAddress(destination.Address, destination.Port),
+                source,
+                new IPEndPoint(IPAddress.Loopback, 0));
+        }
+        catch (ArgumentException exception)
+        {
+            return ValueTask.FromException<IEntryUdpFlow>(new EntryFlowDispatchException(
+                EntryFlowFailure.InvalidTarget, "The TUN UDP destination is not a numeric unicast endpoint.", exception));
+        }
+        return DispatchUdpAsync(request, cancellationToken);
+    }
+
+    /// <summary>
+    /// Dispatches one ICMP or ICMPv6 echo flow originating from a TUN device through the same policy
+    /// and selected direct exit as TCP and UDP flows. The selected exit must advertise ICMP echo support.
+    /// </summary>
+    public async ValueTask<IEntryIcmpFlow> DispatchTunIcmpAsync(
+        IPEndPoint source, IPAddress destination, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(destination);
+        if (source.AddressFamily is not (System.Net.Sockets.AddressFamily.InterNetwork or System.Net.Sockets.AddressFamily.InterNetworkV6)
+            || source.AddressFamily != destination.AddressFamily)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The TUN ICMP source and destination must use the same IPv4 or IPv6 family.");
+        }
+        IcmpExitRequest exitRequest;
+        try
+        {
+            exitRequest = new IcmpExitRequest(destination);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The TUN ICMP destination is not a supported numeric unicast endpoint.", exception);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (State != ClientHostState.Running)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The local client host is not running.");
+        TransportProtocol transport = destination.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
+            ? TransportProtocol.Icmpv6
+            : TransportProtocol.Icmp;
+        PolicyDecision policyDecision = EvaluateNumericPolicy(source.Address, destination, transport);
+        if (!PermitsPolicyExit(policyDecision))
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy does not select a permitted exit for this ICMP flow.");
+        IClientHostDirectTcpExit direct = ResolveExit(policyDecision);
+        if (direct is not IClientHostDirectIcmpExit icmp || !icmp.IsIcmpEnabled)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "ICMP is unavailable on the selected direct exit.");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(_options.FlowEstablishTimeout);
+        try
+        {
+            IEntryIcmpFlow flow = await icmp.OpenIcmpExitAsync(exitRequest, timeout.Token).ConfigureAwait(false);
+            if (State != ClientHostState.Running || direct.State != ClientRuntimeState.Connected)
+            {
+                try { await flow.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected direct exit is no longer available.");
+            }
+            return flow;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.Timeout, "The direct ICMP exit flow could not be established in time.");
+        }
+        catch (EntryFlowDispatchException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The direct ICMP exit flow could not be established.", exception);
+        }
+    }
+
     /// <summary>Composes injected direct exits without starting any carrier or binding a socket.</summary>
     public static ClientHost Create(
         ClientHostPlan plan,
@@ -542,14 +642,7 @@ public sealed class ClientHost : IAsyncDisposable, IClientHostTrafficSource
             // for every evaluation (initial and per-resolved-address), never cached across
             // flows. A new context record leaves the caller's options immutable and shares
             // the thread-safe sticky side-table used by load-balance selectors.
-            PolicyEvaluationContext runtimeContext = _options.PolicyContext with
-            {
-                Health = ClientHostRuntimeExitHealth.Capture(_orderedNodeIds, _orderedDirectExits),
-                // These describe externally supplied observations. The runtime snapshot is
-                // taken now, so callers cannot make it stale (or future-dated).
-                EvaluationTime = null,
-                MaxObservationAge = null,
-            };
+            PolicyEvaluationContext runtimeContext = CreateRuntimePolicyContext();
             return PolicyEvaluator.Evaluate(_policySnapshot, facts.Build(), runtimeContext);
         }
         catch (Exception)
@@ -557,6 +650,30 @@ public sealed class ClientHost : IAsyncDisposable, IClientHostTrafficSource
             throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "Policy evaluation failed closed.");
         }
     }
+
+    private PolicyDecision EvaluateNumericPolicy(IPAddress source, IPAddress destination, TransportProtocol transport)
+    {
+        try
+        {
+            FlowFacts facts = new FlowFactsBuilder()
+                .SetSourceAddress(source)
+                .SetDestinationAddress(destination)
+                .SetTransport(transport)
+                .Build();
+            return PolicyEvaluator.Evaluate(_policySnapshot, facts, CreateRuntimePolicyContext());
+        }
+        catch (Exception)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "Policy evaluation failed closed.");
+        }
+    }
+
+    private PolicyEvaluationContext CreateRuntimePolicyContext() => _options.PolicyContext with
+    {
+        Health = ClientHostRuntimeExitHealth.Capture(_orderedNodeIds, _orderedDirectExits),
+        EvaluationTime = null,
+        MaxObservationAge = null,
+    };
 
     private IClientHostDirectTcpExit ResolveExit(PolicyDecision decision)
     {
