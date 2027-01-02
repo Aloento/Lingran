@@ -241,3 +241,9 @@ $DOT <ROOT>/fairbench/Lingran.FairBench.dll run --arm proxy --transport-shape ud
 - lead GO 后仅执行 W2a（20ms 高丢包 UDP shaper，36 runs）；**36/36 valid、bytesExact、SHA-256 匹配**，无失败、无超时、无 SKIP_CUTOFF。完整逐格中位数与观察见 `docs/zh-CN/streamcore-gate-w2a-2027-01-02.md`。
 - 归档：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-w23-20270102/streamcore-gate-w23-W2a-20270102-results.tar.gz`，326362 bytes，SHA-256 `e6f48dc5c376daf6a4e9b4e7e7d09d5fcbca9ecf4e35f56ad7e8b83f07765918`。
 - 清理：12:29:50Z 删除自有 root 与远端结果 tar；12:30:12Z 删除最后自有临时文件并完成 post-state 核验（`ROOT_GONE=yes`、`NO_OWN_TMP_LEFT`、`ip_forward=1`、netns/NAT/veth 空、无自有进程），GO+7m05s 完成，早于 9min 硬窗口；**CLEANUP_OK**。W2b/W2c/W3 子窗本轮未执行。
+
+## 11. W2b A1 实测结果（2027-01-02，GO 12:41:48Z）
+
+- lead GO 后仅执行 W2b（20ms 内核 tcp-netem T1/Tsubasa，27 runs）；**27/27 valid、bytesExact、SHA-256 匹配**，无失败、无超时、无 SKIP_CUTOFF。逐格中位数与限制见 `docs/zh-CN/streamcore-gate-w2b-2027-01-02.md`。
+- 归档：`C:/Codes/Lingran/tmp/v1.0.0-run/reports/streamcore-gate-w23-20270102/streamcore-gate-w23-W2b-20270102-results.tar.gz`，195797 bytes，SHA-256 `7d51ee6082aa74be4bb3c624e8ae29b11f4ecc47545ff2fbebe820309378804a`。
+- 清理：12:48:01Z 删除自有 root 与远端结果 tar，12:48:06Z 删除最后自有临时文件并核验 `ROOT_GONE=yes`、`NO_OWN_TMP_LEFT`、`ip_forward=1`、netns/NAT/veth 空、无自有进程；GO+6m18s 完成，早于 10min 硬窗口；**CLEANUP_OK**。W2c 与 W3 未执行。
