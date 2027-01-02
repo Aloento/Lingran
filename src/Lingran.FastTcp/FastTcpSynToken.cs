@@ -8,7 +8,7 @@ namespace Lingran.FastTcp;
 /// <summary>
 /// SYN admission token carried as a TCP option (kind 253, length 10, 8-byte HMAC-SHA256 tag).
 /// It gates which SYNs receive a FastTCP application handshake; it is not transport encryption and is not a substitute
-/// for TLS 1.3 / TS1Q authentication, which runs inside the accepted stream. The tag covers the time slot, server
+/// for TLS 1.3 / StreamCore admission authentication, which runs inside the accepted stream. The tag covers the time slot, server
 /// endpoint and client endpoint; verification accepts adjacent slots to tolerate bounded clock skew.
 /// </summary>
 public static class FastTcpSynToken

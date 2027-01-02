@@ -20,7 +20,7 @@ internal sealed class MobileNativeFactAttribute : FactAttribute
     {
         if (!string.Equals(Environment.GetEnvironmentVariable(EnableEnvironmentVariable), "1", StringComparison.Ordinal))
         {
-            Skip = "Native QUIC-L3/1 MsQuic loopback test. Set " + EnableEnvironmentVariable +
+            Skip = "Native QUIC-L3 MsQuic loopback test. Set " + EnableEnvironmentVariable +
                    "=1 and build with -p:MsQuicNativeDll=<staged MsQuic 2.6.5 OpenSSL library>.";
         }
     }

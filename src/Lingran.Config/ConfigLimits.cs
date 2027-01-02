@@ -25,7 +25,7 @@ public static class ConfigDefaults
     /// <summary>Default maximum concurrent LAN share connections.</summary>
     public const int LanShareMaxConnections = 64;
 
-    /// <summary>Default T1/TLS-TCP per-flow receive window (4 MiB). Applies only when T1 is selected (tlsTcpV1 or tcpFallback).</summary>
+    /// <summary>Default TLS-TCP per-flow receive window (4 MiB). Applies only when TLS-TCP is selected (tlsTcp or tcpFallback).</summary>
     public const int TlsTcpFlowWindowBytes = 4 * 1024 * 1024;
 
     /// <summary>Default QUIC receive-window budget across concurrent sessions (256 MiB).</summary>

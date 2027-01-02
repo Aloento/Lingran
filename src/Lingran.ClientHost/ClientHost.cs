@@ -9,7 +9,7 @@ using Lingran.Policy;
 namespace Lingran.ClientHost;
 
 /// <summary>
-/// Bounded local client host: injected direct TCP exits (for example StreamCoreV1 or T1/TLS-TCP) feed the
+/// Bounded local client host: injected direct TCP exits (for example StreamCore or TLS-TCP) feed the
 /// Entry loopback proxy, which dispatches only policy-selected, healthy exits. It has no built-in
 /// carrier, credential source, direct egress, or DNS resolver. UDP flows are dispatched only when
 /// an injected direct exit explicitly implements optional UDP DATAGRAM support.

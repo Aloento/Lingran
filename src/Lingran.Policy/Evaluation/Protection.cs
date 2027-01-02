@@ -29,7 +29,7 @@ public static class ProtectionDefaults
         "ff00::/8",
     ];
 
-    /// <summary>Private destinations that are Direct by default; explicit RuleBased rules may route them to TS1.</summary>
+    /// <summary>Private destinations that are Direct by default; explicit RuleBased rules may route them to Lingran.</summary>
     public static ImmutableArray<string> PrivateDefaultDirectCidrs { get; } =
     [
         "10.0.0.0/8",

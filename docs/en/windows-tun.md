@@ -7,14 +7,14 @@
 
 ## What it does
 
-`run --tun-adapter <name> --tun-state-dir <dir>` attaches the CLI to a Wintun adapter. Accepted IPv4 TCP packets are terminated by the bounded TCP stack and dispatched through the same `ClientHost` policy and selected connected StreamCoreV1/T1 client-host exit as proxy flows. There is no second policy engine, no direct fallback and no new carrier.
+`run --tun-adapter <name> --tun-state-dir <dir>` attaches the CLI to a Wintun adapter. Accepted IPv4 TCP packets are terminated by the bounded TCP stack and dispatched through the same `ClientHost` policy and selected connected StreamCore/TLS-TCP client-host exit as proxy flows. There is no second policy engine, no direct fallback and no new carrier.
 
 ```text
 IPv4 TCP packet in Wintun
   → TunPipeline (IPv4 only; checksums checked; fragments/IPv6/protected destinations dropped)
   → TCP terminator
   → ClientHost policy evaluation + fresh exit health + selected exit
-  → selected ClientHost exit (StreamCoreV1 over UDP, or same-port T1 fallback)
+  → selected ClientHost exit (StreamCore over UDP, or same-port TLS-TCP fallback)
 ```
 
 The TUN data path is **numeric IPv4 TCP only**. UDP (including UDP/53), ICMP, fragments, IPv6 and protected destinations are dropped or rejected. The loopback proxy still runs in the same process for TCP exits only; SOCKS5 UDP ASSOCIATE and TUN UDP/DNS are not supported.
@@ -22,7 +22,7 @@ The TUN data path is **numeric IPv4 TCP only**. UDP (including UDP/53), ICMP, fr
 ## Requirements and usage
 
 1. **Windows** with the official Wintun **0.14.1** `wintun.dll` for the process architecture next to the executable (included in the Windows x64 archive), or another official copy through its absolute path in `--tun-wintun-dll <file>`. The application does not run a separate installer.
-2. A valid client configuration (default `quicStream.profile: streamCoreV1`, `tcpFallback: true`) with a StreamCoreV1 node, credential, trust root for `run`, and a `tun` section:
+2. A valid client configuration (default `quicStream.profile: streamCore`, `tcpFallback: true`) with a StreamCore node, credential, trust root for `run`, and a `tun` section:
 
    ```json
    "tun": {
@@ -76,14 +76,14 @@ Windows x64 archives include both Wintun 0.14.1 (`wintun.dll`) and WinDivert 2.2
 
 - The host carries only numeric IPv4 TCP for destinations covered by policy; it provides no DNS proxy, Fake-IP, UDP relay, IPv6 capture, firewall/WFP rules or system-proxy management.
 - It does not install or sign a driver, self-elevate, register a Windows service or run in the background; there is no automatic crash recovery.
-- Desktop and ServerHost do not expose this TUN mode. For IPv4/IPv6 raw-IP capture and kernel forwarding, use the separate explicit [QUIC-L3/1 host](l3-host.md) mode instead; do not combine `tun` with `l3`.
+- Desktop and ServerHost do not expose this TUN mode. For IPv4/IPv6 raw-IP capture and kernel forwarding, use the separate explicit [QUIC-L3 host](l3-host.md) mode instead; do not combine `tun` with `l3`.
 
 ## Related pages
 
 - [Client configuration](client.md) for policy, nodes and trust.
-- [Protocols and modes](protocols.md) for StreamCoreV1 and T1 fallback.
+- [Protocols and modes](protocols.md) for StreamCore and TLS-TCP fallback.
 - [Security and trust](security.md) for permissions and trust boundaries.
-- [Troubleshooting](troubleshooting.md#tun-system-proxy-and-tuning) for TUN error codes.
+- [Troubleshooting](troubleshooting.md#tun-system-proxy-system-dns-and-tuning) for TUN error codes.
 
 ---
 

@@ -99,7 +99,7 @@ public sealed class MobileL3ConfigurationNativeTests
         "  \"version\": 1,\n" +
         "  \"nodes\": [{\n" +
         "    \"id\": \"edge-a\", \"name\": \"Edge A\",\n" +
-        "    \"endpoint\": \"https://127.0.0.1:" + port + "/ts1\", \"serverName\": \"" + Hostname + "\",\n" +
+        "    \"endpoint\": \"https://127.0.0.1:" + port + "/lingran\", \"serverName\": \"" + Hostname + "\",\n" +
         "    \"credential\": { \"kind\": \"file\", \"name\": \"l3-token.txt\" }\n" +
         "  }],\n" +
         "  \"pools\": [{ \"id\": \"primary\", \"members\": [\"edge-a\"], \"selector\": \"auto\" }],\n" +

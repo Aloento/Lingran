@@ -7,18 +7,18 @@ internal static class TestData
 {
     public static string Token(int seed = 0)
     {
-        byte[] bytes = SHA256.HashData(Encoding.UTF8.GetBytes("synthetic-ts1-node-test-token:" + seed.ToString(CultureInfo.InvariantCulture)));
-        return Ts1TokenFormat.Encode(bytes);
+        byte[] bytes = SHA256.HashData(Encoding.UTF8.GetBytes("synthetic-lingran-node-test-token:" + seed.ToString(CultureInfo.InvariantCulture)));
+        return LingranTokenFormat.Encode(bytes);
     }
 
-    public static Ts1Credential Credential(
+    public static LingranCredential Credential(
         string id = "cred-main",
         int seed = 0,
         string? label = "Synthetic credential",
         DateTimeOffset? expiresAt = null)
-        => Ts1Credential.FromToken(id, Token(seed), label, expiresAt);
+        => LingranCredential.FromToken(id, Token(seed), label, expiresAt);
 
-    public static Ts1Node Node(
+    public static LingranNode Node(
         string id = "node-a",
         string? displayName = null,
         string? region = "eu-west",
@@ -28,23 +28,23 @@ internal static class TestData
         string? serverName = null,
         params string[] carriers)
     {
-        var endpoint = new Ts1Endpoint(host ?? (id + ".nodes.example.test"), port, serverName);
-        return new Ts1Node(id, displayName ?? ("Node " + id), endpoint, credentialId, region, carriers.Length == 0 ? null : carriers);
+        var endpoint = new LingranEndpoint(host ?? (id + ".nodes.example.test"), port, serverName);
+        return new LingranNode(id, displayName ?? ("Node " + id), endpoint, credentialId, region, carriers.Length == 0 ? null : carriers);
     }
 
-    public static Ts1NodeManifest Manifest(params Ts1Node[] nodes) => Ts1NodeManifest.Create(nodes);
+    public static LingranNodeManifest Manifest(params LingranNode[] nodes) => LingranNodeManifest.Create(nodes);
 
-    public static Ts1PolicyBinding Binding(string revision = "policy-rev-1")
-        => Ts1PolicyBinding.FromPolicyBytes(revision, Encoding.UTF8.GetBytes("synthetic-policy-bytes:" + revision));
+    public static LingranPolicyBinding Binding(string revision = "policy-rev-1")
+        => LingranPolicyBinding.FromPolicyBytes(revision, Encoding.UTF8.GetBytes("synthetic-policy-bytes:" + revision));
 
-    public static string Serialize(Ts1NodeManifest manifest) => Ts1ManifestCodec.Serialize(manifest);
+    public static string Serialize(LingranNodeManifest manifest) => LingranManifestCodec.Serialize(manifest);
 }
 
 internal sealed class TempDirectory : IDisposable
 {
     public TempDirectory()
     {
-        Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ts1-nodes-test-" + Guid.NewGuid().ToString("N"));
+        Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "lingran-nodes-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path);
     }
 

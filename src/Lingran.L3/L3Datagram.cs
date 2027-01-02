@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 
 namespace Lingran.L3;
 
-/// <summary>Fixed 16-byte QUIC-L3/1 DATA header, network byte order.</summary>
+/// <summary>Fixed 16-byte QUIC-L3 DATA header, network byte order.</summary>
 public readonly record struct L3DatagramHeader(
     byte Version,
     byte Type,

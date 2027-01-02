@@ -49,7 +49,7 @@ public enum UdpExitStatus : byte
     SocketFailed = 7,
 }
 
-/// <summary>An exact numeric UDP destination requested by an admitted TS1 unreliable-messages flow.</summary>
+/// <summary>An exact numeric UDP destination requested by an admitted unreliable-messages flow.</summary>
 public sealed record UdpExitRequest
 {
     /// <summary>Creates a validated numeric UDP destination.</summary>
@@ -109,9 +109,9 @@ public abstract record UdpExitServerMessage
 }
 
 /// <summary>
-/// Strict codec for the small application datagrams carried as TS1 UnreliableMessages.
+/// Strict codec for the small application datagrams carried as UnreliableMessages.
 /// The wire is [version=1][kind] plus a kind-specific body. It is not a handshake, a retransmission layer
-/// or a cryptography layer: the authenticated TS1 session supplies authentication and unreliability is preserved.
+/// or a cryptography layer: the authenticated Lingran session supplies authentication and unreliability is preserved.
 /// </summary>
 public static class UdpExitProtocol
 {
@@ -200,7 +200,7 @@ public static class UdpExitProtocol
     }
 
     /// <summary>Decodes exactly one complete client message, rejecting missing, extra and invalid data.</summary>
-    /// <param name="datagram">The complete candidate TS1 UnreliableMessages payload.</param>
+    /// <param name="datagram">The complete candidate UnreliableMessages payload.</param>
     /// <param name="message">The decoded message when the method returns true; otherwise null.</param>
     /// <param name="error">The codec failure, or <see cref="UdpExitProtocolError.None"/> on success.</param>
     /// <returns>True when the bytes are exactly one valid client message.</returns>

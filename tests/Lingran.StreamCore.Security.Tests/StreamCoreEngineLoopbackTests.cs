@@ -17,7 +17,7 @@ public sealed class StreamCoreEngineLoopbackTests
     private const int MaxDatagramBytes = 65536;
 
     [StreamCoreEngineLoopbackFact]
-    public async Task Real_StreamCore_loopback_CreateClientAsync_CreateServerAsync_TLS13_and_TS1Q_end_to_end()
+    public async Task Real_StreamCore_loopback_CreateClientAsync_CreateServerAsync_TLS13_and_admission_end_to_end()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create("loopback.test");
         (BearerTokenService service, _) = TestTokens.CreateService();

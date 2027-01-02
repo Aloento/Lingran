@@ -68,7 +68,7 @@ public sealed record L3Error(ushort ErrorCode) : L3ControlMessage
 }
 
 /// <summary>
-/// Strict L3C/1 control-frame codec: version 1, u8 type, u16 big-endian payload length, fixed-size payload.
+/// Strict L3C control-frame codec: version 1, u8 type, u16 big-endian payload length, fixed-size payload.
 /// Every malformed or out-of-range value is rejected with a specific error that maps to 0x1003 on the wire.
 /// </summary>
 public static class L3ControlCodec

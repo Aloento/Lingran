@@ -144,7 +144,7 @@ public sealed record DesktopRuntimeConfiguredNode(string Id, string? Name);
 /// <summary>The effective carrier mode selected by the validated quicStream configuration.</summary>
 public enum DesktopRuntimeCarrierMode
 {
-    StreamCoreWithT1Fallback,
+    StreamCoreWithTlsTcpFallback,
     StreamCoreOnly,
     TlsTcpOnly,
     Http3Exit,
@@ -159,7 +159,7 @@ public enum DesktopRuntimeCarrierMode
 /// </summary>
 public sealed record DesktopRuntimeCarrierPlan
 {
-    public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.StreamCoreV1;
+    public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.StreamCore;
     public QuicStreamTlsBackend TlsBackend { get; init; } = QuicStreamTlsBackend.Auto;
     public QuicStreamLookProfile LookProfile { get; init; } = QuicStreamLookProfile.Default;
     public bool? TcpFallback { get; init; }
@@ -177,11 +177,11 @@ public sealed record DesktopRuntimeCarrierPlan
     /// <summary>The mode the composition entry point selects for a validated configuration.</summary>
     public DesktopRuntimeCarrierMode Mode => Profile switch
     {
-        QuicStreamProfile.TlsTcpV1 => DesktopRuntimeCarrierMode.TlsTcpOnly,
+        QuicStreamProfile.TlsTcp => DesktopRuntimeCarrierMode.TlsTcpOnly,
         QuicStreamProfile.Http3Exit => DesktopRuntimeCarrierMode.Http3Exit,
-        QuicStreamProfile.StreamCoreV1 when FastTcpFallbackEnabled => DesktopRuntimeCarrierMode.ThreeTier,
-        QuicStreamProfile.StreamCoreV1 when FastTcpRawOnlyEnabled => DesktopRuntimeCarrierMode.FastTcpRawOnly,
-        QuicStreamProfile.StreamCoreV1 when TcpFallbackEnabled => DesktopRuntimeCarrierMode.StreamCoreWithT1Fallback,
+        QuicStreamProfile.StreamCore when FastTcpFallbackEnabled => DesktopRuntimeCarrierMode.ThreeTier,
+        QuicStreamProfile.StreamCore when FastTcpRawOnlyEnabled => DesktopRuntimeCarrierMode.FastTcpRawOnly,
+        QuicStreamProfile.StreamCore when TcpFallbackEnabled => DesktopRuntimeCarrierMode.StreamCoreWithTlsTcpFallback,
         _ => DesktopRuntimeCarrierMode.StreamCoreOnly,
     };
 
@@ -260,7 +260,7 @@ public sealed record DesktopRuntimeTrafficSnapshot
         + ActiveFlows.ToString(CultureInfo.InvariantCulture) + " active flows";
 }
 
-/// <summary>The carrier actually in use by a connected exit (StreamCoreV1, T1/TLS-TCP, explicit opt-in FastTCP raw or HTTP/3 exit), with TlsVersion "tls1.3" only for a verified TLS 1.3 session.</summary>
+/// <summary>The carrier actually in use by a connected exit (StreamCore, TLS-TCP, explicit opt-in FastTCP raw or HTTP/3 exit), with TlsVersion "tls1.3" only for a verified TLS 1.3 session.</summary>
 public sealed record DesktopRuntimeCarrier
 {
     public required string Name { get; init; }
@@ -305,10 +305,10 @@ public static class DesktopRuntimeCapabilities
 {
     public static IReadOnlyList<DesktopRuntimeFeature> All { get; } =
     [
-        new() { Id = "transport.streamcore-tls13", Name = "StreamCoreV1 over UDP with TLS 1.3", Available = true, Detail = "Default UDP carrier; quicStream.tcpFallback defaults to true, adding T1/TLS-TCP fallback with caller-supplied trust roots and strict hostname validation." },
-        new() { Id = "transport.tls-tcp-t1", Name = "T1/TLS-TCP fallback", Available = true, Detail = "Real TCP + TLS 1.3 carrier used when StreamCoreV1 UDP is unavailable, or selected directly with quicStream.profile: tlsTcpV1; TCP exits only." },
-        new() { Id = "transport.fasttcp-raw", Name = "FastTCP raw packet carrier (explicit opt-in)", Available = true, Detail = "Explicit opt-in only through quicStream.fastTcpRaw: requires profile streamCoreV1, one node, OS capture (linuxTunInterface or WinDivert, bundled with Windows archives unless overridden), an admission key resolved from the environment variable named by admissionKeyEnv (the key value is never shown), and tcpFallback: false for legacy raw-only mode. Never a default; startup failures fail closed without silently falling back." },
-        new() { Id = "transport.three-tier-fallback", Name = "StreamCoreV1 -> FastTCP raw -> T1 three-tier fallback (explicit opt-in)", Available = true, Detail = "Explicit opt-in only through quicStream.fastTcpFallback: true with tcpFallback enabled, a fastTcpRaw block and a distinct fastTcpRaw.serverPort; it requires a single node. fastTcpFallback: false is a kill switch that skips the raw block and keeps ordinary StreamCoreV1/T1. The default stays StreamCoreV1 UDP with T1/TLS-TCP fallback." },
+        new() { Id = "transport.streamcore-tls13", Name = "StreamCore over UDP with TLS 1.3", Available = true, Detail = "Default UDP carrier; quicStream.tcpFallback defaults to true, adding TLS-TCP fallback with caller-supplied trust roots and strict hostname validation." },
+        new() { Id = "transport.tls-tcp", Name = "TLS-TCP fallback", Available = true, Detail = "Real TCP + TLS 1.3 carrier used when StreamCore UDP is unavailable, or selected directly with quicStream.profile: tlsTcp; TCP exits only." },
+        new() { Id = "transport.fasttcp-raw", Name = "FastTCP raw packet carrier (explicit opt-in)", Available = true, Detail = "Explicit opt-in only through quicStream.fastTcpRaw: requires profile streamCore, one node, OS capture (linuxTunInterface or WinDivert, bundled with Windows archives unless overridden), an admission key resolved from the environment variable named by admissionKeyEnv (the key value is never shown), and tcpFallback: false for legacy raw-only mode. Never a default; startup failures fail closed without silently falling back." },
+        new() { Id = "transport.three-tier-fallback", Name = "StreamCore -> FastTCP raw -> TLS-TCP three-tier fallback (explicit opt-in)", Available = true, Detail = "Explicit opt-in only through quicStream.fastTcpFallback: true with tcpFallback enabled, a fastTcpRaw block and a distinct fastTcpRaw.serverPort; it requires a single node. fastTcpFallback: false is a kill switch that skips the raw block and keeps ordinary StreamCore/TLS-TCP. The default stays StreamCore UDP with TLS-TCP fallback." },
         new() { Id = "entry.socks5-connect", Name = "SOCKS5 CONNECT", Available = true, Detail = "Served on the real loopback mixed entry endpoint." },
         new() { Id = "entry.socks5-udp-associate", Name = "SOCKS5 UDP ASSOCIATE", Available = false, Detail = "Disabled in the desktop runtime; TCP exits are served through the configured carrier." },
         new() { Id = "entry.http-connect", Name = "HTTP CONNECT", Available = true, Detail = "Served on the same loopback entry endpoint as SOCKS5." },
@@ -329,7 +329,7 @@ public static class DesktopRuntimeCapabilities
 /// <summary>Explicit, non-secret options for one configuration load. The same options remain attached to that configuration for ValidateAsync/ConnectAsync.</summary>
 public sealed record DesktopRuntimeLoadOptions
 {
-    /// <summary>PEM file of public trust anchors for the configured carrier (StreamCoreV1, T1/TLS-TCP or HTTP/3 exit). Required to compose or connect: the strict validator uses only these caller-supplied roots.</summary>
+    /// <summary>PEM file of public trust anchors for the configured carrier (StreamCore, TLS-TCP or HTTP/3 exit). Required to compose or connect: the strict validator uses only these caller-supplied roots.</summary>
     public string? TrustRootPath { get; init; }
     /// <summary>Optional PEM file of public trust anchors for encrypted DNS upstreams. Required when a DoH or DoT upstream is configured.</summary>
     public string? DnsTrustRootPath { get; init; }
@@ -393,7 +393,7 @@ public static class DesktopRuntimeValidationNotEvaluated
 {
     public static IReadOnlyList<string> All { get; } =
     [
-        "server-reachability: ValidateAsync does not open a connection; ConnectAsync composes and starts the configured carrier (StreamCoreV1 UDP/TLS 1.3 with T1/TLS-TCP fallback by default, or the explicitly configured TLS-TCP, HTTP/3 exit, FastTCP raw or three-tier profile) and reports the real handshake and active exit carrier.",
+        "server-reachability: ValidateAsync does not open a connection; ConnectAsync composes and starts the configured carrier (StreamCore UDP/TLS 1.3 with TLS-TCP fallback by default, or the explicitly configured TLS-TCP, HTTP/3 exit, FastTCP raw or three-tier profile) and reports the real handshake and active exit carrier.",
         "policy-health-probes: ValidateAsync compiles the policy and enables ClientHost-derived health at runtime only; it runs no latency or reachability measurement.",
         "tun, system-proxy, fake-ip, lan-share, relay: unsupported and fail closed; validation reads or changes no system setting. System DNS takeover is an explicit opt-in that starts only on ConnectAsync and restores the original settings on disconnect; its DNS upstream is contacted directly, not through the proxy tunnel.",
         "node-snapshot-store: not part of Original configuration loading; no snapshot bundle is read or written by this runtime.",

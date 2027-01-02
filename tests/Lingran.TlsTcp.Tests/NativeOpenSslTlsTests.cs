@@ -10,14 +10,14 @@ using Lingran.Nodes;
 namespace Lingran.TlsTcp.Tests;
 
 /// <summary>
-/// Local PoC tests for the opt-in native OpenSSL 3 backend. They run only when LINGRAN_T1_NATIVE_TLS_TEST=1 and
-/// the OpenSSL library paths (LINGRAN_T1_OPENSSL_SSL / LINGRAN_T1_OPENSSL_CRYPTO on Windows, system libssl.so.3 on
+/// Local PoC tests for the opt-in native OpenSSL 3 backend. They run only when LINGRAN_TLS_TCP_NATIVE_TLS_TEST=1 and
+/// the OpenSSL library paths (LINGRAN_TLS_TCP_OPENSSL_SSL / LINGRAN_TLS_TCP_OPENSSL_CRYPTO on Windows, system libssl.so.3 on
 /// Linux) are loadable; otherwise they are no-ops so normal suites stay platform-neutral.
 /// </summary>
 public sealed class NativeOpenSslTlsTests
 {
     private static bool Enabled()
-        => Environment.GetEnvironmentVariable("LINGRAN_T1_NATIVE_TLS_TEST") == "1" && NativeOpenSsl.IsAvailable(out _);
+        => Environment.GetEnvironmentVariable("LINGRAN_TLS_TCP_NATIVE_TLS_TEST") == "1" && NativeOpenSsl.IsAvailable(out _);
 
     private static TlsTcpServerAuthenticationOptions ServerOptions(SyntheticCertFixture cert)
         => new() { ServerCertificate = cert.Leaf, IntermediateCertificates = [cert.Root] };
@@ -48,7 +48,7 @@ public sealed class NativeOpenSslTlsTests
             await using Stream client = await NativeOpenSslTcpStreamFactory.Instance.AuthenticateAsClientAsync(
                 clientTcp.GetStream(), ClientOptions(cert), CancellationToken.None);
             await using Stream server = await serverHandshake;
-            byte[] payload = T1TestData.Payload(300_123, 0x5A);
+            byte[] payload = TlsTcpTestData.Payload(300_123, 0x5A);
             Task echo = Task.Run(async () =>
             {
                 byte[] buffer = new byte[16_395];
@@ -107,13 +107,13 @@ public sealed class NativeOpenSslTlsTests
     }
 
     [Fact]
-    public async Task Native_openssl_T1_session_multiplexes_two_flows_and_rejects_bad_credentials()
+    public async Task Native_openssl_TlsTcp_session_multiplexes_two_flows_and_rejects_bad_credentials()
     {
         if (!Enabled()) return;
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
         ITlsTcpStreamFactory factory = NativeOpenSslTcpStreamFactory.Instance;
         await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, factory, flowWindow: 32 * 1024);
-        var session = T1TestData.Session(server, cert, factory, flowWindow: 32 * 1024);
+        var session = TlsTcpTestData.Session(server, cert, factory, flowWindow: 32 * 1024);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         try
         {
@@ -122,20 +122,20 @@ public sealed class NativeOpenSslTlsTests
             Task[] flows = Enumerable.Range(0, 2).Select(async i =>
             {
                 await using IEntryTcpFlow flow = await session.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), timeout.Token);
-                byte[] payload = T1TestData.Payload(220 * 1024 + i * 101, (byte)(10 + i));
+                byte[] payload = TlsTcpTestData.Payload(220 * 1024 + i * 101, (byte)(10 + i));
                 Task write = Task.Run(async () =>
                 {
-                    await T1TestData.WriteAllFlowAsync(flow, payload, timeout.Token);
+                    await TlsTcpTestData.WriteAllFlowAsync(flow, payload, timeout.Token);
                     await flow.CompleteWritesAsync(timeout.Token);
                 }, timeout.Token);
-                byte[] echoed = await T1TestData.ReadToEndFlowAsync(flow, timeout.Token);
+                byte[] echoed = await TlsTcpTestData.ReadToEndFlowAsync(flow, timeout.Token);
                 await write;
                 Assert.Equal(payload, echoed);
             }).ToArray();
             await Task.WhenAll(flows);
-            var badToken = new TlsTcpExitSession(T1TestData.NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "localhost",
-                Ts1Credential.FromToken(T1TestData.NodeId, T1TestData.RandomInvalidToken()),
-                T1TestData.ClientOptions(cert, factory));
+            var badToken = new TlsTcpExitSession(TlsTcpTestData.NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "localhost",
+                LingranCredential.FromToken(TlsTcpTestData.NodeId, TlsTcpTestData.RandomInvalidToken()),
+                TlsTcpTestData.ClientOptions(cert, factory));
             await badToken.StartAsync(timeout.Token);
             Assert.Equal(ClientRuntimeState.Faulted, badToken.State);
             await badToken.CloseAsync();
@@ -157,8 +157,8 @@ public sealed class NativeOpenSslTlsTests
         using SyntheticCertFixture cert = SyntheticCertFixture.Create("localhost");
         ITlsTcpStreamFactory factory = NativeOpenSslTcpStreamFactory.Instance;
         await using TlsTcpTestServer server = await TlsTcpTestServer.StartAsync(cert, factory, flowWindow: 32 * 1024);
-        var session = new TlsTcpExitSession(T1TestData.NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "localhost",
-            Ts1Credential.FromToken(T1TestData.NodeId, server.Token), T1TestData.ClientOptions(cert, factory, flowWindow: 32 * 1024))
+        var session = new TlsTcpExitSession(TlsTcpTestData.NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "localhost",
+            LingranCredential.FromToken(TlsTcpTestData.NodeId, server.Token), TlsTcpTestData.ClientOptions(cert, factory, flowWindow: 32 * 1024))
         {
             CarrierCountOverride = carriers,
         };
@@ -168,13 +168,13 @@ public sealed class NativeOpenSslTlsTests
             await session.StartAsync(timeout.Token);
             Assert.Equal(ClientRuntimeState.Connected, session.State);
             await using IEntryTcpFlow flow = await session.OpenTcpExitAsync(new TcpExitRequest(IPAddress.Loopback, 8080), timeout.Token);
-            byte[] payload = T1TestData.Payload(300_123 + carriers * 17, (byte)(0x30 + carriers));
+            byte[] payload = TlsTcpTestData.Payload(300_123 + carriers * 17, (byte)(0x30 + carriers));
             Task write = Task.Run(async () =>
             {
-                await T1TestData.WriteAllFlowAsync(flow, payload, timeout.Token);
+                await TlsTcpTestData.WriteAllFlowAsync(flow, payload, timeout.Token);
                 await flow.CompleteWritesAsync(timeout.Token);
             }, timeout.Token);
-            byte[] echoed = await T1TestData.ReadToEndFlowAsync(flow, timeout.Token);
+            byte[] echoed = await TlsTcpTestData.ReadToEndFlowAsync(flow, timeout.Token);
             await write;
             Assert.Equal(payload, echoed);
         }

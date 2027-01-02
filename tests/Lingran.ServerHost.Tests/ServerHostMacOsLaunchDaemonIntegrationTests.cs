@@ -164,7 +164,7 @@ public sealed class ServerHostMacOsLaunchDaemonIntegrationTests
             string outputText = ReadTextOrEmpty(outputLog);
             Assert.Contains("serve: listening", outputText, StringComparison.Ordinal);
             Assert.Contains("listener: id=primary address=127.0.0.1 port=" + coverPort.ToString(CultureInfo.InvariantCulture), outputText, StringComparison.Ordinal);
-            Assert.Contains("carrier: QUIC-L3/1", outputText, StringComparison.Ordinal);
+            Assert.Contains("carrier: QUIC-L3", outputText, StringComparison.Ordinal);
             Assert.Contains("quic-l3: address=127.0.0.1 port=" + l3Port.ToString(CultureInfo.InvariantCulture), outputText, StringComparison.Ordinal);
             string errorText = ReadTextOrEmpty(errorLog);
             Assert.DoesNotContain("serve: rejected", errorText, StringComparison.Ordinal);

@@ -19,9 +19,9 @@ Lingran 是为高丢包、不稳定网络链路打造的 C# L3 代理。应用�
 
 | 功能 | 说明 |
 | :--- | :--- |
-| **QUIC-L3 原始 IP 隧道** | 显式 opt-in（`l3` 配置段加 `--l3 --l3-state-dir`）。使用 TLS 1.3、标准 ALPN `h3`、TS1Q 准入、动态租约与 full/split TUN 捕获。客户端支持 Linux、Windows 与 macOS；网关在 Linux 与 macOS 14+ 使用内核转发/NAT/ICMP，在 Windows 使用 WinDivert 2.2.2 网关（Windows x64 归档已随包提供，也可显式配置目录）。见 [L3 宿主](docs/zh-CN/l3-host.md)。 |
-| **StreamCore + TLS-TCP 回退** | 默认配置（`quicStream.profile: streamCoreV1`）。共享 UDP 监听器使用 TLS 1.3 与标准 ALPN `h3`，每个 TCP 流一个会话，速率控制支持 `fate`/`brutal`/`bbr`，并可显式启用 Linux GSO/GRO offload。UDP 启动失败或失联后，新流切换到同一 IP 与端口的 TLS-TCP；已有流不迁移、不重放。 |
-| **TLS-TCP** | 自动回退或显式 `tlsTcpV1`。真实 TCP 上的 TLS 1.3，标准 HTTPS ALPN `h2`，长度分帧与信用窗口多路复用；在没有平台 TLS 1.3 的环境使用纯 C# 便携 TLS 后端。见[协议](docs/zh-CN/protocols.md)。 |
+| **QUIC-L3 原始 IP 隧道** | 显式 opt-in（`l3` 配置段加 `--l3 --l3-state-dir`）。使用 TLS 1.3、标准 ALPN `h3`、StreamCore admission 准入、动态租约与 full/split TUN 捕获。客户端支持 Linux、Windows 与 macOS；网关在 Linux 与 macOS 14+ 使用内核转发/NAT/ICMP，在 Windows 使用 WinDivert 2.2.2 网关（Windows x64 归档已随包提供，也可显式配置目录）。见 [L3 宿主](docs/zh-CN/l3-host.md)。 |
+| **StreamCore + TLS-TCP 回退** | 默认配置（`quicStream.profile: streamCore`）。共享 UDP 监听器使用 TLS 1.3 与标准 ALPN `h3`，每个 TCP 流一个会话，速率控制支持 `fate`/`brutal`/`bbr`，并可显式启用 Linux GSO/GRO offload。UDP 启动失败或失联后，新流切换到同一 IP 与端口的 TLS-TCP；已有流不迁移、不重放。 |
+| **TLS-TCP** | 自动回退或显式 `tlsTcp`。真实 TCP 上的 TLS 1.3，标准 HTTPS ALPN `h2`，长度分帧与信用窗口多路复用；在没有平台 TLS 1.3 的环境使用纯 C# 便携 TLS 后端。见[协议](docs/zh-CN/protocols.md)。 |
 | **FastTCP raw 载体** | 显式 opt-in（`quicStream.fastTcpRaw`，默认关闭）。配合 `tcpFallback: false` 为 raw-only，或使用 `fastTcpFallback: true` 与独立 raw 服务端端口组成 StreamCore → FastTCP → TLS-TCP 三级链。需要 Linux TUN/CAP_NET_ADMIN 或 WinDivert（Windows x64 归档已随包提供）；`protocolProfile: lossyWan` 是进一步的两端选项。 |
 | **HTTP/3 cover** | 两端显式启用 `http3Exit`，共享公开的 HTTPS/HTTP/3 cover 端口。仅支持 TCP 出口；客户端可选 `lookProfile: u2Look`。 |
 | **Windows TUN** | 显式前台 opt-in，通过 Wintun 0.14.1（Windows x64 归档已随包提供）与提升权限捕获数值 IPv4 TCP。需要 `tun` 配置段与 `run --tun-adapter ... --tun-state-dir ...`。见 [Windows TUN](docs/zh-CN/windows-tun.md)。 |

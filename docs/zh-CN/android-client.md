@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/android-client.md) · [文档索引](index.md)
 
-Android 客户端是 **QUIC-L3/1** 的 L3 VPN 客户端。它从应用私有存储加载共享的客户端 version 1 配置，用与 CLI 相同的解析器与策略引擎校验，并在 Android `VpnService` 内运行真实的 `L3QuicTunClient`（TLS 1.3、标准 ALPN `h3`、TS1Q 准入、严格证书校验）。应用以 debug 签名的 APK 分发，不是商店签名发布版本。
+Android 客户端是 **QUIC-L3** 的 L3 VPN 客户端。它从应用私有存储加载共享的客户端 version 1 配置，用与 CLI 相同的解析器与策略引擎校验，并在 Android `VpnService` 内运行真实的 `L3QuicTunClient`（TLS 1.3、标准 ALPN `h3`、StreamCore admission 准入、严格证书校验）。应用以 debug 签名的 APK 分发，不是商店签名发布版本。
 
 ## 要求与构建
 
@@ -49,12 +49,12 @@ files/l3/secrets/<name>       optional credential files for node.credential.kind
 - 没有通用配置编辑器、二维码引导、Android Keystore 支持的密钥存储或内置凭据；配置与信任根可按上文从文件或剪贴板导入。已声明 `POST_NOTIFICATIONS`，但尚未实现 Android 13+ 的运行时通知权限请求。
 - 不提供 DNS 代理：full 捕获使用失败关闭的占位地址，split 捕获继续使用系统 DNS。不支持局域网共享、仅 IPv6 的 OFFER 或系统代理集成。
 - APK 使用 debug 签名，没有 Play 商店发布签名、Play 上传准备或应用内更新器。
-- Windows、Linux 与 macOS 桌面 L3 配置与网关细节见 [QUIC-L3/1 宿主](l3-host.md)指南。
+- Windows、Linux 与 macOS 桌面 L3 配置与网关细节见 [QUIC-L3 宿主](l3-host.md)指南。
 
 ## 相关页面
 
 - [iOS 客户端](ios-client.md) 中并行的 iOS 分组隧道客户端。
-- [QUIC-L3/1 宿主](l3-host.md) 中的共享 L3 协议与宿主要求。
+- [QUIC-L3 宿主](l3-host.md) 中的共享 L3 协议与宿主要求。
 - [安装与运行时要求](install.md) 中的便携归档与移动端打包。
 - [安全与信任](security.md) 中的密钥与信任边界。
 

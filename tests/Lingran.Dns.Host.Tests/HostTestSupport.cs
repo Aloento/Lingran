@@ -38,7 +38,7 @@ internal static class HostConfig
         string json = JsonSerializer.Serialize(new
         {
             version = 1,
-            nodes = new[] { new { id = "node-a", endpoint = "https://node.test.invalid:443/ts1" } },
+            nodes = new[] { new { id = "node-a", endpoint = "https://node.test.invalid:443/lingran" } },
             pools = new[] { new { id = "client-pool", members = new[] { "node-a" } } },
             policy = new { defaultPool = "client-pool" },
             dns,

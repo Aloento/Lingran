@@ -95,7 +95,7 @@ public sealed class ClientHostOptions
 }
 
 /// <summary>
-/// Direct TCP-exit transport owned by one configured node (for example StreamCoreV1 or T1/TLS-TCP).
+/// Direct TCP-exit transport owned by one configured node (for example StreamCore or TLS-TCP).
 /// ClientHost consults it only after the same plan, policy and runtime-health checks; it carries
 /// no hidden fallback and never exposes a path around policy, domain resolution or exit selection.
 /// </summary>
@@ -111,7 +111,7 @@ public interface IClientHostDirectTcpExit : IAsyncDisposable
 
 /// <summary>
 /// Optional readiness probe implemented by a direct exit whose StartAsync only validates local state
-/// (for example the per-flow StreamCoreV1 exit). The composite adapter calls this after StartAsync for
+/// (for example the per-flow StreamCore exit). The composite adapter calls this after StartAsync for
 /// initial carrier start and recovery attempts; true means the real transport handshake/admission
 /// succeeded and the exit may serve new flows. A false result never replays or migrates existing flows.
 /// </summary>
@@ -141,7 +141,7 @@ public interface IClientHostDirectUdpExit
 /// </summary>
 public sealed class ClientHostExit
 {
-    /// <summary>Wires a direct TCP-exit transport (for example StreamCoreV1 or T1/TLS-TCP) for one node.</summary>
+    /// <summary>Wires a direct TCP-exit transport (for example StreamCore or TLS-TCP) for one node.</summary>
     public ClientHostExit(string nodeId, IClientHostDirectTcpExit directTcpExit)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);

@@ -11,7 +11,7 @@ public sealed class RuntimeConnectFailureTests
         int entryPort = RuntimeTestData.ReserveLoopbackPort();
         int deadPort = RuntimeTestData.ReserveLoopbackPort();
         JsonObject document = RuntimeTestData.SingleNode(entryPort);
-        document["nodes"]![0]!["endpoint"] = "https://localhost:" + deadPort + "/ts1";
+        document["nodes"]![0]!["endpoint"] = "https://localhost:" + deadPort + "/lingran";
         document["nodes"]![0]!["serverName"] = "localhost";
         DesktopRuntimeLoadOptions options = RuntimeTestData.ExplicitSecrets();
         await using var runtime = new DesktopClientRuntime();
@@ -64,7 +64,7 @@ public sealed class RuntimeConnectFailureTests
         int entryPort = RuntimeTestData.ReserveLoopbackPort();
         int deadPort = RuntimeTestData.ReserveLoopbackPort();
         JsonObject document = RuntimeTestData.SingleNode(entryPort);
-        document["nodes"]![0]!["endpoint"] = "https://localhost:" + deadPort + "/ts1";
+        document["nodes"]![0]!["endpoint"] = "https://localhost:" + deadPort + "/lingran";
         document["nodes"]![0]!["serverName"] = "localhost";
         DesktopRuntimeLoadOptions options = RuntimeTestData.ExplicitSecrets();
         await using var runtime = new DesktopClientRuntime();

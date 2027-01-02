@@ -52,7 +52,7 @@ public sealed class CarrierSettingsDocumentTests
         Assert.True(CarrierSettingsDocument.TryRead("{\"version\":1}", out CarrierDocumentState? state, out CarrierDocumentError error));
         Assert.Equal(CarrierDocumentError.None, error);
         CarrierDocumentState defaults = Assert.IsType<CarrierDocumentState>(state);
-        Assert.Equal(QuicStreamProfile.StreamCoreV1, defaults.Profile);
+        Assert.Equal(QuicStreamProfile.StreamCore, defaults.Profile);
         Assert.Equal(QuicStreamTlsBackend.Auto, defaults.TlsBackend);
         Assert.Equal(QuicStreamLookProfile.Default, defaults.LookProfile);
         Assert.Null(defaults.TcpFallback);
@@ -83,7 +83,7 @@ public sealed class CarrierSettingsDocumentTests
     public void TryRead_RawDocument_ProjectsTheFastTcpTriState(
         string? tcpFallback, bool includeFallback, bool fastTcpFallback, FastTcpMode expectedMode, TcpFallbackChoice expectedChoice)
     {
-        var quic = new JsonObject { ["profile"] = "streamCoreV1", ["fastTcpRaw"] = RawObject() };
+        var quic = new JsonObject { ["profile"] = "streamCore", ["fastTcpRaw"] = RawObject() };
         if (tcpFallback is not null) quic["tcpFallback"] = bool.Parse(tcpFallback);
         if (includeFallback) quic["fastTcpFallback"] = fastTcpFallback;
         string document = new JsonObject { ["quicStream"] = quic }.ToJsonString();
@@ -137,7 +137,7 @@ public sealed class CarrierSettingsDocumentTests
         JsonNode? nodesBefore = JsonNode.Parse(JsonNode.Parse(DesktopFixtures.ClientJson)!.AsObject()["nodes"]!.ToJsonString());
         Assert.True(CarrierSettingsDocument.TryEdit(DesktopFixtures.ClientJson, quic =>
         {
-            quic["profile"] = "streamCoreV1";
+            quic["profile"] = "streamCore";
             quic["tlsBackend"] = "portable";
             quic["tcpFallback"] = false;
             quic["fastTcpRaw"] = RawObject();
@@ -171,13 +171,12 @@ public sealed class CarrierSettingsDocumentTests
 public sealed class CarrierPresentationTests
 {
     [Theory]
-    [InlineData("quic-stream", "QUIC-STREAM/1 · TLS 1.3")]
-    [InlineData("streamcore-v1", "StreamCoreV1 · TLS 1.3")]
-    [InlineData("tls-tcp-t1", "T1/TLS-TCP · TLS 1.3")]
+    [InlineData("streamcore", "StreamCore · TLS 1.3")]
+    [InlineData("tls-tcp", "TLS-TCP · TLS 1.3")]
     [InlineData("fasttcp-raw", "FastTCP raw · TLS 1.3")]
     [InlineData("http3-exit", "HTTP/3 exit · TLS 1.3")]
     [InlineData("custom-carrier", "custom-carrier · TLS 1.3")]
-    public void FormatActive_KeepsLegacyNamesAndFormatsOptInCarriers(string name, string expected)
+    public void FormatActive_FormatsCarriersAndPreservesUnknownNames(string name, string expected)
     {
         Assert.Equal(expected, CarrierPresentation.FormatActive(new DesktopRuntimeCarrier { Name = name, TlsVersion = "tls1.3" }));
     }
@@ -200,16 +199,15 @@ public sealed class CarrierPresentationTests
     });
 
     [Theory]
-    [InlineData("default", "quic-stream", "primary", null)]
-    [InlineData("default", "streamcore-v1", "primary", null)]
-    [InlineData("default", "tls-tcp-t1", "fallback", "T1/TLS-TCP")]
+    [InlineData("default", "streamcore", "primary", null)]
+    [InlineData("default", "tls-tcp", "fallback", "TLS-TCP")]
     [InlineData("default", "fasttcp-raw", "unverified", "FastTCP raw")]
-    [InlineData("threeTier", "streamcore-v1", "primary", null)]
+    [InlineData("threeTier", "streamcore", "primary", null)]
     [InlineData("threeTier", "fasttcp-raw", "fallback", "FastTCP raw")]
-    [InlineData("threeTier", "tls-tcp-t1", "fallback", "T1/TLS-TCP")]
+    [InlineData("threeTier", "tls-tcp", "fallback", "TLS-TCP")]
     [InlineData("rawOnly", "fasttcp-raw", "primary", null)]
-    [InlineData("rawOnly", "tls-tcp-t1", "unverified", "T1/TLS-TCP")]
-    [InlineData("streamCoreOnly", "tls-tcp-t1", "unverified", "T1/TLS-TCP")]
+    [InlineData("rawOnly", "tls-tcp", "unverified", "TLS-TCP")]
+    [InlineData("streamCoreOnly", "tls-tcp", "unverified", "TLS-TCP")]
     [InlineData("http3", "http3-exit", "primary", null)]
     public void ObservedTier_MapsPrimaryFallbackAndUnexpectedCarrier(string shape, string activeName, string kind, string? display)
     {
@@ -232,19 +230,19 @@ public sealed class CarrierPresentationTests
         AppLocalizer text = new(AppLanguage.English);
         Assert.Equal(text["carrier.active.awaiting"], CarrierPresentation.ObservedTier(text, PlanFor("default"), null));
         Assert.Equal(
-            text.Format("carrier.active.unverified", "QUIC-STREAM/1"),
-            CarrierPresentation.ObservedTier(text, null, new DesktopRuntimeCarrier { Name = "quic-stream", TlsVersion = "tls1.3" }));
+            text.Format("carrier.active.unverified", "StreamCore"),
+            CarrierPresentation.ObservedTier(text, null, new DesktopRuntimeCarrier { Name = "streamcore", TlsVersion = "tls1.3" }));
     }
 
     [Fact]
-    public void PlanText_Default_KeepsStreamCoreV1WithT1AndNoRaw()
+    public void PlanText_Default_KeepsStreamCoreWithTlsTcpAndNoRaw()
     {
         AppLocalizer text = new(AppLanguage.English);
         DesktopRuntimeCarrierPlan plan = PlanFor("default");
         string[] expected =
         [
-            text.Format("carrier.plan.mode", text["carrier.mode.streamCoreT1"]),
-            text.Format("carrier.plan.profile", text["enum.carrier.profile.streamCoreV1"], text["enum.carrier.tlsBackend.auto"]),
+            text.Format("carrier.plan.mode", text["carrier.mode.streamCoreTlsTcp"]),
+            text.Format("carrier.plan.profile", text["enum.carrier.profile.streamCore"], text["enum.carrier.tlsBackend.auto"]),
             text.Format("carrier.plan.tcpFallback", text["carrier.fallback.defaultEnabled"]),
             text.Format("carrier.plan.window", ConfigDefaults.TlsTcpFlowWindowBytes.ToString(CultureInfo.InvariantCulture)),
             text["carrier.plan.fastTcpAbsent"],
@@ -302,9 +300,9 @@ public sealed class CarrierPresentationTests
         };
         DesktopRuntimeCarrierPlan killSwitch = DesktopRuntimeCarrierPlan.From(
             new ClientQuicStreamConfig { TcpFallback = true, FastTcpFallback = false, FastTcpRaw = raw });
-        Assert.Equal(DesktopRuntimeCarrierMode.StreamCoreWithT1Fallback, killSwitch.Mode);
+        Assert.Equal(DesktopRuntimeCarrierMode.StreamCoreWithTlsTcpFallback, killSwitch.Mode);
         string killText = CarrierPresentation.PlanText(text, killSwitch);
-        Assert.Contains(text.Format("carrier.plan.killSwitch", text["carrier.mode.streamCoreT1"]), killText, StringComparison.Ordinal);
+        Assert.Contains(text.Format("carrier.plan.killSwitch", text["carrier.mode.streamCoreTlsTcp"]), killText, StringComparison.Ordinal);
         Assert.Contains(text.Format("carrier.plan.fastTcpConfigured",
             text["enum.fastTcp.protocolProfile.default"], text["carrier.plan.serverPortDefault"], CarrierSettingsDocumentTests.AdmissionEnv), killText, StringComparison.Ordinal);
 
@@ -327,11 +325,11 @@ public sealed class CarrierPresentationTests
     {
         AppLocalizer text = new(AppLanguage.English);
         Assert.Equal(
-            text.Format("carrier.plan.compactTls", text["carrier.mode.streamCoreT1"], text["enum.carrier.tlsBackend.auto"]),
+            text.Format("carrier.plan.compactTls", text["carrier.mode.streamCoreTlsTcp"], text["enum.carrier.tlsBackend.auto"]),
             CarrierPresentation.Compact(text, PlanFor("default")));
         Assert.Equal(
             text["carrier.mode.tlsTcp"],
-            CarrierPresentation.Compact(text, DesktopRuntimeCarrierPlan.From(new ClientQuicStreamConfig { Profile = QuicStreamProfile.TlsTcpV1 })));
+            CarrierPresentation.Compact(text, DesktopRuntimeCarrierPlan.From(new ClientQuicStreamConfig { Profile = QuicStreamProfile.TlsTcp })));
         Assert.Equal(
             text.Format("carrier.plan.compactLook", text["carrier.mode.http3Exit"], text["enum.carrier.lookProfile.u2Look"]),
             CarrierPresentation.Compact(text, DesktopRuntimeCarrierPlan.From(
@@ -367,7 +365,7 @@ public sealed class CarrierSettingsViewModelTests
         Assert.False(viewModel.HasCarrierEditor);
         Assert.True(viewModel.ShowCarrierEditorUnavailable);
         Assert.Equal(text["settings.carrier.unavailable.empty"], viewModel.CarrierEditorUnavailableText);
-        Assert.Contains(viewModel.CarrierProfileOptions, option => option.Key == "streamCoreV1");
+        Assert.Contains(viewModel.CarrierProfileOptions, option => option.Key == "streamCore");
         Assert.Equal(3, viewModel.CarrierProfileOptions.Count);
         Assert.Equal(3, viewModel.CarrierTlsBackendOptions.Count);
         Assert.Equal(2, viewModel.CarrierLookProfileOptions.Count);
@@ -391,7 +389,7 @@ public sealed class CarrierSettingsViewModelTests
         Assert.True(viewModel.HasCarrierEditor);
         Assert.False(viewModel.ShowCarrierEditorUnavailable);
         Assert.Equal(string.Empty, viewModel.CarrierEditorUnavailableText);
-        Assert.Equal("streamCoreV1", viewModel.SelectedCarrierProfile?.Key);
+        Assert.Equal("streamCore", viewModel.SelectedCarrierProfile?.Key);
         Assert.Equal("auto", viewModel.SelectedCarrierTlsBackend?.Key);
         Assert.Equal("default", viewModel.SelectedCarrierLookProfile?.Key);
         Assert.Equal("default", viewModel.SelectedCarrierTcpFallback?.Key);
@@ -566,7 +564,7 @@ public sealed class CarrierSettingsViewModelTests
         SettingsPageViewModel viewModel = Create(out AppLocalizer text, out _);
         var quic = new JsonObject
         {
-            ["profile"] = "streamCoreV1",
+            ["profile"] = "streamCore",
             ["tlsBackend"] = "portable",
             ["tcpFallback"] = false,
             ["tlsTcpFlowWindowBytes"] = 8388608,
@@ -584,9 +582,9 @@ public sealed class CarrierSettingsViewModelTests
         Assert.Equal(text["settings.carrier.hint.rawOnlyFallback"], viewModel.CarrierValidationHint);
         Assert.Equal("8388608", viewModel.CarrierWindowText);
 
-        viewModel.SelectedCarrierProfile = viewModel.CarrierProfileOptions.Single(option => option.Key == "tlsTcpV1");
+        viewModel.SelectedCarrierProfile = viewModel.CarrierProfileOptions.Single(option => option.Key == "tlsTcp");
         quic = Quic(viewModel);
-        Assert.Equal("tlsTcpV1", quic["profile"]!.GetValue<string>());
+        Assert.Equal("tlsTcp", quic["profile"]!.GetValue<string>());
         Assert.False(quic.ContainsKey("tlsBackend"));
         Assert.False(quic.ContainsKey("tcpFallback"));
         Assert.False(quic.ContainsKey("lookProfile"));
@@ -605,7 +603,7 @@ public sealed class CarrierSettingsViewModelTests
         Assert.False(viewModel.HasCarrierValidationHint);
         Assert.False(viewModel.IsCarrierFastTcpModeEnabled);
 
-        viewModel.SelectedCarrierProfile = viewModel.CarrierProfileOptions.Single(option => option.Key == "streamCoreV1");
+        viewModel.SelectedCarrierProfile = viewModel.CarrierProfileOptions.Single(option => option.Key == "streamCore");
         Assert.True(viewModel.IsCarrierTlsBackendEnabled);
         Assert.Equal("auto", viewModel.SelectedCarrierTlsBackend?.Key);
         Assert.True(viewModel.IsCarrierWindowEnabled);
@@ -625,7 +623,7 @@ public sealed class CarrierSettingsViewModelTests
         Assert.Equal("u2Look", Quic(viewModel)["lookProfile"]!.GetValue<string>());
         Assert.False(viewModel.HasCarrierValidationHint);
 
-        viewModel.SelectedCarrierProfile = viewModel.CarrierProfileOptions.Single(option => option.Key == "streamCoreV1");
+        viewModel.SelectedCarrierProfile = viewModel.CarrierProfileOptions.Single(option => option.Key == "streamCore");
         Assert.False(Quic(viewModel).ContainsKey("lookProfile"));
         Assert.False(viewModel.IsCarrierLookProfileEnabled);
         Assert.True(viewModel.IsCarrierWindowEnabled);
@@ -634,13 +632,13 @@ public sealed class CarrierSettingsViewModelTests
 
     [Theory]
     [InlineData("{\"quicStream\":{\"fastTcpFallback\":true}}", "strayFastTcpFallback")]
-    [InlineData("{\"quicStream\":{\"profile\":\"tlsTcpV1\",\"tlsBackend\":\"portable\"}}", "tlsBackendProfile")]
-    [InlineData("{\"quicStream\":{\"profile\":\"streamCoreV1\",\"lookProfile\":\"u2Look\"}}", "lookProfileProfile")]
-    [InlineData("{\"quicStream\":{\"profile\":\"tlsTcpV1\",\"lookProfile\":\"u2Look\"}}", "lookProfileProfile")]
+    [InlineData("{\"quicStream\":{\"profile\":\"tlsTcp\",\"tlsBackend\":\"portable\"}}", "tlsBackendProfile")]
+    [InlineData("{\"quicStream\":{\"profile\":\"streamCore\",\"lookProfile\":\"u2Look\"}}", "lookProfileProfile")]
+    [InlineData("{\"quicStream\":{\"profile\":\"tlsTcp\",\"lookProfile\":\"u2Look\"}}", "lookProfileProfile")]
     [InlineData("{\"quicStream\":{\"profile\":\"http3Exit\",\"lookProfile\":\"u2Look\"}}", null)]
-    [InlineData("{\"quicStream\":{\"profile\":\"streamCoreV1\",\"tcpFallback\":false,\"tlsTcpFlowWindowBytes\":8192}}", "windowProfile")]
-    [InlineData("{\"quicStream\":{\"profile\":\"streamCoreV1\",\"tcpFallback\":true,\"tlsTcpFlowWindowBytes\":8192}}", null)]
-    [InlineData("{\"quicStream\":{\"profile\":\"tlsTcpV1\",\"tlsTcpFlowWindowBytes\":8192}}", null)]
+    [InlineData("{\"quicStream\":{\"profile\":\"streamCore\",\"tcpFallback\":false,\"tlsTcpFlowWindowBytes\":8192}}", "windowProfile")]
+    [InlineData("{\"quicStream\":{\"profile\":\"streamCore\",\"tcpFallback\":true,\"tlsTcpFlowWindowBytes\":8192}}", null)]
+    [InlineData("{\"quicStream\":{\"profile\":\"tlsTcp\",\"tlsTcpFlowWindowBytes\":8192}}", null)]
     [InlineData("{\"quicStream\":{\"profile\":\"http3Exit\",\"tlsTcpFlowWindowBytes\":8192}}", "windowProfile")]
     public void ValidationHints_CoverInvalidCombinationsWithoutBlockingValidCustomWindows(string document, string? expectedKey)
     {
@@ -667,12 +665,12 @@ public sealed class CarrierSettingsViewModelTests
         viewModel.EditorText = DesktopFixtures.ClientJson;
         string englishProfile = viewModel.SelectedCarrierProfile!.Label;
         string englishFallback = viewModel.SelectedCarrierTcpFallback!.Label;
-        Assert.Equal(text["enum.carrier.profile.streamCoreV1"], englishProfile);
+        Assert.Equal(text["enum.carrier.profile.streamCore"], englishProfile);
 
         text.ToggleLanguage();
 
         Assert.Equal(AppLanguage.Chinese, text.Language);
-        Assert.Equal(text["enum.carrier.profile.streamCoreV1"], viewModel.SelectedCarrierProfile?.Label);
+        Assert.Equal(text["enum.carrier.profile.streamCore"], viewModel.SelectedCarrierProfile?.Label);
         Assert.Equal(text["enum.tcpFallback.default"], viewModel.SelectedCarrierTcpFallback?.Label);
         Assert.NotEqual(englishFallback, viewModel.SelectedCarrierTcpFallback?.Label);
         Assert.All(viewModel.CarrierTlsBackendOptions, option => Assert.Equal(text[option.Key switch
@@ -711,12 +709,12 @@ public sealed class CarrierPersistenceAndRuntimeVisibilityTests
         {
             ["id"] = "edge-a",
             ["name"] = "Edge A",
-            ["endpoint"] = "https://edge-a.example.com:8443/ts1",
+            ["endpoint"] = "https://edge-a.example.com:8443/lingran",
         });
         root["pools"]![0]!["members"] = new JsonArray("edge-a");
         root["quicStream"] = new JsonObject
         {
-            ["profile"] = "streamCoreV1",
+            ["profile"] = "streamCore",
             ["tlsBackend"] = "portable",
             ["tcpFallback"] = true,
             ["fastTcpFallback"] = true,
@@ -730,7 +728,7 @@ public sealed class CarrierPersistenceAndRuntimeVisibilityTests
         JsonObject root = JsonNode.Parse(DesktopFixtures.ClientJson)!.AsObject();
         root["quicStream"] = new JsonObject
         {
-            ["profile"] = "streamCoreV1",
+            ["profile"] = "streamCore",
             ["tcpFallback"] = false,
             ["fastTcpRaw"] = CarrierSettingsDocumentTests.RawObject(),
         };
@@ -877,22 +875,22 @@ public sealed class CarrierPersistenceAndRuntimeVisibilityTests
         Assert.Equal("—", shell.ViewModel.Tools.SnapshotActiveCarrierText);
         Assert.Equal(text["carrier.active.awaiting"], shell.ViewModel.Tools.SnapshotFallbackStateText);
 
-        runtime.Publish(Snapshot(DesktopFixtures.ClientJson, connected: true, carrierName: "tls-tcp-t1", revision: 2));
-        string expectedFallback = text.Format("carrier.active.fallback", "T1/TLS-TCP");
-        Assert.Equal("T1/TLS-TCP · TLS 1.3", shell.ViewModel.Runtime.CarrierText);
+        runtime.Publish(Snapshot(DesktopFixtures.ClientJson, connected: true, carrierName: "tls-tcp", revision: 2));
+        string expectedFallback = text.Format("carrier.active.fallback", "TLS-TCP");
+        Assert.Equal("TLS-TCP · TLS 1.3", shell.ViewModel.Runtime.CarrierText);
         Assert.Equal(expectedFallback, shell.ViewModel.Runtime.FallbackStateText);
         Assert.Equal(expectedFallback, shell.ViewModel.Dashboard.FallbackStateText);
         Assert.Equal(expectedFallback, shell.ViewModel.Network.FallbackStateText);
         Assert.Equal(expectedFallback, shell.ViewModel.Tools.SnapshotFallbackStateText);
-        Assert.Equal("T1/TLS-TCP · TLS 1.3", shell.ViewModel.Tools.SnapshotActiveCarrierText);
-        Assert.Contains(text["carrier.mode.streamCoreT1"], shell.ViewModel.Dashboard.ConfiguredCarrierText, StringComparison.Ordinal);
+        Assert.Equal("TLS-TCP · TLS 1.3", shell.ViewModel.Tools.SnapshotActiveCarrierText);
+        Assert.Contains(text["carrier.mode.streamCoreTlsTcp"], shell.ViewModel.Dashboard.ConfiguredCarrierText, StringComparison.Ordinal);
 
-        runtime.Publish(Snapshot(DesktopFixtures.ClientJson, connected: true, carrierName: "quic-stream", revision: 3));
+        runtime.Publish(Snapshot(DesktopFixtures.ClientJson, connected: true, carrierName: "streamcore", revision: 3));
         Assert.Equal(text["carrier.active.primary"], shell.ViewModel.Runtime.FallbackStateText);
         Assert.Equal(text["carrier.active.primary"], shell.ViewModel.Dashboard.FallbackStateText);
         Assert.Equal(text["carrier.active.primary"], shell.ViewModel.Network.FallbackStateText);
         Assert.Equal(text["carrier.active.primary"], shell.ViewModel.Tools.SnapshotFallbackStateText);
-        Assert.Equal("QUIC-STREAM/1 · TLS 1.3", shell.ViewModel.Tools.SnapshotActiveCarrierText);
+        Assert.Equal("StreamCore · TLS 1.3", shell.ViewModel.Tools.SnapshotActiveCarrierText);
 
         string threeTierJson = SingleNodeThreeTierJson();
         runtime.Publish(Snapshot(threeTierJson, connected: true, carrierName: "fasttcp-raw", revision: 4));
@@ -904,9 +902,9 @@ public sealed class CarrierPersistenceAndRuntimeVisibilityTests
         Assert.Equal(expectedRawFallback, shell.ViewModel.Tools.SnapshotFallbackStateText);
         Assert.Contains(text["carrier.mode.threeTier"], shell.ViewModel.Network.RuntimeCarrierPlanText, StringComparison.Ordinal);
 
-        runtime.Publish(Snapshot(threeTierJson, connected: true, carrierName: "streamcore-v1", revision: 5));
+        runtime.Publish(Snapshot(threeTierJson, connected: true, carrierName: "streamcore", revision: 5));
         Assert.Equal(text["carrier.active.primary"], shell.ViewModel.Runtime.FallbackStateText);
-        Assert.Equal("StreamCoreV1 · TLS 1.3", shell.ViewModel.Dashboard.Metrics[0].Value);
+        Assert.Equal("StreamCore · TLS 1.3", shell.ViewModel.Dashboard.Metrics[0].Value);
         await shell.ViewModel.Runtime.DisposeAsync();
     }
 

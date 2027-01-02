@@ -6,10 +6,10 @@
 
 ## 信任模型
 
-- **传输：** StreamCoreV1（UDP）、T1/TLS-TCP 与 QUIC-L3/1 仅使用 TLS 1.3；从不提供或接受 0-RTT。客户端用显式信任根（`--trust-root`）校验服务器证书并替代平台信任。加密 DNS 使用单独的 `--dns-trust-root`。
-- **配置：** `streamCoreV1`（默认）、`tlsTcpV1`（直接 T1）、`http3Exit`（cover）与 `fastTcpRaw`（显式 raw FastTCP）是受支持的 `quicStream` 选择；Windows TUN 与原始 IP 的 QUIC-L3/1 是独立的显式选项。未知或不受支持的 profile 名称与字段会被校验拒绝。唯一的自动载体重试是 StreamCoreV1 在 UDP 不可用或失联时把新流切到同端口 T1；已有流与失败的 Open 不会重放。
+- **传输：** StreamCore（UDP）、TLS-TCP 与 QUIC-L3 仅使用 TLS 1.3；从不提供或接受 0-RTT。客户端用显式信任根（`--trust-root`）校验服务器证书并替代平台信任。加密 DNS 使用单独的 `--dns-trust-root`。
+- **配置：** `streamCore`（默认）、`tlsTcp`（直接 TLS-TCP）、`http3Exit`（cover）与 `fastTcpRaw`（显式 raw FastTCP）是受支持的 `quicStream` 选择；Windows TUN 与原始 IP 的 QUIC-L3 是独立的显式选项。未知或不受支持的 profile 名称与字段会被校验拒绝。唯一的自动载体重试是 StreamCore 在 UDP 不可用或失联时把新流切到同端口 TLS-TCP；已有流与失败的 Open 不会重放。
 - **准入：** 出口会校验 bearer 令牌，并授权数值目标与端口。缺少认证不是绕过。对于 cover 请求，缺失或无效令牌按普通 cover 流量处理，而不是返回可能暴露隧道的错误页。
-- **非开放中继：** 服务器允许列表默认拒绝，仅接受数值 CIDR，不接受主机名。TCP 与 UDP 允许列表相互独立。QUIC-L3/1 有自己的允许列表，包含协议与可选端口。
+- **非开放中继：** 服务器允许列表默认拒绝，仅接受数值 CIDR，不接受主机名。TCP 与 UDP 允许列表相互独立。QUIC-L3 有自己的允许列表，包含协议与可选端口。
 
 ## 密钥、证书与权限
 
@@ -55,7 +55,7 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 
 ## 限制
 
-Lingran 不提供签名安装器或完整通用操作系统服务管理，也不提供全系统断路开关或 Fake-IP。可选的系统 DNS 接管只是把系统解析器重定向到本地回环转发器：DNS 上游流量直连而不进隧道，代理不是全系统断路开关，异常终止会留下日志，必须显式恢复。在平台工具、权限或解析器布局无法安全控制的环境中不提供系统 DNS 管理。Android 与 iOS 客户端从应用私有文件加载配置。各平台权限与限制见 [QUIC-L3/1 宿主](l3-host.md) 与[故障排查](troubleshooting.md)。
+Lingran 不提供签名安装器或完整通用操作系统服务管理，也不提供全系统断路开关或 Fake-IP。可选的系统 DNS 接管只是把系统解析器重定向到本地回环转发器：DNS 上游流量直连而不进隧道，代理不是全系统断路开关，异常终止会留下日志，必须显式恢复。在平台工具、权限或解析器布局无法安全控制的环境中不提供系统 DNS 管理。Android 与 iOS 客户端从应用私有文件加载配置。各平台权限与限制见 [QUIC-L3 宿主](l3-host.md) 与[故障排查](troubleshooting.md)。
 
 ---
 

@@ -1,6 +1,6 @@
 namespace Lingran.StreamCore.Client;
 
-/// <summary>Stable machine codes for StreamCoreV1 client host binding failures.</summary>
+/// <summary>Stable machine codes for StreamCore client host binding failures.</summary>
 public static class StreamCoreClientHostErrorCodes
 {
     public const string TrustRootsInvalid = "streamcore.trust_roots_invalid";
@@ -22,7 +22,7 @@ public static class StreamCoreClientHostErrorCodes
     public const string SecretCountMismatch = "streamcore.secret_count_mismatch";
 }
 
-/// <summary>Thrown when the StreamCoreV1 client plan, trust roots or resolved credentials are rejected. Messages never contain credentials.</summary>
+/// <summary>Thrown when the StreamCore client plan, trust roots or resolved credentials are rejected. Messages never contain credentials.</summary>
 public sealed class StreamCoreClientHostBindingException : Exception
 {
     public StreamCoreClientHostBindingException(string code, string message) : base(message)

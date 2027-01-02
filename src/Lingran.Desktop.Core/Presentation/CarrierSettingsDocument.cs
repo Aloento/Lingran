@@ -61,8 +61,8 @@ public sealed record CarrierDocumentState(
     bool EnableTcpTimestamps,
     FastTcpRawProtocolProfile ProtocolProfile)
 {
-    /// <summary>Mirrors Config: tcpFallback omitted means enabled for streamCoreV1 only.</summary>
-    public bool TcpFallbackEnabled => Profile == QuicStreamProfile.StreamCoreV1 && (TcpFallback ?? true);
+    /// <summary>Mirrors Config: tcpFallback omitted means enabled for streamCore only.</summary>
+    public bool TcpFallbackEnabled => Profile == QuicStreamProfile.StreamCore && (TcpFallback ?? true);
 
     /// <summary>Mirrors the Config tri-state FastTCP semantics for documentation and preview.</summary>
     public FastTcpMode FastTcpMode
@@ -196,15 +196,15 @@ public static class CarrierSettingsDocument
     private static bool TryReadQuic(JsonObject quic, out CarrierDocumentState? state)
     {
         state = null;
-        QuicStreamProfile profile = QuicStreamProfile.StreamCoreV1;
+        QuicStreamProfile profile = QuicStreamProfile.StreamCore;
         if (!TryString(quic, "profile", allowNull: false, out string? profileText))
             return false;
         if (profileText is not null)
         {
             profile = profileText switch
             {
-                "streamCoreV1" => QuicStreamProfile.StreamCoreV1,
-                "tlsTcpV1" => QuicStreamProfile.TlsTcpV1,
+                "streamCore" => QuicStreamProfile.StreamCore,
+                "tlsTcp" => QuicStreamProfile.TlsTcp,
                 "http3Exit" => QuicStreamProfile.Http3Exit,
                 _ => (QuicStreamProfile)(-1),
             };

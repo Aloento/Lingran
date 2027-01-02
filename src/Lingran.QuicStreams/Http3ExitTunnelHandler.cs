@@ -19,7 +19,7 @@ namespace Lingran.QuicStreams;
 internal sealed class Http3ExitTunnelHandler
 {
     internal const string TunnelPath = "/";
-    internal const string TunnelContentType = "application/x-ts1-exit";
+    internal const string TunnelContentType = "application/x-lingran-exit";
     internal const string ExitHeaderName = "x-lingran-exit";
     internal const string ExitHeaderValue = "1";
     private const int MaximumContentTypeLength = 64;

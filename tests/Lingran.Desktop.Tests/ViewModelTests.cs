@@ -126,7 +126,7 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public async Task Initialize_loads_the_snapshot_source_at_most_once()
     {
-        FakeSnapshotSource source = new FakeSnapshotSource().Enqueue(SnapshotLoadResult.Success(Array.Empty<Ts1Snapshot>()));
+        FakeSnapshotSource source = new FakeSnapshotSource().Enqueue(SnapshotLoadResult.Success(Array.Empty<LingranSnapshot>()));
         ShellHarness shell = DesktopFixtures.CreateShell(snapshots: source);
 
         Assert.True(shell.ViewModel.Nodes.ShowLoading);
@@ -388,7 +388,7 @@ public sealed class NodesPageViewModelTests
     private static NodesPageViewModel Create(IClientSnapshotSource source, out AppLocalizer text)
     {
         text = new AppLocalizer(AppLanguage.English);
-        return new NodesPageViewModel(text, source, new Ts1ImportPreviewService());
+        return new NodesPageViewModel(text, source, new LingranImportPreviewService());
     }
 
     [Fact]
@@ -445,7 +445,7 @@ public sealed class NodesPageViewModelTests
         Assert.Contains("node-a.example.test", firstNode.ServerNameText);
         Assert.True(firstNode.HasCarriers);
         Assert.Contains("quic", firstNode.CarriersText);
-        Assert.Contains("t1", firstNode.CarriersText);
+        Assert.Contains("tls-tcp", firstNode.CarriersText);
         Assert.Contains("cred-main", firstNode.CredentialText);
         Assert.Contains("synthetic note 2", detail.NoteText);
         Assert.Contains("rev-1", detail.PolicyText);
@@ -475,8 +475,8 @@ public sealed class NodesPageViewModelTests
         viewModel.SelectedItem = viewModel.SnapshotItems[1];
         Assert.Equal(1, viewModel.SelectedItem?.Sequence);
 
-        Ts1SnapshotStore store = new(directory);
-        Ts1SnapshotPreview preview = await store.ProposeAsync(DesktopFixtures.SampleManifest());
+        LingranSnapshotStore store = new(directory);
+        LingranSnapshotPreview preview = await store.ProposeAsync(DesktopFixtures.SampleManifest());
         await store.ConfirmAsync(preview);
         await viewModel.RefreshCommand.ExecuteAsync();
 
@@ -491,7 +491,7 @@ public sealed class NodesPageViewModelTests
     {
         FakeSnapshotSource source = new FakeSnapshotSource()
             .Enqueue(SnapshotLoadResult.Failure("corrupt"))
-            .Enqueue(SnapshotLoadResult.Success(Array.Empty<Ts1Snapshot>()));
+            .Enqueue(SnapshotLoadResult.Success(Array.Empty<LingranSnapshot>()));
         NodesPageViewModel viewModel = Create(source, out AppLocalizer text);
 
         await viewModel.InitializeAsync();
@@ -635,7 +635,7 @@ public sealed class NodesPageViewModelTests
     public void Oversized_import_document_uses_the_too_large_localized_error()
     {
         NodesPageViewModel viewModel = Create(new FakeSnapshotSource(), out AppLocalizer text);
-        viewModel.ImportText = new string('x', Ts1Limits.MaxDocumentBytes + 1);
+        viewModel.ImportText = new string('x', LingranLimits.MaxDocumentBytes + 1);
 
         viewModel.PreviewCommand.Execute(null);
 

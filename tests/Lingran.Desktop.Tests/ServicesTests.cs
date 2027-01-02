@@ -214,32 +214,32 @@ public sealed class LocalSnapshotDirectorySourceTests
     }
 }
 
-public sealed class Ts1ImportPreviewServiceTests
+public sealed class LingranImportPreviewServiceTests
 {
-    private readonly Ts1ImportPreviewService _service = new();
+    private readonly LingranImportPreviewService _service = new();
 
     [Fact]
     public void Valid_manifest_maps_every_non_secret_node_field_and_region_count()
     {
-        Ts1ImportPreview preview = _service.Preview(DesktopFixtures.SampleManifestJson());
+        LingranImportPreview preview = _service.Preview(DesktopFixtures.SampleManifestJson());
 
         Assert.True(preview.IsSuccess);
-        Assert.Equal(Ts1ImportKind.Manifest, preview.Kind);
+        Assert.Equal(LingranImportKind.Manifest, preview.Kind);
         Assert.Null(preview.ErrorCode);
         Assert.Null(preview.ErrorPath);
         Assert.Equal(2, preview.NodeCount);
         Assert.Equal(2, preview.RegionGroupCount);
         Assert.Equal(0, preview.HiddenCredentialCount);
-        Ts1ImportNode first = preview.Nodes[0];
+        LingranImportNode first = preview.Nodes[0];
         Assert.Equal("node-a", first.Id);
         Assert.Equal("Frankfurt One", first.DisplayName);
         Assert.Equal("eu-west", first.Region);
         Assert.Equal("node-a.example.test", first.Host);
         Assert.Equal(443, first.Port);
         Assert.Equal("node-a.example.test", first.ServerName);
-        Assert.Equal(new[] { "quic", "t1" }, first.Carriers);
+        Assert.Equal(new[] { "quic", "tls-tcp" }, first.Carriers);
         Assert.Equal("cred-main", first.CredentialId);
-        Ts1ImportNode second = preview.Nodes[1];
+        LingranImportNode second = preview.Nodes[1];
         Assert.Null(second.ServerName);
         Assert.Equal(8443, second.Port);
         Assert.Equal(new[] { "tcp" }, second.Carriers);
@@ -249,10 +249,10 @@ public sealed class Ts1ImportPreviewServiceTests
     public void Valid_config_counts_hidden_credentials_and_never_exposes_the_token()
     {
         string json = DesktopFixtures.SampleConfigJson(out string token);
-        Ts1ImportPreview preview = _service.Preview(json);
+        LingranImportPreview preview = _service.Preview(json);
 
         Assert.True(preview.IsSuccess);
-        Assert.Equal(Ts1ImportKind.Config, preview.Kind);
+        Assert.Equal(LingranImportKind.Config, preview.Kind);
         Assert.Equal(2, preview.NodeCount);
         Assert.Equal(2, preview.RegionGroupCount);
         Assert.Equal(1, preview.HiddenCredentialCount);
@@ -264,7 +264,7 @@ public sealed class Ts1ImportPreviewServiceTests
     [Fact]
     public void Empty_input_returns_empty_input_failure_without_feedback_values()
     {
-        Ts1ImportPreview preview = _service.Preview("   \n\t");
+        LingranImportPreview preview = _service.Preview("   \n\t");
 
         Assert.False(preview.IsSuccess);
         Assert.Equal("empty_input", preview.ErrorCode);
@@ -279,9 +279,9 @@ public sealed class Ts1ImportPreviewServiceTests
     [Fact]
     public void Oversized_input_is_rejected_before_parsing()
     {
-        string oversized = new('a', Ts1Limits.MaxDocumentBytes + 1);
+        string oversized = new('a', LingranLimits.MaxDocumentBytes + 1);
 
-        Ts1ImportPreview preview = _service.Preview(oversized);
+        LingranImportPreview preview = _service.Preview(oversized);
 
         Assert.False(preview.IsSuccess);
         Assert.Equal("too_large", preview.ErrorCode);
@@ -293,7 +293,7 @@ public sealed class Ts1ImportPreviewServiceTests
     {
         string document = "{\"format\":\"" + DesktopFixtures.CredentialHandle + "\",\"version\":1}";
 
-        Ts1ImportPreview preview = _service.Preview(document);
+        LingranImportPreview preview = _service.Preview(document);
 
         Assert.False(preview.IsSuccess);
         Assert.Equal("unsupported_format", preview.ErrorCode);

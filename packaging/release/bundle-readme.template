@@ -6,15 +6,15 @@ It is a portable archive, not a signed installer or operating-system package. Op
 
 ## Contents
 
-- `cli/{{CLI_FILE}}` - `lingran` command-line client: local HTTP/SOCKS5 proxy over StreamCoreV1 (UDP) with T1/TLS-TCP fallback.
-- `server/{{SERVER_FILE}}` - ServerHost: HTTPS cover listener plus StreamCoreV1 (UDP) exit with same-port T1/TLS-TCP fallback.
+- `cli/{{CLI_FILE}}` - `lingran` command-line client: local HTTP/SOCKS5 proxy over StreamCore (UDP) with TLS-TCP fallback.
+- `server/{{SERVER_FILE}}` - ServerHost: HTTPS cover listener plus StreamCore (UDP) exit with same-port TLS-TCP fallback.
 - `desktop/{{DESKTOP_FILE}}` - The Lingran desktop client using the same client runtime as the CLI.
 - `config/server.example.json` and `config/client.example.json` - starting configuration templates. The server template uses absolute deployment paths under `{{SERVER_ROOT}}`; replace the example hostname `edge.example.com` and provide your own certificate and token material.
 - `service/` - `README.md` documents the optional ServerHost service management built into the C# ServerHost command (systemd on Linux, launchd on macOS and Service Control Manager on Windows). No shell or PowerShell helper is bundled; nothing is installed or started automatically.
 - `licenses/` - AGPL-3.0-only license, third-party notices and native provenance.
 - `manifest.json`, `sbom.cdx.json`, `SHA256SUMS` - inventory, CycloneDX SBOM and checksums.
 - `smoke.py` - portable verification and local loopback smoke script (Python 3.10 or later).
-- Optional transports are explicit opt-in choices: FastTCP raw packets through `quicStream.fastTcpRaw` (with a separate raw port or the three-tier StreamCore to FastTCP to TLS-TCP chain), the lossy-WAN profile `lossyWan`, QUIC-L3 mode and Windows TUN. They require additional configuration or privileges described below and in the repository documentation. The packaged configuration templates keep the default `streamCoreV1` profile with `tcpFallback: true` and contain no `fastTcpRaw` block.
+- Optional transports are explicit opt-in choices: FastTCP raw packets through `quicStream.fastTcpRaw` (with a separate raw port or the three-tier StreamCore to FastTCP to TLS-TCP chain), the lossy-WAN profile `lossyWan`, QUIC-L3 mode and Windows TUN. They require additional configuration or privileges described below and in the repository documentation. The packaged configuration templates keep the default `streamCore` profile with `tcpFallback: true` and contain no `fastTcpRaw` block.
 {{EXTRA_TOOL}}
 ## Verify before running
 

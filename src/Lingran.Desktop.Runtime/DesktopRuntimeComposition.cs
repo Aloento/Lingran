@@ -20,8 +20,8 @@ internal sealed record DesktopCompositionResult(DesktopRuntimeComposition? Compo
 
 /// <summary>
 /// Owns everything created for one host: trust anchors, explicit DNS host, resolved secrets (via the host),
-/// and the real ClientHost bound by the configured carrier composer (default StreamCoreV1 with T1/TLS-TCP
-/// fallback, explicit tlsTcpV1, or explicit opt-in http3Exit). Disposal stops the ClientHost first
+/// and the real ClientHost bound by the configured carrier composer (default StreamCore with TLS-TCP
+/// fallback, explicit tlsTcp, or explicit opt-in http3Exit). Disposal stops the ClientHost first
 /// (which stops EntryServer and its runtimes), then releases the DNS host and trust anchors.
 /// </summary>
 internal sealed class DesktopRuntimeComposition : IAsyncDisposable
@@ -211,17 +211,17 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                 // runs when Connect starts each exit session. The UDP primary probe decides fallback.
                 IReadOnlyList<ClientHostExit> exits;
                 // fastTcpFallback: null = legacy raw-only, true = explicit three-tier
-                // StreamCoreV1 → FastTCP → T1, false = kill switch that skips the raw block and keeps
-                // the ordinary StreamCoreV1/T1 composition below. The raw block never silently enables a tier.
+                // StreamCore → FastTCP → TLS-TCP, false = kill switch that skips the raw block and keeps
+                // the ordinary StreamCore/TLS-TCP composition below. The raw block never silently enables a tier.
                 if (configured.FastTcpRaw is { } rawConfig && configured.FastTcpFallback is null or true)
                 {
-                    if (configured.Profile != QuicStreamProfile.StreamCoreV1 ||
+                    if (configured.Profile != QuicStreamProfile.StreamCore ||
                         (configured.FastTcpFallback is null && configured.TcpFallbackEnabled) ||
                         (configured.FastTcpFallback == true && !configured.FastTcpFallbackEnabled))
                     {
                         return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
                             "fasttcp.raw.client.bootstrap_invalid", "$.quicStream.fastTcpRaw",
-                            "Raw FastTCP requires quicStream.profile=streamCoreV1; legacy raw-only mode requires tcpFallback=false, while fastTcpFallback=true requires tcpFallback enabled.")]);
+                            "Raw FastTCP requires quicStream.profile=streamCore; legacy raw-only mode requires tcpFallback=false, while fastTcpFallback=true requires tcpFallback enabled.")]);
                     }
                     string? keyText;
                     if (options.SecretEnvironment is null)
@@ -262,7 +262,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                         hostOptions = FastTcpRawClientHostComposer.ConfigureHostOptions(hostOptions, rawBinding.Bootstrap);
                     }
                 }
-                else if (configured.Profile == QuicStreamProfile.StreamCoreV1)
+                else if (configured.Profile == QuicStreamProfile.StreamCore)
                 {
                     var primaryOptions = new StreamCoreClientOptions
                     {
@@ -287,7 +287,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
                             .Select(static binding => binding.Exit).ToArray();
                     }
                 }
-                else if (configured.Profile == QuicStreamProfile.TlsTcpV1)
+                else if (configured.Profile == QuicStreamProfile.TlsTcp)
                 {
                     var tlsTcpOptions = new TlsTcpClientOptions
                     {
@@ -373,7 +373,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
         QuicStreamTlsBackend.Auto => StreamCoreTlsBackend.Auto,
         QuicStreamTlsBackend.Platform => StreamCoreTlsBackend.Platform,
         QuicStreamTlsBackend.Portable => StreamCoreTlsBackend.Portable,
-        _ => throw new ArgumentOutOfRangeException(nameof(backend), backend, "Unknown StreamCoreV1 TLS backend."),
+        _ => throw new ArgumentOutOfRangeException(nameof(backend), backend, "Unknown StreamCore TLS backend."),
     };
 
     public async ValueTask DisposeAsync()

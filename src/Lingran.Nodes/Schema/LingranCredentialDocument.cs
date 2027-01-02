@@ -3,22 +3,22 @@ using System.Collections.ObjectModel;
 namespace Lingran.Nodes;
 
 /// <summary>An owned, immutable list of credentials parsed from or prepared for explicit credential export.</summary>
-public sealed class Ts1CredentialDocument : IDisposable
+public sealed class LingranCredentialDocument : IDisposable
 {
-    private readonly ReadOnlyCollection<Ts1Credential> _credentials;
+    private readonly ReadOnlyCollection<LingranCredential> _credentials;
     private int _disposed;
 
     /// <summary>Creates a credential document; it takes ownership of every supplied credential.</summary>
-    public Ts1CredentialDocument(IEnumerable<Ts1Credential> credentials)
+    public LingranCredentialDocument(IEnumerable<LingranCredential> credentials)
     {
         ArgumentNullException.ThrowIfNull(credentials);
-        var list = new List<Ts1Credential>();
+        var list = new List<LingranCredential>();
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        foreach (Ts1Credential? credential in credentials)
+        foreach (LingranCredential? credential in credentials)
         {
-            if (credential is null) throw new Ts1FormatException("null_item", "$.credentials");
-            if (!ids.Add(credential.Id)) throw new Ts1FormatException("duplicate_credential_id", "$.credentials");
-            if (list.Count >= Ts1Limits.MaxCredentials) throw new Ts1FormatException("too_many_credentials", "$.credentials");
+            if (credential is null) throw new LingranFormatException("null_item", "$.credentials");
+            if (!ids.Add(credential.Id)) throw new LingranFormatException("duplicate_credential_id", "$.credentials");
+            if (list.Count >= LingranLimits.MaxCredentials) throw new LingranFormatException("too_many_credentials", "$.credentials");
             list.Add(credential);
         }
 
@@ -26,7 +26,7 @@ public sealed class Ts1CredentialDocument : IDisposable
     }
 
     /// <summary>Owned credentials in document order.</summary>
-    public IReadOnlyList<Ts1Credential> Credentials => _credentials;
+    public IReadOnlyList<LingranCredential> Credentials => _credentials;
 
     /// <summary>Number of credentials.</summary>
     public int Count => _credentials.Count;
@@ -35,9 +35,9 @@ public sealed class Ts1CredentialDocument : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        foreach (Ts1Credential credential in _credentials) credential.Dispose();
+        foreach (LingranCredential credential in _credentials) credential.Dispose();
     }
 
     /// <inheritdoc />
-    public override string ToString() => $"Ts1CredentialDocument {{ CredentialCount = {Count} }}";
+    public override string ToString() => $"LingranCredentialDocument {{ CredentialCount = {Count} }}";
 }

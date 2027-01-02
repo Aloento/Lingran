@@ -4,18 +4,18 @@ using System.Text;
 namespace Lingran.Nodes;
 
 /// <summary>Strict credential JSON codec. Serialized output is secret material: the returned <see cref="Secret"/> owns it.</summary>
-public static class Ts1CredentialCodec
+public static class LingranCredentialCodec
 {
     /// <summary>Serializes credentials for an explicit export. The returned secret owns the complete JSON bytes.</summary>
-    public static Secret Serialize(Ts1CredentialDocument document)
+    public static Secret Serialize(LingranCredentialDocument document)
     {
         ArgumentNullException.ThrowIfNull(document);
-        byte[] bytes = Ts1Json.Write(writer =>
+        byte[] bytes = LingranJson.Write(writer =>
         {
             writer.WriteStartObject();
-            writer.WriteString("format", Ts1Formats.Credentials);
-            writer.WriteNumber("version", Ts1Limits.CurrentVersion);
-            Ts1Json.WriteCredentials(writer, document.Credentials);
+            writer.WriteString("format", LingranFormats.Credentials);
+            writer.WriteNumber("version", LingranLimits.CurrentVersion);
+            LingranJson.WriteCredentials(writer, document.Credentials);
             writer.WriteEndObject();
         });
         try
@@ -29,13 +29,13 @@ public static class Ts1CredentialCodec
     }
 
     /// <summary>Parses a strict credential document and takes ownership of its decoded tokens.</summary>
-    public static Ts1CredentialDocument Parse(string json) =>
-        ParseUtf8(Ts1Json.EncodeUtf8(json ?? throw new ArgumentNullException(nameof(json))));
+    public static LingranCredentialDocument Parse(string json) =>
+        ParseUtf8(LingranJson.EncodeUtf8(json ?? throw new ArgumentNullException(nameof(json))));
 
     /// <summary>Parses a strict UTF-8 credential document and takes ownership of its decoded tokens.</summary>
-    public static Ts1CredentialDocument ParseUtf8(ReadOnlySpan<byte> utf8)
+    public static LingranCredentialDocument ParseUtf8(ReadOnlySpan<byte> utf8)
     {
-        using var document = Ts1Json.ParseDocument(utf8);
-        return Ts1Json.ReadCredentialDocument(document.RootElement, "$");
+        using var document = LingranJson.ParseDocument(utf8);
+        return LingranJson.ReadCredentialDocument(document.RootElement, "$");
     }
 }

@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 
 namespace Lingran.TunnelCore;
 
-/// <summary>Frame kinds carried inside a reliable byte-stream tunnel (T1 and T2 share these wire constants).</summary>
+/// <summary>Frame kinds carried inside a reliable byte-stream tunnel (TLS-TCP and FastTCP share these wire constants).</summary>
 public enum TunnelFrameType : byte
 {
     Open = 1,
@@ -36,7 +36,7 @@ public sealed class TunnelOpenRejectedException : Exception
 
 /// <summary>
 /// Shared tunnel wire framing. The protocol runs inside an authenticated TLS 1.3 stream of a real reliable
-/// transport (kernel TCP for T1, FastTCP for T2). It deliberately defines no transport reliability, window
+/// transport (kernel TCP for TLS-TCP and FastTCP for the raw carrier). It deliberately defines no transport reliability, window
 /// scaling, congestion control or retransmission: the carrier owns those. Every frame is a 10-byte big-endian
 /// header (type, flags, flowId, payloadLength) followed by payload; flow credit is bounded per flow.
 /// </summary>
@@ -55,9 +55,9 @@ public static class TunnelProtocol
     // the next frame without ever splitting a frame, and limits how long a control frame can wait behind
     // carrier backpressure to one TLS record. Receivers still accept the full 65536-byte MaxDataPayload;
     // the wire protocol and framing are unchanged.
-    // The T1 multi-carrier striped stream adds a 12-byte sequence/length header per chunk; sizing the mux
+    // The TLS-TCP multi-carrier striped stream adds a 12-byte sequence/length header per chunk; sizing the mux
     // frame to 16354 - 12 keeps one DATA frame + its striped header equal to exactly one TLS record on one
-    // carrier (no tiny tail chunk, no extra record per frame). Non-striped T1 carriers simply see a frame
+    // carrier (no tiny tail chunk, no extra record per frame). Non-striped TLS-TCP carriers simply see a frame
     // that still fits one record.
     internal const int StripedChunkHeaderSize = 12;
     internal const int OutboundDataPayload = 16354 - StripedChunkHeaderSize - HeaderSize;

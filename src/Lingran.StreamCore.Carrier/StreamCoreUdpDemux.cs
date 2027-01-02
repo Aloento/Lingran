@@ -138,7 +138,7 @@ internal sealed class StreamCoreUdpDemux
 
     /// <summary>Routes a wire-v3 packet by remote endpoint + derived 8-byte session tag. v3 frames are never handshake
     /// frames and carry no direction byte; the session binding (validated cookie handshake + remote endpoint + tag)
-    /// supplies the direction, and the session engine still authenticates TLS/TS1Q/reports with the full SessionId.</summary>
+    /// supplies the direction, and the session engine still authenticates TLS/admission/reports with the full SessionId.</summary>
     private void ProcessEstablishedV3(in StreamCorePacketInfo info, ReadOnlySpan<byte> datagram, in SessionTagKey key)
     {
         StreamCoreSessionDatagramTransport? transport = null;

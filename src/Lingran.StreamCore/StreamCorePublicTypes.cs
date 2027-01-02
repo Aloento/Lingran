@@ -204,7 +204,7 @@ public static class StreamCoreWire
     public const int WireMaxSymbolBytes = 1412;
 
     /// <summary>Deterministic 8-byte session tag for wire v3: first 64 bits (big-endian) of SHA-256(sessionId bytes ||
-    /// "Lingran.StreamCore/v3/session-tag"). The tag is only a short demux identifier; TLS/TS1Q authentication and the
+    /// "Lingran.StreamCore/v3/session-tag"). The tag is only a short demux identifier; TLS/admission authentication and the
     /// REPORT HMAC keep using the full 16-byte SessionId, so truncation does not weaken end-to-end security.</summary>
     public static ulong DeriveSessionTag(StreamCoreSessionId sessionId)
     {

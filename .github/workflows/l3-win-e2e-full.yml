@@ -1,7 +1,7 @@
 name: Windows L3 full host end-to-end (WSL2 second stack)
 
 # Elevated windows-latest gate. Real Windows client Wintun + L3TunHost + Windows client TUN
-# platform + MsQuic QUIC-L3/1 -> WSL2 Linux kernel gateway (netns + TUN + nftables NAT44/NAT66 + L3QuicServer)
+# platform + MsQuic QUIC-L3 -> WSL2 Linux kernel gateway (netns + TUN + nftables NAT44/NAT66 + L3QuicServer)
 # -> Linux target namespace. The scoped inbound ICMPv4 type 3 / ICMPv6 type 1 firewall allowances are owned,
 # verified, journaled and rolled back by the production Windows client platform (the test creates no temporary
 # firewall rules). The WSL2 kernel is the second stack; it is not the Windows WinDivert/Wintun server gateway

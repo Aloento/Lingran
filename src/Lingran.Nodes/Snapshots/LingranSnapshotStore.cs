@@ -5,12 +5,12 @@ using System.Globalization;
 namespace Lingran.Nodes;
 
 /// <summary>
-/// Append-only local store for immutable TS1 snapshots. Each confirmed version is one checksummed file written
+/// Append-only local store for immutable Lingran snapshots. Each confirmed version is one checksummed file written
 /// through a same-directory temporary file and an atomic no-overwrite move, guarded by an in-process gate and
 /// an exclusive cross-process lock file. It never persists credentials, authorization headers, policy bodies or
 /// runtime health.
 /// </summary>
-public sealed class Ts1SnapshotStore
+public sealed class LingranSnapshotStore
 {
     private const string SnapshotPrefix = "snapshot-";
     private const string SnapshotSuffix = ".json";
@@ -24,7 +24,7 @@ public sealed class Ts1SnapshotStore
     private readonly Guid _identity = Guid.NewGuid();
 
     /// <summary>Creates a store for a directory, creating it when missing. No snapshot is written by construction.</summary>
-    public Ts1SnapshotStore(string directoryPath, TimeProvider? timeProvider = null)
+    public LingranSnapshotStore(string directoryPath, TimeProvider? timeProvider = null)
     {
         if (string.IsNullOrWhiteSpace(directoryPath)) throw new ArgumentException("A snapshot directory is required.", nameof(directoryPath));
         _directoryPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directoryPath));
@@ -36,7 +36,7 @@ public sealed class Ts1SnapshotStore
     public string DirectoryPath => _directoryPath;
 
     /// <summary>Returns the highest-sequence snapshot after checking sequence continuity, or null for an empty store.</summary>
-    public async Task<Ts1Snapshot?> GetCurrentAsync(CancellationToken cancellationToken = default)
+    public async Task<LingranSnapshot?> GetCurrentAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         int[] sequences = ListSequenceNumbers();
@@ -46,19 +46,19 @@ public sealed class Ts1SnapshotStore
     }
 
     /// <summary>Returns a snapshot by sequence, or null when it does not exist.</summary>
-    public Task<Ts1Snapshot?> GetAsync(int sequence, CancellationToken cancellationToken = default)
+    public Task<LingranSnapshot?> GetAsync(int sequence, CancellationToken cancellationToken = default)
     {
         if (sequence < 1) throw new ArgumentOutOfRangeException(nameof(sequence));
         return ReadSnapshotIfExistsAsync(sequence, cancellationToken);
     }
 
     /// <summary>Returns every stored snapshot in ascending sequence order; fails with <c>corrupt</c> on a gap or bad file.</summary>
-    public async Task<IReadOnlyList<Ts1Snapshot>> ListAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<LingranSnapshot>> ListAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         int[] sequences = ListSequenceNumbers();
         ValidateContiguous(sequences);
-        var snapshots = new List<Ts1Snapshot>(sequences.Length);
+        var snapshots = new List<LingranSnapshot>(sequences.Length);
         foreach (int sequence in sequences)
         {
             snapshots.Add(await ReadRequiredAsync(sequence, cancellationToken).ConfigureAwait(false));
@@ -71,40 +71,40 @@ public sealed class Ts1SnapshotStore
     /// Builds a complete candidate snapshot and its content comparison without writing anything.
     /// The caller must obtain explicit confirmation before passing the preview to <see cref="ConfirmAsync"/>.
     /// </summary>
-    public async Task<Ts1SnapshotPreview> ProposeAsync(
-        Ts1NodeManifest manifest,
-        Ts1PolicyBinding? policyBinding = null,
+    public async Task<LingranSnapshotPreview> ProposeAsync(
+        LingranNodeManifest manifest,
+        LingranPolicyBinding? policyBinding = null,
         string? note = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         string? normalizedNote = NormalizeNote(note);
-        Ts1Snapshot? current = await GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+        LingranSnapshot? current = await GetCurrentAsync(cancellationToken).ConfigureAwait(false);
         int nextSequence = NextSequence(current);
-        var candidate = new Ts1Snapshot(
+        var candidate = new LingranSnapshot(
             nextSequence, current?.Sequence, _timeProvider.GetUtcNow(), manifest, policyBinding, normalizedNote, null);
         EnsureFitsSnapshot(candidate);
-        return new Ts1SnapshotPreview(current, candidate, _identity);
+        return new LingranSnapshotPreview(current, candidate, _identity);
     }
 
     /// <summary>
     /// Builds, without writing, a candidate that copies the manifest and policy binding of an older snapshot.
-    /// The new snapshot gets the next sequence and records <see cref="Ts1Snapshot.RollbackTarget"/>.
+    /// The new snapshot gets the next sequence and records <see cref="LingranSnapshot.RollbackTarget"/>.
     /// </summary>
-    public async Task<Ts1SnapshotPreview> ProposeRollbackAsync(
+    public async Task<LingranSnapshotPreview> ProposeRollbackAsync(
         int targetSequence,
         string? note = null,
         CancellationToken cancellationToken = default)
     {
         if (targetSequence < 1) throw new ArgumentOutOfRangeException(nameof(targetSequence));
         string? normalizedNote = NormalizeNote(note);
-        Ts1Snapshot? current = await GetCurrentAsync(cancellationToken).ConfigureAwait(false);
-        if (current is null) throw new Ts1SnapshotException("not_found");
-        if (targetSequence == current.Sequence) throw new Ts1SnapshotException("rollback_target_current");
-        if (targetSequence > current.Sequence) throw new Ts1SnapshotException("not_found");
-        Ts1Snapshot target = await ReadRequiredAsync(targetSequence, cancellationToken).ConfigureAwait(false);
+        LingranSnapshot? current = await GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+        if (current is null) throw new LingranSnapshotException("not_found");
+        if (targetSequence == current.Sequence) throw new LingranSnapshotException("rollback_target_current");
+        if (targetSequence > current.Sequence) throw new LingranSnapshotException("not_found");
+        LingranSnapshot target = await ReadRequiredAsync(targetSequence, cancellationToken).ConfigureAwait(false);
         int nextSequence = NextSequence(current);
-        var candidate = new Ts1Snapshot(
+        var candidate = new LingranSnapshot(
             nextSequence,
             current.Sequence,
             _timeProvider.GetUtcNow(),
@@ -113,7 +113,7 @@ public sealed class Ts1SnapshotStore
             normalizedNote,
             targetSequence);
         EnsureFitsSnapshot(candidate);
-        return new Ts1SnapshotPreview(current, candidate, _identity);
+        return new LingranSnapshotPreview(current, candidate, _identity);
     }
 
     /// <summary>
@@ -121,55 +121,55 @@ public sealed class Ts1SnapshotStore
     /// snapshot changed since the preview, and with <c>preview_mismatch</c> for a preview from another store instance.
     /// Nothing is changed before the atomic file move; either the complete snapshot is visible or none is.
     /// </summary>
-    public async Task<Ts1Snapshot> ConfirmAsync(Ts1SnapshotPreview preview, CancellationToken cancellationToken = default)
+    public async Task<LingranSnapshot> ConfirmAsync(LingranSnapshotPreview preview, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(preview);
-        if (preview.StoreIdentity != _identity) throw new Ts1SnapshotException("preview_mismatch");
+        if (preview.StoreIdentity != _identity) throw new LingranSnapshotException("preview_mismatch");
 
         using StoreLock held = await AcquireLockAsync(cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        Ts1Snapshot? current = await GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+        LingranSnapshot? current = await GetCurrentAsync(cancellationToken).ConfigureAwait(false);
         if (current?.Sequence != preview.BaseSequence)
         {
-            throw new Ts1SnapshotException("sequence_conflict");
+            throw new LingranSnapshotException("sequence_conflict");
         }
 
         if (preview.BaseSnapshot is not null
             && (current is null || !string.Equals(current.ChecksumSha256, preview.BaseSnapshot.ChecksumSha256, StringComparison.Ordinal)))
         {
-            throw new Ts1SnapshotException("sequence_conflict");
+            throw new LingranSnapshotException("sequence_conflict");
         }
 
-        Ts1Snapshot candidate = preview.Candidate;
+        LingranSnapshot candidate = preview.Candidate;
         if (candidate.Sequence != (current?.Sequence ?? 0) + 1 || candidate.PreviousSequence != current?.Sequence)
         {
-            throw new Ts1SnapshotException("sequence_conflict");
+            throw new LingranSnapshotException("sequence_conflict");
         }
 
         EnsureFitsSnapshot(candidate);
         string finalPath = SnapshotPath(candidate.Sequence);
-        if (File.Exists(finalPath)) throw new Ts1SnapshotException("sequence_conflict");
-        byte[] bytes = Ts1SnapshotCodec.SerializeUtf8(candidate);
+        if (File.Exists(finalPath)) throw new LingranSnapshotException("sequence_conflict");
+        byte[] bytes = LingranSnapshotCodec.SerializeUtf8(candidate);
         await WriteAtomicallyAsync(finalPath, bytes, cancellationToken).ConfigureAwait(false);
         return candidate;
     }
 
     /// <summary>Compares two existing snapshots by sequence without applying either of them.</summary>
-    public async Task<Ts1SnapshotComparison> CompareAsync(int fromSequence, int toSequence, CancellationToken cancellationToken = default)
+    public async Task<LingranSnapshotComparison> CompareAsync(int fromSequence, int toSequence, CancellationToken cancellationToken = default)
     {
         if (fromSequence < 1) throw new ArgumentOutOfRangeException(nameof(fromSequence));
         if (toSequence < 1) throw new ArgumentOutOfRangeException(nameof(toSequence));
-        Ts1Snapshot before = await ReadRequiredAsync(fromSequence, cancellationToken).ConfigureAwait(false);
-        Ts1Snapshot after = await ReadRequiredAsync(toSequence, cancellationToken).ConfigureAwait(false);
-        return Ts1SnapshotComparison.Compare(before, after);
+        LingranSnapshot before = await ReadRequiredAsync(fromSequence, cancellationToken).ConfigureAwait(false);
+        LingranSnapshot after = await ReadRequiredAsync(toSequence, cancellationToken).ConfigureAwait(false);
+        return LingranSnapshotComparison.Compare(before, after);
     }
 
     /// <summary>Compares an existing snapshot with the empty baseline (every node is reported as added).</summary>
-    public async Task<Ts1SnapshotComparison> CompareWithEmptyAsync(int toSequence, CancellationToken cancellationToken = default)
+    public async Task<LingranSnapshotComparison> CompareWithEmptyAsync(int toSequence, CancellationToken cancellationToken = default)
     {
         if (toSequence < 1) throw new ArgumentOutOfRangeException(nameof(toSequence));
-        Ts1Snapshot after = await ReadRequiredAsync(toSequence, cancellationToken).ConfigureAwait(false);
-        return Ts1SnapshotComparison.Compare(null, after);
+        LingranSnapshot after = await ReadRequiredAsync(toSequence, cancellationToken).ConfigureAwait(false);
+        return LingranSnapshotComparison.Compare(null, after);
     }
 
     private int[] ListSequenceNumbers()
@@ -189,7 +189,7 @@ public sealed class Ts1SnapshotStore
     {
         for (int index = 0; index < sequences.Length; index++)
         {
-            if (sequences[index] != index + 1) throw new Ts1SnapshotException("corrupt");
+            if (sequences[index] != index + 1) throw new LingranSnapshotException("corrupt");
         }
     }
 
@@ -216,19 +216,19 @@ public sealed class Ts1SnapshotStore
 
     private string SnapshotPath(int sequence) => Path.Combine(_directoryPath, FileNameFor(sequence));
 
-    private async Task<Ts1Snapshot> ReadRequiredAsync(int sequence, CancellationToken cancellationToken)
+    private async Task<LingranSnapshot> ReadRequiredAsync(int sequence, CancellationToken cancellationToken)
     {
-        Ts1Snapshot? snapshot = await ReadSnapshotIfExistsAsync(sequence, cancellationToken).ConfigureAwait(false);
-        return snapshot ?? throw new Ts1SnapshotException("not_found");
+        LingranSnapshot? snapshot = await ReadSnapshotIfExistsAsync(sequence, cancellationToken).ConfigureAwait(false);
+        return snapshot ?? throw new LingranSnapshotException("not_found");
     }
 
-    private async Task<Ts1Snapshot?> ReadSnapshotIfExistsAsync(int sequence, CancellationToken cancellationToken)
+    private async Task<LingranSnapshot?> ReadSnapshotIfExistsAsync(int sequence, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         string path = SnapshotPath(sequence);
         var info = new FileInfo(path);
         if (!info.Exists) return null;
-        if (info.Length > Ts1Limits.MaxDocumentBytes) throw new Ts1SnapshotException("corrupt");
+        if (info.Length > LingranLimits.MaxDocumentBytes) throw new LingranSnapshotException("corrupt");
         byte[] bytes;
         try
         {
@@ -243,39 +243,39 @@ public sealed class Ts1SnapshotStore
             return null;
         }
 
-        if (bytes.Length > Ts1Limits.MaxDocumentBytes) throw new Ts1SnapshotException("corrupt");
+        if (bytes.Length > LingranLimits.MaxDocumentBytes) throw new LingranSnapshotException("corrupt");
         try
         {
-            Ts1Snapshot snapshot = Ts1SnapshotCodec.ParseUtf8(bytes);
-            if (snapshot.Sequence != sequence) throw new Ts1FormatException("snapshot_sequence_mismatch", "$.sequence");
+            LingranSnapshot snapshot = LingranSnapshotCodec.ParseUtf8(bytes);
+            if (snapshot.Sequence != sequence) throw new LingranFormatException("snapshot_sequence_mismatch", "$.sequence");
             return snapshot;
         }
-        catch (Ts1FormatException exception)
+        catch (LingranFormatException exception)
         {
-            throw new Ts1SnapshotException("corrupt", exception);
+            throw new LingranSnapshotException("corrupt", exception);
         }
     }
 
     private static string? NormalizeNote(string? note) => note is null
         ? null
-        : Ts1Validation.NormalizeOptionalShortText(note, Ts1Limits.MaxNoteLength, "$.note");
+        : LingranValidation.NormalizeOptionalShortText(note, LingranLimits.MaxNoteLength, "$.note");
 
-    private static int NextSequence(Ts1Snapshot? current)
+    private static int NextSequence(LingranSnapshot? current)
     {
         if (current is null) return 1;
-        if (current.Sequence == int.MaxValue) throw new Ts1SnapshotException("sequence_exhausted");
+        if (current.Sequence == int.MaxValue) throw new LingranSnapshotException("sequence_exhausted");
         return current.Sequence + 1;
     }
 
-    private static void EnsureFitsSnapshot(Ts1Snapshot snapshot)
+    private static void EnsureFitsSnapshot(LingranSnapshot snapshot)
     {
         try
         {
-            _ = Ts1SnapshotCodec.SerializeUtf8(snapshot);
+            _ = LingranSnapshotCodec.SerializeUtf8(snapshot);
         }
-        catch (Ts1FormatException exception) when (exception.Code == "document_too_large")
+        catch (LingranFormatException exception) when (exception.Code == "document_too_large")
         {
-            throw new Ts1SnapshotException("snapshot_too_large", exception);
+            throw new LingranSnapshotException("snapshot_too_large", exception);
         }
     }
 
@@ -305,7 +305,7 @@ public sealed class Ts1SnapshotStore
             }
             catch (IOException) when (File.Exists(finalPath))
             {
-                throw new Ts1SnapshotException("sequence_conflict");
+                throw new LingranSnapshotException("sequence_conflict");
             }
         }
         finally
@@ -348,11 +348,11 @@ public sealed class Ts1SnapshotStore
                 }
                 catch (IOException exception)
                 {
-                    throw new Ts1SnapshotException("lock_timeout", exception);
+                    throw new LingranSnapshotException("lock_timeout", exception);
                 }
                 catch (UnauthorizedAccessException exception)
                 {
-                    throw new Ts1SnapshotException("io_error", exception);
+                    throw new LingranSnapshotException("io_error", exception);
                 }
             }
         }

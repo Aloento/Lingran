@@ -10,7 +10,7 @@ using Lingran.SplitTun.Routing;
 
 namespace Lingran.Cli;
 
-/// <summary>Validated, sanitized inputs for one explicit QUIC-L3/1 client run.</summary>
+/// <summary>Validated, sanitized inputs for one explicit QUIC-L3 client run.</summary>
 internal sealed record CliL3Plan(
     string NodeId,
     string EndpointHost,
@@ -70,7 +70,7 @@ internal static class CliL3
         if (options.L3StateDirectory is null)
         {
             diagnostics.Add(new CliDiagnostic(ConfigRequiredCode, "$.l3",
-                "The QUIC-L3/1 path requires --l3-state-dir <directory>."));
+                "The QUIC-L3 path requires --l3-state-dir <directory>."));
             return new CliL3Preparation(null, diagnostics);
         }
         ClientL3Config? configured = loaded.L3;
@@ -166,13 +166,13 @@ internal static class CliL3
         if (!secrets.TryGetCredential(nodeId, out var credential))
         {
             return (null, [new CliDiagnostic(AdmissionInvalidCode, "$.l3.nodeId",
-                "The configured node has no resolved credential for QUIC-L3/1 admission.")]);
+                "The configured node has no resolved credential for QUIC-L3 admission.")]);
         }
         string token = credential.RevealToken();
         if (!BearerTokenFormat.IsWellFormed(token.AsSpan()))
         {
             return (null, [new CliDiagnostic(AdmissionInvalidCode, "$.nodes.credential",
-                "QUIC-L3/1 requires the node credential to be a canonical 43-character 256-bit bearer token.")]);
+                "QUIC-L3 requires the node credential to be a canonical 43-character 256-bit bearer token.")]);
         }
         return (token, []);
     }
@@ -187,10 +187,10 @@ internal static class CliL3
     {
         if (trustRoots is null || trustRoots.Count == 0)
             return (null, [new CliDiagnostic(TrustRootRequiredCode, "$",
-                "QUIC-L3/1 requires --trust-root <file> with at least one PEM CA anchor.")]);
+                "QUIC-L3 requires --trust-root <file> with at least one PEM CA anchor.")]);
         if (trustRoots.Count > 32)
             return (null, [new CliDiagnostic(TrustRootInvalidCode, "$",
-                "QUIC-L3/1 accepts at most 32 PEM trust anchors.")]);
+                "QUIC-L3 accepts at most 32 PEM trust anchors.")]);
         (string? token, IReadOnlyList<CliDiagnostic> tokenDiagnostics) = await ResolveTokenAsync(options, loaded, plan.NodeId, cancellationToken).ConfigureAwait(false);
         if (token is null) return (null, tokenDiagnostics);
         IPAddress? relay = null;
@@ -228,10 +228,10 @@ internal static class CliL3
     {
         if (trustRoots is null || trustRoots.Count == 0)
             return (null, [new CliDiagnostic(TrustRootRequiredCode, "$",
-                "QUIC-L3/1 requires --trust-root <file> with at least one PEM CA anchor.")]);
+                "QUIC-L3 requires --trust-root <file> with at least one PEM CA anchor.")]);
         if (trustRoots.Count > 32)
             return (null, [new CliDiagnostic(TrustRootInvalidCode, "$",
-                "QUIC-L3/1 accepts at most 32 PEM trust anchors.")]);
+                "QUIC-L3 accepts at most 32 PEM trust anchors.")]);
         IPAddress placeholder = IPAddress.TryParse(plan.EndpointHost, out IPAddress? parsed) && parsed is not null
             ? parsed : IPAddress.Loopback;
         return BuildOptions(plan, placeholder, token, trustRoots);
@@ -262,7 +262,7 @@ internal static class CliL3
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or OverflowException)
         {
             return (null, [new CliDiagnostic(InvalidOptionsCode, "$.l3",
-                "The QUIC-L3/1 client host options were rejected (" + exception.GetType().Name + ").")]);
+                "The QUIC-L3 client host options were rejected (" + exception.GetType().Name + ").")]);
         }
     }
 
@@ -275,13 +275,13 @@ internal static class CliL3
                 break;
             case PlatformNotSupportedException:
                 CliOutput.Error(error, PlatformUnsupportedCode, "$.l3",
-                    "The QUIC-L3/1 client TUN/route backend is not available on this platform; no partial tunnel was started.");
+                    "The QUIC-L3 client TUN/route backend is not available on this platform; no partial tunnel was started.");
                 break;
             case ArgumentException:
-                CliOutput.Error(error, InvalidOptionsCode, "$.l3", "The QUIC-L3/1 client host options were rejected.");
+                CliOutput.Error(error, InvalidOptionsCode, "$.l3", "The QUIC-L3 client host options were rejected.");
                 break;
             default:
-                CliOutput.Error(error, HostFailedCode, "$", "The QUIC-L3/1 client host failed (" + exception.GetType().Name + ").");
+                CliOutput.Error(error, HostFailedCode, "$", "The QUIC-L3 client host failed (" + exception.GetType().Name + ").");
                 break;
         }
     }

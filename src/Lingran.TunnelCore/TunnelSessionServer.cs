@@ -34,14 +34,14 @@ public sealed record TunnelServerSessionStats(
 
 /// <summary>
 /// Bounded options for the shared server session engine. TLS 1.3 certificate material/backend is supplied by the
-/// carrier adapter through <see cref="AuthenticateAsync"/>; TS1Q admission, flow multiplexing and TcpExit
-/// authorization/connection/relay are owned here and reused by both T1 and T2.
+/// carrier adapter through <see cref="AuthenticateAsync"/>; StreamCore admission, flow multiplexing and TcpExit
+/// authorization/connection/relay are owned here and reused by both TLS-TCP and FastTCP.
 /// </summary>
 public sealed class TunnelServerSessionOptions
 {
     /// <summary>Runs the TLS 1.3 server handshake and returns the TLS stream that owns the raw transport stream.</summary>
     public required TunnelTlsServerAuthenticator AuthenticateAsync { get; init; }
-    /// <summary>Existing product bearer-token authenticator used for TS1Q admission inside TLS.</summary>
+    /// <summary>Existing product bearer-token authenticator used for StreamCore admission inside TLS.</summary>
     public required BearerTokenService Authenticator { get; init; }
     public required ITcpExitAuthorizer Authorizer { get; init; }
     public required ITcpExitConnector Connector { get; init; }
@@ -73,7 +73,7 @@ public sealed class TunnelServerSessionOptions
 }
 
 /// <summary>
-/// Shared server session engine over carrier-neutral byte transports: TLS 1.3 handshake (injected), TS1Q admission
+/// Shared server session engine over carrier-neutral byte transports: TLS 1.3 handshake (injected), StreamCore admission
 /// inside TLS, credit-windowed flow mux, TcpExit authorization/connection, pooled relay buffers and counters. The
 /// carrier adapter owns only its listener/accept loop and supplies each connected <see cref="ITunnelByteTransport"/>;
 /// this engine owns session lifetime, limits, counters and cleanup. It adds no reliability, FEC, HARQ, pacing or
@@ -133,7 +133,7 @@ public sealed class TunnelSessionServer : IAsyncDisposable
 
     /// <summary>
     /// Creates a server engine that only accepts StreamCore TLS sessions already authenticated (TLS 1.3,
-    /// ALPN h3, TS1Q and REPORT authentication) by the caller's datagram carrier. The raw byte-transport
+    /// ALPN h3, StreamCore admission and REPORT authentication) by the caller's datagram carrier. The raw byte-transport
     /// entry point is unavailable; flow multiplexing, TcpExit authorization/relay, buffering, limits and all
     /// counters are shared with the raw-transport server path.
     /// </summary>

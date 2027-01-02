@@ -133,7 +133,7 @@ public sealed class FastTcpBootstrapWiringTests
     }
 
     [Fact]
-    public async Task BootstrapServer_ValidTokenPromotesOnNextStreamCoreRecord_AndTls13Ts1qEchoHas1408Symbols()
+    public async Task BootstrapServer_ValidTokenPromotesOnNextStreamCoreRecord_AndTls13AdmissionEchoHas1408Symbols()
     {
         using var pki = new FastTcpTestPki("localhost");
         var store = new InMemoryBearerTokenStore();

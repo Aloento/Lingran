@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/client.md) · [文档索引](index.md) · [快速开始](quick-start.md)
 
-`lingran` 是前台代理客户端。默认只监听回环地址，提供 HTTP CONNECT 与 SOCKS5 CONNECT。被允许的 TCP 流经由默认的 StreamCoreV1 UDP 载体（新流可自动回退到同端口 T1/TLS-TCP），或直接使用 `tlsTcpV1`/`http3Exit`，也可走显式的原始 IP QUIC-L3/1 路径。没有直连回退。TUN、系统代理与 L3 需要显式 opt-in 参数；见 [CLI 参考](cli.md)。
+`lingran` 是前台代理客户端。默认只监听回环地址，提供 HTTP CONNECT 与 SOCKS5 CONNECT。被允许的 TCP 流经由默认的 StreamCore UDP 载体（新流可自动回退到同端口 TLS-TCP），或直接使用 `tlsTcp`/`http3Exit`，也可走显式的原始 IP QUIC-L3 路径。没有直连回退。TUN、系统代理与 L3 需要显式 opt-in 参数；见 [CLI 参考](cli.md)。
 
 ## 配置文件规则
 
@@ -23,7 +23,7 @@
 
 ## 默认客户端配置
 
-省略 `quicStream` 会选择 `streamCoreV1`，`tcpFallback` 默认 `true`，因此节点端点的域名与数值端口既用于 StreamCoreV1 UDP，也用于同端口 T1 回退。请把路径与端点调整为你的服务器，并传入显式 PEM 信任根。
+省略 `quicStream` 会选择 `streamCore`，`tcpFallback` 默认 `true`，因此节点端点的域名与数值端口既用于 StreamCore UDP，也用于同端口 TLS-TCP 回退。请把路径与端点调整为你的服务器，并传入显式 PEM 信任根。
 
 ```json
 {
@@ -57,8 +57,8 @@
 | `tun` | 否 | Windows TUN 捕获设置。需要显式 `run` 参数；见 [Windows TUN](windows-tun.md)。 |
 | `systemProxy` | 否 | 显式操作系统代理集成开关。见 [CLI 参考](cli.md)。 |
 | `lanShare` | 否 | 仅存在于 schema。启用会被拒绝且不受支持。 |
-| `quicStream` | 否 | StreamCoreV1（默认，T1 回退）、直接 T1 或显式 HTTP/3 cover 的载体设置。 |
-| `l3` | 否 | 原始 IP QUIC-L3/1 设置。需要显式 `--l3` 参数；见 [QUIC-L3/1 宿主](l3-host.md)。 |
+| `quicStream` | 否 | StreamCore（默认，TLS-TCP 回退）、直接 TLS-TCP 或显式 HTTP/3 cover 的载体设置。 |
+| `l3` | 否 | 原始 IP QUIC-L3 设置。需要显式 `--l3` 参数；见 [QUIC-L3 宿主](l3-host.md)。 |
 
 ## 本地代理
 
@@ -88,9 +88,9 @@
 
 | 配置 | 节点 `endpoint` |
 | :--- | :--- |
-| `streamCoreV1`（默认） | 服务端 `quicStream` 共享 UDP 端点与同端口 T1 回退，例如 `https://edge.example.com:8443/`。只使用主机与端口。 |
+| `streamCore`（默认） | 服务端 `quicStream` 共享 UDP 端点与同端口 TLS-TCP 回退，例如 `https://edge.example.com:8443/`。只使用主机与端口。 |
 | `http3Exit` | 共享 TCP/UDP 端口上的公开 cover 端点，例如 `https://edge.example.com/`。 |
-| `tlsTcpV1` | 服务端 `quicStream` TCP 端点，例如 `https://edge.example.com:8443/`。它是真实 TLS/TCP 端点，不是 UDP 或 HTTP/3 cover 监听器。 |
+| `tlsTcp` | 服务端 `quicStream` TCP 端点，例如 `https://edge.example.com:8443/`。它是真实 TLS/TCP 端点，不是 UDP 或 HTTP/3 cover 监听器。 |
 | `l3` | 服务端 `l3.port` 端点，例如 `https://edge.example.com:9443/`。 |
 
 CLI 支持 `environment` 与 `file` 凭据引用。`kind: "file"` 需要 `--secret-file-root <dir>`；对应文件必须是该根目录下仅属主可访问的单个文件，最大 4096 字节。`store` 类型会被拒绝。绝不要把原始令牌写入配置。
@@ -200,19 +200,19 @@ CLI 支持 `environment` 与 `file` 凭据引用。`kind: "file"` 需要 `--secr
 
 | 字段 | 默认 | 规则 |
 | :--- | :--- | :--- |
-| `profile` | `streamCoreV1` | `streamCoreV1`、`tlsTcpV1` 或 `http3Exit`；必须与服务端一致。未知或不受支持的值无法通过校验。 |
-| `tlsBackend` | `auto` | `auto`、`platform` 或 `portable`；只对 `streamCoreV1` 有效。`auto` 在可用时使用平台 TLS 1.3，在 Windows 10 上使用便携后端；`platform` 在没有 TLS 1.3 时失败关闭；`portable` 强制使用带显式信任根的纯 C# TLS 1.3。 |
-| `tcpFallback` | 在 `streamCoreV1` 上 `true` | 省略/null 表示 `true`；`false` 禁用回退；`true` 只对 `streamCoreV1` 有效。服务端必须启用同端口 T1 监听器。已有流不迁移、不重放；两个载体都失败时失败关闭，没有 DIRECT 路径。 |
-| `tlsTcpFlowWindowBytes` | 4194304（4 MiB） | 每流 T1 接收窗口，4096–16777216 字节；对 `tlsTcpV1` 或 `streamCoreV1` 回退有效。这不是 QUIC 流窗口。 |
+| `profile` | `streamCore` | `streamCore`、`tlsTcp` 或 `http3Exit`；必须与服务端一致。未知或不受支持的值无法通过校验。 |
+| `tlsBackend` | `auto` | `auto`、`platform` 或 `portable`；只对 `streamCore` 有效。`auto` 在可用时使用平台 TLS 1.3，在 Windows 10 上使用便携后端；`platform` 在没有 TLS 1.3 时失败关闭；`portable` 强制使用带显式信任根的纯 C# TLS 1.3。 |
+| `tcpFallback` | 在 `streamCore` 上 `true` | 省略/null 表示 `true`；`false` 禁用回退；`true` 只对 `streamCore` 有效。服务端必须启用同端口 TLS-TCP 监听器。已有流不迁移、不重放；两个载体都失败时失败关闭，没有 DIRECT 路径。 |
+| `tlsTcpFlowWindowBytes` | 4194304（4 MiB） | 每流 TLS-TCP 接收窗口，4096–16777216 字节；对 `tlsTcp` 或 `streamCore` 回退有效。这不是 QUIC 流窗口。 |
 | `lookProfile` | 省略（`default`） | `u2Look` 只与 `profile: http3Exit` 一起接受。它选择托管的仅客户端外观栈，不会静默回退，只允许 CUBIC 并拒绝冲突调优。它可能比原生 MsQuic 慢，是外观选项，不是速度保证。 |
 
-`streamCoreV1` 需要带显式 PEM 锚点的 `--trust-root <file>`、HTTPS 节点端点与有效的 `serverName`（默认是端点主机）。每个 TCP 出口流对选中的服务器地址使用一个 StreamCore + TLS 1.3 + TS1Q 会话（标准 ALPN `h3`）。先执行真实的 UDP 就绪探测；UDP 失败或失联时，只把新流以有界退避与熔断器切到同一端点主机和数值端口的 T1，且不重放 Open 失败。StreamCore 速率控制默认 `fate`；`--streamcore-rate-control fate|brutal|bbr` 与 `--streamcore-rate-mbps`（仅 Brutal）只对 `streamCoreV1` 有效。
+`streamCore` 需要带显式 PEM 锚点的 `--trust-root <file>`、HTTPS 节点端点与有效的 `serverName`（默认是端点主机）。每个 TCP 出口流对选中的服务器地址使用一个 StreamCore + TLS 1.3 + admission 会话（标准 ALPN `h3`）。先执行真实的 UDP 就绪探测；UDP 失败或失联时，只把新流以有界退避与熔断器切到同一端点主机和数值端口的 TLS-TCP，且不重放 Open 失败。StreamCore 速率控制默认 `fate`；`--streamcore-rate-control fate|brutal|bbr` 与 `--streamcore-rate-mbps`（仅 Brutal）只对 `streamCore` 有效。
 
-`tlsTcpV1` 是仅 TCP 出口的直接载体：真实 TCP + TLS 1.3，标准 HTTPS ALPN `h2`，TLS 内 TS1Q bearer 准入与长度分帧的信用窗口流多路复用。它需要显式 `--trust-root` 锚点、HTTPS 端点与严格的 `serverName` 校验；Windows 10 使用 C# 便携 TLS 1.3 后端。默认每流 4 MiB 窗口与 64 个并发流；它拒绝 HTTP/3 cover 共绑与 QUIC 专用调优。见[协议与模式](protocols.md)。
+`tlsTcp` 是仅 TCP 出口的直接载体：真实 TCP + TLS 1.3，标准 HTTPS ALPN `h2`，TLS 内 StreamCore bearer 准入与长度分帧的信用窗口流多路复用。它需要显式 `--trust-root` 锚点、HTTPS 端点与严格的 `serverName` 校验；Windows 10 使用 C# 便携 TLS 1.3 后端。默认每流 4 MiB 窗口与 64 个并发流；它拒绝 HTTP/3 cover 共绑与 QUIC 专用调优。见[协议与模式](protocols.md)。
 
 **FastTCP raw opt-in。** `quicStream.fastTcpRaw` 增加默认关闭的 raw FastTCP。它需要独立的服务 `serverPort`（匹配服务端的 `--fasttcp-raw-port`）、指向准入密钥环境变量的 `admissionKeyEnv`，以及 Linux TUN/CAP_NET_ADMIN 或 WinDivert。Windows x64 归档在 CLI 旁包含固定的 WinDivert 2.2.2 x64 DLL 与驱动；显式 `winDivertDllPath` 可覆盖该位置，省略 `winDivertFilter` 时会从 `localAddress`、`serverAddress` 与 `serverPort` 推导窄过滤器。配合 `fastTcpFallback: true` 与启用的 `tcpFallback`，新流依次尝试 StreamCore → FastTCP → TLS-TCP；raw-only 模式要求 `tcpFallback: false`。`protocolProfile: lossyWan` 是进一步的两端选项。默认配置仍是两级 StreamCore → TLS-TCP 路径。
 
-## QUIC-L3/1 原始 IP opt-in
+## QUIC-L3 原始 IP opt-in
 
 `l3` 配置段是独立的原始 IP 宿主路径；它不使用 `tun` 段。配置 `l3` 时，`check-config` 与 `run` 需要 `--l3 --l3-state-dir <absolute-directory>`，`run` 还需要 `--trust-root <file>`。没有 `l3` 段却传入参数会被拒绝。`l3` 与已配置的 `tun`、`systemProxy.enabled`、非 system DNS 与 Fake-IP 冲突；与 `quicStream` 不冲突。
 
@@ -225,7 +225,7 @@ CLI 支持 `environment` 与 `file` 凭据引用。`kind: "file"` 需要 `--secr
 }
 ```
 
-`capture.mode` 为 `split`（默认；1–128 条规范且唯一的网段）或 `full`（不接受 `routes`；捕获 `0.0.0.0/0` 与 `::/0`）。`requestedMtu` 默认 1500（1280–1500）；`captureTable` 默认 51820；`bypassRuleBasePriority` 默认 16000，`dispatchRulePriority` 默认 17000。Linux、Windows 与 macOS 客户端路由/地址后端均存在，但平台限制不同；见 [QUIC-L3/1 宿主](l3-host.md)。
+`capture.mode` 为 `split`（默认；1–128 条规范且唯一的网段）或 `full`（不接受 `routes`；捕获 `0.0.0.0/0` 与 `::/0`）。`requestedMtu` 默认 1500（1280–1500）；`captureTable` 默认 51820；`bypassRuleBasePriority` 默认 16000，`dispatchRulePriority` 默认 17000。Linux、Windows 与 macOS 客户端路由/地址后端均存在，但平台限制不同；见 [QUIC-L3 宿主](l3-host.md)。
 
 ## Windows TUN opt-in
 
@@ -279,7 +279,7 @@ schema 接受 `tun` 段，但普通 `run` 与 `check-config` 会拒绝（`client
 - CLI 上的 Fake-IP：schema 字段存在但会被拒绝。
 - 全系统默认 VPN 或透明代理：默认只运行回环代理；系统 DNS 接管、TUN、L3 与系统代理模式都是显式 opt-in。系统 DNS 接管只修改解析器设置，不给 DNS 查询建隧道。
 - 未实现中继跳。移动客户端从应用私有存储或 iOS App Group 加载配置，并可在应用内从 JSON 文件或剪贴板导入；见 [Android 客户端](android-client.md)与 [iOS 客户端](ios-client.md)。
-- Windows/macOS 全隧道 L3 与 Windows 客户端到 Windows L3 存在平台限制；见 [QUIC-L3/1 宿主](l3-host.md)。
+- Windows/macOS 全隧道 L3 与 Windows 客户端到 Windows L3 存在平台限制；见 [QUIC-L3 宿主](l3-host.md)。
 
 ---
 

@@ -152,7 +152,7 @@ public sealed class AuthenticationHandlerTests
 
         Assert.Equal(string.Empty, canonical!.Body);
         Assert.Equal(401, canonical.Status);
-        foreach (string forbidden in new[] { "lingran", "vpn", "tunnel", "proxy", "ts1" })
+        foreach (string forbidden in new[] { "lingran", "vpn", "tunnel", "proxy" })
         {
             Assert.DoesNotContain(forbidden, canonical.Headers, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain(forbidden, canonical.Body, StringComparison.OrdinalIgnoreCase);

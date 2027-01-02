@@ -30,7 +30,7 @@ internal sealed class SyntheticCertFixture : IDisposable
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
         using ECDsa rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var rootReq = new CertificateRequest("CN=T1 Synthetic Root", rootKey, HashAlgorithmName.SHA256);
+        var rootReq = new CertificateRequest("CN=TLS-TCP Synthetic Root", rootKey, HashAlgorithmName.SHA256);
         rootReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, true));
         rootReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign | X509KeyUsageFlags.DigitalSignature, true));
         rootReq.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(rootReq.PublicKey, false));
@@ -214,7 +214,7 @@ internal sealed class TlsTcpTestServer : IAsyncDisposable
     {
         var store = new InMemoryBearerTokenStore();
         var tokens = new BearerTokenService(store);
-        using IssuedBearerToken issued = await tokens.IssueAsync("t1-test-device");
+        using IssuedBearerToken issued = await tokens.IssueAsync("tlsTcp-test-device");
         string token = issued.RevealSecret();
         var auth = authorizer as TestAuthorizer ?? new TestAuthorizer();
         var conn = connector as EchoConnector ?? new EchoConnector();
@@ -238,18 +238,18 @@ internal sealed class TlsTcpTestServer : IAsyncDisposable
     public async ValueTask DisposeAsync() => await Server.DisposeAsync().ConfigureAwait(false);
 }
 
-internal static class T1TestData
+internal static class TlsTcpTestData
 {
     /// <summary>Real TLS 1.3 factory for this host: platform SslStream where TLS 1.3 is available, else the portable pure-C# backend.</summary>
     public static ITlsTcpStreamFactory RealStreamFactory => PortableTlsTcpStreamFactory.CreateForCurrentPlatform();
 
     public const string NodeId = "edge-a";
     public const string PoolId = "primary";
-    public const string PolicyId = "t1-clienthost-test-policy";
+    public const string PolicyId = "tlsTcp-clienthost-test-policy";
 
     public static ClientHostNode Node(IPEndPoint endpoint, string serverName = "localhost") =>
-        new(NodeId, "Synthetic T1 node", new Uri($"https://{endpoint.Address}:{endpoint.Port}"), serverName,
-            new SecretReference(SecretReferenceKind.Environment, new SecretValue("synthetic_t1_clienthost_token")));
+        new(NodeId, "Synthetic TLS-TCP node", new Uri($"https://{endpoint.Address}:{endpoint.Port}"), serverName,
+            new SecretReference(SecretReferenceKind.Environment, new SecretValue("synthetic_tls_tcp_clienthost_token")));
 
     public static int ReserveLoopbackPort()
     {
@@ -265,8 +265,8 @@ internal static class T1TestData
     public static ClientHostSecrets Secrets(string token)
     {
         ConstructorInfo ctor = typeof(ClientHostSecrets).GetConstructor(
-            BindingFlags.Instance | BindingFlags.NonPublic, binder: null, [typeof(Dictionary<string, Ts1Credential>)], modifiers: null)!;
-        return (ClientHostSecrets)ctor.Invoke([new Dictionary<string, Ts1Credential>(StringComparer.Ordinal) { [NodeId] = Ts1Credential.FromToken(NodeId, token) }]);
+            BindingFlags.Instance | BindingFlags.NonPublic, binder: null, [typeof(Dictionary<string, LingranCredential>)], modifiers: null)!;
+        return (ClientHostSecrets)ctor.Invoke([new Dictionary<string, LingranCredential>(StringComparer.Ordinal) { [NodeId] = LingranCredential.FromToken(NodeId, token) }]);
     }
 
     public static CompiledPolicySnapshot CompilePolicy()
@@ -303,7 +303,7 @@ internal static class T1TestData
     {
         string token = server.Token;
         return new TlsTcpExitSession(NodeId, new Uri($"https://localhost:{server.EndPoint.Port}"), "localhost",
-            Ts1Credential.FromToken(NodeId, token), ClientOptions(cert, factory, flowWindow, maxFlows, flowOpenTimeout));
+            LingranCredential.FromToken(NodeId, token), ClientOptions(cert, factory, flowWindow, maxFlows, flowOpenTimeout));
     }
 
     public static IPAddress LocalNonLoopbackIPv4()

@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/quick-start.md) · [文档索引](index.md)
 
-这是最短的可用路径：一个出口服务器和一个客户端，使用默认的 **StreamCoreV1 over UDP 加 T1/TLS-TCP 回退**。服务器在 TCP 443 上提供 HTTPS cover 页面，在 UDP 8443 上接受 StreamCoreV1，并在同一 TCP 8443 端口上接受 T1 回退。客户端在 `127.0.0.1:7890` 上打开回环 HTTP/SOCKS5 代理；本例中只允许数值占位目标 `203.0.113.10:443` 通过出口。相同的 JSON 与命令适用于 Windows x64、Linux x64/arm64 与 macOS x64/arm64；Windows 上使用 `lingran.exe`/`Lingran.ServerHost.exe`，其他平台不带 `.exe`。
+这是最短的可用路径：一个出口服务器和一个客户端，使用默认的 **StreamCore over UDP 加 TLS-TCP 回退**。服务器在 TCP 443 上提供 HTTPS cover 页面，在 UDP 8443 上接受 StreamCore，并在同一 TCP 8443 端口上接受 TLS-TCP 回退。客户端在 `127.0.0.1:7890` 上打开回环 HTTP/SOCKS5 代理；本例中只允许数值占位目标 `203.0.113.10:443` 通过出口。相同的 JSON 与命令适用于 Windows x64、Linux x64/arm64 与 macOS x64/arm64；Windows 上使用 `lingran.exe`/`Lingran.ServerHost.exe`，其他平台不带 `.exe`。
 
 ## 一览
 
@@ -20,7 +20,7 @@
 - 从[安装与运行时要求](install.md)获取 Windows x64、Linux x64/arm64 或 macOS x64/arm64 的便携归档，或用 `packaging/release/build.py` 构建同样的布局。每个桌面归档包含 `cli/`、`server/`、`desktop/`、`config/`、`licenses/`、`smoke.py`、`manifest.json`、`sbom.cdx.json` 与 `SHA256SUMS`。在解压目录运行 `python smoke.py` 校验归档；它使用临时合成 PKI，不发起外部网络请求。
 - Linux 归档需要系统包 `libssl3t64` 与 `libnuma1`（Ubuntu 24.04 名称）。匹配的本地 MsQuic 文件已随每个归档提供，不要替换。
 - 在 `/etc/lingran/pki/`（Linux/macOS）或 `C:\ProgramData\Lingran\pki\`（Windows）准备 TLS 文件：`ca.pem`（客户端信任的 CA 包）、`server.pem`（覆盖 `edge.example.com` 的叶证书，带 `subjectAltName=DNS:edge.example.com` 与 `extendedKeyUsage=serverAuth`）以及 `server-key.pem`（匹配私钥）。私有 CA 也可以，只要 `ca.pem` 包含其根证书。本教程使用 `manualPem`，不需要 ACME。
-- 如果客户端从其他机器连接，请在服务器防火墙放行 TCP 443，以及 UDP 8443 与 TCP 8443。UDP 8443 是 StreamCoreV1 主路径；TCP 8443 是同端口上的默认 T1 回退。
+- 如果客户端从其他机器连接，请在服务器防火墙放行 TCP 443，以及 UDP 8443 与 TCP 8443。UDP 8443 是 StreamCore 主路径；TCP 8443 是同端口上的默认 TLS-TCP 回退。
 
 ## 保护 TLS 文件
 
@@ -77,7 +77,7 @@ sudo cp config/server.example.json /etc/lingran/server.json
 
 配置校验器要求每个路径都是绝对路径；如果使用其他目录，请修改这三个路径。`quicStream.tokenStoreDirectory` 与 `token issue --store` 必须一致。
 
-`listeners` 是 TCP 443 上的 HTTPS cover；`quicStream` 在 8443 上绑定 StreamCoreV1 UDP 监听器，并且由于 `profile` 默认 `streamCoreV1`、`tcpFallback` 默认 `true`，同时会在 TCP 8443 上绑定 T1 TLS 监听器。`allow` 是数值 TCP 允许列表且默认拒绝（这里只有文档占位目标 `203.0.113.10:443`）。没有 UDP 出口。
+`listeners` 是 TCP 443 上的 HTTPS cover；`quicStream` 在 8443 上绑定 StreamCore UDP 监听器，并且由于 `profile` 默认 `streamCore`、`tcpFallback` 默认 `true`，同时会在 TCP 8443 上绑定 TLS-TCP 监听器。`allow` 是数值 TCP 允许列表且默认拒绝（这里只有文档占位目标 `203.0.113.10:443`）。没有 UDP 出口。
 
 ## 2. 签发令牌并启动服务器
 
@@ -101,7 +101,7 @@ $env:LINGRAN_EDGE_A_TOKEN = '<paste-token>'
 .\server\Lingran.ServerHost.exe serve --config C:\ProgramData\Lingran\server.json --allow-external-certificate-files
 ```
 
-`token issue` 在需要时创建存储目录，打印凭据描述符，并只显示一次明文令牌；之后无法从存储中恢复。明文只放在客户端环境变量（或密钥管理器）中，绝不写入 JSON。`manualPem` 与 `manualPfx` 需要 `--allow-external-certificate-files`。`check-config` 的预期输出包含 `check-config: accepted`、`carrier: StreamCoreV1`、`0.0.0.0:443` 的 cover 监听器行，以及 StreamCoreV1 配置（`profile: streamCoreV1`、标准 ALPN `h3`、TLS 1.3、启用回退）。私有证书链不受信任的警告是预期行为。`serve` 打印 `serve: listening ...` 并保持前台运行，直到 Ctrl+C。
+`token issue` 在需要时创建存储目录，打印凭据描述符，并只显示一次明文令牌；之后无法从存储中恢复。明文只放在客户端环境变量（或密钥管理器）中，绝不写入 JSON。`manualPem` 与 `manualPfx` 需要 `--allow-external-certificate-files`。`check-config` 的预期输出包含 `check-config: accepted`、`carrier: StreamCore`、`0.0.0.0:443` 的 cover 监听器行，以及 StreamCore 配置（`profile: streamCore`、标准 ALPN `h3`、TLS 1.3、启用回退）。私有证书链不受信任的警告是预期行为。`serve` 打印 `serve: listening ...` 并保持前台运行，直到 Ctrl+C。
 
 > 如果 `check-config` 报告 `config.path_not_absolute`，修复 `server.json` 中的三个路径。如果报告 `host.quic_stream_credential_store_unavailable`，先签发令牌，并确保 `tokenStoreDirectory` 指向同一个绝对存储目录。权限失败时重新检查证书/私钥 ACL 或模式。见[故障排查](troubleshooting.md)。
 
@@ -113,7 +113,7 @@ $env:LINGRAN_EDGE_A_TOKEN = '<paste-token>'
 cp config/client.example.json client.json
 ```
 
-编辑 `client.json`：把 `nodes[0].endpoint` 中的 `edge.example.com` 替换为你的服务器主机名；保留端口 **8443**（共享的 StreamCoreV1 UDP/T1 TCP 端口，不是 cover TCP 端口 443）。如果按 IP 连接，请在节点中加入 `"serverName": "edge.example.com"`。省略 `quicStream` 就使用默认 `streamCoreV1` 配置与 `tcpFallback: true`；模板内容如下：
+编辑 `client.json`：把 `nodes[0].endpoint` 中的 `edge.example.com` 替换为你的服务器主机名；保留端口 **8443**（共享的 StreamCore UDP/TLS-TCP TCP 端口，不是 cover TCP 端口 443）。如果按 IP 连接，请在节点中加入 `"serverName": "edge.example.com"`。省略 `quicStream` 就使用默认 `streamCore` 配置与 `tcpFallback: true`；模板内容如下：
 
 ```json
 {
@@ -140,7 +140,7 @@ cp config/client.example.json client.json
 ./cli/lingran run --config client.json --trust-root /etc/lingran/pki/ca.pem
 ```
 
-Windows 上用 `.\cli\lingran.exe` 代替 `./cli/lingran`，信任根使用 `C:\ProgramData\Lingran\pki\ca.pem`。普通 `check-config` 校验文档，不解析凭据或绑定 socket。`--check-secrets` 解析环境变量令牌并组合客户端宿主；它需要 `--trust-root`。信任根文件替代平台信任用于 QUIC 连接，且不会从配置中读取。`run` 打印 `run: listening on 127.0.0.1:7890` 与 `carrier: StreamCoreV1`；请保持前台运行。StreamCoreV1 会执行真实的 UDP 就绪探测；如果 UDP 失败或失联，只有新流会切到 TCP 8443 上的 T1，已有流不迁移。
+Windows 上用 `.\cli\lingran.exe` 代替 `./cli/lingran`，信任根使用 `C:\ProgramData\Lingran\pki\ca.pem`。普通 `check-config` 校验文档，不解析凭据或绑定 socket。`--check-secrets` 解析环境变量令牌并组合客户端宿主；它需要 `--trust-root`。信任根文件替代平台信任用于 QUIC 连接，且不会从配置中读取。`run` 打印 `run: listening on 127.0.0.1:7890` 与 `carrier: StreamCore`；请保持前台运行。StreamCore 会执行真实的 UDP 就绪探测；如果 UDP 失败或失联，只有新流会切到 TCP 8443 上的 TLS-TCP，已有流不迁移。
 
 ## 5. 通过代理发送流量
 
@@ -158,7 +158,7 @@ curl -x http://127.0.0.1:7890 -I https://203.0.113.10/
 
 ## 可选桌面应用
 
-在图形会话中启动 `./desktop/Lingran.Desktop`（macOS/Linux）或 `.\desktop\Lingran.Desktop.exe`（Windows）。桌面端支持默认 StreamCoreV1 + T1 回退宿主、直接 `tlsTcpV1` 以及显式 `http3Exit`（可选 `u2Look`）；见[协议与模式](protocols.md)。
+在图形会话中启动 `./desktop/Lingran.Desktop`（macOS/Linux）或 `.\desktop\Lingran.Desktop.exe`（Windows）。桌面端支持默认 StreamCore + TLS-TCP 回退宿主、直接 `tlsTcp` 以及显式 `http3Exit`（可选 `u2Look`）；见[协议与模式](protocols.md)。
 
 ## 后续步骤
 

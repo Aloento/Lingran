@@ -112,7 +112,7 @@ public sealed class TunnelFlow : IEntryTcpFlow
         _adaptiveWindowEnabled = options.AdaptiveFlowWindow && statsProvider is not null;
         // Opt-in threshold: smaller values return credit sooner (more control frames); larger values batch it
         // more (up to the window). Zero keeps the historical window/4 batch, or the adaptive minimum/4 batch
-        // when the T2 adaptive flow window is active.
+        // when the FastTCP adaptive flow window is active.
         _creditThreshold = options.WindowUpdateThresholdBytes > 0
             ? Math.Min(options.WindowUpdateThresholdBytes, windowBytes)
             : _adaptiveWindowEnabled
@@ -616,7 +616,7 @@ public sealed class TunnelFlow : IEntryTcpFlow
         string text;
         lock (_gate)
         {
-            text = "t1-effective-window-stats: mode=" + (_adaptiveWindow ? "adaptive" : "fixed")
+            text = "tls-tcp-effective-window-stats: mode=" + (_adaptiveWindow ? "adaptive" : "fixed")
                 + " peerWindow=" + _windowBytes.ToString(CultureInfo.InvariantCulture)
                 + " start=" + _effectiveInitialWindow.ToString(CultureInfo.InvariantCulture)
                 + " final=" + _effectiveWindow.ToString(CultureInfo.InvariantCulture)

@@ -116,7 +116,7 @@ public sealed class PrivacyRedactionTests
         Assert.Contains("\"redacted\": true", redacted, StringComparison.Ordinal);
         Assert.Contains("\"name\": \"***\"", redacted, StringComparison.Ordinal);
         Assert.Contains("\"credential\": {", redacted, StringComparison.Ordinal);
-        Assert.Contains("https://edge-a.example.com:8443/ts1", redacted, StringComparison.Ordinal);
+        Assert.Contains("https://edge-a.example.com:8443/lingran", redacted, StringComparison.Ordinal);
         Assert.Contains("\"redacted\": true", client.ToString(), StringComparison.Ordinal);
         Assert.Equal(redacted, client.ToString());
         Assert.Contains(Fixtures.NodeCanary, ConfigCodec.Serialize(client), StringComparison.Ordinal);

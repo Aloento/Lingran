@@ -93,7 +93,7 @@ internal static unsafe class LinuxSharedUdpNative
 /// recvmmsg (optionally parsing UDP_GRO control messages and splitting every coalesced payload into
 /// independent datagrams before demux/AEAD/replay processing) and sends per-session batches with sendmmsg,
 /// optionally using one sendmsg with a UDP_SEGMENT control message when every datagram in the batch has the
-/// same length. Nothing here changes packet boundaries visible to StreamCore, TLS, TS1Q, AEAD or replay
+/// same length. Nothing here changes packet boundaries visible to StreamCore, TLS, StreamCore admission, AEAD or replay
 /// checks. Non-Linux hosts, missing libc symbols, ABI-size mismatches and kernel option errors all fall back
 /// to the existing managed Socket path.
 /// </summary>

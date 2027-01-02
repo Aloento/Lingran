@@ -36,7 +36,7 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
     // strictly sequential flow-id order (the server treats out-of-order Open frames as a protocol violation).
     private readonly SemaphoreSlim _openLock = new(1, 1);
     private readonly byte[] _writeBuffer = new byte[TunnelProtocol.HeaderSize + TunnelProtocol.MaxDataPayload];
-    private const string DataBatchRecordsVariable = "LINGRAN_T1_MUX_BATCH_RECORDS";
+    private const string DataBatchRecordsVariable = "LINGRAN_TLS_TCP_MUX_BATCH_RECORDS";
     private const int MaxDataBatchRecords = 4;
     // Single-writer pump state. Control frames (WindowUpdate/OpenResult/Open/Fin/Reset) are queued separately
     // from bulk DATA and are always written before the next DATA frame. Every frame is written atomically in
@@ -109,10 +109,10 @@ public sealed class TunnelFlowMuxConnection : IAsyncDisposable
         if (int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int records)
             && records >= 1 && records <= MaxDataBatchRecords)
         {
-            if (records > 1) Console.Error.WriteLine("t1-mux-tuning: data_batch_records=" + records.ToString(CultureInfo.InvariantCulture));
+            if (records > 1) Console.Error.WriteLine("tls-tcp-mux-tuning: data_batch_records=" + records.ToString(CultureInfo.InvariantCulture));
             return records;
         }
-        Console.Error.WriteLine("t1-mux-tuning: invalid " + DataBatchRecordsVariable + " value; using 1.");
+        Console.Error.WriteLine("tls-tcp-mux-tuning: invalid " + DataBatchRecordsVariable + " value; using 1.");
         return 1;
     }
 

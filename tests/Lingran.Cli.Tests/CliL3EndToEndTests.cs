@@ -18,8 +18,8 @@ using Lingran.SplitTun.Routing;
 namespace Lingran.Cli.Tests;
 
 /// <summary>
-/// Real CLI composition test: the actual ServerHost CLI serves a config-driven QUIC-L3/1 listener and the actual
-/// client CLI runs the QUIC-L3/1 TUN host over real MsQuic loopback. Only the OS TUN device, route platform,
+/// Real CLI composition test: the actual ServerHost CLI serves a config-driven QUIC-L3 listener and the actual
+/// client CLI runs the QUIC-L3 TUN host over real MsQuic loopback. Only the OS TUN device, route platform,
 /// gateway kernel backend and certificate material are injected test doubles; config parsing, admission, lease
 /// negotiation, TUN pump, host lifecycle and CLI orchestration are the production code.
 /// </summary>
@@ -246,7 +246,7 @@ public sealed class CliL3EndToEndTests
         int tunnelPort = ParseTunnelPort(serverOutput.Text);
         Assert.True(tunnelPort is >= 1 and <= 65535);
         Assert.Contains("serve: listening", serverOutput.Text, StringComparison.Ordinal);
-        Assert.Contains("carrier: QUIC-L3/1", serverOutput.Text, StringComparison.Ordinal);
+        Assert.Contains("carrier: QUIC-L3", serverOutput.Text, StringComparison.Ordinal);
         Assert.Contains("alpn=h3", serverOutput.Text, StringComparison.Ordinal);
         Assert.NotNull(gatewayOptions);
         Assert.NotNull(gatewayBackend);
@@ -254,7 +254,7 @@ public sealed class CliL3EndToEndTests
         Assert.Equal(string.Empty, serverError.Text);
 
         JsonObject clientDocument = CliTestConfig.SingleNode();
-        clientDocument["nodes"]![0]!["endpoint"] = "https://127.0.0.1:" + tunnelPort.ToString(CultureInfo.InvariantCulture) + "/ts1";
+        clientDocument["nodes"]![0]!["endpoint"] = "https://127.0.0.1:" + tunnelPort.ToString(CultureInfo.InvariantCulture) + "/lingran";
         clientDocument["nodes"]![0]!["serverName"] = "localhost";
         clientDocument["l3"] = new JsonObject
         {
@@ -309,7 +309,7 @@ public sealed class CliL3EndToEndTests
         Assert.Equal(1500, clientPlatform.AppliedLease!.Value.Mtu);
         Assert.Equal(IPAddress.Parse("100.64.10.2"), clientPlatform.AppliedLease!.Value.Ipv4Address);
         Assert.Equal("tsl3c0", host.InterfaceName);
-        Assert.Contains("carrier: QUIC-L3/1", clientOutput.Text, StringComparison.Ordinal);
+        Assert.Contains("carrier: QUIC-L3", clientOutput.Text, StringComparison.Ordinal);
         Assert.Contains("run: starting", clientOutput.Text, StringComparison.Ordinal);
         Assert.Contains("alpn=h3", clientOutput.Text, StringComparison.Ordinal);
         Assert.Contains("capture=split routes=1", clientOutput.Text, StringComparison.Ordinal);
@@ -421,7 +421,7 @@ public sealed class CliL3EndToEndTests
         Assert.True(tunnelPort is >= 1 and <= 65535);
 
         JsonObject clientDocument = CliTestConfig.SingleNode();
-        clientDocument["nodes"]![0]!["endpoint"] = "https://127.0.0.1:" + tunnelPort.ToString(CultureInfo.InvariantCulture) + "/ts1";
+        clientDocument["nodes"]![0]!["endpoint"] = "https://127.0.0.1:" + tunnelPort.ToString(CultureInfo.InvariantCulture) + "/lingran";
         clientDocument["nodes"]![0]!["serverName"] = "localhost";
         clientDocument["l3"] = new JsonObject
         {

@@ -123,7 +123,7 @@ public sealed partial class MacOsGatewayDualStackIntegrationTests
         }
     }
 
-    /// <summary>Synthetic per-test CA/leaf for the live QUIC-L3/1 gate; never a production trust root.</summary>
+    /// <summary>Synthetic per-test CA/leaf for the live QUIC-L3 gate; never a production trust root.</summary>
     private sealed class LiveCertificate : IDisposable
     {
         public required X509Certificate2 Root { get; init; }

@@ -7,7 +7,7 @@ namespace Lingran.FastTcp.Raw;
 /// Server raw-packet listener. It composes a provider-neutral <see cref="IFastTcpPacketDevice"/> with
 /// <see cref="FastTcpStreamCoreServer"/>: batch-received L3 packets go to the appearance/StreamCore handshake
 /// server and emitted packets are coalesced into device send batches. Unauthenticated or replayed traffic continues
-/// to the configured real cover backend through the standard appearance server. The TLS 1.3/TS1Q session
+/// to the configured real cover backend through the standard appearance server. The TLS 1.3/admission session
 /// composition is provided by Lingran.StreamCore.Security.FastTcpRawTlsExtensions. The device is owned and disposed here.
 /// </summary>
 public sealed class FastTcpRawListener : IAsyncDisposable
@@ -62,7 +62,7 @@ public sealed class FastTcpRawListener : IAsyncDisposable
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-    /// <summary>Accepts the next StreamCore-handshaken appearance session (before TLS 1.3/TS1Q admission).</summary>
+    /// <summary>Accepts the next StreamCore-handshaken appearance session (before TLS 1.3/StreamCore admission).</summary>
     public ValueTask<FastTcpStreamCoreAcceptedSession> AcceptAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();

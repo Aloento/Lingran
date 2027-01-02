@@ -3,13 +3,13 @@ using System.Security.Cryptography;
 namespace Lingran.Nodes;
 
 /// <summary>Opaque binding to one compiled policy snapshot; this library never interprets either value.</summary>
-public sealed record Ts1PolicyBinding
+public sealed record LingranPolicyBinding
 {
     /// <summary>Creates a binding from a policy revision identifier and a lowercase SHA-256 fingerprint.</summary>
-    public Ts1PolicyBinding(string revision, string sha256)
+    public LingranPolicyBinding(string revision, string sha256)
     {
-        Revision = Ts1Validation.NormalizePolicyRevision(revision, "$.policyBinding.revision");
-        Sha256 = Ts1Validation.NormalizeSha256Hex(sha256, "$.policyBinding.sha256");
+        Revision = LingranValidation.NormalizePolicyRevision(revision, "$.policyBinding.revision");
+        Sha256 = LingranValidation.NormalizeSha256Hex(sha256, "$.policyBinding.sha256");
     }
 
     /// <summary>Caller-owned opaque revision identifier. For the V1 policy compiler this equals the fingerprint.</summary>
@@ -19,9 +19,9 @@ public sealed record Ts1PolicyBinding
     public string Sha256 { get; }
 
     /// <summary>Computes a binding fingerprint over caller-supplied canonical policy bytes.</summary>
-    public static Ts1PolicyBinding FromPolicyBytes(string revision, ReadOnlySpan<byte> policyBytes) =>
+    public static LingranPolicyBinding FromPolicyBytes(string revision, ReadOnlySpan<byte> policyBytes) =>
         new(revision, Convert.ToHexString(SHA256.HashData(policyBytes)).ToLowerInvariant());
 
     /// <inheritdoc />
-    public override string ToString() => $"Ts1PolicyBinding {{ Revision = {Revision}, Sha256 = {Sha256} }}";
+    public override string ToString() => $"LingranPolicyBinding {{ Revision = {Revision}, Sha256 = {Sha256} }}";
 }

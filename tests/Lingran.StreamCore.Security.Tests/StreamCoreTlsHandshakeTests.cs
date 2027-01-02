@@ -562,7 +562,7 @@ public sealed class StreamCoreTlsHandshakeTests
     }
 
     [Fact]
-    public async Task TLS13_in_TLS_TS1Q_admission_rejects_wrong_expired_and_revoked_tokens()
+    public async Task TLS13_in_TLS_admission_rejects_wrong_expired_and_revoked_tokens()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
 
@@ -606,7 +606,7 @@ public sealed class StreamCoreTlsHandshakeTests
     }
 
     [Fact]
-    public async Task TLS13_admission_times_out_when_the_TLS_peer_never_answers_TS1Q()
+    public async Task TLS13_admission_times_out_when_the_TLS_peer_never_answers_admission()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
         (InMemoryTlsCarrier clientCarrier, InMemoryTlsCarrier serverCarrier) = TlsTestPair.Create();
@@ -640,7 +640,7 @@ public sealed class StreamCoreTlsHandshakeTests
     }
 
     [Fact]
-    public async Task TLS13_server_admission_times_out_when_client_never_sends_TS1Q()
+    public async Task TLS13_server_admission_times_out_when_client_never_sends_admission()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
         (BearerTokenService service, _) = TestTokens.CreateService();
@@ -681,9 +681,9 @@ public sealed class StreamCoreTlsHandshakeTests
         (BearerTokenService service, _) = TestTokens.CreateService();
         byte[][] payloads =
         [
-            [0x54, 0x53, 0x31],
-            [0x42, 0x53, 0x31, 0x51, 0x01, 0x00, 0x00, 0x01, 0x41],
-            [0x54, 0x53, 0x31, 0x51, 0x01, 0x00, 0x00, 0x00],
+            [0x4C, 0x52, 0x41],
+            [0x42, 0x52, 0x41, 0x51, 0x01, 0x00, 0x00, 0x01, 0x41],
+            [0x4C, 0x52, 0x41, 0x51, 0x01, 0x00, 0x00, 0x00],
         ];
         StreamCoreTlsFailureKind[] expected =
         [
@@ -720,7 +720,7 @@ public sealed class StreamCoreTlsHandshakeTests
     }
 
     [Fact]
-    public async Task Portable_client_ClientHello_offers_only_standard_h3_alpn_without_ts1_tokens()
+    public async Task Portable_client_ClientHello_offers_only_standard_h3_alpn()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
         (BearerTokenService service, _) = TestTokens.CreateService();
@@ -747,7 +747,6 @@ public sealed class StreamCoreTlsHandshakeTests
             {
                 string[] offered = ClientHelloAlpnReader.Read(recording.RecordedBytes);
                 Assert.Equal(new[] { "h3" }, offered);
-                Assert.DoesNotContain(offered, static protocol => protocol.StartsWith("ts1-", StringComparison.Ordinal));
                 Assert.Equal("h3", client.NegotiatedApplicationProtocol.ToString());
                 Assert.Equal("h3", server.NegotiatedApplicationProtocol.ToString());
             }
@@ -760,11 +759,11 @@ public sealed class StreamCoreTlsHandshakeTests
     }
 
     [Fact]
-    public async Task StreamCore_server_rejects_clients_offering_legacy_ts1_or_other_alpn()
+    public async Task StreamCore_server_rejects_clients_offering_other_alpn()
     {
         using TlsCertificateBundle bundle = TlsCertificateBundle.Create();
         (BearerTokenService service, _) = TestTokens.CreateService();
-        foreach (string offeredAlpn in new[] { "ts1-streamcore/1", "h2" })
+        foreach (string offeredAlpn in new[] { "ftp", "h2" })
         {
             (InMemoryTlsCarrier clientCarrier, InMemoryTlsCarrier serverCarrier) = TlsTestPair.Create();
             Task<Exception?> rawClient = CaptureFailureAsync(async () =>

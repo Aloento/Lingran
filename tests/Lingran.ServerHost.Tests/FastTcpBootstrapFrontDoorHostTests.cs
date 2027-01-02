@@ -137,7 +137,7 @@ public sealed class FastTcpBootstrapFrontDoorHostTests
         JsonObject document = ServerHostCarrierTestSupport.WithQuicStream(
             HostConfigJson.SelfSigned(port: coverPort, bind: "127.0.0.1", mode: "welcome", brandName: "Auto Bootstrap Cover Brand"),
             storePath, "127.0.0.1", rawPort, exitPort);
-        document["quicStream"]!["profile"] = "streamCoreV1";
+        document["quicStream"]!["profile"] = "streamCore";
         document["quicStream"]!["tcpFallback"] = false;
         ServerConfig config = HostConfigJson.Parse(document);
         var authority = new FastTcpBootstrapTokenAuthority(RandomNumberGenerator.GetBytes(32));

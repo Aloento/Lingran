@@ -39,12 +39,12 @@ public sealed class CarrierConfigTests
     }
 
     [Fact]
-    public void Minimal_sections_default_to_streamcore_with_t1_fallback_enabled()
+    public void Minimal_sections_default_to_streamcore_with_tls_tcp_fallback_enabled()
     {
         var server = Fixtures.Parse(ConfigCodec.ParseServer(Fixtures.WithServerField(Fixtures.ServerJson, MinimalServerSection)));
         Fixtures.AssertValid(server);
         ServerQuicStreamConfig quic = Assert.IsType<ServerQuicStreamConfig>(server.QuicStream);
-        Assert.Equal(QuicStreamProfile.StreamCoreV1, quic.Profile);
+        Assert.Equal(QuicStreamProfile.StreamCore, quic.Profile);
         Assert.Null(quic.TcpFallback);
         Assert.True(quic.TcpFallbackEnabled);
         Assert.Equal(ConfigDefaults.TlsTcpFlowWindowBytes, quic.TlsTcpFlowWindowBytes);
@@ -56,12 +56,12 @@ public sealed class CarrierConfigTests
         var client = Fixtures.Parse(ConfigCodec.ParseClient(Fixtures.WithClientField(Fixtures.ClientJson, "\"quicStream\": {}")));
         Fixtures.AssertValid(client);
         ClientQuicStreamConfig clientQuic = Assert.IsType<ClientQuicStreamConfig>(client.QuicStream);
-        Assert.Equal(QuicStreamProfile.StreamCoreV1, clientQuic.Profile);
+        Assert.Equal(QuicStreamProfile.StreamCore, clientQuic.Profile);
         Assert.Null(clientQuic.TcpFallback);
         Assert.True(clientQuic.TcpFallbackEnabled);
         Assert.Equal(QuicStreamLookProfile.Default, clientQuic.LookProfile);
         Assert.Equal(ConfigDefaults.TlsTcpFlowWindowBytes, clientQuic.TlsTcpFlowWindowBytes);
-        Assert.NotEqual(QuicStreamProfile.StreamCoreV1, default(QuicStreamProfile));
+        Assert.NotEqual(QuicStreamProfile.StreamCore, default(QuicStreamProfile));
     }
 
     [Fact]
@@ -70,7 +70,7 @@ public sealed class CarrierConfigTests
         var server = WithQuic(StreamCoreSection() with { TcpFallback = true, TlsTcpFlowWindowBytes = 32 * 1024, MaxConcurrentFlows = 128 });
         Fixtures.AssertValid(server);
         string json = ConfigCodec.Serialize(server);
-        Assert.Contains("\"profile\": \"streamCoreV1\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"profile\": \"streamCore\"", json, StringComparison.Ordinal);
         Assert.Contains("\"tcpFallback\": true", json, StringComparison.Ordinal);
         Assert.Contains("\"tlsTcpFlowWindowBytes\": 32768", json, StringComparison.Ordinal);
         Assert.DoesNotContain("fec", json, StringComparison.OrdinalIgnoreCase);
@@ -80,10 +80,10 @@ public sealed class CarrierConfigTests
         Assert.Equal(json, ConfigCodec.Serialize(reparsed));
         Assert.NotEqual(server, WithQuic(StreamCoreSection() with { TcpFallback = false, TlsTcpFlowWindowBytes = 32 * 1024, MaxConcurrentFlows = 128 }));
 
-        var client = WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.TlsTcpV1, TlsTcpFlowWindowBytes = 32 * 1024 });
+        var client = WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.TlsTcp, TlsTcpFlowWindowBytes = 32 * 1024 });
         Fixtures.AssertValid(client);
         string clientJson = ConfigCodec.Serialize(client);
-        Assert.Contains("\"profile\": \"tlsTcpV1\"", clientJson, StringComparison.Ordinal);
+        Assert.Contains("\"profile\": \"tlsTcp\"", clientJson, StringComparison.Ordinal);
         Assert.Equal(client, Fixtures.Parse(ConfigCodec.ParseClient(clientJson)));
         Assert.Equal(clientJson, ConfigCodec.Serialize(Fixtures.Parse(ConfigCodec.ParseClient(clientJson))));
 
@@ -96,7 +96,7 @@ public sealed class CarrierConfigTests
     }
 
     [Fact]
-    public void StreamCore_server_validates_limits_and_t1_budget()
+    public void StreamCore_server_validates_limits_and_tls_tcp_budget()
     {
         Fixtures.AssertValid(WithQuic(StreamCoreSection()));
         Fixtures.AssertValid(WithQuic(StreamCoreSection() with { MaxConcurrentFlows = 1024, TcpFallback = false }));
@@ -106,7 +106,7 @@ public sealed class CarrierConfigTests
         Fixtures.AssertSingle(WithQuic(StreamCoreSection() with { TlsTcpFlowWindowBytes = 4095 }), ConfigErrorCodes.OutOfRange, "$.quicStream.tlsTcpFlowWindowBytes");
         Fixtures.AssertSingle(WithQuic(StreamCoreSection() with { TcpFallback = false, TlsTcpFlowWindowBytes = 32 * 1024 }), ConfigErrorCodes.OptionNotAllowed, "$.quicStream.tlsTcpFlowWindowBytes");
         Fixtures.AssertSingle(WithQuic(StreamCoreSection() with { ReceiveWindowBudgetBytes = 64L * 1024 * 1024, TlsTcpFlowWindowBytes = ConfigDefaults.TlsTcpFlowWindowBytes }), ConfigErrorCodes.OutOfRange, "$.quicStream.receiveWindowBudgetBytes");
-        Fixtures.AssertSingle(WithQuic(new ServerQuicStreamConfig { Profile = QuicStreamProfile.TlsTcpV1, Bind = "127.0.0.1", Port = 4433, TokenStoreDirectory = TokenStore, Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] }], TcpFallback = true }), ConfigErrorCodes.OptionNotAllowed, "$.quicStream.tcpFallback");
+        Fixtures.AssertSingle(WithQuic(new ServerQuicStreamConfig { Profile = QuicStreamProfile.TlsTcp, Bind = "127.0.0.1", Port = 4433, TokenStoreDirectory = TokenStore, Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] }], TcpFallback = true }), ConfigErrorCodes.OptionNotAllowed, "$.quicStream.tcpFallback");
         Fixtures.AssertSingle(WithQuic(new ServerQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit, Bind = "0.0.0.0", Port = 443, TokenStoreDirectory = TokenStore, Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] }], TcpFallback = true }), ConfigErrorCodes.OptionNotAllowed, "$.quicStream.tcpFallback");
     }
 
@@ -116,18 +116,18 @@ public sealed class CarrierConfigTests
         Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig()));
         Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { TcpFallback = false }));
         Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { TcpFallback = true, TlsTcpFlowWindowBytes = 32 * 1024 }));
-        Fixtures.AssertSingle(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.StreamCoreV1, LookProfile = QuicStreamLookProfile.U2Look }), ConfigErrorCodes.OptionNotAllowed, "$.quicStream.lookProfile");
+        Fixtures.AssertSingle(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.StreamCore, LookProfile = QuicStreamLookProfile.U2Look }), ConfigErrorCodes.OptionNotAllowed, "$.quicStream.lookProfile");
         Fixtures.AssertSingle(WithClientQuic(new ClientQuicStreamConfig { TcpFallback = false, TlsTcpFlowWindowBytes = 32 * 1024 }), ConfigErrorCodes.OptionNotAllowed, "$.quicStream.tlsTcpFlowWindowBytes");
         Fixtures.AssertSingle(WithClientQuic(new ClientQuicStreamConfig { TlsTcpFlowWindowBytes = 4095 }), ConfigErrorCodes.OutOfRange, "$.quicStream.tlsTcpFlowWindowBytes");
-        Fixtures.AssertSingle(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.TlsTcpV1, LookProfile = QuicStreamLookProfile.U2Look }), ConfigErrorCodes.OptionNotAllowed, "$.quicStream.lookProfile");
+        Fixtures.AssertSingle(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.TlsTcp, LookProfile = QuicStreamLookProfile.U2Look }), ConfigErrorCodes.OptionNotAllowed, "$.quicStream.lookProfile");
         Fixtures.AssertSingle(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit, TcpFallback = true }), ConfigErrorCodes.OptionNotAllowed, "$.quicStream.tcpFallback");
         Fixtures.AssertSingle(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit, TlsTcpFlowWindowBytes = 32 * 1024 }), ConfigErrorCodes.OptionNotAllowed, "$.quicStream.tlsTcpFlowWindowBytes");
     }
 
     [Theory]
     [InlineData("legacyV0")]
-    [InlineData("StreamCoreV1")]
-    [InlineData("streamcorev1")]
+    [InlineData("StreamCore")]
+    [InlineData("streamcore")]
     [InlineData("sc1")]
     [InlineData("")]
     public void Profile_tokens_are_case_sensitive_and_legacy_fails_closed(string profile)
@@ -201,7 +201,7 @@ public sealed class CarrierConfigTests
     [Fact]
     public void StreamCore_json_validates_tlsBackend_names_types_and_profile_scope()
     {
-        string baseSection = "\"quicStream\": { \"profile\": \"streamCoreV1\", \"bind\": \"127.0.0.1\", \"port\": 4433, \"tokenStoreDirectory\": \"/var/lib/lingran/example-tokens\", \"allow\": [{ \"cidr\": \"127.0.0.1/32\", \"ports\": [443] }], \"tlsBackend\": \"VALUE\" }";
+        string baseSection = "\"quicStream\": { \"profile\": \"streamCore\", \"bind\": \"127.0.0.1\", \"port\": 4433, \"tokenStoreDirectory\": \"/var/lib/lingran/example-tokens\", \"allow\": [{ \"cidr\": \"127.0.0.1/32\", \"ports\": [443] }], \"tlsBackend\": \"VALUE\" }";
         var parsedBad = ConfigCodec.ParseServer(Fixtures.WithServerField(Fixtures.ServerJson, baseSection.Replace("VALUE", "PORTABLE", StringComparison.Ordinal)));
         Assert.Contains(parsedBad.Diagnostics, d => d.Code == ConfigErrorCodes.InvalidEnum && d.Path == "$.quicStream.tlsBackend");
         var parsedType = ConfigCodec.ParseServer(Fixtures.WithServerField(Fixtures.ServerJson, baseSection.Replace("\"VALUE\"", "1", StringComparison.Ordinal)));
@@ -220,7 +220,7 @@ public sealed class CarrierConfigTests
     }
 
     [Fact]
-    public void TlsBackend_is_validated_and_only_allowed_for_StreamCoreV1()
+    public void TlsBackend_is_validated_and_only_allowed_for_StreamCore()
     {
         foreach (QuicStreamTlsBackend backend in new[] { QuicStreamTlsBackend.Platform, QuicStreamTlsBackend.Portable })
         {
@@ -228,10 +228,10 @@ public sealed class CarrierConfigTests
             Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { TlsBackend = backend }));
             Fixtures.AssertSingle(WithQuic(new ServerQuicStreamConfig
             {
-                Profile = QuicStreamProfile.TlsTcpV1, Bind = "127.0.0.1", Port = 4433, TokenStoreDirectory = TokenStore,
+                Profile = QuicStreamProfile.TlsTcp, Bind = "127.0.0.1", Port = 4433, TokenStoreDirectory = TokenStore,
                 Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] }], TlsBackend = backend,
             }), ConfigErrorCodes.OptionNotAllowed, "$.quicStream.tlsBackend");
-            Fixtures.AssertSingle(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.TlsTcpV1, TlsBackend = backend }),
+            Fixtures.AssertSingle(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.TlsTcp, TlsBackend = backend }),
                 ConfigErrorCodes.OptionNotAllowed, "$.quicStream.tlsBackend");
             Fixtures.AssertSingle(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.Http3Exit, TlsBackend = backend }),
                 ConfigErrorCodes.OptionNotAllowed, "$.quicStream.tlsBackend");
@@ -239,7 +239,7 @@ public sealed class CarrierConfigTests
 
         Fixtures.AssertSingle(WithQuic(StreamCoreSection() with { TlsBackend = (QuicStreamTlsBackend)99 }), ConfigErrorCodes.InvalidEnum, "$.quicStream.tlsBackend");
         Fixtures.AssertSingle(WithClientQuic(new ClientQuicStreamConfig { TlsBackend = (QuicStreamTlsBackend)99 }), ConfigErrorCodes.InvalidEnum, "$.quicStream.tlsBackend");
-        Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.TlsTcpV1, TlsBackend = QuicStreamTlsBackend.Auto }));
+        Fixtures.AssertValid(WithClientQuic(new ClientQuicStreamConfig { Profile = QuicStreamProfile.TlsTcp, TlsBackend = QuicStreamTlsBackend.Auto }));
         Assert.Throws<ConfigValidationException>(() => ConfigCodec.Serialize(WithQuic(StreamCoreSection() with { TlsBackend = (QuicStreamTlsBackend)99 })));
     }
 }

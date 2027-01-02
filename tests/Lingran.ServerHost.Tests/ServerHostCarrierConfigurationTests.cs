@@ -16,14 +16,14 @@ public sealed class ServerHostCarrierConfigurationTests
     }
 
     [Fact]
-    public async Task Default_streamcore_configuration_enables_t1_fallback_and_maps_shared_settings()
+    public async Task Default_streamcore_configuration_enables_tls_tcp_fallback_and_maps_shared_settings()
     {
         using var workspace = new TestDirectory();
         string store = Store(workspace);
         JsonObject document = ServerHostCarrierTestSupport.WithQuicStream(
             HostConfigJson.SelfSigned(port: 18443), store, port: 4443);
         ServerConfig config = HostConfigJson.Parse(document);
-        Assert.Equal(QuicStreamProfile.StreamCoreV1, config.QuicStream!.Profile);
+        Assert.Equal(QuicStreamProfile.StreamCore, config.QuicStream!.Profile);
 
         StreamCoreConfiguredSettings created = await StreamCoreServerConfiguration.CreateAsync(
             config, new ServerHostOptions(), CancellationToken.None);
@@ -75,7 +75,7 @@ public sealed class ServerHostCarrierConfigurationTests
         string store = Store(workspace);
         JsonObject document = ServerHostCarrierTestSupport.WithQuicStream(
             HostConfigJson.SelfSigned(port: 18443), store, port: 4443);
-        document["quicStream"]!["profile"] = "tlsTcpV1";
+        document["quicStream"]!["profile"] = "tlsTcp";
         ServerConfig tlsTcpConfig = HostConfigJson.Parse(document);
         TlsTcpConfiguredSettings tcp = await TlsTcpServerConfiguration.CreateAsync(
             tlsTcpConfig, new ServerHostOptions(), CancellationToken.None);

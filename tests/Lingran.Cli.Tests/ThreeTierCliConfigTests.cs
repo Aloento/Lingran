@@ -23,7 +23,7 @@ public sealed class ThreeTierCliConfigTests
         if (serverPort is int port) raw["serverPort"] = port;
         var quic = new JsonObject
         {
-            ["profile"] = "streamCoreV1",
+            ["profile"] = "streamCore",
             ["tcpFallback"] = tcpFallback,
             ["fastTcpRaw"] = raw,
         };
@@ -45,7 +45,7 @@ public sealed class ThreeTierCliConfigTests
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(string.Empty, result.StandardError);
         Assert.Contains("check-config: accepted", result.StandardOutput);
-        Assert.Contains("carrier: StreamCoreV1 → FastTCP raw → T1/TLS-TCP fallback (explicit three-tier)", result.StandardOutput);
+        Assert.Contains("carrier: StreamCore → FastTCP raw → TLS-TCP fallback (explicit three-tier)", result.StandardOutput);
     }
 
     [Fact]
@@ -87,7 +87,7 @@ public sealed class ThreeTierCliConfigTests
     }
 
     [Fact]
-    public async Task Kill_switch_false_skips_the_raw_block_and_keeps_ordinary_streamcore_to_t1_composition()
+    public async Task Kill_switch_false_skips_the_raw_block_and_keeps_ordinary_streamcore_to_tls_tcp_composition()
     {
         using var directory = new CliTempDirectory();
         var (token, _) = Credentials();
@@ -102,7 +102,7 @@ public sealed class ThreeTierCliConfigTests
             Assert.Equal(0, result.ExitCode);
             Assert.Equal(string.Empty, result.StandardError);
             Assert.Contains("composition: accepted", result.StandardOutput);
-            Assert.Contains("carrier: StreamCoreV1 + T1/TLS-TCP fallback (UDP unavailable)", result.StandardOutput);
+            Assert.Contains("carrier: StreamCore + TLS-TCP fallback (UDP unavailable)", result.StandardOutput);
         }
     }
 
@@ -113,7 +113,7 @@ public sealed class ThreeTierCliConfigTests
         string path = directory.WriteConfig(Document(threeTier: false, tcpFallback: false, serverPort: null));
         CliHarnessResult result = await CliHarness.RunAsync(["check-config", "--config", path]);
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains("carrier: StreamCoreV1 over FastTCP raw packet carrier (explicit; no T1 fallback)", result.StandardOutput);
+        Assert.Contains("carrier: StreamCore over FastTCP raw packet carrier (explicit; no TLS-TCP fallback)", result.StandardOutput);
     }
 
     [Fact]

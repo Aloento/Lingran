@@ -46,11 +46,11 @@ internal static class Fixtures
             {
               "id": "edge-a",
               "name": "Edge A",
-              "endpoint": "https://edge-a.example.com:8443/ts1",
+              "endpoint": "https://edge-a.example.com:8443/lingran",
               "serverName": "edge-a.example.com",
               "credential": { "kind": "environment", "name": "canary_node_credential_72bd6" }
             },
-            { "id": "edge-b", "endpoint": "https://edge-b.example.net/ts1" }
+            { "id": "edge-b", "endpoint": "https://edge-b.example.net/lingran" }
           ],
           "pools": [
             { "id": "primary", "members": ["edge-a", "edge-b"], "selector": "auto" }
@@ -67,12 +67,12 @@ internal static class Fixtures
             {
               "id": "edge-a",
               "name": "Edge A",
-              "endpoint": "https://edge-a.example.com:8443/ts1",
+              "endpoint": "https://edge-a.example.com:8443/lingran",
               "serverName": "edge-a.example.com",
               "credential": { "kind": "environment", "name": "canary_node_credential_72bd6" }
             },
-            { "id": "edge-b", "endpoint": "https://203.0.113.10:443/ts1" },
-            { "id": "edge-c", "endpoint": "https://edge-c.example.org/ts1" }
+            { "id": "edge-b", "endpoint": "https://203.0.113.10:443/lingran" },
+            { "id": "edge-c", "endpoint": "https://edge-c.example.org/lingran" }
           ],
           "pools": [
             { "id": "automatic", "members": ["edge-a", "edge-b"], "selector": "smart" },

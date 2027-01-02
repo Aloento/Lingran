@@ -4,8 +4,8 @@ using Lingran.StreamCore.Security;
 namespace Lingran.StreamCore.Client;
 
 /// <summary>
-/// Options for the StreamCoreV1 client (standard ALPN <c>h3</c>, TLS 1.3 only with explicit
-/// trust roots, SNI from the configured node server name, TS1Q bearer admission inside TLS). Each
+/// Options for the StreamCore client (standard ALPN <c>h3</c>, TLS 1.3 only with explicit
+/// trust roots, SNI from the configured node server name, StreamCore bearer admission inside TLS). Each
 /// proxied TCP flow gets its own connected UDP socket and independent StreamCore+TLS session; UDP
 /// exit, datagrams, FEC and implicit system trust are not supported.
 /// </summary>
@@ -20,7 +20,7 @@ public sealed class StreamCoreClientOptions
     /// <summary>Deadline for the StreamCore cookie handshake and, separately, for the TLS 1.3 handshake. Default 10 seconds.</summary>
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
-    /// <summary>Deadline for the TS1Q request/response admission exchange inside TLS. Default 10 seconds.</summary>
+    /// <summary>Deadline for the StreamCore admission request/response admission exchange inside TLS. Default 10 seconds.</summary>
     public TimeSpan AdmissionTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
     /// <summary>Clock used for credential expiry checks and certificate validity checks.</summary>
@@ -31,7 +31,7 @@ public sealed class StreamCoreClientOptions
     public ProtocolConfig? ProtocolConfig { get; init; }
 
     /// <summary>
-    /// TLS 1.3 backend for every StreamCoreV1 flow. Default <see cref="StreamCoreTlsBackend.Auto"/>: native SslStream
+    /// TLS 1.3 backend for every StreamCore flow. Default <see cref="StreamCoreTlsBackend.Auto"/>: native SslStream
     /// where the platform supports TLS 1.3, portable pure C# TLS 1.3 on Windows 10. No backend ever negotiates TLS 1.2.
     /// </summary>
     public StreamCoreTlsBackend TlsBackend { get; init; } = StreamCoreTlsBackend.Auto;
@@ -47,7 +47,7 @@ public sealed class StreamCoreClientOptions
     public void Validate()
     {
         if (TrustRoots is null || TrustRoots.Count is < 1 or > MaxTrustRoots || TrustRoots.Any(static root => root is null))
-            throw new ArgumentException("At least one and at most 64 caller-supplied trust root certificates are required for the StreamCoreV1 client.", nameof(TrustRoots));
+            throw new ArgumentException("At least one and at most 64 caller-supplied trust root certificates are required for the StreamCore client.", nameof(TrustRoots));
         if (HandshakeTimeout <= TimeSpan.Zero || HandshakeTimeout > TimeSpan.FromMinutes(5))
             throw new ArgumentOutOfRangeException(nameof(HandshakeTimeout), HandshakeTimeout, "HandshakeTimeout must be positive and at most five minutes.");
         if (AdmissionTimeout <= TimeSpan.Zero || AdmissionTimeout > TimeSpan.FromMinutes(5))

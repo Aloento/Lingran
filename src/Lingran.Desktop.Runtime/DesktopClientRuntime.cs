@@ -9,14 +9,14 @@ namespace Lingran.Desktop.Runtime;
 /// <summary>
 /// Thread-safe lifecycle controller for the real desktop client runtime. All public mutations are serialized;
 /// configuration is validated and policy-compiled at load time, and Connect composes only the production
-/// configured TLS 1.3 ClientHost (default StreamCoreV1 with T1/TLS-TCP fallback) over the real loopback entry. No fake carrier or test seam exists in this type.
+/// configured TLS 1.3 ClientHost (default StreamCore with TLS-TCP fallback) over the real loopback entry. No fake carrier or test seam exists in this type.
 /// </summary>
 public sealed partial class DesktopClientRuntime : IAsyncDisposable
 {
     private const int MaxLogEntries = 200;
-    private static readonly DesktopRuntimeCarrier StreamCoreTls13 = new() { Name = "streamcore-v1", TlsVersion = "tls1.3" };
+    private static readonly DesktopRuntimeCarrier StreamCoreTls13 = new() { Name = "streamcore", TlsVersion = "tls1.3" };
     private static readonly DesktopRuntimeCarrier FastTcpRawTls13 = new() { Name = "fasttcp-raw", TlsVersion = "tls1.3" };
-    private static readonly DesktopRuntimeCarrier TlsTcpTls13 = new() { Name = "tls-tcp-t1", TlsVersion = "tls1.3" };
+    private static readonly DesktopRuntimeCarrier TlsTcpTls13 = new() { Name = "tls-tcp", TlsVersion = "tls1.3" };
     private static readonly DesktopRuntimeCarrier Http3Tls13 = new() { Name = "http3-exit", TlsVersion = "tls1.3" };
     private static readonly DesktopRuntimeError ConnectionLostError = DesktopRuntimeErrors.FromDiagnostic(
         new DesktopRuntimeDiagnostic("desktop_runtime.connection_lost", "$", "No connected TLS 1.3 exit remains; the connected state was cleared."));
@@ -191,7 +191,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
         }
     }
 
-    /// <summary>Connect through the configured real TLS 1.3 ClientHost (default StreamCoreV1 with T1/TLS-TCP fallback) and real loopback entry. No-op if already connected.</summary>
+    /// <summary>Connect through the configured real TLS 1.3 ClientHost (default StreamCore with TLS-TCP fallback) and real loopback entry. No-op if already connected.</summary>
     public async Task<DesktopRuntimeOperationResult> ConnectAsync(CancellationToken cancellationToken = default)
     {
         if (IsDisposed)
@@ -240,7 +240,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     SystemDns = null,
                 };
                 connecting = WithLog(connecting, DesktopRuntimeLogLevel.Information,
-                    "desktop_runtime.connecting", "Starting the configured TLS 1.3 carrier (default StreamCoreV1 with T1/TLS-TCP fallback) and loopback entry.");
+                    "desktop_runtime.connecting", "Starting the configured TLS 1.3 carrier (default StreamCore with TLS-TCP fallback) and loopback entry.");
                 Publish(connecting);
 
                 DesktopCompositionResult created;

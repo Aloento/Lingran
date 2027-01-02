@@ -9,11 +9,11 @@ using System.Text;
 namespace Lingran.TlsTcp;
 
 /// <summary>
-/// Opt-in native OpenSSL 3 backend for T1 (LINGRAN_T1_TLS_BACKEND=openssl). It performs a standard TLS 1.3
+/// Opt-in native OpenSSL 3 backend for TLS-TCP (LINGRAN_TLS_TCP_TLS_BACKEND=openssl). It performs a standard TLS 1.3
 /// handshake with the standard HTTPS ALPN h2 through the system libssl/libcrypto and can hand the record layer to the
-/// Linux kernel TLS ULP (LINGRAN_T1_KTLS=1, OpenSSL SSL_OP_ENABLE_KTLS). No early data / 0-RTT API is ever
+/// Linux kernel TLS ULP (LINGRAN_TLS_TCP_KTLS=1, OpenSSL SSL_OP_ENABLE_KTLS). No early data / 0-RTT API is ever
 /// called, session tickets and renegotiation are disabled, and the presented certificate chain is validated
-/// by the same T1 explicit-root validator before any application byte is accepted or returned.
+/// by the same TLS-TCP explicit-root validator before any application byte is accepted or returned.
 /// This backend is opt-in and is never selected unless the environment requests it.
 /// </summary>
 internal static class NativeOpenSsl
@@ -84,8 +84,8 @@ internal static class NativeOpenSsl
     {
         string? environment = libraryName switch
         {
-            SslLibrary => "LINGRAN_T1_OPENSSL_SSL",
-            CryptoLibrary => "LINGRAN_T1_OPENSSL_CRYPTO",
+            SslLibrary => "LINGRAN_TLS_TCP_OPENSSL_SSL",
+            CryptoLibrary => "LINGRAN_TLS_TCP_OPENSSL_CRYPTO",
             _ => null,
         };
         if (environment is null) return IntPtr.Zero;
@@ -121,11 +121,11 @@ internal static class NativeOpenSsl
 
     internal static bool KtlsRequested()
     {
-        string? value = Environment.GetEnvironmentVariable("LINGRAN_T1_KTLS")?.Trim();
+        string? value = Environment.GetEnvironmentVariable("LINGRAN_TLS_TCP_KTLS")?.Trim();
         if (!(value == "1" || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase))) return false;
         if (!OperatingSystem.IsLinux())
         {
-            Console.Error.WriteLine("t1-native-tls: LINGRAN_T1_KTLS is only supported on Linux; ignored.");
+            Console.Error.WriteLine("tls-tcp-native-tls: LINGRAN_TLS_TCP_KTLS is only supported on Linux; ignored.");
             return false;
         }
         return true;
@@ -191,8 +191,8 @@ internal static class NativeOpenSsl
 
     internal static void Debug(string message)
     {
-        if (Environment.GetEnvironmentVariable("LINGRAN_T1_NATIVE_DEBUG") == "1")
-            Console.Error.WriteLine("t1-native-debug: " + message);
+        if (Environment.GetEnvironmentVariable("LINGRAN_TLS_TCP_NATIVE_DEBUG") == "1")
+            Console.Error.WriteLine("tls-tcp-native-debug: " + message);
     }
 
     internal static IntPtr ParseX509(byte[] der)
@@ -368,7 +368,7 @@ internal sealed class NativeOpenSslTlsStream : Stream
             if (!server)
             {
                 if (NativeOpenSsl.SSL_set_alpn_protos(ssl, NativeOpenSsl.AlpnWire, (uint)NativeOpenSsl.AlpnWire.Length) != 0)
-                    throw new TlsTcpAuthenticationException("tls.alpn_mismatch", "OpenSSL could not configure the T1 ALPN protocol.");
+                    throw new TlsTcpAuthenticationException("tls.alpn_mismatch", "OpenSSL could not configure the TLS-TCP ALPN protocol.");
             }
             NativeOpenSsl.Debug("alpn configured");
             int fd = unchecked((int)socket.Handle.ToInt64());
@@ -388,7 +388,7 @@ internal sealed class NativeOpenSslTlsStream : Stream
                 throw new TlsTcpAuthenticationException("tls.handshake_failed", (server ? "OpenSSL server" : "OpenSSL client") + " TLS 1.3 handshake failed: " + NativeOpenSsl.LastError());
             }
             if (NativeOpenSsl.SSL_version(ssl) != NativeOpenSsl.Tls13Version)
-                throw new TlsTcpAuthenticationException("tls.version_rejected", "The T1 TLS peer did not negotiate TLS 1.3.");
+                throw new TlsTcpAuthenticationException("tls.version_rejected", "The TLS-TCP peer did not negotiate TLS 1.3.");
             VerifyAlpn(ssl);
             NativeOpenSsl.Debug("version+alpn ok");
             if (!server)
@@ -401,7 +401,7 @@ internal sealed class NativeOpenSslTlsStream : Stream
             string ktlsState = ktls
                 ? "ktls_option=0x" + ktlsOption.ToString("x") + " " + NativeOpenSsl.DescribeKtlsState(socket.Handle)
                 : "ktls_tx=not_requested ktls_rx=not_requested";
-            Console.Error.WriteLine("t1-native-tls: backend=openssl version=" + versionText.Replace(' ', '_') + " ktls_requested=" + (ktls ? 1 : 0) + " " + ktlsState);
+            Console.Error.WriteLine("tls-tcp-native-tls: backend=openssl version=" + versionText.Replace(' ', '_') + " ktls_requested=" + (ktls ? 1 : 0) + " " + ktlsState);
             var stream = new NativeOpenSslTlsStream(transport, socket, ctx, ssl, ktls, server);
             ctx = IntPtr.Zero; ssl = IntPtr.Zero;
             return stream;
@@ -426,7 +426,7 @@ internal sealed class NativeOpenSslTlsStream : Stream
         try
         {
             if (NativeOpenSsl.SSL_CTX_use_certificate(ctx, certificate) != 1)
-                throw new TlsTcpAuthenticationException("tls.server_certificate_invalid", "OpenSSL rejected the T1 server certificate: " + NativeOpenSsl.LastError());
+                throw new TlsTcpAuthenticationException("tls.server_certificate_invalid", "OpenSSL rejected the TLS-TCP server certificate: " + NativeOpenSsl.LastError());
             NativeOpenSsl.Debug("server leaf certificate accepted");
         }
         finally { NativeOpenSsl.X509_free(certificate); }
@@ -438,7 +438,7 @@ internal sealed class NativeOpenSslTlsStream : Stream
             else
             {
                 using RSA? rsa = leafCertificate.GetRSAPrivateKey();
-                if (rsa is null) throw new TlsTcpAuthenticationException("tls.server_certificate_invalid", "The T1 server certificate has no supported private key.");
+                if (rsa is null) throw new TlsTcpAuthenticationException("tls.server_certificate_invalid", "The TLS-TCP server certificate has no supported private key.");
                 pkcs8 = rsa.ExportPkcs8PrivateKey();
             }
         }
@@ -447,7 +447,7 @@ internal sealed class NativeOpenSslTlsStream : Stream
         {
             key = NativeOpenSsl.ParsePrivateKey(pkcs8);
             if (NativeOpenSsl.SSL_CTX_use_PrivateKey(ctx, key) != 1)
-                throw new TlsTcpAuthenticationException("tls.server_certificate_invalid", "OpenSSL rejected the T1 server private key: " + NativeOpenSsl.LastError());
+                throw new TlsTcpAuthenticationException("tls.server_certificate_invalid", "OpenSSL rejected the TLS-TCP server private key: " + NativeOpenSsl.LastError());
             NativeOpenSsl.Debug("server private key accepted");
         }
         finally
@@ -470,7 +470,7 @@ internal sealed class NativeOpenSslTlsStream : Stream
             }
         }
         if (NativeOpenSsl.SSL_CTX_check_private_key(ctx) != 1)
-            throw new TlsTcpAuthenticationException("tls.server_certificate_invalid", "The T1 server certificate and private key do not match: " + NativeOpenSsl.LastError());
+            throw new TlsTcpAuthenticationException("tls.server_certificate_invalid", "The TLS-TCP server certificate and private key do not match: " + NativeOpenSsl.LastError());
         NativeOpenSsl.Debug("server certificate setup complete");
     }
 
@@ -489,7 +489,7 @@ internal sealed class NativeOpenSslTlsStream : Stream
     {
         IntPtr peerCertificate = NativeOpenSsl.SSL_get1_peer_certificate(ssl);
         if (peerCertificate == IntPtr.Zero)
-            throw new TlsTcpAuthenticationException("tls.certificate_missing", "The T1 TLS server did not present a certificate.");
+            throw new TlsTcpAuthenticationException("tls.certificate_missing", "The TLS-TCP server did not present a certificate.");
         X509Certificate2 leaf;
         try { leaf = X509CertificateLoader.LoadCertificate(NativeOpenSsl.ExportX509(peerCertificate)); }
         finally { NativeOpenSsl.X509_free(peerCertificate); }
@@ -511,7 +511,7 @@ internal sealed class NativeOpenSslTlsStream : Stream
             }
             var validator = new TlsTcpCertificateValidator(options.TrustRoots, options.TargetHost, options.TimeProvider);
             if (!validator.Validate(leaf, intermediates))
-                throw new TlsTcpAuthenticationException("tls.certificate_rejected", "The T1 TLS server certificate was rejected by the explicit-root validator.");
+                throw new TlsTcpAuthenticationException("tls.certificate_rejected", "The TLS-TCP server certificate was rejected by the explicit-root validator.");
         }
         finally
         {
@@ -574,7 +574,7 @@ internal sealed class NativeOpenSslTlsStream : Stream
             {
                 if (_ktls && Interlocked.Exchange(ref _ktlsRxLogged, 1) == 0)
                 {
-                    Console.Error.WriteLine("t1-native-tls: ktls_after_read " + NativeOpenSsl.DescribeKtlsState(_socket.Handle));
+                    Console.Error.WriteLine("tls-tcp-native-tls: ktls_after_read " + NativeOpenSsl.DescribeKtlsState(_socket.Handle));
                 }
                 return result;
             }
@@ -694,7 +694,7 @@ internal sealed class NativeOpenSslTlsStream : Stream
                 written += result;
                 if (_ktls && Interlocked.Exchange(ref _ktlsTxLogged, 1) == 0)
                 {
-                    Console.Error.WriteLine("t1-native-tls: ktls_after_write " + NativeOpenSsl.DescribeKtlsState(_socket.Handle));
+                    Console.Error.WriteLine("tls-tcp-native-tls: ktls_after_write " + NativeOpenSsl.DescribeKtlsState(_socket.Handle));
                 }
                 continue;
             }
@@ -801,6 +801,6 @@ public sealed class NativeOpenSslTcpStreamFactory : ITlsTcpStreamFactory
     private static Socket RequireSocket(Stream transport)
     {
         if (transport is NetworkStream network && network.Socket is not null) return network.Socket;
-        throw new NotSupportedException("The native OpenSSL T1 backend requires a NetworkStream over a connected TCP socket.");
+        throw new NotSupportedException("The native OpenSSL TLS-TCP backend requires a NetworkStream over a connected TCP socket.");
     }
 }

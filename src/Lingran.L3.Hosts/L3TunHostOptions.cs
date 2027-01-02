@@ -14,7 +14,7 @@ using Lingran.Tun.Primitives;
 namespace Lingran.L3.Hosts;
 
 /// <summary>
-/// Explicit client QUIC-L3/1 host options. Relay, trust roots and capture are operator-selected; the lease
+/// Explicit client QUIC-L3 host options. Relay, trust roots and capture are operator-selected; the lease
 /// addresses and MTU come only from the accepted OFFER. DNS and system proxy are never modified.
 /// </summary>
 public sealed class L3TunHostOptions
@@ -59,7 +59,7 @@ public sealed class L3TunHostOptions
             return L3AddressFamilies.All;
         }
         if (capture.Mode != CaptureMode.SplitTunnel || capture.IncludedRoutes is not { Count: > 0 })
-            throw new ArgumentException("QUIC-L3/1 capture must be an explicit full tunnel or a non-empty split route list.", nameof(capture));
+            throw new ArgumentException("QUIC-L3 capture must be an explicit full tunnel or a non-empty split route list.", nameof(capture));
         byte families = 0;
         foreach (IpPrefix prefix in capture.IncludedRoutes)
         {

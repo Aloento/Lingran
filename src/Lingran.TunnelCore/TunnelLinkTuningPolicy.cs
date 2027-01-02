@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace Lingran.TunnelCore;
 
-/// <summary>Result of the opt-in T1 auto link-class decision made once at session setup.</summary>
+/// <summary>Result of the opt-in TLS-TCP auto link-class decision made once at session setup.</summary>
 internal sealed record TunnelLinkTuningDecision(
     bool HighBandwidth,
     int Carriers,
@@ -14,24 +14,24 @@ internal sealed record TunnelLinkTuningDecision(
     int MaxConcurrentFlows);
 
 /// <summary>
-/// Opt-in T1 initial link probe policy. Default off. When LINGRAN_T1_AUTO_HB=1 and a positive
-/// LINGRAN_T1_INITIAL_PROBE_MBPS value is supplied, the session is classified once from that initial probe:
-/// high bandwidth (&gt;= LINGRAN_T1_HB_THRESHOLD_MBPS, default 300 Mbps) uses LINGRAN_T1_HB_CARRIERS (2..6, default 4)
+/// Opt-in TLS-TCP initial link probe policy. Default off. When LINGRAN_TLS_TCP_AUTO_HB=1 and a positive
+/// LINGRAN_TLS_TCP_INITIAL_PROBE_MBPS value is supplied, the session is classified once from that initial probe:
+/// high bandwidth (&gt;= LINGRAN_TLS_TCP_HB_THRESHOLD_MBPS, default 300 Mbps) uses LINGRAN_TLS_TCP_HB_CARRIERS (2..6, default 4)
 /// carriers with a fixed 24 MiB effective send window, a 24 MiB flow receive window and at most 8 concurrent flows per
-/// endpoint (8 x 24 MiB = 192 MiB, within the 256 MiB receive-window budget). LINGRAN_T1_HB_WINDOW_BYTES (4 KiB..32 MiB)
+/// endpoint (8 x 24 MiB = 192 MiB, within the 256 MiB receive-window budget). LINGRAN_TLS_TCP_HB_WINDOW_BYTES (4 KiB..32 MiB)
 /// optionally overrides both high-bandwidth windows; 8 x 32 MiB = 256 MiB still fits the budget. Low bandwidth uses one
 /// carrier with the adaptive window and leaves configured windows/flow limits unchanged. The decision uses only the initial
 /// probe, so transient rate changes cannot flap carriers or window mode. Missing/invalid probe or auto disabled falls back
-/// to the manual env/default tuning. Explicit LINGRAN_T1_CARRIERS, EFFECTIVE_WINDOW_BYTES, ADAPTIVE_WINDOW=1 (or explicit
+/// to the manual env/default tuning. Explicit LINGRAN_TLS_TCP_CARRIERS, EFFECTIVE_WINDOW_BYTES, ADAPTIVE_WINDOW=1 (or explicit
 /// ADAPTIVE_WINDOW=0 opt-out) take precedence over this policy.
 /// </summary>
 internal static class TunnelLinkTuningPolicy
 {
-    internal const string AutoVariable = "LINGRAN_T1_AUTO_HB";
-    internal const string ProbeVariable = "LINGRAN_T1_INITIAL_PROBE_MBPS";
-    internal const string ThresholdVariable = "LINGRAN_T1_HB_THRESHOLD_MBPS";
-    internal const string HbCarriersVariable = "LINGRAN_T1_HB_CARRIERS";
-    internal const string HbWindowVariable = "LINGRAN_T1_HB_WINDOW_BYTES";
+    internal const string AutoVariable = "LINGRAN_TLS_TCP_AUTO_HB";
+    internal const string ProbeVariable = "LINGRAN_TLS_TCP_INITIAL_PROBE_MBPS";
+    internal const string ThresholdVariable = "LINGRAN_TLS_TCP_HB_THRESHOLD_MBPS";
+    internal const string HbCarriersVariable = "LINGRAN_TLS_TCP_HB_CARRIERS";
+    internal const string HbWindowVariable = "LINGRAN_TLS_TCP_HB_WINDOW_BYTES";
     internal const int DefaultThresholdMbps = 300;
     internal const int DefaultHbCarriers = 4;
     internal const int MinThresholdMbps = 50;
@@ -53,7 +53,7 @@ internal static class TunnelLinkTuningPolicy
             || !double.TryParse(probeText, NumberStyles.Float, CultureInfo.InvariantCulture, out double probe)
             || double.IsNaN(probe) || double.IsInfinity(probe) || probe <= 0 || probe > 1_000_000)
         {
-            if (log) Console.Error.WriteLine("t1-auto-tuning: disabled (missing or invalid " + ProbeVariable + "); falling back to manual/default tuning.");
+            if (log) Console.Error.WriteLine("tls-tcp-auto-tuning: disabled (missing or invalid " + ProbeVariable + "); falling back to manual/default tuning.");
             return null;
         }
         int threshold = ParseRange(environment(ThresholdVariable), MinThresholdMbps, MaxThresholdMbps, DefaultThresholdMbps);
@@ -65,7 +65,7 @@ internal static class TunnelLinkTuningPolicy
             : new TunnelLinkTuningDecision(false, 1, TunnelEffectiveWindowMode.Adaptive, 0, probe, threshold, 0, 0);
         if (log)
         {
-            Console.Error.WriteLine("t1-auto-tuning: probeMbps=" + probe.ToString("0.###", CultureInfo.InvariantCulture)
+            Console.Error.WriteLine("tls-tcp-auto-tuning: probeMbps=" + probe.ToString("0.###", CultureInfo.InvariantCulture)
                 + " thresholdMbps=" + threshold.ToString(CultureInfo.InvariantCulture)
                 + " class=" + (high ? "high" : "low")
                 + " carriers=" + decision.Carriers.ToString(CultureInfo.InvariantCulture)
@@ -92,7 +92,7 @@ internal static class TunnelLinkTuningPolicy
         {
             return value;
         }
-        Console.Error.WriteLine("t1-auto-tuning: invalid value '" + text + "'; using " + fallback.ToString(CultureInfo.InvariantCulture) + ".");
+        Console.Error.WriteLine("tls-tcp-auto-tuning: invalid value '" + text + "'; using " + fallback.ToString(CultureInfo.InvariantCulture) + ".");
         return fallback;
     }
 }

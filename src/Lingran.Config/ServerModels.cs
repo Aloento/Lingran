@@ -219,14 +219,14 @@ public sealed record ServerConfig
 
 
     /// <summary>
-    /// Optional carrier exit listener configuration (StreamCoreV1, T1/TLS-TCP or explicit http3Exit).
+    /// Optional carrier exit listener configuration (StreamCore, TLS-TCP or explicit http3Exit).
     /// When null, no carrier-specific listener is started. When present, the listener requires its own
     /// bind endpoint, real bearer token store and explicit TCP destination allowlist.
     /// </summary>
     public ServerQuicStreamConfig? QuicStream { get; init; }
 
     /// <summary>
-    /// Opt-in QUIC-L3/1 raw-IP listener and platform kernel gateway deployment. Null leaves the ordinary
+    /// Opt-in QUIC-L3 raw-IP listener and platform kernel gateway deployment. Null leaves the ordinary
     /// server host unchanged. Mutually exclusive with <see cref="QuicStream"/>.
     /// </summary>
     public ServerL3Config? L3 { get; init; }

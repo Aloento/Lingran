@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Real end-to-end Linux L3 gate: real client TUN + L3TunHost -> MsQuic QUIC-L3/1 -> L3QuicServer/L3GatewayHost
+# Real end-to-end Linux L3 gate: real client TUN + L3TunHost -> MsQuic QUIC-L3 -> L3QuicServer/L3GatewayHost
 # -> Linux kernel gateway (TUN + routing/nftables NAT44/NAT66 + conntrack) -> real target TCP/UDP/ICMP sockets.
 #
 # Must run as root on Linux with /dev/net/tun, iproute2, nftables, python3, kernel nf_conntrack/nf_nat, IPv4+IPv6,

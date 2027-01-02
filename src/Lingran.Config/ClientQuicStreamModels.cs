@@ -11,18 +11,18 @@ public enum QuicStreamLookProfile
 }
 
 /// <summary>
-/// Tuning for the client carrier policy. The default profile is StreamCoreV1 with T1/TLS-TCP
-/// fallback enabled; tlsTcpV1 selects T1 only; http3Exit is the explicit opt-in HTTP/3 cover
+/// Tuning for the client carrier policy. The default profile is StreamCore with TLS-TCP
+/// fallback enabled; tlsTcp selects TLS-TCP only; http3Exit is the explicit opt-in HTTP/3 cover
 /// profile with no speed/data-plane role. Trust anchors are supplied by the operator with the
 /// CLI --trust-root file and are never stored in config.
 /// </summary>
 public sealed record ClientQuicStreamConfig
 {
-    /// <summary>Carrier profile used for every configured node. Omitted in JSON means <see cref="QuicStreamProfile.StreamCoreV1"/>.</summary>
-    public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.StreamCoreV1;
+    /// <summary>Carrier profile used for every configured node. Omitted in JSON means <see cref="QuicStreamProfile.StreamCore"/>.</summary>
+    public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.StreamCore;
 
     /// <summary>
-    /// TLS 1.3 backend for <see cref="QuicStreamProfile.StreamCoreV1"/> only. Omitted means <see cref="QuicStreamTlsBackend.Auto"/>
+    /// TLS 1.3 backend for <see cref="QuicStreamProfile.StreamCore"/> only. Omitted means <see cref="QuicStreamTlsBackend.Auto"/>
     /// (native SslStream where TLS 1.3 is supported, portable pure C# TLS 1.3 on Windows 10). A non-Auto value is rejected
     /// for every other profile.
     /// </summary>
@@ -31,42 +31,42 @@ public sealed record ClientQuicStreamConfig
     /// <summary>Optional client-only wire-look profile. Omitted in JSON means <see cref="QuicStreamLookProfile.Default"/>; <c>u2Look</c> requires <see cref="QuicStreamProfile.Http3Exit"/>.</summary>
     public QuicStreamLookProfile LookProfile { get; init; } = QuicStreamLookProfile.Default;
 
-    /// <summary>T1/TLS-TCP per-flow receive window in 4 KiB..16 MiB. Defaults to 4 MiB. Used by tlsTcpV1 or streamCoreV1 with TCP fallback.</summary>
+    /// <summary>TLS-TCP per-flow receive window in 4 KiB..16 MiB. Defaults to 4 MiB. Used by tlsTcp or streamCore with TCP fallback.</summary>
     public int TlsTcpFlowWindowBytes { get; init; } = ConfigDefaults.TlsTcpFlowWindowBytes;
 
     /// <summary>
-    /// TCP fallback policy. Null (omitted) enables the T1/TLS-TCP fallback by default for
-    /// <see cref="QuicStreamProfile.StreamCoreV1"/> and leaves it disabled for the other profiles.
-    /// False disables the fallback explicitly (UDP-only StreamCoreV1); true is only valid for
-    /// StreamCoreV1. Fallback is used only when UDP is unavailable or loses connectivity, with
+    /// TCP fallback policy. Null (omitted) enables the TLS-TCP fallback by default for
+    /// <see cref="QuicStreamProfile.StreamCore"/> and leaves it disabled for the other profiles.
+    /// False disables the fallback explicitly (UDP-only StreamCore); true is only valid for
+    /// StreamCore. Fallback is used only when UDP is unavailable or loses connectivity, with
     /// bounded recovery probes; established flows are never migrated and an Open failure is never
     /// replayed automatically.
     /// </summary>
     public bool? TcpFallback { get; init; }
 
-    /// <summary>Whether T1/TLS-TCP fallback is enabled for this configuration.</summary>
-    public bool TcpFallbackEnabled => Profile == QuicStreamProfile.StreamCoreV1 && (TcpFallback ?? true);
+    /// <summary>Whether TLS-TCP fallback is enabled for this configuration.</summary>
+    public bool TcpFallbackEnabled => Profile == QuicStreamProfile.StreamCore && (TcpFallback ?? true);
 
-    /// <summary>Explicit opt-in raw-packet FastTCP client configuration. Null keeps the existing UDP/T1 carriers; when set the profile is raw-only and requires tcpFallback=false.</summary>
+    /// <summary>Explicit opt-in raw-packet FastTCP client configuration. Null keeps the existing UDP/TLS-TCP carriers; when set the profile is raw-only and requires tcpFallback=false.</summary>
     public ClientFastTcpRawConfig? FastTcpRaw { get; init; }
 
     /// <summary>
     /// Opt-in three-tier fallback switch. Null (omitted) keeps legacy semantics: a configured
     /// <see cref="FastTcpRaw"/> is raw-only and requires tcpFallback=false. True enables
-    /// StreamCoreV1 → FastTCP(raw) → T1 for <see cref="QuicStreamProfile.StreamCoreV1"/> with
+    /// StreamCore → FastTCP(raw) → TLS-TCP for <see cref="QuicStreamProfile.StreamCore"/> with
     /// tcpFallback enabled; requires a distinct <see cref="ClientFastTcpRawConfig.ServerPort"/>.
     /// False is the kill switch that bypasses the raw FastTCP tier while retaining the validated
-    /// raw block: the client then behaves as if only the ordinary StreamCoreV1/T1 choices were
-    /// configured (StreamCoreV1 → T1 when tcpFallback is enabled, otherwise StreamCoreV1 only).
+    /// raw block: the client then behaves as if only the ordinary StreamCore/TLS-TCP choices were
+    /// configured (StreamCore → TLS-TCP when tcpFallback is enabled, otherwise StreamCore only).
     /// </summary>
     public bool? FastTcpFallback { get; init; }
 
-    /// <summary>Three-tier StreamCoreV1 → FastTCP → T1 fallback is explicitly enabled.</summary>
-    public bool FastTcpFallbackEnabled => Profile == QuicStreamProfile.StreamCoreV1 && FastTcpRaw is not null
+    /// <summary>Three-tier StreamCore → FastTCP → TLS-TCP fallback is explicitly enabled.</summary>
+    public bool FastTcpFallbackEnabled => Profile == QuicStreamProfile.StreamCore && FastTcpRaw is not null
         && FastTcpFallback == true && TcpFallbackEnabled;
 
-    /// <summary>Legacy raw-only mode: raw FastTCP is the single carrier and no T1 fallback is configured.</summary>
-    public bool FastTcpRawOnlyEnabled => Profile == QuicStreamProfile.StreamCoreV1 && FastTcpRaw is not null
+    /// <summary>Legacy raw-only mode: raw FastTCP is the single carrier and no TLS-TCP fallback is configured.</summary>
+    public bool FastTcpRawOnlyEnabled => Profile == QuicStreamProfile.StreamCore && FastTcpRaw is not null
         && FastTcpFallback is null && TcpFallback == false;
 
     public bool Equals(ClientQuicStreamConfig? other) =>
@@ -109,8 +109,8 @@ public sealed record ClientFastTcpRawConfig
 
     /// <summary>
     /// Optional raw FastTCP destination port (1..65535). Omitted uses the node endpoint port (legacy
-    /// raw-only mode). Three-tier fallback requires an explicit port distinct from the node/T1 port so
-    /// the raw FastTCP listener and the kernel T1 listener can coexist on one server.
+    /// raw-only mode). Three-tier fallback requires an explicit port distinct from the node/TLS-TCP port so
+    /// the raw FastTCP listener and the kernel TLS-TCP listener can coexist on one server.
     /// </summary>
     public int? ServerPort { get; init; }
 

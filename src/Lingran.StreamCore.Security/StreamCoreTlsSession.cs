@@ -58,7 +58,7 @@ public sealed class StreamCoreTlsSession : IAsyncDisposable, IDisposable
     /// <summary>Server-side authenticated bearer identity; null for a client session.</summary>
     public BearerTokenIdentity? Identity { get; }
 
-    /// <summary>True when this TLS session negotiated the post-TS1Q control-plane key and enabled HMAC authentication
+    /// <summary>True when this TLS session negotiated the post-admission control-plane key and enabled HMAC authentication
     /// for StreamCore REPORT frames. Always true for StreamCoreDuplexSession-backed sessions; false for standalone
     /// stream/carrier authentication that has no StreamCore data plane attached.</summary>
     public bool ReportAuthenticationEnabled { get; }

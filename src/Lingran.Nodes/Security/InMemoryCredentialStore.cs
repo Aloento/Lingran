@@ -6,7 +6,7 @@ namespace Lingran.Nodes;
 public sealed class InMemoryCredentialStore : IDisposable
 {
     private readonly object _gate = new();
-    private readonly Dictionary<string, Ts1Credential> _credentials = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, LingranCredential> _credentials = new(StringComparer.Ordinal);
     private bool _disposed;
 
     /// <summary>Number of stored credentials.</summary>
@@ -24,13 +24,13 @@ public sealed class InMemoryCredentialStore : IDisposable
     }
 
     /// <summary>Adds a credential or atomically replaces the one with the same identifier, zeroing the old token.</summary>
-    public void Set(Ts1Credential credential)
+    public void Set(LingranCredential credential)
     {
         ArgumentNullException.ThrowIfNull(credential);
         lock (_gate)
         {
             ThrowIfDisposed();
-            _credentials.TryGetValue(credential.Id, out Ts1Credential? previous);
+            _credentials.TryGetValue(credential.Id, out LingranCredential? previous);
             if (ReferenceEquals(previous, credential)) return;
             _credentials[credential.Id] = credential;
             previous?.Dispose();
@@ -44,7 +44,7 @@ public sealed class InMemoryCredentialStore : IDisposable
         lock (_gate)
         {
             ThrowIfDisposed();
-            if (!_credentials.Remove(credentialId, out Ts1Credential? removed)) return false;
+            if (!_credentials.Remove(credentialId, out LingranCredential? removed)) return false;
             removed.Dispose();
             return true;
         }
@@ -57,7 +57,7 @@ public sealed class InMemoryCredentialStore : IDisposable
         lock (_gate)
         {
             ThrowIfDisposed();
-            if (_credentials.TryGetValue(credentialId, out Ts1Credential? credential) && !credential.IsDisposed)
+            if (_credentials.TryGetValue(credentialId, out LingranCredential? credential) && !credential.IsDisposed)
             {
                 token = credential.CloneToken();
                 return true;
@@ -74,7 +74,7 @@ public sealed class InMemoryCredentialStore : IDisposable
         lock (_gate)
         {
             ThrowIfDisposed();
-            foreach (Ts1Credential credential in _credentials.Values) credential.Dispose();
+            foreach (LingranCredential credential in _credentials.Values) credential.Dispose();
             _credentials.Clear();
         }
     }
@@ -86,7 +86,7 @@ public sealed class InMemoryCredentialStore : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
-            foreach (Ts1Credential credential in _credentials.Values) credential.Dispose();
+            foreach (LingranCredential credential in _credentials.Values) credential.Dispose();
             _credentials.Clear();
         }
     }

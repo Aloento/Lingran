@@ -143,7 +143,7 @@ public sealed class CodecStrictnessTests
     {
         var server = Fixtures.ServerJson.Replace("{ \"id\": \"tls\", \"bind\": \"0.0.0.0\", \"port\": 443 }", "{ \"id\": \"tls\", \"bind\": \"0.0.0.0\" }", StringComparison.Ordinal);
         Fixtures.AssertParseError(ConfigCodec.ParseServer(server), ConfigErrorCodes.MissingField, "$.listeners[0].port");
-        var client = Fixtures.ClientJson.Replace("{ \"id\": \"edge-b\", \"endpoint\": \"https://edge-b.example.net/ts1\" }", "{ \"id\": \"edge-b\" }", StringComparison.Ordinal);
+        var client = Fixtures.ClientJson.Replace("{ \"id\": \"edge-b\", \"endpoint\": \"https://edge-b.example.net/lingran\" }", "{ \"id\": \"edge-b\" }", StringComparison.Ordinal);
         Fixtures.AssertParseError(ConfigCodec.ParseClient(client), ConfigErrorCodes.MissingField, "$.nodes[1].endpoint");
         var cert = Fixtures.ServerJson.Replace("\"kind\": \"manualPem\"", "\"kindX\": \"manualPem\"", StringComparison.Ordinal);
         Fixtures.AssertParseError(ConfigCodec.ParseServer(cert), ConfigErrorCodes.MissingField, "$.certificate.kind");

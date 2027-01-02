@@ -21,7 +21,6 @@ public sealed class TlsOptionsValidationTests
     {
         Assert.Equal("h3", StreamCoreTlsProtocol.AlpnText);
         Assert.Equal(StreamCoreTlsProtocol.AlpnText, StreamCoreTlsProtocol.Alpn.ToString());
-        Assert.DoesNotContain("ts1-", StreamCoreTlsProtocol.AlpnText, StringComparison.Ordinal);
         Assert.Equal(System.Security.Authentication.SslProtocols.Tls13, StreamCoreTlsProtocol.RequiredTlsProtocol);
         Assert.Equal("1.3.6.1.5.5.7.3.1", StreamCoreTlsProtocol.ServerAuthOid);
     }

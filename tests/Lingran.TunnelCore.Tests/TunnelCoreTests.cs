@@ -122,7 +122,7 @@ public sealed class TunnelCoreSessionTests
     }
 
     [Fact]
-    public async Task Client_and_server_sessions_run_ts1q_mux_tcpexit_relay_and_stats_over_shared_core()
+    public async Task Client_and_server_sessions_run_admission_mux_tcpexit_relay_and_stats_over_shared_core()
     {
         (BearerTokenService tokens, string token, IssuedBearerToken issued) = Tokens();
         using IssuedBearerToken _ = issued;
@@ -171,7 +171,7 @@ public sealed class TunnelCoreSessionTests
     }
 
     [Fact]
-    public async Task Wrong_ts1q_token_is_rejected_and_counted_as_admission_failure()
+    public async Task Wrong_token_is_rejected_and_counted_as_admission_failure()
     {
         (BearerTokenService tokens, string token, IssuedBearerToken issued) = Tokens();
         using IssuedBearerToken valid = issued;

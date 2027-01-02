@@ -2,9 +2,9 @@
 
 **English** | [简体中文](../zh-CN/server.md) · [Documentation index](index.md) · [Quick start](quick-start.md)
 
-`Lingran.ServerHost` is the reference exit server. It always serves an HTTPS **cover** site and can expose either a `quicStream` TCP-exit service or a raw-IP QUIC-L3/1 exit (`l3`). The two sections are mutually exclusive; without either section the server is cover-only. It runs in the foreground by default; no service is installed automatically and there is no signed installer. Optional C# `service install|uninstall|status` commands manage systemd, launchd or Windows SCM, plus an opt-in macOS L3 LaunchDaemon helper (see [Service management](#service-management) and [L3 host](l3-host.md)).
+`Lingran.ServerHost` is the reference exit server. It always serves an HTTPS **cover** site and can expose either a `quicStream` TCP-exit service or a raw-IP QUIC-L3 exit (`l3`). The two sections are mutually exclusive; without either section the server is cover-only. It runs in the foreground by default; no service is installed automatically and there is no signed installer. Optional C# `service install|uninstall|status` commands manage systemd, launchd or Windows SCM, plus an opt-in macOS L3 LaunchDaemon helper (see [Service management](#service-management) and [L3 host](l3-host.md)).
 
-For flags and exit codes see [CLI reference](cli.md); for raw-IP routing see [QUIC-L3/1 host opt-in](l3-host.md).
+For flags and exit codes see [CLI reference](cli.md); for raw-IP routing see [QUIC-L3 host opt-in](l3-host.md).
 
 ## Configuration file rules
 
@@ -32,7 +32,7 @@ For flags and exit codes see [CLI reference](cli.md); for raw-IP routing see [QU
     "welcome": { "brandName": "Example" }
   },
   "quicStream": {
-    "profile": "streamCoreV1",
+    "profile": "streamCore",
     "bind": "0.0.0.0",
     "port": 8443,
     "tokenStoreDirectory": "C:\\lingran\\example-tokens",
@@ -43,7 +43,7 @@ For flags and exit codes see [CLI reference](cli.md); for raw-IP routing see [QU
 }
 ```
 
-With `profile` omitted it is also `streamCoreV1`; with `tcpFallback` omitted or null on `streamCoreV1`, fallback is enabled. The server then binds StreamCoreV1 on UDP `bind:port` and T1/TLS-TCP on the same IP and numeric port using the same certificate, token store and allowlist. Clients still need trust roots. Replace all placeholders with host-local absolute paths and RFC 5737/test addresses.
+With `profile` omitted it is also `streamCore`; with `tcpFallback` omitted or null on `streamCore`, fallback is enabled. The server then binds StreamCore on UDP `bind:port` and TLS-TCP on the same IP and numeric port using the same certificate, token store and allowlist. Clients still need trust roots. Replace all placeholders with host-local absolute paths and RFC 5737/test addresses.
 
 ## Top-level fields
 
@@ -54,8 +54,8 @@ With `profile` omitted it is also `streamCoreV1`; with `tcpFallback` omitted or 
 | `listeners` | Yes | 1–8 HTTPS cover listeners. Each has a unique `id`, an IP-literal `bind` and `port` 1–65535; two may not share bind address and port. `0.0.0.0` is allowed. |
 | `certificate` | Yes | Certificate source; see [Certificates](#certificates). |
 | `cover` | Yes | What unauthenticated HTTPS requests see; see [Cover modes](#cover-modes). |
-| `quicStream` | No | TCP-exit service: StreamCoreV1 (default, with T1 fallback), direct T1, or explicit HTTP/3 cover. Mutually exclusive with `l3`. |
-| `l3` | No | Raw-IP QUIC-L3/1 exit; mutually exclusive with `quicStream`. See [L3 host](l3-host.md). |
+| `quicStream` | No | TCP-exit service: StreamCore (default, with TLS-TCP fallback), direct TLS-TCP, or explicit HTTP/3 cover. Mutually exclusive with `l3`. |
+| `l3` | No | Raw-IP QUIC-L3 exit; mutually exclusive with `quicStream`. See [L3 host](l3-host.md). |
 
 ## Certificates
 
@@ -84,26 +84,26 @@ Only the object matching `mode` is allowed. Cover is served on every `listeners`
 
 | Field | Default / range | Purpose |
 | :--- | :--- | :--- |
-| `bind` | Required IP literal | Address for the StreamCoreV1 UDP listener, T1 TCP listener or HTTP/3 cover listener. |
-| `port` | Required 1–65535 | UDP port for StreamCoreV1; with default fallback also the T1 TCP port. TCP port for `tlsTcpV1`; for `http3Exit` it must match one cover listener's bind and port. |
+| `bind` | Required IP literal | Address for the StreamCore UDP listener, TLS-TCP TCP listener or HTTP/3 cover listener. |
+| `port` | Required 1–65535 | UDP port for StreamCore; with default fallback also the TLS-TCP TCP port. TCP port for `tlsTcp`; for `http3Exit` it must match one cover listener's bind and port. |
 | `tokenStoreDirectory` | Required absolute existing directory | Holds `bearer-tokens.json`; must exist before `check-config`/`serve` (`token issue` creates it if permissions allow). |
 | `allow` | Required 1–32 rules | Numeric TCP allowlist: `{ "cidr": "<canonical numeric CIDR>", "ports": [1..64 distinct ports] }`; `/0` rejected, default-deny, no wildcard or hostname. |
-| `profile` | `streamCoreV1` | `streamCoreV1`, `tlsTcpV1` or `http3Exit`; removed/unknown values fail validation. |
-| `tlsBackend` | `auto` | `auto`, `platform` or `portable`; only valid for `streamCoreV1`. `platform` fails closed without TLS 1.3; `portable` forces pure C# TLS 1.3 with explicit roots. |
-| `tcpFallback` | `true` on `streamCoreV1` | Omitted/null means `true`; `false` disables T1 fallback. Only valid for `streamCoreV1`. |
-| `tlsTcpFlowWindowBytes` | 4194304 (4 MiB) | 4096–16777216 bytes; per-flow T1 credit for `tlsTcpV1` or StreamCoreV1 fallback. Effective flows × window must fit `receiveWindowBudgetBytes`. |
-| `receiveWindowBudgetBytes` | 268435456 (256 MiB) | At least 64 MiB; bounds T1 flow credit/concurrency. |
+| `profile` | `streamCore` | `streamCore`, `tlsTcp` or `http3Exit`; removed/unknown values fail validation. |
+| `tlsBackend` | `auto` | `auto`, `platform` or `portable`; only valid for `streamCore`. `platform` fails closed without TLS 1.3; `portable` forces pure C# TLS 1.3 with explicit roots. |
+| `tcpFallback` | `true` on `streamCore` | Omitted/null means `true`; `false` disables TLS-TCP fallback. Only valid for `streamCore`. |
+| `tlsTcpFlowWindowBytes` | 4194304 (4 MiB) | 4096–16777216 bytes; per-flow TLS-TCP credit for `tlsTcp` or StreamCore fallback. Effective flows × window must fit `receiveWindowBudgetBytes`. |
+| `receiveWindowBudgetBytes` | 268435456 (256 MiB) | At least 64 MiB; bounds TLS-TCP flow credit/concurrency. |
 | `maxConcurrentSessions` | 4 | 1–32. |
 | `maxConcurrentFlowsPerConnection` | 64 | 1–256. |
-| `maxConcurrentFlows` | 64 | 1–4096; 1–1024 for `streamCoreV1`. |
+| `maxConcurrentFlows` | 64 | 1–4096; 1–1024 for `streamCore`. |
 
 Unsupported fields are rejected by configuration validation; DATAGRAM and FEC switches are not part of the current schema. For `http3Exit`, the cover Kestrel listener owns QUIC transport parameters; omitted `congestionControl` resolves to `cubic`, while conflicting QUIC transport tuning fails validation.
 
 ## Profiles
 
-**StreamCoreV1 and T1 fallback (default).** The shared UDP listener demultiplexes strictly by remote endpoint and session id. Each admitted flow maps to one StreamCore session protected by TLS 1.3 (standard ALPN `h3`, TS1Q bearer admission inside TLS, cover certificate) and then uses the existing TcpExit open header, numeric allowlist and connector. There is no flow mux over StreamCore. With fallback enabled the server starts a T1 TLS/TCP listener on the same bind IP and numeric port. Clients perform a real UDP readiness probe and fail new flows over to T1 with bounded backoff/circuit breaker when UDP fails or is lost; existing flows never migrate. `tcpFallback=false` disables the TCP listener. TLS 1.3 is mandatory; Windows 10 Schannel lacks it, so `auto`/`portable` selects the pure C# backend there. `check-config` prints the selected carrier/TLS backend without binding. The server defaults to `fate` rate control; `--streamcore-rate-control fate|brutal|bbr` and `--streamcore-rate-mbps` (Brutal only) override per run, and are rejected for other profiles.
+**StreamCore and TLS-TCP fallback (default).** The shared UDP listener demultiplexes strictly by remote endpoint and session id. Each admitted flow maps to one StreamCore session protected by TLS 1.3 (standard ALPN `h3`, StreamCore bearer admission inside TLS, cover certificate) and then uses the existing TcpExit open header, numeric allowlist and connector. There is no flow mux over StreamCore. With fallback enabled the server starts a TLS-TCP listener on the same bind IP and numeric port. Clients perform a real UDP readiness probe and fail new flows over to TLS-TCP with bounded backoff/circuit breaker when UDP fails or is lost; existing flows never migrate. `tcpFallback=false` disables the TCP listener. TLS 1.3 is mandatory; Windows 10 Schannel lacks it, so `auto`/`portable` selects the pure C# backend there. `check-config` prints the selected carrier/TLS backend without binding. The server defaults to `fate` rate control; `--streamcore-rate-control fate|brutal|bbr` and `--streamcore-rate-mbps` (Brutal only) override per run, and are rejected for other profiles.
 
-**T1/TLS-TCP direct (`tlsTcpV1`).** One real TCP listener on `bind:port`, TLS 1.3 with standard HTTPS ALPN `h2` using the cover certificate, TS1Q admission inside TLS, then credit-windowed multiplexed TCP flows (4 MiB default per-flow window). Rejects options that apply only to other profiles, including QUIC-only tuning, look profile, HTTP/3 co-binding and `tcpFallback`. See [Protocols and modes](protocols.md).
+**TLS-TCP direct (`tlsTcp`).** One real TCP listener on `bind:port`, TLS 1.3 with standard HTTPS ALPN `h2` using the cover certificate, StreamCore admission inside TLS, then credit-windowed multiplexed TCP flows (4 MiB default per-flow window). Rejects options that apply only to other profiles, including QUIC-only tuning, look profile, HTTP/3 co-binding and `tcpFallback`. See [Protocols and modes](protocols.md).
 
 **HTTP/3 cover (`http3Exit`).** Set `bind`/`port` identical to one `listeners` entry; that listener serves HTTP/1.1+HTTP/2 on TCP and HTTP/3 on UDP. TCP exits only; no WebTransport, 0-RTT or HTTP/3 datagrams; cannot combine with `--tls12-compatibility` or removed UDP/FEC settings. See [Protocols and modes](protocols.md).
 
@@ -139,14 +139,14 @@ Lingran.ServerHost token rotate --store <absolute-dir> --id <guid> [--lifetime-d
 | `--allow-external-certificate-files` | Required for `manualPem`/`manualPfx` material. |
 | `--secret-file-root <dir>` | Root for `kind: "file"` secret references only; not certificate/key path references. |
 | `--tls12-compatibility` | Cover-only compatibility switch; rejected with `quicStream` or `l3`. |
-| `--streamcore-rate-control`, `--streamcore-rate-mbps` | Per-run StreamCoreV1 rate-control mode and Brutal rate; rejected for other profiles. |
-| `--streamcore-udp-offload` | Opt in to Linux `UDP_SEGMENT` (GSO) and `UDP_GRO` on the shared StreamCoreV1 UDP listener; default off, unsupported kernels fall back. |
+| `--streamcore-rate-control`, `--streamcore-rate-mbps` | Per-run StreamCore rate-control mode and Brutal rate; rejected for other profiles. |
+| `--streamcore-udp-offload` | Opt in to Linux `UDP_SEGMENT` (GSO) and `UDP_GRO` on the shared StreamCore UDP listener; default off, unsupported kernels fall back. |
 | `--ephemeral-ports-for-testing` | Testing only. |
 | `--help` | Prints command usage. |
 
 ## Operating notes
 
-- **Ports:** Default StreamCoreV1 with fallback needs the cover TCP port (for example 443) and `quicStream` UDP+TCP port (for example 8443); open both protocols on the host firewall. `http3Exit` serves cover and exit on the matching cover port. `tlsTcpV1` needs TCP only for the exit.
+- **Ports:** Default StreamCore with fallback needs the cover TCP port (for example 443) and `quicStream` UDP+TCP port (for example 8443); open both protocols on the host firewall. `http3Exit` serves cover and exit on the matching cover port. `tlsTcp` needs TCP only for the exit.
 - **No exit DNS:** clients send numeric destinations; the server authorizes and connects to those numbers. Name resolution, when used, happens on the client through custom DNS.
 - **Foreground by default:** extracting an archive installs no service. Optional C# service commands are documented under [Service management](#service-management); Windows accepts `--windows-service <name>` and `--windows-service-log <absolute file>` before `serve` and fails closed outside SCM with `windows_service_unavailable`. Only the configured service manager or supervisor restarts a process. The macOS L3 LaunchDaemon helper is not a general service manager or signed installer.
 - **Fail closed:** a missing or denied allow rule, invalid certificate or token store refuses startup or the flow. There is no open relay or direct fallback. See [Security and trust](security.md) and [Troubleshooting](troubleshooting.md).

@@ -1,12 +1,12 @@
 namespace Lingran.Nodes;
 
-/// <summary>Hard limits enforced by the TS1 v1 schemas and snapshot store.</summary>
-public static class Ts1Limits
+/// <summary>Hard limits enforced by the Lingran v1 schemas and snapshot store.</summary>
+public static class LingranLimits
 {
     /// <summary>The only schema version accepted by this build.</summary>
     public const int CurrentVersion = 1;
 
-    /// <summary>Maximum UTF-8 size of a single TS1 JSON document (manifest, credential document, config or snapshot).</summary>
+    /// <summary>Maximum UTF-8 size of a single Lingran JSON document (manifest, credential document, config or snapshot).</summary>
     public const int MaxDocumentBytes = 256 * 1024;
 
     /// <summary>Maximum nesting depth accepted by the strict JSON reader.</summary>

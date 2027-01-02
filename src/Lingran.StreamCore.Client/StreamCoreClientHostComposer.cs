@@ -6,7 +6,7 @@ using ClientHostType = Lingran.ClientHost.ClientHost;
 
 namespace Lingran.StreamCore.Client;
 
-/// <summary>One composed StreamCoreV1 node binding. It never contains credential material.</summary>
+/// <summary>One composed StreamCore node binding. It never contains credential material.</summary>
 public sealed class StreamCoreNodeBinding
 {
     internal StreamCoreNodeBinding(
@@ -25,20 +25,20 @@ public sealed class StreamCoreNodeBinding
     public Uri Endpoint { get; }
     /// <summary>The explicit TLS hostname / SNI used for this node.</summary>
     public string ServerName { get; }
-    /// <summary>The StreamCoreV1 exit session for this node.</summary>
+    /// <summary>The StreamCore exit session for this node.</summary>
     public StreamCoreExitSession Session { get; }
     /// <summary>The ClientHostExit wiring this node to the composer.</summary>
     public ClientHostExit Exit { get; }
 
     /// <inheritdoc />
-    public override string ToString() => $"StreamCoreV1 node binding {NodeId}";
+    public override string ToString() => $"StreamCore node binding {NodeId}";
 }
 
 /// <summary>
-/// Explicit opt-in composition of the StreamCoreV1 profile into the existing ClientHost. It binds one
+/// Explicit opt-in composition of the StreamCore profile into the existing ClientHost. It binds one
 /// session and one ClientHostExit per plan node using the same plan, endpoint, trust-root and credential
 /// checks as the other thin profiles, and never opens a connection here. A refused ALPN, failed TLS 1.3
-/// handshake or rejected TS1Q admission leaves that flow failed and never falls back to another carrier.
+/// handshake or rejected StreamCore admission leaves that flow failed and never falls back to another carrier.
 /// </summary>
 public static class StreamCoreClientHostComposer
 {
@@ -49,7 +49,7 @@ public static class StreamCoreClientHostComposer
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(secrets);
         ArgumentNullException.ThrowIfNull(options);
-        List<(ClientHostNode Node, Uri Endpoint, string ServerName, Ts1Credential Credential)> validated = Validate(plan, secrets, options);
+        List<(ClientHostNode Node, Uri Endpoint, string ServerName, LingranCredential Credential)> validated = Validate(plan, secrets, options);
         var bindings = new List<StreamCoreNodeBinding>(validated.Count);
         for (int index = 0; index < validated.Count; index++)
         {
@@ -71,7 +71,7 @@ public static class StreamCoreClientHostComposer
         return exits;
     }
 
-    /// <summary>Creates the real ClientHost with StreamCoreV1 exits. No connection is opened here.</summary>
+    /// <summary>Creates the real ClientHost with StreamCore exits. No connection is opened here.</summary>
     public static ClientHostType CreateHost(
         ClientHostPlan plan, CompiledPolicySnapshot policySnapshot, ClientHostSecrets secrets,
         StreamCoreClientOptions options, ClientHostOptions? hostOptions = null)
@@ -90,7 +90,7 @@ public static class StreamCoreClientHostComposer
         return ClientHostType.Create(plan, policySnapshot, exits, secrets, hostOptions);
     }
 
-    private static List<(ClientHostNode Node, Uri Endpoint, string ServerName, Ts1Credential Credential)> Validate(
+    private static List<(ClientHostNode Node, Uri Endpoint, string ServerName, LingranCredential Credential)> Validate(
         ClientHostPlan plan, ClientHostSecrets secrets, StreamCoreClientOptions options)
     {
         try
@@ -110,7 +110,7 @@ public static class StreamCoreClientHostComposer
         {
             throw new StreamCoreClientHostBindingException(
                 StreamCoreClientHostErrorCodes.TrustRootsInvalid,
-                "At least one caller-supplied trust root certificate is required for the StreamCoreV1 client.");
+                "At least one caller-supplied trust root certificate is required for the StreamCore client.");
         }
 
         HashSet<string> nodeIds = new(StringComparer.Ordinal);
@@ -127,17 +127,17 @@ public static class StreamCoreClientHostComposer
         {
             Uri endpoint = node.Endpoint;
             if (endpoint is null || !endpoint.IsAbsoluteUri)
-                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.EndpointInvalid, "The StreamCoreV1 node endpoint must be an absolute HTTPS URI.");
+                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.EndpointInvalid, "The StreamCore node endpoint must be an absolute HTTPS URI.");
             if (!string.Equals(endpoint.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
-                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.EndpointNotHttps, "The StreamCoreV1 node endpoint must use HTTPS; plaintext is never accepted.");
+                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.EndpointNotHttps, "The StreamCore node endpoint must use HTTPS; plaintext is never accepted.");
             if (endpoint.UserInfo.Length != 0)
-                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.EndpointUserInfoForbidden, "User information is forbidden in a StreamCoreV1 node endpoint.");
+                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.EndpointUserInfoForbidden, "User information is forbidden in a StreamCore node endpoint.");
             if (endpoint.Query.Length != 0)
-                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.EndpointQueryForbidden, "A query is not supported in a StreamCoreV1 node endpoint.");
+                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.EndpointQueryForbidden, "A query is not supported in a StreamCore node endpoint.");
             if (endpoint.Fragment.Length != 0)
-                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.EndpointFragmentForbidden, "A fragment is not supported in a StreamCoreV1 node endpoint.");
+                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.EndpointFragmentForbidden, "A fragment is not supported in a StreamCore node endpoint.");
             if (string.IsNullOrWhiteSpace(endpoint.DnsSafeHost) || endpoint.Port is < 1 or > 65535)
-                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.EndpointInvalid, "The StreamCoreV1 node endpoint must carry a host and a port in 1..65535.");
+                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.EndpointInvalid, "The StreamCore node endpoint must carry a host and a port in 1..65535.");
 
             string serverName = node.ServerName ?? endpoint.DnsSafeHost;
             if (string.IsNullOrWhiteSpace(serverName) || serverName.Length > 253 ||
@@ -145,21 +145,21 @@ public static class StreamCoreClientHostComposer
             {
                 throw new StreamCoreClientHostBindingException(
                     StreamCoreClientHostErrorCodes.ServerNameInvalid,
-                    "The StreamCoreV1 node server name must be a non-empty hostname without whitespace or control characters.");
+                    "The StreamCore node server name must be a non-empty hostname without whitespace or control characters.");
             }
             targets.Add((endpoint, serverName));
         }
 
-        List<Ts1Credential> credentials = new(plan.Nodes.Count);
+        List<LingranCredential> credentials = new(plan.Nodes.Count);
         DateTimeOffset now = options.TimeProvider.GetUtcNow();
         foreach (ClientHostNode node in plan.Nodes)
         {
-            if (!secrets.TryGetCredential(node.Id, out Ts1Credential? credential) || credential is null)
-                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.CredentialMissing, "The credential for the StreamCoreV1 node is missing.");
+            if (!secrets.TryGetCredential(node.Id, out LingranCredential? credential) || credential is null)
+                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.CredentialMissing, "The credential for the StreamCore node is missing.");
             if (credential.IsDisposed)
-                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.CredentialDisposed, "The credential for the StreamCoreV1 node has been disposed.");
+                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.CredentialDisposed, "The credential for the StreamCore node has been disposed.");
             if (credential.IsExpired(now))
-                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.CredentialExpired, "The credential for the StreamCoreV1 node has expired.");
+                throw new StreamCoreClientHostBindingException(StreamCoreClientHostErrorCodes.CredentialExpired, "The credential for the StreamCore node has expired.");
             credentials.Add(credential);
         }
 
@@ -170,7 +170,7 @@ public static class StreamCoreClientHostComposer
                 "The client host secrets do not contain exactly one credential per plan node.");
         }
 
-        var validated = new List<(ClientHostNode, Uri, string, Ts1Credential)>(plan.Nodes.Count);
+        var validated = new List<(ClientHostNode, Uri, string, LingranCredential)>(plan.Nodes.Count);
         for (int index = 0; index < plan.Nodes.Count; index++)
             validated.Add((plan.Nodes[index], targets[index].Endpoint, targets[index].ServerName, credentials[index]));
         return validated;

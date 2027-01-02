@@ -230,7 +230,7 @@ public sealed class FastTcpAppearanceActiveProbeTests
         Assert.Equal(0, server.AcceptedSessions);
     }
     [Fact]
-    public async Task Geometry_FactorySelects1408Or1396_AndRejectsInvalidConfigsFast()
+    public async Task Geometry_FactoryChooses1408Or1396_AndRejectsInvalidConfigsFast()
     {
         Assert.Equal(1408, FastTcpStreamCoreGeometry.RecordLookSymbolBytes);
         Assert.Equal(1396, FastTcpStreamCoreGeometry.RecordLookSymbolBytesWithTimestamps);
@@ -1121,7 +1121,7 @@ public sealed class FastTcpAppearanceActiveProbeTests
     }
 
     [Fact]
-    public async Task EndToEnd_DefaultTokenlessRecordLook_Tls13Ts1q_Echo_With1408Symbols()
+    public async Task EndToEnd_DefaultTokenlessRecordLook_Tls13Admission_Echo_With1408Symbols()
     {
         using var pki = new FastTcpTestPki("localhost");
         var store = new InMemoryBearerTokenStore();

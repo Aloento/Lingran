@@ -108,7 +108,7 @@ public sealed record FastTcpAppearanceAcceptedClient(
 /// Server-side pseudo-TCP appearance demultiplexer. Standard OS-shaped SYN/SYN-ACK handshakes carry no custom TCP
 /// options. In the default (tokenless) mode a SYN creates a bounded pending flow; the first payload decides whether
 /// it is an outer TLS-record-wrapped StreamCore session (promoted to an authenticated session transport, where
-/// StreamCore TLS 1.3/TS1Q still authenticates) or unauthenticated cover traffic. Cover and session capacity are
+/// StreamCore TLS 1.3/admission still authenticates) or unauthenticated cover traffic. Cover and session capacity are
 /// isolated: cover floods evict only older pending/cover entries and can never consume authenticated session slots.
 /// The legacy SYN-token path (<c>RequireAdmission=true</c>) is optional compatibility behavior, with a replay guard.
 /// Cover responses never identify the software as Lingran.

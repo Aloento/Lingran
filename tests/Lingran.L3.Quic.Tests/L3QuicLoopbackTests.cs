@@ -59,7 +59,7 @@ public sealed class L3QuicLoopbackTests
             Assert.True(harness.Server.Tun.EnqueueInbound(v6LargeReply));
             Assert.Equal(v6LargeReply, await L3TestPackets.ReadWithTimeoutAsync(tun, IoTimeout, timeout.Token));
 
-            // TCP-like bytes inside IPv4 and UDP-like bytes inside IPv6 are opaque to QUIC-L3/1.
+            // TCP-like bytes inside IPv4 and UDP-like bytes inside IPv6 are opaque to QUIC-L3.
             byte[] tcpPayload = [0x00, 0x50, 0x01, 0xBB, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x50, 0x02, 0x20, 0x00, 0x12, 0x34, 0x00, 0x00, 0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04];
             byte[] tcpRequest = L3TestPackets.Ipv4Tcp(clientV4, L3TestPackets.PublicV4, tcpPayload);
             Assert.True(tun.EnqueueInbound(tcpRequest));
@@ -490,20 +490,18 @@ public sealed class L3QuicLoopbackTests
     }
 
     [L3QuicFact]
-    public async Task Standard_h3_alpn_is_negotiated_while_legacy_ts1_alpn_is_rejected()
+    public async Task Standard_h3_alpn_is_negotiated_while_other_alpn_is_rejected()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await using L3ServerHarness harness = await L3ServerHarness.StartAsync(cancellationToken: timeout.Token);
         Assert.Equal("h3", L3Protocol.Alpn);
-        Assert.DoesNotContain("ts1-", L3Protocol.Alpn, StringComparison.Ordinal);
         await using (RawL3Client raw = await harness.ConnectRawAsync(cancellationToken: timeout.Token))
         {
             Assert.Equal("h3", raw.NegotiatedAlpn);
-            Assert.DoesNotContain("ts1-", raw.NegotiatedAlpn, StringComparison.Ordinal);
         }
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
         attempt.CancelAfter(TimeSpan.FromSeconds(5));
-        Exception? failure = await Record.ExceptionAsync(() => harness.ConnectRawAsync(alpn: "ts1-quic-l3/1", cancellationToken: attempt.Token));
+        Exception? failure = await Record.ExceptionAsync(() => harness.ConnectRawAsync(alpn: "ftp", cancellationToken: attempt.Token));
         Assert.IsType<MsQuicException>(failure);
         Assert.Equal(0, harness.Server.LeaseCount);
     }

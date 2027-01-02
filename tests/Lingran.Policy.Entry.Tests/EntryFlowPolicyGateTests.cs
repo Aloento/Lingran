@@ -516,7 +516,7 @@ public sealed class EntryFlowPolicyGateTests
     }
 
     [Fact]
-    public void Builtin_platform_protected_Direct_is_denied_by_this_slice_instead_of_bypassing_TS1()
+    public void Builtin_platform_protected_Direct_is_denied_by_this_slice_instead_of_bypassing_Lingran()
     {
         EntryPolicySnapshotProvider provider = new();
         GateFixtures.Publish(provider, GateFixtures.BlockDomainDocument("gate-protection-direct"), "protection-generation");

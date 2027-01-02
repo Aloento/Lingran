@@ -7,8 +7,8 @@ namespace Lingran.ClientHost;
 /// <summary>
 /// Reusable ordered carrier-fallback adapter that plugs into ClientHost as one direct exit. The legacy
 /// two-tier form starts the primary (UDP) carrier first and only when that carrier is unavailable, fails its
-/// handshake or is explicitly rejected starts the fallback (for example T1/TLS-TCP). The ordered N-tier form
-/// generalizes the same contract to StreamCoreV1 → FastTCP → T1: tiers are tried in preference order, a lower
+/// handshake or is explicitly rejected starts the fallback (for example TLS-TCP). The ordered N-tier form
+/// generalizes the same contract to StreamCore → FastTCP → TLS-TCP: tiers are tried in preference order, a lower
 /// tier is used only when every better tier is unavailable or lost, and recovery probes (bounded exponential
 /// backoff) switch only subsequent new flows back to the best healthy tier. It changes no ClientHost policy,
 /// DNS or destination checks: OpenTcpExitAsync still receives only the already-authorized TcpExitRequest, and

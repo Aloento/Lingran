@@ -237,7 +237,7 @@ public sealed class ClientHostRuntimeHealthTests
             nodes[i] = new ClientHostNode(
                 id,
                 id,
-                new Uri("https://" + id + ".example.test:8443/ts1"),
+                new Uri("https://" + id + ".example.test:8443/lingran"),
                 id + ".example.test",
                 new SecretReference(SecretReferenceKind.Environment, new SecretValue("health_failover_synthetic_" + id)));
             var factory = new TestOnlyDirectExit(id);

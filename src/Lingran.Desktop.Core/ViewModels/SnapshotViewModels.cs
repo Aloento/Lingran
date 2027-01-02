@@ -6,20 +6,20 @@ using Lingran.Nodes;
 
 namespace Lingran.Desktop.Core.ViewModels;
 
-/// <summary>A node row that exposes only non-secret TS1 fields.</summary>
+/// <summary>A node row that exposes only non-secret Lingran fields.</summary>
 public sealed class NodeRowViewModel : ObservableObject
 {
     private readonly AppLocalizer _text;
-    private readonly Ts1ImportNode _node;
+    private readonly LingranImportNode _node;
 
     /// <summary>Creates a row from a snapshot or manifest node.</summary>
-    public NodeRowViewModel(Ts1Node node, AppLocalizer text)
+    public NodeRowViewModel(LingranNode node, AppLocalizer text)
         : this(FromNode(node), text)
     {
     }
 
     /// <summary>Creates a row from an already converted preview node.</summary>
-    public NodeRowViewModel(Ts1ImportNode node, AppLocalizer text)
+    public NodeRowViewModel(LingranImportNode node, AppLocalizer text)
     {
         _node = node ?? throw new ArgumentNullException(nameof(node));
         _text = text ?? throw new ArgumentNullException(nameof(text));
@@ -61,10 +61,10 @@ public sealed class NodeRowViewModel : ObservableObject
     /// <summary>Refreshes all localized properties.</summary>
     public void NotifyLanguageChanged() => OnAllPropertiesChanged();
 
-    private static Ts1ImportNode FromNode(Ts1Node node)
+    private static LingranImportNode FromNode(LingranNode node)
     {
         ArgumentNullException.ThrowIfNull(node);
-        return new Ts1ImportNode(
+        return new LingranImportNode(
             node.Id,
             node.DisplayName,
             node.Region,
@@ -82,14 +82,14 @@ public sealed class SnapshotListItemViewModel : ObservableObject
     private readonly AppLocalizer _text;
 
     /// <summary>Wraps a snapshot for the local list.</summary>
-    public SnapshotListItemViewModel(Ts1Snapshot snapshot, AppLocalizer text)
+    public SnapshotListItemViewModel(LingranSnapshot snapshot, AppLocalizer text)
     {
         Snapshot = snapshot ?? throw new ArgumentNullException(nameof(snapshot));
         _text = text ?? throw new ArgumentNullException(nameof(text));
     }
 
     /// <summary>The immutable snapshot behind this row.</summary>
-    public Ts1Snapshot Snapshot { get; }
+    public LingranSnapshot Snapshot { get; }
 
     /// <summary>The snapshot sequence number.</summary>
     public int Sequence => Snapshot.Sequence;
@@ -113,11 +113,11 @@ public sealed class SnapshotListItemViewModel : ObservableObject
 public sealed class SnapshotDetailViewModel : ObservableObject
 {
     private readonly AppLocalizer _text;
-    private readonly Ts1Snapshot _snapshot;
+    private readonly LingranSnapshot _snapshot;
     private readonly NodeRowViewModel[] _nodes;
 
     /// <summary>Builds the detail presentation.</summary>
-    public SnapshotDetailViewModel(Ts1Snapshot snapshot, AppLocalizer text)
+    public SnapshotDetailViewModel(LingranSnapshot snapshot, AppLocalizer text)
     {
         _snapshot = snapshot ?? throw new ArgumentNullException(nameof(snapshot));
         _text = text ?? throw new ArgumentNullException(nameof(text));
@@ -181,11 +181,11 @@ public sealed class SnapshotDetailViewModel : ObservableObject
         value.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
 
     /// <summary>Counts distinct region labels, treating absent and empty labels as one ungrouped group.</summary>
-    public static int CountRegionGroups(Ts1NodeManifest manifest)
+    public static int CountRegionGroups(LingranNodeManifest manifest)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         HashSet<string> regions = new(StringComparer.Ordinal);
-        foreach (Ts1Node node in manifest.Nodes)
+        foreach (LingranNode node in manifest.Nodes)
         {
             regions.Add(string.IsNullOrEmpty(node.Region) ? string.Empty : node.Region);
         }

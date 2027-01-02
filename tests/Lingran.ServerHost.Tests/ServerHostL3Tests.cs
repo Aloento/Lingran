@@ -188,7 +188,7 @@ public sealed class ServerHostL3Tests
         Assert.Equal(0, exit);
         Assert.Equal(string.Empty, error.ToString());
         Assert.Contains("check-config: accepted", output.ToString(), StringComparison.Ordinal);
-        Assert.Contains("carrier: QUIC-L3/1", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("carrier: QUIC-L3", output.ToString(), StringComparison.Ordinal);
         Assert.Contains("quic-l3: bind=127.0.0.1 port=4433 alpn=h3 tls=TLS 1.3 allowRules=3 families=ipv4,ipv6 mtu=1500 ttlSeconds=60", output.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain(created.Store, output.ToString() + error.ToString(), StringComparison.Ordinal);
         Assert.Equal(0, factoryCalls);
@@ -298,7 +298,7 @@ public sealed class ServerHostL3Tests
         int exit = await ServerHostCommandLine.RunAsync(["check-config", "--config", path], output, error, CancellationToken.None, options);
         Assert.True(exit == 0, "stdout: " + output + " stderr: " + error);
         Assert.Equal(string.Empty, error.ToString());
-        Assert.Contains("carrier: QUIC-L3/1", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("carrier: QUIC-L3", output.ToString(), StringComparison.Ordinal);
         Assert.Contains("quic-l3: bind=127.0.0.1 port=4433 alpn=h3 tls=TLS 1.3 allowRules=2 families=ipv4 mtu=1500 ttlSeconds=60", output.ToString(), StringComparison.Ordinal);
         Assert.Equal(0, factoryCalls);
     }
@@ -352,7 +352,7 @@ public sealed class ServerHostL3Tests
         int exit = await ServerHostCommandLine.RunAsync(["check-config", "--config", path], output, error, CancellationToken.None, options);
         Assert.True(exit == 0, "stdout: " + output + " stderr: " + error);
         Assert.Equal(string.Empty, error.ToString());
-        Assert.Contains("carrier: QUIC-L3/1", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("carrier: QUIC-L3", output.ToString(), StringComparison.Ordinal);
         Assert.Contains("quic-l3: bind=127.0.0.1 port=4433 alpn=h3 tls=TLS 1.3 allowRules=3 families=ipv4,ipv6 mtu=1500 ttlSeconds=60", output.ToString(), StringComparison.Ordinal);
         Assert.Equal(0, factoryCalls);
     }

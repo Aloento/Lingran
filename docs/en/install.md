@@ -54,7 +54,7 @@ python smoke.py --skip-loopback   # static, manifest, SBOM and config checks onl
 python smoke.py --skip-run        # static/archive/format checks for a cross-built bundle
 ```
 
-The full smoke needs no root and no external network access; it starts a temporary local ServerHost with synthetic PKI/tokens over loopback and checks the default StreamCoreV1 path with T1 fallback available. `--skip-loopback` still runs help and `check-config` checks. Windows users can run `pwsh -NoProfile -File smoke.ps1 -Bundle <extracted-folder>` from the wrapper; it forwards the same arguments to `smoke.py`.
+The full smoke needs no root and no external network access; it starts a temporary local ServerHost with synthetic PKI/tokens over loopback and checks the default StreamCore path with TLS-TCP fallback available. `--skip-loopback` still runs help and `check-config` checks. Windows users can run `pwsh -NoProfile -File smoke.ps1 -Bundle <extracted-folder>` from the wrapper; it forwards the same arguments to `smoke.py`.
 
 ## Download or build
 
@@ -85,7 +85,7 @@ These require an already built APK or unsigned simulator app from the correspond
 
 - **Server:** copy `config/server.example.json` to the absolute deployment path, replace the example hostname and allowlist, and issue a bearer token. Put the PKI files in place with owner-only permissions on the key. On Unix run `chmod 600` on `server.pem` and `server-key.pem`; on Windows allow only your account, `SYSTEM` and `Administrators`. See [Quick start](quick-start.md) and [Server configuration](server.md).
 - **Client:** copy `config/client.example.json` to `client.json`, set the endpoint hostname, and put the token in the environment variable named by the template. Pass `--trust-root` with the CA that signs the server certificate. Keep `client.json` free of raw tokens and private keys. See [Client configuration](client.md).
-- **Optional modes:** Windows TUN, QUIC-L3/1, system-proxy integration and Linux network tuning are explicit opt-ins with their own flags and requirements. See [Protocols and modes](protocols.md), [Windows TUN](windows-tun.md) and [QUIC-L3/1 host](l3-host.md).
+- **Optional modes:** Windows TUN, QUIC-L3, system-proxy integration and Linux network tuning are explicit opt-ins with their own flags and requirements. See [Protocols and modes](protocols.md), [Windows TUN](windows-tun.md) and [QUIC-L3 host](l3-host.md).
 
 ## Optional host features
 

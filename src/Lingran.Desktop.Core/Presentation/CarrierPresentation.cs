@@ -11,7 +11,7 @@ public sealed record CarrierOption(string Key, string Label);
 /// <summary>Shared, non-secret carrier formatting used by the shell pages and the runtime session.</summary>
 public static class CarrierPresentation
 {
-    /// <summary>Formats a runtime carrier kind name for display, preserving the legacy QUIC-STREAM/1 name.</summary>
+    /// <summary>Formats a runtime carrier kind name for display.</summary>
     public static string FormatName(string? name)
     {
         if (string.IsNullOrWhiteSpace(name))
@@ -21,9 +21,8 @@ public static class CarrierPresentation
 
         return name.ToLowerInvariant() switch
         {
-            "quic-stream" => "QUIC-STREAM/1",
-            "streamcore-v1" => "StreamCoreV1",
-            "tls-tcp-t1" => "T1/TLS-TCP",
+            "streamcore" => "StreamCore",
+            "tls-tcp" => "TLS-TCP",
             "fasttcp-raw" => "FastTCP raw",
             "http3-exit" => "HTTP/3 exit",
             _ => name,
@@ -47,17 +46,17 @@ public static class CarrierPresentation
         DesktopRuntimeCarrierMode.Http3Exit => "carrier.mode.http3Exit",
         DesktopRuntimeCarrierMode.ThreeTier => "carrier.mode.threeTier",
         DesktopRuntimeCarrierMode.FastTcpRawOnly => "carrier.mode.fastTcpRawOnly",
-        _ => "carrier.mode.streamCoreT1",
+        _ => "carrier.mode.streamCoreTlsTcp",
     }];
 
-    /// <summary>Whether the configured plan applies a T1/TLS-TCP flow window.</summary>
+    /// <summary>Whether the configured plan applies a TLS-TCP flow window.</summary>
     public static bool UsesTlsTcpFlowWindow(DesktopRuntimeCarrierPlan plan) =>
-        plan.Profile == QuicStreamProfile.TlsTcpV1 || plan.TcpFallbackEnabled;
+        plan.Profile == QuicStreamProfile.TlsTcp || plan.TcpFallbackEnabled;
 
     /// <summary>Localized state of the configured tcpFallback value.</summary>
     public static string TcpFallbackState(AppLocalizer text, DesktopRuntimeCarrierPlan plan)
     {
-        if (plan.Profile != QuicStreamProfile.StreamCoreV1)
+        if (plan.Profile != QuicStreamProfile.StreamCore)
         {
             return text["carrier.fallback.notApplicable"];
         }
@@ -74,7 +73,7 @@ public static class CarrierPresentation
     public static string Compact(AppLocalizer text, DesktopRuntimeCarrierPlan plan)
     {
         string mode = ModeName(text, plan.Mode);
-        if (plan.Profile == QuicStreamProfile.StreamCoreV1)
+        if (plan.Profile == QuicStreamProfile.StreamCore)
         {
             return text.Format("carrier.plan.compactTls", mode, EnumText.ForTlsBackend(text, plan.TlsBackend));
         }
@@ -146,7 +145,7 @@ public static class CarrierPresentation
         CarrierKind kind = Kind(active.Name);
         bool? primary = plan.Mode switch
         {
-            DesktopRuntimeCarrierMode.StreamCoreWithT1Fallback => kind switch
+            DesktopRuntimeCarrierMode.StreamCoreWithTlsTcpFallback => kind switch
             {
                 CarrierKind.StreamCore => true,
                 CarrierKind.TlsTcp => false,
@@ -184,8 +183,8 @@ public static class CarrierPresentation
 
     private static CarrierKind Kind(string? name) => name?.ToLowerInvariant() switch
     {
-        "quic-stream" or "streamcore-v1" => CarrierKind.StreamCore,
-        "tls-tcp-t1" => CarrierKind.TlsTcp,
+        "streamcore" => CarrierKind.StreamCore,
+        "tls-tcp" => CarrierKind.TlsTcp,
         "fasttcp-raw" => CarrierKind.FastTcpRaw,
         "http3-exit" => CarrierKind.Http3,
         _ => CarrierKind.Unknown,

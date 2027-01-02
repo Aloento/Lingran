@@ -179,7 +179,7 @@ public sealed class PortableTls13ValidationTests : IClassFixture<TestPki>
 
     [Theory]
     [InlineData("other/1")]
-    [InlineData("ts1-tls-tcp/1")]
+    [InlineData("ftp")]
     [InlineData("http/1.1")]
     [InlineData("h20")]
     [InlineData("H2")]

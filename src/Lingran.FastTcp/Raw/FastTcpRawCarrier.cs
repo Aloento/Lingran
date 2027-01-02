@@ -6,7 +6,7 @@ namespace Lingran.FastTcp.Raw;
 /// Client raw-packet carrier. It composes a provider-neutral <see cref="IFastTcpPacketDevice"/> with the standard
 /// OS-shaped pseudo-TCP appearance client: batch-received L3 packets are fed to the appearance client and emitted
 /// packets are coalesced into device send batches. <see cref="ConnectAsync"/> completes the SYN/SYN-ACK handshake
-/// and optional BootstrapToken appearance frame; the TLS 1.3/TS1Q session composition is provided by
+/// and optional BootstrapToken appearance frame; the TLS 1.3/admission session composition is provided by
 /// Lingran.StreamCore.Security.FastTcpRawTlsExtensions so this assembly stays free of a dependency on Auth/TLS.
 /// The device is owned and disposed by this carrier.
 /// </summary>

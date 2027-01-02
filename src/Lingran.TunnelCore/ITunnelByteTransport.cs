@@ -16,8 +16,8 @@ public interface ITunnelByteTransport : IAsyncDisposable
 
 /// <summary>
 /// Adapts an existing reliable <see cref="Stream"/> plus optional half-close/dispose callbacks to
-/// <see cref="ITunnelByteTransport"/>. T2 wraps a FastTCP client stream with its <c>CompleteWritingAsync</c> and
-/// <c>DisposeAsync</c>; T1 wraps a connected TcpClient stream. The adapter takes ownership of the stream.
+/// <see cref="ITunnelByteTransport"/>. The FastTCP adapter wraps its client stream with <c>CompleteWritingAsync</c> and
+/// <c>DisposeAsync</c>; TLS-TCP wraps a connected TcpClient stream. The adapter takes ownership of the stream.
 /// </summary>
 public sealed class StreamTunnelByteTransport : ITunnelByteTransport
 {
