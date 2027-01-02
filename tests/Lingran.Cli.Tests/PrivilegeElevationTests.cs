@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+using Lingran.ClientHost.Tests;
 using Lingran.Privileges;
 
 namespace Lingran.Cli.Tests;
@@ -207,5 +209,43 @@ public sealed class PrivilegeElevationTests
             Assert.Equal(126, decision.ExitCode);
             Assert.Contains(status == PrivilegeLaunchStatus.Cancelled ? "cli.elevation_cancelled" : "cli.elevation_failed", error.ToString(), StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public async Task Invalid_l3_configuration_is_rejected_before_any_elevation_request()
+    {
+        using var directory = new CliTempDirectory();
+        JsonObject document = CliTestConfig.SingleNode();
+        document["l3"] = new JsonObject
+        {
+            ["nodeId"] = "edge-a",
+            ["port"] = 4433,
+            ["capture"] = new JsonObject
+            {
+                ["mode"] = "split",
+                ["routes"] = new JsonArray("10.0.0.0/8"),
+            },
+            ["requestedMtu"] = 1400,
+        };
+        string l3Path = directory.WriteText("l3.json", document.ToJsonString());
+        string stateDir = directory.FilePath("l3-state");
+        bool privilegeChecked = false;
+        var gate = new CliPrivilegeGate
+        {
+            HasPrivilege = _ =>
+            {
+                privilegeChecked = true;
+                return false;
+            },
+            BuildPlan = (_, _) => throw new InvalidOperationException("elevation must not be planned for an invalid L3 configuration"),
+        };
+
+        CliHarnessResult result = await CliHarness.RunAsync(
+            ["run", "--config", l3Path, "--l3", "--l3-state-dir", stateDir], privilegeGate: gate);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.False(privilegeChecked);
+        Assert.Contains("error: cli.l3_trust_root_required [$", result.StandardError);
+        Assert.Contains("run: rejected", result.StandardError);
     }
 }
