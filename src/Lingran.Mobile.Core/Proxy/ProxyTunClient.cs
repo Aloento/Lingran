@@ -103,6 +103,8 @@ public sealed class ProxyTunClient : IL3TunClient
     private readonly object _statusGate = new();
     private L3TunClientStatus _status = new(L3TunClientState.Ready, "The VPN is ready.");
     private Run? _run;
+    private CancellationTokenSource? _startingCts;
+    private volatile bool _stopStarting;
     private int _disposed;
 
     internal ProxyTunClient(Func<CancellationToken, ValueTask<IProxyTunHost>> hostFactory, MobileProxyTunClientOptions? options = null)
@@ -259,8 +261,10 @@ public sealed class ProxyTunClient : IL3TunClient
             }
 
             SetStatus(L3TunClientState.Connecting, StartingMessage);
+            _stopStarting = false;
             IProxyTunHost? host = null;
             IL3TunDevice? device = null;
+            L3TunDeviceAdapter? adapter = null;
             VpnHoodTcpTerminator? terminator = null;
             TunPipeline? pipeline = null;
             ProxyDatagramTransport? udp = null;
@@ -269,6 +273,7 @@ public sealed class ProxyTunClient : IL3TunClient
             try
             {
                 cts = new CancellationTokenSource();
+                Volatile.Write(ref _startingCts, cts);
                 host = await _hostFactory(cts.Token).ConfigureAwait(false);
                 if (host is null)
                 {
@@ -282,7 +287,7 @@ public sealed class ProxyTunClient : IL3TunClient
                     throw new InvalidOperationException("The TUN device callback returned no device.");
                 }
 
-                var adapter = new L3TunDeviceAdapter(device);
+                adapter = new L3TunDeviceAdapter(device);
                 device = null;
                 udp = new ProxyDatagramTransport(host.DispatchTunUdpAsync, _options);
                 var icmp = new ProxyIcmpTransport(host.DispatchTunIcmpAsync, _options);
@@ -311,6 +316,7 @@ public sealed class ProxyTunClient : IL3TunClient
                     Tcp = tcp,
                 };
                 _run = run;
+                Volatile.Write(ref _startingCts, null);
                 host = null;
                 cts = null;
                 terminator = null;
@@ -333,6 +339,11 @@ public sealed class ProxyTunClient : IL3TunClient
                 }
                 else
                 {
+                    if (ReferenceEquals(Volatile.Read(ref _startingCts), cts))
+                    {
+                        Volatile.Write(ref _startingCts, null);
+                    }
+
                     if (cts is not null)
                     {
                         try { cts.Cancel(); } catch (ObjectDisposedException) { }
@@ -351,7 +362,11 @@ public sealed class ProxyTunClient : IL3TunClient
                         {
                             try { await udp.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
                         }
-                        if (device is not null)
+                        if (adapter is not null)
+                        {
+                            try { await adapter.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                        }
+                        else if (device is not null)
                         {
                             try { await device.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
                         }
@@ -364,7 +379,8 @@ public sealed class ProxyTunClient : IL3TunClient
                     cts?.Dispose();
                 }
 
-                bool cancelled = exception is OperationCanceledException && cancellationToken.IsCancellationRequested;
+                bool cancelled = exception is OperationCanceledException && (cancellationToken.IsCancellationRequested || _stopStarting);
+                _stopStarting = false;
                 if (cancelled)
                 {
                     SetStatus(L3TunClientState.Stopped, CancelledMessage);
@@ -388,6 +404,7 @@ public sealed class ProxyTunClient : IL3TunClient
     public async ValueTask StopAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        CancelPendingStart();
         await _lifecycle.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -420,6 +437,7 @@ public sealed class ProxyTunClient : IL3TunClient
             return;
         }
 
+        CancelPendingStart();
         await _lifecycle.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -453,6 +471,18 @@ public sealed class ProxyTunClient : IL3TunClient
             _options.Ipv6Address,
             created,
             created.Add(TimeSpan.FromSeconds(ttl)));
+    }
+
+    private void CancelPendingStart()
+    {
+        CancellationTokenSource? starting = Volatile.Read(ref _startingCts);
+        if (starting is null)
+        {
+            return;
+        }
+
+        _stopStarting = true;
+        try { starting.Cancel(); } catch (ObjectDisposedException) { }
     }
 
     private async Task WatchRunAsync(Run run)

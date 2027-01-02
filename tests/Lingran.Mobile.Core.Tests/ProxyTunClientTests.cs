@@ -180,6 +180,93 @@ public sealed class ProxyTunClientTests
     }
 
     [Fact]
+    public async Task Stop_during_start_cancels_host_start_and_cleans_up_to_stopped()
+    {
+        FakeHost host = new() { StartGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        ProxyTunClient client = new(_ => ValueTask.FromResult<IProxyTunHost>(host));
+        bool tunRequested = false;
+        ValueTask start = client.StartAsync((_, _) => { tunRequested = true; return ValueTask.FromResult<IL3TunDevice>(new FakeTunDevice()); });
+        await WaitUntilAsync(() => host.StartCalls == 1, "host start entered");
+        Assert.Equal(L3TunClientState.Connecting, client.Status.State);
+        await client.StopAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await start);
+        Assert.Equal(L3TunClientState.Stopped, client.Status.State);
+        Assert.False(tunRequested);
+        Assert.Equal(1, host.DisposeCalls);
+        Assert.Null(client.Pipeline);
+        await client.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Running_tunnel_forwards_udp_and_icmp_packets_through_client_host_flows()
+    {
+        FakeHost host = new();
+        FakeUdpFlow udpFlow = new();
+        FakeIcmpFlow icmpFlow = new()
+        {
+            EchoImpl = (payload, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>(payload.ToArray().Append((byte)0x5A).ToArray()),
+        };
+        host.UdpOpener = (source, destination, _) =>
+        {
+            Assert.Equal("10.111.0.2:5000", source.ToString());
+            Assert.Equal("203.0.113.10:9000", destination.ToString());
+            return ValueTask.FromResult<IEntryUdpFlow>(udpFlow);
+        };
+        IPEndPoint? icmpSource = null;
+        IPAddress? icmpDestination = null;
+        host.IcmpOpener = (source, destination, _) =>
+        {
+            icmpSource = source;
+            icmpDestination = destination;
+            return ValueTask.FromResult<IEntryIcmpFlow>(icmpFlow);
+        };
+        FakeTunDevice device = new() { BlockWhenEmpty = true };
+        ProxyTunClient client = new(_ => ValueTask.FromResult<IProxyTunHost>(host));
+        await client.StartAsync((_, _) => ValueTask.FromResult<IL3TunDevice>(device));
+
+        byte[] udpRequest = IpPacketWriter.BuildUdp(IpVersion.IPv4, NetIpAddress.Parse("10.111.0.2"), 5000, NetIpAddress.Parse("203.0.113.10"), 9000, "hello-udp"u8);
+        device.Enqueue(udpRequest);
+        await WaitUntilAsync(() => { lock (udpFlow.Sent) return udpFlow.Sent.Count == 1; }, "udp flow send");
+        Assert.Equal("hello-udp"u8.ToArray(), Assert.Single(udpFlow.Sent));
+        udpFlow.Reply("udp-reply"u8.ToArray());
+        await WaitUntilAsync(() => device.Written.Count == 1, "udp reply written");
+        byte[] udpReply = device.Written[0];
+        ParsedIpPacket udpIp = IpPacketCodec.Parse(udpReply);
+        Assert.Equal(IpProtocol.Udp, udpIp.Protocol);
+        Assert.Equal("203.0.113.10", udpIp.Source.ToString());
+        Assert.Equal("10.111.0.2", udpIp.Destination.ToString());
+        ParsedUdpDatagram udp = UdpCodec.Parse(udpReply, udpIp);
+        Assert.Equal(9000, udp.SourcePort);
+        Assert.Equal(5000, udp.DestinationPort);
+        Assert.Equal("udp-reply"u8.ToArray(), udp.GetPayload(udpReply).ToArray());
+
+        byte[] icmpRequest = IpPacketWriter.BuildIcmpEchoRequest(IpVersion.IPv4, NetIpAddress.Parse("10.111.0.2"), NetIpAddress.Parse("203.0.113.10"), 0x1234, 0x0007, "ping-data"u8);
+        device.Enqueue(icmpRequest);
+        await WaitUntilAsync(() => device.Written.Count == 2, "icmp reply written");
+        Assert.NotNull(icmpSource);
+        Assert.Equal(0, icmpSource!.Port);
+        Assert.Equal("10.111.0.2", icmpSource.Address.ToString());
+        Assert.Equal("203.0.113.10", icmpDestination!.ToString());
+        Assert.Equal(1, icmpFlow.DisposeCount);
+        byte[] icmpReply = device.Written[1];
+        ParsedIpPacket icmpIp = IpPacketCodec.Parse(icmpReply);
+        Assert.Equal(IpProtocol.Icmp, icmpIp.Protocol);
+        ParsedIcmpMessage icmp = IcmpCodec.Parse(icmpReply, icmpIp);
+        Assert.Equal(IcmpCodec.EchoReplyIPv4, icmp.Type);
+        Assert.Equal((ushort)0x1234, icmp.Identifier);
+        Assert.Equal((ushort)0x0007, icmp.SequenceNumber);
+        Assert.Equal("ping-data"u8.ToArray().Append((byte)0x5A).ToArray(), icmp.GetPayload(icmpReply).ToArray());
+
+        Assert.Equal(1, client.DataCounters!.UdpDatagramsSent);
+        Assert.Equal(1, client.DataCounters!.UdpRepliesForwarded);
+        Assert.Equal(1, client.DataCounters!.IcmpReplies);
+        Assert.Equal(0, client.DataCounters!.TcpFlowsOpened);
+        await client.StopAsync();
+        Assert.Equal(1, udpFlow.DisposeCount);
+        Assert.Equal(1, device.DisposeCount);
+    }
+
+    [Fact]
     public async Task Udp_per_local_port_opens_mapped_flow_forwards_zero_length_and_releases()
     {
         MobileProxyTunClientOptions options = new() { MaxUdpSessions = 2, MaxQueuedReplies = 8 };
@@ -490,6 +577,7 @@ public sealed class ProxyTunClientTests
         public int StopCalls;
         public int DisposeCalls;
         public Exception? StartError;
+        public TaskCompletionSource? StartGate { get; set; }
         public Func<IPEndPoint, IPEndPoint, CancellationToken, ValueTask<IEntryUdpFlow>>? UdpOpener { get; set; }
         public Func<IPEndPoint, IPEndPoint, CancellationToken, ValueTask<IEntryTcpFlow>>? TcpOpener { get; set; }
         public Func<IPEndPoint, IPAddress, CancellationToken, ValueTask<IEntryIcmpFlow>>? IcmpOpener { get; set; }
@@ -497,8 +585,8 @@ public sealed class ProxyTunClientTests
         public async ValueTask StartAsync(CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref StartCalls);
+            if (StartGate is not null) await StartGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             if (StartError is not null) throw StartError;
-            await Task.CompletedTask;
         }
 
         public ValueTask StopAsync(CancellationToken cancellationToken = default)
