@@ -3,7 +3,7 @@
 **简体中文** | [English](../en/install.md) · [文档索引](index.md)
 
 > [!IMPORTANT]
-> 版本元数据为 **1.0.0**，CI 会构建 Windows x64、Linux x64/arm64 与 macOS x64/arm64 的可复现便携归档，以及分别标注的 Android 调试签名预览和 iOS 模拟器预览。它们是未签名便携归档，不是安装器、MSI/DEB/RPM/PKG 软件包、已交付或经资格验证的系统服务，也不是带标签/已发布的 GitHub Release。桌面归档在 `service/README.md` 中说明可选的 C# ServerHost `service` 命令（systemd、launchd、Windows SCM）；归档不会安装服务，其真实服务管理器安装与运行时也未经资格验证。不声明生产资格。
+> 版本元数据为 **1.0.0**，CI 会构建 Windows x64、Linux x64/arm64 与 macOS x64/arm64 的可复现便携归档，以及分别标注的 Android 调试签名预览和 iOS 模拟器预览。它们是未签名便携归档，不是安装器、MSI/DEB/RPM/PKG 软件包、已交付或经资格验证的系统服务，也不是带标签/已发布的 GitHub Release。桌面归档在 `service/README.md` 中说明可选的 C# ServerHost `service` 命令（systemd、launchd、Windows SCM）；归档不会安装服务，其真实服务管理器安装与运行时也未经资格验证。不声明生产资格。工作流定义描述了这些构建/打包任务；`e5dfbe80` 没有托管 `ci.yml` 运行，所以本候选下的产物与任务状态均未验证。见[发布说明](release-notes.md)与[发布检查清单](release-checklist.md)。
 
 ## 需要什么
 
@@ -21,16 +21,16 @@
 
 | 平台 | 分发与支持 |
 | :--- | :--- |
-| **Windows x64** | `lingran-1.0.0-win-x64.zip`（CLI、ServerHost、Desktop 预览），应用本地附带 MsQuic 2.6.5 OpenSSL 与 Wintun 0.14.1。`packaging` CI 任务运行完整 Windows 归档 smoke，包括回环流程。不是签名安装器；可选 C# ServerHost `service` 命令见 `service/README.md`（不会自动安装，也未经运行时资格验证）。 |
-| **Linux x64 / arm64** | `lingran-1.0.0-linux-x64.tar.gz` 与 `lingran-1.0.0-linux-arm64.tar.gz`（CLI、ServerHost、Desktop 预览），附带固定的 MsQuic `.so` 文件与可执行权限。需要 `libssl3t64` 与 `libnuma1`。`packaging` CI 任务在对应 Ubuntu 运行器上运行两个 RID。可选的 C# ServerHost `service` systemd 命令见 `service/README.md`（不会自动安装，也未经运行时资格验证）。不声明 Linux 运维/生产资格。 |
-| **macOS x64 / arm64** | `lingran-1.0.0-osx-x64.tar.gz` 与 `lingran-1.0.0-osx-arm64.tar.gz`（CLI、ServerHost、Desktop 预览），附带固定、自构建的 MsQuic 2.6.5 dylib（macOS 13 部署目标）。`packaging` CI 任务在 macOS 15 arm64/Intel 上分别运行两者。归档未签名且未公证；不提供 `.app` 应用包或签名安装器。可选的 C# ServerHost `service` 命令可渲染/安装 launchd LaunchDaemon（见 `service/README.md`）；归档不会自动安装，真实 launchd 安装与运行时未经资格验证。 |
+| **Windows x64** | `lingran-1.0.0-win-x64.zip`（CLI、ServerHost、Desktop 预览），应用本地附带 MsQuic 2.6.5 OpenSSL 与 Wintun 0.14.1。`packaging` CI 任务定义为运行完整 Windows 归档 smoke，包括回环流程；`e5dfbe80` 没有托管 `ci.yml` 运行。不是签名安装器；可选 C# ServerHost `service` 命令见 `service/README.md`（不会自动安装，也未经运行时资格验证）。 |
+| **Linux x64 / arm64** | `lingran-1.0.0-linux-x64.tar.gz` 与 `lingran-1.0.0-linux-arm64.tar.gz`（CLI、ServerHost、Desktop 预览），附带固定的 MsQuic `.so` 文件与可执行权限。需要 `libssl3t64` 与 `libnuma1`。`packaging` CI 任务定义为在对应 Ubuntu 运行器上运行两个 RID；`e5dfbe80` 未验证。可选的 C# ServerHost `service` systemd 命令见 `service/README.md`（不会自动安装，也未经运行时资格验证）。不声明 Linux 运维/生产资格。 |
+| **macOS x64 / arm64** | `lingran-1.0.0-osx-x64.tar.gz` 与 `lingran-1.0.0-osx-arm64.tar.gz`（CLI、ServerHost、Desktop 预览），附带固定、自构建的 MsQuic 2.6.5 dylib（macOS 13 部署目标）。`packaging` CI 任务定义为在 macOS 15 arm64/Intel 上分别运行两者；`e5dfbe80` 未验证。归档未签名且未公证；不提供 `.app` 应用包或签名安装器。可选的 C# ServerHost `service` 命令可渲染/安装 launchd LaunchDaemon（见 `service/README.md`）；归档不会自动安装，真实 launchd 安装与运行时未经资格验证。 |
 | **Windows ARM64** | 不在 v1.0.0 分发矩阵内。源码构建/交叉构建支持仍见[开发与测试](development.md)。 |
-| **Android 预览** | CI 将 Release APK 打包为 `lingran-1.0.0-android-preview.zip`，明确标注为 `android-debug-signature`，不是发布签名，也不可用于 Play 上架。仅执行构建、签名、16 KB 对齐、badging 与固定原生库检查；**不声明设备或模拟器运行时验证**。 |
-| **iOS 模拟器预览** | CI 将未签名 `iossimulator-arm64` `.app` 与内嵌数据包隧道 `.appex` 打包为 `lingran-1.0.0-ios-simulator-unsigned.zip`。仅托管测试/构建/静态 bundle 检查；**不声明 Apple 签名、provisioning profile、真机 IPA、App Store 上传或设备/模拟器运行时验证**。 |
+| **Android 预览** | 工作流定义为将 Release APK 打包为 `lingran-1.0.0-android-preview.zip`，明确标注为 `android-debug-signature`，不是发布签名，也不可用于 Play 上架。仅执行构建、签名、16 KB 对齐、badging 与固定原生库检查；**`e5dfbe80` 没有托管运行，也不声明设备或模拟器运行时验证**。 |
+| **iOS 模拟器预览** | 工作流定义为将未签名 `iossimulator-arm64` `.app` 与内嵌数据包隧道 `.appex` 打包为 `lingran-1.0.0-ios-simulator-unsigned.zip`。仅托管测试/构建/静态 bundle 检查；**`e5dfbe80` 没有托管运行，也不声明 Apple 签名、provisioning profile、真机 IPA、App Store 上传或设备/模拟器运行时验证**。 |
 
 ## 方式 A：使用便携归档（推荐）
 
-v1.0.0 打包流水线受跟踪于 [packaging/release](../../packaging/release/README.md)。目前没有可下载的带标签发布版本；请从你准备使用的确切提交对应的 CI 运行的 `release-index` 产物中取得当前 RID 的归档。`packaging`、`android-build` 与 `ios-build` 任务上传产物，`release-index` 校验全部七个资产并生成 `release-manifest.json` 与顶层 `SHA256SUMS`。
+v1.0.0 打包流水线受跟踪于 [packaging/release](../../packaging/release/README.md)。目前没有带标签发布版本或 `e5dfbe80` 的托管产物；在通过验证的 CI 运行后，从确切提交对应的 `release-index` 产物中取得当前 RID 的归档。工作流定义 `packaging`、`android-build` 与 `ios-build` 上传产物，`release-index` 校验全部七个资产并生成 `release-manifest.json` 与顶层 `SHA256SUMS`；这些任务在 `e5dfbe80` 上尚未运行。
 
 | 目标 | 归档 |
 | :--- | :--- |
@@ -63,7 +63,7 @@ Windows 归档还包含 `smoke.ps1`；各平台的 `service/` 目录只包含 `R
 python smoke.py
 ```
 
-它会检查每个 `SHA256SUMS` 条目、清单负载哈希、逐包 NuGet 许可证与 SBOM 声明（不允许 `NOASSERTION`）、配置模板、CycloneDX SBOM 引用、原生固定值与二进制架构，随后运行归档内 CLI `help`、ServerHost `--help`、客户端模板 `check-config`，以及仅使用临时合成 PKI/令牌的本地 SOCKS5 -> StreamCoreV1 -> TCP echo 回环流程。默认回环模板是带同端口 T1/TLS-TCP 回退的 StreamCoreV1（UDP）；smoke 读取 ServerHost 的 `streamcore:` 或 `tcp-fallback:` 端口行，而不是固定的旧载体字符串。使用 `python smoke.py --skip-loopback` 可只做静态与命令检查，不启动本地进程。程序还会校验 `service/README.md` 并运行 `service --help`（只校验 README/help，不执行真实服务安装）。Desktop 预览在这里只做静态验证，smoke 不会启动 GUI；请在图形会话中启动它。**分支状态（release-audit `5671bd3f`，2027-01-02）：** 检出的 `smoke.py`、`smoke.ps1`、`release_index.py` 与模板已从已退役的 `carrier: QUIC-STREAM/1` 和已移除字段更新为 StreamCoreV1 + T1/TLS-TCP；完整的 `win-x64` 构建与归档 smoke 已在 Windows 本地通过。其他四个桌面 RID、七归档 release index、移动打包与当前 main `92bc6f96` 上的托管 CI 仍未验证，且未创建 tag 或 Release。
+它会检查每个 `SHA256SUMS` 条目、清单负载哈希、逐包 NuGet 许可证与 SBOM 声明（不允许 `NOASSERTION`）、配置模板、CycloneDX SBOM 引用、原生固定值与二进制架构，随后运行归档内 CLI `help`、ServerHost `--help`、客户端模板 `check-config`，以及仅使用临时合成 PKI/令牌的本地 SOCKS5 -> StreamCoreV1 -> TCP echo 回环流程。默认回环模板是带同端口 T1/TLS-TCP 回退的 StreamCoreV1（UDP）；smoke 读取 ServerHost 的 `streamcore:` 或 `tcp-fallback:` 端口行，而不是固定的旧载体字符串。使用 `python smoke.py --skip-loopback` 可只做静态与命令检查，不启动本地进程。程序还会校验 `service/README.md` 并运行 `service --help`（只校验 README/help，不执行真实服务安装）。Desktop 预览在这里只做静态验证，smoke 不会启动 GUI；请在图形会话中启动它。**候选状态（release-prep，2027-01-02）：** 检出的 `smoke.py`、`smoke.ps1`、`release_index.py`、模板与 bundle README 匹配 StreamCoreV1 + T1/TLS-TCP；两份打包配置模板现在显式写出 `profile: streamCoreV1` 与 `tcpFallback: true`，且不含 `fastTcpRaw` 块。先前只读审计记录了干净 `e5dfbe80` 上的本地 `win-x64` 构建与完整归档 smoke；release-prep 在模板/文档改动后没有重建该归档。其他四个桌面 RID、七归档 release index、移动打包与 `e5dfbe80` 上的托管 CI 仍未验证，且未创建 tag 或 Release。smoke 不启动 Desktop GUI，也不通过阻断 UDP 验证 T1 回退。
 
 > [!WARNING]
 > 随附的 `server.example.json` 会按平台渲染为校验器要求的绝对部署路径（Linux/macOS 为 `/etc/lingran/...`，Windows 为 `C:/ProgramData/Lingran/...`）。请替换 `edge.example.com` 并提供自己的证书/令牌材料；如果选择其他部署根目录，请同步修改三处路径。`check-config` 与 `serve` 要求绝对路径。客户端模板没有路径字段。

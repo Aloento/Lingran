@@ -12,7 +12,7 @@
 ## 当前行为
 
 - StreamCoreV1 是当前唯一 UDP 载体，带 T1/TLS-TCP 回退；当前配置下 SOCKS5 UDP ASSOCIATE 失败关闭。见[协议与模式](protocols.md)与[状态与限制](status.md)。
-- 目标第三级 FastTCP 未接入产品；当前代码仍为 StreamCoreV1 → T1。StreamCoreV1 的内部恢复/FEC 是独立机制，不是这个已退役配置。
+- raw FastTCP 是显式 opt-in 第三级（raw-only，或配 `fastTcpFallback=true` 的三级）；默认仍为两级 StreamCoreV1 → T1，FastTCP 未过门。StreamCoreV1 的内部恢复/FEC 是独立机制，不是这个已退役配置。
 
 ---
 

@@ -9,7 +9,7 @@
 
 最终数据面是三级回落，载体适配器背后是三个**独立的可靠性域**：StreamCoreV1 over UDP 自有 FEC/HARQ/pacing/CC；FastTCP over 类 TCP 线包自有 TCP 线协议、状态机、重传、校验、窗口缩放、SACK/RACK/TLP 与公平 CC；T1 over 内核 TCP + TLS 1.3 使用内核 TCP 与内核 CC。共享层位于**每一级的可靠有序字节流之上**，包含 TLS 1.3、TS1Q 准入、FlowMux、TcpExit 策略、会话与流生命周期、缓冲池与少拷贝 framing、调度与批量 I/O 框架、指标/日志，以及带退避和回切策略的三档选择器。载体保留自己的传输语义；会违反这些语义的层不强行共享。
 
-- 默认代码树已有两级 StreamCoreV1 → T1 回落；`v1/integration-3tier` 分支把 opt-in 的 raw FastTCP 载体作为显式中间级接入（默认关闭）。FastTCP 只有通过下文同场淘汰线后才成为默认中间级；在此之前，FastTCP 不可用或不合格时直接跳到 T1。
+- 默认代码树已有两级 StreamCoreV1 → T1 回落；当前 main 把 opt-in 的 raw FastTCP 载体作为显式中间级接入（默认关闭，raw-only 或三级）。FastTCP 只有通过下文同场淘汰线后才成为默认中间级；在此之前，FastTCP 不可用或不合格时直接跳到 T1。
 - 选择和回切只发生在**新流或新会话边界**。已建流绝不跨档迁移、重放或复制。所有档都不可用时给出显式失败关闭结果；没有静默直连。
 - 每一级独占自己的容量与可靠性权威。共享 mux 和入口层可以施加流控 credit 与有界队列，但不得按配置的恒定速率做 pacing、不得覆盖载体的 CC、不得增加第二层重传。
 
@@ -34,10 +34,10 @@
 - `StreamCoreDuplexSession` 将数据报传输封装为 `StreamCoreStream`；[StreamCoreTlsSecurity](../../src/Lingran.StreamCore.Security/StreamCoreTlsSecurity.cs) 在其上放置 TLS 1.3 与 TS1Q。当前产品为每条 TCP 流创建一个 StreamCore + TLS 会话，没有共享 mux。这种每流形态不得照搬到 FastTCP；T2 档应复用共享会话/mux，而不是再加一套每流握手。
 - UDP 档把 FEC/HARQ/report/pacing/CC 保留为自己的专属包处理与容量机制；它们不是可以在 FastTCP 或 T1 上启用的通用层。
 
-#### FastTCP：中间的 fake-TCP 档（尚未接入）
+#### FastTCP：中间的 fake-TCP 档（显式 opt-in raw 载体已接入；未成为合格默认）
 
 - `Lingran.FastTcp` 是 C# 用户态类 TCP 引擎：[FastTcpStack](../../src/Lingran.FastTcp/FastTcpStack.cs) 与 `FastTcpPacketCodec`/`FastTcpConnection` 提供 IPv4/IPv6 校验和、被动打开、MSS/窗口缩放/SACK 选项、有界乱序重组、RTO 退避、快速重传，以及带 Reno、CUBIC 和显式 gated `Unbounded` 负控的 `IFastTcpCongestionControl`。[FastTcpOptions](../../src/Lingran.FastTcp/FastTcpOptions.cs) 保存这些边界。
-- 平台捕获与注入以 [TransparentTcpFrontEnd](../../src/Lingran.FastTcp/Transparent/TransparentTcpFrontEnd.cs) 中的 `IPacketChannel` 存在：Windows 用 WinDivert，Linux 用 TUN 设备加 `TcpDestinationPortPacketChannel`；front end 把栈绑到通道并发布已建立的 `FastTcpClient.Stream` 流。原型目前把捕获的流转发到回环 HTTP 后端，仍缺主动打开的客户端发送器、对等 FastTCP 载体、生产 TLS/TS1Q/flow-mux 集成，以及只协商 TLS 1.3 的捕获实测。见 [FastTCP 实验](fasttcp-experiment.md)。
+- 平台捕获与注入以 [TransparentTcpFrontEnd](../../src/Lingran.FastTcp/Transparent/TransparentTcpFrontEnd.cs) 中的 `IPacketChannel` 存在：Windows 用 WinDivert，Linux 用 TUN 设备加 `TcpDestinationPortPacketChannel`；front end 把栈绑到通道并发布已建立的 `FastTcpClient.Stream` 流。最初的 TUN 实验台把捕获的流转发到回环 HTTP 后端。当前 main 已扩展为显式 opt-in 的 raw 载体（`Lingran.FastTcp.Raw`）：主动打开的客户端/服务端、bootstrap、真实 Kestrel cover、TLS 1.3+TS1Q+TcpExit 与可选三级回退；真实提权 Windows 抓包、损伤资格与合格默认仍未完成。见 [FastTCP 实验](fasttcp-experiment.md)。
 - 最终架构中 FastTCP 是中间的 **fake-TCP 线载体**：客户端主动打开、服务端被动接受，在 Lingran 对等端之间承载有序字节流；线编解码、TCP 状态机、重传、校验、窗口缩放、SACK/RACK/TLP 与公平 CC 全部专属 FastTCP。TUN/WinDivert 通道只是捕获/注入其原始类 TCP IP 包的方式；仅完成 TUN 接管不等于 T2 完成。FastTCP 向共享隧道核心提供 `Stream`；其上不配置任何 StreamCore FEC/HARQ/pacing，也不配置上层恒定速率泵。
 
 #### T1：内核 TCP + TLS 1.3 回退档

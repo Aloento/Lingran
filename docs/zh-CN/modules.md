@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/modules.md) · [文档索引](index.md)
 
-本页按职责映射当前 main `92bc6f96` 中的项目。项目存在于 `src/` 不代表宿主已接入；请查[状态与限制](status.md)。主解决方案有 **105 个项目（54 源码、51 测试）**，移动解决方案有 **7 个项目（5 源码、2 测试）**，合计 **112 个项目（59 源码、53 测试）**。载体收敛 `bc0d059e` 已移除 `Lingran.UdpCarrier`、`Lingran.QuicFec`、`Lingran.QuicFec.Bench` 及其测试，以及 LegacyV0/thin-QUIC/LUC/FEC 代码与测试；当前数据平面是带 T1/TLS-TCP 回退的 StreamCoreV1（默认 UDP），另有显式 `http3Exit` cover 与原始 IP L3。
+本页按职责映射当前 main `e5dfbe80` 中的项目。项目存在于 `src/` 不代表宿主已接入；请查[状态与限制](status.md)。主解决方案有 **105 个项目（54 源码、51 测试）**，移动解决方案有 **7 个项目（5 源码、2 测试）**，合计 **112 个项目（59 源码、53 测试）**。载体收敛 `bc0d059e` 已移除 `Lingran.UdpCarrier`、`Lingran.QuicFec`、`Lingran.QuicFec.Bench` 及其测试，以及 LegacyV0/thin-QUIC/LUC/FEC 代码与测试；当前数据平面是带 T1/TLS-TCP 回退的 StreamCoreV1（默认 UDP），另有显式 `http3Exit` cover 与原始 IP L3。raw FastTCP 已通过 ClientHost/CLI/Desktop/ServerHost 作为显式 opt-in 接入（`fastTcpRaw`；raw-only，或配 `fastTcpFallback=true` 与独立端口的三级），默认关闭且未过门；`lossyWan` 是进一步的两端 opt-in。
 
 ## 宿主与面向用户的项目
 
@@ -73,7 +73,7 @@
 | `Lingran.slnx` | 主解决方案：105 个项目（54 源码、51 测试）。 |
 | `Lingran.Mobile.slnx` | 移动解决方案：7 个项目（5 源码、2 测试）。 |
 | `Lingran.Core.slnf` | 与代码树检查保持同步的核心源码/测试筛选器。 |
-| `packaging/release/` | v1.0.0 便携归档构建器（CLI/ServerHost/Desktop）、移动预览打包器、发布索引与 smoke 测试。 |
+| `packaging/release/` | v1.0.0 便携归档构建器（CLI/ServerHost/Desktop）、移动预览打包器、发布索引与 smoke 测试。默认模板显式保持 `quicStream.profile: streamCoreV1` + `tcpFallback: true`，且不含 `fastTcpRaw` 块。 |
 | `tests/Lingran.FairBench/` | 实验性公平性工具；T1/Xray 命名空间证据；通用 T2 适配器/schema、runner-owned shaping 元数据与 Linux x64 模板记录 20/20 测试；没有 T2 可执行切片、没有完整栈结果，也没有性能门槛通过。 |
 | `eng/anti-detect-c1/` | 抗检测 C1 工具；r4 分支的低规格档与 StreamCoreV1+T1 驱动是非门禁准备；不存在抓包/批准/模型/红队/判决。 |
 | `scripts/ci/`、`scripts/v1/` | 代码树/文档/隐私检查、MsQuic manifest/暂存、验收探针。文档工作不改这些脚本。 |

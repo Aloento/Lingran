@@ -3,11 +3,11 @@
 **简体中文** | [English](../en/index.md) · [README](../../README.zh-CN.md)
 
 > [!NOTE]
-> 本手册描述当前 main `92bc6f96`（2027-01-02）。v1.0.0 归档是未签名打包候选；没有带标签/已发布版本、签名安装器或经资格验证的通用系统服务，macOS 仅提供未签名、显式启用的 L3 LaunchDaemon 辅助功能（见 [L3 宿主](l3-host.md#macos-launchdaemon-服务辅助命令)）。当前配置为 `streamCoreV1`（默认 UDP 载体）、`tlsTcpV1`（直接 T1）和显式 `http3Exit` cover；已移除的 LUC/1、QUIC-FEC/1、QUIC-UDP-FEC/1、LegacyV0 与 thin-QUIC 配置不再可选。QUIC-L3/1 是独立的显式启用项。移动产物是预览。已核实证据与未解决缺口见[状态与限制](status.md)。不声明 v1 已完成。
+> 本手册描述当前 main `e5dfbe80`（2027-01-02）。v1.0.0 归档是未签名打包候选；没有带标签/已发布版本、签名安装器或经资格验证的通用系统服务，macOS 仅提供未签名、显式启用的 L3 LaunchDaemon 辅助功能（见 [L3 宿主](l3-host.md#macos-launchdaemon-服务辅助命令)）。当前配置为 `streamCoreV1`（默认 UDP 载体）、`tlsTcpV1`（直接 T1）和显式 `http3Exit` cover；已移除的 LUC/1、QUIC-FEC/1、QUIC-UDP-FEC/1、LegacyV0 与 thin-QUIC 配置不再可选。raw FastTCP 是独立的显式 opt-in（`fastTcpRaw`；raw-only，或配 `fastTcpFallback=true` 与独立 raw 端口的三级），默认关闭且未过门。QUIC-L3/1 是另一项独立的显式启用项。移动产物是预览。已核实证据与未解决缺口见[状态与限制](status.md)。不声明 v1 已完成。
 
 ## 它是什么
 
-Lingran 把 TCP 流从回环 HTTP CONNECT 或 SOCKS5 CONNECT 代理经策略/池层承载到出口服务器。服务器在连接前检查 bearer 令牌与数值目标允许列表。唯一默认数据平面是 **经 TLS 1.3 的 StreamCoreV1 over UDP**，并在 UDP 不可用或失联时默认启用同端口 **T1/TLS-TCP** 回退（`quicStream.tcpFallback` 默认 `true`）。T1 也可直接选择用于仅 TCP 运行。当前所有配置都不提供 UDP 出口，因此 SOCKS5 UDP ASSOCIATE 失败关闭；直连连接器的 UDP 支持仅存在于代码路径。HTTP/3 cover、Windows TUN 与原始 IP L3 均需显式启用。最终目标是共享一个隧道核心的三级 StreamCoreV1 → FastTCP → T1，每个载体保留唯一容量权威；默认仍是 StreamCoreV1 → T1 两级；`v1/integration-3tier` 分支接入显式 opt-in 第三级（`fastTcpFallback=true` 加 raw 独立端口），FastTCP 默认关闭且未过门。
+Lingran 把 TCP 流从回环 HTTP CONNECT 或 SOCKS5 CONNECT 代理经策略/池层承载到出口服务器。服务器在连接前检查 bearer 令牌与数值目标允许列表。唯一默认数据平面是 **经 TLS 1.3 的 StreamCoreV1 over UDP**，并在 UDP 不可用或失联时默认启用同端口 **T1/TLS-TCP** 回退（`quicStream.tcpFallback` 默认 `true`）。T1 也可直接选择用于仅 TCP 运行。当前所有配置都不提供 UDP 出口，因此 SOCKS5 UDP ASSOCIATE 失败关闭；直连连接器的 UDP 支持仅存在于代码路径。HTTP/3 cover、Windows TUN 与原始 IP L3 均需显式启用。最终目标是共享一个隧道核心的三级 StreamCoreV1 → FastTCP → T1，每个载体保留唯一容量权威；默认仍是 StreamCoreV1 → T1 两级；当前 main 已接入显式 opt-in 第三级（`fastTcpFallback=true` 加 raw 独立端口；`lossyWan` 是进一步的两端 opt-in），FastTCP 默认关闭且未过门。
 
 ## 从这里开始
 
@@ -25,6 +25,8 @@ Lingran 把 TCP 流从回环 HTTP CONNECT 或 SOCKS5 CONNECT 代理经策略/池
 | 保护密钥、令牌与信任 | [安全与信任](security.md) |
 | 修复错误或被拒绝的连接 | [故障排查](troubleshooting.md) |
 | 检查哪些已核实或缺失 | [状态与限制](status.md) |
+| 复核 v1.0.0 候选范围、兼容性与限制 | [发布说明：v1.0.0 候选版](release-notes.md) |
+| 检查未关闭的 v1.0.0 发布门禁与必要动作 | [发布检查清单](release-checklist.md) |
 | 复核 ci-small 降档抗检测评估的预注册模板与运行手册（尚未执行，非原始 C1） | [抗检测 ci-small 档](anti-detect-ci-small.md) |
 | 构建、测试或打包项目 | [开发与测试](development.md) |
 | 复核 Linux 共享 UDP 批处理与可选 GSO/GRO offload 证据（非性能门禁） | [StreamCoreV1 Linux UDP offload](streamcore-linux-udp-offload.md) |
@@ -51,6 +53,7 @@ Lingran 把 TCP 流从回环 HTTP CONNECT 或 SOCKS5 CONNECT 代理经策略/池
 - [开发与测试](development.md) — 构建、测试、打包与仓库检查。
 - [TLS 1.3 与 T1/TLS-TCP](tls-tcp.md) — 便携 TLS 后端、线格式分帧、回退与测量。
 - [状态与限制](status.md) — 哪些已接入、显式启用、未验证或未交付。
+- [发布说明](release-notes.md) 与[发布检查清单](release-checklist.md) — 候选范围、兼容性与未关闭的 v1.0.0 门禁。
 - [根 README](../../README.zh-CN.md) · [许可](../../LICENSE) · [第三方声明](../../THIRD-PARTY-NOTICES.md)
 
 ## 法律与来源

@@ -12,7 +12,7 @@ This project is also referenced by `Lingran.Desktop.Runtime`; the desktop previe
 | `tlsTcpV1` | Current, direct opt-in | T1/TLS-TCP only, ALPN `ts1-tls-tcp/1`. |
 | `http3Exit` | Current, explicit opt-in | HTTP/3 cover TCP exits, optionally with client-side `lookProfile: u2Look`; no WebTransport, 0-RTT or HTTP/3 DATAGRAM. |
 
-`LUC/1`, `QUIC-FEC/1`, `QUIC-UDP-FEC/1`, `LegacyV0`, thin-QUIC/`QUIC-STREAM/1` and its legacy window/congestion-control fields were removed in `bc0d059e`; removed or unknown fields fail validation. FastTCP is not merged into main and is not a selectable default profile here. See [Protocols and modes](../../docs/en/protocols.md).
+`LUC/1`, `QUIC-FEC/1`, `QUIC-UDP-FEC/1`, `LegacyV0`, thin-QUIC/`QUIC-STREAM/1` and its legacy window/congestion-control fields were removed in `bc0d059e`; removed or unknown fields fail validation. FastTCP is not a `quicStream.profile` or default carrier; raw FastTCP is an explicit opt-in via `fastTcpRaw` (raw-only, or three-tier with `fastTcpFallback=true` and a dedicated raw port), off by default and unqualified. See [Protocols and modes](../../docs/en/protocols.md).
 
 ## Commands
 

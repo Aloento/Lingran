@@ -3,6 +3,8 @@
 **English** | [简体中文](../zh-CN/fasttcp-streamcore-v2.md) · [FastTCP experiment](fasttcp-experiment.md) · [Documentation index](index.md)
 
 > [!WARNING]
+> **Historical mechanism note:** later candidate work on current main `e5dfbe80` wires an explicit opt-in raw FastTCP carrier and three-tier fallback (off by default, unqualified); that does not change this page's lab evidence or promotion gates.
+>
 > Status: mechanism work only. There is **no gate-eligible result** and no A1 host run. Unit tests and in-process loopback transports prove correctness of the shared-core policy and lifecycle fixes, not throughput, fairness or anti-detection against Hysteria2, upstream Tsubasa or VLESS/REALITY. The FastTcp v2 appearance carrier is not wired into product hosts or profiles by this change; the carrier prototype and its limited private-lab evidence live on the separate `t2-fasttcp` experiment branch (see the M1/M2 evidence section below). FastTcp is a required v1.0.0 workstream; T1 is fallback capacity while FastTcp is being brought up, not a stop/淘汰 criterion. The target architecture is one long-lived shared StreamCore session multiplexing logical flows; the earlier per-flow measurements below are a layered baseline, not the final architecture.
 
 ## Architecture boundary

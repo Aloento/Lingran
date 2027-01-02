@@ -9,7 +9,7 @@
 
 ## 范围与可行性结论
 
-T1（内核 TCP + 平台 `SslStream` TLS 1.3 + TLS 内的多路复用器）仍是向标准客户端真实呈现 TCP/TLS/HTTP 的首选路径。T2 现已在 Linux 上通过 TUN 设备终结真实内核 TCP 流：两台测试主机让标准 `curl` 与真实 .NET `TcpClient` 经过用户态 FastTCP 引擎完成 HTTP/1.1 交换，且目标端口上没有内核 TCP 监听器。这验证的是 C# 透明接管机制，不是 FastTCP 作为合格产品传输。TUN 实验台是原始 TCP 加回环 HTTP/1.1 后端中继：不呈现 TLS、证书、认证或封面流量，也没有接入任何产品宿主或回退。
+T1（内核 TCP + 平台 `SslStream` TLS 1.3 + TLS 内的多路复用器）仍是向标准客户端真实呈现 TCP/TLS/HTTP 的首选路径。T2 现已在 Linux 上通过 TUN 设备终结真实内核 TCP 流：两台测试主机让标准 `curl` 与真实 .NET `TcpClient` 经过用户态 FastTCP 引擎完成 HTTP/1.1 交换，且目标端口上没有内核 TCP 监听器。这验证的是 C# 透明接管机制，不是 FastTCP 作为合格产品传输。该 TUN 实验台是原始 TCP 加回环 HTTP/1.1 后端中继：不呈现 TLS、证书、认证或封面流量，该实验台本身也没有接入任何产品宿主或回退。当前 main 另有显式 opt-in 的 raw FastTCP 载体与三级路径（默认关闭且未过门），见 [FastTCP bootstrap 接线](fasttcp-bootstrap-wiring.md)。
 
 - **C# 已实现：** 用户态类 TCP 引擎（`src/Lingran.FastTcp`）；加固后的 WinDivert 前端与供给校验；`WindowsTokenInfo` 令牌/提权探针；Windows `elevated` curl/基准命令；Linux TUN 通道与 `tun` 实验命令；`TcpDestinationPortPacketChannel` 端口过滤；`LinuxTunPreflight` 配置校验。未新增驱动、内核模块、eBPF/XDP 程序或其他语言辅助组件，也未提交上游二进制。
 - **已证明：** (a) 回环垫片承载过真实 `SslStream`/`curl` TLS+HTTP 交换，包含证书与负向探测（协商为 TLS 1.2；记录于早前里程碑）；(b) 在两台 x86_64 Linux 主机上，`tun` 命令在专用 TUN/网络命名空间内捕获原型端口的真实内核 TCP 流量，为 `curl` `/health` 与 `/bytes/N` 探测返回精确正文模式，并通过回环后端完成并发 HTTP/1.1 基准；(c) 同一 TUN 上的其他端口 curl 探测超时，引擎计数并丢弃其报文；(d) FastTcp Release 套件 66/66 通过，0 警告。
@@ -114,7 +114,7 @@ dotnet run --project tests/Lingran.FastTcp.Experiment/Lingran.FastTcp.Experiment
 - 保留 T1 的内核 TCP + 平台 `SslStream` TLS 1.3 作为标准呈现基线；C# TUN 路径只达到内核回环有效吞吐的约 1.5%，没有强实测证据前不得用它替换 T1。
 - 不要把 `Lingran.TcpStack` 原样用于 TCP 入口数据面：负控表明它没有拥塞响应，且窗口上限只有 64 KiB。
 - 对 T1 有用的检查项：协商大窗口；使用会退让的拥塞控制（CUBIC 或 Reno，绝不用无上界/Brutal 模式）；限制缓冲；批处理 TLS 记录但不要掩盖队头阻塞；在受控有损路径上测量有效吞吐、CPU、尾延迟与公平性。
-- 下一步 T2 工作：在管理员 Windows 主机运行 `elevated` 并保存证据；接入真实自有流载体与客户端发送端；在捕获套接字上呈现 TLS/证书/认证/封面；加入受控丢包/时延/队列或跨机测试以评估 CUBIC/Reno 公平性与尾延迟；在同一环境与内核 TCP/T1 以及 Hysteria2/VLESS/REALITY 对比；任何分发前完成 LGPL 许可证审查。在此之前，诚实的状态是：**实验性 C# 原型；已在隔离测试主机上证明 C# Linux TUN 透明 TCP 接管、按目的端口过滤与标准客户端 HTTP/1.1 交换，但 T2 不是合格的 FastTCP 实现，也未接入产品**。
+- 剩余 T2 工作：在管理员 Windows 主机运行 `elevated` 并保存真实抓包证据；加入受控丢包/时延/队列或跨机测试以评估 CUBIC/Reno 公平性与尾延迟；完成真实 TLS 1.3+TS1Q/封面与损伤资格；在同一环境与内核 TCP/T1 以及 Hysteria2/VLESS/REALITY 对比；任何分发前完成 LGPL 许可证审查。当前诚实状态是：**隔离实验台已证明 C# Linux TUN 透明 TCP 接管、按目的端口过滤与标准客户端 HTTP/1.1 交换；当前 main 仅将 raw FastTCP 载体与可选三级回退作为显式 opt-in 接入，默认关闭，T2 仍不是门槛合格的 FastTCP 传输或产品默认**。
 
 ## 相关页面
 

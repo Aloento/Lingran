@@ -1,6 +1,6 @@
 # FastTCP bootstrap front door and client wiring
 
-Branch: `v1/agent/anti-detect-p0` (based on `v1/agent/t2-integrated`). This page records the wiring that has landed, reproducible tests and remaining boundaries; it is not a statistical claim that anti-detection beats Tsubasa.
+Scope: current main `e5dfbe80` (originally wired on `v1/agent/anti-detect-p0` based on `v1/agent/t2-integrated`). This page records the wiring that has landed, reproducible tests and remaining boundaries; it is not a statistical claim that anti-detection beats Tsubasa.
 
 ## Implemented
 
@@ -195,9 +195,9 @@ Stable error codes: `fasttcp.raw.client.single_node_required`, `fasttcp.raw.clie
 - **Persistence/audit**: encrypted persistence, cross-process revocation or audit logs for short-lived tokens are not implemented; only single-instance TTL, one-time anti-replay and IP/port binding are supported.
 - **Security boundary not relaxed**: TLS 1.3 only, no 0-RTT, Bearer/TS1Q authentication remain; failures, expiry, wrong IP/port, replay, missing token or non-StreamCore follow-up payloads all transparently fall into the real cover backend without creating a StreamCore session.
 
-## Integration note (v1/integration-3tier)
+## Main integration note
 
-The integration branch adds an explicitly opt-in third carrier and a dedicated raw server port: `fastTcpFallback=true` with `tcpFallback` enabled composes StreamCoreV1 → FastTCP → T1 (`fastTcpRaw.serverPort` and `--fasttcp-raw-port` / `fastTcpRaw.Port` keep raw off the kernel T1 port; the bootstrap target follows the raw port). `fastTcpFallback=false` is the kill switch that skips the raw block and keeps the ordinary StreamCoreV1/T1 composition; omitted preserves the legacy raw-only semantics described above. Defaults remain StreamCoreV1 → T1; the three-tier mode is not a default.
+Current main adds an explicitly opt-in third carrier and a dedicated raw server port: `fastTcpFallback=true` with `tcpFallback` enabled composes StreamCoreV1 → FastTCP → T1 (`fastTcpRaw.serverPort` and `--fasttcp-raw-port` / `fastTcpRaw.Port` keep raw off the kernel T1 port; the bootstrap target follows the raw port). `fastTcpFallback=false` is the kill switch that skips the raw block and keeps the ordinary StreamCoreV1/T1 composition; omitted preserves the legacy raw-only semantics described above. Defaults remain StreamCoreV1 → T1; the three-tier mode is not a default.
 
 ## Regression entry points
 

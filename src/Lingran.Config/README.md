@@ -11,7 +11,7 @@
 - The legacy `quicStream` thin-QUIC fields (`congestionControl`, `streamReceiveWindowBytes`, `streamReceiveBufferBytes`, `connectionFlowControlWindowBytes` and similar) are no longer part of the schema. StreamCoreV1 rate control is selected per run with the CLI `--streamcore-rate-control` / `--streamcore-rate-mbps` options (default `fate`), not through `quicStream`; the JSON shapes are documented in [Server](../../docs/en/server.md) and [Client](../../docs/en/client.md).
 - StreamCore's current internal defaults include `RateControlMode = Fate`, `SymbolBytes = 1412`, `EnableWireV3 = true`, `EnableSharedBatchReceive = true`, `BaseParityRows = 12` and `InitialRateMbps = 50`. Wire v3 is announced on the reserved-sequence v2 KeepAlive and switches the per-flow header once the peer announces capability; v2 peers keep the 40-byte header.
 - Optional sections cover `l3` (QUIC-L3/1), `tun` (Windows TUN slice), `dns` (client-side upstreams; Fake-IP schema is rejected as `cli.dns_fakeip_unsupported`), `systemProxy` and `rules` / rule-set stores. Their constraints and defaults are in the docs, not duplicated here.
-- FastTCP candidates are not merged into main and have no selectable product profile in this library.
+- FastTCP is not a `quicStream.profile`; raw FastTCP is an explicit opt-in under `fastTcpRaw` (raw-only or three-tier with `fastTcpFallback=true`), off by default and unqualified.
 
 ## What the library owns
 

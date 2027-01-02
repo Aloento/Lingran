@@ -12,7 +12,7 @@
 ## Third-party boundary
 
 - Tsubasa official public releases (latest stable v314.72, PolyForm Noncommercial 1.0.0) are considered only as external black-box noncommercial baselines in ignored `tmp/`, verified against official SHA-256. No upstream source, binaries, protocol tables or obfuscation templates are copied into this repository, builds, fixtures or release artifacts. FairBench runner work is in progress; no completed Tsubasa comparison exists here.
-- No speed, fairness or anti-detection gate is met. The current code remains two tiers StreamCoreV1 → T1, with FastTCP as an unwired experiment awaiting the same-field elimination line.
+- No speed, fairness or anti-detection gate is met. The default remains two tiers StreamCoreV1 → T1; raw FastTCP is an explicit opt-in (raw-only or three-tier), off by default and awaiting the same-field elimination line.
 
 ---
 

@@ -25,7 +25,7 @@ caller-supplied `IClientHostFastTcpCarrier`; see [FastTCP bootstrap wiring](../.
 
 `LUC/1`, `QUIC-FEC/1`, `QUIC-UDP-FEC/1`, `LegacyV0`, thin-QUIC/`QUIC-STREAM/1` and the legacy `quicStream` window/`congestionControl` fields were removed in `bc0d059e`. Current builders must not emit those fields; strict validation rejects them. Server output identifies the resolved carrier, for example `carrier: StreamCoreV1`, `streamcore: address=<ip> port=<port> alpn=ts1-streamcore/1 tls=TLS 1.3` and `tcp-fallback: carrier=T1/TLS-TCP ...` or `tcp-fallback: disabled`.
 
-FastTCP and other performance candidates are not merged into main and are not a `quicStream.profile`. This integration branch adds an explicit opt-in raw FastTCP carrier (`ServerHostOptions.FastTcpRaw`, CLI `--fasttcp-raw-*` / `--fasttcp-raw-port`) for the default profile; it is not enabled by default and not qualified. Three-tier client fallback is opt-in via `fastTcpFallback`.
+FastTCP is not a `quicStream.profile` and remains unqualified. Current main includes an explicit opt-in raw FastTCP carrier (`ServerHostOptions.FastTcpRaw`, CLI `--fasttcp-raw-*` / `--fasttcp-raw-port`) for the default profile; raw-only uses `tcpFallback=false`, while three-tier client fallback is opt-in via `fastTcpFallback=true` with `fastTcpRaw.serverPort` matching the dedicated server port and different from `quicStream.port`; `fastTcpFallback=false` is the kill switch. It is not enabled by default.
 
 ## Commands
 

@@ -12,7 +12,7 @@
 ## 当前行为
 
 - 受支持的 `quicStream.profile` 值为 `streamCoreV1`（默认 UDP）、`tlsTcpV1`（直接 T1/TLS-TCP）与显式 `http3Exit` cover；原始 IP QUIC-L3/1 是独立显式启用项。见[协议与模式](protocols.md)与[状态与限制](status.md)。
-- StreamCoreV1 内部的 GF(256)/Cauchy FEC 不是已移除的 QUIC-FEC/1 配置。StreamCoreV1/T1 仍是当前两级；FastTCP 未接入。
+- StreamCoreV1 内部的 GF(256)/Cauchy FEC 不是已移除的 QUIC-FEC/1 配置。StreamCoreV1/T1 仍是默认两级；raw FastTCP 是显式 opt-in（raw-only 或三级），默认关闭且未过门。
 
 ---
 

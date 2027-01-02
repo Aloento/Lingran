@@ -3,11 +3,11 @@
 **English** | [简体中文](../zh-CN/index.md) · [README](../../README.md)
 
 > [!NOTE]
-> This handbook describes current main `92bc6f96` (2027-01-02). v1.0.0 archives are unsigned packaging candidates; there is no tagged/published release, signed installer or qualified general OS service, and macOS ships only an unsigned opt-in L3 LaunchDaemon helper (see [L3 host](l3-host.md#macos-launchdaemon-service-helper)). Current profiles are `streamCoreV1` (default UDP carrier), `tlsTcpV1` (direct T1), and explicit `http3Exit` cover; the removed LUC/1, QUIC-FEC/1, QUIC-UDP-FEC/1, LegacyV0 and thin-QUIC profiles are not configuration choices. QUIC-L3/1 is a separate explicit opt-in. Mobile artifacts are previews. See [Status and limits](status.md) for verified evidence and open gaps. No v1 completion is claimed.
+> This handbook describes current main `e5dfbe80` (2027-01-02). v1.0.0 archives are unsigned packaging candidates; there is no tagged/published release, signed installer or qualified general OS service, and macOS ships only an unsigned opt-in L3 LaunchDaemon helper (see [L3 host](l3-host.md#macos-launchdaemon-service-helper)). Current profiles are `streamCoreV1` (default UDP carrier), `tlsTcpV1` (direct T1), and explicit `http3Exit` cover; removed LUC/1, QUIC-FEC/1, QUIC-UDP-FEC/1, LegacyV0 and thin-QUIC profiles are not configuration choices. Raw FastTCP is a separate explicit opt-in (`fastTcpRaw`; raw-only or three-tier with `fastTcpFallback=true` and a dedicated raw port), off by default and unqualified. QUIC-L3/1 is another separate explicit opt-in. Mobile artifacts are previews. See [Status and limits](status.md) for verified evidence and open gaps. No v1 completion is claimed.
 
 ## What Lingran is
 
-Lingran carries TCP flows from a loopback HTTP CONNECT or SOCKS5 CONNECT proxy through a policy/pool layer to an exit server. The server checks a bearer token and a numeric destination allowlist before connecting. The sole default data plane is **StreamCoreV1 over UDP with TLS 1.3**, with a same-port **T1/TLS-TCP** fallback enabled by default when UDP is unavailable or lost (`quicStream.tcpFallback` defaults to `true`). T1 can also be selected directly for TCP-only operation. No current profile provides UDP exits, so SOCKS5 UDP ASSOCIATE fails closed; direct-connector UDP support is code-only. HTTP/3 cover, Windows TUN and raw-IP L3 are explicit opt-ins. The final target is three tiers sharing one tunnel core, StreamCoreV1 → FastTCP → T1, with each carrier keeping the sole capacity authority; the default remains two-tier StreamCoreV1 → T1; the `v1/integration-3tier` branch wires the explicit opt-in third tier (`fastTcpFallback=true` with a dedicated raw port), with FastTCP off by default and not qualified.
+Lingran carries TCP flows from a loopback HTTP CONNECT or SOCKS5 CONNECT proxy through a policy/pool layer to an exit server. The server checks a bearer token and a numeric destination allowlist before connecting. The sole default data plane is **StreamCoreV1 over UDP with TLS 1.3**, with a same-port **T1/TLS-TCP** fallback enabled by default when UDP is unavailable or lost (`quicStream.tcpFallback` defaults to `true`). T1 can also be selected directly for TCP-only operation. No current profile provides UDP exits, so SOCKS5 UDP ASSOCIATE fails closed; direct-connector UDP support is code-only. HTTP/3 cover, Windows TUN and raw-IP L3 are explicit opt-ins. The final target is three tiers sharing one tunnel core, StreamCoreV1 → FastTCP → T1, with each carrier keeping the sole capacity authority; the default remains two-tier StreamCoreV1 → T1; current main wires the explicit opt-in third tier (`fastTcpFallback=true` with a dedicated raw port; `lossyWan` is a further both-end opt-in), with FastTCP off by default and not qualified.
 
 ## Start here
 
@@ -25,6 +25,8 @@ Lingran carries TCP flows from a loopback HTTP CONNECT or SOCKS5 CONNECT proxy t
 | Protect keys, tokens and trust | [Security and trust](security.md) |
 | Fix an error or refused connection | [Troubleshooting](troubleshooting.md) |
 | Check what is verified or missing | [Status and limits](status.md) |
+| Review v1.0.0 candidate scope, compatibility and limitations | [Release notes: v1.0.0 candidate](release-notes.md) |
+| Check open v1.0.0 release gates and required actions | [Release checklist](release-checklist.md) |
 | Review ci-small reduced anti-detection profile preregistration/runbook (unexecuted, not original C1) | [Anti-detection ci-small profile](anti-detect-ci-small.md) |
 | Build, test or package the project | [Development and testing](development.md) |
 | Review Linux shared UDP batch and opt-in GSO/GRO offload evidence (not a performance gate) | [StreamCoreV1 Linux UDP offload](streamcore-linux-udp-offload.md) |
@@ -51,6 +53,7 @@ Lingran carries TCP flows from a loopback HTTP CONNECT or SOCKS5 CONNECT proxy t
 - [Development and testing](development.md) — builds, tests, packaging and repository checks.
 - [TLS 1.3 and T1/TLS-TCP](tls-tcp.md) — portable TLS backend, wire framing, fallback and measurements.
 - [Status and limits](status.md) — what is wired, opt-in, unverified or not delivered.
+- [Release notes](release-notes.md) and [release checklist](release-checklist.md) — candidate scope, compatibility and open v1.0.0 gates.
 - [Root README](../../README.md) · [License](../../LICENSE) · [Third-party notices](../../THIRD-PARTY-NOTICES.md)
 
 ## Legal and provenance

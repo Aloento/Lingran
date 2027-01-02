@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/modules.md) · [Documentation index](index.md)
 
-This page maps the projects in current main `92bc6f96` by role. A project existing under `src/` does not mean a host wires it; check [Status and limits](status.md). The main solution has **105 projects (54 source, 51 test)** and the mobile solution has **7 projects (5 source, 2 test)**, for **112 projects (59 source, 53 test)** total. `Lingran.UdpCarrier`, `Lingran.QuicFec`, `Lingran.QuicFec.Bench` and their tests plus LegacyV0/thin-QUIC/LUC/FEC code and tests were removed by carrier convergence `bc0d059e`; the current data plane is StreamCoreV1 (default UDP) with T1/TLS-TCP fallback, plus explicit `http3Exit` cover and raw-IP L3.
+This page maps the projects in current main `e5dfbe80` by role. A project existing under `src/` does not mean a host wires it; check [Status and limits](status.md). The main solution has **105 projects (54 source, 51 test)** and the mobile solution has **7 projects (5 source, 2 test)**, for **112 projects (59 source, 53 test)** total. `Lingran.UdpCarrier`, `Lingran.QuicFec`, `Lingran.QuicFec.Bench` and their tests plus LegacyV0/thin-QUIC/LUC/FEC code and tests were removed by carrier convergence `bc0d059e`; the current data plane is StreamCoreV1 (default UDP) with T1/TLS-TCP fallback, plus explicit `http3Exit` cover and raw-IP L3. Raw FastTCP is wired through ClientHost/CLI/Desktop/ServerHost as an explicit opt-in (`fastTcpRaw`; raw-only or three-tier with `fastTcpFallback=true` and a dedicated port), off by default and unqualified; `lossyWan` is a further both-end opt-in.
 
 ## Hosts and user-facing projects
 
@@ -73,7 +73,7 @@ This page maps the projects in current main `92bc6f96` by role. A project existi
 | `Lingran.slnx` | Main solution: 105 projects (54 source, 51 test). |
 | `Lingran.Mobile.slnx` | Mobile solution: 7 projects (5 source, 2 test). |
 | `Lingran.Core.slnf` | Core source/test filter kept in sync with the tree check. |
-| `packaging/release/` | v1.0.0 portable archive builder (CLI/ServerHost/Desktop), mobile preview packager, release index and smoke tests. |
+| `packaging/release/` | v1.0.0 portable archive builder (CLI/ServerHost/Desktop), mobile preview packager, release index and smoke tests. The default templates explicitly keep `quicStream.profile: streamCoreV1` + `tcpFallback: true` and contain no `fastTcpRaw` block. |
 | `tests/Lingran.FairBench/` | Experimental fairness harness; T1/Xray namespace evidence; generic T2 adapter/schema, runner-owned shaping metadata and Linux x64 templates recorded 20/20 tests; no T2 executable slice, no complete-stack result and no performance gate passes. |
 | `eng/anti-detect-c1/` | Anti-detection C1 harness; low-spec profile and StreamCoreV1+T1 driver on r4 branch are non-gate preparation; no capture/approval/model/red-team/verdict exists. |
 | `scripts/ci/`, `scripts/v1/` | Tree/docs/privacy checks, MsQuic manifest/staging, acceptance probes. Not edited by documentation passes. |

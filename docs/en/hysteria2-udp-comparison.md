@@ -11,7 +11,7 @@
 
 ## Current references
 
-- Current carrier semantics are in [Protocols and modes](protocols.md): StreamCoreV1 (UDP) with T1/TLS-TCP fallback, and target third tier FastTCP unwired. Hysteria2 remains an external reference only; no source was copied.
+- Current carrier semantics are in [Protocols and modes](protocols.md): StreamCoreV1 (UDP) with T1/TLS-TCP fallback, and explicit opt-in raw FastTCP (raw-only or three-tier with `fastTcpFallback=true`), off by default and unqualified. Hysteria2 remains an external reference only; no source was copied.
 - The three-tier shared-core design study and elimination lines are in [Transport research](transport-research.md). No performance, fairness or anti-detection gate is claimed.
 
 ---

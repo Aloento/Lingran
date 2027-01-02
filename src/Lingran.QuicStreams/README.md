@@ -13,7 +13,7 @@ On current main (2027-01-02) the product TCP-exit carriers are `streamCoreV1` (d
 | `QuicStreamExitSession.cs`, `QuicStreamExitErrors.cs` | Exit session and status mapping used by the cover exit path. |
 | `QuicStreamClientHostComposer.cs`, `QuicStreamClientOptions.cs`, `QuicStreamServerOptions.cs` | Composition/options helpers shared by current host builders. They never open connections during validation and never store credential material in bindings. |
 
-The former default thin-QUIC/`QUIC-STREAM/1` data plane, `LUC/1`, `QUIC-FEC/1`, `QUIC-UDP-FEC/1`, `LegacyV0`, TS1-only exit services and their direct native tests were removed in `bc0d059e`. There is no fallback to a removed profile and no hidden QUIC-STREAM/1 default. Current defaults and removed-profile rules are listed in [Protocols and modes](../../docs/en/protocols.md). FastTCP candidates are not merged into main and are not selectable here.
+The former default thin-QUIC/`QUIC-STREAM/1` data plane, `LUC/1`, `QUIC-FEC/1`, `QUIC-UDP-FEC/1`, `LegacyV0`, TS1-only exit services and their direct native tests were removed in `bc0d059e`. There is no fallback to a removed profile and no hidden QUIC-STREAM/1 default. Current defaults and removed-profile rules are listed in [Protocols and modes](../../docs/en/protocols.md). Raw FastTCP is a separate explicit opt-in raw carrier (`fastTcpRaw`; raw-only or three-tier with `fastTcpFallback=true`), not a `quicStream.profile`, off by default and unqualified.
 
 ## HTTP/3 cover profile
 

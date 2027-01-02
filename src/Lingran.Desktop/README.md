@@ -16,7 +16,7 @@ A local-first desktop console for validating thin client configuration, inspecti
 
 ## Runtime scope
 
-The desktop host wires the UI to a real in-process desktop runtime. After a valid configuration is loaded, **Connect** starts the configured carrier through the desktop runtime and a single loopback SOCKS5/HTTP proxy entry. The default carrier is StreamCoreV1 over TLS 1.3 with T1/TLS-TCP fallback (or direct `tlsTcpV1`); `quicStream.profile: http3Exit` (optionally with `lookProfile: u2Look`) is an explicit opt-in, matching the runtime capability list and the CLI. FastTCP candidates are not merged into main and are not selectable here. The app can cancel, disconnect, retry and refresh this lifecycle. Network, Dashboard, the command bar and the top bar all show the same session state.
+The desktop host wires the UI to a real in-process desktop runtime. After a valid configuration is loaded, **Connect** starts the configured carrier through the desktop runtime and a single loopback SOCKS5/HTTP proxy entry. The default carrier is StreamCoreV1 over TLS 1.3 with T1/TLS-TCP fallback (or direct `tlsTcpV1`); `quicStream.profile: http3Exit` (optionally with `lookProfile: u2Look`) is an explicit opt-in, matching the runtime capability list and the CLI. Raw FastTCP is an explicit opt-in through `fastTcpRaw` (raw-only or three-tier with `fastTcpFallback=true`), off by default and unqualified. The app can cancel, disconnect, retry and refresh this lifecycle. Network, Dashboard, the command bar and the top bar all show the same session state.
 
 This is deliberately a local proxy runtime only:
 

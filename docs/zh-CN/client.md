@@ -193,7 +193,7 @@ CLI 支持 `environment` 和 `file` 密钥引用。`kind: "file"` 需要 `--secr
 
 `tlsTcpV1` 是仅 TCP 出口的直接载体：真实 TCP + TLS 1.3（ALPN `ts1-tls-tcp/1`）、TLS 内 TS1Q bearer 准入与长度帧、按 credit 窗口复用的流（没有自定义 TCP 头或逐帧 ACK/SACK/重传）。它要求显式 `--trust-root` 锚点、HTTPS 端点与严格 `serverName` 校验；Windows 10 使用纯 C# 便携 TLS 1.3 后端。默认每流窗口 4 MiB、最多 64 条并发流；拒绝已移除的 UDP/FEC/DATAGRAM 设置、HTTP/3 cover 共绑与 QUIC 专用调优。见 [T1/TLS-TCP](tls-tcp.md)。
 
-**最终架构方向：** 用户批准的最终目标是三级回落 **StreamCoreV1（UDP）→ FastTCP（fake-TCP）→ T1（内核 TCP + TLS 1.3）**，共享同一隧道核心与公共优化：会话/流/TS1Q/TcpExit/策略/故障切换/指标/分帧/缓冲池/调度，只在传输语义必要时分叉。每个载体保留唯一容量权威，不允许上层绕过拥塞控制另铺恒定速率泵。**默认配置仍是 StreamCoreV1 → T1 两级路径**；`v1/integration-3tier` 分支已把 FastTCP 作为显式 opt-in 中间级接入（`fastTcpFallback=true` 加 raw 服务端独立端口），但 FastTCP 不是默认且尚未通过同场淘汰线。
+**最终架构方向：** 用户批准的最终目标是三级回落 **StreamCoreV1（UDP）→ FastTCP（fake-TCP）→ T1（内核 TCP + TLS 1.3）**，共享同一隧道核心与公共优化：会话/流/TS1Q/TcpExit/策略/故障切换/指标/分帧/缓冲池/调度，只在传输语义必要时分叉。每个载体保留唯一容量权威，不允许上层绕过拥塞控制另铺恒定速率泵。**默认配置仍是 StreamCoreV1 → T1 两级路径**；当前 main 已把 FastTCP 作为显式 opt-in 中间级接入（`fastTcpRaw`，raw-only，或配 `fastTcpFallback=true` 加 raw 服务端独立端口的三级；`lossyWan` 是进一步的两端 opt-in），但 FastTCP 不是默认且尚未通过同场淘汰线。
 
 ## QUIC-L3/1 原始 IP 显式启用
 

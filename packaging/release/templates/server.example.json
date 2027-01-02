@@ -14,6 +14,8 @@
     "welcome": { "brandName": "Example" }
   },
   "quicStream": {
+    "profile": "streamCoreV1",
+    "tcpFallback": true,
     "bind": "0.0.0.0",
     "port": 8443,
     "tokenStoreDirectory": "@SERVER_ROOT@/tokens",

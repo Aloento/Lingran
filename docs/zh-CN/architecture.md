@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/architecture.md) · [文档索引](index.md)
 
-Lingran 拆分为多个有明确边界的 C# 小项目，便于各自测试。面向用户的路径是一条薄管线：回环代理入口把 TCP 流交给客户端宿主，策略选择出口，载体把流传输到服务器，出口授权并连接数值目标。默认载体路径是两级 **StreamCoreV1 UDP → T1/TLS-TCP**；`v1/integration-3tier` 分支另外在 ClientHost/CLI/Desktop/ServerHost 接入显式 opt-in 的三级链 **StreamCoreV1 UDP → FastTCP（fake-TCP）→ T1/TLS-TCP**，但 FastTCP 默认关闭且尚未通过资格验证。
+Lingran 拆分为多个有明确边界的 C# 小项目，便于各自测试。面向用户的路径是一条薄管线：回环代理入口把 TCP 流交给客户端宿主，策略选择出口，载体把流传输到服务器，出口授权并连接数值目标。默认载体路径是两级 **StreamCoreV1 UDP → T1/TLS-TCP**；当前 main 另外在 ClientHost/CLI/Desktop/ServerHost 接入显式 opt-in 的三级链 **StreamCoreV1 UDP → FastTCP（fake-TCP）→ T1/TLS-TCP**（配 `tcpFallback=false` 也可 raw-only；`lossyWan` 是进一步的两端 opt-in），但 FastTCP 默认关闭且尚未通过资格验证。
 
 ## 数据路径
 
@@ -31,7 +31,7 @@ StreamCoreV1 (UDP)
     → T1 (kernel TCP + TLS 1.3)
 ```
 
-三个载体共享同一隧道核心与公共优化：会话/流生命周期、TS1Q 准入、TcpExit 策略、出口选择/退避/回切、指标与日志、分帧/缓冲池/可行时的少拷贝，以及调度/批量 I/O。只在传输语义必要时分叉：StreamCoreV1 专用的 FEC/HARQ、Linux `sendmmsg`/`recvmmsg`、GSO/GRO 与 pacing；FastTCP 专用的 TCP 线协议/状态机/重传/校验/窗口缩放/SACK/RACK/TLP/公平拥塞控制；T1 专用的内核 TCP/TLS 记录处理与内核拥塞控制。每个载体保留唯一容量权威；不允许上层绕过其拥塞控制另铺恒定速率泵。**默认配置仍是 StreamCoreV1 → T1 两级。** 整合分支已把 FastTCP 作为显式 opt-in 中间级接入（`fastTcpFallback=true` 加 raw 独立端口）；FastTCP 必须通过同场淘汰线后才升级为默认，尚未通过资格验证。
+三个载体共享同一隧道核心与公共优化：会话/流生命周期、TS1Q 准入、TcpExit 策略、出口选择/退避/回切、指标与日志、分帧/缓冲池/可行时的少拷贝，以及调度/批量 I/O。只在传输语义必要时分叉：StreamCoreV1 专用的 FEC/HARQ、Linux `sendmmsg`/`recvmmsg`、GSO/GRO 与 pacing；FastTCP 专用的 TCP 线协议/状态机/重传/校验/窗口缩放/SACK/RACK/TLP/公平拥塞控制；T1 专用的内核 TCP/TLS 记录处理与内核拥塞控制。每个载体保留唯一容量权威；不允许上层绕过其拥塞控制另铺恒定速率泵。**默认配置仍是 StreamCoreV1 → T1 两级。** 当前 main 已把 FastTCP 作为显式 opt-in 中间级接入（`fastTcpRaw`，raw-only，或配 `fastTcpFallback=true` 加 raw 独立端口的三级）；FastTCP 必须通过同场淘汰线后才升级为默认，尚未通过资格验证。
 
 ## 分层与职责
 

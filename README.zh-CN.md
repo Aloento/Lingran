@@ -12,7 +12,7 @@
 **简体中文** | [English](README.md) · [文档](docs/zh-CN/index.md) · [快速开始](docs/zh-CN/quick-start.md)
 
 > [!IMPORTANT]
-> **v1.0.0 是打包候选，尚未正式发布。** CI 会构建 Windows x64、Linux x64/arm64 与 macOS x64/arm64 的未签名便携归档，以及分别标注的 Android 调试签名预览和未签名 iOS 模拟器预览。目前没有带标签的 GitHub Release、签名安装器、经资格验证的通用系统服务或生产资格验证。收敛后的数据平面只有唯一默认 UDP 载体 **StreamCoreV1**，以及唯一 TCP 回退 **T1/TLS-TCP**（`quicStream.tcpFallback` 默认 `true`）。已移除的 LUC/1、QUIC-FEC/1、QUIC-UDP-FEC/1、LegacyV0 与 thin-QUIC 配置不再是可选项。`http3Exit` 仍是显式启用的 TCP 出口 cover 配置。QUIC-L3/1 原始 IP 隧道是独立的显式启用项（见 [L3 宿主](docs/zh-CN/l3-host.md)）。最终目标是共享一个隧道核心的三级回落 **StreamCoreV1（UDP）→ FastTCP（fake-TCP）→ T1（内核 TCP + TLS 1.3）**。本整合分支（`v1/integration-3tier`）已将该链作为显式 opt-in 接入（`fastTcpFallback=true` 加 raw FastTCP 独立端口）；默认配置仍是 StreamCoreV1 → T1 两级路径，FastTCP 保持 opt-in 与实验状态，必须通过同场淘汰线后才升级为默认。性能、公平性与抗检测硬门**尚未达到**；证据与未解决缺口见[状态与限制](docs/zh-CN/status.md)。
+> **v1.0.0 是打包候选，尚未正式发布。** CI 会构建 Windows x64、Linux x64/arm64 与 macOS x64/arm64 的未签名便携归档，以及分别标注的 Android 调试签名预览和未签名 iOS 模拟器预览。目前没有带标签的 GitHub Release、签名安装器、经资格验证的通用系统服务或生产资格验证。收敛后的数据平面只有唯一默认 UDP 载体 **StreamCoreV1**，以及唯一 TCP 回退 **T1/TLS-TCP**（`quicStream.tcpFallback` 默认 `true`）。已移除的 LUC/1、QUIC-FEC/1、QUIC-UDP-FEC/1、LegacyV0 与 thin-QUIC 配置不再是可选项。`http3Exit` 仍是显式启用的 TCP 出口 cover 配置。QUIC-L3/1 原始 IP 隧道是独立的显式启用项（见 [L3 宿主](docs/zh-CN/l3-host.md)）。最终目标是共享一个隧道核心的三级回落 **StreamCoreV1（UDP）→ FastTCP（fake-TCP）→ T1（内核 TCP + TLS 1.3）**。当前 main `e5dfbe80` 已将该链作为显式 opt-in 接入（`fastTcpFallback=true` 加 raw FastTCP 独立端口），并加入 T1 opt-in auto-high 与 raw FastTCP `lossyWan`；默认配置仍是 StreamCoreV1 → T1 两级路径，FastTCP 保持 opt-in 且未过门，必须通过同场淘汰线后才升级为默认。性能、公平性与抗检测硬门**尚未达到**；证据与未解决缺口见[状态与限制](docs/zh-CN/status.md)。
 
 ## 它是什么
 
@@ -34,7 +34,7 @@ Lingran 把回环 HTTP/SOCKS5 代理上被允许的 TCP 流承载到出口服务
 | **回环代理入口与自定义 DNS** | 已接入 | HTTP CONNECT 与 SOCKS5 CONNECT；仅当直连出口声明 UDP 时才接受 SOCKS5 UDP ASSOCIATE，当前所有配置均不提供。仅限回环；拒绝局域网共享。进程内 DNS 上游支持 UDP、TCP、DoH 与 DoT；加密 DNS 需要 `--dns-trust-root`，主机名形式的 DoH/DoT 失败关闭。见[客户端配置](docs/zh-CN/client.md)。 |
 | **策略与规则集** | 已接入 | 有序首个匹配、池、保护底线与无直连回退。内嵌目录 `v20261227` 含 16 个规则集；订阅使用 GitHub HTTPS 与摘要，不使用离线发布者签名，更新在下次启动生效。见[客户端配置](docs/zh-CN/client.md)。 |
 | **Desktop 预览（Fluent 2）** | 开发者预览；已随包；原生验收待完成 | Desktop 运行时已接入真实 StreamCoreV1 + T1 回退组合器、直接 `tlsTcpV1` 与显式 `http3Exit`（含 `u2Look`）。不提供 TUN、系统代理、Fake-IP、局域网共享、UDP 入口、持久化或流量/延迟测量。已记录本地检查：Release 下 Desktop.Tests 98 通过/0 失败/0 跳过，Release 构建 0 警告/0 错误，Avalonia.Headless + Skia 无头帧；真实窗口、DPI/字体缩放、多显示器、IME 与屏幕阅读器证据仍待完成，CUA 原生走查在委派环境中因审批超时受阻。见[开发与测试](docs/zh-CN/development.md)。 |
-| **平台与打包** | 构建/发布工作流 | 固定 MsQuic 2.6.5 OpenSSL 产物覆盖六个桌面 RID；九个 CI 任务定义展开为十七个任务。CI 生成未签名便携归档与带标注的移动预览，并汇总校验和/SBOM 来源；不提供安装器、签名软件包或经资格验证的通用系统服务。见 [packaging/release](packaging/release/README.md) 与[开发与测试](docs/zh-CN/development.md)。 |
+| **平台与打包** | 构建/发布工作流 | 固定 MsQuic 2.6.5 OpenSSL 目标覆盖五个桌面 RID 以及移动/交叉构建 pin；九个 CI 任务定义展开为十七个任务。CI 生成未签名便携归档与带标注的移动预览，并汇总校验和/SBOM 来源；不提供安装器、签名软件包或经资格验证的通用系统服务。见 [packaging/release](packaging/release/README.md) 与[开发与测试](docs/zh-CN/development.md)。 |
 | **Android 客户端基础** | 构建已验证；运行时未验证 | 调试签名预览 APK 带共享 L3 QUIC 客户端与感知捕获的 VPN 服务；已记录 Mobile.Core 110 个托管测试通过 / 4 个原生门控跳过。未验证设备/模拟器运行、设备端原生库加载、VPN 授权、DNS 代理、Keystore 凭据存储或发布签名。见 [Android 客户端](docs/zh-CN/android-client.md)。 |
 | **iOS 客户端基础** | 未签名模拟器构建；运行时未验证 | Avalonia 外壳配合真实 `NEPacketTunnelProvider`、`NEPacketTunnelFlow` 与 App Group 配置；已记录 58/58 个托管测试通过。没有设备/模拟器运行时、签名、provisioning 或配置 UI。见 [iOS 客户端](docs/zh-CN/ios-client.md)。 |
 
@@ -65,6 +65,8 @@ Lingran 把回环 HTTP/SOCKS5 代理上被允许的 TCP 流承载到出口服务
 | [安全与信任](docs/zh-CN/security.md) | 信任边界、密钥、限制与非目标 |
 | [故障排查](docs/zh-CN/troubleshooting.md) | 配置、证书、传输、DNS、TUN、L3 与策略错误的修复 |
 | [状态与限制](docs/zh-CN/status.md) | 哪些已接入、显式启用、未验证或未交付 |
+| [发布说明：v1.0.0 候选版](docs/zh-CN/release-notes.md) | 候选范围、配置兼容性与已知限制 |
+| [发布检查清单](docs/zh-CN/release-checklist.md) | 未关闭的 v1.0.0 门禁与打 tag/发布前的必要动作 |
 | [抗检测 ci-small 档与运行手册](docs/zh-CN/anti-detect-ci-small.md) | ci-small 降档抗检测评估契约、预注册模板、人工角色与尚未执行的 Linux 运行手册（非原始 C1） |
 | [开发与测试](docs/zh-CN/development.md) | 构建、原生测试、仓库检查、打包与贡献规则 |
 | [架构](docs/zh-CN/architecture.md) | 组件如何组合，以及它们位于何处 |
@@ -83,7 +85,7 @@ python scripts/ci/check-docs.py
 python scripts/v1/privacy-scan.py --tracked
 ```
 
-截至 2027-01-02，当前 main `92bc6f96` 在两个解决方案中共含 **112 个项目**：`Lingran.slnx` 105 个（54 源码、51 测试），`Lingran.Mobile.slnx` 7 个（5 源码、2 测试），合计 59 源码、53 测试。`check-v1-tree.py` 校验代码树边界并拒绝已移除的旧项目；`check-docs.py` 校验 **29 对双语文档页面**、本地链接/锚点、引用定义、围栏代码块、表格形态与双语结构对齐，检查器自测单独运行。带日期的证据与诚实缺口见[状态与限制](docs/zh-CN/status.md)。本次 2027-01-02 审计重跑了仓库守卫与打包单测，但没有在 `92bc6f96` 重跑完整构建/测试套件或托管 CI。较早提交的交付记录不是当前 main 的重测实测；2027-01-02 之前 `tmp/v1.0.0-run` 报告与冻结归档已在磁盘耗尽后的重建中丢失，`tmp/v1.0.0-run` 下较新的本地报告属于各分支证据，不是发布资格。性能、公平性与抗检测硬门仍未达到；main 数据面仍为两级（main 上 FastTCP 未接入产品；`v1/integration-3tier` 分支增加显式 opt-in 接线且默认不变）；Windows/macOS 特权 L3 路径未由 Linux PMTU 运行重验；移动运行时与 Desktop 原生验收仍未验证。
+截至 2027-01-02，当前 main `e5dfbe80` 在两个解决方案中共含 **112 个项目**：`Lingran.slnx` 105 个（54 源码、51 测试），`Lingran.Mobile.slnx` 7 个（5 源码、2 测试），合计 59 源码、53 测试。`check-v1-tree.py` 校验代码树边界并拒绝已移除的旧项目；`check-docs.py` 校验 **33 对双语文档页面**、本地链接/锚点、引用定义、围栏代码块、表格形态与双语结构对齐，检查器自测单独运行。带日期的证据与诚实缺口见[状态与限制](docs/zh-CN/status.md)，候选范围与未关闭门禁见双语[发布说明](docs/zh-CN/release-notes.md)与[发布检查清单](docs/zh-CN/release-checklist.md)。本次 release-prep 重跑了仓库守卫与打包单测，但没有在 `e5dfbe80` 重跑完整构建/测试套件或托管 CI。先前只读审计记录了干净 `e5dfbe80` 上的本地 win-x64 归档构建与完整 smoke；release-prep 的模板/文档改动晚于该归档，因此仍需最终重建。较早提交的交付记录不是当前 main 的重测实测；2027-01-02 之前 `tmp/v1.0.0-run` 报告与冻结归档已在磁盘耗尽后的重建中丢失，`tmp/v1.0.0-run` 下较新的本地报告属于各分支证据，不是发布资格。性能、公平性与抗检测硬门仍未达到；main 默认数据面仍为两级（StreamCoreV1 → T1），显式 opt-in 的 FastTCP raw/三级接线已存在且默认不变；Windows/macOS 特权 L3 路径未由 Linux PMTU 运行重验；移动运行时与 Desktop 原生验收仍未验证。
 
 构建要求、固定 SDK、暂存原生运行时与原生门控测试见[开发与测试](docs/zh-CN/development.md)。v1.0.0 便携流水线位于 [packaging/release](packaging/release/README.md)：为 Windows x64、Linux x64/arm64 与 macOS x64/arm64 构建 CLI、ServerHost 与 Desktop 预览的确定性归档，以及带标注的 Android 调试签名与未签名 iOS 模拟器预览，在原生运行器上验证并汇总校验和与 SBOM 来源。归档构建器是 `packaging/release/build.py`，`packaging/windows-x64/` 带 PowerShell smoke 脚本。这些仍是未签名便携归档，不是安装器、签名软件包或带标签的 GitHub Release。可选的 C# ServerHost `service` 命令见 `service/README.md`，不会自动安装，也未经运行时资格验证。
 

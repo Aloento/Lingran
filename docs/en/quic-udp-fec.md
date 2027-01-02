@@ -12,7 +12,7 @@
 ## Current behavior
 
 - StreamCoreV1 is the sole current UDP carrier with T1/TLS-TCP fallback; SOCKS5 UDP ASSOCIATE fails closed for current profiles. See [Protocols and modes](protocols.md) and [Status and limits](status.md).
-- The target third tier FastTCP is not product-wired; the current code remains StreamCoreV1 → T1. StreamCoreV1's internal recovery/FEC is a separate mechanism, not this retired profile.
+- Raw FastTCP is an explicit opt-in third tier (raw-only or three-tier with `fastTcpFallback=true`); the default remains two-tier StreamCoreV1 → T1, and FastTCP is unqualified. StreamCoreV1's internal recovery/FEC is a separate mechanism, not this retired profile.
 
 ---
 

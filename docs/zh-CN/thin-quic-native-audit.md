@@ -12,7 +12,7 @@
 ## 第三方边界
 
 - Tsubasa 官方公开发行版（最新稳定版 v314.72，PolyForm Noncommercial 1.0.0）只作为外部非商业黑盒基准，放在被忽略的 `tmp/`，并按官方 SHA-256 校验。不把上游源码、二进制、协议表或混淆模板复制进本仓库、构建、夹具或发布物。FairBench runner 仍在进行；本页不存在已完成的 Tsubasa 对比。
-- 没有速度、公平性或抗检测门槛通过。当前代码仍为两级 StreamCoreV1 → T1，FastTCP 是等待同场淘汰线的未接入实验。
+- 没有速度、公平性或抗检测门槛通过。默认仍为两级 StreamCoreV1 → T1；raw FastTCP 是显式 opt-in（raw-only 或三级），默认关闭且仍等待同场淘汰线。
 
 ---
 

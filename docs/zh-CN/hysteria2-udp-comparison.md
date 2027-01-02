@@ -11,7 +11,7 @@
 
 ## 当前参考
 
-- 当前载体语义见[协议与模式](protocols.md)：StreamCoreV1（UDP）带 T1/TLS-TCP 回退，目标第三级 FastTCP 未接入。Hysteria2 仅作为外部参考；未复制源码。
+- 当前载体语义见[协议与模式](protocols.md)：StreamCoreV1（UDP）带 T1/TLS-TCP 回退，以及显式 opt-in 的 raw FastTCP（raw-only，或配 `fastTcpFallback=true` 的三级），默认关闭且未过门。Hysteria2 仅作为外部参考；未复制源码。
 - 三级共享核心设计研究与淘汰线见[传输研究](transport-research.md)。不声明任何性能、公平性或抗检测门槛通过。
 
 ---

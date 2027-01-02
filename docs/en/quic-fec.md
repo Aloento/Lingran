@@ -12,7 +12,7 @@
 ## Current behavior
 
 - Supported `quicStream.profile` values are `streamCoreV1` (default UDP), `tlsTcpV1` (direct T1/TLS-TCP) and explicit `http3Exit` cover; raw-IP QUIC-L3/1 is a separate opt-in. See [Protocols and modes](protocols.md) and [Status and limits](status.md).
-- StreamCoreV1's internal GF(256)/Cauchy FEC is not the removed QUIC-FEC/1 profile. StreamCoreV1/T1 remain the current two tiers; FastTCP is not wired.
+- StreamCoreV1's internal GF(256)/Cauchy FEC is not the removed QUIC-FEC/1 profile. StreamCoreV1/T1 remain the default two tiers; raw FastTCP is an explicit opt-in (raw-only or three-tier), off by default and unqualified.
 
 ---
 
