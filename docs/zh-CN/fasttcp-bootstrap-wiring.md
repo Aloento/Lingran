@@ -39,6 +39,13 @@ lingran-server serve --config server.json --fasttcp-bootstrap-port 18443 --fastt
 - `--fasttcp-bootstrap-port` 与 `--fasttcp-bootstrap-key-env` 在显式模式下仍必须成对出现；显式模式下 `--fasttcp-bootstrap-token-store` 可省略（默认内存 Bearer store，仅测试/单进程原型；生产请显式给共享 store）。显式 `--fasttcp-bootstrap-port` 用于独立挂载前门时仍须与 raw 的 `quicStream.port` 一致。
 - 前门拒绝与 `--tls12-compatibility` 同时使用。`ServerHostFastTcpBootstrapOptions.AllowTls12CompatibilityForTesting` 仅供嵌入测试在 TLS 1.2 fallback 主机上验证“cover 正常、bootstrap 403/空响应”；bootstrap endpoint 对 TLS 1.2 和 Early-Data 仍 fail closed。
 - 普通 GET / 及其他 cover 路径不经过 bootstrap handler；未注册路径保持原 cover 行为。
+- 精确的 bootstrap 路径在缺少或错误 Bearer 时返回 false 且不写响应头（不再返回可枚举的 401/WWW-Authenticate），由同一真实 cover 站点照常响应；因此匿名主动探测该路径与任意未注册路径不可区分。有效 Bearer + 错误方法仍为 405+Allow+no-store；有效 Bearer + 正确 POST 才返回 200 JSON。TLS 1.3-only 传输策略在认证前拒绝 TLS 1.2/Early-Data；仅在明确开启 TLS 1.2 测试兼容回退时才会看到 403 差异（生产 raw 配置拒绝该回退）。
+
+## 权限与多实例边界
+
+- 自动模式只使用 `quicStream.tokenStoreDirectory` 中已存在的长期 Bearer 凭据存储；目录缺失、不可读写或不是共享 `JsonFileBearerTokenStore` 时启动前失败，不自动创建目录。
+- 未显式提供 bootstrap HMAC key 时，每个服务进程随机生成 authority key：多实例/重启之间短时 token 不通用，旧 token 无效后按未认证流落入真实 cover（fail closed）。需要多实例共享 bootstrap 时必须显式配置同一 key env；Bearer 长期凭据由共享 token store 协调。
+- 短时 token 仅保存在进程内存（最多 4096 条、进程内每秒/每分钟每 IP 限速），不落盘；HTTPS 前门只返回一次明文，服务端只保存 HMAC 摘要。
 
 ## 客户端 API 与 raw carrier
 
@@ -119,7 +126,7 @@ await host.StartAsync();
 ## Raw 回归入口
 
 ```powershell
-dotnet test tests/Lingran.FastTcp.Tests/Lingran.FastTcp.Tests.csproj --filter 'FullyQualifiedName~FastTcpRawPacketTests|FullyQualifiedName~FastTcpRawDeviceFactoryTests'
+dotnet test tests/Lingran.FastTcp.Tests/Lingran.FastTcp.Tests.csproj --filter 'FullyQualifiedName~FastTcpRawPacketTests|FullyQualifiedName~FastTcpRawDeviceFactoryTests|FullyQualifiedName~FakeTcpAppearanceRedTeamTests|FullyQualifiedName~FakeTcpBootstrapTokenTests'
 dotnet test tests/Lingran.ServerHost.Tests/Lingran.ServerHost.Tests.csproj --filter 'FullyQualifiedName~FastTcpRawServerHostTests|FullyQualifiedName~FastTcpRawCommandLineTests'
 dotnet test tests/Lingran.ClientHost.Tests/Lingran.ClientHost.Tests.csproj --filter 'FullyQualifiedName~FastTcpRawExitSessionTests'
 ```

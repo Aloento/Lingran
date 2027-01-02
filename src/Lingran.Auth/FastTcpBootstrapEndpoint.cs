@@ -10,8 +10,10 @@ namespace Lingran.Auth;
 /// <summary>
 /// Minimal HTTPS bootstrap endpoint for FastTCP. It plugs into <c>CoverServerOptions.Preprocessor</c> (or any
 /// ASP.NET Core pipeline) and is guarded by <see cref="BearerTokenFrontDoor"/>: only POST requests on the exact
-/// configured path reach it, after real TLS 1.3 transport checks (no Early-Data/0-RTT) and standard opaque Bearer
-/// authentication. All other paths return false untouched so the real cover site handles them exactly as before.
+/// configured path with a valid opaque Bearer credential reach it, after real TLS 1.3 transport checks (no
+/// Early-Data/0-RTT). Missing/invalid Bearer credentials return false without writing a challenge, so the real
+/// cover site handles them exactly like any unregistered path; active probing cannot identify the route by a 401.
+/// All other paths return false untouched so the real cover site handles them exactly as before.
 /// A successful call issues a short-lived, client-IP and target-port bound, one-time FastTCP bootstrap token with
 /// bounded per-IP issuance. Responses carry no server software identifiers, and failures are empty standard HTTP
 /// status codes; the token secret is returned once and never logged.
@@ -40,7 +42,7 @@ public sealed class FastTcpBootstrapEndpoint
 
     /// <summary>Creates an endpoint backed by the application's registered opaque Bearer authentication services.</summary>
     public static FastTcpBootstrapEndpoint Create(IServiceProvider services, FakeTcpBootstrapTokenAuthority authority,
-        int targetPort, string path = DefaultPath, string? method = null)
+        int targetPort, string path = DefaultPath, string? method = null, bool fallThroughWhenUnauthenticated = true)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(authority);
@@ -53,7 +55,8 @@ public sealed class FastTcpBootstrapEndpoint
         if (method.Length is 0 or > 32 || method.Any(static value => !char.IsAsciiLetterUpper(value) && !char.IsAsciiDigit(value) && value != '-'))
             throw new ArgumentException("HTTP method must be an uppercase ASCII token of at most 32 characters.", nameof(method));
         var endpoint = new FastTcpBootstrapEndpoint(authority, targetPort, path, method);
-        endpoint._frontDoor = BearerTokenFrontDoor.Create(services, routes => routes.Add(method, path, endpoint.IssueAsync));
+        endpoint._frontDoor = BearerTokenFrontDoor.Create(services, routes => routes.Add(method, path, endpoint.IssueAsync),
+            fallThroughWhenUnauthenticated);
         return endpoint;
     }
 
